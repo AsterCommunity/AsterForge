@@ -17,6 +17,24 @@ use aster_forge_test::{
 use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, Statement};
 use tokio::sync::{Barrier, Notify};
 
+/// Upper bound for a coordinated two-connection scenario. A branch that fails
+/// before signalling would otherwise leave the other one waiting forever.
+const COORDINATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Last phase a coordinated scenario reached, reported when it times out.
+#[derive(Default)]
+struct Phase(Mutex<&'static str>);
+
+impl Phase {
+    fn enter(&self, phase: &'static str) {
+        *self.0.lock().expect("phase lock") = phase;
+    }
+
+    fn current(&self) -> &'static str {
+        *self.0.lock().expect("phase lock")
+    }
+}
+
 mod lock_row {
     use sea_orm::entity::prelude::*;
 
@@ -105,15 +123,19 @@ async fn assert_snapshot_rejects_writes(db: &DatabaseConnection) {
 async fn assert_locked_reads_serialize(db: &DatabaseConnection, set_short_timeout: &str) {
     let locked = Notify::new();
     let contender_done = Notify::new();
+    let phase = Phase::default();
 
     let holder = with_transaction(db, async |txn| {
+        phase.enter("holder locking row 1");
         let row = lock_row::Entity::find_by_id(1)
             .one_for_update(txn)
             .await
             .map_err(DbError::from)?
             .ok_or_else(|| DbError::database_operation("row 1 missing"))?;
         locked.notify_one();
+        phase.enter("holder waiting for the contender");
         contender_done.notified().await;
+        phase.enter("holder writing");
         txn.execute_unprepared(&format!(
             "UPDATE lock_rows SET value = {} WHERE id = 1",
             row.value + 1
@@ -124,6 +146,7 @@ async fn assert_locked_reads_serialize(db: &DatabaseConnection, set_short_timeou
     });
     let contender = async {
         locked.notified().await;
+        phase.enter("contender waiting for the lock");
         let result = with_transaction(db, async |txn| {
             txn.execute_unprepared(set_short_timeout)
                 .await
@@ -137,7 +160,16 @@ async fn assert_locked_reads_serialize(db: &DatabaseConnection, set_short_timeou
         contender_done.notify_one();
         result
     };
-    let (holder, contender) = tokio::join!(holder, contender);
+    let Ok((holder, contender)) = tokio::time::timeout(COORDINATION_TIMEOUT, async {
+        tokio::join!(holder, contender)
+    })
+    .await
+    else {
+        panic!(
+            "locked read scenario timed out in phase: {}",
+            phase.current()
+        );
+    };
 
     holder.expect("the lock holder should commit");
     let error = contender.expect_err("the contender must not read through the lock");
@@ -327,8 +359,10 @@ async fn postgres_serialization_failure_at_commit_is_a_known_rollback() {
     let first_finished = Arc::new(Notify::new());
     let first_outcome = Arc::new(Mutex::new(None));
     let second_outcome = Arc::new(Mutex::new(None));
+    let phase = Phase::default();
 
     let skew = async |txn: &sea_orm::DatabaseTransaction, read_id: i64, write_id: i64| {
+        phase.enter("reading under SERIALIZABLE");
         txn.execute_unprepared("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
             .await
             .map_err(DbError::from)?;
@@ -336,12 +370,15 @@ async fn postgres_serialization_failure_at_commit_is_a_known_rollback() {
             .one(txn)
             .await
             .map_err(DbError::from)?;
+        phase.enter("waiting for both reads");
         read_done.wait().await;
+        phase.enter("writing");
         txn.execute_unprepared(&format!(
             "UPDATE lock_rows SET value = 1 WHERE id = {write_id}"
         ))
         .await
         .map_err(DbError::from)?;
+        phase.enter("waiting for both writes");
         write_done.wait().await;
         Ok::<_, DbError>(())
     };
@@ -363,11 +400,19 @@ async fn postgres_serialization_failure_at_commit_is_a_known_rollback() {
         async |txn, _effects| {
             skew(txn, 1, 2).await?;
             // Commit only after the first transaction has committed.
+            phase.enter("second waiting for the first commit");
             first_finished.notified().await;
             Ok::<_, DbError>(())
         },
     );
-    let (first, second) = tokio::join!(first, second);
+    let Ok((first, second)) =
+        tokio::time::timeout(COORDINATION_TIMEOUT, async { tokio::join!(first, second) }).await
+    else {
+        panic!(
+            "write skew scenario timed out in phase: {}",
+            phase.current()
+        );
+    };
 
     let first_outcome = first_outcome.lock().expect("outcome lock").take();
     let second_outcome = second_outcome.lock().expect("outcome lock").take();

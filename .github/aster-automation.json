@@ -198,6 +198,7 @@
         "Cargo.toml",
         "Cargo.lock",
         "rust-toolchain*",
+        "clippy.toml",
         "scripts/**",
         "tools/forge-release/**",
         "release-plan.json",
