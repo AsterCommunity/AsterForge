@@ -72,12 +72,24 @@
         ]
       },
       {
+        "label": "TypeScript",
+        "paths": [
+          "**/*.ts",
+          "**/*.tsx",
+          "**/*.mjs",
+          "**/*.cjs"
+        ]
+      },
+      {
         "label": "Documentation",
         "paths": [
           "docs/**",
           "**/README.md",
           "AGENTS.md",
-          "CHANGELOG.md"
+          "CHANGELOG.md",
+          "developer-docs/**",
+          "README.zh.md",
+          ".github/CI.md"
         ]
       },
       {
@@ -86,8 +98,8 @@
           "**/Cargo.toml",
           "**/Cargo.lock",
           "deny.toml",
-          "docs/package.json",
-          "docs/bun.lock"
+          "**/package.json",
+          "**/bun.lock"
         ]
       },
       {
@@ -157,6 +169,27 @@
           ".github/scripts/forge-release*",
           ".github/workflows/forge-release*",
           ".github/actions/sync-forge-dependencies/**"
+        ]
+      },
+      {
+        "label": "Scope: Mail",
+        "paths": [
+          "crates/aster_forge_mail/**"
+        ]
+      },
+      {
+        "label": "Scope: Testing",
+        "paths": [
+          "crates/aster_forge_test/**",
+          "scripts/test-*",
+          "scripts/fixtures/**"
+        ]
+      },
+      {
+        "label": "Scope: Utilities",
+        "paths": [
+          "crates/aster_forge_macros/**",
+          "crates/aster_forge_utils/**"
         ]
       },
       {
