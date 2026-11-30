@@ -9,11 +9,14 @@ use aster_forge_test::{
 use sea_orm::{ConnectionTrait, Database, DbBackend, Statement};
 
 fn unique_database_name(role: &str) -> String {
+    // The clock may only have microsecond resolution; the counter keeps parallel tests apart.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system clock should follow the Unix epoch")
         .as_nanos();
-    format!("forge_{role}_{}_{nonce}", std::process::id())
+    let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("forge_{role}_{}_{nonce}_{sequence}", std::process::id())
 }
 
 #[tokio::test]

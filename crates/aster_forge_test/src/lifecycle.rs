@@ -54,6 +54,12 @@ const LABEL_LIFETIME: &str = "com.astercosm.test.lifetime";
 const LABEL_OWNER_UID: &str = "com.astercosm.test.owner-uid";
 /// Generation-independent slot of a shared container; keys its lifecycle lock and state.
 const LABEL_SLOT: &str = "com.astercosm.test.slot";
+/// Name generation of a shared container within its slot.
+const LABEL_GENERATION: &str = "com.astercosm.test.generation";
+/// Hash of the lifecycle state directory that coordinates a container. Processes with another
+/// temp directory cannot see its lock or registrations, so they never reuse, reclaim, or remove
+/// it.
+const LABEL_STATE_DIR: &str = "com.astercosm.test.state-dir";
 /// Process owning a dedicated container; a live owner protects it from reclamation.
 const LABEL_OWNER_PID: &str = "com.astercosm.test.owner-pid";
 
@@ -73,7 +79,7 @@ const NEW_PROBE_WINDOW: Duration = Duration::from_mins(3);
 const PROBE_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5);
 const PORT_PUBLISH_WINDOW: Duration = Duration::from_secs(30);
 /// Part of every fingerprint; bump when naming, labels, or lifecycle state change shape.
-const LIFECYCLE_FORMAT: &str = "1";
+const LIFECYCLE_FORMAT: &str = "2";
 
 /// Contract of one test container: image, published ports, environment, and command.
 #[derive(Debug, Clone)]
@@ -200,6 +206,7 @@ fn labels(
         (LABEL_FINGERPRINT, spec.fingerprint()),
         (LABEL_LIFETIME, lifetime.as_str().to_owned()),
         (LABEL_OWNER_UID, owner_uid()),
+        (LABEL_STATE_DIR, state_dir_id()),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_owned(), value))
@@ -332,7 +339,11 @@ where
         for (key, value) in labels(checkout, spec, Lifetime::Shared) {
             request = request.with_label(key, value);
         }
-        request = request.with_label(LABEL_SLOT, &slot);
+        // Docker's `name` filter matches substrings, so testcontainers' reuse lookup for
+        // `{slot}` could also match `{slot}-g1`; the generation label makes it exact.
+        request = request
+            .with_label(LABEL_SLOT, &slot)
+            .with_label(LABEL_GENERATION, state.generation.to_string());
         match create(request).await {
             Ok(()) => {
                 let ports = wait_for_published_ports(&docker, &name, spec).await;
@@ -497,11 +508,13 @@ where
         if probe_until(probe, &ports, EXISTING_PROBE_WINDOW).await {
             return Some(ports);
         }
-        let others = state.live_processes_except(std::process::id());
+        // The current process counts too: an earlier handle in this process may still hold
+        // the endpoint, and registrations are per process, not per handle.
+        let users = state.live_processes();
         assert!(
-            others.is_empty(),
+            users.is_empty(),
             "shared test container {name} failed readiness probes for {}s while live test \
-             processes {others:?} are registered on it; refusing to recreate it under them",
+             processes {users:?} are registered on it; refusing to recreate it under them",
             EXISTING_PROBE_WINDOW.as_secs()
         );
         "it failed its readiness probe"
@@ -509,7 +522,9 @@ where
         "it has no published port mapping"
     };
     tracing::warn!(container = %name, reason, "recreating unusable shared test container");
-    remove_container(docker, name)
+    // Remove the verified container by id: the name may have been reassigned meanwhile.
+    let id = inspected.id.as_deref().unwrap_or(name);
+    remove_container(docker, id)
         .await
         .unwrap_or_else(|error| panic!("failed to remove unusable test container {name}: {error}"));
     None
@@ -544,7 +559,8 @@ fn inspected_label<'a>(
         .map(String::as_str)
 }
 
-/// Whether a container is managed by this lifecycle for this repository, backend, and user.
+/// Whether a container is managed by this lifecycle for this repository, backend, and user,
+/// and coordinated through this process's lifecycle state directory.
 fn is_owned(
     inspected: &testcontainers::bollard::models::ContainerInspectResponse,
     checkout: &CheckoutIdentity,
@@ -554,6 +570,7 @@ fn is_owned(
         && inspected_label(inspected, LABEL_REPOSITORY) == Some(checkout.repository())
         && inspected_label(inspected, LABEL_BACKEND) == Some(spec.backend())
         && inspected_label(inspected, LABEL_OWNER_UID) == Some(owner_uid().as_str())
+        && inspected_label(inspected, LABEL_STATE_DIR) == Some(state_dir_id().as_str())
 }
 
 /// Removes the container under `name` only when it is managed by this lifecycle and its label
@@ -566,8 +583,14 @@ async fn remove_owned(
     name: &str,
     (key, value): (&str, &str),
 ) {
-    let Some(inspected) = inspect_existing(docker, name).await else {
-        return;
+    // Cleanup must not abort the bounded create retries: an inspect failure removes nothing.
+    let inspected = match docker.inspect_container(name, None).await {
+        Ok(inspected) => inspected,
+        Err(error) if is_not_found(&error) => return,
+        Err(error) => {
+            tracing::warn!(container = %name, %error, "failed to inspect half-created test container");
+            return;
+        }
     };
     let Some(id) = inspected.id.as_deref() else {
         return;
@@ -757,6 +780,7 @@ async fn reclaim_stale(
             format!("{LABEL_REPOSITORY}={}", checkout.repository()),
             format!("{LABEL_BACKEND}={}", spec.backend()),
             format!("{LABEL_OWNER_UID}={}", owner_uid()),
+            format!("{LABEL_STATE_DIR}={}", state_dir_id()),
         ],
     )]);
     let options = ListContainersOptionsBuilder::new()
@@ -969,6 +993,11 @@ fn unix_now() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
+/// Stable id of this process's lifecycle state directory.
+fn state_dir_id() -> String {
+    stable_hash(lifecycle_directory().path.as_os_str().as_encoded_bytes())
+}
+
 fn owner_uid() -> String {
     #[cfg(unix)]
     {
@@ -1012,11 +1041,11 @@ impl LifecycleState {
         self.pids.retain(|pid| process_is_running(*pid));
     }
 
-    fn live_processes_except(&self, pid: u32) -> Vec<u32> {
+    fn live_processes(&self) -> Vec<u32> {
         self.pids
             .iter()
             .copied()
-            .filter(|candidate| *candidate != pid && process_is_running(*candidate))
+            .filter(|candidate| process_is_running(*candidate))
             .collect()
     }
 }
@@ -1364,7 +1393,7 @@ mod tests {
         state.register(std::process::id(), 20);
         assert_eq!(state.pids, vec![std::process::id()]);
         assert_eq!(state.last_used_unix_secs, 20);
-        assert!(state.live_processes_except(std::process::id()).is_empty());
+        assert_eq!(state.live_processes(), vec![std::process::id()]);
         state.pids.push(u32::MAX);
         state.prune_dead_processes();
         assert_eq!(state.pids, vec![std::process::id()]);
@@ -1393,12 +1422,18 @@ mod docker_tests {
     };
     use testcontainers::{GenericImage, runners::AsyncRunner};
 
+    /// Random-looking id unique across processes and across parallel tests of one process.
+    ///
+    /// The counter matters: the system clock can have microsecond resolution, so two test
+    /// threads could otherwise read the same time and share an id, and with it a slot.
     fn unique_id() -> String {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        crate::suite::stable_hash(format!("{nanos}-{}", std::process::id()).as_bytes())
+        let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        crate::suite::stable_hash(format!("{nanos}-{}-{sequence}", std::process::id()).as_bytes())
     }
 
     /// Removes every container labeled with the guarded repositories, even when a test fails.
@@ -1429,6 +1464,8 @@ mod docker_tests {
                         })
                 })
                 .collect::<Vec<_>>();
+            // Suite directories are shared by concurrent tests and reused across runs, so only
+            // this test's files are removed, never the directories.
             for directory in std::iter::once(&lifecycle).chain(&suite_directories) {
                 for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
                     let name = entry.file_name();
@@ -1437,10 +1474,6 @@ mod docker_tests {
                         let _ = std::fs::remove_file(entry.path());
                     }
                 }
-            }
-            for directory in suite_directories {
-                // Only succeeds once the directory is empty.
-                let _ = std::fs::remove_dir(directory);
             }
         }
     }
@@ -1495,12 +1528,13 @@ mod docker_tests {
             .collect()
     }
 
+    /// Returns the id under `name`, `None` only when Docker reports it missing.
     async fn container_id(name: &str) -> Option<String> {
-        docker_client()
-            .inspect_container(name, None)
-            .await
-            .ok()
-            .and_then(|inspected| inspected.id)
+        match docker_client().inspect_container(name, None).await {
+            Ok(inspected) => inspected.id,
+            Err(error) if super::is_not_found(&error) => None,
+            Err(error) => panic!("failed to inspect {name}: {error}"),
+        }
     }
 
     /// Creates a labeled container from the Redis image without publishing any port.
@@ -1607,6 +1641,7 @@ mod docker_tests {
                 (LABEL_FINGERPRINT, spec.fingerprint()),
                 (LABEL_LIFETIME, "shared".to_owned()),
                 (LABEL_OWNER_UID, owner_uid()),
+                (super::LABEL_STATE_DIR, super::state_dir_id()),
             ],
             true,
         )
@@ -1647,6 +1682,7 @@ mod docker_tests {
             (LABEL_REPOSITORY, repository.to_owned()),
             (LABEL_BACKEND, "redis".to_owned()),
             (LABEL_OWNER_UID, owner_uid()),
+            (super::LABEL_STATE_DIR, super::state_dir_id()),
             (LABEL_LIFETIME, "shared".to_owned()),
             (super::LABEL_SLOT, slot.to_owned()),
         ]
@@ -1778,6 +1814,7 @@ mod docker_tests {
                 (LABEL_FINGERPRINT, fingerprint.to_owned()),
                 (LABEL_LIFETIME, "shared".to_owned()),
                 (LABEL_OWNER_UID, uid.clone()),
+                (super::LABEL_STATE_DIR, super::state_dir_id()),
             ]
         };
         let prefix = format!("aster-test-lifecycle-{}", &repository[..8]);

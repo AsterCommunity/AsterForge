@@ -6,11 +6,14 @@ use aster_forge_test::{postgres::PostgresTestContainer, suite::TestContainerSuit
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
 fn unique_database_name(role: &str) -> String {
+    // The clock may only have microsecond resolution; the counter keeps parallel tests apart.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system clock should follow the Unix epoch")
         .as_nanos();
-    format!("forge_{role}_{}_{nonce}", std::process::id())
+    let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("forge_{role}_{}_{nonce}_{sequence}", std::process::id())
 }
 
 #[tokio::test]
@@ -241,4 +244,57 @@ async fn shared_and_dedicated_servers_keep_separate_template_state() {
     shared.ensure_schema_template(spec, build).await;
     assert_eq!(builds.load(Ordering::SeqCst), 2);
     shared.drop_shared_database(&resource).await;
+}
+
+#[tokio::test]
+async fn renamed_template_drops_the_previous_database() {
+    use aster_forge_test::fixture::SchemaFixtureSpec;
+    let container =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-template-rename")).await;
+    let fixture = format!("renamed-{}", unique_database_name("fixture"));
+    let first = unique_database_name("seed_v1");
+    let second = unique_database_name("seed_v2");
+    let build = |db: sea_orm::DatabaseConnection| async move {
+        db.execute_unprepared("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
+            .await
+            .unwrap();
+    };
+    for resource in [&first, &second] {
+        container
+            .ensure_schema_template(
+                SchemaFixtureSpec {
+                    fixture: &fixture,
+                    resource,
+                    fingerprint: "schema-v1",
+                    producer_version: "producer-v1",
+                },
+                build,
+            )
+            .await;
+    }
+
+    let admin = sea_orm::Database::connect(container.admin_url())
+        .await
+        .unwrap();
+    let exists = |name: String| {
+        let admin = &admin;
+        async move {
+            admin
+                .query_one_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT 1 FROM pg_database WHERE datname = $1",
+                    [name.into()],
+                ))
+                .await
+                .unwrap()
+                .is_some()
+        }
+    };
+    assert!(
+        !exists(first.clone()).await,
+        "the superseded template is dropped"
+    );
+    assert!(exists(second.clone()).await);
+    admin.close().await.unwrap();
+    container.drop_shared_database(&second).await;
 }

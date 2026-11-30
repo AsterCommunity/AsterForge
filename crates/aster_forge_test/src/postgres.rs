@@ -131,13 +131,12 @@ impl PostgresTestContainer {
     {
         use crate::fixture::{
             ServerTemplateScope, TemplateFixtureActions, TemplateFixtureSpec,
-            ensure_template_locked_at,
+            ensure_server_template,
         };
         assert_valid_database_name(spec.resource);
         let scope = ServerTemplateScope::new(&self.suite, &self.server, &spec);
-        ensure_template_locked_at(
-            &scope.lock_suite,
-            &scope.lock_key,
+        ensure_server_template(
+            &scope,
             TemplateFixtureSpec {
                 fixture: &scope.owner,
                 resource: spec.resource,

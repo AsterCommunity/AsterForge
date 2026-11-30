@@ -51,7 +51,7 @@ impl SmtpTestContainer {
             shm_size: None,
             // Clearing and counting messages act on the whole mailbox, so each suite gets its
             // own: a shared mailbox would let one suite's clear erase another suite's mail.
-            partition: Some(suite.name().to_owned()),
+            partition: Some(mailbox_partition(suite.name())),
         };
         let ports = ensure_shared(suite.checkout(), &spec, |ports: PublishedPorts| {
             let client = client.clone();
@@ -136,12 +136,29 @@ fn api_base_url(ports: &PublishedPorts) -> String {
     format!("http://127.0.0.1:{}", ports.host_port(API_PORT))
 }
 
+/// Bounded, readable partition id for a suite's mailbox.
+///
+/// Suite names are unbounded, but the partition becomes part of a container name and of the
+/// lifecycle lock file name; a prefix plus a hash of the full name keeps both short and unique.
+fn mailbox_partition(suite: &str) -> String {
+    let prefix = suite.chars().take(24).collect::<String>();
+    format!(
+        "{}-{}",
+        prefix.trim_end_matches('-'),
+        &crate::suite::stable_hash(suite.as_bytes())[..8]
+    )
+}
+
 /// Completes a minimal SMTP exchange: a `220` greeting, then `QUIT` answered by `221`.
 ///
 /// An accepted TCP connection alone is not readiness: the listener can accept before the SMTP
-/// service answers.
+/// service answers. The whole exchange is bounded in time and reply lines, so a server that
+/// keeps sending continuation lines cannot hold the blocking thread.
 fn smtp_greets(address: SocketAddr) -> bool {
     const STEP_TIMEOUT: Duration = Duration::from_secs(2);
+    const TOTAL_TIMEOUT: Duration = Duration::from_secs(5);
+    const MAX_REPLY_LINES: usize = 32;
+    let started = std::time::Instant::now();
     let Ok(stream) = TcpStream::connect_timeout(&address, STEP_TIMEOUT) else {
         return false;
     };
@@ -155,19 +172,58 @@ fn smtp_greets(address: SocketAddr) -> bool {
     };
     let mut reader = BufReader::new(stream);
     let mut reply = |code: &str| {
-        // Multiline replies use `code-`; the final line uses `code `.
         let mut line = String::new();
-        loop {
+        for _ in 0..MAX_REPLY_LINES {
+            if started.elapsed() >= TOTAL_TIMEOUT {
+                return false;
+            }
             line.clear();
-            match reader.read_line(&mut line) {
-                Ok(read) if read > 0 && line.starts_with(code) => {
-                    if line.as_bytes().get(3) != Some(&b'-') {
-                        return true;
-                    }
-                }
-                _ => return false,
+            if !matches!(reader.read_line(&mut line), Ok(read) if read > 0) {
+                return false;
+            }
+            match smtp_reply_line(&line, code) {
+                Some(true) => return true,
+                Some(false) => {}
+                None => return false,
             }
         }
+        false
     };
     reply("220") && writer.write_all(b"QUIT\r\n").is_ok() && reply("221")
+}
+
+/// Classifies one reply line for `code`: `Some(true)` for the final line (`220 ...` or a bare
+/// `220`), `Some(false)` for a continuation (`220-...`), and `None` for anything else.
+fn smtp_reply_line(line: &str, code: &str) -> Option<bool> {
+    let rest = line.strip_prefix(code)?;
+    match rest.as_bytes().first() {
+        Some(b'-') => Some(false),
+        Some(b' ' | b'\r' | b'\n') | None => Some(true),
+        Some(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mailbox_partition, smtp_reply_line};
+
+    #[test]
+    fn smtp_reply_lines_require_the_full_code_and_separator() {
+        assert_eq!(smtp_reply_line("220 mailpit ESMTP\r\n", "220"), Some(true));
+        assert_eq!(smtp_reply_line("220\r\n", "220"), Some(true));
+        assert_eq!(smtp_reply_line("220-first\r\n", "220"), Some(false));
+        assert_eq!(smtp_reply_line("220broken\r\n", "220"), None);
+        assert_eq!(smtp_reply_line("221 bye\r\n", "220"), None);
+    }
+
+    #[test]
+    fn mailbox_partitions_are_bounded_and_distinct() {
+        let long = "a".repeat(200);
+        let partition = mailbox_partition(&long);
+        assert!(partition.len() <= 33);
+        assert_ne!(partition, mailbox_partition(&"a".repeat(201)));
+        assert!(
+            mailbox_partition("asterdrive-multi-primary").starts_with("asterdrive-multi-primar")
+        );
+    }
 }

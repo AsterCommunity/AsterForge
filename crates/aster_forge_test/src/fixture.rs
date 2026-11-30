@@ -360,6 +360,7 @@ impl SuiteFixtureLock {
 ///
 /// Forge owns locking, fingerprint comparison, cleanup ordering, and atomic state publication.
 /// Products provide the resource probe, migration/seed builder, and cleanup operation.
+#[derive(Clone, Copy)]
 pub struct TemplateFixtureSpec<'a> {
     /// Product-defined fixture name used for the cross-process lock.
     pub fixture: &'a str,
@@ -510,8 +511,10 @@ where
     feature = "mysql-native-tls"
 ))]
 pub(crate) struct ServerTemplateScope {
-    pub(crate) lock_suite: TestContainerSuite,
-    pub(crate) lock_key: String,
+    lock_suite: TestContainerSuite,
+    server: String,
+    /// Records the logical template's current physical resource, to drop it on rename.
+    logical_key: String,
     pub(crate) owner: String,
 }
 
@@ -528,15 +531,87 @@ impl ServerTemplateScope {
         spec: &SchemaFixtureSpec<'_>,
     ) -> Self {
         assert_valid_fixture_name(spec.fixture);
+        let owner = format!("{}/{}", suite.name(), spec.fixture);
         Self {
             lock_suite: TestContainerSuite::with_checkout(
                 "aster-test-servers",
                 suite.checkout_arc(),
             ),
-            lock_key: format!("{server}-{}", spec.resource),
-            owner: format!("{}/{}", suite.name(), spec.fixture),
+            server: server.to_owned(),
+            logical_key: format!(
+                "{server}-template-{}",
+                crate::suite::stable_hash(owner.as_bytes())
+            ),
+            owner,
         }
     }
+
+    fn resource_key(&self, resource: &str) -> String {
+        format!("{}-{resource}", self.server)
+    }
+}
+
+/// Validates or rebuilds a database template on one server under its physical-name lock.
+///
+/// The logical template (`suite/fixture`) also records its current resource. When the product
+/// renames the template, the previous database on the same server is dropped, but only while
+/// its own state still names this owner, so a resource another suite took over is never hit.
+/// Lock order is always logical then physical.
+///
+/// # Panics
+/// Panics on an ownership conflict, corrupt state, or failed lock/state filesystem operations.
+#[cfg(any(
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+pub(crate) async fn ensure_server_template<Check, CheckFut, Build, BuildFut, Cleanup, CleanupFut>(
+    scope: &ServerTemplateScope,
+    spec: TemplateFixtureSpec<'_>,
+    actions: TemplateFixtureActions<Check, Build, Cleanup>,
+) -> String
+where
+    Check: Fn(String) -> CheckFut,
+    CheckFut: std::future::Future<Output = bool>,
+    Build: FnOnce() -> BuildFut,
+    BuildFut: std::future::Future<Output = String>,
+    Cleanup: Fn(String) -> CleanupFut,
+    CleanupFut: std::future::Future<Output = ()>,
+{
+    let logical = SuiteFixtureLock::acquire_async(&scope.lock_suite, &scope.logical_key).await;
+    if let Some(previous) = logical.load()
+        && previous.resource() != spec.resource
+        && previous.container_identity() == spec.container_identity
+    {
+        let old = SuiteFixtureLock::acquire_async(
+            &scope.lock_suite,
+            &scope.resource_key(previous.resource()),
+        )
+        .await;
+        if old
+            .load()
+            .is_none_or(|state| state.fixture() == spec.fixture)
+        {
+            (actions.cleanup)(previous.resource().to_owned()).await;
+            old.clear();
+        }
+    }
+    let resource = ensure_template_locked_at(
+        &scope.lock_suite,
+        &scope.resource_key(spec.resource),
+        spec,
+        actions,
+    )
+    .await;
+    logical.publish(&SuiteFixtureState::new(
+        spec.fixture,
+        spec.container_identity,
+        spec.fingerprint,
+        &resource,
+        spec.producer_version,
+    ));
+    resource
 }
 
 fn assert_valid_fixture_name(name: &str) {
