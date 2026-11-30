@@ -35,6 +35,12 @@
 
 ### Changed
 
+- **Dependencies** — Update `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620,
+  AVX-512 backend scalar multiplication bug, reached through
+  `openidconnect`), raise `ipnet` to 2.12.3 and the release tool's
+  `toml_edit` to 0.25.21, and refresh both lock files to the newest
+  compatible versions. `generic-array` and `matchit` stay behind because of
+  the MSRV and axum's exact pin.
 - **Commit outcome classification (behavior)** — `transaction::commit` and
   `with_transaction` now report a commit failure that is not known to have
   rolled back as `DbError::CommitOutcomeUnknown`, like `with_transaction_retry`
