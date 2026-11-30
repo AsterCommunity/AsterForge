@@ -415,6 +415,39 @@ where
     CleanupFut: std::future::Future<Output = ()>,
 {
     assert_valid_fixture_name(spec.fixture);
+    ensure_template_locked_at(suite, spec.fixture, spec, actions).await
+}
+
+/// [`ensure_template_locked`] with an explicit lock scope.
+///
+/// `lock_suite` and `lock_key` select the lock and state file; `spec.fixture` is recorded as
+/// the owner. Database containers lock per server and physical resource name, so suites that
+/// share a server serialize on the same database. A state owned by another fixture is a naming
+/// conflict: it is reported instead of dropping the other owner's resource.
+///
+/// # Panics
+/// Panics on an ownership conflict, corrupt state, or failed lock/state filesystem operations.
+pub(crate) async fn ensure_template_locked_at<
+    Check,
+    CheckFut,
+    Build,
+    BuildFut,
+    Cleanup,
+    CleanupFut,
+>(
+    lock_suite: &TestContainerSuite,
+    lock_key: &str,
+    spec: TemplateFixtureSpec<'_>,
+    actions: TemplateFixtureActions<Check, Build, Cleanup>,
+) -> String
+where
+    Check: Fn(String) -> CheckFut,
+    CheckFut: std::future::Future<Output = bool>,
+    Build: FnOnce() -> BuildFut,
+    BuildFut: std::future::Future<Output = String>,
+    Cleanup: Fn(String) -> CleanupFut,
+    CleanupFut: std::future::Future<Output = ()>,
+{
     let expected = SuiteFixtureState::new(
         spec.fixture,
         spec.container_identity,
@@ -422,8 +455,17 @@ where
         spec.resource,
         spec.producer_version,
     );
-    let lock = SuiteFixtureLock::acquire_async(suite, spec.fixture).await;
+    let lock = SuiteFixtureLock::acquire_async(lock_suite, lock_key).await;
     if let Some(state) = lock.load() {
+        assert_eq!(
+            state.fixture(),
+            spec.fixture,
+            "fixture resource {} is owned by fixture {:?}; fixture {:?} must use a different \
+             resource name",
+            spec.resource,
+            state.fixture(),
+            spec.fixture
+        );
         if state.matches(
             spec.fixture,
             spec.container_identity,
@@ -453,6 +495,48 @@ where
     );
     lock.publish(&expected);
     resource
+}
+
+/// Lock scope of a database schema template on one server.
+///
+/// Suites of a checkout share database servers, so template locks and state are keyed by the
+/// server (its stable slot, or the dedicated container name) and the physical database name,
+/// not by suite. The owner `suite/fixture` is recorded so another suite reusing the same
+/// physical name gets a conflict instead of silently dropping the first suite's template.
+#[cfg(any(
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+pub(crate) struct ServerTemplateScope {
+    pub(crate) lock_suite: TestContainerSuite,
+    pub(crate) lock_key: String,
+    pub(crate) owner: String,
+}
+
+#[cfg(any(
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+impl ServerTemplateScope {
+    pub(crate) fn new(
+        suite: &TestContainerSuite,
+        server: &str,
+        spec: &SchemaFixtureSpec<'_>,
+    ) -> Self {
+        assert_valid_fixture_name(spec.fixture);
+        Self {
+            lock_suite: TestContainerSuite::with_checkout(
+                "aster-test-servers",
+                suite.checkout_arc(),
+            ),
+            lock_key: format!("{server}-{}", spec.resource),
+            owner: format!("{}/{}", suite.name(), spec.fixture),
+        }
+    }
 }
 
 fn assert_valid_fixture_name(name: &str) {

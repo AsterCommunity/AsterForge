@@ -16,7 +16,9 @@
   test process or a held lock always protects a container. Last use is kept
   in a per-user sidecar state file because Docker labels are immutable. Every
   test container carries uniform `com.astercosm.test.*` labels, and the
-  crate docs give a one-line manual cleanup command.
+  crate docs give a one-line manual cleanup command. Process liveness is
+  three-state (exited, running, unknown) with a real Windows check, and only
+  confirmed exits release registrations or allow a container to be recreated.
 
 - **Transaction side effects** — `transaction::with_effects` runs a transaction
   whose callback records side effects in a product-owned `TransactionEffects`
@@ -58,7 +60,14 @@
   `PostgresTestContainer::start_dedicated` / `MysqlTestContainer::start_dedicated`.
   `TestContainerSuite::container_name` and the `SharedContainerEndpoint` cache
   are removed; MySQL receives its table-definition cache and connection limit
-  as server arguments. In-workspace callers are migrated.
+  as server arguments. Mailpit stays one container per suite, because clearing
+  and counting act on the whole mailbox. `ensure_schema_template` locks per
+  server and physical database name and records the owning suite and fixture,
+  so a second suite reusing a template name gets a conflict instead of
+  dropping the first suite's template. `wait::wait_until` now cancels a check
+  still pending at the deadline instead of letting it succeed late.
+  In-workspace callers are migrated; AsterDrive and AsterYggdrasil need the
+  small test changes tracked in their issues.
 - **Test crate release intent** — Advance `aster_forge_test` from
   `0.1.0-alpha.5` to `0.1.0-alpha.6` and sync the workspace pin and
   `Cargo.lock`. Only dev-dependencies depend on it, so no runtime crate

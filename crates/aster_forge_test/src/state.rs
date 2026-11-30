@@ -164,13 +164,14 @@ impl SharedContainerState {
                 let recorded_execution_id = self.execution_id_by_pid.get(pid).map(String::as_str);
                 let reused_by_current_process =
                     *pid == current_pid && recorded_execution_id != current_execution_id;
-                let is_running = process_is_running(*pid);
+                // Only a confirmed exit releases resources; an unknown state keeps them.
+                let exited = !process_state(*pid).may_be_running();
                 let deferred_from_current_execution = defer_current_execution
-                    && !is_running
+                    && exited
                     && current_execution_id.is_some()
                     && recorded_execution_id == current_execution_id;
 
-                reused_by_current_process || (!is_running && !deferred_from_current_execution)
+                reused_by_current_process || (exited && !deferred_from_current_execution)
             })
             .collect::<Vec<_>>();
         let orphaned = stale_pids
@@ -387,35 +388,85 @@ fn current_execution_id() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-pub(crate) fn process_is_running(pid: u32) -> bool {
+/// Liveness of a registered test process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProcessState {
+    /// The process is confirmed to have exited; its registrations can be released.
+    Exited,
+    /// The process exists.
+    Running,
+    /// Liveness could not be determined; callers must treat the process as possibly alive.
+    Unknown,
+}
+
+impl ProcessState {
+    /// Whether the process may still use resources: running or unknown.
+    pub(crate) fn may_be_running(self) -> bool {
+        self != Self::Exited
+    }
+}
+
+pub(crate) fn process_state(pid: u32) -> ProcessState {
     if pid == std::process::id() {
-        return true;
+        return ProcessState::Running;
     }
 
     // `kill` reserves zero and negative values for process-group or broadcast semantics. Some
     // implementations parse values above `i32::MAX` into a signed `pid_t` (for example,
     // `u32::MAX` becomes `-1`), which can make an invalid state-file entry look alive.
     if pid == 0 || i32::try_from(pid).is_err() {
-        return false;
+        return ProcessState::Exited;
     }
 
-    platform_process_is_running(pid)
+    platform_process_state(pid)
 }
 
 #[cfg(unix)]
-fn platform_process_is_running(pid: u32) -> bool {
-    std::process::Command::new("/bin/kill")
-        .arg("-0")
-        .arg(pid.to_string())
-        .output()
-        .is_ok_and(|output| output.status.success())
+fn platform_process_state(pid: u32) -> ProcessState {
+    let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return ProcessState::Exited;
+    };
+    match rustix::process::test_kill_process(pid) {
+        // EPERM means the process exists but belongs to another user.
+        Ok(()) | Err(rustix::io::Errno::PERM) => ProcessState::Running,
+        Err(rustix::io::Errno::SRCH) => ProcessState::Exited,
+        Err(_) => ProcessState::Unknown,
+    }
 }
 
-#[cfg(not(unix))]
-fn platform_process_is_running(pid: u32) -> bool {
-    // Without a portable liveness probe, assume processes are alive so entries are kept.
-    let _ = pid;
-    true
+#[cfg(windows)]
+fn platform_process_state(pid: u32) -> ProcessState {
+    // `tasklist` ships with every supported Windows version and exits successfully whether or
+    // not the PID exists; a CSV row quoting the PID means it is running.
+    let Ok(output) = std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output()
+    else {
+        return ProcessState::Unknown;
+    };
+    if !output.status.success() {
+        return ProcessState::Unknown;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let quoted = format!("\"{pid}\"");
+    if stdout
+        .lines()
+        .any(|line| line.split(',').nth(1) == Some(quoted.as_str()))
+    {
+        ProcessState::Running
+    } else if stdout.trim().is_empty() || stdout.contains("INFO:") {
+        ProcessState::Exited
+    } else {
+        ProcessState::Unknown
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn platform_process_state(_pid: u32) -> ProcessState {
+    ProcessState::Unknown
 }
 
 #[cfg(test)]
@@ -462,6 +513,27 @@ mod tests {
 
         state.forget_shared_resource("schema_template");
         assert_eq!(state.shared_resources(), [] as [String; 0]);
+    }
+
+    #[test]
+    fn process_state_distinguishes_running_and_exited_processes() {
+        use super::{ProcessState, process_state};
+        assert_eq!(process_state(std::process::id()), ProcessState::Running);
+        assert_eq!(process_state(0), ProcessState::Exited);
+        assert_eq!(process_state(u32::MAX), ProcessState::Exited);
+
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "sh" })
+            .args(if cfg!(windows) {
+                ["/C", "exit"]
+            } else {
+                ["-c", "exit"]
+            })
+            .spawn()
+            .expect("short-lived child should spawn");
+        let pid = child.id();
+        child.wait().expect("child should exit");
+        assert_eq!(process_state(pid), ProcessState::Exited);
+        assert!(ProcessState::Unknown.may_be_running());
     }
 
     #[test]

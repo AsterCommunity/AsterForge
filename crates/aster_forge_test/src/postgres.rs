@@ -5,7 +5,9 @@
 //! connection retry, and teardown mechanics.
 
 use crate::database::connect_with_retry;
-use crate::lifecycle::{ContainerSpec, PublishedPorts, ensure_shared, start_dedicated};
+use crate::lifecycle::{
+    ContainerSpec, PublishedPorts, ensure_shared, shared_container_slot, start_dedicated,
+};
 use crate::state::{ContainerLease, ContainerStateLock};
 use crate::suite::TestContainerSuite;
 use sea_orm::{ConnectionTrait, DatabaseConnection};
@@ -20,6 +22,8 @@ const POSTGRES_PORT: u16 = 5432;
 pub struct PostgresTestContainer {
     admin_url: String,
     suite: TestContainerSuite,
+    /// Stable server scope for fixture state: the shared slot or the dedicated container name.
+    server: String,
     service: &'static str,
     _container: Option<ContainerAsync<GenericImage>>,
     _lease: ContainerLease,
@@ -55,8 +59,10 @@ impl PostgresTestContainer {
     /// or connection shutdown fails.
     pub async fn start(suite: &TestContainerSuite) -> Self {
         let stale_resources = register_and_prune(suite, "postgres");
-        let ports = ensure_shared(suite.checkout(), &postgres_spec(), probe_postgres).await;
-        Self::attach(suite, "postgres", &ports, None, &stale_resources).await
+        let spec = postgres_spec();
+        let ports = ensure_shared(suite.checkout(), &spec, probe_postgres).await;
+        let server = shared_container_slot(suite.checkout(), &spec);
+        Self::attach(suite, "postgres", &ports, (server, None), &stale_resources).await
     }
 
     /// Starts a `PostgreSQL` server owned by this handle and removed when it drops.
@@ -69,13 +75,13 @@ impl PostgresTestContainer {
     /// Panics when shared state, Docker, container startup, or readiness fails.
     pub async fn start_dedicated(suite: &TestContainerSuite) -> Self {
         let stale_resources = register_and_prune(suite, "postgres-dedicated");
-        let (container, ports) =
+        let (container, ports, server) =
             start_dedicated(suite.checkout(), &postgres_spec(), probe_postgres).await;
         Self::attach(
             suite,
             "postgres-dedicated",
             &ports,
-            Some(container),
+            (server, Some(container)),
             &stale_resources,
         )
         .await
@@ -85,12 +91,13 @@ impl PostgresTestContainer {
         suite: &TestContainerSuite,
         service: &'static str,
         ports: &PublishedPorts,
-        container: Option<ContainerAsync<GenericImage>>,
+        (server, container): (String, Option<ContainerAsync<GenericImage>>),
         stale_resources: &[String],
     ) -> Self {
         let fixture = Self {
             admin_url: admin_url(ports),
             suite: suite.clone(),
+            server,
             service,
             _container: container,
             _lease: ContainerLease::new(suite.clone(), service),
@@ -122,12 +129,17 @@ impl PostgresTestContainer {
         F: FnOnce(sea_orm::DatabaseConnection) -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
-        use crate::fixture::{TemplateFixtureActions, TemplateFixtureSpec, ensure_template_locked};
+        use crate::fixture::{
+            ServerTemplateScope, TemplateFixtureActions, TemplateFixtureSpec,
+            ensure_template_locked_at,
+        };
         assert_valid_database_name(spec.resource);
-        ensure_template_locked(
-            &self.suite,
+        let scope = ServerTemplateScope::new(&self.suite, &self.server, &spec);
+        ensure_template_locked_at(
+            &scope.lock_suite,
+            &scope.lock_key,
             TemplateFixtureSpec {
-                fixture: spec.fixture,
+                fixture: &scope.owner,
                 resource: spec.resource,
                 container_identity: self.container_identity(),
                 fingerprint: spec.fingerprint,
@@ -338,6 +350,7 @@ fn postgres_spec() -> ContainerSpec {
         .collect(),
         cmd: Vec::new(),
         shm_size: Some(POSTGRES_TEST_SHM_SIZE_BYTES),
+        partition: None,
     }
 }
 
@@ -485,7 +498,7 @@ mod tests {
     #[tokio::test]
     async fn postgres_container_exposes_configured_shared_memory() {
         let suite = TestContainerSuite::new("forge-postgres-shm");
-        let (container, _ports) =
+        let (container, _ports, _name) =
             crate::lifecycle::start_dedicated(suite.checkout(), &postgres_spec(), probe_postgres)
                 .await;
         let mut command = container

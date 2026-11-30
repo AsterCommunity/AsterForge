@@ -162,3 +162,83 @@ async fn postgres_schema_fixture_reuses_rebuilds_and_recovers_missing_database()
     container.drop_shared_database(&resource).await;
     SuiteFixtureLock::acquire(&suite, spec.fixture).clear();
 }
+
+#[tokio::test]
+async fn suites_sharing_a_server_cannot_drop_each_others_template() {
+    use aster_forge_test::fixture::SchemaFixtureSpec;
+    let first = PostgresTestContainer::start(&TestContainerSuite::new("forge-test-owner-a")).await;
+    let second = PostgresTestContainer::start(&TestContainerSuite::new("forge-test-owner-b")).await;
+    let resource = unique_database_name("owned");
+    let spec = SchemaFixtureSpec {
+        fixture: "owned-template",
+        resource: &resource,
+        fingerprint: "schema-v1",
+        producer_version: "producer-v1",
+    };
+    first
+        .ensure_schema_template(spec, |db| async move {
+            db.execute_unprepared("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
+                .await
+                .unwrap();
+        })
+        .await;
+
+    // Same physical name from another suite: a reported conflict, not a dropped template.
+    let conflicting = resource.clone();
+    let conflict = tokio::spawn(async move {
+        second
+            .ensure_schema_template(
+                SchemaFixtureSpec {
+                    fixture: "owned-template",
+                    resource: &conflicting,
+                    fingerprint: "schema-v1",
+                    producer_version: "producer-v1",
+                },
+                |_| async {},
+            )
+            .await
+    })
+    .await;
+    assert!(conflict.is_err_and(|error| error.is_panic()));
+
+    let clone = first
+        .create_database_from_template(&unique_database_name("owned_clone"), &resource)
+        .await;
+    let connection = clone.connect().await;
+    connection
+        .execute_unprepared("SELECT id FROM marker")
+        .await
+        .expect("the first suite's template must survive the conflict");
+    connection.close().await.expect("connection should close");
+    clone.cleanup().await;
+    first.drop_shared_database(&resource).await;
+}
+
+#[tokio::test]
+async fn shared_and_dedicated_servers_keep_separate_template_state() {
+    use aster_forge_test::fixture::SchemaFixtureSpec;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let suite = TestContainerSuite::new("forge-test-template-servers");
+    let shared = PostgresTestContainer::start(&suite).await;
+    let dedicated = PostgresTestContainer::start_dedicated(&suite).await;
+    let resource = unique_database_name("per_server");
+    let spec = SchemaFixtureSpec {
+        fixture: "per-server-template",
+        resource: &resource,
+        fingerprint: "schema-v1",
+        producer_version: "producer-v1",
+    };
+    let builds = &AtomicUsize::new(0);
+    let build = |db: sea_orm::DatabaseConnection| async move {
+        builds.fetch_add(1, Ordering::SeqCst);
+        db.execute_unprepared("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
+            .await
+            .unwrap();
+    };
+    shared.ensure_schema_template(spec, build).await;
+    dedicated.ensure_schema_template(spec, build).await;
+    // The dedicated build must not have invalidated the shared server's template.
+    shared.ensure_schema_template(spec, build).await;
+    assert_eq!(builds.load(Ordering::SeqCst), 2);
+    shared.drop_shared_database(&resource).await;
+}

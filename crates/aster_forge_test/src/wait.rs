@@ -1,12 +1,15 @@
 //! Readiness polling helpers for integration tests.
 
 use std::future::Future;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 /// Polls `check` until it returns `true` or `timeout` elapses.
 ///
-/// Returns whether the condition was observed before the deadline. A final attempt is made
-/// after the last sleep when the deadline passes between attempts.
+/// Returns whether the condition was observed before the deadline. Each check runs with the
+/// remaining budget: a check still pending at the deadline is cancelled and counts as a
+/// failure, so a slow probe can never extend the wait or succeed late. A check that completes
+/// immediately is still attempted once after a sleep that ends at the deadline.
 pub async fn wait_until<F, Fut>(timeout: Duration, interval: Duration, mut check: F) -> bool
 where
     F: FnMut() -> Fut,
@@ -14,13 +17,16 @@ where
 {
     let deadline = Instant::now() + timeout;
     loop {
-        if check().await {
-            return true;
+        match tokio::time::timeout_at(deadline, check()).await {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(_) => return false,
         }
-        if Instant::now() >= deadline {
+        let now = Instant::now();
+        if now >= deadline {
             return false;
         }
-        tokio::time::sleep(interval).await;
+        tokio::time::sleep(interval.min(deadline - now)).await;
     }
 }
 
@@ -47,6 +53,23 @@ mod tests {
 
         assert!(ready);
         assert!(attempts.load(Ordering::SeqCst) >= 3);
+    }
+
+    #[tokio::test]
+    async fn wait_until_cancels_a_check_still_pending_at_the_deadline() {
+        let started = std::time::Instant::now();
+        let ready = wait_until(
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+            || async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                true
+            },
+        )
+        .await;
+
+        assert!(!ready, "a late success must not count");
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[tokio::test]

@@ -6,7 +6,9 @@
 //! stale databases are pruned on later runs.
 
 use crate::database::connect_with_retry;
-use crate::lifecycle::{ContainerSpec, PublishedPorts, ensure_shared, start_dedicated};
+use crate::lifecycle::{
+    ContainerSpec, PublishedPorts, ensure_shared, shared_container_slot, start_dedicated,
+};
 use crate::state::{ContainerLease, ContainerStateLock};
 use crate::suite::TestContainerSuite;
 use sea_orm::ConnectionTrait;
@@ -28,6 +30,8 @@ pub const MYSQL_TEST_MAX_CONNECTIONS: u64 = 1_024;
 pub struct MysqlTestContainer {
     root_url: String,
     suite: TestContainerSuite,
+    /// Stable server scope for fixture state: the shared slot or the dedicated container name.
+    server: String,
     service: &'static str,
     stale_resources: Vec<String>,
     _container: Option<ContainerAsync<GenericImage>>,
@@ -49,8 +53,10 @@ impl MysqlTestContainer {
     /// Panics when shared state, Docker, container startup, or readiness fails.
     pub async fn start(suite: &TestContainerSuite) -> Self {
         let stale_resources = register_and_prune(suite, "mysql");
-        let ports = ensure_shared(suite.checkout(), &mysql_spec(), probe_mysql).await;
-        Self::attach(suite, "mysql", &ports, None, stale_resources)
+        let spec = mysql_spec();
+        let ports = ensure_shared(suite.checkout(), &spec, probe_mysql).await;
+        let server = shared_container_slot(suite.checkout(), &spec);
+        Self::attach(suite, "mysql", &ports, (server, None), stale_resources)
     }
 
     /// Starts a `MySQL` server owned by this handle and removed when it drops.
@@ -63,13 +69,13 @@ impl MysqlTestContainer {
     /// Panics when shared state, Docker, container startup, or readiness fails.
     pub async fn start_dedicated(suite: &TestContainerSuite) -> Self {
         let stale_resources = register_and_prune(suite, "mysql-dedicated");
-        let (container, ports) =
+        let (container, ports, server) =
             start_dedicated(suite.checkout(), &mysql_spec(), probe_mysql).await;
         Self::attach(
             suite,
             "mysql-dedicated",
             &ports,
-            Some(container),
+            (server, Some(container)),
             stale_resources,
         )
     }
@@ -78,12 +84,13 @@ impl MysqlTestContainer {
         suite: &TestContainerSuite,
         service: &'static str,
         ports: &PublishedPorts,
-        container: Option<ContainerAsync<GenericImage>>,
+        (server, container): (String, Option<ContainerAsync<GenericImage>>),
         stale_resources: Vec<String>,
     ) -> Self {
         Self {
             root_url: root_url(ports.host_port(MYSQL_PORT)),
             suite: suite.clone(),
+            server,
             service,
             stale_resources,
             _container: container,
@@ -114,12 +121,17 @@ impl MysqlTestContainer {
         F: FnOnce(sea_orm::DatabaseConnection) -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
-        use crate::fixture::{TemplateFixtureActions, TemplateFixtureSpec, ensure_template_locked};
+        use crate::fixture::{
+            ServerTemplateScope, TemplateFixtureActions, TemplateFixtureSpec,
+            ensure_template_locked_at,
+        };
         assert_valid_database_name(spec.resource);
-        ensure_template_locked(
-            &self.suite,
+        let scope = ServerTemplateScope::new(&self.suite, &self.server, &spec);
+        ensure_template_locked_at(
+            &scope.lock_suite,
+            &scope.lock_key,
             TemplateFixtureSpec {
-                fixture: spec.fixture,
+                fixture: &scope.owner,
                 resource: spec.resource,
                 container_identity: self.container_identity(),
                 fingerprint: spec.fingerprint,
@@ -284,6 +296,7 @@ fn mysql_spec() -> ContainerSpec {
             format!("--max-connections={MYSQL_TEST_MAX_CONNECTIONS}"),
         ],
         shm_size: None,
+        partition: None,
     }
 }
 

@@ -56,7 +56,7 @@ impl AuthenticatedRedisTestContainer {
             ],
             ..shared_redis_spec()
         };
-        let (container, ports) = start_dedicated(
+        let (container, ports, _name) = start_dedicated(
             &CheckoutIdentity::current(),
             &spec,
             |ports: PublishedPorts| {
@@ -117,7 +117,7 @@ impl DedicatedRedisTestContainer {
     /// Panics when a host port cannot be reserved, the container cannot start, or Redis does
     /// not become ready.
     pub async fn start() -> Self {
-        let (container, ports) = start_dedicated(
+        let (container, ports, _name) = start_dedicated(
             &CheckoutIdentity::current(),
             &shared_redis_spec(),
             probe_redis_ports,
@@ -170,6 +170,7 @@ pub(crate) fn shared_redis_spec() -> ContainerSpec {
         env: Vec::new(),
         cmd: Vec::new(),
         shm_size: None,
+        partition: None,
     }
 }
 

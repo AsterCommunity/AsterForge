@@ -5,12 +5,17 @@ use std::sync::{Arc, OnceLock};
 
 /// Identity of a test suite that namespaces shared container state.
 ///
-/// Containers are shared by every suite of one checkout: each backend (`PostgreSQL`, `MySQL`,
-/// Redis, Mailpit) runs one reusable container per checkout. The suite name namespaces the
-/// process registry, per-test resources, and fixture state kept for that shared container, so
-/// several suites of one checkout can use the same server without clearing each other's
-/// resources. Parallel checkouts (for example git worktrees) of one repository get separate
-/// containers, keyed by the checkout root that holds `Cargo.lock`.
+/// `PostgreSQL`, `MySQL`, and Redis run one reusable container per checkout, shared by every
+/// suite of that checkout. The suite name namespaces the process registry and its per-process
+/// resources, so a suite only reclaims what its own exited processes left behind. Physical
+/// names inside a shared server are not namespaced: per-test databases and Redis keys must be
+/// unique within the checkout, and schema templates are locked per server and physical name,
+/// so a second suite reusing a template name gets an ownership conflict instead of dropping the
+/// first suite's template.
+///
+/// Mailpit is the exception: clearing and counting act on a whole mailbox, so each suite gets
+/// its own Mailpit container. Parallel checkouts (for example git worktrees) of one repository
+/// get separate containers, keyed by the checkout root that holds `Cargo.lock`.
 #[derive(Debug, Clone)]
 pub struct TestContainerSuite {
     name: String,
@@ -100,6 +105,16 @@ impl TestContainerSuite {
     ))]
     pub(crate) fn checkout(&self) -> &CheckoutIdentity {
         &self.checkout
+    }
+
+    #[cfg(any(
+        feature = "postgres",
+        feature = "postgres-native-tls",
+        feature = "mysql",
+        feature = "mysql-native-tls"
+    ))]
+    pub(crate) fn checkout_arc(&self) -> Arc<CheckoutIdentity> {
+        self.checkout.clone()
     }
 
     pub(crate) fn lock_path(&self, service: &str) -> PathBuf {
