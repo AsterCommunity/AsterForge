@@ -9,21 +9,19 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain*'
-      - '.cargo/**'
       - 'scripts/**'
       - 'tools/forge-release/**'
       - 'release-plan.json'
       - '.github/actions/sync-forge-dependencies/**'
       - '.github/workflows/**'
   pull_request:
-    branches: [master, develop]
+    branches: [master]
     paths:
       - 'crates/**'
       - 'templates/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain*'
-      - '.cargo/**'
       - 'scripts/**'
       - 'tools/forge-release/**'
       - 'release-plan.json'
