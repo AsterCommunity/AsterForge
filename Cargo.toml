@@ -72,7 +72,7 @@ aster_forge_cloud_files_core = { path = "crates/aster_forge_cloud_files/core", v
 aster_forge_config = { path = "crates/aster_forge_config", version = "=0.1.0-alpha.4" }
 aster_forge_config_macros = { path = "crates/aster_forge_config_macros", version = "=0.1.0-alpha.2" }
 aster_forge_crypto = { path = "crates/aster_forge_crypto", version = "=0.1.0-alpha.4" }
-aster_forge_db = { path = "crates/aster_forge_db", version = "=0.1.0-alpha.5", default-features = false }
+aster_forge_db = { path = "crates/aster_forge_db", version = "=0.1.0-alpha.6", default-features = false }
 aster_forge_events = { path = "crates/aster_forge_events", version = "=0.1.0-alpha.4" }
 aster_forge_http = { path = "crates/aster_forge_http", version = "=0.1.0-alpha.4" }
 aster_forge_mail = { path = "crates/aster_forge_mail", version = "=0.1.0-alpha.4", default-features = false }

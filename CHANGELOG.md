@@ -42,7 +42,10 @@
   could not tell a possibly committed transaction apart. Only deadlocks and
   serialization failures stay classified database errors.
 - **DB crate release intent** — Advance `aster_forge_db` from `0.1.0-alpha.5`
-  to `0.1.0-alpha.6`; the release sync updates its in-workspace consumers.
+  to `0.1.0-alpha.6` and its only runtime dependent `aster_forge_audit` from
+  `0.1.0-alpha.5` to `0.1.0-alpha.6` (it pins the database crate exactly), and
+  sync the workspace pin and `Cargo.lock`. No other in-workspace crate depends
+  on either.
 - **Actix rate limiting (breaking)** — Replace the GPL-licensed `actix-governor`
   adapter with Forge's `governor`-backed `RateLimitKeyExtractor`, shared
   `RateLimiterConfig` and Actix middleware. Migrate callers to the new helper
