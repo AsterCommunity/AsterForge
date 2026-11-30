@@ -6,6 +6,13 @@
 //! builds, and a single `stats` API that reports either tracked system
 //! allocation counters or jemalloc counters depending on enabled features.
 #![cfg_attr(
+    not(feature = "jemalloc"),
+    expect(
+        unsafe_code,
+        reason = "The tracking allocator must implement the unsafe `GlobalAlloc` trait and forward raw pointers to `System`; the allocator contract has no safe form."
+    )
+)]
+#![cfg_attr(
     not(test),
     deny(
         clippy::unwrap_used,

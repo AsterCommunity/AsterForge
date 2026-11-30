@@ -1,4 +1,8 @@
 //! macOS bridge `FFI` buffer ownership, identifier round-trip, and rejection contracts.
+#![expect(
+    unsafe_code,
+    reason = "These tests exercise the `unsafe extern \"C\"` ABI exactly as the Swift shell calls it, including raw buffer and pointer handling."
+)]
 
 use std::ptr;
 

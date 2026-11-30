@@ -1,4 +1,8 @@
 //! Windows-only CFAPI callback connection and trampoline ownership.
+#![expect(
+    unsafe_code,
+    reason = "CFAPI callback registration and `extern \"system\"` trampolines receive raw callback structures and opaque context pointers from the OS and must reconstruct owned state from them."
+)]
 
 use std::{
     ffi::{OsStr, OsString, c_void},

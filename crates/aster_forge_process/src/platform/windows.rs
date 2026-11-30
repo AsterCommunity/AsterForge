@@ -1,4 +1,8 @@
 //! Windows Job Object backend with an active-process cleanup barrier.
+#![expect(
+    unsafe_code,
+    reason = "Job Object, toolhelp thread snapshot and thread resume use Win32 FFI, `OwnedHandle` needs manual Send/Sync, and process-wrap's `try_inner_child_mut` is unsafe; the `windows` crate exposes these calls as unsafe."
+)]
 
 use crate::ProcessSpec;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, CommandWrapper, KillOnDrop};

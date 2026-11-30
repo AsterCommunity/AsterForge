@@ -1,4 +1,8 @@
 //! Windows-only CFAPI calls.
+#![expect(
+    unsafe_code,
+    reason = "Direct Windows Cloud Files API (CFAPI) FFI calls; the `windows` crate exposes them as unsafe functions taking raw pointers and handles."
+)]
 
 use std::{ffi::OsStr, mem::size_of, os::windows::ffi::OsStrExt, path::Path};
 

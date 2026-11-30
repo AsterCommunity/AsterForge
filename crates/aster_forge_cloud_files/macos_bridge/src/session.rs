@@ -1,4 +1,8 @@
 //! Extension-instance lifecycle and non-cloneable accepted-request leases.
+#![expect(
+    unsafe_code,
+    reason = "Session and request-lease handles cross the C ABI as raw pointers; reconstructing them with `Arc::from_raw`/`Box::from_raw` is the ownership-transfer half of the FFI boundary."
+)]
 
 use std::{
     fmt,
