@@ -10,7 +10,7 @@
 - `DbHandles` 管理读写连接并在 shutdown 时关闭。
 - transient 数据库错误重试。
 - SeaORM 查询分页、排序、全文搜索条件复用。
-- 事务 helper。
+- 事务 helper：提交副作用（`with_effects`）、读快照（`with_read_snapshot`）、与后端无关的加锁读取（`lock::LockingSelect`）。
 - 多实例 runtime lease 的默认数据库表和 store。
 - 多实例 scheduled task catalog 的默认数据库表和 store。
 - system config 的默认数据库表、唯一索引、实体和 store。
@@ -797,6 +797,143 @@ let file = transaction::with_transaction_retry(
 被误标为结果不确定。Forge 只提供事务机械层和错误分类，具体后端、重试种类、清理策略仍
 由产品决定。
 
+所有提交入口（`commit`、`with_transaction`、`with_transaction_retry`、`with_effects`）对提交
+失败使用同一分类：只有驱动错误能证明服务端已经回滚（死锁、序列化失败）时返回带分类的普通
+数据库错误，其余一律返回 `DbError::CommitOutcomeUnknown`。
+
+### 提交副作用
+
+模块：`transaction`（`with_effects`、`TransactionEffects`、`TransactionOutcome`）
+
+缓存失效、reload 广播、外部对象删除这类数据库之外的副作用，不要写在 `with_transaction(..).await?`
+之后：提交结果未知时 `?` 会直接返回，失效被跳过，而事务可能已经提交。改为在事务里登记，由
+Forge 按真实结局执行：
+
+```rust,ignore
+struct Effects { cache: Cache, storage: Storage, hashes: Vec<String>, blobs: Vec<i64> }
+
+impl transaction::TransactionEffects for Effects {
+    async fn finish(self, outcome: transaction::TransactionOutcome) {
+        if outcome.may_have_committed() {
+            // 幂等的后续动作：提交成功或结果未知都执行
+            for hash in &self.hashes { self.cache.invalidate(hash).await; }
+        }
+        if outcome.is_committed() {
+            // 不可逆的后续动作：只在确认提交后执行，其余交给持久化清理路径
+            for blob in &self.blobs { self.storage.release(*blob).await; }
+        }
+    }
+}
+
+let deleted = transaction::with_effects(db, Effects::new(state), async |txn, effects| {
+    asset_repo::delete_on(txn, effects, id).await
+})
+.await?;
+```
+
+规则：
+
+- `finish` 对每次跑完的 `with_effects` 恰好执行一次，参数是 `Committed`、`CommitOutcomeUnknown`
+  或 `RolledBack`。begin 失败、回调失败、已确认回滚的提交失败都是 `RolledBack`。
+- 收集器在事务闭包外部，回调在失败语句之前登记的副作用，仍会按真实结局执行。
+- 参与更大操作的代码接受 `(&txn, &mut effects)`，组合进调用方的事务，不自己开事务。
+- `with_effects`、`with_effects_retry`、`with_read_snapshot`、`begin_read_snapshot` 只接受 `RootConnection`（即 `DatabaseConnection`）。传入已有事务会编译失败：在事务上 begin 只是 savepoint，内层「提交」不持久，读也会看到外层未提交的写入。
+- `finish` 不能失败；问题写日志或持久化重试记录，因为事务结局已经确定。
+- 返回的 future 在事务结束前被丢弃（任务取消）时，`finish` 不会执行，并记录 WARN。
+- 提交已确认、`finish` 正在执行（例如清理对象存储）时 future 被丢弃（请求超时），剩余副作用直接中止，只记录
+  WARN，之后不会自动恢复。必须最终完成的副作用要有不依赖这个 future 的持久化重试或对账路径（例如清扫任务）。
+- 回调里的数据库错误要向上传播，不要吞掉：PostgreSQL 的事务在语句失败后已中止，Forge 会在 COMMIT 前探测到并
+  按已回滚报告；MySQL 死锁回滚整个事务后再 COMMIT 无法被探测，会被误认成提交成功。
+- `with_effects` 从不重试事务。错误语义与 `with_transaction` 相同，结果未知时先执行
+  `finish(CommitOutcomeUnknown)` 再返回 `DbError::CommitOutcomeUnknown`。
+
+需要有限重试时用 `with_effects_retry(db, &config, make_effects, operation, should_retry)`。每次尝试都由
+`make_effects` 新建收集器，并按**该次尝试**的结局 `finish` 一次：被回滚的尝试拿到 `RolledBack`，登记的
+副作用不会混进最终提交的那一次。重试规则与 `with_transaction_retry` 相同：只在已确认回滚、预算未用完且
+`should_retry` 接受时重跑；结果未知从不重放。
+
+测试「提交结果未知」时，开启 `test-support` feature，在事务回调里调用
+`transaction::test_support::fail_commit(txn)`：它写入一行违反 deferred 外键的临时表数据，让真实的 COMMIT
+失败，Forge 报告 `CommitOutcomeUnknown`，副作用收到同样的结局。服务端实际已回滚，所以测试应断言报告的
+结局和副作用，而不是断言写入已持久化。支持 SQLite（需 `PRAGMA foreign_keys=ON`，Forge 的 `connect`
+默认开启）和 PostgreSQL；MySQL 没有 deferred 约束，会直接返回错误。产品 repo 不需要改签名：
+
+```toml
+[dev-dependencies]
+aster_forge_db = { workspace = true, features = ["test-support"] }
+```
+
+```rust,ignore
+let error = transaction::with_effects(db, effects, async |txn, effects| {
+    asset_repo::delete_on(txn, effects, id).await?;
+    transaction::test_support::fail_commit(txn).await.map_err(AppError::from)
+})
+.await
+.unwrap_err();
+// 断言：缓存已失效（may_have_committed），对象未删除（!is_committed）
+```
+
+### 读快照
+
+模块：`transaction`（`with_read_snapshot`、`begin_read_snapshot`）
+
+一个响应由多条查询拼成、且这些查询必须彼此一致时（选择与投影、列表与总数），在同一个只读快照里执行：
+
+```rust,ignore
+let page = transaction::with_read_snapshot(handles.reader(), async |snapshot| {
+    let rows = catalog_repo::select_published(snapshot, cursor).await?;
+    let rounds = round_repo::published_for(snapshot, &ids(&rows)).await?;
+    Ok::<_, AppError>(project(rows, rounds))
+})
+.await?;
+```
+
+- PostgreSQL/MySQL 以 `REPEATABLE READ READ ONLY` 开启；SQLite 不传选项，WAL 读事务本身保持首次读取时的快照。
+  快照都不在 begin 时固定：PostgreSQL 在第一条语句时建立；MySQL（InnoDB）在第一次一致性读表时建立，`SELECT 1`
+  这类不读表的语句不会固定它；SQLite 在第一次读取时建立。需要彼此一致的读取都放在快照内部执行。
+- 传 reader 句柄。SQLite 的写池只有一个连接，快照会在整个生命周期占住它。
+- 结束时总是 rollback，回调即使写入也不会持久化（SQLite 没有只读模式）。读取成功后的释放失败只记日志，不丢弃结果。
+- 快照保证只读查询的结果对应某一个已提交状态，不保证响应发出时仍是最新状态。回调若先写入再读取（SQLite 允许），
+  会读到自己尚未提交的写入；结束时的 rollback 撤销的是数据库里的写入，不会从回调返回值里移除它，所以快照内只做读取。
+
+### 加锁读取
+
+模块：`lock`（`LockingSelect`）
+
+写入的前置条件（存在性、归属、状态、唯一性）要在写事务内加锁读取并复查。`LockingSelect` 按后端选择写法，
+调用点不再 `match` 后端：
+
+```rust,ignore
+use aster_forge_db::lock::LockingSelect;
+
+let user = user::Entity::find_by_id(id).one_for_update(txn).await?;
+let rows = item::Entity::find().filter(item::Column::OwnerId.eq(owner)).all_for_update(txn).await?;
+```
+
+- PostgreSQL/MySQL 生成 `SELECT ... FOR UPDATE`。SQLite 没有行锁，查询保持原样：Forge 的 SQLite
+  写池是单连接，写事务本身已与其他写者串行化。
+- 只在写事务上调用。SQLite 下它本身不加锁，串行化来自写事务；在只读句柄上加锁读取什么也保护不了。
+- 锁等待超时和死锁以驱动错误返回，由 `database_error_kind` 分类。需要自己组装查询时用
+  `for_update_on(backend)`。
+
+### Clippy 禁用清单
+
+SeaORM 危险入口的禁用清单包括：直接开事务（`TransactionTrait::begin*`、`transaction*`）、直接提交（`commit`）、
+手写 `lock_exclusive`、手写 `DbErr::sql_err` 判断。每一条都写明 Forge 替代原语。查询构建器、实体和迁移不在禁用范围内。
+
+清单的唯一来源是 aster-automation 的 `contracts/clippy-disallowed-methods.json`，每条记录提供替代原语的首个
+`aster_forge_db` 版本（`since`）。Forge 和产品的 `clippy.toml` 都只放一段受管区块：
+
+- 产品在 `.github/aster-automation.json` 里配置 `"clippyContract": { "path": "clippy.toml" }`，`validate-repository`
+  按 `Cargo.lock` 中的 `aster_forge_db` 版本检查区块是否一致，不会要求还没发布替代品的 lint。
+- 升级 Forge 或 automation pin 后，用 pin 住的 aster-automation 运行
+  `node scripts/clippy-contract.mjs sync <仓库路径>` 更新区块；产品自己的条目放在同一个 `disallowed-methods`
+  数组的受管区块之外，同步不会改动。
+- 确实需要底层入口的地方用 `#[expect(clippy::disallowed_methods, reason = "...")]` 豁免，理由留在调用点，失效时编译器会报。
+
+只有对应的 Forge 原语已经发布，条目才进入清单。SeaORM 2 的 `#[sea_orm::model]` 宏展开会调用
+`begin`/`commit`，采用这种实体写法的模块需要在模块级豁免；经典的 `DeriveEntityModel` 写法不受影响。
+
 不要把校验错误、权限错误、协议错误等业务失败转换成 `DbError`。如果子系统有自己的错误类型，例如协议层错误，可以直接为该类型实现 `From<DbError>`，或者先转成产品错误再由子系统错误接收。
 
 ### 事务诊断
@@ -844,6 +981,9 @@ WARN 记录边界失败及 future drop；drop 不推断取消来源、不宣称�
 - 事务重试测试要验证每次重试都会重新 begin，回调失败会 rollback，达到上限后返回最后一个
   数据库错误，并且非数据库错误不会进入重试。
 - shutdown 测试要确认 `DbHandles::close()` 被调用或错误被记录。
+- 提交副作用测试覆盖三种结局、回调失败前已登记的副作用、future 被取消时的 WARN，以及结果未知不重试。
+- 读快照与加锁读取在 PostgreSQL/MySQL 上用 `database-container-tests` 真实验证：快照看不到并发提交，
+  `FOR UPDATE` 阻塞并发写者，SERIALIZABLE 下提交时的 `40001` 被识别为已回滚。
 
 ## 参考项目
 

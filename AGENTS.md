@@ -131,6 +131,7 @@ When code and documentation disagree, determine whether the code is wrong or the
 - Product-neutral string-enum generation belongs in `aster_forge_macros`; protocol variants and execution policy stay in consumers. Read its crate AGENTS.md and docs before editing.
 - Public APIs must have explicit boundaries and should avoid exposing implementation details.
 - Do not use `unwrap`, `expect`, `panic`, `todo`, or `unimplemented` by default. Most crates deny these Clippy lints in non-test builds.
+- `clippy.toml`'s `disallowed-methods` block is managed by `aster-automation` (`contracts/clippy-disallowed-methods.json`), which distributes the same list to products. To add, change or remove an entry (typically alongside a new primitive that replaces a raw SeaORM entry point), change the aster-automation contract in the same change set, with `since` set to the first `aster_forge_db` release that ships the replacement, then run `node ../aster-automation/scripts/clippy-contract.mjs sync .` here; never edit the managed block by hand. Only list entry points whose Forge replacement exists. Forge's own raw uses inside the primitives opt out with `#[expect(clippy::disallowed_methods, reason = "...")]`.
 - Use unsafe only when genuinely necessary and include an accurate `SAFETY:` explanation. `aster_forge_alloc` applies stricter unsafe requirements.
 - Prefer `thiserror` for error types and expose classifications that product layers can map. Do not hard-code product-facing text in Forge.
 - Test code may be more direct, but it must not hide real boundary problems.

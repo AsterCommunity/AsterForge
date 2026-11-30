@@ -9,6 +9,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain*'
+      - 'clippy.toml'
       - '.cargo/**'
       - 'scripts/**'
       - 'tools/forge-release/**'
@@ -16,13 +17,14 @@ on:
       - '.github/actions/sync-forge-dependencies/**'
       - '.github/workflows/**'
   pull_request:
-    branches: [master, develop]
+    branches: [master]
     paths:
       - 'crates/**'
       - 'templates/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain*'
+      - 'clippy.toml'
       - '.cargo/**'
       - 'scripts/**'
       - 'tools/forge-release/**'

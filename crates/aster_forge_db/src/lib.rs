@@ -1,7 +1,8 @@
 //! Shared database utilities for Aster services.
 //!
 //! This crate contains framework-neutral `SeaORM` helpers: connection setup, retry policy, offset
-//! pagination, full-text search query helpers, whitelisted sorting, and transaction wrappers.
+//! pagination, full-text search query helpers, whitelisted sorting, transaction wrappers with
+//! outcome-aware side effects and read snapshots, and backend-aware row locking.
 //! Product migrations, entities, and repository-specific query logic intentionally remain outside
 //! this crate.
 #![cfg_attr(
@@ -21,6 +22,7 @@ pub mod audit_log;
 #[cfg(feature = "runtime-component")]
 mod component;
 pub mod connection;
+pub mod lock;
 #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
 pub mod mail_outbox;
 pub mod pagination;

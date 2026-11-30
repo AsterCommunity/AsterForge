@@ -283,8 +283,7 @@ async fn postgres_constraint_failure(db: &DatabaseConnection) {
 
 #[cfg(feature = "database-container-tests")]
 async fn postgres_blocked_drain(db: &DatabaseConnection) {
-    use sea_orm::TransactionTrait;
-    let lock = db.begin().await.unwrap();
+    let lock = aster_forge_db::transaction::begin(db).await.unwrap();
     lock.execute_unprepared("LOCK TABLE audit_logs IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
@@ -301,7 +300,7 @@ async fn postgres_blocked_drain(db: &DatabaseConnection) {
         report.snapshot.batch_failure.unwrap().class,
         WriteFailureClass::UnknownCommit
     );
-    lock.rollback().await.unwrap();
+    aster_forge_db::transaction::rollback(lock).await.unwrap();
     assert_eq!(
         count(db).await,
         0,
@@ -313,7 +312,6 @@ async fn postgres_blocked_drain(db: &DatabaseConnection) {
 
 #[cfg(feature = "database-container-tests")]
 async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
-    use sea_orm::TransactionTrait;
     // A dedicated one-connection writer pool makes the session lock timeout deterministic.
     let mut options = sea_orm::ConnectOptions::new(url);
     options.max_connections(1);
@@ -322,7 +320,7 @@ async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
         .execute_unprepared("SET lock_timeout = '50ms'")
         .await
         .unwrap();
-    let lock = db.begin().await.unwrap();
+    let lock = aster_forge_db::transaction::begin(db).await.unwrap();
     lock.execute_unprepared("LOCK TABLE audit_logs IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
@@ -341,7 +339,7 @@ async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
         Some(aster_forge_db::DatabaseErrorKind::LockTimeout)
     );
     assert_eq!(writer.snapshot().persisted, 0);
-    lock.rollback().await.unwrap();
+    aster_forge_db::transaction::rollback(lock).await.unwrap();
     assert_eq!(count(db).await, 0);
     writer.retry_failed();
     writer.flush(deadline()).await.unwrap();

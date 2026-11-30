@@ -4,6 +4,16 @@
 //! callback inside `with_transaction`. The rollback guard logs dropped transactions, which helps
 //! catch early-return paths that rely on rollback-on-drop instead of making rollback explicit.
 //!
+//! Beyond the plain boundary:
+//!
+//! - [`with_effects`] records side effects outside the database during the transaction and applies
+//!   them according to the [`TransactionOutcome`], so an unknown commit outcome never skips a
+//!   cache invalidation and a rollback never releases external objects.
+//! - [`with_read_snapshot`] runs several reads against one committed snapshot.
+//!
+//! A commit failure that is not known to have rolled back is always reported as
+//! [`DbError::CommitOutcomeUnknown`], whichever helper ran the commit.
+//!
 //! ## Pattern
 //!
 //! Standard service-layer transaction usage:
@@ -17,10 +27,90 @@
 //! ```
 
 use crate::{DbError, Result, database_error_kind};
-use sea_orm::TransactionSession;
 use std::panic::Location;
 use std::{future::Future, ops::AsyncFnOnce, pin::Pin, time::Duration};
 use tracing::Instrument;
+
+mod effects;
+mod snapshot;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+
+pub use effects::{TransactionEffects, with_effects, with_effects_retry};
+pub use snapshot::{begin_read_snapshot, with_read_snapshot};
+
+/// A connection that starts **top-level** transactions.
+///
+/// Beginning on an existing `DatabaseTransaction` opens a savepoint: its
+/// "commit" persists nothing until the outer transaction commits, and its
+/// reads see the outer transaction's uncommitted writes. Boundaries whose
+/// guarantees depend on a real commit or a committed snapshot
+/// ([`with_effects`], [`with_effects_retry`], [`with_read_snapshot`],
+/// [`begin_read_snapshot`]) therefore accept only a root connection. Code that
+/// takes part in a caller's transaction composes through `*_on(txn, effects)`
+/// functions instead of opening a nested boundary.
+///
+/// Sealed: implemented for `sea_orm::DatabaseConnection` only.
+///
+/// A nested boundary does not compile:
+///
+/// ```compile_fail
+/// async fn nested(txn: &sea_orm::DatabaseTransaction) {
+///     let _ = aster_forge_db::transaction::with_read_snapshot(txn, async |_snapshot| {
+///         Ok::<_, aster_forge_db::DbError>(())
+///     })
+///     .await;
+/// }
+/// ```
+///
+/// ```
+/// async fn root(db: &sea_orm::DatabaseConnection) {
+///     let _ = aster_forge_db::transaction::with_read_snapshot(db, async |_snapshot| {
+///         Ok::<_, aster_forge_db::DbError>(())
+///     })
+///     .await;
+/// }
+/// ```
+pub trait RootConnection: sea_orm::TransactionTrait + sealed::Sealed {}
+
+impl RootConnection for sea_orm::DatabaseConnection {}
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for sea_orm::DatabaseConnection {}
+    #[cfg(test)]
+    impl Sealed for super::tests::rollback_failure::Scripted {}
+}
+
+/// How a transaction boundary ended, as far as the client can know.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransactionOutcome {
+    /// The server acknowledged the commit.
+    Committed,
+    /// The commit failed without evidence that the server rolled back; it may
+    /// have committed. Treat the changes as possibly durable.
+    CommitOutcomeUnknown,
+    /// Nothing was committed: begin failed, the callback failed, or the commit
+    /// failure is known to have rolled the transaction back.
+    RolledBack,
+}
+
+impl TransactionOutcome {
+    /// Whether the commit was acknowledged. Gate irreversible follow-ups such
+    /// as deleting external objects on this.
+    #[must_use]
+    pub const fn is_committed(self) -> bool {
+        matches!(self, Self::Committed)
+    }
+
+    /// Whether the changes may be durable. Gate idempotent follow-ups such as
+    /// cache invalidation on this, so an unknown commit outcome still runs
+    /// them.
+    #[must_use]
+    pub const fn may_have_committed(self) -> bool {
+        !matches!(self, Self::RolledBack)
+    }
+}
 
 /// Per-future stage timing; captures no SQL, connection URL, or callback error text.
 struct TransactionObservation {
@@ -55,7 +145,10 @@ impl TransactionObservation {
     }
     fn finish(&mut self, outcome: &'static str) {
         self.finished = true;
-        if outcome == "committed" || outcome == "callback_error_rolled_back" {
+        if matches!(
+            outcome,
+            "committed" | "callback_error_rolled_back" | "read_snapshot_released"
+        ) {
             tracing::trace!(
                 attempt = self.attempt,
                 phase = self.phase,
@@ -98,6 +191,10 @@ impl Drop for TransactionObservation {
 ///
 /// Returns an error when transaction setup, execution, or finalization fails.
 pub async fn begin<C: sea_orm::TransactionTrait>(db: &C) -> Result<C::Transaction> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the transaction boundary primitive that the lint redirects to"
+    )]
     db.begin()
         .await
         .map_err(|error| database_operation_with_context(&error, "begin transaction"))
@@ -107,11 +204,66 @@ pub async fn begin<C: sea_orm::TransactionTrait>(db: &C) -> Result<C::Transactio
 ///
 /// # Errors
 ///
-/// Returns an error when transaction setup, execution, or finalization fails.
-pub async fn commit<T: sea_orm::TransactionSession>(txn: T) -> Result<()> {
-    txn.commit()
-        .await
-        .map_err(|error| database_operation_with_context(&error, "commit transaction"))
+/// Returns [`DbError::CommitOutcomeUnknown`] when the commit failed without
+/// evidence that the server rolled back (it may have committed), and a
+/// classified database error when the failure is known to have rolled back
+/// (deadlock, serialization failure).
+pub async fn commit<T>(txn: T) -> Result<()>
+where
+    T: sea_orm::TransactionSession + sea_orm::ConnectionTrait,
+{
+    if let Err(error) = ensure_not_aborted(&txn).await {
+        // COMMIT was never sent: the transaction is known not to have committed.
+        if let Err(rollback_error) = rollback(txn).await {
+            tracing::warn!(%rollback_error, "rollback of an aborted transaction failed");
+        }
+        return Err(error);
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the commit primitive that classifies the outcome for every caller"
+    )]
+    txn.commit().await.map_err(|error| commit_error(&error))
+}
+
+/// `PostgreSQL` aborts a transaction after any failed statement, and a later
+/// COMMIT rolls it back while still completing without an error. A callback
+/// that swallowed a database error would therefore look committed. Every
+/// statement in an aborted transaction fails (`25P02`), so a trivial probe
+/// distinguishes it before COMMIT is sent.
+///
+/// `MySQL` rolls back the whole transaction on a deadlock and `SQLite` on some
+/// failures without a detectable state; callbacks must propagate database
+/// errors instead of swallowing them.
+async fn ensure_not_aborted<T: sea_orm::ConnectionTrait>(txn: &T) -> Result<()> {
+    if txn.get_database_backend() != sea_orm::DatabaseBackend::Postgres {
+        return Ok(());
+    }
+    txn.execute_unprepared("SELECT 1").await.map(|_| ()).map_err(|error| {
+        database_operation_with_context(
+            &error,
+            "commit transaction: an earlier failed statement aborted the transaction; rolled back",
+        )
+    })
+}
+
+fn commit_error(error: &sea_orm::DbErr) -> DbError {
+    commit_error_from_kind(
+        format!("commit transaction: {error}"),
+        database_error_kind(error),
+    )
+}
+
+/// Only a commit failure whose kind proves the server rolled back (deadlock,
+/// serialization failure) is a plain database error; anything else may have
+/// committed.
+fn commit_error_from_kind(message: String, kind: Option<crate::DatabaseErrorKind>) -> DbError {
+    match kind {
+        Some(kind) if commit_outcome_known_rolled_back(Some(kind)) => {
+            DbError::database_operation_classified(message, kind)
+        }
+        kind => DbError::commit_outcome_unknown(message, kind),
+    }
 }
 
 /// Rolls back a transaction and maps errors consistently.
@@ -144,30 +296,19 @@ fn transaction_delay(config: &crate::retry::RetryConfig, attempt: u32) -> Durati
     )
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum CommitFailureAction {
-    Retry,
-    ReturnKnownFailure,
-    ReturnOutcomeUnknown,
-}
-
-fn commit_failure_action(
-    retryable: bool,
-    outcome_known_rolled_back: bool,
+/// Whether a failed attempt may run again: never after an unknown commit
+/// outcome, only within the budget, and only for errors the product selects.
+/// `retryable` (the product predicate) is consulted only when the first two
+/// allow a retry.
+fn retry_attempt(
+    outcome: TransactionOutcome,
     attempt: u32,
     max_retries: u32,
-) -> CommitFailureAction {
-    if !outcome_known_rolled_back {
-        CommitFailureAction::ReturnOutcomeUnknown
-    } else if retryable {
-        if attempt < max_retries {
-            CommitFailureAction::Retry
-        } else {
-            CommitFailureAction::ReturnKnownFailure
-        }
-    } else {
-        CommitFailureAction::ReturnKnownFailure
-    }
+    retryable: impl FnOnce() -> bool,
+) -> bool {
+    !matches!(outcome, TransactionOutcome::CommitOutcomeUnknown)
+        && attempt < max_retries
+        && retryable()
 }
 
 fn commit_outcome_known_rolled_back(kind: Option<crate::DatabaseErrorKind>) -> bool {
@@ -206,94 +347,23 @@ where
     E: From<DbError> + std::fmt::Display,
     P: Fn(&E) -> bool,
 {
-    let location = Location::caller();
-    let span = tracing::info_span!(
-        "db_transaction_retry",
-        transaction_id = %uuid::Uuid::new_v4(),
-        caller_file = location.file(),
-        caller_line = location.line()
-    );
+    let span = boundary_span(BoundaryKind::Retry, Location::caller());
     async move {
         let mut attempt = 0;
         loop {
             tracing::trace!(attempt, "transaction retry attempt");
-            let mut observation = TransactionObservation::new(attempt);
-            let txn = match db.begin().await {
-                Ok(txn) => txn,
+            let (result, outcome) =
+                run_transaction(db, attempt, async |txn| operation(txn).await).await;
+            match result {
+                Ok(value) => return Ok(value),
                 Err(error) => {
-                    observation.finish("begin_error");
-                    let error =
-                        E::from(database_operation_with_context(&error, "begin transaction"));
-                    if attempt < config.max_retries && should_retry(&error) {
-                        tokio::time::sleep(transaction_delay(config, attempt)).await;
-                        attempt += 1;
-                        continue;
+                    if !retry_attempt(outcome, attempt, config.max_retries, || {
+                        should_retry(&error)
+                    }) {
+                        return Err(error);
                     }
-                    return Err(error);
-                }
-            };
-
-            observation.phase("callback");
-            match operation(&txn).await {
-                Ok(value) => {
-                    observation.phase("commit");
-                    match txn.commit().await {
-                        Ok(()) => {
-                            observation.finish("committed");
-                            return Ok(value);
-                        }
-                        Err(error) => {
-                            let kind = database_error_kind(&error);
-                            let classified_error = E::from(match kind {
-                                Some(kind) => DbError::database_operation_classified(
-                                    format!("commit transaction: {error}"),
-                                    kind,
-                                ),
-                                None => DbError::database_operation(format!(
-                                    "commit transaction: {error}"
-                                )),
-                            });
-                            observation.finish(if commit_outcome_known_rolled_back(kind) {
-                                "commit_error_rolled_back"
-                            } else {
-                                "commit_error_outcome_unknown"
-                            });
-                            match commit_failure_action(
-                                should_retry(&classified_error),
-                                commit_outcome_known_rolled_back(kind),
-                                attempt,
-                                config.max_retries,
-                            ) {
-                                CommitFailureAction::Retry => {
-                                    tokio::time::sleep(transaction_delay(config, attempt)).await;
-                                    attempt += 1;
-                                }
-                                CommitFailureAction::ReturnKnownFailure => {
-                                    return Err(classified_error);
-                                }
-                                CommitFailureAction::ReturnOutcomeUnknown => {
-                                    return Err(E::from(DbError::commit_outcome_unknown(
-                                        format!("commit transaction: {error}"),
-                                        kind,
-                                    )));
-                                }
-                            }
-                        }
-                    }
-                }
-                Err(error) => {
-                    observation.phase("rollback");
-                    observation.finish(if txn.rollback().await.is_err() {
-                        "callback_error_rollback_failed"
-                    } else {
-                        "callback_error_rolled_back"
-                    });
-                    if attempt < config.max_retries && should_retry(&error) {
-                        tokio::time::sleep(transaction_delay(config, attempt)).await;
-                        attempt += 1;
-                        continue;
-                    }
-                    return Err(error);
+                    tokio::time::sleep(transaction_delay(config, attempt)).await;
+                    attempt += 1;
                 }
             }
         }
@@ -319,66 +389,106 @@ where
     F: for<'txn> AsyncFnOnce(&'txn C::Transaction) -> std::result::Result<T, E>,
     E: From<DbError> + std::fmt::Display,
 {
-    let location = Location::caller();
-    let span = tracing::info_span!(
-        "db_transaction",
-        transaction_id = %uuid::Uuid::new_v4(),
-        caller_file = location.file(),
-        caller_line = location.line()
-    );
-    async move {
-        let mut observation = TransactionObservation::new(0);
-        let txn = match begin(db).await {
-            Ok(txn) => txn,
-            Err(error) => {
-                observation.finish("begin_error");
-                return Err(E::from(error));
-            }
-        };
-        observation.phase("callback");
-        match operation(&txn).await {
-            Ok(value) => {
-                observation.phase("commit");
-                match commit(txn).await {
-                    Ok(()) => {
-                        observation.finish("committed");
-                        Ok(value)
-                    }
-                    Err(error) => {
-                        observation.finish(
-                            if commit_outcome_known_rolled_back(error.database_error_kind()) {
-                                "commit_error_rolled_back"
-                            } else {
-                                "commit_error_outcome_unknown"
-                            },
-                        );
-                        Err(E::from(error))
-                    }
+    let span = boundary_span(BoundaryKind::Transaction, Location::caller());
+    async move { run_transaction(db, 0, operation).await.0 }.instrument(span)
+}
+
+#[derive(Clone, Copy)]
+enum BoundaryKind {
+    Transaction,
+    Retry,
+    ReadSnapshot,
+}
+
+fn boundary_span(kind: BoundaryKind, location: &'static Location<'static>) -> tracing::Span {
+    match kind {
+        BoundaryKind::Transaction => tracing::info_span!(
+            "db_transaction",
+            transaction_id = %uuid::Uuid::new_v4(),
+            caller_file = location.file(),
+            caller_line = location.line()
+        ),
+        BoundaryKind::Retry => tracing::info_span!(
+            "db_transaction_retry",
+            transaction_id = %uuid::Uuid::new_v4(),
+            caller_file = location.file(),
+            caller_line = location.line()
+        ),
+        BoundaryKind::ReadSnapshot => tracing::info_span!(
+            "db_read_snapshot",
+            transaction_id = %uuid::Uuid::new_v4(),
+            caller_file = location.file(),
+            caller_line = location.line()
+        ),
+    }
+}
+
+/// Runs one begin -> callback -> commit/rollback boundary and reports how it ended.
+///
+/// `attempt` only labels the diagnostics of a retried boundary.
+async fn run_transaction<C, F, T, E>(
+    db: &C,
+    attempt: u32,
+    operation: F,
+) -> (std::result::Result<T, E>, TransactionOutcome)
+where
+    C: sea_orm::TransactionTrait,
+    F: for<'txn> AsyncFnOnce(&'txn C::Transaction) -> std::result::Result<T, E>,
+    E: From<DbError>,
+{
+    let mut observation = TransactionObservation::new(attempt);
+    let txn = match begin(db).await {
+        Ok(txn) => txn,
+        Err(error) => {
+            observation.finish("begin_error");
+            return (Err(E::from(error)), TransactionOutcome::RolledBack);
+        }
+    };
+    observation.phase("callback");
+    match operation(&txn).await {
+        Ok(value) => {
+            observation.phase("commit");
+            match commit(txn).await {
+                Ok(()) => {
+                    observation.finish("committed");
+                    (Ok(value), TransactionOutcome::Committed)
                 }
-            }
-            Err(error) => {
-                observation.phase("rollback");
-                if rollback(txn).await.is_err() {
-                    observation.finish("callback_error_rollback_failed");
-                } else {
-                    observation.finish("callback_error_rolled_back");
+                Err(error) => {
+                    let outcome = if error.commit_outcome_is_unknown() {
+                        observation.finish("commit_error_outcome_unknown");
+                        TransactionOutcome::CommitOutcomeUnknown
+                    } else {
+                        observation.finish("commit_error_rolled_back");
+                        TransactionOutcome::RolledBack
+                    };
+                    (Err(E::from(error)), outcome)
                 }
-                Err(error)
             }
         }
+        Err(error) => {
+            observation.phase("rollback");
+            if rollback(txn).await.is_err() {
+                observation.finish("callback_error_rollback_failed");
+            } else {
+                observation.finish("callback_error_rolled_back");
+            }
+            (Err(error), TransactionOutcome::RolledBack)
+        }
     }
-    .instrument(span)
 }
 
 #[cfg(test)]
 mod tests {
-    mod rollback_failure;
+    mod commit_outcome;
+    mod effects;
+    pub(crate) mod rollback_failure;
+    mod snapshot;
     use super::{
-        CommitFailureAction, commit_failure_action, commit_outcome_known_rolled_back, rollback,
+        TransactionOutcome, commit_outcome_known_rolled_back, retry_attempt, rollback,
         transaction_delay, with_transaction,
     };
     use crate::{DbError, connection::DatabaseConfig};
-    use rollback_failure::FailingRollback;
+    use rollback_failure::FAILING_ROLLBACK;
     use sea_orm::{ConnectionTrait, DatabaseConnection, Statement, TransactionTrait};
     use std::fmt;
 
@@ -608,26 +718,31 @@ mod tests {
     }
 
     #[test]
-    fn commit_failure_action_preserves_known_exhausted_deadlocks() {
-        assert_eq!(
-            commit_failure_action(true, true, 0, 3),
-            CommitFailureAction::Retry
+    fn retry_never_replays_an_unknown_commit_and_respects_the_budget() {
+        use TransactionOutcome::{CommitOutcomeUnknown, RolledBack};
+        assert!(retry_attempt(RolledBack, 0, 3, || true));
+        assert!(retry_attempt(RolledBack, 2, 3, || true));
+        assert!(
+            !retry_attempt(RolledBack, 3, 3, || true),
+            "budget exhausted"
         );
-        assert_eq!(
-            commit_failure_action(true, true, 3, 3),
-            CommitFailureAction::ReturnKnownFailure
+        assert!(!retry_attempt(RolledBack, 0, 0, || true), "zero budget");
+        assert!(!retry_attempt(RolledBack, 0, 3, || false), "not selected");
+        assert!(
+            !retry_attempt(CommitOutcomeUnknown, 0, 3, || true),
+            "may have committed"
         );
+        let consulted = std::cell::Cell::new(0);
+        let predicate = || {
+            consulted.set(consulted.get() + 1);
+            true
+        };
+        assert!(!retry_attempt(RolledBack, 3, 3, predicate));
+        assert!(!retry_attempt(CommitOutcomeUnknown, 0, 3, predicate));
         assert_eq!(
-            commit_failure_action(false, false, 0, 3),
-            CommitFailureAction::ReturnOutcomeUnknown
-        );
-        assert_eq!(
-            commit_failure_action(true, false, 0, 3),
-            CommitFailureAction::ReturnOutcomeUnknown
-        );
-        assert_eq!(
-            commit_failure_action(false, true, 0, 3),
-            CommitFailureAction::ReturnKnownFailure
+            consulted.get(),
+            0,
+            "the predicate is not consulted when no retry is possible"
         );
         assert!(commit_outcome_known_rolled_back(Some(
             crate::DatabaseErrorKind::Deadlock
@@ -640,6 +755,10 @@ mod tests {
         )));
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "builds a raw transaction to exercise the rollback helper in isolation"
+    )]
     #[tokio::test]
     async fn rollback_helper_discards_pending_changes() {
         let db = sqlite_db().await;
@@ -770,7 +889,7 @@ mod tests {
 
     #[tokio::test]
     async fn rollback_failure_preserves_original_product_error() {
-        let db = FailingRollback;
+        let db = FAILING_ROLLBACK;
         let logs = aster_forge_test::logs::CapturedLogs::default();
         let result = logs
             .capture_future(async {
@@ -873,7 +992,7 @@ mod tests {
 
     #[tokio::test]
     async fn retry_rollback_failure_retains_callback_error_and_attempt_identity() {
-        let db = FailingRollback;
+        let db = FAILING_ROLLBACK;
         let logs = aster_forge_test::logs::CapturedLogs::default();
         let config = crate::retry::RetryConfig {
             max_retries: 0,

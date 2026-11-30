@@ -1,16 +1,35 @@
-//! Inject a definite rollback error through `SeaORM`'s transaction boundary.
+//! Inject definite commit or rollback errors through `SeaORM`'s transaction boundary.
 //! `SQLx` 0.9.1 now recognizes SQL ROLLBACK statements and treats a later rollback
 //! as success, so raw SQL is no longer a reliable failure injection mechanism.
+//! The injected errors carry no driver code, so they are unclassified: a failed
+//! commit is therefore reported as an unknown outcome.
 use sea_orm::{
     AccessMode, ConnectionTrait, DbBackend, DbErr, ExecResult, IsolationLevel, QueryResult,
     Statement, TransactionError, TransactionOptions, TransactionSession, TransactionTrait,
 };
 use std::{future::Future, pin::Pin};
 
-pub(super) struct FailingRollback;
+/// A connection whose transactions fail exactly where scripted.
+#[derive(Clone, Copy)]
+pub(crate) struct Scripted {
+    pub(super) commit_fails: bool,
+    pub(super) rollback_fails: bool,
+}
+
+pub(super) const FAILING_ROLLBACK: Scripted = Scripted {
+    commit_fails: false,
+    rollback_fails: true,
+};
+
+pub(super) const FAILING_COMMIT: Scripted = Scripted {
+    commit_fails: true,
+    rollback_fails: false,
+};
+
+impl super::super::RootConnection for Scripted {}
 
 #[async_trait::async_trait]
-impl ConnectionTrait for FailingRollback {
+impl ConnectionTrait for Scripted {
     fn get_database_backend(&self) -> DbBackend {
         DbBackend::Sqlite
     }
@@ -29,30 +48,38 @@ impl ConnectionTrait for FailingRollback {
 }
 
 #[async_trait::async_trait]
-impl TransactionSession for FailingRollback {
+impl TransactionSession for Scripted {
     async fn commit(self) -> Result<(), DbErr> {
-        Err(DbErr::Custom("unexpected commit".into()))
+        if self.commit_fails {
+            Err(DbErr::Custom("connection lost during commit".into()))
+        } else {
+            Ok(())
+        }
     }
     async fn rollback(self) -> Result<(), DbErr> {
-        Err(DbErr::Custom("secret-rollback-canary".into()))
+        if self.rollback_fails {
+            Err(DbErr::Custom("secret-rollback-canary".into()))
+        } else {
+            Ok(())
+        }
     }
 }
 
 #[async_trait::async_trait]
-impl TransactionTrait for FailingRollback {
+impl TransactionTrait for Scripted {
     type Transaction = Self;
     async fn begin(&self) -> Result<Self, DbErr> {
-        Ok(Self)
+        Ok(*self)
     }
     async fn begin_with_config(
         &self,
         _: Option<IsolationLevel>,
         _: Option<AccessMode>,
     ) -> Result<Self, DbErr> {
-        Ok(Self)
+        Ok(*self)
     }
     async fn begin_with_options(&self, _: TransactionOptions) -> Result<Self, DbErr> {
-        Ok(Self)
+        Ok(*self)
     }
     async fn transaction<F, T, E>(&self, _: F) -> Result<T, TransactionError<E>>
     where

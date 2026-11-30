@@ -1,0 +1,282 @@
+{
+  "$schema": "https://raw.githubusercontent.com/AsterCommunity/aster-automation/main/schema.json",
+  "version": 1,
+  "gate": {
+    "name": "PR Gate",
+    "commentMarker": "<!-- asterforge-ci-diagnostics -->",
+    "incidentMarkerPrefix": "asterforge-ci-incident",
+    "runningLabel": "CI: Running",
+    "passedLabel": "CI: Passed"
+  },
+  "readiness": {
+    "name": "PR Readiness",
+    "commentMarker": "<!-- asterforge-pr-readiness -->",
+    "requiredChecks": [],
+    "requireResolvedThreads": true,
+    "requireApproval": false,
+    "highRiskLabel": "Risk: High"
+  },
+  "labels": {
+    "definitions": {
+      "Risk: High": {
+        "color": "B60205",
+        "description": "Changes a high-risk database, auth, crypto, allocator, release, or CI boundary"
+      },
+      "CI: Failure": {
+        "color": "D73A4A",
+        "description": "Tracks a reproducible default-branch or scheduled CI failure"
+      },
+      "CI: Running": {
+        "color": "FBCA04",
+        "description": "A pull request has required CI workflows that have not reached a terminal state"
+      },
+      "CI: Passed": {
+        "color": "0E8A16",
+        "description": "All required CI workflows passed for the current pull request head"
+      },
+      "CI: Infrastructure": {
+        "color": "5319E7",
+        "description": "CI failure appears to originate from runner or external infrastructure"
+      },
+      "CI: Flaky": {
+        "color": "D4C5F9",
+        "description": "The same CI failure fingerprint has recurred across runs"
+      }
+    },
+    "applicability": {
+      "CI: Failure": [
+        "issue"
+      ],
+      "CI: Infrastructure": [
+        "issue"
+      ],
+      "CI: Flaky": [
+        "issue"
+      ],
+      "CI: Running": [
+        "pull_request"
+      ],
+      "CI: Passed": [
+        "pull_request"
+      ]
+    },
+    "rules": [
+      {
+        "label": "Rust",
+        "paths": [
+          "**/*.rs",
+          "**/Cargo.toml",
+          "**/Cargo.lock",
+          "clippy.toml",
+          "rust-toolchain.toml"
+        ]
+      },
+      {
+        "label": "Documentation",
+        "paths": [
+          "docs/**",
+          "**/README.md",
+          "AGENTS.md",
+          "CHANGELOG.md"
+        ]
+      },
+      {
+        "label": "Dependencies",
+        "paths": [
+          "**/Cargo.toml",
+          "**/Cargo.lock",
+          "deny.toml",
+          "docs/package.json",
+          "docs/bun.lock"
+        ]
+      },
+      {
+        "label": "Scope: Database",
+        "paths": [
+          "crates/aster_forge_db/**",
+          "crates/aster_forge_db_migration/**",
+          "clippy.toml"
+        ]
+      },
+      {
+        "label": "Scope: Auth",
+        "paths": [
+          "crates/aster_forge_auth/**",
+          "crates/aster_forge_external_auth/**",
+          "crates/aster_forge_crypto/**",
+          "crates/aster_forge_validation/**"
+        ]
+      },
+      {
+        "label": "Scope: HTTP",
+        "paths": [
+          "crates/aster_forge_http/**",
+          "crates/aster_forge_middleware/**",
+          "crates/aster_forge_api/**",
+          "crates/aster_forge_api_docs_macros/**"
+        ]
+      },
+      {
+        "label": "Scope: Runtime",
+        "paths": [
+          "crates/aster_forge_runtime/**",
+          "crates/aster_forge_tasks/**",
+          "crates/aster_forge_process/**",
+          "crates/aster_forge_panic/**",
+          "crates/aster_forge_alloc/**",
+          "crates/aster_forge_events/**",
+          "crates/aster_forge_cache/**",
+          "crates/aster_forge_config/**",
+          "crates/aster_forge_config_macros/**"
+        ]
+      },
+      {
+        "label": "Scope: Storage",
+        "paths": [
+          "crates/aster_forge_storage_core/**",
+          "crates/aster_forge_cloud_files/**",
+          "crates/aster_forge_webdav/**",
+          "crates/aster_forge_file_classification/**",
+          "crates/aster_forge_xml/**"
+        ]
+      },
+      {
+        "label": "Scope: Observability",
+        "paths": [
+          "crates/aster_forge_logging/**",
+          "crates/aster_forge_metrics/**",
+          "crates/aster_forge_observability/**",
+          "crates/aster_forge_audit/**"
+        ]
+      },
+      {
+        "label": "Scope: Release",
+        "paths": [
+          "tools/forge-release/**",
+          "release-plan.json",
+          ".github/scripts/forge-release*",
+          ".github/workflows/forge-release*",
+          ".github/actions/sync-forge-dependencies/**"
+        ]
+      },
+      {
+        "label": "Scope: Template",
+        "paths": [
+          "templates/**"
+        ]
+      },
+      {
+        "label": "Risk: High",
+        "paths": [
+          "crates/aster_forge_db/**",
+          "crates/aster_forge_db_migration/**",
+          "crates/aster_forge_auth/**",
+          "crates/aster_forge_external_auth/**",
+          "crates/aster_forge_crypto/**",
+          "crates/aster_forge_alloc/**",
+          "tools/forge-release/**",
+          ".github/workflows/**"
+        ]
+      }
+    ]
+  },
+  "workflows": [
+    {
+      "name": "Repository Automation",
+      "paths": [
+        ".github/workflows/**",
+        ".github/aster-automation.json",
+        "clippy.toml",
+        "Cargo.lock"
+      ]
+    },
+    {
+      "name": "Rust CI",
+      "paths": [
+        "crates/**",
+        "templates/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain*",
+        "clippy.toml",
+        "scripts/**",
+        "tools/forge-release/**",
+        "release-plan.json",
+        ".github/actions/sync-forge-dependencies/**",
+        ".github/workflows/**"
+      ]
+    },
+    {
+      "name": "Security Audit",
+      "paths": [
+        "**/Cargo.toml",
+        "**/Cargo.lock",
+        "deny.toml",
+        ".github/workflows/audit.yml"
+      ]
+    },
+    {
+      "name": "Forge Release Checks",
+      "paths": [
+        "release-plan.json",
+        "tools/forge-release/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/**/Cargo.toml",
+        ".github/scripts/forge-release*",
+        ".github/workflows/forge-release*",
+        ".github/actions/sync-forge-dependencies/**"
+      ]
+    }
+  ],
+  "linkedIssues": {
+    "priorityPrefix": "Priority: ",
+    "statusPrefix": "Status: ",
+    "waitLabel": "Wait For PR",
+    "readyLabel": "Status: Ready",
+    "inProgressLabel": "Status: In Progress",
+    "mergedLabel": "Merged",
+    "mergedPullLabelsToRemove": [
+      "Status: In Progress",
+      "Status: Needs Decision"
+    ],
+    "trackingPattern": "^Tracking-Issue:\\s*#(\\d+)\\s*$"
+  },
+  "dashboard": {
+    "marker": "<!-- asterforge-milestone-dashboard -->",
+    "title": "Release readiness dashboard",
+    "milestones": []
+  },
+  "incidents": {
+    "failureLabel": "CI: Failure",
+    "infrastructureLabel": "CI: Infrastructure",
+    "recoverySuccesses": 2,
+    "flakyLabel": "CI: Flaky",
+    "flakyOccurrences": 3
+  },
+  "diagnosticHints": [
+    {
+      "pattern": "format|clippy|lint|disallowed",
+      "message": "格式或静态检查失败，请先运行 cargo fmt --all 与 CI 对应的 cargo clippy 命令；disallowed_methods 表示应改用 Forge 原语或写明 #[expect] 理由。"
+    },
+    {
+      "pattern": "postgres|mysql|database|migration|container",
+      "message": "数据库检查失败；若多个后端同时失败，优先检查共享事务、迁移与 test container 契约。"
+    },
+    {
+      "pattern": "forge-release|release plan|sync-forge-dependencies|version pin",
+      "message": "发布计划或依赖同步失败，请运行 tools/forge-release 的 sync 并检查版本号与 release-plan.json。"
+    },
+    {
+      "pattern": "cargo deny|advisory|license|RUSTSEC",
+      "message": "依赖审计失败，请检查 deny.toml 与相关依赖的 advisory/许可证。"
+    },
+    {
+      "pattern": "docker|runner|disk|network|timeout|rate limit|connection reset",
+      "message": "日志包含 runner 或外部基础设施信号，先区分环境故障与代码回归再重跑。"
+    }
+  ],
+  "clippyContract": {
+    "path": "clippy.toml"
+  }
+}

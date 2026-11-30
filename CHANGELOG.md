@@ -2,8 +2,56 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Transaction side effects** — `transaction::with_effects` runs a transaction
+  whose callback records side effects in a product-owned `TransactionEffects`
+  collector, then applies them exactly once with the `TransactionOutcome`
+  (`Committed`, `CommitOutcomeUnknown`, `RolledBack`): idempotent follow-ups such
+  as cache invalidation run when the commit may have succeeded, irreversible
+  ones only after a confirmed commit. Dropping the future before the
+  transaction ends is logged.
+  `with_effects_retry` adds bounded retries with a fresh collector per
+  attempt, each finished with that attempt's outcome; an unknown commit
+  outcome is never replayed.
+- **Commit failure injection** — The `test-support` feature exposes
+  `transaction::test_support::fail_commit`, which makes a real SQLite or
+  PostgreSQL COMMIT fail through a deferred foreign key so products can test
+  their effects and error handling for an unknown commit outcome without
+  changing repository signatures.
+- **Read snapshots** — `transaction::with_read_snapshot` /
+  `begin_read_snapshot` run several reads against one committed snapshot
+  (`REPEATABLE READ READ ONLY` on PostgreSQL/MySQL, a WAL read transaction on
+  SQLite) and always release it with a rollback.
+- **Backend-aware row locking** — `lock::LockingSelect` (`one_for_update`,
+  `all_for_update`, `for_update_on`) applies `FOR UPDATE` on PostgreSQL/MySQL
+  and relies on the single-connection SQLite writer otherwise.
+- **SeaORM lint list** — `clippy.toml` disallows raw transaction
+  begin/commit, `lock_exclusive` and `DbErr::sql_err`, naming the Forge
+  replacement for each. The block is managed by aster-automation's shared
+  clippy contract, which distributes it to products gated by their locked
+  `aster_forge_db` version; raw uses opt out with
+  `#[expect(clippy::disallowed_methods, reason = "...")]`.
+
 ### Changed
 
+- **Dependencies** — Update `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620,
+  AVX-512 backend scalar multiplication bug, reached through
+  `openidconnect`), raise `ipnet` to 2.12.3 and the release tool's
+  `toml_edit` to 0.25.21, and refresh both lock files to the newest
+  compatible versions. `generic-array` and `matchit` stay behind because of
+  the MSRV and axum's exact pin.
+- **Commit outcome classification (behavior)** — `transaction::commit` and
+  `with_transaction` now report a commit failure that is not known to have
+  rolled back as `DbError::CommitOutcomeUnknown`, like `with_transaction_retry`
+  already did; previously they returned a plain database error, so callers
+  could not tell a possibly committed transaction apart. Only deadlocks and
+  serialization failures stay classified database errors.
+- **DB crate release intent** — Advance `aster_forge_db` from `0.1.0-alpha.5`
+  to `0.1.0-alpha.6` and its only runtime dependent `aster_forge_audit` from
+  `0.1.0-alpha.5` to `0.1.0-alpha.6` (it pins the database crate exactly), and
+  sync the workspace pin and `Cargo.lock`. No other in-workspace crate depends
+  on either.
 - **Actix rate limiting (breaking)** — Replace the GPL-licensed `actix-governor`
   adapter with Forge's `governor`-backed `RateLimitKeyExtractor`, shared
   `RateLimiterConfig` and Actix middleware. Migrate callers to the new helper
