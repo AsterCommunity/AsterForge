@@ -54,6 +54,8 @@ const LABEL_LIFETIME: &str = "com.astercosm.test.lifetime";
 const LABEL_OWNER_UID: &str = "com.astercosm.test.owner-uid";
 /// Generation-independent slot of a shared container; keys its lifecycle lock and state.
 const LABEL_SLOT: &str = "com.astercosm.test.slot";
+/// Process owning a dedicated container; a live owner protects it from reclamation.
+const LABEL_OWNER_PID: &str = "com.astercosm.test.owner-pid";
 
 /// Environment variable overriding the idle threshold in seconds (default 24 hours).
 pub(crate) const IDLE_TTL_ENV: &str = "ASTER_TEST_CONTAINER_IDLE_TTL_SECS";
@@ -244,7 +246,7 @@ where
     P: Fn(PublishedPorts) -> Fut,
     Fut: Future<Output = bool>,
 {
-    ensure_shared_with(checkout, spec, probe, |request| async move {
+    ensure_shared_with(checkout, spec, probe, idle_ttl(), |request| async move {
         // Reused containers survive the handle; the lifecycle state owns them from here on.
         request
             .start()
@@ -265,6 +267,7 @@ pub(crate) async fn ensure_shared_with<P, Fut, C, CFut>(
     checkout: &CheckoutIdentity,
     spec: &ContainerSpec,
     probe: P,
+    idle_ttl: Duration,
     create: C,
 ) -> PublishedPorts
 where
@@ -278,7 +281,13 @@ where
     let lock = LifecycleLock::acquire(&slot).await;
     let mut state = match lock.load() {
         LoadedState::Present(state) => state,
-        LoadedState::Missing | LoadedState::Corrupt => LifecycleState::default(),
+        LoadedState::Missing => LifecycleState::default(),
+        // Overwriting unreadable state would forget which live processes use the container.
+        LoadedState::Corrupt => panic!(
+            "test container lifecycle state for {slot} is unreadable; stop its test processes \
+             and delete {} to reset it",
+            lifecycle_directory().describe(&lock.state_file)
+        ),
     };
     state.prune_dead_processes();
     let now = unix_now();
@@ -289,17 +298,20 @@ where
             spec,
             &slot,
             now,
-            idle_ttl(),
+            idle_ttl,
             process_is_running,
         )
         .await;
         state.last_reclaim_unix_secs = now;
+        lock.save(&state);
     }
-    state.register(std::process::id(), now);
-    lock.save(&state);
 
     let name = generation_name(&slot, state.generation);
-    if let Some(ports) = reusable_ports(&docker, &name, spec, &probe, &state).await {
+    if let Some(ports) = reusable_ports(&docker, checkout, spec, &name, &probe, &state).await {
+        // Register only once the endpoint is healthy: the lock protects a starting process,
+        // the PID record protects a process that holds an endpoint.
+        state.register(std::process::id(), unix_now());
+        lock.save(&state);
         return ports;
     }
 
@@ -323,6 +335,8 @@ where
                     NEW_PROBE_WINDOW.as_secs()
                 );
                 tracing::info!(container = %name, "created shared test container");
+                state.register(std::process::id(), unix_now());
+                lock.save(&state);
                 return ports;
             }
             Err(error) => {
@@ -331,7 +345,13 @@ where
                     %error,
                     "failed to create shared test container; retrying under a new name"
                 );
-                if let Err(remove_error) = remove_container(&docker, &name).await {
+                // Only remove what this lifecycle created; a foreign container holding the
+                // name is left alone and simply skipped by the next generation.
+                if inspect_owned(&docker, checkout, spec, &name)
+                    .await
+                    .is_some()
+                    && let Err(remove_error) = remove_container(&docker, &name).await
+                {
                     tracing::warn!(
                         container = %name,
                         error = %remove_error,
@@ -374,22 +394,53 @@ where
     P: Fn(PublishedPorts) -> Fut,
     Fut: Future<Output = bool>,
 {
-    let ports = PublishedPorts(
-        spec.ports
-            .iter()
-            .map(|port| (*port, reserve_loopback_port()))
-            .collect(),
-    );
-    let mut request = spec.request(Some(&ports));
-    for (key, value) in labels(checkout, spec, Lifetime::Dedicated) {
-        request = request.with_label(key, value);
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let docker = docker_client();
+    let mut failures = Vec::new();
+    let mut started = None;
+    // A reserved port can be taken by another process before Docker binds it, so a failed
+    // start removes the container and retries with freshly reserved ports. Host ports stay
+    // explicit: Docker-assigned ports may change when a stopped container restarts.
+    for _ in 0..MAX_CREATE_GENERATIONS {
+        let name = format!(
+            "aster-test-{}-{}-{}-dedicated-{}-{}",
+            checkout.repository_name(),
+            &checkout.checkout()[..12],
+            spec.backend(),
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let ports = PublishedPorts(
+            spec.ports
+                .iter()
+                .map(|port| (*port, reserve_loopback_port()))
+                .collect(),
+        );
+        let mut request = spec.request(Some(&ports)).with_container_name(&name);
+        for (key, value) in labels(checkout, spec, Lifetime::Dedicated) {
+            request = request.with_label(key, value);
+        }
+        request = request.with_label(LABEL_OWNER_PID, std::process::id().to_string());
+        match request.start().await {
+            Ok(container) => {
+                started = Some((container, ports));
+                break;
+            }
+            Err(error) => {
+                if let Err(remove_error) = remove_container(&docker, &name).await {
+                    tracing::warn!(container = %name, error = %remove_error, "failed to remove unstarted dedicated test container");
+                }
+                failures.push(format!("{name}: {error}"));
+            }
+        }
     }
-    let container = request.start().await.unwrap_or_else(|error| {
+    let Some((container, ports)) = started else {
         panic!(
-            "failed to start dedicated {} test container: {error}",
-            spec.backend()
-        )
-    });
+            "failed to start dedicated {} test container: {}",
+            spec.backend(),
+            failures.join("; ")
+        );
+    };
     assert!(
         probe_until(&probe, &ports, NEW_PROBE_WINDOW).await,
         "dedicated {} test container did not pass its readiness probe within {}s",
@@ -419,8 +470,9 @@ where
 /// that fails its probes is removed only when no other live test process is registered on it.
 async fn reusable_ports<P, Fut>(
     docker: &Docker,
-    name: &str,
+    checkout: &CheckoutIdentity,
     spec: &ContainerSpec,
+    name: &str,
     probe: &P,
     state: &LifecycleState,
 ) -> Option<PublishedPorts>
@@ -428,11 +480,7 @@ where
     P: Fn(PublishedPorts) -> Fut,
     Fut: Future<Output = bool>,
 {
-    let inspected = match docker.inspect_container(name, None).await {
-        Ok(inspected) => inspected,
-        Err(error) if is_not_found(&error) => return None,
-        Err(error) => panic!("failed to inspect shared test container {name}: {error}"),
-    };
+    let inspected = inspect_owned(docker, checkout, spec, name).await?;
     let running = inspected
         .state
         .as_ref()
@@ -460,6 +508,45 @@ where
         .await
         .unwrap_or_else(|error| panic!("failed to remove unusable test container {name}: {error}"));
     None
+}
+
+/// Inspects `name`, returning `None` when it does not exist.
+///
+/// # Panics
+///
+/// Panics when a container with this name exists but was not created by this lifecycle for
+/// the same repository, backend, and user: it is neither reused nor removed.
+async fn inspect_owned(
+    docker: &Docker,
+    checkout: &CheckoutIdentity,
+    spec: &ContainerSpec,
+    name: &str,
+) -> Option<testcontainers::bollard::models::ContainerInspectResponse> {
+    let inspected = match docker.inspect_container(name, None).await {
+        Ok(inspected) => inspected,
+        Err(error) if is_not_found(&error) => return None,
+        Err(error) => panic!("failed to inspect shared test container {name}: {error}"),
+    };
+    let labels = inspected
+        .config
+        .as_ref()
+        .and_then(|config| config.labels.as_ref());
+    let label = |key: &str| {
+        labels
+            .and_then(|labels| labels.get(key))
+            .map(String::as_str)
+    };
+    let owned = label(LABEL_MANAGED) == Some("true")
+        && label(LABEL_REPOSITORY) == Some(checkout.repository())
+        && label(LABEL_BACKEND) == Some(spec.backend())
+        && label(LABEL_OWNER_UID) == Some(owner_uid().as_str());
+    assert!(
+        owned,
+        "container {name} exists but is not a managed {} test container of this repository; \
+         refusing to reuse or remove it",
+        spec.backend()
+    );
+    Some(inspected)
 }
 
 fn inspected_ports(
@@ -523,6 +610,7 @@ struct Candidate {
     checkout: Option<String>,
     fingerprint: Option<String>,
     lifetime: Option<String>,
+    owner_pid: Option<u32>,
     created_unix_secs: Option<u64>,
 }
 
@@ -543,6 +631,9 @@ impl Candidate {
             checkout: labels.remove(LABEL_CHECKOUT),
             fingerprint: labels.remove(LABEL_FINGERPRINT),
             lifetime: labels.remove(LABEL_LIFETIME),
+            owner_pid: labels
+                .remove(LABEL_OWNER_PID)
+                .and_then(|pid| pid.parse().ok()),
             created_unix_secs: summary
                 .created
                 .and_then(|created| u64::try_from(created).ok()),
@@ -552,7 +643,7 @@ impl Candidate {
 
 /// Decides whether an unlocked candidate is reclaimed.
 ///
-/// A live registered process always protects the container. Otherwise a shared container of the
+/// A live registered process, or the live owner of a dedicated container, always protects it. Otherwise a shared container of the
 /// same checkout with another fingerprint is superseded, and any container whose last use (or
 /// creation, without lifecycle state) is older than `idle_ttl` is idle.
 fn reclaim_reason(
@@ -564,7 +655,9 @@ fn reclaim_reason(
     idle_ttl: Duration,
     is_running: impl Fn(u32) -> bool,
 ) -> Option<ReclaimReason> {
-    if state.is_some_and(|state| state.pids.iter().any(|pid| is_running(*pid))) {
+    if state.is_some_and(|state| state.pids.iter().any(|pid| is_running(*pid)))
+        || candidate.owner_pid.is_some_and(&is_running)
+    {
         return None;
     }
     if candidate.lifetime.as_deref() == Some(Lifetime::Shared.as_str())
@@ -620,8 +713,13 @@ async fn reclaim_stale(
             continue;
         }
         // A held lock means another process is starting or health-checking this container.
-        let Some(lock) = LifecycleLock::try_acquire(&candidate.slot) else {
-            continue;
+        let lock = match LifecycleLock::try_acquire(&candidate.slot) {
+            Ok(Some(lock)) => lock,
+            Ok(None) => continue,
+            Err(error) => {
+                tracing::warn!(container = %candidate.name, %error, "skipping test container with unusable lifecycle lock");
+                continue;
+            }
         };
         let state = match lock.load() {
             LoadedState::Present(state) => Some(state),
@@ -645,10 +743,12 @@ async fn reclaim_stale(
                 tracing::info!(container = %candidate.name, ?reason, "reclaimed test container");
                 // Keep the generation: an earlier name may still collide with an orphan
                 // network endpoint when the slot is created again.
-                lock.save(&LifecycleState {
+                if let Err(error) = lock.try_save(&LifecycleState {
                     generation: state.map_or(0, |state| state.generation),
                     ..LifecycleState::default()
-                });
+                }) {
+                    tracing::warn!(container = %candidate.name, %error, "failed to reset reclaimed test container state");
+                }
             }
             Err(error) => {
                 tracing::warn!(container = %candidate.name, %error, "failed to reclaim test container");
@@ -818,7 +918,6 @@ enum LoadedState {
 struct LifecycleDirectory {
     #[cfg(unix)]
     directory: aster_forge_utils::state_directory::StateDirectory,
-    #[cfg(not(unix))]
     path: std::path::PathBuf,
 }
 
@@ -840,6 +939,7 @@ fn lifecycle_directory() -> &'static LifecycleDirectory {
                             path.display()
                         )
                     }),
+                path,
             }
         }
         #[cfg(not(unix))]
@@ -857,12 +957,10 @@ fn lifecycle_directory() -> &'static LifecycleDirectory {
 }
 
 impl LifecycleDirectory {
-    fn open_lock(&self, file_name: &str) -> File {
+    fn open_lock(&self, file_name: &str) -> std::io::Result<File> {
         #[cfg(unix)]
         {
-            self.directory
-                .open_lock(file_name)
-                .unwrap_or_else(|error| panic!("unsafe test lifecycle lock {file_name}: {error}"))
+            self.directory.open_lock(file_name)
         }
         #[cfg(not(unix))]
         {
@@ -872,9 +970,6 @@ impl LifecycleDirectory {
                 .read(true)
                 .write(true)
                 .open(self.path.join(file_name))
-                .unwrap_or_else(|error| {
-                    panic!("failed to open test lifecycle lock {file_name}: {error}")
-                })
         }
     }
 
@@ -889,14 +984,20 @@ impl LifecycleDirectory {
         }
     }
 
-    fn write(&self, file_name: &str, bytes: &[u8]) {
+    fn write(&self, file_name: &str, bytes: &[u8]) -> std::io::Result<()> {
         #[cfg(unix)]
-        let result = self.directory.atomic_write(file_name, bytes);
+        {
+            self.directory.atomic_write(file_name, bytes)
+        }
         #[cfg(not(unix))]
-        let result = std::fs::write(self.path.join(file_name), bytes);
-        result.unwrap_or_else(|error| {
-            panic!("failed to write test lifecycle state {file_name}: {error}")
-        });
+        {
+            std::fs::write(self.path.join(file_name), bytes)
+        }
+    }
+
+    /// Path of a lifecycle file, for diagnostics.
+    fn describe(&self, file_name: &str) -> String {
+        self.path.join(file_name).display().to_string()
     }
 }
 
@@ -907,36 +1008,52 @@ struct LifecycleLock {
 }
 
 impl LifecycleLock {
-    fn try_acquire(container: &str) -> Option<Self> {
-        assert!(
-            !container.is_empty()
-                && container
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-                && !container.starts_with('.'),
-            "test container name is not a safe state file name: {container:?}"
-        );
-        let file = lifecycle_directory().open_lock(&format!("{container}.lock"));
+    /// Tries the lock without waiting: `Ok(None)` when another process holds it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unsafe names or when the lock file cannot be opened or locked.
+    fn try_acquire(container: &str) -> Result<Option<Self>, String> {
+        if container.is_empty()
+            || container.starts_with('.')
+            || !container
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        {
+            return Err(format!(
+                "test container name is not a safe state file name: {container:?}"
+            ));
+        }
+        let file = lifecycle_directory()
+            .open_lock(&format!("{container}.lock"))
+            .map_err(|error| format!("unsafe test lifecycle lock for {container}: {error}"))?;
         match file.try_lock_exclusive() {
-            Ok(()) => Some(Self {
+            Ok(()) => Ok(Some(Self {
                 _file: file,
                 state_file: format!("{container}.json"),
-            }),
+            })),
             Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
-                None
+                Ok(None)
             }
-            Err(error) => panic!("failed to lock test lifecycle state for {container}: {error}"),
+            Err(error) => Err(format!(
+                "failed to lock test lifecycle state for {container}: {error}"
+            )),
         }
     }
 
     /// Waits without blocking the async runtime, so concurrent starts in one process (each
     /// with its own lock file description) cannot deadlock a current-thread runtime.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the lock cannot be opened or locked.
     async fn acquire(container: &str) -> Self {
         loop {
-            if let Some(lock) = Self::try_acquire(container) {
-                return lock;
+            match Self::try_acquire(container) {
+                Ok(Some(lock)) => return lock,
+                Ok(None) => tokio::time::sleep(Duration::from_millis(25)).await,
+                Err(error) => panic!("{error}"),
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
 
@@ -951,10 +1068,21 @@ impl LifecycleLock {
         }
     }
 
+    fn try_save(&self, state: &LifecycleState) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec(state).map_err(std::io::Error::other)?;
+        lifecycle_directory().write(&self.state_file, &bytes)
+    }
+
+    /// # Panics
+    ///
+    /// Panics when the state cannot be written.
     fn save(&self, state: &LifecycleState) {
-        let bytes = serde_json::to_vec(state)
-            .unwrap_or_else(|error| panic!("failed to serialize test lifecycle state: {error}"));
-        lifecycle_directory().write(&self.state_file, &bytes);
+        self.try_save(state).unwrap_or_else(|error| {
+            panic!(
+                "failed to write test lifecycle state {}: {error}",
+                self.state_file
+            )
+        });
     }
 }
 
@@ -982,6 +1110,7 @@ mod tests {
             checkout: Some(checkout.to_owned()),
             fingerprint: Some(fingerprint.to_owned()),
             lifetime: Some(lifetime.to_owned()),
+            owner_pid: None,
             created_unix_secs: Some(created),
         }
     }
@@ -1047,6 +1176,18 @@ mod tests {
             decide(&superseded, Some(&state(0, &[8]))),
             Some(ReclaimReason::SupersededFingerprint)
         );
+    }
+
+    #[test]
+    fn a_live_owner_protects_a_dedicated_container() {
+        let mut dedicated = candidate("other", "current", "dedicated", 0);
+        dedicated.owner_pid = Some(7);
+        assert_eq!(decide(&dedicated, None), None);
+        dedicated.owner_pid = Some(8);
+        assert!(matches!(
+            decide(&dedicated, None),
+            Some(ReclaimReason::Idle { .. })
+        ));
     }
 
     #[test]
@@ -1120,8 +1261,7 @@ mod docker_tests {
     use std::sync::Arc;
     use testcontainers::bollard::models::ContainerCreateBody;
     use testcontainers::bollard::query_parameters::{
-        CreateContainerOptionsBuilder, ListContainersOptionsBuilder, RemoveContainerOptionsBuilder,
-        StopContainerOptionsBuilder,
+        CreateContainerOptionsBuilder, ListContainersOptionsBuilder, StopContainerOptionsBuilder,
     };
     use testcontainers::{GenericImage, runners::AsyncRunner};
 
@@ -1137,33 +1277,30 @@ mod docker_tests {
     struct RepositoryCleanup(Vec<String>);
 
     impl Drop for RepositoryCleanup {
+        // Best effort: a failing test may already be unwinding, so nothing here may panic.
         fn drop(&mut self) {
             let repositories = self.0.clone();
-            std::thread::spawn(move || {
-                tokio::runtime::Builder::new_current_thread()
+            let cleanup = std::thread::spawn(move || {
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .unwrap()
-                    .block_on(async {
-                        for repository in repositories {
-                            for id in containers_of(&repository).await {
-                                let _ = docker_client()
-                                    .remove_container(
-                                        &id,
-                                        Some(
-                                            RemoveContainerOptionsBuilder::new()
-                                                .force(true)
-                                                .v(true)
-                                                .build(),
-                                        ),
-                                    )
-                                    .await;
+                else {
+                    return;
+                };
+                runtime.block_on(async {
+                    for repository in repositories {
+                        for id in containers_of(&repository).await {
+                            if let Err(error) = super::remove_container(&docker_client(), &id).await
+                            {
+                                tracing::warn!(%error, "failed to remove lifecycle test container");
                             }
                         }
-                    });
-            })
-            .join()
-            .unwrap();
+                    }
+                });
+            });
+            if cleanup.join().is_err() {
+                tracing::warn!("lifecycle test cleanup thread panicked");
+            }
         }
     }
 
@@ -1177,7 +1314,7 @@ mod docker_tests {
                     .build(),
             ))
             .await
-            .unwrap()
+            .unwrap_or_default()
             .into_iter()
             .filter_map(|summary| summary.id)
             .collect()
@@ -1304,6 +1441,23 @@ mod docker_tests {
     }
 
     #[tokio::test]
+    async fn foreign_container_under_the_shared_name_is_neither_reused_nor_removed() {
+        let repository = unique_id();
+        let _cleanup = RepositoryCleanup(vec![repository.clone()]);
+        let checkout = Arc::new(CheckoutIdentity::for_test(&repository, &unique_id()));
+        let name = shared_container_slot(&checkout, &redis_spec());
+        // Carries the repository label only so the cleanup guard can find it.
+        let foreign = plant(&name, &[(LABEL_REPOSITORY, repository.clone())], false).await;
+
+        let suite = TestContainerSuite::with_checkout("forge-lifecycle-foreign", checkout);
+        let start = tokio::spawn(async move {
+            RedisTestContainer::start(&suite).await;
+        });
+        assert!(start.await.is_err_and(|error| error.is_panic()));
+        assert_eq!(container_id(&name).await, Some(foreign));
+    }
+
+    #[tokio::test]
     async fn failed_create_cleans_up_and_moves_to_a_new_generation() {
         let repository = unique_id();
         let _cleanup = RepositoryCleanup(vec![repository.clone()]);
@@ -1311,9 +1465,12 @@ mod docker_tests {
         let spec = redis_spec();
         let slot = shared_container_slot(&checkout, &spec);
         let attempts = std::sync::Mutex::new(Vec::new());
+        // A real half-created container carries the request's ownership labels.
         let planted_labels = vec![
             (LABEL_MANAGED, "true".to_owned()),
             (LABEL_REPOSITORY, repository.clone()),
+            (LABEL_BACKEND, "redis".to_owned()),
+            (LABEL_OWNER_UID, owner_uid()),
         ];
 
         // Simulates Docker creating the container but failing to attach its network endpoint
@@ -1323,6 +1480,7 @@ mod docker_tests {
             &checkout,
             &spec,
             crate::redis::probe_redis_ports,
+            super::DEFAULT_IDLE_TTL,
             |request| {
                 let name = request
                     .container_name()
@@ -1386,7 +1544,6 @@ mod docker_tests {
         let checkout_id = unique_id();
         let sibling_checkout = unique_id();
         let checkout = Arc::new(CheckoutIdentity::for_test(&repository, &checkout_id));
-        let suite = TestContainerSuite::with_checkout("forge-lifecycle-reclaim", checkout.clone());
         let uid = owner_uid();
         let fingerprint = redis_spec().fingerprint();
         let labels = |repository: &str, checkout: &str, fingerprint: &str| {
@@ -1426,6 +1583,7 @@ mod docker_tests {
         let long_ago = unix_now() - 2 * 24 * 60 * 60;
         let write_state = |name: &str, pids: &[u32]| {
             LifecycleLock::try_acquire(name)
+                .unwrap()
                 .expect("planted state lock should be free")
                 .save(&LifecycleState {
                     last_used_unix_secs: long_ago,
@@ -1439,10 +1597,27 @@ mod docker_tests {
         write_state(&locked, &[]);
         write_state(&other_repository, &[]);
         // Simulates another process starting this container right now.
-        let held = LifecycleLock::try_acquire(&locked).expect("lock should be free");
+        let held = LifecycleLock::try_acquire(&locked)
+            .unwrap()
+            .expect("lock should be free");
 
-        let container = RedisTestContainer::start(&suite).await;
-        assert_redis_answers(&container).await;
+        // Inject the default threshold: a developer's ASTER_TEST_CONTAINER_IDLE_TTL_SECS must not
+        // change what this test expects.
+        let ports = ensure_shared_with(
+            &checkout,
+            &redis_spec(),
+            crate::redis::probe_redis_ports,
+            super::DEFAULT_IDLE_TTL,
+            |request| async move {
+                request
+                    .start()
+                    .await
+                    .map(drop)
+                    .map_err(|error| error.to_string())
+            },
+        )
+        .await;
+        assert!(crate::redis::probe_redis_ports(ports).await);
         drop(held);
 
         assert_eq!(
@@ -1462,6 +1637,7 @@ mod docker_tests {
         );
         for name in [&superseded, &idle, &in_use, &locked, &other_repository] {
             LifecycleLock::try_acquire(name)
+                .unwrap()
                 .expect("state lock should be free")
                 .save(&LifecycleState::default());
         }

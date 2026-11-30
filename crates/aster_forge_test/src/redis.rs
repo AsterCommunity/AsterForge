@@ -192,17 +192,23 @@ fn authenticated_url(base_url: &str, password: &str) -> String {
     .to_string()
 }
 
+/// One `PING` attempt bounded to five seconds, so a server that accepts connections but never
+/// answers cannot stall a readiness wait past its deadline.
 async fn ping(url: &str) -> bool {
     let Ok(client) = redis::Client::open(url) else {
         return false;
     };
-    let Ok(mut connection) = client.get_multiplexed_async_connection().await else {
-        return false;
-    };
-    redis::cmd("PING")
-        .query_async::<String>(&mut connection)
-        .await
-        .is_ok_and(|response| response == "PONG")
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let Ok(mut connection) = client.get_multiplexed_async_connection().await else {
+            return false;
+        };
+        redis::cmd("PING")
+            .query_async::<String>(&mut connection)
+            .await
+            .is_ok_and(|response| response == "PONG")
+    })
+    .await
+    .unwrap_or(false)
 }
 
 async fn wait_for_redis(url: &str, context: &str) {
