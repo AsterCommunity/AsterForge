@@ -127,6 +127,11 @@ where
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "SeaORM migrations report DbErr; the applied-migration table, not the commit \
+              acknowledgement, decides whether a migration ran"
+)]
 async fn run_transactional_migration<T, F>(
     database: &DatabaseConnection,
     operation: F,

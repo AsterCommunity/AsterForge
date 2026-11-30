@@ -1,6 +1,6 @@
 [package]
 name = "aster_forge_db"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -49,7 +49,9 @@ runtime-component = ["dep:aster_forge_runtime"]
 runtime-lease = ["dep:aster_forge_runtime"]
 scheduled-task = ["dep:aster_forge_tasks", "aster_forge_tasks/runtime"]
 system-config = ["dep:aster_forge_config"]
-database-container-tests = []
+database-container-tests = ["test-support"]
+# Commit failure injection for product tests (`transaction::test_support`).
+test-support = []
 
 [dev-dependencies]
 aster_forge_test = { workspace = true, features = ["mysql", "postgres", "logs"] }
@@ -61,6 +63,11 @@ uuid.workspace = true
 [[test]]
 name = "credentialed_databases"
 path = "tests/credentialed_databases.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "transaction_backends"
+path = "tests/transaction_backends.rs"
 required-features = ["database-container-tests"]
 
 [lints]

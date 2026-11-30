@@ -47,6 +47,10 @@ async fn pool_metrics_read_native_snapshot_without_inventing_reader() {
     assert!(snapshots[0].idle + snapshots[0].used <= snapshots[0].max.unwrap());
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "asserts the raw single-writer pool behavior that Forge transactions rely on"
+)]
 #[tokio::test]
 async fn sqlite_transactions_are_serialized_by_single_connection_pool() {
     let database = SqliteTestDatabase::new("single-connection-pool");

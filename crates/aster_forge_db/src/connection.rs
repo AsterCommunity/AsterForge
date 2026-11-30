@@ -923,6 +923,10 @@ mod tests {
             .expect("split sqlite handles should close");
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "holds a raw writer transaction to prove reader-pool independence"
+    )]
     #[tokio::test]
     async fn sqlite_reader_pool_reads_while_writer_connection_is_busy() {
         let database = SqliteTestDatabase::new("reader-writer-split");

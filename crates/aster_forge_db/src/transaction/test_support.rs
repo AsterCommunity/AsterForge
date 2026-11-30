@@ -1,0 +1,88 @@
+//! Test support: make a real transaction's COMMIT fail.
+//!
+//! Products test their [`super::TransactionEffects`] and error handling for a
+//! commit whose outcome is unknown. Wrapping the connection would change the
+//! transaction type that repositories accept, so the failure is injected
+//! through the database instead: [`fail_commit`] records a row that violates a
+//! deferred foreign key, and the server rejects the COMMIT.
+//!
+//! The server then rolls the transaction back, but the error proves nothing
+//! about that to the client, so Forge reports
+//! [`crate::DbError::CommitOutcomeUnknown`] and effects see
+//! [`super::TransactionOutcome::CommitOutcomeUnknown`]. Tests must therefore
+//! assert the reported outcome and the effects, not that the writes persisted.
+
+use crate::{DbError, Result};
+use sea_orm::{ConnectionTrait, DatabaseBackend};
+
+const PARENT_TABLE: &str = "forge_commit_failure_parent";
+const CHILD_TABLE: &str = "forge_commit_failure_child";
+
+/// Makes the COMMIT of the transaction `txn` belongs to fail.
+///
+/// Call it inside the transaction callback, before it returns `Ok`. Uses
+/// session-local temporary tables that disappear with the rolled-back
+/// transaction, so the product schema is untouched.
+///
+/// Supported on `SQLite` (with `PRAGMA foreign_keys=ON`, which Forge's
+/// `connect` sets) and `PostgreSQL`.
+///
+/// # Errors
+///
+/// Returns an error on `MySQL`, which has no deferred constraints, when
+/// `SQLite` foreign keys are disabled (the commit would succeed), or when a
+/// statement fails.
+pub async fn fail_commit<C: ConnectionTrait>(txn: &C) -> Result<()> {
+    let statements: &[String] = match txn.get_database_backend() {
+        DatabaseBackend::Sqlite => {
+            ensure_sqlite_foreign_keys(txn).await?;
+            &[
+                format!("CREATE TEMP TABLE IF NOT EXISTS {PARENT_TABLE} (id INTEGER PRIMARY KEY)"),
+                format!(
+                    "CREATE TEMP TABLE IF NOT EXISTS {CHILD_TABLE} (parent_id INTEGER \
+                     REFERENCES {PARENT_TABLE}(id) DEFERRABLE INITIALLY DEFERRED)"
+                ),
+                format!("INSERT INTO {CHILD_TABLE} (parent_id) VALUES (-1)"),
+            ]
+        }
+        DatabaseBackend::Postgres => &[
+            format!("CREATE TEMP TABLE IF NOT EXISTS {PARENT_TABLE} (id BIGINT PRIMARY KEY)"),
+            format!(
+                "CREATE TEMP TABLE IF NOT EXISTS {CHILD_TABLE} (parent_id BIGINT \
+                 REFERENCES {PARENT_TABLE}(id) DEFERRABLE INITIALLY DEFERRED)"
+            ),
+            format!("INSERT INTO {CHILD_TABLE} (parent_id) VALUES (-1)"),
+        ],
+        backend => {
+            return Err(DbError::database_operation(format!(
+                "commit failure injection is not supported on {backend:?}: \
+                 it has no deferred constraints"
+            )));
+        }
+    };
+    for statement in statements {
+        txn.execute_unprepared(statement).await.map_err(|error| {
+            super::database_operation_with_context(&error, "arm commit failure")
+        })?;
+    }
+    Ok(())
+}
+
+async fn ensure_sqlite_foreign_keys<C: ConnectionTrait>(txn: &C) -> Result<()> {
+    let enabled = txn
+        .query_one_raw(sea_orm::Statement::from_string(
+            DatabaseBackend::Sqlite,
+            "PRAGMA foreign_keys",
+        ))
+        .await
+        .map_err(|error| super::database_operation_with_context(&error, "read foreign_keys"))?
+        .and_then(|row| row.try_get_by_index::<i64>(0).ok())
+        == Some(1);
+    if enabled {
+        Ok(())
+    } else {
+        Err(DbError::database_operation(
+            "commit failure injection needs PRAGMA foreign_keys=ON on the connection",
+        ))
+    }
+}

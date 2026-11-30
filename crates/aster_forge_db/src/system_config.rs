@@ -19,11 +19,11 @@ use sea_orm::sea_query::{
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DatabaseConnection,
-    DbBackend, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
-    TryInsertResult,
+    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, TryInsertResult,
 };
 
 use crate::DbError;
+use crate::lock::LockingSelect;
 use aster_forge_config::{
     ConfigDefinition, ConfigRegistry, ConfigSeedRecord, ConfigSource, ConfigValue, ConfigValueType,
     ConfigVisibility, RuntimeConfigRecord, present_config_value,
@@ -784,15 +784,11 @@ pub async fn find_visible_custom<C: ConnectionTrait>(
 ///
 /// Returns an error when the database operation fails.
 pub async fn lock_by_key<C: ConnectionTrait>(db: &C, key: &str) -> crate::Result<()> {
-    let query = Entity::find().filter(Column::Key.eq(key));
-    let config = match db.get_database_backend() {
-        DbBackend::Postgres | DbBackend::MySql => query
-            .lock_exclusive()
-            .one(db)
-            .await
-            .map_err(DbError::from)?,
-        _ => query.one(db).await.map_err(DbError::from)?,
-    };
+    let config = Entity::find()
+        .filter(Column::Key.eq(key))
+        .one_for_update(db)
+        .await
+        .map_err(DbError::from)?;
 
     config
         .map(|_| ())

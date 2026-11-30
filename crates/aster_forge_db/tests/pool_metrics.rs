@@ -81,6 +81,10 @@ async fn lazy_postgres_and_mysql_pools_are_sampled_without_connecting() {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "holds a raw writer transaction to observe pool metrics"
+)]
 #[tokio::test]
 async fn split_sqlite_pools_report_held_writer_and_independent_reader_limits() {
     let database = SqliteTestDatabase::new("metrics-split-pools");
