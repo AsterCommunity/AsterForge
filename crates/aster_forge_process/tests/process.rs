@@ -1,5 +1,13 @@
 //! Boundary tests use a real child process so pipe, deadline and tree ownership
 //! behavior cannot be hidden behind mocks.
+#![cfg_attr(
+    unix,
+    expect(
+        unsafe_code,
+        reason = "Unix fixtures call libc `close` in the child and `prctl` to scope a subreaper; both are raw syscalls with no safe wrapper in the test dependencies."
+    )
+)]
+
 use aster_forge_process::{ProcessFailure, ProcessSpec, ProcessStream, run};
 use std::{
     io::{Read as _, Write as _},

@@ -1,5 +1,13 @@
 //! Private recovery publication; never includes driver errors or replays records.
 //!
+#![cfg_attr(
+    target_os = "macos",
+    expect(
+        unsafe_code,
+        reason = "Darwin extended-ACL detection calls libc `acl_get_fd_np`/`acl_get_entry`/`acl_free` directly; neither std nor rustix exposes ACL inspection."
+    )
+)]
+
 // TODO(AsterFS): replace descriptor-relative private directory/file creation, owner/mode/ACL
 // validation and sync/rename publication with AsterFS primitives once they preserve these
 // contracts on supported platforms. Keep the recovery envelope and no-replay policy in audit.

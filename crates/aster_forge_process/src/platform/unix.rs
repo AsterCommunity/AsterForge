@@ -1,4 +1,8 @@
 //! Unix process-group backend.
+#![expect(
+    unsafe_code,
+    reason = "Probes and reaps the Unix process group through libc `kill`/`waitpid` and calls process-wrap's unsafe `try_inner_child_mut`; no safe equivalent preserves the group-cleanup semantics."
+)]
 
 use crate::ProcessSpec;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessGroup};

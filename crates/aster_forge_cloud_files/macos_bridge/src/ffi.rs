@@ -1,4 +1,8 @@
 //! Minimal C ABI for Swift-owned byte transfer and identifier conversion.
+#![expect(
+    unsafe_code,
+    reason = "This module is the C ABI boundary with the Swift extension shell: it dereferences foreign pointers and transfers ownership of Rust buffers, handles and leases across FFI."
+)]
 
 use std::{panic::AssertUnwindSafe, ptr};
 
