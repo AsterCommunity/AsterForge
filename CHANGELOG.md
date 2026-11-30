@@ -2,8 +2,45 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Transaction side effects** — `transaction::with_effects` runs a transaction
+  whose callback records side effects in a product-owned `TransactionEffects`
+  collector, then applies them exactly once with the `TransactionOutcome`
+  (`Committed`, `CommitOutcomeUnknown`, `RolledBack`): idempotent follow-ups such
+  as cache invalidation run when the commit may have succeeded, irreversible
+  ones only after a confirmed commit. Dropping the future before the
+  transaction ends is logged.
+  `with_effects_retry` adds bounded retries with a fresh collector per
+  attempt, each finished with that attempt's outcome; an unknown commit
+  outcome is never replayed.
+- **Commit failure injection** — The `test-support` feature exposes
+  `transaction::test_support::fail_commit`, which makes a real SQLite or
+  PostgreSQL COMMIT fail through a deferred foreign key so products can test
+  their effects and error handling for an unknown commit outcome without
+  changing repository signatures.
+- **Read snapshots** — `transaction::with_read_snapshot` /
+  `begin_read_snapshot` run several reads against one committed snapshot
+  (`REPEATABLE READ READ ONLY` on PostgreSQL/MySQL, a WAL read transaction on
+  SQLite) and always release it with a rollback.
+- **Backend-aware row locking** — `lock::LockingSelect` (`one_for_update`,
+  `all_for_update`, `for_update_on`) applies `FOR UPDATE` on PostgreSQL/MySQL
+  and relies on the single-connection SQLite writer otherwise.
+- **SeaORM lint list** — The workspace `clippy.toml` disallows raw transaction
+  begin/commit, `lock_exclusive` and `DbErr::sql_err`, naming the Forge
+  replacement for each; products copy the list and opt out with
+  `#[expect(clippy::disallowed_methods, reason = "...")]`.
+
 ### Changed
 
+- **Commit outcome classification (behavior)** — `transaction::commit` and
+  `with_transaction` now report a commit failure that is not known to have
+  rolled back as `DbError::CommitOutcomeUnknown`, like `with_transaction_retry`
+  already did; previously they returned a plain database error, so callers
+  could not tell a possibly committed transaction apart. Only deadlocks and
+  serialization failures stay classified database errors.
+- **DB crate release intent** — Advance `aster_forge_db` from `0.1.0-alpha.5`
+  to `0.1.0-alpha.6`; the release sync updates its in-workspace consumers.
 - **Actix rate limiting (breaking)** — Replace the GPL-licensed `actix-governor`
   adapter with Forge's `governor`-backed `RateLimitKeyExtractor`, shared
   `RateLimiterConfig` and Actix middleware. Migrate callers to the new helper
