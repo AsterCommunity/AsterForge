@@ -912,11 +912,18 @@ let rows = item::Entity::find().filter(item::Column::OwnerId.eq(owner)).all_for_
 
 ### Clippy 禁用清单
 
-仓库根目录的 `clippy.toml` 是 SeaORM 危险入口的标准禁用清单：直接开事务（`TransactionTrait::begin*`、
-`transaction*`）、直接提交（`commit`）、手写 `lock_exclusive`、手写 `DbErr::sql_err` 判断。每一条都写明
-Forge 替代原语。产品把 `disallowed-methods` 复制进自己的 `clippy.toml`；确实需要底层入口的地方用
-`#[expect(clippy::disallowed_methods, reason = "...")]` 豁免，理由留在调用点，失效时编译器会报。
-查询构建器、实体和迁移不在禁用范围内。
+SeaORM 危险入口的禁用清单包括：直接开事务（`TransactionTrait::begin*`、`transaction*`）、直接提交（`commit`）、
+手写 `lock_exclusive`、手写 `DbErr::sql_err` 判断。每一条都写明 Forge 替代原语。查询构建器、实体和迁移不在禁用范围内。
+
+清单的唯一来源是 aster-automation 的 `contracts/clippy-disallowed-methods.json`，每条记录提供替代原语的首个
+`aster_forge_db` 版本（`since`）。Forge 和产品的 `clippy.toml` 都只放一段受管区块：
+
+- 产品在 `.github/aster-automation.json` 里配置 `"clippyContract": { "path": "clippy.toml" }`，`validate-repository`
+  按 `Cargo.lock` 中的 `aster_forge_db` 版本检查区块是否一致，不会要求还没发布替代品的 lint。
+- 升级 Forge 或 automation pin 后，用 pin 住的 aster-automation 运行
+  `node scripts/clippy-contract.mjs sync <仓库路径>` 更新区块；产品自己的条目放在同一个 `disallowed-methods`
+  数组的受管区块之外，同步不会改动。
+- 确实需要底层入口的地方用 `#[expect(clippy::disallowed_methods, reason = "...")]` 豁免，理由留在调用点，失效时编译器会报。
 
 只有对应的 Forge 原语已经发布，条目才进入清单。SeaORM 2 的 `#[sea_orm::model]` 宏展开会调用
 `begin`/`commit`，采用这种实体写法的模块需要在模块级豁免；经典的 `DeriveEntityModel` 写法不受影响。

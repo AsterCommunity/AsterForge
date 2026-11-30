@@ -26,9 +26,11 @@
 - **Backend-aware row locking** — `lock::LockingSelect` (`one_for_update`,
   `all_for_update`, `for_update_on`) applies `FOR UPDATE` on PostgreSQL/MySQL
   and relies on the single-connection SQLite writer otherwise.
-- **SeaORM lint list** — The workspace `clippy.toml` disallows raw transaction
+- **SeaORM lint list** — `clippy.toml` disallows raw transaction
   begin/commit, `lock_exclusive` and `DbErr::sql_err`, naming the Forge
-  replacement for each; products copy the list and opt out with
+  replacement for each. The block is managed by aster-automation's shared
+  clippy contract, which distributes it to products gated by their locked
+  `aster_forge_db` version; raw uses opt out with
   `#[expect(clippy::disallowed_methods, reason = "...")]`.
 
 ### Changed
