@@ -129,12 +129,66 @@ schema snapshot，账号授权和 seed 选择仍归产品。指纹哈希哪些�
 
 ## 容器复用与隔离
 
-- 容器命名：`aster-test-{suite}-{instance}-{service}`。`instance` 是当前 checkout 路径的 hash，所以同一机器上多个 worktree 各自持有独立容器，互不干扰。
-- `ReuseDirective::Always`：同一 checkout 的多次测试运行复用同一容器。**容器数据在运行之间保留**，测试 key / 数据库名必须带进程唯一前缀（例如 pid + 自增计数）。
-- 容器镜像 tag 固定（redis:7-alpine、postgres:16、mysql:8.4），升级 tag 是有意识的变更。
-- PostgreSQL helper 显式为容器配置 1 GiB `/dev/shm`，避免 GitHub-hosted Docker 的 64 MiB 默认值在长时间并行数据库测试中耗尽 dynamic shared memory。
-- MySQL helper 会在每次启动或复用时配置足够大的 `table_definition_cache`，避免大型测试二进制并行创建隔离 schema 时耗尽 prepared statement 的自动 reprepare 次数。
-- MySQL helper 同时配置 `max_connections`，覆盖 nextest process-per-test 下每个测试进程的 writer/reader pool；这两个值都属于 endpoint identity，配置契约变化会强制重新探测并更新 reusable container。
+每个 checkout 的每种后端（PostgreSQL、MySQL、Redis、Mailpit）只有一个共享的可复用容器。suite 名不再决定容器，只为该共享容器上的进程登记、per-test 资源和 fixture 状态划分命名空间。
+
+- **checkout 与 repository**：checkout 是当前工作目录向上最近的含 `Cargo.lock` 的目录，所以同一 Cargo workspace 的所有 package 共享容器（Cargo 在各自 package 目录运行测试二进制，旧实现因此按 crate 各起一个）。repository 是 git common dir，同一 clone 的所有 worktree 相同；没有 git 时退回 checkout。并行 worktree 仍各自持有独立容器。
+- **容器名**：`aster-test-{repository-name}-{checkout 前 12 位}-{backend}-{fingerprint 前 12 位}`，必要时追加 `-g{generation}`（见下文）。fingerprint 是镜像、端口、环境变量、命令与 shm 大小的稳定哈希（FNV-1a，不依赖 `DefaultHasher`），容器契约变化即选择新容器。
+- **数据保留**：容器数据在运行之间保留，测试 key / 数据库名必须带进程唯一前缀（例如 pid + 自增计数）。同一 checkout 的不同 suite 共享服务器，资源名与 fixture resource 名要在 checkout 内唯一。Mailpit 邮箱同样共享，`clear_messages()` / `message_count()` 会看到其他 suite 的并发邮件。
+- 容器镜像 tag 固定（redis:7-alpine、postgres:16、mysql:8.4、axllent/mailpit:v1.21.8），升级 tag 是有意识的变更，也会改变 fingerprint。
+- PostgreSQL 容器配置 1 GiB `/dev/shm`，避免 GitHub-hosted Docker 的 64 MiB 默认值在长时间并行数据库测试中耗尽 dynamic shared memory。
+- MySQL 以 `--table-definition-cache=MYSQL_TEST_TABLE_DEFINITION_CACHE` 和 `--max-connections=MYSQL_TEST_MAX_CONNECTIONS` 启动，覆盖大型测试二进制并行建 schema 与 nextest process-per-test 连接池；两者属于容器契约，变化会产生新容器。
+
+### 独占容器
+
+共享容器绝不能被单个测试停止或替换。需要独立服务器的测试使用独占容器，它属于返回的 handle，drop 时由 Docker 删除：
+
+- `DedicatedRedisTestContainer::start()`：提供 `stop()` / `restart()`，host 端口在启动时固定，重启后 URL 不变。Redis 故障/重连测试必须用它；`RedisTestContainer` 不再提供 `stop()` / `restart()`。
+- `PostgresTestContainer::start_dedicated(suite)` / `MysqlTestContainer::start_dedicated(suite)`：用于需要两个不同数据库实例的测试（例如实例身份比较）。普通隔离仍应使用共享服务器上的独立数据库。
+- `AuthenticatedRedisTestContainer` 本来就是独占容器。
+
+### 生命周期：健康检查、回收与锁
+
+Docker label 创建后不可修改，所以“最后使用时间”不写在 label 上，而是记录在每个容器槽位的 sidecar 状态里：`std::env::temp_dir()/aster-testcontainers-{euid}_lifecycle/{slot}.lock` 与 `{slot}.json`（非 Unix 为 `aster-testcontainers_lifecycle/`）。状态包含 `last_used_unix_secs`、已登记的测试进程 PID、上次回收扫描时间和名称 generation。`_` 不允许出现在 suite 名中，因此该目录不会与 suite 状态目录冲突。
+
+启动共享容器时，进程异步获取该槽位的独占文件锁（非阻塞尝试 + 等待，不会在 current-thread runtime 上死锁），并在持锁期间：
+
+1. **回收**（同一槽位每 60 秒最多扫描一次）：按 label `managed=true`、`repository`、`backend`、`owner-uid` 列出容器，只能看到同一 repository、同一后端、同一用户由本机制创建的容器。对每个候选容器以**非阻塞**方式获取其槽位锁；拿不到说明另一进程正在启动或检查它，跳过。状态文件损坏的候选也跳过。登记的 PID 中只要有存活进程就保留。否则：
+   - 同一 checkout、`lifetime=shared` 且 fingerprint 不同：立即删除（契约已被替代）；
+   - 最后使用时间（无状态时用容器创建时间）早于空闲阈值：删除。阈值默认 24 小时，可用 `ASTER_TEST_CONTAINER_IDLE_TTL_SECS`（整数秒）调整，主要回收已不再运行测试的兄弟 worktree 与泄漏的独占容器。
+
+   删除时连同匿名 volume 一起删除（`v=true`）；回收失败只记 `tracing` 警告，不让触发它的测试失败。
+2. **登记**：清理已退出的 PID，登记当前进程并把 `last_used` 设为当前时间。进程退出后 PID 在下一次读取时被惰性清理；仍存活的进程（包括长时间运行的 `cargo test`）一直保护该容器。
+3. **复用前健康检查**：按名称 inspect 当前 generation 的容器。
+   - 不存在：创建。
+   - 未运行或缺少任一端口映射（例如 issue 中的 `PortNotExposed`）：强制删除后重建，不再 panic。
+   - 运行中且端口齐全：在 20 秒窗口内重复执行服务探针（PostgreSQL/MySQL 建连 + `SELECT 1`，Redis `PING`，Mailpit SMTP + HTTP API）。通过则复用；不通过且没有其他存活进程登记时删除重建；有其他存活进程时 panic 并列出这些 PID，绝不在正在使用者脚下删除容器。
+4. **创建**：通过 testcontainers 以 `ReuseDirective::Always`、统一 label 和槽位名创建，等待 Docker 发布端口，再在 3 分钟窗口内等待探针通过。创建与就绪都在锁内完成，所以其他进程只会看到已就绪的容器，旧实现中的“名称冲突重试”不再需要。
+
+**名称 generation**：创建失败可能留下一个 `Created` 状态的半成品容器；Docker 还可能残留同名的孤儿网络 endpoint（`endpoint with name … already exists in network bridge`），只有重启 daemon 才能清除，于是同名重建永远失败。因此创建失败时会删除半成品容器，把槽位状态中的 generation 加一并在持锁状态下保存，然后以 `{slot}-g{generation}` 重新创建，单次启动最多尝试 3 个名称。generation 记录在共享状态中，所有并发进程看到同一个当前名称；回收时也保留 generation，避免重新撞上旧名称。
+
+### 统一 label 与手动清理
+
+所有由本 crate 创建的容器（共享与独占）都带有以下 label：
+
+| label | 含义 |
+| --- | --- |
+| `com.astercosm.test.managed=true` | 由 `aster_forge_test` 管理 |
+| `com.astercosm.test.repository` | git common dir 的稳定哈希 |
+| `com.astercosm.test.repository-name` | 仓库目录名（容器名前缀） |
+| `com.astercosm.test.checkout` / `checkout-path` | checkout 根目录哈希与路径 |
+| `com.astercosm.test.backend` | `postgres` / `mysql` / `redis` / `mailpit` |
+| `com.astercosm.test.fingerprint` | 容器契约哈希 |
+| `com.astercosm.test.lifetime` | `shared` 或 `dedicated` |
+| `com.astercosm.test.owner-uid` | 创建者的有效 UID |
+| `com.astercosm.test.slot` | 共享容器的槽位（锁与状态文件名，不含 generation） |
+
+手动删除本机所有由本 crate 创建的测试容器及其匿名 volume（会打断正在运行的测试）：
+
+```bash
+docker rm -fv $(docker ps -aq --filter label=com.astercosm.test.managed=true)
+```
+
+只清理某个仓库时追加 `--filter label=com.astercosm.test.repository-name=<name>`。`0.1.0-alpha.6` 之前版本创建的 `aster-test-*` 容器没有这些 label，自动回收不会触碰它们；确认没有旧版本测试在运行后可按名称手动删除：`docker rm -fv $(docker ps -aq --filter name=^aster-test-)`。
 
 ## 状态机与错误边界
 
@@ -142,13 +196,13 @@ schema snapshot，账号授权和 seed 选择仍归产品。指纹哈希哪些�
 
 - `ContainerStateLock`：fs2 独占文件锁，保护 read-modify-write 周期。
 - `SharedContainerState`：登记存活测试进程 PID 和它们创建的资源名（如 per-test 数据库）。
-- `SharedContainerEndpoint`：保存 reusable container 最近一次通过探针的 image/container identity 与 host port；新测试进程先直接探测该 endpoint，失效时才重新走 Docker attach/start。
 - `ContainerLease`：Drop 时 prune 已退出进程的条目。测试进程异常退出时，下一次运行的 `start()` 也会 prune，孤儿资源最终会被回收。
 - nextest 子进程按 `NEXTEST_RUN_ID` 登记 execution ownership。PostgreSQL 在同一 run 内滚动回收已退出进程的隔离库，保留仍存活进程和 suite-scoped template；MySQL 继续延迟保留同一 run 的资源，避免建 schema 时持续 drop 前序 schema，并在下一次 run 统一回收。
 - `SuiteFixtureLock` / `SuiteFixtureState`：用于跨 nextest 进程复用产品拥有的迁移 template 或 schema snapshot。它保存 fixture/backend identity、container identity、migration/schema fingerprint、resource 和 producer version，并以临时文件 + rename 发布完整状态；产品在持锁期间验证或重建 fixture。
-- fixture lock/state 文件与容器状态一样包含 checkout instance hash；并行 worktree 不会争抢或覆盖彼此的 template metadata。
+- fixture lock/state 文件与容器状态一样包含 checkout 哈希；同一 workspace 的不同 package 共享 fixture 状态（它们共享服务器），并行 worktree 不会争抢或覆盖彼此的 template metadata。
 - PostgreSQL / MySQL 孤儿库在删除前会转记到当前测试进程；即使回收过程再次中断，下一次运行仍能继续清理。产品完成整批 MySQL 清理后调用 `forget_resources()` 一次性解除登记。
-- 共享容器的 `start()` 只在真实服务探针通过后返回：PostgreSQL/MySQL 使用数据库连接，Redis 在复用已停止容器时有界等待 Docker 发布 host port，随后完成认证并执行 `PING`，Mailpit 同时检查 SMTP 与 HTTP API；不把镜像日志文案或仅建立 TCP 连接当作 readiness 契约。
+- 共享容器的 `start()` 只在真实服务探针通过后返回：PostgreSQL/MySQL 使用数据库连接与 `SELECT 1`，Redis 执行 `PING`，Mailpit 同时检查 SMTP 与 HTTP API；不把镜像日志文案或仅建立 TCP 连接当作 readiness 契约。
+- 独占 PostgreSQL / MySQL 容器使用独立的 `postgres-dedicated` / `mysql-dedicated` 资源登记，不会把独占服务器上的库混入共享服务器的孤儿清理。
 
 边界说明：
 
@@ -178,7 +232,8 @@ process.assert_running();
 
 ## 测试要求
 
-- crate 自身的单元测试覆盖状态机（注册、prune、锁文件 JSON round-trip、lease 清理）和 `wait_until`。
+- crate 自身的单元测试覆盖状态机（注册、prune、锁文件 JSON round-trip、lease 清理）、`wait_until` 和生命周期决策（fingerprint 替代、空闲阈值、存活进程保护、TTL 解析）。
+- Docker 测试只使用随机 repository/checkout id，label 范围的扫描和清理只能看到测试自己创建的容器：覆盖已停止容器重建、无端口映射容器重建、创建失败后切换 generation 并清理半成品容器、回收被替代/空闲容器同时保留被存活进程或锁保护的容器、跨仓库不回收。
 - 消费方 crate 负责自己服务语义的集成测试，参考 `aster_forge_cache/tests/redis_container.rs`。
 
 ## 参考项目

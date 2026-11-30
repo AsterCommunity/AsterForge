@@ -4,6 +4,20 @@
 
 ### Added
 
+- **Test container lifecycle** — `aster_forge_test` health-checks a reused
+  container before handing it out: one that is stopped, has lost a port
+  mapping, or fails its service probe is removed and recreated instead of
+  panicking with `PortNotExposed`. A failed create removes the half-created
+  container and moves to a new name generation recorded in shared state, so an
+  orphan Docker network endpoint cannot block recreation. Startup reclaims,
+  under per-container cross-process locks, containers of the same checkout and
+  backend built from a superseded contract and containers idle longer than
+  `ASTER_TEST_CONTAINER_IDLE_TTL_SECS` (default 24 hours); a live registered
+  test process or a held lock always protects a container. Last use is kept
+  in a per-user sidecar state file because Docker labels are immutable. Every
+  test container carries uniform `com.astercosm.test.*` labels, and the
+  crate docs give a one-line manual cleanup command.
+
 - **Transaction side effects** — `transaction::with_effects` runs a transaction
   whose callback records side effects in a product-owned `TransactionEffects`
   collector, then applies them exactly once with the `TransactionOutcome`
@@ -34,6 +48,21 @@
   `#[expect(clippy::disallowed_methods, reason = "...")]`.
 
 ### Changed
+
+- **Shared test containers (breaking, test support)** — `aster_forge_test`
+  runs one shared container per backend (PostgreSQL, MySQL, Redis, Mailpit)
+  per checkout instead of one per suite and per package directory; the suite
+  name now only namespaces resource registries and fixture state. Outage tests
+  move to the new `DedicatedRedisTestContainer` (`RedisTestContainer` no longer
+  has `stop()`/`restart()`), and tests that need a second database server use
+  `PostgresTestContainer::start_dedicated` / `MysqlTestContainer::start_dedicated`.
+  `TestContainerSuite::container_name` and the `SharedContainerEndpoint` cache
+  are removed; MySQL receives its table-definition cache and connection limit
+  as server arguments. In-workspace callers are migrated.
+- **Test crate release intent** — Advance `aster_forge_test` from
+  `0.1.0-alpha.5` to `0.1.0-alpha.6` and sync the workspace pin and
+  `Cargo.lock`. Only dev-dependencies depend on it, so no runtime crate
+  version changes.
 
 - **Dependencies** — Update `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620,
   AVX-512 backend scalar multiplication bug, reached through

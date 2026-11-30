@@ -1,16 +1,19 @@
-//! Shared reusable `MySQL` container for integration tests.
+//! `MySQL` containers for integration tests.
 //!
-//! The container provides a root connection to the default `mysql` system database. Creating
-//! per-test databases and granting product users stays with the product test harness, which can
-//! register database names via [`crate::state::SharedContainerState::remember_resource`] so stale
-//! databases are pruned on later runs.
+//! The checkout's shared container provides a root connection to the default `mysql` system
+//! database. Creating per-test databases and granting product users stays with the product test
+//! harness, which can register database names via [`MysqlTestContainer::remember_resource`] so
+//! stale databases are pruned on later runs.
 
 use crate::database::connect_with_retry;
-use crate::state::{ContainerLease, ContainerStateLock, SharedContainerEndpoint};
+use crate::lifecycle::{ContainerSpec, PublishedPorts, ensure_shared, start_dedicated};
+use crate::state::{ContainerLease, ContainerStateLock};
 use crate::suite::TestContainerSuite;
-use sea_orm::{ConnectionTrait, Database};
-use testcontainers::core::{ContainerAsync, IntoContainerPort};
-use testcontainers::{GenericImage, ImageExt, ReuseDirective, runners::AsyncRunner};
+use sea_orm::ConnectionTrait;
+use testcontainers::GenericImage;
+use testcontainers::core::ContainerAsync;
+
+const MYSQL_PORT: u16 = 3306;
 
 /// Table-definition cache used by the shared `MySQL` integration-test container.
 ///
@@ -20,94 +23,71 @@ pub const MYSQL_TEST_TABLE_DEFINITION_CACHE: u64 = 32_768;
 /// Maximum simultaneous connections for nextest's process-per-test database pools.
 pub const MYSQL_TEST_MAX_CONNECTIONS: u64 = 1_024;
 
-/// Handle to the suite's shared `MySQL` container.
+/// Handle to a `MySQL` test container: the checkout's shared container, or a dedicated one
+/// from [`Self::start_dedicated`].
 pub struct MysqlTestContainer {
     root_url: String,
     suite: TestContainerSuite,
+    service: &'static str,
     stale_resources: Vec<String>,
     _container: Option<ContainerAsync<GenericImage>>,
     _lease: ContainerLease,
 }
 
 impl MysqlTestContainer {
-    /// Starts (or reuses) the shared `MySQL` container with `root`/`rootpass` credentials.
+    /// Starts (or reuses) the checkout's shared `MySQL` container with `root`/`rootpass`
+    /// credentials.
+    ///
+    /// Every suite of the checkout shares this server; the suite namespaces the registry of
+    /// product resources and fixtures. The server starts with
+    /// [`MYSQL_TEST_TABLE_DEFINITION_CACHE`] and [`MYSQL_TEST_MAX_CONNECTIONS`] as part of its
+    /// container contract. A reused container that is stopped, lost its port mapping, or
+    /// refuses connections is recreated.
     ///
     /// # Panics
     ///
-    /// Panics when shared state, container startup, port discovery, readiness connection, or
-    /// readiness connection shutdown fails.
+    /// Panics when shared state, Docker, container startup, or readiness fails.
     pub async fn start(suite: &TestContainerSuite) -> Self {
-        let lock = ContainerStateLock::acquire(suite, "mysql");
-        let mut state = lock.load();
-        let stale_resources = state.prune_stale_before_current_execution();
-        state.register_current_process();
-        for resource in &stale_resources {
-            state.remember_current_process_resource(resource);
-        }
-        let endpoint_identity = format!(
-            "mysql:8.4/table-cache={MYSQL_TEST_TABLE_DEFINITION_CACHE}/max-connections={MYSQL_TEST_MAX_CONNECTIONS}/{}",
-            suite.container_name("mysql")
-        );
+        let stale_resources = register_and_prune(suite, "mysql");
+        let ports = ensure_shared(suite.checkout(), &mysql_spec(), probe_mysql).await;
+        Self::attach(suite, "mysql", &ports, None, stale_resources)
+    }
 
-        if let Some(port) = state
-            .endpoint()
-            .filter(|endpoint| endpoint.matches(&endpoint_identity))
-            .map(SharedContainerEndpoint::port)
-        {
-            let root_url = root_url(port);
-            if let Ok(root) = Database::connect(&root_url).await
-                && root.close().await.is_ok()
-            {
-                lock.save(&state);
-                drop(lock);
-                return Self {
-                    root_url,
-                    suite: suite.clone(),
-                    stale_resources,
-                    _container: None,
-                    _lease: ContainerLease::new(suite.clone(), "mysql"),
-                };
-            }
-            state.clear_endpoint();
-        }
-
-        let container = GenericImage::new("mysql", "8.4")
-            .with_exposed_port(IntoContainerPort::tcp(3306))
-            .with_container_name(suite.container_name("mysql"))
-            .with_reuse(ReuseDirective::Always)
-            .with_env_var("MYSQL_ROOT_PASSWORD", "rootpass")
-            .start()
-            .await
-            .expect("failed to start MySQL test container");
-        let port = container
-            .get_host_port_ipv4(IntoContainerPort::tcp(3306))
-            .await
-            .expect("MySQL test port should be exposed");
-        let root_url = root_url(port);
-        let root = connect_with_retry(&root_url, "MySQL").await;
-        root.execute_unprepared(&format!(
-            "SET GLOBAL table_definition_cache = {MYSQL_TEST_TABLE_DEFINITION_CACHE}"
-        ))
-        .await
-        .expect("failed to configure MySQL test table definition cache");
-        root.execute_unprepared(&format!(
-            "SET GLOBAL max_connections = {MYSQL_TEST_MAX_CONNECTIONS}"
-        ))
-        .await
-        .expect("failed to configure MySQL test max connections");
-        root.close()
-            .await
-            .expect("failed to close MySQL readiness probe connection");
-        state.set_endpoint(SharedContainerEndpoint::new(endpoint_identity, port));
-        lock.save(&state);
-        drop(lock);
-
-        Self {
-            root_url,
-            suite: suite.clone(),
+    /// Starts a `MySQL` server owned by this handle and removed when it drops.
+    ///
+    /// Use it only when a test needs a server distinct from the shared one, for example to
+    /// compare two database instances.
+    ///
+    /// # Panics
+    ///
+    /// Panics when shared state, Docker, container startup, or readiness fails.
+    pub async fn start_dedicated(suite: &TestContainerSuite) -> Self {
+        let stale_resources = register_and_prune(suite, "mysql-dedicated");
+        let (container, ports) =
+            start_dedicated(suite.checkout(), &mysql_spec(), probe_mysql).await;
+        Self::attach(
+            suite,
+            "mysql-dedicated",
+            &ports,
+            Some(container),
             stale_resources,
-            _container: Some(container),
-            _lease: ContainerLease::new(suite.clone(), "mysql"),
+        )
+    }
+
+    fn attach(
+        suite: &TestContainerSuite,
+        service: &'static str,
+        ports: &PublishedPorts,
+        container: Option<ContainerAsync<GenericImage>>,
+        stale_resources: Vec<String>,
+    ) -> Self {
+        Self {
+            root_url: root_url(ports.host_port(MYSQL_PORT)),
+            suite: suite.clone(),
+            service,
+            stale_resources,
+            _container: container,
+            _lease: ContainerLease::new(suite.clone(), service),
         }
     }
 
@@ -185,7 +165,7 @@ impl MysqlTestContainer {
 
     /// Registers a product-owned resource, such as a per-test database name.
     pub fn remember_resource(&self, resource: &str) {
-        let lock = ContainerStateLock::acquire(&self.suite, "mysql");
+        let lock = ContainerStateLock::acquire(&self.suite, self.service);
         let mut state = lock.load();
         state.remember_current_process_resource(resource);
         lock.save(&state);
@@ -193,7 +173,7 @@ impl MysqlTestContainer {
 
     /// Removes a resource after the product test harness cleaned it up.
     pub fn forget_resource(&self, resource: &str) {
-        let lock = ContainerStateLock::acquire(&self.suite, "mysql");
+        let lock = ContainerStateLock::acquire(&self.suite, self.service);
         let mut state = lock.load();
         state.forget_resource(std::process::id(), resource);
         lock.save(&state);
@@ -204,7 +184,7 @@ impl MysqlTestContainer {
         if resources.is_empty() {
             return;
         }
-        let lock = ContainerStateLock::acquire(&self.suite, "mysql");
+        let lock = ContainerStateLock::acquire(&self.suite, self.service);
         let mut state = lock.load();
         for resource in resources {
             state.forget_resource(std::process::id(), resource);
@@ -218,7 +198,7 @@ impl MysqlTestContainer {
     /// fingerprint-based invalidation and call [`Self::forget_shared_resource`] after dropping a
     /// superseded fixture.
     pub fn remember_shared_resource(&self, resource: &str) {
-        let lock = ContainerStateLock::acquire(&self.suite, "mysql");
+        let lock = ContainerStateLock::acquire(&self.suite, self.service);
         let mut state = lock.load();
         state.remember_shared_resource(resource);
         lock.save(&state);
@@ -226,7 +206,7 @@ impl MysqlTestContainer {
 
     /// Removes a suite-scoped product fixture after it was explicitly cleaned up.
     pub fn forget_shared_resource(&self, resource: &str) {
-        let lock = ContainerStateLock::acquire(&self.suite, "mysql");
+        let lock = ContainerStateLock::acquire(&self.suite, self.service);
         let mut state = lock.load();
         state.forget_shared_resource(resource);
         lock.save(&state);
@@ -276,6 +256,39 @@ impl MysqlTestContainer {
         });
         self.forget_shared_resource(name);
     }
+}
+
+/// Registers the current process and returns resources left by processes of earlier runs,
+/// re-attributed to this process until the product harness forgets them.
+fn register_and_prune(suite: &TestContainerSuite, service: &str) -> Vec<String> {
+    let lock = ContainerStateLock::acquire(suite, service);
+    let mut state = lock.load();
+    let stale_resources = state.prune_stale_before_current_execution();
+    state.register_current_process();
+    for resource in &stale_resources {
+        state.remember_current_process_resource(resource);
+    }
+    lock.save(&state);
+    stale_resources
+}
+
+fn mysql_spec() -> ContainerSpec {
+    ContainerSpec {
+        backend: "mysql",
+        image: "mysql",
+        tag: "8.4",
+        ports: vec![MYSQL_PORT],
+        env: vec![("MYSQL_ROOT_PASSWORD".to_owned(), "rootpass".to_owned())],
+        cmd: vec![
+            format!("--table-definition-cache={MYSQL_TEST_TABLE_DEFINITION_CACHE}"),
+            format!("--max-connections={MYSQL_TEST_MAX_CONNECTIONS}"),
+        ],
+        shm_size: None,
+    }
+}
+
+async fn probe_mysql(ports: PublishedPorts) -> bool {
+    crate::database::fixture_is_usable(&root_url(ports.host_port(MYSQL_PORT))).await
 }
 
 fn root_url(port: u16) -> String {

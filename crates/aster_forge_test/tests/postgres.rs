@@ -64,12 +64,37 @@ async fn postgres_database_can_clone_a_product_owned_template() {
 #[tokio::test]
 async fn concurrent_postgres_container_starts_share_one_reusable_container() {
     let suite = TestContainerSuite::new("forge-test-postgres-concurrent-start");
-    let (first, second) = tokio::join!(
+    let other_suite = TestContainerSuite::new("forge-test-postgres-other-suite");
+    let (first, second, other) = tokio::join!(
         PostgresTestContainer::start(&suite),
-        PostgresTestContainer::start(&suite)
+        PostgresTestContainer::start(&suite),
+        PostgresTestContainer::start(&other_suite)
     );
 
     assert_eq!(first.container_identity(), second.container_identity());
+    assert_eq!(
+        first.container_identity(),
+        other.container_identity(),
+        "every suite of a checkout shares one PostgreSQL container"
+    );
+}
+
+#[tokio::test]
+async fn dedicated_postgres_is_a_separate_server() {
+    let suite = TestContainerSuite::new("forge-test-postgres-dedicated");
+    let shared = PostgresTestContainer::start(&suite).await;
+    let dedicated = PostgresTestContainer::start_dedicated(&suite).await;
+    assert_ne!(shared.admin_url(), dedicated.admin_url());
+    let database = dedicated
+        .create_database(&unique_database_name("dedicated"))
+        .await;
+    let connection = database.connect().await;
+    connection
+        .execute_unprepared("SELECT 1")
+        .await
+        .expect("dedicated server should accept queries");
+    connection.close().await.expect("connection should close");
+    database.cleanup().await;
 }
 
 #[tokio::test]

@@ -3,7 +3,8 @@
 Shared integration-test infrastructure for Aster services.
 
 This crate packages the container machinery that Aster products previously duplicated in
-their `tests/common` modules: shared reusable containers serialized by filesystem locks,
+their `tests/common` modules: one shared reusable container per backend and checkout, with
+health checks before reuse, label-scoped reclamation of stale containers, filesystem locks,
 per-process resource registries with stale-process pruning, and readiness wait helpers.
 
 Everything here is test support code. Failures panic with descriptive messages instead of
@@ -13,11 +14,11 @@ Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-
 
 ## Installation
 
-This checkout targets `0.1.0-alpha.3`. Check crates.io for published availability.
+This checkout targets `0.1.0-alpha.6`. Check crates.io for published availability.
 
 ```toml
 [dev-dependencies]
-aster_forge_test = "=0.1.0-alpha.3"
+aster_forge_test = "=0.1.0-alpha.6"
 ```
 
 ## Features
@@ -29,7 +30,7 @@ Available features: `containers`, `logs`, `mysql`, `postgres`, `process`, `redis
 ## Documentation
 
 - [Integration guide and ownership boundaries](https://forge.docs.astercosm.com/crates/aster_forge_test)
-- [Rust API reference](https://docs.rs/aster_forge_test/0.1.0-alpha.3)
+- [Rust API reference](https://docs.rs/aster_forge_test/0.1.0-alpha.6)
 
 This is an alpha release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
 

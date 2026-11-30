@@ -17,6 +17,8 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 - Multi-checkout isolation, process-unique resource names, file-locked read-modify-write, and stale-PID pruning form one contract. Do not change only one piece.
 - `ReuseDirective::Always` means data survives across test runs. Helpers must not assume every reused container starts empty.
+- Shared containers are one per backend and checkout. Container naming, labels, fingerprints, the lifecycle lock/state files, health checks, generations, and reclamation form one contract in `src/lifecycle.rs`; change them together and keep the docs' label table and cleanup command current.
+- Reclamation must stay label-scoped (repository, backend, owner UID) and lock-guarded. Tests that exercise reclamation or health checks use random repository/checkout ids and must never match containers they did not create. Nothing may stop or replace a shared container; outage tests use dedicated containers.
 - Guard `Drop` performs best-effort cleanup; explicit `shutdown` or `destroy` reports failures. Both paths must be idempotent.
 - Subprocess failure reports retain stdout/stderr tails without buffering unbounded output or exposing secret environment variables.
 - Temporary files belong in system or explicitly supplied test directories, never fixed repository paths. SQLite sidecars are cleaned with their containing directory.

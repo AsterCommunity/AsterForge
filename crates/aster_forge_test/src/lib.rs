@@ -1,7 +1,8 @@
 //! Shared integration-test infrastructure for Aster services.
 //!
 //! This crate packages the container machinery that Aster products previously duplicated in
-//! their `tests/common` modules: shared reusable containers serialized by filesystem locks,
+//! their `tests/common` modules: one shared reusable container per backend and checkout, with
+//! health checks before reuse and label-scoped reclamation, serialized by filesystem locks,
 //! per-process resource registries with stale-process pruning, and readiness wait helpers.
 //!
 //! Everything here is test support code. Failures panic with descriptive messages instead of
@@ -13,6 +14,16 @@ pub mod temp;
 
 #[cfg(feature = "containers")]
 pub mod fixture;
+#[cfg(any(
+    feature = "redis",
+    feature = "redis-native-tls",
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls",
+    feature = "smtp"
+))]
+mod lifecycle;
 #[cfg(feature = "containers")]
 pub mod state;
 #[cfg(feature = "containers")]

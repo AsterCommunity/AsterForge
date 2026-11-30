@@ -1,25 +1,14 @@
 //! Redis event bus contract tests: publish/subscribe delivery over reserved-password
 //! connections, reconnect policy state transitions, and container-backed integration.
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aster_forge_events::{
     EventConnectionObservation, EventConnectionState, RedisEventBus, RedisEventReconnectPolicy,
 };
-use aster_forge_test::redis::{AuthenticatedRedisTestContainer, RedisTestContainer};
-use aster_forge_test::suite::TestContainerSuite;
+use aster_forge_test::redis::{AuthenticatedRedisTestContainer, DedicatedRedisTestContainer};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-
-fn test_suite() -> &'static TestContainerSuite {
-    static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
-    SUITE.get_or_init(|| TestContainerSuite::new("asterforge-events"))
-}
-
-fn redis_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-}
 
 fn test_policy() -> RedisEventReconnectPolicy {
     RedisEventReconnectPolicy {
@@ -121,8 +110,8 @@ fn clear_observations(observations: &Arc<Mutex<Vec<EventConnectionObservation>>>
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn redis_event_bus_recovers_and_delivers_after_outage() {
-    let _guard = redis_lock().lock().await;
-    let redis = RedisTestContainer::start(test_suite()).await;
+    // Outage tests stop Redis, so each owns a dedicated container.
+    let redis = DedicatedRedisTestContainer::start().await;
     let topic = format!("asterforge.events.{}", uuid::Uuid::new_v4().simple());
     let bus = RedisEventBus::from_url(redis.url(), topic)
         .expect("create Redis event bus")
@@ -189,8 +178,8 @@ async fn redis_event_bus_recovers_and_delivers_after_outage() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_interrupts_reconnect_backoff() {
-    let _guard = redis_lock().lock().await;
-    let redis = RedisTestContainer::start(test_suite()).await;
+    // Outage tests stop Redis, so each owns a dedicated container.
+    let redis = DedicatedRedisTestContainer::start().await;
     let topic = format!("asterforge.events.{}", uuid::Uuid::new_v4().simple());
     let bus = RedisEventBus::from_url(redis.url(), topic)
         .expect("create Redis event bus")

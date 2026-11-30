@@ -1,86 +1,76 @@
 //! Shared Mailpit container for integration tests.
 
+use crate::lifecycle::{ContainerSpec, PublishedPorts, ensure_shared};
 use crate::state::{ContainerLease, ContainerStateLock};
 use crate::suite::TestContainerSuite;
-use crate::wait::wait_until;
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
-use testcontainers::core::{ContainerAsync, IntoContainerPort};
-use testcontainers::{GenericImage, ImageExt, ReuseDirective, runners::AsyncRunner};
 
-/// Reusable Mailpit SMTP/API container.
+const SMTP_PORT: u16 = 1025;
+const API_PORT: u16 = 8025;
+
+/// The checkout's reusable Mailpit SMTP/API container.
+///
+/// Every suite of the checkout shares the mailbox, so [`Self::clear_messages`] and
+/// [`Self::message_count`] observe messages from concurrent tests of other suites as well.
 pub struct SmtpTestContainer {
     smtp_address: SocketAddr,
     api_base_url: String,
     client: aster_forge_http::HttpClient,
-    _container: ContainerAsync<GenericImage>,
     _lease: ContainerLease,
 }
 
 impl SmtpTestContainer {
-    /// Starts or reuses a Mailpit container for the test suite.
+    /// Starts or reuses the checkout's Mailpit container once both SMTP and the HTTP API are
+    /// ready. A reused container that is stopped, lost a port mapping, or does not answer is
+    /// recreated.
     ///
     /// # Panics
     ///
-    /// Panics when shared state, container startup, port discovery, SMTP readiness, or HTTP API
-    /// readiness fails.
+    /// Panics when shared state, Docker, container startup, or SMTP/API readiness fails.
     pub async fn start(suite: &TestContainerSuite) -> Self {
         let lock = ContainerStateLock::acquire(suite, "mailpit");
         let mut state = lock.load();
         let _ = state.prune_stale_before_current_execution();
         state.register_current_process();
         lock.save(&state);
-        let container = GenericImage::new("axllent/mailpit", "v1.21.8")
-            .with_exposed_port(IntoContainerPort::tcp(1025))
-            .with_exposed_port(IntoContainerPort::tcp(8025))
-            .with_container_name(suite.container_name("mailpit"))
-            .with_reuse(ReuseDirective::Always)
-            .start()
-            .await
-            .expect("failed to start Mailpit test container");
-        let smtp_port = container
-            .get_host_port_ipv4(IntoContainerPort::tcp(1025))
-            .await
-            .expect("Mailpit SMTP port should be exposed");
-        let api_port = container
-            .get_host_port_ipv4(IntoContainerPort::tcp(8025))
-            .await
-            .expect("Mailpit API port should be exposed");
-        let smtp_address = SocketAddr::from(([127, 0, 0, 1], smtp_port));
-        let smtp_ready = wait_until(
-            Duration::from_secs(90),
-            Duration::from_millis(250),
-            || async {
-                TcpStream::connect_timeout(&smtp_address, Duration::from_millis(500)).is_ok()
-            },
-        )
-        .await;
-        assert!(smtp_ready, "Mailpit SMTP endpoint did not become ready");
+        drop(lock);
 
-        let api_base_url = format!("http://127.0.0.1:{api_port}");
         let client = aster_forge_http::HttpClient::builder()
             .build()
             .expect("test HTTP client");
-        let api_ready = wait_until(
-            Duration::from_secs(90),
-            Duration::from_millis(250),
-            || async {
-                client
-                    .get(format!("{api_base_url}/api/v1/messages"))
-                    .send()
-                    .await
-                    .is_ok_and(|response| response.status().is_success())
-            },
-        )
+        let spec = ContainerSpec {
+            backend: "mailpit",
+            image: "axllent/mailpit",
+            tag: "v1.21.8",
+            ports: vec![SMTP_PORT, API_PORT],
+            env: Vec::new(),
+            cmd: Vec::new(),
+            shm_size: None,
+        };
+        let ports = ensure_shared(suite.checkout(), &spec, |ports: PublishedPorts| {
+            let client = client.clone();
+            async move {
+                let smtp_address = smtp_address(&ports);
+                let smtp_ready = tokio::task::spawn_blocking(move || {
+                    TcpStream::connect_timeout(&smtp_address, Duration::from_millis(500)).is_ok()
+                })
+                .await
+                .unwrap_or(false);
+                smtp_ready
+                    && client
+                        .get(format!("{}/api/v1/messages", api_base_url(&ports)))
+                        .send()
+                        .await
+                        .is_ok_and(|response| response.status().is_success())
+            }
+        })
         .await;
-        assert!(api_ready, "Mailpit API endpoint did not become ready");
-        drop(lock);
 
         Self {
-            smtp_address,
-            api_base_url,
+            smtp_address: smtp_address(&ports),
+            api_base_url: api_base_url(&ports),
             client,
-            _container: container,
             _lease: ContainerLease::new(suite.clone(), "mailpit"),
         }
     }
@@ -133,4 +123,12 @@ impl SmtpTestContainer {
             .as_u64()
             .expect("Mailpit response should include total")
     }
+}
+
+fn smtp_address(ports: &PublishedPorts) -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], ports.host_port(SMTP_PORT)))
+}
+
+fn api_base_url(ports: &PublishedPorts) -> String {
+    format!("http://127.0.0.1:{}", ports.host_port(API_PORT))
 }
