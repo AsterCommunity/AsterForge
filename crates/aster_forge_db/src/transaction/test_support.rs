@@ -19,6 +19,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend};
 
 const PARENT_TABLE: &str = "forge_commit_failure_parent";
 const CHILD_TABLE: &str = "forge_commit_failure_child";
+const CONSTRAINT: &str = "forge_commit_failure_fk";
 
 /// Makes the COMMIT of the transaction `txn` belongs to fail.
 ///
@@ -51,9 +52,13 @@ pub async fn fail_commit<C: ConnectionTrait>(txn: &C) -> Result<()> {
         DatabaseBackend::Postgres => &[
             format!("CREATE TEMP TABLE {PARENT_TABLE} (id BIGINT PRIMARY KEY)"),
             format!(
-                "CREATE TEMP TABLE {CHILD_TABLE} (parent_id BIGINT \
+                "CREATE TEMP TABLE {CHILD_TABLE} (parent_id BIGINT CONSTRAINT {CONSTRAINT} \
                  REFERENCES {PARENT_TABLE}(id) DEFERRABLE INITIALLY DEFERRED)"
             ),
+            // A caller's `SET CONSTRAINTS ALL IMMEDIATE` also covers constraints
+            // created later; defer only the injected one so the violation
+            // still surfaces at COMMIT.
+            format!("SET CONSTRAINTS {CONSTRAINT} DEFERRED"),
             format!("INSERT INTO {CHILD_TABLE} (parent_id) VALUES (-1)"),
         ],
         backend => {

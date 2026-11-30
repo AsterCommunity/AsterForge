@@ -170,6 +170,7 @@ async fn postgres_read_snapshot_and_row_locks() {
     assert_snapshot_rejects_writes(&db).await;
     assert_locked_reads_serialize(&db, "SET LOCAL lock_timeout = '200ms'").await;
     assert_injected_commit_failure_is_unknown(&db).await;
+    assert_aborted_transaction_is_not_reported_committed(&db).await;
 
     db.close().await.expect("pool should close");
     database.cleanup().await;
@@ -205,6 +206,11 @@ async fn assert_injected_commit_failure_is_unknown(db: &DatabaseConnection) {
                 finished: Arc::new(Notify::new()),
             },
             async |txn, _effects| {
+                // Even with every constraint forced immediate, the injection
+                // must fail at COMMIT, not at its own INSERT.
+                txn.execute_unprepared("SET CONSTRAINTS ALL IMMEDIATE")
+                    .await
+                    .map_err(DbError::from)?;
                 txn.execute_unprepared("INSERT INTO lock_rows (id, value) VALUES (100, 0)")
                     .await
                     .map_err(DbError::from)?;
@@ -220,6 +226,66 @@ async fn assert_injected_commit_failure_is_unknown(db: &DatabaseConnection) {
         );
     }
     assert_eq!(count(db).await.expect("count after"), before);
+}
+
+/// A callback that swallows a failed statement leaves a `PostgreSQL`
+/// transaction aborted; its COMMIT then rolls back without an error. That
+/// must surface as a known rollback, never as `Committed`, so irreversible
+/// effects do not run for writes that were discarded.
+async fn assert_aborted_transaction_is_not_reported_committed(db: &DatabaseConnection) {
+    let before = count(db).await.expect("count before");
+    let outcome = Arc::new(Mutex::new(None));
+    let error = with_effects(
+        db,
+        Signal {
+            outcome: Arc::clone(&outcome),
+            finished: Arc::new(Notify::new()),
+        },
+        async |txn, _effects| {
+            txn.execute_unprepared("INSERT INTO lock_rows (id, value) VALUES (200, 0)")
+                .await
+                .map_err(DbError::from)?;
+            // Duplicate primary key; the product code ignores the failure.
+            let _ = txn
+                .execute_unprepared("INSERT INTO lock_rows (id, value) VALUES (1, 0)")
+                .await;
+            Ok::<_, DbError>(())
+        },
+    )
+    .await
+    .expect_err("an aborted transaction did not commit");
+    assert!(!error.commit_outcome_is_unknown(), "{error:?}");
+    assert_eq!(
+        *outcome.lock().expect("outcome lock"),
+        Some(TransactionOutcome::RolledBack)
+    );
+    assert_eq!(count(db).await.expect("count after"), before);
+
+    // A healthy transaction still commits exactly once.
+    let outcome = Arc::new(Mutex::new(None));
+    with_effects(
+        db,
+        Signal {
+            outcome: Arc::clone(&outcome),
+            finished: Arc::new(Notify::new()),
+        },
+        async |txn, _effects| {
+            txn.execute_unprepared("INSERT INTO lock_rows (id, value) VALUES (201, 0)")
+                .await
+                .map_err(DbError::from)?;
+            Ok::<_, DbError>(())
+        },
+    )
+    .await
+    .expect("a healthy transaction commits");
+    assert_eq!(
+        *outcome.lock().expect("outcome lock"),
+        Some(TransactionOutcome::Committed)
+    );
+    assert_eq!(count(db).await.expect("count after commit"), before + 1);
+    db.execute_unprepared("DELETE FROM lock_rows WHERE id = 201")
+        .await
+        .expect("cleanup");
 }
 
 /// `MySQL` has no deferred constraints, so injection refuses instead of

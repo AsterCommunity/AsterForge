@@ -839,8 +839,11 @@ let deleted = transaction::with_effects(db, Effects::new(state), async |txn, eff
 - 参与更大操作的代码接受 `(&txn, &mut effects)`，组合进调用方的事务，不自己开事务。
 - `with_effects`、`with_effects_retry`、`with_read_snapshot`、`begin_read_snapshot` 只接受 `RootConnection`（即 `DatabaseConnection`）。传入已有事务会编译失败：在事务上 begin 只是 savepoint，内层「提交」不持久，读也会看到外层未提交的写入。
 - `finish` 不能失败；问题写日志或持久化重试记录，因为事务结局已经确定。
-- 返回的 future 在事务结束前被丢弃（任务取消）时，`finish` 不会执行，并记录 WARN。重要的写路径
-  不要被取消。
+- 返回的 future 在事务结束前被丢弃（任务取消）时，`finish` 不会执行，并记录 WARN。
+- 提交已确认、`finish` 正在执行（例如清理对象存储）时 future 被丢弃（请求超时），剩余副作用直接中止，只记录
+  WARN，之后不会自动恢复。必须最终完成的副作用要有不依赖这个 future 的持久化重试或对账路径（例如清扫任务）。
+- 回调里的数据库错误要向上传播，不要吞掉：PostgreSQL 的事务在语句失败后已中止，Forge 会在 COMMIT 前探测到并
+  按已回滚报告；MySQL 死锁回滚整个事务后再 COMMIT 无法被探测，会被误认成提交成功。
 - `with_effects` 从不重试事务。错误语义与 `with_transaction` 相同，结果未知时先执行
   `finish(CommitOutcomeUnknown)` 再返回 `DbError::CommitOutcomeUnknown`。
 
@@ -886,10 +889,12 @@ let page = transaction::with_read_snapshot(handles.reader(), async |snapshot| {
 ```
 
 - PostgreSQL/MySQL 以 `REPEATABLE READ READ ONLY` 开启；SQLite 不传选项，WAL 读事务本身保持首次读取时的快照。
-  三种后端的快照都在第一条语句时建立，而不是 begin 时。
+  快照都不在 begin 时固定：PostgreSQL 在第一条语句时建立；MySQL（InnoDB）在第一次一致性读表时建立，`SELECT 1`
+  这类不读表的语句不会固定它；SQLite 在第一次读取时建立。需要彼此一致的读取都放在快照内部执行。
 - 传 reader 句柄。SQLite 的写池只有一个连接，快照会在整个生命周期占住它。
 - 结束时总是 rollback，回调即使写入也不会持久化（SQLite 没有只读模式）。读取成功后的释放失败只记日志，不丢弃结果。
-- 快照保证结果对应某一个已提交状态，不保证响应发出时仍是最新状态。
+- 快照保证只读查询的结果对应某一个已提交状态，不保证响应发出时仍是最新状态。回调若先写入再读取（SQLite 允许），
+  会读到自己尚未提交的写入；结束时的 rollback 撤销的是数据库里的写入，不会从回调返回值里移除它，所以快照内只做读取。
 
 ### 加锁读取
 

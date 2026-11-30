@@ -208,12 +208,43 @@ pub async fn begin<C: sea_orm::TransactionTrait>(db: &C) -> Result<C::Transactio
 /// evidence that the server rolled back (it may have committed), and a
 /// classified database error when the failure is known to have rolled back
 /// (deadlock, serialization failure).
-pub async fn commit<T: sea_orm::TransactionSession>(txn: T) -> Result<()> {
+pub async fn commit<T>(txn: T) -> Result<()>
+where
+    T: sea_orm::TransactionSession + sea_orm::ConnectionTrait,
+{
+    if let Err(error) = ensure_not_aborted(&txn).await {
+        // COMMIT was never sent: the transaction is known not to have committed.
+        if let Err(rollback_error) = rollback(txn).await {
+            tracing::warn!(%rollback_error, "rollback of an aborted transaction failed");
+        }
+        return Err(error);
+    }
     #[expect(
         clippy::disallowed_methods,
         reason = "the commit primitive that classifies the outcome for every caller"
     )]
     txn.commit().await.map_err(|error| commit_error(&error))
+}
+
+/// `PostgreSQL` aborts a transaction after any failed statement, and a later
+/// COMMIT rolls it back while still completing without an error. A callback
+/// that swallowed a database error would therefore look committed. Every
+/// statement in an aborted transaction fails (`25P02`), so a trivial probe
+/// distinguishes it before COMMIT is sent.
+///
+/// `MySQL` rolls back the whole transaction on a deadlock and `SQLite` on some
+/// failures without a detectable state; callbacks must propagate database
+/// errors instead of swallowing them.
+async fn ensure_not_aborted<T: sea_orm::ConnectionTrait>(txn: &T) -> Result<()> {
+    if txn.get_database_backend() != sea_orm::DatabaseBackend::Postgres {
+        return Ok(());
+    }
+    txn.execute_unprepared("SELECT 1").await.map(|_| ()).map_err(|error| {
+        database_operation_with_context(
+            &error,
+            "commit transaction: an earlier failed statement aborted the transaction; rolled back",
+        )
+    })
 }
 
 fn commit_error(error: &sea_orm::DbErr) -> DbError {

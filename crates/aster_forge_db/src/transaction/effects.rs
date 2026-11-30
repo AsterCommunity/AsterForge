@@ -19,8 +19,10 @@ use tracing::Instrument;
 /// [`TransactionOutcome`]. The rule products should follow:
 ///
 /// - idempotent follow-ups (cache invalidation, reload signals) run when
-///   [`TransactionOutcome::may_have_committed`] holds, so a commit that
-///   succeeded although the client saw an error never leaves stale state;
+///   [`TransactionOutcome::may_have_committed`] holds. This narrows the
+///   stale-read window but cannot guarantee freshness: a commit that becomes
+///   visible only after the invalidation can leave an old value that another
+///   reader refilled in the cache until it expires or is invalidated again;
 /// - irreversible follow-ups (deleting external objects) run only when
 ///   [`TransactionOutcome::is_committed`] holds; otherwise they are left to a
 ///   persistent cleanup path.
@@ -50,8 +52,11 @@ pub trait TransactionEffects {
 ///
 /// If the returned future is dropped before the transaction ends (task
 /// cancellation), `finish` does not run and a warning is logged: the commit
-/// outcome is unknown and the pending effects are lost. Do not cancel write
-/// paths whose effects matter.
+/// outcome is unknown and the pending effects are lost. If it is dropped while
+/// `finish` runs (for example a request timeout during object cleanup after a
+/// confirmed commit), the remaining effects are abandoned with a warning and
+/// never resumed. Effects that must eventually complete need a persistent
+/// retry or reconciliation path that does not depend on this future.
 ///
 /// # Errors
 ///
