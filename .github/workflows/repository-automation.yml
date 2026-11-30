@@ -38,13 +38,13 @@ jobs:
           node-version: 26
 
       - name: Validate repository automation configuration
-        uses: AsterCommunity/aster-automation@8c962e9edca975cdd79ebc24b464a2003dacc76e # v0.1.0 candidate (clippy contract)
+        uses: AsterCommunity/aster-automation@26bfe5f6250bc6c2358b43016c00b7d8c585cf64 # v0.1.0 candidate
         with:
           mode: validate-config
           config-path: .github/aster-automation.json
 
       - name: Validate repository automation contract
-        uses: AsterCommunity/aster-automation@8c962e9edca975cdd79ebc24b464a2003dacc76e # v0.1.0 candidate (clippy contract)
+        uses: AsterCommunity/aster-automation@26bfe5f6250bc6c2358b43016c00b7d8c585cf64 # v0.1.0 candidate
         with:
           mode: validate-repository
           config-path: .github/aster-automation.json
