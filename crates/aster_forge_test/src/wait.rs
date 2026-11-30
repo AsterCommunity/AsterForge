@@ -7,27 +7,28 @@ use tokio::time::Instant;
 /// Polls `check` until it returns `true` or `timeout` elapses.
 ///
 /// Returns whether the condition was observed before the deadline. Each check runs with the
-/// remaining budget: a check still pending at the deadline is cancelled and counts as a
-/// failure, so a slow probe can never extend the wait or succeed late. A check that completes
-/// immediately is still attempted once after a sleep that ends at the deadline.
+/// remaining budget and a check is only started before the deadline. A check still pending at
+/// the deadline is cancelled, and a success observed at or after the deadline does not count,
+/// so a slow probe can never extend the wait or succeed late.
 pub async fn wait_until<F, Fut>(timeout: Duration, interval: Duration, mut check: F) -> bool
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
     let deadline = Instant::now() + timeout;
-    loop {
-        match tokio::time::timeout_at(deadline, check()).await {
-            Ok(true) => return true,
-            Ok(false) => {}
-            Err(_) => return false,
+    while Instant::now() < deadline {
+        // `timeout_at` polls the check before the timer, so a check that becomes ready after
+        // the deadline still returns `Ok`; the clock decides whether the success counts.
+        if let Ok(true) = tokio::time::timeout_at(deadline, check()).await {
+            return Instant::now() < deadline;
         }
         let now = Instant::now();
         if now >= deadline {
-            return false;
+            break;
         }
         tokio::time::sleep(interval.min(deadline - now)).await;
     }
+    false
 }
 
 #[cfg(test)]
@@ -70,6 +71,29 @@ mod tests {
 
         assert!(!ready, "a late success must not count");
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn wait_until_rejects_a_success_observed_after_the_deadline() {
+        // The check is ready on its first poll but only finishes after the window closed.
+        let late = wait_until(
+            Duration::from_millis(20),
+            Duration::from_millis(5),
+            || async {
+                std::thread::sleep(Duration::from_millis(40));
+                true
+            },
+        )
+        .await;
+        assert!(!late, "a success after the deadline must not count");
+
+        let within = wait_until(Duration::from_secs(1), Duration::from_millis(5), || async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            true
+        })
+        .await;
+        assert!(within, "a success inside the window counts");
+        assert!(!wait_until(Duration::ZERO, Duration::from_millis(5), || async { true }).await);
     }
 
     #[tokio::test]

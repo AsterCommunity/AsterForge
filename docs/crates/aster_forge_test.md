@@ -162,8 +162,8 @@ Docker label 创建后不可修改，所以“最后使用时间”不写在 lab
 2. **登记**：清理已退出的 PID。当前进程只在拿到健康端点后才登记并把 `last_used` 设为当前时间：启动中的进程由锁保护，持有端点的进程由 PID 记录保护。进程退出后 PID 在下一次读取时被惰性清理；仍存活的进程（包括长时间运行的 `cargo test`）一直保护该容器。状态文件无法解析时直接 panic 并给出路径，不用空状态覆盖它，以免丢失正在使用者的登记。
 3. **复用前健康检查**：按名称 inspect 当前 generation 的容器。同名容器若不带匹配的 `managed`、`repository`、`backend`、`owner-uid` label，则既不复用也不删除，直接报告冲突。
    - 不存在：创建。
-   - 未运行或缺少任一端口映射（例如 issue 中的 `PortNotExposed`）：强制删除后重建，不再 panic。
-   - 运行中且端口齐全：在 20 秒窗口内重复执行服务探针（PostgreSQL/MySQL 建连 + `SELECT 1`，Redis `PING`，Mailpit 完成 SMTP `220` 问候与 `QUIT`/`221` 交互并检查 HTTP API）。所有等待都受绝对截止时间约束：截止时仍未返回的探针会被取消，迟到的成功不算数。通过则复用；不通过且没有其他存活进程登记时删除重建；有存活进程登记时（包括当前进程：它的较早句柄可能仍持有端点）panic 并列出这些 PID，绝不在正在使用者脚下删除容器。
+   - 未运行或缺少任一端口映射（例如 issue 中的 `PortNotExposed`）：没有存活（或无法确认）的登记进程时，按已核验的容器 ID 强制删除后重建，不再 panic；有登记进程时绝不删除，先原地 `docker start` 并等待端口与探针，恢复则复用，否则 panic 并列出这些 PID。
+   - 运行中且端口齐全：在 20 秒窗口内重复执行服务探针（PostgreSQL/MySQL 建连 + `SELECT 1`，Redis `PING`，Mailpit 完成 SMTP `220` 问候与 `QUIT`/`221` 交互并检查 HTTP API）。所有等待都受绝对截止时间约束：只在截止前发起检查，截止时仍未返回的探针会被取消；截止时或之后才观察到的成功不算数（`timeout_at` 会先轮询内部 future，所以由时钟判定）。通过则复用；不通过且没有其他存活进程登记时删除重建；有存活进程登记时（包括当前进程：它的较早句柄可能仍持有端点）panic 并列出这些 PID，绝不在正在使用者脚下删除容器。
 4. **创建**：通过 testcontainers 以 `ReuseDirective::Always`、统一 label 和槽位名创建，等待 Docker 发布端口，再在 3 分钟窗口内等待探针通过。创建与就绪都在锁内完成，所以其他进程只会看到已就绪的容器，旧实现中的“名称冲突重试”不再需要。
 
 生命周期使用的 Docker 客户端与 testcontainers 0.28 的连接规则一致：`DOCKER_HOST`，否则标准与 rootless Unix socket；`https` 使用 TLS，`tcp`/`http` 仅在 `DOCKER_TLS_VERIFY=1` 时使用 TLS（其他值为明文），证书来自 `DOCKER_CERT_PATH`。

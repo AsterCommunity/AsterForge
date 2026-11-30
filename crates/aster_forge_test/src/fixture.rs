@@ -555,7 +555,8 @@ impl ServerTemplateScope {
 ///
 /// The logical template (`suite/fixture`) also records its current resource. When the product
 /// renames the template, the previous database on the same server is dropped, but only while
-/// its own state still names this owner, so a resource another suite took over is never hit.
+/// its own state still exists and names this owner, so a resource another suite took over (or
+/// created without fixture state) is never hit.
 /// Lock order is always logical then physical.
 ///
 /// # Panics
@@ -589,9 +590,11 @@ where
             &scope.resource_key(previous.resource()),
         )
         .await;
+        // Drop the old database only with positive proof that it is still ours: without its
+        // own state another suite may have created a database under that name since.
         if old
             .load()
-            .is_none_or(|state| state.fixture() == spec.fixture)
+            .is_some_and(|state| state.fixture() == spec.fixture)
         {
             (actions.cleanup)(previous.resource().to_owned()).await;
             old.clear();

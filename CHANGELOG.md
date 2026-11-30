@@ -65,7 +65,8 @@
   server and physical database name and records the owning suite and fixture,
   so a second suite reusing a template name gets a conflict instead of
   dropping the first suite's template. `wait::wait_until` now cancels a check
-  still pending at the deadline instead of letting it succeed late.
+  still pending at the deadline and no longer counts a success observed at or
+  after it, so a slow probe cannot extend the wait or succeed late.
   In-workspace callers are migrated; AsterDrive and AsterYggdrasil need the
   small test changes tracked in their issues.
 - **Test crate release intent** — Advance `aster_forge_test` from

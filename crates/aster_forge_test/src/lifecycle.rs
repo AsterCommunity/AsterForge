@@ -1,6 +1,8 @@
 //! Lifecycle of reusable test containers: naming, labels, health checks, and reclamation.
 //!
-//! Every backend runs one shared, reusable container per checkout. Its name and labels are
+//! `PostgreSQL`, `MySQL`, and Redis run one shared, reusable container per checkout; Mailpit runs
+//! one per suite (a slot partition), because clearing and counting act on the whole mailbox.
+//! A shared container's name and labels are
 //! derived from the checkout identity and a fingerprint of the container contract (image, ports,
 //! environment, command, shared memory), so a contract change selects a new container instead of
 //! silently reusing an incompatible one.
@@ -482,8 +484,12 @@ where
 
 /// Health-checks an existing shared container; returns its ports when it can be reused.
 ///
-/// A container that is not running or lacks a published port is removed. A running container
-/// that fails its probes is removed only when no other live test process is registered on it.
+/// A container is only ever removed when no live (or possibly live) test process is registered
+/// on it; the current process counts, since an earlier handle may still hold the endpoint.
+/// - Not running or missing a published port: without registered users it is removed and
+///   recreated. With users it is restarted in place (Docker keeps its data) and reused when it
+///   becomes healthy; otherwise startup fails and names the users.
+/// - Running but failing its probes: removed without users, otherwise startup fails.
 async fn reusable_ports<P, Fut>(
     docker: &Docker,
     checkout: &CheckoutIdentity,
@@ -497,29 +503,33 @@ where
     Fut: Future<Output = bool>,
 {
     let inspected = inspect_owned(docker, checkout, spec, name).await?;
-    let running = inspected
-        .state
-        .as_ref()
-        .and_then(|state| state.running)
-        .unwrap_or(false);
-    let reason = if !running {
-        "it is not running"
-    } else if let Some(ports) = inspected_ports(&inspected, spec) {
-        if probe_until(probe, &ports, EXISTING_PROBE_WINDOW).await {
-            return Some(ports);
+    let users = state.live_processes();
+    let reason = match healthy_ports(&inspected, spec, probe).await {
+        Health::Healthy(ports) => return Some(ports),
+        Health::Unusable(reason) if !users.is_empty() => {
+            // Never delete under registered users; a restart in place is the only repair.
+            tracing::warn!(container = %name, reason, ?users, "restarting unusable shared test container in place");
+            if docker.start_container(name, None).await.is_ok()
+                && let Some(ports) = wait_for_published_ports_within(docker, name, spec).await
+                && probe_until(probe, &ports, NEW_PROBE_WINDOW).await
+            {
+                return Some(ports);
+            }
+            panic!(
+                "shared test container {name} is unusable ({reason}) and could not be restarted, \
+                 while live test processes {users:?} are registered on it; refusing to recreate \
+                 it under them"
+            );
         }
-        // The current process counts too: an earlier handle in this process may still hold
-        // the endpoint, and registrations are per process, not per handle.
-        let users = state.live_processes();
-        assert!(
-            users.is_empty(),
-            "shared test container {name} failed readiness probes for {}s while live test \
-             processes {users:?} are registered on it; refusing to recreate it under them",
-            EXISTING_PROBE_WINDOW.as_secs()
-        );
-        "it failed its readiness probe"
-    } else {
-        "it has no published port mapping"
+        Health::Unusable(reason) | Health::FailedProbe(reason) => {
+            assert!(
+                users.is_empty(),
+                "shared test container {name} {reason} for {}s while live test processes \
+                 {users:?} are registered on it; refusing to recreate it under them",
+                EXISTING_PROBE_WINDOW.as_secs()
+            );
+            reason
+        }
     };
     tracing::warn!(container = %name, reason, "recreating unusable shared test container");
     // Remove the verified container by id: the name may have been reassigned meanwhile.
@@ -528,6 +538,42 @@ where
         .await
         .unwrap_or_else(|error| panic!("failed to remove unusable test container {name}: {error}"));
     None
+}
+
+/// Result of health-checking an inspected container.
+enum Health {
+    Healthy(PublishedPorts),
+    /// Stopped or missing a port mapping; nothing can be using it through Docker right now.
+    Unusable(&'static str),
+    /// Running with ports but not answering its service probe.
+    FailedProbe(&'static str),
+}
+
+async fn healthy_ports<P, Fut>(
+    inspected: &testcontainers::bollard::models::ContainerInspectResponse,
+    spec: &ContainerSpec,
+    probe: &P,
+) -> Health
+where
+    P: Fn(PublishedPorts) -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let running = inspected
+        .state
+        .as_ref()
+        .and_then(|state| state.running)
+        .unwrap_or(false);
+    if !running {
+        return Health::Unusable("is not running");
+    }
+    let Some(ports) = inspected_ports(inspected, spec) else {
+        return Health::Unusable("has no published port mapping");
+    };
+    if probe_until(probe, &ports, EXISTING_PROBE_WINDOW).await {
+        Health::Healthy(ports)
+    } else {
+        Health::FailedProbe("failed its readiness probe")
+    }
 }
 
 /// Inspects `name`, returning `None` when no container has that name.
@@ -650,18 +696,33 @@ async fn wait_for_published_ports(
     name: &str,
     spec: &ContainerSpec,
 ) -> PublishedPorts {
-    // Docker may report a started container before it publishes NetworkSettings.Ports. The
-    // deadline bounds every inspect as well as the sleeps between them.
+    wait_for_published_ports_within(docker, name, spec)
+        .await
+        .unwrap_or_else(|| {
+            panic!(
+                "shared test container {name} did not publish its ports within {}s",
+                PORT_PUBLISH_WINDOW.as_secs()
+            )
+        })
+}
+
+/// Waits up to [`PORT_PUBLISH_WINDOW`] for every spec port to be published.
+async fn wait_for_published_ports_within(
+    docker: &Docker,
+    name: &str,
+    spec: &ContainerSpec,
+) -> Option<PublishedPorts> {
+    // Docker may report a started container before it publishes NetworkSettings.Ports. One
+    // absolute deadline bounds every inspect and sleep, and a mapping observed at or after it
+    // is rejected: `timeout_at` polls the inspect before its timer.
     let deadline = tokio::time::Instant::now() + PORT_PUBLISH_WINDOW;
-    loop {
-        match tokio::time::timeout_at(deadline, docker.inspect_container(name, None)).await {
-            Ok(Ok(inspected)) => {
-                if let Some(ports) = inspected_ports(&inspected, spec) {
-                    return ports;
-                }
-            }
-            Ok(Err(_)) => {}
-            Err(_) => break,
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Ok(inspected)) =
+            tokio::time::timeout_at(deadline, docker.inspect_container(name, None)).await
+            && let Some(ports) = inspected_ports(&inspected, spec)
+            && tokio::time::Instant::now() < deadline
+        {
+            return Some(ports);
         }
         let now = tokio::time::Instant::now();
         if now >= deadline {
@@ -669,10 +730,7 @@ async fn wait_for_published_ports(
         }
         tokio::time::sleep(Duration::from_millis(100).min(deadline - now)).await;
     }
-    panic!(
-        "shared test container {name} did not publish its ports within {}s",
-        PORT_PUBLISH_WINDOW.as_secs()
-    );
+    None
 }
 
 /// Why a candidate container is reclaimed.
@@ -1436,52 +1494,39 @@ mod docker_tests {
         crate::suite::stable_hash(format!("{nanos}-{}-{sequence}", std::process::id()).as_bytes())
     }
 
-    /// Removes every container labeled with the guarded repositories, even when a test fails.
-    /// A checkout id sharing the repository's first 8 hex digits, so the cleanup guard can
-    /// find every state file the test created by that prefix.
-    fn scoped_id(repository: &str) -> String {
-        format!("{}{}", &repository[..8], &unique_id()[..8])
+    /// Removes every container labeled with the guarded repositories and exactly the lifecycle
+    /// and suite state files the test registered, even when the test fails.
+    struct RepositoryCleanup {
+        repositories: Vec<String>,
+        files: Vec<std::path::PathBuf>,
     }
 
-    /// Removes every container labeled with the guarded repositories, then the lifecycle and
-    /// suite state files whose names carry a guarded repository prefix, even when a test fails.
-    struct RepositoryCleanup(Vec<String>);
-
     impl RepositoryCleanup {
-        fn remove_state_files(prefixes: &[String]) {
-            let lifecycle = super::lifecycle_directory().path.clone();
-            let suite_directories = std::fs::read_dir(std::env::temp_dir())
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| {
-                            name.starts_with("aster-testcontainers-")
-                                && name.contains("-forge-lifecycle-")
-                        })
-                })
-                .collect::<Vec<_>>();
-            // Suite directories are shared by concurrent tests and reused across runs, so only
-            // this test's files are removed, never the directories.
-            for directory in std::iter::once(&lifecycle).chain(&suite_directories) {
-                for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
-                    let name = entry.file_name();
-                    let name = name.to_string_lossy();
-                    if prefixes.iter().any(|prefix| name.contains(prefix.as_str())) {
-                        let _ = std::fs::remove_file(entry.path());
-                    }
-                }
+        fn new(repositories: &[&str]) -> Self {
+            Self {
+                repositories: repositories.iter().map(|id| (*id).to_owned()).collect(),
+                files: Vec::new(),
             }
+        }
+
+        /// Tracks the lifecycle lock and state of a slot or planted container name.
+        fn lifecycle(&mut self, name: &str) {
+            let directory = &super::lifecycle_directory().path;
+            self.files.push(directory.join(format!("{name}.lock")));
+            self.files.push(directory.join(format!("{name}.json")));
+        }
+
+        /// Tracks the suite registry files of one service.
+        fn suite(&mut self, suite: &TestContainerSuite, service: &str) {
+            self.files.push(suite.lock_path(service));
+            self.files.push(suite.state_path(service));
         }
     }
 
     impl Drop for RepositoryCleanup {
         // Best effort: a failing test may already be unwinding, so nothing here may panic.
         fn drop(&mut self) {
-            let repositories = self.0.clone();
+            let repositories = self.repositories.clone();
             let cleanup = std::thread::spawn(move || {
                 let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -1503,12 +1548,11 @@ mod docker_tests {
             if cleanup.join().is_err() {
                 tracing::warn!("lifecycle test cleanup thread panicked");
             }
-            let prefixes = self
-                .0
-                .iter()
-                .map(|repository| repository[..8].to_owned())
-                .collect::<Vec<_>>();
-            Self::remove_state_files(&prefixes);
+            // Only files this test registered: never a pattern that could match the lock of
+            // another test or a real checkout.
+            for file in &self.files {
+                let _ = std::fs::remove_file(file);
+            }
         }
     }
 
@@ -1586,30 +1630,43 @@ mod docker_tests {
     }
 
     #[tokio::test]
-    async fn stopped_shared_container_is_recreated() {
+    async fn stopped_shared_container_is_restarted_under_users_and_recreated_without() {
         let repository = unique_id();
-        let _cleanup = RepositoryCleanup(vec![repository.clone()]);
-        let checkout = Arc::new(CheckoutIdentity::for_test(
-            &repository,
-            &scoped_id(&repository),
-        ));
+        let mut cleanup = RepositoryCleanup::new(&[&repository]);
+        let checkout = Arc::new(CheckoutIdentity::for_test(&repository, &unique_id()));
         let suite = TestContainerSuite::with_checkout("forge-lifecycle-stopped", checkout.clone());
         let name = shared_container_slot(&checkout, &redis_spec());
+        cleanup.lifecycle(&name);
+        cleanup.suite(&suite, "redis");
+        let stop = || async {
+            docker_client()
+                .stop_container(&name, Some(StopContainerOptionsBuilder::new().t(0).build()))
+                .await
+                .unwrap();
+        };
 
         let first = RedisTestContainer::start(&suite).await;
         assert_redis_answers(&first).await;
         let first_id = container_id(&name).await.expect("shared container exists");
-        docker_client()
-            .stop_container(&name, Some(StopContainerOptionsBuilder::new().t(0).build()))
-            .await
-            .unwrap();
 
+        // This process is a registered user, so the stopped container is restarted in place.
+        stop().await;
+        let restarted = RedisTestContainer::start(&suite).await;
+        assert_redis_answers(&restarted).await;
+        assert_eq!(container_id(&name).await, Some(first_id.clone()));
+
+        // Once no user is registered, a stopped container is removed and recreated.
+        stop().await;
+        LifecycleLock::try_acquire(&name)
+            .unwrap()
+            .expect("slot lock should be free")
+            .save(&LifecycleState::default());
         let recreated = RedisTestContainer::start(&suite).await;
         assert_redis_answers(&recreated).await;
         let recreated_id = container_id(&name).await.expect("shared container exists");
         assert_ne!(
             first_id, recreated_id,
-            "a stopped container must be recreated"
+            "an unused stopped container is recreated"
         );
 
         // A healthy container is reused as is.
@@ -1621,14 +1678,13 @@ mod docker_tests {
     #[tokio::test]
     async fn shared_container_without_port_mapping_is_recreated() {
         let repository = unique_id();
-        let _cleanup = RepositoryCleanup(vec![repository.clone()]);
-        let checkout = Arc::new(CheckoutIdentity::for_test(
-            &repository,
-            &scoped_id(&repository),
-        ));
+        let mut cleanup = RepositoryCleanup::new(&[&repository]);
+        let checkout = Arc::new(CheckoutIdentity::for_test(&repository, &unique_id()));
         let suite = TestContainerSuite::with_checkout("forge-lifecycle-no-port", checkout.clone());
         let spec = redis_spec();
         let name = shared_container_slot(&checkout, &spec);
+        cleanup.lifecycle(&name);
+        cleanup.suite(&suite, "redis");
         // Reproduces the PortNotExposed failure: a running container under the shared name
         // with every label but no published port.
         let broken = plant(
@@ -1659,16 +1715,15 @@ mod docker_tests {
     #[tokio::test]
     async fn foreign_container_under_the_shared_name_is_neither_reused_nor_removed() {
         let repository = unique_id();
-        let _cleanup = RepositoryCleanup(vec![repository.clone()]);
-        let checkout = Arc::new(CheckoutIdentity::for_test(
-            &repository,
-            &scoped_id(&repository),
-        ));
+        let mut cleanup = RepositoryCleanup::new(&[&repository]);
+        let checkout = Arc::new(CheckoutIdentity::for_test(&repository, &unique_id()));
         let name = shared_container_slot(&checkout, &redis_spec());
         // Carries the repository label only so the cleanup guard can find it.
         let foreign = plant(&name, &[(LABEL_REPOSITORY, repository.clone())], false).await;
 
         let suite = TestContainerSuite::with_checkout("forge-lifecycle-foreign", checkout);
+        cleanup.lifecycle(&name);
+        cleanup.suite(&suite, "redis");
         let start = tokio::spawn(async move {
             RedisTestContainer::start(&suite).await;
         });
@@ -1691,12 +1746,10 @@ mod docker_tests {
     #[tokio::test]
     async fn abandoned_generation_of_the_own_slot_is_reclaimed() {
         let repository = unique_id();
-        let _cleanup = RepositoryCleanup(vec![repository.clone()]);
-        let checkout = Arc::new(CheckoutIdentity::for_test(
-            &repository,
-            &scoped_id(&repository),
-        ));
+        let mut cleanup = RepositoryCleanup::new(&[&repository]);
+        let checkout = Arc::new(CheckoutIdentity::for_test(&repository, &unique_id()));
         let slot = shared_container_slot(&checkout, &redis_spec());
+        cleanup.lifecycle(&slot);
         // Generation 0 failed to create and its cleanup failed too; generation 1 is current.
         plant(&slot, &owned_labels(&repository, &slot), false).await;
         LifecycleLock::try_acquire(&slot)
@@ -1708,6 +1761,7 @@ mod docker_tests {
             });
 
         let suite = TestContainerSuite::with_checkout("forge-lifecycle-abandoned", checkout);
+        cleanup.suite(&suite, "redis");
         let container = RedisTestContainer::start(&suite).await;
         assert_redis_answers(&container).await;
         assert_eq!(
@@ -1721,13 +1775,11 @@ mod docker_tests {
     #[tokio::test]
     async fn failed_create_cleans_up_and_moves_to_a_new_generation() {
         let repository = unique_id();
-        let _cleanup = RepositoryCleanup(vec![repository.clone()]);
-        let checkout = Arc::new(CheckoutIdentity::for_test(
-            &repository,
-            &scoped_id(&repository),
-        ));
+        let mut cleanup = RepositoryCleanup::new(&[&repository]);
+        let checkout = Arc::new(CheckoutIdentity::for_test(&repository, &unique_id()));
         let spec = redis_spec();
         let slot = shared_container_slot(&checkout, &spec);
+        cleanup.lifecycle(&slot);
         let attempts = std::sync::Mutex::new(Vec::new());
         // A real half-created container carries the request's ownership and slot labels.
         let planted_labels = owned_labels(&repository, &slot);
@@ -1783,6 +1835,7 @@ mod docker_tests {
         // Every later start agrees on the recorded generation and reuses it.
         let suite =
             TestContainerSuite::with_checkout("forge-lifecycle-generation", checkout.clone());
+        cleanup.suite(&suite, "redis");
         let reused = RedisTestContainer::start(&suite).await;
         assert_eq!(
             reused.url(),
@@ -1799,9 +1852,9 @@ mod docker_tests {
     async fn startup_reclaims_superseded_and_idle_containers_but_keeps_used_ones() {
         let repository = unique_id();
         let foreign_repository = unique_id();
-        let _cleanup = RepositoryCleanup(vec![repository.clone(), foreign_repository.clone()]);
-        let checkout_id = scoped_id(&repository);
-        let sibling_checkout = scoped_id(&repository);
+        let mut cleanup = RepositoryCleanup::new(&[&repository, &foreign_repository]);
+        let checkout_id = unique_id();
+        let sibling_checkout = unique_id();
         let checkout = Arc::new(CheckoutIdentity::for_test(&repository, &checkout_id));
         let uid = owner_uid();
         let fingerprint = redis_spec().fingerprint();
@@ -1823,6 +1876,10 @@ mod docker_tests {
         let in_use = format!("{prefix}-in-use");
         let locked = format!("{prefix}-locked");
         let other_repository = format!("{prefix}-foreign");
+        for name in [&superseded, &idle, &in_use, &locked, &other_repository] {
+            cleanup.lifecycle(name);
+        }
+        cleanup.lifecycle(&shared_container_slot(&checkout, &redis_spec()));
         let sibling = labels(&repository, &sibling_checkout, &fingerprint);
         plant(
             &superseded,

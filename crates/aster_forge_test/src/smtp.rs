@@ -3,7 +3,7 @@
 use crate::lifecycle::{ContainerSpec, PublishedPorts, ensure_shared};
 use crate::state::{ContainerLease, ContainerStateLock};
 use crate::suite::TestContainerSuite;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
@@ -152,35 +152,34 @@ fn mailbox_partition(suite: &str) -> String {
 /// Completes a minimal SMTP exchange: a `220` greeting, then `QUIT` answered by `221`.
 ///
 /// An accepted TCP connection alone is not readiness: the listener can accept before the SMTP
-/// service answers. The whole exchange is bounded in time and reply lines, so a server that
-/// keeps sending continuation lines cannot hold the blocking thread.
+/// service answers.
 fn smtp_greets(address: SocketAddr) -> bool {
-    const STEP_TIMEOUT: Duration = Duration::from_secs(2);
-    const TOTAL_TIMEOUT: Duration = Duration::from_secs(5);
-    const MAX_REPLY_LINES: usize = 32;
-    let started = std::time::Instant::now();
-    let Ok(stream) = TcpStream::connect_timeout(&address, STEP_TIMEOUT) else {
+    smtp_greets_within(address, Duration::from_secs(5))
+}
+
+/// [`smtp_greets`] with an explicit total budget. Every socket operation gets only the time
+/// that is left, reply lines are length-limited, and the number of continuation lines is
+/// bounded, so a server that trickles bytes without a newline cannot hold the blocking thread
+/// past the budget.
+fn smtp_greets_within(address: SocketAddr, total: Duration) -> bool {
+    let deadline = std::time::Instant::now() + total;
+    let remaining = || {
+        deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|left| !left.is_zero())
+    };
+    let Some(budget) = remaining() else {
         return false;
     };
-    if stream.set_read_timeout(Some(STEP_TIMEOUT)).is_err()
-        || stream.set_write_timeout(Some(STEP_TIMEOUT)).is_err()
-    {
-        return false;
-    }
-    let Ok(mut writer) = stream.try_clone() else {
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, budget) else {
         return false;
     };
-    let mut reader = BufReader::new(stream);
-    let mut reply = |code: &str| {
-        let mut line = String::new();
+    let mut pending = Vec::new();
+    let mut reply = |stream: &mut TcpStream, code: &str| {
         for _ in 0..MAX_REPLY_LINES {
-            if started.elapsed() >= TOTAL_TIMEOUT {
+            let Some(line) = read_reply_line(stream, &mut pending, &remaining) else {
                 return false;
-            }
-            line.clear();
-            if !matches!(reader.read_line(&mut line), Ok(read) if read > 0) {
-                return false;
-            }
+            };
             match smtp_reply_line(&line, code) {
                 Some(true) => return true,
                 Some(false) => {}
@@ -189,7 +188,43 @@ fn smtp_greets(address: SocketAddr) -> bool {
         }
         false
     };
-    reply("220") && writer.write_all(b"QUIT\r\n").is_ok() && reply("221")
+    if !reply(&mut stream, "220") {
+        return false;
+    }
+    let Some(budget) = remaining() else {
+        return false;
+    };
+    stream.set_write_timeout(Some(budget)).is_ok()
+        && stream.write_all(b"QUIT\r\n").is_ok()
+        && reply(&mut stream, "221")
+}
+
+/// Maximum continuation lines accepted in one reply.
+const MAX_REPLY_LINES: usize = 32;
+/// RFC 5321 limits a reply line to 512 octets including CRLF.
+const MAX_REPLY_LINE_BYTES: usize = 512;
+
+/// Reads one CRLF- or LF-terminated line, bounding every socket read by the remaining budget.
+fn read_reply_line(
+    stream: &mut TcpStream,
+    pending: &mut Vec<u8>,
+    remaining: &impl Fn() -> Option<Duration>,
+) -> Option<String> {
+    loop {
+        if let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+            let line = pending.drain(..=end).collect::<Vec<_>>();
+            return String::from_utf8(line).ok();
+        }
+        if pending.len() >= MAX_REPLY_LINE_BYTES {
+            return None;
+        }
+        stream.set_read_timeout(Some(remaining()?)).ok()?;
+        let mut chunk = [0_u8; 256];
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return None,
+            Ok(read) => pending.extend_from_slice(&chunk[..read]),
+        }
+    }
 }
 
 /// Classifies one reply line for `code`: `Some(true)` for the final line (`220 ...` or a bare
@@ -205,7 +240,55 @@ fn smtp_reply_line(line: &str, code: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{mailbox_partition, smtp_reply_line};
+    use super::{mailbox_partition, smtp_greets_within, smtp_reply_line};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    /// Serves one connection with `serve` on a loopback port.
+    fn fake_server(
+        serve: impl FnOnce(std::net::TcpStream) + Send + 'static,
+    ) -> std::net::SocketAddr {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                serve(stream);
+            }
+        });
+        address
+    }
+
+    #[test]
+    fn smtp_probe_completes_a_greeting_and_quit() {
+        let address = fake_server(|mut stream| {
+            stream.write_all(b"220-mailpit\r\n220 ready\r\n").unwrap();
+            let mut quit = [0_u8; 6];
+            stream.read_exact(&mut quit).unwrap();
+            assert_eq!(&quit, b"QUIT\r\n");
+            stream.write_all(b"221 bye\r\n").unwrap();
+        });
+        assert!(smtp_greets_within(address, Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn smtp_probe_gives_up_on_a_trickle_without_newline() {
+        let address = fake_server(|mut stream| {
+            // One byte every 20ms, never a newline: each read succeeds, the line never ends.
+            for _ in 0..200 {
+                if stream.write_all(b"2").is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let started = Instant::now();
+        assert!(!smtp_greets_within(address, Duration::from_millis(300)));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the budget must bound the probe"
+        );
+    }
 
     #[test]
     fn smtp_reply_lines_require_the_full_code_and_separator() {
