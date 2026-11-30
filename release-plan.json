@@ -3,20 +3,32 @@
   "plan": {
     "changed": [
       {
-        "name": "aster_forge_middleware",
+        "name": "aster_forge_audit",
+        "version": "0.1.0-alpha.6"
+      },
+      {
+        "name": "aster_forge_db",
         "version": "0.1.0-alpha.6"
       }
     ],
     "runtime_or_build_impact": [
       {
-        "name": "aster_forge_middleware",
+        "name": "aster_forge_audit",
+        "version": "0.1.0-alpha.6"
+      },
+      {
+        "name": "aster_forge_db",
         "version": "0.1.0-alpha.6"
       }
     ],
     "dev_only_impact": [],
     "publish_order": [
       {
-        "name": "aster_forge_middleware",
+        "name": "aster_forge_db",
+        "version": "0.1.0-alpha.6"
+      },
+      {
+        "name": "aster_forge_audit",
         "version": "0.1.0-alpha.6"
       }
     ]
