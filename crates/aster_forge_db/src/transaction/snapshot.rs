@@ -1,8 +1,8 @@
 //! Read-only transactions that observe one committed snapshot.
 
-use super::{BoundaryKind, TransactionObservation, boundary_span, rollback};
+use super::{BoundaryKind, RootConnection, TransactionObservation, boundary_span, rollback};
 use crate::{DbError, Result};
-use sea_orm::{AccessMode, ConnectionTrait, DatabaseBackend, IsolationLevel, TransactionTrait};
+use sea_orm::{AccessMode, ConnectionTrait, DatabaseBackend, IsolationLevel};
 use std::panic::Location;
 use std::{future::Future, ops::AsyncFnOnce};
 use tracing::Instrument;
@@ -26,8 +26,11 @@ fn snapshot_config(backend: DatabaseBackend) -> (Option<IsolationLevel>, Option<
 /// committed snapshot.
 ///
 /// `PostgreSQL` and `MySQL` run it as `REPEATABLE READ READ ONLY`; `SQLite` uses a
-/// plain deferred transaction, which keeps the snapshot of its first read. In
-/// every backend the snapshot is taken at the first statement, not at begin.
+/// plain deferred transaction. The snapshot is not taken at begin:
+/// `PostgreSQL` takes it at the first statement, `MySQL` (`InnoDB`) at the first
+/// consistent read of a table, and `SQLite` at the first read. Issue the reads
+/// that must agree inside the snapshot; a statement that reads no table does
+/// not pin it on `MySQL`.
 /// Pass the reader handle: on `SQLite` the writer pool has a single connection
 /// that the snapshot would hold for its whole lifetime.
 ///
@@ -38,7 +41,7 @@ fn snapshot_config(backend: DatabaseBackend) -> (Option<IsolationLevel>, Option<
 /// Returns an error when the transaction cannot be started.
 pub async fn begin_read_snapshot<C>(db: &C) -> Result<C::Transaction>
 where
-    C: TransactionTrait + ConnectionTrait,
+    C: RootConnection + ConnectionTrait,
 {
     let (isolation, access) = snapshot_config(db.get_database_backend());
     #[expect(
@@ -73,7 +76,7 @@ pub fn with_read_snapshot<C, F, T, E>(
     operation: F,
 ) -> impl Future<Output = std::result::Result<T, E>>
 where
-    C: TransactionTrait + ConnectionTrait,
+    C: RootConnection + ConnectionTrait,
     F: for<'txn> AsyncFnOnce(&'txn C::Transaction) -> std::result::Result<T, E>,
     E: From<DbError> + std::fmt::Display,
 {

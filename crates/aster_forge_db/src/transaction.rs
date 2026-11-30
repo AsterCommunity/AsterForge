@@ -39,6 +39,49 @@ pub mod test_support;
 pub use effects::{TransactionEffects, with_effects, with_effects_retry};
 pub use snapshot::{begin_read_snapshot, with_read_snapshot};
 
+/// A connection that starts **top-level** transactions.
+///
+/// Beginning on an existing `DatabaseTransaction` opens a savepoint: its
+/// "commit" persists nothing until the outer transaction commits, and its
+/// reads see the outer transaction's uncommitted writes. Boundaries whose
+/// guarantees depend on a real commit or a committed snapshot
+/// ([`with_effects`], [`with_effects_retry`], [`with_read_snapshot`],
+/// [`begin_read_snapshot`]) therefore accept only a root connection. Code that
+/// takes part in a caller's transaction composes through `*_on(txn, effects)`
+/// functions instead of opening a nested boundary.
+///
+/// Sealed: implemented for `sea_orm::DatabaseConnection` only.
+///
+/// A nested boundary does not compile:
+///
+/// ```compile_fail
+/// async fn nested(txn: &sea_orm::DatabaseTransaction) {
+///     let _ = aster_forge_db::transaction::with_read_snapshot(txn, async |_snapshot| {
+///         Ok::<_, aster_forge_db::DbError>(())
+///     })
+///     .await;
+/// }
+/// ```
+///
+/// ```
+/// async fn root(db: &sea_orm::DatabaseConnection) {
+///     let _ = aster_forge_db::transaction::with_read_snapshot(db, async |_snapshot| {
+///         Ok::<_, aster_forge_db::DbError>(())
+///     })
+///     .await;
+/// }
+/// ```
+pub trait RootConnection: sea_orm::TransactionTrait + sealed::Sealed {}
+
+impl RootConnection for sea_orm::DatabaseConnection {}
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for sea_orm::DatabaseConnection {}
+    #[cfg(test)]
+    impl Sealed for super::tests::rollback_failure::Scripted {}
+}
+
 /// How a transaction boundary ended, as far as the client can know.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TransactionOutcome {
@@ -407,7 +450,7 @@ where
 mod tests {
     mod commit_outcome;
     mod effects;
-    mod rollback_failure;
+    pub(crate) mod rollback_failure;
     mod snapshot;
     use super::{
         TransactionOutcome, commit_outcome_known_rolled_back, retry_attempt, rollback,

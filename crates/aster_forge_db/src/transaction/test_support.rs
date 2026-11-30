@@ -6,8 +6,10 @@
 //! through the database instead: [`fail_commit`] records a row that violates a
 //! deferred foreign key, and the server rejects the COMMIT.
 //!
-//! The server then rolls the transaction back, but the error proves nothing
-//! about that to the client, so Forge reports
+//! On `SQLite` the rejected COMMIT leaves the transaction open; the driver
+//! rolls it back when the failed transaction is dropped. On `PostgreSQL` the
+//! server aborts it. Either way nothing persists, but a commit error alone
+//! proves nothing about that to the client, so Forge reports
 //! [`crate::DbError::CommitOutcomeUnknown`] and effects see
 //! [`super::TransactionOutcome::CommitOutcomeUnknown`]. Tests must therefore
 //! assert the reported outcome and the effects, not that the writes persisted.
@@ -20,9 +22,10 @@ const CHILD_TABLE: &str = "forge_commit_failure_child";
 
 /// Makes the COMMIT of the transaction `txn` belongs to fail.
 ///
-/// Call it inside the transaction callback, before it returns `Ok`. Uses
-/// session-local temporary tables that disappear with the rolled-back
-/// transaction, so the product schema is untouched.
+/// Call it once inside the transaction callback, before it returns `Ok`. Uses
+/// session-local temporary tables that are created inside the transaction and
+/// disappear with its rollback, so the product schema is untouched. A table
+/// left behind under the same name is reported as an error rather than reused.
 ///
 /// Supported on `SQLite` (with `PRAGMA foreign_keys=ON`, which Forge's
 /// `connect` sets) and `PostgreSQL`.
@@ -37,18 +40,18 @@ pub async fn fail_commit<C: ConnectionTrait>(txn: &C) -> Result<()> {
         DatabaseBackend::Sqlite => {
             ensure_sqlite_foreign_keys(txn).await?;
             &[
-                format!("CREATE TEMP TABLE IF NOT EXISTS {PARENT_TABLE} (id INTEGER PRIMARY KEY)"),
+                format!("CREATE TEMP TABLE {PARENT_TABLE} (id INTEGER PRIMARY KEY)"),
                 format!(
-                    "CREATE TEMP TABLE IF NOT EXISTS {CHILD_TABLE} (parent_id INTEGER \
+                    "CREATE TEMP TABLE {CHILD_TABLE} (parent_id INTEGER \
                      REFERENCES {PARENT_TABLE}(id) DEFERRABLE INITIALLY DEFERRED)"
                 ),
                 format!("INSERT INTO {CHILD_TABLE} (parent_id) VALUES (-1)"),
             ]
         }
         DatabaseBackend::Postgres => &[
-            format!("CREATE TEMP TABLE IF NOT EXISTS {PARENT_TABLE} (id BIGINT PRIMARY KEY)"),
+            format!("CREATE TEMP TABLE {PARENT_TABLE} (id BIGINT PRIMARY KEY)"),
             format!(
-                "CREATE TEMP TABLE IF NOT EXISTS {CHILD_TABLE} (parent_id BIGINT \
+                "CREATE TEMP TABLE {CHILD_TABLE} (parent_id BIGINT \
                  REFERENCES {PARENT_TABLE}(id) DEFERRABLE INITIALLY DEFERRED)"
             ),
             format!("INSERT INTO {CHILD_TABLE} (parent_id) VALUES (-1)"),

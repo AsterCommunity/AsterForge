@@ -1,8 +1,8 @@
 //! Transaction boundary with side effects applied according to its outcome.
 
 use super::{
-    BoundaryKind, TransactionOutcome, boundary_span, retry_attempt, run_transaction,
-    transaction_delay,
+    BoundaryKind, RootConnection, TransactionOutcome, boundary_span, retry_attempt,
+    run_transaction, transaction_delay,
 };
 use crate::DbError;
 use std::panic::Location;
@@ -63,7 +63,7 @@ pub fn with_effects<C, X, F, T, E>(
     operation: F,
 ) -> impl Future<Output = std::result::Result<T, E>>
 where
-    C: sea_orm::TransactionTrait,
+    C: RootConnection,
     X: TransactionEffects,
     F: for<'txn> AsyncFnOnce(&'txn C::Transaction, &mut X) -> std::result::Result<T, E>,
     E: From<DbError> + std::fmt::Display,
@@ -103,7 +103,7 @@ pub fn with_effects_retry<C, X, M, F, T, E, P>(
     should_retry: P,
 ) -> impl Future<Output = std::result::Result<T, E>>
 where
-    C: sea_orm::TransactionTrait,
+    C: RootConnection,
     X: TransactionEffects,
     M: FnMut() -> X,
     F: for<'txn> AsyncFnMut(&'txn C::Transaction, &mut X) -> std::result::Result<T, E>,

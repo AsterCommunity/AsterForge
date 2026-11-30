@@ -11,7 +11,7 @@ use std::{future::Future, pin::Pin};
 
 /// A connection whose transactions fail exactly where scripted.
 #[derive(Clone, Copy)]
-pub(super) struct Scripted {
+pub(crate) struct Scripted {
     pub(super) commit_fails: bool,
     pub(super) rollback_fails: bool,
 }
@@ -25,6 +25,8 @@ pub(super) const FAILING_COMMIT: Scripted = Scripted {
     commit_fails: true,
     rollback_fails: false,
 };
+
+impl super::super::RootConnection for Scripted {}
 
 #[async_trait::async_trait]
 impl ConnectionTrait for Scripted {

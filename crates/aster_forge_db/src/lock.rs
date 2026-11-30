@@ -3,10 +3,13 @@
 //! A write that depends on a row it read must lock that row in the same
 //! transaction, otherwise a concurrent writer can change it between the read
 //! and the write. `PostgreSQL` and `MySQL` take a row lock with
-//! `SELECT ... FOR UPDATE`. `SQLite` has no row locks: Forge runs every
-//! `SQLite` writer through a single pooled connection, so a write transaction
-//! is already serialized against every other writer, and `FOR UPDATE` would be
-//! a syntax error.
+//! `SELECT ... FOR UPDATE`. `SQLite` has no row locks (`FOR UPDATE` is a syntax
+//! error). Forge's `SQLite` writer pool holds a single connection, so write
+//! transactions that go through that pool are serialized against each other.
+//! The guarantee is per pool: a second writer pool or process on the same
+//! file is not serialized by it and instead fails with `SQLITE_BUSY` when it
+//! writes after reading a stale snapshot. Open one writer pool per database
+//! file.
 //!
 //! [`LockingSelect`] chooses the right form from the connection's backend, so
 //! repository code expresses the intent once instead of matching on the
