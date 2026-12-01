@@ -40,7 +40,7 @@ impl MigratorTrait for Migrator {
 - 表缺失时选择**创建**而不是跳过：Forge 拥有这张表，跳过会让 store 遇到半迁移的 schema；建表与产品自己的 `create_runtime_leases_table`（`IF NOT EXISTS`）互不冲突，先跑哪个都可以。
 - 已经用自己的 migration 建过 `runtime_leases` 的产品保留那条 migration，只追加 `forge_migrations()`；Forge 的 000001 发现表已存在后什么也不做。
 - `RuntimeLeaseDbStore` 在第一次操作（或显式 `verify_schema()`）时检查表和 `generation` 列，缺失时返回 `RuntimeLeaseStoreError::SchemaOutdated { missing, migration }`，错误信息指明缺少的 Forge migration 并要求注册 `forge_migrations()`，从不降级到旧 schema。
-- 滚动升级：所有节点都运行新版本之前，旧节点获得 lease 时不会递增 `generation`，因此 fence 检查要在全部节点升级完成后才可依赖。
+- 滚动升级：先运行 migration，再滚动部署新版本。混合版本期间旧节点获得 lease 时不递增 `generation`，旧节点 release 时还会**删除** lease row，之后的获得会让 generation 从 1 重新开始，正在运行的旧任务手里的 fence 可能再次匹配。因此依赖 fencing 之前：确认旧版本节点全部退出；停止并排空混合版本期间启动的 leased 任务，丢弃它们的 fence；之后只用重新获得的 fence 启动受保护任务（例如所有节点升级后整体重启一次 scheduler，或等一次正常的 lease 交接）。
 - 其他 Forge 自有表（scheduled tasks、mail outbox、audit log、system config）目前仍由产品调用 builder 建表，迁入本列表的后续工作见 AsterForge issue（登记在 #110）。
 
 ## Cargo 接入

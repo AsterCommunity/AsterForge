@@ -26,7 +26,7 @@ Default features: `rustls-aws-lc-rs`, forwarded only when OTLP activates HTTP.
 
 Available features: `allocator-metrics`, `backend-prometheus`, `otlp`, `runtime-health`, `rustls-aws-lc-rs`, `rustls-ring`, `native-tls`. Select features according to the integration documentation.
 
-For a different OTLP TLS backend, disable default features and select it explicitly; ring provider initialization belongs to the product entrypoint. These backend controls were introduced in the published `0.1.0-alpha.6`; this candidate retains that feature contract.
+For a different OTLP TLS backend, disable default features and select it explicitly; ring provider initialization belongs to the product entrypoint. These backend controls were introduced in the published `0.1.0-alpha.2`; this candidate retains that feature contract.
 
 ## Documentation
 

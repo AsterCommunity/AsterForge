@@ -49,7 +49,7 @@ runtime_leases
 - 已用自己的 migration（调用 `create_runtime_leases_table`）建过表的产品：保留那条 migration，追加 `forge_migrations()`；Forge migration 只补缺失的 `generation` 列，已有 row 的 generation 为 0，升级后第一次获得变为 1。
 - `create_runtime_leases_table` 保持最初的形状，已发布的产品 migration 继续调用它不会改变结果；新产品不需要直接调用它。
 - `RuntimeLeaseDbStore` 在第一次操作（或 `verify_schema()`）时检查表和 `generation` 列，每个 store（含其 clone）成功后只检查一次；缺失时返回 `RuntimeLeaseStoreError::SchemaOutdated { missing, migration }`，指明缺少的 Forge migration（`FORGE_RUNTIME_LEASES_MIGRATION` / `FORGE_RUNTIME_LEASE_GENERATION_MIGRATION`）并要求注册 `forge_migrations()`。检查失败不缓存，运行 migration 后无需重启即可通过。产品可以在启动时调用 `verify_schema()` 提前失败。
-- 滚动升级：所有节点都运行新版本之前，旧节点获得 lease 时不会递增 `generation`，因此 fencing 要在全部节点升级完成后才可依赖；先运行 migration，再滚动部署新版本。
+- 滚动升级：先运行 migration，再滚动部署新版本。混合版本期间旧节点获得 lease 时不递增 `generation`，旧节点 release 时还会**删除** lease row，之后的获得会让 generation 从 1 重新开始，正在运行的旧任务手里的 fence 可能再次匹配。因此依赖 fencing 之前：确认旧版本节点全部退出；停止并排空混合版本期间启动的 leased 任务，丢弃它们的 fence；之后只用重新获得的 fence 启动受保护任务（例如所有节点升级后整体重启一次 scheduler，或等一次正常的 lease 交接）。
 
 运行时接入：
 

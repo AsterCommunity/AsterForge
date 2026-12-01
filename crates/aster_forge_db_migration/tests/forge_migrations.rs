@@ -333,12 +333,24 @@ async fn postgres_forge_migrations() {
 #[tokio::test]
 async fn mysql_forge_migrations() {
     let container = MysqlTestContainer::start(test_suite()).await;
+    // Process-scoped resource with a unique name: a failed run leaves nothing a
+    // rerun collides with, and the container reaps it.
     let name = unique_name("forge_migrations");
-    container.create_shared_database(&name).await;
+    container.remember_resource(&name);
+    let root = Database::connect(container.root_url())
+        .await
+        .expect("mysql root");
+    root.execute_unprepared(&format!("CREATE DATABASE `{name}`"))
+        .await
+        .expect("create database");
     let db = Database::connect(container.database_url(&name))
         .await
         .expect("mysql");
     run_all(&db).await;
     db.close().await.expect("close");
-    container.drop_shared_database(&name).await;
+    root.execute_unprepared(&format!("DROP DATABASE IF EXISTS `{name}`"))
+        .await
+        .expect("drop database");
+    root.close().await.expect("close root");
+    container.forget_resource(&name);
 }

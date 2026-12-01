@@ -181,6 +181,11 @@ pub enum RuntimeLeaseStoreError {
         /// Name of the Forge migration that provides it.
         migration: &'static str,
     },
+    /// The lease's generation reached `i64::MAX`; acquiring it again would
+    /// reissue a fence that older holders may still carry. An operator must
+    /// retire the lease id (all its holders stopped) before it can be reused.
+    #[error("runtime lease generation is exhausted")]
+    GenerationExhausted,
     /// A database operation failed.
     #[error(transparent)]
     Database(#[from] DbError),
@@ -251,7 +256,7 @@ impl RuntimeLeaseStore for RuntimeLeaseDbStore {
         claim: RuntimeLeaseClaim<'_>,
     ) -> std::result::Result<RuntimeLeaseAcquire, Self::Error> {
         self.verify_schema().await?;
-        Ok(try_insert_lease(&self.db, claim).await?)
+        try_insert_lease(&self.db, claim).await
     }
 
     async fn renew(
@@ -277,20 +282,32 @@ impl RuntimeLeaseStore for RuntimeLeaseDbStore {
 /// Checks the catalog for the `runtime_leases` table and its `generation` column.
 ///
 /// One cheap catalog query per check, portable across the three backends:
-/// `information_schema` scoped to the current schema (`PostgreSQL`) or database
-/// (`MySQL`), `pragma_table_info` on `SQLite`.
+/// `to_regclass` (the connection's `search_path`, exactly how the unqualified
+/// lease SQL resolves the table) plus `pg_attribute` on `PostgreSQL`,
+/// `information_schema` scoped to the current database on `MySQL`, and
+/// `pragma_table_info` on `SQLite`.
 async fn check_runtime_lease_schema(db: &DatabaseConnection) -> Result<(), RuntimeLeaseStoreError> {
     let backend = db.get_database_backend();
     let sql = match backend {
-        DatabaseBackend::Postgres => {
-            "SELECT CAST(COUNT(*) AS BIGINT) AS table_columns,              CAST(COALESCE(SUM(CASE WHEN column_name = $2 THEN 1 ELSE 0 END), 0) AS BIGINT)              AS generation_columns FROM information_schema.columns              WHERE table_schema = current_schema() AND table_name = $1"
-        }
-        DatabaseBackend::MySql => {
-            "SELECT CAST(COUNT(*) AS SIGNED) AS table_columns,              CAST(COALESCE(SUM(CASE WHEN column_name = ? THEN 1 ELSE 0 END), 0) AS SIGNED)              AS generation_columns FROM information_schema.columns              WHERE table_schema = DATABASE() AND table_name = ?"
-        }
-        _ => {
-            "SELECT COUNT(*) AS table_columns,              COALESCE(SUM(CASE WHEN name = ?2 THEN 1 ELSE 0 END), 0) AS generation_columns              FROM pragma_table_info(?1)"
-        }
+        // Resolve the table through the connection's search_path, exactly as
+        // the unqualified lease SQL does, then check the column on that relation.
+        DatabaseBackend::Postgres => concat!(
+            "SELECT CAST(CASE WHEN to_regclass($1::text) IS NULL THEN 0 ELSE 1 END AS BIGINT) ",
+            "AS table_columns, CAST((SELECT COUNT(*) FROM pg_attribute ",
+            "WHERE attrelid = to_regclass($1::text) AND attname::text = $2::text ",
+            "AND attnum > 0 AND NOT attisdropped) AS BIGINT) AS generation_columns"
+        ),
+        DatabaseBackend::MySql => concat!(
+            "SELECT CAST(COUNT(*) AS SIGNED) AS table_columns, ",
+            "CAST(COALESCE(SUM(CASE WHEN column_name = ? THEN 1 ELSE 0 END), 0) AS SIGNED) ",
+            "AS generation_columns FROM information_schema.columns ",
+            "WHERE table_schema = DATABASE() AND table_name = ?"
+        ),
+        _ => concat!(
+            "SELECT COUNT(*) AS table_columns, ",
+            "COALESCE(SUM(CASE WHEN name = ?2 THEN 1 ELSE 0 END), 0) AS generation_columns ",
+            "FROM pragma_table_info(?1)"
+        ),
     };
     let values: Vec<sea_orm::Value> = if backend == DatabaseBackend::MySql {
         vec![
@@ -330,7 +347,7 @@ async fn check_runtime_lease_schema(db: &DatabaseConnection) -> Result<(), Runti
 async fn try_insert_lease(
     db: &DatabaseConnection,
     claim: RuntimeLeaseClaim<'_>,
-) -> crate::Result<RuntimeLeaseAcquire> {
+) -> Result<RuntimeLeaseAcquire, RuntimeLeaseStoreError> {
     let insert_result = ActiveModel {
         lease_id: Set(claim.lease_id.to_string()),
         owner_id: Set(claim.owner_id.to_string()),
@@ -355,13 +372,13 @@ async fn acquire_existing_lease(
     db: &DatabaseConnection,
     claim: RuntimeLeaseClaim<'_>,
     insert_error: sea_orm::DbErr,
-) -> crate::Result<RuntimeLeaseAcquire> {
+) -> Result<RuntimeLeaseAcquire, RuntimeLeaseStoreError> {
     let existing = Entity::find_by_id(claim.lease_id.to_string())
         .one(db)
         .await
         .map_err(DbError::from)?;
     let Some(existing) = existing else {
-        return Err(DbError::from(insert_error));
+        return Err(DbError::from(insert_error).into());
     };
 
     if existing.owner_id != claim.owner_id && existing.expires_at > claim.now {
@@ -370,7 +387,11 @@ async fn acquire_existing_lease(
 
     // Compare-and-set on the generation that was read: a concurrent acquirer
     // that won first has already moved it, so this update matches no row.
-    let generation = existing.generation.saturating_add(1);
+    // Never hand out the same generation twice: at the end of the range the
+    // lease is refused instead of reissuing the old fence.
+    let Some(generation) = existing.generation.checked_add(1) else {
+        return Err(RuntimeLeaseStoreError::GenerationExhausted);
+    };
     let owner_or_expired = Condition::any()
         .add(Column::OwnerId.eq(claim.owner_id))
         .add(Column::ExpiresAt.lte(claim.now));
@@ -391,13 +412,14 @@ async fn acquire_existing_lease(
         return Ok(RuntimeLeaseAcquire::Acquired { generation });
     }
 
-    Entity::find_by_id(claim.lease_id.to_string())
+    Ok(Entity::find_by_id(claim.lease_id.to_string())
         .one(db)
         .await
         .map_err(DbError::from)?
-        .map_or(Ok(RuntimeLeaseAcquire::Standby { owner: None }), |model| {
-            Ok(standby_from_model(model))
-        })
+        .map_or(
+            RuntimeLeaseAcquire::Standby { owner: None },
+            standby_from_model,
+        ))
 }
 
 async fn renew_lease(
@@ -906,6 +928,57 @@ mod tests {
                 other => panic!("renewal and takeover must exclude each other: {other:?}"),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn concurrent_reacquisitions_by_the_same_owner_have_exactly_one_winner() {
+        // Same owner on both sides, so `owner_or_expired` holds for every
+        // contender and only the generation compare-and-set separates them.
+        for _ in 0..20 {
+            let store = sqlite_store().await;
+            let now = Utc::now();
+            acquire(&store, "node-a", now, 30).await;
+            let contenders = (0..8).map(|_| store.try_acquire(claim("node-a", now, 30)));
+            let results = futures::future::join_all(contenders).await;
+            let winners: Vec<i64> = results
+                .into_iter()
+                .filter_map(|result| match result.expect("acquire") {
+                    RuntimeLeaseAcquire::Acquired { generation } => Some(generation),
+                    RuntimeLeaseAcquire::Standby { .. } => None,
+                })
+                .collect();
+            assert_eq!(winners, vec![2]);
+            assert_eq!(stored_generation(&store).await, 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_generation_is_refused_instead_of_reissued() {
+        let store = sqlite_store().await;
+        let now = Utc::now();
+        acquire(&store, "node-a", now - chrono::Duration::seconds(60), 1).await;
+        store
+            .db()
+            .execute_unprepared(&format!(
+                "UPDATE runtime_leases SET generation = {}",
+                i64::MAX
+            ))
+            .await
+            .expect("exhaust");
+        for owner in ["node-a", "node-b"] {
+            let error = store
+                .try_acquire(claim(owner, now, 30))
+                .await
+                .expect_err("no generation left");
+            assert!(matches!(error, RuntimeLeaseStoreError::GenerationExhausted));
+        }
+        assert_eq!(stored_generation(&store).await, i64::MAX);
+        let row = Entity::find_by_id(LEASE.to_string())
+            .one(store.db())
+            .await
+            .expect("row")
+            .expect("row exists");
+        assert_eq!(row.owner_id, "node-a", "the row is left untouched");
     }
 
     #[tokio::test]

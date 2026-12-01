@@ -8,7 +8,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use aster_forge_db::runtime_lease::{
-    Entity, RuntimeLeaseDbStore, RuntimeLeaseFenceError, check_runtime_lease_fence,
+    Entity, RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError,
+    check_runtime_lease_fence,
 };
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db::{DatabaseConfig, DbError, connect};
@@ -214,6 +215,121 @@ async fn assert_one_winner_per_takeover(db: &DatabaseConnection) {
     assert_eq!(winners, vec![2]);
 }
 
+/// Concurrent reacquisitions by the same owner: `owner_or_expired` holds for
+/// all of them, so only the generation compare-and-set lets exactly one win.
+async fn assert_one_winner_for_same_owner_reacquire(db: &DatabaseConnection) {
+    for _ in 0..10 {
+        reset(db).await;
+        let store = RuntimeLeaseDbStore::new(db.clone());
+        acquire(&store, "node-a", Utc::now(), 30).await;
+        let now = Utc::now();
+        let contenders = (0..8).map(|_| {
+            let store = store.clone();
+            tokio::spawn(async move { acquire(&store, "node-a", now, 30).await })
+        });
+        let winners: Vec<i64> = futures::future::join_all(contenders)
+            .await
+            .into_iter()
+            .filter_map(|result| match result.expect("contender joins") {
+                RuntimeLeaseAcquire::Acquired { generation } => Some(generation),
+                RuntimeLeaseAcquire::Standby { .. } => None,
+            })
+            .collect();
+        assert_eq!(winners, vec![2]);
+    }
+}
+
+/// The schema check resolves `runtime_leases` through the connection's
+/// `search_path`, the same way the unqualified lease SQL does.
+async fn assert_schema_check_follows_search_path(db: &DatabaseConnection, url: &str) {
+    let set_search_path = |path: &str| {
+        format!(
+            "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET search_path = {path}', \
+             current_database()); END $$"
+        )
+    };
+    db.execute_unprepared("CREATE SCHEMA IF NOT EXISTS app")
+        .await
+        .expect("app schema");
+
+    // current_schema() is `app`, but the table lives in `public`.
+    db.execute_unprepared(&set_search_path("app, public"))
+        .await
+        .expect("search_path");
+    let app_first = pool(url).await;
+    let current = app_first
+        .query_one_raw(Statement::from_string(
+            app_first.get_database_backend(),
+            "SELECT current_schema()",
+        ))
+        .await
+        .expect("current schema")
+        .expect("row")
+        .try_get_by_index::<String>(0)
+        .expect("schema name");
+    assert_eq!(current, "app");
+    RuntimeLeaseDbStore::new(app_first.clone())
+        .verify_schema()
+        .await
+        .expect("the table is found through the search_path");
+    app_first.close().await.expect("close");
+
+    // Not on the search_path at all: the lease SQL could not see it either.
+    db.execute_unprepared(&set_search_path("app"))
+        .await
+        .expect("search_path");
+    let app_only = pool(url).await;
+    let missing = RuntimeLeaseDbStore::new(app_only.clone())
+        .verify_schema()
+        .await
+        .expect_err("table not resolvable");
+    assert!(matches!(
+        missing,
+        RuntimeLeaseStoreError::SchemaOutdated {
+            missing: "table `runtime_leases`",
+            ..
+        }
+    ));
+    app_only.close().await.expect("close");
+    db.execute_unprepared(
+        "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I RESET search_path', current_database()); \
+         END $$",
+    )
+    .await
+    .expect("reset search_path");
+}
+
+/// `MySQL` databases are process-scoped resources with unique names, so a
+/// failed run leaves nothing a rerun collides with and the container reaps it.
+async fn create_mysql_database(container: &MysqlTestContainer) -> String {
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let name = format!(
+        "forge_runtime_lease_{}_{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    container.remember_resource(&name);
+    let root = sea_orm::Database::connect(container.root_url())
+        .await
+        .expect("mysql root");
+    root.execute_unprepared(&format!("CREATE DATABASE `{name}`"))
+        .await
+        .expect("create database");
+    root.close().await.expect("close root");
+    name
+}
+
+async fn drop_mysql_database(container: &MysqlTestContainer, name: &str) {
+    let root = sea_orm::Database::connect(container.root_url())
+        .await
+        .expect("mysql root");
+    root.execute_unprepared(&format!("DROP DATABASE IF EXISTS `{name}`"))
+        .await
+        .expect("drop database");
+    root.close().await.expect("close root");
+    container.forget_resource(name);
+}
+
 /// A stale leader's renewal racing a takeover: exactly one of them wins, and
 /// the stored generation agrees with the winner.
 async fn assert_takeover_and_renewal_exclude_each_other(db: &DatabaseConnection) {
@@ -351,7 +467,9 @@ async fn postgres_runtime_lease_generations_and_fencing() {
 
     assert_generations_and_stale_writes(&db).await;
     assert_one_winner_per_takeover(&db).await;
+    assert_one_winner_for_same_owner_reacquire(&db).await;
     assert_takeover_and_renewal_exclude_each_other(&db).await;
+    assert_schema_check_follows_search_path(&db, database.url()).await;
     assert_takeover_waits_for_open_guarded_transaction(
         &db,
         &LockWaitProbe {
@@ -369,13 +487,13 @@ async fn postgres_runtime_lease_generations_and_fencing() {
 #[tokio::test]
 async fn mysql_runtime_lease_generations_and_fencing() {
     let container = MysqlTestContainer::start(test_suite()).await;
-    let name = format!("forge_runtime_lease_{}", std::process::id());
-    container.create_shared_database(&name).await;
+    let name = create_mysql_database(&container).await;
     let db = pool(&container.database_url(&name)).await;
     migrate(&db).await;
 
     assert_generations_and_stale_writes(&db).await;
     assert_one_winner_per_takeover(&db).await;
+    assert_one_winner_for_same_owner_reacquire(&db).await;
     assert_takeover_and_renewal_exclude_each_other(&db).await;
     assert_takeover_waits_for_open_guarded_transaction(
         &db,
@@ -388,5 +506,5 @@ async fn mysql_runtime_lease_generations_and_fencing() {
     .await;
 
     db.close().await.expect("pool should close");
-    container.drop_shared_database(&name).await;
+    drop_mysql_database(&container, &name).await;
 }

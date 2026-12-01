@@ -181,9 +181,14 @@
     shape. `RuntimeLeaseDbStore` verifies the schema on first use (or through
     `verify_schema()`) and fails with
     `RuntimeLeaseStoreError::SchemaOutdated` naming the missing Forge
-    migration instead of degrading. Until every node runs the new version,
-    old nodes acquire without bumping the generation, so finish the rollout
-    before relying on fence checks.
+    migration instead of degrading. During the rollout old nodes acquire
+    without bumping the generation and delete the row on release (restarting
+    generations at 1), so before relying on fence checks: run the migrations,
+    finish the rollout, and stop and drain leased tasks started during the
+    mixed-version window, using only freshly acquired fences afterwards. An
+    acquisition past its deadline is released and the supervisor backs off;
+    a generation at `i64::MAX` is refused (`GenerationExhausted`) instead of
+    being reissued.
 
 ### Changed
 
