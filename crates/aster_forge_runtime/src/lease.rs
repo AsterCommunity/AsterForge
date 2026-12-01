@@ -941,7 +941,7 @@ mod tests {
         shutdown.cancel();
         handle.await.expect("supervisor should join");
 
-        assert!(log.generations().is_empty());
+        assert_eq!(log.generations(), Vec::<i64>::new());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1085,7 +1085,7 @@ mod tests {
 
         tokio::time::sleep_until(started + Duration::from_mins(1)).await;
         settle().await;
-        assert!(log.cancelled_at().is_empty());
+        assert_eq!(log.cancelled_at(), Vec::<Instant>::new());
         assert_eq!(
             store.renewals.load(Ordering::SeqCst),
             12,
@@ -1113,7 +1113,7 @@ mod tests {
 
         tokio::time::sleep_until(deadline - TICK).await;
         settle().await;
-        assert!(log.cancelled_at().is_empty());
+        assert_eq!(log.cancelled_at(), Vec::<Instant>::new());
         tokio::time::sleep_until(deadline + TICK).await;
         settle().await;
         assert_eq!(log.cancelled_at(), vec![deadline]);
@@ -1142,7 +1142,7 @@ mod tests {
 
         tokio::time::sleep_until(started + Duration::from_secs(105)).await;
         settle().await;
-        assert!(log.cancelled_at().is_empty());
+        assert_eq!(log.cancelled_at(), Vec::<Instant>::new());
         assert_eq!(
             store.renewals.load(Ordering::SeqCst),
             10,
@@ -1228,7 +1228,7 @@ mod tests {
         // Attempts reply at 25s, 55s and 85s (25s each, 5s back-off between).
         tokio::time::sleep_until(started + Duration::from_secs(89)).await;
         settle().await;
-        assert!(log.generations().is_empty());
+        assert_eq!(log.generations(), Vec::<i64>::new());
         let released: Vec<i64> = store
             .releases
             .lock()
@@ -1358,7 +1358,7 @@ mod tests {
 
         tokio::time::sleep(Duration::from_mins(5)).await;
         settle().await;
-        assert!(log.cancelled_at().is_empty());
+        assert_eq!(log.cancelled_at(), Vec::<Instant>::new());
         assert_eq!(
             log.generations(),
             vec![1],

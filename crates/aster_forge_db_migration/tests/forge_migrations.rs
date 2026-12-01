@@ -232,7 +232,7 @@ async fn down_then_up(db: &DatabaseConnection) {
     ForgeOnly::up(db, None).await.expect("up");
     acquire(db, "node-a").await;
     ForgeOnly::down(db, None).await.expect("down");
-    assert!(applied(db).await.is_empty());
+    assert_eq!(applied(db).await, Vec::<String>::new());
     assert!(!has_generation(db).await);
     assert_eq!(
         scalar(db, "SELECT COUNT(*) FROM runtime_leases").await,
