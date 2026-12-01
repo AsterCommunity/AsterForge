@@ -430,6 +430,77 @@ async fn dropping_a_template_revokes_its_ownership() {
     // Another suite now owns a database under the same name; the old record must not let a
     // rebuild drop it.
     let plain = other.create_shared_database(&resource).await;
+    let before = database_oid(other.admin_url(), &resource).await;
+    let rebuild =
+        std::panic::AssertUnwindSafe(owner.ensure_schema_template(spec("schema-v2"), |_| async {}));
+    let refusal = futures::FutureExt::catch_unwind(rebuild)
+        .await
+        .expect_err("the rebuild must be refused");
+    let message = refusal
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| refusal.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(
+        message.contains("without fixture ownership state"),
+        "the refusal must come from the ownership check, got: {message}"
+    );
+    // The very same database survived, not a same-name replacement.
+    assert_eq!(database_oid(other.admin_url(), &resource).await, before);
+    plain.cleanup().await;
+}
+
+async fn database_oid(admin_url: &str, name: &str) -> Option<u32> {
+    let admin = sea_orm::Database::connect(admin_url).await.unwrap();
+    let oid = admin
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT oid::bigint FROM pg_database WHERE datname = $1",
+            [name.into()],
+        ))
+        .await
+        .unwrap()
+        .map(|row| {
+            let oid: i64 = row.try_get_by_index(0).unwrap();
+            u32::try_from(oid).unwrap()
+        });
+    admin.close().await.unwrap();
+    oid
+}
+
+#[tokio::test]
+async fn plain_create_voids_a_stale_record_only_for_an_absent_name() {
+    use aster_forge_test::fixture::SchemaFixtureSpec;
+    let owner =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-stale-owner")).await;
+    let other =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-stale-other")).await;
+    let resource = unique_database_name("stale");
+    let fixture = format!("stale-template-{}", std::process::id());
+    let spec = |fingerprint| SchemaFixtureSpec {
+        fixture: &fixture,
+        resource: &resource,
+        fingerprint,
+        producer_version: "producer-v1",
+    };
+    owner
+        .ensure_schema_template(spec("schema-v1"), |_| async {})
+        .await;
+
+    // While the template exists, a plain create of the name is refused and the record kept.
+    let taken = std::panic::AssertUnwindSafe(other.create_shared_database(&resource));
+    assert!(futures::FutureExt::catch_unwind(taken).await.is_err());
+
+    // Simulate a DROP that committed before its record could be cleared: drop the database
+    // behind the fixture's back. A plain create now voids the stale record, so a later rebuild
+    // by the old owner sees an unowned database and refuses instead of dropping it.
+    let admin = sea_orm::Database::connect(owner.admin_url()).await.unwrap();
+    admin
+        .execute_unprepared(&format!("DROP DATABASE \"{resource}\" WITH (FORCE)"))
+        .await
+        .unwrap();
+    admin.close().await.unwrap();
+    let plain = other.create_shared_database(&resource).await;
     let rebuild =
         std::panic::AssertUnwindSafe(owner.ensure_schema_template(spec("schema-v2"), |_| async {}));
     assert!(futures::FutureExt::catch_unwind(rebuild).await.is_err());

@@ -77,12 +77,18 @@ impl MysqlTestContainer {
     ///
     /// Panics when shared state, Docker, container startup, or readiness fails.
     pub async fn start_dedicated(suite: &TestContainerSuite) -> Self {
-        crate::state::register_dedicated_process(suite, "mysql-dedicated");
         let (container, ports, server) =
             start_dedicated(suite.checkout(), &mysql_spec(), probe_mysql).await;
+        // One registry per dedicated instance: two dedicated servers may hold the same schema
+        // name, and cleaning one must not unregister the other's.
+        let service = format!(
+            "mysql-dedicated-{}",
+            &container.id()[..12.min(container.id().len())]
+        );
+        crate::state::register_dedicated_process(suite, &service);
         Self::attach(
             suite,
-            "mysql-dedicated".to_owned(),
+            service,
             &ports,
             (server, container.id().to_owned(), Some(container)),
             Vec::new(),
@@ -254,11 +260,22 @@ impl MysqlTestContainer {
     ///
     /// # Panics
     ///
-    /// Panics when the name is invalid or database creation, connection, or shutdown fails.
+    /// Panics when the name is invalid, a database with this name already exists, its existence
+    /// cannot be verified, or database creation, connection, or shutdown fails.
     pub async fn create_shared_database(&self, name: &str) {
         assert_valid_database_name(name);
-        // Serialize with template builds of the same name on this server.
-        let _record = crate::fixture::lock_server_resource(&self.suite, &self.server, name).await;
+        // Serialize with template builds of the same name on this server, and settle the name's
+        // ownership record first: an existing database keeps its record (an interrupted DROP
+        // may not have taken effect), while a confirmed-absent name voids any stale record left
+        // by a DROP that committed before its record was cleared.
+        let record = crate::fixture::lock_server_resource(&self.suite, &self.server, name).await;
+        match crate::database::database_exists(&self.root_url, name).await {
+            Ok(false) => record.clear(),
+            Ok(true) => panic!("shared MySQL test database {name} already exists"),
+            Err(error) => {
+                panic!("could not verify whether MySQL test database {name} exists: {error}")
+            }
+        }
         self.create_shared_database_unlocked(name).await;
     }
 
@@ -266,7 +283,16 @@ impl MysqlTestContainer {
     /// builds that already hold it.
     async fn create_shared_database_unlocked(&self, name: &str) {
         assert_valid_database_name(name);
-        self.remember_shared_resource(name);
+        // Remember whether this attempt adds the registration, so a failed create only undoes
+        // its own addition.
+        let newly_registered = {
+            let lock = ContainerStateLock::acquire(&self.suite, &self.service);
+            let mut state = lock.load();
+            let known = state.shared_resources().iter().any(|shared| shared == name);
+            state.remember_shared_resource(name);
+            lock.save(&state);
+            !known
+        };
 
         let root = connect_with_retry(&self.root_url, "MySQL").await;
         if let Err(error) = root
@@ -274,7 +300,7 @@ impl MysqlTestContainer {
             .await
         {
             // A duplicate name belongs to someone else: never keep it registered for cleanup.
-            if crate::database::is_duplicate_database(&error) {
+            if newly_registered && crate::database::is_duplicate_database(&error) {
                 self.forget_shared_resource(name);
             }
             panic!("failed to create shared MySQL test database {name}: {error}");

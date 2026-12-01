@@ -648,6 +648,7 @@ where
 /// Panics when the exec cannot be created or started, or its output stream fails.
 #[cfg(all(test, any(feature = "postgres", feature = "postgres-native-tls")))]
 pub(crate) async fn exec_stdout(container: &str, cmd: &[&str]) -> String {
+    const STDERR_TAIL_BYTES: usize = 4096;
     use futures::StreamExt;
     use testcontainers::bollard::container::LogOutput;
     use testcontainers::bollard::exec::StartExecResults;
@@ -672,14 +673,21 @@ pub(crate) async fn exec_stdout(container: &str, cmd: &[&str]) -> String {
     else {
         panic!("exec should attach to its output");
     };
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    // stdout is the result and is returned whole; stderr only feeds a failure report, so only
+    // a bounded tail of it is kept.
+    let (mut stdout, mut stderr) = (Vec::new(), std::collections::VecDeque::new());
     while let Some(chunk) = output.next().await {
         match chunk.expect("exec output should stream") {
             LogOutput::StdOut { message } => stdout.extend_from_slice(&message),
-            LogOutput::StdErr { message } => stderr.extend_from_slice(&message),
+            LogOutput::StdErr { message } => {
+                stderr.extend(message.iter().copied());
+                let excess = stderr.len().saturating_sub(STDERR_TAIL_BYTES);
+                stderr.drain(..excess);
+            }
             _ => {}
         }
     }
+    let stderr = stderr.into_iter().collect::<Vec<_>>();
     // Report a failed command with its own stderr instead of letting the caller misread an
     // empty stdout.
     let exit_code = docker

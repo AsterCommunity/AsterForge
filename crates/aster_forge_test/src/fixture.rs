@@ -316,28 +316,22 @@ impl SuiteFixtureLock {
                 });
             drop(temporary);
 
-            if let Err(error) = fs::rename(&temporary_path, &self.state_path) {
-                // Windows does not replace a destination through rename. Readers also hold this
-                // lock, so a brief missing state is safe: it deterministically triggers rebuild.
-                if self.state_path.exists() {
-                    fs::remove_file(&self.state_path).unwrap_or_else(|remove_error| {
+            // `std::fs::rename` replaces an existing destination on Windows too
+            // (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`), so the published state is never
+            // deleted first: deleting it would leave a window in which a database exists without
+            // its ownership record. A transient failure (for example a sharing violation from a
+            // scanner) is retried; a persistent one keeps the previous state and fails loudly.
+            let mut attempt = 0;
+            while let Err(error) = fs::rename(&temporary_path, &self.state_path) {
+                attempt += 1;
+                if attempt >= 20 {
+                    let _ = fs::remove_file(&temporary_path);
                     panic!(
-                        "failed to replace suite fixture state {} after rename error {error}: {remove_error}",
-                        self.state_path.display()
-                    )
-                });
-                    fs::rename(&temporary_path, &self.state_path).unwrap_or_else(|retry_error| {
-                    panic!(
-                        "failed to replace suite fixture state {} after rename error {error}: {retry_error}",
-                        self.state_path.display()
-                    )
-                });
-                } else {
-                    panic!(
-                        "failed to publish suite fixture state {}: {error}",
+                        "failed to publish suite fixture state {} (previous state kept): {error}",
                         self.state_path.display()
                     );
                 }
+                std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
     }
@@ -708,28 +702,36 @@ where
         &format!("{}-pending", scope.logical_key),
     )
     .await;
+    // The pending record survives until this call commits: a same-target retry keeps it (an
+    // interrupted retry must still be found by the next rename), and a different, uncommitted
+    // target is cleared only after its cleanup returned (cleanup panics on failure).
+    let mut pending_is_current = false;
     if let Some(target) = pending.load() {
-        // A pending target equal to the committed resource was committed just before the
-        // pending record could be cleared; it is the current template, not an abandoned one.
-        let committed = previous.as_ref().is_some_and(|previous| {
-            previous.resource() == target.resource()
-                && previous.container_identity() == target.container_identity()
-        });
-        if !committed
-            && target.resource() != spec.resource
-            && target.container_identity() == spec.container_identity
-        {
-            drop_owned_template(scope, target.resource(), spec, &cleanup).await;
+        let same_server = target.container_identity() == spec.container_identity;
+        if same_server && target.resource() == spec.resource {
+            pending_is_current = true;
+        } else {
+            // A pending target equal to the committed resource was committed just before the
+            // pending record could be cleared; it is the current template, not an abandoned one.
+            let committed = previous.as_ref().is_some_and(|previous| {
+                previous.resource() == target.resource()
+                    && previous.container_identity() == target.container_identity()
+            });
+            if !committed && same_server {
+                drop_owned_template(scope, target.resource(), spec, &cleanup).await;
+            }
+            pending.clear();
         }
-        pending.clear();
     }
     // A first build is recorded as pending too, so a cancelled first build is cleaned up by the
     // next call with another name. A same-name rebuild is not pending: the template it
     // replaces is the same database.
-    if previous.as_ref().is_none_or(|previous| {
-        previous.resource() != spec.resource
-            || previous.container_identity() != spec.container_identity
-    }) {
+    if !pending_is_current
+        && previous.as_ref().is_none_or(|previous| {
+            previous.resource() != spec.resource
+                || previous.container_identity() != spec.container_identity
+        })
+    {
         pending.publish(&SuiteFixtureState::new(
             spec.fixture,
             spec.container_identity,
@@ -1037,24 +1039,33 @@ mod tests {
             fingerprint: "v1",
             producer_version: "v1",
         };
-        // First build: absent database, reservation published, then cancelled mid-build.
+        // First build: absent database, reservation published, then cancelled once the build
+        // callback has started (so the reservation provably exists).
         let absent = |_: String| std::future::ready(Ok(false));
-        let interrupted = tokio::time::timeout(
-            std::time::Duration::from_millis(50),
-            ensure_template_locked_at(
-                &suite,
-                &key,
-                Some(&absent),
-                spec,
-                TemplateFixtureActions {
-                    is_usable: |_| async { true },
-                    build: || std::future::pending::<String>(),
-                    cleanup: |_| async {},
+        let started = std::sync::Arc::new(tokio::sync::Notify::new());
+        let signal = started.clone();
+        let first = ensure_template_locked_at(
+            &suite,
+            &key,
+            Some(&absent),
+            spec,
+            TemplateFixtureActions {
+                is_usable: |_| async { true },
+                build: move || async move {
+                    signal.notify_one();
+                    std::future::pending::<String>().await
                 },
-            ),
-        )
-        .await;
-        assert!(interrupted.is_err(), "the first build is cancelled");
+                cleanup: |_| async {},
+            },
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::select! {
+                _ = first => panic!("the first build never completes"),
+                () = started.notified() => {}
+            }
+        })
+        .await
+        .expect("the first build should start");
 
         // The retry owns the reservation: it must not consult existence, and it must clean up
         // the half-built database before building again.

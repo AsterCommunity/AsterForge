@@ -74,6 +74,14 @@ impl SharedContainerState {
         resources.sort_unstable();
     }
 
+    /// Whether `pid` already has `resource` registered.
+    #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+    pub(crate) fn has_resource(&self, pid: u32, resource: &str) -> bool {
+        self.resources_by_pid
+            .get(&pid)
+            .is_some_and(|resources| resources.iter().any(|name| name == resource))
+    }
+
     /// Removes one resource from `pid` after the owning test cleaned it up successfully.
     pub fn forget_resource(&mut self, pid: u32, resource: &str) {
         let remove_owner = if let Some(resources) = self.resources_by_pid.get_mut(&pid) {
@@ -156,6 +164,21 @@ impl SharedContainerState {
         current_execution_id: Option<&str>,
         defer_current_execution: bool,
     ) -> Vec<String> {
+        self.prune_stale_with(
+            current_pid,
+            current_execution_id,
+            defer_current_execution,
+            process_state,
+        )
+    }
+
+    fn prune_stale_with(
+        &mut self,
+        current_pid: u32,
+        current_execution_id: Option<&str>,
+        defer_current_execution: bool,
+        state_of: impl Fn(u32) -> ProcessState,
+    ) -> Vec<String> {
         let stale_pids = self
             .pids
             .iter()
@@ -165,7 +188,7 @@ impl SharedContainerState {
                 let reused_by_current_process =
                     *pid == current_pid && recorded_execution_id != current_execution_id;
                 // Only a confirmed exit releases resources; an unknown state keeps them.
-                let exited = !process_state(*pid).may_be_running();
+                let exited = !state_of(*pid).may_be_running();
                 let deferred_from_current_execution = defer_current_execution
                     && exited
                     && current_execution_id.is_some()
@@ -492,13 +515,26 @@ fn platform_process_state(pid: u32) -> ProcessState {
     let Ok(output) = child.wait_with_output() else {
         return ProcessState::Unknown;
     };
-    if !status.success() {
+    classify_tasklist(
+        status.success(),
+        &String::from_utf8_lossy(&output.stdout),
+        pid,
+    )
+}
+
+/// Classifies one finished `tasklist /FI "PID eq <pid>" /FO CSV /NH` run.
+///
+/// A failed run is `Unknown`. A successful run with a CSV row whose second field is the quoted
+/// PID is `Running`; without one the PID is `Exited`. The "no tasks" notice is localized (for
+/// example `INFO:` or `信息:`), so its text is never inspected. Every CSV field is quoted and
+/// Windows file names cannot contain `"`, so `","` only ever separates fields, even when the
+/// image name contains a comma.
+#[cfg(any(windows, test))]
+fn classify_tasklist(succeeded: bool, stdout: &str, pid: u32) -> ProcessState {
+    if !succeeded {
         return ProcessState::Unknown;
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
     let pid = pid.to_string();
-    // Every CSV field is quoted and Windows file names cannot contain `"`, so `","` only ever
-    // separates fields, even when the image name itself contains a comma.
     if stdout.lines().any(|line| {
         line.trim()
             .trim_matches('"')
@@ -508,8 +544,6 @@ fn platform_process_state(pid: u32) -> ProcessState {
     }) {
         ProcessState::Running
     } else {
-        // A successful run without a row for the PID means it is gone. The "no tasks" notice is
-        // localized (for example `INFO:` or `信息:`), so its text is never inspected.
         ProcessState::Exited
     }
 }
@@ -563,6 +597,60 @@ mod tests {
 
         state.forget_shared_resource("schema_template");
         assert_eq!(state.shared_resources(), [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_live_other_process_is_running_until_it_exits() {
+        use super::{ProcessState, process_state};
+        // A real second process, checked through the platform probe (`tasklist` on Windows).
+        let mut child = if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args(["/C", "ping -n 30 127.0.0.1 > NUL"])
+                .spawn()
+        } else {
+            std::process::Command::new("sleep").arg("30").spawn()
+        }
+        .expect("long-lived child should spawn");
+        let pid = child.id();
+        assert_eq!(process_state(pid), ProcessState::Running);
+        child.kill().expect("child should be killable");
+        child.wait().expect("child should be reaped");
+        assert_eq!(process_state(pid), ProcessState::Exited);
+    }
+
+    #[test]
+    fn tasklist_results_classify_without_localized_text() {
+        use super::{ProcessState, classify_tasklist};
+        let row = "\"build,worker.exe\",\"4242\",\"Console\",\"1\",\"10,000 K\"";
+        assert_eq!(classify_tasklist(true, row, 4242), ProcessState::Running);
+        assert_eq!(classify_tasklist(true, row, 424), ProcessState::Exited);
+        assert_eq!(
+            classify_tasklist(true, "信息: 没有运行的任务匹配指定标准。", 4242),
+            ProcessState::Exited
+        );
+        assert_eq!(classify_tasklist(true, "", 4242), ProcessState::Exited);
+        // A failed or timed-out run (both reported as unsuccessful) is never "exited".
+        assert_eq!(classify_tasklist(false, row, 4242), ProcessState::Unknown);
+        assert_eq!(classify_tasklist(false, "", 4242), ProcessState::Unknown);
+    }
+
+    #[test]
+    fn unknown_liveness_keeps_registrations() {
+        use super::ProcessState;
+        let mut state = SharedContainerState::default();
+        state.register_pid_for_execution(4242, None);
+        state.remember_registered_resource(4242, "db_unknown");
+        state.register_pid_for_execution(4343, None);
+        state.remember_registered_resource(4343, "db_exited");
+        let orphaned = state.prune_stale_with(std::process::id(), None, false, |pid| {
+            if pid == 4242 {
+                ProcessState::Unknown
+            } else {
+                ProcessState::Exited
+            }
+        });
+        assert_eq!(orphaned, vec!["db_exited".to_owned()]);
+        assert_eq!(state.live_resources(), vec!["db_unknown"]);
     }
 
     #[test]

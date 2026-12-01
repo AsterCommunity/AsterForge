@@ -92,12 +92,18 @@ impl PostgresTestContainer {
     ///
     /// Panics when shared state, Docker, container startup, or readiness fails.
     pub async fn start_dedicated(suite: &TestContainerSuite) -> Self {
-        crate::state::register_dedicated_process(suite, "postgres-dedicated");
         let (container, ports, server) =
             start_dedicated(suite.checkout(), &postgres_spec(), probe_postgres).await;
+        // One registry per dedicated instance: two dedicated servers may hold the same database
+        // name, and cleaning one must not unregister the other's.
+        let service = format!(
+            "postgres-dedicated-{}",
+            &container.id()[..12.min(container.id().len())]
+        );
+        crate::state::register_dedicated_process(suite, &service);
         Self::attach(
             suite,
-            "postgres-dedicated".to_owned(),
+            service,
             &ports,
             (
                 server,
@@ -248,9 +254,25 @@ impl PostgresTestContainer {
     ///
     /// Unlike [`Self::create_database`], this resource survives the producer process. Products
     /// must use a separate locked fixture-state protocol to validate or invalidate its contents.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the name is invalid, a database with this name already exists, its
+    /// existence cannot be verified, or creation fails.
     pub async fn create_shared_database(&self, name: &str) -> PostgresTestDatabase {
-        // Serialize with template builds of the same name on this server.
-        let _record = crate::fixture::lock_server_resource(&self.suite, &self.server, name).await;
+        // Serialize with template builds of the same name on this server, and settle the name's
+        // ownership record first: an existing database keeps its record (an interrupted DROP
+        // may not have taken effect), while a confirmed-absent name voids any stale record left
+        // by a DROP that committed before its record was cleared.
+        let record = crate::fixture::lock_server_resource(&self.suite, &self.server, name).await;
+        assert_valid_database_name(name);
+        match crate::database::database_exists(&self.admin_url, name).await {
+            Ok(false) => record.clear(),
+            Ok(true) => panic!("shared PostgreSQL test database {name} already exists"),
+            Err(error) => {
+                panic!("could not verify whether PostgreSQL test database {name} exists: {error}")
+            }
+        }
         self.create_database_inner(name, None, DatabaseOwnership::Shared)
             .await
     }
@@ -318,10 +340,20 @@ impl PostgresTestContainer {
         assert_valid_database_name(name);
         let lock = ContainerStateLock::acquire(&self.suite, &self.service);
         let mut state = lock.load();
-        match ownership {
-            DatabaseOwnership::Process => state.remember_current_process_resource(name),
-            DatabaseOwnership::Shared => state.remember_shared_resource(name),
-        }
+        // Remember whether this attempt adds the registration, so a failed create only undoes
+        // its own addition and never a registration an earlier successful create made.
+        let newly_registered = match ownership {
+            DatabaseOwnership::Process => {
+                let known = state.has_resource(std::process::id(), name);
+                state.remember_current_process_resource(name);
+                !known
+            }
+            DatabaseOwnership::Shared => {
+                let known = state.shared_resources().iter().any(|shared| shared == name);
+                state.remember_shared_resource(name);
+                !known
+            }
+        };
         lock.save(&state);
         drop(lock);
 
@@ -330,7 +362,7 @@ impl PostgresTestContainer {
         if let Err(error) = admin.execute_unprepared(&create_database).await {
             // A duplicate name belongs to someone else: drop this process's registration so a
             // later stale-resource cleanup never turns it into a DROP of their database.
-            if crate::database::is_duplicate_database(&error) {
+            if newly_registered && crate::database::is_duplicate_database(&error) {
                 let lock = ContainerStateLock::acquire(&self.suite, &self.service);
                 let mut state = lock.load();
                 match ownership {
@@ -613,6 +645,18 @@ mod tests {
         assert!(
             !registered,
             "a duplicate name must not stay registered for cleanup"
+        );
+
+        // The same owner creating the name again must not lose its first registration.
+        let again = std::panic::AssertUnwindSafe(first.create_database(&name));
+        assert!(futures::FutureExt::catch_unwind(again).await.is_err());
+        let still_registered =
+            crate::state::ContainerStateLock::acquire(&first.suite, &first.service)
+                .load()
+                .has_resource(std::process::id(), &name);
+        assert!(
+            still_registered,
+            "the earlier successful registration is kept"
         );
         database.cleanup().await;
     }
