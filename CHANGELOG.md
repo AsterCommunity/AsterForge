@@ -248,11 +248,11 @@
   versions: `aster_forge_audit` `0.1.0-alpha.6` → `0.1.0-alpha.7`,
   `aster_forge_cache` `0.1.0-alpha.4` → `0.1.0-alpha.5`, `aster_forge_mail`
   `0.1.0-alpha.4` → `0.1.0-alpha.5`, `aster_forge_metrics` `0.1.0-alpha.5` →
-  `0.1.0-alpha.6`, `aster_forge_observability` `0.1.0-alpha.5` →
-  `0.1.0-alpha.6` and `aster_forge_middleware` `0.1.0-alpha.6` →
-  `0.1.0-alpha.7`, and `aster_forge_db_migration` `0.1.0-alpha.3` →
-  `0.1.0-alpha.4` for `forge_migrations()`; workspace pins and `Cargo.lock` synced with
-  `forge-release sync`.
+  `0.1.0-alpha.6` and `aster_forge_observability` `0.1.0-alpha.5` →
+  `0.1.0-alpha.6` (`aster_forge_middleware`, which pins metrics, is already
+  at `0.1.0-alpha.7` in this batch), and `aster_forge_db_migration`
+  `0.1.0-alpha.3` → `0.1.0-alpha.4` for `forge_migrations()`; workspace pins
+  and `Cargo.lock` synced with `forge-release sync`.
 - **Dependencies** — Update `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620,
   AVX-512 backend scalar multiplication bug, reached through
   `openidconnect`), raise `ipnet` to 2.12.3 and the release tool's
