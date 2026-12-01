@@ -11,6 +11,12 @@
 //!   suite-owned shared database, or a suite's schema template (`fixture` names it).
 //! - `instance` is a fresh random id per create, so a handle never acts on a later database
 //!   that reuses its name.
+//! - `created` says whether Forge issued `CREATE DATABASE` for the row (set before the
+//!   statement is sent). A row that only reserved the name never authorizes a `DROP`: whatever
+//!   exists under it was not created by Forge.
+//! - `created_at` orders the builds of one fixture: after a rename, only older templates of
+//!   the fixture are retired, so two concurrent builds under different names never delete each
+//!   other's template.
 //! - `holder` is the lease token (see [`crate::lease`]) of the process currently responsible
 //!   for the database: the owning process of a per-test database for its whole life, and the
 //!   creating, building, or dropping process of any other kind while that operation runs. A
@@ -82,6 +88,10 @@ pub(crate) struct Record {
     /// Random id of this database instance.
     pub(crate) instance: String,
     pub(crate) holder: Option<String>,
+    /// Whether Forge issued `CREATE DATABASE` for this row.
+    pub(crate) created: bool,
+    /// When this instance was reserved, in nanoseconds since the Unix epoch.
+    pub(crate) created_at: i64,
 }
 
 impl Record {
@@ -165,7 +175,9 @@ impl Registry {
                     fixture VARCHAR(512) NULL,
                     fingerprint TEXT NULL,
                     instance VARCHAR(32) NOT NULL,
-                    holder VARCHAR(32) NULL
+                    holder VARCHAR(32) NULL,
+                    created BOOLEAN NOT NULL DEFAULT FALSE,
+                    created_at BIGINT NOT NULL DEFAULT 0
                 )"
             }
             _ => {
@@ -176,7 +188,9 @@ impl Registry {
                     fixture TEXT NULL,
                     fingerprint TEXT NULL,
                     instance TEXT NOT NULL,
-                    holder TEXT NULL
+                    holder TEXT NULL,
+                    created BOOLEAN NOT NULL DEFAULT FALSE,
+                    created_at BIGINT NOT NULL DEFAULT 0
                 )"
             }
         };
@@ -268,6 +282,12 @@ impl Registry {
                     fingerprint: text("fingerprint"),
                     instance: text("instance").expect("registry instance is not null"),
                     holder: text("holder"),
+                    created: row
+                        .try_get::<bool>("", "created")
+                        .unwrap_or_else(|error| panic!("bad registry column created: {error}")),
+                    created_at: row
+                        .try_get::<i64>("", "created_at")
+                        .unwrap_or_else(|error| panic!("bad registry column created_at: {error}")),
                 }
             })
             .collect()
@@ -275,7 +295,7 @@ impl Registry {
 
     pub(crate) async fn get(&self, name: &str) -> Option<Record> {
         self.records(
-            "SELECT name, kind, suite, fixture, fingerprint, instance, holder FROM resources WHERE name = $1",
+            "SELECT name, kind, suite, fixture, fingerprint, instance, holder, created, created_at FROM resources WHERE name = $1",
             vec![name.into()],
         )
         .await
@@ -290,8 +310,8 @@ impl Registry {
             let inserted = connection
                 .execute_raw(self.statement(
                     "INSERT INTO resources \
-                     (name, kind, suite, fixture, fingerprint, instance, holder) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                     (name, kind, suite, fixture, fingerprint, instance, holder, created, created_at) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
                     vec![
                         record.name.clone().into(),
                         record.kind.as_str().into(),
@@ -300,6 +320,8 @@ impl Registry {
                         record.fingerprint.clone().into(),
                         record.instance.clone().into(),
                         record.holder.clone().into(),
+                        record.created.into(),
+                        record.created_at.into(),
                     ],
                 ))
                 .await;
@@ -361,11 +383,18 @@ impl Registry {
         .await;
     }
 
-    /// Whether this process holds instance `instance` of `name`.
-    async fn holds(&self, name: &str, instance: &str) -> bool {
-        self.get(name).await.is_some_and(|record| {
-            record.instance == instance && record.holder.as_deref() == Some(crate::lease::token())
-        })
+    /// Records whether Forge issued `CREATE DATABASE` for the instance this process holds.
+    async fn mark_created(&self, name: &str, instance: &str, created: bool) {
+        self.execute(
+            "UPDATE resources SET created = $1 WHERE name = $2 AND instance = $3 AND holder = $4",
+            vec![
+                created.into(),
+                name.into(),
+                instance.into(),
+                crate::lease::token().into(),
+            ],
+        )
+        .await;
     }
 
     pub(crate) async fn exists(&self, name: &str) -> bool {
@@ -409,27 +438,30 @@ impl Registry {
     ///
     /// If the drop fails, the claim goes back to `previous`, so the next caller (or the next
     /// sweep, for a gone holder) retries instead of finding a row held by a live process.
-    async fn drop_claimed(
-        &self,
-        name: &str,
-        instance: &str,
-        previous: Option<&str>,
-    ) -> Result<(), String> {
+    ///
+    /// A row that only reserved its name (Forge never issued `CREATE` for it) is deleted
+    /// without a drop: whatever exists under the name was not created by Forge.
+    async fn drop_claimed(&self, record: &Record, previous: Option<&str>) -> Result<(), String> {
         let me = crate::lease::token();
-        if let Err(error) = self.drop_database(name).await {
-            self.swap_holder(name, instance, Some(me), previous).await;
+        if record.created
+            && let Err(error) = self.drop_database(&record.name).await
+        {
+            self.swap_holder(&record.name, &record.instance, Some(me), previous)
+                .await;
             return Err(error);
         }
-        self.remove(name, instance).await;
+        self.remove(&record.name, &record.instance).await;
         Ok(())
     }
 
-    /// Creates `name` (optionally as a copy of `template`). The caller holds the row and its
-    /// guard; this marks the guard as owning the database from the moment `CREATE` is sent.
+    /// Creates `name` (optionally as a copy of `template`) for the instance this process holds.
+    /// The row is marked as created before `CREATE` is sent, because a cancelled or failed
+    /// statement may still commit.
     ///
     /// A name that turns out to exist was created outside Forge after the existence check, so
-    /// it is not ours: the guard is switched back to giving up only the name, and this panics.
-    async fn create_database(&self, held: &mut Held, name: &str, template: Option<&str>) {
+    /// it is not ours: the mark is taken back, so undoing only gives up the name, and this
+    /// panics.
+    async fn create_database(&self, instance: &str, name: &str, template: Option<&str>) {
         let sql = match template {
             Some(template) => format!(
                 "CREATE DATABASE {} TEMPLATE {}",
@@ -438,15 +470,13 @@ impl Registry {
             ),
             None => format!("CREATE DATABASE {}", self.quote(name)),
         };
-        // From here on, whatever exists under the name may be ours: a cancelled or failed
-        // statement may still have committed.
-        held.drop_database = true;
+        self.mark_created(name, instance, true).await;
         let deadline = tokio::time::Instant::now() + TEMPLATE_BUSY_WINDOW;
         loop {
             match self.admin(&sql).await {
                 Ok(()) => return,
                 Err(error) if crate::database::is_concurrent_create(&error) => {
-                    held.drop_database = false;
+                    self.mark_created(name, instance, false).await;
                     panic!(
                         "{} test database {name} was created outside aster_forge_test while \
                          Forge held the name; it is left alone",
@@ -493,6 +523,8 @@ impl Registry {
             fingerprint: None,
             instance: new_instance(),
             holder: Some(me.to_owned()),
+            created: false,
+            created_at: now_nanos(),
         };
         loop {
             let snapshot = match template {
@@ -501,7 +533,7 @@ impl Registry {
             };
             // Armed before the row is written, so a cancellation at any later await point
             // gives back exactly this reservation (and nothing else).
-            let mut held = Held::new(self, name, &record.instance);
+            let held = Held::new(self, name, &record.instance);
             if let Err(existing) = self.insert(&record).await {
                 held.disarm();
                 panic!(
@@ -516,7 +548,7 @@ impl Registry {
                  created through aster_forge_test, so it is neither reused nor dropped",
                 self.service()
             );
-            self.create_database(&mut held, name, template).await;
+            self.create_database(&record.instance, name, template).await;
             // A template rebuilt or replaced while it was being copied may have produced a
             // mixed copy: discard it and copy again.
             if let (Some(template), Some(snapshot)) = (template, snapshot)
@@ -540,10 +572,16 @@ impl Registry {
     ///
     /// Panics when the drop fails; the row stays held, so calling again retries.
     pub(crate) async fn drop_held(&self, name: &str, instance: &str) {
-        if self.holds(name, instance).await {
-            self.drop_database(name)
-                .await
-                .unwrap_or_else(|error| panic!("{error}"));
+        let me = crate::lease::token();
+        if let Some(record) = self.get(name).await
+            && record.instance == instance
+            && record.holder.as_deref() == Some(me)
+        {
+            if record.created {
+                self.drop_database(name)
+                    .await
+                    .unwrap_or_else(|error| panic!("{error}"));
+            }
             self.remove(name, instance).await;
         }
     }
@@ -583,9 +621,17 @@ impl Registry {
             );
             let previous = match record.holder.as_deref() {
                 None => None,
+                // A handle retrying its own drop after a cancellation: its claim still stands.
+                // (The handle serializes its cleanups, so nothing else of it runs meanwhile.)
+                Some(holder) if holder == me && instance == Some(record.instance.as_str()) => {
+                    self.drop_claimed(&record, None)
+                        .await
+                        .unwrap_or_else(|error| panic!("{error}"));
+                    return;
+                }
                 Some(holder) if holder != me && !crate::lease::is_alive(holder) => Some(holder),
                 Some(_) => panic!(
-                    "{} test database {name} is being created or built right now: {}",
+                    "{} test database {name} is being created, built, or dropped right now: {}",
                     self.service(),
                     record.describe()
                 ),
@@ -594,7 +640,7 @@ impl Registry {
                 .swap_holder(name, &record.instance, previous, Some(me))
                 .await
             {
-                self.drop_claimed(name, &record.instance, previous)
+                self.drop_claimed(&record, previous)
                     .await
                     .unwrap_or_else(|error| panic!("{error}"));
                 return;
@@ -608,7 +654,7 @@ impl Registry {
         let me = crate::lease::token();
         let held = self
             .records(
-                "SELECT name, kind, suite, fixture, fingerprint, instance, holder FROM resources \
+                "SELECT name, kind, suite, fixture, fingerprint, instance, holder, created, created_at FROM resources \
                  WHERE holder IS NOT NULL",
                 Vec::new(),
             )
@@ -625,10 +671,7 @@ impl Registry {
                 .await
             {
                 tracing::info!(database = %record.name, holder, "dropping test database of a gone process");
-                if let Err(error) = self
-                    .drop_claimed(&record.name, &record.instance, Some(holder))
-                    .await
-                {
+                if let Err(error) = self.drop_claimed(&record, Some(holder)).await {
                     tracing::warn!(%error, "failed to drop a test database of a gone process");
                 }
             }
@@ -655,6 +698,17 @@ impl Registry {
                         HOLDER_WAIT.as_secs()
                     );
                     tokio::time::sleep(HOLDER_POLL).await;
+                }
+                Some(holder)
+                    if record
+                        .as_ref()
+                        .is_some_and(|record| record.kind == Kind::Template) =>
+                {
+                    panic!(
+                        "{} test template {name} was left half-built by a gone process \
+                         ({holder}); build it with ensure_schema_template before copying it",
+                        self.service()
+                    );
                 }
                 _ => return record,
             }
@@ -688,7 +742,7 @@ impl Registry {
         loop {
             let instance = new_instance();
             // Armed before any write, pinned to the instance this call would own.
-            let mut held = Held::new(self, name, &instance);
+            let held = Held::new(self, name, &instance);
             match self.get(name).await {
                 None => {
                     let record = Record {
@@ -699,6 +753,8 @@ impl Registry {
                         fingerprint: Some(fingerprint.to_owned()),
                         instance: instance.clone(),
                         holder: Some(me.to_owned()),
+                        created: false,
+                        created_at: now_nanos(),
                     };
                     if self.insert(&record).await.is_err() {
                         held.disarm();
@@ -751,20 +807,22 @@ impl Registry {
                         held.disarm();
                         continue;
                     }
-                    // A takeover replaces what the previous instance left under the name.
-                    held.drop_database = true;
-                    self.drop_database(name)
-                        .await
-                        .unwrap_or_else(|error| panic!("{error}"));
+                    // A takeover replaces what the previous instance created under the name; a
+                    // row that only reserved the name proves nothing about what exists there.
+                    if record.created {
+                        self.drop_database(name)
+                            .await
+                            .unwrap_or_else(|error| panic!("{error}"));
+                    }
                 }
             }
-            self.create_database(&mut held, name, None).await;
+            self.create_database(&instance, name, None).await;
             build().await;
             self.swap_holder(name, &instance, Some(me), None).await;
             held.disarm();
             break;
         }
-        self.retire_renamed(&owner, name).await;
+        self.retire_renamed((suite, &owner), name).await;
     }
 
     async fn claim_template(
@@ -778,22 +836,23 @@ impl Registry {
         let affected = match from {
             None => {
                 self.execute(
-                    "UPDATE resources SET holder = $1, fingerprint = $2, instance = $3 \
-                     WHERE name = $4 AND instance = $5 AND holder IS NULL",
+                    "UPDATE resources SET holder = $1, fingerprint = $2, instance = $3, \
+                     created_at = $6 WHERE name = $4 AND instance = $5 AND holder IS NULL",
                     vec![
                         me.into(),
                         fingerprint.into(),
                         instance.into(),
                         record.name.clone().into(),
                         record.instance.clone().into(),
+                        now_nanos().into(),
                     ],
                 )
                 .await
             }
             Some(from) => {
                 self.execute(
-                    "UPDATE resources SET holder = $1, fingerprint = $2, instance = $3 \
-                     WHERE name = $4 AND instance = $5 AND holder = $6",
+                    "UPDATE resources SET holder = $1, fingerprint = $2, instance = $3, \
+                     created_at = $7 WHERE name = $4 AND instance = $5 AND holder = $6",
                     vec![
                         me.into(),
                         fingerprint.into(),
@@ -801,6 +860,7 @@ impl Registry {
                         record.name.clone().into(),
                         record.instance.clone().into(),
                         from.into(),
+                        now_nanos().into(),
                     ],
                 )
                 .await
@@ -809,29 +869,45 @@ impl Registry {
         affected == 1
     }
 
-    /// Drops the templates `owner` left under other names (an earlier rename).
-    async fn retire_renamed(&self, owner: &str, current: &str) {
+    /// Drops the older templates `owner` left under other names (an earlier rename).
+    ///
+    /// Only templates reserved before the current one are retired: two builds of one fixture
+    /// under different names (for example two product versions running at once) never delete
+    /// each other's template; the newest one wins.
+    async fn retire_renamed(&self, (suite, owner): (&str, &str), current: &str) {
         let me = crate::lease::token();
+        let Some(current) = self.get(current).await else {
+            return;
+        };
         let retired = self
             .records(
-                "SELECT name, kind, suite, fixture, fingerprint, instance, holder FROM resources \
-                 WHERE kind = $1 AND fixture = $2 AND name <> $3",
-                vec![Kind::Template.as_str().into(), owner.into(), current.into()],
+                "SELECT name, kind, suite, fixture, fingerprint, instance, holder, created, \
+                 created_at FROM resources WHERE kind = $1 AND fixture = $2 AND name <> $3",
+                vec![
+                    Kind::Template.as_str().into(),
+                    owner.into(),
+                    current.name.clone().into(),
+                ],
             )
             .await;
         for record in retired {
+            // The database's collation may compare case-insensitively; ownership is exact.
+            if record.suite != suite
+                || record.fixture.as_deref() != Some(owner)
+                || record.created_at >= current.created_at
+            {
+                continue;
+            }
             let previous = match record.holder.as_deref() {
                 None => None,
                 Some(holder) if holder != me && !crate::lease::is_alive(holder) => Some(holder),
-                // Another live caller is building it (for example an older test binary).
+                // Another live caller is building it.
                 Some(_) => continue,
             };
             if self
                 .swap_holder(&record.name, &record.instance, previous, Some(me))
                 .await
-                && let Err(error) = self
-                    .drop_claimed(&record.name, &record.instance, previous)
-                    .await
+                && let Err(error) = self.drop_claimed(&record, previous).await
             {
                 tracing::warn!(%error, "failed to drop a renamed schema template");
             }
@@ -847,14 +923,12 @@ const TEMPLATE_BUSY_WINDOW: Duration = Duration::from_secs(30);
 /// until that process exits).
 ///
 /// It acts only while this process still holds exactly its instance of the row: before the
-/// row was written, or after the database was published, it does nothing.
+/// row was written, or after the database was published, it does nothing. It drops the
+/// database only if the row says Forge issued its `CREATE`.
 struct Held {
     registry: Option<Registry>,
     name: String,
     instance: String,
-    /// Whether undoing also drops the database: set once `CREATE` (or a takeover's `DROP`) is
-    /// issued, cleared when the name turns out to belong to a database created outside Forge.
-    drop_database: bool,
 }
 
 impl Held {
@@ -863,11 +937,10 @@ impl Held {
             registry: Some(registry.clone()),
             name: name.to_owned(),
             instance: instance.to_owned(),
-            drop_database: false,
         }
     }
 
-    fn disarm(&mut self) {
+    fn disarm(mut self) {
         self.registry = None;
     }
 }
@@ -879,24 +952,32 @@ impl Drop for Held {
         };
         let name = std::mem::take(&mut self.name);
         let instance = std::mem::take(&mut self.instance);
-        let drop_database = self.drop_database;
         // If this fails, the row stays held by this live process and is reclaimed after it
         // exits.
         crate::wait::finish_from_drop(
             "undoing an unfinished test database create",
             crate::lifecycle::DROP_CLEANUP_TIMEOUT,
             async move {
-                if !registry.holds(&name, &instance).await {
-                    return Ok(());
+                let me = crate::lease::token();
+                match registry.get(&name).await {
+                    Some(record)
+                        if record.instance == instance && record.holder.as_deref() == Some(me) =>
+                    {
+                        registry.drop_claimed(&record, Some(me)).await
+                    }
+                    _ => Ok(()),
                 }
-                if drop_database {
-                    registry.drop_database(&name).await?;
-                }
-                registry.remove(&name, &instance).await;
-                Ok(())
             },
         );
     }
+}
+
+fn now_nanos() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX)
+        })
 }
 
 fn new_instance() -> String {
@@ -979,6 +1060,8 @@ mod tests {
                 fingerprint: None,
                 instance: instance.clone(),
                 holder: Some(crate::lease::token().to_owned()),
+                created: false,
+                created_at: super::now_nanos(),
             })
             .await
             .unwrap();
@@ -990,8 +1073,8 @@ mod tests {
             .unwrap();
 
         let attempt = std::panic::AssertUnwindSafe(async {
-            let mut held = Held::new(&registry, &name, &instance);
-            registry.create_database(&mut held, &name, None).await;
+            let _held = Held::new(&registry, &name, &instance);
+            registry.create_database(&instance, &name, None).await;
         })
         .catch_unwind()
         .await;
@@ -1011,11 +1094,18 @@ mod tests {
         admin.close().await.unwrap();
     }
 
-    /// The registry of the checkout's shared `PostgreSQL` server, plus an admin connection.
+    /// A dedicated `PostgreSQL` server, its registry, and an admin connection: nothing else
+    /// sweeps or claims rows there, so these tests observe exactly their own steps.
     #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
-    async fn postgres_registry(suite: &str) -> (Registry, sea_orm::DatabaseConnection) {
+    async fn postgres_registry(
+        suite: &str,
+    ) -> (
+        crate::postgres::PostgresTestContainer,
+        Registry,
+        sea_orm::DatabaseConnection,
+    ) {
         let suite = crate::suite::TestContainerSuite::new(suite);
-        let server = crate::postgres::PostgresTestContainer::start(&suite).await;
+        let server = crate::postgres::PostgresTestContainer::start_dedicated(&suite).await;
         let admin_url = server.admin_url().to_owned();
         let (base, _) = admin_url.rsplit_once('/').unwrap();
         let registry = Registry::open(
@@ -1025,7 +1115,7 @@ mod tests {
         )
         .await;
         let admin = sea_orm::Database::connect(&admin_url).await.unwrap();
-        (registry, admin)
+        (server, registry, admin)
     }
 
     #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
@@ -1033,7 +1123,7 @@ mod tests {
     async fn claims_pin_the_instance_that_was_read() {
         // Suite A's row is read, then the name is dropped and re-created by suite B. A claim
         // based on the stale read must miss, for drops and template rebuilds alike.
-        let (registry, admin) = postgres_registry("forge-registry-aba").await;
+        let (_server, registry, admin) = postgres_registry("forge-registry-aba").await;
         let name = format!("aba_{}", uuid::Uuid::new_v4().simple());
         registry.create(&name, Kind::Shared, "suite-a", None).await;
         let stale = registry.get(&name).await.unwrap();
@@ -1064,12 +1154,10 @@ mod tests {
         use super::Held;
         // A guard that outlives the publish (for example a cancellation right after the
         // release committed) must not drop the published database.
-        let (registry, admin) = postgres_registry("forge-registry-late-undo").await;
+        let (_server, registry, admin) = postgres_registry("forge-registry-late-undo").await;
         let name = format!("late_undo_{}", uuid::Uuid::new_v4().simple());
         let instance = registry.create(&name, Kind::Shared, "suite", None).await;
-        let mut late = Held::new(&registry, &name, &instance);
-        late.drop_database = true;
-        drop(late);
+        drop(Held::new(&registry, &name, &instance));
         assert!(registry.exists(&name).await);
         assert_eq!(registry.get(&name).await.unwrap().instance, instance);
         registry.drop_shared(&name, "suite", None).await;
@@ -1081,7 +1169,7 @@ mod tests {
     async fn a_failed_sweep_drop_hands_the_row_back_for_a_retry() {
         use super::Record;
         use sea_orm::ConnectionTrait;
-        let (registry, admin) = postgres_registry("forge-registry-sweep-retry").await;
+        let (_server, registry, admin) = postgres_registry("forge-registry-sweep-retry").await;
         let name = format!("undroppable_{}", uuid::Uuid::new_v4().simple());
         let gone = "0".repeat(32);
         // PostgreSQL refuses to drop a database marked as a template: a real, repeatable drop
@@ -1099,6 +1187,9 @@ mod tests {
                 fingerprint: None,
                 instance: gone.clone(),
                 holder: Some(gone.clone()),
+                // Forge issued the CREATE; only then may a sweep drop it.
+                created: true,
+                created_at: super::now_nanos(),
             })
             .await
             .unwrap();
@@ -1136,6 +1227,167 @@ mod tests {
             Box::pin(settle(true)).await,
             "a later sweep retries and drops it"
         );
+        admin.close().await.unwrap();
+    }
+
+    #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+    #[tokio::test]
+    async fn a_reservation_of_a_gone_process_never_drops_what_exists_under_the_name() {
+        use super::Record;
+        use sea_orm::ConnectionTrait;
+        // A process reserved the name and died before issuing CREATE; meanwhile something
+        // outside Forge created a database under that name. The sweep only frees the name.
+        let (_server, registry, admin) = postgres_registry("forge-registry-reservation").await;
+        let name = format!("reserved_{}", uuid::Uuid::new_v4().simple());
+        let gone = "0".repeat(32);
+        admin
+            .execute_unprepared(&format!("CREATE DATABASE \"{name}\""))
+            .await
+            .unwrap();
+        registry
+            .insert(&Record {
+                name: name.clone(),
+                kind: Kind::Process,
+                suite: "gone-suite".to_owned(),
+                fixture: None,
+                fingerprint: None,
+                instance: super::new_instance(),
+                holder: Some(gone),
+                created: false,
+                created_at: super::now_nanos(),
+            })
+            .await
+            .unwrap();
+        Box::pin(registry.sweep()).await;
+        assert!(
+            registry.get(&name).await.is_none(),
+            "the reservation is freed"
+        );
+        assert!(
+            registry.exists(&name).await,
+            "the foreign database survives"
+        );
+        admin
+            .execute_unprepared(&format!("DROP DATABASE \"{name}\""))
+            .await
+            .unwrap();
+        admin.close().await.unwrap();
+    }
+
+    #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+    #[tokio::test]
+    async fn a_handle_finishes_its_own_interrupted_drop() {
+        // A cleanup cancelled after claiming the row leaves it held by this process; the
+        // same handle's retry finishes the drop instead of reporting it as busy.
+        let (_server, registry, admin) = postgres_registry("forge-registry-drop-retry").await;
+        let name = format!("interrupted_{}", uuid::Uuid::new_v4().simple());
+        let instance = registry.create(&name, Kind::Shared, "suite", None).await;
+        assert!(
+            registry
+                .swap_holder(&name, &instance, None, Some(crate::lease::token()))
+                .await
+        );
+        registry.drop_shared(&name, "suite", Some(&instance)).await;
+        assert!(!registry.exists(&name).await);
+        assert!(registry.get(&name).await.is_none());
+        admin.close().await.unwrap();
+    }
+
+    #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+    #[tokio::test]
+    async fn a_rename_retires_only_older_templates_of_the_fixture() {
+        use sea_orm::ConnectionTrait;
+        // Two builds of one fixture under different names: the newer one survives whichever
+        // finishes last, so concurrent versions never delete each other's template.
+        let (_server, registry, admin) = postgres_registry("forge-registry-newest").await;
+        let older = format!("older_{}", uuid::Uuid::new_v4().simple());
+        let newer = format!("newer_{}", uuid::Uuid::new_v4().simple());
+        let owner = ("suite", "fixture");
+        Box::pin(registry.ensure_template(owner, &older, "v1", || async {})).await;
+        Box::pin(registry.ensure_template(owner, &newer, "v2", || async {})).await;
+        assert!(
+            !registry.exists(&older).await,
+            "the older template is retired"
+        );
+        // The older name built again is newer now, and retires the other.
+        Box::pin(registry.ensure_template(owner, &older, "v1", || async {})).await;
+        assert!(registry.exists(&older).await);
+        assert!(!registry.exists(&newer).await);
+        // A caller of the older contents that still finds its template (it was reserved
+        // before the newer one) reuses it and never retires the newer one.
+        Box::pin(registry.ensure_template(owner, &newer, "v2", || async {})).await;
+        let current = registry.get(&newer).await.unwrap();
+        admin
+            .execute_unprepared(&format!("CREATE DATABASE \"{older}\""))
+            .await
+            .unwrap();
+        registry
+            .insert(&super::Record {
+                name: older.clone(),
+                kind: Kind::Template,
+                suite: "suite".to_owned(),
+                fixture: Some("suite/fixture".to_owned()),
+                fingerprint: Some("v1".to_owned()),
+                instance: super::new_instance(),
+                holder: None,
+                created: true,
+                created_at: current.created_at - 1,
+            })
+            .await
+            .unwrap();
+        Box::pin(registry.ensure_template(owner, &older, "v1", || async {
+            panic!("a matching template is reused, not rebuilt")
+        }))
+        .await;
+        assert!(
+            registry.exists(&newer).await,
+            "an older build never retires a newer one"
+        );
+        // The newer build, in turn, retires the older one.
+        Box::pin(registry.ensure_template(owner, &newer, "v2", || async {})).await;
+        assert!(!registry.exists(&older).await);
+        admin.close().await.unwrap();
+    }
+
+    #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+    #[tokio::test]
+    async fn copying_a_half_built_template_is_refused() {
+        use super::Record;
+        use futures::FutureExt;
+        use sea_orm::ConnectionTrait;
+        let (_server, registry, admin) = postgres_registry("forge-registry-half-built").await;
+        let template = format!("half_{}", uuid::Uuid::new_v4().simple());
+        admin
+            .execute_unprepared(&format!("CREATE DATABASE \"{template}\""))
+            .await
+            .unwrap();
+        let gone = "0".repeat(32);
+        registry
+            .insert(&Record {
+                name: template.clone(),
+                kind: Kind::Template,
+                suite: "suite".to_owned(),
+                fixture: Some("suite/fixture".to_owned()),
+                fingerprint: Some("v1".to_owned()),
+                instance: super::new_instance(),
+                holder: Some(gone),
+                created: true,
+                created_at: super::now_nanos(),
+            })
+            .await
+            .unwrap();
+        let clone = format!("clone_{}", uuid::Uuid::new_v4().simple());
+        let refused = std::panic::AssertUnwindSafe(registry.create(
+            &clone,
+            Kind::Process,
+            "suite",
+            Some(&template),
+        ))
+        .catch_unwind()
+        .await;
+        assert!(refused.is_err());
+        assert!(!registry.exists(&clone).await);
+        assert!(registry.get(&clone).await.is_none());
         admin.close().await.unwrap();
     }
 }

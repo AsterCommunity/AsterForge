@@ -155,8 +155,8 @@ async fn start_drops_what_gone_processes_left() {
     sql(
         &container.database_url("aster_forge_test_registry"),
         &format!(
-            "INSERT INTO resources (name, kind, suite, instance, holder) \
-             VALUES ('{orphan}', 'process', 'forge-test-orphans', '{GONE}', '{GONE}')"
+            "INSERT INTO resources (name, kind, suite, instance, holder, created) \
+             VALUES ('{orphan}', 'process', 'forge-test-orphans', '{GONE}', '{GONE}', TRUE)"
         ),
     )
     .await;
@@ -178,7 +178,12 @@ async fn start_drops_what_gone_processes_left() {
 
 #[tokio::test]
 async fn a_template_is_built_once_rebuilt_on_change_and_retired_on_rename() {
-    let suite = TestContainerSuite::new("forge-test-mysql-template");
+    // Unique to this run, so concurrent runs of this test never share the fixture.
+    let suite_name = format!(
+        "forge-test-mysql-template-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..12]
+    );
+    let suite = TestContainerSuite::new(&suite_name);
     let container = MysqlTestContainer::start(&suite).await;
     let (old, new) = (unique("template_old"), unique("template_new"));
     let builds = AtomicUsize::new(0);

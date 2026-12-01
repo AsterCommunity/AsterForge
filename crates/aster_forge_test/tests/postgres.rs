@@ -26,6 +26,14 @@ fn unique(role: &str) -> String {
     )
 }
 
+/// A suite name unique to this run, so concurrent runs of one test never share a fixture.
+fn run_suite(prefix: &str) -> String {
+    format!(
+        "{prefix}-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..12]
+    )
+}
+
 fn url_of(container: &PostgresTestContainer, database: &str) -> String {
     let (base, _) = container.admin_url().rsplit_once('/').unwrap();
     format!("{base}/{database}")
@@ -95,8 +103,8 @@ async fn plant_orphan(container: &PostgresTestContainer, name: &str, kind: &str,
     sql(
         &url_of(container, "aster_forge_test_registry"),
         &format!(
-            "INSERT INTO resources (name, kind, suite, instance, holder) \
-             VALUES ('{name}', '{kind}', 'forge-test-orphans', '{GONE}', '{GONE}')"
+            "INSERT INTO resources (name, kind, suite, instance, holder, created) \
+             VALUES ('{name}', '{kind}', 'forge-test-orphans', '{GONE}', '{GONE}', {database})"
         ),
     )
     .await;
@@ -298,7 +306,7 @@ async fn start_drops_exactly_what_gone_processes_left() {
 
 #[tokio::test]
 async fn a_template_is_built_once_reused_and_rebuilt_on_change() {
-    let suite = TestContainerSuite::new("forge-test-pg-template");
+    let suite = TestContainerSuite::new(&run_suite("forge-test-pg-template"));
     let container = PostgresTestContainer::start(&suite).await;
     let resource = unique("template");
     let builds = AtomicUsize::new(0);
@@ -379,7 +387,7 @@ async fn a_template_is_built_once_reused_and_rebuilt_on_change() {
 
 #[tokio::test]
 async fn a_renamed_template_drops_its_previous_database() {
-    let suite = TestContainerSuite::new("forge-test-pg-rename");
+    let suite = TestContainerSuite::new(&run_suite("forge-test-pg-rename"));
     let container = PostgresTestContainer::start(&suite).await;
     let old = unique("renamed_old");
     let new = unique("renamed_new");
@@ -407,7 +415,7 @@ async fn a_renamed_template_drops_its_previous_database() {
 
 #[tokio::test]
 async fn a_failed_or_cancelled_build_leaves_nothing_behind() {
-    let suite = TestContainerSuite::new("forge-test-pg-failed-build");
+    let suite = TestContainerSuite::new(&run_suite("forge-test-pg-failed-build"));
     let container = PostgresTestContainer::start(&suite).await;
     let resource = unique("failed");
 
@@ -423,13 +431,16 @@ async fn a_failed_or_cancelled_build_leaves_nothing_behind() {
     assert!(registry_row(&container, &resource).await.is_none());
 
     // A build cancelled midway (its future dropped) is undone the same way.
-    let cancelled = tokio::time::timeout(
-        std::time::Duration::from_millis(500),
-        container
-            .ensure_schema_template(spec("failed", &resource, "v1"), |_| std::future::pending()),
-    )
-    .await;
-    assert!(cancelled.is_err());
+    // Cancelled inside the build callback: wait until it runs, then drop the build.
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let build = container.ensure_schema_template(spec("failed", &resource, "v1"), |_| async move {
+        entered_tx.send(()).unwrap();
+        std::future::pending::<()>().await;
+    });
+    tokio::select! {
+        _ = build => panic!("the build never finishes"),
+        entered = entered_rx => entered.unwrap(),
+    }
     assert!(!exists(&container, &resource).await);
     assert!(registry_row(&container, &resource).await.is_none());
 
@@ -443,7 +454,8 @@ async fn a_failed_or_cancelled_build_leaves_nothing_behind() {
 
 #[tokio::test]
 async fn a_half_built_template_of_a_gone_process_is_rebuilt() {
-    let suite = TestContainerSuite::new("forge-test-pg-half-built");
+    let suite_name = run_suite("forge-test-pg-half-built");
+    let suite = TestContainerSuite::new(&suite_name);
     let container = PostgresTestContainer::start(&suite).await;
     let resource = unique("half_built");
     // The database first: a concurrent start may reap the row as soon as it exists.
@@ -455,9 +467,10 @@ async fn a_half_built_template_of_a_gone_process_is_rebuilt() {
     sql(
         &url_of(&container, "aster_forge_test_registry"),
         &format!(
-            "INSERT INTO resources (name, kind, suite, fixture, fingerprint, instance, holder) \
-             VALUES ('{resource}', 'template', 'forge-test-pg-half-built', \
-             'forge-test-pg-half-built/half', 'stale', '{GONE}', '{GONE}')"
+            "INSERT INTO resources \
+             (name, kind, suite, fixture, fingerprint, instance, holder, created) \
+             VALUES ('{resource}', 'template', '{suite_name}', \
+             '{suite_name}/half', 'stale', '{GONE}', '{GONE}', TRUE)"
         ),
     )
     .await;
@@ -476,7 +489,7 @@ async fn a_half_built_template_of_a_gone_process_is_rebuilt() {
 
 #[tokio::test]
 async fn a_clone_waits_for_its_template_to_finish_building() {
-    let suite = TestContainerSuite::new("forge-test-pg-clone-waits");
+    let suite = TestContainerSuite::new(&run_suite("forge-test-pg-clone-waits"));
     let container = PostgresTestContainer::start(&suite).await;
     let resource = unique("slow_template");
     let (building_tx, building_rx) = tokio::sync::oneshot::channel();

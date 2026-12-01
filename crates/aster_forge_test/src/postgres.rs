@@ -415,15 +415,16 @@ mod tests {
             .await
             .unwrap();
         for (name, holder) in [(&alive_name, &other), (&gone_name, &gone)] {
-            registry
-                .execute_unprepared(&format!(
-                    "INSERT INTO resources (name, kind, suite, instance, holder) \
-                     VALUES ('{name}', 'process', 'other-suite', '{holder}', '{holder}')"
-                ))
-                .await
-                .unwrap();
+            // The database first: a concurrent start may reap the row as soon as it exists.
             admin
                 .execute_unprepared(&format!("CREATE DATABASE \"{name}\""))
+                .await
+                .unwrap();
+            registry
+                .execute_unprepared(&format!(
+                    "INSERT INTO resources (name, kind, suite, instance, holder, created) \
+                     VALUES ('{name}', 'process', 'other-suite', '{holder}', '{holder}', TRUE)"
+                ))
                 .await
                 .unwrap();
         }

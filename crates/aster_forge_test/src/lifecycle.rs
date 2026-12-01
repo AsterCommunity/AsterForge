@@ -96,7 +96,7 @@ const PORT_PUBLISH_WINDOW: Duration = Duration::from_secs(30);
 ))]
 pub(crate) const DROP_CLEANUP_TIMEOUT: Duration = Duration::from_mins(2);
 /// Part of every fingerprint; bump when naming, labels, or lifecycle state change shape.
-const LIFECYCLE_FORMAT: &str = "5";
+const LIFECYCLE_FORMAT: &str = "6";
 /// Interface shared containers publish on; part of every fingerprint.
 const SHARED_BIND_ADDRESS: &str = "127.0.0.1";
 
@@ -546,6 +546,9 @@ where
                     .and_then(|inspected| inspected.id)
                     .unwrap_or_else(|| panic!("shared test container {name} vanished after start"));
                 tracing::info!(container = %name, "created shared test container");
+                // Users of a previous instance (one that vanished from Docker) never had this
+                // container's endpoint, so they must not protect it.
+                state.users.clear();
                 state.register(crate::lease::token(), unix_now());
                 lock.save(&state);
                 return SharedContainer { ports, id };
@@ -2237,18 +2240,9 @@ mod docker_tests {
             .expect("a missing container is already removed");
     }
 
-    /// Random-looking id unique across processes and across parallel tests of one process.
-    ///
-    /// The counter matters: the system clock can have microsecond resolution, so two test
-    /// threads could otherwise read the same time and share an id, and with it a slot.
+    /// Random id, so these tests only ever match containers they created themselves.
     fn unique_id() -> String {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        crate::suite::stable_hash(format!("{nanos}-{}-{sequence}", std::process::id()).as_bytes())
+        uuid::Uuid::new_v4().simple().to_string()[..16].to_owned()
     }
 
     /// Removes every container labeled with the guarded repositories and exactly the lifecycle

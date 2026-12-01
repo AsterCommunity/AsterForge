@@ -200,21 +200,12 @@ fn sweep_in(directory: &Path, grace: Duration) {
 #[cfg(test)]
 mod tests {
     use super::{acquire, is_alive_in, lease_path, publish, sweep_in};
-    use std::path::PathBuf;
     use std::time::Duration;
-
-    fn directory(name: &str) -> PathBuf {
-        let directory = std::env::temp_dir().join(format!(
-            "aster-forge-lease-{name}-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&directory).unwrap();
-        directory
-    }
 
     #[test]
     fn a_held_lease_is_alive_even_to_its_own_process() {
-        let directory = directory("held");
+        let fixture = crate::temp::TestTempDir::new("lease-held");
+        let directory = fixture.path().to_path_buf();
         let lease = acquire(&directory);
         assert!(is_alive_in(&directory, &lease.token));
         assert!(
@@ -223,12 +214,12 @@ mod tests {
         );
         assert!(lease_path(&directory, &lease.token).exists());
         drop(lease);
-        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
     fn a_released_lease_is_dead_and_removed() {
-        let directory = directory("released");
+        let fixture = crate::temp::TestTempDir::new("lease-released");
+        let directory = fixture.path().to_path_buf();
         let lease = acquire(&directory);
         let token = lease.token.clone();
         drop(lease);
@@ -238,22 +229,22 @@ mod tests {
             "the dead lease is removed"
         );
         assert!(!is_alive_in(&directory, &token), "a missing lease is dead");
-        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
     fn malformed_tokens_name_no_lease() {
-        let directory = directory("malformed");
+        let fixture = crate::temp::TestTempDir::new("lease-malformed");
+        let directory = fixture.path().to_path_buf();
         for token in ["", "../x", "ABCDEFG", &"a".repeat(31), &"a".repeat(33)] {
             assert!(!is_alive_in(&directory, token), "{token:?}");
         }
-        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
     fn a_lease_of_an_exited_process_is_dead() {
         // A child process takes a lease in the same directory and exits without cleanup.
-        let directory = directory("exited");
+        let fixture = crate::temp::TestTempDir::new("lease-exited");
+        let directory = fixture.path().to_path_buf();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -279,7 +270,6 @@ mod tests {
             "the child left its lease file"
         );
         assert!(!is_alive_in(&directory, &token));
-        std::fs::remove_dir_all(directory).unwrap();
     }
 
     /// Child side of [`a_lease_of_an_exited_process_is_dead`]; a no-op in a normal run.
@@ -296,7 +286,8 @@ mod tests {
 
     #[test]
     fn sweep_removes_dead_leases_and_stale_temporaries_only() {
-        let directory = directory("sweep");
+        let fixture = crate::temp::TestTempDir::new("lease-sweep");
+        let directory = fixture.path().to_path_buf();
         let live = acquire(&directory);
         let dead = acquire(&directory);
         let dead_token = dead.token.clone();
@@ -315,7 +306,6 @@ mod tests {
         assert!(lease_path(&directory, &live.token).exists());
         assert!(unrelated.exists());
         drop(live);
-        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -323,7 +313,8 @@ mod tests {
         // A sweeper removed the temporary file before the rename: the lease must not appear
         // under its final name, so the creator retries under a fresh token instead of holding
         // a lock on a file nobody can find.
-        let directory = directory("swept");
+        let fixture = crate::temp::TestTempDir::new("lease-swept");
+        let directory = fixture.path().to_path_buf();
         let token = "c".repeat(32);
         let temporary = directory.join(format!("lease-{token}.tmp"));
         let published = publish(&directory, &token, || {
@@ -332,6 +323,5 @@ mod tests {
         assert!(published.is_err());
         assert!(!lease_path(&directory, &token).exists());
         assert!(!is_alive_in(&directory, &token));
-        std::fs::remove_dir_all(directory).unwrap();
     }
 }

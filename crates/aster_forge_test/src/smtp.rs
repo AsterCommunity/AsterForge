@@ -217,6 +217,8 @@ fn smtp_exchange(
     stream.bound_writes(budget).is_ok()
         && stream.write_all(b"QUIT\r\n").is_ok()
         && reply(stream, &mut pending, "221")
+        // A reply processed after the budget ran out (a preempted thread) does not count.
+        && remaining().is_some()
 }
 
 /// Maximum continuation lines accepted in one reply.
