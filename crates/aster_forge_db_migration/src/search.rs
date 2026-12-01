@@ -49,7 +49,7 @@ pub fn sqlite_fts_up_statements_with_rowid(
     rowid_column: &str,
 ) -> Result<Vec<String>, DbErr> {
     validate_sqlite_fts_config(config)?;
-    validate_identifier(rowid_column)?;
+    validate_sqlite_identifier(rowid_column)?;
     let column_list = config.columns.join(", ");
     let new_values = config
         .columns
@@ -57,12 +57,17 @@ pub fn sqlite_fts_up_statements_with_rowid(
         .map(|column| format!("new.{column}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let update_assignments = config
-        .columns
-        .iter()
-        .map(|column| format!("{column} = new.{column}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    // The update trigger also fires when the key changes, and re-keys the row: delete it under
+    // the old key, insert it under the new one.
+    let mut watched = vec![rowid_column];
+    watched.extend(
+        config
+            .columns
+            .iter()
+            .copied()
+            .filter(|column| *column != rowid_column),
+    );
+    let watched = watched.join(", ");
 
     Ok(vec![
         format!(
@@ -91,13 +96,17 @@ pub fn sqlite_fts_up_statements_with_rowid(
         ),
         format!(
             "CREATE TRIGGER IF NOT EXISTS {} AFTER UPDATE OF {} ON {} BEGIN \
-             UPDATE {} SET {} WHERE rowid = new.{}; END",
+             DELETE FROM {} WHERE rowid = old.{}; \
+             INSERT INTO {}(rowid, {}) VALUES (new.{}, {}); END",
             config.update_trigger,
-            column_list,
+            watched,
             config.source_table,
             config.virtual_table,
-            update_assignments,
             rowid_column,
+            config.virtual_table,
+            column_list,
+            rowid_column,
+            new_values,
         ),
     ])
 }
@@ -209,8 +218,11 @@ fn validate_sqlite_fts_config(config: &SqliteFtsConfig<'_>) -> Result<(), DbErr>
         config.insert_trigger,
         config.delete_trigger,
         config.update_trigger,
-    ] {
-        validate_identifier(identifier)?;
+    ]
+    .into_iter()
+    .chain(config.columns.iter().copied())
+    {
+        validate_sqlite_identifier(identifier)?;
     }
     validate_columns(config.columns)
 }
@@ -227,13 +239,9 @@ fn validate_columns(columns: &[&str]) -> Result<(), DbErr> {
     Ok(())
 }
 
-/// Unquoted SQL identifiers: ASCII letters, digits and `_`, not starting with a digit (an
-/// all-digit name would render as a numeric literal, for example `SELECT 123` in a backfill).
+/// Unquoted identifiers: ASCII letters, digits and `_`. `MySQL` accepts a leading digit.
 fn validate_identifier(identifier: &str) -> Result<(), DbErr> {
-    if identifier
-        .bytes()
-        .next()
-        .is_some_and(|first| !first.is_ascii_digit())
+    if !identifier.is_empty()
         && identifier
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
@@ -243,6 +251,18 @@ fn validate_identifier(identifier: &str) -> Result<(), DbErr> {
     Err(DbErr::Custom(format!(
         "invalid migration search identifier: {identifier:?}"
     )))
+}
+
+/// `SQLite` FTS identifiers are rendered unquoted, so they also must not start with a digit: an
+/// all-digit column would read as a numeric literal (`SELECT 123` in the backfill).
+fn validate_sqlite_identifier(identifier: &str) -> Result<(), DbErr> {
+    validate_identifier(identifier)?;
+    if identifier.as_bytes()[0].is_ascii_digit() {
+        return Err(DbErr::Custom(format!(
+            "invalid migration search identifier: {identifier:?}"
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -270,7 +290,13 @@ mod tests {
         assert!(up[0].contains("USING fts5(name, description, tokenize='trigram')"));
         assert!(up[2].contains("SELECT id, name, description FROM files"));
         assert!(up[3].contains("VALUES (new.id, new.name, new.description)"));
-        assert!(up[5].contains("name = new.name, description = new.description"));
+        assert_eq!(
+            up[5],
+            "CREATE TRIGGER IF NOT EXISTS files_name_fts_au AFTER UPDATE OF id, name, description \
+             ON files BEGIN DELETE FROM files_name_fts WHERE rowid = old.id; \
+             INSERT INTO files_name_fts(rowid, name, description) \
+             VALUES (new.id, new.name, new.description); END"
+        );
 
         let down = sqlite_fts_down_statements(&config(&columns)).unwrap();
         assert_eq!(down.len(), 4);
@@ -298,7 +324,9 @@ mod tests {
         );
         assert!(up[3].ends_with("VALUES (new.user_id, new.display_name); END"));
         assert!(up[4].ends_with("WHERE rowid = old.user_id; END"));
-        assert!(up[5].ends_with("WHERE rowid = new.user_id; END"));
+        assert!(up[5].contains("AFTER UPDATE OF user_id, display_name ON user_profiles"));
+        assert!(up[5].contains("DELETE FROM user_profiles_search_fts WHERE rowid = old.user_id;"));
+        assert!(up[5].ends_with("VALUES (new.user_id, new.display_name); END"));
         for statement in &up {
             assert!(!statement.contains(".id"), "{statement}");
             assert!(!statement.contains("SELECT id"), "{statement}");
@@ -389,6 +417,59 @@ mod tests {
         );
         assert_eq!(matches("Miner").await, [7]);
 
+        // The FTS rows themselves, by rowid: a stale key would hide from the joined query.
+        let fts_rowids = |query: &'static str| {
+            let db = db.clone();
+            async move {
+                db.query_all_raw(Statement::from_string(
+                    backend,
+                    format!(
+                        "SELECT rowid FROM user_profiles_search_fts \
+                         WHERE user_profiles_search_fts MATCH '{query}' ORDER BY rowid"
+                    ),
+                ))
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.try_get_by_index::<i64>(0).unwrap())
+                .collect::<Vec<_>>()
+            }
+        };
+
+        db.execute_unprepared("UPDATE user_profiles SET user_id = 8 WHERE user_id = 7")
+            .await
+            .unwrap();
+        assert_eq!(
+            fts_rowids("Miner").await,
+            [8],
+            "a key-only update re-keys the row"
+        );
+        assert_eq!(matches("Miner").await, [8]);
+
+        db.execute_unprepared(
+            "UPDATE user_profiles SET user_id = 9, display_name = 'Alex Digger' WHERE user_id = 8",
+        )
+        .await
+        .unwrap();
+        assert_eq!(fts_rowids("Miner").await, Vec::<i64>::new());
+        assert_eq!(
+            fts_rowids("Digger").await,
+            [9],
+            "key and text change together"
+        );
+
+        db.execute_unprepared(
+            "UPDATE user_profiles SET display_name = 'Alex Smith' WHERE user_id = 9",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fts_rowids("Smith").await,
+            [9],
+            "text-only update keeps the key"
+        );
+        assert_eq!(fts_rowids("Digger").await, Vec::<i64>::new());
+
         db.execute_unprepared("DELETE FROM user_profiles WHERE user_id = 41")
             .await
             .unwrap();
@@ -407,6 +488,14 @@ mod tests {
             mysql_fulltext_index_sql("idx_name", "files; DROP TABLE users", &["name"]).is_err()
         );
         assert!(mysql_fulltext_index_sql("idx_name", "files", &["name`, secret"]).is_err());
+        // MySQL accepts unquoted names with a leading digit; only SQLite FTS names may not.
+        assert!(mysql_fulltext_index_sql("idx_name", "1files", &["name"]).is_ok());
+        let digit_table = SqliteFtsConfig {
+            source_table: "1files",
+            ..config(&["name"])
+        };
+        assert!(sqlite_fts_up_statements(&digit_table).is_err());
+        assert!(sqlite_fts_up_statements(&config(&["1name"])).is_err());
     }
 
     #[test]

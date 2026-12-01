@@ -13,6 +13,7 @@ use aster_forge_db::runtime_lease::{
 };
 use aster_forge_db_migration::{
     ForgeMigrationsError, MigrationLockOptions, forge_migrations, run_product_migrations,
+    verify_forge_migrations_applied,
 };
 use aster_forge_runtime::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseStore};
 use aster_forge_test::mysql::MysqlTestContainer;
@@ -371,6 +372,57 @@ async fn postgres_forge_migrations() {
     let db = Database::connect(database.url()).await.expect("postgres");
     run_all(&db).await;
     db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A connection whose `search_path` names another schema: the locked runner and the
+/// verification both use it, so the migrations land in that schema and only that schema
+/// verifies.
+#[tokio::test]
+async fn postgres_runs_and_verifies_in_the_configured_schema() {
+    let container = PostgresTestContainer::start(test_suite()).await;
+    let database = container
+        .create_database(&unique_name("forge_schema"))
+        .await;
+    let public = Database::connect(database.url()).await.expect("postgres");
+    public
+        .execute_unprepared("CREATE SCHEMA app")
+        .await
+        .expect("create schema");
+    let mut options = ConnectOptions::new(database.url());
+    options.set_schema_search_path("app");
+    let app = Database::connect(options)
+        .await
+        .expect("postgres app schema");
+    let lock = MigrationLockOptions::new("aster-forge-db-migration-schema-test");
+    run_product_migrations::<ForgeOnly>(&app, &lock)
+        .await
+        .expect("migrate and verify in schema app");
+    let located = |relation: &'static str| {
+        let public = public.clone();
+        async move {
+            public
+                .query_one_raw(Statement::from_string(
+                    DatabaseBackend::Postgres,
+                    format!("SELECT to_regclass('{relation}') IS NOT NULL"),
+                ))
+                .await
+                .expect("to_regclass")
+                .expect("row")
+                .try_get_by_index::<bool>(0)
+                .expect("bool")
+        }
+    };
+    assert!(located("app.runtime_leases").await);
+    assert!(located("app.seaql_migrations").await);
+    assert!(!located("public.runtime_leases").await);
+    assert!(!located("public.seaql_migrations").await);
+    let error = verify_forge_migrations_applied::<ForgeOnly, _>(&public)
+        .await
+        .expect_err("nothing is applied in public");
+    assert!(matches!(error, ForgeMigrationsError::Pending(_)), "{error}");
+    app.close().await.expect("close");
+    public.close().await.expect("close");
     database.cleanup().await;
 }
 

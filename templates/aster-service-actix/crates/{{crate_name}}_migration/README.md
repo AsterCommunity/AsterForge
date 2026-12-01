@@ -36,8 +36,11 @@ changes.
 
 ## Commands
 
-Run all pending migrations (with `DATABASE_URL` set). `up` takes the same cross-process migration
-lock as service startup and then verifies the Forge entries, so it is safe while instances start:
+Run all pending migrations. Export `DATABASE_URL` (and `DATABASE_SCHEMA` for a non-default
+PostgreSQL schema) or pass `-u` / `-s`; the CLI reads no `.env` file. Every form of `up` takes the
+same cross-process migration lock as service startup and then verifies the Forge entries, so it is
+safe while instances start; `up -n` is refused because the locked runner applies every pending
+migration:
 
 ```bash
 cargo run -p {{crate_name}}_migration -- up
