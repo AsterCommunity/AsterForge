@@ -171,8 +171,9 @@ async fn starting_validates_the_provider_and_the_return_path() {
         .unwrap();
     assert_eq!(
         started.max_age,
-        Duration::from_mins(30),
-        "the binding cookie outlives the sign-in flow to cover its pending flow"
+        Duration::from_mins(35),
+        "the login TTL plus the pending-flow TTL: a pending flow created at the \
+         last moment of the sign-in still has its cookie"
     );
     assert!(!format!("{started:?}").contains(started.browser_secret.expose()));
     let callback = take_callback(&p, "s", started.browser_secret.expose()).await;
@@ -756,10 +757,20 @@ async fn password_links_share_the_login_backoff() {
         password,
         source: "198.51.100.7".parse().unwrap(),
     };
+    // Failures on the local sign-in entry point, with the same verifier.
     for _ in 0..3 {
         let _ = p
-            .external
-            .link_with_password(&provider(), &token, &browser, attempt("wrong"))
+            .credentials
+            .verify(
+                attempt("wrong"),
+                |identifier: &str| aster_forge_validation::email::normalize_email(identifier).ok(),
+                |_: &str| async {
+                    Ok::<
+                        Option<aster_forge_auth_account::CredentialRecord<i64>>,
+                        std::convert::Infallible,
+                    >(None)
+                },
+            )
             .await
             .unwrap();
     }
@@ -957,12 +968,13 @@ async fn only_the_offered_account_completes_a_pending_link() {
     );
     // A flow nobody offered yet has no account to complete for.
     let (token, browser) = verification_flow(&p, "s2", "1002").await;
-    let _ = token;
-    let unoffered = PendingLink::from_id(aster_forge_crypto::sha256_hex(b"not a flow"));
+    let unoffered = PendingLink::from_id(aster_forge_crypto::sha256_hex(token.as_bytes()));
     assert_eq!(
         complete(&p, &provider(), &unoffered, &browser, 1).await,
-        Err(ExternalRejection::FlowInvalid)
+        Err(ExternalRejection::LinkAccountMismatch),
+        "a live flow nobody offered to this account"
     );
+    assert_eq!(p.external.linked_identities(&1).await.unwrap().len(), 1);
 }
 
 /// The pending flow is judged after the account lock: a flow expiring while
@@ -1045,4 +1057,44 @@ async fn a_new_email_requirement_applies_to_flows_already_started() {
         panic!("{resolution:?}");
     };
     assert_eq!(complete(&p, &strict, &pending, &browser, 1).await, Ok(true));
+}
+
+/// Provider evidence is re-checked under the current domain policy: a flow
+/// that started with a provider-verified address in a domain that is no
+/// longer allowed cannot continue, and a flow without provider evidence
+/// cannot continue while a domain list applies (its link would be refused at
+/// the next sign-in).
+#[tokio::test]
+async fn pending_flows_follow_the_current_domain_policy() {
+    let p = product().await;
+    let (resolution, browser) = sign_in(
+        &p,
+        &provider(),
+        "s1",
+        &profile("1001", Some("a@old.example"), true),
+    )
+    .await;
+    let ExternalSignIn::VerificationRequired { flow_token, .. } = resolution else {
+        panic!("{resolution:?}");
+    };
+    let moved = ExternalProviderPolicy {
+        allowed_domains: vec!["new.example".into()],
+        ..provider()
+    };
+    assert_eq!(
+        p.external
+            .request_email_verification(&moved, flow_token.expose(), &browser, "a@new.example")
+            .await
+            .unwrap(),
+        Err(ExternalRejection::DomainNotAllowed)
+    );
+    let (token, browser) = verification_flow(&p, "s2", "1002").await;
+    assert_eq!(
+        p.external
+            .request_email_verification(&moved, &token, &browser, "b@new.example")
+            .await
+            .unwrap(),
+        Err(ExternalRejection::DomainNotAllowed),
+        "no provider evidence while a domain list applies"
+    );
 }

@@ -258,7 +258,22 @@ async fn a_reset_sets_the_password_once_revokes_sessions_and_notifies() {
         Some(1)
     );
     let (_, _, hash, revoked) = p.account(1).await.unwrap();
-    assert!(hash.unwrap().starts_with("$argon2id$"));
+    let hash = hash.unwrap();
+    let hasher = cheap_hasher();
+    assert!(
+        hasher
+            .verify_password("new password", &hash)
+            .await
+            .unwrap()
+            .is_valid
+    );
+    assert!(
+        !hasher
+            .verify_password("another", &hash)
+            .await
+            .unwrap()
+            .is_valid
+    );
     assert_eq!(revoked, 1);
     assert_eq!(
         kinds(&p.mails().await),
@@ -604,6 +619,14 @@ async fn racing_confirmations_of_one_address_have_one_winner() {
     );
     assert_eq!(p.account(1).await.unwrap().0, "alice@example.com");
     assert_eq!(p.account(2).await.unwrap().0, "shared@example.com");
+    assert_eq!(
+        p.flows
+            .ports()
+            .change_email_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the ownership re-check refused alice before the unique constraint"
+    );
 }
 
 /// A registration that confirms the address between the link lookup and the
@@ -629,6 +652,14 @@ async fn a_registration_racing_a_confirmation_wins_because_pending_reserves_noth
     assert_eq!(
         confirm.join().await.unwrap(),
         EmailChangeConfirmation::AddressTaken
+    );
+    assert_eq!(
+        p.flows
+            .ports()
+            .change_email_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "refused by the ownership re-check, not the unique constraint"
     );
 }
 
@@ -821,4 +852,122 @@ async fn links_expiring_during_the_lock_wait_are_refused() {
         None
     );
     assert_eq!(p.account(1).await.unwrap().3, 0, "nothing changed");
+}
+
+/// Links of one purpose never confirm another, and stay usable where they
+/// belong.
+#[tokio::test]
+async fn links_are_refused_at_the_other_purposes_entry_point() {
+    let p = product().await;
+    register(&p, 1, "alice@example.com").await;
+    let activation = p.last_secret("activation").await;
+    p.add_account(2, "bob@example.com", true, true).await;
+    p.flows
+        .request_password_reset("bob@example.com")
+        .unwrap()
+        .run()
+        .await
+        .unwrap();
+    let reset = p.last_secret("password_reset").await;
+    assert_eq!(p.flows.confirm_activation(&reset).await.unwrap(), None);
+    assert_eq!(
+        p.flows
+            .confirm_password_reset(&activation, "pw")
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        p.flows.confirm_activation(&activation).await.unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        p.flows.confirm_password_reset(&reset, "pw").await.unwrap(),
+        Some(2)
+    );
+}
+
+/// A token issued after a long lock wait is valid for its full TTL from the
+/// issue, not from before the wait.
+#[tokio::test]
+async fn deferred_tokens_live_their_ttl_from_after_the_lock_wait() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    let request = p.flows.request_password_reset("alice@example.com").unwrap();
+    p.flows
+        .ports()
+        .lock_wait_seconds
+        .store(60 * 60, std::sync::atomic::Ordering::SeqCst);
+    request.run().await.unwrap();
+    p.flows
+        .ports()
+        .lock_wait_seconds
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    let secret = p.last_secret("password_reset").await;
+    assert_eq!(
+        p.flows.confirm_password_reset(&secret, "pw").await.unwrap(),
+        Some(1)
+    );
+}
+
+/// A change requested from address A cannot be confirmed after the account
+/// moved to B by other means, and the link is not consumed by the refusal.
+#[tokio::test]
+async fn an_email_change_is_bound_to_the_address_it_was_requested_from() {
+    let p = product().await;
+    p.add_account(1, "a@example.com", true, true).await;
+    let _ = request_change(&p, 1, "c@example.com").await;
+    let secret = p.last_secret("email_change_confirmation").await;
+    p.set_email(1, "b@example.com", true).await;
+    assert_eq!(
+        p.flows.confirm_email_change(&secret).await.unwrap(),
+        EmailChangeConfirmation::Invalid
+    );
+    p.set_email(1, "a@example.com", true).await;
+    assert!(matches!(
+        p.flows.confirm_email_change(&secret).await.unwrap(),
+        EmailChangeConfirmation::Changed { .. }
+    ));
+}
+
+/// A correct code of an account that cannot sign in right now is not burnt;
+/// it works once the account recovers. The code is bound to the address it
+/// was sent to.
+#[tokio::test]
+async fn a_correct_code_is_kept_while_the_account_cannot_sign_in() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    p.flows
+        .request_email_code("alice@example.com")
+        .unwrap()
+        .run()
+        .await
+        .unwrap();
+    let code = p.last_secret("email_code").await;
+    p.set_active(1, false).await;
+    assert_eq!(
+        p.flows
+            .verify_email_code("alice@example.com", &code)
+            .await
+            .unwrap(),
+        None
+    );
+    p.set_active(1, true).await;
+    // The account's address moved: the code was sent to the old one.
+    p.set_email(1, "alice2@example.com", true).await;
+    assert_eq!(
+        p.flows
+            .verify_email_code("alice2@example.com", &code)
+            .await
+            .unwrap(),
+        None
+    );
+    p.set_email(1, "alice@example.com", true).await;
+    assert_eq!(
+        p.flows
+            .verify_email_code("alice@example.com", &code)
+            .await
+            .unwrap(),
+        Some(1)
+    );
 }

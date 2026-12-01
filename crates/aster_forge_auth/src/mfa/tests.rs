@@ -173,11 +173,26 @@ fn secrets_validate_length_and_base32() {
 fn provisioning_uris_follow_the_key_uri_format() {
     assert_eq!(
         rfc()
-            .provisioning_uri("Aster Drive", "alice:admin@example.com")
+            .provisioning_uri("Aster Drive", "alice@example.com")
+            .unwrap()
             .as_str(),
-        "otpauth://totp/Aster%20Drive:alice%3Aadmin%40example%2Ecom?\
+        "otpauth://totp/Aster%20Drive:alice%40example%2Ecom?\
          secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Aster%20Drive&algorithm=SHA1&digits=6&period=30"
     );
+    for (issuer, account) in [
+        ("Aster", "alice:admin"),
+        ("A:B", "alice"),
+        ("", "alice"),
+        ("Aster", ""),
+    ] {
+        assert!(
+            matches!(
+                rfc().provisioning_uri(issuer, account),
+                Err(MfaError::InvalidLabel)
+            ),
+            "{issuer:?} {account:?}"
+        );
+    }
 }
 
 #[test]

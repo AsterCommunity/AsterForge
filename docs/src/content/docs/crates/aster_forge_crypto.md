@@ -154,9 +154,11 @@ use aster_forge_crypto::{MasterKey, SecretContext, SecretSealer};
 
 const MFA_SECRET: SecretContext = SecretContext::new("asterdrive:mfa-secret:v1");
 
-// 启动时校验一次；previous 是轮换前的 key（可选）。
-let sealer = SecretSealer::new(MFA_SECRET, MasterKey::new(config.mfa_secret_key.clone())?)
-    .with_previous(MasterKey::new(config.mfa_previous_secret_key.clone())?);
+// 启动时校验一次；previous 是轮换前的 key，只在轮换期间配置。
+let mut sealer = SecretSealer::new(MFA_SECRET, MasterKey::new(std::mem::take(&mut config.mfa_secret_key))?);
+if let Some(previous) = config.mfa_previous_secret_key.take() {
+    sealer = sealer.with_previous(MasterKey::new(previous)?);
+}
 let envelope = sealer.seal(aad, secret)?;
 let opened = sealer.open(aad, &envelope)?;
 if opened.needs_reseal() { /* 用当前 key 重新 seal 并保存，完成轮换 */ }
@@ -166,7 +168,7 @@ if opened.needs_reseal() { /* 用当前 key 重新 seal 并保存，完成轮换
   key 字节原样使用，已有 envelope 保持可读），至少 8 个不同字符（拒绝重复字符或短模式）。
   失败返回 `CryptoError::InvalidMasterKey(MasterKeyProblem)`，不含 key。
 - `MasterKey::generate()` 生成 32 字节系统随机数的小写 hex（64 字符），供写回配置；
-  `Debug` / `Display` 脱敏，内存在 drop 时清零（`zeroize`）。
+  `Debug` / `Display` 脱敏，`MasterKey` 自己持有的那份内存在 drop 时清零（`zeroize`）；它清不掉调用方别处保留的副本，所以把配置里的字符串移交（`take`）而不是 `clone`。
 - `SecretSealer` 绑定一个 `SecretContext`（HKDF info）：一种用途的 sealer 打不开另一种用途的
   envelope。`with_previous` 只用于解密回退，`OpenedSecret::needs_reseal()` 报告是否由旧 key 打开；
   非认证类错误（格式错误）不会回退重试。明文在 `OpenedSecret` drop 时清零。

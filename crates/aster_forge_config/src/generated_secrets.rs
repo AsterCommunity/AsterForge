@@ -18,7 +18,8 @@
 //! - When nothing is missing the file is only read: no lock file is created,
 //!   and read-only mounts, symlinks and unwritable directories are fine.
 //! - When something must be written, the configuration must be a regular
-//!   file without other hard links, and must not be read-only: replacing a
+//!   file without other hard links (not detected on Windows, where std has
+//!   no stable link count), and must not be read-only: replacing a
 //!   symlink or a hard-linked file would silently detach it, and a read-only
 //!   file signals the operator does not want it changed. Each case is a typed
 //!   error.
@@ -162,18 +163,28 @@ pub fn ensure_generated_secrets(
     // Fast path without the lock: when nothing is missing there is nothing
     // to write, so a read-only mount, a symlinked file or an unwritable
     // directory is fine. Renames are atomic, so this read sees a whole file.
-    match std::fs::read_to_string(path) {
-        Ok(content) => {
-            let document = parse(path, &content)?;
-            if !any_missing(&document, secrets, &env_is_set, path)? {
-                return Ok(GeneratedSecretsReport {
-                    content,
-                    written: Vec::new(),
-                });
-            }
+    // Only regular files (or symlinks to one) are read: opening a FIFO would
+    // block startup before any check could refuse it.
+    let content = match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => {
+            Some(std::fs::read_to_string(path).map_err(|source| io_error("read", path, source))?)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => return Err(io_error("read", path, source)),
+        Ok(_) => {
+            return Err(GeneratedSecretsError::NotARegularFile {
+                path: path.to_path_buf(),
+            });
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(source) => return Err(io_error("inspect", path, source)),
+    };
+    let document = parse(path, content.as_deref().unwrap_or_default())?;
+    if !any_missing(&document, secrets, &env_is_set, path)? {
+        // Nothing to write, even for a missing file (every secret overridden
+        // or none requested): no lock file, no write access needed.
+        return Ok(GeneratedSecretsReport {
+            content: content.unwrap_or_default(),
+            written: Vec::new(),
+        });
     }
 
     let lock_path = sidecar(path, ".lock");
@@ -288,6 +299,8 @@ fn hard_link_count(metadata: &std::fs::Metadata) -> u64 {
     metadata.nlink()
 }
 
+/// Windows exposes the link count only through an unstable std API, so other
+/// hard links are not detected there (documented limitation).
 #[cfg(not(unix))]
 fn hard_link_count(_metadata: &std::fs::Metadata) -> u64 {
     1

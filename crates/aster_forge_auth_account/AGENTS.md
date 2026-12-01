@@ -16,7 +16,8 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Change Constraints
 
-- Anonymous request entry points never touch the database or ports before returning; the deferred work decides cooldown and eligibility on the locked row. Keep that structural (tests assert zero port calls).
+- Local anonymous request entry points (`request_activation`, `request_password_reset`, `request_email_code`) never touch the database or ports before returning; the deferred work decides cooldown and eligibility on the locked row. Keep that structural (tests assert zero port calls).
+- External `request_email_verification` does read the browser-bound pending flow, start the cooldown and enqueue mail before returning, but never looks up an account; its uniformity rests on that (tests compare port calls between registered and unknown addresses).
 - Never accept a target (address) from the caller at confirmation time; read it from the token record.
 - Address subjects are normalized with `aster_forge_validation::email::normalize_email`; do not add another normalizer.
 - Every `pause_point!` here is armed by a test in `tests/` that fails without the guard it protects.

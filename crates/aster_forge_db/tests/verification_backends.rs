@@ -381,7 +381,7 @@ async fn assert_subjects_compare_byte_for_byte(db: &DatabaseConnection) {
 }
 
 /// One identity links to one account on every backend: a second account's
-/// link reads back the first owner (MySQL reports a no-op conflict as an
+/// link reads back the first owner (`MySQL` reports a no-op conflict as an
 /// affected row, so the owner is read back, not inferred).
 async fn assert_identity_links_are_exclusive(db: &DatabaseConnection) {
     use aster_forge_db::external_auth::{
@@ -425,6 +425,61 @@ async fn assert_identity_links_are_exclusive(db: &DatabaseConnection) {
     assert_eq!(store.list_identities(db, "Abc").await.unwrap().len(), 1);
 }
 
+/// Concurrent callbacks of one sign-in, each in its own transaction: exactly
+/// one consumes the login flow.
+async fn assert_concurrent_callbacks_consume_a_login_flow_once(db: &DatabaseConnection) {
+    use aster_forge_db::external_auth::{ExternalAuthFlowStore, LoginFlowRecord};
+    let store = ExternalAuthFlowStore::new();
+    for round in 0..5 {
+        let flow = LoginFlowRecord {
+            state_hash: format!("{round:064}"),
+            browser_binding_hash: "b".repeat(64),
+            provider_key: "oidc".into(),
+            nonce: None,
+            pkce_verifier: None,
+            redirect_uri: "https://app.example/cb".into(),
+            return_path: "/".into(),
+            expires_at: t0() + chrono::Duration::minutes(5),
+        };
+        store
+            .insert_login_flow(db, flow.clone(), t0())
+            .await
+            .unwrap();
+        let barrier = Arc::new(tokio::sync::Barrier::new(RACERS));
+        let racers: Vec<_> = (0..RACERS)
+            .map(|_| {
+                let (db, store, barrier, flow) =
+                    (db.clone(), store.clone(), barrier.clone(), flow.clone());
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    with_transaction(&db, async |txn| {
+                        Ok::<_, DbError>(
+                            store
+                                .consume_login_flow(
+                                    txn,
+                                    &flow.state_hash,
+                                    &flow.browser_binding_hash,
+                                    t0(),
+                                )
+                                .await
+                                .unwrap()
+                                .is_some(),
+                        )
+                    })
+                    .await
+                    .unwrap()
+                })
+            })
+            .collect();
+        let winners = futures::future::join_all(racers)
+            .await
+            .into_iter()
+            .filter(|won| *won.as_ref().unwrap())
+            .count();
+        assert_eq!(winners, 1, "round {round}");
+    }
+}
+
 async fn run_all(db: &DatabaseConnection) {
     migrate(db).await;
     VerificationStore::new().verify_schema(db).await.unwrap();
@@ -436,6 +491,7 @@ async fn run_all(db: &DatabaseConnection) {
     assert_concurrent_cooldowns_allow_one(db).await;
     assert_old_snapshots_see_committed_cooldowns(db).await;
     assert_identity_links_are_exclusive(db).await;
+    assert_concurrent_callbacks_consume_a_login_flow_once(db).await;
 }
 
 #[tokio::test]

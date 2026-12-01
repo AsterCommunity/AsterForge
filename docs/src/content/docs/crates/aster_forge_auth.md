@@ -191,6 +191,7 @@ match verifier.verify(attempt, product_normalize, |canonical| repo.find_by_login
 - **记录**：每个拒绝恰好记录一次失败，包括未知标识符；接受记录成功（在产品的状态检查之前）。密码正确后的状态拒绝不记录失败。
 - **类型**：`CredentialRejection` 不透明，只有审计用的 `reason()`（`CredentialRejectionReason`，`#[non_exhaustive]`）。只有 `Backoff` 可区分（429），未知标识符同样会退避，因此不泄露账号是否存在。
 - **错误**：`CredentialError::Lookup(E)` 原样返回产品错误；`CredentialError::PasswordWork` 表示哈希无法执行或存储的 hash 非法/超出验证上限。两者都不记录退避。在密码哈希完成前取消 future 不记录任何东西，阻塞哈希仍在自己的 permit 上跑完；在记录阶段取消与退避自身的 `record_failure` / `record_success` 相同（失败可能已计数但未写截止时间，成功清除可能只完成一部分，见上文“失败与取消”）。
+- **剩余差异**：dummy hash 使用当前策略；仍保存旧（更弱）参数的账号验证更快，已存在账号与未知账号的耗时会有可测差异，差异大小取决于参数差距。`needs_rehash` 会在下次成功登录时把账号升级到当前策略，差异随之收敛；产品可在调参后强制所有账号重新设置或在登录时升级。
 - **产品保留**：标识符规范化、账号实体、状态规则、MFA、会话、错误码和审计事件。共享静态凭据（例如 metrics Basic Auth）不走这里。
 
 ## 第二因素（`mfa`）
@@ -202,7 +203,7 @@ use aster_forge_auth::mfa::{RecoveryCodes, TotpSecret, verify_recovery_code, ver
 
 // 注册：生成 secret，展示 provisioning URI（含 secret，只展示一次），密封后存入产品的 factor 表。
 let secret = TotpSecret::generate();
-let uri = secret.provisioning_uri(site_name, username);
+let uri = secret.provisioning_uri(site_name, username)?; // 标签含冒号返回 MfaError::InvalidLabel
 let stored = secret.seal(&mfa_sealer, format!("mfa_factor:{account_id}:totp").as_bytes())?;
 
 // 挑战：先查账号级 MFA 预算（LoginBackoff + LoginBackoffKey::account_wide(account_id)），再验证。
@@ -215,7 +216,7 @@ store_hashes(codes.hashes()); show_once(codes.codes());
 let accepted = verify_recovery_code(input, &account_recovery_store).await?;
 ```
 
-- **TOTP**：RFC 6238 HMAC-SHA1、6 位、30 秒步长（所有认证器 App 支持的形式），接受当前步及前后各一步（`TOTP_SKEW_STEPS`）。secret 20 字节随机，接受 16–64 字节；base32 解码容忍大小写和空白。`provisioning_uri` 生成 `otpauth://totp/` URI，issuer/account 百分号编码。
+- **TOTP**：RFC 6238 HMAC-SHA1、6 位、30 秒步长（所有认证器 App 支持的形式），接受当前步及前后各一步（`TOTP_SKEW_STEPS`）。secret 20 字节随机，接受 16–64 字节；base32 解码容忍大小写和空白。`provisioning_uri` 生成 `otpauth://totp/` URI，issuer/account 百分号编码；为空或含冒号（Key URI Format 的分隔符）返回 `MfaError::InvalidLabel`。
 - **防重放**：`TotpStepStore::advance_step(step)` 是产品实现的唯一原子操作：当且仅当 step 晚于该 factor 上次接受的 step 时记录并返回 `true`（单条条件 `UPDATE ... WHERE last_used_step IS NULL OR last_used_step < :step`，`rows_affected == 1`）。同一个 code 不会验证两次，接受较晚步之后较早步的 code 也被拒绝，并发验证同一个 code 恰好一个成功。格式错误、错 secret、负时间不会触达 store。
 - **恢复码**：16 个 base32 字符（80 位），展示为 `XXXX-XXXX-XXXX-XXXX`，一次生成 1–32 个、互不重复。存储 SHA-256（带域分隔前缀）。输入忽略空白和 `-`、不区分大小写；格式错误不触达 store。`RecoveryCodeStore::consume(hash)` 是单条条件 `UPDATE ... WHERE account_id = :id AND code_hash = :hash AND used_at IS NULL`：每个 code 至多消费一次，不会消费别的账号的 code。
 - **密封**：`TotpSecret::seal` / `open` 使用 `aster_forge_crypto::SecretSealer`（校验型 `MasterKey` + 用途 context，见 #145），AAD 绑定 factor 所有者；旧 key 打开时报告需要重新密封。

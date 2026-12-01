@@ -30,8 +30,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aster_forge_auth::{
-    CredentialAccount, CredentialAttempt, CredentialOutcome, CredentialRejection,
-    CredentialVerifier,
+    Clock, CredentialAccount, CredentialAttempt, CredentialOutcome, CredentialRejection,
+    CredentialVerifier, SystemClock,
 };
 use aster_forge_db::external_auth::{
     ExternalAuthFlowStore, ExternalAuthStoreError, IdentityRecord, LoginFlowRecord,
@@ -136,6 +136,22 @@ pub struct ExternalProviderPolicy {
 }
 
 impl ExternalProviderPolicy {
+    /// Whether a pending flow may continue under this (current) policy: with
+    /// `require_email_verified` or an allowed-domain list, the flow must
+    /// carry a provider-verified address in an allowed domain. Without it, a
+    /// link created now would be refused at the identity's next sign-in.
+    fn refuses_evidence(&self, flow: &PendingFlowRecord) -> Option<ExternalRejection> {
+        if !self.require_email_verified && self.allowed_domains.is_empty() {
+            return None;
+        }
+        match flow.provider_email.as_deref() {
+            None if self.require_email_verified => Some(ExternalRejection::EmailRequired),
+            None => Some(ExternalRejection::DomainNotAllowed),
+            Some(email) if !self.domain_allowed(email) => Some(ExternalRejection::DomainNotAllowed),
+            Some(_) => None,
+        }
+    }
+
     fn domain_allowed(&self, email: &str) -> bool {
         self.allowed_domains.is_empty()
             || email.rsplit_once('@').is_some_and(|(_, domain)| {
@@ -251,10 +267,11 @@ pub struct LoginStarted {
     /// The binding secret to set as a short-lived, `HttpOnly` cookie and
     /// present again at the callback and every later step.
     pub browser_secret: BrowserSecret,
-    /// The cookie's lifetime: long enough for a pending flow that starts from
-    /// this sign-in (verification, password link, pending link), which uses
-    /// the same binding. The server-side sign-in flow itself still expires
-    /// after the login TTL.
+    /// The cookie's lifetime: the login TTL plus the pending-flow TTL, long
+    /// enough for a pending flow created at the last moment of this sign-in
+    /// (verification, password link, pending link), which uses the same
+    /// binding. The server-side sign-in flow itself still expires after the
+    /// login TTL.
     pub max_age: Duration,
 }
 
@@ -386,11 +403,11 @@ pub struct LinkedIdentity {
 }
 
 /// The external sign-in kernel. Construct one at startup; share clones.
-pub struct ExternalAccountFlows<P: ExternalAccountPorts> {
-    inner: Arc<Inner<P>>,
+pub struct ExternalAccountFlows<P: ExternalAccountPorts, C: Clock = SystemClock> {
+    inner: Arc<Inner<P, C>>,
 }
 
-impl<P: ExternalAccountPorts> Clone for ExternalAccountFlows<P> {
+impl<P: ExternalAccountPorts, C: Clock> Clone for ExternalAccountFlows<P, C> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
@@ -398,7 +415,7 @@ impl<P: ExternalAccountPorts> Clone for ExternalAccountFlows<P> {
     }
 }
 
-impl<P: ExternalAccountPorts> std::fmt::Debug for ExternalAccountFlows<P> {
+impl<P: ExternalAccountPorts, C: Clock> std::fmt::Debug for ExternalAccountFlows<P, C> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ExternalAccountFlows")
@@ -407,12 +424,12 @@ impl<P: ExternalAccountPorts> std::fmt::Debug for ExternalAccountFlows<P> {
     }
 }
 
-struct Inner<P> {
+struct Inner<P, C> {
     db: DatabaseConnection,
     ports: P,
     flows: ExternalAuthFlowStore,
     tokens: VerificationStore,
-    credentials: CredentialVerifier,
+    credentials: CredentialVerifier<C>,
     policy: ExternalFlowPolicy,
     clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
 }
@@ -434,7 +451,7 @@ impl<E> From<ExternalAuthStoreError> for FlowError<E> {
     }
 }
 
-impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
+impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
     /// A kernel over the product's writer connection, ports and the shared
     /// credential verifier (the same one local sign-in uses), with the system
     /// clock.
@@ -446,7 +463,7 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
     pub fn new(
         db: DatabaseConnection,
         ports: P,
-        credentials: CredentialVerifier,
+        credentials: CredentialVerifier<C>,
         policy: ExternalFlowPolicy,
     ) -> Result<Self, InvalidPolicy> {
         Self::with_clock(db, ports, credentials, policy, Utc::now)
@@ -460,7 +477,7 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
     pub fn with_clock(
         db: DatabaseConnection,
         ports: P,
-        credentials: CredentialVerifier,
+        credentials: CredentialVerifier<C>,
         policy: ExternalFlowPolicy,
         clock: impl Fn() -> DateTime<Utc> + Send + Sync + 'static,
     ) -> Result<Self, InvalidPolicy> {
@@ -538,10 +555,13 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
             authorization_url: start.authorization_url,
             state: start.state,
             browser_secret: BrowserSecret(browser_secret),
-            max_age: std::cmp::max(
-                self.inner.policy.login_flow_ttl,
-                self.inner.policy.pending_flow_ttl,
-            ),
+            // A pending flow can start as late as the end of the sign-in
+            // flow and then lives its own TTL.
+            max_age: self
+                .inner
+                .policy
+                .login_flow_ttl
+                .saturating_add(self.inner.policy.pending_flow_ttl),
         }))
     }
 
@@ -660,7 +680,14 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                     }
                 }
                 let (flow_token, _) = self
-                    .new_pending_flow(txn, &flow, provider, profile, verified_email.is_some(), now)
+                    .new_pending_flow(
+                        txn,
+                        &flow,
+                        provider,
+                        profile,
+                        verified_email.as_deref(),
+                        now,
+                    )
                     .await?;
                 Ok(ExternalSignIn::VerificationRequired {
                     flow_token,
@@ -718,7 +745,7 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
         now: DateTime<Utc>,
     ) -> Result<PendingLink, Tx<P, ExternalRejection>> {
         let (_, pending) = self
-            .new_pending_flow(txn, flow, provider, profile, true, now)
+            .new_pending_flow(txn, flow, provider, profile, Some(email), now)
             .await?;
         let offered = self
             .inner
@@ -743,7 +770,7 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
         flow: &LoginFlowRecord,
         provider: &ExternalProviderPolicy,
         profile: &ExternalAuthProfile,
-        provider_verified: bool,
+        provider_email: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<(BrowserSecret, PendingLink), ExternalAuthStoreError> {
         let token = random_secret();
@@ -760,7 +787,7 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                     subject: profile.subject.clone(),
                     email: None,
                     link_account: None,
-                    provider_verified,
+                    provider_email: provider_email.map(str::to_string),
                     display_name: truncated(profile.display_name.as_deref()),
                     preferred_username: truncated(profile.preferred_username.as_deref()),
                     return_path: flow.return_path.clone(),
@@ -865,8 +892,8 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
         if flow.provider_key != provider.key || !provider.enabled {
             return Ok(Err(ExternalRejection::ProviderUnavailable));
         }
-        if provider.require_email_verified && !flow.provider_verified {
-            return Ok(Err(ExternalRejection::EmailRequired));
+        if let Some(rejection) = provider.refuses_evidence(&flow) {
+            return Ok(Err(rejection));
         }
         if !provider.domain_allowed(&email) {
             return Ok(Err(ExternalRejection::DomainNotAllowed));
@@ -954,8 +981,8 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                 if flow.provider_key != provider.key || !provider.enabled {
                     return Err(TxError::Rollback(ExternalRejection::ProviderUnavailable));
                 }
-                if provider.require_email_verified && !flow.provider_verified {
-                    return Err(TxError::Rollback(ExternalRejection::EmailRequired));
+                if let Some(rejection) = provider.refuses_evidence(&flow) {
+                    return Err(TxError::Rollback(rejection));
                 }
                 // Expiry is judged after the lock wait, not before it.
                 let now = self.now();
@@ -1066,8 +1093,8 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                 ExternalRejection::ProviderUnavailable,
             ));
         }
-        if provider.require_email_verified && !flow.provider_verified {
-            return Ok(PasswordLink::Rejected(ExternalRejection::EmailRequired));
+        if let Some(rejection) = provider.refuses_evidence(&flow) {
+            return Ok(PasswordLink::Rejected(rejection));
         }
         let ports = &self.inner.ports;
         let db = &self.inner.db;
@@ -1158,8 +1185,8 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
         if flow.provider_key != provider.key || !provider.enabled {
             return Ok(Err(ExternalRejection::ProviderUnavailable));
         }
-        if provider.require_email_verified && !flow.provider_verified {
-            return Ok(Err(ExternalRejection::EmailRequired));
+        if let Some(rejection) = provider.refuses_evidence(&flow) {
+            return Ok(Err(rejection));
         }
         let account_key = account_key::<P>(account)?;
         if flow.link_account.as_deref() != Some(account_key.as_str()) {

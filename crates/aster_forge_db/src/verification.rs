@@ -112,6 +112,21 @@ pub const MAX_VERIFICATION_CODE_DIGITS: u8 = 10;
 /// Most attempts a verification code may allow.
 pub const MAX_VERIFICATION_CODE_ATTEMPTS: u8 = 20;
 
+/// Columns the store reads and writes, checked by `verify_schema`.
+const TOKEN_COLUMNS: &[&str] = &[
+    "purpose",
+    "subject",
+    "kind",
+    "token_hash",
+    "target",
+    "binding",
+    "attempts_left",
+    "issued_at",
+    "expires_at",
+    "consumed_at",
+];
+const COOLDOWN_COLUMNS: &[&str] = &["purpose", "subject_digest", "available_at", "holder"];
+
 /// Random bytes in a link secret (256 bits).
 const LINK_SECRET_BYTES: usize = 32;
 const KIND_LINK: &str = "link";
@@ -234,7 +249,10 @@ impl std::fmt::Debug for VerificationSubject {
 /// [`MAX_VERIFICATION_TARGET_LEN`] bytes, no NUL. Debug output hides the
 /// value.
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub struct VerificationTarget(String);
+pub struct VerificationTarget {
+    value: String,
+    binding: Option<String>,
+}
 
 impl VerificationTarget {
     /// Validates a target.
@@ -245,24 +263,49 @@ impl VerificationTarget {
     /// than [`MAX_VERIFICATION_TARGET_LEN`] bytes or contains a NUL character
     /// (which `PostgreSQL` text columns cannot store).
     pub fn new(target: impl Into<String>) -> Result<Self, VerificationError> {
-        let target = target.into();
-        if target.len() > MAX_VERIFICATION_TARGET_LEN || target.contains('\0') {
-            return Err(VerificationError::InvalidTarget);
-        }
-        Ok(Self(target))
+        Ok(Self {
+            value: checked_target(target.into())?,
+            binding: None,
+        })
+    }
+
+    /// Adds an issuer-side binding the consumer re-checks at confirmation,
+    /// such as the account's confirmed address when an email change was
+    /// requested: if it no longer matches, the token must be refused. Stored
+    /// with the token, never sent in it.
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new), for the binding.
+    pub fn with_binding(mut self, binding: impl Into<String>) -> Result<Self, VerificationError> {
+        self.binding = Some(checked_target(binding.into())?);
+        Ok(self)
     }
 
     /// The target as stored.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.value
+    }
+
+    /// The issuer-side binding, if any.
+    #[must_use]
+    pub fn binding(&self) -> Option<&str> {
+        self.binding.as_deref()
     }
 
     /// The target as an owned string.
     #[must_use]
     pub fn into_inner(self) -> String {
-        self.0
+        self.value
     }
+}
+
+fn checked_target(value: String) -> Result<String, VerificationError> {
+    if value.len() > MAX_VERIFICATION_TARGET_LEN || value.contains('\0') {
+        return Err(VerificationError::InvalidTarget);
+    }
+    Ok(value)
 }
 
 impl std::fmt::Debug for VerificationTarget {
@@ -421,8 +464,9 @@ pub enum VerificationError {
          migration `{migration}`"
     )]
     SchemaOutdated {
-        /// What is missing, such as ``table `verification_tokens` ``.
-        missing: &'static str,
+        /// What is missing, such as ``table `verification_tokens` `` or
+        /// ``column `verification_tokens.binding` ``.
+        missing: String,
         /// Name of the Forge migration that provides it.
         migration: &'static str,
     },
@@ -487,23 +531,28 @@ impl VerificationStore {
         if self.schema_verified.load(Ordering::Acquire) {
             return Ok(());
         }
-        for (table, migration) in [
+        for (table, migration, columns) in [
             (
                 VERIFICATION_TOKENS_TABLE,
                 FORGE_VERIFICATION_TOKENS_MIGRATION,
+                TOKEN_COLUMNS,
             ),
             (
                 VERIFICATION_COOLDOWNS_TABLE,
                 FORGE_VERIFICATION_COOLDOWNS_MIGRATION,
+                COOLDOWN_COLUMNS,
             ),
         ] {
-            if !table_exists(db, table).await? {
+            let missing = crate::schema_check::missing_columns(db, table, columns).await?;
+            if missing.len() == columns.len() {
                 return Err(VerificationError::SchemaOutdated {
-                    missing: if table == VERIFICATION_TOKENS_TABLE {
-                        "table `verification_tokens`"
-                    } else {
-                        "table `verification_cooldowns`"
-                    },
+                    missing: format!("table `{table}`"),
+                    migration,
+                });
+            }
+            if let Some(column) = missing.first() {
+                return Err(VerificationError::SchemaOutdated {
+                    missing: format!("column `{table}.{column}`"),
                     migration,
                 });
             }
@@ -612,6 +661,10 @@ impl VerificationStore {
             kind: Set(write.kind.to_string()),
             token_hash: Set(write.token_hash),
             target: Set(write.target.map(|target| target.as_str().to_string())),
+            binding: Set(write
+                .target
+                .and_then(VerificationTarget::binding)
+                .map(str::to_string)),
             attempts_left: Set(write.attempts_left),
             issued_at: Set(now),
             expires_at: Set(expires_at),
@@ -624,6 +677,7 @@ impl VerificationStore {
                         token::Column::Kind,
                         token::Column::TokenHash,
                         token::Column::Target,
+                        token::Column::Binding,
                         token::Column::AttemptsLeft,
                         token::Column::IssuedAt,
                         token::Column::ExpiresAt,
@@ -719,6 +773,7 @@ impl VerificationStore {
             .filter(token::Column::Subject.eq(row.subject.as_str()))
             .filter(token::Column::Kind.eq(KIND_LINK))
             .filter(token::Column::TokenHash.eq(row.token_hash.as_str()))
+            .filter(token::Column::IssuedAt.eq(row.issued_at))
             .filter(token::Column::ConsumedAt.is_null())
             .filter(token::Column::ExpiresAt.gt(now))
             .exec(db)
@@ -776,6 +831,9 @@ impl VerificationStore {
                 .filter(token::Column::Subject.eq(subject.as_str()))
                 .filter(token::Column::Kind.eq(KIND_CODE))
                 .filter(token::Column::TokenHash.eq(candidate.as_str()))
+                // Fenced on the issue read too: a re-issue that drew the
+                // same code must not be consumed with the old target.
+                .filter(token::Column::IssuedAt.eq(row.issued_at))
                 .filter(token::Column::ConsumedAt.is_null())
                 .filter(token::Column::ExpiresAt.gt(now))
                 .filter(token::Column::AttemptsLeft.gt(0))
@@ -1092,31 +1150,6 @@ fn is_code_shaped(code: &str) -> bool {
         && code.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-async fn table_exists<C: ConnectionTrait>(db: &C, table: &str) -> Result<bool, VerificationError> {
-    let backend = db.get_database_backend();
-    let (sql, values): (&str, Vec<sea_orm::Value>) = match backend {
-        DatabaseBackend::Postgres => (
-            "SELECT CAST(CASE WHEN to_regclass($1::text) IS NULL THEN 0 ELSE 1 END AS BIGINT) AS present",
-            vec![table.into()],
-        ),
-        DatabaseBackend::MySql => (
-            "SELECT CAST(COUNT(*) AS SIGNED) AS present FROM information_schema.tables \
-             WHERE table_schema = DATABASE() AND table_name = ?",
-            vec![table.into()],
-        ),
-        _ => (
-            "SELECT COUNT(*) AS present FROM sqlite_master WHERE type = 'table' AND name = ?",
-            vec![table.into()],
-        ),
-    };
-    let row = db
-        .query_one_raw(Statement::from_sql_and_values(backend, sql, values))
-        .await?
-        .ok_or_else(|| DbError::database_operation("verification schema check returned no row"))?;
-    let present: i64 = row.try_get("", "present")?;
-    Ok(present > 0)
-}
-
 /// Builds the `verification_tokens` table.
 #[must_use]
 pub fn create_verification_tokens_table(backend: DatabaseBackend) -> TableCreateStatement {
@@ -1136,6 +1169,7 @@ pub fn create_verification_tokens_table(backend: DatabaseBackend) -> TableCreate
                 .not_null(),
         )
         .col(ColumnDef::new(Alias::new("target")).string_len(512).null())
+        .col(ColumnDef::new(Alias::new("binding")).string_len(512).null())
         .col(
             ColumnDef::new(Alias::new("attempts_left"))
                 .integer()
@@ -1264,6 +1298,7 @@ mod token {
         pub kind: String,
         pub token_hash: String,
         pub target: Option<String>,
+        pub binding: Option<String>,
         pub attempts_left: i32,
         pub issued_at: DateTimeUtc,
         pub expires_at: DateTimeUtc,
@@ -1279,7 +1314,13 @@ mod token {
         pub(super) fn into_record(self) -> Result<VerificationRecord, VerificationError> {
             Ok(VerificationRecord {
                 subject: VerificationSubject::new(self.subject)?,
-                target: self.target.map(VerificationTarget::new).transpose()?,
+                target: match self.target {
+                    Some(target) => Some(match self.binding {
+                        Some(binding) => VerificationTarget::new(target)?.with_binding(binding)?,
+                        None => VerificationTarget::new(target)?,
+                    }),
+                    None => None,
+                },
                 issued_at: self.issued_at,
                 expires_at: self.expires_at,
             })

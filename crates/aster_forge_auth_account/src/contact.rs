@@ -180,8 +180,8 @@ impl<P: AccountPorts> DeferredRequest<P> {
     ///
     /// # Errors
     ///
-    /// Returns a [`FlowError`]; the transaction rolled back, including the
-    /// cooldown start.
+    /// Returns a [`FlowError`]; the transaction did not commit (cooldown
+    /// start included) unless the error reports an unknown commit outcome.
     pub async fn run(self) -> Result<(), FlowError<P::Error>> {
         self.flows.run_deferred(self.kind, &self.email).await
     }
@@ -398,6 +398,8 @@ impl<P: AccountPorts> AccountFlows<P> {
                 if !eligible {
                     return Ok(());
                 }
+                // The token's lifetime starts after the lock wait, not before.
+                let now = self.now();
                 match kind {
                     DeferredKind::Activation | DeferredKind::PasswordReset => self
                         .issue_link_and_mail(txn, purpose, &account, email, now)
@@ -466,6 +468,44 @@ impl<P: AccountPorts> AccountFlows<P> {
             .map_err(FlowError::Ports)
     }
 
+    /// An email-change link to `new_email`, bound to the account's current
+    /// confirmed address: confirming it requires that address unchanged.
+    async fn issue_email_change_link(
+        &self,
+        txn: &DatabaseTransaction,
+        account: &AccountSnapshot<P::AccountId>,
+        new_email: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), FlowError<P::Error>> {
+        let subject = subject_of(&account.id)?;
+        let target = VerificationTarget::new(new_email)
+            .and_then(|target| target.with_binding(account.email.clone()))
+            .map_err(FlowError::Verification)?;
+        let issued = self
+            .inner
+            .store
+            .issue_link(
+                txn,
+                EMAIL_CHANGE,
+                &subject,
+                Some(&target),
+                self.inner.policy.email_change_ttl,
+                now,
+            )
+            .await?;
+        self.inner
+            .ports
+            .enqueue_mail(
+                txn,
+                AccountMail::EmailChangeConfirmation {
+                    to: new_email,
+                    secret: issued.secret(),
+                },
+            )
+            .await
+            .map_err(FlowError::Ports)
+    }
+
     fn ttl_of(&self, purpose: VerificationPurpose) -> Duration {
         let policy = &self.inner.policy;
         if purpose == ACTIVATION {
@@ -483,7 +523,8 @@ impl<P: AccountPorts> AccountFlows<P> {
     ///
     /// # Errors
     ///
-    /// Returns a [`FlowError`]; nothing was consumed.
+    /// Returns a [`FlowError`]; nothing was consumed, unless the error
+    /// reports an unknown commit outcome.
     pub async fn confirm_activation(
         &self,
         secret: &str,
@@ -506,7 +547,8 @@ impl<P: AccountPorts> AccountFlows<P> {
     ///
     /// # Errors
     ///
-    /// Returns a [`FlowError`]; nothing was consumed.
+    /// Returns a [`FlowError`]; nothing was consumed, unless the error
+    /// reports an unknown commit outcome.
     pub async fn confirm_password_reset(
         &self,
         secret: &str,
@@ -658,8 +700,6 @@ impl<P: AccountPorts> AccountFlows<P> {
         id: &P::AccountId,
         requested: Option<String>,
     ) -> Result<EmailChangeOutcome, FlowError<P::Error>> {
-        let subject = subject_of(id)?;
-        let now = self.now();
         let result: Result<EmailChangeOutcome, TxError<P::Error, Infallible>> =
             with_transaction(&self.inner.db, async |txn| {
                 let Some(account) = self
@@ -674,6 +714,10 @@ impl<P: AccountPorts> AccountFlows<P> {
                 if !account.active || !account.email_verified {
                     return Ok(EmailChangeOutcome::NotEligible);
                 }
+                // One key per account: the locked account's own id, however
+                // the caller spelled it.
+                let subject = subject_of(&account.id).map_err(TxError::Flow)?;
+                let now = self.now();
                 let new_email = match requested {
                     Some(new_email) => new_email,
                     None => match self
@@ -722,7 +766,7 @@ impl<P: AccountPorts> AccountFlows<P> {
                         .await
                         .map_err(ports_error)?;
                 } else {
-                    self.issue_link_and_mail(txn, EMAIL_CHANGE, &account, &new_email, now)
+                    self.issue_email_change_link(txn, &account, &new_email, now)
                         .await
                         .map_err(TxError::Flow)?;
                 }
@@ -741,14 +785,28 @@ impl<P: AccountPorts> AccountFlows<P> {
         &self,
         account: &P::AccountId,
     ) -> Result<Option<String>, FlowError<P::Error>> {
-        let subject = subject_of(account)?;
-        Ok(self
-            .inner
-            .store
-            .find_pending(&self.inner.db, EMAIL_CHANGE, &subject, self.now())
-            .await?
-            .and_then(|pending| pending.target)
-            .map(VerificationTarget::into_inner))
+        let result: Result<Option<String>, TxError<P::Error, Infallible>> =
+            with_transaction(&self.inner.db, async |txn| {
+                let Some(snapshot) = self
+                    .inner
+                    .ports
+                    .lock_account(txn, account)
+                    .await
+                    .map_err(ports_error)?
+                else {
+                    return Ok(None);
+                };
+                let subject = subject_of(&snapshot.id).map_err(TxError::Flow)?;
+                Ok(self
+                    .inner
+                    .store
+                    .find_pending(txn, EMAIL_CHANGE, &subject, self.now())
+                    .await?
+                    .and_then(|pending| pending.target)
+                    .map(VerificationTarget::into_inner))
+            })
+            .await;
+        result.map_err(TxError::into_flow)
     }
 
     /// Withdraws the account's pending email change. Returns whether one was
@@ -761,17 +819,20 @@ impl<P: AccountPorts> AccountFlows<P> {
         &self,
         account: &P::AccountId,
     ) -> Result<bool, FlowError<P::Error>> {
-        let subject = subject_of(account)?;
         // Under the account lock that requests and resends take, so a resend
         // cannot re-issue a link the caller just saw cancelled.
         let result: Result<bool, TxError<P::Error, Infallible>> =
             with_transaction(&self.inner.db, async |txn| {
-                let _ = self
+                let Some(snapshot) = self
                     .inner
                     .ports
                     .lock_account(txn, account)
                     .await
-                    .map_err(ports_error)?;
+                    .map_err(ports_error)?
+                else {
+                    return Ok(false);
+                };
+                let subject = subject_of(&snapshot.id).map_err(TxError::Flow)?;
                 Ok(self.inner.store.revoke(txn, EMAIL_CHANGE, &subject).await?)
             })
             .await;
@@ -787,7 +848,8 @@ impl<P: AccountPorts> AccountFlows<P> {
     ///
     /// # Errors
     ///
-    /// Returns a [`FlowError`]; nothing was consumed.
+    /// Returns a [`FlowError`]; nothing was consumed, unless the error
+    /// reports an unknown commit outcome.
     pub async fn confirm_email_change(
         &self,
         secret: &str,
@@ -821,9 +883,15 @@ impl<P: AccountPorts> AccountFlows<P> {
                     .consume_link(txn, EMAIL_CHANGE, secret, now)
                     .await?
                     .ok_or(TxError::Rollback(false))?;
-                let Some(new_email) = record.target.map(VerificationTarget::into_inner) else {
+                let Some(target) = record.target else {
                     return Err(TxError::Rollback(false));
                 };
+                // The account's confirmed address must still be the one the
+                // change was requested from.
+                if target.binding() != Some(account.email.as_str()) {
+                    return Err(TxError::Rollback(false));
+                }
+                let new_email = target.into_inner();
                 if record.subject != pending.subject || !account.active || !account.email_verified {
                     return Err(TxError::Rollback(false));
                 }
@@ -888,7 +956,7 @@ impl<P: AccountPorts> AccountFlows<P> {
         let Ok(email) = aster_forge_validation::email::normalize_email(email) else {
             return Ok(None);
         };
-        let result: Result<Option<P::AccountId>, TxError<P::Error, Infallible>> =
+        let result: Result<Option<P::AccountId>, TxError<P::Error, ()>> =
             with_transaction(&self.inner.db, async |txn| {
                 let Some(account) = self
                     .inner
@@ -901,23 +969,33 @@ impl<P: AccountPorts> AccountFlows<P> {
                 };
                 let subject = subject_of(&account.id).map_err(TxError::Flow)?;
                 let now = self.now();
-                // Consumed (or an attempt spent) before eligibility, and
-                // committed either way, so the attempt budget always holds.
-                let record = self
+                // A miss spends an attempt and is committed; a match is
+                // consumed only when the account may sign in, otherwise rolled
+                // back so the code stays usable if the account recovers.
+                let Some(record) = self
                     .inner
                     .store
                     .consume_code(txn, EMAIL_CODE, &subject, code, now)
-                    .await?;
-                let matches = record.is_some_and(|record| {
-                    record.target.as_ref().map(VerificationTarget::as_str) == Some(email.as_str())
-                });
-                Ok(
-                    (matches && account.active && account.email_verified && account.email == email)
-                        .then_some(account.id),
-                )
+                    .await?
+                else {
+                    return Ok(None);
+                };
+                let eligible = record.target.as_ref().map(VerificationTarget::as_str)
+                    == Some(email.as_str())
+                    && account.active
+                    && account.email_verified
+                    && account.email == email;
+                if !eligible {
+                    return Err(TxError::Rollback(()));
+                }
+                Ok(Some(account.id))
             })
             .await;
-        result.map_err(TxError::into_flow)
+        match result {
+            Ok(account) => Ok(account),
+            Err(TxError::Rollback(())) => Ok(None),
+            Err(TxError::Flow(error)) => Err(error),
+        }
     }
 }
 

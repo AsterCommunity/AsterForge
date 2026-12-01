@@ -354,3 +354,36 @@ fn a_bare_file_name_syncs_the_current_directory() {
     assert_eq!(parent_dir(Path::new("data/config.toml")), Path::new("data"));
     assert_eq!(parent_dir(Path::new("/etc/config.toml")), Path::new("/etc"));
 }
+
+/// A missing file with nothing to generate (every secret overridden, or none
+/// requested) is not created and needs no lock or write access.
+#[test]
+fn a_missing_file_with_nothing_to_generate_stays_missing() {
+    let dir = TestTempDir::new("generated-secrets-missing-nothing");
+    let path = dir.join("config.toml");
+    let generate = fixed("generated");
+    for secrets in [vec![mfa(&generate)], Vec::new()] {
+        let report = ensure_generated_secrets(&path, &secrets, |name| name == ENV).unwrap();
+        assert!(report.written().is_empty());
+        assert_eq!(report.content(), "");
+        assert!(!path.exists());
+        assert!(!dir.join("config.toml.lock").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_is_refused_without_blocking() {
+    let dir = TestTempDir::new("generated-secrets-fifo");
+    let path = dir.join("config.toml");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let generate = fixed("generated");
+    assert!(matches!(
+        ensure_generated_secrets(&path, &[mfa(&generate)], no_env),
+        Err(GeneratedSecretsError::NotARegularFile { .. })
+    ));
+}

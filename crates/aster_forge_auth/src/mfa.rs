@@ -75,6 +75,10 @@ pub enum MfaError {
     /// A recovery-code count outside `1..=`[`MAX_RECOVERY_CODES`].
     #[error("invalid recovery code count")]
     InvalidCount,
+    /// A provisioning-URI issuer or account label was empty or contained a
+    /// colon.
+    #[error("invalid provisioning label")]
+    InvalidLabel,
     /// Sealing or opening a secret failed.
     #[error("TOTP secret envelope failed")]
     Envelope(#[source] CryptoError),
@@ -147,15 +151,30 @@ impl TotpSecret {
     /// `issuer` (the product or site name) and `account` (what the user
     /// recognizes, such as a username) percent-encoded. Contains the secret:
     /// show it once, never log it.
-    #[must_use]
-    pub fn provisioning_uri(&self, issuer: &str, account: &str) -> Zeroizing<String> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MfaError::InvalidLabel`] when `issuer` or `account` is empty
+    /// or contains a colon, which the Key URI Format reserves as the label
+    /// separator (encoded or not).
+    pub fn provisioning_uri(
+        &self,
+        issuer: &str,
+        account: &str,
+    ) -> Result<Zeroizing<String>, MfaError> {
         use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+        if [issuer, account]
+            .iter()
+            .any(|label| label.is_empty() || label.contains(':'))
+        {
+            return Err(MfaError::InvalidLabel);
+        }
         let issuer = utf8_percent_encode(issuer, NON_ALPHANUMERIC).to_string();
         let account = utf8_percent_encode(account, NON_ALPHANUMERIC);
-        Zeroizing::new(format!(
+        Ok(Zeroizing::new(format!(
             "otpauth://totp/{issuer}:{account}?secret={}&issuer={issuer}&algorithm=SHA1&digits={TOTP_DIGITS}&period={TOTP_STEP_SECONDS}",
             self.to_base32().as_str()
-        ))
+        )))
     }
 
     /// Encrypts the secret for storage with the product's sealer (its MFA

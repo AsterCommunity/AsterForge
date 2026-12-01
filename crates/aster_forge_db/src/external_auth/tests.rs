@@ -65,7 +65,7 @@ fn pending_flow(token: &str, browser: &str) -> PendingFlowRecord {
         subject: "1001".into(),
         email: None,
         link_account: None,
-        provider_verified: false,
+        provider_email: None,
         display_name: Some("Alice".into()),
         preferred_username: Some("alice".into()),
         return_path: "/".into(),
@@ -464,4 +464,71 @@ async fn cleanup_removes_flows_expired_at_or_before_now() {
         1,
         "identities are not flows"
     );
+}
+
+/// An existing table without a column the store writes is reported with the
+/// migration that provides it, before any write.
+#[tokio::test]
+async fn a_table_missing_a_column_is_a_typed_schema_error() {
+    let db = bare_db().await;
+    let backend = db.get_database_backend();
+    db.execute(&create_external_auth_login_flows_table(backend))
+        .await
+        .unwrap();
+    db.execute(&create_external_auth_identities_table(backend))
+        .await
+        .unwrap();
+    db.execute_unprepared(
+        "CREATE TABLE external_auth_pending_flows (flow_hash TEXT PRIMARY KEY, expires_at TEXT)",
+    )
+    .await
+    .unwrap();
+    let error = ExternalAuthFlowStore::new()
+        .verify_schema(&db)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            ExternalAuthStoreError::SchemaOutdated { missing, migration }
+                if missing == "column `external_auth_pending_flows.browser_binding_hash`"
+                    && *migration == FORGE_EXTERNAL_AUTH_PENDING_FLOWS_MIGRATION
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn account_keys_must_compare_byte_for_byte() {
+    let db = db().await;
+    let store = ExternalAuthFlowStore::new();
+    for bad in ["", " 1", "1 ", "a\tb"] {
+        assert!(matches!(
+            store.list_identities(&db, bad).await,
+            Err(ExternalAuthStoreError::InvalidAccount)
+        ));
+        assert!(matches!(
+            store.insert_identity(&db, &identity(bad, "1")).await,
+            Err(ExternalAuthStoreError::InvalidAccount)
+        ));
+    }
+}
+
+/// The stored key is derived from the namespace and subject, so a stale or
+/// forged key cannot store one identity twice.
+#[tokio::test]
+async fn identity_keys_are_derived_not_trusted() {
+    let db = db().await;
+    let store = ExternalAuthFlowStore::new();
+    let mut forged = identity("2", "1001");
+    forged.identity_hash = "0".repeat(64);
+    assert_eq!(
+        store
+            .insert_identity(&db, &identity("1", "1001"))
+            .await
+            .unwrap(),
+        "1"
+    );
+    assert_eq!(store.insert_identity(&db, &forged).await.unwrap(), "1");
+    assert_eq!(store.list_identities(&db, "2").await.unwrap().len(), 0);
 }

@@ -1243,3 +1243,108 @@ async fn find_pending_reports_only_the_live_token_of_its_owner() {
         None
     );
 }
+
+/// A binding rides with the target in the record and never in the secret.
+#[tokio::test]
+async fn bindings_are_stored_with_the_target() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let bound = target("new@x").with_binding("old@x").unwrap();
+    assert!(target("a").with_binding("x".repeat(513)).is_err());
+    assert!(target("a").with_binding("a\0b").is_err());
+    let issued = store
+        .issue_link(&db, CHANGE, &subject("42"), Some(&bound), TTL, t0())
+        .await
+        .unwrap();
+    let record = store
+        .consume_link(&db, CHANGE, issued.secret(), t0())
+        .await
+        .unwrap()
+        .unwrap();
+    let stored = record.target.unwrap();
+    assert_eq!(stored.as_str(), "new@x");
+    assert_eq!(stored.binding(), Some("old@x"));
+    // A re-issue without a binding clears it.
+    let issued = store
+        .issue_link(&db, CHANGE, &subject("42"), Some(&target("n")), TTL, t0())
+        .await
+        .unwrap();
+    let record = store
+        .find_link(&db, CHANGE, issued.secret(), t0())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.target.unwrap().binding(), None);
+}
+
+#[tokio::test]
+async fn a_table_missing_a_column_is_a_typed_schema_error() {
+    let db = bare_db().await;
+    db.execute_unprepared(
+        "CREATE TABLE verification_tokens (purpose TEXT, subject TEXT, kind TEXT, \
+         token_hash TEXT, target TEXT, attempts_left INTEGER, issued_at TEXT, \
+         expires_at TEXT, consumed_at TEXT)",
+    )
+    .await
+    .unwrap();
+    db.execute(&create_verification_cooldowns_table(
+        db.get_database_backend(),
+    ))
+    .await
+    .unwrap();
+    let error = VerificationStore::new()
+        .verify_schema(&db)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            VerificationError::SchemaOutdated { missing, migration }
+                if missing == "column `verification_tokens.binding`"
+                    && *migration == FORGE_VERIFICATION_TOKENS_MIGRATION
+        ),
+        "{error:?}"
+    );
+}
+
+/// A re-issue that drew the same code between a consumer's read and its
+/// update is not consumed with the old record's target.
+#[tokio::test]
+async fn a_reissued_identical_code_is_not_consumed_by_a_stale_read() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let flow = subject("flow-1");
+    let policy = VerificationCodePolicy::new(6, 3, TTL).unwrap();
+    let code = store
+        .issue_code(&db, LOGIN_CODE, &flow, Some(&target("old@x")), policy, t0())
+        .await
+        .unwrap()
+        .into_secret();
+    let scenario = Scenario::new();
+    let after_read = scenario.arm("verification.consume.after_read").unwrap();
+    let consumer = scenario.spawn("consumer", {
+        let (db, store, flow, code) = (db.clone(), store.clone(), flow.clone(), code.clone());
+        async move {
+            store
+                .consume_code(&db, LOGIN_CODE, &flow, &code, t0())
+                .await
+        }
+    });
+    let paused = after_read.reached().await.unwrap();
+    // The re-issue drew the same code: same hash, new issue time and target.
+    db.execute_raw(Statement::from_sql_and_values(
+        db.get_database_backend(),
+        "UPDATE verification_tokens SET target = ?, issued_at = ?",
+        ["new@x".into(), (t0() + secs(1)).into()],
+    ))
+    .await
+    .unwrap();
+    paused.release();
+    assert_eq!(consumer.join().await.unwrap().unwrap(), None);
+    let record = store
+        .consume_code(&db, LOGIN_CODE, &flow, &code, t0() + secs(2))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.target, Some(target("new@x")));
+}

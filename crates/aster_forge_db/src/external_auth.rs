@@ -26,7 +26,7 @@ use sea_orm::sea_query::{
 };
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, EntityTrait, QueryFilter, QueryOrder,
-    Set, Statement,
+    Set,
 };
 
 use crate::DbError;
@@ -56,6 +56,60 @@ pub const FORGE_EXTERNAL_AUTH_PENDING_FLOWS_MIGRATION: &str =
 /// Name of the Forge migration that creates `external_auth_identities`.
 pub const FORGE_EXTERNAL_AUTH_IDENTITIES_MIGRATION: &str =
     "forge_m20261202_000304_external_auth_identities";
+
+const LOGIN_FLOW_COLUMNS: &[&str] = &[
+    "state_hash",
+    "browser_binding_hash",
+    "provider_key",
+    "nonce",
+    "pkce_verifier",
+    "redirect_uri",
+    "return_path",
+    "created_at",
+    "expires_at",
+    "consumed_at",
+];
+const PENDING_FLOW_COLUMNS: &[&str] = &[
+    "flow_hash",
+    "browser_binding_hash",
+    "provider_key",
+    "identity_namespace",
+    "subject",
+    "email",
+    "link_account",
+    "provider_email",
+    "display_name",
+    "preferred_username",
+    "return_path",
+    "created_at",
+    "expires_at",
+    "consumed_at",
+];
+const IDENTITY_COLUMNS: &[&str] = &[
+    "identity_hash",
+    "account",
+    "provider_key",
+    "identity_namespace",
+    "subject",
+    "email_snapshot",
+    "display_name_snapshot",
+    "created_at",
+    "updated_at",
+    "last_login_at",
+];
+
+/// Rejects account keys the stores cannot compare byte for byte on every
+/// backend.
+fn checked_account(account: &str) -> Result<&str, ExternalAuthStoreError> {
+    if account.is_empty()
+        || account.len() > 191
+        || account.trim() != account
+        || account.chars().any(char::is_control)
+    {
+        return Err(ExternalAuthStoreError::InvalidAccount);
+    }
+    Ok(account)
+}
 
 /// Longest stored redirect URI or return path, in bytes.
 pub const MAX_EXTERNAL_AUTH_URL_LEN: usize = 2048;
@@ -113,10 +167,10 @@ pub struct PendingFlowRecord {
     /// The account a pending link was offered to; only that account may
     /// complete it.
     pub link_account: Option<String>,
-    /// Whether the provider asserted a verified address for this identity
-    /// when the flow started (evidence for a `require_email_verified`
-    /// policy; a mailed link or a password is not).
-    pub provider_verified: bool,
+    /// The address the provider asserted as verified when the flow started:
+    /// the evidence a `require_email_verified` or domain policy is checked
+    /// against later (a mailed link or a password is not provider evidence).
+    pub provider_email: Option<String>,
     /// Display name reported by the provider.
     pub display_name: Option<String>,
     /// Preferred username reported by the provider.
@@ -130,7 +184,8 @@ pub struct PendingFlowRecord {
 /// A linked identity, as stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdentityRecord {
-    /// The identity's stable id ([`identity_hash`]).
+    /// The identity's stable id ([`identity_hash`]); derived from the
+    /// namespace and subject when stored, whatever the caller sets.
     pub identity_hash: String,
     /// The account it links to (the product's id as a string).
     pub account: String,
@@ -164,18 +219,23 @@ pub fn identity_hash(identity_namespace: &str, subject: &str) -> String {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ExternalAuthStoreError {
-    /// The database lacks a Forge-owned external-auth table.
+    /// The database lacks a Forge-owned external-auth table or column.
     #[error(
-        "external auth schema is missing table `{table}`; register \
+        "external auth schema is missing {missing}; register \
          aster_forge_db_migration::forge_migrations() in the product Migrator and run \
          migration `{migration}`"
     )]
     SchemaOutdated {
-        /// The missing table.
-        table: &'static str,
-        /// Name of the Forge migration that creates it.
+        /// What is missing, such as ``table `external_auth_identities` ``.
+        missing: String,
+        /// Name of the Forge migration that provides it.
         migration: &'static str,
     },
+    /// An account key was empty, longer than 191 bytes, or had surrounding
+    /// whitespace or control characters (`MySQL`'s binary collation ignores
+    /// trailing spaces, so such keys could match another account's rows).
+    #[error("invalid external auth account key")]
+    InvalidAccount,
     /// A database operation failed.
     #[error(transparent)]
     Database(#[from] DbError),
@@ -214,22 +274,35 @@ impl ExternalAuthFlowStore {
         if self.schema_verified.load(Ordering::Acquire) {
             return Ok(());
         }
-        for (table, migration) in [
+        for (table, migration, columns) in [
             (
                 EXTERNAL_AUTH_LOGIN_FLOWS_TABLE,
                 FORGE_EXTERNAL_AUTH_LOGIN_FLOWS_MIGRATION,
+                LOGIN_FLOW_COLUMNS,
             ),
             (
                 EXTERNAL_AUTH_PENDING_FLOWS_TABLE,
                 FORGE_EXTERNAL_AUTH_PENDING_FLOWS_MIGRATION,
+                PENDING_FLOW_COLUMNS,
             ),
             (
                 EXTERNAL_AUTH_IDENTITIES_TABLE,
                 FORGE_EXTERNAL_AUTH_IDENTITIES_MIGRATION,
+                IDENTITY_COLUMNS,
             ),
         ] {
-            if !table_exists(db, table).await? {
-                return Err(ExternalAuthStoreError::SchemaOutdated { table, migration });
+            let missing = crate::schema_check::missing_columns(db, table, columns).await?;
+            if missing.len() == columns.len() {
+                return Err(ExternalAuthStoreError::SchemaOutdated {
+                    missing: format!("table `{table}`"),
+                    migration,
+                });
+            }
+            if let Some(column) = missing.first() {
+                return Err(ExternalAuthStoreError::SchemaOutdated {
+                    missing: format!("column `{table}.{column}`"),
+                    migration,
+                });
             }
         }
         self.schema_verified.store(true, Ordering::Release);
@@ -324,7 +397,7 @@ impl ExternalAuthFlowStore {
             subject: Set(flow.subject),
             email: Set(flow.email),
             link_account: Set(flow.link_account),
-            provider_verified: Set(flow.provider_verified),
+            provider_email: Set(flow.provider_email),
             display_name: Set(flow.display_name),
             preferred_username: Set(flow.preferred_username),
             return_path: Set(flow.return_path),
@@ -384,6 +457,7 @@ impl ExternalAuthFlowStore {
         now: DateTime<Utc>,
     ) -> Result<bool, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
+        let account = checked_account(account)?;
         let now = micros(now);
         let live = || {
             Condition::all()
@@ -470,9 +544,13 @@ impl ExternalAuthFlowStore {
         record: &IdentityRecord,
     ) -> Result<String, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
+        let account = checked_account(&record.account)?;
+        // The key is always derived here, so no caller can store one
+        // identity under two keys.
+        let key = identity_hash(&record.identity_namespace, &record.subject);
         identity::Entity::insert(identity::ActiveModel {
-            identity_hash: Set(record.identity_hash.clone()),
-            account: Set(record.account.clone()),
+            identity_hash: Set(key.clone()),
+            account: Set(account.to_string()),
             provider_key: Set(record.provider_key.clone()),
             identity_namespace: Set(record.identity_namespace.clone()),
             subject: Set(record.subject.clone()),
@@ -485,8 +563,11 @@ impl ExternalAuthFlowStore {
         .on_conflict_do_nothing_on([identity::Column::IdentityHash])
         .exec(db)
         .await?;
-        identity::Entity::find_by_id(record.identity_hash.clone())
-            .one(db)
+        // A locking read sees the row another transaction committed even under
+        // MySQL's repeatable read, where a plain read could use a snapshot
+        // taken before it and miss the winner.
+        identity::Entity::find_by_id(key)
+            .one_for_update(db)
             .await?
             .map(|row| row.account)
             .ok_or_else(|| {
@@ -512,6 +593,7 @@ impl ExternalAuthFlowStore {
         now: DateTime<Utc>,
     ) -> Result<bool, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
+        let account = checked_account(account)?;
         let now = micros(now);
         let touched = identity::Entity::update_many()
             .col_expr(
@@ -542,6 +624,7 @@ impl ExternalAuthFlowStore {
         account: &str,
     ) -> Result<Vec<IdentityRecord>, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
+        let account = checked_account(account)?;
         Ok(identity::Entity::find()
             .filter(identity::Column::Account.eq(account))
             .order_by_asc(identity::Column::CreatedAt)
@@ -566,6 +649,7 @@ impl ExternalAuthFlowStore {
         identity_hash: &str,
     ) -> Result<bool, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
+        let account = checked_account(account)?;
         Ok(identity::Entity::delete_many()
             .filter(identity::Column::Account.eq(account))
             .filter(identity::Column::IdentityHash.eq(identity_hash))
@@ -587,6 +671,7 @@ impl ExternalAuthFlowStore {
         account: &str,
     ) -> Result<u64, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
+        let account = checked_account(account)?;
         Ok(identity::Entity::delete_many()
             .filter(identity::Column::Account.eq(account))
             .exec(db)
@@ -622,33 +707,6 @@ impl ExternalAuthFlowStore {
 fn micros(time: DateTime<Utc>) -> DateTime<Utc> {
     use chrono::SubsecRound as _;
     time.trunc_subsecs(6)
-}
-
-async fn table_exists<C: ConnectionTrait>(
-    db: &C,
-    table: &str,
-) -> Result<bool, ExternalAuthStoreError> {
-    let backend = db.get_database_backend();
-    let sql = match backend {
-        DatabaseBackend::Postgres => {
-            "SELECT CAST(CASE WHEN to_regclass($1::text) IS NULL THEN 0 ELSE 1 END AS BIGINT) AS present"
-        }
-        DatabaseBackend::MySql => {
-            "SELECT CAST(COUNT(*) AS SIGNED) AS present FROM information_schema.tables \
-             WHERE table_schema = DATABASE() AND table_name = ?"
-        }
-        _ => "SELECT COUNT(*) AS present FROM sqlite_master WHERE type = 'table' AND name = ?",
-    };
-    let row = db
-        .query_one_raw(Statement::from_sql_and_values(
-            backend,
-            sql,
-            vec![table.into()],
-        ))
-        .await?
-        .ok_or_else(|| DbError::database_operation("external auth schema check returned no row"))?;
-    let present: i64 = row.try_get("", "present")?;
-    Ok(present > 0)
 }
 
 fn utc(backend: DatabaseBackend, column: &str) -> ColumnDef {
@@ -731,12 +789,7 @@ pub fn create_external_auth_pending_flows_table(backend: DatabaseBackend) -> Tab
         .col(text("subject", 512).not_null())
         .col(text("email", 320).null())
         .col(key(backend, "link_account", 191).null())
-        .col(
-            ColumnDef::new(Alias::new("provider_verified"))
-                .boolean()
-                .not_null()
-                .default(false),
-        )
+        .col(text("provider_email", 320).null())
         .col(text("display_name", 255).null())
         .col(text("preferred_username", 255).null())
         .col(text("return_path", 2048).not_null())
@@ -841,7 +894,7 @@ mod pending {
         pub subject: String,
         pub email: Option<String>,
         pub link_account: Option<String>,
-        pub provider_verified: bool,
+        pub provider_email: Option<String>,
         pub display_name: Option<String>,
         pub preferred_username: Option<String>,
         pub return_path: String,
@@ -865,7 +918,7 @@ mod pending {
                 subject: self.subject,
                 email: self.email,
                 link_account: self.link_account,
-                provider_verified: self.provider_verified,
+                provider_email: self.provider_email,
                 display_name: self.display_name,
                 preferred_username: self.preferred_username,
                 return_path: self.return_path,

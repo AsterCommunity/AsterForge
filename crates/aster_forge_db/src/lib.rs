@@ -39,6 +39,8 @@ pub mod runtime_lease;
 pub mod scheduled_task;
 #[doc(hidden)]
 pub mod schema;
+#[cfg(any(feature = "verification", feature = "external-auth-flows"))]
+mod schema_check;
 pub mod search_query;
 pub mod sort;
 #[cfg(feature = "system-config")]

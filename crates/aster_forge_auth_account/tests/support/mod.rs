@@ -60,6 +60,7 @@ pub struct SqlitePorts {
     pub registration_open: AtomicBool,
     /// Seconds the clock jumps while `lock_account` "waits" for its lock.
     pub lock_wait_seconds: AtomicI64,
+    pub change_email_calls: AtomicUsize,
     clock: Option<TestClock>,
 }
 
@@ -69,7 +70,15 @@ impl SqlitePorts {
             calls: AtomicUsize::new(0),
             registration_open: AtomicBool::new(true),
             lock_wait_seconds: AtomicI64::new(0),
+            change_email_calls: AtomicUsize::new(0),
             clock: None,
+        }
+    }
+
+    /// Simulates waiting for a row lock by moving the clock.
+    fn wait_for_lock(&self) {
+        if let Some(clock) = &self.clock {
+            clock.advance(self.lock_wait_seconds.load(Ordering::SeqCst));
         }
     }
 
@@ -121,6 +130,7 @@ impl AccountPorts for SqlitePorts {
         email: &str,
     ) -> Result<Option<AccountSnapshot<i64>>, DbErr> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.wait_for_lock();
         Self::snapshot(
             txn,
             "SELECT id, email, email_verified, active FROM accounts WHERE email = ?",
@@ -135,9 +145,7 @@ impl AccountPorts for SqlitePorts {
         id: &i64,
     ) -> Result<Option<AccountSnapshot<i64>>, DbErr> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        if let Some(clock) = &self.clock {
-            clock.advance(self.lock_wait_seconds.load(Ordering::SeqCst));
-        }
+        self.wait_for_lock();
         Self::snapshot(
             txn,
             "SELECT id, email, email_verified, active FROM accounts WHERE id = ?",
@@ -180,6 +188,7 @@ impl AccountPorts for SqlitePorts {
         new_email: &str,
     ) -> Result<EmailChangeApplied, DbErr> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.change_email_calls.fetch_add(1, Ordering::SeqCst);
         match txn
             .execute_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
@@ -295,7 +304,9 @@ impl ExternalAccountPorts for SqlitePorts {
 pub struct Product {
     pub db: DatabaseConnection,
     pub flows: AccountFlows<SqlitePorts>,
-    pub external: ExternalAccountFlows<SqlitePorts>,
+    pub external: ExternalAccountFlows<SqlitePorts, aster_forge_auth::FixedClock>,
+    /// The verifier local sign-in would use; the external kernel shares it.
+    pub credentials: CredentialVerifier<aster_forge_auth::FixedClock>,
     pub clock: TestClock,
 }
 
@@ -346,18 +357,19 @@ pub async fn product_with(policy: AccountFlowPolicy) -> Product {
         db.execute(&statement).await.unwrap();
     }
     let clock = TestClock::new();
-    // The kernel's verifier uses the system clock; fresh buckets make it deterministic.
-    let backoff = LoginBackoff::new(
+    let backoff = LoginBackoff::with_clock(
         Arc::new(aster_forge_cache::MemoryCache::new(3_600)),
         "test:login",
         LoginBackoffPolicy::new(3, 900, 2, 60).unwrap(),
+        aster_forge_auth::FixedClock::new(t0().timestamp()),
     );
+    let credentials = CredentialVerifier::new(cheap_hasher(), backoff)
+        .await
+        .unwrap();
     let external = ExternalAccountFlows::with_clock(
         db.clone(),
         SqlitePorts::with_clock(clock.clone()),
-        CredentialVerifier::new(cheap_hasher(), backoff)
-            .await
-            .unwrap(),
+        credentials.clone(),
         ExternalFlowPolicy::default(),
         {
             let clock = clock.clone();
@@ -380,6 +392,7 @@ pub async fn product_with(policy: AccountFlowPolicy) -> Product {
         db,
         flows,
         external,
+        credentials,
         clock,
     }
 }

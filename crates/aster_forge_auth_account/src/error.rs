@@ -5,7 +5,13 @@ use aster_forge_auth::PasswordWorkError;
 use aster_forge_db::DbError;
 use aster_forge_db::verification::VerificationError;
 
-/// Infrastructure failures of a flow. The flow's transaction rolled back.
+/// Infrastructure failures of a flow.
+///
+/// The flow's transaction did not commit, with one exception:
+/// [`FlowError::Database`] carrying a commit whose outcome is unknown
+/// (`DbError::commit_outcome_is_unknown`), where the commit may have taken
+/// effect (a password set, a token consumed). Treat that as "maybe applied":
+/// do not report the action as not done, and let the user retry or re-check.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum FlowError<E> {
@@ -15,7 +21,9 @@ pub enum FlowError<E> {
     /// The verification store failed.
     #[error(transparent)]
     Verification(VerificationError),
-    /// A transaction could not begin, commit or roll back.
+    /// A database operation failed: a statement, or a transaction that could
+    /// not begin, commit or roll back (see the type docs for an unknown
+    /// commit outcome).
     #[error(transparent)]
     Database(DbError),
     /// Hashing a new password failed.
