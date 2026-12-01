@@ -7,6 +7,7 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use aster_forge_db::lock::LockingSelect;
 use aster_forge_db::runtime_lease::{
     Entity, RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError,
     check_runtime_lease_fence,
@@ -20,7 +21,7 @@ use aster_forge_test::{
     mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
 };
 use chrono::{DateTime, Utc};
-use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
+use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, Statement};
 use tokio::sync::Notify;
 
 const LEASE: &str = "forge.lease.test";
@@ -240,6 +241,85 @@ async fn assert_one_winner_for_same_owner_reacquire(db: &DatabaseConnection) {
             .collect();
         assert_generations_unique_and_stored(db, winners).await;
     }
+}
+
+/// Deterministic same-owner race on `PostgreSQL`: a holder locks the lease
+/// row, so both contenders read generation 1 (plain reads are not blocked)
+/// and then queue their compare-and-set `UPDATE` behind the lock. The probe
+/// confirms both are blocked by the holder's own connection before it
+/// commits. Exactly one may win; the other re-evaluates
+/// `generation = 1`, matches nothing and stays standby. The second waiter
+/// queues behind the first one's tuple lock, so the probe counts every
+/// blocked session in this test's private database rather than only those
+/// blocked directly by the holder.
+///
+/// `MySQL` cannot be staged this way: its `INSERT` duplicate check takes a
+/// shared lock and blocks before the read, so the contenders would proceed
+/// in arbitrary order after the release.
+async fn assert_same_owner_contenders_reading_one_generation_have_one_winner(
+    db: &DatabaseConnection,
+) {
+    reset(db).await;
+    let store = RuntimeLeaseDbStore::new(db.clone());
+    acquire(&store, "node-a", Utc::now(), 30).await;
+    let locked = Notify::new();
+    let release_holder = Notify::new();
+
+    let holder = with_transaction(db, async |txn| {
+        Entity::find_by_id(LEASE.to_string())
+            .one_for_update(txn)
+            .await
+            .map_err(DbError::from)?
+            .ok_or_else(|| DbError::database_operation("lease row missing"))?;
+        locked.notify_one();
+        release_holder.notified().await;
+        Ok::<_, DbError>(())
+    });
+    let contenders = async {
+        locked.notified().await;
+        let blocked_sql = "SELECT COUNT(*)::bigint FROM pg_stat_activity \
+                           WHERE datname = current_database() \
+                           AND cardinality(pg_blocking_pids(pid)) > 0";
+        let now = Utc::now();
+        let first = acquire(&store, "node-a", now, 30);
+        let second = acquire(&store, "node-a", now, 30);
+        let both = async { tokio::join!(first, second) };
+        tokio::pin!(both);
+        loop {
+            let blocked = async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                scalar(db, blocked_sql).await >= 2
+            };
+            tokio::select! {
+                result = &mut both => {
+                    panic!("a contender finished while the row lock was held: {result:?}")
+                }
+                blocked = blocked => if blocked { break; }
+            }
+        }
+        release_holder.notify_one();
+        both.await
+    };
+    let (holder, (first, second)) = tokio::time::timeout(COORDINATION_TIMEOUT, async {
+        tokio::join!(holder, contenders)
+    })
+    .await
+    .expect("coordinated race should finish");
+    holder.expect("holder commits");
+
+    let winners: Vec<i64> = [first, second]
+        .into_iter()
+        .filter_map(|result| match result {
+            RuntimeLeaseAcquire::Acquired { generation } => Some(generation),
+            RuntimeLeaseAcquire::Standby { .. } => None,
+        })
+        .collect();
+    assert_eq!(
+        winners,
+        vec![2],
+        "both read generation 1; only one CAS may land"
+    );
+    assert_generations_unique_and_stored(db, winners).await;
 }
 
 /// Winners must hold distinct, consecutive generations starting at 2, and
@@ -491,6 +571,7 @@ async fn postgres_runtime_lease_generations_and_fencing() {
     assert_generations_and_stale_writes(&db).await;
     assert_one_winner_per_takeover(&db).await;
     assert_one_winner_for_same_owner_reacquire(&db).await;
+    assert_same_owner_contenders_reading_one_generation_have_one_winner(&db).await;
     assert_takeover_and_renewal_exclude_each_other(&db).await;
     assert_schema_check_follows_search_path(&db, database.url()).await;
     assert_takeover_waits_for_open_guarded_transaction(
