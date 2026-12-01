@@ -65,9 +65,10 @@
   sync the workspace pin and `Cargo.lock`. No other in-workspace crate depends
   on either.
 - **DB crate release intent (alpha.7)** — Advance `aster_forge_db` from
-  `0.1.0-alpha.6` to `0.1.0-alpha.7` for the structured system config errors
-  and sync the workspace pin and `Cargo.lock`. `aster_forge_audit` is affected
-  through its exact database pin but keeps its version in this change.
+  `0.1.0-alpha.6` to `0.1.0-alpha.7` for the structured system config errors,
+  and `aster_forge_audit` from `0.1.0-alpha.6` to `0.1.0-alpha.7` because it
+  pins the database crate exactly, so products never mix two `aster_forge_db`
+  versions. Pins and `Cargo.lock` are synced with `forge-release sync`.
 - **Actix rate limiting (breaking)** — Replace the GPL-licensed `actix-governor`
   adapter with Forge's `governor`-backed `RateLimitKeyExtractor`, shared
   `RateLimiterConfig` and Actix middleware. Migrate callers to the new helper
