@@ -23,7 +23,49 @@ aster_forge_db = "=0.1.0-alpha.7"
 
 Default features: none.
 
-Available features: `all`, `audit-log`, `database-container-tests`, `mail-outbox`, `runtime-component`, `runtime-lease`, `scheduled-task`, `system-config`. Select features according to the integration documentation.
+Available features: `all`, `audit-log`, `database-container-tests`, `mail-outbox`, `runtime-component`, `runtime-lease`, `scheduled-task`, `system-config`, `test-support`. Select features according to the integration documentation.
+
+## Race tests with pause points
+
+Mark the step a race depends on with `pause_point!`. Unless `test-support` is
+enabled, which products do for tests only, it expands to a compile-time check
+that the name is a string and leaves no runtime code:
+
+```toml
+[dev-dependencies]
+aster_forge_db = { version = "=0.1.0-alpha.7", features = ["test-support"] }
+```
+
+```rust,ignore
+async fn refresh(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, user: i64) -> Result<()> {
+    let group = read_group(&db, user).await?;
+    aster_forge_db::pause_point!("policy_snapshot.after_read");
+    snapshot.set(user, group);
+    Ok(())
+}
+```
+
+A test then forces the order it wants to check:
+
+```rust,ignore
+use aster_forge_db::interleave::Scenario;
+
+let scenario = Scenario::new();
+let after_read = scenario.arm("policy_snapshot.after_read")?;
+let a = scenario.spawn("a", refresh(db.clone(), snapshot.clone(), user));
+let a_paused = after_read.reached().await?; // A has read g1
+change_group(&db, "g2").await;
+after_read.pass(1); // B goes straight through
+scenario.spawn("b", refresh(db.clone(), snapshot.clone(), user)).join().await??;
+a_paused.release();
+a.join().await??;
+assert_eq!(snapshot.get(user), Some("g1")); // the stale overwrite, reproduced
+```
+
+Points pause only tasks spawned by the scenario that armed them. The test's
+waits (`reached`, `join`) are bounded by a timeout whose error names the point
+or task; a paused task waits for the test. `join` reports cancellation and
+panics. The scenario composes with `transaction::test_support::fail_commit`.
 
 ## Documentation
 

@@ -914,6 +914,128 @@ let error = transaction::with_effects(db, effects, async |txn, effects| {
 // 断言：缓存已失效（may_have_committed），对象未删除（!is_committed）
 ```
 
+### 交错测试（pause points）
+
+模块：`interleave`（`Scenario`、`PausePoint`、`Paused`、`ScenarioTask`），宏：`pause_point!`
+
+竞态缺陷（读后写覆盖新快照、并发 claim、延迟递减复活旧代数）都依赖「A 停在两步之间、B 跑完」这一种交错。
+不要用 sleep 碰运气：在生产代码里给这一步起名，测试里把交错固定下来。
+
+```rust,ignore
+async fn refresh(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, user: i64) -> Result<(), DbError> {
+    let group = read_group(&db, user).await?;
+    aster_forge_db::pause_point!("policy_snapshot.after_read");
+    snapshot.set(user, group);
+    Ok(())
+}
+```
+
+- **零成本**：不开 `test-support` 时宏只展开为编译期的点名类型检查（一个匿名 `const`，块的值为 `()`），release
+  构建里没有任何代码、符号或依赖，`pause_point!(42)` 在任何构建里都编译失败；开启后只多一次
+  task-local 查询。产品照 `fail_commit` 的方式只在 `[dev-dependencies]` 里开 feature，`cargo build --release`
+  不会带上它。名字必须是字符串字面量；宏只能写在 async 函数或 async 块里（开启后的展开会 `.await`）。
+- **作用域**：没有全局注册表。`Scenario::spawn` 在 Tokio task-local 上下文里运行 future，暂停点通过这个上下文
+  找到所属场景。不属于任何场景的任务、或场景没有 arm 的点，都直接返回，所以并行运行的测试即使用同名暂停点
+  也互不影响。上下文跟随 future（嵌套调用、`join!`、`select!` 都算），但**不会**跨越 `tokio::spawn`、
+  `spawn_blocking` 或线程：被测操作自己 spawn 的子任务里的暂停点是 no-op，需要暂停时由测试通过场景 spawn
+  这段操作。
+- **超时**：测试侧的等待（`reached()`、`join()`）受场景超时约束（默认 `DEFAULT_TIMEOUT` = 10 秒，
+  `with_timeout` 可改），需要 Tokio 时间驱动（`#[tokio::test]` 默认开启）。`reached()` 超时返回 `NotReached`；
+  `join()` 超时返回 `TaskTimeout`：先 abort 任务，再最多等一个超时窗口让 future 被 drop，`dropped` 字段说明是否
+  已 drop。只有 `dropped: true` 时任务持有的资源才已释放；在一次 poll 里阻塞、不让出的任务无法被 drop，报告
+  `false`。两者都写明
+  点名或任务名，并列出此刻停在哪些点上的任务。停住的任务本身没有超时，它一直等测试放行。
+  没有仍在运行的场景任务时 `reached()` 立即返回 `Unreachable`，不等超时。
+- **释放与生命周期**：`reached()` 按到达顺序认领下一次暂停，返回的 `Paused` 在 `release()` 或被 drop 时放行。
+  `pass(n)` 让接下来 n 次命中直接通过（先放行已停住但未认领的命中），可以在命中发生之前调用。
+  `disarm()` 或 drop `PausePoint` 后，新命中直接通过、未认领的命中被放行，已认领的仍等它的 `Paused`；
+  之后可以重新 `arm`，命中编号从 1 开始。drop `ScenarioTask` 会 abort 任务，不会留下停住的任务。
+- **失败**：`abort()` 或 drop `ScenarioTask` 立即把任务标为已取消，它的命中不再被 `reached()` 认领（Tokio 要到
+  下一次 poll 才真正 drop future）；`join()` 返回 `TaskCancelled`。panic 的任务返回 `TaskPanicked` 并带 panic
+  消息，其他停住的任务继续等待测试放行，不会死锁。`reached()` 只说明「没有任务还能到达」（`Unreachable`），
+  要区分正常结束、取消和 panic，检查 `join()` 的结果。错误都是结构化变体，不要按消息文本判断。
+- **`select!`**：暂停只挡住到达暂停点的那个 future。暂停点在 `select!` 的某个分支里、而另一个分支先完成时，
+  该分支被 drop，任务继续执行，即使测试还持有 `Paused`。要求任务在放行前不能前进时，把暂停点放在操作的顺序路径上。
+
+#### 示例：读后写覆盖快照
+
+下面两个测试对应 AsterDrive#799 的策略组快照回写，完整代码在
+`crates/aster_forge_db/src/interleave/tests/snapshot_race.rs`。
+
+不加串行化时，A 读到旧值后停住，B 读到新值并写入，A 再写回旧值：
+
+```rust,ignore
+let scenario = Scenario::new();
+let after_read = scenario.arm("policy_snapshot.after_read")?;
+
+let a = scenario.spawn("a", refresh(db.clone(), snapshot.clone(), USER));
+let a_paused = after_read.reached().await?; // A 已读到 g1
+change_group(&db, "g2").await;
+after_read.pass(1); // B 不在同一个点停下
+scenario.spawn("b", refresh(db.clone(), snapshot.clone(), USER)).join().await??;
+assert_eq!(snapshot.get(USER).as_deref(), Some("g2"));
+
+a_paused.release();
+a.join().await??;
+assert_eq!(snapshot.get(USER).as_deref(), Some("g1")); // 竞态复现：数据库已是 g2，快照却是旧值
+```
+
+按用户加锁后，读和写都在锁内，B 在 A 写完之前读不到数据。`lock_contended` 标出「锁已被占用、即将等待」的路径，
+测试由此观察到 B 确实在等 A 的锁，再验证最终值：
+
+```rust,ignore
+async fn refresh_serialized(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, locks: Arc<KeyLocks>, user: i64) -> Result<(), DbError> {
+    let lock = locks.for_key(user);
+    let _serialized = if let Ok(guard) = lock.try_lock() {
+        guard
+    } else {
+        aster_forge_db::pause_point!("policy_snapshot.lock_contended");
+        lock.lock().await
+    };
+    let group = read_group(&db, user).await?;
+    aster_forge_db::pause_point!("policy_snapshot.after_read");
+    snapshot.set(user, group);
+    Ok(())
+}
+
+let a = scenario.spawn("a", refresh_serialized(db.clone(), snapshot.clone(), locks.clone(), USER));
+let a_paused = after_read.reached().await?; // A 持锁，已读到 g1
+change_group(&db, "g2").await;
+let contended = scenario.arm("policy_snapshot.lock_contended")?;
+let b = scenario.spawn("b", refresh_serialized(db.clone(), snapshot.clone(), locks.clone(), USER));
+// B 发现锁被 A 占用：竞态顺序已不可能。去掉锁后 B 不会走这条路径，这里以点名
+// `policy_snapshot.lock_contended` 的 NotReached 失败
+contended.reached().await?.release();
+assert_eq!(after_read.hits(), 1); // B 还没读
+
+a_paused.release();
+a.join().await??;
+let b_paused = after_read.reached().await?; // B 在 A 写完后才读到 g2
+b_paused.release();
+b.join().await??;
+assert_eq!(snapshot.get(USER).as_deref(), Some("g2"));
+```
+
+生产实现里按 key 的锁表要有淘汰或上限，示例为了简洁没有写。
+
+#### 与 `fail_commit` 组合
+
+`fail_commit` 固定「提交结果未知」，暂停点固定之后的交错。例如 A 的提交结果未知、在对账前停住，B 抢先提交同一行，
+A 对账时必须按自己的 token 判断，而不是看到行存在就认为自己成功
+（`crates/aster_forge_db/src/interleave/tests/commit_outcome.rs`）：
+
+```rust,ignore
+let claimed = transaction::with_effects(&db, effects, async |txn, _effects| {
+    insert_claim(txn, token).await?;
+    transaction::test_support::fail_commit(txn).await
+})
+.await;
+if let Err(error) = &claimed && error.commit_outcome_is_unknown() {
+    aster_forge_db::pause_point!("claim.before_reconcile");
+    // 重新读取并按 token 对账
+}
+```
+
 ### 读快照
 
 模块：`transaction`（`with_read_snapshot`、`begin_read_snapshot`）
@@ -1025,6 +1147,8 @@ WARN 记录边界失败及 future drop；drop 不推断取消来源、不宣称�
   数据库错误，并且非数据库错误不会进入重试。
 - shutdown 测试要确认 `DbHandles::close()` 被调用或错误被记录。
 - 提交副作用测试覆盖三种结局、回调失败前已登记的副作用、future 被取消时的 WARN，以及结果未知不重试。
+- 竞态修复用 `pause_point!` 和 `interleave::Scenario` 固定交错，并同时保留「未修复时复现」和「修复后通过」
+  的测试，不用 sleep 制造竞态。
 - 读快照与加锁读取在 PostgreSQL/MySQL 上用 `database-container-tests` 真实验证：快照看不到并发提交，
   `FOR UPDATE` 阻塞并发写者，SERIALIZABLE 下提交时的 `40001` 被识别为已回滚。
 

@@ -31,6 +31,21 @@
   PostgreSQL COMMIT fail through a deferred foreign key so products can test
   their effects and error handling for an unknown commit outcome without
   changing repository signatures.
+- **Deterministic interleavings for race tests** — `pause_point!("name")`
+  marks a step in async production code where a race test can stop an
+  operation. Without the `test-support` feature it expands to a compile-time
+  name check only, so release builds contain no code and gain no dependency.
+  With the feature, `interleave::Scenario` arms points, spawns labelled tasks, waits until a task
+  is paused at a point (`PausePoint::reached`), lets other hits through
+  (`pass`) and releases the paused one, so a test can force "A reads, B writes,
+  A writes" instead of relying on sleeps. Points are scoped to the scenario
+  through a Tokio task-local, so parallel tests never see each other's points.
+  The test's waits (`reached`, `join`) are bounded and fail with an error
+  naming the point or task and listing the paused tasks; a paused task itself
+  waits for the test. `reached` fails at once when no task is running, and
+  `join` tells completion, cancellation (`TaskCancelled`) and panics
+  (`TaskPanicked` with the message) apart. Composes with `fail_commit` for
+  "unknown commit outcome, then a concurrent write" scenarios.
 - **Read snapshots** — `transaction::with_read_snapshot` /
   `begin_read_snapshot` run several reads against one committed snapshot
   (`REPEATABLE READ READ ONLY` on PostgreSQL/MySQL, a WAL read transaction on
@@ -125,7 +140,8 @@
   sync the workspace pin and `Cargo.lock`. No other in-workspace crate depends
   on either.
 - **DB crate release intent (alpha.7)** — Advance `aster_forge_db` from
-  `0.1.0-alpha.6` to `0.1.0-alpha.7` for the structured system config errors,
+  `0.1.0-alpha.6` to `0.1.0-alpha.7` for the structured system config errors
+  and for pause points with the interleaving scenario API,
   and `aster_forge_audit` from `0.1.0-alpha.6` to `0.1.0-alpha.7` because it
   pins the database crate exactly, so products never mix two `aster_forge_db`
   versions. Pins and `Cargo.lock` are synced with `forge-release sync`.

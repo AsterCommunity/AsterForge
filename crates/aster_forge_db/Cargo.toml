@@ -50,13 +50,16 @@ runtime-lease = ["dep:aster_forge_runtime"]
 scheduled-task = ["dep:aster_forge_tasks", "aster_forge_tasks/runtime"]
 system-config = ["dep:aster_forge_config"]
 database-container-tests = ["test-support"]
-# Commit failure injection for product tests (`transaction::test_support`).
-test-support = []
+# Product test support: commit failure injection (`transaction::test_support`)
+# and live `pause_point!`s with the `interleave` scenario API. Without it,
+# `pause_point!` expands to nothing.
+test-support = ["tokio/sync"]
 
 [dev-dependencies]
 aster_forge_test = { workspace = true, features = ["mysql", "postgres", "logs"] }
 futures.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 url.workspace = true
 uuid.workspace = true
 
