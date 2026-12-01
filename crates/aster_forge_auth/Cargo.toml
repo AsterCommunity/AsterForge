@@ -1,6 +1,6 @@
 [package]
 name = "aster_forge_auth"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -16,21 +16,43 @@ publish = true
 default = ["aws-lc-rs"]
 aws-lc-rs = ["jsonwebtoken/aws_lc_rs"]
 rust-crypto = ["jsonwebtoken/rust_crypto"]
-password = ["dep:aster_forge_crypto"]
+password = ["dep:aster_forge_crypto", "aster_forge_crypto/password"]
+login-backoff = [
+    "dep:aster_forge_cache",
+    "dep:aster_forge_crypto",
+    "aster_forge_crypto/sha256",
+    "dep:tracing",
+]
+# Runs the login backoff against a real Redis container (needs Docker).
+login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 
 [dependencies]
-aster_forge_crypto = { workspace = true, features = ["password"], optional = true }
+aster_forge_cache = { workspace = true, optional = true }
+aster_forge_crypto = { workspace = true, optional = true }
 async-trait.workspace = true
 jsonwebtoken.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }
 tokio-util.workspace = true
+tracing = { workspace = true, optional = true }
 uuid.workspace = true
 
 [dev-dependencies]
+aster_forge_cache = { workspace = true, features = ["memory"] }
+aster_forge_test = { workspace = true, features = ["redis"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[[test]]
+name = "login_backoff"
+path = "tests/login_backoff.rs"
+required-features = ["login-backoff"]
+
+[[test]]
+name = "login_backoff_redis"
+path = "tests/login_backoff_redis.rs"
+required-features = ["login-backoff-redis-tests"]
 
 [lints]
 workspace = true

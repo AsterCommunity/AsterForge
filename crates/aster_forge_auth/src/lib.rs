@@ -74,6 +74,15 @@ pub use refresh::{
 };
 pub use time::{Clock, FixedClock, SystemClock};
 
+#[cfg(feature = "login-backoff")]
+mod login_backoff;
+#[cfg(feature = "login-backoff")]
+pub use login_backoff::{
+    LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
+    MAX_LOGIN_BACKOFF_DOUBLINGS, MAX_LOGIN_BACKOFF_SECONDS, MAX_LOGIN_BACKOFF_THRESHOLD,
+    login_backoff_source,
+};
+
 #[cfg(feature = "password")]
 mod password;
 #[cfg(feature = "password")]

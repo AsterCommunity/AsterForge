@@ -4,9 +4,13 @@
 //! required. It layers explicit per-entry expiration and a reservation set over `moka` so common
 //! cache operations keep the same semantics as the Redis backend.
 
-use super::{CacheBackend, Result, reservation::ReservationSet};
+use super::{
+    CacheBackend, MAX_COUNTER_VALUE, Result, parse_counter,
+    reservation::{ReservationGuard, ReservationSet},
+};
 use async_trait::async_trait;
 use moka::future::Cache;
+use moka::ops::compute::Op;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -91,6 +95,60 @@ impl MemoryCache {
     fn cache_value(&self, value: Vec<u8>, ttl_secs: Option<u64>) -> MemoryCacheValue {
         MemoryCacheValue::new(value, ttl_secs.unwrap_or(self.default_ttl))
     }
+
+    /// First half of `set_bytes_if_absent`: reserves an absent key, or `None` when a live value
+    /// or another reservation holds it.
+    async fn reserve_absent<'a>(
+        &'a self,
+        key: &'a str,
+        ttl_secs: Option<u64>,
+    ) -> Option<ReservationGuard<'a>> {
+        if self.get_bytes(key).await.is_some() {
+            return None;
+        }
+        let guard = self.reservations.reserve_guarded(key, ttl_secs)?;
+        if self.get_bytes(key).await.is_some() {
+            // Lost the race to a concurrently inserted value. Dropping the guard
+            // releases our reservation: keeping it would falsely block every later
+            // `set_bytes_if_absent` until its TTL expired — including after the
+            // winning value itself is evicted (TTL eviction never touches the set).
+            return None;
+        }
+        Some(guard)
+    }
+
+    /// Second half of `set_bytes_if_absent`: publishes through the same per-key compute as
+    /// `increment`, so a counter created after the reservation is never overwritten: whichever
+    /// write runs first wins, and the outcome matches one sequential order of the two calls.
+    async fn publish_reserved(
+        &self,
+        key: &str,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+        guard: ReservationGuard<'_>,
+    ) -> bool {
+        let new_value = self.cache_value(value, ttl_secs);
+        let mut inserted = false;
+        self.cache
+            .entry(key.to_string())
+            .and_compute_with(|entry| {
+                let live = entry.is_some_and(|entry| !entry.value().is_expired());
+                std::future::ready(if live {
+                    Op::Nop
+                } else {
+                    inserted = true;
+                    Op::Put(new_value)
+                })
+            })
+            .await;
+        if inserted {
+            // The value is published; the reservation now lives for its co-lifetime
+            // with the value instead of ending with this call.
+            guard.commit();
+        }
+        // Otherwise dropping the guard releases the reservation.
+        inserted
+    }
 }
 
 fn entry_weight(key_len: usize, value_len: usize) -> u32 {
@@ -138,27 +196,50 @@ impl CacheBackend for MemoryCache {
     }
 
     async fn set_bytes_if_absent(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) -> bool {
-        if self.get_bytes(key).await.is_some() {
-            return false;
-        }
-        let Some(guard) = self.reservations.reserve_guarded(key, ttl_secs) else {
+        let Some(guard) = self.reserve_absent(key, ttl_secs).await else {
             return false;
         };
-        if self.get_bytes(key).await.is_some() {
-            // Lost the race to a concurrently inserted value. Dropping the guard
-            // releases our reservation: keeping it would falsely block every later
-            // `set_bytes_if_absent` until its TTL expired — including after the
-            // winning value itself is evicted (TTL eviction never touches the set).
-            return false;
-        }
+        self.publish_reserved(key, value, ttl_secs, guard).await
+    }
 
+    async fn increment(&self, key: &str, delta: u64, ttl_secs: Option<u64>) -> Option<u64> {
+        if delta > MAX_COUNTER_VALUE {
+            return None;
+        }
+        let ttl = ttl_secs.unwrap_or(self.default_ttl);
+        let mut new_value = None;
+        // moka serializes compute operations per key, so concurrent increments never lose an
+        // update. An existing counter keeps its `expires_at`: the TTL applies only on create.
         self.cache
-            .insert(key.to_string(), self.cache_value(value, ttl_secs))
+            .entry(key.to_string())
+            .and_compute_with(|entry| {
+                let live = entry
+                    .map(moka::Entry::into_value)
+                    .filter(|value| !value.is_expired());
+                let op = if let Some(current) = live {
+                    // A non-counter value or an overflowing result leaves the entry untouched.
+                    parse_counter(&current.bytes)
+                        .and_then(|counter| counter.checked_add(delta))
+                        .filter(|next| *next <= MAX_COUNTER_VALUE)
+                        .map_or(Op::Nop, |next| {
+                            new_value = Some(next);
+                            Op::Put(MemoryCacheValue {
+                                bytes: next.to_string().into_bytes(),
+                                expires_at: current.expires_at,
+                            })
+                        })
+                } else {
+                    new_value = Some(delta);
+                    if ttl == 0 {
+                        Op::Remove
+                    } else {
+                        Op::Put(MemoryCacheValue::new(delta.to_string().into_bytes(), ttl))
+                    }
+                };
+                std::future::ready(op)
+            })
             .await;
-        // The value is published; the reservation now lives for its co-lifetime
-        // with the value instead of ending with this call.
-        guard.commit();
-        true
+        new_value
     }
 
     async fn delete(&self, key: &str) {
@@ -188,6 +269,35 @@ impl CacheBackend for MemoryCache {
 
 #[cfg(test)]
 mod tests {
+
+    /// The interleaving a stress test cannot reliably hit: an increment creates the counter after
+    /// `set_bytes_if_absent` reserved the key but before it published. The insert must lose (as if
+    /// the increment ran first) instead of overwriting the counter.
+    #[tokio::test]
+    async fn increment_between_reserve_and_publish_wins_over_the_insert() {
+        let cache = MemoryCache::new(60);
+        let guard = cache
+            .reserve_absent("key", Some(60))
+            .await
+            .expect("an absent key can be reserved");
+        assert_eq!(cache.increment("key", 1, Some(60)).await, Some(1));
+        assert!(
+            !cache
+                .publish_reserved("key", b"10".to_vec(), Some(60), guard)
+                .await
+        );
+        assert_eq!(cache.get_bytes("key").await, Some(b"1".to_vec()));
+        assert_eq!(cache.increment("key", 1, Some(60)).await, Some(2));
+        // The losing insert released its reservation: once the counter is gone the key is free.
+        cache.delete("key").await;
+        assert!(
+            cache
+                .set_bytes_if_absent("key", b"10".to_vec(), Some(60))
+                .await
+        );
+        assert_eq!(cache.increment("key", 1, Some(60)).await, Some(11));
+    }
+
     use super::{CacheBackend, MemoryCache, entry_weight};
     use std::sync::Arc;
     use std::time::Duration;

@@ -273,3 +273,23 @@ async fn test_redis_cache_round_trips_against_real_redis_container() {
     cache.delete(&other_key).await;
     assert_eq!(cache.get_bytes(&other_key).await, None);
 }
+
+mod increment_contract;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_memory_cache_satisfies_the_increment_contract() {
+    increment_contract::run_all(
+        "memory-increment",
+        || async {
+            let cache: std::sync::Arc<dyn aster_forge_cache::CacheBackend> =
+                std::sync::Arc::new(aster_forge_cache::MemoryCache::new(3_600));
+            cache
+        },
+        || async {
+            let cache: std::sync::Arc<dyn aster_forge_cache::CacheBackend> =
+                std::sync::Arc::new(aster_forge_cache::MemoryCache::new(1));
+            cache
+        },
+    )
+    .await;
+}

@@ -6,7 +6,9 @@
 //! server states open the fallback circuit; deterministic command errors (for example WRONGTYPE)
 //! are logged and fall back for that single operation without degrading the backend.
 
-use super::{CacheBackend, CacheEndpoint, CacheError, Result, memory::MemoryCache};
+use super::{
+    CacheBackend, CacheEndpoint, CacheError, MAX_COUNTER_VALUE, Result, memory::MemoryCache,
+};
 use async_trait::async_trait;
 use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions};
 use std::future::Future;
@@ -19,6 +21,40 @@ const REDIS_CACHE_RECONNECT_MIN_DELAY: Duration = Duration::from_millis(100);
 const REDIS_CACHE_RECONNECT_MAX_DELAY: Duration = Duration::from_millis(500);
 const REDIS_CACHE_RECONNECT_RETRIES: usize = 1;
 const REDIS_CACHE_FALLBACK_COOLDOWN: Duration = Duration::from_secs(5);
+
+/// `increment` as one atomic script: Redis runs a script without interleaving other commands.
+///
+/// A value that is not a non-negative integer, a key of another type, or an overflowing result
+/// returns `false` (nil) and leaves the key unchanged; `INCRBY` does the 64-bit arithmetic and
+/// rejects leading zeros. The new value is returned as the stored string: Lua numbers are
+/// doubles, so returning `INCRBY`'s integer through Lua would round values above 2^53. The TTL
+/// (`ARGV[2]`) applies only when the key was created: `0` deletes it again (nothing is retained),
+/// and a TTL Redis rejects behaves like `0` rather than leaving a counter that never expires.
+const INCREMENT_SCRIPT: &str = r"
+local current = redis.pcall('GET', KEYS[1])
+if type(current) == 'table' then
+    return false
+end
+if current and not string.match(current, '^%d+$') then
+    return false
+end
+local incremented = redis.pcall('INCRBY', KEYS[1], ARGV[1])
+if type(incremented) == 'table' then
+    return false
+end
+local next_value = redis.call('GET', KEYS[1])
+if not current then
+    if tonumber(ARGV[2]) == 0 then
+        redis.call('DEL', KEYS[1])
+    else
+        local expired = redis.pcall('EXPIRE', KEYS[1], ARGV[2])
+        if type(expired) == 'table' then
+            redis.call('DEL', KEYS[1])
+        end
+    end
+end
+return next_value
+";
 
 /// Escapes a literal key prefix for use inside a Redis `SCAN MATCH` glob pattern.
 ///
@@ -60,6 +96,12 @@ trait RedisClient: Send + Sync {
         ttl: u64,
     ) -> redis::RedisResult<Option<String>>;
     async fn delete(&self, key: &str) -> redis::RedisResult<()>;
+    async fn increment(
+        &self,
+        key: &str,
+        delta: u64,
+        ttl: u64,
+    ) -> redis::RedisResult<Option<Vec<u8>>>;
     async fn scan_prefix(
         &self,
         cursor: u64,
@@ -124,6 +166,21 @@ impl RedisClient for RedisConnectionManager {
     async fn delete(&self, key: &str) -> redis::RedisResult<()> {
         let mut conn = self.conn.clone();
         conn.del::<_, ()>(key).await
+    }
+
+    async fn increment(
+        &self,
+        key: &str,
+        delta: u64,
+        ttl: u64,
+    ) -> redis::RedisResult<Option<Vec<u8>>> {
+        let mut conn = self.conn.clone();
+        redis::Script::new(INCREMENT_SCRIPT)
+            .key(key)
+            .arg(delta)
+            .arg(ttl)
+            .invoke_async::<Option<Vec<u8>>>(&mut conn)
+            .await
     }
 
     async fn scan_prefix(
@@ -459,6 +516,27 @@ where
         }
     }
 
+    async fn increment(&self, key: &str, delta: u64, ttl_secs: Option<u64>) -> Option<u64> {
+        if delta > MAX_COUNTER_VALUE {
+            return None;
+        }
+        let ttl = ttl_secs.unwrap_or(self.default_ttl);
+        match self
+            .redis_operation("increment", self.redis.increment(key, delta, ttl))
+            .await
+        {
+            // Redis answered, so it is authoritative for the counter: drop any local shadow
+            // left from an outage. A nil reply is a rejected value, not an outage.
+            Some(value) => {
+                self.delete_local(key).await;
+                value.as_deref().and_then(crate::parse_counter)
+            }
+            // Unreachable Redis or a command error: count in the local fallback, like every
+            // other write. Counts made during an outage stay local to this instance.
+            None => self.local.increment(key, delta, ttl_secs).await,
+        }
+    }
+
     async fn delete(&self, key: &str) {
         self.delete_local(key).await;
         let _: Option<()> = self.redis_operation("delete", self.redis.delete(key)).await;
@@ -530,6 +608,10 @@ impl CacheBackend for RedisCache {
 
     async fn set_bytes_if_absent(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) -> bool {
         self.inner.set_bytes_if_absent(key, value, ttl_secs).await
+    }
+
+    async fn increment(&self, key: &str, delta: u64, ttl_secs: Option<u64>) -> Option<u64> {
+        self.inner.increment(key, delta, ttl_secs).await
     }
 
     async fn delete(&self, key: &str) {
@@ -629,6 +711,7 @@ mod tests {
         take_calls: AtomicUsize,
         set_calls: AtomicUsize,
         set_nx_calls: AtomicUsize,
+        increment_calls: AtomicUsize,
         delete_calls: AtomicUsize,
         scan_calls: AtomicUsize,
         delete_keys_calls: AtomicUsize,
@@ -672,6 +755,10 @@ mod tests {
 
         fn set_nx_call_count(&self) -> usize {
             self.set_nx_calls.load(Ordering::SeqCst)
+        }
+
+        fn increment_call_count(&self) -> usize {
+            self.increment_calls.load(Ordering::SeqCst)
         }
 
         fn delete_call_count(&self) -> usize {
@@ -758,6 +845,40 @@ mod tests {
                 entries.insert(key.to_string(), value);
                 Ok(Some("OK".to_string()))
             }
+        }
+
+        async fn increment(
+            &self,
+            key: &str,
+            delta: u64,
+            ttl: u64,
+        ) -> redis::RedisResult<Option<Vec<u8>>> {
+            self.increment_calls.fetch_add(1, Ordering::SeqCst);
+            self.maybe_fail()?;
+            let mut entries = self
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let current = match entries.get(key) {
+                Some(value) => match crate::parse_counter(value) {
+                    Some(counter) => Some(counter),
+                    None => return Ok(None),
+                },
+                None => None,
+            };
+            let Some(next) = current
+                .unwrap_or(0)
+                .checked_add(delta)
+                .filter(|next| *next <= crate::MAX_COUNTER_VALUE)
+            else {
+                return Ok(None);
+            };
+            if current.is_none() && ttl == 0 {
+                entries.remove(key);
+            } else {
+                entries.insert(key.to_string(), next.to_string().into_bytes());
+            }
+            Ok(Some(next.to_string().into_bytes()))
         }
 
         async fn delete(&self, key: &str) -> redis::RedisResult<()> {
@@ -1295,6 +1416,107 @@ mod tests {
                 .contains("redis cache is in fallback mode")
         );
         assert_eq!(redis.ping_call_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn increment_counts_in_redis_and_clears_a_local_shadow() {
+        let (cache, redis) = cache_with_fake_redis(60);
+        // A shadow left in the local fallback by an earlier outage.
+        cache.local.increment("counter", 7, Some(60)).await;
+
+        assert_eq!(cache.increment("counter", 1, Some(60)).await, Some(1));
+        assert_eq!(cache.increment("counter", 2, Some(60)).await, Some(3));
+        assert_eq!(redis.increment_call_count(), 2);
+        assert_eq!(cache.local.get_bytes("counter").await, None);
+        assert!(cache.redis_unavailable_for().is_none());
+    }
+
+    #[tokio::test]
+    async fn increment_counts_locally_while_the_circuit_is_open() {
+        let (cache, redis) = cache_with_fake_redis(60);
+        open_fallback_circuit(&cache);
+
+        for expected in 1..=3 {
+            assert_eq!(
+                cache.increment("counter", 1, Some(60)).await,
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            redis.increment_call_count(),
+            0,
+            "Redis is skipped while open"
+        );
+        assert_eq!(cache.get_bytes("counter").await, Some(b"3".to_vec()));
+    }
+
+    #[tokio::test]
+    async fn increment_falls_back_locally_and_opens_the_circuit_when_redis_is_unreachable() {
+        let (cache, redis) = cache_with_fake_redis(60);
+        redis.set_fail_operations(true);
+
+        assert_eq!(cache.increment("counter", 1, Some(60)).await, Some(1));
+        assert!(cache.redis_unavailable_for().is_some());
+        assert_eq!(cache.increment("counter", 1, Some(60)).await, Some(2));
+        assert_eq!(
+            redis.increment_call_count(),
+            1,
+            "the open circuit skips Redis"
+        );
+        assert!(!redis.contains_key("counter"));
+    }
+
+    #[tokio::test]
+    async fn increment_command_error_falls_back_for_that_call_without_opening_the_circuit() {
+        let (cache, redis) = cache_with_fake_redis(60);
+        redis.set_fail_command_errors(true);
+
+        assert_eq!(cache.increment("counter", 1, Some(60)).await, Some(1));
+        assert!(cache.redis_unavailable_for().is_none());
+        assert_eq!(redis.increment_call_count(), 1);
+
+        redis.set_fail_command_errors(false);
+        // Redis answers again and is authoritative; the local shadow is dropped.
+        assert_eq!(cache.increment("counter", 1, Some(60)).await, Some(1));
+        assert_eq!(cache.local.get_bytes("counter").await, None);
+    }
+
+    #[tokio::test]
+    async fn increment_rejected_by_redis_does_not_fall_back() {
+        let (cache, redis) = cache_with_fake_redis(60);
+        redis.insert("counter", b"not a number");
+
+        assert_eq!(cache.increment("counter", 1, Some(60)).await, None);
+        assert!(cache.redis_unavailable_for().is_none());
+        assert_eq!(
+            cache.local.get_bytes("counter").await,
+            None,
+            "a rejected value is not a reason to count elsewhere"
+        );
+    }
+
+    #[tokio::test]
+    async fn increment_rejects_oversized_deltas_without_contacting_redis() {
+        let (cache, redis) = cache_with_fake_redis(60);
+        for delta in [crate::MAX_COUNTER_VALUE + 1, u64::MAX] {
+            assert_eq!(cache.increment("counter", delta, Some(60)).await, None);
+        }
+        assert_eq!(redis.increment_call_count(), 0);
+        open_fallback_circuit(&cache);
+        assert_eq!(cache.increment("counter", u64::MAX, Some(60)).await, None);
+        assert_eq!(cache.local.get_bytes("counter").await, None);
+    }
+
+    #[tokio::test]
+    async fn increment_with_zero_ttl_uses_the_same_contract_in_the_fallback() {
+        let (cache, _redis) = cache_with_fake_redis(60);
+        open_fallback_circuit(&cache);
+        assert_eq!(cache.increment("counter", 4, Some(0)).await, Some(4));
+        assert_eq!(cache.get_bytes("counter").await, None);
+        let (zero_default, _redis) = cache_with_fake_redis(0);
+        open_fallback_circuit(&zero_default);
+        assert_eq!(zero_default.increment("counter", 4, None).await, Some(4));
+        assert_eq!(zero_default.get_bytes("counter").await, None);
     }
 
     #[tokio::test]

@@ -109,6 +109,7 @@ default_ttl = 3600
 - `take_bytes`
 - `set_bytes`
 - `set_bytes_if_absent`
+- `increment`
 - `delete`
 - `delete_many`
 - `invalidate_prefix`
@@ -121,6 +122,15 @@ default_ttl = 3600
 - `take<T>`
 
 JSON 反序列化失败时返回 `None`，不会抛出产品错误。对关键业务状态不要只靠这个静默行为，产品侧应该有兜底或重建逻辑。
+
+`increment(key, delta, ttl_secs) -> Option<u64>` 是原子计数器：
+
+- key 不存在或已过期时创建为 `delta`；否则加上 `delta` 并返回新值。并发 increment 不会丢更新；`delta` 非零时每次调用看到的新值互不相同（`delta == 0` 的并发调用可能看到相同的值）。increment 与同一 key 上的 `set_bytes_if_absent` 也是原子的：两者竞争时结果总等价于某个先后顺序（memory backend 的条件写入与计数走同一个按 key 串行化的 compute）。值以规范十进制整数存储（与 Redis `INCRBY` 相同），`get_bytes` 在两种 backend 上读到的形式一致；`set_bytes` 写入的合法计数值也会被继续累加。
+- TTL 只在**创建** key 的那次调用生效，之后的 increment 不刷新也不替换过期时间：计数窗口从第一次 increment 开始，不会被延长。找到存活计数器的调用忽略 TTL 参数，`Some(0)` 也一样（照常累加并保留原过期时间）。`None` 用 backend 默认 TTL；创建 key 的调用传 `Some(0)` 时返回新值但不保留任何东西（与 `set_bytes` 的零 TTL 语义一致）。已经存在且没有过期时间的 key 保持没有过期时间。
+- 值域为 `0..=i64::MAX`（`MAX_COUNTER_VALUE`，Redis 整数是有符号 64 位）。`delta` 或结果超过上限、现有值不是规范的非负十进制整数（如 `abc`、`007`、`-5`、`1.5`）、或 Redis 上 key 是其他类型（WRONGTYPE）时返回 `None`，key 保持原样；不会回绕也不会饱和。`parse_counter` 按同一规则解析计数值。
+- Redis 用一个 Lua 脚本原子完成（检查、`INCRBY`、仅创建时 `EXPIRE`），只用 `EVAL`，不提高 Redis 版本要求；新值以字符串返回，避免 Lua double 让超过 2^53 的值失真。memory 用 moka 的按 key 串行化 compute，过期时间沿用创建时的值。
+- 失败约定与其他写操作一致：Redis 不可用或命令错误时在本地 fallback 计数（计数只在本实例内，恢复后 Redis 重新权威并清除本地影子）；值被拒绝（nil 回复）不是故障，不会转去本地计数，也不会打开 circuit。
+- trait 方法没有默认实现：不能原子计数的 backend 返回 `None`，包装器必须转发，避免装饰器悄悄丢掉计数。
 
 `invalidate_prefix(prefix)` 的前缀按**字面**语义处理。Redis backend 用 SCAN MATCH（glob 语法）实现，内部会先转义前缀里的 `\`、`*`、`?`、`[`、`]` 再拼通配符——产品侧可以安全地把含用户可控部分的 key 前缀传进来，不会因为 glob 元字符误删非预期 key 或漏删目标 key。
 
@@ -206,6 +216,7 @@ registry.register_bundle(aster_forge_cache::cache_health_component(
 - Redis 不可用时回退 memory。
 - TTL 边界：`Some(0)` 立即过期、1 秒 TTL 在服务端真实过期。
 - Redis 错误分类：WRONGTYPE 等命令错误不触发 fallback circuit。
+- `increment` 契约（`tests/increment_contract`，memory 与真实 Redis 跑同一套）：创建与累加、零 delta、大值与 `i64::MAX` 溢出、非整数值、零 TTL、TTL 只在创建时设置且过期后重新计数、默认 TTL、8 任务 × 50 次并发无丢失且返回值唯一、与 delete/take/invalidate_prefix/delete_many 的交互、300 轮 set_if_absent 与 increment 竞争的线性一致性；Redis 专项：服务端 TTL 不被刷新、已存在无过期 key 保持无过期、WRONGTYPE 不降级；fake driver 单元测试覆盖 circuit 打开、IO 故障、命令错误回退、拒绝值不回退、超限 delta 不访问 Redis。
 - 产品关键缓存 key 的命名和失效策略。
 
 真实 Redis 集成测试使用 `aster_forge_test` 的共享容器（`tests/redis_container.rs`），运行：
