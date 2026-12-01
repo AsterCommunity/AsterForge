@@ -311,5 +311,15 @@
   ],
   "clippyContract": {
     "path": "clippy.toml"
+  },
+  "forgeAdoption": {
+    "releasePlan": "release-plan.json",
+    "changelog": "CHANGELOG.md",
+    "label": "Dependencies",
+    "subscribers": [
+      "AsterCommunity/AsterDrive",
+      "AsterCommunity/AsterYggdrasil",
+      "AsterCommunity/AsterACME"
+    ]
   }
 }
