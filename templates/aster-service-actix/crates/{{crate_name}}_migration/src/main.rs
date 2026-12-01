@@ -144,8 +144,14 @@ mod tests {
             assert!(parse(&args(line)).is_err(), "{line:?}");
         }
         assert!(parse(&args("up -u")).is_err(), "missing value");
-        assert!(parse(&args("up -s --help")).is_err(), "an option is not a value");
-        assert!(parse(&args("-u -v up")).is_err(), "an option is not a value");
+        assert!(
+            parse(&args("up -s --help")).is_err(),
+            "an option is not a value"
+        );
+        assert!(
+            parse(&args("-u -v up")).is_err(),
+            "an option is not a value"
+        );
     }
 
     #[test]
