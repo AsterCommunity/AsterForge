@@ -762,11 +762,20 @@ impl<P: AccountPorts> AccountFlows<P> {
         account: &P::AccountId,
     ) -> Result<bool, FlowError<P::Error>> {
         let subject = subject_of(account)?;
-        Ok(self
-            .inner
-            .store
-            .revoke(&self.inner.db, EMAIL_CHANGE, &subject)
-            .await?)
+        // Under the account lock that requests and resends take, so a resend
+        // cannot re-issue a link the caller just saw cancelled.
+        let result: Result<bool, TxError<P::Error, Infallible>> =
+            with_transaction(&self.inner.db, async |txn| {
+                let _ = self
+                    .inner
+                    .ports
+                    .lock_account(txn, account)
+                    .await
+                    .map_err(ports_error)?;
+                Ok(self.inner.store.revoke(txn, EMAIL_CHANGE, &subject).await?)
+            })
+            .await;
+        result.map_err(TxError::into_flow)
     }
 
     /// Confirms an email-change link: on the locked account, consumes the

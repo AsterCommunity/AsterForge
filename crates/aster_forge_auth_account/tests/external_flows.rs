@@ -996,3 +996,53 @@ async fn pending_links_expiring_during_the_lock_wait_are_refused() {
     );
     assert!(p.external.linked_identities(&1).await.unwrap().is_empty());
 }
+
+/// A pending flow that started without provider-verified evidence cannot
+/// continue once the provider requires it; one with that evidence can.
+#[tokio::test]
+async fn a_new_email_requirement_applies_to_flows_already_started() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    p.set_password(1, "right horse").await;
+    let (token, browser) = verification_flow(&p, "s1", "1001").await;
+    let strict = ExternalProviderPolicy {
+        require_email_verified: true,
+        auto_link_verified_email: true,
+        ..provider()
+    };
+    assert_eq!(
+        p.external
+            .request_email_verification(&strict, &token, &browser, "alice@example.com")
+            .await
+            .unwrap(),
+        Err(ExternalRejection::EmailRequired)
+    );
+    assert!(matches!(
+        p.external
+            .link_with_password(
+                &strict,
+                &token,
+                &browser,
+                CredentialAttempt {
+                    identifier: "alice@example.com",
+                    password: "right horse",
+                    source: "198.51.100.7".parse().unwrap(),
+                },
+            )
+            .await
+            .unwrap(),
+        PasswordLink::Rejected(ExternalRejection::EmailRequired)
+    ));
+    // A flow carrying the provider's verified address continues.
+    let (resolution, browser) = sign_in(
+        &p,
+        &strict,
+        "s2",
+        &profile("1002", Some("alice@example.com"), true),
+    )
+    .await;
+    let ExternalSignIn::LinkPending { pending, .. } = resolution else {
+        panic!("{resolution:?}");
+    };
+    assert_eq!(complete(&p, &strict, &pending, &browser, 1).await, Ok(true));
+}

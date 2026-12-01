@@ -65,6 +65,7 @@ fn pending_flow(token: &str, browser: &str) -> PendingFlowRecord {
         subject: "1001".into(),
         email: None,
         link_account: None,
+        provider_verified: false,
         display_name: Some("Alice".into()),
         preferred_username: Some("alice".into()),
         return_path: "/".into(),
@@ -252,10 +253,12 @@ async fn pending_flows_are_browser_bound_and_consumed_once() {
             Some(flow.clone())
         );
     }
-    store
-        .set_pending_link(&db, &flow.flow_hash, "7", Some("alice@example.com"))
-        .await
-        .unwrap();
+    assert!(
+        store
+            .set_pending_link(&db, &flow.flow_hash, "7", Some("alice@example.com"), t0())
+            .await
+            .unwrap()
+    );
     let found = store
         .find_pending_flow(&db, &flow.flow_hash, &browser("browser-1"), t0(), false)
         .await
@@ -264,10 +267,26 @@ async fn pending_flows_are_browser_bound_and_consumed_once() {
     assert_eq!(found.email.as_deref(), Some("alice@example.com"));
     assert_eq!(found.link_account.as_deref(), Some("7"));
     // A later offer replaces the account and the tied address.
-    store
-        .set_pending_link(&db, &flow.flow_hash, "8", None)
-        .await
-        .unwrap();
+    assert!(
+        store
+            .set_pending_link(&db, &flow.flow_hash, "8", None, t0())
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .set_pending_link(&db, &flow.flow_hash, "8", None, t0())
+            .await
+            .unwrap(),
+        "offering the same link again still stands"
+    );
+    assert!(
+        !store
+            .set_pending_link(&db, &flow.flow_hash, "8", None, t0() + secs(1800))
+            .await
+            .unwrap(),
+        "an expired flow takes no offer"
+    );
     let found = store
         .find_pending_flow(&db, &flow.flow_hash, &browser("browser-1"), t0(), false)
         .await
@@ -303,24 +322,41 @@ async fn pending_flows_are_browser_bound_and_consumed_once() {
             .unwrap(),
         None
     );
+    assert!(
+        !store
+            .set_pending_link(&db, &flow.flow_hash, "8", None, t0())
+            .await
+            .unwrap(),
+        "a consumed flow takes no offer"
+    );
 }
 
 #[tokio::test]
 async fn one_identity_links_to_one_account() {
     let db = db().await;
     let store = ExternalAuthFlowStore::new();
-    assert!(
+    assert_eq!(
         store
             .insert_identity(&db, &identity("1", "1001"))
             .await
-            .unwrap()
+            .unwrap(),
+        "1"
     );
-    assert!(
-        !store
+    assert_eq!(
+        store
             .insert_identity(&db, &identity("2", "1001"))
             .await
             .unwrap(),
+        "1",
         "the first link stands"
+    );
+    assert_eq!(
+        store
+            .insert_identity(&db, &identity("1", "1001"))
+            .await
+            .unwrap(),
+        "1",
+        "relinking to the same account is a no-op"
     );
     let found = store
         .find_identity(&db, "https://github.com", "1001")
@@ -356,17 +392,19 @@ async fn one_identity_links_to_one_account() {
     assert_eq!(touched.email_snapshot.as_deref(), Some("new@example.com"));
     assert_eq!(touched.last_login_at, Some(t0() + secs(5)));
 
-    assert!(
+    assert_eq!(
         store
             .insert_identity(&db, &identity("1", "1002"))
             .await
-            .unwrap()
+            .unwrap(),
+        "1"
     );
-    assert!(
+    assert_eq!(
         store
             .insert_identity(&db, &identity("2", "1003"))
             .await
-            .unwrap()
+            .unwrap(),
+        "2"
     );
     let ones: Vec<_> = store
         .list_identities(&db, "1")
@@ -405,7 +443,7 @@ async fn cleanup_removes_flows_expired_at_or_before_now() {
         .insert_pending_flow(&db, pending_flow("t", "b"), t0())
         .await
         .unwrap();
-    store
+    let _ = store
         .insert_identity(&db, &identity("1", "1"))
         .await
         .unwrap();

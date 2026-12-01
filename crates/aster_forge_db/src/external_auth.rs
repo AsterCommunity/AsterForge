@@ -25,8 +25,8 @@ use sea_orm::sea_query::{
     Alias, ColumnDef, Expr, Index, IndexCreateStatement, Table, TableCreateStatement,
 };
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, QueryFilter, QueryOrder, Set,
-    Statement, TryInsertResult,
+    ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, EntityTrait, QueryFilter, QueryOrder,
+    Set, Statement,
 };
 
 use crate::DbError;
@@ -113,6 +113,10 @@ pub struct PendingFlowRecord {
     /// The account a pending link was offered to; only that account may
     /// complete it.
     pub link_account: Option<String>,
+    /// Whether the provider asserted a verified address for this identity
+    /// when the flow started (evidence for a `require_email_verified`
+    /// policy; a mailed link or a password is not).
+    pub provider_verified: bool,
     /// Display name reported by the provider.
     pub display_name: Option<String>,
     /// Preferred username reported by the provider.
@@ -320,6 +324,7 @@ impl ExternalAuthFlowStore {
             subject: Set(flow.subject),
             email: Set(flow.email),
             link_account: Set(flow.link_account),
+            provider_verified: Set(flow.provider_verified),
             display_name: Set(flow.display_name),
             preferred_username: Set(flow.preferred_username),
             return_path: Set(flow.return_path),
@@ -360,9 +365,12 @@ impl ExternalAuthFlowStore {
         Ok(row.map(pending::Model::into_record))
     }
 
-    /// Offers a pending flow's link to `account`, tied to the confirmed
+    /// Offers a live pending flow's link to `account`, tied to the confirmed
     /// address `email` when the offer rests on one (`None` for a password
-    /// link). A later offer replaces an earlier one.
+    /// link). A later offer replaces an earlier one. Returns whether the
+    /// offer stands afterwards: `false` when the flow was consumed or expired
+    /// meanwhile. The result is read back, so it does not depend on how a
+    /// backend counts unchanged rows.
     ///
     /// # Errors
     ///
@@ -373,8 +381,16 @@ impl ExternalAuthFlowStore {
         flow_hash: &str,
         account: &str,
         email: Option<&str>,
-    ) -> Result<(), ExternalAuthStoreError> {
+        now: DateTime<Utc>,
+    ) -> Result<bool, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
+        let now = micros(now);
+        let live = || {
+            Condition::all()
+                .add(pending::Column::FlowHash.eq(flow_hash))
+                .add(pending::Column::ConsumedAt.is_null())
+                .add(pending::Column::ExpiresAt.gt(now))
+        };
         pending::Entity::update_many()
             .col_expr(
                 pending::Column::LinkAccount,
@@ -384,11 +400,13 @@ impl ExternalAuthFlowStore {
                 pending::Column::Email,
                 Expr::value(email.map(str::to_string)),
             )
-            .filter(pending::Column::FlowHash.eq(flow_hash))
-            .filter(pending::Column::ConsumedAt.is_null())
+            .filter(live())
             .exec(db)
             .await?;
-        Ok(())
+        let offered = pending::Entity::find().filter(live()).one(db).await?;
+        Ok(offered.is_some_and(|flow| {
+            flow.link_account.as_deref() == Some(account) && flow.email.as_deref() == email
+        }))
     }
 
     /// Consumes a live pending flow; `false` when it was consumed, expired or
@@ -436,8 +454,12 @@ impl ExternalAuthFlowStore {
     }
 
     /// Links an identity to an account unless the identity is already
-    /// linked; returns whether this call created the link. The identity's
-    /// primary key decides concurrent links: exactly one wins.
+    /// linked, and returns the account the identity is linked to afterwards:
+    /// `record.account` when this call (or an earlier one for the same
+    /// account) linked it, another account when that one holds it. The
+    /// identity's primary key decides concurrent links. The owner is read
+    /// back rather than inferred from the insert, whose affected-row count
+    /// for a no-op conflict differs between backends.
     ///
     /// # Errors
     ///
@@ -446,9 +468,9 @@ impl ExternalAuthFlowStore {
         &self,
         db: &C,
         record: &IdentityRecord,
-    ) -> Result<bool, ExternalAuthStoreError> {
+    ) -> Result<String, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
-        let inserted = identity::Entity::insert(identity::ActiveModel {
+        identity::Entity::insert(identity::ActiveModel {
             identity_hash: Set(record.identity_hash.clone()),
             account: Set(record.account.clone()),
             provider_key: Set(record.provider_key.clone()),
@@ -463,7 +485,13 @@ impl ExternalAuthFlowStore {
         .on_conflict_do_nothing_on([identity::Column::IdentityHash])
         .exec(db)
         .await?;
-        Ok(matches!(inserted, TryInsertResult::Inserted(_)))
+        identity::Entity::find_by_id(record.identity_hash.clone())
+            .one(db)
+            .await?
+            .map(|row| row.account)
+            .ok_or_else(|| {
+                DbError::database_operation("external auth identity missing after insert").into()
+            })
     }
 
     /// Records a sign-in of the identity linked to `account` with the
@@ -703,6 +731,12 @@ pub fn create_external_auth_pending_flows_table(backend: DatabaseBackend) -> Tab
         .col(text("subject", 512).not_null())
         .col(text("email", 320).null())
         .col(key(backend, "link_account", 191).null())
+        .col(
+            ColumnDef::new(Alias::new("provider_verified"))
+                .boolean()
+                .not_null()
+                .default(false),
+        )
         .col(text("display_name", 255).null())
         .col(text("preferred_username", 255).null())
         .col(text("return_path", 2048).not_null())
@@ -807,6 +841,7 @@ mod pending {
         pub subject: String,
         pub email: Option<String>,
         pub link_account: Option<String>,
+        pub provider_verified: bool,
         pub display_name: Option<String>,
         pub preferred_username: Option<String>,
         pub return_path: String,
@@ -830,6 +865,7 @@ mod pending {
                 subject: self.subject,
                 email: self.email,
                 link_account: self.link_account,
+                provider_verified: self.provider_verified,
                 display_name: self.display_name,
                 preferred_username: self.preferred_username,
                 return_path: self.return_path,

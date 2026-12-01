@@ -380,6 +380,51 @@ async fn assert_subjects_compare_byte_for_byte(db: &DatabaseConnection) {
     }
 }
 
+/// One identity links to one account on every backend: a second account's
+/// link reads back the first owner (MySQL reports a no-op conflict as an
+/// affected row, so the owner is read back, not inferred).
+async fn assert_identity_links_are_exclusive(db: &DatabaseConnection) {
+    use aster_forge_db::external_auth::{
+        ExternalAuthFlowStore, IdentityRecord, create_external_auth_identities_table,
+        create_external_auth_login_flows_table, create_external_auth_pending_flows_table,
+        identity_hash,
+    };
+    let backend = db.get_database_backend();
+    for statement in [
+        create_external_auth_login_flows_table(backend),
+        create_external_auth_pending_flows_table(backend),
+        create_external_auth_identities_table(backend),
+    ] {
+        db.execute(&statement).await.unwrap();
+    }
+    let store = ExternalAuthFlowStore::new();
+    let record = |account: &str| IdentityRecord {
+        identity_hash: identity_hash("https://issuer.example", "subject-1"),
+        account: account.into(),
+        provider_key: "oidc".into(),
+        identity_namespace: "https://issuer.example".into(),
+        subject: "subject-1".into(),
+        email_snapshot: None,
+        display_name_snapshot: None,
+        created_at: t0(),
+        last_login_at: None,
+    };
+    assert_eq!(
+        store.insert_identity(db, &record("Abc")).await.unwrap(),
+        "Abc"
+    );
+    assert_eq!(
+        store.insert_identity(db, &record("abc")).await.unwrap(),
+        "Abc"
+    );
+    assert_eq!(
+        store.insert_identity(db, &record("Abc")).await.unwrap(),
+        "Abc"
+    );
+    assert_eq!(store.list_identities(db, "abc").await.unwrap().len(), 0);
+    assert_eq!(store.list_identities(db, "Abc").await.unwrap().len(), 1);
+}
+
 async fn run_all(db: &DatabaseConnection) {
     migrate(db).await;
     VerificationStore::new().verify_schema(db).await.unwrap();
@@ -390,6 +435,7 @@ async fn run_all(db: &DatabaseConnection) {
     assert_concurrent_code_misses_are_counted_exactly(db).await;
     assert_concurrent_cooldowns_allow_one(db).await;
     assert_old_snapshots_see_committed_cooldowns(db).await;
+    assert_identity_links_are_exclusive(db).await;
 }
 
 #[tokio::test]

@@ -201,7 +201,8 @@ pub enum ExternalRejection {
     ProviderUnavailable,
     /// The flow or link is unknown, expired, used, or from another browser.
     FlowInvalid,
-    /// The provider requires a verified address and supplied none.
+    /// The provider requires a verified address and supplied none (at the
+    /// callback, or for a flow that started before the requirement).
     EmailRequired,
     /// The address's domain is not allowed for this provider.
     DomainNotAllowed,
@@ -632,16 +633,9 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                         .map_err(ports_error)?;
                     match owner {
                         Some(owner) if provider.auto_link_verified_email => {
-                            let (_, pending) = self
-                                .new_pending_flow(txn, &flow, provider, profile, now)
-                                .await?;
-                            self.inner
-                                .flows
-                                .set_pending_link(
-                                    txn,
-                                    &pending.flow_hash,
-                                    &account_key::<P>(&owner).map_err(TxError::Flow)?,
-                                    Some(email),
+                            let pending = self
+                                .offer_verified_link(
+                                    txn, &flow, provider, profile, &owner, email, now,
                                 )
                                 .await?;
                             return Ok(ExternalSignIn::LinkPending {
@@ -666,7 +660,7 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                     }
                 }
                 let (flow_token, _) = self
-                    .new_pending_flow(txn, &flow, provider, profile, now)
+                    .new_pending_flow(txn, &flow, provider, profile, verified_email.is_some(), now)
                     .await?;
                 Ok(ExternalSignIn::VerificationRequired {
                     flow_token,
@@ -706,12 +700,50 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
         Ok(account)
     }
 
+    /// A pending flow for an identity whose provider-verified address
+    /// `email` the account `owner` has confirmed, offered to that account
+    /// only.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the transaction, the sign-in being resolved and the offer it becomes"
+    )]
+    async fn offer_verified_link(
+        &self,
+        txn: &DatabaseTransaction,
+        flow: &LoginFlowRecord,
+        provider: &ExternalProviderPolicy,
+        profile: &ExternalAuthProfile,
+        owner: &P::AccountId,
+        email: &str,
+        now: DateTime<Utc>,
+    ) -> Result<PendingLink, Tx<P, ExternalRejection>> {
+        let (_, pending) = self
+            .new_pending_flow(txn, flow, provider, profile, true, now)
+            .await?;
+        let offered = self
+            .inner
+            .flows
+            .set_pending_link(
+                txn,
+                &pending.flow_hash,
+                &account_key::<P>(owner).map_err(TxError::Flow)?,
+                Some(email),
+                now,
+            )
+            .await?;
+        if !offered {
+            return Err(TxError::Rollback(ExternalRejection::FlowInvalid));
+        }
+        Ok(pending)
+    }
+
     async fn new_pending_flow(
         &self,
         txn: &DatabaseTransaction,
         flow: &LoginFlowRecord,
         provider: &ExternalProviderPolicy,
         profile: &ExternalAuthProfile,
+        provider_verified: bool,
         now: DateTime<Utc>,
     ) -> Result<(BrowserSecret, PendingLink), ExternalAuthStoreError> {
         let token = random_secret();
@@ -728,6 +760,7 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                     subject: profile.subject.clone(),
                     email: None,
                     link_account: None,
+                    provider_verified,
                     display_name: truncated(profile.display_name.as_deref()),
                     preferred_username: truncated(profile.preferred_username.as_deref()),
                     return_path: flow.return_path.clone(),
@@ -769,14 +802,15 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
         else {
             return Ok(None);
         };
-        let created = self
+        let account_key = account_key::<P>(&account).map_err(TxError::Flow)?;
+        let owner = self
             .inner
             .flows
             .insert_identity(
                 txn,
                 &IdentityRecord {
                     identity_hash: identity_hash(&profile.identity_namespace, &profile.subject),
-                    account: account_key::<P>(&account).map_err(TxError::Flow)?,
+                    account: account_key.clone(),
                     provider_key: provider.key.clone(),
                     identity_namespace: profile.identity_namespace.clone(),
                     subject: profile.subject.clone(),
@@ -787,7 +821,7 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                 },
             )
             .await?;
-        if !created {
+        if owner != account_key {
             return Err(TxError::Rollback(
                 ExternalRejection::IdentityLinkedElsewhere.into(),
             ));
@@ -830,6 +864,9 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
         };
         if flow.provider_key != provider.key || !provider.enabled {
             return Ok(Err(ExternalRejection::ProviderUnavailable));
+        }
+        if provider.require_email_verified && !flow.provider_verified {
+            return Ok(Err(ExternalRejection::EmailRequired));
         }
         if !provider.domain_allowed(&email) {
             return Ok(Err(ExternalRejection::DomainNotAllowed));
@@ -917,6 +954,9 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                 if flow.provider_key != provider.key || !provider.enabled {
                     return Err(TxError::Rollback(ExternalRejection::ProviderUnavailable));
                 }
+                if provider.require_email_verified && !flow.provider_verified {
+                    return Err(TxError::Rollback(ExternalRejection::EmailRequired));
+                }
                 // Expiry is judged after the lock wait, not before it.
                 let now = self.now();
                 let record = self
@@ -939,15 +979,20 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                     .await
                     .map_err(ports_error)?;
                 if let Some(owner) = owner {
-                    self.inner
+                    let offered = self
+                        .inner
                         .flows
                         .set_pending_link(
                             txn,
                             &flow.flow_hash,
                             &account_key::<P>(&owner).map_err(TxError::Flow)?,
                             Some(&email),
+                            now,
                         )
                         .await?;
+                    if !offered {
+                        return Err(TxError::Rollback(ExternalRejection::FlowInvalid));
+                    }
                     return Ok(ExternalSignIn::LinkPending {
                         account: owner,
                         pending: PendingLink {
@@ -1021,6 +1066,9 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                 ExternalRejection::ProviderUnavailable,
             ));
         }
+        if provider.require_email_verified && !flow.provider_verified {
+            return Ok(PasswordLink::Rejected(ExternalRejection::EmailRequired));
+        }
         let ports = &self.inner.ports;
         let db = &self.inner.db;
         let outcome = self
@@ -1046,15 +1094,20 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                 let account = verified.into_account().id;
                 // The link is offered to this account only, without a tied
                 // address: the password proved the account, not an address.
-                self.inner
+                let offered = self
+                    .inner
                     .flows
                     .set_pending_link(
                         &self.inner.db,
                         &flow.flow_hash,
                         &account_key::<P>(&account)?,
                         None,
+                        self.now(),
                     )
                     .await?;
+                if !offered {
+                    return Ok(PasswordLink::Rejected(ExternalRejection::FlowInvalid));
+                }
                 PasswordLink::LinkPending {
                     account,
                     pending: PendingLink {
@@ -1105,6 +1158,9 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
         if flow.provider_key != provider.key || !provider.enabled {
             return Ok(Err(ExternalRejection::ProviderUnavailable));
         }
+        if provider.require_email_verified && !flow.provider_verified {
+            return Ok(Err(ExternalRejection::EmailRequired));
+        }
         let account_key = account_key::<P>(account)?;
         if flow.link_account.as_deref() != Some(account_key.as_str()) {
             return Ok(Err(ExternalRejection::LinkAccountMismatch));
@@ -1132,10 +1188,12 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
         let hash = identity_hash(&flow.identity_namespace, &flow.subject);
         // Expiry is judged after the lock waits, not before them.
         let now = self.now();
-        if let Some(existing) = store
+        let existing = store
             .find_identity(txn, &flow.identity_namespace, &flow.subject)
-            .await?
-            && existing.account != account_key
+            .await?;
+        if existing
+            .as_ref()
+            .is_some_and(|existing| existing.account != account_key)
         {
             return Ok(Err(ExternalRejection::IdentityLinkedElsewhere));
         }
@@ -1145,7 +1203,7 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
         {
             return Ok(Err(ExternalRejection::FlowInvalid));
         }
-        let created = store
+        let owner = store
             .insert_identity(
                 txn,
                 &IdentityRecord {
@@ -1161,14 +1219,10 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                 },
             )
             .await?;
-        if !created
-            && store
-                .find_identity(txn, &flow.identity_namespace, &flow.subject)
-                .await?
-                .is_none_or(|existing| existing.account != account_key)
-        {
+        if owner != account_key {
             return Ok(Err(ExternalRejection::IdentityLinkedElsewhere));
         }
+        let created = existing.is_none();
         Ok(Ok(LinkedIdentity {
             identity_hash: hash,
             created,
