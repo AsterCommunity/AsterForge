@@ -136,6 +136,8 @@ fn subjects_targets_and_policies_validate_their_boundaries() {
     assert!(VerificationTarget::new("").is_ok());
     assert!(VerificationTarget::new("x".repeat(512)).is_ok());
     assert!(VerificationTarget::new("x".repeat(513)).is_err());
+    assert!(VerificationTarget::new("a\0b").is_err());
+    assert!(VerificationTarget::new("ünïcode@example.com").is_ok());
 
     for (digits, attempts, ok) in [
         (5, 5, false),
@@ -188,6 +190,47 @@ fn debug_output_hides_secrets_subjects_and_targets() {
     for hidden in ["raw-secret-value", "alice-account", "new@example.com"] {
         assert!(!debug.contains(hidden), "{debug}");
     }
+}
+
+#[tokio::test]
+async fn deadlines_are_whole_microseconds_and_overflow_is_a_typed_error() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let ttl = Duration::from_secs(1) + Duration::from_nanos(1);
+    let issued = store
+        .issue_link(&db, RESET, &subject("42"), None, ttl, t0())
+        .await
+        .unwrap();
+    assert_eq!(
+        issued.expires_at(),
+        t0() + secs(1),
+        "stored and returned agree"
+    );
+    let found = store
+        .find_link(&db, RESET, issued.secret(), t0())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.expires_at, issued.expires_at());
+    assert!(matches!(
+        store
+            .issue_link(
+                &db,
+                RESET,
+                &subject("42"),
+                None,
+                TTL,
+                DateTime::<Utc>::MAX_UTC
+            )
+            .await,
+        Err(VerificationError::InvalidPolicy)
+    ));
+    assert!(matches!(
+        store
+            .try_start_cooldown(&db, RESET, "42", TTL, DateTime::<Utc>::MAX_UTC)
+            .await,
+        Err(VerificationError::InvalidPolicy)
+    ));
 }
 
 #[test]
@@ -1056,8 +1099,9 @@ async fn a_stalled_start_overtaken_after_its_period_reports_a_refusal() {
     assert_eq!(
         stalled.join().await.unwrap().unwrap(),
         CooldownDecision::CoolingDown {
-            retry_after_seconds: 120
-        }
+            retry_after_seconds: 60
+        },
+        "capped at one period, not the takeover's period plus the stall"
     );
 }
 

@@ -323,3 +323,26 @@ fn a_non_table_on_the_path_is_reported_on_the_read_only_path_too() {
         "{error:?}"
     );
 }
+
+#[test]
+fn inline_tables_are_read_and_extended() {
+    let dir = TestTempDir::new("generated-secrets-inline");
+    let path = dir.join("config.toml");
+    let generate = fixed("generated");
+    std::fs::write(&path, "auth = { mfa_secret_key = \"present\" }\n").unwrap();
+    let report = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap();
+    assert!(report.written().is_empty());
+
+    std::fs::write(&path, "auth = { jwt_secret = \"kept\" }\n").unwrap();
+    let report = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap();
+    assert_eq!(report.written(), ["auth.mfa_secret_key"]);
+    let document = std::fs::read_to_string(&path)
+        .unwrap()
+        .parse::<DocumentMut>()
+        .unwrap();
+    assert_eq!(document["auth"]["jwt_secret"].as_str(), Some("kept"));
+    assert_eq!(
+        document["auth"]["mfa_secret_key"].as_str(),
+        Some("generated")
+    );
+}

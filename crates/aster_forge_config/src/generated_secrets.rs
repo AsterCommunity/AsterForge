@@ -22,13 +22,19 @@
 //!   symlink or a hard-linked file would silently detach it, and a read-only
 //!   file signals the operator does not want it changed. Each case is a typed
 //!   error.
+//! - Inline tables (`auth = { ... }`) are read and extended like standard
+//!   ones; missing tables are created as standard tables.
+//! - After the rename, the directory is synced; if that sync fails the call
+//!   still succeeds (the file is replaced) and logs a warning, so a crash
+//!   right after may lose the new file and regenerate the secret on the next
+//!   start.
 //! - Values never reach logs or errors.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use toml_edit::{DocumentMut, Item, Table, value};
+use toml_edit::{DocumentMut, Item, Table, TableLike, value};
 
 /// One secret the product generates when it is missing.
 pub struct GeneratedSecret<'a> {
@@ -235,20 +241,18 @@ fn any_missing(
         if env_is_set(secret.env_var) {
             continue;
         }
-        let mut table = Some(document.as_table());
+        let mut table: Option<&dyn TableLike> = Some(document.as_table());
         for (depth, name) in secret.table.iter().enumerate() {
-            table = match table.and_then(|table| table.get(name)) {
-                None => None,
-                Some(item) => {
-                    Some(
-                        item.as_table()
-                            .ok_or_else(|| GeneratedSecretsError::NotATable {
-                                path: file.to_path_buf(),
-                                name: secret.table[..=depth].join("."),
-                            })?,
-                    )
-                }
-            };
+            table =
+                match table.and_then(|table| table.get(name)) {
+                    None => None,
+                    Some(item) => Some(item.as_table_like().ok_or_else(|| {
+                        GeneratedSecretsError::NotATable {
+                            path: file.to_path_buf(),
+                            name: secret.table[..=depth].join("."),
+                        }
+                    })?),
+                };
         }
         if !table.is_some_and(|table| table.contains_key(secret.key)) {
             return Ok(true);
@@ -289,16 +293,18 @@ fn hard_link_count(_metadata: &std::fs::Metadata) -> u64 {
     1
 }
 
+/// The table at `path_in_file`, created as standard tables where missing.
+/// Existing inline tables (`auth = { ... }`) are used as they are.
 fn table_mut<'d>(
     document: &'d mut DocumentMut,
     path_in_file: &[&str],
     file: &Path,
-) -> Result<&'d mut Table, GeneratedSecretsError> {
-    let mut table = document.as_table_mut();
+) -> Result<&'d mut dyn TableLike, GeneratedSecretsError> {
+    let mut table: &mut dyn TableLike = document.as_table_mut();
     for (depth, name) in path_in_file.iter().enumerate() {
         let item = table.entry(name).or_insert(Item::Table(Table::new()));
         table = item
-            .as_table_mut()
+            .as_table_like_mut()
             .ok_or_else(|| GeneratedSecretsError::NotATable {
                 path: file.to_path_buf(),
                 name: path_in_file[..=depth].join("."),

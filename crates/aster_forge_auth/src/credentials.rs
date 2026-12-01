@@ -359,6 +359,9 @@ impl<C: Clock> CredentialVerifier<C> {
         }
         let Some(canonical) = canonical else {
             self.burn_dummy(attempt.password).await?;
+            if let Some(backoff) = self.backoff_after_hash(&key).await {
+                return Ok(backoff);
+            }
             return Ok(self
                 .reject(&key, CredentialRejectionReason::MalformedIdentifier)
                 .await);
@@ -372,16 +375,8 @@ impl<C: Clock> CredentialVerifier<C> {
             .verify_password(attempt.password, stored_hash.unwrap_or(&self.dummy_hash))
             .await
             .map_err(CredentialError::PasswordWork)?;
-        // Attempts that passed the first check together (a concurrent burst)
-        // queue for the hash budget; once earlier ones pushed the bucket into
-        // backoff, later ones must not learn their result or be counted.
-        if let LoginBackoffDecision::Backoff {
-            retry_after_seconds,
-        } = self.backoff.check(&key).await
-        {
-            return Ok(CredentialOutcome::Backoff {
-                retry_after_seconds,
-            });
+        if let Some(backoff) = self.backoff_after_hash(&key).await {
+            return Ok(backoff);
         }
         match (account, has_local_password) {
             (None, _) => Ok(self
@@ -401,6 +396,20 @@ impl<C: Clock> CredentialVerifier<C> {
                     needs_rehash: verification.needs_rehash,
                 }))
             }
+        }
+    }
+
+    /// Attempts that passed the first check together (a concurrent burst)
+    /// queue for the hash budget; once earlier ones pushed the bucket into
+    /// backoff, later ones must neither learn their result nor be counted.
+    async fn backoff_after_hash<A>(&self, key: &LoginBackoffKey) -> Option<CredentialOutcome<A>> {
+        match self.backoff.check(key).await {
+            LoginBackoffDecision::Backoff {
+                retry_after_seconds,
+            } => Some(CredentialOutcome::Backoff {
+                retry_after_seconds,
+            }),
+            LoginBackoffDecision::Allowed => None,
         }
     }
 

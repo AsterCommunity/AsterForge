@@ -231,7 +231,8 @@ impl std::fmt::Debug for VerificationSubject {
 
 /// What a token confirms, such as the new email address of a contact change.
 /// Stored with the token and only ever read back from it. At most
-/// [`MAX_VERIFICATION_TARGET_LEN`] bytes. Debug output hides the value.
+/// [`MAX_VERIFICATION_TARGET_LEN`] bytes, no NUL. Debug output hides the
+/// value.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct VerificationTarget(String);
 
@@ -241,10 +242,11 @@ impl VerificationTarget {
     /// # Errors
     ///
     /// Returns [`VerificationError::InvalidTarget`] when the target is longer
-    /// than [`MAX_VERIFICATION_TARGET_LEN`] bytes.
+    /// than [`MAX_VERIFICATION_TARGET_LEN`] bytes or contains a NUL character
+    /// (which `PostgreSQL` text columns cannot store).
     pub fn new(target: impl Into<String>) -> Result<Self, VerificationError> {
         let target = target.into();
-        if target.len() > MAX_VERIFICATION_TARGET_LEN {
+        if target.len() > MAX_VERIFICATION_TARGET_LEN || target.contains('\0') {
             return Err(VerificationError::InvalidTarget);
         }
         Ok(Self(target))
@@ -408,7 +410,8 @@ pub enum VerificationError {
     /// A target was too long.
     #[error("invalid verification target")]
     InvalidTarget,
-    /// A lifetime, cooldown or code policy was out of range.
+    /// A lifetime, cooldown or code policy was out of range, or `now` plus it
+    /// is not a representable time.
     #[error("invalid verification policy")]
     InvalidPolicy,
     /// The database lacks a Forge-owned verification table.
@@ -602,7 +605,7 @@ impl VerificationStore {
         let ttl = checked_duration(write.ttl)?;
         self.verify_schema(db).await?;
         let now = truncate_to_micros(write.now);
-        let expires_at = now + ttl;
+        let expires_at = deadline(now, ttl)?;
         let model = token::ActiveModel {
             purpose: Set(write.purpose.as_str().to_string()),
             subject: Set(write.subject.as_str().to_string()),
@@ -801,7 +804,9 @@ impl VerificationStore {
     /// `subject` is an account id or a normalized recipient address (the
     /// product normalizes; Forge hashes it as given, and only the hash is
     /// stored). The decision is atomic: of concurrent calls for one key while
-    /// no cooldown runs, exactly one gets [`CooldownDecision::Allowed`]. A
+    /// no cooldown runs, exactly one gets [`CooldownDecision::Allowed`].
+    /// `retry_after_seconds` is measured from this call's `now` and never
+    /// exceeds `cooldown`. A
     /// cooldown ends at exactly `now + cooldown`: a call at that instant is
     /// allowed. A running cooldown is never extended by refused calls.
     ///
@@ -829,7 +834,7 @@ impl VerificationStore {
         self.verify_schema(db).await?;
         let now = truncate_to_micros(now);
         let digest = aster_forge_crypto::sha256_hex(subject.as_bytes());
-        let available_at = now + cooldown;
+        let available_at = deadline(now, cooldown)?;
         // One statement decides: insert the row, or take over an ended
         // cooldown, stamping it with this call's random holder. It takes the
         // row lock directly (no read-then-write and no shared-then-exclusive
@@ -854,8 +859,14 @@ impl VerificationStore {
             .await?;
         Ok(match current {
             Some(current) if current.holder == holder => CooldownDecision::Allowed,
+            // Capped at one period: a start that stalled until another took
+            // over after it would otherwise report the takeover's whole
+            // period plus its own stall.
             Some(current) if current.available_at > now => CooldownDecision::CoolingDown {
-                retry_after_seconds: retry_after_seconds(current.available_at - now),
+                retry_after_seconds: retry_after_seconds(std::cmp::min(
+                    current.available_at - now,
+                    cooldown,
+                )),
             },
             // Removed or ended by another writer between the two statements
             // (a cleanup, a takeover after this call's own start): refuse
@@ -920,6 +931,17 @@ async fn live_link<C: ConnectionTrait>(
         .filter(token::Column::ExpiresAt.gt(now))
         .one(db)
         .await?)
+}
+
+/// `now + duration`, truncated to microseconds so the stored and the
+/// returned deadline agree on every backend.
+fn deadline(
+    now: DateTime<Utc>,
+    duration: chrono::Duration,
+) -> Result<DateTime<Utc>, VerificationError> {
+    now.checked_add_signed(duration)
+        .map(truncate_to_micros)
+        .ok_or(VerificationError::InvalidPolicy)
 }
 
 fn checked_duration(duration: Duration) -> Result<chrono::Duration, VerificationError> {

@@ -525,38 +525,103 @@ fn bounded_prefixes_stop_on_character_boundaries() {
     assert_eq!(bounded_prefix("éé", 1), "");
 }
 
-/// A burst passes the first check together; attempts still queued for the
-/// hash when the bucket enters backoff get `Backoff`, even with the right
-/// password, and are not recorded.
+/// Forwards to a memory cache and reports each read, so a test knows an
+/// attempt has passed its first backoff check (one deadline read) without
+/// relying on scheduling.
+struct SignallingCache {
+    inner: MemoryCache,
+    reads: tokio::sync::mpsc::UnboundedSender<()>,
+}
+
+#[async_trait::async_trait]
+impl CacheBackend for SignallingCache {
+    fn backend_name(&self) -> &'static str {
+        "signalling"
+    }
+    async fn health_check(&self) -> aster_forge_cache::Result<()> {
+        self.inner.health_check().await
+    }
+    async fn get_bytes(&self, key: &str) -> Option<Vec<u8>> {
+        let value = self.inner.get_bytes(key).await;
+        let _ = self.reads.send(());
+        value
+    }
+    async fn take_bytes(&self, key: &str) -> Option<Vec<u8>> {
+        self.inner.take_bytes(key).await
+    }
+    async fn set_bytes(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) {
+        self.inner.set_bytes(key, value, ttl_secs).await;
+    }
+    async fn set_bytes_if_absent(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) -> bool {
+        self.inner.set_bytes_if_absent(key, value, ttl_secs).await
+    }
+    async fn increment(&self, key: &str, delta: u64, ttl_secs: Option<u64>) -> Option<u64> {
+        self.inner.increment(key, delta, ttl_secs).await
+    }
+    async fn delete(&self, key: &str) {
+        self.inner.delete(key).await;
+    }
+    async fn invalidate_prefix(&self, prefix: &str) {
+        self.inner.invalidate_prefix(prefix).await;
+    }
+}
+
+/// A burst passes the first check together; an attempt still queued for the
+/// hash when the bucket enters backoff gets `Backoff` (even with the right
+/// password, and for a malformed identifier after its dummy hash) and is not
+/// recorded. The first check is observed through the cache read, and the
+/// hash budget is held until the backoff exists.
 #[tokio::test]
 async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_backs_off() {
-    let fixture = Arc::new(fixture(3, 1).await);
-    let budget = fixture.verifier.hasher.budget_for_tests();
-    let permit = Arc::clone(&budget).acquire_owned().await.unwrap();
-    let queued = tokio::spawn({
-        let fixture = Arc::clone(&fixture);
-        async move { fixture.verify("alice", "right horse").await }
-    });
-    // Let it pass the first check and queue for the hash.
-    for _ in 0..10 {
-        tokio::task::yield_now().await;
-    }
-    let key = LoginBackoffKey::new("alice", SOURCE.parse().unwrap());
-    for _ in 0..3 {
+    for (identifier, password, bucket) in [
+        ("alice", "right horse", "alice"),
+        ("bad!name", "whatever", "bad!name"),
+    ] {
+        let (reads, mut read) = tokio::sync::mpsc::unbounded_channel();
+        let cache: Arc<dyn CacheBackend> = Arc::new(SignallingCache {
+            inner: MemoryCache::new(3_600),
+            reads,
+        });
+        let backoff = LoginBackoff::with_clock(
+            cache,
+            "test:login",
+            LoginBackoffPolicy::new(3, 900, 2, 60).unwrap(),
+            FixedClock::new(NOW),
+        );
+        let hasher = PasswordHashRuntime::with_policy(1, policy(8)).unwrap();
+        let mut fixture = fixture(3, 1).await;
+        fixture.verifier = CredentialVerifier::new(hasher, backoff).await.unwrap();
+        let fixture = Arc::new(fixture);
+        let budget = fixture.verifier.hasher.budget_for_tests();
+        let permit = Arc::clone(&budget).acquire_owned().await.unwrap();
+
+        let queued = tokio::spawn({
+            let fixture = Arc::clone(&fixture);
+            async move { fixture.verify(identifier, password).await }
+        });
+        read.recv().await.unwrap(); // the first check read: Allowed
+        let key = LoginBackoffKey::new(bucket, SOURCE.parse().unwrap());
+        for _ in 0..3 {
+            let _ = fixture.verifier.backoff().record_failure(&key).await;
+        }
+        drop(permit);
+        assert!(
+            matches!(
+                queued.await.unwrap(),
+                CredentialOutcome::Backoff {
+                    retry_after_seconds: 2
+                }
+            ),
+            "{identifier}"
+        );
+        // Not recorded: a fourth failure would have doubled the delay to 4.
         let _ = fixture.verifier.backoff().record_failure(&key).await;
+        assert_eq!(
+            fixture.verifier.backoff().check(&key).await,
+            LoginBackoffDecision::Backoff {
+                retry_after_seconds: 4
+            },
+            "{identifier}"
+        );
     }
-    drop(permit);
-    assert!(matches!(
-        queued.await.unwrap(),
-        CredentialOutcome::Backoff {
-            retry_after_seconds: 2
-        }
-    ));
-    // Not recorded: the deadline is the third failure's, not a fourth's.
-    assert_eq!(
-        fixture.verifier.backoff().check(&key).await,
-        LoginBackoffDecision::Backoff {
-            retry_after_seconds: 2
-        }
-    );
 }
