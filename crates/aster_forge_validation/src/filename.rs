@@ -4,7 +4,10 @@
 //! NFC, and generates collision-copy names that respect byte limits. It also includes blob-key
 //! sharding helpers used when mapping logical file identifiers to storage paths.
 
-use crate::{Result, ValidationError};
+use crate::{Result, ValidationError, ValidationErrorKind};
+
+const NAME_FIELD: &str = "name";
+const BLOB_KEY_FIELD: &str = "blob key";
 use unicode_normalization::UnicodeNormalization;
 
 /// Maximum filename length in UTF-8 bytes.
@@ -68,34 +71,46 @@ pub fn validate_name(name: &str) -> Result<()> {
 }
 
 fn validate_normalized_name(name: &str) -> Result<()> {
+    let error = |kind, message: &'static str| Err(ValidationError::new(kind, NAME_FIELD, message));
     if name.is_empty() {
-        return Err(ValidationError::new("name cannot be empty"));
+        return error(ValidationErrorKind::Empty, "name cannot be empty");
     }
     if name.len() > MAX_FILENAME_LEN {
-        return Err(ValidationError::new(format!(
-            "name too long (max {MAX_FILENAME_LEN} bytes)"
-        )));
+        return Err(ValidationError::new(
+            ValidationErrorKind::TooLong,
+            NAME_FIELD,
+            format!("name too long (max {MAX_FILENAME_LEN} bytes)"),
+        ));
     }
     if name == "." || name == ".." {
-        return Err(ValidationError::new("invalid name"));
+        return error(
+            ValidationErrorKind::ReservedName,
+            "name cannot be a dot path component",
+        );
     }
     if is_windows_reserved_name(name) {
-        return Err(ValidationError::new(
+        return error(
+            ValidationErrorKind::ReservedName,
             "name cannot use a Windows reserved device name",
-        ));
+        );
     }
-    if let Some(c) = name.chars().find(|c| FORBIDDEN_CHARS.contains(c)) {
-        return Err(ValidationError::new(format!(
-            "name contains forbidden character '{c}'"
-        )));
+    if name.chars().any(|c| FORBIDDEN_CHARS.contains(&c)) {
+        return error(
+            ValidationErrorKind::ForbiddenChar,
+            "name contains a forbidden character",
+        );
     }
     if name.chars().any(|c| c.is_ascii_control()) {
-        return Err(ValidationError::new("name contains control characters"));
+        return error(
+            ValidationErrorKind::ControlChar,
+            "name contains control characters",
+        );
     }
     if name != name.trim() || name.ends_with('.') {
-        return Err(ValidationError::new(
+        return error(
+            ValidationErrorKind::Malformed,
             "name cannot start/end with spaces or end with a dot",
-        ));
+        );
     }
     Ok(())
 }
@@ -129,24 +144,39 @@ pub fn storage_path_from_blob_key(blob_key: &str) -> Result<String> {
 }
 
 fn validate_blob_key_for_storage_path(blob_key: &str) -> Result<()> {
+    let error = |kind, message| Err(ValidationError::new(kind, BLOB_KEY_FIELD, message));
     if blob_key.len() < 4 {
-        return Err(ValidationError::new(
+        return error(
+            ValidationErrorKind::TooShort,
             "blob key must contain at least 4 ASCII characters",
-        ));
+        );
     }
-    if !blob_key.is_ascii()
-        || blob_key
-            .bytes()
-            .any(|byte| byte.is_ascii_control() || matches!(byte, b'/' | b'\\'))
-    {
-        return Err(ValidationError::new(
+    if !blob_key.is_ascii() {
+        return error(
+            ValidationErrorKind::NonAscii,
             "blob key must be an ASCII token without path separators",
-        ));
+        );
     }
-    if blob_key[..2] == *".." || blob_key[2..4] == *".." || blob_key.contains(':') {
-        return Err(ValidationError::new(
+    if blob_key.bytes().any(|byte| byte.is_ascii_control()) {
+        return error(
+            ValidationErrorKind::ControlChar,
+            "blob key must be an ASCII token without path separators",
+        );
+    }
+    if blob_key
+        .bytes()
+        .any(|byte| matches!(byte, b'/' | b'\\' | b':'))
+    {
+        return error(
+            ValidationErrorKind::ForbiddenChar,
             "blob key creates an unsafe path component",
-        ));
+        );
+    }
+    if blob_key[..2] == *".." || blob_key[2..4] == *".." {
+        return error(
+            ValidationErrorKind::ReservedName,
+            "blob key creates an unsafe path component",
+        );
     }
     Ok(())
 }

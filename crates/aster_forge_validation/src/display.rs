@@ -7,7 +7,7 @@
 //! rejecting control characters, and validating asset URL strings that are safe
 //! to place into generated frontend HTML.
 
-use crate::{Result, ValidationError};
+use crate::{Result, ValidationError, ValidationErrorKind};
 
 /// Normalizes a short display text value.
 ///
@@ -26,14 +26,18 @@ pub fn normalize_bounded_display_text(
 ) -> Result<String> {
     let normalized = value.trim();
     if normalized.len() > max_len {
-        return Err(ValidationError::new(format!(
-            "{field_name} exceeds {max_len} characters"
-        )));
+        return Err(ValidationError::new(
+            ValidationErrorKind::TooLong,
+            field_name.to_owned(),
+            format!("{field_name} exceeds {max_len} bytes"),
+        ));
     }
-    if strip_control_chars(normalized) != normalized {
-        return Err(ValidationError::new(format!(
-            "{field_name} cannot contain control characters"
-        )));
+    if normalized.chars().any(char::is_control) {
+        return Err(ValidationError::new(
+            ValidationErrorKind::ControlChar,
+            field_name.to_owned(),
+            format!("{field_name} cannot contain control characters"),
+        ));
     }
     Ok(normalized.to_string())
 }
@@ -81,19 +85,25 @@ pub fn normalize_public_asset_url(field_name: &str, value: &str, max_len: usize)
         return Ok(String::new());
     }
     if normalized.len() > max_len {
-        return Err(ValidationError::new(format!(
-            "{field_name} exceeds {max_len} characters"
-        )));
+        return Err(ValidationError::new(
+            ValidationErrorKind::TooLong,
+            field_name.to_owned(),
+            format!("{field_name} exceeds {max_len} bytes"),
+        ));
     }
     if normalized.chars().any(char::is_whitespace) {
-        return Err(ValidationError::new(format!(
-            "{field_name} cannot contain whitespace"
-        )));
+        return Err(ValidationError::new(
+            ValidationErrorKind::Whitespace,
+            field_name.to_owned(),
+            format!("{field_name} cannot contain whitespace"),
+        ));
     }
     if !is_public_asset_url(normalized) {
-        return Err(ValidationError::new(format!(
-            "{field_name} must be an absolute http(s) URL or a root-relative path"
-        )));
+        return Err(ValidationError::new(
+            ValidationErrorKind::Malformed,
+            field_name.to_owned(),
+            format!("{field_name} must be an absolute http(s) URL or a root-relative path"),
+        ));
     }
     Ok(normalized.to_string())
 }

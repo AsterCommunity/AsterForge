@@ -70,6 +70,30 @@
 
 ### Changed
 
+- **Log-safe validation errors (breaking, error text)** —
+  `aster_forge_validation::ValidationError` no longer embeds the validated
+  input: email-policy domain errors drop the domain/email text, filename
+  errors drop the forbidden character, and display-text limits now say
+  "bytes". Errors carry a closed, serializable `ValidationErrorKind`
+  (`empty`, `too_short`, `too_long`, `control_char`, `whitespace`,
+  `non_ascii`, `forbidden_char`, `reserved_name`, `malformed`) through
+  `kind()` and a field label through `field()`. `ValidationError::new` now
+  takes the kind and field. Raw input is attached only explicitly with
+  `with_input()` and read through the UI-only `input()`; `Display` and
+  `Debug` never show it. `EmailPolicyList::from_items` attaches the rejected
+  item that way. Products that matched message text (AsterYggdrasil's
+  `local_email_policy` classifier) switch to `kind()`.
+- **Log-safe config value parsing (breaking, error text)** —
+  `parse_string_array_config_value`, the legacy-array branch of
+  `parse_single_string_enum_selection` and `parse_string_enum_set_selection`
+  no longer wrap `serde_json` messages or quote entries. They report the key
+  and the shape problem: invalid JSON with its line and column, the JSON type
+  found instead of an array, the index and type of the first non-string
+  element, or the index of an unknown or duplicate enum entry.
+- **Validation and config release intent** — Advance `aster_forge_validation`
+  from `0.1.0-alpha.1` to `0.1.0-alpha.2` and `aster_forge_config` from
+  `0.1.0-alpha.4` to `0.1.0-alpha.5`, and sync the workspace pins.
+
 - **Dependencies** — Update `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620,
   AVX-512 backend scalar multiplication bug, reached through
   `openidconnect`), raise `ipnet` to 2.12.3 and the release tool's

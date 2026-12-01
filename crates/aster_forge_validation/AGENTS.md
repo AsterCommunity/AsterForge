@@ -20,6 +20,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Preserve exact email and domain matching semantics. Do not add suffix or wildcard matching implicitly.
 - Filename normalization, reserved names, invalid characters, and copy suffixes must remain stable across platforms.
 - `ValidationError` remains product-mappable and must not hard-code HTTP status, field paths, or localized envelopes.
+- `ValidationError` `Display`, `Debug` and `message()` must never embed the validated input; build messages from the field label and fixed limits, give every new failure a `ValidationErrorKind`, and attach raw input only through `with_input()` for UI paths.
 
 ## Validation
 

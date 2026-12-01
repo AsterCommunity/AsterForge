@@ -430,11 +430,53 @@ pub fn validate_storage_value(value_type: ConfigValueType, value: &str) -> Resul
 ///
 /// # Errors
 ///
-/// Returns [`ConfigCoreError`] when the stored string array is malformed JSON.
+/// Returns [`ConfigCoreError`] when the stored value is not a JSON array of strings. The message
+/// names the key and the shape problem (invalid JSON with its position, the JSON type found
+/// instead of an array, or the index and type of the first non-string element) and never quotes
+/// the value: configuration values such as email allowlists are personal data, and error text
+/// reaches logs.
 pub fn parse_string_array_config_value(value: &str, key: &str) -> Result<Vec<String>> {
-    serde_json::from_str::<Vec<String>>(value.trim()).map_err(|error| {
-        ConfigCoreError::invalid_value(format!("{key} must be a JSON array of strings: {error}"))
+    let trimmed = value.trim();
+    serde_json::from_str::<Vec<String>>(trimmed).map_err(|_| {
+        ConfigCoreError::invalid_value(format!(
+            "{key} must be a JSON array of strings, but the value {}",
+            describe_string_array_mismatch(trimmed)
+        ))
     })
+}
+
+/// Describes why `value` is not a JSON array of strings without quoting any part of it.
+///
+/// `serde_json` error messages embed fragments of the input (an unexpected string is quoted), so
+/// the description is rebuilt from structure alone.
+fn describe_string_array_mismatch(value: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(value) {
+        Err(error) => format!(
+            "is not valid JSON (line {}, column {})",
+            error.line(),
+            error.column()
+        ),
+        Ok(serde_json::Value::Array(items)) => {
+            match items.iter().enumerate().find(|(_, item)| !item.is_string()) {
+                Some((index, item)) => {
+                    format!("has a JSON {} at index {index}", json_type_name(item))
+                }
+                None => "has an unsupported shape".to_owned(),
+            }
+        }
+        Ok(other) => format!("is a JSON {}", json_type_name(&other)),
+    }
+}
+
+fn json_type_name(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    }
 }
 
 /// Parses a single string enum value with legacy single-item array compatibility.
@@ -455,9 +497,10 @@ pub fn parse_single_string_enum_selection<T>(
 ) -> Result<T> {
     let trimmed = value.trim();
     let selected = if trimmed.starts_with('[') {
-        let items = serde_json::from_str::<Vec<String>>(trimmed).map_err(|error| {
+        let items = serde_json::from_str::<Vec<String>>(trimmed).map_err(|_| {
             ConfigCoreError::invalid_value(format!(
-                "{key} must be a string enum or a legacy JSON array with exactly one value: {error}",
+                "{key} must be a string enum or a legacy JSON array with exactly one value, but the value {}",
+                describe_string_array_mismatch(trimmed)
             ))
         })?;
         let [item] = items.as_slice() else {
@@ -496,15 +539,15 @@ where
     let values = parse_string_array_config_value(value, key)?;
     let mut selected = Vec::with_capacity(values.len());
 
-    for raw in values {
-        let Some(item) = parse(&raw) else {
+    for (index, raw) in values.iter().enumerate() {
+        let Some(item) = parse(raw) else {
             return Err(ConfigCoreError::invalid_value(format!(
-                "unknown {item_name} '{raw}' in {key}"
+                "unknown {item_name} at index {index} in {key}"
             )));
         };
         if selected.contains(&item) {
             return Err(ConfigCoreError::invalid_value(format!(
-                "duplicate {item_name} '{raw}' in {key}"
+                "duplicate {item_name} at index {index} in {key}"
             )));
         }
         selected.push(item);
@@ -847,5 +890,141 @@ mod tests {
             .unwrap(),
             Vec::<&'static str>::new()
         );
+    }
+
+    fn assert_value_free(error: &impl std::fmt::Display, fragments: &[&str]) {
+        let message = error.to_string();
+        for fragment in fragments {
+            assert!(
+                !message.contains(fragment),
+                "{message:?} embeds the value fragment {fragment:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn string_array_errors_describe_the_shape_without_echoing_the_value() {
+        let long = format!("\"{}\"", "alice@secret.example,".repeat(500));
+        let cases: [(&str, &str, &[&str]); 11] = [
+            (
+                r#""alice@secret.example""#,
+                "is a JSON string",
+                &["alice", "secret"],
+            ),
+            (
+                r#"{"alice":"secret"}"#,
+                "is a JSON object",
+                &["alice", "secret"],
+            ),
+            ("null", "is a JSON null", &[]),
+            ("true", "is a JSON boolean", &[]),
+            ("42", "is a JSON number", &["42"]),
+            (
+                r#"["ok.example", 7, "secret.example"]"#,
+                "has a JSON number at index 1",
+                &["ok.example", "secret", "7"],
+            ),
+            (
+                r#"["ok.example", ["secret.example"]]"#,
+                "has a JSON array at index 1",
+                &["ok.example", "secret"],
+            ),
+            (
+                r#"["ok.example", {"secret": true}]"#,
+                "has a JSON object at index 1",
+                &["secret"],
+            ),
+            (
+                r#"["ok.example", null]"#,
+                "has a JSON null at index 1",
+                &["ok.example"],
+            ),
+            (
+                r#"["alice@secret.example""#,
+                "is not valid JSON (line 1, column 23)",
+                &["alice", "secret"],
+            ),
+            (
+                "alice@secret.example",
+                "is not valid JSON (line 1, column 1)",
+                &["alice", "secret"],
+            ),
+        ];
+        for (value, shape, fragments) in cases {
+            let error =
+                parse_string_array_config_value(value, "auth_local_email_allowlist").unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "auth_local_email_allowlist must be a JSON array of strings, but the value {shape}"
+                ),
+                "{value}"
+            );
+            assert_value_free(&error, fragments);
+        }
+        let error = parse_string_array_config_value(&long, "domains").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "domains must be a JSON array of strings, but the value is a JSON string"
+        );
+        assert_value_free(&error, &["alice", "secret"]);
+
+        // validate_storage_value reports through the same path.
+        let error = validate_storage_value(ConfigValueType::StringArray, r#""secret.example""#)
+            .unwrap_err();
+        assert_value_free(&error, &["secret"]);
+    }
+
+    #[test]
+    fn enum_selection_errors_report_positions_not_values() {
+        let error = parse_string_enum_set_selection(
+            r#"["fast","secret-profile"]"#,
+            "preview_profiles",
+            "preview profile",
+            parse_test_enum,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "unknown preview profile at index 1 in preview_profiles"
+        );
+        let error = parse_string_enum_set_selection(
+            r#"["fast","quality","fast"]"#,
+            "preview_profiles",
+            "preview profile",
+            parse_test_enum,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "duplicate preview profile at index 2 in preview_profiles"
+        );
+        let error = parse_string_enum_set_selection(
+            r#"[1, "secret-profile"]"#,
+            "preview_profiles",
+            "preview profile",
+            parse_test_enum,
+        )
+        .unwrap_err();
+        assert_value_free(&error, &["secret"]);
+
+        let error = parse_single_string_enum_selection(
+            r#"["secret-profile", 3"#,
+            "preview_profile",
+            "fast, balanced, quality",
+            parse_test_enum,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("is not valid JSON"));
+        assert_value_free(&error, &["secret"]);
+        let error = parse_single_string_enum_selection(
+            r#"[{"secret": 1}]"#,
+            "preview_profile",
+            "fast, balanced, quality",
+            parse_test_enum,
+        )
+        .unwrap_err();
+        assert!(error.to_string().ends_with("has a JSON object at index 0"));
+        assert_value_free(&error, &["secret"]);
     }
 }
