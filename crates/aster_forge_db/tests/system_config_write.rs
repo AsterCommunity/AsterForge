@@ -716,7 +716,13 @@ async fn mysql_default_seeding_rejects_collation_alias_without_changing_the_row(
             .await
             .unwrap_err();
         assert!(!error.is_retryable());
-        assert!(error.to_string().contains("config key spelling conflicts"));
+        assert_eq!(
+            error.system_config_error(),
+            Some(&aster_forge_db::SystemConfigError::KeySpellingConflict {
+                key: "registered_key".to_string(),
+                existing_key: "REGISTERED_KEY".to_string(),
+            })
+        );
         assert_eq!(
             system_config::find_by_key(&db, "registered_key")
                 .await

@@ -4,6 +4,18 @@
 
 ### Added
 
+- **Structured system config errors (breaking)** — `system_config` store
+  failures that products map to API errors are now `DbError::SystemConfig`
+  carrying a `SystemConfigError` (`KeyNotFound`, `SystemKeyDeletionForbidden`,
+  `UnregisteredSystemKey`, `KeySpellingConflict`) with the requested key as
+  data, read through `DbError::system_config_error()` and
+  `SystemConfigError::key()`. They were `DbError::NonRetryable(String)`, so
+  products parsed the key out of `config key '{key}' not found`, which broke on
+  keys containing quotes. The display text keeps the `non-retryable error:`
+  prefix and the `config key '…'` / `cannot delete system configuration`
+  phrases for logs (the deletion message now names the key); the errors stay
+  non-retryable. Products that match `DbError` exhaustively need
+  one more arm.
 - **Transaction side effects** — `transaction::with_effects` runs a transaction
   whose callback records side effects in a product-owned `TransactionEffects`
   collector, then applies them exactly once with the `TransactionOutcome`
@@ -52,6 +64,10 @@
   `0.1.0-alpha.5` to `0.1.0-alpha.6` (it pins the database crate exactly), and
   sync the workspace pin and `Cargo.lock`. No other in-workspace crate depends
   on either.
+- **DB crate release intent (alpha.7)** — Advance `aster_forge_db` from
+  `0.1.0-alpha.6` to `0.1.0-alpha.7` for the structured system config errors
+  and sync the workspace pin and `Cargo.lock`. `aster_forge_audit` is affected
+  through its exact database pin but keeps its version in this change.
 - **Actix rate limiting (breaking)** — Replace the GPL-licensed `actix-governor`
   adapter with Forge's `governor`-backed `RateLimitKeyExtractor`, shared
   `RateLimiterConfig` and Actix middleware. Migrate callers to the new helper
