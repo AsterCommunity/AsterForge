@@ -662,6 +662,45 @@ async fn another_suite_cannot_drop_a_fixture_template() {
 }
 
 #[tokio::test]
+async fn a_clone_waits_for_a_brief_session_on_its_template() {
+    use aster_forge_test::fixture::SchemaFixtureSpec;
+    let container =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-busy-template")).await;
+    let template = unique_database_name("busy_template");
+    container
+        .ensure_schema_template(
+            SchemaFixtureSpec {
+                fixture: &format!("busy-template-{}", std::process::id()),
+                resource: &template,
+                fingerprint: "schema-v1",
+                producer_version: "producer-v1",
+            },
+            |_| async {},
+        )
+        .await;
+    // Another session (like a concurrent fixture probe) holds the template for longer than the
+    // five seconds PostgreSQL itself waits before refusing the copy.
+    let probe_url = container
+        .admin_url()
+        .rsplit_once('/')
+        .map(|(base, _)| format!("{base}/{template}"))
+        .unwrap();
+    let probe = sea_orm::Database::connect(&probe_url).await.unwrap();
+    probe.execute_unprepared("SELECT 1").await.unwrap();
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(7)).await;
+        probe.close().await.unwrap();
+    });
+
+    let clone = container
+        .create_database_from_template(&unique_database_name("busy_clone"), &template)
+        .await;
+    release.await.unwrap();
+    clone.cleanup().await;
+    container.drop_shared_database(&template).await;
+}
+
+#[tokio::test]
 async fn per_test_database_cannot_take_over_a_fixture_name() {
     use aster_forge_test::fixture::SchemaFixtureSpec;
     let owner =

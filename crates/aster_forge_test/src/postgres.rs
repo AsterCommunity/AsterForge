@@ -15,6 +15,8 @@ use sea_orm::{ConnectionTrait, DatabaseConnection};
 
 const POSTGRES_TEST_SHM_SIZE_BYTES: u64 = 1024 * 1024 * 1024;
 const POSTGRES_PORT: u16 = 5432;
+/// How long a clone waits for other sessions (such as a fixture probe) to leave its template.
+const TEMPLATE_BUSY_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Handle to a `PostgreSQL` test container: the checkout's shared container, or a dedicated
 /// one from [`Self::start_dedicated`].
@@ -421,7 +423,24 @@ impl PostgresTestContainer {
 
         let admin = connect_with_retry(&self.admin_url, "PostgreSQL").await;
         let create_database = create_database_statement(name, template);
-        if let Err(error) = admin.execute_unprepared(&create_database).await {
+        // A clone needs its template free of other sessions. A concurrent fixture probe holds
+        // one only briefly, and it runs under the template's own name lock, which this path
+        // cannot also take (name locks are never nested), so a busy template is retried.
+        // Attempts are never cancelled mid-statement (a cancelled CREATE could still commit).
+        let deadline = std::time::Instant::now() + TEMPLATE_BUSY_WINDOW;
+        let created = loop {
+            match admin.execute_unprepared(&create_database).await {
+                Err(error)
+                    if template.is_some()
+                        && crate::database::is_template_in_use(&error)
+                        && std::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                outcome => break outcome,
+            }
+        };
+        if let Err(error) = created {
             // A duplicate name belongs to someone else: drop this process's registration so a
             // later stale-resource cleanup never turns it into a DROP of their database.
             if newly_registered && crate::database::is_duplicate_database(&error) {
@@ -437,10 +456,10 @@ impl PostgresTestContainer {
             }
             panic!("failed to create PostgreSQL test database {name}: {error}");
         }
-        admin
-            .close()
-            .await
-            .unwrap_or_else(|error| panic!("failed to close PostgreSQL admin connection: {error}"));
+        // The database exists now: a failed close must not abandon it before it is identified.
+        if let Err(error) = admin.close().await {
+            tracing::warn!(%error, "failed to close PostgreSQL admin connection");
+        }
 
         // Remember which database instance this handle created, so cleanup can never drop a
         // database another suite later created under the same name.

@@ -179,9 +179,9 @@ fn smtp_greets_within(address: SocketAddr, total: Duration) -> bool {
         return false;
     };
     let mut pending = Vec::new();
-    let mut reply = |stream: &mut TcpStream, code: &str| {
+    let reply = |stream: &mut TcpStream, pending: &mut Vec<u8>, code: &str| {
         for _ in 0..MAX_REPLY_LINES {
-            let Some(line) = read_reply_line(stream, &mut pending, &remaining) else {
+            let Some(line) = read_reply_line(stream, pending, &remaining) else {
                 return false;
             };
             match smtp_reply_line(&line, code) {
@@ -192,7 +192,9 @@ fn smtp_greets_within(address: SocketAddr, total: Duration) -> bool {
         }
         false
     };
-    if !reply(&mut stream, "220") {
+    // Bytes already buffered after the greeting were sent before `QUIT`: they cannot be its
+    // answer, so a server that does not wait for the command fails the probe.
+    if !reply(&mut stream, &mut pending, "220") || !pending.is_empty() {
         return false;
     }
     let Some(budget) = remaining() else {
@@ -200,7 +202,7 @@ fn smtp_greets_within(address: SocketAddr, total: Duration) -> bool {
     };
     stream.set_write_timeout(Some(budget)).is_ok()
         && stream.write_all(b"QUIT\r\n").is_ok()
-        && reply(&mut stream, "221")
+        && reply(&mut stream, &mut pending, "221")
 }
 
 /// Maximum continuation lines accepted in one reply.
@@ -284,6 +286,16 @@ mod tests {
             stream.write_all(b"221 bye\r\n").unwrap();
         });
         assert!(smtp_greets_within(address, Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn smtp_probe_rejects_a_221_sent_before_quit() {
+        let address = fake_server(|mut stream| {
+            stream.write_all(b"220 ready\r\n221 bye\r\n").unwrap();
+            let mut quit = [0_u8; 6];
+            let _ = stream.read_exact(&mut quit);
+        });
+        assert!(!smtp_greets_within(address, Duration::from_secs(2)));
     }
 
     #[test]

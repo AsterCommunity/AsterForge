@@ -85,6 +85,21 @@ pub(crate) fn is_duplicate_database(error: &sea_orm::DbErr) -> bool {
     })
 }
 
+/// Whether `PostgreSQL` refused to copy a template database because another session (for
+/// example a concurrent fixture probe) is connected to it: SQLSTATE `55006`.
+#[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+pub(crate) fn is_template_in_use(error: &sea_orm::DbErr) -> bool {
+    use sea_orm::{DbErr, RuntimeErr};
+    let (DbErr::Exec(RuntimeErr::SqlxError(error)) | DbErr::Query(RuntimeErr::SqlxError(error))) =
+        error
+    else {
+        return false;
+    };
+    error
+        .as_database_error()
+        .is_some_and(|database| database.code().as_deref() == Some("55006"))
+}
+
 /// Catalog OID of the `PostgreSQL` database `name`, or `None` when it does not exist.
 ///
 /// The OID identifies one database instance: a database dropped and re-created under the same
