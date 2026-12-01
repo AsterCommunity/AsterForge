@@ -193,6 +193,36 @@ match verifier.verify(attempt, product_normalize, |canonical| repo.find_by_login
 - **错误**：`CredentialError::Lookup(E)` 原样返回产品错误；`CredentialError::PasswordWork` 表示哈希无法执行或存储的 hash 非法/超出验证上限。两者都不记录退避。取消 future 不记录任何东西，阻塞哈希仍在自己的 permit 上跑完。
 - **产品保留**：标识符规范化、账号实体、状态规则、MFA、会话、错误码和审计事件。共享静态凭据（例如 metrics Basic Auth）不走这里。
 
+## 第二因素（`mfa`）
+
+TOTP 与恢复码原语（#142），以 AsterDrive 的实现为基线：
+
+```rust
+use aster_forge_auth::mfa::{RecoveryCodes, TotpSecret, verify_recovery_code, verify_totp};
+
+// 注册：生成 secret，展示 provisioning URI（含 secret，只展示一次），密封后存入产品的 factor 表。
+let secret = TotpSecret::generate();
+let uri = secret.provisioning_uri(site_name, username);
+let stored = secret.seal(&mfa_sealer, format!("mfa_factor:{account_id}:totp").as_bytes())?;
+
+// 挑战：先查账号级 MFA 预算（LoginBackoff + LoginBackoffKey::account_wide(account_id)），再验证。
+let (secret, needs_reseal) = TotpSecret::open(&mfa_sealer, aad, &stored)?;
+let accepted = verify_totp(&secret, code, now_unix, &factor_step_store).await?;
+
+// 恢复码：只存哈希，展示一次明文。
+let codes = RecoveryCodes::generate(10)?;
+store_hashes(codes.hashes()); show_once(codes.codes());
+let accepted = verify_recovery_code(input, &account_recovery_store).await?;
+```
+
+- **TOTP**：RFC 6238 HMAC-SHA1、6 位、30 秒步长（所有认证器 App 支持的形式），接受当前步及前后各一步（`TOTP_SKEW_STEPS`）。secret 20 字节随机，接受 16–64 字节；base32 解码容忍大小写和空白。`provisioning_uri` 生成 `otpauth://totp/` URI，issuer/account 百分号编码。
+- **防重放**：`TotpStepStore::advance_step(step)` 是产品实现的唯一原子操作：当且仅当 step 晚于该 factor 上次接受的 step 时记录并返回 `true`（单条条件 `UPDATE ... WHERE last_used_step IS NULL OR last_used_step < :step`，`rows_affected == 1`）。同一个 code 不会验证两次，接受较晚步之后较早步的 code 也被拒绝，并发验证同一个 code 恰好一个成功。格式错误、错 secret、负时间不会触达 store。
+- **恢复码**：16 个 base32 字符（80 位），展示为 `XXXX-XXXX-XXXX-XXXX`，一次生成 1–32 个、互不重复。存储 SHA-256（带域分隔前缀）。输入忽略空白和 `-`、不区分大小写；格式错误不触达 store。`RecoveryCodeStore::consume(hash)` 是单条条件 `UPDATE ... WHERE account_id = :id AND code_hash = :hash AND used_at IS NULL`：每个 code 至多消费一次，不会消费别的账号的 code。
+- **密封**：`TotpSecret::seal` / `open` 使用 `aster_forge_crypto::SecretSealer`（校验型 `MasterKey` + 用途 context，见 #145），AAD 绑定 factor 所有者；旧 key 打开时报告需要重新密封。
+- **存储决策**：factor、恢复码和重放标记留在产品表里，通过两个 store trait 接入，因为它们属于产品账号（外键、级联删除、管理员重置、审计），Forge 没有账号表可挂。
+- **尝试预算**：6 位 code 必须按账号限制尝试次数，而不是按来源：到达这一步的人已经持有密码。使用独立 namespace 的 `LoginBackoff`，键为 `LoginBackoffKey::account_wide(account_id)`，在验证前 `check`，拒绝时 `record_failure`；例如阈值 5、初始/最大延迟 900 秒，即 5 次失败后每次失败锁 15 分钟。
+- **产品保留**：注册与挑战的 HTTP 流程、UI、审计事件、哪些账号必须启用 MFA、factor 表结构。
+
 ## 测试要求
 
 - JWT 的必需字段、类型、空/超长/非法 ID、错 key/算法/用途/issuer/audience、未来/过期/nbf/时间溢出、畸形/超大 token、密钥长度和 redaction。
@@ -204,6 +234,7 @@ match verifier.verify(attempt, product_normalize, |canonical| repo.find_by_login
 - 资源超限、锁回收、排队到期、显式取消、future drop、shutdown 与实例隔离，使用 gate/barrier/注入时钟而非随意 sleep。
 - 登录失败退避（memory 与真实 Redis 跑同一套场景，注入时钟、无 sleep）：无失败放行且 `check` 只读一次、单次调用的读写次数、阈值边界与每级精确延迟、上限前后（cap−1/cap/cap+1）、截止时间前一秒/恰好/后一秒、`retry_after` 不为 0 且被限制在最大延迟内、被拦截尝试不计数、计数窗口 1 到 2 个 epoch 的四个边界与两个窗口后重置、窗口在退避中途结束、成功只重置本来源且清除全部 key、来源/标识符隔离、IPv6 /64 与 IPv4-mapped、标识符原样使用（大小写/空白不同即不同桶）、2 到 24 个并发失败全部精确计数、成功与失败并发后状态一致、较晚的截止时间写入不丢计数、取消的失败仍计数、多实例共享、跨 epoch 时钟偏差、持续失败跨三个窗口保持上限、自定义策略、最长合法时长、时钟回拨与早于 epoch（不读写缓存）、disabled/no-op 缓存、外来值。单元测试覆盖延迟公式的全范围属性循环与策略校验的全部边界。可信代理解析的伪造头测试归 `aster_forge_middleware::client_ip`。
 - 本地密码入口：接受时交还账号且只在此时；每种拒绝（未知、无本地密码、密码错、禁用账号的错密码、格式非法、空/超长输入）是同一个不透明结果；输入上限含边界；在哈希预算被占满时证明已知/未知标识符都排队做一次哈希、非法输入与退避不哈希；退避不 lookup、不哈希、不延长；规范标识符决定桶；接受重置失败；4/5 个并发失败对阈值 5 精确计数；lookup 失败与损坏 hash 不记录；旧策略 hash 报告 `needs_rehash`。
+- MFA：RFC 6238 向量（6 位截断）、偏移窗口边界（前一步开始前 1 秒/恰好开始、后一步结束前 1 秒/恰好结束）、格式错误与负时间、重放与早于已接受步、16 个并发验证恰好一个成功、secret 长度与 base32 边界、URI 格式、密封往返/错 AAD/轮换、恢复码数量边界/格式/唯一性/规范化/非法输入、用两次、别的账号、16 个并发恰好一个成功、脱敏。
 - Drive 的真实 router + SQLite 回归、CAS/audit 触发器与延迟外键 commit 故障注入、缓存删除失败和旧缓存回填；PG/MySQL 接入使用产品测试的 `ASTER_TEST_DATABASE_BACKEND`。SQLite 专用故障注入只在 SQLite 执行，其余适用用例验证三种后端。
 
 ```bash

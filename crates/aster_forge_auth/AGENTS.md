@@ -6,6 +6,8 @@
 
 可选 `credentials` feature 提供 `CredentialVerifier`：所有本地密码路径的唯一入口，按「退避检查 → 产品 lookup → 密码验证（无账号时 dummy hash）→ 交还账号」的固定顺序执行，拒绝是不透明的 `CredentialRejection`。不要为某个产品路径绕开它或增加读取账号状态的回调。
 
+可选 `mfa` feature 提供 TOTP 与恢复码原语（`aster_forge_auth::mfa`）。factor、恢复码与重放标记存在产品表里，通过 `TotpStepStore` / `RecoveryCodeStore` 两个原子条件更新接入；不要在这里加入注册/挑战 HTTP 流程或产品账号表。
+
 产品负责账号状态、权限、Cookie/Authorization transport、数据库实体与事务、会话与 token 缓存、审计、密钥加载/轮换和 API 错误映射。不要在这里引入 SeaORM、Actix、`aster_forge_middleware`、产品实体或业务权限。
 
 ## 验证
@@ -18,7 +20,7 @@ cargo clippy -p aster_forge_auth --all-targets -- -D warnings
 cargo test -p aster_forge_auth --no-default-features --features rust-crypto,password --all-targets
 cargo clippy -p aster_forge_auth --no-default-features --features rust-crypto,password --all-targets -- -D warnings
 cargo test -p aster_forge_auth --features login-backoff --all-targets
-cargo test -p aster_forge_auth --features credentials --all-targets
+cargo test -p aster_forge_auth --features credentials,mfa --all-targets
 cargo test -p aster_forge_auth --features login-backoff-redis-tests --test login_backoff_redis
 cargo clippy -p aster_forge_auth --features password,login-backoff --all-targets -- -D warnings
 bash scripts/test-auth-features.sh

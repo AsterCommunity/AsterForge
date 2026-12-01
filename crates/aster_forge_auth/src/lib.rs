@@ -96,3 +96,6 @@ pub use credentials::{
     CredentialRejection, CredentialRejectionReason, CredentialVerifier,
     DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, VerifiedCredential,
 };
+
+#[cfg(feature = "mfa")]
+pub mod mfa;

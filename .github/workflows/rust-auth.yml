@@ -32,6 +32,8 @@ jobs:
         run: cargo test --locked -p aster_forge_auth --no-default-features --features ${{ matrix.backend }},password --all-targets
       - name: Test login failure backoff
         run: cargo test --locked -p aster_forge_auth --no-default-features --features ${{ matrix.backend }},login-backoff --all-targets
+      - name: Test credential verification and MFA primitives
+        run: cargo test --locked -p aster_forge_auth --no-default-features --features ${{ matrix.backend }},credentials,mfa --all-targets
       - name: Test documentation examples
         run: cargo test --locked -p aster_forge_auth --no-default-features --features ${{ matrix.backend }},password --doc
       - name: Run session example
@@ -40,10 +42,12 @@ jobs:
         run: cargo clippy --locked -p aster_forge_auth --no-default-features --features ${{ matrix.backend }},password --all-targets -- -D warnings
       - name: Clippy with login failure backoff
         run: cargo clippy --locked -p aster_forge_auth --no-default-features --features ${{ matrix.backend }},password,login-backoff --all-targets -- -D warnings
+      - name: Clippy with credential verification and MFA
+        run: cargo clippy --locked -p aster_forge_auth --no-default-features --features ${{ matrix.backend }},credentials,mfa --all-targets -- -D warnings
       - name: Build API documentation
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked -p aster_forge_auth --no-default-features --features ${{ matrix.backend }},password,login-backoff --no-deps
+        run: cargo doc --locked -p aster_forge_auth --no-default-features --features ${{ matrix.backend }},password,login-backoff,credentials,mfa --no-deps
       - name: Rustdoc with docs.rs features
         # The per-backend build above covers both backends; this follows [package.metadata.docs.rs].
         if: matrix.os == 'ubuntu-latest' && matrix.backend == 'aws-lc-rs'

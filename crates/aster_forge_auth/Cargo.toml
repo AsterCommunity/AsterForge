@@ -31,6 +31,18 @@ login-backoff = [
 # The one local-password entry point: backoff check, lookup, hash (dummy for
 # unknown accounts), then the account.
 credentials = ["password", "login-backoff"]
+# TOTP and recovery-code primitives; secrets sealed with aster_forge_crypto.
+mfa = [
+    "dep:aster_forge_crypto",
+    "aster_forge_crypto/secret-envelope",
+    "aster_forge_crypto/sha256",
+    "dep:data-encoding",
+    "dep:hmac",
+    "dep:percent-encoding",
+    "dep:rand",
+    "dep:sha1",
+    "dep:zeroize",
+]
 # Runs the login backoff against a real Redis container (needs Docker).
 login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 
@@ -38,13 +50,19 @@ login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 aster_forge_cache = { workspace = true, optional = true }
 aster_forge_crypto = { workspace = true, optional = true }
 async-trait.workspace = true
+data-encoding = { workspace = true, optional = true }
+hmac = { workspace = true, optional = true }
 jsonwebtoken.workspace = true
+percent-encoding = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
 serde.workspace = true
+sha1 = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }
 tokio-util.workspace = true
 tracing = { workspace = true, optional = true }
 uuid.workspace = true
+zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 aster_forge_cache = { workspace = true, features = ["memory"] }

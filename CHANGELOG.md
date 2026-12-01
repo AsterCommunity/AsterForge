@@ -104,6 +104,16 @@ cutover: stop old instances before the new one migrates. (#139)
   longer be all digits, and SQLite FTS names may not start with a digit
   (MySQL full-text names still may). (#146)
 
+- **MFA primitives** — `aster_forge_auth`'s new `mfa` feature adds TOTP
+  (`TotpSecret`: generation, base32, `otpauth://` provisioning URI, sealing
+  with `SecretSealer`; `verify_totp` with RFC 6238 SHA-1/6 digits/30 s and
+  one step of skew) and recovery codes (`RecoveryCodes::generate`: 80-bit
+  `XXXX-XXXX-XXXX-XXXX` codes stored as SHA-256; `verify_recovery_code`).
+  Replay protection and single use go through two product-implemented ports,
+  `TotpStepStore::advance_step` (accept only a step later than the last one)
+  and `RecoveryCodeStore::consume`, each one atomic conditional update on the
+  product's own tables. Attempt budgets use `LoginBackoff` with
+  `LoginBackoffKey::account_wide`. (#142)
 - **Validated master keys and generated-key write-back** —
   `aster_forge_crypto` (`secret-envelope`) adds `MasterKey`, the one
   validation rule for secret-envelope master keys (32–1024 bytes of printable

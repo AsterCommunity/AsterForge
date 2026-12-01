@@ -611,14 +611,20 @@ dependencies = [
  "aster_forge_crypto",
  "aster_forge_test",
  "async-trait",
+ "data-encoding",
+ "hmac 0.13.0",
  "jsonwebtoken",
+ "percent-encoding",
+ "rand 0.10.4",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tracing",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
