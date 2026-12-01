@@ -475,11 +475,11 @@ apply_email_change(txn, &record.subject, record.target).await?;
 - 锁顺序：产品同时锁账号行时，签发与确认都**先锁账号行**，再操作 token，避免死锁；`find_link` 用于确认前取得 owner。
 - `revoke(purpose, subject)` 撤回待处理的 token（例如取消邮箱变更）。
 
-**冷却**：`try_start_cooldown(purpose, subject, cooldown, now)` 是产品唯一的冷却原语，邮件 outbox 不再另设节流。subject 是账号 id 或产品规范化后的收件地址（Forge 原样哈希，只存 SHA-256），没有账号行也能工作。判定是一条 upsert（插入，或在 `available_at <= now` 时以本次调用的随机 holder 接管），随后加锁读回 holder：并发调用恰好一个 `Allowed`；冷却在 `now + cooldown` 恰好结束；被拒绝的调用不延长冷却；`retry_after_seconds` 从本次调用的 `now` 起算、向上取整、至少为 1 且不超过一个冷却周期。单条语句直接取得行锁，不存在先共享后排他的锁升级，MySQL 并发首次插入不会死锁；锁读保证 MySQL 可重复读的旧快照也能看到已提交的冷却（AsterDrive#790 那类绕过）。在事务内调用时冷却行锁持有到事务结束，回滚会撤销这次冷却开始。`CooldownDecision` 只供内部使用：匿名流程（密码重置、激活重发、external-auth 开始、邮件验证码登录开始）冷却中返回与真实发送相同的统一响应，从不报错；本人已认证流程返回结构化 429 + `Retry-After`；同一流程的开始与重发端点行为一致。
+**冷却**：`try_start_cooldown(purpose, subject, cooldown, now)` 是产品唯一的冷却原语，邮件 outbox 不再另设节流。subject 是账号 id 或规范化后的收件地址（地址统一用 `aster_forge_validation::email::normalize_email`，与 mail outbox 的收件人键是同一个函数，不另写规范化；Forge 原样哈希，只存 SHA-256），没有账号行也能工作。判定是一条 upsert（插入，或在 `available_at <= now` 时以本次调用的随机 holder 接管），随后加锁读回 holder：并发调用恰好一个 `Allowed`；冷却在 `now + cooldown` 恰好结束；被拒绝的调用不延长冷却；`retry_after_seconds` 从本次调用的 `now` 起算、向上取整、至少为 1 且不超过一个冷却周期。单条语句直接取得行锁，不存在先共享后排他的锁升级，MySQL 并发首次插入不会死锁；锁读保证 MySQL 可重复读的旧快照也能看到已提交的冷却（AsterDrive#790 那类绕过）。在事务内调用时冷却行锁持有到事务结束，回滚会撤销这次冷却开始。`CooldownDecision` 只供内部使用：匿名流程（密码重置、激活重发、external-auth 开始、邮件验证码登录开始）冷却中返回与真实发送相同的统一响应，从不报错；本人已认证流程返回结构化 429 + `Retry-After`；同一流程的开始与重发端点行为一致。
 
 **清理与有界性**：每个 (purpose, subject) 至多一行 token、一行冷却；`delete_expired(now)` 删除 `expires_at <= now` 的 token 与 `available_at <= now` 的冷却，放进周期清理任务。冷却按收件地址计，在两次清理之间受请求速率（IP 限流）约束。
 
-**归属**：产品保留 purpose 名称、TTL 与冷却配置、邮件模板、消费后的业务动作、账号锁和状态校验、地址规范化。
+**归属**：产品保留 purpose 名称、TTL 与冷却配置、邮件模板、消费后的业务动作、账号锁和状态校验。
 
 ## Cargo 接入
 

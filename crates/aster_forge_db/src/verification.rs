@@ -801,9 +801,10 @@ impl VerificationStore {
 
     /// Starts a `cooldown` for `purpose` and `subject` unless one is running.
     ///
-    /// `subject` is an account id or a normalized recipient address (the
-    /// product normalizes; Forge hashes it as given, and only the hash is
-    /// stored). The decision is atomic: of concurrent calls for one key while
+    /// `subject` is an account id or a normalized recipient address. Forge
+    /// hashes it as given and stores only the hash; normalize addresses with
+    /// `aster_forge_validation::email::normalize_email`, the same function
+    /// the mail outbox keys its recipients by, so one address is one key. The decision is atomic: of concurrent calls for one key while
     /// no cooldown runs, exactly one gets [`CooldownDecision::Allowed`].
     /// `retry_after_seconds` is measured from this call's `now` and never
     /// exceeds `cooldown`. A
