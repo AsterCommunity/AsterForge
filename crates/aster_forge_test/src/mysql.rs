@@ -90,7 +90,7 @@ impl MysqlTestContainer {
             &container.id()[..12.min(container.id().len())]
         );
         crate::state::register_dedicated_process(suite, &service);
-        container.remove_registry_on_drop(suite, &service);
+        container.remove_registry_on_drop(suite, &service, &server);
         Self::attach(
             suite,
             service,

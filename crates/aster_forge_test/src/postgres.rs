@@ -109,7 +109,7 @@ impl PostgresTestContainer {
             &container.id()[..12.min(container.id().len())]
         );
         crate::state::register_dedicated_process(suite, &service);
-        container.remove_registry_on_drop(suite, &service);
+        container.remove_registry_on_drop(suite, &service, &server);
         Self::attach(
             suite,
             service,
@@ -133,7 +133,7 @@ impl PostgresTestContainer {
             String,
             Option<std::sync::Arc<DedicatedContainer>>,
         ),
-        stale_resources: &[String],
+        stale_resources: &[(String, Option<u32>)],
     ) -> Self {
         let admin_url = admin_url(ports);
         let fixture = Self {
@@ -443,7 +443,7 @@ impl PostgresTestContainer {
             // which stale cleanup then leaves alone (a leak, never a foreign drop).
             let lock = ContainerStateLock::acquire(&self.suite, &self.service);
             let mut state = lock.load();
-            state.remember_resource_instance(name, oid);
+            state.remember_resource_instance(std::process::id(), name, oid);
             lock.save(&state);
         }
         PostgresTestDatabase {
@@ -462,20 +462,19 @@ impl PostgresTestContainer {
 
     /// Drops databases left by exited processes, but only the instances they created.
     ///
-    /// A name may have been dropped and re-created by another suite since its owner exited;
-    /// under the name's server-resource lock, the current OID must still match the recorded
-    /// one. Otherwise only the stale registration is forgotten.
-    async fn cleanup_databases(&self, names: &[String]) {
-        if names.is_empty() {
+    /// A name may have been dropped and re-created by another process since its owner exited;
+    /// under the name's server-resource lock, the current OID must still match the one the
+    /// owner recorded (taken when pruning, never re-read by name). Otherwise only the stale
+    /// registration is forgotten.
+    async fn cleanup_databases(&self, orphans: &[(String, Option<u32>)]) {
+        if orphans.is_empty() {
             return;
         }
         let admin = connect_with_retry(&self.admin_url, "PostgreSQL").await;
-        for name in names {
+        for (name, recorded) in orphans {
+            let recorded = *recorded;
             let _resource =
                 crate::fixture::lock_server_resource(&self.suite, &self.server, name).await;
-            let recorded = ContainerStateLock::acquire(&self.suite, &self.service)
-                .load()
-                .resource_instance(name);
             let current = crate::database::postgres_database_oid(&self.admin_url, name)
                 .await
                 .unwrap_or_else(|error| {
@@ -511,13 +510,19 @@ impl PostgresTestContainer {
 
 /// Registers the current process on the suite registry and returns databases left by exited
 /// processes, re-attributed to this process so an interrupted cleanup resumes next time.
-fn register_and_prune(suite: &TestContainerSuite, service: &str) -> Vec<String> {
+///
+/// Each database keeps the instance (OID) its exited owner recorded, so the cleanup can tell
+/// it apart from a successor any process creates under the same name meanwhile.
+fn register_and_prune(suite: &TestContainerSuite, service: &str) -> Vec<(String, Option<u32>)> {
     let lock = ContainerStateLock::acquire(suite, service);
     let mut state = lock.load();
     let stale_resources = state.prune_stale_during_current_execution();
     state.register_current_process();
-    for resource in &stale_resources {
+    for (resource, instance) in &stale_resources {
         state.remember_current_process_resource(resource);
+        if let Some(instance) = instance {
+            state.remember_resource_instance(std::process::id(), resource, *instance);
+        }
     }
     lock.save(&state);
     stale_resources
@@ -726,14 +731,28 @@ mod tests {
     /// Re-attributes `name` from this process to an exited process, as if that process had
     /// created it and died without cleaning up.
     #[cfg(unix)]
-    fn orphan(container: &super::PostgresTestContainer, name: &str) {
+    async fn orphan(container: &super::PostgresTestContainer, name: &str) {
         let mut child = std::process::Command::new("true").spawn().unwrap();
         let dead = child.id();
         child.wait().unwrap();
+        register_as(container, dead, name).await;
         let lock = crate::state::ContainerStateLock::acquire(&container.suite, &container.service);
         let mut state = lock.load();
-        state.remember_resource(dead, name);
         state.forget_resource(std::process::id(), name);
+        lock.save(&state);
+    }
+
+    /// Registers the current instance of `name` as created by `pid`.
+    #[cfg(unix)]
+    async fn register_as(container: &super::PostgresTestContainer, pid: u32, name: &str) {
+        let oid = crate::database::postgres_database_oid(container.admin_url(), name)
+            .await
+            .unwrap()
+            .unwrap();
+        let lock = crate::state::ContainerStateLock::acquire(&container.suite, &container.service);
+        let mut state = lock.load();
+        state.remember_resource(pid, name);
+        state.remember_resource_instance(pid, name, oid);
         lock.save(&state);
     }
 
@@ -761,10 +780,10 @@ mod tests {
 
         // `abandoned` is still the instance its exited creator made: it is dropped.
         let _abandoned = first.create_database(&abandoned).await;
-        orphan(&first, &abandoned);
+        orphan(&first, &abandoned).await;
         // `replaced` was dropped and re-created by another suite after its creator exited.
         let _replaced = first.create_database(&replaced).await;
-        orphan(&first, &replaced);
+        orphan(&first, &replaced).await;
         let admin = sea_orm::Database::connect(first.admin_url()).await.unwrap();
         admin
             .execute_unprepared(&format!("DROP DATABASE \"{replaced}\" WITH (FORCE)"))
@@ -800,6 +819,59 @@ mod tests {
         successor.cleanup().await;
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stale_cleanup_spares_a_successor_registered_in_the_same_suite() {
+        use super::PostgresTestContainer;
+        use sea_orm::ConnectionTrait;
+        let suite = TestContainerSuite::new("forge-postgres-stale-same-suite");
+        let container = PostgresTestContainer::start(&suite).await;
+        let name = format!(
+            "stale_same_suite_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let admin = sea_orm::Database::connect(container.admin_url())
+            .await
+            .unwrap();
+        let create = format!("CREATE DATABASE \"{name}\"");
+        let drop = format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)");
+
+        // An exited process created `name`; its database was dropped behind the registry.
+        admin.execute_unprepared(&create).await.unwrap();
+        orphan(&container, &name).await;
+        admin.execute_unprepared(&drop).await.unwrap();
+        // A live process of the same suite then created and registered its own `name`.
+        let mut live = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        admin.execute_unprepared(&create).await.unwrap();
+        register_as(&container, live.id(), &name).await;
+        let successor = crate::database::postgres_database_oid(container.admin_url(), &name)
+            .await
+            .unwrap();
+
+        // Cleanup compares with the exited owner's OID, not with the live successor's.
+        let _restarted = PostgresTestContainer::start(&suite).await;
+        let survived = crate::database::postgres_database_oid(container.admin_url(), &name)
+            .await
+            .unwrap();
+        let state = crate::state::ContainerStateLock::acquire(&suite, &container.service).load();
+        live.kill().unwrap();
+        live.wait().unwrap();
+        admin.execute_unprepared(&drop).await.unwrap();
+        admin.close().await.unwrap();
+        assert_eq!(survived, successor, "the live successor survives");
+        assert!(
+            state.live_resources().contains(&name.as_str()),
+            "the live process keeps its registration"
+        );
+    }
+
     #[tokio::test]
     async fn postgres_container_exposes_configured_shared_memory() {
         let suite = TestContainerSuite::new("forge-postgres-shm");
@@ -833,6 +905,34 @@ mod tests {
         let database = server
             .create_database(&format!("forge_registry_{}", std::process::id()))
             .await;
+        // A template leaves name-lock shards, ownership and template records for this server.
+        let template = server
+            .ensure_schema_template(
+                crate::fixture::SchemaFixtureSpec {
+                    fixture: "registry-template",
+                    resource: "forge_registry_template",
+                    fingerprint: "v1",
+                    producer_version: "v1",
+                },
+                |_| async {},
+            )
+            .await;
+        let servers = crate::fixture::server_lock_suite(&suite);
+        let records = servers.fixture_state_path(&server.server);
+        let directory = records.parent().unwrap().to_path_buf();
+        let prefix = format!(
+            "{}-",
+            records
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .strip_suffix(".json")
+                .unwrap()
+        );
+        let server_files = || crate::lifecycle::files_with_prefix(&directory, &prefix);
+        assert!(server_files().len() >= 3, "{:?}", server_files());
+        server.drop_shared_database(&template).await;
         drop(server);
         // A derived handle keeps the server and its registry alive.
         assert!(files[1].exists(), "the registry lives while a handle does");
@@ -841,6 +941,7 @@ mod tests {
         for file in &files {
             assert!(!file.exists(), "{} must be removed", file.display());
         }
+        assert!(server_files().is_empty(), "{:?}", server_files());
     }
 
     #[tokio::test]

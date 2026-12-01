@@ -613,10 +613,7 @@ impl ServerTemplateScope {
         assert_valid_fixture_name(spec.fixture);
         let owner = format!("{}/{}", suite.name(), spec.fixture);
         Self {
-            lock_suite: TestContainerSuite::with_checkout(
-                "aster-test-servers",
-                suite.checkout_arc(),
-            ),
+            lock_suite: server_lock_suite(suite),
             server: server.to_owned(),
             logical_key: format!(
                 "{server}-template-{}",
@@ -660,8 +657,18 @@ pub(crate) async fn lock_server_resource(
     server: &str,
     resource: &str,
 ) -> SuiteFixtureLock {
-    let lock_suite = TestContainerSuite::with_checkout("aster-test-servers", suite.checkout_arc());
-    acquire_server_resource(&lock_suite, server, resource).await
+    acquire_server_resource(&server_lock_suite(suite), server, resource).await
+}
+
+/// Suite directory holding every server's name locks and ownership records.
+#[cfg(any(
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+pub(crate) fn server_lock_suite(suite: &TestContainerSuite) -> TestContainerSuite {
+    TestContainerSuite::with_checkout("aster-test-servers", suite.checkout_arc())
 }
 
 /// Number of lock files per server that physical database names are hashed onto.
@@ -779,6 +786,25 @@ where
             pending.clear();
         }
     }
+    // A replaced template is recorded as retired before the replacement is committed. If the
+    // retired one is not the committed template, the call that replaced it stopped before
+    // dropping it: finish that now. If it is the committed one, the replacement was never
+    // committed and the retired record is void. Lock order: logical, pending, retired, physical.
+    let retired = SuiteFixtureLock::acquire_async(
+        &scope.lock_suite,
+        &format!("{}-retired", scope.logical_key),
+    )
+    .await;
+    if let Some(old) = retired.load() {
+        let committed = previous.as_ref().is_some_and(|previous| {
+            previous.resource() == old.resource()
+                && previous.container_identity() == old.container_identity()
+        });
+        if !committed && old.container_identity() == spec.container_identity {
+            drop_owned_template(scope, old.resource(), spec, &cleanup).await;
+        }
+        retired.clear();
+    }
     // A first build is recorded as pending too, so a cancelled first build is cleaned up by the
     // next call with another name. A same-name rebuild is not pending: the template it
     // replaces is the same database.
@@ -810,10 +836,17 @@ where
         },
     )
     .await;
-    // Commit the new template before touching the old one: if this call is cancelled while
-    // the old template is being dropped, the logical record already names the new one, and
-    // the old one is recorded as pending, so the next call finishes its cleanup instead of
-    // mistaking the committed template for an abandoned target.
+    // Record the old template as retired, then commit the new one, and only then drop the old
+    // one. Whichever step an interruption hits, the next call finds either the old template
+    // still committed (retired record void) or the new one committed with the old one still
+    // retired (dropped then); neither template is ever lost track of.
+    let replaced = previous.filter(|previous| {
+        previous.resource() != spec.resource
+            && previous.container_identity() == spec.container_identity
+    });
+    if let Some(replaced) = &replaced {
+        retired.publish(replaced);
+    }
     logical.publish(&SuiteFixtureState::new(
         spec.fixture,
         spec.container_identity,
@@ -821,14 +854,11 @@ where
         &resource,
         spec.producer_version,
     ));
-    if let Some(previous) = previous
-        && previous.resource() != spec.resource
-        && previous.container_identity() == spec.container_identity
-    {
-        pending.publish(&previous);
-        drop_owned_template(scope, previous.resource(), spec, &cleanup).await;
-    }
     pending.clear();
+    if let Some(replaced) = replaced {
+        drop_owned_template(scope, replaced.resource(), spec, &cleanup).await;
+        retired.clear();
+    }
     resource
 }
 
@@ -1277,6 +1307,35 @@ mod tests {
         };
 
         assert_eq!(call("a", None).await, "a");
+        cleaned.lock().unwrap().clear();
+        // An interruption after `a` was retired but before its replacement was committed
+        // leaves `a` committed: the retired record is void and `a` is not dropped.
+        SuiteFixtureLock::acquire_async(
+            &scope.lock_suite,
+            &format!("{}-retired", scope.logical_key),
+        )
+        .await
+        .publish(&SuiteFixtureState::new(
+            &scope.owner,
+            "server-1",
+            "v1",
+            "a",
+            "v1",
+        ));
+        assert_eq!(call("a", None).await, "a");
+        assert!(
+            cleaned.lock().unwrap().is_empty(),
+            "the committed `a` is kept"
+        );
+        assert!(
+            SuiteFixtureLock::acquire_async(
+                &scope.lock_suite,
+                &format!("{}-retired", scope.logical_key)
+            )
+            .await
+            .load()
+            .is_none()
+        );
         let interrupted = std::panic::AssertUnwindSafe(call("b", Some("a")))
             .catch_unwind()
             .await;

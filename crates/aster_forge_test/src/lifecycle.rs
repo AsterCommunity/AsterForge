@@ -612,6 +612,7 @@ where
                 let container = DedicatedContainer {
                     id,
                     registry_files: Vec::new(),
+                    server_files: None,
                 };
                 match docker.start_container(&container.id, None).await {
                     Ok(()) => {
@@ -772,6 +773,9 @@ pub(crate) struct DedicatedContainer {
     id: String,
     /// Per-instance registry files removed together with the container.
     registry_files: Vec<std::path::PathBuf>,
+    /// Directory and file-name prefix of this server's coordination files (name-lock shards,
+    /// ownership and template records), removed together with the container.
+    server_files: Option<(std::path::PathBuf, String)>,
 }
 
 #[cfg(any(
@@ -789,13 +793,26 @@ impl DedicatedContainer {
         feature = "mysql",
         feature = "mysql-native-tls"
     ))]
-    /// Removes the instance's registry files once the container is gone.
+    /// Removes the instance's registry files and the coordination files of `server` (its
+    /// name-lock shards and ownership records) once the container is gone.
     pub(crate) fn remove_registry_on_drop(
         &mut self,
         suite: &crate::suite::TestContainerSuite,
         service: &str,
+        server: &str,
     ) {
         self.registry_files = vec![suite.lock_path(service), suite.state_path(service)];
+        let servers = crate::fixture::server_lock_suite(suite);
+        let records = servers.fixture_state_path(server);
+        let prefix = records
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".json"))
+            .map(|name| format!("{name}-"));
+        self.server_files = records
+            .parent()
+            .zip(prefix)
+            .map(|(directory, prefix)| (directory.to_path_buf(), prefix));
     }
 
     #[cfg(any(
@@ -850,7 +867,10 @@ impl Drop for DedicatedContainer {
     // protection of its owner PID and is reclaimed by the idle rule.
     fn drop(&mut self) {
         let id = std::mem::take(&mut self.id);
-        let registry_files = std::mem::take(&mut self.registry_files);
+        let mut registry_files = std::mem::take(&mut self.registry_files);
+        if let Some((directory, prefix)) = self.server_files.take() {
+            registry_files.extend(files_with_prefix(&directory, &prefix));
+        }
         let removal_id = id.clone();
         let removal = std::thread::Builder::new().spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -863,6 +883,34 @@ impl Drop for DedicatedContainer {
         });
         settle_dedicated_removal(&id, removal, registry_files);
     }
+}
+
+/// Files directly in `directory` whose names start with `prefix`.
+#[cfg(any(
+    feature = "redis",
+    feature = "redis-native-tls",
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+pub(crate) fn files_with_prefix(
+    directory: &std::path::Path,
+    prefix: &str,
+) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(prefix))
+        })
+        .map(|entry| entry.path())
+        .collect()
 }
 
 /// Releases a dedicated container's registry files only after its removal is confirmed.
@@ -1503,6 +1551,12 @@ fn docker_client() -> Docker {
                 "unix:///var/run/docker.sock".to_owned()
             }
         });
+    assert!(
+        daemon_shares_loopback(&host),
+        "Docker host {host} is remote: test containers publish their ports on the daemon's \
+         127.0.0.1 and readiness probes connect to this process's 127.0.0.1, so only a daemon \
+         on this machine (Unix socket, named pipe, or a loopback tcp/http address) is supported"
+    );
     let scheme = host.split_once("://").map_or("", |(scheme, _)| scheme);
     let tls = scheme == "https"
         || (matches!(scheme, "tcp" | "http")
@@ -1532,6 +1586,34 @@ fn docker_client() -> Docker {
         }
     };
     connected.unwrap_or_else(|error| panic!("failed to connect to Docker at {host}: {error}"))
+}
+
+/// Whether a Docker host shares this process's loopback interface.
+///
+/// Ports are published on the daemon's `127.0.0.1` and probed on ours, so a daemon reached
+/// over the network would accept the containers and then never pass a readiness probe.
+fn daemon_shares_loopback(host: &str) -> bool {
+    let Some((scheme, rest)) = host.split_once("://") else {
+        return false;
+    };
+    match scheme {
+        "unix" | "npipe" => true,
+        "tcp" | "http" | "https" => {
+            let authority = rest.split('/').next().unwrap_or_default();
+            let name = if let Some(bracketed) = authority.strip_prefix('[') {
+                bracketed.split(']').next().unwrap_or_default()
+            } else {
+                authority
+                    .rsplit_once(':')
+                    .map_or(authority, |(name, _)| name)
+            };
+            name.eq_ignore_ascii_case("localhost")
+                || name
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|address| address.is_loopback())
+        }
+        _ => false,
+    }
 }
 
 fn default_docker_socket() -> Option<String> {
@@ -1903,6 +1985,65 @@ mod tests {
         assert_eq!(settle("spawn", spawn_failed), (false, true));
         let panicked = std::thread::spawn(|| -> Result<(), String> { panic!("removal panicked") });
         assert_eq!(settle("panicked", Ok(panicked)), (false, true));
+    }
+
+    #[cfg(any(
+        feature = "redis",
+        feature = "redis-native-tls",
+        feature = "postgres",
+        feature = "postgres-native-tls",
+        feature = "mysql",
+        feature = "mysql-native-tls"
+    ))]
+    #[test]
+    fn server_files_match_only_their_own_server() {
+        let directory =
+            std::env::temp_dir().join(format!("aster-forge-server-files-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        for name in [
+            "s-dedicated-1-shard-03.lock",
+            "s-dedicated-1-template-ab.json",
+            "s-dedicated-10-shard-03.lock",
+        ] {
+            std::fs::write(directory.join(name), b"").unwrap();
+        }
+        let mut found = super::files_with_prefix(&directory, "s-dedicated-1-")
+            .into_iter()
+            .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        found.sort();
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(
+            found,
+            [
+                "s-dedicated-1-shard-03.lock",
+                "s-dedicated-1-template-ab.json"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_daemons_on_this_machine_are_supported() {
+        use super::daemon_shares_loopback;
+        for local in [
+            "unix:///var/run/docker.sock",
+            "npipe:////./pipe/docker_engine",
+            "tcp://127.0.0.1:2375",
+            "tcp://localhost:2375",
+            "http://127.0.0.2:2375",
+            "https://[::1]:2376",
+        ] {
+            assert!(daemon_shares_loopback(local), "{local}");
+        }
+        for remote in [
+            "tcp://docker:2375",
+            "tcp://10.0.0.5:2375",
+            "https://[2001:db8::1]:2376",
+            "ssh://user@host",
+            "/var/run/docker.sock",
+        ] {
+            assert!(!daemon_shares_loopback(remote), "{remote}");
+        }
     }
 
     #[test]

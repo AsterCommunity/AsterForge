@@ -27,11 +27,11 @@ pub struct SharedContainerState {
     execution_id_by_pid: HashMap<u32, String>,
     #[serde(default)]
     shared_resources: Vec<String>,
-    /// Server-side instance id of a per-process resource (a Postgres database OID), so a
-    /// later stale cleanup drops only the instance the exited process created, never a
-    /// successor another suite created under the same name.
+    /// Server-side instance ids of per-process resources (Postgres database OIDs), kept per
+    /// owning process: a later stale cleanup drops only the instance the exited process
+    /// created, never a successor another process created under the same name.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    resource_instances: HashMap<String, u32>,
+    instances_by_pid: HashMap<u32, HashMap<String, u32>>,
 }
 
 impl SharedContainerState {
@@ -87,17 +87,15 @@ impl SharedContainerState {
             .is_some_and(|resources| resources.iter().any(|name| name == resource))
     }
 
-    /// Records which server-side instance of a registered resource this registry tracks.
+    /// Records which server-side instance of `resource` the registered process `pid` created.
     #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
-    pub(crate) fn remember_resource_instance(&mut self, resource: &str, instance: u32) {
-        self.resource_instances
-            .insert(resource.to_string(), instance);
-    }
-
-    /// The recorded server-side instance of a registered resource, if known.
-    #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
-    pub(crate) fn resource_instance(&self, resource: &str) -> Option<u32> {
-        self.resource_instances.get(resource).copied()
+    pub(crate) fn remember_resource_instance(&mut self, pid: u32, resource: &str, instance: u32) {
+        if self.pids.contains(&pid) {
+            self.instances_by_pid
+                .entry(pid)
+                .or_default()
+                .insert(resource.to_string(), instance);
+        }
     }
 
     /// Removes one resource from `pid` after the owning test cleaned it up successfully.
@@ -111,13 +109,8 @@ impl SharedContainerState {
         if remove_owner {
             self.resources_by_pid.remove(&pid);
         }
-        if !self
-            .resources_by_pid
-            .values()
-            .flatten()
-            .any(|name| name == resource)
-        {
-            self.resource_instances.remove(resource);
+        if let Some(instances) = self.instances_by_pid.get_mut(&pid) {
+            instances.remove(resource);
         }
         self.normalize();
     }
@@ -178,10 +171,19 @@ impl SharedContainerState {
     /// `PostgreSQL` uses this rolling policy because retaining every isolated database until the
     /// next run can exhaust ephemeral CI disks. Live processes and suite-scoped resources remain
     /// registered, so concurrent tests and reusable templates are not disturbed.
+    ///
+    /// Each orphaned resource comes with the instance its exited owner recorded, taken in the
+    /// same registry lock, so a successor registered under the same name later cannot be
+    /// mistaken for it.
     #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
-    pub(crate) fn prune_stale_during_current_execution(&mut self) -> Vec<String> {
+    pub(crate) fn prune_stale_during_current_execution(&mut self) -> Vec<(String, Option<u32>)> {
         let execution_id = current_execution_id();
-        self.prune_stale_for_execution(std::process::id(), execution_id.as_deref(), false)
+        self.prune_stale_with(
+            std::process::id(),
+            execution_id.as_deref(),
+            false,
+            process_state,
+        )
     }
 
     fn prune_stale_for_execution(
@@ -196,6 +198,9 @@ impl SharedContainerState {
             defer_current_execution,
             process_state,
         )
+        .into_iter()
+        .map(|(resource, _)| resource)
+        .collect()
     }
 
     fn prune_stale_with(
@@ -204,7 +209,7 @@ impl SharedContainerState {
         current_execution_id: Option<&str>,
         defer_current_execution: bool,
         state_of: impl Fn(u32) -> ProcessState,
-    ) -> Vec<String> {
+    ) -> Vec<(String, Option<u32>)> {
         let stale_pids = self
             .pids
             .iter()
@@ -225,7 +230,17 @@ impl SharedContainerState {
             .collect::<Vec<_>>();
         let orphaned = stale_pids
             .iter()
-            .flat_map(|pid| self.resources_by_pid.remove(pid).unwrap_or_default())
+            .flat_map(|pid| {
+                let instances = self.instances_by_pid.remove(pid).unwrap_or_default();
+                self.resources_by_pid
+                    .remove(pid)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(move |resource| {
+                        let instance = instances.get(&resource).copied();
+                        (resource, instance)
+                    })
+            })
             .collect::<Vec<_>>();
 
         self.pids.retain(|pid| !stale_pids.contains(pid));
@@ -240,6 +255,8 @@ impl SharedContainerState {
             .retain(|pid, _| self.pids.binary_search(pid).is_ok());
         self.execution_id_by_pid
             .retain(|pid, _| self.pids.binary_search(pid).is_ok());
+        self.instances_by_pid
+            .retain(|pid, instances| !instances.is_empty() && self.pids.binary_search(pid).is_ok());
         self.shared_resources.sort_unstable();
         self.shared_resources.dedup();
     }
@@ -678,8 +695,33 @@ mod tests {
                 ProcessState::Exited
             }
         });
-        assert_eq!(orphaned, vec!["db_exited".to_owned()]);
+        assert_eq!(orphaned, vec![("db_exited".to_owned(), None)]);
         assert_eq!(state.live_resources(), vec!["db_unknown"]);
+    }
+
+    #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+    #[test]
+    fn orphans_carry_their_own_owners_instance() {
+        use super::ProcessState;
+        let mut state = SharedContainerState::default();
+        // An exited and a live process both registered `db` (one after the other dropped it).
+        state.register_pid_for_execution(4242, None);
+        state.remember_registered_resource(4242, "db");
+        state.remember_resource_instance(4242, "db", 1);
+        state.register_pid_for_execution(4343, None);
+        state.remember_registered_resource(4343, "db");
+        state.remember_resource_instance(4343, "db", 2);
+        let orphaned = state.prune_stale_with(std::process::id(), None, false, |pid| {
+            if pid == 4242 {
+                ProcessState::Exited
+            } else {
+                ProcessState::Running
+            }
+        });
+        assert_eq!(orphaned, vec![("db".to_owned(), Some(1))]);
+        let orphaned =
+            state.prune_stale_with(std::process::id(), None, false, |_| ProcessState::Exited);
+        assert_eq!(orphaned, vec![("db".to_owned(), Some(2))]);
     }
 
     #[test]
