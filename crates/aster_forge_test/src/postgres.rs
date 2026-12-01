@@ -417,14 +417,22 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_container_exposes_configured_shared_memory() {
-        let suite = TestContainerSuite::new("forge-postgres-shm");
+        let suite = TestContainerSuite::new(&format!("forge-postgres-shm-{}", std::process::id()));
         let container = PostgresTestContainer::start(&suite).await;
         let inspected = crate::containers::docker()
             .inspect_container(&container.container.id, None)
-            .await
-            .expect("PostgreSQL test container should be inspectable");
-        let shm_size = inspected.host_config.and_then(|config| config.shm_size);
+            .await;
+        // The handle's lease writes into the state directory when it drops.
+        drop(container);
+        // Remove the suite before asserting, so a failed assertion leaves nothing behind.
+        let removed = suite.remove_containers().await;
+        let _ = std::fs::remove_dir_all(suite.state_dir());
+        let shm_size = inspected
+            .expect("PostgreSQL test container should be inspectable")
+            .host_config
+            .and_then(|config| config.shm_size);
 
+        assert_eq!(removed, 1);
         assert_eq!(shm_size, Some(POSTGRES_TEST_SHM_SIZE_BYTES));
     }
 

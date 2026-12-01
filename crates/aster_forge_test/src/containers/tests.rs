@@ -1,7 +1,7 @@
 use super::{
     ContainerSpec, FINGERPRINT_LABEL, LABEL_SCHEMA, OWNER_HOST_LABEL, OWNER_NONCE_LABEL,
     OWNER_PID_LABEL, OwnerIdentity, SCHEMA_LABEL, SERVICE_LABEL, is_past_ttl, is_stale,
-    owner_is_gone,
+    owner_is_gone, probe_within,
 };
 use std::collections::HashMap;
 use std::time::Duration;
@@ -154,3 +154,17 @@ fn fingerprint_covers_every_configuration_input() {
 
 #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
 mod docker;
+
+#[tokio::test]
+async fn probe_budget_is_a_hard_deadline_even_for_a_hanging_attempt() {
+    let started = std::time::Instant::now();
+    let passed = probe_within(Duration::from_millis(100), std::future::pending::<bool>).await;
+
+    assert!(!passed);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "a hanging attempt must not outlive the budget: {:?}",
+        started.elapsed()
+    );
+    assert!(probe_within(Duration::from_millis(100), || async { true }).await);
+}

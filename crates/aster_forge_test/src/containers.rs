@@ -498,17 +498,21 @@ pub(crate) fn port_label(container_port: u16) -> String {
     format!("{LABEL_PREFIX}port.{container_port}")
 }
 
-async fn probe_within<P, F>(budget: Duration, probe: P) -> bool
+/// Retries `probe` until it passes; `budget` is a hard deadline for the whole round, including an
+/// attempt still in flight, so a late success never extends the time the slot lock is held.
+pub(crate) async fn probe_within<P, F>(budget: Duration, probe: P) -> bool
 where
     P: Fn() -> F,
     F: Future<Output = bool>,
 {
-    crate::wait::wait_until(budget, PROBE_INTERVAL, || async {
+    let attempts = crate::wait::wait_until(budget, PROBE_INTERVAL, || async {
         tokio::time::timeout(PROBE_ATTEMPT_TIMEOUT, probe())
             .await
             .unwrap_or(false)
-    })
-    .await
+    });
+    tokio::time::timeout(budget, attempts)
+        .await
+        .unwrap_or(false)
 }
 
 /// Creates and starts a labelled container on fresh loopback host ports.
@@ -602,7 +606,7 @@ async fn create_started(
     );
 }
 
-async fn create(
+pub(crate) async fn create(
     docker: &Docker,
     spec: &ContainerSpec,
     name: &str,
@@ -695,7 +699,7 @@ pub(crate) fn status_code(error: &DockerError) -> Option<u16> {
     }
 }
 
-fn reserve_loopback_port() -> u16 {
+pub(crate) fn reserve_loopback_port() -> u16 {
     std::net::TcpListener::bind(("127.0.0.1", 0))
         .and_then(|listener| listener.local_addr())
         .map_or_else(
@@ -704,7 +708,7 @@ fn reserve_loopback_port() -> u16 {
         )
 }
 
-fn unique_number() -> u64 {
+pub(crate) fn unique_number() -> u64 {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

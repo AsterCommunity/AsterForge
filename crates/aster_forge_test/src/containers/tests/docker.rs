@@ -7,11 +7,11 @@ use crate::containers::{
     list, port_label, reclaim_orphaned_dedicated, reclaim_stale_shared, run_detached, status_code,
     try_remove,
 };
+use crate::containers::{create, reserve_loopback_port, unique_number};
 use crate::redis::{AuthenticatedRedisTestContainer, RedisTestContainer, redis_spec};
 use crate::suite::TestContainerSuite;
 use bollard::Docker;
 use bollard::models::{ContainerCreateBody, HostConfig, PortBinding};
-use bollard::query_parameters::CreateContainerOptions;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
@@ -83,6 +83,30 @@ impl Drop for ScratchSuite {
     }
 }
 
+/// Removes one container by id on drop, for containers no label-based cleanup can find.
+struct RemoveOnDrop(String);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let id = self.0.clone();
+        run_detached(
+            Duration::from_mins(1),
+            "test container cleanup",
+            async move { try_remove(&docker(), &id, true).await },
+        );
+    }
+}
+
+/// Kills and reaps a child test process on drop, so a failing parent never leaves it running.
+struct ChildGuard(std::process::Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Container fabricated with arbitrary labels to simulate a broken or foreign container.
 struct Forged {
     labels: HashMap<String, String>,
@@ -124,16 +148,11 @@ impl Forged {
             }),
             ..ContainerCreateBody::default()
         };
-        let name = format!("aster-test-forged-{}", super::super::unique_number());
-        let options = CreateContainerOptions {
-            name: Some(name),
-            ..CreateContainerOptions::default()
-        };
-        let id = docker
-            .create_container(Some(options), body)
+        let name = format!("aster-test-forged-{}", unique_number());
+        // Shares the production create path, which pulls a missing image.
+        let id = create(docker, &redis_spec("redis", Vec::new()), &name, body)
             .await
-            .expect("forged container should be created")
-            .id;
+            .expect("forged container should be created");
         if self.start {
             docker
                 .start_container(&id, None)
@@ -153,7 +172,7 @@ async fn exists(docker: &Docker, id: &str) -> bool {
 }
 
 fn free_port() -> u16 {
-    super::super::reserve_loopback_port()
+    reserve_loopback_port()
 }
 
 async fn assert_replaced(suite: &ScratchSuite, broken: &str) {
@@ -258,15 +277,22 @@ async fn unresponsive_service_is_recreated() {
     assert_replaced(&suite, &forged).await;
 }
 
-fn child(role: &str, suite: &TestContainerSuite) -> std::process::Child {
+/// Spawns this test binary as a child. stdout is piped for the container report; stderr is
+/// piped when the parent collects it with `wait_with_output`, inherited otherwise.
+fn child(role: &str, suite: &TestContainerSuite, stderr: Stdio) -> std::process::Child {
     Command::new(std::env::current_exe().expect("test binary path"))
         .args([CHILD_TEST, "--exact", "--ignored", "--nocapture"])
         .env(CHILD_ROLE, role)
         .env(CHILD_SUITE, suite.name())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(stderr)
         .spawn()
         .expect("child test process should spawn")
+}
+
+/// Last `limit` bytes of a child's output, for failure messages.
+fn tail(output: &[u8], limit: usize) -> String {
+    String::from_utf8_lossy(&output[output.len().saturating_sub(limit)..]).into_owned()
 }
 
 /// Reads the child's stdout until it reports the container it owns; the child keeps running.
@@ -303,18 +329,25 @@ async fn child_entry() {
 async fn concurrent_processes_end_with_exactly_one_container() {
     let suite = ScratchSuite::new("concurrent");
     let children = (0..4)
-        .map(|_| child("ensure-shared", &suite.0))
+        .map(|_| child("ensure-shared", &suite.0, Stdio::piped()))
         .collect::<Vec<_>>();
     let ids = tokio::task::spawn_blocking(move || {
         children
             .into_iter()
             .map(|child| {
                 let output = child.wait_with_output().expect("child should exit");
-                assert!(output.status.success(), "child failed");
-                String::from_utf8_lossy(&output.stdout)
+                let report = String::from_utf8_lossy(&output.stdout)
                     .lines()
-                    .find_map(|line| line.strip_prefix("CONTAINER=").map(str::to_owned))
-                    .expect("child should report its container")
+                    .find_map(|line| line.strip_prefix("CONTAINER=").map(str::to_owned));
+                match report {
+                    Some(id) if output.status.success() => id,
+                    _ => panic!(
+                        "child failed ({}); stdout tail:\n{}\nstderr tail:\n{}",
+                        output.status,
+                        tail(&output.stdout, 2048),
+                        tail(&output.stderr, 2048)
+                    ),
+                }
             })
             .collect::<Vec<_>>()
     })
@@ -378,12 +411,13 @@ async fn reaper_removes_dedicated_container_of_a_killed_owner() {
     let (id, mut owner) = tokio::task::spawn_blocking({
         let suite = suite.0.clone();
         move || {
-            let mut owner = child("own-dedicated", &suite);
-            (reported_container(&mut owner), owner)
+            let mut owner = ChildGuard(child("own-dedicated", &suite, Stdio::inherit()));
+            (reported_container(&mut owner.0), owner)
         }
     })
     .await
     .expect("owner should report its container");
+    let _container = RemoveOnDrop(id.clone());
     let docker = docker();
 
     reclaim_orphaned_dedicated(&docker).await;
@@ -392,8 +426,8 @@ async fn reaper_removes_dedicated_container_of_a_killed_owner() {
         "a live owner's container is kept"
     );
 
-    owner.kill().expect("owner should be killed");
-    owner.wait().expect("owner should be reaped");
+    owner.0.kill().expect("owner should be killed");
+    owner.0.wait().expect("owner should be reaped");
     reclaim_orphaned_dedicated(&docker).await;
     assert!(
         !exists(&docker, &id).await,
@@ -407,6 +441,7 @@ async fn unlabelled_and_foreign_containers_are_never_touched() {
     let other = ScratchSuite::new("unlabelled-other");
     let docker = docker();
     let unlabelled = Forged::new(HashMap::new()).create(&docker).await;
+    let _unlabelled = RemoveOnDrop(unlabelled.clone());
     let foreign = Forged::new(other.redis_labels(free_port()))
         .create(&docker)
         .await;
@@ -418,9 +453,6 @@ async fn unlabelled_and_foreign_containers_are_never_touched() {
 
     assert!(exists(&docker, &unlabelled).await);
     assert!(exists(&docker, &foreign).await);
-    try_remove(&docker, &unlabelled, true)
-        .await
-        .expect("test cleans up its unlabelled container");
 }
 
 #[tokio::test]
