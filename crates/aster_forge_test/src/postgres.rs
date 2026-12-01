@@ -25,10 +25,12 @@ pub struct PostgresTestContainer {
     /// Stable server scope for fixture state: the shared slot or the dedicated container name.
     server: String,
     service: String,
+    // Fields drop in declaration order: the lease's final registry save runs before the
+    // dedicated server (and with its last handle, its registry files) goes away.
+    _lease: ContainerLease,
     /// The dedicated server, shared with every database handle derived from it so the server
     /// outlives them all.
     server_container: Option<std::sync::Arc<DedicatedContainer>>,
-    _lease: ContainerLease,
 }
 
 /// Isolated `PostgreSQL` database owned by one test process.
@@ -96,7 +98,7 @@ impl PostgresTestContainer {
     ///
     /// Panics when shared state, Docker, container startup, or readiness fails.
     pub async fn start_dedicated(suite: &TestContainerSuite) -> Self {
-        let (container, ports, server) =
+        let (mut container, ports, server) =
             start_dedicated(suite.checkout(), &postgres_spec(), probe_postgres).await;
         // One registry per dedicated instance: two dedicated servers may hold the same database
         // name, and cleaning one must not unregister the other's.
@@ -105,6 +107,7 @@ impl PostgresTestContainer {
             &container.id()[..12.min(container.id().len())]
         );
         crate::state::register_dedicated_process(suite, &service);
+        container.remove_registry_on_drop(suite, &service);
         Self::attach(
             suite,
             service,
@@ -231,8 +234,7 @@ impl PostgresTestContainer {
     /// Panics when the database name is invalid, shared state fails, or the admin connection,
     /// `CREATE DATABASE`, or connection shutdown fails.
     pub async fn create_database(&self, name: &str) -> PostgresTestDatabase {
-        self.create_database_inner(name, None, DatabaseOwnership::Process)
-            .await
+        self.create_process_database(name, None).await
     }
 
     /// Creates and registers an isolated database cloned from `template`.
@@ -250,8 +252,7 @@ impl PostgresTestContainer {
         template: &str,
     ) -> PostgresTestDatabase {
         assert_valid_database_name(template);
-        self.create_database_inner(name, Some(template), DatabaseOwnership::Process)
-            .await
+        self.create_process_database(name, Some(template)).await
     }
 
     /// Creates a suite-scoped database for a product-owned reusable fixture.
@@ -333,6 +334,32 @@ impl PostgresTestContainer {
         let mut state = lock.load();
         state.forget_shared_resource(resource);
         lock.save(&state);
+    }
+
+    /// Creates a process-owned database while holding the name's server-resource lock.
+    ///
+    /// A name with a fixture ownership record on this server (a committed template or an
+    /// in-progress reservation) is refused, so the owning fixture can still recover it; per-test
+    /// databases never take over a fixture's name.
+    async fn create_process_database(
+        &self,
+        name: &str,
+        template: Option<&str>,
+    ) -> PostgresTestDatabase {
+        assert_valid_database_name(name);
+        let record = crate::fixture::lock_server_resource(&self.suite, &self.server, name).await;
+        if let Some(owner) = record
+            .load()
+            .filter(|state| state.container_identity() == self.container_identity())
+        {
+            panic!(
+                "PostgreSQL test database name {name} is owned by fixture {:?}; per-test \
+                 databases must use another name",
+                owner.fixture()
+            );
+        }
+        self.create_database_inner(name, template, DatabaseOwnership::Process)
+            .await
     }
 
     async fn create_database_inner(
@@ -512,12 +539,13 @@ impl PostgresTestDatabase {
         if self.cleaned.load(Ordering::SeqCst) {
             return;
         }
-        let record = match self.ownership {
-            DatabaseOwnership::Shared => Some(
-                crate::fixture::lock_server_resource(&self.suite, &self.server, &self.name).await,
-            ),
-            DatabaseOwnership::Process => None,
-        };
+        // Creation and cleanup of a name serialize on the same server-resource lock; the
+        // instance check and the DROP below happen while it is held.
+        let record =
+            crate::fixture::lock_server_resource(&self.suite, &self.server, &self.name).await;
+        if self.cleaned.load(Ordering::SeqCst) {
+            return;
+        }
         // Drop only the instance this handle created. If the name is gone, an earlier attempt
         // already dropped it and only the bookkeeping is left; if it now has another OID, another
         // suite re-created it and it is not ours to drop. An unverifiable state drops nothing.
@@ -553,18 +581,21 @@ impl PostgresTestDatabase {
             None => true,
         };
 
-        let lock = ContainerStateLock::acquire(&self.suite, &self.service);
-        let mut state = lock.load();
-        match self.ownership {
-            DatabaseOwnership::Process => {
-                state.forget_resource(std::process::id(), &self.name);
+        // The registration and the ownership record are keyed by name: while the name belongs
+        // to a successor they describe that successor and stay untouched.
+        if ours_or_gone {
+            let lock = ContainerStateLock::acquire(&self.suite, &self.service);
+            let mut state = lock.load();
+            match self.ownership {
+                DatabaseOwnership::Process => {
+                    state.forget_resource(std::process::id(), &self.name);
+                }
+                DatabaseOwnership::Shared => state.forget_shared_resource(&self.name),
             }
-            DatabaseOwnership::Shared => state.forget_shared_resource(&self.name),
-        }
-        lock.save(&state);
-        // The ownership record only belongs to us while the name is ours (or free).
-        if ours_or_gone && let Some(record) = record {
-            record.clear();
+            lock.save(&state);
+            if matches!(self.ownership, DatabaseOwnership::Shared) {
+                record.clear();
+            }
         }
         self.cleaned.store(true, Ordering::SeqCst);
     }
@@ -660,6 +691,27 @@ mod tests {
             capacity >= POSTGRES_TEST_SHM_SIZE_BYTES,
             "PostgreSQL test container shared memory must be at least {POSTGRES_TEST_SHM_SIZE_BYTES} bytes, got {capacity}"
         );
+    }
+
+    #[tokio::test]
+    async fn dedicated_registry_files_go_with_the_last_handle() {
+        let suite = TestContainerSuite::new("forge-postgres-dedicated-registry");
+        let server = super::PostgresTestContainer::start_dedicated(&suite).await;
+        let files = [
+            suite.lock_path(&server.service),
+            suite.state_path(&server.service),
+        ];
+        let database = server
+            .create_database(&format!("forge_registry_{}", std::process::id()))
+            .await;
+        drop(server);
+        // A derived handle keeps the server and its registry alive.
+        assert!(files[1].exists(), "the registry lives while a handle does");
+        database.cleanup().await;
+        drop(database);
+        for file in &files {
+            assert!(!file.exists(), "{} must be removed", file.display());
+        }
     }
 
     #[tokio::test]

@@ -609,7 +609,10 @@ where
             Ok(id) => {
                 // Own the container before awaiting the start: if this future is cancelled or
                 // the start fails, dropping the guard removes it.
-                let container = DedicatedContainer { id };
+                let container = DedicatedContainer {
+                    id,
+                    registry_files: Vec::new(),
+                };
                 match docker.start_container(&container.id, None).await {
                     Ok(()) => {
                         started = Some((container, request.host_ports, name));
@@ -725,6 +728,8 @@ pub(crate) async fn exec_stdout(container: &str, cmd: &[&str]) -> String {
 /// A dedicated container owned by one handle and removed (with its volumes) when it drops.
 pub(crate) struct DedicatedContainer {
     id: String,
+    /// Per-instance registry files removed together with the container.
+    registry_files: Vec<std::path::PathBuf>,
 }
 
 #[cfg(any(
@@ -736,6 +741,21 @@ pub(crate) struct DedicatedContainer {
     feature = "mysql-native-tls"
 ))]
 impl DedicatedContainer {
+    #[cfg(any(
+        feature = "postgres",
+        feature = "postgres-native-tls",
+        feature = "mysql",
+        feature = "mysql-native-tls"
+    ))]
+    /// Removes the instance's registry files once the container is gone.
+    pub(crate) fn remove_registry_on_drop(
+        &mut self,
+        suite: &crate::suite::TestContainerSuite,
+        service: &str,
+    ) {
+        self.registry_files = vec![suite.lock_path(service), suite.state_path(service)];
+    }
+
     #[cfg(any(
         feature = "postgres",
         feature = "postgres-native-tls",
@@ -788,6 +808,7 @@ impl Drop for DedicatedContainer {
     // protection of its owner PID and is reclaimed by the idle rule.
     fn drop(&mut self) {
         let id = std::mem::take(&mut self.id);
+        let registry_files = std::mem::take(&mut self.registry_files);
         let removal = std::thread::Builder::new().spawn(move || {
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -809,6 +830,15 @@ impl Drop for DedicatedContainer {
             }
             Err(error) => {
                 tracing::warn!(%error, "failed to spawn dedicated test container removal");
+            }
+        }
+        // The last handle is gone, so nothing can still hold this instance's registry lock;
+        // its files would otherwise accumulate, one pair per dedicated start.
+        for file in registry_files {
+            if let Err(error) = std::fs::remove_file(&file)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(file = %file.display(), %error, "failed to remove dedicated registry file");
             }
         }
     }
@@ -862,7 +892,20 @@ where
             // Shared containers bind fixed host ports, so registered users' endpoints stay valid
             // across a restart; a container that comes back on other ports is not reused.
             let configured = configured_ports(&inspected, spec);
-            if docker.start_container(name, None).await.is_ok()
+            // `start` on a running container is a no-op (304) that would not restore a lost
+            // port mapping, so a running container is restarted, by id, which re-applies its
+            // HostConfig bindings; a stopped one is started.
+            let running = inspected
+                .state
+                .as_ref()
+                .and_then(|state| state.running)
+                .unwrap_or(false);
+            let repaired = if running {
+                docker.restart_container(&id, None).await
+            } else {
+                docker.start_container(&id, None).await
+            };
+            if repaired.is_ok()
                 && let Some(ports) = wait_for_published_ports_within(docker, name, spec).await
                 && configured.as_ref() == Some(&ports)
                 && probe_until(probe, &ports, NEW_PROBE_WINDOW).await

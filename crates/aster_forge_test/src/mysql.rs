@@ -34,8 +34,10 @@ pub struct MysqlTestContainer {
     server: String,
     service: String,
     stale_resources: Vec<String>,
-    _container: Option<DedicatedContainer>,
+    // Fields drop in declaration order: the lease's final registry save runs before the
+    // dedicated server and its registry files go away.
     _lease: ContainerLease,
+    _container: Option<DedicatedContainer>,
 }
 
 impl MysqlTestContainer {
@@ -77,7 +79,7 @@ impl MysqlTestContainer {
     ///
     /// Panics when shared state, Docker, container startup, or readiness fails.
     pub async fn start_dedicated(suite: &TestContainerSuite) -> Self {
-        let (container, ports, server) =
+        let (mut container, ports, server) =
             start_dedicated(suite.checkout(), &mysql_spec(), probe_mysql).await;
         // One registry per dedicated instance: two dedicated servers may hold the same schema
         // name, and cleaning one must not unregister the other's.
@@ -86,6 +88,7 @@ impl MysqlTestContainer {
             &container.id()[..12.min(container.id().len())]
         );
         crate::state::register_dedicated_process(suite, &service);
+        container.remove_registry_on_drop(suite, &service);
         Self::attach(
             suite,
             service,

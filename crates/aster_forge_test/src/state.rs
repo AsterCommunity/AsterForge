@@ -603,9 +603,12 @@ mod tests {
     fn a_live_other_process_is_running_until_it_exits() {
         use super::{ProcessState, process_state};
         // A real second process, checked through the platform probe (`tasklist` on Windows).
+        // Spawned directly (not through a shell), so the probed, killed and reaped PID is the
+        // long-lived process itself.
         let mut child = if cfg!(windows) {
-            std::process::Command::new("cmd")
-                .args(["/C", "ping -n 30 127.0.0.1 > NUL"])
+            std::process::Command::new("ping")
+                .args(["-n", "30", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
                 .spawn()
         } else {
             std::process::Command::new("sleep").arg("30").spawn()

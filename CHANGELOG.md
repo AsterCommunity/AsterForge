@@ -60,25 +60,34 @@
 
 - **Shared test containers (breaking, test support)** — `aster_forge_test`
   runs one shared container per backend (PostgreSQL, MySQL, Redis) per
-  checkout instead of one per suite and per package directory (Mailpit, see
-  below, is per suite); the suite
-  name now only namespaces resource registries and fixture state. Outage tests
-  move to the new `DedicatedRedisTestContainer` (`RedisTestContainer` no longer
-  has `stop()`/`restart()`), and tests that need a second database server use
-  `PostgresTestContainer::start_dedicated` / `MysqlTestContainer::start_dedicated`.
-  `TestContainerSuite::container_name` and the `SharedContainerEndpoint` cache
-  are removed; MySQL receives its table-definition cache and connection limit
-  as server arguments. Mailpit stays one container per suite, because clearing
-  and counting act on the whole mailbox. `ensure_schema_template` locks per
-  server and physical database name and records the owning suite and fixture,
-  so a second suite reusing a template name gets a conflict instead of
-  dropping the first suite's template. `wait::wait_until` now cancels a check
-  still pending at the deadline, never polls a check once the deadline is
-  ready, and no longer counts a success observed at or after it. A check that
-  blocks the thread instead of yielding still delays the return until it
-  yields; its late result is discarded.
-  In-workspace callers are migrated; AsterDrive and AsterYggdrasil need the
-  small test changes tracked in their issues.
+  checkout instead of one per suite and per package directory; the suite name
+  now only namespaces resource registries and fixture state.
+  `ensure_schema_template` locks per server and physical database name and
+  records the owning suite and fixture, so a second suite reusing a template
+  name gets a conflict instead of dropping the first suite's template.
+  `wait::wait_until` cancels a check still pending at the deadline and no
+  longer counts a success observed at or after it (a check that blocks the
+  thread still delays the return until it yields). Downstream migration when
+  upgrading to `aster_forge_test` 0.1.0-alpha.6:
+  - `RedisTestContainer::stop()` / `restart()` are removed. Outage tests start
+    their own `DedicatedRedisTestContainer` and stop or restart that one.
+  - Suites of one checkout share one PostgreSQL, one MySQL and one Redis
+    server. Database names and Redis keys must be unique per checkout, with a
+    per-run component (PID plus a timestamp or random value, not PID plus a
+    counter). A test that needs a second, distinct server uses
+    `PostgresTestContainer::start_dedicated` or
+    `MysqlTestContainer::start_dedicated`.
+  - Mailpit is one container per suite: `clear_messages()` and
+    `message_count()` only see that suite's mailbox.
+  - Every test container carries `com.astercosm.forge.test.*` labels.
+    Containers created by earlier versions are unlabeled and never reclaimed
+    automatically; remove them once with the command in
+    `docs/crates/aster_forge_test.md` (it deletes only `aster-test-*`
+    containers without the `com.astercosm.forge.test.managed` label).
+  - `TestContainerSuite::container_name` and `state::SharedContainerEndpoint`
+    are removed. MySQL receives its table-definition cache and connection
+    limit as server arguments.
+  In-workspace callers are migrated.
 - **Test crate release intent** — Advance `aster_forge_test` from
   `0.1.0-alpha.5` to `0.1.0-alpha.6` and sync the workspace pin and
   `Cargo.lock`. Only dev-dependencies depend on it, so no runtime crate

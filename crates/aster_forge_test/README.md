@@ -3,8 +3,9 @@
 Shared integration-test infrastructure for Aster services.
 
 This crate packages the container machinery that Aster products previously duplicated in
-their `tests/common` modules: one shared reusable container per backend and checkout, with
-health checks before reuse, label-scoped reclamation of stale containers, filesystem locks,
+their `tests/common` modules: one shared reusable PostgreSQL, MySQL, and Redis container per
+checkout (Mailpit is one per suite, because its clear and count APIs act on the whole
+mailbox), with health checks before reuse, label-scoped reclamation of stale containers, filesystem locks,
 per-process resource registries with stale-process pruning, and readiness wait helpers.
 
 Everything here is test support code. Failures panic with descriptive messages instead of

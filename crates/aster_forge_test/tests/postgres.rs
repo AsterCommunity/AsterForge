@@ -382,6 +382,7 @@ async fn template_build_refuses_a_database_created_without_fixture_state() {
     let resource = unique_database_name("plain");
     // Another suite's plain shared database: registered only in that suite's registry.
     let plain = other.create_shared_database(&resource).await;
+    let before = database_oid(other.admin_url(), &resource).await;
 
     let fixture = format!("plain-template-{}", std::process::id());
     let name = resource.clone();
@@ -399,10 +400,26 @@ async fn template_build_refuses_a_database_created_without_fixture_state() {
             .await
     })
     .await;
-    assert!(attempt.is_err_and(|error| error.is_panic()));
+    let refusal = attempt.expect_err("the build must be refused");
+    assert!(refusal.is_panic());
+    let payload = refusal.into_panic();
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(
+        message.contains("without fixture ownership state"),
+        "the refusal must come from the ownership check, got: {message}"
+    );
     assert!(
         database_exists(other.admin_url(), &resource).await,
         "the other suite's database must survive"
+    );
+    assert_eq!(
+        database_oid(other.admin_url(), &resource).await,
+        before,
+        "the very same database survived, not a same-name replacement"
     );
     plain.cleanup().await;
 }
@@ -545,4 +562,42 @@ async fn shared_handle_cleanup_never_drops_a_same_name_successor() {
         "the replacement must survive the stale handle's cleanup"
     );
     replacement.cleanup().await;
+}
+
+#[tokio::test]
+async fn per_test_database_cannot_take_over_a_fixture_name() {
+    use aster_forge_test::fixture::SchemaFixtureSpec;
+    let owner =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-reserved-owner")).await;
+    let other =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-reserved-other")).await;
+    let resource = unique_database_name("reserved");
+    let fixture = format!("reserved-template-{}", std::process::id());
+    owner
+        .ensure_schema_template(
+            SchemaFixtureSpec {
+                fixture: &fixture,
+                resource: &resource,
+                fingerprint: "schema-v1",
+                producer_version: "producer-v1",
+            },
+            |_| async {},
+        )
+        .await;
+    let before = database_oid(owner.admin_url(), &resource).await;
+
+    let takeover = std::panic::AssertUnwindSafe(other.create_database(&resource));
+    let Err(refusal) = futures::FutureExt::catch_unwind(takeover).await else {
+        panic!("a per-test database must not take a fixture's name");
+    };
+    let message = refusal
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .unwrap_or_default();
+    assert!(
+        message.contains("is owned by fixture"),
+        "unexpected refusal: {message}"
+    );
+    assert_eq!(database_oid(owner.admin_url(), &resource).await, before);
+    owner.drop_shared_database(&resource).await;
 }
