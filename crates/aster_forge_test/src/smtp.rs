@@ -140,13 +140,14 @@ fn api_base_url(ports: &PublishedPorts) -> String {
 /// Bounded, readable partition id for a suite's mailbox.
 ///
 /// Suite names are unbounded, but the partition becomes part of a container name and of the
-/// lifecycle lock file name; a prefix plus a hash of the full name keeps both short and unique.
+/// lifecycle lock file name; a 24-character prefix plus the full 64-bit hash of the whole name
+/// keeps both short and makes distinct suites collide only with negligible probability.
 fn mailbox_partition(suite: &str) -> String {
     let prefix = suite.chars().take(24).collect::<String>();
     format!(
         "{}-{}",
         prefix.trim_end_matches('-'),
-        &crate::suite::stable_hash(suite.as_bytes())[..8]
+        crate::suite::stable_hash(suite.as_bytes())
     )
 }
 
@@ -284,13 +285,25 @@ mod tests {
     }
 
     #[test]
-    fn smtp_probe_rejects_an_oversized_reply_line() {
-        let address = fake_server(|mut stream| {
-            // A 530-byte final line delivered at once must still hit the 512-byte limit.
-            let line = format!("220 {}\r\n", "x".repeat(524));
-            let _ = stream.write_all(line.as_bytes());
-        });
-        assert!(!smtp_greets_within(address, Duration::from_secs(2)));
+    fn smtp_probe_enforces_the_reply_line_limit_on_a_complete_exchange() {
+        // A greeting of `len` bytes including CRLF, followed by a valid QUIT/221 exchange, so
+        // only the length limit can make the probe fail.
+        let probe = |len: usize| {
+            let address = fake_server(move |mut stream| {
+                let line = format!("220 {}\r\n", "x".repeat(len - 6));
+                assert_eq!(line.len(), len);
+                if stream.write_all(line.as_bytes()).is_err() {
+                    return;
+                }
+                let mut quit = [0_u8; 6];
+                if stream.read_exact(&mut quit).is_ok() && &quit == b"QUIT\r\n" {
+                    let _ = stream.write_all(b"221 bye\r\n");
+                }
+            });
+            smtp_greets_within(address, Duration::from_secs(2))
+        };
+        assert!(probe(512), "a 512-byte reply line is within RFC 5321");
+        assert!(!probe(513), "a 513-byte reply line exceeds the limit");
     }
 
     #[test]
@@ -326,7 +339,7 @@ mod tests {
     fn mailbox_partitions_are_bounded_and_distinct() {
         let long = "a".repeat(200);
         let partition = mailbox_partition(&long);
-        assert!(partition.len() <= 33);
+        assert!(partition.len() <= 41);
         assert_ne!(partition, mailbox_partition(&"a".repeat(201)));
         assert!(
             mailbox_partition("asterdrive-multi-primary").starts_with("asterdrive-multi-primar")

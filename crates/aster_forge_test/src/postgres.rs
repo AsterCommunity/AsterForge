@@ -6,13 +6,12 @@
 
 use crate::database::connect_with_retry;
 use crate::lifecycle::{
-    ContainerSpec, PublishedPorts, ensure_shared, shared_container_slot, start_dedicated,
+    ContainerSpec, DedicatedContainer, PublishedPorts, ensure_shared, shared_container_slot,
+    start_dedicated,
 };
 use crate::state::{ContainerLease, ContainerStateLock};
 use crate::suite::TestContainerSuite;
 use sea_orm::{ConnectionTrait, DatabaseConnection};
-use testcontainers::GenericImage;
-use testcontainers::core::ContainerAsync;
 
 const POSTGRES_TEST_SHM_SIZE_BYTES: u64 = 1024 * 1024 * 1024;
 const POSTGRES_PORT: u16 = 5432;
@@ -26,7 +25,9 @@ pub struct PostgresTestContainer {
     /// Stable server scope for fixture state: the shared slot or the dedicated container name.
     server: String,
     service: &'static str,
-    _container: Option<ContainerAsync<GenericImage>>,
+    /// The dedicated server, shared with every database handle derived from it so the server
+    /// outlives them all.
+    server_container: Option<std::sync::Arc<DedicatedContainer>>,
     _lease: ContainerLease,
 }
 
@@ -38,6 +39,9 @@ pub struct PostgresTestDatabase {
     suite: TestContainerSuite,
     service: &'static str,
     ownership: DatabaseOwnership,
+    /// Keeps a dedicated server alive while this handle exists, so `cleanup` can never reach a
+    /// different server that later took over the same host port.
+    _server: Option<std::sync::Arc<DedicatedContainer>>,
 }
 
 #[derive(Clone, Copy)]
@@ -82,15 +86,19 @@ impl PostgresTestContainer {
     ///
     /// Panics when shared state, Docker, container startup, or readiness fails.
     pub async fn start_dedicated(suite: &TestContainerSuite) -> Self {
-        let stale_resources = register_and_prune(suite, "postgres-dedicated");
+        crate::state::register_dedicated_process(suite, "postgres-dedicated");
         let (container, ports, server) =
             start_dedicated(suite.checkout(), &postgres_spec(), probe_postgres).await;
         Self::attach(
             suite,
             "postgres-dedicated",
             &ports,
-            (server, container.id().to_owned(), Some(container)),
-            &stale_resources,
+            (
+                server,
+                container.id().to_owned(),
+                Some(std::sync::Arc::new(container)),
+            ),
+            &[],
         )
         .await
     }
@@ -99,7 +107,11 @@ impl PostgresTestContainer {
         suite: &TestContainerSuite,
         service: &'static str,
         ports: &PublishedPorts,
-        (server, container_id, container): (String, String, Option<ContainerAsync<GenericImage>>),
+        (server, container_id, container): (
+            String,
+            String,
+            Option<std::sync::Arc<DedicatedContainer>>,
+        ),
         stale_resources: &[String],
     ) -> Self {
         let admin_url = admin_url(ports);
@@ -109,7 +121,7 @@ impl PostgresTestContainer {
             suite: suite.clone(),
             server,
             service,
-            _container: container,
+            server_container: container,
             _lease: ContainerLease::new(suite.clone(), service),
         };
         fixture.cleanup_databases(stale_resources).await;
@@ -299,6 +311,7 @@ impl PostgresTestContainer {
             suite: self.suite.clone(),
             service: self.service,
             ownership,
+            _server: self.server_container.clone(),
         }
     }
 
@@ -475,7 +488,6 @@ mod tests {
         database_url, postgres_spec, probe_postgres, quote_identifier,
     };
     use crate::suite::TestContainerSuite;
-    use testcontainers::core::ExecCommand;
 
     #[test]
     fn database_url_replaces_admin_database() {
@@ -510,15 +522,11 @@ mod tests {
         let (container, _ports, _name) =
             crate::lifecycle::start_dedicated(suite.checkout(), &postgres_spec(), probe_postgres)
                 .await;
-        let mut command = container
-            .exec(ExecCommand::new(["df", "-B1", "--output=size", "/dev/shm"]))
-            .await
-            .expect("shared-memory capacity command should start");
-        let stdout = command
-            .stdout_to_vec()
-            .await
-            .expect("shared-memory capacity command should finish");
-        let output = String::from_utf8(stdout).expect("df output should be UTF-8");
+        let output = crate::lifecycle::exec_stdout(
+            container.id(),
+            &["df", "-B1", "--output=size", "/dev/shm"],
+        )
+        .await;
         let capacity = output
             .lines()
             .find_map(|line| line.trim().parse::<u64>().ok())

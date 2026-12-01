@@ -1018,6 +1018,7 @@ dependencies = [
  "aster_forge_http",
  "aster_forge_utils",
  "fs2",
+ "futures",
  "redis",
  "rustix",
  "sea-orm",

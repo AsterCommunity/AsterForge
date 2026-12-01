@@ -382,6 +382,25 @@ impl Drop for ContainerLease {
     }
 }
 
+/// Registers the current process for a freshly started dedicated server.
+///
+/// Resources registered under `service` by exited processes belonged to earlier dedicated
+/// servers, which Docker removed with them, so they are forgotten instead of being handed to
+/// the new server for cleanup. Live processes keep their registrations.
+#[cfg(any(
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+pub(crate) fn register_dedicated_process(suite: &TestContainerSuite, service: &str) {
+    let lock = ContainerStateLock::acquire(suite, service);
+    let mut state = lock.load();
+    let _ = state.prune_stale();
+    state.register_current_process();
+    lock.save(&state);
+}
+
 fn current_execution_id() -> Option<String> {
     std::env::var("NEXTEST_RUN_ID")
         .ok()
@@ -479,10 +498,10 @@ fn platform_process_state(pid: u32) -> ProcessState {
         .any(|line| line.split(',').nth(1) == Some(quoted.as_str()))
     {
         ProcessState::Running
-    } else if stdout.trim().is_empty() || stdout.contains("INFO:") {
-        ProcessState::Exited
     } else {
-        ProcessState::Unknown
+        // A successful run without a row for the PID means it is gone. The "no tasks" notice is
+        // localized (for example `INFO:` or `信息:`), so its text is never inspected.
+        ProcessState::Exited
     }
 }
 

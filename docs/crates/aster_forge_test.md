@@ -131,10 +131,10 @@ schema snapshot，账号授权和 seed 选择仍归产品。指纹哈希哪些�
 
 PostgreSQL、MySQL、Redis 在每个 checkout 只有一个共享的可复用容器，suite 名不再决定这些容器，只为进程登记和 per-process 资源划分命名空间。Mailpit 例外：每个 suite 一个共享容器（见下文）。
 
-- **checkout 与 repository**：checkout 是当前工作目录向上最近的含 `Cargo.lock` 的目录，所以同一 Cargo workspace 的所有 package 共享容器（Cargo 在各自 package 目录运行测试二进制，旧实现因此按 crate 各起一个）。repository 是 git common dir，同一 clone 的所有 worktree 相同；没有 git 时退回 checkout。并行 worktree 仍各自持有独立容器。
+- **checkout 与 repository**：checkout 是当前工作目录所属的 Cargo workspace 根：向上最近的声明了 `[workspace]` 的 `Cargo.toml` 所在目录，没有时取最近的 `Cargo.toml` 目录（成员目录里残留的 `Cargo.lock` 不影响判断），所以同一 Cargo workspace 的所有 package 共享容器（Cargo 在各自 package 目录运行测试二进制，旧实现因此按 crate 各起一个）。repository 是 git common dir，同一 clone 的所有 worktree 相同；没有 git 时退回 checkout。并行 worktree 仍各自持有独立容器。
 - **容器名**：`aster-test-{repository-name}-{checkout 前 12 位}-{backend}-{fingerprint 前 12 位}`，必要时追加 `-g{generation}`（见下文）。fingerprint 是镜像、端口、环境变量、命令与 shm 大小的稳定哈希（FNV-1a，不依赖 `DefaultHasher`），容器契约变化即选择新容器。
 - **数据保留**：容器数据在运行之间保留，测试 key / 数据库名必须带进程唯一前缀（例如 pid + 自增计数）。同一 checkout 的不同 suite 共享服务器，物理资源名要在 checkout 内唯一。
-- **schema template 按服务器加锁**：`ensure_schema_template()` 的锁与状态按“服务器 + 物理库名”划分（共享容器用稳定的槽位名，独占容器用容器名），不按 suite 划分，所以端口变化不会产生新状态，共享与独占服务器互不失效。状态记录拥有者 `suite/fixture` 与服务器身份（URL 加 Docker 容器 ID，容器被替换后即使端口复用也会变化，旧实例的拥有者记录随之失效）；建库前先在物理锁内发布“构建中”的拥有者记录，构建被取消后原拥有者可以重试，其他 fixture 仍得到冲突；另一个 suite 或 fixture 用同一物理库名时直接报冲突（panic），不会先清理再重建而删掉别人的模板。同一 suite/fixture 改用新的物理库名时，先在新名称上确立模板（被其他拥有者拒绝时不动旧模板），再删除仍有状态且归该拥有者的旧库。直接使用 `SuiteFixtureLock` 的产品自行保证资源名唯一。
+- **schema template 按服务器加锁**：`ensure_schema_template()` 的锁与状态按“服务器 + 物理库名”划分（共享容器用稳定的槽位名，独占容器用容器名），不按 suite 划分，所以端口变化不会产生新状态，共享与独占服务器互不失效。状态记录拥有者 `suite/fixture` 与服务器身份（URL 加 Docker 容器 ID，容器被替换后即使端口复用也会变化，旧实例的拥有者记录随之失效）；建库前先在物理锁内发布“构建中”的拥有者记录，构建被取消后原拥有者可以重试，其他 fixture 仍得到冲突；另一个 suite 或 fixture 用同一物理库名时直接报冲突（panic），不会先清理再重建而删掉别人的模板。同一 suite/fixture 改用新的物理库名时，先在新名称上确立模板（被其他拥有者拒绝时不动旧模板），再删除仍有状态且归该拥有者的旧库。改名目标在构建前记录为 pending；改名被取消时，下一次调用在确认归属后删除这个未完成的目标库。锁与状态文件名由小写库名加完整库名哈希组成，因此大小写不同的库（带引号的标识符区分大小写）在大小写不敏感的文件系统上也不会共用文件。产品指纹不能等于保留值 `aster-forge-test:building`。直接使用 `SuiteFixtureLock` 的产品自行保证资源名唯一。
 - **Mailpit 按 suite 共享**：`clear_messages()` / `message_count()` 作用于整个邮箱，因此每个 suite 有自己的 Mailpit 容器（槽位名包含 suite 名前缀加完整名称哈希，长度有界；fingerprint 不变，彼此不会被当作过期契约回收）。同一 suite 内的测试仍共享邮箱。
 - 容器镜像 tag 固定（redis:7-alpine、postgres:16、mysql:8.4、axllent/mailpit:v1.21.8），升级 tag 是有意识的变更，也会改变 fingerprint。
 - PostgreSQL 容器配置 1 GiB `/dev/shm`，避免 GitHub-hosted Docker 的 64 MiB 默认值在长时间并行数据库测试中耗尽 dynamic shared memory。
@@ -142,7 +142,7 @@ PostgreSQL、MySQL、Redis 在每个 checkout 只有一个共享的可复用容�
 
 ### 独占容器
 
-共享容器绝不能被单个测试停止或替换。需要独立服务器的测试使用独占容器，它属于返回的 handle，drop 时由 Docker 删除：
+共享容器绝不能被单个测试停止或替换（只有生命周期管理器能在没有存活或无法确认的登记进程时重建异常容器）。需要独立服务器的测试使用独占容器，它属于返回的 handle，drop 时连同匿名 volume 一起删除。独占容器同样通过 Docker API 创建，端口只绑定 `127.0.0.1` 上的固定端口；`PostgresTestContainer::start_dedicated` 派生出的 `PostgresTestDatabase` 持有该服务器，服务器在所有派生句柄释放前不会被删除，`cleanup()` 因而不可能连到之后复用了同一端口的其他服务器。独占服务器启动时不接手旧独占实例遗留的资源登记（那些服务器已随容器删除）：
 
 - `DedicatedRedisTestContainer::start()`：提供 `stop()` / `restart()`，host 端口在启动时固定，重启后 URL 不变（预留端口在 Docker 绑定前被占用时，删除未启动的容器并以新端口有限重试）。Redis 故障/重连测试必须用它；`RedisTestContainer` 不再提供 `stop()` / `restart()`。
 - `PostgresTestContainer::start_dedicated(suite)` / `MysqlTestContainer::start_dedicated(suite)`：用于需要两个不同数据库实例的测试（例如实例身份比较）。普通隔离仍应使用共享服务器上的独立数据库。
@@ -221,7 +221,7 @@ docker ps -a --filter name=^aster-test- --format '{{.ID}} {{.Label "com.astercos
 边界说明：
 
 - 状态文件损坏或锁失败会直接 panic。这是测试设施，不是生产服务。
-- 进程存活判断有三种结果：已退出、运行中、无法确认。Unix 用 `kill(pid, 0)`（`EPERM` 视为运行中），Windows 用 `tasklist`。只有确认已退出的登记才会被清理；无法确认时保留登记，也不允许在其脚下重建容器。
+- 进程存活判断有三种结果：已退出、运行中、无法确认。Unix 用 `kill(pid, 0)`（`EPERM` 视为运行中），Windows 用 `tasklist`（按 CSV 中是否有该 PID 的行判断，不依赖会被本地化的提示文本；命令失败或 5 秒超时视为无法确认）。只有确认已退出的登记才会被清理；无法确认时保留登记，也不允许在其脚下重建容器。
 - `PostgresTestContainer::create_database()` / `create_database_from_template()` 返回 `PostgresTestDatabase`，统一负责安全建库、连接重试、孤儿库清理和显式销毁。产品侧只负责数据库名称、模板内容、migration 与 seed 数据。
 - `remember_shared_resource()` / `forget_shared_resource()` 用于登记或移除 suite-scoped 的产品 fixture。它们不会随 producer PID 退出而进入 stale cleanup；产品必须以 fingerprint 驱动的协议显式清理 superseded resource。
 - MySQL helper 当前只提供 root 连接 URL；涉及产品用户授权时仍由产品测试 harness 负责，避免 Forge 猜测产品账号模型。

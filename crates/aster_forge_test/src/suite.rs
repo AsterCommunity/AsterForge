@@ -15,7 +15,7 @@ use std::sync::{Arc, OnceLock};
 ///
 /// Mailpit is the exception: clearing and counting act on a whole mailbox, so each suite gets
 /// its own Mailpit container. Parallel checkouts (for example git worktrees) of one repository
-/// get separate containers, keyed by the checkout root that holds `Cargo.lock`.
+/// get separate containers, keyed by their Cargo workspace root.
 #[derive(Debug, Clone)]
 pub struct TestContainerSuite {
     name: String,
@@ -152,9 +152,9 @@ impl TestContainerSuite {
 
 /// Repository and checkout that own the shared test containers of this process.
 ///
-/// The checkout is the nearest ancestor of the working directory holding `Cargo.lock`, so all
-/// packages of one Cargo workspace share it even though Cargo runs each test binary in its own
-/// package directory. The repository is the git common directory, which every worktree of one
+/// The checkout is the Cargo workspace root of the working directory (see
+/// `cargo_workspace_root`), so all packages of one workspace share it even though Cargo runs each
+/// test binary in its own package directory. The repository is the git common directory, which every worktree of one
 /// clone shares; without git it falls back to the checkout. Both are recorded as container
 /// labels: the checkout selects the shared container, the repository scopes idle reclamation to
 /// sibling worktrees.
@@ -181,10 +181,7 @@ impl CheckoutIdentity {
     }
 
     fn detect(working_directory: &Path) -> Self {
-        let checkout_root = working_directory
-            .ancestors()
-            .find(|directory| directory.join("Cargo.lock").is_file())
-            .unwrap_or(working_directory);
+        let checkout_root = cargo_workspace_root(working_directory);
         let repository_root =
             git_common_directory(checkout_root).unwrap_or_else(|| checkout_root.to_path_buf());
         let repository_name = repository_display_name(&repository_root);
@@ -265,6 +262,33 @@ impl CheckoutIdentity {
     pub(crate) fn checkout_path(&self) -> &str {
         &self.checkout_path
     }
+}
+
+/// Cargo workspace root of `directory`.
+///
+/// This is the nearest ancestor whose `Cargo.toml` declares a `[workspace]` table, else the
+/// nearest ancestor with a `Cargo.toml`, else `directory` itself. `Cargo.lock` is not
+/// evidence: a member directory can keep a stale lock file from before it joined the
+/// workspace, while Cargo only uses the root's. An excluded package that declares its own
+/// `[workspace]` (such as a standalone tool) is its own root.
+fn cargo_workspace_root(directory: &Path) -> &Path {
+    let declares_workspace = |candidate: &Path| {
+        std::fs::read_to_string(candidate.join("Cargo.toml")).is_ok_and(|manifest| {
+            manifest.lines().any(|line| {
+                let line = line.trim();
+                line == "[workspace]" || line.starts_with("[workspace.")
+            })
+        })
+    };
+    directory
+        .ancestors()
+        .find(|candidate| declares_workspace(candidate))
+        .or_else(|| {
+            directory
+                .ancestors()
+                .find(|candidate| candidate.join("Cargo.toml").is_file())
+        })
+        .unwrap_or(directory)
 }
 
 /// Returns the git common directory for `start`, following worktree `.git` files.
@@ -372,16 +396,40 @@ mod tests {
 
     #[test]
     fn workspace_packages_share_one_checkout_identity() {
-        let package = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let workspace = package
-            .ancestors()
-            .find(|directory| directory.join("Cargo.lock").is_file())
-            .expect("the Forge workspace should contain Cargo.lock");
-        let from_package = CheckoutIdentity::detect(package);
-        let from_workspace = CheckoutIdentity::detect(workspace);
-        assert_eq!(from_package, from_workspace);
-        assert_eq!(from_package.checkout().len(), 16);
-        assert_eq!(from_package.checkout_path, workspace.display().to_string());
+        // An explicit layout, so the expected root does not come from the rule under test.
+        let root = crate::temp::TestTempDir::new("checkout-identity");
+        let root_path = root.join("workspace");
+        let member = root_path.join("crates/member");
+        let standalone = root_path.join("tools/standalone");
+        std::fs::create_dir_all(&member).unwrap();
+        std::fs::create_dir_all(&standalone).unwrap();
+        std::fs::write(
+            root_path.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/member\"]\nexclude = [\"tools/standalone\"]\n",
+        )
+        .unwrap();
+        std::fs::write(root_path.join("Cargo.lock"), "").unwrap();
+        std::fs::write(member.join("Cargo.toml"), "[package]\nname = \"member\"\n").unwrap();
+        // A stale lock file from before the member joined the workspace.
+        std::fs::write(member.join("Cargo.lock"), "").unwrap();
+        std::fs::write(
+            standalone.join("Cargo.toml"),
+            "[package]\nname = \"standalone\"\n\n[workspace]\n",
+        )
+        .unwrap();
+
+        let from_member = CheckoutIdentity::detect(&member);
+        let from_root = CheckoutIdentity::detect(&root_path);
+        assert_eq!(from_member, from_root);
+        assert_eq!(from_member.checkout().len(), 16);
+        assert_eq!(from_member.checkout_path, root_path.display().to_string());
+
+        let from_standalone = CheckoutIdentity::detect(&standalone);
+        assert_eq!(
+            from_standalone.checkout_path,
+            standalone.display().to_string()
+        );
+        assert_ne!(from_standalone.checkout(), from_root.checkout());
     }
 
     #[test]

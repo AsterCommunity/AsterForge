@@ -4,14 +4,13 @@
 //! processes, so tests must use unique key prefixes or clean up after themselves, and they must
 //! never stop it. Outage tests use [`DedicatedRedisTestContainer`], which belongs to one handle.
 
+use crate::lifecycle::DedicatedContainer;
 use crate::lifecycle::{ContainerSpec, PublishedPorts, ensure_shared, start_dedicated};
 use crate::state::{ContainerLease, ContainerStateLock};
 use crate::suite::{CheckoutIdentity, TestContainerSuite};
 use crate::wait::wait_until;
 use aster_forge_utils::url::url_with_credentials;
 use std::time::Duration;
-use testcontainers::GenericImage;
-use testcontainers::core::ContainerAsync;
 
 const REDIS_PORT: u16 = 6379;
 
@@ -28,7 +27,7 @@ pub struct RedisTestContainer {
 /// port is fixed when it starts, so the URL survives [`Self::stop`] and [`Self::restart`].
 pub struct DedicatedRedisTestContainer {
     url: String,
-    container: ContainerAsync<GenericImage>,
+    container: DedicatedContainer,
 }
 
 /// Isolated Redis container configured with a caller-provided raw password.
@@ -37,7 +36,7 @@ pub struct DedicatedRedisTestContainer {
 /// process-wide Redis state. The exposed base URL never contains the password.
 pub struct AuthenticatedRedisTestContainer {
     base_url: String,
-    _container: ContainerAsync<GenericImage>,
+    _container: DedicatedContainer,
 }
 
 impl AuthenticatedRedisTestContainer {
@@ -144,7 +143,7 @@ impl DedicatedRedisTestContainer {
     /// Panics when the container runtime fails to stop Redis.
     pub async fn stop(&self) {
         self.container
-            .stop_with_timeout(Some(0))
+            .stop()
             .await
             .expect("failed to stop dedicated Redis test container");
     }

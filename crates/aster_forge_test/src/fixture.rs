@@ -453,6 +453,10 @@ where
     Cleanup: Fn(String) -> CleanupFut,
     CleanupFut: std::future::Future<Output = ()>,
 {
+    assert_ne!(
+        spec.fingerprint, BUILDING_FINGERPRINT,
+        "{BUILDING_FINGERPRINT:?} is reserved for in-progress fixture builds"
+    );
     let expected = SuiteFixtureState::new(
         spec.fixture,
         spec.container_identity,
@@ -563,8 +567,16 @@ impl ServerTemplateScope {
         }
     }
 
+    /// Lock key of a physical database. Quoted identifiers make `Template` and `template` two
+    /// databases, while the lock and state files may live on a case-insensitive file system, so
+    /// the key carries a hash of the exact name next to a readable lowercase form.
     fn resource_key(&self, resource: &str) -> String {
-        format!("{}-{resource}", self.server)
+        format!(
+            "{}-{}-{}",
+            self.server,
+            resource.to_ascii_lowercase(),
+            crate::suite::stable_hash(resource.as_bytes())
+        )
     }
 }
 
@@ -604,6 +616,35 @@ where
         build,
         cleanup,
     } = actions;
+    // A rename target is recorded as pending before it is built. If that build was cancelled,
+    // the target database may exist without being the current template; drop it (while its
+    // own state proves it is ours) before working on another target. Lock order is logical,
+    // then pending, then physical, and only this path takes the pending lock.
+    let pending = SuiteFixtureLock::acquire_async(
+        &scope.lock_suite,
+        &format!("{}-pending", scope.logical_key),
+    )
+    .await;
+    if let Some(target) = pending.load() {
+        if target.resource() != spec.resource
+            && target.container_identity() == spec.container_identity
+        {
+            drop_owned_template(scope, target.resource(), spec, &cleanup).await;
+        }
+        pending.clear();
+    }
+    if previous
+        .as_ref()
+        .is_some_and(|previous| previous.resource() != spec.resource)
+    {
+        pending.publish(&SuiteFixtureState::new(
+            spec.fixture,
+            spec.container_identity,
+            BUILDING_FINGERPRINT,
+            spec.resource,
+            spec.producer_version,
+        ));
+    }
     // Establish the new template first: a rename refused by the new name's owner must not have
     // dropped the old, still usable template. Physical locks are never nested, and renames of
     // one logical template serialize on its logical lock.
@@ -623,19 +664,7 @@ where
         && previous.resource() != spec.resource
         && previous.container_identity() == spec.container_identity
     {
-        let old = SuiteFixtureLock::acquire_async(
-            &scope.lock_suite,
-            &scope.resource_key(previous.resource()),
-        )
-        .await;
-        // Drop the old database only with positive proof that it is still ours on this server:
-        // without its own state another suite may have created a database under that name.
-        if old.load().is_some_and(|state| {
-            state.fixture() == spec.fixture && state.container_identity() == spec.container_identity
-        }) {
-            cleanup(previous.resource().to_owned()).await;
-            old.clear();
-        }
+        drop_owned_template(scope, previous.resource(), spec, &cleanup).await;
     }
     logical.publish(&SuiteFixtureState::new(
         spec.fixture,
@@ -644,7 +673,36 @@ where
         &resource,
         spec.producer_version,
     ));
+    pending.clear();
     resource
+}
+
+/// Drops `resource` and its state only with positive proof that it is still owned by
+/// `spec.fixture` on this server: without its own state another suite may have created a
+/// database under that name.
+#[cfg(any(
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+async fn drop_owned_template<Cleanup, CleanupFut>(
+    scope: &ServerTemplateScope,
+    resource: &str,
+    spec: TemplateFixtureSpec<'_>,
+    cleanup: &Cleanup,
+) where
+    Cleanup: Fn(String) -> CleanupFut,
+    CleanupFut: std::future::Future<Output = ()>,
+{
+    let lock =
+        SuiteFixtureLock::acquire_async(&scope.lock_suite, &scope.resource_key(resource)).await;
+    if lock.load().is_some_and(|state| {
+        state.fixture() == spec.fixture && state.container_identity() == spec.container_identity
+    }) {
+        cleanup(resource.to_owned()).await;
+        lock.clear();
+    }
 }
 
 fn assert_valid_fixture_name(name: &str) {

@@ -25,39 +25,12 @@ use std::fs::File;
 use std::future::Future;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-#[cfg(any(
-    feature = "redis",
-    feature = "redis-native-tls",
-    feature = "postgres",
-    feature = "postgres-native-tls",
-    feature = "mysql",
-    feature = "mysql-native-tls"
-))]
-use testcontainers::ImageExt;
 use testcontainers::bollard::Docker;
 use testcontainers::bollard::errors::Error as DockerError;
 use testcontainers::bollard::models::ContainerSummary;
 use testcontainers::bollard::query_parameters::{
     ListContainersOptionsBuilder, RemoveContainerOptionsBuilder,
 };
-#[cfg(any(
-    feature = "redis",
-    feature = "redis-native-tls",
-    feature = "postgres",
-    feature = "postgres-native-tls",
-    feature = "mysql",
-    feature = "mysql-native-tls"
-))]
-use testcontainers::core::ContainerAsync;
-#[cfg(any(
-    feature = "redis",
-    feature = "redis-native-tls",
-    feature = "postgres",
-    feature = "postgres-native-tls",
-    feature = "mysql",
-    feature = "mysql-native-tls"
-))]
-use testcontainers::core::{ContainerRequest, IntoContainerPort};
 use testcontainers::{GenericImage, runners::AsyncRunner};
 
 /// Builds a label key under the single namespace owned by `aster_forge_test`.
@@ -145,32 +118,6 @@ impl ContainerSpec {
             )
             .as_bytes(),
         )
-    }
-
-    /// Builds a testcontainers request for a dedicated container with pinned host ports.
-    #[cfg(any(
-        feature = "redis",
-        feature = "redis-native-tls",
-        feature = "postgres",
-        feature = "postgres-native-tls",
-        feature = "mysql",
-        feature = "mysql-native-tls"
-    ))]
-    fn request(&self, host_ports: &PublishedPorts) -> ContainerRequest<GenericImage> {
-        let mut request = ContainerRequest::from(GenericImage::new(self.image, self.tag));
-        for (container_port, host_port) in &host_ports.0 {
-            request = request.with_mapped_port(*host_port, IntoContainerPort::tcp(*container_port));
-        }
-        for (name, value) in &self.env {
-            request = request.with_env_var(name, value);
-        }
-        if !self.cmd.is_empty() {
-            request = request.with_cmd(&self.cmd);
-        }
-        if let Some(bytes) = self.shm_size {
-            request = request.with_shm_size(bytes);
-        }
-        request
     }
 }
 
@@ -299,7 +246,7 @@ where
     Fut: Future<Output = bool>,
 {
     ensure_shared_with(checkout, spec, probe, idle_ttl(), |request| async move {
-        create_shared_container(&docker_client(), &request).await
+        create_container(&docker_client(), &request).await
     })
     .await
 }
@@ -324,27 +271,39 @@ pub(crate) struct SharedContainer {
     pub(crate) id: String,
 }
 
-/// Everything needed to create one shared container under one generation name.
-pub(crate) struct SharedCreate {
+/// Everything needed to create one container: its name, contract, labels, and the loopback
+/// host ports reserved for it.
+pub(crate) struct ContainerCreate {
     pub(crate) name: String,
     pub(crate) spec: ContainerSpec,
     pub(crate) labels: Vec<(String, String)>,
+    pub(crate) host_ports: PublishedPorts,
 }
 
-/// Creates and starts a shared container through the Docker API.
+/// Reserves one free loopback host port per container port of `spec`.
+fn reserve_host_ports(spec: &ContainerSpec) -> PublishedPorts {
+    PublishedPorts(
+        spec.ports
+            .iter()
+            .map(|port| (*port, reserve_loopback_port()))
+            .collect(),
+    )
+}
+
+/// Creates and starts a test container through the Docker API.
 ///
 /// testcontainers publishes ports on every interface, and these containers (some without
-/// authentication) outlive the test process, so each port is bound explicitly to
-/// `127.0.0.1` on a reserved host port. The fixed port also survives a stop and an in-place
-/// restart, so registered users keep a valid endpoint.
+/// authentication) would otherwise be reachable from the network, shared ones even after the
+/// tests exit. Each port is therefore bound explicitly to `127.0.0.1` on its reserved host
+/// port, which also survives a stop and an in-place restart, so users keep a valid endpoint.
 ///
 /// # Errors
 ///
 /// Returns the Docker error text when the image, create, or start step fails; the caller
-/// removes a half-created container and moves to a new generation.
-pub(crate) async fn create_shared_container(
+/// removes a half-created container and retries with a new name and fresh ports.
+pub(crate) async fn create_container(
     docker: &Docker,
-    request: &SharedCreate,
+    request: &ContainerCreate,
 ) -> Result<(), String> {
     use testcontainers::bollard::models::{ContainerCreateBody, HostConfig, PortBinding};
     use testcontainers::bollard::query_parameters::CreateContainerOptionsBuilder;
@@ -358,15 +317,16 @@ pub(crate) async fn create_shared_container(
                 .map_err(|error| format!("failed to pull {image}: {error}"))?,
         );
     }
-    let port_bindings = spec
-        .ports
+    let port_bindings = request
+        .host_ports
+        .0
         .iter()
-        .map(|port| {
+        .map(|(container_port, host_port)| {
             (
-                format!("{port}/tcp"),
+                format!("{container_port}/tcp"),
                 Some(vec![PortBinding {
                     host_ip: Some(SHARED_BIND_ADDRESS.to_owned()),
-                    host_port: Some(reserve_loopback_port().to_string()),
+                    host_port: Some(host_port.to_string()),
                 }]),
             )
         })
@@ -429,7 +389,7 @@ pub(crate) async fn ensure_shared_with<P, Fut, C, CFut>(
 where
     P: Fn(PublishedPorts) -> Fut,
     Fut: Future<Output = bool>,
-    C: Fn(SharedCreate) -> CFut,
+    C: Fn(ContainerCreate) -> CFut,
     CFut: Future<Output = Result<(), String>>,
 {
     let slot = shared_container_slot(checkout, spec);
@@ -452,7 +412,7 @@ where
             &docker,
             checkout,
             spec,
-            (&slot, &generation_name(&slot, state.generation)),
+            (&slot, state.generation),
             now,
             idle_ttl,
             process_is_running,
@@ -477,10 +437,11 @@ where
         let mut labels = labels(checkout, spec, Lifetime::Shared);
         labels.push((LABEL_SLOT.to_owned(), slot.clone()));
         labels.push((LABEL_GENERATION.to_owned(), state.generation.to_string()));
-        let request = SharedCreate {
+        let request = ContainerCreate {
             name: name.clone(),
             spec: spec.clone(),
             labels,
+            host_ports: reserve_host_ports(spec),
         };
         match create(request).await {
             Ok(()) => {
@@ -540,13 +501,14 @@ pub(crate) async fn start_dedicated<P, Fut>(
     checkout: &CheckoutIdentity,
     spec: &ContainerSpec,
     probe: P,
-) -> (ContainerAsync<GenericImage>, PublishedPorts, String)
+) -> (DedicatedContainer, PublishedPorts, String)
 where
     P: Fn(PublishedPorts) -> Fut,
     Fut: Future<Output = bool>,
 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let docker = docker_client();
+    let owner_pid = std::process::id().to_string();
     let mut failures = Vec::new();
     let mut started = None;
     // A reserved port can be taken by another process before Docker binds it, so a failed
@@ -558,25 +520,28 @@ where
             checkout.repository_name(),
             &checkout.checkout()[..12],
             spec.backend(),
-            std::process::id(),
+            owner_pid,
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
-        let ports = PublishedPorts(
-            spec.ports
-                .iter()
-                .map(|port| (*port, reserve_loopback_port()))
-                .collect(),
-        );
-        let mut request = spec.request(&ports).with_container_name(&name);
-        for (key, value) in labels(checkout, spec, Lifetime::Dedicated) {
-            request = request.with_label(key, value);
-        }
-        request = request.with_label(LABEL_OWNER_PID, std::process::id().to_string());
-        match request.start().await {
-            Ok(container) => {
-                started = Some((container, ports, name));
-                break;
-            }
+        let mut labels = labels(checkout, spec, Lifetime::Dedicated);
+        labels.push((LABEL_OWNER_PID.to_owned(), owner_pid.clone()));
+        let request = ContainerCreate {
+            name: name.clone(),
+            spec: spec.clone(),
+            labels,
+            host_ports: reserve_host_ports(spec),
+        };
+        match create_container(&docker, &request).await {
+            Ok(()) => match inspect_existing(&docker, &name)
+                .await
+                .and_then(|inspected| inspected.id)
+            {
+                Some(id) => {
+                    started = Some((DedicatedContainer { id }, request.host_ports, name));
+                    break;
+                }
+                None => failures.push(format!("{name}: vanished after start")),
+            },
             Err(error) => {
                 // A name conflict leaves the other container alone: only a container carrying
                 // this process's owner label is removed, by id.
@@ -585,7 +550,7 @@ where
                     checkout,
                     spec,
                     &name,
-                    (LABEL_OWNER_PID, &std::process::id().to_string()),
+                    (LABEL_OWNER_PID, &owner_pid),
                 )
                 .await;
                 failures.push(format!("{name}: {error}"));
@@ -606,6 +571,138 @@ where
         NEW_PROBE_WINDOW.as_secs()
     );
     (container, ports, name)
+}
+
+/// Runs `cmd` in a container and returns its stdout; test support for inspecting a container.
+///
+/// # Panics
+///
+/// Panics when the exec cannot be created or started, or its output stream fails.
+#[cfg(all(test, any(feature = "postgres", feature = "postgres-native-tls")))]
+pub(crate) async fn exec_stdout(container: &str, cmd: &[&str]) -> String {
+    use futures::StreamExt;
+    use testcontainers::bollard::container::LogOutput;
+    use testcontainers::bollard::exec::StartExecResults;
+    use testcontainers::bollard::models::ExecConfig;
+    let docker = docker_client();
+    let exec = docker
+        .create_exec(
+            container,
+            ExecConfig {
+                attach_stdout: Some(true),
+                cmd: Some(cmd.iter().map(|part| (*part).to_owned()).collect()),
+                ..ExecConfig::default()
+            },
+        )
+        .await
+        .expect("exec should be created");
+    let StartExecResults::Attached { mut output, .. } = docker
+        .start_exec(&exec.id, None)
+        .await
+        .expect("exec should start")
+    else {
+        panic!("exec should attach to its output");
+    };
+    let mut stdout = Vec::new();
+    while let Some(chunk) = output.next().await {
+        if let LogOutput::StdOut { message } = chunk.expect("exec output should stream") {
+            stdout.extend_from_slice(&message);
+        }
+    }
+    String::from_utf8(stdout).expect("exec output should be UTF-8")
+}
+
+#[cfg(any(
+    feature = "redis",
+    feature = "redis-native-tls",
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+/// A dedicated container owned by one handle and removed (with its volumes) when it drops.
+pub(crate) struct DedicatedContainer {
+    id: String,
+}
+
+#[cfg(any(
+    feature = "redis",
+    feature = "redis-native-tls",
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+impl DedicatedContainer {
+    #[cfg(any(
+        feature = "postgres",
+        feature = "postgres-native-tls",
+        feature = "mysql",
+        feature = "mysql-native-tls"
+    ))]
+    /// Docker id of the container.
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
+    /// Stops the container immediately; its loopback host ports stay reserved for a restart.
+    ///
+    /// # Errors
+    ///
+    /// Returns the Docker error when the stop request fails.
+    pub(crate) async fn stop(&self) -> Result<(), DockerError> {
+        use testcontainers::bollard::query_parameters::StopContainerOptionsBuilder;
+        docker_client()
+            .stop_container(
+                &self.id,
+                Some(StopContainerOptionsBuilder::new().t(0).build()),
+            )
+            .await
+    }
+
+    #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
+    /// Starts a stopped container again on the same host ports.
+    ///
+    /// # Errors
+    ///
+    /// Returns the Docker error when the start request fails.
+    pub(crate) async fn start(&self) -> Result<(), DockerError> {
+        docker_client().start_container(&self.id, None).await
+    }
+}
+
+#[cfg(any(
+    feature = "redis",
+    feature = "redis-native-tls",
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+impl Drop for DedicatedContainer {
+    // Best effort and panic-free: the handle may drop while a failing test unwinds. A
+    // dedicated container that survives (for example after a killed process) loses the
+    // protection of its owner PID and is reclaimed by the idle rule.
+    fn drop(&mut self) {
+        let id = std::mem::take(&mut self.id);
+        let removal = std::thread::spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            runtime.block_on(async {
+                if let Err(error) = remove_container(&docker_client(), &id).await {
+                    tracing::warn!(container = %id, %error, "failed to remove dedicated test container");
+                }
+            });
+        });
+        if removal.join().is_err() {
+            tracing::warn!("dedicated test container removal thread panicked");
+        }
+    }
 }
 
 /// Waits until `probe` passes against `ports`, bounding each attempt.
@@ -881,25 +978,17 @@ async fn wait_for_published_ports_within(
     name: &str,
     spec: &ContainerSpec,
 ) -> Option<PublishedPorts> {
-    // Docker may report a started container before it publishes NetworkSettings.Ports. One
-    // absolute deadline bounds every inspect and sleep, and a mapping observed at or after it
-    // is rejected: `timeout_at` polls the inspect before its timer.
-    let deadline = tokio::time::Instant::now() + PORT_PUBLISH_WINDOW;
-    while tokio::time::Instant::now() < deadline {
-        if let Ok(Ok(inspected)) =
-            tokio::time::timeout_at(deadline, docker.inspect_container(name, None)).await
-            && let Some(ports) = inspected_ports(&inspected, spec)
-            && tokio::time::Instant::now() < deadline
-        {
-            return Some(ports);
-        }
-        let now = tokio::time::Instant::now();
-        if now >= deadline {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100).min(deadline - now)).await;
-    }
-    None
+    // Docker may report a started container before it publishes NetworkSettings.Ports. The
+    // shared deadline helper bounds every inspect and sleep and discards a mapping observed at
+    // or after the deadline (`timeout_at` alone would poll the inspect before its timer).
+    crate::wait::wait_for(PORT_PUBLISH_WINDOW, Duration::from_millis(100), || async {
+        docker
+            .inspect_container(name, None)
+            .await
+            .ok()
+            .and_then(|inspected| inspected_ports(&inspected, spec))
+    })
+    .await
 }
 
 /// Why a candidate container is reclaimed.
@@ -923,6 +1012,8 @@ struct Candidate {
     checkout: Option<String>,
     fingerprint: Option<String>,
     partition: Option<String>,
+    /// Generation label of a shared container; absent on dedicated or unlabeled containers.
+    generation: Option<u32>,
     lifetime: Option<String>,
     owner_pid: Option<u32>,
     created_unix_secs: Option<u64>,
@@ -947,6 +1038,9 @@ impl Candidate {
             partition: labels
                 .remove(LABEL_PARTITION)
                 .filter(|partition| !partition.is_empty()),
+            generation: labels
+                .remove(LABEL_GENERATION)
+                .and_then(|generation| generation.parse().ok()),
             lifetime: labels.remove(LABEL_LIFETIME),
             owner_pid: labels
                 .remove(LABEL_OWNER_PID)
@@ -1002,7 +1096,7 @@ async fn reclaim_stale(
     docker: &Docker,
     checkout: &CheckoutIdentity,
     spec: &ContainerSpec,
-    (own_slot, own_name): (&str, &str),
+    (own_slot, own_generation): (&str, u32),
     now: u64,
     idle_ttl: Duration,
     is_running: impl Fn(u32) -> bool + Copy,
@@ -1029,83 +1123,105 @@ async fn reclaim_stale(
         }
     };
     let fingerprint = spec.fingerprint();
-    for candidate in containers.into_iter().filter_map(Candidate::from_summary) {
-        if candidate.slot == own_slot {
-            // The caller holds this slot's lock. Only the current generation serves tests; an
-            // earlier generation is a failed create whose cleanup failed, so it is removed
-            // without touching the slot's registrations.
-            if candidate.name != own_name {
-                match remove_container(docker, &candidate.id).await {
-                    Ok(()) => tracing::info!(
-                        container = %candidate.name,
-                        reason = ?ReclaimReason::AbandonedGeneration,
-                        "reclaimed test container"
-                    ),
-                    Err(error) => tracing::warn!(
-                        container = %candidate.name,
-                        %error,
-                        "failed to reclaim abandoned test container generation"
-                    ),
-                }
-            }
-            continue;
-        }
-        // A held lock means another process is starting or health-checking this container.
-        let lock = match LifecycleLock::try_acquire(&candidate.slot) {
-            Ok(Some(lock)) => lock,
-            Ok(None) => continue,
-            Err(error) => {
-                tracing::warn!(container = %candidate.name, %error, "skipping test container with unusable lifecycle lock");
-                continue;
-            }
-        };
-        let state = match lock.load() {
-            LoadedState::Present(state) => Some(state),
-            LoadedState::Missing => None,
-            // Unknown users: keep the container rather than guess.
-            LoadedState::Corrupt => continue,
-        };
-        // The list was taken before the lock; the slot may have moved to a newer generation
-        // since. An older generation is abandoned and goes without touching the slot's state,
-        // which describes the current generation.
-        let current = generation_name(
-            &candidate.slot,
-            state.as_ref().map_or(0, |state| state.generation),
-        );
-        if candidate.name != current {
-            if let Err(error) = remove_container(docker, &candidate.id).await {
-                tracing::warn!(container = %candidate.name, %error, "failed to reclaim abandoned test container generation");
-            } else {
-                tracing::info!(container = %candidate.name, reason = ?ReclaimReason::AbandonedGeneration, "reclaimed test container");
-            }
-            continue;
-        }
-        let Some(reason) = reclaim_reason(
-            &candidate,
+    let judge = |candidate: &Candidate, state: Option<&LifecycleState>| {
+        reclaim_reason(
+            candidate,
             checkout,
             (&fingerprint, spec.partition.as_deref().unwrap_or_default()),
-            state.as_ref(),
+            state,
             now,
             idle_ttl,
             is_running,
-        ) else {
+        )
+    };
+    for candidate in containers.into_iter().filter_map(Candidate::from_summary) {
+        if candidate.slot == own_slot {
+            // The caller holds this slot's lock. Only a generation strictly older than the one
+            // the state records is provably abandoned (a failed create whose cleanup failed).
+            // A missing or newer generation label means the state may be stale, so the
+            // container is left for the regular checks.
+            if candidate
+                .generation
+                .is_some_and(|generation| generation < own_generation)
+            {
+                reclaim(docker, &candidate, ReclaimReason::AbandonedGeneration).await;
+            }
             continue;
-        };
-        match remove_container(docker, &candidate.id).await {
-            Ok(()) => {
-                tracing::info!(container = %candidate.name, ?reason, "reclaimed test container");
-                // Keep the generation: an earlier name may still collide with an orphan
-                // network endpoint when the slot is created again.
-                if let Err(error) = lock.try_save(&LifecycleState {
-                    generation: state.map_or(0, |state| state.generation),
-                    ..LifecycleState::default()
-                }) {
-                    tracing::warn!(container = %candidate.name, %error, "failed to reset reclaimed test container state");
-                }
+        }
+        // Dedicated containers have no lifecycle state or lock: their owner PID label protects
+        // them, so they are judged without creating a lock file per container ever seen.
+        if candidate.lifetime.as_deref() == Some("dedicated") {
+            if let Some(reason) = judge(&candidate, None) {
+                reclaim(docker, &candidate, reason).await;
             }
-            Err(error) => {
-                tracing::warn!(container = %candidate.name, %error, "failed to reclaim test container");
-            }
+            continue;
+        }
+        reclaim_shared_candidate(docker, &candidate, &judge).await;
+    }
+}
+
+/// Judges one shared container of another slot under that slot's lock.
+async fn reclaim_shared_candidate(
+    docker: &Docker,
+    candidate: &Candidate,
+    judge: &impl Fn(&Candidate, Option<&LifecycleState>) -> Option<ReclaimReason>,
+) {
+    // A held lock means another process is starting or health-checking this container.
+    let lock = match LifecycleLock::try_acquire(&candidate.slot) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!(container = %candidate.name, %error, "skipping test container with unusable lifecycle lock");
+            return;
+        }
+    };
+    let state = match lock.load() {
+        LoadedState::Present(state) => Some(state),
+        LoadedState::Missing => None,
+        // Unknown users: keep the container rather than guess.
+        LoadedState::Corrupt => return,
+    };
+    // The list was taken before the lock; the slot may have moved to a newer generation since.
+    // A generation strictly older than the recorded one is abandoned and goes without touching
+    // the slot's state, which describes the current generation. A missing, equal, or newer
+    // label goes through the regular checks.
+    let state_generation = state.as_ref().map_or(0, |state| state.generation);
+    let current = generation_name(&candidate.slot, state_generation);
+    if candidate.name != current
+        && candidate
+            .generation
+            .is_some_and(|generation| generation < state_generation)
+    {
+        reclaim(docker, candidate, ReclaimReason::AbandonedGeneration).await;
+        return;
+    }
+    let Some(reason) = judge(candidate, state.as_ref()) else {
+        return;
+    };
+    // Reset the slot only when the removed container is the one its state describes. Keep the
+    // generation: an earlier name may still collide with an orphan network endpoint when the
+    // slot is created again.
+    if reclaim(docker, candidate, reason).await
+        && candidate.name == current
+        && let Err(error) = lock.try_save(&LifecycleState {
+            generation: state_generation,
+            ..LifecycleState::default()
+        })
+    {
+        tracing::warn!(container = %candidate.name, %error, "failed to reset reclaimed test container state");
+    }
+}
+
+/// Removes a reclaimed container and logs the outcome; returns whether it is gone.
+async fn reclaim(docker: &Docker, candidate: &Candidate, reason: ReclaimReason) -> bool {
+    match remove_container(docker, &candidate.id).await {
+        Ok(()) => {
+            tracing::info!(container = %candidate.name, ?reason, "reclaimed test container");
+            true
+        }
+        Err(error) => {
+            tracing::warn!(container = %candidate.name, %error, "failed to reclaim test container");
+            false
         }
     }
 }
@@ -1468,7 +1584,6 @@ impl LifecycleLock {
 
     fn load(&self) -> LoadedState {
         match lifecycle_directory().read(&self.state_file) {
-            Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => LoadedState::Missing,
             Ok(bytes) => {
                 serde_json::from_slice(&bytes).map_or(LoadedState::Corrupt, LoadedState::Present)
             }
@@ -1519,6 +1634,7 @@ mod tests {
             checkout: Some(checkout.to_owned()),
             fingerprint: Some(fingerprint.to_owned()),
             partition: None,
+            generation: None,
             lifetime: Some(lifetime.to_owned()),
             owner_pid: None,
             created_unix_secs: Some(created),
@@ -1953,8 +2069,9 @@ mod docker_tests {
         assert_eq!(container_id(&name).await, Some(foreign));
     }
 
-    fn owned_labels(repository: &str, slot: &str) -> Vec<(&'static str, String)> {
+    fn owned_labels(repository: &str, slot: &str, generation: u32) -> Vec<(&'static str, String)> {
         vec![
+            (super::LABEL_GENERATION, generation.to_string()),
             (LABEL_MANAGED, "true".to_owned()),
             (LABEL_REPOSITORY, repository.to_owned()),
             (LABEL_BACKEND, "redis".to_owned()),
@@ -1973,7 +2090,10 @@ mod docker_tests {
         let slot = shared_container_slot(&checkout, &redis_spec());
         cleanup.lifecycle(&slot);
         // Generation 0 failed to create and its cleanup failed too; generation 1 is current.
-        plant(&slot, &owned_labels(&repository, &slot), false).await;
+        plant(&slot, &owned_labels(&repository, &slot, 0), false).await;
+        // A generation newer than the recorded one means the state may be stale: kept.
+        let newer = generation_name(&slot, 2);
+        plant(&newer, &owned_labels(&repository, &slot, 2), false).await;
         LifecycleLock::try_acquire(&slot)
             .unwrap()
             .expect("slot lock should be free")
@@ -1992,6 +2112,10 @@ mod docker_tests {
             "abandoned generation is removed"
         );
         assert!(container_id(&generation_name(&slot, 1)).await.is_some());
+        assert!(
+            container_id(&newer).await.is_some(),
+            "a newer generation is never treated as abandoned"
+        );
     }
 
     #[tokio::test]
@@ -2004,7 +2128,7 @@ mod docker_tests {
         cleanup.lifecycle(&slot);
         let attempts = std::sync::Mutex::new(Vec::new());
         // A real half-created container carries the request's ownership and slot labels.
-        let planted_labels = owned_labels(&repository, &slot);
+        let planted_labels = owned_labels(&repository, &slot, 0);
 
         // Simulates Docker creating the container but failing to attach its network endpoint
         // (an orphan endpoint with the same name): the container stays in `Created` and every
@@ -2029,7 +2153,7 @@ mod docker_tests {
                             "endpoint with name {name} already exists in network bridge"
                         ))
                     } else {
-                        super::create_shared_container(&docker_client(), &request).await
+                        super::create_container(&docker_client(), &request).await
                     }
                 }
             },
@@ -2135,17 +2259,14 @@ mod docker_tests {
 
         // Inject the default threshold: a developer's ASTER_TEST_CONTAINER_IDLE_TTL_SECS must not
         // change what this test expects.
-        let ports =
-            ensure_shared_with(
-                &checkout,
-                &redis_spec(),
-                crate::redis::probe_redis_ports,
-                super::DEFAULT_IDLE_TTL,
-                |request| async move {
-                    super::create_shared_container(&docker_client(), &request).await
-                },
-            )
-            .await;
+        let ports = ensure_shared_with(
+            &checkout,
+            &redis_spec(),
+            crate::redis::probe_redis_ports,
+            super::DEFAULT_IDLE_TTL,
+            |request| async move { super::create_container(&docker_client(), &request).await },
+        )
+        .await;
         assert!(crate::redis::probe_redis_ports(ports.ports).await);
         drop(held);
 

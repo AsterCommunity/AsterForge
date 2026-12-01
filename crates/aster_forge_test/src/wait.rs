@@ -17,17 +17,35 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
+    wait_for(timeout, interval, || {
+        let check = check();
+        async move { check.await.then_some(()) }
+    })
+    .await
+    .is_some()
+}
+
+/// Polls `attempt` until it yields a value or `timeout` elapses, under the same deadline
+/// rules as [`wait_until`]: attempts start and are polled only before the deadline, and a
+/// value observed at or after the deadline is discarded.
+pub(crate) async fn wait_for<T, F, Fut>(
+    timeout: Duration,
+    interval: Duration,
+    mut attempt: F,
+) -> Option<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Option<T>>,
+{
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         let outcome = tokio::select! {
             biased;
-            () = tokio::time::sleep_until(deadline) => None,
-            ready = check() => Some(ready),
+            () = tokio::time::sleep_until(deadline) => return None,
+            outcome = attempt() => outcome,
         };
-        match outcome {
-            None => return false,
-            Some(true) => return Instant::now() < deadline,
-            Some(false) => {}
+        if let Some(value) = outcome {
+            return (Instant::now() < deadline).then_some(value);
         }
         let now = Instant::now();
         if now >= deadline {
@@ -35,7 +53,7 @@ where
         }
         tokio::time::sleep(interval.min(deadline - now)).await;
     }
-    false
+    None
 }
 
 #[cfg(test)]
@@ -128,6 +146,42 @@ mod tests {
         assert!(
             !passed_await.load(Ordering::SeqCst),
             "the check must not run past its await point after the deadline"
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_for_returns_a_value_inside_the_window_and_rejects_a_late_one() {
+        use super::wait_for;
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counter = attempts.clone();
+        let within = wait_for(
+            Duration::from_secs(1),
+            Duration::from_millis(5),
+            move || {
+                let counter = counter.clone();
+                async move { (counter.fetch_add(1, Ordering::SeqCst) >= 2).then_some(8025_u16) }
+            },
+        )
+        .await;
+        assert_eq!(
+            within,
+            Some(8025),
+            "a value found inside the window is returned"
+        );
+
+        let late = wait_for(
+            Duration::from_millis(20),
+            Duration::from_millis(5),
+            || async {
+                // Ready on its first poll, but only after the window closed.
+                std::thread::sleep(Duration::from_millis(40));
+                Some(8025_u16)
+            },
+        )
+        .await;
+        assert_eq!(
+            late, None,
+            "a value observed after the deadline is discarded"
         );
     }
 

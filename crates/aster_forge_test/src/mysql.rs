@@ -7,13 +7,12 @@
 
 use crate::database::connect_with_retry;
 use crate::lifecycle::{
-    ContainerSpec, PublishedPorts, ensure_shared, shared_container_slot, start_dedicated,
+    ContainerSpec, DedicatedContainer, PublishedPorts, ensure_shared, shared_container_slot,
+    start_dedicated,
 };
 use crate::state::{ContainerLease, ContainerStateLock};
 use crate::suite::TestContainerSuite;
 use sea_orm::ConnectionTrait;
-use testcontainers::GenericImage;
-use testcontainers::core::ContainerAsync;
 
 const MYSQL_PORT: u16 = 3306;
 
@@ -35,7 +34,7 @@ pub struct MysqlTestContainer {
     server: String,
     service: &'static str,
     stale_resources: Vec<String>,
-    _container: Option<ContainerAsync<GenericImage>>,
+    _container: Option<DedicatedContainer>,
     _lease: ContainerLease,
 }
 
@@ -75,7 +74,7 @@ impl MysqlTestContainer {
     ///
     /// Panics when shared state, Docker, container startup, or readiness fails.
     pub async fn start_dedicated(suite: &TestContainerSuite) -> Self {
-        let stale_resources = register_and_prune(suite, "mysql-dedicated");
+        crate::state::register_dedicated_process(suite, "mysql-dedicated");
         let (container, ports, server) =
             start_dedicated(suite.checkout(), &mysql_spec(), probe_mysql).await;
         Self::attach(
@@ -83,7 +82,7 @@ impl MysqlTestContainer {
             "mysql-dedicated",
             &ports,
             (server, container.id().to_owned(), Some(container)),
-            stale_resources,
+            Vec::new(),
         )
     }
 
@@ -91,7 +90,7 @@ impl MysqlTestContainer {
         suite: &TestContainerSuite,
         service: &'static str,
         ports: &PublishedPorts,
-        (server, container_id, container): (String, String, Option<ContainerAsync<GenericImage>>),
+        (server, container_id, container): (String, String, Option<DedicatedContainer>),
         stale_resources: Vec<String>,
     ) -> Self {
         let root_url = root_url(ports.host_port(MYSQL_PORT));

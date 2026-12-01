@@ -59,8 +59,9 @@
 ### Changed
 
 - **Shared test containers (breaking, test support)** — `aster_forge_test`
-  runs one shared container per backend (PostgreSQL, MySQL, Redis, Mailpit)
-  per checkout instead of one per suite and per package directory; the suite
+  runs one shared container per backend (PostgreSQL, MySQL, Redis) per
+  checkout instead of one per suite and per package directory (Mailpit, see
+  below, is per suite); the suite
   name now only namespaces resource registries and fixture state. Outage tests
   move to the new `DedicatedRedisTestContainer` (`RedisTestContainer` no longer
   has `stop()`/`restart()`), and tests that need a second database server use

@@ -302,3 +302,63 @@ async fn renamed_template_drops_the_previous_database() {
     admin.close().await.unwrap();
     container.drop_shared_database(&second).await;
 }
+
+async fn database_exists(admin_url: &str, name: &str) -> bool {
+    let admin = sea_orm::Database::connect(admin_url).await.unwrap();
+    let exists = admin
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT 1 FROM pg_database WHERE datname = $1",
+            [name.into()],
+        ))
+        .await
+        .unwrap()
+        .is_some();
+    admin.close().await.unwrap();
+    exists
+}
+
+#[tokio::test]
+async fn cancelled_rename_target_is_dropped_by_the_next_rename() {
+    use aster_forge_test::fixture::SchemaFixtureSpec;
+    let container =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-template-pending")).await;
+    let fixture = format!("pending-{}", unique_database_name("fixture"));
+    let (first, cancelled, third) = (
+        unique_database_name("seed_a"),
+        unique_database_name("seed_b"),
+        unique_database_name("seed_c"),
+    );
+    let spec = |resource| SchemaFixtureSpec {
+        fixture: &fixture,
+        resource,
+        fingerprint: "schema-v1",
+        producer_version: "producer-v1",
+    };
+    let build = |db: sea_orm::DatabaseConnection| async move {
+        db.execute_unprepared("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
+            .await
+            .unwrap();
+    };
+    container.ensure_schema_template(spec(&first), build).await;
+
+    // Rename to `cancelled`, but drop the call while its database is being initialized.
+    let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+    let signal = entered.clone();
+    tokio::select! {
+        _ = container.ensure_schema_template(spec(&cancelled), |db| async move {
+            build(db).await;
+            signal.notify_one();
+            std::future::pending::<()>().await;
+        }) => panic!("the pending build never completes"),
+        () = entered.notified() => {}
+    }
+    assert!(database_exists(container.admin_url(), &cancelled).await);
+
+    // The next rename drops the abandoned target and the superseded template.
+    container.ensure_schema_template(spec(&third), build).await;
+    assert!(!database_exists(container.admin_url(), &cancelled).await);
+    assert!(!database_exists(container.admin_url(), &first).await);
+    assert!(database_exists(container.admin_url(), &third).await);
+    container.drop_shared_database(&third).await;
+}
