@@ -48,6 +48,19 @@
   backend; the product's dependency graph must. The Actix service template
   now validates `[observability]`, mounts the scrape route only when
   `observability.prometheus.enabled` is set and wraps it with the checker.
+- **Idempotent task ensure** — `aster_forge_tasks::ensure_active_task` freezes
+  the request-path contract that AsterDrive (`ensure_thumbnail_task`) and
+  AsterYggdrasil (`ensure_texture_preview_task`) hand-wrote: the latest task
+  for a target in `Pending`/`Processing`/`Canceling`/`Retry` yields
+  `AlreadyActive` and wakes consumers, `Failed` yields `PreviouslyFailed`
+  without a rebuild, and no task, `Succeeded` or `Canceled` enqueues and wakes.
+  Lookup, enqueue and wakeup are injected closures over the product's own
+  table; products map their status through `LifecycleTaskRecord` into
+  `TaskLifecycleState`. A dedupe-key collision is reported by the enqueue
+  closure as `TaskEnqueueOutcome::Deduplicated(holder)` and classified by the
+  holding row, so a first-request race resolves to one `Enqueued` and one
+  `AlreadyActive`; a key still held by a `Succeeded`/`Canceled` row surfaces
+  as `DedupeKeyHeld` instead of a silent no-op.
 - **SeaORM lint list** — `clippy.toml` disallows raw transaction
   begin/commit, `lock_exclusive` and `DbErr::sql_err`, naming the Forge
   replacement for each. The block is managed by aster-automation's shared
@@ -87,6 +100,8 @@
 - **Observability validation** — `ObservabilityConfig::validate` checks that an
   enabled `prometheus.basic_auth` requires the Prometheus endpoint in one
   place instead of two; the rule and its message are unchanged.
+- **Tasks crate release intent** — Advance `aster_forge_tasks` from
+  `0.1.0-alpha.4` to `0.1.0-alpha.5` for `ensure_active_task`.
 - **Middleware crate release intent** — Advance `aster_forge_middleware` from
   `0.1.0-alpha.6` to `0.1.0-alpha.7` for automatic rate-limit bucket cleanup
   and the scrape Basic auth feature; no other in-workspace crate depends on it

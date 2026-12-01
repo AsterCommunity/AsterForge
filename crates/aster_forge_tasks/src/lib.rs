@@ -25,6 +25,7 @@ mod component;
 mod consumer;
 mod dedupe;
 mod dispatch;
+mod ensure;
 mod error;
 mod execution;
 mod heartbeat;
@@ -63,6 +64,9 @@ pub use dispatch::{
     TaskClaimStore, TaskDispatchOutcome, TaskLaneConfig, available_lane_capacity,
     claim_due_for_lane, claim_limit_to_u64, dispatch_lanes, drain_dispatcher,
     run_claimed_task_batch, run_with_concurrency_limit, task_claim_candidates,
+};
+pub use ensure::{
+    EnsuredTask, LifecycleTaskRecord, TaskEnqueueOutcome, TaskLifecycleState, ensure_active_task,
 };
 pub use error::{Result, TaskCoreError};
 pub use execution::{
