@@ -1,7 +1,7 @@
 use super::{
-    ContainerSpec, FINGERPRINT_LABEL, LABEL_SCHEMA, OWNER_HOST_LABEL, OWNER_NONCE_LABEL,
-    OWNER_PID_LABEL, OwnerIdentity, SCHEMA_LABEL, SERVICE_LABEL, is_past_ttl, is_stale,
-    owner_is_gone, probe_within,
+    ContainerSpec, FINGERPRINT_LABEL, LABEL_SCHEMA, OWNER_NONCE_LABEL, OWNER_PID_LABEL,
+    OWNER_SCOPE_LABEL, OwnerIdentity, SCHEMA_LABEL, SERVICE_LABEL, docker_host_is_local,
+    is_past_ttl, is_stale, owner_is_gone, probe_within, suffix,
 };
 use std::collections::HashMap;
 use std::time::Duration;
@@ -67,14 +67,14 @@ fn only_outdated_schema_or_own_service_fingerprint_is_stale() {
 #[test]
 fn owner_is_gone_only_with_proof() {
     let me = OwnerIdentity {
-        host: "host-a".to_owned(),
+        scope: Some("host-a/pid:[1]".to_owned()),
         pid: 100,
         nonce: "nonce-a".to_owned(),
     };
     let owner = |host: &str, pid: &str, nonce: &str| {
         labels(&[
             (SCHEMA_LABEL, LABEL_SCHEMA),
-            (OWNER_HOST_LABEL, host),
+            (OWNER_SCOPE_LABEL, host),
             (OWNER_PID_LABEL, pid),
             (OWNER_NONCE_LABEL, nonce),
         ])
@@ -82,30 +82,58 @@ fn owner_is_gone_only_with_proof() {
     let alive = |_| true;
     let dead = |_| false;
 
-    assert!(owner_is_gone(&owner("host-a", "200", "x"), &me, dead));
-    assert!(!owner_is_gone(&owner("host-a", "200", "x"), &me, alive));
+    assert!(owner_is_gone(
+        &owner("host-a/pid:[1]", "200", "x"),
+        &me,
+        dead
+    ));
+    assert!(!owner_is_gone(
+        &owner("host-a/pid:[1]", "200", "x"),
+        &me,
+        alive
+    ));
     // Our own pid under another nonce is a previous process whose pid was reused.
     assert!(owner_is_gone(
-        &owner("host-a", "100", "nonce-old"),
+        &owner("host-a/pid:[1]", "100", "nonce-old"),
         &me,
         alive
     ));
     assert!(!owner_is_gone(
-        &owner("host-a", "100", "nonce-a"),
+        &owner("host-a/pid:[1]", "100", "nonce-a"),
         &me,
         dead
     ));
     // Owners on another host, unparseable or partial labels, and other schemas are never judged.
-    assert!(!owner_is_gone(&owner("host-b", "200", "x"), &me, dead));
     assert!(!owner_is_gone(
-        &owner("host-a", "not-a-pid", "x"),
+        &owner("host-b/pid:[1]", "200", "x"),
         &me,
         dead
     ));
-    let mut partial = owner("host-a", "200", "x");
+    assert!(!owner_is_gone(
+        &owner("host-a/pid:[1]", "not-a-pid", "x"),
+        &me,
+        dead
+    ));
+    let mut partial = owner("host-a/pid:[1]", "200", "x");
     partial.remove(OWNER_NONCE_LABEL);
     assert!(!owner_is_gone(&partial, &me, dead));
-    let mut other_schema = owner("host-a", "200", "x");
+    // Same host name in another PID namespace: its pids mean nothing here.
+    assert!(!owner_is_gone(
+        &owner("host-a/pid:[2]", "200", "x"),
+        &me,
+        dead
+    ));
+    // When this process cannot determine its own namespace, nothing is judged.
+    let unknown = OwnerIdentity {
+        scope: None,
+        ..me.clone()
+    };
+    assert!(!owner_is_gone(
+        &owner("unknown", "200", "x"),
+        &unknown,
+        dead
+    ));
+    let mut other_schema = owner("host-a/pid:[1]", "200", "x");
     other_schema.insert(SCHEMA_LABEL.to_owned(), "0".to_owned());
     assert!(!owner_is_gone(&other_schema, &me, dead));
 }
@@ -167,4 +195,54 @@ async fn probe_budget_is_a_hard_deadline_even_for_a_hanging_attempt() {
         started.elapsed()
     );
     assert!(probe_within(Duration::from_millis(100), || async { true }).await);
+}
+
+#[test]
+fn name_suffix_keeps_every_input_distinct() {
+    // These collided when the sequence was XOR-ed into the clock value.
+    assert_ne!(suffix(1, 1, 0), suffix(1, 131_073, 1));
+    assert_ne!(suffix(1, 0, 1), suffix(1, 1, 0));
+    assert_ne!(suffix(2, 0, 0), suffix(1, 0, 0));
+}
+
+#[test]
+fn only_a_local_docker_host_is_accepted() {
+    for local in [
+        "unix:///var/run/docker.sock",
+        "npipe:////./pipe/docker_engine",
+        "tcp://127.0.0.1:2375",
+        "tcp://localhost:2376",
+        "http://[::1]:2375",
+    ] {
+        assert!(docker_host_is_local(local), "{local}");
+    }
+    for remote in [
+        "tcp://10.0.0.5:2375",
+        "tcp://docker.example.com:2376",
+        "ssh://user@remote",
+        "tcp://127.0.0.1.example.com:2375",
+    ] {
+        assert!(!docker_host_is_local(remote), "{remote}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_success_at_the_deadline_does_not_count() {
+    let budget = Duration::from_millis(100);
+    let passed = probe_within(budget, || async move {
+        tokio::time::sleep(budget).await;
+        true
+    })
+    .await;
+
+    assert!(!passed);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn owner_scope_includes_the_pid_namespace_on_linux() {
+    let scope = OwnerIdentity::current()
+        .scope
+        .expect("the PID namespace is readable on Linux");
+    assert!(scope.contains("pid:["), "{scope}");
 }

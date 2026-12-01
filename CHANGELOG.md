@@ -225,7 +225,9 @@
   without Forge labels are never touched. `AuthenticatedRedisTestContainer` is
   a dedicated container labelled with its owner process: `cleanup(self)`
   removes it, `Drop` removes it best-effort on a helper thread with a timeout,
-  and a later test process reclaims it after its owner is killed. Breaking:
+  and a later test process reclaims it once its owner is provably gone (same
+  host and PID namespace, pid not running or reused). Only a local Docker
+  daemon is supported; a remote `DOCKER_HOST` fails with a clear panic. Breaking:
   `TestContainerSuite::container_name` and `state::SharedContainerEndpoint`
   (with `SharedContainerState::{endpoint, set_endpoint, clear_endpoint}`) are
   removed; a stopped shared container is recreated on a new port instead of

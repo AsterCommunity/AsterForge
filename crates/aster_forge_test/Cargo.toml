@@ -44,7 +44,7 @@ tracing-subscriber = { workspace = true, features = ["fmt"], optional = true }
 tracing = { workspace = true, features = ["std"], optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "test-util"] }
 url.workspace = true
 
 [lints]

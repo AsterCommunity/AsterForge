@@ -42,7 +42,7 @@ pub(crate) const CHECKOUT_LABEL: &str = "com.astercosm.forge.container.checkout"
 pub(crate) const SERVICE_LABEL: &str = "com.astercosm.forge.container.service";
 pub(crate) const FINGERPRINT_LABEL: &str = "com.astercosm.forge.container.fingerprint";
 pub(crate) const KIND_LABEL: &str = "com.astercosm.forge.container.kind";
-pub(crate) const OWNER_HOST_LABEL: &str = "com.astercosm.forge.container.owner-host";
+pub(crate) const OWNER_SCOPE_LABEL: &str = "com.astercosm.forge.container.owner-scope";
 pub(crate) const OWNER_PID_LABEL: &str = "com.astercosm.forge.container.owner-pid";
 pub(crate) const OWNER_NONCE_LABEL: &str = "com.astercosm.forge.container.owner-nonce";
 /// Version of the label contract itself; bump it whenever a label's meaning changes.
@@ -113,8 +113,36 @@ impl Endpoint {
 ///
 /// Panics when `DOCKER_HOST` or the local Docker socket cannot be used.
 pub(crate) fn docker() -> Docker {
+    if let Some(host) = std::env::var("DOCKER_HOST")
+        .ok()
+        .filter(|host| !docker_host_is_local(host))
+    {
+        panic!(
+            "test containers publish their ports on 127.0.0.1 and need a local Docker daemon; \
+             DOCKER_HOST={host} is not local"
+        );
+    }
     connect()
         .unwrap_or_else(|error| panic!("failed to connect to Docker for test containers: {error}"))
+}
+
+/// Whether a `DOCKER_HOST` value reaches a daemon on this machine, whose loopback-published ports
+/// the probes can connect to: a Unix socket, a named pipe, or TCP/HTTP on a loopback address.
+pub(crate) fn docker_host_is_local(host: &str) -> bool {
+    if host.starts_with("unix://") || host.starts_with("npipe://") {
+        return true;
+    }
+    let Some(rest) = ["tcp://", "http://", "https://"]
+        .iter()
+        .find_map(|scheme| host.strip_prefix(scheme))
+    else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    let address = authority
+        .rsplit_once(':')
+        .map_or(authority, |(address, _port)| address);
+    matches!(address, "localhost" | "127.0.0.1" | "[::1]")
 }
 
 /// Connects through `DOCKER_HOST`, the default socket, or Docker Desktop's per-user socket.
@@ -247,7 +275,10 @@ impl DedicatedContainer {
         let owner = OwnerIdentity::current();
         let labels = vec![
             (KIND_LABEL, DEDICATED_KIND.to_owned()),
-            (OWNER_HOST_LABEL, owner.host.clone()),
+            (
+                OWNER_SCOPE_LABEL,
+                owner.scope.clone().unwrap_or_else(|| "unknown".to_owned()),
+            ),
             (OWNER_PID_LABEL, owner.pid.to_string()),
             (OWNER_NONCE_LABEL, owner.nonce.clone()),
         ];
@@ -295,7 +326,7 @@ impl Drop for DedicatedContainer {
         run_detached(
             DROP_CLEANUP_TIMEOUT,
             "dedicated test container drop",
-            async move { try_remove(&connect()?, &target, true).await },
+            async move { try_remove(&connect()?, &target, true).await.map(drop) },
         );
         tracing::debug!(container = %id, "dedicated test container dropped");
     }
@@ -377,7 +408,7 @@ pub(crate) async fn reclaim_stale_shared(
         if is_stale(&labels, service, fingerprint)
             && is_past_ttl(created, now, ttl)
             && let Some(id) = container.id
-            && try_remove(docker, &id, false).await.is_ok()
+            && matches!(try_remove(docker, &id, false).await, Ok(true))
         {
             tracing::info!(container = %id, "reclaimed stale test container");
             removed += 1;
@@ -395,9 +426,13 @@ pub(crate) async fn reclaim_orphaned_dedicated(docker: &Docker) -> usize {
         if owner_is_gone(&labels, &current, process_is_running)
             && let Some(id) = container.id
         {
-            if let Err(error) = try_remove(docker, &id, true).await {
-                tracing::warn!(container = %id, %error, "failed to reclaim orphaned test container");
-                continue;
+            match try_remove(docker, &id, true).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    tracing::warn!(container = %id, %error, "failed to reclaim orphaned test container");
+                    continue;
+                }
             }
             tracing::info!(container = %id, "reclaimed orphaned dedicated test container");
             removed += 1;
@@ -420,7 +455,8 @@ pub(crate) fn is_past_ttl(created: i64, now: i64, ttl: Duration) -> bool {
 /// Identity of the current process, stored in a dedicated container's owner labels.
 #[derive(Clone, Debug)]
 pub(crate) struct OwnerIdentity {
-    pub(crate) host: String,
+    /// Host and PID namespace in which `pid` is meaningful; `None` when it cannot be determined.
+    pub(crate) scope: Option<String>,
     pub(crate) pid: u32,
     pub(crate) nonce: String,
 }
@@ -429,25 +465,23 @@ impl OwnerIdentity {
     pub(crate) fn current() -> Self {
         static NONCE: OnceLock<String> = OnceLock::new();
         Self {
-            host: host_name(),
+            scope: owner_scope(),
             pid: std::process::id(),
-            nonce: NONCE
-                .get_or_init(|| format!("{:016x}", unique_number()))
-                .clone(),
+            nonce: NONCE.get_or_init(unique_suffix).clone(),
         }
     }
 }
 
-/// The owner is gone only with proof: same host, and either its pid is not running or the pid
-/// is this process under a different per-process nonce (pid reuse). Unparseable or foreign
-/// owners are never judged.
+/// The owner is gone only with proof: the same host and PID namespace as this process, and either
+/// its pid is not running or the pid is this process under a different per-process nonce (pid
+/// reuse). Unparseable, foreign or undeterminable owners are never judged.
 pub(crate) fn owner_is_gone(
     labels: &HashMap<String, String>,
     current: &OwnerIdentity,
     is_running: impl Fn(u32) -> bool,
 ) -> bool {
-    let (Some(host), Some(pid), Some(nonce)) = (
-        labels.get(OWNER_HOST_LABEL),
+    let (Some(scope), Some(pid), Some(nonce)) = (
+        labels.get(OWNER_SCOPE_LABEL),
         labels
             .get(OWNER_PID_LABEL)
             .and_then(|pid| pid.parse::<u32>().ok()),
@@ -455,7 +489,9 @@ pub(crate) fn owner_is_gone(
     ) else {
         return false;
     };
-    if labels.get(SCHEMA_LABEL).map(String::as_str) != Some(LABEL_SCHEMA) || *host != current.host {
+    if labels.get(SCHEMA_LABEL).map(String::as_str) != Some(LABEL_SCHEMA)
+        || current.scope.as_ref() != Some(scope)
+    {
         return false;
     }
     if pid == current.pid {
@@ -505,10 +541,13 @@ where
     P: Fn() -> F,
     F: Future<Output = bool>,
 {
+    let deadline = tokio::time::Instant::now() + budget;
     let attempts = crate::wait::wait_until(budget, PROBE_INTERVAL, || async {
-        tokio::time::timeout(PROBE_ATTEMPT_TIMEOUT, probe())
+        let passed = tokio::time::timeout(PROBE_ATTEMPT_TIMEOUT, probe())
             .await
-            .unwrap_or(false)
+            .unwrap_or(false);
+        // A success that lands on or after the deadline does not count.
+        passed && tokio::time::Instant::now() < deadline
     });
     tokio::time::timeout(budget, attempts)
         .await
@@ -579,9 +618,9 @@ async fn create_started(
             ..ContainerCreateBody::default()
         };
         let name = format!(
-            "aster-test-{name_scope}-{}-{:x}",
+            "aster-test-{name_scope}-{}-{}",
             spec.service,
-            unique_number() & 0xffff_ffff
+            unique_suffix()
         );
         let id = match create(docker, spec, &name, body).await {
             Ok(id) => id,
@@ -657,23 +696,29 @@ pub(crate) async fn list(docker: &Docker, labels: &[(&str, &str)]) -> Vec<Contai
         .unwrap_or_else(|error| panic!("failed to list test containers: {error}"))
 }
 
-/// Removes a container; a container that is already gone counts as removed.
-pub(crate) async fn try_remove(docker: &Docker, id: &str, force: bool) -> Result<(), DockerError> {
+/// Removes a container. Returns whether this call removed it; a container that is already gone
+/// is not an error, so concurrent reapers stay idempotent without double-counting.
+pub(crate) async fn try_remove(
+    docker: &Docker,
+    id: &str,
+    force: bool,
+) -> Result<bool, DockerError> {
     let options = RemoveContainerOptions {
         force,
         v: true,
         ..RemoveContainerOptions::default()
     };
     match docker.remove_container(id, Some(options)).await {
-        Err(error) if status_code(&error) == Some(404) => Ok(()),
-        result => result,
+        Ok(()) => Ok(true),
+        Err(error) if status_code(&error) == Some(404) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
 async fn remove(docker: &Docker, id: &str, force: bool) {
-    try_remove(docker, id, force)
-        .await
-        .unwrap_or_else(|error| panic!("failed to remove test container {id}: {error}"));
+    if let Err(error) = try_remove(docker, id, force).await {
+        panic!("failed to remove test container {id}: {error}");
+    }
 }
 
 async fn log_tail(docker: &Docker, id: &str) -> String {
@@ -708,13 +753,22 @@ pub(crate) fn reserve_loopback_port() -> u16 {
         )
 }
 
-pub(crate) fn unique_number() -> u64 {
+/// Name suffix unique per process (pid), call (sequence) and process start (clock).
+pub(crate) fn unique_suffix() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.subsec_nanos());
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    (u64::from(std::process::id()) << 32 | u64::from(nanos)) ^ sequence.rotate_left(17)
+    suffix(
+        std::process::id(),
+        nanos,
+        COUNTER.fetch_add(1, Ordering::Relaxed),
+    )
+}
+
+/// Encodes every input in its own field, so distinct inputs never produce the same suffix.
+pub(crate) fn suffix(pid: u32, nanos: u32, sequence: u64) -> String {
+    format!("{pid:x}-{nanos:x}-{sequence:x}")
 }
 
 fn unix_now() -> i64 {
@@ -725,17 +779,24 @@ fn unix_now() -> i64 {
         })
 }
 
+/// Host name plus, on Linux, the PID namespace, so a process in another container with the same
+/// host name is never compared by pid. `None` when the namespace cannot be read.
 #[cfg(unix)]
-fn host_name() -> String {
-    rustix::system::uname()
+fn owner_scope() -> Option<String> {
+    let host = rustix::system::uname()
         .nodename()
         .to_string_lossy()
-        .into_owned()
+        .into_owned();
+    if cfg!(target_os = "linux") {
+        let namespace = std::fs::read_link("/proc/self/ns/pid").ok()?;
+        return Some(format!("{host}/{}", namespace.display()));
+    }
+    Some(host)
 }
 
 #[cfg(not(unix))]
-fn host_name() -> String {
-    std::env::var("COMPUTERNAME").unwrap_or_default()
+fn owner_scope() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok()
 }
 
 #[cfg(test)]

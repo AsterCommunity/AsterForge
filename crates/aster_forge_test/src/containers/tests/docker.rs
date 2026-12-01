@@ -7,14 +7,13 @@ use crate::containers::{
     list, port_label, reclaim_orphaned_dedicated, reclaim_stale_shared, run_detached, status_code,
     try_remove,
 };
-use crate::containers::{create, reserve_loopback_port, unique_number};
+use crate::containers::{create, reserve_loopback_port, unique_suffix};
 use crate::redis::{AuthenticatedRedisTestContainer, RedisTestContainer, redis_spec};
 use crate::suite::TestContainerSuite;
 use bollard::Docker;
 use bollard::models::{ContainerCreateBody, HostConfig, PortBinding};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -92,18 +91,8 @@ impl Drop for RemoveOnDrop {
         run_detached(
             Duration::from_mins(1),
             "test container cleanup",
-            async move { try_remove(&docker(), &id, true).await },
+            async move { try_remove(&docker(), &id, true).await.map(drop) },
         );
-    }
-}
-
-/// Kills and reaps a child test process on drop, so a failing parent never leaves it running.
-struct ChildGuard(std::process::Child);
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
     }
 }
 
@@ -148,7 +137,7 @@ impl Forged {
             }),
             ..ContainerCreateBody::default()
         };
-        let name = format!("aster-test-forged-{}", unique_number());
+        let name = format!("aster-test-forged-{}", unique_suffix());
         // Shares the production create path, which pulls a missing image.
         let id = create(docker, &redis_spec("redis", Vec::new()), &name, body)
             .await
@@ -245,14 +234,17 @@ async fn wrong_configuration_labels_are_recreated() {
 
 #[tokio::test]
 async fn wrong_or_lost_published_port_is_recreated() {
-    for publish in [Some((6379, free_port())), None] {
+    let published = free_port();
+    // Derived from the published port, so the declared port can never equal it.
+    let declared = published.checked_add(1).unwrap_or(published - 1);
+    for publish in [Some((6379, published)), None] {
         let suite = ScratchSuite::new("port");
         let forged = Forged {
             cmd: vec!["redis-server".to_owned()],
             publish,
             start: true,
             // The label declares a port that Docker does not publish.
-            ..Forged::new(suite.redis_labels(free_port()))
+            ..Forged::new(suite.redis_labels(declared))
         }
         .create(&docker())
         .await;
@@ -277,32 +269,80 @@ async fn unresponsive_service_is_recreated() {
     assert_replaced(&suite, &forged).await;
 }
 
-/// Spawns this test binary as a child. stdout is piped for the container report; stderr is
-/// piped when the parent collects it with `wait_with_output`, inherited otherwise.
-fn child(role: &str, suite: &TestContainerSuite, stderr: Stdio) -> std::process::Child {
-    Command::new(std::env::current_exe().expect("test binary path"))
-        .args([CHILD_TEST, "--exact", "--ignored", "--nocapture"])
-        .env(CHILD_ROLE, role)
-        .env(CHILD_SUITE, suite.name())
-        .stdout(Stdio::piped())
-        .stderr(stderr)
-        .spawn()
-        .expect("child test process should spawn")
+/// This test binary re-run as a child process in one role. Its output goes to files, so nothing
+/// is buffered in memory and failures report bounded tails. Dropping it kills and reaps the child,
+/// so a failing parent never leaves one running.
+struct TestChild {
+    child: std::process::Child,
+    output: crate::temp::TestTempDir,
 }
 
-/// Last `limit` bytes of a child's output, for failure messages.
-fn tail(output: &[u8], limit: usize) -> String {
-    String::from_utf8_lossy(&output[output.len().saturating_sub(limit)..]).into_owned()
+impl TestChild {
+    fn spawn(role: &str, suite: &TestContainerSuite) -> Self {
+        let output = crate::temp::TestTempDir::new("container-child");
+        let file = |name: &str| std::fs::File::create(output.join(name)).expect("child log file");
+        let child = Command::new(std::env::current_exe().expect("test binary path"))
+            .args([CHILD_TEST, "--exact", "--ignored", "--nocapture"])
+            .env(CHILD_ROLE, role)
+            .env(CHILD_SUITE, suite.name())
+            .stdout(file("stdout"))
+            .stderr(file("stderr"))
+            .spawn()
+            .expect("child test process should spawn");
+        Self { child, output }
+    }
+
+    fn reported(&self) -> Option<String> {
+        std::fs::read_to_string(self.output.join("stdout"))
+            .ok()?
+            .lines()
+            .find_map(|line| line.strip_prefix("CONTAINER=").map(str::to_owned))
+    }
+
+    /// Waits until the child reports its container, failing with log tails if it exits first.
+    fn wait_for_report(&mut self) -> String {
+        let deadline = std::time::Instant::now() + Duration::from_mins(3);
+        loop {
+            if let Some(id) = self.reported() {
+                return id;
+            }
+            let exited = self.child.try_wait().expect("child status").is_some();
+            assert!(
+                !exited && std::time::Instant::now() < deadline,
+                "child did not report its container\n{}",
+                self.tails()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Waits for a successful exit and returns the reported container.
+    fn finish(mut self) -> String {
+        let status = self.child.wait().expect("child should exit");
+        match self.reported() {
+            Some(id) if status.success() => id,
+            _ => panic!("child failed ({status})\n{}", self.tails()),
+        }
+    }
+
+    fn tails(&self) -> String {
+        let tail = |name: &str| {
+            let bytes = std::fs::read(self.output.join(name)).unwrap_or_default();
+            String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(2048)..]).into_owned()
+        };
+        format!(
+            "stdout tail:\n{}\nstderr tail:\n{}",
+            tail("stdout"),
+            tail("stderr")
+        )
+    }
 }
 
-/// Reads the child's stdout until it reports the container it owns; the child keeps running.
-fn reported_container(child: &mut std::process::Child) -> String {
-    let stdout = child.stdout.take().expect("child stdout is piped");
-    BufReader::new(stdout)
-        .lines()
-        .map_while(Result::ok)
-        .find_map(|line| line.strip_prefix("CONTAINER=").map(str::to_owned))
-        .expect("child should report its container")
+impl Drop for TestChild {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 #[tokio::test]
@@ -329,26 +369,12 @@ async fn child_entry() {
 async fn concurrent_processes_end_with_exactly_one_container() {
     let suite = ScratchSuite::new("concurrent");
     let children = (0..4)
-        .map(|_| child("ensure-shared", &suite.0, Stdio::piped()))
+        .map(|_| TestChild::spawn("ensure-shared", &suite.0))
         .collect::<Vec<_>>();
     let ids = tokio::task::spawn_blocking(move || {
         children
             .into_iter()
-            .map(|child| {
-                let output = child.wait_with_output().expect("child should exit");
-                let report = String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .find_map(|line| line.strip_prefix("CONTAINER=").map(str::to_owned));
-                match report {
-                    Some(id) if output.status.success() => id,
-                    _ => panic!(
-                        "child failed ({}); stdout tail:\n{}\nstderr tail:\n{}",
-                        output.status,
-                        tail(&output.stdout, 2048),
-                        tail(&output.stderr, 2048)
-                    ),
-                }
-            })
+            .map(TestChild::finish)
             .collect::<Vec<_>>()
     })
     .await
@@ -411,8 +437,8 @@ async fn reaper_removes_dedicated_container_of_a_killed_owner() {
     let (id, mut owner) = tokio::task::spawn_blocking({
         let suite = suite.0.clone();
         move || {
-            let mut owner = ChildGuard(child("own-dedicated", &suite, Stdio::inherit()));
-            (reported_container(&mut owner.0), owner)
+            let mut owner = TestChild::spawn("own-dedicated", &suite);
+            (owner.wait_for_report(), owner)
         }
     })
     .await
@@ -426,8 +452,8 @@ async fn reaper_removes_dedicated_container_of_a_killed_owner() {
         "a live owner's container is kept"
     );
 
-    owner.0.kill().expect("owner should be killed");
-    owner.0.wait().expect("owner should be reaped");
+    owner.child.kill().expect("owner should be killed");
+    owner.child.wait().expect("owner should be reaped");
     reclaim_orphaned_dedicated(&docker).await;
     assert!(
         !exists(&docker, &id).await,

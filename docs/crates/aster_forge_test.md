@@ -143,9 +143,9 @@ Docker 自身的状态是唯一事实来源：容器的身份、配置、声明�
 | `kind` | `shared`（跨进程复用）或 `dedicated`（单进程独占） |
 | `fingerprint` | 镜像、tag、环境变量、启动参数、端口和 `/dev/shm` 的 SHA-256 前缀 |
 | `port.<容器端口>` | 创建时固定绑定在 `127.0.0.1` 上的 host 端口 |
-| `owner-host` / `owner-pid` / `owner-nonce` | dedicated 容器的 owner：主机名、PID 和每进程随机 nonce |
+| `owner-scope` / `owner-pid` / `owner-nonce` | dedicated 容器的 owner：主机名（Linux 上加 PID 命名空间）、PID 和每进程 nonce |
 
-Docker 连接依次使用 `DOCKER_HOST`、`/var/run/docker.sock`，以及 Docker Desktop 的 `~/.docker/run/docker.sock`。
+Docker 连接依次使用 `DOCKER_HOST`、`/var/run/docker.sock`，以及 Docker Desktop 的 `~/.docker/run/docker.sock`。端口只发布在 daemon 所在主机的 `127.0.0.1` 上，所以只支持本地 daemon：`DOCKER_HOST` 必须是 Unix socket、named pipe 或指向 loopback 地址的 TCP，否则直接 panic。
 
 ### 共享容器
 
@@ -169,11 +169,12 @@ Docker 连接依次使用 `DOCKER_HOST`、`/var/run/docker.sock`，以及 Docker
 
 ### 独占容器
 
-`AuthenticatedRedisTestContainer` 属于创建它的进程，label 记录 owner。`cleanup(self)` 是主路径并报告失败；`Drop` 是兜底：在独立线程和独立 runtime 中删除容器，最多等待 30 秒，失败通过 `tracing` 记录且从不 panic，因此在任意 Tokio runtime flavor 的测试中都能完成。进程崩溃或被杀时，之后任何容器操作中的 reaper 会删除同一主机上 owner 已不存在的独占容器：PID 不存在，或 PID 等于当前进程但 nonce 不同（PID 复用）。其他主机、label 无法解析或 schema 不同的 owner 永远不做判断。非 Unix 平台无法证明进程已退出，不回收。
+`AuthenticatedRedisTestContainer` 属于创建它的进程，label 记录 owner。`cleanup(self)` 是主路径并报告失败；`Drop` 是兜底：在独立线程和独立 runtime 中删除容器，最多等待 30 秒，失败通过 `tracing` 记录且从不 panic，因此在任意 Tokio runtime flavor 的测试中都能完成。进程崩溃或被杀时，reaper 删除 owner 已不存在的独占容器：owner 必须与当前进程处于同一主机和同一 PID 命名空间，且 PID 不存在，或 PID 等于当前进程但 nonce 不同（PID 复用）。其他主机或命名空间、无法确定自身命名空间、label 无法解析或 schema 不同的 owner 永远不做判断。非 Unix 平台无法证明进程已退出，不回收。
 
 ### 回收
 
-- 每次确保共享容器时，回收同一 suite（任意 checkout）中创建超过 24 小时、label 契约版本过期或本服务 fingerprint 过期、且**未在运行**的共享容器。删除不带 force，Docker 拒绝删除运行中的容器，所以另一个 checkout 仍在使用的旧容器不会被抽走；它停止后（例如 Docker 重启）才会被回收。
+- **过期共享容器**：作用范围是同一 suite 的共享容器；仅在确保共享容器（各服务的 `start()`）时触发。回收同一 suite（任意 checkout）中创建超过 24 小时、label 契约版本过期或本服务 fingerprint 过期、且**未在运行**的共享容器。删除不带 force，Docker 拒绝删除运行中的容器，所以另一个 checkout 仍在使用的旧容器不会被抽走；它停止后（例如 Docker 重启）才会被回收。
+- **孤儿独占容器**：作用范围是 Docker daemon 上所有 Forge 独占容器（不按 suite 过滤，owner 判断见上文）；在确保共享容器和启动独占容器时触发。`stop()`、`restart()` 和手动清理不会触发任何 reaper。
 - `TestContainerSuite::remove_containers().await` 是手动清理工具：强制删除该 suite 在所有 checkout 中的共享容器，返回删除数量。
 - 没有 Forge label 的容器永远不会被任何路径删除。旧版本 Forge 通过 testcontainers 创建的 `aster-test-*` 容器没有这些 label，需要手动删除。
 
