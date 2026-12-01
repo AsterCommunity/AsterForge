@@ -912,6 +912,14 @@ mod tests {
         assert_eq!(log.cancelled_at(), vec![started + DEADLINE]);
         assert_eq!(log.stops.load(Ordering::SeqCst), 1);
 
+        // One tick after the deadline nothing more happens: the old workload is
+        // stopped exactly once and the stalled renewal is never awaited again.
+        tokio::time::sleep_until(started + DEADLINE + TICK).await;
+        settle().await;
+        assert_eq!(log.cancelled_at(), vec![started + DEADLINE]);
+        assert_eq!(log.stops.load(Ordering::SeqCst), 1);
+        assert_eq!(store.renewals.load(Ordering::SeqCst), 1);
+
         // Back in the acquire loop the same owner reacquires its own row,
         // which is a new acquisition with a new generation and a new workload.
         assert_eq!(log.generations(), vec![1, 2]);
@@ -952,6 +960,66 @@ mod tests {
             vec![renewed_deadline],
             "deadline counts from when the renewal was sent, not when it returned"
         );
+        shutdown.cancel();
+        handle.await.expect("supervisor should join");
+    }
+
+    /// Renew interval at or above the TTL is clamped to TTL/2 (5s for a 10s
+    /// TTL) and the default margin is TTL/5 (2s), so the deadline is 8s.
+    fn clamped_config() -> RuntimeLeaseConfig {
+        RuntimeLeaseConfig::new("test.background", "node-a")
+            .ttl(Duration::from_secs(10))
+            .renew_interval(Duration::from_secs(20))
+            .standby_retry_interval(Duration::from_hours(1))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn clamped_renew_interval_still_renews_before_the_deadline() {
+        let store = Arc::new(TestLeaseStore::default());
+        let log = WorkloadLog::default();
+        let shutdown = CancellationToken::new();
+        let started = Instant::now();
+        let handle = spawn_supervisor(
+            store.clone(),
+            clamped_config(),
+            shutdown.clone(),
+            log.clone(),
+        );
+
+        tokio::time::sleep_until(started + Duration::from_mins(1)).await;
+        settle().await;
+        assert!(log.cancelled_at().is_empty());
+        assert_eq!(
+            store.renewals.load(Ordering::SeqCst),
+            12,
+            "one renewal every 5s"
+        );
+        assert_eq!(log.generations(), vec![1]);
+        shutdown.cancel();
+        handle.await.expect("supervisor should join");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn clamped_renew_interval_deadline_is_enforced_at_ttl_minus_margin() {
+        let store = Arc::new(TestLeaseStore::default());
+        store.script_renewals([RenewStep::Stall]).await;
+        let log = WorkloadLog::default();
+        let shutdown = CancellationToken::new();
+        let started = Instant::now();
+        let handle = spawn_supervisor(
+            store.clone(),
+            clamped_config(),
+            shutdown.clone(),
+            log.clone(),
+        );
+        let deadline = started + Duration::from_secs(8);
+
+        tokio::time::sleep_until(deadline - TICK).await;
+        settle().await;
+        assert!(log.cancelled_at().is_empty());
+        tokio::time::sleep_until(deadline + TICK).await;
+        settle().await;
+        assert_eq!(log.cancelled_at(), vec![deadline]);
         shutdown.cancel();
         handle.await.expect("supervisor should join");
     }

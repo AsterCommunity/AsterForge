@@ -203,6 +203,50 @@ async fn assert_one_winner_per_takeover(db: &DatabaseConnection) {
     assert_eq!(winners, vec![2]);
 }
 
+/// A stale leader's renewal racing a takeover: exactly one of them wins, and
+/// the stored generation agrees with the winner.
+async fn assert_takeover_and_renewal_exclude_each_other(db: &DatabaseConnection) {
+    for _ in 0..20 {
+        reset(db).await;
+        let store = RuntimeLeaseDbStore::new(db.clone());
+        let now = Utc::now();
+        acquire(&store, "node-a", now - chrono::Duration::seconds(60), 1).await;
+        let leader_a = fence("node-a", 1);
+        let renewal = {
+            let store = store.clone();
+            let leader_a = leader_a.clone();
+            tokio::spawn(async move {
+                store
+                    .renew(&leader_a, now, now + chrono::Duration::seconds(30))
+                    .await
+                    .expect("renew")
+            })
+        };
+        let takeover = {
+            let store = store.clone();
+            tokio::spawn(async move { acquire(&store, "node-b", now, 30).await })
+        };
+        let renewed = renewal.await.expect("renewal joins");
+        let takeover = takeover.await.expect("takeover joins");
+        let expected_generation = match (renewed, takeover) {
+            (true, RuntimeLeaseAcquire::Standby { .. }) => 1,
+            (false, RuntimeLeaseAcquire::Acquired { generation: 2 }) => 2,
+            other => panic!("renewal and takeover must exclude each other: {other:?}"),
+        };
+        let stored = db
+            .query_one_raw(Statement::from_string(
+                db.get_database_backend(),
+                format!("SELECT generation FROM runtime_leases WHERE lease_id = '{LEASE}'"),
+            ))
+            .await
+            .expect("generation query")
+            .expect("lease row")
+            .try_get_by_index::<i64>(0)
+            .expect("generation");
+        assert_eq!(stored, expected_generation);
+    }
+}
+
 /// A takeover that starts while the old leader's guarded transaction is open
 /// waits for it: the guarded write commits first, then the takeover gets the
 /// next generation and the old fence is rejected from then on.
@@ -280,6 +324,7 @@ async fn postgres_runtime_lease_generations_and_fencing() {
 
     assert_generations_and_stale_writes(&db).await;
     assert_one_winner_per_takeover(&db).await;
+    assert_takeover_and_renewal_exclude_each_other(&db).await;
     assert_takeover_waits_for_open_guarded_transaction(
         &db,
         "SELECT COUNT(*)::bigint FROM pg_stat_activity \
@@ -301,6 +346,7 @@ async fn mysql_runtime_lease_generations_and_fencing() {
 
     assert_generations_and_stale_writes(&db).await;
     assert_one_winner_per_takeover(&db).await;
+    assert_takeover_and_renewal_exclude_each_other(&db).await;
     assert_takeover_waits_for_open_guarded_transaction(
         &db,
         "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.innodb_trx \

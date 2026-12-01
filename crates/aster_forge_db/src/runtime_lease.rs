@@ -699,6 +699,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_takeover_and_stale_renewal_never_both_succeed() {
+        for _ in 0..20 {
+            let store = sqlite_store().await;
+            let now = Utc::now();
+            acquire(&store, "node-a", now - chrono::Duration::seconds(60), 1).await;
+            let leader_a = fence("node-a", 1);
+            let (renewed, takeover) = tokio::join!(
+                store.renew(&leader_a, now, now + chrono::Duration::seconds(30)),
+                acquire(&store, "node-b", now, 30),
+            );
+            match (renewed.expect("renew"), takeover) {
+                (true, RuntimeLeaseAcquire::Standby { .. }) => {
+                    assert_eq!(stored_generation(&store).await, 1);
+                }
+                (false, RuntimeLeaseAcquire::Acquired { generation: 2 }) => {
+                    assert_eq!(stored_generation(&store).await, 2);
+                }
+                other => panic!("renewal and takeover must exclude each other: {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_claimant_whose_clock_lags_the_expiry_stays_standby() {
+        // Wall-clock skew: B's clock reads 1s before A's expiry although A has
+        // stalled. B must not take over until its own clock passes the expiry;
+        // the leader's local deadline (TTL - margin) covers that skew.
+        let store = sqlite_store().await;
+        let now = Utc::now();
+        acquire(&store, "node-a", now, 10).await;
+        let lagging = now + chrono::Duration::seconds(9);
+        assert!(matches!(
+            acquire(&store, "node-b", lagging, 30).await,
+            RuntimeLeaseAcquire::Standby { .. }
+        ));
+        assert_eq!(stored_generation(&store).await, 1);
+    }
+
+    #[tokio::test]
     async fn renew_requires_matching_owner_and_generation() {
         let store = sqlite_store().await;
         let now = Utc::now();
