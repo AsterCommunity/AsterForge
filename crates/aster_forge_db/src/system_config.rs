@@ -22,8 +22,8 @@ use sea_orm::{
     EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, TryInsertResult,
 };
 
-use crate::DbError;
 use crate::lock::LockingSelect;
+use crate::{DbError, SystemConfigError};
 use aster_forge_config::{
     ConfigDefinition, ConfigRegistry, ConfigSeedRecord, ConfigSource, ConfigValue, ConfigValueType,
     ConfigVisibility, RuntimeConfigRecord, present_config_value,
@@ -466,7 +466,8 @@ impl SystemConfigDbBinding {
     ///
     /// # Errors
     ///
-    /// Returns an error when the database operation fails.
+    /// Returns [`SystemConfigError::KeyNotFound`] when no row has the key, and an error when the
+    /// database operation fails.
     pub async fn lock_by_key<C: ConnectionTrait>(&self, db: &C, key: &str) -> crate::Result<()> {
         lock_by_key(db, key).await
     }
@@ -483,7 +484,9 @@ impl SystemConfigDbBinding {
     ///
     /// # Errors
     ///
-    /// Returns an error when the database operation fails.
+    /// Returns [`SystemConfigError::KeySpellingConflict`] when the database matches the key to a row
+    /// stored under a different spelling, [`SystemConfigError::KeyNotFound`] when the row disappears
+    /// during the write, and an error when the database operation fails.
     pub async fn upsert_prevalidated<C: ConnectionTrait>(
         &self,
         db: &C,
@@ -496,7 +499,9 @@ impl SystemConfigDbBinding {
     ///
     /// # Errors
     ///
-    /// Returns an error when the database operation fails.
+    /// Returns [`SystemConfigError::KeyNotFound`] when no row has the key,
+    /// [`SystemConfigError::SystemKeyDeletionForbidden`] when the row is `system`-sourced, and an
+    /// error when the database operation fails.
     pub async fn delete_by_key<C: ConnectionTrait>(&self, db: &C, key: &str) -> crate::Result<()> {
         delete_by_key(db, key).await
     }
@@ -508,7 +513,8 @@ impl SystemConfigDbBinding {
     ///
     /// # Errors
     ///
-    /// Returns an error when the database operation fails.
+    /// Returns [`SystemConfigError::UnregisteredSystemKey`] when the registry does not declare the
+    /// key, and an error when the database operation fails.
     pub async fn ensure_system_value_if_missing<C: ConnectionTrait>(
         &self,
         db: &C,
@@ -531,7 +537,8 @@ impl SystemConfigDbBinding {
     ///
     /// # Errors
     ///
-    /// Returns an error when the database operation fails.
+    /// Returns [`SystemConfigError::KeySpellingConflict`] when an existing row matches a registry key
+    /// under a different spelling, and an error when the database operation fails.
     pub async fn ensure_defaults<C: ConnectionTrait>(&self, db: &C) -> crate::Result<usize> {
         ensure_defaults(db, self.registry, self.deprecated_keys).await
     }
@@ -626,7 +633,8 @@ impl SystemConfigDbStore {
     ///
     /// # Errors
     ///
-    /// Returns an error when the database operation fails.
+    /// Returns [`SystemConfigError::KeyNotFound`] when no row has the key, and an error when the
+    /// database operation fails.
     pub async fn lock_by_key(&self, key: &str) -> crate::Result<()> {
         lock_by_key(&self.db, key).await
     }
@@ -644,7 +652,9 @@ impl SystemConfigDbStore {
     ///
     /// # Errors
     ///
-    /// Returns an error when the database operation fails.
+    /// Returns [`SystemConfigError::KeySpellingConflict`] when the database matches the key to a row
+    /// stored under a different spelling, [`SystemConfigError::KeyNotFound`] when the row disappears
+    /// during the write, and an error when the database operation fails.
     pub async fn upsert_prevalidated(
         &self,
         request: SystemConfigUpsert<'_>,
@@ -656,7 +666,9 @@ impl SystemConfigDbStore {
     ///
     /// # Errors
     ///
-    /// Returns an error when the database operation fails.
+    /// Returns [`SystemConfigError::KeyNotFound`] when no row has the key,
+    /// [`SystemConfigError::SystemKeyDeletionForbidden`] when the row is `system`-sourced, and an
+    /// error when the database operation fails.
     pub async fn delete_by_key(&self, key: &str) -> crate::Result<()> {
         delete_by_key(&self.db, key).await
     }
@@ -668,7 +680,8 @@ impl SystemConfigDbStore {
     ///
     /// # Errors
     ///
-    /// Returns an error when the database operation fails.
+    /// Returns [`SystemConfigError::UnregisteredSystemKey`] when the registry does not declare the
+    /// key, and an error when the database operation fails.
     pub async fn ensure_system_value_if_missing(
         &self,
         key: &str,
@@ -690,7 +703,8 @@ impl SystemConfigDbStore {
     ///
     /// # Errors
     ///
-    /// Returns an error when the database operation fails.
+    /// Returns [`SystemConfigError::KeySpellingConflict`] when an existing row matches a registry key
+    /// under a different spelling, and an error when the database operation fails.
     pub async fn ensure_defaults(&self) -> crate::Result<usize> {
         ensure_defaults(&self.db, self.registry, self.deprecated_keys).await
     }
@@ -782,7 +796,8 @@ pub async fn find_visible_custom<C: ConnectionTrait>(
 ///
 /// # Errors
 ///
-/// Returns an error when the database operation fails.
+/// Returns [`SystemConfigError::KeyNotFound`] when no row has the key, and an error when the
+/// database operation fails.
 pub async fn lock_by_key<C: ConnectionTrait>(db: &C, key: &str) -> crate::Result<()> {
     let config = Entity::find()
         .filter(Column::Key.eq(key))
@@ -790,9 +805,7 @@ pub async fn lock_by_key<C: ConnectionTrait>(db: &C, key: &str) -> crate::Result
         .await
         .map_err(DbError::from)?;
 
-    config
-        .map(|_| ())
-        .ok_or_else(|| DbError::non_retryable(format!("config key '{key}' not found")))
+    config.map(|_| ()).ok_or_else(|| key_not_found(key))
 }
 
 /// Persists a prevalidated storage string using registry metadata for known system keys.
@@ -812,7 +825,9 @@ pub async fn lock_by_key<C: ConnectionTrait>(db: &C, key: &str) -> crate::Result
 ///
 /// # Errors
 ///
-/// Returns an error when the database operation fails.
+/// Returns [`SystemConfigError::KeySpellingConflict`] when the database matches the key to a row
+/// stored under a different spelling, [`SystemConfigError::KeyNotFound`] when the row disappears
+/// during the write, and an error when the database operation fails.
 pub async fn upsert_prevalidated<C: ConnectionTrait>(
     db: &C,
     registry: &'static ConfigRegistry,
@@ -836,13 +851,15 @@ pub async fn upsert_prevalidated<C: ConnectionTrait>(
     let inserted = insert_do_nothing(active, db, "system config upsert").await?;
 
     if !inserted {
-        let existing = find_by_key(db, request.key).await?.ok_or_else(|| {
-            DbError::non_retryable(format!("config key '{}' not found", request.key))
-        })?;
+        let existing = find_by_key(db, request.key)
+            .await?
+            .ok_or_else(|| key_not_found(request.key))?;
         if existing.key != request.key {
-            return Err(DbError::non_retryable(
-                "config key spelling conflicts with an existing database key",
-            ));
+            return Err(SystemConfigError::KeySpellingConflict {
+                key: request.key.to_string(),
+                existing_key: existing.key,
+            }
+            .into());
         }
         let may_change_visibility = is_custom_key
             && existing.source == ConfigSource::Custom
@@ -859,21 +876,26 @@ pub async fn upsert_prevalidated<C: ConnectionTrait>(
 
     find_by_key(db, request.key)
         .await?
-        .ok_or_else(|| DbError::non_retryable(format!("config key '{}' not found", request.key)))
+        .ok_or_else(|| key_not_found(request.key))
 }
 
 /// Deletes a custom row.
 ///
 /// # Errors
 ///
-/// Returns an error when the database operation fails.
+/// Returns [`SystemConfigError::KeyNotFound`] when no row has the key,
+/// [`SystemConfigError::SystemKeyDeletionForbidden`] when the row is `system`-sourced, and an
+/// error when the database operation fails.
 pub async fn delete_by_key<C: ConnectionTrait>(db: &C, key: &str) -> crate::Result<()> {
     let existing = find_by_key(db, key)
         .await?
-        .ok_or_else(|| DbError::non_retryable(format!("config key '{key}' not found")))?;
+        .ok_or_else(|| key_not_found(key))?;
 
     if existing.source == ConfigSource::System {
-        return Err(DbError::non_retryable("cannot delete system configuration"));
+        return Err(SystemConfigError::SystemKeyDeletionForbidden {
+            key: key.to_string(),
+        }
+        .into());
     }
 
     Entity::delete_by_id(existing.id)
@@ -891,7 +913,8 @@ pub async fn delete_by_key<C: ConnectionTrait>(db: &C, key: &str) -> crate::Resu
 ///
 /// # Errors
 ///
-/// Returns an error when the database operation fails.
+/// Returns [`SystemConfigError::UnregisteredSystemKey`] when the registry does not declare the
+/// key, and an error when the database operation fails.
 pub async fn ensure_system_value_if_missing<C: ConnectionTrait>(
     db: &C,
     registry: &'static ConfigRegistry,
@@ -900,7 +923,9 @@ pub async fn ensure_system_value_if_missing<C: ConnectionTrait>(
 ) -> crate::Result<bool> {
     let def = registry
         .get(key)
-        .ok_or_else(|| DbError::non_retryable(format!("config key '{key}' not found")))?;
+        .ok_or_else(|| SystemConfigError::UnregisteredSystemKey {
+            key: key.to_string(),
+        })?;
     let now = Utc::now();
     insert_do_nothing(
         build_system_active_model(def, value.to_string(), now, None),
@@ -948,7 +973,8 @@ pub async fn delete_deprecated_keys<C: ConnectionTrait>(
 ///
 /// # Errors
 ///
-/// Returns an error when the database operation fails.
+/// Returns [`SystemConfigError::KeySpellingConflict`] when an existing row matches a registry key
+/// under a different spelling, and an error when the database operation fails.
 pub async fn ensure_defaults<C: ConnectionTrait>(
     db: &C,
     registry: &'static ConfigRegistry,
@@ -979,11 +1005,13 @@ pub async fn ensure_defaults<C: ConnectionTrait>(
         let def = registry.require(&key).map_err(DbError::non_retryable)?;
         let existing = find_by_key(db, def.key)
             .await?
-            .ok_or_else(|| DbError::non_retryable(format!("config key '{}' not found", def.key)))?;
+            .ok_or_else(|| key_not_found(def.key))?;
         if existing.key != def.key {
-            return Err(DbError::non_retryable(
-                "config key spelling conflicts with an existing database key",
-            ));
+            return Err(SystemConfigError::KeySpellingConflict {
+                key: def.key.to_string(),
+                existing_key: existing.key,
+            }
+            .into());
         }
         let mut active: ActiveModel = existing.into();
         active.source = Set(ConfigSource::System);
@@ -1001,6 +1029,13 @@ pub async fn ensure_defaults<C: ConnectionTrait>(
     }
 
     Ok(count)
+}
+
+fn key_not_found(key: &str) -> DbError {
+    SystemConfigError::KeyNotFound {
+        key: key.to_string(),
+    }
+    .into()
 }
 
 async fn insert_do_nothing<C: ConnectionTrait>(
@@ -1098,6 +1133,7 @@ mod tests {
         SystemConfigUpsert, create_system_config_key_unique_index, create_system_config_table,
         present_system_config,
     };
+    use crate::{DbError, SystemConfigError};
     use aster_forge_config::{
         ConfigDefinition, ConfigRegistry, ConfigSource, ConfigValue, ConfigValueType,
         ConfigVisibility, config_value_audit_string,
@@ -1149,6 +1185,12 @@ mod tests {
     static DUPLICATE_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[PRIMARY, DUPLICATE]);
     static DEPRECATED: &[&str] = &[DEPRECATED_KEY];
     static BINDING: SystemConfigDbBinding = SystemConfigDbBinding::new(&REGISTRY, DEPRECATED);
+
+    fn not_found(key: &str) -> SystemConfigError {
+        SystemConfigError::KeyNotFound {
+            key: key.to_string(),
+        }
+    }
 
     async fn sqlite_store() -> SystemConfigDbStore {
         let db = Database::connect("sqlite::memory:")
@@ -1507,11 +1549,13 @@ mod tests {
             .unwrap();
 
         let system_error = store.delete_by_key(PRIMARY_KEY).await.unwrap_err();
-        assert!(
-            system_error
-                .to_string()
-                .contains("cannot delete system configuration")
+        assert_eq!(
+            system_error.system_config_error(),
+            Some(&SystemConfigError::SystemKeyDeletionForbidden {
+                key: PRIMARY_KEY.to_string()
+            })
         );
+        assert!(store.find_by_key(PRIMARY_KEY).await.unwrap().is_some());
 
         store.delete_by_key("custom_delete_me").await.unwrap();
         assert!(
@@ -1523,7 +1567,15 @@ mod tests {
         );
 
         let missing_error = store.delete_by_key("missing_custom").await.unwrap_err();
-        assert!(missing_error.to_string().contains("missing_custom"));
+        assert_eq!(
+            missing_error.system_config_error(),
+            Some(&not_found("missing_custom"))
+        );
+        let deleted_again = store.delete_by_key("custom_delete_me").await.unwrap_err();
+        assert_eq!(
+            deleted_again.system_config_error(),
+            Some(&not_found("custom_delete_me"))
+        );
     }
 
     #[tokio::test]
@@ -1542,7 +1594,10 @@ mod tests {
 
         store.lock_by_key(PRIMARY_KEY).await.unwrap();
         let missing = store.lock_by_key("missing_lock_key").await.unwrap_err();
-        assert!(missing.to_string().contains("missing_lock_key"));
+        assert_eq!(
+            missing.system_config_error(),
+            Some(&not_found("missing_lock_key"))
+        );
     }
 
     #[tokio::test]
@@ -1569,7 +1624,19 @@ mod tests {
             .ensure_system_value_if_missing("unknown_config_key", "value")
             .await
             .unwrap_err();
-        assert!(unknown.to_string().contains("unknown_config_key"));
+        assert_eq!(
+            unknown.system_config_error(),
+            Some(&SystemConfigError::UnregisteredSystemKey {
+                key: "unknown_config_key".to_string()
+            })
+        );
+        assert!(
+            store
+                .find_by_key("unknown_config_key")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -1628,7 +1695,13 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(!error.is_retryable());
-            assert!(error.to_string().contains("config key spelling conflicts"));
+            assert_eq!(
+                error.system_config_error(),
+                Some(&SystemConfigError::KeySpellingConflict {
+                    key: PRIMARY_KEY.to_string(),
+                    existing_key: PRIMARY_KEY.to_ascii_uppercase(),
+                })
+            );
             let stored = Entity::find_by_id(original.id)
                 .one(&db)
                 .await
@@ -1670,9 +1743,299 @@ mod tests {
             },
         )
         .await;
-        assert!(result.is_err(), "alias spelling must be rejected");
+        assert_eq!(
+            result.unwrap_err().system_config_error(),
+            Some(&SystemConfigError::KeySpellingConflict {
+                key: key.clone(),
+                existing_key: PRIMARY_KEY.to_string(),
+            }),
+            "alias spelling must be rejected"
+        );
         let stored = super::find_by_key(&db, PRIMARY.key).await.unwrap().unwrap();
         assert_eq!(stored.visibility, PRIMARY.visibility);
         assert_eq!(stored.value, "primary default");
+    }
+
+    const UNUSUAL_SYSTEM_KEY: &str = "sys 'quoted' \"key\" 键 🔑";
+
+    const UNUSUAL_SYSTEM: ConfigDefinition = ConfigDefinition {
+        key: UNUSUAL_SYSTEM_KEY,
+        category: "system",
+        description: "Unusual system key",
+        ..ConfigDefinition::private_system()
+    };
+
+    static UNUSUAL_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[PRIMARY, UNUSUAL_SYSTEM]);
+
+    /// Keys that break parsing the key back out of `config key '{key}' not found`.
+    fn unusual_keys() -> Vec<String> {
+        vec![
+            "it's".to_string(),
+            "a'b\"c\\d".to_string(),
+            "config key 'nested' not found".to_string(),
+            "cannot delete system configuration".to_string(),
+            "with space".to_string(),
+            "  padded  ".to_string(),
+            "\t".to_string(),
+            " ".to_string(),
+            String::new(),
+            "键名-ключ-🔑".to_string(),
+            "k".repeat(128),
+        ]
+    }
+
+    async fn sqlite_nocase_db() -> sea_orm::DatabaseConnection {
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        let sql = create_system_config_table(DatabaseBackend::Sqlite)
+            .to_string(SqliteQueryBuilder)
+            .replace(
+                "\"key\" varchar(128)",
+                "\"key\" varchar(128) COLLATE NOCASE",
+            );
+        db.execute_unprepared(&sql).await.unwrap();
+        db.execute_unprepared(
+            "CREATE UNIQUE INDEX config_key_nocase ON system_config (key COLLATE NOCASE)",
+        )
+        .await
+        .unwrap();
+        db
+    }
+
+    fn custom_upsert(key: &str) -> SystemConfigUpsert<'_> {
+        SystemConfigUpsert {
+            key,
+            value: "value",
+            visibility: None,
+            updated_by: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_keys_report_key_not_found_with_the_exact_key() {
+        let store = sqlite_store().await;
+        store.ensure_defaults().await.unwrap();
+        let mut keys = unusual_keys();
+        // Longer than the column; lookups still must not truncate or reformat the key.
+        keys.push("long-key-".repeat(512));
+
+        for key in &keys {
+            let expected = Some(not_found(key));
+            let error = store.lock_by_key(key).await.unwrap_err();
+            assert_eq!(error.system_config_error(), expected.as_ref(), "{key:?}");
+            assert!(!error.is_retryable());
+            assert_eq!(
+                error.to_string(),
+                format!("non-retryable error: config key '{key}' not found"),
+                "the log text stays unchanged"
+            );
+            let error = store.delete_by_key(key).await.unwrap_err();
+            assert_eq!(error.system_config_error(), expected.as_ref(), "{key:?}");
+            let error = BINDING.lock_by_key(&store.db, key).await.unwrap_err();
+            assert_eq!(error.system_config_error(), expected.as_ref(), "{key:?}");
+            let error = BINDING.delete_by_key(&store.db, key).await.unwrap_err();
+            assert_eq!(error.system_config_error(), expected.as_ref(), "{key:?}");
+        }
+        assert_eq!(store.find_all().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn unusual_custom_keys_round_trip_through_upsert_lock_and_delete() {
+        let store = sqlite_store().await;
+        store.ensure_defaults().await.unwrap();
+
+        for key in unusual_keys() {
+            let row = store
+                .upsert_prevalidated(custom_upsert(&key))
+                .await
+                .unwrap();
+            assert_eq!(row.key, key);
+            assert_eq!(row.source, ConfigSource::Custom);
+            store.lock_by_key(&key).await.unwrap();
+            store.delete_by_key(&key).await.unwrap();
+            assert!(store.find_by_key(&key).await.unwrap().is_none(), "{key:?}");
+
+            let error = store.delete_by_key(&key).await.unwrap_err();
+            assert_eq!(error.system_config_error(), Some(&not_found(&key)));
+            assert_eq!(error.system_config_error().unwrap().key(), key);
+            let error = store.lock_by_key(&key).await.unwrap_err();
+            assert_eq!(error.system_config_error(), Some(&not_found(&key)));
+        }
+        assert_eq!(store.find_all().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn deleting_system_rows_is_forbidden_and_reports_the_exact_key() {
+        let db = sqlite_db_from_builders().await;
+        let binding = SystemConfigDbBinding::new(&UNUSUAL_REGISTRY, &[]);
+        binding.ensure_defaults(&db).await.unwrap();
+        binding
+            .upsert_prevalidated(&db, custom_upsert("custom key"))
+            .await
+            .unwrap();
+
+        for key in [UNUSUAL_SYSTEM_KEY, PRIMARY_KEY] {
+            let expected = SystemConfigError::SystemKeyDeletionForbidden {
+                key: key.to_string(),
+            };
+            let error = binding.delete_by_key(&db, key).await.unwrap_err();
+            assert_eq!(error.system_config_error(), Some(&expected));
+            assert!(!error.is_retryable());
+            assert_eq!(
+                error.to_string(),
+                format!("non-retryable error: cannot delete system configuration '{key}'")
+            );
+            let error = super::delete_by_key(&db, key).await.unwrap_err();
+            assert_eq!(error.system_config_error(), Some(&expected));
+            let stored = super::find_by_key(&db, key).await.unwrap().unwrap();
+            assert_eq!(stored.source, ConfigSource::System);
+        }
+
+        binding.delete_by_key(&db, "custom key").await.unwrap();
+        assert!(
+            super::find_by_key(&db, "custom key")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(super::find_all(&db).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn ensure_system_value_if_missing_rejects_unregistered_keys_with_the_exact_key() {
+        let db = sqlite_db_from_builders().await;
+        let binding = SystemConfigDbBinding::new(&UNUSUAL_REGISTRY, &[]);
+        assert!(
+            binding
+                .ensure_system_value_if_missing(&db, UNUSUAL_SYSTEM_KEY, "seeded")
+                .await
+                .unwrap()
+        );
+
+        for key in unusual_keys() {
+            let error = binding
+                .ensure_system_value_if_missing(&db, &key, "value")
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.system_config_error(),
+                Some(&SystemConfigError::UnregisteredSystemKey { key: key.clone() })
+            );
+            assert!(!error.is_retryable());
+        }
+        assert_eq!(super::find_all(&db).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn upsert_reports_key_not_found_when_the_conflicting_row_is_not_found() {
+        let db = sqlite_db_from_builders().await;
+        // The insert is silently dropped, so the store sees a conflict but no row to update.
+        db.execute_unprepared(
+            "CREATE TRIGGER ignore_insert BEFORE INSERT ON system_config \
+             BEGIN SELECT RAISE(IGNORE); END",
+        )
+        .await
+        .unwrap();
+
+        for key in [PRIMARY_KEY, "it's a custom key"] {
+            let error = super::upsert_prevalidated(&db, &REGISTRY, custom_upsert(key))
+                .await
+                .unwrap_err();
+            assert_eq!(error.system_config_error(), Some(&not_found(key)));
+        }
+    }
+
+    #[tokio::test]
+    async fn upsert_reports_key_not_found_when_the_row_moves_before_the_read_back() {
+        let db = sqlite_db_from_builders().await;
+        for key in [PRIMARY_KEY, "键 'custom'"] {
+            super::upsert_prevalidated(&db, &REGISTRY, custom_upsert(key))
+                .await
+                .unwrap();
+        }
+        // Moves the row away after the store's update, so the final read-back finds no row.
+        db.execute_unprepared(
+            "CREATE TRIGGER move_after_update AFTER UPDATE OF value ON system_config \
+             BEGIN UPDATE system_config SET key = key || '-moved' WHERE id = NEW.id; END",
+        )
+        .await
+        .unwrap();
+
+        for key in [PRIMARY_KEY, "键 'custom'"] {
+            let error = super::upsert_prevalidated(&db, &REGISTRY, custom_upsert(key))
+                .await
+                .unwrap_err();
+            assert_eq!(error.system_config_error(), Some(&not_found(key)));
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_alias_upsert_reports_spelling_conflict_without_changing_the_row() {
+        let db = sqlite_nocase_db().await;
+        let original = super::upsert_prevalidated(&db, &REGISTRY, custom_upsert("Custom 'Key'"))
+            .await
+            .unwrap();
+
+        let error = super::upsert_prevalidated(
+            &db,
+            &REGISTRY,
+            SystemConfigUpsert {
+                key: "custom 'key'",
+                value: "alias write",
+                visibility: Some(ConfigVisibility::Public),
+                updated_by: Some(7),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(!error.is_retryable());
+        let expected = SystemConfigError::KeySpellingConflict {
+            key: "custom 'key'".to_string(),
+            existing_key: "Custom 'Key'".to_string(),
+        };
+        assert_eq!(error.system_config_error(), Some(&expected));
+        assert_eq!(expected.key(), "custom 'key'");
+        assert!(
+            error
+                .to_string()
+                .contains("config key spelling conflicts with an existing database key")
+        );
+        assert_eq!(
+            super::find_by_key(&db, "Custom 'Key'").await.unwrap(),
+            Some(original)
+        );
+    }
+
+    #[tokio::test]
+    async fn database_failures_are_not_system_config_errors() {
+        let store = sqlite_store().await;
+        store
+            .db
+            .execute_unprepared("DROP TABLE system_config")
+            .await
+            .unwrap();
+
+        let errors = [
+            store.lock_by_key(PRIMARY_KEY).await.unwrap_err(),
+            store.delete_by_key("custom").await.unwrap_err(),
+            store
+                .upsert_prevalidated(custom_upsert("custom"))
+                .await
+                .unwrap_err(),
+            store
+                .ensure_system_value_if_missing(PRIMARY_KEY, "value")
+                .await
+                .unwrap_err(),
+            store.ensure_defaults().await.unwrap_err(),
+        ];
+        for error in errors {
+            assert_eq!(error.system_config_error(), None, "{error}");
+            assert!(
+                matches!(
+                    error,
+                    DbError::DatabaseOperation(_) | DbError::DatabaseOperationClassified { .. }
+                ),
+                "{error:?}"
+            );
+        }
     }
 }

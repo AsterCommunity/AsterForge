@@ -261,7 +261,7 @@ config_sync.publish_reload([row.key], aster_forge_config::ConfigNotificationSour
 - config key 常量、默认值函数和 `ConfigRegistry`。
 - normalizer / dependency validator。
 - 管理 API DTO、权限和 audit action/detail。
-- 产品错误映射，例如把“删除 system config”映射成 forbidden，把 missing key 映射成 not found。
+- 产品错误映射，例如把 `SystemKeyDeletionForbidden` 映射成 forbidden，把 `KeyNotFound` 映射成 not found。
 
 API 展示可以用 Forge 的中间 presentation row，产品 DTO 只负责 API schema 和字段裁剪：
 
@@ -280,6 +280,47 @@ let runtime_config = aster_forge_config::SyncRuntimeConfig::<
 ```
 
 如果旧项目已经发布历史 migration，不要回改历史文件；后续新 migration 或新项目从 Forge builder 开始。
+
+### System config 错误边界
+
+需要产品区分的 store 失败以 `DbError::SystemConfig(SystemConfigError)` 返回，key 作为数据携带，
+产品通过 `DbError::system_config_error()` 读取，不要解析 `to_string()` 的文本：
+
+| 变体 | 产生路径 | 含义 |
+| --- | --- | --- |
+| `KeyNotFound { key }` | `lock_by_key`、`delete_by_key`；`upsert_prevalidated` 在冲突后或写后回读时 row 不存在（并发删除） | 没有该 key 的 row |
+| `SystemKeyDeletionForbidden { key }` | `delete_by_key` | row 的 `source` 是 `system`，只能删除 `custom` row |
+| `UnregisteredSystemKey { key }` | `ensure_system_value_if_missing` | 产品 registry 没有声明该 system key，属于产品接线错误，不是数据缺失 |
+| `KeySpellingConflict { key, existing_key }` | `upsert_prevalidated`、`ensure_defaults` | 大小写或重音不敏感的 collation 把 key 匹配到拼写不同的已有 row，Forge 拒绝通过别名写入 |
+
+`key` 始终是调用方传入的原样字符串（包括引号、空白和 Unicode），`SystemConfigError::key()` 对所有变体返回它。
+这些错误都不可重试，`database_error_kind()` 为 `None`。`Display` 保留旧的
+`non-retryable error: config key '…' not found` / `cannot delete system configuration '…'` 文本，只用于日志。
+`SystemConfigError` 是 `#[non_exhaustive]`，产品匹配时保留兜底分支；真实数据库失败仍是
+`DatabaseOperation` / `DatabaseOperationClassified`，`system_config_error()` 返回 `None`。
+`find_by_key` 对缺失 key 返回 `Ok(None)`，不产生错误；分页参数溢出和 registry seed 生成失败仍是
+`NonRetryable`，属于产品配置或调用错误。
+
+产品 repository adapter 只保留状态码和产品文本的映射：
+
+```rust
+fn map_store_error(error: aster_forge_db::DbError) -> ProductError {
+    use aster_forge_db::SystemConfigError;
+
+    match error.system_config_error() {
+        Some(SystemConfigError::KeyNotFound { key }) => {
+            ProductError::not_found(format!("config key '{key}'"))
+        }
+        Some(SystemConfigError::SystemKeyDeletionForbidden { .. }) => {
+            ProductError::forbidden("cannot delete system configuration")
+        }
+        _ => ProductError::from(error),
+    }
+}
+```
+
+产品对 `DbError` 的穷尽 `match`（例如 `From<DbError>`）需要为 `DbError::SystemConfig(_)` 增加一个分支，
+通常按 `to_string()` 记录为内部错误；面向 API 的映射放在上面的 repository adapter 里。
 
 ## Audit Logs
 
@@ -969,6 +1010,8 @@ WARN 记录边界失败及 future drop；drop 不推断取消来源、不宣称�
 - service 使用产品错误类型组合 repository、事务、audit 和外部副作用。
 - API handler 把产品错误映射为稳定响应码、状态码、审计字段和本地化文案。
 - Yggdrasil/Authlib-injector 这类协议端点可以使用协议错误类型，但仍然应该在协议边界接收 `DbError`，不要让 Forge 错误文案泄漏到协议响应。
+- 需要区分的领域失败用结构化数据表达，例如 `DbError::database_error_kind()` 和
+  `DbError::system_config_error()`（见 [System config 错误边界](#system-config-错误边界)）；产品不要匹配 `to_string()` 文本。
 
 ## 测试要求
 

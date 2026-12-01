@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_audit"
-version = "0.1.0-alpha.6"
+version = "0.1.0-alpha.7"
 dependencies = [
  "aster_forge_db",
  "aster_forge_mail",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_db"
-version = "0.1.0-alpha.6"
+version = "0.1.0-alpha.7"
 dependencies = [
  "aster_forge_api",
  "aster_forge_config",
