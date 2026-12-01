@@ -63,7 +63,7 @@ async fn persistence_contract(db: &DatabaseConnection) {
     let writer = writer(db, 3, 2, Duration::from_millis(30));
     assert_eq!(count(db).await, 0);
     assert!(matches!(
-        writer.record(request(0)).await,
+        writer.record(request(0)).await.map_err(|error| *error),
         Err(RecordError::NotRunning(_))
     ));
     writer.start().await.unwrap();
@@ -113,7 +113,9 @@ async fn invalid_batch_contract(db: &DatabaseConnection) {
     let mut invalid = request(2);
     invalid.action = "x".repeat(65);
     writer.record(valid).await.unwrap();
-    let Err(RecordError::Invalid { item, error }) = writer.record(invalid.clone()).await else {
+    let Err(RecordError::Invalid { item, error }) =
+        writer.record(invalid.clone()).await.map_err(|error| *error)
+    else {
         panic!("invalid record must be returned before admission");
     };
     assert_eq!(item, invalid);
@@ -721,7 +723,10 @@ async fn exact_audit_field_boundaries_admit_valid_and_reject_overflow() {
                 "field={field}, overflow={overflow}"
             );
             if overflow {
-                assert!(matches!(result, Err(RecordError::Invalid { .. })));
+                assert!(matches!(
+                    result.map_err(|error| *error),
+                    Err(RecordError::Invalid { .. })
+                ));
             }
         }
     }

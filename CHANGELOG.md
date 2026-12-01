@@ -378,8 +378,10 @@ without them fails startup (`Migration file ... is missing`).
 - **Stable Clippy with all features** — `assert_is_empty` in middleware,
   metrics and audit tests, the needless `async` on the OTLP exporter's
   `export` (now a ready future: the blocking send already runs on the
-  periodic reader's thread) and a `result_large_err` on the audit writer's
-  `record`, which hands rejected records back by value by design. (#130)
+  periodic reader's thread). **Breaking:** `AuditLogDbWriter::record` now
+  returns `Box<RecordError<..>>` (the error carries the ~230-byte record by
+  value; newer Clippy rejects it unboxed and the pinned toolchain does not, so
+  an `#[expect]` cannot hold on both); callers match on `*error`. (#130)
 - **Master CI runs no longer cancel each other** — `cloud-files.yml` and
   `template.yml` keyed their concurrency group on the caller's workflow and
   ref, so a newer master push cancelled the previous push's Cloud Files job

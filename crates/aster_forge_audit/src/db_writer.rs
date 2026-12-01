@@ -144,23 +144,19 @@ impl AuditWriter {
     /// just this overflow record. A cancelled direct waiter does not revoke accepted admission.
     ///
     /// # Errors
-    /// Rejected records are returned. Direct failures retain the accepted record in this writer.
-    #[expect(
-        clippy::result_large_err,
-        reason = "rejections hand the record back by value through the shared RecordError \
-                  contract; the error path is cold and boxing would only add an allocation"
-    )]
+    /// Rejected records are returned (boxed: the error carries the record by value). Direct
+    /// failures retain the accepted record in this writer.
     pub async fn record(
         &self,
         request: AuditLogCreate,
-    ) -> Result<RecordAdmission, RecordError<AuditLogCreate, DbError>> {
+    ) -> Result<RecordAdmission, Box<RecordError<AuditLogCreate, DbError>>> {
         if let Err(error) = request.validate() {
-            return Err(RecordError::Invalid {
+            return Err(Box::new(RecordError::Invalid {
                 item: request,
                 error,
-            });
+            }));
         }
-        self.writer.record(request).await
+        self.writer.record(request).await.map_err(Box::new)
     }
     /// Atomically closes admission while keeping accepted records available for drain.
     /// Call after all product producers and the server-shutdown audit hook have finished.
