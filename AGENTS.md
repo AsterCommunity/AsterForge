@@ -23,7 +23,7 @@ Forge should own:
 Forge should not own:
 
 - Product business entities, product API DTOs, product permission models, or user, team, and organization rules.
-- Historical product migrations. New migrations may call Forge schema builders, but migration ownership must remain in the product repository.
+- Historical product migrations. Products own their migration lists, names, ordering and product tables. The one exception is Forge's own infrastructure tables: their migrations ship from `aster_forge_db_migration::forge_migrations()`, which products register once in their Migrator (see that crate's AGENTS.md).
 - Product repository SQL. Forge may own product-neutral store and query mechanics such as audit cursor queries, mail-outbox claims, and scheduled-task claims.
 - Product audit-action enums, detail schemas, presentation, permissions, or business-statistics definitions.
 - Product business state machines.
@@ -90,7 +90,7 @@ If an old function carries a product-boundary responsibility such as error mappi
 - Write trait adapters explicitly in product code. Do not rely on hidden global state or make product crates depend on Forge implementation details.
 - Do not introduce global singletons, implicit registries, or untestable static product state merely to remove a few lines of code.
 - Do not make `aster_forge_api` depend on Actix, Axum, or concrete product entities.
-- `aster_forge_db` may own product-neutral infrastructure tables and stores such as runtime leases, scheduled tasks, mail outbox, and audit logs. It must not own product business entities, historical product migrations, or business repository queries.
+- `aster_forge_db` may own product-neutral infrastructure tables and stores such as runtime leases, scheduled tasks, mail outbox, and audit logs. Schema changes to those tables ship as new entries in `aster_forge_db_migration::forge_migrations()`, never as builders products must remember to call, and the owning store verifies the schema it needs. It must not own product business entities, historical product migrations, or business repository queries.
 - Do not let `aster_forge_tasks` define product task kinds, payloads and results, administration APIs, or concrete task implementations.
 - Do not let `aster_forge_config` define product configuration keys, categories, i18n text, administration APIs, or business normalizers.
 - Do not copy Drive or Yggdrasil business enums, permission rules, or audit fields into Forge.

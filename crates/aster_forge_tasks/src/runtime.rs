@@ -248,9 +248,11 @@ impl Default for BackgroundTasks {
 ///
 /// This helper keeps the repeated product glue in one place: acquire a
 /// process-level singleton lease, start a [`BackgroundTasks`] group with the
-/// lease-scoped shutdown token, and shut that group down when the lease is lost
-/// or the process is terminating. Products still own the lease id, lease store,
-/// worker list, and runtime owner id.
+/// lease-scoped shutdown token, and shut that group down when the lease is lost,
+/// its local deadline passes, or the process is terminating. The start closure
+/// also receives the acquisition's [`aster_forge_runtime::RuntimeLeaseFence`]
+/// for workers that guard destructive writes with it. Products still own the
+/// lease id, lease store, worker list, and runtime owner id.
 pub async fn run_leased_background_tasks<Store, StartFn>(
     store: Store,
     config: aster_forge_runtime::RuntimeLeaseConfig,
@@ -258,7 +260,8 @@ pub async fn run_leased_background_tasks<Store, StartFn>(
     start_background_tasks: StartFn,
 ) where
     Store: aster_forge_runtime::RuntimeLeaseStore,
-    StartFn: FnMut(CancellationToken) -> BackgroundTasks + Send,
+    StartFn:
+        FnMut(CancellationToken, aster_forge_runtime::RuntimeLeaseFence) -> BackgroundTasks + Send,
 {
     aster_forge_runtime::run_runtime_lease_supervisor(
         store,
@@ -593,7 +596,8 @@ mod tests {
         run_periodic_task, run_recorded_task_iteration,
     };
     use aster_forge_runtime::{
-        RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseStore,
+        RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence,
+        RuntimeLeaseStore,
     };
     use std::time::Duration;
 
@@ -733,20 +737,23 @@ mod tests {
             &self,
             _claim: RuntimeLeaseClaim<'_>,
         ) -> Result<RuntimeLeaseAcquire, Self::Error> {
-            Ok(RuntimeLeaseAcquire::Acquired)
+            Ok(RuntimeLeaseAcquire::Acquired { generation: 7 })
         }
 
         async fn renew(
             &self,
-            _lease_id: &str,
-            _owner_id: &str,
+            _fence: &RuntimeLeaseFence,
             _now: DateTime<Utc>,
             _expires_at: DateTime<Utc>,
         ) -> Result<bool, Self::Error> {
             Ok(true)
         }
 
-        async fn release(&self, _lease_id: &str, _owner_id: &str) -> Result<(), Self::Error> {
+        async fn release(
+            &self,
+            _fence: &RuntimeLeaseFence,
+            _now: DateTime<Utc>,
+        ) -> Result<(), Self::Error> {
             Ok(())
         }
     }
@@ -764,7 +771,12 @@ mod tests {
                 .ttl(Duration::from_millis(100))
                 .renew_interval(Duration::from_millis(10)),
             shutdown_token.clone(),
-            move |leased_shutdown_token| {
+            move |leased_shutdown_token, fence: RuntimeLeaseFence| {
+                assert_eq!(
+                    fence.generation, 7,
+                    "the store's generation reaches the workers"
+                );
+                assert_eq!(fence.owner_id, "runtime-a");
                 let mut tasks = BackgroundTasks::with_shutdown_token(leased_shutdown_token.clone());
                 let started_tx = started_tx.clone();
                 let stopped_tx = stopped_tx.clone();

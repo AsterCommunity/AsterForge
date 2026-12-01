@@ -144,6 +144,58 @@
   `aster_forge_db` version; raw uses opt out with
   `#[expect(clippy::disallowed_methods, reason = "...")]`.
 
+- **Runtime lease fencing** — A leader whose renewal stalls can no longer keep
+  acting unchecked after another instance takes over (#124).
+  - *Local deadline*: every acquisition or renewal sets a deadline on the
+    monotonic clock (request sent + TTL − safety margin). Once it passes
+    without a successful renewal, the supervisor cancels the workload token
+    and stops the workload without waiting for the pending renewal call.
+    `RuntimeLeaseConfig::safety_margin` (and
+    `LeasedScheduledRuntimeConfig::lease_safety_margin`) defaults to one fifth
+    of the TTL and is reduced when it would expire a healthy leader before its
+    next renewal. Renewals are scheduled from the previous send, an
+    acquisition that returns after its own deadline starts no workload, and
+    one that returns during shutdown is released. The derived renew
+    interval's one-second floor never exceeds half the TTL, and an explicit
+    interval above three quarters of the TTL is replaced by half the TTL.
+    Shutdown arriving while a deadline-stopped workload is stopping still
+    releases the lease. Cancellation stays cooperative: the scheduled runner
+    checks the token before and after claiming, a firing claimed after
+    cancellation is released (keeping `next_run_at`) so the next leader can
+    run it at once, but cancellation and task admission are not strictly
+    exclusive; task bodies observe `group.shutdown_token()`. The scheduler
+    stops reporting ready when a renewal is abandoned.
+  - *Fencing token*: every acquisition increments a lease generation; renewal
+    never does and release keeps it. Workloads receive a `RuntimeLeaseFence`
+    (`ScheduledRuntimeTaskGroup::lease_fence()`, and as the second argument of
+    the `run_runtime_lease_supervisor` / `run_leased_background_tasks` start
+    closure). `aster_forge_db::check_runtime_lease_fence(txn, &fence)` locks the
+    lease row inside the caller's transaction and returns
+    `RuntimeLeaseFenceError::Superseded` once another acquisition has
+    happened, so destructive tasks such as blob cleanup roll back instead of
+    racing the new leader. The docs state what the lease does and does not
+    guarantee.
+  - *Schema*: products register `aster_forge_db_migration::forge_migrations()`
+    once in their Migrator instead of writing migrations for Forge tables.
+    It ships `forge_m20261201_000001_runtime_leases` (creates the table if
+    missing; `down` is a no-op because the table may belong to a product
+    migration) and `forge_m20261201_000002_runtime_lease_generation` (adds the
+    64-bit `generation NOT NULL DEFAULT 0` column if missing; `down` drops it).
+    Both inspect the catalog first and are idempotent on SQLite, PostgreSQL
+    and MySQL, including databases where the product created the table under
+    its own migration name. `create_runtime_leases_table` keeps its shipped
+    shape. `RuntimeLeaseDbStore` verifies the schema on first use (or through
+    `verify_schema()`) and fails with
+    `RuntimeLeaseStoreError::SchemaOutdated` naming the missing Forge
+    migration instead of degrading. During the rollout old nodes acquire
+    without bumping the generation and delete the row on release (restarting
+    generations at 1), so before relying on fence checks: run the migrations,
+    finish the rollout, and stop and drain leased tasks started during the
+    mixed-version window, using only freshly acquired fences afterwards. An
+    acquisition past its deadline is released and the supervisor backs off;
+    a generation at `i64::MAX` is refused (`GenerationExhausted`) instead of
+    being reissued.
+
 ### Changed
 
 - **Log-safe validation errors (breaking, error text)** —
@@ -181,6 +233,42 @@
   does not pull in Argon2. The workspace pin moves to `=0.1.0-alpha.6`;
   `aster_forge_middleware`'s `metrics-auth` feature inherits it and uses no
   login-backoff API.
+
+- **Forge-owned migrations** — `aster_forge_db_migration` now owns the
+  migrations of Forge's own infrastructure tables and delivers them as the
+  ordered `forge_migrations()` list; their names are a persistent contract.
+  It depends on `aster_forge_db` (`runtime-lease`) for the table names and
+  builders.
+- **Scheduled task store contract (breaking)** — `ScheduledTaskStore` gains
+  `release_scheduled_task_claim(&claim, now)`, which clears an unstarted claim
+  under the completion ownership predicate (task id, owner id, claim
+  timestamp) and keeps `next_run_at`; `ScheduledTaskDbStore` implements it as
+  `release_claim`. Custom stores must implement it.
+- **Runtime lease store contract (breaking)** — `RuntimeLeaseAcquire::Acquired`
+  carries `{ generation }`; `RuntimeLeaseStore::renew` and `release` take the
+  acquisition's `&RuntimeLeaseFence` (plus `now` for release) and must match
+  its generation. `RuntimeLeaseConfig` gains the public `safety_margin` field.
+  The supervisor's and `run_leased_background_tasks`'s start closures take
+  `(CancellationToken, RuntimeLeaseFence)`. `RuntimeLeaseDbStore::release` now
+  marks the row released (`expires_at` at the Unix epoch) instead of deleting
+  it: the generation survives, any claimant takes over at once whatever its
+  clock, and a renewal arriving after the release cannot revive it. Never
+  delete `runtime_leases` rows by hand. `RuntimeLeaseDbStore`'s error type is
+  now `RuntimeLeaseStoreError` (`SchemaOutdated` or `Database(DbError)`). Products that match
+  `RuntimeLeaseAcquire::Acquired` directly (AsterDrive's tunnel owner) add
+  `{ .. }`.
+- **Runtime lease release intent** — Advance `aster_forge_runtime`
+  `0.1.0-alpha.4` → `0.1.0-alpha.5` and `aster_forge_db_migration`
+  `0.1.0-alpha.3` → `0.1.0-alpha.4` (`forge_migrations()`), plus the
+  runtime/metrics exact-pin consumers so products never mix two runtime
+  versions: `aster_forge_mail` `0.1.0-alpha.4` → `0.1.0-alpha.5`,
+  `aster_forge_metrics` `0.1.0-alpha.5` → `0.1.0-alpha.6` and
+  `aster_forge_observability` `0.1.0-alpha.5` → `0.1.0-alpha.6`. The lease
+  changes in `aster_forge_db`, `aster_forge_audit`, `aster_forge_tasks`,
+  `aster_forge_middleware`, `aster_forge_cache` and `aster_forge_auth` ship in
+  the alpha.7 / alpha.7 / alpha.5 / alpha.7 / alpha.5 / alpha.6 versions those
+  crates already advance to in this batch. Workspace pins and `Cargo.lock` synced with
+  `forge-release sync`.
 - **Dependencies** — Update `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620,
   AVX-512 backend scalar multiplication bug, reached through
   `openidconnect`), raise `ipnet` to 2.12.3 and the release tool's

@@ -259,6 +259,14 @@ impl aster_forge_tasks::ScheduledTaskStore for ScheduledTaskDbStore {
         self.renew_claim(renewal).await
     }
 
+    async fn release_scheduled_task_claim(
+        &self,
+        claim: &ScheduledTaskClaim,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> std::result::Result<bool, Self::Error> {
+        self.release_claim(claim, now).await
+    }
+
     async fn complete_scheduled_task(
         &self,
         completion: ScheduledTaskCompletion,
@@ -302,6 +310,24 @@ impl ScheduledTaskDbStore {
     /// Returns an error when the database operation fails.
     pub async fn renew_claim(&self, renewal: ScheduledTaskClaimRenewal<'_>) -> crate::Result<bool> {
         renew_claim(&self.db, renewal).await
+    }
+
+    /// Releases an owned claim whose task body never started.
+    ///
+    /// Clears the claim under the completion ownership predicate (task id,
+    /// owner id, claim timestamp) and keeps `next_run_at`, so the same firing
+    /// is immediately claimable again; a claim another runtime took over is
+    /// left alone. Returns whether the claim was released.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database operation fails.
+    pub async fn release_claim(
+        &self,
+        claim: &ScheduledTaskClaim,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> crate::Result<bool> {
+        release_claim(&self.db, claim, now).await
     }
 
     /// Completes a claimed firing and advances the next due timestamp.
@@ -461,6 +487,28 @@ async fn renew_claim(
     Ok(update.rows_affected == 1)
 }
 
+async fn release_claim(
+    db: &DatabaseConnection,
+    claim: &ScheduledTaskClaim,
+    now: chrono::DateTime<chrono::Utc>,
+) -> crate::Result<bool> {
+    let update = Entity::update_many()
+        .col_expr(Column::ClaimOwnerId, Expr::value(Option::<String>::None))
+        .col_expr(
+            Column::ClaimExpiresAt,
+            Expr::value(Option::<chrono::DateTime<chrono::Utc>>::None),
+        )
+        .col_expr(Column::UpdatedAt, Expr::value(now))
+        .filter(Column::TaskId.eq(claim.task_id.clone()))
+        .filter(Column::ClaimOwnerId.eq(claim.owner_id.clone()))
+        .filter(Column::LastClaimedAt.eq(claim.claimed_at))
+        .exec(db)
+        .await
+        .map_err(DbError::from)?;
+
+    Ok(update.rows_affected == 1)
+}
+
 async fn complete_claim(
     db: &DatabaseConnection,
     completion: ScheduledTaskCompletion,
@@ -600,7 +648,7 @@ fn chrono_duration_from_std(duration: Duration) -> crate::Result<chrono::Duratio
 mod tests {
     use chrono::{Duration as ChronoDuration, TimeZone, Utc};
     use sea_orm::sea_query::{MysqlQueryBuilder, PostgresQueryBuilder, SqliteQueryBuilder};
-    use sea_orm::{ConnectionTrait, Database, DatabaseBackend, Schema};
+    use sea_orm::{ConnectionTrait, Database, DatabaseBackend, EntityTrait, Schema};
 
     use super::{
         Entity, ScheduledTaskCatalogEntry, ScheduledTaskClaimRenewal, ScheduledTaskClaimRequest,
@@ -1038,6 +1086,213 @@ mod tests {
             .expect("expired claim should be reclaimable")
             .expect("task should still be due");
         assert_eq!(reclaimed.owner_id, "runtime-b");
+    }
+
+    #[tokio::test]
+    async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
+        let store = sqlite_store().await;
+        let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
+        store
+            .ensure_task(entry(now))
+            .await
+            .expect("scheduled task should insert");
+        let request = |owner_id, now| ScheduledTaskClaimRequest {
+            namespace: "aster_yggdrasil",
+            task_name: "audit-cleanup",
+            owner_id,
+            now,
+            claim_ttl: std::time::Duration::from_secs(30),
+        };
+        let claim = store
+            .claim_due(request("runtime-a", now))
+            .await
+            .expect("claim should succeed")
+            .expect("task should be due");
+
+        let mut wrong_owner = claim.clone();
+        wrong_owner.owner_id = "runtime-b".to_string();
+        let mut wrong_claim_time = claim.clone();
+        wrong_claim_time.claimed_at += ChronoDuration::seconds(1);
+        for stale in [&wrong_owner, &wrong_claim_time] {
+            assert!(!store.release_claim(stale, now).await.expect("release"));
+        }
+        assert!(
+            store
+                .claim_due(request("runtime-b", now))
+                .await
+                .expect("claim")
+                .is_none(),
+            "a stale release must not clear the live claim"
+        );
+
+        assert!(store.release_claim(&claim, now).await.expect("release"));
+        let row = Entity::find_by_id(claim.task_id.clone())
+            .one(&store.db)
+            .await
+            .expect("row")
+            .expect("row exists");
+        assert_eq!(row.next_run_at, claim.scheduled_at, "the firing stays due");
+        assert_eq!(row.claim_owner_id, None);
+        // Another runtime claims the same firing at once, long before the old
+        // claim's 30s TTL would have expired.
+        let taken = store
+            .claim_due(request("runtime-b", now + ChronoDuration::seconds(1)))
+            .await
+            .expect("claim")
+            .expect("released firing is claimable");
+        assert_eq!(taken.scheduled_at, claim.scheduled_at);
+        // The old owner's late release cannot clear the new claim.
+        assert!(!store.release_claim(&claim, now).await.expect("release"));
+    }
+
+    /// Delegates to the DB store and cancels the runner's token during the
+    /// claim, like a lease deadline or shutdown arriving between the claim and
+    /// the task body.
+    #[derive(Clone)]
+    struct CancelDuringClaim {
+        inner: ScheduledTaskDbStore,
+        token: tokio_util::sync::CancellationToken,
+    }
+
+    #[async_trait::async_trait]
+    impl aster_forge_tasks::ScheduledTaskStore for CancelDuringClaim {
+        type Error = crate::DbError;
+
+        async fn ensure_scheduled_task(
+            &self,
+            entry: ScheduledTaskCatalogEntry<'_>,
+        ) -> Result<(), Self::Error> {
+            self.inner.ensure_scheduled_task(entry).await
+        }
+
+        async fn claim_scheduled_task(
+            &self,
+            request: ScheduledTaskClaimRequest<'_>,
+        ) -> Result<Option<aster_forge_tasks::ScheduledTaskClaim>, Self::Error> {
+            let claim = self.inner.claim_scheduled_task(request).await;
+            self.token.cancel();
+            claim
+        }
+
+        async fn renew_scheduled_task_claim(
+            &self,
+            renewal: ScheduledTaskClaimRenewal<'_>,
+        ) -> Result<bool, Self::Error> {
+            self.inner.renew_scheduled_task_claim(renewal).await
+        }
+
+        async fn release_scheduled_task_claim(
+            &self,
+            claim: &aster_forge_tasks::ScheduledTaskClaim,
+            now: chrono::DateTime<Utc>,
+        ) -> Result<bool, Self::Error> {
+            self.inner.release_scheduled_task_claim(claim, now).await
+        }
+
+        async fn complete_scheduled_task(
+            &self,
+            completion: ScheduledTaskCompletion,
+        ) -> Result<bool, Self::Error> {
+            self.inner.complete_scheduled_task(completion).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_firing_claimed_just_before_shutdown_is_picked_up_by_the_next_runner() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use aster_forge_tasks::{
+            RecordedTaskHooks, ScheduledPeriodicTask, run_scheduled_periodic_task,
+        };
+        use tokio_util::sync::CancellationToken;
+
+        let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
+        options.max_connections(1);
+        let db = Database::connect(options).await.expect("sqlite");
+        db.execute(&Schema::new(db.get_database_backend()).create_table_from_entity(Entity))
+            .await
+            .expect("table");
+        let store = ScheduledTaskDbStore::new(db);
+        let runs: Arc<std::sync::Mutex<Vec<&'static str>>> = Arc::default();
+
+        let task = |owner: &'static str,
+                    shutdown: CancellationToken,
+                    store,
+                    completed: Arc<AtomicUsize>| {
+            let runs = runs.clone();
+            ScheduledPeriodicTask {
+                name: "audit-cleanup",
+                namespace: "aster_yggdrasil",
+                task_name: "audit-cleanup",
+                display_name: "Audit cleanup",
+                owner_id: owner.to_string(),
+                claim_ttl: std::time::Duration::from_secs(30),
+                interval_fn: |(): &()| std::time::Duration::from_mins(1),
+                jitter_cap: None,
+                shutdown_token: shutdown.clone(),
+                state: (),
+                store,
+                hooks: RecordedTaskHooks::new(
+                    move |()| {
+                        let runs = runs.clone();
+                        async move {
+                            runs.lock().expect("runs").push(owner);
+                            "ok"
+                        }
+                    },
+                    |_| "panic",
+                    move |(), _name, _claim, _started, _finished, _outcome| {
+                        let completed = completed.clone();
+                        let shutdown = shutdown.clone();
+                        async move {
+                            completed.fetch_add(1, Ordering::SeqCst);
+                            shutdown.cancel();
+                        }
+                    },
+                ),
+            }
+        };
+
+        // Runner A claims the firing, then sees its runtime cancelled before
+        // the body starts.
+        let shutdown_a = CancellationToken::new();
+        let completed_a = Arc::new(AtomicUsize::new(0));
+        run_scheduled_periodic_task(task(
+            "runtime-a",
+            shutdown_a.clone(),
+            CancelDuringClaim {
+                inner: store.clone(),
+                token: shutdown_a,
+            },
+            completed_a.clone(),
+        ))
+        .await;
+        assert!(
+            runs.lock().expect("runs").is_empty(),
+            "A never started the body"
+        );
+
+        // Runner B, the next leader, runs the same firing immediately instead
+        // of waiting 30s for A's claim to expire (bounded well below that TTL;
+        // otherwise B would sleep its interval and the claim would expire).
+        let completed_b = Arc::new(AtomicUsize::new(0));
+        let runner_b = run_scheduled_periodic_task(task(
+            "runtime-b",
+            CancellationToken::new(),
+            // Same wrapper type; its token is a throwaway, so B is not cancelled.
+            CancelDuringClaim {
+                inner: store.clone(),
+                token: CancellationToken::new(),
+            },
+            completed_b.clone(),
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(5), runner_b)
+            .await
+            .expect("B runs the released firing without waiting for the claim TTL");
+        assert_eq!(*runs.lock().expect("runs"), vec!["runtime-b"]);
+        assert_eq!(completed_a.load(Ordering::SeqCst), 0);
+        assert_eq!(completed_b.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

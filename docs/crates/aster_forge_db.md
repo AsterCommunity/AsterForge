@@ -40,28 +40,16 @@ runtime_leases
   last_renewed_at   last successful acquire/renew
   created_at
   updated_at
+  generation        fencing token：每次获得 +1，续约和释放不变
 ```
 
-产品 migration crate 不应该复制这张表的列定义，直接调用 Forge builder：
+这张表的 migration 由 Forge 交付：产品在 Migrator 中注册一次 `aster_forge_db_migration::forge_migrations()`（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”），表的创建和之后的每次列变更都随 Forge 升级自动带来，产品不再手写调用 Forge builder 的 migration，也不需要复制列定义。
 
-```rust
-#[async_trait::async_trait]
-impl MigrationTrait for Migration {
-    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .create_table(aster_forge_db::create_runtime_leases_table(
-                manager.get_database_backend(),
-            ))
-            .await
-    }
-
-    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .drop_table(aster_forge_db::drop_runtime_leases_table())
-            .await
-    }
-}
-```
+- 全新产品：只注册 `forge_migrations()`，它会创建完整的表。
+- 已用自己的 migration（调用 `create_runtime_leases_table`）建过表的产品：保留那条 migration，追加 `forge_migrations()`；Forge migration 只补缺失的 `generation` 列，已有 row 的 generation 为 0，升级后第一次获得变为 1。
+- `create_runtime_leases_table` 保持最初的形状，已发布的产品 migration 继续调用它不会改变结果；新产品不需要直接调用它。
+- `RuntimeLeaseDbStore` 在第一次操作（或 `verify_schema()`）时检查表和 `generation` 列，每个 store（含其 clone）成功后只检查一次；缺失时返回 `RuntimeLeaseStoreError::SchemaOutdated { missing, migration }`，指明缺少的 Forge migration（`FORGE_RUNTIME_LEASES_MIGRATION` / `FORGE_RUNTIME_LEASE_GENERATION_MIGRATION`）并要求注册 `forge_migrations()`。检查失败不缓存，运行 migration 后无需重启即可通过。产品可以在启动时调用 `verify_schema()` 提前失败。
+- 滚动升级：先运行 migration，再滚动部署新版本。混合版本期间旧节点获得 lease 时不递增 `generation`，旧节点 release 时还会**删除** lease row，之后的获得会让 generation 从 1 重新开始，正在运行的旧任务手里的 fence 可能再次匹配。因此依赖 fencing 之前：确认旧版本节点全部退出；停止并排空混合版本期间启动的 leased 任务，丢弃它们的 fence；之后只用重新获得的 fence 启动受保护任务（例如所有节点升级后整体重启一次 scheduler，或等一次正常的 lease 交接）。
 
 运行时接入：
 
@@ -71,12 +59,33 @@ let store = aster_forge_db::RuntimeLeaseDbStore::new(writer_db.clone());
 
 acquire 语义：
 
-- 没有 row：插入并获得 lease。
-- row 已过期：条件更新 owner 并获得 lease。
-- row 属于同 owner：更新 expiry，相当于续租。
-- row 属于其他未过期 owner：返回 standby owner。
+- 没有 row：插入并获得 lease，`generation = 1`。
+- row 已过期，或 row 属于同 owner：按读到的 generation 做 compare-and-set，更新 owner/expiry，`generation + 1`，并获得 lease。读取到同一 generation 的并发获得只有一个胜出；同一 owner 的请求若读取到更新后的 generation，仍可以再次获得（得到下一个 generation），不会有两个获得拿到同一 generation。
+- row 属于其他未过期 owner：返回 standby owner，generation 不变。
 
-renew 和 release 都要求 `lease_id + owner_id` 匹配。这样旧 owner 在失去 lease 后不能再续约，也不能释放新 owner 的 lease。
+renew 和 release 都要求 `lease_id + owner_id + generation` 匹配，renew 永不改变 generation。release 不删除 row，而是把 `expires_at` 设为 Unix epoch 作为“已释放”标记：任何获取方无论本地时钟如何都视其为已过期、立即可获取；释放之后才到达数据库的续约会被拒绝，不能让 lease 复活；自然过期但尚未被接管的 lease 仍可由原 owner 续约。generation 保留，下一次获得仍然拿到更大的值。不要手动删除 `runtime_leases` 的 row，删除会让 generation 从 1 重新开始，过期 fence 可能再次匹配。
+
+### 用 fence 保护破坏性任务
+
+lease 的完整保证见 `aster_forge_runtime` 文档的“保证与边界”。破坏性的 leased 任务（例如 blob 清理）应把副作用的提交放进一个先检查 fence 的事务：
+
+```rust
+use aster_forge_db::runtime_lease::{RuntimeLeaseFenceError, check_runtime_lease_fence};
+
+with_transaction(&writer_db, async |txn| {
+    check_runtime_lease_fence(txn, &fence).await?;
+    // 在同一事务里删除/标记 blob row，提交后再做幂等的物理清理。
+    delete_orphan_blob_rows(txn, batch).await?;
+    Ok::<_, ProductError>(())
+})
+.await?;
+```
+
+- PostgreSQL/MySQL 上，检查用 `SELECT ... FOR UPDATE` 锁住 lease row：接管时更新同一行的 `UPDATE` 会等待这个事务结束，所以受保护的写入要么在接管前提交，要么在接管后被拒绝。SQLite 上同一进程内由单连接 writer 串行化；另一个进程的接管会让本事务之后的写入因 `SQLITE_BUSY` 失败（见 `lock` 模块）。
+- 检查失败返回 `RuntimeLeaseFenceError::Superseded { held, current }`（`is_superseded()`），读不到 lease row 时 `current` 为 `None`；数据库错误为 `RuntimeLeaseFenceError::Database`。产品把它映射到自己的错误并让事务回滚，不要按消息字符串分类。
+- 只检查 generation 和 owner，不检查 `expires_at`：已过期但还没有人接管的 lease 仍然可以安全写入，也不依赖主机时钟。
+- 行锁也会阻塞本 leader 自己的续约，受保护事务要短；长时间批处理应分成多个小事务，每个事务各自检查 fence。
+- fence 只保护事务内的数据库写入。事务外的副作用（对象存储删除、外部调用）应由已提交的数据库状态驱动并保持幂等，例如先在受保护事务里删除 blob row，再删除物理对象。
 
 ## Scheduled Tasks
 

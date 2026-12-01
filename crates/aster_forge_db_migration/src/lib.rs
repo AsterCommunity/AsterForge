@@ -1,7 +1,9 @@
 //! Shared `SeaORM` migration coordination and schema helpers for Aster products.
 //!
 //! Products retain their migration lists, history compatibility policy, table definitions, and
-//! data backfills. This crate owns the reusable execution mechanics and migration-only helpers.
+//! data backfills. This crate owns the reusable execution mechanics, migration-only helpers, and
+//! the migrations of Forge's own infrastructure tables ([`forge_migrations`]), which products
+//! register once in their migration list.
 #![cfg_attr(
     not(test),
     deny(
@@ -15,6 +17,7 @@
 )]
 
 mod coordination;
+mod forge;
 mod index;
 mod schema;
 mod search;
@@ -22,6 +25,7 @@ mod search;
 pub use coordination::{
     MigrationFuture, MigrationLockOptions, run_migrator_with_lock, with_migration_lock,
 };
+pub use forge::forge_migrations;
 pub use index::{drop_index_if_exists, rename_mysql_index_if_exists};
 pub use schema::{
     big_integer_primary_key, json_text_column_for_final_schema,

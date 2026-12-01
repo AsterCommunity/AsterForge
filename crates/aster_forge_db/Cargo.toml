@@ -56,6 +56,7 @@ database-container-tests = ["test-support"]
 test-support = ["tokio/sync"]
 
 [dev-dependencies]
+tokio-util.workspace = true
 aster_forge_test = { workspace = true, features = ["mysql", "postgres", "logs"] }
 futures.workspace = true
 serde_json.workspace = true
@@ -67,6 +68,16 @@ uuid.workspace = true
 name = "credentialed_databases"
 path = "tests/credentialed_databases.rs"
 required-features = ["database-container-tests"]
+
+[[test]]
+name = "scheduled_task_backends"
+path = "tests/scheduled_task_backends.rs"
+required-features = ["database-container-tests", "scheduled-task"]
+
+[[test]]
+name = "runtime_lease_backends"
+path = "tests/runtime_lease_backends.rs"
+required-features = ["database-container-tests", "runtime-lease"]
 
 [[test]]
 name = "transaction_backends"
