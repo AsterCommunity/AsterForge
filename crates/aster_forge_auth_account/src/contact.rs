@@ -582,6 +582,8 @@ impl<P: AccountPorts> AccountFlows<P> {
                     .await
                     .map_err(ports_error)?
                     .ok_or(TxError::Rollback(()))?;
+                // Expiry is judged after the lock wait, not before it.
+                let now = self.now();
                 let record = self
                     .inner
                     .store
@@ -803,6 +805,7 @@ impl<P: AccountPorts> AccountFlows<P> {
                     .await
                     .map_err(ports_error)?
                     .ok_or(TxError::Rollback(false))?;
+                let now = self.now();
                 let record = self
                     .inner
                     .store
@@ -876,7 +879,6 @@ impl<P: AccountPorts> AccountFlows<P> {
         let Ok(email) = aster_forge_validation::email::normalize_email(email) else {
             return Ok(None);
         };
-        let now = self.now();
         let result: Result<Option<P::AccountId>, TxError<P::Error, Infallible>> =
             with_transaction(&self.inner.db, async |txn| {
                 let Some(account) = self
@@ -889,6 +891,7 @@ impl<P: AccountPorts> AccountFlows<P> {
                     return Ok(None);
                 };
                 let subject = subject_of(&account.id).map_err(TxError::Flow)?;
+                let now = self.now();
                 // Consumed (or an attempt spent) before eligibility, and
                 // committed either way, so the attempt budget always holds.
                 let record = self

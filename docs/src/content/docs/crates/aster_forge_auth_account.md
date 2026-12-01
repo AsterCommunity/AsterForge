@@ -66,7 +66,9 @@ match flows.finish_callback(&current_policy, callback, &profile).await? {
 - `complete_pending_link(txn, policy, pending, browser, account)`：在产品完成完整认证的事务里，于加锁的流程与账号行上重查浏览器、provider、账号活跃、绑定地址仍为该账号已确认地址且域名允许、身份未链接到别处，然后消费流程并链接；`Ok(Err(_))` 时产品回滚事务。身份表主键保证一个身份至多链接一个账号。
 - `linked_identities` / `unlink_identity` / `unlink_all`（账号删除事务内）、`delete_expired`（周期清理；验证链接与冷却由 `VerificationStore::delete_expired` 清理）。
 
-**浏览器绑定**：`start_login` 返回 256 位 binding secret，产品放进短期 `HttpOnly` Cookie；回调、邮箱验证、密码绑定、确认与完成链接都要求同一浏览器出示它。只存哈希。
+**浏览器绑定**：`start_login` 返回 256 位 binding secret，产品放进 `HttpOnly` Cookie，有效期用 `LoginStarted::max_age`（覆盖由此产生的待处理流程，默认 30 分钟；服务端登录流程本身仍在 5 分钟后过期）；回调、邮箱验证、密码绑定、确认与完成链接都要求同一浏览器出示它。只存哈希。
+
+**pending link 绑定账号**：`LinkPending` 只能由被提供的那个账号完成（`LinkAccountMismatch`），账号记录在待处理流程里。产品跨请求（例如 MFA 挑战期间）保存 `PendingLink::id()`，之后用 `PendingLink::from_id` 恢复；id 不是秘密，完成仍需浏览器绑定和该账号。所有确认与完成在取得行锁后重新取时间判断过期；已链接身份的登录记录以「身份仍链接到刚读出的账号」为条件，期间被解绑或改绑时不会让旧账号登录。
 
 **端口**：`ExternalAccountPorts: AccountPorts` 增加 `provision_account`（在流程事务里开户，`None` 表示拒绝）、`normalize_login_identifier` 与 `find_credentials`（密码绑定）。
 

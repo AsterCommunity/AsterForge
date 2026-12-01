@@ -96,34 +96,24 @@ async fn complete(
     browser: &str,
     account: i64,
 ) -> Result<bool, ExternalRejection> {
-    let result: Result<Result<bool, ExternalRejection>, DbError> =
-        with_transaction(&p.db, async |txn| {
-            match p
-                .external
-                .complete_pending_link(txn, provider, pending, browser, &account)
-                .await
-                .unwrap()
-            {
-                Ok(linked) => Ok(Ok(linked.created)),
-                // Roll back on refusal, as documented.
-                Err(rejection) => Err(DbError::database_operation(format!("{rejection:?}"))),
+    let refused = std::sync::Mutex::new(None);
+    let result: Result<bool, DbError> = with_transaction(&p.db, async |txn| {
+        match p
+            .external
+            .complete_pending_link(txn, provider, pending, browser, &account)
+            .await
+            .unwrap()
+        {
+            Ok(linked) => Ok(linked.created),
+            // Roll back on refusal, as documented.
+            Err(rejection) => {
+                *refused.lock().unwrap() = Some(rejection);
+                Err(DbError::database_operation("refused"))
             }
-        })
-        .await;
-    result.unwrap_or_else(|error| {
-        let text = error.to_string();
-        Err([
-            ExternalRejection::FlowInvalid,
-            ExternalRejection::ProviderUnavailable,
-            ExternalRejection::AccountUnavailable,
-            ExternalRejection::EmailNoLongerOwned,
-            ExternalRejection::DomainNotAllowed,
-            ExternalRejection::IdentityLinkedElsewhere,
-        ]
-        .into_iter()
-        .find(|rejection| text.contains(&format!("{rejection:?}")))
-        .unwrap())
+        }
     })
+    .await;
+    result.map_err(|_| refused.lock().unwrap().take().expect("a refusal"))
 }
 
 // ---- start and callback ----------------------------------------------------
@@ -179,7 +169,11 @@ async fn starting_validates_the_provider_and_the_return_path() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(started.max_age, Duration::from_mins(5));
+    assert_eq!(
+        started.max_age,
+        Duration::from_mins(30),
+        "the binding cookie outlives the sign-in flow to cover its pending flow"
+    );
     assert!(!format!("{started:?}").contains(started.browser_secret.expose()));
     let callback = take_callback(&p, "s", started.browser_secret.expose()).await;
     assert_eq!(callback.return_path(), "/");
@@ -821,8 +815,8 @@ async fn completion_rechecks_browser_provider_account_and_identity() {
     p.set_active(1, true).await;
     assert_eq!(
         complete(&p, &auto, &pending, &browser, 2).await,
-        Err(ExternalRejection::EmailNoLongerOwned),
-        "the link is tied to alice's confirmed address"
+        Err(ExternalRejection::LinkAccountMismatch),
+        "the link was offered to alice"
     );
 
     // Meanwhile the identity got linked to bob through another flow.
@@ -924,4 +918,81 @@ async fn expired_flows_are_cleaned_up() {
         1,
         "the pending flow"
     );
+}
+
+/// A pending link is offered to one account: another fully authenticated
+/// account cannot complete it, and the link id survives a round trip.
+#[tokio::test]
+async fn only_the_offered_account_completes_a_pending_link() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    p.add_account(2, "bob@example.com", true, true).await;
+    p.set_password(1, "right horse").await;
+    let (token, browser) = verification_flow(&p, "s1", "1001").await;
+    let PasswordLink::LinkPending { pending, .. } = p
+        .external
+        .link_with_password(
+            &provider(),
+            &token,
+            &browser,
+            CredentialAttempt {
+                identifier: "alice@example.com",
+                password: "right horse",
+                source: "198.51.100.7".parse().unwrap(),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("alice's password");
+    };
+    let restored = PendingLink::from_id(pending.id().to_string());
+    assert_eq!(
+        complete(&p, &provider(), &restored, &browser, 2).await,
+        Err(ExternalRejection::LinkAccountMismatch)
+    );
+    assert_eq!(
+        complete(&p, &provider(), &restored, &browser, 1).await,
+        Ok(true)
+    );
+    // A flow nobody offered yet has no account to complete for.
+    let (token, browser) = verification_flow(&p, "s2", "1002").await;
+    let _ = token;
+    let unoffered = PendingLink::from_id(aster_forge_crypto::sha256_hex(b"not a flow"));
+    assert_eq!(
+        complete(&p, &provider(), &unoffered, &browser, 1).await,
+        Err(ExternalRejection::FlowInvalid)
+    );
+}
+
+/// The pending flow is judged after the account lock: a flow expiring while
+/// completion waited for the lock is refused.
+#[tokio::test]
+async fn pending_links_expiring_during_the_lock_wait_are_refused() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    let auto = ExternalProviderPolicy {
+        auto_link_verified_email: true,
+        ..provider()
+    };
+    let (resolution, browser) = sign_in(
+        &p,
+        &auto,
+        "s1",
+        &profile("1001", Some("alice@example.com"), true),
+    )
+    .await;
+    let ExternalSignIn::LinkPending { pending, .. } = resolution else {
+        panic!("{resolution:?}");
+    };
+    p.clock.advance(30 * 60 - 1);
+    p.external
+        .ports()
+        .lock_wait_seconds
+        .store(1, Ordering::SeqCst);
+    assert_eq!(
+        complete(&p, &auto, &pending, &browser, 1).await,
+        Err(ExternalRejection::FlowInvalid)
+    );
+    assert!(p.external.linked_identities(&1).await.unwrap().is_empty());
 }

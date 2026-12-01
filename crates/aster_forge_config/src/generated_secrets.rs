@@ -356,12 +356,17 @@ fn replace_atomically(path: &Path, content: &str) -> Result<(), GeneratedSecrets
 
 #[cfg(unix)]
 fn sync_parent(path: &Path) {
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        && let Err(error) = File::open(parent).and_then(|directory| directory.sync_all())
-    {
+    if let Err(error) = File::open(parent_dir(path)).and_then(|directory| directory.sync_all()) {
         tracing::warn!(%error, "could not sync the configuration directory");
+    }
+}
+
+/// The directory holding `path`; a bare file name lives in the current
+/// directory (its `parent()` is empty).
+fn parent_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
     }
 }
 

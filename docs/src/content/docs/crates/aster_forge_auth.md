@@ -220,7 +220,7 @@ let accepted = verify_recovery_code(input, &account_recovery_store).await?;
 - **恢复码**：16 个 base32 字符（80 位），展示为 `XXXX-XXXX-XXXX-XXXX`，一次生成 1–32 个、互不重复。存储 SHA-256（带域分隔前缀）。输入忽略空白和 `-`、不区分大小写；格式错误不触达 store。`RecoveryCodeStore::consume(hash)` 是单条条件 `UPDATE ... WHERE account_id = :id AND code_hash = :hash AND used_at IS NULL`：每个 code 至多消费一次，不会消费别的账号的 code。
 - **密封**：`TotpSecret::seal` / `open` 使用 `aster_forge_crypto::SecretSealer`（校验型 `MasterKey` + 用途 context，见 #145），AAD 绑定 factor 所有者；旧 key 打开时报告需要重新密封。
 - **存储决策**：factor、恢复码和重放标记留在产品表里，通过两个 store trait 接入，因为它们属于产品账号（外键、级联删除、管理员重置、审计），Forge 没有账号表可挂。
-- **尝试预算**：6 位 code 必须按账号限制尝试次数，而不是按来源：到达这一步的人已经持有密码。使用独立 namespace 的 `LoginBackoff`，键为 `LoginBackoffKey::account_wide(account_id)`，在验证前 `check`，拒绝时 `record_failure`；例如阈值 5、初始/最大延迟 900 秒，即 5 次失败后每次失败锁 15 分钟。
+- **尝试预算**：6 位 code 必须按账号限制尝试次数，而不是按来源：到达这一步的人已经持有密码。使用独立 namespace 的 `LoginBackoff`，键为 `LoginBackoffKey::account_wide(account_id)`，在验证前 `check`，拒绝时 `record_failure`；例如阈值 5、初始/最大延迟 900 秒，即 5 次失败后每次失败锁 15 分钟。这个检查是事后约束：在任何失败被记录前同时通过 `check` 的并发请求都会被验证。验证后、使用结果前再 `check` 一次（与 `CredentialVerifier` 相同），使突发请求在桶进入退避后得不到结果；需要严格的窗口上限时，在完成登录的账号行锁内逐个处理同一账号的第二因素尝试。
 - **产品保留**：注册与挑战的 HTTP 流程、UI、审计事件、哪些账号必须启用 MFA、factor 表结构。
 
 ## 测试要求

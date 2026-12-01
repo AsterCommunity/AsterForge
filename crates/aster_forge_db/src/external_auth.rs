@@ -110,6 +110,9 @@ pub struct PendingFlowRecord {
     /// A confirmed address the link is tied to (provider-verified, or
     /// verified by mail); the completing account must still own it.
     pub email: Option<String>,
+    /// The account a pending link was offered to; only that account may
+    /// complete it.
+    pub link_account: Option<String>,
     /// Display name reported by the provider.
     pub display_name: Option<String>,
     /// Preferred username reported by the provider.
@@ -316,6 +319,7 @@ impl ExternalAuthFlowStore {
             identity_namespace: Set(flow.identity_namespace),
             subject: Set(flow.subject),
             email: Set(flow.email),
+            link_account: Set(flow.link_account),
             display_name: Set(flow.display_name),
             preferred_username: Set(flow.preferred_username),
             return_path: Set(flow.return_path),
@@ -356,20 +360,30 @@ impl ExternalAuthFlowStore {
         Ok(row.map(pending::Model::into_record))
     }
 
-    /// Records the confirmed address a pending flow is tied to.
+    /// Offers a pending flow's link to `account`, tied to the confirmed
+    /// address `email` when the offer rests on one (`None` for a password
+    /// link). A later offer replaces an earlier one.
     ///
     /// # Errors
     ///
     /// Returns a schema or database error.
-    pub async fn set_pending_email<C: ConnectionTrait>(
+    pub async fn set_pending_link<C: ConnectionTrait>(
         &self,
         db: &C,
         flow_hash: &str,
-        email: &str,
+        account: &str,
+        email: Option<&str>,
     ) -> Result<(), ExternalAuthStoreError> {
         self.verify_schema(db).await?;
         pending::Entity::update_many()
-            .col_expr(pending::Column::Email, Expr::value(Some(email.to_string())))
+            .col_expr(
+                pending::Column::LinkAccount,
+                Expr::value(Some(account.to_string())),
+            )
+            .col_expr(
+                pending::Column::Email,
+                Expr::value(email.map(str::to_string)),
+            )
             .filter(pending::Column::FlowHash.eq(flow_hash))
             .filter(pending::Column::ConsumedAt.is_null())
             .exec(db)
@@ -452,8 +466,10 @@ impl ExternalAuthFlowStore {
         Ok(matches!(inserted, TryInsertResult::Inserted(_)))
     }
 
-    /// Records a sign-in of a linked identity with the provider's current
-    /// snapshots.
+    /// Records a sign-in of the identity linked to `account` with the
+    /// provider's current snapshots; `false` when the identity is no longer
+    /// linked to that account (unlinked or relinked since it was read), in
+    /// which case the sign-in must not proceed for `account`.
     ///
     /// # Errors
     ///
@@ -462,13 +478,14 @@ impl ExternalAuthFlowStore {
         &self,
         db: &C,
         identity_hash: &str,
+        account: &str,
         email_snapshot: Option<&str>,
         display_name_snapshot: Option<&str>,
         now: DateTime<Utc>,
-    ) -> Result<(), ExternalAuthStoreError> {
+    ) -> Result<bool, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
         let now = micros(now);
-        identity::Entity::update_many()
+        let touched = identity::Entity::update_many()
             .col_expr(
                 identity::Column::EmailSnapshot,
                 Expr::value(email_snapshot.map(str::to_string)),
@@ -480,9 +497,10 @@ impl ExternalAuthFlowStore {
             .col_expr(identity::Column::LastLoginAt, Expr::value(Some(now)))
             .col_expr(identity::Column::UpdatedAt, Expr::value(now))
             .filter(identity::Column::IdentityHash.eq(identity_hash))
+            .filter(identity::Column::Account.eq(account))
             .exec(db)
             .await?;
-        Ok(())
+        Ok(touched.rows_affected == 1)
     }
 
     /// The identities linked to `account`, oldest first.
@@ -624,7 +642,9 @@ fn text(column: &str, len: u32) -> ColumnDef {
     definition
 }
 
-/// A key column compared byte for byte (`utf8mb4_bin` on `MySQL`).
+/// A key column compared byte for byte (`utf8mb4_bin` on `MySQL`). Its PAD
+/// SPACE rule ignores trailing spaces, so writers reject keys with
+/// surrounding whitespace (the kernel validates account keys).
 fn key(backend: DatabaseBackend, column: &str, len: u32) -> ColumnDef {
     let mut definition = ColumnDef::new(Alias::new(column));
     match backend {
@@ -682,6 +702,7 @@ pub fn create_external_auth_pending_flows_table(backend: DatabaseBackend) -> Tab
         .col(text("identity_namespace", 512).not_null())
         .col(text("subject", 512).not_null())
         .col(text("email", 320).null())
+        .col(key(backend, "link_account", 191).null())
         .col(text("display_name", 255).null())
         .col(text("preferred_username", 255).null())
         .col(text("return_path", 2048).not_null())
@@ -785,6 +806,7 @@ mod pending {
         pub identity_namespace: String,
         pub subject: String,
         pub email: Option<String>,
+        pub link_account: Option<String>,
         pub display_name: Option<String>,
         pub preferred_username: Option<String>,
         pub return_path: String,
@@ -807,6 +829,7 @@ mod pending {
                 identity_namespace: self.identity_namespace,
                 subject: self.subject,
                 email: self.email,
+                link_account: self.link_account,
                 display_name: self.display_name,
                 preferred_username: self.preferred_username,
                 return_path: self.return_path,

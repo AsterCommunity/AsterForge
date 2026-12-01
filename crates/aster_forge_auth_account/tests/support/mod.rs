@@ -58,6 +58,9 @@ pub struct Mail {
 pub struct SqlitePorts {
     pub calls: AtomicUsize,
     pub registration_open: AtomicBool,
+    /// Seconds the clock jumps while `lock_account` "waits" for its lock.
+    pub lock_wait_seconds: AtomicI64,
+    clock: Option<TestClock>,
 }
 
 impl SqlitePorts {
@@ -65,6 +68,15 @@ impl SqlitePorts {
         Self {
             calls: AtomicUsize::new(0),
             registration_open: AtomicBool::new(true),
+            lock_wait_seconds: AtomicI64::new(0),
+            clock: None,
+        }
+    }
+
+    fn with_clock(clock: TestClock) -> Self {
+        Self {
+            clock: Some(clock),
+            ..Self::new()
         }
     }
 }
@@ -123,6 +135,9 @@ impl AccountPorts for SqlitePorts {
         id: &i64,
     ) -> Result<Option<AccountSnapshot<i64>>, DbErr> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(clock) = &self.clock {
+            clock.advance(self.lock_wait_seconds.load(Ordering::SeqCst));
+        }
         Self::snapshot(
             txn,
             "SELECT id, email, email_verified, active FROM accounts WHERE id = ?",
@@ -339,7 +354,7 @@ pub async fn product_with(policy: AccountFlowPolicy) -> Product {
     );
     let external = ExternalAccountFlows::with_clock(
         db.clone(),
-        SqlitePorts::new(),
+        SqlitePorts::with_clock(clock.clone()),
         CredentialVerifier::new(cheap_hasher(), backoff)
             .await
             .unwrap(),
@@ -350,10 +365,16 @@ pub async fn product_with(policy: AccountFlowPolicy) -> Product {
         },
     )
     .unwrap();
-    let flows = AccountFlows::with_clock(db.clone(), SqlitePorts::new(), cheap_hasher(), policy, {
-        let clock = clock.clone();
-        move || clock.now()
-    })
+    let flows = AccountFlows::with_clock(
+        db.clone(),
+        SqlitePorts::with_clock(clock.clone()),
+        cheap_hasher(),
+        policy,
+        {
+            let clock = clock.clone();
+            move || clock.now()
+        },
+    )
     .unwrap();
     Product {
         db,

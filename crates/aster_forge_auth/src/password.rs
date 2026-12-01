@@ -144,7 +144,7 @@ impl PasswordHashRuntime {
 
     /// The execution budget, so tests can saturate it and observe which paths
     /// queue for a hash.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "credentials"))]
     pub(crate) fn budget_for_tests(&self) -> Arc<Semaphore> {
         Arc::clone(&self.semaphore)
     }

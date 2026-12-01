@@ -24,11 +24,19 @@
 //!
 //! A TOTP code is six digits. Budget second-factor attempts per account, not
 //! per source: whoever reaches this step already holds the password. Use a
-//! [`crate::LoginBackoff`] under its own namespace with
-//! [`crate::LoginBackoffKey::account_wide`] keyed by the account id, checked
+//! `LoginBackoff` (feature `login-backoff`) under its own namespace with
+//! `LoginBackoffKey::account_wide` keyed by the account id, checked
 //! before [`verify_totp`] / [`verify_recovery_code`] and recording each
 //! rejection; a policy such as 5 failures, then 15 minutes, matches the usual
 //! budget.
+//!
+//! That check bounds attempts after the fact: requests that all pass it
+//! before any failure is recorded are each verified. Check the backoff again
+//! after verifying and before using the result (as
+//! `CredentialVerifier` does), so a burst learns nothing once its
+//! bucket backs off; and run second-factor attempts of one account one at a
+//! time (for example under the account row lock that completes the sign-in)
+//! when a hard cap per window is required.
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use sha1::Sha1;

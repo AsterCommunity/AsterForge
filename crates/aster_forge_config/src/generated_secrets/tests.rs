@@ -346,3 +346,11 @@ fn inline_tables_are_read_and_extended() {
         Some("generated")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_bare_file_name_syncs_the_current_directory() {
+    assert_eq!(parent_dir(Path::new("config.toml")), Path::new("."));
+    assert_eq!(parent_dir(Path::new("data/config.toml")), Path::new("data"));
+    assert_eq!(parent_dir(Path::new("/etc/config.toml")), Path::new("/etc"));
+}

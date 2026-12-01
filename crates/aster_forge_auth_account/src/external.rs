@@ -215,6 +215,8 @@ pub enum ExternalRejection {
     AccountUnavailable,
     /// The account no longer has the confirmed address the link was tied to.
     EmailNoLongerOwned,
+    /// The completing account is not the one the link was offered to.
+    LinkAccountMismatch,
 }
 
 /// A secret handed to the browser once (binding cookie or flow token).
@@ -248,7 +250,10 @@ pub struct LoginStarted {
     /// The binding secret to set as a short-lived, `HttpOnly` cookie and
     /// present again at the callback and every later step.
     pub browser_secret: BrowserSecret,
-    /// The cookie's lifetime.
+    /// The cookie's lifetime: long enough for a pending flow that starts from
+    /// this sign-in (verification, password link, pending link), which uses
+    /// the same binding. The server-side sign-in flow itself still expires
+    /// after the login TTL.
     pub max_age: Duration,
 }
 
@@ -290,6 +295,22 @@ impl LoginCallback {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingLink {
     flow_hash: String,
+}
+
+impl PendingLink {
+    /// An opaque id to keep across requests (for example while the account
+    /// completes MFA). It is not a secret: completing also requires the
+    /// browser binding, and only the account the link was offered to.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.flow_hash
+    }
+
+    /// Restores a pending link from [`id`](Self::id).
+    #[must_use]
+    pub const fn from_id(id: String) -> Self {
+        Self { flow_hash: id }
+    }
 }
 
 /// Result of a sign-in step.
@@ -516,7 +537,10 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
             authorization_url: start.authorization_url,
             state: start.state,
             browser_secret: BrowserSecret(browser_secret),
-            max_age: self.inner.policy.login_flow_ttl,
+            max_age: std::cmp::max(
+                self.inner.policy.login_flow_ttl,
+                self.inner.policy.pending_flow_ttl,
+            ),
         }))
     }
 
@@ -592,16 +616,7 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                     if verified_email.is_none() && !provider.allowed_domains.is_empty() {
                         return Err(TxError::Rollback(ExternalRejection::DomainNotAllowed));
                     }
-                    let account = parse_account::<P>(&identity.account)?;
-                    store
-                        .touch_identity(
-                            txn,
-                            &identity.identity_hash,
-                            profile.email.as_deref(),
-                            profile.display_name.as_deref(),
-                            now,
-                        )
-                        .await?;
+                    let account = self.sign_in_linked(txn, &identity, profile, now).await?;
                     return Ok(ExternalSignIn::SignedIn {
                         account,
                         provisioned: false,
@@ -618,7 +633,16 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                     match owner {
                         Some(owner) if provider.auto_link_verified_email => {
                             let (_, pending) = self
-                                .new_pending_flow(txn, &flow, provider, profile, Some(email), now)
+                                .new_pending_flow(txn, &flow, provider, profile, now)
+                                .await?;
+                            self.inner
+                                .flows
+                                .set_pending_link(
+                                    txn,
+                                    &pending.flow_hash,
+                                    &account_key::<P>(&owner).map_err(TxError::Flow)?,
+                                    Some(email),
+                                )
                                 .await?;
                             return Ok(ExternalSignIn::LinkPending {
                                 account: owner,
@@ -642,7 +666,7 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                     }
                 }
                 let (flow_token, _) = self
-                    .new_pending_flow(txn, &flow, provider, profile, None, now)
+                    .new_pending_flow(txn, &flow, provider, profile, now)
                     .await?;
                 Ok(ExternalSignIn::VerificationRequired {
                     flow_token,
@@ -653,13 +677,41 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
         finish(result, ExternalSignIn::Rejected)
     }
 
+    /// Signs the linked identity's account in, recording the sign-in only
+    /// while the identity is still linked to the account just read: an unlink
+    /// or relink committed in between must not sign the old account in.
+    async fn sign_in_linked(
+        &self,
+        txn: &DatabaseTransaction,
+        identity: &IdentityRecord,
+        profile: &ExternalAuthProfile,
+        now: DateTime<Utc>,
+    ) -> Result<P::AccountId, Tx<P, ExternalRejection>> {
+        let account = parse_account::<P>(&identity.account)?;
+        if !self
+            .inner
+            .flows
+            .touch_identity(
+                txn,
+                &identity.identity_hash,
+                &identity.account,
+                truncated_to(profile.email.as_deref(), 320).as_deref(),
+                truncated(profile.display_name.as_deref()).as_deref(),
+                now,
+            )
+            .await?
+        {
+            return Err(TxError::Rollback(ExternalRejection::FlowInvalid));
+        }
+        Ok(account)
+    }
+
     async fn new_pending_flow(
         &self,
         txn: &DatabaseTransaction,
         flow: &LoginFlowRecord,
         provider: &ExternalProviderPolicy,
         profile: &ExternalAuthProfile,
-        email: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<(BrowserSecret, PendingLink), ExternalAuthStoreError> {
         let token = random_secret();
@@ -674,7 +726,8 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                     provider_key: provider.key.clone(),
                     identity_namespace: profile.identity_namespace.clone(),
                     subject: profile.subject.clone(),
-                    email: email.map(str::to_string),
+                    email: None,
+                    link_account: None,
                     display_name: truncated(profile.display_name.as_deref()),
                     preferred_username: truncated(profile.preferred_username.as_deref()),
                     return_path: flow.return_path.clone(),
@@ -723,7 +776,7 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                 txn,
                 &IdentityRecord {
                     identity_hash: identity_hash(&profile.identity_namespace, &profile.subject),
-                    account: account.to_string(),
+                    account: account_key::<P>(&account).map_err(TxError::Flow)?,
                     provider_key: provider.key.clone(),
                     identity_namespace: profile.identity_namespace.clone(),
                     subject: profile.subject.clone(),
@@ -864,6 +917,8 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                 if flow.provider_key != provider.key || !provider.enabled {
                     return Err(TxError::Rollback(ExternalRejection::ProviderUnavailable));
                 }
+                // Expiry is judged after the lock wait, not before it.
+                let now = self.now();
                 let record = self
                     .inner
                     .tokens
@@ -886,7 +941,12 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                 if let Some(owner) = owner {
                     self.inner
                         .flows
-                        .set_pending_email(txn, &flow.flow_hash, &email)
+                        .set_pending_link(
+                            txn,
+                            &flow.flow_hash,
+                            &account_key::<P>(&owner).map_err(TxError::Flow)?,
+                            Some(&email),
+                        )
                         .await?;
                     return Ok(ExternalSignIn::LinkPending {
                         account: owner,
@@ -982,13 +1042,27 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
                 }
             })?;
         Ok(match outcome {
-            CredentialOutcome::Accepted(verified) => PasswordLink::LinkPending {
-                account: verified.into_account().id,
-                pending: PendingLink {
-                    flow_hash: flow.flow_hash,
-                },
-                return_path: flow.return_path,
-            },
+            CredentialOutcome::Accepted(verified) => {
+                let account = verified.into_account().id;
+                // The link is offered to this account only, without a tied
+                // address: the password proved the account, not an address.
+                self.inner
+                    .flows
+                    .set_pending_link(
+                        &self.inner.db,
+                        &flow.flow_hash,
+                        &account_key::<P>(&account)?,
+                        None,
+                    )
+                    .await?;
+                PasswordLink::LinkPending {
+                    account,
+                    pending: PendingLink {
+                        flow_hash: flow.flow_hash,
+                    },
+                    return_path: flow.return_path,
+                }
+            }
             CredentialOutcome::Rejected(rejection) => PasswordLink::InvalidCredentials(rejection),
             CredentialOutcome::Backoff {
                 retry_after_seconds,
@@ -1031,6 +1105,10 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
         if flow.provider_key != provider.key || !provider.enabled {
             return Ok(Err(ExternalRejection::ProviderUnavailable));
         }
+        let account_key = account_key::<P>(account)?;
+        if flow.link_account.as_deref() != Some(account_key.as_str()) {
+            return Ok(Err(ExternalRejection::LinkAccountMismatch));
+        }
         let Some(snapshot) = self
             .inner
             .ports
@@ -1052,7 +1130,8 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
             return Ok(Err(ExternalRejection::DomainNotAllowed));
         }
         let hash = identity_hash(&flow.identity_namespace, &flow.subject);
-        let account_key = account.to_string();
+        // Expiry is judged after the lock waits, not before them.
+        let now = self.now();
         if let Some(existing) = store
             .find_identity(txn, &flow.identity_namespace, &flow.subject)
             .await?
@@ -1108,7 +1187,7 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
         Ok(self
             .inner
             .flows
-            .list_identities(&self.inner.db, &account.to_string())
+            .list_identities(&self.inner.db, &account_key::<P>(account)?)
             .await?)
     }
 
@@ -1126,7 +1205,7 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
         Ok(self
             .inner
             .flows
-            .delete_identity(&self.inner.db, &account.to_string(), identity_hash)
+            .delete_identity(&self.inner.db, &account_key::<P>(account)?, identity_hash)
             .await?)
     }
 
@@ -1144,7 +1223,7 @@ impl<P: ExternalAccountPorts> ExternalAccountFlows<P> {
         Ok(self
             .inner
             .flows
-            .delete_account_identities(txn, &account.to_string())
+            .delete_account_identities(txn, &account_key::<P>(account)?)
             .await?)
     }
 
@@ -1183,6 +1262,17 @@ fn parse_account<P: ExternalAccountPorts>(
         .map_err(|_| TxError::Flow(FlowError::InvalidAccountId))
 }
 
+/// The stored form of an account id: its `Display`, 1 to 191 bytes, without
+/// surrounding whitespace or control characters (`MySQL`'s binary collation
+/// ignores trailing spaces, so they could merge two accounts).
+fn account_key<P: ExternalAccountPorts>(
+    account: &P::AccountId,
+) -> Result<String, FlowError<P::Error>> {
+    VerificationSubject::new(account.to_string())
+        .map(|subject| subject.as_str().to_string())
+        .map_err(|_| FlowError::InvalidAccountId)
+}
+
 fn ports_error<E, R>(error: E) -> TxError<E, R> {
     TxError::Flow(FlowError::Ports(error))
 }
@@ -1196,8 +1286,12 @@ fn identity_fits(profile: &ExternalAuthProfile) -> bool {
 /// Provider display names and usernames are snapshots; long ones are cut at a
 /// character boundary rather than refused.
 fn truncated(value: Option<&str>) -> Option<String> {
+    truncated_to(value, 255)
+}
+
+fn truncated_to(value: Option<&str>, max: usize) -> Option<String> {
     value.map(|value| {
-        let mut end = value.len().min(255);
+        let mut end = value.len().min(max);
         while !value.is_char_boundary(end) {
             end -= 1;
         }
@@ -1221,4 +1315,22 @@ fn random_secret() -> String {
 
 fn sha256(value: &str) -> String {
     aster_forge_crypto::sha256_hex(value.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::truncated_to;
+
+    #[test]
+    fn snapshots_are_cut_at_character_boundaries_and_short_ones_kept() {
+        assert_eq!(truncated_to(None, 3), None);
+        assert_eq!(truncated_to(Some("abc"), 3).as_deref(), Some("abc"));
+        assert_eq!(truncated_to(Some("abcd"), 3).as_deref(), Some("abc"));
+        assert_eq!(truncated_to(Some("aé"), 2).as_deref(), Some("a"));
+        let long = "x".repeat(256);
+        assert_eq!(
+            super::truncated(Some(&long)).map(|value| value.len()),
+            Some(255)
+        );
+    }
 }

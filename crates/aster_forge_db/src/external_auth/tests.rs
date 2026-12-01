@@ -64,6 +64,7 @@ fn pending_flow(token: &str, browser: &str) -> PendingFlowRecord {
         identity_namespace: "https://github.com".into(),
         subject: "1001".into(),
         email: None,
+        link_account: None,
         display_name: Some("Alice".into()),
         preferred_username: Some("alice".into()),
         return_path: "/".into(),
@@ -252,7 +253,7 @@ async fn pending_flows_are_browser_bound_and_consumed_once() {
         );
     }
     store
-        .set_pending_email(&db, &flow.flow_hash, "alice@example.com")
+        .set_pending_link(&db, &flow.flow_hash, "7", Some("alice@example.com"))
         .await
         .unwrap();
     let found = store
@@ -261,6 +262,21 @@ async fn pending_flows_are_browser_bound_and_consumed_once() {
         .unwrap()
         .unwrap();
     assert_eq!(found.email.as_deref(), Some("alice@example.com"));
+    assert_eq!(found.link_account.as_deref(), Some("7"));
+    // A later offer replaces the account and the tied address.
+    store
+        .set_pending_link(&db, &flow.flow_hash, "8", None)
+        .await
+        .unwrap();
+    let found = store
+        .find_pending_flow(&db, &flow.flow_hash, &browser("browser-1"), t0(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (found.email, found.link_account.as_deref()),
+        (None, Some("8"))
+    );
     assert!(
         !store
             .consume_pending_flow(&db, &flow.flow_hash, t0() + secs(1800))
@@ -312,16 +328,26 @@ async fn one_identity_links_to_one_account() {
         .unwrap()
         .unwrap();
     assert_eq!(found.account, "1");
-    store
-        .touch_identity(
-            &db,
-            &found.identity_hash,
-            Some("new@example.com"),
-            Some("Alice A"),
-            t0() + secs(5),
-        )
-        .await
-        .unwrap();
+    assert!(
+        !store
+            .touch_identity(&db, &found.identity_hash, "2", None, None, t0())
+            .await
+            .unwrap(),
+        "not linked to account 2"
+    );
+    assert!(
+        store
+            .touch_identity(
+                &db,
+                &found.identity_hash,
+                "1",
+                Some("new@example.com"),
+                Some("Alice A"),
+                t0() + secs(5),
+            )
+            .await
+            .unwrap()
+    );
     let touched = store
         .find_identity(&db, "https://github.com", "1001")
         .await

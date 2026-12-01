@@ -797,3 +797,28 @@ async fn a_failed_deferred_send_leaves_no_cooldown_behind() {
         "no cooldown left behind"
     );
 }
+
+/// A link valid when it was looked up but expired while the confirmation
+/// waited for the account lock is refused: expiry is judged after the lock.
+#[tokio::test]
+async fn links_expiring_during_the_lock_wait_are_refused() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    p.flows
+        .request_password_reset("alice@example.com")
+        .unwrap()
+        .run()
+        .await
+        .unwrap();
+    let secret = p.last_secret("password_reset").await;
+    p.clock.advance(60 * 60 - 1);
+    p.flows
+        .ports()
+        .lock_wait_seconds
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        p.flows.confirm_password_reset(&secret, "pw").await.unwrap(),
+        None
+    );
+    assert_eq!(p.account(1).await.unwrap().3, 0, "nothing changed");
+}
