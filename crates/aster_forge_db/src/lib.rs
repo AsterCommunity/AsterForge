@@ -22,10 +22,13 @@ pub mod audit_log;
 #[cfg(feature = "runtime-component")]
 mod component;
 pub mod connection;
+#[cfg(any(test, feature = "test-support"))]
+pub mod interleave;
 pub mod lock;
 #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
 pub mod mail_outbox;
 pub mod pagination;
+mod pause_point;
 pub mod retry;
 #[cfg(feature = "runtime-lease")]
 pub mod runtime_lease;
