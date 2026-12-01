@@ -62,6 +62,31 @@
   `syn` to 3 and Redis to 1.8.3.
 - **Middleware crate release intent** — Advance `aster_forge_middleware` from
   `0.1.0-alpha.5` to `0.1.0-alpha.6`; no other in-workspace crate depends on it.
+- **Middleware crate release intent** — Advance `aster_forge_middleware` from
+  `0.1.0-alpha.6` to `0.1.0-alpha.7` for automatic rate-limit bucket cleanup;
+  no other in-workspace crate depends on it at runtime.
+
+### Fixed
+
+- **Rate-limit memory growth (security)** — Keyed rate limiters no longer keep
+  one bucket per key forever unless the product remembers to sweep them. The
+  Actix `RateLimiterConfig`, the Axum `IpRateLimitConfig` and
+  `KeyedRateLimitConfig`, and `NormalizedStringRateLimiter` now sweep expired
+  buckets on the check path: the last sweep time lives in an atomic and, once
+  the quota's replenish period (at least one second, `sweep_interval`) has
+  passed, one caller wins a compare-exchange and runs `retain_recent`. No
+  runtime or task is involved, live buckets keep their remaining quota, and
+  rotating client IPs or usernames now hold at most a few periods' worth of
+  keys. `retain_recent()` stays public for explicit control but products no
+  longer need to call it. There is deliberately no hard key cap (governor's
+  store has no cheap capacity API and the over-capacity policy is a product
+  availability choice); the crate docs explain why. `IpRateLimitConfig`,
+  `KeyedRateLimitConfig` and `NormalizedStringRateLimiter` gain a defaulted
+  clock parameter and `with_clock` constructors for deterministic tests;
+  existing `new(...)` and `from_fn_with_state(config, ip_rate_limit)` call
+  sites compile unchanged.
+  Downstream: AsterDrive can delete its manual WebDAV `retain_recent` sweep;
+  AsterYggdrasil needs no wiring.
 
 ## [2026-11-23 batch] - 2026-11-23
 
