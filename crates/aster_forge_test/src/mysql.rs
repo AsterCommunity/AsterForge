@@ -47,8 +47,10 @@ impl MysqlTestContainer {
     /// Every suite of the checkout shares this server; the suite namespaces the registry of
     /// product resources and fixtures. The server starts with
     /// [`MYSQL_TEST_TABLE_DEFINITION_CACHE`] and [`MYSQL_TEST_MAX_CONNECTIONS`] as part of its
-    /// container contract. A reused container that is stopped, lost its port mapping, or
-    /// refuses connections is recreated.
+    /// container contract. A reused container that is stopped or lost its port mapping is
+    /// restarted in place (keeping its data) while test processes are registered on it, and
+    /// recreated when none are. A running container that refuses connections is recreated
+    /// only without registered processes; otherwise startup panics and names them.
     ///
     /// # Panics
     ///
@@ -128,7 +130,9 @@ impl MysqlTestContainer {
     ///
     /// Forge owns container identity, connection probes, cleanup, creation, and state publication.
     /// The product callback owns migrations and seed data; all callback connections must close
-    /// before it returns. Returns the template database name.
+    /// before it returns. It must not create or drop other test databases on this server:
+    /// the build holds a database-name lock that such calls may share. Returns the template
+    /// database name.
     ///
     /// # Panics
     /// Panics for invalid names, failed database operations, or a failed product callback.
@@ -273,7 +277,21 @@ impl MysqlTestContainer {
         // by a DROP that committed before its record was cleared.
         let record = crate::fixture::lock_server_resource(&self.suite, &self.server, name).await;
         match crate::database::database_exists(&self.root_url, name).await {
-            Ok(false) => record.clear(),
+            Ok(false) => {
+                // An in-progress build reserved the name and may not have created the database
+                // yet: its owner must be able to recover, so the name stays taken. Only a
+                // committed record whose database is gone is stale and voided.
+                if let Some(reservation) = record.load().filter(|state| {
+                    state.is_building() && state.container_identity() == self.container_identity()
+                }) {
+                    panic!(
+                        "shared MySQL test database name {name} is reserved by the in-progress \
+                         build of fixture {:?}",
+                        reservation.fixture()
+                    );
+                }
+                record.clear();
+            }
             Ok(true) => panic!("shared MySQL test database {name} already exists"),
             Err(error) => {
                 panic!("could not verify whether MySQL test database {name} exists: {error}")

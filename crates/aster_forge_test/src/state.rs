@@ -27,6 +27,11 @@ pub struct SharedContainerState {
     execution_id_by_pid: HashMap<u32, String>,
     #[serde(default)]
     shared_resources: Vec<String>,
+    /// Server-side instance id of a per-process resource (a Postgres database OID), so a
+    /// later stale cleanup drops only the instance the exited process created, never a
+    /// successor another suite created under the same name.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    resource_instances: HashMap<String, u32>,
 }
 
 impl SharedContainerState {
@@ -82,6 +87,19 @@ impl SharedContainerState {
             .is_some_and(|resources| resources.iter().any(|name| name == resource))
     }
 
+    /// Records which server-side instance of a registered resource this registry tracks.
+    #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+    pub(crate) fn remember_resource_instance(&mut self, resource: &str, instance: u32) {
+        self.resource_instances
+            .insert(resource.to_string(), instance);
+    }
+
+    /// The recorded server-side instance of a registered resource, if known.
+    #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+    pub(crate) fn resource_instance(&self, resource: &str) -> Option<u32> {
+        self.resource_instances.get(resource).copied()
+    }
+
     /// Removes one resource from `pid` after the owning test cleaned it up successfully.
     pub fn forget_resource(&mut self, pid: u32, resource: &str) {
         let remove_owner = if let Some(resources) = self.resources_by_pid.get_mut(&pid) {
@@ -92,6 +110,14 @@ impl SharedContainerState {
         };
         if remove_owner {
             self.resources_by_pid.remove(&pid);
+        }
+        if !self
+            .resources_by_pid
+            .values()
+            .flatten()
+            .any(|name| name == resource)
+        {
+            self.resource_instances.remove(resource);
         }
         self.normalize();
     }

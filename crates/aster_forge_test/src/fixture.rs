@@ -90,6 +90,17 @@ impl SuiteFixtureState {
         &self.producer_version
     }
 
+    /// Whether this is the reservation of a build that has not completed yet.
+    #[cfg(any(
+        feature = "postgres",
+        feature = "postgres-native-tls",
+        feature = "mysql",
+        feature = "mysql-native-tls"
+    ))]
+    pub(crate) fn is_building(&self) -> bool {
+        self.fingerprint == BUILDING_FINGERPRINT
+    }
+
     /// Returns whether state belongs to the requested fixture contract.
     #[must_use]
     pub fn matches(
@@ -155,11 +166,22 @@ impl SuiteFixtureLock {
     }
 
     async fn acquire_async(suite: &TestContainerSuite, fixture: &str) -> Self {
+        Self::acquire_split_async(suite, fixture, fixture).await
+    }
+
+    /// Locks `lock_name` while exposing the state file of `state_name`, so many states can
+    /// share a bounded set of lock files.
+    async fn acquire_split_async(
+        suite: &TestContainerSuite,
+        lock_name: &str,
+        state_name: &str,
+    ) -> Self {
         loop {
             let suite = suite.clone();
-            let fixture = fixture.to_owned();
+            let lock_name = lock_name.to_owned();
+            let state_name = state_name.to_owned();
             let acquired = tokio::task::spawn_blocking(move || {
-                let lock = Self::open(&suite, &fixture);
+                let lock = Self::open_split(&suite, &lock_name, &state_name);
                 match lock.file.try_lock_exclusive() {
                     Ok(()) => Some(lock),
                     Err(error)
@@ -180,9 +202,14 @@ impl SuiteFixtureLock {
     }
 
     fn open(suite: &TestContainerSuite, fixture: &str) -> Self {
-        assert_valid_fixture_name(fixture);
-        let state_path = suite.fixture_state_path(fixture);
-        let lock_path = suite.fixture_lock_path(fixture);
+        Self::open_split(suite, fixture, fixture)
+    }
+
+    fn open_split(suite: &TestContainerSuite, lock_name: &str, state_name: &str) -> Self {
+        assert_valid_fixture_name(lock_name);
+        assert_valid_fixture_name(state_name);
+        let state_path = suite.fixture_state_path(state_name);
+        let lock_path = suite.fixture_lock_path(lock_name);
         #[cfg(unix)]
         let file = suite
             .directory
@@ -414,8 +441,7 @@ where
 {
     assert_valid_fixture_name(spec.fixture);
     ensure_template_locked_at(
-        suite,
-        spec.fixture,
+        SuiteFixtureLock::acquire_async(suite, spec.fixture).await,
         None::<&fn(String) -> std::future::Ready<Result<bool, String>>>,
         spec,
         actions,
@@ -447,8 +473,7 @@ pub(crate) async fn ensure_template_locked_at<
     Exists,
     ExistsFut,
 >(
-    lock_suite: &TestContainerSuite,
-    lock_key: &str,
+    lock: SuiteFixtureLock,
     reservation: Option<&Exists>,
     spec: TemplateFixtureSpec<'_>,
     actions: TemplateFixtureActions<Check, Build, Cleanup>,
@@ -474,7 +499,6 @@ where
         spec.resource,
         spec.producer_version,
     );
-    let lock = SuiteFixtureLock::acquire_async(lock_suite, lock_key).await;
     let mut owned_on_this_server = false;
     if let Some(state) = lock.load() {
         owned_on_this_server = state.container_identity() == spec.container_identity;
@@ -601,11 +625,6 @@ impl ServerTemplateScope {
             owner,
         }
     }
-
-    /// Lock key of `resource` on this scope's server; see `server_resource_key`.
-    fn resource_key(&self, resource: &str) -> String {
-        server_resource_key(&self.server, resource)
-    }
 }
 
 /// Lock key of a physical database on a server. Quoted identifiers make `Template` and
@@ -642,7 +661,44 @@ pub(crate) async fn lock_server_resource(
     resource: &str,
 ) -> SuiteFixtureLock {
     let lock_suite = TestContainerSuite::with_checkout("aster-test-servers", suite.checkout_arc());
-    SuiteFixtureLock::acquire_async(&lock_suite, &server_resource_key(server, resource)).await
+    acquire_server_resource(&lock_suite, server, resource).await
+}
+
+/// Number of lock files per server that physical database names are hashed onto.
+///
+/// Per-test databases get fresh names every run; one lock file per name would grow without
+/// bound. Names share these shard locks (unrelated names only rarely wait on each other), while
+/// ownership state stays per name and is only written for fixtures. Sharing is deadlock-free
+/// only because Forge never holds two of these locks at once; schema callbacks, which run
+/// under one, are documented not to create or drop other databases.
+#[cfg(any(
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+const SERVER_RESOURCE_LOCK_SHARDS: u64 = 64;
+
+/// Locks the shard of `resource` on `server` and exposes the name's own ownership state.
+#[cfg(any(
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+async fn acquire_server_resource(
+    lock_suite: &TestContainerSuite,
+    server: &str,
+    resource: &str,
+) -> SuiteFixtureLock {
+    let hash = crate::suite::stable_hash(resource.as_bytes());
+    let shard = u64::from_str_radix(&hash, 16).unwrap_or_default() % SERVER_RESOURCE_LOCK_SHARDS;
+    SuiteFixtureLock::acquire_split_async(
+        lock_suite,
+        &format!("{server}-shard-{shard:02}"),
+        &server_resource_key(server, resource),
+    )
+    .await
 }
 
 /// Validates or rebuilds a database template on one server under its physical-name lock.
@@ -744,8 +800,7 @@ where
     // dropped the old, still usable template. Physical locks are never nested, and renames of
     // one logical template serialize on its logical lock.
     let resource = ensure_template_locked_at(
-        &scope.lock_suite,
-        &scope.resource_key(spec.resource),
+        acquire_server_resource(&scope.lock_suite, &scope.server, spec.resource).await,
         Some(&exists),
         spec,
         TemplateFixtureActions {
@@ -755,12 +810,10 @@ where
         },
     )
     .await;
-    if let Some(previous) = previous
-        && previous.resource() != spec.resource
-        && previous.container_identity() == spec.container_identity
-    {
-        drop_owned_template(scope, previous.resource(), spec, &cleanup).await;
-    }
+    // Commit the new template before touching the old one: if this call is cancelled while
+    // the old template is being dropped, the logical record already names the new one, and
+    // the old one is recorded as pending, so the next call finishes its cleanup instead of
+    // mistaking the committed template for an abandoned target.
     logical.publish(&SuiteFixtureState::new(
         spec.fixture,
         spec.container_identity,
@@ -768,6 +821,13 @@ where
         &resource,
         spec.producer_version,
     ));
+    if let Some(previous) = previous
+        && previous.resource() != spec.resource
+        && previous.container_identity() == spec.container_identity
+    {
+        pending.publish(&previous);
+        drop_owned_template(scope, previous.resource(), spec, &cleanup).await;
+    }
     pending.clear();
     resource
 }
@@ -790,8 +850,7 @@ async fn drop_owned_template<Cleanup, CleanupFut>(
     Cleanup: Fn(String) -> CleanupFut,
     CleanupFut: std::future::Future<Output = ()>,
 {
-    let lock =
-        SuiteFixtureLock::acquire_async(&scope.lock_suite, &scope.resource_key(resource)).await;
+    let lock = acquire_server_resource(&scope.lock_suite, &scope.server, resource).await;
     if lock.load().is_some_and(|state| {
         state.fixture() == spec.fixture && state.container_identity() == spec.container_identity
     }) {
@@ -994,8 +1053,7 @@ mod tests {
             async move {
                 let check = move |_: String| std::future::ready(exists.clone());
                 ensure_template_locked_at(
-                    suite,
-                    &key,
+                    SuiteFixtureLock::acquire_async(suite, &key).await,
                     Some(&check),
                     spec,
                     TemplateFixtureActions {
@@ -1045,8 +1103,7 @@ mod tests {
         let started = std::sync::Arc::new(tokio::sync::Notify::new());
         let signal = started.clone();
         let first = ensure_template_locked_at(
-            &suite,
-            &key,
+            SuiteFixtureLock::acquire_async(&suite, &key).await,
             Some(&absent),
             spec,
             TemplateFixtureActions {
@@ -1076,8 +1133,7 @@ mod tests {
             std::future::ready(Ok(true))
         };
         let built = ensure_template_locked_at(
-            &suite,
-            &key,
+            SuiteFixtureLock::acquire_async(&suite, &key).await,
             Some(&must_not_check),
             spec,
             TemplateFixtureActions {
@@ -1098,6 +1154,152 @@ mod tests {
         assert_eq!(checks.load(Ordering::SeqCst), 0);
         assert_eq!(cleanups.load(Ordering::SeqCst), 1);
         SuiteFixtureLock::acquire(&suite, &key).clear();
+    }
+
+    #[cfg(any(
+        feature = "postgres",
+        feature = "postgres-native-tls",
+        feature = "mysql",
+        feature = "mysql-native-tls"
+    ))]
+    #[tokio::test]
+    async fn per_name_locks_share_a_bounded_set_of_lock_files() {
+        use super::{SERVER_RESOURCE_LOCK_SHARDS, acquire_server_resource};
+        let suite = TestContainerSuite::new("forge-server-resource-shards");
+        let server = format!(
+            "shards-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let lock_files = || {
+            std::fs::read_dir(suite.fixture_lock_path("probe").parent().unwrap())
+                .unwrap()
+                .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
+                .filter(|name| {
+                    name.contains(&server)
+                        && std::path::Path::new(name)
+                            .extension()
+                            .is_some_and(|extension| extension == "lock")
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let names = (0..300)
+            .map(|index| format!("db_{index}"))
+            .collect::<Vec<_>>();
+        for name in &names {
+            drop(acquire_server_resource(&suite, &server, name).await);
+        }
+        let created = lock_files();
+        assert!(
+            !created.is_empty()
+                && created.len() <= usize::try_from(SERVER_RESOURCE_LOCK_SHARDS).unwrap(),
+            "300 names must share at most {SERVER_RESOURCE_LOCK_SHARDS} lock files: {}",
+            created.len()
+        );
+
+        // Ownership state stays per name even when two names share a shard.
+        let first = acquire_server_resource(&suite, &server, &names[0]).await;
+        first.publish(&SuiteFixtureState::new(
+            "owner", "server", "v1", &names[0], "v1",
+        ));
+        drop(first);
+        for name in &names[1..] {
+            assert!(
+                acquire_server_resource(&suite, &server, name)
+                    .await
+                    .load()
+                    .is_none()
+            );
+        }
+        let first = acquire_server_resource(&suite, &server, &names[0]).await;
+        assert_eq!(first.load().unwrap().resource(), names[0]);
+        first.clear();
+        for file in created {
+            let _ = std::fs::remove_file(suite.fixture_lock_path("probe").with_file_name(file));
+        }
+    }
+
+    #[cfg(any(
+        feature = "postgres",
+        feature = "postgres-native-tls",
+        feature = "mysql",
+        feature = "mysql-native-tls"
+    ))]
+    #[tokio::test]
+    async fn rename_commits_the_new_template_before_dropping_the_old() {
+        use super::{SchemaFixtureSpec, ServerTemplateScope, ensure_server_template};
+        use futures::FutureExt;
+        use std::sync::Mutex;
+        let suite = TestContainerSuite::new("forge-template-rename-commit");
+        let server = format!("rename-commit-{}", std::process::id());
+        let schema = SchemaFixtureSpec {
+            fixture: "template",
+            resource: "a",
+            fingerprint: "v1",
+            producer_version: "v1",
+        };
+        let scope = ServerTemplateScope::new(&suite, &server, &schema);
+        let spec = |resource| TemplateFixtureSpec {
+            fixture: &scope.owner,
+            resource,
+            container_identity: "server-1",
+            fingerprint: "v1",
+            producer_version: "v1",
+        };
+        let built = Mutex::new(Vec::new());
+        let cleaned = Mutex::new(Vec::new());
+        // `c` exists without ownership state: a rename to it is refused.
+        let exists = |name: String| std::future::ready(Ok::<bool, String>(name == "c"));
+        let call = |resource: &'static str, fail_dropping: Option<&'static str>| {
+            let (built, cleaned) = (&built, &cleaned);
+            ensure_server_template(
+                &scope,
+                spec(resource),
+                TemplateFixtureActions {
+                    is_usable: |_| async { true },
+                    build: move || async move {
+                        built.lock().unwrap().push(resource);
+                        resource.to_owned()
+                    },
+                    cleanup: move |name: String| {
+                        // Simulates a cancellation while the old template is being dropped.
+                        assert_ne!(Some(name.as_str()), fail_dropping, "interrupted drop");
+                        cleaned.lock().unwrap().push(name);
+                        async {}
+                    },
+                },
+                exists,
+            )
+        };
+
+        assert_eq!(call("a", None).await, "a");
+        let interrupted = std::panic::AssertUnwindSafe(call("b", Some("a")))
+            .catch_unwind()
+            .await;
+        assert!(interrupted.is_err());
+        cleaned.lock().unwrap().clear();
+
+        // `b` is committed even though dropping `a` was interrupted. A later rename to `c`
+        // finishes dropping `a`, and when `c` is refused, the committed `b` is still intact
+        // (it was never mistaken for an abandoned target).
+        let refused = std::panic::AssertUnwindSafe(call("c", None))
+            .catch_unwind()
+            .await;
+        assert!(refused.is_err(), "the rename to an unowned `c` is refused");
+        assert_eq!(*built.lock().unwrap(), vec!["a", "b"]);
+        let cleaned = cleaned.lock().unwrap().clone();
+        assert!(
+            cleaned.contains(&"a".to_owned()),
+            "the old template is dropped: {cleaned:?}"
+        );
+        assert!(
+            !cleaned.contains(&"b".to_owned()),
+            "the committed template survives: {cleaned:?}"
+        );
     }
 
     #[tokio::test]

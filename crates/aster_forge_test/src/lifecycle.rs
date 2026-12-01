@@ -644,6 +644,59 @@ where
     (container, ports, name)
 }
 
+/// Bounded capture of an exec's output: stdout up to a cap (the result), plus the true last
+/// bytes of stdout and stderr for a failure report, even when stdout outgrew the cap.
+#[cfg(test)]
+struct BoundedExecOutput {
+    limit: usize,
+    tail: usize,
+    stdout: Vec<u8>,
+    stdout_truncated: bool,
+    stdout_tail: std::collections::VecDeque<u8>,
+    stderr_tail: std::collections::VecDeque<u8>,
+}
+
+#[cfg(test)]
+impl BoundedExecOutput {
+    fn new(limit: usize, tail: usize) -> Self {
+        Self {
+            limit,
+            tail,
+            stdout: Vec::new(),
+            stdout_truncated: false,
+            stdout_tail: std::collections::VecDeque::new(),
+            stderr_tail: std::collections::VecDeque::new(),
+        }
+    }
+
+    fn push_stdout(&mut self, message: &[u8]) {
+        let room = self.limit.saturating_sub(self.stdout.len());
+        self.stdout_truncated |= message.len() > room;
+        self.stdout
+            .extend_from_slice(&message[..message.len().min(room)]);
+        Self::keep_tail(&mut self.stdout_tail, message, self.tail);
+    }
+
+    fn push_stderr(&mut self, message: &[u8]) {
+        Self::keep_tail(&mut self.stderr_tail, message, self.tail);
+    }
+
+    fn keep_tail(tail: &mut std::collections::VecDeque<u8>, message: &[u8], limit: usize) {
+        // Only the last `limit` bytes of a large message can survive.
+        tail.extend(&message[message.len().saturating_sub(limit)..]);
+        let excess = tail.len().saturating_sub(limit);
+        tail.drain(..excess);
+    }
+
+    fn stdout_tail(&self) -> String {
+        String::from_utf8_lossy(&self.stdout_tail.iter().copied().collect::<Vec<_>>()).into_owned()
+    }
+
+    fn stderr_tail(&self) -> String {
+        String::from_utf8_lossy(&self.stderr_tail.iter().copied().collect::<Vec<_>>()).into_owned()
+    }
+}
+
 /// Runs `cmd` in a container and returns its stdout; test support for inspecting a container.
 ///
 /// # Panics
@@ -679,42 +732,31 @@ pub(crate) async fn exec_stdout(container: &str, cmd: &[&str]) -> String {
     };
     // Both streams are bounded: stdout is the result but capped, and only tails of both feed
     // a failure report.
-    let (mut stdout, mut stderr) = (Vec::new(), std::collections::VecDeque::new());
-    let mut stdout_truncated = false;
+    let mut captured = BoundedExecOutput::new(STDOUT_LIMIT_BYTES, TAIL_BYTES);
     while let Some(chunk) = output.next().await {
         match chunk.expect("exec output should stream") {
-            LogOutput::StdOut { message } => {
-                let room = STDOUT_LIMIT_BYTES.saturating_sub(stdout.len());
-                stdout_truncated |= message.len() > room;
-                stdout.extend_from_slice(&message[..message.len().min(room)]);
-            }
-            LogOutput::StdErr { message } => {
-                stderr.extend(message.iter().copied());
-                let excess = stderr.len().saturating_sub(TAIL_BYTES);
-                stderr.drain(..excess);
-            }
+            LogOutput::StdOut { message } => captured.push_stdout(&message),
+            LogOutput::StdErr { message } => captured.push_stderr(&message),
             _ => {}
         }
     }
-    let stderr = stderr.into_iter().collect::<Vec<_>>();
     let exit_code = docker
         .inspect_exec(&exec.id)
         .await
         .expect("exec should be inspectable")
         .exit_code;
-    let stdout_tail = &stdout[stdout.len().saturating_sub(TAIL_BYTES)..];
     assert_eq!(
         exit_code,
         Some(0),
         "{cmd:?} failed in {container}; stdout tail: {}; stderr tail: {}",
-        String::from_utf8_lossy(stdout_tail),
-        String::from_utf8_lossy(&stderr)
+        captured.stdout_tail(),
+        captured.stderr_tail()
     );
     assert!(
-        !stdout_truncated,
+        !captured.stdout_truncated,
         "{cmd:?} wrote more than {STDOUT_LIMIT_BYTES} bytes to stdout"
     );
-    String::from_utf8(stdout).expect("exec output should be UTF-8")
+    String::from_utf8(captured.stdout).expect("exec output should be UTF-8")
 }
 
 #[cfg(any(
@@ -809,39 +851,64 @@ impl Drop for DedicatedContainer {
     fn drop(&mut self) {
         let id = std::mem::take(&mut self.id);
         let registry_files = std::mem::take(&mut self.registry_files);
+        let removal_id = id.clone();
         let removal = std::thread::Builder::new().spawn(move || {
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-            else {
-                return;
-            };
-            runtime.block_on(async {
-                if let Err(error) = remove_container(&docker_client(), &id).await {
-                    tracing::warn!(container = %id, %error, "failed to remove dedicated test container");
-                }
-            });
+                .map_err(|error| format!("could not build a removal runtime: {error}"))?;
+            runtime
+                .block_on(remove_container(&docker_client(), &removal_id))
+                .map_err(|error| error.to_string())
         });
-        match removal {
-            Ok(removal) => {
-                if removal.join().is_err() {
-                    tracing::warn!("dedicated test container removal thread panicked");
-                }
-            }
-            Err(error) => {
-                tracing::warn!(%error, "failed to spawn dedicated test container removal");
-            }
-        }
-        // The last handle is gone, so nothing can still hold this instance's registry lock;
-        // its files would otherwise accumulate, one pair per dedicated start.
-        for file in registry_files {
-            if let Err(error) = std::fs::remove_file(&file)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(file = %file.display(), %error, "failed to remove dedicated registry file");
-            }
+        settle_dedicated_removal(&id, removal, registry_files);
+    }
+}
+
+/// Releases a dedicated container's registry files only after its removal is confirmed.
+///
+/// A missing container counts as removed (see `remove_container`). When the removal failed,
+/// could not start, or panicked, the container may still exist and its registry still
+/// describes the databases on it, so the files stay; the container itself is still found by
+/// its labels and reclaimed once its owner PID is gone.
+#[cfg(any(
+    feature = "redis",
+    feature = "redis-native-tls",
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+fn settle_dedicated_removal(
+    id: &str,
+    removal: std::io::Result<std::thread::JoinHandle<Result<(), String>>>,
+    registry_files: Vec<std::path::PathBuf>,
+) -> bool {
+    let outcome = match removal {
+        Ok(removal) => removal
+            .join()
+            .unwrap_or_else(|_| Err("the removal thread panicked".to_owned())),
+        Err(error) => Err(format!("could not spawn the removal thread: {error}")),
+    };
+    if let Err(error) = outcome {
+        tracing::warn!(
+            container = %id,
+            %error,
+            kept = ?registry_files,
+            "failed to remove dedicated test container; keeping its registry files"
+        );
+        return false;
+    }
+    // The last handle is gone and so is the container, so nothing can still hold this
+    // instance's registry lock; its files would otherwise accumulate, one pair per start.
+    for file in registry_files {
+        if let Err(error) = std::fs::remove_file(&file)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(file = %file.display(), %error, "failed to remove dedicated registry file");
         }
     }
+    true
 }
 
 /// Waits until `probe` passes against `ports`, bounding each attempt.
@@ -1774,6 +1841,88 @@ mod tests {
     use crate::suite::CheckoutIdentity;
     use std::time::Duration;
 
+    #[cfg(any(
+        feature = "redis",
+        feature = "redis-native-tls",
+        feature = "postgres",
+        feature = "postgres-native-tls",
+        feature = "mysql",
+        feature = "mysql-native-tls"
+    ))]
+    fn registry_files(name: &str) -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
+        let directory = std::env::temp_dir().join(format!(
+            "aster-forge-dedicated-settle-{name}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let files = ["registry.lock", "registry.json"]
+            .iter()
+            .map(|file| directory.join(file))
+            .collect::<Vec<_>>();
+        for file in &files {
+            std::fs::write(file, b"{}").unwrap();
+        }
+        (directory, files)
+    }
+
+    #[cfg(any(
+        feature = "redis",
+        feature = "redis-native-tls",
+        feature = "postgres",
+        feature = "postgres-native-tls",
+        feature = "mysql",
+        feature = "mysql-native-tls"
+    ))]
+    fn settle(
+        name: &str,
+        removal: std::io::Result<std::thread::JoinHandle<Result<(), String>>>,
+    ) -> (bool, bool) {
+        let (directory, files) = registry_files(name);
+        let settled = super::settle_dedicated_removal(name, removal, files.clone());
+        let kept = files.iter().all(|file| file.exists());
+        std::fs::remove_dir_all(directory).unwrap();
+        (settled, kept)
+    }
+
+    #[cfg(any(
+        feature = "redis",
+        feature = "redis-native-tls",
+        feature = "postgres",
+        feature = "postgres-native-tls",
+        feature = "mysql",
+        feature = "mysql-native-tls"
+    ))]
+    #[test]
+    fn dedicated_registry_files_go_only_after_a_confirmed_removal() {
+        // Removed, or already gone (`remove_container` maps a 404 to Ok).
+        let removed = std::thread::spawn(|| Ok(()));
+        assert_eq!(settle("removed", Ok(removed)), (true, false));
+        let failed = std::thread::spawn(|| Err("daemon refused".to_owned()));
+        assert_eq!(settle("failed", Ok(failed)), (false, true));
+        let spawn_failed = Err(std::io::Error::other("no threads left"));
+        assert_eq!(settle("spawn", spawn_failed), (false, true));
+        let panicked = std::thread::spawn(|| -> Result<(), String> { panic!("removal panicked") });
+        assert_eq!(settle("panicked", Ok(panicked)), (false, true));
+    }
+
+    #[test]
+    fn exec_output_keeps_the_real_stdout_tail_past_the_cap() {
+        let mut output = super::BoundedExecOutput::new(8, 4);
+        output.push_stdout(b"0123");
+        output.push_stdout(b"456789abc");
+        output.push_stdout(b"de");
+        output.push_stderr(b"warn-");
+        output.push_stderr(b"fatal");
+        assert_eq!(output.stdout, b"01234567", "the result stays capped");
+        assert!(output.stdout_truncated);
+        assert_eq!(
+            output.stdout_tail(),
+            "bcde",
+            "the tail is the last bytes written"
+        );
+        assert_eq!(output.stderr_tail(), "atal");
+    }
+
     const NOW: u64 = 1_000_000;
     const TTL: Duration = Duration::from_hours(24);
 
@@ -2012,6 +2161,15 @@ mod docker_tests {
         CreateContainerOptionsBuilder, ListContainersOptionsBuilder, StopContainerOptionsBuilder,
     };
     use testcontainers::{GenericImage, runners::AsyncRunner};
+
+    #[tokio::test]
+    async fn removing_an_already_gone_container_counts_as_removed() {
+        // A name no container can have: the daemon answers 404, which is success.
+        let missing = format!("aster-forge-test-never-created-{}", unique_id());
+        super::remove_container(&docker_client(), &missing)
+            .await
+            .expect("a missing container is already removed");
+    }
 
     /// Random-looking id unique across processes and across parallel tests of one process.
     ///

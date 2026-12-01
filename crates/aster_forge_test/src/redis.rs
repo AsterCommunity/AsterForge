@@ -80,8 +80,11 @@ impl AuthenticatedRedisTestContainer {
 impl RedisTestContainer {
     /// Starts (or reuses) the checkout's shared Redis container once it answers `PING`.
     ///
-    /// A reused container that is stopped, lost its port mapping, or does not answer is
-    /// recreated; see the crate documentation for the lifecycle contract.
+    /// A reused container that is stopped or lost its port mapping is restarted in place
+    /// (keeping its data) while test processes are registered on it, and recreated when none
+    /// are. A running container that does not answer is recreated only without registered
+    /// processes; otherwise startup panics and names them. See the crate documentation for
+    /// the lifecycle contract.
     ///
     /// # Panics
     ///

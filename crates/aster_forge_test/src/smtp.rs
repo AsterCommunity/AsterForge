@@ -24,8 +24,10 @@ pub struct SmtpTestContainer {
 
 impl SmtpTestContainer {
     /// Starts or reuses the suite's Mailpit container once both SMTP and the HTTP API are
-    /// ready. A reused container that is stopped, lost a port mapping, or does not answer is
-    /// recreated.
+    /// ready. A reused container that is stopped or lost a port mapping is restarted in place
+    /// while test processes are registered on it, and recreated when none are. A running
+    /// container that does not answer is recreated only without registered processes;
+    /// otherwise startup panics and names them.
     ///
     /// # Panics
     ///

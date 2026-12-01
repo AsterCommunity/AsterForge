@@ -565,6 +565,65 @@ async fn shared_handle_cleanup_never_drops_a_same_name_successor() {
 }
 
 #[tokio::test]
+async fn an_unfinished_build_reservation_survives_plain_creates_and_stale_cleanups() {
+    use aster_forge_test::fixture::SchemaFixtureSpec;
+    let owner =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-building-owner")).await;
+    let other =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-building-other")).await;
+    let resource = unique_database_name("building");
+    let fixture = format!("building-template-{}", std::process::id());
+    let spec = SchemaFixtureSpec {
+        fixture: &fixture,
+        resource: &resource,
+        fingerprint: "schema-v1",
+        producer_version: "producer-v1",
+    };
+    let drop_raw = || async {
+        let admin = sea_orm::Database::connect(owner.admin_url()).await.unwrap();
+        admin
+            .execute_unprepared(&format!("DROP DATABASE \"{resource}\" WITH (FORCE)"))
+            .await
+            .unwrap();
+        admin.close().await.unwrap();
+    };
+
+    // A handle from an earlier life of the name, whose database is already gone.
+    let stale = other.create_shared_database(&resource).await;
+    drop_raw().await;
+
+    // A build interrupted after its reservation, before the database is committed: the
+    // reservation stays and the database is absent (as if the build died before CREATE).
+    let interrupted = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+        owner.ensure_schema_template(spec, |_| async {
+            panic!("interrupted build");
+        }),
+    ))
+    .await;
+    assert!(interrupted.is_err());
+    drop_raw().await;
+
+    // The stale handle's cleanup finds the name gone and must not void the reservation.
+    stale.cleanup().await;
+    // A plain create must not take the reserved name either.
+    let takeover = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+        other.create_shared_database(&resource),
+    ))
+    .await;
+    let reason = takeover
+        .err()
+        .and_then(|panic| panic.downcast::<String>().ok())
+        .expect("a plain create of a reserved name must panic");
+    assert!(reason.contains("in-progress"), "{reason}");
+    assert!(!database_exists(owner.admin_url(), &resource).await);
+
+    // The owner's retry still finishes its build.
+    owner.ensure_schema_template(spec, |_| async {}).await;
+    assert!(database_exists(owner.admin_url(), &resource).await);
+    owner.drop_shared_database(&resource).await;
+}
+
+#[tokio::test]
 async fn per_test_database_cannot_take_over_a_fixture_name() {
     use aster_forge_test::fixture::SchemaFixtureSpec;
     let owner =
