@@ -13,7 +13,6 @@ use crate::registry::{Kind, REGISTRY_DATABASE, Registry};
 use crate::suite::TestContainerSuite;
 use sea_orm::{DatabaseConnection, DbBackend};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Table-definition cache of the `MySQL` test server.
 ///
@@ -46,7 +45,9 @@ pub struct MysqlTestDatabase {
     kind: Kind,
     instance: String,
     registry: Registry,
-    cleaned: AtomicBool,
+    /// Whether `cleanup` completed; held across a cleanup so concurrent calls wait for it,
+    /// and set only on success so a cancelled or failed cleanup can be retried.
+    cleaned: tokio::sync::Mutex<bool>,
     _dedicated: Option<Arc<DedicatedContainer>>,
 }
 
@@ -202,10 +203,8 @@ impl MysqlTestContainer {
 
     async fn create(&self, name: &str, kind: Kind) -> MysqlTestDatabase {
         assert_valid_database_name(name);
-        let instance = self
-            .registry
-            .create(name, kind, self.suite.name(), None)
-            .await;
+        // Boxed: the create state machine is large, and callers keep it in their own futures.
+        let instance = Box::pin(self.registry.create(name, kind, self.suite.name(), None)).await;
         MysqlTestDatabase {
             name: name.to_owned(),
             url: self.database_url(name),
@@ -213,7 +212,7 @@ impl MysqlTestContainer {
             kind,
             instance,
             registry: self.registry.clone(),
-            cleaned: AtomicBool::new(false),
+            cleaned: tokio::sync::Mutex::new(false),
             _dedicated: self.dedicated.clone(),
         }
     }
@@ -241,14 +240,15 @@ impl MysqlTestDatabase {
         connect_with_retry(&self.url, "MySQL").await
     }
 
-    /// Drops this database. Calling it again, or after the name was dropped and created anew,
-    /// does nothing.
+    /// Drops this database. Once it succeeded, calling it again (or after the name was dropped
+    /// and created anew) does nothing; after a failure or cancellation it retries.
     ///
     /// # Panics
     ///
     /// Panics when the registry or the drop fails.
     pub async fn cleanup(&self) {
-        if self.cleaned.swap(true, Ordering::SeqCst) {
+        let mut cleaned = self.cleaned.lock().await;
+        if *cleaned {
             return;
         }
         match self.kind {
@@ -259,6 +259,7 @@ impl MysqlTestDatabase {
                     .await;
             }
         }
+        *cleaned = true;
     }
 }
 

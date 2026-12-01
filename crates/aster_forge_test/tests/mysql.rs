@@ -72,6 +72,11 @@ async fn panics_with<F: std::future::Future>(future: F) -> String {
         Err(payload) => payload
             .downcast::<String>()
             .map(|message| *message)
+            .or_else(|payload| {
+                payload
+                    .downcast::<&str>()
+                    .map(|message| (*message).to_owned())
+            })
             .unwrap_or_default(),
     }
 }
@@ -145,6 +150,8 @@ async fn start_drops_what_gone_processes_left() {
     let suite = TestContainerSuite::new("forge-test-mysql-sweep");
     let container = MysqlTestContainer::start(&suite).await;
     let orphan = unique("orphan");
+    // The database first: a concurrent start may reap the row as soon as it exists.
+    sql(container.root_url(), &format!("CREATE DATABASE `{orphan}`")).await;
     sql(
         &container.database_url("aster_forge_test_registry"),
         &format!(
@@ -153,7 +160,6 @@ async fn start_drops_what_gone_processes_left() {
         ),
     )
     .await;
-    sql(container.root_url(), &format!("CREATE DATABASE `{orphan}`")).await;
     let live = container.create_database(&unique("live")).await;
 
     let _restarted = MysqlTestContainer::start(&suite).await;

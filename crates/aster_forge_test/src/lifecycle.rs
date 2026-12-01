@@ -63,9 +63,9 @@ const LABEL_SLOT: &str = forge_test_label!("slot");
 const LABEL_PARTITION: &str = forge_test_label!("partition");
 /// Name generation of a shared container within its slot.
 const LABEL_GENERATION: &str = forge_test_label!("generation");
-/// Hash of the lifecycle state directory that coordinates a container. Processes with another
-/// temp directory cannot see its lock or registrations, so they never reuse, reclaim, or remove
-/// it.
+/// Hash of the coordination domain of a container: the lifecycle state directory plus the
+/// Docker host (see `state_dir_id`). Processes of another domain cannot see its lock or users,
+/// so they never reuse, reclaim, or remove it.
 const LABEL_STATE_DIR: &str = forge_test_label!("state-dir");
 /// Lease token of the process owning a dedicated container; a live owner protects it.
 const LABEL_OWNER: &str = forge_test_label!("owner");
@@ -494,8 +494,8 @@ where
             lifecycle_directory().describe(&lock.state_file)
         ),
     };
-    state.prune_dead_users();
     let now = unix_now();
+    state.prune_dead_users(now);
     if now.abs_diff(state.last_reclaim_unix_secs) >= RECLAIM_INTERVAL_SECS {
         reclaim_stale(
             &docker,
@@ -1394,7 +1394,14 @@ async fn reclaim_shared_candidate(
         }
     }
     let state = match lock.load() {
-        LoadedState::Present(state) => Some(state),
+        LoadedState::Present(mut state) => {
+            if state.prune_dead_users(unix_now())
+                && let Err(error) = lock.try_save(&state)
+            {
+                tracing::warn!(container = %candidate.name, %error, "failed to save pruned test container users");
+            }
+            Some(state)
+        }
         LoadedState::Missing => None,
         // Unknown users: keep the container rather than guess.
         LoadedState::Corrupt => return,
@@ -1479,15 +1486,7 @@ fn is_not_found(error: &DockerError) -> bool {
 /// plain HTTP), with `key.pem`, `cert.pem`, and `ca.pem` from `DOCKER_CERT_PATH`.
 fn docker_client() -> Docker {
     const TIMEOUT_SECS: u64 = 120;
-    let host = configured_docker_host(std::env::var("DOCKER_HOST").ok())
-        .or_else(default_docker_socket)
-        .unwrap_or_else(|| {
-            if cfg!(windows) {
-                "npipe:////./pipe/docker_engine".to_owned()
-            } else {
-                "unix:///var/run/docker.sock".to_owned()
-            }
-        });
+    let host = docker_host();
     assert!(
         daemon_shares_loopback(&host),
         "Docker host {host} is remote: test containers publish their ports on the daemon's \
@@ -1523,6 +1522,19 @@ fn docker_client() -> Docker {
         }
     };
     connected.unwrap_or_else(|error| panic!("failed to connect to Docker at {host}: {error}"))
+}
+
+/// The Docker host this process talks to, resolved like testcontainers does.
+fn docker_host() -> String {
+    configured_docker_host(std::env::var("DOCKER_HOST").ok())
+        .or_else(default_docker_socket)
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                "npipe:////./pipe/docker_engine".to_owned()
+            } else {
+                "unix:///var/run/docker.sock".to_owned()
+            }
+        })
 }
 
 /// The `DOCKER_HOST` override, if any.
@@ -1609,9 +1621,25 @@ fn unix_now() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
-/// Stable id of this process's lifecycle state directory.
+/// Stable id of this process's coordination domain: its lifecycle state directory and the
+/// Docker host it talks to.
+///
+/// Processes share slot locks, state, and containers only within one domain. Two daemons used
+/// from one checkout (through different `DOCKER_HOST`s) therefore never share a slot's state:
+/// otherwise a failed create on one daemon would advance the generation of the other's slot.
 fn state_dir_id() -> String {
-    stable_hash(lifecycle_directory().path.as_os_str().as_encoded_bytes())
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| {
+        let mut domain = lifecycle_directory()
+            .path
+            .as_os_str()
+            .as_encoded_bytes()
+            .to_vec();
+        domain.push(b'|');
+        domain.extend_from_slice(docker_host().as_bytes());
+        stable_hash(&domain)
+    })
+    .clone()
 }
 
 fn owner_uid() -> String {
@@ -1649,8 +1677,18 @@ impl LifecycleState {
         self.last_used_unix_secs = now;
     }
 
-    fn prune_dead_users(&mut self) {
+    /// Drops users whose processes are gone. When any were found, the container was in use
+    /// until about now, so idle time restarts here instead of at their registration: a
+    /// process that used a container for longer than the idle threshold does not leave it
+    /// immediately reclaimable when it exits. Returns whether anything changed.
+    fn prune_dead_users(&mut self, now: u64) -> bool {
+        let before = self.users.len();
         self.users.retain(|user| crate::lease::is_alive(user));
+        let pruned = self.users.len() != before;
+        if pruned {
+            self.last_used_unix_secs = self.last_used_unix_secs.max(now);
+        }
+        pruned
     }
 
     fn live_users(&self) -> Vec<String> {
@@ -2155,8 +2193,16 @@ mod tests {
         // A token whose lease file does not exist belongs to no live process.
         state.users.push("0".repeat(32));
         assert_eq!(state.live_users(), vec![me.to_owned()]);
-        state.prune_dead_users();
+        // Finding a gone user restarts idle time: it used the container until about now.
+        assert!(state.prune_dead_users(1_000));
         assert_eq!(state.users, vec![me.to_owned()]);
+        assert_eq!(state.last_used_unix_secs, 1_000);
+        // Nothing to prune: last use stays where it is, and never moves backwards.
+        assert!(!state.prune_dead_users(2_000));
+        assert_eq!(state.last_used_unix_secs, 1_000);
+        state.users.push("0".repeat(32));
+        assert!(state.prune_dead_users(500));
+        assert_eq!(state.last_used_unix_secs, 1_000);
     }
 }
 

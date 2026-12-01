@@ -84,6 +84,14 @@ async fn registry_row(
 /// Plants what a process that died mid-operation leaves behind: a row held by a gone token,
 /// with or without the database itself.
 async fn plant_orphan(container: &PostgresTestContainer, name: &str, kind: &str, database: bool) {
+    // The database first: a concurrent start may reap the row as soon as it exists.
+    if database {
+        sql(
+            container.admin_url(),
+            &format!("CREATE DATABASE \"{name}\""),
+        )
+        .await;
+    }
     sql(
         &url_of(container, "aster_forge_test_registry"),
         &format!(
@@ -92,13 +100,6 @@ async fn plant_orphan(container: &PostgresTestContainer, name: &str, kind: &str,
         ),
     )
     .await;
-    if database {
-        sql(
-            container.admin_url(),
-            &format!("CREATE DATABASE \"{name}\""),
-        )
-        .await;
-    }
 }
 
 fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
@@ -445,6 +446,12 @@ async fn a_half_built_template_of_a_gone_process_is_rebuilt() {
     let suite = TestContainerSuite::new("forge-test-pg-half-built");
     let container = PostgresTestContainer::start(&suite).await;
     let resource = unique("half_built");
+    // The database first: a concurrent start may reap the row as soon as it exists.
+    sql(
+        container.admin_url(),
+        &format!("CREATE DATABASE \"{resource}\""),
+    )
+    .await;
     sql(
         &url_of(&container, "aster_forge_test_registry"),
         &format!(
@@ -452,11 +459,6 @@ async fn a_half_built_template_of_a_gone_process_is_rebuilt() {
              VALUES ('{resource}', 'template', 'forge-test-pg-half-built', \
              'forge-test-pg-half-built/half', 'stale', '{GONE}', '{GONE}')"
         ),
-    )
-    .await;
-    sql(
-        container.admin_url(),
-        &format!("CREATE DATABASE \"{resource}\""),
     )
     .await;
 
@@ -569,4 +571,18 @@ async fn a_dedicated_server_is_separate_and_outlives_its_database_handles() {
         "the shared server's database is untouched"
     );
     on_shared.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_cancelled_cleanup_can_be_retried() {
+    let container =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-pg-retry-cleanup")).await;
+    let database = container.create_database(&unique("retry_cleanup")).await;
+    // Cancelled at its first await point, before anything was dropped.
+    let cancelled = tokio::time::timeout(std::time::Duration::ZERO, database.cleanup()).await;
+    assert!(cancelled.is_err());
+    assert!(exists(&container, database.name()).await);
+    database.cleanup().await;
+    assert!(!exists(&container, database.name()).await);
+    assert!(registry_row(&container, database.name()).await.is_none());
 }
