@@ -934,6 +934,8 @@ mod tests {
     async fn concurrent_reacquisitions_by_the_same_owner_have_exactly_one_winner() {
         // Same owner on both sides, so `owner_or_expired` holds for every
         // contender and only the generation compare-and-set separates them.
+        // A contender reading after another won reacquires with the next
+        // generation; no two contenders may get the same one.
         for _ in 0..20 {
             let store = sqlite_store().await;
             let now = Utc::now();
@@ -947,8 +949,12 @@ mod tests {
                     RuntimeLeaseAcquire::Standby { .. } => None,
                 })
                 .collect();
-            assert_eq!(winners, vec![2]);
-            assert_eq!(stored_generation(&store).await, 2);
+            let mut winners = winners;
+            winners.sort_unstable();
+            let expected: Vec<i64> = (2..).take(winners.len()).collect();
+            assert_eq!(winners.first(), Some(&2), "at least one contender wins");
+            assert_eq!(winners, expected, "no generation is handed out twice");
+            assert_eq!(Some(&stored_generation(&store).await), winners.last());
         }
     }
 

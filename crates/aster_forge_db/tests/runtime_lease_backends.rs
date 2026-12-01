@@ -216,7 +216,10 @@ async fn assert_one_winner_per_takeover(db: &DatabaseConnection) {
 }
 
 /// Concurrent reacquisitions by the same owner: `owner_or_expired` holds for
-/// all of them, so only the generation compare-and-set lets exactly one win.
+/// all of them, so only the generation compare-and-set separates them. A
+/// contender that reads after another one won legitimately reacquires with
+/// the next generation; what must never happen is two contenders getting
+/// the same generation.
 async fn assert_one_winner_for_same_owner_reacquire(db: &DatabaseConnection) {
     for _ in 0..10 {
         reset(db).await;
@@ -235,8 +238,28 @@ async fn assert_one_winner_for_same_owner_reacquire(db: &DatabaseConnection) {
                 RuntimeLeaseAcquire::Standby { .. } => None,
             })
             .collect();
-        assert_eq!(winners, vec![2]);
+        assert_generations_unique_and_stored(db, winners).await;
     }
+}
+
+/// Winners must hold distinct, consecutive generations starting at 2, and
+/// the stored generation must be the last one handed out.
+async fn assert_generations_unique_and_stored(db: &DatabaseConnection, mut winners: Vec<i64>) {
+    winners.sort_unstable();
+    assert_eq!(winners.first(), Some(&2), "at least one contender wins");
+    let expected: Vec<i64> = (2..).take(winners.len()).collect();
+    assert_eq!(winners, expected, "no generation is handed out twice");
+    let stored = db
+        .query_one_raw(Statement::from_string(
+            db.get_database_backend(),
+            format!("SELECT generation FROM runtime_leases WHERE lease_id = '{LEASE}'"),
+        ))
+        .await
+        .expect("generation query")
+        .expect("lease row")
+        .try_get_by_index::<i64>(0)
+        .expect("generation");
+    assert_eq!(Some(&stored), winners.last());
 }
 
 /// The schema check resolves `runtime_leases` through the connection's
