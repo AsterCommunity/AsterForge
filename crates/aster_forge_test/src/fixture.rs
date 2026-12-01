@@ -419,7 +419,14 @@ where
     CleanupFut: std::future::Future<Output = ()>,
 {
     assert_valid_fixture_name(spec.fixture);
-    ensure_template_locked_at(suite, spec.fixture, false, spec, actions).await
+    ensure_template_locked_at(
+        suite,
+        spec.fixture,
+        None::<&fn(String) -> std::future::Ready<Result<bool, String>>>,
+        spec,
+        actions,
+    )
+    .await
 }
 
 /// [`ensure_template_locked`] with an explicit lock scope.
@@ -431,6 +438,11 @@ where
 ///
 /// # Panics
 /// Panics on an ownership conflict, corrupt state, or failed lock/state filesystem operations.
+///
+/// `reservation` turns on the server-scoped ownership protocol. It reports whether a database
+/// with the resource name exists (through an admin connection, not connectability); a build
+/// without a matching ownership record fails when the database exists or its existence cannot
+/// be verified, and an ownership record is published before the database is touched.
 pub(crate) async fn ensure_template_locked_at<
     Check,
     CheckFut,
@@ -438,10 +450,12 @@ pub(crate) async fn ensure_template_locked_at<
     BuildFut,
     Cleanup,
     CleanupFut,
+    Exists,
+    ExistsFut,
 >(
     lock_suite: &TestContainerSuite,
     lock_key: &str,
-    reserve_while_building: bool,
+    reservation: Option<&Exists>,
     spec: TemplateFixtureSpec<'_>,
     actions: TemplateFixtureActions<Check, Build, Cleanup>,
 ) -> String
@@ -452,6 +466,8 @@ where
     BuildFut: std::future::Future<Output = String>,
     Cleanup: Fn(String) -> CleanupFut,
     CleanupFut: std::future::Future<Output = ()>,
+    Exists: Fn(String) -> ExistsFut,
+    ExistsFut: std::future::Future<Output = Result<bool, String>>,
 {
     assert_ne!(
         spec.fingerprint, BUILDING_FINGERPRINT,
@@ -494,19 +510,32 @@ where
         {
             (actions.cleanup)(state.resource().to_owned()).await;
         }
-        lock.clear();
+        // With a reservation the building record below replaces this state, so the ownership
+        // record is never absent while the database still exists.
+        if reservation.is_none() {
+            lock.clear();
+        }
     }
-    if reserve_while_building {
+    if let Some(exists) = reservation {
         // Without an ownership record on this server, an existing database is not ours to
         // drop: another suite may have created it, for example with `create_shared_database`.
-        assert!(
-            owned_on_this_server || !(actions.is_usable)(spec.resource.to_owned()).await,
-            "database {} already exists on this server without fixture ownership state; another \
-             suite may own it, so fixture {:?} must use a different resource name (or drop the \
-             database explicitly)",
-            spec.resource,
-            spec.fixture
-        );
+        // A failed or timed-out check is not "absent": it stops the build before any DROP.
+        if !owned_on_this_server {
+            match exists(spec.resource.to_owned()).await {
+                Ok(false) => {}
+                Ok(true) => panic!(
+                    "database {} already exists on this server without fixture ownership state; \
+                     another suite may own it, so fixture {:?} must use a different resource \
+                     name (or drop the database explicitly)",
+                    spec.resource, spec.fixture
+                ),
+                Err(error) => panic!(
+                    "could not verify whether database {} exists ({error}); refusing to build \
+                     fixture {:?} over it",
+                    spec.resource, spec.fixture
+                ),
+            }
+        }
         // Record ownership before touching the database: if this build is cancelled, the owner
         // can retry while any other fixture still gets a conflict instead of dropping it.
         lock.publish(&SuiteFixtureState::new(
@@ -608,12 +637,24 @@ impl ServerTemplateScope {
     feature = "mysql",
     feature = "mysql-native-tls"
 ))]
-pub(crate) async fn ensure_server_template<Check, CheckFut, Build, BuildFut, Cleanup, CleanupFut>(
+pub(crate) async fn ensure_server_template<
+    Check,
+    CheckFut,
+    Build,
+    BuildFut,
+    Cleanup,
+    CleanupFut,
+    Exists,
+    ExistsFut,
+>(
     scope: &ServerTemplateScope,
     spec: TemplateFixtureSpec<'_>,
     actions: TemplateFixtureActions<Check, Build, Cleanup>,
+    exists: Exists,
 ) -> String
 where
+    Exists: Fn(String) -> ExistsFut,
+    ExistsFut: std::future::Future<Output = Result<bool, String>>,
     Check: Fn(String) -> CheckFut,
     CheckFut: std::future::Future<Output = bool>,
     Build: FnOnce() -> BuildFut,
@@ -672,7 +713,7 @@ where
     let resource = ensure_template_locked_at(
         &scope.lock_suite,
         &scope.resource_key(spec.resource),
-        true,
+        Some(&exists),
         spec,
         TemplateFixtureActions {
             is_usable,
@@ -897,6 +938,64 @@ mod tests {
         assert_eq!(builds.load(Ordering::SeqCst), 2);
         SuiteFixtureLock::acquire(&suite, &fixture).clear();
     }
+    #[tokio::test]
+    async fn reservation_refuses_unverifiable_or_unowned_databases_before_any_cleanup() {
+        use super::ensure_template_locked_at;
+        use futures::FutureExt;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let suite = TestContainerSuite::new("forge-template-reservation-test");
+        let key = format!("reserved-{}", std::process::id());
+        SuiteFixtureLock::acquire(&suite, &key).clear();
+        let spec = TemplateFixtureSpec {
+            fixture: "suite-a/template",
+            resource: "candidate",
+            container_identity: "server-1",
+            fingerprint: "v1",
+            producer_version: "v1",
+        };
+        let cleanups = AtomicUsize::new(0);
+        let attempt = |exists: Result<bool, String>| {
+            let cleanups = &cleanups;
+            let suite = &suite;
+            let key = key.clone();
+            async move {
+                let check = move |_: String| std::future::ready(exists.clone());
+                ensure_template_locked_at(
+                    suite,
+                    &key,
+                    Some(&check),
+                    spec,
+                    TemplateFixtureActions {
+                        is_usable: |_| async { true },
+                        build: || async { "candidate".to_owned() },
+                        cleanup: |_| {
+                            cleanups.fetch_add(1, Ordering::SeqCst);
+                            async {}
+                        },
+                    },
+                )
+                .await
+            }
+        };
+
+        // A failed existence check is not "absent", and an unowned database is not ours.
+        for outcome in [Err("connection refused".to_owned()), Ok(true)] {
+            let result = std::panic::AssertUnwindSafe(attempt(outcome))
+                .catch_unwind()
+                .await;
+            assert!(result.is_err());
+            assert_eq!(cleanups.load(Ordering::SeqCst), 0, "nothing may be dropped");
+        }
+
+        // An absent database is built, and the published ownership then skips the check.
+        assert_eq!(attempt(Ok(false)).await, "candidate");
+        assert_eq!(
+            attempt(Err("not consulted when the record is ours".to_owned())).await,
+            "candidate"
+        );
+        SuiteFixtureLock::acquire(&suite, &key).clear();
+    }
+
     #[tokio::test]
     async fn cancelled_template_build_never_publishes_partial_state() {
         use super::ensure_template_locked;

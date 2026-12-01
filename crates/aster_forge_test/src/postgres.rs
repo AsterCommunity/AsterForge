@@ -180,6 +180,9 @@ impl PostgresTestContainer {
                 },
                 cleanup: |resource: String| async move { self.drop_shared_database(&resource).await },
             },
+            |resource: String| async move {
+                crate::database::database_exists(&self.admin_url, &resource).await
+            },
         ).await
     }
 

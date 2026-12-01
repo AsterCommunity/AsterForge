@@ -158,6 +158,9 @@ impl MysqlTestContainer {
                 },
                 cleanup: |resource: String| async move { self.drop_shared_database(&resource).await },
             },
+            |resource: String| async move {
+                crate::database::database_exists(&self.root_url, &resource).await
+            },
         ).await
     }
 

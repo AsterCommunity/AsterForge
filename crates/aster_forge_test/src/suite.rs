@@ -154,7 +154,9 @@ impl TestContainerSuite {
 ///
 /// The checkout is the Cargo workspace root of the working directory (see
 /// `cargo_workspace_root`), so all packages of one workspace share it even though Cargo runs each
-/// test binary in its own package directory. The repository is the git common directory, which every worktree of one
+/// test binary in its own package directory. A member that points at a workspace root outside
+/// its ancestors through `package.workspace` is not followed and gets its own checkout (and
+/// containers). The repository is the git common directory, which every worktree of one
 /// clone shares; without git it falls back to the checkout. Both are recorded as container
 /// labels: the checkout selects the shared container, the repository scopes idle reclamation to
 /// sibling worktrees.
@@ -270,7 +272,9 @@ impl CheckoutIdentity {
 /// nearest ancestor with a `Cargo.toml`, else `directory` itself. `Cargo.lock` is not
 /// evidence: a member directory can keep a stale lock file from before it joined the
 /// workspace, while Cargo only uses the root's. An excluded package that declares its own
-/// `[workspace]` (such as a standalone tool) is its own root.
+/// `[workspace]` (such as a standalone tool) is its own root. `package.workspace` is not read:
+/// a member whose workspace root is not one of its ancestors resolves to its own manifest
+/// directory, so it uses separate containers from the rest of that workspace.
 fn cargo_workspace_root(directory: &Path) -> &Path {
     let declares_workspace = |candidate: &Path| {
         std::fs::read_to_string(candidate.join("Cargo.toml")).is_ok_and(|manifest| {

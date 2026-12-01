@@ -281,13 +281,54 @@ pub(crate) struct ContainerCreate {
 }
 
 /// Reserves one free loopback host port per container port of `spec`.
+///
+/// All listeners stay bound until every port is chosen, so the operating system cannot hand the
+/// same port to two container ports of one request (Mailpit publishes SMTP and HTTP).
 fn reserve_host_ports(spec: &ContainerSpec) -> PublishedPorts {
+    let listeners = spec
+        .ports
+        .iter()
+        .map(|_| {
+            std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap_or_else(|error| {
+                panic!("failed to reserve a test container host port: {error}")
+            })
+        })
+        .collect::<Vec<_>>();
     PublishedPorts(
         spec.ports
             .iter()
-            .map(|port| (*port, reserve_loopback_port()))
+            .zip(&listeners)
+            .map(|(port, listener)| {
+                let host_port = listener
+                    .local_addr()
+                    .unwrap_or_else(|error| {
+                        panic!("failed to read a reserved test container host port: {error}")
+                    })
+                    .port();
+                (*port, host_port)
+            })
             .collect(),
     )
+}
+
+/// Platform requested through `DOCKER_DEFAULT_PLATFORM`, read like testcontainers does: a
+/// blank value means the daemon default.
+fn default_platform() -> Option<String> {
+    std::env::var("DOCKER_DEFAULT_PLATFORM")
+        .ok()
+        .filter(|platform| !platform.trim().is_empty())
+}
+
+/// Whether a local image matches an `os/arch[/variant]` platform.
+fn image_matches_platform(
+    image: &testcontainers::bollard::models::ImageInspect,
+    platform: &str,
+) -> bool {
+    let mut parts = platform.split('/');
+    let (os, architecture, variant) = (parts.next(), parts.next(), parts.next());
+    image.os.as_deref() == os
+        && image.architecture.as_deref() == architecture
+        && variant.is_none_or(|variant| image.variant.as_deref() == Some(variant))
 }
 
 /// Creates and starts a test container through the Docker API.
@@ -323,7 +364,17 @@ async fn create_stopped_container(
     use testcontainers::bollard::query_parameters::CreateContainerOptionsBuilder;
     let spec = &request.spec;
     let image = format!("{}:{}", spec.image, spec.tag);
-    if docker.inspect_image(&image).await.is_err() {
+    // Honour DOCKER_DEFAULT_PLATFORM for the cached image, the pull, and the create, as the
+    // testcontainers runner does: a cached image of another architecture is pulled again
+    // instead of being started silently.
+    let platform = default_platform();
+    let usable_local = docker.inspect_image(&image).await.is_ok_and(|local| {
+        platform
+            .as_deref()
+            .is_none_or(|platform| image_matches_platform(&local, platform))
+    });
+    if !usable_local {
+        // testcontainers' pull applies DOCKER_DEFAULT_PLATFORM itself.
         drop(
             GenericImage::new(spec.image, spec.tag)
                 .pull_image()
@@ -373,9 +424,14 @@ async fn create_stopped_container(
     docker
         .create_container(
             Some(
-                CreateContainerOptionsBuilder::new()
-                    .name(&request.name)
-                    .build(),
+                {
+                    let options = CreateContainerOptionsBuilder::new().name(&request.name);
+                    match platform.as_deref() {
+                        Some(platform) => options.platform(platform),
+                        None => options,
+                    }
+                }
+                .build(),
             ),
             body,
         )
@@ -1187,6 +1243,18 @@ async fn reclaim_shared_candidate(
             return;
         }
     };
+    // The list was taken before the lock. If the name now belongs to another instance (the
+    // listed one was replaced meanwhile), the slot's state describes that replacement: neither
+    // remove anything nor reset its state. A vanished container needs nothing either.
+    match docker.inspect_container(&candidate.name, None).await {
+        Ok(current) if current.id.as_deref() == Some(candidate.id.as_str()) => {}
+        Ok(_) => return,
+        Err(error) if is_not_found(&error) => return,
+        Err(error) => {
+            tracing::warn!(container = %candidate.name, %error, "skipping test container that could not be re-inspected");
+            return;
+        }
+    }
     let state = match lock.load() {
         LoadedState::Present(state) => Some(state),
         LoadedState::Missing => None,
@@ -1331,15 +1399,6 @@ fn default_docker_socket() -> Option<String> {
     .flatten()
     .find(|path| path.exists())
     .map(|path| format!("unix://{}", path.display()))
-}
-
-fn reserve_loopback_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0))
-        .and_then(|listener| listener.local_addr())
-        .map_or_else(
-            |error| panic!("failed to reserve a test container host port: {error}"),
-            |address| address.port(),
-        )
 }
 
 /// Idle threshold from [`IDLE_TTL_ENV`], defaulting to 24 hours.
@@ -1735,6 +1794,50 @@ mod tests {
     }
 
     #[test]
+    fn image_platform_matching_follows_os_architecture_and_variant() {
+        use super::image_matches_platform;
+        use testcontainers::bollard::models::ImageInspect;
+        let image = ImageInspect {
+            os: Some("linux".to_owned()),
+            architecture: Some("arm64".to_owned()),
+            variant: Some("v8".to_owned()),
+            ..ImageInspect::default()
+        };
+        assert!(image_matches_platform(&image, "linux/arm64"));
+        assert!(image_matches_platform(&image, "linux/arm64/v8"));
+        assert!(!image_matches_platform(&image, "linux/arm64/v7"));
+        assert!(!image_matches_platform(&image, "linux/amd64"));
+    }
+
+    #[test]
+    fn reserved_host_ports_are_distinct_within_one_request() {
+        let spec = ContainerSpec {
+            ports: vec![1025, 8025, 1110, 6379],
+            ..redis_like_spec()
+        };
+        for _ in 0..50 {
+            let ports = super::reserve_host_ports(&spec);
+            let mut hosts = ports.0.iter().map(|(_, host)| *host).collect::<Vec<_>>();
+            hosts.sort_unstable();
+            hosts.dedup();
+            assert_eq!(hosts.len(), spec.ports.len());
+        }
+    }
+
+    fn redis_like_spec() -> ContainerSpec {
+        ContainerSpec {
+            backend: "redis",
+            image: "redis",
+            tag: "7-alpine",
+            ports: vec![6379],
+            env: Vec::new(),
+            cmd: Vec::new(),
+            shm_size: None,
+            partition: None,
+        }
+    }
+
+    #[test]
     fn idle_ttl_defaults_to_a_day_and_accepts_seconds() {
         assert_eq!(parse_idle_ttl(None), DEFAULT_IDLE_TTL);
         assert_eq!(parse_idle_ttl(Some(" ")), DEFAULT_IDLE_TTL);
@@ -2026,8 +2129,12 @@ mod docker_tests {
         // A stopped container whose only registered user is a process that really exited: the
         // normal PID pruning, not a reset, frees it for recreation.
         let stale = plant(&slot, &owned_labels(&repository, &slot, 0), false).await;
-        let mut child = std::process::Command::new("sh")
-            .args(["-c", "exit 0"])
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "sh" })
+            .args(if cfg!(windows) {
+                ["/C", "exit 0"]
+            } else {
+                ["-c", "exit 0"]
+            })
             .spawn()
             .expect("short-lived child should spawn");
         let exited = child.id();
@@ -2119,6 +2226,50 @@ mod docker_tests {
             (LABEL_LIFETIME, "shared".to_owned()),
             (super::LABEL_SLOT, slot.to_owned()),
         ]
+    }
+
+    #[tokio::test]
+    async fn reclaim_keeps_a_same_name_replacement_and_its_state() {
+        let repository = unique_id();
+        let mut cleanup = RepositoryCleanup::new(&[&repository]);
+        let name = format!("aster-test-lifecycle-{}-replaced", &repository[..8]);
+        cleanup.lifecycle(&name);
+        // The scan listed instance A (now gone); instance B took over the name and registered.
+        let replacement = plant(&name, &owned_labels(&repository, &name, 0), false).await;
+        let recorded = LifecycleState {
+            last_used_unix_secs: unix_now(),
+            ..LifecycleState::default()
+        };
+        LifecycleLock::try_acquire(&name)
+            .unwrap()
+            .expect("slot lock should be free")
+            .save(&recorded);
+        let listed = super::Candidate {
+            id: "0".repeat(64),
+            name: name.clone(),
+            slot: name.clone(),
+            checkout: None,
+            fingerprint: None,
+            partition: None,
+            generation: Some(0),
+            lifetime: Some("shared".to_owned()),
+            owner_pid: None,
+            created_unix_secs: Some(0),
+        };
+
+        super::reclaim_shared_candidate(&docker_client(), &listed, &|_, _| {
+            Some(super::ReclaimReason::SupersededFingerprint)
+        })
+        .await;
+
+        assert_eq!(container_id(&name).await, Some(replacement));
+        let lock = LifecycleLock::try_acquire(&name)
+            .unwrap()
+            .expect("slot lock should be free");
+        assert!(
+            matches!(lock.load(), super::LoadedState::Present(state) if state == recorded),
+            "the replacement's state must be preserved"
+        );
     }
 
     #[tokio::test]

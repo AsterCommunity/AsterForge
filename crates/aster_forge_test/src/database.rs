@@ -14,6 +14,53 @@ pub(crate) async fn connect_with_retry(database_url: &str, service: &str) -> Dat
     }
 }
 
+/// Whether a database named `name` exists, asked through the admin connection at `admin_url`.
+///
+/// Existence is read from the catalog, not inferred from connectability: a database that
+/// refuses connections still exists. Any connection, query, or timeout failure is an error,
+/// never "absent".
+///
+/// # Errors
+///
+/// Returns the failure when the catalog cannot be queried within ten seconds.
+pub(crate) async fn database_exists(admin_url: &str, name: &str) -> Result<bool, String> {
+    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+    let budget = Duration::from_secs(10);
+    let mut options = sea_orm::ConnectOptions::new(admin_url);
+    options
+        .max_connections(1)
+        .connect_timeout(budget)
+        .sqlx_logging(false);
+    let name = name.to_owned();
+    tokio::time::timeout(budget, async move {
+        let admin = Database::connect(options)
+            .await
+            .map_err(|error| error.to_string())?;
+        let statement = match admin.get_database_backend() {
+            DbBackend::Postgres => Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT 1 FROM pg_database WHERE datname = $1",
+                [name.into()],
+            ),
+            DbBackend::MySql => Statement::from_sql_and_values(
+                DbBackend::MySql,
+                "SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?",
+                [name.into()],
+            ),
+            other => return Err(format!("unsupported backend {other:?}")),
+        };
+        let found = admin
+            .query_one_raw(statement)
+            .await
+            .map_err(|error| error.to_string())?
+            .is_some();
+        admin.close().await.map_err(|error| error.to_string())?;
+        Ok(found)
+    })
+    .await
+    .map_err(|_| format!("timed out after {}s", budget.as_secs()))?
+}
+
 /// Probe once under a total budget, including connection, query and pool shutdown.
 /// Dropping a timed-out probe also drops its owned connection/pool; no cleanup await can hold
 /// the fixture lock beyond that same deadline.
