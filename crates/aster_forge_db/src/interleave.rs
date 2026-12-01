@@ -12,10 +12,11 @@
 //! let a_paused = after_read.reached().await?; // A has read and waits
 //! update_group(&db, user, "g2").await;
 //! after_read.pass(1); // B must not stop at the same point
-//! scenario.spawn("b", refresh(db.clone(), snapshot.clone(), user)).join().await?;
+//! scenario.spawn("b", refresh(db.clone(), snapshot.clone(), user)).join().await??;
 //! a_paused.release();
-//! a.join().await?;
-//! assert_eq!(snapshot.get(user), "g2");
+//! a.join().await??;
+//! // The race reproduced: A wrote its older read over B's newer one.
+//! assert_eq!(snapshot.get(user).as_deref(), Some("g1"));
 //! ```
 //!
 //! # Scoping
@@ -138,8 +139,9 @@ pub enum InterleaveError {
     },
     /// The task did not finish before the timeout and was aborted.
     #[error(
-        "task `{task}` did not finish within {timeout:?} ({})",
-        describe_paused(.paused)
+        "task `{task}` did not finish within {timeout:?} ({}){}",
+        describe_paused(.paused),
+        if *.dropped { "" } else { "; its future was still running after the abort" }
     )]
     TaskTimeout {
         /// Label of the task.
@@ -148,6 +150,10 @@ pub enum InterleaveError {
         timeout: Duration,
         /// Tasks paused when the wait gave up, including this one if it was.
         paused: Vec<PausedTask>,
+        /// Whether the aborted future was dropped, releasing what it held,
+        /// within a second timeout. `false` means a poll did not yield (for
+        /// example blocking code), so the task may still be running.
+        dropped: bool,
     },
     /// The task panicked.
     #[error("task `{task}` panicked: {message}")]
@@ -424,13 +430,29 @@ impl PausePoint {
             return;
         };
         let mut remaining = count;
+        let mut cancelled = Vec::new();
         while remaining > 0 {
             let Some(hit) = armed.unclaimed.pop_front() else {
                 break;
             };
-            if state.paused.remove(&hit).is_some() {
+            let Some(paused) = state.paused.get(&hit) else {
+                continue;
+            };
+            if state
+                .tasks
+                .get(&paused.task)
+                .is_some_and(TaskEntry::running)
+            {
+                state.paused.remove(&hit);
                 remaining -= 1;
+            } else {
+                // An aborted task's hit stays paused until its future is
+                // dropped and must not use up a pass meant for a live task.
+                cancelled.push(hit);
             }
+        }
+        for hit in cancelled.into_iter().rev() {
+            armed.unclaimed.push_front(hit);
         }
         armed.passes = armed.passes.saturating_add(remaining);
         drop(guard);
@@ -570,8 +592,10 @@ impl<T> ScenarioTask<T> {
     /// - [`InterleaveError::TaskTimeout`] when the task does not finish within
     ///   the scenario timeout. The error lists the paused tasks, which usually
     ///   shows what it waited for. The task is then aborted, and `join` waits
-    ///   (up to the timeout again) for the abort to drop its future, so the
-    ///   resources it held are released when the error is returned.
+    ///   up to the timeout again for the abort to drop its future. The error's
+    ///   `dropped` field says whether that happened; only then are the
+    ///   resources the task held released. A task stuck in a poll that does
+    ///   not yield (blocking code) cannot be dropped and reports `false`.
     /// - [`InterleaveError::TaskPanicked`] with the panic message.
     /// - [`InterleaveError::TaskCancelled`] when the task was aborted.
     ///
@@ -592,13 +616,16 @@ impl<T> ScenarioTask<T> {
             Err(_) => {
                 let paused = self.shared.lock().paused_tasks();
                 self.abort();
-                // An abort takes effect at the task's next poll; wait for it so
-                // the error is returned only after the future has been dropped.
-                let _aborted = tokio::time::timeout(self.timeout, &mut self.handle).await;
+                // An abort takes effect when the task next yields; wait for
+                // that, bounded, and report whether it happened.
+                let dropped = tokio::time::timeout(self.timeout, &mut self.handle)
+                    .await
+                    .is_ok();
                 Err(InterleaveError::TaskTimeout {
                     task: self.label.to_string(),
                     timeout: self.timeout,
                     paused,
+                    dropped,
                 })
             }
         }
@@ -640,22 +667,22 @@ impl Shared {
     fn register_hit(&self, point: &'static str, context: &TaskContext) -> Option<u64> {
         let mut guard = self.lock();
         let state = &mut *guard;
+        let running = state
+            .tasks
+            .get(&context.task)
+            .is_some_and(TaskEntry::running);
         let armed = state.points.get_mut(point)?;
         armed.hits += 1;
         let number = armed.hits;
-        let hit = if armed.passes > 0 {
+        // An aborted task still inside its last poll must not use up a pass
+        // meant for a live task; it waits unclaimed until it is dropped.
+        let hit = if running && armed.passes > 0 {
             armed.passes -= 1;
             None
         } else {
             state.next_id += 1;
             let hit = state.next_id;
-            // An aborted task that runs on until its abort lands waits here
-            // unclaimed until it is dropped.
-            if state
-                .tasks
-                .get(&context.task)
-                .is_some_and(TaskEntry::running)
-            {
+            if running {
                 armed.unclaimed.push_back(hit);
             }
             state.paused.insert(

@@ -930,7 +930,8 @@ async fn refresh(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, user: i6
 }
 ```
 
-- **零成本**：不开 `test-support` 时宏展开为 `()`，release 构建里没有任何代码、符号或依赖；开启后只多一次
+- **零成本**：不开 `test-support` 时宏只展开为编译期的点名类型检查（一个匿名 `const`，块的值为 `()`），release
+  构建里没有任何代码、符号或依赖，`pause_point!(42)` 在任何构建里都编译失败；开启后只多一次
   task-local 查询。产品照 `fail_commit` 的方式只在 `[dev-dependencies]` 里开 feature，`cargo build --release`
   不会带上它。名字必须是字符串字面量；宏只能写在 async 函数或 async 块里（开启后的展开会 `.await`）。
 - **作用域**：没有全局注册表。`Scenario::spawn` 在 Tokio task-local 上下文里运行 future，暂停点通过这个上下文
@@ -940,7 +941,9 @@ async fn refresh(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, user: i6
   这段操作。
 - **超时**：测试侧的等待（`reached()`、`join()`）受场景超时约束（默认 `DEFAULT_TIMEOUT` = 10 秒，
   `with_timeout` 可改），需要 Tokio 时间驱动（`#[tokio::test]` 默认开启）。`reached()` 超时返回 `NotReached`；
-  `join()` 超时返回 `TaskTimeout`，并在返回前 abort 任务、等它的 future 被 drop，所以它持有的资源已释放。两者都写明
+  `join()` 超时返回 `TaskTimeout`：先 abort 任务，再最多等一个超时窗口让 future 被 drop，`dropped` 字段说明是否
+  已 drop。只有 `dropped: true` 时任务持有的资源才已释放；在一次 poll 里阻塞、不让出的任务无法被 drop，报告
+  `false`。两者都写明
   点名或任务名，并列出此刻停在哪些点上的任务。停住的任务本身没有超时，它一直等测试放行。
   没有仍在运行的场景任务时 `reached()` 立即返回 `Unreachable`，不等超时。
 - **释放与生命周期**：`reached()` 按到达顺序认领下一次暂停，返回的 `Paused` 在 `release()` 或被 drop 时放行。

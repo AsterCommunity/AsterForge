@@ -27,8 +27,9 @@ Available features: `all`, `audit-log`, `database-container-tests`, `mail-outbox
 
 ## Race tests with pause points
 
-Mark the step a race depends on with `pause_point!`. It expands to `()` unless
-`test-support` is enabled, which products do for tests only:
+Mark the step a race depends on with `pause_point!`. Unless `test-support` is
+enabled, which products do for tests only, it expands to a compile-time check
+that the name is a string and leaves no runtime code:
 
 ```toml
 [dev-dependencies]

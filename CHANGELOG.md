@@ -33,16 +33,16 @@
   changing repository signatures.
 - **Deterministic interleavings for race tests** — `pause_point!("name")`
   marks a step in async production code where a race test can stop an
-  operation. Without the `test-support` feature it expands to `()`, so release
-  builds contain no code and gain no dependency. With the feature,
-  `interleave::Scenario` arms points, spawns labelled tasks, waits until a task
+  operation. Without the `test-support` feature it expands to a compile-time
+  name check only, so release builds contain no code and gain no dependency.
+  With the feature, `interleave::Scenario` arms points, spawns labelled tasks, waits until a task
   is paused at a point (`PausePoint::reached`), lets other hits through
   (`pass`) and releases the paused one, so a test can force "A reads, B writes,
   A writes" instead of relying on sleeps. Points are scoped to the scenario
   through a Tokio task-local, so parallel tests never see each other's points.
   The test's waits (`reached`, `join`) are bounded and fail with an error
   naming the point or task and listing the paused tasks; a paused task itself
-  waits for the test. `reached` fails at once once no task is running, and
+  waits for the test. `reached` fails at once when no task is running, and
   `join` tells completion, cancellation (`TaskCancelled`) and panics
   (`TaskPanicked` with the message) apart. Composes with `fail_commit` for
   "unknown commit outcome, then a concurrent write" scenarios.

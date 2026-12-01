@@ -6,6 +6,18 @@ use std::time::Duration;
 
 const SHORT: Duration = Duration::from_millis(100);
 
+/// Yields until `condition` holds, failing with `what` instead of hanging when
+/// it never does.
+async fn until(what: &str, mut condition: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !condition() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
+}
+
 /// Ordered record of the steps tasks took.
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<Vec<&'static str>>>);
@@ -402,29 +414,83 @@ async fn dropping_the_task_handle_removes_its_unclaimed_hit() {
 
     let a = scenario.spawn("a", step_through(Log::default(), "1", "2"));
     // Let `a` run until its hit is registered, without claiming it.
-    while step.hits() == 0 {
-        tokio::task::yield_now().await;
-    }
+    until("a registers its hit", || step.hits() == 1).await;
     assert_eq!(scenario.shared.lock().paused.len(), 1);
     drop(a);
 
-    // A leftover unclaimed hit would be handed out here instead of the error.
+    // Check the cleanup itself first: `reached()` skips cancelled hits and
+    // would hide a hit left behind.
+    until("the aborted task is dropped", || {
+        scenario.shared.lock().tasks.is_empty()
+    })
+    .await;
+    {
+        let state = scenario.shared.lock();
+        assert_eq!(state.paused.len(), 0, "the aborted hit must be removed");
+        assert_eq!(
+            state.points.get("step").map(|armed| armed.unclaimed.len()),
+            Some(0),
+            "the unclaimed queue must be empty"
+        );
+    }
     assert_eq!(
         step.reached().await.expect_err("a was aborted"),
         InterleaveError::Unreachable { point: "step" }
     );
-    // Once Tokio drops the aborted future, its hit is gone too.
-    while !scenario.shared.lock().tasks.is_empty() {
-        tokio::task::yield_now().await;
-    }
-    let state = scenario.shared.lock();
-    assert!(state.paused.is_empty(), "the aborted hit must be removed");
-    assert!(
-        state
-            .points
-            .get("step")
-            .is_some_and(|armed| armed.unclaimed.is_empty()),
-        "the unclaimed queue must be empty"
+}
+
+#[tokio::test]
+async fn aborted_task_does_not_use_up_a_pass_meant_for_a_live_task() {
+    let scenario = Scenario::new();
+    let step = scenario.arm("step").expect("arm");
+
+    let a = scenario.spawn("a", step_through(Log::default(), "1", "2"));
+    until("a registers its hit", || step.hits() == 1).await;
+    // The abort lands only when the runtime next polls `a`, which cannot
+    // happen before `pass` runs: the test does not yield in between.
+    a.abort();
+    step.pass(1);
+
+    scenario
+        .spawn("b", step_through(Log::default(), "1", "2"))
+        .join()
+        .await
+        .expect("the pass lets b through");
+    assert_eq!(step.hits(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hit_reached_inside_the_aborted_poll_does_not_use_up_a_pass() {
+    let scenario = Scenario::new();
+    let step = scenario.arm("step").expect("arm");
+    step.pass(1);
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+
+    // `a` blocks inside one poll, is aborted there, and then reaches the point
+    // within that same poll, before the abort can take effect.
+    let a = scenario.spawn("a", async move {
+        started_tx.send(()).expect("signal start");
+        resume_rx.recv().expect("resume signal");
+        crate::pause_point!("step");
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a starts");
+    a.abort();
+    resume_tx.send(()).expect("resume a");
+    until("a reaches the point", || step.hits() == 1).await;
+
+    scenario
+        .spawn("b", step_through(Log::default(), "1", "2"))
+        .join()
+        .await
+        .expect("the pass is still there for b");
+    assert_eq!(
+        a.join().await.expect_err("a was aborted"),
+        InterleaveError::TaskCancelled {
+            task: "a".to_owned()
+        }
     );
 }
 
@@ -436,9 +502,9 @@ async fn join_times_out_naming_the_task_and_where_it_waits() {
     let a = scenario.spawn("a", step_through(Log::default(), "1", "2"));
     let paused = step.reached().await.expect("a pauses");
     let error = a.join().await.expect_err("a cannot finish while paused");
-    // `join` returns only after the aborted future was dropped.
-    assert!(scenario.shared.lock().tasks.is_empty());
-    assert!(scenario.shared.lock().paused.is_empty());
+    // `join` reported `dropped: true`, so the aborted future is gone.
+    assert_eq!(scenario.shared.lock().tasks.len(), 0);
+    assert_eq!(scenario.shared.lock().paused.len(), 0);
 
     assert_eq!(
         error,
@@ -450,6 +516,7 @@ async fn join_times_out_naming_the_task_and_where_it_waits() {
                 point: "step",
                 hit: 1,
             }],
+            dropped: true,
         }
     );
     assert_eq!(
@@ -461,6 +528,31 @@ async fn join_times_out_naming_the_task_and_where_it_waits() {
     assert_eq!(
         step.reached().await.expect_err("a was aborted"),
         InterleaveError::Unreachable { point: "step" }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn join_reports_a_task_that_does_not_yield_to_the_abort() {
+    let scenario = Scenario::new().with_timeout(SHORT);
+    // Blocks one worker thread past both timeout windows without yielding,
+    // so the abort cannot take effect in time.
+    let a = scenario.spawn("a", async { std::thread::sleep(SHORT * 4) });
+
+    let error = a.join().await.expect_err("a cannot finish in time");
+
+    assert_eq!(
+        error,
+        InterleaveError::TaskTimeout {
+            task: "a".to_owned(),
+            timeout: SHORT,
+            paused: Vec::new(),
+            dropped: false,
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "task `a` did not finish within 100ms (no task is paused); \
+         its future was still running after the abort"
     );
 }
 

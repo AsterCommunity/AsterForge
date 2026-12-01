@@ -1,6 +1,7 @@
 //! `pause_point!` as product code sees it, with and without `test-support`.
 
-/// Without the feature the macro expands to `()`: it compiles in a constant,
+/// Without the feature the macro expands to a block that only holds a
+/// compile-time name check and evaluates to `()`: it compiles in a constant,
 /// which admits no runtime code, and in a synchronous function, which the live
 /// expansion's `.await` would reject.
 #[cfg(not(feature = "test-support"))]
