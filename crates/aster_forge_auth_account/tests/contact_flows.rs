@@ -44,9 +44,7 @@ async fn policies_reject_durations_outside_one_second_to_thirty_days() {
         mutate(&mut policy);
         let error = AccountFlows::new(
             base.db.clone(),
-            support::SqlitePorts {
-                calls: std::sync::atomic::AtomicUsize::default(),
-            },
+            support::SqlitePorts::new(),
             cheap_hasher(),
             policy,
         )
@@ -61,9 +59,7 @@ async fn policies_reject_durations_outside_one_second_to_thirty_days() {
     assert!(
         AccountFlows::new(
             base.db.clone(),
-            support::SqlitePorts {
-                calls: std::sync::atomic::AtomicUsize::default()
-            },
+            support::SqlitePorts::new(),
             cheap_hasher(),
             edges
         )

@@ -10,6 +10,10 @@
 //!
 //! - [`AccountFlows`]: registration activation, password reset, email change
 //!   and email sign-in codes (contact verification and account recovery).
+//! - [`ExternalAccountFlows`]: external sign-in on top of the
+//!   `aster_forge_external_auth` provider drivers: the browser-bound flow,
+//!   identity resolution, email verification, password link and pending
+//!   links that complete only inside the account's full authentication.
 //!
 //! Products keep routes, cookies, templates and branding, the account entity
 //! and its state policy, sessions, audit events, and which flows are enabled.
@@ -30,6 +34,7 @@
 
 mod contact;
 mod error;
+mod external;
 mod ports;
 
 pub use contact::{
@@ -37,4 +42,10 @@ pub use contact::{
     EmailChangeConfirmation, EmailChangeOutcome, PASSWORD_RESET,
 };
 pub use error::{FlowError, InvalidEmail, InvalidPolicy};
+pub use external::{
+    BrowserSecret, CredentialRecord, EXTERNAL_EMAIL_VERIFICATION, ExternalAccountFlows,
+    ExternalAccountPorts, ExternalFlowPolicy, ExternalProviderPolicy, ExternalRejection,
+    ExternalSignIn, LinkedIdentity, LoginCallback, LoginStarted, PasswordLink, PendingLink,
+    ProvisionRequest,
+};
 pub use ports::{AccountMail, AccountPorts, AccountSnapshot, EmailChangeApplied};

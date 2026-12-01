@@ -10,7 +10,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Ownership Boundaries
 
 - This crate owns the provider-neutral driver, OIDC and OAuth2 mechanics, built-in connectors, registry, configuration normalization, and generic profile and result types.
-- Products own provider tables and migrations, credential encryption, local-user creation and binding, sessions, audit, callback routes, return-URL policy, and final error text.
+- Products own provider tables and migrations, credential encryption, sessions, audit, callback routes, and final error text. The account flow above the drivers (flow state, identity resolution, email verification, password and pending links, linked identities) lives in `aster_forge_auth_account::ExternalAccountFlows`; keep it out of this crate, and keep provider I/O out of that one.
 - The `sea-orm` feature adds persistence mappings for stable kinds and protocols only; it does not take ownership of product entities.
 
 ## Change Constraints

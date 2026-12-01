@@ -11,7 +11,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Ownership Boundaries
 
 - This crate owns SeaORM connections and handles, retry classification, transactions, pagination, sorting, search, and schemas, indexes, entities, and stores for product-neutral infrastructure tables.
-- It may own generic persistence mechanics for runtime leases, scheduled tasks, system configuration, mail outbox, audit logs, and one-time verification tokens and cooldowns (`verification`). Verification keeps one row per (purpose, subject), consumes with a hash-fenced conditional update and decides cooldowns with one upsert plus a holder read-back; never reintroduce a read-then-insert cooldown or a delete-then-insert supersede.
+- It may own generic persistence mechanics for runtime leases, scheduled tasks, system configuration, mail outbox, audit logs, one-time verification tokens and cooldowns (`verification`), and external sign-in flows and identities (`external-auth-flows`; the account-flow semantics live in `aster_forge_auth_account`). Verification keeps one row per (purpose, subject), consumes with a hash-fenced conditional update and decides cooldowns with one upsert plus a holder read-back; never reintroduce a read-then-insert cooldown or a delete-then-insert supersede.
 - It does not own product entities, historical migrations, business repositories, permission filtering, API DTOs or text, or product statistical definitions.
 
 ## Change Constraints

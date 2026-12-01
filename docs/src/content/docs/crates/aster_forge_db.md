@@ -481,6 +481,15 @@ apply_email_change(txn, &record.subject, record.target).await?;
 
 **归属**：产品保留 purpose 名称、TTL 与冷却配置、邮件模板、消费后的业务动作、账号锁和状态校验。
 
+## External-auth Flows（`external-auth-flows`）
+
+`aster_forge_db::external_auth` 拥有 external sign-in 的三张 Forge 表及其行级操作（#148），语义由 `aster_forge_auth_account::ExternalAccountFlows` 负责：
+
+- `external_auth_login_flows`：主键 `state` 的 SHA-256，绑定浏览器 binding secret 的哈希；`consume_login_flow` 是先读后以 state + browser hash 为 fence 的条件 `UPDATE`，并发回调恰好一个成功（pause point `external_auth.consume_login.after_read`），恰好在 `expires_at` 失效。
+- `external_auth_pending_flows`：主键 flow token 的 SHA-256；`find_pending_flow(lock)` 在写事务里 `FOR UPDATE`；`consume_pending_flow` 为条件 `UPDATE`，只成功一次。
+- `external_auth_identities`：主键 `identity_hash(namespace, subject)`（带命名空间长度前缀，任意字符都不会碰撞），`insert_identity` 为 `ON CONFLICT DO NOTHING`，同一身份至多链接一个账号；`account` 与 `provider_key` 在 MySQL 上为 `utf8mb4_bin`。
+- 只存 `state`、binding secret、flow token 的哈希；`LoginFlowRecord` 的 `Debug` 不显示 nonce 和 PKCE verifier。`delete_expired` 清理两张流程表。缺表时返回 `ExternalAuthStoreError::SchemaOutdated` 并指明 migration。
+
 ## Cargo 接入
 
 ```toml
@@ -501,6 +510,7 @@ aster_forge_db = {
         "mail-outbox",
         "audit-log",
         "verification",
+        "external-auth-flows",
     ],
 }
 ```

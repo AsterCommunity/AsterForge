@@ -23,6 +23,8 @@ pub mod audit_log;
 mod component;
 pub mod connection;
 
+#[cfg(feature = "external-auth-flows")]
+pub mod external_auth;
 #[cfg(any(test, feature = "test-support"))]
 pub mod interleave;
 pub mod lock;

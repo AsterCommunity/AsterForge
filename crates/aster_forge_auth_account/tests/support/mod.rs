@@ -1,15 +1,23 @@
 //! A minimal product for the flow tests: an `accounts` table with a unique
 //! `email`, a `mails` outbox table, and [`AccountPorts`] over them.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+#![expect(dead_code, reason = "each test binary uses a different subset")]
 
-use aster_forge_auth::PasswordHashRuntime;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+
+use aster_forge_auth::{CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashRuntime};
 use aster_forge_auth_account::{
-    AccountFlowPolicy, AccountFlows, AccountMail, AccountPorts, AccountSnapshot, EmailChangeApplied,
+    AccountFlowPolicy, AccountFlows, AccountMail, AccountPorts, AccountSnapshot, CredentialRecord,
+    EmailChangeApplied, ExternalAccountFlows, ExternalAccountPorts, ExternalFlowPolicy,
+    ProvisionRequest,
 };
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
+};
+use aster_forge_db::external_auth::{
+    create_external_auth_identities_table, create_external_auth_login_flows_table,
+    create_external_auth_pending_flows_table,
 };
 use aster_forge_db::verification::{
     create_verification_cooldowns_table, create_verification_tokens_table,
@@ -49,6 +57,16 @@ pub struct Mail {
 
 pub struct SqlitePorts {
     pub calls: AtomicUsize,
+    pub registration_open: AtomicBool,
+}
+
+impl SqlitePorts {
+    pub fn new() -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            registration_open: AtomicBool::new(true),
+        }
+    }
 }
 
 fn values(items: impl IntoIterator<Item = Value>) -> Vec<Value> {
@@ -191,7 +209,8 @@ impl AccountPorts for SqlitePorts {
         let secret = match &mail {
             AccountMail::Activation { secret, .. }
             | AccountMail::PasswordReset { secret, .. }
-            | AccountMail::EmailChangeConfirmation { secret, .. } => Some((*secret).to_string()),
+            | AccountMail::EmailChangeConfirmation { secret, .. }
+            | AccountMail::ExternalEmailVerification { secret, .. } => Some((*secret).to_string()),
             AccountMail::EmailCode { code, .. } => Some((*code).to_string()),
             AccountMail::EmailChanged { new_email, .. } => Some((*new_email).to_string()),
             _ => None,
@@ -206,9 +225,62 @@ impl AccountPorts for SqlitePorts {
     }
 }
 
+#[async_trait::async_trait]
+impl ExternalAccountPorts for SqlitePorts {
+    async fn provision_account(
+        &self,
+        txn: &DatabaseTransaction,
+        request: &ProvisionRequest<'_>,
+    ) -> Result<Option<i64>, DbErr> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if !self.registration_open.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "INSERT INTO accounts (email, email_verified, active) VALUES (?, 1, 1)",
+            values([request.email.into()]),
+        ))
+        .await?;
+        txn.query_one_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "SELECT last_insert_rowid()",
+        ))
+        .await?
+        .map(|row| row.try_get_by_index(0))
+        .transpose()
+    }
+
+    fn normalize_login_identifier(&self, identifier: &str) -> Option<String> {
+        aster_forge_validation::email::normalize_email(identifier).ok()
+    }
+
+    async fn find_credentials(
+        &self,
+        db: &DatabaseConnection,
+        canonical_identifier: &str,
+    ) -> Result<Option<CredentialRecord<i64>>, DbErr> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        db.query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "SELECT id, password_hash FROM accounts WHERE email = ?",
+            values([canonical_identifier.into()]),
+        ))
+        .await?
+        .map(|row| {
+            Ok(CredentialRecord {
+                id: row.try_get_by_index(0)?,
+                password_hash: row.try_get_by_index(1)?,
+            })
+        })
+        .transpose()
+    }
+}
+
 pub struct Product {
     pub db: DatabaseConnection,
     pub flows: AccountFlows<SqlitePorts>,
+    pub external: ExternalAccountFlows<SqlitePorts>,
     pub clock: TestClock,
 }
 
@@ -251,21 +323,44 @@ pub async fn product_with(policy: AccountFlowPolicy) -> Product {
     db.execute(&create_verification_cooldowns_table(DbBackend::Sqlite))
         .await
         .unwrap();
+    for statement in [
+        create_external_auth_login_flows_table(DbBackend::Sqlite),
+        create_external_auth_pending_flows_table(DbBackend::Sqlite),
+        create_external_auth_identities_table(DbBackend::Sqlite),
+    ] {
+        db.execute(&statement).await.unwrap();
+    }
     let clock = TestClock::new();
-    let flows = AccountFlows::with_clock(
+    // The kernel's verifier uses the system clock; fresh buckets make it deterministic.
+    let backoff = LoginBackoff::new(
+        Arc::new(aster_forge_cache::MemoryCache::new(3_600)),
+        "test:login",
+        LoginBackoffPolicy::new(3, 900, 2, 60).unwrap(),
+    );
+    let external = ExternalAccountFlows::with_clock(
         db.clone(),
-        SqlitePorts {
-            calls: AtomicUsize::new(0),
-        },
-        cheap_hasher(),
-        policy,
+        SqlitePorts::new(),
+        CredentialVerifier::new(cheap_hasher(), backoff)
+            .await
+            .unwrap(),
+        ExternalFlowPolicy::default(),
         {
             let clock = clock.clone();
             move || clock.now()
         },
     )
     .unwrap();
-    Product { db, flows, clock }
+    let flows = AccountFlows::with_clock(db.clone(), SqlitePorts::new(), cheap_hasher(), policy, {
+        let clock = clock.clone();
+        move || clock.now()
+    })
+    .unwrap();
+    Product {
+        db,
+        flows,
+        external,
+        clock,
+    }
 }
 
 impl Product {
@@ -353,6 +448,35 @@ impl Product {
             .find(|mail| mail.kind == kind)
             .and_then(|mail| mail.secret)
             .unwrap_or_else(|| panic!("no {kind} mail"))
+    }
+
+    pub async fn set_password(&self, id: i64, password: &str) {
+        let hash = cheap_hasher().hash_password(password).await.unwrap();
+        self.db
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "UPDATE accounts SET password_hash = ? WHERE id = ?",
+                values([hash.into(), id.into()]),
+            ))
+            .await
+            .unwrap();
+    }
+
+    pub async fn account_count(&self) -> i64 {
+        self.db
+            .query_one_raw(Statement::from_string(
+                DbBackend::Sqlite,
+                "SELECT COUNT(*) FROM accounts",
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get_by_index(0)
+            .unwrap()
+    }
+
+    pub fn external_calls(&self) -> usize {
+        self.external.ports().calls.load(Ordering::SeqCst)
     }
 
     pub fn port_calls(&self) -> usize {

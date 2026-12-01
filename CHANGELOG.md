@@ -104,6 +104,22 @@ cutover: stop old instances before the new one migrates. (#139)
   longer be all digits, and SQLite FTS names may not start with a digit
   (MySQL full-text names still may). (#146)
 
+- **External sign-in account-flow kernel** — `aster_forge_auth_account`
+  adds `ExternalAccountFlows` on top of the `aster_forge_external_auth`
+  drivers (#148): single-use, browser-bound sign-in flows
+  (`start_login` / `begin_callback` / `finish_callback`, the product calls the
+  driver in between), identity resolution (a linked identity signs in; a
+  provider-verified address an account confirmed is a `LinkPending` that only
+  `complete_pending_link` finishes, inside that account's full
+  authentication including MFA; unowned verified addresses can be
+  auto-provisioned through `ExternalAccountPorts::provision_account`), email
+  verification with uniform responses and a per-address cooldown, password
+  linking through the shared `CredentialVerifier`, and linked-identity
+  listing and unlinking. Nothing links an existing account on a mailed link
+  or a password alone. `aster_forge_db`'s new `external-auth-flows` feature
+  owns the three tables (`external_auth_login_flows`,
+  `external_auth_pending_flows`, `external_auth_identities`), delivered
+  through `forge_migrations()` (`forge_m20261202_000302`–`000304`).
 - **Account flow kernels (new crate `aster_forge_auth_account`)** —
   contact verification and account recovery on top of `VerificationStore`
   and the auth primitives (#153). `AccountFlows` implements registration

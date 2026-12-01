@@ -21,6 +21,9 @@ pub enum FlowError<E> {
     /// Hashing a new password failed.
     #[error("password hashing failed")]
     Password(#[source] PasswordWorkError),
+    /// The external-auth flow store failed (a missing Forge migration).
+    #[error(transparent)]
+    ExternalStore(aster_forge_db::external_auth::ExternalAuthStoreError),
     /// An account id did not fit a verification subject (empty, over 191
     /// bytes, surrounding whitespace or control characters).
     #[error("account id is not a valid verification subject")]

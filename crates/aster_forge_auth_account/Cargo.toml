@@ -20,9 +20,13 @@ rust-crypto = ["aster_forge_auth/rust-crypto"]
 
 [dependencies]
 aster_forge_auth = { workspace = true, features = ["credentials"] }
-aster_forge_db = { workspace = true, features = ["verification"] }
+aster_forge_db = { workspace = true, features = ["external-auth-flows", "verification"] }
+aster_forge_external_auth = { workspace = true }
+aster_forge_crypto = { workspace = true, features = ["sha256"] }
 aster_forge_validation = { workspace = true }
 async-trait.workspace = true
+base64.workspace = true
+rand.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 sea-orm.workspace = true
 thiserror.workspace = true
@@ -30,8 +34,8 @@ tracing.workspace = true
 
 [dev-dependencies]
 aster_forge_cache = { workspace = true, features = ["memory"] }
-aster_forge_crypto = { workspace = true, features = ["password"] }
-aster_forge_db = { workspace = true, features = ["rustls", "verification", "test-support"] }
+aster_forge_crypto = { workspace = true, features = ["password", "sha256"] }
+aster_forge_db = { workspace = true, features = ["rustls", "external-auth-flows", "verification", "test-support"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]

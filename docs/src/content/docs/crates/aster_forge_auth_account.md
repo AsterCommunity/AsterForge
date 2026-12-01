@@ -26,6 +26,52 @@ title: "aster_forge_auth_account"
 - 邮箱变更（本人 `request_email_change` / `resend_email_change` / `cancel_email_change` / `pending_email_change`，按链接 `confirm_email_change`）。
 - 邮件登录验证码（匿名 `request_email_code`，`verify_email_code`）。
 
+## External sign-in（#148）
+
+`ExternalAccountFlows` 是 provider 驱动之上的账号流程内核。provider I/O（授权 URL、code 交换、profile）由产品通过 `aster_forge_external_auth` 的驱动完成，内核消费驱动类型（`ExternalAuthAuthorizationStart`、`ExternalAuthCallback`、`ExternalAuthProfile`），自身不做 HTTP，因而可确定性测试。流程与身份表由 `aster_forge_db` 的 `external-auth-flows` 交付（`forge_migrations()`：`external_auth_login_flows`、`external_auth_pending_flows`、`external_auth_identities`）。
+
+```rust
+// 开始：驱动生成 state/nonce/PKCE，内核记录一次性、绑定浏览器的流程。
+let start = driver.start_authorization(&provider_config, &redirect_uri).await?;
+let started = flows.start_login(&policy, start, &redirect_uri, return_path).await??;
+set_cookie(binding_cookie(&started.state), started.browser_secret.expose(), started.max_age);
+redirect(started.authorization_url)
+
+// 回调：先原子消费流程（错浏览器/过期/重放为 None），再交换 code，再在当前策略下解析。
+let Some(callback) = flows.begin_callback(&query.state, &cookie).await? else { return invalid() };
+let profile = driver.exchange_callback(&provider_config, callback.driver_callback(code)).await?;
+match flows.finish_callback(&current_policy, callback, &profile).await? {
+    ExternalSignIn::SignedIn { account, .. } => /* 产品状态检查 + MFA + 会话 */,
+    ExternalSignIn::LinkPending { account, pending, .. } => /* 该账号完整认证（含 MFA）后，
+        在建会话的事务里 flows.complete_pending_link(txn, &policy, &pending, &cookie, &account) */,
+    ExternalSignIn::VerificationRequired { flow_token, .. } => /* 邮箱验证或密码绑定 */,
+    ExternalSignIn::Rejected(reason) => /* 一种错误页 */,
+}
+```
+
+**解析规则**（`ExternalProviderPolicy` 每一步由产品从当前 provider 配置读出）：
+
+1. 已链接的身份直接登录其账号。
+2. provider 验证过、且被某账号**确认**的地址：开启 `auto_link_verified_email` 时得到 `LinkPending`，只有在该账号的完整认证（含 MFA）里调用 `complete_pending_link` 才会链接；否则走邮箱验证或密码绑定。
+3. provider 验证过、无人拥有的地址：开启 `auto_provision` 时由产品 `provision_account` 创建账号并链接；产品拒绝时转为待处理流程。
+4. 其他情况（无地址、未验证、拒绝开户）：`VerificationRequired`，返回一次性 flow token。
+
+内核从不仅凭邮件链接链接已有账号：验证到别人已确认的地址只得到 `LinkPending`。`require_email_verified` 缺少已验证地址时拒绝；`allowed_domains` 非空时，已验证地址必须在列表内，已链接身份没有已验证地址也被拒绝。
+
+**子流程**：
+
+- `request_email_verification(policy, flow_token, browser, email)`：只依赖流程本身，不查任何账号，所以对任何地址响应相同；按地址冷却（`try_start_cooldown`，跨流程共享），冷却中静默不发。链接用 `VerificationStore`（purpose `external.email_verification`，subject 为流程 hash，target 为地址）。
+- `confirm_email_verification(policy, secret, browser)`：地址只取自链接记录；被确认拥有 → `LinkPending`；无人拥有 → 产品开户并链接（`SignedIn { provisioned: true }`），拒绝开户为 `RegistrationClosed` 且回滚（链接仍可用）。
+- `link_with_password(policy, flow_token, browser, attempt)`：经由与本地登录相同的 `CredentialVerifier`（退避、一次哈希、未知账号 dummy），接受只是第一因素，得到 `LinkPending`。
+- `complete_pending_link(txn, policy, pending, browser, account)`：在产品完成完整认证的事务里，于加锁的流程与账号行上重查浏览器、provider、账号活跃、绑定地址仍为该账号已确认地址且域名允许、身份未链接到别处，然后消费流程并链接；`Ok(Err(_))` 时产品回滚事务。身份表主键保证一个身份至多链接一个账号。
+- `linked_identities` / `unlink_identity` / `unlink_all`（账号删除事务内）、`delete_expired`（周期清理；验证链接与冷却由 `VerificationStore::delete_expired` 清理）。
+
+**浏览器绑定**：`start_login` 返回 256 位 binding secret，产品放进短期 `HttpOnly` Cookie；回调、邮箱验证、密码绑定、确认与完成链接都要求同一浏览器出示它。只存哈希。
+
+**端口**：`ExternalAccountPorts: AccountPorts` 增加 `provision_account`（在流程事务里开户，`None` 表示拒绝）、`normalize_login_identifier` 与 `find_credentials`（密码绑定）。
+
+**产品保留**：provider 配置与密钥加密、HTTP 路由与 Cookie、回调路由形态、账号实体与开户规则（用户名、初始状态）、MFA、会话、邮件模板、管理界面、审计。按身份/IP 的流程创建频率由产品的 IP 限流负责。
+
 ## Cargo features 与接入
 
 ```toml
@@ -93,6 +139,7 @@ return uniform_accepted();
 - 匿名请求：零端口调用、各种账号状态响应相同、按地址冷却的边界（结束前 1 秒/恰好结束）、未知地址同样冷却、发送失败回滚冷却。
 - 邮箱变更：结构化冷却与开始/重发共享、`SameAddress` / `NotEligible` / `NothingPending`、已确认地址收通知、未确认注册不拥有、撤销、两个确认竞争与注册竞争（pause point）。
 - 验证码：单次使用、地址绑定、次数上限（max−1 与 max 次失败）、过期、停用账号。
+- External sign-in：开始的 provider/return path 校验；回调单次、绑定浏览器、恰好在 TTL 过期；provider 不匹配或停用；已链接身份登录；已确认地址只得到 pending link（自动链接与否、未验证地址、未确认注册）；自动开户与回退；邮箱策略与域名；邮箱验证请求对所有地址同样响应且不查账号（端口调用数相同）、跨流程按地址冷却的边界；确认已拥有地址只得 pending link、其他浏览器不消耗链接、重放拒绝、地址变更后不能完成；拒绝开户回滚；密码绑定仅为第一因素、与本地登录共享退避；完成链接对浏览器/provider/账号/身份逐项复查、只能完成一次；列出与解除链接；过期清理。
 
 ```bash
 cargo test -p aster_forge_auth_account --all-targets
@@ -103,3 +150,4 @@ cargo test -p aster_forge_auth_account --no-default-features --features rust-cry
 
 - AsterDrive `src/services/auth/local/contact_verification.rs`、`shared.rs`、`mfa/login_flow.rs`（邮件验证码）。
 - AsterYggdrasil `src/services/auth/local/contact_verification.rs`。
+- AsterDrive `src/services/auth/external/{login,resolution,verification,password_link,links}.rs`；AsterYggdrasil `src/services/auth/external/`。

@@ -42,6 +42,7 @@ rustls = ["sea-orm/runtime-tokio-rustls"]
 native-tls = ["sea-orm/runtime-tokio-native-tls"]
 all = [
     "audit-log",
+    "external-auth-flows",
     "mail-outbox",
     "runtime-component",
     "runtime-lease",
@@ -57,6 +58,8 @@ runtime-component = ["dep:aster_forge_runtime"]
 runtime-lease = ["dep:aster_forge_runtime"]
 scheduled-task = ["dep:aster_forge_tasks", "aster_forge_tasks/runtime"]
 system-config = ["dep:aster_forge_config"]
+# External sign-in flows and linked identities (`external_auth`).
+external-auth-flows = ["dep:aster_forge_crypto", "aster_forge_crypto/sha256"]
 # One-time verification tokens and request cooldowns (`verification`).
 verification = ["dep:aster_forge_crypto", "aster_forge_crypto/sha256", "dep:base64", "dep:rand"]
 database-container-tests = ["test-support"]

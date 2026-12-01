@@ -32,7 +32,7 @@ system-config = ["aster_forge_db/system-config"]
 [dependencies]
 # Forge-owned infrastructure tables: names, create builders and the entity the
 # Forge migrations bring products up to.
-aster_forge_db = { workspace = true, features = ["runtime-lease", "verification"] }
+aster_forge_db = { workspace = true, features = ["external-auth-flows", "runtime-lease", "verification"] }
 sea-orm-migration.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

@@ -12,6 +12,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - This crate owns account flow ordering: uniform anonymous responses with deferred account-dependent work, cooldowns (only through `VerificationStore::try_start_cooldown`), token issue and consumption, and the ownership rule (only a confirmed `users.email` owns an address; pending changes reserve nothing).
 - Products own the account entity and its state policy (through `AccountPorts`), routes, cookies, templates, sessions, audit events and which flows are enabled.
 - `aster_forge_auth` stays SeaORM-free: database-bound flows live here, primitives there.
+- External sign-in: provider drivers and their HTTP I/O stay in `aster_forge_external_auth`; this crate consumes their types and owns the account flow. An existing account is never linked by a mailed link or a password alone: those yield `LinkPending`, completed by `complete_pending_link` inside the account's full authentication.
 
 ## Change Constraints
 

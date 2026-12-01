@@ -77,6 +77,15 @@ pub enum AccountMail<'a> {
         /// The new address.
         new_email: &'a str,
     },
+    /// Proves an address for an external sign-in. Link with `secret`.
+    ExternalEmailVerification {
+        /// Recipient.
+        to: &'a str,
+        /// The link secret.
+        secret: &'a str,
+        /// The provider being signed in with.
+        provider_key: &'a str,
+    },
     /// A sign-in code.
     EmailCode {
         /// Recipient.
@@ -97,6 +106,7 @@ impl AccountMail<'_> {
             | Self::EmailChangeConfirmation { to, .. }
             | Self::EmailAddressInUse { to }
             | Self::EmailChanged { to, .. }
+            | Self::ExternalEmailVerification { to, .. }
             | Self::EmailCode { to, .. } => to,
         }
     }
@@ -111,6 +121,7 @@ impl AccountMail<'_> {
             Self::EmailChangeConfirmation { .. } => "email_change_confirmation",
             Self::EmailAddressInUse { .. } => "email_address_in_use",
             Self::EmailChanged { .. } => "email_changed",
+            Self::ExternalEmailVerification { .. } => "external_email_verification",
             Self::EmailCode { .. } => "email_code",
         }
     }

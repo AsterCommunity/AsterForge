@@ -1,0 +1,927 @@
+//! External sign-in account flows against an `SQLite` product. The provider
+//! driver is replaced by fixed authorization starts and profiles.
+
+mod support;
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use aster_forge_auth::CredentialAttempt;
+use aster_forge_auth_account::{
+    ExternalAccountFlows, ExternalFlowPolicy, ExternalProviderPolicy, ExternalRejection,
+    ExternalSignIn, LoginCallback, LoginStarted, PasswordLink, PendingLink,
+};
+use aster_forge_db::transaction::with_transaction;
+use aster_forge_db::{DbError, external_auth::identity_hash};
+use aster_forge_external_auth::{ExternalAuthAuthorizationStart, ExternalAuthProfile};
+use support::{Product, product};
+
+const NAMESPACE: &str = "https://github.com";
+
+fn provider() -> ExternalProviderPolicy {
+    ExternalProviderPolicy {
+        key: "github".into(),
+        enabled: true,
+        auto_provision: false,
+        auto_link_verified_email: false,
+        require_email_verified: false,
+        allowed_domains: Vec::new(),
+    }
+}
+
+fn start(state: &str) -> ExternalAuthAuthorizationStart {
+    ExternalAuthAuthorizationStart {
+        authorization_url: format!("https://provider.example/authorize?state={state}"),
+        state: state.into(),
+        nonce: Some("nonce-1".into()),
+        pkce_verifier: Some("verifier-1".into()),
+    }
+}
+
+fn profile(subject: &str, email: Option<&str>, verified: bool) -> ExternalAuthProfile {
+    ExternalAuthProfile {
+        identity_namespace: NAMESPACE.into(),
+        subject: subject.into(),
+        email: email.map(str::to_string),
+        email_verified: verified,
+        display_name: Some("Alice".into()),
+        preferred_username: Some("alice".into()),
+    }
+}
+
+async fn start_flow(p: &Product, provider: &ExternalProviderPolicy, state: &str) -> LoginStarted {
+    p.external
+        .start_login(
+            provider,
+            start(state),
+            "https://app.example/callback",
+            Some("/files"),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn take_callback(p: &Product, state: &str, browser: &str) -> LoginCallback {
+    p.external
+        .begin_callback(state, browser)
+        .await
+        .unwrap()
+        .expect("live login flow")
+}
+
+/// Runs a whole sign-in for `profile` and returns the resolution and the
+/// browser secret.
+async fn sign_in(
+    p: &Product,
+    provider: &ExternalProviderPolicy,
+    state: &str,
+    profile: &ExternalAuthProfile,
+) -> (ExternalSignIn<i64>, String) {
+    let started = start_flow(p, provider, state).await;
+    let browser = started.browser_secret.expose().to_string();
+    let callback = take_callback(p, state, &browser).await;
+    let resolution = p
+        .external
+        .finish_callback(provider, callback, profile)
+        .await
+        .unwrap();
+    (resolution, browser)
+}
+
+async fn complete(
+    p: &Product,
+    provider: &ExternalProviderPolicy,
+    pending: &PendingLink,
+    browser: &str,
+    account: i64,
+) -> Result<bool, ExternalRejection> {
+    let result: Result<Result<bool, ExternalRejection>, DbError> =
+        with_transaction(&p.db, async |txn| {
+            match p
+                .external
+                .complete_pending_link(txn, provider, pending, browser, &account)
+                .await
+                .unwrap()
+            {
+                Ok(linked) => Ok(Ok(linked.created)),
+                // Roll back on refusal, as documented.
+                Err(rejection) => Err(DbError::database_operation(format!("{rejection:?}"))),
+            }
+        })
+        .await;
+    result.unwrap_or_else(|error| {
+        let text = error.to_string();
+        Err([
+            ExternalRejection::FlowInvalid,
+            ExternalRejection::ProviderUnavailable,
+            ExternalRejection::AccountUnavailable,
+            ExternalRejection::EmailNoLongerOwned,
+            ExternalRejection::DomainNotAllowed,
+            ExternalRejection::IdentityLinkedElsewhere,
+        ]
+        .into_iter()
+        .find(|rejection| text.contains(&format!("{rejection:?}")))
+        .unwrap())
+    })
+}
+
+// ---- start and callback ----------------------------------------------------
+
+#[tokio::test]
+async fn policies_reject_durations_outside_one_second_to_thirty_days() {
+    let p = product().await;
+    let policy = ExternalFlowPolicy {
+        login_flow_ttl: Duration::ZERO,
+        ..ExternalFlowPolicy::default()
+    };
+    let verifier = aster_forge_auth::CredentialVerifier::new(
+        support::cheap_hasher(),
+        aster_forge_auth::LoginBackoff::disabled(),
+    )
+    .await
+    .unwrap();
+    let error =
+        ExternalAccountFlows::new(p.db.clone(), support::SqlitePorts::new(), verifier, policy)
+            .unwrap_err();
+    assert_eq!(error.field, "login_flow_ttl");
+}
+
+#[tokio::test]
+async fn starting_validates_the_provider_and_the_return_path() {
+    let p = product().await;
+    let disabled = ExternalProviderPolicy {
+        enabled: false,
+        ..provider()
+    };
+    assert_eq!(
+        p.external
+            .start_login(&disabled, start("s"), "https://app/cb", None)
+            .await
+            .unwrap()
+            .unwrap_err(),
+        ExternalRejection::ProviderUnavailable
+    );
+    for bad in ["//evil.example", "https://evil.example", "files", "/a\\b"] {
+        assert_eq!(
+            p.external
+                .start_login(&provider(), start("s"), "https://app/cb", Some(bad))
+                .await
+                .unwrap()
+                .unwrap_err(),
+            ExternalRejection::FlowInvalid,
+            "{bad}"
+        );
+    }
+    let started = p
+        .external
+        .start_login(&provider(), start("s"), "https://app/cb", None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(started.max_age, Duration::from_mins(5));
+    assert!(!format!("{started:?}").contains(started.browser_secret.expose()));
+    let callback = take_callback(&p, "s", started.browser_secret.expose()).await;
+    assert_eq!(callback.return_path(), "/");
+}
+
+#[tokio::test]
+async fn callbacks_are_single_use_browser_bound_and_expire() {
+    let p = product().await;
+    let started = start_flow(&p, &provider(), "state-1").await;
+    let browser = started.browser_secret.expose().to_string();
+    assert!(
+        p.external
+            .begin_callback("state-1", "other")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        p.external
+            .begin_callback("state-2", &browser)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    p.clock.advance(5 * 60);
+    assert!(
+        p.external
+            .begin_callback("state-1", &browser)
+            .await
+            .unwrap()
+            .is_none(),
+        "expired exactly at its TTL"
+    );
+
+    let started = start_flow(&p, &provider(), "state-3").await;
+    let browser = started.browser_secret.expose().to_string();
+    let callback = take_callback(&p, "state-3", &browser).await;
+    assert_eq!(callback.provider_key(), "github");
+    assert_eq!(callback.return_path(), "/files");
+    let driver = callback.driver_callback("code-1".into());
+    assert_eq!(driver.code, "code-1");
+    assert_eq!(driver.nonce.as_deref(), Some("nonce-1"));
+    assert_eq!(driver.pkce_verifier.as_deref(), Some("verifier-1"));
+    assert_eq!(driver.redirect_uri, "https://app.example/callback");
+    assert!(
+        p.external
+            .begin_callback("state-3", &browser)
+            .await
+            .unwrap()
+            .is_none(),
+        "single use"
+    );
+}
+
+#[tokio::test]
+async fn the_callback_must_resolve_under_the_flows_own_enabled_provider() {
+    let p = product().await;
+    let started = start_flow(&p, &provider(), "s1").await;
+    let callback = take_callback(&p, "s1", started.browser_secret.expose()).await;
+    let other = ExternalProviderPolicy {
+        key: "google".into(),
+        ..provider()
+    };
+    assert!(matches!(
+        p.external
+            .finish_callback(&other, callback, &profile("1", None, false))
+            .await
+            .unwrap(),
+        ExternalSignIn::Rejected(ExternalRejection::ProviderUnavailable)
+    ));
+    let started = start_flow(&p, &provider(), "s2").await;
+    let callback = take_callback(&p, "s2", started.browser_secret.expose()).await;
+    let disabled = ExternalProviderPolicy {
+        enabled: false,
+        ..provider()
+    };
+    assert!(matches!(
+        p.external
+            .finish_callback(&disabled, callback, &profile("1", None, false))
+            .await
+            .unwrap(),
+        ExternalSignIn::Rejected(ExternalRejection::ProviderUnavailable)
+    ));
+}
+
+// ---- resolution ------------------------------------------------------------
+
+#[tokio::test]
+async fn a_linked_identity_signs_its_account_in() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    let auto = ExternalProviderPolicy {
+        auto_link_verified_email: true,
+        ..provider()
+    };
+    let (resolution, browser) = sign_in(
+        &p,
+        &auto,
+        "s1",
+        &profile("1001", Some("alice@example.com"), true),
+    )
+    .await;
+    let ExternalSignIn::LinkPending {
+        account, pending, ..
+    } = resolution
+    else {
+        panic!("{resolution:?}");
+    };
+    assert_eq!(account, 1);
+    assert_eq!(complete(&p, &auto, &pending, &browser, 1).await, Ok(true));
+
+    // Any later sign-in of the identity, whatever its email now says.
+    let (resolution, _) = sign_in(&p, &provider(), "s2", &profile("1001", None, false)).await;
+    assert!(matches!(
+        resolution,
+        ExternalSignIn::SignedIn {
+            account: 1,
+            provisioned: false,
+            ..
+        }
+    ));
+    let identities = p.external.linked_identities(&1).await.unwrap();
+    assert_eq!(identities.len(), 1);
+    assert!(identities[0].last_login_at.is_some());
+}
+
+/// A provider-verified address that an account confirmed is a pending link
+/// with auto-link (completed only by the account's full authentication), and
+/// a verification step without it. Nothing is linked or signed in by the
+/// callback.
+#[tokio::test]
+async fn a_verified_address_of_an_existing_account_never_signs_in_by_itself() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    let auto = ExternalProviderPolicy {
+        auto_link_verified_email: true,
+        ..provider()
+    };
+    let (resolution, _) = sign_in(
+        &p,
+        &auto,
+        "s1",
+        &profile("1001", Some(" Alice@Example.com "), true),
+    )
+    .await;
+    assert!(matches!(
+        resolution,
+        ExternalSignIn::LinkPending { account: 1, .. }
+    ));
+    assert!(p.external.linked_identities(&1).await.unwrap().is_empty());
+
+    let (resolution, _) = sign_in(
+        &p,
+        &provider(),
+        "s2",
+        &profile("1001", Some("alice@example.com"), true),
+    )
+    .await;
+    assert!(matches!(
+        resolution,
+        ExternalSignIn::VerificationRequired { .. }
+    ));
+
+    // An unverified provider address is no evidence at all.
+    let (resolution, _) = sign_in(
+        &p,
+        &auto,
+        "s3",
+        &profile("1001", Some("alice@example.com"), false),
+    )
+    .await;
+    assert!(matches!(
+        resolution,
+        ExternalSignIn::VerificationRequired { .. }
+    ));
+    // An unconfirmed local registration owns nothing.
+    p.add_account(2, "bob@example.com", false, true).await;
+    let (resolution, _) = sign_in(
+        &p,
+        &auto,
+        "s4",
+        &profile("2002", Some("bob@example.com"), true),
+    )
+    .await;
+    assert!(matches!(
+        resolution,
+        ExternalSignIn::VerificationRequired { .. }
+    ));
+}
+
+#[tokio::test]
+async fn auto_provisioning_creates_and_links_or_falls_back_to_verification() {
+    let p = product().await;
+    let provisioning = ExternalProviderPolicy {
+        auto_provision: true,
+        ..provider()
+    };
+    let (resolution, _) = sign_in(
+        &p,
+        &provisioning,
+        "s1",
+        &profile("1001", Some("New@Example.com"), true),
+    )
+    .await;
+    let ExternalSignIn::SignedIn {
+        account,
+        provisioned: true,
+        return_path,
+    } = resolution
+    else {
+        panic!("{resolution:?}");
+    };
+    assert_eq!(return_path, "/files");
+    assert_eq!(p.account(account).await.unwrap().0, "new@example.com");
+    assert_eq!(
+        p.external.linked_identities(&account).await.unwrap().len(),
+        1
+    );
+
+    // Without a provider-verified address, or with registration closed, the
+    // identity continues through verification instead.
+    let (resolution, _) = sign_in(
+        &p,
+        &provisioning,
+        "s2",
+        &profile("1002", Some("x@example.com"), false),
+    )
+    .await;
+    assert!(matches!(
+        resolution,
+        ExternalSignIn::VerificationRequired { .. }
+    ));
+    p.external
+        .ports()
+        .registration_open
+        .store(false, Ordering::SeqCst);
+    let before = p.account_count().await;
+    let (resolution, _) = sign_in(
+        &p,
+        &provisioning,
+        "s3",
+        &profile("1003", Some("y@example.com"), true),
+    )
+    .await;
+    assert!(matches!(
+        resolution,
+        ExternalSignIn::VerificationRequired { .. }
+    ));
+    assert_eq!(p.account_count().await, before);
+}
+
+#[tokio::test]
+async fn provider_email_policy_is_enforced_before_any_resolution() {
+    let p = product().await;
+    let strict = ExternalProviderPolicy {
+        require_email_verified: true,
+        ..provider()
+    };
+    for (state, email) in [("s0", None), ("s1", Some("alice@example.com"))] {
+        let (resolution, _) = sign_in(&p, &strict, state, &profile("1", email, false)).await;
+        assert!(matches!(
+            resolution,
+            ExternalSignIn::Rejected(ExternalRejection::EmailRequired)
+        ));
+    }
+    let domains = ExternalProviderPolicy {
+        allowed_domains: vec!["corp.example".into()],
+        auto_provision: true,
+        ..provider()
+    };
+    let (resolution, _) = sign_in(
+        &p,
+        &domains,
+        "s2",
+        &profile("2", Some("a@other.example"), true),
+    )
+    .await;
+    assert!(matches!(
+        resolution,
+        ExternalSignIn::Rejected(ExternalRejection::DomainNotAllowed)
+    ));
+    let (resolution, _) = sign_in(
+        &p,
+        &domains,
+        "s3",
+        &profile("3", Some("a@CORP.example"), true),
+    )
+    .await;
+    let ExternalSignIn::SignedIn { account, .. } = resolution else {
+        panic!("{resolution:?}");
+    };
+    // A linked identity without a verified address cannot sign in while a
+    // domain list applies.
+    let (resolution, _) = sign_in(&p, &domains, "s4", &profile("3", None, false)).await;
+    assert!(matches!(
+        resolution,
+        ExternalSignIn::Rejected(ExternalRejection::DomainNotAllowed)
+    ));
+    assert!(p.account(account).await.is_some());
+}
+
+// ---- email verification ------------------------------------------------------
+
+async fn verification_flow(p: &Product, state: &str, subject: &str) -> (String, String) {
+    let (resolution, browser) =
+        sign_in(p, &provider(), state, &profile(subject, None, false)).await;
+    let ExternalSignIn::VerificationRequired { flow_token, .. } = resolution else {
+        panic!("{resolution:?}");
+    };
+    (flow_token.expose().to_string(), browser)
+}
+
+#[tokio::test]
+async fn verification_requests_answer_the_same_for_every_address() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    let (token, browser) = verification_flow(&p, "s1", "1001").await;
+    assert_eq!(
+        p.external
+            .request_email_verification(&provider(), &token, "other", "alice@example.com")
+            .await
+            .unwrap(),
+        Err(ExternalRejection::FlowInvalid)
+    );
+    assert_eq!(
+        p.external
+            .request_email_verification(&provider(), &token, &browser, "nope")
+            .await
+            .unwrap(),
+        Err(ExternalRejection::InvalidEmail)
+    );
+    let domains = ExternalProviderPolicy {
+        allowed_domains: vec!["corp.example".into()],
+        ..provider()
+    };
+    assert_eq!(
+        p.external
+            .request_email_verification(&domains, &token, &browser, "alice@example.com")
+            .await
+            .unwrap(),
+        Err(ExternalRejection::DomainNotAllowed)
+    );
+    // Registered or not: the same answer and the same port work (no account
+    // lookup at all).
+    let calls = p.external_calls();
+    assert_eq!(
+        p.external
+            .request_email_verification(&provider(), &token, &browser, "alice@example.com")
+            .await
+            .unwrap(),
+        Ok(())
+    );
+    let registered = p.external_calls() - calls;
+    let (token2, browser2) = verification_flow(&p, "s2", "1002").await;
+    let calls = p.external_calls();
+    assert_eq!(
+        p.external
+            .request_email_verification(&provider(), &token2, &browser2, "nobody@example.com")
+            .await
+            .unwrap(),
+        Ok(())
+    );
+    assert_eq!(p.external_calls() - calls, registered);
+    assert_eq!(registered, 1, "only the mail");
+    let mails = p.mails().await;
+    assert_eq!(mails.len(), 2);
+    assert!(
+        mails
+            .iter()
+            .all(|mail| mail.kind == "external_email_verification")
+    );
+}
+
+#[tokio::test]
+async fn verification_mails_are_cooled_down_per_address_across_flows() {
+    let p = product().await;
+    let (token1, browser1) = verification_flow(&p, "s1", "1001").await;
+    let (token2, browser2) = verification_flow(&p, "s2", "1002").await;
+    for (token, browser) in [(&token1, &browser1), (&token2, &browser2)] {
+        assert_eq!(
+            p.external
+                .request_email_verification(&provider(), token, browser, "victim@example.com")
+                .await
+                .unwrap(),
+            Ok(()),
+            "the same answer while cooling down"
+        );
+    }
+    assert_eq!(p.mails().await.len(), 1);
+    p.clock.advance(59);
+    let _ = p
+        .external
+        .request_email_verification(&provider(), &token1, &browser1, "victim@example.com")
+        .await
+        .unwrap();
+    assert_eq!(p.mails().await.len(), 1);
+    p.clock.advance(1);
+    let _ = p
+        .external
+        .request_email_verification(&provider(), &token1, &browser1, "victim@example.com")
+        .await
+        .unwrap();
+    assert_eq!(p.mails().await.len(), 2);
+}
+
+#[tokio::test]
+async fn confirming_an_owned_address_yields_only_a_pending_link() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    let (token, browser) = verification_flow(&p, "s1", "1001").await;
+    let _ = p
+        .external
+        .request_email_verification(&provider(), &token, &browser, "alice@example.com")
+        .await
+        .unwrap();
+    let secret = p.last_secret("external_email_verification").await;
+    // Another browser cannot use the link, and does not burn it.
+    assert!(matches!(
+        p.external
+            .confirm_email_verification(&provider(), &secret, "other")
+            .await
+            .unwrap(),
+        ExternalSignIn::Rejected(ExternalRejection::FlowInvalid)
+    ));
+    let resolution = p
+        .external
+        .confirm_email_verification(&provider(), &secret, &browser)
+        .await
+        .unwrap();
+    let ExternalSignIn::LinkPending {
+        account, pending, ..
+    } = resolution
+    else {
+        panic!("{resolution:?}");
+    };
+    assert_eq!(account, 1);
+    assert!(p.external.linked_identities(&1).await.unwrap().is_empty());
+    // Replay of the mail link is refused.
+    assert!(matches!(
+        p.external
+            .confirm_email_verification(&provider(), &secret, &browser)
+            .await
+            .unwrap(),
+        ExternalSignIn::Rejected(ExternalRejection::FlowInvalid)
+    ));
+    // The link is tied to the confirmed address: it must still be the
+    // account's when the full authentication completes.
+    p.set_email(1, "alice2@example.com", true).await;
+    assert_eq!(
+        complete(&p, &provider(), &pending, &browser, 1).await,
+        Err(ExternalRejection::EmailNoLongerOwned)
+    );
+    p.set_email(1, "alice@example.com", true).await;
+    assert_eq!(
+        complete(&p, &provider(), &pending, &browser, 1).await,
+        Ok(true)
+    );
+}
+
+#[tokio::test]
+async fn confirming_an_unowned_address_provisions_or_is_refused() {
+    let p = product().await;
+    let (token, browser) = verification_flow(&p, "s1", "1001").await;
+    let _ = p
+        .external
+        .request_email_verification(&provider(), &token, &browser, "new@example.com")
+        .await
+        .unwrap();
+    let secret = p.last_secret("external_email_verification").await;
+    p.external
+        .ports()
+        .registration_open
+        .store(false, Ordering::SeqCst);
+    assert!(matches!(
+        p.external
+            .confirm_email_verification(&provider(), &secret, &browser)
+            .await
+            .unwrap(),
+        ExternalSignIn::Rejected(ExternalRejection::RegistrationClosed)
+    ));
+    // Rolled back: the link still works once registration opens.
+    p.external
+        .ports()
+        .registration_open
+        .store(true, Ordering::SeqCst);
+    let resolution = p
+        .external
+        .confirm_email_verification(&provider(), &secret, &browser)
+        .await
+        .unwrap();
+    let ExternalSignIn::SignedIn {
+        account,
+        provisioned: true,
+        ..
+    } = resolution
+    else {
+        panic!("{resolution:?}");
+    };
+    assert_eq!(p.account(account).await.unwrap().0, "new@example.com");
+    assert_eq!(
+        p.external.linked_identities(&account).await.unwrap().len(),
+        1
+    );
+}
+
+// ---- password link -------------------------------------------------------------
+
+#[tokio::test]
+async fn a_password_link_is_only_a_first_factor() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    p.set_password(1, "right horse").await;
+    let (token, browser) = verification_flow(&p, "s1", "1001").await;
+    let attempt = |identifier: &'static str, password: &'static str| CredentialAttempt {
+        identifier,
+        password,
+        source: "198.51.100.7".parse().unwrap(),
+    };
+    assert!(matches!(
+        p.external
+            .link_with_password(
+                &provider(),
+                &token,
+                "other",
+                attempt("alice@example.com", "right horse")
+            )
+            .await
+            .unwrap(),
+        PasswordLink::Rejected(ExternalRejection::FlowInvalid)
+    ));
+    for (identifier, password) in [
+        ("alice@example.com", "wrong"),
+        ("nobody@example.com", "right horse"),
+    ] {
+        assert!(matches!(
+            p.external
+                .link_with_password(&provider(), &token, &browser, attempt(identifier, password))
+                .await
+                .unwrap(),
+            PasswordLink::InvalidCredentials(_)
+        ));
+    }
+    let outcome = p
+        .external
+        .link_with_password(
+            &provider(),
+            &token,
+            &browser,
+            attempt(" Alice@Example.com", "right horse"),
+        )
+        .await
+        .unwrap();
+    let PasswordLink::LinkPending {
+        account, pending, ..
+    } = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(account, 1);
+    assert!(p.external.linked_identities(&1).await.unwrap().is_empty());
+    assert_eq!(
+        complete(&p, &provider(), &pending, &browser, 1).await,
+        Ok(true)
+    );
+    assert_eq!(
+        complete(&p, &provider(), &pending, &browser, 1).await,
+        Err(ExternalRejection::FlowInvalid),
+        "a pending link completes once"
+    );
+}
+
+#[tokio::test]
+async fn password_links_share_the_login_backoff() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    p.set_password(1, "right horse").await;
+    let (token, browser) = verification_flow(&p, "s1", "1001").await;
+    let attempt = |password: &'static str| CredentialAttempt {
+        identifier: "alice@example.com",
+        password,
+        source: "198.51.100.7".parse().unwrap(),
+    };
+    for _ in 0..3 {
+        let _ = p
+            .external
+            .link_with_password(&provider(), &token, &browser, attempt("wrong"))
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        p.external
+            .link_with_password(&provider(), &token, &browser, attempt("right horse"))
+            .await
+            .unwrap(),
+        PasswordLink::Backoff {
+            retry_after_seconds: 2
+        }
+    ));
+}
+
+// ---- completing links ------------------------------------------------------------
+
+#[tokio::test]
+async fn completion_rechecks_browser_provider_account_and_identity() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    p.add_account(2, "bob@example.com", true, true).await;
+    let auto = ExternalProviderPolicy {
+        auto_link_verified_email: true,
+        ..provider()
+    };
+    let (resolution, browser) = sign_in(
+        &p,
+        &auto,
+        "s1",
+        &profile("1001", Some("alice@example.com"), true),
+    )
+    .await;
+    let ExternalSignIn::LinkPending { pending, .. } = resolution else {
+        panic!("{resolution:?}");
+    };
+    assert_eq!(
+        complete(&p, &auto, &pending, "other", 1).await,
+        Err(ExternalRejection::FlowInvalid)
+    );
+    let disabled = ExternalProviderPolicy {
+        enabled: false,
+        ..auto.clone()
+    };
+    assert_eq!(
+        complete(&p, &disabled, &pending, &browser, 1).await,
+        Err(ExternalRejection::ProviderUnavailable)
+    );
+    p.set_active(1, false).await;
+    assert_eq!(
+        complete(&p, &auto, &pending, &browser, 1).await,
+        Err(ExternalRejection::AccountUnavailable)
+    );
+    p.set_active(1, true).await;
+    assert_eq!(
+        complete(&p, &auto, &pending, &browser, 2).await,
+        Err(ExternalRejection::EmailNoLongerOwned),
+        "the link is tied to alice's confirmed address"
+    );
+
+    // Meanwhile the identity got linked to bob through another flow.
+    let (token, browser2) = verification_flow(&p, "s2", "1001").await;
+    p.set_password(2, "bob pw").await;
+    let PasswordLink::LinkPending { pending: bob, .. } = p
+        .external
+        .link_with_password(
+            &provider(),
+            &token,
+            &browser2,
+            CredentialAttempt {
+                identifier: "bob@example.com",
+                password: "bob pw",
+                source: "198.51.100.8".parse().unwrap(),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("bob's password");
+    };
+    assert_eq!(
+        complete(&p, &provider(), &bob, &browser2, 2).await,
+        Ok(true)
+    );
+    assert_eq!(
+        complete(&p, &auto, &pending, &browser, 1).await,
+        Err(ExternalRejection::IdentityLinkedElsewhere)
+    );
+    assert!(p.external.linked_identities(&1).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn identities_are_listed_and_unlinked_per_account() {
+    let p = product().await;
+    let provisioning = ExternalProviderPolicy {
+        auto_provision: true,
+        ..provider()
+    };
+    let (resolution, _) = sign_in(
+        &p,
+        &provisioning,
+        "s1",
+        &profile("1001", Some("a@example.com"), true),
+    )
+    .await;
+    let ExternalSignIn::SignedIn { account, .. } = resolution else {
+        panic!("{resolution:?}");
+    };
+    let hash = identity_hash(NAMESPACE, "1001");
+    assert!(
+        !p.external
+            .unlink_identity(&(account + 1), &hash)
+            .await
+            .unwrap()
+    );
+    assert!(p.external.unlink_identity(&account, &hash).await.unwrap());
+    assert!(
+        p.external
+            .linked_identities(&account)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let (resolution, _) = sign_in(
+        &p,
+        &provisioning,
+        "s2",
+        &profile("1002", Some("b@example.com"), true),
+    )
+    .await;
+    let ExternalSignIn::SignedIn { account, .. } = resolution else {
+        panic!("{resolution:?}");
+    };
+    let removed: Result<u64, DbError> = with_transaction(&p.db, async |txn| {
+        Ok(p.external.unlink_all(txn, &account).await.unwrap())
+    })
+    .await;
+    assert_eq!(removed.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn expired_flows_are_cleaned_up() {
+    let p = product().await;
+    let _ = start_flow(&p, &provider(), "s1").await;
+    let _ = verification_flow(&p, "s2", "1001").await;
+    assert_eq!(p.external.delete_expired().await.unwrap(), 0);
+    p.clock.advance(5 * 60);
+    assert_eq!(
+        p.external.delete_expired().await.unwrap(),
+        2,
+        "both login flows, used or not"
+    );
+    p.clock.advance(25 * 60);
+    assert_eq!(
+        p.external.delete_expired().await.unwrap(),
+        1,
+        "the pending flow"
+    );
+}
