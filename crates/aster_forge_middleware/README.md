@@ -10,7 +10,7 @@ Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-
 
 ## Installation
 
-This checkout targets `0.1.0-alpha.6`. Check crates.io for published availability.
+This checkout targets `0.1.0-alpha.7`. Check crates.io for published availability.
 
 ```toml
 [dependencies]

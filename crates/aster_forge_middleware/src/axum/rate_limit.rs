@@ -1,11 +1,15 @@
 //! Axum rate limits with explicit peer/key and rejection-response boundaries.
+//!
+//! Both limiters sweep their own expired buckets on the request path once per
+//! [`crate::shared::rate_limit::sweep_interval`]; products do not schedule cleanup.
+use crate::shared::rate_limit::SweepingKeyedLimiter;
 pub use crate::shared::rate_limit::{NormalizedStringRateLimiter, RateLimitRejection};
 use axum::{
     extract::{Request, State},
     middleware::Next,
     response::Response,
 };
-use governor::{RateLimiter, clock::DefaultClock, state::keyed::DefaultKeyedStateStore};
+use governor::clock::{Clock, DefaultClock};
 use ipnet::IpNet;
 use std::{
     net::{IpAddr, Ipv4Addr},
@@ -13,22 +17,32 @@ use std::{
     sync::Arc,
 };
 
-type IpLimiter = RateLimiter<IpAddr, DefaultKeyedStateStore<IpAddr>, DefaultClock>;
 type PeerResolver = dyn Fn(&Request) -> Option<IpAddr> + Send + Sync;
 type RejectionMapper = dyn Fn(RateLimitRejection) -> Response + Send + Sync;
 type KeyResolver = dyn Fn(&Request) -> Result<String, Box<Response>> + Send + Sync;
 
 /// State for `from_fn_with_state(config, ip_rate_limit)`. Clones share the same quota buckets.
-#[derive(Clone)]
-pub struct IpRateLimitConfig {
+pub struct IpRateLimitConfig<C: Clock = DefaultClock> {
     enabled: bool,
     trusted: Vec<IpNet>,
-    limiter: Arc<IpLimiter>,
+    limiter: Arc<SweepingKeyedLimiter<IpAddr, C>>,
     peer: Arc<PeerResolver>,
     rejection: Arc<RejectionMapper>,
 }
 
-impl IpRateLimitConfig {
+impl<C: Clock> Clone for IpRateLimitConfig<C> {
+    fn clone(&self) -> Self {
+        Self {
+            enabled: self.enabled,
+            trusted: self.trusted.clone(),
+            limiter: Arc::clone(&self.limiter),
+            peer: Arc::clone(&self.peer),
+            rejection: Arc::clone(&self.rejection),
+        }
+    }
+}
+
+impl IpRateLimitConfig<DefaultClock> {
     /// Builds a shared IP limiter; the product supplies its 429 envelope and Retry-After policy.
     pub fn new<F>(
         enabled: bool,
@@ -40,11 +54,37 @@ impl IpRateLimitConfig {
     where
         F: Fn(RateLimitRejection) -> Response + Send + Sync + 'static,
     {
+        Self::with_clock(
+            enabled,
+            seconds_per_request,
+            burst_size,
+            trusted_proxies,
+            rejection,
+            DefaultClock::default(),
+        )
+    }
+}
+
+impl<C: Clock> IpRateLimitConfig<C> {
+    /// Builds a shared IP limiter on an explicitly supplied clock, for
+    /// deterministic tests or products with a deliberate custom clock source.
+    pub fn with_clock<F>(
+        enabled: bool,
+        seconds_per_request: NonZeroU64,
+        burst_size: NonZeroU32,
+        trusted_proxies: &[String],
+        rejection: F,
+        clock: C,
+    ) -> Self
+    where
+        F: Fn(RateLimitRejection) -> Response + Send + Sync + 'static,
+    {
         Self {
             enabled,
             trusted: aster_forge_utils::net::parse_trusted_proxies(trusted_proxies),
-            limiter: Arc::new(RateLimiter::keyed(
+            limiter: Arc::new(SweepingKeyedLimiter::new(
                 crate::shared::rate_limit::rate_limit_quota(seconds_per_request, burst_size),
+                clock,
             )),
             peer: Arc::new(super::client_ip::direct_peer),
             rejection: Arc::new(rejection),
@@ -60,7 +100,10 @@ impl IpRateLimitConfig {
         self.peer = Arc::new(peer);
         self
     }
-    /// Removes expired buckets. Products may invoke this from their maintenance runtime.
+    /// Removes expired buckets immediately.
+    ///
+    /// Products do not need to call this: requests already sweep expired
+    /// buckets once per [`crate::shared::rate_limit::sweep_interval`].
     pub fn retain_recent(&self) {
         self.limiter.retain_recent();
     }
@@ -68,8 +111,8 @@ impl IpRateLimitConfig {
 
 /// Applies trusted-proxy IP limits. Missing peers/UDS share a localhost bucket and ignore headers.
 /// Products should disable IP limits or use keyed limits on UDS deployments.
-pub async fn ip_rate_limit(
-    State(config): State<IpRateLimitConfig>,
+pub async fn ip_rate_limit<C: Clock>(
+    State(config): State<IpRateLimitConfig<C>>,
     request: Request,
     next: Next,
 ) -> Response {
@@ -77,23 +120,33 @@ pub async fn ip_rate_limit(
         let key = (config.peer)(&request).map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |peer| {
             super::client_ip::real_ip_from_trusted_headers(request.headers(), peer, &config.trusted)
         });
-        if let Err(negative) = config.limiter.check_key(&key) {
-            return (config.rejection)(RateLimitRejection::from_not_until(&negative));
+        if let Err(rejection) = config.limiter.check(&key) {
+            return (config.rejection)(rejection);
         }
     }
     next.run(request).await
 }
 
 /// State for keyed limits. Product code extracts the key; Forge trims and lowercases it.
-#[derive(Clone)]
-pub struct KeyedRateLimitConfig {
-    limiter: NormalizedStringRateLimiter,
+pub struct KeyedRateLimitConfig<C: Clock = DefaultClock> {
+    limiter: NormalizedStringRateLimiter<C>,
     key: Arc<KeyResolver>,
     rejection: Arc<RejectionMapper>,
 }
-impl KeyedRateLimitConfig {
+
+impl<C: Clock> Clone for KeyedRateLimitConfig<C> {
+    fn clone(&self) -> Self {
+        Self {
+            limiter: self.limiter.clone(),
+            key: Arc::clone(&self.key),
+            rejection: Arc::clone(&self.rejection),
+        }
+    }
+}
+
+impl<C: Clock> KeyedRateLimitConfig<C> {
     /// Supplies a shared limiter, product key extraction, and product rejection response.
-    pub fn new<K, F>(limiter: NormalizedStringRateLimiter, key: K, rejection: F) -> Self
+    pub fn new<K, F>(limiter: NormalizedStringRateLimiter<C>, key: K, rejection: F) -> Self
     where
         K: Fn(&Request) -> Result<String, Box<Response>> + Send + Sync + 'static,
         F: Fn(RateLimitRejection) -> Response + Send + Sync + 'static,
@@ -106,8 +159,8 @@ impl KeyedRateLimitConfig {
     }
 }
 /// Applies a normalized string quota, preserving product key-extraction errors.
-pub async fn keyed_rate_limit(
-    State(config): State<KeyedRateLimitConfig>,
+pub async fn keyed_rate_limit<C: Clock>(
+    State(config): State<KeyedRateLimitConfig<C>>,
     request: Request,
     next: Next,
 ) -> Response {
@@ -134,8 +187,10 @@ mod tests {
         response::IntoResponse,
         routing::get,
     };
+    use governor::clock::FakeRelativeClock;
     use http::{Request as HttpRequest, StatusCode};
     use std::net::SocketAddr;
+    use std::time::Duration;
     use tower::ServiceExt;
 
     fn reject(rejection: RateLimitRejection) -> Response {
@@ -356,5 +411,173 @@ mod tests {
                 StatusCode::OK
             );
         }
+    }
+
+    fn fake_ip_config(
+        seconds_per_request: u64,
+        burst: u32,
+    ) -> (FakeRelativeClock, IpRateLimitConfig<FakeRelativeClock>) {
+        let clock = FakeRelativeClock::default();
+        let config = IpRateLimitConfig::with_clock(
+            true,
+            NonZeroU64::new(seconds_per_request).unwrap(),
+            NonZeroU32::new(burst).unwrap(),
+            &[],
+            reject,
+            clock.clone(),
+        );
+        (clock, config)
+    }
+    fn fake_ip_app(config: &IpRateLimitConfig<FakeRelativeClock>) -> Router {
+        Router::new()
+            .route("/", get(|| async { "called" }))
+            .layer(middleware::from_fn_with_state(
+                config.clone(),
+                ip_rate_limit,
+            ))
+    }
+    fn peer_request(index: u32) -> HttpRequest<Body> {
+        let peer = SocketAddr::from((std::net::Ipv6Addr::from(u128::from(index) + 1), 443));
+        let mut request = HttpRequest::new(Body::empty());
+        request.extensions_mut().insert(ConnectInfo(peer));
+        request
+    }
+    async fn status(router: &Router, request: HttpRequest<Body>) -> StatusCode {
+        router.clone().oneshot(request).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn ip_limit_sweeps_expired_peers_without_a_product_call() {
+        let (clock, config) = fake_ip_config(60, 1);
+        let router = fake_ip_app(&config);
+        for peer in 0..100 {
+            assert_eq!(status(&router, peer_request(peer)).await, StatusCode::OK);
+        }
+        assert_eq!(config.limiter.tracked_keys(), 100);
+        clock.advance(Duration::from_mins(2));
+        assert_eq!(status(&router, peer_request(1_000)).await, StatusCode::OK);
+        assert_eq!(config.limiter.sweeps(), 1);
+        assert_eq!(config.limiter.tracked_keys(), 1);
+    }
+
+    #[tokio::test]
+    async fn ip_limit_sweeps_exactly_at_the_interval_boundary() {
+        let (clock, config) = fake_ip_config(30, 1);
+        let router = fake_ip_app(&config);
+        let tick = Duration::from_nanos(1);
+        clock.advance(Duration::from_secs(30).saturating_sub(tick));
+        status(&router, peer_request(1)).await;
+        assert_eq!(config.limiter.sweeps(), 0);
+        clock.advance(tick);
+        status(&router, peer_request(2)).await;
+        assert_eq!(config.limiter.sweeps(), 1);
+    }
+
+    #[tokio::test]
+    async fn ip_limit_sweep_keeps_the_remaining_quota_of_live_peers() {
+        let (clock, config) = fake_ip_config(60, 2);
+        let router = fake_ip_app(&config);
+        for expected in [
+            StatusCode::OK,
+            StatusCode::OK,
+            StatusCode::TOO_MANY_REQUESTS,
+        ] {
+            assert_eq!(status(&router, peer_request(1)).await, expected);
+        }
+        clock.advance(Duration::from_mins(1));
+        status(&router, peer_request(2)).await;
+        assert_eq!(config.limiter.sweeps(), 1);
+        assert_eq!(status(&router, peer_request(1)).await, StatusCode::OK);
+        let response = router.clone().oneshot(peer_request(1)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()["retry-after"], "60");
+    }
+
+    #[tokio::test]
+    async fn rotating_ipv6_peers_keep_tracked_buckets_bounded() {
+        let (clock, config) = fake_ip_config(1, 1);
+        let router = fake_ip_app(&config);
+        let per_interval = 200;
+        let mut peak = 0;
+        for interval in 0..20 {
+            for peer in 0..per_interval {
+                let request = peer_request(interval * per_interval + peer);
+                assert_eq!(status(&router, request).await, StatusCode::OK);
+            }
+            peak = peak.max(config.limiter.tracked_keys());
+            clock.advance(Duration::from_secs(1));
+        }
+        assert_eq!(peak, 2 * per_interval as usize);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_requests_run_at_most_one_sweep_per_interval() {
+        let (clock, config) = fake_ip_config(10, 1);
+        let router = fake_ip_app(&config);
+        for round in 1..=3_u32 {
+            clock.advance(Duration::from_secs(10));
+            let mut jobs = Vec::new();
+            for peer in 0..64 {
+                let router = router.clone();
+                jobs.push(tokio::spawn(async move {
+                    router
+                        .oneshot(peer_request(round * 1_000 + peer))
+                        .await
+                        .unwrap()
+                        .status()
+                }));
+            }
+            for job in jobs {
+                assert_eq!(job.await.unwrap(), StatusCode::OK);
+            }
+            assert_eq!(config.limiter.sweeps(), u64::from(round));
+        }
+    }
+
+    #[tokio::test]
+    async fn keyed_limit_sweeps_expired_keys_without_a_product_call() {
+        let clock = FakeRelativeClock::default();
+        let limiter = NormalizedStringRateLimiter::with_clock(
+            true,
+            NonZeroU64::new(60).unwrap(),
+            NonZeroU32::new(1).unwrap(),
+            clock.clone(),
+        );
+        let config = KeyedRateLimitConfig::new(
+            limiter.clone(),
+            |request| {
+                Ok(request
+                    .headers()
+                    .get("x-key")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string())
+            },
+            reject,
+        );
+        let router = Router::new()
+            .route("/", get(|| async { "called" }))
+            .layer(middleware::from_fn_with_state(config, keyed_rate_limit));
+        let keyed = |key: &str| {
+            HttpRequest::builder()
+                .header("x-key", key)
+                .body(Body::empty())
+                .unwrap()
+        };
+        for user in 0..50 {
+            assert_eq!(
+                status(&router, keyed(&format!("user{user}"))).await,
+                StatusCode::OK
+            );
+        }
+        assert_eq!(limiter.sweeping().tracked_keys(), 50);
+        clock.advance(Duration::from_mins(2));
+        assert_eq!(status(&router, keyed("Fresh")).await, StatusCode::OK);
+        assert_eq!(limiter.sweeping().sweeps(), 1);
+        assert_eq!(limiter.sweeping().tracked_keys(), 1);
+        assert_eq!(
+            status(&router, keyed(" fresh ")).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
     }
 }

@@ -89,7 +89,7 @@ cargo check -p aster_forge_middleware --example axum_middleware --no-default-fea
 - CSRF source、CORS policy/request-origin 和 keyed-limit key resolver 失败时可以返回 `Err(Box::new(product_response))`，该响应原样保留。CSRF/CORS 校验错误分别交给 `map_error`；CORS 策略拒绝交给 `rejection_response`，默认与 Actix 一样返回空 403。`InvalidRequest` / `InvalidResponse` 分别供产品映射到 4xx / 5xx。
 - IP 限流通过 `ConnectInfo<SocketAddr>` 获取 direct peer，服务要使用 `into_make_service_with_connect_info::<SocketAddr>()`。其他可信 transport 可以显式设置 `peer_resolver`。缺失 peer 时 client IP helper 返回 `None`，IP limiter 使用共享 localhost 桶且忽略所有 forwarded headers；UDS 产品应关闭 IP limit 或改用字符串 key。
 - `IpRateLimitConfig::new(enabled, seconds, burst, trusted_proxies, rejection)` 和 `KeyedRateLimitConfig::new(limiter, key, rejection)` 由产品提供 rejection response。使用 `RateLimitRejection::retry_after_seconds()` 写入 429 和 Retry-After；所有不足整秒的等待向上取整。配置克隆共享限流状态，disabled 时也跳过 peer/key resolver。
-- keyed/IP limiter 的 `retain_recent()` 可由产品 runtime 的维护任务调用，回收过期 key；Forge 不创建隐藏后台任务。
+- keyed/IP limiter 在请求路径上自动清理过期 key（见下文 Rate Limit 的“过期 bucket 自动清理”），产品不需要维护任务；`retain_recent()` 仍可显式调用。Forge 不创建隐藏后台任务。`IpRateLimitConfig::with_clock(...)`、`NormalizedStringRateLimiter::with_clock(...)` 接收注入时钟用于确定性测试。
 - `/metrics` 路由仍属于 `aster_forge_observability::axum`，不由本 crate 注册。
 
 ### CORS 策略拒绝响应
@@ -151,7 +151,8 @@ Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为代
 - `RateLimitRejection`
 - `RateLimitKeyExtractor`：key 提取与 `429` 响应的中性契约
 - `RateLimiterConfig::new(quota, extractor)`：跨 worker 共享的限流配置
-- `RateLimiterConfig::retain_recent()`：清理已过期的 key bucket；高基数/客户端可控 key 应由产品维护任务定期调用
+- `RateLimiterConfig::retain_recent()`：立即清理已过期的 key bucket；请求路径已自动清理，产品无需调用，仅用于显式控制
+- `sweep_interval(quota)` / `MIN_SWEEP_INTERVAL`：自动清理间隔
 - `RateLimit::new(&config)`：Actix middleware（`.wrap(...)` / `Condition` 内使用，支持下游 body-transforming middleware）
 - `build_ip_rate_limit_config(seconds_per_request, burst_size, trusted_proxies)`
 - `build_ip_rate_limit_config_with_rejection_response(...)`
@@ -167,6 +168,15 @@ Forge 负责产品无关的 rate-limit 机械行为：
 - 允许产品注入自己的 `429` response factory，同时继续复用可信代理和 client IP 提取。
 - 提供按字符串 key 限流的 `NormalizedStringRateLimiter`，默认 trim 并 lowercase key。
 - 把限流 rejection 转成可复用的 `retry_after_seconds`；所有不足整秒的等待向上取整，最小为 1 秒，避免 `Retry-After: 0` 诱导客户端立即重试。
+- 自动清理过期 key bucket，产品不需要维护任务（见下文）。
+
+过期 bucket 自动清理：
+
+- 所有 keyed limiter（Actix `RateLimiterConfig`、Axum `IpRateLimitConfig` / `KeyedRateLimitConfig`、`NormalizedStringRateLimiter`）在 check 路径上做摊销清理：上次清理时间保存在 atomic 中，距上次清理至少一个间隔时，并发请求通过 compare-exchange 竞争，只有胜出者执行一次 `retain_recent()`，其余请求不等待。不依赖 runtime、线程或后台任务，被拒绝的请求同样推进清理。
+- 间隔为 quota 的补充周期（每个 cell 的周期，`Quota::replenish_interval()`），最低 1 秒（`MIN_SWEEP_INTERVAL`），防止亚秒级 quota 在每个请求上扫描整个 map。governor 在 bucket 空闲到“理论到达时间 + 一个周期”后才认为它与全新状态无差别：只用过一次的 key 在请求后两个周期可回收，用满 burst 的 key 在最后一次请求后 `burst + 1` 个周期可回收。因此 bucket 最多保留到“可回收时间 + 一个清理间隔”：quota 周期不短于 1 秒时，持续轮换的单次 key 只会保留最近两到三个周期内出现的 key；亚秒级 quota 由 1 秒下限主导，保留约最近 1 秒内出现的 key；每次清理遍历全部 key 一次，稳态下摊到每个请求只有常数个条目。
+- 仍在限流窗口内的 bucket 及其剩余配额跨清理保留，清理不会把被限流的 key 重置为满 burst。
+- 不设 tracked key 硬上限：governor 的 `DashMap` 存储没有容量或淘汰 API，每个请求统计 key 数需要获取所有 shard 锁；超限后放行新 key 不计数会让轮换 key 的攻击者绕过限流，拒绝新 key 又会把合法新客户端挡在外面，这是产品可用性决策。自动清理已把 map 限制在几个 quota 周期内出现的不同 key 数量，与服务器实际接受的请求速率成正比；更大规模的地址轮换属于网络层 DDoS 防护范围。
+- `retain_recent()` 保持公开，用于显式控制（例如已知的一次性 key 突发之后立即回收内存）；产品不再需要定期调用它。
 
 产品侧仍然负责：
 

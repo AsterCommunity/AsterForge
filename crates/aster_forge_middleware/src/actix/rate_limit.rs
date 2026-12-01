@@ -8,7 +8,7 @@
 //! - [`RateLimitKeyExtractor`], the key-extraction and rejection-response
 //!   contract used by the middleware;
 //! - [`RateLimiterConfig`], a cloneable configuration that shares one quota
-//!   state across Actix workers;
+//!   state across Actix workers and sweeps its own expired buckets;
 //! - [`RateLimit`], the Actix middleware installed via [`actix_web::dev::Transform`];
 //! - a trusted-proxy-aware IP key extractor ([`TrustedProxyIpKeyExtractor`]);
 //! - small helpers for building IP configs from non-zero
@@ -27,19 +27,14 @@ use actix_web::dev::{Service, ServiceRequest, ServiceResponse, Transform, forwar
 use actix_web::http::header::ContentType;
 use actix_web::{Error, HttpResponse, HttpResponseBuilder};
 use futures::future::{LocalBoxFuture, Ready, err, ok};
+use governor::Quota;
 use governor::clock::{Clock, DefaultClock};
-use governor::middleware::NoOpMiddleware;
-use governor::state::keyed::DefaultKeyedStateStore;
-use governor::{Quota, RateLimiter};
 use ipnet::IpNet;
 
+use crate::shared::rate_limit::SweepingKeyedLimiter;
 pub use crate::shared::rate_limit::{
     NormalizedStringRateLimiter, RateLimitRejection, retry_after_seconds,
 };
-
-/// Keyed rate limiter shared by all workers of one [`RateLimiterConfig`].
-type SharedKeyedRateLimiter<K, C> =
-    RateLimiter<K, DefaultKeyedStateStore<K>, C, NoOpMiddleware<<C as Clock>::Instant>>;
 
 /// Product-neutral contract for deriving a rate-limit key from a request and
 /// rendering the rejection response when a key exceeds its quota.
@@ -75,9 +70,12 @@ pub trait RateLimitKeyExtractor: Send + Sync + 'static {
 /// Cloneable rate-limit configuration holding one shared quota state.
 ///
 /// Clones share the same limiter, so counters survive Actix worker forks; wrap
-/// the config in [`RateLimit::new`] per worker app.
+/// the config in [`RateLimit::new`] per worker app. Expired key buckets are
+/// swept automatically on the request path once per
+/// [`crate::shared::rate_limit::sweep_interval`], so attacker-controlled keys
+/// cannot grow memory without bound and no maintenance task is needed.
 pub struct RateLimiterConfig<K: RateLimitKeyExtractor, C: Clock = DefaultClock> {
-    limiter: Arc<SharedKeyedRateLimiter<K::Key, C>>,
+    limiter: Arc<SweepingKeyedLimiter<K::Key, C>>,
     extractor: Arc<K>,
 }
 
@@ -109,19 +107,17 @@ impl<K: RateLimitKeyExtractor, C: Clock> RateLimiterConfig<K, C> {
     #[must_use]
     pub fn with_clock(quota: Quota, extractor: K, clock: C) -> Self {
         Self {
-            limiter: Arc::new(RateLimiter::new(
-                quota,
-                DefaultKeyedStateStore::default(),
-                clock,
-            )),
+            limiter: Arc::new(SweepingKeyedLimiter::new(quota, clock)),
             extractor: Arc::new(extractor),
         }
     }
 
-    /// Removes expired key buckets; call from the owning product's maintenance runtime.
+    /// Removes expired key buckets immediately.
     ///
-    /// Keyed state is otherwise retained for the lifetime of this config. Products that accept
-    /// attacker-controlled or high-cardinality keys should schedule this method periodically.
+    /// Products do not need to call this: request checks already sweep expired
+    /// buckets once per [`crate::shared::rate_limit::sweep_interval`]. It
+    /// remains for explicit control, such as trimming memory after a known burst
+    /// of one-off keys.
     pub fn retain_recent(&self) {
         self.limiter.retain_recent();
     }
@@ -194,8 +190,8 @@ where
             Err(error) => return Box::pin(err(error)),
         };
 
-        if let Err(not_until) = self.config.limiter.check_key(&key) {
-            let retry_after = retry_after_for_clock(&not_until, self.config.limiter.clock());
+        if let Err(rejection) = self.config.limiter.check(&key) {
+            let retry_after = rejection.retry_after_seconds();
             let mut response = HttpResponse::TooManyRequests();
             response.insert_header(("Retry-After", retry_after.to_string()));
             let response = extractor.exceed_rate_limit_response(retry_after, response);
@@ -212,14 +208,6 @@ where
                 .map(ServiceResponse::map_into_left_body)
         })
     }
-}
-
-fn retry_after_for_clock<C: Clock>(not_until: &governor::NotUntil<C::Instant>, clock: &C) -> u64 {
-    let delay = not_until.wait_time_from(clock.now());
-    delay
-        .as_secs()
-        .saturating_add(u64::from(delay.subsec_nanos() > 0))
-        .max(1)
 }
 
 type RejectionResponseFactory =
@@ -903,5 +891,186 @@ mod tests {
             loopback_trusted.extract_key(&missing_peer).unwrap(),
             "127.0.0.1".parse::<IpAddr>().unwrap()
         );
+    }
+
+    /// Keys requests by the `x-key` header so tests can rotate keys.
+    struct HeaderKeyExtractor;
+
+    impl RateLimitKeyExtractor for HeaderKeyExtractor {
+        type Key = String;
+
+        fn extract_key(&self, req: &ServiceRequest) -> Result<Self::Key, actix_web::Error> {
+            Ok(req
+                .headers()
+                .get("x-key")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_string())
+        }
+
+        fn exceed_rate_limit_response(
+            &self,
+            retry_after: u64,
+            mut response: HttpResponseBuilder,
+        ) -> HttpResponse {
+            response
+                .insert_header(("Retry-After", retry_after.to_string()))
+                .finish()
+        }
+    }
+
+    fn header_config(
+        seconds_per_request: u64,
+        burst: u32,
+    ) -> (
+        governor::clock::FakeRelativeClock,
+        RateLimiterConfig<HeaderKeyExtractor, governor::clock::FakeRelativeClock>,
+    ) {
+        let clock = governor::clock::FakeRelativeClock::default();
+        let quota = rate_limit_quota(
+            NonZeroU64::new(seconds_per_request).unwrap(),
+            NonZeroU32::new(burst).unwrap(),
+        );
+        (
+            clock.clone(),
+            RateLimiterConfig::with_clock(quota, HeaderKeyExtractor, clock),
+        )
+    }
+
+    fn keyed_request(key: &str) -> actix_test::TestRequest {
+        actix_test::TestRequest::get()
+            .uri("/")
+            .insert_header(("x-key", key))
+    }
+
+    #[actix_web::test]
+    async fn requests_sweep_expired_buckets_without_a_product_call() {
+        let (clock, config) = header_config(60, 1);
+        let app = actix_test::init_service(
+            App::new()
+                .wrap(RateLimit::new(&config))
+                .route("/", web::get().to(HttpResponse::Ok)),
+        )
+        .await;
+        for client in 0..100 {
+            let response = actix_test::call_service(
+                &app,
+                keyed_request(&format!("client-{client}")).to_request(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        assert_eq!(config.limiter.tracked_keys(), 100);
+
+        clock.advance(Duration::from_mins(2));
+        let response = actix_test::call_service(&app, keyed_request("fresh").to_request()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(config.limiter.sweeps(), 1);
+        assert_eq!(config.limiter.tracked_keys(), 1);
+    }
+
+    #[actix_web::test]
+    async fn request_path_sweeps_exactly_at_the_interval_boundary() {
+        let (clock, config) = header_config(30, 1);
+        let app = actix_test::init_service(
+            App::new()
+                .wrap(RateLimit::new(&config))
+                .route("/", web::get().to(HttpResponse::Ok)),
+        )
+        .await;
+        let tick = Duration::from_nanos(1);
+        clock.advance(Duration::from_secs(30).saturating_sub(tick));
+        actix_test::call_service(&app, keyed_request("a").to_request()).await;
+        assert_eq!(config.limiter.sweeps(), 0);
+        clock.advance(tick);
+        actix_test::call_service(&app, keyed_request("b").to_request()).await;
+        assert_eq!(config.limiter.sweeps(), 1);
+    }
+
+    #[actix_web::test]
+    async fn sweep_keeps_the_remaining_quota_of_live_buckets() {
+        let (clock, config) = header_config(60, 2);
+        let app = actix_test::init_service(
+            App::new()
+                .wrap(RateLimit::new(&config))
+                .route("/", web::get().to(HttpResponse::Ok)),
+        )
+        .await;
+        for expected in [
+            StatusCode::OK,
+            StatusCode::OK,
+            StatusCode::TOO_MANY_REQUESTS,
+        ] {
+            let response = actix_test::call_service(&app, keyed_request("busy").to_request()).await;
+            assert_eq!(response.status(), expected);
+        }
+        clock.advance(Duration::from_mins(1));
+        actix_test::call_service(&app, keyed_request("other").to_request()).await;
+        assert_eq!(config.limiter.sweeps(), 1);
+        for expected in [StatusCode::OK, StatusCode::TOO_MANY_REQUESTS] {
+            let response = actix_test::call_service(&app, keyed_request("busy").to_request()).await;
+            assert_eq!(
+                response.status(),
+                expected,
+                "one replenished cell, not a fresh burst"
+            );
+        }
+    }
+
+    #[actix_web::test]
+    async fn rotating_keys_keep_tracked_buckets_bounded() {
+        let (clock, config) = header_config(1, 1);
+        let app = actix_test::init_service(
+            App::new()
+                .wrap(RateLimit::new(&config))
+                .route("/", web::get().to(HttpResponse::Ok)),
+        )
+        .await;
+        let per_interval = 200;
+        let mut peak = 0;
+        for interval in 0..20 {
+            for client in 0..per_interval {
+                let key = format!("{interval}-{client}");
+                let response =
+                    actix_test::call_service(&app, keyed_request(&key).to_request()).await;
+                assert_eq!(response.status(), StatusCode::OK);
+            }
+            peak = peak.max(config.limiter.tracked_keys());
+            clock.advance(Duration::from_secs(1));
+        }
+        assert_eq!(peak, 2 * per_interval);
+    }
+
+    #[test]
+    fn concurrent_worker_apps_share_one_sweep_per_interval() {
+        let (clock, config) = header_config(10, 1);
+        let workers = 4;
+        for round in 1..=3_u64 {
+            clock.advance(Duration::from_secs(10));
+            let barrier = std::sync::Barrier::new(workers);
+            std::thread::scope(|scope| {
+                for worker in 0..workers {
+                    let config = config.clone();
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        actix_web::rt::System::new().block_on(async move {
+                            let app = actix_test::init_service(
+                                App::new()
+                                    .wrap(RateLimit::new(&config))
+                                    .route("/", web::get().to(HttpResponse::Ok)),
+                            )
+                            .await;
+                            barrier.wait();
+                            for request in 0..50 {
+                                let key = format!("{round}-{worker}-{request}");
+                                actix_test::call_service(&app, keyed_request(&key).to_request())
+                                    .await;
+                            }
+                        });
+                    });
+                }
+            });
+            assert_eq!(config.limiter.sweeps(), round);
+        }
     }
 }
