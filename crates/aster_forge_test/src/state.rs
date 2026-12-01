@@ -27,45 +27,6 @@ pub struct SharedContainerState {
     execution_id_by_pid: HashMap<u32, String>,
     #[serde(default)]
     shared_resources: Vec<String>,
-    #[serde(default)]
-    endpoint: Option<SharedContainerEndpoint>,
-}
-
-/// Last verified endpoint of one reusable suite container.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub struct SharedContainerEndpoint {
-    identity: String,
-    port: u16,
-}
-
-impl SharedContainerEndpoint {
-    /// Creates endpoint state for a concrete image/container contract.
-    ///
-    /// # Panics
-    ///
-    /// Panics when identity is empty or multiline, or when port is zero.
-    #[must_use]
-    pub fn new(identity: impl Into<String>, port: u16) -> Self {
-        let identity = identity.into();
-        assert!(
-            !identity.is_empty() && !identity.contains(['\r', '\n']),
-            "shared container endpoint identity must be a non-empty single-line value"
-        );
-        assert_ne!(port, 0, "shared container endpoint port must be non-zero");
-        Self { identity, port }
-    }
-
-    /// Returns whether this endpoint belongs to the requested container contract.
-    #[must_use]
-    pub fn matches(&self, identity: &str) -> bool {
-        self.identity == identity
-    }
-
-    /// Returns the published host port.
-    #[must_use]
-    pub fn port(&self) -> u16 {
-        self.port
-    }
 }
 
 impl SharedContainerState {
@@ -149,22 +110,6 @@ impl SharedContainerState {
     #[must_use]
     pub fn shared_resources(&self) -> &[String] {
         &self.shared_resources
-    }
-
-    /// Returns the last verified reusable-container endpoint.
-    #[must_use]
-    pub fn endpoint(&self) -> Option<&SharedContainerEndpoint> {
-        self.endpoint.as_ref()
-    }
-
-    /// Publishes the last verified reusable-container endpoint.
-    pub fn set_endpoint(&mut self, endpoint: SharedContainerEndpoint) {
-        self.endpoint = Some(endpoint);
-    }
-
-    /// Clears an endpoint that no longer accepts a readiness probe.
-    pub fn clear_endpoint(&mut self) {
-        self.endpoint = None;
     }
 
     /// Returns resources attributed to registered processes.
@@ -255,7 +200,7 @@ impl SharedContainerState {
 /// Hold the lock for the whole read-modify-write cycle. The lock is released when the guard
 /// drops.
 pub struct ContainerStateLock {
-    _file: File,
+    file: File,
     #[cfg(unix)]
     directory: std::sync::Arc<aster_forge_utils::state_directory::StateDirectory>,
     state_path: std::path::PathBuf,
@@ -269,6 +214,43 @@ impl ContainerStateLock {
     /// Panics when the lock file cannot be opened or exclusively locked.
     #[must_use]
     pub fn acquire(suite: &TestContainerSuite, service: &str) -> Self {
+        let lock = Self::open(suite, service);
+        lock.file.lock_exclusive().unwrap_or_else(|error| {
+            panic!(
+                "failed to lock test container state {}: {error}",
+                suite.lock_path(service).display()
+            )
+        });
+        lock
+    }
+
+    /// Acquires the lock without blocking a runtime worker while another process holds it.
+    #[cfg(feature = "docker")]
+    pub(crate) async fn acquire_async(suite: &TestContainerSuite, service: &str) -> Self {
+        loop {
+            let (suite, service) = (suite.clone(), service.to_owned());
+            let acquired = tokio::task::spawn_blocking(move || {
+                let lock = Self::open(&suite, &service);
+                match lock.file.try_lock_exclusive() {
+                    Ok(()) => Some(lock),
+                    Err(error)
+                        if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+                    {
+                        None
+                    }
+                    Err(error) => panic!("failed to try test container lock: {error}"),
+                }
+            })
+            .await
+            .expect("test container lock task should complete");
+            if let Some(lock) = acquired {
+                return lock;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    fn open(suite: &TestContainerSuite, service: &str) -> Self {
         let lock_path = suite.lock_path(service);
         #[cfg(unix)]
         let file = suite
@@ -293,14 +275,8 @@ impl ContainerStateLock {
                     lock_path.display()
                 )
             });
-        file.lock_exclusive().unwrap_or_else(|error| {
-            panic!(
-                "failed to lock test container state {}: {error}",
-                lock_path.display()
-            )
-        });
         Self {
-            _file: file,
+            file,
             #[cfg(unix)]
             directory: suite.directory.clone(),
             state_path: suite.state_path(service),
@@ -442,7 +418,7 @@ fn current_execution_id() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn process_is_running(pid: u32) -> bool {
+pub(crate) fn process_is_running(pid: u32) -> bool {
     if pid == std::process::id() {
         return true;
     }
@@ -457,13 +433,19 @@ fn process_is_running(pid: u32) -> bool {
     platform_process_is_running(pid)
 }
 
+/// A process that exists under another user (`EPERM`) is still running.
 #[cfg(unix)]
 fn platform_process_is_running(pid: u32) -> bool {
-    std::process::Command::new("/bin/kill")
-        .arg("-0")
-        .arg(pid.to_string())
-        .output()
-        .is_ok_and(|output| output.status.success())
+    let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return false;
+    };
+    !matches!(
+        rustix::process::test_kill_process(pid),
+        Err(rustix::io::Errno::SRCH)
+    )
 }
 
 #[cfg(not(unix))]
@@ -475,9 +457,7 @@ fn platform_process_is_running(pid: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ContainerLease, ContainerStateLock, SharedContainerEndpoint, SharedContainerState,
-    };
+    use super::{ContainerLease, ContainerStateLock, SharedContainerState};
     use crate::suite::TestContainerSuite;
 
     #[test]
@@ -519,19 +499,6 @@ mod tests {
 
         state.forget_shared_resource("schema_template");
         assert_eq!(state.shared_resources(), [] as [String; 0]);
-    }
-
-    #[test]
-    fn state_registry_round_trips_a_verified_endpoint() {
-        let mut state = SharedContainerState::default();
-        state.set_endpoint(SharedContainerEndpoint::new("mysql:8.4/container-a", 33061));
-
-        let endpoint = state.endpoint().expect("endpoint should be present");
-        assert!(endpoint.matches("mysql:8.4/container-a"));
-        assert_eq!(endpoint.port(), 33061);
-
-        state.clear_endpoint();
-        assert!(state.endpoint().is_none());
     }
 
     #[test]

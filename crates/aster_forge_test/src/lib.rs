@@ -1,8 +1,9 @@
 //! Shared integration-test infrastructure for Aster services.
 //!
 //! This crate packages the container machinery that Aster products previously duplicated in
-//! their `tests/common` modules: shared reusable containers serialized by filesystem locks,
-//! per-process resource registries with stale-process pruning, and readiness wait helpers.
+//! their `tests/common` modules: health-checked shared containers identified by Docker labels,
+//! dedicated per-process containers with RAII cleanup and crash reclamation, per-process resource
+//! registries with stale-process pruning, and readiness wait helpers.
 //!
 //! Everything here is test support code. Failures panic with descriptive messages instead of
 //! returning recoverable errors, because a broken test environment should fail fast and loud.
@@ -11,6 +12,8 @@
 pub mod logs;
 pub mod temp;
 
+#[cfg(feature = "docker")]
+mod containers;
 #[cfg(feature = "containers")]
 pub mod fixture;
 #[cfg(feature = "containers")]

@@ -83,7 +83,7 @@ aster_forge_metrics = { path = "crates/aster_forge_metrics", version = "=0.1.0-a
 aster_forge_observability = { path = "crates/aster_forge_observability", version = "=0.1.0-alpha.5", default-features = false }
 aster_forge_runtime = { path = "crates/aster_forge_runtime", version = "=0.1.0-alpha.4" }
 aster_forge_tasks = { path = "crates/aster_forge_tasks", version = "=0.1.0-alpha.5", default-features = false }
-aster_forge_test = { path = "crates/aster_forge_test", version = "=0.1.0-alpha.5" }
+aster_forge_test = { path = "crates/aster_forge_test", version = "=0.1.0-alpha.6" }
 aster_forge_utils = { path = "crates/aster_forge_utils", version = "=0.1.0-alpha.4" }
 aster_forge_validation = { path = "crates/aster_forge_validation", version = "=0.1.0-alpha.2" }
 aster_forge_xml = { path = "crates/aster_forge_xml", version = "=0.1.0-alpha.4" }
@@ -105,6 +105,7 @@ async-trait = "0.1"
 argon2 = "0.6.0"
 base64 = { version = "0.23", default-features = false, features = ["std"] }
 bloomfilter = "3.0.2"
+bollard = "0.21"
 bytes = "1"
 chrono = { version = "0.4.45", default-features = false, features = ["serde"] }
 time = { version = "0.3.55", default-features = false, features = ["std", "formatting", "macros"] }
@@ -148,7 +149,6 @@ sha2 = "0.11"
 prometheus = { version = "0.14", default-features = false }
 subtle = "2"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
-testcontainers = { version = "0.28", features = ["reusable-containers"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 tokio-rustls = "0.26"

@@ -5,12 +5,13 @@
 //! register database names via [`crate::state::SharedContainerState::remember_resource`] so stale
 //! databases are pruned on later runs.
 
-use crate::database::connect_with_retry;
-use crate::state::{ContainerLease, ContainerStateLock, SharedContainerEndpoint};
+use crate::containers::{ContainerSpec, ensure_shared};
+use crate::database::{connect_with_retry, fixture_is_usable};
+use crate::state::{ContainerLease, ContainerStateLock};
 use crate::suite::TestContainerSuite;
-use sea_orm::{ConnectionTrait, Database};
-use testcontainers::core::{ContainerAsync, IntoContainerPort};
-use testcontainers::{GenericImage, ImageExt, ReuseDirective, runners::AsyncRunner};
+use sea_orm::ConnectionTrait;
+
+const MYSQL_PORT: u16 = 3306;
 
 /// Table-definition cache used by the shared `MySQL` integration-test container.
 ///
@@ -25,7 +26,6 @@ pub struct MysqlTestContainer {
     root_url: String,
     suite: TestContainerSuite,
     stale_resources: Vec<String>,
-    _container: Option<ContainerAsync<GenericImage>>,
     _lease: ContainerLease,
 }
 
@@ -44,69 +44,32 @@ impl MysqlTestContainer {
         for resource in &stale_resources {
             state.remember_current_process_resource(resource);
         }
-        let endpoint_identity = format!(
-            "mysql:8.4/table-cache={MYSQL_TEST_TABLE_DEFINITION_CACHE}/max-connections={MYSQL_TEST_MAX_CONNECTIONS}/{}",
-            suite.container_name("mysql")
-        );
-
-        if let Some(port) = state
-            .endpoint()
-            .filter(|endpoint| endpoint.matches(&endpoint_identity))
-            .map(SharedContainerEndpoint::port)
-        {
-            let root_url = root_url(port);
-            if let Ok(root) = Database::connect(&root_url).await
-                && root.close().await.is_ok()
-            {
-                lock.save(&state);
-                drop(lock);
-                return Self {
-                    root_url,
-                    suite: suite.clone(),
-                    stale_resources,
-                    _container: None,
-                    _lease: ContainerLease::new(suite.clone(), "mysql"),
-                };
-            }
-            state.clear_endpoint();
-        }
-
-        let container = GenericImage::new("mysql", "8.4")
-            .with_exposed_port(IntoContainerPort::tcp(3306))
-            .with_container_name(suite.container_name("mysql"))
-            .with_reuse(ReuseDirective::Always)
-            .with_env_var("MYSQL_ROOT_PASSWORD", "rootpass")
-            .start()
-            .await
-            .expect("failed to start MySQL test container");
-        let port = container
-            .get_host_port_ipv4(IntoContainerPort::tcp(3306))
-            .await
-            .expect("MySQL test port should be exposed");
-        let root_url = root_url(port);
-        let root = connect_with_retry(&root_url, "MySQL").await;
-        root.execute_unprepared(&format!(
-            "SET GLOBAL table_definition_cache = {MYSQL_TEST_TABLE_DEFINITION_CACHE}"
-        ))
-        .await
-        .expect("failed to configure MySQL test table definition cache");
-        root.execute_unprepared(&format!(
-            "SET GLOBAL max_connections = {MYSQL_TEST_MAX_CONNECTIONS}"
-        ))
-        .await
-        .expect("failed to configure MySQL test max connections");
-        root.close()
-            .await
-            .expect("failed to close MySQL readiness probe connection");
-        state.set_endpoint(SharedContainerEndpoint::new(endpoint_identity, port));
         lock.save(&state);
         drop(lock);
 
+        // Server options are container arguments, so they survive restarts and are part of the
+        // configuration fingerprint.
+        let spec = ContainerSpec {
+            service: "mysql",
+            image: "mysql",
+            tag: "8.4",
+            env: vec!["MYSQL_ROOT_PASSWORD=rootpass".to_owned()],
+            cmd: vec![
+                format!("--table-definition-cache={MYSQL_TEST_TABLE_DEFINITION_CACHE}"),
+                format!("--max-connections={MYSQL_TEST_MAX_CONNECTIONS}"),
+            ],
+            ports: &[MYSQL_PORT],
+            shm_size: None,
+        };
+        let container = ensure_shared(suite, &spec, |endpoint| async move {
+            fixture_is_usable(&root_url(endpoint.host_port(MYSQL_PORT))).await
+        })
+        .await;
+
         Self {
-            root_url,
+            root_url: root_url(container.endpoint.host_port(MYSQL_PORT)),
             suite: suite.clone(),
             stale_resources,
-            _container: Some(container),
             _lease: ContainerLease::new(suite.clone(), "mysql"),
         }
     }

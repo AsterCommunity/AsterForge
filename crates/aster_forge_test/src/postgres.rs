@@ -4,21 +4,21 @@
 //! their migrations and seed data; this module owns database creation, connection retry, and
 //! teardown mechanics.
 
-use crate::database::connect_with_retry;
+use crate::containers::{ContainerSpec, SharedContainer, ensure_shared};
+use crate::database::{connect_with_retry, fixture_is_usable};
 use crate::state::{ContainerLease, ContainerStateLock};
 use crate::suite::TestContainerSuite;
 use sea_orm::{ConnectionTrait, DatabaseConnection};
-use testcontainers::core::{ContainerAsync, ContainerRequest, IntoContainerPort};
-use testcontainers::{GenericImage, ImageExt, ReuseDirective, runners::AsyncRunner};
 
-const POSTGRES_TEST_SHM_SIZE_BYTES: u64 = 1024 * 1024 * 1024;
-const POSTGRES_CONTAINER_SERVICE: &str = "postgres-shm-1g";
+const POSTGRES_TEST_SHM_SIZE_BYTES: i64 = 1024 * 1024 * 1024;
+const POSTGRES_PORT: u16 = 5432;
 
 /// Handle to the suite's shared `PostgreSQL` container.
 pub struct PostgresTestContainer {
     admin_url: String,
     suite: TestContainerSuite,
-    _container: ContainerAsync<GenericImage>,
+    #[cfg_attr(not(test), expect(dead_code, reason = "inspected by container tests"))]
+    container: SharedContainer,
     _lease: ContainerLease,
 }
 
@@ -56,27 +56,16 @@ impl PostgresTestContainer {
 
         drop(lock);
 
-        // Several nextest processes can enter this path at once. Docker's reusable-container
-        // lookup and create operation is not atomic, so one process may briefly observe a name
-        // conflict while another is creating the shared container. Retry those startup errors
-        // until the first process has published a reusable container that this process can attach
-        // to.
-        let container = start_postgres_container_with_retry(suite).await;
-        let port = container
-            .get_host_port_ipv4(IntoContainerPort::tcp(5432))
-            .await
-            .expect("PostgreSQL test port should be exposed");
-        let admin_url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-        connect_with_retry(&admin_url, "PostgreSQL")
-            .await
-            .close()
-            .await
-            .expect("failed to close PostgreSQL readiness probe connection");
+        let container = ensure_shared(suite, &postgres_spec(), |endpoint| async move {
+            fixture_is_usable(&admin_url(endpoint.host_port(POSTGRES_PORT))).await
+        })
+        .await;
+        let admin_url = admin_url(container.endpoint.host_port(POSTGRES_PORT));
 
         let fixture = Self {
             admin_url,
             suite: suite.clone(),
-            _container: container,
+            container,
             _lease: ContainerLease::new(suite.clone(), "postgres"),
         };
         fixture.cleanup_databases(&stale_resources).await;
@@ -291,35 +280,24 @@ impl PostgresTestContainer {
     }
 }
 
-async fn start_postgres_container_with_retry(
-    suite: &TestContainerSuite,
-) -> ContainerAsync<GenericImage> {
-    let mut last_error = None;
-    for _attempt in 0..240 {
-        match postgres_container_request(suite).start().await {
-            Ok(container) => return container,
-            Err(error) => {
-                last_error = Some(error.to_string());
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            }
-        }
+fn postgres_spec() -> ContainerSpec {
+    ContainerSpec {
+        service: "postgres",
+        image: "postgres",
+        tag: "16",
+        env: vec![
+            "POSTGRES_USER=postgres".to_owned(),
+            "POSTGRES_PASSWORD=postgres".to_owned(),
+            "POSTGRES_DB=postgres".to_owned(),
+        ],
+        cmd: Vec::new(),
+        ports: &[POSTGRES_PORT],
+        shm_size: Some(POSTGRES_TEST_SHM_SIZE_BYTES),
     }
-
-    panic!(
-        "failed to start PostgreSQL test container after retries: {}",
-        last_error.unwrap_or_else(|| "unknown container startup error".to_string())
-    );
 }
 
-fn postgres_container_request(suite: &TestContainerSuite) -> ContainerRequest<GenericImage> {
-    GenericImage::new("postgres", "16")
-        .with_exposed_port(IntoContainerPort::tcp(5432))
-        .with_container_name(suite.container_name(POSTGRES_CONTAINER_SERVICE))
-        .with_reuse(ReuseDirective::Always)
-        .with_shm_size(POSTGRES_TEST_SHM_SIZE_BYTES)
-        .with_env_var("POSTGRES_USER", "postgres")
-        .with_env_var("POSTGRES_PASSWORD", "postgres")
-        .with_env_var("POSTGRES_DB", "postgres")
+fn admin_url(port: u16) -> String {
+    format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres")
 }
 
 impl PostgresTestDatabase {
@@ -419,11 +397,10 @@ fn assert_valid_database_name(name: &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        POSTGRES_CONTAINER_SERVICE, POSTGRES_TEST_SHM_SIZE_BYTES, assert_valid_database_name,
-        create_database_statement, database_url, postgres_container_request, quote_identifier,
+        POSTGRES_TEST_SHM_SIZE_BYTES, PostgresTestContainer, assert_valid_database_name,
+        create_database_statement, database_url, quote_identifier,
     };
     use crate::suite::TestContainerSuite;
-    use testcontainers::{core::ExecCommand, runners::AsyncRunner};
 
     #[test]
     fn database_url_replaces_admin_database() {
@@ -438,44 +415,17 @@ mod tests {
         assert_eq!(quote_identifier("test\"name"), "\"test\"\"name\"");
     }
 
-    #[test]
-    fn postgres_container_request_sets_versioned_name_and_shared_memory() {
-        let suite = TestContainerSuite::new("forge-postgres-request");
-        let request = postgres_container_request(&suite);
-        let expected_name = suite.container_name(POSTGRES_CONTAINER_SERVICE);
-
-        assert_eq!(request.shm_size(), Some(POSTGRES_TEST_SHM_SIZE_BYTES));
-        assert_eq!(
-            request.container_name().as_deref(),
-            Some(expected_name.as_str())
-        );
-    }
-
     #[tokio::test]
     async fn postgres_container_exposes_configured_shared_memory() {
         let suite = TestContainerSuite::new("forge-postgres-shm");
-        let container = postgres_container_request(&suite)
-            .start()
+        let container = PostgresTestContainer::start(&suite).await;
+        let inspected = crate::containers::docker()
+            .inspect_container(&container.container.id, None)
             .await
-            .expect("PostgreSQL test container should start");
-        let mut command = container
-            .exec(ExecCommand::new(["df", "-B1", "--output=size", "/dev/shm"]))
-            .await
-            .expect("shared-memory capacity command should start");
-        let stdout = command
-            .stdout_to_vec()
-            .await
-            .expect("shared-memory capacity command should finish");
-        let output = String::from_utf8(stdout).expect("df output should be UTF-8");
-        let capacity = output
-            .lines()
-            .find_map(|line| line.trim().parse::<u64>().ok())
-            .expect("df output should contain the shared-memory capacity");
+            .expect("PostgreSQL test container should be inspectable");
+        let shm_size = inspected.host_config.and_then(|config| config.shm_size);
 
-        assert!(
-            capacity >= POSTGRES_TEST_SHM_SIZE_BYTES,
-            "PostgreSQL test container shared memory must be at least {POSTGRES_TEST_SHM_SIZE_BYTES} bytes, got {capacity}"
-        );
+        assert_eq!(shm_size, Some(POSTGRES_TEST_SHM_SIZE_BYTES));
     }
 
     #[test]

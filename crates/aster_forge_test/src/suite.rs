@@ -7,9 +7,10 @@ use std::sync::OnceLock;
 /// Identity of a test suite that owns shared containers.
 ///
 /// The suite name keeps containers from different products apart, while a hash of the current
-/// working directory isolates parallel checkouts of the same product on one machine. Cargo runs
-/// test binaries with the package directory as working directory, so each checkout gets its own
-/// instance id without any compile-time env tricks.
+/// working directory isolates parallel checkouts of the same product on one machine. Both are
+/// recorded as Docker labels on every shared container. Cargo runs test binaries with the package
+/// directory as working directory, so each checkout gets its own instance id without any
+/// compile-time env tricks.
 #[derive(Debug, Clone)]
 pub struct TestContainerSuite {
     name: String,
@@ -23,7 +24,7 @@ impl TestContainerSuite {
     /// Creates a suite rooted at `<temp dir>/aster-testcontainers-<uid>-<name>` on Unix.
     /// Other platforms retain the suite-named temporary directory.
     ///
-    /// The name becomes part of container names and lock file paths, so it must be non-empty
+    /// The name becomes part of container names, labels and lock file paths, so it must be non-empty
     /// ASCII alphanumeric or `-`.
     ///
     /// # Panics
@@ -84,10 +85,23 @@ impl TestContainerSuite {
         &self.state_dir
     }
 
-    /// Returns the shared container name for a service.
-    #[must_use]
-    pub fn container_name(&self, service: &str) -> String {
-        format!("aster-test-{}-{}-{service}", self.name, self.instance)
+    #[cfg(feature = "docker")]
+    pub(crate) fn instance(&self) -> &str {
+        &self.instance
+    }
+
+    /// Force-removes every shared container this suite created, across all checkouts, and returns
+    /// how many were removed.
+    ///
+    /// This is the manual cleanup tool. Only containers that carry this suite's Forge labels are
+    /// selected; dedicated containers and containers without Forge labels are never touched.
+    ///
+    /// # Panics
+    ///
+    /// Panics when Docker cannot list or remove the containers.
+    #[cfg(feature = "docker")]
+    pub async fn remove_containers(&self) -> usize {
+        crate::containers::remove_suite_containers(&self.name).await
     }
 
     pub(crate) fn lock_path(&self, service: &str) -> PathBuf {
@@ -151,9 +165,6 @@ mod tests {
                 .ends_with("forge-test")
         );
 
-        let container = suite.container_name("redis");
-        assert!(container.starts_with("aster-test-forge-test-"));
-        assert!(container.ends_with("-redis"));
         assert_ne!(suite.lock_path("redis"), suite.state_path("redis"));
         assert_ne!(
             suite.fixture_lock_path("database-template"),

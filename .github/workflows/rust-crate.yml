@@ -41,3 +41,7 @@ jobs:
         run: cargo +stable test --locked -p "$PACKAGE" --all-targets
       - name: Clippy default features
         run: cargo +stable clippy --locked -p "$PACKAGE" --all-targets -- -D warnings
+      # Container helpers have no default features; run them against the runner's Docker.
+      - name: Test container helpers against real Docker
+        if: inputs.package == 'aster_forge_test'
+        run: cargo +stable test --locked -p "$PACKAGE" --all-features --all-targets

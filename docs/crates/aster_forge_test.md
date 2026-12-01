@@ -1,6 +1,6 @@
 # aster_forge_test
 
-`aster_forge_test` 提供 Aster 产品共享的集成测试基础设施：隔离临时目录、文件型 SQLite fixture、可复用 Docker 容器（testcontainers）、跨进程容器状态登记、真实子进程 guard 和异步等待工具。目标是让每个产品的测试套件不必重复实现测试资源命名、生命周期清理、容器复用、状态锁、孤儿资源清理和进程日志收敛。
+`aster_forge_test` 提供 Aster 产品共享的集成测试基础设施：隔离临时目录、文件型 SQLite fixture、以 Docker label 标识并带健康检查的可复用容器、进程独占容器、跨进程数据库资源登记、真实子进程 guard 和异步等待工具。目标是让每个产品的测试套件不必重复实现测试资源命名、生命周期清理、容器复用、状态锁、孤儿资源清理和进程日志收敛。
 
 这是独立发布的测试支持 crate，产品只应将其作为 dev-dependency 使用。所有失败路径直接 panic，因为测试设施出错时测试本来就不该继续。
 
@@ -46,10 +46,11 @@ db.close().await?;
 
 无默认 feature。
 
-- `containers`：启用共享容器状态机（fs2 文件锁、PID 登记、租约清理）。
+- `containers`：启用 suite 文件锁、数据库资源登记、fixture 状态和等待工具，不依赖 Docker。
+- `docker`：在 `containers` 之上启用 Docker 客户端、容器 label 契约和 `TestContainerSuite::remove_containers()`；各服务 feature 自动启用它。
 - `process`：启用真实子进程 guard 和 loopback 临时端口分配。
-- `redis` / `postgres` / `mysql`：启用对应数据服务的容器 helper，各自隐含 `containers`。
-- `smtp`：启用 Mailpit 容器、SMTP endpoint、消息清理和消息计数 API，隐含 `containers`。
+- `redis` / `postgres` / `mysql`：启用对应数据服务的容器 helper，各自隐含 `docker`。
+- `smtp`：启用 Mailpit 容器、SMTP endpoint、消息清理和消息计数 API，隐含 `docker`。
 - `logs`：启用局部日志捕获，并显式启用所需的 `tracing/std`；独立消费时不依赖其他 crate 的 feature 合并。
 
 ```toml
@@ -129,12 +130,59 @@ schema snapshot，账号授权和 seed 选择仍归产品。指纹哈希哪些�
 
 ## 容器复用与隔离
 
-- 容器命名：`aster-test-{suite}-{instance}-{service}`。`instance` 是当前 checkout 路径的 hash，所以同一机器上多个 worktree 各自持有独立容器，互不干扰。
-- `ReuseDirective::Always`：同一 checkout 的多次测试运行复用同一容器。**容器数据在运行之间保留**，测试 key / 数据库名必须带进程唯一前缀（例如 pid + 自增计数）。
-- 容器镜像 tag 固定（redis:7-alpine、postgres:16、mysql:8.4），升级 tag 是有意识的变更。
-- PostgreSQL helper 显式为容器配置 1 GiB `/dev/shm`，避免 GitHub-hosted Docker 的 64 MiB 默认值在长时间并行数据库测试中耗尽 dynamic shared memory。
-- MySQL helper 会在每次启动或复用时配置足够大的 `table_definition_cache`，避免大型测试二进制并行创建隔离 schema 时耗尽 prepared statement 的自动 reprepare 次数。
-- MySQL helper 同时配置 `max_connections`，覆盖 nextest process-per-test 下每个测试进程的 writer/reader pool；这两个值都属于 endpoint identity，配置契约变化会强制重新探测并更新 reusable container。
+Docker 自身的状态是唯一事实来源：容器的身份、配置、声明的 host 端口和 owner 都写在 label 里，没有任何登记表或 ownership 状态文件。
+
+所有 label 以 `com.astercosm.forge.container.` 为前缀：
+
+| label | 含义 |
+| --- | --- |
+| `schema` | label 契约版本（当前 `1`）；label 语义变化时递增 |
+| `suite` | `TestContainerSuite` 名称（产品决定） |
+| `checkout` | 当前工作目录的 hash，隔离同一机器上的多个 worktree |
+| `service` | `redis`、`postgres`、`mysql`、`mailpit` 或 `redis-authenticated` |
+| `kind` | `shared`（跨进程复用）或 `dedicated`（单进程独占） |
+| `fingerprint` | 镜像、tag、环境变量、启动参数、端口和 `/dev/shm` 的 SHA-256 前缀 |
+| `port.<容器端口>` | 创建时固定绑定在 `127.0.0.1` 上的 host 端口 |
+| `owner-host` / `owner-pid` / `owner-nonce` | dedicated 容器的 owner：主机名、PID 和每进程随机 nonce |
+
+Docker 连接依次使用 `DOCKER_HOST`、`/var/run/docker.sock`，以及 Docker Desktop 的 `~/.docker/run/docker.sock`。
+
+### 共享容器
+
+`RedisTestContainer::start`、`PostgresTestContainer::start`、`MysqlTestContainer::start` 和 `SmtpTestContainer::start` 都执行同一步“确保一个健康容器存在”。该步骤在 suite 的 per-service 文件锁内执行；锁只串行化这个幂等步骤，不保存任何状态，输掉竞争的进程在健康检查后复用赢家创建的容器。
+
+对 `(suite, checkout, service)` 槽位里的每个容器按创建时间从新到旧检查：
+
+1. label 契约版本和配置 fingerprint 与当前一致；
+2. 容器处于 running；
+3. 每个服务端口都按 `port.<n>` label 发布在 `127.0.0.1`（或 `0.0.0.0`）的同一 host 端口；
+4. 服务探针在 20 秒内通过：Redis `PING`，PostgreSQL/MySQL 连接后 `SELECT 1`，Mailpit SMTP 连接加消息 API。
+
+第一个全部通过的容器被复用，槽位里其他容器（停止、端口丢失或错位、配置过期、无响应）全部强制删除，因此每个槽位最多只有一个容器。没有健康容器时创建新容器：名称带随机后缀，避免 Docker 网络残留的同名 endpoint 阻塞重建；host 端口每次重新分配，启动失败（端口被占用、网络冲突）会删除这次尝试并换名字和端口重试三次。新容器在两分钟内仍未通过探针才 panic，panic 信息包含容器日志尾部，失败的新容器在 panic 前删除。
+
+- 停止的容器视为损坏并重建，不会被重新 start。**容器数据在健康复用时保留**，测试 key / 数据库名必须带进程唯一前缀（例如 pid + 自增计数）。
+- `RedisTestContainer::stop()` / `restart()` 在同一 host 端口上模拟 broker 中断；其他进程在停止期间确保同一 suite 的 Redis 会重建它，所以 outage 测试应使用独立 suite。
+- 容器镜像 tag 固定（redis:7-alpine、postgres:16、mysql:8.4、axllent/mailpit:v1.21.8），升级 tag 会改变 fingerprint。
+- PostgreSQL helper 为容器配置 1 GiB `/dev/shm`，避免 GitHub-hosted Docker 的 64 MiB 默认值在长时间并行数据库测试中耗尽 dynamic shared memory。
+- MySQL helper 以 `--table-definition-cache` 和 `--max-connections` 启动参数配置服务器，避免大型测试二进制并行创建隔离 schema 时耗尽 prepared statement 的自动 reprepare 次数，并覆盖 nextest process-per-test 的连接池；参数在重启后仍然生效，并且属于 fingerprint。
+- 复用探针总预算 20 秒：服务短暂过载不会立刻被判定损坏，但持续 20 秒不可用的容器会被替换，正在使用它的其他进程也会失去连接。
+
+### 独占容器
+
+`AuthenticatedRedisTestContainer` 属于创建它的进程，label 记录 owner。`cleanup(self)` 是主路径并报告失败；`Drop` 是兜底：在独立线程和独立 runtime 中删除容器，最多等待 30 秒，失败通过 `tracing` 记录且从不 panic，因此在任意 Tokio runtime flavor 的测试中都能完成。进程崩溃或被杀时，之后任何容器操作中的 reaper 会删除同一主机上 owner 已不存在的独占容器：PID 不存在，或 PID 等于当前进程但 nonce 不同（PID 复用）。其他主机、label 无法解析或 schema 不同的 owner 永远不做判断。非 Unix 平台无法证明进程已退出，不回收。
+
+### 回收
+
+- 每次确保共享容器时，回收同一 suite（任意 checkout）中创建超过 24 小时、label 契约版本过期或本服务 fingerprint 过期、且**未在运行**的共享容器。删除不带 force，Docker 拒绝删除运行中的容器，所以另一个 checkout 仍在使用的旧容器不会被抽走；它停止后（例如 Docker 重启）才会被回收。
+- `TestContainerSuite::remove_containers().await` 是手动清理工具：强制删除该 suite 在所有 checkout 中的共享容器，返回删除数量。
+- 没有 Forge label 的容器永远不会被任何路径删除。旧版本 Forge 通过 testcontainers 创建的 `aster-test-*` 容器没有这些 label，需要手动删除。
+
+### 不变量
+
+1. 共享容器只在三种情况下被删除：持有其槽位文件锁且它未通过健康检查；超过 TTL、配置过期且已停止；手动清理。
+2. 独占容器只由其 owner 的 guard 删除，或在 owner 被证明不存在后由 reaper 删除。
+3. 没有 Forge label 的容器、其他 suite 的容器从不被触碰。
+4. 任何一步崩溃只会留下以上规则会回收的容器：未通过探针的槽位容器、owner 已死的独占容器、过期的已停止容器。
 
 ## 状态机与错误边界
 
@@ -142,13 +190,12 @@ schema snapshot，账号授权和 seed 选择仍归产品。指纹哈希哪些�
 
 - `ContainerStateLock`：fs2 独占文件锁，保护 read-modify-write 周期。
 - `SharedContainerState`：登记存活测试进程 PID 和它们创建的资源名（如 per-test 数据库）。
-- `SharedContainerEndpoint`：保存 reusable container 最近一次通过探针的 image/container identity 与 host port；新测试进程先直接探测该 endpoint，失效时才重新走 Docker attach/start。
 - `ContainerLease`：Drop 时 prune 已退出进程的条目。测试进程异常退出时，下一次运行的 `start()` 也会 prune，孤儿资源最终会被回收。
 - nextest 子进程按 `NEXTEST_RUN_ID` 登记 execution ownership。PostgreSQL 在同一 run 内滚动回收已退出进程的隔离库，保留仍存活进程和 suite-scoped template；MySQL 继续延迟保留同一 run 的资源，避免建 schema 时持续 drop 前序 schema，并在下一次 run 统一回收。
 - `SuiteFixtureLock` / `SuiteFixtureState`：用于跨 nextest 进程复用产品拥有的迁移 template 或 schema snapshot。它保存 fixture/backend identity、container identity、migration/schema fingerprint、resource 和 producer version，并以临时文件 + rename 发布完整状态；产品在持锁期间验证或重建 fixture。
 - fixture lock/state 文件与容器状态一样包含 checkout instance hash；并行 worktree 不会争抢或覆盖彼此的 template metadata。
 - PostgreSQL / MySQL 孤儿库在删除前会转记到当前测试进程；即使回收过程再次中断，下一次运行仍能继续清理。产品完成整批 MySQL 清理后调用 `forget_resources()` 一次性解除登记。
-- 共享容器的 `start()` 只在真实服务探针通过后返回：PostgreSQL/MySQL 使用数据库连接，Redis 在复用已停止容器时有界等待 Docker 发布 host port，随后完成认证并执行 `PING`，Mailpit 同时检查 SMTP 与 HTTP API；不把镜像日志文案或仅建立 TCP 连接当作 readiness 契约。
+- 共享容器的 `start()` 只在真实服务探针通过后返回（见上文健康检查顺序）；不把镜像日志文案或仅建立 TCP 连接当作 readiness 契约。
 
 边界说明：
 
@@ -179,6 +226,7 @@ process.assert_running();
 ## 测试要求
 
 - crate 自身的单元测试覆盖状态机（注册、prune、锁文件 JSON round-trip、lease 清理）和 `wait_until`。
+- 容器测试（`--all-features`，需要 Docker）覆盖健康容器复用；停止、删除、配置 label 错误、端口错位或丢失、服务无响应时的重建；多个进程并发确保后恰好一个容器；独占容器在 drop、显式 cleanup 以及 owner 被杀后的回收；无 label 容器不被触碰；TTL 边界回收。测试使用进程唯一的 suite 名称并在结束时删除自己的容器。
 - 消费方 crate 负责自己服务语义的集成测试，参考 `aster_forge_cache/tests/redis_container.rs`。
 
 ## 参考项目

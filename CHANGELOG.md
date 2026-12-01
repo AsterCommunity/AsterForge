@@ -211,6 +211,34 @@
   `0.1.0-alpha.6` to `0.1.0-alpha.7` for automatic rate-limit bucket cleanup
   and the scrape Basic auth feature; no other in-workspace crate depends on it
   at runtime.
+- **Health-checked test containers (breaking)** — `aster_forge_test` shared
+  Redis, PostgreSQL, MySQL and Mailpit containers are identified by
+  `com.astercosm.forge.container.*` Docker labels (suite, checkout, service,
+  configuration fingerprint, label schema, declared host ports) instead of
+  fixed names, and Docker state is the only source of truth. Under the suite's
+  per-service file lock, a reused container must be running, match the current
+  fingerprint, publish its declared port and pass a service probe within 20
+  seconds; otherwise it is removed and recreated under a new name and port, and
+  only a fresh container that fails its probe panics, with the container log
+  tail. Stale stopped containers past 24 hours are reclaimed at suite start,
+  running ones are never pulled away from another checkout, and containers
+  without Forge labels are never touched. `AuthenticatedRedisTestContainer` is
+  a dedicated container labelled with its owner process: `cleanup(self)`
+  removes it, `Drop` removes it best-effort on a helper thread with a timeout,
+  and a later test process reclaims it after its owner is killed. Breaking:
+  `TestContainerSuite::container_name` and `state::SharedContainerEndpoint`
+  (with `SharedContainerState::{endpoint, set_endpoint, clear_endpoint}`) are
+  removed; a stopped shared container is recreated on a new port instead of
+  being restarted (use `RedisTestContainer::stop`/`restart` within one handle
+  for outage tests); MySQL server options are container arguments, so the
+  existing MySQL container is recreated once; the `containers` feature no
+  longer pulls a Docker client, which moved to the new `docker` feature that
+  every service feature enables; the `testcontainers` dependency is gone.
+  Containers created by earlier versions carry no Forge labels and must be
+  removed by hand. `TestContainerSuite::remove_containers()` removes a suite's
+  containers across checkouts. Stale-process pruning now asks the kernel
+  directly and treats a PID owned by another user as alive. Advance
+  `aster_forge_test` from `0.1.0-alpha.5` to `0.1.0-alpha.6`.
 
 ### Fixed
 

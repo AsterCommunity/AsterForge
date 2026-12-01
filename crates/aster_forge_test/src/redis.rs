@@ -3,29 +3,58 @@
 //! The container is shared by suite name and reused across runs, so data persists between test
 //! processes. Tests should use unique key prefixes or clean up after themselves.
 
-use crate::state::{ContainerLease, ContainerStateLock};
+use crate::containers::{ContainerSpec, DedicatedContainer, Endpoint, SharedContainer};
 use crate::suite::TestContainerSuite;
 use crate::wait::wait_until;
 use aster_forge_utils::url::url_with_credentials;
-use std::net::TcpListener;
 use std::time::Duration;
-use testcontainers::core::{ContainerAsync, IntoContainerPort};
-use testcontainers::{GenericImage, ImageExt, ReuseDirective, runners::AsyncRunner};
+
+const REDIS_PORT: u16 = 6379;
 
 /// Handle to the suite's shared Redis container.
 pub struct RedisTestContainer {
     url: String,
-    container: ContainerAsync<GenericImage>,
-    _lease: ContainerLease,
+    pub(crate) container: SharedContainer,
 }
 
 /// Isolated Redis container configured with a caller-provided raw password.
 ///
 /// Unlike [`RedisTestContainer`], this fixture is not shared or reused because authentication is
-/// process-wide Redis state. The exposed base URL never contains the password.
+/// process-wide Redis state. The exposed base URL never contains the password. The container
+/// belongs to the current process: [`Self::cleanup`] removes it, dropping the handle removes it
+/// best-effort, and a later test process reclaims it if this one is killed.
 pub struct AuthenticatedRedisTestContainer {
     base_url: String,
-    _container: ContainerAsync<GenericImage>,
+    pub(crate) container: DedicatedContainer,
+}
+
+pub(crate) fn redis_spec(service: &'static str, cmd: Vec<String>) -> ContainerSpec {
+    ContainerSpec {
+        service,
+        image: "redis",
+        tag: "7-alpine",
+        env: Vec::new(),
+        cmd,
+        ports: &[REDIS_PORT],
+        shm_size: None,
+    }
+}
+
+fn endpoint_url(endpoint: &Endpoint) -> String {
+    format!("redis://127.0.0.1:{}/0", endpoint.host_port(REDIS_PORT))
+}
+
+pub(crate) async fn answers_ping(url: String) -> bool {
+    let Ok(client) = redis::Client::open(url) else {
+        return false;
+    };
+    let Ok(mut connection) = client.get_multiplexed_async_connection().await else {
+        return false;
+    };
+    redis::cmd("PING")
+        .query_async::<String>(&mut connection)
+        .await
+        .is_ok_and(|response| response == "PONG")
 }
 
 impl AuthenticatedRedisTestContainer {
@@ -33,34 +62,33 @@ impl AuthenticatedRedisTestContainer {
     ///
     /// # Panics
     ///
-    /// Panics when the container or port cannot be created, the credential URL is invalid, or
-    /// Redis does not become ready before the timeout.
+    /// Panics when the container cannot be created, the credential URL is invalid, or Redis does
+    /// not become ready before the timeout.
     pub async fn start(password: &str) -> Self {
-        let container = GenericImage::new("redis", "7-alpine")
-            .with_exposed_port(IntoContainerPort::tcp(6379))
-            .with_cmd(["redis-server", "--requirepass", password])
-            .start()
-            .await
-            .expect("failed to start authenticated Redis test container");
-        let port = container
-            .get_host_port_ipv4(IntoContainerPort::tcp(6379))
-            .await
-            .expect("authenticated Redis test port should be exposed");
-        let base_url = format!("redis://127.0.0.1:{port}/0");
-        let credential_url = url_with_credentials(
-            &base_url,
-            None,
-            Some(password),
-            "authenticated Redis test container base URL",
-        )
-        .expect("authenticated Redis test URL should accept credentials");
-        let client = redis::Client::open(credential_url)
-            .unwrap_or_else(|_| panic!("failed to build authenticated Redis readiness client"));
-        wait_for_redis(&client, "authenticated Redis test container").await;
+        let spec = redis_spec(
+            "redis-authenticated",
+            vec![
+                "redis-server".to_owned(),
+                "--requirepass".to_owned(),
+                password.to_owned(),
+            ],
+        );
+        let password = password.to_owned();
+        let container = DedicatedContainer::start(&spec, |endpoint| {
+            let credential_url = url_with_credentials(
+                &endpoint_url(&endpoint),
+                None,
+                Some(&password),
+                "authenticated Redis test container base URL",
+            )
+            .expect("authenticated Redis test URL should accept credentials");
+            answers_ping(credential_url.to_string())
+        })
+        .await;
 
         Self {
-            base_url,
-            _container: container,
+            base_url: endpoint_url(&container.endpoint),
+            container,
         }
     }
 
@@ -69,64 +97,35 @@ impl AuthenticatedRedisTestContainer {
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
-}
 
-impl RedisTestContainer {
-    /// Starts (or reuses) the shared Redis container and waits for it to accept connections.
+    /// Removes the container and waits for Docker to confirm it.
     ///
     /// # Panics
     ///
-    /// Panics when shared state, port reservation, container startup, endpoint construction, or
-    /// Redis readiness fails.
+    /// Panics when Docker fails to remove the container.
+    pub async fn cleanup(self) {
+        self.container.cleanup().await;
+    }
+}
+
+impl RedisTestContainer {
+    /// Ensures one healthy shared Redis container exists and returns a handle to it.
+    ///
+    /// A reused container must be running, carry the current configuration labels, publish its
+    /// declared host port and answer `PING`; otherwise it is removed and recreated.
+    ///
+    /// # Panics
+    ///
+    /// Panics when Docker fails or a freshly created container does not answer `PING`.
     pub async fn start(suite: &TestContainerSuite) -> Self {
-        // Keep the host port fixed across stop/start. Docker assigns a new ephemeral port to a
-        // container whose mapping leaves HostPort empty, stranding already-running processes on
-        // the old Redis endpoint after a restart.
-        let lock = ContainerStateLock::acquire(suite, "redis-fixed");
-        let mut state = lock.load();
-        let _ = state.prune_stale_before_current_execution();
-        state.register_current_process();
-        lock.save(&state);
-        let host_port = TcpListener::bind(("127.0.0.1", 0))
-            .expect("reserve Redis test host port")
-            .local_addr()
-            .expect("resolve Redis test host port")
-            .port();
-
-        let container = GenericImage::new("redis", "7-alpine")
-            .with_mapped_port(host_port, IntoContainerPort::tcp(6379))
-            .with_container_name(suite.container_name("redis-fixed"))
-            .with_reuse(ReuseDirective::Always)
-            .start()
-            .await
-            .expect("failed to start Redis test container");
-        // Reused containers bypass testcontainers' normal readiness path. Docker may report
-        // running before publishing NetworkSettings.Ports after starting a stopped container.
-        let port = tokio::time::timeout(Duration::from_secs(30), async {
-            loop {
-                if let Ok(port) = container
-                    .get_host_port_ipv4(IntoContainerPort::tcp(6379))
-                    .await
-                {
-                    return port;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await;
-        let port =
-            port.expect("Redis test port mapping did not become available within 30 seconds");
-
-        let url = format!("redis://127.0.0.1:{port}/0");
-        let client = redis::Client::open(url.as_str())
-            .unwrap_or_else(|_| panic!("failed to build Redis readiness client"));
-        wait_for_redis(&client, "Redis test container").await;
-        drop(lock);
-
+        let container =
+            crate::containers::ensure_shared(suite, &redis_spec("redis", Vec::new()), |endpoint| {
+                answers_ping(endpoint_url(&endpoint))
+            })
+            .await;
         Self {
-            url,
+            url: endpoint_url(&container.endpoint),
             container,
-            _lease: ContainerLease::new(suite.clone(), "redis-fixed"),
         }
     }
 
@@ -138,46 +137,37 @@ impl RedisTestContainer {
 
     /// Stops Redis immediately to simulate a broker outage.
     ///
+    /// Another process that ensures this suite's Redis while it is stopped replaces it, so outage
+    /// tests should use a suite of their own.
+    ///
     /// # Panics
     ///
     /// Panics when the container runtime fails to stop Redis.
     pub async fn stop(&self) {
-        self.container
-            .stop_with_timeout(Some(0))
+        let options = bollard::query_parameters::StopContainerOptions {
+            t: Some(0),
+            ..Default::default()
+        };
+        crate::containers::docker()
+            .stop_container(&self.container.id, Some(options))
             .await
             .expect("failed to stop Redis test container");
     }
 
-    /// Restarts a previously stopped Redis container.
+    /// Restarts a previously stopped Redis container on the same host port.
     ///
     /// # Panics
     ///
-    /// Panics when restart, client construction, or the Redis readiness check fails.
+    /// Panics when restart fails or Redis does not answer `PING` before the timeout.
     pub async fn restart(&self) {
-        self.container
-            .start()
+        crate::containers::docker()
+            .start_container(&self.container.id, None)
             .await
             .expect("failed to restart Redis test container");
-        let client = redis::Client::open(self.url.as_str())
-            .unwrap_or_else(|_| panic!("failed to build restarted Redis readiness client"));
-        wait_for_redis(&client, "restarted Redis test container").await;
+        let ready = wait_until(Duration::from_secs(90), Duration::from_millis(250), || {
+            answers_ping(self.url.clone())
+        })
+        .await;
+        assert!(ready, "restarted Redis test container did not answer PING");
     }
-}
-
-async fn wait_for_redis(client: &redis::Client, context: &str) {
-    let ready = wait_until(
-        Duration::from_secs(90),
-        Duration::from_millis(250),
-        || async {
-            let Ok(mut connection) = client.get_multiplexed_async_connection().await else {
-                return false;
-            };
-            redis::cmd("PING")
-                .query_async::<String>(&mut connection)
-                .await
-                .is_ok_and(|response| response == "PONG")
-        },
-    )
-    .await;
-    assert!(ready, "{context} did not answer PING before timeout");
 }
