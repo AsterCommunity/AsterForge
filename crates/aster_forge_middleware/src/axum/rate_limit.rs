@@ -510,6 +510,24 @@ mod tests {
         assert_eq!(peak, 2 * per_interval as usize);
     }
 
+    #[tokio::test]
+    async fn explicit_retain_recent_on_the_ip_config_still_sweeps_and_keeps_live_peers() {
+        let (clock, config) = fake_ip_config(60, 1);
+        let router = fake_ip_app(&config);
+        status(&router, peer_request(1)).await;
+        clock.advance(Duration::from_secs(90));
+        status(&router, peer_request(2)).await;
+        config.retain_recent();
+        assert_eq!(config.limiter.tracked_keys(), 2);
+        clock.advance(Duration::from_secs(30));
+        config.retain_recent();
+        assert_eq!(config.limiter.tracked_keys(), 1);
+        assert_eq!(
+            status(&router, peer_request(2)).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_requests_run_at_most_one_sweep_per_interval() {
         let (clock, config) = fake_ip_config(10, 1);

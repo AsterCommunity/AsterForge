@@ -1041,6 +1041,27 @@ mod tests {
         assert_eq!(peak, 2 * per_interval);
     }
 
+    #[actix_web::test]
+    async fn explicit_retain_recent_on_the_config_still_sweeps_and_keeps_live_keys() {
+        let (clock, config) = header_config(60, 1);
+        let app = actix_test::init_service(
+            App::new()
+                .wrap(RateLimit::new(&config))
+                .route("/", web::get().to(HttpResponse::Ok)),
+        )
+        .await;
+        actix_test::call_service(&app, keyed_request("old").to_request()).await;
+        clock.advance(Duration::from_secs(90));
+        actix_test::call_service(&app, keyed_request("live").to_request()).await;
+        config.retain_recent();
+        assert_eq!(config.limiter.tracked_keys(), 2);
+        clock.advance(Duration::from_secs(30));
+        config.retain_recent();
+        assert_eq!(config.limiter.tracked_keys(), 1);
+        let response = actix_test::call_service(&app, keyed_request("live").to_request()).await;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
     #[test]
     fn concurrent_worker_apps_share_one_sweep_per_interval() {
         let (clock, config) = header_config(10, 1);

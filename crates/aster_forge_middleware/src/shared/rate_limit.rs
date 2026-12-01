@@ -396,6 +396,97 @@ mod tests {
     }
 
     #[test]
+    fn sweep_removes_a_bucket_exactly_at_its_expiry_and_keeps_one_a_nanosecond_younger() {
+        // Period 2s: a key used once at t becomes removable at t + 4s. Sweeps
+        // run at 2s and 4s, so the second sweep lands exactly on key 1's expiry.
+        let (clock, limiter) = fake_limiter(2, 1);
+        assert!(limiter.check(&1).is_ok());
+        clock.advance(Duration::from_nanos(1));
+        assert!(limiter.check(&2).is_ok());
+
+        clock.advance(Duration::from_secs(2).saturating_sub(Duration::from_nanos(1)));
+        assert!(limiter.check(&3).is_ok());
+        assert_eq!(limiter.sweeps(), 1);
+        assert_eq!(
+            limiter.tracked_keys(),
+            3,
+            "nothing is expired at the first sweep"
+        );
+
+        clock.advance(Duration::from_secs(2));
+        assert!(limiter.check(&4).is_ok());
+        assert_eq!(limiter.sweeps(), 2);
+        // Key 1 expires exactly now and is gone; key 2 expires 1ns later and
+        // stays; keys 3 and 4 are live. Re-checking a tracked key does not grow
+        // the map, re-checking a swept one does.
+        assert_eq!(limiter.tracked_keys(), 3);
+        assert!(limiter.check(&2).is_ok());
+        assert_eq!(limiter.tracked_keys(), 3, "key 2 survived the sweep");
+        assert!(limiter.check(&1).is_ok());
+        assert_eq!(limiter.tracked_keys(), 4, "key 1 had been swept");
+    }
+
+    #[test]
+    fn a_swept_key_that_returns_starts_with_a_full_burst() {
+        let (clock, limiter) = fake_limiter(10, 3);
+        for _ in 0..3 {
+            assert!(limiter.check(&1).is_ok());
+        }
+        assert!(limiter.check(&1).is_err());
+        // Burst of 3 exhausted at t=0: removable at (3 + 1) periods.
+        clock.advance(Duration::from_secs(40));
+        assert!(limiter.check(&2).is_ok());
+        assert_eq!(limiter.sweeps(), 1);
+        assert_eq!(limiter.tracked_keys(), 1, "key 1 was swept");
+
+        for _ in 0..3 {
+            assert!(
+                limiter.check(&1).is_ok(),
+                "a fresh bucket allows the whole burst"
+            );
+        }
+        let rejection = limiter.check(&1).unwrap_err();
+        assert_eq!(rejection.retry_after_seconds(), 10);
+        assert_eq!(limiter.tracked_keys(), 2);
+    }
+
+    #[test]
+    fn live_buckets_stay_limited_for_checks_racing_the_sweep() {
+        let (clock, limiter) = fake_limiter(60, 2);
+        // An exhausted live key plus many idle keys that the sweep removes.
+        assert!(limiter.check(&0).is_ok());
+        assert!(limiter.check(&0).is_ok());
+        for key in 1..=5_000 {
+            assert!(limiter.check(&key).is_ok());
+        }
+        // 120s later the idle keys are removable; key 0 has refilled exactly
+        // two cells, so it may pass twice in total across all threads.
+        clock.advance(Duration::from_mins(2));
+        let threads = 8;
+        let allowed = std::sync::atomic::AtomicU32::new(0);
+        let barrier = std::sync::Barrier::new(threads);
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    barrier.wait();
+                    for _ in 0..50 {
+                        if limiter.check(&0).is_ok() {
+                            allowed.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(limiter.sweeps(), 1);
+        assert_eq!(
+            allowed.load(Ordering::Relaxed),
+            2,
+            "the sweep never resets live quota"
+        );
+        assert_eq!(limiter.tracked_keys(), 1);
+    }
+
+    #[test]
     fn rejected_checks_still_drive_the_sweep() {
         let (clock, limiter) = fake_limiter(1, 1);
         assert!(limiter.check(&1).is_ok());
@@ -509,6 +600,30 @@ mod tests {
         assert_eq!(limiter.sweeping().sweeps(), 1);
         assert_eq!(limiter.sweeping().tracked_keys(), 1);
         assert!(limiter.check("fresh@example.com").is_some());
+    }
+
+    #[test]
+    fn normalized_limiter_retain_recent_removes_expired_keys_on_demand() {
+        let clock = FakeRelativeClock::default();
+        let limiter = NormalizedStringRateLimiter::with_clock(
+            true,
+            NonZeroU64::new(60).unwrap(),
+            NonZeroU32::new(1).unwrap(),
+            clock.clone(),
+        );
+        assert!(limiter.check("old").is_none());
+        clock.advance(Duration::from_secs(90));
+        assert!(limiter.check("live").is_none());
+        // 90s is below old's 120s expiry; a product sweep keeps both.
+        limiter.retain_recent();
+        assert_eq!(limiter.sweeping().tracked_keys(), 2);
+        clock.advance(Duration::from_secs(30));
+        limiter.retain_recent();
+        assert_eq!(limiter.sweeping().tracked_keys(), 1);
+        assert!(
+            limiter.check("live").is_some(),
+            "the live key keeps its count"
+        );
     }
 
     #[test]
