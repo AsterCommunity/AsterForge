@@ -12,9 +12,23 @@ const rustdocDist = join(docsRoot, ".vitepress", "dist", "crates", "rustdoc")
 const rustdocCleanUrlEntry = join(docsRoot, ".vitepress", "dist", "crates", "rustdoc.html")
 
 rmSync(rustdocOutput, { recursive: true, force: true })
+// Workspace crates such as `aster_forge_middleware` (`metrics-auth`) depend on auth without
+// choosing a JWT backend, leaving that to the product. Select AWS-LC here so `--all-features`
+// resolves to exactly one backend.
 execFileSync(
   "cargo",
-  ["doc", "--workspace", "--exclude", "aster_forge_auth", "--all-features", "--no-deps", "--target-dir", rustdocTarget],
+  [
+    "doc",
+    "--workspace",
+    "--exclude",
+    "aster_forge_auth",
+    "--all-features",
+    "--features",
+    "aster_forge_auth/aws-lc-rs",
+    "--no-deps",
+    "--target-dir",
+    rustdocTarget,
+  ],
   { cwd: repoRoot, stdio: "inherit" },
 )
 // Auth's backend features are mutually exclusive. Publish its full API with the default AWS-LC
