@@ -15,7 +15,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Change Constraints
 
-- Multi-checkout isolation, process-unique resource names, file-locked read-modify-write, and stale-PID pruning form one contract. Do not change only one piece.
+- Process leases, container labels with per-slot state, and the server-side database registry form one ownership contract (see the crate documentation for its invariants and failure model). Liveness is decided only by leases, never by PIDs; a database is dropped only by the process holding its registry row. Do not change only one piece.
 - `ReuseDirective::Always` means data survives across test runs. Helpers must not assume every reused container starts empty.
 - Guard `Drop` performs best-effort cleanup; explicit `shutdown` or `destroy` reports failures. Both paths must be idempotent.
 - Subprocess failure reports retain stdout/stderr tails without buffering unbounded output or exposing secret environment variables.
@@ -31,4 +31,4 @@ cargo test -p aster_forge_test --all-features
 cargo clippy -p aster_forge_test --all-targets --all-features -- -D warnings
 ```
 
-Container features require a real Docker environment. Cover parallel checkouts, lock-file round trips and corruption, stale-process pruning, orphan cleanup after abnormal exit, port allocation, timeout diagnostics, and idempotent drop behavior.
+Container features require a real Docker environment. Cover parallel checkouts, lock-file round trips and corruption, lease liveness, orphan cleanup after abnormal exit at every step, port allocation, timeout diagnostics, and idempotent drop behavior. Tests that exercise reclamation or health checks use random repository/checkout ids and must never match containers they did not create.

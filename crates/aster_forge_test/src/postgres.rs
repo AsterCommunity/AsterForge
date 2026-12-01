@@ -1,86 +1,108 @@
-//! Shared reusable `PostgreSQL` container for integration tests.
+//! `PostgreSQL` containers for integration tests.
 //!
-//! The container provides isolated databases with automatic stale-resource cleanup. Products own
-//! their migrations and seed data; this module owns database creation, connection retry, and
-//! teardown mechanics.
+//! The checkout's shared container hosts every suite's databases. Each database Forge creates
+//! is recorded in the server's own registry (see the crate documentation), which decides who
+//! may drop it and lets the next start drop what exited processes left behind. Products own
+//! their migrations and seed data; this module owns creation, connection retry, and teardown.
 
 use crate::database::connect_with_retry;
-use crate::state::{ContainerLease, ContainerStateLock};
+use crate::lifecycle::{
+    ContainerSpec, DedicatedContainer, PublishedPorts, ensure_shared, start_dedicated,
+};
+use crate::registry::{Kind, REGISTRY_DATABASE, Registry};
 use crate::suite::TestContainerSuite;
-use sea_orm::{ConnectionTrait, DatabaseConnection};
-use testcontainers::core::{ContainerAsync, ContainerRequest, IntoContainerPort};
-use testcontainers::{GenericImage, ImageExt, ReuseDirective, runners::AsyncRunner};
+use sea_orm::{DatabaseConnection, DbBackend};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const POSTGRES_TEST_SHM_SIZE_BYTES: u64 = 1024 * 1024 * 1024;
-const POSTGRES_CONTAINER_SERVICE: &str = "postgres-shm-1g";
+const POSTGRES_PORT: u16 = 5432;
 
-/// Handle to the suite's shared `PostgreSQL` container.
+/// Handle to a `PostgreSQL` test server: the checkout's shared container, or a dedicated one
+/// from [`Self::start_dedicated`].
 pub struct PostgresTestContainer {
     admin_url: String,
+    identity: String,
     suite: TestContainerSuite,
-    _container: ContainerAsync<GenericImage>,
-    _lease: ContainerLease,
+    registry: Registry,
+    /// A dedicated server, shared with every database handle derived from it so it outlives
+    /// them all.
+    dedicated: Option<Arc<DedicatedContainer>>,
 }
 
-/// Isolated `PostgreSQL` database owned by one test process.
+/// A `PostgreSQL` database created through [`PostgresTestContainer`].
+///
+/// Dropping the handle does not drop the database: products often keep only its URL. A
+/// per-test database belongs to the creating process; it is dropped by `cleanup()`, or by the
+/// next start of the server after that process exits.
 pub struct PostgresTestDatabase {
     name: String,
     url: String,
-    admin_url: String,
-    suite: TestContainerSuite,
-    ownership: DatabaseOwnership,
-}
-
-#[derive(Clone, Copy)]
-enum DatabaseOwnership {
-    Process,
-    Shared,
+    suite: String,
+    kind: Kind,
+    instance: String,
+    registry: Registry,
+    cleaned: AtomicBool,
+    _dedicated: Option<Arc<DedicatedContainer>>,
 }
 
 impl PostgresTestContainer {
-    /// Starts (or reuses) the shared `PostgreSQL` container with `postgres`/`postgres` credentials.
+    /// Starts (or reuses) the checkout's shared `PostgreSQL` server with `postgres`/`postgres`
+    /// credentials, and drops the databases that exited test processes left on it.
+    ///
+    /// A reused container that is stopped or lost its port mapping is restarted in place
+    /// (keeping its data) while other live test processes use it, and recreated when none do.
+    /// A running container that refuses connections is recreated only without live users;
+    /// otherwise startup panics and names them.
     ///
     /// # Panics
     ///
-    /// Panics when shared state, container startup, port discovery, readiness, stale-database
-    /// cleanup, or connection shutdown fails.
+    /// Panics when lifecycle state, Docker, container startup, readiness, or the registry fails.
     pub async fn start(suite: &TestContainerSuite) -> Self {
-        let lock = ContainerStateLock::acquire(suite, "postgres");
-        let mut state = lock.load();
-        let stale_resources = state.prune_stale_during_current_execution();
-        state.register_current_process();
-        for resource in &stale_resources {
-            state.remember_current_process_resource(resource);
-        }
-        lock.save(&state);
+        let shared = ensure_shared(suite.checkout(), &postgres_spec(), probe_postgres).await;
+        let server = Self::attach(suite, &shared.ports, &shared.id, None).await;
+        server.registry.sweep().await;
+        server
+    }
 
-        drop(lock);
+    /// Starts a `PostgreSQL` server owned by this handle and removed when it and every
+    /// database handle derived from it are dropped.
+    ///
+    /// Use it only when a test needs a server distinct from the shared one, for example to
+    /// compare two database instances. Databases on the shared server are cheaper.
+    ///
+    /// # Panics
+    ///
+    /// Panics when Docker, container startup, readiness, or the registry fails.
+    pub async fn start_dedicated(suite: &TestContainerSuite) -> Self {
+        let (container, ports, _name) =
+            start_dedicated(suite.checkout(), &postgres_spec(), probe_postgres).await;
+        let id = container.id().to_owned();
+        Self::attach(suite, &ports, &id, Some(Arc::new(container))).await
+    }
 
-        // Several nextest processes can enter this path at once. Docker's reusable-container
-        // lookup and create operation is not atomic, so one process may briefly observe a name
-        // conflict while another is creating the shared container. Retry those startup errors
-        // until the first process has published a reusable container that this process can attach
-        // to.
-        let container = start_postgres_container_with_retry(suite).await;
-        let port = container
-            .get_host_port_ipv4(IntoContainerPort::tcp(5432))
-            .await
-            .expect("PostgreSQL test port should be exposed");
-        let admin_url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-        connect_with_retry(&admin_url, "PostgreSQL")
-            .await
-            .close()
-            .await
-            .expect("failed to close PostgreSQL readiness probe connection");
-
-        let fixture = Self {
+    async fn attach(
+        suite: &TestContainerSuite,
+        ports: &PublishedPorts,
+        container_id: &str,
+        dedicated: Option<Arc<DedicatedContainer>>,
+    ) -> Self {
+        let admin_url = admin_url(ports);
+        let registry = Registry::open(
+            DbBackend::Postgres,
+            admin_url.clone(),
+            database_url(&admin_url, REGISTRY_DATABASE),
+        )
+        .await;
+        Self {
+            // The container id changes when the container is replaced, even if its ports are
+            // reused, so state keyed by this identity never outlives its server.
+            identity: format!("{admin_url}#{container_id}"),
             admin_url,
             suite: suite.clone(),
-            _container: container,
-            _lease: ContainerLease::new(suite.clone(), "postgres"),
-        };
-        fixture.cleanup_databases(&stale_resources).await;
-        fixture
+            registry,
+            dedicated,
+        }
     }
 
     /// Returns the admin URL pointing at the default `postgres` database.
@@ -89,241 +111,131 @@ impl PostgresTestContainer {
         &self.admin_url
     }
 
-    /// Reuses a migrated schema fixture or rebuilds it under the cross-process fixture lock.
+    /// Returns the identity of the running server: its URL plus the Docker container id.
+    #[must_use]
+    pub fn container_identity(&self) -> &str {
+        &self.identity
+    }
+
+    /// Returns the schema template of `spec`, building it once per fingerprint.
     ///
-    /// Forge owns container identity, connection probes, cleanup, creation, and state publication.
-    /// The product callback owns migrations and seed data; all callback connections must close
-    /// before it returns. Returns the template database name.
+    /// The template is owned by this suite's `spec.fixture` and recorded in the server's
+    /// registry: concurrent callers wait for one builder, a template left half-built by a
+    /// process that died is rebuilt, a changed fingerprint rebuilds it, and after a rename the
+    /// fixture's template under the previous name is dropped. `initialize` receives a
+    /// connection to the new template; all its connections must be closed when it returns,
+    /// and it must not create or drop other databases of this fixture.
     ///
     /// # Panics
-    /// Panics for invalid names, failed database operations, or a failed product callback.
+    ///
+    /// Panics for invalid names, a name owned by something else, failed database operations,
+    /// or a failed `initialize`.
     pub async fn ensure_schema_template<F, Fut>(
         &self,
         spec: crate::fixture::SchemaFixtureSpec<'_>,
         initialize: F,
     ) -> String
     where
-        F: FnOnce(sea_orm::DatabaseConnection) -> Fut,
-        Fut: std::future::Future<Output = ()>,
+        F: FnOnce(DatabaseConnection) -> Fut,
+        Fut: Future<Output = ()>,
     {
-        use crate::fixture::{TemplateFixtureActions, TemplateFixtureSpec, ensure_template_locked};
         assert_valid_database_name(spec.resource);
-        ensure_template_locked(
-            &self.suite,
-            TemplateFixtureSpec {
-                fixture: spec.fixture,
-                resource: spec.resource,
-                container_identity: self.container_identity(),
-                fingerprint: spec.fingerprint,
-                producer_version: spec.producer_version,
+        crate::fixture::assert_valid_fixture_name(spec.fixture);
+        let url = database_url(&self.admin_url, spec.resource);
+        // Boxed: the build state machine is large, and callers keep it in their own futures.
+        Box::pin(self.registry.ensure_template(
+            (self.suite.name(), spec.fixture),
+            spec.resource,
+            &spec.contents(),
+            || async move {
+                let connection = connect_with_retry(&url, "PostgreSQL").await;
+                initialize(connection.clone()).await;
+                connection
+                    .close()
+                    .await
+                    .expect("schema template connection should close");
             },
-            TemplateFixtureActions {
-                is_usable: |resource: String| async move {
-                    assert_valid_database_name(&resource);
-                    crate::database::fixture_is_usable(&database_url(&self.admin_url, &resource)).await
-                },
-                build: || async move {
-                    let _template = self.create_shared_database(spec.resource).await;
-                    let connection = connect_with_retry(&database_url(&self.admin_url, spec.resource), "PostgreSQL").await;
-                    initialize(connection.clone()).await;
-                    connection.close().await.expect("schema fixture connection should close");
-                    spec.resource.to_owned()
-                },
-                cleanup: |resource: String| async move { self.drop_shared_database(&resource).await },
-            },
-        ).await
+        ))
+        .await;
+        spec.resource.to_owned()
     }
 
-    /// Returns a stable identity for the running suite container.
+    /// Creates an empty database owned by this process.
     ///
-    /// The resolved admin URL includes the checkout-scoped host port and therefore changes when
-    /// the reusable container belongs to a different suite instance.
-    #[must_use]
-    pub fn container_identity(&self) -> &str {
-        &self.admin_url
-    }
-
-    /// Creates and registers an isolated database for a product test.
+    /// The database is dropped by [`PostgresTestDatabase::cleanup`], or by the next start of
+    /// the server after this process exits.
     ///
     /// # Panics
     ///
-    /// Panics when the database name is invalid, shared state fails, or the admin connection,
-    /// `CREATE DATABASE`, or connection shutdown fails.
+    /// Panics when the name is invalid or taken, exists without having been created through
+    /// Forge, or cannot be created.
     pub async fn create_database(&self, name: &str) -> PostgresTestDatabase {
-        self.create_database_inner(name, None, DatabaseOwnership::Process)
-            .await
+        self.create(name, Kind::Process, None).await
     }
 
-    /// Creates and registers an isolated database cloned from `template`.
+    /// Creates a database owned by this process as a copy of `template`.
     ///
-    /// Products still own the template contents, migrations, and seed data. This helper only
-    /// provides the product-neutral `PostgreSQL` database lifecycle and safe identifier handling.
+    /// Waits while `template` is being built by another process, and retries for a while
+    /// when another session is connected to it.
     ///
     /// # Panics
     ///
-    /// Panics when either database name is invalid, shared state fails, or the admin connection,
-    /// `CREATE DATABASE ... TEMPLATE ...`, or connection shutdown fails.
+    /// Panics like [`Self::create_database`], or when the copy fails.
     pub async fn create_database_from_template(
         &self,
         name: &str,
         template: &str,
     ) -> PostgresTestDatabase {
         assert_valid_database_name(template);
-        self.create_database_inner(name, Some(template), DatabaseOwnership::Process)
-            .await
+        self.create(name, Kind::Process, Some(template)).await
     }
 
-    /// Creates a suite-scoped database for a product-owned reusable fixture.
+    /// Creates a database owned by this suite that outlives this process.
     ///
-    /// Unlike [`Self::create_database`], this resource survives the producer process. Products
-    /// must use a separate locked fixture-state protocol to validate or invalidate its contents.
-    pub async fn create_shared_database(&self, name: &str) -> PostgresTestDatabase {
-        self.create_database_inner(name, None, DatabaseOwnership::Shared)
-            .await
-    }
-
-    /// Drops a suite-scoped fixture database and unregisters it.
+    /// Products use it for their own reusable fixtures. Only this suite may drop it, through
+    /// [`Self::drop_shared_database`] or the returned handle.
     ///
     /// # Panics
     ///
-    /// Panics when the name is invalid or database cleanup, connection, or shutdown fails.
+    /// Panics like [`Self::create_database`].
+    pub async fn create_shared_database(&self, name: &str) -> PostgresTestDatabase {
+        self.create(name, Kind::Shared, None).await
+    }
+
+    /// Drops a shared database or schema template of this suite; a no-op when it is absent.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the name belongs to another suite or a test process, is being built right
+    /// now, exists without having been created through Forge, or the drop fails.
     pub async fn drop_shared_database(&self, name: &str) {
         assert_valid_database_name(name);
-        let admin = connect_with_retry(&self.admin_url, "PostgreSQL").await;
-        admin
-            .execute_unprepared(&format!(
-                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-                quote_identifier(name)
-            ))
-            .await
-            .unwrap_or_else(|error| {
-                panic!("failed to drop shared PostgreSQL test database {name}: {error}")
-            });
-        admin.close().await.unwrap_or_else(|error| {
-            panic!("failed to close PostgreSQL shared database admin connection: {error}")
-        });
-
-        self.forget_shared_resource(name);
+        self.registry
+            .drop_shared(name, self.suite.name(), None)
+            .await;
     }
 
-    /// Registers a suite-scoped product fixture that must outlive the producer process.
-    ///
-    /// This is for product-owned migrated template databases. Products must pair it with their
-    /// own fingerprint-based invalidation and call [`Self::forget_shared_resource`] after
-    /// dropping a superseded fixture.
-    pub fn remember_shared_resource(&self, resource: &str) {
-        let lock = ContainerStateLock::acquire(&self.suite, "postgres");
-        let mut state = lock.load();
-        state.remember_shared_resource(resource);
-        lock.save(&state);
-    }
-
-    /// Removes a suite-scoped product fixture after it was explicitly cleaned up.
-    pub fn forget_shared_resource(&self, resource: &str) {
-        let lock = ContainerStateLock::acquire(&self.suite, "postgres");
-        let mut state = lock.load();
-        state.forget_shared_resource(resource);
-        lock.save(&state);
-    }
-
-    async fn create_database_inner(
-        &self,
-        name: &str,
-        template: Option<&str>,
-        ownership: DatabaseOwnership,
-    ) -> PostgresTestDatabase {
+    async fn create(&self, name: &str, kind: Kind, template: Option<&str>) -> PostgresTestDatabase {
         assert_valid_database_name(name);
-        let lock = ContainerStateLock::acquire(&self.suite, "postgres");
-        let mut state = lock.load();
-        match ownership {
-            DatabaseOwnership::Process => state.remember_current_process_resource(name),
-            DatabaseOwnership::Shared => state.remember_shared_resource(name),
-        }
-        lock.save(&state);
-        drop(lock);
-
-        let admin = connect_with_retry(&self.admin_url, "PostgreSQL").await;
-        let create_database = create_database_statement(name, template);
-        admin
-            .execute_unprepared(&create_database)
-            .await
-            .unwrap_or_else(|error| {
-                panic!("failed to create PostgreSQL test database {name}: {error}")
-            });
-        admin
-            .close()
-            .await
-            .unwrap_or_else(|error| panic!("failed to close PostgreSQL admin connection: {error}"));
-
+        let instance = self
+            .registry
+            .create(name, kind, self.suite.name(), template)
+            .await;
         PostgresTestDatabase {
-            name: name.to_string(),
+            name: name.to_owned(),
             url: database_url(&self.admin_url, name),
-            admin_url: self.admin_url.clone(),
-            suite: self.suite.clone(),
-            ownership,
+            suite: self.suite.name().to_owned(),
+            kind,
+            instance,
+            registry: self.registry.clone(),
+            cleaned: AtomicBool::new(false),
+            _dedicated: self.dedicated.clone(),
         }
     }
-
-    async fn cleanup_databases(&self, names: &[String]) {
-        if names.is_empty() {
-            return;
-        }
-        let admin = connect_with_retry(&self.admin_url, "PostgreSQL").await;
-        for name in names {
-            admin
-                .execute_unprepared(&format!(
-                    "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-                    quote_identifier(name)
-                ))
-                .await
-                .unwrap_or_else(|error| {
-                    panic!("failed to drop stale PostgreSQL test database {name}: {error}")
-                });
-            let lock = ContainerStateLock::acquire(&self.suite, "postgres");
-            let mut state = lock.load();
-            state.forget_resource(std::process::id(), name);
-            lock.save(&state);
-        }
-        admin
-            .close()
-            .await
-            .unwrap_or_else(|error| panic!("failed to close PostgreSQL admin connection: {error}"));
-    }
-}
-
-async fn start_postgres_container_with_retry(
-    suite: &TestContainerSuite,
-) -> ContainerAsync<GenericImage> {
-    let mut last_error = None;
-    for _attempt in 0..240 {
-        match postgres_container_request(suite).start().await {
-            Ok(container) => return container,
-            Err(error) => {
-                last_error = Some(error.to_string());
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            }
-        }
-    }
-
-    panic!(
-        "failed to start PostgreSQL test container after retries: {}",
-        last_error.unwrap_or_else(|| "unknown container startup error".to_string())
-    );
-}
-
-fn postgres_container_request(suite: &TestContainerSuite) -> ContainerRequest<GenericImage> {
-    GenericImage::new("postgres", "16")
-        .with_exposed_port(IntoContainerPort::tcp(5432))
-        .with_container_name(suite.container_name(POSTGRES_CONTAINER_SERVICE))
-        .with_reuse(ReuseDirective::Always)
-        .with_shm_size(POSTGRES_TEST_SHM_SIZE_BYTES)
-        .with_env_var("POSTGRES_USER", "postgres")
-        .with_env_var("POSTGRES_PASSWORD", "postgres")
-        .with_env_var("POSTGRES_DB", "postgres")
 }
 
 impl PostgresTestDatabase {
-    /// Returns the isolated database name.
+    /// Returns the database name.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
@@ -344,67 +256,67 @@ impl PostgresTestDatabase {
         connect_with_retry(&self.url, "PostgreSQL").await
     }
 
-    /// Drops this database and removes it from the shared resource registry.
+    /// Drops this database. Calling it again, or after the name was dropped and created anew,
+    /// does nothing.
     ///
     /// # Panics
     ///
-    /// Panics when the admin connection, database drop, connection shutdown, or shared-state
-    /// update fails.
+    /// Panics when the registry or the drop fails.
     pub async fn cleanup(&self) {
-        let admin = connect_with_retry(&self.admin_url, "PostgreSQL").await;
-        admin
-            .execute_unprepared(&format!(
-                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-                quote_identifier(&self.name)
-            ))
-            .await
-            .unwrap_or_else(|error| {
-                panic!(
-                    "failed to drop PostgreSQL test database {}: {error}",
-                    self.name
-                )
-            });
-        admin
-            .close()
-            .await
-            .unwrap_or_else(|error| panic!("failed to close PostgreSQL admin connection: {error}"));
-
-        let lock = ContainerStateLock::acquire(&self.suite, "postgres");
-        let mut state = lock.load();
-        match self.ownership {
-            DatabaseOwnership::Process => {
-                state.forget_resource(std::process::id(), &self.name);
-            }
-            DatabaseOwnership::Shared => state.forget_shared_resource(&self.name),
+        if self.cleaned.swap(true, Ordering::SeqCst) {
+            return;
         }
-        lock.save(&state);
+        match self.kind {
+            Kind::Process => self.registry.drop_held(&self.name, &self.instance).await,
+            Kind::Shared | Kind::Template => {
+                self.registry
+                    .drop_shared(&self.name, &self.suite, Some(&self.instance))
+                    .await;
+            }
+        }
     }
+}
+
+pub(crate) fn postgres_spec() -> ContainerSpec {
+    ContainerSpec {
+        backend: "postgres",
+        image: "postgres",
+        tag: "16",
+        ports: vec![POSTGRES_PORT],
+        env: [
+            ("POSTGRES_USER", "postgres"),
+            ("POSTGRES_PASSWORD", "postgres"),
+            ("POSTGRES_DB", "postgres"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect(),
+        cmd: Vec::new(),
+        shm_size: Some(POSTGRES_TEST_SHM_SIZE_BYTES),
+        partition: None,
+    }
+}
+
+fn admin_url(ports: &PublishedPorts) -> String {
+    format!(
+        "postgres://postgres:postgres@127.0.0.1:{}/postgres",
+        ports.host_port(POSTGRES_PORT)
+    )
+}
+
+async fn probe_postgres(ports: PublishedPorts) -> bool {
+    crate::database::answers(&admin_url(&ports), std::time::Duration::from_secs(5)).await
 }
 
 fn database_url(admin_url: &str, name: &str) -> String {
     admin_url.rsplit_once('/').map_or_else(
-        || admin_url.to_string(),
+        || admin_url.to_owned(),
         |(base, _)| format!("{base}/{name}"),
     )
 }
 
-fn quote_identifier(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\"\""))
-}
-
-fn create_database_statement(name: &str, template: Option<&str>) -> String {
-    template.map_or_else(
-        || format!("CREATE DATABASE {}", quote_identifier(name)),
-        |template| {
-            format!(
-                "CREATE DATABASE {} TEMPLATE {}",
-                quote_identifier(name),
-                quote_identifier(template)
-            )
-        },
-    )
-}
-
+/// Names Forge may create or drop: 1-63 ASCII alphanumerics or `_`, never a system database
+/// or the registry.
 fn assert_valid_database_name(name: &str) {
     assert!(
         !name.is_empty()
@@ -414,16 +326,19 @@ fn assert_valid_database_name(name: &str) {
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
         "PostgreSQL test database name must be 1-63 ASCII alphanumeric or '_' characters: {name:?}"
     );
+    assert!(
+        !["postgres", "template0", "template1", REGISTRY_DATABASE].contains(&name),
+        "PostgreSQL test database name {name:?} is reserved"
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        POSTGRES_CONTAINER_SERVICE, POSTGRES_TEST_SHM_SIZE_BYTES, assert_valid_database_name,
-        create_database_statement, database_url, postgres_container_request, quote_identifier,
+        POSTGRES_TEST_SHM_SIZE_BYTES, assert_valid_database_name, database_url, postgres_spec,
+        probe_postgres,
     };
     use crate::suite::TestContainerSuite;
-    use testcontainers::{core::ExecCommand, runners::AsyncRunner};
 
     #[test]
     fn database_url_replaces_admin_database() {
@@ -434,59 +349,15 @@ mod tests {
     }
 
     #[test]
-    fn identifier_quoting_escapes_quotes() {
-        assert_eq!(quote_identifier("test\"name"), "\"test\"\"name\"");
-    }
-
-    #[test]
-    fn postgres_container_request_sets_versioned_name_and_shared_memory() {
-        let suite = TestContainerSuite::new("forge-postgres-request");
-        let request = postgres_container_request(&suite);
-        let expected_name = suite.container_name(POSTGRES_CONTAINER_SERVICE);
-
-        assert_eq!(request.shm_size(), Some(POSTGRES_TEST_SHM_SIZE_BYTES));
-        assert_eq!(
-            request.container_name().as_deref(),
-            Some(expected_name.as_str())
-        );
-    }
-
-    #[tokio::test]
-    async fn postgres_container_exposes_configured_shared_memory() {
-        let suite = TestContainerSuite::new("forge-postgres-shm");
-        let container = postgres_container_request(&suite)
-            .start()
-            .await
-            .expect("PostgreSQL test container should start");
-        let mut command = container
-            .exec(ExecCommand::new(["df", "-B1", "--output=size", "/dev/shm"]))
-            .await
-            .expect("shared-memory capacity command should start");
-        let stdout = command
-            .stdout_to_vec()
-            .await
-            .expect("shared-memory capacity command should finish");
-        let output = String::from_utf8(stdout).expect("df output should be UTF-8");
-        let capacity = output
-            .lines()
-            .find_map(|line| line.trim().parse::<u64>().ok())
-            .expect("df output should contain the shared-memory capacity");
-
-        assert!(
-            capacity >= POSTGRES_TEST_SHM_SIZE_BYTES,
-            "PostgreSQL test container shared memory must be at least {POSTGRES_TEST_SHM_SIZE_BYTES} bytes, got {capacity}"
-        );
-    }
-
-    #[test]
-    fn database_creation_supports_an_optional_template() {
-        assert_eq!(
-            create_database_statement("isolated", None),
-            "CREATE DATABASE \"isolated\""
-        );
-        assert_eq!(
-            create_database_statement("isolated", Some("template")),
-            "CREATE DATABASE \"isolated\" TEMPLATE \"template\""
+    fn shared_memory_size_is_part_of_the_container_contract() {
+        assert_ne!(
+            postgres_spec().fingerprint(),
+            super::ContainerSpec {
+                shm_size: Some(64 * 1024 * 1024),
+                ..postgres_spec()
+            }
+            .fingerprint(),
+            "changing shared memory must select a new container"
         );
     }
 
@@ -498,14 +369,111 @@ mod tests {
     }
 
     #[test]
-    fn database_name_rejects_unsafe_or_oversized_values() {
-        for name in ["", "has-hyphen", "has quote\"", "has space"] {
+    fn database_name_rejects_unsafe_oversized_or_reserved_values() {
+        let oversized = "a".repeat(64);
+        for name in [
+            "",
+            "has-hyphen",
+            "has quote\"",
+            "has space",
+            oversized.as_str(),
+            "postgres",
+            "template1",
+            super::REGISTRY_DATABASE,
+        ] {
             assert!(
                 std::panic::catch_unwind(|| assert_valid_database_name(name)).is_err(),
                 "database name {name:?} should be rejected"
             );
         }
-        let oversized = "a".repeat(64);
-        assert!(std::panic::catch_unwind(|| assert_valid_database_name(&oversized)).is_err());
+    }
+
+    #[tokio::test]
+    async fn start_spares_rows_of_other_live_processes_and_drops_those_of_gone_ones() {
+        use sea_orm::ConnectionTrait;
+        let suite = TestContainerSuite::new("forge-postgres-sweep-live");
+        let server = super::PostgresTestContainer::start(&suite).await;
+        let (other, _held) = crate::lease::hold_another();
+        let gone = "0".repeat(32);
+        let unique = uuid::Uuid::new_v4().simple().to_string();
+        let (alive_name, gone_name) = (
+            format!("sweep_alive_{unique}"),
+            format!("sweep_gone_{unique}"),
+        );
+        let registry = sea_orm::Database::connect(super::database_url(
+            server.admin_url(),
+            super::REGISTRY_DATABASE,
+        ))
+        .await
+        .unwrap();
+        let admin = sea_orm::Database::connect(server.admin_url())
+            .await
+            .unwrap();
+        for (name, holder) in [(&alive_name, &other), (&gone_name, &gone)] {
+            registry
+                .execute_unprepared(&format!(
+                    "INSERT INTO resources (name, kind, suite, instance, holder) \
+                     VALUES ('{name}', 'process', 'other-suite', '{holder}', '{holder}')"
+                ))
+                .await
+                .unwrap();
+            admin
+                .execute_unprepared(&format!("CREATE DATABASE \"{name}\""))
+                .await
+                .unwrap();
+        }
+
+        let _restarted = super::PostgresTestContainer::start(&suite).await;
+        assert!(
+            server.registry.exists(&alive_name).await,
+            "another live process's database"
+        );
+        assert!(server.registry.get(&alive_name).await.is_some());
+        // Another test of this process may have claimed the row first and still be dropping it.
+        let dropped = crate::wait::wait_until(
+            std::time::Duration::from_secs(30),
+            std::time::Duration::from_millis(50),
+            || async {
+                !server.registry.exists(&gone_name).await
+                    && server.registry.get(&gone_name).await.is_none()
+            },
+        )
+        .await;
+        assert!(dropped, "a gone process's database is dropped");
+
+        admin
+            .execute_unprepared(&format!("DROP DATABASE \"{alive_name}\""))
+            .await
+            .unwrap();
+        registry
+            .execute_unprepared(&format!(
+                "DELETE FROM resources WHERE name = '{alive_name}'"
+            ))
+            .await
+            .unwrap();
+        admin.close().await.unwrap();
+        registry.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_container_exposes_configured_shared_memory() {
+        let suite = TestContainerSuite::new("forge-postgres-shm");
+        let (container, _ports, _name) =
+            crate::lifecycle::start_dedicated(suite.checkout(), &postgres_spec(), probe_postgres)
+                .await;
+        let output = crate::lifecycle::exec_stdout(
+            container.id(),
+            &["df", "-B1", "--output=size", "/dev/shm"],
+        )
+        .await;
+        let capacity = output
+            .lines()
+            .find_map(|line| line.trim().parse::<u64>().ok())
+            .expect("df output should contain the shared-memory capacity");
+        assert!(
+            capacity >= POSTGRES_TEST_SHM_SIZE_BYTES,
+            "PostgreSQL shared memory must be at least {POSTGRES_TEST_SHM_SIZE_BYTES} bytes, \
+             got {capacity}"
+        );
     }
 }

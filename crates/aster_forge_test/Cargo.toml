@@ -1,6 +1,6 @@
 [package]
 name = "aster_forge_test"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -14,7 +14,15 @@ publish = true
 
 [features]
 default = []
-containers = ["dep:fs2", "dep:serde", "dep:serde_json", "dep:testcontainers", "dep:tokio"]
+containers = [
+    "dep:fs2",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:testcontainers",
+    "dep:tokio",
+    "dep:tracing",
+    "dep:uuid",
+]
 process = []
 smtp = ["dep:aster_forge_http", "aster_forge_http/json", "containers"]
 redis-core = ["containers", "dep:redis"]
@@ -39,8 +47,11 @@ redis = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, features = ["fmt"], optional = true }
 tracing = { workspace = true, features = ["std"], optional = true }
+uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
+futures.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 url.workspace = true
 
 [lints]

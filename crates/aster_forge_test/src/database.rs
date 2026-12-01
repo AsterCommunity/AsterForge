@@ -1,4 +1,6 @@
-use sea_orm::{Database, DatabaseConnection};
+//! Connection and error helpers shared by the `PostgreSQL` and `MySQL` containers.
+
+use sea_orm::{Database, DatabaseConnection, DbErr};
 use std::time::Duration;
 
 pub(crate) async fn connect_with_retry(database_url: &str, service: &str) -> DatabaseConnection {
@@ -14,65 +16,63 @@ pub(crate) async fn connect_with_retry(database_url: &str, service: &str) -> Dat
     }
 }
 
-/// Probe once under a total budget, including connection, query and pool shutdown.
-/// Dropping a timed-out probe also drops its owned connection/pool; no cleanup await can hold
-/// the fixture lock beyond that same deadline.
-pub(crate) async fn fixture_is_usable(url: &str) -> bool {
-    use sea_orm::ConnectionTrait;
-    let budget = Duration::from_secs(5);
+/// One readiness attempt: connect and close, bounded by `budget`.
+pub(crate) async fn answers(url: &str, budget: Duration) -> bool {
     let mut options = sea_orm::ConnectOptions::new(url);
     options
         .max_connections(1)
         .connect_timeout(budget)
         .sqlx_logging(false);
-    bounded_probe(
-        budget,
-        Box::pin(async move {
-            match Database::connect(options).await {
-                Ok(connection) => {
-                    let usable = connection.execute_unprepared("SELECT 1").await.is_ok();
-                    connection.close().await.is_ok() && usable
-                }
-                Err(_) => false,
-            }
-        }),
-    )
+    tokio::time::timeout(budget, async move {
+        match Database::connect(options).await {
+            Ok(connection) => connection.close().await.is_ok(),
+            Err(_) => false,
+        }
+    })
     .await
+    .unwrap_or(false)
 }
 
-async fn bounded_probe(budget: Duration, probe: impl std::future::Future<Output = bool>) -> bool {
-    tokio::time::timeout(budget, probe).await.unwrap_or(false)
+/// SQLSTATE and `MySQL` error number of a database error, if `error` is one.
+///
+/// Errors are classified by these codes only, never by message text, which `MySQL` localizes.
+fn database_codes(error: &DbErr) -> Option<(Option<String>, Option<u16>)> {
+    use sea_orm::RuntimeErr;
+    let (DbErr::Exec(RuntimeErr::SqlxError(error))
+    | DbErr::Query(RuntimeErr::SqlxError(error))
+    | DbErr::Conn(RuntimeErr::SqlxError(error))) = error
+    else {
+        return None;
+    };
+    let database = error.as_database_error()?;
+    let number = database
+        .try_downcast_ref::<sea_orm::sqlx::mysql::MySqlDatabaseError>()
+        .map(sea_orm::sqlx::mysql::MySqlDatabaseError::number);
+    Some((database.code().map(std::borrow::Cow::into_owned), number))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+/// Whether an `INSERT` hit an existing primary key: SQLSTATE `23505`, or `MySQL` error 1062.
+pub(crate) fn is_unique_violation(error: &DbErr) -> bool {
+    database_codes(error).is_some_and(|(code, number)| {
+        number.map_or(code.as_deref() == Some("23505"), |number| number == 1062)
+    })
+}
 
-    struct ConnectionGuard<'a>(&'a AtomicBool);
-    impl Drop for ConnectionGuard<'_> {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
+/// Whether `CREATE DATABASE` or `CREATE TABLE` lost a race to a concurrent identical create.
+///
+/// `PostgreSQL` reports `42P04` (database) or `42P07` (table) when the object already exists,
+/// and `23505` when a concurrent create wins between its existence check and its catalog
+/// insert. `MySQL`'s `IF NOT EXISTS` forms never fail this way; error 1007 covers a plain
+/// `CREATE DATABASE` of an existing schema.
+pub(crate) fn is_concurrent_create(error: &DbErr) -> bool {
+    database_codes(error).is_some_and(|(code, number)| match number {
+        Some(number) => number == 1007,
+        None => matches!(code.as_deref(), Some("42P04" | "42P07" | "23505")),
+    })
+}
 
-    #[tokio::test]
-    async fn probe_timeout_cancels_connect_query_and_close_without_retaining_resources() {
-        for stalled_stage in 0..3 {
-            let released = AtomicBool::new(false);
-            let probe = async {
-                let _connection = ConnectionGuard(&released);
-                for stage in 0..3 {
-                    if stage == stalled_stage {
-                        std::future::pending::<()>().await;
-                    }
-                }
-                true
-            };
-            assert!(!bounded_probe(Duration::from_millis(10), probe).await);
-            assert!(released.load(Ordering::SeqCst));
-        }
-        assert!(bounded_probe(Duration::from_secs(1), async { true }).await);
-        assert!(!bounded_probe(Duration::from_secs(1), async { false }).await);
-    }
+/// Whether `PostgreSQL` refused to copy a template because another session is connected to
+/// it (SQLSTATE `55006`), for example a product's probe of its own template.
+pub(crate) fn is_template_in_use(error: &DbErr) -> bool {
+    database_codes(error).is_some_and(|(code, _)| code.as_deref() == Some("55006"))
 }

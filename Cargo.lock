@@ -1018,11 +1018,12 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_test"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "aster_forge_http",
  "aster_forge_utils",
  "fs2",
+ "futures",
  "redis",
  "rustix",
  "sea-orm",
@@ -1033,6 +1034,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
 ]
 
 [[package]]

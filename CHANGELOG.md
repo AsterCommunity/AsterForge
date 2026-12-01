@@ -95,6 +95,54 @@
   from `0.1.0-alpha.1` to `0.1.0-alpha.2` and `aster_forge_config` from
   `0.1.0-alpha.4` to `0.1.0-alpha.5`, and sync the workspace pins.
 
+- **Test container lifecycle (breaking, test support)** — `aster_forge_test`
+  manages reusable test containers: a reused container is health-checked and
+  repaired or recreated instead of panicking (for example on
+  `PortNotExposed`), superseded and idle containers are reclaimed, and
+  PostgreSQL, MySQL and Redis run one shared container per checkout (Mailpit
+  one per suite). Every container carries `com.astercosm.forge.test.*` labels
+  and the crate docs give the manual cleanup commands. Ownership rests on
+  three pieces of state: process leases (a locked file per test process, so
+  liveness never depends on PIDs), container labels plus a per-slot state
+  file of users, and a registry inside each database server with one row per
+  database Forge created (its kind, owning suite, and the lease token
+  responsible for it). Databases of exited processes are dropped at the next
+  start on both PostgreSQL and MySQL; schema templates are built once per
+  fingerprint under their registry row. Downstream migration when upgrading
+  to `aster_forge_test` 0.1.0-alpha.6:
+  - `RedisTestContainer::stop()` / `restart()` are removed. Outage tests start
+    their own `DedicatedRedisTestContainer` and stop or restart that one.
+  - Suites of one checkout share one PostgreSQL, one MySQL and one Redis
+    server. Database names and Redis keys must be unique per checkout. A name
+    that is taken, or a database that exists without having been created
+    through Forge, is refused with a panic instead of being reused or
+    dropped. A test that needs a second server uses
+    `PostgresTestContainer::start_dedicated` or
+    `MysqlTestContainer::start_dedicated`.
+  - Only the suite that created a shared database or template may drop it.
+  - MySQL per-test databases come from `MysqlTestContainer::create_database`,
+    which returns a `MysqlTestDatabase` with `cleanup()`;
+    `remember_resource`, `forget_resource`, `stale_resources` and
+    `forget_resources` are removed, because Forge drops what exited processes
+    left. Grants for product users stay with the product.
+  - The `state` module (`ContainerStateLock`, `SharedContainerState`,
+    `ContainerLease`), `PostgresTestContainer::remember_shared_resource` /
+    `forget_shared_resource`, `TestContainerSuite::container_name`, and
+    `fixture::ensure_template_locked` with `TemplateFixtureSpec` /
+    `TemplateFixtureActions` are removed. `SuiteFixtureLock` and
+    `SuiteFixtureState` remain for product-owned fixtures.
+  - Mailpit is one container per suite: `clear_messages()` and
+    `message_count()` only see that suite's mailbox.
+  - Containers created by earlier versions are unlabeled and never reclaimed
+    automatically; list and remove them once as described in
+    `docs/crates/aster_forge_test.md`.
+  - Docker Engine 28.0.0 or newer on the same machine is the supported
+    setup; a remote or empty `DOCKER_HOST` is refused at startup.
+  In-workspace callers are migrated.
+- **Test crate release intent** — Advance `aster_forge_test` from
+  `0.1.0-alpha.5` to `0.1.0-alpha.6` and sync the workspace pin and
+  `Cargo.lock`. Only dev-dependencies depend on it, so no runtime crate
+  version changes.
 - **Dependencies** — Update `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620,
   AVX-512 backend scalar multiplication bug, reached through
   `openidconnect`), raise `ipnet` to 2.12.3 and the release tool's
