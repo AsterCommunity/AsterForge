@@ -121,6 +121,18 @@ pub trait ScheduledTaskStore: Clone + Send + Sync + 'static {
         renewal: ScheduledTaskClaimRenewal<'_>,
     ) -> std::result::Result<bool, Self::Error>;
 
+    /// Releases an owned claim whose task body never started, keeping the
+    /// due timestamp so another runtime can claim the same firing at once.
+    ///
+    /// The store must apply the completion ownership predicate (task id,
+    /// owner id and claim acquisition timestamp) so a claim another runtime
+    /// has taken over is never cleared. Returns whether the claim was released.
+    async fn release_scheduled_task_claim(
+        &self,
+        claim: &ScheduledTaskClaim,
+        now: DateTime<Utc>,
+    ) -> std::result::Result<bool, Self::Error>;
+
     /// Completes a claimed firing and advances the next due timestamp.
     async fn complete_scheduled_task(
         &self,
@@ -759,13 +771,29 @@ async fn run_scheduled_periodic_iteration<
     };
 
     // The claim call may have outlived the lease's local deadline (or the
-    // process began shutting down). Do not start the body then: the claim
-    // expires and another runtime fires it.
+    // process began shutting down). Do not start the body then; give the
+    // firing back so the next leader can claim it without waiting for the
+    // claim to expire.
     if task.shutdown_token.is_cancelled() {
-        tracing::warn!(
-            task.name = task.task_name,
-            "scheduled task claimed after its runtime was cancelled; leaving the claim to expire"
-        );
+        match task
+            .store
+            .release_scheduled_task_claim(&claim, Utc::now())
+            .await
+        {
+            Ok(true) => tracing::info!(
+                task.name = task.task_name,
+                "scheduled task claimed after its runtime was cancelled; claim released"
+            ),
+            Ok(false) => tracing::warn!(
+                task.name = task.task_name,
+                "scheduled task claim was not released because ownership changed"
+            ),
+            Err(error) => tracing::warn!(
+                task.name = task.task_name,
+                error = %error,
+                "failed to release a scheduled task claim; it expires after its TTL"
+            ),
+        }
         return;
     }
 
@@ -897,6 +925,8 @@ mod tests {
         cancel_during_claim: Arc<Mutex<Option<CancellationToken>>>,
         /// Cancelled while the catalog row is being ensured.
         cancel_during_ensure: Arc<Mutex<Option<CancellationToken>>>,
+        /// Claims released because their body never started.
+        released_claims: Arc<Mutex<Vec<ScheduledTaskClaim>>>,
     }
 
     #[expect(
@@ -1036,6 +1066,18 @@ mod tests {
             scripted.unwrap_or(Ok(true))
         }
 
+        async fn release_scheduled_task_claim(
+            &self,
+            claim: &ScheduledTaskClaim,
+            _now: chrono::DateTime<Utc>,
+        ) -> Result<bool, Self::Error> {
+            self.released_claims
+                .lock()
+                .expect("released claims should lock")
+                .push(claim.clone());
+            Ok(true)
+        }
+
         async fn complete_scheduled_task(
             &self,
             completion: ScheduledTaskCompletion,
@@ -1055,6 +1097,7 @@ mod tests {
             renewal_script: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             cancel_during_claim: Arc::new(Mutex::new(None)),
             cancel_during_ensure: Arc::new(Mutex::new(None)),
+            released_claims: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -1114,6 +1157,7 @@ mod tests {
             .expect("claim hook should lock") = Some(shutdown.clone());
         let completions = store.completions.clone();
         let renewals = store.renewals.clone();
+        let released = store.released_claims.clone();
         let ran = Arc::new(AtomicUsize::new(0));
         let recorded = Arc::new(AtomicUsize::new(0));
         let ran_for_task = ran.clone();
@@ -1160,8 +1204,11 @@ mod tests {
         assert_eq!(
             completions.load(Ordering::SeqCst),
             0,
-            "the claim is left to expire, not completed"
+            "the firing is not completed, so next_run_at does not advance"
         );
+        let released = released.lock().expect("released claims should lock");
+        assert_eq!(released.len(), 1, "the unstarted claim is released");
+        assert_eq!(released[0].owner_id, "runtime-a");
     }
 
     #[tokio::test]

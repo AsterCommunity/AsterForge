@@ -156,9 +156,15 @@
     next renewal. Renewals are scheduled from the previous send, an
     acquisition that returns after its own deadline starts no workload, and
     one that returns during shutdown is released. The derived renew
-    interval's one-second floor never exceeds half the TTL. Scheduled tasks
-    take no claim and start no body once the runtime is cancelled, and the
-    scheduler stops reporting ready when a renewal is abandoned.
+    interval's one-second floor never exceeds half the TTL, and an explicit
+    interval above three quarters of the TTL is replaced by half the TTL.
+    Shutdown arriving while a deadline-stopped workload is stopping still
+    releases the lease. Cancellation stays cooperative: the scheduled runner
+    checks the token before and after claiming, a firing claimed after
+    cancellation is released (keeping `next_run_at`) so the next leader can
+    run it at once, but cancellation and task admission are not strictly
+    exclusive; task bodies observe `group.shutdown_token()`. The scheduler
+    stops reporting ready when a renewal is abandoned.
   - *Fencing token*: every acquisition increments a lease generation; renewal
     never does and release keeps it. Workloads receive a `RuntimeLeaseFence`
     (`ScheduledRuntimeTaskGroup::lease_fence()`, and as the second argument of
@@ -233,6 +239,11 @@
   ordered `forge_migrations()` list; their names are a persistent contract.
   It depends on `aster_forge_db` (`runtime-lease`) for the table names and
   builders.
+- **Scheduled task store contract (breaking)** — `ScheduledTaskStore` gains
+  `release_scheduled_task_claim(&claim, now)`, which clears an unstarted claim
+  under the completion ownership predicate (task id, owner id, claim
+  timestamp) and keeps `next_run_at`; `ScheduledTaskDbStore` implements it as
+  `release_claim`. Custom stores must implement it.
 - **Runtime lease store contract (breaking)** — `RuntimeLeaseAcquire::Acquired`
   carries `{ generation }`; `RuntimeLeaseStore::renew` and `release` take the
   acquisition's `&RuntimeLeaseFence` (plus `now` for release) and must match

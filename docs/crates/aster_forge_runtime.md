@@ -78,10 +78,10 @@ lease 本身只是建议性的：续约卡住（数据库慢或被锁、进程�
 
 1. **本地 deadline（默认安全网）**。每次 acquire / renew 成功后，supervisor 在单调时钟上设置 deadline = 请求发出时刻 + TTL − safety margin（以发出时刻而不是返回时刻计算，因为数据库里的 `expires_at` 也是按发出前的时间写入）。deadline 同时与等待和续约调用本身竞争：deadline 到达而续约尚未成功时，supervisor 不等续约返回，立即取消 workload token、停止 workload 并回到 acquire 循环；之后即使同一 owner 重新获得 lease，也是一次新的获得（新的 generation、新的 workload）。
    - 续约按上一次**发出**时间加 renew interval 调度，慢但成功的续约不会把下一次续约推向 deadline。acquire 本身在 deadline 之后才返回时不启动 workload；shutdown 期间返回的 acquire 直接释放。
-   - safety margin 应覆盖主机间时钟偏差和 workload 停止开始新工作所需时间。零值取 TTL 的 1/5；margin 上限为 `(TTL − effective renew interval) / 2`（例如 TTL 30 秒、续约 10 秒时，配置 15 秒或 19.9 秒都取 10 秒），保证每次续约从发出到它要赶上的 deadline 之间至少有这段时间完成。续约请求和调度仍必须在 deadline 之前完成，否则 workload 会被停止并重新获取。renew interval 推导值的 1 秒下限不会超过 TTL 的一半，所以短 TTL 也会在 deadline 前续约；TTL 仍应明显大于 1 毫秒的定时器精度。
+   - safety margin 应覆盖主机间时钟偏差和 workload 停止开始新工作所需时间。零值取 TTL 的 1/5；margin 上限为 `(TTL − effective renew interval) / 2`（例如 TTL 30 秒、续约 10 秒时，配置 15 秒或 19.9 秒都取 10 秒），保证**按计划发出**的续约从发出到它要赶上的 deadline 之间至少有这段时间完成；上一次续约迟到导致这一次晚发时，只剩到旧 deadline 为止的实际时间。显式 renew interval 超过 TTL 的 3/4 时按 TTL 的一半处理，给 margin、续约往返和定时器精度留出空间。续约请求和调度仍必须在 deadline 之前完成，否则 workload 会被停止并重新获取。renew interval 推导值的 1 秒下限不会超过 TTL 的一半，所以短 TTL 也会在 deadline 前续约；TTL 仍应明显大于 1 毫秒的定时器精度。
    - deadline 取消 token 并停止 workload，但只有**在开始每项新工作前检查 token** 的 workload 才会因此不再开始新工作；不检查 token 的通用 workload 在 `stop_workload` 返回前仍可能开始下一项操作（`BackgroundTasks` 在 shutdown grace 后 abort）。Forge 的 scheduled runner 在 claim 前后都检查 token。已经发出的写入无法被 deadline 撤回，由下面的 fence 独立保护。
    - tokio 定时器精度为 1 毫秒。
-2. **fencing token（关闭受保护写入的窗口）**。workload 收到本次获得的 `RuntimeLeaseFence { lease_id, owner_id, generation }`。有破坏性副作用的写入在同一事务里调用 `aster_forge_db::runtime_lease::check_runtime_lease_fence(txn, &fence)`：只要另一次获得已经发生，旧 generation 的事务就被拒绝并回滚。只有经过 fence 检查的写入受保护；没有检查的写入、事务外的副作用（对象存储删除、发邮件、外部 HTTP 调用）不受保护。
+2. **fencing token（关闭受保护写入的窗口）**。workload 收到本次获得的 `RuntimeLeaseFence { lease_id, owner_id, generation }`。有破坏性副作用的写入在同一事务里调用 `aster_forge_db::runtime_lease::check_runtime_lease_fence(txn, &fence)`，并在写入之前检查、用 `.await?`（或等效方式）传播错误让事务回滚：只要另一次获得已经发生，检查就返回 `Superseded`。函数本身不回滚事务，忽略这个错误继续写入就失去保护。只有经过 fence 检查的写入受保护；没有检查的写入、事务外的副作用（对象存储删除、发邮件、外部 HTTP 调用）不受保护。
 
 lease **不**保证：任意时刻至多一个进程在执行代码；未经 fence 检查的写入只发生一次；滚动升级期间与旧版本实例之间的 fencing（旧版本不递增 generation，release 时还会删除 row 让 generation 归零，见 `aster_forge_db` 文档的启用条件）。
 

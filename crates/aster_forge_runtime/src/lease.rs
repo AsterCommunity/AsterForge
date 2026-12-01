@@ -133,17 +133,20 @@ impl RuntimeLeaseConfig {
         }
     }
 
-    /// Renewal tick. Zero selects a third of the TTL and an interval at or
-    /// above the TTL is halved; both derived values are floored at one second
-    /// unless that would reach half the TTL, so a short TTL still renews well
-    /// before its local deadline.
+    /// Renewal tick. Zero selects a third of the TTL. An explicit interval
+    /// above three quarters of the TTL (including one at or above the TTL)
+    /// is replaced by half the TTL: the gap between renewal and expiry must
+    /// leave room for the safety margin, the renewal round trip and timer
+    /// granularity, and a nearly-TTL interval would leave microseconds. Both
+    /// derived values are floored at one second unless that would reach half
+    /// the TTL, so a short TTL still renews well before its local deadline.
     fn effective_renew_interval(&self) -> Duration {
         let ttl = self.effective_ttl();
         let floor = Duration::from_secs(1).min(duration_half(ttl));
         if self.renew_interval.is_zero() {
             return duration_third(ttl).max(floor);
         }
-        if self.renew_interval >= ttl {
+        if self.renew_interval > ttl.saturating_sub(ttl / 4) {
             return duration_half(ttl).max(floor);
         }
         self.renew_interval
@@ -160,9 +163,11 @@ impl RuntimeLeaseConfig {
     /// Margin actually subtracted from the TTL for the local deadline.
     ///
     /// Zero selects one fifth of the TTL. The margin is capped at half of
-    /// `TTL - renew interval`, so every renewal has at least that half of the
-    /// gap to complete between being sent and the deadline it must beat; a
-    /// margin just below the gap would otherwise leave it almost no time.
+    /// `TTL - renew interval`, so a renewal sent on schedule has at least that
+    /// half of the gap to complete before the deadline it must beat; a margin
+    /// just below the gap would otherwise leave it almost no time. A renewal
+    /// sent late (because the previous one returned late) only has the time
+    /// left until the old deadline.
     fn effective_safety_margin(&self) -> Duration {
         let ttl = self.effective_ttl();
         let margin = if self.safety_margin.is_zero() {
@@ -467,7 +472,11 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
     workload_token.cancel();
     stop_workload(workload).await;
 
-    if matches!(exit, OwnedLeaseExit::Shutdown) {
+    // Shutdown may also arrive while the workload is stopping after a lost
+    // deadline or renewal; release then too, so a renewal that succeeded
+    // in the store does not hold the lease until it expires. A stale fence
+    // cannot touch a lease another instance has taken over.
+    if matches!(exit, OwnedLeaseExit::Shutdown) || shutdown_token.is_cancelled() {
         release_on_shutdown(store, &fence).await;
     }
 }
@@ -708,6 +717,8 @@ mod tests {
         /// Paused-clock delay before each scripted acquisition is applied.
         acquire_delays: Mutex<VecDeque<Duration>>,
         renewals: AtomicUsize,
+        /// Renewals that blocked their thread and then succeeded in the store.
+        blocked_successes: AtomicUsize,
         releases: Mutex<Vec<RuntimeLeaseFence>>,
     }
 
@@ -744,7 +755,11 @@ mod tests {
             let mut rows = self.rows.lock().await;
             let previous = rows.get(claim.lease_id).cloned();
             match previous {
-                Some(row) if row.owner_id != claim.owner_id && row.expires_at > claim.now => {
+                Some(row)
+                    if row.owner_id != claim.owner_id
+                        && !row.released
+                        && row.expires_at > claim.now =>
+                {
                     Ok(RuntimeLeaseAcquire::Standby {
                         owner: Some(RuntimeLeaseOwner {
                             owner_id: row.owner_id,
@@ -776,6 +791,7 @@ mod tests {
         ) -> Result<bool, Self::Error> {
             self.renewals.fetch_add(1, Ordering::SeqCst);
             let step = self.renew_steps.lock().await.pop_front();
+            let blocked = matches!(step, Some(RenewStep::BlockThread(_)));
             match step {
                 Some(RenewStep::Return(result)) => return result,
                 Some(RenewStep::Delay(delay)) => tokio::time::sleep(delay).await,
@@ -792,6 +808,9 @@ mod tests {
                         && !row.released =>
                 {
                     row.expires_at = expires_at;
+                    if blocked {
+                        self.blocked_successes.fetch_add(1, Ordering::SeqCst);
+                    }
                     Ok(true)
                 }
                 _ => Ok(false),
@@ -1247,38 +1266,49 @@ mod tests {
         handle.await.expect("supervisor should join");
     }
 
-    /// Real clock on purpose: the renewal blocks its thread past the deadline
-    /// and resolves in the same poll, before the deadline timer can fire.
-    /// Deterministic, because nothing yields while the thread is blocked.
+    /// Real clock on purpose: every renewal blocks its thread past the
+    /// deadline and then succeeds in the same poll, before the deadline timer
+    /// can fire. Pausing the clock cannot produce that interleaving, because
+    /// advancing it yields and fires the timer first. Robust to CI pauses:
+    /// if a pause lets the deadline win instead, the next generation's
+    /// renewal exercises the same path, and the assertions only count what
+    /// the store and the supervisor actually did.
     #[tokio::test]
     async fn a_renewal_resolving_after_the_deadline_does_not_extend_it() {
-        // TTL 500ms: renew every 250ms, margin 100ms, deadline 400ms after send.
+        // TTL 2s: renew every 1s, margin 400ms, deadline 1.6s after each send.
         let config = RuntimeLeaseConfig::new("test.background", "node-a")
-            .ttl(Duration::from_millis(500))
+            .ttl(Duration::from_secs(2))
             .standby_retry_interval(Duration::from_hours(1));
         let store = Arc::new(TestLeaseStore::default());
-        // The first renewal is sent at 250ms and resolves at 450ms.
+        // Every renewal answers 1s after it is sent, 400ms past its deadline.
         store
-            .script_renewals([RenewStep::BlockThread(Duration::from_millis(200))])
+            .script_renewals((0..20).map(|_| RenewStep::BlockThread(Duration::from_secs(1))))
             .await;
         let log = WorkloadLog::default();
         let shutdown = CancellationToken::new();
         let handle = spawn_supervisor(store.clone(), config, shutdown.clone(), log.clone());
 
-        tokio::time::sleep(Duration::from_millis(700)).await;
+        tokio::time::sleep(Duration::from_millis(4500)).await;
         settle().await;
-        assert_eq!(
-            log.cancelled_at().len(),
-            1,
-            "the late renewal must not keep the workload past its deadline"
-        );
-        assert_eq!(
-            log.generations(),
-            vec![1, 2],
-            "reacquired as a new generation"
-        );
         shutdown.cancel();
         handle.await.expect("supervisor should join");
+
+        let late_successes = store.blocked_successes.load(Ordering::SeqCst);
+        assert!(
+            late_successes >= 1,
+            "at least one renewal succeeded in the store after its deadline"
+        );
+        // Every late success stopped its workload; none kept it running.
+        assert!(
+            log.cancelled_at().len() >= late_successes,
+            "{} late successes, {} stops",
+            late_successes,
+            log.cancelled_at().len()
+        );
+        assert!(
+            log.generations().len() >= 2,
+            "each stop is followed by a new acquisition"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1342,6 +1372,117 @@ mod tests {
         assert_eq!(store.renewals.load(Ordering::SeqCst), 40);
         shutdown.cancel();
         handle.await.expect("supervisor should join");
+    }
+
+    #[test]
+    fn explicit_renew_interval_near_the_ttl_is_replaced_by_half_the_ttl() {
+        let base =
+            RuntimeLeaseConfig::new("test.background", "node-a").ttl(Duration::from_secs(30));
+        let tick = Duration::from_nanos(1);
+        let three_quarters = Duration::from_millis(22_500);
+        assert_eq!(
+            base.clone()
+                .renew_interval(Duration::from_secs(10))
+                .effective_renew_interval(),
+            Duration::from_secs(10),
+            "the default shape is untouched"
+        );
+        assert_eq!(
+            base.clone()
+                .renew_interval(three_quarters)
+                .effective_renew_interval(),
+            three_quarters
+        );
+        for interval in [
+            three_quarters + tick,
+            Duration::from_micros(29_999_800),
+            Duration::from_secs(30),
+            Duration::from_mins(1),
+        ] {
+            let config = base.clone().renew_interval(interval);
+            assert_eq!(
+                config.effective_renew_interval(),
+                Duration::from_secs(15),
+                "{interval:?}"
+            );
+            // At least 3.75s between an on-schedule renewal and its deadline.
+            assert!(
+                config
+                    .effective_ttl()
+                    .saturating_sub(config.effective_safety_margin())
+                    >= config.effective_renew_interval() + Duration::from_millis(3750)
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_during_a_deadline_stop_still_releases_the_lease() {
+        let store = Arc::new(TestLeaseStore::default());
+        store.script_renewals([RenewStep::Stall]).await;
+        let started_at = Instant::now();
+        let shutdown = CancellationToken::new();
+        let handle = tokio::spawn(run_runtime_lease_supervisor(
+            store.clone(),
+            deadline_config(),
+            shutdown.clone(),
+            |_token, _fence| {},
+            // Stopping the workload takes 2s, so shutdown arrives mid-stop.
+            |()| tokio::time::sleep(Duration::from_secs(2)),
+        ));
+
+        tokio::time::sleep_until(started_at + DEADLINE + Duration::from_secs(1)).await;
+        shutdown.cancel();
+        handle.await.expect("supervisor should join");
+        let released: Vec<i64> = store
+            .releases
+            .lock()
+            .await
+            .iter()
+            .map(|fence| fence.generation)
+            .collect();
+        assert_eq!(
+            released,
+            vec![1],
+            "the deadline-stopped lease is released on shutdown"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_store_hands_over_a_released_lease_whatever_the_claimant_clock() {
+        let store = Arc::new(TestLeaseStore::default());
+        let now = Utc::now();
+        let claim = |owner: &'static str, now: DateTime<Utc>| RuntimeLeaseClaim {
+            lease_id: "test.background",
+            owner_id: owner,
+            now,
+            expires_at: now + chrono::Duration::seconds(30),
+        };
+        let acquired = store
+            .try_acquire(claim("node-a", now))
+            .await
+            .expect("acquire");
+        assert_eq!(acquired, RuntimeLeaseAcquire::Acquired { generation: 1 });
+        let fence_a = RuntimeLeaseFence {
+            lease_id: "test.background".to_string(),
+            owner_id: "node-a".to_string(),
+            generation: 1,
+        };
+        store.release(&fence_a, now).await.expect("release");
+        // B's clock is 1s behind A's: the released lease is still free for B.
+        assert_eq!(
+            store
+                .try_acquire(claim("node-b", now - chrono::Duration::seconds(1)))
+                .await
+                .expect("acquire"),
+            RuntimeLeaseAcquire::Acquired { generation: 2 }
+        );
+        assert!(
+            !store
+                .renew(&fence_a, now, now + chrono::Duration::seconds(30))
+                .await
+                .expect("renew"),
+            "A's late renewal cannot revive the lease"
+        );
     }
 
     #[tokio::test(start_paused = true)]

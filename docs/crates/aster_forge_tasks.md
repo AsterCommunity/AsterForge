@@ -530,11 +530,17 @@ config
     .await;
 ```
 
-有破坏性副作用的 scheduled task 从 group 取出本次获得的 fence，在提交副作用的事务里检查：
+有破坏性副作用的 scheduled task 从 group 取出本次获得的 fence，在提交副作用的事务里检查。把注册写进**同一个** `run` 闭包（`run` 会消耗 config 并等待 supervisor 退出，同一个任务组不要启动两次）；下面是上例闭包的扩展写法：
 
 ```rust
 config
     .run(shutdown_token, |runtime| {
+        runtime.scheduled(
+            SystemRuntimeTaskKind::MailOutboxDispatch,
+            mail_outbox_dispatch_interval,
+            None,
+            run_mail_outbox_dispatch,
+        );
         let fence = runtime.lease_fence();
         runtime.scheduled(
             SystemRuntimeTaskKind::BlobCleanup,
@@ -546,7 +552,7 @@ config
     .await;
 ```
 
-group 在每次获得 lease 时重建，闭包捕获的 fence 总是属于同一次获得的 worker。`runtime.shutdown_token()` 在失去 lease、deadline 到达或 shutdown 时取消，长任务可以捕获它提前退出。claim 调用返回时如果 token 已取消，runner 不再启动任务体，claim 留待过期后由其他 runtime 执行。
+group 在每次获得 lease 时重建，闭包捕获的 fence 总是属于同一次获得的 worker。`runtime.shutdown_token()` 在失去 lease、deadline 到达或 shutdown 时取消，长任务可以捕获它提前退出。取消是协作式的：runner 在 claim 前后检查 token；claim 返回时 token 已取消则不启动任务体，并用 `release_scheduled_task_claim` 按 claim 的所有权谓词释放它（保留 `next_run_at`），下一个 leader 立刻可以执行这次 firing，已被他人接管的 claim 不会被清掉。取消与任务准入并非严格互斥，任务体应自己观察 `runtime.shutdown_token()`。
 
 `runtime.singleton_worker(...)` 只用于确实需要全局单 owner 的常驻维护。普通持久化任务消费者必须独立启动，不能放进这个组，否则扩副本仍然只有一个进程消费。`runtime.scheduled(...)` 适合 mail outbox dispatch、audit cleanup、health check 这类固定周期任务。
 
