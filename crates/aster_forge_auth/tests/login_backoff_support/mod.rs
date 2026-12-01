@@ -491,20 +491,31 @@ pub async fn ipv6_prefix_and_mapped_ipv4_buckets(cache: Arc<dyn CacheBackend>, n
     assert_eq!(guard.check(&key("bob", "198.51.100.8")).await, Allowed);
 }
 
-/// Case and surrounding whitespace variants of an identifier share one bucket.
-pub async fn identifier_variants_share_a_bucket(cache: Arc<dyn CacheBackend>, namespace: &str) {
+/// Identifiers are used verbatim (#157): only the exact canonical form the product passes shares
+/// a bucket, and case or whitespace variants are separate accounts as far as Forge knows.
+pub async fn identifiers_are_used_verbatim(cache: Arc<dyn CacheBackend>, namespace: &str) {
     let clock = ManualClock::at(START);
     let guard = backoff_at(&cache, namespace, &clock);
-    guard.record_failure(&key("Alice", "198.51.100.7")).await;
-    guard.record_failure(&key(" alice ", "198.51.100.7")).await;
+    for _ in 0..2 {
+        guard.record_failure(&key("Alice", "198.51.100.7")).await;
+    }
     assert_eq!(
-        guard.record_failure(&key("ALICE\t", "198.51.100.7")).await,
+        guard.record_failure(&key("Alice", "198.51.100.7")).await,
         backoff(2)
     );
-    assert_eq!(guard.check(&key("alice", "198.51.100.7")).await, backoff(2));
-    assert_eq!(guard.check(&key("alicia", "198.51.100.7")).await, Allowed);
-    guard.record_success(&key("  ALICE", "198.51.100.7")).await;
-    assert_eq!(guard.check(&key("alice", "198.51.100.7")).await, Allowed);
+    assert_eq!(guard.check(&key("Alice", "198.51.100.7")).await, backoff(2));
+    for variant in ["alice", " Alice", "Alice ", "ALICE", "Alice\t"] {
+        assert_eq!(
+            guard.check(&key(variant, "198.51.100.7")).await,
+            Allowed,
+            "{variant:?} is a different canonical identifier"
+        );
+    }
+    // A success under a variant does not clear the canonical bucket.
+    guard.record_success(&key("alice", "198.51.100.7")).await;
+    assert_eq!(guard.check(&key("Alice", "198.51.100.7")).await, backoff(2));
+    guard.record_success(&key("Alice", "198.51.100.7")).await;
+    assert_eq!(guard.check(&key("Alice", "198.51.100.7")).await, Allowed);
 }
 
 /// `failures` concurrent failures (released together) are all counted: each observes a distinct
@@ -1007,7 +1018,7 @@ where
     scenario!(success_resets_only_its_own_source);
     scenario!(sources_and_identifiers_are_isolated);
     scenario!(ipv6_prefix_and_mapped_ipv4_buckets);
-    scenario!(identifier_variants_share_a_bucket);
+    scenario!(identifiers_are_used_verbatim);
     scenario!(concurrent_failures_are_all_counted);
     scenario!(concurrent_success_and_failure_stay_consistent);
     scenario!(instances_sharing_a_cache_share_buckets);

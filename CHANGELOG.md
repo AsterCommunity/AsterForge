@@ -329,6 +329,15 @@ cutover: stop old instances before the new one migrates. (#139)
   feature-gated table migration tests. Code that compiled only with
   non-default features was previously linted weekly at best. (#130)
 
+- **Login backoff keys use the product's canonical identifier (breaking)** —
+  `LoginBackoffKey::new` no longer trims or lowercases the identifier: it is
+  hashed exactly as given, so products pass the canonical form they resolve
+  the account by (the normalized email, or the username per its uniqueness
+  rule) to `check`, `record_failure` and `record_success`. Case-sensitive
+  usernames now get separate buckets. Bucket keys change once on upgrade;
+  backoff state under the old keys simply expires within two windows. New
+  `LoginBackoffKey::account_wide(identifier)` is a source-independent bucket
+  for per-account budgets such as second-factor attempts. (#157)
 - **Log-safe validation errors (breaking, error text)** —
   `aster_forge_validation::ValidationError` no longer embeds the validated
   input: email-policy domain errors drop the domain/email text, filename
