@@ -44,7 +44,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Apply labels and linked-issue lifecycle
-        uses: AsterCommunity/aster-automation@fe971d59477ccd89e45a945cbeec2a85ca78c06d # aster-automation#8 head; move to its merge commit before release
+        uses: AsterCommunity/aster-automation@dd245453f541d5013a923d9288a5721f072f8f9a # v0.1.0 candidate
         with:
           mode: pr-automation
           token: ${{ steps.app-token.outputs.token }}
