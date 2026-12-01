@@ -124,7 +124,7 @@ PostgreSQL、MySQL、Redis 每个 checkout 各一个共享容器，同一 checko
 | --- | --- | --- |
 | 进程租约 | `{tmp}/aster-testcontainers-{euid}_lifecycle/lease-{token}.lock` | 每个测试进程一个，进程存活期间持有独占文件锁。先以临时名创建并加锁，再 rename 到正式名，因此检查者看不到未加锁的存活租约。 |
 | 容器 label 与槽位状态 | Docker label；同目录下 `{slot}.lock` / `{slot}.json` | label 创建时写入、不可变。槽位状态（generation、最后使用时间、使用者租约 token）只在持有 `{slot}.lock` 时读写，原子替换。 |
-| 数据库注册表 | 每台数据库服务器内的 `aster_forge_test_registry` 库（MySQL 为 schema）中的 `resources` 表 | Forge 创建的每个库一行：库名（主键）、类型（`process` / `shared` / `template`）、所属 suite、模板的 fixture 与指纹、实例 id、持有者租约 token、是否已由 Forge 发出 `CREATE`，以及保留时间。 |
+| 数据库注册表 | 每台数据库服务器内的 `aster_forge_test_registry` 库（MySQL 为 schema）中的 `resources` 表 | Forge 创建的每个库一行：库名（主键）、类型（`process` / `shared` / `template`）、所属 suite、模板的 fixture 与指纹、实例 id、持有者（`<租约>.<操作>`：存活进程的按测试库为 `<租约>.process`，进行中的建库、构建或删除为该操作）、是否已由 Forge 发出 `CREATE`，以及保留时间。 |
 
 **存活判定只有一种：租约。** token 对应的租约文件仍被加锁即存活；文件缺失或可以加锁即已退出（检查者在持锁时删除该文件）。token 是随机值，永不复用，因此 PID 复用既不会让已退出的所有者“复活”，也不会让存活的所有者“死亡”；Windows 上同样适用，不需要进程表。无法完成检查（例如权限错误）时按存活处理。
 
@@ -151,8 +151,9 @@ PostgreSQL、MySQL、Redis 每个 checkout 各一个共享容器，同一 checko
 
 | 情况 | 结果 |
 | --- | --- |
-| 插入注册行后、`CREATE DATABASE` 前进程被杀 | 行由已退出的 token 持有；下一次 `start()` 接管、`DROP DATABASE IF EXISTS`（无库）、删行，名称恢复可用。 |
-| 建库后、交还句柄前进程被杀 | 同上，库被删除。 |
+| 插入注册行后、写入 `CREATE` 标记前进程被杀 | 行由已退出的持有者持有；下一次 `start()` 接管并只删行，不发出 `DROP`（这期间同名库若存在，一定不是 Forge 建的），名称恢复可用。 |
+| 写入 `CREATE` 标记后进程被杀（含建库后、交还句柄前） | 下一次 `start()` 接管、`DROP DATABASE IF EXISTS`、删行。残余窗口：标记写入与 `CREATE` 发出之间若恰有 Forge 之外的进程以同名建库，该库会被当作 Forge 的库删除。 |
+| 本进程内的操作被取消（建库、构建、删除、清理） | 注册行的持有者是“租约 + 操作 id”。操作 future 被丢弃时 id 随之失效，即使进程仍存活，该行也算作持有者已退出：本进程或其他进程的下一次清理、或同一句柄的重试都会接管它；仍在运行的同进程操作则会被识别为忙。 |
 | 构建模板中途 panic / future 被取消 | 守卫在写入注册行之前就已建立，`Drop` 时只在当前进程仍持有同一实例的行时才动作：已经发布的库不受影响，否则删库删行。守卫自身失败时只记 warn，行由当前进程持有，进程退出后被清理。 |
 | 句柄的 `cleanup()` 被取消或失败 | 只在成功后记为完成；并发调用等待同一次清理，之后可以重试。 |
 | 构建模板中途进程被杀 | 下一次 `ensure_schema_template` 从已退出的 token 接管并重建；或下一次 `start()` 删除半成品。 |

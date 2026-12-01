@@ -354,7 +354,13 @@ impl SchemaFixtureSpec<'_> {
         feature = "mysql-native-tls"
     ))]
     pub(crate) fn contents(&self) -> String {
-        format!("{}\n{}", self.fingerprint, self.producer_version)
+        // Length-prefixed, so no split of the two fields can produce another's identity.
+        format!(
+            "{}:{}{}",
+            self.fingerprint.len(),
+            self.fingerprint,
+            self.producer_version
+        )
     }
 }
 
@@ -467,12 +473,22 @@ mod tests {
         };
         assert_ne!(spec.contents(), other_schema.contents());
         assert_ne!(spec.contents(), other_producer.contents());
-        // The separator keeps a fingerprint suffix from posing as a producer prefix.
-        let shifted = SchemaFixtureSpec {
-            fingerprint: "schema-v1\nproducer",
-            producer_version: "-v1",
+        // No split of the two fields poses as another: ("a\nb", "c") and ("a", "b\nc").
+        let left = SchemaFixtureSpec {
+            fingerprint: "a\nb",
+            producer_version: "c",
             ..spec
         };
-        assert_ne!(spec.contents(), shifted.contents());
+        let right = SchemaFixtureSpec {
+            fingerprint: "a",
+            producer_version: "b\nc",
+            ..spec
+        };
+        assert_ne!(left.contents(), right.contents());
+        assert_eq!(
+            spec.contents(),
+            spec.contents(),
+            "same inputs reuse the template"
+        );
     }
 }

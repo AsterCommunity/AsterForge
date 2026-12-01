@@ -16,8 +16,9 @@ pub(crate) async fn connect_with_retry(database_url: &str, service: &str) -> Dat
     }
 }
 
-/// One readiness attempt: connect and close, bounded by `budget`.
+/// One readiness attempt: connect, run `SELECT 1`, and close, all bounded by `budget`.
 pub(crate) async fn answers(url: &str, budget: Duration) -> bool {
+    use sea_orm::ConnectionTrait;
     let mut options = sea_orm::ConnectOptions::new(url);
     options
         .max_connections(1)
@@ -25,7 +26,10 @@ pub(crate) async fn answers(url: &str, budget: Duration) -> bool {
         .sqlx_logging(false);
     tokio::time::timeout(budget, async move {
         match Database::connect(options).await {
-            Ok(connection) => connection.close().await.is_ok(),
+            Ok(connection) => {
+                let queried = connection.execute_unprepared("SELECT 1").await.is_ok();
+                connection.close().await.is_ok() && queried
+            }
             Err(_) => false,
         }
     })

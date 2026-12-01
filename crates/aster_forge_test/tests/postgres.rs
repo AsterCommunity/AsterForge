@@ -456,9 +456,10 @@ async fn a_failed_or_cancelled_build_leaves_nothing_behind() {
 async fn a_half_built_template_of_a_gone_process_is_rebuilt() {
     let suite_name = run_suite("forge-test-pg-half-built");
     let suite = TestContainerSuite::new(&suite_name);
-    let container = PostgresTestContainer::start(&suite).await;
+    // A server of its own: no other start sweeps the planted half-built row before the
+    // takeover under test runs.
+    let container = PostgresTestContainer::start_dedicated(&suite).await;
     let resource = unique("half_built");
-    // The database first: a concurrent start may reap the row as soon as it exists.
     sql(
         container.admin_url(),
         &format!("CREATE DATABASE \"{resource}\""),

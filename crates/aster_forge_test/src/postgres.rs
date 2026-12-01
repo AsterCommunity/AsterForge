@@ -187,7 +187,9 @@ impl PostgresTestContainer {
         name: &str,
         template: &str,
     ) -> PostgresTestDatabase {
-        assert_valid_database_name(template);
+        // Any well-formed source may be copied, including `template0`; only targets are
+        // restricted to names Forge may own.
+        assert_well_formed_database_name(template);
         self.create(name, Kind::Process, Some(template)).await
     }
 
@@ -320,9 +322,17 @@ fn database_url(admin_url: &str, name: &str) -> String {
     )
 }
 
-/// Names Forge may create or drop: 1-63 ASCII alphanumerics or `_`, never a system database
-/// or the registry.
+/// Names Forge may create or drop: well-formed, and never a system database or the registry.
 fn assert_valid_database_name(name: &str) {
+    assert_well_formed_database_name(name);
+    assert!(
+        !["postgres", "template0", "template1", REGISTRY_DATABASE].contains(&name),
+        "PostgreSQL test database name {name:?} is reserved"
+    );
+}
+
+/// 1-63 ASCII alphanumerics or `_`, which never need quoting beyond identifiers.
+fn assert_well_formed_database_name(name: &str) {
     assert!(
         !name.is_empty()
             && name.len() <= 63
@@ -330,10 +340,6 @@ fn assert_valid_database_name(name: &str) {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
         "PostgreSQL test database name must be 1-63 ASCII alphanumeric or '_' characters: {name:?}"
-    );
-    assert!(
-        !["postgres", "template0", "template1", REGISTRY_DATABASE].contains(&name),
-        "PostgreSQL test database name {name:?} is reserved"
     );
 }
 
@@ -367,6 +373,15 @@ mod tests {
     }
 
     #[test]
+    fn reserved_names_are_valid_copy_sources_but_never_targets() {
+        super::assert_well_formed_database_name("template0");
+        assert!(std::panic::catch_unwind(|| assert_valid_database_name("template0")).is_err());
+        assert!(
+            std::panic::catch_unwind(|| super::assert_well_formed_database_name("a-b")).is_err()
+        );
+    }
+
+    #[test]
     fn database_name_accepts_boundaries() {
         assert_valid_database_name("a");
         assert_valid_database_name(&"a".repeat(63));
@@ -394,10 +409,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn start_spares_rows_of_other_live_processes_and_drops_those_of_gone_ones() {
+    async fn a_sweep_spares_rows_of_other_live_processes_and_drops_those_of_gone_ones() {
         use sea_orm::ConnectionTrait;
         let suite = TestContainerSuite::new("forge-postgres-sweep-live");
-        let server = super::PostgresTestContainer::start(&suite).await;
+        // A server of its own, swept explicitly: nothing else claims the planted rows.
+        let server = super::PostgresTestContainer::start_dedicated(&suite).await;
         let (other, _held) = crate::lease::hold_another();
         let gone = "0".repeat(32);
         let unique = uuid::Uuid::new_v4().simple().to_string();
@@ -429,23 +445,17 @@ mod tests {
                 .unwrap();
         }
 
-        let _restarted = super::PostgresTestContainer::start(&suite).await;
+        Box::pin(server.registry.sweep()).await;
         assert!(
             server.registry.exists(&alive_name).await,
             "another live process's database"
         );
         assert!(server.registry.get(&alive_name).await.is_some());
-        // Another test of this process may have claimed the row first and still be dropping it.
-        let dropped = crate::wait::wait_until(
-            std::time::Duration::from_secs(30),
-            std::time::Duration::from_millis(50),
-            || async {
-                !server.registry.exists(&gone_name).await
-                    && server.registry.get(&gone_name).await.is_none()
-            },
-        )
-        .await;
-        assert!(dropped, "a gone process's database is dropped");
+        assert!(
+            !server.registry.exists(&gone_name).await,
+            "a gone process's database"
+        );
+        assert!(server.registry.get(&gone_name).await.is_none());
 
         admin
             .execute_unprepared(&format!("DROP DATABASE \"{alive_name}\""))

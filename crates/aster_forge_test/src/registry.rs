@@ -17,17 +17,19 @@
 //! - `created_at` orders the builds of one fixture: after a rename, only older templates of
 //!   the fixture are retired, so two concurrent builds under different names never delete each
 //!   other's template.
-//! - `holder` is the lease token (see [`crate::lease`]) of the process currently responsible
-//!   for the database: the owning process of a per-test database for its whole life, and the
-//!   creating, building, or dropping process of any other kind while that operation runs. A
-//!   settled shared database or template has no holder.
+//! - `holder` says who is responsible for the database right now, as `<lease>.<operation>`
+//!   (see [`crate::lease`] and `Operation`): `<lease>.process` for a per-test database of a
+//!   live process, and a running create, build, or drop operation for any other row while
+//!   that operation runs. A settled shared database or template has no holder. A holder is
+//!   gone when its process is gone, or, within this process, when its operation has ended
+//!   (completed, cancelled, or panicked).
 //!
 //! Each step changes one row in one statement, so it is atomic on both backends without
-//! transactions: `INSERT` reserves, `UPDATE ... WHERE holder IS NULL` (or `= <dead token>`)
-//! claims, and `DELETE ... WHERE holder = <me>` releases. A database is dropped only by the
-//! process that holds its row, and the row is deleted only after the drop. A process that dies
-//! at any point leaves its rows held by a dead token; the next start of the server claims each
-//! such row from the dead token, drops the database (`IF EXISTS`), and deletes the row.
+//! transactions: `INSERT` reserves, `UPDATE ... WHERE instance = <read> AND holder IS NULL`
+//! (or `= <gone holder>`) claims, and `DELETE ... WHERE holder = <this operation>` releases. A
+//! database is dropped only by the operation that holds its row, and the row is deleted only
+//! after the drop. Whatever is left held by a gone holder is claimed by the next sweep (at the
+//! next start of the server), dropped if Forge created it, and deleted.
 //!
 //! Because the registry lives inside the server, it is replaced together with the container: a
 //! recreated server starts with an empty registry and no databases, and nothing on the host
@@ -99,11 +101,7 @@ impl Record {
         let holder = self.holder.as_deref().map_or_else(
             || "none".to_owned(),
             |holder| {
-                let state = if crate::lease::is_alive(holder) {
-                    "live"
-                } else {
-                    "gone"
-                };
+                let state = if holder_alive(holder) { "live" } else { "gone" };
                 format!("{holder} ({state})")
             },
         );
@@ -175,7 +173,7 @@ impl Registry {
                     fixture VARCHAR(512) NULL,
                     fingerprint TEXT NULL,
                     instance VARCHAR(32) NOT NULL,
-                    holder VARCHAR(32) NULL,
+                    holder VARCHAR(80) NULL,
                     created BOOLEAN NOT NULL DEFAULT FALSE,
                     created_at BIGINT NOT NULL DEFAULT 0
                 )"
@@ -374,25 +372,38 @@ impl Registry {
         affected == 1
     }
 
-    /// Deletes the row of instance `instance` of `name` if this process holds it.
-    async fn remove(&self, name: &str, instance: &str) {
+    /// Claims `record` for `operation` when nobody live holds it: a settled row, or one whose
+    /// holder (process or operation) is gone. Returns the previous holder on success.
+    async fn claim(&self, record: &Record, operation: &Operation) -> Option<Option<String>> {
+        let previous = match record.holder.as_deref() {
+            None => None,
+            Some(holder) if !holder_alive(holder) => Some(holder.to_owned()),
+            Some(_) => return None,
+        };
+        self.swap_holder(
+            &record.name,
+            &record.instance,
+            previous.as_deref(),
+            Some(operation.holder()),
+        )
+        .await
+        .then_some(previous)
+    }
+
+    /// Deletes the row of instance `instance` of `name` if `holder` holds it.
+    async fn remove(&self, name: &str, instance: &str, holder: &str) {
         self.execute(
             "DELETE FROM resources WHERE name = $1 AND instance = $2 AND holder = $3",
-            vec![name.into(), instance.into(), crate::lease::token().into()],
+            vec![name.into(), instance.into(), holder.into()],
         )
         .await;
     }
 
-    /// Records whether Forge issued `CREATE DATABASE` for the instance this process holds.
-    async fn mark_created(&self, name: &str, instance: &str, created: bool) {
+    /// Records whether Forge issued `CREATE DATABASE` for an instance `holder` holds.
+    async fn mark_created(&self, name: &str, instance: &str, holder: &str, created: bool) {
         self.execute(
             "UPDATE resources SET created = $1 WHERE name = $2 AND instance = $3 AND holder = $4",
-            vec![
-                created.into(),
-                name.into(),
-                instance.into(),
-                crate::lease::token().into(),
-            ],
+            vec![created.into(), name.into(), instance.into(), holder.into()],
         )
         .await;
     }
@@ -434,34 +445,50 @@ impl Registry {
         })
     }
 
-    /// Drops a database whose row this process claimed from `previous`, then deletes the row.
+    /// Drops a database `operation` claimed from `previous`, then deletes the row.
     ///
     /// If the drop fails, the claim goes back to `previous`, so the next caller (or the next
-    /// sweep, for a gone holder) retries instead of finding a row held by a live process.
+    /// sweep, for a gone holder) retries. If this is cancelled instead, the claim is held by
+    /// an operation that no longer runs, which counts as gone, so anyone may take it over.
     ///
     /// A row that only reserved its name (Forge never issued `CREATE` for it) is deleted
     /// without a drop: whatever exists under the name was not created by Forge.
-    async fn drop_claimed(&self, record: &Record, previous: Option<&str>) -> Result<(), String> {
-        let me = crate::lease::token();
+    async fn drop_claimed(
+        &self,
+        record: &Record,
+        operation: &Operation,
+        previous: Option<&str>,
+    ) -> Result<(), String> {
         if record.created
             && let Err(error) = self.drop_database(&record.name).await
         {
-            self.swap_holder(&record.name, &record.instance, Some(me), previous)
-                .await;
+            self.swap_holder(
+                &record.name,
+                &record.instance,
+                Some(operation.holder()),
+                previous,
+            )
+            .await;
             return Err(error);
         }
-        self.remove(&record.name, &record.instance).await;
+        self.remove(&record.name, &record.instance, operation.holder())
+            .await;
         Ok(())
     }
 
-    /// Creates `name` (optionally as a copy of `template`) for the instance this process holds.
+    /// Creates `name` (optionally as a copy of `template`) for the instance `holder` holds.
     /// The row is marked as created before `CREATE` is sent, because a cancelled or failed
     /// statement may still commit.
     ///
     /// A name that turns out to exist was created outside Forge after the existence check, so
     /// it is not ours: the mark is taken back, so undoing only gives up the name, and this
     /// panics.
-    async fn create_database(&self, instance: &str, name: &str, template: Option<&str>) {
+    async fn create_database(
+        &self,
+        (instance, holder): (&str, &str),
+        name: &str,
+        template: Option<&str>,
+    ) {
         let sql = match template {
             Some(template) => format!(
                 "CREATE DATABASE {} TEMPLATE {}",
@@ -470,13 +497,13 @@ impl Registry {
             ),
             None => format!("CREATE DATABASE {}", self.quote(name)),
         };
-        self.mark_created(name, instance, true).await;
+        self.mark_created(name, instance, holder, true).await;
         let deadline = tokio::time::Instant::now() + TEMPLATE_BUSY_WINDOW;
         loop {
             match self.admin(&sql).await {
                 Ok(()) => return,
                 Err(error) if crate::database::is_concurrent_create(&error) => {
-                    self.mark_created(name, instance, false).await;
+                    self.mark_created(name, instance, holder, false).await;
                     panic!(
                         "{} test database {name} was created outside aster_forge_test while \
                          Forge held the name; it is left alone",
@@ -501,7 +528,7 @@ impl Registry {
     }
 
     /// Creates `name` for `suite`, records it, and returns its instance id. A per-test
-    /// database stays held by this process; a shared one is released once it exists.
+    /// database ends up held by this process; a shared one is released once it exists.
     ///
     /// # Panics
     ///
@@ -514,18 +541,6 @@ impl Registry {
         suite: &str,
         template: Option<&str>,
     ) -> String {
-        let me = crate::lease::token();
-        let record = Record {
-            name: name.to_owned(),
-            kind,
-            suite: suite.to_owned(),
-            fixture: None,
-            fingerprint: None,
-            instance: new_instance(),
-            holder: Some(me.to_owned()),
-            created: false,
-            created_at: now_nanos(),
-        };
         loop {
             let snapshot = match template {
                 Some(template) => Some(self.settled(template).await),
@@ -533,7 +548,18 @@ impl Registry {
             };
             // Armed before the row is written, so a cancellation at any later await point
             // gives back exactly this reservation (and nothing else).
-            let held = Held::new(self, name, &record.instance);
+            let held = Held::new(self, name, &new_instance());
+            let record = Record {
+                name: name.to_owned(),
+                kind,
+                suite: suite.to_owned(),
+                fixture: None,
+                fingerprint: None,
+                instance: held.instance.clone(),
+                holder: Some(held.operation.holder().to_owned()),
+                created: false,
+                created_at: now_nanos(),
+            };
             if let Err(existing) = self.insert(&record).await {
                 held.disarm();
                 panic!(
@@ -548,7 +574,8 @@ impl Registry {
                  created through aster_forge_test, so it is neither reused nor dropped",
                 self.service()
             );
-            self.create_database(&record.instance, name, template).await;
+            self.create_database((&record.instance, held.operation.holder()), name, template)
+                .await;
             // A template rebuilt or replaced while it was being copied may have produced a
             // mixed copy: discard it and copy again.
             if let (Some(template), Some(snapshot)) = (template, snapshot)
@@ -557,32 +584,54 @@ impl Registry {
                 drop(held);
                 continue;
             }
-            if kind != Kind::Process {
-                self.swap_holder(name, &record.instance, Some(me), None)
-                    .await;
-            }
+            let settled = (kind == Kind::Process).then(process_holder);
+            self.swap_holder(
+                name,
+                &record.instance,
+                Some(held.operation.holder()),
+                settled.as_deref(),
+            )
+            .await;
             held.disarm();
             return record.instance;
         }
     }
 
-    /// Drops the per-test database `instance` this process holds; a no-op once it is gone.
+    /// Drops the per-test database `instance` of this process; a no-op once it is gone.
     ///
     /// # Panics
     ///
-    /// Panics when the drop fails; the row stays held, so calling again retries.
+    /// Panics when the drop fails; the row goes back to this process, so calling again retries.
     pub(crate) async fn drop_held(&self, name: &str, instance: &str) {
-        let me = crate::lease::token();
-        if let Some(record) = self.get(name).await
-            && record.instance == instance
-            && record.holder.as_deref() == Some(me)
-        {
-            if record.created {
-                self.drop_database(name)
-                    .await
-                    .unwrap_or_else(|error| panic!("{error}"));
+        let operation = Operation::start();
+        let Some(record) = self
+            .get(name)
+            .await
+            .filter(|record| record.instance == instance)
+        else {
+            return;
+        };
+        let mine = process_holder();
+        // Held by this process, or by an earlier cleanup of it that was cancelled.
+        let previous = match record.holder.as_deref() {
+            Some(holder) if holder == mine => Some(holder.to_owned()),
+            Some(holder) if holder_belongs_to_this_process(holder) && !holder_alive(holder) => {
+                Some(holder.to_owned())
             }
-            self.remove(name, instance).await;
+            _ => return,
+        };
+        if self
+            .swap_holder(
+                name,
+                instance,
+                previous.as_deref(),
+                Some(operation.holder()),
+            )
+            .await
+        {
+            self.drop_claimed(&record, &operation, Some(&mine))
+                .await
+                .unwrap_or_else(|error| panic!("{error}"));
         }
     }
 
@@ -591,10 +640,10 @@ impl Registry {
     ///
     /// # Panics
     ///
-    /// Panics when the name belongs to another suite, is a per-test database, is being created
-    /// or built by a live process, exists without a registry row, or the drop fails.
+    /// Panics when the name belongs to another suite, is a per-test database, is being created,
+    /// built, or dropped by a live operation, exists without a registry row, or the drop fails.
     pub(crate) async fn drop_shared(&self, name: &str, suite: &str, instance: Option<&str>) {
-        let me = crate::lease::token();
+        let operation = Operation::start();
         loop {
             let record = self.get(name).await;
             if let Some(instance) = instance
@@ -619,28 +668,17 @@ impl Registry {
                 self.service(),
                 record.describe()
             );
-            let previous = match record.holder.as_deref() {
-                None => None,
-                // A handle retrying its own drop after a cancellation: its claim still stands.
-                // (The handle serializes its cleanups, so nothing else of it runs meanwhile.)
-                Some(holder) if holder == me && instance == Some(record.instance.as_str()) => {
-                    self.drop_claimed(&record, None)
-                        .await
-                        .unwrap_or_else(|error| panic!("{error}"));
-                    return;
-                }
-                Some(holder) if holder != me && !crate::lease::is_alive(holder) => Some(holder),
-                Some(_) => panic!(
-                    "{} test database {name} is being created, built, or dropped right now: {}",
-                    self.service(),
-                    record.describe()
-                ),
-            };
-            if self
-                .swap_holder(name, &record.instance, previous, Some(me))
-                .await
-            {
-                self.drop_claimed(&record, previous)
+            assert!(
+                record
+                    .holder
+                    .as_deref()
+                    .is_none_or(|holder| !holder_alive(holder)),
+                "{} test database {name} is being created, built, or dropped right now: {}",
+                self.service(),
+                record.describe()
+            );
+            if let Some(previous) = self.claim(&record, &operation).await {
+                self.drop_claimed(&record, &operation, previous.as_deref())
                     .await
                     .unwrap_or_else(|error| panic!("{error}"));
                 return;
@@ -651,75 +689,68 @@ impl Registry {
     /// Drops every database whose holder is gone. Best effort: a failed drop is logged and its
     /// row handed back to the gone holder, so the next start retries.
     pub(crate) async fn sweep(&self) {
-        let me = crate::lease::token();
+        let operation = Operation::start();
         let held = self
             .records(
-                "SELECT name, kind, suite, fixture, fingerprint, instance, holder, created, created_at FROM resources \
-                 WHERE holder IS NOT NULL",
+                "SELECT name, kind, suite, fixture, fingerprint, instance, holder, created, \
+                 created_at FROM resources WHERE holder IS NOT NULL",
                 Vec::new(),
             )
             .await;
         for record in held {
-            let Some(holder) = record.holder.as_deref() else {
-                continue;
-            };
-            if holder == me || crate::lease::is_alive(holder) {
+            if record.holder.as_deref().is_none_or(holder_alive) {
                 continue;
             }
-            if self
-                .swap_holder(&record.name, &record.instance, Some(holder), Some(me))
-                .await
-            {
-                tracing::info!(database = %record.name, holder, "dropping test database of a gone process");
-                if let Err(error) = self.drop_claimed(&record, Some(holder)).await {
-                    tracing::warn!(%error, "failed to drop a test database of a gone process");
+            if let Some(previous) = self.claim(&record, &operation).await {
+                tracing::info!(database = %record.name, ?previous, "dropping test database of a gone holder");
+                if let Err(error) = self
+                    .drop_claimed(&record, &operation, previous.as_deref())
+                    .await
+                {
+                    tracing::warn!(%error, "failed to drop a test database of a gone holder");
                 }
             }
         }
     }
 
-    /// Waits while a live process creates or builds `name`; returns its settled row.
+    /// Waits while a live operation creates or builds `name`; returns its settled row.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the row was left unfinished by a gone holder (a half-built template or an
+    /// interrupted create or drop): copying it could copy anything.
     async fn settled(&self, name: &str) -> Option<Record> {
-        let me = crate::lease::token();
         let deadline = tokio::time::Instant::now() + HOLDER_WAIT;
         loop {
             let record = self.get(name).await;
-            match record.as_ref().and_then(|record| record.holder.as_deref()) {
-                Some(holder)
-                    if record
-                        .as_ref()
-                        .is_some_and(|record| record.kind != Kind::Process)
-                        && (holder == me || crate::lease::is_alive(holder)) =>
-                {
-                    assert!(
-                        tokio::time::Instant::now() < deadline,
-                        "{} test database {name} was still being built after {}s",
-                        self.service(),
-                        HOLDER_WAIT.as_secs()
-                    );
-                    tokio::time::sleep(HOLDER_POLL).await;
-                }
-                Some(holder)
-                    if record
-                        .as_ref()
-                        .is_some_and(|record| record.kind == Kind::Template) =>
-                {
-                    panic!(
-                        "{} test template {name} was left half-built by a gone process \
-                         ({holder}); build it with ensure_schema_template before copying it",
-                        self.service()
-                    );
-                }
-                _ => return record,
-            }
+            let Some(holder) = record
+                .as_ref()
+                .filter(|record| record.kind != Kind::Process)
+                .and_then(|record| record.holder.clone())
+            else {
+                return record;
+            };
+            assert!(
+                holder_alive(&holder),
+                "{} test template {name} was left unfinished by a gone holder ({holder}); \
+                 build it with ensure_schema_template before copying it",
+                self.service()
+            );
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{} test database {name} was still being built after {}s",
+                self.service(),
+                HOLDER_WAIT.as_secs()
+            );
+            tokio::time::sleep(HOLDER_POLL).await;
         }
     }
 
     /// Returns the template `name` of `suite`/`fixture` with contents `fingerprint`, building
-    /// it with `build` when it is missing, stale, or was left half-built by a gone process.
+    /// it with `build` when it is missing, stale, or was left half-built by a gone holder.
     ///
     /// Concurrent callers for one template wait for the single builder. After the template is
-    /// settled, the fixture's templates under other names (left by an earlier rename) are
+    /// settled, older templates of the fixture under other names (left by a rename) are
     /// dropped.
     ///
     /// # Panics
@@ -737,12 +768,10 @@ impl Registry {
         BuildFut: Future<Output = ()>,
     {
         let owner = format!("{suite}/{fixture}");
-        let me = crate::lease::token();
         let deadline = tokio::time::Instant::now() + HOLDER_WAIT;
         loop {
-            let instance = new_instance();
             // Armed before any write, pinned to the instance this call would own.
-            let held = Held::new(self, name, &instance);
+            let held = Held::new(self, name, &new_instance());
             match self.get(name).await {
                 None => {
                     let record = Record {
@@ -751,8 +780,8 @@ impl Registry {
                         suite: suite.to_owned(),
                         fixture: Some(owner.clone()),
                         fingerprint: Some(fingerprint.to_owned()),
-                        instance: instance.clone(),
-                        holder: Some(me.to_owned()),
+                        instance: held.instance.clone(),
+                        holder: Some(held.operation.holder().to_owned()),
                         created: false,
                         created_at: now_nanos(),
                     };
@@ -775,33 +804,36 @@ impl Registry {
                         self.service(),
                         record.describe()
                     );
-                    let previous = match record.holder.as_deref() {
-                        None if record.fingerprint.as_deref() == Some(fingerprint)
-                            && self.exists(name).await =>
-                        {
-                            held.disarm();
-                            break;
-                        }
-                        None => None,
-                        Some(holder) if holder != me && !crate::lease::is_alive(holder) => {
-                            Some(holder)
-                        }
-                        Some(_) => {
-                            held.disarm();
-                            assert!(
-                                tokio::time::Instant::now() < deadline,
-                                "{} test template {name} was still being built after {}s",
-                                self.service(),
-                                HOLDER_WAIT.as_secs()
-                            );
-                            tokio::time::sleep(HOLDER_POLL).await;
-                            continue;
-                        }
-                    };
+                    if record.holder.is_none()
+                        && record.fingerprint.as_deref() == Some(fingerprint)
+                        && self.exists(name).await
+                        // The database seen may belong to a later instance: reuse only if the
+                        // row is still exactly the one that was checked.
+                        && self.get(name).await.as_ref() == Some(&record)
+                    {
+                        held.disarm();
+                        break;
+                    }
+                    if record.holder.as_deref().is_some_and(holder_alive) {
+                        held.disarm();
+                        assert!(
+                            tokio::time::Instant::now() < deadline,
+                            "{} test template {name} was still being built after {}s",
+                            self.service(),
+                            HOLDER_WAIT.as_secs()
+                        );
+                        tokio::time::sleep(HOLDER_POLL).await;
+                        continue;
+                    }
                     // Claim exactly the row validated above, under a fresh instance id, so a
                     // clone that overlapped the rebuild can tell its copy is stale.
                     if !self
-                        .claim_template(&record, previous, fingerprint, &instance)
+                        .claim_template(
+                            &record,
+                            held.operation.holder(),
+                            fingerprint,
+                            &held.instance,
+                        )
                         .await
                     {
                         held.disarm();
@@ -816,9 +848,11 @@ impl Registry {
                     }
                 }
             }
-            self.create_database(&instance, name, None).await;
+            self.create_database((&held.instance, held.operation.holder()), name, None)
+                .await;
             build().await;
-            self.swap_holder(name, &instance, Some(me), None).await;
+            self.swap_holder(name, &held.instance, Some(held.operation.holder()), None)
+                .await;
             held.disarm();
             break;
         }
@@ -828,40 +862,38 @@ impl Registry {
     async fn claim_template(
         &self,
         record: &Record,
-        from: Option<&str>,
+        holder: &str,
         fingerprint: &str,
         instance: &str,
     ) -> bool {
-        let me = crate::lease::token();
-        let affected = match from {
+        let values = |from: Option<&str>| {
+            let mut values: Vec<Value> = vec![
+                holder.into(),
+                fingerprint.into(),
+                instance.into(),
+                record.name.clone().into(),
+                record.instance.clone().into(),
+                now_nanos().into(),
+            ];
+            if let Some(from) = from {
+                values.push(from.into());
+            }
+            values
+        };
+        let affected = match record.holder.as_deref() {
             None => {
                 self.execute(
                     "UPDATE resources SET holder = $1, fingerprint = $2, instance = $3, \
                      created_at = $6 WHERE name = $4 AND instance = $5 AND holder IS NULL",
-                    vec![
-                        me.into(),
-                        fingerprint.into(),
-                        instance.into(),
-                        record.name.clone().into(),
-                        record.instance.clone().into(),
-                        now_nanos().into(),
-                    ],
+                    values(None),
                 )
                 .await
             }
             Some(from) => {
                 self.execute(
                     "UPDATE resources SET holder = $1, fingerprint = $2, instance = $3, \
-                     created_at = $7 WHERE name = $4 AND instance = $5 AND holder = $6",
-                    vec![
-                        me.into(),
-                        fingerprint.into(),
-                        instance.into(),
-                        record.name.clone().into(),
-                        record.instance.clone().into(),
-                        from.into(),
-                        now_nanos().into(),
-                    ],
+                     created_at = $6 WHERE name = $4 AND instance = $5 AND holder = $7",
+                    values(Some(from)),
                 )
                 .await
             }
@@ -873,9 +905,10 @@ impl Registry {
     ///
     /// Only templates reserved before the current one are retired: two builds of one fixture
     /// under different names (for example two product versions running at once) never delete
-    /// each other's template; the newest one wins.
+    /// each other's template; the newest one wins. An older build that finishes after a newer
+    /// one is left for the newer one's next call, which retires it.
     async fn retire_renamed(&self, (suite, owner): (&str, &str), current: &str) {
-        let me = crate::lease::token();
+        let operation = Operation::start();
         let Some(current) = self.get(current).await else {
             return;
         };
@@ -898,16 +931,10 @@ impl Registry {
             {
                 continue;
             }
-            let previous = match record.holder.as_deref() {
-                None => None,
-                Some(holder) if holder != me && !crate::lease::is_alive(holder) => Some(holder),
-                // Another live caller is building it.
-                Some(_) => continue,
-            };
-            if self
-                .swap_holder(&record.name, &record.instance, previous, Some(me))
-                .await
-                && let Err(error) = self.drop_claimed(&record, previous).await
+            if let Some(previous) = self.claim(&record, &operation).await
+                && let Err(error) = self
+                    .drop_claimed(&record, &operation, previous.as_deref())
+                    .await
             {
                 tracing::warn!(%error, "failed to drop a renamed schema template");
             }
@@ -918,17 +945,89 @@ impl Registry {
 /// How long a clone retries while another session holds its template.
 const TEMPLATE_BUSY_WINDOW: Duration = Duration::from_secs(30);
 
-/// Undoes a create or build that did not finish. Runs from `Drop`, so a panicking build or a
-/// cancelled future never leaves a row held by a live process (which nobody else may reclaim
-/// until that process exits).
+/// Operations of this process that are running right now.
+static ACTIVE_OPERATIONS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// One running registry operation (a create, build, or drop), and the holder token of the
+/// rows it claims: `<lease token>.<operation id>`.
 ///
-/// It acts only while this process still holds exactly its instance of the row: before the
+/// The process lease says whether the process is alive; the operation id says whether the
+/// operation still runs. A cancelled or panicked operation unregisters itself when dropped, so
+/// its claims count as gone even while the process lives: anyone, this process included, may
+/// take them over. A process owns its per-test databases through `<lease token>.process`,
+/// which lives exactly as long as the process.
+struct Operation {
+    holder: String,
+    id: String,
+}
+
+impl Operation {
+    fn start() -> Self {
+        let id = new_instance();
+        ACTIVE_OPERATIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(id.clone());
+        Self {
+            holder: format!("{}.{id}", crate::lease::token()),
+            id,
+        }
+    }
+
+    fn holder(&self) -> &str {
+        &self.holder
+    }
+}
+
+impl Drop for Operation {
+    fn drop(&mut self) {
+        ACTIVE_OPERATIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|id| *id != self.id);
+    }
+}
+
+/// Holder token of this process's per-test databases.
+fn process_holder() -> String {
+    format!("{}.process", crate::lease::token())
+}
+
+fn holder_belongs_to_this_process(holder: &str) -> bool {
+    holder
+        .split_once('.')
+        .is_some_and(|(lease, _)| lease == crate::lease::token())
+}
+
+/// Whether a holder token may still act: its process is alive and, for this process's own
+/// operations, the operation still runs. Another live process's operations count as alive:
+/// that process sweeps its own interrupted ones.
+fn holder_alive(holder: &str) -> bool {
+    let (lease, operation) = holder.split_once('.').unwrap_or((holder, "process"));
+    if lease != crate::lease::token() {
+        return crate::lease::is_alive(lease);
+    }
+    operation == "process"
+        || ACTIVE_OPERATIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|id| id == operation)
+}
+
+/// Undoes a create or build that did not finish. Runs from `Drop`, so a panicking build or a
+/// cancelled future never leaves its row held.
+///
+/// It acts only while its operation still holds exactly its instance of the row: before the
 /// row was written, or after the database was published, it does nothing. It drops the
-/// database only if the row says Forge issued its `CREATE`.
+/// database only if the row says Forge issued its `CREATE`. If the undo itself fails, the
+/// operation still ends, so the row counts as held by a gone holder and the next sweep (of
+/// this process or any other) finishes the job.
 struct Held {
     registry: Option<Registry>,
     name: String,
     instance: String,
+    operation: Operation,
 }
 
 impl Held {
@@ -937,6 +1036,7 @@ impl Held {
             registry: Some(registry.clone()),
             name: name.to_owned(),
             instance: instance.to_owned(),
+            operation: Operation::start(),
         }
     }
 
@@ -952,18 +1052,21 @@ impl Drop for Held {
         };
         let name = std::mem::take(&mut self.name);
         let instance = std::mem::take(&mut self.instance);
-        // If this fails, the row stays held by this live process and is reclaimed after it
-        // exits.
+        let holder = self.operation.holder().to_owned();
         crate::wait::finish_from_drop(
             "undoing an unfinished test database create",
             crate::lifecycle::DROP_CLEANUP_TIMEOUT,
             async move {
-                let me = crate::lease::token();
                 match registry.get(&name).await {
                     Some(record)
-                        if record.instance == instance && record.holder.as_deref() == Some(me) =>
+                        if record.instance == instance
+                            && record.holder.as_deref() == Some(holder.as_str()) =>
                     {
-                        registry.drop_claimed(&record, Some(me)).await
+                        if record.created {
+                            registry.drop_database(&name).await?;
+                        }
+                        registry.remove(&name, &instance, &holder).await;
+                        Ok(())
                     }
                     _ => Ok(()),
                 }
@@ -1050,6 +1153,8 @@ mod tests {
         .await;
         let name = format!("race_{}", uuid::Uuid::new_v4().simple());
         let instance = super::new_instance();
+        let held = Held::new(&registry, &name, &instance);
+        let holder = held.operation.holder().to_owned();
         // Forge reserved the name and checked it was absent ...
         registry
             .insert(&Record {
@@ -1059,7 +1164,7 @@ mod tests {
                 fixture: None,
                 fingerprint: None,
                 instance: instance.clone(),
-                holder: Some(crate::lease::token().to_owned()),
+                holder: Some(holder.clone()),
                 created: false,
                 created_at: super::now_nanos(),
             })
@@ -1073,8 +1178,10 @@ mod tests {
             .unwrap();
 
         let attempt = std::panic::AssertUnwindSafe(async {
-            let _held = Held::new(&registry, &name, &instance);
-            registry.create_database(&instance, &name, None).await;
+            let _held = held;
+            registry
+                .create_database((&instance, &holder), &name, None)
+                .await;
         })
         .catch_unwind()
         .await;
@@ -1138,7 +1245,12 @@ mod tests {
         );
         assert!(
             !registry
-                .claim_template(&stale, None, "v2", &super::new_instance())
+                .claim_template(
+                    &stale,
+                    &super::process_holder(),
+                    "v2",
+                    &super::new_instance()
+                )
                 .await
         );
         let current = registry.get(&name).await.unwrap();
@@ -1277,16 +1389,18 @@ mod tests {
     #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
     #[tokio::test]
     async fn a_handle_finishes_its_own_interrupted_drop() {
-        // A cleanup cancelled after claiming the row leaves it held by this process; the
-        // same handle's retry finishes the drop instead of reporting it as busy.
+        // A cleanup cancelled after claiming the row leaves it held by an operation that no
+        // longer runs; the same handle's retry takes it over instead of reporting it as busy.
         let (_server, registry, admin) = postgres_registry("forge-registry-drop-retry").await;
         let name = format!("interrupted_{}", uuid::Uuid::new_v4().simple());
         let instance = registry.create(&name, Kind::Shared, "suite", None).await;
+        let interrupted = super::Operation::start();
         assert!(
             registry
-                .swap_holder(&name, &instance, None, Some(crate::lease::token()))
+                .swap_holder(&name, &instance, None, Some(interrupted.holder()))
                 .await
         );
+        drop(interrupted);
         registry.drop_shared(&name, "suite", Some(&instance)).await;
         assert!(!registry.exists(&name).await);
         assert!(registry.get(&name).await.is_none());
@@ -1388,6 +1502,64 @@ mod tests {
         assert!(refused.is_err());
         assert!(!registry.exists(&clone).await);
         assert!(registry.get(&clone).await.is_none());
+        admin.close().await.unwrap();
+    }
+
+    #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+    #[tokio::test]
+    async fn operations_not_processes_decide_whether_a_claim_is_live() {
+        use super::{Operation, Record};
+        use futures::FutureExt;
+        use sea_orm::ConnectionTrait;
+        let (_server, registry, admin) = postgres_registry("forge-registry-operations").await;
+        let name = format!("operation_{}", uuid::Uuid::new_v4().simple());
+        let instance = registry.create(&name, Kind::Shared, "suite", None).await;
+
+        // A live operation of this very process holds the row: a second drop is refused, it
+        // does not mistake the claim for its own.
+        let running = Operation::start();
+        assert!(
+            registry
+                .swap_holder(&name, &instance, None, Some(running.holder()))
+                .await
+        );
+        let busy = std::panic::AssertUnwindSafe(registry.drop_shared(&name, "suite", None))
+            .catch_unwind()
+            .await;
+        assert!(busy.is_err());
+        assert!(registry.exists(&name).await);
+
+        // Once that operation is gone (cancelled), the next sweep of this same process
+        // finishes the drop.
+        drop(running);
+        Box::pin(registry.sweep()).await;
+        assert!(!registry.exists(&name).await);
+        assert!(registry.get(&name).await.is_none());
+
+        // An unfinished row of a gone operation never blocks the name for the process's life.
+        let interrupted = Operation::start();
+        admin
+            .execute_unprepared(&format!("CREATE DATABASE \"{name}\""))
+            .await
+            .unwrap();
+        registry
+            .insert(&Record {
+                name: name.clone(),
+                kind: Kind::Process,
+                suite: "suite".to_owned(),
+                fixture: None,
+                fingerprint: None,
+                instance: super::new_instance(),
+                holder: Some(interrupted.holder().to_owned()),
+                created: true,
+                created_at: super::now_nanos(),
+            })
+            .await
+            .unwrap();
+        drop(interrupted);
+        Box::pin(registry.sweep()).await;
+        assert!(!registry.exists(&name).await);
+        assert!(registry.get(&name).await.is_none());
         admin.close().await.unwrap();
     }
 }

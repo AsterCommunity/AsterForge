@@ -62,8 +62,9 @@ where
 /// never run because the runtime shuts down when the test returns. The cleanup therefore gets
 /// its own thread and current-thread runtime, and the caller waits for it at most `timeout`.
 /// Every failure (no thread, no runtime, a panic, an error, the timeout) is logged with
-/// `what` and never panics, since the caller may already be unwinding. After a timeout the
-/// thread is left to finish on its own.
+/// `what` and never panics, since the caller may already be unwinding. At the deadline the
+/// cleanup future is dropped on its own thread, which then ends; a statement the cleanup had
+/// already sent to a server may still complete there.
 #[cfg(any(
     feature = "redis",
     feature = "redis-native-tls",
@@ -83,14 +84,23 @@ where
                 .enable_all()
                 .build()
                 .map_err(|error| format!("could not build a cleanup runtime: {error}"))
-                .and_then(|runtime| runtime.block_on(cleanup))
+                .and_then(|runtime| {
+                    // The deadline also stops the cleanup itself, so a hung cleanup never
+                    // leaves a thread and its state behind.
+                    runtime
+                        .block_on(async { tokio::time::timeout(timeout, cleanup).await })
+                        .unwrap_or_else(|_| {
+                            Err(format!("did not finish within {}s", timeout.as_secs()))
+                        })
+                })
         }))
         .unwrap_or_else(|_| Err("the cleanup panicked".to_owned()));
         let _ = done.send(outcome);
     });
     let outcome = match spawned {
         Ok(_) => finished
-            .recv_timeout(timeout)
+            // A little slack over the task's own deadline for it to report its timeout.
+            .recv_timeout(timeout + Duration::from_secs(1))
             .unwrap_or_else(|_| Err(format!("did not finish within {}s", timeout.as_secs()))),
         Err(error) => Err(format!("could not spawn a cleanup thread: {error}")),
     };
@@ -271,6 +281,12 @@ mod tests {
     #[tokio::test]
     async fn drop_cleanup_completes_inside_a_test_runtime_and_is_bounded() {
         use super::finish_from_drop;
+        struct Dropped(Arc<AtomicUsize>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
         let done = Arc::new(AtomicUsize::new(0));
         let counter = done.clone();
         // Called from inside this test's runtime, as a `Drop` in a test would be.
@@ -298,15 +314,26 @@ mod tests {
             Duration::from_secs(5),
             async { panic!("cleanup bug") }
         ));
+        // A hung cleanup is dropped at the deadline, not left running.
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let guard = Dropped(dropped.clone());
         let started = std::time::Instant::now();
         assert!(!finish_from_drop(
             "hanging cleanup",
             Duration::from_millis(100),
-            std::future::pending()
+            async move {
+                let _guard = guard;
+                std::future::pending::<Result<(), String>>().await
+            }
         ));
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "the wait is bounded"
+        );
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the hung cleanup was dropped"
         );
     }
 }

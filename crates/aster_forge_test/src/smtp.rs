@@ -206,8 +206,9 @@ fn smtp_exchange(
         }
         false
     };
-    // Bytes already buffered after the greeting were sent before `QUIT`: they cannot be its
-    // answer, so a server that does not wait for the command fails the probe.
+    // Bytes read together with the greeting were sent before `QUIT`: they cannot be its
+    // answer. (A reply that arrives in a later read cannot be told apart from an answer; the
+    // probe checks the exchange's format, not the server's command handling.)
     if !reply(stream, &mut pending, "220") || !pending.is_empty() {
         return false;
     }
@@ -355,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn smtp_probe_rejects_a_221_sent_before_quit() {
+    fn smtp_probe_rejects_extra_bytes_read_with_the_greeting() {
         assert!(exchange(&[b"220 ready\r\n", b"221 bye\r\n"]));
         assert!(
             !exchange(&[b"220 ready\r\n221 bye\r\n"]),

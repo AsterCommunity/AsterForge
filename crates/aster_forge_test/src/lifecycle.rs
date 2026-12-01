@@ -96,7 +96,7 @@ const PORT_PUBLISH_WINDOW: Duration = Duration::from_secs(30);
 ))]
 pub(crate) const DROP_CLEANUP_TIMEOUT: Duration = Duration::from_mins(2);
 /// Part of every fingerprint; bump when naming, labels, or lifecycle state change shape.
-const LIFECYCLE_FORMAT: &str = "6";
+const LIFECYCLE_FORMAT: &str = "7";
 /// Interface shared containers publish on; part of every fingerprint.
 const SHARED_BIND_ADDRESS: &str = "127.0.0.1";
 
@@ -535,6 +535,11 @@ where
         };
         match create(request).await {
             Ok(()) => {
+                // Users of a previous instance (one that vanished from Docker) never had this
+                // container's endpoint, so they must not protect it; saved before any await,
+                // so a cancelled start cannot leave them behind.
+                state.users.clear();
+                lock.save(&state);
                 let ports = wait_for_published_ports(&docker, &name, spec).await;
                 assert!(
                     probe_until(&probe, &ports, NEW_PROBE_WINDOW).await,
@@ -546,9 +551,6 @@ where
                     .and_then(|inspected| inspected.id)
                     .unwrap_or_else(|| panic!("shared test container {name} vanished after start"));
                 tracing::info!(container = %name, "created shared test container");
-                // Users of a previous instance (one that vanished from Docker) never had this
-                // container's endpoint, so they must not protect it.
-                state.users.clear();
                 state.register(crate::lease::token(), unix_now());
                 lock.save(&state);
                 return SharedContainer { ports, id };
