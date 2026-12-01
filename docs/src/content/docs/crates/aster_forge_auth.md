@@ -185,12 +185,12 @@ match verifier.verify(attempt, product_normalize, |canonical| repo.find_by_login
 }
 ```
 
-- **顺序**：先用规范标识符 + 来源检查 `LoginBackoff`；被退避的尝试不 lookup、不哈希、不记录。然后才调用产品 lookup，再验证密码：没有账号或账号没有本地密码时对一个 dummy hash 验证（构造时用同一个 `PasswordHashRuntime` 的策略哈希随机值生成，成本与当前策略的真实 hash 一致）。账号只在 `Accepted` 中交还给产品，账号状态在密码匹配之前不可观察。
+- **顺序**：先用规范标识符 + 来源检查 `LoginBackoff`；被退避的尝试不 lookup、不哈希、不记录。哈希完成后再检查一次：并发突发中排队等待哈希预算的尝试，如果期间桶已进入退避，返回 `Backoff` 而不是这次校验的结果，也不记录，因此并行爆破不能绕过阈值。然后才调用产品 lookup，再验证密码：没有账号或账号没有本地密码时对一个 dummy hash 验证（构造时用同一个 `PasswordHashRuntime` 的策略哈希随机值生成，成本与当前策略的真实 hash 一致）。账号只在 `Accepted` 中交还给产品，账号状态在密码匹配之前不可观察。
 - **规范标识符**：`normalize` 是产品的规范化函数（返回 `None` 表示格式非法）；退避桶和 lookup 使用同一个输出（#157），二者不会漂移。
 - **工作量**：退避时什么都不做；空的或超长的标识符/密码（默认 512 / 1024 字节，`CredentialLimits` 可调，含边界）不 lookup、不哈希（成本与账号无关，也不让请求体买到无限的哈希工作）；其他所有情况（格式非法、未知账号、无本地密码、密码错或对）恰好排队做一次密码验证，使用排队的 `verify_password`，不用 `try_verify_password`。
 - **记录**：每个拒绝恰好记录一次失败，包括未知标识符；接受记录成功（在产品的状态检查之前）。密码正确后的状态拒绝不记录失败。
 - **类型**：`CredentialRejection` 不透明，只有审计用的 `reason()`（`CredentialRejectionReason`，`#[non_exhaustive]`）。只有 `Backoff` 可区分（429），未知标识符同样会退避，因此不泄露账号是否存在。
-- **错误**：`CredentialError::Lookup(E)` 原样返回产品错误；`CredentialError::PasswordWork` 表示哈希无法执行或存储的 hash 非法/超出验证上限。两者都不记录退避。取消 future 不记录任何东西，阻塞哈希仍在自己的 permit 上跑完。
+- **错误**：`CredentialError::Lookup(E)` 原样返回产品错误；`CredentialError::PasswordWork` 表示哈希无法执行或存储的 hash 非法/超出验证上限。两者都不记录退避。在密码哈希完成前取消 future 不记录任何东西，阻塞哈希仍在自己的 permit 上跑完；在记录阶段取消与退避自身的 `record_failure` / `record_success` 相同（失败可能已计数但未写截止时间，成功清除可能只完成一部分，见上文“失败与取消”）。
 - **产品保留**：标识符规范化、账号实体、状态规则、MFA、会话、错误码和审计事件。共享静态凭据（例如 metrics Basic Auth）不走这里。
 
 ## 第二因素（`mfa`）

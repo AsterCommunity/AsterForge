@@ -260,3 +260,66 @@ fn assert_private(path: &Path) {
 
 #[cfg(not(unix))]
 fn assert_private(_path: &Path) {}
+
+/// Nothing to write: a read-only file, a symlink or an unwritable directory
+/// does not fail startup, and no lock file appears.
+#[test]
+fn nothing_missing_needs_no_lock_and_no_write_access() {
+    let dir = TestTempDir::new("generated-secrets-nothing-missing");
+    let generate = fixed("generated");
+
+    let complete = dir.join("complete.toml");
+    std::fs::write(&complete, "[auth]\nmfa_secret_key = \"present\"\n").unwrap();
+    let mut permissions = std::fs::metadata(&complete).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&complete, permissions).unwrap();
+    let report = ensure_generated_secrets(&complete, &[mfa(&generate)], no_env).unwrap();
+    assert!(report.written().is_empty());
+    assert_eq!(report.content(), "[auth]\nmfa_secret_key = \"present\"\n");
+    assert!(!dir.join("complete.toml.lock").exists());
+
+    #[cfg(unix)]
+    {
+        let target = dir.join("mounted.toml");
+        std::fs::write(&target, "[auth]\n").unwrap();
+        let link = dir.join("linked.toml");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let report =
+            ensure_generated_secrets(&link, &[mfa(&generate)], |name| name == ENV).unwrap();
+        assert!(report.written().is_empty(), "the env override supplies it");
+        assert!(!dir.join("linked.toml.lock").exists());
+    }
+
+    #[expect(
+        clippy::permissions_set_readonly_false,
+        reason = "restores write access so the temporary directory can be removed"
+    )]
+    {
+        let mut permissions = std::fs::metadata(&complete).unwrap().permissions();
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&complete, permissions).unwrap();
+    }
+}
+
+#[test]
+fn a_non_table_on_the_path_is_reported_on_the_read_only_path_too() {
+    let dir = TestTempDir::new("generated-secrets-non-table-fast");
+    let path = dir.join("config.toml");
+    std::fs::write(&path, "[auth]\nnested = 1\n").unwrap();
+    let generate = fixed("generated");
+    let error = ensure_generated_secrets(
+        &path,
+        &[GeneratedSecret {
+            table: &["auth", "nested"],
+            key: "key",
+            env_var: "X",
+            generate: &generate,
+        }],
+        no_env,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, GeneratedSecretsError::NotATable { name, .. } if name == "auth.nested"),
+        "{error:?}"
+    );
+}

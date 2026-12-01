@@ -524,3 +524,39 @@ fn bounded_prefixes_stop_on_character_boundaries() {
     assert_eq!(bounded_prefix("aé", 2), "a");
     assert_eq!(bounded_prefix("éé", 1), "");
 }
+
+/// A burst passes the first check together; attempts still queued for the
+/// hash when the bucket enters backoff get `Backoff`, even with the right
+/// password, and are not recorded.
+#[tokio::test]
+async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_backs_off() {
+    let fixture = Arc::new(fixture(3, 1).await);
+    let budget = fixture.verifier.hasher.budget_for_tests();
+    let permit = Arc::clone(&budget).acquire_owned().await.unwrap();
+    let queued = tokio::spawn({
+        let fixture = Arc::clone(&fixture);
+        async move { fixture.verify("alice", "right horse").await }
+    });
+    // Let it pass the first check and queue for the hash.
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    let key = LoginBackoffKey::new("alice", SOURCE.parse().unwrap());
+    for _ in 0..3 {
+        let _ = fixture.verifier.backoff().record_failure(&key).await;
+    }
+    drop(permit);
+    assert!(matches!(
+        queued.await.unwrap(),
+        CredentialOutcome::Backoff {
+            retry_after_seconds: 2
+        }
+    ));
+    // Not recorded: the deadline is the third failure's, not a fourth's.
+    assert_eq!(
+        fixture.verifier.backoff().check(&key).await,
+        LoginBackoffDecision::Backoff {
+            retry_after_seconds: 2
+        }
+    );
+}

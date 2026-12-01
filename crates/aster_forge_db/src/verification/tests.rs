@@ -130,6 +130,8 @@ fn subjects_targets_and_policies_validate_their_boundaries() {
     assert!(VerificationSubject::new("a\nb").is_err());
     assert!(VerificationSubject::new("a\u{7f}").is_err());
     assert!(VerificationSubject::new("user 42 ü").is_ok());
+    assert!(VerificationSubject::new(" 42").is_err());
+    assert!(VerificationSubject::new("42 ").is_err());
 
     assert!(VerificationTarget::new("").is_ok());
     assert!(VerificationTarget::new("x".repeat(512)).is_ok());
@@ -492,6 +494,17 @@ async fn a_new_token_supersedes_the_previous_one_of_the_same_purpose_and_subject
         .unwrap()
         .unwrap();
     assert_eq!(consumed.target, None);
+}
+
+#[test]
+fn subjects_compare_byte_for_byte_on_mysql() {
+    use sea_orm::sea_query::MysqlQueryBuilder;
+    let mysql =
+        create_verification_tokens_table(DatabaseBackend::MySql).to_string(MysqlQueryBuilder);
+    assert!(
+        mysql.contains("`subject` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL"),
+        "{mysql}"
+    );
 }
 
 #[tokio::test]

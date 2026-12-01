@@ -15,10 +15,13 @@
 //!   others re-read under the lock and find the keys present.
 //! - On Unix the written file is mode `0600`. On Windows the file inherits
 //!   the directory's ACL; restrict the directory instead.
-//! - The configuration must be a regular file without other hard links, and
-//!   must not be read-only: replacing a symlink or a hard-linked file would
-//!   silently detach it, and a read-only file signals the operator does not
-//!   want it changed. Each case is a typed error.
+//! - When nothing is missing the file is only read: no lock file is created,
+//!   and read-only mounts, symlinks and unwritable directories are fine.
+//! - When something must be written, the configuration must be a regular
+//!   file without other hard links, and must not be read-only: replacing a
+//!   symlink or a hard-linked file would silently detach it, and a read-only
+//!   file signals the operator does not want it changed. Each case is a typed
+//!   error.
 //! - Values never reach logs or errors.
 
 use std::fs::{File, OpenOptions};
@@ -150,6 +153,23 @@ pub fn ensure_generated_secrets(
     secrets: &[GeneratedSecret<'_>],
     env_is_set: impl Fn(&str) -> bool,
 ) -> Result<GeneratedSecretsReport, GeneratedSecretsError> {
+    // Fast path without the lock: when nothing is missing there is nothing
+    // to write, so a read-only mount, a symlinked file or an unwritable
+    // directory is fine. Renames are atomic, so this read sees a whole file.
+    match std::fs::read_to_string(path) {
+        Ok(content) => {
+            let document = parse(path, &content)?;
+            if !any_missing(&document, secrets, &env_is_set, path)? {
+                return Ok(GeneratedSecretsReport {
+                    content,
+                    written: Vec::new(),
+                });
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => return Err(io_error("read", path, source)),
+    }
+
     let lock_path = sidecar(path, ".lock");
     let lock = private_options()
         .read(true)
@@ -161,18 +181,9 @@ pub fn ensure_generated_secrets(
     lock.lock()
         .map_err(|source| io_error("lock", &lock_path, source))?;
 
+    // Under the lock: re-read, since another start may have written first.
     let existing = read_existing(path)?;
-    let mut document = existing
-        .as_deref()
-        .unwrap_or_default()
-        .parse::<DocumentMut>()
-        .map_err(|error| GeneratedSecretsError::InvalidToml {
-            path: path.to_path_buf(),
-            position: error.span().map_or_else(
-                || "position unavailable".to_string(),
-                |span| format!("bytes {}..{}", span.start, span.end),
-            ),
-        })?;
+    let mut document = parse(path, existing.as_deref().unwrap_or_default())?;
 
     let mut written = Vec::new();
     for secret in secrets {
@@ -199,6 +210,51 @@ pub fn ensure_generated_secrets(
     }
     drop(lock);
     Ok(GeneratedSecretsReport { content, written })
+}
+
+fn parse(path: &Path, content: &str) -> Result<DocumentMut, GeneratedSecretsError> {
+    content
+        .parse::<DocumentMut>()
+        .map_err(|error| GeneratedSecretsError::InvalidToml {
+            path: path.to_path_buf(),
+            position: error.span().map_or_else(
+                || "position unavailable".to_string(),
+                |span| format!("bytes {}..{}", span.start, span.end),
+            ),
+        })
+}
+
+/// Whether any secret without an environment override is absent.
+fn any_missing(
+    document: &DocumentMut,
+    secrets: &[GeneratedSecret<'_>],
+    env_is_set: &impl Fn(&str) -> bool,
+    file: &Path,
+) -> Result<bool, GeneratedSecretsError> {
+    for secret in secrets {
+        if env_is_set(secret.env_var) {
+            continue;
+        }
+        let mut table = Some(document.as_table());
+        for (depth, name) in secret.table.iter().enumerate() {
+            table = match table.and_then(|table| table.get(name)) {
+                None => None,
+                Some(item) => {
+                    Some(
+                        item.as_table()
+                            .ok_or_else(|| GeneratedSecretsError::NotATable {
+                                path: file.to_path_buf(),
+                                name: secret.table[..=depth].join("."),
+                            })?,
+                    )
+                }
+            };
+        }
+        if !table.is_some_and(|table| table.contains_key(secret.key)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn read_existing(path: &Path) -> Result<Option<String>, GeneratedSecretsError> {

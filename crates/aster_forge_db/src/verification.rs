@@ -191,7 +191,8 @@ const fn is_valid_purpose(name: &[u8]) -> bool {
 
 /// Who a token belongs to: an account id, a flow id, or another owner key the
 /// product chooses. 1 to [`MAX_VERIFICATION_SUBJECT_LEN`] bytes without
-/// control characters. Debug output hides the value.
+/// control characters or surrounding whitespace, compared byte for byte on
+/// every backend. Debug output hides the value.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct VerificationSubject(String);
 
@@ -201,11 +202,13 @@ impl VerificationSubject {
     /// # Errors
     ///
     /// Returns [`VerificationError::InvalidSubject`] when the subject is empty,
-    /// too long or contains a control character.
+    /// too long, starts or ends with whitespace or contains a control
+    /// character.
     pub fn new(subject: impl Into<String>) -> Result<Self, VerificationError> {
         let subject = subject.into();
         if subject.is_empty()
             || subject.len() > MAX_VERIFICATION_SUBJECT_LEN
+            || subject.trim() != subject
             || subject.chars().any(char::is_control)
         {
             return Err(VerificationError::InvalidSubject);
@@ -1073,11 +1076,7 @@ pub fn create_verification_tokens_table(backend: DatabaseBackend) -> TableCreate
                 .string_len(64)
                 .not_null(),
         )
-        .col(
-            ColumnDef::new(Alias::new("subject"))
-                .string_len(191)
-                .not_null(),
-        )
+        .col(subject_column(backend))
         .col(ColumnDef::new(Alias::new("kind")).string_len(8).not_null())
         .col(
             ColumnDef::new(Alias::new("token_hash"))
@@ -1162,6 +1161,27 @@ pub fn create_verification_cooldowns_available_at_index() -> IndexCreateStatemen
         .col(Alias::new("available_at"))
         .if_not_exists()
         .to_owned()
+}
+
+/// `subject` compares byte for byte on every backend. `MySQL`'s default
+/// collations ignore case and accents, which would merge `Abc` and `abc` into
+/// one token row; the binary collation keeps them apart (surrounding spaces,
+/// which its PAD SPACE rule would ignore, are rejected by
+/// [`VerificationSubject::new`]).
+fn subject_column(backend: DatabaseBackend) -> ColumnDef {
+    let mut definition = ColumnDef::new(Alias::new("subject"));
+    match backend {
+        DatabaseBackend::MySql => {
+            definition.custom(Alias::new(
+                "varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",
+            ));
+        }
+        _ => {
+            definition.string_len(191);
+        }
+    }
+    definition.not_null();
+    definition
 }
 
 fn utc_datetime_column(backend: DatabaseBackend, column: &str) -> ColumnDef {

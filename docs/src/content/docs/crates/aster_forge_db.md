@@ -466,7 +466,7 @@ apply_email_change(txn, &record.subject, record.target).await?;
 **不变量**
 
 - 只存 SHA-256；原始 secret 只在 `IssuedVerification` 里出现一次（Debug 脱敏）。link 为 256 位随机值（43 字符 URL-safe base64）；code 为 6–10 位数字，哈希绑定 purpose + subject，只能按自己的 subject 校验（`consume_code`），不能当 link 消费，link 也不能当 code。
-- purpose（`VerificationPurpose::new` 常量，非法名在 `const` 中编译失败）与 subject（账号 id、flow id）绑定；target 只存于服务端记录，消费时没有任何 API 接受调用方给出的 target。
+- purpose（`VerificationPurpose::new` 常量，非法名在 `const` 中编译失败）与 subject（账号 id、flow id；不允许首尾空白，所有后端按字节比较，MySQL 上 `subject` 列使用 `utf8mb4_bin`，大小写或重音不同的 subject 不会合并）绑定；target 只存于服务端记录，消费时没有任何 API 接受调用方给出的 target。
 - 每个 (purpose, subject) 至多一行：签发是单条 upsert，旧 token（无论是否已消费）在同一条语句里被取代。并发签发只有最后写入的那个有效。
 - 消费是以 token hash 为 fence 的单条条件 `UPDATE`：并发消费恰好一个成功；读与更新之间被重新签发时旧 secret 不会被消费，返回的 target 永远属于这个 secret。
 - 有效期：`now < expires_at`。恰好在 `expires_at` 失效。时间截断到微秒（三种后端存储精度一致）。TTL 与冷却范围 1 秒到 30 天。

@@ -6,7 +6,8 @@
 //! the safe order the only order:
 //!
 //! 1. The [`LoginBackoff`] bucket of the canonical identifier and source is
-//!    checked first. A refused attempt does no lookup, no hash and is not
+//!    checked first, and again after the hash. A refused attempt does no
+//!    lookup and no hash (or never learns the hash's result) and is not
 //!    recorded.
 //! 2. The product's lookup runs, and the password is verified against the
 //!    account's hash, or against a dummy hash (made with the same policy) when
@@ -298,8 +299,16 @@ impl<C: Clock> CredentialVerifier<C> {
     /// queued password verification. Every rejection records one backoff
     /// failure; an acceptance records a success.
     ///
+    /// The backoff is checked again after the hash: an attempt of a
+    /// concurrent burst whose bucket entered backoff while it waited for the
+    /// hash budget gets [`CredentialOutcome::Backoff`], never its result, and
+    /// is not recorded.
+    ///
     /// Cancelling the future before the verification finishes records
     /// nothing; the blocking hash still runs to completion on its permit.
+    /// Cancelling it while it records behaves like the backoff's own
+    /// `record_failure` / `record_success` (a failure may count without its
+    /// deadline; a success reset may be partial).
     ///
     /// # Errors
     ///
@@ -363,6 +372,17 @@ impl<C: Clock> CredentialVerifier<C> {
             .verify_password(attempt.password, stored_hash.unwrap_or(&self.dummy_hash))
             .await
             .map_err(CredentialError::PasswordWork)?;
+        // Attempts that passed the first check together (a concurrent burst)
+        // queue for the hash budget; once earlier ones pushed the bucket into
+        // backoff, later ones must not learn their result or be counted.
+        if let LoginBackoffDecision::Backoff {
+            retry_after_seconds,
+        } = self.backoff.check(&key).await
+        {
+            return Ok(CredentialOutcome::Backoff {
+                retry_after_seconds,
+            });
+        }
         match (account, has_local_password) {
             (None, _) => Ok(self
                 .reject(&key, CredentialRejectionReason::UnknownAccount)

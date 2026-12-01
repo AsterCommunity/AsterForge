@@ -96,7 +96,7 @@ let report = ensure_generated_secrets(
 // 用 report.content() 加载配置，保证使用的值就是持久化的值。
 ```
 
-  语义：环境变量覆盖时从不写回（也不生成）；已有 key、注释和格式保留（`toml_edit`）；文件不存在时创建只含生成值的文件。写入是原子的：同目录私有临时文件 fsync 后 rename 覆盖，再 fsync 目录；旁路 `<file>.lock` 串行化并发启动，后来者在锁内重读并发现 key 已存在，因此并发启动恰好写一次、读到同一个 key。Unix 上文件权限为 `0600`；Windows 上继承目录 ACL，应限制目录。符号链接、存在其他硬链接或非普通文件返回 `NotARegularFile`（rename 会静默断开链接），只读文件返回 `ReadOnly`，非表路径返回 `NotATable`，非法 TOML 返回只含字节位置的 `InvalidToml`；出错时不写任何东西。日志只记录 key 名，不记录值。阻塞等待锁，只在启动阶段调用。产品保留字段名、环境变量名、哪些 secret 需要生成以及旧明文值的升级。
+  语义：环境变量覆盖时从不写回（也不生成）；已有 key、注释和格式保留（`toml_edit`）；文件不存在时创建只含生成值的文件。写入是原子的：同目录私有临时文件 fsync 后 rename 覆盖，再 fsync 目录；旁路 `<file>.lock` 串行化并发启动，后来者在锁内重读并发现 key 已存在，因此并发启动恰好写一次、读到同一个 key。没有缺失项时只读文件：不创建锁文件，只读挂载（如 Kubernetes ConfigMap）、符号链接和不可写目录都能正常启动。Unix 上写入的文件权限为 `0600`；Windows 上继承目录 ACL，应限制目录。需要写入时，符号链接、存在其他硬链接或非普通文件返回 `NotARegularFile`（rename 会静默断开链接），只读文件返回 `ReadOnly`，非表路径返回 `NotATable`，非法 TOML 返回只含字节位置的 `InvalidToml`；出错时不写任何东西。日志只记录 key 名，不记录值。阻塞等待锁，只在启动阶段调用。产品保留字段名、环境变量名、哪些 secret 需要生成以及旧明文值的升级。
 
 ## 模块地图
 

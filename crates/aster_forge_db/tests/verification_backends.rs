@@ -347,10 +347,44 @@ async fn assert_boundaries(db: &DatabaseConnection) {
     assert_eq!(store.delete_expired(db, deadline).await.unwrap(), 1);
 }
 
+/// Subjects differing only in case or accents are separate owners on every
+/// backend (`MySQL`'s default collation would merge them).
+async fn assert_subjects_compare_byte_for_byte(db: &DatabaseConnection) {
+    reset(db).await;
+    let store = VerificationStore::new();
+    let mut secrets = Vec::new();
+    for owner in ["abc", "Abc", "ABC", "abé"] {
+        secrets.push(
+            store
+                .issue_link(db, RESET, &subject(owner), None, TTL, t0())
+                .await
+                .unwrap()
+                .into_secret(),
+        );
+    }
+    assert_eq!(
+        scalar(db, "SELECT COUNT(*) FROM verification_tokens").await,
+        4
+    );
+    assert!(store.revoke(db, RESET, &subject("abc")).await.unwrap());
+    for (index, secret) in secrets.iter().enumerate() {
+        assert_eq!(
+            store
+                .consume_link(db, RESET, secret, t0())
+                .await
+                .unwrap()
+                .is_some(),
+            index != 0,
+            "{index}"
+        );
+    }
+}
+
 async fn run_all(db: &DatabaseConnection) {
     migrate(db).await;
     VerificationStore::new().verify_schema(db).await.unwrap();
     assert_boundaries(db).await;
+    assert_subjects_compare_byte_for_byte(db).await;
     assert_concurrent_issues_supersede(db).await;
     assert_concurrent_consumers_have_one_winner(db).await;
     assert_concurrent_code_misses_are_counted_exactly(db).await;
