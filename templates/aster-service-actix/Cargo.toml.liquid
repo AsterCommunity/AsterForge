@@ -25,8 +25,10 @@ aster_forge_alloc = { git = "https://github.com/AsterCommunity/AsterForge", pack
 aster_forge_api = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_api" }
 aster_forge_api_docs_macros = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_api_docs_macros" }
 aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_audit" }
+aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_auth" }
 aster_forge_cache = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_cache" }
 aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_config" }
+aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_crypto" }
 aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_db" }
 aster_forge_db_migration = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_db_migration" }
 aster_forge_logging = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_logging" }
@@ -71,6 +73,7 @@ metrics = [
     "aster_forge_observability/prometheus",
     "aster_forge_metrics/allocator-metrics",
     "aster_forge_metrics/backend-prometheus",
+    "aster_forge_metrics/basic-auth",
     "aster_forge_metrics/runtime-health",
 ]
 openapi = [
@@ -139,13 +142,16 @@ aster_forge_alloc.workspace = true
 aster_forge_api.workspace = true
 aster_forge_api_docs_macros.workspace = true
 aster_forge_audit = { workspace = true, features = ["db-writer", "mail-outbox-dependency"] }
+# Selects the JWT crypto backend (`aws-lc-rs` by default) that the scrape checker's password
+# runtime is compiled with; the template issues no tokens itself.
+aster_forge_auth.workspace = true
 aster_forge_cache = { workspace = true, features = ["memory", "redis", "runtime-component"] }
 aster_forge_config = { workspace = true, features = ["redis-pubsub"] }
 aster_forge_db = { workspace = true, features = ["runtime-component", "mail-outbox"] }
 aster_forge_logging.workspace = true
 aster_forge_mail = { workspace = true, features = ["runtime-component"] }
 aster_forge_metrics.workspace = true
-aster_forge_middleware = { workspace = true, features = ["metrics"] }
+aster_forge_middleware = { workspace = true, features = ["metrics", "metrics-auth"] }
 aster_forge_observability.workspace = true
 aster_forge_panic.workspace = true
 aster_forge_runtime.workspace = true
@@ -167,6 +173,7 @@ utoipa-swagger-ui = { workspace = true, features = ["actix-web", "vendored"], op
 {{crate_name}}_migration.workspace = true
 
 [dev-dependencies]
+aster_forge_crypto = { workspace = true, features = ["password"] }
 aster_forge_test.workspace = true
 sea-orm-migration = { workspace = true, features = ["sqlx-mysql", "sqlx-postgres", "sqlx-sqlite", "runtime-tokio-rustls"] }
 testcontainers = { workspace = true, features = ["reusable-containers"] }

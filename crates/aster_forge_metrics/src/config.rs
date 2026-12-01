@@ -183,11 +183,6 @@ impl ValidatableConfig for ObservabilityConfig {
             .as_ref()
             .filter(|auth| auth.enabled)
         {
-            if !self.prometheus.enabled {
-                return Err(ConfigCoreError::invalid_value(
-                    "observability.prometheus.basic_auth requires the Prometheus endpoint",
-                ));
-            }
             #[cfg(feature = "basic-auth")]
             validate_basic_auth(auth)?;
             #[cfg(not(feature = "basic-auth"))]

@@ -13,9 +13,9 @@ pub mod routes;
 use actix_web::web;
 
 /// Registers product routes.
-pub fn configure(cfg: &mut web::ServiceConfig) {
+pub fn configure(cfg: &mut web::ServiceConfig, state: &crate::runtime::AppState) {
     cfg.service(web::scope(routes::API_V1_PREFIX).configure(routes::configure_api))
-        .service(routes::health::routes());
+        .service(routes::health::routes(state));
 
     #[cfg(all(debug_assertions, feature = "openapi"))]
     configure_openapi(cfg);

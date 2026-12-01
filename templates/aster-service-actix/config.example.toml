@@ -40,3 +40,14 @@ format = "text"
 file = ""
 enable_rotation = false
 max_backups = 5
+
+[observability.prometheus]
+# Mounts /health/metrics; requires a build with the `metrics` feature. Off by default.
+enabled = false
+
+# Optional HTTP Basic credential for the scrape route. Generate the Argon2id PHC hash offline and
+# give Prometheus the plain password through its own secret store.
+# [observability.prometheus.basic_auth]
+# enabled = true
+# username = "prometheus"
+# password_hash = "$argon2id$v=19$m=65536,t=3,p=4$..."

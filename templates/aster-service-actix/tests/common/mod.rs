@@ -8,8 +8,17 @@ pub async fn setup() -> (
     {{crate_name}}::runtime::AppState,
     SqliteTestDatabase,
 ) {
+    setup_with_config({{crate_name}}::config::AppConfig::default()).await
+}
+
+/// Builds a clean test [`AppState`](crate::runtime::AppState) from a customized configuration.
+pub async fn setup_with_config(
+    mut config: {{crate_name}}::config::AppConfig,
+) -> (
+    {{crate_name}}::runtime::AppState,
+    SqliteTestDatabase,
+) {
     let database = SqliteTestDatabase::new("service-state");
-    let mut config = {{crate_name}}::config::AppConfig::default();
     config.database.url = database.url().into();
     config.cache = CacheConfig::default();
     config.logging.file = String::new();
@@ -27,6 +36,7 @@ macro_rules! create_test_app {
         use actix_web::{App, test, web};
 
         let state = $state;
+        let routes_state = state.clone();
         let app = App::new();
         let app = match state.metrics.provider() {
             Some(provider) => app.app_data(web::Data::new(provider)),
@@ -40,7 +50,8 @@ macro_rules! create_test_app {
                 .wrap(aster_forge_middleware::actix::metrics::MetricsMiddleware)
                 .app_data(web::Data::new(state.clone()))
                 .app_data(web::Data::from(state.metrics.clone()))
-                .configure({% endraw %}{{crate_name}}{% raw %}::api::configure),
+                .app_data(state.metrics_auth.clone())
+                .configure(move |cfg| {% endraw %}{{crate_name}}{% raw %}::api::configure(cfg, &routes_state)),
         )
         .await
     }};

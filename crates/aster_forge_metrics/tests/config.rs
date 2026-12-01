@@ -208,3 +208,30 @@ fn otlp_configuration_retains_field_diagnostics_without_secret_values() {
     assert!(message.contains("otlp_metrics.endpoint"));
     assert!(!message.contains("do-not-expose"));
 }
+
+#[test]
+fn enabled_basic_auth_requires_the_prometheus_endpoint_whatever_else_is_enabled() {
+    let auth = aster_forge_metrics::MetricsBasicAuthConfig {
+        enabled: true,
+        username: "prometheus".into(),
+        password_hash: "unchecked-before-the-endpoint-rule".into(),
+    };
+    for otlp in [false, true] {
+        let mut config = ObservabilityConfig::default();
+        config.prometheus.basic_auth = Some(auth.clone());
+        config.otlp_metrics.enabled = otlp && cfg!(feature = "otlp");
+        let error = ValidatableConfig::validate(&config).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "observability.prometheus.basic_auth requires the Prometheus endpoint"
+        );
+    }
+
+    // A disabled section is inert without the endpoint.
+    let mut config = ObservabilityConfig::default();
+    config.prometheus.basic_auth = Some(aster_forge_metrics::MetricsBasicAuthConfig {
+        enabled: false,
+        ..auth
+    });
+    assert!(ValidatableConfig::validate(&config).is_ok());
+}

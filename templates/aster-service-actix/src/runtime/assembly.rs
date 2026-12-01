@@ -9,7 +9,8 @@ use crate::errors::Result;
 
 /// Prepares all resources needed by the runtime component graph.
 pub async fn prepare_state(config: crate::config::AppConfig) -> Result<crate::runtime::AppState> {
-    let metrics = crate::runtime::metrics::create_metrics_recorder()?;
+    let metrics = crate::runtime::metrics::create_metrics_recorder(&config.observability)?;
+    let metrics_auth = crate::runtime::metrics::create_metrics_auth(&config.observability)?;
     let db_handles =
         crate::db::runtime::prepare_database_handles(&config.database, metrics.clone()).await?;
     let cache = aster_forge_cache::create_cache_with_policy(
@@ -28,6 +29,7 @@ pub async fn prepare_state(config: crate::config::AppConfig) -> Result<crate::ru
         config_sync,
         metrics,
         mail_sender,
+        metrics_auth,
     ))
 }
 

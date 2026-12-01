@@ -6,7 +6,12 @@ use aster_forge_runtime::{HealthComponentReport, SystemHealthReport};
 use crate::api::response::StatusResponse;
 
 /// Returns the health route scope.
-pub fn routes() -> Scope {
+///
+/// The Prometheus scrape resource is mounted only when the `metrics` feature is compiled and
+/// `observability.prometheus.enabled` is set. It is always wrapped by the scrape checker that the
+/// HTTP component registers as app data, which is a passthrough until
+/// `observability.prometheus.basic_auth` is enabled.
+pub fn routes(state: &crate::runtime::AppState) -> Scope {
     let scope = web::scope("/health")
         .route("", web::get().to(health))
         .route("", web::head().to(health))
@@ -14,9 +19,14 @@ pub fn routes() -> Scope {
         .route("/ready", web::head().to(ready));
 
     #[cfg(feature = "metrics")]
-    let scope = scope.service(aster_forge_observability::actix::prometheus_resource(
-        "/metrics",
-    ));
+    if state.config.observability.prometheus.enabled {
+        return scope.service(
+            aster_forge_observability::actix::prometheus_resource("/metrics")
+                .wrap(aster_forge_middleware::actix::metrics_auth::MetricsBasicAuthMiddleware),
+        );
+    }
+    #[cfg(not(feature = "metrics"))]
+    let _ = state;
     scope
 }
 

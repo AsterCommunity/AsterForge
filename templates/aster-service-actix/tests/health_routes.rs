@@ -307,7 +307,9 @@ async fn base_http_middleware_adds_request_id_and_security_headers() {
 #[cfg(feature = "metrics")]
 #[actix_web::test]
 async fn metrics_route_exports_prometheus_text() {
-    let (state, _database) = common::setup().await;
+    let mut config = {{crate_name}}::config::AppConfig::default();
+    config.observability.prometheus.enabled = true;
+    let (state, _database) = common::setup_with_config(config).await;
     state
         .metrics
         .record_config_reload("test", "reloaded", "ok", 1, 0.001);
@@ -334,4 +336,103 @@ async fn metrics_route_exports_prometheus_text() {
     assert!(body.contains("aster_runtime_component_health_status"));
     assert!(body.contains("aster_task_pending"));
     assert!(body.contains("aster_config_reloads_total"));
+}
+
+#[cfg(feature = "metrics")]
+#[actix_web::test]
+async fn metrics_route_requires_the_configured_scrape_credential() {
+    use actix_web::http::header;
+    use aster_forge_config::ValidatableConfig;
+    use aster_forge_crypto::{
+        PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
+        hash_password_with_policy,
+    };
+
+    let policy = PasswordHashPolicy::new(
+        PasswordHashWorkFactor::new(8, 1, 1, 32).expect("test work factor should be valid"),
+        PasswordHashVerificationLimits::default(),
+    )
+    .expect("test policy should be valid");
+    let mut config = {{crate_name}}::config::AppConfig::default();
+    config.observability.prometheus.enabled = true;
+    config.observability.prometheus.basic_auth =
+        Some(aster_forge_metrics::MetricsBasicAuthConfig {
+            enabled: true,
+            username: "prometheus".to_string(),
+            password_hash: hash_password_with_policy("scrape-secret", &policy)
+                .expect("test hash should build"),
+        });
+    config
+        .observability
+        .validate()
+        .expect("scrape credential config should validate");
+    let (state, _database) = common::setup_with_config(config).await;
+    let app = create_test_app!(state);
+
+    let denied = test::call_service(
+        &app,
+        test::TestRequest::get().uri("/health/metrics").to_request(),
+    )
+    .await;
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        denied
+            .headers()
+            .get(header::WWW_AUTHENTICATE)
+            .and_then(|value| value.to_str().ok()),
+        Some(concat!(
+            "Basic realm=\"",
+            env!("CARGO_PKG_NAME"),
+            " metrics\""
+        ))
+    );
+    assert!(test::read_body(denied).await.is_empty());
+
+    // base64("prometheus:scrape-secret")
+    let scraped = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/health/metrics")
+            .insert_header((
+                header::AUTHORIZATION,
+                "Basic cHJvbWV0aGV1czpzY3JhcGUtc2VjcmV0",
+            ))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(scraped.status(), StatusCode::OK);
+    assert_eq!(
+        scraped
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+
+    // Health probes stay unauthenticated.
+    let health =
+        test::call_service(&app, test::TestRequest::get().uri("/health").to_request()).await;
+    assert_eq!(health.status(), StatusCode::OK);
+}
+
+#[cfg(feature = "metrics")]
+#[actix_web::test]
+async fn metrics_route_is_absent_unless_prometheus_is_enabled() {
+    let config: {{crate_name}}::config::AppConfig =
+        toml::from_str("[observability]\n").expect("empty observability table should parse");
+    assert!(!config.observability.prometheus.enabled);
+    assert!(
+        !{{crate_name}}::config::AppConfig::default()
+            .observability
+            .prometheus
+            .enabled
+    );
+    let (state, _database) = common::setup_with_config(config).await;
+    let app = create_test_app!(state);
+    let response = test::call_service(
+        &app,
+        test::TestRequest::get().uri("/health/metrics").to_request(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }

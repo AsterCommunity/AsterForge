@@ -21,7 +21,7 @@ aster_forge_middleware = "=0.1.0-alpha.7"
 
 Default features: `actix`.
 
-Available features: `actix`, `axum`, `metrics`. Select features according to the integration documentation.
+Available features: `actix`, `axum`, `metrics`, `metrics-auth`. Select features according to the integration documentation.
 
 ## Documentation
 

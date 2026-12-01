@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-for features in '' actix axum actix,axum actix,metrics axum,metrics actix,axum,metrics; do
+for features in '' actix axum actix,axum actix,metrics axum,metrics actix,axum,metrics metrics-auth actix,axum,metrics,metrics-auth; do
     printf 'Middleware features: %s\n' "${features:-none}"
     cargo test --locked -p aster_forge_middleware --no-default-features --features "$features" --all-targets
 done

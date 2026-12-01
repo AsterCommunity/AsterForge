@@ -24,6 +24,9 @@ pub struct AppState {
     pub metrics: aster_forge_metrics::SharedMetricsRecorder,
     /// Product mail sender.
     pub mail_sender: Arc<dyn aster_forge_mail::MailSender>,
+    /// Process-wide Prometheus scrape checker; every HTTP worker shares its password budget.
+    pub metrics_auth:
+        actix_web::web::Data<aster_forge_middleware::actix::metrics_auth::MetricsBasicAuth>,
 }
 
 impl AppState {
@@ -35,6 +38,9 @@ impl AppState {
         config_sync: aster_forge_config::ConfigSyncRuntime,
         metrics: aster_forge_metrics::SharedMetricsRecorder,
         mail_sender: Arc<dyn aster_forge_mail::MailSender>,
+        metrics_auth: actix_web::web::Data<
+            aster_forge_middleware::actix::metrics_auth::MetricsBasicAuth,
+        >,
     ) -> Self {
         Self {
             config: Arc::new(config),
@@ -46,6 +52,7 @@ impl AppState {
             config_sync,
             metrics,
             mail_sender,
+            metrics_auth,
         }
     }
 

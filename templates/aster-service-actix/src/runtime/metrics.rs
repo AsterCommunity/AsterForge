@@ -1,13 +1,26 @@
 //! Product feature policy and explicit metrics resource construction.
-use aster_forge_metrics::{InfrastructureMetricsRecorder, MetricsProvider, SharedMetricsRecorder};
+use aster_forge_metrics::{
+    InfrastructureMetricsRecorder, MetricsProvider, ObservabilityConfig, SharedMetricsRecorder,
+};
+use aster_forge_middleware::actix::metrics_auth::MetricsBasicAuth;
 use std::sync::Arc;
 
-pub fn create_metrics_recorder() -> crate::errors::Result<SharedMetricsRecorder> {
+/// Builds the shared recorder; the Prometheus reader exists only when the `metrics` feature is
+/// compiled and `observability.prometheus.enabled` is set.
+pub fn create_metrics_recorder(
+    observability: &ObservabilityConfig,
+) -> crate::errors::Result<SharedMetricsRecorder> {
     let builder = MetricsProvider::builder();
     #[cfg(feature = "metrics")]
-    let builder = builder
-        .with_prometheus()
-        .map_err(|error| crate::errors::AppError::Config(error.to_string()))?;
+    let builder = if observability.prometheus.enabled {
+        builder
+            .with_prometheus()
+            .map_err(|error| crate::errors::AppError::Config(error.to_string()))?
+    } else {
+        builder
+    };
+    #[cfg(not(feature = "metrics"))]
+    let _ = observability;
     let provider = builder
         .build()
         .map_err(|error| crate::errors::AppError::Config(error.to_string()))?;
@@ -18,4 +31,24 @@ pub fn create_metrics_recorder() -> crate::errors::Result<SharedMetricsRecorder>
         InfrastructureMetricsRecorder::new(provider)
             .map_err(|error| crate::errors::AppError::Config(error.to_string()))?,
     ))
+}
+
+/// Builds the process-wide scrape checker from the validated observability section.
+///
+/// Call this once per process: clones share one password-work budget, so building it inside the
+/// `HttpServer::new` factory would multiply that budget by the worker count. A missing
+/// `basic_auth` section yields a disabled passthrough.
+pub fn create_metrics_auth(
+    observability: &ObservabilityConfig,
+) -> crate::errors::Result<actix_web::web::Data<MetricsBasicAuth>> {
+    MetricsBasicAuth::new(
+        observability
+            .prometheus
+            .basic_auth
+            .clone()
+            .unwrap_or_default(),
+        concat!(env!("CARGO_PKG_NAME"), " metrics"),
+    )
+    .map(actix_web::web::Data::new)
+    .map_err(|error| crate::errors::AppError::Config(error.to_string()))
 }

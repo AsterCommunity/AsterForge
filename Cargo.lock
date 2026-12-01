@@ -907,8 +907,12 @@ name = "aster_forge_middleware"
 version = "0.1.0-alpha.7"
 dependencies = [
  "actix-web",
+ "aster_forge_auth",
+ "aster_forge_config",
+ "aster_forge_crypto",
  "aster_forge_http",
  "aster_forge_metrics",
+ "aster_forge_observability",
  "aster_forge_utils",
  "axum",
  "base64 0.23.1",
@@ -927,6 +931,7 @@ dependencies = [
  "tokio-rustls",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
