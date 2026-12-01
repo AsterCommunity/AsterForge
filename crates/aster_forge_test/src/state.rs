@@ -396,7 +396,11 @@ impl Drop for ContainerLease {
 pub(crate) fn register_dedicated_process(suite: &TestContainerSuite, service: &str) {
     let lock = ContainerStateLock::acquire(suite, service);
     let mut state = lock.load();
-    let _ = state.prune_stale();
+    // Prune with this process's execution id: under nextest a plain `prune_stale` would treat
+    // the live current process as a reused PID and drop the registrations of a dedicated
+    // server it already started.
+    let execution_id = current_execution_id();
+    let _ = state.prune_stale_for_execution(std::process::id(), execution_id.as_deref(), false);
     state.register_current_process();
     lock.save(&state);
 }

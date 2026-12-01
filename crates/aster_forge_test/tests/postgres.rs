@@ -406,3 +406,33 @@ async fn template_build_refuses_a_database_created_without_fixture_state() {
     );
     plain.cleanup().await;
 }
+
+#[tokio::test]
+async fn dropping_a_template_revokes_its_ownership() {
+    use aster_forge_test::fixture::SchemaFixtureSpec;
+    let owner =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-revoke-owner")).await;
+    let other =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-revoke-other")).await;
+    let resource = unique_database_name("revoked");
+    let fixture = format!("revoked-template-{}", std::process::id());
+    let spec = |fingerprint| SchemaFixtureSpec {
+        fixture: &fixture,
+        resource: &resource,
+        fingerprint,
+        producer_version: "producer-v1",
+    };
+    owner
+        .ensure_schema_template(spec("schema-v1"), |_| async {})
+        .await;
+    owner.drop_shared_database(&resource).await;
+
+    // Another suite now owns a database under the same name; the old record must not let a
+    // rebuild drop it.
+    let plain = other.create_shared_database(&resource).await;
+    let rebuild =
+        std::panic::AssertUnwindSafe(owner.ensure_schema_template(spec("schema-v2"), |_| async {}));
+    assert!(futures::FutureExt::catch_unwind(rebuild).await.is_err());
+    assert!(database_exists(other.admin_url(), &resource).await);
+    plain.cleanup().await;
+}

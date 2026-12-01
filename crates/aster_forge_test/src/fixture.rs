@@ -608,17 +608,47 @@ impl ServerTemplateScope {
         }
     }
 
-    /// Lock key of a physical database. Quoted identifiers make `Template` and `template` two
-    /// databases, while the lock and state files may live on a case-insensitive file system, so
-    /// the key carries a hash of the exact name next to a readable lowercase form.
+    /// Lock key of `resource` on this scope's server; see `server_resource_key`.
     fn resource_key(&self, resource: &str) -> String {
-        format!(
-            "{}-{}-{}",
-            self.server,
-            resource.to_ascii_lowercase(),
-            crate::suite::stable_hash(resource.as_bytes())
-        )
+        server_resource_key(&self.server, resource)
     }
+}
+
+/// Lock key of a physical database on a server. Quoted identifiers make `Template` and
+/// `template` two databases, while the lock and state files may live on a case-insensitive
+/// file system, so the key carries a hash of the exact name next to a readable lowercase form.
+#[cfg(any(
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+fn server_resource_key(server: &str, resource: &str) -> String {
+    format!(
+        "{server}-{}-{}",
+        resource.to_ascii_lowercase(),
+        crate::suite::stable_hash(resource.as_bytes())
+    )
+}
+
+/// Takes the server-scoped lock of one physical database.
+///
+/// Every public operation that creates or drops a shared database by name holds it, so it
+/// serializes with template builds of the same name (existence check, reservation, cleanup).
+/// The returned lock also gives access to the name's ownership record.
+#[cfg(any(
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+pub(crate) async fn lock_server_resource(
+    suite: &TestContainerSuite,
+    server: &str,
+    resource: &str,
+) -> SuiteFixtureLock {
+    let lock_suite = TestContainerSuite::with_checkout("aster-test-servers", suite.checkout_arc());
+    SuiteFixtureLock::acquire_async(&lock_suite, &server_resource_key(server, resource)).await
 }
 
 /// Validates or rebuilds a database template on one server under its physical-name lock.
@@ -681,9 +711,10 @@ where
     if let Some(target) = pending.load() {
         // A pending target equal to the committed resource was committed just before the
         // pending record could be cleared; it is the current template, not an abandoned one.
-        let committed = previous
-            .as_ref()
-            .is_some_and(|previous| previous.resource() == target.resource());
+        let committed = previous.as_ref().is_some_and(|previous| {
+            previous.resource() == target.resource()
+                && previous.container_identity() == target.container_identity()
+        });
         if !committed
             && target.resource() != spec.resource
             && target.container_identity() == spec.container_identity
@@ -695,10 +726,10 @@ where
     // A first build is recorded as pending too, so a cancelled first build is cleaned up by the
     // next call with another name. A same-name rebuild is not pending: the template it
     // replaces is the same database.
-    if previous
-        .as_ref()
-        .is_none_or(|previous| previous.resource() != spec.resource)
-    {
+    if previous.as_ref().is_none_or(|previous| {
+        previous.resource() != spec.resource
+            || previous.container_identity() != spec.container_identity
+    }) {
         pending.publish(&SuiteFixtureState::new(
             spec.fixture,
             spec.container_identity,
@@ -987,12 +1018,70 @@ mod tests {
             assert_eq!(cleanups.load(Ordering::SeqCst), 0, "nothing may be dropped");
         }
 
-        // An absent database is built, and the published ownership then skips the check.
+        // An absent database is built.
         assert_eq!(attempt(Ok(false)).await, "candidate");
-        assert_eq!(
-            attempt(Err("not consulted when the record is ours".to_owned())).await,
-            "candidate"
-        );
+        SuiteFixtureLock::acquire(&suite, &key).clear();
+    }
+
+    #[tokio::test]
+    async fn retry_from_a_building_reservation_skips_the_existence_check() {
+        use super::ensure_template_locked_at;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let suite = TestContainerSuite::new("forge-template-reservation-retry");
+        let key = format!("reserved-retry-{}", std::process::id());
+        SuiteFixtureLock::acquire(&suite, &key).clear();
+        let spec = TemplateFixtureSpec {
+            fixture: "suite-a/template",
+            resource: "candidate",
+            container_identity: "server-1",
+            fingerprint: "v1",
+            producer_version: "v1",
+        };
+        // First build: absent database, reservation published, then cancelled mid-build.
+        let absent = |_: String| std::future::ready(Ok(false));
+        let interrupted = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            ensure_template_locked_at(
+                &suite,
+                &key,
+                Some(&absent),
+                spec,
+                TemplateFixtureActions {
+                    is_usable: |_| async { true },
+                    build: || std::future::pending::<String>(),
+                    cleanup: |_| async {},
+                },
+            ),
+        )
+        .await;
+        assert!(interrupted.is_err(), "the first build is cancelled");
+
+        // The retry owns the reservation: it must not consult existence, and it must clean up
+        // the half-built database before building again.
+        let checks = AtomicUsize::new(0);
+        let cleanups = AtomicUsize::new(0);
+        let must_not_check = |_: String| {
+            checks.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(Ok(true))
+        };
+        let built = ensure_template_locked_at(
+            &suite,
+            &key,
+            Some(&must_not_check),
+            spec,
+            TemplateFixtureActions {
+                is_usable: |_| async { true },
+                build: || async { "candidate".to_owned() },
+                cleanup: |_| {
+                    cleanups.fetch_add(1, Ordering::SeqCst);
+                    async {}
+                },
+            },
+        )
+        .await;
+        assert_eq!(built, "candidate");
+        assert_eq!(checks.load(Ordering::SeqCst), 0);
+        assert_eq!(cleanups.load(Ordering::SeqCst), 1);
         SuiteFixtureLock::acquire(&suite, &key).clear();
     }
 

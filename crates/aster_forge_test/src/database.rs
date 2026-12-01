@@ -61,6 +61,21 @@ pub(crate) async fn database_exists(admin_url: &str, name: &str) -> Result<bool,
     .map_err(|_| format!("timed out after {}s", budget.as_secs()))?
 }
 
+/// Whether `CREATE DATABASE` failed because the name already exists: `PostgreSQL` SQLSTATE
+/// `42P04`, or `MySQL` error 1007 ("database exists").
+pub(crate) fn is_duplicate_database(error: &sea_orm::DbErr) -> bool {
+    use sea_orm::{DbErr, RuntimeErr};
+    let (DbErr::Exec(RuntimeErr::SqlxError(error)) | DbErr::Query(RuntimeErr::SqlxError(error))) =
+        error
+    else {
+        return false;
+    };
+    error.as_database_error().is_some_and(|database| {
+        database.code().as_deref() == Some("42P04")
+            || database.message().contains("database exists")
+    })
+}
+
 /// Probe once under a total budget, including connection, query and pool shutdown.
 /// Dropping a timed-out probe also drops its owned connection/pool; no cleanup await can hold
 /// the fixture lock beyond that same deadline.

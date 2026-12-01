@@ -113,8 +113,15 @@ impl ContainerSpec {
     pub(crate) fn fingerprint(&self) -> String {
         stable_hash(
             format!(
-                "{LIFECYCLE_FORMAT}|{}:{}|ports={:?}|bind={SHARED_BIND_ADDRESS}|env={:?}|cmd={:?}|shm={:?}",
-                self.image, self.tag, self.ports, self.env, self.cmd, self.shm_size
+                "{LIFECYCLE_FORMAT}|{}:{}|platform={}|ports={:?}|bind={SHARED_BIND_ADDRESS}|env={:?}|cmd={:?}|shm={:?}",
+                self.image,
+                self.tag,
+                // A container of another requested architecture is a different contract.
+                default_platform().unwrap_or_default(),
+                self.ports,
+                self.env,
+                self.cmd,
+                self.shm_size
             )
             .as_bytes(),
         )
@@ -651,6 +658,7 @@ pub(crate) async fn exec_stdout(container: &str, cmd: &[&str]) -> String {
             container,
             ExecConfig {
                 attach_stdout: Some(true),
+                attach_stderr: Some(true),
                 cmd: Some(cmd.iter().map(|part| (*part).to_owned()).collect()),
                 ..ExecConfig::default()
             },
@@ -664,12 +672,27 @@ pub(crate) async fn exec_stdout(container: &str, cmd: &[&str]) -> String {
     else {
         panic!("exec should attach to its output");
     };
-    let mut stdout = Vec::new();
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     while let Some(chunk) = output.next().await {
-        if let LogOutput::StdOut { message } = chunk.expect("exec output should stream") {
-            stdout.extend_from_slice(&message);
+        match chunk.expect("exec output should stream") {
+            LogOutput::StdOut { message } => stdout.extend_from_slice(&message),
+            LogOutput::StdErr { message } => stderr.extend_from_slice(&message),
+            _ => {}
         }
     }
+    // Report a failed command with its own stderr instead of letting the caller misread an
+    // empty stdout.
+    let exit_code = docker
+        .inspect_exec(&exec.id)
+        .await
+        .expect("exec should be inspectable")
+        .exit_code;
+    assert_eq!(
+        exit_code,
+        Some(0),
+        "{cmd:?} failed in {container}: {}",
+        String::from_utf8_lossy(&stderr)
+    );
     String::from_utf8(stdout).expect("exec output should be UTF-8")
 }
 

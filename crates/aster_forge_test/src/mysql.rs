@@ -32,7 +32,7 @@ pub struct MysqlTestContainer {
     suite: TestContainerSuite,
     /// Stable server scope for fixture state: the shared slot or the dedicated container name.
     server: String,
-    service: &'static str,
+    service: String,
     stale_resources: Vec<String>,
     _container: Option<DedicatedContainer>,
     _lease: ContainerLease,
@@ -52,13 +52,16 @@ impl MysqlTestContainer {
     ///
     /// Panics when shared state, Docker, container startup, or readiness fails.
     pub async fn start(suite: &TestContainerSuite) -> Self {
-        let stale_resources = register_and_prune(suite, "mysql");
         let spec = mysql_spec();
         let shared = ensure_shared(suite.checkout(), &spec, probe_mysql).await;
+        // The registry is keyed by container instance: schemas recorded against a replaced
+        // container died with it and must never be handed out for dropping on its successor.
+        let service = format!("mysql-{}", &shared.id[..12.min(shared.id.len())]);
+        let stale_resources = register_and_prune(suite, &service);
         let server = shared_container_slot(suite.checkout(), &spec);
         Self::attach(
             suite,
-            "mysql",
+            service,
             &shared.ports,
             (server, shared.id, None),
             stale_resources,
@@ -79,7 +82,7 @@ impl MysqlTestContainer {
             start_dedicated(suite.checkout(), &mysql_spec(), probe_mysql).await;
         Self::attach(
             suite,
-            "mysql-dedicated",
+            "mysql-dedicated".to_owned(),
             &ports,
             (server, container.id().to_owned(), Some(container)),
             Vec::new(),
@@ -88,7 +91,7 @@ impl MysqlTestContainer {
 
     fn attach(
         suite: &TestContainerSuite,
-        service: &'static str,
+        service: String,
         ports: &PublishedPorts,
         (server, container_id, container): (String, String, Option<DedicatedContainer>),
         stale_resources: Vec<String>,
@@ -99,10 +102,10 @@ impl MysqlTestContainer {
             root_url,
             suite: suite.clone(),
             server,
+            _lease: ContainerLease::new(suite.clone(), service.clone()),
             service,
             stale_resources,
             _container: container,
-            _lease: ContainerLease::new(suite.clone(), service),
         }
     }
 
@@ -150,18 +153,25 @@ impl MysqlTestContainer {
                     crate::database::fixture_is_usable(&self.database_url(&resource)).await
                 },
                 build: || async move {
-                    self.create_shared_database(spec.resource).await;
-                    let connection = connect_with_retry(&self.database_url(spec.resource), "MySQL").await;
+                    self.create_shared_database_unlocked(spec.resource).await;
+                    let connection =
+                        connect_with_retry(&self.database_url(spec.resource), "MySQL").await;
                     initialize(connection.clone()).await;
-                    connection.close().await.expect("schema fixture connection should close");
+                    connection
+                        .close()
+                        .await
+                        .expect("schema fixture connection should close");
                     spec.resource.to_owned()
                 },
-                cleanup: |resource: String| async move { self.drop_shared_database(&resource).await },
+                cleanup: |resource: String| async move {
+                    self.drop_shared_database_unlocked(&resource).await;
+                },
             },
             |resource: String| async move {
                 crate::database::database_exists(&self.root_url, &resource).await
             },
-        ).await
+        )
+        .await
     }
 
     /// Returns the identity of the running server: its URL plus the Docker container id.
@@ -190,7 +200,7 @@ impl MysqlTestContainer {
 
     /// Registers a product-owned resource, such as a per-test database name.
     pub fn remember_resource(&self, resource: &str) {
-        let lock = ContainerStateLock::acquire(&self.suite, self.service);
+        let lock = ContainerStateLock::acquire(&self.suite, &self.service);
         let mut state = lock.load();
         state.remember_current_process_resource(resource);
         lock.save(&state);
@@ -198,7 +208,7 @@ impl MysqlTestContainer {
 
     /// Removes a resource after the product test harness cleaned it up.
     pub fn forget_resource(&self, resource: &str) {
-        let lock = ContainerStateLock::acquire(&self.suite, self.service);
+        let lock = ContainerStateLock::acquire(&self.suite, &self.service);
         let mut state = lock.load();
         state.forget_resource(std::process::id(), resource);
         lock.save(&state);
@@ -209,7 +219,7 @@ impl MysqlTestContainer {
         if resources.is_empty() {
             return;
         }
-        let lock = ContainerStateLock::acquire(&self.suite, self.service);
+        let lock = ContainerStateLock::acquire(&self.suite, &self.service);
         let mut state = lock.load();
         for resource in resources {
             state.forget_resource(std::process::id(), resource);
@@ -223,7 +233,7 @@ impl MysqlTestContainer {
     /// fingerprint-based invalidation and call [`Self::forget_shared_resource`] after dropping a
     /// superseded fixture.
     pub fn remember_shared_resource(&self, resource: &str) {
-        let lock = ContainerStateLock::acquire(&self.suite, self.service);
+        let lock = ContainerStateLock::acquire(&self.suite, &self.service);
         let mut state = lock.load();
         state.remember_shared_resource(resource);
         lock.save(&state);
@@ -231,7 +241,7 @@ impl MysqlTestContainer {
 
     /// Removes a suite-scoped product fixture after it was explicitly cleaned up.
     pub fn forget_shared_resource(&self, resource: &str) {
-        let lock = ContainerStateLock::acquire(&self.suite, self.service);
+        let lock = ContainerStateLock::acquire(&self.suite, &self.service);
         let mut state = lock.load();
         state.forget_shared_resource(resource);
         lock.save(&state);
@@ -247,14 +257,28 @@ impl MysqlTestContainer {
     /// Panics when the name is invalid or database creation, connection, or shutdown fails.
     pub async fn create_shared_database(&self, name: &str) {
         assert_valid_database_name(name);
+        // Serialize with template builds of the same name on this server.
+        let _record = crate::fixture::lock_server_resource(&self.suite, &self.server, name).await;
+        self.create_shared_database_unlocked(name).await;
+    }
+
+    /// Creates and registers a shared database without the server-resource lock; for template
+    /// builds that already hold it.
+    async fn create_shared_database_unlocked(&self, name: &str) {
+        assert_valid_database_name(name);
         self.remember_shared_resource(name);
 
         let root = connect_with_retry(&self.root_url, "MySQL").await;
-        root.execute_unprepared(&format!("CREATE DATABASE {}", quote_identifier(name)))
+        if let Err(error) = root
+            .execute_unprepared(&format!("CREATE DATABASE {}", quote_identifier(name)))
             .await
-            .unwrap_or_else(|error| {
-                panic!("failed to create shared MySQL test database {name}: {error}")
-            });
+        {
+            // A duplicate name belongs to someone else: never keep it registered for cleanup.
+            if crate::database::is_duplicate_database(&error) {
+                self.forget_shared_resource(name);
+            }
+            panic!("failed to create shared MySQL test database {name}: {error}");
+        }
         root.close().await.unwrap_or_else(|error| {
             panic!("failed to close MySQL shared database admin connection: {error}")
         });
@@ -266,6 +290,17 @@ impl MysqlTestContainer {
     ///
     /// Panics when the name is invalid or database cleanup, connection, or shutdown fails.
     pub async fn drop_shared_database(&self, name: &str) {
+        assert_valid_database_name(name);
+        // Revoke the name's fixture ownership in the same lock, so a stale record can never
+        // later authorize dropping a different database created under this name.
+        let record = crate::fixture::lock_server_resource(&self.suite, &self.server, name).await;
+        self.drop_shared_database_unlocked(name).await;
+        record.clear();
+    }
+
+    /// Drops a shared database and its registration without the server-resource lock; for
+    /// template cleanup that already holds it.
+    async fn drop_shared_database_unlocked(&self, name: &str) {
         assert_valid_database_name(name);
         let root = connect_with_retry(&self.root_url, "MySQL").await;
         root.execute_unprepared(&format!(
