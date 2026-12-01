@@ -440,14 +440,36 @@ fn platform_process_state(pid: u32) -> ProcessState {
 #[cfg(windows)]
 fn platform_process_state(pid: u32) -> ProcessState {
     // `tasklist` ships with every supported Windows version and exits successfully whether or
-    // not the PID exists; a CSV row quoting the PID means it is running.
-    let Ok(output) = std::process::Command::new("tasklist")
+    // not the PID exists; a CSV row quoting the PID means it is running. Callers may hold a
+    // cross-process lock, so a hung `tasklist` is killed after a bounded wait and reported as
+    // unknown, which keeps the registration.
+    const TASKLIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+    let Ok(mut child) = std::process::Command::new("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
     else {
         return ProcessState::Unknown;
     };
-    if !output.status.success() {
+    let deadline = std::time::Instant::now() + TASKLIST_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return ProcessState::Unknown;
+            }
+        }
+    };
+    let Ok(output) = child.wait_with_output() else {
+        return ProcessState::Unknown;
+    };
+    if !status.success() {
         return ProcessState::Unknown;
     }
     let stdout = String::from_utf8_lossy(&output.stdout);

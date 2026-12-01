@@ -6,10 +6,12 @@ use tokio::time::Instant;
 
 /// Polls `check` until it returns `true` or `timeout` elapses.
 ///
-/// Returns whether the condition was observed before the deadline. Each check runs with the
-/// remaining budget and a check is only started before the deadline. A check still pending at
-/// the deadline is cancelled, and a success observed at or after the deadline does not count,
-/// so a slow probe can never extend the wait or succeed late.
+/// Returns whether the condition was observed before the deadline. A check is only started and
+/// only polled before the deadline: when the deadline and the check become ready together, the
+/// deadline wins and the check is dropped without being polled again, and a success observed at
+/// or after the deadline does not count. Cancellation happens at await points, so a check that
+/// blocks the thread instead of yielding (for example `std::thread::sleep` or blocking I/O)
+/// still delays the return until it yields; its late result is then discarded.
 pub async fn wait_until<F, Fut>(timeout: Duration, interval: Duration, mut check: F) -> bool
 where
     F: FnMut() -> Fut,
@@ -17,10 +19,15 @@ where
 {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        // `timeout_at` polls the check before the timer, so a check that becomes ready after
-        // the deadline still returns `Ok`; the clock decides whether the success counts.
-        if let Ok(true) = tokio::time::timeout_at(deadline, check()).await {
-            return Instant::now() < deadline;
+        let outcome = tokio::select! {
+            biased;
+            () = tokio::time::sleep_until(deadline) => None,
+            ready = check() => Some(ready),
+        };
+        match outcome {
+            None => return false,
+            Some(true) => return Instant::now() < deadline,
+            Some(false) => {}
         }
         let now = Instant::now();
         if now >= deadline {
@@ -94,6 +101,34 @@ mod tests {
         .await;
         assert!(within, "a success inside the window counts");
         assert!(!wait_until(Duration::ZERO, Duration::from_millis(5), || async { true }).await);
+    }
+
+    #[tokio::test]
+    async fn wait_until_does_not_poll_a_check_once_the_deadline_is_ready() {
+        use std::sync::atomic::AtomicBool;
+        // The check's timer fires at (or just after) the wait deadline; the deadline must win
+        // and the check must never run past its await point.
+        let passed_await = Arc::new(AtomicBool::new(false));
+        let flag = passed_await.clone();
+        let window = Duration::from_millis(30);
+        let ready = wait_until(window, Duration::from_millis(5), move || {
+            let flag = flag.clone();
+            // Taken after `wait_until` fixed its deadline, so this wakes at the same timer tick
+            // as the deadline or later, never before it.
+            let check_deadline = tokio::time::Instant::now() + window;
+            async move {
+                tokio::time::sleep_until(check_deadline).await;
+                flag.store(true, Ordering::SeqCst);
+                true
+            }
+        })
+        .await;
+
+        assert!(!ready);
+        assert!(
+            !passed_await.load(Ordering::SeqCst),
+            "the check must not run past its await point after the deadline"
+        );
     }
 
     #[tokio::test]

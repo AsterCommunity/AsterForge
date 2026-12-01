@@ -25,6 +25,15 @@ use std::fs::File;
 use std::future::Future;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(any(
+    feature = "redis",
+    feature = "redis-native-tls",
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+use testcontainers::ImageExt;
 use testcontainers::bollard::Docker;
 use testcontainers::bollard::errors::Error as DockerError;
 use testcontainers::bollard::models::ContainerSummary;
@@ -40,30 +49,52 @@ use testcontainers::bollard::query_parameters::{
     feature = "mysql-native-tls"
 ))]
 use testcontainers::core::ContainerAsync;
+#[cfg(any(
+    feature = "redis",
+    feature = "redis-native-tls",
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
 use testcontainers::core::{ContainerRequest, IntoContainerPort};
-use testcontainers::{GenericImage, ImageExt, ReuseDirective, runners::AsyncRunner};
+use testcontainers::{GenericImage, runners::AsyncRunner};
+
+/// Builds a label key under the single namespace owned by `aster_forge_test`.
+///
+/// Docker label keys use the reverse-DNS prefix of the component that sets them. These labels
+/// belong to Forge's test infrastructure, and some of them act as selectors (`managed` in the
+/// documented cleanup command, the reclamation filters), so a component-scoped prefix keeps
+/// another product's or tool's `com.astercosm.*` labels from ever matching them.
+macro_rules! forge_test_label {
+    ($key:literal) => {
+        concat!("com.astercosm.forge.test.", $key)
+    };
+}
 
 /// Label marking a container as managed by `aster_forge_test`.
-pub(crate) const LABEL_MANAGED: &str = "com.astercosm.test.managed";
+pub(crate) const LABEL_MANAGED: &str = forge_test_label!("managed");
 /// Label holding the stable hash of the git common directory.
-pub(crate) const LABEL_REPOSITORY: &str = "com.astercosm.test.repository";
-const LABEL_REPOSITORY_NAME: &str = "com.astercosm.test.repository-name";
-const LABEL_CHECKOUT: &str = "com.astercosm.test.checkout";
-const LABEL_CHECKOUT_PATH: &str = "com.astercosm.test.checkout-path";
-const LABEL_BACKEND: &str = "com.astercosm.test.backend";
-const LABEL_FINGERPRINT: &str = "com.astercosm.test.fingerprint";
-const LABEL_LIFETIME: &str = "com.astercosm.test.lifetime";
-const LABEL_OWNER_UID: &str = "com.astercosm.test.owner-uid";
+pub(crate) const LABEL_REPOSITORY: &str = forge_test_label!("repository");
+const LABEL_REPOSITORY_NAME: &str = forge_test_label!("repository-name");
+const LABEL_CHECKOUT: &str = forge_test_label!("checkout");
+const LABEL_CHECKOUT_PATH: &str = forge_test_label!("checkout-path");
+const LABEL_BACKEND: &str = forge_test_label!("backend");
+const LABEL_FINGERPRINT: &str = forge_test_label!("fingerprint");
+const LABEL_LIFETIME: &str = forge_test_label!("lifetime");
+const LABEL_OWNER_UID: &str = forge_test_label!("owner-uid");
 /// Generation-independent slot of a shared container; keys its lifecycle lock and state.
-const LABEL_SLOT: &str = "com.astercosm.test.slot";
+const LABEL_SLOT: &str = forge_test_label!("slot");
+/// Partition of a shared container (for example the suite of a Mailpit mailbox).
+const LABEL_PARTITION: &str = forge_test_label!("partition");
 /// Name generation of a shared container within its slot.
-const LABEL_GENERATION: &str = "com.astercosm.test.generation";
+const LABEL_GENERATION: &str = forge_test_label!("generation");
 /// Hash of the lifecycle state directory that coordinates a container. Processes with another
 /// temp directory cannot see its lock or registrations, so they never reuse, reclaim, or remove
 /// it.
-const LABEL_STATE_DIR: &str = "com.astercosm.test.state-dir";
+const LABEL_STATE_DIR: &str = forge_test_label!("state-dir");
 /// Process owning a dedicated container; a live owner protects it from reclamation.
-const LABEL_OWNER_PID: &str = "com.astercosm.test.owner-pid";
+const LABEL_OWNER_PID: &str = forge_test_label!("owner-pid");
 
 /// Environment variable overriding the idle threshold in seconds (default 24 hours).
 pub(crate) const IDLE_TTL_ENV: &str = "ASTER_TEST_CONTAINER_IDLE_TTL_SECS";
@@ -81,7 +112,9 @@ const NEW_PROBE_WINDOW: Duration = Duration::from_mins(3);
 const PROBE_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5);
 const PORT_PUBLISH_WINDOW: Duration = Duration::from_secs(30);
 /// Part of every fingerprint; bump when naming, labels, or lifecycle state change shape.
-const LIFECYCLE_FORMAT: &str = "2";
+const LIFECYCLE_FORMAT: &str = "4";
+/// Interface shared containers publish on; part of every fingerprint.
+const SHARED_BIND_ADDRESS: &str = "127.0.0.1";
 
 /// Contract of one test container: image, published ports, environment, and command.
 #[derive(Debug, Clone)]
@@ -107,27 +140,26 @@ impl ContainerSpec {
     pub(crate) fn fingerprint(&self) -> String {
         stable_hash(
             format!(
-                "{LIFECYCLE_FORMAT}|{}:{}|ports={:?}|env={:?}|cmd={:?}|shm={:?}",
+                "{LIFECYCLE_FORMAT}|{}:{}|ports={:?}|bind={SHARED_BIND_ADDRESS}|env={:?}|cmd={:?}|shm={:?}",
                 self.image, self.tag, self.ports, self.env, self.cmd, self.shm_size
             )
             .as_bytes(),
         )
     }
 
-    /// Builds the request; `host_ports` pins host ports, otherwise Docker assigns them.
-    fn request(&self, host_ports: Option<&PublishedPorts>) -> ContainerRequest<GenericImage> {
-        let mut image = GenericImage::new(self.image, self.tag);
-        if host_ports.is_none() {
-            for port in &self.ports {
-                image = image.with_exposed_port(IntoContainerPort::tcp(*port));
-            }
-        }
-        let mut request = ContainerRequest::from(image);
-        if let Some(host_ports) = host_ports {
-            for (container_port, host_port) in &host_ports.0 {
-                request =
-                    request.with_mapped_port(*host_port, IntoContainerPort::tcp(*container_port));
-            }
+    /// Builds a testcontainers request for a dedicated container with pinned host ports.
+    #[cfg(any(
+        feature = "redis",
+        feature = "redis-native-tls",
+        feature = "postgres",
+        feature = "postgres-native-tls",
+        feature = "mysql",
+        feature = "mysql-native-tls"
+    ))]
+    fn request(&self, host_ports: &PublishedPorts) -> ContainerRequest<GenericImage> {
+        let mut request = ContainerRequest::from(GenericImage::new(self.image, self.tag));
+        for (container_port, host_port) in &host_ports.0 {
+            request = request.with_mapped_port(*host_port, IntoContainerPort::tcp(*container_port));
         }
         for (name, value) in &self.env {
             request = request.with_env_var(name, value);
@@ -209,6 +241,7 @@ fn labels(
         (LABEL_LIFETIME, lifetime.as_str().to_owned()),
         (LABEL_OWNER_UID, owner_uid()),
         (LABEL_STATE_DIR, state_dir_id()),
+        (LABEL_PARTITION, spec.partition.clone().unwrap_or_default()),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_owned(), value))
@@ -224,11 +257,14 @@ pub(crate) fn shared_container_slot(checkout: &CheckoutIdentity, spec: &Containe
         || spec.backend().to_owned(),
         |partition| format!("{}-{partition}", spec.backend()),
     );
+    // The state directory is the coordination domain: processes with another temp directory
+    // use other locks, so they also get their own containers instead of colliding on a name.
     format!(
-        "aster-test-{}-{}-{backend}-{}",
+        "aster-test-{}-{}-{backend}-{}-{}",
         checkout.repository_name(),
         &checkout.checkout()[..12],
-        &spec.fingerprint()[..12]
+        &spec.fingerprint()[..12],
+        &state_dir_id()[..8]
     )
 }
 
@@ -257,20 +293,124 @@ pub(crate) async fn ensure_shared<P, Fut>(
     checkout: &CheckoutIdentity,
     spec: &ContainerSpec,
     probe: P,
-) -> PublishedPorts
+) -> SharedContainer
 where
     P: Fn(PublishedPorts) -> Fut,
     Fut: Future<Output = bool>,
 {
     ensure_shared_with(checkout, spec, probe, idle_ttl(), |request| async move {
-        // Reused containers survive the handle; the lifecycle state owns them from here on.
-        request
-            .start()
-            .await
-            .map(drop)
-            .map_err(|error| error.to_string())
+        create_shared_container(&docker_client(), &request).await
     })
     .await
+}
+
+/// A healthy shared container: its published ports and Docker container id.
+///
+/// The id distinguishes a replaced container even when its host ports happen to be reused.
+pub(crate) struct SharedContainer {
+    pub(crate) ports: PublishedPorts,
+    #[cfg_attr(
+        not(any(
+            feature = "postgres",
+            feature = "postgres-native-tls",
+            feature = "mysql",
+            feature = "mysql-native-tls"
+        )),
+        expect(
+            dead_code,
+            reason = "only database containers use the id, as part of their fixture identity"
+        )
+    )]
+    pub(crate) id: String,
+}
+
+/// Everything needed to create one shared container under one generation name.
+pub(crate) struct SharedCreate {
+    pub(crate) name: String,
+    pub(crate) spec: ContainerSpec,
+    pub(crate) labels: Vec<(String, String)>,
+}
+
+/// Creates and starts a shared container through the Docker API.
+///
+/// testcontainers publishes ports on every interface, and these containers (some without
+/// authentication) outlive the test process, so each port is bound explicitly to
+/// `127.0.0.1` on a reserved host port. The fixed port also survives a stop and an in-place
+/// restart, so registered users keep a valid endpoint.
+///
+/// # Errors
+///
+/// Returns the Docker error text when the image, create, or start step fails; the caller
+/// removes a half-created container and moves to a new generation.
+pub(crate) async fn create_shared_container(
+    docker: &Docker,
+    request: &SharedCreate,
+) -> Result<(), String> {
+    use testcontainers::bollard::models::{ContainerCreateBody, HostConfig, PortBinding};
+    use testcontainers::bollard::query_parameters::CreateContainerOptionsBuilder;
+    let spec = &request.spec;
+    let image = format!("{}:{}", spec.image, spec.tag);
+    if docker.inspect_image(&image).await.is_err() {
+        drop(
+            GenericImage::new(spec.image, spec.tag)
+                .pull_image()
+                .await
+                .map_err(|error| format!("failed to pull {image}: {error}"))?,
+        );
+    }
+    let port_bindings = spec
+        .ports
+        .iter()
+        .map(|port| {
+            (
+                format!("{port}/tcp"),
+                Some(vec![PortBinding {
+                    host_ip: Some(SHARED_BIND_ADDRESS.to_owned()),
+                    host_port: Some(reserve_loopback_port().to_string()),
+                }]),
+            )
+        })
+        .collect();
+    let body = ContainerCreateBody {
+        image: Some(image),
+        env: Some(
+            spec.env
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect(),
+        ),
+        cmd: (!spec.cmd.is_empty()).then(|| spec.cmd.clone()),
+        labels: Some(request.labels.iter().cloned().collect()),
+        exposed_ports: Some(
+            spec.ports
+                .iter()
+                .map(|port| format!("{port}/tcp"))
+                .collect(),
+        ),
+        host_config: Some(HostConfig {
+            port_bindings: Some(port_bindings),
+            shm_size: spec
+                .shm_size
+                .map(|bytes| i64::try_from(bytes).unwrap_or(i64::MAX)),
+            ..HostConfig::default()
+        }),
+        ..ContainerCreateBody::default()
+    };
+    docker
+        .create_container(
+            Some(
+                CreateContainerOptionsBuilder::new()
+                    .name(&request.name)
+                    .build(),
+            ),
+            body,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    docker
+        .start_container(&request.name, None)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// [`ensure_shared`] with an injectable create step, so tests can simulate Docker failures.
@@ -285,11 +425,11 @@ pub(crate) async fn ensure_shared_with<P, Fut, C, CFut>(
     probe: P,
     idle_ttl: Duration,
     create: C,
-) -> PublishedPorts
+) -> SharedContainer
 where
     P: Fn(PublishedPorts) -> Fut,
     Fut: Future<Output = bool>,
-    C: Fn(ContainerRequest<GenericImage>) -> CFut,
+    C: Fn(SharedCreate) -> CFut,
     CFut: Future<Output = Result<(), String>>,
 {
     let slot = shared_container_slot(checkout, spec);
@@ -323,29 +463,25 @@ where
     }
 
     let name = generation_name(&slot, state.generation);
-    if let Some(ports) = reusable_ports(&docker, checkout, spec, &name, &probe, &state).await {
+    if let Some(container) = reusable_ports(&docker, checkout, spec, &name, &probe, &state).await {
         // Register only once the endpoint is healthy: the lock protects a starting process,
         // the PID record protects a process that holds an endpoint.
         state.register(std::process::id(), unix_now());
         lock.save(&state);
-        return ports;
+        return container;
     }
 
     let mut failures = Vec::new();
     for _ in 0..MAX_CREATE_GENERATIONS {
         let name = generation_name(&slot, state.generation);
-        let mut request = spec
-            .request(None)
-            .with_container_name(&name)
-            .with_reuse(ReuseDirective::Always);
-        for (key, value) in labels(checkout, spec, Lifetime::Shared) {
-            request = request.with_label(key, value);
-        }
-        // Docker's `name` filter matches substrings, so testcontainers' reuse lookup for
-        // `{slot}` could also match `{slot}-g1`; the generation label makes it exact.
-        request = request
-            .with_label(LABEL_SLOT, &slot)
-            .with_label(LABEL_GENERATION, state.generation.to_string());
+        let mut labels = labels(checkout, spec, Lifetime::Shared);
+        labels.push((LABEL_SLOT.to_owned(), slot.clone()));
+        labels.push((LABEL_GENERATION.to_owned(), state.generation.to_string()));
+        let request = SharedCreate {
+            name: name.clone(),
+            spec: spec.clone(),
+            labels,
+        };
         match create(request).await {
             Ok(()) => {
                 let ports = wait_for_published_ports(&docker, &name, spec).await;
@@ -354,10 +490,14 @@ where
                     "shared test container {name} did not pass its readiness probe within {}s",
                     NEW_PROBE_WINDOW.as_secs()
                 );
+                let id = inspect_existing(&docker, &name)
+                    .await
+                    .and_then(|inspected| inspected.id)
+                    .unwrap_or_else(|| panic!("shared test container {name} vanished after start"));
                 tracing::info!(container = %name, "created shared test container");
                 state.register(std::process::id(), unix_now());
                 lock.save(&state);
-                return ports;
+                return SharedContainer { ports, id };
             }
             Err(error) => {
                 tracing::warn!(
@@ -427,7 +567,7 @@ where
                 .map(|port| (*port, reserve_loopback_port()))
                 .collect(),
         );
-        let mut request = spec.request(Some(&ports)).with_container_name(&name);
+        let mut request = spec.request(&ports).with_container_name(&name);
         for (key, value) in labels(checkout, spec, Lifetime::Dedicated) {
             request = request.with_label(key, value);
         }
@@ -497,23 +637,31 @@ async fn reusable_ports<P, Fut>(
     name: &str,
     probe: &P,
     state: &LifecycleState,
-) -> Option<PublishedPorts>
+) -> Option<SharedContainer>
 where
     P: Fn(PublishedPorts) -> Fut,
     Fut: Future<Output = bool>,
 {
     let inspected = inspect_owned(docker, checkout, spec, name).await?;
+    let id = inspected.id.clone().unwrap_or_else(|| name.to_owned());
+    let health = healthy_ports(&inspected, spec, probe).await;
+    // Liveness is evaluated after the (up to 20s) probe, so a user that exited meanwhile no
+    // longer blocks recovery; running or unknown users still do.
     let users = state.live_processes();
-    let reason = match healthy_ports(&inspected, spec, probe).await {
-        Health::Healthy(ports) => return Some(ports),
+    let reason = match health {
+        Health::Healthy(ports) => return Some(SharedContainer { ports, id }),
         Health::Unusable(reason) if !users.is_empty() => {
             // Never delete under registered users; a restart in place is the only repair.
             tracing::warn!(container = %name, reason, ?users, "restarting unusable shared test container in place");
+            // Shared containers bind fixed host ports, so registered users' endpoints stay valid
+            // across a restart; a container that comes back on other ports is not reused.
+            let configured = configured_ports(&inspected, spec);
             if docker.start_container(name, None).await.is_ok()
                 && let Some(ports) = wait_for_published_ports_within(docker, name, spec).await
+                && configured.as_ref() == Some(&ports)
                 && probe_until(probe, &ports, NEW_PROBE_WINDOW).await
             {
-                return Some(ports);
+                return Some(SharedContainer { ports, id });
             }
             panic!(
                 "shared test container {name} is unusable ({reason}) and could not be restarted, \
@@ -533,8 +681,7 @@ where
     };
     tracing::warn!(container = %name, reason, "recreating unusable shared test container");
     // Remove the verified container by id: the name may have been reassigned meanwhile.
-    let id = inspected.id.as_deref().unwrap_or(name);
-    remove_container(docker, id)
+    remove_container(docker, &id)
         .await
         .unwrap_or_else(|error| panic!("failed to remove unusable test container {name}: {error}"));
     None
@@ -671,6 +818,28 @@ async fn inspect_owned(
     Some(inspected)
 }
 
+/// Host ports a container was created with (`HostConfig.PortBindings`), available even while
+/// it is stopped. `None` when any binding leaves the host port to Docker.
+fn configured_ports(
+    inspected: &testcontainers::bollard::models::ContainerInspectResponse,
+    spec: &ContainerSpec,
+) -> Option<PublishedPorts> {
+    let bindings = inspected.host_config.as_ref()?.port_bindings.as_ref()?;
+    spec.ports
+        .iter()
+        .map(|port| {
+            let host_port = bindings
+                .get(&format!("{port}/tcp"))?
+                .as_ref()?
+                .iter()
+                .find_map(|binding| binding.host_port.as_deref()?.parse::<u16>().ok())
+                .filter(|host_port| *host_port != 0)?;
+            Some((*port, host_port))
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(PublishedPorts)
+}
+
 fn inspected_ports(
     inspected: &testcontainers::bollard::models::ContainerInspectResponse,
     spec: &ContainerSpec,
@@ -753,6 +922,7 @@ struct Candidate {
     slot: String,
     checkout: Option<String>,
     fingerprint: Option<String>,
+    partition: Option<String>,
     lifetime: Option<String>,
     owner_pid: Option<u32>,
     created_unix_secs: Option<u64>,
@@ -774,6 +944,9 @@ impl Candidate {
             slot,
             checkout: labels.remove(LABEL_CHECKOUT),
             fingerprint: labels.remove(LABEL_FINGERPRINT),
+            partition: labels
+                .remove(LABEL_PARTITION)
+                .filter(|partition| !partition.is_empty()),
             lifetime: labels.remove(LABEL_LIFETIME),
             owner_pid: labels
                 .remove(LABEL_OWNER_PID)
@@ -793,7 +966,7 @@ impl Candidate {
 fn reclaim_reason(
     candidate: &Candidate,
     checkout: &CheckoutIdentity,
-    fingerprint: &str,
+    (fingerprint, partition): (&str, &str),
     state: Option<&LifecycleState>,
     now: u64,
     idle_ttl: Duration,
@@ -804,8 +977,11 @@ fn reclaim_reason(
     {
         return None;
     }
+    // Partitions (for example per-suite Mailpit mailboxes) are separate slots: an old-contract
+    // container of another partition only ages out.
     if candidate.lifetime.as_deref() == Some(Lifetime::Shared.as_str())
         && candidate.checkout.as_deref() == Some(checkout.checkout())
+        && candidate.partition.as_deref().unwrap_or_default() == partition
         && candidate.fingerprint.as_deref() != Some(fingerprint)
     {
         return Some(ReclaimReason::SupersededFingerprint);
@@ -889,10 +1065,25 @@ async fn reclaim_stale(
             // Unknown users: keep the container rather than guess.
             LoadedState::Corrupt => continue,
         };
+        // The list was taken before the lock; the slot may have moved to a newer generation
+        // since. An older generation is abandoned and goes without touching the slot's state,
+        // which describes the current generation.
+        let current = generation_name(
+            &candidate.slot,
+            state.as_ref().map_or(0, |state| state.generation),
+        );
+        if candidate.name != current {
+            if let Err(error) = remove_container(docker, &candidate.id).await {
+                tracing::warn!(container = %candidate.name, %error, "failed to reclaim abandoned test container generation");
+            } else {
+                tracing::info!(container = %candidate.name, reason = ?ReclaimReason::AbandonedGeneration, "reclaimed test container");
+            }
+            continue;
+        }
         let Some(reason) = reclaim_reason(
             &candidate,
             checkout,
-            &fingerprint,
+            (&fingerprint, spec.partition.as_deref().unwrap_or_default()),
             state.as_ref(),
             now,
             idle_ttl,
@@ -941,8 +1132,13 @@ fn is_not_found(error: &DockerError) -> bool {
     )
 }
 
-/// Connects exactly as testcontainers 0.28 does without a properties file, so lifecycle
-/// inspection and the container creation it guards always talk to the same daemon.
+/// Connects exactly as testcontainers 0.28 does without its `properties-config` feature, so
+/// lifecycle inspection and dedicated-container creation always talk to the same daemon.
+///
+/// This mirrors only that resolution order. If a crate in the dependency graph ever enables
+/// `properties-config`, testcontainers would also honour `tc.host` from
+/// `~/.testcontainers.properties`; this client must then switch to the client testcontainers
+/// itself resolves so the two paths keep sharing one configuration.
 ///
 /// The host is `DOCKER_HOST`, then the standard and rootless Unix sockets. `https` hosts use
 /// TLS; `tcp`/`http` hosts use TLS only when `DOCKER_TLS_VERIFY` is `1` (any other value means
@@ -1009,14 +1205,6 @@ fn default_docker_socket() -> Option<String> {
     .map(|path| format!("unix://{}", path.display()))
 }
 
-#[cfg(any(
-    feature = "redis",
-    feature = "redis-native-tls",
-    feature = "postgres",
-    feature = "postgres-native-tls",
-    feature = "mysql",
-    feature = "mysql-native-tls"
-))]
 fn reserve_loopback_port() -> u16 {
     std::net::TcpListener::bind(("127.0.0.1", 0))
         .and_then(|listener| listener.local_addr())
@@ -1184,6 +1372,8 @@ impl LifecycleDirectory {
         }
     }
 
+    /// Replaces a state file atomically: a writer killed midway never leaves a truncated file
+    /// that a later reader would mistake for missing state.
     fn write(&self, file_name: &str, bytes: &[u8]) -> std::io::Result<()> {
         #[cfg(unix)]
         {
@@ -1191,7 +1381,26 @@ impl LifecycleDirectory {
         }
         #[cfg(not(unix))]
         {
-            std::fs::write(self.path.join(file_name), bytes)
+            use std::io::Write;
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let temporary = self.path.join(format!(
+                "{file_name}.tmp-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            let mut file = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&temporary)?;
+            let written = file.write_all(bytes).and_then(|()| file.sync_all());
+            drop(file);
+            // `std::fs::rename` replaces an existing destination on Windows.
+            let result =
+                written.and_then(|()| std::fs::rename(&temporary, self.path.join(file_name)));
+            if result.is_err() {
+                let _ = std::fs::remove_file(&temporary);
+            }
+            result
         }
     }
 
@@ -1309,6 +1518,7 @@ mod tests {
             slot: "aster-test-candidate".to_owned(),
             checkout: Some(checkout.to_owned()),
             fingerprint: Some(fingerprint.to_owned()),
+            partition: None,
             lifetime: Some(lifetime.to_owned()),
             owner_pid: None,
             created_unix_secs: Some(created),
@@ -1325,9 +1535,15 @@ mod tests {
     }
 
     fn decide(candidate: &Candidate, state: Option<&LifecycleState>) -> Option<ReclaimReason> {
-        reclaim_reason(candidate, &checkout(), "current", state, NOW, TTL, |pid| {
-            pid == 7
-        })
+        reclaim_reason(
+            candidate,
+            &checkout(),
+            ("current", ""),
+            state,
+            NOW,
+            TTL,
+            |pid| pid == 7,
+        )
     }
 
     #[test]
@@ -1422,8 +1638,9 @@ mod tests {
         assert_eq!(
             name,
             format!(
-                "aster-test-forge-lifecycle-test-fedcba987654-redis-{}",
-                &base.fingerprint()[..12]
+                "aster-test-forge-lifecycle-test-fedcba987654-redis-{}-{}",
+                &base.fingerprint()[..12],
+                &super::state_dir_id()[..8]
             )
         );
         assert_eq!(generation_name(&name, 0), name);
@@ -1438,8 +1655,9 @@ mod tests {
         assert_eq!(
             shared_container_slot(&checkout(), &partitioned),
             format!(
-                "aster-test-forge-lifecycle-test-fedcba987654-redis-suite-a-{}",
-                &base.fingerprint()[..12]
+                "aster-test-forge-lifecycle-test-fedcba987654-redis-suite-a-{}-{}",
+                &base.fingerprint()[..12],
+                &super::state_dir_id()[..8]
             )
         );
     }
@@ -1583,13 +1801,17 @@ mod docker_tests {
 
     /// Creates a labeled container from the Redis image without publishing any port.
     async fn plant(name: &str, labels: &[(&str, String)], started: bool) -> String {
-        drop(
-            GenericImage::new("redis", "7-alpine")
-                .pull_image()
-                .await
-                .expect("Redis image should be available"),
-        );
         let docker = docker_client();
+        // Pull only when missing, like the production create path: a registry hiccup must not
+        // fail a test whose image is already local.
+        if docker.inspect_image("redis:7-alpine").await.is_err() {
+            drop(
+                GenericImage::new("redis", "7-alpine")
+                    .pull_image()
+                    .await
+                    .expect("Redis image should be available"),
+            );
+        }
         let labels = labels
             .iter()
             .map(|(key, value)| ((*key).to_owned(), value.clone()))
@@ -1793,10 +2015,7 @@ mod docker_tests {
             crate::redis::probe_redis_ports,
             super::DEFAULT_IDLE_TTL,
             |request| {
-                let name = request
-                    .container_name()
-                    .clone()
-                    .expect("shared request is named");
+                let name = request.name.clone();
                 let first = {
                     let mut attempts = attempts.lock().unwrap();
                     attempts.push(name.clone());
@@ -1810,11 +2029,7 @@ mod docker_tests {
                             "endpoint with name {name} already exists in network bridge"
                         ))
                     } else {
-                        request
-                            .start()
-                            .await
-                            .map(drop)
-                            .map_err(|error| error.to_string())
+                        super::create_shared_container(&docker_client(), &request).await
                     }
                 }
             },
@@ -1839,7 +2054,7 @@ mod docker_tests {
         let reused = RedisTestContainer::start(&suite).await;
         assert_eq!(
             reused.url(),
-            format!("redis://127.0.0.1:{}/0", ports.host_port(6379))
+            format!("redis://127.0.0.1:{}/0", ports.ports.host_port(6379))
         );
         assert_eq!(
             container_id(&generation_name(&slot, 1)).await,
@@ -1920,21 +2135,18 @@ mod docker_tests {
 
         // Inject the default threshold: a developer's ASTER_TEST_CONTAINER_IDLE_TTL_SECS must not
         // change what this test expects.
-        let ports = ensure_shared_with(
-            &checkout,
-            &redis_spec(),
-            crate::redis::probe_redis_ports,
-            super::DEFAULT_IDLE_TTL,
-            |request| async move {
-                request
-                    .start()
-                    .await
-                    .map(drop)
-                    .map_err(|error| error.to_string())
-            },
-        )
-        .await;
-        assert!(crate::redis::probe_redis_ports(ports).await);
+        let ports =
+            ensure_shared_with(
+                &checkout,
+                &redis_spec(),
+                crate::redis::probe_redis_ports,
+                super::DEFAULT_IDLE_TTL,
+                |request| async move {
+                    super::create_shared_container(&docker_client(), &request).await
+                },
+            )
+            .await;
+        assert!(crate::redis::probe_redis_ports(ports.ports).await);
         drop(held);
 
         assert_eq!(

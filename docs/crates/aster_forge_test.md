@@ -134,7 +134,7 @@ PostgreSQL、MySQL、Redis 在每个 checkout 只有一个共享的可复用容�
 - **checkout 与 repository**：checkout 是当前工作目录向上最近的含 `Cargo.lock` 的目录，所以同一 Cargo workspace 的所有 package 共享容器（Cargo 在各自 package 目录运行测试二进制，旧实现因此按 crate 各起一个）。repository 是 git common dir，同一 clone 的所有 worktree 相同；没有 git 时退回 checkout。并行 worktree 仍各自持有独立容器。
 - **容器名**：`aster-test-{repository-name}-{checkout 前 12 位}-{backend}-{fingerprint 前 12 位}`，必要时追加 `-g{generation}`（见下文）。fingerprint 是镜像、端口、环境变量、命令与 shm 大小的稳定哈希（FNV-1a，不依赖 `DefaultHasher`），容器契约变化即选择新容器。
 - **数据保留**：容器数据在运行之间保留，测试 key / 数据库名必须带进程唯一前缀（例如 pid + 自增计数）。同一 checkout 的不同 suite 共享服务器，物理资源名要在 checkout 内唯一。
-- **schema template 按服务器加锁**：`ensure_schema_template()` 的锁与状态按“服务器 + 物理库名”划分（共享容器用稳定的槽位名，独占容器用容器名），不按 suite 划分，所以端口变化不会产生新状态，共享与独占服务器互不失效。状态记录拥有者 `suite/fixture`；另一个 suite 或 fixture 用同一物理库名时直接报冲突（panic），不会先清理再重建而删掉别人的模板。同一 suite/fixture 改用新的物理库名时，旧库（仍归该拥有者时）在同一服务器上被删除。直接使用 `SuiteFixtureLock` 的产品自行保证资源名唯一。
+- **schema template 按服务器加锁**：`ensure_schema_template()` 的锁与状态按“服务器 + 物理库名”划分（共享容器用稳定的槽位名，独占容器用容器名），不按 suite 划分，所以端口变化不会产生新状态，共享与独占服务器互不失效。状态记录拥有者 `suite/fixture` 与服务器身份（URL 加 Docker 容器 ID，容器被替换后即使端口复用也会变化，旧实例的拥有者记录随之失效）；建库前先在物理锁内发布“构建中”的拥有者记录，构建被取消后原拥有者可以重试，其他 fixture 仍得到冲突；另一个 suite 或 fixture 用同一物理库名时直接报冲突（panic），不会先清理再重建而删掉别人的模板。同一 suite/fixture 改用新的物理库名时，先在新名称上确立模板（被其他拥有者拒绝时不动旧模板），再删除仍有状态且归该拥有者的旧库。直接使用 `SuiteFixtureLock` 的产品自行保证资源名唯一。
 - **Mailpit 按 suite 共享**：`clear_messages()` / `message_count()` 作用于整个邮箱，因此每个 suite 有自己的 Mailpit 容器（槽位名包含 suite 名前缀加完整名称哈希，长度有界；fingerprint 不变，彼此不会被当作过期契约回收）。同一 suite 内的测试仍共享邮箱。
 - 容器镜像 tag 固定（redis:7-alpine、postgres:16、mysql:8.4、axllent/mailpit:v1.21.8），升级 tag 是有意识的变更，也会改变 fingerprint。
 - PostgreSQL 容器配置 1 GiB `/dev/shm`，避免 GitHub-hosted Docker 的 64 MiB 默认值在长时间并行数据库测试中耗尽 dynamic shared memory。
@@ -164,7 +164,7 @@ Docker label 创建后不可修改，所以“最后使用时间”不写在 lab
    - 不存在：创建。
    - 未运行或缺少任一端口映射（例如 issue 中的 `PortNotExposed`）：没有存活（或无法确认）的登记进程时，按已核验的容器 ID 强制删除后重建，不再 panic；有登记进程时绝不删除，先原地 `docker start` 并等待端口与探针，恢复则复用，否则 panic 并列出这些 PID。
    - 运行中且端口齐全：在 20 秒窗口内重复执行服务探针（PostgreSQL/MySQL 建连 + `SELECT 1`，Redis `PING`，Mailpit 完成 SMTP `220` 问候与 `QUIT`/`221` 交互并检查 HTTP API）。所有等待都受绝对截止时间约束：只在截止前发起检查，截止时仍未返回的探针会被取消；截止时或之后才观察到的成功不算数（`timeout_at` 会先轮询内部 future，所以由时钟判定）。通过则复用；不通过且没有其他存活进程登记时删除重建；有存活进程登记时（包括当前进程：它的较早句柄可能仍持有端点）panic 并列出这些 PID，绝不在正在使用者脚下删除容器。
-4. **创建**：通过 testcontainers 以 `ReuseDirective::Always`、统一 label 和槽位名创建，等待 Docker 发布端口，再在 3 分钟窗口内等待探针通过。创建与就绪都在锁内完成，所以其他进程只会看到已就绪的容器，旧实现中的“名称冲突重试”不再需要。
+4. **创建**：直接通过 Docker API 以统一 label 和槽位名创建（镜像缺失时经 testcontainers 拉取），每个端口显式绑定到 `127.0.0.1` 上预留的固定 host 端口：testcontainers 会在所有网卡上发布端口，而这些容器（部分无认证）在测试退出后仍然存在。固定端口也让原地重启后端口不变。随后等待 Docker 发布端口，再在 3 分钟窗口内等待探针通过。创建与就绪都在锁内完成，所以其他进程只会看到已就绪的容器，旧实现中的“名称冲突重试”不再需要。
 
 生命周期使用的 Docker 客户端与 testcontainers 0.28 的连接规则一致：`DOCKER_HOST`，否则标准与 rootless Unix socket；`https` 使用 TLS，`tcp`/`http` 仅在 `DOCKER_TLS_VERIFY=1` 时使用 TLS（其他值为明文），证书来自 `DOCKER_CERT_PATH`。
 
@@ -172,33 +172,36 @@ Docker label 创建后不可修改，所以“最后使用时间”不写在 lab
 
 ### 统一 label 与手动清理
 
+label 统一放在 `com.astercosm.forge.test.` 前缀下：按 Docker 的反向域名约定由设置者所在组件（Forge 的测试基础设施）拥有。其中 `managed` 等 label 用作清理与回收的选择器，组件级前缀保证其他产品或工具自己的 `com.astercosm.*` label 不会被误匹配。
+
 所有由本 crate 创建的容器（共享与独占）都带有以下 label：
 
 | label | 含义 |
 | --- | --- |
-| `com.astercosm.test.managed=true` | 由 `aster_forge_test` 管理 |
-| `com.astercosm.test.repository` | git common dir 的稳定哈希 |
-| `com.astercosm.test.repository-name` | 仓库目录名（容器名前缀） |
-| `com.astercosm.test.checkout` / `checkout-path` | checkout 根目录哈希与路径 |
-| `com.astercosm.test.backend` | `postgres` / `mysql` / `redis` / `mailpit` |
-| `com.astercosm.test.fingerprint` | 容器契约哈希 |
-| `com.astercosm.test.lifetime` | `shared` 或 `dedicated` |
-| `com.astercosm.test.owner-uid` | 创建者的有效 UID |
-| `com.astercosm.test.slot` | 共享容器的槽位（锁与状态文件名，不含 generation） |
-| `com.astercosm.test.owner-pid` | 独占容器的所有者进程；存活时保护该容器不被回收 |
-| `com.astercosm.test.generation` | 共享容器在槽位内的名称 generation（让 testcontainers 的复用查找精确匹配，Docker 的 `name` 过滤是子串匹配） |
-| `com.astercosm.test.state-dir` | 协调该容器的 lifecycle 状态目录哈希；临时目录不同的进程看不到彼此的锁与登记，因此不会复用、回收或删除对方的容器 |
+| `com.astercosm.forge.test.managed=true` | 由 `aster_forge_test` 管理 |
+| `com.astercosm.forge.test.repository` | git common dir 的稳定哈希 |
+| `com.astercosm.forge.test.repository-name` | 仓库目录名（容器名前缀） |
+| `com.astercosm.forge.test.checkout` / `checkout-path` | checkout 根目录哈希与路径 |
+| `com.astercosm.forge.test.backend` | `postgres` / `mysql` / `redis` / `mailpit` |
+| `com.astercosm.forge.test.fingerprint` | 容器契约哈希 |
+| `com.astercosm.forge.test.lifetime` | `shared` 或 `dedicated` |
+| `com.astercosm.forge.test.owner-uid` | 创建者的有效 UID |
+| `com.astercosm.forge.test.slot` | 共享容器的槽位（锁与状态文件名，不含 generation） |
+| `com.astercosm.forge.test.owner-pid` | 独占容器的所有者进程；存活时保护该容器不被回收 |
+| `com.astercosm.forge.test.generation` | 共享容器在槽位内的名称 generation（Docker 的 `name` 过滤是子串匹配，`{slot}` 会匹配 `{slot}-g1`，按 label 区分代际） |
+| `com.astercosm.forge.test.partition` | 共享容器的分区（Mailpit 为 suite 名前缀加哈希；其他后端为空），fingerprint 替代只在同一分区内判断 |
+| `com.astercosm.forge.test.state-dir` | 协调该容器的 lifecycle 状态目录哈希；临时目录不同的进程看不到彼此的锁与登记，因此不会复用、回收或删除对方的容器 |
 
 手动删除本机所有由本 crate 创建的测试容器及其匿名 volume（会打断正在运行的测试）：
 
 ```bash
-docker rm -fv $(docker ps -aq --filter label=com.astercosm.test.managed=true)
+docker rm -fv $(docker ps -aq --filter label=com.astercosm.forge.test.managed=true)
 ```
 
-只清理某个仓库（含其全部 worktree）时追加 `--filter label=com.astercosm.test.repository=<hash>`；先用 `docker ps -a --filter label=com.astercosm.test.managed=true --format '{{.Names}} {{.Label "com.astercosm.test.repository"}} {{.Label "com.astercosm.test.checkout-path"}}'` 查出哈希。不要按 `repository-name` 过滤：同名目录的两个独立 clone 会被一起删除。`0.1.0-alpha.6` 之前版本创建的 `aster-test-*` 容器没有这些 label，自动回收不会触碰它们。新版本容器也以 `aster-test-` 开头，所以不能只按名称删除；确认没有旧版本测试在运行后，只删除名称匹配且**没有** `managed` label 的容器：
+只清理某个仓库（含其全部 worktree）时追加 `--filter label=com.astercosm.forge.test.repository=<hash>`；先用 `docker ps -a --filter label=com.astercosm.forge.test.managed=true --format '{{.Names}} {{.Label "com.astercosm.forge.test.repository"}} {{.Label "com.astercosm.forge.test.checkout-path"}}'` 查出哈希。不要按 `repository-name` 过滤：同名目录的两个独立 clone 会被一起删除。`0.1.0-alpha.6` 之前版本创建的 `aster-test-*` 容器没有这些 label，自动回收不会触碰它们。新版本容器也以 `aster-test-` 开头，所以不能只按名称删除；确认没有旧版本测试在运行后，只删除名称匹配且**没有** `managed` label 的容器：
 
 ```bash
-docker ps -a --filter name=^aster-test- --format '{{.ID}} {{.Label "com.astercosm.test.managed"}}' | awk '$2 == "" {print $1}' | xargs docker rm -fv
+docker ps -a --filter name=^aster-test- --format '{{.ID}} {{.Label "com.astercosm.forge.test.managed"}}' | awk '$2 == "" {print $1}' | xargs docker rm -fv
 ```
 
 ## 状态机与错误边界

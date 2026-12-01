@@ -68,7 +68,8 @@ impl SmtpTestContainer {
                         .is_ok_and(|response| response.status().is_success())
             }
         })
-        .await;
+        .await
+        .ports;
 
         Self {
             smtp_address: smtp_address(&ports),
@@ -212,6 +213,10 @@ fn read_reply_line(
 ) -> Option<String> {
     loop {
         if let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+            // The limit covers the whole line, including one that arrives in a single read.
+            if end + 1 > MAX_REPLY_LINE_BYTES {
+                return None;
+            }
             let line = pending.drain(..=end).collect::<Vec<_>>();
             return String::from_utf8(line).ok();
         }
@@ -230,11 +235,18 @@ fn read_reply_line(
 /// Classifies one reply line for `code`: `Some(true)` for the final line (`220 ...` or a bare
 /// `220`), `Some(false)` for a continuation (`220-...`), and `None` for anything else.
 fn smtp_reply_line(line: &str, code: &str) -> Option<bool> {
+    let line = line
+        .strip_suffix("\r\n")
+        .or_else(|| line.strip_suffix('\n'))
+        .unwrap_or(line);
     let rest = line.strip_prefix(code)?;
-    match rest.as_bytes().first() {
-        Some(b'-') => Some(false),
-        Some(b' ' | b'\r' | b'\n') | None => Some(true),
-        Some(_) => None,
+    if rest.is_empty() {
+        return Some(true);
+    }
+    match rest.as_bytes()[0] {
+        b'-' => Some(false),
+        b' ' => Some(true),
+        _ => None,
     }
 }
 
@@ -272,6 +284,16 @@ mod tests {
     }
 
     #[test]
+    fn smtp_probe_rejects_an_oversized_reply_line() {
+        let address = fake_server(|mut stream| {
+            // A 530-byte final line delivered at once must still hit the 512-byte limit.
+            let line = format!("220 {}\r\n", "x".repeat(524));
+            let _ = stream.write_all(line.as_bytes());
+        });
+        assert!(!smtp_greets_within(address, Duration::from_secs(2)));
+    }
+
+    #[test]
     fn smtp_probe_gives_up_on_a_trickle_without_newline() {
         let address = fake_server(|mut stream| {
             // One byte every 20ms, never a newline: each read succeeds, the line never ends.
@@ -296,6 +318,7 @@ mod tests {
         assert_eq!(smtp_reply_line("220\r\n", "220"), Some(true));
         assert_eq!(smtp_reply_line("220-first\r\n", "220"), Some(false));
         assert_eq!(smtp_reply_line("220broken\r\n", "220"), None);
+        assert_eq!(smtp_reply_line("220\rgarbage\n", "220"), None);
         assert_eq!(smtp_reply_line("221 bye\r\n", "220"), None);
     }
 

@@ -29,6 +29,7 @@ pub const MYSQL_TEST_MAX_CONNECTIONS: u64 = 1_024;
 /// from [`Self::start_dedicated`].
 pub struct MysqlTestContainer {
     root_url: String,
+    identity: String,
     suite: TestContainerSuite,
     /// Stable server scope for fixture state: the shared slot or the dedicated container name.
     server: String,
@@ -54,9 +55,15 @@ impl MysqlTestContainer {
     pub async fn start(suite: &TestContainerSuite) -> Self {
         let stale_resources = register_and_prune(suite, "mysql");
         let spec = mysql_spec();
-        let ports = ensure_shared(suite.checkout(), &spec, probe_mysql).await;
+        let shared = ensure_shared(suite.checkout(), &spec, probe_mysql).await;
         let server = shared_container_slot(suite.checkout(), &spec);
-        Self::attach(suite, "mysql", &ports, (server, None), stale_resources)
+        Self::attach(
+            suite,
+            "mysql",
+            &shared.ports,
+            (server, shared.id, None),
+            stale_resources,
+        )
     }
 
     /// Starts a `MySQL` server owned by this handle and removed when it drops.
@@ -75,7 +82,7 @@ impl MysqlTestContainer {
             suite,
             "mysql-dedicated",
             &ports,
-            (server, Some(container)),
+            (server, container.id().to_owned(), Some(container)),
             stale_resources,
         )
     }
@@ -84,11 +91,13 @@ impl MysqlTestContainer {
         suite: &TestContainerSuite,
         service: &'static str,
         ports: &PublishedPorts,
-        (server, container): (String, Option<ContainerAsync<GenericImage>>),
+        (server, container_id, container): (String, String, Option<ContainerAsync<GenericImage>>),
         stale_resources: Vec<String>,
     ) -> Self {
+        let root_url = root_url(ports.host_port(MYSQL_PORT));
         Self {
-            root_url: root_url(ports.host_port(MYSQL_PORT)),
+            identity: format!("{root_url}#{container_id}"),
+            root_url,
             suite: suite.clone(),
             server,
             service,
@@ -153,10 +162,13 @@ impl MysqlTestContainer {
         ).await
     }
 
-    /// Returns a stable identity for the running suite container.
+    /// Returns the identity of the running server: its URL plus the Docker container id.
+    ///
+    /// It changes whenever the container is replaced, even when the new container happens to
+    /// reuse the same host port, so fixture state of a removed server is never trusted.
     #[must_use]
     pub fn container_identity(&self) -> &str {
-        &self.root_url
+        &self.identity
     }
 
     /// Builds a URL for a database created inside this container.

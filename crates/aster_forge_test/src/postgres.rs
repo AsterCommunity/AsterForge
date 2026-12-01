@@ -21,6 +21,7 @@ const POSTGRES_PORT: u16 = 5432;
 /// one from [`Self::start_dedicated`].
 pub struct PostgresTestContainer {
     admin_url: String,
+    identity: String,
     suite: TestContainerSuite,
     /// Stable server scope for fixture state: the shared slot or the dedicated container name.
     server: String,
@@ -60,9 +61,16 @@ impl PostgresTestContainer {
     pub async fn start(suite: &TestContainerSuite) -> Self {
         let stale_resources = register_and_prune(suite, "postgres");
         let spec = postgres_spec();
-        let ports = ensure_shared(suite.checkout(), &spec, probe_postgres).await;
+        let shared = ensure_shared(suite.checkout(), &spec, probe_postgres).await;
         let server = shared_container_slot(suite.checkout(), &spec);
-        Self::attach(suite, "postgres", &ports, (server, None), &stale_resources).await
+        Self::attach(
+            suite,
+            "postgres",
+            &shared.ports,
+            (server, shared.id, None),
+            &stale_resources,
+        )
+        .await
     }
 
     /// Starts a `PostgreSQL` server owned by this handle and removed when it drops.
@@ -81,7 +89,7 @@ impl PostgresTestContainer {
             suite,
             "postgres-dedicated",
             &ports,
-            (server, Some(container)),
+            (server, container.id().to_owned(), Some(container)),
             &stale_resources,
         )
         .await
@@ -91,11 +99,13 @@ impl PostgresTestContainer {
         suite: &TestContainerSuite,
         service: &'static str,
         ports: &PublishedPorts,
-        (server, container): (String, Option<ContainerAsync<GenericImage>>),
+        (server, container_id, container): (String, String, Option<ContainerAsync<GenericImage>>),
         stale_resources: &[String],
     ) -> Self {
+        let admin_url = admin_url(ports);
         let fixture = Self {
-            admin_url: admin_url(ports),
+            identity: format!("{admin_url}#{container_id}"),
+            admin_url,
             suite: suite.clone(),
             server,
             service,
@@ -161,13 +171,13 @@ impl PostgresTestContainer {
         ).await
     }
 
-    /// Returns a stable identity for the running suite container.
+    /// Returns the identity of the running server: its URL plus the Docker container id.
     ///
-    /// The resolved admin URL includes the checkout-scoped host port and therefore changes when
-    /// the reusable container belongs to a different suite instance.
+    /// It changes whenever the container is replaced, even when the new container happens to
+    /// reuse the same host port, so fixture state of a removed server is never trusted.
     #[must_use]
     pub fn container_identity(&self) -> &str {
-        &self.admin_url
+        &self.identity
     }
 
     /// Creates and registers an isolated database for a product test.

@@ -95,7 +95,9 @@ impl RedisTestContainer {
         lock.save(&state);
         drop(lock);
 
-        let ports = ensure_shared(suite.checkout(), &shared_redis_spec(), probe_redis_ports).await;
+        let ports = ensure_shared(suite.checkout(), &shared_redis_spec(), probe_redis_ports)
+            .await
+            .ports;
         Self {
             url: base_url(&ports),
             _lease: ContainerLease::new(suite.clone(), "redis"),

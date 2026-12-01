@@ -21,6 +21,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const FIXTURE_STATE_FORMAT_VERSION: u32 = 1;
+/// Fingerprint of a reservation published before a server-scoped template is built. It never
+/// matches a real fingerprint check because the build publishes the product fingerprint.
+const BUILDING_FINGERPRINT: &str = "aster-forge-test:building";
 #[cfg(not(unix))]
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -416,7 +419,7 @@ where
     CleanupFut: std::future::Future<Output = ()>,
 {
     assert_valid_fixture_name(spec.fixture);
-    ensure_template_locked_at(suite, spec.fixture, spec, actions).await
+    ensure_template_locked_at(suite, spec.fixture, false, spec, actions).await
 }
 
 /// [`ensure_template_locked`] with an explicit lock scope.
@@ -438,6 +441,7 @@ pub(crate) async fn ensure_template_locked_at<
 >(
     lock_suite: &TestContainerSuite,
     lock_key: &str,
+    reserve_while_building: bool,
     spec: TemplateFixtureSpec<'_>,
     actions: TemplateFixtureActions<Check, Build, Cleanup>,
 ) -> String
@@ -458,9 +462,11 @@ where
     );
     let lock = SuiteFixtureLock::acquire_async(lock_suite, lock_key).await;
     if let Some(state) = lock.load() {
-        assert_eq!(
-            state.fixture(),
-            spec.fixture,
+        // Ownership only binds within one server instance: state left by a replaced container
+        // describes a database that no longer exists.
+        assert!(
+            state.container_identity() != spec.container_identity
+                || state.fixture() == spec.fixture,
             "fixture resource {} is owned by fixture {:?}; fixture {:?} must use a different \
              resource name",
             spec.resource,
@@ -483,6 +489,17 @@ where
             (actions.cleanup)(state.resource().to_owned()).await;
         }
         lock.clear();
+    }
+    if reserve_while_building {
+        // Record ownership before touching the database: if this build is cancelled, the owner
+        // can retry while any other fixture still gets a conflict instead of dropping it.
+        lock.publish(&SuiteFixtureState::new(
+            spec.fixture,
+            spec.container_identity,
+            BUILDING_FINGERPRINT,
+            spec.resource,
+            spec.producer_version,
+        ));
     }
     (actions.cleanup)(spec.resource.to_owned()).await;
     let resource = (actions.build)().await;
@@ -581,7 +598,28 @@ where
     CleanupFut: std::future::Future<Output = ()>,
 {
     let logical = SuiteFixtureLock::acquire_async(&scope.lock_suite, &scope.logical_key).await;
-    if let Some(previous) = logical.load()
+    let previous = logical.load();
+    let TemplateFixtureActions {
+        is_usable,
+        build,
+        cleanup,
+    } = actions;
+    // Establish the new template first: a rename refused by the new name's owner must not have
+    // dropped the old, still usable template. Physical locks are never nested, and renames of
+    // one logical template serialize on its logical lock.
+    let resource = ensure_template_locked_at(
+        &scope.lock_suite,
+        &scope.resource_key(spec.resource),
+        true,
+        spec,
+        TemplateFixtureActions {
+            is_usable,
+            build,
+            cleanup: &cleanup,
+        },
+    )
+    .await;
+    if let Some(previous) = previous
         && previous.resource() != spec.resource
         && previous.container_identity() == spec.container_identity
     {
@@ -590,23 +628,15 @@ where
             &scope.resource_key(previous.resource()),
         )
         .await;
-        // Drop the old database only with positive proof that it is still ours: without its
-        // own state another suite may have created a database under that name since.
-        if old
-            .load()
-            .is_some_and(|state| state.fixture() == spec.fixture)
-        {
-            (actions.cleanup)(previous.resource().to_owned()).await;
+        // Drop the old database only with positive proof that it is still ours on this server:
+        // without its own state another suite may have created a database under that name.
+        if old.load().is_some_and(|state| {
+            state.fixture() == spec.fixture && state.container_identity() == spec.container_identity
+        }) {
+            cleanup(previous.resource().to_owned()).await;
             old.clear();
         }
     }
-    let resource = ensure_template_locked_at(
-        &scope.lock_suite,
-        &scope.resource_key(spec.resource),
-        spec,
-        actions,
-    )
-    .await;
     logical.publish(&SuiteFixtureState::new(
         spec.fixture,
         spec.container_identity,

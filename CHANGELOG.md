@@ -5,20 +5,27 @@
 ### Added
 
 - **Test container lifecycle** — `aster_forge_test` health-checks a reused
-  container before handing it out: one that is stopped, has lost a port
-  mapping, or fails its service probe is removed and recreated instead of
-  panicking with `PortNotExposed`. A failed create removes the half-created
-  container and moves to a new name generation recorded in shared state, so an
-  orphan Docker network endpoint cannot block recreation. Startup reclaims,
-  under per-container cross-process locks, containers of the same checkout and
-  backend built from a superseded contract and containers idle longer than
-  `ASTER_TEST_CONTAINER_IDLE_TTL_SECS` (default 24 hours); a live registered
-  test process or a held lock always protects a container. Last use is kept
-  in a per-user sidecar state file because Docker labels are immutable. Every
-  test container carries uniform `com.astercosm.test.*` labels, and the
-  crate docs give a one-line manual cleanup command. Process liveness is
-  three-state (exited, running, unknown) with a real Windows check, and only
-  confirmed exits release registrations or allow a container to be recreated.
+  container before handing it out. One that is stopped or has lost a port
+  mapping is recreated instead of panicking with `PortNotExposed`, or
+  restarted in place on its fixed ports while live test processes are
+  registered on it; a container is never removed under live or unknown users.
+  Shared containers are created through the Docker API and publish only on
+  `127.0.0.1`. A failed create removes the half-created container and moves to
+  a new name generation recorded in shared state, so an orphan Docker network
+  endpoint cannot block recreation. Startup reclaims, under per-container
+  cross-process locks, two kinds of containers: those of the same checkout,
+  backend, and partition built from a superseded contract (immediately), and
+  those of any checkout of the same repository, backend, and user idle longer
+  than `ASTER_TEST_CONTAINER_IDLE_TTL_SECS` (default 24 hours), so idle
+  sibling worktrees lose their test data after the threshold. A live
+  registered process or a held lock always protects a container. Last use is
+  kept in a per-user sidecar state file because Docker labels are immutable.
+  Every test container carries uniform `com.astercosm.forge.test.*` labels
+  (a Forge-owned namespace, so cleanup selectors never match other tools'
+  labels), and the crate docs give a one-line manual cleanup command. Process
+  liveness is three-state (exited, running, unknown) with a real Windows
+  check, and only confirmed exits release registrations or allow a container
+  to be recreated.
 
 - **Transaction side effects** — `transaction::with_effects` runs a transaction
   whose callback records side effects in a product-owned `TransactionEffects`
@@ -65,8 +72,10 @@
   server and physical database name and records the owning suite and fixture,
   so a second suite reusing a template name gets a conflict instead of
   dropping the first suite's template. `wait::wait_until` now cancels a check
-  still pending at the deadline and no longer counts a success observed at or
-  after it, so a slow probe cannot extend the wait or succeed late.
+  still pending at the deadline, never polls a check once the deadline is
+  ready, and no longer counts a success observed at or after it. A check that
+  blocks the thread instead of yielding still delays the return until it
+  yields; its late result is discarded.
   In-workspace callers are migrated; AsterDrive and AsterYggdrasil need the
   small test changes tracked in their issues.
 - **Test crate release intent** — Advance `aster_forge_test` from

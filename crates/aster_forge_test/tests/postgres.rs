@@ -172,8 +172,11 @@ async fn suites_sharing_a_server_cannot_drop_each_others_template() {
     let first = PostgresTestContainer::start(&TestContainerSuite::new("forge-test-owner-a")).await;
     let second = PostgresTestContainer::start(&TestContainerSuite::new("forge-test-owner-b")).await;
     let resource = unique_database_name("owned");
+    // Per-process owner: concurrent runs of this test must not share a logical template.
+    let owner_fixture = format!("owned-template-{}", std::process::id());
+    let conflicting_fixture = owner_fixture.clone();
     let spec = SchemaFixtureSpec {
-        fixture: "owned-template",
+        fixture: &owner_fixture,
         resource: &resource,
         fingerprint: "schema-v1",
         producer_version: "producer-v1",
@@ -192,7 +195,7 @@ async fn suites_sharing_a_server_cannot_drop_each_others_template() {
         second
             .ensure_schema_template(
                 SchemaFixtureSpec {
-                    fixture: "owned-template",
+                    fixture: &conflicting_fixture,
                     resource: &conflicting,
                     fingerprint: "schema-v1",
                     producer_version: "producer-v1",
@@ -225,8 +228,9 @@ async fn shared_and_dedicated_servers_keep_separate_template_state() {
     let shared = PostgresTestContainer::start(&suite).await;
     let dedicated = PostgresTestContainer::start_dedicated(&suite).await;
     let resource = unique_database_name("per_server");
+    let server_fixture = format!("per-server-template-{}", std::process::id());
     let spec = SchemaFixtureSpec {
-        fixture: "per-server-template",
+        fixture: &server_fixture,
         resource: &resource,
         fingerprint: "schema-v1",
         producer_version: "producer-v1",
