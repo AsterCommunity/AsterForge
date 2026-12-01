@@ -114,6 +114,7 @@
         "label": "Scope: Auth",
         "paths": [
           "crates/aster_forge_auth/**",
+          "crates/aster_forge_auth_account/**",
           "crates/aster_forge_external_auth/**",
           "crates/aster_forge_crypto/**",
           "crates/aster_forge_validation/**"
@@ -204,6 +205,7 @@
           "crates/aster_forge_db/**",
           "crates/aster_forge_db_migration/**",
           "crates/aster_forge_auth/**",
+          "crates/aster_forge_auth_account/**",
           "crates/aster_forge_external_auth/**",
           "crates/aster_forge_crypto/**",
           "crates/aster_forge_alloc/**",

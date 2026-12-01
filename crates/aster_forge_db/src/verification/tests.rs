@@ -1166,3 +1166,80 @@ async fn cleanup_removes_exactly_what_ended() {
     assert_eq!(store.delete_expired(&db, t0() + secs(61)).await.unwrap(), 2);
     assert!(stored_rows(&db).await.is_empty());
 }
+
+#[tokio::test]
+async fn find_pending_reports_only_the_live_token_of_its_owner() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let owner = subject("42");
+    assert_eq!(
+        store.find_pending(&db, CHANGE, &owner, t0()).await.unwrap(),
+        None
+    );
+    let issued = store
+        .issue_link(&db, CHANGE, &owner, Some(&target("new@x")), TTL, t0())
+        .await
+        .unwrap();
+    let pending = store
+        .find_pending(&db, CHANGE, &owner, t0())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.target, Some(target("new@x")));
+    assert_eq!(
+        store.find_pending(&db, RESET, &owner, t0()).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .find_pending(&db, CHANGE, &subject("43"), t0())
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .find_pending(&db, CHANGE, &owner, t0() + secs(600))
+            .await
+            .unwrap(),
+        None,
+        "expired at the deadline"
+    );
+    let _ = store
+        .consume_link(&db, CHANGE, issued.secret(), t0())
+        .await
+        .unwrap();
+    assert_eq!(
+        store.find_pending(&db, CHANGE, &owner, t0()).await.unwrap(),
+        None
+    );
+    // A code whose attempts ran out is not pending.
+    let policy = VerificationCodePolicy::new(6, 1, TTL).unwrap();
+    let code = store
+        .issue_code(&db, LOGIN_CODE, &owner, None, policy, t0())
+        .await
+        .unwrap();
+    assert!(
+        store
+            .find_pending(&db, LOGIN_CODE, &owner, t0())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let wrong = if code.secret() == "000000" {
+        "000001"
+    } else {
+        "000000"
+    };
+    let _ = store
+        .consume_code(&db, LOGIN_CODE, &owner, wrong, t0())
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .find_pending(&db, LOGIN_CODE, &owner, t0())
+            .await
+            .unwrap(),
+        None
+    );
+}

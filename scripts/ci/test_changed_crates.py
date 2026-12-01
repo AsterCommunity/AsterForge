@@ -142,6 +142,11 @@ class SelectionTests(unittest.TestCase):
         outputs = ci.make_outputs(names | {"aster_forge_panic"}, [], self.metadata)
         self.assertEqual(outputs["has_panic"], "true")
 
+    def test_account_flows_select_the_auth_suite_only(self):
+        outputs = ci.make_outputs({"aster_forge_auth_account"}, [], self.metadata)
+        self.assertEqual(outputs["has_auth"], "true")
+        self.assertEqual(outputs["has_generic"], "false")
+
     def test_dedicated_crates_are_not_duplicated_in_generic_matrix(self):
         outputs = ci.make_outputs(
             {"aster_forge_cloud_files_linux", "aster_forge_utils"}, [], self.metadata

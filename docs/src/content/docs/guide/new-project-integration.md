@@ -458,9 +458,9 @@ cargo check -p aster_forge_mail --no-default-features --features runtime-compone
 cargo check -p aster_forge_tasks --no-default-features --all-targets
 cargo check -p aster_forge_tasks --no-default-features --features runtime --all-targets
 cargo check -p aster_forge_tasks --no-default-features --features runtime-component --all-targets
-cargo check --workspace --exclude aster_forge_auth --all-targets --all-features
-cargo test --workspace --exclude aster_forge_auth --all-targets --all-features
-cargo clippy --workspace --exclude aster_forge_auth --all-targets --all-features -- -D warnings
+cargo check --workspace --exclude aster_forge_auth --exclude aster_forge_auth_account --all-targets --all-features
+cargo test --workspace --exclude aster_forge_auth --exclude aster_forge_auth_account --all-targets --all-features
+cargo clippy --workspace --exclude aster_forge_auth --exclude aster_forge_auth_account --all-targets --all-features -- -D warnings
 cargo test -p aster_forge_auth --no-default-features --features aws-lc-rs,password --all-targets
 cargo test -p aster_forge_auth --no-default-features --features rust-crypto,password --all-targets
 bash scripts/test-auth-features.sh

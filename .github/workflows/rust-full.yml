@@ -70,7 +70,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --workspace --exclude aster_forge_auth --all-targets --all-features -- -D warnings
+        run: cargo clippy --workspace --exclude aster_forge_auth --exclude aster_forge_auth_account --all-targets --all-features -- -D warnings
 
       - name: Lint attribute policy
         run: perl scripts/check-lint-attributes.pl
@@ -133,10 +133,10 @@ jobs:
         uses: ./.github/actions/sync-forge-dependencies
       - name: Test workspace feature matrix
         run: |
-          # Auth requires exactly one backend; its valid and invalid combinations run below.
-          cargo hack test --workspace --exclude aster_forge_auth --all-targets --no-default-features --no-fail-fast
-          cargo hack test --workspace --exclude aster_forge_auth --all-targets --each-feature --no-fail-fast
-          cargo test --workspace --exclude aster_forge_auth --all-targets --all-features --no-fail-fast
+          # Auth and auth_account require exactly one JWT backend; their valid combinations run in rust-auth.yml.
+          cargo hack test --workspace --exclude aster_forge_auth --exclude aster_forge_auth_account --all-targets --no-default-features --no-fail-fast
+          cargo hack test --workspace --exclude aster_forge_auth --exclude aster_forge_auth_account --all-targets --each-feature --no-fail-fast
+          cargo test --workspace --exclude aster_forge_auth --exclude aster_forge_auth_account --all-targets --all-features --no-fail-fast
 
   rustdoc:
     name: Rustdoc with docs.rs features (all crates)

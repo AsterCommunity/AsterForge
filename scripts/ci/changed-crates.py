@@ -21,6 +21,7 @@ CLOUD_PACKAGES = {
 }
 DEDICATED_PACKAGES = {
     "aster_forge_auth",
+    "aster_forge_auth_account",
     "aster_forge_panic",
     "aster_forge_process",
 } | CLOUD_PACKAGES
@@ -178,7 +179,7 @@ def make_outputs(names: set[str], changed_paths: list[str], metadata: dict) -> d
         "rust": bool(names),
         "panic": bool(names & {"aster_forge_panic", "aster_forge_utils", "aster_forge_tasks", "aster_forge_test", "aster_forge_audit"}),
         "process": "aster_forge_process" in names,
-        "auth": "aster_forge_auth" in names,
+        "auth": bool(names & {"aster_forge_auth", "aster_forge_auth_account"}),
         "cloud_files": any(name.startswith("aster_forge_cloud_files_") for name in names),
         "http_crypto": bool(names & {"aster_forge_http", "aster_forge_crypto"}),
         "xml": "aster_forge_xml" in names,

@@ -1,0 +1,30 @@
+# AGENTS.md
+
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_auth_account`. See [`../../docs/crates/aster_forge_auth_account.md`](../../docs/crates/aster_forge_auth_account.md) for the flow contracts, the port contract and the response rules.
+
+## Before Making Changes
+
+- Read `Cargo.toml`, `src/lib.rs`, `src/ports.rs`, the target flow module and `tests/`.
+- Read `aster_forge_db::verification` (tokens and cooldowns) and `aster_forge_auth` (credentials, backoff) first: this crate composes them and must not re-implement either.
+
+## Ownership Boundaries
+
+- This crate owns account flow ordering: uniform anonymous responses with deferred account-dependent work, cooldowns (only through `VerificationStore::try_start_cooldown`), token issue and consumption, and the ownership rule (only a confirmed `users.email` owns an address; pending changes reserve nothing).
+- Products own the account entity and its state policy (through `AccountPorts`), routes, cookies, templates, sessions, audit events and which flows are enabled.
+- `aster_forge_auth` stays SeaORM-free: database-bound flows live here, primitives there.
+
+## Change Constraints
+
+- Anonymous request entry points never touch the database or ports before returning; the deferred work decides cooldown and eligibility on the locked row. Keep that structural (tests assert zero port calls).
+- Never accept a target (address) from the caller at confirmation time; read it from the token record.
+- Address subjects are normalized with `aster_forge_validation::email::normalize_email`; do not add another normalizer.
+- Every `pause_point!` here is armed by a test in `tests/` that fails without the guard it protects.
+- Exactly one JWT backend feature is forwarded to `aster_forge_auth`; never enable both.
+
+## Validation
+
+```bash
+cargo test -p aster_forge_auth_account --all-targets
+cargo test -p aster_forge_auth_account --no-default-features --features rust-crypto --all-targets
+cargo clippy -p aster_forge_auth_account --all-targets -- -D warnings
+```

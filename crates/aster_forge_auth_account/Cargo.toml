@@ -1,0 +1,38 @@
+[package]
+name = "aster_forge_auth_account"
+version = "0.1.0-alpha.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Account flow kernels (contact verification, account recovery, external sign-in) on top of Forge auth primitives"
+readme = "README.md"
+keywords = ["authentication", "account", "verification", "oauth"]
+categories = ["authentication"]
+publish = true
+
+[features]
+default = ["aws-lc-rs"]
+# Exactly one JWT backend for aster_forge_auth, forwarded like auth's own.
+aws-lc-rs = ["aster_forge_auth/aws-lc-rs"]
+rust-crypto = ["aster_forge_auth/rust-crypto"]
+
+[dependencies]
+aster_forge_auth = { workspace = true, features = ["credentials"] }
+aster_forge_db = { workspace = true, features = ["verification"] }
+aster_forge_validation = { workspace = true }
+async-trait.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+sea-orm.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+aster_forge_cache = { workspace = true, features = ["memory"] }
+aster_forge_crypto = { workspace = true, features = ["password"] }
+aster_forge_db = { workspace = true, features = ["rustls", "verification", "test-support"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

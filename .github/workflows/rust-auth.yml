@@ -34,6 +34,10 @@ jobs:
         run: cargo test --locked -p aster_forge_auth --no-default-features --features ${{ matrix.backend }},login-backoff --all-targets
       - name: Test credential verification and MFA primitives
         run: cargo test --locked -p aster_forge_auth --no-default-features --features ${{ matrix.backend }},credentials,mfa --all-targets
+      - name: Test account flow kernels
+        run: cargo test --locked -p aster_forge_auth_account --no-default-features --features ${{ matrix.backend }} --all-targets
+      - name: Clippy account flow kernels
+        run: cargo clippy --locked -p aster_forge_auth_account --no-default-features --features ${{ matrix.backend }} --all-targets -- -D warnings
       - name: Test documentation examples
         run: cargo test --locked -p aster_forge_auth --no-default-features --features ${{ matrix.backend }},password --doc
       - name: Run session example

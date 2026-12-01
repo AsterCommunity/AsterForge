@@ -86,6 +86,7 @@ export const crateGroups: ForgeCrateGroup[] = [
 		translations: { en: 'Authentication and testing' },
 		crates: [
 			{ name: 'aster_forge_auth', label: 'Local session auth', guide: true },
+			{ name: 'aster_forge_auth_account', label: 'Account flows', guide: true },
 			{ name: 'aster_forge_test', label: 'Test', guide: true }
 		]
 	}

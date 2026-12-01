@@ -104,6 +104,24 @@ cutover: stop old instances before the new one migrates. (#139)
   longer be all digits, and SQLite FTS names may not start with a digit
   (MySQL full-text names still may). (#146)
 
+- **Account flow kernels (new crate `aster_forge_auth_account`)** —
+  contact verification and account recovery on top of `VerificationStore`
+  and the auth primitives (#153). `AccountFlows` implements registration
+  activation, password reset, email change and email sign-in codes; the
+  product supplies its accounts and mail through `AccountPorts` (row-locked
+  reads, `confirmed_owner`, `change_email`, `set_password_hash`,
+  `enqueue_mail` in the flow's transaction). Anonymous requests return a
+  `DeferredRequest` without touching the database, so every well-formed
+  address gets the same response and the same request-path work; the
+  deferred work decides the per-address cooldown and the eligibility on the
+  locked row. The account's own email-change requests get typed outcomes,
+  including `CoolingDown { retry_after_seconds }` for a 429. Only a
+  confirmed `users.email` owns an address: a confirmed address gets a notice
+  instead of a link, pending changes reserve nothing, and confirmation
+  re-checks ownership with the product's unique constraint deciding races.
+  `aster_forge_db`'s `VerificationStore::find_pending` reads a live token by
+  purpose and subject. The crate forwards exactly one JWT backend to
+  `aster_forge_auth` and runs in the auth CI suite.
 - **MFA primitives** — `aster_forge_auth`'s new `mfa` feature adds TOTP
   (`TotpSecret`: generation, base32, `otpauth://` provisioning URI, sealing
   with `SecretSealer`; `verify_totp` with RFC 6238 SHA-1/6 digits/30 s and

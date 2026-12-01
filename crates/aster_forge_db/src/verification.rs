@@ -659,6 +659,35 @@ impl VerificationStore {
         Ok(Some(row.into_record()?))
     }
 
+    /// Reads the live token of `purpose` and `subject` (link or code), for
+    /// example to show or resend a pending email change. `None` when there is
+    /// none, or it expired, was consumed or ran out of attempts. Never returns
+    /// the secret.
+    ///
+    /// # Errors
+    ///
+    /// Returns a schema or database error.
+    pub async fn find_pending<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        purpose: VerificationPurpose,
+        subject: &VerificationSubject,
+        now: DateTime<Utc>,
+    ) -> Result<Option<VerificationRecord>, VerificationError> {
+        self.verify_schema(db).await?;
+        let now = truncate_to_micros(now);
+        token::Entity::find()
+            .filter(token::Column::Purpose.eq(purpose.as_str()))
+            .filter(token::Column::Subject.eq(subject.as_str()))
+            .filter(token::Column::ConsumedAt.is_null())
+            .filter(token::Column::ExpiresAt.gt(now))
+            .filter(token::Column::AttemptsLeft.gt(0))
+            .one(db)
+            .await?
+            .map(token::Model::into_record)
+            .transpose()
+    }
+
     /// Consumes the link token for `secret` and `purpose`, returning its owner
     /// and target, or `None` when the secret is unknown, of another purpose,
     /// a code, superseded, expired (`now >= expires_at`) or already consumed.

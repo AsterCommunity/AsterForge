@@ -628,6 +628,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "aster_forge_auth_account"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "aster_forge_auth",
+ "aster_forge_cache",
+ "aster_forge_crypto",
+ "aster_forge_db",
+ "aster_forge_validation",
+ "async-trait",
+ "chrono",
+ "sea-orm",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "aster_forge_cache"
 version = "0.1.0-alpha.5"
 dependencies = [
