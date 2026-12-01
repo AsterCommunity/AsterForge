@@ -14,7 +14,7 @@ This checkout targets `0.1.0-alpha.7`. Check crates.io for published availabilit
 
 ```toml
 [dependencies]
-aster_forge_middleware = "=0.1.0-alpha.6"
+aster_forge_middleware = "=0.1.0-alpha.7"
 ```
 
 ## Features
@@ -26,7 +26,7 @@ Available features: `actix`, `axum`, `metrics`. Select features according to the
 ## Documentation
 
 - [Integration guide and ownership boundaries](https://forge.docs.astercosm.com/crates/aster_forge_middleware)
-- [Rust API reference](https://docs.rs/aster_forge_middleware/0.1.0-alpha.6)
+- [Rust API reference](https://docs.rs/aster_forge_middleware/0.1.0-alpha.7)
 
 This is an alpha release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
 
