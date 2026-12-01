@@ -131,10 +131,26 @@ When code and documentation disagree, determine whether the code is wrong or the
 - Product-neutral string-enum generation belongs in `aster_forge_macros`; protocol variants and execution policy stay in consumers. Read its crate AGENTS.md and docs before editing.
 - Public APIs must have explicit boundaries and should avoid exposing implementation details.
 - Do not use `unwrap`, `expect`, `panic`, `todo`, or `unimplemented` by default. Most crates deny these Clippy lints in non-test builds.
-- `clippy.toml`'s `disallowed-methods` block is managed by `aster-automation` (`contracts/clippy-disallowed-methods.json`), which distributes the same list to products. To add, change or remove an entry (typically alongside a new primitive that replaces a raw SeaORM entry point), change the aster-automation contract in the same change set, with `since` set to the first `aster_forge_db` release that ships the replacement, then run `node ../aster-automation/scripts/clippy-contract.mjs sync .` here; never edit the managed block by hand. Only list entry points whose Forge replacement exists. Forge's own raw uses inside the primitives opt out with `#[expect(clippy::disallowed_methods, reason = "...")]`.
+- `clippy.toml`'s `disallowed-methods` block is managed by `aster-automation` (`contracts/clippy-disallowed-methods.json`), which distributes the same list to products. To add, change or remove an entry (typically alongside a new primitive that replaces a raw SeaORM entry point), change the aster-automation contract in the same change set, with `since` set to the first `aster_forge_db` release that ships the replacement, then run `node ../aster-automation/scripts/clippy-contract.ts sync .` here; never edit the managed block by hand. Only list entry points whose Forge replacement exists. Forge's own raw uses inside the primitives opt out with `#[expect(clippy::disallowed_methods, reason = "...")]`.
 - Use unsafe only when genuinely necessary and include an accurate `SAFETY:` explanation. `aster_forge_alloc` applies stricter unsafe requirements.
 - Prefer `thiserror` for error types and expose classifications that product layers can map. Do not hard-code product-facing text in Forge.
 - Test code may be more direct, but it must not hide real boundary problems.
+
+## Designing Mechanisms and Missing Primitives
+
+The costliest review cycles in Forge came from first designs built on a primitive too weak for the job. Login backoff (#126) emulated an atomic counter with `set_if_absent` twice, and each version had a correctness hole that only review found; adding `increment` to `aster_forge_cache` removed the whole class. Before implementing a mechanism that shares state across tasks, processes or nodes, do the following:
+
+1. **Name the atomic guarantee the design needs** (an atomic counter, compare-and-set, a conditional update, a fenced lease, set-with-TTL-on-create) and check whether the owning crate already provides it on every backend it supports (memory and Redis for `aster_forge_cache`; SQLite, PostgreSQL and MySQL for `aster_forge_db`).
+2. **If it is missing, add the primitive to the crate that owns that state**, with contract docs and tests on every backend, instead of emulating it with weaker operations in the consumer. An extra crate bump in the release batch is cheap. An emulation that is subtly wrong is not. Emulate only when a backend genuinely cannot provide the guarantee, and then document the gap and its bound.
+3. **Write the design down before coding,** in the PR description for anything concurrency-sensitive:
+   - the invariants;
+   - the failure model: unknown commit outcome, cancellation or a paused task mid-operation, process crash, a backend error or fallback, clock skew;
+   - the interleavings that could break each invariant and what prevents each one;
+   - the per-backend guarantees relied on (isolation level, Redis atomicity);
+   - the bound on every piece of keyed state. Nothing keyed by user input may grow without an eviction or TTL bound.
+4. **If review finds a second flaw in the same design, stop patching.** Re-check step 1: repeated holes usually mean the primitive underneath is wrong, not that one more guard is missing.
+
+Errors that products or retry logic must distinguish get structured variants or kinds. Never classify an error by its message text, in Forge or in a consumer; aster-automation's message-classification guard enforces this.
 
 ## Testing and Validation
 
@@ -161,6 +177,16 @@ High-impact integrations must test at least:
 - Error-mapping boundaries.
 - Retry, degradation, or cancellation behavior.
 - Concurrency, lease, token-fence, or shutdown behavior.
+
+New or changed mechanisms ship with complete tests and edge-case tests in the first version of the PR, not after review asks for them:
+
+- Boundaries on both sides of every threshold: exactly at a deadline, TTL or cap, one step before and one step after, plus zero, maximum and overflow values.
+- Every backend the crate supports, with the same scenarios run against each (memory and Redis; SQLite and PostgreSQL locally, MySQL in CI).
+- Concurrency asserted exactly: N concurrent operations produce exactly the expected result, with no lost updates or duplicates.
+- Deterministic time through injected clocks, and deterministic orderings through `fail_commit` and pause-point interleavings (#134). Don't use sleeps and hope for a race.
+- Isolation between keys or tenants, and cleanup: state is removed when expected and stays bounded.
+- Each fix of a review finding comes with a regression test shown to fail without the fix.
+- List the coverage in the PR description.
 
 ## Code Review Fixes
 
