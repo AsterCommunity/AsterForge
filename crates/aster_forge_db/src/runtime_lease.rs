@@ -314,6 +314,10 @@ async fn renew_lease(
         .col_expr(Column::LastRenewedAt, Expr::value(now))
         .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(fence_condition(fence))
+        // A renewal that reaches the database after the owner released the
+        // lease must not revive it. A naturally expired lease that nobody has
+        // taken over can still be renewed.
+        .filter(Column::ExpiresAt.gt(released_expires_at()))
         .exec(db)
         .await
         .map_err(DbError::from)?;
@@ -321,15 +325,18 @@ async fn renew_lease(
     Ok(update.rows_affected == 1)
 }
 
-/// Expires the owned lease instead of deleting it, so the generation survives
-/// and the next acquisition still receives a higher one.
+/// Marks the owned lease released instead of deleting it, so the generation
+/// survives and the next acquisition still receives a higher one.
+///
+/// The released row expires at the Unix epoch: every claimant sees it as
+/// expired whatever its own clock reads, and renewals refuse it.
 async fn release_lease(
     db: &DatabaseConnection,
     fence: &RuntimeLeaseFence,
     now: chrono::DateTime<chrono::Utc>,
 ) -> crate::Result<()> {
     Entity::update_many()
-        .col_expr(Column::ExpiresAt, Expr::value(now))
+        .col_expr(Column::ExpiresAt, Expr::value(released_expires_at()))
         .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(fence_condition(fence))
         .exec(db)
@@ -348,6 +355,11 @@ fn fence_condition(fence: &RuntimeLeaseFence) -> Condition {
 
 /// Generation stored by the first acquisition of a lease row.
 const FIRST_GENERATION: i64 = 1;
+
+/// `expires_at` written by a cooperative release (the Unix epoch).
+fn released_expires_at() -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::UNIX_EPOCH
+}
 
 /// A fenced write was refused, or the fence could not be checked.
 #[derive(Debug, thiserror::Error)]
@@ -779,6 +791,54 @@ mod tests {
             RuntimeLeaseAcquire::Acquired { generation: 2 },
             "a released lease is immediately acquirable at the next generation"
         );
+    }
+
+    #[tokio::test]
+    async fn a_renewal_arriving_after_release_cannot_revive_the_lease() {
+        let store = sqlite_store().await;
+        let now = Utc::now();
+        acquire(&store, "node-a", now, 30).await;
+        let leader_a = fence("node-a", 1);
+        // The renewal was sent before the release but reaches the database after it.
+        let sent = now + chrono::Duration::seconds(1);
+        store
+            .release(&leader_a, now + chrono::Duration::seconds(2))
+            .await
+            .expect("release");
+        assert!(
+            !store
+                .renew(&leader_a, sent, sent + chrono::Duration::seconds(30))
+                .await
+                .expect("renew"),
+            "a released lease is not renewable"
+        );
+        // A claimant whose clock is behind the releaser's still takes over at once.
+        assert_eq!(
+            acquire(&store, "node-b", now - chrono::Duration::seconds(10), 30).await,
+            RuntimeLeaseAcquire::Acquired { generation: 2 }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_naturally_expired_untaken_lease_can_still_be_renewed() {
+        let store = sqlite_store().await;
+        let now = Utc::now();
+        acquire(&store, "node-a", now - chrono::Duration::seconds(60), 1).await;
+        assert!(
+            store
+                .renew(
+                    &fence("node-a", 1),
+                    now,
+                    now + chrono::Duration::seconds(30)
+                )
+                .await
+                .expect("renew")
+        );
+        assert!(matches!(
+            acquire(&store, "node-b", now, 30).await,
+            RuntimeLeaseAcquire::Standby { .. }
+        ));
+        assert_eq!(stored_generation(&store).await, 1);
     }
 
     #[tokio::test]

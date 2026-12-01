@@ -163,13 +163,26 @@ async fn assert_generations_and_stale_writes(db: &DatabaseConnection) {
         .await
         .expect("new leader writes");
 
-    // Clean handoff: release keeps the generation, the next owner gets 3.
+    // Clean handoff: release keeps the generation, a renewal that arrives
+    // after the release cannot revive it, and the next owner gets 3 even
+    // with a clock behind the releaser's.
     store
         .release(&fence("node-b", 2), later)
         .await
         .expect("release");
+    assert!(
+        !store
+            .renew(
+                &fence("node-b", 2),
+                later,
+                later + chrono::Duration::seconds(30)
+            )
+            .await
+            .expect("renew"),
+        "a released lease is not renewable"
+    );
     assert_eq!(
-        acquire(&store, "node-c", later, 30).await,
+        acquire(&store, "node-c", later - chrono::Duration::seconds(10), 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 3 }
     );
     guarded_write(db, &fence("node-c", 3), 4)
@@ -247,23 +260,43 @@ async fn assert_takeover_and_renewal_exclude_each_other(db: &DatabaseConnection)
     }
 }
 
+/// Backend queries that identify the guarded transaction's connection and
+/// count sessions blocked by exactly that connection.
+struct LockWaitProbe {
+    holder_id_sql: &'static str,
+    /// `{holder}` is replaced by the holder's connection id.
+    blocked_by_holder_sql: &'static str,
+}
+
+async fn scalar<C: ConnectionTrait>(db: &C, sql: &str) -> i64 {
+    db.query_one_raw(Statement::from_string(db.get_database_backend(), sql))
+        .await
+        .expect("scalar query")
+        .expect("scalar row")
+        .try_get_by_index::<i64>(0)
+        .expect("scalar value")
+}
+
 /// A takeover that starts while the old leader's guarded transaction is open
-/// waits for it: the guarded write commits first, then the takeover gets the
-/// next generation and the old fence is rejected from then on.
+/// waits for that transaction: the takeover is observed blocked by the
+/// holder's own connection, the guarded write commits first, then the
+/// takeover gets the next generation and the old fence is rejected.
 async fn assert_takeover_waits_for_open_guarded_transaction(
     db: &DatabaseConnection,
-    lock_waiters_sql: &'static str,
+    probe: &LockWaitProbe,
 ) {
     reset(db).await;
     let store = RuntimeLeaseDbStore::new(db.clone());
     let now = Utc::now();
     acquire(&store, "node-a", now - chrono::Duration::seconds(60), 1).await;
     let leader_a = fence("node-a", 1);
+    let holder_id = std::sync::Mutex::new(None);
     let locked = Notify::new();
     let release_holder = Notify::new();
 
     let holder = with_transaction(db, async |txn| {
         check_runtime_lease_fence(txn, &leader_a).await?;
+        *holder_id.lock().expect("holder id") = Some(scalar(txn, probe.holder_id_sql).await);
         locked.notify_one();
         release_holder.notified().await;
         txn.execute_unprepared("INSERT INTO guarded_writes (id) VALUES (1)")
@@ -273,30 +306,26 @@ async fn assert_takeover_waits_for_open_guarded_transaction(
     });
     let contender = async {
         locked.notified().await;
+        let holder = holder_id.lock().expect("holder id").expect("holder id set");
+        let blocked_sql = probe
+            .blocked_by_holder_sql
+            .replace("{holder}", &holder.to_string());
         let takeover = acquire(&store, "node-b", Utc::now(), 30);
-        let observer = async {
-            // The takeover must be blocked on the lease row lock, observed
-            // through the server's lock-wait view rather than a fixed sleep.
-            loop {
-                let waiting = db
-                    .query_one_raw(Statement::from_string(
-                        db.get_database_backend(),
-                        lock_waiters_sql,
-                    ))
-                    .await
-                    .expect("lock wait query")
-                    .expect("count row")
-                    .try_get_by_index::<i64>(0)
-                    .expect("count");
-                if waiting > 0 {
-                    break;
-                }
+        tokio::pin!(takeover);
+        loop {
+            let blocked = async {
                 tokio::time::sleep(Duration::from_millis(20)).await;
+                scalar(db, &blocked_sql).await > 0
+            };
+            tokio::select! {
+                result = &mut takeover => {
+                    panic!("the takeover finished while the guarded transaction was open: {result:?}")
+                }
+                blocked = blocked => if blocked { break; }
             }
-            release_holder.notify_one();
-        };
-        let (result, ()) = tokio::join!(takeover, observer);
-        result
+        }
+        release_holder.notify_one();
+        takeover.await
     };
     let (holder, takeover) = tokio::time::timeout(COORDINATION_TIMEOUT, async {
         tokio::join!(holder, contender)
@@ -327,8 +356,11 @@ async fn postgres_runtime_lease_generations_and_fencing() {
     assert_takeover_and_renewal_exclude_each_other(&db).await;
     assert_takeover_waits_for_open_guarded_transaction(
         &db,
-        "SELECT COUNT(*)::bigint FROM pg_stat_activity \
-         WHERE wait_event_type = 'Lock' AND datname = current_database()",
+        &LockWaitProbe {
+            holder_id_sql: "SELECT pg_backend_pid()::bigint",
+            blocked_by_holder_sql: "SELECT COUNT(*)::bigint FROM pg_stat_activity \
+                                    WHERE {holder} = ANY(pg_blocking_pids(pid))",
+        },
     )
     .await;
 
@@ -349,8 +381,11 @@ async fn mysql_runtime_lease_generations_and_fencing() {
     assert_takeover_and_renewal_exclude_each_other(&db).await;
     assert_takeover_waits_for_open_guarded_transaction(
         &db,
-        "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.innodb_trx \
-         WHERE trx_state = 'LOCK WAIT'",
+        &LockWaitProbe {
+            holder_id_sql: "SELECT CAST(CONNECTION_ID() AS SIGNED)",
+            blocked_by_holder_sql: "SELECT CAST(COUNT(*) AS SIGNED) FROM sys.innodb_lock_waits \
+                                    WHERE blocking_pid = {holder}",
+        },
     )
     .await;
 

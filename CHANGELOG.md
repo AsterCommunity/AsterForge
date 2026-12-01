@@ -153,8 +153,12 @@
     `RuntimeLeaseConfig::safety_margin` (and
     `LeasedScheduledRuntimeConfig::lease_safety_margin`) defaults to one fifth
     of the TTL and is reduced when it would expire a healthy leader before its
-    next renewal. Scheduled task bodies are no longer started when the runtime
-    was cancelled while their claim was in flight.
+    next renewal. Renewals are scheduled from the previous send, an
+    acquisition that returns after its own deadline starts no workload, and
+    one that returns during shutdown is released. The derived renew
+    interval's one-second floor never exceeds half the TTL. Scheduled tasks
+    take no claim and start no body once the runtime is cancelled, and the
+    scheduler stops reporting ready when a renewal is abandoned.
   - *Fencing token*: every acquisition increments a lease generation; renewal
     never does and release keeps it. Workloads receive a `RuntimeLeaseFence`
     (`ScheduledRuntimeTaskGroup::lease_fence()`, and as the second argument of
@@ -215,7 +219,9 @@
   its generation. `RuntimeLeaseConfig` gains the public `safety_margin` field.
   The supervisor's and `run_leased_background_tasks`'s start closures take
   `(CancellationToken, RuntimeLeaseFence)`. `RuntimeLeaseDbStore::release` now
-  expires the row instead of deleting it so the generation survives; never
+  marks the row released (`expires_at` at the Unix epoch) instead of deleting
+  it: the generation survives, any claimant takes over at once whatever its
+  clock, and a renewal arriving after the release cannot revive it. Never
   delete `runtime_leases` rows by hand. Products that match
   `RuntimeLeaseAcquire::Acquired` directly (AsterDrive's tunnel owner) add
   `{ .. }`.

@@ -131,13 +131,18 @@ impl RuntimeLeaseConfig {
         }
     }
 
+    /// Renewal tick. Zero selects a third of the TTL and an interval at or
+    /// above the TTL is halved; both derived values are floored at one second
+    /// unless that would reach half the TTL, so a short TTL still renews well
+    /// before its local deadline.
     fn effective_renew_interval(&self) -> Duration {
         let ttl = self.effective_ttl();
+        let floor = Duration::from_secs(1).min(duration_half(ttl));
         if self.renew_interval.is_zero() {
-            return duration_third(ttl).max(Duration::from_secs(1));
+            return duration_third(ttl).max(floor);
         }
         if self.renew_interval >= ttl {
-            return duration_half(ttl).max(Duration::from_secs(1));
+            return duration_half(ttl).max(floor);
         }
         self.renew_interval
     }
@@ -153,9 +158,9 @@ impl RuntimeLeaseConfig {
     /// Margin actually subtracted from the TTL for the local deadline.
     ///
     /// Zero selects one fifth of the TTL. A margin that would put the deadline
-    /// at or before the next renewal tick is reduced to half the gap between
-    /// the renewal interval and the TTL, so a healthy leader always renews
-    /// before its own deadline.
+    /// at or before the next renewal send (margin >= TTL - renew interval) is
+    /// reduced to `(TTL - renew interval) / 2`, which leaves the renewal that
+    /// much time to complete before the deadline.
     fn effective_safety_margin(&self) -> Duration {
         let ttl = self.effective_ttl();
         let margin = if self.safety_margin.is_zero() {
@@ -337,6 +342,23 @@ pub async fn run_runtime_lease_supervisor<Store, StartFn, Workload, StopFn, Stop
                     owner_id: config.owner_id.clone(),
                     generation,
                 };
+                if shutdown_token.is_cancelled() {
+                    // Shutdown arrived while the acquisition was in flight.
+                    release_on_shutdown(&store, &fence).await;
+                    continue;
+                }
+                if config
+                    .local_deadline(sent_at)
+                    .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+                {
+                    tracing::warn!(
+                        lease_id = %config.lease_id,
+                        owner_id = %config.owner_id,
+                        generation,
+                        "runtime lease acquisition returned after its local deadline; not starting the workload"
+                    );
+                    continue;
+                }
                 run_owned_runtime_lease(
                     &store,
                     &config,
@@ -418,9 +440,13 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
     workload_token.cancel();
     stop_workload(workload).await;
 
-    if matches!(exit, OwnedLeaseExit::Shutdown)
-        && let Err(error) = store.release(&fence, Utc::now()).await
-    {
+    if matches!(exit, OwnedLeaseExit::Shutdown) {
+        release_on_shutdown(store, &fence).await;
+    }
+}
+
+async fn release_on_shutdown<Store: RuntimeLeaseStore>(store: &Store, fence: &RuntimeLeaseFence) {
+    if let Err(error) = store.release(fence, Utc::now()).await {
         tracing::warn!(
             lease_id = %fence.lease_id,
             owner_id = %fence.owner_id,
@@ -433,7 +459,9 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
 /// Renews the lease until shutdown, loss, a renewal error, or the local deadline.
 ///
 /// The deadline races both the idle wait and the renewal call itself, so a
-/// stalled store cannot keep the workload running past it.
+/// stalled store cannot keep the workload running past it. Renewals are sent
+/// every renew interval measured from the previous send, so a slow but
+/// successful renewal does not push the next one toward the deadline.
 async fn renew_until_exit<Store: RuntimeLeaseStore>(
     store: &Store,
     config: &RuntimeLeaseConfig,
@@ -443,13 +471,14 @@ async fn renew_until_exit<Store: RuntimeLeaseStore>(
 ) -> OwnedLeaseExit {
     let renew_interval = config.effective_renew_interval();
     let mut deadline = config.local_deadline(acquire_sent_at);
+    let mut next_send = acquire_sent_at.checked_add(renew_interval);
 
     loop {
         tokio::select! {
             biased;
             () = shutdown_token.cancelled() => return OwnedLeaseExit::Shutdown,
-            () = sleep_until_deadline(deadline) => return OwnedLeaseExit::DeadlinePassed,
-            () = tokio::time::sleep(renew_interval) => {}
+            () = sleep_until_or_forever(deadline) => return OwnedLeaseExit::DeadlinePassed,
+            () = sleep_until_or_forever(next_send) => {}
         }
 
         let sent_at = tokio::time::Instant::now();
@@ -457,12 +486,13 @@ async fn renew_until_exit<Store: RuntimeLeaseStore>(
         let result = tokio::select! {
             biased;
             () = shutdown_token.cancelled() => return OwnedLeaseExit::Shutdown,
-            () = sleep_until_deadline(deadline) => return OwnedLeaseExit::DeadlinePassed,
+            () = sleep_until_or_forever(deadline) => return OwnedLeaseExit::DeadlinePassed,
             result = store.renew(fence, now, config.expires_at(now)) => result,
         };
         match result {
             Ok(true) => {
                 deadline = config.local_deadline(sent_at);
+                next_send = sent_at.checked_add(renew_interval);
                 tracing::trace!(
                     lease_id = %fence.lease_id,
                     owner_id = %fence.owner_id,
@@ -485,9 +515,9 @@ async fn renew_until_exit<Store: RuntimeLeaseStore>(
     }
 }
 
-async fn sleep_until_deadline(deadline: Option<tokio::time::Instant>) {
-    match deadline {
-        Some(deadline) => tokio::time::sleep_until(deadline).await,
+async fn sleep_until_or_forever(instant: Option<tokio::time::Instant>) {
+    match instant {
+        Some(instant) => tokio::time::sleep_until(instant).await,
         None => std::future::pending().await,
     }
 }
@@ -620,6 +650,8 @@ mod tests {
     struct TestLeaseStore {
         rows: Mutex<HashMap<String, TestLeaseRow>>,
         renew_steps: Mutex<VecDeque<RenewStep>>,
+        /// Paused-clock delay before each scripted acquisition is applied.
+        acquire_delays: Mutex<VecDeque<Duration>>,
         renewals: AtomicUsize,
         releases: Mutex<Vec<RuntimeLeaseFence>>,
     }
@@ -649,6 +681,10 @@ mod tests {
             &self,
             claim: RuntimeLeaseClaim<'_>,
         ) -> Result<RuntimeLeaseAcquire, Self::Error> {
+            let delay = self.acquire_delays.lock().await.pop_front();
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
             let mut rows = self.rows.lock().await;
             let previous = rows.get(claim.lease_id).cloned();
             match previous {
@@ -1020,6 +1056,134 @@ mod tests {
         tokio::time::sleep_until(deadline + TICK).await;
         settle().await;
         assert_eq!(log.cancelled_at(), vec![deadline]);
+        shutdown.cancel();
+        handle.await.expect("supervisor should join");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_renewals_are_scheduled_from_the_previous_send() {
+        let store = Arc::new(TestLeaseStore::default());
+        // Every renewal takes 8s. Sent at 10s, 20s, 30s, ... each one lands
+        // before the deadline it has to beat (send + 24s); scheduling from
+        // the reply (18s, 36s) would let the second one miss 34s.
+        store
+            .script_renewals((0..20).map(|_| RenewStep::Delay(Duration::from_secs(8))))
+            .await;
+        let log = WorkloadLog::default();
+        let shutdown = CancellationToken::new();
+        let started = Instant::now();
+        let handle = spawn_supervisor(
+            store.clone(),
+            deadline_config(),
+            shutdown.clone(),
+            log.clone(),
+        );
+
+        tokio::time::sleep_until(started + Duration::from_secs(105)).await;
+        settle().await;
+        assert!(log.cancelled_at().is_empty());
+        assert_eq!(
+            store.renewals.load(Ordering::SeqCst),
+            10,
+            "sent at 10s, 20s, ..., 100s"
+        );
+        assert_eq!(log.generations(), vec![1]);
+        shutdown.cancel();
+        handle.await.expect("supervisor should join");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn acquisition_returning_at_or_after_its_deadline_starts_no_workload() {
+        for (delay, expected) in [
+            (DEADLINE.saturating_sub(TICK), vec![1]),
+            (DEADLINE, vec![2]),
+            (DEADLINE + TICK, vec![2]),
+        ] {
+            let store = Arc::new(TestLeaseStore::default());
+            store.acquire_delays.lock().await.push_back(delay);
+            let log = WorkloadLog::default();
+            let shutdown = CancellationToken::new();
+            let started = Instant::now();
+            let handle = spawn_supervisor(
+                store.clone(),
+                deadline_config(),
+                shutdown.clone(),
+                log.clone(),
+            );
+
+            // Sample at the reply instant, before a started workload's own
+            // deadline could fire and reacquire.
+            tokio::time::sleep_until(started + delay).await;
+            settle().await;
+            assert_eq!(
+                log.generations(),
+                expected,
+                "acquire answered {delay:?} after it was sent"
+            );
+            shutdown.cancel();
+            handle.await.expect("supervisor should join");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_during_an_acquisition_releases_it_without_starting_work() {
+        let store = Arc::new(TestLeaseStore::default());
+        store
+            .acquire_delays
+            .lock()
+            .await
+            .push_back(Duration::from_secs(5));
+        let log = WorkloadLog::default();
+        let shutdown = CancellationToken::new();
+        let started = Instant::now();
+        let handle = spawn_supervisor(
+            store.clone(),
+            deadline_config(),
+            shutdown.clone(),
+            log.clone(),
+        );
+
+        tokio::time::sleep_until(started + Duration::from_secs(2)).await;
+        shutdown.cancel();
+        handle.await.expect("supervisor should join");
+        assert_eq!(Instant::now(), started + Duration::from_secs(5));
+        assert!(log.generations().is_empty(), "no workload after shutdown");
+        let released: Vec<i64> = store
+            .releases
+            .lock()
+            .await
+            .iter()
+            .map(|fence| fence.generation)
+            .collect();
+        assert_eq!(released, vec![1], "the late acquisition is released");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sub_second_ttl_renews_before_its_deadline() {
+        // TTL 500ms with the default 10s interval: renew every 250ms, margin
+        // 100ms, deadline 400ms after each send.
+        let config = RuntimeLeaseConfig::new("test.background", "node-a")
+            .ttl(Duration::from_millis(500))
+            .standby_retry_interval(Duration::from_hours(1));
+        assert_eq!(
+            config.effective_renew_interval(),
+            Duration::from_millis(250)
+        );
+        assert_eq!(config.effective_safety_margin(), Duration::from_millis(100));
+        let store = Arc::new(TestLeaseStore::default());
+        let log = WorkloadLog::default();
+        let shutdown = CancellationToken::new();
+        let started = Instant::now();
+        let handle = spawn_supervisor(store.clone(), config, shutdown.clone(), log.clone());
+
+        tokio::time::sleep_until(started + Duration::from_secs(10)).await;
+        settle().await;
+        assert!(
+            log.cancelled_at().is_empty(),
+            "the workload is never restarted"
+        );
+        assert_eq!(log.generations(), vec![1]);
+        assert_eq!(store.renewals.load(Ordering::SeqCst), 40);
         shutdown.cancel();
         handle.await.expect("supervisor should join");
     }

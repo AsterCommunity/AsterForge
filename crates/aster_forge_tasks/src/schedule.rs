@@ -729,6 +729,12 @@ async fn run_scheduled_periodic_iteration<
         return;
     }
 
+    // The runtime may have been cancelled (lease deadline or shutdown) while
+    // the catalog row was being ensured; do not take a claim it cannot run.
+    if task.shutdown_token.is_cancelled() {
+        return;
+    }
+
     let claim = match task
         .store
         .claim_scheduled_task(ScheduledTaskClaimRequest {
@@ -889,6 +895,8 @@ mod tests {
         renewal_script: Arc<Mutex<std::collections::VecDeque<Result<bool, String>>>>,
         /// Cancelled while a claim is in flight, like a lease deadline passing mid-claim.
         cancel_during_claim: Arc<Mutex<Option<CancellationToken>>>,
+        /// Cancelled while the catalog row is being ensured.
+        cancel_during_ensure: Arc<Mutex<Option<CancellationToken>>>,
     }
 
     #[expect(
@@ -976,6 +984,14 @@ mod tests {
         ) -> Result<(), Self::Error> {
             assert_eq!(entry.namespace, "aster_test");
             assert_eq!(entry.task_name, "cleanup");
+            if let Some(token) = self
+                .cancel_during_ensure
+                .lock()
+                .expect("ensure hook should lock")
+                .take()
+            {
+                token.cancel();
+            }
             Ok(())
         }
 
@@ -1038,7 +1054,54 @@ mod tests {
             renewals: Arc::new(AtomicUsize::new(0)),
             renewal_script: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             cancel_during_claim: Arc::new(Mutex::new(None)),
+            cancel_during_ensure: Arc::new(Mutex::new(None)),
         }
+    }
+
+    #[tokio::test]
+    async fn no_claim_is_taken_when_the_runtime_is_cancelled_during_catalog_ensure() {
+        let shutdown = CancellationToken::new();
+        let store = memory_store();
+        *store
+            .cancel_during_ensure
+            .lock()
+            .expect("ensure hook should lock") = Some(shutdown.clone());
+        let claims = store.calls.clone();
+        let ran = Arc::new(AtomicUsize::new(0));
+        let ran_for_task = ran.clone();
+
+        run_scheduled_periodic_task(ScheduledPeriodicTask {
+            name: "cleanup",
+            namespace: "aster_test",
+            task_name: "cleanup",
+            display_name: "Cleanup",
+            owner_id: "runtime-a".to_string(),
+            claim_ttl: std::time::Duration::from_secs(30),
+            interval_fn: test_interval,
+            jitter_cap: None,
+            shutdown_token: shutdown.clone(),
+            state: (),
+            store,
+            hooks: RecordedTaskHooks::new(
+                move |()| {
+                    let ran = ran_for_task.clone();
+                    async move {
+                        ran.fetch_add(1, Ordering::SeqCst);
+                        "ok"
+                    }
+                },
+                |_| "panic",
+                |(), _name: &str, _claim, _started_at, _finished_at, _outcome| async {},
+            ),
+        })
+        .await;
+
+        assert_eq!(
+            claims.load(Ordering::SeqCst),
+            0,
+            "no claim after cancellation"
+        );
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -1523,6 +1586,18 @@ struct ObservedLeaseStore<S> {
     status: Option<crate::TaskRuntimeStatus>,
 }
 
+/// Marks the scheduler unavailable when a renewal future is dropped before it
+/// returns (the supervisor abandons a renewal at the lease's local deadline).
+struct UnsettledRenewal<'a>(Option<&'a crate::TaskRuntimeStatus>);
+
+impl Drop for UnsettledRenewal<'_> {
+    fn drop(&mut self) {
+        if let Some(status) = self.0 {
+            status.observe_available(false);
+        }
+    }
+}
+
 #[cfg(test)]
 mod status_tests {
     use super::*;
@@ -1531,6 +1606,7 @@ mod status_tests {
 
     struct StandbyStore {
         fail: AtomicBool,
+        stall_renewal: AtomicBool,
     }
     #[async_trait::async_trait]
     impl RuntimeLeaseStore for StandbyStore {
@@ -1551,6 +1627,9 @@ mod status_tests {
             _: DateTime<Utc>,
             _: DateTime<Utc>,
         ) -> Result<bool, String> {
+            if self.stall_renewal.load(Ordering::Acquire) {
+                std::future::pending::<()>().await;
+            }
             Ok(false)
         }
         async fn release(
@@ -1569,6 +1648,7 @@ mod status_tests {
         let store = ObservedLeaseStore {
             inner: StandbyStore {
                 fail: AtomicBool::new(true),
+                stall_renewal: AtomicBool::new(false),
             },
             status: Some(status.clone()),
         };
@@ -1596,6 +1676,23 @@ mod status_tests {
         assert!(!status.ready());
         store.try_acquire(claim).await.unwrap();
         assert!(status.ready());
+
+        // A renewal abandoned at the local deadline clears readiness until the
+        // next acquisition attempt reports a healthy store again.
+        store.inner.stall_renewal.store(true, Ordering::Release);
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(1),
+                store.renew(&fence, now, now)
+            )
+            .await
+            .is_err(),
+            "the renewal stalls"
+        );
+        assert!(!status.ready());
+        store.try_acquire(claim).await.unwrap();
+        assert!(status.ready());
+
         drop(running);
         assert!(!status.ready());
     }
@@ -1622,7 +1719,9 @@ impl<S: aster_forge_runtime::RuntimeLeaseStore> aster_forge_runtime::RuntimeLeas
         now: DateTime<Utc>,
         expires_at: DateTime<Utc>,
     ) -> Result<bool, Self::Error> {
+        let mut unsettled = UnsettledRenewal(self.status.as_ref());
         let result = self.inner.renew(fence, now, expires_at).await;
+        unsettled.0 = None;
         if let Some(status) = &self.status {
             status.observe_available(matches!(result, Ok(true)));
         }
