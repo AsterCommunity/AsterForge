@@ -216,23 +216,38 @@ impl Registry {
     }
 
     /// A statement written with `$n` placeholders, in ascending order, for either backend.
+    ///
+    /// `MySQL` binds `?` by position, so the placeholders must appear as `$1, $2, ...` in order,
+    /// once each, matching `values`; anything else is a bug that would bind silently wrong
+    /// values there, so it panics on every backend.
     fn statement(&self, sql: &str, values: Vec<Value>) -> Statement {
-        let sql = match self.backend {
-            DbBackend::MySql => {
-                let mut converted = String::with_capacity(sql.len());
-                let mut characters = sql.chars().peekable();
-                while let Some(character) = characters.next() {
-                    if character == '$' {
-                        while characters.peek().is_some_and(char::is_ascii_digit) {
-                            characters.next();
-                        }
-                        converted.push('?');
-                    } else {
-                        converted.push(character);
-                    }
+        let mut converted = String::with_capacity(sql.len());
+        let mut characters = sql.chars().peekable();
+        let mut expected = 1_usize;
+        while let Some(character) = characters.next() {
+            if character == '$' {
+                let mut digits = String::new();
+                while let Some(digit) = characters.next_if(char::is_ascii_digit) {
+                    digits.push(digit);
                 }
-                converted
+                assert_eq!(
+                    digits.parse::<usize>().ok(),
+                    Some(expected),
+                    "registry placeholders must appear in ascending order: {sql}"
+                );
+                expected += 1;
+                converted.push('?');
+            } else {
+                converted.push(character);
             }
+        }
+        assert_eq!(
+            expected - 1,
+            values.len(),
+            "registry statement binds a value per placeholder: {sql}"
+        );
+        let sql = match self.backend {
+            DbBackend::MySql => converted,
             _ => sql.to_owned(),
         };
         Statement::from_sql_and_values(self.backend, sql, values)
@@ -459,9 +474,14 @@ impl Registry {
         operation: &Operation,
         previous: Option<&str>,
     ) -> Result<(), String> {
-        if record.created
-            && let Err(error) = self.drop_database(&record.name).await
-        {
+        // Re-read under the claim: the row read before claiming may predate its `created`
+        // mark (its previous holder may have issued `CREATE` meanwhile).
+        let created = self.get(&record.name).await.is_some_and(|current| {
+            current.instance == record.instance
+                && current.holder.as_deref() == Some(operation.holder())
+                && current.created
+        });
+        if created && let Err(error) = self.drop_database(&record.name).await {
             self.swap_holder(
                 &record.name,
                 &record.instance,
@@ -477,6 +497,7 @@ impl Registry {
     }
 
     /// Creates `name` (optionally as a copy of `template`) for the instance `holder` holds.
+    /// Retries for a while when another session holds the template.
     /// The row is marked as created before `CREATE` is sent, because a cancelled or failed
     /// statement may still commit.
     ///
@@ -488,7 +509,7 @@ impl Registry {
         (instance, holder): (&str, &str),
         name: &str,
         template: Option<&str>,
-    ) {
+    ) -> Result<(), DbErr> {
         let sql = match template {
             Some(template) => format!(
                 "CREATE DATABASE {} TEMPLATE {}",
@@ -501,7 +522,7 @@ impl Registry {
         let deadline = tokio::time::Instant::now() + TEMPLATE_BUSY_WINDOW;
         loop {
             match self.admin(&sql).await {
-                Ok(()) => return,
+                Ok(()) => return Ok(()),
                 Err(error) if crate::database::is_concurrent_create(&error) => {
                     self.mark_created(name, instance, holder, false).await;
                     panic!(
@@ -519,10 +540,7 @@ impl Registry {
                 {
                     tokio::time::sleep(HOLDER_POLL).await;
                 }
-                Err(error) => panic!(
-                    "failed to create {} test database {name}: {error}",
-                    self.service()
-                ),
+                Err(error) => return Err(error),
             }
         }
     }
@@ -574,15 +592,23 @@ impl Registry {
                  created through aster_forge_test, so it is neither reused nor dropped",
                 self.service()
             );
-            self.create_database((&record.instance, held.operation.holder()), name, template)
+            let created = self
+                .create_database((&record.instance, held.operation.holder()), name, template)
                 .await;
             // A template rebuilt or replaced while it was being copied may have produced a
-            // mixed copy: discard it and copy again.
-            if let (Some(template), Some(snapshot)) = (template, snapshot)
+            // mixed copy, or made the copy fail (the old source was dropped): discard what was
+            // made and copy again from the settled template.
+            if let (Some(template), Some(snapshot)) = (template, snapshot.as_ref())
                 && self.get(template).await.as_ref() != snapshot.as_ref()
             {
                 drop(held);
                 continue;
+            }
+            if let Err(error) = created {
+                panic!(
+                    "failed to create {} test database {name}: {error}",
+                    self.service()
+                );
             }
             let settled = (kind == Kind::Process).then(process_holder);
             self.swap_holder(
@@ -769,6 +795,7 @@ impl Registry {
     {
         let owner = format!("{suite}/{fixture}");
         let deadline = tokio::time::Instant::now() + HOLDER_WAIT;
+        let published;
         loop {
             // Armed before any write, pinned to the instance this call would own.
             let held = Held::new(self, name, &new_instance());
@@ -812,6 +839,7 @@ impl Registry {
                         && self.get(name).await.as_ref() == Some(&record)
                     {
                         held.disarm();
+                        published = Some(record);
                         break;
                     }
                     if record.holder.as_deref().is_some_and(holder_alive) {
@@ -848,15 +876,30 @@ impl Registry {
                     }
                 }
             }
-            self.create_database((&held.instance, held.operation.holder()), name, None)
-                .await;
+            if let Err(error) = self
+                .create_database((&held.instance, held.operation.holder()), name, None)
+                .await
+            {
+                panic!(
+                    "failed to create {} test template {name}: {error}",
+                    self.service()
+                );
+            }
             build().await;
             self.swap_holder(name, &held.instance, Some(held.operation.holder()), None)
                 .await;
+            published = self
+                .get(name)
+                .await
+                .filter(|record| record.instance == held.instance && record.holder.is_none());
             held.disarm();
             break;
         }
-        self.retire_renamed((suite, &owner), name).await;
+        // Retire against the instance this call published or reused, never a re-read of the
+        // name, which may already belong to something else.
+        if let Some(published) = published {
+            self.retire_renamed((suite, &owner), &published).await;
+        }
     }
 
     async fn claim_template(
@@ -871,9 +914,9 @@ impl Registry {
                 holder.into(),
                 fingerprint.into(),
                 instance.into(),
+                now_nanos().into(),
                 record.name.clone().into(),
                 record.instance.clone().into(),
-                now_nanos().into(),
             ];
             if let Some(from) = from {
                 values.push(from.into());
@@ -884,7 +927,7 @@ impl Registry {
             None => {
                 self.execute(
                     "UPDATE resources SET holder = $1, fingerprint = $2, instance = $3, \
-                     created_at = $6 WHERE name = $4 AND instance = $5 AND holder IS NULL",
+                     created_at = $4 WHERE name = $5 AND instance = $6 AND holder IS NULL",
                     values(None),
                 )
                 .await
@@ -892,7 +935,7 @@ impl Registry {
             Some(from) => {
                 self.execute(
                     "UPDATE resources SET holder = $1, fingerprint = $2, instance = $3, \
-                     created_at = $6 WHERE name = $4 AND instance = $5 AND holder = $7",
+                     created_at = $4 WHERE name = $5 AND instance = $6 AND holder = $7",
                     values(Some(from)),
                 )
                 .await
@@ -907,11 +950,12 @@ impl Registry {
     /// under different names (for example two product versions running at once) never delete
     /// each other's template; the newest one wins. An older build that finishes after a newer
     /// one is left for the newer one's next call, which retires it.
-    async fn retire_renamed(&self, (suite, owner): (&str, &str), current: &str) {
+    async fn retire_renamed(&self, (suite, owner): (&str, &str), current: &Record) {
         let operation = Operation::start();
-        let Some(current) = self.get(current).await else {
+        // Skip when the published instance is no longer current: the comparison base is gone.
+        if self.get(&current.name).await.as_ref() != Some(current) {
             return;
-        };
+        }
         let retired = self
             .records(
                 "SELECT name, kind, suite, fixture, fingerprint, instance, holder, created, \
@@ -1057,15 +1101,20 @@ impl Drop for Held {
             "undoing an unfinished test database create",
             crate::lifecycle::DROP_CLEANUP_TIMEOUT,
             async move {
+                // The row is this operation's, or was handed to the process by a publish whose
+                // reply never arrived (the caller never got its handle): undo either.
+                let process = process_holder();
                 match registry.get(&name).await {
                     Some(record)
                         if record.instance == instance
-                            && record.holder.as_deref() == Some(holder.as_str()) =>
+                            && (record.holder.as_deref() == Some(holder.as_str())
+                                || record.holder.as_deref() == Some(process.as_str())) =>
                     {
+                        let current = record.holder.unwrap_or_default();
                         if record.created {
                             registry.drop_database(&name).await?;
                         }
-                        registry.remove(&name, &instance, &holder).await;
+                        registry.remove(&name, &instance, &current).await;
                         Ok(())
                     }
                     _ => Ok(()),
@@ -1111,14 +1160,33 @@ mod tests {
     #[test]
     fn placeholders_follow_the_backend() {
         let sql = "UPDATE resources SET holder = $1 WHERE name = $2 AND holder = $3";
+        let values = || vec![sea_orm::Value::from(0_i64); 3];
         assert_eq!(
-            registry(DbBackend::Postgres).statement(sql, Vec::new()).sql,
+            registry(DbBackend::Postgres).statement(sql, values()).sql,
             sql
         );
         assert_eq!(
-            registry(DbBackend::MySql).statement(sql, Vec::new()).sql,
+            registry(DbBackend::MySql).statement(sql, values()).sql,
             "UPDATE resources SET holder = ? WHERE name = ? AND holder = ?"
         );
+    }
+
+    #[test]
+    fn placeholders_out_of_order_or_miscounted_are_refused() {
+        for backend in [DbBackend::Postgres, DbBackend::MySql] {
+            let registry = registry(backend);
+            for (sql, count) in [
+                ("SET a = $1, b = $3 WHERE c = $2", 3),
+                ("SET a = $1 WHERE b = $1", 2),
+                ("SET a = $1", 2),
+            ] {
+                let values = vec![sea_orm::Value::from(0_i64); count];
+                assert!(
+                    std::panic::catch_unwind(|| registry.statement(sql, values)).is_err(),
+                    "{sql}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1181,7 +1249,8 @@ mod tests {
             let _held = held;
             registry
                 .create_database((&instance, &holder), &name, None)
-                .await;
+                .await
+                .unwrap();
         })
         .catch_unwind()
         .await;
@@ -1558,6 +1627,71 @@ mod tests {
             .unwrap();
         drop(interrupted);
         Box::pin(registry.sweep()).await;
+        assert!(!registry.exists(&name).await);
+        assert!(registry.get(&name).await.is_none());
+        admin.close().await.unwrap();
+    }
+
+    #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+    #[tokio::test]
+    async fn a_claimed_drop_uses_the_create_mark_current_at_the_claim() {
+        use super::{Operation, Record};
+        use sea_orm::ConnectionTrait;
+        // The sweep read the row before its holder marked CREATE and created the database.
+        let (_server, registry, admin) = postgres_registry("forge-registry-stale-mark").await;
+        let name = format!("stale_mark_{}", uuid::Uuid::new_v4().simple());
+        let gone = "0".repeat(32);
+        let stale = Record {
+            name: name.clone(),
+            kind: Kind::Process,
+            suite: "suite".to_owned(),
+            fixture: None,
+            fingerprint: None,
+            instance: super::new_instance(),
+            holder: Some(gone.clone()),
+            created: false,
+            created_at: super::now_nanos(),
+        };
+        registry.insert(&stale).await.unwrap();
+        registry
+            .execute(
+                "UPDATE resources SET created = $1 WHERE name = $2",
+                vec![true.into(), name.clone().into()],
+            )
+            .await;
+        admin
+            .execute_unprepared(&format!("CREATE DATABASE \"{name}\""))
+            .await
+            .unwrap();
+
+        let operation = Operation::start();
+        let previous = registry.claim(&stale, &operation).await.expect("claimable");
+        registry
+            .drop_claimed(&stale, &operation, previous.as_deref())
+            .await
+            .unwrap();
+        assert!(
+            !registry.exists(&name).await,
+            "the database Forge created is dropped"
+        );
+        assert!(registry.get(&name).await.is_none());
+        admin.close().await.unwrap();
+    }
+
+    #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+    #[tokio::test]
+    async fn an_undo_after_a_publish_whose_reply_was_lost_removes_the_database() {
+        use super::Held;
+        // The publish that hands a per-test database to the process committed, but the create
+        // was cancelled before it returned the handle: nobody could ever clean it up.
+        let (_server, registry, admin) = postgres_registry("forge-registry-lost-reply").await;
+        let name = format!("lost_reply_{}", uuid::Uuid::new_v4().simple());
+        let instance = registry.create(&name, Kind::Process, "suite", None).await;
+        assert_eq!(
+            registry.get(&name).await.unwrap().holder,
+            Some(super::process_holder())
+        );
+        drop(Held::new(&registry, &name, &instance));
         assert!(!registry.exists(&name).await);
         assert!(registry.get(&name).await.is_none());
         admin.close().await.unwrap();

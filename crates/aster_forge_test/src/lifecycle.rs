@@ -622,7 +622,34 @@ where
     Fut: Future<Output = bool>,
 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // Workflows that only ever start dedicated containers would otherwise never reclaim the
+    // ones their killed processes left behind: scan once per process and backend.
+    static SCANNED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
     let docker = docker_client();
+    let first_for_backend = {
+        let mut scanned = SCANNED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let first = !scanned.contains(&spec.backend());
+        if first {
+            scanned.push(spec.backend());
+        }
+        first
+    };
+    if first_for_backend {
+        // No slot of its own: every shared candidate is still judged under its own lock.
+        reclaim_stale(
+            &docker,
+            checkout,
+            spec,
+            ("", 0),
+            unix_now(),
+            idle_ttl(),
+            crate::lease::is_alive,
+        )
+        .await;
+        crate::lease::sweep();
+    }
     let owner = crate::lease::token();
     let mut failures = Vec::new();
     let mut started = None;
@@ -802,7 +829,10 @@ pub(crate) async fn exec_stdout(container: &str, cmd: &[&str]) -> String {
     );
     assert!(
         !captured.stdout_truncated,
-        "{cmd:?} wrote more than {STDOUT_LIMIT_BYTES} bytes to stdout"
+        "{cmd:?} wrote more than {STDOUT_LIMIT_BYTES} bytes to stdout in {container}; \
+         stdout tail: {}; stderr tail: {}",
+        captured.stdout_tail(),
+        captured.stderr_tail()
     );
     String::from_utf8(captured.stdout).expect("exec output should be UTF-8")
 }
