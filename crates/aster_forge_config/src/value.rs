@@ -235,14 +235,15 @@ impl ConfigValue {
     /// # Errors
     ///
     /// Returns [`ConfigCoreError`] when the stored string does not match the declared value type.
+    /// Like [`parse_string_array_config_value`], the error names the value type and the shape
+    /// problem but never quotes the stored value.
     pub fn from_storage(value_type: impl Into<ConfigValueType>, value: String) -> Result<Self> {
         let value_type = value_type.into();
         if !value_type.is_string_list() {
             return Ok(Self::String(value));
         }
 
-        let items = serde_json::from_str::<Vec<String>>(&value)?;
-        Ok(Self::StringArray(items))
+        parse_string_array_config_value(&value, value_type.as_str()).map(Self::StringArray)
     }
 
     /// Converts a storage string into an API-facing value and falls back to an empty value on
@@ -1026,5 +1027,39 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().ends_with("has a JSON object at index 0"));
         assert_value_free(&error, &["secret"]);
+    }
+
+    #[test]
+    fn lossy_storage_reads_report_shape_without_value_fragments() {
+        for value_type in [ConfigValueType::StringArray, ConfigValueType::StringEnumSet] {
+            for (stored, shape) in [
+                (r#""alice@secret.example""#, "is a JSON string"),
+                (
+                    r#"["ok.example", {"alice@secret.example": 1}]"#,
+                    "has a JSON object at index 1",
+                ),
+                (r#"["alice@secret.example""#, "is not valid JSON"),
+            ] {
+                let mut reported = None;
+                let value =
+                    ConfigValue::from_storage_lossy(value_type, stored.to_owned(), |error| {
+                        reported = Some(error.to_string());
+                    });
+                assert_eq!(value, ConfigValue::StringArray(Vec::new()), "{stored}");
+                let reported = reported.expect("malformed storage should be reported");
+                assert!(reported.contains(shape), "{reported}");
+                assert!(reported.starts_with(value_type.as_str()), "{reported}");
+                assert_value_free(&reported, &["alice", "secret", "ok.example"]);
+            }
+        }
+        // Well-formed arrays, including personal data, still parse.
+        assert_eq!(
+            ConfigValue::from_storage(
+                ConfigValueType::StringArray,
+                r#" ["alice@secret.example"] "#.to_owned()
+            )
+            .unwrap(),
+            ConfigValue::StringArray(vec!["alice@secret.example".to_owned()])
+        );
     }
 }

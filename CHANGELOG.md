@@ -84,7 +84,8 @@
   item that way. Products that matched message text (AsterYggdrasil's
   `local_email_policy` classifier) switch to `kind()`.
 - **Log-safe config value parsing (breaking, error text)** —
-  `parse_string_array_config_value`, the legacy-array branch of
+  `parse_string_array_config_value`, `ConfigValue::from_storage` (and so the
+  `from_storage_lossy` read, presentation and audit paths), the legacy-array branch of
   `parse_single_string_enum_selection` and `parse_string_enum_set_selection`
   no longer wrap `serde_json` messages or quote entries. They report the key
   and the shape problem: invalid JSON with its line and column, the JSON type
