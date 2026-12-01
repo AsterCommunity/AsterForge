@@ -87,3 +87,12 @@ pub use login_backoff::{
 mod password;
 #[cfg(feature = "password")]
 pub use password::*;
+
+#[cfg(feature = "credentials")]
+mod credentials;
+#[cfg(feature = "credentials")]
+pub use credentials::{
+    CredentialAccount, CredentialAttempt, CredentialError, CredentialLimits, CredentialOutcome,
+    CredentialRejection, CredentialRejectionReason, CredentialVerifier,
+    DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, VerifiedCredential,
+};

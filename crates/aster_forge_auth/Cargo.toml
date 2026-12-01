@@ -28,6 +28,9 @@ login-backoff = [
     "aster_forge_crypto/sha256",
     "dep:tracing",
 ]
+# The one local-password entry point: backoff check, lookup, hash (dummy for
+# unknown accounts), then the account.
+credentials = ["password", "login-backoff"]
 # Runs the login backoff against a real Redis container (needs Docker).
 login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 

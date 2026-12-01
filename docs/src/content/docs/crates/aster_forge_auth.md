@@ -161,6 +161,38 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 
 **失败与取消（fail open）**：缓存后端把读失败报告为未命中、写失败静默丢弃，因此缓存故障时 `check` 放行、`record_failure` 可能少计；需要在故障期间仍有节流的产品应在前面保留 IP 限流等兜底。`record_failure` 先计数再写退避：future 在两步之间被丢弃时，这次失败已计数但退避未写，下一次失败会计入它并写入更长的退避。缓存无法计数（increment 返回 `None`，例如计数 key 被写入了非计数值）时放行并记录 `tracing::warn!`。`check` 无副作用，`check` 与 `record_failure` 的这些边界只会少计、不会多计。`record_success` 尽力而为：它用一次非原子的 `delete_many` 删除，失败或取消后桶可能未清除、部分清除或已清除；残留的失败仍会计数，账号主人之后输错密码可能比完整重置后更早进入退避。
 
+## 本地密码验证入口（`credentials`）
+
+`CredentialVerifier::verify` 是所有本地密码路径（Web 登录、Yggdrasil `authenticate`、WebDAV Basic Auth、external-auth 按密码绑定）的唯一入口（#152），顺序由 API 决定，产品写不出错误的顺序：
+
+```rust
+use aster_forge_auth::{CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff};
+
+// 启动时：复用产品的 PasswordHashRuntime 与 LoginBackoff（关闭限流时用 LoginBackoff::disabled()）。
+let verifier = CredentialVerifier::new(password_hash_runtime, backoff).await?;
+
+// 请求里：
+let attempt = CredentialAttempt { identifier, password, source: real_client_ip };
+match verifier.verify(attempt, product_normalize, |canonical| repo.find_by_login(canonical)).await? {
+    CredentialOutcome::Accepted(verified) => {
+        // 密码已匹配，这里才看账号状态（禁用、待激活）、MFA，再签发会话；
+        // 通过后若 verified.needs_rehash() 再重新哈希。
+    }
+    CredentialOutcome::Rejected(rejection) => {
+        // 所有拒绝映射到同一个响应；rejection.reason() 只给审计和指标。
+    }
+    CredentialOutcome::Backoff { retry_after_seconds } => { /* 429 + Retry-After */ }
+}
+```
+
+- **顺序**：先用规范标识符 + 来源检查 `LoginBackoff`；被退避的尝试不 lookup、不哈希、不记录。然后才调用产品 lookup，再验证密码：没有账号或账号没有本地密码时对一个 dummy hash 验证（构造时用同一个 `PasswordHashRuntime` 的策略哈希随机值生成，成本与当前策略的真实 hash 一致）。账号只在 `Accepted` 中交还给产品，账号状态在密码匹配之前不可观察。
+- **规范标识符**：`normalize` 是产品的规范化函数（返回 `None` 表示格式非法）；退避桶和 lookup 使用同一个输出（#157），二者不会漂移。
+- **工作量**：退避时什么都不做；空的或超长的标识符/密码（默认 512 / 1024 字节，`CredentialLimits` 可调，含边界）不 lookup、不哈希（成本与账号无关，也不让请求体买到无限的哈希工作）；其他所有情况（格式非法、未知账号、无本地密码、密码错或对）恰好排队做一次密码验证，使用排队的 `verify_password`，不用 `try_verify_password`。
+- **记录**：每个拒绝恰好记录一次失败，包括未知标识符；接受记录成功（在产品的状态检查之前）。密码正确后的状态拒绝不记录失败。
+- **类型**：`CredentialRejection` 不透明，只有审计用的 `reason()`（`CredentialRejectionReason`，`#[non_exhaustive]`）。只有 `Backoff` 可区分（429），未知标识符同样会退避，因此不泄露账号是否存在。
+- **错误**：`CredentialError::Lookup(E)` 原样返回产品错误；`CredentialError::PasswordWork` 表示哈希无法执行或存储的 hash 非法/超出验证上限。两者都不记录退避。取消 future 不记录任何东西，阻塞哈希仍在自己的 permit 上跑完。
+- **产品保留**：标识符规范化、账号实体、状态规则、MFA、会话、错误码和审计事件。共享静态凭据（例如 metrics Basic Auth）不走这里。
+
 ## 测试要求
 
 - JWT 的必需字段、类型、空/超长/非法 ID、错 key/算法/用途/issuer/audience、未来/过期/nbf/时间溢出、畸形/超大 token、密钥长度和 redaction。
@@ -171,6 +203,7 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 - begin/CAS/revoke/audit/commit/重读失败，未提交状态回滚、无 token 泄漏，post-commit 事实不回滚。
 - 资源超限、锁回收、排队到期、显式取消、future drop、shutdown 与实例隔离，使用 gate/barrier/注入时钟而非随意 sleep。
 - 登录失败退避（memory 与真实 Redis 跑同一套场景，注入时钟、无 sleep）：无失败放行且 `check` 只读一次、单次调用的读写次数、阈值边界与每级精确延迟、上限前后（cap−1/cap/cap+1）、截止时间前一秒/恰好/后一秒、`retry_after` 不为 0 且被限制在最大延迟内、被拦截尝试不计数、计数窗口 1 到 2 个 epoch 的四个边界与两个窗口后重置、窗口在退避中途结束、成功只重置本来源且清除全部 key、来源/标识符隔离、IPv6 /64 与 IPv4-mapped、标识符原样使用（大小写/空白不同即不同桶）、2 到 24 个并发失败全部精确计数、成功与失败并发后状态一致、较晚的截止时间写入不丢计数、取消的失败仍计数、多实例共享、跨 epoch 时钟偏差、持续失败跨三个窗口保持上限、自定义策略、最长合法时长、时钟回拨与早于 epoch（不读写缓存）、disabled/no-op 缓存、外来值。单元测试覆盖延迟公式的全范围属性循环与策略校验的全部边界。可信代理解析的伪造头测试归 `aster_forge_middleware::client_ip`。
+- 本地密码入口：接受时交还账号且只在此时；每种拒绝（未知、无本地密码、密码错、禁用账号的错密码、格式非法、空/超长输入）是同一个不透明结果；输入上限含边界；在哈希预算被占满时证明已知/未知标识符都排队做一次哈希、非法输入与退避不哈希；退避不 lookup、不哈希、不延长；规范标识符决定桶；接受重置失败；4/5 个并发失败对阈值 5 精确计数；lookup 失败与损坏 hash 不记录；旧策略 hash 报告 `needs_rehash`。
 - Drive 的真实 router + SQLite 回归、CAS/audit 触发器与延迟外键 commit 故障注入、缓存删除失败和旧缓存回填；PG/MySQL 接入使用产品测试的 `ASTER_TEST_DATABASE_BACKEND`。SQLite 专用故障注入只在 SQLite 执行，其余适用用例验证三种后端。
 
 ```bash

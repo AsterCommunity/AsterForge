@@ -104,6 +104,19 @@ cutover: stop old instances before the new one migrates. (#139)
   longer be all digits, and SQLite FTS names may not start with a digit
   (MySQL full-text names still may). (#146)
 
+- **One credential-verification entry point** — `aster_forge_auth`'s new
+  `credentials` feature adds `CredentialVerifier::verify(attempt, normalize,
+  lookup)`, the single path for every local password check (web login,
+  protocol `authenticate`, WebDAV Basic auth, password linking). The order is
+  fixed by the API: the login backoff of the canonical identifier and source
+  first (refused attempts do no lookup, no hash and are not recorded), then the
+  product's lookup and one queued password verification against the
+  account's hash or a dummy hash made with the same policy, and the account is
+  handed back only in `CredentialOutcome::Accepted`, so account state is never
+  observable without the password. Every rejection is an opaque
+  `CredentialRejection` (its reason is for audit only) that records one
+  backoff failure; acceptance records a success. Empty or oversized inputs
+  (`CredentialLimits`) are rejected without hashing. (#152)
 - **One-time verification tokens and request cooldowns** —
   `aster_forge_db`'s new `verification` feature adds `VerificationStore`, the
   single implementation for activation, password-reset, contact-change,
