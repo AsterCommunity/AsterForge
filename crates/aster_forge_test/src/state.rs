@@ -492,11 +492,16 @@ fn platform_process_state(pid: u32) -> ProcessState {
         return ProcessState::Unknown;
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let quoted = format!("\"{pid}\"");
-    if stdout
-        .lines()
-        .any(|line| line.split(',').nth(1) == Some(quoted.as_str()))
-    {
+    let pid = pid.to_string();
+    // Every CSV field is quoted and Windows file names cannot contain `"`, so `","` only ever
+    // separates fields, even when the image name itself contains a comma.
+    if stdout.lines().any(|line| {
+        line.trim()
+            .trim_matches('"')
+            .split("\",\"")
+            .nth(1)
+            .is_some_and(|field| field == pid)
+    }) {
         ProcessState::Running
     } else {
         // A successful run without a row for the PID means it is gone. The "no tasks" notice is

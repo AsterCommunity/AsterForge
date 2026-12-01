@@ -275,8 +275,9 @@ fn cargo_workspace_root(directory: &Path) -> &Path {
     let declares_workspace = |candidate: &Path| {
         std::fs::read_to_string(candidate.join("Cargo.toml")).is_ok_and(|manifest| {
             manifest.lines().any(|line| {
-                let line = line.trim();
-                line == "[workspace]" || line.starts_with("[workspace.")
+                // A table header may carry a trailing comment: `[workspace] # shared`.
+                let header = line.split('#').next().unwrap_or_default().trim();
+                header == "[workspace]" || header.starts_with("[workspace.")
             })
         })
     };
@@ -405,7 +406,7 @@ mod tests {
         std::fs::create_dir_all(&standalone).unwrap();
         std::fs::write(
             root_path.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"crates/member\"]\nexclude = [\"tools/standalone\"]\n",
+            "[workspace] # shared workspace\nmembers = [\"crates/member\"]\nexclude = [\"tools/standalone\"]\n",
         )
         .unwrap();
         std::fs::write(root_path.join("Cargo.lock"), "").unwrap();

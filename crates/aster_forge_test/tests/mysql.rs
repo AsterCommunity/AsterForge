@@ -101,8 +101,17 @@ async fn mysql_schema_fixture_reuses_rebuilds_and_recovers_missing_database() {
         fingerprint: "schema-v1",
         producer_version: "producer-v1",
     };
-    // A database left behind before state publication must be removed before migration.
-    let _leftover = container.create_shared_database(&resource).await;
+    // A build interrupted after its database was created leaves an ownership reservation, so
+    // the retry removes the half-built database before migrating again.
+    let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+    let signal = entered.clone();
+    tokio::select! {
+        _ = container.ensure_schema_template(spec, |_db| async move {
+            signal.notify_one();
+            std::future::pending::<()>().await;
+        }) => panic!("the interrupted build never completes"),
+        () = entered.notified() => {}
+    }
     for current in [
         spec,
         spec,

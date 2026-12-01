@@ -115,8 +115,17 @@ async fn postgres_schema_fixture_reuses_rebuilds_and_recovers_missing_database()
         fingerprint: "schema-v1",
         producer_version: "producer-v1",
     };
-    // A database left behind before state publication must be removed before migration.
-    let _leftover = container.create_shared_database(&resource).await;
+    // A build interrupted after its database was created leaves an ownership reservation, so
+    // the retry removes the half-built database before migrating again.
+    let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+    let signal = entered.clone();
+    tokio::select! {
+        _ = container.ensure_schema_template(spec, |_db| async move {
+            signal.notify_one();
+            std::future::pending::<()>().await;
+        }) => panic!("the interrupted build never completes"),
+        () = entered.notified() => {}
+    }
     for current in [
         spec,
         spec,
@@ -361,4 +370,39 @@ async fn cancelled_rename_target_is_dropped_by_the_next_rename() {
     assert!(!database_exists(container.admin_url(), &first).await);
     assert!(database_exists(container.admin_url(), &third).await);
     container.drop_shared_database(&third).await;
+}
+
+#[tokio::test]
+async fn template_build_refuses_a_database_created_without_fixture_state() {
+    use aster_forge_test::fixture::SchemaFixtureSpec;
+    let other =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-plain-owner")).await;
+    let builder =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-plain-builder")).await;
+    let resource = unique_database_name("plain");
+    // Another suite's plain shared database: registered only in that suite's registry.
+    let plain = other.create_shared_database(&resource).await;
+
+    let fixture = format!("plain-template-{}", std::process::id());
+    let name = resource.clone();
+    let attempt = tokio::spawn(async move {
+        builder
+            .ensure_schema_template(
+                SchemaFixtureSpec {
+                    fixture: &fixture,
+                    resource: &name,
+                    fingerprint: "schema-v1",
+                    producer_version: "producer-v1",
+                },
+                |_| async {},
+            )
+            .await
+    })
+    .await;
+    assert!(attempt.is_err_and(|error| error.is_panic()));
+    assert!(
+        database_exists(other.admin_url(), &resource).await,
+        "the other suite's database must survive"
+    );
+    plain.cleanup().await;
 }

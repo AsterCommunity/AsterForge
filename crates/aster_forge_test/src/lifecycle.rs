@@ -305,6 +305,20 @@ pub(crate) async fn create_container(
     docker: &Docker,
     request: &ContainerCreate,
 ) -> Result<(), String> {
+    let id = create_stopped_container(docker, request).await?;
+    docker
+        .start_container(&id, None)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Pulls the image if needed and creates the container without starting it; returns its id.
+///
+/// Separate from starting so a caller can take ownership of the id before awaiting the start.
+async fn create_stopped_container(
+    docker: &Docker,
+    request: &ContainerCreate,
+) -> Result<String, String> {
     use testcontainers::bollard::models::{ContainerCreateBody, HostConfig, PortBinding};
     use testcontainers::bollard::query_parameters::CreateContainerOptionsBuilder;
     let spec = &request.spec;
@@ -366,10 +380,7 @@ pub(crate) async fn create_container(
             body,
         )
         .await
-        .map_err(|error| error.to_string())?;
-    docker
-        .start_container(&request.name, None)
-        .await
+        .map(|created| created.id)
         .map_err(|error| error.to_string())
 }
 
@@ -531,28 +542,22 @@ where
             labels,
             host_ports: reserve_host_ports(spec),
         };
-        match create_container(&docker, &request).await {
-            Ok(()) => match inspect_existing(&docker, &name)
-                .await
-                .and_then(|inspected| inspected.id)
-            {
-                Some(id) => {
-                    started = Some((DedicatedContainer { id }, request.host_ports, name));
-                    break;
+        match create_stopped_container(&docker, &request).await {
+            Ok(id) => {
+                // Own the container before awaiting the start: if this future is cancelled or
+                // the start fails, dropping the guard removes it.
+                let container = DedicatedContainer { id };
+                match docker.start_container(&container.id, None).await {
+                    Ok(()) => {
+                        started = Some((container, request.host_ports, name));
+                        break;
+                    }
+                    Err(error) => failures.push(format!("{name}: {error}")),
                 }
-                None => failures.push(format!("{name}: vanished after start")),
-            },
+            }
             Err(error) => {
-                // A name conflict leaves the other container alone: only a container carrying
-                // this process's owner label is removed, by id.
-                remove_owned(
-                    &docker,
-                    checkout,
-                    spec,
-                    &name,
-                    (LABEL_OWNER_PID, &owner_pid),
-                )
-                .await;
+                // Nothing of ours exists under the name; a name conflict leaves the other
+                // container alone.
                 failures.push(format!("{name}: {error}"));
             }
         }
@@ -686,7 +691,7 @@ impl Drop for DedicatedContainer {
     // protection of its owner PID and is reclaimed by the idle rule.
     fn drop(&mut self) {
         let id = std::mem::take(&mut self.id);
-        let removal = std::thread::spawn(move || {
+        let removal = std::thread::Builder::new().spawn(move || {
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -699,8 +704,15 @@ impl Drop for DedicatedContainer {
                 }
             });
         });
-        if removal.join().is_err() {
-            tracing::warn!("dedicated test container removal thread panicked");
+        match removal {
+            Ok(removal) => {
+                if removal.join().is_err() {
+                    tracing::warn!("dedicated test container removal thread panicked");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "failed to spawn dedicated test container removal");
+            }
         }
     }
 }
@@ -1861,7 +1873,7 @@ mod docker_tests {
         // Best effort: a failing test may already be unwinding, so nothing here may panic.
         fn drop(&mut self) {
             let repositories = self.repositories.clone();
-            let cleanup = std::thread::spawn(move || {
+            let cleanup = std::thread::Builder::new().spawn(move || {
                 let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -1879,8 +1891,13 @@ mod docker_tests {
                     }
                 });
             });
-            if cleanup.join().is_err() {
-                tracing::warn!("lifecycle test cleanup thread panicked");
+            match cleanup {
+                Ok(cleanup) => {
+                    if cleanup.join().is_err() {
+                        tracing::warn!("lifecycle test cleanup thread panicked");
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "failed to spawn lifecycle test cleanup"),
             }
             // Only files this test registered: never a pattern that could match the lock of
             // another test or a real checkout.
@@ -1968,7 +1985,7 @@ mod docker_tests {
     }
 
     #[tokio::test]
-    async fn stopped_shared_container_is_restarted_under_users_and_recreated_without() {
+    async fn stopped_shared_container_is_restarted_in_place_under_users() {
         let repository = unique_id();
         let mut cleanup = RepositoryCleanup::new(&[&repository]);
         let checkout = Arc::new(CheckoutIdentity::for_test(&repository, &unique_id()));
@@ -1993,24 +2010,46 @@ mod docker_tests {
         assert_redis_answers(&restarted).await;
         assert_eq!(container_id(&name).await, Some(first_id.clone()));
 
-        // Once no user is registered, a stopped container is removed and recreated.
-        stop().await;
-        LifecycleLock::try_acquire(&name)
-            .unwrap()
-            .expect("slot lock should be free")
-            .save(&LifecycleState::default());
-        let recreated = RedisTestContainer::start(&suite).await;
-        assert_redis_answers(&recreated).await;
-        let recreated_id = container_id(&name).await.expect("shared container exists");
-        assert_ne!(
-            first_id, recreated_id,
-            "an unused stopped container is recreated"
-        );
-
         // A healthy container is reused as is.
         let reused = RedisTestContainer::start(&suite).await;
-        assert_eq!(reused.url(), recreated.url());
-        assert_eq!(container_id(&name).await, Some(recreated_id));
+        assert_eq!(reused.url(), restarted.url());
+        assert_eq!(container_id(&name).await, Some(first_id));
+    }
+
+    #[tokio::test]
+    async fn stopped_container_whose_users_exited_is_recreated() {
+        let repository = unique_id();
+        let mut cleanup = RepositoryCleanup::new(&[&repository]);
+        let checkout = Arc::new(CheckoutIdentity::for_test(&repository, &unique_id()));
+        let slot = shared_container_slot(&checkout, &redis_spec());
+        cleanup.lifecycle(&slot);
+        // A stopped container whose only registered user is a process that really exited: the
+        // normal PID pruning, not a reset, frees it for recreation.
+        let stale = plant(&slot, &owned_labels(&repository, &slot, 0), false).await;
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("short-lived child should spawn");
+        let exited = child.id();
+        child.wait().expect("child should exit");
+        LifecycleLock::try_acquire(&slot)
+            .unwrap()
+            .expect("slot lock should be free")
+            .save(&LifecycleState {
+                pids: vec![exited],
+                last_used_unix_secs: unix_now(),
+                ..LifecycleState::default()
+            });
+
+        let suite = TestContainerSuite::with_checkout("forge-lifecycle-exited", checkout);
+        cleanup.suite(&suite, "redis");
+        let container = RedisTestContainer::start(&suite).await;
+        assert_redis_answers(&container).await;
+        let replacement = container_id(&slot).await.expect("shared container exists");
+        assert_ne!(
+            stale, replacement,
+            "an unused stopped container is recreated"
+        );
     }
 
     #[tokio::test]

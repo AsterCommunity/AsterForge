@@ -465,7 +465,9 @@ where
         spec.producer_version,
     );
     let lock = SuiteFixtureLock::acquire_async(lock_suite, lock_key).await;
+    let mut owned_on_this_server = false;
     if let Some(state) = lock.load() {
+        owned_on_this_server = state.container_identity() == spec.container_identity;
         // Ownership only binds within one server instance: state left by a replaced container
         // describes a database that no longer exists.
         assert!(
@@ -495,6 +497,16 @@ where
         lock.clear();
     }
     if reserve_while_building {
+        // Without an ownership record on this server, an existing database is not ours to
+        // drop: another suite may have created it, for example with `create_shared_database`.
+        assert!(
+            owned_on_this_server || !(actions.is_usable)(spec.resource.to_owned()).await,
+            "database {} already exists on this server without fixture ownership state; another \
+             suite may own it, so fixture {:?} must use a different resource name (or drop the \
+             database explicitly)",
+            spec.resource,
+            spec.fixture
+        );
         // Record ownership before touching the database: if this build is cancelled, the owner
         // can retry while any other fixture still gets a conflict instead of dropping it.
         lock.publish(&SuiteFixtureState::new(
@@ -626,16 +638,25 @@ where
     )
     .await;
     if let Some(target) = pending.load() {
-        if target.resource() != spec.resource
+        // A pending target equal to the committed resource was committed just before the
+        // pending record could be cleared; it is the current template, not an abandoned one.
+        let committed = previous
+            .as_ref()
+            .is_some_and(|previous| previous.resource() == target.resource());
+        if !committed
+            && target.resource() != spec.resource
             && target.container_identity() == spec.container_identity
         {
             drop_owned_template(scope, target.resource(), spec, &cleanup).await;
         }
         pending.clear();
     }
+    // A first build is recorded as pending too, so a cancelled first build is cleaned up by the
+    // next call with another name. A same-name rebuild is not pending: the template it
+    // replaces is the same database.
     if previous
         .as_ref()
-        .is_some_and(|previous| previous.resource() != spec.resource)
+        .is_none_or(|previous| previous.resource() != spec.resource)
     {
         pending.publish(&SuiteFixtureState::new(
             spec.fixture,
