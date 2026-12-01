@@ -239,12 +239,14 @@ fn validate_columns(columns: &[&str]) -> Result<(), DbErr> {
     Ok(())
 }
 
-/// Unquoted identifiers: ASCII letters, digits and `_`. `MySQL` accepts a leading digit.
+/// Unquoted identifiers: ASCII letters, digits and `_`, not all digits (an unquoted all-digit
+/// name is a number). `MySQL` accepts a leading digit otherwise.
 fn validate_identifier(identifier: &str) -> Result<(), DbErr> {
     if !identifier.is_empty()
         && identifier
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        && !identifier.bytes().all(|byte| byte.is_ascii_digit())
     {
         return Ok(());
     }
@@ -498,6 +500,9 @@ mod tests {
         assert!(mysql_fulltext_index_sql("idx_name", "files", &["name`, secret"]).is_err());
         // MySQL accepts unquoted names with a leading digit; only SQLite FTS names may not.
         assert!(mysql_fulltext_index_sql("idx_name", "1files", &["name"]).is_ok());
+        assert!(mysql_fulltext_index_sql("123", "files", &["name"]).is_err());
+        assert!(mysql_fulltext_index_sql("idx_name", "456", &["name"]).is_err());
+        assert!(mysql_fulltext_index_sql("idx_name", "files", &["789"]).is_err());
         let digit_table = SqliteFtsConfig {
             source_table: "1files",
             ..config(&["name"])

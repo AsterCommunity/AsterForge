@@ -2,10 +2,10 @@
 //!
 //! Every form of `up` (including no subcommand) runs through the same cross-process migration
 //! lock and Forge verification as service startup. `up -n` is refused: the locked runner applies
-//! every pending migration. Other subcommands (`status`, and the local-development `down`,
-//! `fresh`, `refresh`, `reset`) go to `SeaORM`'s CLI. The database URL and schema come from
-//! `-u/--database-url` and `-s/--database-schema`, or the exported `DATABASE_URL` and
-//! `DATABASE_SCHEMA`; no `.env` file is read.
+//! every pending migration. For `up`, the database URL and schema come from `-u/--database-url`
+//! and `-s/--database-schema`, or the exported `DATABASE_URL` and `DATABASE_SCHEMA`; no `.env`
+//! file is read. Other subcommands (`status`, and the local-development `down`, `fresh`,
+//! `refresh`, `reset`) go to `SeaORM`'s CLI unchanged, which also reads a `.env` file.
 
 use sea_orm_migration::cli;
 use sea_orm_migration::sea_orm::{ConnectOptions, Database};
@@ -30,25 +30,28 @@ fn parse(args: &[String]) -> Result<Command, String> {
     let mut tokens = args.iter();
     while let Some(token) = tokens.next() {
         let token = token.as_str();
-        let mut value = |name: &str| {
-            tokens
-                .next()
-                .cloned()
-                .ok_or_else(|| format!("{name} needs a value"))
+        // A separate value must not be another option (`up -s --help` is not schema `--help`).
+        let mut value = |name: &str| match tokens.next() {
+            Some(value) if !value.starts_with('-') => Ok(value.clone()),
+            _ => Err(format!("{name} needs a value")),
         };
         match token {
             "-h" | "--help" | "-V" | "--version" => return Ok(Command::SeaOrm),
             "-v" | "--verbose" => {}
             "-u" | "--database-url" => url = Some(value(token)?),
             "-s" | "--database-schema" => schema = Some(value(token)?),
-            _ if token.starts_with("--database-url=") => {
-                url = Some(token["--database-url=".len()..].to_owned());
+            _ => {
+                // Attached values, as clap accepts them: `--database-url=…`, `-u=…`, `-u…`.
+                if let Some(attached) = attached_value(token, "--database-url", "-u") {
+                    url = Some(attached.to_owned());
+                } else if let Some(attached) = attached_value(token, "--database-schema", "-s") {
+                    schema = Some(attached.to_owned());
+                } else if subcommand.is_none() && !token.starts_with('-') {
+                    subcommand = Some(token);
+                } else {
+                    rest.push(token);
+                }
             }
-            _ if token.starts_with("--database-schema=") => {
-                schema = Some(token["--database-schema=".len()..].to_owned());
-            }
-            _ if subcommand.is_none() && !token.starts_with('-') => subcommand = Some(token),
-            _ => rest.push(token),
         }
     }
     match subcommand {
@@ -60,6 +63,19 @@ fn parse(args: &[String]) -> Result<Command, String> {
         )),
         Some(_) => Ok(Command::SeaOrm),
     }
+}
+
+/// The value attached to `--long=value`, `-s=value` or `-svalue`, if `token` is one of those.
+fn attached_value<'a>(token: &'a str, long: &str, short: &str) -> Option<&'a str> {
+    token
+        .strip_prefix(long)
+        .and_then(|rest| rest.strip_prefix('='))
+        .or_else(|| {
+            token
+                .strip_prefix(short)
+                .map(|rest| rest.strip_prefix('=').unwrap_or(rest))
+        })
+        .filter(|value| !value.is_empty())
 }
 
 #[tokio::main]
@@ -111,6 +127,15 @@ mod tests {
             parse(&args("up --database-url=mysql://db --database-schema=app")),
             Ok(locked(Some("mysql://db"), Some("app")))
         );
+        assert_eq!(
+            parse(&args("up -u=sqlite://dev.db -sapp")),
+            Ok(locked(Some("sqlite://dev.db"), Some("app")))
+        );
+        assert_eq!(
+            parse(&args("up -usqlite://dev.db -s=app")),
+            Ok(locked(Some("sqlite://dev.db"), Some("app")))
+        );
+        assert_eq!(parse(&args("up -s app")), Ok(locked(None, Some("app"))));
     }
 
     #[test]
@@ -119,6 +144,8 @@ mod tests {
             assert!(parse(&args(line)).is_err(), "{line:?}");
         }
         assert!(parse(&args("up -u")).is_err(), "missing value");
+        assert!(parse(&args("up -s --help")).is_err(), "an option is not a value");
+        assert!(parse(&args("-u -v up")).is_err(), "an option is not a value");
     }
 
     #[test]
