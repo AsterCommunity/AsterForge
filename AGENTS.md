@@ -141,7 +141,7 @@ When code and documentation disagree, determine whether the code is wrong or the
 When a rule can be enforced mechanically, enforce it at the strongest layer that can express it. Don't stop at documentation or review:
 
 1. **Compiler.** Types and ownership (make the wrong state unrepresentable: newtypes, private constructors, typestate, `#[must_use]`, sealed traits, exhaustive matches), `cfg` plus `compile_error!`, and `build.rs` checks of features and profiles. Example: `aster_forge_db` refuses to build a release profile with `test-support` enabled.
-2. **Clippy** for what the compiler can't express: the shared `disallowed-methods` contract (managed by aster-automation), plus workspace lints set to `deny`. Exceptions only via `#[expect(..., reason = "...")]`. The one exception is a lint that fires only on some supported toolchains (stable vs. the pinned one), where an `expect` is unfulfilled on the other: use `#[allow(lint, reason = "...")]` directly under `#[expect(clippy::allow_attributes, reason = "toolchain-dependent ...")]` (enforced by `scripts/check-lint-attributes.pl`). Never change hot-path or overload-path types (boxing, extra allocations) only to silence Clippy.
+2. **Clippy** for what the compiler can't express: the shared `disallowed-methods` contract (managed by aster-automation), plus workspace lints set to `deny`. Exceptions only via `#[expect(..., reason = "...")]`.
 3. **CI guards** for what needs the whole repository or the dependency graph: aster-automation's repository contract (workflow and Gate drift, message-classification guard, test-only feature guard) and repo scripts.
 4. **Documentation and review** only for what no tool can check. Say so explicitly when a rule is documentation-only.
 

@@ -145,18 +145,6 @@ impl AuditWriter {
     ///
     /// # Errors
     /// Rejected records are returned. Direct failures retain the accepted record in this writer.
-    #[expect(
-        clippy::allow_attributes,
-        reason = "toolchain-dependent lint: result_large_err fires on stable Clippy but not on \
-                  the pinned toolchain, so an expect would be unfulfilled on one of them"
-    )]
-    #[allow(
-        clippy::result_large_err,
-        reason = "rejections hand the record back by value through the shared RecordError \
-                  contract; under overload every record is rejected, so boxing would add an \
-                  allocation per rejection exactly when the system is under pressure. `allow` \
-                  because the lint fires only on newer Clippy"
-    )]
     pub async fn record(
         &self,
         request: AuditLogCreate,
@@ -471,6 +459,23 @@ where
 
 #[cfg(test)]
 mod tests {
+    /// `clippy.toml` raises `large-error-threshold` to admit this error, which hands the
+    /// rejected record back by value; growth past the threshold must be a conscious change.
+    #[test]
+    fn record_rejection_stays_within_the_large_error_threshold() {
+        let size = std::mem::size_of::<
+            aster_forge_runtime::RecordError<
+                aster_forge_db::AuditLogCreate,
+                aster_forge_db::DbError,
+            >,
+        >();
+        println!("RecordError<AuditLogCreate, DbError>: {size} bytes");
+        assert!(
+            size <= 256,
+            "{size} bytes exceeds clippy.toml's large-error-threshold"
+        );
+    }
+
     use super::*;
     use aster_forge_db::DatabaseErrorKind;
     use aster_forge_runtime::WriteFailureCause;

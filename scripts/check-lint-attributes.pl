@@ -18,14 +18,7 @@ for my $file (@files) {
         my $line = 1 + ($prefix =~ tr/\n//);
 
         if ($attribute eq 'allow') {
-            # The one exception: a lint that fires only on some supported toolchains, where an
-            # `expect` would be unfulfilled on the others. The `allow` needs a reason and must sit
-            # directly under `#[expect(clippy::allow_attributes, reason = "toolchain-dependent ...")]`.
-            my $preceding = substr($prefix, -600);
-            my $toolchain_dependent = $preceding =~ /#\[\s*expect\s*\(\s*clippy::allow_attributes\s*,\s*reason\s*=\s*"toolchain-dependent[^\]]*\]\s*$/s;
-            if (!$toolchain_dependent || $arguments !~ /\breason\s*=/) {
-                push @violations, "$file:$line: use #[expect(..., reason = \"...\")] instead of #[allow(...)]";
-            }
+            push @violations, "$file:$line: use #[expect(..., reason = \"...\")] instead of #[allow(...)]";
         }
         elsif ($arguments !~ /\breason\s*=/) {
             push @violations, "$file:$line: #[expect(...)] must include reason = \"...\"";

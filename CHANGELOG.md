@@ -379,12 +379,11 @@ without them fails startup (`Migration file ... is missing`).
   metrics and audit tests, the needless `async` on the OTLP exporter's
   `export` (now a ready future: the blocking send already runs on the
   periodic reader's thread) and `result_large_err` on the audit writer's
-  `record`. That one stays unboxed: rejections hand the record back by value,
-  and under overload every record is rejected, so boxing would allocate per
-  rejection. The lint fires only on newer Clippy, so it is a reasoned `allow`
-  (an `expect` would fail on the pinned toolchain); the lint-attribute policy
-  accepts such an `allow` only under
-  `#[expect(clippy::allow_attributes, reason = "toolchain-dependent ...")]`. (#130)
+  `record`. That error stays unboxed: it hands the rejected record back by
+  value, and under overload every record is rejected, so boxing would
+  allocate per rejection. `clippy.toml` raises `large-error-threshold` to 256
+  bytes for it (the error is 232 bytes, pinned by a unit test); no other error
+  type in the workspace exceeds the 128-byte default. (#130)
 - **Master CI runs no longer cancel each other** — `cloud-files.yml` and
   `template.yml` keyed their concurrency group on the caller's workflow and
   ref, so a newer master push cancelled the previous push's Cloud Files job
