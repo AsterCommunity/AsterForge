@@ -18,6 +18,8 @@
 
 pub mod hash;
 #[cfg(feature = "secret-envelope")]
+mod master_key;
+#[cfg(feature = "secret-envelope")]
 pub mod secret_envelope;
 
 pub use hash::bytes_to_hex;
@@ -31,6 +33,11 @@ pub use hash::{
 };
 #[cfg(feature = "sha256")]
 pub use hash::{new_sha256, sha256_digest_to_hex, sha256_hex};
+#[cfg(feature = "secret-envelope")]
+pub use master_key::{
+    MAX_MASTER_KEY_BYTES, MIN_MASTER_KEY_BYTES, MIN_MASTER_KEY_DISTINCT_BYTES, MasterKey,
+    MasterKeyProblem, OpenedSecret, SecretContext, SecretSealer,
+};
 #[cfg(feature = "secret-envelope")]
 pub use secret_envelope::{decrypt_secret, encrypt_secret};
 
@@ -66,6 +73,11 @@ pub enum CryptoError {
     /// The caller supplied an invalid product-owned secret-envelope context or policy value.
     #[error("invalid secret envelope policy")]
     InvalidSecretEnvelopePolicy,
+
+    /// A configured master key failed validation. Never carries the key.
+    #[cfg(feature = "secret-envelope")]
+    #[error("invalid master key: {0}")]
+    InvalidMasterKey(MasterKeyProblem),
 
     /// The stored secret envelope is malformed.
     #[error("invalid secret envelope")]

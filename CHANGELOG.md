@@ -104,6 +104,21 @@ cutover: stop old instances before the new one migrates. (#139)
   longer be all digits, and SQLite FTS names may not start with a digit
   (MySQL full-text names still may). (#146)
 
+- **Validated master keys and generated-key write-back** —
+  `aster_forge_crypto` (`secret-envelope`) adds `MasterKey`, the one
+  validation rule for secret-envelope master keys (32–1024 bytes of printable
+  ASCII, no surrounding whitespace, at least 8 distinct characters; never
+  trimmed, so existing envelopes stay readable; redacted and zeroed on drop;
+  `MasterKey::generate()` for 32 random bytes as hex), and `SecretSealer`,
+  which binds a key to one `SecretContext` and can fall back to a previous key
+  for opening (`OpenedSecret::needs_reseal`). `CryptoError` gains
+  `InvalidMasterKey(MasterKeyProblem)` (breaking for exhaustive matches).
+  `aster_forge_config`'s new `generated-secrets` feature adds
+  `ensure_generated_secrets`, which fills missing secrets into `config.toml`
+  and persists them atomically (private temp file, fsync, rename, `0600` on
+  Unix) under a sidecar lock, keeps comments and formatting, never writes
+  back a key supplied through its environment override, and refuses links and
+  read-only files with typed errors. (#145)
 - **One credential-verification entry point** — `aster_forge_auth`'s new
   `credentials` feature adds `CredentialVerifier::verify(attempt, normalize,
   lookup)`, the single path for every local password check (web login,

@@ -9,8 +9,8 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Ownership Boundaries
 
-- This crate owns Argon2 password hashing and verification, SHA-256 digest and hex helpers, and a narrow, mappable error surface.
-- Products own password strength, legacy-hash migration, login lockout, reset tokens, pepper and secret management, KMS integration, and user-facing messages.
+- This crate owns Argon2 password hashing and verification, SHA-256 digest and hex helpers, the secret envelope with its validated `MasterKey` and purpose-bound `SecretSealer`, and a narrow, mappable error surface. Master-key validation rules live only in `MasterKey::new`; never add a second length check in a wrapper.
+- Products own password strength, legacy-hash migration, login lockout, reset tokens, pepper, where secrets come from and when they rotate, KMS integration, and user-facing messages.
 
 ## Change Constraints
 

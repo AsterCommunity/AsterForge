@@ -19,6 +19,8 @@ features = ["openapi", "redis-pubsub", "sea-orm"]
 [features]
 default = []
 openapi = ["dep:utoipa"]
+# Generated secret keys written back to `config.toml` (`generated_secrets`).
+generated-secrets = ["dep:toml_edit"]
 redis-pubsub-core = ["dep:redis", "aster_forge_events/redis-core"]
 redis-pubsub = ["redis-pubsub-core", "redis/tokio-rustls-comp", "aster_forge_events/redis"]
 redis-pubsub-native-tls = ["redis-pubsub-core", "redis/tokio-native-tls-comp", "aster_forge_events/redis-native-tls"]
@@ -39,6 +41,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tokio-util.workspace = true
+toml_edit = { workspace = true, optional = true }
 tracing.workspace = true
 utoipa = { workspace = true, optional = true }
 
