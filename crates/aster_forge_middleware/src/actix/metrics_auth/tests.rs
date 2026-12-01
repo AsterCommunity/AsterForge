@@ -495,7 +495,7 @@ fn saturated_budget_fails_closed_with_a_warning_and_checks_the_password_before_t
                     .is_none()
             );
         }
-        assert!(logs.text().is_empty());
+        assert_eq!(logs.text(), "");
 
         let valid = request_with(Some(&basic(USER, PASSWORD)));
         // A queued verification would hang here; the timeout turns that into a failure.

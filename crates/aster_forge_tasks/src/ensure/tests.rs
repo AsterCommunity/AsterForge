@@ -433,7 +433,7 @@ async fn operations_run_lazily_and_in_order() {
     let store = Store::with(vec![Store::row(1, TaskLifecycleState::Canceled)]);
     let pending = store.ensure(None);
     // Building the future runs nothing.
-    assert!(store.take_events().is_empty());
+    assert_eq!(store.take_events(), Vec::<&str>::new());
     assert_eq!(kind(&pending.await.unwrap()), "enqueued");
     assert_eq!(store.take_events(), ["find", "enqueue", "wake"]);
 }
