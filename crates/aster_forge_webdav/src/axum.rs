@@ -160,6 +160,9 @@ pub async fn prepare_request_body(
             .await
             .map(|b| DavPreparedBody::Xml(b.to_vec()))
             .map_err(|error| {
+                // aster-allow(message-classification): the body length limit is recognised by the
+                // axum error text; tracked in
+                // https://github.com/AsterCommunity/AsterForge/issues/137
                 if error.to_string().contains("length limit") {
                     DavBodyError::BodyTooLarge
                 } else {
@@ -170,6 +173,9 @@ pub async fn prepare_request_body(
             .await
             .map(|b| DavPreparedBody::Bytes(b.to_vec()))
             .map_err(|error| {
+                // aster-allow(message-classification): the body length limit is recognised by the
+                // axum error text; tracked in
+                // https://github.com/AsterCommunity/AsterForge/issues/137
                 if error.to_string().contains("length limit") {
                     DavBodyError::BodyTooLarge
                 } else {

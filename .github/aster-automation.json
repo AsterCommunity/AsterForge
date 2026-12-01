@@ -220,7 +220,10 @@
         ".github/workflows/**",
         ".github/aster-automation.json",
         "clippy.toml",
-        "Cargo.lock"
+        "Cargo.lock",
+        "crates/**/src/**/*.rs",
+        "templates/**/*.rs",
+        "tools/**/*.rs"
       ]
     },
     {
@@ -311,6 +314,13 @@
   ],
   "clippyContract": {
     "path": "clippy.toml"
+  },
+  "messageClassificationGuard": {
+    "paths": [
+      "crates/**/src/**/*.rs",
+      "templates/**/*.rs",
+      "tools/**/*.rs"
+    ]
   },
   "forgeAdoption": {
     "releasePlan": "release-plan.json",
