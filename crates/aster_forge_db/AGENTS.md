@@ -25,6 +25,15 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Query helpers accept allowlisted columns or typed inputs, never arbitrary field strings that can be concatenated into SQL.
 - Handle PostgreSQL, MySQL, and SQLite dialect differences explicitly. Passing only an in-memory SQLite test proves very little about cross-backend correctness.
 
+## Pause Points
+
+`pause_point!` puts named test hooks into production code. They compile to nothing unless `aster_forge_db` is built with `test-support` (or under its own `cfg(test)`). Keep that cost honest:
+
+- **Placement.** Only place points at concurrency-critical windows that a race test needs to hold open: between a read and the write that depends on it, between a check and its use, or before and after a commit. Never use them for tracing, debugging or convenience.
+- **Naming.** Name each point `<module>.<position>` (e.g. `policy_snapshot.after_read`). Names are a test contract: rename them only together with the tests that arm them.
+- **Every point must be armed by at least one interleaving test** that fails without the fix it protects. Delete a point once no test arms it.
+- **Features.** `test-support` and `database-container-tests` are dev-only features. Enable them only under `[dev-dependencies]`, never in a shipping build's normal dependencies. aster-automation's test-only feature guard (AsterCommunity/aster-automation#12) enforces this in products.
+
 ## Validation
 
 ```bash
