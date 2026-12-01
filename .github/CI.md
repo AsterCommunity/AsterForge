@@ -75,6 +75,18 @@ changed release plan against normalized package archives. Publication requires
 both Rust CI and Forge Release Checks to succeed for the exact merge SHA, plus
 a same-repository, merged automation/forge-release PR that changes the plan.
 
+After a successful publish, the adoption job runs aster-automation's
+forge-adoption-issues mode on the release commit. Each repository listed in
+forgeAdoption.subscribers of .github/aster-automation.json whose default-branch
+Cargo.lock locks an older version of a published crate gets one adoption issue
+(updated on reruns) with the crates, the upgrade command, breaking changes and
+the clippy contract entries the update starts to require. To subscribe a
+repository, add it to that list and to the job's App token repositories; the
+AsterCommunity Automation App must be installed on it with issues write. The
+subscriber must already have the forgeAdoption.label label (Dependencies);
+reruns find the issue through that label, so removing it from an adoption issue
+makes the next run open a duplicate.
+
 One-time setup: configure ASTER_PACKAGE_PUBLISHER_APP_ID (Variable or Secret),
 ASTER_PACKAGE_PUBLISHER_PRIVATE_KEY (Secret), and each
 crate's trusted publisher for forge-release.yml with environment crates-io.

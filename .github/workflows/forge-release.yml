@@ -67,3 +67,38 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo run --locked --manifest-path tools/forge-release/Cargo.toml -- publish
+  # Runs only after the whole batch was uploaded: a failed, partial or skipped
+  # publish opens nothing. The subscribers are listed in
+  # .github/aster-automation.json (forgeAdoption) and must match the token's
+  # repositories below.
+  adoption:
+    needs: [gate, publish]
+    if: needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # The published release commit with full history: the mode reads the
+      # release plan there and diffs the changelog against the previous
+      # release commit.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Create AsterCommunity Automation token for the subscribers
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.ASTER_AUTOMATION_APP_ID }}
+          private-key: ${{ secrets.ASTER_AUTOMATION_PRIVATE_KEY }}
+          owner: AsterCommunity
+          repositories: AsterDrive,AsterYggdrasil,AsterACME
+          permission-contents: read
+          permission-issues: write
+      - name: Open or update downstream adoption issues
+        uses: AsterCommunity/aster-automation@dd245453f541d5013a923d9288a5721f072f8f9a # v0.1.0 candidate
+        with:
+          mode: forge-adoption-issues
+          token: ${{ steps.app-token.outputs.token }}
+          config-path: .github/aster-automation.json
