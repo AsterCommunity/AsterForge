@@ -64,7 +64,7 @@ async fn persistence_contract(db: &DatabaseConnection) {
     assert_eq!(count(db).await, 0);
     assert!(matches!(
         writer.record(request(0)).await,
-        Err(RecordError::NotRunning(_))
+        Err(AuditRecordError::NotRunning)
     ));
     writer.start().await.unwrap();
     writer.record(request(1)).await.unwrap();
@@ -113,10 +113,9 @@ async fn invalid_batch_contract(db: &DatabaseConnection) {
     let mut invalid = request(2);
     invalid.action = "x".repeat(65);
     writer.record(valid).await.unwrap();
-    let Err(RecordError::Invalid { item, error }) = writer.record(invalid.clone()).await else {
-        panic!("invalid record must be returned before admission");
+    let Err(AuditRecordError::Invalid(error)) = writer.record(invalid).await else {
+        panic!("an invalid record must be rejected before admission");
     };
-    assert_eq!(item, invalid);
     assert!(!error.is_retryable());
     writer.flush(deadline()).await.unwrap();
     assert_eq!(count(db).await, 1);
@@ -721,7 +720,7 @@ async fn exact_audit_field_boundaries_admit_valid_and_reject_overflow() {
                 "field={field}, overflow={overflow}"
             );
             if overflow {
-                assert!(matches!(result, Err(RecordError::Invalid { .. })));
+                assert!(matches!(result, Err(AuditRecordError::Invalid(_))));
             }
         }
     }

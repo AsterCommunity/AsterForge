@@ -378,12 +378,17 @@ without them fails startup (`Migration file ... is missing`).
 - **Stable Clippy with all features** — `assert_is_empty` in middleware,
   metrics and audit tests, the needless `async` on the OTLP exporter's
   `export` (now a ready future: the blocking send already runs on the
-  periodic reader's thread) and `result_large_err` on the audit writer's
-  `record`. That error stays unboxed: it hands the rejected record back by
-  value, and under overload every record is rejected, so boxing would
-  allocate per rejection. `clippy.toml` raises `large-error-threshold` to 256
-  bytes for it (the error is 232 bytes, pinned by a unit test); no other error
-  type in the workspace exceeds the 128-byte default. (#130)
+  periodic reader's thread). (#130)
+- **Audit writer rejections carry no record (breaking)** — `AuditWriter::record`
+  returns `AuditRecordError` (`Invalid(DbError)`, `NotRunning`, `Full`,
+  `DirectFailed(WriteFailure<DbError>)`) instead of the generic
+  `RecordError<AuditLogCreate, DbError>`, which handed the ~230-byte record back
+  by value. No caller used the returned record, and logging the old error
+  Debug-printed the whole request, details included. The rejected record is
+  dropped; callers must not retry or write it another way (after
+  `DirectFailed` the writer may still persist it). The error stays small
+  (asserted), so stable Clippy's `result_large_err` no longer fires.
+  `aster_forge_runtime::RecordError` is unchanged. (#130)
 - **Master CI runs no longer cancel each other** — `cloud-files.yml` and
   `template.yml` keyed their concurrency group on the caller's workflow and
   ref, so a newer master push cancelled the previous push's Cloud Files job

@@ -19,11 +19,3 @@ disallowed-methods = [
   { path = "sea_orm::DbErr::sql_err", reason = "use aster_forge_db::database_error_kind" },
   # END aster-automation managed block
 ]
-
-# Raised from the default 128 bytes for one type: `AuditLogDbWriter::record` returns
-# `RecordError<AuditLogCreate, DbError>` (232 bytes, asserted in aster_forge_audit's
-# `record_rejection_stays_within_the_large_error_threshold`), which hands the rejected record
-# back by value. That is the overload path (a full queue rejects every record), where boxing
-# would allocate per rejection. No other workspace error type is above 128 bytes (stable and
-# pinned Clippy, all features); keep new error types within the 128-byte default in spirit.
-large-error-threshold = 256
