@@ -1,6 +1,6 @@
 [package]
 name = "aster_forge_db_migration"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -14,17 +14,26 @@ publish = true
 
 [features]
 default = ["rustls"]
-rustls = ["sea-orm-migration/runtime-tokio-rustls"]
-native-tls = ["sea-orm-migration/runtime-tokio-native-tls"]
+rustls = ["sea-orm-migration/runtime-tokio-rustls", "aster_forge_db/rustls"]
+native-tls = ["sea-orm-migration/runtime-tokio-native-tls", "aster_forge_db/native-tls"]
 
 [dependencies]
+# Forge-owned infrastructure tables: names, create builders and the entity the
+# Forge migrations bring products up to.
+aster_forge_db = { workspace = true, features = ["runtime-lease"] }
 sea-orm-migration.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
+aster_forge_runtime.workspace = true
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
+chrono = { workspace = true, features = ["clock"] }
 tokio = { workspace = true, features = ["sync"] }
+
+[[test]]
+name = "forge_migrations"
+path = "tests/forge_migrations.rs"
 
 [[test]]
 name = "coordination_containers"

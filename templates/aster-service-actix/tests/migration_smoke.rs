@@ -6,13 +6,18 @@ use sea_orm_migration::prelude::MigratorTrait;
 use sea_orm_migration::prelude::SchemaManager;
 
 #[test]
-fn foundation_migration_is_registered_first() {
-    let migrations = {{crate_name}}_migration::Migrator::migrations();
-
-    assert_eq!(migrations.len(), 1);
+fn foundation_migration_is_registered_first_then_forge_migrations() {
+    let names: Vec<String> = {{crate_name}}_migration::Migrator::migrations()
+        .iter()
+        .map(|migration| migration.name().to_string())
+        .collect();
     assert_eq!(
-        migrations[0].name(),
-        "m20260627_000001_forge_foundation_schema"
+        names,
+        [
+            "m20260627_000001_forge_foundation_schema",
+            "forge_m20261201_000001_runtime_leases",
+            "forge_m20261201_000002_runtime_lease_generation",
+        ]
     );
 }
 
@@ -43,6 +48,13 @@ async fn foundation_migration_applies_and_rolls_back_on_sqlite() {
             "expected {table} to be created"
         );
     }
+    assert!(
+        manager
+            .has_column("runtime_leases", "generation")
+            .await
+            .expect("query runtime lease generation"),
+        "forge_migrations() adds the lease generation column"
+    );
 
     {{crate_name}}_migration::Migrator::down(&db, None)
         .await

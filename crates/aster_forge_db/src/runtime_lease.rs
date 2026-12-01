@@ -17,12 +17,13 @@ use aster_forge_runtime::{
     RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseFence, RuntimeLeaseOwner, RuntimeLeaseStore,
 };
 use sea_orm::entity::prelude::*;
-use sea_orm::sea_query::{
-    Alias, ColumnDef, Table, TableAlterStatement, TableCreateStatement, TableDropStatement,
-};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use sea_orm::sea_query::{Alias, ColumnDef, Table, TableCreateStatement, TableDropStatement};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, DatabaseBackend, DatabaseConnection,
-    DatabaseTransaction, EntityTrait, QueryFilter, Set, sea_query::Expr,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DatabaseConnection,
+    DatabaseTransaction, EntityTrait, QueryFilter, Set, Statement, sea_query::Expr,
 };
 
 use crate::DbError;
@@ -45,11 +46,22 @@ pub const RUNTIME_LEASE_UPDATED_AT_COLUMN: &str = "updated_at";
 /// Runtime lease generation (fencing token) column name.
 pub const RUNTIME_LEASE_GENERATION_COLUMN: &str = "generation";
 
-/// Builds the shared `runtime_leases` table creation statement.
+/// Name of the Forge migration that creates `runtime_leases` when it is missing.
 ///
-/// Product migration crates should call this helper instead of duplicating the
-/// table shape. Forge owns this table contract because [`RuntimeLeaseDbStore`]
-/// owns its row semantics and update rules.
+/// Forge's infrastructure-table migrations ship in
+/// `aster_forge_db_migration::forge_migrations()`; their names are a persistent
+/// contract recorded in each product's migration history.
+pub const FORGE_RUNTIME_LEASES_MIGRATION: &str = "forge_m20261201_000001_runtime_leases";
+/// Name of the Forge migration that adds the `generation` fencing column.
+pub const FORGE_RUNTIME_LEASE_GENERATION_MIGRATION: &str =
+    "forge_m20261201_000002_runtime_lease_generation";
+
+/// Builds the original `runtime_leases` table creation statement (without `generation`).
+///
+/// The shape is frozen because shipped product migrations call it. New
+/// products do not need it: registering
+/// `aster_forge_db_migration::forge_migrations()` creates the table and adds
+/// every later Forge column.
 #[must_use]
 pub fn create_runtime_leases_table(backend: DatabaseBackend) -> TableCreateStatement {
     Table::create()
@@ -70,37 +82,6 @@ pub fn create_runtime_leases_table(backend: DatabaseBackend) -> TableCreateState
         .col(utc_datetime_column(backend, runtime_lease_last_renewed_at()).not_null())
         .col(utc_datetime_column(backend, runtime_lease_created_at()).not_null())
         .col(utc_datetime_column(backend, runtime_lease_updated_at()).not_null())
-        .to_owned()
-}
-
-/// Adds the `generation` fencing column to an existing `runtime_leases` table.
-///
-/// Call it from a new product migration that runs after the one calling
-/// [`create_runtime_leases_table`], which keeps its original shape so that
-/// shipped migrations stay unchanged. The column is a 64-bit `NOT NULL
-/// DEFAULT 0` integer (`bigint` on `PostgreSQL` and `MySQL`, `integer` on
-/// `SQLite`); existing rows start at 0 and the
-/// first acquisition after the upgrade moves them to 1.
-#[must_use]
-pub fn add_runtime_lease_generation_column() -> TableAlterStatement {
-    Table::alter()
-        .table(runtime_leases_table())
-        .add_column(
-            ColumnDef::new(Alias::new(RUNTIME_LEASE_GENERATION_COLUMN))
-                .big_integer()
-                .not_null()
-                .default(0),
-        )
-        .to_owned()
-}
-
-/// Drops the `generation` column; the `down` counterpart of
-/// [`add_runtime_lease_generation_column`].
-#[must_use]
-pub fn drop_runtime_lease_generation_column() -> TableAlterStatement {
-    Table::alter()
-        .table(runtime_leases_table())
-        .drop_column(Alias::new(RUNTIME_LEASE_GENERATION_COLUMN))
         .to_owned()
 }
 
@@ -181,17 +162,60 @@ pub enum Relation {}
 
 impl ActiveModelBehavior for ActiveModel {}
 
+/// Errors returned by [`RuntimeLeaseDbStore`].
+#[derive(Debug, thiserror::Error)]
+pub enum RuntimeLeaseStoreError {
+    /// The database lacks part of the Forge-owned `runtime_leases` schema.
+    ///
+    /// The product has not registered
+    /// `aster_forge_db_migration::forge_migrations()` in its Migrator (or has
+    /// not run it yet). The store never falls back to the old schema.
+    #[error(
+        "runtime lease schema is missing {missing}; register \
+         aster_forge_db_migration::forge_migrations() in the product Migrator and run \
+         migration `{migration}`"
+    )]
+    SchemaOutdated {
+        /// What is missing, such as ``column `runtime_leases.generation` ``.
+        missing: &'static str,
+        /// Name of the Forge migration that provides it.
+        migration: &'static str,
+    },
+    /// A database operation failed.
+    #[error(transparent)]
+    Database(#[from] DbError),
+}
+
+impl RuntimeLeaseStoreError {
+    /// Whether the error reports a missing Forge migration.
+    #[must_use]
+    pub const fn is_schema_outdated(&self) -> bool {
+        matches!(self, Self::SchemaOutdated { .. })
+    }
+}
+
 /// SeaORM-backed implementation of [`RuntimeLeaseStore`].
+///
+/// The first operation verifies that the `runtime_leases` table has every
+/// column this store writes and fails with
+/// [`RuntimeLeaseStoreError::SchemaOutdated`] otherwise. A successful check is
+/// remembered for the store and its clones; a failed one is repeated on the
+/// next operation, so running the migration later is picked up without a
+/// restart.
 #[derive(Clone)]
 pub struct RuntimeLeaseDbStore {
     db: DatabaseConnection,
+    schema_verified: Arc<AtomicBool>,
 }
 
 impl RuntimeLeaseDbStore {
     /// Creates a runtime lease store from a `SeaORM` database connection.
     #[must_use]
-    pub const fn new(db: DatabaseConnection) -> Self {
-        Self { db }
+    pub fn new(db: DatabaseConnection) -> Self {
+        Self {
+            db,
+            schema_verified: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     /// Returns the underlying database connection.
@@ -199,17 +223,35 @@ impl RuntimeLeaseDbStore {
     pub const fn db(&self) -> &DatabaseConnection {
         &self.db
     }
+
+    /// Verifies the `runtime_leases` schema now, for products that want to
+    /// fail fast at startup instead of on the first lease operation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeLeaseStoreError::SchemaOutdated`] naming the missing
+    /// Forge migration, or [`RuntimeLeaseStoreError::Database`] when the
+    /// catalog query fails.
+    pub async fn verify_schema(&self) -> Result<(), RuntimeLeaseStoreError> {
+        if self.schema_verified.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        check_runtime_lease_schema(&self.db).await?;
+        self.schema_verified.store(true, Ordering::Release);
+        Ok(())
+    }
 }
 
 #[async_trait::async_trait]
 impl RuntimeLeaseStore for RuntimeLeaseDbStore {
-    type Error = DbError;
+    type Error = RuntimeLeaseStoreError;
 
     async fn try_acquire(
         &self,
         claim: RuntimeLeaseClaim<'_>,
     ) -> std::result::Result<RuntimeLeaseAcquire, Self::Error> {
-        try_insert_lease(&self.db, claim).await
+        self.verify_schema().await?;
+        Ok(try_insert_lease(&self.db, claim).await?)
     }
 
     async fn renew(
@@ -218,7 +260,8 @@ impl RuntimeLeaseStore for RuntimeLeaseDbStore {
         now: chrono::DateTime<chrono::Utc>,
         expires_at: chrono::DateTime<chrono::Utc>,
     ) -> std::result::Result<bool, Self::Error> {
-        renew_lease(&self.db, fence, now, expires_at).await
+        self.verify_schema().await?;
+        Ok(renew_lease(&self.db, fence, now, expires_at).await?)
     }
 
     async fn release(
@@ -226,8 +269,62 @@ impl RuntimeLeaseStore for RuntimeLeaseDbStore {
         fence: &RuntimeLeaseFence,
         now: chrono::DateTime<chrono::Utc>,
     ) -> std::result::Result<(), Self::Error> {
-        release_lease(&self.db, fence, now).await
+        self.verify_schema().await?;
+        Ok(release_lease(&self.db, fence, now).await?)
     }
+}
+
+/// Checks the catalog for the `runtime_leases` table and its `generation` column.
+///
+/// One cheap catalog query per check, portable across the three backends:
+/// `information_schema` scoped to the current schema (`PostgreSQL`) or database
+/// (`MySQL`), `pragma_table_info` on `SQLite`.
+async fn check_runtime_lease_schema(db: &DatabaseConnection) -> Result<(), RuntimeLeaseStoreError> {
+    let backend = db.get_database_backend();
+    let sql = match backend {
+        DatabaseBackend::Postgres => {
+            "SELECT CAST(COUNT(*) AS BIGINT) AS table_columns,              CAST(COALESCE(SUM(CASE WHEN column_name = $2 THEN 1 ELSE 0 END), 0) AS BIGINT)              AS generation_columns FROM information_schema.columns              WHERE table_schema = current_schema() AND table_name = $1"
+        }
+        DatabaseBackend::MySql => {
+            "SELECT CAST(COUNT(*) AS SIGNED) AS table_columns,              CAST(COALESCE(SUM(CASE WHEN column_name = ? THEN 1 ELSE 0 END), 0) AS SIGNED)              AS generation_columns FROM information_schema.columns              WHERE table_schema = DATABASE() AND table_name = ?"
+        }
+        _ => {
+            "SELECT COUNT(*) AS table_columns,              COALESCE(SUM(CASE WHEN name = ?2 THEN 1 ELSE 0 END), 0) AS generation_columns              FROM pragma_table_info(?1)"
+        }
+    };
+    let values: Vec<sea_orm::Value> = if backend == DatabaseBackend::MySql {
+        vec![
+            RUNTIME_LEASE_GENERATION_COLUMN.into(),
+            RUNTIME_LEASES_TABLE.into(),
+        ]
+    } else {
+        vec![
+            RUNTIME_LEASES_TABLE.into(),
+            RUNTIME_LEASE_GENERATION_COLUMN.into(),
+        ]
+    };
+    let row = db
+        .query_one_raw(Statement::from_sql_and_values(backend, sql, values))
+        .await
+        .map_err(DbError::from)?
+        .ok_or_else(|| DbError::database_operation("runtime lease schema check returned no row"))?;
+    let table_columns: i64 = row.try_get("", "table_columns").map_err(DbError::from)?;
+    let generation_columns: i64 = row
+        .try_get("", "generation_columns")
+        .map_err(DbError::from)?;
+    if table_columns == 0 {
+        return Err(RuntimeLeaseStoreError::SchemaOutdated {
+            missing: "table `runtime_leases`",
+            migration: FORGE_RUNTIME_LEASES_MIGRATION,
+        });
+    }
+    if generation_columns == 0 {
+        return Err(RuntimeLeaseStoreError::SchemaOutdated {
+            missing: "column `runtime_leases.generation`",
+            migration: FORGE_RUNTIME_LEASE_GENERATION_MIGRATION,
+        });
+    }
+    Ok(())
 }
 
 async fn try_insert_lease(
@@ -443,9 +540,9 @@ mod tests {
     use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseBackend, EntityTrait};
 
     use super::{
-        Entity, RuntimeLeaseDbStore, RuntimeLeaseFenceError, add_runtime_lease_generation_column,
+        Entity, FORGE_RUNTIME_LEASE_GENERATION_MIGRATION, FORGE_RUNTIME_LEASES_MIGRATION,
+        RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError,
         check_runtime_lease_fence, create_runtime_leases_table,
-        drop_runtime_lease_generation_column,
     };
     use crate::transaction::with_transaction;
 
@@ -457,20 +554,17 @@ mod tests {
         options
     }
 
-    /// Builds the table exactly like a product migration list would: the
-    /// shipped create builder, then the generation column migration.
+    /// The current table shape, as `forge_migrations()` leaves it (that path
+    /// is tested end to end in `aster_forge_db_migration`).
     async fn sqlite_store() -> RuntimeLeaseDbStore {
         // One connection, so every handle sees the same in-memory database.
         let db = Database::connect(single_connection_memory())
             .await
             .expect("sqlite memory database should connect");
         let backend = db.get_database_backend();
-        db.execute(&create_runtime_leases_table(backend))
+        db.execute(&sea_orm::Schema::new(backend).create_table_from_entity(Entity))
             .await
             .expect("runtime leases table should be created");
-        db.execute(&add_runtime_lease_generation_column())
-            .await
-            .expect("generation column should be added");
         db.execute_unprepared("CREATE TABLE guarded_writes (id INTEGER PRIMARY KEY)")
             .await
             .expect("guarded write table should be created");
@@ -572,58 +666,139 @@ mod tests {
         assert!(postgres_sql.contains("\"expires_at\" timestamp with time zone NOT NULL"));
     }
 
-    #[test]
-    fn generation_column_migration_is_portable() {
-        let add = add_runtime_lease_generation_column();
-        // SQLite's INTEGER affinity is 64-bit.
-        assert_eq!(
-            add.to_string(SqliteQueryBuilder),
-            "ALTER TABLE \"runtime_leases\" ADD COLUMN \"generation\" integer NOT NULL DEFAULT 0"
-        );
-        assert_eq!(
-            add.to_string(PostgresQueryBuilder),
-            "ALTER TABLE \"runtime_leases\" ADD COLUMN \"generation\" bigint NOT NULL DEFAULT 0"
-        );
-        assert_eq!(
-            add.to_string(MysqlQueryBuilder),
-            "ALTER TABLE `runtime_leases` ADD COLUMN `generation` bigint NOT NULL DEFAULT 0"
-        );
-        assert_eq!(
-            drop_runtime_lease_generation_column().to_string(PostgresQueryBuilder),
-            "ALTER TABLE \"runtime_leases\" DROP COLUMN \"generation\""
-        );
-    }
-
-    #[tokio::test]
-    async fn rows_created_before_the_migration_start_at_zero_and_move_to_one() {
+    async fn old_shape_store() -> RuntimeLeaseDbStore {
         let db = Database::connect(single_connection_memory())
             .await
             .expect("sqlite memory database should connect");
         db.execute(&create_runtime_leases_table(DatabaseBackend::Sqlite))
             .await
-            .expect("table");
-        db.execute_unprepared(
-            "INSERT INTO runtime_leases (lease_id, owner_id, expires_at, last_renewed_at, \
-             created_at, updated_at) VALUES ('aster.test', 'old-binary', \
-             '2000-01-01T00:00:00+00:00', '2000-01-01T00:00:00+00:00', \
-             '2000-01-01T00:00:00+00:00', '2000-01-01T00:00:00+00:00')",
-        )
-        .await
-        .expect("legacy row");
-        db.execute(&add_runtime_lease_generation_column())
-            .await
-            .expect("migration");
-        let store = RuntimeLeaseDbStore::new(db);
-        assert_eq!(stored_generation(&store).await, 0);
-        assert_eq!(
-            acquire(&store, "node-a", Utc::now(), 30).await,
-            RuntimeLeaseAcquire::Acquired { generation: 1 }
-        );
+            .expect("old table shape");
+        RuntimeLeaseDbStore::new(db)
+    }
+
+    async fn lease_rows(store: &RuntimeLeaseDbStore) -> i64 {
         store
             .db()
-            .execute(&drop_runtime_lease_generation_column())
+            .query_one_raw(sea_orm::Statement::from_string(
+                DatabaseBackend::Sqlite,
+                "SELECT COUNT(*) FROM runtime_leases",
+            ))
             .await
-            .expect("down migration should drop the column on SQLite");
+            .expect("count")
+            .expect("row")
+            .try_get_by_index::<i64>(0)
+            .expect("count")
+    }
+
+    #[tokio::test]
+    async fn store_refuses_a_table_without_the_generation_column() {
+        let store = old_shape_store().await;
+        let error = store
+            .try_acquire(claim("node-a", Utc::now(), 30))
+            .await
+            .expect_err("old schema must not be used");
+        assert!(error.is_schema_outdated());
+        assert!(matches!(
+            error,
+            RuntimeLeaseStoreError::SchemaOutdated {
+                missing: "column `runtime_leases.generation`",
+                migration: FORGE_RUNTIME_LEASE_GENERATION_MIGRATION,
+            }
+        ));
+        let message = error.to_string();
+        assert!(message.contains("forge_migrations()"), "{message}");
+        assert!(
+            message.contains(FORGE_RUNTIME_LEASE_GENERATION_MIGRATION),
+            "{message}"
+        );
+        // Renew and release are guarded too, and nothing was written.
+        let stale = fence("node-a", 1);
+        assert!(
+            store
+                .renew(&stale, Utc::now(), Utc::now())
+                .await
+                .unwrap_err()
+                .is_schema_outdated()
+        );
+        assert!(
+            store
+                .release(&stale, Utc::now())
+                .await
+                .unwrap_err()
+                .is_schema_outdated()
+        );
+        assert_eq!(lease_rows(&store).await, 0);
+    }
+
+    #[tokio::test]
+    async fn store_refuses_a_missing_table() {
+        let db = Database::connect(single_connection_memory())
+            .await
+            .expect("sqlite memory database should connect");
+        let error = RuntimeLeaseDbStore::new(db)
+            .verify_schema()
+            .await
+            .expect_err("no table");
+        assert!(matches!(
+            error,
+            RuntimeLeaseStoreError::SchemaOutdated {
+                missing: "table `runtime_leases`",
+                migration: FORGE_RUNTIME_LEASES_MIGRATION,
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn current_schema_passes_the_check() {
+        let store = sqlite_store().await;
+        store.verify_schema().await.expect("current schema");
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_is_retried_and_a_passed_check_is_remembered_per_store() {
+        let store = old_shape_store().await;
+        assert!(
+            store
+                .verify_schema()
+                .await
+                .unwrap_err()
+                .is_schema_outdated()
+        );
+        // The product runs the migration while the process keeps running.
+        store
+            .db()
+            .execute_unprepared(
+                "ALTER TABLE runtime_leases ADD COLUMN generation integer NOT NULL DEFAULT 0",
+            )
+            .await
+            .expect("add column");
+        assert_eq!(
+            store
+                .try_acquire(claim("node-a", Utc::now(), 30))
+                .await
+                .expect("acquire after migrating"),
+            RuntimeLeaseAcquire::Acquired { generation: 1 }
+        );
+        // Clones share the verified flag, so no further catalog query runs;
+        // renaming the table away proves the check is not repeated.
+        let clone = store.clone();
+        store
+            .db()
+            .execute_unprepared("ALTER TABLE runtime_leases RENAME TO runtime_leases_gone")
+            .await
+            .expect("rename");
+        clone
+            .verify_schema()
+            .await
+            .expect("verified once per store");
+        assert!(
+            RuntimeLeaseDbStore::new(store.db().clone())
+                .verify_schema()
+                .await
+                .unwrap_err()
+                .is_schema_outdated(),
+            "a new store checks again"
+        );
     }
 
     #[tokio::test]

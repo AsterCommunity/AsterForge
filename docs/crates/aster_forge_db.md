@@ -43,47 +43,13 @@ runtime_leases
   generation        fencing token：每次获得 +1，续约和释放不变
 ```
 
-产品 migration crate 不应该复制这张表的列定义，直接调用 Forge builder：
+这张表的 migration 由 Forge 交付：产品在 Migrator 中注册一次 `aster_forge_db_migration::forge_migrations()`（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”），表的创建和之后的每次列变更都随 Forge 升级自动带来，产品不再手写调用 Forge builder 的 migration，也不需要复制列定义。
 
-```rust
-#[async_trait::async_trait]
-impl MigrationTrait for Migration {
-    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .create_table(aster_forge_db::create_runtime_leases_table(
-                manager.get_database_backend(),
-            ))
-            .await
-    }
-
-    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .drop_table(aster_forge_db::drop_runtime_leases_table())
-            .await
-    }
-}
-```
-
-`create_runtime_leases_table` 保持最初的形状，已发布的产品 migration 继续调用它不会改变结果。`generation` 列通过**新的产品 migration** 添加，排在建表 migration 之后（新产品同样按这两步执行）：
-
-```rust
-#[async_trait::async_trait]
-impl MigrationTrait for Migration {
-    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .alter_table(aster_forge_db::add_runtime_lease_generation_column())
-            .await
-    }
-
-    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .alter_table(aster_forge_db::drop_runtime_lease_generation_column())
-            .await
-    }
-}
-```
-
-列定义在三种后端上都是 64 位 `NOT NULL DEFAULT 0` 整数（PostgreSQL/MySQL `bigint`，SQLite `integer`）。升级前已有的 row 从 0 开始，升级后的第一次获得变为 1。必须先运行这个 migration 再部署新版本的 store。滚动升级期间仍在运行的旧版本实例获得 lease 时不会递增 generation，所以所有实例升级完成后 fencing 才完整生效。
+- 全新产品：只注册 `forge_migrations()`，它会创建完整的表。
+- 已用自己的 migration（调用 `create_runtime_leases_table`）建过表的产品：保留那条 migration，追加 `forge_migrations()`；Forge migration 只补缺失的 `generation` 列，已有 row 的 generation 为 0，升级后第一次获得变为 1。
+- `create_runtime_leases_table` 保持最初的形状，已发布的产品 migration 继续调用它不会改变结果；新产品不需要直接调用它。
+- `RuntimeLeaseDbStore` 在第一次操作（或 `verify_schema()`）时检查表和 `generation` 列，每个 store（含其 clone）成功后只检查一次；缺失时返回 `RuntimeLeaseStoreError::SchemaOutdated { missing, migration }`，指明缺少的 Forge migration（`FORGE_RUNTIME_LEASES_MIGRATION` / `FORGE_RUNTIME_LEASE_GENERATION_MIGRATION`）并要求注册 `forge_migrations()`。检查失败不缓存，运行 migration 后无需重启即可通过。产品可以在启动时调用 `verify_schema()` 提前失败。
+- 滚动升级：所有节点都运行新版本之前，旧节点获得 lease 时不会递增 `generation`，因此 fencing 要在全部节点升级完成后才可依赖；先运行 migration，再滚动部署新版本。
 
 运行时接入：
 

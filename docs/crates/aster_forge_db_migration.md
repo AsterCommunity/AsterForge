@@ -1,6 +1,6 @@
 # aster_forge_db_migration
 
-`aster_forge_db_migration` 提供产品无关的 SeaORM migration 并发协调、执行包装和 schema helper。产品仓库继续拥有 migration 名称与顺序、历史兼容策略、业务表定义、数据回填和应用 schema 判定。
+`aster_forge_db_migration` 提供产品无关的 SeaORM migration 并发协调、执行包装、schema helper，以及 Forge 自有基础设施表的 migration 列表 `forge_migrations()`。产品仓库继续拥有自己的 migration 名称与顺序、`forge_migrations()` 在 Migrator 中的位置、历史兼容策略、业务表定义、数据回填和应用 schema 判定。
 
 ## 适用场景
 
@@ -11,6 +11,37 @@
 - 构建 SQLite FTS5、PostgreSQL trigram 和 MySQL ngram full-text 的 migration 语句。
 
 这个 crate 不接管产品 migration 列表、产品 entity、历史版本识别、升级策略和业务数据回填。
+
+## Forge 自有表的 migration
+
+Forge 自有基础设施表（目前是 `runtime_leases`）的 schema 变更由 Forge 以 migration 列表交付。产品在 Migrator 里**注册一次**，之后升级 Forge 会自动带上新的 Forge migration，不再手写调用 Forge builder 的 migration：
+
+```rust
+impl MigratorTrait for Migrator {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        let mut migrations: Vec<Box<dyn MigrationTrait>> = vec![
+            Box::new(m20260606_000001_foundation_schema::Migration),
+            // ... 产品 migration ...
+        ];
+        migrations.extend(aster_forge_db_migration::forge_migrations());
+        migrations
+    }
+}
+```
+
+当前列表（顺序和名称是持久契约，只会追加）：
+
+| 名称 | up | down |
+| --- | --- | --- |
+| `forge_m20261201_000001_runtime_leases` | 表不存在时用 `create_runtime_leases_table` 的原始形状建表 | no-op：表可能由产品自己的 migration 创建并负责删除；留下的空租约表无害，再次 up 会识别它 |
+| `forge_m20261201_000002_runtime_lease_generation` | 先确保表存在，再在缺少时添加 64 位 `generation NOT NULL DEFAULT 0`；已有 row 为 0，升级后第一次获得变为 1 | 存在时删除该列；重新添加后 generation 从 0 开始，只应与使用它的二进制一起回滚 |
+
+- 每个 up 都先查 catalog（`SchemaManager::has_table` / `has_column`），幂等，可在全新数据库、产品用自己的 migration 名建过表的数据库上运行，重复运行不改变数据。三种后端行为一致。
+- 表缺失时选择**创建**而不是跳过：Forge 拥有这张表，跳过会让 store 遇到半迁移的 schema；建表与产品自己的 `create_runtime_leases_table`（`IF NOT EXISTS`）互不冲突，先跑哪个都可以。
+- 已经用自己的 migration 建过 `runtime_leases` 的产品保留那条 migration，只追加 `forge_migrations()`；Forge 的 000001 发现表已存在后什么也不做。
+- `RuntimeLeaseDbStore` 在第一次操作（或显式 `verify_schema()`）时检查表和 `generation` 列，缺失时返回 `RuntimeLeaseStoreError::SchemaOutdated { missing, migration }`，错误信息指明缺少的 Forge migration 并要求注册 `forge_migrations()`，从不降级到旧 schema。
+- 滚动升级：所有节点都运行新版本之前，旧节点获得 lease 时不会递增 `generation`，因此 fence 检查要在全部节点升级完成后才可依赖。
+- 其他 Forge 自有表（scheduled tasks、mail outbox、audit log、system config）目前仍由产品调用 builder 建表，迁入本列表的后续工作见 AsterForge issue（登记在 #110）。
 
 ## Cargo 接入
 

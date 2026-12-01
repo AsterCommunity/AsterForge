@@ -169,11 +169,21 @@
     happened, so destructive tasks such as blob cleanup roll back instead of
     racing the new leader. The docs state what the lease does and does not
     guarantee.
-  - *Schema*: `add_runtime_lease_generation_column()` /
-    `drop_runtime_lease_generation_column()` add a 64-bit `generation` column
-    (`NOT NULL DEFAULT 0`) through a new product migration;
-    `create_runtime_leases_table` is unchanged so shipped migrations keep their
-    shape. Run the migration before deploying the new store.
+  - *Schema*: products register `aster_forge_db_migration::forge_migrations()`
+    once in their Migrator instead of writing migrations for Forge tables.
+    It ships `forge_m20261201_000001_runtime_leases` (creates the table if
+    missing; `down` is a no-op because the table may belong to a product
+    migration) and `forge_m20261201_000002_runtime_lease_generation` (adds the
+    64-bit `generation NOT NULL DEFAULT 0` column if missing; `down` drops it).
+    Both inspect the catalog first and are idempotent on SQLite, PostgreSQL
+    and MySQL, including databases where the product created the table under
+    its own migration name. `create_runtime_leases_table` keeps its shipped
+    shape. `RuntimeLeaseDbStore` verifies the schema on first use (or through
+    `verify_schema()`) and fails with
+    `RuntimeLeaseStoreError::SchemaOutdated` naming the missing Forge
+    migration instead of degrading. Until every node runs the new version,
+    old nodes acquire without bumping the generation, so finish the rollout
+    before relying on fence checks.
 
 ### Changed
 
@@ -213,6 +223,11 @@
   `aster_forge_middleware`'s `metrics-auth` feature inherits it and uses no
   login-backoff API.
 
+- **Forge-owned migrations** — `aster_forge_db_migration` now owns the
+  migrations of Forge's own infrastructure tables and delivers them as the
+  ordered `forge_migrations()` list; their names are a persistent contract.
+  It depends on `aster_forge_db` (`runtime-lease`) for the table names and
+  builders.
 - **Runtime lease store contract (breaking)** — `RuntimeLeaseAcquire::Acquired`
   carries `{ generation }`; `RuntimeLeaseStore::renew` and `release` take the
   acquisition's `&RuntimeLeaseFence` (plus `now` for release) and must match
@@ -222,7 +237,8 @@
   marks the row released (`expires_at` at the Unix epoch) instead of deleting
   it: the generation survives, any claimant takes over at once whatever its
   clock, and a renewal arriving after the release cannot revive it. Never
-  delete `runtime_leases` rows by hand. Products that match
+  delete `runtime_leases` rows by hand. `RuntimeLeaseDbStore`'s error type is
+  now `RuntimeLeaseStoreError` (`SchemaOutdated` or `Database(DbError)`). Products that match
   `RuntimeLeaseAcquire::Acquired` directly (AsterDrive's tunnel owner) add
   `{ .. }`.
 - **Runtime lease release intent** — Advance `aster_forge_runtime`
@@ -234,7 +250,8 @@
   `0.1.0-alpha.4` → `0.1.0-alpha.5`, `aster_forge_metrics` `0.1.0-alpha.5` →
   `0.1.0-alpha.6`, `aster_forge_observability` `0.1.0-alpha.5` →
   `0.1.0-alpha.6` and `aster_forge_middleware` `0.1.0-alpha.6` →
-  `0.1.0-alpha.7`; workspace pins and `Cargo.lock` synced with
+  `0.1.0-alpha.7`, and `aster_forge_db_migration` `0.1.0-alpha.3` →
+  `0.1.0-alpha.4` for `forge_migrations()`; workspace pins and `Cargo.lock` synced with
   `forge-release sync`.
 - **Dependencies** — Update `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620,
   AVX-512 backend scalar multiplication bug, reached through

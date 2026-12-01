@@ -766,9 +766,12 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_db_migration"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
+ "aster_forge_db",
+ "aster_forge_runtime",
  "aster_forge_test",
+ "chrono",
  "sea-orm-migration",
  "tokio",
  "tracing",

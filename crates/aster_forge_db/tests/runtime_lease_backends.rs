@@ -8,8 +8,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use aster_forge_db::runtime_lease::{
-    RuntimeLeaseDbStore, RuntimeLeaseFenceError, add_runtime_lease_generation_column,
-    check_runtime_lease_fence, create_runtime_leases_table,
+    Entity, RuntimeLeaseDbStore, RuntimeLeaseFenceError, check_runtime_lease_fence,
 };
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db::{DatabaseConfig, DbError, connect};
@@ -42,14 +41,13 @@ async fn pool(url: &str) -> DatabaseConnection {
     .expect("test database should connect")
 }
 
-/// Applies the schema the way a product migration list does.
+/// Creates the current `runtime_leases` shape plus a table for guarded writes.
 async fn migrate(db: &DatabaseConnection) {
-    db.execute(&create_runtime_leases_table(db.get_database_backend()))
+    // The current shape; the migration path itself is covered by
+    // aster_forge_db_migration's container tests.
+    db.execute(&sea_orm::Schema::new(db.get_database_backend()).create_table_from_entity(Entity))
         .await
         .expect("runtime leases table");
-    db.execute(&add_runtime_lease_generation_column())
-        .await
-        .expect("generation column");
     db.execute_unprepared("CREATE TABLE guarded_writes (id BIGINT PRIMARY KEY)")
         .await
         .expect("guarded writes table");

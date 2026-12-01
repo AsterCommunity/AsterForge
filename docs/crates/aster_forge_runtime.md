@@ -65,7 +65,7 @@ aster_forge_runtime::run_runtime_lease_supervisor(
 .await;
 ```
 
-`RuntimeLeaseStore` 是存储抽象。数据库产品优先使用 `aster_forge_db::RuntimeLeaseDbStore`，表结构按 `aster_forge_db` 文档“Runtime Leases”的两步 migration 建立：`create_runtime_leases_table(...)`，再由一个新的产品 migration 调用 `add_runtime_lease_generation_column()`。启动新版本 store 之前必须先运行第二步；已有部署只追加第二步，不要重跑历史建表 migration。如果未来某个产品需要 etcd、Redis 或其他协调后端，只需要实现同一个 trait。实现必须满足：
+`RuntimeLeaseStore` 是存储抽象。数据库产品优先使用 `aster_forge_db::RuntimeLeaseDbStore`，表结构由产品在 Migrator 中注册一次 `aster_forge_db_migration::forge_migrations()` 获得（见 `aster_forge_db` 文档“Runtime Leases”）；已用自己的 migration 建过表的产品保留它并追加该列表。store 在第一次操作时检查 schema，缺少 Forge migration 时返回 `RuntimeLeaseStoreError::SchemaOutdated`，不会降级运行。如果未来某个产品需要 etcd、Redis 或其他协调后端，只需要实现同一个 trait。实现必须满足：
 
 - `try_acquire` 每次成功都返回并持久化严格递增的 `generation`（`RuntimeLeaseAcquire::Acquired { generation }`），包括同一 owner 重新获得；generation 在 release 后保留，不能因删除 row 归零。
 - `renew(&fence, now, expires_at)` 按 lease id + owner id + generation 匹配，永不改变 generation。
