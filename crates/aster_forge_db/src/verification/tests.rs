@@ -1,0 +1,1111 @@
+//! `SQLite` coverage of the verification store; `PostgreSQL`/`MySQL` run the
+//! shared scenarios in `tests/verification_backends.rs`.
+
+use std::time::Duration;
+
+use chrono::{DateTime, TimeZone, Utc};
+use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
+
+use super::*;
+use crate::connection::{DatabaseConfig, connect};
+use crate::interleave::Scenario;
+use crate::transaction::with_transaction;
+
+const RESET: VerificationPurpose = VerificationPurpose::new("password_reset");
+const CHANGE: VerificationPurpose = VerificationPurpose::new("contact_change");
+const LOGIN_CODE: VerificationPurpose = VerificationPurpose::new("login.email_code");
+
+fn t0() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap()
+}
+
+fn secs(seconds: i64) -> chrono::Duration {
+    chrono::Duration::seconds(seconds)
+}
+
+fn micros(value: i64) -> chrono::Duration {
+    chrono::Duration::microseconds(value)
+}
+
+fn subject(value: &str) -> VerificationSubject {
+    VerificationSubject::new(value).unwrap()
+}
+
+fn target(value: &str) -> VerificationTarget {
+    VerificationTarget::new(value).unwrap()
+}
+
+const TTL: Duration = Duration::from_mins(10);
+
+async fn bare_db() -> DatabaseConnection {
+    connect(&DatabaseConfig {
+        url: "sqlite::memory:".into(),
+        pool_size: 1,
+        retry_count: 0,
+    })
+    .await
+    .unwrap()
+}
+
+async fn create_schema<C: ConnectionTrait>(db: &C) {
+    let backend = db.get_database_backend();
+    db.execute(&create_verification_tokens_table(backend))
+        .await
+        .unwrap();
+    db.execute(&create_verification_tokens_hash_index())
+        .await
+        .unwrap();
+    db.execute(&create_verification_tokens_expires_at_index())
+        .await
+        .unwrap();
+    db.execute(&create_verification_cooldowns_table(backend))
+        .await
+        .unwrap();
+    db.execute(&create_verification_cooldowns_available_at_index())
+        .await
+        .unwrap();
+}
+
+async fn db() -> DatabaseConnection {
+    let db = bare_db().await;
+    create_schema(&db).await;
+    db
+}
+
+async fn stored_rows(db: &DatabaseConnection) -> Vec<String> {
+    db.query_all_raw(Statement::from_string(
+        db.get_database_backend(),
+        "SELECT purpose || '|' || subject || '|' || kind || '|' || token_hash || '|' || \
+         COALESCE(target, '') || '|' || attempts_left FROM verification_tokens",
+    ))
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| row.try_get_by_index::<String>(0).unwrap())
+    .collect()
+}
+
+#[test]
+fn purposes_accept_only_the_documented_alphabet_and_length() {
+    for valid in [
+        "a",
+        "password_reset",
+        "login.email_code",
+        "ext:verify-email",
+        "0",
+        &"a".repeat(64),
+    ] {
+        assert!(is_valid_purpose(valid.as_bytes()), "{valid}");
+    }
+    for invalid in [
+        "",
+        "Password",
+        "with space",
+        "tab\t",
+        "slash/",
+        "ü",
+        &"a".repeat(65),
+    ] {
+        assert!(!is_valid_purpose(invalid.as_bytes()), "{invalid:?}");
+    }
+    assert_eq!(RESET.as_str(), "password_reset");
+    assert_eq!(
+        format!("{RESET:?}"),
+        "VerificationPurpose(\"password_reset\")"
+    );
+}
+
+#[test]
+#[should_panic(expected = "verification purpose")]
+fn an_invalid_purpose_built_at_runtime_panics() {
+    let name: &'static str = Box::leak(String::from("Not Valid").into_boxed_str());
+    let _ = VerificationPurpose::new(name);
+}
+
+#[test]
+fn subjects_targets_and_policies_validate_their_boundaries() {
+    assert!(VerificationSubject::new("").is_err());
+    assert!(VerificationSubject::new("x".repeat(191)).is_ok());
+    assert!(VerificationSubject::new("x".repeat(192)).is_err());
+    assert!(VerificationSubject::new("a\nb").is_err());
+    assert!(VerificationSubject::new("a\u{7f}").is_err());
+    assert!(VerificationSubject::new("user 42 ü").is_ok());
+
+    assert!(VerificationTarget::new("").is_ok());
+    assert!(VerificationTarget::new("x".repeat(512)).is_ok());
+    assert!(VerificationTarget::new("x".repeat(513)).is_err());
+
+    for (digits, attempts, ok) in [
+        (5, 5, false),
+        (6, 5, true),
+        (10, 5, true),
+        (11, 5, false),
+        (8, 0, false),
+        (8, 1, true),
+        (8, 20, true),
+        (8, 21, false),
+    ] {
+        assert_eq!(
+            VerificationCodePolicy::new(digits, attempts, TTL).is_ok(),
+            ok,
+            "{digits} {attempts}"
+        );
+    }
+    for (ttl, ok) in [
+        (Duration::ZERO, false),
+        (Duration::from_millis(999), false),
+        (Duration::from_secs(1), true),
+        (MAX_VERIFICATION_DURATION, true),
+        (MAX_VERIFICATION_DURATION + Duration::from_secs(1), false),
+    ] {
+        assert_eq!(
+            VerificationCodePolicy::new(8, 5, ttl).is_ok(),
+            ok,
+            "{ttl:?}"
+        );
+    }
+    assert_eq!(
+        VerificationCodePolicy::default(),
+        VerificationCodePolicy::new(8, 5, TTL).unwrap()
+    );
+}
+
+#[test]
+fn debug_output_hides_secrets_subjects_and_targets() {
+    let issued = IssuedVerification {
+        secret: "raw-secret-value".into(),
+        expires_at: t0(),
+    };
+    let record = VerificationRecord {
+        subject: subject("alice-account"),
+        target: Some(target("new@example.com")),
+        issued_at: t0(),
+        expires_at: t0(),
+    };
+    let debug = format!("{issued:?} {record:?}");
+    for hidden in ["raw-secret-value", "alice-account", "new@example.com"] {
+        assert!(!debug.contains(hidden), "{debug}");
+    }
+}
+
+#[test]
+fn retry_after_rounds_up_and_is_never_zero() {
+    for (remaining, expected) in [
+        (micros(1), 1),
+        (micros(999_999), 1),
+        (secs(1), 1),
+        (secs(1) + micros(1), 2),
+        (secs(60), 60),
+        (secs(0), 1),
+        (secs(-5), 1),
+    ] {
+        assert_eq!(retry_after_seconds(remaining), expected, "{remaining}");
+    }
+}
+
+#[tokio::test]
+async fn a_missing_table_is_a_typed_schema_error_until_the_migration_runs() {
+    let db = bare_db().await;
+    let store = VerificationStore::new();
+    let error = store
+        .issue_link(&db, RESET, &subject("1"), None, TTL, t0())
+        .await
+        .unwrap_err();
+    assert!(error.is_schema_outdated());
+    assert!(
+        error
+            .to_string()
+            .contains(FORGE_VERIFICATION_TOKENS_MIGRATION)
+    );
+    db.execute(&create_verification_tokens_table(db.get_database_backend()))
+        .await
+        .unwrap();
+    let error = store.verify_schema(&db).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains(FORGE_VERIFICATION_COOLDOWNS_MIGRATION)
+    );
+    db.execute(&create_verification_cooldowns_table(
+        db.get_database_backend(),
+    ))
+    .await
+    .unwrap();
+    store.verify_schema(&db).await.unwrap();
+    // Remembered for clones.
+    assert!(
+        format!("{:?}", store.clone()).contains("schema_verified: true"),
+        "{store:?}"
+    );
+}
+
+#[tokio::test]
+async fn lifetimes_outside_one_second_to_thirty_days_are_rejected() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let one = &subject("1");
+    for ttl in [
+        Duration::ZERO,
+        Duration::from_millis(999),
+        MAX_VERIFICATION_DURATION + Duration::from_secs(1),
+        Duration::MAX,
+    ] {
+        assert!(matches!(
+            store.issue_link(&db, RESET, one, None, ttl, t0()).await,
+            Err(VerificationError::InvalidPolicy)
+        ));
+        assert!(matches!(
+            store.try_start_cooldown(&db, RESET, "1", ttl, t0()).await,
+            Err(VerificationError::InvalidPolicy)
+        ));
+    }
+    for ttl in [Duration::from_secs(1), MAX_VERIFICATION_DURATION] {
+        let _issued = store
+            .issue_link(&db, RESET, one, None, ttl, t0())
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        store.try_start_cooldown(&db, RESET, "", TTL, t0()).await,
+        Err(VerificationError::InvalidSubject)
+    ));
+}
+
+#[tokio::test]
+async fn links_store_only_the_hash_and_return_the_stored_target() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let issued = store
+        .issue_link(
+            &db,
+            CHANGE,
+            &subject("42"),
+            Some(&target("new@example.com")),
+            TTL,
+            t0(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(issued.secret().len(), 43);
+    assert!(
+        issued
+            .secret()
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    );
+    assert_eq!(issued.expires_at(), t0() + secs(600));
+    let rows = stored_rows(&db).await;
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].contains(issued.secret()));
+    assert!(rows[0].contains(&aster_forge_crypto::sha256_hex(issued.secret().as_bytes())));
+
+    let found = store
+        .find_link(&db, CHANGE, issued.secret(), t0())
+        .await
+        .unwrap()
+        .unwrap();
+    let consumed = store
+        .consume_link(&db, CHANGE, issued.secret(), t0() + secs(1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found, consumed, "find_link does not consume");
+    assert_eq!(consumed.subject, subject("42"));
+    assert_eq!(consumed.target, Some(target("new@example.com")));
+    assert_eq!(consumed.issued_at, t0());
+    assert_eq!(consumed.expires_at, t0() + secs(600));
+
+    // Replay, and every other rejection, is a plain `None`.
+    assert_eq!(
+        store
+            .consume_link(&db, CHANGE, issued.secret(), t0() + secs(2))
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .find_link(&db, CHANGE, issued.secret(), t0() + secs(2))
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn links_are_bound_to_their_purpose_and_reject_unknown_secrets() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let issued = store
+        .issue_link(&db, RESET, &subject("42"), None, TTL, t0())
+        .await
+        .unwrap();
+    let long = "x".repeat(129);
+    for (purpose, secret) in [
+        (CHANGE, issued.secret()),
+        (LOGIN_CODE, issued.secret()),
+        (RESET, ""),
+        (RESET, "unknown"),
+        (RESET, long.as_str()),
+        (RESET, &issued.secret()[1..]),
+    ] {
+        assert_eq!(
+            store
+                .consume_link(&db, purpose, secret, t0())
+                .await
+                .unwrap(),
+            None
+        );
+    }
+    // Nothing above consumed it.
+    assert!(
+        store
+            .consume_link(&db, RESET, issued.secret(), t0())
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn links_expire_exactly_at_their_deadline() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let deadline = t0() + secs(600);
+    for (at, live) in [
+        (deadline - micros(1), true),
+        (deadline, false),
+        (deadline + micros(1), false),
+    ] {
+        let issued = store
+            .issue_link(&db, RESET, &subject("42"), None, TTL, t0())
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .find_link(&db, RESET, issued.secret(), at)
+                .await
+                .unwrap()
+                .is_some(),
+            live,
+            "{at}"
+        );
+        assert_eq!(
+            store
+                .consume_link(&db, RESET, issued.secret(), at)
+                .await
+                .unwrap()
+                .is_some(),
+            live,
+            "{at}"
+        );
+    }
+    // Sub-microsecond parts of `now` are dropped, as every backend stores
+    // microseconds: one nanosecond before the deadline is still the last live
+    // microsecond.
+    let issued = store
+        .issue_link(&db, RESET, &subject("42"), None, TTL, t0())
+        .await
+        .unwrap();
+    assert!(
+        store
+            .consume_link(
+                &db,
+                RESET,
+                issued.secret(),
+                deadline - chrono::Duration::nanoseconds(1)
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn a_new_token_supersedes_the_previous_one_of_the_same_purpose_and_subject() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let first = store
+        .issue_link(&db, CHANGE, &subject("42"), Some(&target("a@x")), TTL, t0())
+        .await
+        .unwrap();
+    let other_subject = store
+        .issue_link(&db, CHANGE, &subject("43"), Some(&target("c@x")), TTL, t0())
+        .await
+        .unwrap();
+    let other_purpose = store
+        .issue_link(&db, RESET, &subject("42"), None, TTL, t0())
+        .await
+        .unwrap();
+    let second = store
+        .issue_link(
+            &db,
+            CHANGE,
+            &subject("42"),
+            Some(&target("b@x")),
+            TTL,
+            t0() + secs(1),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        stored_rows(&db).await.len(),
+        3,
+        "one row per purpose and subject"
+    );
+    assert_eq!(
+        store
+            .consume_link(&db, CHANGE, first.secret(), t0() + secs(2))
+            .await
+            .unwrap(),
+        None
+    );
+    let consumed = store
+        .consume_link(&db, CHANGE, second.secret(), t0() + secs(2))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(consumed.target, Some(target("b@x")));
+    // Other purposes and subjects are untouched.
+    assert!(
+        store
+            .consume_link(&db, CHANGE, other_subject.secret(), t0() + secs(2))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .consume_link(&db, RESET, other_purpose.secret(), t0() + secs(2))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // A consumed token is superseded by a new issue like any other.
+    let third = store
+        .issue_link(&db, CHANGE, &subject("42"), None, TTL, t0() + secs(3))
+        .await
+        .unwrap();
+    let consumed = store
+        .consume_link(&db, CHANGE, third.secret(), t0() + secs(3))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(consumed.target, None);
+}
+
+#[tokio::test]
+async fn revoke_withdraws_only_its_own_token() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let change = store
+        .issue_link(&db, CHANGE, &subject("42"), None, TTL, t0())
+        .await
+        .unwrap();
+    let reset = store
+        .issue_link(&db, RESET, &subject("42"), None, TTL, t0())
+        .await
+        .unwrap();
+    assert!(store.revoke(&db, CHANGE, &subject("42")).await.unwrap());
+    assert!(!store.revoke(&db, CHANGE, &subject("42")).await.unwrap());
+    assert!(
+        store
+            .consume_link(&db, CHANGE, change.secret(), t0())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .consume_link(&db, RESET, reset.secret(), t0())
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn codes_verify_only_for_their_subject_and_purpose() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let policy = VerificationCodePolicy::new(6, 5, TTL).unwrap();
+    let issued = store
+        .issue_code(
+            &db,
+            LOGIN_CODE,
+            &subject("flow-1"),
+            Some(&target("alice@example.com")),
+            policy,
+            t0(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(issued.secret().len(), 6);
+    assert!(issued.secret().bytes().all(|byte| byte.is_ascii_digit()));
+    assert!(!stored_rows(&db).await[0].contains(&format!("|{}|", issued.secret())));
+
+    // Another subject's or purpose's code check never matches it, and a code
+    // is not a link.
+    assert!(
+        store
+            .consume_code(&db, LOGIN_CODE, &subject("flow-2"), issued.secret(), t0())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .consume_code(&db, RESET, &subject("flow-1"), issued.secret(), t0())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .consume_link(&db, LOGIN_CODE, issued.secret(), t0())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let consumed = store
+        .consume_code(&db, LOGIN_CODE, &subject("flow-1"), issued.secret(), t0())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(consumed.target, Some(target("alice@example.com")));
+    assert!(
+        store
+            .consume_code(&db, LOGIN_CODE, &subject("flow-1"), issued.secret(), t0())
+            .await
+            .unwrap()
+            .is_none(),
+        "single use"
+    );
+}
+
+#[tokio::test]
+async fn links_cannot_be_consumed_as_codes() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let issued = store
+        .issue_link(&db, LOGIN_CODE, &subject("flow-1"), None, TTL, t0())
+        .await
+        .unwrap();
+    assert!(
+        store
+            .consume_code(&db, LOGIN_CODE, &subject("flow-1"), issued.secret(), t0())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .consume_link(&db, LOGIN_CODE, issued.secret(), t0())
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// The budget counts every try: `max_attempts - 1` misses still leave the
+/// right code working, `max_attempts` misses exhaust it.
+#[tokio::test]
+async fn code_attempts_are_counted_up_to_the_budget() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let flow = subject("flow-1");
+    for attempts in [1_u8, 3, 5] {
+        let policy = VerificationCodePolicy::new(6, attempts, TTL).unwrap();
+        for misses in [attempts - 1, attempts] {
+            let issued = store
+                .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
+                .await
+                .unwrap();
+            let wrong = if issued.secret() == "000000" {
+                "000001"
+            } else {
+                "000000"
+            };
+            for index in 0..misses {
+                // Malformed input spends an attempt too.
+                let guess = if index % 2 == 0 { wrong } else { "12a" };
+                assert!(
+                    store
+                        .consume_code(&db, LOGIN_CODE, &flow, guess, t0())
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            assert_eq!(
+                store
+                    .consume_code(&db, LOGIN_CODE, &flow, issued.secret(), t0())
+                    .await
+                    .unwrap()
+                    .is_some(),
+                misses < attempts,
+                "{attempts} attempts, {misses} misses"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn code_expiry_and_supersession_match_links() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let flow = subject("flow-1");
+    let policy = VerificationCodePolicy::default();
+    let deadline = t0() + secs(600);
+    for (at, live) in [(deadline - micros(1), true), (deadline, false)] {
+        let issued = store
+            .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .consume_code(&db, LOGIN_CODE, &flow, issued.secret(), at)
+                .await
+                .unwrap()
+                .is_some(),
+            live
+        );
+    }
+    let first = store
+        .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
+        .await
+        .unwrap();
+    let second = store
+        .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
+        .await
+        .unwrap();
+    if first.secret() != second.secret() {
+        assert!(
+            store
+                .consume_code(&db, LOGIN_CODE, &flow, first.secret(), t0())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(
+        store
+            .consume_code(&db, LOGIN_CODE, &flow, second.secret(), t0())
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// The read finds the token, a concurrent consumer wins, and the first
+/// consumer's fenced update matches nothing: exactly one `Some`.
+#[tokio::test]
+async fn concurrent_link_consumption_has_exactly_one_winner() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let issued = store
+        .issue_link(&db, CHANGE, &subject("42"), Some(&target("a@x")), TTL, t0())
+        .await
+        .unwrap();
+    let secret = issued.into_secret();
+
+    let scenario = Scenario::new();
+    let after_read = scenario.arm("verification.consume.after_read").unwrap();
+    let first = scenario.spawn("first", {
+        let (db, store, secret) = (db.clone(), store.clone(), secret.clone());
+        async move { store.consume_link(&db, CHANGE, &secret, t0()).await }
+    });
+    let paused = after_read.reached().await.unwrap();
+    after_read.pass(1);
+    let second = scenario
+        .spawn("second", {
+            let (db, store, secret) = (db.clone(), store.clone(), secret.clone());
+            async move { store.consume_link(&db, CHANGE, &secret, t0()).await }
+        })
+        .join()
+        .await
+        .unwrap()
+        .unwrap();
+    paused.release();
+    let first = first.join().await.unwrap().unwrap();
+    assert!(second.is_some());
+    assert!(first.is_none());
+}
+
+/// A re-issue between the read and the update moves the hash: the old
+/// secret is not consumed and the new one stays live.
+#[tokio::test]
+async fn a_reissue_racing_a_consumption_wins_and_keeps_the_new_token_live() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let old = store
+        .issue_link(&db, CHANGE, &subject("42"), Some(&target("a@x")), TTL, t0())
+        .await
+        .unwrap()
+        .into_secret();
+
+    let scenario = Scenario::new();
+    let after_read = scenario.arm("verification.consume.after_read").unwrap();
+    let racer = scenario.spawn("racer", {
+        let (db, store, old) = (db.clone(), store.clone(), old.clone());
+        async move { store.consume_link(&db, CHANGE, &old, t0()).await }
+    });
+    let paused = after_read.reached().await.unwrap();
+    let reissued = store
+        .issue_link(&db, CHANGE, &subject("42"), Some(&target("b@x")), TTL, t0())
+        .await
+        .unwrap();
+    paused.release();
+    assert_eq!(racer.join().await.unwrap().unwrap(), None);
+    let consumed = store
+        .consume_link(&db, CHANGE, reissued.secret(), t0())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(consumed.target, Some(target("b@x")), "never the old target");
+}
+
+#[tokio::test]
+async fn concurrent_correct_codes_have_exactly_one_winner_and_spend_nothing() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let flow = subject("flow-1");
+    let policy = VerificationCodePolicy::new(6, 2, TTL).unwrap();
+    let code = store
+        .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
+        .await
+        .unwrap()
+        .into_secret();
+
+    let scenario = Scenario::new();
+    let after_read = scenario.arm("verification.consume.after_read").unwrap();
+    let first = scenario.spawn("first", {
+        let (db, store, flow, code) = (db.clone(), store.clone(), flow.clone(), code.clone());
+        async move {
+            store
+                .consume_code(&db, LOGIN_CODE, &flow, &code, t0())
+                .await
+        }
+    });
+    let paused = after_read.reached().await.unwrap();
+    after_read.pass(1);
+    let second = scenario
+        .spawn("second", {
+            let (db, store, flow, code) = (db.clone(), store.clone(), flow.clone(), code.clone());
+            async move {
+                store
+                    .consume_code(&db, LOGIN_CODE, &flow, &code, t0())
+                    .await
+            }
+        })
+        .join()
+        .await
+        .unwrap()
+        .unwrap();
+    paused.release();
+    assert!(second.is_some());
+    assert!(first.join().await.unwrap().unwrap().is_none());
+    assert!(
+        stored_rows(&db).await[0].ends_with("|2"),
+        "the loser spent no attempt"
+    );
+}
+
+#[tokio::test]
+async fn a_rolled_back_rejection_refunds_the_attempt_so_products_must_commit_it() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let flow = subject("flow-1");
+    let policy = VerificationCodePolicy::new(6, 1, TTL).unwrap();
+    let code = store
+        .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
+        .await
+        .unwrap()
+        .into_secret();
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    // Rolled back: the miss is refunded (the documented hazard).
+    let rolled_back: Result<(), DbError> = with_transaction(&db, async |txn| {
+        assert!(
+            store
+                .consume_code(txn, LOGIN_CODE, &flow, wrong, t0())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        Err(DbError::database_operation("product rolled back"))
+    })
+    .await;
+    assert!(rolled_back.is_err());
+    assert!(stored_rows(&db).await[0].ends_with("|1"));
+    // Committed: the miss sticks and exhausts the single attempt.
+    with_transaction(&db, async |txn| {
+        assert!(
+            store
+                .consume_code(txn, LOGIN_CODE, &flow, wrong, t0())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
+    assert!(
+        store
+            .consume_code(&db, LOGIN_CODE, &flow, &code, t0())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn cooldowns_allow_once_then_report_the_remaining_time_until_exactly_the_end() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let cooldown = Duration::from_mins(1);
+    let start = |at| store.try_start_cooldown(&db, RESET, "alice@example.com", cooldown, at);
+    assert_eq!(start(t0()).await.unwrap(), CooldownDecision::Allowed);
+    for (at, retry_after) in [
+        (t0(), 60),
+        (t0() + micros(1), 60),
+        (t0() + secs(1), 59),
+        (t0() + secs(59), 1),
+        (t0() + secs(60) - micros(1), 1),
+    ] {
+        assert_eq!(
+            start(at).await.unwrap(),
+            CooldownDecision::CoolingDown {
+                retry_after_seconds: retry_after
+            },
+            "{at}"
+        );
+    }
+    // Refusals did not extend it: it ends exactly at t0 + 60s.
+    assert_eq!(
+        start(t0() + secs(60)).await.unwrap(),
+        CooldownDecision::Allowed
+    );
+    assert_eq!(
+        start(t0() + secs(61)).await.unwrap(),
+        CooldownDecision::CoolingDown {
+            retry_after_seconds: 59
+        }
+    );
+    assert_eq!(
+        start(t0() + secs(200)).await.unwrap(),
+        CooldownDecision::Allowed
+    );
+}
+
+#[tokio::test]
+async fn cooldowns_are_isolated_by_purpose_and_subject_and_store_no_subject() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let cooldown = Duration::from_mins(1);
+    for (purpose, subject) in [
+        (RESET, "alice@example.com"),
+        (RESET, "bob@example.com"),
+        (RESET, "Alice@example.com"),
+        (CHANGE, "alice@example.com"),
+        (RESET, "42"),
+    ] {
+        assert_eq!(
+            store
+                .try_start_cooldown(&db, purpose, subject, cooldown, t0())
+                .await
+                .unwrap(),
+            CooldownDecision::Allowed,
+            "{purpose:?} {subject}"
+        );
+    }
+    let rows: Vec<String> = db
+        .query_all_raw(Statement::from_string(
+            db.get_database_backend(),
+            "SELECT subject_digest FROM verification_cooldowns",
+        ))
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.try_get_by_index::<String>(0).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 5);
+    assert!(rows.iter().all(|row| row.len() == 64 && !row.contains('@')));
+}
+
+#[tokio::test]
+async fn a_rolled_back_transaction_cancels_its_cooldown_start() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let cooldown = Duration::from_mins(1);
+    let result: Result<(), DbError> = with_transaction(&db, async |txn| {
+        assert_eq!(
+            store
+                .try_start_cooldown(txn, RESET, "42", cooldown, t0())
+                .await
+                .unwrap(),
+            CooldownDecision::Allowed
+        );
+        Err(DbError::database_operation("send failed"))
+    })
+    .await;
+    assert!(result.is_err());
+    assert_eq!(
+        store
+            .try_start_cooldown(&db, RESET, "42", cooldown, t0() + secs(1))
+            .await
+            .unwrap(),
+        CooldownDecision::Allowed
+    );
+}
+
+/// The winner pauses between its upsert and its read-back; a racer inside
+/// the cooldown is refused with the winner's remaining time, and the winner
+/// still recognizes its own start.
+#[tokio::test]
+async fn a_racer_during_the_winners_read_back_is_refused() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let cooldown = Duration::from_mins(1);
+    let scenario = Scenario::new();
+    let after_upsert = scenario.arm("verification.cooldown.after_upsert").unwrap();
+    let first = scenario.spawn("first", {
+        let (db, store) = (db.clone(), store.clone());
+        async move {
+            store
+                .try_start_cooldown(&db, RESET, "alice@example.com", cooldown, t0())
+                .await
+        }
+    });
+    let paused = after_upsert.reached().await.unwrap();
+    after_upsert.pass(1);
+    let second = scenario
+        .spawn("second", {
+            let (db, store) = (db.clone(), store.clone());
+            async move {
+                store
+                    .try_start_cooldown(&db, RESET, "alice@example.com", cooldown, t0() + secs(1))
+                    .await
+            }
+        })
+        .join()
+        .await
+        .unwrap()
+        .unwrap();
+    paused.release();
+    assert_eq!(
+        second,
+        CooldownDecision::CoolingDown {
+            retry_after_seconds: 59
+        }
+    );
+    assert_eq!(
+        first.join().await.unwrap().unwrap(),
+        CooldownDecision::Allowed
+    );
+}
+
+/// Outside a transaction a stalled winner can be overtaken once its own
+/// cooldown ended: the later start wins and the stalled one reports a refusal,
+/// so one period never has two allowed starts.
+#[tokio::test]
+async fn a_stalled_start_overtaken_after_its_period_reports_a_refusal() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let cooldown = Duration::from_mins(1);
+    let scenario = Scenario::new();
+    let after_upsert = scenario.arm("verification.cooldown.after_upsert").unwrap();
+    let stalled = scenario.spawn("stalled", {
+        let (db, store) = (db.clone(), store.clone());
+        async move {
+            store
+                .try_start_cooldown(&db, RESET, "alice@example.com", cooldown, t0())
+                .await
+        }
+    });
+    let paused = after_upsert.reached().await.unwrap();
+    after_upsert.pass(1);
+    let later = scenario
+        .spawn("later", {
+            let (db, store) = (db.clone(), store.clone());
+            async move {
+                store
+                    .try_start_cooldown(&db, RESET, "alice@example.com", cooldown, t0() + secs(60))
+                    .await
+            }
+        })
+        .join()
+        .await
+        .unwrap()
+        .unwrap();
+    paused.release();
+    assert_eq!(later, CooldownDecision::Allowed);
+    assert_eq!(
+        stalled.join().await.unwrap().unwrap(),
+        CooldownDecision::CoolingDown {
+            retry_after_seconds: 120
+        }
+    );
+}
+
+#[tokio::test]
+async fn many_concurrent_cooldown_starts_allow_exactly_one() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let cooldown = Duration::from_mins(1);
+    let attempts = (0..16).map(|_| {
+        let (db, store) = (db.clone(), store.clone());
+        tokio::spawn(async move {
+            store
+                .try_start_cooldown(&db, RESET, "alice@example.com", cooldown, t0())
+                .await
+                .unwrap()
+        })
+    });
+    let decisions = futures::future::join_all(attempts).await;
+    let allowed = decisions
+        .into_iter()
+        .filter(|decision| *decision.as_ref().unwrap() == CooldownDecision::Allowed)
+        .count();
+    assert_eq!(allowed, 1);
+}
+
+#[tokio::test]
+async fn cleanup_removes_exactly_what_ended() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let ttl = Duration::from_mins(1);
+    for (index, purpose) in [RESET, CHANGE].into_iter().enumerate() {
+        let _issued = store
+            .issue_link(
+                &db,
+                purpose,
+                &subject("42"),
+                None,
+                ttl,
+                t0() + secs(i64::try_from(index).unwrap()),
+            )
+            .await
+            .unwrap();
+        let _decision = store
+            .try_start_cooldown(
+                &db,
+                purpose,
+                "42",
+                ttl,
+                t0() + secs(i64::try_from(index).unwrap()),
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        store
+            .delete_expired(&db, t0() + secs(60) - micros(1))
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(store.delete_expired(&db, t0() + secs(60)).await.unwrap(), 2);
+    assert_eq!(store.delete_expired(&db, t0() + secs(61)).await.unwrap(), 2);
+    assert!(stored_rows(&db).await.is_empty());
+}

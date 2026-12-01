@@ -1,0 +1,395 @@
+//! Real-driver coverage for verification tokens and cooldowns.
+//!
+//! `SQLite` semantics, boundaries and pause-point interleavings are covered by
+//! the module's unit tests; these tests prove the `PostgreSQL`/`MySQL` paths:
+//! the upsert that supersedes, fenced consumption under real concurrency,
+//! cooldown decisions inside open transactions (including `MySQL`'s
+//! repeatable-read snapshots) and that a refused cooldown insert does not
+//! abort a `PostgreSQL` transaction.
+
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use aster_forge_db::transaction::{begin, commit, with_transaction};
+use aster_forge_db::verification::{
+    CooldownDecision, VerificationCodePolicy, VerificationPurpose, VerificationStore,
+    VerificationSubject, VerificationTarget, create_verification_cooldowns_available_at_index,
+    create_verification_cooldowns_table, create_verification_tokens_expires_at_index,
+    create_verification_tokens_hash_index, create_verification_tokens_table,
+};
+use aster_forge_db::{DatabaseConfig, DbError, connect};
+use aster_forge_test::{
+    mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
+};
+use chrono::{DateTime, TimeZone, Utc};
+use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
+
+const RESET: VerificationPurpose = VerificationPurpose::new("password_reset");
+const CODE: VerificationPurpose = VerificationPurpose::new("login.email_code");
+const TTL: Duration = Duration::from_mins(10);
+const COOLDOWN: Duration = Duration::from_mins(1);
+const RACERS: usize = 8;
+
+fn test_suite() -> &'static TestContainerSuite {
+    static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
+    SUITE.get_or_init(|| TestContainerSuite::new("asterforge-db-verification"))
+}
+
+fn t0() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap()
+}
+
+fn subject(value: &str) -> VerificationSubject {
+    VerificationSubject::new(value).unwrap()
+}
+
+async fn pool(url: &str) -> DatabaseConnection {
+    connect(&DatabaseConfig {
+        url: url.into(),
+        pool_size: 12,
+        retry_count: 0,
+    })
+    .await
+    .expect("test database should connect")
+}
+
+async fn migrate(db: &DatabaseConnection) {
+    let backend = db.get_database_backend();
+    db.execute(&create_verification_tokens_table(backend))
+        .await
+        .unwrap();
+    db.execute(&create_verification_tokens_hash_index())
+        .await
+        .unwrap();
+    db.execute(&create_verification_tokens_expires_at_index())
+        .await
+        .unwrap();
+    db.execute(&create_verification_cooldowns_table(backend))
+        .await
+        .unwrap();
+    db.execute(&create_verification_cooldowns_available_at_index())
+        .await
+        .unwrap();
+}
+
+async fn reset(db: &DatabaseConnection) {
+    for table in ["verification_tokens", "verification_cooldowns"] {
+        db.execute_unprepared(&format!("DELETE FROM {table}"))
+            .await
+            .unwrap();
+    }
+}
+
+async fn scalar(db: &DatabaseConnection, sql: &str) -> i64 {
+    db.query_one_raw(Statement::from_string(db.get_database_backend(), sql))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index::<i64>(0)
+        .unwrap()
+}
+
+/// Concurrent issues for one owner leave exactly one row and exactly one
+/// secret that verifies; the target read back is the winner's.
+async fn assert_concurrent_issues_supersede(db: &DatabaseConnection) {
+    reset(db).await;
+    let store = VerificationStore::new();
+    let barrier = Arc::new(tokio::sync::Barrier::new(RACERS));
+    let racers = (0..RACERS).map(|index| {
+        let (db, store, barrier) = (db.clone(), store.clone(), barrier.clone());
+        tokio::spawn(async move {
+            let target = VerificationTarget::new(format!("{index}@example.com")).unwrap();
+            barrier.wait().await;
+            let issued = store
+                .issue_link(&db, RESET, &subject("42"), Some(&target), TTL, t0())
+                .await
+                .unwrap();
+            (issued.into_secret(), target)
+        })
+    });
+    let issued: Vec<_> = futures::future::join_all(racers)
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        scalar(db, "SELECT COUNT(*) FROM verification_tokens").await,
+        1
+    );
+    let mut live = Vec::new();
+    for (secret, target) in &issued {
+        if let Some(record) = store.find_link(db, RESET, secret, t0()).await.unwrap() {
+            assert_eq!(record.target.as_ref(), Some(target));
+            live.push(secret.clone());
+        }
+    }
+    assert_eq!(live.len(), 1, "exactly one issue is live");
+}
+
+/// Concurrent consumers of one link, each in its own transaction: exactly one
+/// wins.
+async fn assert_concurrent_consumers_have_one_winner(db: &DatabaseConnection) {
+    for _ in 0..5 {
+        reset(db).await;
+        let store = VerificationStore::new();
+        let secret = store
+            .issue_link(db, RESET, &subject("42"), None, TTL, t0())
+            .await
+            .unwrap()
+            .into_secret();
+        let barrier = Arc::new(tokio::sync::Barrier::new(RACERS));
+        let consumers = (0..RACERS).map(|_| {
+            let (db, store, barrier, secret) =
+                (db.clone(), store.clone(), barrier.clone(), secret.clone());
+            tokio::spawn(async move {
+                barrier.wait().await;
+                with_transaction(&db, async |txn| {
+                    Ok::<_, DbError>(
+                        store
+                            .consume_link(txn, RESET, &secret, t0())
+                            .await
+                            .unwrap()
+                            .is_some(),
+                    )
+                })
+                .await
+                .unwrap()
+            })
+        });
+        let winners = futures::future::join_all(consumers)
+            .await
+            .into_iter()
+            .filter(|won| *won.as_ref().unwrap())
+            .count();
+        assert_eq!(winners, 1);
+    }
+}
+
+/// Concurrent wrong codes are all counted: with a budget of `RACERS + 1`,
+/// `RACERS` concurrent misses leave exactly one attempt, which the right code
+/// then uses.
+async fn assert_concurrent_code_misses_are_counted_exactly(db: &DatabaseConnection) {
+    reset(db).await;
+    let store = VerificationStore::new();
+    let flow = subject("flow-1");
+    let attempts = u8::try_from(RACERS + 1).unwrap();
+    let policy = VerificationCodePolicy::new(6, attempts, TTL).unwrap();
+    let code = store
+        .issue_code(db, CODE, &flow, None, policy, t0())
+        .await
+        .unwrap()
+        .into_secret();
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    let barrier = Arc::new(tokio::sync::Barrier::new(RACERS));
+    let misses = (0..RACERS).map(|_| {
+        let (db, store, barrier, flow) = (db.clone(), store.clone(), barrier.clone(), flow.clone());
+        tokio::spawn(async move {
+            barrier.wait().await;
+            store
+                .consume_code(&db, CODE, &flow, wrong, t0())
+                .await
+                .unwrap()
+        })
+    });
+    for miss in futures::future::join_all(misses).await {
+        assert!(miss.unwrap().is_none());
+    }
+    let attempts_left: i32 = db
+        .query_one_raw(Statement::from_string(
+            db.get_database_backend(),
+            "SELECT attempts_left FROM verification_tokens",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index(0)
+        .unwrap();
+    assert_eq!(attempts_left, 1);
+    assert!(
+        store
+            .consume_code(db, CODE, &flow, &code, t0())
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// Concurrent cooldown starts, each in its own open transaction that commits
+/// afterwards: exactly one is allowed, whether the row exists or not.
+async fn assert_concurrent_cooldowns_allow_one(db: &DatabaseConnection) {
+    reset(db).await;
+    let store = VerificationStore::new();
+    for round in 0..3 {
+        // Round 0 races on a missing row (insert), later rounds on an expired
+        // one (conditional update).
+        let at = t0() + chrono::Duration::minutes(2 * round);
+        let barrier = Arc::new(tokio::sync::Barrier::new(RACERS));
+        let starts = (0..RACERS).map(|_| {
+            let (db, store, barrier) = (db.clone(), store.clone(), barrier.clone());
+            tokio::spawn(async move {
+                barrier.wait().await;
+                with_transaction(&db, async |txn| {
+                    Ok::<_, DbError>(
+                        store
+                            .try_start_cooldown(txn, RESET, "alice@example.com", COOLDOWN, at)
+                            .await
+                            .unwrap(),
+                    )
+                })
+                .await
+                .unwrap()
+            })
+        });
+        let decisions: Vec<_> = futures::future::join_all(starts)
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            decisions
+                .iter()
+                .filter(|decision| **decision == CooldownDecision::Allowed)
+                .count(),
+            1,
+            "round {round}: {decisions:?}"
+        );
+        assert!(decisions.iter().all(|decision| matches!(
+            decision,
+            CooldownDecision::Allowed
+                | CooldownDecision::CoolingDown {
+                    retry_after_seconds: 60
+                }
+        )));
+    }
+}
+
+/// A transaction whose snapshot predates another request's committed cooldown
+/// still sees it (the bypass a plain repeatable-read read would allow), and a
+/// refused start leaves the transaction usable.
+async fn assert_old_snapshots_see_committed_cooldowns(db: &DatabaseConnection) {
+    reset(db).await;
+    let store = VerificationStore::new();
+    let txn = begin(db).await.unwrap();
+    // Establish the snapshot before the other request commits.
+    let _ = txn
+        .query_one_raw(Statement::from_string(
+            db.get_database_backend(),
+            "SELECT COUNT(*) FROM verification_cooldowns",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .try_start_cooldown(db, RESET, "alice@example.com", COOLDOWN, t0())
+            .await
+            .unwrap(),
+        CooldownDecision::Allowed
+    );
+    assert_eq!(
+        store
+            .try_start_cooldown(
+                &txn,
+                RESET,
+                "alice@example.com",
+                COOLDOWN,
+                t0() + chrono::Duration::seconds(10)
+            )
+            .await
+            .unwrap(),
+        CooldownDecision::CoolingDown {
+            retry_after_seconds: 50
+        }
+    );
+    // The transaction is still usable after the refused insert.
+    let _issued = store
+        .issue_link(&txn, RESET, &subject("42"), None, TTL, t0())
+        .await
+        .unwrap();
+    commit(txn).await.unwrap();
+    assert_eq!(
+        scalar(db, "SELECT COUNT(*) FROM verification_tokens").await,
+        1
+    );
+}
+
+/// Supersession by upsert keeps one row per owner on this backend, and
+/// expiry and cleanup boundaries match `SQLite`'s.
+async fn assert_boundaries(db: &DatabaseConnection) {
+    reset(db).await;
+    let store = VerificationStore::new();
+    let deadline = t0() + chrono::Duration::minutes(10);
+    for (at, live) in [
+        (deadline - chrono::Duration::microseconds(1), true),
+        (deadline, false),
+    ] {
+        let secret = store
+            .issue_link(db, RESET, &subject("42"), None, TTL, t0())
+            .await
+            .unwrap()
+            .into_secret();
+        assert_eq!(
+            store
+                .consume_link(db, RESET, &secret, at)
+                .await
+                .unwrap()
+                .is_some(),
+            live,
+            "{at}"
+        );
+    }
+    assert_eq!(
+        store
+            .delete_expired(db, deadline - chrono::Duration::microseconds(1))
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(store.delete_expired(db, deadline).await.unwrap(), 1);
+}
+
+async fn run_all(db: &DatabaseConnection) {
+    migrate(db).await;
+    VerificationStore::new().verify_schema(db).await.unwrap();
+    assert_boundaries(db).await;
+    assert_concurrent_issues_supersede(db).await;
+    assert_concurrent_consumers_have_one_winner(db).await;
+    assert_concurrent_code_misses_are_counted_exactly(db).await;
+    assert_concurrent_cooldowns_allow_one(db).await;
+    assert_old_snapshots_see_committed_cooldowns(db).await;
+}
+
+#[tokio::test]
+async fn postgres_verification_tokens_and_cooldowns() {
+    let container = PostgresTestContainer::start(test_suite()).await;
+    let database = container.create_database("forge_verification").await;
+    let db = pool(database.url()).await;
+    run_all(&db).await;
+    db.close().await.expect("pool should close");
+    database.cleanup().await;
+}
+
+#[tokio::test]
+async fn mysql_verification_tokens_and_cooldowns() {
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let container = MysqlTestContainer::start(test_suite()).await;
+    let name = format!(
+        "forge_verification_{}_{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    container.remember_resource(&name);
+    let root = sea_orm::Database::connect(container.root_url())
+        .await
+        .expect("mysql root");
+    root.execute_unprepared(&format!("CREATE DATABASE `{name}`"))
+        .await
+        .expect("create database");
+    let db = pool(&container.database_url(&name)).await;
+    run_all(&db).await;
+    db.close().await.expect("pool should close");
+    root.execute_unprepared(&format!("DROP DATABASE IF EXISTS `{name}`"))
+        .await
+        .expect("drop database");
+    root.close().await.expect("close root");
+    container.forget_resource(&name);
+}

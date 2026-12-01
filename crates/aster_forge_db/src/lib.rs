@@ -42,6 +42,8 @@ pub mod sort;
 #[cfg(feature = "system-config")]
 pub mod system_config;
 pub mod transaction;
+#[cfg(feature = "verification")]
+pub mod verification;
 
 #[cfg(feature = "audit-log")]
 pub use audit_log::{

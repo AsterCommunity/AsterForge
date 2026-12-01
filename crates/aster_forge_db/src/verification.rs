@@ -1,0 +1,1239 @@
+//! One-time verification tokens and request cooldowns.
+//!
+//! Account activation, password reset, contact (email) change, login email
+//! codes and external-auth email verification all hand a one-time secret to
+//! the owner of an address and later exchange it for an action. This module is
+//! the single implementation of the properties that make those secrets safe:
+//!
+//! - **Hash-only storage.** The raw secret is returned once by `issue_*` and
+//!   never stored; the table keeps its SHA-256.
+//! - **Purpose and owner binding.** Every token belongs to one
+//!   [`VerificationPurpose`] and one [`VerificationSubject`] (an account id, a
+//!   flow id). A secret issued for one purpose never verifies for another, and
+//!   a code verifies only for its own subject.
+//! - **The target lives only in the record.** The address or value the token
+//!   confirms ([`VerificationTarget`], e.g. a new email address) is stored
+//!   server side and returned on consumption. No API accepts a target from the
+//!   caller at consumption time, so a link cannot be pointed somewhere else.
+//! - **Single use, atomically.** Consumption is one fenced conditional
+//!   `UPDATE`; of any number of concurrent consumers exactly one wins.
+//! - **Expiry.** A token is live while `now < expires_at`.
+//! - **Supersession.** There is at most one token per (purpose, subject):
+//!   issuing a new one replaces the previous one in the same statement, so an
+//!   older link or code stops working the moment a new one exists.
+//! - **Uniform rejection.** Wrong purpose, wrong subject, unknown, expired,
+//!   consumed, superseded and exhausted tokens all yield `None`; the caller
+//!   cannot (and its clients therefore cannot) tell them apart.
+//!
+//! It also owns the one cooldown primitive for these flows,
+//! [`VerificationStore::try_start_cooldown`], keyed by (purpose, subject) where
+//! the subject is an account id or a normalized recipient address, so a
+//! cooldown works without an account row. The decision is internal: flow code
+//! turns a [`CooldownDecision::CoolingDown`] into the uniform response for
+//! anonymous flows and into a structured `429` with `Retry-After` only for an
+//! authenticated caller acting on its own account.
+//!
+//! # Transactions
+//!
+//! Every operation takes the connection to run on, so it can join the
+//! product's transaction: issue the token and enqueue its mail together,
+//! consume the token and apply the account change together. Rolling the
+//! transaction back undoes the issue, the consumption or the cooldown start.
+//! Two consequences products must respect:
+//!
+//! - A rejected [`consume_code`](VerificationStore::consume_code) spends one of
+//!   the code's attempts. Commit the transaction after a rejection (or call it
+//!   outside one); rolling it back refunds the attempt and turns the attempt
+//!   limit into no limit.
+//! - Lock order: when the product also locks the owner's row, lock it
+//!   **before** issuing or consuming, in every flow, so issuance and
+//!   confirmation take the two locks in the same order. Use
+//!   [`find_link`](VerificationStore::find_link) to learn the owner of a link
+//!   before locking it, then [`consume_link`](VerificationStore::consume_link),
+//!   which re-checks everything atomically.
+//!
+//! # Storage
+//!
+//! Two Forge-owned tables, created by
+//! `aster_forge_db_migration::forge_migrations()`:
+//! `verification_tokens` (one row per purpose and subject) and
+//! `verification_cooldowns` (one row per purpose and subject digest; the
+//! subject itself, often an address of someone without an account, is stored
+//! only as its SHA-256). Both are bounded by the number of distinct subjects;
+//! [`VerificationStore::delete_expired`] removes rows that no longer matter and
+//! belongs in a periodic cleanup task.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use sea_orm::sea_query::{
+    Alias, ColumnDef, Expr, ExprTrait as _, Index, IndexCreateStatement, OnConflict, Table,
+    TableCreateStatement,
+};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, QueryFilter, Set, Statement,
+};
+
+use crate::DbError;
+use crate::lock::LockingSelect;
+
+/// Verification token table name.
+pub const VERIFICATION_TOKENS_TABLE: &str = "verification_tokens";
+/// Verification cooldown table name.
+pub const VERIFICATION_COOLDOWNS_TABLE: &str = "verification_cooldowns";
+/// Index on `verification_tokens.token_hash`, used by link lookups.
+pub const VERIFICATION_TOKENS_HASH_INDEX: &str = "idx_verification_tokens_token_hash";
+/// Index on `verification_tokens.expires_at`, used by cleanup.
+pub const VERIFICATION_TOKENS_EXPIRES_AT_INDEX: &str = "idx_verification_tokens_expires_at";
+/// Index on `verification_cooldowns.available_at`, used by cleanup.
+pub const VERIFICATION_COOLDOWNS_AVAILABLE_AT_INDEX: &str =
+    "idx_verification_cooldowns_available_at";
+
+/// Name of the Forge migration that creates `verification_tokens`.
+pub const FORGE_VERIFICATION_TOKENS_MIGRATION: &str = "forge_m20261202_000300_verification_tokens";
+/// Name of the Forge migration that creates `verification_cooldowns`.
+pub const FORGE_VERIFICATION_COOLDOWNS_MIGRATION: &str =
+    "forge_m20261202_000301_verification_cooldowns";
+
+/// Longest purpose name, in bytes.
+pub const MAX_VERIFICATION_PURPOSE_LEN: usize = 64;
+/// Longest subject, in bytes.
+pub const MAX_VERIFICATION_SUBJECT_LEN: usize = 191;
+/// Longest target, in bytes.
+pub const MAX_VERIFICATION_TARGET_LEN: usize = 512;
+/// Longest lifetime of a token or cooldown (30 days).
+pub const MAX_VERIFICATION_DURATION: Duration = Duration::from_hours(30 * 24);
+/// Fewest digits a verification code may have.
+pub const MIN_VERIFICATION_CODE_DIGITS: u8 = 6;
+/// Most digits a verification code may have.
+pub const MAX_VERIFICATION_CODE_DIGITS: u8 = 10;
+/// Most attempts a verification code may allow.
+pub const MAX_VERIFICATION_CODE_ATTEMPTS: u8 = 20;
+
+/// Random bytes in a link secret (256 bits).
+const LINK_SECRET_BYTES: usize = 32;
+const KIND_LINK: &str = "link";
+const KIND_CODE: &str = "code";
+
+/// What a token or cooldown is for, such as `password_reset`.
+///
+/// A product-chosen, stable name: it is stored, so renaming a purpose
+/// invalidates its outstanding tokens and cooldowns. 1 to
+/// [`MAX_VERIFICATION_PURPOSE_LEN`] bytes of `a-z`, `0-9`, `_`, `.`, `:` and
+/// `-`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VerificationPurpose(&'static str);
+
+impl VerificationPurpose {
+    /// A purpose from a literal name. Declare purposes as constants:
+    ///
+    /// ```
+    /// use aster_forge_db::verification::VerificationPurpose;
+    /// const PASSWORD_RESET: VerificationPurpose = VerificationPurpose::new("password_reset");
+    /// ```
+    ///
+    /// An invalid name in a `const` fails compilation:
+    ///
+    /// ```compile_fail
+    /// use aster_forge_db::verification::VerificationPurpose;
+    /// const BAD: VerificationPurpose = VerificationPurpose::new("Password Reset");
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when `name` is empty, longer than
+    /// [`MAX_VERIFICATION_PURPOSE_LEN`] or contains another character; in a
+    /// `const` item that is a compile error.
+    #[must_use]
+    pub const fn new(name: &'static str) -> Self {
+        assert!(
+            is_valid_purpose(name.as_bytes()),
+            "verification purpose must be 1-64 bytes of a-z, 0-9, '_', '.', ':' or '-'"
+        );
+        Self(name)
+    }
+
+    /// The stored name.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for VerificationPurpose {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("VerificationPurpose")
+            .field(&self.0)
+            .finish()
+    }
+}
+
+const fn is_valid_purpose(name: &[u8]) -> bool {
+    if name.is_empty() || name.len() > MAX_VERIFICATION_PURPOSE_LEN {
+        return false;
+    }
+    let mut index = 0;
+    while index < name.len() {
+        let byte = name[index];
+        if !(byte.is_ascii_lowercase()
+            || byte.is_ascii_digit()
+            || matches!(byte, b'_' | b'.' | b':' | b'-'))
+        {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+/// Who a token belongs to: an account id, a flow id, or another owner key the
+/// product chooses. 1 to [`MAX_VERIFICATION_SUBJECT_LEN`] bytes without
+/// control characters. Debug output hides the value.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct VerificationSubject(String);
+
+impl VerificationSubject {
+    /// Validates a subject.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VerificationError::InvalidSubject`] when the subject is empty,
+    /// too long or contains a control character.
+    pub fn new(subject: impl Into<String>) -> Result<Self, VerificationError> {
+        let subject = subject.into();
+        if subject.is_empty()
+            || subject.len() > MAX_VERIFICATION_SUBJECT_LEN
+            || subject.chars().any(char::is_control)
+        {
+            return Err(VerificationError::InvalidSubject);
+        }
+        Ok(Self(subject))
+    }
+
+    /// The subject as stored.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for VerificationSubject {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("VerificationSubject(..)")
+    }
+}
+
+/// What a token confirms, such as the new email address of a contact change.
+/// Stored with the token and only ever read back from it. At most
+/// [`MAX_VERIFICATION_TARGET_LEN`] bytes. Debug output hides the value.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct VerificationTarget(String);
+
+impl VerificationTarget {
+    /// Validates a target.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VerificationError::InvalidTarget`] when the target is longer
+    /// than [`MAX_VERIFICATION_TARGET_LEN`] bytes.
+    pub fn new(target: impl Into<String>) -> Result<Self, VerificationError> {
+        let target = target.into();
+        if target.len() > MAX_VERIFICATION_TARGET_LEN {
+            return Err(VerificationError::InvalidTarget);
+        }
+        Ok(Self(target))
+    }
+
+    /// The target as stored.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The target as an owned string.
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for VerificationTarget {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("VerificationTarget(..)")
+    }
+}
+
+/// Shape, lifetime and attempt budget of verification codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerificationCodePolicy {
+    digits: u8,
+    max_attempts: u8,
+    ttl: Duration,
+}
+
+impl VerificationCodePolicy {
+    /// Codes of `digits` decimal digits, live for `ttl`, that allow
+    /// `max_attempts` tries in total, the successful one included.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VerificationError::InvalidPolicy`] when `digits` is outside
+    /// [`MIN_VERIFICATION_CODE_DIGITS`]..=[`MAX_VERIFICATION_CODE_DIGITS`],
+    /// `max_attempts` outside `1..=`[`MAX_VERIFICATION_CODE_ATTEMPTS`], or
+    /// `ttl` below one second or above [`MAX_VERIFICATION_DURATION`].
+    pub fn new(digits: u8, max_attempts: u8, ttl: Duration) -> Result<Self, VerificationError> {
+        if !(MIN_VERIFICATION_CODE_DIGITS..=MAX_VERIFICATION_CODE_DIGITS).contains(&digits)
+            || !(1..=MAX_VERIFICATION_CODE_ATTEMPTS).contains(&max_attempts)
+        {
+            return Err(VerificationError::InvalidPolicy);
+        }
+        checked_duration(ttl)?;
+        Ok(Self {
+            digits,
+            max_attempts,
+            ttl,
+        })
+    }
+
+    /// Decimal digits per code.
+    #[must_use]
+    pub const fn digits(&self) -> u8 {
+        self.digits
+    }
+
+    /// Tries per code, the successful one included.
+    #[must_use]
+    pub const fn max_attempts(&self) -> u8 {
+        self.max_attempts
+    }
+
+    /// How long a code stays live.
+    #[must_use]
+    pub const fn ttl(&self) -> Duration {
+        self.ttl
+    }
+}
+
+impl Default for VerificationCodePolicy {
+    /// 8 digits, 5 attempts, 10 minutes.
+    fn default() -> Self {
+        Self {
+            digits: 8,
+            max_attempts: 5,
+            ttl: Duration::from_mins(10),
+        }
+    }
+}
+
+/// A freshly issued secret: the only time the raw value exists.
+///
+/// Put [`secret`](Self::secret) into the mail (a link or a code) and drop it.
+/// Debug output hides the secret.
+#[must_use = "the secret exists only here; mail it or the token is useless"]
+pub struct IssuedVerification {
+    secret: String,
+    expires_at: DateTime<Utc>,
+}
+
+impl IssuedVerification {
+    /// The raw secret to deliver.
+    #[must_use]
+    pub fn secret(&self) -> &str {
+        &self.secret
+    }
+
+    /// The raw secret, owned.
+    #[must_use]
+    pub fn into_secret(self) -> String {
+        self.secret
+    }
+
+    /// When the token stops verifying.
+    #[must_use]
+    pub const fn expires_at(&self) -> DateTime<Utc> {
+        self.expires_at
+    }
+}
+
+impl std::fmt::Debug for IssuedVerification {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("IssuedVerification")
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A live token as stored, read by [`VerificationStore::find_link`] or
+/// returned by a successful consumption.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerificationRecord {
+    /// Owner the token was issued to.
+    pub subject: VerificationSubject,
+    /// Target stored at issue time.
+    pub target: Option<VerificationTarget>,
+    /// When the token was issued.
+    pub issued_at: DateTime<Utc>,
+    /// When the token stops verifying.
+    pub expires_at: DateTime<Utc>,
+}
+
+/// Outcome of [`VerificationStore::try_start_cooldown`]. Internal: flows map it
+/// to their public response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum CooldownDecision {
+    /// No cooldown was running; one has started now.
+    Allowed,
+    /// A cooldown is running.
+    CoolingDown {
+        /// Whole seconds until it ends, rounded up, at least 1.
+        retry_after_seconds: u64,
+    },
+}
+
+/// Errors of [`VerificationStore`]. Rejected tokens are not errors; they are
+/// `None`.
+#[derive(Debug, thiserror::Error)]
+pub enum VerificationError {
+    /// A subject was empty, too long or contained a control character.
+    #[error("invalid verification subject")]
+    InvalidSubject,
+    /// A target was too long.
+    #[error("invalid verification target")]
+    InvalidTarget,
+    /// A lifetime, cooldown or code policy was out of range.
+    #[error("invalid verification policy")]
+    InvalidPolicy,
+    /// The database lacks a Forge-owned verification table.
+    #[error(
+        "verification schema is missing {missing}; register \
+         aster_forge_db_migration::forge_migrations() in the product Migrator and run \
+         migration `{migration}`"
+    )]
+    SchemaOutdated {
+        /// What is missing, such as ``table `verification_tokens` ``.
+        missing: &'static str,
+        /// Name of the Forge migration that provides it.
+        migration: &'static str,
+    },
+    /// A database operation failed.
+    #[error(transparent)]
+    Database(#[from] DbError),
+}
+
+impl From<sea_orm::DbErr> for VerificationError {
+    fn from(error: sea_orm::DbErr) -> Self {
+        Self::Database(DbError::from(error))
+    }
+}
+
+impl VerificationError {
+    /// Whether the error reports a missing Forge migration.
+    #[must_use]
+    pub const fn is_schema_outdated(&self) -> bool {
+        matches!(self, Self::SchemaOutdated { .. })
+    }
+}
+
+/// The verification token and cooldown store.
+///
+/// Stateless apart from remembering a successful schema check; construct one
+/// at startup and share clones. The first operation (or
+/// [`verify_schema`](Self::verify_schema)) checks that both tables exist and
+/// fails with [`VerificationError::SchemaOutdated`] otherwise; a failed check
+/// is repeated on the next operation.
+#[derive(Clone, Default)]
+pub struct VerificationStore {
+    schema_verified: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for VerificationStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("VerificationStore")
+            .field(
+                "schema_verified",
+                &self.schema_verified.load(Ordering::Acquire),
+            )
+            .finish()
+    }
+}
+
+impl VerificationStore {
+    /// A store whose schema has not been checked yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Checks the schema now, for products that want to fail fast at startup.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VerificationError::SchemaOutdated`] naming the missing Forge
+    /// migration, or [`VerificationError::Database`] when the catalog query
+    /// fails.
+    pub async fn verify_schema<C: ConnectionTrait>(&self, db: &C) -> Result<(), VerificationError> {
+        if self.schema_verified.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        for (table, migration) in [
+            (
+                VERIFICATION_TOKENS_TABLE,
+                FORGE_VERIFICATION_TOKENS_MIGRATION,
+            ),
+            (
+                VERIFICATION_COOLDOWNS_TABLE,
+                FORGE_VERIFICATION_COOLDOWNS_MIGRATION,
+            ),
+        ] {
+            if !table_exists(db, table).await? {
+                return Err(VerificationError::SchemaOutdated {
+                    missing: if table == VERIFICATION_TOKENS_TABLE {
+                        "table `verification_tokens`"
+                    } else {
+                        "table `verification_cooldowns`"
+                    },
+                    migration,
+                });
+            }
+        }
+        self.schema_verified.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Issues a link token: a 256-bit random secret (43 URL-safe base64
+    /// characters) for `purpose` and `subject`, live for `ttl` from `now`.
+    ///
+    /// Replaces any earlier token of the same purpose and subject, consumed or
+    /// not, in the same statement: there is never more than one, and the old
+    /// secret stops verifying as soon as this statement takes effect. Of two
+    /// concurrent issues, the one that writes last is the live token. The
+    /// cooldown is a separate decision
+    /// ([`try_start_cooldown`](Self::try_start_cooldown)), taken before.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VerificationError::InvalidPolicy`] for a `ttl` below one
+    /// second or above [`MAX_VERIFICATION_DURATION`], a schema error, or a
+    /// database error.
+    pub async fn issue_link<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        purpose: VerificationPurpose,
+        subject: &VerificationSubject,
+        target: Option<&VerificationTarget>,
+        ttl: Duration,
+        now: DateTime<Utc>,
+    ) -> Result<IssuedVerification, VerificationError> {
+        let secret = random_link_secret();
+        let token_hash = link_hash(&secret);
+        self.write_token(
+            db,
+            TokenWrite {
+                purpose,
+                subject,
+                target,
+                ttl,
+                now,
+                kind: KIND_LINK,
+                token_hash,
+                attempts_left: 1,
+            },
+        )
+        .await
+        .map(|expires_at| IssuedVerification { secret, expires_at })
+    }
+
+    /// Issues a numeric code for `purpose` and `subject`, live for the
+    /// policy's TTL from `now`, verifiable [`VerificationCodePolicy::max_attempts`] times in
+    /// total. Supersedes like [`issue_link`](Self::issue_link).
+    ///
+    /// Codes are short, so they are only ever checked against their own
+    /// subject ([`consume_code`](Self::consume_code)) and their attempts are
+    /// counted; they cannot be consumed as links.
+    ///
+    /// # Errors
+    ///
+    /// Returns a schema or database error.
+    pub async fn issue_code<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        purpose: VerificationPurpose,
+        subject: &VerificationSubject,
+        target: Option<&VerificationTarget>,
+        policy: VerificationCodePolicy,
+        now: DateTime<Utc>,
+    ) -> Result<IssuedVerification, VerificationError> {
+        let code = random_code(policy.digits);
+        let token_hash = code_hash(purpose, subject, &code);
+        self.write_token(
+            db,
+            TokenWrite {
+                purpose,
+                subject,
+                target,
+                ttl: policy.ttl,
+                now,
+                kind: KIND_CODE,
+                token_hash,
+                attempts_left: i32::from(policy.max_attempts),
+            },
+        )
+        .await
+        .map(|expires_at| IssuedVerification {
+            secret: code,
+            expires_at,
+        })
+    }
+
+    async fn write_token<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        write: TokenWrite<'_>,
+    ) -> Result<DateTime<Utc>, VerificationError> {
+        let ttl = checked_duration(write.ttl)?;
+        self.verify_schema(db).await?;
+        let now = truncate_to_micros(write.now);
+        let expires_at = now + ttl;
+        let model = token::ActiveModel {
+            purpose: Set(write.purpose.as_str().to_string()),
+            subject: Set(write.subject.as_str().to_string()),
+            kind: Set(write.kind.to_string()),
+            token_hash: Set(write.token_hash),
+            target: Set(write.target.map(|target| target.as_str().to_string())),
+            attempts_left: Set(write.attempts_left),
+            issued_at: Set(now),
+            expires_at: Set(expires_at),
+            consumed_at: Set(None),
+        };
+        token::Entity::insert(model)
+            .on_conflict(
+                OnConflict::columns([token::Column::Purpose, token::Column::Subject])
+                    .update_columns([
+                        token::Column::Kind,
+                        token::Column::TokenHash,
+                        token::Column::Target,
+                        token::Column::AttemptsLeft,
+                        token::Column::IssuedAt,
+                        token::Column::ExpiresAt,
+                        token::Column::ConsumedAt,
+                    ])
+                    .to_owned(),
+            )
+            .exec_without_returning(db)
+            .await?;
+        Ok(expires_at)
+    }
+
+    /// Reads the live link token for `secret` and `purpose` without consuming
+    /// it, so the product can lock the owner's row before
+    /// [`consume_link`](Self::consume_link). `None` for every kind of
+    /// rejection. The result is advisory: only `consume_link` decides.
+    ///
+    /// # Errors
+    ///
+    /// Returns a schema or database error.
+    pub async fn find_link<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        purpose: VerificationPurpose,
+        secret: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<VerificationRecord>, VerificationError> {
+        self.verify_schema(db).await?;
+        let now = truncate_to_micros(now);
+        let Some(row) = live_link(db, purpose, secret, now).await? else {
+            return Ok(None);
+        };
+        Ok(Some(row.into_record()?))
+    }
+
+    /// Consumes the link token for `secret` and `purpose`, returning its owner
+    /// and target, or `None` when the secret is unknown, of another purpose,
+    /// a code, superseded, expired (`now >= expires_at`) or already consumed.
+    ///
+    /// The consumption is one conditional `UPDATE` fenced on the token hash,
+    /// so of concurrent consumers exactly one gets `Some`, and a token
+    /// superseded between the read and the update is not consumed. The target
+    /// returned is the one stored with this very secret.
+    ///
+    /// # Errors
+    ///
+    /// Returns a schema or database error.
+    pub async fn consume_link<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        purpose: VerificationPurpose,
+        secret: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<VerificationRecord>, VerificationError> {
+        self.verify_schema(db).await?;
+        let now = truncate_to_micros(now);
+        let Some(row) = live_link(db, purpose, secret, now).await? else {
+            return Ok(None);
+        };
+        crate::pause_point!("verification.consume.after_read");
+        let consumed = token::Entity::update_many()
+            .col_expr(token::Column::ConsumedAt, Expr::value(Some(now)))
+            .filter(token::Column::Purpose.eq(purpose.as_str()))
+            .filter(token::Column::Subject.eq(row.subject.as_str()))
+            .filter(token::Column::Kind.eq(KIND_LINK))
+            .filter(token::Column::TokenHash.eq(row.token_hash.as_str()))
+            .filter(token::Column::ConsumedAt.is_null())
+            .filter(token::Column::ExpiresAt.gt(now))
+            .exec(db)
+            .await?;
+        if consumed.rows_affected != 1 {
+            return Ok(None);
+        }
+        Ok(Some(row.into_record()?))
+    }
+
+    /// Checks `code` against the live code of `purpose` and `subject` and
+    /// consumes it on a match, returning the record; otherwise spends one
+    /// attempt and returns `None`.
+    ///
+    /// `None` covers a wrong or malformed code, no code, an expired, consumed
+    /// or superseded one, and one whose attempts are used up (the attempt
+    /// that matches must be within the budget too). Commit the transaction
+    /// after a `None` so the spent attempt sticks (see the module docs).
+    /// Concurrent correct submissions: exactly one wins; the others neither
+    /// win nor spend an attempt of the consumed code.
+    ///
+    /// # Errors
+    ///
+    /// Returns a schema or database error.
+    pub async fn consume_code<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        purpose: VerificationPurpose,
+        subject: &VerificationSubject,
+        code: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<VerificationRecord>, VerificationError> {
+        self.verify_schema(db).await?;
+        let now = truncate_to_micros(now);
+        let live = || {
+            token::Entity::find()
+                .filter(token::Column::Purpose.eq(purpose.as_str()))
+                .filter(token::Column::Subject.eq(subject.as_str()))
+                .filter(token::Column::Kind.eq(KIND_CODE))
+                .filter(token::Column::ConsumedAt.is_null())
+                .filter(token::Column::ExpiresAt.gt(now))
+                .filter(token::Column::AttemptsLeft.gt(0))
+        };
+        let candidate = is_code_shaped(code).then(|| code_hash(purpose, subject, code));
+        if let Some(candidate) = &candidate
+            && let Some(row) = live()
+                .filter(token::Column::TokenHash.eq(candidate.as_str()))
+                .one(db)
+                .await?
+        {
+            crate::pause_point!("verification.consume.after_read");
+            let consumed = token::Entity::update_many()
+                .col_expr(token::Column::ConsumedAt, Expr::value(Some(now)))
+                .filter(token::Column::Purpose.eq(purpose.as_str()))
+                .filter(token::Column::Subject.eq(subject.as_str()))
+                .filter(token::Column::Kind.eq(KIND_CODE))
+                .filter(token::Column::TokenHash.eq(candidate.as_str()))
+                .filter(token::Column::ConsumedAt.is_null())
+                .filter(token::Column::ExpiresAt.gt(now))
+                .filter(token::Column::AttemptsLeft.gt(0))
+                .exec(db)
+                .await?;
+            if consumed.rows_affected == 1 {
+                return Ok(Some(row.into_record()?));
+            }
+            // Lost to a concurrent consumer or a re-issue: a miss, but not a
+            // guess against the code that is live now.
+            return Ok(None);
+        }
+        // A miss spends one attempt of whatever code is live. One atomic
+        // decrement, so concurrent misses are all counted.
+        token::Entity::update_many()
+            .col_expr(
+                token::Column::AttemptsLeft,
+                Expr::col(token::Column::AttemptsLeft).sub(1),
+            )
+            .filter(token::Column::Purpose.eq(purpose.as_str()))
+            .filter(token::Column::Subject.eq(subject.as_str()))
+            .filter(token::Column::Kind.eq(KIND_CODE))
+            .filter(token::Column::ConsumedAt.is_null())
+            .filter(token::Column::ExpiresAt.gt(now))
+            .filter(token::Column::AttemptsLeft.gt(0))
+            .exec(db)
+            .await?;
+        Ok(None)
+    }
+
+    /// Withdraws the token of `purpose` and `subject`, if any (for example
+    /// when a pending email change is cancelled). Returns whether a row was
+    /// removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a schema or database error.
+    pub async fn revoke<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        purpose: VerificationPurpose,
+        subject: &VerificationSubject,
+    ) -> Result<bool, VerificationError> {
+        self.verify_schema(db).await?;
+        let deleted = token::Entity::delete_many()
+            .filter(token::Column::Purpose.eq(purpose.as_str()))
+            .filter(token::Column::Subject.eq(subject.as_str()))
+            .exec(db)
+            .await?;
+        Ok(deleted.rows_affected > 0)
+    }
+
+    /// Starts a `cooldown` for `purpose` and `subject` unless one is running.
+    ///
+    /// `subject` is an account id or a normalized recipient address (the
+    /// product normalizes; Forge hashes it as given, and only the hash is
+    /// stored). The decision is atomic: of concurrent calls for one key while
+    /// no cooldown runs, exactly one gets [`CooldownDecision::Allowed`]. A
+    /// cooldown ends at exactly `now + cooldown`: a call at that instant is
+    /// allowed. A running cooldown is never extended by refused calls.
+    ///
+    /// Inside a product transaction, the cooldown row stays locked until the
+    /// transaction ends and rolling back cancels the cooldown start, so a
+    /// request whose work failed does not leave a cooldown behind.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VerificationError::InvalidSubject`] for an empty subject,
+    /// [`VerificationError::InvalidPolicy`] for a cooldown below one second
+    /// or above [`MAX_VERIFICATION_DURATION`], a schema or database error.
+    pub async fn try_start_cooldown<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        purpose: VerificationPurpose,
+        subject: &str,
+        cooldown: Duration,
+        now: DateTime<Utc>,
+    ) -> Result<CooldownDecision, VerificationError> {
+        if subject.is_empty() {
+            return Err(VerificationError::InvalidSubject);
+        }
+        let cooldown = checked_duration(cooldown)?;
+        self.verify_schema(db).await?;
+        let now = truncate_to_micros(now);
+        let digest = aster_forge_crypto::sha256_hex(subject.as_bytes());
+        let available_at = now + cooldown;
+        // One statement decides: insert the row, or take over an ended
+        // cooldown, stamping it with this call's random holder. It takes the
+        // row lock directly (no read-then-write and no shared-then-exclusive
+        // lock upgrade, which deadlocks concurrent starts on MySQL).
+        let holder = random_holder();
+        db.execute_raw(cooldown_upsert(
+            db.get_database_backend(),
+            purpose,
+            &digest,
+            available_at,
+            &holder,
+            now,
+        ))
+        .await?;
+        crate::pause_point!("verification.cooldown.after_upsert");
+        // Whoever's holder is on the row started the running cooldown. The
+        // locking read sees the latest row even under MySQL's repeatable read.
+        let current = cooldown::Entity::find()
+            .filter(cooldown::Column::Purpose.eq(purpose.as_str()))
+            .filter(cooldown::Column::SubjectDigest.eq(digest.as_str()))
+            .one_for_update(db)
+            .await?;
+        Ok(match current {
+            Some(current) if current.holder == holder => CooldownDecision::Allowed,
+            Some(current) if current.available_at > now => CooldownDecision::CoolingDown {
+                retry_after_seconds: retry_after_seconds(current.available_at - now),
+            },
+            // Removed or ended by another writer between the two statements
+            // (a cleanup, a takeover after this call's own start): refuse
+            // rather than risk a second start in one period.
+            _ => CooldownDecision::CoolingDown {
+                retry_after_seconds: retry_after_seconds(cooldown),
+            },
+        })
+    }
+
+    /// Deletes tokens expired before `now` and cooldowns that ended before
+    /// `now`, returning the number of rows removed. Consumed tokens are kept
+    /// until they expire, then removed too.
+    ///
+    /// # Errors
+    ///
+    /// Returns a schema or database error.
+    pub async fn delete_expired<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        now: DateTime<Utc>,
+    ) -> Result<u64, VerificationError> {
+        self.verify_schema(db).await?;
+        let now = truncate_to_micros(now);
+        let tokens = token::Entity::delete_many()
+            .filter(token::Column::ExpiresAt.lte(now))
+            .exec(db)
+            .await?;
+        let cooldowns = cooldown::Entity::delete_many()
+            .filter(cooldown::Column::AvailableAt.lte(now))
+            .exec(db)
+            .await?;
+        Ok(tokens.rows_affected + cooldowns.rows_affected)
+    }
+}
+
+struct TokenWrite<'a> {
+    purpose: VerificationPurpose,
+    subject: &'a VerificationSubject,
+    target: Option<&'a VerificationTarget>,
+    ttl: Duration,
+    now: DateTime<Utc>,
+    kind: &'static str,
+    token_hash: String,
+    attempts_left: i32,
+}
+
+async fn live_link<C: ConnectionTrait>(
+    db: &C,
+    purpose: VerificationPurpose,
+    secret: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<token::Model>, VerificationError> {
+    if secret.is_empty() || secret.len() > 128 {
+        return Ok(None);
+    }
+    Ok(token::Entity::find()
+        .filter(token::Column::TokenHash.eq(link_hash(secret)))
+        .filter(token::Column::Purpose.eq(purpose.as_str()))
+        .filter(token::Column::Kind.eq(KIND_LINK))
+        .filter(token::Column::ConsumedAt.is_null())
+        .filter(token::Column::ExpiresAt.gt(now))
+        .one(db)
+        .await?)
+}
+
+fn checked_duration(duration: Duration) -> Result<chrono::Duration, VerificationError> {
+    if duration < Duration::from_secs(1) || duration > MAX_VERIFICATION_DURATION {
+        return Err(VerificationError::InvalidPolicy);
+    }
+    chrono::Duration::from_std(duration).map_err(|_| VerificationError::InvalidPolicy)
+}
+
+/// Whole seconds in `remaining`, rounded up, at least 1.
+fn retry_after_seconds(remaining: chrono::Duration) -> u64 {
+    let micros = std::cmp::max(remaining.num_microseconds().unwrap_or(i64::MAX), 1);
+    u64::try_from(micros).map_or(1, |micros| std::cmp::max(micros.div_ceil(1_000_000), 1))
+}
+
+/// Every backend stores microseconds; comparing against a nanosecond `now`
+/// would make boundaries depend on the backend.
+fn truncate_to_micros(now: DateTime<Utc>) -> DateTime<Utc> {
+    use chrono::SubsecRound as _;
+    now.trunc_subsecs(6)
+}
+
+fn random_link_secret() -> String {
+    use base64::Engine as _;
+    use rand::RngExt as _;
+    let bytes: [u8; LINK_SECRET_BYTES] = rand::rng().random();
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn random_code(digits: u8) -> String {
+    use rand::RngExt as _;
+    let mut rng = rand::rng();
+    (0..digits)
+        .map(|_| char::from(b'0' + rng.random_range(0..10_u8)))
+        .collect()
+}
+
+/// 128 random bits identifying one cooldown start.
+fn random_holder() -> String {
+    use rand::RngExt as _;
+    let bytes: [u8; 16] = rand::rng().random();
+    aster_forge_crypto::bytes_to_hex(&bytes)
+}
+
+/// Inserts the cooldown row, or restarts it when the running cooldown ended
+/// (`available_at <= now`); otherwise leaves it untouched. `MySQL` assigns
+/// left to right, so `holder` is assigned while `available_at` still holds
+/// the old value.
+fn cooldown_upsert(
+    backend: DatabaseBackend,
+    purpose: VerificationPurpose,
+    digest: &str,
+    available_at: DateTime<Utc>,
+    holder: &str,
+    now: DateTime<Utc>,
+) -> Statement {
+    let insert: Vec<sea_orm::Value> = vec![
+        purpose.as_str().into(),
+        digest.into(),
+        available_at.into(),
+        holder.into(),
+    ];
+    match backend {
+        DatabaseBackend::MySql => {
+            let mut values = insert;
+            values.extend([now.into(), holder.into(), now.into(), available_at.into()]);
+            Statement::from_sql_and_values(
+                backend,
+                "INSERT INTO verification_cooldowns (purpose, subject_digest, available_at, holder) \
+                 VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE \
+                 holder = IF(available_at <= ?, ?, holder), \
+                 available_at = IF(available_at <= ?, ?, available_at)",
+                values,
+            )
+        }
+        DatabaseBackend::Postgres => {
+            let mut values = insert;
+            values.push(now.into());
+            Statement::from_sql_and_values(
+                backend,
+                "INSERT INTO verification_cooldowns (purpose, subject_digest, available_at, holder) \
+                 VALUES ($1, $2, $3, $4) ON CONFLICT (purpose, subject_digest) DO UPDATE \
+                 SET available_at = EXCLUDED.available_at, holder = EXCLUDED.holder \
+                 WHERE verification_cooldowns.available_at <= $5",
+                values,
+            )
+        }
+        _ => {
+            let mut values = insert;
+            values.push(now.into());
+            Statement::from_sql_and_values(
+                backend,
+                "INSERT INTO verification_cooldowns (purpose, subject_digest, available_at, holder) \
+                 VALUES (?, ?, ?, ?) ON CONFLICT (purpose, subject_digest) DO UPDATE \
+                 SET available_at = excluded.available_at, holder = excluded.holder \
+                 WHERE verification_cooldowns.available_at <= ?",
+                values,
+            )
+        }
+    }
+}
+
+fn link_hash(secret: &str) -> String {
+    aster_forge_crypto::sha256_hex(secret.as_bytes())
+}
+
+/// Codes are hashed with their purpose and subject, so equal codes of
+/// different owners never share a hash and a code hash is never a link hash.
+fn code_hash(purpose: VerificationPurpose, subject: &VerificationSubject, code: &str) -> String {
+    aster_forge_crypto::sha256_hex(
+        format!("code\n{}\n{}\n{code}", purpose.as_str(), subject.as_str()).as_bytes(),
+    )
+}
+
+fn is_code_shaped(code: &str) -> bool {
+    (usize::from(MIN_VERIFICATION_CODE_DIGITS)..=usize::from(MAX_VERIFICATION_CODE_DIGITS))
+        .contains(&code.len())
+        && code.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+async fn table_exists<C: ConnectionTrait>(db: &C, table: &str) -> Result<bool, VerificationError> {
+    let backend = db.get_database_backend();
+    let (sql, values): (&str, Vec<sea_orm::Value>) = match backend {
+        DatabaseBackend::Postgres => (
+            "SELECT CAST(CASE WHEN to_regclass($1::text) IS NULL THEN 0 ELSE 1 END AS BIGINT) AS present",
+            vec![table.into()],
+        ),
+        DatabaseBackend::MySql => (
+            "SELECT CAST(COUNT(*) AS SIGNED) AS present FROM information_schema.tables \
+             WHERE table_schema = DATABASE() AND table_name = ?",
+            vec![table.into()],
+        ),
+        _ => (
+            "SELECT COUNT(*) AS present FROM sqlite_master WHERE type = 'table' AND name = ?",
+            vec![table.into()],
+        ),
+    };
+    let row = db
+        .query_one_raw(Statement::from_sql_and_values(backend, sql, values))
+        .await?
+        .ok_or_else(|| DbError::database_operation("verification schema check returned no row"))?;
+    let present: i64 = row.try_get("", "present")?;
+    Ok(present > 0)
+}
+
+/// Builds the `verification_tokens` table.
+#[must_use]
+pub fn create_verification_tokens_table(backend: DatabaseBackend) -> TableCreateStatement {
+    Table::create()
+        .table(Alias::new(VERIFICATION_TOKENS_TABLE))
+        .if_not_exists()
+        .col(
+            ColumnDef::new(Alias::new("purpose"))
+                .string_len(64)
+                .not_null(),
+        )
+        .col(
+            ColumnDef::new(Alias::new("subject"))
+                .string_len(191)
+                .not_null(),
+        )
+        .col(ColumnDef::new(Alias::new("kind")).string_len(8).not_null())
+        .col(
+            ColumnDef::new(Alias::new("token_hash"))
+                .string_len(64)
+                .not_null(),
+        )
+        .col(ColumnDef::new(Alias::new("target")).string_len(512).null())
+        .col(
+            ColumnDef::new(Alias::new("attempts_left"))
+                .integer()
+                .not_null(),
+        )
+        .col(utc_datetime_column(backend, "issued_at").not_null())
+        .col(utc_datetime_column(backend, "expires_at").not_null())
+        .col(utc_datetime_column(backend, "consumed_at").null())
+        .primary_key(
+            Index::create()
+                .col(Alias::new("purpose"))
+                .col(Alias::new("subject")),
+        )
+        .to_owned()
+}
+
+/// Builds the index on `verification_tokens.token_hash`.
+#[must_use]
+pub fn create_verification_tokens_hash_index() -> IndexCreateStatement {
+    Index::create()
+        .name(VERIFICATION_TOKENS_HASH_INDEX)
+        .table(Alias::new(VERIFICATION_TOKENS_TABLE))
+        .col(Alias::new("token_hash"))
+        .if_not_exists()
+        .to_owned()
+}
+
+/// Builds the index on `verification_tokens.expires_at`.
+#[must_use]
+pub fn create_verification_tokens_expires_at_index() -> IndexCreateStatement {
+    Index::create()
+        .name(VERIFICATION_TOKENS_EXPIRES_AT_INDEX)
+        .table(Alias::new(VERIFICATION_TOKENS_TABLE))
+        .col(Alias::new("expires_at"))
+        .if_not_exists()
+        .to_owned()
+}
+
+/// Builds the `verification_cooldowns` table.
+#[must_use]
+pub fn create_verification_cooldowns_table(backend: DatabaseBackend) -> TableCreateStatement {
+    Table::create()
+        .table(Alias::new(VERIFICATION_COOLDOWNS_TABLE))
+        .if_not_exists()
+        .col(
+            ColumnDef::new(Alias::new("purpose"))
+                .string_len(64)
+                .not_null(),
+        )
+        .col(
+            ColumnDef::new(Alias::new("subject_digest"))
+                .string_len(64)
+                .not_null(),
+        )
+        .col(utc_datetime_column(backend, "available_at").not_null())
+        .col(
+            ColumnDef::new(Alias::new("holder"))
+                .string_len(32)
+                .not_null(),
+        )
+        .primary_key(
+            Index::create()
+                .col(Alias::new("purpose"))
+                .col(Alias::new("subject_digest")),
+        )
+        .to_owned()
+}
+
+/// Builds the index on `verification_cooldowns.available_at`.
+#[must_use]
+pub fn create_verification_cooldowns_available_at_index() -> IndexCreateStatement {
+    Index::create()
+        .name(VERIFICATION_COOLDOWNS_AVAILABLE_AT_INDEX)
+        .table(Alias::new(VERIFICATION_COOLDOWNS_TABLE))
+        .col(Alias::new("available_at"))
+        .if_not_exists()
+        .to_owned()
+}
+
+fn utc_datetime_column(backend: DatabaseBackend, column: &str) -> ColumnDef {
+    let mut definition = ColumnDef::new(Alias::new(column));
+    match backend {
+        DatabaseBackend::MySql => {
+            definition.custom(Alias::new("datetime(6)"));
+        }
+        _ => {
+            definition.timestamp_with_time_zone();
+        }
+    }
+    definition
+}
+
+mod token {
+    use sea_orm::entity::prelude::*;
+
+    use super::{VerificationError, VerificationRecord, VerificationSubject, VerificationTarget};
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "verification_tokens")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub purpose: String,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub subject: String,
+        pub kind: String,
+        pub token_hash: String,
+        pub target: Option<String>,
+        pub attempts_left: i32,
+        pub issued_at: DateTimeUtc,
+        pub expires_at: DateTimeUtc,
+        pub consumed_at: Option<DateTimeUtc>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+
+    impl Model {
+        pub(super) fn into_record(self) -> Result<VerificationRecord, VerificationError> {
+            Ok(VerificationRecord {
+                subject: VerificationSubject::new(self.subject)?,
+                target: self.target.map(VerificationTarget::new).transpose()?,
+                issued_at: self.issued_at,
+                expires_at: self.expires_at,
+            })
+        }
+    }
+}
+
+mod cooldown {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "verification_cooldowns")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub purpose: String,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub subject_digest: String,
+        pub available_at: DateTimeUtc,
+        pub holder: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+#[cfg(test)]
+mod tests;

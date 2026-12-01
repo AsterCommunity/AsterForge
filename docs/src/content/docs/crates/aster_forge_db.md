@@ -432,6 +432,55 @@ store 负责：
 不要在产品侧重复写 claim/retry/sent/failed 状态机。只有当产品没有使用 Forge 的
 `aster_forge_mail_outbox` 表时，才需要直接接入 `aster_forge_mail::dispatch_mail_outbox(...)`。
 
+## Verification Tokens 与 Cooldowns（`verification`）
+
+一次性验证 token（激活、密码重置、联系方式变更、登录邮件验证码、external-auth 邮箱验证）和请求冷却的唯一实现（#150）。表由 `forge_migrations()` 交付（`verification_tokens`、`verification_cooldowns`），store 在第一次操作或 `verify_schema()` 时检查，缺失返回 `VerificationError::SchemaOutdated`。
+
+```rust
+use aster_forge_db::verification::{
+    CooldownDecision, VerificationPurpose, VerificationStore, VerificationSubject, VerificationTarget,
+};
+
+const CONTACT_CHANGE: VerificationPurpose = VerificationPurpose::new("contact_change");
+let store = VerificationStore::new(); // 启动时一个，clone 共享
+
+// 请求：在产品事务里先锁账号行，再决定冷却、签发、入队邮件。
+match store.try_start_cooldown(txn, CONTACT_CHANGE, &account_id, cooldown, now).await? {
+    CooldownDecision::Allowed => {}
+    // 匿名流程：返回与真实发送相同的统一响应；本人已认证流程：结构化 429 + Retry-After。
+    CooldownDecision::CoolingDown { retry_after_seconds } => return Ok(cooling_down(retry_after_seconds)),
+}
+let subject = VerificationSubject::new(account_id)?;
+let issued = store
+    .issue_link(txn, CONTACT_CHANGE, &subject, Some(&VerificationTarget::new(new_email)?), ttl, now)
+    .await?;
+outbox_enqueue(txn, link_with(issued.secret())).await?;
+
+// 确认：find_link 取 owner（不消费）→ 锁账号行 → consume_link 原子消费并返回存储的 target。
+let Some(pending) = store.find_link(db, CONTACT_CHANGE, &secret, now).await? else { return uniform_invalid() };
+lock_account(txn, &pending.subject).await?;
+let Some(record) = store.consume_link(txn, CONTACT_CHANGE, &secret, now).await? else { return uniform_invalid() };
+apply_email_change(txn, &record.subject, record.target).await?;
+```
+
+**不变量**
+
+- 只存 SHA-256；原始 secret 只在 `IssuedVerification` 里出现一次（Debug 脱敏）。link 为 256 位随机值（43 字符 URL-safe base64）；code 为 6–10 位数字，哈希绑定 purpose + subject，只能按自己的 subject 校验（`consume_code`），不能当 link 消费，link 也不能当 code。
+- purpose（`VerificationPurpose::new` 常量，非法名在 `const` 中编译失败）与 subject（账号 id、flow id）绑定；target 只存于服务端记录，消费时没有任何 API 接受调用方给出的 target。
+- 每个 (purpose, subject) 至多一行：签发是单条 upsert，旧 token（无论是否已消费）在同一条语句里被取代。并发签发只有最后写入的那个有效。
+- 消费是以 token hash 为 fence 的单条条件 `UPDATE`：并发消费恰好一个成功；读与更新之间被重新签发时旧 secret 不会被消费，返回的 target 永远属于这个 secret。
+- 有效期：`now < expires_at`。恰好在 `expires_at` 失效。时间截断到微秒（三种后端存储精度一致）。TTL 与冷却范围 1 秒到 30 天。
+- 所有拒绝（未知、错 purpose、错 subject、过期、已消费、被取代、次数用尽）都是 `None`，不区分。
+- code 的尝试次数：`VerificationCodePolicy { digits, max_attempts, ttl }`（默认 8 位、5 次、10 分钟）。每次不匹配（包括格式错误）原子地扣一次；第 `max_attempts` 次不匹配后正确的 code 也失效。并发的正确提交只有一个成功，输家不扣次数。**拒绝后的事务必须提交**（或在事务外调用）：回滚会把扣掉的次数退回，次数上限就形同虚设。
+- 锁顺序：产品同时锁账号行时，签发与确认都**先锁账号行**，再操作 token，避免死锁；`find_link` 用于确认前取得 owner。
+- `revoke(purpose, subject)` 撤回待处理的 token（例如取消邮箱变更）。
+
+**冷却**：`try_start_cooldown(purpose, subject, cooldown, now)` 是产品唯一的冷却原语，邮件 outbox 不再另设节流。subject 是账号 id 或产品规范化后的收件地址（Forge 原样哈希，只存 SHA-256），没有账号行也能工作。判定是一条 upsert（插入，或在 `available_at <= now` 时以本次调用的随机 holder 接管），随后加锁读回 holder：并发调用恰好一个 `Allowed`；冷却在 `now + cooldown` 恰好结束；被拒绝的调用不延长冷却；`retry_after_seconds` 向上取整且至少为 1。单条语句直接取得行锁，不存在先共享后排他的锁升级，MySQL 并发首次插入不会死锁；锁读保证 MySQL 可重复读的旧快照也能看到已提交的冷却（AsterDrive#790 那类绕过）。在事务内调用时冷却行锁持有到事务结束，回滚会撤销这次冷却开始。`CooldownDecision` 只供内部使用：匿名流程（密码重置、激活重发、external-auth 开始、邮件验证码登录开始）冷却中返回与真实发送相同的统一响应，从不报错；本人已认证流程返回结构化 429 + `Retry-After`；同一流程的开始与重发端点行为一致。
+
+**清理与有界性**：每个 (purpose, subject) 至多一行 token、一行冷却；`delete_expired(now)` 删除 `expires_at <= now` 的 token 与 `available_at <= now` 的冷却，放进周期清理任务。冷却按收件地址计，在两次清理之间受请求速率（IP 限流）约束。
+
+**归属**：产品保留 purpose 名称、TTL 与冷却配置、邮件模板、消费后的业务动作、账号锁和状态校验、地址规范化。
+
 ## Cargo 接入
 
 ```toml
@@ -451,6 +500,7 @@ aster_forge_db = {
         "system-config",
         "mail-outbox",
         "audit-log",
+        "verification",
     ],
 }
 ```

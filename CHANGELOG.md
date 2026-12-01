@@ -104,6 +104,25 @@ cutover: stop old instances before the new one migrates. (#139)
   longer be all digits, and SQLite FTS names may not start with a digit
   (MySQL full-text names still may). (#146)
 
+- **One-time verification tokens and request cooldowns** —
+  `aster_forge_db`'s new `verification` feature adds `VerificationStore`, the
+  single implementation for activation, password-reset, contact-change,
+  login-email-code and external-auth verification secrets. Only the SHA-256
+  is stored; tokens are bound to a `VerificationPurpose` (a const name) and a
+  `VerificationSubject`; the `VerificationTarget` (e.g. the new address) lives
+  only in the record and is returned on consumption. There is one row per
+  purpose and subject, so `issue_link` / `issue_code` supersede the previous
+  token in one upsert. `consume_link` / `consume_code` are hash-fenced
+  conditional updates (exactly one concurrent winner); every rejection is
+  `None`. Codes carry an attempt budget (`VerificationCodePolicy`), counted
+  atomically. `try_start_cooldown(purpose, subject, cooldown, now)` is the one
+  cooldown primitive, keyed by account id or normalized address (stored
+  hashed), decided by one upsert plus a holder read-back so concurrent starts
+  allow exactly one and never deadlock on MySQL. Everything runs on the
+  caller's connection, inside its transaction. The tables ship through
+  `forge_migrations()` (`forge_m20261202_000300_verification_tokens`,
+  `forge_m20261202_000301_verification_cooldowns`); the store checks them and
+  fails with `VerificationError::SchemaOutdated`. (#150)
 - **Structured system config errors (breaking)** — `system_config` store
   failures that products map to API errors are now `DbError::SystemConfig`
   carrying a `SystemConfigError` (`KeyNotFound`, `SystemKeyDeletionForbidden`,

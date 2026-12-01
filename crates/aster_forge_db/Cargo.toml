@@ -19,13 +19,16 @@ features = ["all"]
 [dependencies]
 aster_forge_api = { workspace = true }
 aster_forge_config = { workspace = true, features = ["sea-orm-core"], optional = true }
+aster_forge_crypto = { workspace = true, optional = true }
 aster_forge_mail = { workspace = true, default-features = false, features = ["persistence"], optional = true }
 aster_forge_metrics = { workspace = true }
 aster_forge_runtime = { workspace = true, optional = true }
 aster_forge_tasks = { workspace = true, optional = true }
 aster_forge_utils = { workspace = true }
 async-trait.workspace = true
+base64 = { workspace = true, optional = true }
 chrono = { workspace = true, features = ["clock"] }
+rand = { workspace = true, optional = true }
 sea-orm.workspace = true
 serde.workspace = true
 thiserror.workspace = true
@@ -44,6 +47,7 @@ all = [
     "runtime-lease",
     "scheduled-task",
     "system-config",
+    "verification",
 ]
 audit-log = []
 mail-outbox-core = ["dep:aster_forge_mail"]
@@ -53,6 +57,8 @@ runtime-component = ["dep:aster_forge_runtime"]
 runtime-lease = ["dep:aster_forge_runtime"]
 scheduled-task = ["dep:aster_forge_tasks", "aster_forge_tasks/runtime"]
 system-config = ["dep:aster_forge_config"]
+# One-time verification tokens and request cooldowns (`verification`).
+verification = ["dep:aster_forge_crypto", "aster_forge_crypto/sha256", "dep:base64", "dep:rand"]
 database-container-tests = ["test-support"]
 # Product test support: commit failure injection (`transaction::test_support`)
 # and live `pause_point!`s with the `interleave` scenario API. Without it,
@@ -82,6 +88,11 @@ required-features = ["database-container-tests", "scheduled-task"]
 name = "runtime_lease_backends"
 path = "tests/runtime_lease_backends.rs"
 required-features = ["database-container-tests", "runtime-lease"]
+
+[[test]]
+name = "verification_backends"
+path = "tests/verification_backends.rs"
+required-features = ["database-container-tests", "verification"]
 
 [[test]]
 name = "transaction_backends"

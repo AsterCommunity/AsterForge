@@ -745,6 +745,7 @@ version = "0.1.0-alpha.7"
 dependencies = [
  "aster_forge_api",
  "aster_forge_config",
+ "aster_forge_crypto",
  "aster_forge_mail",
  "aster_forge_metrics",
  "aster_forge_runtime",
@@ -752,8 +753,10 @@ dependencies = [
  "aster_forge_test",
  "aster_forge_utils",
  "async-trait",
+ "base64 0.23.1",
  "chrono",
  "futures",
+ "rand 0.10.4",
  "sea-orm",
  "serde",
  "serde_json",
