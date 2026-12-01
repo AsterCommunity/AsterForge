@@ -26,6 +26,41 @@
 - **Backend-aware row locking** — `lock::LockingSelect` (`one_for_update`,
   `all_for_update`, `for_update_on`) applies `FOR UPDATE` on PostgreSQL/MySQL
   and relies on the single-connection SQLite writer otherwise.
+- **Prometheus scrape Basic auth** — `aster_forge_middleware` gains a
+  `metrics-auth` feature with `actix::metrics_auth::MetricsBasicAuth` and
+  `MetricsBasicAuthMiddleware`, the
+  complete scrape-credential mechanism previously hand-written in AsterDrive
+  and AsterYggdrasil. One instance per process owns a private
+  `PasswordHashRuntime`, verifies with `try_verify_password` (a saturated
+  budget fails closed with a `WARN`, never queues), checks the password before
+  the username, and answers every rejection with the same empty `401`,
+  `WWW-Authenticate: Basic realm="<product realm>"` and `no-store`; accepted
+  responses are forced to `no-store` and a disabled configuration is a
+  passthrough. Parsing accepts exactly one `Authorization` header with a
+  case-insensitive `Basic` scheme followed by one or more spaces, at most 8192 header bytes, 256 username
+  bytes and 4096 password bytes, and rejects non-UTF-8 payloads and control
+  characters. The checker is registered once per process as
+  `web::Data<MetricsBasicAuth>` and the middleware reads it from app data like
+  the scrape resource reads its provider; a missing registration fails closed.
+  Products keep their configuration schema, realm and route wiring
+  (`prometheus_resource(path).wrap(MetricsBasicAuthMiddleware)`) and delete
+  their local `MetricsAuth`. The feature does not select an `aster_forge_auth` JWT
+  backend; the product's dependency graph must. The Actix service template
+  now validates `[observability]`, mounts the scrape route only when
+  `observability.prometheus.enabled` is set and wraps it with the checker.
+- **Idempotent task ensure** — `aster_forge_tasks::ensure_active_task` freezes
+  the request-path contract that AsterDrive (`ensure_thumbnail_task`) and
+  AsterYggdrasil (`ensure_texture_preview_task`) hand-wrote: the latest task
+  for a target in `Pending`/`Processing`/`Canceling`/`Retry` yields
+  `AlreadyActive` and wakes consumers, `Failed` yields `PreviouslyFailed`
+  without a rebuild, and no task, `Succeeded` or `Canceled` enqueues and wakes.
+  Lookup, enqueue and wakeup are injected closures over the product's own
+  table; products map their status through `LifecycleTaskRecord` into
+  `TaskLifecycleState`. A dedupe-key collision is reported by the enqueue
+  closure as `TaskEnqueueOutcome::Deduplicated(holder)` and classified by the
+  holding row, so a first-request race resolves to one `Enqueued` and one
+  `AlreadyActive`; a key still held by a `Succeeded`/`Canceled` row surfaces
+  as `DedupeKeyHeld` instead of a silent no-op.
 - **SeaORM lint list** — `clippy.toml` disallows raw transaction
   begin/commit, `lock_exclusive` and `DbErr::sql_err`, naming the Forge
   replacement for each. The block is managed by aster-automation's shared
@@ -34,6 +69,31 @@
   `#[expect(clippy::disallowed_methods, reason = "...")]`.
 
 ### Changed
+
+- **Log-safe validation errors (breaking, error text)** —
+  `aster_forge_validation::ValidationError` no longer embeds the validated
+  input: email-policy domain errors drop the domain/email text, filename
+  errors drop the forbidden character, and display-text limits now say
+  "bytes". Errors carry a closed, serializable `ValidationErrorKind`
+  (`empty`, `too_short`, `too_long`, `control_char`, `whitespace`,
+  `non_ascii`, `forbidden_char`, `reserved_name`, `malformed`) through
+  `kind()` and a field label through `field()`. `ValidationError::new` now
+  takes the kind and field. Raw input is attached only explicitly with
+  `with_input()` and read through the UI-only `input()`; `Display` and
+  `Debug` never show it. `EmailPolicyList::from_items` attaches the rejected
+  item that way. Products that matched message text (AsterYggdrasil's
+  `local_email_policy` classifier) switch to `kind()`.
+- **Log-safe config value parsing (breaking, error text)** —
+  `parse_string_array_config_value`, `ConfigValue::from_storage` (and so the
+  `from_storage_lossy` read, presentation and audit paths), the legacy-array branch of
+  `parse_single_string_enum_selection` and `parse_string_enum_set_selection`
+  no longer wrap `serde_json` messages or quote entries. They report the key
+  and the shape problem: invalid JSON with its line and column, the JSON type
+  found instead of an array, the index and type of the first non-string
+  element, or the index of an unknown or duplicate enum entry.
+- **Validation and config release intent** — Advance `aster_forge_validation`
+  from `0.1.0-alpha.1` to `0.1.0-alpha.2` and `aster_forge_config` from
+  `0.1.0-alpha.4` to `0.1.0-alpha.5`, and sync the workspace pins.
 
 - **Dependencies** — Update `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620,
   AVX-512 backend scalar multiplication bug, reached through
@@ -62,9 +122,15 @@
   `syn` to 3 and Redis to 1.8.3.
 - **Middleware crate release intent** — Advance `aster_forge_middleware` from
   `0.1.0-alpha.5` to `0.1.0-alpha.6`; no other in-workspace crate depends on it.
+- **Observability validation** — `ObservabilityConfig::validate` checks that an
+  enabled `prometheus.basic_auth` requires the Prometheus endpoint in one
+  place instead of two; the rule and its message are unchanged.
+- **Tasks crate release intent** — Advance `aster_forge_tasks` from
+  `0.1.0-alpha.4` to `0.1.0-alpha.5` for `ensure_active_task`.
 - **Middleware crate release intent** — Advance `aster_forge_middleware` from
-  `0.1.0-alpha.6` to `0.1.0-alpha.7` for automatic rate-limit bucket cleanup;
-  no other in-workspace crate depends on it at runtime.
+  `0.1.0-alpha.6` to `0.1.0-alpha.7` for automatic rate-limit bucket cleanup
+  and the scrape Basic auth feature; no other in-workspace crate depends on it
+  at runtime.
 
 ### Fixed
 

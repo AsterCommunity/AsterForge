@@ -12,11 +12,12 @@
 - 为 Actix 和 Axum 提供同一套动态 CORS 校验与响应头机制。
 - 提供可信代理真实 IP 提取和通用 keyed rate limiter。
 - 可选记录 Actix/Axum HTTP 请求指标。
+- 用固定共享凭据保护 Prometheus 抓取端点（Actix，`metrics-auth` feature）。
 - 让 Drive、Yggdrasil、Gate 等产品复用 HTTP 基础机制，产品自行选择路由与策略。
 
 不适合放在这里的内容：
 
-- 认证、权限、管理员校验。
+- 账户认证、权限、管理员校验（抓取端点的静态 Basic 凭据是唯一例外，见 [Metrics Basic Auth](#metrics-basic-auth)）。
 - 产品审计上下文。
 - 依赖产品配置表或用户实体的 middleware。
 
@@ -46,6 +47,7 @@ aster_forge_middleware = { git = "https://github.com/AsterCommunity/AsterForge",
 | Request ID | 两端统一生成新的 UUID v4 | `RequestIdMiddleware` | `request_id` |
 | Security headers | `shared::security_headers`：默认值 | `default_headers()` | `security_headers` |
 | HTTP metrics | `aster_forge_metrics`：recorder | `MetricsMiddleware` | `metrics` |
+| 抓取端点 Basic auth | `aster_forge_metrics::MetricsBasicAuthConfig` + `aster_forge_auth::PasswordHashRuntime` | `metrics_auth::{MetricsBasicAuth, MetricsBasicAuthMiddleware}` | 无 |
 
 已有 Actix helper/type import 保持有效。CSRF 校验、CORS policy 和 keyed limiter 来自 `shared`，纯机械件的新接入优先使用 `shared::*`。Actix 的 `CsrfTokenNames` 只适配 HTTP 0.2 header 类型，保留 `header_name()` 的原有返回类型；共享核心与 Axum 使用 HTTP 1 header 类型。两种 adapter 共用同一份名称校验规则。
 
@@ -304,6 +306,59 @@ route label 使用 Actix matched pattern。未匹配 route 为空字符串，导
 `aster_forge_observability` 负责。产品侧只需要把 shared recorder 放进 app data，并保持业务
 label 低基数。
 
+## Metrics Basic Auth
+
+模块：`aster_forge_middleware::actix::metrics_auth`（`metrics-auth` feature，隐含 `actix`）
+
+主要类型：
+
+- `MetricsBasicAuth`：进程级检查器，以 `web::Data<MetricsBasicAuth>` 注册到 app data。
+- `MetricsBasicAuthMiddleware`：挂到抓取 resource 上的 Actix `Transform`，与 `MetricsMiddleware` 读 recorder、`prometheus_resource` 读 provider 一样从 app data 取检查器。
+- `MetricsBasicAuthError::InvalidRealm`：realm 为空或无法不经转义放进 HTTP quoted-string。
+- `MAX_AUTHORIZATION_HEADER_LEN`（8192）、`MAX_USERNAME_LEN`（256）、`MAX_PASSWORD_LEN`（4096），均按字节计，等于上限时接受。
+
+`metrics-auth` 依赖 `aster_forge_auth` 的 `password` feature，但不替产品选择 JWT backend：产品依赖图里必须已经为 `aster_forge_auth` 选定 `aws-lc-rs`（默认）或 `rust-crypto` 之一。
+
+```toml
+aster_forge_middleware = { git = "https://github.com/AsterCommunity/AsterForge", features = ["metrics-auth"] }
+aster_forge_metrics = { git = "https://github.com/AsterCommunity/AsterForge", features = ["basic-auth"] }
+```
+
+接入方式：
+
+```rust
+use aster_forge_middleware::actix::metrics_auth::MetricsBasicAuth;
+
+use aster_forge_middleware::actix::metrics_auth::MetricsBasicAuthMiddleware;
+
+// 每进程一次，放在 HttpServer::new 工厂之外；产品决定配置来源与 realm。
+let scrape_auth = web::Data::new(MetricsBasicAuth::new(
+    observability.prometheus.basic_auth.clone().unwrap_or_default(),
+    "AsterDrive metrics",
+)?);
+HttpServer::new(move || {
+    App::new().app_data(scrape_auth.clone()).service(
+        web::scope("/health").service(
+            aster_forge_observability::actix::prometheus_resource("/metrics")
+                .wrap(MetricsBasicAuthMiddleware),
+        ),
+    )
+})
+```
+
+契约：
+
+- **进程级预算**：每个 worker clone 的是同一个 `web::Data`，共享一个 `PasswordHashRuntime::default()`（两个并发 Argon2 job）与凭据快照。在 worker 工厂里构造会让预算乘以 worker 数。凭据轮换需要构造新实例。
+- **注入方式**：检查器走 app data 而不是 `wrap(instance)`，产品可以在 server 工厂里按 feature 条件注册，route builder 不需要多一个随 feature 变化的参数。没有注册检查器时 fail-closed：返回同样的空 401（realm 为 `metrics`）并记 `WARN`。
+- **与登录隔离**：运行时归检查器私有，抓取流量与登录流量互不耗尽对方预算。
+- **Busy fail-closed**：使用 `try_verify_password`，预算饱和立即返回 401 并记 `WARN`（登录风暴期间抓取端间歇 401 是容量问题，不是凭据失效），不排队；permit 归 blocking job 所有，HTTP future 被丢弃也不会提前释放。其他验证错误（例如损坏的 hash）同样 401 并记 `WARN`。
+- **先验密码再比用户名**：用户名错误与密码错误付出同样的 Argon2 成本，用户名用常量时间比较。
+- **解析**：恰好一个 `Authorization` 头（重复头拒绝），scheme 大小写不敏感，与凭据之间是一个或多个空格（RFC 9110 `1*SP`，制表符等其他空白拒绝），规范 Base64（带 padding），UTF-8，第一个 `:` 分隔用户名与密码（后续 `:` 属于密码），任一字段含控制字符即拒绝。所有拒绝都发生在密码工作之前。
+- **响应**：缺失头、格式错误、用户名错误、密码错误、预算饱和都返回同一个空 body 的 401，带 `WWW-Authenticate: Basic realm="<realm>"` 与 `Cache-Control: no-store`，请求不会到达导出 handler。放行的响应保留下游 status、body 与 content-type，`Cache-Control` 强制为 `no-store`。
+- **未配置即直通**：`enabled = false`（含 `MetricsBasicAuthConfig::default()`）时不解析任何头，直接放行并仍设置 `no-store`，产品可以无条件挂载。
+
+产品保留：配置 schema（通常是 `observability.prometheus.basic_auth`，由 `ObservabilityConfig` 校验）、realm 命名、挂载路径，以及何时挂载抓取 resource。产品侧原有的 `MetricsAuth` 与手写中间件在接入时删除，不保留转发层。
+
 ## Runtime CORS
 
 模块：`aster_forge_middleware::actix::cors`
@@ -529,6 +584,7 @@ app.wrap(default_headers())
 - CSRF safe/unsafe 方法、cookie/header 缺失/空/不匹配、自定义名称、来源 header 优先级和长度边界。
 - metrics enabled 时成功和错误响应都会记录。
 - metrics disabled 或缺失 recorder 时不影响请求。
+- 抓取端点 Basic auth：产品接线下错误凭据 401、正确凭据 200 且 content-type 不变、未配置时直通；Forge 已覆盖解析边界、Busy fail-closed 与 no-store，产品只需证明自己的配置与挂载。
 - 默认安全头出现在成功和失败响应里，保留产品已设置的更严格策略。
 - 特殊路由如果不能使用默认安全头，需要有单独测试说明原因。
 
@@ -543,7 +599,7 @@ bash scripts/test-middleware-features.sh
 cargo clippy -p aster_forge_middleware --all-targets --all-features -- -D warnings
 ```
 
-本地脚本覆盖无默认 feature、Actix、Axum、双 transport，以及各自带 metrics 的矩阵，并检查 Axum-only 正常依赖树无 Actix。示例也纳入编译；远端在 middleware 或其 workspace 依赖变化时运行该 crate 的默认、无默认、each-feature 和 all-features 测试，完整 workspace feature matrix 保留在每周或手动全量验证中。
+本地脚本覆盖无默认 feature、Actix、Axum、双 transport、各自带 metrics 的矩阵，以及 `metrics-auth`，并检查 Axum-only 正常依赖树无 Actix。示例也纳入编译；远端在 middleware 或其 workspace 依赖变化时运行该 crate 的默认、无默认、each-feature 和 all-features 测试，完整 workspace feature matrix 保留在每周或手动全量验证中。
 
 ## 参考项目
 

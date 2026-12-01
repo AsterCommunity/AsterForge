@@ -9,7 +9,11 @@
 use std::collections::BTreeSet;
 
 use crate::email::{email_domain, normalize_email};
-use crate::{Result, ValidationError};
+use crate::{Result, ValidationError, ValidationErrorKind};
+
+const DOMAIN_FIELD: &str = "email policy domain";
+/// Longest accepted policy domain, in bytes.
+const MAX_DOMAIN_LEN: usize = 253;
 
 /// Normalized email policy list split into exact email and exact domain sets.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -27,7 +31,8 @@ impl EmailPolicyList {
     /// # Errors
     ///
     /// Returns an error when any non-blank item is neither a valid exact email address nor a valid
-    /// exact domain.
+    /// exact domain. The error carries the rejected item through [`ValidationError::input`] for the
+    /// administrator who submitted it; its `Display` and `Debug` stay free of the item.
     pub fn from_items<I, S>(items: I) -> Result<Self>
     where
         I: IntoIterator<Item = S>,
@@ -39,7 +44,7 @@ impl EmailPolicyList {
             if item.is_empty() {
                 continue;
             }
-            list.insert(parse_email_policy_item(item)?);
+            list.insert(parse_email_policy_item(item).map_err(|error| error.with_input(item))?);
         }
         Ok(list)
     }
@@ -48,7 +53,9 @@ impl EmailPolicyList {
     ///
     /// Invalid entries are skipped and passed to `on_invalid`, which lets
     /// runtime readers preserve fail-open startup behavior while still logging
-    /// the ignored item.
+    /// the ignored item. The item is personal data: log the error's
+    /// [`ValidationError::kind`] and [`ValidationError::field`] (or `%error`),
+    /// not the item itself.
     pub fn from_items_lossy<I, S, F>(items: I, mut on_invalid: F) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -168,25 +175,37 @@ pub fn normalize_email_policy_email(email: &str) -> Result<String> {
 /// contains characters other than ASCII letters, digits, hyphens, and dots.
 pub fn normalize_email_policy_domain(domain: &str) -> Result<String> {
     let normalized = domain.trim().trim_start_matches('@').to_ascii_lowercase();
-    if normalized.is_empty()
-        || normalized.len() > 253
-        || normalized.contains('@')
-        || !normalized.contains('.')
-        || normalized.starts_with('.')
-        || normalized.ends_with('.')
-        || normalized.contains("..")
-    {
-        return Err(ValidationError::new(format!(
-            "invalid email policy domain '{domain}'"
-        )));
+    let error = |kind, message| Err(ValidationError::new(kind, DOMAIN_FIELD, message));
+    if normalized.is_empty() {
+        return error(ValidationErrorKind::Empty, "email policy domain is empty");
     }
-
-    if !normalized.split('.').all(|label| {
-        !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-    }) {
-        return Err(ValidationError::new(format!(
-            "invalid email policy domain '{domain}'"
-        )));
+    if normalized.len() > MAX_DOMAIN_LEN {
+        return error(
+            ValidationErrorKind::TooLong,
+            "email policy domain exceeds 253 bytes",
+        );
+    }
+    if !normalized.is_ascii() {
+        return error(
+            ValidationErrorKind::NonAscii,
+            "email policy domain must be ASCII; use the punycode form",
+        );
+    }
+    if normalized.chars().any(|c| c.is_ascii_control()) {
+        return error(
+            ValidationErrorKind::ControlChar,
+            "email policy domain must not contain control characters",
+        );
+    }
+    if !normalized.contains('.')
+        || !normalized.split('.').all(|label| {
+            !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+    {
+        return error(
+            ValidationErrorKind::Malformed,
+            "invalid email policy domain",
+        );
     }
 
     Ok(normalized)

@@ -12,6 +12,7 @@
 - 产品需要统一 shutdown、periodic task、dispatch backoff。
 - 产品需要 task step 进度状态。
 - 产品需要计划任务或入队请求的 dedupe key，避免多实例 leader 切换窗口重复创建任务。
+- 请求路径按需触发后台生成（缩略图、预览），需要“同一目标最多一个活动任务”的幂等入队。
 - 产品需要持久化的 scheduled task catalog，由数据库行协调“哪个进程跑这一次触发”。
 
 不适合放在这里的内容：
@@ -42,6 +43,7 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 - `consumer`：独立的持久化队列消费、持续补位、状态与两阶段关闭（`runtime` feature）。
 - `dispatch`：原子 lane claim 契约、并发执行、dispatch stats、手动 drain。
 - `dedupe`：`TaskDedupeKey` 和 `scheduled_task_dedupe_key(...)`。
+- `ensure`：`ensure_active_task(...)`、`TaskLifecycleState`、`LifecycleTaskRecord`、`TaskEnqueueOutcome`、`EnsuredTask`。
 - `execution`：claimed task 的完整执行生命周期。
 - `heartbeat`：lease heartbeat loop。
 - `lease`：`TaskLease`、`TaskLeaseGuard`、`TaskExecutionContext`。
@@ -391,6 +393,60 @@ runtime lease           -> 防多个实例同时运行调度器/维护循环
 scheduled task claim    -> 防多个实例同时运行同一个计划触发点
 ```
 
+## 幂等入队：ensure_active_task
+
+请求路径触发后台生成（配合 `202 + Retry-After` 端点）时，同一目标会被反复请求。`ensure_active_task` 固化“查最新任务 → 按状态派发 → 必要时入队 → 唤醒”的契约；任务表、查询和插入仍归产品，通过两个闭包注入，唤醒也是闭包（通常是 `|| wakeup.notify()`），不需要 `runtime` feature，也不装箱 future。
+
+产品为自己的 row 实现 `LifecycleTaskRecord`，用穷举 `match` 把产品状态映射到 `TaskLifecycleState`（产品新增状态时编译失败，直到明确归类）：
+
+```rust
+impl aster_forge_tasks::LifecycleTaskRecord for background_task::Model {
+    fn lifecycle_state(&self) -> aster_forge_tasks::TaskLifecycleState {
+        use aster_forge_tasks::TaskLifecycleState as State;
+        match self.status {
+            BackgroundTaskStatus::Pending => State::Pending,
+            BackgroundTaskStatus::Processing => State::Processing,
+            BackgroundTaskStatus::Canceling => State::Canceling,
+            BackgroundTaskStatus::Retry => State::Retry,
+            BackgroundTaskStatus::Succeeded => State::Succeeded,
+            BackgroundTaskStatus::Failed => State::Failed,
+            BackgroundTaskStatus::Canceled => State::Canceled,
+        }
+    }
+}
+
+let outcome = aster_forge_tasks::ensure_active_task(
+    || background_task_repo::find_latest_by_kind_and_display_name(db, kind, &display_name),
+    || async {
+        let task = insert_typed_task_record(state, db, create).await?;
+        Ok(aster_forge_tasks::TaskEnqueueOutcome::Inserted(task))
+    },
+    || state.task_wakeup().notify(),
+)
+.await?;
+```
+
+状态契约（共享状态集是 Drive 的七态；Yggdrasil 没有 `Canceling`，只是永远不会产生它）：
+
+| 目标的最新任务 | 结果 | 唤醒 |
+| --- | --- | --- |
+| `Pending` / `Processing` / `Canceling` / `Retry` | `AlreadyActive` | 是 |
+| `Failed` | `PreviouslyFailed`，不重建 | 否 |
+| 无 / `Succeeded` / `Canceled` | 入队，`Enqueued` | 是 |
+
+- `Failed` 不重建，避免请求流量无限重建确定性失败的任务；管理员手动 retry 让该 row 回到活动态后，ensure 重新返回 `AlreadyActive`。
+- `Canceling` 视为活动：worker 仍持有该 row，新建任务会与它竞争。
+- `enqueue` 必须在插入持久化后才返回，因为随后立即唤醒消费者。闭包错误原样返回；lookup 失败时不会调用 enqueue，任何失败都不唤醒。
+- 每个结果都带着决定它的 row，产品可以记录 task id 或失败原因。
+
+**与 dedupe key 的关系。** ensure 是“先查后插 + 状态派发”，dedupe key 是插入时的唯一约束，两者互补：
+
+- 不带 dedupe key 时，两个并发首请求都看到“无任务”，各自入队，目标多出一个冗余任务；工作幂等（写同一个不可变对象）时可以接受，这是 Drive 缩略图与 Yggdrasil 材质预览当前的选择。
+- 带 dedupe key 时，数据库只接受一条插入。输掉竞争的 `enqueue` 必须返回持有该 key 的 row：`TaskEnqueueOutcome::Deduplicated(row)`，而不是错误；ensure 用同一张表给这条 row 分类，于是竞争收敛为一个 `Enqueued` 加一个 `AlreadyActive`。
+- 唯一索引没有状态谓词：终态 row 会一直占着 key。产品不在任务到达终态（或管理员 retry 前的 `Failed`）时释放 key，后续入队就会撞上这条终态 row。持有者是 `Succeeded` / `Canceled` 时 ensure 返回 `DedupeKeyHeld(row)` 且不唤醒，让产品看见 key 生命周期问题，绝不为了绕过它重新入队；持有者是 `Failed` 时返回 `PreviouslyFailed`。
+
+产品保留 display name 与 dedupe key 命名、payload、lane、retry 策略，以及 `EnsuredTask` 到 HTTP 响应（202 / 404 等）的映射。
+
 ## Scheduled Task Catalog
 
 `run_scheduled_periodic_task` 是比普通 `run_periodic_task` 更适合多实例服务的周期任务入口。它会：
@@ -550,6 +606,7 @@ Forge 使用 `TaskCoreError` 表达 lease lost、renewal timeout、shutdown requ
 - step JSON parse/serialize 和失败 step 标记。
 - dispatch lane 并发限制。
 - runtime worker shutdown 不重复 await handle。
+- 使用 `ensure_active_task` 时：产品状态到 `TaskLifecycleState` 的映射，以及 `EnsuredTask` 到响应的映射；状态矩阵、唤醒时机、dedupe 竞争和错误传播由 Forge 覆盖。
 
 ## 参考项目
 

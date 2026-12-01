@@ -48,6 +48,7 @@ fn build_http_service_component(
     let shutdown_data = web::Data::new(shutdown_token.clone());
     let provider = state.metrics.provider();
     let mut server = HttpServer::new(move || {
+        let routes_state = state.clone();
         let app = App::new();
         let app = match provider.clone() {
             Some(provider) => app.app_data(web::Data::new(provider)),
@@ -61,7 +62,8 @@ fn build_http_service_component(
             .app_data(state.clone())
             .app_data(shutdown_data.clone())
             .app_data(metrics_data.clone())
-            .configure(crate::api::configure)
+            .app_data(routes_state.metrics_auth.clone())
+            .configure(move |cfg| crate::api::configure(cfg, &routes_state))
     });
     if config.workers > 0 {
         server = server.workers(config.workers);

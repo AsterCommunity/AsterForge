@@ -402,6 +402,8 @@ let normalized = values
 
 Forge 只保证输入必须是 JSON string array。数组项是否允许为空、是否去重、是否要求 HTTPS、是否支持 wildcard，都应该继续由产品 normalizer 决定。
 
+解析失败的错误文本只描述 key 和结构问题（非法 JSON 及其行列、实际的 JSON 类型、第一个非字符串元素的下标与类型），不引用值本身：`serde_json` 的原始错误会嵌入值片段（例如被当成数组的裸字符串），而 email allowlist 这类配置值是个人数据，错误文本默认就是日志面。`ConfigValue::from_storage()` / `from_storage_lossy()`（读取、展示与审计路径，错误以值类型为标签）和 `parse_single_string_enum_selection()` 的 legacy 数组分支同理；`parse_string_enum_set_selection()` 对未知或重复条目只报告下标。产品要向管理员展示具体是哪一项，应从它手里的配置值本身组装，而不是依赖错误文本。
+
 ## Runtime Config
 
 Forge 提供两条 runtime cache 路径：

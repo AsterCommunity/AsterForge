@@ -17,6 +17,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 - Write-path normalizers should reject bad values strictly. Runtime read helpers may fail soft and use defaults according to the existing contract. Do not conflate the two paths.
 - Notifications carry product-neutral reload hints, not secrets or complete configuration snapshots.
+- Value-parsing errors name the key and the shape problem but never quote the value or wrap a `serde_json` message that does; configuration values can be personal data and error text reaches logs.
 - Preserve namespace and origin filtering, self-message suppression, reconnect behavior, cancellation, and observer-failure isolation.
 - Configuration marked `requires_restart` must not be represented as hot-reloaded.
 - The `openapi`, `sea-orm`, and `redis-pubsub` features must compile independently. The default core must not pull in a backend implicitly.

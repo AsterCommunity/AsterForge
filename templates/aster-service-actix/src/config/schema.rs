@@ -19,6 +19,8 @@ pub struct AppConfig {
     pub config_sync: aster_forge_config::ConfigSyncConfig,
     /// Logging settings.
     pub logging: aster_forge_logging::LoggingConfig,
+    /// Metrics exporters and the Prometheus scrape credential.
+    pub observability: aster_forge_metrics::ObservabilityConfig,
 }
 
 impl aster_forge_config::ValidatableConfig for AppConfig {
@@ -49,6 +51,9 @@ impl Default for AppConfig {
                 enable_rotation: false,
                 max_backups: 5,
             },
+            // Prometheus is opt-in, as in Aster products: an omitted section and an empty
+            // `[observability]` table both leave the scrape route unmounted.
+            observability: aster_forge_metrics::ObservabilityConfig::default(),
         }
     }
 }

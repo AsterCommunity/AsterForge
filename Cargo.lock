@@ -693,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_config"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aster_forge_config_macros",
  "aster_forge_events",
@@ -907,8 +907,12 @@ name = "aster_forge_middleware"
 version = "0.1.0-alpha.7"
 dependencies = [
  "actix-web",
+ "aster_forge_auth",
+ "aster_forge_config",
+ "aster_forge_crypto",
  "aster_forge_http",
  "aster_forge_metrics",
+ "aster_forge_observability",
  "aster_forge_utils",
  "axum",
  "base64 0.23.1",
@@ -927,6 +931,7 @@ dependencies = [
  "tokio-rustls",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -990,7 +995,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_tasks"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aster_forge_config",
  "aster_forge_runtime",
@@ -1052,8 +1057,10 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_validation"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "unicode-normalization",
 ]

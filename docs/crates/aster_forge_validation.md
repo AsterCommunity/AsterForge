@@ -2,7 +2,7 @@
 
 `aster_forge_validation` 提供跨项目共享的输入校验。当前覆盖 display text、public asset URL、email、email policy list 和文件/文件夹名。
 
-它的错误保持为简单消息，方便产品 API、service 和本地化层自行映射。
+错误携带闭集类别 `kind()`、字段标签 `field()` 和日志安全的消息；`Display` 永远不包含被校验的输入，产品 API、service 和本地化层按结构化字段自行映射。
 
 ## 适用场景
 
@@ -145,7 +145,25 @@ let stored = serde_json::to_string(&normalized)?;
 
 ## 错误边界
 
-`ValidationError` 只保存 message。产品侧应该根据输入来源映射：
+`ValidationError` 的契约：
+
+- **`Display` 默认日志安全**：`{error}`、`%error`、`to_string()` 与 `message()` 只由字段标签和固定上限组成，不嵌入被校验的输入（邮箱、域名、文件名、非法字符本身都不会出现）。`Debug` 同样不含输入。因此 `tracing::warn!(error = %error)` 在输入是个人数据时也安全，产品不需要逐个调用点审查。
+- **`kind()`**：`ValidationErrorKind` 闭集，`ALL` 可枚举，serde 序列化为稳定的 snake_case 编码：`empty`、`too_short`、`too_long`、`control_char`、`whitespace`、`non_ascii`、`forbidden_char`、`reserved_name`、`malformed`。聚合、告警和错误分类以它为输入，不要匹配消息文本。
+- **`field()`**：出错字段的标签，从不包含值。内置标签：`email`、`email policy domain`、`name`、`blob key`；display helper 使用调用方传入的 `field_name`。
+- **`with_input()` / `input()`**：显式附带原始输入，仅供 UI / 管理端向提交者展示“哪一项坏了”。附带后 `Display`、`Debug` 仍然不含输入；`input()` 是唯一可能暴露个人数据的访问器，不要写进日志。`EmailPolicyList::from_items()`（配置写入路径）会把出错条目附带在错误上；`from_items_lossy()` 回调本来就单独拿到条目，不附带。
+
+各入口的类别：
+
+| 入口 | 类别 |
+| --- | --- |
+| `normalize_bounded_display_text` | `too_long`、`control_char` |
+| `normalize_public_asset_url` | `too_long`、`whitespace`、`malformed` |
+| `validate_email` / `normalize_email` / `email_domain` | `control_char`、`too_long`、`malformed` |
+| `normalize_email_policy_domain` | `empty`、`too_long`、`non_ascii`、`control_char`、`malformed` |
+| `validate_name` | `empty`、`too_long`、`reserved_name`、`forbidden_char`、`control_char`、`malformed` |
+| `storage_path_from_blob_key` | `too_short`、`non_ascii`、`control_char`、`forbidden_char`、`reserved_name` |
+
+产品侧应该根据输入来源映射：
 
 - API 参数错误。
 - 配置错误。
@@ -165,6 +183,7 @@ let stored = serde_json::to_string(&normalized)?;
 - 文件名空值、保留名、非法字符、长度限制。
 - copy name 对带扩展名、无扩展名、多字节字符的处理。
 - 产品侧唯一性检查要有独立测试。
+- 错误 `Display` / `Debug` 不含输入（含 `@` 的邮箱、超长域名、非 ASCII、Windows 保留名、控制字符、超长字符串），`kind()` 闭集与序列化稳定。
 
 ## 参考项目
 

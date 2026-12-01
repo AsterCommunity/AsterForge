@@ -1,9 +1,10 @@
 //! Shared validation helpers for Aster services.
 //!
 //! The crate collects validation routines that were previously repeated in service code, including
-//! display text, frontend asset URLs, email handling, and filename handling. It keeps validation
-//! errors as plain messages so API layers and domain services can decide how to present or translate
-//! them.
+//! display text, frontend asset URLs, email handling, and filename handling. Errors carry a closed
+//! [`ValidationErrorKind`], a field label and a log-safe message that never embeds the validated
+//! input, so API layers and domain services can decide how to present or translate them and can
+//! log them without redaction.
 #![cfg_attr(
     not(test),
     deny(
@@ -15,6 +16,8 @@
         clippy::todo
     )
 )]
+
+use std::borrow::Cow;
 
 /// Display text and public asset URL validation helpers.
 pub mod display;
@@ -28,37 +31,161 @@ pub mod filename;
 /// Result type returned by validation helpers.
 pub type Result<T> = std::result::Result<T, ValidationError>;
 
+/// Closed category of a validation failure.
+///
+/// The set is stable, enumerable through [`ValidationErrorKind::ALL`] and serialized as the
+/// snake-case code from [`ValidationErrorKind::as_str`]. Products aggregate, alert and map
+/// errors on this value instead of matching message text.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ValidationErrorKind {
+    /// The value is empty after normalization.
+    Empty,
+    /// The value is shorter than the required minimum.
+    TooShort,
+    /// The value exceeds its byte limit.
+    TooLong,
+    /// The value contains a control character.
+    ControlChar,
+    /// The value contains whitespace where none is allowed.
+    Whitespace,
+    /// The value contains non-ASCII text where only ASCII is allowed.
+    NonAscii,
+    /// The value contains a character that is never allowed for this field.
+    ForbiddenChar,
+    /// The value is a reserved name, such as `.`, `..` or a Windows device name.
+    ReservedName,
+    /// The value does not have the required structure.
+    Malformed,
+}
+
+impl ValidationErrorKind {
+    /// Every kind, in declaration order.
+    pub const ALL: [Self; 9] = [
+        Self::Empty,
+        Self::TooShort,
+        Self::TooLong,
+        Self::ControlChar,
+        Self::Whitespace,
+        Self::NonAscii,
+        Self::ForbiddenChar,
+        Self::ReservedName,
+        Self::Malformed,
+    ];
+
+    /// Stable snake-case code, identical to the serialized form.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::TooShort => "too_short",
+            Self::TooLong => "too_long",
+            Self::ControlChar => "control_char",
+            Self::Whitespace => "whitespace",
+            Self::NonAscii => "non_ascii",
+            Self::ForbiddenChar => "forbidden_char",
+            Self::ReservedName => "reserved_name",
+            Self::Malformed => "malformed",
+        }
+    }
+}
+
+impl std::fmt::Display for ValidationErrorKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 /// Error returned when validation fails.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+///
+/// # Log-safety contract
+///
+/// `Display` (and therefore `{error}`, `%error` and `to_string()`) and `Debug` never contain the
+/// value that was validated. The message is built only from the field label and fixed limits, so
+/// `tracing::warn!(error = %error)` is safe even when the input is personal data such as an email
+/// address or domain. Structured fields are available through [`Self::kind`] and
+/// [`Self::field`].
+///
+/// The raw input is carried only when attached explicitly with [`Self::with_input`] and is read
+/// only through [`Self::input`]. That accessor exists for UI and administration paths that must
+/// show an operator which value was rejected; never log it.
+#[derive(Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct ValidationError {
-    message: String,
+    kind: ValidationErrorKind,
+    field: Cow<'static, str>,
+    message: Cow<'static, str>,
+    input: Option<String>,
 }
 
 impl ValidationError {
-    /// Creates a validation error with a user-facing message.
-    pub fn new(message: impl Into<String>) -> Self {
+    /// Creates a validation error for `field`.
+    ///
+    /// `field` is a label chosen by the caller (for example `"email"`), never the value, and
+    /// `message` must not embed the validated value either: both reach `Display`.
+    pub fn new(
+        kind: ValidationErrorKind,
+        field: impl Into<Cow<'static, str>>,
+        message: impl Into<Cow<'static, str>>,
+    ) -> Self {
         Self {
+            kind,
+            field: field.into(),
             message: message.into(),
+            input: None,
         }
     }
 
-    /// Returns the validation failure message.
+    /// Attaches the rejected input for UI-only presentation.
+    ///
+    /// The input never appears in `Display` or `Debug`; read it with [`Self::input`] on paths
+    /// that show it to the operator who submitted it, and never write it to logs.
+    #[must_use]
+    pub fn with_input(mut self, input: impl Into<String>) -> Self {
+        self.input = Some(input.into());
+        self
+    }
+
+    /// Returns the failure category.
+    #[must_use]
+    pub const fn kind(&self) -> ValidationErrorKind {
+        self.kind
+    }
+
+    /// Returns the label of the field that failed, never its value.
+    #[must_use]
+    pub fn field(&self) -> &str {
+        &self.field
+    }
+
+    /// Returns the log-safe failure message, identical to `Display`.
     #[must_use]
     pub fn message(&self) -> &str {
         &self.message
     }
+
+    /// Returns the rejected input when it was attached with [`Self::with_input`].
+    ///
+    /// UI-only: this is the one accessor that can expose personal data. Do not log it.
+    #[must_use]
+    pub fn input(&self) -> Option<&str> {
+        self.input.as_deref()
+    }
+}
+
+impl std::fmt::Debug for ValidationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ValidationError")
+            .field("kind", &self.kind)
+            .field("field", &self.field)
+            .field("message", &self.message)
+            .field("input", &self.input.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::ValidationError;
-
-    #[test]
-    fn validation_error_preserves_and_displays_message() {
-        let error = ValidationError::new("invalid value");
-
-        assert_eq!(error.message(), "invalid value");
-        assert_eq!(error.to_string(), "invalid value");
-    }
-}
+mod tests;
