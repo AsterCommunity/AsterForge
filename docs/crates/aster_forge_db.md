@@ -565,6 +565,26 @@ aster_forge_db = {
 aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge", features = ["all"] }
 ```
 
+### 测试专用 feature 与 release 构建
+
+`test-support`（`database-container-tests` 也会隐式开启它）把活的 `pause_point!`、`interleave` 场景 API 和
+`fail_commit` 提交失败注入编进二进制，只能在 `[dev-dependencies]` 里开启。若产品在普通 `[dependencies]` 里开启，
+Cargo 的 feature 合并会把这些测试钩子带进发布产物，所以 `aster_forge_db` 的 `build.rs` 直接拒绝构建：
+
+- **检测条件**：feature 开启（`CARGO_FEATURE_TEST_SUPPORT`）**且** Cargo 的 `PROFILE` 为 `release`。`PROFILE`
+  对 `release`、内置的 `bench` 以及所有（直接或间接）`inherits = "release"` 的自定义 profile（例如模板的
+  `profiling`、`release-performance`）都是 `release`；对 `dev`、`test` 和继承 `dev` 的 profile 是 `debug`。
+  `cargo check`、`cargo clippy` 与 `cargo build` 行为一致。
+- **不看 opt-level 和 debug assertions**：产品常在 dev profile 里调高 `opt-level` 加速测试，release 派生
+  profile 也可能重新打开 debug assertions，两者都区分不了「会发布」和「不会发布」。从继承 `dev` 的 profile
+  发布的产品不在这道检查之内，由 aster-automation 的测试专用 feature 守卫（CI 里的依赖图检查）覆盖。
+- **报错**：构建失败并说明是哪个 crate 的哪个 feature、只能经 `[dev-dependencies]` 开启，以及用
+  `cargo tree -e features -i aster_forge_db` 找出是哪条依赖边开启了它。
+- **逃生口（仅限测试）**：确实需要在 release profile 下跑测试（`cargo test --release`、`cargo bench`）时设置
+  `ASTER_FORGE_ALLOW_TEST_SUPPORT_IN_RELEASE=1`。只认 `1`，其他值视为未设置并在报错里指出；放行时输出一条
+  Cargo warning。改变该变量会让 build script 重新运行，已缓存的构建不会掩盖新设置或取消的逃生口。
+  产出发布产物的构建永远不要设置它。
+
 ## 连接与关闭
 
 核心类型：
@@ -933,7 +953,7 @@ async fn refresh(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, user: i6
 - **零成本**：不开 `test-support` 时宏只展开为编译期的点名类型检查（一个匿名 `const`，块的值为 `()`），release
   构建里没有任何代码、符号或依赖，`pause_point!(42)` 在任何构建里都编译失败；开启后只多一次
   task-local 查询。产品照 `fail_commit` 的方式只在 `[dev-dependencies]` 里开 feature，`cargo build --release`
-  不会带上它。名字必须是字符串字面量；宏只能写在 async 函数或 async 块里（开启后的展开会 `.await`）。
+  不会带上它；误开在普通依赖里时 release 构建直接失败（见[测试专用 feature 与 release 构建](#测试专用-feature-与-release-构建)）。名字必须是字符串字面量；宏只能写在 async 函数或 async 块里（开启后的展开会 `.await`）。
 - **作用域**：没有全局注册表。`Scenario::spawn` 在 Tokio task-local 上下文里运行 future，暂停点通过这个上下文
   找到所属场景。不属于任何场景的任务、或场景没有 arm 的点，都直接返回，所以并行运行的测试即使用同名暂停点
   也互不影响。上下文跟随 future（嵌套调用、`join!`、`select!` 都算），但**不会**跨越 `tokio::spawn`、
@@ -1149,6 +1169,8 @@ WARN 记录边界失败及 future drop；drop 不推断取消来源、不宣称�
 - 提交副作用测试覆盖三种结局、回调失败前已登记的副作用、future 被取消时的 WARN，以及结果未知不重试。
 - 竞态修复用 `pause_point!` 和 `interleave::Scenario` 固定交错，并同时保留「未修复时复现」和「修复后通过」
   的测试，不用 sleep 制造竞态。
+- `test-support` 和 `database-container-tests` 只放在 `[dev-dependencies]`。release profile 下跑需要它们的测试时，
+  只给这次测试命令设置 `ASTER_FORGE_ALLOW_TEST_SUPPORT_IN_RELEASE=1`。
 - 读快照与加锁读取在 PostgreSQL/MySQL 上用 `database-container-tests` 真实验证：快照看不到并发提交，
   `FOR UPDATE` 阻塞并发写者，SERIALIZABLE 下提交时的 `40001` 被识别为已回滚。
 
