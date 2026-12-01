@@ -259,6 +259,27 @@ fn redis_backend_target(endpoint: &CacheEndpoint) -> String {
     }
 }
 
+/// Largest value [`CacheBackend::increment`] can store: Redis integers are signed 64-bit.
+pub const MAX_COUNTER_VALUE: u64 = u64::MAX >> 1;
+
+/// Parses a counter written by [`CacheBackend::increment`]: a canonical decimal integer (digits
+/// only, no sign and no leading zero) no larger than [`MAX_COUNTER_VALUE`]. This mirrors what
+/// Redis `INCRBY` accepts for non-negative values.
+#[must_use]
+pub fn parse_counter(bytes: &[u8]) -> Option<u64> {
+    let canonical = !bytes.is_empty()
+        && bytes.iter().all(u8::is_ascii_digit)
+        && (bytes.len() == 1 || bytes.first() != Some(&b'0'));
+    if !canonical {
+        return None;
+    }
+    std::str::from_utf8(bytes)
+        .ok()?
+        .parse::<u64>()
+        .ok()
+        .filter(|value| *value <= MAX_COUNTER_VALUE)
+}
+
 /// Object-safe cache backend trait that exposes a common byte-oriented API.
 #[async_trait]
 pub trait CacheBackend: Send + Sync {
@@ -281,6 +302,29 @@ pub trait CacheBackend: Send + Sync {
     /// With a TTL of `0` the value expires immediately, so the call reports whether a
     /// live value existed and retains nothing either way.
     async fn set_bytes_if_absent(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) -> bool;
+    /// Atomically adds `delta` to the counter stored at `key` and returns the new value.
+    ///
+    /// Counters are stored as canonical decimal integers (the representation of Redis
+    /// `INCRBY`), so [`get_bytes`](Self::get_bytes) reads them the same on every backend.
+    ///
+    /// - A missing or expired key is created holding `delta`. Concurrent increments of one key
+    ///   never lose an update; with a non-zero `delta` each call observes a distinct new value
+    ///   (with `delta == 0` concurrent calls may see the same value). The update is atomic with
+    ///   respect to the backend's other writes to the key, including
+    ///   [`set_bytes_if_absent`](Self::set_bytes_if_absent).
+    /// - The TTL applies only when the call creates the key: later increments keep the key's
+    ///   expiry, so a counter's window starts at its first increment and is never extended. The
+    ///   TTL argument of a call that finds a live counter is ignored, including `Some(0)`.
+    ///   `None` uses the backend default TTL. When the call creates the key, a TTL of `0` returns
+    ///   the new value but retains nothing, matching [`set_bytes`](Self::set_bytes).
+    /// - Values are limited to `0..=i64::MAX` (Redis integers are signed). A `delta` or result
+    ///   above [`MAX_COUNTER_VALUE`], an existing value that is not a canonical non-negative
+    ///   decimal integer, or a key of another Redis type returns `None` and leaves the key
+    ///   unchanged.
+    ///
+    /// Backends that cannot count atomically return `None`. Wrappers must forward the call;
+    /// there is deliberately no default implementation, so a decorator cannot silently drop it.
+    async fn increment(&self, key: &str, delta: u64, ttl_secs: Option<u64>) -> Option<u64>;
     /// Removes a key from the cache.
     async fn delete(&self, key: &str);
     /// Removes multiple keys from the cache.
@@ -423,6 +467,36 @@ fn create_memory_cache(default_ttl: u64) -> Arc<dyn CacheBackend> {
 #[cfg(test)]
 mod tests {
     use super::{CacheBackendFailurePolicy, CacheConfig, CacheEndpoint, CacheError};
+
+    #[test]
+    fn counters_parse_only_canonical_non_negative_decimals_up_to_i64_max() {
+        use super::{MAX_COUNTER_VALUE, parse_counter};
+        assert_eq!(MAX_COUNTER_VALUE, u64::try_from(i64::MAX).unwrap());
+        for (bytes, expected) in [
+            (b"0".as_slice(), Some(0)),
+            (b"1", Some(1)),
+            (b"42", Some(42)),
+            (b"9223372036854775807", Some(MAX_COUNTER_VALUE)),
+            (b"9223372036854775808", None),
+            (b"18446744073709551615", None),
+            (b"99999999999999999999999", None),
+            (b"", None),
+            (b"00", None),
+            (b"007", None),
+            (b"-1", None),
+            (b"+1", None),
+            (b" 1", None),
+            (b"1 ", None),
+            (b"1.0", None),
+            (b"1e3", None),
+            (b"\xd9\xa3", None),
+        ] {
+            assert_eq!(parse_counter(bytes), expected, "{bytes:?}");
+        }
+        for value in [0_u64, 1, 9, 10, 99, 100, 12_345, MAX_COUNTER_VALUE - 1] {
+            assert_eq!(parse_counter(value.to_string().as_bytes()), Some(value));
+        }
+    }
 
     #[test]
     fn cache_config_default_uses_memory_backend() {

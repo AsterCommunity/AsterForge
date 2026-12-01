@@ -189,6 +189,10 @@ mod tests {
             false
         }
 
+        async fn increment(&self, _key: &str, _delta: u64, _ttl_secs: Option<u64>) -> Option<u64> {
+            None
+        }
+
         async fn delete(&self, _key: &str) {}
 
         async fn invalidate_prefix(&self, _prefix: &str) {}

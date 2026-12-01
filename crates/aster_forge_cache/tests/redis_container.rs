@@ -187,3 +187,101 @@ async fn invalidate_prefix_treats_glob_metacharacters_as_literal() {
     cache.delete(&decoy_a).await;
     cache.delete(&decoy_b).await;
 }
+
+mod increment_contract;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn redis_cache_satisfies_the_increment_contract() {
+    let container = RedisTestContainer::start(test_suite()).await;
+    let url = container.url().to_string();
+    let default_ttl_url = url.clone();
+    increment_contract::run_all(
+        &unique_key("increment"),
+        || {
+            let url = url.clone();
+            async move {
+                let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(
+                    RedisCache::new(&url, 3_600)
+                        .await
+                        .expect("Redis cache should connect to the test container"),
+                );
+                cache
+            }
+        },
+        || async move {
+            let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(
+                RedisCache::new(&default_ttl_url, 1)
+                    .await
+                    .expect("Redis cache should connect to the test container"),
+            );
+            cache
+        },
+    )
+    .await;
+}
+
+/// The server-side TTL is the one from the creating call: later increments neither extend nor
+/// replace it, and a counter that already existed without an expiry keeps having none.
+#[tokio::test]
+async fn increment_sets_the_server_ttl_only_on_create() {
+    let (container, cache) = redis_cache().await;
+    let client = redis::Client::open(container.url()).expect("redis client should open");
+    let mut conn = client
+        .get_multiplexed_async_connection()
+        .await
+        .expect("redis connection should establish");
+
+    let key = unique_key("increment-ttl");
+    assert_eq!(cache.increment(&key, 1, Some(100)).await, Some(1));
+    let created: i64 = conn.ttl(&key).await.expect("TTL");
+    assert!((99..=100).contains(&created), "{created}");
+    assert_eq!(cache.increment(&key, 1, Some(10_000)).await, Some(2));
+    let after: i64 = conn.ttl(&key).await.expect("TTL");
+    assert!((99..=100).contains(&after), "{after}");
+
+    let persistent = unique_key("increment-persistent");
+    conn.set::<_, _, ()>(&persistent, "5")
+        .await
+        .expect("seed a counter without expiry");
+    assert_eq!(cache.increment(&persistent, 1, Some(100)).await, Some(6));
+    let no_expiry: i64 = conn.ttl(&persistent).await.expect("TTL");
+    assert_eq!(no_expiry, -1, "an existing key keeps its (absent) expiry");
+
+    let zero = unique_key("increment-zero-ttl");
+    assert_eq!(cache.increment(&zero, 3, Some(0)).await, Some(3));
+    let exists: bool = conn.exists(&zero).await.expect("EXISTS");
+    assert!(!exists, "a zero TTL retains nothing");
+
+    conn.del::<_, ()>(&[key, persistent])
+        .await
+        .expect("clean up counters");
+}
+
+/// Incrementing a key of another Redis type is rejected without touching it, and like other
+/// WRONGTYPE replies it does not open the fallback circuit or create a local counter.
+#[tokio::test]
+async fn increment_on_a_wrongtype_key_is_rejected_without_degrading() {
+    let (container, cache) = redis_cache().await;
+    let client = redis::Client::open(container.url()).expect("redis client should open");
+    let mut conn = client
+        .get_multiplexed_async_connection()
+        .await
+        .expect("redis connection should establish");
+    let list_key = unique_key("increment-wrongtype");
+    conn.rpush::<_, _, ()>(&list_key, "item")
+        .await
+        .expect("seed a list key");
+
+    assert_eq!(cache.increment(&list_key, 1, Some(60)).await, None);
+    assert_eq!(cache.increment(&list_key, 1, Some(60)).await, None);
+    let length: usize = conn.llen(&list_key).await.expect("LLEN");
+    assert_eq!(length, 1);
+    cache
+        .health_check()
+        .await
+        .expect("a rejected increment must not open the fallback circuit");
+
+    conn.del::<_, ()>(&list_key)
+        .await
+        .expect("clean up list key");
+}

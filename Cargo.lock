@@ -605,9 +605,11 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_auth"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
+ "aster_forge_cache",
  "aster_forge_crypto",
+ "aster_forge_test",
  "async-trait",
  "jsonwebtoken",
  "serde",
@@ -615,12 +617,13 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "tracing",
  "uuid",
 ]
 
 [[package]]
 name = "aster_forge_cache"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aster_forge_config",
  "aster_forge_runtime",

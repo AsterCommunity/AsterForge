@@ -16,6 +16,43 @@
   phrases for logs (the deletion message now names the key); the errors stay
   non-retryable. Products that match `DbError` exhaustively need
   one more arm.
+- **Atomic cache counter (breaking for `CacheBackend` implementors)** —
+  `CacheBackend::increment(key, delta, ttl_secs) -> Option<u64>` atomically
+  adds to a counter and returns the new value. The TTL applies only when the
+  call creates the key (a counter's window starts at its first increment and
+  is never extended); `None` uses the default TTL and `Some(0)` retains
+  nothing. Values stay within `0..=i64::MAX` (`MAX_COUNTER_VALUE`): overflow,
+  a non-integer value or a key of another Redis type returns `None` and leaves
+  the key unchanged. Redis runs one Lua script (plain `EVAL`, returning the
+  value as a string so Lua doubles cannot round it); memory uses moka's
+  per-key compute. Outages and command errors count in the local fallback like
+  other writes, rejected values do not. `parse_counter` reads counters back.
+  The method has no default, so wrappers and test fakes must implement or
+  forward it (AsterDrive's two test fakes are the only product
+  implementations). The contract runs on memory and a real Redis
+  (`tests/increment_contract`).
+- **Login failure backoff** — `aster_forge_auth`'s new optional
+  `login-backoff` feature adds `LoginBackoff`, a shared primitive for product
+  login entry points (`check` / `record_failure` / `record_success`) that
+  replaces the copies in AsterYggdrasil and AsterDrive. A bucket is the
+  normalized identifier plus the client source (`LoginBackoffKey`; IPv6 by
+  /64, IPv4-mapped IPv6 as IPv4), so one source is slowed per identifier but
+  cannot lock the owner out from other sources; a success resets only its own
+  source. The default `LoginBackoffPolicy` backs off 2/4/8/16/32/60 s from the
+  third failure in 15 minutes. State lives in `aster_forge_cache` (memory or
+  Redis): each failure is one atomic `CacheBackend::increment` of a counter for
+  the current window-long epoch of an injected `Clock`, so concurrent failures
+  are all counted exactly; a failure counts during its own epoch and the next,
+  so a source failing at the cap stays there across windows (the next epoch is
+  read too, for instances with skewed clocks). The backoff deadline is one
+  key, so `check` is a single read; `retry_after` is clamped to the policy's
+  maximum delay. Policies bound the threshold, the doublings and the durations
+  (30 days). The backoff fails
+  open on cache errors, an invalid clock or cancellation.
+  `LoginBackoff::disabled()` and a no-op cache always allow. Products keep source extraction (`aster_forge_middleware::client_ip`
+  with trusted proxies), ordering, what counts as a failure and 429 rendering.
+  `login-backoff-redis-tests` runs the same contract against a Redis
+  container. (#125)
 - **Transaction side effects** — `transaction::with_effects` runs a transaction
   whose callback records side effects in a product-owned `TransactionEffects`
   collector, then applies them exactly once with the `TransactionOutcome`
@@ -106,7 +143,17 @@
 - **Validation and config release intent** — Advance `aster_forge_validation`
   from `0.1.0-alpha.1` to `0.1.0-alpha.2` and `aster_forge_config` from
   `0.1.0-alpha.4` to `0.1.0-alpha.5`, and sync the workspace pins.
-
+- **Cache crate release intent** — Advance `aster_forge_cache` from
+  `0.1.0-alpha.4` to `0.1.0-alpha.5` for `CacheBackend::increment` and sync the
+  workspace pin. `aster_forge_auth`'s `login-backoff` feature depends on it.
+- **Auth crate release intent** — Advance `aster_forge_auth` from
+  `0.1.0-alpha.5` to `0.1.0-alpha.6` for the new `login-backoff` feature and
+  its optional `aster_forge_cache` dependency, now pinned in
+  `[workspace.dependencies]` without default features. The `password`
+  feature enables `aster_forge_crypto/password` itself, so `login-backoff`
+  does not pull in Argon2. The workspace pin moves to `=0.1.0-alpha.6`;
+  `aster_forge_middleware`'s `metrics-auth` feature inherits it and uses no
+  login-backoff API.
 - **Dependencies** — Update `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620,
   AVX-512 backend scalar multiplication bug, reached through
   `openidconnect`), raise `ipnet` to 2.12.3 and the release tool's
