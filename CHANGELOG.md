@@ -261,13 +261,13 @@
   `0.1.0-alpha.4` → `0.1.0-alpha.5` and `aster_forge_db_migration`
   `0.1.0-alpha.3` → `0.1.0-alpha.4` (`forge_migrations()`), plus the
   runtime/metrics exact-pin consumers so products never mix two runtime
-  versions: `aster_forge_cache` `0.1.0-alpha.4` → `0.1.0-alpha.5`,
-  `aster_forge_mail` `0.1.0-alpha.4` → `0.1.0-alpha.5`, `aster_forge_metrics`
-  `0.1.0-alpha.5` → `0.1.0-alpha.6` and `aster_forge_observability`
-  `0.1.0-alpha.5` → `0.1.0-alpha.6`. The lease changes in `aster_forge_db`,
-  `aster_forge_audit`, `aster_forge_tasks` and `aster_forge_middleware` ship
-  in the alpha.7 / alpha.7 / alpha.5 / alpha.7 versions those crates already
-  advance to in this batch. Workspace pins and `Cargo.lock` synced with
+  versions: `aster_forge_mail` `0.1.0-alpha.4` → `0.1.0-alpha.5`,
+  `aster_forge_metrics` `0.1.0-alpha.5` → `0.1.0-alpha.6` and
+  `aster_forge_observability` `0.1.0-alpha.5` → `0.1.0-alpha.6`. The lease
+  changes in `aster_forge_db`, `aster_forge_audit`, `aster_forge_tasks`,
+  `aster_forge_middleware`, `aster_forge_cache` and `aster_forge_auth` ship in
+  the alpha.7 / alpha.7 / alpha.5 / alpha.7 / alpha.5 / alpha.6 versions those
+  crates already advance to in this batch. Workspace pins and `Cargo.lock` synced with
   `forge-release sync`.
 - **Dependencies** — Update `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620,
   AVX-512 backend scalar multiplication bug, reached through
