@@ -6,10 +6,10 @@ use tokio::time::Instant;
 
 /// Polls `check` until it returns `true` or `timeout` elapses.
 ///
-/// Returns whether the condition was observed before the deadline. A check is only started and
-/// only polled before the deadline: when the deadline and the check become ready together, the
-/// deadline wins and the check is dropped without being polled again, and a success observed at
-/// or after the deadline does not count. Cancellation happens at await points, so a check that
+/// Returns whether the condition was observed before the deadline. A check is only started
+/// before the deadline, and when the deadline and the check become ready together the deadline
+/// wins and the check is dropped. A thread preempted right before the deadline can still poll
+/// a check once after it; any result observed at or after the deadline does not count. Cancellation happens at await points, so a check that
 /// blocks the thread instead of yielding (for example `std::thread::sleep` or blocking I/O)
 /// still delays the return until it yields; its late result is then discarded.
 pub async fn wait_until<F, Fut>(timeout: Duration, interval: Duration, mut check: F) -> bool
@@ -26,8 +26,8 @@ where
 }
 
 /// Polls `attempt` until it yields a value or `timeout` elapses, under the same deadline
-/// rules as [`wait_until`]: attempts start and are polled only before the deadline, and a
-/// value observed at or after the deadline is discarded.
+/// rules as [`wait_until`]: attempts start only before the deadline, at most one late poll can
+/// happen after a preemption, and a value observed at or after the deadline is discarded.
 pub(crate) async fn wait_for<T, F, Fut>(
     timeout: Duration,
     interval: Duration,
@@ -81,21 +81,37 @@ mod tests {
         assert!(attempts.load(Ordering::SeqCst) >= 3);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn wait_until_cancels_a_check_still_pending_at_the_deadline() {
-        let started = std::time::Instant::now();
-        let ready = wait_until(
-            Duration::from_millis(50),
-            Duration::from_millis(5),
-            || async {
+        /// Records that the pending check was dropped (cancelled).
+        struct Dropped(Arc<AtomicUsize>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let started = tokio::time::Instant::now();
+        let ready = wait_until(Duration::from_millis(50), Duration::from_millis(5), || {
+            let guard = Dropped(dropped.clone());
+            async move {
+                let _guard = guard;
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 true
-            },
-        )
+            }
+        })
         .await;
 
         assert!(!ready, "a late success must not count");
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the pending check was cancelled"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the deadline, not the check, ended the wait"
+        );
     }
 
     #[tokio::test]

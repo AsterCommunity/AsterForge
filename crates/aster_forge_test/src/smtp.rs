@@ -178,10 +178,34 @@ fn smtp_greets_within(address: SocketAddr, total: Duration) -> bool {
     let Ok(mut stream) = TcpStream::connect_timeout(&address, budget) else {
         return false;
     };
+    smtp_exchange(&mut stream, &remaining)
+}
+
+/// A byte stream whose blocking reads and writes can be bounded, as a socket's can.
+trait BoundedStream: Read + Write {
+    fn bound_reads(&mut self, timeout: Duration) -> std::io::Result<()>;
+    fn bound_writes(&mut self, timeout: Duration) -> std::io::Result<()>;
+}
+
+impl BoundedStream for TcpStream {
+    fn bound_reads(&mut self, timeout: Duration) -> std::io::Result<()> {
+        self.set_read_timeout(Some(timeout))
+    }
+
+    fn bound_writes(&mut self, timeout: Duration) -> std::io::Result<()> {
+        self.set_write_timeout(Some(timeout))
+    }
+}
+
+/// The greeting and `QUIT` exchange of [`smtp_greets_within`] over an open stream.
+fn smtp_exchange(
+    stream: &mut impl BoundedStream,
+    remaining: &impl Fn() -> Option<Duration>,
+) -> bool {
     let mut pending = Vec::new();
-    let reply = |stream: &mut TcpStream, pending: &mut Vec<u8>, code: &str| {
+    let reply = |stream: &mut _, pending: &mut Vec<u8>, code: &str| {
         for _ in 0..MAX_REPLY_LINES {
-            let Some(line) = read_reply_line(stream, pending, &remaining) else {
+            let Some(line) = read_reply_line(stream, pending, remaining) else {
                 return false;
             };
             match smtp_reply_line(&line, code) {
@@ -194,15 +218,15 @@ fn smtp_greets_within(address: SocketAddr, total: Duration) -> bool {
     };
     // Bytes already buffered after the greeting were sent before `QUIT`: they cannot be its
     // answer, so a server that does not wait for the command fails the probe.
-    if !reply(&mut stream, &mut pending, "220") || !pending.is_empty() {
+    if !reply(stream, &mut pending, "220") || !pending.is_empty() {
         return false;
     }
     let Some(budget) = remaining() else {
         return false;
     };
-    stream.set_write_timeout(Some(budget)).is_ok()
+    stream.bound_writes(budget).is_ok()
         && stream.write_all(b"QUIT\r\n").is_ok()
-        && reply(&mut stream, &mut pending, "221")
+        && reply(stream, &mut pending, "221")
 }
 
 /// Maximum continuation lines accepted in one reply.
@@ -212,7 +236,7 @@ const MAX_REPLY_LINE_BYTES: usize = 512;
 
 /// Reads one CRLF- or LF-terminated line, bounding every socket read by the remaining budget.
 fn read_reply_line(
-    stream: &mut TcpStream,
+    stream: &mut impl BoundedStream,
     pending: &mut Vec<u8>,
     remaining: &impl Fn() -> Option<Duration>,
 ) -> Option<String> {
@@ -228,7 +252,7 @@ fn read_reply_line(
         if pending.len() >= MAX_REPLY_LINE_BYTES {
             return None;
         }
-        stream.set_read_timeout(Some(remaining()?)).ok()?;
+        stream.bound_reads(remaining()?).ok()?;
         let mut chunk = [0_u8; 256];
         match stream.read(&mut chunk) {
             Ok(0) | Err(_) => return None,
@@ -288,14 +312,63 @@ mod tests {
         assert!(smtp_greets_within(address, Duration::from_secs(2)));
     }
 
+    /// A scripted server: each read returns the next chunk, and chunks after the first are
+    /// only available once `QUIT` was written (reads time out before that).
+    struct Scripted {
+        chunks: std::collections::VecDeque<&'static [u8]>,
+        written: Vec<u8>,
+        first: bool,
+    }
+
+    impl Read for Scripted {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if !self.first && self.written != b"QUIT\r\n" {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            self.first = false;
+            let chunk = self.chunks.pop_front().unwrap_or_default();
+            buffer[..chunk.len()].copy_from_slice(chunk);
+            Ok(chunk.len())
+        }
+    }
+
+    impl Write for Scripted {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.written.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl super::BoundedStream for Scripted {
+        fn bound_reads(&mut self, _: Duration) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn bound_writes(&mut self, _: Duration) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn exchange(chunks: &[&'static [u8]]) -> bool {
+        let mut server = Scripted {
+            chunks: chunks.iter().copied().collect(),
+            written: Vec::new(),
+            first: true,
+        };
+        super::smtp_exchange(&mut server, &|| Some(Duration::from_secs(1)))
+    }
+
     #[test]
     fn smtp_probe_rejects_a_221_sent_before_quit() {
-        let address = fake_server(|mut stream| {
-            stream.write_all(b"220 ready\r\n221 bye\r\n").unwrap();
-            let mut quit = [0_u8; 6];
-            let _ = stream.read_exact(&mut quit);
-        });
-        assert!(!smtp_greets_within(address, Duration::from_secs(2)));
+        assert!(exchange(&[b"220 ready\r\n", b"221 bye\r\n"]));
+        assert!(
+            !exchange(&[b"220 ready\r\n221 bye\r\n"]),
+            "a 221 buffered with the greeting is not an answer to QUIT"
+        );
     }
 
     #[test]

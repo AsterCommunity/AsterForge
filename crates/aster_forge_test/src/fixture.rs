@@ -492,6 +492,10 @@ where
         spec.fingerprint, BUILDING_FINGERPRINT,
         "{BUILDING_FINGERPRINT:?} is reserved for in-progress fixture builds"
     );
+    assert_ne!(
+        spec.fingerprint, SHARED_DATABASE_FINGERPRINT,
+        "{SHARED_DATABASE_FINGERPRINT:?} is reserved for plain shared databases"
+    );
     let expected = SuiteFixtureState::new(
         spec.fixture,
         spec.container_identity,
@@ -500,7 +504,18 @@ where
         spec.producer_version,
     );
     let mut owned_on_this_server = false;
-    if let Some(state) = lock.load() {
+    let mut recorded = lock.load();
+    // A plain shared database's record whose database is confirmed gone (dropped outside
+    // Forge) is stale; anything else, including an unverifiable state, stays a conflict.
+    if let (Some(state), Some(exists)) = (&recorded, reservation)
+        && state.fingerprint() == SHARED_DATABASE_FINGERPRINT
+        && state.container_identity() == spec.container_identity
+        && matches!(exists(spec.resource.to_owned()).await, Ok(false))
+    {
+        lock.clear();
+        recorded = None;
+    }
+    if let Some(state) = recorded {
         owned_on_this_server = state.container_identity() == spec.container_identity;
         // Ownership only binds within one server instance: state left by a replaced container
         // describes a database that no longer exists.
@@ -658,6 +673,33 @@ pub(crate) async fn lock_server_resource(
     resource: &str,
 ) -> SuiteFixtureLock {
     acquire_server_resource(&server_lock_suite(suite), server, resource).await
+}
+
+/// Fingerprint of a plain shared database's ownership record.
+const SHARED_DATABASE_FINGERPRINT: &str = "aster-forge-test:shared-database";
+
+/// Ownership record of a plain shared database, so only its suite may drop it by name.
+///
+/// The owner `<suite>/@shared-database` cannot collide with a fixture: fixture names never
+/// contain `@`.
+#[cfg(any(
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+pub(crate) fn shared_database_record(
+    suite: &TestContainerSuite,
+    container_identity: &str,
+    name: &str,
+) -> SuiteFixtureState {
+    SuiteFixtureState::new(
+        format!("{}/@shared-database", suite.name()),
+        container_identity,
+        SHARED_DATABASE_FINGERPRINT,
+        name,
+        "shared-database",
+    )
 }
 
 /// Suite directory holding every server's name locks and ownership records.

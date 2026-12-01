@@ -298,8 +298,16 @@ impl PostgresTestContainer {
                 panic!("could not verify whether PostgreSQL test database {name} exists: {error}")
             }
         }
-        self.create_database_inner(name, None, DatabaseOwnership::Shared)
-            .await
+        let database = self
+            .create_database_inner(name, None, DatabaseOwnership::Shared)
+            .await;
+        // Record the owning suite, so another suite cannot drop this database by name.
+        record.publish(&crate::fixture::shared_database_record(
+            &self.suite,
+            self.container_identity(),
+            name,
+        ));
+        database
     }
 
     /// Drops a suite-scoped fixture database and unregisters it.
@@ -312,16 +320,16 @@ impl PostgresTestContainer {
         // Revoke the name's fixture ownership in the same lock, so a stale record can never
         // later authorize dropping a different database created under this name.
         let record = crate::fixture::lock_server_resource(&self.suite, &self.server, name).await;
-        // A fixture of another suite on this server owns the name: dropping it would pull the
-        // template out from under that suite's running tests.
+        // Another suite on this server owns the name (a fixture template or a plain shared
+        // database): dropping it would pull it out from under that suite's running tests.
         let own_prefix = format!("{}/", self.suite.name());
         if let Some(owner) = record.load().filter(|state| {
             state.container_identity() == self.container_identity()
                 && !state.fixture().starts_with(&own_prefix)
         }) {
             panic!(
-                "shared PostgreSQL test database {name} is owned by fixture {:?} of another suite; \
-                 only that suite may drop it",
+                "shared PostgreSQL test database {name} is owned by {:?} of another suite; only that \
+                 suite may drop it",
                 owner.fixture()
             );
         }

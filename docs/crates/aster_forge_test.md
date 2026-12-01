@@ -155,20 +155,20 @@ Docker label 创建后不可修改，所以“最后使用时间”不写在 lab
 启动共享容器时，进程异步获取该槽位的独占文件锁（非阻塞尝试 + 等待，不会在 current-thread runtime 上死锁），并在持锁期间：
 
 1. **回收**（同一槽位每 60 秒最多扫描一次）：按 label `managed=true`、`repository`、`backend`、`owner-uid`、`state-dir` 列出容器，只能看到同一 repository、同一后端、同一用户由本机制创建的容器。对每个共享候选容器以**非阻塞**方式获取其槽位锁；拿不到说明另一进程正在启动或检查它，跳过；状态文件损坏的共享候选也跳过。独占容器没有槽位与锁，只按 label、存活的 owner PID 与空闲时间判断。登记的 PID 中只要有存活（或无法确认是否退出）的进程就保留。否则：
-   - 同一 checkout、`lifetime=shared` 且 fingerprint 不同：立即删除（契约已被替代）；
+   - 同一 checkout、同一 partition、`lifetime=shared` 且 fingerprint 不同：立即删除（契约已被替代）；其他 partition（例如同一 checkout 中另一个 suite 的 Mailpit）只按空闲阈值回收；
    - 最后使用时间（无状态时用容器创建时间）早于空闲阈值：删除。独占容器带 `owner-pid` label，所有者进程存活时同样受保护。阈值默认 24 小时，可用 `ASTER_TEST_CONTAINER_IDLE_TTL_SECS`（整数秒）调整，主要回收已不再运行测试的兄弟 worktree 与泄漏的独占容器。
 
    删除时连同匿名 volume 一起删除（`v=true`）；回收失败只记 `tracing` 警告，不让触发它的测试失败。
 2. **登记**：清理已退出的 PID。当前进程只在拿到健康端点后才登记并把 `last_used` 设为当前时间：启动中的进程由锁保护，持有端点的进程由 PID 记录保护。进程退出后 PID 在下一次读取时被惰性清理；仍存活的进程（包括长时间运行的 `cargo test`）一直保护该容器。状态文件无法解析时直接 panic 并给出路径，不用空状态覆盖它，以免丢失正在使用者的登记。
 3. **复用前健康检查**：按名称 inspect 当前 generation 的容器。同名容器若不带匹配的 `managed`、`repository`、`backend`、`owner-uid` label，则既不复用也不删除，直接报告冲突。
    - 不存在：创建。
-   - 未运行或缺少任一端口映射（例如 issue 中的 `PortNotExposed`）：没有存活（或无法确认）的登记进程时，按已核验的容器 ID 强制删除后重建，不再 panic；有登记进程时绝不删除，先原地 `docker start` 并等待端口与探针，恢复则复用，否则 panic 并列出这些 PID。
-   - 运行中且端口齐全：在 20 秒窗口内重复执行服务探针（PostgreSQL/MySQL 建连 + `SELECT 1`，Redis `PING`，Mailpit 完成 SMTP `220` 问候与 `QUIT`/`221` 交互并检查 HTTP API）。所有等待都受绝对截止时间约束：只在截止前发起检查，截止时仍未返回的探针会被取消；截止时或之后才观察到的成功不算数（`timeout_at` 会先轮询内部 future，所以由时钟判定）。通过则复用；不通过且没有其他存活进程登记时删除重建；有存活进程登记时（包括当前进程：它的较早句柄可能仍持有端点）panic 并列出这些 PID，绝不在正在使用者脚下删除容器。
+   - 未运行或缺少任一端口映射（例如 issue 中的 `PortNotExposed`）：没有存活（或无法确认）的登记进程时，按已核验的容器 ID 强制删除后重建，不再 panic；有登记进程时绝不删除：已停止的容器原地 `docker start`，仍在运行但缺少端口映射的容器原地 `docker restart`（会中断现有连接），然后等待端口与探针，恢复则复用，否则 panic 并列出这些 PID。
+   - 运行中且端口齐全：在 20 秒窗口内重复执行服务探针（PostgreSQL/MySQL 建连 + `SELECT 1`，Redis `PING`，Mailpit 完成 SMTP `220` 问候与 `QUIT`/`221` 交互并检查 HTTP API）。所有等待都受绝对截止时间约束：只在截止前发起检查，截止时仍未返回的探针会被取消；截止时或之后才观察到的成功不算数（`timeout_at` 会先轮询内部 future，所以由时钟判定）。线程在截止前一刻被抢占时，一次检查仍可能在截止后被轮询一次，其结果按上述规则丢弃；探针因此不应依赖“截止后绝不轮询”。通过则复用；不通过且没有其他存活进程登记时删除重建；有存活进程登记时（包括当前进程：它的较早句柄可能仍持有端点）panic 并列出这些 PID，绝不在正在使用者脚下删除容器。
 4. **创建**：直接通过 Docker API 以统一 label 和槽位名创建（镜像缺失时经 testcontainers 拉取），每个端口显式绑定到 `127.0.0.1` 上预留的固定 host 端口：testcontainers 会在所有网卡上发布端口，而这些容器（部分无认证）在测试退出后仍然存在。固定端口也让原地重启后端口不变。随后等待 Docker 发布端口，再在 3 分钟窗口内等待探针通过。创建与就绪都在锁内完成，所以其他进程只会看到已就绪的容器，旧实现中的“名称冲突重试”不再需要。
 
 `DOCKER_DEFAULT_PLATFORM`（按 testcontainers 规则读取，空白值视为未设置）同时用于本地镜像检查、拉取与创建，并计入 fingerprint：已缓存的其他架构镜像会被重新拉取，不同平台使用不同容器。生命周期使用的 Docker 客户端与 testcontainers 0.28 的连接规则一致：`DOCKER_HOST`，否则标准与 rootless Unix socket（`DOCKER_HOST` 设为空值时直接 panic：testcontainers 拉取镜像时会保留空值而失败，不能只在一端当作未设置）；`https` 使用 TLS，`tcp`/`http` 仅在 `DOCKER_TLS_VERIFY=1` 时使用 TLS（其他值为明文），证书来自 `DOCKER_CERT_PATH`。只支持与测试进程共享 loopback 的 daemon（Unix socket、named pipe，或 `localhost`/回环地址上的 `tcp`/`http`/`https`）：端口只发布在 daemon 的 `127.0.0.1`，探针连接测试进程的 `127.0.0.1`；`DOCKER_HOST` 指向其他主机时启动直接 panic 并说明原因，而不是等到 readiness 超时。支持的最低 Docker Engine 版本为 28.0.0：更早的版本不会阻止同一二层网络中的其他主机访问发布在 `127.0.0.1` 上的端口，而 Redis 与 Mailpit 测试容器不设认证，在旧版本上只应在可信网络中运行。`PostgresTestContainer::create_database_from_template()` 克隆时若模板仍有其他会话（例如并发的 fixture 探测），在 30 秒内重试（不取消进行中的语句），不嵌套持有两把库名锁。
 
-**名称 generation**：创建失败可能留下一个 `Created` 状态的半成品容器；Docker 还可能残留同名的孤儿网络 endpoint（`endpoint with name … already exists in network bridge`），只有重启 daemon 才能清除，于是同名重建永远失败。因此创建失败时会删除半成品容器，把槽位状态中的 generation 加一并在持锁状态下保存，然后以 `{slot}-g{generation}` 重新创建，单次启动最多尝试 3 个名称。generation 记录在共享状态中，所有并发进程看到同一个当前名称；回收时也保留 generation，避免重新撞上旧名称。回收扫描遇到本槽位中非当前 generation 的容器（创建失败且清理也失败的遗留）时，在持有本槽位锁的情况下直接删除，不改动当前 generation 的登记。创建失败后的清理只按容器 ID 删除，并先核对 managed/仓库/后端/UID 与 `slot`（独占容器为 `owner-pid`）label，名称冲突的外来容器不受影响。
+**名称 generation**：创建失败可能留下一个 `Created` 状态的半成品容器；Docker 还可能残留同名的孤儿网络 endpoint（`endpoint with name … already exists in network bridge`），只有重启 daemon 才能清除，于是同名重建永远失败。因此创建失败时会删除半成品容器，把槽位状态中的 generation 加一并在持锁状态下保存，然后以 `{slot}-g{generation}` 重新创建，单次启动最多尝试 3 个名称。generation 记录在共享状态中，所有并发进程看到同一个当前名称；回收时也保留 generation，避免重新撞上旧名称。回收扫描遇到本槽位中 generation **严格小于**状态所记录 generation 的容器（创建失败且清理也失败的遗留）时，在持有本槽位锁的情况下直接删除，不改动当前 generation 的登记；更新的 generation 或缺少 generation label 的容器不走这条删除路径（状态可能已过期），交给常规检查。创建失败后的清理只按容器 ID 删除，并先核对 managed/仓库/后端/UID 与 `slot`（独占容器为 `owner-pid`）label，名称冲突的外来容器不受影响。
 
 ### 统一 label 与手动清理
 
@@ -198,10 +198,11 @@ label 统一放在 `com.astercosm.forge.test.` 前缀下：按 Docker 的反向�
 docker rm -fv $(docker ps -aq --filter label=com.astercosm.forge.test.managed=true)
 ```
 
-只清理某个仓库（含其全部 worktree）时追加 `--filter label=com.astercosm.forge.test.repository=<hash>`；先用 `docker ps -a --filter label=com.astercosm.forge.test.managed=true --format '{{.Names}} {{.Label "com.astercosm.forge.test.repository"}} {{.Label "com.astercosm.forge.test.checkout-path"}}'` 查出哈希。不要按 `repository-name` 过滤：同名目录的两个独立 clone 会被一起删除。`0.1.0-alpha.6` 之前版本创建的 `aster-test-*` 容器没有这些 label，自动回收不会触碰它们。新版本容器也以 `aster-test-` 开头，所以不能只按名称删除；确认没有旧版本测试在运行后，只删除名称匹配且**没有** `managed` label 的容器：
+只清理某个仓库（含其全部 worktree）时追加 `--filter label=com.astercosm.forge.test.repository=<hash>`；先用 `docker ps -a --filter label=com.astercosm.forge.test.managed=true --format '{{.Names}} {{.Label "com.astercosm.forge.test.repository"}} {{.Label "com.astercosm.forge.test.checkout-path"}}'` 查出哈希。不要按 `repository-name` 过滤：同名目录的两个独立 clone 会被一起删除。`0.1.0-alpha.6` 之前版本创建的 `aster-test-*` 容器没有这些 label，自动回收不会触碰它们。名称前缀不能证明归属：新版本容器也以 `aster-test-` 开头，本机其他工具也可能使用这个前缀。因此只列出候选，确认没有旧版本测试在运行、并逐个核实归属（镜像、创建时间、端口）后，再按确认过的 ID 删除：
 
 ```bash
-docker ps -a --filter name=^aster-test- --format '{{.ID}} {{.Label "com.astercosm.forge.test.managed"}}' | awk '$2 == "" {print $1}' | xargs docker rm -fv
+docker ps -a --filter name=^aster-test- --format '{{.ID}} {{.Names}} {{.Image}} {{.CreatedAt}} {{.Label "com.astercosm.forge.test.managed"}}' | awk '$NF != "true"'
+docker rm -fv <已确认的容器 ID>
 ```
 
 ## 状态机与错误边界
@@ -213,7 +214,7 @@ docker ps -a --filter name=^aster-test- --format '{{.ID}} {{.Label "com.astercos
 - `ContainerLease`：Drop 时 prune 已退出进程的条目。测试进程异常退出时，下一次运行的 `start()` 也会 prune，孤儿资源最终会被回收。
 - nextest 子进程按 `NEXTEST_RUN_ID` 登记 execution ownership。PostgreSQL 在同一 run 内滚动回收已退出进程的隔离库，保留仍存活进程和 suite-scoped template；MySQL 继续延迟保留同一 run 的资源，避免建 schema 时持续 drop 前序 schema，并在下一次 run 统一回收。
 - `SuiteFixtureLock` / `SuiteFixtureState`：用于跨 nextest 进程复用产品拥有的迁移 template 或 schema snapshot。它保存 fixture/backend identity、container identity、migration/schema fingerprint、resource 和 producer version，并以临时文件 + rename 发布完整状态；产品在持锁期间验证或重建 fixture。
-- fixture lock/state 文件与容器状态一样包含 checkout 哈希；同一 workspace 的不同 package 共享 fixture 状态（它们共享服务器），并行 worktree 不会争抢或覆盖彼此的 template metadata。
+- fixture lock/state 文件与容器状态一样包含 checkout 哈希；同一 workspace 的不同 package 共享服务器，但只有使用同一 suite 名（因而同一状态目录）时才共享 `SuiteFixtureLock` 的 fixture 状态；并行 worktree 不会争抢或覆盖彼此的 template metadata。
 - 独占服务器的登记也按实例划分（`postgres-dedicated-{容器 ID 前 12 位}`），两台独占服务器上的同名库互不注销。
 - 共享 PostgreSQL / MySQL 的进程登记按容器实例划分（服务键为 `postgres-{容器 ID 前 12 位}` / `mysql-{…}`）：容器被替换后，旧实例上登记的库随旧容器一起消失，绝不会在新实例上被当作孤儿删除。
 - PostgreSQL per-test 库建成后按创建进程在登记中记下其 OID；建库后无法读取 OID 时，在仍持有该库名锁的情况下立即删除该库并撤销登记再 panic（删除失败则保留登记并记录 warn），不会留下没有 OID、永远无人清理的库。孤儿清理在同一把登记锁内连同库名取走已退出进程记录的 OID（之后不再按库名重读，同一 suite 的存活进程以同名新建并登记也不会改变它），再在该库名的物理锁内核对当前 OID：只有仍是已退出进程创建的那个实例才 `DROP`；名称已被其他 suite 删除重建（OID 不同）或没有记录 OID（建库后、记录前崩溃）时只解除旧登记，宁可遗留也不删别人的库。
@@ -250,7 +251,7 @@ process.assert_running();
 ## 测试要求
 
 - crate 自身的单元测试覆盖状态机（注册、prune、锁文件 JSON round-trip、lease 清理）、进程存活三态、`wait_until`（含截止时取消）和生命周期决策（fingerprint 替代、空闲阈值、存活进程与独占容器所有者保护、TTL 解析、partition 槽位）。
-- Docker 测试只使用随机 repository/checkout id，label 范围的扫描和清理只能看到测试自己创建的容器：覆盖已停止容器重建、无端口映射容器重建、创建失败后切换 generation 并清理半成品容器、回收被替代/空闲容器同时保留被存活进程或锁保护的容器、跨仓库不回收。
+- 回收与健康检查专项 Docker 测试只使用随机 repository/checkout id，label 范围的扫描和清理只能看到测试自己创建的容器（PostgreSQL、Redis、SMTP 公开 API 的普通集成测试使用 `TestContainerSuite::new` 与真实 checkout，会复用该 checkout 的共享容器）：覆盖已停止容器重建、无端口映射容器重建、创建失败后切换 generation 并清理半成品容器、回收被替代/空闲容器同时保留被存活进程或锁保护的容器、跨仓库不回收。
 - 消费方 crate 负责自己服务语义的集成测试，参考 `aster_forge_cache/tests/redis_container.rs`。
 
 ## 参考项目

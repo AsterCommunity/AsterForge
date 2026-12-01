@@ -49,6 +49,7 @@ tracing = { workspace = true, features = ["std"], optional = true }
 
 [dev-dependencies]
 futures.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 url.workspace = true
 
 [lints]

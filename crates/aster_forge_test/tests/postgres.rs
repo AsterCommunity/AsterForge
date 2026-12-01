@@ -409,7 +409,7 @@ async fn template_build_refuses_a_database_created_without_fixture_state() {
         .or_else(|| payload.downcast_ref::<&str>().copied())
         .unwrap_or_default();
     assert!(
-        message.contains("without fixture ownership state"),
+        message.contains("without fixture ownership state") || message.contains("@shared-database"),
         "the refusal must come from the ownership check, got: {message}"
     );
     assert!(
@@ -459,7 +459,7 @@ async fn dropping_a_template_revokes_its_ownership() {
         .or_else(|| refusal.downcast_ref::<&str>().copied())
         .unwrap_or_default();
     assert!(
-        message.contains("without fixture ownership state"),
+        message.contains("without fixture ownership state") || message.contains("@shared-database"),
         "the refusal must come from the ownership check, got: {message}"
     );
     // The very same database survived, not a same-name replacement.
@@ -518,11 +518,46 @@ async fn plain_create_voids_a_stale_record_only_for_an_absent_name() {
         .unwrap();
     admin.close().await.unwrap();
     let plain = other.create_shared_database(&resource).await;
+    let plain_oid = database_oid(other.admin_url(), &resource).await;
     let rebuild =
         std::panic::AssertUnwindSafe(owner.ensure_schema_template(spec("schema-v2"), |_| async {}));
-    assert!(futures::FutureExt::catch_unwind(rebuild).await.is_err());
-    assert!(database_exists(other.admin_url(), &resource).await);
+    let reason = futures::FutureExt::catch_unwind(rebuild)
+        .await
+        .err()
+        .and_then(|panic| panic.downcast::<String>().ok())
+        .expect("the old owner's rebuild must be refused");
+    assert!(reason.contains(&resource), "{reason}");
+    assert_eq!(
+        database_oid(other.admin_url(), &resource).await,
+        plain_oid,
+        "the refused rebuild left the plain database untouched"
+    );
     plain.cleanup().await;
+}
+
+#[tokio::test]
+async fn another_suite_cannot_drop_a_plain_shared_database() {
+    let owner =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-plain-owner")).await;
+    let other =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-plain-other")).await;
+    let resource = unique_database_name("plain_shared");
+    let _database = owner.create_shared_database(&resource).await;
+    let before = database_oid(owner.admin_url(), &resource).await;
+
+    let refused = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+        other.drop_shared_database(&resource),
+    ))
+    .await;
+    let reason = refused
+        .err()
+        .and_then(|panic| panic.downcast::<String>().ok())
+        .expect("another suite's drop must panic");
+    assert!(reason.contains("another suite"), "{reason}");
+    assert_eq!(database_oid(owner.admin_url(), &resource).await, before);
+
+    owner.drop_shared_database(&resource).await;
+    assert!(!database_exists(owner.admin_url(), &resource).await);
 }
 
 #[tokio::test]
@@ -678,8 +713,9 @@ async fn a_clone_waits_for_a_brief_session_on_its_template() {
             |_| async {},
         )
         .await;
-    // Another session (like a concurrent fixture probe) holds the template for longer than the
-    // five seconds PostgreSQL itself waits before refusing the copy.
+    // Another session (like a concurrent fixture probe) holds the template until the first
+    // clone attempt has been running longer than the five seconds PostgreSQL itself waits
+    // before refusing the copy, so that attempt fails and only Forge's retry can succeed.
     let probe_url = container
         .admin_url()
         .rsplit_once('/')
@@ -687,13 +723,37 @@ async fn a_clone_waits_for_a_brief_session_on_its_template() {
         .unwrap();
     let probe = sea_orm::Database::connect(&probe_url).await.unwrap();
     probe.execute_unprepared("SELECT 1").await.unwrap();
+    let clone_name = unique_database_name("busy_clone");
+    let admin_url = container.admin_url().to_owned();
+    let watched = clone_name.clone();
     let release = tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(7)).await;
+        let admin = sea_orm::Database::connect(&admin_url).await.unwrap();
+        let started = format!(
+            "SELECT 1 FROM pg_stat_activity WHERE state = 'active' \
+             AND query LIKE 'CREATE DATABASE%{watched}%'"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_mins(1);
+        loop {
+            let running = admin
+                .query_one_raw(Statement::from_string(DbBackend::Postgres, started.clone()))
+                .await
+                .unwrap();
+            if running.is_some() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the clone never started"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        admin.close().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
         probe.close().await.unwrap();
     });
 
     let clone = container
-        .create_database_from_template(&unique_database_name("busy_clone"), &template)
+        .create_database_from_template(&clone_name, &template)
         .await;
     release.await.unwrap();
     clone.cleanup().await;
