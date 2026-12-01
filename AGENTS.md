@@ -136,6 +136,17 @@ When code and documentation disagree, determine whether the code is wrong or the
 - Prefer `thiserror` for error types and expose classifications that product layers can map. Do not hard-code product-facing text in Forge.
 - Test code may be more direct, but it must not hide real boundary problems.
 
+## Enforcement Order: Compiler First, Then Clippy
+
+When a rule can be enforced mechanically, enforce it at the strongest layer that can express it. Don't stop at documentation or review:
+
+1. **Compiler.** Types and ownership (make the wrong state unrepresentable: newtypes, private constructors, typestate, `#[must_use]`, sealed traits, exhaustive matches), `cfg` plus `compile_error!`, and `build.rs` checks of features and profiles. Example: `aster_forge_db` refuses to build a release profile with `test-support` enabled.
+2. **Clippy** for what the compiler can't express: the shared `disallowed-methods` contract (managed by aster-automation), plus workspace lints set to `deny`. Exceptions only via `#[expect(..., reason = "...")]`.
+3. **CI guards** for what needs the whole repository or the dependency graph: aster-automation's repository contract (workflow and Gate drift, message-classification guard, test-only feature guard) and repo scripts.
+4. **Documentation and review** only for what no tool can check. Say so explicitly when a rule is documentation-only.
+
+When review finds a bug class twice, add the mechanical check at the highest layer that can catch it in the same change set (or open an issue for it), rather than only fixing the instance.
+
 ## Designing Mechanisms and Missing Primitives
 
 The costliest review cycles in Forge came from first designs built on a primitive too weak for the job. Login backoff (#126) emulated an atomic counter with `set_if_absent` twice, and each version had a correctness hole that only review found; adding `increment` to `aster_forge_cache` removed the whole class. Before implementing a mechanism that shares state across tasks, processes or nodes, do the following:
