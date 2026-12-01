@@ -217,14 +217,23 @@ async fn a_template_is_built_once_rebuilt_on_change_and_retired_on_rename() {
     );
     assert!(exists(&container, &new).await);
 
+    let broken = unique("broken");
     let failure = panics_with(container.ensure_schema_template(
-        spec("broken", &unique("broken"), "v1"),
+        spec("broken", &broken, "v1"),
         |_| async {
             panic!("migration failed");
         },
     ))
     .await;
     assert!(failure.contains("migration failed"), "{failure}");
+    assert!(
+        !exists(&container, &broken).await,
+        "no half-built template is left"
+    );
+    assert!(
+        !registered(&container, &broken).await,
+        "no registry row is left"
+    );
     container.drop_shared_database(&new).await;
 }
 

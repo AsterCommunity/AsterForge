@@ -627,7 +627,9 @@ impl Registry {
     ///
     /// # Panics
     ///
-    /// Panics when the drop fails; the row goes back to this process, so calling again retries.
+    /// Panics when the drop fails (the row goes back to this process, so calling again
+    /// retries), or when another live operation is dropping it right now (so the caller does
+    /// not record a cleanup that has not happened).
     pub(crate) async fn drop_held(&self, name: &str, instance: &str) {
         let operation = Operation::start();
         let Some(record) = self
@@ -644,6 +646,11 @@ impl Registry {
             Some(holder) if holder_belongs_to_this_process(holder) && !holder_alive(holder) => {
                 Some(holder.to_owned())
             }
+            Some(holder) if holder_alive(holder) => panic!(
+                "{} test database {name} is being dropped by another operation ({holder}); \
+                 retry its cleanup",
+                self.service()
+            ),
             _ => return,
         };
         if self

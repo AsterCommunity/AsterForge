@@ -493,16 +493,16 @@ async fn a_clone_waits_for_its_template_to_finish_building() {
     let suite = TestContainerSuite::new(&run_suite("forge-test-pg-clone-waits"));
     let container = PostgresTestContainer::start(&suite).await;
     let resource = unique("slow_template");
+    let template_url = url_of(&container, &resource);
     let (building_tx, building_rx) = tokio::sync::oneshot::channel();
     let build =
         container.ensure_schema_template(spec("slow", &resource, "v1"), |connection| async move {
+            // No session on the template while the clone waits: only the registry's wait,
+            // not the retry on a busy template, can keep the clone from copying it empty.
+            connection.close().await.unwrap();
             building_tx.send(()).unwrap();
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            connection
-                .execute_unprepared("CREATE TABLE built (id INT)")
-                .await
-                .unwrap();
-            connection.close().await.unwrap();
+            sql(&template_url, "CREATE TABLE built (id INT)").await;
         });
     let clone = async {
         building_rx.await.unwrap();

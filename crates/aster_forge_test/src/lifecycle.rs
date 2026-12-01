@@ -501,7 +501,10 @@ where
             &docker,
             checkout,
             spec,
-            (&slot, state.generation),
+            ScanScope::Slot {
+                slot: &slot,
+                generation: state.generation,
+            },
             now,
             idle_ttl,
             crate::lease::is_alive,
@@ -637,12 +640,12 @@ where
         first
     };
     if first_for_backend {
-        // No slot of its own: every shared candidate is still judged under its own lock.
+        // Dedicated orphans only; shared containers are judged by shared starts.
         reclaim_stale(
             &docker,
             checkout,
             spec,
-            ("", 0),
+            ScanScope::DedicatedOnly,
             unix_now(),
             idle_ttl(),
             crate::lease::is_alive,
@@ -1329,6 +1332,28 @@ fn reclaim_reason(
     (idle_secs >= idle_ttl.as_secs()).then_some(ReclaimReason::Idle { idle_secs })
 }
 
+/// What a reclamation scan judges.
+#[derive(Debug, Clone, Copy)]
+enum ScanScope<'a> {
+    /// A shared start, holding the lock of its own slot at `generation`.
+    Slot { slot: &'a str, generation: u32 },
+    /// A dedicated start: only dedicated orphans. Its spec says nothing about which shared
+    /// contract is current (an authenticated Redis has another fingerprint than the shared
+    /// one), so it must never supersede a shared container.
+    #[cfg_attr(
+        not(any(
+            feature = "redis",
+            feature = "redis-native-tls",
+            feature = "postgres",
+            feature = "postgres-native-tls",
+            feature = "mysql",
+            feature = "mysql-native-tls"
+        )),
+        expect(dead_code, reason = "only dedicated starts scan this way")
+    )]
+    DedicatedOnly,
+}
+
 /// Removes stale containers of this repository, backend, and user.
 ///
 /// The scan is scoped by labels, so it only sees containers created by this lifecycle. Failures
@@ -1337,11 +1362,15 @@ async fn reclaim_stale(
     docker: &Docker,
     checkout: &CheckoutIdentity,
     spec: &ContainerSpec,
-    (own_slot, own_generation): (&str, u32),
+    scope: ScanScope<'_>,
     now: u64,
     idle_ttl: Duration,
     is_alive: impl Fn(&str) -> bool + Copy,
 ) {
+    let (own_slot, own_generation, dedicated_only) = match scope {
+        ScanScope::Slot { slot, generation } => (slot, generation, false),
+        ScanScope::DedicatedOnly => ("", 0, true),
+    };
     let filters = HashMap::from([(
         "label",
         vec![
@@ -1376,6 +1405,9 @@ async fn reclaim_stale(
         )
     };
     for candidate in containers.into_iter().filter_map(Candidate::from_summary) {
+        if dedicated_only && candidate.lifetime.as_deref() != Some("dedicated") {
+            continue;
+        }
         if candidate.slot == own_slot {
             // The caller holds this slot's lock. Only a generation strictly older than the one
             // the state records is provably abandoned (a failed create whose cleanup failed).
@@ -2790,7 +2822,7 @@ mod docker_tests {
     }
 
     #[tokio::test]
-    async fn a_dedicated_container_is_reclaimed_once_its_owner_is_gone() {
+    async fn a_dedicated_start_reclaims_only_dedicated_orphans_of_gone_owners() {
         let repository = unique_id();
         let cleanup = RepositoryCleanup::new(&[&repository]);
         let checkout = Arc::new(CheckoutIdentity::for_test(&repository, &unique_id()));
@@ -2812,12 +2844,21 @@ mod docker_tests {
             false,
         )
         .await;
+        // An unused shared container of this checkout under another contract: a shared start
+        // would supersede it, a dedicated start must not judge it at all.
+        let mut shared_labels = super::labels(&checkout, &redis_spec(), super::Lifetime::Shared);
+        for (key, value) in &mut shared_labels {
+            if key == super::LABEL_FINGERPRINT {
+                *value = "0000000000000000".to_owned();
+            }
+        }
+        let superseded = plant(&format!("{prefix}-shared-old"), &shared_labels, false).await;
 
         super::reclaim_stale(
             &docker_client(),
             &checkout,
             &redis_spec(),
-            ("aster-test-no-such-slot", 0),
+            super::ScanScope::DedicatedOnly,
             unix_now(),
             super::DEFAULT_IDLE_TTL,
             crate::lease::is_alive,
@@ -2830,6 +2871,10 @@ mod docker_tests {
             "live owner"
         );
         assert_eq!(container_id(&orphan).await, None, "gone owner");
+        assert!(
+            container_id(&superseded).await.is_some(),
+            "a dedicated start never supersedes a shared container"
+        );
         drop(cleanup);
     }
 
