@@ -8,6 +8,7 @@ on:
       - '.github/aster-automation.json'
       - 'clippy.toml'
       - 'Cargo.lock'
+      - '**/Cargo.toml'
       - 'crates/**/src/**/*.rs'
       - 'templates/**/*.rs'
       - 'tools/**/*.rs'
@@ -18,6 +19,7 @@ on:
       - '.github/aster-automation.json'
       - 'clippy.toml'
       - 'Cargo.lock'
+      - '**/Cargo.toml'
       - 'crates/**/src/**/*.rs'
       - 'templates/**/*.rs'
       - 'tools/**/*.rs'
@@ -44,13 +46,13 @@ jobs:
           node-version: 26
 
       - name: Validate repository automation configuration
-        uses: AsterCommunity/aster-automation@88967267bfc8b0663b0fe92a424a6245f78c8fe0 # v0.1.0 candidate
+        uses: AsterCommunity/aster-automation@4bd1b94ab5e22b0179ad47f5ed873d0455c4b197 # v0.1.0 candidate
         with:
           mode: validate-config
           config-path: .github/aster-automation.json
 
       - name: Validate repository automation contract
-        uses: AsterCommunity/aster-automation@88967267bfc8b0663b0fe92a424a6245f78c8fe0 # v0.1.0 candidate
+        uses: AsterCommunity/aster-automation@4bd1b94ab5e22b0179ad47f5ed873d0455c4b197 # v0.1.0 candidate
         with:
           mode: validate-repository
           config-path: .github/aster-automation.json

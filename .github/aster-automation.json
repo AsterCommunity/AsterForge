@@ -221,6 +221,7 @@
         ".github/aster-automation.json",
         "clippy.toml",
         "Cargo.lock",
+        "**/Cargo.toml",
         "crates/**/src/**/*.rs",
         "templates/**/*.rs",
         "tools/**/*.rs"
@@ -322,6 +323,7 @@
       "tools/**/*.rs"
     ]
   },
+  "testOnlyFeatureGuard": {},
   "forgeAdoption": {
     "releasePlan": "release-plan.json",
     "changelog": "CHANGELOG.md",
