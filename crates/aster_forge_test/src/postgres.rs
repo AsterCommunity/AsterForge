@@ -310,6 +310,19 @@ impl PostgresTestContainer {
         // Revoke the name's fixture ownership in the same lock, so a stale record can never
         // later authorize dropping a different database created under this name.
         let record = crate::fixture::lock_server_resource(&self.suite, &self.server, name).await;
+        // A fixture of another suite on this server owns the name: dropping it would pull the
+        // template out from under that suite's running tests.
+        let own_prefix = format!("{}/", self.suite.name());
+        if let Some(owner) = record.load().filter(|state| {
+            state.container_identity() == self.container_identity()
+                && !state.fixture().starts_with(&own_prefix)
+        }) {
+            panic!(
+                "shared PostgreSQL test database {name} is owned by fixture {:?} of another suite; \
+                 only that suite may drop it",
+                owner.fixture()
+            );
+        }
         self.drop_shared_database_unlocked(name).await;
         record.clear();
     }
@@ -431,12 +444,20 @@ impl PostgresTestContainer {
 
         // Remember which database instance this handle created, so cleanup can never drop a
         // database another suite later created under the same name.
-        let oid = crate::database::postgres_database_oid(&self.admin_url, name)
-            .await
-            .unwrap_or_else(|error| {
+        // Every caller holds the name's server-resource lock, so the database under `name` is
+        // still the one just created. If it cannot be identified, drop it now: without an OID,
+        // no handle and no stale cleanup could ever remove it.
+        let oid = match crate::database::postgres_database_oid(&self.admin_url, name).await {
+            Ok(Some(oid)) => oid,
+            Ok(None) => {
+                self.abandon_created_database(name, ownership).await;
+                panic!("PostgreSQL test database {name} vanished after creation")
+            }
+            Err(error) => {
+                self.abandon_created_database(name, ownership).await;
                 panic!("failed to identify PostgreSQL test database {name}: {error}")
-            })
-            .unwrap_or_else(|| panic!("PostgreSQL test database {name} vanished after creation"));
+            }
+        };
         if matches!(ownership, DatabaseOwnership::Process) {
             // Stale cleanup after this process exits drops the name only while it still is
             // this instance. A crash before this point leaves the name without an instance,
@@ -458,6 +479,32 @@ impl PostgresTestContainer {
             cleaned: std::sync::atomic::AtomicBool::new(false),
             _server: self.server_container.clone(),
         }
+    }
+
+    /// Drops a database this call just created but could not hand out, and its registration.
+    ///
+    /// Callers hold the name's server-resource lock. A failed drop keeps the registration and
+    /// is logged; the caller panics either way.
+    async fn abandon_created_database(&self, name: &str, ownership: DatabaseOwnership) {
+        let admin = connect_with_retry(&self.admin_url, "PostgreSQL").await;
+        let dropped = admin
+            .execute_unprepared(&format!(
+                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+                quote_identifier(name)
+            ))
+            .await;
+        let _ = admin.close().await;
+        if let Err(error) = dropped {
+            tracing::warn!(database = %name, %error, "failed to drop an unidentified test database");
+            return;
+        }
+        let lock = ContainerStateLock::acquire(&self.suite, &self.service);
+        let mut state = lock.load();
+        match ownership {
+            DatabaseOwnership::Process => state.forget_resource(std::process::id(), name),
+            DatabaseOwnership::Shared => state.forget_shared_resource(name),
+        }
+        lock.save(&state);
     }
 
     /// Drops databases left by exited processes, but only the instances they created.
@@ -870,6 +917,32 @@ mod tests {
             state.live_resources().contains(&name.as_str()),
             "the live process keeps its registration"
         );
+    }
+
+    #[tokio::test]
+    async fn an_unidentifiable_new_database_is_dropped_and_unregistered() {
+        let suite = TestContainerSuite::new("forge-postgres-abandon");
+        let container = super::PostgresTestContainer::start(&suite).await;
+        let name = format!(
+            "forge_abandon_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let _created = container.create_database(&name).await;
+        container
+            .abandon_created_database(&name, super::DatabaseOwnership::Process)
+            .await;
+        assert_eq!(
+            crate::database::postgres_database_oid(container.admin_url(), &name)
+                .await
+                .unwrap(),
+            None
+        );
+        let state = crate::state::ContainerStateLock::acquire(&suite, &container.service).load();
+        assert!(!state.live_resources().contains(&name.as_str()));
     }
 
     #[tokio::test]

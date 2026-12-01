@@ -12,13 +12,15 @@
   Shared containers are created through the Docker API and publish only on
   `127.0.0.1`. A failed create removes the half-created container and moves to
   a new name generation recorded in shared state, so an orphan Docker network
-  endpoint cannot block recreation. Startup reclaims, under per-container
-  cross-process locks, two kinds of containers: those of the same checkout,
-  backend, and partition built from a superseded contract (immediately), and
-  those of any checkout of the same repository, backend, and user idle longer
-  than `ASTER_TEST_CONTAINER_IDLE_TTL_SECS` (default 24 hours), so idle
-  sibling worktrees lose their test data after the threshold. A live
-  registered process or a held lock always protects a container. Last use is
+  endpoint cannot block recreation. Startup reclaims two kinds of containers:
+  those of the same checkout, backend, and partition built from a superseded
+  contract (immediately), and those of any checkout of the same repository,
+  backend, and user idle longer than `ASTER_TEST_CONTAINER_IDLE_TTL_SECS`
+  (default 24 hours), so idle sibling worktrees lose their test data after the
+  threshold. Shared containers are reclaimed only while holding their slot's
+  cross-process lock, and a live registered process or a held lock protects
+  them; dedicated containers have no slot or lock and are protected by their
+  live owner PID. Last use is
   kept in a per-user sidecar state file because Docker labels are immutable.
   Every test container carries uniform `com.astercosm.forge.test.*` labels
   (a Forge-owned namespace, so cleanup selectors never match other tools'

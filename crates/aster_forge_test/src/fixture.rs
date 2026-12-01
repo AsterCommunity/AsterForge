@@ -1265,7 +1265,16 @@ mod tests {
         use futures::FutureExt;
         use std::sync::Mutex;
         let suite = TestContainerSuite::new("forge-template-rename-commit");
-        let server = format!("rename-commit-{}", std::process::id());
+        // Unique per run: state left by an aborted earlier run (with a reused PID) must not
+        // be picked up.
+        let server = format!(
+            "rename-commit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
         let schema = SchemaFixtureSpec {
             fixture: "template",
             resource: "a",

@@ -341,6 +341,19 @@ impl MysqlTestContainer {
         // Revoke the name's fixture ownership in the same lock, so a stale record can never
         // later authorize dropping a different database created under this name.
         let record = crate::fixture::lock_server_resource(&self.suite, &self.server, name).await;
+        // A fixture of another suite on this server owns the name: dropping it would pull the
+        // template out from under that suite's running tests.
+        let own_prefix = format!("{}/", self.suite.name());
+        if let Some(owner) = record.load().filter(|state| {
+            state.container_identity() == self.container_identity()
+                && !state.fixture().starts_with(&own_prefix)
+        }) {
+            panic!(
+                "shared MySQL test database {name} is owned by fixture {:?} of another suite; \
+                 only that suite may drop it",
+                owner.fixture()
+            );
+        }
         self.drop_shared_database_unlocked(name).await;
         record.clear();
     }

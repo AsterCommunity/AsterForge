@@ -556,6 +556,27 @@ where
     );
 }
 
+/// Short identifier of this process instance, distinct across processes that reuse a PID.
+#[cfg(any(
+    feature = "redis",
+    feature = "redis-native-tls",
+    feature = "postgres",
+    feature = "postgres-native-tls",
+    feature = "mysql",
+    feature = "mysql-native-tls"
+))]
+fn process_nonce() -> &'static str {
+    static NONCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NONCE.get_or_init(|| {
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        crate::suite::stable_hash(format!("{}-{started}", std::process::id()).as_bytes())[..8]
+            .to_owned()
+    })
+}
+
 #[cfg(any(
     feature = "redis",
     feature = "redis-native-tls",
@@ -589,12 +610,15 @@ where
     // start removes the container and retries with freshly reserved ports. Host ports stay
     // explicit: Docker-assigned ports may change when a stopped container restarts.
     for _ in 0..MAX_CREATE_GENERATIONS {
+        // The process nonce keeps names unique when a PID is reused: containers an earlier,
+        // killed process with the same PID left behind must not collide with this one's.
         let name = format!(
-            "aster-test-{}-{}-{}-dedicated-{}-{}",
+            "aster-test-{}-{}-{}-dedicated-{}-{}-{}",
             checkout.repository_name(),
             &checkout.checkout()[..12],
             spec.backend(),
             owner_pid,
+            process_nonce(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
         let mut labels = labels(checkout, spec, Lifetime::Dedicated);
@@ -735,7 +759,15 @@ pub(crate) async fn exec_stdout(container: &str, cmd: &[&str]) -> String {
     // a failure report.
     let mut captured = BoundedExecOutput::new(STDOUT_LIMIT_BYTES, TAIL_BYTES);
     while let Some(chunk) = output.next().await {
-        match chunk.expect("exec output should stream") {
+        let chunk = chunk.unwrap_or_else(|error| {
+            panic!(
+                "{cmd:?} output stream failed in {container}: {error}; stdout tail: {}; \
+                 stderr tail: {}",
+                captured.stdout_tail(),
+                captured.stderr_tail()
+            )
+        });
+        match chunk {
             LogOutput::StdOut { message } => captured.push_stdout(&message),
             LogOutput::StdErr { message } => captured.push_stderr(&message),
             _ => {}

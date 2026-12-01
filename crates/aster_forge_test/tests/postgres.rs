@@ -624,6 +624,44 @@ async fn an_unfinished_build_reservation_survives_plain_creates_and_stale_cleanu
 }
 
 #[tokio::test]
+async fn another_suite_cannot_drop_a_fixture_template() {
+    use aster_forge_test::fixture::SchemaFixtureSpec;
+    let owner =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-drop-owner")).await;
+    let other =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-drop-other")).await;
+    let resource = unique_database_name("owned_template");
+    let fixture = format!("owned-template-{}", std::process::id());
+    owner
+        .ensure_schema_template(
+            SchemaFixtureSpec {
+                fixture: &fixture,
+                resource: &resource,
+                fingerprint: "schema-v1",
+                producer_version: "producer-v1",
+            },
+            |_| async {},
+        )
+        .await;
+    let before = database_oid(owner.admin_url(), &resource).await;
+
+    let refused = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+        other.drop_shared_database(&resource),
+    ))
+    .await;
+    let reason = refused
+        .err()
+        .and_then(|panic| panic.downcast::<String>().ok())
+        .expect("another suite's drop must panic");
+    assert!(reason.contains("another suite"), "{reason}");
+    assert_eq!(database_oid(owner.admin_url(), &resource).await, before);
+
+    // The owning suite still drops its own template.
+    owner.drop_shared_database(&resource).await;
+    assert!(!database_exists(owner.admin_url(), &resource).await);
+}
+
+#[tokio::test]
 async fn per_test_database_cannot_take_over_a_fixture_name() {
     use aster_forge_test::fixture::SchemaFixtureSpec;
     let owner =
