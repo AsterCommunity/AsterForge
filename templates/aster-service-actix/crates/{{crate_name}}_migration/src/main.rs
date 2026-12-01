@@ -123,7 +123,14 @@ mod tests {
 
     #[test]
     fn other_subcommands_and_help_go_to_seaorm() {
-        for line in ["status", "down -n 2", "fresh", "-u x status", "up --help", "-h"] {
+        for line in [
+            "status",
+            "down -n 2",
+            "fresh",
+            "-u x status",
+            "up --help",
+            "-h",
+        ] {
             assert_eq!(parse(&args(line)), Ok(Command::SeaOrm), "{line:?}");
         }
     }
