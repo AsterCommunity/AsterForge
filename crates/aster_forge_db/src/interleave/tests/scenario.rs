@@ -168,7 +168,7 @@ async fn several_tasks_and_points_follow_the_release_order() {
 
     let a_outer = outer.reached().await.expect("a at outer");
     let b_paused = b_step.reached().await.expect("b at b.step");
-    assert!(log.steps().is_empty());
+    assert_eq!(log.steps(), Vec::<&str>::new());
 
     a_outer.release();
     let a_inner = inner.reached().await.expect("a at inner");
