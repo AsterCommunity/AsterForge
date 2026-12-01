@@ -279,8 +279,17 @@ fn cargo_workspace_root(directory: &Path) -> &Path {
     let declares_workspace = |candidate: &Path| {
         std::fs::read_to_string(candidate.join("Cargo.toml")).is_ok_and(|manifest| {
             manifest.lines().any(|line| {
-                // A table header may carry a trailing comment: `[workspace] # shared`.
-                let header = line.split('#').next().unwrap_or_default().trim();
+                // A table header may carry a trailing comment (`[workspace] # shared`), inner
+                // whitespace (`[ workspace ]`), or a quoted key (`["workspace"]`).
+                let header = line
+                    .split('#')
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(|character| {
+                        !character.is_whitespace() && !matches!(character, '"' | '\'')
+                    })
+                    .collect::<String>();
                 header == "[workspace]" || header.starts_with("[workspace.")
             })
         })
@@ -428,6 +437,20 @@ mod tests {
         assert_eq!(from_member, from_root);
         assert_eq!(from_member.checkout().len(), 16);
         assert_eq!(from_member.checkout_path, root_path.display().to_string());
+
+        // Quoted and spaced headers name the same table.
+        for header in ["[\"workspace\"]", "[ workspace ]", "['workspace'] # quoted"] {
+            std::fs::write(
+                root_path.join("Cargo.toml"),
+                format!("{header}\nmembers = [\"crates/member\"]\n"),
+            )
+            .unwrap();
+            assert_eq!(
+                CheckoutIdentity::detect(&member),
+                CheckoutIdentity::detect(&root_path),
+                "{header} must declare the workspace"
+            );
+        }
 
         let from_standalone = CheckoutIdentity::detect(&standalone);
         assert_eq!(

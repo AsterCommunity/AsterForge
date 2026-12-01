@@ -1082,7 +1082,11 @@ mod tests {
             spec,
             TemplateFixtureActions {
                 is_usable: |_| async { true },
-                build: || async { "candidate".to_owned() },
+                build: || async {
+                    // The half-built database must be gone before the rebuild starts.
+                    assert_eq!(cleanups.load(Ordering::SeqCst), 1);
+                    "candidate".to_owned()
+                },
                 cleanup: |_| {
                     cleanups.fetch_add(1, Ordering::SeqCst);
                     async {}

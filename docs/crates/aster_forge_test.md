@@ -133,7 +133,7 @@ PostgreSQL、MySQL、Redis 在每个 checkout 只有一个共享的可复用容�
 
 - **checkout 与 repository**：checkout 是当前工作目录所属的 Cargo workspace 根：向上最近的声明了 `[workspace]` 的 `Cargo.toml` 所在目录，没有时取最近的 `Cargo.toml` 目录（成员目录里残留的 `Cargo.lock` 不影响判断；不读取 `package.workspace`，通过它指向非祖先目录 workspace 根的成员会得到独立的 checkout 与容器），所以同一 Cargo workspace 的所有 package 共享容器（Cargo 在各自 package 目录运行测试二进制，旧实现因此按 crate 各起一个）。repository 是 git common dir，同一 clone 的所有 worktree 相同；没有 git 时退回 checkout。并行 worktree 仍各自持有独立容器。
 - **容器名**：槽位名为 `aster-test-{repository-name}-{checkout 前 12 位}-{backend}[-{partition}]-{fingerprint 前 12 位}-{state-dir 前 8 位}`，其中 `partition` 只有 Mailpit 使用（suite 名前缀加完整名称哈希），`state-dir` 是 lifecycle 状态目录的哈希（临时目录不同的进程使用不同的锁，也就使用不同的容器）；槽位名同时是 `{slot}.lock` / `{slot}.json` 的文件名。容器名是槽位名，generation 大于 0 时追加 `-g{generation}`（见下文）。fingerprint 是镜像、端口、绑定地址、环境变量、命令、shm 大小与 lifecycle 格式版本的稳定哈希（FNV-1a，不依赖 `DefaultHasher`），容器契约变化即选择新容器。
-- **数据保留**：容器数据在运行之间保留，测试 key / 数据库名必须带进程唯一前缀（例如 pid + 自增计数）。同一 checkout 的不同 suite 共享服务器，物理资源名要在 checkout 内唯一。
+- **数据保留**：容器数据在运行之间保留，测试 key / 数据库名必须带每次运行都不同的前缀：PID 会被复用、计数器每次进程启动都从 0 开始，因此要再加时间戳或随机值（例如 pid + 纳秒时间戳 + 自增计数，与本 crate 测试 helper 的做法一致）。同一 checkout 的不同 suite 共享服务器，物理资源名要在 checkout 内唯一。
 - **schema template 按服务器加锁**：`ensure_schema_template()` 的锁与状态按“服务器 + 物理库名”划分（共享容器用稳定的槽位名，独占容器用容器名），不按 suite 划分，所以端口变化不会产生新状态，共享与独占服务器互不失效。状态记录拥有者 `suite/fixture` 与服务器身份（URL 加 Docker 容器 ID，容器被替换后即使端口复用也会变化，旧实例的拥有者记录随之失效）；建库前先在物理锁内发布“构建中”的拥有者记录，构建被取消后原拥有者可以重试，其他 fixture 仍得到冲突；没有本服务器上的所有权记录时，先通过管理连接查询目录（PostgreSQL `pg_database`、MySQL `information_schema.SCHEMATA`）判断该库是否存在：存在则拒绝构建，查询失败或超时也拒绝（绝不当作“不存在”），这两种情况都不会进入 `DROP DATABASE`；只有确认不存在时，后续 cleanup 才会执行 `DROP DATABASE IF EXISTS`（此时没有可删除的库）；另一个 suite 或 fixture 用同一物理库名时直接报冲突（panic），不会先清理再重建而删掉别人的模板。同一 suite/fixture 改用新的物理库名时，先在新名称上确立模板（被其他拥有者拒绝时不动旧模板），再删除仍有状态且归该拥有者的旧库。改名目标在构建前记录为 pending；改名被取消时，下一次调用在确认归属后删除这个未完成的目标库。锁与状态文件名由小写库名加完整库名哈希组成，因此大小写不同的库（带引号的标识符区分大小写）在大小写不敏感的文件系统上也不会共用文件。产品指纹不能等于保留值 `aster-forge-test:building`。公开的 `create_shared_database()` 在同一把锁下先查询目录：库已存在则拒绝创建并保留其所有权记录（中断的 DROP 可能未生效）；确认不存在时先作废残留的所有权记录（DROP 已提交但记录尚未清除的情况），再创建。公开的 `create_shared_database()` / `drop_shared_database()`（以及共享库句柄的 `cleanup()`）持有同一把“服务器 + 物理库名”锁，与同名模板构建互斥；删除时同时撤销该库名的 fixture 所有权记录，旧记录因此不可能在之后授权删除别人以同名新建的库。`CREATE DATABASE` 因重名失败时会撤销本进程对该名称的登记，避免之后的孤儿清理把它变成对他人库的 DROP。直接使用 `SuiteFixtureLock` 的产品自行保证资源名唯一。
 - **Mailpit 按 suite 共享**：`clear_messages()` / `message_count()` 作用于整个邮箱，因此每个 suite 有自己的 Mailpit 容器（槽位名包含 suite 名前缀加完整名称哈希，长度有界；fingerprint 不变，彼此不会被当作过期契约回收）。同一 suite 内的测试仍共享邮箱。
 - 容器镜像 tag 固定（redis:7-alpine、postgres:16、mysql:8.4、axllent/mailpit:v1.21.8），升级 tag 是有意识的变更，也会改变 fingerprint。
@@ -154,7 +154,7 @@ Docker label 创建后不可修改，所以“最后使用时间”不写在 lab
 
 启动共享容器时，进程异步获取该槽位的独占文件锁（非阻塞尝试 + 等待，不会在 current-thread runtime 上死锁），并在持锁期间：
 
-1. **回收**（同一槽位每 60 秒最多扫描一次）：按 label `managed=true`、`repository`、`backend`、`owner-uid`、`state-dir` 列出容器，只能看到同一 repository、同一后端、同一用户由本机制创建的容器。对每个候选容器以**非阻塞**方式获取其槽位锁；拿不到说明另一进程正在启动或检查它，跳过。状态文件损坏的候选也跳过。登记的 PID 中只要有存活（或无法确认是否退出）的进程就保留。否则：
+1. **回收**（同一槽位每 60 秒最多扫描一次）：按 label `managed=true`、`repository`、`backend`、`owner-uid`、`state-dir` 列出容器，只能看到同一 repository、同一后端、同一用户由本机制创建的容器。对每个共享候选容器以**非阻塞**方式获取其槽位锁；拿不到说明另一进程正在启动或检查它，跳过；状态文件损坏的共享候选也跳过。独占容器没有槽位与锁，只按 label、存活的 owner PID 与空闲时间判断。登记的 PID 中只要有存活（或无法确认是否退出）的进程就保留。否则：
    - 同一 checkout、`lifetime=shared` 且 fingerprint 不同：立即删除（契约已被替代）；
    - 最后使用时间（无状态时用容器创建时间）早于空闲阈值：删除。独占容器带 `owner-pid` label，所有者进程存活时同样受保护。阈值默认 24 小时，可用 `ASTER_TEST_CONTAINER_IDLE_TTL_SECS`（整数秒）调整，主要回收已不再运行测试的兄弟 worktree 与泄漏的独占容器。
 

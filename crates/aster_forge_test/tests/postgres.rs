@@ -507,3 +507,42 @@ async fn plain_create_voids_a_stale_record_only_for_an_absent_name() {
     assert!(database_exists(other.admin_url(), &resource).await);
     plain.cleanup().await;
 }
+
+#[tokio::test]
+async fn shared_handle_cleanup_never_drops_a_same_name_successor() {
+    let first =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-successor-a")).await;
+    let second =
+        PostgresTestContainer::start(&TestContainerSuite::new("forge-test-successor-b")).await;
+    let resource = unique_database_name("successor");
+
+    // A repeated cleanup after another suite re-created the name is a no-op.
+    let handle = first.create_shared_database(&resource).await;
+    handle.cleanup().await;
+    let successor = second.create_shared_database(&resource).await;
+    let successor_oid = database_oid(second.admin_url(), &resource).await;
+    handle.cleanup().await;
+    assert_eq!(
+        database_oid(second.admin_url(), &resource).await,
+        successor_oid
+    );
+    successor.cleanup().await;
+
+    // A first cleanup of a handle whose database was replaced behind its back drops nothing.
+    let stale = first.create_shared_database(&resource).await;
+    let admin = sea_orm::Database::connect(first.admin_url()).await.unwrap();
+    admin
+        .execute_unprepared(&format!("DROP DATABASE \"{resource}\" WITH (FORCE)"))
+        .await
+        .unwrap();
+    admin.close().await.unwrap();
+    let replacement = second.create_shared_database(&resource).await;
+    let replacement_oid = database_oid(second.admin_url(), &resource).await;
+    stale.cleanup().await;
+    assert_eq!(
+        database_oid(second.admin_url(), &resource).await,
+        replacement_oid,
+        "the replacement must survive the stale handle's cleanup"
+    );
+    replacement.cleanup().await;
+}

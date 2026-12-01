@@ -648,7 +648,8 @@ where
 /// Panics when the exec cannot be created or started, or its output stream fails.
 #[cfg(all(test, any(feature = "postgres", feature = "postgres-native-tls")))]
 pub(crate) async fn exec_stdout(container: &str, cmd: &[&str]) -> String {
-    const STDERR_TAIL_BYTES: usize = 4096;
+    const STDOUT_LIMIT_BYTES: usize = 1024 * 1024;
+    const TAIL_BYTES: usize = 4096;
     use futures::StreamExt;
     use testcontainers::bollard::container::LogOutput;
     use testcontainers::bollard::exec::StartExecResults;
@@ -673,33 +674,42 @@ pub(crate) async fn exec_stdout(container: &str, cmd: &[&str]) -> String {
     else {
         panic!("exec should attach to its output");
     };
-    // stdout is the result and is returned whole; stderr only feeds a failure report, so only
-    // a bounded tail of it is kept.
+    // Both streams are bounded: stdout is the result but capped, and only tails of both feed
+    // a failure report.
     let (mut stdout, mut stderr) = (Vec::new(), std::collections::VecDeque::new());
+    let mut stdout_truncated = false;
     while let Some(chunk) = output.next().await {
         match chunk.expect("exec output should stream") {
-            LogOutput::StdOut { message } => stdout.extend_from_slice(&message),
+            LogOutput::StdOut { message } => {
+                let room = STDOUT_LIMIT_BYTES.saturating_sub(stdout.len());
+                stdout_truncated |= message.len() > room;
+                stdout.extend_from_slice(&message[..message.len().min(room)]);
+            }
             LogOutput::StdErr { message } => {
                 stderr.extend(message.iter().copied());
-                let excess = stderr.len().saturating_sub(STDERR_TAIL_BYTES);
+                let excess = stderr.len().saturating_sub(TAIL_BYTES);
                 stderr.drain(..excess);
             }
             _ => {}
         }
     }
     let stderr = stderr.into_iter().collect::<Vec<_>>();
-    // Report a failed command with its own stderr instead of letting the caller misread an
-    // empty stdout.
     let exit_code = docker
         .inspect_exec(&exec.id)
         .await
         .expect("exec should be inspectable")
         .exit_code;
+    let stdout_tail = &stdout[stdout.len().saturating_sub(TAIL_BYTES)..];
     assert_eq!(
         exit_code,
         Some(0),
-        "{cmd:?} failed in {container}: {}",
+        "{cmd:?} failed in {container}; stdout tail: {}; stderr tail: {}",
+        String::from_utf8_lossy(stdout_tail),
         String::from_utf8_lossy(&stderr)
+    );
+    assert!(
+        !stdout_truncated,
+        "{cmd:?} wrote more than {STDOUT_LIMIT_BYTES} bytes to stdout"
     );
     String::from_utf8(stdout).expect("exec output should be UTF-8")
 }

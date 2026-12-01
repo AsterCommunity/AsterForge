@@ -41,6 +41,10 @@ pub struct PostgresTestDatabase {
     ownership: DatabaseOwnership,
     /// Server scope of the ownership record that a shared database's cleanup revokes.
     server: String,
+    /// Catalog OID of the database instance this handle created.
+    oid: u32,
+    /// Set once cleanup completed; later calls do nothing.
+    cleaned: std::sync::atomic::AtomicBool,
     /// Keeps a dedicated server alive while this handle exists, so `cleanup` can never reach a
     /// different server that later took over the same host port.
     _server: Option<std::sync::Arc<DedicatedContainer>>,
@@ -380,6 +384,14 @@ impl PostgresTestContainer {
             .await
             .unwrap_or_else(|error| panic!("failed to close PostgreSQL admin connection: {error}"));
 
+        // Remember which database instance this handle created, so cleanup can never drop a
+        // database another suite later created under the same name.
+        let oid = crate::database::postgres_database_oid(&self.admin_url, name)
+            .await
+            .unwrap_or_else(|error| {
+                panic!("failed to identify PostgreSQL test database {name}: {error}")
+            })
+            .unwrap_or_else(|| panic!("PostgreSQL test database {name} vanished after creation"));
         PostgresTestDatabase {
             name: name.to_string(),
             url: database_url(&self.admin_url, name),
@@ -388,6 +400,8 @@ impl PostgresTestContainer {
             service: self.service.clone(),
             server: self.server.clone(),
             ownership,
+            oid,
+            cleaned: std::sync::atomic::AtomicBool::new(false),
             _server: self.server_container.clone(),
         }
     }
@@ -493,29 +507,51 @@ impl PostgresTestDatabase {
     /// Panics when the admin connection, database drop, connection shutdown, or shared-state
     /// update fails.
     pub async fn cleanup(&self) {
+        use std::sync::atomic::Ordering;
+        // Idempotent: once cleanup completed, the name may already belong to someone else.
+        if self.cleaned.load(Ordering::SeqCst) {
+            return;
+        }
         let record = match self.ownership {
             DatabaseOwnership::Shared => Some(
                 crate::fixture::lock_server_resource(&self.suite, &self.server, &self.name).await,
             ),
             DatabaseOwnership::Process => None,
         };
-        let admin = connect_with_retry(&self.admin_url, "PostgreSQL").await;
-        admin
-            .execute_unprepared(&format!(
-                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-                quote_identifier(&self.name)
-            ))
+        // Drop only the instance this handle created. If the name is gone, an earlier attempt
+        // already dropped it and only the bookkeeping is left; if it now has another OID, another
+        // suite re-created it and it is not ours to drop. An unverifiable state drops nothing.
+        let current = crate::database::postgres_database_oid(&self.admin_url, &self.name)
             .await
             .unwrap_or_else(|error| {
                 panic!(
-                    "failed to drop PostgreSQL test database {}: {error}",
+                    "could not verify PostgreSQL test database {} before dropping it: {error}",
                     self.name
                 )
             });
-        admin
-            .close()
-            .await
-            .unwrap_or_else(|error| panic!("failed to close PostgreSQL admin connection: {error}"));
+        let ours_or_gone = match current {
+            Some(oid) if oid == self.oid => {
+                let admin = connect_with_retry(&self.admin_url, "PostgreSQL").await;
+                admin
+                    .execute_unprepared(&format!(
+                        "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+                        quote_identifier(&self.name)
+                    ))
+                    .await
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "failed to drop PostgreSQL test database {}: {error}",
+                            self.name
+                        )
+                    });
+                admin.close().await.unwrap_or_else(|error| {
+                    panic!("failed to close PostgreSQL admin connection: {error}")
+                });
+                true
+            }
+            Some(_) => false,
+            None => true,
+        };
 
         let lock = ContainerStateLock::acquire(&self.suite, &self.service);
         let mut state = lock.load();
@@ -526,9 +562,11 @@ impl PostgresTestDatabase {
             DatabaseOwnership::Shared => state.forget_shared_resource(&self.name),
         }
         lock.save(&state);
-        if let Some(record) = record {
+        // The ownership record only belongs to us while the name is ours (or free).
+        if ours_or_gone && let Some(record) = record {
             record.clear();
         }
+        self.cleaned.store(true, Ordering::SeqCst);
     }
 }
 

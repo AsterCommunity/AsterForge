@@ -61,8 +61,12 @@ pub(crate) async fn database_exists(admin_url: &str, name: &str) -> Result<bool,
     .map_err(|_| format!("timed out after {}s", budget.as_secs()))?
 }
 
-/// Whether `CREATE DATABASE` failed because the name already exists: `PostgreSQL` SQLSTATE
-/// `42P04`, or `MySQL` error 1007 ("database exists").
+/// Whether `CREATE DATABASE` failed because the name already exists.
+///
+/// `PostgreSQL` reports SQLSTATE `42P04`, or `23505` on `pg_database_datname_index` when a
+/// concurrent create of the same name wins between the name check and the catalog insert.
+/// `MySQL` reports error number 1007; its message is localized and its SQLSTATE (`HY000`) is
+/// generic, so only the number is used.
 pub(crate) fn is_duplicate_database(error: &sea_orm::DbErr) -> bool {
     use sea_orm::{DbErr, RuntimeErr};
     let (DbErr::Exec(RuntimeErr::SqlxError(error)) | DbErr::Query(RuntimeErr::SqlxError(error))) =
@@ -71,9 +75,58 @@ pub(crate) fn is_duplicate_database(error: &sea_orm::DbErr) -> bool {
         return false;
     };
     error.as_database_error().is_some_and(|database| {
-        database.code().as_deref() == Some("42P04")
-            || database.message().contains("database exists")
+        let code = database.code();
+        code.as_deref() == Some("42P04")
+            || (code.as_deref() == Some("23505")
+                && database.constraint() == Some("pg_database_datname_index"))
+            || database
+                .try_downcast_ref::<sea_orm::sqlx::mysql::MySqlDatabaseError>()
+                .is_some_and(|mysql| mysql.number() == 1007)
     })
+}
+
+/// Catalog OID of the `PostgreSQL` database `name`, or `None` when it does not exist.
+///
+/// The OID identifies one database instance: a database dropped and re-created under the same
+/// name gets a new OID.
+///
+/// # Errors
+///
+/// Returns the failure when the catalog cannot be queried within ten seconds.
+#[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+pub(crate) async fn postgres_database_oid(
+    admin_url: &str,
+    name: &str,
+) -> Result<Option<u32>, String> {
+    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+    let budget = Duration::from_secs(10);
+    let mut options = sea_orm::ConnectOptions::new(admin_url);
+    options
+        .max_connections(1)
+        .connect_timeout(budget)
+        .sqlx_logging(false);
+    let name = name.to_owned();
+    tokio::time::timeout(budget, async move {
+        let admin = Database::connect(options)
+            .await
+            .map_err(|error| error.to_string())?;
+        let row = admin
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT oid::bigint FROM pg_database WHERE datname = $1",
+                [name.into()],
+            ))
+            .await
+            .map_err(|error| error.to_string())?;
+        admin.close().await.map_err(|error| error.to_string())?;
+        row.map(|row| {
+            let oid: i64 = row.try_get_by_index(0).map_err(|error| error.to_string())?;
+            u32::try_from(oid).map_err(|error| error.to_string())
+        })
+        .transpose()
+    })
+    .await
+    .map_err(|_| format!("timed out after {}s", budget.as_secs()))?
 }
 
 /// Probe once under a total budget, including connection, query and pool shutdown.
