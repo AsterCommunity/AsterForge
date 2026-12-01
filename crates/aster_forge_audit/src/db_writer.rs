@@ -145,6 +145,11 @@ impl AuditWriter {
     ///
     /// # Errors
     /// Rejected records are returned. Direct failures retain the accepted record in this writer.
+    #[expect(
+        clippy::result_large_err,
+        reason = "rejections hand the record back by value through the shared RecordError \
+                  contract; the error path is cold and boxing would only add an allocation"
+    )]
     pub async fn record(
         &self,
         request: AuditLogCreate,

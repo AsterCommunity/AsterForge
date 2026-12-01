@@ -60,6 +60,12 @@ pub const SYSTEM_CONFIG_UPDATED_BY_COLUMN: &str = "updated_by";
 /// Unique index name for configuration keys.
 pub const SYSTEM_CONFIG_KEY_UNIQUE_INDEX: &str = "idx_system_config_key_unique";
 
+/// Name of the Forge migration that creates `system_config` and its indexes when they are missing.
+///
+/// Shipped in `aster_forge_db_migration::forge_migrations()` (its `system-config` feature); the name is a
+/// persistent contract recorded in each product's migration history.
+pub const FORGE_SYSTEM_CONFIG_MIGRATION: &str = "forge_m20261202_000103_system_config";
+
 /// Builds the shared `system_config` table creation statement.
 #[must_use]
 pub fn create_system_config_table(backend: DatabaseBackend) -> TableCreateStatement {

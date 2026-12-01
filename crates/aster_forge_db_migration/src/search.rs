@@ -20,13 +20,36 @@ pub struct SqliteFtsConfig<'a> {
     pub update_trigger: &'a str,
 }
 
-/// Builds the `SQLite` FTS5 table, backfill, and synchronization trigger statements.
+/// Builds the `SQLite` FTS5 table, backfill, and synchronization trigger statements, keyed by the
+/// source table's `id` column.
+///
+/// Tables keyed by another integer column use [`sqlite_fts_up_statements_with_rowid`].
 ///
 /// # Errors
 ///
 /// Returns an error when the configuration contains an invalid identifier or no indexed columns.
 pub fn sqlite_fts_up_statements(config: &SqliteFtsConfig<'_>) -> Result<Vec<String>, DbErr> {
+    sqlite_fts_up_statements_with_rowid(config, "id")
+}
+
+/// Builds the `SQLite` FTS5 table, backfill, and synchronization trigger statements, keyed by
+/// `rowid_column`.
+///
+/// `rowid_column` is the integer key of `source_table` that becomes the FTS `rowid` in the
+/// backfill and all three triggers, for example `user_id` on a table keyed by it. Query with the
+/// same column through `aster_forge_db::search_query::sqlite_fts_match_condition`. The down
+/// statements do not depend on it.
+///
+/// # Errors
+///
+/// Returns an error when the configuration or `rowid_column` contains an invalid identifier, or
+/// when there are no indexed columns.
+pub fn sqlite_fts_up_statements_with_rowid(
+    config: &SqliteFtsConfig<'_>,
+    rowid_column: &str,
+) -> Result<Vec<String>, DbErr> {
     validate_sqlite_fts_config(config)?;
+    validate_identifier(rowid_column)?;
     let column_list = config.columns.join(", ");
     let new_values = config
         .columns
@@ -48,31 +71,33 @@ pub fn sqlite_fts_up_statements(config: &SqliteFtsConfig<'_>) -> Result<Vec<Stri
         ),
         format!("DELETE FROM {}", config.virtual_table),
         format!(
-            "INSERT INTO {}(rowid, {}) SELECT id, {} FROM {}",
-            config.virtual_table, column_list, column_list, config.source_table
+            "INSERT INTO {}(rowid, {}) SELECT {}, {} FROM {}",
+            config.virtual_table, column_list, rowid_column, column_list, config.source_table
         ),
         format!(
             "CREATE TRIGGER IF NOT EXISTS {} AFTER INSERT ON {} BEGIN \
-             INSERT INTO {}(rowid, {}) VALUES (new.id, {}); END",
+             INSERT INTO {}(rowid, {}) VALUES (new.{}, {}); END",
             config.insert_trigger,
             config.source_table,
             config.virtual_table,
             column_list,
+            rowid_column,
             new_values,
         ),
         format!(
             "CREATE TRIGGER IF NOT EXISTS {} AFTER DELETE ON {} BEGIN \
-             DELETE FROM {} WHERE rowid = old.id; END",
-            config.delete_trigger, config.source_table, config.virtual_table
+             DELETE FROM {} WHERE rowid = old.{}; END",
+            config.delete_trigger, config.source_table, config.virtual_table, rowid_column
         ),
         format!(
             "CREATE TRIGGER IF NOT EXISTS {} AFTER UPDATE OF {} ON {} BEGIN \
-             UPDATE {} SET {} WHERE rowid = new.id; END",
+             UPDATE {} SET {} WHERE rowid = new.{}; END",
             config.update_trigger,
             column_list,
             config.source_table,
             config.virtual_table,
             update_assignments,
+            rowid_column,
         ),
     ])
 }
@@ -202,8 +227,13 @@ fn validate_columns(columns: &[&str]) -> Result<(), DbErr> {
     Ok(())
 }
 
+/// Unquoted SQL identifiers: ASCII letters, digits and `_`, not starting with a digit (an
+/// all-digit name would render as a numeric literal, for example `SELECT 123` in a backfill).
 fn validate_identifier(identifier: &str) -> Result<(), DbErr> {
-    if !identifier.is_empty()
+    if identifier
+        .bytes()
+        .next()
+        .is_some_and(|first| !first.is_ascii_digit())
         && identifier
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
@@ -245,6 +275,128 @@ mod tests {
         let down = sqlite_fts_down_statements(&config(&columns)).unwrap();
         assert_eq!(down.len(), 4);
         assert_eq!(down[3], "DROP TABLE IF EXISTS files_name_fts");
+    }
+
+    fn user_profiles_config() -> SqliteFtsConfig<'static> {
+        SqliteFtsConfig {
+            virtual_table: "user_profiles_search_fts",
+            source_table: "user_profiles",
+            columns: &["display_name"],
+            insert_trigger: "user_profiles_search_fts_ai",
+            delete_trigger: "user_profiles_search_fts_ad",
+            update_trigger: "user_profiles_search_fts_au",
+        }
+    }
+
+    #[test]
+    fn sqlite_fts_statements_key_backfill_and_triggers_by_the_rowid_column() {
+        let up = sqlite_fts_up_statements_with_rowid(&user_profiles_config(), "user_id").unwrap();
+        assert_eq!(
+            up[2],
+            "INSERT INTO user_profiles_search_fts(rowid, display_name) \
+             SELECT user_id, display_name FROM user_profiles"
+        );
+        assert!(up[3].ends_with("VALUES (new.user_id, new.display_name); END"));
+        assert!(up[4].ends_with("WHERE rowid = old.user_id; END"));
+        assert!(up[5].ends_with("WHERE rowid = new.user_id; END"));
+        for statement in &up {
+            assert!(!statement.contains(".id"), "{statement}");
+            assert!(!statement.contains("SELECT id"), "{statement}");
+        }
+    }
+
+    #[test]
+    fn sqlite_fts_rejects_an_unsafe_or_empty_rowid_column() {
+        for rowid_column in [
+            "",
+            "123",
+            "1user_id",
+            "user_id; DROP TABLE users",
+            "user-id",
+            "new.user_id",
+        ] {
+            assert!(
+                sqlite_fts_up_statements_with_rowid(&user_profiles_config(), rowid_column).is_err(),
+                "{rowid_column:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sqlite_fts_default_rowid_column_is_id() {
+        let columns = ["name"];
+        assert_eq!(
+            sqlite_fts_up_statements(&config(&columns)).unwrap(),
+            sqlite_fts_up_statements_with_rowid(&config(&columns), "id").unwrap()
+        );
+    }
+
+    /// The generated statements against a real `SQLite`: backfill, insert,
+    /// update and delete stay in sync with a table keyed by `user_id`.
+    #[tokio::test]
+    async fn sqlite_fts_with_custom_rowid_column_stays_in_sync() {
+        use sea_orm_migration::sea_orm::{Database, Statement};
+
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        let backend = db.get_database_backend();
+        db.execute_unprepared(
+            "CREATE TABLE user_profiles (user_id INTEGER PRIMARY KEY, display_name TEXT NOT NULL)",
+        )
+        .await
+        .unwrap();
+        db.execute_unprepared("INSERT INTO user_profiles VALUES (41, 'Existing Steve')")
+            .await
+            .unwrap();
+        for statement in
+            sqlite_fts_up_statements_with_rowid(&user_profiles_config(), "user_id").unwrap()
+        {
+            db.execute_unprepared(&statement).await.unwrap();
+        }
+        let matches = |query: &'static str| {
+            let db = db.clone();
+            async move {
+                db.query_all_raw(Statement::from_string(
+                    backend,
+                    format!(
+                        "SELECT user_id FROM user_profiles WHERE user_id IN \
+                         (SELECT rowid FROM user_profiles_search_fts \
+                         WHERE user_profiles_search_fts MATCH '{query}') ORDER BY user_id"
+                    ),
+                ))
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.try_get_by_index::<i64>(0).unwrap())
+                .collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(matches("Steve").await, [41], "backfill uses user_id");
+
+        db.execute_unprepared("INSERT INTO user_profiles VALUES (7, 'Alex Builder')")
+            .await
+            .unwrap();
+        assert_eq!(matches("Builder").await, [7], "insert trigger");
+
+        db.execute_unprepared(
+            "UPDATE user_profiles SET display_name = 'Alex Miner' WHERE user_id = 7",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            matches("Builder").await,
+            Vec::<i64>::new(),
+            "update trigger"
+        );
+        assert_eq!(matches("Miner").await, [7]);
+
+        db.execute_unprepared("DELETE FROM user_profiles WHERE user_id = 41")
+            .await
+            .unwrap();
+        assert_eq!(matches("Steve").await, Vec::<i64>::new(), "delete trigger");
+
+        for statement in sqlite_fts_down_statements(&user_profiles_config()).unwrap() {
+            db.execute_unprepared(&statement).await.unwrap();
+        }
     }
 
     #[test]

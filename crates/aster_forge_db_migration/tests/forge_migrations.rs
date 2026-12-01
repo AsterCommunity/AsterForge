@@ -11,7 +11,9 @@ use aster_forge_db::runtime_lease::{
     FORGE_RUNTIME_LEASE_GENERATION_MIGRATION, FORGE_RUNTIME_LEASES_MIGRATION, RuntimeLeaseDbStore,
     RuntimeLeaseStoreError, create_runtime_leases_table,
 };
-use aster_forge_db_migration::forge_migrations;
+use aster_forge_db_migration::{
+    ForgeMigrationsError, MigrationLockOptions, forge_migrations, run_product_migrations,
+};
 use aster_forge_runtime::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseStore};
 use aster_forge_test::mysql::MysqlTestContainer;
 use aster_forge_test::postgres::PostgresTestContainer;
@@ -70,8 +72,35 @@ impl MigratorTrait for DownstreamProduct {
     }
 }
 
+/// A product that forgot to append Forge's list.
+struct ForgetsForge;
+
+impl MigratorTrait for ForgetsForge {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        vec![Box::new(ProductRuntimeLeases)]
+    }
+}
+
+/// Names of `forge_migrations()` as the history lists them (sorted). With the
+/// table features enabled the list also carries the table groups.
+fn forge_history() -> Vec<String> {
+    let mut names: Vec<String> = forge_migrations()
+        .iter()
+        .map(|migration| migration.name().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 async fn reset(db: &DatabaseConnection) {
-    for table in ["runtime_leases", "seaql_migrations"] {
+    for table in [
+        "runtime_leases",
+        "scheduled_tasks",
+        "mail_outbox",
+        "audit_logs",
+        "system_config",
+        "seaql_migrations",
+    ] {
         db.execute_unprepared(&format!("DROP TABLE IF EXISTS {table}"))
             .await
             .expect("drop table");
@@ -153,13 +182,7 @@ async fn fresh_database(db: &DatabaseConnection) {
     );
     ForgeOnly::up(db, None).await.expect("forge migrations");
     assert!(has_generation(db).await);
-    assert_eq!(
-        applied(db).await,
-        [
-            FORGE_RUNTIME_LEASES_MIGRATION,
-            FORGE_RUNTIME_LEASE_GENERATION_MIGRATION
-        ]
-    );
+    assert_eq!(applied(db).await, forge_history());
     RuntimeLeaseDbStore::new(db.clone())
         .verify_schema()
         .await
@@ -218,7 +241,7 @@ async fn idempotent(db: &DatabaseConnection) {
         }
     }
     ForgeOnly::up(db, None).await.expect("nothing pending");
-    assert_eq!(applied(db).await.len(), 2);
+    assert_eq!(applied(db).await, forge_history());
     assert_eq!(
         scalar(db, "SELECT generation FROM runtime_leases").await,
         1,
@@ -260,14 +283,10 @@ async fn downstream_product(db: &DatabaseConnection) {
     DownstreamProduct::up(db, None)
         .await
         .expect("forge list appended");
-    assert_eq!(
-        applied(db).await,
-        [
-            FORGE_RUNTIME_LEASES_MIGRATION,
-            FORGE_RUNTIME_LEASE_GENERATION_MIGRATION,
-            "m20260626_000001_runtime_leases",
-        ]
-    );
+    let mut history = forge_history();
+    history.push("m20260626_000001_runtime_leases".to_owned());
+    history.sort();
+    assert_eq!(applied(db).await, history);
     assert_eq!(
         scalar(
             db,
@@ -288,12 +307,37 @@ async fn downstream_product(db: &DatabaseConnection) {
     assert!(has_generation(db).await);
 }
 
+/// The one startup call: migrates under the lock and verifies, and a
+/// Migrator without the Forge list fails with the unregistered names.
+async fn product_startup(db: &DatabaseConnection) {
+    reset(db).await;
+    let lock = MigrationLockOptions::new("aster-forge-db-migration-test");
+    run_product_migrations::<DownstreamProduct>(db, &lock)
+        .await
+        .expect("migrate and verify");
+    run_product_migrations::<DownstreamProduct>(db, &lock)
+        .await
+        .expect("second start is a no-op");
+    reset(db).await;
+    let error = run_product_migrations::<ForgetsForge>(db, &lock)
+        .await
+        .expect_err("Forge list not appended");
+    let ForgeMigrationsError::Pending(pending) = error else {
+        panic!("unexpected error: {error}");
+    };
+    let mut not_registered = pending.not_registered;
+    not_registered.sort();
+    assert_eq!(not_registered, forge_history());
+    assert_eq!(pending.not_applied, Vec::<String>::new());
+}
+
 async fn run_all(db: &DatabaseConnection) {
     fresh_database(db).await;
     old_shape_with_rows(db).await;
     idempotent(db).await;
     down_then_up(db).await;
     downstream_product(db).await;
+    product_startup(db).await;
 }
 
 #[tokio::test]

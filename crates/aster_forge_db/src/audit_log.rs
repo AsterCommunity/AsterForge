@@ -58,6 +58,12 @@ pub const AUDIT_LOG_ACTION_CREATED_ID_INDEX: &str = "idx_audit_logs_action_creat
 /// Index name for entity-type cursor scans.
 pub const AUDIT_LOG_ENTITY_TYPE_CREATED_ID_INDEX: &str = "idx_audit_logs_entity_type_created_id";
 
+/// Name of the Forge migration that creates `audit_logs` and its indexes when they are missing.
+///
+/// Shipped in `aster_forge_db_migration::forge_migrations()` (its `audit-log` feature); the name is a
+/// persistent contract recorded in each product's migration history.
+pub const FORGE_AUDIT_LOGS_MIGRATION: &str = "forge_m20261202_000102_audit_logs";
+
 const AUDIT_LOG_ACTION_MAX_LEN: u32 = 64;
 const AUDIT_LOG_ACTION_MAX_BYTES: usize = 64;
 const AUDIT_LOG_ENTITY_TYPE_MAX_LEN: u32 = 64;

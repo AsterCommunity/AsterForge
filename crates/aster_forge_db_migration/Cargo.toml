@@ -16,17 +16,28 @@ publish = true
 default = ["rustls"]
 rustls = ["sea-orm-migration/runtime-tokio-rustls", "aster_forge_db/rustls"]
 native-tls = ["sea-orm-migration/runtime-tokio-native-tls", "aster_forge_db/native-tls"]
+# Forge-owned tables beyond `runtime_leases`, one feature per table. Each adds
+# that table's entries to `forge_migrations()`; enable the tables the product
+# uses and keep them enabled once their migrations have run.
+audit-log = ["aster_forge_db/audit-log"]
+mail-outbox = ["aster_forge_db/mail-outbox"]
+mail-outbox-native-tls = ["aster_forge_db/mail-outbox-native-tls"]
+scheduled-task = ["aster_forge_db/scheduled-task"]
+system-config = ["aster_forge_db/system-config"]
 
 [dependencies]
 # Forge-owned infrastructure tables: names, create builders and the entity the
 # Forge migrations bring products up to.
 aster_forge_db = { workspace = true, features = ["runtime-lease"] }
 sea-orm-migration.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
+aster_forge_mail = { workspace = true, features = ["rustls"] }
 aster_forge_runtime.workspace = true
+aster_forge_tasks.workspace = true
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 chrono = { workspace = true, features = ["clock"] }
 tokio = { workspace = true, features = ["sync"] }
@@ -34,6 +45,11 @@ tokio = { workspace = true, features = ["sync"] }
 [[test]]
 name = "forge_migrations"
 path = "tests/forge_migrations.rs"
+
+[[test]]
+name = "forge_tables"
+path = "tests/forge_tables.rs"
+required-features = ["audit-log", "mail-outbox", "scheduled-task", "system-config"]
 
 [[test]]
 name = "coordination_containers"

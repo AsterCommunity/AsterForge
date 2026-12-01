@@ -258,9 +258,14 @@ impl HttpExporter {
 }
 
 impl PushMetricExporter for HttpExporter {
-    async fn export(&self, metrics: &ResourceMetrics) -> OTelSdkResult {
-        // PeriodicReader executes this on its dedicated thread. No hidden retry
-        // queue: a failure is retried with the next cumulative snapshot.
+    fn export(
+        &self,
+        metrics: &ResourceMetrics,
+    ) -> impl std::future::Future<Output = OTelSdkResult> + Send {
+        // PeriodicReader executes this on its dedicated thread. The blocking
+        // HTTP send runs here, before the returned future is polled, so the
+        // future is already resolved. No hidden retry queue: a failure is
+        // retried with the next cumulative snapshot.
         let result = self.send(metrics);
         if result.is_ok() {
             self.diagnostics
@@ -281,7 +286,9 @@ impl PushMetricExporter for HttpExporter {
                 .fetch_add(1, Ordering::Relaxed);
             tracing::warn!("OTLP metrics export failed");
         }
-        result.map_err(|_| OTelSdkError::InternalFailure("OTLP metrics export failed".into()))
+        std::future::ready(
+            result.map_err(|_| OTelSdkError::InternalFailure("OTLP metrics export failed".into())),
+        )
     }
     fn force_flush(&self) -> OTelSdkResult {
         Ok(())

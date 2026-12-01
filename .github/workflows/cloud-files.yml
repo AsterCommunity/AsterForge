@@ -8,9 +8,13 @@ on:
         default: '["aster_forge_cloud_files_core","aster_forge_cloud_files_linux","aster_forge_cloud_files_macos_bridge","aster_forge_cloud_files_windows"]'
   workflow_dispatch:
 
+# Called from Rust CI and Full validation, where github.workflow and github.ref
+# are the caller's. Push runs key on the commit so a newer master push never
+# cancels an older one (that cancellation failed the Required Rust CI gate);
+# only superseded pull-request runs are cancelled.
 concurrency:
-  group: cloud-files-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: cloud-files-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always

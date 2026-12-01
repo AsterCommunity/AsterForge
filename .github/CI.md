@@ -22,7 +22,7 @@ filesystem suite, so publication cannot rely only on package/archive compilation
 
 | Workflow | Scope |
 | --- | --- |
-| `rust-crate.yml` | Reusable per-crate MSRV check, default-feature tests and Clippy; feature matrices stay in dedicated contracts or full validation |
+| `rust-crate.yml` | Reusable per-crate MSRV check, default-feature tests, and stable Clippy with default and with all features (`aster_forge_auth` excluded: its exclusive JWT backends are linted per backend in `rust-auth.yml`); `aster_forge_db_migration` also runs its feature-gated Forge table migration tests. Other feature test matrices stay in dedicated contracts or full validation |
 | `rust-panic.yml` | Filesystem behavior on Linux/macOS/Windows: panic install/private files, utils/task cleanup, fixture locks/publication, and audit recovery |
 | `rust-process.yml` | Process contract on three OSes, plus nonzero-test Miri gate |
 | `rust-auth.yml` | Exclusive JWT backends, platform tests and isolated consumers |
@@ -105,6 +105,9 @@ actionlint -ignore 'unexpected key "queue" for "concurrency" section'
 ```
 
 Push CI concurrency groups include the commit SHA; only superseded PR runs are
-cancelled. Preparation and publication share a queue with queue: max so pending
+cancelled. This applies to reusable workflows too (`cloud-files.yml`,
+`template.yml`): inside a call, `github.workflow` and `github.ref` are the
+caller's, so a group keyed only on them let a newer master push cancel the
+previous push's job and fail its Required Rust CI gate. Preparation and publication share a queue with queue: max so pending
 releases are retained. GitHub supports this field; actionlint 1.7.12 does not yet
 recognize it, so the local command exempts only that exact schema diagnostic.

@@ -60,6 +60,12 @@ pub const MAIL_OUTBOX_PROCESSING_INDEX: &str = "idx_mail_outbox_processing";
 /// Index name for sent-row retention scans.
 pub const MAIL_OUTBOX_SENT_AT_INDEX: &str = "idx_mail_outbox_sent_at";
 
+/// Name of the Forge migration that creates `mail_outbox` and its indexes when they are missing.
+///
+/// Shipped in `aster_forge_db_migration::forge_migrations()` (its `mail-outbox` feature); the name is a
+/// persistent contract recorded in each product's migration history.
+pub const FORGE_MAIL_OUTBOX_MIGRATION: &str = "forge_m20261202_000101_mail_outbox";
+
 const MAIL_TEMPLATE_CODE_MAX_LEN: u32 = 64;
 const MAIL_TEMPLATE_CODE_MAX_BYTES: usize = 64;
 const MAIL_OUTBOX_TO_ADDRESS_MAX_LEN: usize = 255;

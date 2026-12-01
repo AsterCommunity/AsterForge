@@ -116,44 +116,7 @@ scheduled_tasks
   updated_at
 ```
 
-产品 migration crate 不应该复制这张表的列定义，直接调用 Forge builder：
-
-```rust
-#[async_trait::async_trait]
-impl MigrationTrait for Migration {
-    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .create_table(aster_forge_db::create_scheduled_tasks_table(
-                manager.get_database_backend(),
-            ))
-            .await?;
-        manager
-            .create_index(aster_forge_db::create_scheduled_tasks_namespace_name_unique_index())
-            .await?;
-        manager
-            .create_index(aster_forge_db::create_scheduled_tasks_next_run_index())
-            .await
-    }
-
-    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        aster_forge_db_migration::drop_index_if_exists(
-            manager.get_connection(),
-            aster_forge_db::SCHEDULED_TASKS_TABLE,
-            aster_forge_db::SCHEDULED_TASK_NEXT_RUN_INDEX,
-        )
-        .await?;
-        aster_forge_db_migration::drop_index_if_exists(
-            manager.get_connection(),
-            aster_forge_db::SCHEDULED_TASKS_TABLE,
-            aster_forge_db::SCHEDULED_TASK_NAMESPACE_NAME_UNIQUE_INDEX,
-        )
-        .await?;
-        manager
-            .drop_table(aster_forge_db::drop_scheduled_tasks_table())
-            .await
-    }
-}
-```
+这张表的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `scheduled-task` feature，并在 Migrator 最后一行注册一次 `forge_migrations()`（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。其中的 `forge_m20261202_000100_scheduled_tasks` 在表缺失时用 `create_scheduled_tasks_table` 建表，并按名称补齐缺失的索引；已经用自己的 migration（同样的 builder 和索引名）建过表的产品保留那条 migration，Forge 条目只补缺失部分。产品 migration 不复制列定义，也不再调用这些 builder 建表；之后的列变更只以新的 Forge 条目交付。启动时用 `run_product_migrations` 或 `verify_forge_migrations_applied` 确认条目已应用。
 
 运行时接入：
 
@@ -199,32 +162,7 @@ system_config
   updated_by         optional actor user id
 ```
 
-新产品 migration crate 不应该复制这张表的列定义，直接调用 Forge builder：
-
-```rust
-manager
-    .create_table(aster_forge_db::create_system_config_table(
-        manager.get_database_backend(),
-    ))
-    .await?;
-manager
-    .create_index(aster_forge_db::create_system_config_key_unique_index())
-    .await?;
-```
-
-down migration：
-
-```rust
-aster_forge_db_migration::drop_index_if_exists(
-    manager.get_connection(),
-    aster_forge_db::SYSTEM_CONFIG_TABLE,
-    aster_forge_db::SYSTEM_CONFIG_KEY_UNIQUE_INDEX,
-)
-.await?;
-manager
-    .drop_table(aster_forge_db::drop_system_config_table())
-    .await?;
-```
+这张表的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `system-config` feature，并在 Migrator 最后一行注册一次 `forge_migrations()`（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。其中的 `forge_m20261202_000103_system_config` 在表缺失时用 `create_system_config_table` 建表，并按名称补齐缺失的索引；已经用自己的 migration（同样的 builder 和索引名）建过表的产品保留那条 migration，Forge 条目只补缺失部分。产品 migration 不复制列定义，也不再调用这些 builder 建表；之后的列变更只以新的 Forge 条目交付。启动时用 `run_product_migrations` 或 `verify_forge_migrations_applied` 确认条目已应用。
 
 运行时接入：
 
@@ -353,23 +291,7 @@ audit_logs
   created_at
 ```
 
-新产品 migration crate 不应该复制列定义，直接调用 Forge builder：
-
-```rust
-manager
-    .create_table(aster_forge_db::create_audit_logs_table(
-        manager.get_database_backend(),
-    ))
-    .await?;
-
-for index in aster_forge_db::create_audit_logs_base_indexes() {
-    manager.create_index(index).await?;
-}
-
-for index in aster_forge_db::create_audit_logs_query_indexes() {
-    manager.create_index(index).await?;
-}
-```
+这张表的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `audit-log` feature，并在 Migrator 最后一行注册一次 `forge_migrations()`（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。其中的 `forge_m20261202_000102_audit_logs` 在表缺失时用 `create_audit_logs_table` 建表，并按名称补齐缺失的索引；已经用自己的 migration（同样的 builder 和索引名）建过表的产品保留那条 migration，Forge 条目只补缺失部分。产品 migration 不复制列定义，也不再调用这些 builder 建表；之后的列变更只以新的 Forge 条目交付。启动时用 `run_product_migrations` 或 `verify_forge_migrations_applied` 确认条目已应用。
 
 base indexes 覆盖普通时间、action、user 查询：
 
@@ -384,28 +306,6 @@ query indexes 覆盖 Aster 管理后台常见 cursor/aggregation 查询：
 - `idx_audit_logs_user_created_id`
 - `idx_audit_logs_action_created_id`
 - `idx_audit_logs_entity_type_created_id`
-
-down migration 直接传表名和稳定索引名给共享执行 helper：
-
-```rust
-for index_name in [
-    aster_forge_db::AUDIT_LOG_ENTITY_TYPE_CREATED_ID_INDEX,
-    aster_forge_db::AUDIT_LOG_ACTION_CREATED_ID_INDEX,
-    aster_forge_db::AUDIT_LOG_USER_CREATED_ID_INDEX,
-    aster_forge_db::AUDIT_LOG_CREATED_ID_INDEX,
-    aster_forge_db::AUDIT_LOG_ACTION_CREATED_USER_INDEX,
-] {
-    aster_forge_db_migration::drop_index_if_exists(
-        manager.get_connection(),
-        aster_forge_db::AUDIT_LOGS_TABLE,
-        index_name,
-    )
-    .await?;
-}
-manager
-    .drop_table(aster_forge_db::drop_audit_logs_table())
-    .await?;
-```
 
 `drop_index_if_exists` 接受任意 SeaORM `ConnectionTrait`。migration 传入 `manager.get_connection()` 即可；SQLite/PostgreSQL 使用原生 `IF EXISTS`，MySQL 由 Forge 查询 `information_schema.statistics` 后再执行 `DROP INDEX ... ON ...`，产品不需要复制数据库 metadata 查询。MySQL 索引随业务表或字段改名时，使用幂等的 `rename_mysql_index_if_exists`；它只在源索引存在且目标索引不存在时执行重命名。
 
@@ -496,28 +396,11 @@ mail_outbox
   updated_at
 ```
 
-产品 migration crate 不应该复制列定义，直接调用 Forge builder：
-
-```rust
-manager
-    .create_table(aster_forge_db::create_mail_outbox_table(
-        manager.get_database_backend(),
-    ))
-    .await?;
-manager
-    .create_index(aster_forge_db::create_mail_outbox_due_index())
-    .await?;
-manager
-    .create_index(aster_forge_db::create_mail_outbox_processing_index())
-    .await?;
-manager
-    .create_index(aster_forge_db::create_mail_outbox_sent_at_index())
-    .await?;
-```
+这张表的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `mail-outbox` feature，并在 Migrator 最后一行注册一次 `forge_migrations()`（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。其中的 `forge_m20261202_000101_mail_outbox` 在表缺失时用 `create_mail_outbox_table` 建表，并按名称补齐缺失的索引；已经用自己的 migration（同样的 builder 和索引名）建过表的产品保留那条 migration，Forge 条目只补缺失部分。产品 migration 不复制列定义，也不再调用这些 builder 建表；之后的列变更只以新的 Forge 条目交付。启动时用 `run_product_migrations` 或 `verify_forge_migrations_applied` 确认条目已应用。
 
 `template_code` 当前按 64 字节建列。这个长度刻意比现有最长的
 `external_auth_email_verification` 更宽，避免新增共享模板名时为了一个 code 再做产品迁移。
-已经存在的产品库如果历史上建成 32 字节，应通过新的产品迁移放宽到 64，不要修改历史迁移文件。
+已经存在的产品库如果历史上建成 32 字节，应在注册 `forge_migrations()` 之前用已有的产品迁移放宽到 64（AsterDrive 和 AsterYggdrasil 已完成），不要修改历史迁移文件。
 
 运行时接入：
 

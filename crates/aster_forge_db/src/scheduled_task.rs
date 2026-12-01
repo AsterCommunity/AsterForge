@@ -52,6 +52,12 @@ pub const SCHEDULED_TASK_NAMESPACE_NAME_UNIQUE_INDEX: &str =
 /// Index name for due-time claim scans.
 pub const SCHEDULED_TASK_NEXT_RUN_INDEX: &str = "idx_scheduled_tasks_next_run";
 
+/// Name of the Forge migration that creates `scheduled_tasks` and its indexes when they are missing.
+///
+/// Shipped in `aster_forge_db_migration::forge_migrations()` (its `scheduled-task` feature); the name is a
+/// persistent contract recorded in each product's migration history.
+pub const FORGE_SCHEDULED_TASKS_MIGRATION: &str = "forge_m20261202_000100_scheduled_tasks";
+
 const SCHEDULED_TASK_ID_MAX_LEN: usize = 191;
 const SCHEDULED_TASK_NAMESPACE_MAX_LEN: usize = 64;
 const SCHEDULED_TASK_NAME_MAX_LEN: usize = 128;

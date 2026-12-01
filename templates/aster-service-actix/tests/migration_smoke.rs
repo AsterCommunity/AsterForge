@@ -5,41 +5,47 @@ use sea_orm::Database;
 use sea_orm_migration::prelude::MigratorTrait;
 use sea_orm_migration::prelude::SchemaManager;
 
+const FORGE_TABLES: [&str; 5] = [
+    "runtime_leases",
+    "scheduled_tasks",
+    "system_config",
+    "mail_outbox",
+    "audit_logs",
+];
+
 #[test]
-fn foundation_migration_is_registered_first_then_forge_migrations() {
+fn forge_migrations_are_the_last_entries() {
     let names: Vec<String> = {{crate_name}}_migration::Migrator::migrations()
         .iter()
         .map(|migration| migration.name().to_string())
         .collect();
-    assert_eq!(
-        names,
-        [
-            "m20260627_000001_forge_foundation_schema",
-            "forge_m20261201_000001_runtime_leases",
-            "forge_m20261201_000002_runtime_lease_generation",
-        ]
-    );
+    let forge: Vec<String> = aster_forge_db_migration::forge_migrations()
+        .iter()
+        .map(|migration| migration.name().to_string())
+        .collect();
+    assert!(names.ends_with(&forge), "{names:?}");
+    for table in [
+        "forge_m20261202_000100_scheduled_tasks",
+        "forge_m20261202_000101_mail_outbox",
+        "forge_m20261202_000102_audit_logs",
+        "forge_m20261202_000103_system_config",
+    ] {
+        assert!(forge.iter().any(|name| name == table), "{table} enabled");
+    }
 }
 
 #[tokio::test]
-async fn foundation_migration_applies_and_rolls_back_on_sqlite() {
+async fn migrations_apply_and_verify_on_sqlite() {
     let database = SqliteTestDatabase::new("foundation-migration");
     let db = Database::connect(database.url())
         .await
         .expect("connect sqlite migration test database");
 
-    {{crate_name}}_migration::Migrator::up(&db, None)
+    {{crate_name}}_migration::run(&db)
         .await
-        .expect("apply foundation migration");
+        .expect("apply and verify migrations");
     let manager = SchemaManager::new(&db);
-
-    for table in [
-        "runtime_leases",
-        "scheduled_tasks",
-        "system_config",
-        "mail_outbox",
-        "audit_logs",
-    ] {
+    for table in FORGE_TABLES {
         assert!(
             manager
                 .has_table(table)
@@ -55,25 +61,9 @@ async fn foundation_migration_applies_and_rolls_back_on_sqlite() {
             .expect("query runtime lease generation"),
         "forge_migrations() adds the lease generation column"
     );
-
-    {{crate_name}}_migration::Migrator::down(&db, None)
+    {{crate_name}}_migration::run(&db)
         .await
-        .expect("roll back foundation migration");
-    for table in [
-        "runtime_leases",
-        "scheduled_tasks",
-        "system_config",
-        "mail_outbox",
-        "audit_logs",
-    ] {
-        assert!(
-            !manager
-                .has_table(table)
-                .await
-                .expect("query rolled back table"),
-            "expected {table} to be dropped"
-        );
-    }
+        .expect("a second start is a no-op");
     db.close()
         .await
         .expect("close sqlite migration test database");

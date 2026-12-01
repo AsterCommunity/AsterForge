@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use sea_orm::{Database, DatabaseConnection};
-use sea_orm_migration::prelude::{MigratorTrait, SchemaManager};
+use sea_orm_migration::prelude::SchemaManager;
 use testcontainers::{
     GenericImage, ImageExt, ReuseDirective, core::IntoContainerPort, runners::AsyncRunner,
 };
@@ -97,9 +97,9 @@ async fn wait_for_database(database_url: &str) -> DatabaseConnection {
 }
 
 async fn exercise_foundation_migration(db: &DatabaseConnection) {
-    {{crate_name}}_migration::Migrator::up(db, None)
+    {{crate_name}}_migration::run(db)
         .await
-        .expect("apply foundation migration");
+        .expect("apply and verify migrations");
     let manager = SchemaManager::new(db);
 
     for table in FOUNDATION_TABLES {
@@ -111,17 +111,7 @@ async fn exercise_foundation_migration(db: &DatabaseConnection) {
             "expected {table} to be created"
         );
     }
-
-    {{crate_name}}_migration::Migrator::down(db, None)
+    {{crate_name}}_migration::run(db)
         .await
-        .expect("roll back foundation migration");
-    for table in FOUNDATION_TABLES {
-        assert!(
-            !manager
-                .has_table(table)
-                .await
-                .expect("query rolled back table"),
-            "expected {table} to be dropped"
-        );
-    }
+        .expect("a second start is a no-op");
 }
