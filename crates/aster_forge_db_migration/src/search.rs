@@ -359,14 +359,55 @@ mod tests {
         );
     }
 
+    async fn query_ids(
+        db: &sea_orm_migration::sea_orm::DatabaseConnection,
+        sql: String,
+    ) -> Vec<i64> {
+        use sea_orm_migration::sea_orm::Statement;
+
+        db.query_all_raw(Statement::from_string(db.get_database_backend(), sql))
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.try_get_by_index::<i64>(0).unwrap())
+            .collect()
+    }
+
+    /// Source rows whose key is a matching FTS rowid.
+    async fn matches(db: &sea_orm_migration::sea_orm::DatabaseConnection, query: &str) -> Vec<i64> {
+        query_ids(
+            db,
+            format!(
+                "SELECT user_id FROM user_profiles WHERE user_id IN \
+                 (SELECT rowid FROM user_profiles_search_fts \
+                 WHERE user_profiles_search_fts MATCH '{query}') ORDER BY user_id"
+            ),
+        )
+        .await
+    }
+
+    /// The FTS rows themselves, by rowid: a stale key would hide from [`matches`].
+    async fn fts_rowids(
+        db: &sea_orm_migration::sea_orm::DatabaseConnection,
+        query: &str,
+    ) -> Vec<i64> {
+        query_ids(
+            db,
+            format!(
+                "SELECT rowid FROM user_profiles_search_fts \
+                 WHERE user_profiles_search_fts MATCH '{query}' ORDER BY rowid"
+            ),
+        )
+        .await
+    }
+
     /// The generated statements against a real `SQLite`: backfill, insert,
     /// update and delete stay in sync with a table keyed by `user_id`.
     #[tokio::test]
     async fn sqlite_fts_with_custom_rowid_column_stays_in_sync() {
-        use sea_orm_migration::sea_orm::{Database, Statement};
+        use sea_orm_migration::sea_orm::Database;
 
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        let backend = db.get_database_backend();
         db.execute_unprepared(
             "CREATE TABLE user_profiles (user_id INTEGER PRIMARY KEY, display_name TEXT NOT NULL)",
         )
@@ -380,30 +421,12 @@ mod tests {
         {
             db.execute_unprepared(&statement).await.unwrap();
         }
-        let matches = |query: &'static str| {
-            let db = db.clone();
-            async move {
-                db.query_all_raw(Statement::from_string(
-                    backend,
-                    format!(
-                        "SELECT user_id FROM user_profiles WHERE user_id IN \
-                         (SELECT rowid FROM user_profiles_search_fts \
-                         WHERE user_profiles_search_fts MATCH '{query}') ORDER BY user_id"
-                    ),
-                ))
-                .await
-                .unwrap()
-                .iter()
-                .map(|row| row.try_get_by_index::<i64>(0).unwrap())
-                .collect::<Vec<_>>()
-            }
-        };
-        assert_eq!(matches("Steve").await, [41], "backfill uses user_id");
+        assert_eq!(matches(&db, "Steve").await, [41], "backfill uses user_id");
 
         db.execute_unprepared("INSERT INTO user_profiles VALUES (7, 'Alex Builder')")
             .await
             .unwrap();
-        assert_eq!(matches("Builder").await, [7], "insert trigger");
+        assert_eq!(matches(&db, "Builder").await, [7], "insert trigger");
 
         db.execute_unprepared(
             "UPDATE user_profiles SET display_name = 'Alex Miner' WHERE user_id = 7",
@@ -411,49 +434,30 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            matches("Builder").await,
+            matches(&db, "Builder").await,
             Vec::<i64>::new(),
             "update trigger"
         );
-        assert_eq!(matches("Miner").await, [7]);
-
-        // The FTS rows themselves, by rowid: a stale key would hide from the joined query.
-        let fts_rowids = |query: &'static str| {
-            let db = db.clone();
-            async move {
-                db.query_all_raw(Statement::from_string(
-                    backend,
-                    format!(
-                        "SELECT rowid FROM user_profiles_search_fts \
-                         WHERE user_profiles_search_fts MATCH '{query}' ORDER BY rowid"
-                    ),
-                ))
-                .await
-                .unwrap()
-                .iter()
-                .map(|row| row.try_get_by_index::<i64>(0).unwrap())
-                .collect::<Vec<_>>()
-            }
-        };
+        assert_eq!(matches(&db, "Miner").await, [7]);
 
         db.execute_unprepared("UPDATE user_profiles SET user_id = 8 WHERE user_id = 7")
             .await
             .unwrap();
         assert_eq!(
-            fts_rowids("Miner").await,
+            fts_rowids(&db, "Miner").await,
             [8],
             "a key-only update re-keys the row"
         );
-        assert_eq!(matches("Miner").await, [8]);
+        assert_eq!(matches(&db, "Miner").await, [8]);
 
         db.execute_unprepared(
             "UPDATE user_profiles SET user_id = 9, display_name = 'Alex Digger' WHERE user_id = 8",
         )
         .await
         .unwrap();
-        assert_eq!(fts_rowids("Miner").await, Vec::<i64>::new());
+        assert_eq!(fts_rowids(&db, "Miner").await, Vec::<i64>::new());
         assert_eq!(
-            fts_rowids("Digger").await,
+            fts_rowids(&db, "Digger").await,
             [9],
             "key and text change together"
         );
@@ -464,16 +468,20 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            fts_rowids("Smith").await,
+            fts_rowids(&db, "Smith").await,
             [9],
             "text-only update keeps the key"
         );
-        assert_eq!(fts_rowids("Digger").await, Vec::<i64>::new());
+        assert_eq!(fts_rowids(&db, "Digger").await, Vec::<i64>::new());
 
         db.execute_unprepared("DELETE FROM user_profiles WHERE user_id = 41")
             .await
             .unwrap();
-        assert_eq!(matches("Steve").await, Vec::<i64>::new(), "delete trigger");
+        assert_eq!(
+            matches(&db, "Steve").await,
+            Vec::<i64>::new(),
+            "delete trigger"
+        );
 
         for statement in sqlite_fts_down_statements(&user_profiles_config()).unwrap() {
             db.execute_unprepared(&statement).await.unwrap();
