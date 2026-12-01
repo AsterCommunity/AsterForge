@@ -545,7 +545,7 @@ impl PostgresTestContainer {
             }
             let lock = ContainerStateLock::acquire(&self.suite, &self.service);
             let mut state = lock.load();
-            state.forget_resource(std::process::id(), name);
+            state.forget_orphan(name, recorded);
             lock.save(&state);
         }
         admin
@@ -556,21 +556,16 @@ impl PostgresTestContainer {
 }
 
 /// Registers the current process on the suite registry and returns databases left by exited
-/// processes, re-attributed to this process so an interrupted cleanup resumes next time.
+/// processes. They stay recorded as pending orphans, apart from live registrations, until
+/// their cleanup finishes, so an interrupted cleanup resumes next time.
 ///
 /// Each database keeps the instance (OID) its exited owner recorded, so the cleanup can tell
-/// it apart from a successor any process creates under the same name meanwhile.
+/// it apart from a successor any process (this one included) creates under the same name.
 fn register_and_prune(suite: &TestContainerSuite, service: &str) -> Vec<(String, Option<u32>)> {
     let lock = ContainerStateLock::acquire(suite, service);
     let mut state = lock.load();
-    let stale_resources = state.prune_stale_during_current_execution();
+    let stale_resources = state.collect_orphans_during_current_execution();
     state.register_current_process();
-    for (resource, instance) in &stale_resources {
-        state.remember_current_process_resource(resource);
-        if let Some(instance) = instance {
-            state.remember_resource_instance(std::process::id(), resource, *instance);
-        }
-    }
     lock.save(&state);
     stale_resources
 }
@@ -943,6 +938,54 @@ mod tests {
         );
         let state = crate::state::ContainerStateLock::acquire(&suite, &container.service).load();
         assert!(!state.live_resources().contains(&name.as_str()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stale_cleanup_keeps_this_processs_own_registration_of_the_name() {
+        use super::PostgresTestContainer;
+        use sea_orm::ConnectionTrait;
+        let suite = TestContainerSuite::new("forge-postgres-stale-own-name");
+        let container = PostgresTestContainer::start(&suite).await;
+        let name = format!(
+            "stale_own_name_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        // An exited process created `name`, and it was dropped behind the registry.
+        let admin = sea_orm::Database::connect(container.admin_url())
+            .await
+            .unwrap();
+        admin
+            .execute_unprepared(&format!("CREATE DATABASE \"{name}\""))
+            .await
+            .unwrap();
+        orphan(&container, &name).await;
+        admin
+            .execute_unprepared(&format!("DROP DATABASE \"{name}\" WITH (FORCE)"))
+            .await
+            .unwrap();
+        admin.close().await.unwrap();
+        // This very process then created its own `name`.
+        let own = container.create_database(&name).await;
+
+        let _restarted = PostgresTestContainer::start(&suite).await;
+        assert!(
+            crate::database::postgres_database_oid(container.admin_url(), &name)
+                .await
+                .unwrap()
+                .is_some(),
+            "this process's database survives"
+        );
+        let state = crate::state::ContainerStateLock::acquire(&suite, &container.service).load();
+        assert!(
+            state.live_resources().contains(&name.as_str()),
+            "this process keeps its registration, so a crash still leaves it reclaimable"
+        );
+        own.cleanup().await;
     }
 
     #[tokio::test]

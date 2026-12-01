@@ -1572,9 +1572,7 @@ fn is_not_found(error: &DockerError) -> bool {
 /// plain HTTP), with `key.pem`, `cert.pem`, and `ca.pem` from `DOCKER_CERT_PATH`.
 fn docker_client() -> Docker {
     const TIMEOUT_SECS: u64 = 120;
-    let host = std::env::var("DOCKER_HOST")
-        .ok()
-        .filter(|host| !host.is_empty())
+    let host = configured_docker_host(std::env::var("DOCKER_HOST").ok())
         .or_else(default_docker_socket)
         .unwrap_or_else(|| {
             if cfg!(windows) {
@@ -1618,6 +1616,19 @@ fn docker_client() -> Docker {
         }
     };
     connected.unwrap_or_else(|error| panic!("failed to connect to Docker at {host}: {error}"))
+}
+
+/// The `DOCKER_HOST` override, if any.
+///
+/// An empty value is refused rather than treated as unset: testcontainers 0.28 keeps it and
+/// would fail to pull images with it, while this client would still create containers.
+fn configured_docker_host(value: Option<String>) -> Option<String> {
+    value.inspect(|host| {
+        assert!(
+            !host.trim().is_empty(),
+            "DOCKER_HOST is set but empty; unset it to use the default Docker socket"
+        );
+    })
 }
 
 /// Whether a Docker host shares this process's loopback interface.
@@ -2052,6 +2063,17 @@ mod tests {
                 "s-dedicated-1-template-ab.json"
             ]
         );
+    }
+
+    #[test]
+    fn an_empty_docker_host_is_refused_not_ignored() {
+        assert_eq!(super::configured_docker_host(None), None);
+        assert_eq!(
+            super::configured_docker_host(Some("unix:///run/docker.sock".to_owned())).as_deref(),
+            Some("unix:///run/docker.sock")
+        );
+        let empty = std::panic::catch_unwind(|| super::configured_docker_host(Some(String::new())));
+        assert!(empty.is_err());
     }
 
     #[test]

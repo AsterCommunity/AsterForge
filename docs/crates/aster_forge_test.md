@@ -166,7 +166,7 @@ Docker label 创建后不可修改，所以“最后使用时间”不写在 lab
    - 运行中且端口齐全：在 20 秒窗口内重复执行服务探针（PostgreSQL/MySQL 建连 + `SELECT 1`，Redis `PING`，Mailpit 完成 SMTP `220` 问候与 `QUIT`/`221` 交互并检查 HTTP API）。所有等待都受绝对截止时间约束：只在截止前发起检查，截止时仍未返回的探针会被取消；截止时或之后才观察到的成功不算数（`timeout_at` 会先轮询内部 future，所以由时钟判定）。通过则复用；不通过且没有其他存活进程登记时删除重建；有存活进程登记时（包括当前进程：它的较早句柄可能仍持有端点）panic 并列出这些 PID，绝不在正在使用者脚下删除容器。
 4. **创建**：直接通过 Docker API 以统一 label 和槽位名创建（镜像缺失时经 testcontainers 拉取），每个端口显式绑定到 `127.0.0.1` 上预留的固定 host 端口：testcontainers 会在所有网卡上发布端口，而这些容器（部分无认证）在测试退出后仍然存在。固定端口也让原地重启后端口不变。随后等待 Docker 发布端口，再在 3 分钟窗口内等待探针通过。创建与就绪都在锁内完成，所以其他进程只会看到已就绪的容器，旧实现中的“名称冲突重试”不再需要。
 
-`DOCKER_DEFAULT_PLATFORM`（按 testcontainers 规则读取，空白值视为未设置）同时用于本地镜像检查、拉取与创建，并计入 fingerprint：已缓存的其他架构镜像会被重新拉取，不同平台使用不同容器。生命周期使用的 Docker 客户端与 testcontainers 0.28 的连接规则一致：`DOCKER_HOST`，否则标准与 rootless Unix socket；`https` 使用 TLS，`tcp`/`http` 仅在 `DOCKER_TLS_VERIFY=1` 时使用 TLS（其他值为明文），证书来自 `DOCKER_CERT_PATH`。只支持与测试进程共享 loopback 的 daemon（Unix socket、named pipe，或 `localhost`/回环地址上的 `tcp`/`http`/`https`）：端口只发布在 daemon 的 `127.0.0.1`，探针连接测试进程的 `127.0.0.1`；`DOCKER_HOST` 指向其他主机时启动直接 panic 并说明原因，而不是等到 readiness 超时。
+`DOCKER_DEFAULT_PLATFORM`（按 testcontainers 规则读取，空白值视为未设置）同时用于本地镜像检查、拉取与创建，并计入 fingerprint：已缓存的其他架构镜像会被重新拉取，不同平台使用不同容器。生命周期使用的 Docker 客户端与 testcontainers 0.28 的连接规则一致：`DOCKER_HOST`，否则标准与 rootless Unix socket（`DOCKER_HOST` 设为空值时直接 panic：testcontainers 拉取镜像时会保留空值而失败，不能只在一端当作未设置）；`https` 使用 TLS，`tcp`/`http` 仅在 `DOCKER_TLS_VERIFY=1` 时使用 TLS（其他值为明文），证书来自 `DOCKER_CERT_PATH`。只支持与测试进程共享 loopback 的 daemon（Unix socket、named pipe，或 `localhost`/回环地址上的 `tcp`/`http`/`https`）：端口只发布在 daemon 的 `127.0.0.1`，探针连接测试进程的 `127.0.0.1`；`DOCKER_HOST` 指向其他主机时启动直接 panic 并说明原因，而不是等到 readiness 超时。
 
 **名称 generation**：创建失败可能留下一个 `Created` 状态的半成品容器；Docker 还可能残留同名的孤儿网络 endpoint（`endpoint with name … already exists in network bridge`），只有重启 daemon 才能清除，于是同名重建永远失败。因此创建失败时会删除半成品容器，把槽位状态中的 generation 加一并在持锁状态下保存，然后以 `{slot}-g{generation}` 重新创建，单次启动最多尝试 3 个名称。generation 记录在共享状态中，所有并发进程看到同一个当前名称；回收时也保留 generation，避免重新撞上旧名称。回收扫描遇到本槽位中非当前 generation 的容器（创建失败且清理也失败的遗留）时，在持有本槽位锁的情况下直接删除，不改动当前 generation 的登记。创建失败后的清理只按容器 ID 删除，并先核对 managed/仓库/后端/UID 与 `slot`（独占容器为 `owner-pid`）label，名称冲突的外来容器不受影响。
 
@@ -217,7 +217,7 @@ docker ps -a --filter name=^aster-test- --format '{{.ID}} {{.Label "com.astercos
 - 独占服务器的登记也按实例划分（`postgres-dedicated-{容器 ID 前 12 位}`），两台独占服务器上的同名库互不注销。
 - 共享 PostgreSQL / MySQL 的进程登记按容器实例划分（服务键为 `postgres-{容器 ID 前 12 位}` / `mysql-{…}`）：容器被替换后，旧实例上登记的库随旧容器一起消失，绝不会在新实例上被当作孤儿删除。
 - PostgreSQL per-test 库建成后按创建进程在登记中记下其 OID；建库后无法读取 OID 时，在仍持有该库名锁的情况下立即删除该库并撤销登记再 panic（删除失败则保留登记并记录 warn），不会留下没有 OID、永远无人清理的库。孤儿清理在同一把登记锁内连同库名取走已退出进程记录的 OID（之后不再按库名重读，同一 suite 的存活进程以同名新建并登记也不会改变它），再在该库名的物理锁内核对当前 OID：只有仍是已退出进程创建的那个实例才 `DROP`；名称已被其他 suite 删除重建（OID 不同）或没有记录 OID（建库后、记录前崩溃）时只解除旧登记，宁可遗留也不删别人的库。
-- PostgreSQL / MySQL 孤儿库在删除前会转记到当前测试进程；即使回收过程再次中断，下一次运行仍能继续清理。产品完成整批 MySQL 清理后调用 `forget_resources()` 一次性解除登记。
+- PostgreSQL 孤儿库（连同记录的 OID）在清理完成前保存在独立的待清理列表中，不占用任何存活进程的登记；MySQL 孤儿库在删除前转记到当前测试进程。即使回收过程再次中断，下一次运行仍能继续清理。产品完成整批 MySQL 清理后调用 `forget_resources()` 一次性解除登记。
 - 共享容器的 `start()` 只在真实服务探针通过后返回：PostgreSQL/MySQL 使用数据库连接与 `SELECT 1`，Redis 执行 `PING`，Mailpit 同时检查 SMTP 与 HTTP API；不把镜像日志文案或仅建立 TCP 连接当作 readiness 契约。
 - 独占 PostgreSQL / MySQL 容器使用独立的 `postgres-dedicated` / `mysql-dedicated` 资源登记，不会把独占服务器上的库混入共享服务器的孤儿清理。
 

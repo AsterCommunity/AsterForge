@@ -32,6 +32,11 @@ pub struct SharedContainerState {
     /// created, never a successor another process created under the same name.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     instances_by_pid: HashMap<u32, HashMap<String, u32>>,
+    /// Resources of exited processes still awaiting cleanup, with their recorded instance.
+    /// Kept apart from live registrations, so a cleanup never touches a live process's entry
+    /// for the same name, and an interrupted cleanup resumes on the next start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_orphans: Vec<(String, Option<u32>)>,
 }
 
 impl SharedContainerState {
@@ -175,8 +180,30 @@ impl SharedContainerState {
     /// Each orphaned resource comes with the instance its exited owner recorded, taken in the
     /// same registry lock, so a successor registered under the same name later cannot be
     /// mistaken for it.
+    ///
+    /// Newly orphaned resources join the pending orphans; all pending orphans are returned and
+    /// stay recorded until [`Self::forget_orphan`] confirms their cleanup.
     #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
-    pub(crate) fn prune_stale_during_current_execution(&mut self) -> Vec<(String, Option<u32>)> {
+    pub(crate) fn collect_orphans_during_current_execution(
+        &mut self,
+    ) -> Vec<(String, Option<u32>)> {
+        for orphan in self.prune_stale_during_current_execution() {
+            if !self.pending_orphans.contains(&orphan) {
+                self.pending_orphans.push(orphan);
+            }
+        }
+        self.pending_orphans.clone()
+    }
+
+    /// Removes one pending orphan after its cleanup finished.
+    #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+    pub(crate) fn forget_orphan(&mut self, resource: &str, instance: Option<u32>) {
+        self.pending_orphans
+            .retain(|(name, recorded)| name != resource || *recorded != instance);
+    }
+
+    #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+    fn prune_stale_during_current_execution(&mut self) -> Vec<(String, Option<u32>)> {
         let execution_id = current_execution_id();
         self.prune_stale_with(
             std::process::id(),
@@ -697,6 +724,34 @@ mod tests {
         });
         assert_eq!(orphaned, vec![("db_exited".to_owned(), None)]);
         assert_eq!(state.live_resources(), vec!["db_unknown"]);
+    }
+
+    #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+    #[test]
+    fn pending_orphans_stay_until_their_cleanup_is_confirmed() {
+        let mut state = SharedContainerState::default();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        state.register_pid_for_execution(dead, None);
+        state.remember_registered_resource(dead, "db");
+        state.remember_resource_instance(dead, "db", 7);
+        // Collected orphans survive an interrupted cleanup and are not re-attributed.
+        assert_eq!(
+            state.collect_orphans_during_current_execution(),
+            [("db".to_owned(), Some(7))]
+        );
+        assert!(state.live_resources().is_empty());
+        assert_eq!(
+            state.collect_orphans_during_current_execution(),
+            [("db".to_owned(), Some(7))]
+        );
+        state.forget_orphan("db", Some(7));
+        assert!(state.collect_orphans_during_current_execution().is_empty());
     }
 
     #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
