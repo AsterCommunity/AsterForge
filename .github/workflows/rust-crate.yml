@@ -41,3 +41,7 @@ jobs:
         run: cargo +stable test --locked -p "$PACKAGE" --all-targets
       - name: Clippy default features
         run: cargo +stable clippy --locked -p "$PACKAGE" --all-targets -- -D warnings
+      - name: Release-profile test-support guard
+        # Builds a fixture crate against aster_forge_db's build.rs; ignored in ordinary test runs.
+        if: inputs.package == 'aster_forge_db'
+        run: cargo +stable test --locked -p aster_forge_db --test release_guard -- --ignored

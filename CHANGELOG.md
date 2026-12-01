@@ -83,6 +83,18 @@
   `join` tells completion, cancellation (`TaskCancelled`) and panics
   (`TaskPanicked` with the message) apart. Composes with `fail_commit` for
   "unknown commit outcome, then a concurrent write" scenarios.
+- **Release builds refuse `test-support`** — `aster_forge_db` now has a
+  build script that fails any build whose Cargo `PROFILE` is `release` (the
+  `release` and `bench` profiles and every profile inheriting from `release`)
+  while `test-support` is enabled, directly or through
+  `database-container-tests`. A product that enables the feature in normal
+  `[dependencies]` instead of `[dev-dependencies]` would otherwise ship live
+  pause points and commit-failure injection through feature unification. The
+  error names the feature and points at
+  `cargo tree -e features -i aster_forge_db`. Release-profile test runs set
+  the test-only escape hatch `ASTER_FORGE_ALLOW_TEST_SUPPORT_IN_RELEASE=1`
+  (exactly `1`; changing it reruns the check). Dev-derived profiles are not
+  guarded; aster-automation's dependency-graph guard covers them.
 - **Read snapshots** — `transaction::with_read_snapshot` /
   `begin_read_snapshot` run several reads against one committed snapshot
   (`REPEATABLE READ READ ONLY` on PostgreSQL/MySQL, a WAL read transaction on

@@ -36,6 +36,13 @@ that the name is a string and leaves no runtime code:
 aster_forge_db = { version = "=0.1.0-alpha.7", features = ["test-support"] }
 ```
 
+`test-support` (and `database-container-tests`, which implies it) is test-only.
+A release-profile build with it enabled fails, because a normal dependency that
+enables it would ship the test hooks. Find the enabling edge with
+`cargo tree -e features -i aster_forge_db`. For a release-profile test run
+(`cargo test --release`, `cargo bench`), set
+`ASTER_FORGE_ALLOW_TEST_SUPPORT_IN_RELEASE=1` on that command only.
+
 ```rust,ignore
 async fn refresh(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, user: i64) -> Result<()> {
     let group = read_group(&db, user).await?;
