@@ -36,17 +36,27 @@
 //!
 //! # Lifetimes and failure behavior
 //!
-//! - Every wait is bounded by the scenario timeout ([`DEFAULT_TIMEOUT`] unless
-//!   [`Scenario::with_timeout`] changes it) and fails with an error naming the
-//!   point or task and listing the tasks that are paused at that moment.
-//! - [`PausePoint::reached`] fails at once when no scenario task is running,
-//!   instead of waiting for the timeout.
-//! - A hit stays paused until its [`Paused`] guard is released or dropped, the
-//!   point is disarmed or dropped (for hits nobody claimed yet), or the task is
-//!   cancelled. Dropping a [`ScenarioTask`] aborts its task, so a test cannot
+//! - The test's waits, [`PausePoint::reached`] and [`ScenarioTask::join`], are
+//!   bounded by the scenario timeout ([`DEFAULT_TIMEOUT`] unless
+//!   [`Scenario::with_timeout`] changes it) and fail with an error naming the
+//!   point or task and listing the tasks that are paused at that moment. They
+//!   use `tokio::time`, so the runtime needs its time driver (`#[tokio::test]`
+//!   enables it).
+//! - A paused task itself has no timeout: it waits for the test. A hit stays
+//!   paused until its [`Paused`] guard is released or dropped, the point is
+//!   disarmed or dropped (for hits nobody claimed yet), or the paused future
+//!   is dropped. Dropping a [`ScenarioTask`] aborts its task, so a test cannot
 //!   leave a paused task behind.
-//! - A panicking task is reported by [`ScenarioTask::join`] with its message;
-//!   tasks paused elsewhere stay paused until the test releases them.
+//! - [`PausePoint::reached`] fails with [`InterleaveError::Unreachable`] at
+//!   once when no scenario task is running, whatever ended them. Only
+//!   [`ScenarioTask::join`] tells completion, cancellation and panic apart and
+//!   reports the panic message; tasks paused elsewhere stay paused until the
+//!   test releases them.
+//! - A pause holds only the future that reached the point. If that future is
+//!   one branch of a `select!` and another branch wins, the branch is dropped
+//!   and the task continues although the test still holds a [`Paused`] guard.
+//!   Put the point on the operation's sequential path when the task must not
+//!   proceed until released.
 
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
@@ -274,7 +284,7 @@ impl Scenario {
         let id = {
             let mut state = self.shared.lock();
             let id = state.next_id();
-            state.tasks.insert(id, Arc::clone(&label));
+            state.tasks.insert(id, TaskEntry { cancelled: false });
             id
         };
         // Owned by the future, so the task stops counting as running however
@@ -285,6 +295,7 @@ impl Scenario {
         };
         let context = TaskContext {
             shared: Arc::clone(&self.shared),
+            task: id,
             label: Arc::clone(&label),
         };
         let handle = tokio::spawn(CURRENT.scope(context, async move {
@@ -293,6 +304,7 @@ impl Scenario {
         }));
         ScenarioTask {
             handle,
+            task: id,
             label,
             shared: Arc::clone(&self.shared),
             timeout: self.timeout,
@@ -331,6 +343,11 @@ impl PausePoint {
     /// - [`InterleaveError::Unreachable`] as soon as no scenario task is
     ///   running.
     /// - [`InterleaveError::NotArmed`] when the point was disarmed.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the Tokio runtime has no time driver, like
+    /// `tokio::time::timeout`.
     pub async fn reached(&self) -> Result<Paused, InterleaveError> {
         let wait = async {
             loop {
@@ -365,8 +382,15 @@ impl PausePoint {
             return Some(Err(InterleaveError::NotArmed { point: self.point }));
         };
         while let Some(hit) = armed.unclaimed.pop_front() {
-            // A hit whose task was cancelled has left `paused` already.
-            if let Some(paused) = state.paused.get(&hit) {
+            // Skip hits whose task finished or was aborted: an abort takes
+            // effect only at the task's next poll, so its hit may still be
+            // registered. It stays paused until the future is dropped.
+            if let Some(paused) = state.paused.get(&hit).filter(|paused| {
+                state
+                    .tasks
+                    .get(&paused.task)
+                    .is_some_and(TaskEntry::running)
+            }) {
                 return Some(Ok(Paused {
                     shared: Arc::clone(&self.shared),
                     hit,
@@ -376,7 +400,7 @@ impl PausePoint {
                 }));
             }
         }
-        if state.tasks.is_empty() {
+        if !state.tasks.values().any(TaskEntry::running) {
             return Some(Err(InterleaveError::Unreachable { point: self.point }));
         }
         None
@@ -459,7 +483,8 @@ impl Drop for PausePoint {
 /// A task paused at a point, claimed through [`PausePoint::reached`].
 ///
 /// The task stays paused until [`Paused::release`] or until this guard is
-/// dropped.
+/// dropped, provided the paused future itself is not dropped first (see the
+/// module docs on `select!`).
 #[derive(Debug)]
 #[must_use = "dropping a `Paused` guard releases the task immediately"]
 pub struct Paused {
@@ -509,6 +534,7 @@ impl Drop for Paused {
 #[must_use = "dropping a `ScenarioTask` aborts the task"]
 pub struct ScenarioTask<T> {
     handle: JoinHandle<T>,
+    task: u64,
     label: Arc<str>,
     shared: Arc<Shared>,
     timeout: Duration,
@@ -528,7 +554,12 @@ impl<T> ScenarioTask<T> {
     }
 
     /// Aborts the task, releasing any hit it is paused at.
+    ///
+    /// The task stops counting as running at once: its hits are no longer
+    /// returned by [`PausePoint::reached`], although Tokio drops the future
+    /// only at its next poll.
     pub fn abort(&self) {
+        self.shared.cancel(self.task);
         self.handle.abort();
     }
 
@@ -537,10 +568,17 @@ impl<T> ScenarioTask<T> {
     /// # Errors
     ///
     /// - [`InterleaveError::TaskTimeout`] when the task does not finish within
-    ///   the scenario timeout; the task is then aborted. The error lists the
-    ///   paused tasks, which usually shows what it waited for.
+    ///   the scenario timeout. The error lists the paused tasks, which usually
+    ///   shows what it waited for. The task is then aborted, and `join` waits
+    ///   (up to the timeout again) for the abort to drop its future, so the
+    ///   resources it held are released when the error is returned.
     /// - [`InterleaveError::TaskPanicked`] with the panic message.
     /// - [`InterleaveError::TaskCancelled`] when the task was aborted.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the Tokio runtime has no time driver, like
+    /// `tokio::time::timeout`.
     pub async fn join(mut self) -> Result<T, InterleaveError> {
         match tokio::time::timeout(self.timeout, &mut self.handle).await {
             Ok(Ok(output)) => Ok(output),
@@ -551,18 +589,25 @@ impl<T> ScenarioTask<T> {
             Ok(Err(_)) => Err(InterleaveError::TaskCancelled {
                 task: self.label.to_string(),
             }),
-            Err(_) => Err(InterleaveError::TaskTimeout {
-                task: self.label.to_string(),
-                timeout: self.timeout,
-                paused: self.shared.lock().paused_tasks(),
-            }),
+            Err(_) => {
+                let paused = self.shared.lock().paused_tasks();
+                self.abort();
+                // An abort takes effect at the task's next poll; wait for it so
+                // the error is returned only after the future has been dropped.
+                let _aborted = tokio::time::timeout(self.timeout, &mut self.handle).await;
+                Err(InterleaveError::TaskTimeout {
+                    task: self.label.to_string(),
+                    timeout: self.timeout,
+                    paused,
+                })
+            }
         }
     }
 }
 
 impl<T> Drop for ScenarioTask<T> {
     fn drop(&mut self) {
-        self.handle.abort();
+        self.abort();
     }
 }
 
@@ -604,11 +649,20 @@ impl Shared {
         } else {
             state.next_id += 1;
             let hit = state.next_id;
-            armed.unclaimed.push_back(hit);
+            // An aborted task that runs on until its abort lands waits here
+            // unclaimed until it is dropped.
+            if state
+                .tasks
+                .get(&context.task)
+                .is_some_and(TaskEntry::running)
+            {
+                armed.unclaimed.push_back(hit);
+            }
             state.paused.insert(
                 hit,
                 PausedHit {
                     point,
+                    task: context.task,
                     label: Arc::clone(&context.label),
                     number,
                 },
@@ -632,6 +686,14 @@ impl Shared {
         }
     }
 
+    /// Marks `task` as aborted before Tokio drops its future.
+    fn cancel(&self, task: u64) {
+        if let Some(entry) = self.lock().tasks.get_mut(&task) {
+            entry.cancelled = true;
+        }
+        self.changed.notify_waiters();
+    }
+
     /// Releases `hit` if it is still paused.
     fn release(&self, hit: u64) {
         let mut guard = self.lock();
@@ -653,8 +715,20 @@ struct State {
     points: HashMap<&'static str, Armed>,
     /// Hits currently waiting, by hit id.
     paused: HashMap<u64, PausedHit>,
-    /// Running scenario tasks, by task id.
-    tasks: HashMap<u64, Arc<str>>,
+    /// Scenario tasks whose future has not been dropped yet, by task id.
+    tasks: HashMap<u64, TaskEntry>,
+}
+
+#[derive(Debug)]
+struct TaskEntry {
+    /// Aborted through its handle; the future may not be dropped yet.
+    cancelled: bool,
+}
+
+impl TaskEntry {
+    fn running(&self) -> bool {
+        !self.cancelled
+    }
 }
 
 impl State {
@@ -667,6 +741,7 @@ impl State {
         let mut paused: Vec<(u64, PausedTask)> = self
             .paused
             .iter()
+            .filter(|(_, hit)| self.tasks.get(&hit.task).is_some_and(TaskEntry::running))
             .map(|(id, hit)| {
                 (
                     *id,
@@ -697,6 +772,7 @@ struct Armed {
 #[derive(Debug)]
 struct PausedHit {
     point: &'static str,
+    task: u64,
     label: Arc<str>,
     number: usize,
 }
@@ -704,6 +780,7 @@ struct PausedHit {
 #[derive(Debug, Clone)]
 struct TaskContext {
     shared: Arc<Shared>,
+    task: u64,
     label: Arc<str>,
 }
 

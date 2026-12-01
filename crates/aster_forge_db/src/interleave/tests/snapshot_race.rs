@@ -3,8 +3,8 @@
 //! A refresh reads a user's policy group from the database and writes it into
 //! an in-process snapshot. When an older read is written after a newer one, the
 //! snapshot keeps the stale group. The first test reproduces that with an
-//! unserialized refresh; the second shows a per-key lock rules the order out,
-//! and fails if the lock is removed. `docs/crates/aster_forge_db.md` walks
+//! unserialized refresh; the second observes B waiting on A's per-key lock
+//! before it can read, and fails if the lock is removed. `docs/crates/aster_forge_db.md` walks
 //! through both.
 
 use super::super::Scenario;
@@ -13,13 +13,8 @@ use crate::connection::{DatabaseConfig, connect};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 const USER: i64 = 7;
-/// How long the serialized test waits to show that B stays blocked. Only the
-/// unfixed code could finish the wait early, so a slow runner cannot make the
-/// test fail spuriously.
-const BLOCKED: Duration = Duration::from_millis(300);
 
 /// The in-process cache the refresh writes to.
 #[derive(Default)]
@@ -97,7 +92,9 @@ impl KeyLocks {
 }
 
 /// Serialized refresh: the read and the write happen under the user's lock,
-/// so a later refresh reads only after the earlier one has written.
+/// so a later refresh reads only after the earlier one has written. The
+/// `lock_contended` point marks the path where the lock is already held, so a
+/// test can observe that a refresh is about to wait for it.
 async fn refresh_serialized(
     db: DatabaseConnection,
     snapshot: Arc<PolicySnapshot>,
@@ -105,8 +102,12 @@ async fn refresh_serialized(
     user: i64,
 ) -> Result<(), DbError> {
     let lock = locks.for_key(user);
-    crate::pause_point!("policy_snapshot.before_lock");
-    let _serialized = lock.lock().await;
+    let _serialized = if let Ok(guard) = lock.try_lock() {
+        guard
+    } else {
+        crate::pause_point!("policy_snapshot.lock_contended");
+        lock.lock().await
+    };
     let group = read_group(&db, user).await?;
     crate::pause_point!("policy_snapshot.after_read");
     snapshot.set(user, group);
@@ -160,29 +161,24 @@ async fn per_key_lock_keeps_the_newer_group() {
     );
     let a_paused = after_read.reached().await.expect("a has read");
 
-    // The group changes and refresh B starts, getting as far as the lock.
+    // The group changes and refresh B starts. B finds the user's lock held,
+    // so the racy order (B reads and writes while A is paused) cannot happen.
+    // Without the lock B never takes this path and the wait fails, naming
+    // `policy_snapshot.lock_contended`.
     change_group(&db, "g2").await;
-    let before_lock = scenario
-        .arm("policy_snapshot.before_lock")
-        .expect("arm before_lock");
+    let contended = scenario
+        .arm("policy_snapshot.lock_contended")
+        .expect("arm lock_contended");
     let b = scenario.spawn(
         "b",
         refresh_serialized(db.clone(), Arc::clone(&snapshot), Arc::clone(&locks), USER),
     );
-    before_lock
+    contended
         .reached()
         .await
-        .expect("b reaches the lock")
+        .expect("b waits for a's lock")
         .release();
-
-    // The racy order is now impossible: B cannot read while A holds the lock.
-    // Without the lock B reads at once and this wait succeeds.
-    assert!(
-        tokio::time::timeout(BLOCKED, after_read.reached())
-            .await
-            .is_err(),
-        "b must not read while a holds the user's lock"
-    );
+    assert_eq!(after_read.hits(), 1, "b has not read yet");
 
     // A writes its read; only then does B read, and its newer group lands last.
     a_paused.release();

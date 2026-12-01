@@ -938,15 +938,21 @@ async fn refresh(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, user: i6
   也互不影响。上下文跟随 future（嵌套调用、`join!`、`select!` 都算），但**不会**跨越 `tokio::spawn`、
   `spawn_blocking` 或线程：被测操作自己 spawn 的子任务里的暂停点是 no-op，需要暂停时由测试通过场景 spawn
   这段操作。
-- **超时**：所有等待都受场景超时约束（默认 `DEFAULT_TIMEOUT` = 10 秒，`with_timeout` 可改）。
-  `reached()` 超时返回 `NotReached`，`join()` 超时返回 `TaskTimeout` 并 abort 该任务；两者都写明点名或任务名，
-  并列出此刻停在哪些点上的任务。所有场景任务都已结束时 `reached()` 立即返回 `Unreachable`，不等超时。
+- **超时**：测试侧的等待（`reached()`、`join()`）受场景超时约束（默认 `DEFAULT_TIMEOUT` = 10 秒，
+  `with_timeout` 可改），需要 Tokio 时间驱动（`#[tokio::test]` 默认开启）。`reached()` 超时返回 `NotReached`；
+  `join()` 超时返回 `TaskTimeout`，并在返回前 abort 任务、等它的 future 被 drop，所以它持有的资源已释放。两者都写明
+  点名或任务名，并列出此刻停在哪些点上的任务。停住的任务本身没有超时，它一直等测试放行。
+  没有仍在运行的场景任务时 `reached()` 立即返回 `Unreachable`，不等超时。
 - **释放与生命周期**：`reached()` 按到达顺序认领下一次暂停，返回的 `Paused` 在 `release()` 或被 drop 时放行。
   `pass(n)` 让接下来 n 次命中直接通过（先放行已停住但未认领的命中），可以在命中发生之前调用。
   `disarm()` 或 drop `PausePoint` 后，新命中直接通过、未认领的命中被放行，已认领的仍等它的 `Paused`；
   之后可以重新 `arm`，命中编号从 1 开始。drop `ScenarioTask` 会 abort 任务，不会留下停住的任务。
-- **失败**：被 abort 的任务从暂停点移除，`join()` 返回 `TaskCancelled`；panic 的任务返回 `TaskPanicked`
-  并带 panic 消息，其他停住的任务继续等待测试放行，不会死锁。错误都是结构化变体，不要按消息文本判断。
+- **失败**：`abort()` 或 drop `ScenarioTask` 立即把任务标为已取消，它的命中不再被 `reached()` 认领（Tokio 要到
+  下一次 poll 才真正 drop future）；`join()` 返回 `TaskCancelled`。panic 的任务返回 `TaskPanicked` 并带 panic
+  消息，其他停住的任务继续等待测试放行，不会死锁。`reached()` 只说明「没有任务还能到达」（`Unreachable`），
+  要区分正常结束、取消和 panic，检查 `join()` 的结果。错误都是结构化变体，不要按消息文本判断。
+- **`select!`**：暂停只挡住到达暂停点的那个 future。暂停点在 `select!` 的某个分支里、而另一个分支先完成时，
+  该分支被 drop，任务继续执行，即使测试还持有 `Paused`。要求任务在放行前不能前进时，把暂停点放在操作的顺序路径上。
 
 #### 示例：读后写覆盖快照
 
@@ -971,13 +977,18 @@ a.join().await??;
 assert_eq!(snapshot.get(USER).as_deref(), Some("g1")); // 竞态复现：数据库已是 g2，快照却是旧值
 ```
 
-按用户加锁后，读和写都在锁内，B 在 A 写完之前读不到数据。测试先证明这个顺序已经不可能，再验证最终值：
+按用户加锁后，读和写都在锁内，B 在 A 写完之前读不到数据。`lock_contended` 标出「锁已被占用、即将等待」的路径，
+测试由此观察到 B 确实在等 A 的锁，再验证最终值：
 
 ```rust,ignore
 async fn refresh_serialized(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, locks: Arc<KeyLocks>, user: i64) -> Result<(), DbError> {
     let lock = locks.for_key(user);
-    aster_forge_db::pause_point!("policy_snapshot.before_lock");
-    let _serialized = lock.lock().await;
+    let _serialized = if let Ok(guard) = lock.try_lock() {
+        guard
+    } else {
+        aster_forge_db::pause_point!("policy_snapshot.lock_contended");
+        lock.lock().await
+    };
     let group = read_group(&db, user).await?;
     aster_forge_db::pause_point!("policy_snapshot.after_read");
     snapshot.set(user, group);
@@ -987,12 +998,12 @@ async fn refresh_serialized(db: DatabaseConnection, snapshot: Arc<PolicySnapshot
 let a = scenario.spawn("a", refresh_serialized(db.clone(), snapshot.clone(), locks.clone(), USER));
 let a_paused = after_read.reached().await?; // A 持锁，已读到 g1
 change_group(&db, "g2").await;
-let before_lock = scenario.arm("policy_snapshot.before_lock")?;
+let contended = scenario.arm("policy_snapshot.lock_contended")?;
 let b = scenario.spawn("b", refresh_serialized(db.clone(), snapshot.clone(), locks.clone(), USER));
-before_lock.reached().await?.release(); // B 走到锁前
-
-// A 持锁期间 B 读不到：去掉锁后这里会立刻等到 B，测试失败
-assert!(tokio::time::timeout(BLOCKED, after_read.reached()).await.is_err());
+// B 发现锁被 A 占用：竞态顺序已不可能。去掉锁后 B 不会走这条路径，这里以点名
+// `policy_snapshot.lock_contended` 的 NotReached 失败
+contended.reached().await?.release();
+assert_eq!(after_read.hits(), 1); // B 还没读
 
 a_paused.release();
 a.join().await??;
@@ -1002,7 +1013,6 @@ b.join().await??;
 assert_eq!(snapshot.get(USER).as_deref(), Some("g2"));
 ```
 
-负向等待（`BLOCKED`）只可能因为未修复的代码提前结束，机器再慢也不会让修复后的测试误报失败。
 生产实现里按 key 的锁表要有淘汰或上限，示例为了简洁没有写。
 
 #### 与 `fail_commit` 组合

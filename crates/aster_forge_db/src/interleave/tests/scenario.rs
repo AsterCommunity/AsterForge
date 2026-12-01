@@ -381,21 +381,50 @@ async fn aborting_a_paused_task_releases_its_hit_without_deadlock() {
 }
 
 #[tokio::test]
-async fn dropping_the_task_handle_aborts_an_unclaimed_paused_task() {
+async fn dropping_the_task_handle_before_its_first_poll_leaves_nothing_waiting() {
     let scenario = Scenario::new().with_timeout(SHORT);
     let step = scenario.arm("step").expect("arm");
-    let other = scenario.arm("other").expect("arm other");
 
-    let a = scenario.spawn("a", step_through(Log::default(), "1", "2"));
-    drop(a);
-    // Whether a paused before the abort or never ran, nothing is left waiting.
+    // The current-thread runtime has not polled `a` yet: it never hits.
+    drop(scenario.spawn("a", step_through(Log::default(), "1", "2")));
+
     assert_eq!(
         step.reached().await.expect_err("a was aborted"),
         InterleaveError::Unreachable { point: "step" }
     );
+    assert_eq!(step.hits(), 0);
+}
+
+#[tokio::test]
+async fn dropping_the_task_handle_removes_its_unclaimed_hit() {
+    let scenario = Scenario::new().with_timeout(SHORT);
+    let step = scenario.arm("step").expect("arm");
+
+    let a = scenario.spawn("a", step_through(Log::default(), "1", "2"));
+    // Let `a` run until its hit is registered, without claiming it.
+    while step.hits() == 0 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(scenario.shared.lock().paused.len(), 1);
+    drop(a);
+
+    // A leftover unclaimed hit would be handed out here instead of the error.
     assert_eq!(
-        other.reached().await.expect_err("no task left"),
-        InterleaveError::Unreachable { point: "other" }
+        step.reached().await.expect_err("a was aborted"),
+        InterleaveError::Unreachable { point: "step" }
+    );
+    // Once Tokio drops the aborted future, its hit is gone too.
+    while !scenario.shared.lock().tasks.is_empty() {
+        tokio::task::yield_now().await;
+    }
+    let state = scenario.shared.lock();
+    assert!(state.paused.is_empty(), "the aborted hit must be removed");
+    assert!(
+        state
+            .points
+            .get("step")
+            .is_some_and(|armed| armed.unclaimed.is_empty()),
+        "the unclaimed queue must be empty"
     );
 }
 
@@ -407,6 +436,9 @@ async fn join_times_out_naming_the_task_and_where_it_waits() {
     let a = scenario.spawn("a", step_through(Log::default(), "1", "2"));
     let paused = step.reached().await.expect("a pauses");
     let error = a.join().await.expect_err("a cannot finish while paused");
+    // `join` returns only after the aborted future was dropped.
+    assert!(scenario.shared.lock().tasks.is_empty());
+    assert!(scenario.shared.lock().paused.is_empty());
 
     assert_eq!(
         error,

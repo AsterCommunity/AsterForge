@@ -40,10 +40,12 @@
   (`pass`) and releases the paused one, so a test can force "A reads, B writes,
   A writes" instead of relying on sleeps. Points are scoped to the scenario
   through a Tokio task-local, so parallel tests never see each other's points.
-  Every wait is bounded and fails with an error naming the point or task and
-  listing the paused tasks; aborted and panicking tasks are reported instead of
-  hanging. Composes with `fail_commit` for "unknown commit outcome, then a
-  concurrent write" scenarios.
+  The test's waits (`reached`, `join`) are bounded and fail with an error
+  naming the point or task and listing the paused tasks; a paused task itself
+  waits for the test. `reached` fails at once once no task is running, and
+  `join` tells completion, cancellation (`TaskCancelled`) and panics
+  (`TaskPanicked` with the message) apart. Composes with `fail_commit` for
+  "unknown commit outcome, then a concurrent write" scenarios.
 - **Read snapshots** — `transaction::with_read_snapshot` /
   `begin_read_snapshot` run several reads against one committed snapshot
   (`REPEATABLE READ READ ONLY` on PostgreSQL/MySQL, a WAL read transaction on

@@ -61,9 +61,10 @@ a.join().await??;
 assert_eq!(snapshot.get(user), Some("g1")); // the stale overwrite, reproduced
 ```
 
-Points pause only tasks spawned by the scenario that armed them, every wait is
-bounded by a timeout that names the point or task, and the scenario composes
-with `transaction::test_support::fail_commit`.
+Points pause only tasks spawned by the scenario that armed them. The test's
+waits (`reached`, `join`) are bounded by a timeout whose error names the point
+or task; a paused task waits for the test. `join` reports cancellation and
+panics. The scenario composes with `transaction::test_support::fail_commit`.
 
 ## Documentation
 
