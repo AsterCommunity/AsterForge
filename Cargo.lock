@@ -863,7 +863,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_mail"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aster_forge_runtime",
  "aster_forge_tasks",
@@ -881,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_metrics"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "aster_forge_alloc",
  "aster_forge_config",
@@ -940,7 +940,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_observability"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "actix-web",
  "aster_forge_metrics",
@@ -972,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_runtime"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aster_forge_utils",
  "async-trait",

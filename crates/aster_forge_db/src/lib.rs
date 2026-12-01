@@ -85,10 +85,12 @@ pub use mail_outbox::{
 };
 #[cfg(feature = "runtime-lease")]
 pub use runtime_lease::{
-    RUNTIME_LEASE_CREATED_AT_COLUMN, RUNTIME_LEASE_EXPIRES_AT_COLUMN, RUNTIME_LEASE_ID_COLUMN,
-    RUNTIME_LEASE_LAST_RENEWED_AT_COLUMN, RUNTIME_LEASE_OWNER_ID_COLUMN,
-    RUNTIME_LEASE_UPDATED_AT_COLUMN, RUNTIME_LEASES_TABLE, RuntimeLeaseDbStore,
-    create_runtime_leases_table, drop_runtime_leases_table,
+    RUNTIME_LEASE_CREATED_AT_COLUMN, RUNTIME_LEASE_EXPIRES_AT_COLUMN,
+    RUNTIME_LEASE_GENERATION_COLUMN, RUNTIME_LEASE_ID_COLUMN, RUNTIME_LEASE_LAST_RENEWED_AT_COLUMN,
+    RUNTIME_LEASE_OWNER_ID_COLUMN, RUNTIME_LEASE_UPDATED_AT_COLUMN, RUNTIME_LEASES_TABLE,
+    RuntimeLeaseDbStore, RuntimeLeaseFenceError, add_runtime_lease_generation_column,
+    check_runtime_lease_fence, create_runtime_leases_table, drop_runtime_lease_generation_column,
+    drop_runtime_leases_table,
 };
 #[cfg(feature = "scheduled-task")]
 pub use scheduled_task::{

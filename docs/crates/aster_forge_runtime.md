@@ -49,13 +49,15 @@ let lease_config = aster_forge_runtime::RuntimeLeaseConfig::new(
 )
 .ttl(std::time::Duration::from_secs(30))
 .renew_interval(std::time::Duration::from_secs(10))
-.standby_retry_interval(std::time::Duration::from_secs(5));
+.standby_retry_interval(std::time::Duration::from_secs(5))
+// 本地 deadline 的安全余量；零值（默认）取 TTL 的 1/5。
+.safety_margin(std::time::Duration::from_secs(6));
 
 aster_forge_runtime::run_runtime_lease_supervisor(
     lease_store,
     lease_config,
     shutdown_token,
-    |leased_shutdown| spawn_singleton_background_tasks(leased_shutdown),
+    |leased_shutdown, fence| spawn_singleton_background_tasks(leased_shutdown, fence),
     |tasks| async move {
         tasks.shutdown().await;
     },
@@ -63,7 +65,23 @@ aster_forge_runtime::run_runtime_lease_supervisor(
 .await;
 ```
 
-`RuntimeLeaseStore` 是存储抽象。数据库产品优先使用 `aster_forge_db::RuntimeLeaseDbStore` 和 `aster_forge_db::create_runtime_leases_table(...)`；如果未来某个产品需要 etcd、Redis 或其他协调后端，只需要实现同一个 trait。
+`RuntimeLeaseStore` 是存储抽象。数据库产品优先使用 `aster_forge_db::RuntimeLeaseDbStore` 和 `aster_forge_db::create_runtime_leases_table(...)`；如果未来某个产品需要 etcd、Redis 或其他协调后端，只需要实现同一个 trait。实现必须满足：
+
+- `try_acquire` 每次成功都返回并持久化严格递增的 `generation`（`RuntimeLeaseAcquire::Acquired { generation }`），包括同一 owner 重新获得；generation 在 release 后保留，不能因删除 row 归零。
+- `renew(&fence, now, expires_at)` 按 lease id + owner id + generation 匹配，永不改变 generation。
+- `release(&fence, now)` 同样按 fence 匹配，让 lease 立即可被获取，但保留 generation。
+
+### 保证与边界
+
+lease 本身只是建议性的：续约卡住（数据库慢或被锁、进程暂停、主机间时钟偏差）超过 TTL 时，另一个实例可以接管，而旧 leader 仍在运行已开始的工作。Forge 用两层机制处理这个窗口：
+
+1. **本地 deadline（默认安全网）**。每次 acquire / renew 成功后，supervisor 在单调时钟上设置 deadline = 请求发出时刻 + TTL − safety margin（以发出时刻而不是返回时刻计算，因为数据库里的 `expires_at` 也是按发出前的时间写入）。deadline 同时与等待和续约调用本身竞争：deadline 到达而续约尚未成功时，supervisor 不等续约返回，立即取消 workload token、停止 workload 并回到 acquire 循环；之后即使同一 owner 重新获得 lease，也是一次新的获得（新的 generation、新的 workload）。
+   - safety margin 应覆盖主机间时钟偏差和 workload 停止开始新工作所需时间。零值取 TTL 的 1/5；若 margin 使 deadline 落在下一次续约之前（margin ≥ TTL − renew interval），自动降为该间隔的一半，保证健康的 leader 总能先续约。
+   - deadline 只能保证旧 leader **不再开始**新工作。已在运行且不观察 token 的工作会继续，直到 workload 自己的停止路径结束它（`BackgroundTasks` 为 shutdown grace 后 abort）。已经发出的写入无法被 deadline 撤回。
+   - tokio 定时器精度为 1 毫秒。
+2. **fencing token（关闭受保护写入的窗口）**。workload 收到本次获得的 `RuntimeLeaseFence { lease_id, owner_id, generation }`。有破坏性副作用的写入在同一事务里调用 `aster_forge_db::runtime_lease::check_runtime_lease_fence(txn, &fence)`：只要另一次获得已经发生，旧 generation 的事务就被拒绝并回滚。只有经过 fence 检查的写入受保护；没有检查的写入、事务外的副作用（对象存储删除、发邮件、外部 HTTP 调用）不受保护。
+
+lease **不**保证：任意时刻至多一个进程在执行代码；未经 fence 检查的写入只发生一次；滚动升级期间仍运行旧版本（不递增 generation）的实例与新版本之间的 fencing。
 
 ## Runtime Component Registry
 

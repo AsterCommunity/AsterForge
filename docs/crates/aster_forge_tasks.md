@@ -353,12 +353,14 @@ aster_forge_tasks::run_leased_background_tasks(
     aster_forge_db::RuntimeLeaseDbStore::new(writer_db.clone()),
     aster_forge_runtime::RuntimeLeaseConfig::new("aster_product.background_tasks", owner_id),
     shutdown_token,
-    move |leased_shutdown_token| spawn_singleton_runtime_background_tasks(state.clone(), leased_shutdown_token),
+    move |leased_shutdown_token, fence| {
+        spawn_singleton_runtime_background_tasks(state.clone(), leased_shutdown_token, fence)
+    },
 )
 .await;
 ```
 
-产品仍然负责 lease id、owner id、store、具体 worker 列表和每个 worker 的业务函数。Forge 只保证获得 lease 后启动 `BackgroundTasks`，失去 lease 或进程 shutdown 时按统一规则关闭这组 worker。
+产品仍然负责 lease id、owner id、store、具体 worker 列表和每个 worker 的业务函数。Forge 只保证获得 lease 后启动 `BackgroundTasks`，并在失去 lease、本地 deadline 到达或进程 shutdown 时按统一规则关闭这组 worker。start 闭包收到的 `RuntimeLeaseFence` 属于本次获得，破坏性 worker 用它保护写入（见 `aster_forge_db` 文档“用 fence 保护破坏性任务”）。
 
 ## Dedupe Key
 
@@ -491,7 +493,7 @@ manager
 - scheduled task claim TTL；
 - task panic 映射；
 - task outcome record hook；
-- 失去 lease 或进程 shutdown 时的整组 worker 关闭。
+- 失去 lease、本地 deadline 到达或进程 shutdown 时的整组 worker 关闭（`lease_safety_margin(...)` 调整 deadline 余量，默认 TTL 的 1/5）。
 
 产品侧只声明常驻 singleton worker 和 scheduled task 列表：
 
@@ -527,6 +529,24 @@ config
     })
     .await;
 ```
+
+有破坏性副作用的 scheduled task 从 group 取出本次获得的 fence，在提交副作用的事务里检查：
+
+```rust
+config
+    .run(shutdown_token, |runtime| {
+        let fence = runtime.lease_fence();
+        runtime.scheduled(
+            SystemRuntimeTaskKind::BlobCleanup,
+            blob_cleanup_interval,
+            None,
+            move |state| run_blob_cleanup(state, fence.clone()),
+        );
+    })
+    .await;
+```
+
+group 在每次获得 lease 时重建，闭包捕获的 fence 总是属于同一次获得的 worker。`runtime.shutdown_token()` 在失去 lease、deadline 到达或 shutdown 时取消，长任务可以捕获它提前退出。claim 调用返回时如果 token 已取消，runner 不再启动任务体，claim 留待过期后由其他 runtime 执行。
 
 `runtime.singleton_worker(...)` 只用于确实需要全局单 owner 的常驻维护。普通持久化任务消费者必须独立启动，不能放进这个组，否则扩副本仍然只有一个进程消费。`runtime.scheduled(...)` 适合 mail outbox dispatch、audit cleanup、health check 这类固定周期任务。
 
