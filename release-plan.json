@@ -4,32 +4,124 @@
     "changed": [
       {
         "name": "aster_forge_audit",
+        "version": "0.1.0-alpha.7"
+      },
+      {
+        "name": "aster_forge_auth",
         "version": "0.1.0-alpha.6"
       },
       {
+        "name": "aster_forge_cache",
+        "version": "0.1.0-alpha.5"
+      },
+      {
+        "name": "aster_forge_config",
+        "version": "0.1.0-alpha.5"
+      },
+      {
         "name": "aster_forge_db",
-        "version": "0.1.0-alpha.6"
+        "version": "0.1.0-alpha.7"
+      },
+      {
+        "name": "aster_forge_middleware",
+        "version": "0.1.0-alpha.7"
+      },
+      {
+        "name": "aster_forge_tasks",
+        "version": "0.1.0-alpha.5"
+      },
+      {
+        "name": "aster_forge_validation",
+        "version": "0.1.0-alpha.2"
       }
     ],
     "runtime_or_build_impact": [
       {
         "name": "aster_forge_audit",
+        "version": "0.1.0-alpha.7"
+      },
+      {
+        "name": "aster_forge_auth",
         "version": "0.1.0-alpha.6"
       },
       {
+        "name": "aster_forge_cache",
+        "version": "0.1.0-alpha.5"
+      },
+      {
+        "name": "aster_forge_config",
+        "version": "0.1.0-alpha.5"
+      },
+      {
         "name": "aster_forge_db",
-        "version": "0.1.0-alpha.6"
+        "version": "0.1.0-alpha.7"
+      },
+      {
+        "name": "aster_forge_external_auth",
+        "version": "0.1.0-alpha.5"
+      },
+      {
+        "name": "aster_forge_logging",
+        "version": "0.1.0-alpha.3"
+      },
+      {
+        "name": "aster_forge_mail",
+        "version": "0.1.0-alpha.4"
+      },
+      {
+        "name": "aster_forge_metrics",
+        "version": "0.1.0-alpha.5"
+      },
+      {
+        "name": "aster_forge_middleware",
+        "version": "0.1.0-alpha.7"
+      },
+      {
+        "name": "aster_forge_observability",
+        "version": "0.1.0-alpha.5"
+      },
+      {
+        "name": "aster_forge_tasks",
+        "version": "0.1.0-alpha.5"
+      },
+      {
+        "name": "aster_forge_validation",
+        "version": "0.1.0-alpha.2"
       }
     ],
     "dev_only_impact": [],
     "publish_order": [
       {
-        "name": "aster_forge_db",
+        "name": "aster_forge_config",
+        "version": "0.1.0-alpha.5"
+      },
+      {
+        "name": "aster_forge_validation",
+        "version": "0.1.0-alpha.2"
+      },
+      {
+        "name": "aster_forge_cache",
+        "version": "0.1.0-alpha.5"
+      },
+      {
+        "name": "aster_forge_tasks",
+        "version": "0.1.0-alpha.5"
+      },
+      {
+        "name": "aster_forge_auth",
         "version": "0.1.0-alpha.6"
       },
       {
+        "name": "aster_forge_db",
+        "version": "0.1.0-alpha.7"
+      },
+      {
         "name": "aster_forge_audit",
-        "version": "0.1.0-alpha.6"
+        "version": "0.1.0-alpha.7"
+      },
+      {
+        "name": "aster_forge_middleware",
+        "version": "0.1.0-alpha.7"
       }
     ]
   }
