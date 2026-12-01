@@ -43,10 +43,11 @@ workflows. New workspace members automatically join selection and generic crate
 checks; add a dedicated workflow only for additional platform or feature rules.
 
 SQLx 0.9.1 resolves libsqlite3-sys 0.40.0, so the old SQLite advisory
-exception has been removed. `.cargo/audit.toml` records the remaining upstream
-exceptions and removal conditions. Public APIs and database timestamp encoding
-continue to use chrono; RUSTSEC-2026-0543 is temporarily accepted through a
-scoped exception tracked in #75, not marked remediated.
+exception has been removed. The `[advisories] ignore` list in `deny.toml`
+records the remaining upstream exceptions and removal conditions. Public APIs
+and database timestamp encoding continue to use chrono; RUSTSEC-2026-0543 is
+temporarily accepted through a scoped exception tracked in #75, not marked
+remediated.
 
 Validate changes locally:
 
