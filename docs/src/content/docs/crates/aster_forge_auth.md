@@ -135,6 +135,8 @@ let backoff = LoginBackoff::new(cache, "auth:login-failure", LoginBackoffPolicy:
 // 请求里：来源必须与 IP 限流器同一套可信代理解析。
 let source = aster_forge_middleware::actix::client_ip::real_ip_from_headers(
     req.headers(), peer_ip, &trusted_proxies);
+// 标识符先解析成 LoginIdentifier（用户名或 NormalizedEmail），查账号用的也是同一个值。
+let identifier = aster_forge_validation::login::LoginIdentifier::parse(input, &USERNAMES)?;
 let key = LoginBackoffKey::new(&identifier, source);
 if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&key).await {
     return product_429(retry_after_seconds); // 状态码、Retry-After、错误码由产品决定
@@ -145,7 +147,7 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 
 **语义（AsterYggdrasil #96、#117 决定）**
 
-- 桶 = 规范化标识符（去掉首尾空白、Unicode 小写）+ 来源。IPv4 用完整地址；IPv4-mapped IPv6（`::ffff:a.b.c.d`）按 IPv4 处理；其他 IPv6 按 /64 归组（`login_backoff_source`）。缓存键是二者的 SHA-256，明文标识符和地址不进入缓存。
+- 桶 = 产品解析出的 `LoginIdentifier` 的规范形式（`Username` 或 `NormalizedEmail`，见 `aster_forge_validation`）+ 来源。key 只对规范形式做哈希，自己不去空白、不转小写（#157）；能解析成同一个标识符的拼写共用一个桶，解析失败的输入拿不到 key。IPv4 用完整地址；IPv4-mapped IPv6（`::ffff:a.b.c.d`）按 IPv4 处理；其他 IPv6 按 /64 归组（`login_backoff_source`）。缓存键是二者的 SHA-256，明文标识符和地址不进入缓存。
 - 默认策略：15 分钟窗口内第 3 次失败起退避 2s，之后每次失败翻倍（4/8/16/32），上限 60s。`LoginBackoffPolicy::new(threshold, window, initial, max)` 可调，非法组合返回 `AuthError::InvalidPolicy`；窗口和最大延迟不超过 `MAX_LOGIN_BACKOFF_SECONDS`（30 天），保证作为缓存 TTL 时任何后端都能表示，不会因溢出立即过期而让退避静默失效。
 - **计数窗口**：失败按注入 `Clock` 的窗口长度 epoch（`now / window`）计数，在自己所在的 epoch 和下一个 epoch 内有效，即 1 到 2 个窗口：持续失败的来源跨窗口保持上限，两个窗口内不再失败的来源从零开始。
 - `check` 报告退避时产品不得再记录这次尝试：被拦截的尝试不计数，也不延长退避。恰好到截止时间的尝试放行；`retry_after_seconds` 至少为 1，且不超过策略最大延迟（即使截止时间由时钟偏快的实例写入）。

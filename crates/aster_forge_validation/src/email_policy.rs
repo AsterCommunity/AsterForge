@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::email::{email_domain, normalize_email};
+use crate::email::NormalizedEmail;
 use crate::{Result, ValidationError, ValidationErrorKind};
 
 const DOMAIN_FIELD: &str = "email policy domain";
@@ -161,10 +161,9 @@ pub fn parse_email_policy_item(item: &str) -> Result<EmailPolicyEntry> {
 ///
 /// # Errors
 ///
-/// Returns an error when `email` fails the shared lightweight email validation rules.
+/// Returns an error when `email` is rejected by [`NormalizedEmail::parse`].
 pub fn normalize_email_policy_email(email: &str) -> Result<String> {
-    let normalized = normalize_email(email)?;
-    Ok(normalized.to_ascii_lowercase())
+    NormalizedEmail::parse(email).map(NormalizedEmail::into_string)
 }
 
 /// Normalizes an exact email domain policy entry.
@@ -211,15 +210,17 @@ pub fn normalize_email_policy_domain(domain: &str) -> Result<String> {
     Ok(normalized)
 }
 
-/// Normalizes an email and returns its exact-match domain.
+/// Normalizes an email and returns it with its domain in ASCII (punycode) form, the form
+/// policy domains are written in, so `user@bücher.example` matches `xn--bcher-kva.example`.
 ///
 /// # Errors
 ///
-/// Returns an error when the email or its extracted domain fails normalization.
+/// Returns an error when the email is rejected by [`NormalizedEmail::parse`] or its domain has
+/// no ASCII form.
 pub fn normalized_email_and_domain(email: &str) -> Result<(String, String)> {
-    let normalized = normalize_email_policy_email(email)?;
-    let domain = email_domain(&normalized)?;
-    Ok((normalized, domain))
+    let normalized = NormalizedEmail::parse(email)?;
+    let domain = normalized.ascii_domain()?;
+    Ok((normalized.into_string(), domain))
 }
 
 #[cfg(test)]
@@ -305,5 +306,36 @@ mod tests {
             normalized_email_and_domain(" Alice@Example.COM ").unwrap(),
             ("alice@example.com".to_string(), "example.com".to_string())
         );
+    }
+
+    /// Policy domains are written in punycode; an address with a Unicode domain must still match
+    /// them, and email entries match whatever spelling of the address was submitted.
+    #[test]
+    fn unicode_domains_and_address_spellings_match_their_policy_entries() {
+        let list =
+            EmailPolicyList::from_items(["xn--bcher-kva.example", "\u{C9}@corp.example"]).unwrap();
+        for submitted in [
+            "user@b\u{FC}cher.example",
+            "user@B\u{DC}CHER.example",
+            "user@xn--bcher-kva.example",
+        ] {
+            let (email, domain) = normalized_email_and_domain(submitted).unwrap();
+            assert_eq!(domain, "xn--bcher-kva.example", "{submitted:?}");
+            assert!(list.matches(&email, &domain), "{submitted:?}");
+        }
+        let (email, domain) = normalized_email_and_domain("E\u{301}@CORP.example").unwrap();
+        assert!(
+            list.matches(&email, &domain),
+            "decomposed spelling of a listed address"
+        );
+        let (email, domain) = normalized_email_and_domain("\u{E9}@corp.example").unwrap();
+        assert!(
+            !list.matches(&email, &domain),
+            "non-ASCII case is significant"
+        );
+        assert!(normalized_email_and_domain("\u{FF41}lice@corp.example").is_err());
+        // A trailing dot is not a second spelling that escapes the domain entry.
+        assert!(normalized_email_and_domain("user@xn--bcher-kva.example.").is_err());
+        assert!(parse_email_policy_item("\u{FF41}lice@corp.example").is_err());
     }
 }

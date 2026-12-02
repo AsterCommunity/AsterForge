@@ -21,7 +21,10 @@ async fn memory_cache_satisfies_the_backoff_contract() {
 async fn disabled_backoff_always_allows() {
     let guard = LoginBackoff::disabled();
     assert!(!guard.is_enabled());
-    let alice = LoginBackoffKey::new("alice", "198.51.100.7".parse().unwrap());
+    let alice = LoginBackoffKey::new(
+        &login_backoff_support::support_id("alice"),
+        "198.51.100.7".parse().unwrap(),
+    );
     for _ in 0..20 {
         assert_eq!(
             guard.record_failure(&alice).await,
@@ -86,7 +89,10 @@ async fn noop_cache_always_allows() {
             LoginBackoffPolicy::default(),
             ManualClock::at(1_800_000_000),
         );
-        let alice = LoginBackoffKey::new("alice", "198.51.100.7".parse().unwrap());
+        let alice = LoginBackoffKey::new(
+            &login_backoff_support::support_id("alice"),
+            "198.51.100.7".parse().unwrap(),
+        );
         for _ in 0..20 {
             assert_eq!(
                 guard.record_failure(&alice).await,

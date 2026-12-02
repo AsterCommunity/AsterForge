@@ -13,9 +13,11 @@ categories = ["development-tools"]
 publish = true
 
 [dependencies]
+idna.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 unicode-normalization = { workspace = true }
+unicode-properties = { workspace = true }
 
 [dev-dependencies]
 serde_json.workspace = true

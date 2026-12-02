@@ -26,6 +26,7 @@ login-backoff = [
     "dep:aster_forge_cache",
     "dep:aster_forge_crypto",
     "aster_forge_crypto/sha256",
+    "dep:aster_forge_validation",
     "dep:tracing",
 ]
 # Runs the login backoff against a real Redis container (needs Docker).
@@ -34,6 +35,7 @@ login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 [dependencies]
 aster_forge_cache = { workspace = true, optional = true }
 aster_forge_crypto = { workspace = true, optional = true }
+aster_forge_validation = { workspace = true, optional = true }
 async-trait.workspace = true
 jsonwebtoken.workspace = true
 serde.workspace = true

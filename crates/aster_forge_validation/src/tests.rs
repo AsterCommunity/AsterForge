@@ -1,6 +1,6 @@
 use super::*;
 use crate::display::{normalize_bounded_display_text, normalize_public_asset_url};
-use crate::email::{email_domain, normalize_email, validate_email};
+use crate::email::{NormalizedEmail, validate_email};
 use crate::email_policy::{
     EmailPolicyList, normalize_email_policy_domain, normalize_email_policy_email,
     normalize_email_policy_items, normalized_email_and_domain, parse_email_policy_item,
@@ -111,12 +111,12 @@ fn email_errors_never_echo_the_address() {
         assert_log_safe(&error, input);
     }
     let overlong = format!("{long_local}@secret.example");
-    let error = normalize_email(&overlong).unwrap_err();
+    let error = NormalizedEmail::parse(&overlong).unwrap_err();
     assert_eq!(error.kind(), ValidationErrorKind::TooLong);
     assert_log_safe(&error, &overlong);
     assert_log_safe(&error, &long_local);
 
-    let error = email_domain("not-an-email").unwrap_err();
+    let error = NormalizedEmail::parse("not-an-email").unwrap_err();
     assert_eq!(error.kind(), ValidationErrorKind::Malformed);
     assert_log_safe(&error, "not-an-email");
 }
@@ -291,4 +291,409 @@ fn display_helpers_report_only_the_field_label_and_limit() {
     let error = normalize_public_asset_url("branding_favicon_url", &long, 512).unwrap_err();
     assert_eq!(error.kind(), ValidationErrorKind::TooLong);
     assert_eq!(error.to_string(), "branding_favicon_url exceeds 512 bytes");
+}
+
+mod usernames {
+    use crate::ValidationErrorKind;
+    use crate::email::NormalizedEmail;
+    use crate::login::LoginIdentifier;
+    use crate::username::UsernamePolicy;
+
+    const POLICY: UsernamePolicy = UsernamePolicy::ASCII_4_TO_16;
+
+    fn kind(input: &str) -> Option<ValidationErrorKind> {
+        POLICY.parse(input).err().map(|error| error.kind())
+    }
+
+    #[test]
+    fn length_boundaries_are_inclusive() {
+        assert_eq!(kind("abc"), Some(ValidationErrorKind::TooShort));
+        assert_eq!(kind("abcd"), None);
+        assert_eq!(kind(&"a".repeat(16)), None);
+        assert_eq!(kind(&"a".repeat(17)), Some(ValidationErrorKind::TooLong));
+        assert_eq!(kind(""), Some(ValidationErrorKind::Empty));
+        assert_eq!(kind("    "), Some(ValidationErrorKind::Empty));
+    }
+
+    #[test]
+    fn only_the_policy_charset_is_allowed() {
+        for ok in ["alice", "Al_ce-01", "____", "a-b_c"] {
+            assert_eq!(kind(ok), None, "{ok}");
+        }
+        for (bad, expected) in [
+            ("ali ce", ValidationErrorKind::ForbiddenChar),
+            ("ali.ce", ValidationErrorKind::ForbiddenChar),
+            ("ali@ce", ValidationErrorKind::ForbiddenChar),
+            ("alicé", ValidationErrorKind::NonAscii),
+            ("ａｌｉｃｅ", ValidationErrorKind::NonAscii),
+        ] {
+            assert_eq!(kind(bad), Some(expected), "{bad}");
+        }
+        let dotted = UsernamePolicy::new(3, 8, ".");
+        assert!(dotted.parse("a.b").is_ok());
+        assert!(dotted.parse("a_b").is_err());
+    }
+
+    #[test]
+    fn surrounding_whitespace_is_trimmed_and_control_characters_rejected() {
+        assert_eq!(POLICY.parse("  Alice  ").unwrap().as_str(), "alice");
+        for bad in ["\talice", "alice\n", "al\u{0}ice", "ali\u{7f}ce"] {
+            assert_eq!(kind(bad), Some(ValidationErrorKind::ControlChar), "{bad:?}");
+        }
+        let error = POLICY.parse("bad name!").unwrap_err();
+        assert!(!error.to_string().contains("bad name"));
+        assert_eq!(error.field(), "username");
+    }
+
+    #[test]
+    fn case_variants_are_one_lowercase_username() {
+        let alice = POLICY.parse("alice").unwrap();
+        for input in ["Alice", "ALICE", "alice", " aLiCe "] {
+            let username = POLICY.parse(input).unwrap();
+            assert_eq!(username, alice, "{input}");
+            assert_eq!(username.as_str(), "alice", "{input}");
+        }
+    }
+
+    #[test]
+    fn derived_usernames_follow_the_policy() {
+        let derive = |hint: &str| {
+            POLICY
+                .derive(hint)
+                .map(super::super::username::Username::into_string)
+        };
+        assert_eq!(derive("Alice.Smith").as_deref(), Some("alice-smith"));
+        assert_eq!(derive("  John Doe  ").as_deref(), Some("john-doe"));
+        assert_eq!(derive("-_alice_-").as_deref(), Some("alice"));
+        assert_eq!(
+            derive("averyveryverylongusername").as_deref(),
+            Some("averyveryverylon")
+        );
+        assert_eq!(
+            derive("abcdefghijklmno.p").as_deref(),
+            Some("abcdefghijklmno")
+        );
+        assert_eq!(derive("ab"), None);
+        assert_eq!(derive("李四"), None);
+        let base = POLICY.parse("alicesmithjones1").unwrap();
+        let candidate = POLICY.with_suffix(&base, "x7k2").unwrap();
+        assert_eq!(candidate.as_str(), "alicesmithj-x7k2");
+        assert!(candidate.as_str().len() <= POLICY.max_len());
+        assert_eq!(POLICY.with_suffix(&base, &"x".repeat(16)), None);
+    }
+
+    /// The cut drops punctuation left next to the separator, never the whole base.
+    #[test]
+    fn suffix_candidates_keep_punctuation_only_bases_and_trim_only_at_the_cut() {
+        let suffixed = |base: &str, suffix: &str| {
+            POLICY
+                .with_suffix(&POLICY.parse(base).unwrap(), suffix)
+                .map(super::super::username::Username::into_string)
+        };
+        assert_eq!(suffixed("____", "1").as_deref(), Some("____-1"));
+        assert_eq!(suffixed("-_-_", "x7").as_deref(), Some("-_-_-x7"));
+        assert_eq!(
+            suffixed("alicesmith-jones", "x7k2").as_deref(),
+            Some("alicesmith-x7k2"),
+            "the hyphen left at the cut is dropped"
+        );
+        assert_eq!(suffixed("_alice", "1").as_deref(), Some("_alice-1"));
+        assert_eq!(
+            suffixed("alice_", "1").as_deref(),
+            Some("alice_-1"),
+            "an uncut base keeps its trailing punctuation"
+        );
+        assert_eq!(
+            suffixed("abcdefghijklm_", "1").as_deref(),
+            Some("abcdefghijklm_-1"),
+            "a base exactly filling the room is not cut"
+        );
+        assert_eq!(
+            suffixed("abcdefghijklmn_", "1").as_deref(),
+            Some("abcdefghijklmn-1"),
+            "a cut ending in punctuation drops it"
+        );
+        assert_eq!(suffixed("alice", "1").as_deref(), Some("alice-1"));
+        assert_eq!(
+            suffixed("abcd", "x".repeat(11).as_str()).as_deref(),
+            Some("abcd-xxxxxxxxxxx"),
+            "exactly the maximum length"
+        );
+        assert_eq!(
+            suffixed("abcd", "x".repeat(14).as_str()).as_deref(),
+            Some("a-xxxxxxxxxxxxxx"),
+            "one character of the base is the minimum stem"
+        );
+        assert_eq!(
+            suffixed("abcd", "x".repeat(15).as_str()),
+            None,
+            "no room for a stem"
+        );
+        assert_eq!(
+            suffixed("abcd", "x".repeat(16).as_str()),
+            None,
+            "the suffix alone is too long"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "ASCII punctuation")]
+    fn a_policy_with_non_punctuation_extras_panics_at_runtime() {
+        let extra: &'static str = Box::leak(String::from("a").into_boxed_str());
+        let _ = UsernamePolicy::new(4, 16, extra);
+    }
+
+    #[test]
+    fn login_identifiers_pick_email_or_username_and_share_canonical_keys() {
+        let parse = |input: &str| LoginIdentifier::parse(input, &POLICY).unwrap();
+        assert_eq!(parse("Alice").canonical(), "alice");
+        assert_eq!(parse(" ALICE ").canonical(), "alice");
+        assert_eq!(parse("Alice@Example.COM").canonical(), "alice@example.com");
+        assert!(matches!(parse("alice"), LoginIdentifier::Username(_)));
+        assert!(matches!(parse("a@b.example"), LoginIdentifier::Email(_)));
+        assert!(LoginIdentifier::parse("al", &POLICY).is_err());
+        assert!(LoginIdentifier::parse("a@b", &POLICY).is_err());
+        let email = NormalizedEmail::parse(" Bob@Example.com ").unwrap();
+        assert_eq!(email.as_str(), "bob@example.com");
+        assert_eq!(email.domain(), "example.com");
+        assert_eq!(format!("{email:?}"), "NormalizedEmail(..)");
+        assert_eq!(
+            NormalizedEmail::parse(email.as_str()).unwrap(),
+            email,
+            "idempotent"
+        );
+    }
+}
+
+/// `NormalizedEmail` against the specification frozen in AsterForge#157. The table rows are the
+/// issue's example table; every other test here covers a boundary of one pipeline step.
+mod normalized_emails {
+    use crate::ValidationErrorKind::{self, ControlChar, ForbiddenChar, Malformed, TooLong};
+    use crate::email::{NormalizedEmail, ascii_domain};
+
+    fn parse(input: &str) -> Result<String, ValidationErrorKind> {
+        NormalizedEmail::parse(input)
+            .map(NormalizedEmail::into_string)
+            .map_err(|error| error.kind())
+    }
+
+    /// The example table of AsterForge#157, row for row.
+    const SPEC: &[(&str, Result<&str, ValidationErrorKind>)] = &[
+        ("  Alice@Example.COM ", Ok("alice@example.com")),
+        ("\u{C9}@x.com", Ok("\u{C9}@x.com")),
+        ("E\u{301}@x.com", Ok("\u{C9}@x.com")),
+        ("\u{E9}@x.com", Ok("\u{E9}@x.com")),
+        ("e\u{301}@x.com", Ok("\u{E9}@x.com")),
+        ("J\u{30C}@x.com", Ok("\u{1F0}@x.com")),
+        ("\u{E9}l\u{E8}ve@x.com", Ok("\u{E9}l\u{E8}ve@x.com")),
+        ("\u{5F20}\u{4E09}@x.com", Ok("\u{5F20}\u{4E09}@x.com")),
+        ("\u{130}@x.com", Ok("\u{130}@x.com")),
+        ("user@B\u{DC}CHER.de", Ok("user@b\u{FC}cher.de")),
+        ("user@xn--bcher-kva.de", Ok("user@b\u{FC}cher.de")),
+        (
+            "user@\u{FF25}\u{FF38}\u{FF21}\u{FF2D}\u{FF30}\u{FF2C}\u{FF25}.com",
+            Ok("user@example.com"),
+        ),
+        ("user+tag@x.com", Ok("user+tag@x.com")),
+        ("First.Last@Gmail.com", Ok("first.last@gmail.com")),
+        ("\u{FF41}lice@x.com", Err(ForbiddenChar)),
+        ("\u{FB01}nance@x.com", Err(ForbiddenChar)),
+        ("a\u{B2}@x.com", Err(ForbiddenChar)),
+        ("\u{24D0}lice@x.com", Err(ForbiddenChar)),
+        ("alice\u{200B}@x.com", Err(ForbiddenChar)),
+        ("alice@x.com\n", Err(ControlChar)),
+    ];
+
+    #[test]
+    fn the_frozen_specification_table_holds() {
+        for (input, expected) in SPEC {
+            assert_eq!(parse(input), expected.map(str::to_owned), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn every_normalized_value_parses_back_unchanged() {
+        for (input, expected) in SPEC {
+            if let Ok(normalized) = expected {
+                assert_eq!(parse(normalized).as_deref(), Ok(*normalized), "{input:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn spellings_that_look_identical_are_one_address() {
+        for (left, right) in [
+            ("\u{C9}@x.com", "E\u{301}@x.com"),
+            ("\u{E9}@x.com", "e\u{301}@x.com"),
+            ("\u{1F0}@x.com", "j\u{30C}@x.com"),
+            ("Alice@Example.com", "alice@example.com"),
+            ("a@B\u{DC}CHER.de", "a@xn--bcher-kva.de"),
+            ("a@example\u{3002}com", "a@example.com"),
+        ] {
+            assert_eq!(parse(left), parse(right), "{left:?} vs {right:?}");
+            assert!(parse(left).is_ok(), "{left:?}");
+        }
+    }
+
+    #[test]
+    fn non_ascii_case_and_provider_conventions_keep_addresses_apart() {
+        for (left, right) in [
+            ("\u{E9}@x.com", "\u{C9}@x.com"),
+            ("\u{130}@x.com", "i@x.com"),
+            ("alice+tag@x.com", "alice@x.com"),
+            ("a.lice@gmail.com", "alice@gmail.com"),
+        ] {
+            assert_ne!(parse(left), parse(right), "{left:?} vs {right:?}");
+        }
+    }
+
+    #[test]
+    fn every_control_character_class_is_rejected_before_trimming() {
+        for input in [
+            "\talice@x.com",
+            "alice@x.com\n",
+            "alice@x.com\r\n",
+            "al\u{0}ice@x.com",
+            "alice\u{7F}@x.com",
+            "alice\u{85}@x.com",
+            "alice@x\u{1B}.com",
+        ] {
+            assert_eq!(parse(input), Err(ControlChar), "{input:?}");
+        }
+    }
+
+    /// Category Cf characters from several blocks, in the local part and the domain, including
+    /// ones a hand-written list easily misses.
+    #[test]
+    fn every_format_character_is_rejected_anywhere() {
+        for c in [
+            '\u{AD}',
+            '\u{600}',
+            '\u{61C}',
+            '\u{180E}',
+            '\u{200B}',
+            '\u{200D}',
+            '\u{200E}',
+            '\u{202E}',
+            '\u{2060}',
+            '\u{2066}',
+            '\u{FEFF}',
+            '\u{FFF9}',
+            '\u{110BD}',
+            '\u{1D173}',
+            '\u{E0001}',
+            '\u{E007F}',
+        ] {
+            for input in [format!("ali{c}ce@x.com"), format!("alice@ex{c}ample.com")] {
+                assert_eq!(parse(&input), Err(ForbiddenChar), "{input:?}");
+            }
+        }
+    }
+
+    /// Punycode can encode characters the raw input may not contain. A domain that decodes to a
+    /// format character (here a Sinhala name with a ZWJ) is rejected, so no stored value fails
+    /// to parse back.
+    #[test]
+    fn punycode_domains_decoding_to_format_characters_are_rejected() {
+        assert_eq!(parse("user@xn--10cl1a0b660p.com"), Err(ForbiddenChar));
+        assert_eq!(
+            parse("user@\u{DC1}\u{DCA}\u{200D}\u{DBB}\u{DD3}.com"),
+            Err(ForbiddenChar),
+            "the same domain submitted in Unicode"
+        );
+        assert_eq!(
+            parse("user@xn--bcher-kva.de").as_deref(),
+            Ok("user@b\u{FC}cher.de")
+        );
+    }
+
+    /// Only the local part is checked for compatibility characters; the domain maps them.
+    #[test]
+    fn compatibility_characters_are_rejected_in_the_local_part_only() {
+        for local in [
+            "\u{FF41}", "\u{FB01}", "\u{B2}", "\u{24D0}", "\u{2160}", "\u{3164}",
+        ] {
+            assert_eq!(
+                parse(&format!("{local}x@x.com")),
+                Err(ForbiddenChar),
+                "{local:?}"
+            );
+        }
+        assert_eq!(
+            parse("a@\u{FF58}.com").as_deref(),
+            Ok("a@x.com"),
+            "fullwidth domain letters are mapped, not rejected"
+        );
+    }
+
+    #[test]
+    fn structure_is_checked_after_normalization() {
+        for (input, kind) in [
+            ("alice", Malformed),
+            ("", Malformed),
+            ("   ", Malformed),
+            ("@x.com", Malformed),
+            ("alice@", Malformed),
+            ("a@b@x.com", Malformed),
+            ("alice@localhost", Malformed),
+            ("alice@xn--zz.com", Malformed),
+            ("alice@example.com.", Malformed),
+            ("alice@example.com\u{3002}", Malformed),
+            ("alice@.example.com", Malformed),
+            ("alice@example..com", Malformed),
+            ("alice@.", Malformed),
+        ] {
+            assert_eq!(parse(input), Err(kind), "{input:?}");
+        }
+    }
+
+    /// The 254-byte limit applies to the normalized value, not to what was submitted.
+    #[test]
+    fn the_length_limit_counts_normalized_bytes() {
+        let domain = "@example.com";
+        let at_limit = format!("{}{domain}", "a".repeat(254 - domain.len()));
+        assert_eq!(at_limit.len(), 254);
+        assert_eq!(parse(&at_limit).as_deref(), Ok(at_limit.as_str()));
+        let over = format!("{}{domain}", "a".repeat(255 - domain.len()));
+        assert_eq!(parse(&over), Err(TooLong));
+        assert_eq!(
+            parse(&format!("   {at_limit}   ")).as_deref(),
+            Ok(at_limit.as_str()),
+            "surrounding whitespace does not count"
+        );
+        let shrinking = format!("e\u{301}{}{domain}", "a".repeat(254 - domain.len() - 2));
+        assert_eq!(shrinking.len(), 255);
+        assert_eq!(parse(&shrinking).map(|value| value.len()), Ok(254));
+    }
+
+    #[test]
+    fn errors_and_debug_never_echo_the_address() {
+        for input in [
+            "s\u{FF45}cret@x.com",
+            "se\u{200B}cret@x.com",
+            "secret@xn--zz.com",
+        ] {
+            let error = NormalizedEmail::parse(input).unwrap_err();
+            super::assert_log_safe(&error, input);
+            assert!(!error.to_string().contains("cret"), "{input:?}");
+        }
+        let email = NormalizedEmail::parse("secret@x.com").unwrap();
+        assert_eq!(format!("{email:?}"), "NormalizedEmail(..)");
+    }
+
+    #[test]
+    fn domains_compare_in_their_ascii_form() {
+        let unicode = NormalizedEmail::parse("a@b\u{fc}cher.example").unwrap();
+        assert_eq!(unicode.domain(), "b\u{fc}cher.example");
+        assert_eq!(unicode.ascii_domain().unwrap(), "xn--bcher-kva.example");
+        assert_eq!(
+            ascii_domain("XN--BCHER-KVA.example").unwrap(),
+            "xn--bcher-kva.example"
+        );
+        assert_eq!(
+            ascii_domain("B\u{fc}cher.Example").unwrap(),
+            "xn--bcher-kva.example"
+        );
+        assert!(ascii_domain("").is_err());
+    }
 }
