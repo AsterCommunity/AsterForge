@@ -48,11 +48,12 @@ without them fails startup (`Migration file ... is missing`).
   `rowid_column` as the FTS `rowid` in the backfill and all three triggers
   (validated like the other identifiers), so tables keyed by another integer
   column, such as `user_profiles.user_id`, can use the builder.
-  `sqlite_fts_up_statements` keeps keying by `id`. The update trigger of both
-  now also fires on a key change and re-keys the FTS row (delete under the old
-  key, insert under the new one); databases that already have the old trigger
-  behave the same as long as keys never change. Search identifiers for SQLite
-  FTS may no longer start with a digit (MySQL full-text names still may). (#146)
+  `sqlite_fts_up_statements` keeps keying by `id` and its emitted SQL is
+  unchanged (shipped migrations replay it). The new builder's update trigger
+  fires on any change of the key or indexed text, including a key changed
+  through the `rowid` alias, and re-keys the FTS row. Search identifiers may no
+  longer be all digits, and SQLite FTS names may not start with a digit
+  (MySQL full-text names still may). (#146)
 
 - **Structured system config errors (breaking)** — `system_config` store
   failures that products map to API errors are now `DbError::SystemConfig`

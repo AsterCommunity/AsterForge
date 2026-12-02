@@ -26,7 +26,11 @@ use crate::{AUDIT_LOGS_COMPONENT, AUDIT_MANAGER_COMPONENT, AUDIT_MANAGER_FLUSH_S
 ///
 /// Carries no record contents, so logging it (`Debug` or `Display`) never leaks audit details;
 /// the rejected record is dropped. Products map the variants to their own logs or metrics.
-#[derive(Debug)]
+///
+/// `Debug` and `Display` show only the failure class of [`Self::DirectFailed`]: database error
+/// text can echo row values (a unique-constraint violation quotes the duplicate key). The original
+/// failure stays reachable through the variant. [`Self::Invalid`] carries the validation error,
+/// whose messages name the field and limit, never the value.
 #[non_exhaustive]
 pub enum AuditRecordError {
     /// The record failed validation and was never admitted.
@@ -48,6 +52,20 @@ impl AuditRecordError {
             RecordError::NotRunning(_) => Self::NotRunning,
             RecordError::Full(_) => Self::Full,
             RecordError::DirectFailed(failure) => Self::DirectFailed(failure),
+        }
+    }
+}
+
+impl std::fmt::Debug for AuditRecordError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(error) => formatter.debug_tuple("Invalid").field(error).finish(),
+            Self::NotRunning => formatter.write_str("NotRunning"),
+            Self::Full => formatter.write_str("Full"),
+            Self::DirectFailed(failure) => formatter
+                .debug_struct("DirectFailed")
+                .field("class", &failure.class)
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -518,6 +536,75 @@ mod tests {
     fn record_error_stays_small() {
         let size = std::mem::size_of::<super::AuditRecordError>();
         assert!(size <= 128, "AuditRecordError is {size} bytes");
+    }
+
+    /// A direct-write failure prints only its class: the database error text, which can echo
+    /// row values, stays inside the variant.
+    #[test]
+    fn direct_failure_formats_only_its_class() {
+        let failure = aster_forge_runtime::WriteFailure {
+            class: aster_forge_runtime::WriteFailureClass::Permanent,
+            cause: aster_forge_runtime::WriteFailureCause::Persistence(std::sync::Arc::new(
+                aster_forge_db::DbError::database_operation(
+                    "duplicate key value violates unique constraint: (entity_name)=(alice-secret)",
+                ),
+            )),
+        };
+        let error = super::AuditRecordError::DirectFailed(failure);
+        assert_eq!(
+            format!("{error:?}"),
+            "DirectFailed { class: Permanent, .. }"
+        );
+        assert!(!format!("{error}").contains("alice-secret"), "{error}");
+        let super::AuditRecordError::DirectFailed(failure) = error else {
+            unreachable!("constructed above");
+        };
+        assert!(
+            matches!(
+                failure.cause,
+                aster_forge_runtime::WriteFailureCause::Persistence(_)
+            ),
+            "the original failure stays reachable"
+        );
+    }
+
+    /// Validation errors name the field and limit, never the value.
+    #[test]
+    fn invalid_record_errors_do_not_echo_values() {
+        let mut record = aster_forge_db::AuditLogCreate {
+            user_id: 1,
+            action: format!("secret-{}", "x".repeat(80)),
+            entity_type: "user".to_owned(),
+            entity_id: None,
+            entity_name: Some(format!("alice-{}", "y".repeat(300))),
+            details: None,
+            ip_address: Some(format!("192.0.2.1-{}", "z".repeat(200))),
+            user_agent: Some(format!("agent-{}", "w".repeat(2000))),
+            created_at: chrono::Utc::now(),
+        };
+        for _ in 0..4 {
+            let error = super::AuditRecordError::Invalid(
+                record.validate().expect_err("over the field limits"),
+            );
+            let shown = format!("{error} {error:?}");
+            for secret in ["secret-", "alice-", "192.0.2.1", "agent-"] {
+                assert!(!shown.contains(secret), "{shown}");
+            }
+            // Fix the reported field and validate again, reaching every length check.
+            if record.action.len() > 64 {
+                record.action = "ok".to_owned();
+            } else if record
+                .entity_name
+                .as_ref()
+                .is_some_and(|name| name.len() > 255)
+            {
+                record.entity_name = None;
+            } else if record.ip_address.as_ref().is_some_and(|ip| ip.len() > 128) {
+                record.ip_address = None;
+            } else {
+                record.user_agent = None;
+            }
+        }
     }
 
     /// Neither `Debug` nor `Display` can show record contents: the error has none.

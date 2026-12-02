@@ -37,10 +37,10 @@ changes.
 ## Commands
 
 Run all pending migrations. Export `DATABASE_URL` (and `DATABASE_SCHEMA` for a non-default
-PostgreSQL schema) or pass `-u` / `-s`; the CLI reads no `.env` file. Every form of `up` takes the
-same cross-process migration lock as service startup and then verifies the Forge entries, so it is
-safe while instances start; `up -n` is refused because the locked runner applies every pending
-migration:
+PostgreSQL schema) or pass `-u` / `-s`; the locked `up` reads no `.env` file. Every form of `up`
+takes the same cross-process migration lock as service startup and then verifies the Forge entries,
+so it is safe while instances start; `up -n` is refused because the locked runner applies every
+pending migration:
 
 ```bash
 cargo run -p {{crate_name}}_migration -- up
@@ -58,10 +58,12 @@ Rebuild a local development database from scratch:
 cargo run -p {{crate_name}}_migration -- fresh
 ```
 
-Other `SeaORM` CLI subcommands (`down`, `refresh`, `reset`) do not take the lock and are for local
-development only. `down` undoes the most recently applied migrations first, and those are the Forge
-entries at the end of the list (the runtime lease generation entry drops its column), not your
-product migrations; prefer `fresh` locally and a new forward migration in deployments.
+`status`, `fresh` and the other subcommands (`down`, `refresh`, `reset`) are passed to the `SeaORM`
+CLI unchanged and keep its configuration behaviour, including reading a `.env` file. They do not
+take the lock and are for local development only. `down` undoes the most recently applied
+migrations first, and those are the Forge entries at the end of the list (the runtime lease
+generation entry drops its column), not your product migrations; prefer `fresh` locally and a new
+forward migration in deployments.
 
 ## Runtime Startup
 
