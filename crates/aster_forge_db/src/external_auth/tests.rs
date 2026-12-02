@@ -110,13 +110,9 @@ fn offer(key: &str, basis: LinkBasis) -> LinkOffer {
 }
 
 #[tokio::test]
-async fn missing_tables_are_typed_schema_errors() {
+async fn connecting_fails_on_missing_tables() {
     let db = bare_db().await;
-    let store = ExternalAuthFlowStore::new();
-    let error = store
-        .find_identity(&db, "https://github.com", "1")
-        .await
-        .unwrap_err();
+    let error = ExternalAuthFlowStore::connect(&db).await.unwrap_err();
     assert!(
         matches!(
             &error,
@@ -169,7 +165,7 @@ fn login_flow_debug_hides_secrets() {
 #[tokio::test]
 async fn login_flows_are_single_use_browser_bound_and_expire() {
     let db = db().await;
-    let store = ExternalAuthFlowStore::new();
+    let store = ExternalAuthFlowStore::connect(&db).await.unwrap();
     let flow = login_flow("state-1", "browser-1");
     store
         .insert_login_flow(&db, flow.clone(), t0())
@@ -210,7 +206,7 @@ async fn login_flows_are_single_use_browser_bound_and_expire() {
 #[tokio::test]
 async fn concurrent_callbacks_consume_a_login_flow_once() {
     let db = db().await;
-    let store = ExternalAuthFlowStore::new();
+    let store = ExternalAuthFlowStore::connect(&db).await.unwrap();
     let flow = login_flow("state-1", "browser-1");
     store
         .insert_login_flow(&db, flow.clone(), t0())
@@ -252,7 +248,7 @@ async fn concurrent_callbacks_consume_a_login_flow_once() {
 #[tokio::test]
 async fn pending_flows_are_browser_bound_and_consumed_once() {
     let db = db().await;
-    let store = ExternalAuthFlowStore::new();
+    let store = ExternalAuthFlowStore::connect(&db).await.unwrap();
     let flow = pending_flow("token-1", "browser-1");
     let hash = flow.flow.clone();
     store
@@ -299,7 +295,7 @@ async fn pending_flows_are_browser_bound_and_consumed_once() {
 #[tokio::test]
 async fn link_offers_stand_only_on_live_flows_and_the_latest_wins() {
     let db = db().await;
-    let store = ExternalAuthFlowStore::new();
+    let store = ExternalAuthFlowStore::connect(&db).await.unwrap();
     let flow = pending_flow("token-1", "browser-1");
     let hash = flow.flow.clone();
     store
@@ -381,7 +377,7 @@ async fn link_offers_stand_only_on_live_flows_and_the_latest_wins() {
 #[tokio::test]
 async fn one_identity_links_to_one_account() {
     let db = db().await;
-    let store = ExternalAuthFlowStore::new();
+    let store = ExternalAuthFlowStore::connect(&db).await.unwrap();
     assert_eq!(
         store
             .insert_identity(&db, &identity("1", "1001"))
@@ -417,7 +413,16 @@ async fn one_identity_links_to_one_account() {
     );
     assert_eq!(
         store
-            .touch_identity(&db, &found.identity, &account("2"), None, None, t0())
+            .touch_identity(
+                &db,
+                &IdentityRecord {
+                    account: account("2"),
+                    ..found.clone()
+                },
+                None,
+                None,
+                t0()
+            )
             .await
             .unwrap(),
         IdentityTouch::NoLongerLinked,
@@ -427,8 +432,24 @@ async fn one_identity_links_to_one_account() {
         store
             .touch_identity(
                 &db,
-                &found.identity,
-                &account("1"),
+                &IdentityRecord {
+                    provider_key: "oidc".to_owned(),
+                    ..found.clone()
+                },
+                None,
+                None,
+                t0()
+            )
+            .await
+            .unwrap(),
+        IdentityTouch::NoLongerLinked,
+        "a sign-in read through another provider does not touch this link"
+    );
+    assert_eq!(
+        store
+            .touch_identity(
+                &db,
+                &found,
                 Some("new@example.com"),
                 Some("Alice A"),
                 t0() + secs(5),
@@ -449,7 +470,7 @@ async fn one_identity_links_to_one_account() {
 #[tokio::test]
 async fn identities_are_listed_and_unlinked_per_account() {
     let db = db().await;
-    let store = ExternalAuthFlowStore::new();
+    let store = ExternalAuthFlowStore::connect(&db).await.unwrap();
     let _ = store
         .insert_identity(&db, &identity("1", "1001"))
         .await
@@ -505,7 +526,7 @@ async fn identities_are_listed_and_unlinked_per_account() {
 #[tokio::test]
 async fn cleanup_removes_flows_expired_at_or_before_now() {
     let db = db().await;
-    let store = ExternalAuthFlowStore::new();
+    let store = ExternalAuthFlowStore::connect(&db).await.unwrap();
     store
         .insert_login_flow(&db, login_flow("s", "b"), t0())
         .await
@@ -557,10 +578,7 @@ async fn a_table_missing_a_column_is_a_typed_schema_error() {
     )
     .await
     .unwrap();
-    let error = ExternalAuthFlowStore::new()
-        .verify_schema(&db)
-        .await
-        .unwrap_err();
+    let error = ExternalAuthFlowStore::connect(&db).await.unwrap_err();
     assert!(
         matches!(
             &error,

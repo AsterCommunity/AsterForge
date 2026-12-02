@@ -556,7 +556,9 @@ async fn round_trip_verification(db: &DatabaseConnection) {
         VerificationStore, VerificationSubject, VerificationTarget, token,
     };
     const PURPOSE: VerificationPurpose = VerificationPurpose::new("forge.schema.round_trip");
-    let store = VerificationStore::new(CodeHashKey::new(vec![7_u8; 32]).expect("code key"));
+    let store = VerificationStore::connect(db, CodeHashKey::new(vec![7_u8; 32]).expect("code key"))
+        .await
+        .unwrap();
     let now = at_micros(150, 654_321);
     // Maximum-length subjects that differ only in case stay two owners.
     let upper = VerificationSubject::new(long("SUBJECT", 191)).expect("subject");
@@ -641,7 +643,7 @@ async fn round_trip_external_auth(db: &DatabaseConnection) {
         AccountKey, BrowserBinding, ExternalAuthFlowStore, FlowHash, IdentityOwner,
         LoginFlowRecord, NewIdentity, PendingFlow, PendingFlowRecord, StateHash,
     };
-    let store = ExternalAuthFlowStore::new();
+    let store = ExternalAuthFlowStore::connect(db).await.unwrap();
     let now = at_micros(180, 7);
     let login = LoginFlowRecord {
         state: StateHash::of("state"),

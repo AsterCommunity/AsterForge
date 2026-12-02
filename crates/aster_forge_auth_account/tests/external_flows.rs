@@ -14,6 +14,7 @@ use aster_forge_auth_account::{
 };
 use aster_forge_db::DbError;
 use aster_forge_db::external_auth::{FlowHash, IdentityHash};
+use aster_forge_db::interleave::Scenario;
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_external_auth::{ExternalAuthAuthorizationStart, ExternalAuthProfile};
 use support::{Product, addr, product};
@@ -1444,4 +1445,187 @@ async fn a_refused_completion_leaves_the_product_transaction_usable() {
         "the product's write committed"
     );
     assert_eq!(complete(&p, &auto, &pending, &browser, 1).await, Ok(true));
+}
+
+/// A password-based link rests on no address: a domain list checks the
+/// provider's evidence, not the account's unrelated local address.
+#[tokio::test]
+async fn a_password_link_is_not_held_to_the_local_address_domain() {
+    let p = product().await;
+    p.add_account(1, "alice@personal.example", true, true).await;
+    p.set_password(1, "right horse").await;
+    let corp = ExternalProviderPolicy {
+        allowed_domains: AllowedDomains::only(["corp.example"]).unwrap(),
+        ..provider()
+    };
+    let (resolution, browser) = sign_in(
+        &p,
+        &corp,
+        "s1",
+        &profile("1001", Some("alice@corp.example"), true),
+    )
+    .await;
+    let ExternalSignIn::VerificationRequired { flow_token, .. } = resolution else {
+        panic!("{resolution:?}");
+    };
+    let outcome = p
+        .external
+        .link_with_password(
+            &corp,
+            flow_token.expose(),
+            &browser,
+            CredentialAttempt {
+                identifier: "alice@personal.example",
+                password: "right horse",
+                source: "198.51.100.7".parse().unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    let PasswordLink::LinkPending { pending, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(complete(&p, &corp, &pending, &browser, 1).await, Ok(true));
+}
+
+/// A verification request for a flow completed meanwhile sends nothing and
+/// starts no cooldown: another flow can verify the address right away.
+#[tokio::test]
+async fn a_verification_request_for_a_completed_flow_sends_nothing() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    p.set_password(1, "right horse").await;
+    let (token, browser) = verification_flow(&p, "s1", "1001").await;
+    let outcome = p
+        .external
+        .link_with_password(
+            &provider(),
+            &token,
+            &browser,
+            CredentialAttempt {
+                identifier: "alice@example.com",
+                password: "right horse",
+                source: "198.51.100.7".parse().unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    let PasswordLink::LinkPending { pending, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    // The request has looked its flow up when the password link completes it.
+    let scenario = Scenario::new();
+    let before = scenario
+        .arm("external_auth.email_verification.before_send")
+        .unwrap();
+    let request = scenario.spawn("request", {
+        let external = p.external.clone();
+        let (token, browser) = (token.clone(), browser.clone());
+        async move {
+            external
+                .request_email_verification(&provider(), &token, &browser, &addr("new@example.com"))
+                .await
+                .unwrap()
+        }
+    });
+    let paused = before.reached().await.unwrap();
+    assert_eq!(
+        complete(&p, &provider(), &pending, &browser, 1).await,
+        Ok(true)
+    );
+    paused.release();
+    assert_eq!(
+        request.join().await.unwrap(),
+        Err(ExternalRejection::FlowInvalid)
+    );
+    let (token, browser) = verification_flow(&p, "s2", "1002").await;
+    p.external
+        .request_email_verification(&provider(), &token, &browser, &addr("new@example.com"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        p.mails()
+            .await
+            .iter()
+            .filter(|mail| mail.kind == "external_email_verification")
+            .count(),
+        1,
+        "the refused request took no cooldown"
+    );
+}
+
+/// Two confirmations of one mail link, and two completions of one pending
+/// link, run together: exactly one of each succeeds.
+#[tokio::test]
+async fn concurrent_consumptions_of_one_flow_have_one_winner() {
+    let p = product().await;
+    let policy = provider();
+    p.add_account(1, "alice@example.com", true, true).await;
+    let (token, browser) = verification_flow(&p, "s1", "1001").await;
+    p.external
+        .request_email_verification(&provider(), &token, &browser, &addr("alice@example.com"))
+        .await
+        .unwrap()
+        .unwrap();
+    let secret = p.last_secret("external_email_verification").await;
+    let (first, second) = tokio::join!(
+        p.external
+            .confirm_email_verification(&policy, &secret, &browser),
+        p.external
+            .confirm_email_verification(&policy, &secret, &browser),
+    );
+    let outcomes = [first.unwrap(), second.unwrap()];
+    let pending: Vec<_> = outcomes
+        .iter()
+        .filter_map(|outcome| match outcome {
+            ExternalSignIn::LinkPending { pending, .. } => Some(pending.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pending.len(), 1, "{outcomes:?}");
+    assert!(
+        outcomes.iter().any(|outcome| matches!(
+            outcome,
+            ExternalSignIn::Rejected(ExternalRejection::FlowInvalid)
+        )),
+        "{outcomes:?}"
+    );
+
+    let (first, second) = tokio::join!(
+        complete(&p, &policy, &pending[0], &browser, 1),
+        complete(&p, &policy, &pending[0], &browser, 1),
+    );
+    let mut results = [first, second];
+    results.sort_by_key(Result::is_err);
+    assert_eq!(results, [Ok(true), Err(ExternalRejection::FlowInvalid)]);
+}
+
+/// A pending flow that expires while the product provisions the account is
+/// refused at the consumption, and the provisioning is rolled back with it.
+#[tokio::test]
+async fn a_flow_expiring_during_provisioning_rolls_the_account_back() {
+    let p = product().await;
+    let (token, browser) = verification_flow(&p, "s1", "1001").await;
+    p.clock.advance(29 * 60);
+    p.external
+        .request_email_verification(&provider(), &token, &browser, &addr("new@example.com"))
+        .await
+        .unwrap()
+        .unwrap();
+    let secret = p.last_secret("external_email_verification").await;
+    p.clock.advance(59);
+    let accounts = p.account_count().await;
+    p.external
+        .ports()
+        .provision_seconds
+        .store(2, Ordering::SeqCst);
+    assert!(matches!(
+        p.external
+            .confirm_email_verification(&provider(), &secret, &browser)
+            .await
+            .unwrap(),
+        ExternalSignIn::Rejected(ExternalRejection::FlowInvalid)
+    ));
+    assert_eq!(p.account_count().await, accounts, "rolled back");
 }

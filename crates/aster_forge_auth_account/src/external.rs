@@ -643,18 +643,19 @@ struct Inner<P, C> {
 type Tx<P, R> = Abort<<P as AccountPorts>::Error, R>;
 
 impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
-    /// A kernel over the product's writer connection, ports and the shared
-    /// credential verifier (the same one local sign-in uses), with the system
-    /// clock.
+    /// A kernel over the product's writer connection, ports, the shared
+    /// credential verifier (the same one local sign-in uses) and the stores
+    /// connected at startup, with the system clock.
     #[must_use]
     pub fn new(
         db: DatabaseConnection,
         ports: P,
         credentials: CredentialVerifier<C>,
         tokens: VerificationStore,
+        flows: ExternalAuthFlowStore,
         policy: ExternalFlowPolicy,
     ) -> Self {
-        Self::with_clock(db, ports, credentials, tokens, policy, Utc::now)
+        Self::with_clock(db, ports, credentials, tokens, flows, policy, Utc::now)
     }
 
     /// As [`new`](Self::new) with an injected clock, for tests.
@@ -664,6 +665,7 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
         ports: P,
         credentials: CredentialVerifier<C>,
         tokens: VerificationStore,
+        flows: ExternalAuthFlowStore,
         policy: ExternalFlowPolicy,
         clock: impl Fn() -> DateTime<Utc> + Send + Sync + 'static,
     ) -> Self {
@@ -671,7 +673,7 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
             inner: Arc::new(Inner {
                 db,
                 ports,
-                flows: ExternalAuthFlowStore::new(),
+                flows,
                 tokens,
                 credentials,
                 policy,
@@ -904,8 +906,7 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
             .flows
             .touch_identity(
                 txn,
-                &identity.identity,
-                &identity.account,
+                identity,
                 truncated(profile.email.as_deref(), MAX_EMAIL_SNAPSHOT_LEN).as_deref(),
                 truncated(profile.display_name.as_deref(), MAX_SNAPSHOT_LEN).as_deref(),
                 now,
@@ -1103,20 +1104,20 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
         browser_secret: &str,
         email: &NormalizedEmail,
     ) -> Result<Result<(), ExternalRejection>, FlowError<P::Error>> {
-        let open = match self
-            .find_open(&FlowHash::of(flow_token), browser_secret, provider)
-            .await?
-        {
-            Ok(open) => open,
-            Err(rejection) => return Ok(Err(rejection)),
-        };
-        if let Err(rejection) = provider.check_domain(email) {
-            return Ok(Err(rejection));
-        }
-        let now = self.now();
+        let flow = FlowHash::of(flow_token);
+        aster_forge_db::pause_point!("external_auth.email_verification.before_send");
         transact(
             &self.inner.db,
             async |txn| {
+                // The flow is locked and re-checked in the transaction that
+                // sends: one completed or expired meanwhile sends nothing and
+                // starts no cooldown.
+                let open = self
+                    .lock_open(txn, &flow, browser_secret, provider)
+                    .await?
+                    .map_err(Abort::Rollback)?;
+                provider.check_domain(email).map_err(Abort::Rollback)?;
+                let now = self.now();
                 match self
                     .inner
                     .tokens
@@ -1294,10 +1295,12 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
                 ));
             }
         };
+        // Expiry is judged after the provisioning, which may wait on the
+        // product's locks: a flow that expired meanwhile rolls it all back.
         if !self
             .inner
             .flows
-            .consume_pending_flow(txn, &flow.flow, now)
+            .consume_pending_flow(txn, &flow.flow, self.now())
             .await?
         {
             return Err(Abort::Rollback(ExternalRejection::FlowInvalid));
@@ -1447,16 +1450,20 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
         let Some(offer) = open.offer.filter(|offer| offer.account == account_key) else {
             return Ok(Err(ExternalRejection::LinkAccountMismatch));
         };
-        let still_owned = match &offer.basis {
-            LinkBasis::ConfirmedEmail(email) => NormalizedEmail::parse(email)
-                .is_ok_and(|email| snapshot.meets(Requirement::Confirmed, &email)),
-            LinkBasis::Password => true,
-        };
-        if !still_owned {
-            return Ok(Err(ExternalRejection::EmailNoLongerOwned));
-        }
-        if let Err(rejection) = provider.check_domain(&snapshot.email) {
-            return Ok(Err(rejection));
+        // An offer resting on a confirmed address still needs that address:
+        // still the account's confirmed one, and in an allowed domain. A
+        // password-based offer rests on no address; the provider's evidence
+        // was checked with the flow.
+        if let LinkBasis::ConfirmedEmail(email) = &offer.basis {
+            let Some(email) = NormalizedEmail::parse(email)
+                .ok()
+                .filter(|email| snapshot.meets(Requirement::Confirmed, email))
+            else {
+                return Ok(Err(ExternalRejection::EmailNoLongerOwned));
+            };
+            if let Err(rejection) = provider.check_domain(&email) {
+                return Ok(Err(rejection));
+            }
         }
         // Expiry is judged after the lock waits, not before them.
         let now = self.now();

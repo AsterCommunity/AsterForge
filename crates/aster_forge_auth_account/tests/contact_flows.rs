@@ -863,10 +863,19 @@ async fn an_email_change_is_bound_to_the_address_it_was_requested_from() {
     let secret = p.last_secret("email_change_confirmation").await;
     p.set_email(1, "b@example.com", true).await;
     assert_eq!(
+        p.flows.pending_email_change(&1).await.unwrap(),
+        None,
+        "a change that can no longer be confirmed is not shown"
+    );
+    assert_eq!(
         p.flows.confirm_email_change(&secret).await.unwrap(),
         EmailChangeConfirmation::Invalid
     );
     p.set_email(1, "a@example.com", true).await;
+    assert_eq!(
+        p.flows.pending_email_change(&1).await.unwrap(),
+        Some(addr("c@example.com"))
+    );
     assert!(matches!(
         p.flows.confirm_email_change(&secret).await.unwrap(),
         EmailChangeConfirmation::Changed { .. }
@@ -955,9 +964,24 @@ async fn code_checks_do_the_same_work_for_known_and_unknown_addresses() {
         .await
         .unwrap();
     let code = p.last_secret("email_code").await;
-    let wrong = if code == "000000" { "000001" } else { "000000" };
+    // Well-formed codes of the issued length that differ from it (and from
+    // each other), so both reach the account lookup and the code check.
+    let wrong: Vec<String> = ["1", "2"]
+        .iter()
+        .map(|digit| {
+            let candidate = digit.repeat(code.len());
+            if candidate == code {
+                "3".repeat(code.len())
+            } else {
+                candidate
+            }
+        })
+        .collect();
     let mut deltas = Vec::new();
-    for email in ["alice@example.com", "nobody@example.com"] {
+    for (email, wrong) in ["alice@example.com", "nobody@example.com"]
+        .into_iter()
+        .zip(&wrong)
+    {
         let before = p.port_calls();
         assert_eq!(
             p.flows
@@ -968,12 +992,205 @@ async fn code_checks_do_the_same_work_for_known_and_unknown_addresses() {
         );
         deltas.push(p.port_calls() - before);
     }
-    assert_eq!(deltas[0], deltas[1]);
+    assert_eq!(deltas, [1, 1], "one account lookup each");
     assert_eq!(
         p.flows
             .verify_email_code(&addr("alice@example.com"), &code)
             .await
             .unwrap(),
         Some(1)
+    );
+}
+
+/// Anonymous requests lock the account before they start the cooldown, the
+/// order of the registration transaction (account row, then the activation
+/// cooldown) and of the email change: on `InnoDB` the opposite order lets a
+/// resend and an uncommitted registration of one address wait on each other.
+#[tokio::test]
+async fn anonymous_requests_lock_the_account_before_the_cooldown() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    p.flows
+        .request_password_reset(addr("alice@example.com"))
+        .run()
+        .await
+        .unwrap();
+    p.flows
+        .request_email_code(addr("nobody@example.com"))
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(
+        *p.flows.ports().cooldowns_at_account_lock.lock().unwrap(),
+        [0, 1],
+        "no cooldown row of the request yet when its account lock was taken"
+    );
+    assert_eq!(kinds(&p.mails().await), ["password_reset"]);
+}
+
+/// A cooldown starts after the account lock wait: a request that waited
+/// still keeps the next one out for the full period after its mail.
+#[tokio::test]
+async fn a_cooldown_covers_its_period_after_a_lock_wait() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    let ports = p.flows.ports();
+    ports
+        .lock_wait_seconds
+        .store(70, std::sync::atomic::Ordering::SeqCst);
+    p.flows
+        .request_password_reset(addr("alice@example.com"))
+        .run()
+        .await
+        .unwrap();
+    ports
+        .lock_wait_seconds
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    p.clock.advance(1);
+    p.flows
+        .request_password_reset(addr("alice@example.com"))
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(kinds(&p.mails().await), ["password_reset"]);
+    p.clock.advance(59);
+    p.flows
+        .request_password_reset(addr("alice@example.com"))
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(
+        kinds(&p.mails().await),
+        ["password_reset", "password_reset"]
+    );
+}
+
+/// An email-change link lives its TTL from after the ownership lookup.
+#[tokio::test]
+async fn an_email_change_link_lives_its_ttl_from_after_the_owner_lookup() {
+    let p = product_with(AccountFlowPolicy {
+        email_change_ttl: Lifetime::from_secs(1),
+        ..AccountFlowPolicy::default()
+    })
+    .await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    let ports = p.flows.ports();
+    ports
+        .owner_lookup_seconds
+        .store(2, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        request_change(&p, 1, "new@example.com").await,
+        EmailChangeOutcome::Requested
+    );
+    ports
+        .owner_lookup_seconds
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    let secret = p.last_secret("email_change_confirmation").await;
+    assert!(matches!(
+        p.flows.confirm_email_change(&secret).await.unwrap(),
+        EmailChangeConfirmation::Changed { account: 1, .. }
+    ));
+}
+
+/// A sign-in code belongs to the account it was issued for: once the
+/// address belongs to another account, the code signs nobody in.
+#[tokio::test]
+async fn a_code_does_not_follow_its_address_to_another_account() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    p.flows
+        .request_email_code(addr("alice@example.com"))
+        .run()
+        .await
+        .unwrap();
+    let code = p.last_secret("email_code").await;
+    p.set_email(1, "alice-old@example.com", true).await;
+    p.add_account(2, "alice@example.com", true, true).await;
+    assert_eq!(
+        p.flows
+            .verify_email_code(&addr("alice@example.com"), &code)
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+/// Two confirmations of one issue that both found the link before either
+/// consumed it: exactly one succeeds, for activation links, email-change
+/// links and sign-in codes.
+#[tokio::test]
+async fn concurrent_confirmations_of_one_issue_have_one_winner() {
+    let p = product().await;
+    register(&p, 1, "alice@example.com").await;
+    let secret = p.last_secret("activation").await;
+    let scenario = Scenario::new();
+    let before = scenario.arm("account_flows.link.before_confirm").unwrap();
+    let first = scenario.spawn("first", {
+        let flows = p.flows.clone();
+        let secret = secret.clone();
+        async move { flows.confirm_activation(&secret).await.unwrap() }
+    });
+    let paused = before.reached().await.unwrap();
+    before.pass(1);
+    let second = scenario
+        .spawn("second", {
+            let flows = p.flows.clone();
+            async move { flows.confirm_activation(&secret).await.unwrap() }
+        })
+        .join()
+        .await
+        .unwrap();
+    paused.release();
+    assert_eq!(second, Some(1));
+    assert_eq!(first.join().await.unwrap(), None);
+
+    let _ = request_change(&p, 1, "new@example.com").await;
+    let secret = p.last_secret("email_change_confirmation").await;
+    let scenario = Scenario::new();
+    let before = scenario
+        .arm("account_flows.email_change.before_confirm")
+        .unwrap();
+    let first = scenario.spawn("first", {
+        let flows = p.flows.clone();
+        let secret = secret.clone();
+        async move { flows.confirm_email_change(&secret).await.unwrap() }
+    });
+    let paused = before.reached().await.unwrap();
+    before.pass(1);
+    let second = scenario
+        .spawn("second", {
+            let flows = p.flows.clone();
+            async move { flows.confirm_email_change(&secret).await.unwrap() }
+        })
+        .join()
+        .await
+        .unwrap();
+    paused.release();
+    assert!(matches!(
+        second,
+        EmailChangeConfirmation::Changed { account: 1, .. }
+    ));
+    assert_eq!(
+        first.join().await.unwrap(),
+        EmailChangeConfirmation::Invalid
+    );
+
+    p.flows
+        .request_email_code(addr("new@example.com"))
+        .run()
+        .await
+        .unwrap();
+    let code = p.last_secret("email_code").await;
+    let email = addr("new@example.com");
+    let (first, second) = tokio::join!(
+        p.flows.verify_email_code(&email, &code),
+        p.flows.verify_email_code(&email, &code),
+    );
+    assert_eq!(
+        [first.unwrap(), second.unwrap()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>(),
+        [1]
     );
 }

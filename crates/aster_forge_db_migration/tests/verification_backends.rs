@@ -106,7 +106,9 @@ fn alice() -> CooldownKey {
 
 async fn assert_concurrent_issues_supersede(db: &DatabaseConnection) {
     reset(db).await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(db, test_code_key())
+        .await
+        .unwrap();
     let barrier = Arc::new(tokio::sync::Barrier::new(RACERS));
     let racers = (0..RACERS).map(|index| {
         let (db, store, barrier) = (db.clone(), store.clone(), barrier.clone());
@@ -145,7 +147,9 @@ async fn assert_concurrent_issues_supersede(db: &DatabaseConnection) {
 async fn assert_concurrent_consumers_have_one_winner(db: &DatabaseConnection) {
     for _ in 0..5 {
         reset(db).await;
-        let store = VerificationStore::new(test_code_key());
+        let store = VerificationStore::connect(db, test_code_key())
+            .await
+            .unwrap();
         let secret = store
             .issue_link(db, RESET, &subject("42"), None, TTL, t0())
             .await
@@ -183,7 +187,9 @@ async fn assert_concurrent_consumers_have_one_winner(db: &DatabaseConnection) {
 /// then uses.
 async fn assert_concurrent_code_misses_are_counted_exactly(db: &DatabaseConnection) {
     reset(db).await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(db, test_code_key())
+        .await
+        .unwrap();
     let flow = subject("flow-1");
     let attempts = u8::try_from(RACERS + 1).unwrap();
     let policy = VerificationCodePolicy::new(6, attempts, TTL).unwrap();
@@ -231,7 +237,9 @@ async fn assert_concurrent_code_misses_are_counted_exactly(db: &DatabaseConnecti
 /// afterwards: exactly one is allowed, whether the row exists or not.
 async fn assert_concurrent_cooldowns_allow_one(db: &DatabaseConnection) {
     reset(db).await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(db, test_code_key())
+        .await
+        .unwrap();
     for round in 0..3 {
         // Round 0 races on a missing row (insert), later rounds on an expired
         // one (conditional update).
@@ -281,7 +289,9 @@ async fn assert_concurrent_cooldowns_allow_one(db: &DatabaseConnection) {
 /// refused start leaves the transaction usable.
 async fn assert_old_snapshots_see_committed_cooldowns(db: &DatabaseConnection) {
     reset(db).await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(db, test_code_key())
+        .await
+        .unwrap();
     let txn = begin(db).await.unwrap();
     // Establish the snapshot before the other request commits.
     let _ = txn
@@ -329,7 +339,9 @@ async fn assert_old_snapshots_see_committed_cooldowns(db: &DatabaseConnection) {
 /// expiry and cleanup boundaries match `SQLite`'s.
 async fn assert_boundaries(db: &DatabaseConnection) {
     reset(db).await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(db, test_code_key())
+        .await
+        .unwrap();
     let deadline = t0() + chrono::Duration::minutes(10);
     for (at, live) in [
         (deadline - chrono::Duration::microseconds(1), true),
@@ -363,7 +375,9 @@ async fn assert_boundaries(db: &DatabaseConnection) {
 /// backend (`MySQL`'s default collation would merge them).
 async fn assert_subjects_compare_byte_for_byte(db: &DatabaseConnection) {
     reset(db).await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(db, test_code_key())
+        .await
+        .unwrap();
     let mut secrets = Vec::new();
     for owner in ["abc", "Abc", "ABC", "abé"] {
         secrets.push(
@@ -398,7 +412,7 @@ async fn assert_identity_links_are_exclusive(db: &DatabaseConnection) {
     use aster_forge_db::external_auth::{
         AccountKey, ExternalAuthFlowStore, IdentityOwner, NewIdentity,
     };
-    let store = ExternalAuthFlowStore::new();
+    let store = ExternalAuthFlowStore::connect(db).await.unwrap();
     let key = |account: &str| AccountKey::new(account).unwrap();
     let link = |account: &str, subject: &str| NewIdentity {
         account: key(account),
@@ -561,7 +575,7 @@ async fn assert_legacy_identities_import(db: &DatabaseConnection) {
     );
     assert!(!manager.has_table("external_auth_identities").await.unwrap());
     assert!(manager.has_table("external_auth_providers").await.unwrap());
-    let store = ExternalAuthFlowStore::new();
+    let store = ExternalAuthFlowStore::connect(db).await.unwrap();
     for (account, subject, provider) in [
         ("20", "Abc", "github"),
         ("21", "abc", "github"),
@@ -591,7 +605,7 @@ async fn assert_concurrent_callbacks_consume_a_login_flow_once(db: &DatabaseConn
     use aster_forge_db::external_auth::{
         BrowserBinding, ExternalAuthFlowStore, LoginFlowRecord, StateHash,
     };
-    let store = ExternalAuthFlowStore::new();
+    let store = ExternalAuthFlowStore::connect(db).await.unwrap();
     for round in 0..5 {
         let flow = LoginFlowRecord {
             state: StateHash::of(&format!("state-{round}")),
@@ -638,9 +652,16 @@ async fn assert_concurrent_callbacks_consume_a_login_flow_once(db: &DatabaseConn
 }
 
 async fn run_all(db: &DatabaseConnection) {
+    // Before the migration no store connects; after it, every one does.
+    assert!(matches!(
+        VerificationStore::connect(db, test_code_key()).await,
+        Err(VerificationError::SchemaOutdated(_))
+    ));
     migrate(db).await;
-    VerificationStore::new(test_code_key())
-        .verify_schema(db)
+    let _ = VerificationStore::connect(db, test_code_key())
+        .await
+        .unwrap();
+    let _ = aster_forge_db::external_auth::ExternalAuthFlowStore::connect(db)
         .await
         .unwrap();
     assert_boundaries(db).await;

@@ -256,21 +256,35 @@ pub trait AccountPorts: Send + Sync + 'static {
     ) -> Result<(), Self::Error>;
 }
 
-/// An account's verification subject: its id's `Display` form.
-pub(crate) fn subject_of<Id: Display, E>(
+/// An account's stored key: its id's `Display` form, refused unless it parses
+/// back (`FromStr`) into the same id. A key that would not round-trip is never
+/// stored, so no link or identity is written that could not be read back.
+fn stored_key<Id: Display + FromStr + PartialEq, E>(
+    id: &Id,
+) -> Result<String, crate::FlowError<E>> {
+    let key = id.to_string();
+    if key.parse::<Id>().ok().as_ref() == Some(id) {
+        Ok(key)
+    } else {
+        Err(crate::FlowError::InvalidAccountId)
+    }
+}
+
+/// An account's verification subject: its id's stored key.
+pub(crate) fn subject_of<Id: Display + FromStr + PartialEq, E>(
     id: &Id,
 ) -> Result<aster_forge_db::verification::VerificationSubject, crate::FlowError<E>> {
-    aster_forge_db::verification::VerificationSubject::new(id.to_string())
+    aster_forge_db::verification::VerificationSubject::new(stored_key(id)?)
         .map_err(|_| crate::FlowError::InvalidAccountId)
 }
 
-/// An account's key in the external-auth tables: its id's `Display` form.
-pub(crate) fn account_key_of<Id: Display, E>(
+/// An account's key in the external-auth tables: its id's stored key.
+pub(crate) fn account_key_of<Id: Display + FromStr + PartialEq, E>(
     id: &Id,
 ) -> Result<aster_forge_db::external_auth::AccountKey, crate::FlowError<E>> {
-    Ok(aster_forge_db::external_auth::AccountKey::new(
-        id.to_string(),
-    )?)
+    Ok(aster_forge_db::external_auth::AccountKey::new(stored_key(
+        id,
+    )?)?)
 }
 
 /// The account id a stored key names.

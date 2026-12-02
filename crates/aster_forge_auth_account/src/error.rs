@@ -20,7 +20,11 @@ use sea_orm::{DatabaseConnection, DatabaseTransaction};
 /// effect (a password set, a token consumed). Treat that as "maybe applied":
 /// do not report the action as not done, and let the user retry or re-check.
 ///
-/// No variant carries a secret, an address or an account id.
+/// The variants Forge builds carry no secret, address or account id, and the
+/// `Display` message of every variant is fixed. [`FlowError::Ports`] wraps the
+/// product's error unchanged: its source (and the `Debug` output and error
+/// chain through it) holds whatever the product put there, so log the chain
+/// only as far as the product's own errors are safe to log.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum FlowError<E> {

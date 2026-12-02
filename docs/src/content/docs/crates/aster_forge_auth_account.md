@@ -62,14 +62,14 @@ match flows.finish_callback(&current_policy, callback, &profile).await? {
 
 **子流程**：
 
-- `request_email_verification(policy, flow_token, browser, &NormalizedEmail)`：只依赖流程本身，不查任何账号，所以对任何地址响应相同；按地址冷却（`try_start_cooldown`，跨流程共享），冷却中静默不发。链接用 `VerificationStore`（purpose `external.email_verification`，subject 为流程 hash，target 为地址）。
+- `request_email_verification(policy, flow_token, browser, &NormalizedEmail)`：只依赖流程本身，不查任何账号，所以对通过地址策略的地址，响应不因账号是否存在而变化；启用域名限制时，不在列表内的地址返回 `DomainNotAllowed`。流程在发送事务里加锁复查，期间已完成或过期的流程既不发信也不占冷却。按地址冷却（`try_start_cooldown`，跨流程共享），冷却中静默不发。链接用 `VerificationStore`（purpose `external.email_verification`，subject 为流程 hash，target 为地址）。
 - `confirm_email_verification(policy, secret, browser)`：地址只取自链接记录；被确认拥有 → `LinkPending`；无人拥有 → 按 `AccountProvisioning` 开户并链接（`Provisioned`），否则 `ProvisioningDisabled` / `AddressPendingConfirmation` / `RegistrationClosed` 且回滚（链接仍可用）。
 - `link_with_password(policy, flow_token, browser, attempt)`：经由与本地登录相同的 `CredentialVerifier`（退避、一次哈希、未知账号 dummy），接受只是第一因素，得到 `LinkPending`。
-- `complete_pending_link(txn, policy, pending, browser, account)`：在产品完成完整认证的事务里，先锁账号行、再锁流程行（与产品登录事务已持有账号行的顺序一致），重查浏览器、provider、账号活跃、绑定地址仍为该账号已确认地址且域名允许、身份未链接到别处，然后消费流程并链接。整个过程在 `txn` 的 savepoint 里：拒绝（`Ok(Err(_))`）只回滚 savepoint，产品事务保持原样、可以照常提交。身份表主键保证一个身份至多链接一个账号。
+- `complete_pending_link(txn, policy, pending, browser, account)`：在产品完成完整认证的事务里，先锁账号行、再锁流程行（与产品登录事务已持有账号行的顺序一致），重查浏览器、provider、账号活跃、身份未链接到别处；以已确认邮箱为依据的链接还要求该地址仍为账号已确认地址且域名允许（密码链接不看本地邮箱），然后消费流程并链接。整个过程在 `txn` 的 savepoint 里：拒绝（`Ok(Err(_))`）只回滚 savepoint，产品事务保持原样、可以照常提交。身份表主键保证一个身份至多链接一个账号。
 - 完成结果为 `LinkedIdentity::Created(IdentityHash)` 或 `AlreadyLinked(IdentityHash)`。
 - `linked_identities` / `unlink_identity(account, &IdentityHash)` / `unlink_all`（账号删除事务内）、`delete_expired`（周期清理；验证链接与冷却由 `VerificationStore::delete_expired` 清理）。
 
-**浏览器绑定**：`start_login` 返回 256 位 binding secret，产品放进 `HttpOnly` Cookie，有效期用 `LoginStarted::max_age`（覆盖由此产生的待处理流程，默认 30 分钟；服务端登录流程本身仍在 5 分钟后过期）；回调、邮箱验证、密码绑定、确认与完成链接都要求同一浏览器出示它。只存哈希。
+**浏览器绑定**：`start_login` 返回 256 位 binding secret，产品放进 `HttpOnly` Cookie，有效期用 `start_login` 返回的 `LoginStarted::max_age`，不要写死：它等于登录流程 TTL 加待处理流程 TTL（默认 5 + 30 = 35 分钟），覆盖登录快结束时才产生的待处理流程；服务端登录流程本身仍在 5 分钟后过期；回调、邮箱验证、密码绑定、确认与完成链接都要求同一浏览器出示它。只存哈希。
 
 **pending link 绑定账号**：`LinkPending` 只能由被提供的那个账号完成（`LinkAccountMismatch`），账号记录在待处理流程里。产品跨请求（例如 MFA 挑战期间）保存 `PendingLink::id()`，之后用 `PendingLink::parse` 恢复（只接受 64 位小写十六进制）；id 不是秘密，完成仍需浏览器绑定和该账号。所有确认与完成在取得行锁后重新取时间判断过期；已链接身份的登录记录以「身份仍链接到刚读出的账号」为条件，期间被解绑或改绑时不会让旧账号登录。
 
@@ -96,13 +96,16 @@ use aster_forge_auth_account::NormalizedEmail;
 
 // 时长都是 `Lifetime`（1 秒到 30 天，构造时校验），策略因此总是合法，构造不会失败。
 // 两个内核共用一个 VerificationStore；验证码的 HMAC 密钥默认由主密钥派生。
-let store = VerificationStore::new(CodeHashKey::derive(&master_key));
-let flows = AccountFlows::new(writer_db, ProductAccounts::new(..), password_hash_runtime,
+// 启动顺序：migration（run_product_migrations）→ 构造 store（构造时检查 schema）→ 组装内核 → 服务。
+let store = VerificationStore::connect(&writer_db, CodeHashKey::derive(&master_key)).await?;
+let flows = AccountFlows::new(writer_db.clone(), ProductAccounts::new(..), password_hash_runtime,
     store.clone(), AccountFlowPolicy::default());
+// external sign-in 另需 ExternalAuthFlowStore::connect(&writer_db).await?，传给 ExternalAccountFlows::new。
 
 // 地址在边界解析一次；之后所有流程与端口只接受 `NormalizedEmail`。
 let email = NormalizedEmail::parse(&body.email).map_err(|_| bad_request())?;
-// 匿名请求：先回统一响应，再在后台执行与账号相关的工作。
+// 匿名请求：请求不等待与账号相关的工作（spawn 出的任务可能在响应发出前就开始）。
+// 若必须在响应发出之后才开始，用框架的响应后钩子或作业队列。
 let deferred = flows.request_password_reset(email);
 tokio::spawn(async move {
     if let Err(error) = deferred.run().await { tracing::warn!(%error, "password reset work failed") }
@@ -121,13 +124,13 @@ return uniform_accepted();
 | `set_password_hash` | 替换 hash 并撤销会话 |
 | `enqueue_mail` | 在同一事务里渲染并入队 `AccountMail`（outbox），回滚即不发送 |
 
-`AccountId` 的 `Display` 是验证 subject（≤191 字节，可被 `FromStr` 解析回来）。端口错误原样放进 `FlowError::Ports` 并回滚。
+`AccountId` 的 `Display` 是存储键（验证 subject 与外部身份的账号，≤191 字节）；写入前检查它经 `FromStr` 解析回同一个 id，解析不回或不相等时返回 `InvalidAccountId`，不写任何东西。端口错误原样放进 `FlowError::Ports` 并回滚。
 
 ## 响应规则
 
-- **匿名请求**（激活重发、密码重置、邮件验证码）：接收已解析的 `NormalizedEmail`，直接返回 `DeferredRequest`，不碰数据库和端口；对任何格式合法的地址响应相同，请求路径的工作量与账号状态无关（测试断言零端口调用）。延后工作在一个事务里按地址决定冷却（`try_start_cooldown`，subject 为 `normalize_email` 的结果），在加锁的账号行上决定资格，冷却中、未知或不合格时什么都不发。格式非法的地址在边界由 `NormalizedEmail::parse` 报 `InvalidEmail`（不泄露账号信息）。
+- **匿名请求**（激活重发、密码重置、邮件验证码）：接收已解析的 `NormalizedEmail`，直接返回 `DeferredRequest`，不碰数据库和端口；对任何格式合法的地址响应相同，请求路径的工作量与账号状态无关（测试断言零端口调用）。延后工作在一个事务里先按地址锁账号行（与注册事务、邮箱变更的顺序一致：先账号，后冷却），再按地址决定冷却（`try_start_cooldown`，subject 为 `normalize_email` 的结果，未知地址同样进入冷却，冷却从锁等待之后开始），在加锁的账号行上决定资格，冷却中、未知或不合格时什么都不发。邮件验证码绑定签发它的账号：地址转到另一个账号后，验证码不再让任何人登录。格式非法的地址在边界由 `NormalizedEmail::parse` 报 `InvalidEmail`（不泄露账号信息）。
 - **本人已认证操作**（邮箱变更）：类型化结果 `EmailChangeOutcome`，冷却中为 `CoolingDown { retry_after_seconds }`（结构化 429 + `Retry-After`），开始与重发共享同一冷却（按账号 id）。
-- **确认**（链接或验证码）：每种拒绝都是 `None` / `Invalid`。
+- **确认**（链接或验证码）：每种拒绝都是 `None` / `Invalid`。例外：邮箱变更确认时目标地址已被别的账号确认占用，返回 `AddressTaken`，链接不被消费，冲突解除后可重试同一链接（见归属规则）。
 
 ## 归属规则
 
@@ -139,11 +142,11 @@ return uniform_accepted();
 
 ## 锁顺序与事务
 
-所有确认流程先 `find_link` 取得 `FoundLink`（owner），再在事务里先锁账号行、后 `consume_link(FoundLink)` 消费同一次签发，与签发顺序一致；不经查找无法消费。消费、账号变更、邮件入队同一事务提交；资格或归属不满足时回滚，token 不被消费。验证码不匹配时扣次数并提交。密码重置在事务外先哈希新密码。
+链接确认先 `find_link` 取得 `FoundLink`（owner），再在事务里先锁账号行、后 `consume_link(FoundLink)` 消费同一次签发，与签发顺序一致；不经查找无法消费。邮件验证码确认不调用 `find_link`：在事务里按地址锁账号行，再按地址 `consume_code`；不匹配时扣次数并提交，匹配但账号不合格（或不是签发时的账号）时回滚，验证码不被消费。消费、账号变更、邮件入队同一事务提交；资格或归属不满足时回滚，token 不被消费。密码重置在事务外先哈希新密码。
 
 ## 错误边界
 
-`FlowError<E>`：`Ports(E)` 原样返回，`Verification`、`Database`、`Password`（新密码哈希失败）、`ExternalStore`（缺 Forge migration）、`InvalidAccountId`（id 不能作为存储键，或存储键解析不回 id）。变体不携带 secret、地址或账号 id。拒绝是结果，不是错误：每个流程在事务里以回滚携带结果，由同一个事务执行器映射为统一响应。
+`FlowError<E>`：`Ports(E)` 原样返回，`Verification`、`Database`、`Password`（新密码哈希失败）、`ExternalStore`（外部认证表的数据库错误；缺表在启动构造 store 时就已报出）、`InvalidAccountId`（id 不能作为存储键，或存储键解析不回 id）。Forge 构造的变体不携带 secret、地址或账号 id，每个变体的 `Display` 消息固定；`Ports(E)` 原样包装产品的错误，它的 source（以及经它的 `Debug` 与错误链）里有什么由产品决定，记录整条错误链前确认产品自己的错误可以记录。拒绝是结果，不是错误：每个流程在事务里以回滚携带结果，由同一个事务执行器映射为统一响应。
 
 ## 测试要求
 

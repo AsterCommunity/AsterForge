@@ -74,7 +74,7 @@ pub use runtime_lease::{
 };
 #[cfg(feature = "scheduled-task")]
 pub use scheduled_task::ScheduledTaskDbStore;
-pub use schema::SchemaGap;
+pub use schema::{SchemaGap, SchemaGaps, SchemaOutdatedError};
 #[cfg(feature = "system-config")]
 pub use system_config::{
     PresentedSystemConfig, SystemConfigCursorSlice, SystemConfigDbBinding, SystemConfigDbStore,

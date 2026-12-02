@@ -117,7 +117,13 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_` prefix (`aster_forge_verification_tokens`,
   `aster_forge_verification_cooldowns`, `aster_forge_external_auth_*`) and
   their indexes with `idx_aster_forge_`; products reach them only through the
-  stores and flow kernels. `VerificationStore::new` takes a `CodeHashKey`
+  stores and flow kernels. Stores check their schema once, at construction:
+  `VerificationStore::connect(db, code_key)` and
+  `ExternalAuthFlowStore::connect(db)` fail with `SchemaOutdated(SchemaGap)`
+  for any missing table or column, and `aster_forge_db::SchemaGaps` collects
+  every store's gap so startup (migrate, connect the stores, assemble, serve)
+  fails once listing all of them. `ExternalAccountFlows::new` takes the
+  connected `ExternalAuthFlowStore`. The store takes a `CodeHashKey`
   (by default `CodeHashKey::derive(&MasterKey)`, HKDF-SHA256 through the new
   `MasterKey::derive_subkey`, in `aster_forge_crypto`'s new `master-key`
   feature, which `secret-envelope` builds on): codes are stored under HMAC-SHA-256, and `consume_code` does the same work
@@ -148,9 +154,11 @@ cutover: stop old instances before the new one migrates. (#139)
   and `CredentialVerifier::verify` take the parsed identifier instead of a
   product normalizer, so case variants share one backoff bucket.
   `aster_forge_db_migration::canonicalize_username_column` migrates an
-  existing column in place: it fails listing collisions before changing
-  anything, lowercases in one transaction, then makes the `MySQL` column
-  byte-exact, idempotently.
+  existing column in place: it fails listing collisions, and values that
+  lowercasing alone cannot make canonical, before changing anything, lowercases in one transaction, then makes the `MySQL` column
+  byte-exact (`utf8mb4_0900_bin`), idempotently. Columns, or indexes on them,
+  that cannot compare bytes exactly (`citext`, `char(n)`, `NOCASE`, a
+  non-deterministic collation) are refused before any row changes.
 - **External sign-in account-flow kernel** — `aster_forge_auth_account`
   adds `ExternalAccountFlows` on top of the `aster_forge_external_auth`
   drivers (#148): single-use, browser-bound sign-in flows
@@ -252,8 +260,9 @@ cutover: stop old instances before the new one migrates. (#139)
   allow exactly one and never deadlock on MySQL. Everything runs on the
   caller's connection, inside its transaction. The tables ship through
   the Forge migrations (`m20261202_000200_verification_tokens`,
-  `m20261202_000201_verification_cooldowns`); the store checks them and fails
-  with `VerificationError::SchemaOutdated(SchemaGap)`. (#150)
+  `m20261202_000201_verification_cooldowns`); `VerificationStore::connect`
+  checks them and fails with `VerificationError::SchemaOutdated(SchemaGap)`.
+  (#150)
 - **Structured system config errors (breaking)** — `system_config` store
   failures that products map to API errors are now `DbError::SystemConfig`
   carrying a `SystemConfigError` (`KeyNotFound`, `SystemKeyDeletionForbidden`,

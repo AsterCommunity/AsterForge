@@ -22,9 +22,6 @@
 //! and cleanup operations), which owns them. The table names and builders
 //! exist for `aster_forge_db_migration` only.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait, Condition, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, Set};
@@ -348,8 +345,8 @@ pub enum IdentityOwner {
 pub enum IdentityTouch {
     /// The identity is still linked to the account; the sign-in is recorded.
     Recorded,
-    /// The identity was unlinked or relinked since it was read; the sign-in
-    /// must not proceed for that account.
+    /// The identity was unlinked or relinked (to another account or through
+    /// another provider) since it was read; the sign-in must not proceed.
     NoLongerLinked,
 }
 
@@ -390,40 +387,40 @@ pub enum ExternalAuthStoreError {
     Database(#[from] DbError),
 }
 
+impl crate::SchemaOutdatedError for ExternalAuthStoreError {
+    fn into_schema_gap(self) -> Result<crate::SchemaGap, Self> {
+        match self {
+            Self::SchemaOutdated(gap) => Ok(gap),
+            other => Err(other),
+        }
+    }
+}
+
 impl From<sea_orm::DbErr> for ExternalAuthStoreError {
     fn from(error: sea_orm::DbErr) -> Self {
         Self::Database(DbError::from(error))
     }
 }
 
-/// Rows of the external-auth tables. Stateless apart from remembering a
-/// successful schema check; share clones. Use one store per database: the
-/// remembered check is not keyed by connection.
-#[derive(Clone, Default, Debug)]
+/// Rows of the external-auth tables. Built once at startup with
+/// [`connect`](Self::connect), which checks every column the store reads or
+/// writes: a store value exists only for a verified schema, so no operation
+/// checks it again. Share clones; use the store with the database it was
+/// connected to.
+#[derive(Clone, Debug)]
 pub struct ExternalAuthFlowStore {
-    schema_verified: Arc<AtomicBool>,
+    _verified: (),
 }
 
 impl ExternalAuthFlowStore {
-    /// A store whose schema has not been checked yet.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Checks that the three tables exist.
+    /// The store for `db`, once the database has every table and column the
+    /// store uses.
     ///
     /// # Errors
     ///
     /// Returns [`ExternalAuthStoreError::SchemaOutdated`] naming the missing
     /// table or columns, or a database error.
-    pub async fn verify_schema<C: ConnectionTrait>(
-        &self,
-        db: &C,
-    ) -> Result<(), ExternalAuthStoreError> {
-        if self.schema_verified.load(Ordering::Acquire) {
-            return Ok(());
-        }
+    pub async fn connect<C: ConnectionTrait>(db: &C) -> Result<Self, ExternalAuthStoreError> {
         for (table, columns) in [
             (login_flows::TABLE, login_flows::COLUMNS),
             (pending_flows::TABLE, pending_flows::COLUMNS),
@@ -433,8 +430,7 @@ impl ExternalAuthFlowStore {
                 return Err(ExternalAuthStoreError::SchemaOutdated(gap));
             }
         }
-        self.schema_verified.store(true, Ordering::Release);
-        Ok(())
+        Ok(Self { _verified: () })
     }
 
     /// Stores a started sign-in.
@@ -448,7 +444,6 @@ impl ExternalAuthFlowStore {
         flow: LoginFlowRecord,
         now: DateTime<Utc>,
     ) -> Result<(), ExternalAuthStoreError> {
-        self.verify_schema(db).await?;
         login::Entity::insert(login::ActiveModel {
             state_hash: Set(flow.state.0),
             browser_binding_hash: Set(flow.browser.0),
@@ -481,7 +476,6 @@ impl ExternalAuthFlowStore {
         browser: &BrowserBinding,
         now: DateTime<Utc>,
     ) -> Result<Option<LoginFlowRecord>, ExternalAuthStoreError> {
-        self.verify_schema(db).await?;
         let now = micros(now);
         let live = || {
             Condition::all()
@@ -513,7 +507,6 @@ impl ExternalAuthFlowStore {
         flow: PendingFlow,
         now: DateTime<Utc>,
     ) -> Result<(), ExternalAuthStoreError> {
-        self.verify_schema(db).await?;
         pending::Entity::insert(pending::ActiveModel {
             flow_hash: Set(flow.flow.0),
             browser_binding_hash: Set(flow.browser.0),
@@ -547,7 +540,6 @@ impl ExternalAuthFlowStore {
         browser: &BrowserBinding,
         now: DateTime<Utc>,
     ) -> Result<Option<PendingFlowRecord>, ExternalAuthStoreError> {
-        self.verify_schema(db).await?;
         Ok(live_pending(flow, browser, now)
             .one(db)
             .await?
@@ -567,7 +559,6 @@ impl ExternalAuthFlowStore {
         browser: &BrowserBinding,
         now: DateTime<Utc>,
     ) -> Result<Option<PendingFlowRecord>, ExternalAuthStoreError> {
-        self.verify_schema(db).await?;
         Ok(live_pending(flow, browser, now)
             .one_for_update(db)
             .await?
@@ -588,7 +579,6 @@ impl ExternalAuthFlowStore {
         offer: &LinkOffer,
         now: DateTime<Utc>,
     ) -> Result<OfferOutcome, ExternalAuthStoreError> {
-        self.verify_schema(db).await?;
         let now = micros(now);
         let live = || {
             Condition::all()
@@ -637,7 +627,6 @@ impl ExternalAuthFlowStore {
         flow: &FlowHash,
         now: DateTime<Utc>,
     ) -> Result<bool, ExternalAuthStoreError> {
-        self.verify_schema(db).await?;
         let now = micros(now);
         let consumed = pending::Entity::update_many()
             .col_expr(pending::Column::ConsumedAt, Expr::value(Some(now)))
@@ -660,7 +649,6 @@ impl ExternalAuthFlowStore {
         identity_namespace: &str,
         subject: &str,
     ) -> Result<Option<IdentityRecord>, ExternalAuthStoreError> {
-        self.verify_schema(db).await?;
         Ok(
             identity::Entity::find_by_id(IdentityHash::of(identity_namespace, subject).0)
                 .one(db)
@@ -684,7 +672,6 @@ impl ExternalAuthFlowStore {
         db: &C,
         link: &NewIdentity,
     ) -> Result<IdentityOwner, ExternalAuthStoreError> {
-        self.verify_schema(db).await?;
         let key = IdentityHash::of(&link.identity_namespace, &link.subject);
         identity::Entity::insert(identity::ActiveModel {
             identity_hash: Set(key.0.clone()),
@@ -717,9 +704,10 @@ impl ExternalAuthFlowStore {
         })
     }
 
-    /// Records a sign-in of `identity` for `account` with the provider's
-    /// current snapshots, only while the identity is still linked to that
-    /// account.
+    /// Records a sign-in of the identity `linked` with the provider's current
+    /// snapshots, only while it is still linked as read: to the same account
+    /// and through the same provider. An unlink and relink committed since the
+    /// read (to another account, or through another provider) is not touched.
     ///
     /// # Errors
     ///
@@ -727,13 +715,11 @@ impl ExternalAuthFlowStore {
     pub async fn touch_identity<C: ConnectionTrait>(
         &self,
         db: &C,
-        identity: &IdentityHash,
-        account: &AccountKey,
+        linked: &IdentityRecord,
         email_snapshot: Option<&str>,
         display_name_snapshot: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<IdentityTouch, ExternalAuthStoreError> {
-        self.verify_schema(db).await?;
         let now = micros(now);
         let touched = identity::Entity::update_many()
             .col_expr(
@@ -746,8 +732,9 @@ impl ExternalAuthFlowStore {
             )
             .col_expr(identity::Column::LastLoginAt, Expr::value(Some(now)))
             .col_expr(identity::Column::UpdatedAt, Expr::value(now))
-            .filter(identity::Column::IdentityHash.eq(identity.as_str()))
-            .filter(identity::Column::Account.eq(account.as_str()))
+            .filter(identity::Column::IdentityHash.eq(linked.identity.as_str()))
+            .filter(identity::Column::Account.eq(linked.account.as_str()))
+            .filter(identity::Column::ProviderKey.eq(linked.provider_key.as_str()))
             .exec(db)
             .await?;
         Ok(if touched.rows_affected == 1 {
@@ -767,7 +754,6 @@ impl ExternalAuthFlowStore {
         db: &C,
         account: &AccountKey,
     ) -> Result<Vec<IdentityRecord>, ExternalAuthStoreError> {
-        self.verify_schema(db).await?;
         Ok(identity::Entity::find()
             .filter(identity::Column::Account.eq(account.as_str()))
             .order_by_asc(identity::Column::CreatedAt)
@@ -791,7 +777,6 @@ impl ExternalAuthFlowStore {
         account: &AccountKey,
         identity: &IdentityHash,
     ) -> Result<bool, ExternalAuthStoreError> {
-        self.verify_schema(db).await?;
         Ok(identity::Entity::delete_many()
             .filter(identity::Column::Account.eq(account.as_str()))
             .filter(identity::Column::IdentityHash.eq(identity.as_str()))
@@ -812,7 +797,6 @@ impl ExternalAuthFlowStore {
         db: &C,
         account: &AccountKey,
     ) -> Result<u64, ExternalAuthStoreError> {
-        self.verify_schema(db).await?;
         Ok(identity::Entity::delete_many()
             .filter(identity::Column::Account.eq(account.as_str()))
             .exec(db)
@@ -831,7 +815,6 @@ impl ExternalAuthFlowStore {
         db: &C,
         now: DateTime<Utc>,
     ) -> Result<u64, ExternalAuthStoreError> {
-        self.verify_schema(db).await?;
         let now = micros(now);
         let logins = login::Entity::delete_many()
             .filter(login::Column::ExpiresAt.lte(now))

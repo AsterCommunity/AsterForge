@@ -214,10 +214,11 @@ impl<P: AccountPorts> std::fmt::Debug for DeferredRequest<P> {
 }
 
 impl<P: AccountPorts> DeferredRequest<P> {
-    /// Runs the work in one transaction: the cooldown on the address, the
-    /// locked account's eligibility, the token and the mail. Sends nothing
-    /// when the address is cooling down, unknown or not eligible; never tells
-    /// the caller which.
+    /// Runs the work in one transaction: the account locked by its address,
+    /// the cooldown on the address (started for unknown addresses too), the
+    /// account's eligibility, the token and the mail. Sends nothing when the
+    /// address is cooling down, unknown or not eligible; never tells the
+    /// caller which.
     ///
     /// # Errors
     ///
@@ -431,28 +432,30 @@ impl<P: AccountPorts> AccountFlows<P> {
         request: AnonymousRequest,
         email: &NormalizedEmail,
     ) -> Result<(), FlowError<P::Error>> {
-        let now = self.now();
         transact(
             &self.inner.db,
             async |txn| -> Result<(), Abort<P::Error, Infallible>> {
-                match self.try_start_cooldown(txn, request, email, now).await? {
-                    CooldownDecision::CoolingDown { .. } => return Ok(()),
-                    CooldownDecision::Allowed => {}
-                }
-                let Some(account) = self
+                // The account first, then the cooldown: the order of the
+                // registration transaction (account row, then
+                // `send_activation`'s cooldown) and of the email change, so
+                // two of them never wait on each other.
+                let account = self
                     .inner
                     .ports
                     .lock_account_by_email(txn, email)
                     .await
-                    .map_err(Abort::ports)?
+                    .map_err(Abort::ports)?;
+                // Cooldown and token start after the lock wait, not before.
+                let now = self.now();
+                match self.try_start_cooldown(txn, request, email, now).await? {
+                    CooldownDecision::CoolingDown { .. } => return Ok(()),
+                    CooldownDecision::Allowed => {}
+                }
+                let Some(account) =
+                    account.filter(|account| account.meets(request.requires(), email))
                 else {
                     return Ok(());
                 };
-                if !account.meets(request.requires(), email) {
-                    return Ok(());
-                }
-                // The token's lifetime starts after the lock wait, not before.
-                let now = self.now();
                 match request {
                     AnonymousRequest::Link(link) => {
                         self.issue_link_and_mail(txn, link, &account, now).await?;
@@ -465,7 +468,7 @@ impl<P: AccountPorts> AccountFlows<P> {
                                 txn,
                                 EMAIL_CODE,
                                 &email_code_subject(email)?,
-                                Some(&VerificationTarget::new(email.as_str())?),
+                                Some(&code_target(email, &account)?),
                                 self.inner.policy.email_code,
                                 now,
                             )
@@ -617,6 +620,7 @@ impl<P: AccountPorts> AccountFlows<P> {
         let Ok(id) = found.subject().as_str().parse::<P::AccountId>() else {
             return Ok(None);
         };
+        aster_forge_db::pause_point!("account_flows.link.before_confirm");
         transact(
             &self.inner.db,
             async |txn| {
@@ -750,6 +754,8 @@ impl<P: AccountPorts> AccountFlows<P> {
                     .confirmed_owner(txn, &new_email)
                     .await
                     .map_err(Abort::ports)?;
+                // The link's lifetime starts after the ownership lookup.
+                let now = self.now();
                 // Both branches leave the same pending change (visible to
                 // `pending_email_change` and `resend_email_change`), so the
                 // requester cannot tell an owned address from a free one. For
@@ -806,7 +812,7 @@ impl<P: AccountPorts> AccountFlows<P> {
         transact(
             &self.inner.db,
             async |txn| -> Result<_, Abort<P::Error, Infallible>> {
-                let Some(Locked { subject, .. }) = self.lock(txn, account).await? else {
+                let Some(Locked { account, subject }) = self.lock(txn, account).await? else {
                     return Ok(None);
                 };
                 let pending = self
@@ -814,7 +820,18 @@ impl<P: AccountPorts> AccountFlows<P> {
                     .store
                     .find_pending(txn, EMAIL_CHANGE, &subject, self.now())
                     .await?;
-                Ok(pending.as_ref().and_then(sent_to))
+                // Shown only while it could still be confirmed: requested from
+                // the account's current confirmed address.
+                Ok(pending
+                    .filter(|pending| {
+                        account.is(Requirement::Confirmed)
+                            && pending
+                                .target
+                                .as_ref()
+                                .is_some_and(|target| requested_from(target, &account.email))
+                    })
+                    .as_ref()
+                    .and_then(sent_to))
             },
             |never| match never {},
         )
@@ -994,7 +1011,7 @@ impl<P: AccountPorts> AccountFlows<P> {
                 match (account, record) {
                     (_, None) => Ok(None),
                     (Some(account), Some(record))
-                        if sent_to(&record).as_ref() == Some(email)
+                        if issued_to(&record, email, &account)?
                             && account.meets(Requirement::Confirmed, email) =>
                     {
                         Ok(Some(account.id))
@@ -1016,6 +1033,30 @@ fn email_code_subject<E>(email: &NormalizedEmail) -> Result<VerificationSubject,
         "email:{}",
         aster_forge_crypto::sha256_hex(email.as_str().as_bytes())
     ))?)
+}
+
+/// The target of a sign-in code: the address it is mailed to, bound to the
+/// account it was issued for.
+fn code_target<Id: std::fmt::Display + std::str::FromStr + PartialEq, E>(
+    email: &NormalizedEmail,
+    account: &AccountSnapshot<Id>,
+) -> Result<VerificationTarget, FlowError<E>> {
+    Ok(VerificationTarget::new(email.as_str())?.with_binding(subject_of(&account.id)?.as_str())?)
+}
+
+/// Whether the code `record` was issued to `email` for `account`: a code
+/// outlives no change of the address's owner, even to another eligible
+/// account.
+fn issued_to<Id: std::fmt::Display + std::str::FromStr + PartialEq, E>(
+    record: &VerificationRecord,
+    email: &NormalizedEmail,
+    account: &AccountSnapshot<Id>,
+) -> Result<bool, FlowError<E>> {
+    let Some(target) = &record.target else {
+        return Ok(false);
+    };
+    Ok(target.as_str() == email.as_str()
+        && target.binding() == Some(subject_of(&account.id)?.as_str()))
 }
 
 /// Whether an email-change token was requested from `current`, the

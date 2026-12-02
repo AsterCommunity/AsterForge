@@ -15,6 +15,7 @@ use aster_forge_auth_account::{
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
 };
+use aster_forge_db::external_auth::ExternalAuthFlowStore;
 use aster_forge_db::verification::{CodeHashKey, VerificationStore};
 use aster_forge_db::{DatabaseConfig, DatabaseErrorKind, connect, database_error_kind};
 use aster_forge_db_migration::ForgeMigrator;
@@ -61,6 +62,13 @@ pub struct SqlitePorts {
     /// Seconds the clock jumps while `lock_account` "waits" for its lock.
     pub lock_wait_seconds: AtomicI64,
     pub change_email_calls: AtomicUsize,
+    /// Seconds the clock moves while `confirmed_owner` looks the owner up.
+    pub owner_lookup_seconds: AtomicI64,
+    /// Seconds the clock moves while `provision_account` creates an account.
+    pub provision_seconds: AtomicI64,
+    /// For each `lock_account_by_email`: the cooldown rows that existed in
+    /// its transaction when the account lock was taken.
+    pub cooldowns_at_account_lock: std::sync::Mutex<Vec<i64>>,
     clock: Option<TestClock>,
 }
 
@@ -71,6 +79,9 @@ impl SqlitePorts {
             registration_open: AtomicBool::new(true),
             lock_wait_seconds: AtomicI64::new(0),
             change_email_calls: AtomicUsize::new(0),
+            owner_lookup_seconds: AtomicI64::new(0),
+            provision_seconds: AtomicI64::new(0),
+            cooldowns_at_account_lock: std::sync::Mutex::new(Vec::new()),
             clock: None,
         }
     }
@@ -138,6 +149,19 @@ impl AccountPorts for SqlitePorts {
     ) -> Result<Option<AccountSnapshot<i64>>, DbErr> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.wait_for_lock();
+        let cooldowns = txn
+            .query_one_raw(Statement::from_string(
+                DbBackend::Sqlite,
+                "SELECT COUNT(*) FROM aster_forge_verification_cooldowns",
+            ))
+            .await?
+            .map(|row| row.try_get_by_index::<i64>(0))
+            .transpose()?
+            .unwrap_or_default();
+        self.cooldowns_at_account_lock
+            .lock()
+            .unwrap()
+            .push(cooldowns);
         Self::snapshot(
             txn,
             "SELECT id, email, email_verified, active FROM accounts WHERE email = ?",
@@ -167,6 +191,9 @@ impl AccountPorts for SqlitePorts {
         email: &NormalizedEmail,
     ) -> Result<Option<i64>, DbErr> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(clock) = &self.clock {
+            clock.advance(self.owner_lookup_seconds.load(Ordering::SeqCst));
+        }
         txn.query_one_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             "SELECT id FROM accounts WHERE email = ? AND email_verified = 1",
@@ -264,6 +291,9 @@ impl ExternalAccountPorts for SqlitePorts {
         request: &ProvisionRequest<'_>,
     ) -> Result<Option<i64>, DbErr> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(clock) = &self.clock {
+            clock.advance(self.provision_seconds.load(Ordering::SeqCst));
+        }
         if !self.registration_open.load(Ordering::SeqCst) {
             return Ok(None);
         }
@@ -282,7 +312,8 @@ impl ExternalAccountPorts for SqlitePorts {
                 ))
                 .await;
             match inserted {
-                Ok(_) => break,
+                // The id of this insert, read from its own result.
+                Ok(result) => return Ok(Some(i64::try_from(result.last_insert_id()).unwrap())),
                 Err(error)
                     if database_error_kind(&error) == Some(DatabaseErrorKind::UniqueConstraint)
                         && candidate.is_some() =>
@@ -294,13 +325,7 @@ impl ExternalAccountPorts for SqlitePorts {
                 Err(error) => return Err(error),
             }
         }
-        txn.query_one_raw(Statement::from_string(
-            DbBackend::Sqlite,
-            "SELECT last_insert_rowid()",
-        ))
-        .await?
-        .map(|row| row.try_get_by_index(0))
-        .transpose()
+        Err(DbErr::Custom("no free username candidate".to_owned()))
     }
 
     async fn find_credentials(
@@ -386,12 +411,16 @@ pub async fn product_with(policy: AccountFlowPolicy) -> Product {
         CredentialVerifier::new(cheap_hasher(), backoff, UsernamePolicy::ASCII_4_TO_16)
             .await
             .unwrap();
-    let store = VerificationStore::new(CodeHashKey::new(vec![7_u8; 32]).unwrap());
+    let store = VerificationStore::connect(&db, CodeHashKey::new(vec![7_u8; 32]).unwrap())
+        .await
+        .unwrap();
+    let identities = ExternalAuthFlowStore::connect(&db).await.unwrap();
     let external = ExternalAccountFlows::with_clock(
         db.clone(),
         SqlitePorts::with_clock(clock.clone()),
         credentials.clone(),
         store.clone(),
+        identities,
         ExternalFlowPolicy::default(),
         {
             let clock = clock.clone();

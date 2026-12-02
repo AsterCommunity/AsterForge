@@ -478,6 +478,84 @@ impl std::fmt::Display for SchemaGap {
     }
 }
 
+/// A store error that may report a [`SchemaGap`]: what [`SchemaGaps::check`] needs to collect it.
+pub trait SchemaOutdatedError: Sized {
+    /// The gap this error reports, or the error itself when it reports none.
+    ///
+    /// # Errors
+    ///
+    /// Returns `self` when it is not a schema gap.
+    fn into_schema_gap(self) -> Result<SchemaGap, Self>;
+}
+
+/// Every schema gap found while assembling a runtime, so startup fails once listing all of them
+/// instead of one per restart.
+///
+/// Startup order: run the migrations under the migration lock, then connect every store (each
+/// checks its schema once, at construction), then assemble the runtime from the stores, then
+/// serve. A store is built once and reused; a store value exists only for a verified schema.
+///
+/// ```ignore
+/// let mut gaps = SchemaGaps::default();
+/// let tokens = gaps.check(VerificationStore::connect(&db, code_key).await)?;
+/// let identities = gaps.check(ExternalAuthFlowStore::connect(&db).await)?;
+/// gaps.finish()?; // every store connected: each `Option` above is `Some`
+/// ```
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SchemaGaps(Vec<SchemaGap>);
+
+impl SchemaGaps {
+    /// Collects the gap of a failed store construction and returns `Ok(None)`; passes a
+    /// constructed store through as `Ok(Some(_))` and any other error as `Err`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the construction's error when it is not a schema gap.
+    pub fn check<T, E: SchemaOutdatedError>(
+        &mut self,
+        result: Result<T, E>,
+    ) -> Result<Option<T>, E> {
+        match result {
+            Ok(store) => Ok(Some(store)),
+            Err(error) => {
+                self.0.push(error.into_schema_gap()?);
+                Ok(None)
+            }
+        }
+    }
+
+    /// `Ok` when no gap was collected: every checked store was constructed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the collected gaps.
+    pub fn finish(self) -> Result<(), Self> {
+        if self.0.is_empty() { Ok(()) } else { Err(self) }
+    }
+
+    /// The collected gaps, in the order the stores were checked.
+    #[must_use]
+    pub fn gaps(&self) -> &[SchemaGap] {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for SchemaGaps {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .write_str("the database lacks Forge-owned schema (run the Forge migrations): ")?;
+        for (index, gap) in self.0.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str("; ")?;
+            }
+            write!(formatter, "{gap}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for SchemaGaps {}
+
 /// Checks that `table` exists with every column in `columns`, resolving the table exactly as
 /// unqualified SQL does: the connection's `search_path` on `PostgreSQL`, the current database on
 /// `MySQL`, the main schema on `SQLite`. One catalog query.

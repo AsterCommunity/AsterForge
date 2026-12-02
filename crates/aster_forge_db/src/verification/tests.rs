@@ -244,7 +244,9 @@ fn debug_output_hides_secrets_subjects_and_targets() {
 #[tokio::test]
 async fn deadlines_are_whole_microseconds_and_overflow_is_a_typed_error() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let ttl = lifetime(Duration::from_secs(1) + Duration::from_nanos(1));
     let issued = store
         .issue_link(&db, RESET, &subject("42"), None, ttl, t0())
@@ -303,38 +305,45 @@ fn retry_after_rounds_up_and_is_never_zero() {
 }
 
 #[tokio::test]
-async fn a_missing_table_is_a_typed_schema_error_until_the_migration_runs() {
+async fn connecting_fails_on_a_missing_table_until_the_migration_runs() {
+    use crate::SchemaOutdatedError as _;
     use crate::schema::{verification_cooldowns as cooldowns, verification_tokens as tokens};
     let db = bare_db().await;
-    let store = VerificationStore::new(test_code_key());
-    let error = store
-        .issue_link(&db, RESET, &subject("1"), None, TTL, t0())
+    let error = VerificationStore::connect(&db, test_code_key())
         .await
         .unwrap_err();
-    assert!(error.is_schema_outdated());
     assert!(
         matches!(&error, VerificationError::SchemaOutdated(crate::SchemaGap::Table(table)) if *table == tokens::TABLE),
         "{error:?}"
     );
+    assert_eq!(
+        error.into_schema_gap().unwrap(),
+        crate::SchemaGap::Table(tokens::TABLE)
+    );
     crate::schema::create_test_table(&db, token::Entity, &[]).await;
-    let error = store.verify_schema(&db).await.unwrap_err();
+    let error = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap_err();
     assert!(
         matches!(&error, VerificationError::SchemaOutdated(crate::SchemaGap::Table(table)) if *table == cooldowns::TABLE),
         "{error:?}"
     );
     crate::schema::create_test_table(&db, cooldown::Entity, &[]).await;
-    store.verify_schema(&db).await.unwrap();
-    // Remembered for clones.
-    assert!(
-        format!("{:?}", store.clone()).contains("schema_verified: true"),
-        "{store:?}"
-    );
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
+    let _ = store
+        .issue_link(&db, RESET, &subject("1"), None, TTL, t0())
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
 async fn lifetimes_outside_one_second_to_thirty_days_are_rejected() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let one = &subject("1");
     for duration in [
         Duration::ZERO,
@@ -368,7 +377,9 @@ async fn lifetimes_outside_one_second_to_thirty_days_are_rejected() {
 #[tokio::test]
 async fn links_store_only_the_hash_and_return_the_stored_target() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let issued = store
         .issue_link(
             &db,
@@ -425,7 +436,9 @@ async fn links_store_only_the_hash_and_return_the_stored_target() {
 #[tokio::test]
 async fn links_are_bound_to_their_purpose_and_reject_unknown_secrets() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let issued = store
         .issue_link(&db, RESET, &subject("42"), None, TTL, t0())
         .await
@@ -458,7 +471,9 @@ async fn links_are_bound_to_their_purpose_and_reject_unknown_secrets() {
 #[tokio::test]
 async fn links_expire_exactly_at_their_deadline() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let deadline = t0() + secs(600);
     for (at, live) in [
         (deadline - micros(1), true),
@@ -510,7 +525,9 @@ async fn links_expire_exactly_at_their_deadline() {
 #[tokio::test]
 async fn a_new_token_supersedes_the_previous_one_of_the_same_purpose_and_subject() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let first = store
         .issue_link(&db, CHANGE, &subject("42"), Some(&target("a@x")), TTL, t0())
         .await
@@ -585,7 +602,9 @@ fn entities_use_the_schema_names() {
 #[tokio::test]
 async fn revoke_withdraws_only_its_own_token() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let change = store
         .issue_link(&db, CHANGE, &subject("42"), None, TTL, t0())
         .await
@@ -613,7 +632,9 @@ async fn revoke_withdraws_only_its_own_token() {
 #[tokio::test]
 async fn codes_verify_only_for_their_subject_and_purpose() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let policy = VerificationCodePolicy::new(6, 5, TTL).unwrap();
     let issued = store
         .issue_code(
@@ -671,7 +692,9 @@ async fn codes_verify_only_for_their_subject_and_purpose() {
 #[tokio::test]
 async fn links_cannot_be_consumed_as_codes() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let issued = store
         .issue_link(&db, LOGIN_CODE, &subject("flow-1"), None, TTL, t0())
         .await
@@ -696,7 +719,9 @@ async fn links_cannot_be_consumed_as_codes() {
 #[tokio::test]
 async fn code_attempts_are_counted_up_to_the_budget() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let flow = subject("flow-1");
     for attempts in [1_u8, 3, 5] {
         let policy = VerificationCodePolicy::new(6, attempts, TTL).unwrap();
@@ -737,7 +762,9 @@ async fn code_attempts_are_counted_up_to_the_budget() {
 #[tokio::test]
 async fn code_expiry_and_supersession_match_links() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let flow = subject("flow-1");
     let policy = VerificationCodePolicy::default();
     let deadline = t0() + secs(600);
@@ -786,7 +813,9 @@ async fn code_expiry_and_supersession_match_links() {
 #[tokio::test]
 async fn concurrent_link_consumption_has_exactly_one_winner() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let issued = store
         .issue_link(&db, CHANGE, &subject("42"), Some(&target("a@x")), TTL, t0())
         .await
@@ -821,7 +850,9 @@ async fn concurrent_link_consumption_has_exactly_one_winner() {
 #[tokio::test]
 async fn a_reissue_racing_a_consumption_wins_and_keeps_the_new_token_live() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let old = store
         .issue_link(&db, CHANGE, &subject("42"), Some(&target("a@x")), TTL, t0())
         .await
@@ -846,7 +877,9 @@ async fn a_reissue_racing_a_consumption_wins_and_keeps_the_new_token_live() {
 #[tokio::test]
 async fn concurrent_correct_codes_have_exactly_one_winner_and_spend_nothing() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let flow = subject("flow-1");
     let policy = VerificationCodePolicy::new(6, 2, TTL).unwrap();
     let code = store
@@ -892,7 +925,9 @@ async fn concurrent_correct_codes_have_exactly_one_winner_and_spend_nothing() {
 #[tokio::test]
 async fn a_rolled_back_rejection_refunds_the_attempt_so_products_must_commit_it() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let flow = subject("flow-1");
     let policy = VerificationCodePolicy::new(6, 1, TTL).unwrap();
     let code = store
@@ -940,7 +975,9 @@ async fn a_rolled_back_rejection_refunds_the_attempt_so_products_must_commit_it(
 #[tokio::test]
 async fn cooldowns_allow_once_then_report_the_remaining_time_until_exactly_the_end() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let cooldown = Lifetime::from_secs(60);
     let alice = CooldownKey::new("alice@example.com");
     let start = |at| store.try_start_cooldown(&db, RESET, &alice, cooldown, at);
@@ -980,7 +1017,9 @@ async fn cooldowns_allow_once_then_report_the_remaining_time_until_exactly_the_e
 #[tokio::test]
 async fn cooldowns_are_isolated_by_purpose_and_subject_and_store_no_subject() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let cooldown = Lifetime::from_secs(60);
     for (purpose, subject) in [
         (RESET, "alice@example.com"),
@@ -1015,7 +1054,9 @@ async fn cooldowns_are_isolated_by_purpose_and_subject_and_store_no_subject() {
 #[tokio::test]
 async fn a_rolled_back_transaction_cancels_its_cooldown_start() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let cooldown = Lifetime::from_secs(60);
     let result: Result<(), DbError> = with_transaction(&db, async |txn| {
         assert_eq!(
@@ -1050,7 +1091,9 @@ async fn a_rolled_back_transaction_cancels_its_cooldown_start() {
 #[tokio::test]
 async fn a_racer_during_the_winners_read_back_is_refused() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let cooldown = Lifetime::from_secs(60);
     let scenario = Scenario::new();
     let after_upsert = scenario.arm("verification.cooldown.after_upsert").unwrap();
@@ -1108,7 +1151,9 @@ async fn a_racer_during_the_winners_read_back_is_refused() {
 #[tokio::test]
 async fn a_stalled_start_overtaken_after_its_period_reports_a_refusal() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let cooldown = Lifetime::from_secs(60);
     let scenario = Scenario::new();
     let after_upsert = scenario.arm("verification.cooldown.after_upsert").unwrap();
@@ -1161,7 +1206,9 @@ async fn a_stalled_start_overtaken_after_its_period_reports_a_refusal() {
 #[tokio::test]
 async fn many_concurrent_cooldown_starts_allow_exactly_one() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let cooldown = Lifetime::from_secs(60);
     let attempts = (0..16).map(|_| {
         let (db, store) = (db.clone(), store.clone());
@@ -1189,7 +1236,9 @@ async fn many_concurrent_cooldown_starts_allow_exactly_one() {
 #[tokio::test]
 async fn cleanup_removes_exactly_what_ended() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let ttl = Lifetime::from_secs(60);
     for (index, purpose) in [RESET, CHANGE].into_iter().enumerate() {
         let _issued = store
@@ -1229,7 +1278,9 @@ async fn cleanup_removes_exactly_what_ended() {
 #[tokio::test]
 async fn find_pending_reports_only_the_live_token_of_its_owner() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let owner = subject("42");
     assert_eq!(
         store.find_pending(&db, CHANGE, &owner, t0()).await.unwrap(),
@@ -1306,7 +1357,9 @@ async fn find_pending_reports_only_the_live_token_of_its_owner() {
 #[tokio::test]
 async fn bindings_are_stored_with_the_target() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let bound = target("new@x").with_binding("old@x").unwrap();
     assert!(target("a").with_binding("x".repeat(513)).is_err());
     assert!(target("a").with_binding("a\0b").is_err());
@@ -1345,8 +1398,7 @@ async fn a_table_missing_a_column_is_a_typed_schema_error() {
     .await
     .unwrap();
     crate::schema::create_test_table(&db, cooldown::Entity, &[]).await;
-    let error = VerificationStore::new(test_code_key())
-        .verify_schema(&db)
+    let error = VerificationStore::connect(&db, test_code_key())
         .await
         .unwrap_err();
     assert!(
@@ -1364,7 +1416,9 @@ async fn a_table_missing_a_column_is_a_typed_schema_error() {
 #[tokio::test]
 async fn a_reissued_identical_code_is_not_consumed_by_a_stale_read() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let flow = subject("flow-1");
     let policy = VerificationCodePolicy::new(6, 3, TTL).unwrap();
     let code = store
@@ -1407,7 +1461,9 @@ async fn a_reissued_identical_code_is_not_consumed_by_a_stale_read() {
 #[tokio::test]
 async fn a_miss_against_a_replaced_code_does_not_charge_the_new_one() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let flow = subject("flow-1");
     let policy = VerificationCodePolicy::new(6, 1, TTL).unwrap();
     let code = store
@@ -1469,7 +1525,9 @@ fn the_cooldown_statement_uses_the_schema_name() {
 #[tokio::test]
 async fn link_secrets_parse_only_the_issued_shape_and_debug_hides_values() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let issued = store
         .issue_link(&db, RESET, &subject("42"), Some(&target("a@x")), TTL, t0())
         .await
@@ -1501,7 +1559,9 @@ async fn link_secrets_parse_only_the_issued_shape_and_debug_hides_values() {
 #[tokio::test]
 async fn code_hashes_are_keyed() {
     let db = db().await;
-    let store = VerificationStore::new(test_code_key());
+    let store = VerificationStore::connect(&db, test_code_key())
+        .await
+        .unwrap();
     let flow = subject("flow-1");
     let policy = VerificationCodePolicy::new(6, 5, TTL).unwrap();
     let code = store
@@ -1514,7 +1574,9 @@ async fn code_hashes_are_keyed() {
         format!("code\n{}\n{}\n{code}", LOGIN_CODE.as_str(), flow.as_str()).as_bytes(),
     );
     assert!(!stored.contains(&unkeyed), "the hash is keyed");
-    let other = VerificationStore::new(CodeHashKey::new(vec![8_u8; 32]).unwrap());
+    let other = VerificationStore::connect(&db, CodeHashKey::new(vec![8_u8; 32]).unwrap())
+        .await
+        .unwrap();
     assert_eq!(
         other
             .consume_code(&db, LOGIN_CODE, &flow, &code, t0())
@@ -1543,8 +1605,12 @@ async fn code_hashes_are_keyed() {
 async fn derived_code_keys_are_deterministic_and_labelled() {
     let master = aster_forge_crypto::MasterKey::generate();
     let db = db().await;
-    let issuing = VerificationStore::new(CodeHashKey::derive(&master));
-    let checking = VerificationStore::new(CodeHashKey::derive(&master));
+    let issuing = VerificationStore::connect(&db, CodeHashKey::derive(&master))
+        .await
+        .unwrap();
+    let checking = VerificationStore::connect(&db, CodeHashKey::derive(&master))
+        .await
+        .unwrap();
     let flow = subject("flow-1");
     let policy = VerificationCodePolicy::new(6, 5, TTL).unwrap();
     let code = issuing
@@ -1564,9 +1630,12 @@ async fn derived_code_keys_are_deterministic_and_labelled() {
         *derived,
         *master.derive_subkey("aster-forge/verification-code-hash/v2")
     );
-    let other = VerificationStore::new(CodeHashKey::derive(
-        &aster_forge_crypto::MasterKey::generate(),
-    ));
+    let other = VerificationStore::connect(
+        &db,
+        CodeHashKey::derive(&aster_forge_crypto::MasterKey::generate()),
+    )
+    .await
+    .unwrap();
     let code = issuing
         .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
         .await
@@ -1582,4 +1651,39 @@ async fn derived_code_keys_are_deterministic_and_labelled() {
     let debug = format!("{:?} {issuing:?}", CodeHashKey::derive(&master));
     assert!(!debug.contains(&aster_forge_crypto::bytes_to_hex(derived.as_slice())));
     assert!(!debug.contains(master.expose_secret()));
+}
+
+/// Startup collects every store's gap into one error, and passes stores that connected.
+#[cfg(feature = "external-auth-flows")]
+#[tokio::test]
+async fn schema_gaps_collect_every_store_that_cannot_connect() {
+    use crate::external_auth::ExternalAuthFlowStore;
+    use crate::schema::{external_auth_login_flows, verification_tokens as tokens};
+    let db = bare_db().await;
+    let mut gaps = crate::SchemaGaps::default();
+    let verification = gaps
+        .check(VerificationStore::connect(&db, test_code_key()).await)
+        .unwrap();
+    let external = gaps
+        .check(ExternalAuthFlowStore::connect(&db).await)
+        .unwrap();
+    assert!(verification.is_none() && external.is_none());
+    let error = gaps.finish().unwrap_err();
+    assert_eq!(
+        error.gaps(),
+        [
+            crate::SchemaGap::Table(tokens::TABLE),
+            crate::SchemaGap::Table(external_auth_login_flows::TABLE),
+        ]
+    );
+    assert!(error.to_string().contains("run the Forge migrations"));
+
+    crate::schema::create_test_table(&db, token::Entity, &[]).await;
+    crate::schema::create_test_table(&db, cooldown::Entity, &[]).await;
+    let mut gaps = crate::SchemaGaps::default();
+    let verification = gaps
+        .check(VerificationStore::connect(&db, test_code_key()).await)
+        .unwrap();
+    assert!(verification.is_some());
+    gaps.finish().unwrap();
 }

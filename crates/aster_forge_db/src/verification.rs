@@ -6,7 +6,9 @@
 //! the single implementation of the properties that make those secrets safe:
 //!
 //! - **Hash-only storage.** The raw secret is returned once by `issue_*` and
-//!   never stored; the table keeps its SHA-256.
+//!   never stored; the table keeps the SHA-256 of a link secret and the keyed
+//!   HMAC-SHA-256 ([`CodeHashKey`]) of a code, so a copy of the table does not
+//!   let anyone enumerate the short codes without the key.
 //! - **Purpose and owner binding.** Every token belongs to one
 //!   [`VerificationPurpose`] and one [`VerificationSubject`] (an account id, a
 //!   flow id). A secret issued for one purpose never verifies for another, and
@@ -69,7 +71,6 @@
 //! `aster_forge_db_migration` only.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -666,28 +667,23 @@ impl From<sea_orm::DbErr> for VerificationError {
     }
 }
 
-impl VerificationError {
-    /// Whether the error reports a missing Forge migration.
-    #[must_use]
-    pub const fn is_schema_outdated(&self) -> bool {
-        matches!(self, Self::SchemaOutdated { .. })
+impl crate::SchemaOutdatedError for VerificationError {
+    fn into_schema_gap(self) -> Result<crate::SchemaGap, Self> {
+        match self {
+            Self::SchemaOutdated(gap) => Ok(gap),
+            other => Err(other),
+        }
     }
 }
 
 /// The verification token and cooldown store.
 ///
-/// Use one store (and its clones) per database: the remembered schema check
-/// is not keyed by connection, so a store already checked against one
-/// database does not re-check another.
-///
-/// Stateless apart from remembering a successful schema check; construct one
-/// at startup and share clones. The first operation (or
-/// [`verify_schema`](Self::verify_schema)) checks that both tables exist and
-/// fails with [`VerificationError::SchemaOutdated`] otherwise; a failed check
-/// is repeated on the next operation.
+/// Built once at startup with [`connect`](Self::connect), which checks every
+/// column the store reads or writes: a store value exists only for a verified
+/// schema, so no operation checks it again. Share clones; use the store with
+/// the database it was connected to.
 #[derive(Clone)]
 pub struct VerificationStore {
-    schema_verified: Arc<AtomicBool>,
     code_key: CodeHashKey,
 }
 
@@ -749,36 +745,23 @@ impl std::fmt::Debug for VerificationStore {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("VerificationStore")
-            .field(
-                "schema_verified",
-                &self.schema_verified.load(Ordering::Acquire),
-            )
             .finish_non_exhaustive()
     }
 }
 
 impl VerificationStore {
-    /// A store hashing codes with `code_key`, whose schema has not been
-    /// checked yet.
-    #[must_use]
-    pub fn new(code_key: CodeHashKey) -> Self {
-        Self {
-            schema_verified: Arc::default(),
-            code_key,
-        }
-    }
-
-    /// Checks the schema now, for products that want to fail fast at startup.
+    /// The store for `db`, hashing codes with `code_key`, once the database
+    /// has every table and column the store uses.
     ///
     /// # Errors
     ///
     /// Returns [`VerificationError::SchemaOutdated`] naming the missing table
     /// or columns, or [`VerificationError::Database`] when the catalog query
     /// fails.
-    pub async fn verify_schema<C: ConnectionTrait>(&self, db: &C) -> Result<(), VerificationError> {
-        if self.schema_verified.load(Ordering::Acquire) {
-            return Ok(());
-        }
+    pub async fn connect<C: ConnectionTrait>(
+        db: &C,
+        code_key: CodeHashKey,
+    ) -> Result<Self, VerificationError> {
         for (table, columns) in [
             (tokens::TABLE, tokens::COLUMNS),
             (cooldowns::TABLE, cooldowns::COLUMNS),
@@ -787,8 +770,7 @@ impl VerificationStore {
                 return Err(VerificationError::SchemaOutdated(gap));
             }
         }
-        self.schema_verified.store(true, Ordering::Release);
-        Ok(())
+        Ok(Self { code_key })
     }
 
     /// Issues a link token: a 256-bit random secret (43 URL-safe base64
@@ -879,7 +861,6 @@ impl VerificationStore {
         db: &C,
         write: TokenWrite<'_>,
     ) -> Result<DateTime<Utc>, VerificationError> {
-        self.verify_schema(db).await?;
         let now = truncate_to_micros(write.now);
         let expires_at = write.ttl.after(now)?;
         let model = token::ActiveModel {
@@ -934,7 +915,6 @@ impl VerificationStore {
         secret: &LinkSecret,
         now: DateTime<Utc>,
     ) -> Result<Option<FoundLink>, VerificationError> {
-        self.verify_schema(db).await?;
         let now = truncate_to_micros(now);
         let Some(row) = token::Entity::find()
             .filter(token::Column::TokenHash.eq(secret.hash.as_str()))
@@ -972,7 +952,6 @@ impl VerificationStore {
         subject: &VerificationSubject,
         now: DateTime<Utc>,
     ) -> Result<Option<VerificationRecord>, VerificationError> {
-        self.verify_schema(db).await?;
         let now = truncate_to_micros(now);
         token::Entity::find()
             .filter(token::Column::Purpose.eq(purpose.as_str()))
@@ -1004,7 +983,6 @@ impl VerificationStore {
         link: FoundLink,
         now: DateTime<Utc>,
     ) -> Result<Option<VerificationRecord>, VerificationError> {
-        self.verify_schema(db).await?;
         let now = truncate_to_micros(now);
         let consumed = token::Entity::update_many()
             .col_expr(token::Column::ConsumedAt, Expr::value(Some(now)))
@@ -1042,7 +1020,6 @@ impl VerificationStore {
         code: &str,
         now: DateTime<Utc>,
     ) -> Result<Option<VerificationRecord>, VerificationError> {
-        self.verify_schema(db).await?;
         let now = truncate_to_micros(now);
         // Read the live code once and act on that very issue only: the match
         // and the miss both write fenced on its random issue id, so a
@@ -1117,7 +1094,6 @@ impl VerificationStore {
         purpose: VerificationPurpose,
         subject: &VerificationSubject,
     ) -> Result<bool, VerificationError> {
-        self.verify_schema(db).await?;
         let deleted = token::Entity::delete_many()
             .filter(token::Column::Purpose.eq(purpose.as_str()))
             .filter(token::Column::Subject.eq(subject.as_str()))
@@ -1151,7 +1127,6 @@ impl VerificationStore {
         cooldown: Lifetime,
         now: DateTime<Utc>,
     ) -> Result<CooldownDecision, VerificationError> {
-        self.verify_schema(db).await?;
         let now = truncate_to_micros(now);
         let digest = key.digest.as_str();
         let available_at = cooldown.after(now)?;
@@ -1225,7 +1200,6 @@ impl VerificationStore {
         db: &C,
         now: DateTime<Utc>,
     ) -> Result<u64, VerificationError> {
-        self.verify_schema(db).await?;
         let now = truncate_to_micros(now);
         let tokens = token::Entity::delete_many()
             .filter(token::Column::ExpiresAt.lte(now))

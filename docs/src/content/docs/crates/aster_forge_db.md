@@ -434,7 +434,16 @@ store 负责：
 
 ## Verification Tokens 与 Cooldowns（`verification`）
 
-一次性验证 token（激活、密码重置、联系方式变更、登录邮件验证码、external-auth 邮箱验证）和请求冷却的唯一实现（#150）。表由 Forge 自己的 migration 交付：产品启用 `aster_forge_db_migration` 的 `verification` feature，`run_product_migrations` 先运行 `ForgeMigrator`（`m20261202_000200_verification_tokens`、`m20261202_000201_verification_cooldowns`）。store 在第一次操作或 `verify_schema()` 时检查表和它用到的每一列，缺失返回 `VerificationError::SchemaOutdated(SchemaGap)`。
+一次性验证 token（激活、密码重置、联系方式变更、登录邮件验证码、external-auth 邮箱验证）和请求冷却的唯一实现（#150）。表由 Forge 自己的 migration 交付：产品启用 `aster_forge_db_migration` 的 `verification` feature，`run_product_migrations` 先运行 `ForgeMigrator`（`m20261202_000200_verification_tokens`、`m20261202_000201_verification_cooldowns`）。store 只能由 `VerificationStore::connect(&db, code_key).await?` 构造：构造时检查表和它读写的每一列，缺失返回 `VerificationError::SchemaOutdated(SchemaGap)`；拿到 store 值就说明 schema 已检查过，之后的操作不再检查。
+
+**启动顺序**（所有 Forge store 相同）：在 migration 锁下运行 migration（`run_product_migrations`），然后构造全部 store，再用这些 store 组装运行时，最后开始服务。store 在启动时构造一次、之后复用。`aster_forge_db::SchemaGaps` 收集每个 store 的缺口，启动一次失败就列出全部缺失：
+
+```rust
+let mut gaps = SchemaGaps::default();
+let tokens = gaps.check(VerificationStore::connect(&db, CodeHashKey::derive(&master_key)).await)?;
+let identities = gaps.check(ExternalAuthFlowStore::connect(&db).await)?;
+gaps.finish()?; // 全部构造成功：上面的 Option 都是 Some
+```
 
 ```rust
 use aster_forge_db::verification::{
@@ -447,7 +456,7 @@ const TTL: Lifetime = Lifetime::from_secs(24 * 60 * 60); // 越界的常量编�
 // 启动时一个，clone 共享；验证码以 HMAC-SHA-256 存储。默认从产品主密钥派生
 // （HKDF-SHA256，info `aster-forge/verification-code-hash/v1`），不必再管理一个密钥；
 // 需要独立密钥时用 CodeHashKey::new(≥32 字节)。轮换主密钥只让尚未使用的验证码失效（它们只活几分钟）。
-let store = VerificationStore::new(CodeHashKey::derive(&master_key));
+let store = VerificationStore::connect(&db, CodeHashKey::derive(&master_key)).await?;
 
 // 请求：在产品事务里先锁账号行，再决定冷却、签发、入队邮件。
 let subject = VerificationSubject::new(account_id)?;
@@ -473,8 +482,8 @@ apply_email_change(txn, &record.subject, record.target).await?;
 
 **不变量**
 
-- 只存 SHA-256；原始 secret 只在 `IssuedVerification` 里出现一次（Debug 脱敏）。link 为 256 位随机值（43 字符 URL-safe base64）；code 为 6–10 位数字，以 `CodeHashKey` 做 HMAC-SHA-256、绑定 purpose + subject（只拿到数据表无法枚举出 code），只能按自己的 subject 校验（`consume_code`），不能当 link 消费，link 也不能当 code。
-- purpose（`VerificationPurpose::new` 常量，非法名在 `const` 中编译失败）与 subject（账号 id、flow id；不允许首尾空白，所有后端按字节比较，MySQL 上 `subject` 列使用 `utf8mb4_bin`，大小写或重音不同的 subject 不会合并）绑定；target 只存于服务端记录，消费时没有任何 API 接受调用方给出的 target。
+- 只存哈希：link 存 SHA-256，code 存带密钥的 HMAC（见下）；原始 secret 只在 `IssuedVerification` 里出现一次（Debug 脱敏）。link 为 256 位随机值（43 字符 URL-safe base64）；code 为 6–10 位数字，以 `CodeHashKey` 做 HMAC-SHA-256、绑定 purpose + subject（只拿到数据表无法枚举出 code），只能按自己的 subject 校验（`consume_code`），不能当 link 消费，link 也不能当 code。
+- purpose（`VerificationPurpose::new` 常量，非法名在 `const` 中编译失败）与 subject（账号 id、flow id；不允许首尾空白，所有后端按字节比较，MySQL 上 `subject` 列使用 `utf8mb4_0900_bin`，大小写或重音不同的 subject 不会合并）绑定；target 只存于服务端记录，消费时没有任何 API 接受调用方给出的 target。
 - 每个 (purpose, subject) 至多一行：签发是单条 upsert，旧 token（无论是否已消费）在同一条语句里被取代。并发签发只有最后写入的那个有效。
 - 消费只接受 `find_link` 返回的 `FoundLink`（typestate：不查找就无法消费），是以那一次签发（token hash + 随机 issue id）为 fence 的单条条件 `UPDATE`：并发消费恰好一个成功；查找与消费之间被重新签发时不会被消费，返回的 target 永远属于这次签发。提交的 secret 先经 `LinkSecret::parse` 检查形状（43 个 URL-safe base64 字符），其他输入不查库。
 - 有效期：`now < expires_at`。恰好在 `expires_at` 失效。`VerificationTarget::with_binding` 可存一个签发方绑定值（例如请求邮箱变更时账号当时的已确认地址），确认时由消费方复查；验证码消费以 hash 和签发时间为 fence，重新签发碰巧相同的 code 时旧读取不会消费新记录。时间截断到微秒（三种后端存储精度一致）。TTL 与冷却是 `Lifetime`（1 秒到 30 天，`Lifetime::new` 构造时校验，`Lifetime::from_secs` 常量越界编译失败），store 不再接受越界时长。
@@ -495,8 +504,8 @@ apply_email_change(txn, &record.subject, record.target).await?;
 
 - `aster_forge_external_auth_login_flows`：主键 `state` 的 SHA-256，绑定浏览器 binding secret 的哈希；`consume_login_flow` 是先读后以 state + browser hash 为 fence 的条件 `UPDATE`，并发回调恰好一个成功（pause point `external_auth.consume_login.after_read`），恰好在 `expires_at` 失效。
 - `aster_forge_external_auth_pending_flows`：主键 flow token 的 SHA-256；`find_pending_flow` 只读，`lock_pending_flow` 在写事务里 `FOR UPDATE`；`offer_link(flow, &LinkOffer)` 把链接提供给一个账号（`LinkBasis::ConfirmedEmail` 或 `Password`），以加锁读回确认后返回 `OfferOutcome::{Offered, FlowClosed}`（与 `insert_identity` 相同）；`consume_pending_flow` 为条件 `UPDATE`，只成功一次。读回的 `PendingFlowRecord { flow, offer: Option<LinkOffer> }` 不会出现「有地址无账号」的状态。
-- `aster_forge_external_auth_identities`：主键 `IdentityHash::of(namespace, subject)`（带命名空间长度前缀，任意字符都不会碰撞），`insert_identity(&NewIdentity)` 为 `ON CONFLICT DO NOTHING`，读回后返回 `IdentityOwner::{ThisAccount, OtherAccount}`，同一身份至多链接一个账号；`NewIdentity` 没有主键字段，主键只能由 store 推导。`account` 与 `provider_key` 在 MySQL 上为 `utf8mb4_bin`。
-- 只存 `state`、binding secret、flow token 的哈希；`LoginFlowRecord` 的 `Debug` 不显示 nonce 和 PKCE verifier。`delete_expired` 清理两张流程表。表由 `aster_forge_db_migration` 的 `external-auth-flows` feature 交付；表由 `ForgeMigrator` 的 `m20261202_000202`–`000204` 条目创建；缺表或缺列时返回 `ExternalAuthStoreError::SchemaOutdated(SchemaGap)`。账号键是 `AccountKey`（非空、≤191 字节、无首尾空白和控制字符，构造时校验，否则 `InvalidAccountKey`）；`StateHash`、`BrowserBinding`、`FlowHash`、`IdentityHash` 是互不相同的哈希类型（`Debug` 脱敏），不能互换传参。
+- `aster_forge_external_auth_identities`：主键 `IdentityHash::of(namespace, subject)`（带命名空间长度前缀，任意字符都不会碰撞），`insert_identity(&NewIdentity)` 为 `ON CONFLICT DO NOTHING`，读回后返回 `IdentityOwner::{ThisAccount, OtherAccount}`，同一身份至多链接一个账号；`NewIdentity` 没有主键字段，主键只能由 store 推导。`account` 与 `provider_key` 在 MySQL 上为 `utf8mb4_0900_bin`。`touch_identity(&IdentityRecord, ..)` 只在身份仍按读出时的账号和 provider 链接时记录登录，期间被解绑后经别的 provider 重新链接的不算。
+- 只存 `state`、binding secret、flow token 的哈希；`LoginFlowRecord` 的 `Debug` 不显示 nonce 和 PKCE verifier。`delete_expired` 清理两张流程表。表由 `aster_forge_db_migration` 的 `external-auth-flows` feature 交付；表由 `ForgeMigrator` 的 `m20261202_000202`–`000204` 条目创建；`ExternalAuthFlowStore::connect(&db).await?` 构造时检查三张表和它读写的每一列，缺表或缺列时返回 `ExternalAuthStoreError::SchemaOutdated(SchemaGap)`。账号键是 `AccountKey`（非空、≤191 字节、无首尾空白和控制字符，构造时校验，否则 `InvalidAccountKey`）；`StateHash`、`BrowserBinding`、`FlowHash`、`IdentityHash` 是互不相同的哈希类型（`Debug` 脱敏），不能互换传参。
 
 ## Cargo 接入
 
