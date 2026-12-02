@@ -27,14 +27,16 @@ LAYERS = {"L0": 0, "L1": 1, "L2": 2, "L3": 3}
 TEST = "test"
 RFC = "RFC 0001"
 
-# Current violations the RFC 0001 phases (or a tracking issue) remove. Exceptions are per
-# dependency edge: all features enabling one dependency, `all` included, share its entry.
-# Each must still match a violation: a stale entry fails the check, so this list only shrinks.
+# Current violations the RFC 0001 phases (or tracking issues) remove. Exceptions are per
+# dependency edge, as Cargo's cycle check is: every feature enabling one dependency shares its
+# entry, which names the phase or issue removing each part. Each must still match a violation:
+# a stale entry fails the check, so this list only shrinks.
 EXCEPTIONS = {
     ("aster_forge_db", "aster_forge_metrics"): "TODO(RFC-0001 phase 1): the DB query-metrics trait moves into db",
     ("aster_forge_db", "aster_forge_config"): "TODO(RFC-0001 phase 3): the system config table moves to config",
     ("aster_forge_db", "aster_forge_runtime"): (
-        "TODO(RFC-0001 #180): the runtime-component adapter moves to runtime, the lease table in phase 3"
+        "TODO(RFC-0001 phase 3, #180): the runtime-lease table moves to runtime in phase 3; "
+        "the runtime-component adapter and the `all` umbrella feature per #180"
     ),
     ("aster_forge_db", "aster_forge_tasks"): "TODO(RFC-0001 phase 3): the scheduled task table moves to tasks",
     ("aster_forge_db", "aster_forge_mail"): "TODO(RFC-0001 phase 3): the mail outbox table moves to mail",
