@@ -100,6 +100,8 @@ Crates are layered (L0 primitives, L1 infrastructure, L2 domains, L3 composition
 
 Only `aster_forge_db` and `aster_forge_db_migration` select the database runtime and TLS backend (RFC 0001 open question 1): every other crate depends on them with `default-features = false` and no TLS feature, and on sea-orm, sea-orm-migration and sqlx without `runtime-*` or TLS features (a derive needs only `sea-orm = ["dep:sea-orm"]`). Rust CI runs `python3 scripts/ci/check-db-tls-selection.py` on `cargo metadata`; its `EXCEPTIONS` only shrink. SMTP, Redis and HTTP TLS are out of its scope (#166).
 
+What CI tests for a crate is declared in that crate's manifest ([RFC 0002](docs/src/content/docs/rfcs/0002-crate-test-plans.md), fields in `.github/CI.md`): every crate runs the implicit generic set, and each extra feature combination, platform, service-backed test, expected compile error or special check is a `[[package.metadata.aster-forge.test]]` set, with mutually exclusive features in `exclusive-features`. Never add a crate-specific step to a workflow. A new test, example or bench target behind `required-features` needs a set that enables and runs it, or `python3 scripts/ci/crate-test-plan.py --check` fails; never add an entry to that script's `UNCOVERED`. Run a crate's sets locally with `python3 scripts/ci/crate-test-plan.py --run <crate> [<set>...]`.
+
 ## Crate Adoption Order
 
 Integrate Forge in foundation order instead of treating it as a loose utility collection:

@@ -16,6 +16,60 @@ publish = true
 layer = "L3"
 same-layer-deps = []
 
+# CI test sets (RFC 0002). Each transport, metrics and metrics-auth combination without default
+# features (`actix` alone is the default set, which every crate tests).
+[[package.metadata.aster-forge.test]]
+name = "no-default"
+no-default-features = true
+checks = ["test"]
+
+[[package.metadata.aster-forge.test]]
+name = "axum"
+no-default-features = true
+features = ["axum"]
+checks = ["test"]
+
+[[package.metadata.aster-forge.test]]
+name = "actix-axum"
+no-default-features = true
+features = ["actix", "axum"]
+checks = ["test"]
+
+[[package.metadata.aster-forge.test]]
+name = "actix-metrics"
+no-default-features = true
+features = ["actix", "metrics"]
+checks = ["test"]
+
+[[package.metadata.aster-forge.test]]
+name = "axum-metrics"
+no-default-features = true
+features = ["axum", "metrics"]
+checks = ["test"]
+
+[[package.metadata.aster-forge.test]]
+name = "actix-axum-metrics"
+no-default-features = true
+features = ["actix", "axum", "metrics"]
+checks = ["test"]
+
+[[package.metadata.aster-forge.test]]
+name = "metrics-auth"
+no-default-features = true
+features = ["metrics-auth"]
+checks = ["test"]
+
+[[package.metadata.aster-forge.test]]
+name = "actix-axum-metrics-auth"
+no-default-features = true
+features = ["actix", "axum", "metrics", "metrics-auth"]
+checks = ["test"]
+
+# Axum-only middleware depends on no Actix crate.
+[[package.metadata.aster-forge.test]]
+name = "dependency-isolation"
+script = "scripts/test-middleware-features.sh"
+
 [package.metadata.docs.rs]
 features = ["actix", "axum", "metrics", "metrics-auth"]
 

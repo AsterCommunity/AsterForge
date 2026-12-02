@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
+# Dependency isolation the crate test plans (RFC 0002) can't declare yet; the feature
+# combinations themselves are [[package.metadata.aster-forge.test]] sets of aster_forge_middleware.
 set -euo pipefail
-
-for features in '' actix axum actix,axum actix,metrics axum,metrics actix,axum,metrics metrics-auth actix,axum,metrics,metrics-auth; do
-    printf 'Middleware features: %s\n' "${features:-none}"
-    cargo test --locked -p aster_forge_middleware --no-default-features --features "$features" --all-targets
-done
 
 dependency_tree=$(cargo tree --locked -p aster_forge_middleware --no-default-features --features axum,metrics -e normal)
 if rg -q 'actix-(web|governor)' <<< "$dependency_tree"; then

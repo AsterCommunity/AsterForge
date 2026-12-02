@@ -16,6 +16,13 @@ publish = true
 layer = "L0"
 same-layer-deps = []
 
+# CI test sets (RFC 0002). Every crypto feature is off by default, so the generic run builds none
+# of them; the secret-envelope, master-key and sealer tests and the legacy-envelope fixtures run here.
+[[package.metadata.aster-forge.test]]
+name = "all-features"
+all-features = true
+checks = ["test"]
+
 [package.metadata.docs.rs]
 all-features = true
 

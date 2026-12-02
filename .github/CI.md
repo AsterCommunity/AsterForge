@@ -12,9 +12,10 @@ select changed workspace members and their transitive reverse dependencies,
 including optional, development, build and target-specific dependencies. PRs
 use the merge base; pushes compare the exact before/after commits. Renames check
 both owners. Shared manifests/lockfile/toolchains, Cargo settings and Rust
-workflows conservatively select every crate. Known feature-test scripts select
-their owning contracts; selector/policy and unknown scripts fall back to every
-crate. Unknown/removed crate paths also fall back to every crate. Root
+workflows conservatively select every crate. A script a crate test plan names
+(`script = …`) selects the crates that name it, and the remaining feature-test
+scripts and fixtures select their owning contracts; selector/policy and unknown
+scripts fall back to every crate. Unknown/removed crate paths also fall back to every crate. Root
 documentation changes skip Rust compilation.
 
 Changes to `release-plan.json` select workspace validation, including the three-platform
@@ -22,7 +23,7 @@ filesystem suite, so publication cannot rely only on package/archive compilation
 
 | Workflow | Scope |
 | --- | --- |
-| `rust-crate.yml` | Reusable per-crate MSRV check, default-feature tests, and stable Clippy with default and with all features (`aster_forge_auth` excluded: its exclusive JWT backends are linted per backend in `rust-auth.yml`); `aster_forge_db_migration` also runs its feature-gated Forge table migration, adoption and schema-equals-entity tests, `aster_forge_db` checks that each table feature builds without the migration crate or `aster_forge_metrics` (`scripts/ci/check-db-runtime-isolation.py`), and `aster_forge_metrics` runs its `db`-feature recorder and `db.client.*` contract tests; rustdoc as docs.rs builds it (see below). Other feature test matrices stay in dedicated contracts or full validation |
+| `rust-crate-tests.yml` | The crate test plans (see below): one `Crate tests / <package>/<os>[/<toolchain>]` job per selected crate, OS and toolchain, with one step per set, including every crate's implicit `generic` set |
 | `rust-panic.yml` | Filesystem behavior on Linux/macOS/Windows: panic install/private files, utils/task cleanup, fixture locks/publication, and audit recovery |
 | `rust-process.yml` | Process contract on three OSes, plus nonzero-test Miri gate |
 | `rust-auth.yml` | Exclusive JWT backends, platform tests and isolated consumers |
@@ -37,22 +38,87 @@ panic change also verifies the generated service, while an unrelated Cloud Files
 change does not. A Cloud Files core change selects all dependent platform crates;
 a platform-only change selects that platform and its Miri tests.
 
+## Crate test plans (RFC 0002)
+
+What CI tests for a crate lives in that crate's `Cargo.toml`, not in a workflow
+([RFC 0002](../docs/src/content/docs/rfcs/0002-crate-test-plans.md)). Every crate
+runs the implicit `generic` set on Linux: `cargo +<rust-version> check
+--all-targets` (MSRV), stable tests and Clippy with default features, stable
+Clippy with every compatible feature, and rustdoc as docs.rs builds it. Anything
+else is a declared set:
+
+```toml
+[package.metadata.aster-forge]
+layer = "L2"
+same-layer-deps = []
+exclusive-features = [["aws-lc-rs", "rust-crypto"]]   # "all features" keeps the first of each group
+
+[[package.metadata.aster-forge.test]]
+name = "redis"
+features = ["redis"]
+tests = ["redis_container"]
+services = ["redis"]
+checks = ["test"]
+```
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `name` | Unique within the crate; the set's step name in its job. `generic` is reserved | required |
+| `features`, `no-default-features`, `all-features` | Feature selection; `all-features` respects `exclusive-features` | default features |
+| `tests` | Run only these test targets; `lib` means the library's unit tests. Each listed target must run at least one test | all targets |
+| `test-args` | Arguments after `--` for the test run, e.g. `["--ignored"]` | none |
+| `examples` | Examples to `cargo run` after the tests | none |
+| `os` | `linux`, `macos`, `windows` | `["linux"]` |
+| `services` | `postgres`, `mysql`, `redis`: the tests start these containers, so the set needs Docker (Linux only); without Docker the set fails | none |
+| `expect` | `pass`, or `compile-error`: `cargo check` must fail to compile | `pass` |
+| `isolated` | Build in a generated consumer crate outside the workspace, so feature unification can't hide a missing feature dependency | `false` |
+| `checks` | Any of `test`, `doctest`, `clippy`, `doc` (`-D warnings`) | `test`, `clippy`, `doc` |
+| `toolchain` | `stable`, `msrv` (the crate's `rust-version`), `nightly`, or a pinned `nightly-YYYY-MM-DD` | `stable` |
+| `script` | A repository script for what the fields can't express (Miri, fuzz builds, Swift, dependency-tree checks). It runs with the package name as its argument and `RUSTUP_TOOLCHAIN` set; a script set takes only `name`, `os`, `toolchain`, `services` | none |
+
+`compile-error` and `isolated` sets only build, so they take no `tests`,
+`test-args`, `examples` or `checks`.
+
+`scripts/ci/crate-test-plan.py` reads `cargo metadata` only:
+
+```sh
+python3 scripts/ci/crate-test-plan.py --check                      # the guard (Rust CI's quality job)
+python3 scripts/ci/crate-test-plan.py --list --packages <crate>... # the JSON matrix
+python3 scripts/ci/crate-test-plan.py --run <crate> [<set>...]     # run sets locally (default: generic + this OS)
+python3 scripts/ci/crate-test-plan.py --run <crate> <set> --dry-run
+```
+
+The change-detection job turns `changed-crates.py`'s `packages` into the matrix
+with `--list`. It groups the sets into one job per package, OS and toolchain,
+named `<package>/<os>`, with the toolchain appended when it is not `stable`
+(`aster_forge_auth/macos/msrv`); `generic` joins the package's Linux stable job.
+In `rust-crate-tests.yml` each set is a step running `--run <package> <set>`,
+in declared order and in one `target/`. Every set step runs even when an
+earlier one failed, and a failed set fails the job, so one failure never hides
+the sets after it. A job holds at most `MAX_SETS_PER_JOB` sets, the number of
+set steps in the workflow; `--list` fails above it. The guard fails when a test, example or bench
+target with `required-features` is not run (or, for examples and benches,
+built) by any set whose features, expanded through the feature graph, enable
+those features; the generic set counts. It also rejects unknown fields,
+features, targets and exclusive-feature members, duplicate names, missing
+scripts, and a set that enables a service-requiring feature
+(`database-container-tests`, `login-backoff-redis-tests`) without `services`.
+`UNCOVERED` in the script lists the targets whose set a later phase adds; it only
+shrinks, and an entry whose target is covered fails the guard.
+
 ## Rustdoc as docs.rs builds it
 
 The API reference is published by docs.rs, so every selected crate's rustdoc is
 built the way docs.rs will build it, with `RUSTDOCFLAGS=-D warnings`:
 `scripts/ci/docs-rs-rustdoc.py <package>` runs `cargo doc --no-deps` with the
 features, `no-default-features` and `default-target` from the crate's
-`[package.metadata.docs.rs]` (default features when it has none). Generic crates
-run it in `rust-crate.yml`; crates routed to dedicated workflows run it there on
-one runner: auth (Ubuntu, AWS-LC, next to the per-backend rustdoc builds that stay
-in `rust-auth.yml`), panic and process (Ubuntu), and each Cloud Files package in
-its own `cloud-files.yml` job. `aster_forge_cloud_files_windows` documents
-`x86_64-pc-windows-msvc`, so it runs natively on the Windows job; full
-validation cross-builds it with `--all`. All of these jobs already feed
-`Required Rust CI`. `test_docs_rs_rustdoc.py` fails when a dedicated package has
-no rustdoc step. docs.rs itself uses nightly and `--cfg docsrs`; this check uses
-the CI toolchain.
+`[package.metadata.docs.rs]` (default features when it has none). Every crate's
+generic set runs it on Linux with stable; for a crate whose docs.rs
+`default-target` is another platform (`aster_forge_cloud_files_windows`,
+`x86_64-pc-windows-msvc`) the runner first adds that target and cross-builds the
+documentation. `test_docs_rs_rustdoc.py` checks that the generic set runs it for
+every crate. docs.rs itself uses nightly and `--cfg docsrs`; this check uses the
+CI toolchain.
 
 ## Documentation site
 
@@ -66,8 +132,8 @@ under `workflows` in `.github/aster-automation.json` and subscribed by
 `docs-deploy.yml` runs the same build on master and publishes it.
 
 Workspace coverage/Codecov reports run in full validation, not on every PR.
-Scheduled dependency auditing retains its own workflow. New workspace members automatically join selection and generic crate
-checks; add a dedicated workflow only for additional platform or feature rules.
+Scheduled dependency auditing retains its own workflow. New workspace members automatically join selection and the generic
+set; additional platform or feature rules are test sets in the crate's manifest, not workflows.
 
 SQLx 0.9.1 resolves libsqlite3-sys 0.40.0, so the old SQLite advisory
 exception has been removed. The `[advisories] ignore` list in `deny.toml`
