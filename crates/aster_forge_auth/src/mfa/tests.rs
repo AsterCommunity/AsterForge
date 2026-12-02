@@ -422,27 +422,36 @@ fn budget(
     ))
 }
 
-/// A burst of attempts reserves before verifying: at most the budget
-/// reaches the store, the rest are refused untouched.
+/// A burst of attempts reserves before verifying: exactly the budget reaches
+/// the store, the rest are refused untouched. The code matches (a replayed
+/// step), so every admitted attempt does reach the store.
 #[tokio::test]
 async fn a_concurrent_burst_reaches_the_store_at_most_budget_times() {
+    const ATTEMPTS: usize = 12;
     let cache: Arc<dyn aster_forge_cache::CacheBackend> =
         Arc::new(aster_forge_cache::MemoryCache::new(3_600));
     let verifier = Arc::new(budget(1_000, &cache));
     let secret = rfc();
-    let store = Arc::new(MemorySteps::default());
+    // Step 1 (t = 59) was used already: its right code is a replay.
+    let store = Arc::new(MemorySteps {
+        last: Mutex::new(Some(1)),
+        ..MemorySteps::default()
+    });
     let account = BackoffAccount::new(7);
-    let attempts: Vec<_> = (0..12)
+    let start = Arc::new(tokio::sync::Barrier::new(ATTEMPTS));
+    let attempts: Vec<_> = (0..ATTEMPTS)
         .map(|_| {
-            let (verifier, secret, store, account) = (
+            let (verifier, secret, store, account, start) = (
                 Arc::clone(&verifier),
                 secret.clone(),
                 Arc::clone(&store),
                 account.clone(),
+                Arc::clone(&start),
             );
             tokio::spawn(async move {
+                let _ = start.wait().await;
                 verifier
-                    .verify_totp(&account, &secret, "000000", 59, &*store)
+                    .verify_totp(&account, &secret, "287082", 59, &*store)
                     .await
                     .unwrap()
             })
@@ -454,10 +463,11 @@ async fn a_concurrent_burst_reaches_the_store_at_most_budget_times() {
             backoffs += 1;
         }
     }
-    assert_eq!(backoffs, 9);
-    assert!(
-        store.calls.load(Ordering::SeqCst) <= 3,
-        "wrong codes never reach the store past the budget"
+    assert_eq!(backoffs, ATTEMPTS - 3);
+    assert_eq!(
+        store.calls.load(Ordering::SeqCst),
+        3,
+        "exactly the budget reaches the store"
     );
 }
 

@@ -345,9 +345,11 @@ impl<C: Clock> CredentialVerifier<C> {
     /// # Errors
     ///
     /// [`CredentialError::Lookup`] carries the lookup's error unchanged;
-    /// [`CredentialError::PasswordWork`] reports a failed or rejected hash
-    /// verification (for example a stored hash over the verification limits).
-    /// Neither records anything.
+    /// [`CredentialError::PasswordWork`] reports that the hash worker is
+    /// closed or failed. An unusable stored hash (corrupt, legacy, over the
+    /// verification limits) is not an error: it is a counted
+    /// [`CredentialRejectionReason::UnusableStoredHash`] rejection. Neither
+    /// error records anything.
     pub async fn verify<A, E, L, F>(
         &self,
         attempt: CredentialAttempt<'_>,

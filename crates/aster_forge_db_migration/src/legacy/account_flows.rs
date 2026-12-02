@@ -8,7 +8,7 @@
 //! `contact_verification_tokens`. Every identity row carries its namespace and subject, and its
 //! provider's key is one join away, so the import needs no configuration.
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 use aster_forge_db::external_auth::{IdentityHash, identity};
 use aster_forge_db::schema::external_auth_identities as names;
@@ -35,7 +35,7 @@ const IDENTITY_COLUMNS: &[&str] = &[
     "last_login_at",
 ];
 /// Legacy rows read per round trip.
-const BATCH: i64 = 500;
+const BATCH: u16 = 500;
 
 /// Imports a product's linked external identities into `aster_forge_external_auth_identities`.
 ///
@@ -45,10 +45,12 @@ const BATCH: i64 = 500;
 ///
 /// 1. Checks before changing anything: the Forge table exists, the legacy table has exactly the
 ///    expected columns, every row's provider exists (its key is the provider key the identity is
-///    linked through), and no row's identity is already linked to another account.
-/// 2. In one transaction: inserts every identity not imported yet, keeping its account,
-///    provider, snapshots and timestamps, then checks that every legacy row is present with its
-///    account; rolls back otherwise.
+///    linked through), no two rows are one identity, and no row's identity is already linked to
+///    another account or through another provider (an identity signs in only through the
+///    provider it was linked with).
+/// 2. In one transaction: repeats those checks, inserts every identity not imported yet, keeping
+///    its account, provider, snapshots and timestamps, then checks that every legacy row is
+///    present with its account and provider; rolls back otherwise.
 /// 3. Drops the legacy identity table last. The providers table stays (it is the product's).
 ///
 /// Idempotent like the other imports: a rerun after it finished finds no legacy table; a rerun
@@ -120,11 +122,7 @@ impl LegacyIdentityImport {
         &self,
         manager: &SchemaManager<'_>,
     ) -> Result<LegacyImportOutcome, LegacyImportError> {
-        if self.legacy_table.eq_ignore_ascii_case(names::TABLE) {
-            return Err(LegacyImportError::SameTable {
-                table: self.legacy_table.clone(),
-            });
-        }
+        super::import::refuse_forge_table(&self.legacy_table)?;
         if !manager.has_table(&self.legacy_table).await? {
             return Ok(LegacyImportOutcome::NoLegacyTable);
         }
@@ -136,27 +134,17 @@ impl LegacyIdentityImport {
         let db = manager.get_connection();
         let backend = manager.get_database_backend();
         self.check_shape(db, backend).await?;
-
-        self.precheck(db, backend).await?;
+        // Checked before anything changes, then again inside the copy's transaction.
+        self.classify(db, backend).await?.refusal(self)?;
 
         let transaction = db.begin().await?;
-        let (inserted, already_present, total, missing) = self.copy(&transaction, backend).await?;
-        if inserted + already_present != total {
-            transaction.rollback().await?;
-            return Err(LegacyImportError::CountMismatch {
-                legacy_table: self.legacy_table.clone(),
-                expected: total - already_present,
-                inserted,
-            });
-        }
-        if missing != 0 {
-            transaction.rollback().await?;
-            return Err(LegacyImportError::Incomplete {
-                legacy_table: self.legacy_table.clone(),
-                target: names::TABLE,
-                missing,
-            });
-        }
+        let copied = match self.copy(&transaction, backend).await {
+            Ok(copied) => copied,
+            Err(error) => {
+                transaction.rollback().await?;
+                return Err(error);
+            }
+        };
         transaction.commit().await?;
         manager
             .drop_table(
@@ -166,112 +154,76 @@ impl LegacyIdentityImport {
                     .to_owned(),
             )
             .await?;
-        Ok(LegacyImportOutcome::Imported {
-            inserted,
-            already_present,
-        })
+        Ok(copied)
     }
 
-    /// Refuses unmapped providers and identities linked to another account, batch by batch,
-    /// before anything changes.
-    async fn precheck<C: ConnectionTrait>(
+    /// Reads every legacy row and classifies it against the Forge table.
+    async fn classify<C: ConnectionTrait>(
         &self,
         db: &C,
         backend: DatabaseBackend,
-    ) -> Result<(), LegacyImportError> {
-        let mut unmapped = 0_u64;
-        let mut conflicts = 0_u64;
-        let mut after = i64::MIN;
-        loop {
-            let batch = self.read_batch(db, backend, after).await?;
-            let Some(last) = batch.last() else { break };
-            after = last.id;
+    ) -> Result<Census, DbErr> {
+        let mut census = Census::default();
+        let mut scan = Scan::new(self, backend);
+        while let Some(batch) = scan.next(db).await? {
             for row in &batch {
-                if row.provider_key.is_none() {
-                    unmapped += 1;
-                }
-                if owner(db, row)
-                    .await?
-                    .is_some_and(|account| account != row.account)
-                {
-                    conflicts += 1;
-                }
+                census.count(row, &presence(db, row).await?);
             }
         }
-        if unmapped > 0 {
-            return Err(LegacyImportError::UnmappedProviders {
-                legacy_table: self.legacy_table.clone(),
-                rows: unmapped,
-            });
-        }
-        if conflicts > 0 {
-            return Err(LegacyImportError::Conflicts {
-                legacy_table: self.legacy_table.clone(),
-                target: names::TABLE,
-                key: vec![
-                    names::IDENTITY_NAMESPACE.to_owned(),
-                    names::SUBJECT.to_owned(),
-                ],
-                rows: conflicts,
-            });
-        }
-        Ok(())
+        Ok(census)
     }
 
-    /// Inserts the identities not imported yet and counts what is missing afterwards: inserted,
-    /// already present, total and missing rows.
+    /// In the transaction: refuses what [`Census::refusal`] refuses (the rows may have changed
+    /// since the check), inserts the absent identities, then checks that every legacy row is
+    /// present as imported.
     async fn copy<C: ConnectionTrait>(
         &self,
         transaction: &C,
         backend: DatabaseBackend,
-    ) -> Result<(u64, u64, u64, u64), DbErr> {
+    ) -> Result<LegacyImportOutcome, LegacyImportError> {
+        self.classify(transaction, backend).await?.refusal(self)?;
         let mut inserted = 0_u64;
         let mut already_present = 0_u64;
-        let mut seen = BTreeSet::new();
-        let mut after = i64::MIN;
-        loop {
-            let batch = self.read_batch(transaction, backend, after).await?;
-            let Some(last) = batch.last() else { break };
-            after = last.id;
+        let mut scan = Scan::new(self, backend);
+        while let Some(batch) = scan.next(transaction).await? {
             for row in batch {
-                let hash = IdentityHash::of(&row.identity_namespace, &row.subject);
-                seen.insert(hash.as_str().to_owned());
-                if owner(transaction, &row).await?.is_some() {
-                    already_present += 1;
-                    continue;
+                match presence(transaction, &row).await? {
+                    Presence::Imported => already_present += 1,
+                    Presence::Absent(provider_key) => {
+                        insert(transaction, row, provider_key).await?;
+                        inserted += 1;
+                    }
+                    // Refused above, in this transaction.
+                    Presence::Unmapped | Presence::Conflict => {
+                        return Err(LegacyImportError::Incomplete {
+                            legacy_table: self.legacy_table.clone(),
+                            target: names::TABLE,
+                            missing: 1,
+                        });
+                    }
                 }
-                identity::ActiveModel {
-                    identity_hash: Set(hash.as_str().to_owned()),
-                    account: Set(row.account),
-                    provider_key: Set(row.provider_key.unwrap_or_default()),
-                    identity_namespace: Set(row.identity_namespace),
-                    subject: Set(row.subject),
-                    email_snapshot: Set(row.email_snapshot),
-                    display_name_snapshot: Set(row.display_name_snapshot),
-                    created_at: Set(row.created_at),
-                    updated_at: Set(row.updated_at),
-                    last_login_at: Set(row.last_login_at),
-                }
-                .insert(transaction)
-                .await?;
-                inserted += 1;
             }
         }
-        // Every legacy identity is now present, with its own account.
         let mut missing = 0_u64;
-        let mut after = i64::MIN;
-        loop {
-            let batch = self.read_batch(transaction, backend, after).await?;
-            let Some(last) = batch.last() else { break };
-            after = last.id;
+        let mut scan = Scan::new(self, backend);
+        while let Some(batch) = scan.next(transaction).await? {
             for row in &batch {
-                if owner(transaction, row).await?.as_deref() != Some(row.account.as_str()) {
+                if presence(transaction, row).await? != Presence::Imported {
                     missing += 1;
                 }
             }
         }
-        let total = <u64 as TryFrom<usize>>::try_from(seen.len()).unwrap_or(u64::MAX);
-        Ok((inserted, already_present, total, missing))
+        if missing != 0 {
+            return Err(LegacyImportError::Incomplete {
+                legacy_table: self.legacy_table.clone(),
+                target: names::TABLE,
+                missing,
+            });
+        }
+        Ok(LegacyImportOutcome::Imported {
+            inserted,
+            already_present,
+        })
     }
 
     async fn check_shape<C: ConnectionTrait>(
@@ -300,23 +252,31 @@ impl LegacyIdentityImport {
         Ok(())
     }
 
-    /// The next legacy rows after `after` (by `id`), with their provider's key.
+    /// The legacy rows from `cursor` on (by `id`), with their provider's key.
     async fn read_batch<C: ConnectionTrait>(
         &self,
         db: &C,
         backend: DatabaseBackend,
-        after: i64,
+        cursor: Cursor,
     ) -> Result<Vec<LegacyIdentity>, DbErr> {
         let quote = |name: &str| super::import::quote(backend, name);
         let placeholder = |index: usize| match backend {
             DatabaseBackend::Postgres => format!("${index}"),
             _ => "?".to_owned(),
         };
+        // The first batch has no lower bound, so every key (`i64::MIN` included) is read.
+        let (from, values) = match cursor {
+            Cursor::Start => (String::new(), vec![i64::from(BATCH).into()]),
+            Cursor::After(after) => (
+                format!("WHERE i.{} > {} ", quote("id"), placeholder(1)),
+                vec![after.into(), i64::from(BATCH).into()],
+            ),
+        };
         let sql = format!(
             "SELECT i.{id}, i.{user_id}, p.{key}, i.{namespace}, i.{subject}, i.{email}, \
              i.{display_name}, i.{created_at}, i.{updated_at}, i.{last_login_at} \
              FROM {identities} i LEFT JOIN {providers} p ON p.{id} = i.{provider_id} \
-             WHERE i.{id} > {after} ORDER BY i.{id} LIMIT {batch}",
+             {from}ORDER BY i.{id} LIMIT {batch}",
             id = quote("id"),
             user_id = quote("user_id"),
             key = quote("key"),
@@ -330,42 +290,192 @@ impl LegacyIdentityImport {
             provider_id = quote("provider_id"),
             identities = quote(&self.legacy_table),
             providers = quote(&self.providers_table),
-            after = placeholder(1),
-            batch = placeholder(2),
+            batch = placeholder(values.len()),
         );
-        db.query_all_raw(crate::forge::statement(
-            backend,
-            &sql,
-            vec![after.into(), BATCH.into()],
-        ))
-        .await?
-        .iter()
-        .map(|row| {
-            Ok(LegacyIdentity {
-                id: row.try_get_by_index(0)?,
-                account: row.try_get_by_index::<i64>(1)?.to_string(),
-                provider_key: row.try_get_by_index(2)?,
-                identity_namespace: row.try_get_by_index(3)?,
-                subject: row.try_get_by_index(4)?,
-                email_snapshot: row.try_get_by_index(5)?,
-                display_name_snapshot: row.try_get_by_index(6)?,
-                created_at: row.try_get_by_index(7)?,
-                updated_at: row.try_get_by_index(8)?,
-                last_login_at: row.try_get_by_index(9)?,
+        db.query_all_raw(crate::forge::statement(backend, &sql, values))
+            .await?
+            .iter()
+            .map(|row| {
+                Ok(LegacyIdentity {
+                    id: row.try_get_by_index(0)?,
+                    account: row.try_get_by_index::<i64>(1)?.to_string(),
+                    provider_key: row.try_get_by_index(2)?,
+                    identity_namespace: row.try_get_by_index(3)?,
+                    subject: row.try_get_by_index(4)?,
+                    email_snapshot: row.try_get_by_index(5)?,
+                    display_name_snapshot: row.try_get_by_index(6)?,
+                    created_at: row.try_get_by_index(7)?,
+                    updated_at: row.try_get_by_index(8)?,
+                    last_login_at: row.try_get_by_index(9)?,
+                })
             })
-        })
-        .collect()
+            .collect()
     }
 }
 
-/// The account the row's identity is linked to in the Forge table, if any.
-async fn owner<C: ConnectionTrait>(db: &C, row: &LegacyIdentity) -> Result<Option<String>, DbErr> {
-    Ok(identity::Entity::find_by_id(
+/// Where a scan of the legacy table continues.
+#[derive(Clone, Copy)]
+enum Cursor {
+    /// At the first row.
+    Start,
+    /// After the row with this `id`.
+    After(i64),
+}
+
+/// A scan of the legacy table in `id` order, batch by batch.
+struct Scan<'a> {
+    import: &'a LegacyIdentityImport,
+    backend: DatabaseBackend,
+    /// `None` once a batch came back short.
+    cursor: Option<Cursor>,
+}
+
+impl<'a> Scan<'a> {
+    const fn new(import: &'a LegacyIdentityImport, backend: DatabaseBackend) -> Self {
+        Self {
+            import,
+            backend,
+            cursor: Some(Cursor::Start),
+        }
+    }
+
+    /// The next batch, or `None` after the last row.
+    async fn next<C: ConnectionTrait>(
+        &mut self,
+        db: &C,
+    ) -> Result<Option<Vec<LegacyIdentity>>, DbErr> {
+        let Some(cursor) = self.cursor else {
+            return Ok(None);
+        };
+        let batch = self.import.read_batch(db, self.backend, cursor).await?;
+        self.cursor = match batch.last() {
+            Some(last) if batch.len() == usize::from(BATCH) => Some(Cursor::After(last.id)),
+            _ => None,
+        };
+        Ok((!batch.is_empty()).then_some(batch))
+    }
+}
+
+/// A legacy row's identity in the Forge table.
+#[derive(Debug, PartialEq, Eq)]
+enum Presence {
+    /// Not there; it is imported with this provider key.
+    Absent(String),
+    /// There, linked to the same account through the same provider.
+    Imported,
+    /// The row's provider does not exist.
+    Unmapped,
+    /// There, linked to another account or through another provider.
+    Conflict,
+}
+
+/// Where the legacy row's identity stands in the Forge table. An identity signs in only through
+/// the provider it was linked with, so one linked through another provider is a conflict, not
+/// the same link.
+async fn presence<C: ConnectionTrait>(db: &C, row: &LegacyIdentity) -> Result<Presence, DbErr> {
+    let Some(provider_key) = &row.provider_key else {
+        return Ok(Presence::Unmapped);
+    };
+    let existing = identity::Entity::find_by_id(
         IdentityHash::of(&row.identity_namespace, &row.subject).as_str(),
     )
     .one(db)
-    .await?
-    .map(|found| found.account))
+    .await?;
+    Ok(match existing {
+        None => Presence::Absent(provider_key.clone()),
+        Some(existing)
+            if existing.account == row.account && existing.provider_key == *provider_key =>
+        {
+            Presence::Imported
+        }
+        Some(_) => Presence::Conflict,
+    })
+}
+
+/// The legacy rows counted by what keeps them from being imported.
+#[derive(Default)]
+struct Census {
+    /// Identity keys seen so far.
+    seen: HashSet<IdentityHash>,
+    /// Rows whose provider does not exist.
+    unmapped: u64,
+    /// Rows whose identity is linked to another account or through another provider.
+    conflicts: u64,
+    /// Rows repeating an identity an earlier row has (the Forge table holds each once).
+    duplicates: u64,
+}
+
+impl Census {
+    fn count(&mut self, row: &LegacyIdentity, presence: &Presence) {
+        if !self
+            .seen
+            .insert(IdentityHash::of(&row.identity_namespace, &row.subject))
+        {
+            self.duplicates += 1;
+        }
+        match presence {
+            Presence::Unmapped => self.unmapped += 1,
+            Presence::Conflict => self.conflicts += 1,
+            Presence::Absent(_) | Presence::Imported => {}
+        }
+    }
+
+    /// The first reason the rows cannot be imported as they are, if any.
+    fn refusal(&self, import: &LegacyIdentityImport) -> Result<(), LegacyImportError> {
+        let key = || {
+            vec![
+                names::IDENTITY_NAMESPACE.to_owned(),
+                names::SUBJECT.to_owned(),
+            ]
+        };
+        if self.unmapped > 0 {
+            return Err(LegacyImportError::UnmappedProviders {
+                legacy_table: import.legacy_table.clone(),
+                rows: self.unmapped,
+            });
+        }
+        if self.duplicates > 0 {
+            return Err(LegacyImportError::DuplicateKeys {
+                legacy_table: import.legacy_table.clone(),
+                key: key(),
+                rows: self.duplicates,
+            });
+        }
+        if self.conflicts > 0 {
+            return Err(LegacyImportError::Conflicts {
+                legacy_table: import.legacy_table.clone(),
+                target: names::TABLE,
+                key: key(),
+                rows: self.conflicts,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Inserts the legacy row's identity, linked through `provider_key`.
+async fn insert<C: ConnectionTrait>(
+    db: &C,
+    row: LegacyIdentity,
+    provider_key: String,
+) -> Result<(), DbErr> {
+    identity::ActiveModel {
+        identity_hash: Set(IdentityHash::of(&row.identity_namespace, &row.subject)
+            .as_str()
+            .to_owned()),
+        account: Set(row.account),
+        provider_key: Set(provider_key),
+        identity_namespace: Set(row.identity_namespace),
+        subject: Set(row.subject),
+        email_snapshot: Set(row.email_snapshot),
+        display_name_snapshot: Set(row.display_name_snapshot),
+        created_at: Set(row.created_at),
+        updated_at: Set(row.updated_at),
+        last_login_at: Set(row.last_login_at),
+    }
+    .insert(db)
+    .await
+    .map(drop)
 }
 
 #[cfg(test)]

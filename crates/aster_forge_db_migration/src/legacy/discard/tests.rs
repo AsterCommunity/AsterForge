@@ -8,7 +8,8 @@ async fn short_lived_tables_are_discarded_idempotently() {
     db.execute_unprepared(
         "CREATE TABLE contact_verification_tokens (id INTEGER PRIMARY KEY); \
          CREATE TABLE external_auth_login_flows (id INTEGER PRIMARY KEY); \
-         CREATE TABLE external_auth_email_verification_flows (id INTEGER PRIMARY KEY);",
+         CREATE TABLE external_auth_email_verification_flows (id INTEGER PRIMARY KEY); \
+         CREATE TABLE aster_forge_verification_tokens (id INTEGER PRIMARY KEY);",
     )
     .await
     .unwrap();
@@ -30,13 +31,26 @@ async fn short_lived_tables_are_discarded_idempotently() {
             discard.discard(&manager).await.unwrap(),
             LegacyImportOutcome::NoLegacyTable
         );
-        assert!(matches!(
-            discard
-                .clone()
-                .from_table(discard.target)
-                .discard(&manager)
-                .await,
-            Err(LegacyImportError::SameTable { .. })
-        ));
+        // Any Forge-owned table is refused, not only the discard's own replacement.
+        for forge_table in [
+            "aster_forge_verification_tokens",
+            "aster_forge_external_auth_pending_flows",
+            "ASTER_FORGE_migrations",
+        ] {
+            assert!(matches!(
+                discard
+                    .clone()
+                    .from_table(forge_table)
+                    .discard(&manager)
+                    .await,
+                Err(LegacyImportError::ForgeTable { .. })
+            ));
+        }
     }
+    assert!(
+        manager
+            .has_table("aster_forge_verification_tokens")
+            .await
+            .unwrap()
+    );
 }

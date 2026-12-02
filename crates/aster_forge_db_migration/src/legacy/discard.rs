@@ -11,7 +11,6 @@ use super::{LegacyImportError, LegacyImportOutcome};
 #[derive(Clone, Debug)]
 pub struct LegacyDiscard {
     legacy_table: String,
-    target: &'static str,
 }
 
 impl LegacyDiscard {
@@ -21,7 +20,6 @@ impl LegacyDiscard {
     pub fn contact_verification_tokens() -> Self {
         Self {
             legacy_table: "contact_verification_tokens".to_owned(),
-            target: aster_forge_db::schema::verification_tokens::TABLE,
         }
     }
 
@@ -31,7 +29,6 @@ impl LegacyDiscard {
     pub fn external_auth_login_flows() -> Self {
         Self {
             legacy_table: "external_auth_login_flows".to_owned(),
-            target: aster_forge_db::schema::external_auth_login_flows::TABLE,
         }
     }
 
@@ -42,7 +39,6 @@ impl LegacyDiscard {
     pub fn external_auth_pending_flows() -> Self {
         Self {
             legacy_table: "external_auth_email_verification_flows".to_owned(),
-            target: aster_forge_db::schema::external_auth_pending_flows::TABLE,
         }
     }
 
@@ -57,17 +53,13 @@ impl LegacyDiscard {
     ///
     /// # Errors
     ///
-    /// [`LegacyImportError::SameTable`] when the legacy name is the Forge table's;
+    /// [`LegacyImportError::ForgeTable`] when the legacy name is a Forge-owned table's;
     /// [`LegacyImportError::Database`] when the catalog query or the drop fails.
     pub async fn discard(
         &self,
         manager: &SchemaManager<'_>,
     ) -> Result<LegacyImportOutcome, LegacyImportError> {
-        if self.legacy_table.eq_ignore_ascii_case(self.target) {
-            return Err(LegacyImportError::SameTable {
-                table: self.legacy_table.clone(),
-            });
-        }
+        super::import::refuse_forge_table(&self.legacy_table)?;
         if !manager.has_table(&self.legacy_table).await? {
             return Ok(LegacyImportOutcome::NoLegacyTable);
         }

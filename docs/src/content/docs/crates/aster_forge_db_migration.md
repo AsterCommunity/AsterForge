@@ -113,7 +113,7 @@ run_product_migrations::<Migrator>(&db, &MigrationLockOptions::new("aster_produc
 - 只做扩张（expand-only），按滚动部署安全的标准编写：只会新增表、nullable 或带默认值的列和索引。删除、改名、收窄类型、无默认值的 `NOT NULL` 走 expand/contract，跨两个版本完成。**滚动部署的支持范围**：Forge 发布 1.0 正式版之后，才保证 Forge 条目可以滚动部署；产品则从它自己的首个正式版开始保证。在此之前，某次发版可能要求所有实例一起升级（采用 `aster_forge_` 表的这次就是），会在 release notes 里写明。
 - 每个后端行为一致。Forge 创建的每个标识符（表、列、索引、约束、PostgreSQL 自动生成的 `<表>_pkey` 和 `<表>_id_seq`）都不超过 PostgreSQL 的 63 字节，也就满足 MySQL 的 64；由单元测试检查，名称按长度选定，不依赖截断。
 - 每个追加条目的 Forge 发版都会在 CHANGELOG 的 **Migrations** 中写明。Forge 在 1.0 把自己的列表压成一个 baseline，规则与产品相同：更早的历史按 unknown 拒绝。
-- 目前只有 runtime lease store 在第一次操作时检查 schema：它检查自己读写的每一列，缺失时返回按名称（来自 `aster_forge_db::schema`）指出缺失表或列的 `RuntimeLeaseStoreError::SchemaOutdated(SchemaGap)`，从不降级到别的 schema，也不提 migration 条目名。audit、mail、system-config 和 scheduled-task store 还没有这项检查，靠启动时的 `verify_forge_migrations_applied` 保证。
+- verification 与 external-auth store 在构造时（`connect`）检查 schema，见 `aster_forge_db` 的启动顺序与 `SchemaGaps`。runtime lease store 目前仍在第一次操作时检查 schema：它检查自己读写的每一列，缺失时返回按名称（来自 `aster_forge_db::schema`）指出缺失表或列的 `RuntimeLeaseStoreError::SchemaOutdated(SchemaGap)`，从不降级到别的 schema，也不提 migration 条目名。audit、mail、system-config 和 scheduled-task store 还没有这项检查，靠启动时的 `verify_forge_migrations_applied` 保证。
 
 ### 采用：从旧的无前缀表导入（`legacy`）
 
@@ -133,6 +133,7 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 `LegacyImport::{runtime_leases, scheduled_tasks, mail_outbox, audit_logs, system_config}()` 给出每张表的列映射（`from_table(...)` 可改源表名）。`run(manager)` 的步骤：
 
 1. **先检查，再修改**，失败时返回类型化的 `LegacyImportError`：
+   - `ForgeTable`：源表名是 Forge 自己的表（任何 `aster_forge_*`，不区分大小写），因为源表最后会被删除；`discard` 同样拒绝；
    - `TargetMissing`：Forge 没有先运行；
    - `ShapeMismatch { missing, unexpected }`：源表缺少映射的列，或有导入会丢掉的列；
    - `Conflicts { key, rows }`：旧行在唯一键上与 Forge 表中另一行冲突。
@@ -144,7 +145,7 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 
 全新安装时，旧 migration 建出空表，导入什么也不搬，直接删掉它们。短期状态（租约、登录流程、待用 token）不导入：用 `discard(manager)` 只删除旧表。`runtime_leases` 推荐 discard。错误可直接 `?` 成 `DbErr`。
 
-**账号流程的表**：外部身份（`external-auth-flows`）由 `legacy::LegacyIdentityImport::new().run(manager)` 导入。Forge 的主键是 namespace + subject 的哈希，在 Rust 里计算（SQLite 没有 SHA-256），所以它分批读取旧行，而不是服务端 `INSERT … SELECT`；契约与 `LegacyImport::run` 相同：先检查（目标表存在、旧表列完全符合、每行的 provider 都存在：`UnmappedProviders`；身份没有链接到别的账号：`Conflicts`），一个事务里插入尚未导入的身份并逐行核对账号，最后删除旧表；provider 表是产品自己的，保留。Drive 与 Yggdrasil 的旧身份行自带 `identity_namespace`、`subject`，provider 的 key 通过 `provider_id` 连到 `external_auth_providers`，不需要任何运行时配置。登录流程、待处理验证与验证 token 不导入，用 `LegacyDiscard` 只删除旧表：`contact_verification_tokens()` 随 `verification` 提供，`external_auth_login_flows()`、`external_auth_pending_flows()` 随 `external-auth-flows` 提供。
+**账号流程的表**：外部身份（`external-auth-flows`）由 `legacy::LegacyIdentityImport::new().run(manager)` 导入。Forge 的主键是 namespace + subject 的哈希，在 Rust 里计算（SQLite 没有 SHA-256），所以它分批读取旧行，而不是服务端 `INSERT … SELECT`；契约与 `LegacyImport::run` 相同：先检查（目标表存在、旧表列完全符合、每行的 provider 都存在：`UnmappedProviders`；没有两行是同一个身份：`DuplicateKeys`；身份没有链接到别的账号或经别的 provider 链接：`Conflicts`，因为已链接的身份只能经链接时的 provider 登录），一个事务里重复这些检查、插入尚未导入的身份并逐行核对账号与 provider，最后删除旧表；分批读取从第一行开始，不设下界，任何主键（包括 `i64::MIN`）都会读到；provider 表是产品自己的，保留。Drive 与 Yggdrasil 的旧身份行自带 `identity_namespace`、`subject`，provider 的 key 通过 `provider_id` 连到 `external_auth_providers`，不需要任何运行时配置。登录流程、待处理验证与验证 token 不导入，用 `LegacyDiscard` 只删除旧表：`contact_verification_tokens()` 随 `verification` 提供，`external_auth_login_flows()`、`external_auth_pending_flows()` 随 `external-auth-flows` 提供。
 
 采用版本需要硬切换：旧实例读写旧表，新实例迁移之前必须全部停止。
 
@@ -243,9 +244,9 @@ manager
 
 `canonicalize_username_column(db, table, column)` 把已有的用户名列原地迁移为 `aster_forge_validation::username::Username` 的小写规范形式，按唯一安全的顺序：
 
-1. 在 catalog 里检查列能否改为按字节比较（SQLite 的 `NOCASE`/`RTRIM`、PostgreSQL 的非确定性 collation、带默认值或类型不是 `CHAR`/`VARCHAR`/`BINARY`/`VARBINARY` 的 MySQL 列返回 `Unsupported`，需要手工处理）。
-2. 在一个事务里先挡住写入（PostgreSQL `LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE`，MySQL 读取时 `FOR UPDATE`，SQLite 只有一个写者），读出全部用户名：有非 ASCII 的返回 `UsernameMigrationError::NonAscii`，按 ASCII 小写后冲突的返回 `Collisions`（列出每组全部写法），都在**任何修改之前**失败，绝不自动改名；然后把每个不是小写的用户名改为 Rust 计算的 ASCII 小写（不用数据库随 locale 与 collation 变化的 `LOWER`）。
-3. 最后，只在 MySQL 上（唯一非事务的一步）把列连同唯一索引改为二进制 collation（服务器有 `utf8mb4_0900_bin` 时用它，否则 `utf8mb4_bin`），保留类型与可空性（列注释不保留）；先查 `information_schema`：已是 `utf8mb4_*_bin` 的列和 `BINARY`/`VARBINARY` 列不动，重跑幂等。PostgreSQL 确定性 collation 与 SQLite `BINARY` 本来就按字节比较。
+1. 在 catalog 里检查列本身和列上的每个索引是否按字节比较（不折叠大小写、不忽略尾随空格），或能被改成按字节比较，否则返回 `Unsupported`，需要手工处理：SQLite 只接受 `BINARY`（列自己声明的排序规则和每个索引键的排序规则，别的列不影响）；PostgreSQL 只接受确定性排序规则的 `text`/`varchar`（`citext` 不区分大小写，`char(n)` 补空格），列上的索引也必须是确定性排序规则；MySQL 拒绝带默认值或类型不是 `CHAR`/`VARCHAR`/`BINARY`/`VARBINARY` 的列，以及没有 `utf8mb4_0900_bin` 的服务器。
+2. 在一个事务里先挡住写入（PostgreSQL `LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE`，MySQL 读取时 `FOR UPDATE`，SQLite 只有一个写者），读出全部用户名：有非 ASCII、为空、带首尾空白或控制字符（单靠小写化无法变成规范值）的返回 `UsernameMigrationError::NotCanonicalizable`，按 ASCII 小写后冲突的返回 `Collisions`（列出每组全部写法），都在**任何修改之前**失败，绝不自动改名；然后把每个不是小写的用户名改为 Rust 计算的 ASCII 小写（不用数据库随 locale 与 collation 变化的 `LOWER`）。
+3. 最后，只在 MySQL 上（唯一非事务的一步）把列连同唯一索引改为 `utf8mb4_0900_bin`（二进制、NO PAD；`utf8mb4_bin` 忽略尾随空格，所以也会被改），保留类型与可空性（列注释不保留）；已是 `utf8mb4` 二进制 NO PAD 的列和 `BINARY`/`VARBINARY` 列不动，重跑幂等。通过第 1 步的 PostgreSQL 与 SQLite 列本来就按字节比较。
 
 ```rust
 async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {

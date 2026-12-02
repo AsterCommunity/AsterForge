@@ -581,7 +581,64 @@ async fn postgres_username_migration_is_checked_transactional_and_idempotent() {
     let fixture = container
         .create_database(&unique_database_name("usernames"))
         .await;
-    assert_username_migration(&fixture.connect().await, true).await;
+    let db = fixture.connect().await;
+    assert_username_migration(&db, true).await;
+    // Types and collations that do not compare bytes are refused before any
+    // row changes: citext ignores case, char pads, and a non-deterministic
+    // collation on a unique index ignores case there.
+    db.execute_unprepared("CREATE EXTENSION IF NOT EXISTS citext")
+        .await
+        .unwrap();
+    db.execute_unprepared(
+        "CREATE COLLATION ignore_case (provider = icu, locale = 'und-u-ks-level2', \
+         deterministic = false)",
+    )
+    .await
+    .unwrap();
+    for (table, create) in [
+        (
+            "handles_citext",
+            "CREATE TABLE handles_citext (id INTEGER PRIMARY KEY, username citext UNIQUE)",
+        ),
+        (
+            "handles_char",
+            "CREATE TABLE handles_char (id INTEGER PRIMARY KEY, username CHAR(16) UNIQUE)",
+        ),
+        (
+            "handles_index",
+            "CREATE TABLE handles_index (id INTEGER PRIMARY KEY, username TEXT); \
+             CREATE UNIQUE INDEX handles_index_username \
+             ON handles_index (username COLLATE ignore_case)",
+        ),
+    ] {
+        db.execute_unprepared(create).await.unwrap();
+        db.execute_unprepared(&format!(
+            "INSERT INTO {table} (id, username) VALUES (1, 'Bob')"
+        ))
+        .await
+        .unwrap();
+        let error = aster_forge_db_migration::canonicalize_username_column(&db, table, "username")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                aster_forge_db_migration::UsernameMigrationError::Unsupported { .. }
+            ),
+            "{table}: {error:?}"
+        );
+        let kept = db
+            .query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                format!("SELECT username::text FROM {table}"),
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get_by_index::<String>(0)
+            .unwrap();
+        assert_eq!(kept.trim_end(), "Bob", "{table}: nothing changed");
+    }
 }
 
 #[tokio::test]
@@ -600,12 +657,17 @@ async fn mysql_username_migration_is_checked_transactional_and_idempotent() {
     assert_username_migration(&database, false).await;
     // Columns that already compare bytes keep their collation: a binary
     // NO PAD collation is not downgraded, and VARBINARY is left as it is.
+    // `utf8mb4_bin` pads (it ignores trailing spaces), so it is converted.
     for (table, definition) in [
         (
             "handles_0900",
             "VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin",
         ),
         ("handles_bytes", "VARBINARY(64)"),
+        (
+            "handles_bin",
+            "VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",
+        ),
     ] {
         database
             .execute_unprepared(&format!(
@@ -626,7 +688,7 @@ async fn mysql_username_migration_is_checked_transactional_and_idempotent() {
                 .unwrap();
         assert_eq!(
             (done.lowercased, done.collation_changed),
-            (1, false),
+            (1, table == "handles_bin"),
             "{table}"
         );
         let collation = database
@@ -645,7 +707,7 @@ async fn mysql_username_migration_is_checked_transactional_and_idempotent() {
             .unwrap();
         assert_eq!(
             collation.as_deref(),
-            (table == "handles_0900").then_some("utf8mb4_0900_bin"),
+            (table != "handles_bytes").then_some("utf8mb4_0900_bin"),
             "{table}"
         );
     }
@@ -684,11 +746,31 @@ async fn postgres_username_migration_sees_a_concurrent_colliding_insert() {
         let db = db.clone();
         async move { canonicalize_username_column(&db, "users", "username").await }
     });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        !migration.is_finished(),
-        "the migration waits for the open writer"
-    );
+    // The migration is queued for its table lock behind the open writer.
+    let waiting = async {
+        loop {
+            let queued = db
+                .query_one_raw(Statement::from_string(
+                    DbBackend::Postgres,
+                    "SELECT COUNT(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation \
+                     WHERE c.relname = 'users' AND l.mode = 'ShareRowExclusiveLock' \
+                     AND NOT l.granted",
+                ))
+                .await
+                .unwrap()
+                .unwrap()
+                .try_get_by_index::<i64>(0)
+                .unwrap();
+            if queued == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .expect("the migration waits for its table lock behind the open writer");
+    assert!(!migration.is_finished());
     #[expect(
         clippy::disallowed_methods,
         reason = "commits the raw writer transaction above"

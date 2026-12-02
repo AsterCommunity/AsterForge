@@ -396,7 +396,7 @@ fn an_empty_secret_is_generated_in_place() {
     let path = dir.join("config.toml");
     std::fs::write(
         &path,
-        "# settings\n[auth]\nmfa_secret_key = \"\"\nother = 1\n",
+        "# settings\n[auth]\n# the MFA key\nmfa_secret_key   =   \"\" # keep this note\nother = 1\n",
     )
     .unwrap();
     let generate = fixed("generated-value");
@@ -404,7 +404,7 @@ fn an_empty_secret_is_generated_in_place() {
     assert_eq!(report.written(), ["auth.mfa_secret_key"]);
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
-        "# settings\n[auth]\nmfa_secret_key = \"generated-value\"\nother = 1\n"
+        "# settings\n[auth]\n# the MFA key\nmfa_secret_key   =   \"generated-value\" # keep this note\nother = 1\n"
     );
     let again = ensure_generated_secrets(&path, &[mfa(&fixed("other-value"))], no_env).unwrap();
     assert_eq!(again.written(), [] as [&str; 0]);

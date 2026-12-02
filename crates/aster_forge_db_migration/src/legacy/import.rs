@@ -57,11 +57,11 @@ pub enum LegacyImportOutcome {
 /// changed: the checks run before the copy, and the copy rolls back unless it verifies.
 #[derive(Debug, thiserror::Error)]
 pub enum LegacyImportError {
-    /// The legacy table is the Forge table itself (a `from_table` naming the target): refused
-    /// before anything changes, since dropping the source would drop the Forge table.
-    #[error("legacy table {table} is the Forge table itself")]
-    SameTable {
-        /// The table named as both source and target.
+    /// The legacy table is a Forge-owned table (`aster_forge_*`, a `from_table` naming one):
+    /// refused before anything changes, since the source is dropped at the end.
+    #[error("legacy table {table} is a Forge-owned table")]
+    ForgeTable {
+        /// The Forge-owned table named as the legacy one.
         table: String,
     },
     /// The Forge table does not exist: the Forge migrations did not run first.
@@ -95,6 +95,17 @@ pub enum LegacyImportError {
         /// The colliding unique key.
         key: Vec<String>,
         /// How many legacy rows collide.
+        rows: u64,
+    },
+    /// Legacy rows repeat a key the Forge table holds once (two rows for one identity), so the
+    /// table cannot be imported as it is; nothing was changed.
+    #[error("{rows} rows of {legacy_table} repeat an earlier row's {key:?}")]
+    DuplicateKeys {
+        /// The legacy table.
+        legacy_table: String,
+        /// The key the rows repeat.
+        key: Vec<String>,
+        /// How many rows repeat an earlier one.
         rows: u64,
     },
     /// The copy did not insert exactly the missing rows; it was rolled back.
@@ -437,12 +448,7 @@ impl LegacyImport {
     }
 
     fn refuse_same_table(&self) -> Result<(), LegacyImportError> {
-        if self.legacy_table.eq_ignore_ascii_case(self.target) {
-            return Err(LegacyImportError::SameTable {
-                table: self.legacy_table.clone(),
-            });
-        }
-        Ok(())
+        refuse_forge_table(&self.legacy_table)
     }
 
     async fn drop_source(&self, manager: &SchemaManager<'_>) -> Result<(), DbErr> {
@@ -671,6 +677,24 @@ pub(super) async fn table_columns<C: ConnectionTrait>(
         })
         .collect()
 }
+
+/// Refuses a legacy table name that is Forge-owned: any `aster_forge_*` table (compared without
+/// case, as `MySQL` and `SQLite` resolve names), not only the import's own target, since every
+/// legacy table is dropped at the end.
+pub(super) fn refuse_forge_table(table: &str) -> Result<(), LegacyImportError> {
+    if table
+        .get(..FORGE_TABLE_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(FORGE_TABLE_PREFIX))
+    {
+        return Err(LegacyImportError::ForgeTable {
+            table: table.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// The prefix of every Forge-owned table.
+const FORGE_TABLE_PREFIX: &str = "aster_forge_";
 
 /// `t.<column>` equals `s.<column>`, optionally treating two `NULL`s as equal. On `MySQL` both
 /// sides are compared as bytes: the Forge key columns are binary-collated while legacy tables use

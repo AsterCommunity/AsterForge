@@ -56,7 +56,7 @@ async fn identities_are_rekeyed_with_their_provider_and_the_legacy_table_dropped
     );
     assert!(!manager.has_table("external_auth_identities").await.unwrap());
     assert!(manager.has_table("external_auth_providers").await.unwrap());
-    let store = ExternalAuthFlowStore::new();
+    let store = ExternalAuthFlowStore::connect(&db).await.unwrap();
     for (account, namespace, subject, provider) in [
         ("10", "https://github.com", "Abc", "github"),
         ("11", "https://github.com", "abc", "github"),
@@ -93,7 +93,9 @@ async fn an_interrupted_import_resumes_and_only_drops() {
     insert(&db, &[(1, 10, 1, "https://github.com", "1001")]).await;
     let manager = SchemaManager::new(&db);
     // The identity is already there, as after a copy whose drop did not happen.
-    let _ = ExternalAuthFlowStore::new()
+    let _ = ExternalAuthFlowStore::connect(&db)
+        .await
+        .unwrap()
         .insert_identity(
             &db,
             &aster_forge_db::external_auth::NewIdentity {
@@ -131,7 +133,9 @@ async fn unmapped_providers_and_conflicts_fail_before_anything_changes() {
         .await
         .unwrap();
     // Already linked to another account in the Forge table.
-    let _ = ExternalAuthFlowStore::new()
+    let _ = ExternalAuthFlowStore::connect(&db)
+        .await
+        .unwrap()
         .insert_identity(
             &db,
             &aster_forge_db::external_auth::NewIdentity {
@@ -163,6 +167,111 @@ async fn unmapped_providers_and_conflicts_fail_before_anything_changes() {
             .from_table("aster_forge_external_auth_identities")
             .run(&manager)
             .await,
-        Err(LegacyImportError::SameTable { .. })
+        Err(LegacyImportError::ForgeTable { .. })
     ));
+}
+
+/// The identity already in the Forge table is linked through another provider: a sign-in
+/// through the legacy row's provider would be refused, so the import is a conflict and keeps the
+/// legacy table.
+#[tokio::test]
+async fn an_identity_linked_through_another_provider_is_a_conflict() {
+    let db = db().await;
+    insert(&db, &[(1, 10, 1, "https://github.com", "1001")]).await;
+    let _ = ExternalAuthFlowStore::connect(&db)
+        .await
+        .unwrap()
+        .insert_identity(
+            &db,
+            &aster_forge_db::external_auth::NewIdentity {
+                account: AccountKey::new("10").unwrap(),
+                provider_key: "oidc".into(),
+                identity_namespace: "https://github.com".into(),
+                subject: "1001".into(),
+                email_snapshot: None,
+                display_name_snapshot: None,
+                linked_at: chrono::Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+    let manager = SchemaManager::new(&db);
+    assert!(matches!(
+        LegacyIdentityImport::new().run(&manager).await,
+        Err(LegacyImportError::Conflicts { rows: 1, .. })
+    ));
+    assert!(manager.has_table("external_auth_identities").await.unwrap());
+}
+
+/// Every key is read, the smallest one and those past a full batch included.
+#[tokio::test]
+async fn the_scan_reads_every_key_across_batches() {
+    let db = db().await;
+    let mut rows = vec![(i64::MIN, 10, 1, "https://github.com", "min".to_owned())];
+    rows.extend((1..=500).map(|id| (id, 11, 1, "https://github.com", format!("s{id}"))));
+    rows.push((i64::MAX, 12, 1, "https://github.com", "max".to_owned()));
+    for (id, user, provider, namespace, subject) in &rows {
+        insert(&db, &[(*id, *user, *provider, namespace, subject)]).await;
+    }
+    let manager = SchemaManager::new(&db);
+    assert_eq!(
+        LegacyIdentityImport::new().run(&manager).await.unwrap(),
+        LegacyImportOutcome::Imported {
+            inserted: 502,
+            already_present: 0
+        }
+    );
+    let store = ExternalAuthFlowStore::connect(&db).await.unwrap();
+    for subject in ["min", "s500", "max"] {
+        assert!(
+            store
+                .find_identity(&db, "https://github.com", subject)
+                .await
+                .unwrap()
+                .is_some(),
+            "{subject}"
+        );
+    }
+}
+
+/// Two legacy rows for one identity cannot both be imported: refused before anything changes,
+/// also when the Forge table already holds the identity.
+#[tokio::test]
+async fn duplicate_legacy_identities_are_refused() {
+    let db = db().await;
+    insert(
+        &db,
+        &[
+            (1, 10, 1, "https://github.com", "1001"),
+            (2, 10, 1, "https://github.com", "1001"),
+        ],
+    )
+    .await;
+    let manager = SchemaManager::new(&db);
+    assert!(matches!(
+        LegacyIdentityImport::new().run(&manager).await,
+        Err(LegacyImportError::DuplicateKeys { rows: 1, .. })
+    ));
+    let _ = ExternalAuthFlowStore::connect(&db)
+        .await
+        .unwrap()
+        .insert_identity(
+            &db,
+            &aster_forge_db::external_auth::NewIdentity {
+                account: AccountKey::new("10").unwrap(),
+                provider_key: "github".into(),
+                identity_namespace: "https://github.com".into(),
+                subject: "1001".into(),
+                email_snapshot: None,
+                display_name_snapshot: None,
+                linked_at: chrono::Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        LegacyIdentityImport::new().run(&manager).await,
+        Err(LegacyImportError::DuplicateKeys { rows: 1, .. })
+    ));
+    assert!(manager.has_table("external_auth_identities").await.unwrap());
 }

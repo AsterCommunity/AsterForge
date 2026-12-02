@@ -279,7 +279,7 @@ async fn known_and_unknown_identifiers_both_queue_for_exactly_one_hash() {
     let budget = fixture.verifier.hasher.budget_for_tests();
     for (identifier, password, hashes) in [
         ("nobody", "right horse", true),
-        ("ext", "right horse", true),
+        ("extern", "right horse", true),
         ("alice", "wrong", true),
         ("alice", "right horse", true),
         ("bad!name", "right horse", true),

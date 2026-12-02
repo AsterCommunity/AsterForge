@@ -69,8 +69,8 @@ pub fn normalize_email(email: &str) -> Result<String> {
 
 /// An email address in its one canonical form: no control or invisible
 /// formatting characters (Unicode category Cf, such as zero-width spaces),
-/// composed to Unicode NFC, then [`normalize_email`] (trimmed, ASCII case
-/// folded, validated). It is the form accounts store, cooldowns and login
+/// trimmed and ASCII case folded, then composed to Unicode NFC and validated
+/// ([`normalize_email`]). It is the form accounts store, cooldowns and login
 /// backoff key on, and ownership is decided by. Parse submitted addresses
 /// once at the boundary and pass this type inward, so an unnormalized
 /// address cannot reach a comparison; the column it is stored in must
@@ -98,7 +98,10 @@ impl NormalizedEmail {
                 "email must not contain invisible formatting characters",
             ));
         }
-        let composed: String = input.nfc().collect();
+        // Composed last: ASCII lowercasing can make a sequence composable
+        // (`J` + caron has no precomposed form, `j` + caron does), and NFC
+        // never yields ASCII capitals, so the result parses back unchanged.
+        let composed: String = input.trim().to_ascii_lowercase().nfc().collect();
         normalize_email(&composed).map(Self)
     }
 

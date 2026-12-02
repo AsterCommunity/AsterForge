@@ -457,6 +457,19 @@ mod normalized_emails {
         );
     }
 
+    /// Lowercasing can make a sequence composable: `J` + caron has no
+    /// precomposed form, `j` + caron does. Parsing is still idempotent.
+    #[test]
+    fn parsing_is_idempotent_when_lowercasing_makes_a_sequence_composable() {
+        let once = NormalizedEmail::parse("J\u{30C}@example.com").unwrap();
+        assert_eq!(once.as_str(), "\u{1F0}@example.com");
+        assert_eq!(NormalizedEmail::parse(once.as_str()).unwrap(), once);
+        assert_eq!(
+            NormalizedEmail::parse("j\u{30C}@example.com").unwrap(),
+            once
+        );
+    }
+
     #[test]
     fn domains_compare_in_their_ascii_form() {
         let unicode = NormalizedEmail::parse("a@b\u{fc}cher.example").unwrap();

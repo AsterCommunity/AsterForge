@@ -1053,7 +1053,7 @@ async fn interrupted_import_resumes(db: &DatabaseConnection) {
     ] {
         assert!(matches!(
             result,
-            Err(aster_forge_db_migration::legacy::LegacyImportError::SameTable { .. })
+            Err(aster_forge_db_migration::legacy::LegacyImportError::ForgeTable { .. })
         ));
     }
     assert!(has_table(db, "aster_forge_audit_logs").await);

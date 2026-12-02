@@ -211,8 +211,22 @@ pub fn ensure_generated_secrets(
         if is_present(table.get(secret.key)) {
             continue;
         }
-        // An empty value counts as missing and is replaced where it stands.
-        table.insert(secret.key, value((secret.generate)()));
+        let generated = value((secret.generate)());
+        match table.get_mut(secret.key) {
+            // An empty value counts as missing and is replaced where it
+            // stands: the key and its comments stay, and the new value takes
+            // over the old one's surrounding whitespace and trailing comment.
+            Some(item) => {
+                let decor = item.as_value().map(|old| old.decor().clone());
+                *item = generated;
+                if let (Some(decor), Some(new)) = (decor, item.as_value_mut()) {
+                    *new.decor_mut() = decor;
+                }
+            }
+            None => {
+                table.insert(secret.key, generated);
+            }
+        }
         written.push(dotted(secret.table, secret.key));
     }
 

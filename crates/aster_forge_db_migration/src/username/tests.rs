@@ -117,10 +117,11 @@ async fn columns_that_cannot_be_made_exact_or_do_not_exist_are_refused() {
 }
 
 #[tokio::test]
-async fn non_ascii_usernames_fail_before_anything_changes() {
+async fn usernames_lowercasing_cannot_canonicalize_fail_before_anything_changes() {
     let db = db(USERS).await;
     db.execute_unprepared(
-        "INSERT INTO users (username) VALUES ('Alice'), ('ADMIN'), ('j\u{f6}rg'), ('\u{130}nci')",
+        "INSERT INTO users (username) VALUES ('Alice'), ('ADMIN'), ('j\u{f6}rg'), ('\u{130}nci'), \
+         (' Bob '), ('tab\t'), ('')",
     )
     .await
     .unwrap();
@@ -129,8 +130,14 @@ async fn non_ascii_usernames_fail_before_anything_changes() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&error, UsernameMigrationError::NonAscii { usernames }
-            if usernames == &["j\u{f6}rg".to_string(), "\u{130}nci".to_string()]),
+        matches!(&error, UsernameMigrationError::NotCanonicalizable { usernames }
+        if usernames == &[
+            String::new(),
+            " Bob ".to_string(),
+            "j\u{f6}rg".to_string(),
+            "tab\t".to_string(),
+            "\u{130}nci".to_string(),
+        ]),
         "{error:?}"
     );
     assert_eq!(usernames(&db).await, before, "nothing changed");
@@ -146,4 +153,74 @@ async fn non_ascii_usernames_fail_before_anything_changes() {
         usernames(&db).await,
         [Some("alice".to_string()), Some("admin".into())]
     );
+}
+
+/// Only the username column's own collation and the collations of index keys on it count:
+/// another column's `NOCASE`, or a `COLLATE` inside a constraint expression, does not block the
+/// migration; a `NOCASE` unique index on the column does, even over a `BINARY` column.
+#[tokio::test]
+async fn only_the_columns_own_and_its_index_collations_count() {
+    for create in [
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT UNIQUE, \
+         display_name TEXT COLLATE NOCASE)",
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT COLLATE BINARY UNIQUE \
+         CHECK (username <> 'x' COLLATE NOCASE))",
+        "CREATE TABLE \"users\" (\"id\" INTEGER PRIMARY KEY, [username] VARCHAR(64) UNIQUE, \
+         note TEXT DEFAULT 'a, b' COLLATE RTRIM)",
+    ] {
+        let db = db(create).await;
+        assert!(
+            canonicalize_username_column(&db, "users", "username")
+                .await
+                .is_ok(),
+            "{create}"
+        );
+    }
+    for create in [
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, \"username\" TEXT COLLATE \"RTRIM\")",
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT); \
+         CREATE UNIQUE INDEX idx_users_username ON users (username COLLATE NOCASE)",
+    ] {
+        let db = db(create).await;
+        assert!(
+            matches!(
+                canonicalize_username_column(&db, "users", "username").await,
+                Err(UsernameMigrationError::Unsupported { .. })
+            ),
+            "{create}"
+        );
+    }
+}
+
+#[test]
+fn the_declared_collation_is_read_from_the_columns_own_definition() {
+    for (create, expected) in [
+        ("CREATE TABLE t (a TEXT, username TEXT)", None),
+        (
+            "CREATE TABLE t (username TEXT COLLATE nocase, b TEXT)",
+            Some("nocase"),
+        ),
+        (
+            "CREATE TABLE t (a TEXT COLLATE NOCASE, username TEXT)",
+            None,
+        ),
+        (
+            "CREATE TABLE t (`username` TEXT COLLATE [RTRIM])",
+            Some("RTRIM"),
+        ),
+        (
+            "CREATE TABLE t (username TEXT CHECK (username = lower(username) COLLATE NOCASE))",
+            None,
+        ),
+        (
+            "CREATE TABLE t (\"user\"\"name\" TEXT COLLATE x, username TEXT)",
+            None,
+        ),
+    ] {
+        assert_eq!(
+            sqlite_declared_collation(create, "username").as_deref(),
+            expected,
+            "{create}"
+        );
+    }
 }
