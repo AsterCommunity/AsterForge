@@ -170,7 +170,6 @@ jobs:
         backend: [postgres, mysql]
     env:
       ASTER_TEST_DATABASE_BACKEND: {% raw %}${{ matrix.backend }}{% endraw %}
-      TESTCONTAINERS_REUSE_ENABLED: "true"
     steps:
       - uses: actions/checkout@v6
 

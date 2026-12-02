@@ -30,8 +30,8 @@ jobs:
         run: cargo test --locked -p aster_forge_panic --all-targets
       - name: Test shared filesystem helpers on this platform
         run: cargo test --locked -p aster_forge_utils -p aster_forge_tasks
-      - name: Test fixture lock and state publication on this platform
-        run: cargo test --locked -p aster_forge_test --features containers --lib
+      - name: Test temporary directory helpers on this platform
+        run: cargo test --locked -p aster_forge_test --lib
       - name: Test private audit recovery and writer lifecycle
         run: cargo test --locked -p aster_forge_audit --features db-writer --test writer
       - name: Lint platform-specific panic paths

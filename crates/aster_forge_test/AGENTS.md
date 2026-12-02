@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_test`. See [`../../docs/src/content/docs/crates/aster_forge_test.md`](../../docs/src/content/docs/crates/aster_forge_test.md) for fixture, container reuse, process guard, and resource-cleanup contracts.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_test`. See [`../../docs/src/content/docs/crates/aster_forge_test.md`](../../docs/src/content/docs/crates/aster_forge_test.md) for the shared-service design, per-resource state, cancellation points and cleanup contracts.
 
 ## Before Making Changes
 
@@ -9,26 +9,36 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Ownership Boundaries
 
-- This crate owns cross-product test infrastructure: isolated temporary directories, SQLite fixtures, shared container state, locks and leases, Redis/PostgreSQL/MySQL/Mailpit helpers, real subprocesses, and readiness waiting.
-- Products own fixtures and seeds, migrations, business assertions, resource-naming semantics, and CI service orchestration.
+- This crate owns cross-product test infrastructure: isolated temporary directories, SQLite fixtures, shared service containers (PostgreSQL, MySQL, Redis, Mailpit), per-test databases, Redis namespaces and Mailpit mailboxes, fingerprint-addressed schema templates, real subprocesses, and readiness waiting.
+- Products own their migrations (run inside the template build callback through `aster_forge_db_migration::run_product_migrations`), seeds, business assertions, the schema fingerprint, key semantics inside their namespace, and CI service orchestration.
 - Production crates must not depend on this crate. It belongs only in dev-dependencies and test harnesses.
 
 ## Change Constraints
 
-- Multi-checkout isolation, process-unique resource names, file-locked read-modify-write, and stale-PID pruning form one contract. Do not change only one piece.
-- `ReuseDirective::Always` means data survives across test runs. Helpers must not assume every reused container starts empty.
-- Guard `Drop` performs best-effort cleanup; explicit `shutdown` or `destroy` reports failures. Both paths must be idempotent.
+These invariants are one contract; do not change one piece alone (see the crate docs for the design and state per resource):
+
+1. A container is deleted only if it carries the `io.astercommunity.forge-test` label and is unhealthy (including mismatched configuration labels), or by `remove_test_containers`. A same-named container without the label makes ensure panic. Containers are removed **by id**, never by name.
+2. A database is dropped only if a live guard in this process owns it; it matches the per-test pattern `forge_t_<unix seconds>_<12 hex>` and the time in its name is older than the age threshold; or it is a template of another fingerprint dropped while holding its family build lock, and either unpublished (a dead build) or published with a name older than the threshold and no live process holding its in-use lock. Reclamation decides from names and server locks only, never from metadata written after creation.
+3. A published template never changes, and no test observes an unpublished one (PostgreSQL publishes by rename with connections disallowed; MySQL by setting the ready marker last).
+4. A crash at any step leaves only resources that rule 1 or 2 reclaims.
+
+- Correctness never depends on a local lock or state file. Docker name uniqueness arbitrates containers; database-server locks (`pg_advisory_lock`, `GET_LOCK`) arbitrate templates.
+- A guard owns its resource name before the first await that could create it. `Drop` cleans up on a separate thread with a timeout, logs through `tracing`, and never panics; the explicit async cleanup reports failures.
+- The container configuration (image tag, command line, environment, ports, shm) is part of its fingerprint and name; changing it creates a new container. Treat image tags and server settings as reproducibility contracts.
+- Template names include `TEMPLATE_FORMAT`; bump it when the way templates are built or published changes.
+- Pause points (`pause::point`) are no-ops outside this crate's tests; each one must be armed by a race test.
+- The shared Redis refuses `FLUSHALL`, `FLUSHDB` and `KEYS` through an ACL on its default user; keep it that way (a mechanism, not a convention).
 - Subprocess failure reports retain stdout/stderr tails without buffering unbounded output or exposing secret environment variables.
 - Temporary files belong in system or explicitly supplied test directories, never fixed repository paths. SQLite sidecars are cleaned with their containing directory.
-- Container image tags and readiness conditions are reproducibility contracts; version changes require explicit validation.
 
 ## Validation
 
 ```bash
 cargo test -p aster_forge_test
 cargo test -p aster_forge_test --features process
-cargo test -p aster_forge_test --all-features
+cargo test -p aster_forge_test --features postgres,redis,smtp -- --test-threads 4   # Docker; MySQL runs in CI
+cargo test -p aster_forge_test --all-features -- --test-threads 4                   # CI
 cargo clippy -p aster_forge_test --all-targets --all-features -- -D warnings
 ```
 
-Container features require a real Docker environment. Cover parallel checkouts, lock-file round trips and corruption, stale-process pruning, orphan cleanup after abnormal exit, port allocation, timeout diagnostics, and idempotent drop behavior.
+Container features require a local Docker daemon. Tests use their own service fingerprints, template product names and namespaces, so they run concurrently with each other and with other suites, and they remove what they create.

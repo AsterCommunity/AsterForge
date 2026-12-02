@@ -21,6 +21,37 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Shared test services, per-test resources and schema templates (breaking for
+  `aster_forge_test`)** — backing services run as shared, ownerless containers:
+  one per service configuration on a machine (`aster-forge-test-<service>-<fingerprint>`),
+  arbitrated by Docker name uniqueness (409 means reuse), health-checked before
+  use (running, configuration labels, published port by container id, backend
+  probe) and removed by id and recreated when broken; a container still starting
+  in another process is awaited. Only containers with the
+  `io.astercommunity.forge-test` label are ever removed, and tests never remove
+  shared ones; `remove_test_containers()` is the explicit cleanup.
+  `postgres()` / `mysql()` hand out per-test databases (`database()`,
+  `database_from(&template)`) owned by RAII guards that drop them on
+  `cleanup()` or, as a fallback, on drop (also during a panic or cancellation);
+  leftovers named `forge_t_<time>_<random>` older than six hours
+  (`ASTER_TEST_RESOURCE_MAX_AGE_HOURS`) are reclaimed on first use. `template(spec,
+  build)` builds a fingerprint-addressed template
+  (`<product>_tpl_<fingerprint>_<created>`) once per server under a family
+  lock (`pg_advisory_lock` / `GET_LOCK`), publishes it atomically (PostgreSQL
+  rename with connections disallowed; MySQL ready marker written last, DDL
+  replayed per clone) and never modifies it. Every process that uses a
+  template holds a server-side in-use lock on it until it exits; templates of
+  other fingerprints are reclaimed from their name and those locks only (dead
+  builds always, published ones when old and unused). `redis()` hands out key
+  and channel namespaces cleaned with `SCAN` + `DEL`, on a server capped at
+  256 MB with `allkeys-lru` that refuses `FLUSHALL`, `FLUSHDB` and `KEYS`
+  (ACL); `mailpit()` hands out per-test mailboxes. Server tuning (MySQL table
+  cache, connections and `aster` test user; PostgreSQL durability and parallel
+  workers) is part of each container's fingerprint. Removed:
+  `TestContainerSuite`, the `state` and `fixture` modules (file locks and state
+  files), `ensure_schema_template`, the `*TestContainer::start` APIs and
+  `create_shared_database` / `drop_shared_database`. Tests that stop Redis use
+  `IsolatedRedisTestContainer`. (#118)
 - **Forge-owned tables in their own history (breaking)** — Forge's
   infrastructure tables carry the `aster_forge_` prefix (`aster_forge_runtime_leases`,
   `aster_forge_scheduled_tasks`, `aster_forge_mail_outbox`, `aster_forge_audit_logs`,

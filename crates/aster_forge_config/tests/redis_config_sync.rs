@@ -1,7 +1,7 @@
 //! Redis-backed configuration synchronization contract tests: reload delivery over
 //! reserved-password connections, failed subscription recovery, and reconciliation after
 //! Redis reconnects, against a real Redis container.
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aster_forge_config::{
@@ -9,15 +9,9 @@ use aster_forge_config::{
     ConfigSyncConnectionObservation, ConfigSyncConnectionState, ConfigSyncEndpoint,
     build_config_sync_runtime_with_runtime_id,
 };
-use aster_forge_test::redis::{AuthenticatedRedisTestContainer, RedisTestContainer};
-use aster_forge_test::suite::TestContainerSuite;
+use aster_forge_test::redis::{AuthenticatedRedisTestContainer, IsolatedRedisTestContainer};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-
-fn test_suite() -> &'static TestContainerSuite {
-    static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
-    SUITE.get_or_init(|| TestContainerSuite::new("asterforge-config"))
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn single_failed_reload_recovers_on_a_healthy_redis_subscription() {
@@ -231,7 +225,7 @@ async fn raw_reserved_password_delivers_config_reload() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn config_runtime_reconciles_and_delivers_after_redis_recovery() {
-    let redis = RedisTestContainer::start(test_suite()).await;
+    let redis = IsolatedRedisTestContainer::start().await;
     let topic = format!("asterforge.config.{}", uuid::Uuid::new_v4().simple());
     let config = ConfigSyncConfig {
         backend: CONFIG_SYNC_BACKEND_REDIS.to_string(),

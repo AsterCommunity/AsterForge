@@ -4,7 +4,6 @@
 //! the `PostgreSQL`/`MySQL` paths, including that a takeover waits for an open
 //! guarded transaction instead of racing it.
 
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use aster_forge_db::lock::LockingSelect;
@@ -17,9 +16,6 @@ use aster_forge_db::{DatabaseConfig, DbError, connect};
 use aster_forge_runtime::{
     RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseFence, RuntimeLeaseStore,
 };
-use aster_forge_test::{
-    mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
-};
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, Statement};
 use tokio::sync::Notify;
@@ -27,11 +23,6 @@ use tokio::sync::Notify;
 const LEASE: &str = "forge.lease.test";
 /// Upper bound for a coordinated two-connection scenario.
 const COORDINATION_TIMEOUT: Duration = Duration::from_secs(30);
-
-fn test_suite() -> &'static TestContainerSuite {
-    static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
-    SUITE.get_or_init(|| TestContainerSuite::new("asterforge-db-runtime-lease"))
-}
 
 async fn pool(url: &str) -> DatabaseConnection {
     connect(&DatabaseConfig {
@@ -428,37 +419,6 @@ async fn assert_schema_check_follows_search_path(db: &DatabaseConnection, url: &
     .expect("reset search_path");
 }
 
-/// `MySQL` databases are process-scoped resources with unique names, so a
-/// failed run leaves nothing a rerun collides with and the container reaps it.
-async fn create_mysql_database(container: &MysqlTestContainer) -> String {
-    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let name = format!(
-        "forge_runtime_lease_{}_{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    );
-    container.remember_resource(&name);
-    let root = sea_orm::Database::connect(container.root_url())
-        .await
-        .expect("mysql root");
-    root.execute_unprepared(&format!("CREATE DATABASE `{name}`"))
-        .await
-        .expect("create database");
-    root.close().await.expect("close root");
-    name
-}
-
-async fn drop_mysql_database(container: &MysqlTestContainer, name: &str) {
-    let root = sea_orm::Database::connect(container.root_url())
-        .await
-        .expect("mysql root");
-    root.execute_unprepared(&format!("DROP DATABASE IF EXISTS `{name}`"))
-        .await
-        .expect("drop database");
-    root.close().await.expect("close root");
-    container.forget_resource(name);
-}
-
 /// A stale leader's renewal racing a takeover: exactly one of them wins, and
 /// the stored generation agrees with the winner.
 async fn assert_takeover_and_renewal_exclude_each_other(db: &DatabaseConnection) {
@@ -591,8 +551,8 @@ async fn assert_takeover_waits_for_open_guarded_transaction(
 
 #[tokio::test]
 async fn postgres_runtime_lease_generations_and_fencing() {
-    let container = PostgresTestContainer::start(test_suite()).await;
-    let database = container.create_database("forge_runtime_lease").await;
+    let container = aster_forge_test::postgres().await;
+    let database = container.database().await;
     let db = pool(database.url()).await;
     migrate(&db).await;
 
@@ -618,9 +578,8 @@ async fn postgres_runtime_lease_generations_and_fencing() {
 
 #[tokio::test]
 async fn mysql_runtime_lease_generations_and_fencing() {
-    let container = MysqlTestContainer::start(test_suite()).await;
-    let name = create_mysql_database(&container).await;
-    let db = pool(&container.database_url(&name)).await;
+    let database = aster_forge_test::mysql().await.database().await;
+    let db = pool(database.url()).await;
     migrate(&db).await;
 
     assert_generations_and_stale_writes(&db).await;
@@ -638,5 +597,5 @@ async fn mysql_runtime_lease_generations_and_fencing() {
     .await;
 
     db.close().await.expect("pool should close");
-    drop_mysql_database(&container, &name).await;
+    database.cleanup().await;
 }

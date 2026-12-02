@@ -4,24 +4,101 @@ title: "aster_forge_test"
 
 > API 参考：[docs.rs/aster_forge_test](https://docs.rs/aster_forge_test)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-`aster_forge_test` 提供 Aster 产品共享的集成测试基础设施：隔离临时目录、文件型 SQLite fixture、可复用 Docker 容器（testcontainers）、跨进程容器状态登记、真实子进程 guard 和异步等待工具。目标是让每个产品的测试套件不必重复实现测试资源命名、生命周期清理、容器复用、状态锁、孤儿资源清理和进程日志收敛。
+`aster_forge_test` 提供 Aster 产品共享的集成测试基础设施：隔离临时目录、文件型 SQLite fixture、机器级共享的后端服务容器（PostgreSQL、MySQL、Redis、Mailpit）、per-test 数据库与 Redis 命名空间、按指纹寻址的不可变 schema 模板、真实子进程 guard 和异步等待工具。
 
 这是独立发布的测试支持 crate，产品只应将其作为 dev-dependency 使用。所有失败路径直接 panic，因为测试设施出错时测试本来就不该继续。
 
 ## 适用场景
 
 - 集成测试需要真实 Redis / PostgreSQL / MySQL / Mailpit，而不是 mock。
-- 多次 `cargo test` 之间复用同一个容器，避免每次启动几秒的开销。
-- 多个 checkout / worktree 并行跑测试，容器名不能互相打架。
-- 测试进程在容器里创建了 per-test 资源（如独立数据库），后续运行需要清理已退出进程留下的孤儿资源。
-- E2E 需要启动一个或多个真实服务进程，并在失败时自动附带 stdout/stderr 尾部。
-- 测试需要跨平台唯一临时目录，或需要把 SQLite 主文件与 WAL/SHM/journal sidecar 一起清理。
+- nextest 一测一进程：共享的东西（容器、模板）必须跨进程可用，进程内 `OnceCell` 只是缓存。
+- 多个 checkout / worktree / 产品同时跑测试，共用一个 Docker daemon（含 OrbStack）。
+- 测试崩溃、被 kill 或超时后，留下的数据库和 key 不能无限堆积。
+- E2E 需要启动真实服务进程，并在失败时附带 stdout/stderr 尾部。
 
-不适合放在这里的内容：
+不适合放在这里的内容：产品的 migration、seed 和测试模型；产品的 key 语义；CI 编排。
 
-- 产品自己的测试模型、fixture、seed 数据。
-- 产品语义的资源命名规范（数据库名、key 前缀仍由产品侧决定）。
-- CI 编排逻辑（service container 怎么起是 CI 的事）。
+## 设计：注册服务，按需取 handle
+
+```rust
+// 每个进程第一次调用时 ensure + 健康检查，之后返回缓存的 handle
+let pg = aster_forge_test::postgres().await;
+
+// 不可变、按指纹寻址的模板：缺失时在数据库服务器锁下构建一次
+let template = pg
+    .template(TemplateSpec::new("asterdrive", env!("ASTER_TEST_SCHEMA_FINGERPRINT")), |db| async move {
+        aster_forge_db_migration::run_product_migrations::<Migrator>(&db, &lock_options)
+            .await
+            .expect("migrate template");
+    })
+    .await;
+
+// per-test 数据库：RAII guard，测试结束时 drop
+let database = pg.database_from(&template).await;
+let connection = database.connect().await;
+
+// Redis：per-test 命名空间隔离 key 和 pub/sub channel
+let redis = aster_forge_test::redis().await;
+let namespace = redis.namespace(); // 例如 "t_<16 hex>:"
+```
+
+MySQL 用同一套 API（`aster_forge_test::mysql()`）；内部模板是 DDL 加数据的回放。模板构建回调应调用 `aster_forge_db_migration::run_product_migrations`，与产品启动走同一条 migration 路径。
+
+### 1. 容器：共享、无主
+
+- **Key** = 服务名 + 配置指纹（镜像与 tag、命令行、环境变量、端口、shm）。容器名 `aster-forge-test-<service>-<fingerprint>` 不含 checkout hash 或测试二进制名，所以一台机器每种配置只有一个 PostgreSQL、MySQL、Redis、Mailpit。指纹用 FNV-1a 计算，跨 Rust 版本和进程稳定。
+- **仲裁**靠 Docker 容器名唯一：每个进程都尝试创建同名容器，赢家创建，其余拿到 409 后 inspect 并复用。没有本地锁或状态文件。
+- **使用前健康检查**：运行中；带预期的配置 label；发布的端口（按容器 id 查询）；异步后端探针（PostgreSQL / MySQL `SELECT 1`、Redis `PING`、Mailpit SMTP + API）。不健康就**按 id 删除并重建**。刚被其他进程创建、仍在启动的容器（创建时间 label 在 180 秒宽限内，状态 created/restarting，或运行中但探针未过）会被等待而不是删除。只有本进程新建的容器也起不来时才 panic，并附带日志尾部。
+- **每进程缓存**：`postgres()` 等入口每次调用都会 ensure（inspect + 探针），handle 按容器 id 缓存；其他进程替换了容器时，handle 及其一次性初始化（年龄回收、MySQL 测试用户）会针对新容器重建。整个 ensure（含镜像拉取与就绪等待）受同一个 5 分钟期限约束。
+- **Docker 客户端**：bollard，先 `negotiate_version()`。只支持本地 daemon（Unix socket、Docker Desktop、OrbStack、Colima、Windows named pipe），端口统一走 `127.0.0.1`。
+- **OrbStack**：删除后立即同名重建可能遇到残留的网络 endpoint。启动失败时按 id 删除、退避后重试（有上限），最后给出明确错误（需要重启 Docker daemon）。
+- **容器没有所有者，测试从不删除共享容器**。只有两种情况会删：健康检查失败（含配置 label 不符），或显式调用 `aster_forge_test::remove_test_containers()`。从不触碰没有 `io.astercommunity.forge-test` label 的容器；同名容器若没有该 label，ensure 直接 panic。
+- 旧配置指纹的容器不会被自动删除：不同产品可能锁定不同版本的 Forge，自动清理会让它们互相删除正在使用的容器。数量受"在用的配置种类"限制，需要时用显式清理。
+- 服务端配置是指纹的一部分：PostgreSQL 关闭 fsync / synchronous_commit / full_page_writes、关闭并行查询 worker（取代产品侧的 `options=-c max_parallel_workers_per_gather=0`）、`max_connections=500`、1 GiB `/dev/shm`；MySQL `table_definition_cache=32768`（`MYSQL_TEST_TABLE_DEFINITION_CACHE`）、`max_connections=1024`、`skip-log-bin`，并确保 `aster`/`asterpass` 测试用户（`MYSQL_TEST_USER`）拥有全部权限；Redis `maxmemory 256mb` + `allkeys-lru`，不持久化。
+
+### 2. per-test 数据库（PostgreSQL、MySQL）
+
+- **名称**：`forge_t_<unix 秒>_<12 位 hex>`，随机、带创建时间，长度在 PostgreSQL 63 字节 / MySQL 64 字节以内。
+- **RAII guard**：guard 在 `CREATE DATABASE` 之前就持有名称，所以建库过程被取消时 drop 仍会清理。显式 `async fn cleanup(self)` 是主路径并报告失败；`Drop` 是兜底：在独立线程和 runtime 上阻塞清理，有超时，失败只通过 tracing 记录，从不 panic。panic 中的测试、被取消的测试、current-thread runtime 都会走到这条路径。
+- PostgreSQL URL 使用 `postgres` 用户；MySQL URL 使用 `aster` 测试用户（`root_url()` 仍可用于管理操作）。
+- **遗留回收按年龄**：进程第一次 ensure 服务时，删除匹配 Forge 模式且超过 N 小时（默认 6，`ASTER_TEST_RESOURCE_MAX_AGE_HOURS` 可配）的测试库。不检查进程存活，不触碰模式之外的名称（产品旧的 `*_it_*` 库不会被动）。`reclaim_test_databases(max_age)` 也可显式调用。
+
+### 3. 模板（从 AsterDrive 迁入）
+
+- **名称即事实来源**：`<product>_tpl_<fingerprint>_<创建时间 unix 秒>`（PostgreSQL 构建中为 `_tpb_`）。指纹覆盖产品提供的 schema 指纹、后端和 Forge 的模板格式版本；产品指纹通常是 build.rs 对 migration 源码的 hash。回收只看名称（族与创建时间）和服务器锁，不依赖建库之后才写入的注释或标记，所以任何一步崩溃留下的库都能被判定。
+- **在数据库服务器锁下只构建一次**：每个族（产品 + 指纹）一把构建锁（PostgreSQL 独占连接上的 `pg_advisory_lock`，MySQL `GET_LOCK`），构建者死亡时锁随连接释放。持锁者列出该族的库：已发布的直接使用；未发布的属于已死的构建者，直接删除；没有已发布的才构建。
+- **原子发布、不可变**：
+  - PostgreSQL 在 `_tpb_` 名下构建，结束后 `ALLOW_CONNECTIONS false` 并 `ALTER DATABASE … RENAME` 为 `_tpl_` 名；per-test 库用 `CREATE DATABASE … TEMPLATE` 克隆，并发克隆互不阻塞。
+  - MySQL 直接以 `_tpl_` 名建库，库内就绪标记表（`forge_template`）最后才置 `ready = 1`（只用于判断是否发布，不参与年龄判断）。已发布模板的 DDL（`SHOW CREATE TABLE`）每个进程读一次，按模板名缓存（重建会得到新名称，旧快照不会被误用）。克隆用服务器默认的会话设置回放 DDL（与构建一致，包括 FULLTEXT 的 stopword），关闭外键检查，以显式列清单 `INSERT … SELECT` 复制非空表（生成列由目标表计算，带表达式默认值的普通列和不可见列照常复制，`NO_AUTO_VALUE_ON_ZERO` 保留种子行中的 0）。
+  - 已发布模板从不修改。构建中途被 kill 的进程只会留下未发布的构建库，下一个构建者在锁内删掉重建。
+- **使用中的模板**：`template()` 在释放构建锁前为本进程取得该模板的“使用锁”，持有到进程退出（PostgreSQL `pg_advisory_lock_shared`，MySQL 进程唯一的 `GET_LOCK` 名，都在后台线程的专用连接上；进程死亡即释放）。
+- **过期模板**：同一产品其他指纹的模板在**持有其族构建锁**时回收：未发布的（死掉的构建）不论年龄直接删除；已发布的在名称中的创建时间超过 N 小时**且**没有任何存活进程持有其使用锁时删除。
+- 取代 AsterDrive 产品侧的模板代码、`SuiteFixtureLock` 文件状态，以及作为产品工具的 `create_shared_database` / `drop_shared_database`；`ensure_schema_template` 被这套 API 取代并删除。
+
+### 4. Redis：按 key 前缀隔离
+
+- **命名空间**：每个测试从 handle 取一个唯一命名空间（`namespace()`），用它派生 cache key（`key()`）、config sync 命名空间/topic 和 event bus channel（`name()` / `channel()`）。pub/sub 在 Redis 各 DB 之间是全局的，所以不用 DB 编号隔离。
+- **清理**：guard drop 时 `SCAN MATCH <prefix>*` + `DEL`；`cleanup()` 是显式路径并返回删除数量。
+- **遗留**：共享 Redis 以 `maxmemory 256mb` + `allkeys-lru` 运行，遗留 key 会被淘汰，无需追踪。
+- **服务端禁止**：共享 Redis 的默认用户带 ACL `-flushall -flushdb -keys`，测试执行这些命令会直接得到 `NOPERM`，不论客户端怎么写（文本扫描脚本总能被绕过，所以用服务端机制强制）。
+- 需要停止/重启 Redis 的断线测试用 `IsolatedRedisTestContainer`（独占、固定 host 端口、drop 时删除）；需要密码的用 `AuthenticatedRedisTestContainer`。两者都带 Forge label，崩溃遗留可被显式清理删除。
+
+### 5. Mailpit
+
+共享 Mailpit 不能整箱清空或计数。每个测试取一个 `mailbox()`：唯一收件域名（`t<16 hex>.test`），`address(local)` 生成收件人，`message_count()` / `clear()` 只作用于收件地址（To/Cc/Bcc 解析后的地址，不看显示名）属于该域名的邮件，并按消息 ID 删除。Mailpit 以 `--max 0 --max-age 6h` 运行：不按数量淘汰（否则其他测试的流量会挤掉本测试的邮件），按年龄回收。
+
+### 不变量
+
+1. Forge 只删除带 Forge label 且不健康或被显式清理覆盖的容器。
+2. Forge 只删除以下数据库：本进程存活 guard 持有的；匹配 Forge per-test 模式且名称中的创建时间超过年龄阈值的；持有族构建锁时删除的模板——未发布的构建库，或名称超龄且无存活进程使用的已发布模板。
+3. 已发布模板从不改变，测试不会观察到未发布的模板。
+4. 任何一步崩溃留下的资源都会被规则 1 或 2 回收。
+
+### 取消点
+
+- 容器：创建后、启动前被取消，容器留在 created 状态；年轻时其他进程会等待并替它启动不了时（超出宽限）删除重建。
+- per-test 数据库：guard 在建库前就存在，取消在任何 await 处都会触发 drop 清理；进程被 kill 时由年龄回收兜底。
+- 模板：构建者在发布前任何一点死亡（取消、panic、kill），锁随连接释放，未发布的构建库由下一个构建者在锁内删除。
 
 ## 临时文件系统 fixture
 
@@ -50,118 +127,25 @@ db.close().await?;
 
 无默认 feature。
 
-- `containers`：启用共享容器状态机（fs2 文件锁、PID 登记、租约清理）。
-- `process`：启用真实子进程 guard 和 loopback 临时端口分配。
-- `redis` / `postgres` / `mysql`：启用对应数据服务的容器 helper，各自隐含 `containers`。
-- `smtp`：启用 Mailpit 容器、SMTP endpoint、消息清理和消息计数 API，隐含 `containers`。
-- `logs`：启用局部日志捕获，并显式启用所需的 `tracing/std`；独立消费时不依赖其他 crate 的 feature 合并。
+- `containers`：共享服务容器（bollard）与显式清理。
+- `redis` / `postgres` / `mysql`：对应服务与 per-test 资源，各自隐含 `containers`。
+- `smtp`：Mailpit 服务与 per-test mailbox，隐含 `containers`。
+- `process`：真实子进程 guard 和 loopback 临时端口分配。
+- `logs`：局部日志捕获，并显式启用所需的 `tracing/std`。
 
 ```toml
 [dev-dependencies]
-aster_forge_test = { git = "https://github.com/AsterCommunity/AsterForge", features = ["redis"] }
+aster_forge_test = { version = "=0.1.0-alpha.6", features = ["postgres", "mysql", "redis"] }
 ```
 
-## 最小示例
+### 显式清理
 
 ```rust
-use aster_forge_test::{redis::RedisTestContainer, suite::TestContainerSuite};
-use std::sync::OnceLock;
-
-fn test_suite() -> &'static TestContainerSuite {
-    static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
-    SUITE.get_or_init(|| TestContainerSuite::new("myproduct-cache"))
-}
-
-#[tokio::test]
-async fn works_against_real_redis() {
-    let container = RedisTestContainer::start(test_suite()).await;
-    let client = redis::Client::open(container.url()).unwrap();
-    // ... 用真实连接跑断言
-}
+// 删除本机所有 Forge 测试容器（共享服务与崩溃遗留的独占容器）。运行中的测试会失败，只在测试运行之间调用。
+aster_forge_test::remove_test_containers().await;
 ```
 
-PostgreSQL 测试应让 Forge 持有隔离库生命周期，产品只运行自己的 migration 和 seed：
-
-```rust
-let postgres = PostgresTestContainer::start(test_suite()).await;
-let database = postgres.create_database("myproduct_case_123").await;
-let connection = database.connect().await;
-// ... product migration and assertions
-connection.close().await.unwrap();
-database.cleanup().await;
-```
-
-需要复用已经完成 migration/seed 的模板库时，模板内容仍由产品负责，Forge 只负责安全建库、登记和清理：
-
-```rust
-let database = postgres
-    .create_database_from_template("myproduct_case_456", "myproduct_template")
-    .await;
-```
-
-跨进程复用 migration template 时，PostgreSQL 和 MySQL 都提供
-`ensure_schema_template(spec, initialize)`。Forge 持有跨进程锁，比较 container identity、
-迁移指纹与 producer version，在五秒总预算内执行连接、查询与关闭探活，清理旧库/中断构建遗留库，再建库并原子
-发布 fixture 状态。产品只提供 `SchemaFixtureSpec` 和运行 migration/seed 的回调：
-
-```rust
-use aster_forge_test::fixture::SchemaFixtureSpec;
-
-let template = container.ensure_schema_template(
-    SchemaFixtureSpec {
-        fixture: "migration-template",
-        resource: "myproduct_template", // 产品决定资源名；同一 fixture 的调用方须共享此契约
-        fingerprint: env!("ASTER_TEST_SCHEMA_FINGERPRINT"),
-        producer_version: env!("CARGO_PKG_VERSION"),
-    },
-    |db| async move {
-        product_migrations(&db).await;
-        product_seed(&db).await;
-    },
-).await;
-```
-
-回调创建的连接须在返回前关闭；Forge 关闭传入的 connection。PostgreSQL 使用
-`create_database_from_template` 创建独立测试库；MySQL 可用返回的模板库加载产品所需的
-schema snapshot，账号授权和 seed 选择仍归产品。指纹哈希哪些迁移源由产品的 build.rs
-决定；迁移内容变化必须改变 fingerprint，模板生成机制变化必须改变 producer version。
-
-非数据库 fixture 可使用 `fixture::ensure_template_locked`，通过
-`TemplateFixtureSpec` / `TemplateFixtureActions` 注入 probe/build/cleanup。文件锁通过 blocking pool 单次非阻塞尝试获取，争用时异步等待重试，避免等待者占满
-线程池并阻止持锁构建执行文件操作。状态损坏仍 fail-fast；
-构建 panic/取消时不发布状态，下一次调用先清理确定名称的未完成资源。
-
-## 容器复用与隔离
-
-- 容器命名：`aster-test-{suite}-{instance}-{service}`。`instance` 是当前 checkout 路径的 hash，所以同一机器上多个 worktree 各自持有独立容器，互不干扰。
-- `ReuseDirective::Always`：同一 checkout 的多次测试运行复用同一容器。**容器数据在运行之间保留**，测试 key / 数据库名必须带进程唯一前缀（例如 pid + 自增计数）。
-- 容器镜像 tag 固定（redis:7-alpine、postgres:16、mysql:8.4），升级 tag 是有意识的变更。
-- PostgreSQL helper 显式为容器配置 1 GiB `/dev/shm`，避免 GitHub-hosted Docker 的 64 MiB 默认值在长时间并行数据库测试中耗尽 dynamic shared memory。
-- MySQL helper 会在每次启动或复用时配置足够大的 `table_definition_cache`，避免大型测试二进制并行创建隔离 schema 时耗尽 prepared statement 的自动 reprepare 次数。
-- MySQL helper 同时配置 `max_connections`，覆盖 nextest process-per-test 下每个测试进程的 writer/reader pool；这两个值都属于 endpoint identity，配置契约变化会强制重新探测并更新 reusable container。
-
-## 状态机与错误边界
-
-`state` 模块在 Unix 的 `std::env::temp_dir()/aster-testcontainers-{euid}-{suite}/` 下维护 per-service 的状态文件，其中 `euid` 为有效用户 ID；非 Unix 平台仍使用 `std::env::temp_dir()/aster-testcontainers-{suite}/`：
-
-- `ContainerStateLock`：fs2 独占文件锁，保护 read-modify-write 周期。
-- `SharedContainerState`：登记存活测试进程 PID 和它们创建的资源名（如 per-test 数据库）。
-- `SharedContainerEndpoint`：保存 reusable container 最近一次通过探针的 image/container identity 与 host port；新测试进程先直接探测该 endpoint，失效时才重新走 Docker attach/start。
-- `ContainerLease`：Drop 时 prune 已退出进程的条目。测试进程异常退出时，下一次运行的 `start()` 也会 prune，孤儿资源最终会被回收。
-- nextest 子进程按 `NEXTEST_RUN_ID` 登记 execution ownership。PostgreSQL 在同一 run 内滚动回收已退出进程的隔离库，保留仍存活进程和 suite-scoped template；MySQL 继续延迟保留同一 run 的资源，避免建 schema 时持续 drop 前序 schema，并在下一次 run 统一回收。
-- `SuiteFixtureLock` / `SuiteFixtureState`：用于跨 nextest 进程复用产品拥有的迁移 template 或 schema snapshot。它保存 fixture/backend identity、container identity、migration/schema fingerprint、resource 和 producer version，并以临时文件 + rename 发布完整状态；产品在持锁期间验证或重建 fixture。
-- fixture lock/state 文件与容器状态一样包含 checkout instance hash；并行 worktree 不会争抢或覆盖彼此的 template metadata。
-- PostgreSQL / MySQL 孤儿库在删除前会转记到当前测试进程；即使回收过程再次中断，下一次运行仍能继续清理。产品完成整批 MySQL 清理后调用 `forget_resources()` 一次性解除登记。
-- 共享容器的 `start()` 只在真实服务探针通过后返回：PostgreSQL/MySQL 使用数据库连接，Redis 在复用已停止容器时有界等待 Docker 发布 host port，随后完成认证并执行 `PING`，Mailpit 同时检查 SMTP 与 HTTP API；不把镜像日志文案或仅建立 TCP 连接当作 readiness 契约。
-
-边界说明：
-
-- 状态文件损坏或锁失败会直接 panic。这是测试设施，不是生产服务。
-- 非 Unix 平台没有 `kill -0`，保守地假设进程存活，即孤儿资源不会被清理（功能正确，只是清理变懒）。
-- `PostgresTestContainer::create_database()` / `create_database_from_template()` 返回 `PostgresTestDatabase`，统一负责安全建库、连接重试、孤儿库清理和显式销毁。产品侧只负责数据库名称、模板内容、migration 与 seed 数据。
-- `remember_shared_resource()` / `forget_shared_resource()` 用于登记或移除 suite-scoped 的产品 fixture。它们不会随 producer PID 退出而进入 stale cleanup；产品必须以 fingerprint 驱动的协议显式清理 superseded resource。
-- MySQL helper 当前只提供 root 连接 URL；涉及产品用户授权时仍由产品测试 harness 负责，避免 Forge 猜测产品账号模型。
-- `SmtpTestContainer` 封装 Mailpit 的 SMTP/API 端口和消息 API。`start()` 会同时等待 SMTP 和 HTTP API ready，返回后可以直接调用 `clear_messages()` / `message_count()`；产品测试只负责邮件业务配置与投递断言，不重复拼 Mailpit URL、启动重试或解析其 JSON。
+旧版本按 checkout hash 命名、没有 Forge label 的容器（`aster-test-<suite>-<hash>-<service>`）不会被它删除，升级后可一次性执行 `docker rm -f $(docker ps -aq --filter name=aster-test-)`。
 
 ## 真实子进程
 
@@ -182,16 +166,19 @@ process.assert_running();
 
 ## 测试要求
 
-- crate 自身的单元测试覆盖状态机（注册、prune、锁文件 JSON round-trip、lease 清理）和 `wait_until`。
+- crate 自身对真实 Docker 测试（Linux CI 上 `cargo test -p aster_forge_test --all-features`，MySQL 只在 CI 跑）：
+  - 容器：健康容器被复用；停止、删除、错误配置、端口未发布、无响应各自被重建且旧容器消失；仍在启动的年轻容器被等待；超出宽限、从未启动的容器被替换；无 Forge label 的同名容器从不被触碰；显式清理只删 Forge label 容器；四个进程并发 ensure 同一服务最终只有一个容器。
+  - 数据库：显式 cleanup、drop、panic 中的测试、current-thread runtime 内 drop 都删除数据库；年龄回收只删超龄的 Forge 名称（新的、其他前缀、产品名称都保留），阈值两侧边界由单元测试覆盖。
+  - 模板：只构建一次、发布后不可连接且克隆可写互不影响；两个构建者并发时第二个在服务器锁上等待（由 pause point 和 `pg_locks` / `performance_schema.metadata_locks` 确定性观察）再直接使用；构建进程被 SIGKILL（PostgreSQL）或构建 future 被取消后，下一个构建者重建；指纹变化时：超龄且无人使用的旧模板被清理，年轻的和被存活进程持有使用锁的保留，未发布的构建库（无注释/标记）不论年龄被清理；MySQL 克隆保留外键、FULLTEXT 索引和数据行，不复制就绪标记。
+  - Redis：命名空间隔离 key 和 pub/sub，cleanup 只删自己的 key（跨多页 SCAN），drop 在 current-thread runtime 内完成；服务端内存策略；独占容器 stop/restart 后端点不变。
+  - Mailpit：mailbox 只计数、只清理自己的邮件。
 - 消费方 crate 负责自己服务语义的集成测试，参考 `aster_forge_cache/tests/redis_container.rs`。
 
 ## 参考项目
 
-- AsterDrive：`tests/common` 是这套机制的原始实现来源。
-- AsterYggdrasil：同样形态的共享容器状态机，验证了抽象可以跨产品复用。
+- AsterDrive：`tests/common` 中的模板与 `SuiteFixtureLock` 是模板机制的来源，迁移后由本 crate 提供。
+- AsterYggdrasil：进程内模板缓存在 nextest 下失效，迁移后获得跨进程模板。
 
-## 本地状态与日志测试支持
-
-Unix 容器状态目录包含 effective UID，并验证目录所有者与其他用户写权限。锁文件通过目录句柄相对打开，不跟随符号链接、不截断；状态以唯一 `0600` 临时文件原子替换，读取有 16 MiB 上限。拒绝 unsafe 目录/文件，不自动 chmod、删除或迁移旧状态；旧共享测试容器数据由测试所有者按保留策略处理。
+## 日志测试支持
 
 `logs` feature 提供 `logs::CapturedLogs`：`capture` 捕获同步调用，`capture_future` 为异步 future 的每次 poll 安装局部 subscriber，`text` 读取结果，不设置全局 subscriber。用于真实日志的脱敏、控制字符与记录边界回归测试。

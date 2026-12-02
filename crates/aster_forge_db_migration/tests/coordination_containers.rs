@@ -1,33 +1,23 @@
 //! Migration-lock coordination contracts against real `MySQL` and Postgres containers:
 //! same-namespace serialization, release on callback error, timeout behavior, and
 //! idempotent index helpers.
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use aster_forge_db_migration::{
     MigrationLockOptions, drop_index_if_exists, rename_mysql_index_if_exists, with_migration_lock,
 };
-use aster_forge_test::mysql::MysqlTestContainer;
-use aster_forge_test::postgres::PostgresTestContainer;
-use aster_forge_test::suite::TestContainerSuite;
 use sea_orm_migration::sea_orm::{
-    ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, Statement,
+    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement,
 };
 use tokio::sync::{Barrier, Notify};
 
-fn test_suite() -> &'static TestContainerSuite {
-    static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
-    SUITE.get_or_init(|| TestContainerSuite::new("aster-forge-db-migration"))
-}
-
-fn unique_database_name(prefix: &str) -> String {
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    format!(
-        "{prefix}_{}_{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    )
+/// Lock namespaces are server-wide (`GET_LOCK` names, `PostgreSQL` advisory keys), and the
+/// test server is shared by every test process, so each namespace is scoped to the test's own
+/// database (well within the 64-byte `MySQL` limit).
+fn scoped(database: &str, namespace: &str) -> String {
+    format!("{database}:{namespace}")
 }
 
 fn update_max(max_active: &AtomicUsize, active: usize) {
@@ -302,20 +292,20 @@ async fn assert_mysql_index_helpers_are_idempotent(database: &DatabaseConnection
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_serializes_migrations_and_releases_after_error() {
-    let container = PostgresTestContainer::start(test_suite()).await;
-    let test_database = container
-        .create_database(&unique_database_name("forge_migration_pg"))
-        .await;
+    let container = aster_forge_test::postgres().await;
+    let test_database = container.database().await;
     let database = test_database.connect().await;
 
-    assert_same_namespace_serializes(&database, "forge:postgres:migration-lock").await;
+    assert_same_namespace_serializes(&database, &scoped(test_database.name(), "migration-lock"))
+        .await;
     assert_different_namespaces_can_overlap(
         &database,
-        "forge:postgres:independent-a",
-        "forge:postgres:independent-b",
+        &scoped(test_database.name(), "independent-a"),
+        &scoped(test_database.name(), "independent-b"),
     )
     .await;
-    assert_callback_error_releases_lock(&database, "forge:postgres:error-release").await;
+    assert_callback_error_releases_lock(&database, &scoped(test_database.name(), "error-release"))
+        .await;
 
     database.close().await.unwrap();
     test_database.cleanup().await;
@@ -323,51 +313,44 @@ async fn postgres_serializes_migrations_and_releases_after_error() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_serializes_migrations_and_releases_after_error() {
-    let container = MysqlTestContainer::start(test_suite()).await;
-    let database_name = unique_database_name("forge_migration_mysql");
-    container.remember_resource(&database_name);
-    let root = Database::connect(container.root_url()).await.unwrap();
-    root.execute_unprepared(&format!("CREATE DATABASE `{database_name}`"))
-        .await
-        .unwrap();
-    let database = Database::connect(container.database_url(&database_name))
-        .await
-        .unwrap();
+    let container = aster_forge_test::mysql().await;
+    let test_database = container.database().await;
+    let database = test_database.connect().await;
 
-    assert_same_namespace_serializes(&database, "forge:mysql:migration-lock").await;
+    assert_same_namespace_serializes(&database, &scoped(test_database.name(), "migration-lock"))
+        .await;
     assert_different_namespaces_can_overlap(
         &database,
-        "forge:mysql:independent-a",
-        "forge:mysql:independent-b",
+        &scoped(test_database.name(), "independent-a"),
+        &scoped(test_database.name(), "independent-b"),
     )
     .await;
-    assert_mysql_lock_timeout(&database, "forge:mysql:timeout").await;
-    assert_mysql_callback_uses_lock_owning_session(&database, "forge:mysql:session").await;
-    assert_mysql_ddl_is_not_rolled_back(&database, "forge:mysql:ddl").await;
-    assert_callback_error_releases_lock(&database, "forge:mysql:error-release").await;
+    assert_mysql_lock_timeout(&database, &scoped(test_database.name(), "timeout")).await;
+    assert_mysql_callback_uses_lock_owning_session(
+        &database,
+        &scoped(test_database.name(), "session"),
+    )
+    .await;
+    assert_mysql_ddl_is_not_rolled_back(&database, &scoped(test_database.name(), "ddl")).await;
+    assert_callback_error_releases_lock(&database, &scoped(test_database.name(), "error-release"))
+        .await;
     assert_mysql_index_helpers_are_idempotent(&database).await;
 
     database.close().await.unwrap();
-    root.execute_unprepared(&format!("DROP DATABASE `{database_name}`"))
-        .await
-        .unwrap();
-    root.close().await.unwrap();
-    container.forget_resource(&database_name);
+    test_database.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_waiting_migrator_does_not_block_concurrent_index_and_cancellation_releases_lock()
 {
-    let container = PostgresTestContainer::start(test_suite()).await;
-    let test_database = container
-        .create_database(&unique_database_name("forge_migration_concurrent"))
-        .await;
+    let container = aster_forge_test::postgres().await;
+    let test_database = container.database().await;
     let database = test_database.connect().await;
     database
         .execute_unprepared("CREATE TABLE samples (value BIGINT)")
         .await
         .unwrap();
-    let options = MigrationLockOptions::new("forge:postgres:concurrent-index")
+    let options = MigrationLockOptions::new(scoped(test_database.name(), "concurrent-index"))
         .with_postgres_transaction(false);
     let entered = Arc::new(Notify::new());
     let build = Arc::new(Notify::new());
@@ -463,10 +446,8 @@ async fn postgres_waiting_migrator_does_not_block_concurrent_index_and_cancellat
 
 #[tokio::test]
 async fn postgres_extension_and_index_names_remain_data() {
-    let container = PostgresTestContainer::start(test_suite()).await;
-    let fixture = container
-        .create_database(&unique_database_name("identifier"))
-        .await;
+    let container = aster_forge_test::postgres().await;
+    let fixture = container.database().await;
     let db = fixture.connect().await;
     db.execute_unprepared("CREATE TABLE sentinel (id BIGINT)")
         .await

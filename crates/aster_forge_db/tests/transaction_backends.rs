@@ -3,7 +3,7 @@
 //! `SQLite` semantics are covered by the crate's unit tests; these tests prove
 //! the `PostgreSQL`/`MySQL` paths against real servers.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use aster_forge_db::lock::LockingSelect;
 use aster_forge_db::transaction::test_support::fail_commit;
@@ -11,9 +11,6 @@ use aster_forge_db::transaction::{
     TransactionEffects, TransactionOutcome, with_effects, with_read_snapshot, with_transaction,
 };
 use aster_forge_db::{DatabaseConfig, DatabaseErrorKind, DbError, connect};
-use aster_forge_test::{
-    mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
-};
 use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, Statement};
 use tokio::sync::{Barrier, Notify};
 
@@ -50,11 +47,6 @@ mod lock_row {
     pub enum Relation {}
 
     impl ActiveModelBehavior for ActiveModel {}
-}
-
-fn test_suite() -> &'static TestContainerSuite {
-    static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
-    SUITE.get_or_init(|| TestContainerSuite::new("asterforge-db-transactions"))
 }
 
 async fn pool(url: &str) -> DatabaseConnection {
@@ -193,8 +185,8 @@ async fn assert_locked_reads_serialize(db: &DatabaseConnection, set_short_timeou
 
 #[tokio::test]
 async fn postgres_read_snapshot_and_row_locks() {
-    let container = PostgresTestContainer::start(test_suite()).await;
-    let database = container.create_database("forge_transactions").await;
+    let container = aster_forge_test::postgres().await;
+    let database = container.database().await;
     let db = pool(database.url()).await;
     seed(&db).await;
 
@@ -210,10 +202,9 @@ async fn postgres_read_snapshot_and_row_locks() {
 
 #[tokio::test]
 async fn mysql_read_snapshot_and_row_locks() {
-    let container = MysqlTestContainer::start(test_suite()).await;
-    let name = format!("forge_transactions_{}", std::process::id());
-    container.create_shared_database(&name).await;
-    let db = pool(&container.database_url(&name)).await;
+    let container = aster_forge_test::mysql().await;
+    let database = container.database().await;
+    let db = pool(database.url()).await;
     seed(&db).await;
 
     assert_snapshot_isolation(&db).await;
@@ -222,7 +213,7 @@ async fn mysql_read_snapshot_and_row_locks() {
     assert_commit_failure_injection_is_unsupported(&db).await;
 
     db.close().await.expect("pool should close");
-    container.drop_shared_database(&name).await;
+    database.cleanup().await;
 }
 
 /// `PostgreSQL` rejects the COMMIT through the deferred foreign key; the write
@@ -349,8 +340,8 @@ impl TransactionEffects for Signal {
 /// outcome.
 #[tokio::test]
 async fn postgres_serialization_failure_at_commit_is_a_known_rollback() {
-    let container = PostgresTestContainer::start(test_suite()).await;
-    let database = container.create_database("forge_commit_outcome").await;
+    let container = aster_forge_test::postgres().await;
+    let database = container.database().await;
     let db = pool(database.url()).await;
     seed(&db).await;
 

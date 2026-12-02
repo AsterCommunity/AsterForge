@@ -5,35 +5,17 @@
 //! `WRONGTYPE` reply is a command error that must not degrade the backend.
 
 use aster_forge_cache::{CacheBackend, RedisCache};
-use aster_forge_test::{
-    redis::{AuthenticatedRedisTestContainer, RedisTestContainer},
-    suite::TestContainerSuite,
-};
+use aster_forge_test::redis::{AuthenticatedRedisTestContainer, RedisNamespace};
 use redis::AsyncCommands;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{OnceLock, atomic};
 
-fn test_suite() -> &'static TestContainerSuite {
-    static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
-    SUITE.get_or_init(|| TestContainerSuite::new("asterforge-cache"))
-}
-
-/// The shared container keeps data across runs, so keys must be unique per test process.
-fn unique_key(name: &str) -> String {
-    static COUNTER: atomic::AtomicUsize = AtomicUsize::new(0);
-    format!(
-        "asterforge-cache-it:{}:{}:{name}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::SeqCst)
-    )
-}
-
-async fn redis_cache() -> (RedisTestContainer, RedisCache) {
-    let container = RedisTestContainer::start(test_suite()).await;
-    let cache = RedisCache::new(container.url(), 60)
+/// A per-test namespace on the shared Redis server and a cache connected to it. Every key the
+/// test writes comes from the namespace, which deletes them when it is dropped.
+async fn redis_cache() -> (RedisNamespace, RedisCache) {
+    let namespace = aster_forge_test::redis().await.namespace();
+    let cache = RedisCache::new(namespace.url(), 60)
         .await
         .expect("Redis cache should connect to the test container");
-    (container, cache)
+    (namespace, cache)
 }
 
 #[tokio::test]
@@ -43,7 +25,7 @@ async fn raw_reserved_password_connects_and_round_trips_cache_data() {
     let cache = RedisCache::from_credentials(container.base_url(), None, Some(password), 60)
         .await
         .expect("raw Redis password should be encoded by Forge");
-    let key = unique_key("credentialed");
+    let key = "credentialed".to_owned();
 
     cache
         .set_bytes(&key, b"credentialed-value".to_vec(), Some(60))
@@ -67,8 +49,8 @@ async fn raw_reserved_password_connects_and_round_trips_cache_data() {
 
 #[tokio::test]
 async fn zero_ttl_set_expires_immediately_and_keeps_backend_healthy() {
-    let (_container, cache) = redis_cache().await;
-    let key = unique_key("zero-set");
+    let (namespace, cache) = redis_cache().await;
+    let key = namespace.key("zero-set");
 
     cache.set_bytes(&key, b"v1".to_vec(), Some(60)).await;
     assert_eq!(cache.get_bytes(&key).await, Some(b"v1".to_vec()));
@@ -88,8 +70,8 @@ async fn zero_ttl_set_expires_immediately_and_keeps_backend_healthy() {
 
 #[tokio::test]
 async fn zero_ttl_set_if_absent_reports_absence_without_retaining() {
-    let (_container, cache) = redis_cache().await;
-    let key = unique_key("zero-nx");
+    let (namespace, cache) = redis_cache().await;
+    let key = namespace.key("zero-nx");
 
     assert!(
         cache
@@ -118,11 +100,11 @@ async fn zero_ttl_set_if_absent_reports_absence_without_retaining() {
 
 #[tokio::test]
 async fn wrongtype_reply_is_a_single_operation_error_not_an_outage() {
-    let (container, cache) = redis_cache().await;
-    let list_key = unique_key("wrongtype");
-    let data_key = unique_key("wrongtype-data");
+    let (namespace, cache) = redis_cache().await;
+    let list_key = namespace.key("wrongtype");
+    let data_key = namespace.key("wrongtype-data");
 
-    let client = redis::Client::open(container.url()).expect("redis client should open");
+    let client = redis::Client::open(namespace.url()).expect("redis client should open");
     let mut conn = client
         .get_multiplexed_async_connection()
         .await
@@ -153,8 +135,8 @@ async fn wrongtype_reply_is_a_single_operation_error_not_an_outage() {
 
 #[tokio::test]
 async fn one_second_ttl_expires_on_the_server() {
-    let (_container, cache) = redis_cache().await;
-    let key = unique_key("ttl-boundary");
+    let (namespace, cache) = redis_cache().await;
+    let key = namespace.key("ttl-boundary");
 
     cache.set_bytes(&key, b"short".to_vec(), Some(1)).await;
     assert_eq!(cache.get_bytes(&key).await, Some(b"short".to_vec()));
@@ -165,8 +147,8 @@ async fn one_second_ttl_expires_on_the_server() {
 
 #[tokio::test]
 async fn invalidate_prefix_treats_glob_metacharacters_as_literal() {
-    let (_container, cache) = redis_cache().await;
-    let base = unique_key("glob");
+    let (namespace, cache) = redis_cache().await;
+    let base = namespace.key("glob");
     // `[ab]` is a glob character class: unescaped, the pattern would also match the
     // decoy keys and delete them while the literal-bracket target survives.
     let prefix = format!("{base}:[ab]");
@@ -192,11 +174,11 @@ mod increment_contract;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn redis_cache_satisfies_the_increment_contract() {
-    let container = RedisTestContainer::start(test_suite()).await;
-    let url = container.url().to_string();
+    let namespace = aster_forge_test::redis().await.namespace();
+    let url = namespace.url().to_string();
     let default_ttl_url = url.clone();
     increment_contract::run_all(
-        &unique_key("increment"),
+        &namespace.key("increment"),
         || {
             let url = url.clone();
             async move {
@@ -224,14 +206,14 @@ async fn redis_cache_satisfies_the_increment_contract() {
 /// replace it, and a counter that already existed without an expiry keeps having none.
 #[tokio::test]
 async fn increment_sets_the_server_ttl_only_on_create() {
-    let (container, cache) = redis_cache().await;
-    let client = redis::Client::open(container.url()).expect("redis client should open");
+    let (namespace, cache) = redis_cache().await;
+    let client = redis::Client::open(namespace.url()).expect("redis client should open");
     let mut conn = client
         .get_multiplexed_async_connection()
         .await
         .expect("redis connection should establish");
 
-    let key = unique_key("increment-ttl");
+    let key = namespace.key("increment-ttl");
     assert_eq!(cache.increment(&key, 1, Some(100)).await, Some(1));
     let created: i64 = conn.ttl(&key).await.expect("TTL");
     assert!((99..=100).contains(&created), "{created}");
@@ -239,7 +221,7 @@ async fn increment_sets_the_server_ttl_only_on_create() {
     let after: i64 = conn.ttl(&key).await.expect("TTL");
     assert!((99..=100).contains(&after), "{after}");
 
-    let persistent = unique_key("increment-persistent");
+    let persistent = namespace.key("increment-persistent");
     conn.set::<_, _, ()>(&persistent, "5")
         .await
         .expect("seed a counter without expiry");
@@ -247,7 +229,7 @@ async fn increment_sets_the_server_ttl_only_on_create() {
     let no_expiry: i64 = conn.ttl(&persistent).await.expect("TTL");
     assert_eq!(no_expiry, -1, "an existing key keeps its (absent) expiry");
 
-    let zero = unique_key("increment-zero-ttl");
+    let zero = namespace.key("increment-zero-ttl");
     assert_eq!(cache.increment(&zero, 3, Some(0)).await, Some(3));
     let exists: bool = conn.exists(&zero).await.expect("EXISTS");
     assert!(!exists, "a zero TTL retains nothing");
@@ -261,13 +243,13 @@ async fn increment_sets_the_server_ttl_only_on_create() {
 /// WRONGTYPE replies it does not open the fallback circuit or create a local counter.
 #[tokio::test]
 async fn increment_on_a_wrongtype_key_is_rejected_without_degrading() {
-    let (container, cache) = redis_cache().await;
-    let client = redis::Client::open(container.url()).expect("redis client should open");
+    let (namespace, cache) = redis_cache().await;
+    let client = redis::Client::open(namespace.url()).expect("redis client should open");
     let mut conn = client
         .get_multiplexed_async_connection()
         .await
         .expect("redis connection should establish");
-    let list_key = unique_key("increment-wrongtype");
+    let list_key = namespace.key("increment-wrongtype");
     conn.rpush::<_, _, ()>(&list_key, "item")
         .await
         .expect("seed a list key");

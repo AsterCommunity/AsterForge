@@ -1,136 +1,279 @@
-//! Shared Mailpit container for integration tests.
+//! Shared Mailpit SMTP service with per-test mailboxes.
+//!
+//! The Mailpit container is shared by every test process on the machine, so tests never clear or
+//! count the whole mailbox. Each test takes a [`Mailbox`]: a unique recipient domain, with message
+//! counts and deletion scoped to it through Mailpit's search API.
 
-use crate::state::{ContainerLease, ContainerStateLock};
-use crate::suite::TestContainerSuite;
-use crate::wait::wait_until;
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::time::Duration;
-use testcontainers::core::{ContainerAsync, IntoContainerPort};
-use testcontainers::{GenericImage, ImageExt, ReuseDirective, runners::AsyncRunner};
 
-/// Reusable Mailpit SMTP/API container.
-pub struct SmtpTestContainer {
-    smtp_address: SocketAddr,
-    api_base_url: String,
-    client: aster_forge_http::HttpClient,
-    _container: ContainerAsync<GenericImage>,
-    _lease: ContainerLease,
+use crate::docker::{ProbeFuture, ServiceCache, ServiceEndpoint, ServiceSpec};
+
+const SMTP_PORT: u16 = 1025;
+const API_PORT: u16 = 8025;
+/// Search and delete page size.
+const PAGE_SIZE: usize = 500;
+
+/// Container configuration of the shared Mailpit service.
+#[must_use]
+pub fn service_spec() -> ServiceSpec {
+    ServiceSpec {
+        service: "mailpit",
+        image: "axllent/mailpit",
+        tag: "v1.21.8",
+        // No count-based eviction, which would let other tests' traffic evict this test's mail;
+        // age-based retention bounds the store instead.
+        cmd: ["--max", "0", "--max-age", "6h"]
+            .map(str::to_owned)
+            .to_vec(),
+        env: Vec::new(),
+        ports: vec![SMTP_PORT, API_PORT],
+        shm_size: None,
+        probe,
+    }
 }
 
-impl SmtpTestContainer {
-    /// Starts or reuses a Mailpit container for the test suite.
-    ///
-    /// # Panics
-    ///
-    /// Panics when shared state, container startup, port discovery, SMTP readiness, or HTTP API
-    /// readiness fails.
-    pub async fn start(suite: &TestContainerSuite) -> Self {
-        let lock = ContainerStateLock::acquire(suite, "mailpit");
-        let mut state = lock.load();
-        let _ = state.prune_stale_before_current_execution();
-        state.register_current_process();
-        lock.save(&state);
-        let container = GenericImage::new("axllent/mailpit", "v1.21.8")
-            .with_exposed_port(IntoContainerPort::tcp(1025))
-            .with_exposed_port(IntoContainerPort::tcp(8025))
-            .with_container_name(suite.container_name("mailpit"))
-            .with_reuse(ReuseDirective::Always)
-            .start()
-            .await
-            .expect("failed to start Mailpit test container");
-        let smtp_port = container
-            .get_host_port_ipv4(IntoContainerPort::tcp(1025))
-            .await
-            .expect("Mailpit SMTP port should be exposed");
-        let api_port = container
-            .get_host_port_ipv4(IntoContainerPort::tcp(8025))
-            .await
-            .expect("Mailpit API port should be exposed");
-        let smtp_address = SocketAddr::from(([127, 0, 0, 1], smtp_port));
-        let smtp_ready = wait_until(
-            Duration::from_secs(90),
-            Duration::from_millis(250),
-            || async {
-                TcpStream::connect_timeout(&smtp_address, Duration::from_millis(500)).is_ok()
-            },
-        )
-        .await;
-        assert!(smtp_ready, "Mailpit SMTP endpoint did not become ready");
-
-        let api_base_url = format!("http://127.0.0.1:{api_port}");
-        let client = aster_forge_http::HttpClient::builder()
-            .build()
-            .expect("test HTTP client");
-        let api_ready = wait_until(
-            Duration::from_secs(90),
-            Duration::from_millis(250),
-            || async {
-                client
-                    .get(format!("{api_base_url}/api/v1/messages"))
-                    .send()
-                    .await
-                    .is_ok_and(|response| response.status().is_success())
-            },
-        )
-        .await;
-        assert!(api_ready, "Mailpit API endpoint did not become ready");
-        drop(lock);
-
-        Self {
-            smtp_address,
-            api_base_url,
-            client,
-            _container: container,
-            _lease: ContainerLease::new(suite.clone(), "mailpit"),
+fn probe(endpoint: ServiceEndpoint) -> ProbeFuture {
+    Box::pin(async move {
+        let smtp = SocketAddr::from(([127, 0, 0, 1], endpoint.port(SMTP_PORT)));
+        let smtp_ready =
+            tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(smtp))
+                .await
+                .is_ok_and(|connected| connected.is_ok());
+        if !smtp_ready {
+            return false;
         }
-    }
+        let Ok(client) = aster_forge_http::HttpClient::builder().build() else {
+            return false;
+        };
+        client
+            .get(format!(
+                "http://127.0.0.1:{}/api/v1/messages?limit=1",
+                endpoint.port(API_PORT)
+            ))
+            .send()
+            .await
+            .is_ok_and(|response| response.status().is_success())
+    })
+}
 
-    /// Returns the SMTP endpoint host and port.
+/// Handle to the machine-wide shared Mailpit service.
+#[derive(Clone, Debug)]
+pub struct MailpitService {
+    smtp_address: SocketAddr,
+    api_base_url: String,
+}
+
+/// Ensures the shared Mailpit container and returns its handle (cached per process while the
+/// container is unchanged).
+///
+/// # Panics
+///
+/// Panics when Docker or Mailpit is unusable.
+pub async fn mailpit() -> MailpitService {
+    static SERVICE: ServiceCache<MailpitService> = ServiceCache::new();
+    SERVICE
+        .get(&service_spec(), |endpoint| async move {
+            MailpitService {
+                smtp_address: SocketAddr::from(([127, 0, 0, 1], endpoint.port(SMTP_PORT))),
+                api_base_url: format!("http://127.0.0.1:{}", endpoint.port(API_PORT)),
+            }
+        })
+        .await
+}
+
+impl MailpitService {
+    /// SMTP endpoint (no authentication, no TLS).
     #[must_use]
     pub fn smtp_address(&self) -> SocketAddr {
         self.smtp_address
     }
 
-    /// Deletes all messages currently stored by Mailpit.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the HTTP request fails or Mailpit returns a non-success status.
-    pub async fn clear_messages(&self) {
-        let response = self
-            .client
-            .delete(format!("{}/api/v1/messages", self.api_base_url))
-            .send()
-            .await
-            .expect("failed to clear Mailpit messages");
-        assert!(
-            response.status().is_success(),
-            "Mailpit message cleanup failed with {}",
-            response.status()
-        );
+    /// Base URL of the Mailpit HTTP API.
+    #[must_use]
+    pub fn api_base_url(&self) -> &str {
+        &self.api_base_url
     }
 
-    /// Returns the number of messages currently stored by Mailpit.
+    /// A fresh mailbox for one test.
+    #[must_use]
+    pub fn mailbox(&self) -> Mailbox {
+        let random = uuid::Uuid::new_v4().simple().to_string();
+        Mailbox {
+            api_base_url: self.api_base_url.clone(),
+            domain: format!("t{}.test", &random[..16]),
+        }
+    }
+}
+
+/// A per-test recipient domain on the shared Mailpit server.
+///
+/// Send test mail to [`Self::address`] recipients; [`Self::message_count`] and
+/// [`Self::clear`] only see messages addressed to this domain.
+#[derive(Clone, Debug)]
+pub struct Mailbox {
+    api_base_url: String,
+    domain: String,
+}
+
+impl Mailbox {
+    /// The mailbox's recipient domain, `t<16 hex>.test`.
+    #[must_use]
+    pub fn domain(&self) -> &str {
+        &self.domain
+    }
+
+    /// A recipient address in this mailbox.
+    #[must_use]
+    pub fn address(&self, local_part: &str) -> String {
+        format!("{local_part}@{}", self.domain)
+    }
+
+    /// Number of messages addressed to this mailbox.
     ///
     /// # Panics
     ///
-    /// Panics when the HTTP request fails, the response is unsuccessful or invalid JSON, or the
-    /// response omits its numeric `total` field.
+    /// Panics when the Mailpit API fails or returns an unexpected body.
     pub async fn message_count(&self) -> u64 {
-        let response = self
-            .client
-            .get(format!("{}/api/v1/messages", self.api_base_url))
-            .send()
-            .await
-            .expect("failed to query Mailpit messages");
-        let status = response.status();
-        let body: serde_json::Value = response
-            .json()
-            .await
-            .expect("failed to decode Mailpit messages response");
-        assert!(status.is_success(), "Mailpit API failed: {body}");
-        body["total"]
-            .as_u64()
-            .expect("Mailpit response should include total")
+        u64::try_from(self.message_ids().await.len()).unwrap_or(u64::MAX)
+    }
+
+    /// Deletes the messages addressed to this mailbox.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the Mailpit API fails.
+    pub async fn clear(&self) {
+        // Collect every matching ID first, then delete in batches: deleting while paging by offset
+        // would skip messages. An empty ID list would delete the whole mailbox, so it is never sent.
+        let ids = self.message_ids().await;
+        for batch in ids.chunks(PAGE_SIZE) {
+            let response = client()
+                .delete(format!("{}/api/v1/messages", self.api_base_url))
+                .json(&serde_json::json!({ "IDs": batch }))
+                .send()
+                .await
+                .expect("failed to delete Mailpit messages");
+            assert!(
+                response.status().is_success(),
+                "Mailpit message deletion failed with {}",
+                response.status()
+            );
+        }
+    }
+
+    /// IDs of the messages with a recipient address in this mailbox's domain. Mailpit's search
+    /// matches substrings of the whole message (display names included), so its results are only
+    /// candidates, confirmed against the parsed recipient addresses. Pages advance by the
+    /// server's candidate count until every candidate was seen.
+    async fn message_ids(&self) -> Vec<String> {
+        self.message_ids_paged(PAGE_SIZE).await
+    }
+
+    async fn message_ids_paged(&self, page_size: usize) -> Vec<String> {
+        let suffix = format!("@{}", self.domain);
+        let mut ids = Vec::new();
+        let mut start = 0_u64;
+        loop {
+            let response = client()
+                .get(format!(
+                    "{}/api/v1/search?query=%22%40{}%22&start={start}&limit={page_size}",
+                    self.api_base_url, self.domain
+                ))
+                .send()
+                .await
+                .expect("failed to search Mailpit messages");
+            let status = response.status();
+            let body: serde_json::Value = response
+                .json()
+                .await
+                .expect("failed to decode Mailpit search response");
+            assert!(status.is_success(), "Mailpit search failed: {body}");
+            let messages = body["messages"]
+                .as_array()
+                .expect("Mailpit search response should list messages");
+            let candidates = body["messages_count"]
+                .as_u64()
+                .expect("Mailpit search response should include messages_count");
+            ids.extend(
+                messages
+                    .iter()
+                    .filter(|message| {
+                        ["To", "Cc", "Bcc"].iter().any(|field| {
+                            message[field].as_array().is_some_and(|recipients| {
+                                recipients.iter().any(|recipient| {
+                                    recipient["Address"].as_str().is_some_and(|address| {
+                                        address.to_ascii_lowercase().ends_with(&suffix)
+                                    })
+                                })
+                            })
+                        })
+                    })
+                    .filter_map(|message| message["ID"].as_str().map(str::to_owned)),
+            );
+            start += u64::try_from(messages.len()).unwrap_or(u64::MAX);
+            if messages.is_empty() || start >= candidates {
+                return ids;
+            }
+        }
+    }
+}
+
+fn client() -> aster_forge_http::HttpClient {
+    aster_forge_http::HttpClient::builder()
+        .build()
+        .expect("test HTTP client")
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    use super::*;
+
+    async fn send(smtp: SocketAddr, to: &str) {
+        let stream = tokio::net::TcpStream::connect(smtp).await.expect("SMTP");
+        let (read, mut write) = stream.into_split();
+        let mut lines = BufReader::new(read).lines();
+        for command in [
+            String::new(),
+            "EHLO forge.test".to_owned(),
+            "MAIL FROM:<sender@forge.test>".to_owned(),
+            format!("RCPT TO:<{to}>"),
+            "DATA".to_owned(),
+            format!("To: {to}\r\nSubject: page\r\n\r\nbody\r\n."),
+            "QUIT".to_owned(),
+        ] {
+            if !command.is_empty() {
+                write
+                    .write_all(format!("{command}\r\n").as_bytes())
+                    .await
+                    .expect("SMTP write");
+            }
+            // Read the (possibly multi-line) reply.
+            loop {
+                let line = lines.next_line().await.expect("reply").expect("open");
+                if line.as_bytes().get(3) != Some(&b'-') {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Counting and clearing walk every page of candidates, not just the first.
+    #[tokio::test]
+    async fn every_page_is_counted_and_cleared() {
+        let service = mailpit().await;
+        let mailbox = service.mailbox();
+        for index in 0..5 {
+            send(
+                service.smtp_address(),
+                &mailbox.address(&format!("user{index}")),
+            )
+            .await;
+        }
+        assert_eq!(mailbox.message_ids_paged(2).await.len(), 5);
+        mailbox.clear().await;
+        assert_eq!(mailbox.message_count().await, 0);
     }
 }

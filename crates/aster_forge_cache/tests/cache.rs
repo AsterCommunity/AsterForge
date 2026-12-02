@@ -8,8 +8,6 @@
 use aster_forge_cache::{CacheBackendFailurePolicy, create_cache_with_policy};
 use aster_forge_cache::{CacheConfig, CacheEndpoint, CacheExt, create_cache};
 #[cfg(feature = "redis")]
-use aster_forge_test::{redis::RedisTestContainer, suite::TestContainerSuite};
-#[cfg(feature = "redis")]
 use std::sync::Arc;
 #[cfg(feature = "redis")]
 use tokio::time::{Duration, Instant, sleep};
@@ -20,24 +18,6 @@ fn cache_config(backend: &str, default_ttl: u64) -> CacheConfig {
         endpoint: CacheEndpoint::default(),
         default_ttl,
     }
-}
-
-#[cfg(feature = "redis")]
-fn test_suite() -> &'static TestContainerSuite {
-    static SUITE: std::sync::OnceLock<TestContainerSuite> = std::sync::OnceLock::new();
-    SUITE.get_or_init(|| TestContainerSuite::new("asterforge-cache"))
-}
-
-/// The shared container keeps data across runs, so keys must be unique per test process.
-#[cfg(feature = "redis")]
-fn unique_key(name: &str) -> String {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    format!(
-        "asterforge-cache-test:{}:{}:{name}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::SeqCst)
-    )
 }
 
 #[cfg(feature = "redis")]
@@ -220,16 +200,16 @@ async fn test_redis_backend_with_invalid_url_can_return_the_construction_error()
 #[cfg(feature = "redis")]
 #[tokio::test]
 async fn test_redis_cache_round_trips_against_real_redis_container() {
-    let container = RedisTestContainer::start(test_suite()).await;
-    let cache = wait_for_redis_cache(container.url().to_string()).await;
+    let namespace = aster_forge_test::redis().await.namespace();
+    let cache = wait_for_redis_cache(namespace.url().to_string()).await;
 
     assert_eq!(cache.backend_name(), "redis");
     cache.health_check().await.unwrap();
 
-    let json_key = unique_key("json");
-    let bytes_key = unique_key("bytes");
-    let nonce_key = unique_key("nonce");
-    let prefix_base = unique_key("folder");
+    let json_key = namespace.key("json");
+    let bytes_key = namespace.key("bytes");
+    let nonce_key = namespace.key("nonce");
+    let prefix_base = namespace.key("folder");
 
     cache.set(&json_key, &vec!["alpha", "beta"], Some(60)).await;
     assert_eq!(

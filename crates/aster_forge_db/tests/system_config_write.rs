@@ -652,12 +652,8 @@ async fn real_backend_write_contract(db: &DatabaseConnection) {
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn postgres_preserves_encoded_writes_and_rolls_back_insert_and_update() {
-    use aster_forge_test::{postgres::PostgresTestContainer, suite::TestContainerSuite};
-    let suite = TestContainerSuite::new("asterforge-db-credentials");
-    let container = PostgresTestContainer::start(&suite).await;
-    let fixture = container
-        .create_database(&format!("config_{}", uuid::Uuid::new_v4().simple()))
-        .await;
+    let container = aster_forge_test::postgres().await;
+    let fixture = container.database().await;
     let db = fixture.connect().await;
     real_backend_write_contract(&db).await;
     db.close().await.unwrap();
@@ -667,21 +663,15 @@ async fn postgres_preserves_encoded_writes_and_rolls_back_insert_and_update() {
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn mysql_default_seeding_rejects_collation_alias_without_changing_the_row() {
-    use aster_forge_test::{mysql::MysqlTestContainer, suite::TestContainerSuite};
-
     static ALIAS_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[ConfigDefinition {
         key: "registered_key",
         category: "system",
         description: "registered metadata",
         ..ConfigDefinition::private_system()
     }]);
-    let suite = TestContainerSuite::new("asterforge-db-credentials");
-    let container = MysqlTestContainer::start(&suite).await;
-    let name = format!("config_{}", uuid::Uuid::new_v4().simple());
-    container.create_shared_database(&name).await;
-    let db = Database::connect(container.database_url(&name))
-        .await
-        .unwrap();
+    let container = aster_forge_test::mysql().await;
+    let database = container.database().await;
+    let db = Database::connect(database.url()).await.unwrap();
     create_table(&db).await;
     db.execute_unprepared(
         "ALTER TABLE aster_forge_system_config MODIFY COLUMN `key` VARCHAR(128)
@@ -723,21 +713,16 @@ async fn mysql_default_seeding_rejects_collation_alias_without_changing_the_row(
         );
     }
     db.close().await.unwrap();
-    container.drop_shared_database(&name).await;
+    database.cleanup().await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn mysql_preserves_encoded_writes_and_rolls_back_insert_and_update() {
-    use aster_forge_test::{mysql::MysqlTestContainer, suite::TestContainerSuite};
-    let suite = TestContainerSuite::new("asterforge-db-credentials");
-    let container = MysqlTestContainer::start(&suite).await;
-    let name = format!("config_{}", uuid::Uuid::new_v4().simple());
-    container.create_shared_database(&name).await;
-    let db = Database::connect(container.database_url(&name))
-        .await
-        .unwrap();
+    let container = aster_forge_test::mysql().await;
+    let database = container.database().await;
+    let db = Database::connect(database.url()).await.unwrap();
     real_backend_write_contract(&db).await;
     db.close().await.unwrap();
-    container.drop_shared_database(&name).await;
+    database.cleanup().await;
 }

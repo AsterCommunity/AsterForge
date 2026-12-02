@@ -1,14 +1,13 @@
 //! PostgreSQL and MySQL migration smoke tests used by the CI backend matrix.
+//!
+//! The databases come from Forge's shared test services: a migrated schema template is built
+//! once per migration set (under a server-side lock, shared by every test process), and each
+//! test gets its own database cloned from it, dropped when the guard goes out of scope.
 
-use std::time::Duration;
-
-use sea_orm::{Database, DatabaseConnection};
 use sea_orm_migration::prelude::SchemaManager;
-use testcontainers::{
-    GenericImage, ImageExt, ReuseDirective, core::IntoContainerPort, runners::AsyncRunner,
-};
 
 const TEST_DATABASE_BACKEND_ENV: &str = "ASTER_TEST_DATABASE_BACKEND";
+const TEMPLATE_PRODUCT: &str = "asterservice";
 const FOUNDATION_TABLES: [&str; 5] = [
     "aster_forge_runtime_leases",
     "aster_forge_scheduled_tasks",
@@ -17,101 +16,57 @@ const FOUNDATION_TABLES: [&str; 5] = [
     "aster_forge_audit_logs",
 ];
 
+/// Template fingerprint: a hash of the migration sources, computed by `build.rs`. Two projects
+/// share a template only when their migrations are byte-identical (then their schemas are too).
+fn schema_fingerprint() -> String {
+    env!("ASTER_TEST_SCHEMA_FINGERPRINT").to_owned()
+}
+
+async fn migrate(db: sea_orm::DatabaseConnection) {
+    {{crate_name}}_migration::run(&db)
+        .await
+        .expect("migrate the schema template");
+}
+
 #[tokio::test]
 async fn foundation_migration_runs_on_configured_backend() {
     let Ok(backend) = std::env::var(TEST_DATABASE_BACKEND_ENV) else {
         return;
     };
-
+    let fingerprint = schema_fingerprint();
+    let spec = aster_forge_test::TemplateSpec::new(TEMPLATE_PRODUCT, &fingerprint);
     match backend.as_str() {
-        "postgres" => exercise_postgres().await,
-        "mysql" => exercise_mysql().await,
+        "postgres" => {
+            let postgres = aster_forge_test::postgres().await;
+            let template = postgres.template(spec, migrate).await;
+            let database = postgres.database_from(&template).await;
+            exercise_migrated_database(&database.connect().await).await;
+            database.cleanup().await;
+        }
+        "mysql" => {
+            let mysql = aster_forge_test::mysql().await;
+            let template = mysql.template(spec, migrate).await;
+            let database = mysql.database_from(&template).await;
+            exercise_migrated_database(&database.connect().await).await;
+            database.cleanup().await;
+        }
         other => panic!("unsupported {TEST_DATABASE_BACKEND_ENV} value: {other}"),
     }
 }
 
-async fn exercise_postgres() {
-    let container = GenericImage::new("postgres", "16")
-        .with_exposed_port(5432.tcp())
-        .with_container_name("aster-service-actix-postgres-tests")
-        .with_reuse(ReuseDirective::Always)
-        .with_env_var("POSTGRES_USER", "postgres")
-        .with_env_var("POSTGRES_PASSWORD", "postgres")
-        .with_env_var("POSTGRES_DB", "aster_service")
-        .start()
-        .await
-        .expect("start PostgreSQL test container");
-    let port = container
-        .get_host_port_ipv4(5432.tcp())
-        .await
-        .expect("resolve PostgreSQL test port");
-    let database_url = format!("postgres://postgres:postgres@127.0.0.1:{port}/aster_service");
-
-    let db = wait_for_database(&database_url).await;
-    exercise_foundation_migration(&db).await;
-}
-
-async fn exercise_mysql() {
-    let container = GenericImage::new("mysql", "8.4")
-        .with_exposed_port(3306.tcp())
-        .with_container_name("aster-service-actix-mysql-tests")
-        .with_reuse(ReuseDirective::Always)
-        .with_env_var("MYSQL_DATABASE", "aster_service")
-        .with_env_var("MYSQL_USER", "aster")
-        .with_env_var("MYSQL_PASSWORD", "asterpass")
-        .with_env_var("MYSQL_ROOT_PASSWORD", "rootpass")
-        .start()
-        .await
-        .expect("start MySQL test container");
-    let port = container
-        .get_host_port_ipv4(3306.tcp())
-        .await
-        .expect("resolve MySQL test port");
-    let database_url = format!("mysql://aster:asterpass@127.0.0.1:{port}/aster_service");
-
-    let db = wait_for_database(&database_url).await;
-    exercise_foundation_migration(&db).await;
-}
-
-async fn wait_for_database(database_url: &str) -> DatabaseConnection {
-    let mut last_error = None;
-    let result = tokio::time::timeout(Duration::from_secs(90), async {
-        loop {
-            match Database::connect(database_url).await {
-                Ok(db) => break db,
-                Err(error) => {
-                    last_error = Some(error.to_string());
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
-            }
-        }
-    })
-    .await;
-
-    result.unwrap_or_else(|_| {
-        panic!(
-            "timed out waiting for database {database_url}: {}",
-            last_error.unwrap_or_else(|| "unknown connection error".to_string())
-        )
-    })
-}
-
-async fn exercise_foundation_migration(db: &DatabaseConnection) {
-    {{crate_name}}_migration::run(db)
-        .await
-        .expect("apply and verify migrations");
+async fn exercise_migrated_database(db: &sea_orm::DatabaseConnection) {
     let manager = SchemaManager::new(db);
-
     for table in FOUNDATION_TABLES {
         assert!(
             manager
                 .has_table(table)
                 .await
                 .expect("query migrated table"),
-            "expected {table} to be created"
+            "expected {table} in the cloned database"
         );
     }
+    // The clone carries the migration history: a startup finds nothing to do and verifies.
     {{crate_name}}_migration::run(db)
         .await
-        .expect("a second start is a no-op");
+        .expect("a cloned database is fully migrated");
 }

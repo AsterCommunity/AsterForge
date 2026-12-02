@@ -2,22 +2,11 @@
 //! ownership predicate (owner + claim timestamp, including timestamp
 //! precision) and handing the same firing to the next runtime.
 
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use aster_forge_db::scheduled_task::{Entity, ScheduledTaskDbStore};
 use aster_forge_db::{DatabaseConfig, connect};
 use aster_forge_tasks::{ScheduledTaskCatalogEntry, ScheduledTaskClaimRequest};
-use aster_forge_test::{
-    mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
-};
 use chrono::Utc;
 use sea_orm::{ConnectionTrait, DatabaseConnection, Schema};
-
-fn test_suite() -> &'static TestContainerSuite {
-    static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
-    SUITE.get_or_init(|| TestContainerSuite::new("asterforge-db-scheduled-tasks"))
-}
 
 async fn pool(url: &str) -> DatabaseConnection {
     connect(&DatabaseConfig {
@@ -96,8 +85,8 @@ async fn assert_unstarted_claim_is_released_to_the_next_runtime(db: &DatabaseCon
 
 #[tokio::test]
 async fn postgres_scheduled_task_claim_release() {
-    let container = PostgresTestContainer::start(test_suite()).await;
-    let database = container.create_database("forge_scheduled_tasks").await;
+    let container = aster_forge_test::postgres().await;
+    let database = container.database().await;
     let db = pool(database.url()).await;
     assert_unstarted_claim_is_released_to_the_next_runtime(&db).await;
     db.close().await.expect("pool should close");
@@ -106,26 +95,9 @@ async fn postgres_scheduled_task_claim_release() {
 
 #[tokio::test]
 async fn mysql_scheduled_task_claim_release() {
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    let container = MysqlTestContainer::start(test_suite()).await;
-    let name = format!(
-        "forge_scheduled_tasks_{}_{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    );
-    container.remember_resource(&name);
-    let root = sea_orm::Database::connect(container.root_url())
-        .await
-        .expect("mysql root");
-    root.execute_unprepared(&format!("CREATE DATABASE `{name}`"))
-        .await
-        .expect("create database");
-    let db = pool(&container.database_url(&name)).await;
+    let database = aster_forge_test::mysql().await.database().await;
+    let db = pool(database.url()).await;
     assert_unstarted_claim_is_released_to_the_next_runtime(&db).await;
     db.close().await.expect("pool should close");
-    root.execute_unprepared(&format!("DROP DATABASE IF EXISTS `{name}`"))
-        .await
-        .expect("drop database");
-    root.close().await.expect("close root");
-    container.forget_resource(&name);
+    database.cleanup().await;
 }

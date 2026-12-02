@@ -219,9 +219,7 @@ async fn runtime_reports_drain_failure_and_retains_records_before_database_close
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn postgres_audit_writer_contract() {
-    use aster_forge_test::{postgres::PostgresTestContainer, suite::TestContainerSuite};
-    let container =
-        PostgresTestContainer::start(&TestContainerSuite::new("asterforge-audit-writer")).await;
+    let container = aster_forge_test::postgres().await;
     for case in [
         "persistence",
         "failure",
@@ -233,9 +231,7 @@ async fn postgres_audit_writer_contract() {
         "timeout",
         "retry",
     ] {
-        let fixture = container
-            .create_database(&format!("audit_{}", uuid::Uuid::new_v4().simple()))
-            .await;
+        let fixture = container.database().await;
         let db = fixture.connect().await;
         schema(&db).await;
         match case {

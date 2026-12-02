@@ -1,8 +1,11 @@
 //! Shared integration-test infrastructure for Aster services.
 //!
-//! This crate packages the container machinery that Aster products previously duplicated in
-//! their `tests/common` modules: shared reusable containers serialized by filesystem locks,
-//! per-process resource registries with stale-process pruning, and readiness wait helpers.
+//! Backing services (`PostgreSQL`, `MySQL`, Redis, Mailpit) run as shared, ownerless containers:
+//! one per service configuration on a machine, created by whichever process gets there first
+//! (Docker name uniqueness arbitrates), health-checked before use and recreated when broken (see
+//! the `docker` module, feature `containers`). Tests take isolated per-test resources from them: databases and Redis
+//! namespaces owned by RAII guards, with leftovers reclaimed by age; and immutable,
+//! fingerprint-addressed schema templates built once under a database-server lock.
 //!
 //! Everything here is test support code. Failures panic with descriptive messages instead of
 //! returning recoverable errors, because a broken test environment should fail fast and loud.
@@ -12,19 +15,20 @@ pub mod logs;
 pub mod temp;
 
 #[cfg(feature = "containers")]
-pub mod fixture;
-#[cfg(feature = "containers")]
-pub mod state;
-#[cfg(feature = "containers")]
-pub mod suite;
+pub mod docker;
+#[cfg(any(feature = "database-core", feature = "redis-core"))]
+pub mod resource;
 #[cfg(feature = "containers")]
 pub mod wait;
 
-#[cfg(any(
-    any(feature = "mysql", feature = "mysql-native-tls"),
-    any(feature = "postgres", feature = "postgres-native-tls")
-))]
+#[cfg(feature = "database-core")]
 mod database;
+#[cfg(feature = "database-core")]
+mod inuse;
+#[cfg(feature = "database-core")]
+mod pause;
+#[cfg(feature = "database-core")]
+pub mod template;
 
 #[cfg(feature = "process")]
 pub mod process;
@@ -38,3 +42,16 @@ pub mod mysql;
 pub mod postgres;
 #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
 pub mod redis;
+
+#[cfg(feature = "containers")]
+pub use docker::remove_test_containers;
+#[cfg(any(feature = "mysql", feature = "mysql-native-tls"))]
+pub use mysql::mysql;
+#[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+pub use postgres::postgres;
+#[cfg(any(feature = "redis", feature = "redis-native-tls"))]
+pub use redis::redis;
+#[cfg(feature = "smtp")]
+pub use smtp::mailpit;
+#[cfg(feature = "database-core")]
+pub use template::TemplateSpec;

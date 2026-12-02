@@ -50,6 +50,11 @@ jobs:
         # docs.rs hosts the API reference; build it with the crate's
         # [package.metadata.docs.rs] features and deny rustdoc warnings.
         run: python3 scripts/ci/docs-rs-rustdoc.py --toolchain stable "$PACKAGE"
+      - name: Shared test services against Docker
+        # Container, database, template and Redis namespace contracts, including the
+        # MySQL ones that do not run locally.
+        if: inputs.package == 'aster_forge_test'
+        run: cargo +stable test --locked -p aster_forge_test --all-features -- --test-threads 4
       - name: Forge table migrations
         # The Forge entries of the table features (ForgeMigrator), the adoption
         # imports and the schema-equals-entity check sit behind features, so the

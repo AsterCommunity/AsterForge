@@ -1,6 +1,6 @@
 [package]
 name = "aster_forge_test"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ repository.workspace = true
 authors.workspace = true
 description = "Shared integration-test infrastructure for Aster services"
 readme = "README.md"
-keywords = ["testing", "integration-testing", "fixtures", "testcontainers"]
+keywords = ["testing", "integration-testing", "fixtures", "docker"]
 categories = ["development-tools"]
 publish = true
 
@@ -18,9 +18,15 @@ features = ["logs", "mysql", "postgres", "process", "redis", "smtp"]
 
 [features]
 default = []
-containers = ["dep:fs2", "dep:serde", "dep:serde_json", "dep:testcontainers", "dep:tokio"]
+containers = [
+    "dep:bollard",
+    "dep:futures",
+    "dep:tokio",
+    "dep:tracing",
+    "dep:uuid",
+]
 process = []
-smtp = ["dep:aster_forge_http", "aster_forge_http/json", "containers"]
+smtp = ["dep:aster_forge_http", "aster_forge_http/json", "containers", "dep:serde_json"]
 redis-core = ["containers", "dep:redis"]
 redis = ["redis-core", "redis/tokio-rustls-comp"]
 redis-native-tls = ["redis-core", "redis/tokio-native-tls-comp"]
@@ -34,17 +40,18 @@ logs = ["dep:tracing-subscriber", "dep:tracing"]
 [dependencies]
 aster_forge_http = { workspace = true, optional = true }
 aster_forge_utils = { workspace = true }
-fs2 = { workspace = true, optional = true }
-serde = { workspace = true, optional = true }
+bollard = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-testcontainers = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"], optional = true }
+uuid = { workspace = true, optional = true }
 redis = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, features = ["fmt"], optional = true }
 tracing = { workspace = true, features = ["std"], optional = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread"] }
 url.workspace = true
 
 [lints]
