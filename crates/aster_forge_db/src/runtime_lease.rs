@@ -66,13 +66,16 @@ impl ActiveModelBehavior for ActiveModel {}
 pub enum RuntimeLeaseStoreError {
     /// The database lacks part of the Forge-owned `aster_forge_runtime_leases` schema.
     ///
-    /// The table, or a column this store reads or writes, is missing. Either
-    /// the Forge migrations have not run on this database yet (the component
-    /// that owns the schema runs them), or the history is current and the table
-    /// was changed outside them. The store never falls back to another schema.
+    /// The table, or a column this store reads or writes, is missing as this
+    /// connection resolves it. Either the connection uses another database or
+    /// schema (search path) than the migrations, or the Forge migrations have
+    /// not run on this database yet (the component that owns the schema runs
+    /// them), or the history is current and the table was changed outside them.
+    /// The store never falls back to another schema.
     #[error(
-        "runtime lease schema is missing {0}; check the Forge migration history: if it is not \
-         current, run the Forge migrations; if it is, the table was changed outside them"
+        "runtime lease schema is missing {0}; check that this connection uses the database and \
+         schema (search path) the Forge migrations ran in, then the Forge migration history: if \
+         it is not current, run the Forge migrations; if it is, the table was changed outside them"
     )]
     SchemaOutdated(crate::SchemaGap),
     /// The lease's generation reached `i64::MAX`; acquiring it again would

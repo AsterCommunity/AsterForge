@@ -349,7 +349,9 @@ async fn table_exists<C: sea_orm::ConnectionTrait>(
             "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.tables \
              WHERE table_schema = DATABASE() AND table_name = ?"
         }
-        _ => "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+        // Resolved like the unqualified store SQL (`temp`, then `main`, then attached schemas);
+        // a table always has a column.
+        _ => "SELECT COUNT(*) FROM pragma_table_info(?)",
     };
     let count: i64 = db
         .query_one_raw(Statement::from_sql_and_values(backend, sql, [table.into()]))

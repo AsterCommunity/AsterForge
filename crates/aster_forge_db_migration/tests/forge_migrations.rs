@@ -159,10 +159,16 @@ async fn fresh_database(db: &DatabaseConnection) {
 }
 
 /// A history with an entry this release does not know: refused before anything runs, with the
-/// recovery advice, and the product migration is not applied.
+/// recovery advice. Every Forge entry is still pending, so a check moved after
+/// `ForgeMigrator::up` would show up as created Forge tables or new history rows.
 async fn unknown_history(db: &DatabaseConnection) {
     reset(db).await;
-    ForgeMigrator::up(db, None).await.expect("forge only");
+    db.execute_unprepared(&format!(
+        "CREATE TABLE {FORGE_MIGRATION_TABLE} (version VARCHAR(255) NOT NULL PRIMARY KEY, \
+         applied_at BIGINT NOT NULL)"
+    ))
+    .await
+    .expect("history table only");
     db.execute_unprepared(&format!(
         "INSERT INTO {FORGE_MIGRATION_TABLE} (version, applied_at) \
          VALUES ('m20991231_000999_from_the_future', 0)"
@@ -179,12 +185,19 @@ async fn unknown_history(db: &DatabaseConnection) {
     let message = error.to_string();
     assert!(message.contains("restore a backup"), "{message}");
     assert!(message.contains("supported release line"), "{message}");
-    assert!(
-        !SchemaManager::new(db)
-            .has_table("product_items")
-            .await
-            .expect("table check"),
-        "nothing ran"
+    for table in ["product_items", "aster_forge_runtime_leases"] {
+        assert!(
+            !SchemaManager::new(db)
+                .has_table(table)
+                .await
+                .expect("table check"),
+            "nothing ran: {table}"
+        );
+    }
+    assert_eq!(
+        history(db, FORGE_MIGRATION_TABLE).await,
+        ["m20991231_000999_from_the_future"],
+        "no Forge entry was recorded"
     );
     assert!(matches!(
         verify_forge_migrations_applied(db).await,

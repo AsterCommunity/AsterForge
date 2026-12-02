@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{
-    ConnectionTrait, DatabaseBackend, ExecResult, TransactionTrait, Value,
+    ConnectionTrait, DatabaseBackend, ExecResult, Statement, TransactionTrait, Value,
 };
 
 /// How the rows of one legacy table map into its `aster_forge_*` table.
@@ -349,11 +349,16 @@ impl LegacyImport {
             .map(|column| format!("s.{}", quote(backend, column)))
             .collect::<Vec<_>>()
             .join(", ");
+        let hint = if backend == DatabaseBackend::MySql {
+            keep_zero_ids_hint(&transaction).await?
+        } else {
+            String::new()
+        };
         let inserted = execute(
             &transaction,
             backend,
             &format!(
-                "INSERT INTO {target} ({column_list}) SELECT {source_columns} FROM {source} s \
+                "INSERT {hint}INTO {target} ({column_list}) SELECT {source_columns} FROM {source} s \
                  WHERE NOT EXISTS (SELECT 1 FROM {target} t WHERE {key_match})",
                 target = quote(backend, self.target),
                 source = quote(backend, &self.legacy_table),
@@ -449,10 +454,18 @@ impl LegacyImport {
         db: &C,
         backend: DatabaseBackend,
     ) -> Result<Vec<&'static str>, LegacyImportError> {
+        // `PostgreSQL` keeps quoted names case-sensitive: `"ACTION"` next to `action` is another
+        // column, which must count as unexpected. `MySQL` and `SQLite` compare names without case.
         let present: BTreeSet<String> = table_columns(db, backend, &self.legacy_table)
             .await?
             .into_iter()
-            .map(|column| column.to_ascii_lowercase())
+            .map(|column| {
+                if backend == DatabaseBackend::Postgres {
+                    column
+                } else {
+                    column.to_ascii_lowercase()
+                }
+            })
             .collect();
         let known: BTreeSet<&str> = self
             .columns
@@ -588,6 +601,34 @@ impl LegacyImport {
         <u64 as TryFrom<i64>>::try_from(count)
             .map_err(|_| DbErr::Custom(format!("negative row count {count}")))
     }
+}
+
+/// A `MySQL` optimizer hint that keeps stored `AUTO_INCREMENT` ids of `0` for one statement:
+/// the session's `sql_mode` plus `NO_AUTO_VALUE_ON_ZERO` (otherwise `MySQL` renumbers them).
+/// Statement-scoped, so the pooled connection's session is left as it was on every path.
+async fn keep_zero_ids_hint<C: ConnectionTrait>(db: &C) -> Result<String, DbErr> {
+    let mode: String = db
+        .query_one_raw(Statement::from_string(
+            DatabaseBackend::MySql,
+            "SELECT @@SESSION.sql_mode",
+        ))
+        .await?
+        .map(|row| row.try_get_by_index::<String>(0))
+        .transpose()?
+        .unwrap_or_default();
+    // Mode names are upper-case words; anything else would not be a valid hint literal.
+    if !mode
+        .bytes()
+        .all(|byte| byte.is_ascii_uppercase() || byte == b'_' || byte == b',')
+    {
+        return Err(DbErr::Custom(format!("unexpected MySQL sql_mode {mode:?}")));
+    }
+    let mode = if mode.is_empty() {
+        "NO_AUTO_VALUE_ON_ZERO".to_owned()
+    } else {
+        format!("{mode},NO_AUTO_VALUE_ON_ZERO")
+    };
+    Ok(format!("/*+ SET_VAR(sql_mode = '{mode}') */ "))
 }
 
 async fn execute<C: ConnectionTrait>(

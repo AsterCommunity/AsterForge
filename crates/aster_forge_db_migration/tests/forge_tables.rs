@@ -248,11 +248,21 @@ impl MigrationTrait for Adopt {
 
 /// A pause inside the migration lock, for [`concurrent_starts`]: the starter that applies
 /// [`GateMigration`] stops there, holding the lock, until the test releases it.
-#[derive(Default)]
 struct Gate {
     entered: std::sync::atomic::AtomicUsize,
     inside: tokio::sync::Notify,
-    release: tokio::sync::Notify,
+    /// Set once; releases every starter waiting in the gate, however many entered it.
+    release: tokio::sync::watch::Sender<bool>,
+}
+
+impl Gate {
+    fn new() -> Self {
+        Self {
+            entered: std::sync::atomic::AtomicUsize::new(0),
+            inside: tokio::sync::Notify::new(),
+            release: tokio::sync::watch::Sender::new(false),
+        }
+    }
 }
 
 static GATE: std::sync::Mutex<Option<std::sync::Arc<Gate>>> = std::sync::Mutex::new(None);
@@ -278,7 +288,11 @@ impl MigrationTrait for GateMigration {
             gate.entered
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             gate.inside.notify_one();
-            gate.release.notified().await;
+            let mut released = gate.release.subscribe();
+            released
+                .wait_for(|released| *released)
+                .await
+                .map_err(|error| DbErr::Custom(format!("gate dropped: {error}")))?;
         }
         Ok(())
     }
@@ -701,6 +715,23 @@ async fn stores_continue(db: &DatabaseConnection) {
     assert_eq!(count(db, "aster_forge_scheduled_tasks").await, 2);
 }
 
+/// The ids of `table`, in numeric order (`rows` orders by the text cast, which a locale may
+/// sort ignoring the minus sign).
+async fn audit_ids(db: &DatabaseConnection, table: &str) -> Vec<i64> {
+    let mut ids: Vec<i64> = rows(db, table, &["id"], "id")
+        .await
+        .into_iter()
+        .map(|row| {
+            row[0]
+                .as_deref()
+                .and_then(|id| id.parse().ok())
+                .expect("numeric id")
+        })
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
 async fn new_audit_id(db: &DatabaseConnection) -> i64 {
     AuditLogDbStore::new(db.clone())
         .create(AuditLogCreate {
@@ -737,8 +768,29 @@ async fn ids_below_one_restart_the_sequence(db: &DatabaseConnection) {
         PreAdoption::up(db, None)
             .await
             .expect("pre-adoption schema");
+        // A stored 0 survives only with `NO_AUTO_VALUE_ON_ZERO` on `MySQL`: a statement-scoped
+        // hint, so the pooled session is left as it was.
+        let mysql_hint = if db.get_database_backend() == DatabaseBackend::MySql {
+            let mode: String = db
+                .query_one_raw(Statement::from_string(
+                    DatabaseBackend::MySql,
+                    "SELECT @@SESSION.sql_mode",
+                ))
+                .await
+                .expect("sql_mode")
+                .and_then(|row| row.try_get_by_index::<String>(0).ok())
+                .unwrap_or_default();
+            let mode = if mode.is_empty() {
+                "NO_AUTO_VALUE_ON_ZERO".to_owned()
+            } else {
+                format!("{mode},NO_AUTO_VALUE_ON_ZERO")
+            };
+            Some(format!("INSERT /*+ SET_VAR(sql_mode = '{mode}') */ "))
+        } else {
+            None
+        };
         for &id in ids {
-            db.execute_raw(insert(
+            let mut seed = insert(
                 db.get_database_backend(),
                 "audit_logs",
                 MOVED[2].columns,
@@ -754,13 +806,21 @@ async fn ids_below_one_restart_the_sequence(db: &DatabaseConnection) {
                     Option::<String>::None.into(),
                     at(0).into(),
                 ]],
-            ))
-            .await
-            .expect("seed legacy audit row");
+            );
+            if let Some(hint) = &mysql_hint {
+                seed.sql = seed.sql.replacen("INSERT ", hint, 1);
+            }
+            db.execute_raw(seed).await.expect("seed legacy audit row");
         }
+        assert_eq!(audit_ids(db, "audit_logs").await, ids, "{ids:?} seeded");
         run_product_migrations::<Adopted>(db, &lock())
             .await
             .expect("import ids below one");
+        assert_eq!(
+            audit_ids(db, "aster_forge_audit_logs").await,
+            ids,
+            "{ids:?} imported unchanged"
+        );
         let next = new_audit_id(db).await;
         assert!(next >= 1, "{ids:?}: next id {next}");
         if db.get_database_backend() == DatabaseBackend::Postgres {
@@ -821,8 +881,44 @@ async fn upgrade_then_rerun(db: &DatabaseConnection) {
     stores_continue(db).await;
 }
 
-/// Checks that fail before anything changes: an unexpected legacy column, and a legacy row
-/// colliding on a unique key with a different Forge row. Fixing the cause and rerunning adopts.
+/// `PostgreSQL` keeps quoted names case-sensitive: a legacy `"ACTION"` next to `action` is
+/// another column, refused as unexpected; the source table and its rows are kept.
+async fn case_variant_column_is_refused(
+    db: &DatabaseConnection,
+    audit_before: &[Vec<Option<String>>],
+) {
+    if db.get_database_backend() != DatabaseBackend::Postgres {
+        return;
+    }
+    db.execute_unprepared("ALTER TABLE audit_logs ADD COLUMN \"ACTION\" VARCHAR(16)")
+        .await
+        .expect("case-variant column");
+    db.execute_unprepared("UPDATE audit_logs SET \"ACTION\" = 'kept'")
+        .await
+        .expect("case-variant data");
+    let error = run_product_migrations::<Adopted>(db, &lock())
+        .await
+        .expect_err("case-variant column");
+    assert!(error.to_string().contains("ACTION"), "{error}");
+    assert!(
+        has_table(db, "audit_logs").await,
+        "the source table is kept"
+    );
+    assert_eq!(
+        rows(db, "audit_logs", MOVED[2].columns, "id").await,
+        audit_before
+    );
+    db.execute_unprepared("ALTER TABLE audit_logs DROP COLUMN \"ACTION\"")
+        .await
+        .expect("drop case-variant column");
+}
+
+/// Checks that fail before the failing import changes anything: an unexpected legacy column
+/// (on `PostgreSQL` also one differing from an expected column only in case), and a legacy row
+/// colliding on a unique key with a different Forge row. The failing import keeps its source
+/// table and rows; imports that finished before it stay done where the backend committed them
+/// (`MySQL`, whose DDL is not transactional) and are rolled back with the run elsewhere. Fixing
+/// the cause and rerunning adopts.
 async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     reset(db).await;
     PreAdoption::up(db, None)
@@ -859,6 +955,8 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
         .await
         .expect("drop extra column");
 
+    case_variant_column_is_refused(db, &audit_before).await;
+
     // A different Forge row already holds a legacy row's unique key.
     if !has_table(db, "aster_forge_system_config").await {
         ForgeMigrator::up(db, None).await.expect("forge tables");
@@ -889,6 +987,15 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
         rows(db, "system_config", MOVED[3].columns, "id").await,
         config_before
     );
+    let audit_imported = history(db, "seaql_migrations")
+        .await
+        .contains(&"m20261202_000004_import_audit_logs".to_owned());
+    assert_eq!(
+        audit_imported,
+        db.get_database_backend() == DatabaseBackend::MySql,
+        "the earlier audit import stays done only where it was committed"
+    );
+    assert_eq!(has_table(db, "audit_logs").await, !audit_imported);
     assert_eq!(count(db, "aster_forge_system_config").await, 1);
     db.execute_unprepared("DELETE FROM aster_forge_system_config WHERE id = 900")
         .await
@@ -984,10 +1091,73 @@ async fn interrupted_import_resumes(db: &DatabaseConnection) {
     );
 }
 
+/// Waits until a second session is observed waiting for the migration lock that the first
+/// starter holds: on `PostgreSQL` a session that ran `pg_try_advisory_lock` after `since` (a
+/// server timestamp) without holding an advisory lock; on `MySQL` a pending `GET_LOCK` on the
+/// namespace. `SQLite` has no observable lock wait (the second starter blocks in
+/// `BEGIN IMMEDIATE`), so there it only checks that the second starter has not finished after a
+/// bounded window; the gate count below still fails if the lock lets it through.
+async fn wait_until_contending(
+    db: &DatabaseConnection,
+    lock: &MigrationLockOptions,
+    since: &str,
+    second: &tokio::task::JoinHandle<Result<(), ForgeMigrationsError>>,
+) {
+    let backend = db.get_database_backend();
+    let probe = match backend {
+        DatabaseBackend::Postgres => Statement::from_sql_and_values(
+            backend,
+            "SELECT CAST(COUNT(*) AS BIGINT) FROM pg_stat_activity a \
+             WHERE a.datname = current_database() AND a.pid <> pg_backend_pid() \
+             AND a.query LIKE 'SELECT pg_try_advisory_lock%' \
+             AND a.state_change > CAST($1 AS timestamptz) \
+             AND NOT EXISTS (SELECT 1 FROM pg_locks l \
+             WHERE l.pid = a.pid AND l.locktype = 'advisory' AND l.granted)",
+            [since.into()],
+        ),
+        DatabaseBackend::MySql => Statement::from_sql_and_values(
+            backend,
+            "SELECT CAST(COUNT(*) AS SIGNED) FROM performance_schema.metadata_locks \
+             WHERE object_type = 'USER LEVEL LOCK' AND object_name = ? \
+             AND lock_status = 'PENDING'",
+            [lock.namespace().into()],
+        ),
+        _ => {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            assert!(
+                !second.is_finished(),
+                "the second starter finished while the first held the lock"
+            );
+            return;
+        }
+    };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_mins(1);
+    loop {
+        let waiting: i64 = db
+            .query_one_raw(probe.clone())
+            .await
+            .expect("lock probe")
+            .and_then(|row| row.try_get_by_index::<i64>(0).ok())
+            .unwrap_or(0);
+        if waiting > 0 {
+            return;
+        }
+        assert!(
+            !second.is_finished(),
+            "the second starter finished without waiting for the lock"
+        );
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the second starter never waited for the migration lock"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 /// Two instances start on an upgraded database while one of them holds the migration lock:
-/// the first stops inside the lock (in [`GateMigration`]) before the second starts, so the
-/// second always contends for the lock. Both succeed, the gate runs once (the second starter
-/// found it applied), and every row is imported exactly once.
+/// the first stops inside the lock (in [`GateMigration`]), the second starts and is observed
+/// waiting for the lock, then the first is released. Both succeed, the gate runs once (the
+/// second starter found it applied), and every row is imported exactly once.
 async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnection) {
     reset(first).await;
     PreAdoption::up(first, None)
@@ -997,7 +1167,7 @@ async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnecti
     let before = legacy_snapshot(first).await;
     let lock = lock();
     let _gate_user = GATE_USER.lock().await;
-    let gate = std::sync::Arc::new(Gate::default());
+    let gate = std::sync::Arc::new(Gate::new());
     *GATE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(gate.clone());
@@ -1006,22 +1176,38 @@ async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnecti
         let lock = lock.clone();
         tokio::spawn(async move { run_product_migrations::<Gated>(&db, &lock).await })
     };
+    let bound = std::time::Duration::from_mins(2);
     let one = start(first);
-    tokio::time::timeout(std::time::Duration::from_mins(1), gate.inside.notified())
+    tokio::time::timeout(bound, gate.inside.notified())
         .await
         .expect("the first starter reached the gate inside the lock");
-    let mut two = start(second);
-    // The second starter cannot get past the lock while the first holds it.
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(500), &mut two)
+    let since: String = if first.get_database_backend() == DatabaseBackend::Postgres {
+        first
+            .query_one_raw(Statement::from_string(
+                DatabaseBackend::Postgres,
+                "SELECT CAST(clock_timestamp() AS TEXT)",
+            ))
             .await
-            .is_err(),
-        "the second starter finished while the first held the lock"
-    );
+            .expect("server time")
+            .and_then(|row| row.try_get_by_index::<String>(0).ok())
+            .expect("server time")
+    } else {
+        String::new()
+    };
+    let two = start(second);
+    wait_until_contending(first, &lock, &since, &two).await;
     assert_eq!(gate.entered.load(std::sync::atomic::Ordering::SeqCst), 1);
-    gate.release.notify_one();
-    one.await.expect("first task").expect("first starter");
-    two.await.expect("second task").expect("second starter");
+    gate.release.send_replace(true);
+    tokio::time::timeout(bound, one)
+        .await
+        .expect("the first starter finished")
+        .expect("first task")
+        .expect("first starter");
+    tokio::time::timeout(bound, two)
+        .await
+        .expect("the second starter finished")
+        .expect("second task")
+        .expect("second starter");
     *GATE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = None;

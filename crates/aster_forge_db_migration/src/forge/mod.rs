@@ -258,8 +258,8 @@ where
     let backend = db.get_database_backend();
     let exists_sql = match backend {
         DatabaseBackend::Postgres => {
-            "SELECT CAST(COUNT(*) AS BIGINT) FROM information_schema.tables \
-             WHERE table_schema = current_schema() AND table_name = $1"
+            // Resolved along `search_path`, like the unqualified reads of the table.
+            "SELECT CAST(CASE WHEN to_regclass($1::text) IS NULL THEN 0 ELSE 1 END AS BIGINT)"
         }
         DatabaseBackend::MySql => {
             "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.tables \

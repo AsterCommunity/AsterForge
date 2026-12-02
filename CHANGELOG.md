@@ -76,9 +76,14 @@ cutover: stop old instances before the new one migrates. (#139)
     returns a typed `LegacyImportError` (`TargetMissing`, `ShapeMismatch`,
     `Conflicts`). It copies server-side with `INSERT … SELECT` in one
     transaction, verifies the counts (else rolls back: `CountMismatch`,
-    `Incomplete`), moves the PostgreSQL sequence past the copied ids, drops
-    the legacy table last, and is idempotent (`NoLegacyTable`,
-    `Imported { inserted, already_present }`).
+    `Incomplete`), moves the PostgreSQL sequence past the copied ids (never
+    below 1, so tables with only ids below 1 or none import too), keeps stored
+    `AUTO_INCREMENT` ids of 0 on MySQL (a statement-scoped
+    `NO_AUTO_VALUE_ON_ZERO`), drops the legacy table last, and is idempotent
+    (`NoLegacyTable`, `Imported { inserted, already_present }`). Column names
+    are compared exactly on PostgreSQL, so a quoted case variant of an
+    expected column is refused as unexpected rather than dropped with the
+    table.
   - `.discard(manager)` drops short-lived state (leases, login flows, pending
     tokens) without importing it.
   The module is marked `TODO(v1.0.0)`: it is deleted once AsterDrive (0.9.0

@@ -165,22 +165,18 @@ fn text(row: &sea_orm_migration::sea_orm::QueryResult, index: usize) -> Option<S
 }
 
 /// Normalizes a type name: lower case, `MySQL`'s `tinyint(1)` is a boolean, `int` and `int4` are
-/// `integer`. Timestamps are normalized on `MySQL` only (allowlisted: it stores Forge timestamps
-/// as `datetime(6)` for microseconds and the full date range, while the entity's `DateTimeUtc`
-/// maps to `timestamp`; the round trip below checks the precision). Elsewhere the spelling is
-/// kept, so `PostgreSQL`'s `timestamp with time zone` and `timestamp without time zone` differ.
+/// `integer`. One timestamp pair is allowlisted, on `MySQL` only: the migrations' `datetime(6)`
+/// (microseconds and the full date range) and the entity's `DateTimeUtc`, which maps to plain
+/// `timestamp`; the round trip below checks the precision. Any other spelling or precision
+/// (`datetime(0)`, `timestamp(6)`, which ends in 2038) is kept, and so is `PostgreSQL`'s
+/// `timestamp with time zone` against `timestamp without time zone`.
 fn kind(backend: DatabaseBackend, raw: &str) -> String {
     let raw = raw.trim().to_ascii_lowercase();
     match raw.as_str() {
         "tinyint(1)" | "bool" | "boolean" => "boolean".to_owned(),
         "int" | "int4" | "integer" => "integer".to_owned(),
         "int8" | "bigint" => "bigint".to_owned(),
-        value
-            if backend == DatabaseBackend::MySql
-                && (value.starts_with("timestamp") || value.starts_with("datetime")) =>
-        {
-            "timestamp".to_owned()
-        }
+        "datetime(6)" | "timestamp" if backend == DatabaseBackend::MySql => "timestamp".to_owned(),
         value => value
             .replace("character varying", "varchar")
             .replace(' ', ""),
@@ -233,8 +229,13 @@ async fn introspect_postgres(db: &DatabaseConnection, table: &str) -> Shape {
     {
         let name = text(&row, 0).unwrap_or_default();
         let mut raw = text(&row, 1).unwrap_or_default();
+        // The catalog's type name keeps `character` (padded) apart from `character varying`.
         if let Some(length) = text(&row, 2) {
-            raw = format!("varchar({length})");
+            raw = match raw.as_str() {
+                "character varying" => format!("varchar({length})"),
+                "character" => format!("char({length})"),
+                other => format!("{other}({length})"),
+            };
         }
         let kind = kind(DatabaseBackend::Postgres, &raw);
         let raw_default = text(&row, 4);
