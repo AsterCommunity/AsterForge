@@ -149,10 +149,10 @@ class LayerRuleTests(unittest.TestCase):
         found = errors(pkg("a", "L1", same=["b"], deps=["b"]), pkg("b", "L1"), exceptions={("a", "b"): "TODO"})
         self.assert_one_error(found, "a -> b", "no longer needed")
 
-    def test_every_exception_names_its_phase(self):
+    def test_every_exception_names_its_phase_or_issue(self):
         for edge, reason in layers.EXCEPTIONS.items():
             with self.subTest(edge=edge):
-                self.assertRegex(reason, r"^TODO\(RFC-0001 phase \d+\): \S")
+                self.assertRegex(reason, r"^TODO\(RFC-0001 (phase \d+|#\d+)\): \S")
 
 
 class WorkspaceTests(unittest.TestCase):
