@@ -44,9 +44,12 @@
 //!   tables created by a product's own earlier migrations (under product
 //!   migration names), and when run twice.
 //! - Every entry works on `SQLite`, `PostgreSQL` and `MySQL`.
-//! - Entries are **expand-only**, safe for rolling deploys: during an upgrade
-//!   the new instance migrates while old instances keep serving on the new
-//!   schema. An entry may only add new tables, nullable columns or columns
+//! - Entries are **expand-only**, written to be safe for rolling deploys:
+//!   during an upgrade the new instance migrates while old instances keep
+//!   serving on the new schema. Rolling deploys are a *guarantee* only from
+//!   Forge 1.0 on, and for a product only from its first stable release.
+//!   Before that, a release may require upgrading all instances together, and
+//!   its release notes say so. An entry may only add new tables, nullable columns or columns
 //!   with a default, and indexes. Drops, renames, type narrowing and
 //!   `NOT NULL` without a default follow expand/contract: release N adds the
 //!   new shape and the code writes both shapes, products adopt it, and a

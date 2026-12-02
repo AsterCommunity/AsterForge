@@ -52,8 +52,11 @@ as authoritative for migration coordination and schema helpers.
   (including only some of the indexes), and when run twice. It is portable across SQLite,
   PostgreSQL and MySQL. Write `down` with the same care, or make it a documented no-op when the
   object may belong to a product migration.
-- Entries are **expand-only** and safe for rolling deploys: the new instance migrates while old
-  instances keep serving on the new schema. An entry may only add new tables, nullable columns or
+- Entries are **expand-only** and written to be safe for rolling deploys: the new instance migrates
+  while old instances keep serving on the new schema. Support policy: rolling deploys are
+  guaranteed only from Forge 1.0 on, and for a product only from its first stable release. Before
+  that, a Forge or product release may require upgrading all instances together, and must say so
+  in its release notes. An entry may only add new tables, nullable columns or
   columns with a default, and indexes. Drops, renames, type narrowing and `NOT NULL` without a
   default follow expand/contract: release N adds the new shape and the code writes both shapes;
   products adopt it; a later release removes the old shape in a new entry.

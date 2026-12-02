@@ -27,7 +27,8 @@ SeaORM（`sea-orm-migration` 2.0）把历史当作集合：pending = 列表里�
 1. `migrations.extend(forge_migrations())` 永远是产品 migration 列表的**最后一行**，新的产品 migration 写在它前面。
 2. 产品 migration 不依赖 Forge 自有表：不建指向它的外键、不对它做 DDL、不往里回填数据。全新数据库上所有产品 migration 都先于任何 Forge 条目运行，这类依赖只会在全新安装时出错。Forge 表的变更只通过 Forge 发版交付。
 3. Forge 条目永不改名、删除或重排（已应用但列表缺失的名称会让启动失败），因此**不支持**把 Forge 降级到某条已应用 migration 之前的版本。每个追加了 `forge_migrations()` 条目的 Forge 发版都会在 CHANGELOG 的 **Migrations** 中写明。
-4. Forge 条目只做扩张（expand-only），可安全滚动部署：新实例执行 migration 时旧实例仍在新 schema 上服务，所以条目只会新增表、nullable 或带默认值的列和索引。删除、改名、收窄类型、无默认值的 `NOT NULL` 走 expand/contract：版本 N 增加新形状并双写，产品完成采用，之后的版本再用新条目移除旧形状。
+4. Forge 条目只做扩张（expand-only），按滚动部署安全的标准编写：新实例执行 migration 时旧实例仍在新 schema 上服务，所以条目只会新增表、nullable 或带默认值的列和索引。删除、改名、收窄类型、无默认值的 `NOT NULL` 走 expand/contract：版本 N 增加新形状并双写，产品完成采用，之后的版本再用新条目移除旧形状。
+   **滚动部署的支持范围**：Forge 发布 1.0 正式版之后，才保证 Forge 条目可以滚动部署；产品则从它自己的首个正式版开始保证。在此之前，Forge 或产品的某次发版可能要求所有实例一起升级（例如产品接入时一次性规范化已有数据的 migration），这种发版会在 release notes 里写明。
 5. 启动时用 `run_product_migrations` 在跨进程 migration 锁内运行 Migrator，再校验 Forge 条目都已注册并已应用：
 
 ```rust
