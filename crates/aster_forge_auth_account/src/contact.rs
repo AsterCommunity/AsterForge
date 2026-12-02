@@ -718,7 +718,17 @@ impl<P: AccountPorts> AccountFlows<P> {
                         .await?
                         .and_then(|pending| pending.target)
                     {
-                        Some(target) => target.into_inner(),
+                        // Only a change requested from the account's current
+                        // confirmed address is resent; one from an address
+                        // the account no longer has is withdrawn and must be
+                        // requested again (a resend would rebind it).
+                        Some(target) if target.binding() == Some(account.email.as_str()) => {
+                            target.into_inner()
+                        }
+                        Some(_) => {
+                            let _ = self.inner.store.revoke(txn, EMAIL_CHANGE, &subject).await?;
+                            return Ok(EmailChangeOutcome::NothingPending);
+                        }
                         None => return Ok(EmailChangeOutcome::NothingPending),
                     },
                 };

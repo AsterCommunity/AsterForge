@@ -536,16 +536,18 @@ impl VerificationStore {
         if self.schema_verified.load(Ordering::Acquire) {
             return Ok(());
         }
-        for (table, migration, columns) in [
+        for (table, migration, columns, key) in [
             (
                 VERIFICATION_TOKENS_TABLE,
                 FORGE_VERIFICATION_TOKENS_MIGRATION,
                 TOKEN_COLUMNS,
+                &["purpose", "subject"][..],
             ),
             (
                 VERIFICATION_COOLDOWNS_TABLE,
                 FORGE_VERIFICATION_COOLDOWNS_MIGRATION,
                 COOLDOWN_COLUMNS,
+                &["purpose", "subject_digest"][..],
             ),
         ] {
             let missing = crate::schema_check::missing_columns(db, table, columns).await?;
@@ -558,6 +560,12 @@ impl VerificationStore {
             if let Some(column) = missing.first() {
                 return Err(VerificationError::SchemaOutdated {
                     missing: format!("column `{table}.{column}`"),
+                    migration,
+                });
+            }
+            if !crate::schema_check::has_primary_key(db, table, key).await? {
+                return Err(VerificationError::SchemaOutdated {
+                    missing: format!("primary key `{table}({})`", key.join(", ")),
                     migration,
                 });
             }

@@ -532,3 +532,34 @@ async fn identity_keys_are_derived_not_trusted() {
     assert_eq!(store.insert_identity(&db, &forged).await.unwrap(), "1");
     assert_eq!(store.list_identities(&db, "2").await.unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn a_table_without_its_primary_key_is_a_typed_schema_error() {
+    let db = bare_db().await;
+    let backend = db.get_database_backend();
+    db.execute(&create_external_auth_login_flows_table(backend))
+        .await
+        .unwrap();
+    db.execute(&create_external_auth_pending_flows_table(backend))
+        .await
+        .unwrap();
+    db.execute_unprepared(
+        "CREATE TABLE external_auth_identities (identity_hash TEXT, account TEXT, \
+         provider_key TEXT, identity_namespace TEXT, subject TEXT, email_snapshot TEXT, \
+         display_name_snapshot TEXT, created_at TEXT, updated_at TEXT, last_login_at TEXT)",
+    )
+    .await
+    .unwrap();
+    let error = ExternalAuthFlowStore::new()
+        .verify_schema(&db)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            ExternalAuthStoreError::SchemaOutdated { missing, .. }
+                if missing == "primary key `external_auth_identities(identity_hash)`"
+        ),
+        "{error:?}"
+    );
+}

@@ -50,3 +50,46 @@ pub(crate) async fn missing_columns<C: ConnectionTrait>(
         })
         .collect())
 }
+
+/// Whether the primary key of `table` is exactly `columns` (in any order):
+/// the stores' upserts and fences rely on it (`ON CONFLICT` targets must
+/// match a unique key on `PostgreSQL`; without it `MySQL` would keep
+/// duplicates).
+pub(crate) async fn has_primary_key<C: ConnectionTrait>(
+    db: &C,
+    table: &str,
+    columns: &[&str],
+) -> Result<bool, DbError> {
+    let backend = db.get_database_backend();
+    let sql = match backend {
+        DatabaseBackend::Postgres => {
+            "SELECT a.attname::text AS name FROM pg_index i \
+             JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
+             WHERE i.indrelid = to_regclass($1::text) AND i.indisprimary"
+        }
+        DatabaseBackend::MySql => {
+            "SELECT CAST(column_name AS CHAR) AS name FROM information_schema.key_column_usage \
+             WHERE table_schema = DATABASE() AND table_name = ? AND constraint_name = 'PRIMARY'"
+        }
+        _ => "SELECT name FROM pragma_table_info(?) WHERE pk > 0",
+    };
+    let mut present: Vec<String> = db
+        .query_all_raw(Statement::from_sql_and_values(
+            backend,
+            sql,
+            vec![table.into()],
+        ))
+        .await?
+        .iter()
+        .map(|row| row.try_get::<String>("", "name"))
+        .collect::<Result<_, _>>()?;
+    let mut expected: Vec<String> = columns.iter().map(|column| (*column).to_string()).collect();
+    if backend != DatabaseBackend::Postgres {
+        for name in present.iter_mut().chain(expected.iter_mut()) {
+            name.make_ascii_lowercase();
+        }
+    }
+    present.sort();
+    expected.sort();
+    Ok(present == expected)
+}

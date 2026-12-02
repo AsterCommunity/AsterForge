@@ -275,21 +275,24 @@ impl ExternalAuthFlowStore {
         if self.schema_verified.load(Ordering::Acquire) {
             return Ok(());
         }
-        for (table, migration, columns) in [
+        for (table, migration, columns, key) in [
             (
                 EXTERNAL_AUTH_LOGIN_FLOWS_TABLE,
                 FORGE_EXTERNAL_AUTH_LOGIN_FLOWS_MIGRATION,
                 LOGIN_FLOW_COLUMNS,
+                "state_hash",
             ),
             (
                 EXTERNAL_AUTH_PENDING_FLOWS_TABLE,
                 FORGE_EXTERNAL_AUTH_PENDING_FLOWS_MIGRATION,
                 PENDING_FLOW_COLUMNS,
+                "flow_hash",
             ),
             (
                 EXTERNAL_AUTH_IDENTITIES_TABLE,
                 FORGE_EXTERNAL_AUTH_IDENTITIES_MIGRATION,
                 IDENTITY_COLUMNS,
+                "identity_hash",
             ),
         ] {
             let missing = crate::schema_check::missing_columns(db, table, columns).await?;
@@ -302,6 +305,12 @@ impl ExternalAuthFlowStore {
             if let Some(column) = missing.first() {
                 return Err(ExternalAuthStoreError::SchemaOutdated {
                     missing: format!("column `{table}.{column}`"),
+                    migration,
+                });
+            }
+            if !crate::schema_check::has_primary_key(db, table, &[key]).await? {
+                return Err(ExternalAuthStoreError::SchemaOutdated {
+                    missing: format!("primary key `{table}({key})`"),
                     migration,
                 });
             }

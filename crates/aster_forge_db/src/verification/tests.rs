@@ -1393,3 +1393,34 @@ async fn a_miss_against_a_replaced_code_does_not_charge_the_new_one() {
         "the single attempt of the re-issued code is intact"
     );
 }
+
+/// A table with every column but without the `(purpose, subject)` key the
+/// upsert relies on is reported at the schema check, not at the first issue.
+#[tokio::test]
+async fn a_table_without_its_primary_key_is_a_typed_schema_error() {
+    let db = bare_db().await;
+    db.execute_unprepared(
+        "CREATE TABLE verification_tokens (purpose TEXT, subject TEXT, kind TEXT, \
+         token_hash TEXT, target TEXT, binding TEXT, attempts_left INTEGER, issue_id TEXT, \
+         issued_at TEXT, expires_at TEXT, consumed_at TEXT)",
+    )
+    .await
+    .unwrap();
+    db.execute(&create_verification_cooldowns_table(
+        db.get_database_backend(),
+    ))
+    .await
+    .unwrap();
+    let error = VerificationStore::new()
+        .verify_schema(&db)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            VerificationError::SchemaOutdated { missing, .. }
+                if missing == "primary key `verification_tokens(purpose, subject)`"
+        ),
+        "{error:?}"
+    );
+}

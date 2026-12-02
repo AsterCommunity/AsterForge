@@ -997,3 +997,20 @@ async fn cancelling_reports_only_a_live_pending_change() {
         "an expired change was not pending"
     );
 }
+
+/// A resend never rebinds a change to an address the account moved to since
+/// the request: the stale change is withdrawn and must be requested again.
+#[tokio::test]
+async fn a_resend_does_not_rebind_a_change_from_an_old_address() {
+    let p = product().await;
+    p.add_account(1, "a@example.com", true, true).await;
+    let _ = request_change(&p, 1, "b@example.com").await;
+    p.set_email(1, "c@example.com", true).await;
+    p.clock.advance(60);
+    assert_eq!(
+        p.flows.resend_email_change(&1).await.unwrap(),
+        EmailChangeOutcome::NothingPending
+    );
+    assert_eq!(p.flows.pending_email_change(&1).await.unwrap(), None);
+    assert_eq!(p.mails().await.len(), 1, "no new link went out");
+}
