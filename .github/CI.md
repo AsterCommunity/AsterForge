@@ -22,7 +22,7 @@ filesystem suite, so publication cannot rely only on package/archive compilation
 
 | Workflow | Scope |
 | --- | --- |
-| `rust-crate.yml` | Reusable per-crate MSRV check, default-feature tests, and stable Clippy with default and with all features (`aster_forge_auth` excluded: its exclusive JWT backends are linted per backend in `rust-auth.yml`); `aster_forge_db_migration` also runs its feature-gated Forge table migration tests. Other feature test matrices stay in dedicated contracts or full validation |
+| `rust-crate.yml` | Reusable per-crate MSRV check, default-feature tests, and stable Clippy with default and with all features (`aster_forge_auth` excluded: its exclusive JWT backends are linted per backend in `rust-auth.yml`); `aster_forge_db_migration` also runs its feature-gated Forge table migration tests; rustdoc as docs.rs builds it (see below). Other feature test matrices stay in dedicated contracts or full validation |
 | `rust-panic.yml` | Filesystem behavior on Linux/macOS/Windows: panic install/private files, utils/task cleanup, fixture locks/publication, and audit recovery |
 | `rust-process.yml` | Process contract on three OSes, plus nonzero-test Miri gate |
 | `rust-auth.yml` | Exclusive JWT backends, platform tests and isolated consumers |
@@ -30,12 +30,29 @@ filesystem suite, so publication cannot rely only on package/archive compilation
 | `rust-xml.yml` | XML fuzz harness build |
 | `cloud-files.yml` | Selected Cloud Files packages, native platform fixtures and Miri |
 | `template.yml` | Generated service checked against this checkout via a local Git-dependency patch |
-| `rust-full.yml` | Weekly/manual workspace MSRV, coverage, complete feature matrix and all specialized workflows |
+| `rust-full.yml` | Weekly/manual workspace MSRV, coverage, complete feature matrix, rustdoc of every crate with docs.rs features, and all specialized workflows |
 
 Template selection reads Forge dependencies from the template manifest, so a
 panic change also verifies the generated service, while an unrelated Cloud Files
 change does not. A Cloud Files core change selects all dependent platform crates;
 a platform-only change selects that platform and its Miri tests.
+
+## Rustdoc as docs.rs builds it
+
+The API reference is published by docs.rs, so every selected crate's rustdoc is
+built the way docs.rs will build it, with `RUSTDOCFLAGS=-D warnings`:
+`scripts/ci/docs-rs-rustdoc.py <package>` runs `cargo doc --no-deps` with the
+features, `no-default-features` and `default-target` from the crate's
+`[package.metadata.docs.rs]` (default features when it has none). Generic crates
+run it in `rust-crate.yml`; crates routed to dedicated workflows run it there on
+one runner: auth (Ubuntu, AWS-LC, next to the per-backend rustdoc builds that stay
+in `rust-auth.yml`), panic and process (Ubuntu), and each Cloud Files package in
+its own `cloud-files.yml` job. `aster_forge_cloud_files_windows` documents
+`x86_64-pc-windows-msvc`, so it runs natively on the Windows job; full
+validation cross-builds it with `--all`. All of these jobs already feed
+`Required Rust CI`. `test_docs_rs_rustdoc.py` fails when a dedicated package has
+no rustdoc step. docs.rs itself uses nightly and `--cfg docsrs`; this check uses
+the CI toolchain.
 
 Workspace coverage/Codecov reports run in full validation, not on every PR.
 Documentation deployment and scheduled dependency auditing retain their own
@@ -53,6 +70,7 @@ Validate changes locally:
 
 ```sh
 python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
+python3 scripts/ci/docs-rs-rustdoc.py --all   # needs the x86_64-pc-windows-msvc target
 actionlint -ignore 'unexpected key "queue" for "concurrency" section'
 git diff --check
 ```

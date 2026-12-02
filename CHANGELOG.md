@@ -249,6 +249,14 @@ without them fails startup (`Migration file ... is missing`).
 
 ### Changed
 
+- **Rust CI builds every crate's rustdoc as docs.rs does** —
+  `scripts/ci/docs-rs-rustdoc.py` runs `cargo doc --no-deps` with each crate's
+  `[package.metadata.docs.rs]` features and target and `-D warnings`, as part of
+  `Required Rust CI` for the selected crates and for all crates in full
+  validation. The `aster_forge_tasks` ensure contract (state matrix and dedupe-key
+  lifecycle) moves from the private module docs onto `ensure_active_task`, where
+  docs.rs shows it; `EnsuredTask::DedupeKeyHeld` no longer links to a private
+  item. (#160)
 - **API reference moves to docs.rs** — the documentation site no longer
   builds or hosts its own rustdoc; the crate overview
   (`https://forge.docs.astercosm.com/crates/`) and every crate guide link to

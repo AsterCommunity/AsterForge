@@ -51,6 +51,9 @@ jobs:
       - name: Clippy Cloud Files Core
         run: cargo clippy --locked -p aster_forge_cloud_files_core --all-targets -- -D warnings
 
+      - name: Rustdoc Core Cloud Files with docs.rs features
+        run: python3 scripts/ci/docs-rs-rustdoc.py --toolchain stable aster_forge_cloud_files_core
+
   windows:
     name: Windows Cloud Files
     if: github.event_name == 'workflow_dispatch' || contains(fromJson(inputs.packages), 'aster_forge_cloud_files_windows')
@@ -78,6 +81,10 @@ jobs:
 
       - name: Clippy Windows Cloud Files
         run: cargo clippy --locked -p aster_forge_cloud_files_windows --all-targets -- -D warnings
+
+      - name: Rustdoc Windows Cloud Files with docs.rs features
+        # docs.rs builds this crate for x86_64-pc-windows-msvc, this runner's host target.
+        run: python scripts/ci/docs-rs-rustdoc.py --toolchain stable aster_forge_cloud_files_windows
 
   linux:
     name: Linux Cloud Files
@@ -107,6 +114,9 @@ jobs:
       - name: Clippy Linux Cloud Files
         run: cargo clippy --locked -p aster_forge_cloud_files_linux --all-targets -- -D warnings
 
+      - name: Rustdoc Linux Cloud Files with docs.rs features
+        run: python3 scripts/ci/docs-rs-rustdoc.py --toolchain stable aster_forge_cloud_files_linux
+
   macos:
     name: macOS Cloud Files
     if: github.event_name == 'workflow_dispatch' || contains(fromJson(inputs.packages), 'aster_forge_cloud_files_macos_bridge')
@@ -134,6 +144,9 @@ jobs:
 
       - name: Clippy macOS Cloud Files Bridge
         run: cargo clippy --locked -p aster_forge_cloud_files_macos_bridge --all-targets -- -D warnings
+
+      - name: Rustdoc macOS Cloud Files Bridge with docs.rs features
+        run: python3 scripts/ci/docs-rs-rustdoc.py --toolchain stable aster_forge_cloud_files_macos_bridge
 
       - name: Test macOS File Provider Swift Shell
         run: |

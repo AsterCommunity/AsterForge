@@ -125,7 +125,7 @@ When code and documentation disagree, determine whether the code is wrong or the
 The documentation site is Astro Starlight under `docs/` (content in `docs/src/content/docs/`, Chinese at the root and English under `en/`; pages missing in English fall back to the Chinese page). Run `bun run docs:build` in `docs/` after documentation changes: it validates Markdown links and runs `scripts/check-routes.mjs` (every page and legacy URL resolves, every crate links to docs.rs). The Rust API reference is docs.rs, not this site:
 
 - A new or removed workspace crate must be registered in `docs/src/lib/crates.ts`; the build fails when the list drifts from the Cargo workspace or from the `crates/*.md` guide pages.
-- A crate whose public API sits behind features declares what docs.rs builds in `[package.metadata.docs.rs]`: `all-features = true` when the features are compatible, otherwise an explicit list with exactly one choice per mutually exclusive backend (JWT, TLS) and no test-only features. Check a change with `cargo doc -p <crate> --no-deps` using the same features.
+- A crate whose public API sits behind features declares what docs.rs builds in `[package.metadata.docs.rs]`: `all-features = true` when the features are compatible, otherwise an explicit list with exactly one choice per mutually exclusive backend (JWT, TLS) and no test-only features. Check a change with `python3 scripts/ci/docs-rs-rustdoc.py <crate>` (what Rust CI runs, `-D warnings`).
 
 ## Rust Conventions
 

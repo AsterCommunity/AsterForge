@@ -138,6 +138,30 @@ jobs:
           cargo hack test --workspace --exclude aster_forge_auth --all-targets --each-feature --no-fail-fast
           cargo test --workspace --exclude aster_forge_auth --all-targets --all-features --no-fail-fast
 
+  rustdoc:
+    name: Rustdoc with docs.rs features (all crates)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          # aster_forge_cloud_files_windows is documented for its docs.rs target.
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rustdoc-docs-rs-v1
+
+      - name: Sync manually versioned local dependencies
+        uses: ./.github/actions/sync-forge-dependencies
+      - name: Rustdoc every crate with docs.rs features
+        run: python3 scripts/ci/docs-rs-rustdoc.py --toolchain stable --all
+
   panic-contract:
     uses: ./.github/workflows/rust-panic.yml
 

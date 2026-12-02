@@ -46,6 +46,10 @@ jobs:
         # aster_forge_auth's JWT backends are exclusive; rust-auth.yml lints each one.
         if: inputs.package != 'aster_forge_auth'
         run: cargo +stable clippy --locked -p "$PACKAGE" --all-targets --all-features -- -D warnings
+      - name: Rustdoc with docs.rs features
+        # docs.rs hosts the API reference; build it with the crate's
+        # [package.metadata.docs.rs] features and deny rustdoc warnings.
+        run: python3 scripts/ci/docs-rs-rustdoc.py --toolchain stable "$PACKAGE"
       - name: Forge table migrations
         # The table groups of forge_migrations() sit behind features, so the
         # default-feature test run above does not build them.

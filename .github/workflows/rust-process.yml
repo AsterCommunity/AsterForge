@@ -30,6 +30,9 @@ jobs:
         run: cargo test --locked -p aster_forge_process --all-targets
       - name: Lint process lifecycle paths
         run: cargo clippy --locked -p aster_forge_process --all-targets -- -D warnings
+      - name: Rustdoc with docs.rs features
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 scripts/ci/docs-rs-rustdoc.py --toolchain 1.95.0 aster_forge_process
 
   process-miri:
     name: Miri (aster_forge_process)
