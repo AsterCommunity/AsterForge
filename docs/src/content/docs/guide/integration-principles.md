@@ -22,6 +22,17 @@ Forge 不应该拥有产品状态，例如：
 - 外部认证账号如何绑定到本地用户。
 - 某个存储策略是否允许去重或远程节点。
 
+## 1.1 Forge 自有表只通过 Forge API 使用
+
+产品调用 Forge 的意图级 API，例如发邮件（可延迟、可取代旧邮件）、记一条审计、登记一个定时任务，而不是自己去写 Forge 的表：
+
+- 产品代码不构造 Forge 表的行，不查询 Forge 的 entity，也不对 Forge 自有表（runtime leases、scheduled tasks、mail outbox、audit logs、system config、verification、external auth 等）写 SQL。
+- 写入需要和产品数据一起提交时，用接受产品事务的那个 API 变体，原子性由 API 保证，不需要产品去碰表。
+- Forge 的 entity、行结构和表名尽量设为 crate 私有，由编译器挡住绕过 API 的写法。
+- API 缺了产品需要的能力，就给 API 补上，而不是把表暴露出去。
+
+这样 Forge 可以改表结构、加 fence、做迁移，而不需要每个产品跟着改 SQL。
+
 ## 2. 错误在产品边界映射
 
 Forge 的错误类型用于表达共享机制失败，例如 `TaskCoreError`、`DbError`、`ExternalAuthError`。产品仓库应该在 service 边界把它们转换成产品错误。
