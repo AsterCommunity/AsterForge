@@ -28,11 +28,13 @@ mail-outbox = ["aster_forge_db/mail-outbox"]
 mail-outbox-native-tls = ["aster_forge_db/mail-outbox-native-tls"]
 scheduled-task = ["aster_forge_db/scheduled-task"]
 system-config = ["aster_forge_db/system-config"]
+verification = ["aster_forge_db/verification"]
+external-auth-flows = ["aster_forge_db/external-auth-flows"]
 
 [dependencies]
 # Forge-owned infrastructure tables: names, create builders and the entity the
 # Forge migrations bring products up to.
-aster_forge_db = { workspace = true, features = ["external-auth-flows", "runtime-lease", "verification"] }
+aster_forge_db = { workspace = true, features = ["runtime-lease"] }
 sea-orm-migration.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
@@ -54,7 +56,7 @@ path = "tests/forge_migrations.rs"
 [[test]]
 name = "forge_tables"
 path = "tests/forge_tables.rs"
-required-features = ["audit-log", "mail-outbox", "scheduled-task", "system-config"]
+required-features = ["audit-log", "external-auth-flows", "mail-outbox", "scheduled-task", "system-config", "verification"]
 
 [[test]]
 name = "forge_schema"

@@ -82,7 +82,7 @@ aster_forge_auth_account = { git = "https://github.com/AsterCommunity/AsterForge
 # aster_forge_auth_account = { git = "...", default-features = false, features = ["rust-crypto"] }
 ```
 
-`aws-lc-rs`（默认）与 `rust-crypto` 转发给 `aster_forge_auth`，必须恰好选一个。数据库 TLS 后端由产品在 `aster_forge_db` 上选择。依赖 `forge_migrations()` 交付的 `verification_tokens` / `verification_cooldowns` 表。
+`aws-lc-rs`（默认）与 `rust-crypto` 转发给 `aster_forge_auth`，必须恰好选一个。数据库 TLS 后端由产品在 `aster_forge_db` 上选择。表由 `aster_forge_db_migration` 交付：启用它的 `verification`（联系人验证与恢复）和 `external-auth-flows`（external sign-in）feature，并注册 `forge_migrations()`；启动时用 `run_product_migrations` / `verify_forge_migrations_applied` 确认已应用。
 
 ## 最小接入示例
 

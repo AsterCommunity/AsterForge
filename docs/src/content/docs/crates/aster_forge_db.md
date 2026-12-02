@@ -434,7 +434,7 @@ store 负责：
 
 ## Verification Tokens 与 Cooldowns（`verification`）
 
-一次性验证 token（激活、密码重置、联系方式变更、登录邮件验证码、external-auth 邮箱验证）和请求冷却的唯一实现（#150）。表由 `forge_migrations()` 交付（`verification_tokens`、`verification_cooldowns`），store 在第一次操作或 `verify_schema()` 时检查，缺失返回 `VerificationError::SchemaOutdated`。
+一次性验证 token（激活、密码重置、联系方式变更、登录邮件验证码、external-auth 邮箱验证）和请求冷却的唯一实现（#150）。表由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `verification` feature，并在 Migrator 最后一行注册一次 `forge_migrations()`（`verification_tokens`、`verification_cooldowns`）。store 在第一次操作或 `verify_schema()` 时检查表和它用到的每一列，缺失返回 `VerificationError::SchemaOutdated { missing, migration }`。
 
 ```rust
 use aster_forge_db::verification::{
@@ -489,7 +489,7 @@ apply_email_change(txn, &record.subject, record.target).await?;
 - `external_auth_login_flows`：主键 `state` 的 SHA-256，绑定浏览器 binding secret 的哈希；`consume_login_flow` 是先读后以 state + browser hash 为 fence 的条件 `UPDATE`，并发回调恰好一个成功（pause point `external_auth.consume_login.after_read`），恰好在 `expires_at` 失效。
 - `external_auth_pending_flows`：主键 flow token 的 SHA-256；`find_pending_flow(lock)` 在写事务里 `FOR UPDATE`；`consume_pending_flow` 为条件 `UPDATE`，只成功一次。
 - `external_auth_identities`：主键 `identity_hash(namespace, subject)`（带命名空间长度前缀，任意字符都不会碰撞），`insert_identity` 为 `ON CONFLICT DO NOTHING`，同一身份至多链接一个账号；`account` 与 `provider_key` 在 MySQL 上为 `utf8mb4_bin`。
-- 只存 `state`、binding secret、flow token 的哈希；`LoginFlowRecord` 的 `Debug` 不显示 nonce 和 PKCE verifier。`delete_expired` 清理两张流程表。缺表时返回 `ExternalAuthStoreError::SchemaOutdated` 并指明 migration。
+- 只存 `state`、binding secret、flow token 的哈希；`LoginFlowRecord` 的 `Debug` 不显示 nonce 和 PKCE verifier。`delete_expired` 清理两张流程表。表由 `aster_forge_db_migration` 的 `external-auth-flows` feature 交付；缺表或缺列时返回 `ExternalAuthStoreError::SchemaOutdated { missing, migration }`。账号键必须可按字节比较（非空、≤191 字节、无首尾空白和控制字符），否则为 `InvalidAccount`；身份主键总由 namespace 与 subject 推导。
 
 ## Cargo 接入
 
