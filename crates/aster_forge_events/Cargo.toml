@@ -12,6 +12,10 @@ keywords = ["events", "event-bus", "transport", "pubsub"]
 categories = ["asynchronous"]
 publish = true
 
+[package.metadata.docs.rs]
+# rustls Redis transport; `redis-native-tls` is the alternative backend.
+features = ["redis"]
+
 [features]
 default = []
 redis-core = ["dep:redis"]

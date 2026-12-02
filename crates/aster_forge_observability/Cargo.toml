@@ -12,6 +12,9 @@ keywords = ["observability", "metrics", "health", "prometheus"]
 categories = ["web-programming", "development-tools"]
 publish = true
 
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = ["actix"]
 actix = ["dep:actix-web"]

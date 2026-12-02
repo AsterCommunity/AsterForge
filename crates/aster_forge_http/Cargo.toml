@@ -12,6 +12,10 @@ keywords = ["http", "http-client", "reqwest", "rustls", "proxy"]
 categories = ["network-programming", "web-programming"]
 publish = true
 
+[package.metadata.docs.rs]
+# rustls (AWS-LC) backend; `rustls-ring` and the native-tls features are alternatives.
+features = ["rustls-aws-lc-rs", "blocking", "charset", "form", "http2", "json", "multipart", "query", "stream", "system-proxy"]
+
 [features]
 # TLS is deliberately opt-in here. Product crates select rustls or native-tls.
 default = []

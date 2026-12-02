@@ -12,6 +12,9 @@ keywords = ["webdav", "http", "protocol", "dav"]
 categories = ["network-programming", "web-programming"]
 publish = true
 
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = []
 actix = ["dep:actix-web"]

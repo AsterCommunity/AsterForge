@@ -12,6 +12,10 @@ keywords = ["cache", "caching", "redis", "memory"]
 categories = ["caching", "asynchronous"]
 publish = true
 
+[package.metadata.docs.rs]
+# rustls Redis transport; `redis-native-tls` is the alternative backend.
+features = ["bloom", "redis", "runtime-component"]
+
 [features]
 default = ["memory"]
 bloom = ["dep:bloomfilter", "dep:parking_lot"]

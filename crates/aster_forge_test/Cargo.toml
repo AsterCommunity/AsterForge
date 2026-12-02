@@ -12,6 +12,10 @@ keywords = ["testing", "integration-testing", "fixtures", "testcontainers"]
 categories = ["development-tools"]
 publish = true
 
+[package.metadata.docs.rs]
+# rustls variants; the `*-native-tls` features are alternative backends.
+features = ["logs", "mysql", "postgres", "process", "redis", "smtp"]
+
 [features]
 default = []
 containers = ["dep:fs2", "dep:serde", "dep:serde_json", "dep:testcontainers", "dep:tokio"]

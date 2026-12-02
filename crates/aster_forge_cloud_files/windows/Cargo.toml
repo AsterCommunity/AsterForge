@@ -12,6 +12,11 @@ keywords = ["windows", "cloud-files", "files", "filesystem"]
 categories = ["filesystem", "os"]
 publish = true
 
+[package.metadata.docs.rs]
+# The Cloud Files bindings only exist on Windows.
+default-target = "x86_64-pc-windows-msvc"
+targets = ["x86_64-pc-windows-msvc"]
+
 [dependencies]
 aster_forge_cloud_files_core = { workspace = true }
 bytes.workspace = true

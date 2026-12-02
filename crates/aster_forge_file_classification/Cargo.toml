@@ -12,6 +12,10 @@ keywords = ["files", "extensions", "classification", "parsing"]
 categories = ["parsing", "filesystem"]
 publish = true
 
+[package.metadata.docs.rs]
+# rustls variant; `sea-orm-native-tls` is the alternative backend.
+features = ["openapi", "sea-orm"]
+
 [features]
 default = []
 openapi = ["dep:utoipa"]

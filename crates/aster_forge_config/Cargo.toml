@@ -12,6 +12,10 @@ keywords = ["config", "configuration", "settings", "runtime"]
 categories = ["config"]
 publish = true
 
+[package.metadata.docs.rs]
+# rustls variants; the `*-native-tls` features are alternative backends.
+features = ["openapi", "redis-pubsub", "sea-orm"]
+
 [features]
 default = []
 openapi = ["dep:utoipa"]

@@ -12,6 +12,10 @@ keywords = ["authentication", "oauth", "oidc", "sso"]
 categories = ["authentication", "api-bindings"]
 publish = true
 
+[package.metadata.docs.rs]
+# Default rustls (AWS-LC) backend; the native-tls and ring features are alternatives.
+features = ["github", "google", "microsoft", "qq", "openapi", "sea-orm"]
+
 [features]
 default = ["oidc", "oauth2", "rustls-aws-lc-rs"]
 openapi = ["dep:utoipa"]

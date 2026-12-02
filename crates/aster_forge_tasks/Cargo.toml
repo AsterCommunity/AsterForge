@@ -12,6 +12,9 @@ keywords = ["tasks", "background", "scheduler", "worker"]
 categories = ["asynchronous", "concurrency"]
 publish = true
 
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = []
 openapi = ["dep:utoipa"]

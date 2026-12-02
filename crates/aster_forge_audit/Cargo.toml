@@ -12,6 +12,10 @@ keywords = ["audit", "logging", "security", "compliance"]
 categories = ["development-tools"]
 publish = true
 
+[package.metadata.docs.rs]
+# rustls writer only; `database-container-tests` is test-only.
+features = ["db-writer", "mail-outbox-dependency"]
+
 [features]
 default = []
 db-writer-core = ["dep:aster_forge_db", "dep:sea-orm"]

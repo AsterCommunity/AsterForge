@@ -12,6 +12,9 @@ keywords = ["openapi", "macros", "docs", "attributes"]
 categories = ["development-tools", "web-programming"]
 publish = true
 
+[package.metadata.docs.rs]
+all-features = true
+
 [lib]
 proc-macro = true
 

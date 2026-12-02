@@ -12,6 +12,9 @@ keywords = ["cryptography", "crypto", "password", "hashing", "encryption"]
 categories = ["cryptography"]
 publish = true
 
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = []
 password = ["dep:argon2"]

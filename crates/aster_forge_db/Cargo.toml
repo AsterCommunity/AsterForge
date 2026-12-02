@@ -12,6 +12,10 @@ keywords = ["database", "sea-orm", "sql", "orm"]
 categories = ["database"]
 publish = true
 
+[package.metadata.docs.rs]
+# Default rustls backend; `test-support` and `database-container-tests` are test-only.
+features = ["all"]
+
 [dependencies]
 aster_forge_api = { workspace = true }
 aster_forge_config = { workspace = true, features = ["sea-orm-core"], optional = true }

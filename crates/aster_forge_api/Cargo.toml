@@ -12,6 +12,9 @@ keywords = ["api", "pagination", "response", "http"]
 categories = ["web-programming", "api-bindings"]
 publish = true
 
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = []
 openapi = ["dep:utoipa"]

@@ -12,6 +12,10 @@ keywords = ["database", "migration", "sea-orm", "schema"]
 categories = ["database"]
 publish = true
 
+[package.metadata.docs.rs]
+# Default rustls backend; the `*-native-tls` features are alternative backends.
+features = ["audit-log", "mail-outbox", "scheduled-task", "system-config"]
+
 [features]
 default = ["rustls"]
 rustls = ["sea-orm-migration/runtime-tokio-rustls", "aster_forge_db/rustls"]

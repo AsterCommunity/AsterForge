@@ -12,6 +12,11 @@ keywords = ["email", "mail", "smtp", "outbox"]
 categories = ["email"]
 publish = true
 
+[package.metadata.docs.rs]
+# Document exactly one SMTP TLS backend (the default rustls).
+no-default-features = true
+features = ["rustls", "openapi", "persistence", "runtime-component"]
+
 [features]
 default = ["rustls"]
 rustls = ["lettre/tokio1-rustls-tls"]

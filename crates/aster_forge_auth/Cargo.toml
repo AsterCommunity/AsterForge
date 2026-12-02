@@ -12,6 +12,11 @@ keywords = ["authentication", "session", "password", "login"]
 categories = ["authentication"]
 publish = true
 
+[package.metadata.docs.rs]
+# JWT backends are mutually exclusive; document the default AWS-LC backend.
+no-default-features = true
+features = ["aws-lc-rs", "password", "login-backoff"]
+
 [features]
 default = ["aws-lc-rs"]
 aws-lc-rs = ["jsonwebtoken/aws_lc_rs"]

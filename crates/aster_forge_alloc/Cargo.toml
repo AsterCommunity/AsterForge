@@ -12,6 +12,9 @@ keywords = ["allocator", "memory", "stats", "tracking"]
 categories = ["memory-management", "development-tools"]
 publish = true
 
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = []
 jemalloc = []

@@ -12,6 +12,10 @@ keywords = ["middleware", "http", "request", "response"]
 categories = ["web-programming", "network-programming"]
 publish = true
 
+[package.metadata.docs.rs]
+# `metrics-auth` needs an auth JWT backend, which products choose; document it with AWS-LC.
+features = ["actix", "axum", "metrics", "metrics-auth", "aster_forge_auth/aws-lc-rs"]
+
 [dependencies]
 actix-web = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
