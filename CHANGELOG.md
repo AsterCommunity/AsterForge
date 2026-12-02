@@ -110,7 +110,8 @@ cutover: stop old instances before the new one migrates. (#139)
   their indexes with `idx_aster_forge_`; products reach them only through the
   stores and flow kernels. `VerificationStore::new` takes a `CodeHashKey`
   (by default `CodeHashKey::derive(&MasterKey)`, HKDF-SHA256 through the new
-  `MasterKey::derive_subkey`): codes are stored under HMAC-SHA-256, and `consume_code` does the same work
+  `MasterKey::derive_subkey`, in `aster_forge_crypto`'s new `master-key`
+  feature, which `secret-envelope` builds on): codes are stored under HMAC-SHA-256, and `consume_code` does the same work
   whether or not a code exists. `CredentialVerifier::new` takes the
   `UsernamePolicy`; `CredentialAccount::login_key` must equal the
   identifier's canonical key byte for byte (otherwise the account is

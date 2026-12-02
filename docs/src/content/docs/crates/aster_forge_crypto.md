@@ -39,9 +39,10 @@ aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", fea
 | `password` | Argon2id、PHC 校验和密码策略；只引入 Argon2 |
 | `sha256` | SHA-256 digest、hex 和增量 hasher |
 | `hmac-sha256` | HMAC-SHA-256；同时启用 `sha256` |
-| `secret-envelope` | 现有 v1 AES-256-GCM/HKDF-SHA256 envelope；同时启用 `sha256` |
+| `master-key` | 校验型 `MasterKey`、生成与 HKDF-SHA256 子密钥（`derive_subkey`）；同时启用 `sha256`，不引入 AEAD |
+| `secret-envelope` | 现有 v1 AES-256-GCM/HKDF-SHA256 envelope 与 `SecretSealer`；同时启用 `master-key` |
 
-未启用的算法模块和 API 不参与编译，算法及持久化格式不改变。`aster_forge_auth/password` 只领取 `password`；external-auth 的 state/token 摘要只领取 `sha256`。
+未启用的算法模块和 API 不参与编译，算法及持久化格式不改变。`aster_forge_auth/password` 只领取 `password`；external-auth 的 state/token 摘要只领取 `sha256`；`aster_forge_db/verification` 只为派生验证码密钥领取 `master-key`。
 这是 alpha.1 之后的 feature 收紧；旧消费者须显式补齐 feature，不能依赖 workspace 里其他成员的 feature 合并。HTTP 的 rustls/AWS-LC/ring 是 TLS provider 选择，与这里的算法能力选择分别配置。
 
 ## 密码哈希
