@@ -2,7 +2,6 @@
 
 # Documentation
 docs/** linguist-documentation
-developer-docs/** linguist-documentation
 README.md linguist-documentation
 README.zh.md linguist-documentation
 CHANGELOG.md linguist-documentation

@@ -122,7 +122,6 @@ Rust API 参考由 docs.rs 按 crates.io 发布版本生成；各 crate 的 `[pa
 ```text
 crates/                 Rust workspace crates
 docs/                   Astro Starlight 文档站点与 crate 接入指南
-developer-docs/         开发者文档的兼容性入口
 scripts/                仓库维护脚本
 tools/                  独立仓库工具，包括 Forge 发布自动化
 templates/              新 Aster 服务的 cargo-generate 模板

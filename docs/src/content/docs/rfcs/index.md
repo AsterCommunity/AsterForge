@@ -1,0 +1,18 @@
+---
+title: "RFC"
+---
+
+RFC 记录影响多个 crate 的设计决定：crate 边界、依赖方向、跨 crate 的约定。单个 crate 内部的设计写在该 crate 的页面或 AGENTS.md 中，不需要 RFC。
+
+## 流程
+
+1. 开一个跟踪 issue，标题为 `RFC NNNN: <标题>`。
+2. 在 `docs/src/content/docs/rfcs/` 下新增 `NNNN-<slug>.md`，英文版放在 `docs/src/content/docs/en/rfcs/`。编号顺序递增，不重复使用。
+3. 文档顶部的元数据表写明状态：`草案` → `已接受` → `已实施`，或者 `已撤回`、`已取代（RFC MMMM）`。
+4. 维护者批准后，状态改为 `已接受`，实施进度在跟踪 issue 中逐项勾选。
+
+## 列表
+
+| 编号 | 标题 | 状态 | 跟踪 issue |
+| --- | --- | --- | --- |
+| [0001](./0001-crate-layers-and-domain-owned-tables/) | Crate 分层与领域自有表 | 已接受 | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |

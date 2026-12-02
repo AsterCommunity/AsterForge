@@ -87,7 +87,6 @@
           "**/README.md",
           "AGENTS.md",
           "CHANGELOG.md",
-          "developer-docs/**",
           "README.zh.md",
           ".github/CI.md"
         ]

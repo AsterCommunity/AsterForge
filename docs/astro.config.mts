@@ -104,6 +104,19 @@ const sidebar = assertUniqueSidebarLinks([
 		]
 	},
 	{
+		label: 'RFC',
+		translations: { en: 'RFCs' },
+		collapsed: true,
+		items: [
+			{ label: 'RFC 流程与列表', translations: { en: 'Process and Index' }, link: '/rfcs/' },
+			{
+				label: '0001 Crate 分层与领域自有表',
+				translations: { en: '0001 Crate Layers and Domain-Owned Tables' },
+				link: '/rfcs/0001-crate-layers-and-domain-owned-tables/'
+			}
+		]
+	},
+	{
 		label: '合同与记录',
 		translations: { en: 'Contracts and Records' },
 		collapsed: true,

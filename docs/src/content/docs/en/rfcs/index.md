@@ -1,0 +1,18 @@
+---
+title: "RFCs"
+---
+
+RFCs record design decisions that affect more than one crate: crate boundaries, dependency direction, and conventions shared across crates. A design that stays inside one crate belongs on that crate's page or in its AGENTS.md and needs no RFC.
+
+## Process
+
+1. Open a tracking issue titled `RFC NNNN: <title>`.
+2. Add `NNNN-<slug>.md` under `docs/src/content/docs/rfcs/` (Chinese), with the English version under `docs/src/content/docs/en/rfcs/`. Numbers increase and are never reused.
+3. The metadata table at the top states the status: `Draft` → `Accepted` → `Implemented`, or `Withdrawn` / `Superseded by RFC MMMM`.
+4. When the maintainer approves an RFC, its status becomes `Accepted`, and implementation progress is tracked with the checklist in the tracking issue.
+
+## Index
+
+| Number | Title | Status | Tracking issue |
+| --- | --- | --- | --- |
+| [0001](./0001-crate-layers-and-domain-owned-tables/) | Crate layers and domain-owned tables | Accepted | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |

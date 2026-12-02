@@ -122,7 +122,6 @@ The Rust API reference is published by docs.rs from crates.io releases; each cra
 ```text
 crates/                 Rust workspace crates
 docs/                   Astro Starlight documentation site and crate integration guides
-developer-docs/         Compatibility entry points for developer documentation
 scripts/                Repository maintenance scripts
 tools/                  Standalone repository tools, including the Forge release planner
 templates/              cargo-generate templates for new Aster services
