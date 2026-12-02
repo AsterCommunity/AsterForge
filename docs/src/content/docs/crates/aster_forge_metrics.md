@@ -33,7 +33,8 @@ HTTP / DB / auth / tasks / 产品事件
 
 `ObservabilityConfig` 是可复用的 Forge 配置段，实现了
 `aster_forge_config::ValidatableConfig`。它负责环境、Prometheus/OTLP 开关、OTLP 限制和
-basic-auth hash 的基础校验（启用的 `prometheus.basic_auth` 必须同时启用 Prometheus 端点，否则无论 OTLP 是否启用都会被拒绝）；产品通过 `MetricsIdentity` 创建 provider。抓取端点的认证执行由 `aster_forge_middleware` 的 `metrics-auth` feature 负责，本 crate 只提供 `MetricsBasicAuthConfig` 配置形状。需要额外产品规则时，
+basic-auth hash 的基础校验（启用的 `prometheus.basic_auth` 必须同时启用 Prometheus 端点，否则无论 OTLP 是否启用都会被拒绝）；产品通过 `MetricsIdentity` 创建 provider；其中 `profile_namespace` 必须是
+`aster_forge_utils::reverse_dns::ReverseDns` 接受的反向域名（如 `com.astercosm.drive`），`a.`、`..` 这类值会被拒绝，错误只说明违反的规则、不回显取值。抓取端点的认证执行由 `aster_forge_middleware` 的 `metrics-auth` feature 负责，本 crate 只提供 `MetricsBasicAuthConfig` 配置形状。需要额外产品规则时，
 组合该配置段并在自己的 `ValidatableConfig` 实现中先调用 Forge 校验。
 
 | Cargo feature | 编译能力 | 运行方式 |

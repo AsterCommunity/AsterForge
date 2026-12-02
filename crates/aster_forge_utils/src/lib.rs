@@ -28,6 +28,7 @@ pub mod net;
 pub mod numbers;
 pub mod paths;
 pub mod raii;
+pub mod reverse_dns;
 #[cfg(unix)]
 pub mod state_directory;
 pub mod text;
