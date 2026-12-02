@@ -12,7 +12,7 @@ use aster_forge_test::{
     mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
 };
 use chrono::Utc;
-use sea_orm::{ConnectionTrait, DatabaseConnection, Schema};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Schema, Statement};
 
 fn test_suite() -> &'static TestContainerSuite {
     static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
@@ -39,10 +39,45 @@ fn request(owner_id: &str, now: chrono::DateTime<Utc>) -> ScheduledTaskClaimRequ
     }
 }
 
-async fn assert_unstarted_claim_is_released_to_the_next_runtime(db: &DatabaseConnection) {
+/// Creates the current `aster_forge_scheduled_tasks` shape.
+async fn migrate(db: &DatabaseConnection) {
+    // The current shape; the migration path itself is covered by
+    // aster_forge_db_migration's container tests.
     db.execute(&Schema::new(db.get_database_backend()).create_table_from_entity(Entity))
         .await
         .expect("scheduled tasks table");
+    if db.get_database_backend() == DatabaseBackend::MySql {
+        // The entity maps `DateTimeUtc` to `TIMESTAMP`, which keeps whole seconds; the Forge
+        // migration stores `DATETIME(6)`, which keeps the microseconds the claim predicate
+        // compares.
+        let columns = db
+            .query_all_raw(Statement::from_string(
+                DatabaseBackend::MySql,
+                "SELECT column_name, is_nullable FROM information_schema.columns \
+                 WHERE table_schema = DATABASE() AND table_name = 'aster_forge_scheduled_tasks' \
+                 AND data_type = 'timestamp'",
+            ))
+            .await
+            .expect("timestamp columns");
+        for column in columns {
+            let name: String = column.try_get_by_index(0).expect("column name");
+            let nullable: String = column.try_get_by_index(1).expect("nullability");
+            let null = if nullable == "YES" {
+                "NULL"
+            } else {
+                "NOT NULL"
+            };
+            db.execute_unprepared(&format!(
+                "ALTER TABLE aster_forge_scheduled_tasks MODIFY `{name}` DATETIME(6) {null}"
+            ))
+            .await
+            .expect("datetime(6) column");
+        }
+    }
+}
+
+async fn assert_unstarted_claim_is_released_to_the_next_runtime(db: &DatabaseConnection) {
+    migrate(db).await;
     let store = ScheduledTaskDbStore::new(db.clone());
     // Sub-microsecond timestamps exercise the backends' datetime precision.
     let now = Utc::now();
