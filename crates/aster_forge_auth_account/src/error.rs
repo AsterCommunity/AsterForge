@@ -1,9 +1,16 @@
-//! Errors of the account flows. Rejections that clients must not tell apart
-//! are outcomes, not errors.
+//! Errors of the account flows, and the one transaction runner they share.
+//!
+//! Rejections that clients must not tell apart are outcomes, not errors. A
+//! flow step that refuses inside its transaction aborts with
+//! [`Abort::Rollback`] carrying the outcome; [`transact`] rolls back and
+//! returns it, so every flow maps rollbacks to responses in one place.
 
 use aster_forge_auth::PasswordWorkError;
 use aster_forge_db::DbError;
+use aster_forge_db::external_auth::{ExternalAuthStoreError, InvalidAccountKey};
+use aster_forge_db::transaction::with_transaction;
 use aster_forge_db::verification::VerificationError;
+use sea_orm::{DatabaseConnection, DatabaseTransaction};
 
 /// Infrastructure failures of a flow.
 ///
@@ -12,6 +19,8 @@ use aster_forge_db::verification::VerificationError;
 /// (`DbError::commit_outcome_is_unknown`), where the commit may have taken
 /// effect (a password set, a token consumed). Treat that as "maybe applied":
 /// do not report the action as not done, and let the user retry or re-check.
+///
+/// No variant carries a secret, an address or an account id.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum FlowError<E> {
@@ -31,10 +40,11 @@ pub enum FlowError<E> {
     Password(#[source] PasswordWorkError),
     /// The external-auth flow store failed (a missing Forge migration).
     #[error(transparent)]
-    ExternalStore(aster_forge_db::external_auth::ExternalAuthStoreError),
-    /// An account id did not fit a verification subject (empty, over 191
-    /// bytes, surrounding whitespace or control characters).
-    #[error("account id is not a valid verification subject")]
+    ExternalStore(ExternalAuthStoreError),
+    /// An account id's `Display` form did not fit a stored key (empty, over
+    /// 191 bytes, surrounding whitespace or control characters), or a stored
+    /// key did not parse back into an account id.
+    #[error("account id does not fit a stored key")]
     InvalidAccountId,
 }
 
@@ -46,58 +56,88 @@ impl<E> From<DbError> for FlowError<E> {
 
 impl<E> From<VerificationError> for FlowError<E> {
     fn from(error: VerificationError) -> Self {
-        Self::Verification(error)
+        match error {
+            VerificationError::Database(error) => Self::Database(error),
+            other => Self::Verification(other),
+        }
     }
 }
 
-/// A submitted address that is not a valid email address. Reporting it does
-/// not reveal anything about accounts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("invalid email address")]
-pub struct InvalidEmail;
-
-/// An [`crate::AccountFlowPolicy`] with a duration outside one second to 30
-/// days.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("invalid account flow policy: {field}")]
-pub struct InvalidPolicy {
-    /// The offending field.
-    pub field: &'static str,
+impl<E> From<ExternalAuthStoreError> for FlowError<E> {
+    fn from(error: ExternalAuthStoreError) -> Self {
+        match error {
+            ExternalAuthStoreError::Database(error) => Self::Database(error),
+            other => Self::ExternalStore(other),
+        }
+    }
 }
 
-/// Internal transaction error: a flow error, or a deliberate rollback that
-/// turns into an outcome after the transaction ended.
-pub(crate) enum TxError<E, R> {
-    Flow(FlowError<E>),
+impl<E> From<InvalidAccountKey> for FlowError<E> {
+    fn from(_: InvalidAccountKey) -> Self {
+        Self::InvalidAccountId
+    }
+}
+
+/// Why a flow step left its transaction early.
+pub(crate) enum Abort<E, R> {
+    /// An infrastructure failure: the flow fails with it.
+    Fail(FlowError<E>),
+    /// A deliberate refusal: roll back, then answer `R`.
     Rollback(R),
 }
 
-impl<E> TxError<E, std::convert::Infallible> {
-    pub(crate) fn into_flow(self) -> FlowError<E> {
-        match self {
-            Self::Flow(error) => error,
-            Self::Rollback(never) => match never {},
+impl<E, R> Abort<E, R> {
+    /// The product's port failed.
+    pub(crate) const fn ports(error: E) -> Self {
+        Self::Fail(FlowError::Ports(error))
+    }
+}
+
+impl<E, R> From<FlowError<E>> for Abort<E, R> {
+    fn from(error: FlowError<E>) -> Self {
+        Self::Fail(error)
+    }
+}
+
+macro_rules! abort_from {
+    ($($error:ty),*) => {$(
+        impl<E, R> From<$error> for Abort<E, R> {
+            fn from(error: $error) -> Self {
+                Self::Fail(error.into())
+            }
         }
-    }
+    )*};
 }
 
-impl<E, R> From<DbError> for TxError<E, R> {
-    fn from(error: DbError) -> Self {
-        Self::Flow(FlowError::Database(error))
-    }
-}
+abort_from!(
+    DbError,
+    VerificationError,
+    ExternalAuthStoreError,
+    InvalidAccountKey
+);
 
-impl<E, R> From<VerificationError> for TxError<E, R> {
-    fn from(error: VerificationError) -> Self {
-        Self::Flow(FlowError::Verification(error))
-    }
-}
-
-impl<E, R> std::fmt::Display for TxError<E, R> {
+impl<E, R> std::fmt::Display for Abort<E, R> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Flow(_) => formatter.write_str("account flow failed"),
+            Self::Fail(_) => formatter.write_str("account flow failed"),
             Self::Rollback(_) => formatter.write_str("account flow rolled back"),
         }
+    }
+}
+
+/// Runs `work` in one transaction on `db`: commits its value, or rolls back
+/// and answers `rolled_back(reason)` for an [`Abort::Rollback`].
+pub(crate) async fn transact<T, E, R, F>(
+    db: &DatabaseConnection,
+    work: F,
+    rolled_back: impl FnOnce(R) -> T,
+) -> Result<T, FlowError<E>>
+where
+    F: for<'txn> AsyncFnOnce(&'txn DatabaseTransaction) -> Result<T, Abort<E, R>>,
+{
+    match with_transaction(db, work).await {
+        Ok(value) => Ok(value),
+        Err(Abort::Rollback(reason)) => Ok(rolled_back(reason)),
+        Err(Abort::Fail(error)) => Err(error),
     }
 }

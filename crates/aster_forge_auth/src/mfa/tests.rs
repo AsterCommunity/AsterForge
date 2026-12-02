@@ -26,15 +26,15 @@ struct MemorySteps {
 impl TotpStepStore for MemorySteps {
     type Error = Infallible;
 
-    async fn advance_step(&self, step: TotpStep) -> Result<bool, Infallible> {
+    async fn advance_step(&self, step: TotpStep) -> Result<StepAdvance, Infallible> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         tokio::task::yield_now().await;
         let mut last = self.last.lock().unwrap();
         if last.is_some_and(|last| last >= step.value()) {
-            return Ok(false);
+            return Ok(StepAdvance::NotLater);
         }
         *last = Some(step.value());
-        Ok(true)
+        Ok(StepAdvance::Advanced)
     }
 }
 
@@ -106,18 +106,34 @@ async fn a_used_step_never_verifies_twice_and_earlier_steps_are_refused_after_it
     let now = 1_111_111_111;
     let current = secret.code_for_time(now).unwrap();
     let previous = secret.code_for_time(now - 30).unwrap();
-    assert!(verify_totp(&secret, &current, now, &store).await.unwrap());
-    assert!(!verify_totp(&secret, &current, now, &store).await.unwrap());
-    assert!(
-        !verify_totp(&secret, &previous, now, &store).await.unwrap(),
+    assert_eq!(
+        verify_totp(&secret, &current, now, &store).await.unwrap(),
+        FactorCheck::Accepted
+    );
+    assert_eq!(
+        verify_totp(&secret, &current, now, &store).await.unwrap(),
+        FactorCheck::Rejected
+    );
+    assert_eq!(
+        verify_totp(&secret, &previous, now, &store).await.unwrap(),
+        FactorCheck::Rejected,
         "an earlier step after a later one"
     );
     let next = secret.code_for_time(now + 30).unwrap();
-    assert!(verify_totp(&secret, &next, now + 30, &store).await.unwrap());
+    assert_eq!(
+        verify_totp(&secret, &next, now + 30, &store).await.unwrap(),
+        FactorCheck::Accepted
+    );
     // Malformed and wrong codes never reach the store.
     let calls = store.calls.load(Ordering::SeqCst);
-    assert!(!verify_totp(&secret, "12ab56", now, &store).await.unwrap());
-    assert!(!verify_totp(&secret, "000000", 59, &store).await.unwrap());
+    assert_eq!(
+        verify_totp(&secret, "12ab56", now, &store).await.unwrap(),
+        FactorCheck::Rejected
+    );
+    assert_eq!(
+        verify_totp(&secret, "000000", 59, &store).await.unwrap(),
+        FactorCheck::Rejected
+    );
     assert_eq!(store.calls.load(Ordering::SeqCst), calls);
 }
 
@@ -129,7 +145,9 @@ async fn concurrent_verifications_of_one_code_have_exactly_one_winner() {
     let attempts: Vec<_> = (0..16)
         .map(|_| {
             let (secret, store, code) = (secret.clone(), Arc::clone(&store), code.clone());
-            tokio::spawn(async move { verify_totp(&secret, &code, 59, &*store).await.unwrap() })
+            tokio::spawn(async move {
+                verify_totp(&secret, &code, 59, &*store).await.unwrap() == FactorCheck::Accepted
+            })
         })
         .collect();
     let mut winners = 0;
@@ -248,10 +266,14 @@ impl MemoryCodes {
 impl RecoveryCodeStore for MemoryCodes {
     type Error = Infallible;
 
-    async fn consume(&self, hash: &RecoveryCodeHash) -> Result<bool, Infallible> {
+    async fn consume(&self, hash: &RecoveryCodeHash) -> Result<RecoveryCodeUse, Infallible> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         tokio::task::yield_now().await;
-        Ok(self.unused.lock().unwrap().remove(hash.as_str()))
+        Ok(if self.unused.lock().unwrap().remove(hash.as_str()) {
+            RecoveryCodeUse::Consumed
+        } else {
+            RecoveryCodeUse::Unavailable
+        })
     }
 }
 
@@ -328,19 +350,30 @@ async fn a_recovery_code_is_consumed_once_and_never_for_another_account() {
     let alice = MemoryCodes::new(&alice_codes);
     let bob = MemoryCodes::new(&bob_codes);
     let code = alice_codes.codes()[1].to_lowercase();
-    assert!(!verify_recovery_code(&code, &bob).await.unwrap());
-    assert!(verify_recovery_code(&code, &alice).await.unwrap());
-    assert!(
-        !verify_recovery_code(&code, &alice).await.unwrap(),
+    assert_eq!(
+        verify_recovery_code(&code, &bob).await.unwrap(),
+        FactorCheck::Rejected
+    );
+    assert_eq!(
+        verify_recovery_code(&code, &alice).await.unwrap(),
+        FactorCheck::Accepted
+    );
+    assert_eq!(
+        verify_recovery_code(&code, &alice).await.unwrap(),
+        FactorCheck::Rejected,
         "used twice"
     );
-    assert!(
+    assert_eq!(
         verify_recovery_code(alice_codes.codes()[0], &alice)
             .await
-            .unwrap()
+            .unwrap(),
+        FactorCheck::Accepted
     );
     let calls = alice.calls.load(Ordering::SeqCst);
-    assert!(!verify_recovery_code("not-a-code", &alice).await.unwrap());
+    assert_eq!(
+        verify_recovery_code("not-a-code", &alice).await.unwrap(),
+        FactorCheck::Rejected
+    );
     assert_eq!(
         alice.calls.load(Ordering::SeqCst),
         calls,
@@ -356,7 +389,9 @@ async fn concurrent_uses_of_one_recovery_code_have_exactly_one_winner() {
     let attempts: Vec<_> = (0..16)
         .map(|_| {
             let (store, code) = (Arc::clone(&store), code.clone());
-            tokio::spawn(async move { verify_recovery_code(&code, &*store).await.unwrap() })
+            tokio::spawn(async move {
+                verify_recovery_code(&code, &*store).await.unwrap() == FactorCheck::Accepted
+            })
         })
         .collect();
     let mut winners = 0;

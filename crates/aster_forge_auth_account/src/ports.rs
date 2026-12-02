@@ -5,19 +5,66 @@ use std::str::FromStr;
 
 use sea_orm::DatabaseTransaction;
 
+use crate::NormalizedEmail;
+
+/// Where an account stands, as far as the flows are concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountStatus {
+    /// The account may not act at all (disabled, banned, deleted).
+    Inactive,
+    /// The account may act; its address is not confirmed yet.
+    EmailUnconfirmed,
+    /// The account may act and has confirmed its address. Only a confirmed
+    /// address decides ownership; a pending change reserves nothing.
+    EmailConfirmed,
+}
+
 /// What the flows need to know about one account, read under its row lock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountSnapshot<Id> {
     /// The account's identifier.
     pub id: Id,
-    /// The account's email address as stored (`users.email`), already
-    /// normalized with `aster_forge_validation::email::normalize_email`.
-    pub email: String,
-    /// Whether that address is confirmed. Only a confirmed address decides
-    /// ownership; a pending change reserves nothing.
-    pub email_verified: bool,
-    /// Whether the account may act at all (not disabled, banned or deleted).
-    pub active: bool,
+    /// The account's address as stored (`users.email`).
+    pub email: NormalizedEmail,
+    /// Where the account stands.
+    pub status: AccountStatus,
+}
+
+/// What an account must be for a step to act on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Requirement {
+    /// Active, with its address not yet confirmed (activation).
+    Unconfirmed,
+    /// Active, with its address confirmed (everything else).
+    Confirmed,
+}
+
+impl<Id> AccountSnapshot<Id> {
+    /// Whether the account meets `requirement` with `email` as its stored
+    /// address: the one eligibility rule of every flow.
+    pub(crate) fn meets(&self, requirement: Requirement, email: &NormalizedEmail) -> bool {
+        self.email == *email && self.is(requirement)
+    }
+
+    /// Whether the account meets `requirement`, whatever its address.
+    pub(crate) const fn is(&self, requirement: Requirement) -> bool {
+        match (requirement, self.status) {
+            (Requirement::Unconfirmed, AccountStatus::EmailUnconfirmed)
+            | (Requirement::Confirmed, AccountStatus::EmailConfirmed) => true,
+            (Requirement::Unconfirmed, AccountStatus::Inactive | AccountStatus::EmailConfirmed)
+            | (Requirement::Confirmed, AccountStatus::Inactive | AccountStatus::EmailUnconfirmed) => {
+                false
+            }
+        }
+    }
+
+    /// Whether the account may act at all.
+    pub(crate) const fn is_active(&self) -> bool {
+        match self.status {
+            AccountStatus::Inactive => false,
+            AccountStatus::EmailUnconfirmed | AccountStatus::EmailConfirmed => true,
+        }
+    }
 }
 
 /// The outcome of [`AccountPorts::change_email`].
@@ -40,27 +87,27 @@ pub enum AccountMail<'a> {
     /// Confirms a new account's address. Link with `secret`.
     Activation {
         /// Recipient.
-        to: &'a str,
+        to: &'a NormalizedEmail,
         /// The link secret.
         secret: &'a str,
     },
     /// Lets the owner set a new password. Link with `secret`.
     PasswordReset {
         /// Recipient.
-        to: &'a str,
+        to: &'a NormalizedEmail,
         /// The link secret.
         secret: &'a str,
     },
     /// Tells the owner the password was changed through a reset.
     PasswordChanged {
         /// Recipient.
-        to: &'a str,
+        to: &'a NormalizedEmail,
     },
     /// Confirms a requested email change; sent to the new address. Link with
     /// `secret`.
     EmailChangeConfirmation {
         /// Recipient: the requested new address.
-        to: &'a str,
+        to: &'a NormalizedEmail,
         /// The link secret.
         secret: &'a str,
     },
@@ -68,19 +115,19 @@ pub enum AccountMail<'a> {
     /// belongs to another account: it receives a notice, never a link.
     EmailAddressInUse {
         /// Recipient: the requested address.
-        to: &'a str,
+        to: &'a NormalizedEmail,
     },
     /// Tells the previous address that the account's email changed.
     EmailChanged {
         /// Recipient: the previous address.
-        to: &'a str,
+        to: &'a NormalizedEmail,
         /// The new address.
-        new_email: &'a str,
+        new_email: &'a NormalizedEmail,
     },
     /// Proves an address for an external sign-in. Link with `secret`.
     ExternalEmailVerification {
         /// Recipient.
-        to: &'a str,
+        to: &'a NormalizedEmail,
         /// The link secret.
         secret: &'a str,
         /// The provider being signed in with.
@@ -89,7 +136,7 @@ pub enum AccountMail<'a> {
     /// A sign-in code.
     EmailCode {
         /// Recipient.
-        to: &'a str,
+        to: &'a NormalizedEmail,
         /// The numeric code.
         code: &'a str,
     },
@@ -98,7 +145,7 @@ pub enum AccountMail<'a> {
 impl AccountMail<'_> {
     /// The recipient address.
     #[must_use]
-    pub const fn to(&self) -> &str {
+    pub const fn to(&self) -> &NormalizedEmail {
         match self {
             Self::Activation { to, .. }
             | Self::PasswordReset { to, .. }
@@ -155,11 +202,11 @@ pub trait AccountPorts: Send + Sync + 'static {
     type Error: std::error::Error + Send + Sync + 'static;
 
     /// Locks and returns the account whose stored address (`users.email`,
-    /// confirmed or not) equals `email`, which is already normalized.
+    /// confirmed or not) equals `email`.
     async fn lock_account_by_email(
         &self,
         txn: &DatabaseTransaction,
-        email: &str,
+        email: &NormalizedEmail,
     ) -> Result<Option<AccountSnapshot<Self::AccountId>>, Self::Error>;
 
     /// Locks and returns the account `id`.
@@ -174,7 +221,7 @@ pub trait AccountPorts: Send + Sync + 'static {
     async fn confirmed_owner(
         &self,
         txn: &DatabaseTransaction,
-        email: &str,
+        email: &NormalizedEmail,
     ) -> Result<Option<Self::AccountId>, Self::Error>;
 
     /// Marks the account's current address confirmed.
@@ -190,7 +237,7 @@ pub trait AccountPorts: Send + Sync + 'static {
         &self,
         txn: &DatabaseTransaction,
         id: &Self::AccountId,
-        new_email: &str,
+        new_email: &NormalizedEmail,
     ) -> Result<EmailChangeApplied, Self::Error>;
 
     /// Replaces the password hash and revokes the account's sessions.
@@ -207,4 +254,28 @@ pub trait AccountPorts: Send + Sync + 'static {
         txn: &DatabaseTransaction,
         mail: AccountMail<'_>,
     ) -> Result<(), Self::Error>;
+}
+
+/// An account's verification subject: its id's `Display` form.
+pub(crate) fn subject_of<Id: Display, E>(
+    id: &Id,
+) -> Result<aster_forge_db::verification::VerificationSubject, crate::FlowError<E>> {
+    aster_forge_db::verification::VerificationSubject::new(id.to_string())
+        .map_err(|_| crate::FlowError::InvalidAccountId)
+}
+
+/// An account's key in the external-auth tables: its id's `Display` form.
+pub(crate) fn account_key_of<Id: Display, E>(
+    id: &Id,
+) -> Result<aster_forge_db::external_auth::AccountKey, crate::FlowError<E>> {
+    Ok(aster_forge_db::external_auth::AccountKey::new(
+        id.to_string(),
+    )?)
+}
+
+/// The account id a stored key names.
+pub(crate) fn account_id_of<Id: FromStr, E>(stored: &str) -> Result<Id, crate::FlowError<E>> {
+    stored
+        .parse()
+        .map_err(|_| crate::FlowError::InvalidAccountId)
 }

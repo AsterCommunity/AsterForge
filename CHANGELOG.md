@@ -104,6 +104,22 @@ cutover: stop old instances before the new one migrates. (#139)
   longer be all digits, and SQLite FTS names may not start with a digit
   (MySQL full-text names still may). (#146)
 
+- **Case-insensitive usernames** — `aster_forge_validation` adds
+  `username::{UsernamePolicy, Username}`: a product policy (`const` lengths
+  and ASCII punctuation; `UsernamePolicy::ASCII_4_TO_16` is the rule both
+  products use) and one parser that trims, rejects control characters,
+  applies the policy and lowercases. A `Username` holds that one lowercase
+  value, used for storage, display, lookup, uniqueness, login backoff and
+  credential checks; `derive` and `with_suffix` generate usernames for
+  external sign-in under the same policy. `login::LoginIdentifier` (username
+  or email) and `email::NormalizedEmail` (moved from
+  `aster_forge_auth_account`) parse login input once. `LoginBackoffKey::new`
+  and `CredentialVerifier::verify` take the parsed identifier instead of a
+  product normalizer, so case variants share one backoff bucket.
+  `aster_forge_db_migration::canonicalize_username_column` migrates an
+  existing column in place: it fails listing collisions before changing
+  anything, lowercases in one transaction, then makes the `MySQL` column
+  byte-exact, idempotently.
 - **External sign-in account-flow kernel** — `aster_forge_auth_account`
   adds `ExternalAccountFlows` on top of the `aster_forge_external_auth`
   drivers (#148): single-use, browser-bound sign-in flows
@@ -116,7 +132,11 @@ cutover: stop old instances before the new one migrates. (#139)
   verification with uniform responses and a per-address cooldown, password
   linking through the shared `CredentialVerifier`, and linked-identity
   listing and unlinking. Nothing links an existing account on a mailed link
-  or a password alone. `aster_forge_db`'s new `external-auth-flows` feature
+  or a password alone. Provider policy toggles are enums (`ProviderStatus`,
+  `AccountProvisioning`, `VerifiedEmailLinking`, `EmailRequirement`,
+  `AllowedDomains`), one evidence rule applies at the callback and every
+  later step, and `ExternalSignIn` reports `SignedIn` and `Provisioned`
+  separately. `aster_forge_db`'s new `external-auth-flows` feature
   owns the three tables (`external_auth_login_flows`,
   `external_auth_pending_flows`, `external_auth_identities`), delivered
   through `forge_migrations()` (`forge_m20261202_000302`–`000304`).
@@ -126,7 +146,9 @@ cutover: stop old instances before the new one migrates. (#139)
   activation, password reset, email change and email sign-in codes; the
   product supplies its accounts and mail through `AccountPorts` (row-locked
   reads, `confirmed_owner`, `change_email`, `set_password_hash`,
-  `enqueue_mail` in the flow's transaction). Anonymous requests return a
+  `enqueue_mail` in the flow's transaction). Addresses are parsed once into
+  `NormalizedEmail` at the boundary and accounts report an `AccountStatus`
+  (`Inactive`, `EmailUnconfirmed`, `EmailConfirmed`). Anonymous requests return a
   `DeferredRequest` without touching the database, so every well-formed
   address gets the same response and the same request-path work; the
   deferred work decides the per-address cooldown and the eligibility on the
@@ -142,11 +164,12 @@ cutover: stop old instances before the new one migrates. (#139)
   (`TotpSecret`: generation, base32, `otpauth://` provisioning URI, sealing
   with `SecretSealer`; `verify_totp` with RFC 6238 SHA-1/6 digits/30 s and
   one step of skew) and recovery codes (`RecoveryCodes::generate`: 80-bit
-  `XXXX-XXXX-XXXX-XXXX` codes stored as SHA-256; `verify_recovery_code`).
-  Replay protection and single use go through two product-implemented ports,
-  `TotpStepStore::advance_step` (accept only a step later than the last one)
-  and `RecoveryCodeStore::consume`, each one atomic conditional update on the
-  product's own tables. Attempt budgets use `LoginBackoff` with
+  `XXXX-XXXX-XXXX-XXXX` codes stored as SHA-256; `verify_recovery_code`),
+  both answering `FactorCheck::{Accepted, Rejected}`. Replay protection and
+  single use go through two product-implemented ports,
+  `TotpStepStore::advance_step` (`StepAdvance`: accept only a step later than
+  the last one) and `RecoveryCodeStore::consume` (`RecoveryCodeUse`), each one
+  atomic conditional update on the product's own tables. Attempt budgets use `LoginBackoff` with
   `LoginBackoffKey::account_wide`. (#142)
 - **Validated master keys and generated-key write-back** —
   `aster_forge_crypto` (`secret-envelope`) adds `MasterKey`, the one
@@ -184,10 +207,14 @@ cutover: stop old instances before the new one migrates. (#139)
   `VerificationSubject`; the `VerificationTarget` (e.g. the new address) lives
   only in the record and is returned on consumption. There is one row per
   purpose and subject, so `issue_link` / `issue_code` supersede the previous
-  token in one upsert. `consume_link` / `consume_code` are hash-fenced
-  conditional updates (exactly one concurrent winner); every rejection is
-  `None`. Codes carry an attempt budget (`VerificationCodePolicy`), counted
-  atomically. `try_start_cooldown(purpose, subject, cooldown, now)` is the one
+  token in one upsert. A submitted link secret is parsed into a `LinkSecret`;
+  `find_link` returns a `FoundLink`, the only input `consume_link` accepts, so
+  a link cannot be consumed without its lookup; consumption and
+  `consume_code` are conditional updates fenced on the issue (exactly one
+  concurrent winner); every rejection is `None`. Lifetimes and cooldowns are
+  `Lifetime` values (one second to 30 days, checked when built). Codes carry
+  an attempt budget (`VerificationCodePolicy`), counted atomically.
+  `try_start_cooldown(purpose, &CooldownKey, cooldown, now)` is the one
   cooldown primitive, keyed by account id or normalized address (stored
   hashed), decided by one upsert plus a holder read-back so concurrent starts
   allow exactly one and never deadlock on MySQL. Everything runs on the

@@ -254,6 +254,34 @@ impl TotpStep {
     }
 }
 
+/// Whether a second-factor code was accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum FactorCheck {
+    /// The code was valid and is now spent.
+    Accepted,
+    /// Malformed, wrong, replayed or already used; one response for all.
+    Rejected,
+}
+
+/// What [`TotpStepStore::advance_step`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepAdvance {
+    /// The step was later than the last accepted one and is now recorded.
+    Advanced,
+    /// The step was not later (a replay or an earlier code); nothing changed.
+    NotLater,
+}
+
+/// What [`RecoveryCodeStore::consume`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryCodeUse {
+    /// The account's unused code with that hash is now used.
+    Consumed,
+    /// The account has no unused code with that hash.
+    Unavailable,
+}
+
 /// The product's replay marker for one TOTP factor.
 ///
 /// Implement it over the factor row (for example a nullable `last_used_step`
@@ -264,14 +292,14 @@ pub trait TotpStepStore: Send + Sync {
     type Error: Send;
 
     /// Records `step` as used if, and only if, it is later than the last step
-    /// accepted for this factor (or none was), and reports whether it did.
+    /// accepted for this factor (or none was).
     ///
     /// Must be one atomic conditional update, such as
     /// `UPDATE factors SET last_used_step = :step WHERE id = :id AND
-    /// (last_used_step IS NULL OR last_used_step < :step)` and
-    /// `rows_affected == 1`: two concurrent calls with the same step must not
-    /// both return `true`.
-    async fn advance_step(&self, step: TotpStep) -> Result<bool, Self::Error>;
+    /// (last_used_step IS NULL OR last_used_step < :step)`, answering
+    /// [`StepAdvance::Advanced`] only for `rows_affected == 1`: two
+    /// concurrent calls with the same step must not both advance.
+    async fn advance_step(&self, step: TotpStep) -> Result<StepAdvance, Self::Error>;
 }
 
 /// Checks a TOTP `code` at `now_unix` and consumes its step.
@@ -280,8 +308,8 @@ pub trait TotpStepStore: Send + Sync {
 /// side. Whitespace inside the code is ignored; anything else that is not
 /// six ASCII digits is rejected without touching the store. A matching code
 /// is accepted only if `store` advances to its step, so the same code (and
-/// any code of an earlier step) never verifies twice. Returns `false` for
-/// every kind of rejection. Products budget attempts separately (see the
+/// any code of an earlier step) never verifies twice. Returns
+/// [`FactorCheck::Rejected`] for every kind of rejection. Products budget attempts separately (see the
 /// module docs).
 ///
 /// # Errors
@@ -292,11 +320,14 @@ pub async fn verify_totp<S: TotpStepStore>(
     code: &str,
     now_unix: i64,
     store: &S,
-) -> Result<bool, S::Error> {
+) -> Result<FactorCheck, S::Error> {
     let Some(step) = matching_step(secret, code, now_unix) else {
-        return Ok(false);
+        return Ok(FactorCheck::Rejected);
     };
-    store.advance_step(step).await
+    Ok(match store.advance_step(step).await? {
+        StepAdvance::Advanced => FactorCheck::Accepted,
+        StepAdvance::NotLater => FactorCheck::Rejected,
+    })
 }
 
 /// The step `code` belongs to within the skew window, if any; earlier steps
@@ -458,19 +489,20 @@ pub trait RecoveryCodeStore: Send + Sync {
     /// The product's error, returned unchanged.
     type Error: Send;
 
-    /// Marks the account's unused code with `hash` used, and reports whether
-    /// it did.
+    /// Marks the account's unused code with `hash` used.
     ///
     /// Must be one atomic conditional update, such as
     /// `UPDATE recovery_codes SET used_at = :now WHERE account_id = :id AND
-    /// code_hash = :hash AND used_at IS NULL` and `rows_affected == 1`, so a
-    /// code is consumed at most once, even concurrently, and never for
-    /// another account.
-    async fn consume(&self, hash: &RecoveryCodeHash) -> Result<bool, Self::Error>;
+    /// code_hash = :hash AND used_at IS NULL`, answering
+    /// [`RecoveryCodeUse::Consumed`] only for `rows_affected == 1`, so a code
+    /// is consumed at most once, even concurrently, and never for another
+    /// account.
+    async fn consume(&self, hash: &RecoveryCodeHash) -> Result<RecoveryCodeUse, Self::Error>;
 }
 
-/// Consumes the recovery code the user typed. Returns `false` for malformed
-/// input (without touching the store), unknown and already used codes.
+/// Consumes the recovery code the user typed. Returns
+/// [`FactorCheck::Rejected`] for malformed input (without touching the
+/// store), unknown and already used codes.
 ///
 /// # Errors
 ///
@@ -478,11 +510,14 @@ pub trait RecoveryCodeStore: Send + Sync {
 pub async fn verify_recovery_code<S: RecoveryCodeStore>(
     input: &str,
     store: &S,
-) -> Result<bool, S::Error> {
+) -> Result<FactorCheck, S::Error> {
     let Some(hash) = RecoveryCodeHash::from_input(input) else {
-        return Ok(false);
+        return Ok(FactorCheck::Rejected);
     };
-    store.consume(&hash).await
+    Ok(match store.consume(&hash).await? {
+        RecoveryCodeUse::Consumed => FactorCheck::Accepted,
+        RecoveryCodeUse::Unavailable => FactorCheck::Rejected,
+    })
 }
 
 #[cfg(test)]

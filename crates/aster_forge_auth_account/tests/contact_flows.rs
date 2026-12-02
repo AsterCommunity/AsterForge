@@ -3,79 +3,35 @@
 
 mod support;
 
-use std::time::Duration;
-
 use aster_forge_auth_account::{
-    AccountFlowPolicy, AccountFlows, AccountMail, AccountSnapshot, EmailChangeConfirmation,
-    EmailChangeOutcome, InvalidEmail,
+    AccountFlowPolicy, AccountMail, AccountSnapshot, AccountStatus, EmailChangeConfirmation,
+    EmailChangeOutcome, NormalizedEmail,
 };
 use aster_forge_db::interleave::Scenario;
 use aster_forge_db::transaction::with_transaction;
-use aster_forge_db::verification::VerificationCodePolicy;
+use aster_forge_db::verification::{Lifetime, VerificationCodePolicy};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
-use support::{Mail, Product, cheap_hasher, product, product_with};
+use support::{Mail, Product, addr, cheap_hasher, product, product_with};
 
 fn kinds(mails: &[Mail]) -> Vec<&str> {
     mails.iter().map(|mail| mail.kind.as_str()).collect()
 }
 
-// ---- policy ------------------------------------------------------------
+// ---- types -------------------------------------------------------------
 
-#[tokio::test]
-async fn policies_reject_durations_outside_one_second_to_thirty_days() {
-    let base = product().await;
-    for (field, mutate) in [
-        (
-            "activation_ttl",
-            (|policy: &mut AccountFlowPolicy| policy.activation_ttl = Duration::ZERO)
-                as fn(&mut AccountFlowPolicy),
-        ),
-        ("password_reset_ttl", |policy| {
-            policy.password_reset_ttl = Duration::from_millis(999);
-        }),
-        ("email_change_ttl", |policy| {
-            policy.email_change_ttl = Duration::from_hours(30 * 24) + Duration::from_secs(1);
-        }),
-        ("email_code_cooldown", |policy| {
-            policy.email_code_cooldown = Duration::ZERO;
-        }),
-    ] {
-        let mut policy = AccountFlowPolicy::default();
-        mutate(&mut policy);
-        let error = AccountFlows::new(
-            base.db.clone(),
-            support::SqlitePorts::new(),
-            cheap_hasher(),
-            policy,
-        )
-        .unwrap_err();
-        assert_eq!(error.field, field);
-    }
-    let edges = AccountFlowPolicy {
-        activation_ttl: Duration::from_secs(1),
-        password_reset_ttl: Duration::from_hours(30 * 24),
-        ..AccountFlowPolicy::default()
-    };
-    assert!(
-        AccountFlows::new(
-            base.db.clone(),
-            support::SqlitePorts::new(),
-            cheap_hasher(),
-            edges
-        )
-        .is_ok()
-    );
-}
+// Out-of-range lifetimes cannot be built (`Lifetime`, tested in
+// `aster_forge_db`), so every `AccountFlowPolicy` is valid.
 
 #[test]
 fn mail_debug_hides_secrets_and_addresses() {
+    let alice = addr("alice@example.com");
     let mail = AccountMail::PasswordReset {
-        to: "alice@example.com",
+        to: &alice,
         secret: "raw-secret",
     };
     let debug = format!("{mail:?}");
     assert!(!debug.contains("raw-secret") && !debug.contains("alice"));
-    assert_eq!(mail.to(), "alice@example.com");
+    assert_eq!(mail.to().as_str(), "alice@example.com");
     assert_eq!(mail.kind(), "password_reset");
 }
 
@@ -85,9 +41,8 @@ async fn register(product: &Product, id: i64, email: &str) {
     product.add_account(id, email, false, true).await;
     let snapshot = AccountSnapshot {
         id,
-        email: email.to_string(),
-        email_verified: false,
-        active: true,
+        email: addr(email),
+        status: AccountStatus::EmailUnconfirmed,
     };
     with_transaction(&product.db, async |txn| {
         product.flows.send_activation(txn, &snapshot).await
@@ -128,17 +83,15 @@ async fn activation_resend_is_deferred_uniform_and_cooled_down_per_address() {
         "nobody@example.com",
     ]
     .into_iter()
-    .map(|email| p.flows.request_activation(email).unwrap())
+    .map(|email| p.flows.request_activation(addr(email)))
     .collect();
     assert_eq!(
         p.port_calls(),
         calls,
         "no account-dependent work before responding"
     );
-    assert!(matches!(
-        p.flows.request_activation("not an address"),
-        Err(InvalidEmail)
-    ));
+    // A malformed address is refused at the boundary, before any request.
+    assert!(NormalizedEmail::parse("not an address").is_err());
 
     // Registration started alice's cooldown: the resend within it sends nothing.
     for request in requests {
@@ -149,16 +102,14 @@ async fn activation_resend_is_deferred_uniform_and_cooled_down_per_address() {
     // Cooldown boundaries: one second before the end, exactly at it.
     p.clock.advance(59);
     p.flows
-        .request_activation("alice@example.com")
-        .unwrap()
+        .request_activation(addr("alice@example.com"))
         .run()
         .await
         .unwrap();
     assert_eq!(p.mails().await.len(), 1);
     p.clock.advance(1);
     p.flows
-        .request_activation(" Alice@Example.COM ")
-        .unwrap()
+        .request_activation(addr(" Alice@Example.COM "))
         .run()
         .await
         .unwrap();
@@ -226,11 +177,11 @@ async fn password_reset_mails_only_eligible_accounts_and_answers_the_same() {
         "nobody@example.com",
     ] {
         let calls = p.port_calls();
-        let request = p.flows.request_password_reset(email).unwrap();
+        let request = p.flows.request_password_reset(addr(email));
         assert_eq!(p.port_calls(), calls);
         assert_eq!(
             format!("{request:?}"),
-            "DeferredRequest { kind: PasswordReset, .. }"
+            "DeferredRequest { request: Link(PasswordReset), .. }"
         );
         request.run().await.unwrap();
     }
@@ -244,8 +195,7 @@ async fn a_reset_sets_the_password_once_revokes_sessions_and_notifies() {
     let p = product().await;
     p.add_account(1, "alice@example.com", true, true).await;
     p.flows
-        .request_password_reset("alice@example.com")
-        .unwrap()
+        .request_password_reset(addr("alice@example.com"))
         .run()
         .await
         .unwrap();
@@ -302,8 +252,7 @@ async fn reset_links_die_with_an_address_change_and_two_confirmations_have_one_w
     let p = product().await;
     p.add_account(1, "alice@example.com", true, true).await;
     p.flows
-        .request_password_reset("alice@example.com")
-        .unwrap()
+        .request_password_reset(addr("alice@example.com"))
         .run()
         .await
         .unwrap();
@@ -316,8 +265,7 @@ async fn reset_links_die_with_an_address_change_and_two_confirmations_have_one_w
 
     p.clock.advance(60);
     p.flows
-        .request_password_reset("alice2@example.com")
-        .unwrap()
+        .request_password_reset(addr("alice2@example.com"))
         .run()
         .await
         .unwrap();
@@ -341,8 +289,7 @@ async fn reset_cooldowns_are_per_address_and_end_exactly_at_the_period() {
     p.add_account(2, "bob@example.com", true, true).await;
     for email in ["alice@example.com", "ALICE@example.com", "bob@example.com"] {
         p.flows
-            .request_password_reset(email)
-            .unwrap()
+            .request_password_reset(addr(email))
             .run()
             .await
             .unwrap();
@@ -350,24 +297,21 @@ async fn reset_cooldowns_are_per_address_and_end_exactly_at_the_period() {
     assert_eq!(p.mails().await.len(), 2, "alice once, bob once");
     p.clock.advance(59);
     p.flows
-        .request_password_reset("alice@example.com")
-        .unwrap()
+        .request_password_reset(addr("alice@example.com"))
         .run()
         .await
         .unwrap();
     assert_eq!(p.mails().await.len(), 2);
     p.clock.advance(1);
     p.flows
-        .request_password_reset("alice@example.com")
-        .unwrap()
+        .request_password_reset(addr("alice@example.com"))
         .run()
         .await
         .unwrap();
     assert_eq!(p.mails().await.len(), 3);
     // Unknown addresses are cooled down too, so the work is the same.
     p.flows
-        .request_password_reset("nobody@example.com")
-        .unwrap()
+        .request_password_reset(addr("nobody@example.com"))
         .run()
         .await
         .unwrap();
@@ -390,7 +334,7 @@ async fn reset_cooldowns_are_per_address_and_end_exactly_at_the_period() {
 async fn eligibility_is_decided_by_the_deferred_work_not_the_request() {
     let p = product().await;
     p.add_account(1, "alice@example.com", true, true).await;
-    let request = p.flows.request_password_reset("alice@example.com").unwrap();
+    let request = p.flows.request_password_reset(addr("alice@example.com"));
     p.set_active(1, false).await;
     request.run().await.unwrap();
     assert_eq!(p.mails().await, []);
@@ -400,9 +344,8 @@ async fn eligibility_is_decided_by_the_deferred_work_not_the_request() {
 
 async fn request_change(p: &Product, id: i64, email: &str) -> EmailChangeOutcome {
     p.flows
-        .request_email_change(&id, email)
+        .request_email_change(&id, addr(email))
         .await
-        .unwrap()
         .unwrap()
 }
 
@@ -418,8 +361,8 @@ async fn an_email_change_is_confirmed_from_the_stored_target_and_notifies_the_ol
     assert_eq!(kinds(&mails), ["email_change_confirmation"]);
     assert_eq!(mails[0].to, "new@example.com");
     assert_eq!(
-        p.flows.pending_email_change(&1).await.unwrap().as_deref(),
-        Some("new@example.com")
+        p.flows.pending_email_change(&1).await.unwrap(),
+        Some(addr("new@example.com"))
     );
     // Until confirmed, the account keeps its address.
     assert_eq!(p.account(1).await.unwrap().0, "alice@example.com");
@@ -429,8 +372,8 @@ async fn an_email_change_is_confirmed_from_the_stored_target_and_notifies_the_ol
         p.flows.confirm_email_change(&secret).await.unwrap(),
         EmailChangeConfirmation::Changed {
             account: 1,
-            previous_email: "alice@example.com".into(),
-            new_email: "new@example.com".into(),
+            previous_email: addr("alice@example.com"),
+            new_email: addr("new@example.com"),
         }
     );
     assert_eq!(p.account(1).await.unwrap().0, "new@example.com");
@@ -450,10 +393,7 @@ async fn the_owner_gets_a_structured_cooldown_and_typed_outcomes() {
     p.add_account(1, "alice@example.com", true, true).await;
     p.add_account(2, "pending@example.com", false, true).await;
     p.add_account(3, "disabled@example.com", true, false).await;
-    assert_eq!(
-        p.flows.request_email_change(&1, "nope").await.unwrap(),
-        Err(InvalidEmail)
-    );
+    assert!(NormalizedEmail::parse("nope").is_err());
     assert_eq!(
         request_change(&p, 1, "ALICE@example.com").await,
         EmailChangeOutcome::SameAddress
@@ -527,8 +467,8 @@ async fn confirmed_addresses_get_a_notice_and_unconfirmed_ones_own_nothing() {
     // The requester sees the same pending change as for a free address, and
     // a resend behaves the same too (it re-sends the notice, never a link).
     assert_eq!(
-        p.flows.pending_email_change(&1).await.unwrap().as_deref(),
-        Some("bob@example.com")
+        p.flows.pending_email_change(&1).await.unwrap(),
+        Some(addr("bob@example.com"))
     );
     p.clock.advance(60);
     assert_eq!(
@@ -689,12 +629,7 @@ async fn email_codes_sign_in_once_and_only_for_their_address() {
         "pending@example.com",
         "nobody@example.com",
     ] {
-        p.flows
-            .request_email_code(email)
-            .unwrap()
-            .run()
-            .await
-            .unwrap();
+        p.flows.request_email_code(addr(email)).run().await.unwrap();
     }
     let mails = p.mails().await;
     assert_eq!(kinds(&mails), ["email_code"]);
@@ -703,23 +638,25 @@ async fn email_codes_sign_in_once_and_only_for_their_address() {
     for (email, code_in) in [
         ("bob@example.com", code.as_str()),
         ("pending@example.com", code.as_str()),
-        ("not-an-address", code.as_str()),
     ] {
         assert_eq!(
-            p.flows.verify_email_code(email, code_in).await.unwrap(),
+            p.flows
+                .verify_email_code(&addr(email), code_in)
+                .await
+                .unwrap(),
             None
         );
     }
     assert_eq!(
         p.flows
-            .verify_email_code(" ALICE@example.com", &code)
+            .verify_email_code(&addr(" ALICE@example.com"), &code)
             .await
             .unwrap(),
         Some(1)
     );
     assert_eq!(
         p.flows
-            .verify_email_code("alice@example.com", &code)
+            .verify_email_code(&addr("alice@example.com"), &code)
             .await
             .unwrap(),
         None,
@@ -730,7 +667,7 @@ async fn email_codes_sign_in_once_and_only_for_their_address() {
 #[tokio::test]
 async fn email_code_misses_are_committed_against_the_attempt_budget() {
     let policy = AccountFlowPolicy {
-        email_code: VerificationCodePolicy::new(6, 3, Duration::from_mins(10)).unwrap(),
+        email_code: VerificationCodePolicy::new(6, 3, Lifetime::from_secs(10 * 60)).unwrap(),
         ..AccountFlowPolicy::default()
     };
     let p = product_with(policy).await;
@@ -738,8 +675,7 @@ async fn email_code_misses_are_committed_against_the_attempt_budget() {
     for misses in [2, 3] {
         p.clock.advance(60);
         p.flows
-            .request_email_code("alice@example.com")
-            .unwrap()
+            .request_email_code(addr("alice@example.com"))
             .run()
             .await
             .unwrap();
@@ -748,7 +684,7 @@ async fn email_code_misses_are_committed_against_the_attempt_budget() {
         for _ in 0..misses {
             assert_eq!(
                 p.flows
-                    .verify_email_code("alice@example.com", wrong)
+                    .verify_email_code(&addr("alice@example.com"), wrong)
                     .await
                     .unwrap(),
                 None
@@ -756,7 +692,7 @@ async fn email_code_misses_are_committed_against_the_attempt_budget() {
         }
         assert_eq!(
             p.flows
-                .verify_email_code("alice@example.com", &code)
+                .verify_email_code(&addr("alice@example.com"), &code)
                 .await
                 .unwrap()
                 .is_some(),
@@ -771,14 +707,12 @@ async fn email_codes_expire_and_are_cooled_down_per_address() {
     let p = product().await;
     p.add_account(1, "alice@example.com", true, true).await;
     p.flows
-        .request_email_code("alice@example.com")
-        .unwrap()
+        .request_email_code(addr("alice@example.com"))
         .run()
         .await
         .unwrap();
     p.flows
-        .request_email_code("alice@example.com")
-        .unwrap()
+        .request_email_code(addr("alice@example.com"))
         .run()
         .await
         .unwrap();
@@ -787,7 +721,7 @@ async fn email_codes_expire_and_are_cooled_down_per_address() {
     p.clock.advance(10 * 60);
     assert_eq!(
         p.flows
-            .verify_email_code("alice@example.com", &code)
+            .verify_email_code(&addr("alice@example.com"), &code)
             .await
             .unwrap(),
         None,
@@ -795,8 +729,7 @@ async fn email_codes_expire_and_are_cooled_down_per_address() {
     );
     // A disabled account's code does not sign in.
     p.flows
-        .request_email_code("alice@example.com")
-        .unwrap()
+        .request_email_code(addr("alice@example.com"))
         .run()
         .await
         .unwrap();
@@ -804,7 +737,7 @@ async fn email_codes_expire_and_are_cooled_down_per_address() {
     p.set_active(1, false).await;
     assert_eq!(
         p.flows
-            .verify_email_code("alice@example.com", &code)
+            .verify_email_code(&addr("alice@example.com"), &code)
             .await
             .unwrap(),
         None
@@ -818,8 +751,7 @@ async fn a_failed_deferred_send_leaves_no_cooldown_behind() {
     p.db.execute_unprepared("DROP TABLE mails").await.unwrap();
     assert!(
         p.flows
-            .request_password_reset("alice@example.com")
-            .unwrap()
+            .request_password_reset(addr("alice@example.com"))
             .run()
             .await
             .is_err()
@@ -831,8 +763,7 @@ async fn a_failed_deferred_send_leaves_no_cooldown_behind() {
     .await
     .unwrap();
     p.flows
-        .request_password_reset("alice@example.com")
-        .unwrap()
+        .request_password_reset(addr("alice@example.com"))
         .run()
         .await
         .unwrap();
@@ -850,8 +781,7 @@ async fn links_expiring_during_the_lock_wait_are_refused() {
     let p = product().await;
     p.add_account(1, "alice@example.com", true, true).await;
     p.flows
-        .request_password_reset("alice@example.com")
-        .unwrap()
+        .request_password_reset(addr("alice@example.com"))
         .run()
         .await
         .unwrap();
@@ -877,8 +807,7 @@ async fn links_are_refused_at_the_other_purposes_entry_point() {
     let activation = p.last_secret("activation").await;
     p.add_account(2, "bob@example.com", true, true).await;
     p.flows
-        .request_password_reset("bob@example.com")
-        .unwrap()
+        .request_password_reset(addr("bob@example.com"))
         .run()
         .await
         .unwrap();
@@ -907,7 +836,7 @@ async fn links_are_refused_at_the_other_purposes_entry_point() {
 async fn deferred_tokens_live_their_ttl_from_after_the_lock_wait() {
     let p = product().await;
     p.add_account(1, "alice@example.com", true, true).await;
-    let request = p.flows.request_password_reset("alice@example.com").unwrap();
+    let request = p.flows.request_password_reset(addr("alice@example.com"));
     p.flows
         .ports()
         .lock_wait_seconds
@@ -952,8 +881,7 @@ async fn a_correct_code_is_kept_while_the_account_cannot_sign_in() {
     let p = product().await;
     p.add_account(1, "alice@example.com", true, true).await;
     p.flows
-        .request_email_code("alice@example.com")
-        .unwrap()
+        .request_email_code(addr("alice@example.com"))
         .run()
         .await
         .unwrap();
@@ -961,7 +889,7 @@ async fn a_correct_code_is_kept_while_the_account_cannot_sign_in() {
     p.set_active(1, false).await;
     assert_eq!(
         p.flows
-            .verify_email_code("alice@example.com", &code)
+            .verify_email_code(&addr("alice@example.com"), &code)
             .await
             .unwrap(),
         None
@@ -971,7 +899,7 @@ async fn a_correct_code_is_kept_while_the_account_cannot_sign_in() {
     p.set_email(1, "alice2@example.com", true).await;
     assert_eq!(
         p.flows
-            .verify_email_code("alice2@example.com", &code)
+            .verify_email_code(&addr("alice2@example.com"), &code)
             .await
             .unwrap(),
         None
@@ -979,7 +907,7 @@ async fn a_correct_code_is_kept_while_the_account_cannot_sign_in() {
     p.set_email(1, "alice@example.com", true).await;
     assert_eq!(
         p.flows
-            .verify_email_code("alice@example.com", &code)
+            .verify_email_code(&addr("alice@example.com"), &code)
             .await
             .unwrap(),
         Some(1)

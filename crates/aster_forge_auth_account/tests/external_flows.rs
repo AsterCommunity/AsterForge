@@ -8,24 +8,26 @@ use std::time::Duration;
 
 use aster_forge_auth::CredentialAttempt;
 use aster_forge_auth_account::{
-    ExternalAccountFlows, ExternalFlowPolicy, ExternalProviderPolicy, ExternalRejection,
-    ExternalSignIn, LoginCallback, LoginStarted, PasswordLink, PendingLink,
+    AccountProvisioning, AllowedDomains, EmailRequirement, ExternalProviderPolicy,
+    ExternalRejection, ExternalSignIn, LinkedIdentity, LoginCallback, LoginStarted, PasswordLink,
+    PendingLink, ProviderStatus, VerifiedEmailLinking,
 };
+use aster_forge_db::DbError;
+use aster_forge_db::external_auth::{FlowHash, IdentityHash};
 use aster_forge_db::transaction::with_transaction;
-use aster_forge_db::{DbError, external_auth::identity_hash};
 use aster_forge_external_auth::{ExternalAuthAuthorizationStart, ExternalAuthProfile};
-use support::{Product, product};
+use support::{Product, addr, product};
 
 const NAMESPACE: &str = "https://github.com";
 
 fn provider() -> ExternalProviderPolicy {
     ExternalProviderPolicy {
         key: "github".into(),
-        enabled: true,
-        auto_provision: false,
-        auto_link_verified_email: false,
-        require_email_verified: false,
-        allowed_domains: Vec::new(),
+        status: ProviderStatus::Enabled,
+        provisioning: AccountProvisioning::Off,
+        verified_email_linking: VerifiedEmailLinking::Off,
+        email_requirement: EmailRequirement::Optional,
+        allowed_domains: AllowedDomains::any(),
     }
 }
 
@@ -104,7 +106,7 @@ async fn complete(
             .await
             .unwrap()
         {
-            Ok(linked) => Ok(linked.created),
+            Ok(linked) => Ok(matches!(linked, LinkedIdentity::Created(_))),
             // Roll back on refusal, as documented.
             Err(rejection) => {
                 *refused.lock().unwrap() = Some(rejection);
@@ -119,29 +121,10 @@ async fn complete(
 // ---- start and callback ----------------------------------------------------
 
 #[tokio::test]
-async fn policies_reject_durations_outside_one_second_to_thirty_days() {
-    let p = product().await;
-    let policy = ExternalFlowPolicy {
-        login_flow_ttl: Duration::ZERO,
-        ..ExternalFlowPolicy::default()
-    };
-    let verifier = aster_forge_auth::CredentialVerifier::new(
-        support::cheap_hasher(),
-        aster_forge_auth::LoginBackoff::disabled(),
-    )
-    .await
-    .unwrap();
-    let error =
-        ExternalAccountFlows::new(p.db.clone(), support::SqlitePorts::new(), verifier, policy)
-            .unwrap_err();
-    assert_eq!(error.field, "login_flow_ttl");
-}
-
-#[tokio::test]
 async fn starting_validates_the_provider_and_the_return_path() {
     let p = product().await;
     let disabled = ExternalProviderPolicy {
-        enabled: false,
+        status: ProviderStatus::Disabled,
         ..provider()
     };
     assert_eq!(
@@ -248,7 +231,7 @@ async fn the_callback_must_resolve_under_the_flows_own_enabled_provider() {
     let started = start_flow(&p, &provider(), "s2").await;
     let callback = take_callback(&p, "s2", started.browser_secret.expose()).await;
     let disabled = ExternalProviderPolicy {
-        enabled: false,
+        status: ProviderStatus::Disabled,
         ..provider()
     };
     assert!(matches!(
@@ -267,7 +250,7 @@ async fn a_linked_identity_signs_its_account_in() {
     let p = product().await;
     p.add_account(1, "alice@example.com", true, true).await;
     let auto = ExternalProviderPolicy {
-        auto_link_verified_email: true,
+        verified_email_linking: VerifiedEmailLinking::OfferLink,
         ..provider()
     };
     let (resolution, browser) = sign_in(
@@ -290,11 +273,7 @@ async fn a_linked_identity_signs_its_account_in() {
     let (resolution, _) = sign_in(&p, &provider(), "s2", &profile("1001", None, false)).await;
     assert!(matches!(
         resolution,
-        ExternalSignIn::SignedIn {
-            account: 1,
-            provisioned: false,
-            ..
-        }
+        ExternalSignIn::SignedIn { account: 1, .. }
     ));
     let identities = p.external.linked_identities(&1).await.unwrap();
     assert_eq!(identities.len(), 1);
@@ -310,7 +289,7 @@ async fn a_verified_address_of_an_existing_account_never_signs_in_by_itself() {
     let p = product().await;
     p.add_account(1, "alice@example.com", true, true).await;
     let auto = ExternalProviderPolicy {
-        auto_link_verified_email: true,
+        verified_email_linking: VerifiedEmailLinking::OfferLink,
         ..provider()
     };
     let (resolution, _) = sign_in(
@@ -369,7 +348,7 @@ async fn a_verified_address_of_an_existing_account_never_signs_in_by_itself() {
 async fn auto_provisioning_creates_and_links_or_falls_back_to_verification() {
     let p = product().await;
     let provisioning = ExternalProviderPolicy {
-        auto_provision: true,
+        provisioning: AccountProvisioning::Automatic,
         ..provider()
     };
     let (resolution, _) = sign_in(
@@ -379,9 +358,8 @@ async fn auto_provisioning_creates_and_links_or_falls_back_to_verification() {
         &profile("1001", Some("New@Example.com"), true),
     )
     .await;
-    let ExternalSignIn::SignedIn {
+    let ExternalSignIn::Provisioned {
         account,
-        provisioned: true,
         return_path,
     } = resolution
     else {
@@ -430,7 +408,7 @@ async fn auto_provisioning_creates_and_links_or_falls_back_to_verification() {
 async fn provider_email_policy_is_enforced_before_any_resolution() {
     let p = product().await;
     let strict = ExternalProviderPolicy {
-        require_email_verified: true,
+        email_requirement: EmailRequirement::ProviderVerified,
         ..provider()
     };
     for (state, email) in [("s0", None), ("s1", Some("alice@example.com"))] {
@@ -441,8 +419,8 @@ async fn provider_email_policy_is_enforced_before_any_resolution() {
         ));
     }
     let domains = ExternalProviderPolicy {
-        allowed_domains: vec!["corp.example".into()],
-        auto_provision: true,
+        allowed_domains: AllowedDomains::only(["corp.example"]),
+        provisioning: AccountProvisioning::Automatic,
         ..provider()
     };
     let (resolution, _) = sign_in(
@@ -463,7 +441,7 @@ async fn provider_email_policy_is_enforced_before_any_resolution() {
         &profile("3", Some("a@CORP.example"), true),
     )
     .await;
-    let ExternalSignIn::SignedIn { account, .. } = resolution else {
+    let ExternalSignIn::Provisioned { account, .. } = resolution else {
         panic!("{resolution:?}");
     };
     // A linked identity without a verified address cannot sign in while a
@@ -494,25 +472,20 @@ async fn verification_requests_answer_the_same_for_every_address() {
     let (token, browser) = verification_flow(&p, "s1", "1001").await;
     assert_eq!(
         p.external
-            .request_email_verification(&provider(), &token, "other", "alice@example.com")
+            .request_email_verification(&provider(), &token, "other", &addr("alice@example.com"))
             .await
             .unwrap(),
         Err(ExternalRejection::FlowInvalid)
     );
-    assert_eq!(
-        p.external
-            .request_email_verification(&provider(), &token, &browser, "nope")
-            .await
-            .unwrap(),
-        Err(ExternalRejection::InvalidEmail)
-    );
+    // A malformed address is refused at the boundary, as `InvalidEmail`.
+    assert!(aster_forge_auth_account::NormalizedEmail::parse("nope").is_err());
     let domains = ExternalProviderPolicy {
-        allowed_domains: vec!["corp.example".into()],
+        allowed_domains: AllowedDomains::only(["corp.example"]),
         ..provider()
     };
     assert_eq!(
         p.external
-            .request_email_verification(&domains, &token, &browser, "alice@example.com")
+            .request_email_verification(&domains, &token, &browser, &addr("alice@example.com"))
             .await
             .unwrap(),
         Err(ExternalRejection::DomainNotAllowed)
@@ -522,7 +495,7 @@ async fn verification_requests_answer_the_same_for_every_address() {
     let calls = p.external_calls();
     assert_eq!(
         p.external
-            .request_email_verification(&provider(), &token, &browser, "alice@example.com")
+            .request_email_verification(&provider(), &token, &browser, &addr("alice@example.com"))
             .await
             .unwrap(),
         Ok(())
@@ -532,7 +505,12 @@ async fn verification_requests_answer_the_same_for_every_address() {
     let calls = p.external_calls();
     assert_eq!(
         p.external
-            .request_email_verification(&provider(), &token2, &browser2, "nobody@example.com")
+            .request_email_verification(
+                &provider(),
+                &token2,
+                &browser2,
+                &addr("nobody@example.com")
+            )
             .await
             .unwrap(),
         Ok(())
@@ -556,7 +534,12 @@ async fn verification_mails_are_cooled_down_per_address_across_flows() {
     for (token, browser) in [(&token1, &browser1), (&token2, &browser2)] {
         assert_eq!(
             p.external
-                .request_email_verification(&provider(), token, browser, "victim@example.com")
+                .request_email_verification(
+                    &provider(),
+                    token,
+                    browser,
+                    &addr("victim@example.com")
+                )
                 .await
                 .unwrap(),
             Ok(()),
@@ -567,14 +550,14 @@ async fn verification_mails_are_cooled_down_per_address_across_flows() {
     p.clock.advance(59);
     let _ = p
         .external
-        .request_email_verification(&provider(), &token1, &browser1, "victim@example.com")
+        .request_email_verification(&provider(), &token1, &browser1, &addr("victim@example.com"))
         .await
         .unwrap();
     assert_eq!(p.mails().await.len(), 1);
     p.clock.advance(1);
     let _ = p
         .external
-        .request_email_verification(&provider(), &token1, &browser1, "victim@example.com")
+        .request_email_verification(&provider(), &token1, &browser1, &addr("victim@example.com"))
         .await
         .unwrap();
     assert_eq!(p.mails().await.len(), 2);
@@ -587,7 +570,7 @@ async fn confirming_an_owned_address_yields_only_a_pending_link() {
     let (token, browser) = verification_flow(&p, "s1", "1001").await;
     let _ = p
         .external
-        .request_email_verification(&provider(), &token, &browser, "alice@example.com")
+        .request_email_verification(&provider(), &token, &browser, &addr("alice@example.com"))
         .await
         .unwrap();
     let secret = p.last_secret("external_email_verification").await;
@@ -640,7 +623,7 @@ async fn confirming_an_unowned_address_provisions_or_is_refused() {
     let (token, browser) = verification_flow(&p, "s1", "1001").await;
     let _ = p
         .external
-        .request_email_verification(&provider(), &token, &browser, "new@example.com")
+        .request_email_verification(&provider(), &token, &browser, &addr("new@example.com"))
         .await
         .unwrap();
     let secret = p.last_secret("external_email_verification").await;
@@ -665,12 +648,7 @@ async fn confirming_an_unowned_address_provisions_or_is_refused() {
         .confirm_email_verification(&provider(), &secret, &browser)
         .await
         .unwrap();
-    let ExternalSignIn::SignedIn {
-        account,
-        provisioned: true,
-        ..
-    } = resolution
-    else {
+    let ExternalSignIn::Provisioned { account, .. } = resolution else {
         panic!("{resolution:?}");
     };
     assert_eq!(p.account(account).await.unwrap().0, "new@example.com");
@@ -763,8 +741,7 @@ async fn password_links_share_the_login_backoff() {
             .credentials
             .verify(
                 attempt("wrong"),
-                |identifier: &str| aster_forge_validation::email::normalize_email(identifier).ok(),
-                |_: &str| async {
+                |_: &aster_forge_auth_account::LoginIdentifier| async {
                     Ok::<
                         Option<aster_forge_auth_account::CredentialRecord<i64>>,
                         std::convert::Infallible,
@@ -793,7 +770,7 @@ async fn completion_rechecks_browser_provider_account_and_identity() {
     p.add_account(1, "alice@example.com", true, true).await;
     p.add_account(2, "bob@example.com", true, true).await;
     let auto = ExternalProviderPolicy {
-        auto_link_verified_email: true,
+        verified_email_linking: VerifiedEmailLinking::OfferLink,
         ..provider()
     };
     let (resolution, browser) = sign_in(
@@ -811,7 +788,7 @@ async fn completion_rechecks_browser_provider_account_and_identity() {
         Err(ExternalRejection::FlowInvalid)
     );
     let disabled = ExternalProviderPolicy {
-        enabled: false,
+        status: ProviderStatus::Disabled,
         ..auto.clone()
     };
     assert_eq!(
@@ -865,7 +842,7 @@ async fn completion_rechecks_browser_provider_account_and_identity() {
 async fn identities_are_listed_and_unlinked_per_account() {
     let p = product().await;
     let provisioning = ExternalProviderPolicy {
-        auto_provision: true,
+        provisioning: AccountProvisioning::Automatic,
         ..provider()
     };
     let (resolution, _) = sign_in(
@@ -875,10 +852,10 @@ async fn identities_are_listed_and_unlinked_per_account() {
         &profile("1001", Some("a@example.com"), true),
     )
     .await;
-    let ExternalSignIn::SignedIn { account, .. } = resolution else {
+    let ExternalSignIn::Provisioned { account, .. } = resolution else {
         panic!("{resolution:?}");
     };
-    let hash = identity_hash(NAMESPACE, "1001");
+    let hash = IdentityHash::of(NAMESPACE, "1001");
     assert!(
         !p.external
             .unlink_identity(&(account + 1), &hash)
@@ -895,7 +872,7 @@ async fn identities_are_listed_and_unlinked_per_account() {
         &profile("1002", Some("b@example.com"), true),
     )
     .await;
-    let ExternalSignIn::SignedIn { account, .. } = resolution else {
+    let ExternalSignIn::Provisioned { account, .. } = resolution else {
         panic!("{resolution:?}");
     };
     let removed: Result<u64, DbError> = with_transaction(&p.db, async |txn| {
@@ -951,7 +928,7 @@ async fn only_the_offered_account_completes_a_pending_link() {
     else {
         panic!("alice's password");
     };
-    let restored = PendingLink::from_id(pending.id().to_string());
+    let restored = PendingLink::parse(pending.id()).unwrap();
     assert_eq!(
         complete(&p, &provider(), &restored, &browser, 2).await,
         Err(ExternalRejection::LinkAccountMismatch)
@@ -962,7 +939,7 @@ async fn only_the_offered_account_completes_a_pending_link() {
     );
     // A flow nobody offered yet has no account to complete for.
     let (token, browser) = verification_flow(&p, "s2", "1002").await;
-    let unoffered = PendingLink::from_id(aster_forge_crypto::sha256_hex(token.as_bytes()));
+    let unoffered = PendingLink::parse(FlowHash::of(&token).as_str()).unwrap();
     assert_eq!(
         complete(&p, &provider(), &unoffered, &browser, 1).await,
         Err(ExternalRejection::LinkAccountMismatch),
@@ -978,7 +955,7 @@ async fn pending_links_expiring_during_the_lock_wait_are_refused() {
     let p = product().await;
     p.add_account(1, "alice@example.com", true, true).await;
     let auto = ExternalProviderPolicy {
-        auto_link_verified_email: true,
+        verified_email_linking: VerifiedEmailLinking::OfferLink,
         ..provider()
     };
     let (resolution, browser) = sign_in(
@@ -1012,13 +989,13 @@ async fn a_new_email_requirement_applies_to_flows_already_started() {
     p.set_password(1, "right horse").await;
     let (token, browser) = verification_flow(&p, "s1", "1001").await;
     let strict = ExternalProviderPolicy {
-        require_email_verified: true,
-        auto_link_verified_email: true,
+        email_requirement: EmailRequirement::ProviderVerified,
+        verified_email_linking: VerifiedEmailLinking::OfferLink,
         ..provider()
     };
     assert_eq!(
         p.external
-            .request_email_verification(&strict, &token, &browser, "alice@example.com")
+            .request_email_verification(&strict, &token, &browser, &addr("alice@example.com"))
             .await
             .unwrap(),
         Err(ExternalRejection::EmailRequired)
@@ -1072,12 +1049,17 @@ async fn pending_flows_follow_the_current_domain_policy() {
         panic!("{resolution:?}");
     };
     let moved = ExternalProviderPolicy {
-        allowed_domains: vec!["new.example".into()],
+        allowed_domains: AllowedDomains::only(["new.example"]),
         ..provider()
     };
     assert_eq!(
         p.external
-            .request_email_verification(&moved, flow_token.expose(), &browser, "a@new.example")
+            .request_email_verification(
+                &moved,
+                flow_token.expose(),
+                &browser,
+                &addr("a@new.example")
+            )
             .await
             .unwrap(),
         Err(ExternalRejection::DomainNotAllowed)
@@ -1085,7 +1067,7 @@ async fn pending_flows_follow_the_current_domain_policy() {
     let (token, browser) = verification_flow(&p, "s2", "1002").await;
     assert_eq!(
         p.external
-            .request_email_verification(&moved, &token, &browser, "b@new.example")
+            .request_email_verification(&moved, &token, &browser, &addr("b@new.example"))
             .await
             .unwrap(),
         Err(ExternalRejection::DomainNotAllowed),
@@ -1099,7 +1081,7 @@ async fn pending_flows_follow_the_current_domain_policy() {
 async fn a_domain_list_refuses_identities_without_evidence_at_the_callback() {
     let p = product().await;
     let domains = ExternalProviderPolicy {
-        allowed_domains: vec!["corp.example".into()],
+        allowed_domains: AllowedDomains::only(["corp.example"]),
         ..provider()
     };
     for (state, email, verified) in [("s1", None, false), ("s2", Some("a@corp.example"), false)] {
@@ -1133,7 +1115,7 @@ async fn verification_links_are_capped_by_the_pending_flow() {
     p.clock.advance(29 * 60);
     assert_eq!(
         p.external
-            .request_email_verification(&provider(), &token, &browser, "new@example.com")
+            .request_email_verification(&provider(), &token, &browser, &addr("new@example.com"))
             .await
             .unwrap(),
         Ok(())
@@ -1163,5 +1145,77 @@ async fn verification_links_are_capped_by_the_pending_flow() {
         expires_at,
         support::t0() + chrono::Duration::minutes(30),
         "the link expires with its flow, not 30 minutes after it was sent"
+    );
+}
+
+// ---- usernames ---------------------------------------------------------------
+
+#[tokio::test]
+async fn provisioned_accounts_get_a_username_derived_under_the_policy() {
+    let p = product().await;
+    let provisioning = ExternalProviderPolicy {
+        provisioning: AccountProvisioning::Automatic,
+        ..provider()
+    };
+    for (state, subject, preferred, email, expected) in [
+        (
+            "s1",
+            "2001",
+            Some("Alice.Smith"),
+            "a1@example.com",
+            Some("alice-smith"),
+        ),
+        (
+            "s2",
+            "2002",
+            Some("x"),
+            "Jo.Doe@example.com",
+            Some("jo-doe"),
+        ),
+        ("s3", "2003", None, "ab@example.com", None),
+        (
+            "s4",
+            "2004",
+            Some("averyveryverylongname"),
+            "a4@example.com",
+            Some("averyveryverylon"),
+        ),
+    ] {
+        let profile = ExternalAuthProfile {
+            preferred_username: preferred.map(str::to_string),
+            ..profile(subject, Some(email), true)
+        };
+        let (resolution, _) = sign_in(&p, &provisioning, state, &profile).await;
+        let ExternalSignIn::Provisioned { account, .. } = resolution else {
+            panic!("{resolution:?}");
+        };
+        assert_eq!(p.username(account).await.as_deref(), expected, "{state}");
+    }
+}
+
+#[tokio::test]
+async fn password_links_accept_any_case_of_the_username() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    p.set_username(1, "alice").await;
+    p.set_password(1, "right horse").await;
+    let (token, browser) = verification_flow(&p, "s1", "1001").await;
+    let outcome = p
+        .external
+        .link_with_password(
+            &provider(),
+            &token,
+            &browser,
+            CredentialAttempt {
+                identifier: " ALICE ",
+                password: "right horse",
+                source: "198.51.100.7".parse().unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, PasswordLink::LinkPending { account: 1, .. }),
+        "{outcome:?}"
     );
 }

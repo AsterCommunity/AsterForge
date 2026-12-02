@@ -19,7 +19,9 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Local anonymous request entry points (`request_activation`, `request_password_reset`, `request_email_code`) never touch the database or ports before returning; the deferred work decides cooldown and eligibility on the locked row. Keep that structural (tests assert zero port calls).
 - External `request_email_verification` does read the browser-bound pending flow, start the cooldown and enqueue mail before returning, but never looks up an account; its uniformity rests on that (tests compare port calls between registered and unknown addresses).
 - Never accept a target (address) from the caller at confirmation time; read it from the token record.
-- Address subjects are normalized with `aster_forge_validation::email::normalize_email`; do not add another normalizer.
+- Addresses enter only as `NormalizedEmail` (parsed once with `aster_forge_validation::email::normalize_email`); do not add another normalizer or accept `&str` addresses in flows or ports.
+- Keep states typed: account state is `AccountStatus`, eligibility goes through `AccountSnapshot::meets` / `is`, provider toggles are enums, pending flows are checked once into `OpenFlow`. No `bool` flags or `Option<bool>` in public types, and no `_ =>` arm over this crate's or the stores' enums.
+- Every flow transaction runs through `error::transact`; a refusal is `Abort::Rollback(outcome)`, never a sentinel error.
 - Every `pause_point!` here is armed by a test in `tests/` that fails without the guard it protects.
 - Exactly one JWT backend feature is forwarded to `aster_forge_auth`; never enable both.
 

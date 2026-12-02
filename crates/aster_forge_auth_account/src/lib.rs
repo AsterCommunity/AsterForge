@@ -37,15 +37,20 @@ mod error;
 mod external;
 mod ports;
 
+pub use aster_forge_validation::email::NormalizedEmail;
+pub use aster_forge_validation::login::LoginIdentifier;
+pub use aster_forge_validation::username::{Username, UsernamePolicy};
 pub use contact::{
-    ACTIVATION, AccountFlowPolicy, AccountFlows, DeferredRequest, EMAIL_CHANGE, EMAIL_CODE,
-    EmailChangeConfirmation, EmailChangeOutcome, PASSWORD_RESET,
+    AccountFlowPolicy, AccountFlows, DeferredRequest, EmailChangeConfirmation, EmailChangeOutcome,
 };
-pub use error::{FlowError, InvalidEmail, InvalidPolicy};
+pub use error::FlowError;
 pub use external::{
-    BrowserSecret, CredentialRecord, EXTERNAL_EMAIL_VERIFICATION, ExternalAccountFlows,
-    ExternalAccountPorts, ExternalFlowPolicy, ExternalProviderPolicy, ExternalRejection,
-    ExternalSignIn, LinkedIdentity, LoginCallback, LoginStarted, PasswordLink, PendingLink,
-    ProvisionRequest,
+    AccountProvisioning, AllowedDomains, BrowserSecret, CredentialRecord, EmailRequirement,
+    ExternalAccountFlows, ExternalAccountPorts, ExternalFlowPolicy, ExternalProviderPolicy,
+    ExternalRejection, ExternalSignIn, LinkedIdentity, LoginCallback, LoginStarted, PasswordLink,
+    PendingLink, ProviderStatus, ProvisionRequest, VerifiedEmailLinking,
 };
-pub use ports::{AccountMail, AccountPorts, AccountSnapshot, EmailChangeApplied};
+pub use ports::{AccountMail, AccountPorts, AccountSnapshot, AccountStatus, EmailChangeApplied};
+
+/// The wall clock the flows read; injectable for tests.
+type WallClock = std::sync::Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>;

@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
 use aster_forge_auth::{CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashRuntime};
 use aster_forge_auth_account::{
-    AccountFlowPolicy, AccountFlows, AccountMail, AccountPorts, AccountSnapshot, CredentialRecord,
-    EmailChangeApplied, ExternalAccountFlows, ExternalAccountPorts, ExternalFlowPolicy,
-    ProvisionRequest,
+    AccountFlowPolicy, AccountFlows, AccountMail, AccountPorts, AccountSnapshot, AccountStatus,
+    CredentialRecord, EmailChangeApplied, ExternalAccountFlows, ExternalAccountPorts,
+    ExternalFlowPolicy, LoginIdentifier, NormalizedEmail, ProvisionRequest, UsernamePolicy,
 };
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
@@ -27,6 +27,10 @@ use chrono::{DateTime, TimeZone, Utc};
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, Statement, Value,
 };
+
+pub fn addr(address: &str) -> NormalizedEmail {
+    NormalizedEmail::parse(address).unwrap()
+}
 
 pub fn t0() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap()
@@ -108,11 +112,18 @@ impl SqlitePorts {
             ))
             .await?;
         row.map(|row| {
+            let email: String = row.try_get_by_index(1)?;
+            let verified = row.try_get_by_index::<i64>(2)? != 0;
+            let active = row.try_get_by_index::<i64>(3)? != 0;
             Ok(AccountSnapshot {
                 id: row.try_get_by_index(0)?,
-                email: row.try_get_by_index(1)?,
-                email_verified: row.try_get_by_index::<i64>(2)? != 0,
-                active: row.try_get_by_index::<i64>(3)? != 0,
+                email: NormalizedEmail::parse(&email)
+                    .map_err(|_| DbErr::Custom("stored email is not normalized".into()))?,
+                status: match (active, verified) {
+                    (false, _) => AccountStatus::Inactive,
+                    (true, false) => AccountStatus::EmailUnconfirmed,
+                    (true, true) => AccountStatus::EmailConfirmed,
+                },
             })
         })
         .transpose()
@@ -127,14 +138,14 @@ impl AccountPorts for SqlitePorts {
     async fn lock_account_by_email(
         &self,
         txn: &DatabaseTransaction,
-        email: &str,
+        email: &NormalizedEmail,
     ) -> Result<Option<AccountSnapshot<i64>>, DbErr> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.wait_for_lock();
         Self::snapshot(
             txn,
             "SELECT id, email, email_verified, active FROM accounts WHERE email = ?",
-            email.into(),
+            email.as_str().into(),
         )
         .await
     }
@@ -157,13 +168,13 @@ impl AccountPorts for SqlitePorts {
     async fn confirmed_owner(
         &self,
         txn: &DatabaseTransaction,
-        email: &str,
+        email: &NormalizedEmail,
     ) -> Result<Option<i64>, DbErr> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         txn.query_one_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             "SELECT id FROM accounts WHERE email = ? AND email_verified = 1",
-            values([email.into()]),
+            values([email.as_str().into()]),
         ))
         .await?
         .map(|row| row.try_get_by_index(0))
@@ -185,7 +196,7 @@ impl AccountPorts for SqlitePorts {
         &self,
         txn: &DatabaseTransaction,
         id: &i64,
-        new_email: &str,
+        new_email: &NormalizedEmail,
     ) -> Result<EmailChangeApplied, DbErr> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.change_email_calls.fetch_add(1, Ordering::SeqCst);
@@ -193,7 +204,7 @@ impl AccountPorts for SqlitePorts {
             .execute_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 "UPDATE accounts SET email = ?, email_verified = 1 WHERE id = ?",
-                values([new_email.into(), (*id).into()]),
+                values([new_email.as_str().into(), (*id).into()]),
             ))
             .await
         {
@@ -236,13 +247,13 @@ impl AccountPorts for SqlitePorts {
             | AccountMail::EmailChangeConfirmation { secret, .. }
             | AccountMail::ExternalEmailVerification { secret, .. } => Some((*secret).to_string()),
             AccountMail::EmailCode { code, .. } => Some((*code).to_string()),
-            AccountMail::EmailChanged { new_email, .. } => Some((*new_email).to_string()),
+            AccountMail::EmailChanged { new_email, .. } => Some(new_email.as_str().to_string()),
             _ => None,
         };
         txn.execute_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             "INSERT INTO mails (kind, recipient, secret) VALUES (?, ?, ?)",
-            values([mail.kind().into(), mail.to().into(), secret.into()]),
+            values([mail.kind().into(), mail.to().as_str().into(), secret.into()]),
         ))
         .await
         .map(drop)
@@ -260,12 +271,33 @@ impl ExternalAccountPorts for SqlitePorts {
         if !self.registration_open.load(Ordering::SeqCst) {
             return Ok(None);
         }
-        txn.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Sqlite,
-            "INSERT INTO accounts (email, email_verified, active) VALUES (?, 1, 1)",
-            values([request.email.into()]),
-        ))
-        .await?;
+        // Taken usernames get suffixed candidates under the same policy.
+        let mut candidate = request.username.cloned();
+        for attempt in 0..5 {
+            let inserted = txn
+                .execute_raw(Statement::from_sql_and_values(
+                    DbBackend::Sqlite,
+                    "INSERT INTO accounts (email, username, email_verified, active) \
+                     VALUES (?, ?, 1, 1)",
+                    values([
+                        request.email.as_str().into(),
+                        candidate.as_ref().map(|u| u.as_str().to_string()).into(),
+                    ]),
+                ))
+                .await;
+            match inserted {
+                Ok(_) => break,
+                Err(error)
+                    if database_error_kind(&error) == Some(DatabaseErrorKind::UniqueConstraint)
+                        && candidate.is_some() =>
+                {
+                    candidate = request.username.and_then(|base| {
+                        UsernamePolicy::ASCII_4_TO_16.with_suffix(base, &format!("{attempt}x"))
+                    });
+                }
+                Err(error) => return Err(error),
+            }
+        }
         txn.query_one_raw(Statement::from_string(
             DbBackend::Sqlite,
             "SELECT last_insert_rowid()",
@@ -275,20 +307,20 @@ impl ExternalAccountPorts for SqlitePorts {
         .transpose()
     }
 
-    fn normalize_login_identifier(&self, identifier: &str) -> Option<String> {
-        aster_forge_validation::email::normalize_email(identifier).ok()
-    }
-
     async fn find_credentials(
         &self,
         db: &DatabaseConnection,
-        canonical_identifier: &str,
+        identifier: &LoginIdentifier,
     ) -> Result<Option<CredentialRecord<i64>>, DbErr> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        let column = match identifier {
+            LoginIdentifier::Email(_) => "email",
+            LoginIdentifier::Username(_) => "username",
+        };
         db.query_one_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
-            "SELECT id, password_hash FROM accounts WHERE email = ?",
-            values([canonical_identifier.into()]),
+            format!("SELECT id, password_hash FROM accounts WHERE {column} = ?"),
+            values([identifier.canonical().into()]),
         ))
         .await?
         .map(|row| {
@@ -336,6 +368,7 @@ pub async fn product_with(policy: AccountFlowPolicy) -> Product {
     .unwrap();
     db.execute_unprepared(
         "CREATE TABLE accounts (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
+         username TEXT UNIQUE, \
          email_verified INTEGER NOT NULL, active INTEGER NOT NULL, password_hash TEXT, \
          sessions_revoked INTEGER NOT NULL DEFAULT 0); \
          CREATE TABLE mails (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, \
@@ -375,8 +408,7 @@ pub async fn product_with(policy: AccountFlowPolicy) -> Product {
             let clock = clock.clone();
             move || clock.now()
         },
-    )
-    .unwrap();
+    );
     let flows = AccountFlows::with_clock(
         db.clone(),
         SqlitePorts::with_clock(clock.clone()),
@@ -386,8 +418,7 @@ pub async fn product_with(policy: AccountFlowPolicy) -> Product {
             let clock = clock.clone();
             move || clock.now()
         },
-    )
-    .unwrap();
+    );
     Product {
         db,
         flows,
@@ -434,6 +465,29 @@ impl Product {
             ))
             .await
             .unwrap();
+    }
+
+    pub async fn set_username(&self, id: i64, username: &str) {
+        self.db
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "UPDATE accounts SET username = ? WHERE id = ?",
+                values([username.into(), id.into()]),
+            ))
+            .await
+            .unwrap();
+    }
+
+    pub async fn username(&self, id: i64) -> Option<String> {
+        self.db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "SELECT username FROM accounts WHERE id = ?",
+                values([id.into()]),
+            ))
+            .await
+            .unwrap()
+            .and_then(|row| row.try_get_by_index(0).unwrap())
     }
 
     pub async fn account(&self, id: i64) -> Option<(String, bool, Option<String>, i64)> {

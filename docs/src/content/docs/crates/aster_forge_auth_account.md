@@ -41,7 +41,8 @@ redirect(started.authorization_url)
 let Some(callback) = flows.begin_callback(&query.state, &cookie).await? else { return invalid() };
 let profile = driver.exchange_callback(&provider_config, callback.driver_callback(code)).await?;
 match flows.finish_callback(&current_policy, callback, &profile).await? {
-    ExternalSignIn::SignedIn { account, .. } => /* 产品状态检查 + MFA + 会话 */,
+    ExternalSignIn::SignedIn { account, .. } | ExternalSignIn::Provisioned { account, .. } =>
+        /* 产品状态检查 + MFA + 会话 */,
     ExternalSignIn::LinkPending { account, pending, .. } => /* 该账号完整认证（含 MFA）后，
         在建会话的事务里 flows.complete_pending_link(txn, &policy, &pending, &cookie, &account) */,
     ExternalSignIn::VerificationRequired { flow_token, .. } => /* 邮箱验证或密码绑定 */,
@@ -49,28 +50,29 @@ match flows.finish_callback(&current_policy, callback, &profile).await? {
 }
 ```
 
-**解析规则**（`ExternalProviderPolicy` 每一步由产品从当前 provider 配置读出）：
+**解析规则**（`ExternalProviderPolicy` 每一步由产品从当前 provider 配置读出；各开关是枚举：`status: ProviderStatus`、`provisioning: AccountProvisioning`、`verified_email_linking: VerifiedEmailLinking`、`email_requirement: EmailRequirement`、`allowed_domains: AllowedDomains`）：
 
-1. 已链接的身份直接登录其账号。
-2. provider 验证过、且被某账号**确认**的地址：开启 `auto_link_verified_email` 时得到 `LinkPending`，只有在该账号的完整认证（含 MFA）里调用 `complete_pending_link` 才会链接；否则走邮箱验证或密码绑定。
-3. provider 验证过、无人拥有的地址：开启 `auto_provision` 时由产品 `provision_account` 创建账号并链接；产品拒绝时转为待处理流程。
+1. 已链接的身份直接登录其账号（`SignedIn`）。
+2. provider 验证过、且被某账号**确认**的地址：`VerifiedEmailLinking::OfferLink` 时得到 `LinkPending`，只有在该账号的完整认证（含 MFA）里调用 `complete_pending_link` 才会链接；否则走邮箱验证或密码绑定。
+3. provider 验证过、无人拥有的地址：`AccountProvisioning::Automatic` 时由产品 `provision_account` 创建账号并链接（`Provisioned`）；产品拒绝时转为待处理流程。
 4. 其他情况（无地址、未验证、拒绝开户）：`VerificationRequired`，返回一次性 flow token。
 
-内核从不仅凭邮件链接链接已有账号：验证到别人已确认的地址只得到 `LinkPending`。`require_email_verified` 缺少已验证地址时拒绝；`allowed_domains` 非空时，已验证地址必须在列表内，已链接身份没有已验证地址也被拒绝。
+内核从不仅凭邮件链接链接已有账号：验证到别人已确认的地址只得到 `LinkPending`。**证据规则**只有一条，回调与待处理流程的每一步都用它：`EmailRequirement::ProviderVerified` 时 provider 必须给出已验证地址（`EmailRequired`）；`AllowedDomains` 有限制时该地址必须在列表内（`DomainNotAllowed`）。邮件链接和密码都不算 provider 证据。
 
 **子流程**：
 
-- `request_email_verification(policy, flow_token, browser, email)`：只依赖流程本身，不查任何账号，所以对任何地址响应相同；按地址冷却（`try_start_cooldown`，跨流程共享），冷却中静默不发。链接用 `VerificationStore`（purpose `external.email_verification`，subject 为流程 hash，target 为地址）。
-- `confirm_email_verification(policy, secret, browser)`：地址只取自链接记录；被确认拥有 → `LinkPending`；无人拥有 → 产品开户并链接（`SignedIn { provisioned: true }`），拒绝开户为 `RegistrationClosed` 且回滚（链接仍可用）。
+- `request_email_verification(policy, flow_token, browser, &NormalizedEmail)`：只依赖流程本身，不查任何账号，所以对任何地址响应相同；按地址冷却（`try_start_cooldown`，跨流程共享），冷却中静默不发。链接用 `VerificationStore`（purpose `external.email_verification`，subject 为流程 hash，target 为地址）。
+- `confirm_email_verification(policy, secret, browser)`：地址只取自链接记录；被确认拥有 → `LinkPending`；无人拥有 → 产品开户并链接（`Provisioned`），拒绝开户为 `RegistrationClosed` 且回滚（链接仍可用）。
 - `link_with_password(policy, flow_token, browser, attempt)`：经由与本地登录相同的 `CredentialVerifier`（退避、一次哈希、未知账号 dummy），接受只是第一因素，得到 `LinkPending`。
 - `complete_pending_link(txn, policy, pending, browser, account)`：在产品完成完整认证的事务里，于加锁的流程与账号行上重查浏览器、provider、账号活跃、绑定地址仍为该账号已确认地址且域名允许、身份未链接到别处，然后消费流程并链接；`Ok(Err(_))` 时产品回滚事务。身份表主键保证一个身份至多链接一个账号。
-- `linked_identities` / `unlink_identity` / `unlink_all`（账号删除事务内）、`delete_expired`（周期清理；验证链接与冷却由 `VerificationStore::delete_expired` 清理）。
+- 完成结果为 `LinkedIdentity::Created(IdentityHash)` 或 `AlreadyLinked(IdentityHash)`。
+- `linked_identities` / `unlink_identity(account, &IdentityHash)` / `unlink_all`（账号删除事务内）、`delete_expired`（周期清理；验证链接与冷却由 `VerificationStore::delete_expired` 清理）。
 
 **浏览器绑定**：`start_login` 返回 256 位 binding secret，产品放进 `HttpOnly` Cookie，有效期用 `LoginStarted::max_age`（覆盖由此产生的待处理流程，默认 30 分钟；服务端登录流程本身仍在 5 分钟后过期）；回调、邮箱验证、密码绑定、确认与完成链接都要求同一浏览器出示它。只存哈希。
 
-**pending link 绑定账号**：`LinkPending` 只能由被提供的那个账号完成（`LinkAccountMismatch`），账号记录在待处理流程里。产品跨请求（例如 MFA 挑战期间）保存 `PendingLink::id()`，之后用 `PendingLink::from_id` 恢复；id 不是秘密，完成仍需浏览器绑定和该账号。所有确认与完成在取得行锁后重新取时间判断过期；已链接身份的登录记录以「身份仍链接到刚读出的账号」为条件，期间被解绑或改绑时不会让旧账号登录。
+**pending link 绑定账号**：`LinkPending` 只能由被提供的那个账号完成（`LinkAccountMismatch`），账号记录在待处理流程里。产品跨请求（例如 MFA 挑战期间）保存 `PendingLink::id()`，之后用 `PendingLink::parse` 恢复（只接受 64 位小写十六进制）；id 不是秘密，完成仍需浏览器绑定和该账号。所有确认与完成在取得行锁后重新取时间判断过期；已链接身份的登录记录以「身份仍链接到刚读出的账号」为条件，期间被解绑或改绑时不会让旧账号登录。
 
-**端口**：`ExternalAccountPorts: AccountPorts` 增加 `provision_account`（在流程事务里开户，`None` 表示拒绝）、`normalize_login_identifier` 与 `find_credentials`（密码绑定）。
+**端口**：`ExternalAccountPorts: AccountPorts` 增加 `provision_account`（在流程事务里开户，`None` 表示拒绝）与 `find_credentials(db, &LoginIdentifier)`（密码绑定；按规范键做字节精确查找，与本地登录同一个查找）。`ProvisionRequest::username` 是内核按 `CredentialVerifier` 的 `UsernamePolicy` 从 provider 首选用户名、其次邮箱本地部分推导出的候选（都不合规时为 `None`）；被占用时产品用 `UsernamePolicy::with_suffix` 生成下一个候选。产品不再复制用户名长度规则。
 
 **产品保留**：provider 配置与密钥加密、HTTP 路由与 Cookie、回调路由形态、账号实体与开户规则（用户名、初始状态）、MFA、会话、邮件模板、管理界面、审计。按身份/IP 的流程创建频率由产品的 IP 限流负责。
 
@@ -89,11 +91,16 @@ aster_forge_auth_account = { git = "https://github.com/AsterCommunity/AsterForge
 ```rust
 use aster_forge_auth_account::{AccountFlowPolicy, AccountFlows};
 
-let flows = AccountFlows::new(writer_db, ProductAccounts::new(..), password_hash_runtime,
-    AccountFlowPolicy::default())?;
+use aster_forge_auth_account::NormalizedEmail;
 
+// 时长都是 `Lifetime`（1 秒到 30 天，构造时校验），策略因此总是合法，构造不会失败。
+let flows = AccountFlows::new(writer_db, ProductAccounts::new(..), password_hash_runtime,
+    AccountFlowPolicy::default());
+
+// 地址在边界解析一次；之后所有流程与端口只接受 `NormalizedEmail`。
+let email = NormalizedEmail::parse(&body.email).map_err(|_| bad_request())?;
 // 匿名请求：先回统一响应，再在后台执行与账号相关的工作。
-let deferred = flows.request_password_reset(&body.email).map_err(|_| bad_request())?;
+let deferred = flows.request_password_reset(email);
 tokio::spawn(async move {
     if let Err(error) = deferred.run().await { tracing::warn!(%error, "password reset work failed") }
 });
@@ -104,7 +111,7 @@ return uniform_accepted();
 
 | 方法 | 产品实现 |
 | --- | --- |
-| `lock_account_by_email` / `lock_account` | 在流程事务里加行锁读取（`LockingSelect`），返回 `AccountSnapshot { id, email, email_verified, active }`；`email` 已用 `normalize_email` 规范化 |
+| `lock_account_by_email` / `lock_account` | 在流程事务里加行锁读取（`LockingSelect`），返回 `AccountSnapshot { id, email: NormalizedEmail, status: AccountStatus }`；`status` 为 `Inactive` / `EmailUnconfirmed` / `EmailConfirmed` |
 | `confirmed_owner` | `users.email = ? AND email 已确认` 的账号 |
 | `mark_email_verified` | 确认当前地址 |
 | `change_email` | 把新地址设为已确认地址；唯一约束冲突返回 `EmailChangeApplied::AddressTaken` |
@@ -115,7 +122,7 @@ return uniform_accepted();
 
 ## 响应规则
 
-- **匿名请求**（激活重发、密码重置、邮件验证码）：校验并规范化地址后返回 `DeferredRequest`，不碰数据库和端口；对任何格式合法的地址响应相同，请求路径的工作量与账号状态无关（测试断言零端口调用）。延后工作在一个事务里按地址决定冷却（`try_start_cooldown`，subject 为 `normalize_email` 的结果），在加锁的账号行上决定资格，冷却中、未知或不合格时什么都不发。只有格式非法的地址报错（`InvalidEmail`，不泄露账号信息）。
+- **匿名请求**（激活重发、密码重置、邮件验证码）：接收已解析的 `NormalizedEmail`，直接返回 `DeferredRequest`，不碰数据库和端口；对任何格式合法的地址响应相同，请求路径的工作量与账号状态无关（测试断言零端口调用）。延后工作在一个事务里按地址决定冷却（`try_start_cooldown`，subject 为 `normalize_email` 的结果），在加锁的账号行上决定资格，冷却中、未知或不合格时什么都不发。格式非法的地址在边界由 `NormalizedEmail::parse` 报 `InvalidEmail`（不泄露账号信息）。
 - **本人已认证操作**（邮箱变更）：类型化结果 `EmailChangeOutcome`，冷却中为 `CoolingDown { retry_after_seconds }`（结构化 429 + `Retry-After`），开始与重发共享同一冷却（按账号 id）。
 - **确认**（链接或验证码）：每种拒绝都是 `None` / `Invalid`。
 
@@ -129,11 +136,11 @@ return uniform_accepted();
 
 ## 锁顺序与事务
 
-所有确认流程先 `find_link` 取得 owner，再在事务里先锁账号行、后消费 token，与签发顺序一致。消费、账号变更、邮件入队同一事务提交；资格或归属不满足时回滚，token 不被消费。验证码不匹配时扣次数并提交。密码重置在事务外先哈希新密码。
+所有确认流程先 `find_link` 取得 `FoundLink`（owner），再在事务里先锁账号行、后 `consume_link(FoundLink)` 消费同一次签发，与签发顺序一致；不经查找无法消费。消费、账号变更、邮件入队同一事务提交；资格或归属不满足时回滚，token 不被消费。验证码不匹配时扣次数并提交。密码重置在事务外先哈希新密码。
 
 ## 错误边界
 
-`FlowError<E>`：`Ports(E)` 原样返回，`Verification`、`Database`、`Password`（新密码哈希失败）、`InvalidAccountId`（id 不能作为 subject）。拒绝是结果，不是错误。`InvalidPolicy` 指出越界的时长字段（1 秒到 30 天）。
+`FlowError<E>`：`Ports(E)` 原样返回，`Verification`、`Database`、`Password`（新密码哈希失败）、`ExternalStore`（缺 Forge migration）、`InvalidAccountId`（id 不能作为存储键，或存储键解析不回 id）。变体不携带 secret、地址或账号 id。拒绝是结果，不是错误：每个流程在事务里以回滚携带结果，由同一个事务执行器映射为统一响应。
 
 ## 测试要求
 
