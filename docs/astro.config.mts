@@ -113,6 +113,11 @@ const sidebar = assertUniqueSidebarLinks([
 				label: '0001 Crate 分层与领域自有表',
 				translations: { en: '0001 Crate Layers and Domain-Owned Tables' },
 				link: '/rfcs/0001-crate-layers-and-domain-owned-tables/'
+			},
+			{
+				label: '0002 Crate 测试计划',
+				translations: { en: '0002 Crate Test Plans' },
+				link: '/rfcs/0002-crate-test-plans/'
 			}
 		]
 	},

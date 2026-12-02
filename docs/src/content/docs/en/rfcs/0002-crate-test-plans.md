@@ -1,0 +1,121 @@
+---
+title: "RFC 0002: Crate test plans declared in Cargo metadata"
+---
+
+| Field | Value |
+| --- | --- |
+| Number | RFC 0002 |
+| Status | Accepted (2026-12-03) |
+| Date | 2026-12-03 |
+| Tracking issue | [#195](https://github.com/AsterCommunity/AsterForge/issues/195) |
+| Related | RFC 0001 (#178), #171, #166, #173, #175 |
+
+## Summary
+
+Each crate declares its CI test plan in its own `Cargo.toml`, under `[[package.metadata.aster-forge.test]]`. The plan says which feature sets to test, on which operating systems, with which database or Redis services, and which combinations must fail to compile. Mutually exclusive features are declared as `exclusive-features`. One script, `scripts/ci/crate-test-plan.py`, reads `cargo metadata`, generates the CI matrix and runs each set. A metadata-only guard fails CI when a feature-gated test target isn't covered by any declared set.
+
+This follows the same idea as RFC 0001's layer metadata and #171's "the script finds the targets and runs them itself": **what to test lives in the crate's own manifest; workflows no longer spell out commands.**
+
+## Background: the YAML knows what to test, the crate doesn't
+
+Adding a dedicated test for one crate touches at least four places today:
+
+| Place | Current state |
+| --- | --- |
+| `.github/workflows/rust-crate.yml` | Five `if: inputs.package == '…'` steps with hand-written features and test targets: db_migration's table migrations, webdav's actix/axum adapters, metrics' `db` recorder, and db's runtime isolation and release guard. Also `if: inputs.package != 'aster_forge_auth'`, because auth's JWT backends are exclusive, so the all-features clippy skips it. |
+| Seven dedicated workflows | `rust-auth.yml` (three OSes × two JWT backends × several feature sets), `rust-http-crypto.yml`, `rust-panic.yml` (filesystem contracts on three OSes, which also tests utils, tasks, test and audit), `rust-process.yml` (three OSes plus Miri), `rust-xml.yml` (nightly fuzz build), `cloud-files.yml` (platform adapters, including macOS Swift) and `template.yml` (service template generation). Each one needs a `has_*` output in `changed-crates.py` plus registration in `rust.yml` and `check-results.py`. |
+| Four feature scripts | `test-auth-features.sh`, `test-http-crypto-features.py`, `test-metrics-features.sh` and `test-middleware-features.sh`. They hard-code feature combinations. Some build in isolated consumer crates to avoid workspace feature unification, and they check that some combinations fail to compile. |
+| `rust-full.yml` | It hard-codes `--exclude aster_forge_auth`, and the coverage step lists a dozen features by hand. |
+
+As a result, **a new feature or test target goes untested whenever someone forgets the YAML**, and nothing flags it:
+- webdav's axum adapter tests sat behind a feature and never ran in CI until #173;
+- the database container tests never ran in CI (#171), and the first run caught a real MySQL bug;
+- every new exclusive feature or special combination has to be edited into several workflows and scripts.
+
+## Design
+
+### 1. Test sets live in the crate's own `Cargo.toml`
+
+```toml
+[package.metadata.aster-forge]
+layer = "L2"
+same-layer-deps = []
+# Mutually exclusive feature groups: all-features checks and cargo hack avoid them, no --exclude needed
+exclusive-features = [["aws-lc-rs", "rust-crypto"]]
+
+[[package.metadata.aster-forge.test]]
+name = "jwt-aws-lc-rs"
+no-default-features = true
+features = ["aws-lc-rs", "password", "login-backoff", "credentials"]
+os = ["linux", "macos", "windows"]
+
+[[package.metadata.aster-forge.test]]
+name = "both-backends-rejected"
+features = ["aws-lc-rs", "rust-crypto"]
+expect = "compile-error"
+```
+
+```toml
+# Database container tests are a set with services (replacing #171's separate script)
+[[package.metadata.aster-forge.test]]
+name = "containers"
+features = ["database-container-tests", "runtime-lease"]
+services = ["postgres", "mysql"]
+```
+
+Fields:
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `name` | Set name, unique within the package; used in job names and errors | required |
+| `features` / `no-default-features` / `all-features` | The set's feature selection. `all-features` means every feature that can be enabled together once the exclusive groups are respected | default features |
+| `tests` | Run only these test targets (`--test`); omitted means all targets | all |
+| `os` | Any of `linux`, `macos`, `windows` | `["linux"]` |
+| `services` | Any of `postgres`, `mysql`, `redis`. CI starts service containers, and an unavailable service fails the set instead of skipping it | none |
+| `expect` | `pass`, or `compile-error` (this combination must fail to build) | `pass` |
+| `isolated` | Build in a generated consumer crate, away from workspace feature unification, to catch missing feature dependencies | `false` |
+| `checks` | Which checks the set runs: `test`, `clippy`, `doc` | all three |
+| `toolchain` | `stable`, `msrv`, `nightly` | `stable` |
+| `script` | For checks the fields can't express (Miri, fuzz builds, macOS Swift, platform crash tests), a path to a script in the repository. It is still declared in metadata, so it can be discovered and checked by the guard | none |
+
+**Generic checks run for every crate and need no declaration:** tests and clippy with default features, clippy with all compatible features (exclusive groups respected), the MSRV check, and docs.rs rustdoc.
+
+### 2. One script builds the matrix and runs it
+
+- `crate-test-plan.py --list [--packages …]` reads `cargo metadata` and prints a JSON matrix of package × set × OS for the workflow's `strategy.matrix`. `changed-crates.py` only reports the affected packages; it no longer has a `has_*` output per crate.
+- `crate-test-plan.py --run <package> <set>` runs the declared test, clippy and doc checks. With `expect = "compile-error"` it asserts that the build fails. With `isolated = true` it generates a consumer crate and builds that. An unavailable service fails the set.
+- **Nothing passes without running.** A target listed in `tests` that executes zero tests fails the set, so a file compiled empty by a file-level `cfg` can't leave CI green (from #171).
+- A single generic `rust-crate-tests.yml` runs the matrix, with job names `<package>/<set>/<os>`. `check-results.py` and the CI gate register only this one entry.
+
+### 3. A metadata-only guard
+
+The guard compares `cargo metadata` with the plans. It parses no YAML, bash or Rust source, as learned from #175's prover.
+
+1. Every test target with `required-features` is covered by at least one set whose enabled features, expanded through the package's feature graph, satisfy those `required-features`.
+2. Every feature a set or an `exclusive-features` group names exists in the package.
+3. Set names are unique within a package, and every `script` path exists.
+4. A set without `services` can't enable a service-requiring feature such as `database-container-tests`. The list of those features lives in the script.
+
+### 4. What stays in workflows
+
+- Repository-wide checks: fmt, the lint attribute policy, the layer check, aster-automation contracts and the docs site build.
+- Service template generation (`template.yml`), because the template isn't a crate in the workspace.
+- Release workflows.
+
+## Phases
+
+0. **This RFC is agreed** (#195).
+1. **Format, runner and guard.**
+   - Every crate's plan **reproduces today's coverage exactly**: the old and new command lists are compared line by line, and nothing may be lost.
+   - Remove the conditional steps in `rust-crate.yml`, the dedicated workflows and feature scripts the fields can express, and the corresponding `has_*` outputs of `changed-crates.py`.
+   - Checks that need special steps (Miri, fuzz, cloud-files Swift, panic platform tests) are declared as `script` sets for now.
+2. **Database container tests** (#171) become `services` sets, and #171's separate discovery script is no longer needed.
+3. **`rust-full.yml` and coverage** read the same plans. `exclusive-features` replaces `--exclude aster_forge_auth`, and the script computes the coverage feature list.
+
+**Timing:** before or alongside RFC 0001 phase 2. Phases 2–3 of RFC 0001 move container tests into their domain crates. With test plans in place, a moved test only needs a declaration in its crate's `Cargo.toml`, and no workflow changes.
+
+## Open questions
+
+1. **Can `isolated` become fully generic?** The existing http/crypto and auth consumer scripts also check that certain crates are absent from the dependency tree. Phase 1 keeps them as `script` sets; a later field such as `forbid-deps` may replace them.
+2. **Matrix size.** All sets × operating systems could noticeably increase the number of PR jobs. Phase 1 measures it first. If needed, macOS and Windows run only in the scheduled full validation and PRs run Linux only, with fields that tell `os` from `os-full`.
+3. **Field names.** The names above are a proposal. Phase 1 may adjust them, and any change is written back to this RFC.

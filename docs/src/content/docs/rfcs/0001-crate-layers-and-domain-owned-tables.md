@@ -9,7 +9,7 @@ title: "RFC 0001：Crate 分层与领域自有表"
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |
 | 相关 | #110、#165、#170、#172、#174、#175、#177、#180–#184 |
-| 修订 | 2026-12-03：采纳越界审查结论（#180–#183）；确定启动 API（`ForgeReady`）；确定连接归属（原 #172 D2）；领域名使用反向域名（#184）；L0 补上同层依赖一列，`db → metrics` 已经由 #187 解决 |
+| 修订 | 2026-12-03：采纳越界审查结论（#180–#183）；确定启动 API（`ForgeReady`）；确定连接归属（原 #172 D2）；领域名使用反向域名（#184）；L0 补上同层依赖一列，`db → metrics` 已经由 #187 解决；确定 TLS 后端的选择方式（未决问题 1） |
 
 ## 摘要
 
@@ -226,7 +226,7 @@ let mail = MailOutboxStore::connect(&ready)?;
    - ✅ `db` 解除对 `metrics` 的依赖（依赖倒置），统一打开数据库的 API（#187）；
    - `ForgeStore` 机制与 `ForgeReady`（#185）；
    - `db_migration` 接收显式的、带领域前缀的条目集合，`run_product_migrations` 返回 `ForgeReady`（#186）。
-2. **试点 audit**（第 1 阶段完成之后；先定下未决问题 1）：表、store、迁移条目、旧表导入和测试全部搬进 `aster_forge_audit`，`audit → mail` 改为显式传入。
+2. **试点 audit**（第 1 阶段完成之后）：表、store、迁移条目、旧表导入和测试全部搬进 `aster_forge_audit`，`audit → mail` 改为显式传入。
 3. **其余领域**：`mail`（同时处理 #181）、`tasks`、`runtime`（同时处理 #180）、`config`（合并 #172）。删除 `db` 和 `db_migration` 中的表级 feature 与相关依赖，删除对应的例外登记。#182、#183 可以在任意阶段独立完成。
 4. **auth 重做**从 P6 开始，表直接写在拥有它的 crate 中。#177 的容器测试直接落进各领域 crate。
 
@@ -241,7 +241,13 @@ let mail = MailOutboxStore::connect(&ready)?;
 
 ## 未决问题
 
-1. **TLS backend 的选择**：领域 crate 的 `store` feature 不应自行选择 TLS。由产品通过 `aster_forge_db` 统一选择，领域 crate 使用 `default-features = false`。与 #166 一起确定。**这是第 2 阶段的前置条件。**
+1. ~~**TLS backend 的选择**~~ **已解决（2026-12-03）**：领域 crate 不需要知道底层数据库用哪种 TLS。
+   - **只由产品选一次**：产品写 `aster_forge_db = { features = ["rustls"] }`（或 `native-tls`），Cargo 的 feature 合并会让整棵依赖树里的 sqlx 都用上这个选择。
+   - **领域 crate 永远不提 TLS**：依赖 `aster_forge_db`、`aster_forge_db_migration` 时一律 `default-features = false`；`store`、`migrations` 各只有一个 feature，没有 `-native-tls` 变体。现有的 `db-writer-native-tls`、`mail-outbox-native-tls` 这类变体随搬表删除。
+   - **两种都选就编译失败**：`aster_forge_db` 中的 `compile_error!`（#166）。
+   - **一种都不选是允许的**（只用 SQLite 或本地明文连接的产品）。但配置要求 TLS（例如 `sslmode=require`）而编译时没有选择时，`Database::connect(..).open()` 在启动时直接报错，并写明要开启哪个 feature。
+   - **机械强制**：除 `aster_forge_db`、`aster_forge_db_migration` 外，任何 crate 都不能开启 sqlx 或 sea-orm 的 TLS feature，也不能开启 `aster_forge_db/rustls` 这类 feature。由一个读取 `cargo metadata` 的守卫检查。
+   - **范围**：这里只涉及数据库这一层的 TLS。SMTP（lettre）、Redis、出站 HTTP 的 TLS 是各自独立的后端，同样的问题由 #166 统一处理。
 2. **auth 相关表归属哪个 crate**：`aster_forge_auth`、`aster_forge_external_auth`，还是 L3 的账号流程 kernel，在 P6 开工前确定。
 3. ~~**`metrics` 实现 `db` 的指标 trait**，还是由产品接入~~ **已解决（#187）**：`metrics` 在 `db` feature 下提供 `DbClientMetrics::new(&provider)`，实现 db 的 `DbMetricsRecorder`；产品也可以自己实现这个 trait。`MetricsRecorder` 不再要求实现数据库 trait。
 4. **`ValidatableConfig` 是否下沉到 L0**：`config_macros` 属于 L1，L0 的 `db` 因此无法为 `DatabaseConfig` 实现 `ValidatableConfig`，产品只能自己包一层。如果 #85 的统一校验约定要覆盖所有配置 section，这个 trait 应该下沉到 L0。

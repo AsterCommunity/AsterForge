@@ -16,3 +16,4 @@ RFC 记录影响多个 crate 的设计决定：crate 边界、依赖方向、跨
 | 编号 | 标题 | 状态 | 跟踪 issue |
 | --- | --- | --- | --- |
 | [0001](./0001-crate-layers-and-domain-owned-tables/) | Crate 分层与领域自有表 | 已接受 | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |
+| [0002](./0002-crate-test-plans/) | 在 Cargo 元数据中声明 crate 的测试计划 | 已接受 | [#195](https://github.com/AsterCommunity/AsterForge/issues/195) |

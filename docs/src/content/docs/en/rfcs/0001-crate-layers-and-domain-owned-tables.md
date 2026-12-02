@@ -9,7 +9,7 @@ title: "RFC 0001: Crate layers and domain-owned tables"
 | Date | 2026-12-03 |
 | Tracking issue | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |
 | Related | #110, #165, #170, #172, #174, #175, #177, #180–#184 |
-| Revision | 2026-12-03: boundary audit findings adopted (#180–#183); startup API settled (`ForgeReady`); connection ownership settled (formerly #172 D2); domain names are reverse-DNS (#184); L0 gains a same-layer column; `db → metrics` resolved by #187 |
+| Revision | 2026-12-03: boundary audit findings adopted (#180–#183); startup API settled (`ForgeReady`); connection ownership settled (formerly #172 D2); domain names are reverse-DNS (#184); L0 gains a same-layer column; `db → metrics` resolved by #187; TLS backend selection settled (open question 1) |
 
 ## Summary
 
@@ -234,7 +234,7 @@ It never repairs tables, never creates or alters tables outside migration entrie
    - ✅ `db` stops depending on `metrics` (inversion), with one opening API (#187).
    - The `ForgeStore` mechanism and `ForgeReady` (#185).
    - `db_migration` takes explicit, domain-prefixed entry sets, and `run_product_migrations` returns `ForgeReady` (#186).
-2. **Pilot: audit** (after phase 1, once open question 1 is settled). Its table, store, entries, importer and tests move into `aster_forge_audit`, and `audit → mail` becomes an explicit input.
+2. **Pilot: audit** (after phase 1). Its table, store, entries, importer and tests move into `aster_forge_audit`, and `audit → mail` becomes an explicit input.
 3. **Remaining domains:** `mail` (with #181), `tasks`, `runtime` (with #180), and `config` (folding in #172). Per-table features and the related dependencies are removed from `db` and `db_migration`, and the exceptions are deleted. #182 and #183 can land independently at any point.
 4. **Auth redo** from P6 on writes its tables directly in their owning crates. The container tests of #177 land in their domain crates.
 
@@ -249,7 +249,13 @@ Each phase is one or a few independently reviewable PRs. Table moves are mechani
 
 ## Open questions
 
-1. **TLS backend selection.** A domain crate's `store` feature should not pick a TLS backend. Products choose it once through `aster_forge_db`, and domain crates use `default-features = false`. To be settled with #166. **This is a prerequisite for phase 2.**
+1. ~~**TLS backend selection.**~~ **Resolved (2026-12-03):** domain crates don't need to know which TLS backend the database uses.
+   - **The product chooses once:** `aster_forge_db = { features = ["rustls"] }` (or `native-tls`). Cargo's feature unification applies that choice to sqlx across the whole dependency tree.
+   - **Domain crates never mention TLS.** They depend on `aster_forge_db` and `aster_forge_db_migration` with `default-features = false`. `store` and `migrations` are single features with no `-native-tls` variants; existing variants such as `db-writer-native-tls` and `mail-outbox-native-tls` are removed with the table moves.
+   - **Choosing both fails to compile:** a `compile_error!` in `aster_forge_db` (#166).
+   - **Choosing neither is allowed,** for products that use only SQLite or plaintext local connections. But when the configuration requires TLS (e.g. `sslmode=require`) and none was compiled in, `Database::connect(..).open()` fails at startup and names the feature to enable.
+   - **Mechanical enforcement:** no crate other than `aster_forge_db` and `aster_forge_db_migration` may enable sqlx or sea-orm TLS features, or features such as `aster_forge_db/rustls`. A guard reading `cargo metadata` checks this.
+   - **Scope:** only the database layer's TLS. SMTP (lettre), Redis and outbound HTTP TLS are separate backends; #166 handles the same problem for them.
 2. **Which crate owns the auth tables:** `aster_forge_auth`, `aster_forge_external_auth`, or the L3 account-flow kernel. Settle before P6.
 3. ~~**Whether `metrics` implements `db`'s metrics trait or products wire it.**~~ **Resolved (#187):** `metrics` provides `DbClientMetrics::new(&provider)` behind feature `db`, implementing db's `DbMetricsRecorder`. Products may also implement the trait themselves, and `MetricsRecorder` no longer requires it.
 4. **Whether `ValidatableConfig` moves down to L0.** Because `config_macros` is L1, `db` (L0) can't implement `ValidatableConfig` for `DatabaseConfig`, and products have to wrap it. If #85's uniform validation convention is to cover every config section, the trait should move down to L0.

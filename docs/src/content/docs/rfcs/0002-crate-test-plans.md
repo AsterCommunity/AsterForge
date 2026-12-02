@@ -1,0 +1,119 @@
+---
+title: "RFC 0002：在 Cargo 元数据中声明 crate 的测试计划"
+---
+
+| 字段 | 值 |
+| --- | --- |
+| 编号 | RFC 0002 |
+| 状态 | 已接受（2026-12-03） |
+| 日期 | 2026-12-03 |
+| 跟踪 issue | [#195](https://github.com/AsterCommunity/AsterForge/issues/195) |
+| 相关 | RFC 0001（#178）、#171、#166、#173、#175 |
+
+## 摘要
+
+每个 crate 在自己的 `Cargo.toml` 中用 `[[package.metadata.aster-forge.test]]` 声明 CI 测试计划：测哪些 feature 组合、在哪些操作系统上测、需要哪些数据库或 Redis 服务、哪些组合必须编译失败。互斥的 feature 用 `exclusive-features` 声明。由一个脚本（`scripts/ci/crate-test-plan.py`）读取 `cargo metadata`，生成 CI 矩阵并执行每个测试集。另有一个只读元数据的守卫：只要有按 feature 开关的 test target 没被任何测试集覆盖，CI 就失败。
+
+这和 RFC 0001 的分层元数据，以及 #171 中"脚本自己发现、自己执行"的思路一致：**测什么写在 crate 自己的清单里，workflow 不再手写具体命令。**
+
+## 背景：测什么写在 YAML 里，crate 自己不知道
+
+现在给某个 crate 加专门的测试，至少涉及四处：
+
+| 位置 | 现状 |
+| --- | --- |
+| `.github/workflows/rust-crate.yml` | 5 个 `if: inputs.package == '…'` 的专用步骤，feature 和 test target 都是手写的：db_migration 的表迁移测试、webdav 的 actix/axum 适配测试、metrics 的 `db` recorder 测试、db 的运行时隔离检查和 release guard。另有 `if: inputs.package != 'aster_forge_auth'`，因为 auth 的 JWT 后端互斥，跳过全 feature clippy。 |
+| 7 个专用 workflow | `rust-auth.yml`（3 个系统 × 2 个 JWT 后端 × 多组 feature）、`rust-http-crypto.yml`、`rust-panic.yml`（3 个系统上的文件系统契约，顺带测 utils、tasks、test、audit）、`rust-process.yml`（3 个系统 + Miri）、`rust-xml.yml`（nightly 构建 fuzz）、`cloud-files.yml`（各平台适配，含 macOS Swift）、`template.yml`（生成服务模板）。每个都要在 `changed-crates.py` 中有一个 `has_*` 输出，并在 `rust.yml`、`check-results.py` 中登记。 |
+| 4 个 feature 脚本 | `test-auth-features.sh`、`test-http-crypto-features.py`、`test-metrics-features.sh`、`test-middleware-features.sh`：手写 feature 组合，其中一些在独立的消费者 crate 中构建（避开 workspace 的 feature 合并），并检查"这个组合应该编译失败"。 |
+| `rust-full.yml` | 硬编码 `--exclude aster_forge_auth`；覆盖率一步逐个写死十几个 feature。 |
+
+后果是**新加的 feature 或 test target，只要忘了改 YAML，CI 就悄悄不测它**，没有任何东西会提醒：
+
+- webdav 的 axum 适配测试挂在 feature 后面，CI 只跑默认 feature，一直没跑过，直到 #173 才补上；
+- 数据库容器测试从来没在 CI 里跑过（#171）。第一次接上就抓到一个 MySQL 上的真 bug；
+- 每加一个互斥 feature 或一个特殊组合，就要在多个 workflow 和脚本里同时改。
+
+## 设计
+
+### 1. 测试集声明在 crate 自己的 `Cargo.toml` 里
+
+```toml
+[package.metadata.aster-forge]
+layer = "L2"
+same-layer-deps = []
+# 互斥的 feature 组：全 feature 检查和 cargo hack 自动避开，不再需要 --exclude
+exclusive-features = [["aws-lc-rs", "rust-crypto"]]
+
+[[package.metadata.aster-forge.test]]
+name = "jwt-aws-lc-rs"
+no-default-features = true
+features = ["aws-lc-rs", "password", "login-backoff", "credentials"]
+os = ["linux", "macos", "windows"]
+
+[[package.metadata.aster-forge.test]]
+name = "both-backends-rejected"
+features = ["aws-lc-rs", "rust-crypto"]
+expect = "compile-error"
+```
+
+```toml
+# 数据库容器测试只是一个带 services 的测试集（取代 #171 单独的脚本）
+[[package.metadata.aster-forge.test]]
+name = "containers"
+features = ["database-container-tests", "runtime-lease"]
+services = ["postgres", "mysql"]
+```
+
+字段：
+
+| 字段 | 含义 | 默认值 |
+| --- | --- | --- |
+| `name` | 测试集名，包内唯一，用在 job 名和报错里 | 必填 |
+| `features` / `no-default-features` / `all-features` | 这一组的 feature 选择；`all-features` 表示"去掉互斥组之后能同时开启的全部 feature" | 默认 feature |
+| `tests` | 只跑这些 test target（`--test`）；不写表示全部 target | 全部 |
+| `os` | `linux`、`macos`、`windows` 中的若干个 | `["linux"]` |
+| `services` | `postgres`、`mysql`、`redis` 中的若干个；CI 启动服务容器，服务不可用时失败，不跳过 | 无 |
+| `expect` | `pass`，或 `compile-error`（这个组合必须编译失败） | `pass` |
+| `isolated` | 在单独生成的消费者 crate 中构建，避开 workspace 的 feature 合并，用来发现"漏写了 feature 依赖" | `false` |
+| `checks` | 这一组要跑的检查：`test`、`clippy`、`doc` | 三者都跑 |
+| `toolchain` | `stable`、`msrv`、`nightly` | `stable` |
+| `script` | 确实无法用上面字段表达的检查（Miri、fuzz 构建、macOS Swift、平台崩溃测试），指向仓库内的脚本；它仍然登记在元数据里，能被发现、被守卫检查 | 无 |
+
+**每个 crate 都会自动执行的通用检查不需要声明**：默认 feature 的 test 和 clippy、去掉互斥组后的全 feature clippy、MSRV check、docs.rs rustdoc。
+
+### 2. 一个脚本生成矩阵并执行
+
+- `crate-test-plan.py --list [--packages …]`：读取 `cargo metadata`，输出"包 × 测试集 × 操作系统"的 JSON 矩阵，供 workflow 的 `strategy.matrix` 使用。`changed-crates.py` 只负责给出受影响的包，不再为每个 crate 输出一个 `has_*`。
+- `crate-test-plan.py --run <包> <测试集>`：按声明执行 test、clippy、doc。`expect = "compile-error"` 时断言编译失败；`isolated = true` 时生成消费者 crate 再构建；`services` 不可用时直接失败。
+- **不靠运行就能通过的情况一律失败**：声明了 `tests` 却一个测试都没执行的 target 视为失败，避免文件级 `cfg` 把整个文件编译成空、CI 却一片绿（来自 #171）。
+- workflow 只保留一个通用的 `rust-crate-tests.yml`，按矩阵运行，job 名为 `<包>/<测试集>/<系统>`；`check-results.py` 和 ci-gate 只登记这一个入口。
+
+### 3. 只读元数据的守卫
+
+守卫只比较 `cargo metadata` 和测试计划，不解析 YAML、bash 或 Rust 源码（吸取 #175 证明器的教训）：
+
+1. 每个带 `required-features` 的 test target，都必须被至少一个测试集覆盖，也就是这个测试集开启的 feature（按 feature 依赖关系展开后）满足它的 `required-features`；
+2. 测试集里引用的每个 feature 都必须在这个包中存在；`exclusive-features` 里的每个 feature 也是；
+3. 测试集名在包内唯一；`script` 指向的文件存在；
+4. 没有声明 `services` 的测试集，不能开启 `database-container-tests` 这类需要服务的 feature（具体 feature 名单写在脚本里）。
+
+### 4. 仍然留在 workflow 里的
+
+- 仓库级检查：fmt、lint 属性策略、分层检查、aster-automation 合约、文档站构建；
+- 服务模板生成（`template.yml`）：模板不是 workspace 里的 crate；
+- 发版相关的 workflow。
+
+## 实施步骤
+
+0. **本 RFC 定稿**（#195）。
+1. **格式、执行脚本和守卫**：每个 crate 的测试计划**完整复现现有的覆盖**（新旧两边的命令清单逐条对照，不允许变少）；删掉 `rust-crate.yml` 中的条件步骤、能用字段表达的专用 workflow 和 feature 脚本；`changed-crates.py` 的 `has_*` 输出随之删除。需要特殊步骤的（Miri、fuzz、cloud-files 的 Swift、panic 的平台测试）先作为 `script` 测试集登记。
+2. **数据库容器测试**（#171）：改为 `services` 测试集；#171 中单独的发现脚本不再需要。
+3. **`rust-full.yml` 和覆盖率**：定时的全量验证读取同一份测试计划，`exclusive-features` 取代 `--exclude aster_forge_auth`，覆盖率的 feature 列表由脚本计算。
+
+**时机**：在 RFC 0001 第 2 阶段之前或同时完成。RFC 0001 第 2、3 阶段会把容器测试搬进各领域 crate；有了测试计划，搬过去的测试只需要在自己的 `Cargo.toml` 里声明，不用再改 workflow。
+
+## 未决问题
+
+1. **`isolated` 能否完全通用化**：现有的 http/crypto、auth 消费者脚本还会检查依赖树中"不应出现的 crate"。第 1 阶段先保留为 `script`，之后再决定是否增加一个 `forbid-deps` 之类的字段。
+2. **矩阵规模**：所有测试集 × 操作系统可能让 PR 的 job 数明显增加。第 1 阶段要先测量；必要时 macOS 和 Windows 只在定时全量验证中跑，PR 中只跑 Linux（字段可以区分 `os` 和 `os-full`）。
+3. **字段命名**：上面的字段名是提案，第 1 阶段实现时可以调整，但调整要回写本 RFC。

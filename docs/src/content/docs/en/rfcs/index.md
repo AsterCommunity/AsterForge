@@ -16,3 +16,4 @@ RFCs record design decisions that affect more than one crate: crate boundaries, 
 | Number | Title | Status | Tracking issue |
 | --- | --- | --- | --- |
 | [0001](./0001-crate-layers-and-domain-owned-tables/) | Crate layers and domain-owned tables | Accepted | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |
+| [0002](./0002-crate-test-plans/) | Crate test plans declared in Cargo metadata | Accepted | [#195](https://github.com/AsterCommunity/AsterForge/issues/195) |
