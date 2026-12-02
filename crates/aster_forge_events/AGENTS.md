@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_events`. See [`../../docs/crates/aster_forge_events.md`](../../docs/crates/aster_forge_events.md) for transport, supervisor, and transient-bus contracts.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_events`. See [`../../docs/src/content/docs/crates/aster_forge_events.md`](../../docs/src/content/docs/crates/aster_forge_events.md) for transport, supervisor, and transient-bus contracts.
 
 ## Before Making Changes
 

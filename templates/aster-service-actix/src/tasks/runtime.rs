@@ -12,7 +12,7 @@ pub fn background_tasks_component(
     aster_forge_tasks::background_task_component_from_shutdown(move |shutdown_token| {
         // Register process-owned loops here. Durable TaskConsumer runners belong outside
         // LeasedScheduledRuntimeConfig; only singleton scheduling belongs in that group.
-        // See docs/crates/aster_forge_tasks.md for atomic claim and cancellation contracts.
+        // See docs/src/content/docs/crates/aster_forge_tasks.md for atomic claim and cancellation contracts.
         let mut tasks = aster_forge_tasks::BackgroundTasks::with_shutdown_token(shutdown_token);
         if let Some(task) = metrics.system_metrics_updater_task(tasks.shutdown_token()) {
             tasks.push(task);

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_api`. Treat [`../../docs/crates/aster_forge_api.md`](../../docs/crates/aster_forge_api.md) as the source of truth for the API inventory and pagination, cursor, and PATCH examples.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_api`. Treat [`../../docs/src/content/docs/crates/aster_forge_api.md`](../../docs/src/content/docs/crates/aster_forge_api.md) as the source of truth for the API inventory and pagination, cursor, and PATCH examples.
 
 ## Before Making Changes
 

@@ -1,7 +1,7 @@
 # AsterForge Developer Docs
 
-The maintained developer documentation lives in the VitePress site under [`docs/`](../docs/).
+The maintained developer documentation lives in the Astro Starlight site under [`docs/`](../docs/) (content in `docs/src/content/docs/`). The Rust API reference is on docs.rs.
 
-- Chinese entry: [`docs/guide/index.md`](../docs/guide/index.md)
-- English entry: [`docs/en/guide/index.md`](../docs/en/guide/index.md)
-- Crate pages: [`docs/crates/`](../docs/crates/)
+- Chinese entry: [`docs/src/content/docs/guide/index.md`](../docs/src/content/docs/guide/index.md)
+- English entry: [`docs/src/content/docs/en/guide/index.md`](../docs/src/content/docs/en/guide/index.md)
+- Crate pages: [`docs/src/content/docs/crates/`](../docs/src/content/docs/crates/) (index and per-crate guides)

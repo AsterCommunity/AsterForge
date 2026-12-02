@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_config`. The complete registry, value, snapshot, reload, and notification contract is in [`../../docs/crates/aster_forge_config.md`](../../docs/crates/aster_forge_config.md).
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_config`. The complete registry, value, snapshot, reload, and notification contract is in [`../../docs/src/content/docs/crates/aster_forge_config.md`](../../docs/src/content/docs/crates/aster_forge_config.md).
 
 ## Before Making Changes
 

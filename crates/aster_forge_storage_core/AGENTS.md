@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_storage_core`. See [`../../docs/crates/aster_forge_storage_core.md`](../../docs/crates/aster_forge_storage_core.md) for object-key and S3-configuration contracts.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_storage_core`. See [`../../docs/src/content/docs/crates/aster_forge_storage_core.md`](../../docs/src/content/docs/crates/aster_forge_storage_core.md) for object-key and S3-configuration contracts.
 
 ## Before Making Changes
 

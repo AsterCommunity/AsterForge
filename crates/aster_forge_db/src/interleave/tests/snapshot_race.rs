@@ -4,7 +4,7 @@
 //! an in-process snapshot. When an older read is written after a newer one, the
 //! snapshot keeps the stale group. The first test reproduces that with an
 //! unserialized refresh; the second observes B waiting on A's per-key lock
-//! before it can read, and fails if the lock is removed. `docs/crates/aster_forge_db.md` walks
+//! before it can read, and fails if the lock is removed. `docs/src/content/docs/crates/aster_forge_db.md` walks
 //! through both.
 
 use super::super::Scenario;

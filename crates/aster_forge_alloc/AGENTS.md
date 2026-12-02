@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_alloc`. See [`../../docs/crates/aster_forge_alloc.md`](../../docs/crates/aster_forge_alloc.md) for integration and feature semantics.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_alloc`. See [`../../docs/src/content/docs/crates/aster_forge_alloc.md`](../../docs/src/content/docs/crates/aster_forge_alloc.md) for integration and feature semantics.
 
 ## Before Making Changes
 

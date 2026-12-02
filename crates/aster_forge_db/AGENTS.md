@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_db`. Treat [`../../docs/crates/aster_forge_db.md`](../../docs/crates/aster_forge_db.md) as authoritative for connections, retries, transactions, query helpers, and shared schemas and stores.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_db`. Treat [`../../docs/src/content/docs/crates/aster_forge_db.md`](../../docs/src/content/docs/crates/aster_forge_db.md) as authoritative for connections, retries, transactions, query helpers, and shared schemas and stores.
 
 ## Before Making Changes
 

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_observability`. See [`../../docs/crates/aster_forge_observability.md`](../../docs/crates/aster_forge_observability.md) for the complete integration contract.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_observability`. See [`../../docs/src/content/docs/crates/aster_forge_observability.md`](../../docs/src/content/docs/crates/aster_forge_observability.md) for the complete integration contract.
 
 ## Before Making Changes
 

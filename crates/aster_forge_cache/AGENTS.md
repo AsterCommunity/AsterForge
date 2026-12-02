@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_cache`. See [`../../docs/crates/aster_forge_cache.md`](../../docs/crates/aster_forge_cache.md) for backend, TTL, fallback, Bloom-filter, and health contracts.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_cache`. See [`../../docs/src/content/docs/crates/aster_forge_cache.md`](../../docs/src/content/docs/crates/aster_forge_cache.md) for backend, TTL, fallback, Bloom-filter, and health contracts.
 
 ## Before Making Changes
 

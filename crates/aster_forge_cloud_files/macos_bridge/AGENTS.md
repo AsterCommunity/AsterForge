@@ -2,7 +2,7 @@
 
 This file supplements [`../../../AGENTS.md`](../../../AGENTS.md) and applies to
 `aster_forge_cloud_files_macos_bridge`. Treat
-[`../../../docs/crates/aster_forge_cloud_files_macos_bridge.md`](../../../docs/crates/aster_forge_cloud_files_macos_bridge.md)
+[`../../../docs/src/content/docs/crates/aster_forge_cloud_files_macos_bridge.md`](../../../docs/src/content/docs/crates/aster_forge_cloud_files_macos_bridge.md)
 as the public integration reference. The File Provider architecture and platform evidence live in
 [`../../../tmp/ad-sync-client-cloud-files-foundation.md`](../../../tmp/ad-sync-client-cloud-files-foundation.md)
 and [`../../../tmp/cloud-files-platform-contract-matrix.md`](../../../tmp/cloud-files-platform-contract-matrix.md).

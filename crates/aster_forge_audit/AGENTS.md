@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_audit`. Treat [`../../docs/crates/aster_forge_audit.md`](../../docs/crates/aster_forge_audit.md) as the source of truth for lifecycle, buffered-writer, and product-boundary behavior.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_audit`. Treat [`../../docs/src/content/docs/crates/aster_forge_audit.md`](../../docs/src/content/docs/crates/aster_forge_audit.md) as the source of truth for lifecycle, buffered-writer, and product-boundary behavior.
 
 ## Before Making Changes
 

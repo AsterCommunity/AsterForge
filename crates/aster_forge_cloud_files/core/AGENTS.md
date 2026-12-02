@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../../AGENTS.md`](../../../AGENTS.md) and applies only to `aster_forge_cloud_files_core`. Treat [`../../../docs/crates/aster_forge_cloud_files_core.md`](../../../docs/crates/aster_forge_cloud_files_core.md) as the public integration reference. The current architecture and platform-contract evidence live in [`../../../tmp/ad-sync-client-cloud-files-foundation.md`](../../../tmp/ad-sync-client-cloud-files-foundation.md) and [`../../../tmp/cloud-files-platform-contract-matrix.md`](../../../tmp/cloud-files-platform-contract-matrix.md).
+This file supplements [`../../../AGENTS.md`](../../../AGENTS.md) and applies only to `aster_forge_cloud_files_core`. Treat [`../../../docs/src/content/docs/crates/aster_forge_cloud_files_core.md`](../../../docs/src/content/docs/crates/aster_forge_cloud_files_core.md) as the public integration reference. The current architecture and platform-contract evidence live in [`../../../tmp/ad-sync-client-cloud-files-foundation.md`](../../../tmp/ad-sync-client-cloud-files-foundation.md) and [`../../../tmp/cloud-files-platform-contract-matrix.md`](../../../tmp/cloud-files-platform-contract-matrix.md).
 
 ## Before Making Changes
 

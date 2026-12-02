@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_test`. See [`../../docs/crates/aster_forge_test.md`](../../docs/crates/aster_forge_test.md) for fixture, container reuse, process guard, and resource-cleanup contracts.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_test`. See [`../../docs/src/content/docs/crates/aster_forge_test.md`](../../docs/src/content/docs/crates/aster_forge_test.md) for fixture, container reuse, process guard, and resource-cleanup contracts.
 
 ## Before Making Changes
 

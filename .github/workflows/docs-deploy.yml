@@ -1,0 +1,66 @@
+name: Deploy Documentation
+
+on:
+  push:
+    paths:
+      - 'docs/**'
+      # The build checks src/lib/crates.ts against the Cargo workspace members.
+      - 'Cargo.toml'
+      - 'crates/*/Cargo.toml'
+      - 'crates/*/*/Cargo.toml'
+      - '.github/workflows/docs-deploy.yml'
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # Starlight's lastUpdated reads each page's git history.
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: docs/.nvmrc
+
+      - name: Setup bun
+        uses: oven-sh/setup-bun@v2
+
+      - uses: actions/configure-pages@v5
+
+      - name: Install dependencies
+        working-directory: docs
+        run: bun install --frozen-lockfile
+
+      # astro build, links validation and scripts/check-routes.mjs
+      - name: Build documentation
+        working-directory: docs
+        run: bun run docs:build
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: docs/dist
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

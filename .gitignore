@@ -21,3 +21,4 @@ crash.log
 # 前端
 frontend-panel/node_modules/
 frontend-panel/dist/
+__pycache__/

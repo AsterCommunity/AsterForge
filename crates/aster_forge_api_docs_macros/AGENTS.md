@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to the `aster_forge_api_docs_macros` proc-macro crate. See [`../../docs/crates/aster_forge_api_docs_macros.md`](../../docs/crates/aster_forge_api_docs_macros.md) for the behavior contract.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to the `aster_forge_api_docs_macros` proc-macro crate. See [`../../docs/src/content/docs/crates/aster_forge_api_docs_macros.md`](../../docs/src/content/docs/crates/aster_forge_api_docs_macros.md) for the behavior contract.
 
 ## Before Making Changes
 

@@ -224,7 +224,7 @@ def self_test() -> None:
     }
     assert affected_packages(["crates/core/src/lib.rs"], metadata) == {"core", "consumer"}
     assert affected_packages(["Cargo.lock"], metadata) == {"core", "consumer", "unrelated"}
-    assert affected_packages(["docs/guide/index.md"], metadata) == set()
+    assert affected_packages(["docs/src/content/docs/guide/index.md"], metadata) == set()
     outputs = make_outputs({"aster_forge_panic"}, [], metadata)
     assert outputs["has_panic"] == "true" and outputs["has_cloud_files"] == "false"
     print("changed-crates self-test passed")

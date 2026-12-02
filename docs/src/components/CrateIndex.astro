@@ -1,0 +1,44 @@
+---
+import { crateGroups, docsRsUrl, guideLink } from '../lib/crates'
+
+interface Props {
+	locale?: 'zh' | 'en'
+}
+
+const { locale = 'zh' } = Astro.props
+const isEn = locale === 'en'
+const prefix = isEn ? '/en' : ''
+const text = isEn
+	? { crate: 'Crate', guide: 'Integration guide', api: 'API reference', none: '—', guideLabel: 'Guide' }
+	: { crate: 'Crate', guide: '接入指南', api: 'API 参考', none: '—', guideLabel: '指南' }
+---
+
+{
+	crateGroups.map((group) => (
+		<section class="forge-crate-group">
+			<h3>{isEn ? group.translations.en : group.label}</h3>
+			<table>
+				<thead>
+					<tr>
+						<th>{text.crate}</th>
+						<th>{text.guide}</th>
+						<th>{text.api}</th>
+					</tr>
+				</thead>
+				<tbody>
+					{group.crates.map((crate) => (
+						<tr>
+							<td>
+								<code>{crate.name}</code>
+							</td>
+							<td>{crate.guide ? <a href={`${prefix}${guideLink(crate.name)}`}>{text.guideLabel}</a> : text.none}</td>
+							<td>
+								<a href={docsRsUrl(crate.name)}>docs.rs</a>
+							</td>
+						</tr>
+					))}
+				</tbody>
+			</table>
+		</section>
+	))
+}

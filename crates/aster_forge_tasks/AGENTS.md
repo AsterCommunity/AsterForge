@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_tasks`. See [`../../docs/crates/aster_forge_tasks.md`](../../docs/crates/aster_forge_tasks.md) for typed specs, lease and heartbeat, dispatch, runtime, scheduling, steps, and component contracts.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_tasks`. See [`../../docs/src/content/docs/crates/aster_forge_tasks.md`](../../docs/src/content/docs/crates/aster_forge_tasks.md) for typed specs, lease and heartbeat, dispatch, runtime, scheduling, steps, and component contracts.
 
 ## Before Making Changes
 

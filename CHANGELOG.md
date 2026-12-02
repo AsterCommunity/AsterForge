@@ -249,6 +249,21 @@ without them fails startup (`Migration file ... is missing`).
 
 ### Changed
 
+- **API reference moves to docs.rs** — the documentation site no longer
+  builds or hosts its own rustdoc; the crate overview
+  (`https://forge.docs.astercosm.com/crates/`) and every crate guide link to
+  `https://docs.rs/<crate>`, which documents the version a product actually
+  depends on. Old `/crates/rustdoc/...` links redirect to docs.rs. Crates whose
+  API sits behind features declare `[package.metadata.docs.rs]`, so docs.rs
+  shows the feature-gated API from their next release: `all-features` where the
+  features are compatible, one JWT backend for `aster_forge_auth` and
+  `aster_forge_middleware`'s `metrics-auth`, one TLS backend for
+  `aster_forge_mail` and the other rustls/native-tls crates, and the Windows
+  target for `aster_forge_cloud_files_windows`. (#160)
+- **Documentation site moves from VitePress to Astro Starlight** — same
+  domain and page paths (now with a trailing slash; old extensionless and
+  `.html` links still resolve), with Pagefind search, both locales, and a build
+  that validates links and routes.
 - **The service template migrates through Forge** — the generated migration
   crate no longer has a foundation migration that builds the Forge tables; it
   registers `forge_migrations()` with the four table features, and startup and

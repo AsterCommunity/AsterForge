@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_crypto`. See [`../../docs/crates/aster_forge_crypto.md`](../../docs/crates/aster_forge_crypto.md) for the current helpers and error boundary.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_crypto`. See [`../../docs/src/content/docs/crates/aster_forge_crypto.md`](../../docs/src/content/docs/crates/aster_forge_crypto.md) for the current helpers and error boundary.
 
 ## Before Making Changes
 

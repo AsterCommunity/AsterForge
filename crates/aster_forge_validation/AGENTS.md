@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_validation`. See [`../../docs/crates/aster_forge_validation.md`](../../docs/crates/aster_forge_validation.md) for display, email-policy, and filename contracts.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_validation`. See [`../../docs/src/content/docs/crates/aster_forge_validation.md`](../../docs/src/content/docs/crates/aster_forge_validation.md) for display, email-policy, and filename contracts.
 
 ## Before Making Changes
 

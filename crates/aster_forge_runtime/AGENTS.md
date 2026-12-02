@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_runtime`. Treat [`../../docs/crates/aster_forge_runtime.md`](../../docs/crates/aster_forge_runtime.md) as authoritative for the component graph, health, leases, startup and shutdown, and buffered writer.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_runtime`. Treat [`../../docs/src/content/docs/crates/aster_forge_runtime.md`](../../docs/src/content/docs/crates/aster_forge_runtime.md) as authoritative for the component graph, health, leases, startup and shutdown, and buffered writer.
 
 ## Before Making Changes
 

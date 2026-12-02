@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_metrics`. See [`../../docs/crates/aster_forge_metrics.md`](../../docs/crates/aster_forge_metrics.md) for recorder, catalog, Prometheus backend, and health-bridge behavior.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_metrics`. See [`../../docs/src/content/docs/crates/aster_forge_metrics.md`](../../docs/src/content/docs/crates/aster_forge_metrics.md) for recorder, catalog, Prometheus backend, and health-bridge behavior.
 
 ## Before Making Changes
 

@@ -1,7 +1,7 @@
 # AGENTS.md
 
 This file supplements [`../../../AGENTS.md`](../../../AGENTS.md) and applies to
-`aster_forge_cloud_files_linux`. Treat [`../../../docs/crates/aster_forge_cloud_files_linux.md`](../../../docs/crates/aster_forge_cloud_files_linux.md) as the public integration reference. The cross-platform design and FUSE contract evidence are in [`../../../tmp/ad-sync-client-cloud-files-foundation.md`](../../../tmp/ad-sync-client-cloud-files-foundation.md) and [`../../../tmp/cloud-files-platform-contract-matrix.md`](../../../tmp/cloud-files-platform-contract-matrix.md).
+`aster_forge_cloud_files_linux`. Treat [`../../../docs/src/content/docs/crates/aster_forge_cloud_files_linux.md`](../../../docs/src/content/docs/crates/aster_forge_cloud_files_linux.md) as the public integration reference. The cross-platform design and FUSE contract evidence are in [`../../../tmp/ad-sync-client-cloud-files-foundation.md`](../../../tmp/ad-sync-client-cloud-files-foundation.md) and [`../../../tmp/cloud-files-platform-contract-matrix.md`](../../../tmp/cloud-files-platform-contract-matrix.md).
 
 ## Ownership
 

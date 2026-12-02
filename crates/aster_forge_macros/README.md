@@ -25,6 +25,6 @@ cargo test -p aster_forge_macros --locked
 cargo clippy -p aster_forge_macros --all-targets --locked -- -D warnings
 ```
 
-Tests cover known and unknown string round-trips, case sensitivity, empty values, Unicode, long values, control characters, rejection of non-string inputs, path hygiene, and compile-fail contracts. See [`docs/crates/aster_forge_macros.md`](../../docs/crates/aster_forge_macros.md) for the full integration guide.
+Tests cover known and unknown string round-trips, case sensitivity, empty values, Unicode, long values, control characters, rejection of non-string inputs, path hygiene, and compile-fail contracts. See [`docs/src/content/docs/crates/aster_forge_macros.md`](../../docs/src/content/docs/crates/aster_forge_macros.md) for the full integration guide.
 
 License: MIT OR Apache-2.0.

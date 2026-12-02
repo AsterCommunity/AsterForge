@@ -37,16 +37,16 @@ Before implementing anything, read the documentation first, then the code, and o
 
 1. Read the entry-point documentation:
    - `README.md`
-   - `docs/guide/index.md`
-   - `docs/guide/new-project-integration.md`
-   - `docs/guide/integration-principles.md`
-   - `docs/guide/reference-projects.md`
+   - `docs/src/content/docs/guide/index.md`
+   - `docs/src/content/docs/guide/new-project-integration.md`
+   - `docs/src/content/docs/guide/integration-principles.md`
+   - `docs/src/content/docs/guide/reference-projects.md`
 
 2. Read the relevant crate documentation:
-   - `docs/crates/aster_forge_api.md`
-   - `docs/crates/aster_forge_config.md`
-   - `docs/crates/aster_forge_tasks.md`
-   - Or the `docs/crates/*.md` pages directly involved in the task.
+   - `docs/src/content/docs/crates/aster_forge_api.md`
+   - `docs/src/content/docs/crates/aster_forge_config.md`
+   - `docs/src/content/docs/crates/aster_forge_tasks.md`
+   - Or the `docs/src/content/docs/crates/*.md` pages directly involved in the task.
 
 3. Read the corresponding crate code:
    - `crates/<crate>/Cargo.toml`
@@ -122,6 +122,11 @@ Adding or changing a public API normally requires documentation updates. Each cr
 
 When code and documentation disagree, determine whether the code is wrong or the documentation is stale. Do not update only one side by reflex.
 
+The documentation site is Astro Starlight under `docs/` (content in `docs/src/content/docs/`, Chinese at the root and English under `en/`; pages missing in English fall back to the Chinese page). Run `bun run docs:build` in `docs/` after documentation changes: it validates Markdown links and runs `scripts/check-routes.mjs` (every page and legacy URL resolves, every crate links to docs.rs). The Rust API reference is docs.rs, not this site:
+
+- A new or removed workspace crate must be registered in `docs/src/lib/crates.ts`; the build fails when the list drifts from the Cargo workspace or from the `crates/*.md` guide pages.
+- A crate whose public API sits behind features declares what docs.rs builds in `[package.metadata.docs.rs]`: `all-features = true` when the features are compatible, otherwise an explicit list with exactly one choice per mutually exclusive backend (JWT, TLS) and no test-only features. Check a change with `cargo doc -p <crate> --no-deps` using the same features.
+
 ## Rust Conventions
 
 - The workspace uses Rust 1.94+ and edition 2024.
@@ -175,7 +180,7 @@ cargo fmt --all
 
 Choose validation according to the change scope:
 
-- Documentation-only changes: verify links, paths, and crate names.
+- Documentation-only changes: verify links, paths, and crate names (`bun run docs:build` in `docs/`).
 - Pure-function helpers: run the relevant crate tests and, when needed, a workspace check.
 - Public API or feature changes: compile the relevant crate with its default and target feature sets.
 - Task, configuration, cache, database, or external-auth changes: run at least the relevant crate tests and `cargo check --workspace`; use `cargo test --workspace` for higher-risk changes.
@@ -214,7 +219,7 @@ When the user provides review comments from Greptile, CodeRabbit, Gemini, or sim
 - Prefer `rg` and `rg --files` for searches.
 - Keep changes focused and avoid opportunistic refactors.
 - Do not revert the user's existing changes.
-- Do not edit `target/`, `docs/node_modules/`, or other generated or dependency directories.
+- Do not edit `target/`, `docs/node_modules/`, `docs/dist/`, `docs/.astro/`, or other generated or dependency directories.
 - Do not proactively write long usage documents unless explicitly requested, but keep crate documentation current when public APIs change.
 
 If a feature appears extractable but extracting it would prevent the product repository from expressing its own business boundary, leave it in the product.

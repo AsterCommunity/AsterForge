@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_external_auth`. See [`../../docs/crates/aster_forge_external_auth.md`](../../docs/crates/aster_forge_external_auth.md) for provider contracts, features, profile trust semantics, and the product integration boundary.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_external_auth`. See [`../../docs/src/content/docs/crates/aster_forge_external_auth.md`](../../docs/src/content/docs/crates/aster_forge_external_auth.md) for provider contracts, features, profile trust semantics, and the product integration boundary.
 
 ## Before Making Changes
 

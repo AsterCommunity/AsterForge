@@ -1,0 +1,12 @@
+---
+title: Crate overview
+description: Integration guides and docs.rs API references for every aster_forge_* crate.
+---
+
+import CrateIndex from '../../../../components/CrateIndex.astro'
+
+The crate pages on this site are **integration guides**: ownership boundaries, feature selection, minimal integration examples, error boundaries and testing expectations. They are currently written in Chinese. The Rust API reference is hosted on [docs.rs](https://docs.rs), built from the versions published on crates.io, so it matches the version a product actually depends on. This site no longer builds its own rustdoc.
+
+docs.rs enables only default features unless told otherwise. Crates whose API sits behind features declare the features to document in `[package.metadata.docs.rs]` in their `Cargo.toml`: `all-features = true` where the features are compatible, and exactly one choice for mutually exclusive backends such as TLS or JWT (for example AWS-LC for `aster_forge_auth` and rustls for `aster_forge_mail`). Test-only features stay out of the docs.
+
+<CrateIndex locale="en" />

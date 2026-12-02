@@ -67,7 +67,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_documentation_workflow_does_not_select_crates(self):
         self.assertEqual(
-            ci.affected_packages([".github/workflows/vitepress.yml"], self.metadata),
+            ci.affected_packages([".github/workflows/docs-deploy.yml"], self.metadata),
             set(),
         )
 
@@ -106,8 +106,8 @@ class SelectionTests(unittest.TestCase):
         )
 
     def test_documentation_does_not_select_rust(self):
-        names = ci.affected_packages(["docs/guide/index.md", "README.md"], self.metadata)
-        outputs = ci.make_outputs(names, ["docs/guide/index.md"], self.metadata)
+        names = ci.affected_packages(["docs/src/content/docs/guide/index.md", "README.md"], self.metadata)
+        outputs = ci.make_outputs(names, ["docs/src/content/docs/guide/index.md"], self.metadata)
         self.assertEqual(names, set())
         self.assertEqual(outputs["has_rust"], "false")
         self.assertEqual(outputs["has_template"], "false")

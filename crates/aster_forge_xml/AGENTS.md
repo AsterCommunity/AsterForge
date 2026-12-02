@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_xml`. See [`../../docs/crates/aster_forge_xml.md`](../../docs/crates/aster_forge_xml.md) for source-backed arenas, stream readers and writers, safety policy, compatibility tests, and benchmark interpretation.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_xml`. See [`../../docs/src/content/docs/crates/aster_forge_xml.md`](../../docs/src/content/docs/crates/aster_forge_xml.md) for source-backed arenas, stream readers and writers, safety policy, compatibility tests, and benchmark interpretation.
 
 ## Before Making Changes
 

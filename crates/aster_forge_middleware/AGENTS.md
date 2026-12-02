@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements the repository-level [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_middleware`. Follow the root file for the general workflow, Rust conventions, and Forge/product boundary. Use [`../../docs/crates/aster_forge_middleware.md`](../../docs/crates/aster_forge_middleware.md) as the complete API and integration reference instead of copying it here and creating two competing sources of truth.
+This file supplements the repository-level [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_middleware`. Follow the root file for the general workflow, Rust conventions, and Forge/product boundary. Use [`../../docs/src/content/docs/crates/aster_forge_middleware.md`](../../docs/src/content/docs/crates/aster_forge_middleware.md) as the complete API and integration reference instead of copying it here and creating two competing sources of truth.
 
 ## Before Making Changes
 

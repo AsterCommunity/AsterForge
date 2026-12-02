@@ -1,0 +1,490 @@
+---
+title: "新项目接入指南"
+---
+
+这页给新的 Aster 产品项目使用。目标不是让产品代码变成 Forge 的从属模块，而是让新项目从第一天就复用同一套运行时、数据库、任务、邮件、审计、缓存、配置和错误边界，避免 Drive、Yggdrasil 过去那种重复实现慢慢分叉。
+
+## 使用模板生成
+
+Forge 提供 `cargo generate` 模板，适合新 Aster 服务从一开始就按 component 形态接入：
+
+```bash
+cargo generate --git https://github.com/AsterCommunity/AsterForge.git \
+  templates/aster-service-actix \
+  --no-workspace \
+  --name aster_product_service
+```
+
+在 Forge 仓库本地开发时，也可以从仓库根目录直接生成：
+
+```bash
+cargo generate --path templates/aster-service-actix \
+  --no-workspace \
+  --name aster_product_service \
+  --define server_port=3000
+```
+
+生成新服务或测试 fixture 时显式使用 `--no-workspace`，并把验证输出放在已有 Cargo workspace 之外。否则生成器会自动把项目加入父 workspace，并重新序列化父 `Cargo.toml`，造成与模板验证无关的清单重排和注释丢失。
+
+模板生成的是一个可编译的产品骨架，不是业务完整实现。它已经接好 `AsterRuntime`、Actix HTTP、database handles、migration crate、background task shutdown、mail outbox shutdown drain、audit lifecycle 和基础健康接口；产品侧仍然要补自己的产品表 migration、配置 registry、API、权限、audit action/detail、task payload/result 和邮件模板渲染。
+
+模板源中的 Cargo 清单统一使用 `Cargo.toml.liquid`，包括 migration 子 crate，避免 Cargo 扫描 Forge Git 依赖时解析未渲染的占位符。`cargo generate` 会在生成项目中渲染清单并去掉 `.liquid` 后缀。
+
+模板的构建和 CI 约束与 AsterDrive 对齐：`rust-toolchain.toml` 固定 Rust 1.95 并安装 `rustfmt`、`clippy`、`llvm-tools-preview`；开发 profile 对 workspace 代码使用 O0、对第三方依赖使用 O1；debug/test 缺少前端产物时只在 Cargo `OUT_DIR` 生成隔离 fallback，release 构建则要求先完成真实前端构建。`ASTER_BUILD_TIME` 可以由构建环境显式传入，前端嵌入路径通过构建期 `ASTER_FRONTEND_DIST_DIR` 选择，不再把 fallback 写回源码目录。
+
+生成项目会跟踪 `frontend-panel/generated/openapi.json` 和 `frontend-panel/src/types/api.generated.ts`。Rust CI 分成 format/clippy、OpenAPI 与 SDK drift、coverage、PostgreSQL/MySQL integration backend 四组 job；API schema 变化后必须同时运行 OpenAPI 测试和 `bun run generate-api`。
+
+模板生成阶段只暴露 `package_description` 和 `server_port`。Forge 依赖源固定为官方 Git 仓库；其余 server、database、cache、config sync 和 logging 设置使用保守默认值；`database.url` 和 `config_sync.topic` 默认由项目名派生，`logging.file` 默认为空且不开启日志轮转。生成后仍可在 `data/config.toml` 或环境变量中覆盖这些配置。生成后的 `AppConfig` 保留这些分组，后续接入真实 config loader 时不需要再重排结构。
+
+生成后的 `migration` crate 默认创建 Forge 拥有的基础设施表：`runtime_leases`、`scheduled_tasks`、`system_config`、`mail_outbox`、`audit_logs`。产品表继续作为新的 migration module 加在产品仓库里，不要把业务实体迁进 Forge。
+
+生成项目不再使用单独的服务名占位符。运行时展示名、panic hook、健康接口和默认发信人显示名都从 Cargo metadata 读取：
+
+```rust
+env!("CARGO_PKG_NAME")
+```
+
+## 推荐项目形状
+
+产品仓库仍然拥有自己的 `AppState`、配置加载、业务 service、API route、实体和 migration。Forge 负责共享机械层：
+
+```text
+src/
+  main.rs                    只负责启动入口和错误上报
+  runtime/
+    mod.rs                   组合产品 runtime state
+    assembly.rs              初始化 database/cache/config/mail/task/http 资源
+    startup.rs               产品 startup phase
+  config/
+    mod.rs                   产品 config key、默认值和 schema
+  db/
+    runtime.rs               database component 和 health check 接入
+    repository/              产品业务查询
+  services/
+    audit_service/           产品 audit action/detail/presentation/runtime component
+    mail_outbox_service/     产品模板 payload、渲染、审计 hook 和 runtime component
+    task_service/            产品 task enum、payload/result、执行体和 runtime component
+  api/
+    routes/                  产品 API
+```
+
+不要把 Forge API 再包一层没有语义的 facade。只有需要映射产品错误、注入产品配置、记录产品指标或保留 typed enum 边界时，才在产品侧放一个薄边界。
+
+## Cargo 依赖
+
+新服务一般从这些 crate 开始：
+
+```toml
+[dependencies]
+aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_auth" }
+aster_forge_middleware = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_middleware", features = ["metrics"] }
+aster_forge_observability = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_observability" }
+aster_forge_api = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_api" }
+aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_audit", features = ["db-writer", "mail-outbox-dependency"] }
+aster_forge_cache = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_cache", features = ["memory", "runtime-component"] }
+aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_config" }
+aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_db", features = ["all"] }
+aster_forge_db_migration = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_db_migration" }
+aster_forge_logging = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_logging" }
+aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_mail", features = ["persistence", "runtime-component"] }
+aster_forge_metrics = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_metrics" }
+aster_forge_panic = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_panic" }
+aster_forge_runtime = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_runtime" }
+aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_tasks", features = ["runtime-component"] }
+aster_forge_utils = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_utils" }
+aster_forge_validation = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_validation" }
+aster_forge_webdav = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_webdav", features = ["actix"] }
+aster_forge_xml = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_xml" }
+```
+
+按需开启 feature：
+
+- 本地 JWT：`aster_forge_auth` 默认 `aws-lc-rs`；改用 RustCrypto 时设置 `default-features = false, features = ["rust-crypto"]`。两个后端 feature 必须二选一，零选/双选编译失败；产品启动入口调用一次 `initialize_jwt_crypto_provider()`，算法仍由运行时 `JwtPolicy::with_algorithm` 选择。见 [auth 后端与初始化边界](/crates/aster_forge_auth/#cargo-与-features)。
+- cache 后端：`aster_forge_cache` 默认只启用 `memory`；需要 Redis 时显式启用 `redis`，需要 runtime health 组件时显式启用 `runtime-component`。
+- config 同步：`aster_forge_config` 的 `redis-pubsub`。
+- task runtime：只用 retry、dedupe、steps、spec 时不需要 feature；需要 worker、scheduled task 或 runtime component 时启用 `aster_forge_tasks` 的 `runtime-component`。
+- external auth：`aster_forge_external_auth` 的 `github`、`google`、`microsoft`、`qq` 等连接器。
+- external auth 持久化：产品 entity 直接保存 Forge provider kind / protocol 时启用 `aster_forge_external_auth/sea-orm`；表和 migration 仍归产品。
+- metrics：产品自己的 `metrics` feature 应转发到 `aster_forge_metrics/backend-prometheus`、`aster_forge_metrics/runtime-health`、`aster_forge_metrics/allocator-metrics` 和 `aster_forge_observability/prometheus`。
+- OpenAPI：产品自己的 `openapi` feature 再转发到 Forge crate。
+
+Feature 边界要保持显式。默认 feature 只应该带最小可用内核，不能因为某个产品接入方便就把 Redis、SeaORM 表、runtime worker、mail drain 或 OpenAPI schema 静默拖进来。
+
+| crate | 默认 feature | 常见显式 feature | 说明 |
+| --- | --- | --- | --- |
+| `aster_forge_auth` | `aws-lc-rs` | `rust-crypto`, `password` | JWT 后端二选一；`password` 独立可选，启动时显式初始化进程 provider。 |
+| `aster_forge_middleware` | `actix` | `metrics`、`axum` | 共享 HTTP middleware；框架适配位于显式 `actix` / `axum` 模块。 |
+| `aster_forge_observability` | `actix` | `prometheus`、`axum` | 显式注入的 exposition resource/Router；未编译 Prometheus 时无端点 API。 |
+| `aster_forge_audit` | 无 | `db-writer`, `mail-outbox-dependency` | lifecycle 默认不依赖 DB/mail；共享 buffered DB writer 和 `audit_logs -> mail_outbox` shutdown 顺序分别显式启用。 |
+| `aster_forge_cache` | `memory` | `redis`, `runtime-component` | Redis 后端显式启用；runtime health component 单独启用。 |
+| `aster_forge_config` | 无 | `redis-pubsub`, `sea-orm`, `openapi` | 配置 reload 通知后端和数据库转换能力分开启用。 |
+| `aster_forge_db` | 无 | `all`, `audit-log`, `mail-outbox`, `runtime-component`, `runtime-lease`, `scheduled-task`, `system-config` | 连接、transaction、pagination 等基础能力默认可用；共享表/store 按需启用。 |
+| `aster_forge_db_migration` | 无 | 无 | Migration 并发协调、跨数据库 index/search helper、主键和 UTC/JSON column builder；产品保留 migration list 和历史兼容策略。 |
+| `aster_forge_mail` | 无 | `persistence`, `runtime-component`, `openapi` | sender/template 默认可用；SeaORM outbox model 和 runtime drain component 分开启用。 |
+| `aster_forge_metrics` | `rustls-aws-lc-rs`（仅 OTLP 启用后转发） | `backend-prometheus`, `otlp`, `runtime-health`, `allocator-metrics` | 产品显式创建 provider 并添加 reader；pull/push 可同时开启。 |
+| `aster_forge_tasks` | 无 | `runtime`, `runtime-component`, `openapi` | retry、dedupe、steps、spec 默认可用；worker/scheduled runtime 和 component factory 分开启用。 |
+| `aster_forge_webdav` | 无 | `actix` | transport-neutral 协议内核默认可用；Actix adapter 显式启用。 |
+
+`aster_forge_db::sort::SortOrder` 与 `aster_forge_api::SortOrder` 是同一个类型。API 层解析出的排序方向可以直接传给 DB sort helper。`pagination::fetch_offset_page` 会通过 `E: From<DbError>` 返回产品错误类型，因此产品 repository 不需要复制 pagination helper 或为每个调用点手写 `map_err`。
+
+panic hook 只在可执行入口显式安装；CLI 按产品输出合同选择 `PanicOutput::Silent` 或自定义 sink，完整报告只交给私有 writer。默认 UTC、文件权限及首次安装行为见 [panic 合同](/crates/aster_forge_panic/)。
+
+## main.rs 目标形态
+
+入口应该只表达“初始化资源，然后把组件交给 runtime”。不要在 `main.rs` 里手写 shutdown 顺序、task drain、mail drain、audit flush、db close。
+
+```rust
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    aster_forge_auth::initialize_jwt_crypto_provider().map_err(to_io_error)?;
+    aster_forge_panic::install_panic_hook(aster_forge_panic::PanicHookConfig::new(
+        env!("CARGO_PKG_NAME"),
+        env!("CARGO_PKG_VERSION"),
+        env!("CARGO_PKG_REPOSITORY"),
+    ));
+    let logging = aster_forge_logging::init_logging(&logging_config());
+    let _log_guard = logging.guard;
+    if let Some(warning) = logging.warning {
+        tracing::warn!(%warning, "logging initialization warning");
+    }
+
+    let state = runtime::assembly::prepare_state().await.map_err(to_io_error)?;
+    let state = actix_web::web::Data::new(state);
+
+    aster_forge_runtime::AsterRuntime::builder()
+        .component(api::http::http_component(http_config(), state.clone()))?
+        .component(tasks::runtime::background_tasks_component(state.clone()))
+        .component(services::mail_outbox_service::runtime::mail_runtime_component(state.get_ref()))
+        .component(services::audit_service::runtime::audit_runtime_component(state.get_ref()))
+        .component(db::runtime::database_component(state.get_ref().db_handles.clone()))
+        .run()
+        .await
+        .map_err(to_io_error)
+}
+```
+
+每个领域模块暴露自己的 component factory，入口不直接碰 root registry，也不手写 shutdown 顺序：
+
+```rust
+pub fn audit_runtime_component(
+    state: &AppState,
+) -> aster_forge_runtime::RuntimeComponentBundleRegistration<
+    impl aster_forge_runtime::RuntimeComponentBundle,
+> {
+    let resources = AuditRuntimeResources::from_state(state);
+    audit_component(resources)
+}
+```
+
+组件依赖决定 shutdown 顺序。产品入口不应该再写“先停 task、再 drain mail、再写 audit、再关 db”这种手工流程。需要整个 Actix state 的组件 clone `web::Data<AppState>`；只需要 database、runtime config、sender 这类资源的组件从 `&AppState` 抽最小句柄，避免为了方便 clone 整个 state 或再包一层 `Arc`。
+
+## 初始化顺序
+
+推荐 `runtime::assembly::prepare()` 按这个顺序创建资源：
+
+1. 读取文件配置和环境变量。
+2. 初始化 logging、panic hook、metrics recorder。
+3. 连接数据库，运行 migration。
+4. 初始化 runtime config snapshot，并按需启动 config sync。
+5. 创建 cache。
+6. 创建 mail sender、mail template catalog 和 mail outbox dispatcher resources。
+7. 构造调用方持有的 `Arc<AuditWriter>`，由 audit component 显式启动、drain 和 stop。
+8. 创建 task registry、background task workers、scheduled task runtime。
+9. 构建 Actix app 和 HTTP server handle。
+10. 返回 `RuntimeAssembly`，由 component graph 接管 shutdown。
+
+startup 阶段可以用 `aster_forge_runtime::StartupCoordinator` 记录必需/可选 phase。资源创建仍然留产品侧，因为每个产品的配置来源、migration、内置数据和启动审计不同。
+
+## 数据库和 migration
+
+新项目不要复制 Forge 已经拥有的基础表结构，也不要自己调用 Forge builder 建这些表。Forge 自有表（`runtime_leases`、`scheduled_tasks`、`system_config`、`mail_outbox`、`audit_logs`）的建表、索引和之后的每次变更都由 `aster_forge_db_migration::forge_migrations()` 交付；产品按需启用表 feature，并把它注册为 Migrator 的最后一行：
+
+```toml
+aster_forge_db_migration = { workspace = true, features = ["scheduled-task", "system-config", "mail-outbox", "audit-log"] }
+```
+
+```rust
+impl MigratorTrait for Migrator {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        let mut migrations: Vec<Box<dyn MigrationTrait>> = vec![
+            // 产品 migration 写在这里
+        ];
+        migrations.extend(aster_forge_db_migration::forge_migrations()); // 永远最后一行
+        migrations
+    }
+}
+```
+
+启动和测试统一调用 `aster_forge_db_migration::run_product_migrations::<Migrator>(&db, &MigrationLockOptions::new("<product>:database_migrations"))`：它在跨进程锁内执行 migration，再校验每个 Forge 条目都已注册并应用。
+
+产品 migration 只维护产品实体表和产品专属索引，不依赖 Forge 自有表（不建外键、不做 DDL、不回填数据）。旧项目如果已经发布 migration，不要回改历史文件，用新的 migration 补齐字段宽度或索引。
+## Audit 接入
+
+产品侧只保留业务语义：
+
+- `AuditAction` enum。
+- `AuditEntityType` enum。
+- detail struct 和脱敏规则。
+- presentation。
+- 哪些 action 需要记录、哪些 action 归入业务统计。
+
+写入、批量写入、cursor query、count、distinct user count、delete 用 Forge：
+
+```rust
+aster_forge_db::create_audit_log_row(
+    state.writer_db(),
+    aster_forge_db::AuditLogCreate {
+        user_id: ctx.user_id,
+        action: action.as_str().to_string(),
+        entity_type: entity_type.as_str().to_string(),
+        entity_id,
+        entity_name: entity_name.map(ToOwned::to_owned),
+        details: details.map(|value| value.to_string()),
+        ip_address: ctx.ip_address.clone(),
+        user_agent: ctx.user_agent.clone(),
+        created_at: chrono::Utc::now(),
+    },
+)
+.await?;
+```
+
+如果产品需要 typed `AuditAction` 给 API schema 使用，可以保留一个查询边界，把 `aster_forge_db::audit_log::Model.action: String` 转回产品 enum。不要再复制 SeaORM cursor 条件。
+
+## Mail 接入
+
+Forge 承接 outbox 状态机、dispatch loop、retry decision、sender trait、SMTP sender、memory sender、模板 catalog 和 shutdown drain component。产品侧保留：
+
+- 模板 payload enum。
+- 模板默认文案和本地化。
+- 业务 URL 构造。
+- 发信审计 hook。
+- 哪些业务流程创建 outbox row。
+
+新项目应该让 `mail_outbox` 表和 claim/retry/sent/failed 状态机走 `aster_forge_db::MailOutboxDbStore`，不要自己再写 claimable 查询。
+
+推荐的 dispatch 边界是：Forge DB store 管状态机，产品只给模板渲染、发送和审计 hook。
+
+```rust
+pub async fn dispatch_due_with(
+    db: &sea_orm::DatabaseConnection,
+    runtime_config: &RuntimeConfig,
+    mail_sender: &std::sync::Arc<dyn aster_forge_mail::MailSender>,
+) -> Result<aster_forge_mail::DispatchStats> {
+    let store = aster_forge_db::MailOutboxDbStore::new(db.clone());
+
+    store
+        .dispatch_due(
+            &MAIL_OUTBOX_DISPATCH_CONFIG,
+            |row| async move { deliver_one(runtime_config, mail_sender, &row).await },
+            |context, attempt_count, subject| async move {
+                record_mail_sent_audit(db, runtime_config, context, attempt_count, subject).await;
+            },
+            |context, attempt_count, error_message| async move {
+                record_mail_failed_audit(
+                    db,
+                    runtime_config,
+                    context,
+                    attempt_count,
+                    error_message,
+                )
+                .await;
+            },
+        )
+        .await
+}
+```
+
+产品不要再自己拼 `list_claimable`、`try_claim`、`mark_sent`、`mark_retry`、`mark_failed`
+闭包。只有没有使用 Forge `mail_outbox` 表的产品，才直接接底层
+`aster_forge_mail::dispatch_mail_outbox(...)`。
+
+产品错误类型需要能从 `aster_forge_db::DbError` 转入，例如实现 `From<DbError>` 或在产品
+error module 里提供等价映射。邮件发送失败仍然保持产品错误语义，不要包装成数据库错误。
+
+## Task 接入
+
+Forge 承接：
+
+- task registry 宏。
+- task step 状态。
+- lease guard、heartbeat、claim/release 执行流程。
+- background task shutdown component。
+- scheduled task catalog 和多实例 due-run claim。
+
+产品侧保留：
+
+- task kind enum。
+- task payload/result enum。
+- task lane 策略。
+- 具体执行体。
+- 管理端 presentation。
+
+如果任务需要定时触发，优先使用 Forge scheduled task catalog。`scheduled_tasks` 解决“哪个实例跑这次触发”，产品 `background_tasks.dedupe_key` 解决“这次触发最多写一条业务任务 row”。
+
+## Config 和 Cache
+
+产品侧定义配置 key、默认值、展示 schema、normalizer、权限和审计语义。Forge 负责通用 `system_config` 表/store、runtime config snapshot、reload diff、配置同步消息、展示脱敏 helper、审计字符串 helper 和 cache backend。
+
+新项目的系统配置边界建议长这样：
+
+```rust
+aster_forge_config::define_config_registry! {
+    pub static CONFIG_REGISTRY = [
+        BRANDING_TITLE,
+        PUBLIC_SITE_URL,
+    ];
+}
+
+static SYSTEM_CONFIG_STORE: aster_forge_db::SystemConfigDbBinding =
+    aster_forge_db::SystemConfigDbBinding::new(
+        &CONFIG_REGISTRY,
+        DEPRECATED_SYSTEM_CONFIG_KEYS,
+    );
+
+SYSTEM_CONFIG_STORE.ensure_defaults(writer_db).await?;
+let row = SYSTEM_CONFIG_STORE.find_by_key(reader_db, key).await?;
+```
+
+静态 registry 宏会在编译期拒绝重复或空 key；如果 registry 由运行时数据构造，
+`default_seed_records()` 仍会在生成 seed 前执行唯一性校验。
+
+产品 API DTO 可以继续留在产品仓库，但 stored row 到展示 row 的字段搬运和 value 脱敏不要再手写：
+
+```rust
+let presented = aster_forge_db::present_system_config(
+    row,
+    |error| tracing::warn!(%error, "invalid stored config value"),
+);
+```
+
+新项目的 config sync 配置结构应该表达“notification backend / pubsub backend”，具体 Redis、RabbitMQ 或其他实现通过 feature 和 backend adapter 接入。
+
+启动时直接用 Forge builder，不要在产品仓库再写 backend match：
+
+```rust
+let config_sync = aster_forge_config::build_config_sync_runtime(
+    &config.config_sync,
+    "aster_product",
+)?;
+```
+
+配置更新先通过 registry 完成逻辑值校验，再按需要编码秘密；使用 `SystemConfigDbBinding::upsert_prevalidated()` 在同一事务内写入配置和产品审计。成功提交后更新本进程 runtime snapshot，再发 reload 信号。绑定 registry 不会自动校验写入值，完整顺序见[配置更新流水线](/crates/aster_forge_config/#更新流水线)：
+
+```rust
+config_sync
+    .publish_reload(
+        [saved.key.clone()],
+        aster_forge_config::ConfigNotificationSource::Api,
+    )
+    .await?;
+```
+
+后台订阅任务提供两个回调：`reconcile` 在首次连接和每次重连成功后从权威存储全量 reload，`reload` 处理真实 pub/sub 通知。这样 Redis 短暂中断期间丢失的通知不会让本地 snapshot 长期停留在旧值：
+
+```rust
+config_sync
+    .run_reload_subscription_with_reconcile(
+        shutdown,
+        {
+            let state = state.clone();
+            move || {
+                let state = state.clone();
+                async move {
+                    state.runtime_config().reload(state.reader_db()).await?;
+                    product_state.invalidate_all_derived_config_caches();
+                    Ok(())
+                }
+            }
+        },
+        move |message| {
+            let state = state.clone();
+            async move {
+                tracing::debug!(keys = ?message.keys, "remote config reload");
+                state.runtime_config().reload(state.reader_db()).await?;
+                Ok(())
+            }
+        },
+    )
+    .await?;
+```
+
+supervisor 会在 subscribe/recv 错误后使用有界指数退避和 50%-100% 抖动重连；shutdown 会立即中断连接等待和退避。transport 恢复后不会重放 Redis 历史消息，而是执行一次全量 reconcile。`ConfigSyncConnectionObserver` 可记录 `connected`、`disconnected`、`reconnecting`、`recovered` 四种低基数状态。
+reload 或 reconcile 临时读取失败时，同一个 worker 会保留待校准状态并退避重试全量 reconcile，无需下一条通知或重连。reconcile 成功后清除重试；产品回调需支持重复执行及 shutdown 取消，并在全量加载后清理全部派生配置缓存。
+
+## 错误边界
+
+产品错误类型应该实现这些转换：
+
+```rust
+impl From<aster_forge_db::DbError> for ProductError {
+    fn from(value: aster_forge_db::DbError) -> Self {
+        ProductError::database(value.to_string())
+    }
+}
+```
+
+但不要把业务错误包装成 Forge 错误。事务回调里的权限失败、校验失败、协议失败，继续返回产品错误；Forge 只负责 begin/commit/rollback 这类机械失败。
+
+## 测试清单
+
+新项目接入 Forge 后，至少补这些测试：
+
+- runtime component graph：组件存在、依赖正确、shutdown phase 顺序正确。
+- database migration：Forge 表 builder 能在目标 backend 上执行。
+- audit：Forge 写入后产品 typed query/presentation 能读回。
+- mail outbox：pending/retry/processing/sent/failed 状态转换和 shutdown drain。
+- task：claim fence、heartbeat lost、shutdown release、scheduled task 多实例去重。
+- config reload：本地 reload 和远端通知不会重复应用自身消息。
+- cache：memory fallback、redis unavailable、delete/take/set-if-absent 原子语义。
+
+不要只测 happy path。Forge 是公共地基，产品越多，边界 bug 的成本越高。
+
+Forge 自身改 public API 或 feature split 后，至少跑一次 feature matrix smoke check，防止“默认 feature 可用”和“显式 feature 可用”被互相污染：
+
+```bash
+cargo check -p aster_forge_middleware --no-default-features --all-targets
+cargo check -p aster_forge_middleware --no-default-features --features actix,metrics --all-targets
+cargo check -p aster_forge_observability --no-default-features --all-targets
+cargo check -p aster_forge_observability --no-default-features --features actix,prometheus --all-targets
+cargo check -p aster_forge_cache --no-default-features --all-targets
+cargo check -p aster_forge_cache --no-default-features --features memory --all-targets
+cargo check -p aster_forge_cache --no-default-features --features redis --all-targets
+cargo check -p aster_forge_cache --no-default-features --features runtime-component --all-targets
+cargo check -p aster_forge_config --no-default-features --all-targets
+cargo check -p aster_forge_config --no-default-features --features redis-pubsub --all-targets
+cargo check -p aster_forge_db --no-default-features --all-targets
+cargo check -p aster_forge_db --no-default-features --features all --all-targets
+cargo check -p aster_forge_mail --no-default-features --all-targets
+cargo check -p aster_forge_mail --no-default-features --features persistence --all-targets
+cargo check -p aster_forge_mail --no-default-features --features runtime-component --all-targets
+cargo check -p aster_forge_tasks --no-default-features --all-targets
+cargo check -p aster_forge_tasks --no-default-features --features runtime --all-targets
+cargo check -p aster_forge_tasks --no-default-features --features runtime-component --all-targets
+cargo check --workspace --exclude aster_forge_auth --all-targets --all-features
+cargo test --workspace --exclude aster_forge_auth --all-targets --all-features
+cargo clippy --workspace --exclude aster_forge_auth --all-targets --all-features -- -D warnings
+cargo test -p aster_forge_auth --no-default-features --features aws-lc-rs,password --all-targets
+cargo test -p aster_forge_auth --no-default-features --features rust-crypto,password --all-targets
+bash scripts/test-auth-features.sh
+```
+
+`aster_forge_auth --all-features` 是预期编译失败的配置；不能混入 workspace 全 feature 正向检查。CI 对 auth 后端分别编译/测试，并用独立消费项目校验零/双 feature 的编译诊断。
+
+## 接入检查
+
+新产品完成第一版接入时，代码应该满足这些条件：
+
+- `main.rs` 没有手写 shutdown 顺序。
+- 产品 migration 没有复制 Forge 已经提供的基础表列定义。
+- audit 写入、查询、统计、删除都走 Forge。
+- mail outbox claim/retry/sent/failed 都走 Forge。
+- scheduled task catalog 和 runtime lease 走 Forge。
+- 产品侧 facade 都有明确边界职责，不存在只转发函数名的空壳。
+- clippy 以 `-D warnings` 通过。
+- workspace `missing_docs` 警告清零（`[workspace.lints.rust]` 已启用 `missing_docs = "warn"`，新增公共 API 必须带 rustdoc）。
+
+做到这些，新项目才算真正接上 Forge，而不是把 Forge 当成零散工具箱。 
+
+观测组件提供实例级 metrics 记录、Prometheus/OTLP 双导出和生命周期管理；初始化本地 logging 不代表已组合 OTel layer，traces/logs 集成仍是未来工作。
+
+HTTP / crypto 的 alpha.1 后续 feature 拆分：产品显式为 `aster_forge_http` 选择 `json`、`form`、`query`、`multipart`、`stream`、`blocking`、`http2`、`charset`、`system-proxy` 和所需 TLS 后端；`aster_forge_crypto` 显式选择 `password`、`sha256`、`hmac-sha256`、`secret-envelope`。默认 HTTP 无 TLS、crypto 无算法；不能靠同一 workspace 中其他成员的 feature 合并补齐。参见 [HTTP feature/TLS 合同](/crates/aster_forge_http/#cargo-features-与-tls-后端) 和 [crypto 接入](/crates/aster_forge_crypto/#cargo-接入)。

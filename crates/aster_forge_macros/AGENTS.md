@@ -7,7 +7,7 @@
 - 生成代码必须使用明确的 std/core/serde 路径，避免捕获调用方局部类型。
 - 保留未知 wire 字符串，严格区分大小写；不得将未知值默认为成功或某个已知变体。
 - 依赖由根 workspace 管理；入口先写 `//!` 文档，再写非测试 panic/unwrap 等 lint。
-- 枚举分支使用穷尽 match。修改展开代码时更新 README 和 docs/crates/aster_forge_macros.md。
+- 枚举分支使用穷尽 match。修改展开代码时更新 README 和 docs/src/content/docs/crates/aster_forge_macros.md。
 
 ## 验证
 

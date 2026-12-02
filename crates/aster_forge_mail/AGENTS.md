@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_mail`. See [`../../docs/crates/aster_forge_mail.md`](../../docs/crates/aster_forge_mail.md) for the complete configuration, sender, outbox, template, and runtime-component contracts.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_mail`. See [`../../docs/src/content/docs/crates/aster_forge_mail.md`](../../docs/src/content/docs/crates/aster_forge_mail.md) for the complete configuration, sender, outbox, template, and runtime-component contracts.
 
 ## Before Making Changes
 

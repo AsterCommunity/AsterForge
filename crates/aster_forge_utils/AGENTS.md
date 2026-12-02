@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_utils`. See [`../../docs/crates/aster_forge_utils.md`](../../docs/crates/aster_forge_utils.md) for the module inventory and behavior contracts.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_utils`. See [`../../docs/src/content/docs/crates/aster_forge_utils.md`](../../docs/src/content/docs/crates/aster_forge_utils.md) for the module inventory and behavior contracts.
 
 ## Before Making Changes
 

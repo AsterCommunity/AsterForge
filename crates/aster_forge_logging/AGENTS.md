@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_logging`. See [`../../docs/crates/aster_forge_logging.md`](../../docs/crates/aster_forge_logging.md) for initialization, configuration, degradation, and guard-lifetime contracts.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_logging`. See [`../../docs/src/content/docs/crates/aster_forge_logging.md`](../../docs/src/content/docs/crates/aster_forge_logging.md) for initialization, configuration, degradation, and guard-lifetime contracts.
 
 ## Before Making Changes
 

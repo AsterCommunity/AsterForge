@@ -2,7 +2,7 @@
 
 This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to
 `aster_forge_db_migration`. Treat
-[`../../docs/crates/aster_forge_db_migration.md`](../../docs/crates/aster_forge_db_migration.md)
+[`../../docs/src/content/docs/crates/aster_forge_db_migration.md`](../../docs/src/content/docs/crates/aster_forge_db_migration.md)
 as authoritative for migration coordination and schema helpers.
 
 ## Before Making Changes
