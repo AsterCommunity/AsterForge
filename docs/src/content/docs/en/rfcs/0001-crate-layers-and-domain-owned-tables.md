@@ -8,8 +8,8 @@ title: "RFC 0001: Crate layers and domain-owned tables"
 | Status | Accepted (2026-12-03) |
 | Date | 2026-12-03 |
 | Tracking issue | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |
-| Related | #110, #165, #170, #172, #174, #175, #177, #180–#183 |
-| Revision | 2026-12-03: boundary audit findings adopted (#180–#183); startup API settled (`ForgeReady`) |
+| Related | #110, #165, #170, #172, #174, #175, #177, #180–#184 |
+| Revision | 2026-12-03: boundary audit findings adopted (#180–#183); startup API settled (`ForgeReady`); connection ownership settled (formerly #172 D2); domain names are reverse-DNS (#184) |
 
 ## Summary
 
@@ -202,11 +202,12 @@ let mail = MailOutboxStore::connect(&ready)?;
 It never repairs tables, never creates or alters tables outside migration entries, and never touches the product's own tables or data. Each step logs through tracing, and every error names the step that failed.
 
 - **The semantics of #170 stay.** Forge entries go into the separate `aster_forge_migrations` history and run before the product's migrations, under the migration lock, followed by verification. `extend` only collects entries. It does **not** append them to the product's own `seaql_migrations` list. #170 replaced that pre-#170 "append at the end of the product list" design: it collided with tables products had already shipped, and its order on fresh installs was wrong.
-- **Entry names carry a domain prefix**, for example `audit/m20261204_000001_audit_logs`, so they stay unique in the shared history.
+- **Entry names carry a domain prefix.** Domain names are reverse-DNS, typed as `aster_forge_utils`'s `ReverseDns` (#184). Forge's own domains live under `com.astercosm.forge.<domain>`, giving entry names such as `com.astercosm.forge.audit/m20261204_000001_audit_logs`. The name is written only to the `version` column of `aster_forge_migrations`. Reverse-DNS keeps the names stable if the product strategy changes later, for example if other crates are allowed to contribute entries.
 - **No cross-domain dependencies.** Entries never add cross-domain foreign keys or DDL dependencies, so the order of `extend` calls across domains doesn't matter. Extending the same domain twice is an error.
 - **Fail fast.** A history that holds entries this build doesn't know (for example after dropping a domain) stops startup with #170's `UnknownHistory`.
-- **`ForgeReady` has one constructor:** the verification function in `aster_forge_db::schema`, which returns it only after checking the database and finding no gaps. It holds only the list of verified tables.
-- **`S::connect(&ready)` is synchronous and doesn't query the database.** It checks that all of `S::tables()` are in `ready`'s list. If one isn't, the error names the store and the missing domain, at startup. Domain crates provide only `tables()` and `assemble()`; the `ForgeStore` trait implements `connect` once for all of them.
+- **`ForgeReady` has one constructor:** the verification function in `aster_forge_db::schema`, which returns it only after checking the database and finding no gaps. It holds **the connection that was verified** and **the list of verified tables**. Stores take their default connection from it, so a store always runs on the connection that was checked: no verifying database A and then using database B.
+- **`S::connect(&ready)` is synchronous and doesn't query the database.** It checks that every table and column of `S::tables()` is in `ready`'s list. If not, it fails at startup with an error that names the store, domain, table and columns and says which domain's migrations to extend, e.g. `store AuditLogStore (domain \`com.astercosm.forge.audit\`) requires table aster_forge_audit_logs, which was not verified — extend \`com.astercosm.forge.audit\`'s migrations`. Domain crates provide only `const DOMAIN: ReverseDns`, `tables()` and `assemble()`; the `ForgeStore` trait implements `connect` once for all of them. A domain crate defines its domain constant once (`ReverseDns::new` checks the format at compile time), and both its store and its migration set refer to it, so the two can't drift.
+- **Connection ownership (formerly #172 D2).** A store keeps the connection from `ForgeReady` as its default connection. Writes that must commit in the same transaction as product data have `_in` variants taking a `&DatabaseTransaction`. With read/write splitting (e.g. read replicas), read operations may add variants taking an explicit connection; the details are settled with the `config` move in phase 3.
 - **Runtime-only consumers** (without the `migrations` feature) get a `ForgeReady` from `SchemaPreflight::new(&db).require::<S>()…run().await?`, which calls the same verification function. Requiring the same store twice is an error.
 - **No tuple-arity macros.** Every API that collects several things uses chained calls whose builder holds plain data, like `aster_forge_runtime`'s `register_bundle`.
 - A domain crate's `migrations` feature depends on its `store` feature, because the migration set carries the domain's table specs.

@@ -8,8 +8,8 @@ title: "RFC 0001：Crate 分层与领域自有表"
 | 状态 | 已接受（2026-12-03） |
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |
-| 相关 | #110、#165、#170、#172、#174、#175、#177、#180–#183 |
-| 修订 | 2026-12-03：采纳越界审查结论（#180–#183）；确定启动 API（`ForgeReady`） |
+| 相关 | #110、#165、#170、#172、#174、#175、#177、#180–#184 |
+| 修订 | 2026-12-03：采纳越界审查结论（#180–#183）；确定启动 API（`ForgeReady`）；确定连接归属（原 #172 D2）；领域名使用反向域名（#184） |
 
 ## 摘要
 
@@ -194,11 +194,12 @@ let mail = MailOutboxStore::connect(&ready)?;
 它不修表、不在迁移条目之外建表或改表、不碰产品自己的表和数据。每一步写 tracing 日志，错误信息标明失败的步骤。
 
 - **语义沿用 #170**：Forge 条目写入独立的 `aster_forge_migrations` 历史表，在迁移锁内先于产品迁移执行，执行完再校验。上面的 extend 只是收集条目，**不是**把它们追加到产品自己的 `seaql_migrations` 列表里。#170 之前"追加到产品列表末尾"的做法，会和产品已发布的表冲突，并且全新安装时的执行顺序也有问题，所以已经被替换掉了。
-- **条目名带领域前缀**，例如 `audit/m20261204_000001_audit_logs`，在共享的历史表中保持全局唯一。
+- **条目名带领域前缀**：领域名是反向域名，类型为 `aster_forge_utils` 的 `ReverseDns`（#184）。Forge 自己的领域统一放在 `com.astercosm.forge.<领域>` 下，例如条目名 `com.astercosm.forge.audit/m20261204_000001_audit_logs`。这个名字只写进 `aster_forge_migrations` 的 `version` 列。用反向域名是为了以后调整产品策略时（例如允许其他 crate 贡献条目）不必改名。
 - **不允许跨领域依赖**：迁移条目之间不能有跨领域的外键或 DDL 依赖，所以不同领域 extend 的先后顺序不影响结果。同一个领域被 extend 两次时报错。
 - **fail-fast**：历史表中有本次构建不认识的条目时（例如去掉了某个领域），启动失败，沿用 #170 的 `UnknownHistory`。
-- **`ForgeReady` 只有一个构造入口**：`aster_forge_db::schema` 中的校验函数，查完数据库、没有缺失项才返回它。它只包含"已校验的表清单"。
-- **`S::connect(&ready)` 是同步的，不查数据库**：只核对 `S::tables()` 是否都在 `ready` 的清单里。缺失时报错，指明是哪个 store、缺哪个领域，在启动时暴露。领域 crate 只需提供 `tables()` 和 `assemble()`，`connect` 由 `ForgeStore` trait 统一实现。
+- **`ForgeReady` 只有一个构造入口**：`aster_forge_db::schema` 中的校验函数，查完数据库、没有缺失项才返回它。它包含**校验时使用的连接**和**已校验的表清单**。store 从它取得默认连接，因此 store 使用的一定是被校验过的那个连接，不会出现"校验 A 库、使用 B 库"。
+- **`S::connect(&ready)` 是同步的，不查数据库**：只核对 `S::tables()` 的每一张表、每一列是否都在 `ready` 的清单里。缺失时在启动时报错，写明 store、领域、表和列，并提示 extend 哪个领域的迁移，例如 `store AuditLogStore (domain \`com.astercosm.forge.audit\`) requires table aster_forge_audit_logs, which was not verified — extend \`com.astercosm.forge.audit\`'s migrations`。领域 crate 只需提供 `const DOMAIN: ReverseDns`、`tables()` 和 `assemble()`，`connect` 由 `ForgeStore` trait 统一实现。领域 crate 只定义一次领域常量（`ReverseDns::new` 在编译期检查格式），store 和迁移集合都引用它，因此两边不会对不上。
+- **连接归属（原 #172 D2）**：store 持有 `ForgeReady` 中的连接，作为默认连接。需要和产品数据在同一事务中提交的写入，提供接收 `&DatabaseTransaction` 的 `_in` 变体。读写分离时（例如读副本），读操作可以另外提供显式传入连接的变体，具体在第 3 阶段随 `config` 的搬迁确定。
 - **只跑运行时的消费方**（不开 `migrations` feature）用 `SchemaPreflight::new(&db).require::<S>()…run().await?` 得到 `ForgeReady`，调用的是同一个校验函数。同一个 store 被 require 两次时报错。
 - **不使用按元组长度生成 impl 的宏**：所有"收集多个"的 API 都用链式调用，builder 内部只保存普通数据（同 `aster_forge_runtime` 的 `register_bundle`）。
 - 领域 crate 的 `migrations` feature 依赖 `store` feature，因为迁移集合要携带本领域的表信息。
