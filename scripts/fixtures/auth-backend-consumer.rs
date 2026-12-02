@@ -9,6 +9,11 @@ fn main() {
     assert!(aster_forge_auth::PasswordHashRuntime::new(1).is_ok());
     #[cfg(feature = "login-backoff")]
     assert!(!aster_forge_auth::LoginBackoff::disabled().is_enabled());
+    #[cfg(feature = "credentials")]
+    assert_eq!(
+        aster_forge_auth::CredentialLimits::default().max_password_bytes(),
+        aster_forge_auth::DEFAULT_MAX_PASSWORD_BYTES
+    );
 }
 
 #[cfg(any(feature = "aws-lc-rs", feature = "rust-crypto"))]

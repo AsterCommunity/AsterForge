@@ -4,6 +4,8 @@
 
 可选 `login-backoff` feature 提供按「标识符 + 来源 IP」计数的登录失败退避（`LoginBackoff`），只在该 feature 下依赖 `aster_forge_cache`。来源以 `IpAddr` 传入，客户端 IP 提取与可信代理仍归 `aster_forge_middleware::client_ip`；本 crate 只做来源归组（IPv6 /64、IPv4-mapped → IPv4）。什么算失败、调用顺序、429 渲染和开关由产品决定。
 
+可选 `credentials` feature 提供 `CredentialVerifier`：所有本地密码路径的唯一入口，按「解析标识符 → 退避检查 → 产品 lookup → 一个哈希许可内的密码验证（无账号或 hash 不可用时验 dummy）→ 交还账号」的固定顺序执行，拒绝是不透明的 `CredentialRejection`。不要为某个产品路径绕开它、增加读取账号状态的回调、让任何路径排队两次，或用 `#[error(transparent)]` 把驱动消息转进 `Display`。
+
 产品负责账号状态、权限、Cookie/Authorization transport、数据库实体与事务、会话与 token 缓存、审计、密钥加载/轮换和 API 错误映射。不要在这里引入 SeaORM、Actix、`aster_forge_middleware`、产品实体或业务权限。
 
 ## 验证
@@ -18,7 +20,7 @@ cargo clippy -p aster_forge_auth --no-default-features --features rust-crypto,pa
 cargo test -p aster_forge_auth --features login-backoff --all-targets
 cargo test -p aster_forge_auth --features login-backoff-redis-tests --test login_backoff_redis
 cargo clippy -p aster_forge_auth --features password,login-backoff --all-targets -- -D warnings
-cargo test -p aster_forge_auth --no-default-features --features password,login-backoff --all-targets
+cargo test -p aster_forge_auth --no-default-features --features password,login-backoff,credentials --all-targets
 bash scripts/test-auth-features.sh
 ```
 

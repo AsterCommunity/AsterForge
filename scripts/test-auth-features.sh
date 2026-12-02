@@ -25,6 +25,7 @@ aws-lc-rs = ["aster_forge_auth/aws-lc-rs"]
 rust-crypto = ["aster_forge_auth/rust-crypto"]
 password = ["aster_forge_auth/password"]
 login-backoff = ["aster_forge_auth/login-backoff"]
+credentials = ["aster_forge_auth/credentials"]
 merge = ["dep:jsonwebtoken", "jsonwebtoken/aws_lc_rs", "jsonwebtoken/rust_crypto"]
 [dependencies]
 aster_forge_auth = { path = "$repo_root/crates/aster_forge_auth", default-features = false }
@@ -71,12 +72,13 @@ expect_no_jwt ''
 expect_no_jwt 'password'
 expect_no_jwt 'login-backoff'
 expect_no_jwt 'password,login-backoff'
+expect_no_jwt 'credentials'
 
 for backend in aws-lc-rs rust-crypto; do
     cargo run --locked --manifest-path "$consumer/Cargo.toml" --features "$backend" -- missing
     cargo run --locked --manifest-path "$consumer/Cargo.toml" --features "$backend"
     # `jwt` named explicitly next to a backend is the same build.
-    cargo run --locked --manifest-path "$consumer/Cargo.toml" --features "jwt,$backend,password,login-backoff"
+    cargo run --locked --manifest-path "$consumer/Cargo.toml" --features "jwt,$backend,password,login-backoff,credentials"
     cargo tree --locked --manifest-path "$consumer/Cargo.toml" --features "$backend" -e features > "$consumer/$backend.tree"
     if test "$backend" = rust-crypto; then
         if grep -Eq -- 'aws-lc-(rs|sys)|feature "(use_pem|aws_lc_rs)"|simple_asn1|pem v' "$consumer/$backend.tree"; then

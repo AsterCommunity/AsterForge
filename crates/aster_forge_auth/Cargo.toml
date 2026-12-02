@@ -19,7 +19,7 @@ same-layer-deps = []
 [package.metadata.docs.rs]
 # JWT backends are mutually exclusive; document the default AWS-LC backend.
 no-default-features = true
-features = ["aws-lc-rs", "password", "login-backoff"]
+features = ["aws-lc-rs", "password", "login-backoff", "credentials"]
 
 [features]
 default = ["aws-lc-rs"]
@@ -36,6 +36,9 @@ login-backoff = [
     "dep:aster_forge_validation",
     "dep:tracing",
 ]
+# The one local-password entry point: identifier parsing, backoff check,
+# lookup, one hash (dummy for unknown accounts), then the account. No JWT.
+credentials = ["password", "login-backoff", "dep:uuid"]
 # Runs the login backoff against a real Redis container (needs Docker).
 login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 

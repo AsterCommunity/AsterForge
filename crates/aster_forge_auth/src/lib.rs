@@ -1,15 +1,16 @@
 //! Product-neutral local session authentication mechanics.
 //!
 //! `aster_forge_auth` owns JWT token contracts, validation policy, token-pair issuance, and the
-//! refresh-rotation coordinator (feature `jwt`), password-hash execution (`password`) and login
-//! failure backoff (`login-backoff`). Product repositories own account state, database
-//! transactions, session tables, cookies, permissions, audit events, and error presentation.
-//! Persistence is accessed through `RefreshSessionStore`, so this crate does not depend on
-//! `SeaORM` or a product schema.
+//! refresh-rotation coordinator (feature `jwt`), password-hash execution (`password`), login
+//! failure backoff (`login-backoff`) and the one local-password entry point (`credentials`).
+//! Product repositories own account state, database transactions, session tables, cookies,
+//! permissions, audit events, and error presentation. Persistence is accessed through
+//! `RefreshSessionStore`, so this crate does not depend on `SeaORM` or a product schema.
 //!
 //! JWT support is the `jwt` feature and needs exactly one backend feature: `aws-lc-rs` (default)
-//! or `rust-crypto`; each backend enables `jwt`. A consumer that needs only `password` or
-//! `login-backoff` disables default features and compiles no JWT code and no `jsonwebtoken`.
+//! or `rust-crypto`; each backend enables `jwt`. A consumer that needs only `password`,
+//! `login-backoff` or `credentials` disables default features and compiles no JWT code and no
+//! `jsonwebtoken`.
 //! The product entrypoint must call `initialize_jwt_crypto_provider` before any JWT use,
 //! including direct `jsonwebtoken` calls. This installs a process-wide provider, not an
 //! instance-specific backend. Signing algorithms remain a runtime `JwtPolicy` choice.
@@ -105,4 +106,13 @@ pub use login_backoff::{
 #[cfg(feature = "password")]
 mod password;
 #[cfg(feature = "password")]
-pub use password::*;
+pub use password::{DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY, PasswordHashRuntime, PasswordWorkError};
+
+#[cfg(feature = "credentials")]
+mod credentials;
+#[cfg(feature = "credentials")]
+pub use credentials::{
+    CredentialAccount, CredentialAttempt, CredentialError, CredentialLimits, CredentialOutcome,
+    CredentialRejection, CredentialRejectionReason, CredentialVerifier,
+    DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, VerifiedCredential,
+};

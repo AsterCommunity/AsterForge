@@ -6,7 +6,7 @@ title: "aster_forge_auth"
 
 本 crate 拥有产品无关的本地网页会话机制：严格 JWT 签发/验证、Subject/SessionId/RefreshJti/SessionVersion 类型、refresh 状态决策、有界实例协调和事务感知的存储 port。
 
-可选 `login-backoff` feature 另外提供按「提交的标识符 + 客户端来源」计数的登录失败退避（见下文）。
+可选 `login-backoff` feature 另外提供按「提交的标识符 + 客户端来源」计数的登录失败退避；`credentials` 提供所有本地密码路径共用的验证入口（见下文）。
 
 账号、租户、权限、MFA/step-up、数据库实体/migration、事务、Cookie/CSRF、会话与 token 缓存、审计和最终 HTTP 错误由产品拥有。它不是 OAuth/OIDC Authorization Server，也不属于上游认证客户端 `external_auth` 或加密原语 `crypto`。
 
@@ -170,6 +170,47 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 
 **失败与取消（fail open）**：缓存后端把读失败报告为未命中、写失败静默丢弃，因此缓存故障时 `check` 放行、`record_failure` 可能少计；需要在故障期间仍有节流的产品应在前面保留 IP 限流等兜底。`record_failure` 先计数再写退避：future 在两步之间被丢弃时，这次失败已计数但退避未写，下一次失败会计入它并写入更长的退避。缓存无法计数（increment 返回 `None`，例如计数 key 被写入了非计数值）时放行并记录 `tracing::warn!`。`check` 无副作用，`check` 与 `record_failure` 的这些边界只会少计、不会多计。`record_success` 尽力而为：它用一次非原子的 `delete_many` 删除，失败或取消后桶可能未清除、部分清除或已清除；残留的失败仍会计数，账号主人之后输错密码可能比完整重置后更早进入退避。
 
+## 本地密码验证入口（`credentials`）
+
+`CredentialVerifier::verify` 是所有本地密码路径（Web 登录、Yggdrasil `authenticate`、WebDAV Basic Auth、external-auth 按密码绑定）的唯一入口（#152），顺序由 API 决定，产品写不出错误的顺序。`credentials` 只依赖 `password` 和 `login-backoff`，不需要 JWT：
+
+```toml
+aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["credentials"] }
+```
+
+```rust
+use aster_forge_auth::{CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff};
+use aster_forge_validation::username::UsernamePolicy;
+
+// 启动时：复用产品的 PasswordHashRuntime 与 LoginBackoff（关闭限流时用 LoginBackoff::disabled()）。
+let verifier = CredentialVerifier::new(password_hash_runtime, backoff, UsernamePolicy::ASCII_4_TO_16).await?;
+
+// 请求里：source 是经可信代理规则解析出的真实客户端 IP（aster_forge_middleware::client_ip）。
+let attempt = CredentialAttempt { identifier, password, source: real_client_ip };
+match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.canonical())).await? {
+    CredentialOutcome::Accepted(verified) => {
+        // 密码已匹配，这里才看账号状态（禁用、待激活）、MFA，再签发会话；
+        // 状态检查通过后若 verified.needs_rehash() 再重新哈希。
+    }
+    CredentialOutcome::Rejected(rejection) => {
+        // 所有拒绝映射到同一个响应；rejection.reason() 只给审计和指标。
+    }
+    CredentialOutcome::Backoff { retry_after_seconds } => { /* 429 + Retry-After */ }
+}
+```
+
+- **顺序**：(1) 提交的标识符由 verifier 按产品唯一的 `UsernamePolicy` 解析为 `LoginIdentifier`（含 `@` 按邮箱，否则按用户名）；(2) 用规范标识符 + 来源检查 `LoginBackoff`，被退避的尝试不 lookup、不哈希、不记录；(3) 调用产品 lookup；(4) 排队取得**一个**哈希许可，完成一次密码验证（没有账号、账号没有本地密码或存储的 hash 不可用时对 dummy hash 验证，dummy 在构造时用同一个 `PasswordHashRuntime` 的策略哈希随机值生成）；(5) 验证完成后再次检查退避：并发突发中的尝试如果在等待哈希预算期间桶已进入退避，返回 `Backoff` 而不是这次校验的结果，也不记录；(6) 账号只在 `Accepted` 中交还给产品，账号状态在密码匹配之前不可观察。
+- **第二次检查是事后约束**：在第一次失败被记录前全部完成第二次检查的并发请求仍各自得到结果。需要严格上限时，按桶串行处理（例如在账号行锁内）。
+- **工作量**：空的、超长的或无法解析的标识符（默认上限 512 字节，`CredentialLimits` 可调，含边界）不检查退避、不 lookup、不哈希、不记录：没有任何账号能匹配它，能否解析只取决于公开规则而不取决于已存账号，所以快速拒绝不泄露信息，也不需要为它单独开一个退避桶。退避时什么都不做。空的或超长的密码（默认 1024 字节）不 lookup、不哈希，记录一次失败。其他所有情况（未知账号、无本地密码、不可用的 hash、密码错或对）恰好排队取得一个哈希许可，使用排队语义，不用 `try_verify_password`。
+- **记录**：已解析标识符的每个拒绝恰好记录一次失败，包括未知账号；接受记录成功（在产品的状态检查之前）。密码正确后的状态拒绝不记录失败。
+- **类型**：`CredentialRejection` 不透明，只有审计用的 `reason()`（`CredentialRejectionReason`，`#[non_exhaustive]`）。只有 `Backoff` 可区分（429），未知账号同样会退避，因此不泄露账号是否存在。
+- **账号匹配**：`CredentialAccount::login_key()` 返回查找匹配到的存储值（用户名或邮箱列），verifier 与规范键逐字节比较，不一致按未知账号处理（仍做 dummy 哈希）。产品列的排序规则比字节宽（大小写或重音不敏感）时，变体也进不了别的账号的退避桶。
+- **不可用的存储 hash**：存储的 hash 为空、损坏、是 bcrypt 等旧格式、过长或超出验证上限时，在**同一个许可、同一个 blocking 任务**里改验 dummy，记录警告并拒绝为 `UnusableStoredHash`，计入退避。它与未知账号一样只排队一次，紧张的哈希预算也无法区分二者。
+- **错误**：`CredentialError::Lookup(E)` 把产品错误作为 `source` 原样携带，`CredentialError::PasswordWork` 表示哈希无法执行（worker 关闭或失败）；两者的 `Display` 都是固定文本，不转发驱动或库的消息。两者都不记录退避。在密码哈希完成前取消 future 不记录任何东西，阻塞哈希仍在自己的许可上跑完；在记录阶段取消与退避自身的 `record_failure` / `record_success` 相同。
+- **已接受的剩余风险**：dummy hash 使用当前策略；仍保存旧参数的账号用它自己的参数验证（不额外再算一次 dummy），已存在账号与未知账号的耗时会有可测差异，差异大小取决于参数差距。`needs_rehash` 会在下次成功登录时把账号升级到当前策略，差异随之收敛。这一行为由测试固定，修改时同步修改本说明。
+- **接入前提**：不符合当前 `UsernamePolicy` 的历史用户名无法再用用户名登录（解析失败即拒绝），产品接入前要先迁移这类用户名或让用户改用邮箱登录。
+- **产品保留**：用户名策略的取值、账号实体、状态规则、MFA、会话、错误码和审计事件。共享静态凭据（例如 metrics Basic Auth）不走这里。
+
 ## 测试要求
 
 - JWT 的必需字段、类型、空/超长/非法 ID、错 key/算法/用途/issuer/audience、未来/过期/nbf/时间溢出、畸形/超大 token、密钥长度和 redaction。
@@ -179,6 +220,7 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 - 显式 stale/reuse 策略、窗口边界、伪造/缺失指纹、跨账号/会话、撤销/过期/禁用/version/restriction。
 - begin/CAS/revoke/audit/commit/重读失败，未提交状态回滚、无 token 泄漏，post-commit 事实不回滚。
 - 资源超限、锁回收、排队到期、显式取消、future drop、shutdown 与实例隔离，使用 gate/barrier/注入时钟而非随意 sleep。
+- 本地密码验证入口：每种拒绝的公开形态相同、输入上限含边界、已知/未知账号各排队恰好一个哈希许可（含不可用的存储 hash：空、bcrypt、过长、超出上限）、被退避的尝试不做事也不记录、并发失败精确计数（阈值 −1 与阈值）、突发中排队的尝试在退避后拿不到结果、dummy 跟随运行时策略、无法解析的标识符不碰任何桶、恰好在退避截止时刻的成功清空桶、旧参数 hash 的耗时差异（已接受风险）、过时 hash 接受后要求重新哈希、错误 `Display` 不含来源消息。
 - 登录失败退避（memory 与真实 Redis 跑同一套场景，注入时钟、无 sleep）：无失败放行且 `check` 只读一次、单次调用的读写次数、阈值边界与每级精确延迟、上限前后（cap−1/cap/cap+1）、截止时间前一秒/恰好/后一秒、`retry_after` 不为 0 且被限制在最大延迟内、被拦截尝试不计数、计数窗口 1 到 2 个 epoch 的四个边界与两个窗口后重置、窗口在退避中途结束、成功只重置本来源且清除全部 key、来源/标识符隔离、IPv6 /64 与 IPv4-mapped、标识符规范化、2 到 24 个并发失败全部精确计数、成功与失败并发后状态一致、较晚的截止时间写入不丢计数、取消的失败仍计数、多实例共享、跨 epoch 时钟偏差、持续失败跨三个窗口保持上限、自定义策略、最长合法时长、时钟回拨与早于 epoch（不读写缓存）、disabled/no-op 缓存、外来值。单元测试覆盖延迟公式的全范围属性循环与策略校验的全部边界。可信代理解析的伪造头测试归 `aster_forge_middleware::client_ip`。
 - Drive 的真实 router + SQLite 回归、CAS/audit 触发器与延迟外键 commit 故障注入、缓存删除失败和旧缓存回填；PG/MySQL 接入使用产品测试的 `ASTER_TEST_DATABASE_BACKEND`。SQLite 专用故障注入只在 SQLite 执行，其余适用用例验证三种后端。
 
@@ -193,13 +235,13 @@ cargo clippy -p aster_forge_auth --no-default-features --features rust-crypto,pa
 cargo test -p aster_forge_auth --features login-backoff --all-targets
 cargo test -p aster_forge_auth --features login-backoff-redis-tests --test login_backoff_redis   # 需要 Docker
 cargo clippy -p aster_forge_auth --features password,login-backoff --all-targets -- -D warnings
-cargo test -p aster_forge_auth --no-default-features --features password,login-backoff --all-targets
+cargo test -p aster_forge_auth --no-default-features --features password,login-backoff,credentials --all-targets
 bash scripts/test-auth-features.sh
 cargo check --workspace
 cargo test --workspace
 ```
 
-CI 在 Rust 1.95.0 的 Linux/macOS/Windows 分别执行两个后端的 tests、doctests、example、Clippy 和 rustdoc，并在不启用 JWT 的情况下测试和 Clippy `password` + `login-backoff`。workspace 的全 feature 检查排除 auth，再按上述合法组合单独检查；docs.rs 使用 AWS-LC + `password` + `login-backoff`（见 `[package.metadata.docs.rs]`），RustCrypto rustdoc 由 CI 单独编译。
+CI 在 Rust 1.95.0 的 Linux/macOS/Windows 分别执行两个后端的 tests、doctests、example、Clippy 和 rustdoc，并在不启用 JWT 的情况下测试和 Clippy `password` + `login-backoff`。workspace 的全 feature 检查排除 auth，再按上述合法组合单独检查；docs.rs 使用 AWS-LC + `password` + `login-backoff` + `credentials`（见 `[package.metadata.docs.rs]`），RustCrypto rustdoc 由 CI 单独编译。
 
 ## 参考项目
 

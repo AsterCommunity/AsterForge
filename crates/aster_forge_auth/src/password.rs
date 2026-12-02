@@ -39,6 +39,22 @@ pub const DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY: usize = 2;
 pub struct PasswordHashRuntime {
     policy: PasswordHashPolicy,
     semaphore: Arc<Semaphore>,
+    /// Permits taken so far, so tests can assert how many hash jobs a path queued for.
+    #[cfg(test)]
+    permits_taken: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// What [`PasswordHashRuntime::verify_stored_or_dummy`] verified, in its one permit.
+#[cfg(feature = "credentials")]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum StoredHashCheck {
+    /// The stored hash was verified.
+    Stored(PasswordHashVerification),
+    /// There was no stored hash; the dummy was verified instead.
+    Dummy,
+    /// The stored hash cannot be verified (malformed, another algorithm, over the verification
+    /// limits); the dummy was verified instead, in the same permit.
+    UnusableStored,
 }
 
 impl PasswordHashRuntime {
@@ -62,7 +78,23 @@ impl PasswordHashRuntime {
         Ok(Self {
             policy,
             semaphore: Arc::new(Semaphore::new(max_concurrency)),
+            #[cfg(test)]
+            permits_taken: Arc::default(),
         })
+    }
+
+    /// Waits for an execution permit.
+    async fn acquire(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        let permit = self
+            .semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| PasswordWorkError::Closed)?;
+        #[cfg(test)]
+        self.permits_taken
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(permit)
     }
 
     /// Hashes a password on the blocking pool after acquiring an execution permit.
@@ -70,12 +102,7 @@ impl PasswordHashRuntime {
     /// # Errors
     /// Returns an error when the worker is closed, fails, or cannot hash the input.
     pub async fn hash_password(&self, password: &str) -> Result<String> {
-        let permit = self
-            .semaphore
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| PasswordWorkError::Closed)?;
+        let permit = self.acquire().await?;
         let password = password.to_owned();
         let policy = self.policy;
 
@@ -113,6 +140,9 @@ impl PasswordHashRuntime {
             .clone()
             .try_acquire_owned()
             .map_err(|_| PasswordWorkError::Busy)?;
+        #[cfg(test)]
+        self.permits_taken
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.verify_with_permit(password, stored_hash, permit).await
     }
 
@@ -133,13 +163,57 @@ impl PasswordHashRuntime {
         password: &str,
         stored_hash: &str,
     ) -> Result<PasswordHashVerification> {
-        let permit = self
-            .semaphore
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| PasswordWorkError::Closed)?;
+        let permit = self.acquire().await?;
         self.verify_with_permit(password, stored_hash, permit).await
+    }
+
+    /// Verifies `password` against `stored_hash`, or against `dummy_hash` when there is no stored
+    /// hash or the stored hash cannot be verified, all on one queued permit and one blocking job.
+    /// Every outcome therefore waits for the budget exactly once: an unusable stored hash cannot
+    /// be told apart from an unknown account by how often it queues.
+    ///
+    /// # Errors
+    /// Returns an error when the worker is closed or fails, or the dummy hash itself cannot be
+    /// verified.
+    #[cfg(feature = "credentials")]
+    pub(crate) async fn verify_stored_or_dummy(
+        &self,
+        password: &str,
+        stored_hash: Option<&str>,
+        dummy_hash: &str,
+    ) -> Result<StoredHashCheck> {
+        let permit = self.acquire().await?;
+        let password = password.to_owned();
+        let stored_hash = stored_hash.map(str::to_owned);
+        let dummy_hash = dummy_hash.to_owned();
+        let policy = self.policy;
+
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let dummy =
+                |check| verify_password_with_policy(&password, &dummy_hash, &policy).map(|_| check);
+            match stored_hash.map(|stored| verify_password_with_policy(&password, &stored, &policy))
+            {
+                Some(Ok(verification)) => Ok(StoredHashCheck::Stored(verification)),
+                Some(Err(_)) => dummy(StoredHashCheck::UnusableStored),
+                None => dummy(StoredHashCheck::Dummy),
+            }
+        })
+        .await
+        .map_err(|_| PasswordWorkError::Worker)?
+        .map_err(PasswordWorkError::from)
+    }
+
+    /// The execution budget, so tests can saturate it and observe which paths queue for a hash.
+    #[cfg(all(test, feature = "credentials"))]
+    pub(crate) fn budget_for_tests(&self) -> Arc<Semaphore> {
+        Arc::clone(&self.semaphore)
+    }
+
+    /// How many permits this runtime (and its clones) has taken.
+    #[cfg(all(test, feature = "credentials"))]
+    pub(crate) fn permits_taken_for_tests(&self) -> usize {
+        self.permits_taken.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     async fn verify_with_permit(
@@ -167,6 +241,8 @@ impl Default for PasswordHashRuntime {
         Self {
             policy: PasswordHashPolicy::default(),
             semaphore: Arc::new(Semaphore::new(DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY)),
+            #[cfg(test)]
+            permits_taken: Arc::default(),
         }
     }
 }

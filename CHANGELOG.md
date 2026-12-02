@@ -39,6 +39,31 @@ cutover: stop old instances before the new one migrates. (#139)
   input contains `@`, otherwise a username, and `canonical()` is the one key
   account lookup and login backoff share. (#157)
 
+- **One credential-verification entry point** — `aster_forge_auth`'s new
+  `credentials` feature (no JWT needed) adds
+  `CredentialVerifier::verify(attempt, lookup)`, the single path for every
+  local password check (web login, Yggdrasil `authenticate`, WebDAV Basic
+  auth, password linking). The order is fixed by the API: the identifier is
+  parsed into a `LoginIdentifier` under the product's `UsernamePolicy` (empty,
+  oversized or unparsable identifiers are rejected at once, touching no
+  bucket, lookup or hash, since no account can match them); the login backoff
+  of the canonical identifier and source is checked (refused attempts do no
+  lookup, no hash and are not recorded); the product's lookup runs; one queued
+  hash permit verifies the password against the account's hash, or against a
+  dummy hash made with the same policy when there is no account, no local
+  password or an unusable stored hash (the dummy runs on the same permit, so
+  an unusable hash queues exactly once, like an unknown account); the backoff
+  is checked again so a queued burst attempt never learns its result; and the
+  account is handed back only in `CredentialOutcome::Accepted`, so account
+  state is never observable without the password. Every rejection is an
+  opaque `CredentialRejection` whose reason is for audit only; only `Backoff`
+  is distinguishable, and unknown accounts back off the same way. A rejection
+  records one failure, an acceptance a success; `needs_rehash` asks for a
+  rehash after the product's state checks. `CredentialError` variants display
+  fixed text and keep the lookup's error as their source. Accepted residual
+  risk: a hash with older Argon2 parameters costs its own parameters, not the
+  dummy's, until it is rehashed on login. (#152)
+
 - **Forge-owned tables in their own history (breaking)** — Forge's
   infrastructure tables carry the `aster_forge_` prefix (`aster_forge_runtime_leases`,
   `aster_forge_scheduled_tasks`, `aster_forge_mail_outbox`, `aster_forge_audit_logs`,

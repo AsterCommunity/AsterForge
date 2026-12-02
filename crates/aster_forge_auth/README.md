@@ -9,8 +9,8 @@ accessed through `RefreshSessionStore`, so this crate does not depend on `SeaORM
 schema.
 
 JWT support is the `jwt` feature and needs exactly one backend feature: `aws-lc-rs` (default)
-or `rust-crypto`, each of which enables `jwt`. Consumers that need only `password` or
-`login-backoff` disable default features and compile no JWT code and no `jsonwebtoken`.
+or `rust-crypto`, each of which enables `jwt`. Consumers that need only `password`,
+`login-backoff` or `credentials` disable default features and compile no JWT code and no `jsonwebtoken`.
 The product entrypoint must call `initialize_jwt_crypto_provider` before any JWT use,
 including direct `jsonwebtoken` calls. This installs a process-wide provider, not an
 instance-specific backend. Signing algorithms remain a runtime `JwtPolicy` choice.
@@ -46,7 +46,7 @@ aster_forge_auth = "=0.1.0-alpha.3"
 
 Default features: `aws-lc-rs`.
 
-Available features: `aws-lc-rs`, `jwt`, `login-backoff`, `login-backoff-redis-tests`, `password`, `rust-crypto`. Select features according to the integration documentation.
+Available features: `aws-lc-rs`, `credentials`, `jwt`, `login-backoff`, `login-backoff-redis-tests`, `password`, `rust-crypto`. Select features according to the integration documentation.
 
 ## Documentation
 
