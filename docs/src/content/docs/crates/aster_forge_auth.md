@@ -26,7 +26,15 @@ aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge" }
 aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["rust-crypto"] }
 ```
 
-上面两项是互斥的配置示例，只保留一项。后端 feature 必须恰好开启一个；都不开或同时开启 `aws-lc-rs` / `rust-crypto` 会由 `compile_error!` 拒绝，包括多个依赖合并 Forge features 的情况。默认 feature 是 `aws-lc-rs`，不能对 auth 使用 `--all-features`。workspace 根的 `jsonwebtoken` 关闭默认 features，不再强制后端，也不启用当前 HMAC API 不需要的 PEM/ASN.1 功能。
+上面两项是互斥的配置示例，只保留一项。JWT、会话与 refresh 轮换都在 `jwt` feature 下；两个后端 feature 都会启用 `jwt`，启用 `jwt` 时后端必须恰好开启一个：只开 `jwt` 不选后端，或同时开启 `aws-lc-rs` / `rust-crypto`，都会由 `compile_error!` 拒绝，包括多个依赖合并 Forge features 的情况。默认 feature 是 `aws-lc-rs`（即带 JWT），已有用户不受影响；不能对 auth 使用 `--all-features`。workspace 根的 `jsonwebtoken` 关闭默认 features，不再强制后端，也不启用当前 HMAC API 不需要的 PEM/ASN.1 功能。
+
+只需要 `password`、`login-backoff` 的消费者关闭默认 features，不编译任何 JWT 代码，依赖树里也没有 `jsonwebtoken`，因此不必选择或转发后端：
+
+```toml
+aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["password"] }
+```
+
+`aster_forge_middleware` 的 `metrics-auth` 就是这样只依赖 `password`。
 
 | Cargo 后端 | HS256 | HS384 | HS512 | 非对称算法 |
 | --- | --- | --- | --- | --- |
@@ -166,7 +174,7 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 
 - JWT 的必需字段、类型、空/超长/非法 ID、错 key/算法/用途/issuer/audience、未来/过期/nbf/时间溢出、畸形/超大 token、密钥长度和 redaction。
 - 两个后端分别执行同一套 JWT/refresh 测试，三种运行时算法验证固定签发向量、旧 token 互验、最小 key 长度和跨算法/算法族拒绝。
-- provider 状态测试用独立进程验证未初始化、重复/冲突、上游先初始化和并发初始化。独立消费项目验证 Forge 零/双 feature 编译失败、上游直接合并 features、RustCrypto JWT 依赖隔离。
+- provider 状态测试用独立进程验证未初始化、重复/冲突、上游先初始化和并发初始化。独立消费项目验证 `jwt` 无后端与双后端编译失败、无 JWT 组合（无 feature、`password`、`login-backoff`）可编译运行且依赖树中没有 `jsonwebtoken`、上游直接合并 features、RustCrypto JWT 依赖隔离。
 - 同实例真实等待、不同实例 CAS、重启后多轮历史 replay；旧 token 没有第二个成功响应。
 - 显式 stale/reuse 策略、窗口边界、伪造/缺失指纹、跨账号/会话、撤销/过期/禁用/version/restriction。
 - begin/CAS/revoke/audit/commit/重读失败，未提交状态回滚、无 token 泄漏，post-commit 事实不回滚。
@@ -185,12 +193,13 @@ cargo clippy -p aster_forge_auth --no-default-features --features rust-crypto,pa
 cargo test -p aster_forge_auth --features login-backoff --all-targets
 cargo test -p aster_forge_auth --features login-backoff-redis-tests --test login_backoff_redis   # 需要 Docker
 cargo clippy -p aster_forge_auth --features password,login-backoff --all-targets -- -D warnings
+cargo test -p aster_forge_auth --no-default-features --features password,login-backoff --all-targets
 bash scripts/test-auth-features.sh
 cargo check --workspace
 cargo test --workspace
 ```
 
-CI 在 Rust 1.95.0 的 Linux/macOS/Windows 分别执行两个后端的 tests、doctests、example、Clippy 和 rustdoc。workspace 的全 feature 检查排除 auth，再按上述合法组合单独检查；docs.rs 使用 AWS-LC + `password` + `login-backoff`（见 `[package.metadata.docs.rs]`），RustCrypto rustdoc 由 CI 单独编译。
+CI 在 Rust 1.95.0 的 Linux/macOS/Windows 分别执行两个后端的 tests、doctests、example、Clippy 和 rustdoc，并在不启用 JWT 的情况下测试和 Clippy `password` + `login-backoff`。workspace 的全 feature 检查排除 auth，再按上述合法组合单独检查；docs.rs 使用 AWS-LC + `password` + `login-backoff`（见 `[package.metadata.docs.rs]`），RustCrypto rustdoc 由 CI 单独编译。
 
 ## 参考项目
 

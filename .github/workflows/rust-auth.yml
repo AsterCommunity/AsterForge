@@ -32,6 +32,13 @@ jobs:
         run: cargo test --locked -p aster_forge_auth --no-default-features --features ${{ matrix.backend }},password --all-targets
       - name: Test login failure backoff
         run: cargo test --locked -p aster_forge_auth --no-default-features --features ${{ matrix.backend }},login-backoff --all-targets
+      - name: Test without JWT (password and login backoff)
+        # No backend: no JWT code and no jsonwebtoken; the same on every backend row.
+        if: matrix.backend == 'aws-lc-rs'
+        run: cargo test --locked -p aster_forge_auth --no-default-features --features password,login-backoff --all-targets
+      - name: Clippy without JWT
+        if: matrix.backend == 'aws-lc-rs'
+        run: cargo clippy --locked -p aster_forge_auth --no-default-features --features password,login-backoff --all-targets -- -D warnings
       - name: Test documentation examples
         run: cargo test --locked -p aster_forge_auth --no-default-features --features ${{ matrix.backend }},password --doc
       - name: Run session example

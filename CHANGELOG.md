@@ -313,6 +313,21 @@ cutover: stop old instances before the new one migrates. (#139)
   `MetricsIdentity::profile_namespace` is checked with `ReverseDns::parse` instead of "contains a
   dot and no surrounding whitespace", so values such as `a.`, `..` or `Com.astercosm.drive` are
   rejected; the error names the broken rule, not the value. (#184)
+- **JWT support is an optional feature of `aster_forge_auth` (breaking for
+  `default-features = false` users of JWT)** — the JWT, session-id and
+  refresh-rotation modules sit behind the new `jwt` feature, which brings in
+  `jsonwebtoken` (plus `serde`, `async-trait`, `tokio-util` and `uuid`). Each
+  backend enables it: `aws-lc-rs = ["jwt", ...]`, `rust-crypto = ["jwt", ...]`.
+  Exactly one backend is still required when `jwt` is on (`jwt` alone or both
+  backends fail with `compile_error!`); without `jwt`, no backend is needed and
+  no JWT code is compiled. `default` stays `["aws-lc-rs"]`, so default users
+  are unchanged. Consumers that only need `password` or `login-backoff` use
+  `default-features = false` and no longer inherit or forward a JWT backend;
+  `aster_forge_middleware`'s `metrics-auth` now depends on auth with `password`
+  only. For `default-features = false` consumers, JWT items now exist only
+  with `jwt`: a crate that uses them names a backend feature itself instead of
+  relying on another crate's feature unification. `--all-features` on auth
+  still enables both backends and fails, so auth keeps its own CI matrix.
 - **`NormalizedEmail` is the one email normalization (breaking)** —
   `aster_forge_validation::email::{normalize_email, email_domain}` are
   removed. `NormalizedEmail::parse` applies the specification frozen in
