@@ -4,46 +4,6 @@
 //! repeatedly while the artifact is missing. [`ensure_active_task`] turns those requests into at
 //! most one live task per target, using the product's own task table through two injected
 //! operations: look up the latest task for the target, and enqueue a new one.
-//!
-//! # State contract
-//!
-//! The product maps its persisted status into [`TaskLifecycleState`] by implementing
-//! [`LifecycleTaskRecord`], and Forge owns what each state means for an ensure call:
-//!
-//! | Latest task for the target | Outcome | Wakes consumers |
-//! | --- | --- | --- |
-//! | `Pending`, `Processing`, `Canceling`, `Retry` | [`EnsuredTask::AlreadyActive`] | yes |
-//! | `Failed` | [`EnsuredTask::PreviouslyFailed`] (nothing is enqueued) | no |
-//! | none, `Succeeded`, `Canceled` | enqueue, then [`EnsuredTask::Enqueued`] | yes |
-//!
-//! `Failed` is not rebuilt: a deterministic failure (a corrupt source) would otherwise be retried
-//! by every request forever. An operator who retries the failed task moves it back to an active
-//! state, after which ensure reports `AlreadyActive` again. `Succeeded` and `Canceled` are rebuilt
-//! so a target whose artifact was later removed regenerates on the next request.
-//!
-//! `Canceling` is active: the worker still holds the row and may finish, so starting a second
-//! task would race it. Products whose state machine has no `Canceling` simply never produce it.
-//!
-//! # Ensure and dedupe keys are complementary
-//!
-//! Ensure is check-then-insert plus state dispatch. Two concurrent first requests can both see
-//! "no task" and both enqueue. How that race resolves is the product's choice of insert:
-//!
-//! - **Without a dedupe key**, both inserts succeed and the target gets one redundant task. That
-//!   is acceptable when the work is idempotent (both tasks write the same immutable object).
-//! - **With a [`crate::TaskDedupeKey`]** in a unique column, the database admits one insert. The
-//!   losing enqueue must return the row that holds the key as [`TaskEnqueueOutcome::Deduplicated`]
-//!   instead of an error; ensure then classifies that row with the same matrix, so the race
-//!   resolves to one `Enqueued` and one `AlreadyActive`.
-//!
-//! A unique index has no state predicate: a terminal row keeps holding its key. If the product
-//! does not release the key when a task reaches `Succeeded` or `Canceled` (or `Failed`, before an
-//! operator retry), every later enqueue collides with that terminal row. Ensure reports that as
-//! [`EnsuredTask::DedupeKeyHeld`] rather than pretending work was enqueued, so the product can
-//! see and fix the key lifecycle; it never re-enqueues to work around a held key.
-//!
-//! Product tables, task kinds, display names, dedupe-key naming, payloads, lanes and retry
-//! policy stay in the product. Errors from the injected operations are returned unchanged.
 
 use std::future::Future;
 
@@ -113,7 +73,9 @@ pub enum EnsuredTask<T> {
     /// The latest task for the target failed permanently; nothing was enqueued.
     PreviouslyFailed(T),
     /// The enqueue collided with a dedupe key held by a `Succeeded` or `Canceled` row, so nothing
-    /// was enqueued. See the [module documentation](self) for the key lifecycle this indicates.
+    /// was enqueued. See
+    /// [ensure and dedupe keys](ensure_active_task#ensure-and-dedupe-keys-are-complementary)
+    /// for the key lifecycle this indicates.
     DedupeKeyHeld(T),
 }
 
@@ -139,7 +101,49 @@ impl<T> EnsuredTask<T> {
     }
 }
 
-/// Ensures at most one live task for a target, following the module's state contract.
+/// Ensures at most one live task for a target, following the state contract below.
+///
+/// # State contract
+///
+/// The product maps its persisted status into [`TaskLifecycleState`] by implementing
+/// [`LifecycleTaskRecord`], and Forge owns what each state means for an ensure call:
+///
+/// | Latest task for the target | Outcome | Wakes consumers |
+/// | --- | --- | --- |
+/// | `Pending`, `Processing`, `Canceling`, `Retry` | [`EnsuredTask::AlreadyActive`] | yes |
+/// | `Failed` | [`EnsuredTask::PreviouslyFailed`] (nothing is enqueued) | no |
+/// | none, `Succeeded`, `Canceled` | enqueue, then [`EnsuredTask::Enqueued`] | yes |
+///
+/// `Failed` is not rebuilt: a deterministic failure (a corrupt source) would otherwise be retried
+/// by every request forever. An operator who retries the failed task moves it back to an active
+/// state, after which ensure reports `AlreadyActive` again. `Succeeded` and `Canceled` are rebuilt
+/// so a target whose artifact was later removed regenerates on the next request.
+///
+/// `Canceling` is active: the worker still holds the row and may finish, so starting a second
+/// task would race it. Products whose state machine has no `Canceling` simply never produce it.
+///
+/// # Ensure and dedupe keys are complementary
+///
+/// Ensure is check-then-insert plus state dispatch. Two concurrent first requests can both see
+/// "no task" and both enqueue. How that race resolves is the product's choice of insert:
+///
+/// - **Without a dedupe key**, both inserts succeed and the target gets one redundant task. That
+///   is acceptable when the work is idempotent (both tasks write the same immutable object).
+/// - **With a [`crate::TaskDedupeKey`]** in a unique column, the database admits one insert. The
+///   losing enqueue must return the row that holds the key as [`TaskEnqueueOutcome::Deduplicated`]
+///   instead of an error; ensure then classifies that row with the same matrix, so the race
+///   resolves to one `Enqueued` and one `AlreadyActive`.
+///
+/// A unique index has no state predicate: a terminal row keeps holding its key. If the product
+/// does not release the key when a task reaches `Succeeded` or `Canceled` (or `Failed`, before an
+/// operator retry), every later enqueue collides with that terminal row. Ensure reports that as
+/// [`EnsuredTask::DedupeKeyHeld`] rather than pretending work was enqueued, so the product can
+/// see and fix the key lifecycle; it never re-enqueues to work around a held key.
+///
+/// Product tables, task kinds, display names, dedupe-key naming, payloads, lanes and retry
+/// policy stay in the product. Errors from the injected operations are returned unchanged.
+///
+/// # Operations
 ///
 /// - `find_latest` returns the newest task for the target (the product decides what identifies
 ///   a target, typically task kind plus display name).
