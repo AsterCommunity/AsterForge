@@ -20,7 +20,8 @@ use aster_forge_db::external_auth::{
     create_external_auth_pending_flows_table,
 };
 use aster_forge_db::verification::{
-    create_verification_cooldowns_table, create_verification_tokens_table,
+    CodeHashKey, VerificationStore, create_verification_cooldowns_table,
+    create_verification_tokens_table,
 };
 use aster_forge_db::{DatabaseConfig, DatabaseErrorKind, connect, database_error_kind};
 use chrono::{DateTime, TimeZone, Utc};
@@ -319,7 +320,7 @@ impl ExternalAccountPorts for SqlitePorts {
         };
         db.query_one_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
-            format!("SELECT id, password_hash FROM accounts WHERE {column} = ?"),
+            format!("SELECT id, password_hash, {column} FROM accounts WHERE {column} = ?"),
             values([identifier.canonical().into()]),
         ))
         .await?
@@ -327,6 +328,7 @@ impl ExternalAccountPorts for SqlitePorts {
             Ok(CredentialRecord {
                 id: row.try_get_by_index(0)?,
                 password_hash: row.try_get_by_index(1)?,
+                login: row.try_get_by_index(2)?,
             })
         })
         .transpose()
@@ -396,13 +398,16 @@ pub async fn product_with(policy: AccountFlowPolicy) -> Product {
         LoginBackoffPolicy::new(3, 900, 2, 60).unwrap(),
         aster_forge_auth::FixedClock::new(t0().timestamp()),
     );
-    let credentials = CredentialVerifier::new(cheap_hasher(), backoff)
-        .await
-        .unwrap();
+    let credentials =
+        CredentialVerifier::new(cheap_hasher(), backoff, UsernamePolicy::ASCII_4_TO_16)
+            .await
+            .unwrap();
+    let store = VerificationStore::new(CodeHashKey::new(vec![7_u8; 32]).unwrap());
     let external = ExternalAccountFlows::with_clock(
         db.clone(),
         SqlitePorts::with_clock(clock.clone()),
         credentials.clone(),
+        store.clone(),
         ExternalFlowPolicy::default(),
         {
             let clock = clock.clone();
@@ -413,6 +418,7 @@ pub async fn product_with(policy: AccountFlowPolicy) -> Product {
         db.clone(),
         SqlitePorts::with_clock(clock.clone()),
         cheap_hasher(),
+        store,
         policy,
         {
             let clock = clock.clone();

@@ -104,6 +104,26 @@ cutover: stop old instances before the new one migrates. (#139)
   longer be all digits, and SQLite FTS names may not start with a digit
   (MySQL full-text names still may). (#146)
 
+- **Auth review hardening** — Forge-owned tables are renamed with the
+  `aster_forge_` prefix (`aster_forge_verification_tokens`,
+  `aster_forge_verification_cooldowns`, `aster_forge_external_auth_*`) and
+  their indexes with `idx_aster_forge_`; products reach them only through the
+  stores and flow kernels. `VerificationStore::new` takes a `CodeHashKey`:
+  codes are stored under HMAC-SHA-256, and `consume_code` does the same work
+  whether or not a code exists. `CredentialVerifier::new` takes the
+  `UsernamePolicy`; `CredentialAccount::login_key` must equal the
+  identifier's canonical key byte for byte (otherwise the account is
+  unknown); an unusable stored hash is a counted `UnusableStoredHash`
+  rejection after a dummy hash. Second factors go through
+  `SecondFactorVerifier`, which reserves an attempt of the account's budget
+  (`LoginBackoff::reserve`, `BackoffAccount`) before verifying.
+  `NormalizedEmail` rejects control and invisible formatting characters and
+  composes to NFC. `AccountProvisioning` is `Never`, `AfterMailVerification`
+  or `Automatic`, applied at every step; a linked identity signs in only
+  through its own provider; an address held by an unconfirmed account is not
+  provisioned; `complete_pending_link` locks the account, then the flow, in
+  a savepoint. `MasterKey::new` returns `MasterKeyProblem`, and
+  `ensure_generated_secrets` treats an empty secret as missing.
 - **Case-insensitive usernames** — `aster_forge_validation` adds
   `username::{UsernamePolicy, Username}`: a product policy (`const` lengths
   and ASCII punctuation; `UsernamePolicy::ASCII_4_TO_16` is the rule both
@@ -137,8 +157,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `AllowedDomains`), one evidence rule applies at the callback and every
   later step, and `ExternalSignIn` reports `SignedIn` and `Provisioned`
   separately. `aster_forge_db`'s new `external-auth-flows` feature
-  owns the three tables (`external_auth_login_flows`,
-  `external_auth_pending_flows`, `external_auth_identities`), delivered
+  owns the three tables (`aster_forge_external_auth_login_flows`,
+  `aster_forge_external_auth_pending_flows`, `aster_forge_external_auth_identities`), delivered
   through `forge_migrations()` (`forge_m20261202_000302`–`000304`).
 - **Account flow kernels (new crate `aster_forge_auth_account`)** —
   contact verification and account recovery on top of `VerificationStore`
@@ -178,8 +198,9 @@ cutover: stop old instances before the new one migrates. (#139)
   trimmed, so existing envelopes stay readable; redacted and zeroed on drop;
   `MasterKey::generate()` for 32 random bytes as hex), and `SecretSealer`,
   which binds a key to one `SecretContext` and can fall back to a previous key
-  for opening (`OpenedSecret::needs_reseal`). `CryptoError` gains
-  `InvalidMasterKey(MasterKeyProblem)` (breaking for exhaustive matches).
+  for opening (`OpenedSecret::needs_reseal`). `MasterKey::new` returns its
+  own error, `MasterKeyProblem`, so `CryptoError` keeps the same variants
+  whatever features are enabled.
   `aster_forge_config`'s new `generated-secrets` feature adds
   `ensure_generated_secrets`, which fills missing secrets into `config.toml`
   and persists them atomically (private temp file, fsync, rename, `0600` on

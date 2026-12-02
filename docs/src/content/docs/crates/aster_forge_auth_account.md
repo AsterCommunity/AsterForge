@@ -24,11 +24,11 @@ title: "aster_forge_auth_account"
 - 注册激活（注册事务内 `send_activation`，匿名重发 `request_activation`，`confirm_activation`）。
 - 密码重置（匿名 `request_password_reset`，`confirm_password_reset`）。
 - 邮箱变更（本人 `request_email_change` / `resend_email_change` / `cancel_email_change` / `pending_email_change`，按链接 `confirm_email_change`）。
-- 邮件登录验证码（匿名 `request_email_code`，`verify_email_code`）。
+- 邮件登录验证码（匿名 `request_email_code`，`verify_email_code`；验证码按地址签发，校验对任何地址做相同的账号查找与验证码读写）。
 
 ## External sign-in（#148）
 
-`ExternalAccountFlows` 是 provider 驱动之上的账号流程内核。provider I/O（授权 URL、code 交换、profile）由产品通过 `aster_forge_external_auth` 的驱动完成，内核消费驱动类型（`ExternalAuthAuthorizationStart`、`ExternalAuthCallback`、`ExternalAuthProfile`），自身不做 HTTP，因而可确定性测试。流程与身份表由 `aster_forge_db` 的 `external-auth-flows` 交付（`forge_migrations()`：`external_auth_login_flows`、`external_auth_pending_flows`、`external_auth_identities`）。
+`ExternalAccountFlows` 是 provider 驱动之上的账号流程内核。provider I/O（授权 URL、code 交换、profile）由产品通过 `aster_forge_external_auth` 的驱动完成，内核消费驱动类型（`ExternalAuthAuthorizationStart`、`ExternalAuthCallback`、`ExternalAuthProfile`），自身不做 HTTP，因而可确定性测试。流程与身份表由 `aster_forge_db` 的 `external-auth-flows` 交付（`forge_migrations()`：`aster_forge_external_auth_login_flows`、`aster_forge_external_auth_pending_flows`、`aster_forge_external_auth_identities`）。
 
 ```rust
 // 开始：驱动生成 state/nonce/PKCE，内核记录一次性、绑定浏览器的流程。
@@ -54,17 +54,18 @@ match flows.finish_callback(&current_policy, callback, &profile).await? {
 
 1. 已链接的身份直接登录其账号（`SignedIn`）。
 2. provider 验证过、且被某账号**确认**的地址：`VerifiedEmailLinking::OfferLink` 时得到 `LinkPending`，只有在该账号的完整认证（含 MFA）里调用 `complete_pending_link` 才会链接；否则走邮箱验证或密码绑定。
-3. provider 验证过、无人拥有的地址：`AccountProvisioning::Automatic` 时由产品 `provision_account` 创建账号并链接（`Provisioned`）；产品拒绝时转为待处理流程。
-4. 其他情况（无地址、未验证、拒绝开户）：`VerificationRequired`，返回一次性 flow token。
+3. provider 验证过、无人拥有的地址：`AccountProvisioning` 三态，每一步都按当前策略判断：`Automatic` 时回调即由产品 `provision_account` 创建账号并链接（`Provisioned`）；`AfterMailVerification` 只在内核按邮件验证过地址之后开户；`Never` 从不开户（邮件验证后得到 `ProvisioningDisabled`，只能用密码链接到已有账号）。地址已被未确认的账号占用时内核先在加锁行上发现它，不开户：回调转为待处理流程，邮件验证后得到 `AddressPendingConfirmation`；产品拒绝开户时回调转为待处理流程，邮件验证后为 `RegistrationClosed`。
+4. 已链接的身份只能经由链接时的 provider 登录：同一 issuer 的另一个 provider 得到 `IdentityProviderMismatch`，停用一个 provider 也就停用了它的身份。
+5. 其他情况（无地址、未验证、不开户）：`VerificationRequired`，返回一次性 flow token。
 
 内核从不仅凭邮件链接链接已有账号：验证到别人已确认的地址只得到 `LinkPending`。**证据规则**只有一条，回调与待处理流程的每一步都用它：`EmailRequirement::ProviderVerified` 时 provider 必须给出已验证地址（`EmailRequired`）；`AllowedDomains` 有限制时该地址必须在列表内（`DomainNotAllowed`）。邮件链接和密码都不算 provider 证据。
 
 **子流程**：
 
 - `request_email_verification(policy, flow_token, browser, &NormalizedEmail)`：只依赖流程本身，不查任何账号，所以对任何地址响应相同；按地址冷却（`try_start_cooldown`，跨流程共享），冷却中静默不发。链接用 `VerificationStore`（purpose `external.email_verification`，subject 为流程 hash，target 为地址）。
-- `confirm_email_verification(policy, secret, browser)`：地址只取自链接记录；被确认拥有 → `LinkPending`；无人拥有 → 产品开户并链接（`Provisioned`），拒绝开户为 `RegistrationClosed` 且回滚（链接仍可用）。
+- `confirm_email_verification(policy, secret, browser)`：地址只取自链接记录；被确认拥有 → `LinkPending`；无人拥有 → 按 `AccountProvisioning` 开户并链接（`Provisioned`），否则 `ProvisioningDisabled` / `AddressPendingConfirmation` / `RegistrationClosed` 且回滚（链接仍可用）。
 - `link_with_password(policy, flow_token, browser, attempt)`：经由与本地登录相同的 `CredentialVerifier`（退避、一次哈希、未知账号 dummy），接受只是第一因素，得到 `LinkPending`。
-- `complete_pending_link(txn, policy, pending, browser, account)`：在产品完成完整认证的事务里，于加锁的流程与账号行上重查浏览器、provider、账号活跃、绑定地址仍为该账号已确认地址且域名允许、身份未链接到别处，然后消费流程并链接；`Ok(Err(_))` 时产品回滚事务。身份表主键保证一个身份至多链接一个账号。
+- `complete_pending_link(txn, policy, pending, browser, account)`：在产品完成完整认证的事务里，先锁账号行、再锁流程行（与产品登录事务已持有账号行的顺序一致），重查浏览器、provider、账号活跃、绑定地址仍为该账号已确认地址且域名允许、身份未链接到别处，然后消费流程并链接。整个过程在 `txn` 的 savepoint 里：拒绝（`Ok(Err(_))`）只回滚 savepoint，产品事务保持原样、可以照常提交。身份表主键保证一个身份至多链接一个账号。
 - 完成结果为 `LinkedIdentity::Created(IdentityHash)` 或 `AlreadyLinked(IdentityHash)`。
 - `linked_identities` / `unlink_identity(account, &IdentityHash)` / `unlink_all`（账号删除事务内）、`delete_expired`（周期清理；验证链接与冷却由 `VerificationStore::delete_expired` 清理）。
 
@@ -72,7 +73,7 @@ match flows.finish_callback(&current_policy, callback, &profile).await? {
 
 **pending link 绑定账号**：`LinkPending` 只能由被提供的那个账号完成（`LinkAccountMismatch`），账号记录在待处理流程里。产品跨请求（例如 MFA 挑战期间）保存 `PendingLink::id()`，之后用 `PendingLink::parse` 恢复（只接受 64 位小写十六进制）；id 不是秘密，完成仍需浏览器绑定和该账号。所有确认与完成在取得行锁后重新取时间判断过期；已链接身份的登录记录以「身份仍链接到刚读出的账号」为条件，期间被解绑或改绑时不会让旧账号登录。
 
-**端口**：`ExternalAccountPorts: AccountPorts` 增加 `provision_account`（在流程事务里开户，`None` 表示拒绝）与 `find_credentials(db, &LoginIdentifier)`（密码绑定；按规范键做字节精确查找，与本地登录同一个查找）。`ProvisionRequest::username` 是内核按 `CredentialVerifier` 的 `UsernamePolicy` 从 provider 首选用户名、其次邮箱本地部分推导出的候选（都不合规时为 `None`）；被占用时产品用 `UsernamePolicy::with_suffix` 生成下一个候选。产品不再复制用户名长度规则。
+**端口**：`ExternalAccountPorts: AccountPorts` 增加 `provision_account`（在流程事务里开户，`None` 表示拒绝）与 `find_credentials(db, &LoginIdentifier)`（密码绑定；按规范键做字节精确查找，与本地登录同一个查找；`CredentialRecord::login` 返回匹配到的存储值，verifier 按字节比较）。`AllowedDomains::only` 拒绝带前导 `@` 的项，Unicode 与 punycode 域名按 IDNA ASCII 形式比较。`ProvisionRequest::username` 是内核按 `CredentialVerifier` 的 `UsernamePolicy` 从 provider 首选用户名、其次邮箱本地部分推导出的候选（都不合规时为 `None`）；被占用时产品用 `UsernamePolicy::with_suffix` 生成下一个候选。产品不再复制用户名长度规则。
 
 **产品保留**：provider 配置与密钥加密、HTTP 路由与 Cookie、回调路由形态、账号实体与开户规则（用户名、初始状态）、MFA、会话、邮件模板、管理界面、审计。按身份/IP 的流程创建频率由产品的 IP 限流负责。
 
@@ -94,8 +95,10 @@ use aster_forge_auth_account::{AccountFlowPolicy, AccountFlows};
 use aster_forge_auth_account::NormalizedEmail;
 
 // 时长都是 `Lifetime`（1 秒到 30 天，构造时校验），策略因此总是合法，构造不会失败。
+// 两个内核共用一个 VerificationStore；验证码以 CodeHashKey 做 HMAC（≥32 字节，放在数据库之外）。
+let store = VerificationStore::new(CodeHashKey::new(code_key)?);
 let flows = AccountFlows::new(writer_db, ProductAccounts::new(..), password_hash_runtime,
-    AccountFlowPolicy::default());
+    store.clone(), AccountFlowPolicy::default());
 
 // 地址在边界解析一次；之后所有流程与端口只接受 `NormalizedEmail`。
 let email = NormalizedEmail::parse(&body.email).map_err(|_| bad_request())?;
@@ -160,3 +163,7 @@ cargo test -p aster_forge_auth_account --no-default-features --features rust-cry
 - AsterDrive `src/services/auth/local/contact_verification.rs`、`shared.rs`、`mfa/login_flow.rs`（邮件验证码）。
 - AsterYggdrasil `src/services/auth/local/contact_verification.rs`。
 - AsterDrive `src/services/auth/external/{login,resolution,verification,password_link,links}.rs`；AsterYggdrasil `src/services/auth/external/`。
+
+## Forge 表的所有权
+
+产品只通过 `AccountFlows`、`ExternalAccountFlows`、`CredentialVerifier` 和 store facade 使用 Forge 表，从不构造行、查询实体或对这些表跑 SQL；需要和产品数据一起提交的写入，API 提供接收产品事务的变体。管理视图与清理用 facade 操作（`linked_identities`、`unlink_identity`、`unlink_all`、`delete_expired`、`pending_email_change`）。

@@ -61,6 +61,11 @@ use aster_forge_external_auth::{
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction};
 
+use aster_forge_validation::email::ascii_domain;
+use aster_forge_validation::{ValidationError, ValidationErrorKind};
+
+use aster_forge_db::transaction::{begin, commit, rollback};
+
 use crate::error::{Abort, transact};
 use crate::ports::{Requirement, account_id_of, account_key_of};
 use crate::{
@@ -123,11 +128,19 @@ pub struct ProvisionRequest<'a> {
 pub struct CredentialRecord<Id> {
     /// The account.
     pub id: Id,
+    /// The stored login value the lookup matched (the username or email
+    /// column, as stored); the verifier compares it byte for byte with the
+    /// identifier's canonical key.
+    pub login: String,
     /// Its local password hash; `None` for accounts without one.
     pub password_hash: Option<String>,
 }
 
 impl<Id: Send> CredentialAccount for CredentialRecord<Id> {
+    fn login_key(&self) -> &str {
+        &self.login
+    }
+
     fn password_hash(&self) -> Option<&str> {
         self.password_hash.as_deref()
     }
@@ -145,11 +158,45 @@ pub enum ProviderStatus {
 /// Whether a verified address nobody owns gets a new account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountProvisioning {
-    /// The product is asked to create one
-    /// ([`ExternalAccountPorts::provision_account`]).
+    /// Never: an identity whose address nobody owns can only link to an
+    /// existing account (password link); confirming its mailed address is
+    /// refused with [`ExternalRejection::ProvisioningDisabled`].
+    Never,
+    /// Only after the kernel verified the address by mail
+    /// ([`ExternalAccountFlows::confirm_email_verification`]); a
+    /// provider-verified address alone continues with email verification.
+    AfterMailVerification,
+    /// For a provider-verified address at the callback, and after mail
+    /// verification.
     Automatic,
-    /// The identity continues with email verification or a password link.
-    Off,
+}
+
+impl AccountProvisioning {
+    /// Whether a provider-verified address nobody owns gets an account at
+    /// the callback.
+    const fn at_callback(self) -> bool {
+        match self {
+            Self::Automatic => true,
+            Self::AfterMailVerification | Self::Never => false,
+        }
+    }
+
+    /// Whether an address the kernel verified by mail gets an account.
+    const fn after_mail_verification(self) -> bool {
+        match self {
+            Self::Automatic | Self::AfterMailVerification => true,
+            Self::Never => false,
+        }
+    }
+}
+
+/// What provisioning an account for an address came to.
+enum Provisioning<Id> {
+    Provisioned(Id),
+    /// The product refused (registration closed, its own policy).
+    Refused,
+    /// An account already holds the address without having confirmed it.
+    AddressOccupied,
 }
 
 /// What a provider-verified address that a local account has confirmed
@@ -184,20 +231,35 @@ impl AllowedDomains {
         Self(Vec::new())
     }
 
-    /// Only `domains` (compared case-insensitively); an empty list allows
-    /// every domain.
-    #[must_use]
-    pub fn only<I, D>(domains: I) -> Self
+    /// Only `domains`, compared in their ASCII (IDNA) form whatever form
+    /// either side is written in (`bücher.example` and
+    /// `xn--bcher-kva.example` are one domain); an empty list allows every
+    /// domain.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValidationError` for an entry with a leading `@` (a domain
+    /// list holds domains, not addresses) or one IDNA rejects.
+    pub fn only<I, D>(domains: I) -> Result<Self, ValidationError>
     where
         I: IntoIterator<Item = D>,
         D: AsRef<str>,
     {
-        Self(
-            domains
-                .into_iter()
-                .map(|domain| domain.as_ref().trim().to_ascii_lowercase())
-                .collect(),
-        )
+        domains
+            .into_iter()
+            .map(|domain| {
+                let domain = domain.as_ref().trim();
+                if domain.starts_with('@') {
+                    return Err(ValidationError::new(
+                        ValidationErrorKind::Malformed,
+                        "allowed_domains",
+                        "allowed domains are written without a leading '@'",
+                    ));
+                }
+                ascii_domain(domain)
+            })
+            .collect::<Result<_, _>>()
+            .map(Self)
     }
 
     /// Whether only listed domains are allowed.
@@ -209,7 +271,10 @@ impl AllowedDomains {
     /// Whether `email` is in an allowed domain.
     #[must_use]
     pub fn allows(&self, email: &NormalizedEmail) -> bool {
-        !self.is_restricted() || self.0.iter().any(|domain| domain == email.domain())
+        !self.is_restricted()
+            || email
+                .ascii_domain()
+                .is_ok_and(|domain| self.0.contains(&domain))
     }
 }
 
@@ -311,6 +376,16 @@ pub enum ExternalRejection {
     DomainNotAllowed,
     /// The product refused to create an account for the verified address.
     RegistrationClosed,
+    /// The provider's policy does not create accounts at this step
+    /// ([`AccountProvisioning`]).
+    ProvisioningDisabled,
+    /// An account holds the address but has not confirmed it, so none is
+    /// created for it; that account confirms its address, or the identity
+    /// links to it by password.
+    AddressPendingConfirmation,
+    /// The identity is linked through another provider than the one signing
+    /// in.
+    IdentityProviderMismatch,
     /// The identity is linked to another account.
     IdentityLinkedElsewhere,
     /// The account to link is missing or inactive.
@@ -576,9 +651,10 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
         db: DatabaseConnection,
         ports: P,
         credentials: CredentialVerifier<C>,
+        tokens: VerificationStore,
         policy: ExternalFlowPolicy,
     ) -> Self {
-        Self::with_clock(db, ports, credentials, policy, Utc::now)
+        Self::with_clock(db, ports, credentials, tokens, policy, Utc::now)
     }
 
     /// As [`new`](Self::new) with an injected clock, for tests.
@@ -587,6 +663,7 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
         db: DatabaseConnection,
         ports: P,
         credentials: CredentialVerifier<C>,
+        tokens: VerificationStore,
         policy: ExternalFlowPolicy,
         clock: impl Fn() -> DateTime<Utc> + Send + Sync + 'static,
     ) -> Self {
@@ -595,7 +672,7 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
                 db,
                 ports,
                 flows: ExternalAuthFlowStore::new(),
-                tokens: VerificationStore::new(),
+                tokens,
                 credentials,
                 policy,
                 clock: Arc::new(clock),
@@ -738,7 +815,9 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
                     .find_identity(txn, &profile.identity_namespace, &profile.subject)
                     .await?
                 {
-                    let account = self.sign_in_linked(txn, &identity, profile, now).await?;
+                    let account = self
+                        .sign_in_linked(txn, provider, &identity, profile, now)
+                        .await?;
                     return Ok(ExternalSignIn::SignedIn {
                         account,
                         return_path: return_path.clone(),
@@ -751,12 +830,8 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
                         .confirmed_owner(txn, email)
                         .await
                         .map_err(Abort::ports)?;
-                    match (
-                        owner,
-                        provider.verified_email_linking,
-                        provider.provisioning,
-                    ) {
-                        (Some(owner), VerifiedEmailLinking::OfferLink, _) => {
+                    match (owner, provider.verified_email_linking) {
+                        (Some(owner), VerifiedEmailLinking::OfferLink) => {
                             let (_, pending) = self
                                 .new_pending_flow(txn, &flow, provider, profile, Some(email), now)
                                 .await?;
@@ -774,19 +849,23 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
                                 return_path: return_path.clone(),
                             });
                         }
-                        (None, _, AccountProvisioning::Automatic) => {
-                            if let Some(account) = self
+                        (None, _) if provider.provisioning.at_callback() => {
+                            match self
                                 .provision_and_link(txn, provider, profile, email, now)
                                 .await?
                             {
-                                return Ok(ExternalSignIn::Provisioned {
-                                    account,
-                                    return_path: return_path.clone(),
-                                });
+                                Provisioning::Provisioned(account) => {
+                                    return Ok(ExternalSignIn::Provisioned {
+                                        account,
+                                        return_path: return_path.clone(),
+                                    });
+                                }
+                                // Continue with verification or a password
+                                // link, as for any other identity.
+                                Provisioning::Refused | Provisioning::AddressOccupied => {}
                             }
                         }
-                        (Some(_), VerifiedEmailLinking::Off, _)
-                        | (None, _, AccountProvisioning::Off) => {}
+                        (Some(_), VerifiedEmailLinking::Off) | (None, _) => {}
                     }
                 }
                 let (flow_token, _) = self
@@ -808,10 +887,17 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
     async fn sign_in_linked(
         &self,
         txn: &DatabaseTransaction,
+        provider: &ExternalProviderPolicy,
         identity: &IdentityRecord,
         profile: &ExternalAuthProfile,
         now: DateTime<Utc>,
     ) -> Result<P::AccountId, Tx<P, ExternalRejection>> {
+        // An identity signs in only through the provider it was linked
+        // with: two providers sharing an issuer cannot sign each other's
+        // identities in, and disabling one blocks its identities.
+        if identity.provider_key != provider.key {
+            return Err(Abort::Rollback(ExternalRejection::IdentityProviderMismatch));
+        }
         let account = account_id_of(identity.account.as_str())?;
         match self
             .inner
@@ -892,7 +978,8 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
     }
 
     /// Provisions an account through the product and links the identity to
-    /// it; `None` when the product refused.
+    /// it, unless an account already holds the address (confirmed or not)
+    /// or the product refuses.
     async fn provision_and_link(
         &self,
         txn: &DatabaseTransaction,
@@ -900,7 +987,19 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
         identity: &ExternalAuthProfile,
         email: &NormalizedEmail,
         now: DateTime<Utc>,
-    ) -> Result<Option<P::AccountId>, Tx<P, ExternalRejection>> {
+    ) -> Result<Provisioning<P::AccountId>, Tx<P, ExternalRejection>> {
+        // The occupant is found on its locked row, not through the
+        // product's unique constraint failing inside `provision_account`.
+        if self
+            .inner
+            .ports
+            .lock_account_by_email(txn, email)
+            .await
+            .map_err(Abort::ports)?
+            .is_some()
+        {
+            return Ok(Provisioning::AddressOccupied);
+        }
         // The product's one username policy, the one its login parses with.
         let usernames = self.inner.credentials.username_policy();
         let username = identity
@@ -929,7 +1028,7 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
             .await
             .map_err(Abort::ports)?
         else {
-            return Ok(None);
+            return Ok(Provisioning::Refused);
         };
         let link = NewIdentity {
             account: account_key_of(&account)?,
@@ -941,7 +1040,7 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
             linked_at: now,
         };
         match self.inner.flows.insert_identity(txn, &link).await? {
-            IdentityOwner::ThisAccount => Ok(Some(account)),
+            IdentityOwner::ThisAccount => Ok(Provisioning::Provisioned(account)),
             IdentityOwner::OtherAccount => {
                 Err(Abort::Rollback(ExternalRejection::IdentityLinkedElsewhere))
             }
@@ -1152,36 +1251,61 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
                         return_path: open.flow.return_path,
                     });
                 }
-                let identity = ExternalAuthProfile {
-                    identity_namespace: open.flow.identity_namespace.clone(),
-                    subject: open.flow.subject.clone(),
-                    email: Some(email.as_str().to_string()),
-                    email_verified: true,
-                    display_name: open.flow.display_name.clone(),
-                    preferred_username: open.flow.preferred_username.clone(),
-                };
-                let Some(account) = self
-                    .provision_and_link(txn, provider, &identity, &email, now)
-                    .await?
-                else {
-                    return Err(Abort::Rollback(ExternalRejection::RegistrationClosed));
-                };
-                if !self
-                    .inner
-                    .flows
-                    .consume_pending_flow(txn, &open.flow.flow, now)
-                    .await?
-                {
-                    return Err(Abort::Rollback(ExternalRejection::FlowInvalid));
-                }
-                Ok(ExternalSignIn::Provisioned {
-                    account,
-                    return_path: open.flow.return_path,
-                })
+                self.provision_verified(txn, provider, open.flow, &email, now)
+                    .await
             },
             ExternalSignIn::Rejected,
         )
         .await
+    }
+
+    /// Provisions an account for the mail-verified `email` of `flow`, under
+    /// the provider's current provisioning policy, and consumes the flow.
+    async fn provision_verified(
+        &self,
+        txn: &DatabaseTransaction,
+        provider: &ExternalProviderPolicy,
+        flow: PendingFlow,
+        email: &NormalizedEmail,
+        now: DateTime<Utc>,
+    ) -> Result<ExternalSignIn<P::AccountId>, Tx<P, ExternalRejection>> {
+        if !provider.provisioning.after_mail_verification() {
+            return Err(Abort::Rollback(ExternalRejection::ProvisioningDisabled));
+        }
+        let identity = ExternalAuthProfile {
+            identity_namespace: flow.identity_namespace.clone(),
+            subject: flow.subject.clone(),
+            email: Some(email.as_str().to_string()),
+            email_verified: true,
+            display_name: flow.display_name.clone(),
+            preferred_username: flow.preferred_username.clone(),
+        };
+        let account = match self
+            .provision_and_link(txn, provider, &identity, email, now)
+            .await?
+        {
+            Provisioning::Provisioned(account) => account,
+            Provisioning::Refused => {
+                return Err(Abort::Rollback(ExternalRejection::RegistrationClosed));
+            }
+            Provisioning::AddressOccupied => {
+                return Err(Abort::Rollback(
+                    ExternalRejection::AddressPendingConfirmation,
+                ));
+            }
+        };
+        if !self
+            .inner
+            .flows
+            .consume_pending_flow(txn, &flow.flow, now)
+            .await?
+        {
+            return Err(Abort::Rollback(ExternalRejection::FlowInvalid));
+        }
+        Ok(ExternalSignIn::Provisioned {
+            account,
+            return_path: flow.return_path,
+        })
     }
 
     /// Links by local password from the browser that started the flow,
@@ -1251,15 +1375,17 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
 
     /// Completes a pending link inside the product's transaction that also
     /// finishes the account's full authentication (after MFA, with the
-    /// session). Re-checks, on the locked flow and account rows: the browser,
-    /// the provider's policy, that the link was offered to `account`, that
-    /// `account` is active and still has the confirmed address the offer
-    /// rests on (if any) in an allowed domain, and that the identity is not
-    /// linked elsewhere; then consumes the flow and links.
+    /// session).
     ///
-    /// On `Ok(Err(_))` roll the transaction back: a refusal after the flow
-    /// was consumed (a concurrent link of the same identity) leaves the
-    /// consumption in the transaction.
+    /// Locks the account row first, then the flow (the order the product's
+    /// sign-in transaction already holds the account in), and re-checks: the
+    /// browser, the provider's policy, that the link was offered to
+    /// `account`, that `account` is active and still has the confirmed
+    /// address the offer rests on (if any) in an allowed domain, and that the
+    /// identity is not linked elsewhere; then consumes the flow and links.
+    ///
+    /// Runs in a savepoint of `txn`: a refusal (`Ok(Err(_))`) leaves `txn`
+    /// as it was, so the product may still commit its own work.
     ///
     /// # Errors
     ///
@@ -1272,6 +1398,44 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
         browser_secret: &str,
         account: &P::AccountId,
     ) -> Result<Result<LinkedIdentity, ExternalRejection>, FlowError<P::Error>> {
+        let savepoint = begin(txn).await?;
+        let outcome = self
+            .complete_locked(&savepoint, provider, pending, browser_secret, account)
+            .await;
+        match outcome {
+            Ok(Ok(linked)) => {
+                commit(savepoint).await?;
+                Ok(Ok(linked))
+            }
+            Ok(Err(rejection)) => {
+                rollback(savepoint).await?;
+                Ok(Err(rejection))
+            }
+            Err(error) => {
+                let _ = rollback(savepoint).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn complete_locked(
+        &self,
+        txn: &DatabaseTransaction,
+        provider: &ExternalProviderPolicy,
+        pending: &PendingLink,
+        browser_secret: &str,
+        account: &P::AccountId,
+    ) -> Result<Result<LinkedIdentity, ExternalRejection>, FlowError<P::Error>> {
+        let Some(snapshot) = self
+            .inner
+            .ports
+            .lock_account(txn, account)
+            .await
+            .map_err(FlowError::Ports)?
+            .filter(AccountSnapshot::is_active)
+        else {
+            return Ok(Err(ExternalRejection::AccountUnavailable));
+        };
         let open = match self
             .lock_open(txn, &pending.0, browser_secret, provider)
             .await?
@@ -1282,16 +1446,6 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
         let account_key = account_key_of(account)?;
         let Some(offer) = open.offer.filter(|offer| offer.account == account_key) else {
             return Ok(Err(ExternalRejection::LinkAccountMismatch));
-        };
-        let Some(snapshot) = self
-            .inner
-            .ports
-            .lock_account(txn, account)
-            .await
-            .map_err(FlowError::Ports)?
-            .filter(AccountSnapshot::is_active)
-        else {
-            return Ok(Err(ExternalRejection::AccountUnavailable));
         };
         let still_owned = match &offer.basis {
             LinkBasis::ConfirmedEmail(email) => NormalizedEmail::parse(email)

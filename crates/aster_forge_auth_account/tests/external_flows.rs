@@ -24,7 +24,7 @@ fn provider() -> ExternalProviderPolicy {
     ExternalProviderPolicy {
         key: "github".into(),
         status: ProviderStatus::Enabled,
-        provisioning: AccountProvisioning::Off,
+        provisioning: AccountProvisioning::AfterMailVerification,
         verified_email_linking: VerifiedEmailLinking::Off,
         email_requirement: EmailRequirement::Optional,
         allowed_domains: AllowedDomains::any(),
@@ -419,7 +419,7 @@ async fn provider_email_policy_is_enforced_before_any_resolution() {
         ));
     }
     let domains = ExternalProviderPolicy {
-        allowed_domains: AllowedDomains::only(["corp.example"]),
+        allowed_domains: AllowedDomains::only(["corp.example"]).unwrap(),
         provisioning: AccountProvisioning::Automatic,
         ..provider()
     };
@@ -480,7 +480,7 @@ async fn verification_requests_answer_the_same_for_every_address() {
     // A malformed address is refused at the boundary, as `InvalidEmail`.
     assert!(aster_forge_auth_account::NormalizedEmail::parse("nope").is_err());
     let domains = ExternalProviderPolicy {
-        allowed_domains: AllowedDomains::only(["corp.example"]),
+        allowed_domains: AllowedDomains::only(["corp.example"]).unwrap(),
         ..provider()
     };
     assert_eq!(
@@ -1049,7 +1049,7 @@ async fn pending_flows_follow_the_current_domain_policy() {
         panic!("{resolution:?}");
     };
     let moved = ExternalProviderPolicy {
-        allowed_domains: AllowedDomains::only(["new.example"]),
+        allowed_domains: AllowedDomains::only(["new.example"]).unwrap(),
         ..provider()
     };
     assert_eq!(
@@ -1081,7 +1081,7 @@ async fn pending_flows_follow_the_current_domain_policy() {
 async fn a_domain_list_refuses_identities_without_evidence_at_the_callback() {
     let p = product().await;
     let domains = ExternalProviderPolicy {
-        allowed_domains: AllowedDomains::only(["corp.example"]),
+        allowed_domains: AllowedDomains::only(["corp.example"]).unwrap(),
         ..provider()
     };
     for (state, email, verified) in [("s1", None, false), ("s2", Some("a@corp.example"), false)] {
@@ -1133,7 +1133,7 @@ async fn verification_links_are_capped_by_the_pending_flow() {
         use sea_orm::ConnectionTrait;
         p.db.query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DbBackend::Sqlite,
-            "SELECT expires_at FROM verification_tokens",
+            "SELECT expires_at FROM aster_forge_verification_tokens",
         ))
         .await
         .unwrap()
@@ -1218,4 +1218,230 @@ async fn password_links_accept_any_case_of_the_username() {
         matches!(outcome, PasswordLink::LinkPending { account: 1, .. }),
         "{outcome:?}"
     );
+}
+
+// ---- review round: provisioning, providers, occupied addresses ------------
+
+/// Mails a verification link for `email` on a fresh pending flow and
+/// confirms it under `policy`.
+async fn confirm_by_mail(
+    p: &Product,
+    policy: &ExternalProviderPolicy,
+    state: &str,
+    subject: &str,
+    email: &str,
+) -> ExternalSignIn<i64> {
+    let (token, browser) = verification_flow(p, state, subject).await;
+    p.external
+        .request_email_verification(policy, &token, &browser, &addr(email))
+        .await
+        .unwrap()
+        .unwrap();
+    let secret = p.last_secret("external_email_verification").await;
+    p.external
+        .confirm_email_verification(policy, &secret, &browser)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn every_provisioning_state_is_applied_at_the_callback_and_after_mail() {
+    for (index, (state, at_callback, after_mail)) in [
+        (AccountProvisioning::Never, false, false),
+        (AccountProvisioning::AfterMailVerification, false, true),
+        (AccountProvisioning::Automatic, true, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = product().await;
+        let policy = ExternalProviderPolicy {
+            provisioning: state,
+            ..provider()
+        };
+        let (resolution, _) = sign_in(
+            &p,
+            &policy,
+            "s1",
+            &profile("2001", Some(&format!("callback{index}@example.com")), true),
+        )
+        .await;
+        assert_eq!(
+            matches!(resolution, ExternalSignIn::Provisioned { .. }),
+            at_callback,
+            "{state:?} at the callback: {resolution:?}"
+        );
+        if !at_callback {
+            assert!(
+                matches!(resolution, ExternalSignIn::VerificationRequired { .. }),
+                "{state:?}: {resolution:?}"
+            );
+        }
+        let before = p.account_count().await;
+        // The flow starts under the default policy; the current policy at
+        // the confirmation decides.
+        let resolution = confirm_by_mail(
+            &p,
+            &policy,
+            "s2",
+            "2002",
+            &format!("mail{index}@example.com"),
+        )
+        .await;
+        if after_mail {
+            assert!(
+                matches!(resolution, ExternalSignIn::Provisioned { .. }),
+                "{state:?} after mail: {resolution:?}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    resolution,
+                    ExternalSignIn::Rejected(ExternalRejection::ProvisioningDisabled)
+                ),
+                "{state:?} after mail: {resolution:?}"
+            );
+            assert_eq!(p.account_count().await, before, "nothing created");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_linked_identity_signs_in_only_through_its_own_provider() {
+    let p = product().await;
+    let github = ExternalProviderPolicy {
+        provisioning: AccountProvisioning::Automatic,
+        ..provider()
+    };
+    let (resolution, _) = sign_in(
+        &p,
+        &github,
+        "s1",
+        &profile("1001", Some("a@example.com"), true),
+    )
+    .await;
+    assert!(
+        matches!(resolution, ExternalSignIn::Provisioned { .. }),
+        "{resolution:?}"
+    );
+    // Another provider with the same issuer namespace.
+    let other = ExternalProviderPolicy {
+        key: "github-enterprise".into(),
+        ..github.clone()
+    };
+    let (resolution, _) = sign_in(
+        &p,
+        &other,
+        "s2",
+        &profile("1001", Some("a@example.com"), true),
+    )
+    .await;
+    assert!(
+        matches!(
+            resolution,
+            ExternalSignIn::Rejected(ExternalRejection::IdentityProviderMismatch)
+        ),
+        "{resolution:?}"
+    );
+    let (resolution, _) = sign_in(
+        &p,
+        &github,
+        "s3",
+        &profile("1001", Some("a@example.com"), true),
+    )
+    .await;
+    assert!(
+        matches!(resolution, ExternalSignIn::SignedIn { .. }),
+        "{resolution:?}"
+    );
+}
+
+/// An address an unconfirmed account holds never reaches the product's
+/// unique constraint: the kernel finds the occupant and answers with an
+/// outcome.
+#[tokio::test]
+async fn an_address_held_by_an_unconfirmed_account_is_not_provisioned() {
+    let p = product().await;
+    p.add_account(1, "pending@example.com", false, true).await;
+    let automatic = ExternalProviderPolicy {
+        provisioning: AccountProvisioning::Automatic,
+        ..provider()
+    };
+    let (resolution, _) = sign_in(
+        &p,
+        &automatic,
+        "s1",
+        &profile("3001", Some("pending@example.com"), true),
+    )
+    .await;
+    assert!(
+        matches!(resolution, ExternalSignIn::VerificationRequired { .. }),
+        "{resolution:?}"
+    );
+    let resolution = confirm_by_mail(&p, &automatic, "s2", "3002", "pending@example.com").await;
+    assert!(
+        matches!(
+            resolution,
+            ExternalSignIn::Rejected(ExternalRejection::AddressPendingConfirmation)
+        ),
+        "{resolution:?}"
+    );
+    assert_eq!(p.account_count().await, 1);
+}
+
+#[test]
+fn allowed_domains_are_domains_in_one_form() {
+    assert!(AllowedDomains::only(["@corp.example"]).is_err());
+    let unicode = AllowedDomains::only(["b\u{fc}cher.example"]).unwrap();
+    let punycode = AllowedDomains::only(["XN--BCHER-KVA.example"]).unwrap();
+    assert_eq!(unicode, punycode);
+    assert!(unicode.allows(&addr("a@b\u{fc}cher.example")));
+    assert!(unicode.allows(&addr("a@xn--bcher-kva.example")));
+    assert!(!unicode.allows(&addr("a@other.example")));
+    assert!(AllowedDomains::any().allows(&addr("a@other.example")));
+}
+
+/// A refused completion rolls back only its own savepoint: the product's
+/// transaction keeps its work and can commit, and the link stays
+/// completable by the right account.
+#[tokio::test]
+async fn a_refused_completion_leaves_the_product_transaction_usable() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    p.add_account(2, "bob@example.com", true, true).await;
+    let auto = ExternalProviderPolicy {
+        verified_email_linking: VerifiedEmailLinking::OfferLink,
+        ..provider()
+    };
+    let (resolution, browser) = sign_in(
+        &p,
+        &auto,
+        "s1",
+        &profile("1001", Some("alice@example.com"), true),
+    )
+    .await;
+    let ExternalSignIn::LinkPending { pending, .. } = resolution else {
+        panic!("{resolution:?}");
+    };
+    let committed: Result<(), DbError> = with_transaction(&p.db, async |txn| {
+        use sea_orm::ConnectionTrait as _;
+        txn.execute_unprepared("UPDATE accounts SET sessions_revoked = 7 WHERE id = 2")
+            .await
+            .map_err(DbError::from)?;
+        let refused = p
+            .external
+            .complete_pending_link(txn, &auto, &pending, &browser, &2)
+            .await
+            .unwrap();
+        assert_eq!(refused, Err(ExternalRejection::LinkAccountMismatch));
+        Ok(())
+    })
+    .await;
+    committed.unwrap();
+    assert_eq!(
+        p.account(2).await.unwrap().3,
+        7,
+        "the product's write committed"
+    );
+    assert_eq!(complete(&p, &auto, &pending, &browser, 1).await, Ok(true));
 }

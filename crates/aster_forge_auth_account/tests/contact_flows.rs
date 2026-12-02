@@ -318,7 +318,7 @@ async fn reset_cooldowns_are_per_address_and_end_exactly_at_the_period() {
     let cooldowns: i64 =
         p.db.query_one_raw(Statement::from_string(
             DbBackend::Sqlite,
-            "SELECT COUNT(*) FROM verification_cooldowns",
+            "SELECT COUNT(*) FROM aster_forge_verification_cooldowns",
         ))
         .await
         .unwrap()
@@ -941,4 +941,39 @@ async fn a_resend_does_not_rebind_a_change_from_an_old_address() {
     );
     assert_eq!(p.flows.pending_email_change(&1).await.unwrap(), None);
     assert_eq!(p.mails().await.len(), 1, "no new link went out");
+}
+
+/// Checking a code costs the same port work for an unknown address as for a
+/// known one, and the check itself is keyed by the address either way.
+#[tokio::test]
+async fn code_checks_do_the_same_work_for_known_and_unknown_addresses() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    p.flows
+        .request_email_code(addr("alice@example.com"))
+        .run()
+        .await
+        .unwrap();
+    let code = p.last_secret("email_code").await;
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    let mut deltas = Vec::new();
+    for email in ["alice@example.com", "nobody@example.com"] {
+        let before = p.port_calls();
+        assert_eq!(
+            p.flows
+                .verify_email_code(&addr(email), wrong)
+                .await
+                .unwrap(),
+            None
+        );
+        deltas.push(p.port_calls() - before);
+    }
+    assert_eq!(deltas[0], deltas[1]);
+    assert_eq!(
+        p.flows
+            .verify_email_code(&addr("alice@example.com"), &code)
+            .await
+            .unwrap(),
+        Some(1)
+    );
 }

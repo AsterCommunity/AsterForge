@@ -295,9 +295,10 @@ impl<P: AccountPorts> AccountFlows<P> {
         db: DatabaseConnection,
         ports: P,
         hasher: PasswordHashRuntime,
+        store: VerificationStore,
         policy: AccountFlowPolicy,
     ) -> Self {
-        Self::with_clock(db, ports, hasher, policy, Utc::now)
+        Self::with_clock(db, ports, hasher, store, policy, Utc::now)
     }
 
     /// As [`new`](Self::new) with an injected clock, for tests.
@@ -306,6 +307,7 @@ impl<P: AccountPorts> AccountFlows<P> {
         db: DatabaseConnection,
         ports: P,
         hasher: PasswordHashRuntime,
+        store: VerificationStore,
         policy: AccountFlowPolicy,
         clock: impl Fn() -> DateTime<Utc> + Send + Sync + 'static,
     ) -> Self {
@@ -313,7 +315,7 @@ impl<P: AccountPorts> AccountFlows<P> {
             inner: Arc::new(Inner {
                 db,
                 ports,
-                store: VerificationStore::new(),
+                store,
                 hasher,
                 policy,
                 clock: Arc::new(clock),
@@ -462,7 +464,7 @@ impl<P: AccountPorts> AccountFlows<P> {
                             .issue_code(
                                 txn,
                                 EMAIL_CODE,
-                                &subject_of(&account.id)?,
+                                &email_code_subject(email)?,
                                 Some(&VerificationTarget::new(email.as_str())?),
                                 self.inner.policy.email_code,
                                 now,
@@ -954,6 +956,10 @@ impl<P: AccountPorts> AccountFlows<P> {
     /// account, wrong, expired, used or exhausted code). A miss spends one of
     /// the code's attempts and is committed.
     ///
+    /// The work is the same whatever the address: the account lookup and the
+    /// code check (keyed by the address, one read and one fenced write) both
+    /// run for every request, known address or not.
+    ///
     /// # Errors
     ///
     /// Returns a [`FlowError`].
@@ -965,37 +971,51 @@ impl<P: AccountPorts> AccountFlows<P> {
         transact(
             &self.inner.db,
             async |txn| {
-                let Some(account) = self
+                let account = self
                     .inner
                     .ports
                     .lock_account_by_email(txn, email)
                     .await
-                    .map_err(Abort::ports)?
-                else {
-                    return Ok(None);
-                };
+                    .map_err(Abort::ports)?;
                 // A miss spends an attempt and is committed; a match is
                 // consumed only when the account may sign in, otherwise rolled
                 // back so the code stays usable if the account recovers.
-                let Some(record) = self
+                let record = self
                     .inner
                     .store
-                    .consume_code(txn, EMAIL_CODE, &subject_of(&account.id)?, code, self.now())
-                    .await?
-                else {
-                    return Ok(None);
-                };
-                if sent_to(&record).as_ref() != Some(email)
-                    || !account.meets(Requirement::Confirmed, email)
-                {
-                    return Err(Abort::Rollback(None));
+                    .consume_code(
+                        txn,
+                        EMAIL_CODE,
+                        &email_code_subject(email)?,
+                        code,
+                        self.now(),
+                    )
+                    .await?;
+                match (account, record) {
+                    (_, None) => Ok(None),
+                    (Some(account), Some(record))
+                        if sent_to(&record).as_ref() == Some(email)
+                            && account.meets(Requirement::Confirmed, email) =>
+                    {
+                        Ok(Some(account.id))
+                    }
+                    (Some(_) | None, Some(_)) => Err(Abort::Rollback(None)),
                 }
-                Ok(Some(account.id))
             },
             |rejected| rejected,
         )
         .await
     }
+}
+
+/// The subject sign-in codes are issued to: the address, hashed so any
+/// address fits a subject. Codes belong to the address, so checking one
+/// costs the same whether an account has it or not.
+fn email_code_subject<E>(email: &NormalizedEmail) -> Result<VerificationSubject, FlowError<E>> {
+    Ok(VerificationSubject::new(format!(
+        "email:{}",
+        aster_forge_crypto::sha256_hex(email.as_str().as_bytes())
+    ))?)
 }
 
 /// Whether an email-change token was requested from `current`, the
