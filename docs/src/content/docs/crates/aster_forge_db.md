@@ -49,7 +49,7 @@ aster_forge_runtime_leases
   generation        fencing token：每次获得 +1，续约和释放不变
 ```
 
-这张表（`aster_forge_runtime_leases`）由 Forge 自己的迁移器 `aster_forge_db_migration::ForgeMigrator` 创建（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”），产品启动时经 `run_product_migrations` 先于自己的 migration 运行它，不复制列定义，也不调用建表 builder。
+这张表（`aster_forge_runtime_leases`）由它的 Forge 迁移集合 `aster_forge_db_migration::runtime_lease_migrations()`（领域 `com.astercosm.forge.runtime`）创建（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”），产品把它 extend 进 `ForgeMigrations`，启动时经 `run_product_migrations` 先于自己的 migration 运行，不复制列定义，也不调用建表 builder。
 
 - 采用之前用自己的 migration 建过旧表 `runtime_leases` 的产品：旧 migration 改用 `aster_forge_db_migration::legacy` 的冻结 builder，追加一条导入 migration；租约是短期状态，推荐 `LegacyImport::runtime_leases().discard(manager)`。
 - `RuntimeLeaseDbStore` 在第一次操作（或 `verify_schema()`）时检查表和它读写的每一列，每个 store（含其 clone）成功后只检查一次；缺失时返回 `RuntimeLeaseStoreError::SchemaOutdated(SchemaGap)`，按名称指出缺失的表或列（`SchemaGap::Table` / `SchemaGap::Columns`），不提 migration 条目名。检查失败不缓存，运行 migration 后无需重启即可通过。产品可以在启动时调用 `verify_schema()` 提前失败。
@@ -120,7 +120,7 @@ aster_forge_scheduled_tasks
   updated_at
 ```
 
-这张表（`aster_forge_scheduled_tasks`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `scheduled-task` feature，`ForgeMigrator` 的条目 `m20261202_000101_scheduled_tasks` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `scheduled_tasks` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
+这张表（`aster_forge_scheduled_tasks`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `scheduled-task` feature 并 extend `scheduled_task_migrations()`，条目 `com.astercosm.forge.tasks/m20261202_000101_scheduled_tasks` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `scheduled_tasks` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
 
 运行时接入：
 
@@ -166,7 +166,7 @@ aster_forge_system_config
   updated_by         optional actor user id
 ```
 
-这张表（`aster_forge_system_config`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `system-config` feature，`ForgeMigrator` 的条目 `m20261202_000104_system_config` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `system_config` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
+这张表（`aster_forge_system_config`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `system-config` feature 并 extend `system_config_migrations()`，条目 `com.astercosm.forge.config/m20261202_000104_system_config` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `system_config` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
 
 运行时接入：
 
@@ -295,7 +295,7 @@ aster_forge_audit_logs
   created_at
 ```
 
-这张表（`aster_forge_audit_logs`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `audit-log` feature，`ForgeMigrator` 的条目 `m20261202_000103_audit_logs` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `audit_logs` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
+这张表（`aster_forge_audit_logs`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `audit-log` feature 并 extend `audit_log_migrations()`，条目 `com.astercosm.forge.audit/m20261202_000103_audit_logs` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `audit_logs` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
 
 索引（全部由 Forge 条目创建）。时间、action、user 查询：
 
@@ -400,7 +400,7 @@ aster_forge_mail_outbox
   updated_at
 ```
 
-这张表（`aster_forge_mail_outbox`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `mail-outbox` feature，`ForgeMigrator` 的条目 `m20261202_000102_mail_outbox` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `mail_outbox` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
+这张表（`aster_forge_mail_outbox`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `mail-outbox` feature 并 extend `mail_outbox_migrations()`，条目 `com.astercosm.forge.mail/m20261202_000102_mail_outbox` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `mail_outbox` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
 
 `template_code` 当前按 64 字节建列。这个长度刻意比现有最长的
 `external_auth_email_verification` 更宽，避免新增共享模板名时为了一个 code 再做产品迁移。
@@ -1072,8 +1072,9 @@ store 离不开的输入（哈希密钥、registry）就是它的 `Config`，在
 
 - `ForgeReady` 只有一个构造函数 `schema::verify(&db, tables)`：它在 `db` 上查询 catalog，检查每张表的每一列，
   一次报出全部缺口，没有缺口才返回 `ForgeReady`（持有被校验的那个连接池和已校验的表），所以证明永远属于被检查的
-  那个池。同一张表的多个规格先合并，每张表只读一次 catalog，证明来自同一次观察。目前通过 schema preflight 拿到它；
-  迁移执行器改为返回 `ForgeReady` 之后（#186），跑迁移的产品直接从迁移步骤拿到它。
+  那个池。同一张表的多个规格先合并，每张表只读一次 catalog，证明来自同一次观察。跑迁移的产品从
+  `aster_forge_db_migration::run_product_migrations` 拿到它（迁移提交之后在 `db` 上校验）；不跑迁移的纯运行时
+  消费方用 schema preflight。
 - `S::connect(&ready)` 是同步的，不查询数据库：只在内存里检查 `S::tables()` 的每一列都在 `ready` 的已校验集合里，
   不在就返回 `StoreNotReady`，点名 store、它的领域和缺少的表或列（启动时就失败）。所以持有 store 就证明它的表检查过，
   store 的方法不再检查 schema，也没有“已验证”标志位。

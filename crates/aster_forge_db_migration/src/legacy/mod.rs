@@ -1,7 +1,7 @@
 //! Legacy (pre-`aster_forge_`) Forge table shapes and the helpers that move products off them.
 //!
-//! **Frozen.** Before Forge owned its tables in [`crate::ForgeMigrator`], products created them
-//! under unprefixed names (`runtime_leases`, `scheduled_tasks`, `mail_outbox`, `audit_logs`,
+//! **Frozen.** Before Forge owned its tables in its own migration sets
+//! ([`crate::ForgeMigrations`]), products created them under unprefixed names (`runtime_leases`, `scheduled_tasks`, `mail_outbox`, `audit_logs`,
 //! `system_config`) in their own migrations, with builders Forge exported. This module keeps
 //! those builders and names byte for byte (a test pins their SQL on every backend) for exactly
 //! two uses:

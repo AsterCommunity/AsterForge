@@ -37,6 +37,8 @@ pub async fn prepare_database_handles(
     }
     let mut db_handles = open.open().await?;
 
+    // TODO(RFC-0001): build the Forge stores from the returned `ForgeReady` once they are
+    // `ForgeStore`s.
     {{crate_name}}_migration::run(db_handles.writer())
         .await
         .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
