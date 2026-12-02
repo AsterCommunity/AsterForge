@@ -677,19 +677,18 @@ async fn forge_snapshot(db: &DatabaseConnection) -> Vec<Vec<Vec<Option<String>>>
 async fn stores_continue(db: &DatabaseConnection) {
     let now = Utc::now();
     let mail = MailOutboxDbStore::new(db.clone())
-        .create(MailOutboxCreate {
-            template_code: MailTemplateCode::LoginEmailCode,
-            to_address: "new@example.com".to_owned(),
-            to_name: None,
-            payload_json: StoredMailPayload::from("{}".to_owned()),
-            next_attempt_at: now,
+        .enqueue(MailOutboxCreate::new(
+            MailTemplateCode::LoginEmailCode,
+            "new@example.com".to_owned(),
+            None,
+            StoredMailPayload::from("{}".to_owned()),
             now,
-        })
+        ))
         .await
         .expect("new mail after the import");
-    assert!(mail.id > 9, "{}", mail.id);
+    assert!(mail.id() > 9, "{}", mail.id());
     AuditLogDbStore::new(db.clone())
-        .create(AuditLogCreate {
+        .record(AuditLogCreate {
             user_id: 0,
             action: "after.import".to_owned(),
             entity_type: "test".to_owned(),
@@ -699,6 +698,7 @@ async fn stores_continue(db: &DatabaseConnection) {
             ip_address: None,
             user_agent: None,
             created_at: now,
+            correlation_id: None,
         })
         .await
         .expect("new audit row after the import");
@@ -734,7 +734,7 @@ async fn audit_ids(db: &DatabaseConnection, table: &str) -> Vec<i64> {
 
 async fn new_audit_id(db: &DatabaseConnection) -> i64 {
     AuditLogDbStore::new(db.clone())
-        .create(AuditLogCreate {
+        .record(AuditLogCreate {
             user_id: 0,
             action: "after.import".to_owned(),
             entity_type: "test".to_owned(),
@@ -744,6 +744,7 @@ async fn new_audit_id(db: &DatabaseConnection) -> i64 {
             ip_address: None,
             user_agent: None,
             created_at: Utc::now(),
+            correlation_id: None,
         })
         .await
         .expect("new audit row after the import")
@@ -1019,9 +1020,11 @@ async fn interrupted_import_resumes(db: &DatabaseConnection) {
     ForgeMigrator::up(db, None).await.expect("forge tables");
     let manager = SchemaManager::new(db);
     let import = LegacyImport::audit_logs();
-    db.execute_unprepared(
-        "INSERT INTO aster_forge_audit_logs SELECT * FROM audit_logs WHERE id = 3",
-    )
+    // The legacy columns only: the Forge table has more (correlation_id stays NULL).
+    let columns = MOVED[2].columns.join(", ");
+    db.execute_unprepared(&format!(
+        "INSERT INTO aster_forge_audit_logs ({columns}) SELECT {columns} FROM audit_logs WHERE id = 3"
+    ))
     .await
     .expect("half copied");
     // An imported row must be identical: a different one under the same key is a conflict.

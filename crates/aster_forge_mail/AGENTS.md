@@ -26,7 +26,8 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ```bash
 cargo test -p aster_forge_mail
-cargo check -p aster_forge_mail --no-default-features
+cargo test -p aster_forge_mail --no-default-features --features native-tls --all-targets
+bash scripts/test-mail-features.sh   # a build without rustls/native-tls must fail on purpose
 cargo test -p aster_forge_mail --all-features
 cargo clippy -p aster_forge_mail --all-targets --all-features -- -D warnings
 ```

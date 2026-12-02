@@ -2,7 +2,8 @@
 //!
 //! This crate holds small, dependency-light helpers that do not belong to a single domain module:
 //! boolean-like string parsing, HTTP range/validator handling, checked numeric conversions, path
-//! rendering helpers, loopback host detection, UUID/token helpers, and RAII cleanup guards. The
+//! rendering helpers, loopback host detection, UUID/token helpers, correlation ids, and RAII cleanup
+//! guards. The
 //! shared error type is intentionally simple so callers can map it into richer product errors.
 #![cfg_attr(
     not(test),
@@ -19,6 +20,7 @@
 pub mod avatar;
 pub mod backoff;
 pub mod bool_like;
+pub mod correlation;
 pub mod fs;
 pub mod html;
 pub mod http_range;

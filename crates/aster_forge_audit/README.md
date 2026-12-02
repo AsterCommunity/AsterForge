@@ -26,7 +26,7 @@ aster_forge_audit = "=0.1.0-alpha.7"
 
 Default features: none.
 
-Available features: `database-container-tests`, `db-writer`, `db-writer-native-tls`, `mail-outbox-dependency`. The writer features include private recovery-file preservation.
+Available features: `csv-export`, `database-container-tests`, `db-writer`, `db-writer-native-tls`, `mail-outbox-dependency`. The writer features include private recovery-file preservation.
 
 ## Documentation
 

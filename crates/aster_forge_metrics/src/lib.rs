@@ -257,6 +257,12 @@ pub trait MetricsRecorder: DbMetricsRecorder + Send + Sync {
     ) {
     }
 
+    /// Records `count` mail outbox row transitions.
+    ///
+    /// `template` is the stable template code. Neither label carries a recipient address.
+    fn record_mail_outbox_event(&self, event: MailOutboxEvent, template: &'static str, count: u64) {
+    }
+
     /// Records a runtime configuration reload attempt.
     fn record_config_reload(
         &self,
@@ -306,6 +312,35 @@ pub trait MetricsRecorder: DbMetricsRecorder + Send + Sync {
         shutdown_token: CancellationToken,
     ) -> Option<Pin<Box<dyn Future<Output = ()> + Send + 'static>>> {
         None
+    }
+}
+
+/// A mail outbox row transition counted by [`MetricsRecorder::record_mail_outbox_event`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MailOutboxEvent {
+    /// A row was enqueued.
+    Enqueued,
+    /// A row was replaced by a newer row with the same supersede key.
+    Superseded,
+    /// A row was delivered and marked sent.
+    Sent,
+    /// A delivery failed and the row was scheduled for retry.
+    Retried,
+    /// A row exhausted its retries.
+    Failed,
+}
+
+impl MailOutboxEvent {
+    /// Stable metric label value.
+    #[must_use]
+    pub const fn as_label(self) -> &'static str {
+        match self {
+            Self::Enqueued => "enqueued",
+            Self::Superseded => "superseded",
+            Self::Sent => "sent",
+            Self::Retried => "retried",
+            Self::Failed => "failed",
+        }
     }
 }
 

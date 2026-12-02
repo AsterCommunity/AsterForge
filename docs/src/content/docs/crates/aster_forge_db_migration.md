@@ -96,8 +96,8 @@ run_product_migrations::<Migrator>(&db, &MigrationLockOptions::new("aster_produc
 | --- | --- | --- |
 | `m20261202_000100_runtime_leases` | 默认 | `aster_forge_runtime_leases`（含 `generation` fencing 列） |
 | `m20261202_000101_scheduled_tasks` | `scheduled-task` | `aster_forge_scheduled_tasks`；`idx_aster_forge_scheduled_tasks_namespace_name`（唯一）、`idx_aster_forge_scheduled_tasks_next_run` |
-| `m20261202_000102_mail_outbox` | `mail-outbox` | `aster_forge_mail_outbox`；`idx_aster_forge_mail_outbox_due`、`_processing`、`_sent_at` |
-| `m20261202_000103_audit_logs` | `audit-log` | `aster_forge_audit_logs`；`idx_aster_forge_audit_logs_created_at`、`_action`、`_user_id`、`_action_created_user`、`_created_id`、`_user_created_id`、`_action_created_id`、`_entity_type_created_id` |
+| `m20261202_000102_mail_outbox` | `mail-outbox` | `aster_forge_mail_outbox`（含 `supersede_key`、`correlation_id`、`claim_token`，MySQL 上 `utf8mb4_0900_bin`）；`idx_aster_forge_mail_outbox_due`、`_processing`、`_sent_at`、`_supersede` |
+| `m20261202_000103_audit_logs` | `audit-log` | `aster_forge_audit_logs`（含 `correlation_id`，MySQL 上 `utf8mb4_0900_bin`）；`idx_aster_forge_audit_logs_created_at`、`_action`、`_user_id`、`_action_created_user`、`_created_id`、`_user_created_id`、`_action_created_id`、`_entity_type_created_id`、`_correlation_created_id` |
 | `m20261202_000104_system_config` | `system-config` | `aster_forge_system_config`；`idx_aster_forge_system_config_key_unique`（唯一） |
 
 条目规则：
@@ -134,6 +134,18 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 4. **幂等**：
    - 完成后重跑，发现没有旧表（`NoLegacyTable`）；
    - 在复制和删除之间中断后重跑，发现行都已存在，只删表（`Imported { inserted: 0, already_present }`）。
+
+`mail_outbox` 的导入：
+
+- `pending`、`retry`、`sent`、`failed`、`superseded` 行原样导入；新列 `supersede_key`、`correlation_id`、`claim_token`
+  为 `NULL`（旧行不参与覆盖，没有 correlation id，也没有 claim）。
+- `processing` 行**丢弃**：停掉的旧实例正在发送它们，邮件是否已发出无从得知。用户重新申请即可（例如再点一次
+  “发送验证码”）。不提供保留它们的选项。
+- 核对用“源行数 − processing 行数”对比插入数；导入完成时以 info 级别记录 `inserted`、`already_present` 和丢弃的
+  `dropped` 行数。
+- 建议在维护窗口里升级：先停掉所有旧实例、等待在途邮件发完，再运行导入，丢弃的行就很少，release notes 会写明这一点。
+
+`audit_logs` 的导入原样搬运每一行，`correlation_id` 为 `NULL`。
 
 全新安装时，旧 migration 建出空表，导入什么也不搬，直接删掉它们。短期状态（租约、登录流程、待用 token）不导入：用 `discard(manager)` 只删除旧表。`runtime_leases` 推荐 discard。错误可直接 `?` 成 `DbErr`。
 

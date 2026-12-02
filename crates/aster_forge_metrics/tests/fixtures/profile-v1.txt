@@ -8,6 +8,7 @@ aster.config.reloads aster_config_reloads_total {operation} Counter
 aster.external.operation.duration aster_external_operation_duration_seconds s Histogram
 aster.external.operations aster_external_operations_total {operation} Counter
 aster.http.server.requests aster_http_server_requests_total {request} Counter
+aster.mail.outbox.events aster_mail_outbox_events_total {message} Counter
 aster.observability.failures aster_observability_failures_total {failure} ObservableCounter
 aster.process.heap aster_process_heap_bytes By Gauge
 aster.runtime.component.health.duration aster_runtime_component_health_duration_seconds s Histogram

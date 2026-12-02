@@ -11,8 +11,10 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `m20261202_000100_runtime_leases` (always) — `aster_forge_runtime_leases`.
 - `m20261202_000101_scheduled_tasks` (`scheduled-task`) — `aster_forge_scheduled_tasks`.
 - `m20261202_000102_mail_outbox` (`mail-outbox` / `mail-outbox-native-tls`) —
-  `aster_forge_mail_outbox`.
-- `m20261202_000103_audit_logs` (`audit-log`) — `aster_forge_audit_logs`.
+  `aster_forge_mail_outbox`, including the supersede key, correlation id and claim token
+  columns (#149, #158).
+- `m20261202_000103_audit_logs` (`audit-log`) — `aster_forge_audit_logs`, including the
+  indexed correlation id column (#158).
 - `m20261202_000104_system_config` (`system-config`) — `aster_forge_system_config`.
 
 Products adopting it add one import migration per legacy table (see
@@ -104,6 +106,107 @@ cutover: stop old instances before the new one migrates. (#139)
   longer be all digits, and SQLite FTS names may not start with a digit
   (MySQL full-text names still may). (#146)
 
+- **Delayed and superseding mail sends (breaking)** — `aster_forge_mail::MailSendPolicy`
+  (`IMMEDIATE` by default; `new(delay, MailSupersede::{Never, ReplaceUnsent})` or
+  `superseding(delay)`, both returning `MailSendDelayTooLong` above `MAIL_SEND_DELAY_MAX`, one
+  day) makes an outbox row due `delay` after enqueue and, in the enqueue transaction, moves every
+  older pending or retry row with the same `MailSupersedeKey` (SHA-256 of the template code and
+  the recipient normalized by `aster_forge_validation::email::normalize_email`) to the new
+  terminal status `MailOutboxStatus::Superseded`, clearing its payload. The new row is due at the
+  earlier of `now + delay` and the earliest replaced due time, so a burst of requests becomes due
+  at most `delay` after the first one. Concurrent enqueues that cannot see each other are
+  resolved by the dispatcher: the claim statement itself requires that no newer row with the key
+  exists, and a refused row is superseded instead. A processing row whose claim went stale is
+  superseded too when a newer row exists, so an outdated mail is not re-sent after the new one;
+  in-flight rows are never touched. Enqueue locks the replaced rows before inserting, the claim's
+  lock order, and a claim that hits a deadlock or lock timeout is skipped for the next pass.
+  Migration notes for products:
+  - Products use `aster_forge_mail_outbox` only through `MailOutboxDbStore` and `enqueue_mail_in`: the
+    entity, active model and `Model` are crate-private. `aster_forge_db::enqueue_mail_in(txn, ..)`
+    takes a `&DatabaseTransaction` (an autocommit connection no longer compiles) and, with
+    `MailOutboxDbStore::enqueue`, replaces `create_mail_outbox_row(db, ..)`. `dispatch_due`'s
+    `deliver` callback receives a `MailOutboxMessage` (id, template, recipient, payload, attempt
+    count, correlation id) instead of `mail_outbox::Model`, and `MailOutboxEnqueued` exposes
+    `id()`, `due_at()` and `superseded` instead of the row. `MailOutboxCreate` takes a `policy` and a
+    `correlation_id` instead of `next_attempt_at`.
+  - `MailOutboxDbStore::claim(id, now, stale_before)` replaces `try_claim`, reads the row's own
+    supersede key and returns `MailOutboxClaim<MailOutboxClaimFence>`.
+    `mark_sent` / `mark_retry` / `mark_failed` take that fence (row id plus a random
+    `claim_token` written by each claim), so a claim that went stale and was taken over cannot
+    overwrite the new owner's state, even when both claims share a timestamp.
+  - `dispatch_mail_outbox` is generic over the claim token: the claim callback returns
+    `MailOutboxClaim::{Claimed(token), Skipped, Superseded}` and the mark callbacks receive
+    `&token` instead of a row id.
+  - `MailOutboxDbStore::next_due_in(now, processing_stale_secs)` also reports when a processing
+    row goes stale; `delete_finished_before(before)` deletes sent, failed and superseded rows by
+    their terminal `updated_at`.
+  - `MailOutboxEnqueued` reports how many rows were superseded, for internal use only.
+    Per-address cooldowns are enforced by callers through the verification cooldown primitive,
+    not by the outbox.
+  - `MailOutboxDbStore::with_metrics` records `aster.mail.outbox.events{event, template}` right
+    after each transition through the new `MetricsRecorder::record_mail_outbox_event(MailOutboxEvent,
+    ..)`; labels never carry addresses.
+  - `MailOutboxDbStore::new` and `AuditLogDbStore::new` are no longer `const fn`. (#149)
+- **Audit log facade (breaking)** — products use `aster_forge_audit_logs` only through intention-level
+  functions: the entity, active model and `Model` are crate-private and reads return
+  `AuditLogEntry`. `record_audit_log(&DatabaseConnection, ..)` / `record_audit_log_in(&DatabaseTransaction, ..)`
+  and `record_audit_logs` / `record_audit_logs_in` replace `create_audit_log_row`,
+  `create_audit_log_requests` and `create_audit_log_rows`; `AuditLogDbStore::record` /
+  `record_many` replace `create` / `create_many_requests`, and `create_many(Vec<ActiveModel>)` and
+  `AuditLogCreate::into_active_model` are gone. Admin listings that paged with their own SeaORM
+  query use `find_audit_logs_page(db, &AuditLogFilters, AuditLogOrder, limit, offset)` (or
+  `AuditLogDbStore::find_page`), which returns `AuditLogPage { items, total }`. `AuditLogFilters`,
+  `AuditLogSort` and `AuditLogOrder` serve listings and exports alike.
+- **Request correlation ids for mail and audit entries (breaking)** —
+  `aster_forge_utils::correlation::CorrelationId` (1–64 bytes of `[A-Za-z0-9._:-]`, from
+  `generate()` or an opaque upstream id, never user data) links the records of one event chain.
+  Outbox rows store an optional correlation id, `MailOutboxDispatchContext::correlation_id` hands
+  it to the sent and failed audit hooks (it survives retries; a superseding row keeps its own),
+  and `AuditLogCreate::correlation_id` / `AuditLogQuery::correlation_id`
+  (`Option<&CorrelationId>`) / `AuditLogFilters::correlation_id` store and filter it on
+  `aster_forge_audit_logs`. No IP, user agent or actor is copied into the outbox or onto mail entries.
+  Products that build `AuditLogCreate`, `AuditLogQuery`, `DispatchStats` or
+  `MailOutboxDispatchContext` with struct literals add the new fields. (#158)
+- **Mail outbox and audit columns, schema checks and legacy mail import** —
+  `aster_forge_mail_outbox` gains `supersede_key`, `correlation_id`, `claim_token` and
+  `idx_aster_forge_mail_outbox_supersede`; `aster_forge_audit_logs` gains `correlation_id` and
+  `idx_aster_forge_audit_logs_correlation_created_id`. All are nullable `varchar` keys compared
+  byte for byte (`utf8mb4_0900_bin` on MySQL, so `req-A` and `req-a` are two ids), created by
+  the tables' own entries. The stores check every column they use once and fail with the new
+  `DbError::SchemaOutdated(SchemaGap)` (`is_schema_outdated()`; products matching `DbError`
+  exhaustively need one more arm); `MailOutboxDbStore::verify_schema`,
+  `AuditLogDbStore::verify_schema` and `verify_audit_log_schema` fail fast at startup, and
+  `AuditWriter::start` now runs that check and returns `AuditWriterStartError`.
+  `LegacyImport::mail_outbox()` imports pending, retry, sent, failed and superseded rows unchanged
+  (the new columns `NULL`) and drops `processing` rows, whose delivery a stopped instance left
+  unknown; the count check excludes them and the import logs how many it dropped (info). Users
+  whose mail was mid-send request it again. Upgrade in a maintenance window so few rows are in
+  flight. `LegacyImport::audit_logs()` imports every row with a `NULL` correlation id.
+- **Idle backoff for scheduled pollers and quieter outbox logs (breaking)** —
+  `ScheduledRuntimeTaskGroup::scheduled_with_idle_backoff` doubles the wait of a scheduled task
+  while its classified outcome is idle (up to an idle cap), returns to the base interval on
+  activity and waits `max(base, 5 s)` after a failure or panic; the wait is measured from the end
+  of the task body, read once per firing and also written as the catalog row's next due time.
+  `BackgroundTaskDispatchIteration::with_next_due_at` takes an absolute `tokio::time::Instant`
+  that lets an idle pass wake up for known future work (never below the base interval, no
+  jitter), also honoured by `run_dispatch_worker`; `BackgroundTaskDispatchBackoff::wait_from`
+  computes a wait from a given start. `DispatchStats` gains `superseded` and `next_due_at`, and
+  `DispatchStats::dispatch_iteration()` (feature `runtime-component`) classifies a pass. The
+  outbox dispatcher no longer logs an empty poll, replaces its per-row debug lines with one
+  summary per active pass and keeps per-row warnings and errors. (#100)
+- **Streaming, formula-safe audit CSV export** — `aster_forge_audit`'s new `csv-export` feature
+  adds `csv_export::AuditCsvExport`: a schema check, a snapshot-bounded keyset scan
+  (`aster_forge_db::audit_log_export_snapshot` / `find_audit_log_export_page` with
+  `AuditLogFilters` and `AuditLogOrder`) run inside one read snapshot transaction
+  (`aster_forge_db::transaction::begin_read_snapshot`), so a row with a smaller id committed after
+  the export started never appears, a row limit checked before any byte is produced, and one
+  encoded chunk per page. Cells are typed (`AuditCsvCell`), so every text cell
+  is formula-neutralized (`=`, `+`, `-`, `@`, tab, CR, LF and their full-width forms get a `'`
+  prefix, also after leading whitespace) and quoted when it contains a comma, semicolon, tab,
+  quote or line break; integers and RFC 3339 timestamps bypass it. `AuditCsvColumn`
+  fixes the base header names, `AuditCsvBaseRows` redacts detail JSON keys by a product
+  predicate (invalid JSON is omitted), and products add columns and labels through
+  `AuditCsvRows`. An optional UTF-8 byte order mark is available. (#143)
 - **Structured system config errors (breaking)** — `system_config` store
   failures that products map to API errors are now `DbError::SystemConfig`
   carrying a `SystemConfigError` (`KeyNotFound`, `SystemKeyDeletionForbidden`,
@@ -444,6 +547,12 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Fixed
 
+- **`aster_forge_mail` requires a TLS backend** — building it with neither `rustls` nor
+  `native-tls` now stops with a `compile_error!` naming both features instead of unresolved
+  `lettre` imports. `aster_forge_db` drops the internal `mail-outbox-core` feature, which enabled
+  the mail crate without a backend; `mail-outbox` and `mail-outbox-native-tls` select one. The
+  full feature matrix runs every mail feature with each backend and checks the backend-less
+  build fails on purpose (`scripts/test-mail-features.sh`, also in the per-crate job). (#163)
 - **Stable Clippy with all features** — `assert_is_empty` in middleware,
   metrics and audit tests, the needless `async` on the OTLP exporter's
   `export` (now a ready future: the blocking send already runs on the

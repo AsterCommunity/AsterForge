@@ -204,6 +204,16 @@ async fn shared_events_preserve_counts_units_and_pending_is_an_absolute_gauge() 
     let (provider, recorder) = setup();
     recorder.record_auth_event("login", "ok", "password");
     recorder.record_application_event("config", "updated", "ok");
+    recorder.record_mail_outbox_event(
+        aster_forge_metrics::MailOutboxEvent::Superseded,
+        "password_reset",
+        2,
+    );
+    recorder.record_mail_outbox_event(
+        aster_forge_metrics::MailOutboxEvent::Superseded,
+        "password_reset",
+        1,
+    );
     recorder.record_config_reload("api", "reloaded", "ok", 3, 0.125);
     recorder.record_config_reload("api", "reloaded", "ok", 2, 0.25);
     recorder.record_config_mutation("api", "upsert", "ok", 4);
@@ -234,6 +244,11 @@ async fn shared_events_preserve_counts_units_and_pending_is_an_absolute_gauge() 
                 ("status", "ok"),
             ],
             1.0,
+        ),
+        (
+            "aster_mail_outbox_events_total",
+            vec![("event", "superseded"), ("template", "password_reset")],
+            3.0,
         ),
         (
             "aster_config_reloads_total",

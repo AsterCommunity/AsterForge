@@ -30,6 +30,7 @@ runtime-component = [
 ]
 
 [dependencies]
+aster_forge_crypto = { workspace = true, features = ["sha256"] }
 aster_forge_runtime = { workspace = true, optional = true }
 aster_forge_tasks = { workspace = true, optional = true }
 aster_forge_utils = { workspace = true }
@@ -38,6 +39,7 @@ async-trait.workspace = true
 lettre.workspace = true
 sea-orm = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
+thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
 utoipa = { workspace = true, optional = true }

@@ -3,8 +3,9 @@
 //! This crate intentionally does not own product templates, recipients, audit
 //! records, user context, SMTP configuration keys, or database entities. It only
 //! provides small mechanics that recur around mail outbox dispatch: dispatch
-//! counters, retry delay selection, error truncation, and best-effort retry when
-//! persisting a successful SMTP delivery. It also provides a product-neutral
+//! counters, retry delay selection, error truncation, best-effort retry when
+//! persisting a successful SMTP delivery, delayed and superseding send policies,
+//! and request correlation ids carried to the dispatch audit hooks. It also provides a product-neutral
 //! template registry and placeholder rendering helpers for services that own
 //! their own template codes and payloads.
 #![cfg_attr(
@@ -19,12 +20,21 @@
     )
 )]
 
+// The SMTP transport needs a TLS backend; a build without one would only fail later with
+// unresolved `lettre` items. Mail always talks to a real SMTP server, so a backend is required
+// rather than silently compiling a transport that cannot use TLS (#163).
+#[cfg(not(any(feature = "rustls", feature = "native-tls")))]
+compile_error!(
+    "aster_forge_mail needs a TLS backend: enable the `rustls` (default) or `native-tls` feature"
+);
+
 #[cfg(feature = "runtime-component")]
 mod component;
 pub mod config;
 pub mod message;
 pub mod outbox;
 pub mod sender;
+pub mod supersede;
 pub mod template;
 
 /// Stable component name used for mail outbox lifecycle handling.
@@ -42,15 +52,19 @@ pub use config::{
 };
 pub use message::{MailMessage, MailRecipient};
 pub use outbox::{
-    DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats,
-    MailOutboxDeliveryFailureDecision, MailOutboxDispatchConfig, MailOutboxDispatchContext,
-    MailOutboxDispatchRow, MailOutboxRetryPolicy, MailOutboxStatus, MailTemplateCode,
-    StoredMailPayload, dispatch_mail_outbox, drain_mail_outbox, retry_mark_sent, truncate_error,
+    DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats, MAIL_SEND_DELAY_MAX,
+    MailOutboxClaim, MailOutboxDeliveryFailureDecision, MailOutboxDispatchConfig,
+    MailOutboxDispatchContext, MailOutboxDispatchRow, MailOutboxRetryPolicy, MailOutboxStatus,
+    MailSendDelayTooLong, MailSendPolicy, MailSupersede, MailTemplateCode, StoredMailPayload,
+    dispatch_mail_outbox, drain_mail_outbox, retry_mark_sent, truncate_error,
 };
 pub use sender::{
     DEFAULT_SMTP_SEND_TIMEOUT_SECS, MailDeliveryError, MailSendResult, MailSender,
     MemoryMailSender, SmtpMailSender, memory_sender, memory_sender_ref, send_rendered_with,
     smtp_sender,
+};
+pub use supersede::{
+    MAIL_SUPERSEDE_KEY_LEN, MAIL_SUPERSEDE_PURPOSE_MAX_LEN, MailSupersedeKey, MailSupersedeKeyError,
 };
 pub use template::{
     MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateDefinition, MailTemplateRegistrar,

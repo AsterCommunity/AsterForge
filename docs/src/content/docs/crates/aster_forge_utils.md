@@ -119,6 +119,20 @@ Spotlight/Finder 或文件监听器在删除过程中短暂写入目录的情况
 
 唯一 UUID 生成流程通过 `UniqueUuidAttempt` 把“候选冲突”和“成功结果”表达出来。产品侧决定冲突如何查询数据库。
 
+### correlation
+
+主要 API：
+
+- `CorrelationId::generate()`（UUID v4）
+- `CorrelationId::parse(value)`
+- `CorrelationIdError::{Empty, TooLong, InvalidCharacter}`
+- `CORRELATION_ID_MAX_LEN`（64）
+
+`CorrelationId` 是把一条事件链上不同时间写入的记录连起来的不透明 id，例如请求侧审计条目、它入队的邮件，以及
+邮件投递后写的审计条目。合法值为 1–64 字节的 `[A-Za-z0-9._:-]`，所以能直接进索引列和日志，在 CSV 里也不需要
+引号转义；但它仍可能以 `-` 开头，导出到电子表格时照常经过公式中和。格式校验不提供隐私保证：调用方必须使用
+不含个人数据的不透明标识符（例如生成的 id），不要复用手机号、邮箱之类的值。产品可以生成新的 id，也可以复用符合字母表的现有 request id；`parse` 不做 trim 或大小写折叠。
+
 ### http_range
 
 主要 API：

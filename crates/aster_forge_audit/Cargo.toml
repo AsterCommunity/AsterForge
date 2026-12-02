@@ -14,30 +14,53 @@ publish = true
 
 [package.metadata.docs.rs]
 # rustls writer only; `database-container-tests` is test-only.
-features = ["db-writer", "mail-outbox-dependency"]
+features = ["csv-export", "db-writer", "mail-outbox-dependency"]
 
 [features]
 default = []
-db-writer-core = ["dep:aster_forge_db", "dep:sea-orm"]
+db-writer-core = ["dep:aster_forge_db", "dep:aster_forge_utils", "dep:sea-orm", "dep:thiserror"]
 db-writer = ["db-writer-core", "dep:serde", "dep:serde_json", "dep:rustix", "dep:uuid", "aster_forge_db/rustls", "sea-orm/runtime-tokio-rustls"]
 db-writer-native-tls = ["db-writer-core", "dep:serde", "dep:serde_json", "dep:rustix", "dep:uuid", "sea-orm/runtime-tokio-native-tls", "aster_forge_db/native-tls"]
 database-container-tests = ["db-writer"]
 mail-outbox-dependency = ["dep:aster_forge_mail", "aster_forge_mail/rustls"]
+# Streaming, formula-safe CSV export over the shared audit log query layer. Products combine it
+# with `db-writer` or `db-writer-native-tls`, which select the database runtime and TLS stack.
+csv-export = [
+    "db-writer-core",
+    "dep:async-trait",
+    "dep:chrono",
+    "dep:serde_json",
+    "dep:thiserror",
+    "dep:tracing",
+]
 
 [dependencies]
 aster_forge_db = { workspace = true, default-features = false, features = ["audit-log"], optional = true }
 aster_forge_mail = { workspace = true, optional = true }
 aster_forge_runtime = { workspace = true }
+aster_forge_utils = { workspace = true, optional = true }
+async-trait = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true, features = ["std"] }
 sea-orm = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["sync", "time"] }
+tracing = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
+# Tests create `aster_forge_audit_logs` with the real Forge entry, as products do.
+aster_forge_db_migration = { path = "../aster_forge_db_migration", default-features = false, features = ["audit-log"] }
 aster_forge_test = { workspace = true, features = ["postgres"] }
+sea-orm-migration.workspace = true
 chrono.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[[test]]
+name = "csv_export_backends"
+path = "tests/csv_export_backends.rs"
+required-features = ["database-container-tests", "csv-export"]
 
 [lints]
 workspace = true

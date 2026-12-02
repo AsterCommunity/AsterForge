@@ -39,11 +39,14 @@ tracing.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
+# `test-support` exposes the entities' create statements to the schema-equals-entity test.
+aster_forge_db = { workspace = true, features = ["runtime-lease", "test-support"] }
 aster_forge_config.workspace = true
 aster_forge_mail = { workspace = true, features = ["rustls"] }
 aster_forge_runtime.workspace = true
 aster_forge_tasks.workspace = true
-aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
+aster_forge_utils.workspace = true
+aster_forge_test = { workspace = true, features = ["logs", "mysql", "postgres"] }
 chrono = { workspace = true, features = ["clock"] }
 tokio = { workspace = true, features = ["sync"] }
 
@@ -60,6 +63,16 @@ required-features = ["audit-log", "mail-outbox", "scheduled-task", "system-confi
 name = "forge_schema"
 path = "tests/forge_schema.rs"
 required-features = ["audit-log", "mail-outbox", "scheduled-task", "system-config"]
+
+[[test]]
+name = "mail_audit_backends"
+path = "tests/mail_audit_backends.rs"
+required-features = ["audit-log", "mail-outbox"]
+
+[[test]]
+name = "legacy_mail_import"
+path = "tests/legacy_mail_import.rs"
+required-features = ["mail-outbox"]
 
 [[test]]
 name = "coordination_containers"

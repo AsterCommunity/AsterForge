@@ -4,7 +4,7 @@ title: "aster_forge_mail"
 
 > API 参考：[docs.rs/aster_forge_mail](https://docs.rs/aster_forge_mail)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-SMTP 默认使用 rustls。产品可在关闭默认 features 后选择 `native-tls`；两条路径都由 lettre 显式启用，Forge 不在运行时切换 TLS。
+SMTP 默认使用 rustls。产品可在关闭默认 features 后选择 `native-tls`；两条路径都由 lettre 显式启用，Forge 不在运行时切换 TLS 实现。两者至少开启一个：既没有 `rustls` 也没有 `native-tls` 时 crate 以 `compile_error!` 拒绝构建，因为 SMTP transport 需要一个 TLS 实现才能编译。feature 只选 TLS 实现，不决定连接是否加密：是否使用 TLS 由运行时配置 `MailRuntimeSettings::encryption_enabled` 决定（SMTP sender 据此选择 TLS 或明文传输）。`aster_forge_db` 的 `mail-outbox` / `mail-outbox-native-tls` 各自选定一个后端。
 
 `aster_forge_mail` 提供产品无关的邮件基础机械层。它拥有 Aster 产品共享的邮件状态、模板 code 和投递控制流，但不拥有 SMTP 配置 key、产品模板 payload、用户上下文、审计记录或数据库实体。
 
@@ -178,6 +178,9 @@ fn map_mail_delivery_error(error: aster_forge_mail::MailDeliveryError) -> AsterE
 - `MailOutboxDispatchRow`
 - `MailOutboxRetryPolicy`
 - `MailOutboxDeliveryFailureDecision`
+- `MailOutboxClaim`
+- `MailSendPolicy`、`MAIL_SEND_DELAY_MAX`
+- `MailSupersedeKey`（模块 `aster_forge_mail::supersede`）
 - `dispatch_mail_outbox(config, callbacks...)`
 - `drain_mail_outbox(config, dispatch)`
 - `DEFAULT_ERROR_MAX_LEN`
@@ -202,10 +205,61 @@ let mut total = DispatchStats::default();
 total.merge(DispatchStats {
     claimed: 1,
     sent: 1,
-    retried: 0,
-    failed: 0,
+    ..DispatchStats::default()
 });
 ```
+
+`superseded` 统计 dispatcher 在 claim 前发现同 key 下已有更新行而改成 `superseded` 的行。`next_due_at` 是本轮之后
+最早一条 pending/retry 行到期、或 processing 行过期的绝对时间（`tokio::time::Instant`，`MailOutboxDbStore::dispatch_due`
+会填），`merge` 取后一轮的值；
+它是提示而不是已完成的工作，`is_empty()` 不看它。开启 `runtime-component` 时 `stats.dispatch_iteration()` 把一轮
+结果转换成 `aster_forge_tasks::BackgroundTaskDispatchIteration`：有工作为 active，否则为 idle 并带上
+`next_due_at`，直接交给 `ScheduledRuntimeTaskGroup::scheduled_with_idle_backoff`：
+
+```rust
+runtime.scheduled_with_idle_backoff(
+    SystemRuntimeTaskKind::MailOutboxDispatch,
+    mail_dispatch_base_interval,     // 例如 30 s
+    mail_dispatch_idle_max_interval, // 例如 300 s
+    None,
+    run_mail_outbox_dispatch,        // 返回产品 outcome，内部保存 DispatchStats
+    |outcome| outcome.mail_stats().map_or_else(
+        BackgroundTaskDispatchIteration::failed,
+        DispatchStats::dispatch_iteration,
+    ),
+);
+```
+
+空闲时等待按 base 翻倍直到 idle 上限，有活立即回到 base，失败等 `max(base, 5 s)`；有延迟发送的行在排队时，
+等待缩短到它的到期时间（不低于 base）。跨实例入队唤醒（#99）不在这里：入队行要等调度器下一次醒来，所以 idle
+上限决定了空闲后第一封邮件的最坏延迟。
+
+### 延迟与覆盖发送
+
+`MailSendPolicy` 描述一封邮件相对同目的、同收件人其他邮件的调度方式：
+
+- `MailSendPolicy::IMMEDIATE`（默认）：立即到期，不覆盖，与旧行为一致。
+- `MailSendPolicy::superseding(delay)`：行在 `delay` 后到期（这是最早可发送时间，实际发送还取决于 dispatcher
+  轮询）；入队时把同一 `MailSupersedeKey` 下尚未被 claim 的 pending/retry 行改成 `superseded`。新行到期时间取
+  `now + delay` 和被覆盖行最早到期时间中的较早者，所以一串请求的到期时间最多比第一次请求晚 `delay`。
+- `MailSendPolicy::new(delay, MailSupersede::{Never, ReplaceUnsent})`：只延迟不覆盖，或显式选择覆盖。
+
+`delay` 上限 `MAIL_SEND_DELAY_MAX`（1 天）由构造函数保证：超限返回 `MailSendDelayTooLong`，超限的策略无法构造。
+
+`MailSupersedeKey::new(purpose, recipient)` 是 `purpose`（outbox 里固定用模板 code）和规范化收件人的 SHA-256 hex
+（64 字符）。收件人规范化就是 `aster_forge_validation::email::normalize_email`（trim、ASCII 小写、轻量格式校验），
+与产品和 verification cooldown 使用同一个函数，所以大小写和首尾空白不同的地址视为同一收件人；控制字符会被拒绝。
+purpose 带长度前缀参与哈希，不同 `(purpose, recipient)` 不会通过挪动字节撞 key。`Debug` 不打印 key 的任何部分：
+知道 purpose 的人可以对候选地址求哈希再比对。
+
+覆盖只针对已入队但未发送的邮件；按地址的发送频率限制（cooldown）不在 outbox 里实现，由调用方在入队前通过
+verification cooldown 原语判定，匿名流程无论结果都返回同一响应。
+
+### Correlation id
+
+`MailOutboxDispatchContext::correlation_id` 是入队时传入的 `aster_forge_utils::correlation::CorrelationId`。它只用来
+把 outbox 投递后写的邮件审计条目和触发它的请求侧审计条目连起来；outbox 不保存 IP、UA 或 actor。重试时保持不变；
+被覆盖时，存活的新行带它自己的 id。`MailOutboxDispatchRow::correlation_id()` 默认返回 `None`，自定义 row 实现可覆盖。
 
 `MailOutboxRetryPolicy` 描述产品无关的重试决策。产品代码传入“本次投递后的 attempt count”和原始错误，Forge 返回一个明确的 `MailOutboxDeliveryFailureDecision`：
 
@@ -240,13 +294,18 @@ Forge 只决定“永久失败还是重试”和“错误字符串如何截断�
 
 `dispatch_mail_outbox` 把 outbox 的控制流收进 Forge：
 
-- 拉取可 claim 的 rows；
-- 对每行按 `id` 执行 claim；
+- 拉取可 claim 的 rows（一行也没有时直接返回，不记任何日志）；
+- 对每行执行 claim，claim 回调返回 `MailOutboxClaim::{Claimed(token), Skipped, Superseded}`，`token` 是存储层的 claim
+  凭证（`MailOutboxDbStore` 用 `MailOutboxClaimFence`），原样传给 mark sent/retry/failed 回调；
 - 成功 claim 后把 row move 给产品传入的 deliver；
 - deliver 成功后用 `retry_mark_sent` 尽力标记 sent；
 - deliver 失败后按 `MailOutboxRetryPolicy` 决定 retry / failed，并按 `id` 标记状态；
 - 调用产品传入的 audit callback，callback 收到轻量 `MailOutboxDispatchContext`；
 - 返回统一的 `DispatchStats`。
+
+日志密度遵循「有活动才记」：空轮询零输出；有行的一轮只在结束时打一条 debug 汇总（listed、skipped、claimed、sent、
+retried、failed、superseded，不含地址）；投递失败、永久失败、`mark_sent` 0 行和 `mark_sent` 重试耗尽仍逐行
+warn/error。`drain_mail_outbox` 自己不打日志，每一轮有活动的 pass 各有一条汇总。
 
 如果产品使用 `aster_forge_db` 的共享 `aster_forge_mail_outbox` 表，优先调用
 `MailOutboxDbStore::dispatch_due(...)`，不要直接拼这些 callback。直接接入
@@ -255,10 +314,11 @@ Forge 只决定“永久失败还是重试”和“错误字符串如何截断�
 模板渲染、audit 写入和产品错误类型。
 dispatcher 不会 clone 完整 row；它只会在 deliver 前捕获 `id`、attempt、template code、收件人地址和可选收件人名称，避免复制可能较大的 payload JSON。
 
-产品的 row model 只需要实现最小 metadata trait：
+自定义 persistence 的 row 类型只需要实现最小 metadata trait（`aster_forge_db` 的 `MailOutboxMessage` 已实现；
+用共享表的产品从 `dispatch_due` 的 `deliver` 回调拿到的就是它，表的 entity 和行结构是 crate 私有的）：
 
 ```rust
-impl aster_forge_mail::MailOutboxDispatchRow for mail_outbox::Model {
+impl aster_forge_mail::MailOutboxDispatchRow for MyOutboxRow {
     fn id(&self) -> i64 { self.id }
     fn attempt_count(&self) -> i32 { self.attempt_count }
     fn template_code(&self) -> &str { self.template_code.as_str() }
@@ -330,6 +390,27 @@ let updated = retry_mark_sent(
 ```
 
 产品回调负责时间戳、repository 调用、错误类型、事务和日志上下文。Forge 只负责重试循环和延迟调度。
+
+#### 投递语义：至少一次，重复窗口有界
+
+outbox 是至少一次投递。SMTP 接受邮件之后、`sent` 状态持久化之前的任何中断都会造成重复，有两种情况：
+
+- `DEFAULT_MARK_SENT_RETRY_DELAYS_MS`（0、100、500、2000、5000 ms，约 7.6 秒）里每一次 `mark_sent` 都失败。行保持
+  `processing`，dispatcher 记一条 `CRITICAL` error。
+- 进程在 SMTP 接受后、`mark_sent` 成功前退出（崩溃、被杀、部署重启）。这种情况没有任何日志。
+
+两种情况下行都保持 `processing`，直到 `processing_stale_secs` 过后才被当作崩溃的 claim 重新领取并再次投递（同 key
+下已有更新行时改为 `superseded`，不再投递）。"SMTP 已接受"
+与"进程在发送前崩溃"只能靠一次持久写入区分，而这里失败的正是那次写入，所以 Forge 不尝试区分，也不会主动重发。
+
+把窗口压到最小：
+
+- `processing_stale_secs` 要大于 SMTP 发送超时（`DEFAULT_SMTP_SEND_TIMEOUT_SECS`，15 秒）加上 `mark_sent` 重试预算，
+  否则仍在正常投递的行会被别的 dispatcher 提前接管。Aster 产品使用 60 秒。
+- 接管带 fence：`MailOutboxDbStore` 的 `mark_sent` / `mark_retry` / `mark_failed` 只更新仍属于本次 claim 的行
+  （每次 claim 写入的随机 `claim_token`），过期 claim 的迟到结果不会改写新 owner 的状态。
+- 运维看到上面的 `CRITICAL` 日志时，对应 `mail_outbox_id` 在过期后可能被再投递一次；进程退出导致的重复没有日志
+  可查。
 
 ## Message Model
 
@@ -498,6 +579,9 @@ Forge 测试覆盖：
 - 投递失败 decision 分类；
 - UTF-8 安全截断；
 - `retry_mark_sent` 的重试成功和最终失败行为。
+- `MailSupersedeKey` 的规范化变体、purpose/收件人隔离、长度边界和非法地址；
+- `MailSendPolicy` 延迟上限边界；
+- 空轮询零日志、一轮一条汇总、drain 一条汇总（`tests/outbox_logging.rs`）。
 - 模板 registry 的变量组生成；
 - placeholder 渲染、HTML escape 和 text fallback。
 

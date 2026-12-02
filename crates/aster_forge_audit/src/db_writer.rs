@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aster_forge_db::{AuditLogCreate, DbError, create_audit_log_requests};
+use aster_forge_db::{AuditLogCreate, DbError, record_audit_logs_in};
 use aster_forge_runtime::{
     BufferFlushError, BufferStopReport, BufferedBatchConfig, BufferedWriterEvent,
     BufferedWriterSnapshot, BufferedWriterState, ManagedBatchWriter, OverflowPolicy,
@@ -140,7 +140,20 @@ impl Default for AuditLogBufferConfig {
 /// A failed or interrupted write remains available through `unconfirmed`; never replay an unknown
 /// commit without reconciling it first. Stop/join this writer before closing the database.
 pub struct AuditWriter {
+    db: DatabaseConnection,
     writer: ManagedBatchWriter<AuditLogCreate, DbError>,
+}
+
+/// Why [`AuditWriter::start`] refused to start.
+#[derive(Debug, thiserror::Error)]
+pub enum AuditWriterStartError {
+    /// `audit_logs` lacks a Forge migration ([`DbError::SchemaOutdated`]) or the catalog check
+    /// failed. Starting anyway would move every flushed record into the recovery file.
+    #[error("audit log schema check failed: {0}")]
+    Schema(#[source] DbError),
+    /// The writer is already started, draining or stopped.
+    #[error("audit writer cannot start from {0:?}")]
+    State(BufferedWriterState),
 }
 
 impl AuditWriter {
@@ -164,6 +177,7 @@ impl AuditWriter {
         overflow: OverflowPolicy,
         events: Option<mpsc::Sender<BufferedWriterEvent>>,
     ) -> Self {
+        let writer_db = db.clone();
         let writer = ManagedBatchWriter::new(
             BufferedBatchConfig::new(
                 config.queue_capacity,
@@ -186,7 +200,7 @@ impl AuditWriter {
                         &retry,
                         move |txn| {
                             let requests = requests.clone();
-                            Box::pin(async move { create_audit_log_requests(txn, requests).await })
+                            Box::pin(async move { record_audit_logs_in(txn, requests).await })
                         },
                         DbError::is_retryable,
                     )
@@ -195,15 +209,26 @@ impl AuditWriter {
                 }
             },
         );
-        Self { writer }
+        Self {
+            db: writer_db,
+            writer,
+        }
     }
 
-    /// Starts the owned worker exactly once; normally called by the runtime component.
+    /// Verifies the `audit_logs` schema, then starts the owned worker exactly once; normally
+    /// called by the runtime component.
     ///
     /// # Errors
-    /// Returns the current state when already started, draining, or stopped.
-    pub async fn start(&self) -> Result<(), BufferedWriterState> {
-        self.writer.start().await
+    /// Returns [`AuditWriterStartError::Schema`] when a Forge migration has not run, and
+    /// [`AuditWriterStartError::State`] when already started, draining, or stopped.
+    pub async fn start(&self) -> Result<(), AuditWriterStartError> {
+        aster_forge_db::verify_audit_log_schema(&self.db)
+            .await
+            .map_err(AuditWriterStartError::Schema)?;
+        self.writer
+            .start()
+            .await
+            .map_err(AuditWriterStartError::State)
     }
     /// Admits an audit record. `Queued` acknowledges memory only; `DirectPersisted` acknowledges
     /// just this overflow record. A cancelled direct waiter does not revoke accepted admission.
@@ -293,6 +318,8 @@ struct AuditRecoveryRecord {
     ip_address: Option<String>,
     user_agent: Option<String>,
     created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    correlation_id: Option<String>,
 }
 
 #[cfg(any(feature = "db-writer", feature = "db-writer-native-tls"))]
@@ -308,6 +335,9 @@ impl From<AuditLogCreate> for AuditRecoveryRecord {
             ip_address: record.ip_address,
             user_agent: record.user_agent,
             created_at: record.created_at.to_rfc3339(),
+            correlation_id: record
+                .correlation_id
+                .map(aster_forge_utils::correlation::CorrelationId::into_string),
         }
     }
 }
@@ -429,12 +459,7 @@ pub fn audit_writer_component(
                 StartupPhaseFailurePolicy::Required,
                 move || {
                     let writer = startup_writer.clone();
-                    async move {
-                        writer
-                            .start()
-                            .await
-                            .map_err(|state| format!("audit writer cannot start from {state:?}"))
-                    }
+                    async move { writer.start().await.map_err(|error| error.to_string()) }
                 },
             )
             .shutdown(AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE, None, move || {
@@ -581,6 +606,7 @@ mod tests {
             ip_address: Some(format!("192.0.2.1-{}", "z".repeat(200))),
             user_agent: Some(format!("agent-{}", "w".repeat(2000))),
             created_at: chrono::Utc::now(),
+            correlation_id: None,
         };
         for _ in 0..4 {
             let error = super::AuditRecordError::Invalid(
@@ -620,6 +646,7 @@ mod tests {
             ip_address: Some("192.0.2.1".to_owned()),
             user_agent: None,
             created_at: chrono::Utc::now(),
+            correlation_id: None,
         };
         for rejection in [
             aster_forge_runtime::RecordError::NotRunning(record.clone()),

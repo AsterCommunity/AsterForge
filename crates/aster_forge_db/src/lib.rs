@@ -45,11 +45,14 @@ pub mod transaction;
 
 #[cfg(feature = "audit-log")]
 pub use audit_log::{
-    AuditLogCreate, AuditLogCursorSlice, AuditLogDbStore, AuditLogQuery,
-    count_audit_logs_created_between, count_audit_logs_created_between_with_actions,
-    count_distinct_audit_log_users_created_between_with_actions, create_audit_log_requests,
-    create_audit_log_row, create_audit_log_rows, delete_audit_logs_before,
-    find_audit_logs_with_filters_cursor,
+    AuditLogCreate, AuditLogCursorSlice, AuditLogDbStore, AuditLogEntry, AuditLogExportSnapshot,
+    AuditLogFilters, AuditLogOrder, AuditLogPage, AuditLogQuery, AuditLogSort,
+    audit_log_export_snapshot, count_audit_logs_created_between,
+    count_audit_logs_created_between_with_actions,
+    count_distinct_audit_log_users_created_between_with_actions, delete_audit_logs_before,
+    find_audit_log_export_page, find_audit_logs_page, find_audit_logs_with_filters_cursor,
+    record_audit_log, record_audit_log_in, record_audit_logs, record_audit_logs_in,
+    verify_audit_log_schema,
 };
 #[cfg(feature = "runtime-component")]
 pub use component::{
@@ -63,7 +66,10 @@ pub use connection::{
     connect_reader_for_writer_with_metrics, connect_with_metrics,
 };
 #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
-pub use mail_outbox::{MailOutboxCreate, MailOutboxDbStore, create_mail_outbox_row};
+pub use mail_outbox::{
+    MailOutboxClaimFence, MailOutboxCreate, MailOutboxDbStore, MailOutboxEnqueued,
+    MailOutboxMessage, enqueue_mail_in,
+};
 #[cfg(feature = "runtime-lease")]
 pub use runtime_lease::{
     RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError, check_runtime_lease_fence,
@@ -279,6 +285,12 @@ pub enum DbError {
     /// these failures used before they were structured.
     #[error("non-retryable error: {0}")]
     SystemConfig(SystemConfigError),
+    /// A Forge-owned table lacks part of the schema the store needs: the table, or a column
+    /// the store reads or writes. Run the Forge migrations
+    /// (`aster_forge_db_migration::run_product_migrations`) first. Stores never fall back to an
+    /// older schema. Not retryable: the condition persists until the migrations run.
+    #[error("schema is missing {0}; run the Forge migrations first")]
+    SchemaOutdated(SchemaGap),
 }
 
 impl DbError {
@@ -333,6 +345,12 @@ impl DbError {
             Self::SystemConfig(error) => Some(error),
             _ => None,
         }
+    }
+
+    /// Returns whether the error reports a missing Forge migration.
+    #[must_use]
+    pub const fn is_schema_outdated(&self) -> bool {
+        matches!(self, Self::SchemaOutdated { .. })
     }
 
     /// Returns whether this error came from a commit with an unknown final outcome.

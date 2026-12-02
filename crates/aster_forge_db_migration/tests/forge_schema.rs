@@ -78,6 +78,11 @@ fn declared_indexes(table: &str) -> Vec<(&'static str, bool, Vec<&'static str>)>
                 vec![mail::STATUS, mail::PROCESSING_STARTED_AT, mail::CREATED_AT],
             ),
             (mail::SENT_AT_INDEX, false, vec![mail::SENT_AT]),
+            (
+                mail::SUPERSEDE_INDEX,
+                false,
+                vec![mail::SUPERSEDE_KEY, mail::ID],
+            ),
         ],
         schema::audit_logs::TABLE => vec![
             (audit::CREATED_AT_INDEX, false, vec![audit::CREATED_AT]),
@@ -108,6 +113,11 @@ fn declared_indexes(table: &str) -> Vec<(&'static str, bool, Vec<&'static str>)>
                 false,
                 vec![audit::ENTITY_TYPE, audit::CREATED_AT, audit::ID],
             ),
+            (
+                audit::CORRELATION_CREATED_ID_INDEX,
+                false,
+                vec![audit::CORRELATION_ID, audit::CREATED_AT, audit::ID],
+            ),
         ],
         schema::system_config::TABLE => vec![(
             schema::system_config::KEY_UNIQUE_INDEX,
@@ -132,11 +142,11 @@ fn entity_tables(backend: DatabaseBackend) -> Vec<(&'static str, TableCreateStat
         ),
         (
             schema::mail_outbox::TABLE,
-            schema_builder.create_table_from_entity(aster_forge_db::mail_outbox::Entity),
+            aster_forge_db::mail_outbox::entity_create_statement(backend),
         ),
         (
             schema::audit_logs::TABLE,
-            schema_builder.create_table_from_entity(aster_forge_db::audit_log::Entity),
+            aster_forge_db::audit_log::entity_create_statement(backend),
         ),
         (
             schema::system_config::TABLE,
@@ -581,58 +591,125 @@ async fn round_trip_scheduled_tasks(db: &DatabaseConnection) {
 }
 
 async fn round_trip_mail_outbox(db: &DatabaseConnection) {
-    use aster_forge_db::mail_outbox;
+    use aster_forge_db::MailOutboxMessage;
+    use aster_forge_mail::{MailOutboxClaim, MailSendPolicy, MailSupersede};
+    use aster_forge_utils::correlation::CorrelationId;
 
-    // Mail outbox: maximum lengths, a long payload.
-    let mail = MailOutboxDbStore::new(db.clone())
-        .create(MailOutboxCreate {
-            template_code: MailTemplateCode::LoginEmailCode,
-            to_address: format!("{}@example.com", long("a", 255 - "@example.com".len())),
-            to_name: Some(long("Name ", 255)),
-            payload_json: StoredMailPayload::from(format!(
-                "{{\"text\":\"{}\"}}",
-                long("p", 60_000)
-            )),
-            next_attempt_at: at_micros(90, 1),
-            now: at_micros(0, 2),
-        })
-        .await
-        .expect("mail");
-    let read = mail_outbox::Entity::find_by_id(mail.id)
-        .one(db)
-        .await
-        .expect("read mail")
+    // Mail outbox: maximum lengths, a long payload, a microsecond due time and a correlation id,
+    // read back through the dispatcher's own listing. A 255-byte address is longer than a valid
+    // superseding recipient (254), so the supersede key round trip uses a second recipient.
+    let store = MailOutboxDbStore::new(db.clone());
+    let now = at_micros(0, 2);
+    let correlation = CorrelationId::parse(&long("Req-", 64)).expect("correlation id");
+    let request = MailOutboxCreate::new(
+        MailTemplateCode::LoginEmailCode,
+        format!("{}@example.com", long("a", 255 - "@example.com".len())),
+        Some(long("Name ", 255)),
+        StoredMailPayload::from(format!("{{\"text\":\"{}\"}}", long("p", 60_000))),
+        now,
+    )
+    .with_policy(
+        MailSendPolicy::new(
+            std::time::Duration::from_micros(90_000_001),
+            MailSupersede::Never,
+        )
+        .expect("delay within the cap"),
+    )
+    .with_correlation_id(Some(correlation.clone()));
+    let enqueued = store.enqueue(request.clone()).await.expect("mail");
+    assert_eq!(enqueued.due_at(), at_micros(90, 3));
+    let due = at_micros(91, 0);
+    let listed = store.list_claimable(due, due, 10).await.expect("list mail");
+    let read: &MailOutboxMessage = listed
+        .iter()
+        .find(|message| message.id == enqueued.id())
         .expect("mail row");
-    assert_eq!(read, mail);
-    assert_eq!(read.next_attempt_at, at_micros(90, 1));
+    assert_eq!(read.template_code, request.template_code);
+    assert_eq!(read.to_address, request.to_address);
     assert_eq!(read.to_address.len(), 255);
+    assert_eq!(read.to_name, request.to_name);
+    assert_eq!(read.payload_json, request.payload_json);
+    assert_eq!(read.attempt_count, 0);
+    assert_eq!(read.correlation_id.as_ref(), Some(&correlation));
+    // The claim writes a 36-byte token; its fence finishes the row only with that token.
+    let MailOutboxClaim::Claimed(fence) =
+        store.claim(enqueued.id(), due, due).await.expect("claim")
+    else {
+        panic!("the listed row is claimable");
+    };
+    assert_eq!(fence.token().len(), 36);
+    assert!(store.mark_sent(&fence, due).await.expect("mark sent"));
+
+    // The supersede key is stored and matched: a newer mail to the same recipient (in another
+    // spelling) replaces the older unsent one.
+    let superseding = |to: &str| {
+        MailOutboxCreate::new(
+            MailTemplateCode::LoginEmailCode,
+            to.to_owned(),
+            None,
+            StoredMailPayload::from("{}".to_owned()),
+            now,
+        )
+        .with_policy(MailSendPolicy::superseding(std::time::Duration::ZERO).expect("no delay"))
+    };
+    store
+        .enqueue(superseding("Key@Example.com"))
+        .await
+        .expect("older");
+    let newer = store
+        .enqueue(superseding("key@example.com"))
+        .await
+        .expect("newer");
+    assert_eq!(newer.superseded, 1);
 }
 
 async fn round_trip_audit_logs(db: &DatabaseConnection) {
-    use aster_forge_db::audit_log;
+    use aster_forge_db::{AuditLogFilters, AuditLogOrder};
+    use aster_forge_utils::correlation::CorrelationId;
 
-    // Audit logs: every optional field, maximum lengths, extreme ids.
-    let audit = AuditLogDbStore::new(db.clone())
-        .create(AuditLogCreate {
-            user_id: i64::MAX,
-            action: long("action.", 64),
-            entity_type: long("entity", 64),
-            entity_id: Some(i64::MIN),
-            entity_name: Some(long("Entity ", 255)),
-            details: Some(format!("{{\"d\":\"{}\"}}", long("d", 10_000))),
-            ip_address: Some(long("2001:db8::", 128)),
-            user_agent: Some(long("Agent/", 512)),
-            created_at: at_micros(120, 500_001),
-        })
-        .await
-        .expect("audit");
-    let read = audit_log::Entity::find_by_id(audit.id)
-        .one(db)
-        .await
-        .expect("read audit")
-        .expect("audit row");
-    assert_eq!(read, audit);
-    assert_eq!(read.created_at, at_micros(120, 500_001));
+    // Audit logs: every optional field, maximum lengths, extreme ids, and correlation ids that
+    // differ only in case (binary comparison on every backend).
+    let store = AuditLogDbStore::new(db.clone());
+    let upper = CorrelationId::parse(&long("Req-", 64)).expect("correlation id");
+    let lower =
+        CorrelationId::parse(&long("Req-", 64).to_ascii_lowercase()).expect("correlation id");
+    let mut written = Vec::new();
+    for (micros, correlation) in [(500_001, &upper), (500_002, &lower)] {
+        written.push(
+            store
+                .record(AuditLogCreate {
+                    user_id: i64::MAX,
+                    action: long("action.", 64),
+                    entity_type: long("entity", 64),
+                    entity_id: Some(i64::MIN),
+                    entity_name: Some(long("Entity ", 255)),
+                    details: Some(format!("{{\"d\":\"{}\"}}", long("d", 10_000))),
+                    ip_address: Some(long("2001:db8::", 128)),
+                    user_agent: Some(long("Agent/", 512)),
+                    created_at: at_micros(120, micros),
+                    correlation_id: Some(correlation.clone()),
+                })
+                .await
+                .expect("audit"),
+        );
+    }
+    for (entry, correlation) in written.iter().zip([&upper, &lower]) {
+        let page = store
+            .find_page(
+                &AuditLogFilters {
+                    correlation_id: Some(correlation.clone()),
+                    ..AuditLogFilters::default()
+                },
+                AuditLogOrder::default(),
+                10,
+                0,
+            )
+            .await
+            .expect("read audit");
+        assert_eq!(page.total, 1, "case-distinct correlation ids are distinct");
+        assert_eq!(&page.items[0], entry);
+    }
+    assert_eq!(written[0].created_at, at_micros(120, 500_001));
 }
 
 async fn round_trip_system_config(db: &DatabaseConnection) {

@@ -591,15 +591,21 @@ name = "aster_forge_audit"
 version = "0.1.0-alpha.7"
 dependencies = [
  "aster_forge_db",
+ "aster_forge_db_migration",
  "aster_forge_mail",
  "aster_forge_runtime",
  "aster_forge_test",
+ "aster_forge_utils",
+ "async-trait",
  "chrono",
  "rustix",
  "sea-orm",
+ "sea-orm-migration",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -775,6 +781,7 @@ dependencies = [
  "aster_forge_runtime",
  "aster_forge_tasks",
  "aster_forge_test",
+ "aster_forge_utils",
  "chrono",
  "sea-orm-migration",
  "thiserror 2.0.21",
@@ -873,6 +880,7 @@ dependencies = [
 name = "aster_forge_mail"
 version = "0.1.0-alpha.5"
 dependencies = [
+ "aster_forge_crypto",
  "aster_forge_runtime",
  "aster_forge_tasks",
  "aster_forge_test",
@@ -882,6 +890,7 @@ dependencies = [
  "lettre",
  "sea-orm",
  "serde",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "utoipa",

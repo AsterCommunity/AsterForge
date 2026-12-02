@@ -544,7 +544,24 @@ config
 
 group 在每次获得 lease 时重建，闭包捕获的 fence 总是属于同一次获得的 worker。`runtime.shutdown_token()` 在失去 lease、deadline 到达或 shutdown 时取消，长任务可以捕获它提前退出。取消是协作式的：runner 在 claim 前后检查 token；claim 返回时 token 已取消则不启动任务体，并用 `release_scheduled_task_claim` 按 claim 的所有权谓词释放它（保留 `next_run_at`），下一个 leader 立刻可以执行这次 firing，已被他人接管的 claim 不会被清掉。取消与任务准入并非严格互斥，任务体应自己观察 `runtime.shutdown_token()`。
 
-`runtime.singleton_worker(...)` 只用于确实需要全局单 owner 的常驻维护。普通持久化任务消费者必须独立启动，不能放进这个组，否则扩副本仍然只有一个进程消费。`runtime.scheduled(...)` 适合 mail outbox dispatch、audit cleanup、health check 这类固定周期任务。
+`runtime.singleton_worker(...)` 只用于确实需要全局单 owner 的常驻维护。普通持久化任务消费者必须独立启动，不能放进这个组，否则扩副本仍然只有一个进程消费。`runtime.scheduled(...)` 适合 audit cleanup、health check 这类固定周期任务；mail outbox dispatch 这类大部分时间空转的轮询用 `runtime.scheduled_with_idle_backoff(...)`。
+
+### 空闲退避的 scheduled task
+
+`runtime.scheduled_with_idle_backoff(name, base_interval_fn, idle_max_interval_fn, jitter_cap, task_fn, activity)`
+给低频工作的轮询器（例如 mail outbox dispatch）用。`activity(&outcome)` 把每次 firing 的产品 outcome 分类成
+`BackgroundTaskDispatchIteration`：
+
+- active：下一次在 base 间隔后；
+- idle：连续空闲时等待按 base 翻倍，直到 idle 上限；
+- failed（或任务体 panic）：等待 `max(base, 5 s)`；
+- idle 且带 `with_next_due_at(Some(instant))`：等待缩短到该绝对时间（`tokio::time::Instant`），但不低于 base，只影响
+  这一次等待，也不叠加 jitter。提示是绝对时间，任务体或 recorder 里花掉的时间不会把它往后推。
+
+语义与 `run_dispatch_worker` 的 backoff 相同（复用 `BackgroundTaskDispatchBackoff`，`wait_from(start, base, max)` 从给定
+起点计算）。空闲退避的等待从任务体结束时算起；`runtime.scheduled(...)` 的固定间隔在记录结果后读取配置。每次 firing
+的间隔只读取一次，同一个值既写进 catalog 行的 `next_run_at` 也用于本地 sleep，接管 lease 的 standby 会沿用这个节奏。
+`BackgroundTaskDispatchIteration::with_next_due_at` 同样被 `run_dispatch_worker` 识别。该原语只降低空转，不提供跨实例唤醒（#99），idle 上限就是空闲后第一件新工作的最坏延迟。
 
 `run_scheduled_periodic_task` 是低阶 primitive，只有在产品已经自己管理 runtime lease 和 `BackgroundTasks` group 时才应该直接用。常规产品入口不要手写 owner id、lease supervisor、scheduled task registrar 这类 glue。
 

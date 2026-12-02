@@ -5,7 +5,7 @@ use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
 use super::ForgeTableEntry;
-use super::ddl::{index, timestamp};
+use super::ddl::{binary_key, index, timestamp};
 
 pub(super) const NAME: &str = "m20261202_000102_mail_outbox";
 
@@ -64,6 +64,9 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .col(ColumnDef::new(Alias::new(names::LAST_ERROR)).text().null())
         .col(timestamp(backend, names::CREATED_AT).not_null())
         .col(timestamp(backend, names::UPDATED_AT).not_null())
+        .col(binary_key(backend, names::SUPERSEDE_KEY, 64).null())
+        .col(binary_key(backend, names::CORRELATION_ID, 64).null())
+        .col(binary_key(backend, names::CLAIM_TOKEN, 36).null())
         .to_owned()
 }
 
@@ -92,6 +95,14 @@ fn indexes() -> Vec<(&'static str, IndexCreateStatement)> {
         (
             names::SENT_AT_INDEX,
             index(names::SENT_AT_INDEX, names::TABLE, &[names::SENT_AT]),
+        ),
+        (
+            names::SUPERSEDE_INDEX,
+            index(
+                names::SUPERSEDE_INDEX,
+                names::TABLE,
+                &[names::SUPERSEDE_KEY, names::ID],
+            ),
         ),
     ]
 }

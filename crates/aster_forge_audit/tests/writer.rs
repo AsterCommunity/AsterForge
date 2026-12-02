@@ -2,10 +2,10 @@
 #![cfg(feature = "db-writer")]
 
 use aster_forge_audit::*;
-use aster_forge_db::{AuditLogCreate, audit_log};
+use aster_forge_db::AuditLogCreate;
 use aster_forge_runtime::*;
 use chrono::Utc;
-use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, PaginatorTrait};
+use sea_orm::{ConnectionTrait, DatabaseConnection};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -21,21 +21,28 @@ fn request(id: i64) -> AuditLogCreate {
         ip_address: None,
         user_agent: None,
         created_at: Utc::now(),
+        correlation_id: None,
     }
 }
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
 async fn count(db: &DatabaseConnection) -> u64 {
-    audit_log::Entity::find().count(db).await.unwrap()
+    let row = db
+        .query_one_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            "SELECT COUNT(*) FROM aster_forge_audit_logs",
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    u64::try_from(row.try_get_by_index::<i64>(0).unwrap()).unwrap()
 }
 async fn schema(db: &DatabaseConnection) {
-    db.execute(
-        &sea_orm::Schema::new(db.get_database_backend())
-            .create_table_from_entity(audit_log::Entity),
-    )
-    .await
-    .unwrap();
+    use sea_orm_migration::MigratorTrait;
+    aster_forge_db_migration::ForgeMigrator::up(db, None)
+        .await
+        .unwrap();
 }
 async fn sqlite() -> DatabaseConnection {
     let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
@@ -79,7 +86,10 @@ async fn persistence_contract(db: &DatabaseConnection) {
     let (one, two) = tokio::join!(writer.stop(deadline()), writer.stop(deadline()));
     assert_eq!((one.snapshot.persisted, two.snapshot.persisted), (4, 4));
     assert_eq!(writer.unconfirmed(), []);
-    assert_eq!(writer.start().await, Err(BufferedWriterState::Stopped));
+    assert!(matches!(
+        writer.start().await,
+        Err(AuditWriterStartError::State(BufferedWriterState::Stopped))
+    ));
 }
 
 #[tokio::test]
@@ -739,8 +749,13 @@ async fn recovery_file_preserves_unconfirmed_records_without_replay() {
     use aster_forge_test::temp::TestTempDir;
 
     let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
+    schema(&db).await;
     let writer = writer(&db, 4, 1, Duration::from_secs(30));
     writer.start().await.unwrap();
+    // The table disappears after the start check, so every write fails.
+    db.execute_unprepared("DROP TABLE aster_forge_audit_logs")
+        .await
+        .unwrap();
     writer.record(request(991)).await.unwrap();
     let report = writer.stop(deadline()).await;
     assert_eq!(report.snapshot.queued, 1);
@@ -798,7 +813,12 @@ async fn recovery_requires_stopped_writer_and_finish_never_hides_incomplete_drai
         std::io::ErrorKind::InvalidInput
     );
     assert!(!directory.exists());
+    schema(&db).await;
     writer.start().await.unwrap();
+    // The table disappears after the start check, so the write fails and stays unconfirmed.
+    db.execute_unprepared("DROP TABLE aster_forge_audit_logs")
+        .await
+        .unwrap();
     writer.record(request(992)).await.unwrap();
     let error = finish_audit(
         Err::<(), _>(std::io::Error::other("original service failure")),
@@ -858,8 +878,13 @@ async fn empty_recovery_preserves_service_result_without_creating_storage() {
 #[tokio::test]
 async fn unsupported_recovery_platform_fails_closed() {
     let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
+    schema(&db).await;
     let writer = writer(&db, 4, 1, Duration::from_secs(30));
     writer.start().await.unwrap();
+    // The table disappears after the start check, so the write stays unconfirmed.
+    db.execute_unprepared("DROP TABLE aster_forge_audit_logs")
+        .await
+        .unwrap();
     writer.record(request(993)).await.unwrap();
     writer.stop(deadline()).await;
     let root = aster_forge_test::temp::TestTempDir::new("audit-unsupported");
@@ -869,4 +894,28 @@ async fn unsupported_recovery_platform_fails_closed() {
         std::io::ErrorKind::Unsupported
     );
     assert!(!path.exists());
+}
+
+/// The writer checks the audit table's schema before it starts, so a missing Forge migration
+/// fails startup instead of sending every flushed record to the recovery file.
+#[tokio::test]
+async fn start_refuses_a_schema_without_the_forge_columns() {
+    let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
+    schema(&db).await;
+    // A table that lacks a column the store writes, like one from before that column existed.
+    db.execute_unprepared("DROP INDEX idx_aster_forge_audit_logs_correlation_created_id")
+        .await
+        .unwrap();
+    db.execute_unprepared("ALTER TABLE aster_forge_audit_logs DROP COLUMN correlation_id")
+        .await
+        .unwrap();
+    let writer = writer(&db, 4, 1, Duration::from_secs(30));
+    match writer.start().await {
+        Err(AuditWriterStartError::Schema(error)) => {
+            assert!(error.is_schema_outdated(), "{error}");
+            assert!(error.to_string().contains("correlation_id"), "{error}");
+        }
+        other => panic!("start must refuse the old schema: {other:?}"),
+    }
+    assert_eq!(writer.snapshot().state, BufferedWriterState::Created);
 }

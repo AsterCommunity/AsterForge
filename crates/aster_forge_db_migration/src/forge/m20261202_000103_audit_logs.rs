@@ -5,7 +5,7 @@ use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
 use super::ForgeTableEntry;
-use super::ddl::{index, timestamp};
+use super::ddl::{binary_key, index, timestamp};
 
 pub(super) const NAME: &str = "m20261202_000103_audit_logs";
 
@@ -65,6 +65,7 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .null(),
         )
         .col(timestamp(backend, names::CREATED_AT).not_null())
+        .col(binary_key(backend, names::CORRELATION_ID, 64).null())
         .to_owned()
 }
 
@@ -121,6 +122,14 @@ fn indexes() -> Vec<(&'static str, IndexCreateStatement)> {
                 names::ENTITY_TYPE_CREATED_ID_INDEX,
                 table,
                 &[names::ENTITY_TYPE, names::CREATED_AT, names::ID],
+            ),
+        ),
+        (
+            names::CORRELATION_CREATED_ID_INDEX,
+            index(
+                names::CORRELATION_CREATED_ID_INDEX,
+                table,
+                &[names::CORRELATION_ID, names::CREATED_AT, names::ID],
             ),
         ),
     ]

@@ -43,6 +43,14 @@ outbox drain 之后执行，显式启用 `mail-outbox-dependency`。启用后调
 aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", features = ["db-writer", "mail-outbox-dependency"] }
 ```
 
+需要流式 CSV 导出时启用 `csv-export`，并与 `db-writer`（或 `db-writer-native-tls`）一起使用，后者选择数据库运行时和
+TLS 栈：
+
+```toml
+[dependencies]
+aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", features = ["db-writer", "csv-export"] }
+```
+
 产品 migration、查询和统计仍直接配合 `aster_forge_db`：
 
 ```toml
@@ -133,17 +141,22 @@ aster_forge_audit_logs
   ip_address    varchar(128) null
   user_agent    varchar(512) null
   created_at    timestamp / datetime(6)
+  correlation_id varchar(64) null, binary (utf8mb4_0900_bin on MySQL)
 ```
 
 表和全部索引由 Forge 自己的迁移器创建：产品启用 `aster_forge_db_migration` 的 `audit-log` feature，启动时调用 `run_product_migrations`，不复制列定义，也不在产品 migration 里建表。采用之前建过旧表 `audit_logs` 的产品用一条导入 migration（`aster_forge_db_migration::legacy::LegacyImport::audit_logs()`）把数据搬过来，见 `aster_forge_db_migration` 文档。
 
-运行时写入和通用查询可以走 `AuditLogDbStore` 或函数式 helper：
+`correlation_id` 把一条事件链上不同时间写入的条目连起来（例如请求密码重置的条目和 outbox 之后写的"发送邮件"
+条目），只是一个索引过的键，不复制请求侧的 IP、UA 或 actor。
+
+运行时写入和通用查询走 `AuditLogDbStore` 或 `aster_forge_db` 的意图级函数（`record_audit_log` /
+`record_audit_log_in` 等），产品不碰审计表的 entity 或 SQL：
 
 ```rust
 let store = aster_forge_db::AuditLogDbStore::new(writer_db.clone());
 
 store
-    .create(aster_forge_db::AuditLogCreate {
+    .record(aster_forge_db::AuditLogCreate {
         user_id: ctx.user_id,
         action: action.as_str().to_string(),
         entity_type: entity_type.as_str().to_string(),
@@ -153,11 +166,61 @@ store
         ip_address: ctx.ip_address.clone(),
         user_agent: ctx.user_agent.clone(),
         created_at: chrono::Utc::now(),
+        correlation_id: ctx.correlation_id.clone(),
     })
     .await?;
 ```
 
-批量写入优先用 `create_many_requests(...)` 或 `create_audit_log_requests(...)`，不要在产品侧重复维护通用 active model builder。
+批量写入用 `record_many(...)` 或 `record_audit_logs(...)` / `record_audit_logs_in(txn, ...)`。
+
+### CSV export
+
+模块：`aster_forge_audit::csv_export`（feature `csv-export`）。
+
+Forge 负责容易在两份拷贝之间悄悄跑偏的机制，产品负责 HTTP route、权限、文件名、导出哪些列、产品自有列、
+表头文案和 i18n：
+
+- **一致的快照与排序**：`AuditCsvExport::prepare(db, AuditLogFilters, AuditLogOrder, rows, options)`
+  先检查 schema，再开一个只读快照事务（`aster_forge_db::transaction::begin_read_snapshot`），snapshot（最大匹配 id
+  和行数）和每一页都在这个事务里读，所以导出开始后提交的行（包括 id 更小、提交较晚的行）都不会混入，`streamed()`
+  等于 `total()`。快照事务占用一条连接，直到导出结束或 `AuditCsvExport` 被 drop；排序键
+  见 `aster_forge_db::AuditLogSort`，每个键后都接同方向的 `id`，分页是 keyset，从不使用 `OFFSET`。
+- **行数上限在产出任何字节前检查**：`options.max_rows` 超出时返回 `AuditCsvExportError::RowLimitExceeded { total, max_rows }`，
+  上限本身是允许的（`total == max_rows` 通过）。产品自行映射成 HTTP 状态码。
+- **流式**：`next_chunk()` 先返回表头（可选 UTF-8 BOM），之后每个数据库页一块，结束返回 `None`；内存上限是一页
+  （`batch_size`，默认 500，上限 10000）。产品用 `futures::stream::try_unfold` 之类接到响应 body。
+- **单元格类型保证公式安全**：每个单元格是 `AuditCsvCell::{Empty, Text, Integer, Timestamp}`。`Text` 在编码时一律经过
+  `neutralize_csv_formula`：以 `=`、`+`、`-`、`@`、制表符、回车、换行或其全角形式 `＝＋－＠` 开头的值前面加 `'`；
+  产品列忘不掉这一步。只有整数和时间戳（RFC 3339 UTC 毫秒，`Z` 结尾）绕过它。
+- **RFC 4180 引号**：含 `,`、`"`、CR、LF 的字段加引号，`"` 双写；记录以 `\n` 结尾。
+- **详情脱敏**：`AuditCsvBaseRows::new(columns, is_sensitive)` 解析 details JSON 并递归删除 `is_sensitive(key)` 为真的
+  键；无法解析的 JSON 整个省略（不导出原文），日志只记行 id。`redact_json_keys`、`parse_redacted_details` 也单独公开。
+
+稳定列契约：`AuditCsvColumn` 的表头名固定为 `id, created_at, actor_user_id, action, entity_type, entity_id,
+entity_name, detail, ip_address, user_agent, correlation_id`（`AUDIT_CSV_BASE_COLUMNS` 为默认顺序）。需要产品列时
+实现 `AuditCsvRows`：`headers()` 返回列标签（可本地化），`rows(batch)` 按页返回记录，可以在这里按页批量加载
+用户名等上下文，并用 `AuditCsvColumn::cell(row)` / `AuditCsvBaseRows::cell` 复用基础列。记录数或单元格数与表头不一致
+时导出返回 `RowCountMismatch` / `ColumnMismatch`，而不是写出错位的 CSV。
+
+```rust
+let rows = aster_forge_audit::csv_export::AuditCsvBaseRows::new(
+    aster_forge_audit::csv_export::AUDIT_CSV_BASE_COLUMNS,
+    product_is_sensitive_detail_key,
+);
+audit_writer.flush(deadline).await?; // 先把缓冲的审计写进去
+let export = AuditCsvExport::prepare(
+    writer_db.clone(),
+    filters,
+    AuditLogOrder { sort: AuditLogSort::CreatedAt, order: SortOrder::Desc },
+    rows,
+    AuditCsvExportOptions { max_rows: Some(100_000), ..AuditCsvExportOptions::default() },
+)
+.await?;
+let total = export.total();
+let body = futures::stream::try_unfold(export, |mut export| async move {
+    Ok::<_, AuditCsvExportError<_>>(export.next_chunk().await?.map(|chunk| (Bytes::from(chunk), export)))
+});
+```
 
 ### Buffered writer
 
@@ -230,6 +293,10 @@ let report = writer.stop(tokio::time::Instant::now() + Duration::from_secs(5)).a
 let remaining = report.snapshot.queued + report.snapshot.direct_pending;
 ```
 
+`start()` 先检查 `aster_forge_audit_logs` 的 schema（每一列，包括 `correlation_id`），缺表或缺列时返回
+`AuditWriterStartError::Schema(DbError::SchemaOutdated(..))` 并且不启动 worker；重复启动返回
+`AuditWriterStartError::State(..)`。
+
 stop 停止 admission，等待已接受写入直到 deadline 或不可继续的失败，再取消并 join worker。
 超时时返回未确认记录数和原始错误，runtime phase 同时说明 worker 已 join、数据库可进入
 后续关闭阶段。部分失败时继续 drain 另一条正常 lane；重复、并发 stop 安全。取消 direct
@@ -266,7 +333,7 @@ callback；慢 consumer、panic 或关闭 channel 不影响审计持久化，丢
 | `record_audit_log` | `writer.record(request)`，显式处理 admission/error |
 | `flush_global_audit_log_manager` | `writer.flush(deadline)` |
 | `shutdown_global_audit_log_manager` / `cancel` | `writer.stop(deadline)` 并检查 remaining/failure |
-| `write_audit_log_direct` | `aster_forge_db::create_audit_log_row(&connection_or_transaction, request)`，传播错误 |
+| `write_audit_log_direct` | `aster_forge_db::record_audit_log(&db, request)` 或事务内 `record_audit_log_in(&txn, request)`，传播错误 |
 
 startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 使用 DB store/helper，
 与产品业务更新放在同一事务，并由产品映射错误；best-effort 策略也应显式处理记录拒绝、

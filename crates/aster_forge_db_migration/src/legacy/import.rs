@@ -34,7 +34,14 @@ pub struct LegacyImport {
     unique: &'static [&'static [&'static str]],
     /// An auto-increment key whose `PostgreSQL` sequence must move past the imported values.
     serial: Option<&'static str>,
+    /// Source rows left behind and dropped with the legacy table: `column = value`. Only the
+    /// mail outbox uses it, for rows a stopped instance was sending.
+    dropped: Option<(&'static str, &'static str)>,
 }
+
+/// The status of a mail outbox row claimed by a dispatcher (`MailOutboxStatus::Processing`).
+#[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
+const MAIL_OUTBOX_PROCESSING_STATUS: &str = "processing";
 
 /// What [`LegacyImport::run`] or [`LegacyImport::discard`] did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -153,6 +160,7 @@ impl LegacyImport {
             key: &[super::RUNTIME_LEASE_ID_COLUMN],
             unique: &[],
             serial: None,
+            dropped: None,
         }
     }
 
@@ -183,10 +191,18 @@ impl LegacyImport {
                 super::SCHEDULED_TASK_NAME_COLUMN,
             ]],
             serial: None,
+            dropped: None,
         }
     }
 
-    /// `mail_outbox` into `aster_forge_mail_outbox` (pending and sent mail, ids kept).
+    /// `mail_outbox` into `aster_forge_mail_outbox` (ids kept).
+    ///
+    /// Pending, retry, sent, failed and superseded rows are imported as they are; the new
+    /// `supersede_key`, `correlation_id` and `claim_token` columns stay `NULL` (a legacy row is
+    /// never superseded and has no correlation id). `processing` rows are dropped: a stopped
+    /// instance was sending them, and whether the mail left is unknown. The user requests it
+    /// again. Run the upgrade in a maintenance window so few rows are in flight; the import logs
+    /// how many it dropped.
     #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
     #[must_use]
     pub fn mail_outbox() -> Self {
@@ -212,6 +228,10 @@ impl LegacyImport {
             key: &[super::MAIL_OUTBOX_ID_COLUMN],
             unique: &[],
             serial: Some(super::MAIL_OUTBOX_ID_COLUMN),
+            dropped: Some((
+                super::MAIL_OUTBOX_STATUS_COLUMN,
+                MAIL_OUTBOX_PROCESSING_STATUS,
+            )),
         }
     }
 
@@ -238,6 +258,7 @@ impl LegacyImport {
             key: &[super::AUDIT_LOG_ID_COLUMN],
             unique: &[],
             serial: Some(super::AUDIT_LOG_ID_COLUMN),
+            dropped: None,
         }
     }
 
@@ -267,6 +288,7 @@ impl LegacyImport {
             key: &[super::SYSTEM_CONFIG_ID_COLUMN],
             unique: &[&[super::SYSTEM_CONFIG_KEY_COLUMN]],
             serial: Some(super::SYSTEM_CONFIG_ID_COLUMN),
+            dropped: None,
         }
     }
 
@@ -332,23 +354,19 @@ impl LegacyImport {
         self.check_conflicts(db, backend, &columns).await?;
 
         let transaction = db.begin().await?;
+        // `total` excludes the dropped rows: the count check compares the kept source rows with
+        // the inserted and already present ones.
         let total = self
             .count(&transaction, backend, &self.source_rows(backend, false))
             .await?;
+        let dropped = match self.dropped_rows(backend) {
+            Some(rows) => self.count(&transaction, backend, &rows).await?,
+            None => 0,
+        };
         let already_present = self
             .count(&transaction, backend, &self.source_rows(backend, true))
             .await?;
         let expected = total - already_present;
-        let column_list = columns
-            .iter()
-            .map(|column| quote(backend, column))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let source_columns = columns
-            .iter()
-            .map(|column| format!("s.{}", quote(backend, column)))
-            .collect::<Vec<_>>()
-            .join(", ");
         let hint = if backend == DatabaseBackend::MySql {
             keep_zero_ids_hint(&transaction).await?
         } else {
@@ -357,13 +375,7 @@ impl LegacyImport {
         let inserted = execute(
             &transaction,
             backend,
-            &format!(
-                "INSERT {hint}INTO {target} ({column_list}) SELECT {source_columns} FROM {source} s \
-                 WHERE NOT EXISTS (SELECT 1 FROM {target} t WHERE {key_match})",
-                target = quote(backend, self.target),
-                source = quote(backend, &self.legacy_table),
-                key_match = self.key_match(backend),
-            ),
+            &self.copy_statement(backend, &columns, &hint),
         )
         .await?
         .rows_affected();
@@ -403,10 +415,40 @@ impl LegacyImport {
         }
         transaction.commit().await?;
         self.drop_source(manager).await?;
+        tracing::info!(
+            legacy_table = %self.legacy_table,
+            target = self.target,
+            inserted,
+            already_present,
+            dropped,
+            "imported a legacy Forge table"
+        );
         Ok(LegacyImportOutcome::Imported {
             inserted,
             already_present,
         })
+    }
+
+    /// `INSERT … SELECT` of the kept source rows whose key is not in the target yet.
+    fn copy_statement(&self, backend: DatabaseBackend, columns: &[&str], hint: &str) -> String {
+        let column_list = columns
+            .iter()
+            .map(|column| quote(backend, column))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let source_columns = columns
+            .iter()
+            .map(|column| format!("s.{}", quote(backend, column)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "INSERT {hint}INTO {target} ({column_list}) SELECT {source_columns} FROM {source} s \
+             WHERE {kept} AND NOT EXISTS (SELECT 1 FROM {target} t WHERE {key_match})",
+            target = quote(backend, self.target),
+            source = quote(backend, &self.legacy_table),
+            kept = self.kept(backend),
+            key_match = self.key_match(backend),
+        )
     }
 
     /// Drops the legacy table without importing it: for short-lived state (leases, login flows,
@@ -542,9 +584,11 @@ impl LegacyImport {
                     db,
                     backend,
                     &format!(
-                        "FROM {source} s WHERE EXISTS (SELECT 1 FROM {target} t WHERE {collides})",
+                        "FROM {source} s WHERE {kept} \
+                         AND EXISTS (SELECT 1 FROM {target} t WHERE {collides})",
                         source = quote(backend, &self.legacy_table),
                         target = quote(backend, self.target),
+                        kept = self.kept(backend),
                     ),
                 )
                 .await?;
@@ -571,16 +615,39 @@ impl LegacyImport {
 
     /// `FROM <source> s`, optionally only the rows already in the target.
     fn source_rows(&self, backend: DatabaseBackend, present_in_target: bool) -> String {
-        let rows = format!("FROM {} s", quote(backend, &self.legacy_table));
+        let rows = format!(
+            "FROM {} s WHERE {}",
+            quote(backend, &self.legacy_table),
+            self.kept(backend)
+        );
         if present_in_target {
             format!(
-                "{rows} WHERE EXISTS (SELECT 1 FROM {} t WHERE {})",
+                "{rows} AND EXISTS (SELECT 1 FROM {} t WHERE {})",
                 quote(backend, self.target),
                 self.key_match(backend)
             )
         } else {
             rows
         }
+    }
+
+    /// The condition on `s` that keeps a source row: everything but the dropped rows.
+    fn kept(&self, backend: DatabaseBackend) -> String {
+        match self.dropped {
+            Some((column, value)) => format!("s.{} <> '{value}'", quote(backend, column)),
+            None => "1 = 1".to_owned(),
+        }
+    }
+
+    /// The source rows the import leaves behind (dropped with the legacy table).
+    fn dropped_rows(&self, backend: DatabaseBackend) -> Option<String> {
+        self.dropped.map(|(column, value)| {
+            format!(
+                "FROM {} s WHERE s.{} = '{value}'",
+                quote(backend, &self.legacy_table),
+                quote(backend, column)
+            )
+        })
     }
 
     async fn count<C: ConnectionTrait>(

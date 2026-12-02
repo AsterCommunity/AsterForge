@@ -21,9 +21,9 @@ aster_forge_db = "=0.1.0-alpha.7"
 
 ## Features
 
-Default features: none.
+Default features: `rustls`.
 
-Available features: `all`, `audit-log`, `database-container-tests`, `mail-outbox`, `runtime-component`, `runtime-lease`, `scheduled-task`, `system-config`, `test-support`. Select features according to the integration documentation.
+Available features: `all`, `audit-log`, `database-container-tests`, `mail-outbox`, `mail-outbox-native-tls`, `runtime-component`, `runtime-lease`, `scheduled-task`, `system-config`, `test-support`. Select features according to the integration documentation.
 
 ## Race tests with pause points
 

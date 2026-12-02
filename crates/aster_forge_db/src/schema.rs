@@ -115,12 +115,21 @@ pub mod mail_outbox {
     pub const CREATED_AT: &str = "created_at";
     /// Row update timestamp column.
     pub const UPDATED_AT: &str = "updated_at";
+    /// Supersede key column: SHA-256 hex of the template code and the normalized recipient, set
+    /// for rows enqueued with a superseding policy.
+    pub const SUPERSEDE_KEY: &str = "supersede_key";
+    /// Correlation id column of the request that enqueued the row.
+    pub const CORRELATION_ID: &str = "correlation_id";
+    /// Random token written by each claim; outcome transitions match it.
+    pub const CLAIM_TOKEN: &str = "claim_token";
     /// Index name for due-row dispatch scans.
     pub const DUE_INDEX: &str = "idx_aster_forge_mail_outbox_due";
     /// Index name for stale-processing recovery scans.
     pub const PROCESSING_INDEX: &str = "idx_aster_forge_mail_outbox_processing";
     /// Index name for sent-row retention scans.
     pub const SENT_AT_INDEX: &str = "idx_aster_forge_mail_outbox_sent_at";
+    /// Index name for supersede lookups by key, newest id last.
+    pub const SUPERSEDE_INDEX: &str = "idx_aster_forge_mail_outbox_supersede";
     /// Every column, in table order.
     pub const COLUMNS: &[&str] = &[
         ID,
@@ -136,6 +145,9 @@ pub mod mail_outbox {
         LAST_ERROR,
         CREATED_AT,
         UPDATED_AT,
+        SUPERSEDE_KEY,
+        CORRELATION_ID,
+        CLAIM_TOKEN,
     ];
 }
 
@@ -164,6 +176,8 @@ pub mod audit_logs {
     pub const USER_AGENT: &str = "user_agent";
     /// Row creation timestamp column.
     pub const CREATED_AT: &str = "created_at";
+    /// Correlation id column shared by the entries of one event chain.
+    pub const CORRELATION_ID: &str = "correlation_id";
     /// Index name for created-at scans.
     pub const CREATED_AT_INDEX: &str = "idx_aster_forge_audit_logs_created_at";
     /// Index name for action filtering.
@@ -181,6 +195,9 @@ pub mod audit_logs {
     /// Index name for entity-type cursor scans.
     pub const ENTITY_TYPE_CREATED_ID_INDEX: &str =
         "idx_aster_forge_audit_logs_entity_type_created_id";
+    /// Index name for correlation id cursor scans.
+    pub const CORRELATION_CREATED_ID_INDEX: &str =
+        "idx_aster_forge_audit_logs_correlation_created_id";
     /// Every column, in table order.
     pub const COLUMNS: &[&str] = &[
         ID,
@@ -193,6 +210,7 @@ pub mod audit_logs {
         IP_ADDRESS,
         USER_AGENT,
         CREATED_AT,
+        CORRELATION_ID,
     ];
 }
 
@@ -281,7 +299,12 @@ impl std::fmt::Display for SchemaGap {
 /// # Errors
 ///
 /// Returns the catalog query's error.
-#[cfg(feature = "runtime-lease")]
+#[cfg(any(
+    feature = "runtime-lease",
+    feature = "audit-log",
+    feature = "mail-outbox",
+    feature = "mail-outbox-native-tls"
+))]
 pub(crate) async fn missing<C: sea_orm::ConnectionTrait>(
     db: &C,
     table: &'static str,
@@ -334,7 +357,12 @@ pub(crate) async fn missing<C: sea_orm::ConnectionTrait>(
 }
 
 /// Whether `table` resolves, independently of its columns (a table can have none).
-#[cfg(feature = "runtime-lease")]
+#[cfg(any(
+    feature = "runtime-lease",
+    feature = "audit-log",
+    feature = "mail-outbox",
+    feature = "mail-outbox-native-tls"
+))]
 async fn table_exists<C: sea_orm::ConnectionTrait>(
     db: &C,
     backend: sea_orm::DatabaseBackend,

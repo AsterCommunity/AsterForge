@@ -23,9 +23,9 @@ aster_forge_mail = "=0.1.0-alpha.5"
 
 ## Features
 
-Default features: none.
+Default features: `rustls`.
 
-Available features: `openapi`, `persistence`, `runtime-component`. Select features according to the integration documentation.
+Available features: `rustls`, `native-tls`, `openapi`, `persistence`, `runtime-component`. One of `rustls` or `native-tls` is required; to use `native-tls`, disable default features. Select features according to the integration documentation.
 
 ## Documentation
 

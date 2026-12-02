@@ -277,7 +277,12 @@ fn map_store_error(error: aster_forge_db::DbError) -> ProductError {
 
 模块：`audit_log`
 
-`AuditLogDbStore` 提供 Aster 产品通用的 audit log 表结构、基础写入、cursor 查询、统计和删除 helper。产品仍然负责 typed action enum、detail schema、权限、展示和统计口径。
+`audit_log` 提供 Aster 产品通用的 audit log 表、意图级写入（`record_audit_log` / `record_audit_log_in`）、
+列表与导出查询、统计和删除。产品仍然负责 typed action enum、detail schema、权限、展示和统计口径。
+
+产品只通过这些 API 使用 `audit_logs`：entity、active model 和行结构是 crate 私有的，产品不构造行、不查询
+entity、不对表写 SQL。读取返回 `AuditLogEntry`（字段与表列对应，`correlation_id` 是解析后的 `CorrelationId`）。
+缺少的能力加到这里，而不是暴露表。
 
 表结构由 Forge 维护：
 
@@ -293,9 +298,14 @@ aster_forge_audit_logs
   ip_address    optional client IP
   user_agent    optional user-agent
   created_at
+  correlation_id optional correlation id, varchar(64), binary
 ```
 
 这张表（`aster_forge_audit_logs`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `audit-log` feature，`ForgeMigrator` 的条目 `m20261202_000103_audit_logs` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `audit_logs` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
+
+`AuditLogDbStore` 的写入和查询方法首次调用时会检查 schema（每一列，包括 `correlation_id`），缺表或缺列时
+返回 `DbError::SchemaOutdated(SchemaGap)`（按名字列出缺的表或列），不会退回旧 schema；只用 buffered writer 或自由
+函数写入的产品在启动时调用 `AuditLogDbStore::verify_schema()` / `verify_audit_log_schema(db)` 尽早失败。
 
 索引（全部由 Forge 条目创建）。时间、action、user 查询：
 
@@ -319,7 +329,7 @@ Aster 管理后台常见 cursor/aggregation 查询：
 let store = aster_forge_db::AuditLogDbStore::new(writer_db.clone());
 
 store
-    .create(aster_forge_db::AuditLogCreate {
+    .record(aster_forge_db::AuditLogCreate {
         user_id: ctx.user_id,
         action: action.as_str().to_string(),
         entity_type: entity_type.as_str().to_string(),
@@ -329,11 +339,25 @@ store
         ip_address: ctx.ip_address.clone(),
         user_agent: ctx.user_agent.clone(),
         created_at: chrono::Utc::now(),
+        correlation_id: ctx.correlation_id.clone(),
     })
     .await?;
 ```
 
-批量写入优先用 `create_many_requests(...)` 或 `create_audit_log_requests(...)`。如果产品为了 API schema 仍保留自己的 typed SeaORM entity，也不要再复制通用 insert/batch insert 和 cursor query 逻辑；读写可以统一落到 Forge 的 string-action model，再在产品边界把 action string 转回 typed enum。
+`correlation_id` 是 `aster_forge_utils::correlation::CorrelationId`（1–64 字节 `[A-Za-z0-9._:-]`）。它把一条事件链上
+不同时间写入的条目连起来：请求侧条目（带客户端 IP/UA）和之后 outbox 投递时写的邮件条目（系统动作，不带 IP/UA）
+共用同一个 id，管理端用 `AuditLogQuery { correlation_id: Some(..), .. }` 或导出过滤找回整条链。邮件条目不复制
+请求侧的 IP、UA 或 actor。
+
+写入入口：
+
+- `record_audit_log(&DatabaseConnection, request)` / `record_audit_logs(&DatabaseConnection, requests)`：单独提交。
+- `record_audit_log_in(&DatabaseTransaction, request)` / `record_audit_logs_in(&DatabaseTransaction, requests)`：在产品
+  事务里写，和它描述的业务变更一起提交或回滚。参数类型就是事务，autocommit 连接传不进去。
+- `AuditLogDbStore::record` / `record_many`：同上（autocommit），首次调用先检查 schema。
+
+产品需要 typed action 给 API schema 用时，在产品边界把 `AuditLogEntry.action` 转回产品 enum，不保留自己的
+audit entity。
 
 通用查询：
 
@@ -344,6 +368,7 @@ let page = store
         action: filters.action.as_deref(),
         entity_type: filters.entity_type.as_deref(),
         entity_id: filters.entity_id,
+        correlation_id: filters.correlation_id.as_ref(),
         after: filters.after,
         before: filters.before,
         limit,
@@ -353,6 +378,21 @@ let page = store
 ```
 
 `AuditLogQuery` 固定按 `(created_at, id)` 倒序 cursor 查询，并把 `limit` 限制在 `1..=200`。这样 account/admin audit log 列表不需要在每个产品里重复写 cursor 条件。
+
+按页码的管理端列表用 `find_audit_logs_page(db, &AuditLogFilters, AuditLogOrder, limit, offset)`（或
+`AuditLogDbStore::find_page`），返回 `AuditLogPage { items, total }`：过滤条件与导出相同，排序键见
+`AuditLogSort`，同方向 `id` 兜底，可空键排最后，`limit` 限制在 `1..=200`。深 offset 需要扫过跳过的行，
+导出用下面的 snapshot + keyset 分页。
+
+导出用的 snapshot + keyset 分页（`aster_forge_audit` 的 CSV 导出建在它上面，产品也可直接用）：
+
+- `audit_log_export_snapshot(db, &AuditLogFilters)`：取匹配行的最大 id 和该 id 以内的行数，没有匹配时返回 `None`。
+- `find_audit_log_export_page(db, &filters, AuditLogOrder, snapshot, cursor, limit)`：返回 cursor 行之后的一页，
+  始终以 `id <= snapshot.max_id` 为界，导出开始后分配的更大 id 不会混进来。id 在提交前分配，所以 id 较小、
+  在 snapshot 之后才提交的行在 READ COMMITTED 下仍可能出现；要求一致结果时，在同一个
+  `transaction::begin_read_snapshot` 事务里调用 snapshot 和所有分页（`aster_forge_audit` 的 CSV 导出就是这样做的）。
+- `AuditLogSort`：`Id`、`CreatedAt`、`UserId`、`Action`、`EntityType`、`EntityName`、`IpAddress`；每个排序键后
+  都接同方向的 `id`，可空键（entity name、IP）在两个方向上都把 `NULL` 排在最后。分页从不使用 `OFFSET`。
 
 store 负责：
 
@@ -390,7 +430,7 @@ aster_forge_mail_outbox
   to_address             recipient address
   to_name                optional recipient display name
   payload_json           stored template payload JSON
-  status                 pending / processing / retry / sent / failed
+  status                 pending / processing / retry / sent / failed / superseded
   attempt_count
   next_attempt_at
   processing_started_at
@@ -398,9 +438,16 @@ aster_forge_mail_outbox
   last_error
   created_at
   updated_at
+  supersede_key          sha256 hex of (template code, normalized recipient), varchar(64), binary
+  correlation_id         request correlation id, varchar(64), binary
+  claim_token            random UUID written by each claim, varchar(36), binary
 ```
 
 这张表（`aster_forge_mail_outbox`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `mail-outbox` feature，`ForgeMigrator` 的条目 `m20261202_000102_mail_outbox` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `mail_outbox` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
+
+后三列在 MySQL 上用 `utf8mb4_0900_bin`（按字节比较，`req-A` 和 `req-a` 是两个 id），PostgreSQL 和 SQLite 本来就
+按字节比较；`idx_aster_forge_mail_outbox_supersede (supersede_key, id)` 支撑覆盖查询。`MailOutboxDbStore` 首次使用时
+检查 schema（每一列），缺表或缺列返回 `DbError::SchemaOutdated(SchemaGap)`，启动时可调用 `verify_schema()`。
 
 `template_code` 当前按 64 字节建列。这个长度刻意比现有最长的
 `external_auth_email_verification` 更宽，避免新增共享模板名时为了一个 code 再做产品迁移。
@@ -409,25 +456,89 @@ aster_forge_mail_outbox
 运行时接入：
 
 ```rust
-let store = aster_forge_db::MailOutboxDbStore::new(writer_db.clone());
+let store = aster_forge_db::MailOutboxDbStore::new(writer_db.clone()).with_metrics(metrics.clone());
 ```
+
+产品只通过 `MailOutboxDbStore` 和 `enqueue_mail_in` 使用 `aster_forge_mail_outbox`：entity、active model 和行结构是 crate
+私有的，产品不构造行、不查询 entity、不对表写 SQL。
+
+入队通常放在产品事务里，和触发它的业务变更一起提交或回滚：
+
+```rust
+let enqueued = aster_forge_db::enqueue_mail_in(
+    txn,
+    aster_forge_db::MailOutboxCreate::new(
+        MailTemplateCode::PasswordReset,
+        user.email.clone(),
+        Some(user.username.clone()),
+        payload.to_stored()?,
+        Utc::now(),
+    )
+    .with_policy(policy_for(MailTemplateCode::PasswordReset)) // 产品配置：MailSendPolicy
+    .with_correlation_id(Some(request_correlation_id.clone())),
+)
+.await?;
+// 提交后：enqueued.record_metrics(metrics.as_ref());
+```
+
+`MailSendPolicy`（`aster_forge_mail`，字段私有，`delay()` / `supersede()` 读取）默认 `IMMEDIATE`（立即到期、不覆盖，
+与旧行为一致）。`MailSendPolicy::new(delay, MailSupersede::{Never, ReplaceUnsent})` 和 `superseding(delay)` 在
+`delay > MAIL_SEND_DELAY_MAX`（1 天）时返回 `MailSendDelayTooLong`，超限的策略无法构造。
+`MailSendPolicy::superseding(delay)` 让新行在 `now + delay` 后到期，并在同一事务里把同一 supersede key（模板 code
+＋ `aster_forge_validation::email::normalize_email` 规范化后的收件人）下所有更早的 pending/retry 行改成
+`superseded` 并清空 payload。新行到期时间取 `now + delay` 和被覆盖行最早到期时间中的较早者，所以一串连续请求
+最多比第一次请求晚 `delay` 发出，不会被无限推迟。例外：两条互相看不到对方未提交行的并发入队（PostgreSQL
+READ COMMITTED）各自保留自己的到期时间，较新的行不会继承较早行的到期时间，dispatcher 仍只发较新的那条。
+
+`MailOutboxEnqueued { row, superseded }` 只供产品内部使用（metrics、日志），不能改变对外响应：匿名流程无论是否
+覆盖、是否在冷却期都返回同一响应。按地址的冷却（rate limit）不在 outbox 里实现，由调用方在入队前通过
+`aster_forge_auth` 的 verification cooldown 原语判定（#150）。
+
+覆盖不变量：同一 key 下只有 id 最大的行会被发送，除非更早的行在更新的行提交前已经被 claim（那时它正在发送，
+不能收回）。两条互相看不到对方未提交行的并发入队由 dispatcher 兜底：带 key 的行
+用一条 fenced `UPDATE` claim，条件里包含"同 key 下不存在更新的行"（`NOT EXISTS`，MySQL 上经物化的派生表读取同一张表），
+所以 claim 语句执行前已提交的更新行一定会挡住 claim；没 claim 到时再用同样带 `EXISTS` 条件的 fenced update 改成
+`superseded`。判断和状态切换在同一条语句里，不存在"先查后改"的窗口。入队时先锁定（覆盖）旧行再插入新行，
+与 claim 的加锁顺序一致，入队和 claim 并发时只会等待，不会死锁；claim 遇到死锁或锁等待超时时返回 `Skipped`，
+下一轮再处理。
+
+processing 行：未过期的 claim 正在发送，入队和 dispatcher 都不碰它。过期的 processing 行（实例在记录结果前退出）
+如果同 key 下已有更新的行，会被改成 `superseded` 而不是重新领取：重发会在新邮件之后再送出旧内容（例如已失效的
+验证码）。没有更新行时照常 reclaim。
 
 store 负责：
 
-- `create(...)` 插入 pending row 并做基础长度/空值校验。
+- `enqueue(...)` 在自己的事务里覆盖并插入（一起提交或回滚），提交后记录 metrics；
+  `enqueue_mail_in(txn: &DatabaseTransaction, ...)` 在产品传入的事务里做同样的事，只接受事务，autocommit
+  连接无法通过编译（覆盖和插入必须原子）。两者都做长度/空值校验。
 - `list_claimable(...)` 找到 due pending/retry row 和 stale processing row。
-- `try_claim(...)` 原子切到 processing。
-- `mark_sent(...)` 切到 sent，清空 `payload_json` 和 `last_error`。
-- `mark_retry(...)` 更新 attempt、next attempt 和 last error。
-- `mark_failed(...)` 切到 failed，并清空 `payload_json`。
+- `claim(id, now, stale_before)` 返回 `MailOutboxClaim::{Claimed(MailOutboxClaimFence), Skipped, Superseded}`。supersede key
+  从行本身读取（插入后不再变化），调用方无法绕过"同 key 下存在更新的行"的检查。
+- `MailOutboxClaimFence` 是这次 claim 的凭证（行 id ＋ 每次 claim 写入 `claim_token` 列的随机 UUID，不依赖时钟）。
+  `mark_sent(&fence, ...)`、`mark_retry(&fence, ...)`、`mark_failed(&fence, ...)` 只更新仍属于这次 claim 的行；
+  行被重新 claim 后 token 不同（即使两次 claim 发生在同一微秒），旧 claim 的迟到结果更新 0 行并返回 `false`，
+  不会改写新 owner 的状态。dispatcher 把 fence 原样传给结果回调，没有旁路映射表。
+- `next_due_in(now, processing_stale_secs)` 返回最早一条 pending/retry 行到期、或 processing 行过期还要多久；已经
+  到期的返回零，没有这类行返回 `None`。
+- `delete_finished_before(before)` 删除 `updated_at < before` 的 sent/failed/superseded 行（按进入终态的时间，
+  不是创建时间），pending/retry/processing 行不会被删。
 - `count_active(...)` 统计 pending/retry row。
-- `dispatch_due(...)` 运行一轮标准 outbox dispatch，内部复用 shared claim/retry/sent/failed 状态机。
+- `dispatch_due(...)` 运行一轮标准 outbox dispatch，内部复用 shared claim/supersede/retry/sent/failed 状态机，
+  返回的 `DispatchStats` 带 `superseded` 计数和 `next_due_at`（`tokio::time::Instant`，绝对时间，消费方晚处理
+  也不会把等待推迟）。投递语义是至少一次：SMTP 接受后、记录 sent 前进程退出，行过期后会被再投递。
+- `with_metrics(...)` 时以 `MailOutboxEvent::{Enqueued, Superseded, Sent, Retried, Failed}` 记录
+  `aster.mail.outbox.events{event, template}`，在每次状态转换成功后立即记录；标签里没有收件人地址。
 
 常规产品接入应该直接调用 `MailOutboxDbStore::dispatch_due(...)`，只提供：
 
-- `deliver(row)`：模板渲染和实际发送；
+- `deliver(message)`：模板渲染和实际发送；`message` 是 `MailOutboxMessage`（id、模板、收件人、payload、attempt、
+  correlation id），不是表的行；
 - `on_sent(context, attempt_count, subject)`：发送成功后的产品审计；
 - `on_failed(context, attempt_count, error_message)`：永久失败后的产品审计。
+
+`context.correlation_id` 是入队时传入的 correlation id（重试后不变，覆盖后的新行带它自己的 id，旧行没有则为
+`None`）。产品把它写进 `MailSend` / `MailDeliveryFailed` 审计条目的 `correlation_id`，审计条目本身仍是系统动作
+（actor 0、无 IP/UA）。
 
 不要在产品侧重复写 claim/retry/sent/failed 状态机。只有当产品没有使用 Forge 的
 `aster_forge_mail_outbox` 表时，才需要直接接入 `aster_forge_mail::dispatch_mail_outbox(...)`。
@@ -1050,6 +1161,8 @@ WARN 记录边界失败及 future drop；drop 不推断取消来源、不宣称�
 - Yggdrasil/Authlib-injector 这类协议端点可以使用协议错误类型，但仍然应该在协议边界接收 `DbError`，不要让 Forge 错误文案泄漏到协议响应。
 - 需要区分的领域失败用结构化数据表达，例如 `DbError::database_error_kind()` 和
   `DbError::system_config_error()`（见 [System config 错误边界](#system-config-错误边界)）；产品不要匹配 `to_string()` 文本。
+- `DbError::SchemaOutdated(SchemaGap)`（`is_schema_outdated()`）表示 Forge 自有表缺表或缺列（按名字列出），
+  不可重试；产品在启动时把它当作部署错误处理（先运行 `run_product_migrations`）。
 
 ## 测试要求
 
@@ -1063,6 +1176,8 @@ WARN 记录边界失败及 future drop；drop 不推断取消来源、不宣称�
   数据库错误，并且非数据库错误不会进入重试。
 - shutdown 测试要确认 `DbHandles::close()` 被调用或错误被记录。
 - 提交副作用测试覆盖三种结局、回调失败前已登记的副作用、future 被取消时的 WARN，以及结果未知不重试。
+- mail outbox 与 audit 的真实后端覆盖在 `tests/mail_audit_backends.rs`：catalog schema 检查、时间戳 `MIN` 聚合、
+  两条互相看不到的并发入队只发最新一封、多 dispatcher 并发每行只投递一次、导出 keyset 分页与服务器排序规则一致。
 - 竞态修复用 `pause_point!` 和 `interleave::Scenario` 固定交错，并同时保留「未修复时复现」和「修复后通过」
   的测试，不用 sleep 制造竞态。
 - `test-support` 和 `database-container-tests` 只放在 `[dev-dependencies]`。release profile 下跑需要它们的测试时，

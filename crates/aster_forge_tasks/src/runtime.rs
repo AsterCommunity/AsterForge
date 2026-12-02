@@ -39,6 +39,7 @@ pub enum BackgroundTaskDispatchTrigger {
 pub struct BackgroundTaskDispatchIteration {
     has_activity: bool,
     failed: bool,
+    next_due_at: Option<tokio::time::Instant>,
 }
 
 impl BackgroundTaskDispatchIteration {
@@ -48,6 +49,7 @@ impl BackgroundTaskDispatchIteration {
         Self {
             has_activity: false,
             failed: false,
+            next_due_at: None,
         }
     }
 
@@ -57,6 +59,7 @@ impl BackgroundTaskDispatchIteration {
         Self {
             has_activity: true,
             failed: false,
+            next_due_at: None,
         }
     }
 
@@ -66,7 +69,27 @@ impl BackgroundTaskDispatchIteration {
         Self {
             has_activity: false,
             failed: true,
+            next_due_at: None,
         }
+    }
+
+    /// Reports when known work becomes due (for example a delayed outbox row), so an idle
+    /// backoff wakes up by then instead of sleeping until its cap.
+    ///
+    /// The instant is absolute, taken where the due time was observed, so time spent after the
+    /// observation (recording the outcome, completing a claim) does not push the wake-up later.
+    /// The wake-up is never earlier than the base interval after the iteration. Ignored for
+    /// failed iterations.
+    #[must_use]
+    pub const fn with_next_due_at(mut self, next_due_at: Option<tokio::time::Instant>) -> Self {
+        self.next_due_at = next_due_at;
+        self
+    }
+
+    /// Returns when known work becomes due, if the iteration reported it.
+    #[must_use]
+    pub const fn next_due_at(self) -> Option<tokio::time::Instant> {
+        self.next_due_at
     }
 
     /// Returns whether the iteration performed task work.
@@ -83,10 +106,16 @@ impl BackgroundTaskDispatchIteration {
 }
 
 /// Adaptive idle backoff for background task dispatch workers.
+///
+/// Activity (or a wakeup) resets the wait to the base interval; each idle iteration doubles it up
+/// to the maximum; a failure waits `max(base, 5 s)`. An idle iteration that reports when known
+/// work becomes due ([`BackgroundTaskDispatchIteration::with_next_due_at`]) shortens the wait to
+/// that instant, never below the base interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BackgroundTaskDispatchBackoff {
     idle_interval: Duration,
     last_error: bool,
+    next_due_at: Option<tokio::time::Instant>,
 }
 
 impl BackgroundTaskDispatchBackoff {
@@ -96,18 +125,41 @@ impl BackgroundTaskDispatchBackoff {
         Self {
             idle_interval: effective_dispatch_base_interval(base_interval, max_interval),
             last_error: false,
+            next_due_at: None,
         }
     }
 
-    /// Returns the sleep duration for the next dispatch loop wait.
+    /// Returns the sleep duration for the next dispatch loop wait, measured from now.
     #[must_use]
     pub fn sleep_duration(&self, base_interval: Duration, max_interval: Duration) -> Duration {
+        self.wait_from(tokio::time::Instant::now(), base_interval, max_interval)
+    }
+
+    /// Returns the wait measured from `start`: the backoff interval, shortened to the reported
+    /// due instant when there is one, but never below the base interval.
+    #[must_use]
+    pub fn wait_from(
+        &self,
+        start: tokio::time::Instant,
+        base_interval: Duration,
+        max_interval: Duration,
+    ) -> Duration {
         let base_interval = effective_dispatch_base_interval(base_interval, max_interval);
         let max_interval = effective_dispatch_max_interval(base_interval, max_interval);
         if self.last_error {
             return base_interval.max(BACKGROUND_TASK_DISPATCH_ERROR_BACKOFF_CAP);
         }
-        self.idle_interval.max(base_interval).min(max_interval)
+        let backoff = self.idle_interval.max(base_interval).min(max_interval);
+        match self.next_due_at {
+            Some(due) => backoff.min(due.saturating_duration_since(start).max(base_interval)),
+            None => backoff,
+        }
+    }
+
+    /// Whether the next wait is bounded by a reported due instant.
+    #[must_use]
+    pub const fn has_due_hint(&self) -> bool {
+        !self.last_error && self.next_due_at.is_some()
     }
 
     /// Records the last dispatch iteration and updates the idle/error backoff state.
@@ -120,11 +172,13 @@ impl BackgroundTaskDispatchBackoff {
     ) {
         let base_interval = effective_dispatch_base_interval(base_interval, max_interval);
         let max_interval = effective_dispatch_max_interval(base_interval, max_interval);
+        self.next_due_at = None;
         if iteration.failed {
             self.idle_interval = base_interval;
             self.last_error = true;
             return;
         }
+        self.next_due_at = iteration.next_due_at;
         if iteration.has_activity || matches!(trigger, BackgroundTaskDispatchTrigger::Wakeup) {
             self.idle_interval = base_interval;
             self.last_error = false;
@@ -1106,5 +1160,57 @@ mod tests {
             max,
         );
         assert_eq!(backoff.sleep_duration(base, max), Duration::from_mins(1));
+    }
+
+    #[test]
+    fn dispatch_backoff_honours_and_clears_the_next_due_hint() {
+        let base = Duration::from_secs(5);
+        let max = Duration::from_mins(5);
+        let start = tokio::time::Instant::now();
+        let mut backoff = BackgroundTaskDispatchBackoff::new(base, max);
+        for _ in 0..6 {
+            backoff.record_iteration(
+                BackgroundTaskDispatchTrigger::Timer,
+                BackgroundTaskDispatchIteration::idle(),
+                base,
+                max,
+            );
+        }
+        assert_eq!(backoff.wait_from(start, base, max), max);
+        let due = start + Duration::from_secs(30);
+        let hinted = BackgroundTaskDispatchIteration::idle().with_next_due_at(Some(due));
+        assert_eq!(hinted.next_due_at(), Some(due));
+        backoff.record_iteration(BackgroundTaskDispatchTrigger::Timer, hinted, base, max);
+        assert!(backoff.has_due_hint());
+        assert_eq!(backoff.wait_from(start, base, max), Duration::from_secs(30));
+        // Measured from a later start, the same absolute due instant is closer.
+        assert_eq!(
+            backoff.wait_from(start + Duration::from_secs(10), base, max),
+            Duration::from_secs(20)
+        );
+        // Never below the base interval, including for a due instant already in the past.
+        assert_eq!(
+            backoff.wait_from(start + Duration::from_mins(1), base, max),
+            base
+        );
+        // Ignored on failure, cleared on the next plain iteration.
+        backoff.record_iteration(
+            BackgroundTaskDispatchTrigger::Timer,
+            BackgroundTaskDispatchIteration::failed().with_next_due_at(Some(start)),
+            base,
+            max,
+        );
+        assert!(!backoff.has_due_hint());
+        assert_eq!(
+            backoff.wait_from(start, base, max),
+            BACKGROUND_TASK_DISPATCH_ERROR_BACKOFF_CAP.max(base)
+        );
+        backoff.record_iteration(
+            BackgroundTaskDispatchTrigger::Timer,
+            BackgroundTaskDispatchIteration::idle(),
+            base,
+            max,
+        );
+        assert_eq!(backoff.wait_from(start, base, max), Duration::from_secs(10));
     }
 }

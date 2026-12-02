@@ -45,7 +45,7 @@ pub async fn dispatch_due_with(
 
 async fn deliver_one(
     mail_sender: &std::sync::Arc<dyn aster_forge_mail::MailSender>,
-    row: &aster_forge_db::mail_outbox::Model,
+    row: &aster_forge_db::MailOutboxMessage,
 ) -> Result<String> {
     // Replace this placeholder with product template rendering.
     let subject = format!("{} notification", row.template_code.as_str());

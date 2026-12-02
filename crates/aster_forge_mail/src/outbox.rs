@@ -3,6 +3,8 @@
 use std::future::Future;
 use std::time::Duration;
 
+use aster_forge_utils::correlation::CorrelationId;
+
 #[cfg(feature = "persistence")]
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -149,13 +151,33 @@ pub enum MailOutboxStatus {
     /// Row exhausted retry policy.
     #[cfg_attr(feature = "persistence", sea_orm(string_value = "failed"))]
     Failed,
+    /// A newer row with the same supersede key replaced this row, which will not be delivered
+    /// again; its payload is cleared like the other terminal states.
+    ///
+    /// It does not prove that the row was never handed to a sender: a retry row (whose earlier
+    /// attempt may have reached the SMTP server) and a stale processing row can be superseded.
+    #[cfg_attr(feature = "persistence", sea_orm(string_value = "superseded"))]
+    Superseded,
 }
 
 impl MailOutboxStatus {
     /// Returns whether the status is terminal.
     #[must_use]
     pub const fn is_terminal(self) -> bool {
-        matches!(self, Self::Sent | Self::Failed)
+        matches!(self, Self::Sent | Self::Failed | Self::Superseded)
+    }
+
+    /// Returns the stable persisted status value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Processing => "processing",
+            Self::Retry => "retry",
+            Self::Sent => "sent",
+            Self::Failed => "failed",
+            Self::Superseded => "superseded",
+        }
     }
 }
 
@@ -170,22 +192,74 @@ pub struct DispatchStats {
     pub retried: usize,
     /// Rows permanently failed.
     pub failed: usize,
+    /// Due rows that were not claimed because a newer row with the same supersede key exists.
+    pub superseded: usize,
+    /// When the earliest pending, retry or stale processing row becomes claimable, observed
+    /// after the pass (an instant in the past when one already is).
+    ///
+    /// `None` when no such row exists or the persistence layer does not report it. Idle-aware
+    /// schedulers use it to wake up for delayed sends instead of sleeping until their idle cap.
+    pub next_due_at: Option<tokio::time::Instant>,
 }
 
 impl DispatchStats {
     /// Adds another counter set into this one.
-    pub fn merge(&mut self, other: Self) {
+    ///
+    /// `next_due_at` is taken from `other`, the later pass.
+    pub const fn merge(&mut self, other: Self) {
         self.claimed += other.claimed;
         self.sent += other.sent;
         self.retried += other.retried;
         self.failed += other.failed;
+        self.superseded += other.superseded;
+        self.next_due_at = other.next_due_at;
     }
 
     /// Returns whether the dispatch pass did any visible work.
+    ///
+    /// `next_due_at` is a hint about future work, not work done, so it is ignored.
     #[must_use]
     pub const fn is_empty(self) -> bool {
-        self.claimed == 0 && self.sent == 0 && self.retried == 0 && self.failed == 0
+        self.claimed == 0
+            && self.sent == 0
+            && self.retried == 0
+            && self.failed == 0
+            && self.superseded == 0
     }
+}
+
+#[cfg(feature = "runtime-component")]
+impl DispatchStats {
+    /// Classifies the pass for an idle-aware scheduler
+    /// (`ScheduledRuntimeTaskGroup::scheduled_with_idle_backoff` in `aster_forge_tasks`).
+    ///
+    /// A pass that did work is active; an empty pass is idle and reports
+    /// [`Self::next_due_at`] so the scheduler wakes up for the next delayed row.
+    #[must_use]
+    pub const fn dispatch_iteration(self) -> aster_forge_tasks::BackgroundTaskDispatchIteration {
+        if self.is_empty() {
+            aster_forge_tasks::BackgroundTaskDispatchIteration::idle()
+                .with_next_due_at(self.next_due_at)
+        } else {
+            aster_forge_tasks::BackgroundTaskDispatchIteration::active()
+        }
+    }
+}
+
+/// Result of trying to claim one listed outbox row.
+///
+/// `T` is the persistence layer's proof of ownership (for the shared table, a
+/// claim fence). The dispatcher hands it back to the outcome transitions, so
+/// they can only change a row this claim still owns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MailOutboxClaim<T> {
+    /// The row is now owned by this claim and must be delivered.
+    Claimed(T),
+    /// The row was claimed by someone else or is no longer claimable; skip it.
+    Skipped,
+    /// A newer row with the same supersede key exists, so the row was moved to
+    /// [`MailOutboxStatus::Superseded`] instead of being claimed.
+    Superseded,
 }
 
 /// Lightweight row metadata captured before a dispatcher consumes the concrete row.
@@ -205,6 +279,11 @@ pub struct MailOutboxDispatchContext {
     pub to_address: String,
     /// Optional recipient display name used for audit records.
     pub to_name: Option<String>,
+    /// Correlation id of the request that enqueued the row, when the product supplied one.
+    ///
+    /// Products record it on their mail audit entries so they can be linked to the request-side
+    /// entry. It survives retries; a superseding row carries its own id.
+    pub correlation_id: Option<CorrelationId>,
 }
 
 impl MailOutboxDispatchContext {
@@ -237,6 +316,11 @@ pub trait MailOutboxDispatchRow {
         None
     }
 
+    /// Correlation id of the request that enqueued the row.
+    fn correlation_id(&self) -> Option<CorrelationId> {
+        None
+    }
+
     /// Captures the small metadata set that remains useful after the concrete row is consumed.
     fn dispatch_context(&self) -> MailOutboxDispatchContext {
         MailOutboxDispatchContext {
@@ -245,6 +329,7 @@ pub trait MailOutboxDispatchRow {
             template_code: self.template_code().to_string(),
             to_address: self.to_address().to_string(),
             to_name: self.to_name().map(str::to_string),
+            correlation_id: self.correlation_id(),
         }
     }
 }
@@ -280,6 +365,96 @@ impl MailOutboxDispatchConfig {
             retry_policy,
             mark_sent_retry_delays_ms: DEFAULT_MARK_SENT_RETRY_DELAYS_MS,
         }
+    }
+}
+
+/// Upper bound for [`MailSendPolicy::delay`]: one day.
+pub const MAIL_SEND_DELAY_MAX: Duration = Duration::from_hours(24);
+
+/// Whether an enqueued mail replaces older unsent mail of the same purpose and recipient.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MailSupersede {
+    /// Every enqueued row is delivered on its own.
+    #[default]
+    Never,
+    /// Enqueueing replaces every pending or retry row with the same supersede key (template
+    /// code plus normalized recipient).
+    ReplaceUnsent,
+}
+
+/// The requested delay is longer than [`MAIL_SEND_DELAY_MAX`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("mail send delay must be at most {} seconds", MAIL_SEND_DELAY_MAX.as_secs())]
+pub struct MailSendDelayTooLong;
+
+/// How an enqueued mail is scheduled relative to other mail of the same purpose and recipient.
+///
+/// The default ([`MailSendPolicy::IMMEDIATE`]) keeps the historical behaviour: due at once, never
+/// superseded. Products choose a policy per template from their own configuration. A policy can
+/// only be built with a delay up to [`MAIL_SEND_DELAY_MAX`].
+///
+/// `delay` sets when the row becomes due (claimable), counted from its first request; it is not
+/// a delivery deadline. The dispatcher picks the row up on its next poll after that, and delivery
+/// can take longer still (SMTP latency, retries).
+///
+/// With [`MailSupersede::ReplaceUnsent`], the new row becomes due at the earlier of
+/// `now + delay` and the earliest due time among the rows it replaced, so a stream of serial
+/// requests cannot postpone the mail indefinitely: it becomes due at most `delay` after the first
+/// request of the burst. Two enqueues whose transactions overlap cannot see each other's rows;
+/// then the later one keeps its own due time (still at most `delay` after its own request).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MailSendPolicy {
+    delay: Duration,
+    supersede: MailSupersede,
+}
+
+impl MailSendPolicy {
+    /// Due immediately, never supersedes.
+    pub const IMMEDIATE: Self = Self {
+        delay: Duration::ZERO,
+        supersede: MailSupersede::Never,
+    };
+
+    /// A policy with `delay` and the given supersession.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MailSendDelayTooLong`] when `delay` exceeds [`MAIL_SEND_DELAY_MAX`].
+    pub const fn new(
+        delay: Duration,
+        supersede: MailSupersede,
+    ) -> Result<Self, MailSendDelayTooLong> {
+        if delay.as_nanos() > MAIL_SEND_DELAY_MAX.as_nanos() {
+            return Err(MailSendDelayTooLong);
+        }
+        Ok(Self { delay, supersede })
+    }
+
+    /// Due after `delay`; replaces unsent rows of the same purpose and recipient.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MailSendDelayTooLong`] when `delay` exceeds [`MAIL_SEND_DELAY_MAX`].
+    pub const fn superseding(delay: Duration) -> Result<Self, MailSendDelayTooLong> {
+        Self::new(delay, MailSupersede::ReplaceUnsent)
+    }
+
+    /// Delay before the row becomes due.
+    #[must_use]
+    pub const fn delay(&self) -> Duration {
+        self.delay
+    }
+
+    /// Supersession mode.
+    #[must_use]
+    pub const fn supersede(&self) -> MailSupersede {
+        self.supersede
+    }
+}
+
+impl Default for MailSendPolicy {
+    fn default() -> Self {
+        Self::IMMEDIATE
     }
 }
 
@@ -389,6 +564,10 @@ pub fn truncate_error(error: &str, max_len: usize) -> String {
 ///
 /// Forge owns the control flow and retry classification. Product crates own time calculation,
 /// repository calls, template rendering, mail auditing, and error types.
+///
+/// Logging follows "log activity, not polling": a pass that lists no rows emits nothing, a pass
+/// with activity emits one debug summary, and delivery failures, permanent failures and
+/// persistence anomalies keep their per-row warnings and errors.
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -400,6 +579,7 @@ pub fn truncate_error(error: &str, max_len: usize) -> String {
 /// Returns the product callback error when listing, claiming, delivery, or outcome persistence fails.
 pub async fn dispatch_mail_outbox<
     R,
+    T,
     E,
     List,
     ListFut,
@@ -433,15 +613,15 @@ where
     E: std::fmt::Display,
     List: FnMut(u64, i64) -> ListFut,
     ListFut: Future<Output = Result<Vec<R>, E>>,
-    Claim: FnMut(i64) -> ClaimFut,
-    ClaimFut: Future<Output = Result<bool, E>>,
+    Claim: FnMut(&R) -> ClaimFut,
+    ClaimFut: Future<Output = Result<MailOutboxClaim<T>, E>>,
     Deliver: FnMut(R) -> DeliverFut,
     DeliverFut: Future<Output = Result<String, E>>,
-    MarkSent: FnMut(i64, usize) -> MarkSentFut,
+    MarkSent: FnMut(&T, usize) -> MarkSentFut,
     MarkSentFut: Future<Output = Result<bool, E>>,
-    MarkRetry: FnMut(i64, i32, i64, String) -> MarkRetryFut,
+    MarkRetry: FnMut(&T, i32, i64, String) -> MarkRetryFut,
     MarkRetryFut: Future<Output = Result<bool, E>>,
-    MarkFailed: FnMut(i64, i32, String) -> MarkFailedFut,
+    MarkFailed: FnMut(&T, i32, String) -> MarkFailedFut,
     MarkFailedFut: Future<Output = Result<bool, E>>,
     OnSent: FnMut(MailOutboxDispatchContext, i32, String) -> OnSentFut,
     OnSentFut: Future<Output = ()>,
@@ -450,41 +630,35 @@ where
 {
     let rows = list_claimable(config.batch_size, config.processing_stale_secs).await?;
     let mut stats = DispatchStats::default();
-    tracing::debug!(
-        batch_size = config.batch_size,
-        due_count = rows.len(),
-        stale_secs = config.processing_stale_secs,
-        "dispatching due mail outbox rows"
-    );
+    if rows.is_empty() {
+        return Ok(stats);
+    }
+    let listed = rows.len();
+    let mut skipped = 0_usize;
 
     for row in rows {
-        let context = row.dispatch_context();
-        if !try_claim(context.id).await? {
-            tracing::debug!(
-                mail_outbox_id = context.id,
-                template_code = ?context.template_code,
-                "mail outbox claim skipped because row was already claimed"
-            );
-            continue;
-        }
+        let token = match try_claim(&row).await? {
+            MailOutboxClaim::Claimed(token) => token,
+            MailOutboxClaim::Skipped => {
+                skipped += 1;
+                continue;
+            }
+            MailOutboxClaim::Superseded => {
+                stats.superseded += 1;
+                continue;
+            }
+        };
 
         stats.claimed += 1;
-        tracing::debug!(
-            mail_outbox_id = context.id,
-            template_code = ?context.template_code,
-            attempt_count = context.attempt_count,
-            "claimed mail outbox row"
-        );
-
+        let context = row.dispatch_context();
         match deliver(row).await {
             Ok(subject) => {
-                tracing::debug!(
-                    mail_outbox_id = context.id,
-                    template_code = ?context.template_code,
-                    "mail outbox delivery succeeded"
-                );
-                match retry_mark_sent(context.id, config.mark_sent_retry_delays_ms, &mut mark_sent)
-                    .await
+                match retry_mark_sent(
+                    context.id,
+                    config.mark_sent_retry_delays_ms,
+                    |_id, attempt| mark_sent(&token, attempt),
+                )
+                .await
                 {
                     Ok(true) => {
                         stats.sent += 1;
@@ -522,7 +696,7 @@ where
                         attempt_count,
                         error_message,
                     } => {
-                        if mark_failed(context.id, attempt_count, error_message.clone()).await? {
+                        if mark_failed(&token, attempt_count, error_message.clone()).await? {
                             stats.failed += 1;
                             on_failed(context.clone(), attempt_count, error_message.clone()).await;
                         }
@@ -541,7 +715,7 @@ where
                         error_message,
                     } => {
                         if mark_retry(
-                            context.id,
+                            &token,
                             attempt_count,
                             retry_delay_secs,
                             error_message.clone(),
@@ -566,16 +740,22 @@ where
     }
 
     tracing::debug!(
+        listed,
+        skipped,
         claimed = stats.claimed,
         sent = stats.sent,
         retried = stats.retried,
         failed = stats.failed,
-        "finished dispatching due mail outbox rows"
+        superseded = stats.superseded,
+        "mail outbox dispatch pass"
     );
     Ok(stats)
 }
 
 /// Runs mail outbox dispatch passes until no rows are claimed or the configured drain limit is hit.
+///
+/// The drain logs nothing of its own: each pass with activity already logs its summary, and an
+/// empty pass logs nothing.
 ///
 /// # Errors
 ///
@@ -590,25 +770,16 @@ where
     DispatchFut: Future<Output = Result<DispatchStats, E>>,
 {
     let mut total = DispatchStats::default();
-    tracing::debug!("draining mail outbox");
 
     for _ in 0..config.drain_max_rounds {
         let stats = dispatch().await?;
-        let claimed = stats.claimed;
+        let progressed = stats.claimed > 0 || stats.superseded > 0;
         total.merge(stats);
-        if claimed == 0 {
-            tracing::debug!("mail outbox drain finished because no rows were claimed");
+        if !progressed {
             break;
         }
     }
 
-    tracing::debug!(
-        claimed = total.claimed,
-        sent = total.sent,
-        retried = total.retried,
-        failed = total.failed,
-        "mail outbox drain completed"
-    );
     Ok(total)
 }
 
@@ -640,15 +811,7 @@ where
 
         let attempt = index + 1;
         match mark_sent(id, attempt).await {
-            Ok(updated) => {
-                tracing::debug!(
-                    mail_outbox_id = id,
-                    attempt,
-                    updated,
-                    "marked mail outbox row as sent"
-                );
-                return Ok(updated);
-            }
+            Ok(updated) => return Ok(updated),
             Err(error) => {
                 tracing::warn!(
                     mail_outbox_id = id,
@@ -669,14 +832,18 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_ERROR_MAX_LEN, DispatchStats, MailOutboxDispatchConfig, MailOutboxDispatchContext,
-        MailOutboxDispatchRow, MailOutboxRetryPolicy, MailOutboxStatus, MailTemplateCode,
-        StoredMailPayload, dispatch_mail_outbox, retry_delay_secs, retry_mark_sent, truncate_error,
+        DEFAULT_ERROR_MAX_LEN, DispatchStats, MAIL_SEND_DELAY_MAX, MailOutboxClaim,
+        MailOutboxDispatchConfig, MailOutboxDispatchContext, MailOutboxDispatchRow,
+        MailOutboxRetryPolicy, MailOutboxStatus, MailSendDelayTooLong, MailSendPolicy,
+        MailSupersede, MailTemplateCode, StoredMailPayload, dispatch_mail_outbox, retry_delay_secs,
+        retry_mark_sent, truncate_error,
     };
+    use aster_forge_utils::correlation::CorrelationId;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+    use std::time::Duration;
 
     #[test]
     fn dispatch_stats_merge_adds_all_counters() {
@@ -685,12 +852,16 @@ mod tests {
             sent: 2,
             retried: 3,
             failed: 4,
+            superseded: 5,
+            next_due_at: Some(tokio::time::Instant::now()),
         };
         stats.merge(DispatchStats {
             claimed: 10,
             sent: 20,
             retried: 30,
             failed: 40,
+            superseded: 50,
+            next_due_at: None,
         });
 
         assert_eq!(
@@ -700,10 +871,57 @@ mod tests {
                 sent: 22,
                 retried: 33,
                 failed: 44,
+                superseded: 55,
+                next_due_at: None,
             }
         );
         assert!(!stats.is_empty());
         assert!(DispatchStats::default().is_empty());
+        assert!(
+            !DispatchStats {
+                superseded: 1,
+                ..DispatchStats::default()
+            }
+            .is_empty(),
+            "superseding rows is work"
+        );
+        assert!(
+            DispatchStats {
+                next_due_at: Some(tokio::time::Instant::now()),
+                ..DispatchStats::default()
+            }
+            .is_empty(),
+            "a future due row is a hint, not work"
+        );
+    }
+
+    #[cfg(feature = "runtime-component")]
+    #[test]
+    fn dispatch_stats_classify_for_idle_backoff() {
+        let due = Some(tokio::time::Instant::now() + Duration::from_secs(42));
+        let idle = DispatchStats {
+            next_due_at: due,
+            ..DispatchStats::default()
+        }
+        .dispatch_iteration();
+        assert!(!idle.has_activity());
+        assert!(!idle.failed_to_dispatch());
+        assert_eq!(idle.next_due_at(), due);
+        for busy in [
+            DispatchStats {
+                claimed: 1,
+                ..DispatchStats::default()
+            },
+            DispatchStats {
+                superseded: 1,
+                next_due_at: due,
+                ..DispatchStats::default()
+            },
+        ] {
+            let iteration = busy.dispatch_iteration();
+            assert!(iteration.has_activity());
+            assert_eq!(iteration.next_due_at(), None);
+        }
     }
 
     #[test]
@@ -816,6 +1034,44 @@ mod tests {
         assert!(!MailOutboxStatus::Retry.is_terminal());
         assert!(MailOutboxStatus::Sent.is_terminal());
         assert!(MailOutboxStatus::Failed.is_terminal());
+        assert!(MailOutboxStatus::Superseded.is_terminal());
+        for status in [
+            MailOutboxStatus::Pending,
+            MailOutboxStatus::Processing,
+            MailOutboxStatus::Retry,
+            MailOutboxStatus::Sent,
+            MailOutboxStatus::Failed,
+            MailOutboxStatus::Superseded,
+        ] {
+            assert!(status.as_str().len() <= 16, "status column is 16 wide");
+        }
+        assert_eq!(MailOutboxStatus::Superseded.as_str(), "superseded");
+    }
+
+    #[test]
+    fn send_policy_delay_cap_is_inclusive() {
+        assert_eq!(MailSendPolicy::default(), MailSendPolicy::IMMEDIATE);
+        assert_eq!(MailSendPolicy::IMMEDIATE.supersede(), MailSupersede::Never);
+        assert_eq!(MailSendPolicy::IMMEDIATE.delay(), Duration::ZERO);
+        let at_cap = MailSendPolicy::superseding(MAIL_SEND_DELAY_MAX).expect("the cap is allowed");
+        assert_eq!(at_cap.delay(), MAIL_SEND_DELAY_MAX);
+        assert_eq!(
+            MailSendPolicy::superseding(MAIL_SEND_DELAY_MAX + Duration::from_nanos(1)),
+            Err(MailSendDelayTooLong)
+        );
+        assert_eq!(
+            MailSendPolicy::new(
+                MAIL_SEND_DELAY_MAX + Duration::from_nanos(1),
+                MailSupersede::Never
+            ),
+            Err(MailSendDelayTooLong)
+        );
+        assert_eq!(
+            MailSendPolicy::superseding(Duration::ZERO)
+                .expect("zero delay")
+                .supersede(),
+            MailSupersede::ReplaceUnsent
+        );
     }
 
     #[derive(Debug)]
@@ -825,6 +1081,7 @@ mod tests {
         template_code: String,
         to_address: String,
         to_name: Option<String>,
+        correlation_id: Option<CorrelationId>,
         payload_json: String,
     }
 
@@ -847,6 +1104,10 @@ mod tests {
 
         fn to_name(&self) -> Option<&str> {
             self.to_name.as_deref()
+        }
+
+        fn correlation_id(&self) -> Option<CorrelationId> {
+            self.correlation_id.clone()
         }
     }
 
@@ -872,10 +1133,21 @@ mod tests {
                     template_code: "login_email_code".to_string(),
                     to_address: "operator@example.com".to_string(),
                     to_name: Some("Operator".to_string()),
+                    correlation_id: Some(CorrelationId::parse("req-1").expect("valid id")),
                     payload_json: "x".repeat(4096),
                 }])
             },
-            |id| async move { Ok::<_, String>(id == 7) },
+            |row: &NonCloneDispatchRow| {
+                let id = row.id;
+                async move {
+                    // The claim token is what the outcome transitions receive back.
+                    Ok::<_, String>(if id == 7 {
+                        MailOutboxClaim::Claimed(format!("token-{id}"))
+                    } else {
+                        MailOutboxClaim::Skipped
+                    })
+                }
+            },
             move |row| {
                 let delivered_payload_len = delivered_payload_len_for_deliver.clone();
                 async move {
@@ -883,11 +1155,14 @@ mod tests {
                     Ok::<_, String>("Subject".to_string())
                 }
             },
-            |_id, _attempt| async { Ok::<_, String>(true) },
-            |_id, _attempt_count, _retry_delay_secs, _error_message| async {
+            |token: &String, _attempt| {
+                let matches = token == "token-7";
+                async move { Ok::<_, String>(matches) }
+            },
+            |_token: &String, _attempt_count, _retry_delay_secs, _error_message| async {
                 Ok::<_, String>(true)
             },
-            |_id, _attempt_count, _error_message| async { Ok::<_, String>(true) },
+            |_token: &String, _attempt_count, _error_message| async { Ok::<_, String>(true) },
             move |context, _attempt_count, _subject| {
                 let sent_context = sent_context_for_hook.clone();
                 async move {
@@ -906,8 +1181,7 @@ mod tests {
             DispatchStats {
                 claimed: 1,
                 sent: 1,
-                retried: 0,
-                failed: 0,
+                ..DispatchStats::default()
             }
         );
         assert_eq!(delivered_payload_len.load(Ordering::SeqCst), 4096);
@@ -920,6 +1194,10 @@ mod tests {
         assert_eq!(context.template_code, "login_email_code");
         assert_eq!(context.to_address, "operator@example.com");
         assert_eq!(context.to_name.as_deref(), Some("Operator"));
+        assert_eq!(
+            context.correlation_id.as_ref().map(CorrelationId::as_str),
+            Some("req-1")
+        );
     }
 
     #[tokio::test]

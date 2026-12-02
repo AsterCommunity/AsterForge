@@ -17,6 +17,7 @@ use tracing::Instrument;
 
 use crate::runtime::panic_payload_message;
 use crate::{
+    BackgroundTaskDispatchBackoff, BackgroundTaskDispatchIteration, BackgroundTaskDispatchTrigger,
     BackgroundTasks, RecordedTaskHooks, RegisteredRuntimeTaskKind, periodic_sleep_duration,
 };
 
@@ -462,6 +463,162 @@ where
     }
 }
 
+impl<Name, State, Store, PanicFn, RecordFn, Outcome>
+    ScheduledRuntimeTaskGroup<'_, Name, State, Store, PanicFn, RecordFn, Outcome>
+where
+    Name: RegisteredRuntimeTaskKind + Send + Sync + 'static,
+    State: Clone + Send + Sync + 'static,
+    Store: ScheduledTaskStore,
+    PanicFn: Clone + Fn(String) -> Outcome + Send + Sync + 'static,
+    RecordFn: Clone + Send + Sync + 'static,
+    Outcome: Send + 'static,
+{
+    /// Registers a scheduled task whose interval backs off while it finds no work.
+    ///
+    /// `activity` classifies each outcome. An active firing schedules the next one after
+    /// `base_interval_fn`; each consecutive idle firing doubles the wait up to
+    /// `idle_max_interval_fn`; a failed or panicked firing waits `max(base, 5 s)`. An idle outcome
+    /// that reports when known work becomes due
+    /// ([`BackgroundTaskDispatchIteration::with_next_due_at`]) wakes up by then, never earlier
+    /// than the base interval. The same wait is written as the catalog row's next due time, so a
+    /// standby that takes over the lease keeps the cadence. These are the semantics of
+    /// [`crate::run_dispatch_worker`]'s backoff, applied to a catalog-coordinated task.
+    ///
+    /// Use it for pollers of low-frequency work, such as a mail outbox dispatcher.
+    pub fn scheduled_with_idle_backoff<BaseFn, MaxFn, ActivityFn, TaskFn, TaskFut, RecordFut>(
+        &mut self,
+        name: Name,
+        base_interval_fn: BaseFn,
+        idle_max_interval_fn: MaxFn,
+        jitter_cap: Option<Duration>,
+        task_fn: TaskFn,
+        activity: ActivityFn,
+    ) where
+        BaseFn: Fn(&State) -> Duration + Send + Sync + 'static,
+        MaxFn: Fn(&State) -> Duration + Send + Sync + 'static,
+        ActivityFn: Fn(&Outcome) -> BackgroundTaskDispatchIteration + Send + Sync + 'static,
+        TaskFn: Fn(State) -> TaskFut + Send + Sync + 'static,
+        TaskFut: Future<Output = Outcome> + Send + 'static,
+        RecordFn:
+            Fn(State, Name, ScheduledTaskClaim, DateTime<Utc>, DateTime<Utc>, Outcome) -> RecordFut,
+        RecordFut: Future<Output = ()> + Send + 'static,
+    {
+        let task = ScheduledPeriodicTask {
+            name,
+            namespace: self.namespace,
+            task_name: name.as_str(),
+            display_name: name.display_name(),
+            owner_id: self.owner_id.clone(),
+            claim_ttl: self.claim_ttl,
+            interval_fn: (),
+            jitter_cap,
+            shutdown_token: self.shutdown_token.clone(),
+            state: self.state.clone(),
+            store: self.store.clone(),
+            hooks: RecordedTaskHooks::new(
+                task_fn,
+                self.panic_outcome.clone(),
+                self.record_outcome.clone(),
+            ),
+        };
+        let policy = IdleBackoffInterval {
+            base_interval_fn,
+            idle_max_interval_fn,
+            activity,
+            backoff: None,
+        };
+        self.tasks.push(run_scheduled_task_loop(task, policy));
+    }
+}
+
+/// When a policy reads the interval of a completed firing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IntervalTiming {
+    /// After the outcome is recorded, so a configuration change made meanwhile applies at once;
+    /// the local wait starts then.
+    AfterRecord,
+    /// When the body finishes, so an absolute due-time hint is measured from the moment it was
+    /// observed; the local wait starts then.
+    AtFinish,
+}
+
+/// How a scheduled task worker chooses the wait after each firing.
+///
+/// The interval is read once per firing and used for both the catalog row's next due time and
+/// the local wait, so the two never disagree.
+trait ScheduleIntervalPolicy<State, Outcome>: Send {
+    const TIMING: IntervalTiming;
+
+    /// Observes a completed firing; `None` means the body panicked.
+    fn observe(&mut self, state: &State, outcome: Option<&Outcome>);
+
+    /// The interval measured from `start`.
+    fn interval_from(&self, state: &State, start: tokio::time::Instant) -> Duration;
+
+    /// Whether positive jitter may be added to the interval.
+    fn allows_jitter(&self) -> bool {
+        true
+    }
+}
+
+/// The product-configured interval, unchanged by outcomes.
+struct FixedInterval<IntervalFn>(IntervalFn);
+
+impl<State, Outcome, IntervalFn> ScheduleIntervalPolicy<State, Outcome>
+    for FixedInterval<IntervalFn>
+where
+    IntervalFn: Fn(&State) -> Duration + Send,
+{
+    const TIMING: IntervalTiming = IntervalTiming::AfterRecord;
+
+    fn observe(&mut self, _state: &State, _outcome: Option<&Outcome>) {}
+
+    fn interval_from(&self, state: &State, _start: tokio::time::Instant) -> Duration {
+        (self.0)(state)
+    }
+}
+
+/// [`BackgroundTaskDispatchBackoff`] driven by the classified outcome of each firing.
+struct IdleBackoffInterval<BaseFn, MaxFn, ActivityFn> {
+    base_interval_fn: BaseFn,
+    idle_max_interval_fn: MaxFn,
+    activity: ActivityFn,
+    backoff: Option<BackgroundTaskDispatchBackoff>,
+}
+
+impl<State, Outcome, BaseFn, MaxFn, ActivityFn> ScheduleIntervalPolicy<State, Outcome>
+    for IdleBackoffInterval<BaseFn, MaxFn, ActivityFn>
+where
+    BaseFn: Fn(&State) -> Duration + Send,
+    MaxFn: Fn(&State) -> Duration + Send,
+    ActivityFn: Fn(&Outcome) -> BackgroundTaskDispatchIteration + Send,
+{
+    const TIMING: IntervalTiming = IntervalTiming::AtFinish;
+
+    fn observe(&mut self, state: &State, outcome: Option<&Outcome>) {
+        let base = (self.base_interval_fn)(state);
+        let max = (self.idle_max_interval_fn)(state);
+        let iteration = outcome.map_or_else(BackgroundTaskDispatchIteration::failed, |outcome| {
+            (self.activity)(outcome)
+        });
+        self.backoff
+            .get_or_insert_with(|| BackgroundTaskDispatchBackoff::new(base, max))
+            .record_iteration(BackgroundTaskDispatchTrigger::Timer, iteration, base, max);
+    }
+
+    fn interval_from(&self, state: &State, start: tokio::time::Instant) -> Duration {
+        let base = (self.base_interval_fn)(state);
+        let max = (self.idle_max_interval_fn)(state);
+        self.backoff
+            .map_or(base, |backoff| backoff.wait_from(start, base, max))
+    }
+
+    /// A due-time hint is a deadline, so jitter is not added on top of it.
+    fn allows_jitter(&self) -> bool {
+        !self.backoff.is_some_and(|backoff| backoff.has_due_hint())
+    }
+}
+
 /// Runs a lease-supervised scheduled runtime task group until shutdown.
 ///
 /// Forge owns the lifecycle glue: owner id generation, runtime lease
@@ -598,28 +755,99 @@ pub async fn run_scheduled_periodic_task<
     RecordFut: Future<Output = ()> + Send + 'static,
     Outcome: Send + 'static,
 {
+    let ScheduledPeriodicTask {
+        name,
+        namespace,
+        task_name,
+        display_name,
+        owner_id,
+        claim_ttl,
+        interval_fn,
+        jitter_cap,
+        shutdown_token,
+        state,
+        store,
+        hooks,
+    } = task;
+    run_scheduled_task_loop(
+        ScheduledPeriodicTask {
+            name,
+            namespace,
+            task_name,
+            display_name,
+            owner_id,
+            claim_ttl,
+            interval_fn: (),
+            jitter_cap,
+            shutdown_token,
+            state,
+            store,
+            hooks,
+        },
+        FixedInterval(interval_fn),
+    )
+    .await;
+}
+
+async fn run_scheduled_task_loop<
+    Name,
+    State,
+    Store,
+    TaskFn,
+    TaskFut,
+    PanicFn,
+    RecordFn,
+    RecordFut,
+    Outcome,
+    Policy,
+>(
+    task: ScheduledPeriodicTask<Name, State, Store, (), TaskFn, PanicFn, RecordFn>,
+    mut policy: Policy,
+) where
+    Name: Copy + Send + 'static,
+    State: Clone + Send + Sync + 'static,
+    Store: ScheduledTaskStore,
+    TaskFn: Fn(State) -> TaskFut + Send + Sync + 'static,
+    TaskFut: Future<Output = Outcome> + Send + 'static,
+    PanicFn: Fn(String) -> Outcome + Send + Sync + 'static,
+    RecordFn: Fn(State, Name, ScheduledTaskClaim, DateTime<Utc>, DateTime<Utc>, Outcome) -> RecordFut
+        + Send
+        + Sync
+        + 'static,
+    RecordFut: Future<Output = ()> + Send + 'static,
+    Outcome: Send + 'static,
+    Policy: ScheduleIntervalPolicy<State, Outcome>,
+{
     if task.shutdown_token.is_cancelled() {
         return;
     }
 
-    run_scheduled_periodic_iteration(&task)
+    let mut fired = run_scheduled_periodic_iteration(&task, &mut policy)
         .instrument(tracing::info_span!("bg_task", task.name = task.task_name))
         .await;
 
     loop {
-        let sleep_duration =
-            periodic_sleep_duration((task.interval_fn)(&task.state), task.jitter_cap);
+        // Wait the interval that was written to the catalog, from where it was measured.
+        let (start, interval) = fired.unwrap_or_else(|| {
+            let now = tokio::time::Instant::now();
+            (now, policy.interval_from(&task.state, now))
+        });
+        let wait = if policy.allows_jitter() {
+            periodic_sleep_duration(interval, task.jitter_cap)
+        } else {
+            interval
+        };
         tokio::select! {
             biased;
             () = task.shutdown_token.cancelled() => break,
-            () = tokio::time::sleep(sleep_duration) => {}
+            () = tokio::time::sleep_until(start + wait) => {}
         }
 
         if task.shutdown_token.is_cancelled() {
             break;
         }
 
-        run_scheduled_periodic_iteration(&task)
+        fired = run_scheduled_periodic_iteration(&task, &mut policy)
             .instrument(tracing::info_span!("bg_task", task.name = task.task_name))
             .await;
     }
@@ -698,20 +926,22 @@ async fn run_scheduled_periodic_iteration<
     Name,
     State,
     Store,
-    IntervalFn,
     TaskFn,
     TaskFut,
     PanicFn,
     RecordFn,
     RecordFut,
     Outcome,
+    Policy,
 >(
-    task: &ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>,
-) where
+    task: &ScheduledPeriodicTask<Name, State, Store, (), TaskFn, PanicFn, RecordFn>,
+    policy: &mut Policy,
+) -> Option<(tokio::time::Instant, Duration)>
+where
     Name: Copy + Send + 'static,
     State: Clone + Send + Sync + 'static,
     Store: ScheduledTaskStore,
-    IntervalFn: Fn(&State) -> Duration + Send + Sync + 'static,
+    Policy: ScheduleIntervalPolicy<State, Outcome>,
     TaskFn: Fn(State) -> TaskFut + Send + Sync + 'static,
     TaskFut: Future<Output = Outcome> + Send + 'static,
     PanicFn: Fn(String) -> Outcome + Send + Sync + 'static,
@@ -738,13 +968,13 @@ async fn run_scheduled_periodic_iteration<
             error = %error,
             "failed to ensure scheduled task catalog row"
         );
-        return;
+        return None;
     }
 
     // The runtime may have been cancelled (lease deadline or shutdown) while
     // the catalog row was being ensured; do not take a claim it cannot run.
     if task.shutdown_token.is_cancelled() {
-        return;
+        return None;
     }
 
     let claim = match task
@@ -759,14 +989,14 @@ async fn run_scheduled_periodic_iteration<
         .await
     {
         Ok(Some(claim)) => claim,
-        Ok(None) => return,
+        Ok(None) => return None,
         Err(error) => {
             tracing::warn!(
                 task.name = task.task_name,
                 error = %error,
                 "failed to claim scheduled task"
             );
-            return;
+            return None;
         }
     };
 
@@ -794,7 +1024,7 @@ async fn run_scheduled_periodic_iteration<
                 "failed to release a scheduled task claim; it expires after its TTL"
             ),
         }
-        return;
+        return None;
     }
 
     let renewal_stop = task.shutdown_token.child_token();
@@ -811,17 +1041,25 @@ async fn run_scheduled_periodic_iteration<
         .catch_unwind()
         .await
     {
-        Ok(outcome) => outcome,
+        Ok(outcome) => {
+            policy.observe(&task.state, Some(&outcome));
+            outcome
+        }
         Err(panic) => {
             let panic_message = panic_payload_message(&panic);
             tracing::error!(
                 task.name = task.task_name,
                 "scheduled task panicked: {panic_message}"
             );
+            policy.observe(&task.state, None);
             (task.hooks.panic_outcome)(panic_message)
         }
     };
     let finished_at = Utc::now();
+    let finished = tokio::time::Instant::now();
+    // One reading of the interval per firing, for both the catalog due time and the local wait.
+    let at_finish = (Policy::TIMING == IntervalTiming::AtFinish)
+        .then(|| (finished, policy.interval_from(&task.state, finished)));
 
     renewal_stop.cancel();
     if let Err(error) = renewal_handle.await {
@@ -848,16 +1086,19 @@ async fn run_scheduled_periodic_iteration<
             task.name = task.task_name,
             "scheduled task outcome recorder panicked: {panic_message}"
         );
-        return;
+        return at_finish;
     }
 
-    let Some(next_run_at) = next_scheduled_run_at(finished_at, (task.interval_fn)(&task.state))
-    else {
+    let (start, interval) = at_finish.unwrap_or_else(|| {
+        let now = tokio::time::Instant::now();
+        (now, policy.interval_from(&task.state, now))
+    });
+    let Some(next_run_at) = next_scheduled_run_at(finished_at, interval) else {
         tracing::warn!(
             task.name = task.task_name,
             "scheduled task interval overflowed while computing next run"
         );
-        return;
+        return Some((start, interval));
     };
 
     match task
@@ -884,6 +1125,7 @@ async fn run_scheduled_periodic_iteration<
             );
         }
     }
+    Some((start, interval))
 }
 
 /// Computes the next run timestamp after a completed scheduled task firing.
@@ -1625,6 +1867,536 @@ mod tests {
             renewed,
             "renewal loop must stop before the claim is completed"
         );
+    }
+
+    mod idle_backoff {
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use async_trait::async_trait;
+        use chrono::Utc;
+        use tokio_util::sync::CancellationToken;
+
+        use super::super::{
+            FixedInterval, IdleBackoffInterval, ScheduleIntervalPolicy, ScheduledPeriodicTask,
+            ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRenewal,
+            ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskStore,
+            run_scheduled_task_loop,
+        };
+        use crate::{BackgroundTaskDispatchIteration, RecordedTaskHooks};
+
+        const BASE: Duration = Duration::from_secs(5);
+        const MAX: Duration = Duration::from_mins(1);
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Activity {
+            Busy,
+            Idle,
+            IdleDueIn(Duration),
+            /// An absolute due instant observed inside the body.
+            IdleDueAt(tokio::time::Instant),
+            Failed,
+        }
+
+        fn classify(activity: &Activity) -> BackgroundTaskDispatchIteration {
+            match activity {
+                Activity::Busy => BackgroundTaskDispatchIteration::active(),
+                Activity::Idle => BackgroundTaskDispatchIteration::idle(),
+                Activity::IdleDueIn(due) => {
+                    // Observed now: the instant the hint becomes due.
+                    BackgroundTaskDispatchIteration::idle()
+                        .with_next_due_at(Some(tokio::time::Instant::now() + *due))
+                }
+                Activity::IdleDueAt(due) => {
+                    BackgroundTaskDispatchIteration::idle().with_next_due_at(Some(*due))
+                }
+                Activity::Failed => BackgroundTaskDispatchIteration::failed(),
+            }
+        }
+
+        #[expect(
+            clippy::trivially_copy_pass_by_ref,
+            reason = "Interval callbacks receive shared state by reference; the fixture uses unit state."
+        )]
+        fn base(_: &()) -> Duration {
+            BASE
+        }
+
+        #[expect(
+            clippy::trivially_copy_pass_by_ref,
+            reason = "Interval callbacks receive shared state by reference; the fixture uses unit state."
+        )]
+        fn max(_: &()) -> Duration {
+            MAX
+        }
+
+        type TestPolicy = IdleBackoffInterval<
+            fn(&()) -> Duration,
+            fn(&()) -> Duration,
+            fn(&Activity) -> BackgroundTaskDispatchIteration,
+        >;
+
+        fn idle_policy() -> TestPolicy {
+            IdleBackoffInterval {
+                base_interval_fn: base,
+                idle_max_interval_fn: max,
+                activity: classify,
+                backoff: None,
+            }
+        }
+
+        fn after(
+            policy: &mut impl ScheduleIntervalPolicy<(), Activity>,
+            outcome: Option<Activity>,
+        ) -> Duration {
+            policy.observe(&(), outcome.as_ref());
+            policy.interval_from(&(), tokio::time::Instant::now())
+        }
+
+        // Paused time: the hint instant and the measurement share one clock reading.
+        #[tokio::test(start_paused = true)]
+        async fn idle_firings_double_up_to_the_cap_and_activity_resets() {
+            let mut policy = idle_policy();
+            assert_eq!(
+                policy.interval_from(&(), tokio::time::Instant::now()),
+                BASE,
+                "before the first firing"
+            );
+            let waits: Vec<_> = [
+                Activity::Idle,
+                Activity::Idle,
+                Activity::Idle,
+                Activity::Idle,
+                Activity::Idle,
+                Activity::Busy,
+                Activity::Idle,
+            ]
+            .into_iter()
+            .map(|activity| after(&mut policy, Some(activity)))
+            .collect();
+            assert_eq!(
+                waits,
+                [
+                    Duration::from_secs(10),
+                    Duration::from_secs(20),
+                    Duration::from_secs(40),
+                    MAX,
+                    MAX,
+                    BASE,
+                    Duration::from_secs(10),
+                ]
+            );
+        }
+
+        // Paused time: the hint instant and the measurement share one clock reading.
+        #[tokio::test(start_paused = true)]
+        async fn failures_and_panics_wait_the_error_floor_and_reset_the_backoff() {
+            let mut policy = idle_policy();
+            after(&mut policy, Some(Activity::Idle));
+            after(&mut policy, Some(Activity::Idle));
+            assert_eq!(after(&mut policy, Some(Activity::Failed)), BASE);
+            assert_eq!(
+                after(&mut policy, Some(Activity::Idle)),
+                Duration::from_secs(10)
+            );
+            assert_eq!(
+                after(&mut policy, None),
+                BASE,
+                "a panic counts as a failure"
+            );
+        }
+
+        // Paused time: the hint instant and the measurement share one clock reading.
+        #[tokio::test(start_paused = true)]
+        async fn a_reported_due_time_shortens_the_idle_wait_but_never_below_base() {
+            let mut policy = idle_policy();
+            for _ in 0..4 {
+                after(&mut policy, Some(Activity::Idle));
+            }
+            assert_eq!(policy.interval_from(&(), tokio::time::Instant::now()), MAX);
+            let due = Duration::from_secs(17);
+            assert_eq!(after(&mut policy, Some(Activity::IdleDueIn(due))), due);
+            // One step before, at and after the base interval.
+            for (hint, expected) in [
+                (Duration::from_millis(4_999), BASE),
+                (BASE, BASE),
+                (
+                    BASE + Duration::from_millis(1),
+                    BASE + Duration::from_millis(1),
+                ),
+                (Duration::ZERO, BASE),
+            ] {
+                assert_eq!(
+                    after(&mut policy, Some(Activity::IdleDueIn(hint))),
+                    expected
+                );
+            }
+            // A due time beyond the current backoff does not extend it.
+            let mut fresh = idle_policy();
+            assert_eq!(
+                after(
+                    &mut fresh,
+                    Some(Activity::IdleDueIn(Duration::from_hours(1)))
+                ),
+                Duration::from_secs(10)
+            );
+            // The hint applies to one wait only.
+            assert_eq!(
+                after(&mut fresh, Some(Activity::Idle)),
+                Duration::from_secs(20)
+            );
+        }
+
+        // Paused time: the hint instant and the measurement share one clock reading.
+        #[tokio::test(start_paused = true)]
+        async fn fixed_interval_ignores_outcomes() {
+            let mut fixed = FixedInterval(base);
+            for outcome in [Some(Activity::Idle), Some(Activity::Failed), None] {
+                assert_eq!(after(&mut fixed, outcome), BASE);
+            }
+        }
+
+        /// Always claims; records the next-due offset of every completion and when it claimed.
+        #[derive(Clone, Default)]
+        struct RecordingStore {
+            offsets: Arc<Mutex<Vec<Duration>>>,
+            claimed_at: Arc<Mutex<Vec<tokio::time::Instant>>>,
+        }
+
+        #[async_trait]
+        impl ScheduledTaskStore for RecordingStore {
+            type Error = String;
+
+            async fn ensure_scheduled_task(
+                &self,
+                _entry: ScheduledTaskCatalogEntry<'_>,
+            ) -> Result<(), Self::Error> {
+                Ok(())
+            }
+
+            async fn claim_scheduled_task(
+                &self,
+                request: ScheduledTaskClaimRequest<'_>,
+            ) -> Result<Option<ScheduledTaskClaim>, Self::Error> {
+                self.claimed_at
+                    .lock()
+                    .unwrap()
+                    .push(tokio::time::Instant::now());
+                Ok(Some(ScheduledTaskClaim {
+                    task_id: "aster_test:mail".to_string(),
+                    namespace: request.namespace.to_string(),
+                    task_name: request.task_name.to_string(),
+                    owner_id: request.owner_id.to_string(),
+                    scheduled_at: request.now,
+                    claimed_at: request.now,
+                    claim_expires_at: request.now,
+                }))
+            }
+
+            async fn renew_scheduled_task_claim(
+                &self,
+                _renewal: ScheduledTaskClaimRenewal<'_>,
+            ) -> Result<bool, Self::Error> {
+                Ok(true)
+            }
+
+            async fn release_scheduled_task_claim(
+                &self,
+                _claim: &ScheduledTaskClaim,
+                _now: chrono::DateTime<Utc>,
+            ) -> Result<bool, Self::Error> {
+                Ok(true)
+            }
+
+            async fn complete_scheduled_task(
+                &self,
+                completion: ScheduledTaskCompletion,
+            ) -> Result<bool, Self::Error> {
+                let offset = (completion.next_run_at - completion.finished_at)
+                    .to_std()
+                    .expect("next run is after the finish");
+                self.offsets.lock().unwrap().push(offset);
+                Ok(true)
+            }
+        }
+
+        /// The backoff drives both the local sleep and the catalog row's next due time.
+        #[tokio::test(start_paused = true)]
+        async fn the_loop_writes_the_backoff_into_the_catalog() {
+            let store = RecordingStore::default();
+            let script = Arc::new(Mutex::new(VecDeque::from([
+                Activity::Idle,
+                Activity::Idle,
+                Activity::Busy,
+                Activity::IdleDueIn(Duration::from_secs(7)),
+                Activity::Failed,
+            ])));
+            let shutdown = CancellationToken::new();
+            let task = ScheduledPeriodicTask {
+                name: (),
+                namespace: "aster_test",
+                task_name: "mail",
+                display_name: "Mail",
+                owner_id: "runtime-a".to_string(),
+                claim_ttl: Duration::from_secs(30),
+                interval_fn: (),
+                jitter_cap: None,
+                shutdown_token: shutdown.clone(),
+                state: (),
+                store: store.clone(),
+                hooks: RecordedTaskHooks::new(
+                    {
+                        let script = script.clone();
+                        let shutdown = shutdown.clone();
+                        move |()| {
+                            let next = script.lock().unwrap().pop_front();
+                            if script.lock().unwrap().is_empty() {
+                                shutdown.cancel();
+                            }
+                            async move { next.unwrap_or(Activity::Idle) }
+                        }
+                    },
+                    |_panic: String| Activity::Failed,
+                    |(), (), _claim, _started, _finished, _outcome: Activity| async {},
+                ),
+            };
+            run_scheduled_task_loop(task, idle_policy()).await;
+            assert_eq!(
+                *store.offsets.lock().unwrap(),
+                [
+                    Duration::from_secs(10),
+                    Duration::from_secs(20),
+                    BASE,
+                    Duration::from_secs(7),
+                    BASE,
+                ]
+            );
+        }
+
+        /// A due instant observed inside the body keeps its origin: time the body spends after
+        /// observing it does not push the next attempt later.
+        #[tokio::test(start_paused = true)]
+        async fn a_hint_observed_inside_the_body_keeps_its_deadline() {
+            let store = RecordingStore::default();
+            let shutdown = CancellationToken::new();
+            let fired = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let task = ScheduledPeriodicTask {
+                name: (),
+                namespace: "aster_test",
+                task_name: "mail",
+                display_name: "Mail",
+                owner_id: "runtime-a".to_string(),
+                claim_ttl: Duration::from_secs(30),
+                interval_fn: (),
+                jitter_cap: None,
+                shutdown_token: shutdown.clone(),
+                state: (),
+                store: store.clone(),
+                hooks: RecordedTaskHooks::new(
+                    {
+                        let fired = fired.clone();
+                        let shutdown = shutdown.clone();
+                        move |()| {
+                            let first =
+                                fired.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+                            if !first {
+                                shutdown.cancel();
+                            }
+                            async move {
+                                if !first {
+                                    return Activity::Busy;
+                                }
+                                // The query sees the next row due in 10 s, then the body works
+                                // for 3 s more before returning.
+                                let due = tokio::time::Instant::now() + Duration::from_secs(10);
+                                tokio::time::sleep(Duration::from_secs(3)).await;
+                                Activity::IdleDueAt(due)
+                            }
+                        }
+                    },
+                    |_panic: String| Activity::Failed,
+                    |(), (), _claim, _started, _finished, _outcome: Activity| async {},
+                ),
+            };
+            run_scheduled_task_loop(task, idle_policy()).await;
+            let claimed_at = store.claimed_at.lock().unwrap().clone();
+            assert_eq!(claimed_at.len(), 2);
+            assert_eq!(claimed_at[1] - claimed_at[0], Duration::from_secs(10));
+            assert_eq!(
+                store.offsets.lock().unwrap()[0],
+                Duration::from_secs(7),
+                "the catalog due time is the same instant, measured from the end of the body"
+            );
+        }
+
+        /// A fixed interval is read after the outcome is recorded, so a change made by the
+        /// recorder applies to both the catalog and the local wait right away.
+        #[tokio::test(start_paused = true)]
+        async fn a_fixed_interval_reads_the_configuration_after_recording() {
+            use std::sync::atomic::{AtomicU64, Ordering};
+
+            let interval_secs = Arc::new(AtomicU64::new(60));
+            let store = RecordingStore::default();
+            let fired = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let shutdown = CancellationToken::new();
+            let task = ScheduledPeriodicTask {
+                name: (),
+                namespace: "aster_test",
+                task_name: "mail",
+                display_name: "Mail",
+                owner_id: "runtime-a".to_string(),
+                claim_ttl: Duration::from_secs(30),
+                interval_fn: (),
+                jitter_cap: None,
+                shutdown_token: shutdown.clone(),
+                state: interval_secs.clone(),
+                store: store.clone(),
+                hooks: RecordedTaskHooks::new(
+                    {
+                        let fired = fired.clone();
+                        let shutdown = shutdown.clone();
+                        move |_state: Arc<AtomicU64>| {
+                            if fired.fetch_add(1, Ordering::SeqCst) > 0 {
+                                shutdown.cancel();
+                            }
+                            async { Activity::Busy }
+                        }
+                    },
+                    |_panic: String| Activity::Failed,
+                    |state: Arc<AtomicU64>, (), _claim, _started, _finished, _outcome: Activity| async move {
+                        // The operator shortens the interval while the outcome is recorded.
+                        state.store(5, Ordering::SeqCst);
+                    },
+                ),
+            };
+            let policy = FixedInterval(|state: &Arc<AtomicU64>| {
+                Duration::from_secs(state.load(Ordering::SeqCst))
+            });
+            run_scheduled_task_loop(task, policy).await;
+            let claimed_at = store.claimed_at.lock().unwrap().clone();
+            assert_eq!(claimed_at.len(), 2);
+            assert_eq!(claimed_at[1] - claimed_at[0], Duration::from_secs(5));
+            assert_eq!(store.offsets.lock().unwrap()[0], Duration::from_secs(5));
+        }
+
+        /// A configuration change while the outcome is recorded does not split the catalog due
+        /// time from the local wake-up: both use the interval read once after the body.
+        #[tokio::test(start_paused = true)]
+        async fn the_local_wait_reuses_the_interval_written_to_the_catalog() {
+            use std::sync::atomic::{AtomicU64, Ordering};
+
+            let base_secs = Arc::new(AtomicU64::new(5));
+            let store = RecordingStore::default();
+            let script = Arc::new(Mutex::new(VecDeque::from([Activity::Busy, Activity::Busy])));
+            let shutdown = CancellationToken::new();
+            let task = ScheduledPeriodicTask {
+                name: (),
+                namespace: "aster_test",
+                task_name: "mail",
+                display_name: "Mail",
+                owner_id: "runtime-a".to_string(),
+                claim_ttl: Duration::from_secs(30),
+                interval_fn: (),
+                jitter_cap: None,
+                shutdown_token: shutdown.clone(),
+                state: base_secs.clone(),
+                store: store.clone(),
+                hooks: RecordedTaskHooks::new(
+                    {
+                        let script = script.clone();
+                        let shutdown = shutdown.clone();
+                        move |_state: Arc<AtomicU64>| {
+                            let next = script.lock().unwrap().pop_front();
+                            if script.lock().unwrap().is_empty() {
+                                shutdown.cancel();
+                            }
+                            async move { next.unwrap_or(Activity::Idle) }
+                        }
+                    },
+                    |_panic: String| Activity::Failed,
+                    |state: Arc<AtomicU64>, (), _claim, _started, _finished, _outcome: Activity| async move {
+                        // The operator raises the base interval while the outcome is recorded.
+                        state.store(60, Ordering::SeqCst);
+                    },
+                ),
+            };
+            let policy = IdleBackoffInterval {
+                base_interval_fn: |state: &Arc<AtomicU64>| {
+                    Duration::from_secs(state.load(Ordering::SeqCst))
+                },
+                idle_max_interval_fn: |_: &Arc<AtomicU64>| Duration::from_mins(10),
+                activity: classify,
+                backoff: None,
+            };
+            run_scheduled_task_loop(task, policy).await;
+            let claimed_at = store.claimed_at.lock().unwrap().clone();
+            assert_eq!(claimed_at.len(), 2);
+            assert_eq!(claimed_at[1] - claimed_at[0], Duration::from_secs(5));
+            assert_eq!(
+                store.offsets.lock().unwrap()[0],
+                Duration::from_secs(5),
+                "the catalog got the same interval"
+            );
+        }
+
+        /// A due-time hint is a deadline from the end of the body: a slow outcome recorder and
+        /// jitter must not push the next attempt past it.
+        #[tokio::test(start_paused = true)]
+        async fn a_hinted_wait_ignores_recorder_time_and_jitter() {
+            let store = RecordingStore::default();
+            let script = Arc::new(Mutex::new(VecDeque::from([
+                Activity::IdleDueIn(Duration::from_secs(7)),
+                Activity::Idle,
+                Activity::Busy,
+            ])));
+            let shutdown = CancellationToken::new();
+            let task = ScheduledPeriodicTask {
+                name: (),
+                namespace: "aster_test",
+                task_name: "mail",
+                display_name: "Mail",
+                owner_id: "runtime-a".to_string(),
+                claim_ttl: Duration::from_secs(30),
+                interval_fn: (),
+                jitter_cap: Some(Duration::from_secs(1)),
+                shutdown_token: shutdown.clone(),
+                state: (),
+                store: store.clone(),
+                hooks: RecordedTaskHooks::new(
+                    {
+                        let script = script.clone();
+                        let shutdown = shutdown.clone();
+                        move |()| {
+                            let next = script.lock().unwrap().pop_front();
+                            if script.lock().unwrap().is_empty() {
+                                shutdown.cancel();
+                            }
+                            async move { next.unwrap_or(Activity::Idle) }
+                        }
+                    },
+                    |_panic: String| Activity::Failed,
+                    |(), (), _claim, _started, _finished, _outcome: Activity| async {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                    },
+                ),
+            };
+            run_scheduled_task_loop(task, idle_policy()).await;
+            let claimed_at = store.claimed_at.lock().unwrap().clone();
+            assert_eq!(claimed_at.len(), 3);
+            assert_eq!(
+                claimed_at[1] - claimed_at[0],
+                Duration::from_secs(7),
+                "exactly the hint: no recorder time, no jitter"
+            );
+            // Without a hint the backoff (20 s after the second idle firing) is measured from
+            // the end of the body as well; jitter adds at most the 1 s cap.
+            let unhinted = claimed_at[2] - claimed_at[1];
+            assert!(
+                unhinted >= Duration::from_secs(20) && unhinted <= Duration::from_secs(21),
+                "{unhinted:?}"
+            );
+        }
     }
 }
 

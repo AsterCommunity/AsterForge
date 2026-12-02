@@ -229,7 +229,7 @@ impl MigratorTrait for Migrator {
 写入、批量写入、cursor query、count、distinct user count、delete 用 Forge：
 
 ```rust
-aster_forge_db::create_audit_log_row(
+aster_forge_db::record_audit_log(
     state.writer_db(),
     aster_forge_db::AuditLogCreate {
         user_id: ctx.user_id,
@@ -241,12 +241,14 @@ aster_forge_db::create_audit_log_row(
         ip_address: ctx.ip_address.clone(),
         user_agent: ctx.user_agent.clone(),
         created_at: chrono::Utc::now(),
+        correlation_id: ctx.correlation_id.clone(),
     },
 )
 .await?;
 ```
 
-如果产品需要 typed `AuditAction` 给 API schema 使用，可以保留一个查询边界，把 `aster_forge_db::audit_log::Model.action: String` 转回产品 enum。不要再复制 SeaORM cursor 条件。
+要和业务变更一起提交时用 `record_audit_log_in(txn, ..)`。产品不保留 audit entity，也不对 `aster_forge_audit_logs` 写 SQL：
+需要 typed `AuditAction` 给 API schema 使用时，在查询边界把 `AuditLogEntry.action: String` 转回产品 enum。
 
 ## Mail 接入
 

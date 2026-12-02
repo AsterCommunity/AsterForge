@@ -134,8 +134,14 @@ jobs:
       - name: Test workspace feature matrix
         run: |
           # Auth requires exactly one backend; its valid and invalid combinations run below.
-          cargo hack test --workspace --exclude aster_forge_auth --all-targets --no-default-features --no-fail-fast
-          cargo hack test --workspace --exclude aster_forge_auth --all-targets --each-feature --no-fail-fast
+          # Mail requires a TLS backend (#163): it is excluded here and runs every feature with
+          # each backend below; the backend-less build is checked to fail on purpose.
+          cargo hack test --workspace --exclude aster_forge_auth --exclude aster_forge_mail --all-targets --no-default-features --no-fail-fast
+          cargo hack test --workspace --exclude aster_forge_auth --exclude aster_forge_mail --all-targets --each-feature --no-fail-fast
+          for backend in rustls native-tls; do
+            cargo hack test -p aster_forge_mail --all-targets --each-feature --exclude-no-default-features --features "$backend" --no-fail-fast
+          done
+          bash scripts/test-mail-features.sh
           cargo test --workspace --exclude aster_forge_auth --all-targets --all-features --no-fail-fast
 
   rustdoc:

@@ -64,6 +64,21 @@ async fn migrations_apply_and_verify_on_sqlite() {
             .expect("query the Forge history"),
         "Forge records its migrations in its own history"
     );
+    for (table, column) in [
+        ("aster_forge_mail_outbox", "supersede_key"),
+        ("aster_forge_mail_outbox", "correlation_id"),
+        ("aster_forge_mail_outbox", "claim_token"),
+        ("aster_forge_audit_logs", "correlation_id"),
+    ] {
+        assert!(
+            manager
+                .has_column(table, column)
+                .await
+                .expect("query forge column"),
+            "the Forge entry creates {table}.{column}"
+        );
+    }
+
     {{crate_name}}_migration::run(&db)
         .await
         .expect("a second start is a no-op");

@@ -15,6 +15,7 @@ crate::product_metrics! {
         task_handler_duration: histogram_with_buckets("", "aster.task.handler.duration", "Local handler lifetime; return does not independently prove persistence.", &["kind","result"], &[0.01,0.1,1.0,5.0,15.0,60.0,300.0,900.0,3600.0]).with_unit("s"),
         db_query_duration_seconds: histogram_with_buckets("", "db.client.operation.duration", "db.client.operation.duration under astercosm-metrics/v1.", &["db.system.name", "db.operation.name", "error.type"], &[0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 5.0]).with_unit("s"),
         auth_events_total: counter("", "aster.auth.events", "aster.auth.events under astercosm-metrics/v1.", &["action", "status", "reason"]).with_unit("{event}"),
+        mail_outbox_events_total: counter("", "aster.mail.outbox.events", "Mail outbox row transitions by event and template code.", &["event", "template"]).with_unit("{message}"),
         application_events_total: counter("", "aster.application.events", "aster.application.events under astercosm-metrics/v1.", &["category", "event", "status"]).with_unit("{event}"),
         config_reloads_total: counter("", "aster.config.reloads", "aster.config.reloads under astercosm-metrics/v1.", &["source", "decision", "status"]).with_unit("{operation}"),
         config_reload_duration_seconds: histogram_with_buckets("", "aster.config.reload.duration", "aster.config.reload.duration under astercosm-metrics/v1.", &["source", "decision", "status"], &[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 5.0]).with_unit("s"),
@@ -146,6 +147,16 @@ impl InfrastructureMetricSet {
         metrics
             .application_events_total
             .inc(&[category, event, status], 1);
+    }
+
+    fn record_mail_outbox_event(
+        &self,
+        event: crate::MailOutboxEvent,
+        template: &'static str,
+        count: u64,
+    ) {
+        self.mail_outbox_events_total
+            .inc(&[event.as_label(), template], count);
     }
 
     fn record_config_reload(
@@ -401,6 +412,16 @@ impl MetricsRecorder for InfrastructureMetricsRecorder {
     ) {
         self.metrics
             .record_application_event(category, event, status);
+    }
+
+    fn record_mail_outbox_event(
+        &self,
+        event: crate::MailOutboxEvent,
+        template: &'static str,
+        count: u64,
+    ) {
+        self.metrics
+            .record_mail_outbox_event(event, template, count);
     }
 
     fn record_config_reload(
