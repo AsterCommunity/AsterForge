@@ -5,7 +5,7 @@
 use super::super::{begin_read_snapshot, rollback, with_read_snapshot};
 use super::ProductError;
 use crate::DbError;
-use crate::connection::{DatabaseConfig, DbHandles, connect, connect_reader_for_writer};
+use crate::connection::{Database, DatabaseConfig, DbHandles};
 use aster_forge_test::temp::SqliteTestDatabase;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 
@@ -17,15 +17,20 @@ async fn split_handles(scope: &str) -> (SqliteTestDatabase, DbHandles) {
         pool_size: 4,
         retry_count: 0,
     };
-    let writer = connect(&cfg).await.expect("sqlite writer should connect");
-    writer
+    let mut handles = Database::connect(&cfg)
+        .open()
+        .await
+        .expect("sqlite writer should connect");
+    handles
+        .writer()
         .execute_unprepared(
             "CREATE TABLE snapshot_items (id INTEGER PRIMARY KEY); \
              INSERT INTO snapshot_items (id) VALUES (1);",
         )
         .await
         .expect("fixture should be created");
-    let handles = connect_reader_for_writer(&cfg, writer)
+    handles
+        .attach_reader()
         .await
         .expect("sqlite reader pool should connect");
     assert!(handles.sqlite_read_write_split());

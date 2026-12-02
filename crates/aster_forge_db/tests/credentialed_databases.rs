@@ -2,12 +2,20 @@
 
 use std::sync::OnceLock;
 
-use aster_forge_db::{DatabaseConfig, connect};
+use aster_forge_db::DatabaseConfig;
 use aster_forge_test::{
     mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
 };
 use sea_orm::{ConnectionTrait, Database};
 use url::Url;
+
+/// Opens the writer only, as these tests need a bare connection.
+async fn connect(config: &DatabaseConfig) -> aster_forge_db::Result<sea_orm::DatabaseConnection> {
+    aster_forge_db::Database::connect(config)
+        .open()
+        .await
+        .map(|handles| handles.writer().clone())
+}
 
 const RAW_PASSWORD: &str = "db#[]{}^+=*@:/?%Special";
 

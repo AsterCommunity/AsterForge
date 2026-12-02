@@ -32,7 +32,6 @@ RFC = "RFC 0001"
 # entry, which names the phase or issue removing each part. Each must still match a violation:
 # a stale entry fails the check, so this list only shrinks.
 EXCEPTIONS = {
-    ("aster_forge_db", "aster_forge_metrics"): "TODO(RFC-0001 phase 1): the DB query-metrics trait moves into db",
     ("aster_forge_db", "aster_forge_config"): "TODO(RFC-0001 phase 3): the system config table moves to config",
     ("aster_forge_db", "aster_forge_runtime"): (
         "TODO(RFC-0001 phase 3, #180): the runtime-lease table moves to runtime in phase 3; "

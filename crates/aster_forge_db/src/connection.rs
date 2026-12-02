@@ -5,13 +5,12 @@
 //! serialization is explicit, while read-only handles can still be split out when the URL supports
 //! it.
 
-use crate::{DbError, Result, retry};
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, SqlxSqliteConnector};
-use std::sync::Arc;
-
-use aster_forge_metrics::{
-    DbMetricBackend, DbQueryKind, DbQueryMetric, NoopDbMetrics, SharedDbMetricsRecorder,
+use crate::metrics::{
+    DbMetricBackend, DbMetricsRecorder, DbPoolMetric, DbQueryKind, DbQueryMetric,
+    SharedDbMetricsRecorder,
 };
+use crate::{DbError, Result, retry};
+use sea_orm::{ConnectOptions, ConnectionTrait, DatabaseConnection, SqlxSqliteConnector};
 
 /// Database connection URL input.
 #[derive(Clone, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
@@ -128,6 +127,27 @@ impl DatabaseConfig {
         }
     }
 
+    /// Checks the configuration without connecting. [`Database::connect`]'s `open` runs this
+    /// first, so a bad configuration fails before any retry loop.
+    ///
+    /// # Errors
+    ///
+    /// Returns a non-retryable error when the URL is empty or its credentials cannot be
+    /// combined with the base URL, or when `pool_size` is zero.
+    pub fn validate(&self) -> Result<()> {
+        if self.url.resolve()?.trim().is_empty() {
+            return Err(DbError::non_retryable(
+                "invalid database connection configuration: the database URL is empty",
+            ));
+        }
+        if self.pool_size == 0 {
+            return Err(DbError::non_retryable(
+                "invalid database connection configuration: pool_size must be at least 1",
+            ));
+        }
+        Ok(())
+    }
+
     /// Creates a config from a base URL and raw credentials.
     pub fn with_credentials(
         base_url: impl Into<String>,
@@ -142,16 +162,151 @@ impl DatabaseConfig {
     }
 }
 
-/// Pair of writer and reader database handles.
+/// Entry point for opening database handles.
+///
+/// ```no_run
+/// # async fn example(
+/// #     config: &aster_forge_db::DatabaseConfig,
+/// #     recorder: aster_forge_db::SharedDbMetricsRecorder,
+/// # ) -> aster_forge_db::Result<()> {
+/// let mut db = aster_forge_db::Database::connect(config)
+///     .metrics(recorder)
+///     .open()
+///     .await?;
+/// // ... run migrations on db.writer() ...
+/// db.attach_reader().await?;
+/// db.record_pool_metrics("main");
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct Database;
+
+impl Database {
+    /// Starts opening a database from `config`. Without [`DatabaseOpen::metrics`] the handles
+    /// record no database metrics.
+    #[must_use = "call .open().await to connect"]
+    pub fn connect(config: &DatabaseConfig) -> DatabaseOpen {
+        DatabaseOpen {
+            config: config.clone(),
+            metrics: None,
+        }
+    }
+}
+
+/// Builder returned by [`Database::connect`].
+#[derive(Clone)]
+#[must_use = "call .open().await to connect"]
+pub struct DatabaseOpen {
+    config: DatabaseConfig,
+    metrics: Option<SharedDbMetricsRecorder>,
+}
+
+impl DatabaseOpen {
+    /// Records every query, and later pool snapshots, through `recorder`. The handles keep it, so
+    /// [`DbHandles::attach_reader`] and [`DbHandles::record_pool_metrics`] use it too.
+    pub fn metrics(mut self, recorder: SharedDbMetricsRecorder) -> Self {
+        self.metrics = Some(recorder);
+        self
+    }
+
+    /// Validates the configuration, then connects the writer with the configured retries.
+    ///
+    /// The reader is the writer until [`DbHandles::attach_reader`] runs, which a product calls
+    /// after its migrations: a split `SQLite` reader is read-only and cannot open before the
+    /// database file and schema exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns a non-retryable error for an invalid configuration
+    /// ([`DatabaseConfig::validate`]), or the connection error once retries are exhausted.
+    pub async fn open(self) -> Result<DbHandles> {
+        self.config.validate()?;
+        let url = self.config.url.resolve()?;
+        let retry_config = retry::RetryConfig {
+            max_retries: self.config.retry_count,
+            ..retry::RetryConfig::connection()
+        };
+        let metrics = self.metrics;
+        let config = self.config;
+        let writer = retry::with_retry(&retry_config, || {
+            Box::pin(connect_once(&config, &url, metrics.clone()))
+        })
+        .await?;
+        Ok(DbHandles {
+            reader: writer.clone(),
+            writer,
+            sqlite_read_write_split: false,
+            reader_attached: false,
+            config: Some(config),
+            metrics,
+        })
+    }
+}
+
+/// Writer and reader database handles, with the metrics recorder they were opened with.
 #[derive(Clone)]
 pub struct DbHandles {
     writer: DatabaseConnection,
     reader: DatabaseConnection,
     sqlite_read_write_split: bool,
+    reader_attached: bool,
+    config: Option<DatabaseConfig>,
+    metrics: Option<SharedDbMetricsRecorder>,
+}
+
+impl std::fmt::Debug for DbHandles {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DbHandles")
+            .field("backend", &self.writer.get_database_backend())
+            .field("sqlite_read_write_split", &self.sqlite_read_write_split)
+            .field("reader_attached", &self.reader_attached)
+            .field("metrics", &self.metrics.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl DbHandles {
-    /// Reads native pool state without SQL, network access or fictitious reader pools.
+    /// Connects the reader once the writer's migrations have run.
+    ///
+    /// For a file-backed `SQLite` URL this opens a separate read-only (`query_only`) pool of up
+    /// to `pool_size` connections; the writer stays a single connection. Other backends, and
+    /// in-memory `SQLite`, keep reading through the writer. The reader records through the same
+    /// metrics recorder as the writer.
+    ///
+    /// # Errors
+    ///
+    /// Returns a non-retryable error when the reader is already attached, or the connection
+    /// error once retries are exhausted.
+    pub async fn attach_reader(&mut self) -> Result<()> {
+        if self.reader_attached {
+            return Err(DbError::non_retryable(
+                "the database reader is already attached",
+            ));
+        }
+        if let Some(config) = &self.config {
+            let url = normalize_database_url(&config.url.resolve()?);
+            if sqlite_reader_pool_enabled(&url) {
+                let retry_config = retry::RetryConfig {
+                    max_retries: config.retry_count,
+                    ..retry::RetryConfig::connection()
+                };
+                let metrics = &self.metrics;
+                self.reader = retry::with_retry(&retry_config, || {
+                    connect_sqlite_reader_once(config, &url, metrics.clone())
+                })
+                .await?;
+                self.sqlite_read_write_split = true;
+            }
+        }
+        self.reader_attached = true;
+        Ok(())
+    }
+
+    /// Reads native pool state without SQL, network access or fictitious reader pools, and
+    /// reports it to the recorder these handles were opened with. Without a recorder (opened
+    /// without [`DatabaseOpen::metrics`], or built by [`Self::single`]) this does nothing.
     /// The caller supplies an application-unique, static pool identity (for example
     /// "main" or "audit"); the emitted pool names are "main.writer" / "main.reader".
     /// Never derive identity from connection URLs, credentials, tenants or runtime IDs.
@@ -159,26 +314,18 @@ impl DbHandles {
         clippy::match_wildcard_for_single_variants,
         reason = "SeaORM feature unification may add mock/proxy connection variants; unsupported transports have no native SQLx pool"
     )]
-    pub fn record_pool_metrics(
-        &self,
-        identity: &'static str,
-        metrics: &dyn aster_forge_metrics::MetricsRecorder,
-    ) {
-        fn record(
-            db: &DatabaseConnection,
-            name: &str,
-            metrics: &dyn aster_forge_metrics::MetricsRecorder,
-        ) {
+    pub fn record_pool_metrics(&self, identity: &'static str) {
+        fn record(db: &DatabaseConnection, name: &str, metrics: &dyn DbMetricsRecorder) {
             macro_rules! snapshot {
                 ($pool:expr) => {{
                     let pool = $pool;
                     let idle = u32::try_from(pool.num_idle()).unwrap_or(u32::MAX);
-                    metrics.db_pool(
-                        name,
+                    metrics.record_db_pool(&DbPoolMetric {
+                        pool: name,
                         idle,
-                        pool.size().saturating_sub(idle),
-                        Some(pool.options().get_max_connections()),
-                    );
+                        used: pool.size().saturating_sub(idle),
+                        max: Some(pool.options().get_max_connections()),
+                    });
                 }};
             }
             match &db.inner {
@@ -194,19 +341,26 @@ impl DbHandles {
                 _ => {}
             }
         }
+        let Some(metrics) = self.metrics.as_deref() else {
+            return;
+        };
         record(&self.writer, &format!("{identity}.writer"), metrics);
         if self.sqlite_read_write_split {
             record(&self.reader, &format!("{identity}.reader"), metrics);
         }
     }
 
-    /// Creates writer/reader handles backed by the same connection.
+    /// Wraps an existing connection as both writer and reader, with no metrics recorder.
+    /// [`Self::attach_reader`] keeps reading through it.
     #[must_use]
     pub fn single(db: DatabaseConnection) -> Self {
         Self {
             writer: db.clone(),
             reader: db,
             sqlite_read_write_split: false,
+            reader_attached: false,
+            config: None,
+            metrics: None,
         }
     }
 
@@ -261,77 +415,6 @@ fn first_close_error(
         return Err(DbError::from(error));
     }
     writer.map_err(DbError::from)
-}
-
-/// Connects to the configured database and installs a metrics callback.
-///
-/// # Errors
-///
-/// Returns an error when the database operation fails.
-pub async fn connect_with_metrics(
-    cfg: &DatabaseConfig,
-    metrics: SharedDbMetricsRecorder,
-) -> Result<DatabaseConnection> {
-    let url = cfg.url.resolve()?;
-    let retry_config = retry::RetryConfig {
-        max_retries: cfg.retry_count,
-        ..retry::RetryConfig::connection()
-    };
-    retry::with_retry(&retry_config, || {
-        Box::pin(connect_once(cfg, &url, metrics.clone()))
-    })
-    .await
-}
-
-/// Connects to the configured database without metrics.
-///
-/// # Errors
-///
-/// Returns an error when the database operation fails.
-pub async fn connect(cfg: &DatabaseConfig) -> Result<DatabaseConnection> {
-    connect_with_metrics(cfg, Arc::new(NoopDbMetrics)).await
-}
-
-/// Creates reader/writer handles for an existing writer connection and metrics recorder.
-///
-/// # Errors
-///
-/// Returns an error when the database operation fails.
-pub async fn connect_reader_for_writer_with_metrics(
-    cfg: &DatabaseConfig,
-    writer: DatabaseConnection,
-    metrics: SharedDbMetricsRecorder,
-) -> Result<DbHandles> {
-    let url = normalize_database_url(&cfg.url.resolve()?);
-    if !sqlite_reader_pool_enabled(&url) {
-        return Ok(DbHandles::single(writer));
-    }
-
-    let retry_config = retry::RetryConfig {
-        max_retries: cfg.retry_count,
-        ..retry::RetryConfig::connection()
-    };
-    let reader = retry::with_retry(&retry_config, || {
-        connect_sqlite_reader_once(cfg, &url, metrics.clone())
-    })
-    .await?;
-    Ok(DbHandles {
-        writer,
-        reader,
-        sqlite_read_write_split: true,
-    })
-}
-
-/// Creates reader/writer handles for an existing writer connection without metrics.
-///
-/// # Errors
-///
-/// Returns an error when the database operation fails.
-pub async fn connect_reader_for_writer(
-    cfg: &DatabaseConfig,
-    writer: DatabaseConnection,
-) -> Result<DbHandles> {
-    connect_reader_for_writer_with_metrics(cfg, writer, Arc::new(NoopDbMetrics)).await
 }
 
 fn redacted_connection_error(error: &impl std::fmt::Display, url: &str) -> DbError {
@@ -391,7 +474,7 @@ fn percent_decode_userinfo(value: &str) -> String {
 async fn connect_once(
     cfg: &DatabaseConfig,
     database_url: &str,
-    metrics: SharedDbMetricsRecorder,
+    metrics: Option<SharedDbMetricsRecorder>,
 ) -> Result<DatabaseConnection> {
     let url = normalize_database_url(database_url);
     let is_sqlite = url.starts_with("sqlite:");
@@ -413,7 +496,7 @@ async fn connect_once(
             .await
             .map_err(|error| redacted_connection_error(&error, &url))?
     } else {
-        Database::connect(opt)
+        sea_orm::Database::connect(opt)
             .await
             .map_err(|error| redacted_connection_error(&error, &url))?
     };
@@ -449,7 +532,7 @@ async fn connect_once(
 async fn connect_sqlite_reader_once(
     cfg: &DatabaseConfig,
     normalized_writer_url: &str,
-    metrics: SharedDbMetricsRecorder,
+    metrics: Option<SharedDbMetricsRecorder>,
 ) -> Result<DatabaseConnection> {
     let reader_url = sqlite_reader_url(normalized_writer_url);
     let max_connections = cfg.pool_size.max(1);
@@ -535,10 +618,10 @@ fn sqlite_reader_url(normalized_writer_url: &str) -> String {
     }
 }
 
-fn install_db_metrics(db: &mut DatabaseConnection, metrics: SharedDbMetricsRecorder) {
-    if !metrics.enabled() {
+fn install_db_metrics(db: &mut DatabaseConnection, metrics: Option<SharedDbMetricsRecorder>) {
+    let Some(metrics) = metrics.filter(|metrics| metrics.enabled()) else {
         return;
-    }
+    };
 
     db.set_metric_callback(move |info| {
         metrics.record_db_query(&db_query_metric_from_sea_orm(info));
@@ -588,10 +671,9 @@ fn db_query_metric_from_sea_orm(info: &sea_orm::metric::Info<'_>) -> DbQueryMetr
 mod tests {
     use super::{first_close_error, normalize_database_url};
     use crate::connection::{DatabaseConfig, DatabaseUrl};
-    use aster_forge_metrics::{DbQueryKind, NoopDbMetrics};
+    use crate::metrics::DbQueryKind;
     use aster_forge_test::temp::SqliteTestDatabase;
     use sea_orm::{ConnectionTrait, DbErr, TransactionTrait};
-    use std::sync::Arc;
 
     #[test]
     fn connection_diagnostics_redact_individual_userinfo_fields() {
@@ -697,7 +779,7 @@ mod tests {
         );
         config.retry_count = 10;
 
-        let error = super::connect(&config).await.unwrap_err();
+        let error = super::Database::connect(&config).open().await.unwrap_err();
         assert!(matches!(error, crate::DbError::NonRetryable(_)));
         assert!(
             error
@@ -705,6 +787,72 @@ mod tests {
                 .contains("must not already include userinfo")
         );
         assert!(!error.to_string().contains(raw_password));
+    }
+
+    /// Pool name, idle, used and maximum.
+    type PoolSample = (String, u32, u32, Option<u32>);
+
+    #[derive(Default)]
+    struct PoolCapture(std::sync::Mutex<Vec<PoolSample>>);
+    impl crate::DbMetricsRecorder for PoolCapture {
+        fn enabled(&self) -> bool {
+            true
+        }
+        fn record_db_query(&self, _: &crate::DbQueryMetric) {}
+        fn record_db_pool(&self, pool: &crate::DbPoolMetric<'_>) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((pool.pool.to_owned(), pool.idle, pool.used, pool.max));
+        }
+    }
+
+    /// Handles over a hand-built connection with a recorder, which `open` cannot produce for a
+    /// disconnected or lazy pool.
+    fn handles_with_recorder(
+        db: sea_orm::DatabaseConnection,
+        recorder: &std::sync::Arc<PoolCapture>,
+    ) -> super::DbHandles {
+        let mut handles = super::DbHandles::single(db);
+        handles.metrics = Some(recorder.clone());
+        handles
+    }
+
+    #[test]
+    fn disconnected_handles_emit_no_fictitious_zero_pool() {
+        let recorder = std::sync::Arc::new(PoolCapture::default());
+        handles_with_recorder(sea_orm::DatabaseConnection::default(), &recorder)
+            .record_pool_metrics("main");
+        assert_eq!(*recorder.0.lock().unwrap(), vec![]);
+    }
+
+    #[tokio::test]
+    async fn lazy_postgres_and_mysql_pools_are_sampled_without_connecting() {
+        // Port zero is deliberately unusable. min_connections=0 keeps these real
+        // native pools disconnected; metrics must read their local state only.
+        let postgres = sea_orm::sqlx::postgres::PgPoolOptions::new()
+            .min_connections(0)
+            .max_connections(7)
+            .connect_lazy("postgres://unused@127.0.0.1:0/unused")
+            .unwrap();
+        let mysql = sea_orm::sqlx::mysql::MySqlPoolOptions::new()
+            .min_connections(0)
+            .max_connections(9)
+            .connect_lazy("mysql://unused@127.0.0.1:0/unused")
+            .unwrap();
+        for (db, maximum) in [
+            (sea_orm::DatabaseConnection::from(postgres), 7),
+            (sea_orm::DatabaseConnection::from(mysql), 9),
+        ] {
+            let recorder = std::sync::Arc::new(PoolCapture::default());
+            let handles = handles_with_recorder(db, &recorder);
+            handles.record_pool_metrics("main");
+            assert_eq!(
+                *recorder.0.lock().unwrap(),
+                vec![("main.writer".to_owned(), 0, 0, Some(maximum))]
+            );
+            handles.close().await.unwrap();
+        }
     }
 
     #[test]
@@ -845,18 +993,18 @@ mod tests {
             "sqlite://windows\\sqlite-url-{}?mode=memory&cache=shared",
             uuid::Uuid::new_v4()
         );
-        let db = super::connect_with_metrics(
-            &DatabaseConfig {
-                url: url.into(),
-                pool_size: 10,
-                retry_count: 3,
-            },
-            Arc::new(NoopDbMetrics),
-        )
+        let handles = super::Database::connect(&DatabaseConfig {
+            url: url.into(),
+            pool_size: 10,
+            retry_count: 3,
+        })
+        .open()
         .await
         .expect("sqlite connection should succeed for Windows-style URL");
 
-        db.execute_unprepared("SELECT 1;")
+        handles
+            .writer()
+            .execute_unprepared("SELECT 1;")
             .await
             .expect("sqlite query should succeed");
     }
@@ -868,13 +1016,14 @@ mod tests {
             pool_size: 4,
             retry_count: 0,
         };
-        let writer = super::connect_with_metrics(&cfg, Arc::new(NoopDbMetrics))
+        let mut handles = super::Database::connect(&cfg)
+            .open()
             .await
             .expect("sqlite memory writer should connect");
-        let handles =
-            super::connect_reader_for_writer_with_metrics(&cfg, writer, Arc::new(NoopDbMetrics))
-                .await
-                .expect("sqlite memory handles should connect");
+        handles
+            .attach_reader()
+            .await
+            .expect("sqlite memory handles should connect");
 
         assert!(!handles.sqlite_read_write_split());
         assert_eq!(
@@ -896,13 +1045,14 @@ mod tests {
             pool_size: 4,
             retry_count: 0,
         };
-        let writer = super::connect_with_metrics(&cfg, Arc::new(NoopDbMetrics))
+        let mut handles = super::Database::connect(&cfg)
+            .open()
             .await
             .expect("sqlite writer should connect");
-        let handles =
-            super::connect_reader_for_writer_with_metrics(&cfg, writer, Arc::new(NoopDbMetrics))
-                .await
-                .expect("sqlite handles should connect");
+        handles
+            .attach_reader()
+            .await
+            .expect("sqlite handles should connect");
         assert!(handles.sqlite_read_write_split());
 
         handles
@@ -935,13 +1085,14 @@ mod tests {
             pool_size: 4,
             retry_count: 0,
         };
-        let writer = super::connect_with_metrics(&cfg, Arc::new(NoopDbMetrics))
+        let mut handles = super::Database::connect(&cfg)
+            .open()
             .await
             .expect("sqlite writer should connect");
-        let handles =
-            super::connect_reader_for_writer_with_metrics(&cfg, writer, Arc::new(NoopDbMetrics))
-                .await
-                .expect("sqlite handles should connect");
+        handles
+            .attach_reader()
+            .await
+            .expect("sqlite handles should connect");
         assert!(handles.sqlite_read_write_split());
 
         handles

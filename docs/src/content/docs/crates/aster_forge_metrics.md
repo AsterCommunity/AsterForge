@@ -45,6 +45,7 @@ basic-auth hash 的基础校验（启用的 `prometheus.basic_auth` 必须同时
 | 两者 | 同一个 MeterProvider 的两个 reader | 同时添加，不重复业务埋点 |
 | `allocator-metrics` | allocator 快照 | infrastructure updater 采样 |
 | `runtime-health` | health report adapter | `recorder.record_health(scope, report)` |
+| `db` | `DbClientMetrics`：实现 `aster_forge_db::DbMetricsRecorder`，注册 `db.client.*` instruments | `DbClientMetrics::new(&provider)?` 传给 `Database::connect(..).metrics(..)` |
 
 feature 只提供能力，不初始化全局 provider，也不注册 HTTP 路由。配置和部署默认值由产品决定。
 
@@ -200,7 +201,7 @@ fn create() -> MetricResult<MetricsProvider> {
 
 ### 通用基础设施 schema
 
-所有名称为实际导出名；C = counter，G = gauge，H = histogram。health、allocator 和 exporter 项分别需要对应 feature。
+所有名称为实际导出名；C = counter，G = gauge，H = histogram。health、allocator、exporter 和 `db.client.*` 项分别需要对应 feature（`runtime-health`、`allocator-metrics`、`otlp`、`db`）。
 
 精确 OTel 名、Prometheus 名、单位和类型见受测合同 fixtures/profile-v1.txt（crate tests 目录）。主要变化：
 
@@ -276,6 +277,11 @@ convenience API 跳过失败观测并累计 provider 本地失败数，采样为
 | `prometheus::Product*` handles/errors | crate 根的 `ProductCounter/Gauge/Histogram`、`MetricError` |
 | 全局 `export_metrics` | 注入 provider 的 exposition resource |
 | 全局 health report | 注入的 recorder `record_health` |
+| `aster_forge_metrics::{DbMetricsRecorder, DbQueryMetric, DbMetricBackend, DbQueryKind, SharedDbMetricsRecorder}` | `aster_forge_db` 里的同名类型；`NoopDbMetrics`、`as_label()`、`status_label()` 删除，label 映射只在 `DbClientMetrics` 里 |
+| `MetricsRecorder: DbMetricsRecorder`（`enabled()` 来自 supertrait） | `MetricsRecorder::enabled()` 是 trait 自己的必需方法；不再有 supertrait |
+| `connect_with_metrics(&cfg, shared_recorder)` 等四个连接函数 | `aster_forge_db::Database::connect(&cfg).metrics(Arc::new(DbClientMetrics::new(&provider)?)).open()`，migration 后 `attach_reader()` |
+| `MetricsRecorder::db_pool(pool, idle, used, max)` | `DbClientMetrics` 的 `record_db_pool(&DbPoolMetric)`；`DbHandles::record_pool_metrics(identity)` 用句柄保存的 recorder |
+| `InfrastructureMetricsRecorder` 记录 DB 查询 | 不再记录；同一个 provider 上另建 `DbClientMetrics` |
 
 旧全局实现直接删除，不保留平行 registry 或双写。AsterDrive 已合并实例级消费迁移；其他外部产品需要按本表升级，不能将 Forge 库内通过当作已经接入所有消费者。
 
@@ -298,7 +304,7 @@ cargo run --release -p aster_forge_metrics --features backend-prometheus --examp
 
 HTTP recorder 增加显式 scheme 参数，全部内部调用方同步迁移，不保留转发 facade。Actix/Axum 在 body EOF/error/drop 完成计量，探针与 scrape 固定路径排除。未知 route/status 作为空属性并在导出时省略。with_profile(namespace, version) 显式选择产品 Resource schema。
 
-role_readiness 来自产品 ready 端点同一结果；health diagnostics 0/1/2 独立。db_pool 接受原生 idle/used/max，DbHandles::record_pool_metrics("main", recorder) 使用应用唯一池身份与 writer/reader 角色组合名称，不执行 SQL。task_handler_active/finished 是本地 handler 执行事实，不保证持久业务成功。其他已确认任务状态转换另计。累计 CPU 合并模式来源于 sysinfo，不伪造 user/system 拆分。库不声明尚未实现的 outbound HTTP/RPC、完整 lease/recovery 遥测。
+role_readiness 来自产品 ready 端点同一结果；health diagnostics 0/1/2 独立。句柄以 `DbClientMetrics` 打开时，DbHandles::record_pool_metrics("main") 把原生 idle/used/max 交给它的 `record_db_pool`，应用唯一池身份与 writer/reader 角色组合名称，不执行 SQL。task_handler_active/finished 是本地 handler 执行事实，不保证持久业务成功。其他已确认任务状态转换另计。累计 CPU 合并模式来源于 sysinfo，不伪造 user/system 拆分。库不声明尚未实现的 outbound HTTP/RPC、完整 lease/recovery 遥测。
 
 ## OTLP 的 TLS 编译选择
 

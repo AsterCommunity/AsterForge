@@ -493,13 +493,16 @@ mod tests {
     use std::fmt;
 
     async fn sqlite_db() -> DatabaseConnection {
-        crate::connection::connect(&DatabaseConfig {
+        crate::Database::connect(&DatabaseConfig {
             url: "sqlite::memory:".into(),
             pool_size: 1,
             retry_count: 0,
         })
+        .open()
         .await
         .expect("sqlite memory database should connect")
+        .writer()
+        .clone()
     }
 
     async fn count_rows(db: &DatabaseConnection) -> i64 {

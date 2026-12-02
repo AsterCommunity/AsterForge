@@ -1,5 +1,5 @@
 //! Shared infrastructure schema, instance recorder and one system sampler.
-use crate::{DbMetricsRecorder, DbQueryMetric, MetricResult, MetricsProvider, MetricsRecorder};
+use crate::{MetricResult, MetricsProvider, MetricsRecorder};
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -9,11 +9,8 @@ crate::product_metrics! {
         http_request_duration_seconds: histogram_with_buckets("", "http.server.request.duration", "http.server.request.duration under astercosm-metrics/v1.", &["http.request.method", "url.scheme", "http.route", "http.response.status_code", "error.type"], &[0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0]).with_unit("s").with_integer_labels(&["http.response.status_code"]),
         http_active: up_down_counter("", "http.server.active_requests", "http.server.active_requests under astercosm-metrics/v1.", &["http.request.method", "url.scheme"]).with_unit("{request}"),
         role_ready: gauge("", "aster.runtime.ready", "Current role ready endpoint result.", &[]).with_unit("{state}"),
-        pool_connections: observable_up_down_counter("", "db.client.connection.count", "Native idle/used connection count.", &["db.client.connection.pool.name","db.client.connection.state"]).with_unit("{connection}"),
-        pool_max: observable_up_down_counter("", "db.client.connection.max", "Actual finite connection pool limit.", &["db.client.connection.pool.name"]).with_unit("{connection}"),
         task_handler_active: up_down_counter("", "aster.task.handler.active", "Actually active local task handlers.", &["kind"]).with_unit("{execution}"),
         task_handler_duration: histogram_with_buckets("", "aster.task.handler.duration", "Local handler lifetime; return does not independently prove persistence.", &["kind","result"], &[0.01,0.1,1.0,5.0,15.0,60.0,300.0,900.0,3600.0]).with_unit("s"),
-        db_query_duration_seconds: histogram_with_buckets("", "db.client.operation.duration", "db.client.operation.duration under astercosm-metrics/v1.", &["db.system.name", "db.operation.name", "error.type"], &[0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 5.0]).with_unit("s"),
         auth_events_total: counter("", "aster.auth.events", "aster.auth.events under astercosm-metrics/v1.", &["action", "status", "reason"]).with_unit("{event}"),
         application_events_total: counter("", "aster.application.events", "aster.application.events under astercosm-metrics/v1.", &["category", "event", "status"]).with_unit("{event}"),
         config_reloads_total: counter("", "aster.config.reloads", "aster.config.reloads under astercosm-metrics/v1.", &["source", "decision", "status"]).with_unit("{operation}"),
@@ -109,24 +106,6 @@ impl InfrastructureMetricSet {
                 },
             ],
             duration_seconds,
-        );
-    }
-    fn record_db_query(&self, metric: &DbQueryMetric) {
-        let backend = match metric.backend {
-            crate::DbMetricBackend::Postgres => "postgresql",
-            other => other.as_label(),
-        };
-        let operation = match metric.kind {
-            crate::DbQueryKind::Select => "SELECT",
-            crate::DbQueryKind::Insert => "INSERT",
-            crate::DbQueryKind::Update => "UPDATE",
-            crate::DbQueryKind::Delete => "DELETE",
-            crate::DbQueryKind::Pragma => "PRAGMA",
-            _ => "_OTHER",
-        };
-        self.db_query_duration_seconds.observe(
-            &[backend, operation, if metric.failed { "other" } else { "" }],
-            metric.elapsed.as_secs_f64(),
         );
     }
     fn record_auth_event(&self, action: &'static str, status: &'static str, reason: &'static str) {
@@ -297,17 +276,10 @@ impl InfrastructureMetricsRecorder {
         &self.provider
     }
 }
-impl DbMetricsRecorder for InfrastructureMetricsRecorder {
+impl MetricsRecorder for InfrastructureMetricsRecorder {
     fn enabled(&self) -> bool {
         self.provider.enabled()
     }
-
-    fn record_db_query(&self, metric: &DbQueryMetric) {
-        self.metrics.record_db_query(metric);
-    }
-}
-
-impl MetricsRecorder for InfrastructureMetricsRecorder {
     fn provider(&self) -> Option<MetricsProvider> {
         Some(self.provider.clone())
     }
@@ -364,17 +336,6 @@ impl MetricsRecorder for InfrastructureMetricsRecorder {
         self.metrics
             .role_ready
             .set(&[], if ready { 1.0 } else { 0.0 });
-    }
-    fn db_pool(&self, pool: &str, idle: u32, used: u32, max: Option<u32>) {
-        self.metrics
-            .pool_connections
-            .set(&[pool, "idle"], f64::from(idle));
-        self.metrics
-            .pool_connections
-            .set(&[pool, "used"], f64::from(used));
-        if let Some(max) = max {
-            self.metrics.pool_max.set(&[pool], f64::from(max));
-        }
     }
     fn task_handler_active(&self, kind: &'static str, delta: i64) {
         self.metrics.task_handler_active.add(&[kind], delta);

@@ -28,6 +28,7 @@ pub mod interleave;
 pub mod lock;
 #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
 pub mod mail_outbox;
+pub mod metrics;
 pub mod pagination;
 mod pause_point;
 pub mod retry;
@@ -58,12 +59,13 @@ pub use component::{
     check_database_component, database_component, database_component_after,
     database_health_component, database_health_options, ping_database,
 };
-pub use connection::{
-    DatabaseConfig, DatabaseUrl, DbHandles, connect, connect_reader_for_writer,
-    connect_reader_for_writer_with_metrics, connect_with_metrics,
-};
+pub use connection::{Database, DatabaseConfig, DatabaseOpen, DatabaseUrl, DbHandles};
 #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
 pub use mail_outbox::{MailOutboxCreate, MailOutboxDbStore, create_mail_outbox_row};
+pub use metrics::{
+    DbMetricBackend, DbMetricsRecorder, DbPoolMetric, DbQueryKind, DbQueryMetric,
+    SharedDbMetricsRecorder,
+};
 #[cfg(feature = "runtime-lease")]
 pub use runtime_lease::{
     RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError, check_runtime_lease_fence,

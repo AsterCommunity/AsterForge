@@ -11,12 +11,6 @@ enum Event {
 
 #[derive(Default)]
 struct Capture(Mutex<Vec<Event>>);
-impl DbMetricsRecorder for Capture {
-    fn enabled(&self) -> bool {
-        true
-    }
-    fn record_db_query(&self, _: &DbQueryMetric) {}
-}
 impl Capture {
     fn terminal(
         &self,
@@ -38,6 +32,9 @@ impl Capture {
     }
 }
 impl MetricsRecorder for Capture {
+    fn enabled(&self) -> bool {
+        true
+    }
     fn http_active(&self, method: &str, scheme: &str, delta: i64) {
         self.0
             .lock()
@@ -130,13 +127,10 @@ fn dropped_guards_preserve_known_response_and_omit_unknown_metadata() {
 // Recorders implementing only the terminal hook must still receive failures.
 #[derive(Default)]
 struct RequestOnly(Capture);
-impl DbMetricsRecorder for RequestOnly {
+impl MetricsRecorder for RequestOnly {
     fn enabled(&self) -> bool {
         true
     }
-    fn record_db_query(&self, _: &DbQueryMetric) {}
-}
-impl MetricsRecorder for RequestOnly {
     fn record_http_request(
         &self,
         method: &str,
@@ -177,7 +171,6 @@ fn noop_default_hooks_leave_no_provider_or_updater() {
     assert!(recorder.provider().is_none());
     recorder.http_active("GET", "http", 1);
     recorder.role_readiness(true);
-    recorder.db_pool("writer", 1, 0, Some(1));
     recorder.task_handler_active("cleanup", 1);
     recorder.task_handler_finished("cleanup", "returned", 0.5);
     recorder.record_http_stream_failure("GET", "http", "", 0, 0.0, true);

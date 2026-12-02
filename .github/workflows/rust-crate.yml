@@ -61,9 +61,14 @@ jobs:
         # `axum` features, so the default-feature test run above skips them.
         if: inputs.package == 'aster_forge_webdav'
         run: cargo +stable test --locked -p aster_forge_webdav --all-features --no-fail-fast --test actix --test axum
+      - name: Metrics DB recorder tests
+        # The aster_forge_db recorder and the db.client.* contract sit behind the
+        # `db` feature, so the default-feature test run above does not build them.
+        if: inputs.package == 'aster_forge_metrics'
+        run: cargo +stable test --locked -p aster_forge_metrics --features db,backend-prometheus --no-fail-fast --test db_recorder --test infrastructure --test raw_profile
       - name: Runtime-only table features
         # Every aster_forge_db table feature on its own builds without the
-        # migration crate (and without sea-orm-migration) in its tree.
+        # migration crate, sea-orm-migration or aster_forge_metrics in its tree.
         if: inputs.package == 'aster_forge_db'
         run: python3 scripts/ci/check-db-runtime-isolation.py
       - name: Release-profile test-support guard

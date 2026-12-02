@@ -18,11 +18,13 @@ same-layer-deps = ["aster_forge_config", "aster_forge_runtime"]
 
 [package.metadata.docs.rs]
 # Default rustls (AWS-LC) backend; `rustls-ring` and the native-tls features are alternatives.
-features = ["allocator-metrics", "backend-prometheus", "basic-auth", "otlp", "runtime-health"]
+features = ["allocator-metrics", "backend-prometheus", "basic-auth", "db", "otlp", "runtime-health"]
 
 [features]
 default = ["rustls-aws-lc-rs"]
 allocator-metrics = ["dep:aster_forge_alloc"]
+# `DbClientMetrics`: `aster_forge_db::DbMetricsRecorder` recording the `db.client.*` instruments.
+db = ["dep:aster_forge_db"]
 basic-auth = ["dep:aster_forge_crypto", "aster_forge_crypto/password"]
 backend-prometheus = ["dep:prometheus", "dep:opentelemetry-prometheus"]
 rustls-aws-lc-rs = ["aster_forge_http?/rustls-aws-lc-rs"]
@@ -45,6 +47,7 @@ parking_lot.workspace = true
 hashbrown.workspace = true
 aster_forge_alloc = { workspace = true, optional = true }
 aster_forge_crypto = { workspace = true, optional = true }
+aster_forge_db = { workspace = true, optional = true }
 aster_forge_runtime = { workspace = true, optional = true }
 aster_forge_utils.workspace = true
 prometheus = { workspace = true, optional = true }
@@ -54,6 +57,10 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tokio-util.workspace = true
 tracing.workspace = true
+
+[[test]]
+name = "db_recorder"
+required-features = ["db"]
 
 [lints]
 workspace = true

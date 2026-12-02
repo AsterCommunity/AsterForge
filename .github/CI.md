@@ -22,7 +22,7 @@ filesystem suite, so publication cannot rely only on package/archive compilation
 
 | Workflow | Scope |
 | --- | --- |
-| `rust-crate.yml` | Reusable per-crate MSRV check, default-feature tests, and stable Clippy with default and with all features (`aster_forge_auth` excluded: its exclusive JWT backends are linted per backend in `rust-auth.yml`); `aster_forge_db_migration` also runs its feature-gated Forge table migration, adoption and schema-equals-entity tests, and `aster_forge_db` checks that each table feature builds without the migration crate (`scripts/ci/check-db-runtime-isolation.py`); rustdoc as docs.rs builds it (see below). Other feature test matrices stay in dedicated contracts or full validation |
+| `rust-crate.yml` | Reusable per-crate MSRV check, default-feature tests, and stable Clippy with default and with all features (`aster_forge_auth` excluded: its exclusive JWT backends are linted per backend in `rust-auth.yml`); `aster_forge_db_migration` also runs its feature-gated Forge table migration, adoption and schema-equals-entity tests, `aster_forge_db` checks that each table feature builds without the migration crate or `aster_forge_metrics` (`scripts/ci/check-db-runtime-isolation.py`), and `aster_forge_metrics` runs its `db`-feature recorder and `db.client.*` contract tests; rustdoc as docs.rs builds it (see below). Other feature test matrices stay in dedicated contracts or full validation |
 | `rust-panic.yml` | Filesystem behavior on Linux/macOS/Windows: panic install/private files, utils/task cleanup, fixture locks/publication, and audit recovery |
 | `rust-process.yml` | Process contract on three OSes, plus nonzero-test Miri gate |
 | `rust-auth.yml` | Exclusive JWT backends, platform tests and isolated consumers |

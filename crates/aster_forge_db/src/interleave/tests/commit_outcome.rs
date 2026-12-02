@@ -3,7 +3,7 @@
 
 use super::super::Scenario;
 use crate::DbError;
-use crate::connection::{DatabaseConfig, connect};
+use crate::connection::{Database, DatabaseConfig};
 use crate::transaction::test_support::fail_commit;
 use crate::transaction::{TransactionEffects, TransactionOutcome, with_effects, with_transaction};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
@@ -26,13 +26,16 @@ enum Reconciled {
 }
 
 async fn claims_db() -> DatabaseConnection {
-    let db = connect(&DatabaseConfig {
+    let db = Database::connect(&DatabaseConfig {
         url: "sqlite::memory:".into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .open()
     .await
-    .expect("sqlite memory database should connect");
+    .expect("sqlite memory database should connect")
+    .writer()
+    .clone();
     db.execute_unprepared("CREATE TABLE claims (id INTEGER PRIMARY KEY, token TEXT NOT NULL);")
         .await
         .expect("schema should be created");
