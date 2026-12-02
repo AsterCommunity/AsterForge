@@ -55,7 +55,7 @@ jobs:
       - name: Rustdoc with docs.rs features
         # The per-backend build above covers both backends; this follows [package.metadata.docs.rs].
         if: matrix.os == 'ubuntu-latest' && matrix.backend == 'aws-lc-rs'
-        run: python3 scripts/ci/docs-rs-rustdoc.py --toolchain 1.95.0 aster_forge_auth
+        run: python3 scripts/ci/docs-rs-rustdoc.py --toolchain 1.95.0 aster_forge_auth aster_forge_auth_account
 
   auth-login-backoff-redis:
     name: Auth login backoff on Redis (Rust 1.95.0)
