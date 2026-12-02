@@ -438,29 +438,33 @@ store 负责：
 
 ```rust
 use aster_forge_db::verification::{
-    CooldownDecision, VerificationPurpose, VerificationStore, VerificationSubject, VerificationTarget,
+    CooldownDecision, CooldownKey, Lifetime, LinkSecret, VerificationPurpose, VerificationStore,
+    VerificationSubject, VerificationTarget,
 };
 
 const CONTACT_CHANGE: VerificationPurpose = VerificationPurpose::new("contact_change");
+const TTL: Lifetime = Lifetime::from_secs(24 * 60 * 60); // 越界的常量编译失败
 let store = VerificationStore::new(); // 启动时一个，clone 共享
 
 // 请求：在产品事务里先锁账号行，再决定冷却、签发、入队邮件。
-match store.try_start_cooldown(txn, CONTACT_CHANGE, &account_id, cooldown, now).await? {
+let subject = VerificationSubject::new(account_id)?;
+match store.try_start_cooldown(txn, CONTACT_CHANGE, &CooldownKey::from(&subject), cooldown, now).await? {
     CooldownDecision::Allowed => {}
     // 匿名流程：返回与真实发送相同的统一响应；本人已认证流程：结构化 429 + Retry-After。
     CooldownDecision::CoolingDown { retry_after_seconds } => return Ok(cooling_down(retry_after_seconds)),
 }
-let subject = VerificationSubject::new(account_id)?;
 let issued = store
-    .issue_link(txn, CONTACT_CHANGE, &subject, Some(&VerificationTarget::new(new_email)?), ttl, now)
+    .issue_link(txn, CONTACT_CHANGE, &subject, Some(&VerificationTarget::new(new_email)?), TTL, now)
     .await?;
 outbox_enqueue(txn, link_with(issued.secret())).await?;
 
-// 确认：find_link 取 owner（不消费）→ 锁账号行 → consume_link 原子消费并返回存储的 target。
-let Some(pending) = store.find_link(db, CONTACT_CHANGE, &secret, now).await? else { return uniform_invalid() };
-lock_account(txn, &pending.subject).await?;
+// 确认：解析 secret → find_link 得到 FoundLink（owner，不消费）→ 锁账号行
+// → consume_link(FoundLink) 以同一次签发为 fence 原子消费，返回存储的 target。
+let Some(secret) = LinkSecret::parse(&raw_secret) else { return uniform_invalid() };
+let Some(found) = store.find_link(db, CONTACT_CHANGE, &secret, now).await? else { return uniform_invalid() };
+lock_account(txn, found.subject()).await?;
 let now = Utc::now(); // 等锁之后重新取时间，过期按锁后判断
-let Some(record) = store.consume_link(txn, CONTACT_CHANGE, &secret, now).await? else { return uniform_invalid() };
+let Some(record) = store.consume_link(txn, found, now).await? else { return uniform_invalid() };
 apply_email_change(txn, &record.subject, record.target).await?;
 ```
 
@@ -469,14 +473,14 @@ apply_email_change(txn, &record.subject, record.target).await?;
 - 只存 SHA-256；原始 secret 只在 `IssuedVerification` 里出现一次（Debug 脱敏）。link 为 256 位随机值（43 字符 URL-safe base64）；code 为 6–10 位数字，哈希绑定 purpose + subject，只能按自己的 subject 校验（`consume_code`），不能当 link 消费，link 也不能当 code。
 - purpose（`VerificationPurpose::new` 常量，非法名在 `const` 中编译失败）与 subject（账号 id、flow id；不允许首尾空白，所有后端按字节比较，MySQL 上 `subject` 列使用 `utf8mb4_bin`，大小写或重音不同的 subject 不会合并）绑定；target 只存于服务端记录，消费时没有任何 API 接受调用方给出的 target。
 - 每个 (purpose, subject) 至多一行：签发是单条 upsert，旧 token（无论是否已消费）在同一条语句里被取代。并发签发只有最后写入的那个有效。
-- 消费是以 token hash 为 fence 的单条条件 `UPDATE`：并发消费恰好一个成功；读与更新之间被重新签发时旧 secret 不会被消费，返回的 target 永远属于这个 secret。
-- 有效期：`now < expires_at`。恰好在 `expires_at` 失效。`VerificationTarget::with_binding` 可存一个签发方绑定值（例如请求邮箱变更时账号当时的已确认地址），确认时由消费方复查；验证码消费以 hash 和签发时间为 fence，重新签发碰巧相同的 code 时旧读取不会消费新记录。时间截断到微秒（三种后端存储精度一致）。TTL 与冷却范围 1 秒到 30 天。
+- 消费只接受 `find_link` 返回的 `FoundLink`（typestate：不查找就无法消费），是以那一次签发（token hash + 随机 issue id）为 fence 的单条条件 `UPDATE`：并发消费恰好一个成功；查找与消费之间被重新签发时不会被消费，返回的 target 永远属于这次签发。提交的 secret 先经 `LinkSecret::parse` 检查形状（43 个 URL-safe base64 字符），其他输入不查库。
+- 有效期：`now < expires_at`。恰好在 `expires_at` 失效。`VerificationTarget::with_binding` 可存一个签发方绑定值（例如请求邮箱变更时账号当时的已确认地址），确认时由消费方复查；验证码消费以 hash 和签发时间为 fence，重新签发碰巧相同的 code 时旧读取不会消费新记录。时间截断到微秒（三种后端存储精度一致）。TTL 与冷却是 `Lifetime`（1 秒到 30 天，`Lifetime::new` 构造时校验，`Lifetime::from_secs` 常量越界编译失败），store 不再接受越界时长。
 - 所有拒绝（未知、错 purpose、错 subject、过期、已消费、被取代、次数用尽）都是 `None`，不区分。
 - code 的尝试次数：`VerificationCodePolicy { digits, max_attempts, ttl }`（默认 8 位、5 次、10 分钟）。每次不匹配（包括格式错误）原子地扣一次；第 `max_attempts` 次不匹配后正确的 code 也失效。并发的正确提交只有一个成功，输家不扣次数。**拒绝后的事务必须提交**（或在事务外调用）：回滚会把扣掉的次数退回，次数上限就形同虚设。
 - 锁顺序：产品同时锁账号行时，签发与确认都**先锁账号行**，再操作 token，避免死锁；`find_link` 用于确认前取得 owner。
 - `revoke(purpose, subject)` 撤回待处理的 token（例如取消邮箱变更）。
 
-**冷却**：`try_start_cooldown(purpose, subject, cooldown, now)` 是产品唯一的冷却原语，邮件 outbox 不再另设节流。subject 是账号 id 或规范化后的收件地址（地址统一用 `aster_forge_validation::email::normalize_email`，与 mail outbox 的收件人键是同一个函数，不另写规范化；Forge 原样哈希，只存 SHA-256），没有账号行也能工作。判定是一条 upsert（插入，或在 `available_at <= now` 时以本次调用的随机 holder 接管），随后加锁读回 holder：并发调用恰好一个 `Allowed`；冷却在 `now + cooldown` 恰好结束；被拒绝的调用不延长冷却；`retry_after_seconds` 从本次调用的 `now` 起算、向上取整、至少为 1 且不超过一个冷却周期。单条语句直接取得行锁，不存在先共享后排他的锁升级，MySQL 并发首次插入不会死锁；锁读保证 MySQL 可重复读的旧快照也能看到已提交的冷却（AsterDrive#790 那类绕过）。在事务内调用时冷却行锁持有到事务结束，回滚会撤销这次冷却开始。`CooldownDecision` 只供内部使用：匿名流程（密码重置、激活重发、external-auth 开始、邮件验证码登录开始）冷却中返回与真实发送相同的统一响应，从不报错；本人已认证流程返回结构化 429 + `Retry-After`；同一流程的开始与重发端点行为一致。
+**冷却**：`try_start_cooldown(purpose, &CooldownKey, cooldown, now)` 是产品唯一的冷却原语，邮件 outbox 不再另设节流。`CooldownKey::new` 的输入是账号 id 或规范化后的收件地址（`CooldownKey::from(&VerificationSubject)` 用于账号）（地址统一用 `aster_forge_validation::email::normalize_email`，与 mail outbox 的收件人键是同一个函数，不另写规范化；Forge 原样哈希，只存 SHA-256），没有账号行也能工作。判定是一条 upsert（插入，或在 `available_at <= now` 时以本次调用的随机 holder 接管），随后加锁读回 holder：并发调用恰好一个 `Allowed`；冷却在 `now + cooldown` 恰好结束；被拒绝的调用不延长冷却；`retry_after_seconds` 从本次调用的 `now` 起算、向上取整、至少为 1 且不超过一个冷却周期。单条语句直接取得行锁，不存在先共享后排他的锁升级，MySQL 并发首次插入不会死锁；锁读保证 MySQL 可重复读的旧快照也能看到已提交的冷却（AsterDrive#790 那类绕过）。在事务内调用时冷却行锁持有到事务结束，回滚会撤销这次冷却开始。`CooldownDecision` 只供内部使用：匿名流程（密码重置、激活重发、external-auth 开始、邮件验证码登录开始）冷却中返回与真实发送相同的统一响应，从不报错；本人已认证流程返回结构化 429 + `Retry-After`；同一流程的开始与重发端点行为一致。
 
 **清理与有界性**：每个 (purpose, subject) 至多一行 token、一行冷却；`delete_expired(now)` 删除 `expires_at <= now` 的 token 与 `available_at <= now` 的冷却，放进周期清理任务。冷却按收件地址计，在两次清理之间受请求速率（IP 限流）约束。
 
@@ -487,9 +491,9 @@ apply_email_change(txn, &record.subject, record.target).await?;
 `aster_forge_db::external_auth` 拥有 external sign-in 的三张 Forge 表及其行级操作（#148），语义由 `aster_forge_auth_account::ExternalAccountFlows` 负责：
 
 - `external_auth_login_flows`：主键 `state` 的 SHA-256，绑定浏览器 binding secret 的哈希；`consume_login_flow` 是先读后以 state + browser hash 为 fence 的条件 `UPDATE`，并发回调恰好一个成功（pause point `external_auth.consume_login.after_read`），恰好在 `expires_at` 失效。
-- `external_auth_pending_flows`：主键 flow token 的 SHA-256；`find_pending_flow(lock)` 在写事务里 `FOR UPDATE`；`consume_pending_flow` 为条件 `UPDATE`，只成功一次。
-- `external_auth_identities`：主键 `identity_hash(namespace, subject)`（带命名空间长度前缀，任意字符都不会碰撞），`insert_identity` 为 `ON CONFLICT DO NOTHING`，同一身份至多链接一个账号；`account` 与 `provider_key` 在 MySQL 上为 `utf8mb4_bin`。
-- 只存 `state`、binding secret、flow token 的哈希；`LoginFlowRecord` 的 `Debug` 不显示 nonce 和 PKCE verifier。`delete_expired` 清理两张流程表。表由 `aster_forge_db_migration` 的 `external-auth-flows` feature 交付；缺表或缺列时返回 `ExternalAuthStoreError::SchemaOutdated { missing, migration }`。账号键必须可按字节比较（非空、≤191 字节、无首尾空白和控制字符），否则为 `InvalidAccount`；身份主键总由 namespace 与 subject 推导。
+- `external_auth_pending_flows`：主键 flow token 的 SHA-256；`find_pending_flow` 只读，`lock_pending_flow` 在写事务里 `FOR UPDATE`；`offer_link(flow, &LinkOffer)` 把链接提供给一个账号（`LinkBasis::ConfirmedEmail` 或 `Password`），读回确认后返回 `OfferOutcome::{Offered, FlowClosed}`；`consume_pending_flow` 为条件 `UPDATE`，只成功一次。读回的 `PendingFlowRecord { flow, offer: Option<LinkOffer> }` 不会出现「有地址无账号」的状态。
+- `external_auth_identities`：主键 `IdentityHash::of(namespace, subject)`（带命名空间长度前缀，任意字符都不会碰撞），`insert_identity(&NewIdentity)` 为 `ON CONFLICT DO NOTHING`，读回后返回 `IdentityOwner::{ThisAccount, OtherAccount}`，同一身份至多链接一个账号；`NewIdentity` 没有主键字段，主键只能由 store 推导。`account` 与 `provider_key` 在 MySQL 上为 `utf8mb4_bin`。
+- 只存 `state`、binding secret、flow token 的哈希；`LoginFlowRecord` 的 `Debug` 不显示 nonce 和 PKCE verifier。`delete_expired` 清理两张流程表。表由 `aster_forge_db_migration` 的 `external-auth-flows` feature 交付；缺表或缺列时返回 `ExternalAuthStoreError::SchemaOutdated { missing, migration }`。账号键是 `AccountKey`（非空、≤191 字节、无首尾空白和控制字符，构造时校验，否则 `InvalidAccountKey`）；`StateHash`、`BrowserBinding`、`FlowHash`、`IdentityHash` 是互不相同的哈希类型（`Debug` 脱敏），不能互换传参。
 
 ## Cargo 接入
 

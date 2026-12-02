@@ -8,12 +8,12 @@
 //! abort a `PostgreSQL` transaction.
 
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
 
 use aster_forge_db::transaction::{begin, commit, with_transaction};
 use aster_forge_db::verification::{
-    CooldownDecision, VerificationCodePolicy, VerificationPurpose, VerificationStore,
-    VerificationSubject, VerificationTarget, create_verification_cooldowns_available_at_index,
+    CooldownDecision, CooldownKey, Lifetime, LinkSecret, VerificationCodePolicy, VerificationError,
+    VerificationPurpose, VerificationRecord, VerificationStore, VerificationSubject,
+    VerificationTarget, create_verification_cooldowns_available_at_index,
     create_verification_cooldowns_table, create_verification_tokens_expires_at_index,
     create_verification_tokens_hash_index, create_verification_tokens_table,
 };
@@ -26,8 +26,8 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 
 const RESET: VerificationPurpose = VerificationPurpose::new("password_reset");
 const CODE: VerificationPurpose = VerificationPurpose::new("login.email_code");
-const TTL: Duration = Duration::from_mins(10);
-const COOLDOWN: Duration = Duration::from_mins(1);
+const TTL: Lifetime = Lifetime::from_secs(10 * 60);
+const COOLDOWN: Lifetime = Lifetime::from_secs(60);
 const RACERS: usize = 8;
 
 fn test_suite() -> &'static TestContainerSuite {
@@ -91,6 +91,25 @@ async fn scalar(db: &DatabaseConnection, sql: &str) -> i64 {
 
 /// Concurrent issues for one owner leave exactly one row and exactly one
 /// secret that verifies; the target read back is the winner's.
+/// Finds and consumes a link by its raw secret, on one connection.
+async fn consume_secret<C: ConnectionTrait>(
+    store: &VerificationStore,
+    db: &C,
+    purpose: VerificationPurpose,
+    secret: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<VerificationRecord>, VerificationError> {
+    let secret = LinkSecret::parse(secret).unwrap();
+    match store.find_link(db, purpose, &secret, now).await? {
+        Some(found) => store.consume_link(db, found, now).await,
+        None => Ok(None),
+    }
+}
+
+fn alice() -> CooldownKey {
+    CooldownKey::new("alice@example.com")
+}
+
 async fn assert_concurrent_issues_supersede(db: &DatabaseConnection) {
     reset(db).await;
     let store = VerificationStore::new();
@@ -118,8 +137,9 @@ async fn assert_concurrent_issues_supersede(db: &DatabaseConnection) {
     );
     let mut live = Vec::new();
     for (secret, target) in &issued {
-        if let Some(record) = store.find_link(db, RESET, secret, t0()).await.unwrap() {
-            assert_eq!(record.target.as_ref(), Some(target));
+        let parsed = LinkSecret::parse(secret).unwrap();
+        if let Some(found) = store.find_link(db, RESET, &parsed, t0()).await.unwrap() {
+            assert_eq!(found.record().target.as_ref(), Some(target));
             live.push(secret.clone());
         }
     }
@@ -145,8 +165,7 @@ async fn assert_concurrent_consumers_have_one_winner(db: &DatabaseConnection) {
                 barrier.wait().await;
                 with_transaction(&db, async |txn| {
                     Ok::<_, DbError>(
-                        store
-                            .consume_link(txn, RESET, &secret, t0())
+                        consume_secret(&store, txn, RESET, &secret, t0())
                             .await
                             .unwrap()
                             .is_some(),
@@ -231,7 +250,7 @@ async fn assert_concurrent_cooldowns_allow_one(db: &DatabaseConnection) {
                 with_transaction(&db, async |txn| {
                     Ok::<_, DbError>(
                         store
-                            .try_start_cooldown(txn, RESET, "alice@example.com", COOLDOWN, at)
+                            .try_start_cooldown(txn, RESET, &alice(), COOLDOWN, at)
                             .await
                             .unwrap(),
                     )
@@ -280,7 +299,7 @@ async fn assert_old_snapshots_see_committed_cooldowns(db: &DatabaseConnection) {
         .unwrap();
     assert_eq!(
         store
-            .try_start_cooldown(db, RESET, "alice@example.com", COOLDOWN, t0())
+            .try_start_cooldown(db, RESET, &alice(), COOLDOWN, t0())
             .await
             .unwrap(),
         CooldownDecision::Allowed
@@ -290,7 +309,7 @@ async fn assert_old_snapshots_see_committed_cooldowns(db: &DatabaseConnection) {
             .try_start_cooldown(
                 &txn,
                 RESET,
-                "alice@example.com",
+                &alice(),
                 COOLDOWN,
                 t0() + chrono::Duration::seconds(10)
             )
@@ -328,8 +347,7 @@ async fn assert_boundaries(db: &DatabaseConnection) {
             .unwrap()
             .into_secret();
         assert_eq!(
-            store
-                .consume_link(db, RESET, &secret, at)
+            consume_secret(&store, db, RESET, &secret, at)
                 .await
                 .unwrap()
                 .is_some(),
@@ -369,8 +387,7 @@ async fn assert_subjects_compare_byte_for_byte(db: &DatabaseConnection) {
     assert!(store.revoke(db, RESET, &subject("abc")).await.unwrap());
     for (index, secret) in secrets.iter().enumerate() {
         assert_eq!(
-            store
-                .consume_link(db, RESET, secret, t0())
+            consume_secret(&store, db, RESET, secret, t0())
                 .await
                 .unwrap()
                 .is_some(),
@@ -385,9 +402,9 @@ async fn assert_subjects_compare_byte_for_byte(db: &DatabaseConnection) {
 /// affected row, so the owner is read back, not inferred).
 async fn assert_identity_links_are_exclusive(db: &DatabaseConnection) {
     use aster_forge_db::external_auth::{
-        ExternalAuthFlowStore, IdentityRecord, create_external_auth_identities_table,
-        create_external_auth_login_flows_table, create_external_auth_pending_flows_table,
-        identity_hash,
+        AccountKey, ExternalAuthFlowStore, IdentityOwner, NewIdentity,
+        create_external_auth_identities_table, create_external_auth_login_flows_table,
+        create_external_auth_pending_flows_table,
     };
     let backend = db.get_database_backend();
     for statement in [
@@ -398,42 +415,83 @@ async fn assert_identity_links_are_exclusive(db: &DatabaseConnection) {
         db.execute(&statement).await.unwrap();
     }
     let store = ExternalAuthFlowStore::new();
-    let record = |account: &str| IdentityRecord {
-        identity_hash: identity_hash("https://issuer.example", "subject-1"),
-        account: account.into(),
+    let key = |account: &str| AccountKey::new(account).unwrap();
+    let link = |account: &str, subject: &str| NewIdentity {
+        account: key(account),
         provider_key: "oidc".into(),
         identity_namespace: "https://issuer.example".into(),
-        subject: "subject-1".into(),
+        subject: subject.into(),
         email_snapshot: None,
         display_name_snapshot: None,
-        created_at: t0(),
-        last_login_at: None,
+        linked_at: t0(),
     };
     assert_eq!(
-        store.insert_identity(db, &record("Abc")).await.unwrap(),
-        "Abc"
+        store
+            .insert_identity(db, &link("Abc", "subject-1"))
+            .await
+            .unwrap(),
+        IdentityOwner::ThisAccount
     );
     assert_eq!(
-        store.insert_identity(db, &record("abc")).await.unwrap(),
-        "Abc"
+        store
+            .insert_identity(db, &link("abc", "subject-1"))
+            .await
+            .unwrap(),
+        IdentityOwner::OtherAccount,
+        "an account key differing only in case is another account"
     );
     assert_eq!(
-        store.insert_identity(db, &record("Abc")).await.unwrap(),
-        "Abc"
+        store
+            .insert_identity(db, &link("Abc", "subject-1"))
+            .await
+            .unwrap(),
+        IdentityOwner::ThisAccount
     );
-    assert_eq!(store.list_identities(db, "abc").await.unwrap().len(), 0);
-    assert_eq!(store.list_identities(db, "Abc").await.unwrap().len(), 1);
+    assert_eq!(
+        store.list_identities(db, &key("abc")).await.unwrap().len(),
+        0
+    );
+    assert_eq!(
+        store.list_identities(db, &key("Abc")).await.unwrap().len(),
+        1
+    );
+    // Provider subjects differing only in case or accents are distinct
+    // identities, each linked to its own account (`MySQL`'s default
+    // collation would match them to one another).
+    for (account, subject) in [("10", "Abc"), ("11", "abc"), ("12", "abç")] {
+        assert_eq!(
+            store
+                .insert_identity(db, &link(account, subject))
+                .await
+                .unwrap(),
+            IdentityOwner::ThisAccount,
+            "{subject}"
+        );
+    }
+    for (account, subject) in [("10", "Abc"), ("11", "abc"), ("12", "abç")] {
+        let found = store
+            .find_identity(db, "https://issuer.example", subject)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (found.account, found.subject.as_str()),
+            (key(account), subject)
+        );
+    }
 }
 
 /// Concurrent callbacks of one sign-in, each in its own transaction: exactly
 /// one consumes the login flow.
 async fn assert_concurrent_callbacks_consume_a_login_flow_once(db: &DatabaseConnection) {
-    use aster_forge_db::external_auth::{ExternalAuthFlowStore, LoginFlowRecord};
+    use aster_forge_db::external_auth::{
+        BrowserBinding, ExternalAuthFlowStore, LoginFlowRecord, StateHash,
+    };
     let store = ExternalAuthFlowStore::new();
     for round in 0..5 {
         let flow = LoginFlowRecord {
-            state_hash: format!("{round:064}"),
-            browser_binding_hash: "b".repeat(64),
+            state: StateHash::of(&format!("state-{round}")),
+            browser: BrowserBinding::of("browser"),
             provider_key: "oidc".into(),
             nonce: None,
             pkce_verifier: None,
@@ -455,12 +513,7 @@ async fn assert_concurrent_callbacks_consume_a_login_flow_once(db: &DatabaseConn
                     with_transaction(&db, async |txn| {
                         Ok::<_, DbError>(
                             store
-                                .consume_login_flow(
-                                    txn,
-                                    &flow.state_hash,
-                                    &flow.browser_binding_hash,
-                                    t0(),
-                                )
+                                .consume_login_flow(txn, &flow.state, &flow.browser, t0())
                                 .await
                                 .unwrap()
                                 .is_some(),

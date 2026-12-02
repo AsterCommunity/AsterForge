@@ -98,31 +98,144 @@ const IDENTITY_COLUMNS: &[&str] = &[
     "last_login_at",
 ];
 
-/// Rejects account keys the stores cannot compare byte for byte on every
-/// backend.
-fn checked_account(account: &str) -> Result<&str, ExternalAuthStoreError> {
-    if account.is_empty()
-        || account.len() > 191
-        || account.trim() != account
-        || account.chars().any(char::is_control)
-    {
-        return Err(ExternalAuthStoreError::InvalidAccount);
-    }
-    Ok(account)
-}
-
 /// Longest stored redirect URI or return path, in bytes.
 pub const MAX_EXTERNAL_AUTH_URL_LEN: usize = 2048;
 /// Longest stored identity namespace or subject, in bytes.
 pub const MAX_EXTERNAL_AUTH_IDENTITY_PART_LEN: usize = 512;
+/// Longest account key, in bytes.
+pub const MAX_EXTERNAL_AUTH_ACCOUNT_KEY_LEN: usize = 191;
+
+/// An account as the external-auth tables store it: the product's account id
+/// in its canonical text form. 1 to [`MAX_EXTERNAL_AUTH_ACCOUNT_KEY_LEN`]
+/// bytes without surrounding whitespace or control characters, so it
+/// compares byte for byte on every backend (`MySQL`'s binary collation
+/// ignores trailing spaces, which could otherwise merge two accounts).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AccountKey(String);
+
+impl AccountKey {
+    /// Validates an account key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidAccountKey`] when it is empty, too long, or has
+    /// surrounding whitespace or control characters.
+    pub fn new(account: impl Into<String>) -> Result<Self, InvalidAccountKey> {
+        let account = account.into();
+        if account.is_empty()
+            || account.len() > MAX_EXTERNAL_AUTH_ACCOUNT_KEY_LEN
+            || account.trim() != account
+            || account.chars().any(char::is_control)
+        {
+            return Err(InvalidAccountKey);
+        }
+        Ok(Self(account))
+    }
+
+    /// The key as stored.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// An account id that does not fit an [`AccountKey`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("invalid external auth account key")]
+pub struct InvalidAccountKey;
+
+macro_rules! sha256_key {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, PartialEq, Eq, Hash)]
+        pub struct $name(String);
+
+        impl $name {
+            /// The stored hex form.
+            #[must_use]
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+
+            /// Parses the stored hex form (64 lowercase hex digits), for an id
+            /// kept across requests; `None` for anything else.
+            #[must_use]
+            pub fn parse(hex: &str) -> Option<Self> {
+                (hex.len() == 64 && hex.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+                    .then(|| Self(hex.to_string()))
+            }
+        }
+
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str(concat!(stringify!($name), "(..)"))
+            }
+        }
+    };
+}
+
+sha256_key! {
+    /// SHA-256 of an OAuth `state`: the key of a started sign-in.
+    StateHash
+}
+sha256_key! {
+    /// SHA-256 of a browser binding secret: ties a flow to the browser that
+    /// started it.
+    BrowserBinding
+}
+sha256_key! {
+    /// SHA-256 of a pending-flow token: the key of a pending flow.
+    FlowHash
+}
+sha256_key! {
+    /// The stable id of a provider identity: SHA-256 of the namespace's byte
+    /// length, a colon, the namespace and the subject. The length prefix
+    /// keeps every (namespace, subject) pair distinct, whatever characters
+    /// either contains.
+    IdentityHash
+}
+
+impl StateHash {
+    /// The hash of a `state` the driver issued or the provider returned.
+    #[must_use]
+    pub fn of(state: &str) -> Self {
+        Self(aster_forge_crypto::sha256_hex(state.as_bytes()))
+    }
+}
+
+impl BrowserBinding {
+    /// The hash of a binding secret.
+    #[must_use]
+    pub fn of(secret: &str) -> Self {
+        Self(aster_forge_crypto::sha256_hex(secret.as_bytes()))
+    }
+}
+
+impl FlowHash {
+    /// The hash of a flow token.
+    #[must_use]
+    pub fn of(token: &str) -> Self {
+        Self(aster_forge_crypto::sha256_hex(token.as_bytes()))
+    }
+}
+
+impl IdentityHash {
+    /// The id of the identity `subject` in `identity_namespace`.
+    #[must_use]
+    pub fn of(identity_namespace: &str, subject: &str) -> Self {
+        Self(aster_forge_crypto::sha256_hex(
+            format!("{}:{identity_namespace}{subject}", identity_namespace.len()).as_bytes(),
+        ))
+    }
+}
 
 /// A started sign-in, as stored.
 #[derive(Clone, PartialEq, Eq)]
 pub struct LoginFlowRecord {
-    /// SHA-256 of the OAuth `state`.
-    pub state_hash: String,
-    /// SHA-256 of the browser binding secret.
-    pub browser_binding_hash: String,
+    /// Hash of the OAuth `state`.
+    pub state: StateHash,
+    /// Hash of the browser binding secret.
+    pub browser: BrowserBinding,
     /// The provider the flow started with.
     pub provider_key: String,
     /// OIDC nonce, if the driver issued one.
@@ -148,25 +261,19 @@ impl std::fmt::Debug for LoginFlowRecord {
 }
 
 /// A sign-in waiting for email verification, a password link or the
-/// account's full authentication, as stored.
+/// account's full authentication: what is stored when it is created.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingFlowRecord {
-    /// SHA-256 of the flow token.
-    pub flow_hash: String,
-    /// SHA-256 of the browser binding secret.
-    pub browser_binding_hash: String,
+pub struct PendingFlow {
+    /// Hash of the flow token.
+    pub flow: FlowHash,
+    /// Hash of the browser binding secret.
+    pub browser: BrowserBinding,
     /// The provider of the identity.
     pub provider_key: String,
     /// The identity's namespace (issuer).
     pub identity_namespace: String,
     /// The identity's subject.
     pub subject: String,
-    /// A confirmed address the link is tied to (provider-verified, or
-    /// verified by mail); the completing account must still own it.
-    pub email: Option<String>,
-    /// The account a pending link was offered to; only that account may
-    /// complete it.
-    pub link_account: Option<String>,
     /// The address the provider asserted as verified when the flow started:
     /// the evidence a `require_email_verified` or domain policy is checked
     /// against later (a mailed link or a password is not provider evidence).
@@ -181,14 +288,92 @@ pub struct PendingFlowRecord {
     pub expires_at: DateTime<Utc>,
 }
 
+/// A live pending flow as read back: the flow and the link offered on it, if
+/// any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingFlowRecord {
+    /// The flow.
+    pub flow: PendingFlow,
+    /// The link offered to one account, which only that account may complete.
+    pub offer: Option<LinkOffer>,
+}
+
+/// A pending link offered to one account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkOffer {
+    /// The account the link was offered to.
+    pub account: AccountKey,
+    /// What the offer rests on.
+    pub basis: LinkBasis,
+}
+
+/// What a link offer rests on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkBasis {
+    /// The account's confirmed address (provider-verified, or verified by
+    /// mail); the completing account must still have it confirmed.
+    ConfirmedEmail(String),
+    /// The account's local password; no address is tied to the link.
+    Password,
+}
+
+/// Whether [`ExternalAuthFlowStore::offer_link`] left the offer standing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum OfferOutcome {
+    /// The live flow now carries the offer.
+    Offered,
+    /// The flow was consumed or expired meanwhile; nothing was offered.
+    FlowClosed,
+}
+
+/// A link to store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewIdentity {
+    /// The account to link to.
+    pub account: AccountKey,
+    /// The provider it is linked through.
+    pub provider_key: String,
+    /// The identity's namespace (issuer).
+    pub identity_namespace: String,
+    /// The identity's subject.
+    pub subject: String,
+    /// The provider's email at this sign-in.
+    pub email_snapshot: Option<String>,
+    /// The provider's display name at this sign-in.
+    pub display_name_snapshot: Option<String>,
+    /// When the link is made (also its first sign-in).
+    pub linked_at: DateTime<Utc>,
+}
+
+/// Who holds an identity after [`ExternalAuthFlowStore::insert_identity`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum IdentityOwner {
+    /// The account the call linked (now or earlier).
+    ThisAccount,
+    /// Another account linked it first.
+    OtherAccount,
+}
+
+/// Whether [`ExternalAuthFlowStore::touch_identity`] recorded the sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum IdentityTouch {
+    /// The identity is still linked to the account; the sign-in is recorded.
+    Recorded,
+    /// The identity was unlinked or relinked since it was read; the sign-in
+    /// must not proceed for that account.
+    NoLongerLinked,
+}
+
 /// A linked identity, as stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdentityRecord {
-    /// The identity's stable id ([`identity_hash`]); derived from the
-    /// namespace and subject when stored, whatever the caller sets.
-    pub identity_hash: String,
-    /// The account it links to (the product's id as a string).
-    pub account: String,
+    /// The identity's stable id.
+    pub identity: IdentityHash,
+    /// The account it links to.
+    pub account: AccountKey,
     /// The provider it was linked through.
     pub provider_key: String,
     /// The identity's namespace (issuer).
@@ -203,16 +388,6 @@ pub struct IdentityRecord {
     pub created_at: DateTime<Utc>,
     /// When the identity last signed in.
     pub last_login_at: Option<DateTime<Utc>>,
-}
-
-/// The stable id of an identity: SHA-256 of the namespace's byte length, a
-/// colon, the namespace and the subject. The length prefix keeps every
-/// (namespace, subject) pair distinct, whatever characters either contains.
-#[must_use]
-pub fn identity_hash(identity_namespace: &str, subject: &str) -> String {
-    aster_forge_crypto::sha256_hex(
-        format!("{}:{identity_namespace}{subject}", identity_namespace.len()).as_bytes(),
-    )
 }
 
 /// Errors of [`ExternalAuthFlowStore`].
@@ -231,11 +406,6 @@ pub enum ExternalAuthStoreError {
         /// Name of the Forge migration that provides it.
         migration: &'static str,
     },
-    /// An account key was empty, longer than 191 bytes, or had surrounding
-    /// whitespace or control characters (`MySQL`'s binary collation ignores
-    /// trailing spaces, so such keys could match another account's rows).
-    #[error("invalid external auth account key")]
-    InvalidAccount,
     /// A database operation failed.
     #[error(transparent)]
     Database(#[from] DbError),
@@ -332,8 +502,8 @@ impl ExternalAuthFlowStore {
     ) -> Result<(), ExternalAuthStoreError> {
         self.verify_schema(db).await?;
         login::Entity::insert(login::ActiveModel {
-            state_hash: Set(flow.state_hash),
-            browser_binding_hash: Set(flow.browser_binding_hash),
+            state_hash: Set(flow.state.0),
+            browser_binding_hash: Set(flow.browser.0),
             provider_key: Set(flow.provider_key),
             nonce: Set(flow.nonce),
             pkce_verifier: Set(flow.pkce_verifier),
@@ -348,10 +518,10 @@ impl ExternalAuthFlowStore {
         Ok(())
     }
 
-    /// Consumes the live sign-in of `state_hash` started by the browser with
-    /// `browser_binding_hash`. `None` when unknown, bound to another browser,
-    /// expired (`now >= expires_at`) or already consumed; of concurrent
-    /// callbacks exactly one gets `Some`.
+    /// Consumes the live sign-in of `state` started by the browser `browser`.
+    /// `None` when unknown, bound to another browser, expired
+    /// (`now >= expires_at`) or already consumed; of concurrent callbacks
+    /// exactly one gets `Some`.
     ///
     /// # Errors
     ///
@@ -359,35 +529,32 @@ impl ExternalAuthFlowStore {
     pub async fn consume_login_flow<C: ConnectionTrait>(
         &self,
         db: &C,
-        state_hash: &str,
-        browser_binding_hash: &str,
+        state: &StateHash,
+        browser: &BrowserBinding,
         now: DateTime<Utc>,
     ) -> Result<Option<LoginFlowRecord>, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
         let now = micros(now);
         let live = || {
-            login::Entity::find()
-                .filter(login::Column::StateHash.eq(state_hash))
-                .filter(login::Column::BrowserBindingHash.eq(browser_binding_hash))
-                .filter(login::Column::ConsumedAt.is_null())
-                .filter(login::Column::ExpiresAt.gt(now))
+            Condition::all()
+                .add(login::Column::StateHash.eq(state.as_str()))
+                .add(login::Column::BrowserBindingHash.eq(browser.as_str()))
+                .add(login::Column::ConsumedAt.is_null())
+                .add(login::Column::ExpiresAt.gt(now))
         };
-        let Some(row) = live().one(db).await? else {
+        let Some(row) = login::Entity::find().filter(live()).one(db).await? else {
             return Ok(None);
         };
         crate::pause_point!("external_auth.consume_login.after_read");
         let consumed = login::Entity::update_many()
             .col_expr(login::Column::ConsumedAt, Expr::value(Some(now)))
-            .filter(login::Column::StateHash.eq(state_hash))
-            .filter(login::Column::BrowserBindingHash.eq(browser_binding_hash))
-            .filter(login::Column::ConsumedAt.is_null())
-            .filter(login::Column::ExpiresAt.gt(now))
+            .filter(live())
             .exec(db)
             .await?;
         Ok((consumed.rows_affected == 1).then(|| row.into_record()))
     }
 
-    /// Stores a pending flow.
+    /// Stores a pending flow, without an offer.
     ///
     /// # Errors
     ///
@@ -395,18 +562,18 @@ impl ExternalAuthFlowStore {
     pub async fn insert_pending_flow<C: ConnectionTrait>(
         &self,
         db: &C,
-        flow: PendingFlowRecord,
+        flow: PendingFlow,
         now: DateTime<Utc>,
     ) -> Result<(), ExternalAuthStoreError> {
         self.verify_schema(db).await?;
         pending::Entity::insert(pending::ActiveModel {
-            flow_hash: Set(flow.flow_hash),
-            browser_binding_hash: Set(flow.browser_binding_hash),
+            flow_hash: Set(flow.flow.0),
+            browser_binding_hash: Set(flow.browser.0),
             provider_key: Set(flow.provider_key),
             identity_namespace: Set(flow.identity_namespace),
             subject: Set(flow.subject),
-            email: Set(flow.email),
-            link_account: Set(flow.link_account),
+            email: Set(None),
+            link_account: Set(None),
             provider_email: Set(flow.provider_email),
             display_name: Set(flow.display_name),
             preferred_username: Set(flow.preferred_username),
@@ -420,8 +587,7 @@ impl ExternalAuthFlowStore {
         Ok(())
     }
 
-    /// The live pending flow of `flow_hash` bound to `browser_binding_hash`,
-    /// locked when `db` is a write transaction (`FOR UPDATE`).
+    /// The live pending flow `flow` bound to `browser`, read without a lock.
     ///
     /// # Errors
     ///
@@ -429,68 +595,82 @@ impl ExternalAuthFlowStore {
     pub async fn find_pending_flow<C: ConnectionTrait>(
         &self,
         db: &C,
-        flow_hash: &str,
-        browser_binding_hash: &str,
+        flow: &FlowHash,
+        browser: &BrowserBinding,
         now: DateTime<Utc>,
-        lock: bool,
     ) -> Result<Option<PendingFlowRecord>, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
-        let query = pending::Entity::find()
-            .filter(pending::Column::FlowHash.eq(flow_hash))
-            .filter(pending::Column::BrowserBindingHash.eq(browser_binding_hash))
-            .filter(pending::Column::ConsumedAt.is_null())
-            .filter(pending::Column::ExpiresAt.gt(micros(now)));
-        let row = if lock {
-            query.one_for_update(db).await?
-        } else {
-            query.one(db).await?
-        };
-        Ok(row.map(pending::Model::into_record))
+        Ok(live_pending(flow, browser, now)
+            .one(db)
+            .await?
+            .map(pending::Model::into_record))
     }
 
-    /// Offers a live pending flow's link to `account`, tied to the confirmed
-    /// address `email` when the offer rests on one (`None` for a password
-    /// link). A later offer replaces an earlier one. Returns whether the
-    /// offer stands afterwards: `false` when the flow was consumed or expired
-    /// meanwhile. The result is read back, so it does not depend on how a
-    /// backend counts unchanged rows.
+    /// As [`find_pending_flow`](Self::find_pending_flow), locking the row
+    /// (`FOR UPDATE`) until the caller's transaction ends.
     ///
     /// # Errors
     ///
     /// Returns a schema or database error.
-    pub async fn set_pending_link<C: ConnectionTrait>(
+    pub async fn lock_pending_flow<C: ConnectionTrait>(
         &self,
         db: &C,
-        flow_hash: &str,
-        account: &str,
-        email: Option<&str>,
+        flow: &FlowHash,
+        browser: &BrowserBinding,
         now: DateTime<Utc>,
-    ) -> Result<bool, ExternalAuthStoreError> {
+    ) -> Result<Option<PendingFlowRecord>, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
-        let account = checked_account(account)?;
+        Ok(live_pending(flow, browser, now)
+            .one_for_update(db)
+            .await?
+            .map(pending::Model::into_record))
+    }
+
+    /// Offers a live pending flow's link to one account. A later offer
+    /// replaces an earlier one. The outcome is read back, so it does not
+    /// depend on how a backend counts unchanged rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns a schema or database error.
+    pub async fn offer_link<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        flow: &FlowHash,
+        offer: &LinkOffer,
+        now: DateTime<Utc>,
+    ) -> Result<OfferOutcome, ExternalAuthStoreError> {
+        self.verify_schema(db).await?;
         let now = micros(now);
         let live = || {
             Condition::all()
-                .add(pending::Column::FlowHash.eq(flow_hash))
+                .add(pending::Column::FlowHash.eq(flow.as_str()))
                 .add(pending::Column::ConsumedAt.is_null())
                 .add(pending::Column::ExpiresAt.gt(now))
+        };
+        let email = match &offer.basis {
+            LinkBasis::ConfirmedEmail(email) => Some(email.clone()),
+            LinkBasis::Password => None,
         };
         pending::Entity::update_many()
             .col_expr(
                 pending::Column::LinkAccount,
-                Expr::value(Some(account.to_string())),
+                Expr::value(Some(offer.account.0.clone())),
             )
-            .col_expr(
-                pending::Column::Email,
-                Expr::value(email.map(str::to_string)),
-            )
+            .col_expr(pending::Column::Email, Expr::value(email))
             .filter(live())
             .exec(db)
             .await?;
-        let offered = pending::Entity::find().filter(live()).one(db).await?;
-        Ok(offered.is_some_and(|flow| {
-            flow.link_account.as_deref() == Some(account) && flow.email.as_deref() == email
-        }))
+        let standing = pending::Entity::find()
+            .filter(live())
+            .one(db)
+            .await?
+            .and_then(|row| row.into_record().offer);
+        Ok(if standing.as_ref() == Some(offer) {
+            OfferOutcome::Offered
+        } else {
+            OfferOutcome::FlowClosed
+        })
     }
 
     /// Consumes a live pending flow; `false` when it was consumed, expired or
@@ -502,14 +682,14 @@ impl ExternalAuthFlowStore {
     pub async fn consume_pending_flow<C: ConnectionTrait>(
         &self,
         db: &C,
-        flow_hash: &str,
+        flow: &FlowHash,
         now: DateTime<Utc>,
     ) -> Result<bool, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
         let now = micros(now);
         let consumed = pending::Entity::update_many()
             .col_expr(pending::Column::ConsumedAt, Expr::value(Some(now)))
-            .filter(pending::Column::FlowHash.eq(flow_hash))
+            .filter(pending::Column::FlowHash.eq(flow.as_str()))
             .filter(pending::Column::ConsumedAt.is_null())
             .filter(pending::Column::ExpiresAt.gt(now))
             .exec(db)
@@ -517,7 +697,7 @@ impl ExternalAuthFlowStore {
         Ok(consumed.rows_affected == 1)
     }
 
-    /// The identity of `namespace` and `subject`, if linked.
+    /// The identity `subject` of `identity_namespace`, if linked.
     ///
     /// # Errors
     ///
@@ -530,7 +710,7 @@ impl ExternalAuthFlowStore {
     ) -> Result<Option<IdentityRecord>, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
         Ok(
-            identity::Entity::find_by_id(identity_hash(identity_namespace, subject))
+            identity::Entity::find_by_id(IdentityHash::of(identity_namespace, subject).0)
                 .one(db)
                 .await?
                 .map(identity::Model::into_record),
@@ -538,12 +718,11 @@ impl ExternalAuthFlowStore {
     }
 
     /// Links an identity to an account unless the identity is already
-    /// linked, and returns the account the identity is linked to afterwards:
-    /// `record.account` when this call (or an earlier one for the same
-    /// account) linked it, another account when that one holds it. The
-    /// identity's primary key decides concurrent links. The owner is read
-    /// back rather than inferred from the insert, whose affected-row count
-    /// for a no-op conflict differs between backends.
+    /// linked, and reports who holds it afterwards. The identity's primary
+    /// key (always derived here from the namespace and subject) decides
+    /// concurrent links. The owner is read back rather than inferred from
+    /// the insert, whose affected-row count for a no-op conflict differs
+    /// between backends.
     ///
     /// # Errors
     ///
@@ -551,24 +730,21 @@ impl ExternalAuthFlowStore {
     pub async fn insert_identity<C: ConnectionTrait>(
         &self,
         db: &C,
-        record: &IdentityRecord,
-    ) -> Result<String, ExternalAuthStoreError> {
+        link: &NewIdentity,
+    ) -> Result<IdentityOwner, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
-        let account = checked_account(&record.account)?;
-        // The key is always derived here, so no caller can store one
-        // identity under two keys.
-        let key = identity_hash(&record.identity_namespace, &record.subject);
+        let key = IdentityHash::of(&link.identity_namespace, &link.subject);
         identity::Entity::insert(identity::ActiveModel {
-            identity_hash: Set(key.clone()),
-            account: Set(account.to_string()),
-            provider_key: Set(record.provider_key.clone()),
-            identity_namespace: Set(record.identity_namespace.clone()),
-            subject: Set(record.subject.clone()),
-            email_snapshot: Set(record.email_snapshot.clone()),
-            display_name_snapshot: Set(record.display_name_snapshot.clone()),
-            created_at: Set(micros(record.created_at)),
-            updated_at: Set(micros(record.created_at)),
-            last_login_at: Set(record.last_login_at.map(micros)),
+            identity_hash: Set(key.0.clone()),
+            account: Set(link.account.0.clone()),
+            provider_key: Set(link.provider_key.clone()),
+            identity_namespace: Set(link.identity_namespace.clone()),
+            subject: Set(link.subject.clone()),
+            email_snapshot: Set(link.email_snapshot.clone()),
+            display_name_snapshot: Set(link.display_name_snapshot.clone()),
+            created_at: Set(micros(link.linked_at)),
+            updated_at: Set(micros(link.linked_at)),
+            last_login_at: Set(Some(micros(link.linked_at))),
         })
         .on_conflict_do_nothing_on([identity::Column::IdentityHash])
         .exec(db)
@@ -576,19 +752,22 @@ impl ExternalAuthFlowStore {
         // A locking read sees the row another transaction committed even under
         // MySQL's repeatable read, where a plain read could use a snapshot
         // taken before it and miss the winner.
-        identity::Entity::find_by_id(key)
+        let owner = identity::Entity::find_by_id(key.0)
             .one_for_update(db)
             .await?
-            .map(|row| row.account)
             .ok_or_else(|| {
-                DbError::database_operation("external auth identity missing after insert").into()
-            })
+                DbError::database_operation("external auth identity missing after insert")
+            })?;
+        Ok(if owner.account == link.account.0 {
+            IdentityOwner::ThisAccount
+        } else {
+            IdentityOwner::OtherAccount
+        })
     }
 
-    /// Records a sign-in of the identity linked to `account` with the
-    /// provider's current snapshots; `false` when the identity is no longer
-    /// linked to that account (unlinked or relinked since it was read), in
-    /// which case the sign-in must not proceed for `account`.
+    /// Records a sign-in of `identity` for `account` with the provider's
+    /// current snapshots, only while the identity is still linked to that
+    /// account.
     ///
     /// # Errors
     ///
@@ -596,14 +775,13 @@ impl ExternalAuthFlowStore {
     pub async fn touch_identity<C: ConnectionTrait>(
         &self,
         db: &C,
-        identity_hash: &str,
-        account: &str,
+        identity: &IdentityHash,
+        account: &AccountKey,
         email_snapshot: Option<&str>,
         display_name_snapshot: Option<&str>,
         now: DateTime<Utc>,
-    ) -> Result<bool, ExternalAuthStoreError> {
+    ) -> Result<IdentityTouch, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
-        let account = checked_account(account)?;
         let now = micros(now);
         let touched = identity::Entity::update_many()
             .col_expr(
@@ -616,11 +794,15 @@ impl ExternalAuthFlowStore {
             )
             .col_expr(identity::Column::LastLoginAt, Expr::value(Some(now)))
             .col_expr(identity::Column::UpdatedAt, Expr::value(now))
-            .filter(identity::Column::IdentityHash.eq(identity_hash))
-            .filter(identity::Column::Account.eq(account))
+            .filter(identity::Column::IdentityHash.eq(identity.as_str()))
+            .filter(identity::Column::Account.eq(account.as_str()))
             .exec(db)
             .await?;
-        Ok(touched.rows_affected == 1)
+        Ok(if touched.rows_affected == 1 {
+            IdentityTouch::Recorded
+        } else {
+            IdentityTouch::NoLongerLinked
+        })
     }
 
     /// The identities linked to `account`, oldest first.
@@ -631,12 +813,11 @@ impl ExternalAuthFlowStore {
     pub async fn list_identities<C: ConnectionTrait>(
         &self,
         db: &C,
-        account: &str,
+        account: &AccountKey,
     ) -> Result<Vec<IdentityRecord>, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
-        let account = checked_account(account)?;
         Ok(identity::Entity::find()
-            .filter(identity::Column::Account.eq(account))
+            .filter(identity::Column::Account.eq(account.as_str()))
             .order_by_asc(identity::Column::CreatedAt)
             .order_by_asc(identity::Column::IdentityHash)
             .all(db)
@@ -655,14 +836,13 @@ impl ExternalAuthFlowStore {
     pub async fn delete_identity<C: ConnectionTrait>(
         &self,
         db: &C,
-        account: &str,
-        identity_hash: &str,
+        account: &AccountKey,
+        identity: &IdentityHash,
     ) -> Result<bool, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
-        let account = checked_account(account)?;
         Ok(identity::Entity::delete_many()
-            .filter(identity::Column::Account.eq(account))
-            .filter(identity::Column::IdentityHash.eq(identity_hash))
+            .filter(identity::Column::Account.eq(account.as_str()))
+            .filter(identity::Column::IdentityHash.eq(identity.as_str()))
             .exec(db)
             .await?
             .rows_affected
@@ -678,12 +858,11 @@ impl ExternalAuthFlowStore {
     pub async fn delete_account_identities<C: ConnectionTrait>(
         &self,
         db: &C,
-        account: &str,
+        account: &AccountKey,
     ) -> Result<u64, ExternalAuthStoreError> {
         self.verify_schema(db).await?;
-        let account = checked_account(account)?;
         Ok(identity::Entity::delete_many()
-            .filter(identity::Column::Account.eq(account))
+            .filter(identity::Column::Account.eq(account.as_str()))
             .exec(db)
             .await?
             .rows_affected)
@@ -712,6 +891,18 @@ impl ExternalAuthFlowStore {
             .await?;
         Ok(logins.rows_affected + pendings.rows_affected)
     }
+}
+
+fn live_pending(
+    flow: &FlowHash,
+    browser: &BrowserBinding,
+    now: DateTime<Utc>,
+) -> sea_orm::Select<pending::Entity> {
+    pending::Entity::find()
+        .filter(pending::Column::FlowHash.eq(flow.as_str()))
+        .filter(pending::Column::BrowserBindingHash.eq(browser.as_str()))
+        .filter(pending::Column::ConsumedAt.is_null())
+        .filter(pending::Column::ExpiresAt.gt(micros(now)))
 }
 
 fn micros(time: DateTime<Utc>) -> DateTime<Utc> {
@@ -877,8 +1068,8 @@ mod login {
     impl Model {
         pub(super) fn into_record(self) -> super::LoginFlowRecord {
             super::LoginFlowRecord {
-                state_hash: self.state_hash,
-                browser_binding_hash: self.browser_binding_hash,
+                state: super::StateHash(self.state_hash),
+                browser: super::BrowserBinding(self.browser_binding_hash),
                 provider_key: self.provider_key,
                 nonce: self.nonce,
                 pkce_verifier: self.pkce_verifier,
@@ -920,19 +1111,27 @@ mod pending {
 
     impl Model {
         pub(super) fn into_record(self) -> super::PendingFlowRecord {
+            // Only Forge writes these rows, with an account key it validated.
+            let offer = self.link_account.map(|account| super::LinkOffer {
+                account: super::AccountKey(account),
+                basis: self
+                    .email
+                    .map_or(super::LinkBasis::Password, super::LinkBasis::ConfirmedEmail),
+            });
             super::PendingFlowRecord {
-                flow_hash: self.flow_hash,
-                browser_binding_hash: self.browser_binding_hash,
-                provider_key: self.provider_key,
-                identity_namespace: self.identity_namespace,
-                subject: self.subject,
-                email: self.email,
-                link_account: self.link_account,
-                provider_email: self.provider_email,
-                display_name: self.display_name,
-                preferred_username: self.preferred_username,
-                return_path: self.return_path,
-                expires_at: self.expires_at,
+                flow: super::PendingFlow {
+                    flow: super::FlowHash(self.flow_hash),
+                    browser: super::BrowserBinding(self.browser_binding_hash),
+                    provider_key: self.provider_key,
+                    identity_namespace: self.identity_namespace,
+                    subject: self.subject,
+                    provider_email: self.provider_email,
+                    display_name: self.display_name,
+                    preferred_username: self.preferred_username,
+                    return_path: self.return_path,
+                    expires_at: self.expires_at,
+                },
+                offer,
             }
         }
     }
@@ -965,8 +1164,8 @@ mod identity {
     impl Model {
         pub(super) fn into_record(self) -> super::IdentityRecord {
             super::IdentityRecord {
-                identity_hash: self.identity_hash,
-                account: self.account,
+                identity: super::IdentityHash(self.identity_hash),
+                account: super::AccountKey(self.account),
                 provider_key: self.provider_key,
                 identity_namespace: self.identity_namespace,
                 subject: self.subject,
