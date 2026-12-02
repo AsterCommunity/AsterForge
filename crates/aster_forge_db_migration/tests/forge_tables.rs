@@ -246,6 +246,55 @@ impl MigrationTrait for Adopt {
     }
 }
 
+/// A pause inside the migration lock, for [`concurrent_starts`]: the starter that applies
+/// [`GateMigration`] stops there, holding the lock, until the test releases it.
+#[derive(Default)]
+struct Gate {
+    entered: std::sync::atomic::AtomicUsize,
+    inside: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+static GATE: std::sync::Mutex<Option<std::sync::Arc<Gate>>> = std::sync::Mutex::new(None);
+/// The backends' adoption tests run in parallel; one gate is armed at a time.
+static GATE_USER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct GateMigration;
+
+impl MigrationName for GateMigration {
+    fn name(&self) -> &'static str {
+        "m20261202_000099_gate"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for GateMigration {
+    async fn up(&self, _manager: &SchemaManager) -> Result<(), DbErr> {
+        let gate = GATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(gate) = gate {
+            gate.entered
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            gate.inside.notify_one();
+            gate.release.notified().await;
+        }
+        Ok(())
+    }
+}
+
+/// [`Adopted`] plus [`GateMigration`] last.
+struct Gated;
+
+impl MigratorTrait for Gated {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        let mut migrations = Adopted::migrations();
+        migrations.push(Box::new(GateMigration));
+        migrations
+    }
+}
+
 /// The product after adoption: its shipped migrations, then one import migration per table.
 struct Adopted;
 
@@ -652,6 +701,74 @@ async fn stores_continue(db: &DatabaseConnection) {
     assert_eq!(count(db, "aster_forge_scheduled_tasks").await, 2);
 }
 
+async fn new_audit_id(db: &DatabaseConnection) -> i64 {
+    AuditLogDbStore::new(db.clone())
+        .create(AuditLogCreate {
+            user_id: 0,
+            action: "after.import".to_owned(),
+            entity_type: "test".to_owned(),
+            entity_id: None,
+            entity_name: None,
+            details: None,
+            ip_address: None,
+            user_agent: None,
+            created_at: Utc::now(),
+        })
+        .await
+        .expect("new audit row after the import")
+        .id
+}
+
+/// Imported ids that leave no positive maximum (an empty legacy table, or one whose rows all
+/// have ids below 1) still let new rows be inserted: the `PostgreSQL` sequence restarts at 1,
+/// never at 0 or below its minimum.
+async fn ids_below_one_restart_the_sequence(db: &DatabaseConnection) {
+    reset(db).await;
+    PreAdoption::up(db, None)
+        .await
+        .expect("pre-adoption schema");
+    run_product_migrations::<Adopted>(db, &lock())
+        .await
+        .expect("empty import");
+    assert_eq!(new_audit_id(db).await, 1, "empty legacy table");
+
+    for ids in [&[-1_i64][..], &[-5, 0][..]] {
+        reset(db).await;
+        PreAdoption::up(db, None)
+            .await
+            .expect("pre-adoption schema");
+        for &id in ids {
+            db.execute_raw(insert(
+                db.get_database_backend(),
+                "audit_logs",
+                MOVED[2].columns,
+                vec![vec![
+                    id.into(),
+                    0_i64.into(),
+                    "legacy".into(),
+                    "test".into(),
+                    Option::<i64>::None.into(),
+                    Option::<String>::None.into(),
+                    Option::<String>::None.into(),
+                    Option::<String>::None.into(),
+                    Option::<String>::None.into(),
+                    at(0).into(),
+                ]],
+            ))
+            .await
+            .expect("seed legacy audit row");
+        }
+        run_product_migrations::<Adopted>(db, &lock())
+            .await
+            .expect("import ids below one");
+        let next = new_audit_id(db).await;
+        assert!(next >= 1, "{ids:?}: next id {next}");
+        if db.get_database_backend() == DatabaseBackend::Postgres {
+            assert_eq!(next, 1, "{ids:?}");
+        }
+    }
+}
+
 /// A new database: the legacy migrations create empty tables, the imports move nothing and
 /// drop them, and only the Forge tables remain.
 async fn fresh_install(db: &DatabaseConnection) {
@@ -867,8 +984,10 @@ async fn interrupted_import_resumes(db: &DatabaseConnection) {
     );
 }
 
-/// Two instances start at once on an upgraded database: they serialize on the lock, both
-/// succeed, and every row is imported exactly once.
+/// Two instances start on an upgraded database while one of them holds the migration lock:
+/// the first stops inside the lock (in [`GateMigration`]) before the second starts, so the
+/// second always contends for the lock. Both succeed, the gate runs once (the second starter
+/// found it applied), and every row is imported exactly once.
 async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnection) {
     reset(first).await;
     PreAdoption::up(first, None)
@@ -877,18 +996,46 @@ async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnecti
     seed_legacy(first).await;
     let before = legacy_snapshot(first).await;
     let lock = lock();
-    let (one, two) = tokio::join!(
-        run_product_migrations::<Adopted>(first, &lock),
-        run_product_migrations::<Adopted>(second, &lock),
+    let _gate_user = GATE_USER.lock().await;
+    let gate = std::sync::Arc::new(Gate::default());
+    *GATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(gate.clone());
+    let start = |db: &DatabaseConnection| {
+        let db = db.clone();
+        let lock = lock.clone();
+        tokio::spawn(async move { run_product_migrations::<Gated>(&db, &lock).await })
+    };
+    let one = start(first);
+    tokio::time::timeout(std::time::Duration::from_mins(1), gate.inside.notified())
+        .await
+        .expect("the first starter reached the gate inside the lock");
+    let mut two = start(second);
+    // The second starter cannot get past the lock while the first holds it.
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(500), &mut two)
+            .await
+            .is_err(),
+        "the second starter finished while the first held the lock"
     );
-    one.expect("first starter");
-    two.expect("second starter");
+    assert_eq!(gate.entered.load(std::sync::atomic::Ordering::SeqCst), 1);
+    gate.release.notify_one();
+    one.await.expect("first task").expect("first starter");
+    two.await.expect("second task").expect("second starter");
+    *GATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    assert_eq!(
+        gate.entered.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the second starter ran after the first committed"
+    );
     assert_eq!(forge_snapshot(first).await, before);
     assert_eq!(
         history(first, FORGE_MIGRATION_TABLE).await,
         names::<ForgeMigrator>()
     );
-    assert_eq!(history(first, "seaql_migrations").await, names::<Adopted>());
+    assert_eq!(history(first, "seaql_migrations").await, names::<Gated>());
 }
 
 async fn run_all(db: &DatabaseConnection) {
@@ -896,6 +1043,7 @@ async fn run_all(db: &DatabaseConnection) {
     upgrade_then_rerun(db).await;
     precheck_failures_change_nothing(db).await;
     interrupted_import_resumes(db).await;
+    ids_below_one_restart_the_sequence(db).await;
     reset(db).await;
 }
 

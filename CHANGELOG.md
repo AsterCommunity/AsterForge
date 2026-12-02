@@ -51,9 +51,11 @@ cutover: stop old instances before the new one migrates. (#139)
     gone.
   - Every table, column and index name lives in `aster_forge_db::schema`
     (hidden; used by the entries, so a rename fails to compile).
-  - A schema change is an entity change plus a new entry in the same PR,
-    enforced on all three backends by a schema-equals-entity test and a facade
-    round trip. Unit tests pin each entity's table and columns to `schema`.
+  - A schema change is an entity change plus a new entry in the same PR. On
+    all three backends a test checks that the final migrated schema equals the
+    entities, plus a facade round trip; it checks final-schema consistency only
+    and cannot tell a new entry from an edited shipped one, so shipped entries
+    staying unchanged is a review rule until the schema snapshot gate (#169). Unit tests pin each entity's table and columns to `schema`.
   - Entities declare the column lengths and defaults of the DDL.
   - Runtime lease ids and scheduled task ids, namespaces and names compare byte for byte on MySQL
     (`utf8mb4_0900_bin`).

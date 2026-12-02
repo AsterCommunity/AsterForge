@@ -165,16 +165,20 @@ fn text(row: &sea_orm_migration::sea_orm::QueryResult, index: usize) -> Option<S
 }
 
 /// Normalizes a type name: lower case, `MySQL`'s `tinyint(1)` is a boolean, `int` and `int4` are
-/// `integer`, and every timestamp spelling is `timestamp` (allowlisted: `MySQL` stores Forge
-/// timestamps as `datetime(6)` for microseconds and the full date range, while the entity's
-/// `DateTimeUtc` maps to `timestamp`; the round trip below checks the precision).
-fn kind(raw: &str) -> String {
+/// `integer`. Timestamps are normalized on `MySQL` only (allowlisted: it stores Forge timestamps
+/// as `datetime(6)` for microseconds and the full date range, while the entity's `DateTimeUtc`
+/// maps to `timestamp`; the round trip below checks the precision). Elsewhere the spelling is
+/// kept, so `PostgreSQL`'s `timestamp with time zone` and `timestamp without time zone` differ.
+fn kind(backend: DatabaseBackend, raw: &str) -> String {
     let raw = raw.trim().to_ascii_lowercase();
     match raw.as_str() {
         "tinyint(1)" | "bool" | "boolean" => "boolean".to_owned(),
         "int" | "int4" | "integer" => "integer".to_owned(),
         "int8" | "bigint" => "bigint".to_owned(),
-        value if value.contains("timestamp") || value.starts_with("datetime") => {
+        value
+            if backend == DatabaseBackend::MySql
+                && (value.starts_with("timestamp") || value.starts_with("datetime")) =>
+        {
             "timestamp".to_owned()
         }
         value => value
@@ -232,7 +236,7 @@ async fn introspect_postgres(db: &DatabaseConnection, table: &str) -> Shape {
         if let Some(length) = text(&row, 2) {
             raw = format!("varchar({length})");
         }
-        let kind = kind(&raw);
+        let kind = kind(DatabaseBackend::Postgres, &raw);
         let raw_default = text(&row, 4);
         let auto_increment = text(&row, 5).as_deref() == Some("YES")
             || raw_default
@@ -286,7 +290,7 @@ async fn introspect_mysql(db: &DatabaseConnection, table: &str) -> Shape {
     )
     .await
     {
-        let kind = kind(&text(&row, 1).unwrap_or_default());
+        let kind = kind(DatabaseBackend::MySql, &text(&row, 1).unwrap_or_default());
         shape.columns.insert(
             text(&row, 0).unwrap_or_default(),
             Column {
@@ -346,7 +350,7 @@ async fn introspect_sqlite(db: &DatabaseConnection, table: &str) -> Shape {
     .await
     {
         let name = text(&row, 0).unwrap_or_default();
-        let kind = kind(&text(&row, 1).unwrap_or_default());
+        let kind = kind(DatabaseBackend::Sqlite, &text(&row, 1).unwrap_or_default());
         let primary = text(&row, 4).as_deref() != Some("0");
         if primary {
             primary_key.push(name.clone());

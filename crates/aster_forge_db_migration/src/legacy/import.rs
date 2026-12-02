@@ -388,7 +388,7 @@ impl LegacyImport {
                 backend,
                 &format!(
                     "SELECT setval(pg_get_serial_sequence('{target}', '{serial}'), \
-                     COALESCE((SELECT MAX({column}) FROM {quoted}), 0) + 1, false)",
+                     GREATEST(COALESCE((SELECT MAX({column}) FROM {quoted}), 0), 0) + 1, false)",
                     target = self.target,
                     column = quote(backend, serial),
                     quoted = quote(backend, self.target),

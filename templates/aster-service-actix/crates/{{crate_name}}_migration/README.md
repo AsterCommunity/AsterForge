@@ -56,10 +56,15 @@ cargo run -p {{crate_name}}_migration -- status
 To rebuild a local development database, drop and recreate the (empty) database, then run `up`:
 it creates the Forge tables first and then this crate's, the same as on a new deployment.
 
-The other subcommands (`fresh`, `down`, `refresh`, `reset`) are passed to the `SeaORM` CLI
-unchanged and keep its configuration behaviour, including reading a `.env` file. They do not take
-the lock, act on this crate's migrations only (not Forge's), and are for local development only.
-Prefer a new forward migration in deployments.
+The other subcommands are passed to the `SeaORM` CLI unchanged and keep its configuration
+behaviour, including reading a `.env` file. They do not take the lock and are for local development
+only; prefer a new forward migration in deployments.
+
+- `down`, `refresh` and `reset` act on this crate's migrations only, not Forge's.
+- `fresh` drops **every** table in the database, the Forge tables and `aster_forge_migrations`
+  included, and then reapplies this crate's migrations only. Run `up` right after it to recreate
+  the Forge tables. A migration of this crate that uses a Forge store fails during `fresh` itself,
+  so for a full rebuild prefer recreating the database and running `up`, as above.
 
 ## Runtime Startup
 

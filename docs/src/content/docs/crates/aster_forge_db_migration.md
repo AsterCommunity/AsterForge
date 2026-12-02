@@ -33,7 +33,7 @@ Forge 自有基础设施表都带 `aster_forge_` 前缀（`aster_forge_runtime_l
 
 ### 产品规则
 
-1. 启动、迁移命令和测试统一调用 `run_product_migrations::<Migrator>`：在同一个跨进程 migration 锁内**先**跑 `ForgeMigrator`，**再**跑产品 Migrator，最后校验 Forge 条目都已应用。不直接调用 `Migrator::up`。
+1. 启动、迁移命令和测试统一调用 `run_product_migrations::<Migrator>`：在同一个跨进程 migration 锁内**先**跑 `ForgeMigrator`，**再**跑产品 Migrator，最后校验 Forge 条目都已应用（校验同样在锁内，看到的正是这次运行留下的状态）。不直接调用 `Migrator::up`。
 2. Forge 先于产品运行，所以产品 migration 可以依赖 Forge 表已经存在，但只能通过 Forge 的 facade（store）和导入 helper（`legacy::LegacyImport`）使用它们：不建指向它们的外键、不对它们做 DDL、不直接写入。
 3. 产品保留原有的锁 namespace（以及 PostgreSQL advisory key）。它是部署契约，换成 `run_product_migrations` 时原样传入 `MigrationLockOptions`。
 4. 启用的表 feature 一旦运行就保持启用。关掉后历史里会出现本构建不认识的条目，启动时按“unknown”拒绝。

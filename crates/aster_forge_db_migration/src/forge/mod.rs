@@ -291,8 +291,9 @@ where
         .collect()
 }
 
-/// Runs [`ForgeMigrator`], then the product Migrator `M`, under one cross-process migration lock
-/// ([`with_migration_lock`]), then [`verify_forge_migrations_applied`].
+/// Runs [`ForgeMigrator`], then the product Migrator `M`, then [`verify_forge_migrations_applied`],
+/// all under one cross-process migration lock ([`with_migration_lock`]), so the check sees the
+/// state the runs produced.
 ///
 /// The one startup (and test) call for products. The Forge history is classified first: an
 /// unknown history stops before anything runs. Concurrent instances serialize on the lock.
@@ -318,12 +319,12 @@ where
             }
             ForgeMigrator::up(reborrow(&executor), None).await?;
             M::up(reborrow(&executor), None).await?;
-            Ok(Ok(()))
+            // Still under the lock: the check sees exactly the state these runs produced.
+            Ok(verify_forge_migrations_applied(&executor).await)
         })
     })
     .await
-    .map_err(ForgeMigrationsError::Migration)??;
-    verify_forge_migrations_applied(db).await
+    .map_err(ForgeMigrationsError::Migration)?
 }
 
 /// The same connection or transaction, borrowed again, so one lock callback can run two
