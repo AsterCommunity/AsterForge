@@ -610,6 +610,7 @@ dependencies = [
  "aster_forge_cache",
  "aster_forge_crypto",
  "aster_forge_test",
+ "aster_forge_validation",
  "async-trait",
  "jsonwebtoken",
  "serde",
@@ -1070,10 +1071,12 @@ dependencies = [
 name = "aster_forge_validation"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "idna",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "unicode-normalization",
+ "unicode-properties",
 ]
 
 [[package]]

@@ -18,6 +18,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Every length limit must state whether it counts bytes or characters. Truncation must preserve UTF-8 boundaries.
 - Keep strict write normalizers separate from fail-soft runtime readers. Falling back for bad historical values must not weaken validation for new writes.
 - Preserve exact email and domain matching semantics. Do not add suffix or wildcard matching implicitly.
+- A `Username` holds one value: trimmed, policy-checked and ASCII-lowercased. Do not add a separate display form or non-ASCII folding; policies stay ASCII-only and never allow `@` (it marks an email `LoginIdentifier`).
 - Filename normalization, reserved names, invalid characters, and copy suffixes must remain stable across platforms.
 - `ValidationError` remains product-mappable and must not hard-code HTTP status, field paths, or localized envelopes.
 - `ValidationError` `Display`, `Debug` and `message()` must never embed the validated input; build messages from the field label and fixed limits, give every new failure a `ValidationErrorKind`, and attach raw input only through `with_input()` for UI paths.

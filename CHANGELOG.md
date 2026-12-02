@@ -21,6 +21,16 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Canonical usernames and login identifiers** — `aster_forge_validation`
+  gains `username::{UsernamePolicy, Username}` and `login::LoginIdentifier`.
+  A `Username` holds one value: trimmed, checked against the product's
+  `const` policy (`UsernamePolicy::ASCII_4_TO_16` is the rule both products
+  share) and ASCII-lowercased, so usernames are case-insensitive by
+  construction. `derive` and `with_suffix` build candidates for provisioned
+  accounts. `LoginIdentifier::parse(input, &policy)` reads an email when the
+  input contains `@`, otherwise a username, and `canonical()` is the one key
+  account lookup and login backoff share. (#157)
+
 - **Forge-owned tables in their own history (breaking)** — Forge's
   infrastructure tables carry the `aster_forge_` prefix (`aster_forge_runtime_leases`,
   `aster_forge_scheduled_tasks`, `aster_forge_mail_outbox`, `aster_forge_audit_logs`,
@@ -291,6 +301,28 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`NormalizedEmail` is the one email normalization (breaking)** —
+  `aster_forge_validation::email::{normalize_email, email_domain}` are
+  removed. `NormalizedEmail::parse` applies the specification frozen in
+  #157: reject control and format characters, trim, NFC, lowercase ASCII
+  letters only, NFC again, reject compatibility characters (fullwidth,
+  ligatures, superscripts) in the local part, map the domain with UTS46 and
+  keep its Unicode form. Non-ASCII letters keep their case. The 254-byte
+  limit counts the normalized value. Format characters are detected by
+  Unicode general category (`unicode-properties`), not a hand-written list.
+  Email policy entries and the mail sender address use it. Products adopting
+  it should first scan stored addresses for values that no longer parse or
+  change (decomposed spellings, compatibility characters, uppercase non-ASCII
+  domains) and resolve them before switching lookups. (#157)
+- **Login backoff keys use the canonical identifier (breaking)** —
+  `LoginBackoffKey::new(&LoginIdentifier, source)` hashes
+  `LoginIdentifier::canonical()` exactly as given; the key no longer trims or
+  lowercases anything, and a raw string can no longer reach it. Spellings
+  that parse to one identifier share a bucket. Bucket keys change once on
+  upgrade and state under the old keys is simply abandoned: old failure
+  counters expire within two windows of their last write, and an old backoff
+  deadline within the delay it set (at most `max_delay_seconds`). (#157)
+
 - **Rust CI builds every crate's rustdoc as docs.rs does** —
   `scripts/ci/docs-rs-rustdoc.py` runs `cargo doc --no-deps` with each crate's
   `[package.metadata.docs.rs]` features and target and `-D warnings`, as part of
@@ -443,6 +475,15 @@ cutover: stop old instances before the new one migrates. (#139)
   at runtime.
 
 ### Fixed
+
+- **Email policy domains match Unicode domains** —
+  `normalized_email_and_domain` returns the domain in its ASCII (punycode)
+  form, the form policy domains must be written in, so `user@bücher.example`
+  now matches a `xn--bcher-kva.example` entry instead of never matching.
+  `validate_email` also rejects empty domain labels (`example.com.`,
+  `.example.com`, `example..com`), which previously let a trailing dot
+  escape an exact `example.com` entry and register a second spelling of one
+  address. (#157)
 
 - **Axum WebDAV body limits classified by type (breaking for `axum` users)** —
   `aster_forge_webdav::axum::prepare_request_body` no longer decides between

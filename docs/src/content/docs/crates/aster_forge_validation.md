@@ -66,15 +66,46 @@ aster_forge_validation = { git = "https://github.com/AsterCommunity/AsterForge" 
 
 主要 API：
 
-- `validate_email(email)`
-- `normalize_email(email)`
-- `email_domain(email)`
+- `NormalizedEmail::parse(input)`：地址唯一的规范形式。
+- `validate_email(email)`：只检查已规范化的值的结构。
+- `ascii_domain(domain)` / `NormalizedEmail::ascii_domain()`：域名的 IDNA ASCII（punycode）形式，用于和域名列表比较。
 
-`normalize_email()` 会 trim 并做基本规范化。产品侧仍然要决定：
+`NormalizedEmail::parse` 在边界把地址解析一次，之后流程与端口只传这个类型；账号存储、查找、冷却、登录退避和归属判定都用它。规范在 [AsterForge#157](https://github.com/AsterCommunity/AsterForge/issues/157#issuecomment-7355275055) 冻结，测试按其中的示例表驱动。处理顺序：
+
+1. 拒绝控制字符和不可见格式字符（Unicode Cf，例如零宽空格、双向控制符、软连字符）。在去空白之前检查，所以末尾带换行会被拒绝而不是去掉。
+2. 去掉首尾空白。
+3. NFC。
+4. 只把 ASCII 字母转小写。本地部分的非 ASCII 字母保留大小写：`é@x.com` 与 `É@x.com` 是两个地址（域名在第 6 步按 UTS46 做大小写映射，`user@É.example` 与 `user@é.example` 是同一个地址）。ASCII 不区分大小写是对 RFC 5321 §2.4（本地部分区分大小写）的有意偏离，与业界做法和产品现有数据一致。
+5. 再做一次 NFC：小写化可能让序列变得可合成（`J` + U+030C 没有预组合形式，`j` + U+030C 有）。
+6. 在最后一个 `@` 处切分。本地部分含兼容字符（NFKC 形式不同，例如全角、连字、上标）时拒绝：RFC 6532 §3.1 规定不应做 NFKC，而保留它们会允许形近地址冒充。域名按 UTS46 映射（大小写、全角、punycode 写法归为同一个值），保存 Unicode 形式；punycode 解码后含格式字符（例如 ZWJ）的域名同样拒绝，保证规范化后的值再解析不变。
+7. 用 `validate_email` 检查结构：254 字节上限按规范化后的值计算；域名不能有空标签（开头、结尾或连续的点），否则 `example.com.` 会绕过精确匹配的 `example.com` 策略条目，也会成为同一地址的第二种写法。
+
+不做服务商特有的规则：保留 `+tag` 和 `.`。邮件发往规范化后的地址，也就是展示给用户的地址。规范化后的值再解析不变；`Debug` 脱敏；存放它的列必须按字节比较。
+
+产品侧仍然要决定：
 
 - 是否允许某些域名。
 - 邮箱是否必须唯一。
 - 邮箱变更是否需要验证。
+
+## Username 与登录标识符
+
+用户名不区分大小写，机制在 Forge，策略在产品：
+
+```rust
+use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::username::{Username, UsernamePolicy};
+
+// 两个产品现行规则：4–16 个 ASCII 字母、数字、`-`、`_`。
+const USERNAMES: UsernamePolicy = UsernamePolicy::ASCII_4_TO_16;
+let username: Username = USERNAMES.parse(" Alice ")?; // 值为 "alice"
+let identifier = LoginIdentifier::parse(input, &USERNAMES)?; // 含 @ 为邮箱，否则为用户名
+```
+
+- `Username` 只有一个值：去掉首尾空白、拒绝控制字符、按策略检查长度与字符、ASCII 小写化。存储、展示、查找、唯一约束与登录退避都用这个值，三种后端按字节比较：不折叠大小写，也不忽略尾随空格（MySQL 列为 `utf8mb4_0900_bin` 或 `VARBINARY`；`utf8mb4_bin` 忽略尾随空格，不满足）。产品按存储的小写形式展示用户名，这是预期行为。`Alice`、`ALICE`、`alice` 解析为同一个 `Username`。
+- `UsernamePolicy::new(min, max, extra)` 是 `const fn`：额外字符只能是 ASCII 标点且不能含 `@`（保证与邮箱不歧义），非法策略在 `const` 中编译失败。策略只允许 ASCII，所以大小写折叠就是 ASCII 小写化。
+- `derive(hint)` 从 provider 的首选用户名或邮箱本地部分推导候选（小写、保留允许字符、`.` 与空格换成第一个额外字符、截断到上限，不足下限为 `None`）；`with_suffix(base, suffix)` 生成冲突时的下一个候选。external sign-in 用它们生成用户名，产品不再各自复制长度逻辑。
+- 错误是字段 `username` 的 `ValidationError`（`ControlChar`、`Empty`、`TooShort`、`TooLong`、`NonAscii`、`ForbiddenChar`），不包含输入。
 
 ## Email Policy
 
@@ -162,7 +193,8 @@ let stored = serde_json::to_string(&normalized)?;
 | --- | --- |
 | `normalize_bounded_display_text` | `too_long`、`control_char` |
 | `normalize_public_asset_url` | `too_long`、`whitespace`、`malformed` |
-| `validate_email` / `normalize_email` / `email_domain` | `control_char`、`too_long`、`malformed` |
+| `validate_email` | `control_char`、`too_long`、`malformed` |
+| `NormalizedEmail::parse` | `control_char`、`forbidden_char`（格式字符、本地部分兼容字符）、`too_long`、`malformed` |
 | `normalize_email_policy_domain` | `empty`、`too_long`、`non_ascii`、`control_char`、`malformed` |
 | `validate_name` | `empty`、`too_long`、`reserved_name`、`forbidden_char`、`control_char`、`malformed` |
 | `storage_path_from_blob_key` | `too_short`、`non_ascii`、`control_char`、`forbidden_char`、`reserved_name` |

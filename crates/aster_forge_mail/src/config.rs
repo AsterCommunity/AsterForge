@@ -9,7 +9,7 @@ use std::error::Error;
 use std::fmt;
 
 use aster_forge_utils::bool_like::parse_bool_like;
-use aster_forge_validation::email::normalize_email;
+use aster_forge_validation::email::NormalizedEmail;
 
 /// Maximum subject length accepted by the shared mail template normalizer.
 pub const MAIL_TEMPLATE_MAX_SUBJECT_LEN: usize = 255;
@@ -144,11 +144,12 @@ pub fn normalize_smtp_port_config_value(value: &str) -> MailConfigResult<String>
 ///
 /// Returns [`MailConfigError`] when the supplied value violates the corresponding mail setting contract.
 pub fn normalize_mail_address_config_value(value: &str) -> MailConfigResult<String> {
-    let normalized = value.trim().to_ascii_lowercase();
-    if normalized.is_empty() {
+    if value.trim().is_empty() {
         return Ok(String::new());
     }
-    normalize_email(&normalized).map_err(|error| MailConfigError::new(error.to_string()))
+    NormalizedEmail::parse(value)
+        .map(NormalizedEmail::into_string)
+        .map_err(|error| MailConfigError::new(error.to_string()))
 }
 
 /// Normalizes a sender display name value.

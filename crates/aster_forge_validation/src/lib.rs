@@ -1,7 +1,8 @@
 //! Shared validation helpers for Aster services.
 //!
 //! The crate collects validation routines that were previously repeated in service code, including
-//! display text, frontend asset URLs, email handling, and filename handling. Errors carry a closed
+//! display text, frontend asset URLs, email handling, usernames and login identifiers, and
+//! filename handling. Errors carry a closed
 //! [`ValidationErrorKind`], a field label and a log-safe message that never embeds the validated
 //! input, so API layers and domain services can decide how to present or translate them and can
 //! log them without redaction.
@@ -27,6 +28,10 @@ pub mod email;
 pub mod email_policy;
 /// File and folder name validation helpers.
 pub mod filename;
+/// Login identifiers: a username or an email address.
+pub mod login;
+/// Case-insensitive usernames under a product policy.
+pub mod username;
 
 /// Result type returned by validation helpers.
 pub type Result<T> = std::result::Result<T, ValidationError>;
