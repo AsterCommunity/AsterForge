@@ -145,8 +145,11 @@ impl std::fmt::Debug for AccountMail<'_> {
 /// unchanged inside [`crate::FlowError::Ports`] and roll the flow back.
 #[async_trait::async_trait]
 pub trait AccountPorts: Send + Sync + 'static {
-    /// The account identifier. Its `Display` form is the verification
-    /// subject and must parse back with `FromStr`; at most 191 bytes.
+    /// The account identifier. Its `Display` form is the stored key (the
+    /// verification subject, the external identity's account) and must be
+    /// 1 to 191 bytes, without surrounding whitespace or control characters,
+    /// one canonical spelling per account, and parse back with `FromStr`.
+    /// Ids outside that are refused as `FlowError::InvalidAccountId`.
     type AccountId: Clone + Display + FromStr + PartialEq + Send + Sync + 'static;
     /// The product's error.
     type Error: std::error::Error + Send + Sync + 'static;

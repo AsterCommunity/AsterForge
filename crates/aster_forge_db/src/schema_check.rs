@@ -36,6 +36,17 @@ pub(crate) async fn missing_columns<C: ConnectionTrait>(
     Ok(required
         .iter()
         .copied()
-        .filter(|column| !present.iter().any(|name| name.eq_ignore_ascii_case(column)))
+        .filter(|column| {
+            !present.iter().any(|name| {
+                // PostgreSQL folds only unquoted names: a quoted "Binding" is
+                // not `binding`. MySQL and SQLite compare column names
+                // case-insensitively.
+                if backend == DatabaseBackend::Postgres {
+                    name == column
+                } else {
+                    name.eq_ignore_ascii_case(column)
+                }
+            })
+        })
         .collect())
 }

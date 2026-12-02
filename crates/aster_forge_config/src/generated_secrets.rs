@@ -348,12 +348,14 @@ fn replace_atomically(path: &Path, content: &str) -> Result<(), GeneratedSecrets
                 .map_or(0, |elapsed| elapsed.as_nanos())
         ),
     );
+    // A name clash fails here before anything is ours to clean up; only a
+    // file this call created is removed on a later failure.
+    let mut file: File = private_options()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|source| io_error("create", &temporary, source))?;
     let result = (|| {
-        let mut file: File = private_options()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|source| io_error("create", &temporary, source))?;
         file.write_all(content.as_bytes())
             .and_then(|()| file.sync_all())
             .map_err(|source| io_error("write", &temporary, source))?;

@@ -468,15 +468,16 @@ impl<P: AccountPorts> AccountFlows<P> {
             .map_err(FlowError::Ports)
     }
 
-    /// An email-change link to `new_email`, bound to the account's current
-    /// confirmed address: confirming it requires that address unchanged.
+    /// Issues the email-change link to `new_email`, bound to the account's
+    /// current confirmed address (confirming it requires that address
+    /// unchanged), and returns its secret for the caller to mail or drop.
     async fn issue_email_change_link(
         &self,
         txn: &DatabaseTransaction,
         account: &AccountSnapshot<P::AccountId>,
         new_email: &str,
         now: DateTime<Utc>,
-    ) -> Result<(), FlowError<P::Error>> {
+    ) -> Result<String, FlowError<P::Error>> {
         let subject = subject_of(&account.id)?;
         let target = VerificationTarget::new(new_email)
             .and_then(|target| target.with_binding(account.email.clone()))
@@ -493,17 +494,7 @@ impl<P: AccountPorts> AccountFlows<P> {
                 now,
             )
             .await?;
-        self.inner
-            .ports
-            .enqueue_mail(
-                txn,
-                AccountMail::EmailChangeConfirmation {
-                    to: new_email,
-                    secret: issued.secret(),
-                },
-            )
-            .await
-            .map_err(FlowError::Ports)
+        Ok(issued.into_secret())
     }
 
     fn ttl_of(&self, purpose: VerificationPurpose) -> Duration {
@@ -752,24 +743,36 @@ impl<P: AccountPorts> AccountFlows<P> {
                         retry_after_seconds,
                     });
                 }
-                let owner = self
+                let confirmed_by = self
                     .inner
                     .ports
                     .confirmed_owner(txn, &new_email)
                     .await
                     .map_err(ports_error)?;
-                if owner.is_some_and(|owner| owner != account.id) {
-                    let _ = self.inner.store.revoke(txn, EMAIL_CHANGE, &subject).await?;
-                    self.inner
-                        .ports
-                        .enqueue_mail(txn, AccountMail::EmailAddressInUse { to: &new_email })
-                        .await
-                        .map_err(ports_error)?;
+                // Both branches leave the same pending change (visible to
+                // `pending_email_change` and `resend_email_change`), so the
+                // requester cannot tell an owned address from a free one. For
+                // an owned address the link is never sent: its secret is
+                // dropped here, the owner gets a notice instead, and the
+                // confirmation's ownership re-check would refuse it anyway.
+                let owned = confirmed_by.is_some_and(|owner| owner != account.id);
+                let secret = self
+                    .issue_email_change_link(txn, &account, &new_email, now)
+                    .await
+                    .map_err(TxError::Flow)?;
+                let mail = if owned {
+                    AccountMail::EmailAddressInUse { to: &new_email }
                 } else {
-                    self.issue_email_change_link(txn, &account, &new_email, now)
-                        .await
-                        .map_err(TxError::Flow)?;
-                }
+                    AccountMail::EmailChangeConfirmation {
+                        to: &new_email,
+                        secret: &secret,
+                    }
+                };
+                self.inner
+                    .ports
+                    .enqueue_mail(txn, mail)
+                    .await
+                    .map_err(ports_error)?;
                 Ok(EmailChangeOutcome::Requested)
             })
             .await;
@@ -833,7 +836,16 @@ impl<P: AccountPorts> AccountFlows<P> {
                     return Ok(false);
                 };
                 let subject = subject_of(&snapshot.id).map_err(TxError::Flow)?;
-                Ok(self.inner.store.revoke(txn, EMAIL_CHANGE, &subject).await?)
+                // Report only a live pending change; an expired leftover is
+                // removed too, but was not pending.
+                let pending = self
+                    .inner
+                    .store
+                    .find_pending(txn, EMAIL_CHANGE, &subject, self.now())
+                    .await?
+                    .is_some();
+                let _ = self.inner.store.revoke(txn, EMAIL_CHANGE, &subject).await?;
+                Ok(pending)
             })
             .await;
         result.map_err(TxError::into_flow)

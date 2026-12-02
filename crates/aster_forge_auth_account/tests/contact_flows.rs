@@ -524,7 +524,21 @@ async fn confirmed_addresses_get_a_notice_and_unconfirmed_ones_own_nothing() {
     assert_eq!(kinds(&mails), ["email_address_in_use"]);
     assert_eq!(mails[0].to, "bob@example.com");
     assert_eq!(mails[0].secret, None);
-    assert_eq!(p.flows.pending_email_change(&1).await.unwrap(), None);
+    // The requester sees the same pending change as for a free address, and
+    // a resend behaves the same too (it re-sends the notice, never a link).
+    assert_eq!(
+        p.flows.pending_email_change(&1).await.unwrap().as_deref(),
+        Some("bob@example.com")
+    );
+    p.clock.advance(60);
+    assert_eq!(
+        p.flows.resend_email_change(&1).await.unwrap(),
+        EmailChangeOutcome::Requested
+    );
+    assert_eq!(
+        kinds(&p.mails().await),
+        ["email_address_in_use", "email_address_in_use"]
+    );
 
     p.clock.advance(60);
     assert_eq!(
@@ -532,7 +546,7 @@ async fn confirmed_addresses_get_a_notice_and_unconfirmed_ones_own_nothing() {
         EmailChangeOutcome::Requested
     );
     let secret = p.last_secret("email_change_confirmation").await;
-    // A later request to an owned address withdraws the pending change.
+    // A later request to an owned address supersedes the pending link.
     p.clock.advance(60);
     assert_eq!(
         request_change(&p, 1, "bob@example.com").await,
@@ -969,5 +983,17 @@ async fn a_correct_code_is_kept_while_the_account_cannot_sign_in() {
             .await
             .unwrap(),
         Some(1)
+    );
+}
+
+#[tokio::test]
+async fn cancelling_reports_only_a_live_pending_change() {
+    let p = product().await;
+    p.add_account(1, "alice@example.com", true, true).await;
+    let _ = request_change(&p, 1, "new@example.com").await;
+    p.clock.advance(24 * 60 * 60);
+    assert!(
+        !p.flows.cancel_email_change(&1).await.unwrap(),
+        "an expired change was not pending"
     );
 }

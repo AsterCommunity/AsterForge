@@ -619,8 +619,13 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
         if provider.require_email_verified && verified_email.is_none() {
             return Ok(ExternalSignIn::Rejected(ExternalRejection::EmailRequired));
         }
-        if let Some(email) = &verified_email
-            && !provider.domain_allowed(email)
+        // With a domain list, only a provider-verified address in an allowed
+        // domain is evidence; without it no step of this sign-in could ever
+        // complete, so it is refused here rather than at a later step.
+        if !provider.allowed_domains.is_empty()
+            && !verified_email
+                .as_deref()
+                .is_some_and(|email| provider.domain_allowed(email))
         {
             return Ok(ExternalSignIn::Rejected(
                 ExternalRejection::DomainNotAllowed,
@@ -898,7 +903,7 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
         if !provider.domain_allowed(&email) {
             return Ok(Err(ExternalRejection::DomainNotAllowed));
         }
-        let result: Result<(), Tx<P, std::convert::Infallible>> =
+        let result: Result<(), Tx<P, ExternalRejection>> =
             with_transaction(&self.inner.db, async |txn| {
                 if let CooldownDecision::CoolingDown { .. } = self
                     .inner
@@ -914,6 +919,15 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
                 {
                     return Ok(());
                 }
+                // The link never outlives the flow it completes.
+                let Some(ttl) = (flow.expires_at - now)
+                    .to_std()
+                    .ok()
+                    .map(|remaining| remaining.min(self.inner.policy.email_verification_ttl))
+                    .filter(|ttl| *ttl >= Duration::from_secs(1))
+                else {
+                    return Err(TxError::Rollback(ExternalRejection::FlowInvalid));
+                };
                 let subject = VerificationSubject::new(flow.flow_hash.clone())?;
                 let target = VerificationTarget::new(email.clone())?;
                 let issued = self
@@ -924,7 +938,7 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
                         EXTERNAL_EMAIL_VERIFICATION,
                         &subject,
                         Some(&target),
-                        self.inner.policy.email_verification_ttl,
+                        ttl,
                         now,
                     )
                     .await?;
@@ -942,7 +956,7 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
                     .map_err(ports_error)
             })
             .await;
-        result.map(Ok).map_err(TxError::into_flow)
+        finish(result.map(Ok), Err)
     }
 
     /// Confirms an email-verification link from the browser that started the

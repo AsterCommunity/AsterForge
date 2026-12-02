@@ -121,6 +121,7 @@ const TOKEN_COLUMNS: &[&str] = &[
     "target",
     "binding",
     "attempts_left",
+    "issue_id",
     "issued_at",
     "expires_at",
     "consumed_at",
@@ -491,6 +492,10 @@ impl VerificationError {
 
 /// The verification token and cooldown store.
 ///
+/// Use one store (and its clones) per database: the remembered schema check
+/// is not keyed by connection, so a store already checked against one
+/// database does not re-check another.
+///
 /// Stateless apart from remembering a successful schema check; construct one
 /// at startup and share clones. The first operation (or
 /// [`verify_schema`](Self::verify_schema)) checks that both tables exist and
@@ -666,6 +671,7 @@ impl VerificationStore {
                 .and_then(VerificationTarget::binding)
                 .map(str::to_string)),
             attempts_left: Set(write.attempts_left),
+            issue_id: Set(random_issue_id()),
             issued_at: Set(now),
             expires_at: Set(expires_at),
             consumed_at: Set(None),
@@ -679,6 +685,7 @@ impl VerificationStore {
                         token::Column::Target,
                         token::Column::Binding,
                         token::Column::AttemptsLeft,
+                        token::Column::IssueId,
                         token::Column::IssuedAt,
                         token::Column::ExpiresAt,
                         token::Column::ConsumedAt,
@@ -773,7 +780,7 @@ impl VerificationStore {
             .filter(token::Column::Subject.eq(row.subject.as_str()))
             .filter(token::Column::Kind.eq(KIND_LINK))
             .filter(token::Column::TokenHash.eq(row.token_hash.as_str()))
-            .filter(token::Column::IssuedAt.eq(row.issued_at))
+            .filter(token::Column::IssueId.eq(row.issue_id.as_str()))
             .filter(token::Column::ConsumedAt.is_null())
             .filter(token::Column::ExpiresAt.gt(now))
             .exec(db)
@@ -808,57 +815,57 @@ impl VerificationStore {
     ) -> Result<Option<VerificationRecord>, VerificationError> {
         self.verify_schema(db).await?;
         let now = truncate_to_micros(now);
-        let live = || {
-            token::Entity::find()
-                .filter(token::Column::Purpose.eq(purpose.as_str()))
-                .filter(token::Column::Subject.eq(subject.as_str()))
-                .filter(token::Column::Kind.eq(KIND_CODE))
-                .filter(token::Column::ConsumedAt.is_null())
-                .filter(token::Column::ExpiresAt.gt(now))
-                .filter(token::Column::AttemptsLeft.gt(0))
-        };
-        let candidate = is_code_shaped(code).then(|| code_hash(purpose, subject, code));
-        if let Some(candidate) = &candidate
-            && let Some(row) = live()
-                .filter(token::Column::TokenHash.eq(candidate.as_str()))
-                .one(db)
-                .await?
-        {
-            crate::pause_point!("verification.consume.after_read");
-            let consumed = token::Entity::update_many()
-                .col_expr(token::Column::ConsumedAt, Expr::value(Some(now)))
-                .filter(token::Column::Purpose.eq(purpose.as_str()))
-                .filter(token::Column::Subject.eq(subject.as_str()))
-                .filter(token::Column::Kind.eq(KIND_CODE))
-                .filter(token::Column::TokenHash.eq(candidate.as_str()))
-                // Fenced on the issue read too: a re-issue that drew the
-                // same code must not be consumed with the old target.
-                .filter(token::Column::IssuedAt.eq(row.issued_at))
-                .filter(token::Column::ConsumedAt.is_null())
-                .filter(token::Column::ExpiresAt.gt(now))
-                .filter(token::Column::AttemptsLeft.gt(0))
-                .exec(db)
-                .await?;
-            if consumed.rows_affected == 1 {
-                return Ok(Some(row.into_record()?));
-            }
-            // Lost to a concurrent consumer or a re-issue: a miss, but not a
-            // guess against the code that is live now.
-            return Ok(None);
-        }
-        // A miss spends one attempt of whatever code is live. One atomic
-        // decrement, so concurrent misses are all counted.
-        token::Entity::update_many()
-            .col_expr(
-                token::Column::AttemptsLeft,
-                Expr::col(token::Column::AttemptsLeft).sub(1),
-            )
+        // Read the live code once and act on that very issue only: the match
+        // and the miss both write fenced on its random issue id, so a
+        // re-issue between the read and the write (even of the same code at
+        // the same instant) is neither consumed with the old target nor
+        // charged for a guess made against the old code.
+        let Some(row) = token::Entity::find()
             .filter(token::Column::Purpose.eq(purpose.as_str()))
             .filter(token::Column::Subject.eq(subject.as_str()))
             .filter(token::Column::Kind.eq(KIND_CODE))
             .filter(token::Column::ConsumedAt.is_null())
             .filter(token::Column::ExpiresAt.gt(now))
             .filter(token::Column::AttemptsLeft.gt(0))
+            .one(db)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let matches = is_code_shaped(code)
+            && constant_time_eq(
+                code_hash(purpose, subject, code).as_bytes(),
+                row.token_hash.as_bytes(),
+            );
+        crate::pause_point!("verification.consume.after_read");
+        let same_issue = || {
+            token::Entity::update_many()
+                .filter(token::Column::Purpose.eq(purpose.as_str()))
+                .filter(token::Column::Subject.eq(subject.as_str()))
+                .filter(token::Column::Kind.eq(KIND_CODE))
+                .filter(token::Column::IssueId.eq(row.issue_id.as_str()))
+                .filter(token::Column::ConsumedAt.is_null())
+                .filter(token::Column::ExpiresAt.gt(now))
+                .filter(token::Column::AttemptsLeft.gt(0))
+        };
+        if matches {
+            let consumed = same_issue()
+                .col_expr(token::Column::ConsumedAt, Expr::value(Some(now)))
+                .exec(db)
+                .await?;
+            return if consumed.rows_affected == 1 {
+                Ok(Some(row.into_record()?))
+            } else {
+                Ok(None)
+            };
+        }
+        // A miss spends one attempt of the code it was checked against; one
+        // atomic decrement, so concurrent misses are all counted.
+        same_issue()
+            .col_expr(
+                token::Column::AttemptsLeft,
+                Expr::col(token::Column::AttemptsLeft).sub(1),
+            )
             .exec(db)
             .await?;
         Ok(None)
@@ -1067,6 +1074,20 @@ fn random_code(digits: u8) -> String {
         .collect()
 }
 
+/// 128 random bits identifying one token issue, the fence of consumption.
+fn random_issue_id() -> String {
+    random_holder()
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .fold(0_u8, |difference, (a, b)| difference | (a ^ b))
+            == 0
+}
+
 /// 128 random bits identifying one cooldown start.
 fn random_holder() -> String {
     use rand::RngExt as _;
@@ -1173,6 +1194,11 @@ pub fn create_verification_tokens_table(backend: DatabaseBackend) -> TableCreate
         .col(
             ColumnDef::new(Alias::new("attempts_left"))
                 .integer()
+                .not_null(),
+        )
+        .col(
+            ColumnDef::new(Alias::new("issue_id"))
+                .string_len(32)
                 .not_null(),
         )
         .col(utc_datetime_column(backend, "issued_at").not_null())
@@ -1300,6 +1326,7 @@ mod token {
         pub target: Option<String>,
         pub binding: Option<String>,
         pub attempts_left: i32,
+        pub issue_id: String,
         pub issued_at: DateTimeUtc,
         pub expires_at: DateTimeUtc,
         pub consumed_at: Option<DateTimeUtc>,

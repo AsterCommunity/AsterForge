@@ -1098,3 +1098,76 @@ async fn pending_flows_follow_the_current_domain_policy() {
         "no provider evidence while a domain list applies"
     );
 }
+
+/// While a domain list applies, an identity without a provider-verified
+/// address in it is refused at the callback: no later step could complete.
+#[tokio::test]
+async fn a_domain_list_refuses_identities_without_evidence_at_the_callback() {
+    let p = product().await;
+    let domains = ExternalProviderPolicy {
+        allowed_domains: vec!["corp.example".into()],
+        ..provider()
+    };
+    for (state, email, verified) in [("s1", None, false), ("s2", Some("a@corp.example"), false)] {
+        let (resolution, _) = sign_in(&p, &domains, state, &profile("1001", email, verified)).await;
+        assert!(
+            matches!(
+                resolution,
+                ExternalSignIn::Rejected(ExternalRejection::DomainNotAllowed)
+            ),
+            "{state}: {resolution:?}"
+        );
+    }
+    let (resolution, _) = sign_in(
+        &p,
+        &domains,
+        "s3",
+        &profile("1001", Some("a@corp.example"), true),
+    )
+    .await;
+    assert!(matches!(
+        resolution,
+        ExternalSignIn::VerificationRequired { .. }
+    ));
+}
+
+/// A verification link never outlives the pending flow it completes.
+#[tokio::test]
+async fn verification_links_are_capped_by_the_pending_flow() {
+    let p = product().await;
+    let (token, browser) = verification_flow(&p, "s1", "1001").await;
+    p.clock.advance(29 * 60);
+    assert_eq!(
+        p.external
+            .request_email_verification(&provider(), &token, &browser, "new@example.com")
+            .await
+            .unwrap(),
+        Ok(())
+    );
+    let secret = p.last_secret("external_email_verification").await;
+    p.clock.advance(60);
+    assert!(matches!(
+        p.external
+            .confirm_email_verification(&provider(), &secret, &browser)
+            .await
+            .unwrap(),
+        ExternalSignIn::Rejected(ExternalRejection::FlowInvalid)
+    ));
+    let expires_at: chrono::DateTime<chrono::Utc> = {
+        use sea_orm::ConnectionTrait;
+        p.db.query_one_raw(sea_orm::Statement::from_string(
+            sea_orm::DbBackend::Sqlite,
+            "SELECT expires_at FROM verification_tokens",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index(0)
+        .unwrap()
+    };
+    assert_eq!(
+        expires_at,
+        support::t0() + chrono::Duration::minutes(30),
+        "the link expires with its flow, not 30 minutes after it was sent"
+    );
+}

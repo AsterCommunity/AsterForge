@@ -248,7 +248,8 @@ impl From<sea_orm::DbErr> for ExternalAuthStoreError {
 }
 
 /// Rows of the external-auth tables. Stateless apart from remembering a
-/// successful schema check; share clones.
+/// successful schema check; share clones. Use one store per database: the
+/// remembered check is not keyed by connection.
 #[derive(Clone, Default, Debug)]
 pub struct ExternalAuthFlowStore {
     schema_verified: Arc<AtomicBool>,

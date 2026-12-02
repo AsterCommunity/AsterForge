@@ -73,8 +73,8 @@ fn the_skew_window_is_one_step_either_side_and_no_more() {
         ((step + 2) * 30, false),
     ] {
         assert_eq!(
-            matching_step(&secret, &code, now) == Some(TotpStep::new(step)),
-            accepted,
+            matching_step(&secret, &code, now),
+            accepted.then_some(TotpStep::new(step)),
             "now {now}"
         );
     }

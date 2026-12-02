@@ -1331,11 +1331,12 @@ async fn a_reissued_identical_code_is_not_consumed_by_a_stale_read() {
         }
     });
     let paused = after_read.reached().await.unwrap();
-    // The re-issue drew the same code: same hash, new issue time and target.
+    // The re-issue drew the same code at the same instant: same hash and
+    // issue time, a new issue id and target.
     db.execute_raw(Statement::from_sql_and_values(
         db.get_database_backend(),
-        "UPDATE verification_tokens SET target = ?, issued_at = ?",
-        ["new@x".into(), (t0() + secs(1)).into()],
+        "UPDATE verification_tokens SET target = ?, issue_id = ?",
+        ["new@x".into(), "f".repeat(32).into()],
     ))
     .await
     .unwrap();
@@ -1347,4 +1348,48 @@ async fn a_reissued_identical_code_is_not_consumed_by_a_stale_read() {
         .unwrap()
         .unwrap();
     assert_eq!(record.target, Some(target("new@x")));
+}
+
+/// A miss checked against the old code does not charge a code re-issued
+/// between the read and the write.
+#[tokio::test]
+async fn a_miss_against_a_replaced_code_does_not_charge_the_new_one() {
+    let db = db().await;
+    let store = VerificationStore::new();
+    let flow = subject("flow-1");
+    let policy = VerificationCodePolicy::new(6, 1, TTL).unwrap();
+    let code = store
+        .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
+        .await
+        .unwrap()
+        .into_secret();
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    let scenario = Scenario::new();
+    let after_read = scenario.arm("verification.consume.after_read").unwrap();
+    let guess = scenario.spawn("guess", {
+        let (db, store, flow) = (db.clone(), store.clone(), flow.clone());
+        async move {
+            store
+                .consume_code(&db, LOGIN_CODE, &flow, wrong, t0())
+                .await
+        }
+    });
+    let paused = after_read.reached().await.unwrap();
+    db.execute_raw(Statement::from_sql_and_values(
+        db.get_database_backend(),
+        "UPDATE verification_tokens SET issue_id = ?",
+        ["e".repeat(32).into()],
+    ))
+    .await
+    .unwrap();
+    paused.release();
+    assert_eq!(guess.join().await.unwrap().unwrap(), None);
+    assert!(
+        store
+            .consume_code(&db, LOGIN_CODE, &flow, &code, t0())
+            .await
+            .unwrap()
+            .is_some(),
+        "the single attempt of the re-issued code is intact"
+    );
 }
