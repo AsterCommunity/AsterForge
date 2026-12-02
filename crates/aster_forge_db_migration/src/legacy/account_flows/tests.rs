@@ -1,5 +1,4 @@
 use aster_forge_db::external_auth::{AccountKey, ExternalAuthFlowStore, IdentityHash};
-use sea_orm_migration::MigratorTrait as _;
 use sea_orm_migration::sea_orm::{ConnectionTrait, Database, DatabaseConnection};
 
 use super::*;

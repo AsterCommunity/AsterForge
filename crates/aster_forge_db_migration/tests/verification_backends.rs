@@ -554,7 +554,7 @@ async fn mysql_verification_tokens_and_cooldowns() {
         COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
     container.remember_resource(&name);
-    let root = sea_orm::Database::connect(container.root_url())
+    let root = sea_orm_migration::sea_orm::Database::connect(container.root_url())
         .await
         .expect("mysql root");
     root.execute_unprepared(&format!("CREATE DATABASE `{name}`"))

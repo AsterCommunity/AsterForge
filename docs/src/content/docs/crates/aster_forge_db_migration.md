@@ -144,7 +144,7 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 
 全新安装时，旧 migration 建出空表，导入什么也不搬，直接删掉它们。短期状态（租约、登录流程、待用 token）不导入：用 `discard(manager)` 只删除旧表。`runtime_leases` 推荐 discard。错误可直接 `?` 成 `DbErr`。
 
-**账号流程的表**（`external-auth-flows`）：外部身份由 `legacy::LegacyIdentityImport::new().run(manager)` 导入。Forge 的主键是 namespace + subject 的哈希，在 Rust 里计算（SQLite 没有 SHA-256），所以它分批读取旧行，而不是服务端 `INSERT … SELECT`；契约与 `LegacyImport::run` 相同：先检查（目标表存在、旧表列完全符合、每行的 provider 都存在：`UnmappedProviders`；身份没有链接到别的账号：`Conflicts`），一个事务里插入尚未导入的身份并逐行核对账号，最后删除旧表；provider 表是产品自己的，保留。Drive 与 Yggdrasil 的旧身份行自带 `identity_namespace`、`subject`，provider 的 key 通过 `provider_id` 连到 `external_auth_providers`，不需要任何运行时配置。登录流程、待处理验证与验证 token 不导入：`LegacyDiscard::{external_auth_login_flows, external_auth_pending_flows, contact_verification_tokens}().discard(manager)`。
+**账号流程的表**：外部身份（`external-auth-flows`）由 `legacy::LegacyIdentityImport::new().run(manager)` 导入。Forge 的主键是 namespace + subject 的哈希，在 Rust 里计算（SQLite 没有 SHA-256），所以它分批读取旧行，而不是服务端 `INSERT … SELECT`；契约与 `LegacyImport::run` 相同：先检查（目标表存在、旧表列完全符合、每行的 provider 都存在：`UnmappedProviders`；身份没有链接到别的账号：`Conflicts`），一个事务里插入尚未导入的身份并逐行核对账号，最后删除旧表；provider 表是产品自己的，保留。Drive 与 Yggdrasil 的旧身份行自带 `identity_namespace`、`subject`，provider 的 key 通过 `provider_id` 连到 `external_auth_providers`，不需要任何运行时配置。登录流程、待处理验证与验证 token 不导入，用 `LegacyDiscard` 只删除旧表：`contact_verification_tokens()` 随 `verification` 提供，`external_auth_login_flows()`、`external_auth_pending_flows()` 随 `external-auth-flows` 提供。
 
 采用版本需要硬切换：旧实例读写旧表，新实例迁移之前必须全部停止。
 

@@ -47,4 +47,3 @@ pub use username::{
     UsernameCanonicalization, UsernameCollisions, UsernameMigrationError,
     canonicalize_username_column,
 };
-
