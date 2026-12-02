@@ -29,6 +29,26 @@ cutover: stop old instances before the new one migrates. (#139)
   unvalidated constructor. `ReverseDnsError` names the rule and segment and never contains the
   input. `segments()`, `is_within(&namespace)` (whole-segment prefix) and `Display` are provided;
   the `serde` feature (de)serializes it as a string and validates on deserialize. (#184)
+- **`ForgeStore` and `ForgeReady`: verified store construction (breaking: the shared table
+  check, also behind `RuntimeLeaseDbStore`'s schema check, now rejects a same-named view)** —
+  `aster_forge_db::schema::verify(&db, Vec<TableSpec>)` checks every table and column (read from
+  the entities with `TableSpec::of::<E>()`; specs of one table merged and read once) on `db`,
+  reports every gap in one `SchemaOutdated` in check order, and is the only constructor of
+  `ForgeReady`, which is always for the pool that was checked. `ForgeStore { const DOMAIN: ReverseDns; type Config; fn tables();
+  fn assemble(Verified<Self>, Config) }` provides a synchronous `connect_with(&ready, config)`
+  (and `connect(&ready)` for `Config = ()`; required inputs are construction arguments, so a store
+  never exists half-configured) that checks in memory that
+  the store's tables are in the verified set, without a query, and fails with `StoreNotReady`
+  naming the store, its domain and what is missing; `Verified<S>` and `ForgeReady` have private
+  constructors, so no store method needs to check the schema. `SchemaPreflight::new(&db)
+  .require::<S>()….run()` returns a `ForgeReady` for runtime-only consumers; requiring a store
+  twice is `SchemaPreflightError::DuplicateStore`, raised before any catalog query. Catalog
+  errors keep driver text out of the message. The table check rejects a same-named view on every
+  backend (`PostgreSQL` checks the relation kind and accepts partitioned tables, `MySQL` requires
+  `BASE TABLE`, `SQLite` follows `temp`, `main`, then attach order) and reports it as the new
+  `SchemaGap::NotATable` (a shadowing object, not a missing migration); `SQLite` generated
+  columns count as columns. The catalog helpers are no longer feature-gated. Existing stores move to `ForgeStore` with the RFC 0001 table moves;
+  until then the `forge_schema` test lists their tables as `TODO(RFC-0001)` exceptions. (#185)
 - **Canonical usernames and login identifiers** — `aster_forge_validation`
   gains `username::{UsernamePolicy, Username}` and `login::LoginIdentifier`.
   A `Username` holds one value: trimmed, checked against the product's

@@ -72,7 +72,10 @@ pub use runtime_lease::{
 };
 #[cfg(feature = "scheduled-task")]
 pub use scheduled_task::ScheduledTaskDbStore;
-pub use schema::SchemaGap;
+pub use schema::{
+    ForgeReady, ForgeStore, SchemaCheckError, SchemaGap, SchemaOutdated, SchemaPreflight,
+    SchemaPreflightError, StoreNotReady, TableSpec, Verified,
+};
 #[cfg(feature = "system-config")]
 pub use system_config::{
     PresentedSystemConfig, SystemConfigCursorSlice, SystemConfigDbBinding, SystemConfigDbStore,

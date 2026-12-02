@@ -21,6 +21,23 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - This crate has no DDL and knows no migration names. Every table, column and index name is a constant in `schema` (`schema::<table>::*`, plus `COLUMNS`), the single source the migration entries in `aster_forge_db_migration` use. Entities keep their literal names; each table's unit test pins the entity's table and columns to `schema`.
 - A schema change is an entity change here plus a new migration entry in `aster_forge_db_migration`, in the same PR. The `forge_schema` test checks that a fresh database migrated by every entry equals the entities, so an entity change without migration DDL (or the reverse) fails; it cannot tell a new entry from an edit of a shipped one. Shipped entries never change: that is a review rule until a schema snapshot gate exists (#169).
 - Runtime-only consumers depend on this crate alone: no table feature may pull in `aster_forge_db_migration` or `sea-orm-migration` (`scripts/ci/check-db-runtime-isolation.py`). Store schema checks report missing tables and columns by name (`SchemaGap`), never a migration entry.
+- New stores of Forge-owned tables implement `schema::ForgeStore` (RFC 0001): `DOMAIN` is the reverse-DNS name (`aster_forge_utils::reverse_dns::ReverseDns`) of the domain that owns the tables, defined once in the domain crate and shared by its store and migration set (the prefix of its migration entries), `tables()` lists `TableSpec::of::<Entity>()` for each table (columns come from the entity, never a hand-written list), and `assemble` takes a `Verified<Self>` that only `schema` can create. Stores are built only by the provided `S::connect(&ready)` (`Config = ()`) or `S::connect_with(&ready, config)`, from a `ForgeReady` that only `schema::verify` creates (today through `SchemaPreflight`; the migration runner of #186 returns one too); `connect` checks in memory that the store's tables are in the verified set and never queries the database. Keep store fields private; write no per-store connect, check, "verified" flag or schema error type, and never check the schema inside a store method. Inputs a store cannot work without are its `type Config`, passed to `connect_with`, so a store never exists half-configured; optional extras may be builder methods. Components take the store, not a connection. No tuple-arity impls or macros: collecting APIs chain calls over plain data.
+
+  ```rust
+  /// Defined once; the store and the migration set both use it.
+  pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.thing");
+
+  impl ForgeStore for ThingDbStore {
+      const DOMAIN: ReverseDns = DOMAIN;
+      type Config = ();
+      fn tables() -> Vec<TableSpec> {
+          vec![TableSpec::of::<thing::Entity>()]
+      }
+      fn assemble(proof: Verified<Self>, (): ()) -> Self {
+          Self { db: proof.into_connection() }
+      }
+  }
+  ```
 - The pre-prefix shapes live frozen in `aster_forge_db_migration::legacy`, never here.
 - Claim, renew, complete, lease takeover, and mail try-claim writes need owner, token, or timestamp fences. Never create a race with a read-then-write sequence.
 - Retry only errors backed by driver evidence and safe replay semantics. Do not blindly replay non-idempotent writes or work that already produced external side effects.

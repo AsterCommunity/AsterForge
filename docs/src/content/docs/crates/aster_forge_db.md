@@ -1061,6 +1061,50 @@ WARN 记录边界失败及 future drop；drop 不推断取消来源、不宣称�
 测量的时间拆成假指标。helper 既不打印原始回调错误/DSN/SQL 参数，也不修改返回给产品的错误。
 重试条件、结果不确定时禁止重放、rollback 失败不覆盖原 callback error 等语义保持不变。
 
+## Store 的构造：ForgeReady 与 ForgeStore
+
+Forge 自有表的 store 实现 `schema::ForgeStore`（RFC 0001）：`DOMAIN` 是拥有这些表的领域的反向域名（`ReverseDns`，如 `com.astercosm.forge.audit`，也是它迁移条目的前缀；领域 crate 只定义一次这个常量，store 和迁移集合都引用它），
+`tables()` 用 `TableSpec::of::<Entity>()` 列出它读写的表
+（表名和列都从 entity 读出，不手写列表），`assemble` 接收一个 `Verified<Self>` 和 store 的 `Config`。store 只能经
+trait 提供的 `S::connect_with(&ready, config)` 构造；没有配置的 store（`Config = ()`）用短形式 `S::connect(&ready)`。
+store 离不开的输入（哈希密钥、registry）就是它的 `Config`，在构造时一并传入，store 不会以“配置了一半”的状态存在。
+`ready` 是 `ForgeReady`：
+
+- `ForgeReady` 只有一个构造函数 `schema::verify(&db, tables)`：它在 `db` 上查询 catalog，检查每张表的每一列，
+  一次报出全部缺口，没有缺口才返回 `ForgeReady`（持有被校验的那个连接池和已校验的表），所以证明永远属于被检查的
+  那个池。同一张表的多个规格先合并，每张表只读一次 catalog，证明来自同一次观察。目前通过 schema preflight 拿到它；
+  迁移执行器改为返回 `ForgeReady` 之后（#186），跑迁移的产品直接从迁移步骤拿到它。
+- `S::connect(&ready)` 是同步的，不查询数据库：只在内存里检查 `S::tables()` 的每一列都在 `ready` 的已校验集合里，
+  不在就返回 `StoreNotReady`，点名 store、它的领域和缺少的表或列（启动时就失败）。所以持有 store 就证明它的表检查过，
+  store 的方法不再检查 schema，也没有“已验证”标志位。
+
+```rust
+// 纯运行时消费方：
+let ready = aster_forge_db::SchemaPreflight::new(&db)
+    .require::<ThingDbStore>()
+    .require::<OtherDbStore>()
+    .run()
+    .await?;
+let things = ThingDbStore::connect(&ready)?;
+let others = OtherDbStore::connect(&ready)?;
+```
+
+- 缺口按检查顺序排列：先按 store 被 require 的顺序，再按每个 store 的表顺序（同一张表按第一次出现的位置）；
+  每张表列出全部缺失的列。SQLite 的生成列（`pragma_table_xinfo` 里的隐藏列）也算列。
+- 表名的解析和 store 不带 schema 的 SQL 一致：PostgreSQL 按 `search_path`（普通表或分区表），MySQL 按当前
+  database（`BASE TABLE`），SQLite 依次是 `temp`、`main`、按附加顺序的附加库；同名 view 不算表，报
+  `SchemaGap::NotATable`（不是“缺表”）：错误提示去查当前数据库、search path 和同名的 view 或临时对象，而不是重跑迁移。检查在连接池的
+  一个会话上进行，代表整个池，所以 search path 或 database 要在连接 URL 或连接选项里为整个池配置，不要在某个
+  会话上 `SET` / `USE`。
+- `verify` 失败返回 `SchemaCheckError::{SchemaOutdated, Catalog}`；preflight 返回
+  `SchemaPreflightError::{DuplicateStore, Check}`，同一个 store 被 require 两次时在任何 catalog 查询之前就报
+  `DuplicateStore`。`SchemaOutdated::gaps()` 是 `SchemaGap` 列表；`Catalog` 的文案不带驱动错误文本（驱动错误在
+  `source()` 里）。
+- store 在启动时构造一次，之后复用或 clone（clone 共享连接池），不要每个请求构造。
+- 现有的 runtime lease、scheduled task、system config、mail outbox 和 audit log store 还没有接入，随 RFC 0001
+  的表迁移一起改；`aster_forge_db_migration` 的 `forge_schema` 测试要求每张 Forge 表要么被某个 `ForgeStore`
+  检查，要么在 `TODO(RFC-0001)` 例外名单上。
+
 ## 错误边界
 
 `DbError` 表达共享数据库基础设施失败，包括连接、关闭、重试耗尽、查询 helper 参数错误和事务边界失败。产品侧应该在启动、service 或协议边界映射成自己的错误类型。

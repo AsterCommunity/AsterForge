@@ -658,6 +658,52 @@ async fn round_trip_system_config(db: &DatabaseConnection) {
     assert_eq!(read.updated_by, Some(i64::MAX));
 }
 
+/// Forge tables whose store is not a `ForgeStore` yet.
+/// TODO(RFC-0001): each table moves to the crate that owns it, with a `ForgeStore`; remove its
+/// entry then.
+const TABLES_WITHOUT_FORGE_STORE: &[&str] = &[
+    schema::runtime_leases::TABLE,
+    schema::scheduled_tasks::TABLE,
+    schema::mail_outbox::TABLE,
+    schema::audit_logs::TABLE,
+    schema::system_config::TABLE,
+];
+
+/// The tables every Forge `ForgeStore` checks at construction: `S::tables()` of each store.
+fn forge_store_tables() -> Vec<aster_forge_db::TableSpec> {
+    Vec::new()
+}
+
+/// Every table the Forge migrations create is checked by some `ForgeStore` (or is on the
+/// RFC-0001 exception list), so no Forge table is used without a construction-time schema
+/// check. A table listed twice, or an exception for a table that no longer exists, fails too.
+async fn every_forge_table_has_a_store(migrated: &DatabaseConnection) {
+    let created: BTreeSet<String> = rows(
+        migrated,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name <> ?",
+        "aster_forge_migrations",
+    )
+    .await
+    .iter()
+    .filter_map(|row| text(row, 0))
+    .filter(|name| name.starts_with("aster_forge_"))
+    .collect();
+    let stores = forge_store_tables();
+    let mut covered: Vec<&str> = stores
+        .iter()
+        .map(aster_forge_db::TableSpec::table)
+        .chain(TABLES_WITHOUT_FORGE_STORE.iter().copied())
+        .collect();
+    covered.sort_unstable();
+    let distinct: BTreeSet<String> = covered.iter().map(|table| (*table).to_owned()).collect();
+    assert_eq!(
+        covered.len(),
+        distinct.len(),
+        "a table is listed twice: {covered:?}"
+    );
+    assert_eq!(created, distinct, "every Forge table needs a ForgeStore");
+}
+
 #[tokio::test]
 async fn sqlite_schema_and_facades() {
     let directory = aster_forge_test::temp::TestTempDir::new("forge-schema");
@@ -668,6 +714,7 @@ async fn sqlite_schema_and_facades() {
         .await
         .expect("sqlite");
     schema_equals_entities(&migrated, &expected).await;
+    every_forge_table_has_a_store(&migrated).await;
     facade_round_trip(&migrated).await;
     migrated.close().await.expect("close");
     expected.close().await.expect("close");
