@@ -95,8 +95,8 @@ use aster_forge_auth_account::{AccountFlowPolicy, AccountFlows};
 use aster_forge_auth_account::NormalizedEmail;
 
 // 时长都是 `Lifetime`（1 秒到 30 天，构造时校验），策略因此总是合法，构造不会失败。
-// 两个内核共用一个 VerificationStore；验证码以 CodeHashKey 做 HMAC（≥32 字节，放在数据库之外）。
-let store = VerificationStore::new(CodeHashKey::new(code_key)?);
+// 两个内核共用一个 VerificationStore；验证码的 HMAC 密钥默认由主密钥派生。
+let store = VerificationStore::new(CodeHashKey::derive(&master_key));
 let flows = AccountFlows::new(writer_db, ProductAccounts::new(..), password_hash_runtime,
     store.clone(), AccountFlowPolicy::default());
 

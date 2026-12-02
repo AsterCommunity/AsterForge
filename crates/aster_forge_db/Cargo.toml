@@ -66,6 +66,7 @@ verification = [
     "dep:aster_forge_crypto",
     "aster_forge_crypto/sha256",
     "aster_forge_crypto/hmac-sha256",
+    "aster_forge_crypto/secret-envelope",
     "dep:base64",
     "dep:rand",
     "dep:zeroize",

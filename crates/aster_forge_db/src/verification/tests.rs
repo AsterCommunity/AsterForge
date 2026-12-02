@@ -1557,3 +1557,51 @@ async fn code_hashes_are_keyed() {
     ));
     assert_eq!(format!("{:?}", test_code_key()), "CodeHashKey(..)");
 }
+
+/// The default key is derived from the master key: the same master key gives
+/// the same key (instances agree), another label or master key another one,
+/// and nothing of it shows in `Debug`.
+#[tokio::test]
+async fn derived_code_keys_are_deterministic_and_labelled() {
+    let master = aster_forge_crypto::MasterKey::generate();
+    let db = db().await;
+    let issuing = VerificationStore::new(CodeHashKey::derive(&master));
+    let checking = VerificationStore::new(CodeHashKey::derive(&master));
+    let flow = subject("flow-1");
+    let policy = VerificationCodePolicy::new(6, 5, TTL).unwrap();
+    let code = issuing
+        .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
+        .await
+        .unwrap()
+        .into_secret();
+    assert!(
+        checking
+            .consume_code(&db, LOGIN_CODE, &flow, &code, t0())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let derived = master.derive_subkey(CODE_HASH_KEY_LABEL);
+    assert_ne!(
+        *derived,
+        *master.derive_subkey("aster-forge/verification-code-hash/v2")
+    );
+    let other = VerificationStore::new(CodeHashKey::derive(
+        &aster_forge_crypto::MasterKey::generate(),
+    ));
+    let code = issuing
+        .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
+        .await
+        .unwrap()
+        .into_secret();
+    assert!(
+        other
+            .consume_code(&db, LOGIN_CODE, &flow, &code, t0())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let debug = format!("{:?} {issuing:?}", CodeHashKey::derive(&master));
+    assert!(!debug.contains(&aster_forge_crypto::bytes_to_hex(derived.as_slice())));
+    assert!(!debug.contains(master.expose_secret()));
+}

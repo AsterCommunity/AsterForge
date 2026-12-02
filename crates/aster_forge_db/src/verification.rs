@@ -744,10 +744,13 @@ pub struct VerificationStore {
 
 /// The secret verification codes are hashed with (HMAC-SHA-256). Codes are
 /// short (6 to 10 digits): an unkeyed hash of one falls to enumeration from
-/// a copy of the table, a keyed one does not without the key. Supply a
-/// stable secret of at least 32 bytes kept outside the database (for
-/// example derived from the product's master key); changing it invalidates
-/// outstanding codes only. Links are 256-bit secrets and are not keyed.
+/// a copy of the table, a keyed one does not without the key.
+///
+/// Derive it from the product's master key with [`derive`](Self::derive)
+/// (the default: no extra secret to manage), or pass a separate secret of at
+/// least 32 bytes kept outside the database to [`new`](Self::new). Changing
+/// the key (rotating the master key included) invalidates outstanding codes
+/// only, which live minutes. Links are 256-bit secrets and are not keyed.
 /// `Debug` hides the key, and its memory is zeroed on drop.
 #[derive(Clone)]
 pub struct CodeHashKey(Arc<zeroize::Zeroizing<Vec<u8>>>);
@@ -755,7 +758,23 @@ pub struct CodeHashKey(Arc<zeroize::Zeroizing<Vec<u8>>>);
 /// Fewest bytes a [`CodeHashKey`] takes.
 pub const MIN_CODE_HASH_KEY_BYTES: usize = 32;
 
+/// The HKDF info label [`CodeHashKey::derive`] uses; versioned, so a change
+/// of derivation is a new label.
+pub const CODE_HASH_KEY_LABEL: &str = "aster-forge/verification-code-hash/v1";
+
 impl CodeHashKey {
+    /// The key derived from the product's master key: HKDF-SHA256 with the
+    /// fixed label [`CODE_HASH_KEY_LABEL`]. Deterministic, so every instance
+    /// of the product derives the same key.
+    #[must_use]
+    pub fn derive(master: &aster_forge_crypto::MasterKey) -> Self {
+        Self::from_subkey(&master.derive_subkey(CODE_HASH_KEY_LABEL))
+    }
+
+    fn from_subkey(subkey: &[u8; 32]) -> Self {
+        Self(Arc::new(zeroize::Zeroizing::new(subkey.to_vec())))
+    }
+
     /// A key from `secret`.
     ///
     /// # Errors

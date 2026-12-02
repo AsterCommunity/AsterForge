@@ -444,8 +444,10 @@ use aster_forge_db::verification::{
 
 const CONTACT_CHANGE: VerificationPurpose = VerificationPurpose::new("contact_change");
 const TTL: Lifetime = Lifetime::from_secs(24 * 60 * 60); // 越界的常量编译失败
-// 启动时一个，clone 共享；验证码以 HMAC-SHA-256 存储，密钥 ≥32 字节、放在数据库之外（例如由主密钥派生）。
-let store = VerificationStore::new(CodeHashKey::new(code_key_bytes)?);
+// 启动时一个，clone 共享；验证码以 HMAC-SHA-256 存储。默认从产品主密钥派生
+// （HKDF-SHA256，info `aster-forge/verification-code-hash/v1`），不必再管理一个密钥；
+// 需要独立密钥时用 CodeHashKey::new(≥32 字节)。轮换主密钥只让尚未使用的验证码失效（它们只活几分钟）。
+let store = VerificationStore::new(CodeHashKey::derive(&master_key));
 
 // 请求：在产品事务里先锁账号行，再决定冷却、签发、入队邮件。
 let subject = VerificationSubject::new(account_id)?;

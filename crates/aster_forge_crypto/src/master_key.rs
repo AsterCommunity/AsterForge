@@ -112,6 +112,20 @@ impl MasterKey {
     pub fn expose_secret(&self) -> &str {
         &self.0
     }
+
+    /// A 32-byte subkey for one purpose: HKDF-SHA256 over the key with the
+    /// fixed, versioned `label` as info (for example
+    /// `aster-forge/verification-code-hash/v1`). Deterministic for one key and
+    /// label; different labels give independent keys, so one master key can
+    /// serve several purposes without reuse. Zeroed on drop.
+    #[must_use]
+    pub fn derive_subkey(&self, label: &'static str) -> Zeroizing<[u8; 32]> {
+        let mut subkey = Zeroizing::new([0_u8; 32]);
+        // Expanding 32 bytes from SHA-256 never exceeds HKDF's output limit.
+        let _ = hkdf::Hkdf::<sha2::Sha256>::new(None, self.0.as_bytes())
+            .expand(label.as_bytes(), subkey.as_mut_slice());
+        subkey
+    }
 }
 
 impl PartialEq for MasterKey {
@@ -329,6 +343,18 @@ mod tests {
 
     fn key(value: &str) -> MasterKey {
         MasterKey::new(value).unwrap()
+    }
+
+    #[test]
+    fn subkeys_are_deterministic_per_label() {
+        let master = MasterKey::generate();
+        let first = master.derive_subkey("aster-forge/test/v1");
+        assert_eq!(*first, *master.derive_subkey("aster-forge/test/v1"));
+        assert_ne!(*first, *master.derive_subkey("aster-forge/test/v2"));
+        assert_ne!(
+            *first,
+            *MasterKey::generate().derive_subkey("aster-forge/test/v1")
+        );
     }
 
     fn problem(value: &str) -> Option<MasterKeyProblem> {
