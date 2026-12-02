@@ -472,21 +472,7 @@ let outcome = aster_forge_tasks::ensure_active_task(
 
 `ScheduledTaskDbStore::renew_claim` 只更新 `claim_expires_at`/`updated_at`，且谓词与 completion 相同：其他 runtime 已认领的 firing（新 owner 或更新的 `last_claimed_at`）无法被续约"复活"。过期但无人争抢的 row 可以被原 owner 续约续上，避免 DB 瞬时故障恢复后 firing 被重复执行。
 
-`aster_forge_db` 提供了默认的 `scheduled_tasks` 表和 `ScheduledTaskDbStore`。产品迁移应该调用：
-
-```rust
-manager
-    .create_table(aster_forge_db::create_scheduled_tasks_table(
-        manager.get_database_backend(),
-    ))
-    .await?;
-manager
-    .create_index(aster_forge_db::create_scheduled_tasks_namespace_name_unique_index())
-    .await?;
-manager
-    .create_index(aster_forge_db::create_scheduled_tasks_next_run_index())
-    .await?;
-```
+`aster_forge_db` 提供了默认的 `aster_forge_scheduled_tasks` 表和 `ScheduledTaskDbStore`。表由 Forge 自己的迁移器创建：产品启用 `aster_forge_db_migration` 的 `scheduled-task` feature，启动时调用 `run_product_migrations`，不在产品 migration 里建这张表（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。
 
 产品 runtime 侧优先使用 `LeasedScheduledRuntimeConfig::new(...).run(...)`。这个入口同时承接：
 
@@ -564,7 +550,7 @@ group 在每次获得 lease 时重建，闭包捕获的 fence 总是属于同一
 
 这张表不替代产品的 `background_tasks` 表。推荐分工是：
 
-- `scheduled_tasks`：计划目录、下一次触发时间、当前 claim owner。
+- `aster_forge_scheduled_tasks`：计划目录、下一次触发时间、当前 claim owner。
 - `background_tasks`：面向 admin UI 的运行历史，或者真正需要异步消费的业务任务。
 - `background_tasks.dedupe_key`：把一次 scheduled firing 映射到唯一 history/task row。
 

@@ -38,7 +38,7 @@ title: "aster_forge_runtime"
 Runtime lease 解决的是“多个服务实例里，哪个实例可以启动某一组 singleton 后台循环”。它不是任务 processing lease，也不是任务去重键：
 
 ```text
-runtime_leases        -> 哪个进程拥有某个 runtime worker group
+aster_forge_runtime_leases -> 哪个进程拥有某个 runtime worker group
 background_tasks      -> 具体有哪些任务和任务执行结果
 task processing lease -> 哪个 worker 正在执行某一条任务
 task dedupe key       -> 同一个计划触发点只能创建一条任务
@@ -69,7 +69,7 @@ aster_forge_runtime::run_runtime_lease_supervisor(
 .await;
 ```
 
-`RuntimeLeaseStore` 是存储抽象。数据库产品优先使用 `aster_forge_db::RuntimeLeaseDbStore`，表结构由产品在 Migrator 中注册一次 `aster_forge_db_migration::forge_migrations()` 获得（见 `aster_forge_db` 文档“Runtime Leases”）；已用自己的 migration 建过表的产品保留它并追加该列表。store 在第一次操作时检查 schema，缺少 Forge migration 时返回 `RuntimeLeaseStoreError::SchemaOutdated`，不会降级运行。如果未来某个产品需要 etcd、Redis 或其他协调后端，只需要实现同一个 trait。实现必须满足：
+`RuntimeLeaseStore` 是存储抽象。数据库产品优先使用 `aster_forge_db::RuntimeLeaseDbStore`，表 `aster_forge_runtime_leases` 由 Forge 自己的迁移器创建，产品启动时经 `aster_forge_db_migration::run_product_migrations` 获得（见 `aster_forge_db` 文档“Runtime Leases”）。store 在第一次操作时检查 schema，缺少 Forge migration 时返回 `RuntimeLeaseStoreError::SchemaOutdated`，不会降级运行。如果未来某个产品需要 etcd、Redis 或其他协调后端，只需要实现同一个 trait。实现必须满足：
 
 - `try_acquire` 每次成功都返回并持久化严格递增的 `generation`（`RuntimeLeaseAcquire::Acquired { generation }`），包括同一 owner 重新获得；generation 在 release 后保留，不能因删除 row 归零。
 - `renew(&fence, now, expires_at)` 按 lease id + owner id + generation 匹配，永不改变 generation。

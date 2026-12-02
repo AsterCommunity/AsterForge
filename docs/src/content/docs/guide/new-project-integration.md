@@ -36,7 +36,7 @@ cargo generate --path templates/aster-service-actix \
 
 模板生成阶段只暴露 `package_description` 和 `server_port`。Forge 依赖源固定为官方 Git 仓库；其余 server、database、cache、config sync 和 logging 设置使用保守默认值；`database.url` 和 `config_sync.topic` 默认由项目名派生，`logging.file` 默认为空且不开启日志轮转。生成后仍可在 `data/config.toml` 或环境变量中覆盖这些配置。生成后的 `AppConfig` 保留这些分组，后续接入真实 config loader 时不需要再重排结构。
 
-生成后的 `migration` crate 默认创建 Forge 拥有的基础设施表：`runtime_leases`、`scheduled_tasks`、`system_config`、`mail_outbox`、`audit_logs`。产品表继续作为新的 migration module 加在产品仓库里，不要把业务实体迁进 Forge。
+生成后的服务启动时由 Forge 的迁移器创建 Forge 拥有的基础设施表：`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`。产品表继续作为新的 migration module 加在产品仓库里，不要把业务实体迁进 Forge。
 
 生成项目不再使用单独的服务名占位符。运行时展示名、panic hook、健康接口和默认发信人显示名都从 Cargo metadata 读取：
 
@@ -197,7 +197,7 @@ startup 阶段可以用 `aster_forge_runtime::StartupCoordinator` 记录必需/�
 
 ## 数据库和 migration
 
-新项目不要复制 Forge 已经拥有的基础表结构，也不要自己调用 Forge builder 建这些表。Forge 自有表（`runtime_leases`、`scheduled_tasks`、`system_config`、`mail_outbox`、`audit_logs`）的建表、索引和之后的每次变更都由 `aster_forge_db_migration::forge_migrations()` 交付；产品按需启用表 feature，并把它注册为 Migrator 的最后一行：
+新项目不要复制 Forge 已经拥有的基础表结构，也不要自己建这些表。Forge 自有表（`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`）的建表、索引和之后的每次变更都由 Forge 自己的迁移器 `aster_forge_db_migration::ForgeMigrator` 交付，记录在独立的历史表 `aster_forge_migrations`；产品按需启用表 feature，自己的 Migrator 只列产品 migration：
 
 ```toml
 aster_forge_db_migration = { workspace = true, features = ["scheduled-task", "system-config", "mail-outbox", "audit-log"] }
@@ -206,18 +206,16 @@ aster_forge_db_migration = { workspace = true, features = ["scheduled-task", "sy
 ```rust
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        let mut migrations: Vec<Box<dyn MigrationTrait>> = vec![
+        vec![
             // 产品 migration 写在这里
-        ];
-        migrations.extend(aster_forge_db_migration::forge_migrations()); // 永远最后一行
-        migrations
+        ]
     }
 }
 ```
 
-启动和测试统一调用 `aster_forge_db_migration::run_product_migrations::<Migrator>(&db, &MigrationLockOptions::new("<product>:database_migrations"))`：它在跨进程锁内执行 migration，再校验每个 Forge 条目都已注册并应用。
+启动和测试统一调用 `aster_forge_db_migration::run_product_migrations::<Migrator>(&db, &MigrationLockOptions::new("<product>:database_migrations"))`：它在同一个跨进程锁内先执行 Forge 的 migration、再执行产品的，最后校验每个 Forge 条目都已应用。
 
-产品 migration 只维护产品实体表和产品专属索引，不依赖 Forge 自有表（不建外键、不做 DDL、不回填数据）。旧项目如果已经发布 migration，不要回改历史文件，用新的 migration 补齐字段宽度或索引。
+产品 migration 只维护产品实体表和产品专属索引。Forge 表先于产品 migration 存在，但产品只通过 Forge 的 store 和导入 helper 使用它们（不建外键、不做 DDL、不直接写入）。
 ## Audit 接入
 
 产品侧只保留业务语义：
@@ -260,7 +258,7 @@ Forge 承接 outbox 状态机、dispatch loop、retry decision、sender trait、
 - 发信审计 hook。
 - 哪些业务流程创建 outbox row。
 
-新项目应该让 `mail_outbox` 表和 claim/retry/sent/failed 状态机走 `aster_forge_db::MailOutboxDbStore`，不要自己再写 claimable 查询。
+新项目应该让 `aster_forge_mail_outbox` 表和 claim/retry/sent/failed 状态机走 `aster_forge_db::MailOutboxDbStore`，不要自己再写 claimable 查询。
 
 推荐的 dispatch 边界是：Forge DB store 管状态机，产品只给模板渲染、发送和审计 hook。
 
@@ -295,7 +293,7 @@ pub async fn dispatch_due_with(
 ```
 
 产品不要再自己拼 `list_claimable`、`try_claim`、`mark_sent`、`mark_retry`、`mark_failed`
-闭包。只有没有使用 Forge `mail_outbox` 表的产品，才直接接底层
+闭包。只有没有使用 Forge `aster_forge_mail_outbox` 表的产品，才直接接底层
 `aster_forge_mail::dispatch_mail_outbox(...)`。
 
 产品错误类型需要能从 `aster_forge_db::DbError` 转入，例如实现 `From<DbError>` 或在产品
@@ -319,11 +317,11 @@ Forge 承接：
 - 具体执行体。
 - 管理端 presentation。
 
-如果任务需要定时触发，优先使用 Forge scheduled task catalog。`scheduled_tasks` 解决“哪个实例跑这次触发”，产品 `background_tasks.dedupe_key` 解决“这次触发最多写一条业务任务 row”。
+如果任务需要定时触发，优先使用 Forge scheduled task catalog。`aster_forge_scheduled_tasks` 解决“哪个实例跑这次触发”，产品 `background_tasks.dedupe_key` 解决“这次触发最多写一条业务任务 row”。
 
 ## Config 和 Cache
 
-产品侧定义配置 key、默认值、展示 schema、normalizer、权限和审计语义。Forge 负责通用 `system_config` 表/store、runtime config snapshot、reload diff、配置同步消息、展示脱敏 helper、审计字符串 helper 和 cache backend。
+产品侧定义配置 key、默认值、展示 schema、normalizer、权限和审计语义。Forge 负责通用 `aster_forge_system_config` 表/store、runtime config snapshot、reload diff、配置同步消息、展示脱敏 helper、审计字符串 helper 和 cache backend。
 
 新项目的系统配置边界建议长这样：
 

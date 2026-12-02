@@ -4,45 +4,87 @@
 
 ### Migrations
 
-This release appends entries to `aster_forge_db_migration::forge_migrations()`.
-Run them before (or while) rolling out; rolling a binary back to a release
-without them fails startup (`Migration file ... is missing`).
+This release introduces the Forge migration history `aster_forge_migrations`,
+run by `aster_forge_db_migration::run_product_migrations` before the product's
+own migrations. Its entries (see the crate docs for the table shapes):
 
-- `forge_m20261201_000001_runtime_leases`, `forge_m20261201_000002_runtime_lease_generation`
-  (always included; #135).
-- `forge_m20261202_000100_scheduled_tasks` (feature `scheduled-task`),
-  `forge_m20261202_000101_mail_outbox` (`mail-outbox` / `mail-outbox-native-tls`),
-  `forge_m20261202_000102_audit_logs` (`audit-log`),
-  `forge_m20261202_000103_system_config` (`system-config`). Each creates its
-  table when missing and adds each missing Forge index by name; on tables a
-  product already created with the Forge builders it only fills the gaps. (#139)
+- `m20261202_000100_runtime_leases` (always) — `aster_forge_runtime_leases`.
+- `m20261202_000101_scheduled_tasks` (`scheduled-task`) — `aster_forge_scheduled_tasks`.
+- `m20261202_000102_mail_outbox` (`mail-outbox` / `mail-outbox-native-tls`) —
+  `aster_forge_mail_outbox`.
+- `m20261202_000103_audit_logs` (`audit-log`) — `aster_forge_audit_logs`.
+- `m20261202_000104_system_config` (`system-config`) — `aster_forge_system_config`.
+
+Products adopting it add one import migration per legacy table (see
+**Forge-owned tables in their own history**). The adoption release needs a hard
+cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
-- **Every Forge-owned table ships through `forge_migrations()`** —
-  `scheduled_tasks`, `mail_outbox`, `audit_logs` and `system_config` join
-  `runtime_leases`, each behind an `aster_forge_db_migration` feature named
-  like its `aster_forge_db` feature, so a product registers only the tables it
-  uses. The list is a fixed sequence of per-table groups; later schema changes
-  append to their table's group. Entries are expand-only and idempotent at
-  each step; `down` of a create entry is a no-op because the table may belong
-  to a product migration. Migration name constants live next to each table
-  (`FORGE_SCHEDULED_TASKS_MIGRATION`, `FORGE_MAIL_OUTBOX_MIGRATION`,
-  `FORGE_AUDIT_LOGS_MIGRATION`, `FORGE_SYSTEM_CONFIG_MIGRATION`). Products
-  delete nothing: their own create migrations stay, and the Forge entries find
-  the tables. (#139)
-- **Startup check and locked runner for product migrations** —
-  `verify_forge_migrations_applied::<Migrator, _>(&db)` reads the history
-  (read-only) and returns `ForgeMigrationsError::Pending(ForgeMigrationsPending
-  { not_registered, not_applied })` naming every Forge entry the Migrator does
-  not list or has not run. A table a product created under its own migration
-  name does not stand in for the Forge entry. `run_product_migrations::<Migrator>(&db,
-  &MigrationLockOptions)` runs the Migrator under the cross-process migration
-  lock and then verifies; products call it at startup and in tests instead of
-  `MigratorTrait::up`. The crate docs state the product rules: the Forge list
-  is the last line of the Migrator forever, product migrations never depend
-  on Forge-owned tables, and downgrading Forge across an entry is unsupported.
+- **Forge-owned tables in their own history (breaking)** — Forge's
+  infrastructure tables carry the `aster_forge_` prefix (`aster_forge_runtime_leases`,
+  `aster_forge_scheduled_tasks`, `aster_forge_mail_outbox`, `aster_forge_audit_logs`,
+  `aster_forge_system_config`; indexes `idx_aster_forge_*`; every identifier
+  within PostgreSQL's 63 bytes, checked by a test). `ForgeMigrator` creates each
+  in its final shape and records its entries in its own history table,
+  `aster_forge_migrations`. `run_product_migrations::<Migrator>(&db, &options)`
+  runs `ForgeMigrator`, then the product Migrator, under one cross-process lock,
+  then `verify_forge_migrations_applied(&db)`. Products no longer list Forge
+  entries: `forge_migrations()` and the "last line forever" and "no dependency
+  on Forge tables" rules are gone; product migrations may rely on the Forge
+  tables existing, through Forge's stores and import helpers only. Before
+  anything runs, the Forge history is classified (`inspect_forge_history`):
+  - `Empty` runs everything;
+  - `Current` runs what is pending;
+  - a history with entries this build does not know fails with
+    `ForgeMigrationsError::UnknownHistory`, advising an upgrade from a
+    supported release line or a backup restore.
+  `ForgeMigrationsPending` now lists only `not_applied`. Each table joins
+  through its feature (`scheduled-task`, `mail-outbox`, `audit-log`,
+  `system-config`); disabling one after it ran is refused as an unknown
+  history. Forge squashes its list into a baseline at 1.0.
+  Migrations are history, entities are current state:
+  - Each entry is a module of `aster_forge_db_migration` with its own frozen
+    DDL.
+  - `aster_forge_db` has no DDL and no migration names. Its `create_*`/`drop_*`
+    builders, the per-table constants and the `FORGE_*_MIGRATION` names are
+    gone.
+  - Every table, column and index name lives in `aster_forge_db::schema`
+    (hidden; used by the entries, so a rename fails to compile).
+  - A schema change is an entity change plus a new entry in the same PR,
+    enforced on all three backends by a schema-equals-entity test and a facade
+    round trip. Unit tests pin each entity's table and columns to `schema`.
+  - Entities declare the column lengths and defaults of the DDL.
+  - Runtime lease ids and scheduled task ids, namespaces and names compare byte for byte on MySQL
+    (`utf8mb4_0900_bin`).
+  - `RuntimeLeaseStoreError::SchemaOutdated` now carries an
+    `aster_forge_db::SchemaGap` naming the missing table or columns. It checks
+    every column the store uses and names no migration.
+  - A runtime-only consumer depends on `aster_forge_db` alone; CI checks that
+    no table feature pulls in the migration crate or `sea-orm-migration`.
   (#139)
+- **Frozen legacy builders and importers (`legacy`, to be deleted at 1.0)** —
+  `aster_forge_db_migration::legacy` keeps the pre-prefix builders, names and
+  constants that products' shipped migrations call, byte for byte (a test pins
+  their SQL on every backend). Products change only the import path from
+  `aster_forge_db::` to `aster_forge_db_migration::legacy::`. A product adopts
+  the Forge tables with one product migration per legacy table:
+  - `LegacyImport::{runtime_leases, scheduled_tasks, mail_outbox, audit_logs,
+    system_config}()` with `.run(manager)` checks before changing anything and
+    returns a typed `LegacyImportError` (`TargetMissing`, `ShapeMismatch`,
+    `Conflicts`). It copies server-side with `INSERT … SELECT` in one
+    transaction, verifies the counts (else rolls back: `CountMismatch`,
+    `Incomplete`), moves the PostgreSQL sequence past the copied ids, drops
+    the legacy table last, and is idempotent (`NoLegacyTable`,
+    `Imported { inserted, already_present }`).
+  - `.discard(manager)` drops short-lived state (leases, login flows, pending
+    tokens) without importing it.
+  The module is marked `TODO(v1.0.0)`: it is deleted once AsterDrive (0.9.0
+  or 1.0.0) and AsterYggdrasil (0.1.0) have squashed their migration
+  histories.
+- **SQLite migration lock** — `with_migration_lock` starts the SQLite callback
+  with `BEGIN IMMEDIATE`, so a second starter waits for the write lock (up to
+  the busy timeout) instead of failing to upgrade its read lock.
 - **FTS tables keyed by any integer column** —
   `sqlite_fts_up_statements_with_rowid(&config, rowid_column)` uses
   `rowid_column` as the FTS `rowid` in the backfill and all three triggers
@@ -226,16 +268,9 @@ without them fails startup (`Migration file ... is missing`).
     happened, so destructive tasks such as blob cleanup roll back instead of
     racing the new leader. The docs state what the lease does and does not
     guarantee.
-  - *Schema*: products register `aster_forge_db_migration::forge_migrations()`
-    once in their Migrator instead of writing migrations for Forge tables.
-    It ships `forge_m20261201_000001_runtime_leases` (creates the table if
-    missing; `down` is a no-op because the table may belong to a product
-    migration) and `forge_m20261201_000002_runtime_lease_generation` (adds the
-    64-bit `generation NOT NULL DEFAULT 0` column if missing; `down` drops it).
-    Both inspect the catalog first and are idempotent on SQLite, PostgreSQL
-    and MySQL, including databases where the product created the table under
-    its own migration name. `create_runtime_leases_table` keeps its shipped
-    shape. `RuntimeLeaseDbStore` verifies the schema on first use (or through
+  - *Schema*: the Forge migrator creates `aster_forge_runtime_leases` with the
+    64-bit `generation NOT NULL DEFAULT 0` column (see **Forge-owned tables in
+    their own history**). `RuntimeLeaseDbStore` verifies the schema on first use (or through
     `verify_schema()`) and fails with
     `RuntimeLeaseStoreError::SchemaOutdated` naming the missing Forge
     migration instead of degrading. During the rollout old nodes acquire
@@ -276,10 +311,11 @@ without them fails startup (`Migration file ... is missing`).
   `.html` links still resolve), with Pagefind search, both locales, and a build
   that validates links and routes.
 - **The service template migrates through Forge** — the generated migration
-  crate no longer has a foundation migration that builds the Forge tables; it
-  registers `forge_migrations()` with the four table features, and startup and
-  tests call `{crate}_migration::run`, which wraps `run_product_migrations`
-  with the service's lock namespace. (#139)
+  crate no longer has a foundation migration that builds the Forge tables; its
+  Migrator lists only the service's migrations, the four table features are
+  enabled, and startup and tests call `{crate}_migration::run`, which wraps
+  `run_product_migrations` with the service's lock namespace. The migration
+  CLI's `status` lists both histories. (#139)
 - **CI lints feature-gated code** — the per-crate job also runs stable Clippy
   with `--all-features` (except `aster_forge_auth`, whose exclusive backends
   `rust-auth.yml` lints one by one), and `aster_forge_db_migration` runs its
@@ -323,10 +359,9 @@ without them fails startup (`Migration file ... is missing`).
   login-backoff API.
 
 - **Forge-owned migrations** — `aster_forge_db_migration` now owns the
-  migrations of Forge's own infrastructure tables and delivers them as the
-  ordered `forge_migrations()` list; their names are a persistent contract.
-  It depends on `aster_forge_db` (`runtime-lease`) for the table names and
-  builders.
+  migrations of Forge's own infrastructure tables (see **Forge-owned tables in
+  their own history**). It depends on `aster_forge_db` (`runtime-lease`) for
+  the table schemas.
 - **Scheduled task store contract (breaking)** — `ScheduledTaskStore` gains
   `release_scheduled_task_claim(&claim, now)`, which clears an unstarted claim
   under the completion ownership predicate (task id, owner id, claim
@@ -341,13 +376,13 @@ without them fails startup (`Migration file ... is missing`).
   marks the row released (`expires_at` at the Unix epoch) instead of deleting
   it: the generation survives, any claimant takes over at once whatever its
   clock, and a renewal arriving after the release cannot revive it. Never
-  delete `runtime_leases` rows by hand. `RuntimeLeaseDbStore`'s error type is
+  delete `aster_forge_runtime_leases` rows by hand. `RuntimeLeaseDbStore`'s error type is
   now `RuntimeLeaseStoreError` (`SchemaOutdated` or `Database(DbError)`). Products that match
   `RuntimeLeaseAcquire::Acquired` directly (AsterDrive's tunnel owner) add
   `{ .. }`.
 - **Runtime lease release intent** — Advance `aster_forge_runtime`
   `0.1.0-alpha.4` → `0.1.0-alpha.5` and `aster_forge_db_migration`
-  `0.1.0-alpha.3` → `0.1.0-alpha.4` (`forge_migrations()`), plus the
+  `0.1.0-alpha.3` → `0.1.0-alpha.4` (Forge-owned migrations), plus the
   runtime/metrics exact-pin consumers so products never mix two runtime
   versions: `aster_forge_mail` `0.1.0-alpha.4` → `0.1.0-alpha.5`,
   `aster_forge_metrics` `0.1.0-alpha.5` → `0.1.0-alpha.6` and

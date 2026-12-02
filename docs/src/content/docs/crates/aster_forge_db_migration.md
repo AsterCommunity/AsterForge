@@ -4,7 +4,7 @@ title: "aster_forge_db_migration"
 
 > API 参考：[docs.rs/aster_forge_db_migration](https://docs.rs/aster_forge_db_migration)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-`aster_forge_db_migration` 提供产品无关的 SeaORM migration 并发协调、执行包装、schema helper，以及 Forge 自有基础设施表的 migration 列表 `forge_migrations()`。产品仓库继续拥有自己的 migration 名称与顺序、`forge_migrations()` 在 Migrator 中的位置、历史兼容策略、业务表定义、数据回填和应用 schema 判定。
+`aster_forge_db_migration` 提供产品无关的 SeaORM migration 并发协调、执行包装、schema helper，以及 Forge 自有基础设施表的迁移器 `ForgeMigrator`（独立历史表 `aster_forge_migrations`）。产品仓库继续拥有自己的 migration 名称与顺序、历史兼容策略、业务表定义、数据回填和应用 schema 判定。
 
 ## 适用场景
 
@@ -18,77 +18,126 @@ title: "aster_forge_db_migration"
 
 ## Forge 自有表的 migration
 
-Forge 自有基础设施表（`runtime_leases`、`scheduled_tasks`、`mail_outbox`、`audit_logs`、`system_config`）的建表和后续 schema 变更都由 Forge 以 migration 列表 `forge_migrations()` 交付。产品在 Migrator 里**注册一次**，之后升级 Forge 会自动带上新的 Forge migration，不再手写调用 Forge builder 的 migration。
+Forge 自有基础设施表都带 `aster_forge_` 前缀（`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`、`aster_forge_system_config`，索引为 `idx_aster_forge_*`），由 `ForgeMigrator` 创建并记录在它**自己的**历史表 `aster_forge_migrations` 里，与产品的 `seaql_migrations` 分开。产品的 Migrator 不再注册任何 Forge 条目。
+
+### 结构：migration 是历史，entity 是当前状态
+
+- **DDL 只在 migration 条目里**：`ForgeMigrator` 的每个条目是 `aster_forge_db_migration` 里的一个模块（`src/forge/m<date>_<seq>_<table>.rs`），自带冻结的 DDL（表、列类型、默认值、索引、约束）。条目发布后永不修改，之后的任何变更都是新条目。共享的列 helper（`src/forge/ddl.rs`）同样冻结。
+- **名称只在 `aster_forge_db::schema`**：表、列、索引名都是 `aster_forge_db::schema::<table>::*` 常量（以及每张表的 `COLUMNS` 列表）。条目引用这些常量，名称漂移会直接编译失败；`aster_forge_db` 不导出任何建表 builder，也不知道 migration 条目名。
+- **entity 是当前状态**：`aster_forge_db` 的 entity、store 和查询描述当前 schema。entity 的列类型、长度和默认值与最新条目一致。
+- **一次 schema 变更 = entity 变更 + 新条目，同一个 PR**。以下测试保证迁移出的 schema 与 entity 一致（它分不出“新条目”和“改了已发布条目”，已发布条目不变仍靠 review，直到 schema 快照门禁 #169）：
+  - `tests/forge_schema.rs` 在 SQLite、PostgreSQL、MySQL 上用 `ForgeMigrator` 迁移空库，按列（归一化类型、可空、默认值）、主键、唯一键和具名索引，与“从当前 entity `Schema::create_table_from_entity` 建表 + 声明的索引集”比较。差异只允许出现在带理由的白名单里：MySQL 的 `datetime(6)` 与 `timestamp` 归一为 timestamp；唯一键名不同（entity 用列约束，条目用具名唯一索引）；MySQL 键列的 `utf8mb4_0900_bin` 排序规则。
+  - 同一测试经公开 store 每表写一行（微秒时间戳、最大长度、只差大小写的 id），读回逐字段比较。
+  - `aster_forge_db` 里每张表都有一个不需要数据库的单元测试：entity 的表名、列集合与 `schema` 常量完全一致，`cargo test -p aster_forge_db --features <table>` 立即发现漂移。
+- **依赖方向只能是 migration → db**：只用表功能的程序（只发邮件的 worker、只查审计日志的读服务）只依赖 `aster_forge_db`；migration 由拥有 schema 的组件（服务启动、迁移 CLI）运行。`scripts/ci/check-db-runtime-isolation.py` 检查每个表 feature 单独启用时 `aster_forge_db` 能构建，且依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 
 ### 产品规则
 
-SeaORM（`sea-orm-migration` 2.0）把历史当作集合：pending = 列表里有、`seaql_migrations` 里没有的名称，按列表顺序执行；历史里有、列表里没有的名称是启动硬错误；默认只有 PostgreSQL 把每条 migration 包在事务里。由此：
-
-1. `migrations.extend(forge_migrations())` 永远是产品 migration 列表的**最后一行**，新的产品 migration 写在它前面。
-2. 产品 migration 不依赖 Forge 自有表：不建指向它的外键、不对它做 DDL、不往里回填数据。全新数据库上所有产品 migration 都先于任何 Forge 条目运行，这类依赖只会在全新安装时出错。Forge 表的变更只通过 Forge 发版交付。
-3. Forge 条目永不改名、删除或重排（已应用但列表缺失的名称会让启动失败），因此**不支持**把 Forge 降级到某条已应用 migration 之前的版本。每个追加了 `forge_migrations()` 条目的 Forge 发版都会在 CHANGELOG 的 **Migrations** 中写明。
-4. Forge 条目只做扩张（expand-only），按滚动部署安全的标准编写：新实例执行 migration 时旧实例仍在新 schema 上服务，所以条目只会新增表、nullable 或带默认值的列和索引。删除、改名、收窄类型、无默认值的 `NOT NULL` 走 expand/contract：版本 N 增加新形状并双写，产品完成采用，之后的版本再用新条目移除旧形状。
-   **滚动部署的支持范围**：Forge 发布 1.0 正式版之后，才保证 Forge 条目可以滚动部署；产品则从它自己的首个正式版开始保证。在此之前，Forge 或产品的某次发版可能要求所有实例一起升级（例如产品接入时一次性规范化已有数据的 migration），这种发版会在 release notes 里写明。
-5. 启动时用 `run_product_migrations` 在跨进程 migration 锁内运行 Migrator，再校验 Forge 条目都已注册并已应用：
+1. 启动、迁移命令和测试统一调用 `run_product_migrations::<Migrator>`：在同一个跨进程 migration 锁内**先**跑 `ForgeMigrator`，**再**跑产品 Migrator，最后校验 Forge 条目都已应用。不直接调用 `Migrator::up`。
+2. Forge 先于产品运行，所以产品 migration 可以依赖 Forge 表已经存在，但只能通过 Forge 的 facade（store）和导入 helper（`legacy::LegacyImport`）使用它们：不建指向它们的外键、不对它们做 DDL、不直接写入。
+3. 产品保留原有的锁 namespace（以及 PostgreSQL advisory key）。它是部署契约，换成 `run_product_migrations` 时原样传入 `MigrationLockOptions`。
+4. 启用的表 feature 一旦运行就保持启用。关掉后历史里会出现本构建不认识的条目，启动时按“unknown”拒绝。
 
 ```rust
 use aster_forge_db_migration::{MigrationLockOptions, run_product_migrations};
 
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        let mut migrations: Vec<Box<dyn MigrationTrait>> = vec![
+        vec![
             Box::new(m20260606_000001_foundation_schema::Migration),
-            // ... 产品 migration（新的写在这里）...
-        ];
-        migrations.extend(aster_forge_db_migration::forge_migrations()); // 永远最后一行
-        migrations
+            // ... 产品 migration ...
+        ]
     }
 }
 
-// 启动、测试和测试模板构建统一调用它，不直接调用 `Migrator::up`。
+// 启动、测试和测试模板构建统一调用它。
 run_product_migrations::<Migrator>(&db, &MigrationLockOptions::new("aster_product:database_migrations"))
     .await?;
 ```
 
-`run_product_migrations` 失败时返回 `ForgeMigrationsError`：`Migration(DbErr)`（锁或 migration 失败）、`History(DbErr)`（读取历史失败，包括历史里有列表没有的名称）、`Pending(ForgeMigrationsPending { not_registered, not_applied })`。只想校验（例如只读副本、诊断命令）时调用 `verify_forge_migrations_applied::<Migrator, _>(&db)`；它只读，不会建 `seaql_migrations`。
+### Forge 历史的判定
 
-产品用自己的 migration 名建过 Forge 表时，校验仍要求对应的 Forge 条目已经运行：表存在不能代替条目。Forge 条目在已有表上只补缺失的部分，代价很低，并且保证后续追加到这张表上的 Forge 条目有一致的起点。
+运行任何东西之前，先判定 `aster_forge_migrations`（`inspect_forge_history`，只读，不建表）：
 
-产品目前只调用 `up`。`down`、`fresh`、`refresh`、`reset` 没有加锁版本；确实需要时（例如运维命令）在 `with_migration_lock` 的 callback 里调用，并在该调用点用 `#[expect(clippy::disallowed_methods, reason = "...")]` 说明原因。
+| 状态 | 含义 | 处理 |
+| --- | --- | --- |
+| empty | 没有任何 Forge 条目运行过（新库，或采用 Forge 表之前的产品库） | 运行全部条目 |
+| current | 记录的条目本版本都认识 | 运行缺失的条目 |
+| unknown | 记录了本版本不认识的条目（更新的 Forge 或另一条发布线迁移过这个库） | 什么都不运行，返回 `ForgeMigrationsError::UnknownHistory`，提示从受支持的发布线升级或恢复备份 |
+
+`run_product_migrations` 的错误都是 `ForgeMigrationsError`：
+
+- `UnknownHistory(UnknownForgeMigrations { unknown })`：见上表。
+- `Pending(ForgeMigrationsPending { not_applied })`：列出未应用的条目名。
+- `History(DbErr)`：读取历史失败。
+- `Migration(DbErr)`：锁失败，或 Forge、产品 migration 失败。
+
+只想校验（只读副本、诊断命令）时调用 `verify_forge_migrations_applied(&db)`。
+
+`down`、`fresh`、`refresh`、`reset` 没有加锁版本，只用于本地开发。`fresh` 会删掉所有表（包括 Forge 的），之后要再跑一次 `run_product_migrations`。运维命令确实需要时，在 `with_migration_lock` 的 callback 里调用，并在调用点用 `#[expect(clippy::disallowed_methods, reason = "...")]` 说明原因。
 
 ### 表的选择
 
-`runtime_leases` 总是包含在列表里；其他表各有一个 Cargo feature，产品只启用自己用到的表：
+`aster_forge_runtime_leases` 总是包含；其他表各有一个 Cargo feature，产品只启用自己用到的表：
 
 | Feature | 表 |
 | --- | --- |
-| （默认） | `runtime_leases` |
-| `scheduled-task` | `scheduled_tasks` |
-| `mail-outbox` / `mail-outbox-native-tls` | `mail_outbox`（与 `aster_forge_db` 相同的 TLS 选择） |
-| `audit-log` | `audit_logs` |
-| `system-config` | `system_config` |
-
-列表按表分组，组的顺序固定，组内条目只追加。后来启用一个 feature 会把这组条目作为 pending 加入；条目已经运行后再关闭 feature 不受支持（历史里会出现列表没有的名称）。
+| （默认） | `aster_forge_runtime_leases` |
+| `scheduled-task` | `aster_forge_scheduled_tasks` |
+| `mail-outbox` / `mail-outbox-native-tls` | `aster_forge_mail_outbox`（与 `aster_forge_db` 相同的 TLS 选择） |
+| `audit-log` | `aster_forge_audit_logs` |
+| `system-config` | `aster_forge_system_config` |
 
 ### 当前列表
 
-名称和组内顺序是持久契约，只会追加：
+列表按表分组，组的顺序固定。发布后，名称是持久契约：某张表之后的 schema 变更作为新条目追加到该表的组里，条目永不改名、删除或重排。序号区段：`000100`–`000199` 为下表的核心表，`000200`–`000299` 为账号验证与外部认证。发布记录之前给已有表加的列（邮件 outbox、审计日志）并入该表的建表条目，不占区段。
 
-| 名称 | Feature | up | down |
-| --- | --- | --- | --- |
-| `forge_m20261201_000001_runtime_leases` | 默认 | 表不存在时用 `create_runtime_leases_table` 的原始形状建表 | no-op：表可能由产品自己的 migration 创建并负责删除；留下的空租约表无害，再次 up 会识别它 |
-| `forge_m20261201_000002_runtime_lease_generation` | 默认 | 先确保表存在，再在缺少时添加 64 位 `generation NOT NULL DEFAULT 0`；已有 row 为 0，升级后第一次获得变为 1 | 存在时删除该列；重新添加后 generation 从 0 开始，只应与使用它的二进制一起回滚 |
-| `forge_m20261202_000100_scheduled_tasks` | `scheduled-task` | 表不存在时建表；逐个按名称补齐 `idx_scheduled_tasks_namespace_name_unique`、`idx_scheduled_tasks_next_run` | no-op |
-| `forge_m20261202_000101_mail_outbox` | `mail-outbox` | 同上；索引 `idx_mail_outbox_due`、`idx_mail_outbox_processing`、`idx_mail_outbox_sent_at` | no-op |
-| `forge_m20261202_000102_audit_logs` | `audit-log` | 同上；基础索引（created_at、action、user_id）和查询索引（action_created_user、created_id、user_created_id、action_created_id、entity_type_created_id） | no-op |
-| `forge_m20261202_000103_system_config` | `system-config` | 同上；索引 `idx_system_config_key_unique` | no-op |
+| 名称 | Feature | 创建 |
+| --- | --- | --- |
+| `m20261202_000100_runtime_leases` | 默认 | `aster_forge_runtime_leases`（含 `generation` fencing 列） |
+| `m20261202_000101_scheduled_tasks` | `scheduled-task` | `aster_forge_scheduled_tasks`；`idx_aster_forge_scheduled_tasks_namespace_name`（唯一）、`idx_aster_forge_scheduled_tasks_next_run` |
+| `m20261202_000102_mail_outbox` | `mail-outbox` | `aster_forge_mail_outbox`；`idx_aster_forge_mail_outbox_due`、`_processing`、`_sent_at` |
+| `m20261202_000103_audit_logs` | `audit-log` | `aster_forge_audit_logs`；`idx_aster_forge_audit_logs_created_at`、`_action`、`_user_id`、`_action_created_user`、`_created_id`、`_user_created_id`、`_action_created_id`、`_entity_type_created_id` |
+| `m20261202_000104_system_config` | `system-config` | `aster_forge_system_config`；`idx_aster_forge_system_config_key_unique`（唯一） |
 
-- 每个 up 都先查 catalog（`SchemaManager::has_table` / `has_column` / `has_index`），**每一步**都幂等：MySQL 和 SQLite 没有事务性 DDL，中途失败后整条条目会从头重跑。可在全新数据库、产品用自己的 migration 名建过表（含只建了部分索引）的数据库上运行，重复运行不改变数据，也不动产品自己加在 Forge 表上的索引。三种后端行为一致。
-- 表缺失时选择**创建**而不是跳过：Forge 拥有这张表，跳过会让 store 遇到半迁移的 schema。
-- 建表条目的 `down` 都是 no-op：表可能属于产品 migration，再次 up 会识别它。
-- 已经用自己的 migration 建过这些表的产品保留那些 migration，只追加 `forge_migrations()`。AsterDrive 和 AsterYggdrasil 建表用的就是 Forge builder 和相同索引名，Forge 条目只会补缺失的索引。
-- 需要 schema 变更的 store 在第一次操作时检查自己依赖的结构并返回命名缺失 Forge migration 的类型化错误（例如 `RuntimeLeaseDbStore::verify_schema()` 返回 `RuntimeLeaseStoreError::SchemaOutdated { missing, migration }`），从不降级到旧 schema；整份列表是否注册并应用由 `verify_forge_migrations_applied` 在启动时统一检查。
-- 滚动升级：先运行 migration，再滚动部署新版本。混合版本期间旧节点获得 lease 时不递增 `generation`，旧节点 release 时还会**删除** lease row，之后的获得会让 generation 从 1 重新开始，正在运行的旧任务手里的 fence 可能再次匹配。因此依赖 fencing 之前：确认旧版本节点全部退出；停止并排空混合版本期间启动的 leased 任务，丢弃它们的 fence；之后只用重新获得的 fence 启动受保护任务（例如所有节点升级后整体重启一次 scheduler，或等一次正常的 lease 交接）。
+条目规则：
+
+- 每条都建出表的最终形状和全部索引，**每一步**都幂等：表用 `IF NOT EXISTS`，索引按名称检查。MySQL 没有事务性 DDL，中途失败后整条从头重跑。`down` 删除表，只给本地开发用。
+- 只做扩张（expand-only），按滚动部署安全的标准编写：只会新增表、nullable 或带默认值的列和索引。删除、改名、收窄类型、无默认值的 `NOT NULL` 走 expand/contract，跨两个版本完成。**滚动部署的支持范围**：Forge 发布 1.0 正式版之后，才保证 Forge 条目可以滚动部署；产品则从它自己的首个正式版开始保证。在此之前，某次发版可能要求所有实例一起升级（采用 `aster_forge_` 表的这次就是），会在 release notes 里写明。
+- 每个后端行为一致。Forge 创建的每个标识符（表、列、索引、约束、PostgreSQL 自动生成的 `<表>_pkey` 和 `<表>_id_seq`）都不超过 PostgreSQL 的 63 字节，也就满足 MySQL 的 64；由单元测试检查，名称按长度选定，不依赖截断。
+- 每个追加条目的 Forge 发版都会在 CHANGELOG 的 **Migrations** 中写明。Forge 在 1.0 把自己的列表压成一个 baseline，规则与产品相同：更早的历史按 unknown 拒绝。
+- 目前只有 runtime lease store 在第一次操作时检查 schema：它检查自己读写的每一列，缺失时返回按名称（来自 `aster_forge_db::schema`）指出缺失表或列的 `RuntimeLeaseStoreError::SchemaOutdated(SchemaGap)`，从不降级到别的 schema，也不提 migration 条目名。audit、mail、system-config 和 scheduled-task store 还没有这项检查，靠启动时的 `verify_forge_migrations_applied` 保证。
+
+### 采用：从旧的无前缀表导入（`legacy`）
+
+采用 `aster_forge_` 表之前，产品在自己的 migration 里用 Forge 导出的 builder 建过无前缀的表（`runtime_leases`、`scheduled_tasks`、`mail_outbox`、`audit_logs`、`system_config`）。这些 migration 已经发布，不能修改行为。
+
+- **冻结的旧 builder**：`aster_forge_db_migration::legacy` 原样保留这些 builder、表名、索引名和列名常量（SQL 在每个后端上逐字节由测试钉住）。它们只有两个用途：产品**已发布**的 migration 继续生成原来的旧表（只把导入路径从 `aster_forge_db::` 改成 `aster_forge_db_migration::legacy::`，SQL 完全相同），以及作为导入 helper 的源形状。新 migration 不得使用。
+- **TODO(v1.0.0) 删除**：产品把 migration 历史压成 baseline（AsterDrive 在 0.9.0 或 1.0.0，AsterYggdrasil 在 0.1.0）之后，没有已发布 migration 再引用旧形状，`legacy` 模块随之删除。
+- **导入 migration**：每张旧表一条普通的产品 migration，追加在产品自己的列表末尾（它在 Forge migration 之后运行）：
+
+```rust
+async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+    aster_forge_db_migration::legacy::LegacyImport::audit_logs().run(manager).await?;
+    Ok(())
+}
+```
+
+`LegacyImport::{runtime_leases, scheduled_tasks, mail_outbox, audit_logs, system_config}()` 给出每张表的列映射（`from_table(...)` 可改源表名）。`run(manager)` 的步骤：
+
+1. **先检查，再修改**，失败时返回类型化的 `LegacyImportError`：
+   - `TargetMissing`：Forge 没有先运行；
+   - `ShapeMismatch { missing, unexpected }`：源表缺少映射的列，或有导入会丢掉的列；
+   - `Conflicts { key, rows }`：旧行在唯一键上与 Forge 表中另一行冲突。
+2. **一个事务内、服务端** `INSERT … SELECT`（行不经过应用）：插入主键还不在 Forge 表里的旧行。同一事务内核对插入数 = 应缺数、且每条旧行都已存在，否则回滚（`CountMismatch` / `Incomplete`）。PostgreSQL 上把主键序列推到导入的 id 之后。
+3. **最后才删除旧表**。MySQL 上这是非事务 DDL，所以只在全部核对通过之后执行。
+4. **幂等**：
+   - 完成后重跑，发现没有旧表（`NoLegacyTable`）；
+   - 在复制和删除之间中断后重跑，发现行都已存在，只删表（`Imported { inserted: 0, already_present }`）。
+
+全新安装时，旧 migration 建出空表，导入什么也不搬，直接删掉它们。短期状态（租约、登录流程、待用 token）不导入：用 `discard(manager)` 只删除旧表。`runtime_leases` 推荐 discard。错误可直接 `?` 成 `DbErr`。
+
+采用版本需要硬切换：旧实例读写旧表，新实例迁移之前必须全部停止。
 
 ## Cargo 接入
 
@@ -102,21 +151,17 @@ aster_forge_db_migration = {
 
 ## Migration 并发协调
 
-迁移历史没有额外兼容分支的产品，可以直接运行 migrator：
+产品统一用 `run_product_migrations`（见上文），它在同一个锁内先跑 Forge 再跑产品 migration：
 
 ```rust
 let options = aster_forge_db_migration::MigrationLockOptions::new(
     "aster_product:database_migrations",
 );
-aster_forge_db_migration::run_migrator_with_lock::<migration::Migrator>(
-    writer_db,
-    &options,
-    None,
-)
-.await?;
+aster_forge_db_migration::run_product_migrations::<migration::Migrator>(writer_db, &options)
+    .await?;
 ```
 
-需要自行检查历史 migration 的产品，保留本地策略并传入 callback：
+`run_migrator_with_lock` 只在锁内跑单个 migrator，不跑 Forge 的 migration，只用于自行协调 Forge 迁移的高级场景。需要自行检查历史 migration 的产品，保留本地策略并传入 callback（callback 里同样要先运行 `ForgeMigrator`）：
 
 ```rust
 aster_forge_db_migration::with_migration_lock(writer_db, &options, |connection| {
@@ -136,7 +181,7 @@ let options = aster_forge_db_migration::MigrationLockOptions::new("aster_product
 
 此时 SeaORM 仍按每个 migration 的 `use_transaction` 决定内部事务。产品必须让非事务 migration 可恢复、可重试，并处理 PostgreSQL 并发建索引失败留下的 invalid index。
 
-PostgreSQL 在成功、错误或取消时关闭私有 session，释放 session lock，不把带锁连接放回产品 writer pool。MySQL 在同一条连接上执行 `GET_LOCK` 和 `RELEASE_LOCK`。SQLite 不额外申请进程级锁，但 callback 仍在事务内执行。
+PostgreSQL 在成功、错误或取消时关闭私有 session，释放 session lock，不把带锁连接放回产品 writer pool。MySQL 在同一条连接上执行 `GET_LOCK` 和 `RELEASE_LOCK`。SQLite 用 `BEGIN IMMEDIATE` 开始 callback 的事务：数据库写锁就是 migration 锁，另一个进程在 busy timeout 内等待它。
 
 锁标识是持久化部署契约。已经有 migration lock 的产品接入时必须保留原 PostgreSQL advisory key 和 MySQL namespace，避免滚动升级期间新旧实例使用不同锁：
 

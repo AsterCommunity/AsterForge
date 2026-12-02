@@ -248,7 +248,7 @@ Forge 只决定“永久失败还是重试”和“错误字符串如何截断�
 - 调用产品传入的 audit callback，callback 收到轻量 `MailOutboxDispatchContext`；
 - 返回统一的 `DispatchStats`。
 
-如果产品使用 `aster_forge_db` 的共享 `mail_outbox` 表，优先调用
+如果产品使用 `aster_forge_db` 的共享 `aster_forge_mail_outbox` 表，优先调用
 `MailOutboxDbStore::dispatch_due(...)`，不要直接拼这些 callback。直接接入
 `dispatch_mail_outbox(...)` 主要留给非 Forge DB store 或定制 outbox persistence。
 这类高级接入仍然由产品侧保留具体 entity/repository、claimable 查询条件、timestamp 计算、
@@ -513,7 +513,7 @@ Forge 测试覆盖：
 
 ## 参考项目
 
-- AsterYggdrasil：模板 payload enum、模板渲染、业务 URL 和发信审计 hook 留在产品代码里；sender、dispatch stats、投递失败 decision、重试策略、截断、`mark_sent` 重试、模板 registry、placeholder 渲染和 HTML/text 转换走 Forge。使用 Forge `mail_outbox` 表时，claim/retry/sent/failed 状态机通过 `aster_forge_db::MailOutboxDbStore::dispatch_due(...)` 接入。
+- AsterYggdrasil：模板 payload enum、模板渲染、业务 URL 和发信审计 hook 留在产品代码里；sender、dispatch stats、投递失败 decision、重试策略、截断、`mark_sent` 重试、模板 registry、placeholder 渲染和 HTML/text 转换走 Forge。使用 Forge `aster_forge_mail_outbox` 表时，claim/retry/sent/failed 状态机通过 `aster_forge_db::MailOutboxDbStore::dispatch_due(...)` 接入。
 
 ## 文本 fallback 与诊断边界
 

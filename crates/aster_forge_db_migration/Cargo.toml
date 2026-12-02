@@ -39,6 +39,7 @@ tracing.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
+aster_forge_config.workspace = true
 aster_forge_mail = { workspace = true, features = ["rustls"] }
 aster_forge_runtime.workspace = true
 aster_forge_tasks.workspace = true
@@ -53,6 +54,11 @@ path = "tests/forge_migrations.rs"
 [[test]]
 name = "forge_tables"
 path = "tests/forge_tables.rs"
+required-features = ["audit-log", "mail-outbox", "scheduled-task", "system-config"]
+
+[[test]]
+name = "forge_schema"
+path = "tests/forge_schema.rs"
 required-features = ["audit-log", "mail-outbox", "scheduled-task", "system-config"]
 
 [[test]]

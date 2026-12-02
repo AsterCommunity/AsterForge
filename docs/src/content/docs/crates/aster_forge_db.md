@@ -6,6 +6,8 @@ title: "aster_forge_db"
 
 `aster_forge_db` 提供 SeaORM 相关的共享基础设施：数据库连接、连接关闭、查询重试、分页构造、搜索 query 处理、排序 helper、事务封装、runtime lease 数据库 store、scheduled task catalog 数据库 store、system config store、mail outbox store 和 audit log store。Migration 执行协调和 migration-only schema helper 由 `aster_forge_db_migration` 提供。
 
+只用表功能（store、facade、`verify_schema`）的程序只依赖 `aster_forge_db`：表 feature（`runtime-lease`、`scheduled-task`、`mail-outbox`、`audit-log`、`system-config`）不会把 `aster_forge_db_migration` 或 `sea-orm-migration` 拉进依赖树（CI 用 `scripts/ci/check-db-runtime-isolation.py` 检查）。建表由拥有 schema 的组件运行 `aster_forge_db_migration::run_product_migrations` 完成，可以是另一个二进制或迁移 CLI。表、列、索引名的唯一来源是 `aster_forge_db::schema`（供 migration crate 使用）；这个 crate 不含 DDL，也不知道 migration 条目名。
+
 ## 适用场景
 
 原生池观测使用 `DbHandles::record_pool_metrics("main", &dyn MetricsRecorder)`：调用方提供应用内唯一、静态、低基数的池身份，组合 writer/reader 角色形成 `main.writer` / `main.reader`，多个 DbHandles 必须使用不同身份（如 main/audit），不能从 URL、凭据或用户输入生成。只读 SQLx idle/used/真实 max，不执行 SQL/Ping。独立 SQLite reader 单独采样，复用 writer 不伪造 reader。mock/disconnected 无原生统计，省略。SQLx 未公开累计等待和获取阶段超时，当前不伪造这些指标。
@@ -32,12 +34,12 @@ title: "aster_forge_db"
 
 模块：`runtime_lease`
 
-`RuntimeLeaseDbStore` 是 `aster_forge_runtime::RuntimeLeaseStore` 的 SeaORM 实现，用来协调多实例服务里的 process-level singleton worker group。它只管理 `runtime_leases` 表，不管理产品任务表。
+`RuntimeLeaseDbStore` 是 `aster_forge_runtime::RuntimeLeaseStore` 的 SeaORM 实现，用来协调多实例服务里的 process-level singleton worker group。它只管理 `aster_forge_runtime_leases` 表，不管理产品任务表。
 
 表结构由 Forge 维护：
 
 ```text
-runtime_leases
+aster_forge_runtime_leases
   lease_id          primary key
   owner_id          current process/node owner
   expires_at        takeover deadline
@@ -47,13 +49,11 @@ runtime_leases
   generation        fencing token：每次获得 +1，续约和释放不变
 ```
 
-这张表的 migration 由 Forge 交付：产品在 Migrator 中注册一次 `aster_forge_db_migration::forge_migrations()`（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”），表的创建和之后的每次列变更都随 Forge 升级自动带来，产品不再手写调用 Forge builder 的 migration，也不需要复制列定义。
+这张表（`aster_forge_runtime_leases`）由 Forge 自己的迁移器 `aster_forge_db_migration::ForgeMigrator` 创建（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”），产品启动时经 `run_product_migrations` 先于自己的 migration 运行它，不复制列定义，也不调用建表 builder。
 
-- 全新产品：只注册 `forge_migrations()`，它会创建完整的表。
-- 已用自己的 migration（调用 `create_runtime_leases_table`）建过表的产品：保留那条 migration，追加 `forge_migrations()`；Forge migration 只补缺失的 `generation` 列，已有 row 的 generation 为 0，升级后第一次获得变为 1。
-- `create_runtime_leases_table` 保持最初的形状，已发布的产品 migration 继续调用它不会改变结果；新产品不需要直接调用它。
-- `RuntimeLeaseDbStore` 在第一次操作（或 `verify_schema()`）时检查表和 `generation` 列，每个 store（含其 clone）成功后只检查一次；缺失时返回 `RuntimeLeaseStoreError::SchemaOutdated { missing, migration }`，指明缺少的 Forge migration（`FORGE_RUNTIME_LEASES_MIGRATION` / `FORGE_RUNTIME_LEASE_GENERATION_MIGRATION`）并要求注册 `forge_migrations()`。检查失败不缓存，运行 migration 后无需重启即可通过。产品可以在启动时调用 `verify_schema()` 提前失败。
-- 滚动升级：先运行 migration，再滚动部署新版本。混合版本期间旧节点获得 lease 时不递增 `generation`，旧节点 release 时还会**删除** lease row，之后的获得会让 generation 从 1 重新开始，正在运行的旧任务手里的 fence 可能再次匹配。因此依赖 fencing 之前：确认旧版本节点全部退出；停止并排空混合版本期间启动的 leased 任务，丢弃它们的 fence；之后只用重新获得的 fence 启动受保护任务（例如所有节点升级后整体重启一次 scheduler，或等一次正常的 lease 交接）。
+- 采用之前用自己的 migration 建过旧表 `runtime_leases` 的产品：旧 migration 改用 `aster_forge_db_migration::legacy` 的冻结 builder，追加一条导入 migration；租约是短期状态，推荐 `LegacyImport::runtime_leases().discard(manager)`。
+- `RuntimeLeaseDbStore` 在第一次操作（或 `verify_schema()`）时检查表和它读写的每一列，每个 store（含其 clone）成功后只检查一次；缺失时返回 `RuntimeLeaseStoreError::SchemaOutdated(SchemaGap)`，按名称指出缺失的表或列（`SchemaGap::Table` / `SchemaGap::Columns`），不提 migration 条目名。检查失败不缓存，运行 migration 后无需重启即可通过。产品可以在启动时调用 `verify_schema()` 提前失败。
+- 采用 `aster_forge_runtime_leases` 的版本要硬切换：旧实例使用旧表 `runtime_leases`，新实例迁移前必须全部停止，否则两边会各自选出 leader。
 
 运行时接入：
 
@@ -95,7 +95,7 @@ with_transaction(&writer_db, async |txn| {
 
 模块：`scheduled_task`
 
-`ScheduledTaskDbStore` 是 `aster_forge_tasks::ScheduledTaskStore` 的 SeaORM 实现，用来协调多实例服务里的固定周期任务。调度 DTO 和 runner trait 归 `aster_forge_tasks` 所有；这个 crate 只管理 `scheduled_tasks` 表、建表/index builder 和 SeaORM store，不替产品执行任务，也不替代产品自己的 `background_tasks` 表。
+`ScheduledTaskDbStore` 是 `aster_forge_tasks::ScheduledTaskStore` 的 SeaORM 实现，用来协调多实例服务里的固定周期任务。调度 DTO 和 runner trait 归 `aster_forge_tasks` 所有；这个 crate 只管理 `aster_forge_scheduled_tasks` 表的 schema 和 SeaORM store，不替产品执行任务，也不替代产品自己的 `background_tasks` 表。
 
 claim 生命周期有三个条件更新，全部以 task id + owner id + `last_claimed_at` 为 ownership 谓词：
 
@@ -106,7 +106,7 @@ claim 生命周期有三个条件更新，全部以 task id + owner id + `last_c
 表结构由 Forge 维护：
 
 ```text
-scheduled_tasks
+aster_forge_scheduled_tasks
   task_id           primary key, usually namespace:task_name
   namespace         product namespace
   task_name         stable task wire name
@@ -120,7 +120,7 @@ scheduled_tasks
   updated_at
 ```
 
-这张表的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `scheduled-task` feature，并在 Migrator 最后一行注册一次 `forge_migrations()`（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。其中的 `forge_m20261202_000100_scheduled_tasks` 在表缺失时用 `create_scheduled_tasks_table` 建表，并按名称补齐缺失的索引；已经用自己的 migration（同样的 builder 和索引名）建过表的产品保留那条 migration，Forge 条目只补缺失部分。产品 migration 不复制列定义，也不再调用这些 builder 建表；之后的列变更只以新的 Forge 条目交付。启动时用 `run_product_migrations` 或 `verify_forge_migrations_applied` 确认条目已应用。
+这张表（`aster_forge_scheduled_tasks`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `scheduled-task` feature，`ForgeMigrator` 的条目 `m20261202_000101_scheduled_tasks` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `scheduled_tasks` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
 
 运行时接入：
 
@@ -137,20 +137,20 @@ claim 语义：
 - claim 过期：其他 runtime 可以接管，适合进程崩溃恢复。
 - completion 要求 claim owner 和 claim timestamp 匹配，然后推进 `next_run_at` 并清理 claim。
 
-推荐配合 `background_tasks.dedupe_key` 使用。`scheduled_tasks` 解决“谁跑这一次计划触发”，`background_tasks.dedupe_key` 解决“这一次触发最多写一条历史/业务任务 row”。
+推荐配合 `background_tasks.dedupe_key` 使用。`aster_forge_scheduled_tasks` 解决“谁跑这一次计划触发”，`background_tasks.dedupe_key` 解决“这一次触发最多写一条历史/业务任务 row”。
 
 ## System Config
 
 模块：`system_config`
 
-`SystemConfigDbBinding` / `SystemConfigDbStore` 提供 Aster 产品通用的 `system_config` 表结构、唯一索引、SeaORM entity、默认值 seed/repair、`upsert_prevalidated`、delete、lock、cursor 查询和可见 custom config 查询。配置定义、normalizer、dependency validator、runtime snapshot 和 reload diff 仍然归 `aster_forge_config`；这个 crate 只负责数据库持久化边界。
+`SystemConfigDbBinding` / `SystemConfigDbStore` 提供 Aster 产品通用的 `aster_forge_system_config` 表结构、唯一索引、SeaORM entity、默认值 seed/repair、`upsert_prevalidated`、delete、lock、cursor 查询和可见 custom config 查询。配置定义、normalizer、dependency validator、runtime snapshot 和 reload diff 仍然归 `aster_forge_config`；这个 crate 只负责数据库持久化边界。
 
 binding、owned store 和 `system_config::upsert_prevalidated()` 都原样保存传入的 storage string，不执行结构校验、normalizer 或 dependency validator。注册表只用于记录元数据；调用方必须先完成逻辑值校验，然后执行必要的产品秘密编码。`SystemConfigUpsert::value` 可以是与明文逻辑类型不同的加密 envelope，不能在 DB 层再次执行明文 normalizer。`is_sensitive` 只控制展示和审计脱敏，不自动加密。`ensure_system_value_if_missing()` 接收原始 storage string，遵守同样的前置条件；`ensure_defaults()` 则从 registry 获取已经完整规范化的默认 seed。
 
 表结构由 Forge 维护：
 
 ```text
-system_config
+aster_forge_system_config
   id                 primary key
   key                stable config key, unique, varchar(128)
   value              storage string, list values are JSON text
@@ -166,7 +166,7 @@ system_config
   updated_by         optional actor user id
 ```
 
-这张表的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `system-config` feature，并在 Migrator 最后一行注册一次 `forge_migrations()`（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。其中的 `forge_m20261202_000103_system_config` 在表缺失时用 `create_system_config_table` 建表，并按名称补齐缺失的索引；已经用自己的 migration（同样的 builder 和索引名）建过表的产品保留那条 migration，Forge 条目只补缺失部分。产品 migration 不复制列定义，也不再调用这些 builder 建表；之后的列变更只以新的 Forge 条目交付。启动时用 `run_product_migrations` 或 `verify_forge_migrations_applied` 确认条目已应用。
+这张表（`aster_forge_system_config`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `system-config` feature，`ForgeMigrator` 的条目 `m20261202_000104_system_config` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `system_config` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
 
 运行时接入：
 
@@ -230,7 +230,7 @@ let runtime_config = aster_forge_config::SyncRuntimeConfig::<
 >::new();
 ```
 
-如果旧项目已经发布历史 migration，不要回改历史文件；后续新 migration 或新项目从 Forge builder 开始。
+如果旧项目已经发布历史 migration，不要回改历史文件的行为；它们改用 `aster_forge_db_migration::legacy` 的冻结 builder，数据由导入 migration 搬到 `aster_forge_system_config`。
 
 ### System config 错误边界
 
@@ -277,12 +277,12 @@ fn map_store_error(error: aster_forge_db::DbError) -> ProductError {
 
 模块：`audit_log`
 
-`AuditLogDbStore` 提供 Aster 产品通用的 audit log 表结构、索引 builder、基础写入、cursor 查询、统计和删除 helper。产品仍然负责 typed action enum、detail schema、权限、展示和统计口径。
+`AuditLogDbStore` 提供 Aster 产品通用的 audit log 表结构、基础写入、cursor 查询、统计和删除 helper。产品仍然负责 typed action enum、detail schema、权限、展示和统计口径。
 
 表结构由 Forge 维护：
 
 ```text
-audit_logs
+aster_forge_audit_logs
   id            primary key
   user_id       actor user id, system events use 0
   action        stable action wire value, varchar(64)
@@ -295,21 +295,21 @@ audit_logs
   created_at
 ```
 
-这张表的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `audit-log` feature，并在 Migrator 最后一行注册一次 `forge_migrations()`（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。其中的 `forge_m20261202_000102_audit_logs` 在表缺失时用 `create_audit_logs_table` 建表，并按名称补齐缺失的索引；已经用自己的 migration（同样的 builder 和索引名）建过表的产品保留那条 migration，Forge 条目只补缺失部分。产品 migration 不复制列定义，也不再调用这些 builder 建表；之后的列变更只以新的 Forge 条目交付。启动时用 `run_product_migrations` 或 `verify_forge_migrations_applied` 确认条目已应用。
+这张表（`aster_forge_audit_logs`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `audit-log` feature，`ForgeMigrator` 的条目 `m20261202_000103_audit_logs` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `audit_logs` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
 
-base indexes 覆盖普通时间、action、user 查询：
+索引（全部由 Forge 条目创建）。时间、action、user 查询：
 
-- `idx_audit_logs_created_at`
-- `idx_audit_logs_action`
-- `idx_audit_logs_user_id`
+- `idx_aster_forge_audit_logs_created_at`
+- `idx_aster_forge_audit_logs_action`
+- `idx_aster_forge_audit_logs_user_id`
 
-query indexes 覆盖 Aster 管理后台常见 cursor/aggregation 查询：
+Aster 管理后台常见 cursor/aggregation 查询：
 
-- `idx_audit_logs_action_created_user`
-- `idx_audit_logs_created_id`
-- `idx_audit_logs_user_created_id`
-- `idx_audit_logs_action_created_id`
-- `idx_audit_logs_entity_type_created_id`
+- `idx_aster_forge_audit_logs_action_created_user`
+- `idx_aster_forge_audit_logs_created_id`
+- `idx_aster_forge_audit_logs_user_created_id`
+- `idx_aster_forge_audit_logs_action_created_id`
+- `idx_aster_forge_audit_logs_entity_type_created_id`
 
 `drop_index_if_exists` 接受任意 SeaORM `ConnectionTrait`。migration 传入 `manager.get_connection()` 即可；SQLite/PostgreSQL 使用原生 `IF EXISTS`，MySQL 由 Forge 查询 `information_schema.statistics` 后再执行 `DROP INDEX ... ON ...`，产品不需要复制数据库 metadata 查询。MySQL 索引随业务表或字段改名时，使用幂等的 `rename_mysql_index_if_exists`；它只在源索引存在且目标索引不存在时执行重命名。
 
@@ -378,13 +378,13 @@ store 负责：
 模块：`mail_outbox`
 
 `MailOutboxDbStore` 提供 Aster 产品通用的 mail outbox 持久化状态机。`aster_forge_mail`
-拥有 `MailOutboxStatus`、`MailTemplateCode` 和 `StoredMailPayload`；这个 crate 拥有表结构、
-索引 builder 和 SeaORM store。产品仍然负责模板 payload enum、模板渲染、发信审计和业务上下文。
+拥有 `MailOutboxStatus`、`MailTemplateCode` 和 `StoredMailPayload`；这个 crate 拥有表结构
+和 SeaORM store。产品仍然负责模板 payload enum、模板渲染、发信审计和业务上下文。
 
 表结构由 Forge 维护：
 
 ```text
-mail_outbox
+aster_forge_mail_outbox
   id                     primary key
   template_code          shared Aster template code, varchar(64)
   to_address             recipient address
@@ -400,11 +400,11 @@ mail_outbox
   updated_at
 ```
 
-这张表的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `mail-outbox` feature，并在 Migrator 最后一行注册一次 `forge_migrations()`（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。其中的 `forge_m20261202_000101_mail_outbox` 在表缺失时用 `create_mail_outbox_table` 建表，并按名称补齐缺失的索引；已经用自己的 migration（同样的 builder 和索引名）建过表的产品保留那条 migration，Forge 条目只补缺失部分。产品 migration 不复制列定义，也不再调用这些 builder 建表；之后的列变更只以新的 Forge 条目交付。启动时用 `run_product_migrations` 或 `verify_forge_migrations_applied` 确认条目已应用。
+这张表（`aster_forge_mail_outbox`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `mail-outbox` feature，`ForgeMigrator` 的条目 `m20261202_000102_mail_outbox` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `mail_outbox` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
 
 `template_code` 当前按 64 字节建列。这个长度刻意比现有最长的
 `external_auth_email_verification` 更宽，避免新增共享模板名时为了一个 code 再做产品迁移。
-已经存在的产品库如果历史上建成 32 字节，应在注册 `forge_migrations()` 之前用已有的产品迁移放宽到 64（AsterDrive 和 AsterYggdrasil 已完成），不要修改历史迁移文件。
+已经存在的产品库如果历史上建成 32 字节，应在导入之前用已有的产品迁移放宽到 64（AsterDrive 和 AsterYggdrasil 已完成），不要修改历史迁移文件。
 
 运行时接入：
 
@@ -430,7 +430,7 @@ store 负责：
 - `on_failed(context, attempt_count, error_message)`：永久失败后的产品审计。
 
 不要在产品侧重复写 claim/retry/sent/failed 状态机。只有当产品没有使用 Forge 的
-`mail_outbox` 表时，才需要直接接入 `aster_forge_mail::dispatch_mail_outbox(...)`。
+`aster_forge_mail_outbox` 表时，才需要直接接入 `aster_forge_mail::dispatch_mail_outbox(...)`。
 
 ## Cargo 接入
 

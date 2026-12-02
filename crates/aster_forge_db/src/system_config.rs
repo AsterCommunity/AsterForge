@@ -14,12 +14,9 @@
 
 use chrono::{DateTime, Utc};
 use sea_orm::entity::prelude::*;
-use sea_orm::sea_query::{
-    Alias, ColumnDef, Index, IndexCreateStatement, Table, TableCreateStatement, TableDropStatement,
-};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DatabaseConnection,
-    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, TryInsertResult,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait,
+    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, TryInsertResult,
 };
 
 use crate::lock::LockingSelect;
@@ -29,234 +26,42 @@ use aster_forge_config::{
     ConfigVisibility, RuntimeConfigRecord, present_config_value,
 };
 
-/// Shared system configuration table name.
-pub const SYSTEM_CONFIG_TABLE: &str = "system_config";
-/// Stable row id column.
-pub const SYSTEM_CONFIG_ID_COLUMN: &str = "id";
-/// Stable configuration key column.
-pub const SYSTEM_CONFIG_KEY_COLUMN: &str = "key";
-/// Storage value column.
-pub const SYSTEM_CONFIG_VALUE_COLUMN: &str = "value";
-/// Storage value type column.
-pub const SYSTEM_CONFIG_VALUE_TYPE_COLUMN: &str = "value_type";
-/// Restart-required marker column.
-pub const SYSTEM_CONFIG_REQUIRES_RESTART_COLUMN: &str = "requires_restart";
-/// Sensitive-value marker column.
-pub const SYSTEM_CONFIG_IS_SENSITIVE_COLUMN: &str = "is_sensitive";
-/// System/custom source column.
-pub const SYSTEM_CONFIG_SOURCE_COLUMN: &str = "source";
-/// Consumer visibility column.
-pub const SYSTEM_CONFIG_VISIBILITY_COLUMN: &str = "visibility";
-/// Optional product namespace column.
-pub const SYSTEM_CONFIG_NAMESPACE_COLUMN: &str = "namespace";
-/// Product category column.
-pub const SYSTEM_CONFIG_CATEGORY_COLUMN: &str = "category";
-/// Product description column.
-pub const SYSTEM_CONFIG_DESCRIPTION_COLUMN: &str = "description";
-/// Last update timestamp column.
-pub const SYSTEM_CONFIG_UPDATED_AT_COLUMN: &str = "updated_at";
-/// Optional actor user id column.
-pub const SYSTEM_CONFIG_UPDATED_BY_COLUMN: &str = "updated_by";
-/// Unique index name for configuration keys.
-pub const SYSTEM_CONFIG_KEY_UNIQUE_INDEX: &str = "idx_system_config_key_unique";
-
-/// Name of the Forge migration that creates `system_config` and its indexes when they are missing.
-///
-/// Shipped in `aster_forge_db_migration::forge_migrations()` (its `system-config` feature); the name is a
-/// persistent contract recorded in each product's migration history.
-pub const FORGE_SYSTEM_CONFIG_MIGRATION: &str = "forge_m20261202_000103_system_config";
-
-/// Builds the shared `system_config` table creation statement.
-#[must_use]
-pub fn create_system_config_table(backend: DatabaseBackend) -> TableCreateStatement {
-    Table::create()
-        .table(system_config_table())
-        .if_not_exists()
-        .col(
-            ColumnDef::new(system_config_id())
-                .big_integer()
-                .not_null()
-                .auto_increment()
-                .primary_key(),
-        )
-        .col(
-            ColumnDef::new(system_config_key())
-                .string_len(128)
-                .not_null(),
-        )
-        .col(ColumnDef::new(system_config_value()).text().not_null())
-        .col(
-            ColumnDef::new(system_config_value_type())
-                .string_len(32)
-                .not_null()
-                .default(ConfigValueType::String.as_str()),
-        )
-        .col(
-            ColumnDef::new(system_config_requires_restart())
-                .boolean()
-                .not_null()
-                .default(false),
-        )
-        .col(
-            ColumnDef::new(system_config_is_sensitive())
-                .boolean()
-                .not_null()
-                .default(false),
-        )
-        .col(
-            ColumnDef::new(system_config_source())
-                .string_len(16)
-                .not_null()
-                .default(ConfigSource::System.as_str()),
-        )
-        .col(
-            ColumnDef::new(system_config_visibility())
-                .string_len(16)
-                .not_null()
-                .default(ConfigVisibility::Private.as_str()),
-        )
-        .col(
-            ColumnDef::new(system_config_namespace())
-                .string_len(64)
-                .not_null()
-                .default(""),
-        )
-        .col(
-            ColumnDef::new(system_config_category())
-                .string_len(64)
-                .not_null(),
-        )
-        .col(
-            ColumnDef::new(system_config_description())
-                .string_len(512)
-                .not_null(),
-        )
-        .col(utc_datetime_column(backend, system_config_updated_at()).not_null())
-        .col(
-            ColumnDef::new(system_config_updated_by())
-                .big_integer()
-                .null(),
-        )
-        .to_owned()
-}
-
-/// Builds the shared `system_config` table drop statement.
-#[must_use]
-pub fn drop_system_config_table() -> TableDropStatement {
-    Table::drop()
-        .table(system_config_table())
-        .if_exists()
-        .to_owned()
-}
-
-/// Builds the unique index for stable configuration keys.
-#[must_use]
-pub fn create_system_config_key_unique_index() -> IndexCreateStatement {
-    Index::create()
-        .name(SYSTEM_CONFIG_KEY_UNIQUE_INDEX)
-        .table(system_config_table())
-        .col(system_config_key())
-        .unique()
-        .if_not_exists()
-        .to_owned()
-}
-
-fn system_config_table() -> Alias {
-    Alias::new(SYSTEM_CONFIG_TABLE)
-}
-
-fn system_config_id() -> Alias {
-    Alias::new(SYSTEM_CONFIG_ID_COLUMN)
-}
-
-fn system_config_key() -> Alias {
-    Alias::new(SYSTEM_CONFIG_KEY_COLUMN)
-}
-
-fn system_config_value() -> Alias {
-    Alias::new(SYSTEM_CONFIG_VALUE_COLUMN)
-}
-
-fn system_config_value_type() -> Alias {
-    Alias::new(SYSTEM_CONFIG_VALUE_TYPE_COLUMN)
-}
-
-fn system_config_requires_restart() -> Alias {
-    Alias::new(SYSTEM_CONFIG_REQUIRES_RESTART_COLUMN)
-}
-
-fn system_config_is_sensitive() -> Alias {
-    Alias::new(SYSTEM_CONFIG_IS_SENSITIVE_COLUMN)
-}
-
-fn system_config_source() -> Alias {
-    Alias::new(SYSTEM_CONFIG_SOURCE_COLUMN)
-}
-
-fn system_config_visibility() -> Alias {
-    Alias::new(SYSTEM_CONFIG_VISIBILITY_COLUMN)
-}
-
-fn system_config_namespace() -> Alias {
-    Alias::new(SYSTEM_CONFIG_NAMESPACE_COLUMN)
-}
-
-fn system_config_category() -> Alias {
-    Alias::new(SYSTEM_CONFIG_CATEGORY_COLUMN)
-}
-
-fn system_config_description() -> Alias {
-    Alias::new(SYSTEM_CONFIG_DESCRIPTION_COLUMN)
-}
-
-fn system_config_updated_at() -> Alias {
-    Alias::new(SYSTEM_CONFIG_UPDATED_AT_COLUMN)
-}
-
-fn system_config_updated_by() -> Alias {
-    Alias::new(SYSTEM_CONFIG_UPDATED_BY_COLUMN)
-}
-
-fn utc_datetime_column(backend: DatabaseBackend, column: Alias) -> ColumnDef {
-    let mut definition = ColumnDef::new(column);
-    match backend {
-        DatabaseBackend::MySql => {
-            definition.custom(Alias::new("datetime(6)"));
-        }
-        _ => {
-            definition.timestamp_with_time_zone();
-        }
-    }
-    definition
-}
-
 /// Runtime system configuration `SeaORM` model.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-#[sea_orm(table_name = "system_config")]
+#[sea_orm(table_name = "aster_forge_system_config")]
 pub struct Model {
     /// Stable row id.
     #[sea_orm(primary_key)]
     pub id: i64,
     /// Stable configuration key.
-    #[sea_orm(unique)]
+    #[sea_orm(unique, column_type = "String(StringLen::N(128))")]
     pub key: String,
     /// Storage value. List-like values are JSON strings.
+    #[sea_orm(column_type = "Text")]
     pub value: String,
     /// Storage value type.
+    #[sea_orm(column_type = "String(StringLen::N(32))", default_value = "string")]
     pub value_type: ConfigValueType,
     /// Whether changes require process restart to take effect.
+    #[sea_orm(default_value = false)]
     pub requires_restart: bool,
     /// Whether APIs and audit logs should redact this value.
+    #[sea_orm(default_value = false)]
     pub is_sensitive: bool,
     /// System-defined or custom user-defined source.
+    #[sea_orm(column_type = "String(StringLen::N(16))", default_value = "system")]
     pub source: ConfigSource,
     /// Consumer visibility.
+    #[sea_orm(column_type = "String(StringLen::N(16))", default_value = "private")]
     pub visibility: ConfigVisibility,
     /// Optional product namespace. Existing Aster services use an empty namespace.
+    #[sea_orm(column_type = "String(StringLen::N(64))", default_value = "")]
     pub namespace: String,
     /// Product category for UI grouping.
+    #[sea_orm(column_type = "String(StringLen::N(64))")]
     pub category: String,
     /// Product description for admin UIs.
+    #[sea_orm(column_type = "String(StringLen::N(512))")]
     pub description: String,
     /// Last update timestamp.
     pub updated_at: DateTimeUtc,
@@ -1136,8 +941,7 @@ fn build_custom_active_model(
 mod tests {
     use super::{
         ActiveModel, Column, Entity, Model, SystemConfigDbBinding, SystemConfigDbStore,
-        SystemConfigUpsert, create_system_config_key_unique_index, create_system_config_table,
-        present_system_config,
+        SystemConfigUpsert, present_system_config,
     };
     use crate::{DbError, SystemConfigError};
     use aster_forge_config::{
@@ -1145,7 +949,7 @@ mod tests {
         ConfigVisibility, config_value_audit_string,
     };
     use chrono::Utc;
-    use sea_orm::sea_query::{MysqlQueryBuilder, PostgresQueryBuilder, SqliteQueryBuilder};
+    use sea_orm::sea_query::SqliteQueryBuilder;
     use sea_orm::{
         ActiveModelTrait, ColumnTrait, ConnectionTrait, Database, DatabaseBackend, EntityTrait,
         PaginatorTrait, QueryFilter, Set,
@@ -1202,13 +1006,7 @@ mod tests {
         let db = Database::connect("sqlite::memory:")
             .await
             .expect("sqlite memory database should connect");
-        let backend = db.get_database_backend();
-        db.execute(&create_system_config_table(backend))
-            .await
-            .expect("system_config table builder should execute");
-        db.execute(&create_system_config_key_unique_index())
-            .await
-            .expect("system_config key index builder should execute");
+        crate::schema::create_test_table(&db, Entity, &[]).await;
         SystemConfigDbStore::new(db, &REGISTRY, DEPRECATED)
     }
 
@@ -1216,47 +1014,14 @@ mod tests {
         let db = Database::connect("sqlite::memory:")
             .await
             .expect("sqlite memory database should connect");
-        let backend = db.get_database_backend();
-        db.execute(&create_system_config_table(backend))
-            .await
-            .expect("system_config table builder should execute");
-        db.execute(&create_system_config_key_unique_index())
-            .await
-            .expect("system_config key index builder should execute");
+        crate::schema::create_test_table(&db, Entity, &[]).await;
         db
     }
 
-    fn create_table_sql(backend: DatabaseBackend) -> String {
-        let table = create_system_config_table(backend);
-        match backend {
-            DatabaseBackend::MySql => table.to_string(MysqlQueryBuilder),
-            DatabaseBackend::Postgres => table.to_string(PostgresQueryBuilder),
-            DatabaseBackend::Sqlite => table.to_string(SqliteQueryBuilder),
-            _ => unreachable!("unsupported backend in system config table test"),
-        }
-    }
-
     #[test]
-    fn create_system_config_table_uses_stable_shape() {
-        let sqlite_sql = create_table_sql(DatabaseBackend::Sqlite);
-        assert!(sqlite_sql.contains("CREATE TABLE IF NOT EXISTS \"system_config\""));
-        assert!(sqlite_sql.contains("\"key\" varchar(128) NOT NULL"));
-        assert!(sqlite_sql.contains("\"value_type\" varchar(32) NOT NULL DEFAULT 'string'"));
-        assert!(sqlite_sql.contains("\"source\" varchar(16) NOT NULL DEFAULT 'system'"));
-        assert!(sqlite_sql.contains("\"visibility\" varchar(16) NOT NULL DEFAULT 'private'"));
-        assert!(sqlite_sql.contains("\"category\" varchar(64) NOT NULL"));
-        assert!(sqlite_sql.contains("\"description\" varchar(512) NOT NULL"));
-        assert!(sqlite_sql.contains("\"updated_at\" timestamp_with_timezone_text NOT NULL"));
-
-        let key_index = create_system_config_key_unique_index().to_string(SqliteQueryBuilder);
-        assert!(key_index.contains("idx_system_config_key_unique"));
-        assert!(key_index.contains("\"key\""));
-
-        let mysql_sql = create_table_sql(DatabaseBackend::MySql);
-        assert!(mysql_sql.contains("`updated_at` datetime(6) NOT NULL"));
-
-        let postgres_sql = create_table_sql(DatabaseBackend::Postgres);
-        assert!(postgres_sql.contains("\"updated_at\" timestamp with time zone NOT NULL"));
+    fn the_entity_uses_the_schema_names() {
+        use crate::schema::system_config as names;
+        crate::schema::assert_entity_names(Entity, names::TABLE, names::COLUMNS);
     }
 
     #[tokio::test]
@@ -1674,7 +1439,8 @@ mod tests {
     #[tokio::test]
     async fn ensure_defaults_rejects_collation_alias_before_repairing_metadata() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        let sql = create_system_config_table(DatabaseBackend::Sqlite)
+        let sql = sea_orm::Schema::new(DatabaseBackend::Sqlite)
+            .create_table_from_entity(Entity)
             .to_string(SqliteQueryBuilder)
             .replace(
                 "\"key\" varchar(128)",
@@ -1682,7 +1448,7 @@ mod tests {
             );
         db.execute_unprepared(&sql).await.unwrap();
         db.execute_unprepared(
-            "CREATE UNIQUE INDEX config_key_nocase ON system_config (key COLLATE NOCASE)",
+            "CREATE UNIQUE INDEX config_key_nocase ON aster_forge_system_config (key COLLATE NOCASE)",
         )
         .await
         .unwrap();
@@ -1723,7 +1489,8 @@ mod tests {
     #[tokio::test]
     async fn case_insensitive_database_alias_cannot_override_system_visibility() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        let sql = create_system_config_table(DatabaseBackend::Sqlite)
+        let sql = sea_orm::Schema::new(DatabaseBackend::Sqlite)
+            .create_table_from_entity(Entity)
             .to_string(sea_orm::sea_query::SqliteQueryBuilder)
             .replace(
                 "\"key\" varchar(128)",
@@ -1732,7 +1499,7 @@ mod tests {
         // SQLite lets an existing unique index define the same case-insensitive equality as MySQL.
         db.execute_unprepared(&sql).await.unwrap();
         db.execute_unprepared(
-            "CREATE UNIQUE INDEX config_key_nocase ON system_config (key COLLATE NOCASE)",
+            "CREATE UNIQUE INDEX config_key_nocase ON aster_forge_system_config (key COLLATE NOCASE)",
         )
         .await
         .unwrap();
@@ -1792,7 +1559,8 @@ mod tests {
 
     async fn sqlite_nocase_db() -> sea_orm::DatabaseConnection {
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        let sql = create_system_config_table(DatabaseBackend::Sqlite)
+        let sql = sea_orm::Schema::new(DatabaseBackend::Sqlite)
+            .create_table_from_entity(Entity)
             .to_string(SqliteQueryBuilder)
             .replace(
                 "\"key\" varchar(128)",
@@ -1800,7 +1568,7 @@ mod tests {
             );
         db.execute_unprepared(&sql).await.unwrap();
         db.execute_unprepared(
-            "CREATE UNIQUE INDEX config_key_nocase ON system_config (key COLLATE NOCASE)",
+            "CREATE UNIQUE INDEX config_key_nocase ON aster_forge_system_config (key COLLATE NOCASE)",
         )
         .await
         .unwrap();
@@ -1936,7 +1704,7 @@ mod tests {
         let db = sqlite_db_from_builders().await;
         // The insert is silently dropped, so the store sees a conflict but no row to update.
         db.execute_unprepared(
-            "CREATE TRIGGER ignore_insert BEFORE INSERT ON system_config \
+            "CREATE TRIGGER ignore_insert BEFORE INSERT ON aster_forge_system_config \
              BEGIN SELECT RAISE(IGNORE); END",
         )
         .await
@@ -1960,8 +1728,8 @@ mod tests {
         }
         // Moves the row away after the store's update, so the final read-back finds no row.
         db.execute_unprepared(
-            "CREATE TRIGGER move_after_update AFTER UPDATE OF value ON system_config \
-             BEGIN UPDATE system_config SET key = key || '-moved' WHERE id = NEW.id; END",
+            "CREATE TRIGGER move_after_update AFTER UPDATE OF value ON aster_forge_system_config \
+             BEGIN UPDATE aster_forge_system_config SET key = key || '-moved' WHERE id = NEW.id; END",
         )
         .await
         .unwrap();
@@ -2016,7 +1784,7 @@ mod tests {
         let store = sqlite_store().await;
         store
             .db
-            .execute_unprepared("DROP TABLE system_config")
+            .execute_unprepared("DROP TABLE aster_forge_system_config")
             .await
             .unwrap();
 

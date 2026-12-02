@@ -51,16 +51,20 @@ static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
 ]);
 static BINDING: SystemConfigDbBinding = SystemConfigDbBinding::new(&REGISTRY, &[]);
 
-async fn database() -> DatabaseConnection {
-    let db = Database::connect("sqlite::memory:").await.unwrap();
-    db.execute(&system_config::create_system_config_table(
-        db.get_database_backend(),
-    ))
+/// The table as its entity declares it (unique `key` included); the migration DDL is tested in
+/// `aster_forge_db_migration`.
+async fn create_table(db: &DatabaseConnection) {
+    db.execute(
+        &sea_orm::Schema::new(db.get_database_backend())
+            .create_table_from_entity(system_config::Entity),
+    )
     .await
     .unwrap();
-    db.execute(&system_config::create_system_config_key_unique_index())
-        .await
-        .unwrap();
+}
+
+async fn database() -> DatabaseConnection {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    create_table(&db).await;
     db.execute_unprepared("PRAGMA foreign_keys = ON")
         .await
         .unwrap();
@@ -403,7 +407,7 @@ async fn encoding_audit_and_commit_failures_do_not_escape_the_transaction_bounda
 async fn write_failure_preserves_existing_row_and_runtime() {
     let db = database().await;
     let runtime = seeded_runtime(&db).await;
-    db.execute_unprepared("CREATE TRIGGER reject_write BEFORE UPDATE ON system_config BEGIN SELECT RAISE(ABORT, 'write rejected'); END").await.unwrap();
+    db.execute_unprepared("CREATE TRIGGER reject_write BEFORE UPDATE ON aster_forge_system_config BEGIN SELECT RAISE(ABORT, 'write rejected'); END").await.unwrap();
     let notifier = InMemoryConfigNotifier::default();
     let mut subscription = notifier.subscribe().await.unwrap();
     let before = runtime.snapshot();
@@ -597,14 +601,7 @@ async fn binding_and_free_function_support_rollback_for_inserts_and_updates() {
 
 #[cfg(feature = "database-container-tests")]
 async fn real_backend_write_contract(db: &DatabaseConnection) {
-    db.execute(&system_config::create_system_config_table(
-        db.get_database_backend(),
-    ))
-    .await
-    .unwrap();
-    db.execute(&system_config::create_system_config_key_unique_index())
-        .await
-        .unwrap();
+    create_table(db).await;
     let lookup = |key: &str| (key == "enabled").then(|| "true".to_string());
     for writer in [Writer::Binding, Writer::Store, Writer::FreeFunction] {
         for input in ["1", "060"] {
@@ -685,20 +682,13 @@ async fn mysql_default_seeding_rejects_collation_alias_without_changing_the_row(
     let db = Database::connect(container.database_url(&name))
         .await
         .unwrap();
-    db.execute(&system_config::create_system_config_table(
-        db.get_database_backend(),
-    ))
-    .await
-    .unwrap();
+    create_table(&db).await;
     db.execute_unprepared(
-        "ALTER TABLE system_config MODIFY COLUMN `key` VARCHAR(128)
+        "ALTER TABLE aster_forge_system_config MODIFY COLUMN `key` VARCHAR(128)
          CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL",
     )
     .await
     .unwrap();
-    db.execute(&system_config::create_system_config_key_unique_index())
-        .await
-        .unwrap();
     let original = system_config::upsert_prevalidated(
         &db,
         &ALIAS_REGISTRY,

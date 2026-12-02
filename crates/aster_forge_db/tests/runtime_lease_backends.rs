@@ -43,7 +43,7 @@ async fn pool(url: &str) -> DatabaseConnection {
     .expect("test database should connect")
 }
 
-/// Creates the current `runtime_leases` shape plus a table for guarded writes.
+/// Creates the current `aster_forge_runtime_leases` shape plus a table for guarded writes.
 async fn migrate(db: &DatabaseConnection) {
     // The current shape; the migration path itself is covered by
     // aster_forge_db_migration's container tests.
@@ -56,7 +56,7 @@ async fn migrate(db: &DatabaseConnection) {
 }
 
 async fn reset(db: &DatabaseConnection) {
-    db.execute_unprepared("DELETE FROM runtime_leases")
+    db.execute_unprepared("DELETE FROM aster_forge_runtime_leases")
         .await
         .expect("clear leases");
     db.execute_unprepared("DELETE FROM guarded_writes")
@@ -332,7 +332,7 @@ async fn assert_generations_unique_and_stored(db: &DatabaseConnection, mut winne
     let stored = db
         .query_one_raw(Statement::from_string(
             db.get_database_backend(),
-            format!("SELECT generation FROM runtime_leases WHERE lease_id = '{LEASE}'"),
+            format!("SELECT generation FROM aster_forge_runtime_leases WHERE lease_id = '{LEASE}'"),
         ))
         .await
         .expect("generation query")
@@ -342,7 +342,7 @@ async fn assert_generations_unique_and_stored(db: &DatabaseConnection, mut winne
     assert_eq!(Some(&stored), winners.last());
 }
 
-/// The schema check resolves `runtime_leases` through the connection's
+/// The schema check resolves `aster_forge_runtime_leases` through the connection's
 /// `search_path`, the same way the unqualified lease SQL does.
 async fn assert_schema_check_follows_search_path(db: &DatabaseConnection, url: &str) {
     let set_search_path = |path: &str| {
@@ -388,10 +388,9 @@ async fn assert_schema_check_follows_search_path(db: &DatabaseConnection, url: &
         .expect_err("table not resolvable");
     assert!(matches!(
         missing,
-        RuntimeLeaseStoreError::SchemaOutdated {
-            missing: "table `runtime_leases`",
-            ..
-        }
+        RuntimeLeaseStoreError::SchemaOutdated(aster_forge_db::SchemaGap::Table(
+            "aster_forge_runtime_leases"
+        ))
     ));
     app_only.close().await.expect("close");
     db.execute_unprepared(
@@ -466,7 +465,9 @@ async fn assert_takeover_and_renewal_exclude_each_other(db: &DatabaseConnection)
         let stored = db
             .query_one_raw(Statement::from_string(
                 db.get_database_backend(),
-                format!("SELECT generation FROM runtime_leases WHERE lease_id = '{LEASE}'"),
+                format!(
+                    "SELECT generation FROM aster_forge_runtime_leases WHERE lease_id = '{LEASE}'"
+                ),
             ))
             .await
             .expect("generation query")
