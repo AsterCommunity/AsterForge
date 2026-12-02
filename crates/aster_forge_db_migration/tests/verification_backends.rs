@@ -465,6 +465,126 @@ async fn assert_identity_links_are_exclusive(db: &DatabaseConnection) {
     }
 }
 
+/// A product's legacy providers and identities tables, with three identities
+/// whose subjects differ only in case or accents.
+async fn create_legacy_identity_tables(db: &DatabaseConnection) {
+    use sea_orm_migration::sea_orm::DatabaseBackend;
+
+    let backend = db.get_database_backend();
+    let (timestamp, text) = match backend {
+        DatabaseBackend::MySql => ("TIMESTAMP(6)", "VARCHAR(255)"),
+        _ => ("TIMESTAMPTZ", "VARCHAR(255)"),
+    };
+    db.execute_unprepared(&format!(
+        "CREATE TABLE external_auth_providers (id BIGINT PRIMARY KEY, {key} {text} NOT NULL)",
+        key = if backend == DatabaseBackend::MySql {
+            "`key`"
+        } else {
+            "\"key\""
+        },
+    ))
+    .await
+    .unwrap();
+    db.execute_unprepared(&format!(
+        "CREATE TABLE external_auth_identities (id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL, \
+         provider_id BIGINT NOT NULL, identity_namespace {text} NOT NULL, \
+         subject {text} NOT NULL, email_snapshot {text}, display_name_snapshot {text}, \
+         created_at {timestamp} NOT NULL, updated_at {timestamp} NOT NULL, \
+         last_login_at {timestamp})"
+    ))
+    .await
+    .unwrap();
+    db.execute_unprepared(&format!(
+        "INSERT INTO external_auth_providers (id, {key}) VALUES (1, 'github'), (2, 'oidc')",
+        key = if backend == DatabaseBackend::MySql {
+            "`key`"
+        } else {
+            "\"key\""
+        },
+    ))
+    .await
+    .unwrap();
+    for (id, user, provider, subject) in [(1, 20, 1, "Abc"), (2, 21, 1, "abc"), (3, 22, 2, "abç")]
+    {
+        db.execute_unprepared(&format!(
+            "INSERT INTO external_auth_identities (id, user_id, provider_id, \
+             identity_namespace, subject, email_snapshot, display_name_snapshot, created_at, \
+             updated_at, last_login_at) VALUES ({id}, {user}, {provider}, \
+             'https://legacy.example', '{subject}', NULL, NULL, '2026-01-02 03:04:05.123456', \
+             '2026-01-03 03:04:05', NULL)"
+        ))
+        .await
+        .unwrap();
+    }
+}
+
+/// The legacy identity import on the real drivers: provider keys come from the
+/// providers table, subjects differing only in case or accents stay distinct
+/// identities, and on `PostgreSQL` a quoted column differing from an expected
+/// one only in case is refused before anything is copied.
+async fn assert_legacy_identities_import(db: &DatabaseConnection) {
+    use aster_forge_db::external_auth::{AccountKey, ExternalAuthFlowStore};
+    use aster_forge_db_migration::legacy::{
+        LegacyIdentityImport, LegacyImportError, LegacyImportOutcome,
+    };
+    use sea_orm_migration::SchemaManager;
+    use sea_orm_migration::sea_orm::DatabaseBackend;
+
+    let backend = db.get_database_backend();
+    create_legacy_identity_tables(db).await;
+    let manager = SchemaManager::new(db);
+
+    if backend == DatabaseBackend::Postgres {
+        db.execute_unprepared(
+            "ALTER TABLE external_auth_identities ADD COLUMN \"SUBJECT\" VARCHAR(255)",
+        )
+        .await
+        .unwrap();
+        match LegacyIdentityImport::new().run(&manager).await {
+            Err(LegacyImportError::ShapeMismatch { unexpected, .. }) => {
+                assert_eq!(unexpected, ["SUBJECT"]);
+            }
+            other => panic!("case-variant column: {other:?}"),
+        }
+        assert!(manager.has_table("external_auth_identities").await.unwrap());
+        db.execute_unprepared("ALTER TABLE external_auth_identities DROP COLUMN \"SUBJECT\"")
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(
+        LegacyIdentityImport::new().run(&manager).await.unwrap(),
+        LegacyImportOutcome::Imported {
+            inserted: 3,
+            already_present: 0
+        }
+    );
+    assert!(!manager.has_table("external_auth_identities").await.unwrap());
+    assert!(manager.has_table("external_auth_providers").await.unwrap());
+    let store = ExternalAuthFlowStore::new();
+    for (account, subject, provider) in [
+        ("20", "Abc", "github"),
+        ("21", "abc", "github"),
+        ("22", "abç", "oidc"),
+    ] {
+        let found = store
+            .find_identity(db, "https://legacy.example", subject)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            found.account,
+            AccountKey::new(account).unwrap(),
+            "{subject}"
+        );
+        assert_eq!(found.subject, subject);
+        assert_eq!(found.provider_key, provider, "{subject}");
+    }
+    db.execute_unprepared("DROP TABLE external_auth_providers")
+        .await
+        .unwrap();
+}
+
 /// Concurrent callbacks of one sign-in, each in its own transaction: exactly
 /// one consumes the login flow.
 async fn assert_concurrent_callbacks_consume_a_login_flow_once(db: &DatabaseConnection) {
@@ -532,6 +652,7 @@ async fn run_all(db: &DatabaseConnection) {
     assert_old_snapshots_see_committed_cooldowns(db).await;
     assert_identity_links_are_exclusive(db).await;
     assert_concurrent_callbacks_consume_a_login_flow_once(db).await;
+    assert_legacy_identities_import(db).await;
 }
 
 #[tokio::test]

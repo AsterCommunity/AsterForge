@@ -463,19 +463,7 @@ impl LegacyImport {
         db: &C,
         backend: DatabaseBackend,
     ) -> Result<Vec<&'static str>, LegacyImportError> {
-        // `PostgreSQL` keeps quoted names case-sensitive: `"ACTION"` next to `action` is another
-        // column, which must count as unexpected. `MySQL` and `SQLite` compare names without case.
-        let present: BTreeSet<String> = table_columns(db, backend, &self.legacy_table)
-            .await?
-            .into_iter()
-            .map(|column| {
-                if backend == DatabaseBackend::Postgres {
-                    column
-                } else {
-                    column.to_ascii_lowercase()
-                }
-            })
-            .collect();
+        let present = table_columns(db, backend, &self.legacy_table).await?;
         let known: BTreeSet<&str> = self
             .columns
             .iter()
@@ -649,12 +637,15 @@ async fn execute<C: ConnectionTrait>(
         .await
 }
 
-/// The column names of `table` in the connection's current schema or database.
+/// The column names of `table` in the connection's current schema or database, as the backend
+/// compares them. `PostgreSQL` keeps quoted names case-sensitive: `"ACTION"` next to `action` is
+/// another column, which a shape check must count as unexpected. `MySQL` and `SQLite` compare
+/// names without case, so theirs come back lower-cased.
 pub(super) async fn table_columns<C: ConnectionTrait>(
     db: &C,
     backend: DatabaseBackend,
     table: &str,
-) -> Result<Vec<String>, DbErr> {
+) -> Result<BTreeSet<String>, DbErr> {
     let sql = match backend {
         DatabaseBackend::Postgres => {
             "SELECT column_name::text FROM information_schema.columns \
@@ -670,7 +661,14 @@ pub(super) async fn table_columns<C: ConnectionTrait>(
     db.query_all_raw(crate::forge::statement(backend, sql, values))
         .await?
         .iter()
-        .map(|row| row.try_get_by_index::<String>(0))
+        .map(|row| {
+            let column = row.try_get_by_index::<String>(0)?;
+            Ok(if backend == DatabaseBackend::Postgres {
+                column
+            } else {
+                column.to_ascii_lowercase()
+            })
+        })
         .collect()
 }
 

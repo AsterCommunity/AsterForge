@@ -279,12 +279,7 @@ impl LegacyIdentityImport {
         db: &C,
         backend: DatabaseBackend,
     ) -> Result<(), LegacyImportError> {
-        let present: BTreeSet<String> =
-            super::import::table_columns(db, backend, &self.legacy_table)
-                .await?
-                .into_iter()
-                .map(|column| column.to_ascii_lowercase())
-                .collect();
+        let present = super::import::table_columns(db, backend, &self.legacy_table).await?;
         let missing: Vec<String> = IDENTITY_COLUMNS
             .iter()
             .filter(|column| !present.contains(**column))
