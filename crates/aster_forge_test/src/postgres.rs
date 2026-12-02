@@ -3,7 +3,7 @@
 //! ```ignore
 //! let pg = aster_forge_test::postgres::postgres().await;
 //! let template = pg
-//!     .template(TemplateSpec::new("asterdrive", env!("ASTER_TEST_SCHEMA_FINGERPRINT")), |db| async move {
+//!     .template(TemplateSpec::new("asterdrive", &fingerprint), |db| async move {
 //!         run_product_migrations::<Migrator>(&db, &lock_options).await.expect("migrate template");
 //!     })
 //!     .await;
@@ -20,18 +20,21 @@
 use std::future::Future;
 use std::time::Duration;
 
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, Statement};
+use sea_orm::{DatabaseBackend, DatabaseConnection};
 
 use crate::database::{connect_with_retry, select_one};
-use crate::docker::{Fnv64, ProbeFuture, ServiceCache, ServiceEndpoint, ServiceSpec, unix_now};
-use crate::inuse;
-use crate::resource::{
-    blocking_cleanup, is_stale, max_age, new_test_database_name, test_database_created_at,
+use crate::docker::{ProbeFuture, ServiceCache, ServiceEndpoint, ServiceSpec};
+use crate::inuse::UseLock;
+use crate::resource::max_age;
+use crate::server::{
+    Admin, Backend, DatabaseGuard, UnpublishedBuild, acquire_template, advisory_key,
+    create_database, database_url, new_guard, reclaim_test_databases,
 };
-use crate::template::{TemplateNames, TemplateSpec, parse_template_name, template_names};
+use crate::template::{ParsedTemplate, TemplateKind, TemplateNames, TemplateSpec, template_names};
 
 const POSTGRES_PORT: u16 = 5432;
-const DROP_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a builder waits for another process's build of the same template.
+const FAMILY_LOCK_TIMEOUT: Duration = Duration::from_mins(10);
 
 /// Container configuration of the shared `PostgreSQL` service. Server settings that tests rely
 /// on are part of its fingerprint: durability is off (test data is disposable), parallel query
@@ -76,6 +79,152 @@ fn admin_url(port: u16) -> String {
     format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres")
 }
 
+/// The `PostgreSQL` side of the shared database protocol.
+#[derive(Debug)]
+pub(crate) struct Postgres;
+
+impl Backend for Postgres {
+    const NAME: &'static str = "PostgreSQL";
+    const SQL: DatabaseBackend = DatabaseBackend::Postgres;
+    const TEMPLATE_BACKEND: &'static str = "postgres";
+    const LIST_DATABASES: &'static str =
+        "SELECT datname::text FROM pg_database WHERE datname LIKE $1";
+
+    fn quote(identifier: &str) -> String {
+        format!("\"{}\"", identifier.replace('"', "\"\""))
+    }
+
+    async fn drop_database(admin: &Admin<Self>, name: &str) -> Result<(), String> {
+        admin
+            .try_execute(&format!(
+                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+                Self::quote(name)
+            ))
+            .await
+    }
+
+    async fn lock_family(admin: &Admin<Self>, family: &str) {
+        let key = advisory_key(&format!("build:{family}"));
+        admin
+            .execute(&format!(
+                "SET lock_timeout = '{}s'",
+                FAMILY_LOCK_TIMEOUT.as_secs()
+            ))
+            .await;
+        let locked = admin
+            .try_execute(&format!("SELECT pg_advisory_lock({key})"))
+            .await;
+        if let Err(error) = locked {
+            let holders: Vec<i32> = admin
+                .column(
+                    "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted \
+                     AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = $1",
+                    vec![key.into()],
+                )
+                .await;
+            panic!(
+                "waited {FAMILY_LOCK_TIMEOUT:?} for the template build lock of {family}, held \
+                 by PostgreSQL backend pid {holders:?} (inspect it in pg_stat_activity): {error}"
+            );
+        }
+        admin.execute("RESET lock_timeout").await;
+    }
+
+    async fn try_lock_family(admin: &Admin<Self>, family: &str) -> bool {
+        let key = advisory_key(&format!("build:{family}"));
+        admin
+            .scalar::<bool>(&format!("SELECT pg_try_advisory_lock({key})"), Vec::new())
+            .await
+            .unwrap_or(false)
+    }
+
+    async fn unlock_family(admin: &Admin<Self>, family: &str) {
+        let key = advisory_key(&format!("build:{family}"));
+        admin
+            .execute(&format!("SELECT pg_advisory_unlock({key})"))
+            .await;
+    }
+
+    async fn holds_family(admin: &Admin<Self>, family: &str) -> bool {
+        let key = advisory_key(&format!("build:{family}"));
+        admin
+            .scalar::<bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted \
+                 AND mode = 'ExclusiveLock' AND pid = pg_backend_pid() AND objsubid = 1 \
+                 AND ((classid::bigint << 32) | objid::bigint) = $1)",
+                vec![key.into()],
+            )
+            .await
+            .unwrap_or(false)
+    }
+
+    fn is_published(
+        _admin: &Admin<Self>,
+        _name: &str,
+        parsed: &ParsedTemplate,
+    ) -> impl Future<Output = bool> + Send {
+        // The name says it: a `_tpb_` build is never published.
+        std::future::ready(parsed.kind == TemplateKind::Published)
+    }
+
+    async fn in_use(admin: &Admin<Self>, template: &str) -> bool {
+        let key = advisory_key(&format!("use:{template}"));
+        let free = admin
+            .scalar::<bool>(&format!("SELECT pg_try_advisory_lock({key})"), Vec::new())
+            .await
+            .unwrap_or(false);
+        if free {
+            admin
+                .execute(&format!("SELECT pg_advisory_unlock({key})"))
+                .await;
+        }
+        !free
+    }
+
+    fn use_lock(admin_url: &str, template: &str) -> UseLock {
+        UseLock::Postgres {
+            url: admin_url.to_owned(),
+            key: advisory_key(&format!("use:{template}")),
+        }
+    }
+
+    async fn begin_build(admin: &Admin<Self>, names: &TemplateNames, now: u64) -> UnpublishedBuild {
+        let database = names.building_at(now);
+        admin
+            .execute(&format!("CREATE DATABASE {}", Self::quote(&database)))
+            .await;
+        UnpublishedBuild {
+            database,
+            published: names.published_at(now),
+        }
+    }
+
+    async fn publish(admin: &Admin<Self>, build: UnpublishedBuild) -> String {
+        let quoted = Self::quote(&build.database);
+        // Refuse new connections first, then end the ones the build left, then publish: nothing
+        // can connect in between and block the rename.
+        admin
+            .execute(&format!(
+                "ALTER DATABASE {quoted} WITH ALLOW_CONNECTIONS false"
+            ))
+            .await;
+        admin
+            .execute(&format!(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+                 WHERE datname = '{}' AND pid <> pg_backend_pid()",
+                build.database
+            ))
+            .await;
+        admin
+            .execute(&format!(
+                "ALTER DATABASE {quoted} RENAME TO {}",
+                Self::quote(&build.published)
+            ))
+            .await;
+        build.published
+    }
+}
+
 /// Handle to the machine-wide shared `PostgreSQL` service.
 #[derive(Clone, Debug)]
 pub struct PostgresService {
@@ -84,9 +233,9 @@ pub struct PostgresService {
 
 /// Ensures the shared `PostgreSQL` container and returns its handle.
 ///
-/// Every call ensures and health-checks the container. The first call for a container in a
-/// process also reclaims per-test databases older than [`crate::resource::max_age`]; later calls
-/// return the cached handle while the container is unchanged.
+/// The first call for a container in a process ensures and health-checks it and reclaims
+/// per-test databases older than [`crate::resource::max_age`]; later calls return the cached
+/// handle while the same container is still running.
 ///
 /// # Panics
 ///
@@ -108,13 +257,11 @@ pub async fn postgres() -> PostgresService {
 ///
 /// [`Self::cleanup`] is the primary path and reports failures. Dropping the guard without it
 /// (including during a panic or a cancelled test) drops the database on a separate thread, with a
-/// timeout, logging failures through `tracing` instead of panicking.
+/// timeout, logging failures through `tracing` instead of panicking. Open connections do not keep
+/// it alive: the drop forces them closed.
 #[derive(Debug)]
 pub struct PostgresDatabase {
-    name: String,
-    url: String,
-    admin_url: String,
-    armed: bool,
+    guard: DatabaseGuard<Postgres>,
 }
 
 /// A published, immutable schema template.
@@ -124,7 +271,7 @@ pub struct PostgresTemplate {
 }
 
 impl PostgresTemplate {
-    /// Template database name, `<product>_tpl_<fingerprint>`.
+    /// Template database name, `<product>_tpl_<fingerprint>_<created>`.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
@@ -150,15 +297,9 @@ impl PostgresService {
     ///
     /// Panics when the admin connection or `CREATE DATABASE` fails.
     pub async fn database(&self) -> PostgresDatabase {
-        let database = self.guard(new_test_database_name());
-        let admin = connect_single(&self.admin_url).await;
-        execute(
-            &admin,
-            &format!("CREATE DATABASE {}", quote_identifier(&database.name)),
-        )
-        .await;
-        close(admin).await;
-        database
+        PostgresDatabase {
+            guard: create_database(&self.admin_url, |name| self.database_url(name)).await,
+        }
     }
 
     /// Creates a per-test database cloned from a published template.
@@ -170,31 +311,30 @@ impl PostgresService {
     ///
     /// Panics when the admin connection or `CREATE DATABASE ... TEMPLATE` fails.
     pub async fn database_from(&self, template: &PostgresTemplate) -> PostgresDatabase {
-        let database = self.guard(new_test_database_name());
-        let admin = connect_single(&self.admin_url).await;
-        execute(
-            &admin,
-            &format!(
+        let guard = new_guard::<Postgres>(&self.admin_url, |name| self.database_url(name));
+        let admin = Admin::<Postgres>::connect(&self.admin_url).await;
+        admin
+            .execute(&format!(
                 "CREATE DATABASE {} TEMPLATE {}",
-                quote_identifier(&database.name),
-                quote_identifier(&template.name)
-            ),
-        )
-        .await;
-        close(admin).await;
-        database
+                Postgres::quote(guard.name()),
+                Postgres::quote(&template.name)
+            ))
+            .await;
+        admin.close().await;
+        PostgresDatabase { guard }
     }
 
     /// Returns the published template for `spec`, building it first if no process has.
     ///
     /// Building happens at most once per fingerprint on the server: the builder holds the
-    /// family's `pg_advisory_lock` on a dedicated connection (released by the server if the builder
-    /// dies), creates `<product>_tpb_<fingerprint>_<now>`, hands a connection to `build`
-    /// (typically `run_product_migrations`), and publishes by renaming it to
-    /// `<product>_tpl_<fingerprint>_<now>` with connections disallowed. Other callers wait on the
-    /// lock and then use the published template. Under the lock, builds of the family that are not
-    /// published belong to a dead builder and are dropped. `build` must close every connection it
-    /// opens.
+    /// family's advisory lock on a pinned session (released by the server if the builder dies;
+    /// waiting for it ends after ten minutes with a panic naming the holder), creates
+    /// `<product>_tpb_<fingerprint>_<now>`, hands a connection to `build` (typically
+    /// `run_product_migrations`), and publishes by disallowing connections, ending the ones
+    /// `build` left, and renaming it to `<product>_tpl_<fingerprint>_<now>`. Other callers wait
+    /// on the lock and then use the published template. Under the lock, builds of the family that
+    /// are not published belong to a dead builder and are dropped. `build` must close every
+    /// connection it opens.
     ///
     /// Before releasing the family lock, this process takes the template's "in use" lock for the
     /// rest of its life, so no sweep drops a template a live process uses. Afterwards, templates of
@@ -204,191 +344,30 @@ impl PostgresService {
     ///
     /// # Panics
     ///
-    /// Panics for an invalid spec, failed database operations, or a panicking `build`.
+    /// Panics for an invalid spec, failed database operations, a panicking `build`, or a build
+    /// lock that stays held for ten minutes.
     pub async fn template<F, Fut>(&self, spec: TemplateSpec<'_>, build: F) -> PostgresTemplate
     where
         F: FnOnce(DatabaseConnection) -> Fut,
         Fut: Future<Output = ()>,
     {
-        let names = template_names(&spec, "postgres");
-        let lock = connect_single(&self.admin_url).await;
-        let family_key = advisory_key(&format!("build:{}", names.family));
-        execute(&lock, &format!("SELECT pg_advisory_lock({family_key})")).await;
-        let name = self
-            .ensure_published(&lock, &names, build, unix_now())
-            .await;
-        inuse::hold(
-            &self.admin_url,
-            format!(
-                "SELECT pg_advisory_lock_shared({})",
-                advisory_key(&format!("use:{name}"))
-            ),
-        )
-        .await;
-        execute(&lock, &format!("SELECT pg_advisory_unlock({family_key})")).await;
-        close(lock).await;
-        self.sweep_stale_templates(&names.product_prefix, &names.family, max_age())
-            .await;
-        PostgresTemplate { name }
-    }
-
-    /// With the family lock held: drops dead builds, returns the published template, building it
-    /// (created at `now`) when there is none.
-    async fn ensure_published<F, Fut>(
-        &self,
-        lock: &DatabaseConnection,
-        names: &TemplateNames,
-        build: F,
-        now: u64,
-    ) -> String
-    where
-        F: FnOnce(DatabaseConnection) -> Fut,
-        Fut: Future<Output = ()>,
-    {
-        let locked_by = session_id(lock).await;
-        let mut published = None;
-        for name in database_names(lock, &format!("{}%", like_escape(&names.product_prefix))).await
-        {
-            match parse_template_name(&names.product_prefix, &name) {
-                Some(parsed) if parsed.family == names.family && parsed.building => {
-                    drop_database_now(lock, &name).await;
-                }
-                Some(parsed)
-                    if parsed.family == names.family
-                        && published
-                            .as_ref()
-                            .is_none_or(|(created, _)| parsed.created > *created) =>
-                {
-                    published = Some((parsed.created, name));
-                }
-                _ => {}
-            }
+        let names = template_names(&spec, Postgres::TEMPLATE_BACKEND);
+        PostgresTemplate {
+            name: acquire_template::<Postgres, _, _>(&self.admin_url, &names, build).await,
         }
-        if let Some((_, name)) = published {
-            return name;
-        }
-        crate::pause::point(&format!("template.build_locked:{}", names.family)).await;
-        let building = names.building_at(now);
-        let published = names.published_at(now);
-        execute(
-            lock,
-            &format!("CREATE DATABASE {}", quote_identifier(&building)),
-        )
-        .await;
-        let connection =
-            connect_with_retry(&database_url(&self.admin_url, &building), "PostgreSQL").await;
-        build(connection.clone()).await;
-        connection
-            .close()
-            .await
-            .expect("template build connection should close");
-        crate::pause::point(&format!("template.before_publish:{}", names.family)).await;
-        assert_same_session(lock, locked_by).await;
-        execute(
-            lock,
-            &format!(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
-                 WHERE datname = '{building}' AND pid <> pg_backend_pid()"
-            ),
-        )
-        .await;
-        execute(
-            lock,
-            &format!(
-                "ALTER DATABASE {} WITH ALLOW_CONNECTIONS false",
-                quote_identifier(&building)
-            ),
-        )
-        .await;
-        execute(
-            lock,
-            &format!(
-                "ALTER DATABASE {} RENAME TO {}",
-                quote_identifier(&building),
-                quote_identifier(&published)
-            ),
-        )
-        .await;
-        published
     }
 
     /// Drops per-test databases (Forge `forge_t_<time>_<random>` names only) older than
-    /// `max_age`. Runs automatically on the first [`postgres`] call of a process; exposed for
-    /// explicit cleanup. Returns the dropped names.
+    /// `max_age`, never younger than [`crate::resource::MIN_MAX_AGE`]: per-test databases carry
+    /// no liveness lock, so their age is what protects running tests. Runs automatically on the
+    /// first [`postgres`] call of a process; exposed for explicit cleanup. Returns the dropped
+    /// names.
     ///
     /// # Panics
     ///
     /// Panics when the catalog query or a drop fails.
     pub async fn reclaim_test_databases(&self, max_age: Duration) -> Vec<String> {
-        let admin = connect_single(&self.admin_url).await;
-        let now = unix_now();
-        let mut dropped = Vec::new();
-        for name in database_names(&admin, "forge\\_t\\_%").await {
-            if test_database_created_at(&name)
-                .is_some_and(|created| is_stale(created, now, max_age))
-            {
-                execute(
-                    &admin,
-                    &format!(
-                        "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-                        quote_identifier(&name)
-                    ),
-                )
-                .await;
-                dropped.push(name);
-            }
-        }
-        close(admin).await;
-        dropped
-    }
-
-    /// Sweeps templates of the product other than the `keep` family, deciding from the name and
-    /// server locks only (no metadata written after creation): a build (`_tpb_`) whose family lock
-    /// is free belongs to a dead builder; a published template is dropped when its name is older
-    /// than `max_age` and no process holds its "in use" lock. Each drop happens while holding the
-    /// template's family lock.
-    async fn sweep_stale_templates(&self, product_prefix: &str, keep: &str, max_age: Duration) {
-        let admin = connect_single(&self.admin_url).await;
-        let now = unix_now();
-        for name in database_names(&admin, &format!("{}%", like_escape(product_prefix))).await {
-            let Some(parsed) = parse_template_name(product_prefix, &name) else {
-                continue;
-            };
-            if parsed.family == keep || !(parsed.building || is_stale(parsed.created, now, max_age))
-            {
-                continue;
-            }
-            let family_key = advisory_key(&format!("build:{}", parsed.family));
-            if !scalar_bool(
-                &admin,
-                &format!("SELECT pg_try_advisory_lock({family_key})"),
-            )
-            .await
-            {
-                continue;
-            }
-            let use_key = advisory_key(&format!("use:{name}"));
-            let unused = parsed.building
-                || scalar_bool(&admin, &format!("SELECT pg_try_advisory_lock({use_key})")).await;
-            if unused {
-                drop_database_now(&admin, &name).await;
-                tracing::info!(template = %name, "dropped stale test template");
-                if !parsed.building {
-                    execute(&admin, &format!("SELECT pg_advisory_unlock({use_key})")).await;
-                }
-            }
-            execute(&admin, &format!("SELECT pg_advisory_unlock({family_key})")).await;
-        }
-        close(admin).await;
-    }
-
-    fn guard(&self, name: String) -> PostgresDatabase {
-        PostgresDatabase {
-            url: database_url(&self.admin_url, &name),
-            admin_url: self.admin_url.clone(),
-            name,
-            armed: true,
-        }
+        reclaim_test_databases::<Postgres>(&self.admin_url, max_age).await
     }
 }
 
@@ -396,13 +375,13 @@ impl PostgresDatabase {
     /// Database name.
     #[must_use]
     pub fn name(&self) -> &str {
-        &self.name
+        self.guard.name()
     }
 
     /// Connection URL (user `postgres`).
     #[must_use]
     pub fn url(&self) -> &str {
-        &self.url
+        self.guard.url()
     }
 
     /// Connects, retrying while the server becomes ready.
@@ -411,7 +390,7 @@ impl PostgresDatabase {
     ///
     /// Panics when no connection succeeds before the readiness timeout.
     pub async fn connect(&self) -> DatabaseConnection {
-        connect_with_retry(&self.url, "PostgreSQL").await
+        connect_with_retry(self.url(), Postgres::NAME).await
     }
 
     /// Drops the database now, terminating remaining connections.
@@ -419,184 +398,9 @@ impl PostgresDatabase {
     /// # Panics
     ///
     /// Panics when the admin connection or the drop fails.
-    pub async fn cleanup(mut self) {
-        // Disarm only after the drop succeeded: cancelled or failed, the guard's `Drop` still
-        // drops the database.
-        drop_database(&self.admin_url, &self.name)
-            .await
-            .unwrap_or_else(|error| panic!("failed to drop test database {}: {error}", self.name));
-        self.armed = false;
+    pub async fn cleanup(self) {
+        self.guard.cleanup().await;
     }
-}
-
-impl Drop for PostgresDatabase {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        let admin_url = self.admin_url.clone();
-        let name = self.name.clone();
-        blocking_cleanup(
-            &format!("PostgreSQL test database {name}"),
-            DROP_TIMEOUT,
-            async move { drop_database(&admin_url, &name).await },
-        );
-    }
-}
-
-async fn drop_database(admin_url: &str, name: &str) -> Result<(), String> {
-    let mut options = ConnectOptions::new(admin_url);
-    options.max_connections(1).sqlx_logging(false);
-    let admin = Database::connect(options)
-        .await
-        .map_err(|error| error.to_string())?;
-    let result = admin
-        .execute_unprepared(&format!(
-            "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-            quote_identifier(name)
-        ))
-        .await
-        .map(|_| ())
-        .map_err(|error| error.to_string());
-    let closed = admin.close().await.map_err(|error| error.to_string());
-    result.and(closed)
-}
-
-async fn drop_database_now(connection: &DatabaseConnection, name: &str) {
-    execute(
-        connection,
-        &format!(
-            "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-            quote_identifier(name)
-        ),
-    )
-    .await;
-}
-
-/// Escapes `LIKE` wildcards in a literal prefix.
-fn like_escape(literal: &str) -> String {
-    literal
-        .replace('\\', "\\\\")
-        .replace('_', "\\_")
-        .replace('%', "\\%")
-}
-
-async fn connect_single(url: &str) -> DatabaseConnection {
-    // One physical session that the pool never recycles: session-level locks (the template
-    // build lock) live exactly as long as this connection.
-    let mut options = ConnectOptions::new(url);
-    options
-        .max_connections(1)
-        .min_connections(1)
-        .idle_timeout(None)
-        .max_lifetime(None)
-        .test_before_acquire(false)
-        .sqlx_logging(false);
-    let deadline = tokio::time::Instant::now() + Duration::from_mins(1);
-    loop {
-        match Database::connect(options.clone()).await {
-            Ok(connection) => return connection,
-            Err(error) if tokio::time::Instant::now() >= deadline => {
-                panic!("PostgreSQL test server did not accept a connection: {error}")
-            }
-            Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
-        }
-    }
-}
-
-async fn execute(connection: &DatabaseConnection, sql: &str) {
-    connection
-        .execute_unprepared(sql)
-        .await
-        .unwrap_or_else(|error| panic!("PostgreSQL test statement failed ({sql}): {error}"));
-}
-
-async fn close(connection: DatabaseConnection) {
-    connection
-        .close()
-        .await
-        .unwrap_or_else(|error| panic!("failed to close PostgreSQL admin connection: {error}"));
-}
-
-async fn scalar_bool(connection: &DatabaseConnection, sql: &str) -> bool {
-    connection
-        .query_one_raw(Statement::from_string(
-            sea_orm::DatabaseBackend::Postgres,
-            sql,
-        ))
-        .await
-        .unwrap_or_else(|error| panic!("PostgreSQL test query failed ({sql}): {error}"))
-        .and_then(|row| row.try_get_by_index::<bool>(0).ok())
-        .unwrap_or(false)
-}
-
-#[cfg(test)]
-async fn database_exists(connection: &DatabaseConnection, name: &str) -> bool {
-    connection
-        .query_one_raw(Statement::from_sql_and_values(
-            sea_orm::DatabaseBackend::Postgres,
-            "SELECT 1 FROM pg_database WHERE datname = $1",
-            [name.into()],
-        ))
-        .await
-        .unwrap_or_else(|error| panic!("PostgreSQL catalog query failed: {error}"))
-        .is_some()
-}
-
-async fn database_names(connection: &DatabaseConnection, like: &str) -> Vec<String> {
-    connection
-        .query_all_raw(Statement::from_sql_and_values(
-            sea_orm::DatabaseBackend::Postgres,
-            "SELECT datname::text FROM pg_database WHERE datname LIKE $1",
-            [like.into()],
-        ))
-        .await
-        .unwrap_or_else(|error| panic!("PostgreSQL catalog query failed: {error}"))
-        .iter()
-        .filter_map(|row| row.try_get_by_index::<String>(0).ok())
-        .collect()
-}
-
-/// Advisory-lock key: a stable 63-bit hash of a lock name.
-fn advisory_key(published: &str) -> i64 {
-    let mut hash = Fnv64::new();
-    hash.write("forge-test-template-lock");
-    hash.write(published);
-    i64::try_from(hash.finish() >> 1).unwrap_or(i64::MAX)
-}
-
-fn database_url(admin_url: &str, name: &str) -> String {
-    admin_url.rsplit_once('/').map_or_else(
-        || admin_url.to_owned(),
-        |(base, _)| format!("{base}/{name}"),
-    )
-}
-
-fn quote_identifier(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\"\""))
-}
-
-/// Identity of the server session behind a single-connection pool.
-async fn session_id(connection: &DatabaseConnection) -> i64 {
-    connection
-        .query_one_raw(Statement::from_string(
-            connection.get_database_backend(),
-            "SELECT CAST(pg_backend_pid() AS BIGINT)",
-        ))
-        .await
-        .unwrap_or_else(|error| panic!("session identity query failed: {error}"))
-        .and_then(|row| row.try_get_by_index::<i64>(0).ok())
-        .unwrap_or_default()
-}
-
-/// Refuses to publish when the build lock's session was replaced during the build: the lock
-/// died with it, so another builder may already own the family.
-async fn assert_same_session(connection: &DatabaseConnection, locked_by: i64) {
-    assert_eq!(
-        session_id(connection).await,
-        locked_by,
-        "the template build lock's session was lost during the build; not publishing"
-    );
 }
 
 /// Real-Docker contract tests against the shared `PostgreSQL` service. Each test uses its own
@@ -609,37 +413,42 @@ mod tests {
 
     use tokio::io::{AsyncBufReadExt, BufReader};
 
+    use sea_orm::{ConnectionTrait, Statement};
+
     use super::*;
+    use crate::docker::unix_now;
+    use crate::inuse;
     use crate::pause::Pause;
+    use crate::resource::test_database_created_at;
+    use crate::server::publish_under_lock;
     use crate::wait::wait_until;
 
     const CHILD_ENV: &str = "ASTER_FORGE_TEST_CHILD_TEMPLATE";
+
+    async fn admin(pg: &PostgresService) -> Admin<Postgres> {
+        Admin::connect(pg.admin_url()).await
+    }
 
     fn product() -> String {
         format!("t{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
     }
 
     async fn exists(pg: &PostgresService, name: &str) -> bool {
-        let admin = connect_single(pg.admin_url()).await;
-        let found = database_exists(&admin, name).await;
-        close(admin).await;
-        found
+        names_like(pg, name).await.iter().any(|found| found == name)
     }
 
     async fn create_named(pg: &PostgresService, name: &str) {
-        let admin = connect_single(pg.admin_url()).await;
-        execute(
-            &admin,
-            &format!("CREATE DATABASE {}", quote_identifier(name)),
-        )
-        .await;
-        close(admin).await;
+        let admin = admin(pg).await;
+        admin
+            .execute(&format!("CREATE DATABASE {}", Postgres::quote(name)))
+            .await;
+        admin.close().await;
     }
 
     async fn names_like(pg: &PostgresService, prefix: &str) -> Vec<String> {
-        let admin = connect_single(pg.admin_url()).await;
-        let names = database_names(&admin, &format!("{}%", like_escape(prefix))).await;
-        close(admin).await;
+        let admin = admin(pg).await;
+        let names = admin.databases_with_prefix(prefix).await;
+        admin.close().await;
         names
     }
 
@@ -670,20 +479,27 @@ mod tests {
         runs: &Arc<AtomicUsize>,
         created: u64,
     ) -> String {
-        let names = template_names(&spec, "postgres");
-        let lock = connect_single(pg.admin_url()).await;
-        let key = advisory_key(&format!("build:{}", names.family));
-        execute(&lock, &format!("SELECT pg_advisory_lock({key})")).await;
-        let name = pg
-            .ensure_published(&lock, &names, counting_build(runs), created)
-            .await;
-        execute(&lock, &format!("SELECT pg_advisory_unlock({key})")).await;
-        close(lock).await;
+        let names = template_names(&spec, Postgres::TEMPLATE_BACKEND);
+        let admin = admin(pg).await;
+        let lock = admin.lock_family(&names.family).await;
+        let name = publish_under_lock(
+            &admin,
+            &lock,
+            pg.admin_url(),
+            &names,
+            counting_build(runs),
+            created,
+        )
+        .await;
+        admin.unlock_family(lock).await;
+        admin.close().await;
         name
     }
 
     async fn drop_named(pg: &PostgresService, name: &str) {
-        drop_database(pg.admin_url(), name).await.expect("drop");
+        let admin = admin(pg).await;
+        Postgres::drop_database(&admin, name).await.expect("drop");
+        admin.close().await;
     }
 
     /// A build that creates one table with one row and counts its runs.
@@ -705,21 +521,22 @@ mod tests {
         }
     }
 
-    async fn waiting_on_lock(pg: &PostgresService, key: i64) -> bool {
-        let admin = connect_single(pg.admin_url()).await;
-        let waiting = admin
-            .query_one_raw(Statement::from_sql_and_values(
-                sea_orm::DatabaseBackend::Postgres,
-                "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+    /// Backends holding (`granted`) or waiting for an advisory lock.
+    async fn lock_sessions(pg: &PostgresService, key: i64, granted: bool) -> Vec<i32> {
+        let admin = admin(pg).await;
+        let pids = admin
+            .column(
+                "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted = $2 \
                  AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = $1",
-                [key.into()],
-            ))
-            .await
-            .expect("pg_locks")
-            .and_then(|row| row.try_get_by_index::<i64>(0).ok())
-            .unwrap_or(0);
-        close(admin).await;
-        waiting > 0
+                vec![key.into(), granted.into()],
+            )
+            .await;
+        admin.close().await;
+        pids
+    }
+
+    async fn waiting_on_lock(pg: &PostgresService, key: i64) -> bool {
+        !lock_sessions(pg, key, false).await.is_empty()
     }
 
     #[tokio::test]
@@ -812,7 +629,9 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), 1);
         assert!(template.name().starts_with(&format!("{product}_tpl_")));
         assert!(
-            !select_one(&database_url(pg.admin_url(), template.name())).await,
+            select_one(&database_url(pg.admin_url(), template.name()))
+                .await
+                .is_err(),
             "a published template accepts no connections"
         );
 
@@ -881,7 +700,7 @@ mod tests {
         let pg = postgres().await;
         let product = product();
         let spec = TemplateSpec::new(&product, "v1");
-        let names = template_names(&spec, "postgres");
+        let names = template_names(&spec, Postgres::TEMPLATE_BACKEND);
         let runs = Arc::new(AtomicUsize::new(0));
         let pause = Pause::arm(format!("template.build_locked:{}", names.family));
         let first = tokio::spawn({
@@ -931,7 +750,10 @@ mod tests {
         }
         let pg = postgres().await;
         let product = product();
-        let names = template_names(&TemplateSpec::new(&product, "v1"), "postgres");
+        let names = template_names(
+            &TemplateSpec::new(&product, "v1"),
+            Postgres::TEMPLATE_BACKEND,
+        );
         let mut child = tokio::process::Command::new(std::env::current_exe().expect("test binary"))
             .args([
                 "postgres::tests::a_builder_killed_mid_build_is_recovered",
@@ -998,7 +820,10 @@ mod tests {
     async fn a_cancelled_build_is_recovered() {
         let pg = postgres().await;
         let product = product();
-        let names = template_names(&TemplateSpec::new(&product, "v1"), "postgres");
+        let names = template_names(
+            &TemplateSpec::new(&product, "v1"),
+            Postgres::TEMPLATE_BACKEND,
+        );
         let pause = Pause::arm(format!("template.before_publish:{}", names.family));
         let builder = tokio::spawn({
             let (pg, product) = (pg.clone(), product.clone());
@@ -1038,14 +863,7 @@ mod tests {
         assert!(!exists(&pg, &abandoned).await, "old and unused: swept");
 
         let held = template_left_behind(&pg, TemplateSpec::new(&product, "v1"), &runs, old).await;
-        inuse::hold(
-            pg.admin_url(),
-            format!(
-                "SELECT pg_advisory_lock_shared({})",
-                advisory_key(&format!("use:{held}"))
-            ),
-        )
-        .await;
+        inuse::hold(Postgres::use_lock(pg.admin_url(), &held)).await;
         pg.template(TemplateSpec::new(&product, "v2"), counting_build(&runs))
             .await;
         assert!(
@@ -1062,8 +880,11 @@ mod tests {
         drop_named(&pg, &young).await;
 
         // A dead build (no comment, no marker, any age) of another fingerprint.
-        let dead =
-            template_names(&TemplateSpec::new(&product, "v3"), "postgres").building_at(unix_now());
+        let dead = template_names(
+            &TemplateSpec::new(&product, "v3"),
+            Postgres::TEMPLATE_BACKEND,
+        )
+        .building_at(unix_now());
         create_named(&pg, &dead).await;
         pg.template(TemplateSpec::new(&product, "v2"), counting_build(&runs))
             .await;
@@ -1075,5 +896,82 @@ mod tests {
             "three v1 builds, one v2 build reused after"
         );
         drop_named(&pg, v2.name()).await;
+    }
+
+    /// The in-use keeper survives the loss of its session: the next lock reconnects and takes
+    /// every lock the process held on that server again. The test uses its own keeper session
+    /// (a distinct URL), so terminating it never touches other tests' locks.
+    #[tokio::test]
+    async fn the_in_use_keeper_reconnects_and_retakes_its_locks() {
+        let pg = postgres().await;
+        let url = format!("{}?application_name=forge_keeper_test", pg.admin_url());
+        let first = format!(
+            "forge_keeper_{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..12]
+        );
+        let second = format!("{first}_b");
+        let lock = |template: &str| UseLock::Postgres {
+            url: url.clone(),
+            key: advisory_key(&format!("use:{template}")),
+        };
+        let first_key = advisory_key(&format!("use:{first}"));
+        inuse::hold(lock(&first)).await;
+        let keepers = lock_sessions(&pg, first_key, true).await;
+        assert_eq!(keepers.len(), 1, "{keepers:?}");
+        let admin = admin(&pg).await;
+        admin
+            .execute(&format!("SELECT pg_terminate_backend({})", keepers[0]))
+            .await;
+        admin.close().await;
+        assert!(
+            wait_until(
+                Duration::from_secs(10),
+                Duration::from_millis(50),
+                || async { lock_sessions(&pg, first_key, true).await.is_empty() }
+            )
+            .await,
+            "the terminated session's locks are gone"
+        );
+        inuse::hold(lock(&second)).await;
+        let fresh = lock_sessions(&pg, advisory_key(&format!("use:{second}")), true).await;
+        assert_eq!(fresh.len(), 1, "held on a fresh session");
+        assert_ne!(fresh, keepers);
+        assert_eq!(
+            lock_sessions(&pg, first_key, true).await,
+            fresh,
+            "the earlier lock is taken again on the fresh session"
+        );
+    }
+
+    /// A template build lock held elsewhere blocks a builder: it waits (bounded by
+    /// `lock_timeout`), and gets the lock once the holder releases it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_builder_waits_for_a_held_family_lock() {
+        let pg = postgres().await;
+        let family = format!(
+            "forge_family_{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..12]
+        );
+        let holder = admin(&pg).await;
+        let held = holder.lock_family(&family).await;
+        let waiter = tokio::spawn({
+            let (pg, family) = (pg.clone(), family.clone());
+            async move {
+                let waiter = admin(&pg).await;
+                let lock = waiter.lock_family(&family).await;
+                waiter.unlock_family(lock).await;
+                waiter.close().await;
+            }
+        });
+        let key = advisory_key(&format!("build:{family}"));
+        assert!(
+            wait_until(Duration::from_secs(30), Duration::from_millis(50), || {
+                waiting_on_lock(&pg, key)
+            })
+            .await
+        );
+        holder.unlock_family(held).await;
+        holder.close().await;
+        waiter.await.expect("the waiter gets the lock");
     }
 }

@@ -17,6 +17,13 @@
     )
 )]
 
+/// Hash of this build's sources and enabled features (from the build script).
+///
+/// The Forge table migrations build their tables from definitions in this crate, so a change here
+/// may change the schema they create. Test schema templates take it into their fingerprint
+/// through `aster_forge_db_migration::forge_schema_fingerprint`.
+pub const SOURCE_FINGERPRINT: &str = env!("ASTER_FORGE_DB_SOURCE_FINGERPRINT");
+
 #[cfg(feature = "audit-log")]
 pub mod audit_log;
 #[cfg(feature = "runtime-component")]

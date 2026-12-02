@@ -5,8 +5,12 @@
 //! a [`RedisNamespace`] and derives its cache keys, config-sync namespace and event-bus channels
 //! from it. The namespace guard deletes its keys (`SCAN` + `DEL`) when dropped. The server runs
 //! with `maxmemory 256mb` and `allkeys-lru`, so keys a crashed test leaves behind are evicted
-//! instead of accumulating. The server refuses `FLUSHALL`, `FLUSHDB` and `KEYS` (an ACL on the
-//! default user), so a test that would wipe or block the shared server fails instead.
+//! instead of accumulating. The default user's ACL is an allowlist of the command categories Forge
+//! components use (data commands, pub/sub, scripting, transactions, connection handling), minus
+//! everything Redis classes as `@dangerous` or `@admin` (`FLUSHALL`, `FLUSHDB`, `KEYS`, `CONFIG`,
+//! `SHUTDOWN`, `DEBUG`, `SWAPDB`, `CLIENT KILL`, `ACL`, `MONITOR`, ...) and the script and function
+//! management commands, so a test that would wipe, reconfigure or block the shared server fails
+//! with `NOPERM` instead.
 //!
 //! Tests that stop and restart Redis or need authentication use a dedicated container
 //! ([`IsolatedRedisTestContainer`], [`AuthenticatedRedisTestContainer`]) instead.
@@ -16,10 +20,12 @@ use std::time::Duration;
 use aster_forge_utils::url::url_with_credentials;
 
 use crate::docker::{ProbeFuture, ServiceCache, ServiceEndpoint, ServiceSpec, start_dedicated};
-use crate::resource::blocking_cleanup;
+use crate::resource::{Ownership, blocking_cleanup};
 use crate::wait::wait_until;
 
 const REDIS_PORT: u16 = 6379;
+/// Redis image tag of every Forge test server. 7.2 or newer: the ACL names `CLIENT SETINFO`.
+const REDIS_TAG: &str = "7.4-alpine";
 /// Memory cap of the shared Redis server.
 pub const REDIS_TEST_MAXMEMORY: &str = "256mb";
 /// Eviction policy of the shared Redis server.
@@ -32,7 +38,7 @@ pub fn service_spec() -> ServiceSpec {
     ServiceSpec {
         service: "redis",
         image: "redis",
-        tag: "7-alpine",
+        tag: REDIS_TAG,
         cmd: [
             "redis-server",
             "--maxmemory",
@@ -43,18 +49,33 @@ pub fn service_spec() -> ServiceSpec {
             "",
             "--appendonly",
             "no",
-            // Tests share this server, isolated only by key prefix: commands that wipe or block
-            // it for everyone are refused server-side (NOPERM), whatever the client code does.
+            // Tests share this server, isolated only by key prefix: commands that wipe,
+            // reconfigure or block it for everyone are refused server-side (NOPERM), whatever the
+            // client code does. Rules apply in order: allow what Forge components use, then take
+            // away the dangerous and administrative commands inside those categories.
             "--user",
             "default",
             "on",
             "nopass",
             "~*",
             "&*",
-            "+@all",
-            "-flushall",
-            "-flushdb",
-            "-keys",
+            "+@read",
+            "+@write",
+            "+@keyspace",
+            "+@pubsub",
+            "+@scripting",
+            "+@transaction",
+            "+@connection",
+            "-@dangerous",
+            "-@admin",
+            "-script|flush",
+            "-script|kill",
+            "-script|debug",
+            "-function",
+            "+client|setinfo",
+            "+client|setname",
+            "+client|getname",
+            "+client|id",
         ]
         .map(str::to_owned)
         .to_vec(),
@@ -73,17 +94,21 @@ fn redis_url(port: u16) -> String {
     format!("redis://127.0.0.1:{port}/0")
 }
 
-async fn ping(url: &str) -> bool {
-    let Ok(client) = redis::Client::open(url) else {
-        return false;
-    };
-    let Ok(mut connection) = client.get_multiplexed_async_connection().await else {
-        return false;
-    };
-    redis::cmd("PING")
-        .query_async::<String>(&mut connection)
+async fn ping(url: &str) -> Result<(), String> {
+    let client = redis::Client::open(url).map_err(|error| error.to_string())?;
+    let mut connection = client
+        .get_multiplexed_async_connection()
         .await
-        .is_ok_and(|response| response == "PONG")
+        .map_err(|error| error.to_string())?;
+    let response: String = redis::cmd("PING")
+        .query_async(&mut connection)
+        .await
+        .map_err(|error| error.to_string())?;
+    if response == "PONG" {
+        Ok(())
+    } else {
+        Err(format!("PING answered {response:?}"))
+    }
 }
 
 /// Handle to the machine-wide shared Redis service.
@@ -123,7 +148,7 @@ impl RedisService {
         RedisNamespace {
             url: self.url.clone(),
             prefix: format!("t_{}:", &random[..16]),
-            armed: true,
+            ownership: Ownership::Owned,
         }
     }
 }
@@ -139,7 +164,7 @@ impl RedisService {
 pub struct RedisNamespace {
     url: String,
     prefix: String,
-    armed: bool,
+    ownership: Ownership,
 }
 
 impl RedisNamespace {
@@ -186,14 +211,14 @@ impl RedisNamespace {
             .unwrap_or_else(|error| {
                 panic!("failed to clean Redis namespace {}: {error}", self.prefix)
             });
-        self.armed = false;
+        self.ownership = Ownership::Released;
         deleted
     }
 }
 
 impl Drop for RedisNamespace {
     fn drop(&mut self) {
-        if !self.armed {
+        if self.ownership == Ownership::Released {
             return;
         }
         let url = self.url.clone();
@@ -287,7 +312,7 @@ impl IsolatedRedisTestContainer {
                 .and_then(|listener| listener.local_addr())
                 .expect("reserve a Redis test host port")
                 .port();
-            match start_dedicated("redis", "7-alpine", &[], REDIS_PORT, Some(host_port)).await {
+            match start_dedicated("redis", REDIS_TAG, &[], REDIS_PORT, Some(host_port)).await {
                 Ok(started) => break started,
                 Err(error) if attempt < 5 => {
                     tracing::warn!(%error, host_port, "dedicated Redis start failed; retrying");
@@ -359,7 +384,7 @@ impl AuthenticatedRedisTestContainer {
     pub async fn start(password: &str) -> Self {
         let (id, port) = start_dedicated(
             "redis",
-            "7-alpine",
+            REDIS_TAG,
             &["redis-server", "--requirepass", password],
             REDIS_PORT,
             None,
@@ -396,9 +421,114 @@ impl AuthenticatedRedisTestContainer {
 }
 
 async fn wait_for_redis(url: &str, context: &str) {
-    let ready = wait_until(Duration::from_secs(90), Duration::from_millis(250), || {
-        ping(url)
-    })
+    let ready = wait_until(
+        Duration::from_secs(90),
+        Duration::from_millis(250),
+        // Each attempt is bounded too, so a hung connection cannot outlive the overall wait.
+        || async {
+            tokio::time::timeout(Duration::from_secs(5), ping(url))
+                .await
+                .is_ok_and(|pinged| pinged.is_ok())
+        },
+    )
     .await;
     assert!(ready, "{context} did not answer PING before timeout");
+}
+
+/// The shared server's ACL, checked on a dedicated server with the same command line, so the
+/// commands that must be refused can be tried without risk to the shared one.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn query(
+        connection: &mut redis::aio::MultiplexedConnection,
+        command: &redis::Cmd,
+    ) -> Result<redis::Value, String> {
+        command
+            .query_async::<redis::Value>(connection)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    #[tokio::test]
+    async fn the_shared_acl_allows_what_forge_uses_and_refuses_the_rest() {
+        let cmd = service_spec().cmd;
+        let cmd: Vec<&str> = cmd.iter().map(String::as_str).collect();
+        let (id, port) = start_dedicated("redis", REDIS_TAG, &cmd, REDIS_PORT, None)
+            .await
+            .expect("dedicated Redis");
+        let _container = DedicatedContainer { id };
+        let url = redis_url(port);
+        wait_for_redis(&url, "ACL test Redis").await;
+        let mut connection = redis::Client::open(url.as_str())
+            .expect("client")
+            .get_multiplexed_async_connection()
+            .await
+            .expect("connection");
+        let allowed = [
+            redis::cmd("PING"),
+            redis::cmd("SET").arg("t_acl:key").arg("1").to_owned(),
+            redis::cmd("GET").arg("t_acl:key").to_owned(),
+            redis::cmd("EXPIRE").arg("t_acl:key").arg(60).to_owned(),
+            redis::cmd("INCR").arg("t_acl:counter").to_owned(),
+            redis::cmd("EVAL").arg("return 1").arg(0).to_owned(),
+            redis::cmd("SCRIPT").arg("LOAD").arg("return 1").to_owned(),
+            redis::cmd("PUBLISH")
+                .arg("t_acl:channel")
+                .arg("x")
+                .to_owned(),
+            redis::cmd("SCAN")
+                .arg(0)
+                .arg("MATCH")
+                .arg("t_acl:*")
+                .to_owned(),
+            redis::cmd("EXISTS").arg("t_acl:key").to_owned(),
+            redis::cmd("DEL").arg("t_acl:key").to_owned(),
+            redis::cmd("CLIENT")
+                .arg("SETNAME")
+                .arg("acl-test")
+                .to_owned(),
+        ];
+        for command in &allowed {
+            query(&mut connection, command)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("{:?} allowed: {error}", command.args_iter().next())
+                });
+        }
+        let refused = [
+            redis::cmd("FLUSHALL"),
+            redis::cmd("FLUSHDB"),
+            redis::cmd("KEYS").arg("*").to_owned(),
+            redis::cmd("CONFIG")
+                .arg("SET")
+                .arg("maxmemory")
+                .arg("1")
+                .to_owned(),
+            redis::cmd("CONFIG").arg("GET").arg("maxmemory").to_owned(),
+            // `DEBUG` is also disabled by the server's own default; `SORT` stands in for the rest
+            // of `@dangerous`.
+            redis::cmd("SORT").arg("t_acl:list").to_owned(),
+            redis::cmd("MONITOR"),
+            redis::cmd("SWAPDB").arg(0).arg(1).to_owned(),
+            redis::cmd("SCRIPT").arg("FLUSH").to_owned(),
+            redis::cmd("SCRIPT").arg("DEBUG").arg("NO").to_owned(),
+            redis::cmd("FUNCTION").arg("FLUSH").to_owned(),
+            redis::cmd("CLIENT").arg("KILL").arg("ID").arg(1).to_owned(),
+            redis::cmd("ACL")
+                .arg("SETUSER")
+                .arg("intruder")
+                .arg("on")
+                .to_owned(),
+            redis::cmd("SHUTDOWN").arg("NOSAVE").to_owned(),
+        ];
+        for command in &refused {
+            let error = query(&mut connection, command).await.expect_err("refused");
+            assert!(error.to_ascii_uppercase().contains("NOPERM"), "{error}");
+        }
+        ping(&url)
+            .await
+            .expect("still serving after every refused command");
+    }
 }

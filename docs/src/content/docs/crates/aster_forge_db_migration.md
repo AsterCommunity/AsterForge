@@ -139,6 +139,10 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 
 采用版本需要硬切换：旧实例读写旧表，新实例迁移之前必须全部停止。
 
+### 测试模板指纹
+
+`forge_schema_fingerprint()` 返回本次构建中 `forge_migrations()` 会创建的 Forge 表的标识：`aster_forge_db_migration` 和 `aster_forge_db`（Forge 表的定义在其中）各自由 build script 对 `src` 全部文件和已启用 feature 计算的 hash（后者也以 `aster_forge_db::SOURCE_FINGERPRINT` 公开）。Forge 版本、表 feature、path 依赖或 `[patch]` 中未发布的改动都会改变它。产品把它和自己 migration 的 hash 拼成 `aster_forge_test::TemplateSpec` 的指纹，测试 schema 模板就不会被复用到不同的 schema 上。
+
 ## Cargo 接入
 
 ```toml

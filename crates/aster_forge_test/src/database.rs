@@ -14,18 +14,24 @@ pub(crate) async fn connect_with_retry(database_url: &str, service: &str) -> Dat
     }
 }
 
-/// One-shot readiness probe: connect, `SELECT 1`, close.
-pub(crate) async fn select_one(url: &str) -> bool {
+/// One-shot readiness probe: connect, `SELECT 1`, close. `Err` says which step failed.
+pub(crate) async fn select_one(url: &str) -> Result<(), String> {
     let mut options = ConnectOptions::new(url);
     options
         .max_connections(1)
         .connect_timeout(Duration::from_secs(3))
         .sqlx_logging(false);
-    match Database::connect(options).await {
-        Ok(connection) => {
-            let usable = connection.execute_unprepared("SELECT 1").await.is_ok();
-            connection.close().await.is_ok() && usable
-        }
-        Err(_) => false,
-    }
+    let connection = Database::connect(options)
+        .await
+        .map_err(|error| format!("connect: {error}"))?;
+    let selected = connection
+        .execute_unprepared("SELECT 1")
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("SELECT 1: {error}"));
+    let closed = connection
+        .close()
+        .await
+        .map_err(|error| format!("close: {error}"));
+    selected.and(closed)
 }

@@ -13,7 +13,6 @@ pub(crate) fn point(_name: &str) -> std::future::Ready<()> {
 #[cfg(test)]
 pub(crate) use armed::Pause;
 #[cfg(test)]
-#[cfg(test)]
 pub(crate) use armed::point;
 
 #[cfg(test)]

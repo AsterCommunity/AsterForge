@@ -26,28 +26,43 @@ cutover: stop old instances before the new one migrates. (#139)
   one per service configuration on a machine (`aster-forge-test-<service>-<fingerprint>`),
   arbitrated by Docker name uniqueness (409 means reuse), health-checked before
   use (running, configuration labels, published port by container id, backend
-  probe) and removed by id and recreated when broken; a container still starting
-  in another process is awaited. Only containers with the
+  probe). Only deterministic states replace a container (removed by id and
+  recreated): mismatched configuration, not running, never started past the
+  startup grace, or running without its port. A running container that fails
+  its probe (connection limit, recovery, overload) is never removed: it is
+  awaited for two minutes, then the ensure panics with a diagnosis. These rules
+  are part of the container format (`forge-test-container/2`), so Forge versions
+  with different rules never judge each other's containers. A container still
+  starting in another process is awaited. Only containers with the
   `io.astercommunity.forge-test` label are ever removed, and tests never remove
   shared ones; `remove_test_containers()` is the explicit cleanup.
   `postgres()` / `mysql()` hand out per-test databases (`database()`,
   `database_from(&template)`) owned by RAII guards that drop them on
   `cleanup()` or, as a fallback, on drop (also during a panic or cancellation);
   leftovers named `forge_t_<time>_<random>` older than six hours
-  (`ASTER_TEST_RESOURCE_MAX_AGE_HOURS`) are reclaimed on first use. `template(spec,
+  (`ASTER_TEST_RESOURCE_MAX_AGE_HOURS`, at least one hour) are reclaimed on
+  first use; a MySQL drop kills the sessions still using the database first. `template(spec,
   build)` builds a fingerprint-addressed template
   (`<product>_tpl_<fingerprint>_<created>`) once per server under a family
-  lock (`pg_advisory_lock` / `GET_LOCK`), publishes it atomically (PostgreSQL
-  rename with connections disallowed; MySQL ready marker written last, DDL
-  replayed per clone) and never modifies it. Every process that uses a
+  lock (`pg_advisory_lock` / `GET_LOCK`, waits bounded at ten minutes with the
+  holder named), publishes it atomically (PostgreSQL rename with connections
+  disallowed; MySQL ready marker written last, tables replayed per clone, a
+  template with views, triggers, routines or events refused) and never modifies
+  it. The template fingerprint combines the product's migration hash with
+  `aster_forge_db_migration::forge_schema_fingerprint()` (new, with
+  `aster_forge_db::SOURCE_FINGERPRINT`): a hash of the Forge sources and enabled
+  table features, so Forge upgrades, feature changes and path or patched Forge
+  dependencies all get a new template. Every process that uses a
   template holds a server-side in-use lock on it until it exits; templates of
   other fingerprints are reclaimed from their name and those locks only (dead
-  builds always, published ones when old and unused). `redis()` hands out key
+  builds always, published ones when old and unused). The lock names are a
+  frozen cross-version protocol (version 1). `redis()` hands out key
   and channel namespaces cleaned with `SCAN` + `DEL`, on a server capped at
-  256 MB with `allkeys-lru` that refuses `FLUSHALL`, `FLUSHDB` and `KEYS`
-  (ACL); `mailpit()` hands out per-test mailboxes. Server tuning (MySQL table
+  256 MB with `allkeys-lru` whose ACL allows only the command categories Forge
+  uses, minus `@dangerous`, `@admin` and script/function management; `mailpit()` hands out per-test mailboxes. Server tuning (MySQL table
   cache, connections and `aster` test user; PostgreSQL durability and parallel
-  workers) is part of each container's fingerprint. Removed:
+  workers) is part of each container's fingerprint. The `postgres` and `mysql`
+  features declare their own SQLx driver. Removed:
   `TestContainerSuite`, the `state` and `fixture` modules (file locks and state
   files), `ensure_schema_template`, the `*TestContainer::start` APIs and
   `create_shared_database` / `drop_shared_database`. Tests that stop Redis use

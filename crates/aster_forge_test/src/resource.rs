@@ -6,30 +6,34 @@
 
 use std::time::Duration;
 
-#[cfg(feature = "database-core")]
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 use crate::docker::unix_now;
 
-#[cfg(feature = "database-core")]
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 const TEST_DATABASE_PREFIX: &str = "forge_t_";
-#[cfg(feature = "database-core")]
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 const RANDOM_HEX_LEN: usize = 12;
 /// Environment variable overriding the age (in hours) after which leftover per-test databases
 /// and stale templates are reclaimed.
-#[cfg(feature = "database-core")]
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 pub const MAX_AGE_HOURS_ENV: &str = "ASTER_TEST_RESOURCE_MAX_AGE_HOURS";
 /// Default age after which leftovers are reclaimed. Tests run for minutes, so a database this old
 /// cannot still be in use.
-#[cfg(feature = "database-core")]
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 pub const DEFAULT_MAX_AGE: Duration = Duration::from_hours(6);
+/// Shortest reclamation age for per-test databases. They carry no liveness lock, so the age is
+/// all that protects another process's running test; a shorter age would drop live databases.
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
+pub const MIN_MAX_AGE: Duration = Duration::from_hours(1);
 
 /// Creates a fresh per-test database name.
-#[cfg(feature = "database-core")]
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 pub(crate) fn new_test_database_name() -> String {
     test_database_name_at(unix_now())
 }
 
 /// A per-test database name created at `now` (Unix seconds).
-#[cfg(feature = "database-core")]
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 fn test_database_name_at(now: u64) -> String {
     let random = uuid::Uuid::new_v4().simple().to_string();
     format!("{TEST_DATABASE_PREFIX}{now}_{}", &random[..RANDOM_HEX_LEN])
@@ -37,7 +41,7 @@ fn test_database_name_at(now: u64) -> String {
 
 /// Creation time of a per-test database name, or `None` when the name is not a Forge per-test
 /// name.
-#[cfg(feature = "database-core")]
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 pub(crate) fn test_database_created_at(name: &str) -> Option<u64> {
     let rest = name.strip_prefix(TEST_DATABASE_PREFIX)?;
     let (seconds, random) = rest.split_once('_')?;
@@ -57,7 +61,7 @@ pub(crate) fn test_database_created_at(name: &str) -> Option<u64> {
 ///
 /// Exactly `max_age` old is not yet stale. A creation time in the future (clock skew) is never
 /// stale.
-#[cfg(feature = "database-core")]
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 pub(crate) const fn is_stale(created_at: u64, now: u64, max_age: Duration) -> bool {
     now > created_at && now - created_at > max_age.as_secs()
 }
@@ -66,16 +70,40 @@ pub(crate) const fn is_stale(created_at: u64, now: u64, max_age: Duration) -> bo
 ///
 /// # Panics
 ///
-/// Panics when the variable is set but not a whole number of hours.
-#[cfg(feature = "database-core")]
+/// Panics when the variable is set but not a whole number of hours of at least one
+/// ([`MIN_MAX_AGE`]).
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 #[must_use]
 pub fn max_age() -> Duration {
-    std::env::var(MAX_AGE_HOURS_ENV).map_or(DEFAULT_MAX_AGE, |hours| {
-        let hours: u64 = hours.trim().parse().unwrap_or_else(|_| {
-            panic!("{MAX_AGE_HOURS_ENV} must be a whole number of hours, got {hours:?}")
+    std::env::var(MAX_AGE_HOURS_ENV).map_or(DEFAULT_MAX_AGE, |hours| parse_max_age(&hours))
+}
+
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
+fn parse_max_age(hours: &str) -> Duration {
+    let parsed: u64 = hours
+        .trim()
+        .parse()
+        .ok()
+        .filter(|hours| *hours >= 1)
+        .unwrap_or_else(|| {
+            panic!("{MAX_AGE_HOURS_ENV} must be a whole number of hours, at least 1, got {hours:?}")
         });
-        Duration::from_hours(hours)
-    })
+    Duration::from_hours(parsed)
+}
+
+/// The age actually used to reclaim per-test databases: never below [`MIN_MAX_AGE`].
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
+pub(crate) fn reclaim_age(max_age: Duration) -> Duration {
+    max_age.max(MIN_MAX_AGE)
+}
+
+/// Whether a per-test resource guard (database, Redis namespace) still owns its resource.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ownership {
+    /// The guard removes the resource when it goes away.
+    Owned,
+    /// The resource was removed explicitly; nothing is left to do.
+    Released,
 }
 
 /// Runs `cleanup` to completion on a dedicated thread with its own runtime, waiting at most
@@ -120,7 +148,7 @@ where
 mod tests {
     use super::*;
 
-    #[cfg(feature = "database-core")]
+    #[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
     #[test]
     fn test_database_names_round_trip_and_fit_both_backends() {
         let name = test_database_name_at(1_700_000_000);
@@ -133,7 +161,7 @@ mod tests {
         assert!(test_database_created_at(&new_test_database_name()).is_some());
     }
 
-    #[cfg(feature = "database-core")]
+    #[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
     #[test]
     fn only_exact_forge_names_parse() {
         assert_eq!(
@@ -155,7 +183,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "database-core")]
+    #[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
     #[test]
     fn staleness_boundaries() {
         let max_age = Duration::from_hours(6);
@@ -171,6 +199,25 @@ mod tests {
         assert!(is_stale(1_000, 1_001, Duration::ZERO));
         assert!(!is_stale(u64::MAX, 0, max_age));
         assert!(is_stale(0, u64::MAX, max_age));
+    }
+
+    #[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
+    #[test]
+    fn the_reclamation_age_never_drops_young_databases() {
+        assert_eq!(parse_max_age("6"), Duration::from_hours(6));
+        assert_eq!(parse_max_age(" 1 "), MIN_MAX_AGE);
+        for invalid in ["0", "-1", "1.5", "", "six"] {
+            assert!(
+                std::panic::catch_unwind(|| parse_max_age(invalid)).is_err(),
+                "{invalid:?}"
+            );
+        }
+        assert_eq!(reclaim_age(Duration::ZERO), MIN_MAX_AGE);
+        assert_eq!(reclaim_age(Duration::from_mins(59)), MIN_MAX_AGE);
+        assert_eq!(
+            reclaim_age(Duration::from_hours(6)),
+            Duration::from_hours(6)
+        );
     }
 
     #[test]

@@ -16,10 +16,15 @@ const FOUNDATION_TABLES: [&str; 5] = [
     "aster_forge_audit_logs",
 ];
 
-/// Template fingerprint: a hash of the migration sources, computed by `build.rs`. Two projects
-/// share a template only when their migrations are byte-identical (then their schemas are too).
+/// Template fingerprint: the product migrations (hashed by `build.rs`) plus the Forge tables this
+/// build creates. Two projects share a template only when both are identical (then so are their
+/// schemas).
 fn schema_fingerprint() -> String {
-    env!("ASTER_TEST_SCHEMA_FINGERPRINT").to_owned()
+    format!(
+        "{}-{}",
+        env!("ASTER_TEST_SCHEMA_FINGERPRINT"),
+        aster_forge_db_migration::forge_schema_fingerprint()
+    )
 }
 
 async fn migrate(db: sea_orm::DatabaseConnection) {

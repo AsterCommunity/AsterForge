@@ -8,11 +8,15 @@
 //! others get `409 Conflict` and reuse the winner's container.
 //!
 //! Before use, a container is health-checked: running, carrying the expected Forge labels, its
-//! port published (read by container id), and answering a backend probe. A container that fails
-//! is removed **by id** and recreated; a container that is still starting (younger than the
-//! startup grace) is waited for instead. Only containers that carry the Forge label are ever
-//! removed, and tests never remove a shared container on their own: it is removed only when
-//! unhealthy, or by [`remove_test_containers`].
+//! port published (read by container id), and answering a backend probe. Because other processes
+//! and products may be using a shared container at any moment, only **deterministic** states
+//! replace it (removed by id, then recreated): its configuration labels do not match, it is not
+//! running (exited, dead, or created long ago and never started), or it runs without its port
+//! published. A running container whose probe fails (a connection limit, crash recovery, an
+//! overloaded host) is never removed: it is waited for a bounded time, then the ensure panics with
+//! a diagnosis. A container that is still starting (younger than the startup grace) is waited for
+//! too. Only containers that carry the Forge label are ever removed, and tests never remove a
+//! shared container on their own: only the rules above, or [`remove_test_containers`], do.
 //!
 //! Only local Docker daemons are supported (the Unix socket, Docker Desktop, `OrbStack`, Colima,
 //! or the Windows named pipe): published ports are reached on `127.0.0.1`.
@@ -44,11 +48,15 @@ pub const FINGERPRINT_LABEL: &str = "io.astercommunity.forge-test.fingerprint";
 /// Label carrying the creation time (Unix seconds) written by the creating process.
 pub const CREATED_LABEL: &str = "io.astercommunity.forge-test.created";
 
-/// Version of the container naming and labelling contract; part of every fingerprint.
-const CONTAINER_FORMAT: &str = "forge-test-container/1";
-/// How long a container created by another process may take to become healthy before it is
-/// treated as broken.
-const STARTUP_GRACE: Duration = Duration::from_mins(3);
+/// Version of the container contract: naming, labels, which states replace a container, and what
+/// the probes check. It is part of every fingerprint, so Forge versions with different rules use
+/// different containers and never judge (or remove) each other's.
+const CONTAINER_FORMAT: &str = "forge-test-container/2";
+/// The patience of a normal ensure.
+const DEFAULT_PATIENCE: Patience = Patience {
+    startup_grace: Duration::from_mins(3),
+    unresponsive: Duration::from_mins(2),
+};
 /// Readiness budget for a container this process created.
 const READINESS_TIMEOUT: Duration = Duration::from_mins(3);
 /// Bounded retries when starting a freshly created container fails (`OrbStack` can keep a stale
@@ -60,9 +68,11 @@ const ENSURE_TIMEOUT: Duration = Duration::from_mins(5);
 /// Pause before re-inspecting after losing a create race: Docker reserves the name before the
 /// winner's container becomes inspectable.
 const CONTENTION_BACKOFF: Duration = Duration::from_millis(200);
+/// Upper bound on one backend probe.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Boxed backend probe future.
-pub type ProbeFuture = Pin<Box<dyn Future<Output = bool> + Send>>;
+/// Boxed backend probe future: `Err` carries what failed, for diagnostics.
+pub type ProbeFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
 /// Configuration of one shared service container.
 #[derive(Clone, Debug)]
@@ -141,14 +151,52 @@ impl ServiceEndpoint {
     }
 }
 
+/// How long an ensure waits on a container it did not create.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Patience {
+    /// How long a container may take to start after its creator created it. Within it, every
+    /// not-ready state is waited for.
+    pub(crate) startup_grace: Duration,
+    /// How long a running container whose probe fails is waited for before the ensure panics.
+    pub(crate) unresponsive: Duration,
+}
+
 /// Health of an inspected container.
 #[derive(Debug, PartialEq, Eq)]
 enum Health {
     Healthy(ServiceEndpoint),
-    /// Not usable yet, but young enough that another process may still be starting it.
-    Starting,
-    /// Unusable: stopped, wrong configuration, no published port, or unresponsive past the grace.
-    Broken(String),
+    /// Not usable yet (the reason), but young enough that another process may still be
+    /// starting it.
+    Starting(String),
+    /// A deterministic state no waiting fixes: safe to remove and recreate.
+    Replace(ReplaceReason),
+    /// Running with its ports published, but the probe failed. Possibly transient and possibly
+    /// serving other processes: waited for, never removed.
+    Unresponsive(String),
+}
+
+/// Why a container is replaced.
+#[derive(Debug, PartialEq, Eq)]
+enum ReplaceReason {
+    /// Its labels do not carry this configuration's service and fingerprint.
+    ConfigurationMismatch,
+    /// Exited, dead, being removed, or without a state.
+    NotRunning(Option<ContainerStateStatusEnum>),
+    /// Created longer than the startup grace ago and never started: its creator died.
+    NeverStarted,
+    /// Running past the startup grace without its port published.
+    PortNotPublished,
+}
+
+impl std::fmt::Display for ReplaceReason {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ConfigurationMismatch => formatter.write_str("its configuration labels differ"),
+            Self::NotRunning(status) => write!(formatter, "it is not running ({status:?})"),
+            Self::NeverStarted => formatter.write_str("it was created but never started"),
+            Self::PortNotPublished => formatter.write_str("it runs without its port published"),
+        }
+    }
 }
 
 /// Connects to the local Docker daemon and negotiates the API version.
@@ -167,56 +215,103 @@ pub async fn docker() -> Docker {
 
 /// Ensures the shared container for `spec` exists and is healthy, and returns its endpoint.
 ///
-/// Concurrent callers (threads or processes) converge on one container. Panics only when a
-/// container this call created itself fails to become healthy, with its log tail.
+/// Concurrent callers (threads or processes) converge on one container. A container in a
+/// deterministic broken state is replaced; a running one that does not answer is waited for and
+/// never removed (see the module docs).
 ///
 /// # Panics
 ///
 /// Panics when Docker is unreachable, a container with the name exists without Forge labels, a
-/// freshly created container stays unhealthy, or contention does not settle.
+/// freshly created container stays unhealthy, a running container does not answer its probe for
+/// two minutes (with a diagnosis and its log tail), or contention does not settle.
 pub async fn ensure_service(spec: &ServiceSpec) -> ServiceEndpoint {
-    ensure_service_with_grace(spec, STARTUP_GRACE).await
+    ensure_service_with(spec, DEFAULT_PATIENCE).await
 }
 
-pub(crate) async fn ensure_service_with_grace(
-    spec: &ServiceSpec,
-    grace: Duration,
-) -> ServiceEndpoint {
+pub(crate) async fn ensure_service_with(spec: &ServiceSpec, patience: Patience) -> ServiceEndpoint {
     // One absolute deadline for the whole ensure: version negotiation, every inspect, pull,
     // removal, start, readiness and the failure diagnostics. Hitting it cancels the operation.
     let deadline = tokio::time::Instant::now() + ENSURE_TIMEOUT;
-    tokio::time::timeout_at(deadline, ensure_until(spec, grace, deadline))
-        .await
-        .unwrap_or_else(|_| {
-            panic!(
-                "shared test container {} did not settle within {ENSURE_TIMEOUT:?}",
-                spec.container_name()
-            )
-        })
+    // The last state that kept the container from being usable, for the timeout diagnosis.
+    let last_problem = std::sync::Mutex::new(None);
+    let ensured = tokio::time::timeout_at(
+        deadline,
+        ensure_until(spec, patience, deadline, &last_problem),
+    )
+    .await;
+    ensured.unwrap_or_else(|_| {
+        let last = last_problem
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .unwrap_or_else(|| "none observed".to_owned());
+        panic!(
+            "shared test container {} did not settle within {ENSURE_TIMEOUT:?}; last problem: \
+             {last}",
+            spec.container_name()
+        )
+    })
 }
 
 async fn ensure_until(
     spec: &ServiceSpec,
-    grace: Duration,
+    patience: Patience,
     deadline: tokio::time::Instant,
+    last_problem: &std::sync::Mutex<Option<String>>,
 ) -> ServiceEndpoint {
     let docker = docker().await;
     let name = spec.container_name();
+    let note = |problem: String| {
+        *last_problem
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(problem);
+    };
     let fingerprint = spec.fingerprint();
+    // Since when the same running container has failed its probe.
+    let mut unresponsive: Option<(String, tokio::time::Instant)> = None;
     loop {
         match docker.inspect_container(&name, None).await {
             Ok(inspect) => {
                 let id = inspect.id.clone().unwrap_or_default();
-                match health(spec, &fingerprint, &inspect, grace).await {
+                match health(spec, &fingerprint, &inspect, patience.startup_grace).await {
                     Health::Healthy(endpoint) => return endpoint,
-                    Health::Starting => tokio::time::sleep(Duration::from_millis(500)).await,
-                    Health::Broken(reason) => {
+                    Health::Starting(reason) => {
+                        note(format!("{id} is starting: {reason}"));
+                        unresponsive = None;
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                    Health::Replace(reason) => {
+                        unresponsive = None;
                         tracing::warn!(
                             container = %name,
                             %reason,
-                            "recreating unhealthy shared test container"
+                            "replacing a shared test container"
                         );
                         remove_by_id(&docker, &id).await;
+                    }
+                    Health::Unresponsive(problem) => {
+                        note(format!("{id} does not answer: {problem}"));
+                        let since = match &unresponsive {
+                            Some((seen, since)) if *seen == id => *since,
+                            _ => {
+                                let now = tokio::time::Instant::now();
+                                unresponsive = Some((id.clone(), now));
+                                now
+                            }
+                        };
+                        assert!(
+                            since.elapsed() < patience.unresponsive,
+                            "shared test container {name} ({id}) is running but has not \
+                                 answered its probe for {:?}: {problem}. It is not removed: \
+                                 other test processes may be using it, and the cause is usually \
+                                 transient (a connection limit, crash recovery, an overloaded \
+                                 host). If it is really broken, remove it between test runs with \
+                                 `docker rm -f {name}` or `aster_forge_test::remove_test_containers()`. \
+                                 Log tail:\n{}",
+                            patience.unresponsive,
+                            log_tail(&docker, &id).await
+                        );
+                        tokio::time::sleep(Duration::from_secs(1)).await;
                     }
                 }
             }
@@ -253,34 +348,44 @@ async fn health(
     if labels.get(FINGERPRINT_LABEL).map(String::as_str) != Some(fingerprint)
         || labels.get(SERVICE_LABEL).map(String::as_str) != Some(spec.service)
     {
-        return Health::Broken("configuration labels do not match".to_owned());
+        return Health::Replace(ReplaceReason::ConfigurationMismatch);
     }
     let young = labels
         .get(CREATED_LABEL)
         .and_then(|created| created.parse::<u64>().ok())
         .is_some_and(|created| unix_now().saturating_sub(created) < grace.as_secs());
-    let not_ready = |reason: &str| {
-        if young {
-            Health::Starting
-        } else {
-            Health::Broken(reason.to_owned())
-        }
-    };
-    match inspect.state.as_ref().and_then(|state| state.status) {
+    let status = inspect.state.as_ref().and_then(|state| state.status);
+    match status {
         Some(ContainerStateStatusEnum::RUNNING) => {}
-        // Created by another process and not started yet, or restarting.
-        Some(ContainerStateStatusEnum::CREATED | ContainerStateStatusEnum::RESTARTING) => {
-            return not_ready("not started");
+        // Created by another process and not started yet.
+        Some(ContainerStateStatusEnum::CREATED) if young => {
+            return Health::Starting("created, not started yet".to_owned());
         }
-        status => return Health::Broken(format!("container is {status:?}")),
+        Some(ContainerStateStatusEnum::CREATED) => {
+            return Health::Replace(ReplaceReason::NeverStarted);
+        }
+        // Transient states of a container that exists and may serve others again.
+        Some(ContainerStateStatusEnum::RESTARTING | ContainerStateStatusEnum::PAUSED) => {
+            let problem = format!("the container is {status:?}");
+            return if young {
+                Health::Starting(problem)
+            } else {
+                Health::Unresponsive(problem)
+            };
+        }
+        _ => return Health::Replace(ReplaceReason::NotRunning(status)),
     }
     let Some(endpoint) = published_endpoint(spec, inspect) else {
-        return not_ready("port not published");
+        return if young {
+            Health::Starting("its port is not published yet".to_owned())
+        } else {
+            Health::Replace(ReplaceReason::PortNotPublished)
+        };
     };
-    if probe_with_retries(spec, endpoint.clone()).await {
-        Health::Healthy(endpoint)
-    } else {
-        not_ready("backend probe failed")
+    match probe(spec, endpoint.clone()).await {
+        Ok(()) => Health::Healthy(endpoint),
+        Err(problem) if young => Health::Starting(problem),
+        Err(problem) => Health::Unresponsive(problem),
     }
 }
 
@@ -305,20 +410,11 @@ fn published_endpoint(
     })
 }
 
-async fn probe_with_retries(spec: &ServiceSpec, endpoint: ServiceEndpoint) -> bool {
-    for attempt in 0..3 {
-        if attempt > 0 {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-        }
-        let probe = (spec.probe)(endpoint.clone());
-        if tokio::time::timeout(Duration::from_secs(5), probe)
-            .await
-            .unwrap_or(false)
-        {
-            return true;
-        }
-    }
-    false
+/// One probe with a timeout.
+async fn probe(spec: &ServiceSpec, endpoint: ServiceEndpoint) -> Result<(), String> {
+    tokio::time::timeout(PROBE_TIMEOUT, (spec.probe)(endpoint))
+        .await
+        .unwrap_or_else(|_| Err(format!("no answer within {PROBE_TIMEOUT:?}")))
 }
 
 /// Creates and starts the container. Returns `None` when another process won the name (409) or
@@ -453,14 +549,9 @@ async fn wait_until_healthy(
                 .and_then(|state| state.running)
                 .unwrap_or(false)
             && let Some(endpoint) = published_endpoint(spec, &inspect)
+            && probe(spec, endpoint.clone()).await.is_ok()
         {
-            let probe = (spec.probe)(endpoint.clone());
-            if tokio::time::timeout(Duration::from_secs(5), probe)
-                .await
-                .unwrap_or(false)
-            {
-                return endpoint;
-            }
+            return endpoint;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -474,11 +565,13 @@ async fn wait_until_healthy(
 
 /// Per-process cache of a service handle, bound to the container it was built for.
 ///
-/// Every lookup ensures the container again (an inspect and a probe), so a container another
-/// process replaced is noticed: the handle is rebuilt for the new container, including its
-/// one-time initialization. A healthy, unchanged container returns the cached handle.
+/// A lookup inspects the container by name: while it is the same container and running, the
+/// cached handle is returned without probing the backend again. Otherwise (another process
+/// replaced it, or it stopped) the container is ensured and the handle rebuilt for it, including
+/// its one-time initialization.
 #[cfg(any(
-    feature = "database-core",
+    feature = "postgres-core",
+    feature = "mysql-core",
     feature = "redis-core",
     feature = "smtp",
     test
@@ -488,7 +581,8 @@ pub(crate) struct ServiceCache<T> {
 }
 
 #[cfg(any(
-    feature = "database-core",
+    feature = "postgres-core",
+    feature = "mysql-core",
     feature = "redis-core",
     feature = "smtp",
     test
@@ -508,6 +602,11 @@ impl<T: Clone> ServiceCache<T> {
         // Held across the ensure, so a slower caller cannot overwrite a newer container's handle
         // with one built from an endpoint it saw earlier.
         let mut slot = self.slot.lock().await;
+        if let Some((container_id, handle)) = slot.as_ref()
+            && running_as(&spec.container_name(), container_id).await
+        {
+            return handle.clone();
+        }
         let endpoint = ensure_service(spec).await;
         if let Some((container_id, handle)) = slot.as_ref()
             && *container_id == endpoint.container_id
@@ -519,6 +618,25 @@ impl<T: Clone> ServiceCache<T> {
         *slot = Some((container_id, handle.clone()));
         handle
     }
+}
+
+/// Whether the container named `name` is still the container `id` and running.
+#[cfg(any(
+    feature = "postgres-core",
+    feature = "mysql-core",
+    feature = "redis-core",
+    feature = "smtp",
+    test
+))]
+async fn running_as(name: &str, id: &str) -> bool {
+    docker()
+        .await
+        .inspect_container(name, None)
+        .await
+        .is_ok_and(|inspect| {
+            inspect.id.as_deref() == Some(id)
+                && inspect.state.and_then(|state| state.running) == Some(true)
+        })
 }
 
 /// Removes a container by id. Missing containers and removals already in progress are fine.
@@ -638,13 +756,16 @@ pub(crate) async fn log_tail(docker: &Docker, id: &str) -> String {
 ///
 /// Panics when Docker is unreachable or a removal fails.
 pub async fn remove_test_containers() -> usize {
-    remove_labelled(MANAGED_LABEL).await
+    remove_labelled(&[]).await
 }
 
-/// Removes the Forge-labelled containers matching the Docker label filter `filter`.
-async fn remove_labelled(filter: &str) -> usize {
+/// Removes the Forge-labelled containers that also match every Docker label filter in `also`
+/// (the contract test narrows to its own containers this way, so it never removes shared ones).
+async fn remove_labelled(also: &[&str]) -> usize {
     let docker = docker().await;
-    let filters = HashMap::from([("label", vec![MANAGED_LABEL, filter])]);
+    let mut labels = vec![MANAGED_LABEL];
+    labels.extend_from_slice(also);
+    let filters = HashMap::from([("label", labels)]);
     let options = ListContainersOptionsBuilder::default()
         .all(true)
         .filters(&filters)
@@ -740,17 +861,47 @@ mod tests {
 
     fn ping(endpoint: ServiceEndpoint) -> ProbeFuture {
         Box::pin(async move {
-            let Ok(mut stream) =
-                tokio::net::TcpStream::connect(("127.0.0.1", endpoint.port(6379))).await
-            else {
-                return false;
-            };
-            if stream.write_all(b"PING\r\n").await.is_err() {
-                return false;
-            }
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", endpoint.port(6379)))
+                .await
+                .map_err(|error| error.to_string())?;
+            stream
+                .write_all(b"PING\r\n")
+                .await
+                .map_err(|error| error.to_string())?;
             let mut reply = [0_u8; 7];
-            stream.read_exact(&mut reply).await.is_ok() && &reply == b"+PONG\r\n"
+            stream
+                .read_exact(&mut reply)
+                .await
+                .map_err(|error| error.to_string())?;
+            if &reply == b"+PONG\r\n" {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&reply).into_owned())
+            }
         })
+    }
+
+    /// Patience that treats every container as past its startup grace.
+    fn impatient(unresponsive: Duration) -> Patience {
+        Patience {
+            startup_grace: Duration::ZERO,
+            unresponsive,
+        }
+    }
+
+    /// Sends one inline command on a raw connection and reads the first reply line.
+    async fn command(stream: &mut tokio::net::TcpStream, line: &str) -> String {
+        stream
+            .write_all(format!("{line}\r\n").as_bytes())
+            .await
+            .expect("send");
+        let mut reply = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !reply.ends_with(b"\r\n") {
+            stream.read_exact(&mut byte).await.expect("reply");
+            reply.push(byte[0]);
+        }
+        String::from_utf8_lossy(&reply).trim_end().to_owned()
     }
 
     fn seed() -> String {
@@ -914,25 +1065,80 @@ mod tests {
             true,
         )
         .await;
-        let replaced = ensure_service_with_grace(&no_port, Duration::ZERO).await;
+        let replaced = ensure_service_with(&no_port, impatient(Duration::from_secs(5))).await;
         assert_ne!(replaced.container_id, planted);
         assert!(!exists(&planted).await);
         cleanup(&no_port).await;
+    }
 
-        // Running with the port published, but nothing answers.
-        let unresponsive = spec(&seed());
+    /// A running container that never answers its probe is not removed, however old: the ensure
+    /// waits, then panics with a diagnosis, and the container is still there.
+    #[tokio::test]
+    async fn a_running_container_that_does_not_answer_is_never_removed() {
+        let spec = spec(&seed());
         let planted = plant(
-            &unresponsive,
-            forge_labels(&unresponsive, &unresponsive.fingerprint(), unix_now()),
+            &spec,
+            forge_labels(&spec, &spec.fingerprint(), unix_now() - 3_600),
             true,
             Some(vec!["sleep".to_owned(), "3600".to_owned()]),
             true,
         )
         .await;
-        let replaced = ensure_service_with_grace(&unresponsive, Duration::ZERO).await;
-        assert_ne!(replaced.container_id, planted);
-        assert!(!exists(&planted).await);
-        cleanup(&unresponsive).await;
+        let attempt = tokio::spawn({
+            let spec = spec.clone();
+            async move { ensure_service_with(&spec, impatient(Duration::from_secs(3))).await }
+        })
+        .await;
+        let panic = attempt.expect_err("must give up").into_panic();
+        let message = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(message.contains("It is not removed"), "{message}");
+        assert!(exists(&planted).await, "the container is kept");
+        cleanup(&spec).await;
+    }
+
+    /// A paused container (unreachable for a while) is waited for and kept, not replaced.
+    #[tokio::test]
+    async fn a_temporarily_paused_container_is_waited_for_and_kept() {
+        let spec = spec(&seed());
+        let original = ensure_service(&spec).await;
+        docker()
+            .await
+            .pause_container(&original.container_id)
+            .await
+            .expect("pause");
+        let resume = {
+            let id = original.container_id.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                docker().await.unpause_container(&id).await
+            })
+        };
+        let endpoint = ensure_service_with(&spec, impatient(Duration::from_mins(1))).await;
+        resume.await.expect("resume task").expect("unpause");
+        assert_eq!(endpoint, original);
+        cleanup(&spec).await;
+    }
+
+    /// A container at its connection limit refuses the probe; it is waited for and kept.
+    #[tokio::test]
+    async fn a_container_at_its_connection_limit_is_waited_for_and_kept() {
+        let spec = spec(&seed());
+        let original = ensure_service(&spec).await;
+        let mut only_client = tokio::net::TcpStream::connect(("127.0.0.1", original.port(6379)))
+            .await
+            .expect("connect");
+        assert_eq!(
+            command(&mut only_client, "CONFIG SET maxclients 1").await,
+            "+OK"
+        );
+        let released = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            drop(only_client);
+        });
+        let endpoint = ensure_service_with(&spec, impatient(Duration::from_mins(1))).await;
+        released.await.expect("release task");
+        assert_eq!(endpoint, original);
+        cleanup(&spec).await;
     }
 
     /// The per-process handle follows the container: replaced by another process, it is rebuilt
@@ -1045,7 +1251,7 @@ mod tests {
         )
         .await;
         let removed =
-            remove_labelled(&format!("io.astercommunity.forge-test.cleanup-test={seed}")).await;
+            remove_labelled(&[&format!("io.astercommunity.forge-test.cleanup-test={seed}")]).await;
         assert_eq!(removed, 1);
         assert!(!exists(&forge).await);
         assert!(exists(&foreign).await);

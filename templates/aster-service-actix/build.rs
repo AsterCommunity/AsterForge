@@ -232,29 +232,33 @@ fn fallback_favicon() -> &'static [u8] {
     br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0f766e"/><path d="M18 42 31 14h4l11 28h-7l-2-6H26l-2 6h-6Zm11-12h6l-3-8-3 8Z" fill="#fff"/></svg>"##
 }
 
-/// Directory whose sources define the database schema.
-const MIGRATION_SOURCES: &str = "crates/{{crate_name}}_migration/src";
-/// Test schema-template fingerprint: a hash of every file under the migration sources (path and
-/// bytes), including non-Rust inputs such as `include_str!`-ed SQL, and of the resolved Forge
-/// crates whose `forge_migrations()` the migrator registers (from `Cargo.lock`).
+/// The product's migration crate: its sources and manifest define the product schema.
+const MIGRATION_CRATE: &str = "crates/{{crate_name}}_migration";
+/// Test schema-template fingerprint of the product's own migrations: a hash of every file under
+/// the migration crate's `src` (path and bytes), including non-Rust inputs such as
+/// `include_str!`-ed SQL, and of its `Cargo.toml` (which Forge table features it enables). The
+/// Forge tables are covered at run time by `aster_forge_db_migration::forge_schema_fingerprint`.
 const SCHEMA_FINGERPRINT_ENV: &str = "ASTER_TEST_SCHEMA_FINGERPRINT";
 
-/// Exposes a hash of the migration sources as `ASTER_TEST_SCHEMA_FINGERPRINT`, so the test
-/// schema template is rebuilt whenever a migration changes, including an unreleased one.
+/// Exposes the product migration hash as `ASTER_TEST_SCHEMA_FINGERPRINT`, so the test schema
+/// template is rebuilt whenever a migration changes, including an unreleased one.
 fn configure_schema_fingerprint(manifest_dir: &str) -> io::Result<()> {
-    let root = Path::new(manifest_dir).join(MIGRATION_SOURCES);
-    println!("cargo:rerun-if-changed={MIGRATION_SOURCES}");
-    let mut files = Vec::new();
-    collect_files(&root, &mut files)?;
+    let crate_dir = Path::new(manifest_dir).join(MIGRATION_CRATE);
+    println!("cargo:rerun-if-changed={MIGRATION_CRATE}/src");
+    println!("cargo:rerun-if-changed={MIGRATION_CRATE}/Cargo.toml");
+    let mut files = vec![crate_dir.join("Cargo.toml")];
+    collect_files(&crate_dir.join("src"), &mut files)?;
     files.sort();
     // FNV-1a: stable across toolchains and processes, unlike `DefaultHasher`.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for file in files {
         let relative = file
-            .strip_prefix(&root)
+            .strip_prefix(&crate_dir)
             .unwrap_or(&file)
-            .to_string_lossy()
-            .into_owned();
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
         for byte in relative
             .bytes()
             .chain([0])
@@ -265,28 +269,7 @@ fn configure_schema_fingerprint(manifest_dir: &str) -> io::Result<()> {
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
     }
-    // Forge ships migrations too (`forge_migrations()`), so the resolved Forge crates that define
-    // them are part of the schema.
-    println!("cargo:rerun-if-changed=Cargo.lock");
-    let lock = fs::read_to_string(Path::new(manifest_dir).join("Cargo.lock")).unwrap_or_default();
-    for package in lock.split("[[package]]") {
-        if package.contains("name = \"aster_forge_db\"")
-            || package.contains("name = \"aster_forge_db_migration\"")
-        {
-            for line in package.lines().filter(|line| {
-                line.starts_with("name =")
-                    || line.starts_with("version =")
-                    || line.starts_with("source =")
-                    || line.starts_with("checksum =")
-            }) {
-                for byte in line.bytes().chain([0]) {
-                    hash ^= u64::from(byte);
-                    hash = hash.wrapping_mul(0x0100_0000_01b3);
-                }
-            }
-        }
-    }
-    println!("cargo:rustc-env={SCHEMA_FINGERPRINT_ENV}=migration-src-{hash:016x}");
+    println!("cargo:rustc-env={SCHEMA_FINGERPRINT_ENV}=migrations-{hash:016x}");
     Ok(())
 }
 

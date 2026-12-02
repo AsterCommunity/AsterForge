@@ -6,23 +6,26 @@
 //! every process reads the published DDL (`SHOW CREATE TABLE`) once and caches it in memory.
 //! A clone replays the DDL with foreign-key checks off and copies the rows of every non-empty
 //! template table (for example `seaql_migrations`) server-side.
+//!
+//! Only tables are cloned. A template that contains views, triggers, stored routines or events
+//! is refused with a panic naming them, instead of producing clones that silently lack them.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, Statement};
+use sea_orm::{DatabaseBackend, DatabaseConnection};
 
 use crate::database::{connect_with_retry, select_one};
-use crate::docker::{ProbeFuture, ServiceCache, ServiceEndpoint, ServiceSpec, unix_now};
-use crate::inuse;
-use crate::resource::{
-    blocking_cleanup, is_stale, max_age, new_test_database_name, test_database_created_at,
+use crate::docker::{ProbeFuture, ServiceCache, ServiceEndpoint, ServiceSpec};
+use crate::inuse::UseLock;
+use crate::resource::max_age;
+use crate::server::{
+    Admin, Backend, DatabaseGuard, UnpublishedBuild, acquire_template, create_database,
+    database_url, reclaim_test_databases, short_hash,
 };
-use crate::template::{
-    TemplateNames, TemplateSpec, parse_template_name, short_hash, template_names,
-};
+use crate::template::{ParsedTemplate, TemplateNames, TemplateSpec, template_names};
 
 const MYSQL_PORT: u16 = 3306;
 /// Table-definition cache of the shared `MySQL` server. Large suites create hundreds of schemas
@@ -36,8 +39,10 @@ pub const MYSQL_TEST_USER: &str = "aster";
 pub const MYSQL_TEST_PASSWORD: &str = "asterpass";
 const ROOT_PASSWORD: &str = "rootpass";
 const READY_TABLE: &str = "forge_template";
-const LOCK_TIMEOUT_SECONDS: u32 = 600;
-const DROP_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a builder waits for another process's build of the same template.
+const FAMILY_LOCK_TIMEOUT_SECONDS: u32 = 600;
+/// Metadata-lock wait of a drop, below the guard's drop timeout so a stuck drop reports.
+const DROP_LOCK_WAIT_SECONDS: u32 = 20;
 
 /// Container configuration of the shared `MySQL` service. The tuning lives in the server command
 /// line, so it survives restarts and is part of the fingerprint.
@@ -68,6 +73,210 @@ fn root_url(port: u16) -> String {
     format!("mysql://root:{ROOT_PASSWORD}@127.0.0.1:{port}/mysql")
 }
 
+/// The `MySQL` side of the shared database protocol.
+#[derive(Debug)]
+pub(crate) struct MySql;
+
+impl Backend for MySql {
+    const NAME: &'static str = "MySQL";
+    const SQL: DatabaseBackend = DatabaseBackend::MySql;
+    const TEMPLATE_BACKEND: &'static str = "mysql";
+    const LIST_DATABASES: &'static str =
+        "SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE ?";
+
+    fn quote(identifier: &str) -> String {
+        format!("`{}`", identifier.replace('`', "``"))
+    }
+
+    async fn drop_database(admin: &Admin<Self>, name: &str) -> Result<(), String> {
+        // `DROP DATABASE` waits for the metadata locks of open transactions in the database,
+        // including the dropping test's own on a current-thread runtime, which cannot make
+        // progress while its guard drops. End those sessions first: the ones using it as their
+        // default database, and the ones holding a metadata lock on something in it from
+        // another default database.
+        let sessions: Vec<i64> = admin
+            .try_column(
+                "SELECT CAST(processlist_id AS SIGNED) FROM performance_schema.threads \
+                 WHERE processlist_db = ? AND processlist_id <> CONNECTION_ID() \
+                 UNION SELECT CAST(t.processlist_id AS SIGNED) \
+                 FROM performance_schema.metadata_locks m \
+                 JOIN performance_schema.threads t ON t.thread_id = m.owner_thread_id \
+                 WHERE m.object_schema = ? AND t.processlist_id IS NOT NULL \
+                 AND t.processlist_id <> CONNECTION_ID()",
+                vec![name.into(), name.into()],
+            )
+            .await?;
+        for session in sessions {
+            // Already gone is fine.
+            let _ = admin.try_execute(&format!("KILL {session}")).await;
+        }
+        admin
+            .try_execute(&format!(
+                "SET SESSION lock_wait_timeout = {DROP_LOCK_WAIT_SECONDS}"
+            ))
+            .await?;
+        admin
+            .try_execute(&format!("DROP DATABASE IF EXISTS {}", Self::quote(name)))
+            .await
+    }
+
+    async fn lock_family(admin: &Admin<Self>, family: &str) {
+        let lock = build_lock_name(family);
+        let acquired: Option<i64> = admin
+            .scalar(
+                &format!("SELECT GET_LOCK('{lock}', {FAMILY_LOCK_TIMEOUT_SECONDS})"),
+                Vec::new(),
+            )
+            .await;
+        match acquired {
+            Some(1) => {}
+            Some(_) => {
+                let holder: Option<i64> = admin
+                    .scalar(&format!("SELECT IS_USED_LOCK('{lock}')"), Vec::new())
+                    .await;
+                panic!(
+                    "waited {FAMILY_LOCK_TIMEOUT_SECONDS} s for the template build lock {lock} of \
+                     {family}, held by MySQL connection {holder:?} (see SHOW PROCESSLIST)"
+                );
+            }
+            None => panic!(
+                "GET_LOCK('{lock}') for the template family {family} returned NULL: the server \
+                 reported an error (the session was killed, or ran out of memory)"
+            ),
+        }
+    }
+
+    async fn try_lock_family(admin: &Admin<Self>, family: &str) -> bool {
+        admin
+            .scalar::<i64>(
+                &format!("SELECT GET_LOCK('{}', 0)", build_lock_name(family)),
+                Vec::new(),
+            )
+            .await
+            == Some(1)
+    }
+
+    async fn unlock_family(admin: &Admin<Self>, family: &str) {
+        admin
+            .execute(&format!(
+                "SELECT RELEASE_LOCK('{}')",
+                build_lock_name(family)
+            ))
+            .await;
+    }
+
+    async fn holds_family(admin: &Admin<Self>, family: &str) -> bool {
+        admin
+            .scalar::<i64>(
+                "SELECT CAST(IS_USED_LOCK(?) = CONNECTION_ID() AS SIGNED)",
+                vec![build_lock_name(family).into()],
+            )
+            .await
+            == Some(1)
+    }
+
+    async fn is_published(admin: &Admin<Self>, name: &str, _parsed: &ParsedTemplate) -> bool {
+        let marker: Option<i64> = admin
+            .scalar(
+                "SELECT COUNT(*) FROM information_schema.tables \
+                 WHERE table_schema = ? AND table_name = ?",
+                vec![name.into(), READY_TABLE.into()],
+            )
+            .await;
+        if marker.unwrap_or(0) == 0 {
+            return false;
+        }
+        admin
+            .scalar::<i64>(
+                &format!(
+                    "SELECT COUNT(*) FROM {}.{READY_TABLE} WHERE ready = 1",
+                    Self::quote(name)
+                ),
+                Vec::new(),
+            )
+            .await
+            .unwrap_or(0)
+            > 0
+    }
+
+    async fn in_use(admin: &Admin<Self>, template: &str) -> bool {
+        admin
+            .scalar::<i64>(
+                &format!(
+                    "SELECT COUNT(*) FROM performance_schema.metadata_locks \
+                     WHERE object_type = 'USER LEVEL LOCK' AND lock_status = 'GRANTED' \
+                     AND object_name LIKE 'ftu\\_{}\\_%'",
+                    short_hash(template)
+                ),
+                Vec::new(),
+            )
+            .await
+            .unwrap_or(0)
+            > 0
+    }
+
+    fn use_lock(admin_url: &str, template: &str) -> UseLock {
+        UseLock::MySql {
+            url: admin_url.to_owned(),
+            name: use_lock_name(template),
+        }
+    }
+
+    async fn begin_build(admin: &Admin<Self>, names: &TemplateNames, now: u64) -> UnpublishedBuild {
+        // Built under its final name; the ready marker, set last, publishes it.
+        let database = names.published_at(now);
+        let quoted = Self::quote(&database);
+        admin.execute(&format!("CREATE DATABASE {quoted}")).await;
+        admin
+            .execute(&format!(
+                "CREATE TABLE {quoted}.{READY_TABLE} (ready TINYINT NOT NULL)"
+            ))
+            .await;
+        admin
+            .execute(&format!("INSERT INTO {quoted}.{READY_TABLE} VALUES (0)"))
+            .await;
+        UnpublishedBuild {
+            published: database.clone(),
+            database,
+        }
+    }
+
+    async fn publish(admin: &Admin<Self>, build: UnpublishedBuild) -> String {
+        // Refused before the ready marker: an unpublished build is dropped and rebuilt by the
+        // next builder instead of being served to every process.
+        let unsupported = unsupported_objects(admin, &build.database).await;
+        assert!(
+            unsupported.is_empty(),
+            "MySQL template {} contains objects its clones cannot reproduce: {}. Per-test \
+             databases replay tables only; create these objects in the test itself, or use \
+             PostgreSQL, whose clones copy the whole database",
+            build.database,
+            unsupported.join(", ")
+        );
+        admin
+            .execute(&format!(
+                "UPDATE {}.{READY_TABLE} SET ready = 1",
+                Self::quote(&build.database)
+            ))
+            .await;
+        build.published
+    }
+}
+
+/// `GET_LOCK` name of a template family's build lock (`ftb_<16 hex>`, frozen).
+fn build_lock_name(family: &str) -> String {
+    format!("ftb_{}", short_hash(family))
+}
+
+/// This process's "in use" lock name for a template (`ftu_<16 hex>_<12 hex>`, unique per
+/// process, frozen).
+fn use_lock_name(template: &str) -> String {
+    static PROCESS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let process =
+        PROCESS.get_or_init(|| uuid::Uuid::new_v4().simple().to_string()[..12].to_owned());
+    format!("ftu_{}_{process}", short_hash(template))
+}
+
 /// Handle to the machine-wide shared `MySQL` service.
 #[derive(Clone, Debug)]
 pub struct MysqlService {
@@ -77,10 +286,10 @@ pub struct MysqlService {
 
 /// Ensures the shared `MySQL` container and returns its handle.
 ///
-/// Every call ensures and health-checks the container; the first call for a container in a
-/// process also ensures the
+/// The first call for a container in a process ensures and health-checks it, ensures the
 /// [`MYSQL_TEST_USER`] account, and reclaims per-test databases older than
-/// [`crate::resource::max_age`].
+/// [`crate::resource::max_age`]; later calls return the cached handle while the same container
+/// is still running.
 ///
 /// # Panics
 ///
@@ -96,7 +305,7 @@ pub async fn mysql() -> MysqlService {
                     "mysql://{MYSQL_TEST_USER}:{MYSQL_TEST_PASSWORD}@127.0.0.1:{port}"
                 ),
             };
-            let root = connect_single(&service.root_url).await;
+            let root = Admin::<MySql>::connect(&service.root_url).await;
             for sql in [
                 format!(
                     "CREATE USER IF NOT EXISTS '{MYSQL_TEST_USER}'@'%' \
@@ -104,9 +313,9 @@ pub async fn mysql() -> MysqlService {
                 ),
                 format!("GRANT ALL PRIVILEGES ON *.* TO '{MYSQL_TEST_USER}'@'%'"),
             ] {
-                execute(&root, &sql).await;
+                root.execute(&sql).await;
             }
-            close(root).await;
+            root.close().await;
             service.reclaim_test_databases(max_age()).await;
             service
         })
@@ -114,13 +323,11 @@ pub async fn mysql() -> MysqlService {
 }
 
 /// Isolated per-test `MySQL` database, dropped with the guard (see
-/// `postgres::PostgresDatabase` for the cleanup contract).
+/// `postgres::PostgresDatabase` for the cleanup contract). Sessions still using the database
+/// when it is dropped are killed first, so an open transaction cannot block the drop.
 #[derive(Debug)]
 pub struct MysqlDatabase {
-    name: String,
-    url: String,
-    root_url: String,
-    armed: bool,
+    guard: DatabaseGuard<MySql>,
 }
 
 /// A published, immutable schema template and its cached DDL.
@@ -138,7 +345,7 @@ struct Snapshot {
 }
 
 impl MysqlTemplate {
-    /// Template database name, `<product>_tpl_<fingerprint>`.
+    /// Template database name, `<product>_tpl_<fingerprint>_<created>`.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
@@ -164,15 +371,9 @@ impl MysqlService {
     ///
     /// Panics when the root connection or `CREATE DATABASE` fails.
     pub async fn database(&self) -> MysqlDatabase {
-        let database = self.guard(new_test_database_name());
-        let root = connect_single(&self.root_url).await;
-        execute(
-            &root,
-            &format!("CREATE DATABASE {}", quote_identifier(&database.name)),
-        )
-        .await;
-        close(root).await;
-        database
+        MysqlDatabase {
+            guard: create_database(&self.root_url, |name| self.database_url(name)).await,
+        }
     }
 
     /// Creates a per-test database from a published template: replays its DDL with foreign-key
@@ -184,53 +385,52 @@ impl MysqlService {
     /// Panics when a statement fails.
     pub async fn database_from(&self, template: &MysqlTemplate) -> MysqlDatabase {
         let database = self.database().await;
-        let connection = connect_single(&mysql_url(&self.root_url, &database.name)).await;
-        execute(&connection, "SET FOREIGN_KEY_CHECKS = 0").await;
+        let connection =
+            Admin::<MySql>::connect(&database_url(&self.root_url, database.name())).await;
+        connection.execute("SET FOREIGN_KEY_CHECKS = 0").await;
         // DDL replays with the server's session defaults, the same ones the template build used
         // (including `innodb_ft_enable_stopword`, which FULLTEXT indexes capture at creation).
         for create_table in &template.snapshot.create_tables {
-            execute(&connection, create_table).await;
+            connection.execute(create_table).await;
         }
         if !template.snapshot.tables_with_rows.is_empty() {
             // A seeded 0 in an AUTO_INCREMENT column is copied as 0, not renumbered.
-            execute(
-                &connection,
-                "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO')",
-            )
-            .await;
+            connection
+                .execute(
+                    "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO')",
+                )
+                .await;
             for (table, columns) in &template.snapshot.tables_with_rows {
                 // An explicit column list: generated columns are computed by the target, and
                 // invisible columns are not part of `SELECT *`.
                 let columns = columns
                     .iter()
-                    .map(|column| quote_identifier(column))
+                    .map(|column| MySql::quote(column))
                     .collect::<Vec<_>>()
                     .join(", ");
-                execute(
-                    &connection,
-                    &format!(
+                connection
+                    .execute(&format!(
                         "INSERT INTO {} ({columns}) SELECT {columns} FROM {}.{}",
-                        quote_identifier(table),
-                        quote_identifier(&template.name),
-                        quote_identifier(table)
-                    ),
-                )
-                .await;
+                        MySql::quote(table),
+                        MySql::quote(&template.name),
+                        MySql::quote(table)
+                    ))
+                    .await;
             }
         }
-        execute(&connection, "SET FOREIGN_KEY_CHECKS = 1").await;
-        close(connection).await;
+        connection.execute("SET FOREIGN_KEY_CHECKS = 1").await;
+        connection.close().await;
         database
     }
 
     /// Returns the published template for `spec`, building it first if no process has.
     ///
-    /// The builder holds the family's `GET_LOCK` on a dedicated connection (released by the
-    /// server if the builder dies), creates `<product>_tpl_<fingerprint>_<now>` with an unready
-    /// marker row, runs `build` against it, and marks it ready last. Under the lock, databases of
-    /// the family without the ready marker belong to a dead builder and are dropped. The DDL of a
-    /// published template is read once per process and cached by its name (a rebuild gets a new
-    /// name).
+    /// The builder holds the family's `GET_LOCK` on a pinned session (released by the server if
+    /// the builder dies; waiting for it ends after ten minutes with a panic naming the holder),
+    /// creates `<product>_tpl_<fingerprint>_<now>` with an unready marker row, runs `build`
+    /// against it, and marks it ready last. Under the lock, databases of the family without the
+    /// ready marker belong to a dead builder and are dropped. The DDL of a published template is
+    /// read once per process and cached by its name (a rebuild gets a new name).
     ///
     /// Before releasing the family lock, this process takes the template's "in use" lock for the
     /// rest of its life. Afterwards, templates of the same product with another fingerprint are
@@ -240,20 +440,16 @@ impl MysqlService {
     ///
     /// # Panics
     ///
-    /// Panics for an invalid spec, failed statements, or a panicking `build`.
+    /// Panics for an invalid spec, failed statements, a panicking `build`, a build lock that
+    /// stays held for ten minutes, or a template with views, triggers, routines or events.
     pub async fn template<F, Fut>(&self, spec: TemplateSpec<'_>, build: F) -> MysqlTemplate
     where
         F: FnOnce(DatabaseConnection) -> Fut,
         Fut: Future<Output = ()>,
     {
         static SNAPSHOTS: Mutex<Option<HashMap<String, Arc<Snapshot>>>> = Mutex::new(None);
-        let names = template_names(&spec, "mysql");
-        let lock = connect_single(&self.root_url).await;
-        let family_lock = build_lock_name(&names.family);
-        acquire_lock(&lock, &family_lock, LOCK_TIMEOUT_SECONDS).await;
-        let name = self
-            .ensure_published(&lock, &names, build, unix_now())
-            .await;
+        let names = template_names(&spec, MySql::TEMPLATE_BACKEND);
+        let name = acquire_template::<MySql, _, _>(&self.root_url, &names, build).await;
         let cached = SNAPSHOTS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -262,7 +458,10 @@ impl MysqlService {
         let snapshot = if let Some(snapshot) = cached {
             snapshot
         } else {
-            let snapshot = Arc::new(read_snapshot(&lock, &name).await);
+            // This process holds the template in use, so no sweep drops it meanwhile.
+            let root = Admin::<MySql>::connect(&self.root_url).await;
+            let snapshot = Arc::new(read_snapshot(&root, &name).await);
+            root.close().await;
             SNAPSHOTS
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -270,147 +469,17 @@ impl MysqlService {
                 .insert(name.clone(), Arc::clone(&snapshot));
             snapshot
         };
-        inuse::hold(
-            &self.root_url,
-            format!("SELECT GET_LOCK('{}', 0)", use_lock_name(&name)),
-        )
-        .await;
-        release_lock(&lock, &family_lock).await;
-        close(lock).await;
-        self.sweep_stale_templates(&names.product_prefix, &names.family, max_age())
-            .await;
         MysqlTemplate { name, snapshot }
     }
 
-    /// With the family lock held: drops dead builds, returns the published template, building it
-    /// (created at `now`) when there is none.
-    async fn ensure_published<F, Fut>(
-        &self,
-        lock: &DatabaseConnection,
-        names: &TemplateNames,
-        build: F,
-        now: u64,
-    ) -> String
-    where
-        F: FnOnce(DatabaseConnection) -> Fut,
-        Fut: Future<Output = ()>,
-    {
-        let locked_by = session_id(lock).await;
-        let mut published = None;
-        for name in database_names(lock, &format!("{}%", like_escape(&names.product_prefix))).await
-        {
-            let Some(parsed) = parse_template_name(&names.product_prefix, &name) else {
-                continue;
-            };
-            if parsed.family != names.family {
-                continue;
-            }
-            if is_published(lock, &name).await {
-                if published
-                    .as_ref()
-                    .is_none_or(|(created, _)| parsed.created > *created)
-                {
-                    published = Some((parsed.created, name));
-                }
-            } else {
-                drop_database_now(lock, &name).await;
-            }
-        }
-        if let Some((_, name)) = published {
-            return name;
-        }
-        crate::pause::point(&format!("template.build_locked:{}", names.family)).await;
-        let name = names.published_at(now);
-        let quoted = quote_identifier(&name);
-        execute(lock, &format!("CREATE DATABASE {quoted}")).await;
-        execute(
-            lock,
-            &format!("CREATE TABLE {quoted}.{READY_TABLE} (ready TINYINT NOT NULL)"),
-        )
-        .await;
-        execute(
-            lock,
-            &format!("INSERT INTO {quoted}.{READY_TABLE} VALUES (0)"),
-        )
-        .await;
-        let connection = connect_with_retry(&mysql_url(&self.root_url, &name), "MySQL").await;
-        build(connection.clone()).await;
-        connection
-            .close()
-            .await
-            .expect("template build connection should close");
-        crate::pause::point(&format!("template.before_publish:{}", names.family)).await;
-        assert_same_session(lock, locked_by).await;
-        execute(
-            lock,
-            &format!("UPDATE {quoted}.{READY_TABLE} SET ready = 1"),
-        )
-        .await;
-        name
-    }
-
-    /// Drops per-test databases (Forge names only) older than `max_age`; see
-    /// `postgres::PostgresService::reclaim_test_databases`.
+    /// Drops per-test databases (Forge names only) older than `max_age`, never younger than
+    /// [`crate::resource::MIN_MAX_AGE`]; see `postgres::PostgresService::reclaim_test_databases`.
     ///
     /// # Panics
     ///
     /// Panics when the catalog query or a drop fails.
     pub async fn reclaim_test_databases(&self, max_age: Duration) -> Vec<String> {
-        let root = connect_single(&self.root_url).await;
-        let now = unix_now();
-        let mut dropped = Vec::new();
-        for name in database_names(&root, "forge\\_t\\_%").await {
-            if test_database_created_at(&name)
-                .is_some_and(|created| is_stale(created, now, max_age))
-            {
-                execute(
-                    &root,
-                    &format!("DROP DATABASE IF EXISTS {}", quote_identifier(&name)),
-                )
-                .await;
-                dropped.push(name);
-            }
-        }
-        close(root).await;
-        dropped
-    }
-
-    /// Sweeps templates of the product other than the `keep` family, deciding from the name and
-    /// server locks only: under the template's family lock, an unpublished database belongs to a
-    /// dead builder; a published one is dropped when its name is older than `max_age` and no
-    /// process holds its "in use" lock.
-    async fn sweep_stale_templates(&self, product_prefix: &str, keep: &str, max_age: Duration) {
-        let root = connect_single(&self.root_url).await;
-        let now = unix_now();
-        for name in database_names(&root, &format!("{}%", like_escape(product_prefix))).await {
-            let Some(parsed) = parse_template_name(product_prefix, &name) else {
-                continue;
-            };
-            if parsed.family == keep {
-                continue;
-            }
-            let family_lock = build_lock_name(&parsed.family);
-            if !try_lock(&root, &family_lock).await {
-                continue;
-            }
-            let reclaim = !is_published(&root, &name).await
-                || (is_stale(parsed.created, now, max_age) && !in_use(&root, &name).await);
-            if reclaim {
-                drop_database_now(&root, &name).await;
-                tracing::info!(template = %name, "dropped stale test template");
-            }
-            release_lock(&root, &family_lock).await;
-        }
-        close(root).await;
-    }
-
-    fn guard(&self, name: String) -> MysqlDatabase {
-        MysqlDatabase {
-            url: self.database_url(&name),
-            root_url: self.root_url.clone(),
-            name,
-            armed: true,
-        }
+        reclaim_test_databases::<MySql>(&self.root_url, max_age).await
     }
 }
 
@@ -418,13 +487,13 @@ impl MysqlDatabase {
     /// Database name.
     #[must_use]
     pub fn name(&self) -> &str {
-        &self.name
+        self.guard.name()
     }
 
     /// Connection URL for [`MYSQL_TEST_USER`].
     #[must_use]
     pub fn url(&self) -> &str {
-        &self.url
+        self.guard.url()
     }
 
     /// Connects, retrying while the server becomes ready.
@@ -433,301 +502,86 @@ impl MysqlDatabase {
     ///
     /// Panics when no connection succeeds before the readiness timeout.
     pub async fn connect(&self) -> DatabaseConnection {
-        connect_with_retry(&self.url, "MySQL").await
+        connect_with_retry(self.url(), MySql::NAME).await
     }
 
-    /// Drops the database now.
+    /// Drops the database now, killing sessions still using it.
     ///
     /// # Panics
     ///
     /// Panics when the root connection or the drop fails.
-    pub async fn cleanup(mut self) {
-        // Disarm only after the drop succeeded: cancelled or failed, `Drop` still drops it.
-        drop_database(&self.root_url, &self.name)
-            .await
-            .unwrap_or_else(|error| panic!("failed to drop test database {}: {error}", self.name));
-        self.armed = false;
+    pub async fn cleanup(self) {
+        self.guard.cleanup().await;
     }
 }
 
-impl Drop for MysqlDatabase {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        let root_url = self.root_url.clone();
-        let name = self.name.clone();
-        blocking_cleanup(
-            &format!("MySQL test database {name}"),
-            DROP_TIMEOUT,
-            async move { drop_database(&root_url, &name).await },
-        );
-    }
+/// Views, triggers, routines and events of a template database: objects a clone made from table
+/// DDL cannot reproduce.
+async fn unsupported_objects(admin: &Admin<MySql>, name: &str) -> Vec<String> {
+    admin
+        .column(
+            "SELECT CONCAT('view ', table_name) FROM information_schema.views \
+             WHERE table_schema = ? \
+             UNION ALL SELECT CONCAT('trigger ', trigger_name) FROM information_schema.triggers \
+             WHERE trigger_schema = ? \
+             UNION ALL SELECT CONCAT(LOWER(routine_type), ' ', routine_name) \
+             FROM information_schema.routines WHERE routine_schema = ? \
+             UNION ALL SELECT CONCAT('event ', event_name) FROM information_schema.events \
+             WHERE event_schema = ?",
+            vec![name.into(), name.into(), name.into(), name.into()],
+        )
+        .await
 }
 
-async fn drop_database(root_url: &str, name: &str) -> Result<(), String> {
-    let mut options = ConnectOptions::new(root_url);
-    options.max_connections(1).sqlx_logging(false);
-    let root = Database::connect(options)
-        .await
-        .map_err(|error| error.to_string())?;
-    let result = root
-        .execute_unprepared(&format!(
-            "DROP DATABASE IF EXISTS {}",
-            quote_identifier(name)
-        ))
-        .await
-        .map(|_| ())
-        .map_err(|error| error.to_string());
-    let closed = root.close().await.map_err(|error| error.to_string());
-    result.and(closed)
-}
-
-async fn is_published(connection: &DatabaseConnection, name: &str) -> bool {
-    let marker = connection
-        .query_one_raw(Statement::from_sql_and_values(
-            sea_orm::DatabaseBackend::MySql,
-            "SELECT COUNT(*) FROM information_schema.tables \
-             WHERE table_schema = ? AND table_name = ?",
-            [name.into(), READY_TABLE.into()],
-        ))
-        .await
-        .unwrap_or_else(|error| panic!("MySQL catalog query failed: {error}"))
-        .and_then(|row| row.try_get_by_index::<i64>(0).ok())
-        .unwrap_or(0);
-    if marker == 0 {
-        return false;
-    }
-    connection
-        .query_one_raw(Statement::from_string(
-            sea_orm::DatabaseBackend::MySql,
-            format!(
-                "SELECT ready FROM {}.{READY_TABLE} WHERE ready = 1 LIMIT 1",
-                quote_identifier(name)
-            ),
-        ))
-        .await
-        .unwrap_or_else(|error| panic!("MySQL template marker query failed: {error}"))
-        .is_some()
-}
-
-async fn read_snapshot(connection: &DatabaseConnection, name: &str) -> Snapshot {
-    let quoted = quote_identifier(name);
-    let tables: Vec<String> = connection
-        .query_all_raw(Statement::from_sql_and_values(
-            sea_orm::DatabaseBackend::MySql,
+/// Reads the DDL and copy plan of a published template (checked for unsupported objects when
+/// it was published).
+async fn read_snapshot(admin: &Admin<MySql>, name: &str) -> Snapshot {
+    let quoted = MySql::quote(name);
+    let tables: Vec<String> = admin
+        .column(
             "SELECT table_name FROM information_schema.tables \
              WHERE table_schema = ? AND table_type = 'BASE TABLE' AND table_name <> ? \
              ORDER BY table_name",
-            [name.into(), READY_TABLE.into()],
-        ))
-        .await
-        .unwrap_or_else(|error| panic!("MySQL template table query failed: {error}"))
-        .iter()
-        .filter_map(|row| row.try_get_by_index::<String>(0).ok())
-        .collect();
+            vec![name.into(), READY_TABLE.into()],
+        )
+        .await;
     let mut snapshot = Snapshot {
         create_tables: Vec::with_capacity(tables.len()),
         tables_with_rows: Vec::new(),
     };
     for table in tables {
-        let row = connection
-            .query_one_raw(Statement::from_string(
-                sea_orm::DatabaseBackend::MySql,
-                format!("SHOW CREATE TABLE {quoted}.{}", quote_identifier(&table)),
-            ))
+        let create_table: String = admin
+            .value_at(
+                &format!("SHOW CREATE TABLE {quoted}.{}", MySql::quote(&table)),
+                Vec::new(),
+                1,
+            )
             .await
-            .unwrap_or_else(|error| panic!("SHOW CREATE TABLE {table} failed: {error}"))
             .unwrap_or_else(|| panic!("SHOW CREATE TABLE {table} returned no row"));
-        snapshot.create_tables.push(
-            row.try_get_by_index::<String>(1)
-                .unwrap_or_else(|error| panic!("SHOW CREATE TABLE {table}: {error}")),
-        );
-        let has_rows = connection
-            .query_one_raw(Statement::from_string(
-                sea_orm::DatabaseBackend::MySql,
-                format!(
+        snapshot.create_tables.push(create_table);
+        let has_rows: Option<i64> = admin
+            .scalar(
+                &format!(
                     "SELECT EXISTS (SELECT 1 FROM {quoted}.{})",
-                    quote_identifier(&table)
+                    MySql::quote(&table)
                 ),
-            ))
-            .await
-            .unwrap_or_else(|error| panic!("row check of {table} failed: {error}"))
-            .and_then(|row| row.try_get_by_index::<i64>(0).ok())
-            .unwrap_or(0);
-        if has_rows != 0 {
-            let columns = connection
-                .query_all_raw(Statement::from_sql_and_values(
-                    sea_orm::DatabaseBackend::MySql,
+                Vec::new(),
+            )
+            .await;
+        if has_rows.unwrap_or(0) != 0 {
+            let columns = admin
+                .column(
                     "SELECT column_name FROM information_schema.columns \
                      WHERE table_schema = ? AND table_name = ? \
                      AND extra NOT LIKE '%STORED GENERATED%' \
                      AND extra NOT LIKE '%VIRTUAL GENERATED%' ORDER BY ordinal_position",
-                    [name.into(), table.clone().into()],
-                ))
-                .await
-                .unwrap_or_else(|error| panic!("column query of {table} failed: {error}"))
-                .iter()
-                .filter_map(|row| row.try_get_by_index::<String>(0).ok())
-                .collect();
+                    vec![name.into(), table.clone().into()],
+                )
+                .await;
             snapshot.tables_with_rows.push((table, columns));
         }
     }
     snapshot
-}
-
-async fn acquire_lock(connection: &DatabaseConnection, lock: &str, timeout: u32) {
-    let acquired = scalar_i64(connection, &format!("SELECT GET_LOCK('{lock}', {timeout})")).await;
-    assert_eq!(
-        acquired, 1,
-        "timed out waiting for the template lock {lock}"
-    );
-}
-
-async fn try_lock(connection: &DatabaseConnection, lock: &str) -> bool {
-    scalar_i64(connection, &format!("SELECT GET_LOCK('{lock}', 0)")).await == 1
-}
-
-async fn release_lock(connection: &DatabaseConnection, lock: &str) {
-    execute(connection, &format!("SELECT RELEASE_LOCK('{lock}')")).await;
-}
-
-/// `GET_LOCK` name of a template family's build lock (`ftb_<16 hex>`).
-fn build_lock_name(family: &str) -> String {
-    format!("ftb_{}", short_hash(family))
-}
-
-/// This process's "in use" lock name for a template (`ftu_<16 hex>_<12 hex>`, unique per process).
-fn use_lock_name(template: &str) -> String {
-    static PROCESS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let process =
-        PROCESS.get_or_init(|| uuid::Uuid::new_v4().simple().to_string()[..12].to_owned());
-    format!("ftu_{}_{process}", short_hash(template))
-}
-
-/// Whether any live process holds an "in use" lock on `template`.
-async fn in_use(connection: &DatabaseConnection, template: &str) -> bool {
-    scalar_i64(
-        connection,
-        &format!(
-            "SELECT COUNT(*) FROM performance_schema.metadata_locks \
-             WHERE object_type = 'USER LEVEL LOCK' AND lock_status = 'GRANTED' \
-             AND object_name LIKE 'ftu\\_{}\\_%'",
-            short_hash(template)
-        ),
-    )
-    .await
-        > 0
-}
-
-async fn drop_database_now(connection: &DatabaseConnection, name: &str) {
-    execute(
-        connection,
-        &format!("DROP DATABASE IF EXISTS {}", quote_identifier(name)),
-    )
-    .await;
-}
-
-/// Escapes `LIKE` wildcards in a literal prefix.
-fn like_escape(literal: &str) -> String {
-    literal
-        .replace('\\', "\\\\")
-        .replace('_', "\\_")
-        .replace('%', "\\%")
-}
-
-async fn scalar_i64(connection: &DatabaseConnection, sql: &str) -> i64 {
-    connection
-        .query_one_raw(Statement::from_string(sea_orm::DatabaseBackend::MySql, sql))
-        .await
-        .unwrap_or_else(|error| panic!("MySQL test query failed ({sql}): {error}"))
-        .and_then(|row| row.try_get_by_index::<i64>(0).ok())
-        .unwrap_or(0)
-}
-
-async fn database_names(connection: &DatabaseConnection, like: &str) -> Vec<String> {
-    connection
-        .query_all_raw(Statement::from_sql_and_values(
-            sea_orm::DatabaseBackend::MySql,
-            "SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE ?",
-            [like.into()],
-        ))
-        .await
-        .unwrap_or_else(|error| panic!("MySQL catalog query failed: {error}"))
-        .iter()
-        .filter_map(|row| row.try_get_by_index::<String>(0).ok())
-        .collect()
-}
-
-async fn connect_single(url: &str) -> DatabaseConnection {
-    // One physical session that the pool never recycles: session-level locks (the template
-    // build lock) live exactly as long as this connection.
-    let mut options = ConnectOptions::new(url);
-    options
-        .max_connections(1)
-        .min_connections(1)
-        .idle_timeout(None)
-        .max_lifetime(None)
-        .test_before_acquire(false)
-        .sqlx_logging(false);
-    let deadline = tokio::time::Instant::now() + Duration::from_mins(2);
-    loop {
-        match Database::connect(options.clone()).await {
-            Ok(connection) => return connection,
-            Err(error) if tokio::time::Instant::now() >= deadline => {
-                panic!("MySQL test server did not accept a connection: {error}")
-            }
-            Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
-        }
-    }
-}
-
-async fn execute(connection: &DatabaseConnection, sql: &str) {
-    connection
-        .execute_unprepared(sql)
-        .await
-        .unwrap_or_else(|error| panic!("MySQL test statement failed ({sql}): {error}"));
-}
-
-async fn close(connection: DatabaseConnection) {
-    connection
-        .close()
-        .await
-        .unwrap_or_else(|error| panic!("failed to close MySQL admin connection: {error}"));
-}
-
-fn mysql_url(root_url: &str, database: &str) -> String {
-    root_url.rsplit_once('/').map_or_else(
-        || root_url.to_owned(),
-        |(base, _)| format!("{base}/{database}"),
-    )
-}
-
-fn quote_identifier(value: &str) -> String {
-    format!("`{}`", value.replace('`', "``"))
-}
-
-/// Identity of the server session behind a single-connection pool.
-async fn session_id(connection: &DatabaseConnection) -> i64 {
-    connection
-        .query_one_raw(Statement::from_string(
-            connection.get_database_backend(),
-            "SELECT CAST(CONNECTION_ID() AS SIGNED)",
-        ))
-        .await
-        .unwrap_or_else(|error| panic!("session identity query failed: {error}"))
-        .and_then(|row| row.try_get_by_index::<i64>(0).ok())
-        .unwrap_or_default()
-}
-
-/// Refuses to publish when the build lock's session was replaced during the build: the lock
-/// died with it, so another builder may already own the family.
-async fn assert_same_session(connection: &DatabaseConnection, locked_by: i64) {
-    assert_eq!(
-        session_id(connection).await,
-        locked_by,
-        "the template build lock's session was lost during the build; not publishing"
-    );
 }
 
 /// Real-Docker contract tests against the shared `MySQL` service (run in CI).
@@ -736,23 +590,45 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use sea_orm::{ConnectionTrait, Statement};
+
     use super::*;
+    use crate::docker::unix_now;
+    use crate::inuse;
     use crate::pause::Pause;
+    use crate::server::publish_under_lock;
     use crate::wait::wait_until;
 
     fn product() -> String {
         format!("t{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
     }
 
+    async fn root(service: &MysqlService) -> Admin<MySql> {
+        Admin::connect(service.root_url()).await
+    }
+
     async fn exists(service: &MysqlService, name: &str) -> bool {
-        let root = connect_single(service.root_url()).await;
-        let found = !database_names(&root, name).await.is_empty();
-        close(root).await;
+        let root = root(service).await;
+        let found = root
+            .databases_with_prefix(name)
+            .await
+            .iter()
+            .any(|found| found == name);
+        root.close().await;
         found
     }
 
     async fn drop_named(service: &MysqlService, name: &str) {
-        drop_database(service.root_url(), name).await.expect("drop");
+        let root = root(service).await;
+        MySql::drop_database(&root, name).await.expect("drop");
+        root.close().await;
+    }
+
+    async fn create_named(service: &MysqlService, name: &str) {
+        let root = root(service).await;
+        root.execute(&format!("CREATE DATABASE {}", MySql::quote(name)))
+            .await;
+        root.close().await;
     }
 
     /// Parent/child tables with a foreign key, a FULLTEXT index and one seeded row.
@@ -809,15 +685,9 @@ mod tests {
         let old = format!("forge_t_{}_{random}", unix_now() - 7 * 3_600);
         let fresh = format!("forge_t_{}_{random}", unix_now());
         let foreign = format!("asterdrive_it_{random}");
-        let root = connect_single(service.root_url()).await;
         for name in [&old, &fresh, &foreign] {
-            execute(
-                &root,
-                &format!("CREATE DATABASE {}", quote_identifier(name)),
-            )
-            .await;
+            create_named(&service, name).await;
         }
-        close(root).await;
         // Another process may reclaim `old` first; the end state is what matters.
         let dropped = service
             .reclaim_test_databases(Duration::from_hours(6))
@@ -874,13 +744,14 @@ mod tests {
         let stopword_matches = |database: String| {
             let root_url = root_url.clone();
             async move {
-                let connection = connect_single(&mysql_url(&root_url, &database)).await;
-                let count = scalar_i64(
-                    &connection,
-                    "SELECT COUNT(*) FROM notes WHERE MATCH(body) AGAINST ('the')",
-                )
-                .await;
-                close(connection).await;
+                let connection = Admin::<MySql>::connect(&database_url(&root_url, &database)).await;
+                let count: Option<i64> = connection
+                    .scalar(
+                        "SELECT COUNT(*) FROM notes WHERE MATCH(body) AGAINST ('the')",
+                        Vec::new(),
+                    )
+                    .await;
+                connection.close().await;
                 count
             }
         };
@@ -910,26 +781,24 @@ mod tests {
     }
 
     async fn waiting_on_lock(service: &MysqlService, family: &str) -> bool {
-        let root = connect_single(service.root_url()).await;
-        let waiting = scalar_i64(
-            &root,
-            &format!(
+        let root = root(service).await;
+        let waiting: Option<i64> = root
+            .scalar(
                 "SELECT COUNT(*) FROM performance_schema.metadata_locks \
-                 WHERE object_type = 'USER LEVEL LOCK' AND object_name = '{}' \
+                 WHERE object_type = 'USER LEVEL LOCK' AND object_name = ? \
                  AND lock_status = 'PENDING'",
-                build_lock_name(family)
-            ),
-        )
-        .await;
-        close(root).await;
-        waiting > 0
+                vec![build_lock_name(family).into()],
+            )
+            .await;
+        root.close().await;
+        waiting.unwrap_or(0) > 0
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn concurrent_builders_build_one_template() {
         let service = mysql().await;
         let product = product();
-        let names = template_names(&TemplateSpec::new(&product, "v1"), "mysql");
+        let names = template_names(&TemplateSpec::new(&product, "v1"), MySql::TEMPLATE_BACKEND);
         let runs = Arc::new(AtomicUsize::new(0));
         let pause = Pause::arm(format!("template.build_locked:{}", names.family));
         let first = tokio::spawn({
@@ -970,7 +839,7 @@ mod tests {
     async fn a_cancelled_build_is_recovered() {
         let service = mysql().await;
         let product = product();
-        let names = template_names(&TemplateSpec::new(&product, "v1"), "mysql");
+        let names = template_names(&TemplateSpec::new(&product, "v1"), MySql::TEMPLATE_BACKEND);
         let pause = Pause::arm(format!("template.before_publish:{}", names.family));
         let builder = tokio::spawn({
             let (service, product) = (service.clone(), product.clone());
@@ -1006,15 +875,20 @@ mod tests {
         runs: &Arc<AtomicUsize>,
         created: u64,
     ) -> String {
-        let names = template_names(&spec, "mysql");
-        let lock = connect_single(service.root_url()).await;
-        let family_lock = build_lock_name(&names.family);
-        acquire_lock(&lock, &family_lock, 30).await;
-        let name = service
-            .ensure_published(&lock, &names, counting_build(runs), created)
-            .await;
-        release_lock(&lock, &family_lock).await;
-        close(lock).await;
+        let names = template_names(&spec, MySql::TEMPLATE_BACKEND);
+        let admin = root(service).await;
+        let lock = admin.lock_family(&names.family).await;
+        let name = publish_under_lock(
+            &admin,
+            &lock,
+            service.root_url(),
+            &names,
+            counting_build(runs),
+            created,
+        )
+        .await;
+        admin.unlock_family(lock).await;
+        admin.close().await;
         name
     }
 
@@ -1037,11 +911,7 @@ mod tests {
 
         let held =
             template_left_behind(&service, TemplateSpec::new(&product, "v1"), &runs, old).await;
-        inuse::hold(
-            service.root_url(),
-            format!("SELECT GET_LOCK('{}', 0)", use_lock_name(&held)),
-        )
-        .await;
+        inuse::hold(MySql::use_lock(service.root_url(), &held)).await;
         service
             .template(TemplateSpec::new(&product, "v2"), counting_build(&runs))
             .await;
@@ -1065,15 +935,9 @@ mod tests {
         drop_named(&service, &young).await;
 
         // A dead build: created, never marked ready (or even given its marker table).
-        let dead =
-            template_names(&TemplateSpec::new(&product, "v3"), "mysql").published_at(unix_now());
-        let root = connect_single(service.root_url()).await;
-        execute(
-            &root,
-            &format!("CREATE DATABASE {}", quote_identifier(&dead)),
-        )
-        .await;
-        close(root).await;
+        let dead = template_names(&TemplateSpec::new(&product, "v3"), MySql::TEMPLATE_BACKEND)
+            .published_at(unix_now());
+        create_named(&service, &dead).await;
         service
             .template(TemplateSpec::new(&product, "v2"), counting_build(&runs))
             .await;
@@ -1085,5 +949,102 @@ mod tests {
             "three v1 builds, one v2 build reused after"
         );
         drop_named(&service, v2.name()).await;
+    }
+
+    /// Dropping a guard while the test's own transactions still hold metadata locks on the
+    /// database (a current-thread runtime cannot run the test's connections meanwhile) kills those
+    /// sessions instead of waiting for them: one using the database as its default, one holding
+    /// a lock on it from another default database.
+    #[test]
+    fn drop_does_not_wait_for_the_tests_own_open_transaction() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (service, name, connections, elsewhere) = runtime.block_on(async {
+            let service = mysql().await;
+            let database = service.database().await;
+            let elsewhere = service.database().await;
+            let name = database.name().to_owned();
+            let connection = database.connect().await;
+            for sql in [
+                "CREATE TABLE held (id BIGINT PRIMARY KEY)".to_owned(),
+                "START TRANSACTION".to_owned(),
+                "INSERT INTO held VALUES (1)".to_owned(),
+            ] {
+                connection.execute_unprepared(&sql).await.expect("held");
+            }
+            let other = elsewhere.connect().await;
+            for sql in [
+                "START TRANSACTION".to_owned(),
+                format!("SELECT COUNT(*) FROM `{name}`.held"),
+            ] {
+                other
+                    .execute_unprepared(&sql)
+                    .await
+                    .expect("held elsewhere");
+            }
+            let started = std::time::Instant::now();
+            drop(database);
+            assert!(
+                started.elapsed() < Duration::from_secs(15),
+                "the drop did not wait out the lock: {:?}",
+                started.elapsed()
+            );
+            (service, name, (connection, other), elsewhere)
+        });
+        assert!(!runtime.block_on(exists(&service, &name)), "dropped");
+        drop(connections);
+        runtime.block_on(elsewhere.cleanup());
+    }
+
+    /// A template with objects a table replay cannot reproduce is refused loudly, naming them.
+    #[tokio::test]
+    async fn a_template_with_views_triggers_or_routines_is_refused() {
+        let service = mysql().await;
+        let product = product();
+        let names = template_names(&TemplateSpec::new(&product, "v1"), MySql::TEMPLATE_BACKEND);
+        let attempt = tokio::spawn({
+            let (service, product) = (service.clone(), product.clone());
+            async move {
+                service
+                    .template(TemplateSpec::new(&product, "v1"), |db| async move {
+                        for sql in [
+                            "CREATE TABLE base (id BIGINT PRIMARY KEY)",
+                            "CREATE VIEW base_view AS SELECT id FROM base",
+                            "CREATE TRIGGER base_insert BEFORE INSERT ON base \
+                             FOR EACH ROW SET NEW.id = NEW.id",
+                            "CREATE FUNCTION base_count() RETURNS INT DETERMINISTIC RETURN 1",
+                        ] {
+                            db.execute_unprepared(sql).await.expect(sql);
+                        }
+                        db.close().await.expect("close");
+                    })
+                    .await
+                    .name()
+                    .to_owned()
+            }
+        })
+        .await;
+        let panic = attempt.expect_err("refused").into_panic();
+        let message = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+        for object in [
+            "view base_view",
+            "trigger base_insert",
+            "function base_count",
+        ] {
+            assert!(message.contains(object), "{object}: {message}");
+        }
+        let root = root(&service).await;
+        for name in root.databases_with_prefix(&names.family).await {
+            let parsed = crate::template::parse_template_name(&names.product_prefix, &name)
+                .expect("a template name");
+            assert!(
+                !MySql::is_published(&root, &name, &parsed).await,
+                "refused before publication, so the next builder rebuilds it"
+            );
+            MySql::drop_database(&root, &name).await.expect("drop");
+        }
+        root.close().await;
     }
 }

@@ -17,8 +17,8 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 These invariants are one contract; do not change one piece alone (see the crate docs for the design and state per resource):
 
-1. A container is deleted only if it carries the `io.astercommunity.forge-test` label and is unhealthy (including mismatched configuration labels), or by `remove_test_containers`. A same-named container without the label makes ensure panic. Containers are removed **by id**, never by name.
-2. A database is dropped only if a live guard in this process owns it; it matches the per-test pattern `forge_t_<unix seconds>_<12 hex>` and the time in its name is older than the age threshold; or it is a template of another fingerprint dropped while holding its family build lock, and either unpublished (a dead build) or published with a name older than the threshold and no live process holding its in-use lock. Reclamation decides from names and server locks only, never from metadata written after creation.
+1. A container is deleted only if it carries the `io.astercommunity.forge-test` label and is in a deterministic unusable state (mismatched configuration labels, not running, never started past the startup grace, running without its port), or by `remove_test_containers`. A running container whose probe fails is never deleted: ensure waits, then panics with a diagnosis. These rules are part of `CONTAINER_FORMAT`; bump it when they change. A same-named container without the label makes ensure panic. Containers are removed **by id**, never by name.
+2. A database is dropped only if a live guard in this process owns it; it matches the per-test pattern `forge_t_<unix seconds>_<12 hex>` and the time in its name is older than the age threshold (never below `MIN_MAX_AGE`, one hour); or it is a template of another fingerprint dropped while holding its family build lock, and either unpublished (a dead build) or published with a name older than the threshold and no live process holding its in-use lock. Reclamation decides from names and server locks only, never from metadata written after creation.
 3. A published template never changes, and no test observes an unpublished one (PostgreSQL publishes by rename with connections disallowed; MySQL by setting the ready marker last).
 4. A crash at any step leaves only resources that rule 1 or 2 reclaims.
 
@@ -26,8 +26,10 @@ These invariants are one contract; do not change one piece alone (see the crate 
 - A guard owns its resource name before the first await that could create it. `Drop` cleans up on a separate thread with a timeout, logs through `tracing`, and never panics; the explicit async cleanup reports failures.
 - The container configuration (image tag, command line, environment, ports, shm) is part of its fingerprint and name; changing it creates a new container. Treat image tags and server settings as reproducibility contracts.
 - Template names include `TEMPLATE_FORMAT`; bump it when the way templates are built or published changes.
+- The server lock names (reclaim protocol version 1, see the `server` module) are frozen and pinned by tests: Forge versions sharing a server decide from them whether a template is in use. Never change a derivation in place.
+- Backend differences live in the `server::Backend` implementations; shared steps (guards, reclamation, the template build/publish flow) stay in `server`, not copied per backend.
 - Pause points (`pause::point`) are no-ops outside this crate's tests; each one must be armed by a race test.
-- The shared Redis refuses `FLUSHALL`, `FLUSHDB` and `KEYS` through an ACL on its default user; keep it that way (a mechanism, not a convention).
+- The shared Redis's default user has an allowlist ACL (the categories Forge components use, minus `@dangerous`, `@admin` and script/function management); keep it a server-side mechanism, and extend the allowlist (with its test) only for a command a Forge component needs.
 - Subprocess failure reports retain stdout/stderr tails without buffering unbounded output or exposing secret environment variables.
 - Temporary files belong in system or explicitly supplied test directories, never fixed repository paths. SQLite sidecars are cleaned with their containing directory.
 

@@ -5,7 +5,10 @@
 
 use std::time::Duration;
 
-use aster_forge_test::redis::{IsolatedRedisTestContainer, REDIS_TEST_MAXMEMORY_POLICY, redis};
+use aster_forge_test::redis::{
+    IsolatedRedisTestContainer, REDIS_TEST_MAXMEMORY, REDIS_TEST_MAXMEMORY_POLICY, redis,
+    service_spec,
+};
 use redis::AsyncCommands;
 
 async fn connection(url: &str) -> redis::aio::MultiplexedConnection {
@@ -108,7 +111,8 @@ async fn namespaced_pubsub_channels_do_not_cross() {
     );
 }
 
-/// Commands that would wipe or block the shared server for every test are refused server-side.
+/// Commands that would wipe or block the shared server for every test are refused server-side
+/// (the complete ACL is checked on a dedicated server in the crate's unit tests).
 #[tokio::test]
 async fn the_shared_server_refuses_flush_and_keys() {
     let service = redis().await;
@@ -139,22 +143,31 @@ async fn the_shared_server_refuses_flush_and_keys() {
 
 #[tokio::test]
 async fn the_shared_server_evicts_instead_of_accumulating() {
-    let service = redis().await;
-    let mut redis = connection(service.url()).await;
-    let policy: Vec<String> = redis::cmd("CONFIG")
-        .arg("GET")
-        .arg("maxmemory-policy")
-        .query_async(&mut redis)
+    redis().await;
+    // `CONFIG` is refused to tests, so read the server's command line instead.
+    let inspect = aster_forge_test::docker::docker()
         .await
-        .expect("CONFIG GET");
-    assert_eq!(policy[1], REDIS_TEST_MAXMEMORY_POLICY);
-    let memory: Vec<String> = redis::cmd("CONFIG")
-        .arg("GET")
-        .arg("maxmemory")
-        .query_async(&mut redis)
+        .inspect_container(&service_spec().container_name(), None)
         .await
-        .expect("CONFIG GET");
-    assert_eq!(memory[1], (256 * 1024 * 1024).to_string());
+        .expect("inspect the shared Redis container");
+    let cmd = inspect
+        .config
+        .and_then(|config| config.cmd)
+        .expect("command line");
+    let setting = |name: &str| {
+        cmd.iter()
+            .position(|part| part == name)
+            .and_then(|index| cmd.get(index + 1))
+            .cloned()
+    };
+    assert_eq!(
+        setting("--maxmemory-policy").as_deref(),
+        Some(REDIS_TEST_MAXMEMORY_POLICY)
+    );
+    assert_eq!(
+        setting("--maxmemory").as_deref(),
+        Some(REDIS_TEST_MAXMEMORY)
+    );
 }
 
 #[tokio::test]

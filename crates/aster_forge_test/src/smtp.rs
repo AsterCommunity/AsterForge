@@ -36,24 +36,26 @@ pub fn service_spec() -> ServiceSpec {
 fn probe(endpoint: ServiceEndpoint) -> ProbeFuture {
     Box::pin(async move {
         let smtp = SocketAddr::from(([127, 0, 0, 1], endpoint.port(SMTP_PORT)));
-        let smtp_ready =
-            tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(smtp))
-                .await
-                .is_ok_and(|connected| connected.is_ok());
-        if !smtp_ready {
-            return false;
-        }
-        let Ok(client) = aster_forge_http::HttpClient::builder().build() else {
-            return false;
-        };
-        client
+        tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(smtp))
+            .await
+            .map_err(|_| "SMTP connect timed out".to_owned())?
+            .map_err(|error| format!("SMTP connect: {error}"))?;
+        let client = aster_forge_http::HttpClient::builder()
+            .build()
+            .map_err(|error| format!("HTTP client: {error}"))?;
+        let response = client
             .get(format!(
                 "http://127.0.0.1:{}/api/v1/messages?limit=1",
                 endpoint.port(API_PORT)
             ))
             .send()
             .await
-            .is_ok_and(|response| response.status().is_success())
+            .map_err(|error| format!("Mailpit API: {error}"))?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(format!("Mailpit API answered {}", response.status()))
+        }
     })
 }
 

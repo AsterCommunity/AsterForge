@@ -32,6 +32,23 @@ pub use forge::{
     ForgeMigrator, UnknownForgeMigrations, inspect_forge_history, run_product_migrations,
     verify_forge_migrations_applied,
 };
+/// Identity of the Forge-owned schema that [`forge_migrations`] creates in this build.
+///
+/// A hash of the sources and enabled features of this crate and of `aster_forge_db` (whose
+/// definitions the Forge table migrations use), computed by their build scripts. It changes
+/// whenever this build could create different Forge tables: another Forge version, another set of
+/// table features, or an edited path or patched dependency. Products add it to the fingerprint of
+/// their test schema templates next to a hash of their own migrations, so a template is never
+/// reused for a different schema.
+#[must_use]
+pub fn forge_schema_fingerprint() -> String {
+    format!(
+        "forge-{}-{}",
+        env!("ASTER_FORGE_DB_MIGRATION_SOURCE_FINGERPRINT"),
+        aster_forge_db::SOURCE_FINGERPRINT
+    )
+}
+
 pub use index::{drop_index_if_exists, rename_mysql_index_if_exists};
 pub use schema::{
     big_integer_primary_key, json_text_column_for_final_schema,
@@ -42,3 +59,26 @@ pub use search::{
     mysql_fulltext_index_sql, postgres_drop_index, postgres_trigram_index,
     sqlite_fts_down_statements, sqlite_fts_up_statements, sqlite_fts_up_statements_with_rowid,
 };
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_forge_schema_fingerprint_names_both_crates() {
+        let fingerprint = super::forge_schema_fingerprint();
+        let parts: Vec<&str> = fingerprint.split('-').collect();
+        assert_eq!(parts.len(), 3, "{fingerprint}");
+        assert_eq!(parts[0], "forge");
+        for hash in &parts[1..] {
+            assert_eq!(hash.len(), 16, "{fingerprint}");
+            assert!(
+                hash.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "{fingerprint}"
+            );
+        }
+        assert_eq!(
+            fingerprint,
+            super::forge_schema_fingerprint(),
+            "deterministic"
+        );
+    }
+}

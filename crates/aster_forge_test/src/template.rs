@@ -71,7 +71,7 @@ impl TemplateNames {
     }
 
     /// The build name of a template of this family created at `created`.
-    #[cfg(any(feature = "postgres", feature = "postgres-native-tls", test))]
+    #[cfg(any(feature = "postgres-core", test))]
     pub(crate) fn building_at(&self, created: u64) -> String {
         format!("{}_{created}", self.build_family)
     }
@@ -91,11 +91,19 @@ pub(crate) fn template_names(spec: &TemplateSpec<'_>, backend: &str) -> Template
     }
 }
 
+/// What a template database name says about its state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TemplateKind {
+    /// `_tpl_`: published (`PostgreSQL`), or published once its ready marker is set (`MySQL`).
+    Published,
+    /// `_tpb_`: a `PostgreSQL` build in progress, or left by a dead builder.
+    Building,
+}
+
 /// A template database name, parsed.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ParsedTemplate {
-    /// `true` for a `PostgreSQL` build in progress (`_tpb_`).
-    pub(crate) building: bool,
+    pub(crate) kind: TemplateKind,
     /// The published family `<product>_tpl_<fingerprint>` (also for a build).
     pub(crate) family: String,
     /// Creation time (Unix seconds).
@@ -106,9 +114,9 @@ pub(crate) struct ParsedTemplate {
 pub(crate) fn parse_template_name(product_prefix: &str, name: &str) -> Option<ParsedTemplate> {
     let rest = name.strip_prefix(product_prefix)?;
     let (kind, rest) = rest.split_at_checked(4)?;
-    let building = match kind {
-        "tpl_" => false,
-        "tpb_" => true,
+    let kind = match kind {
+        "tpl_" => TemplateKind::Published,
+        "tpb_" => TemplateKind::Building,
         _ => return None,
     };
     let (fingerprint, created) = rest.split_once('_')?;
@@ -123,18 +131,10 @@ pub(crate) fn parse_template_name(product_prefix: &str, name: &str) -> Option<Pa
         return None;
     }
     Some(ParsedTemplate {
-        building,
+        kind,
         family: format!("{product_prefix}tpl_{fingerprint}"),
         created: created.parse().ok()?,
     })
-}
-
-/// A short, stable hash of a name, for server-side lock names with length limits.
-#[cfg(any(feature = "mysql", feature = "mysql-native-tls"))]
-pub(crate) fn short_hash(name: &str) -> String {
-    let mut hash = Fnv64::new();
-    hash.write(name);
-    format!("{:016x}", hash.finish())
 }
 
 #[cfg(test)]
@@ -171,14 +171,14 @@ mod tests {
     #[test]
     fn template_names_round_trip_with_their_creation_time() {
         let names = template_names(&TemplateSpec::new("asterdrive", "v1"), "postgres");
-        for (name, building) in [
-            (names.published_at(1_700_000_000), false),
-            (names.building_at(1_700_000_000), true),
+        for (name, kind) in [
+            (names.published_at(1_700_000_000), TemplateKind::Published),
+            (names.building_at(1_700_000_000), TemplateKind::Building),
         ] {
             assert_eq!(
                 parse_template_name("asterdrive_", &name),
                 Some(ParsedTemplate {
-                    building,
+                    kind,
                     family: names.family.clone(),
                     created: 1_700_000_000,
                 })

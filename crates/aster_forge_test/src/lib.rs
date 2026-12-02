@@ -16,18 +16,24 @@ pub mod temp;
 
 #[cfg(feature = "containers")]
 pub mod docker;
-#[cfg(any(feature = "database-core", feature = "redis-core"))]
+#[cfg(any(
+    feature = "postgres-core",
+    feature = "mysql-core",
+    feature = "redis-core"
+))]
 pub mod resource;
 #[cfg(feature = "containers")]
 pub mod wait;
 
-#[cfg(feature = "database-core")]
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 mod database;
-#[cfg(feature = "database-core")]
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 mod inuse;
-#[cfg(feature = "database-core")]
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 mod pause;
-#[cfg(feature = "database-core")]
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
+mod server;
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 pub mod template;
 
 #[cfg(feature = "process")]
@@ -36,22 +42,22 @@ pub mod process;
 #[cfg(feature = "smtp")]
 pub mod smtp;
 
-#[cfg(any(feature = "mysql", feature = "mysql-native-tls"))]
+#[cfg(feature = "mysql-core")]
 pub mod mysql;
-#[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+#[cfg(feature = "postgres-core")]
 pub mod postgres;
 #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
 pub mod redis;
 
 #[cfg(feature = "containers")]
 pub use docker::remove_test_containers;
-#[cfg(any(feature = "mysql", feature = "mysql-native-tls"))]
+#[cfg(feature = "mysql-core")]
 pub use mysql::mysql;
-#[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+#[cfg(feature = "postgres-core")]
 pub use postgres::postgres;
 #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
 pub use redis::redis;
 #[cfg(feature = "smtp")]
 pub use smtp::mailpit;
-#[cfg(feature = "database-core")]
+#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 pub use template::TemplateSpec;
