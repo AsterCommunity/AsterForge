@@ -8,7 +8,8 @@ title: "RFC 0001: Crate layers and domain-owned tables"
 | Status | Accepted (2026-12-03) |
 | Date | 2026-12-03 |
 | Tracking issue | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |
-| Related | #110, #165, #170, #172, #175, #177 |
+| Related | #110, #165, #170, #172, #174, #175, #177, #180–#183 |
+| Revision | 2026-12-03: boundary audit findings adopted (#180–#183); startup API settled (`ForgeReady`) |
 
 ## Summary
 
@@ -80,7 +81,6 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | `aster_forge_api` | API response and pagination types | — | unchanged |
 | `aster_forge_api_docs_macros` | OpenAPI attribute macros | — | unchanged |
 | `aster_forge_macros` | String protocol enum macros | — | unchanged |
-| `aster_forge_config_macros` | Config section validation derives | — | unchanged |
 | `aster_forge_alloc` | Allocator statistics | — | unchanged |
 | `aster_forge_crypto` | Password hashing, digests, secret envelopes | — | unchanged |
 | `aster_forge_validation` | Input validation and normalization | — | unchanged |
@@ -91,7 +91,7 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | `aster_forge_storage_core` | Driver-independent storage helpers | — | unchanged |
 | `aster_forge_file_classification` | Extensions and file categories | — | unchanged |
 | `aster_forge_cloud_files_core` | Portable cloud-files core | — | unchanged |
-| `aster_forge_db` | Connections, retry, pagination, search, sorting, transaction primitives, row locks, the `ForgeStore` mechanism, pause points | `api`, `config?`, `mail?`, `metrics`, `runtime?`, `tasks?`, `utils` | depends only on `api`, `utils`; **owns no tables** |
+| `aster_forge_db` | Connections, retry, pagination, search, sorting, transaction primitives, row locks, the `ForgeStore` mechanism and `ForgeReady`, pause points | `api`, `config?`, `mail?`, `metrics`, `runtime?`, `tasks?`, `utils` | depends only on `api`, `utils`; **owns no tables**; the DB-handle runtime component moves to `runtime` (#180) |
 | `aster_forge_db_migration` | Migration runner, separate history table, migration lock, DDL helpers, import mechanics | `db` | depends only on `db`; **no tables or per-table features** |
 
 ### L1 infrastructure
@@ -99,13 +99,15 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | Crate | Role | Current dependencies | Owns table | Listed same-layer deps |
 | --- | --- | --- | --- | --- |
 | `aster_forge_events` | Transient event transport | `utils` | — | — |
-| `aster_forge_config` | Runtime configuration mechanics | `config_macros`, `events`, `utils` | `aster_forge_system_config` | `events` |
+| `aster_forge_config_macros` | Config section validation derives. The expanded code uses `aster_forge_config`, so it belongs to L1 | — | — | — |
+| `aster_forge_config` | Runtime configuration mechanics | `config_macros`, `events`, `utils` | `aster_forge_system_config` | `config_macros`, `events` |
 | `aster_forge_runtime` | Process/runtime primitives, components, leases | `utils` | `aster_forge_runtime_leases` | — |
 | `aster_forge_tasks` | Background task mechanics | `config?`, `runtime?`, `utils` | `aster_forge_scheduled_tasks` | `config`, `runtime` |
 | `aster_forge_cache` | Cache abstractions and backends | `config`, `runtime?`, `utils?` | — | `config`, `runtime` |
 | `aster_forge_metrics` | Metrics recorders and registration | `alloc?`, `config`, `crypto?`, `http?`, `runtime?` | — | `config`, `runtime` |
 | `aster_forge_observability` | HTTP observability endpoints | `metrics?` | — | `metrics` |
 | `aster_forge_logging` | Tracing setup | `config` | — | `config` |
+| `aster_forge_cloud_files_linux` / `_windows` / `_macos_bridge` | Cloud-files platform adapters of the core, with no domain semantics | `cloud_files_core` | — | — |
 
 ### L2 domains
 
@@ -116,7 +118,6 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | `aster_forge_auth` | Sessions, JWT, passwords, login backoff | `cache?`, `crypto?`, `validation?` | auth redo tables (verification, cooldown); ownership decided before P6 |
 | `aster_forge_external_auth` | External auth provider drivers | `crypto`, `http?`, `utils`, `validation` | external auth tables; ownership decided before P11 |
 | `aster_forge_webdav` | WebDAV protocol engine | `utils`, `xml` | — |
-| `aster_forge_cloud_files_linux` / `_windows` / `_macos_bridge` | Cloud-files platform adapters | `cloud_files_core` | — |
 
 ### L3 compositions
 
@@ -135,12 +136,23 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 
 | Violation | Fix |
 | --- | --- |
-| `db` (L0) depends on `mail?`, `tasks?`, `config?`, `runtime?` (L1/L2) | These exist only for the table stores in `db`. They are removed when the tables move to their owning crates. |
-| `db` (L0) depends on `metrics` (L1) | Invert it. The query-metrics trait and `DbQueryKind` move into `db`, and `metrics` implements them behind a `db` feature, or products wire them at startup. `metrics → db` is L1 → L0, the right direction. |
+| `db` (L0) depends on `mail?`, `tasks?`, `config?`, and the `runtime-lease` part of `runtime?` (L1/L2) | These exist only for the table stores in `db`. They are removed when the tables move to their owning crates. |
+| `db` (L0) depends on `runtime` (L1) through the `runtime-component` feature, and the umbrella feature `all` pulls in L1/L2 crates | `runtime-component` is a DB-handle lifecycle adapter, not a table store, so it survives the table moves. It moves into `aster_forge_runtime` behind a feature that depends on `db`, and `all` stops pulling in higher layers (#180). |
+| `db` (L0) depends on `metrics` (L1) | Invert it. The query-metrics trait and `DbQueryKind` move into `db`, and `metrics` implements them behind a `db` feature, or products wire them at startup. `metrics → db` is L1 → L0, the right direction. `MetricsRecorder: DbMetricsRecorder` is an unconditional supertrait today; the inversion must feature-gate or split it. |
 | `db_migration` knows every Forge table | Migration entries move to the owning crates. `db_migration` keeps the runner, history table, lock, DDL helpers and import mechanics. |
 | `audit` (L2) depends on `mail` (L2), unlisted | It only uses the component name `MAIL_OUTBOX_COMPONENT` to declare shutdown order. Products pass component dependencies explicitly instead, and the dependency goes away. |
 
-All other current dependencies already follow the rules. The same-layer dependencies listed in the L1 table are ordinary dependencies between mechanisms and stay.
+As far as dependency direction goes, all other current dependencies already follow the rules. The same-layer dependencies listed in the L1 table are ordinary dependencies between mechanisms and stay.
+
+### Other boundary violations
+
+The boundary audit also found violations that don't involve dependency direction but break the boundaries all the same. Each is tracked separately:
+
+| Issue | Problem | Rule broken |
+| --- | --- | --- |
+| #181 | mail's `MailTemplateCode` is a closed enum of 8 account flows, and the outbox table's column type is that enum | Product semantics in Forge. The fix is a product-supplied, validated newtype, done together with the mail table move. |
+| #182 | `file_classification` (L0) gates its sea-orm derive on a TLS-selecting feature | Products pick the TLS backend once through `db` (open question 1). |
+| #183 | utils holds Drive-specific upload path layouts and task temp-dir layouts; tasks and mail have pure forwarders; config normalizes Gravatar settings | Product or domain semantics in L0; no forwarders. |
 
 ## Domain-owned tables
 
@@ -163,19 +175,41 @@ aster_forge_audit/
 Same shape as before: the product extends the Forge migrations, now one domain at a time.
 
 ```rust
+// The domain list is written once.
 let forge = ForgeMigrations::new()
     .extend(aster_forge_runtime::migrations())
     .extend(aster_forge_audit::migrations())
     .extend(aster_forge_mail::migrations());
 
-run_product_migrations::<Migrator>(&db, forge, &options).await?;
+// Migration and verification in one step; ForgeReady only when verification passes.
+let ready = run_product_migrations::<Migrator>(&db, forge, &options).await?;
+
+// Stores are built only from `ready`, with an in-memory check and no database query.
+let audit = AuditLogStore::connect(&ready)?;
+let mail = MailOutboxStore::connect(&ready)?;
 ```
+
+`run_product_migrations` runs, in order:
+
+1. Take the cross-process migration lock.
+2. Inspect the `aster_forge_migrations` history. An empty database runs everything. An existing history runs only pending entries. Entries this build doesn't know fail with `UnknownHistory` before anything changes.
+3. Run the extended Forge entries.
+4. Run the product's own `Migrator`.
+5. Verify the Forge history.
+6. For every extended domain, verify that every table and column it declares exists, and report all gaps in one error.
+7. Release the lock and return `ForgeReady`.
+
+It never repairs tables, never creates or alters tables outside migration entries, and never touches the product's own tables or data. Each step logs through tracing, and every error names the step that failed.
 
 - **The semantics of #170 stay.** Forge entries go into the separate `aster_forge_migrations` history and run before the product's migrations, under the migration lock, followed by verification. `extend` only collects entries. It does **not** append them to the product's own `seaql_migrations` list. #170 replaced that pre-#170 "append at the end of the product list" design: it collided with tables products had already shipped, and its order on fresh installs was wrong.
 - **Entry names carry a domain prefix**, for example `audit/m20261204_000001_audit_logs`, so they stay unique in the shared history.
 - **No cross-domain dependencies.** Entries never add cross-domain foreign keys or DDL dependencies, so the order of `extend` calls across domains doesn't matter. Extending the same domain twice is an error.
 - **Fail fast.** A history that holds entries this build doesn't know (for example after dropping a domain) stops startup with #170's `UnknownHistory`.
-- **Store construction is explicit too.** `ForgeStores::new(db).add::<AuditLogDbStore>(()).finish().await?` reports every gap in one error.
+- **`ForgeReady` has one constructor:** the verification function in `aster_forge_db::schema`, which returns it only after checking the database and finding no gaps. It holds only the list of verified tables.
+- **`S::connect(&ready)` is synchronous and doesn't query the database.** It checks that all of `S::tables()` are in `ready`'s list. If one isn't, the error names the store and the missing domain, at startup. Domain crates provide only `tables()` and `assemble()`; the `ForgeStore` trait implements `connect` once for all of them.
+- **Runtime-only consumers** (without the `migrations` feature) get a `ForgeReady` from `SchemaPreflight::new(&db).require::<S>()…run().await?`, which calls the same verification function. Requiring the same store twice is an error.
+- **No tuple-arity macros.** Every API that collects several things uses chained calls whose builder holds plain data, like `aster_forge_runtime`'s `register_bundle`.
+- A domain crate's `migrations` feature depends on its `store` feature, because the migration set carries the domain's table specs.
 
 ### Table ownership
 
@@ -197,17 +231,17 @@ run_product_migrations::<Migrator>(&db, forge, &options).await?;
    - Add layer metadata to every crate, plus `check-crate-layers.py`. Current violations are listed as `TODO(RFC-0001)` exceptions that later phases delete.
    - `db` stops depending on `metrics` (inversion).
    - `db_migration` takes explicit, domain-prefixed entry sets (`ForgeMigrations`).
-   - The `ForgeStore` mechanism (from #165).
-2. **Pilot: audit** (after #165 merges). Its table, store, entries, importer and tests move into `aster_forge_audit`, and `audit → mail` becomes an explicit input.
-3. **Remaining domains:** `mail`, `tasks`, `runtime`, and `config` (folding in #172). Per-table features and the related dependencies are removed from `db` and `db_migration`, and the exceptions are deleted.
+   - The `ForgeStore` mechanism and `ForgeReady`; `run_product_migrations` returns `ForgeReady`.
+2. **Pilot: audit** (after phase 1). Its table, store, entries, importer and tests move into `aster_forge_audit`, and `audit → mail` becomes an explicit input.
+3. **Remaining domains:** `mail` (with #181), `tasks`, `runtime` (with #180), and `config` (folding in #172). Per-table features and the related dependencies are removed from `db` and `db_migration`, and the exceptions are deleted. #182 and #183 can land independently at any point.
 4. **Auth redo** from P6 on writes its tables directly in their owning crates. The container tests of #177 land in their domain crates.
 
 Each phase is one or a few independently reviewable PRs. Table moves are mechanical (no behaviour change) to keep them reviewable.
 
 ## Relation to work in flight
 
-- **#165 (mail/audit)** finishes on the current boundaries, because it is mostly about behaviour. Moving files is mechanical and cheaper afterwards.
-- **#175 / #177.** #175 only does the CI wiring and the coverage-by-construction script; the tests stay where they are, and so do the two ALTER fix-ups for now. #177 is resolved in phases 3–4: the tests land in their domain crates, and `create_table_from_entity` for Forge tables is forbidden from then on.
+- **#165 (mail/audit)** is closed and split by issue. #163 and #100 come as separate PRs after the RFC. #158, #149 and #143 are written directly in the domain crates once the mail/audit tables have moved. The `ForgeStore` mechanism was split out into phase 1.
+- **#175 / #171 / #177.** #175 is closed. After the RFC, #171 is redone with its coverage-by-construction design, and the container tests land in their domain crates. #177 is resolved in phases 3–4, after which `create_table_from_entity` for Forge tables is forbidden.
 - **#172 (store unification)** folds into phase 3, alongside the `config`, `tasks` and `runtime` moves.
 - **Auth redo.** P1 (#176) and P2 are unaffected. PRs that add tables (P6, P11, …) start after phase 1 and follow the new boundaries.
 
@@ -215,4 +249,5 @@ Each phase is one or a few independently reviewable PRs. Table moves are mechani
 
 1. **TLS backend selection.** A domain crate's `store` feature should not pick a TLS backend. Products choose it once through `aster_forge_db`, and domain crates use `default-features = false`. To be settled with #166.
 2. **Which crate owns the auth tables:** `aster_forge_auth`, `aster_forge_external_auth`, or the L3 account-flow kernel. Settle before P6.
-3. **Whether `metrics` implements `db`'s metrics trait or products wire it.** Decide in the phase 1 PR.
+3. **Whether `metrics` implements `db`'s metrics trait or products wire it.** Decide in the phase 1 PR, together with the `MetricsRecorder: DbMetricsRecorder` supertrait.
+4. **Whether `ValidatableConfig` moves down to L0.** Because `config_macros` is L1, `db` (L0) can't implement `ValidatableConfig` for `DatabaseConfig`, and products have to wrap it. If #85's uniform validation convention is to cover every config section, the trait should move down to L0.
