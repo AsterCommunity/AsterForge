@@ -11,9 +11,9 @@ use std::sync::{Arc, OnceLock};
 
 use aster_forge_db::transaction::{begin, commit, with_transaction};
 use aster_forge_db::verification::{
-    CooldownDecision, CooldownKey, Lifetime, LinkSecret, VerificationCodePolicy, VerificationError,
-    VerificationPurpose, VerificationRecord, VerificationStore, VerificationSubject,
-    VerificationTarget, create_verification_cooldowns_available_at_index,
+    CodeHashKey, CooldownDecision, CooldownKey, Lifetime, LinkSecret, VerificationCodePolicy,
+    VerificationError, VerificationPurpose, VerificationRecord, VerificationStore,
+    VerificationSubject, VerificationTarget, create_verification_cooldowns_available_at_index,
     create_verification_cooldowns_table, create_verification_tokens_expires_at_index,
     create_verification_tokens_hash_index, create_verification_tokens_table,
 };
@@ -33,6 +33,10 @@ const RACERS: usize = 8;
 fn test_suite() -> &'static TestContainerSuite {
     static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
     SUITE.get_or_init(|| TestContainerSuite::new("asterforge-db-verification"))
+}
+
+fn test_code_key() -> CodeHashKey {
+    CodeHashKey::new(vec![7_u8; 32]).unwrap()
 }
 
 fn t0() -> DateTime<Utc> {
@@ -73,7 +77,10 @@ async fn migrate(db: &DatabaseConnection) {
 }
 
 async fn reset(db: &DatabaseConnection) {
-    for table in ["verification_tokens", "verification_cooldowns"] {
+    for table in [
+        "aster_forge_verification_tokens",
+        "aster_forge_verification_cooldowns",
+    ] {
         db.execute_unprepared(&format!("DELETE FROM {table}"))
             .await
             .unwrap();
@@ -112,7 +119,7 @@ fn alice() -> CooldownKey {
 
 async fn assert_concurrent_issues_supersede(db: &DatabaseConnection) {
     reset(db).await;
-    let store = VerificationStore::new();
+    let store = VerificationStore::new(test_code_key());
     let barrier = Arc::new(tokio::sync::Barrier::new(RACERS));
     let racers = (0..RACERS).map(|index| {
         let (db, store, barrier) = (db.clone(), store.clone(), barrier.clone());
@@ -132,7 +139,7 @@ async fn assert_concurrent_issues_supersede(db: &DatabaseConnection) {
         .map(Result::unwrap)
         .collect();
     assert_eq!(
-        scalar(db, "SELECT COUNT(*) FROM verification_tokens").await,
+        scalar(db, "SELECT COUNT(*) FROM aster_forge_verification_tokens").await,
         1
     );
     let mut live = Vec::new();
@@ -151,7 +158,7 @@ async fn assert_concurrent_issues_supersede(db: &DatabaseConnection) {
 async fn assert_concurrent_consumers_have_one_winner(db: &DatabaseConnection) {
     for _ in 0..5 {
         reset(db).await;
-        let store = VerificationStore::new();
+        let store = VerificationStore::new(test_code_key());
         let secret = store
             .issue_link(db, RESET, &subject("42"), None, TTL, t0())
             .await
@@ -189,7 +196,7 @@ async fn assert_concurrent_consumers_have_one_winner(db: &DatabaseConnection) {
 /// then uses.
 async fn assert_concurrent_code_misses_are_counted_exactly(db: &DatabaseConnection) {
     reset(db).await;
-    let store = VerificationStore::new();
+    let store = VerificationStore::new(test_code_key());
     let flow = subject("flow-1");
     let attempts = u8::try_from(RACERS + 1).unwrap();
     let policy = VerificationCodePolicy::new(6, attempts, TTL).unwrap();
@@ -216,7 +223,7 @@ async fn assert_concurrent_code_misses_are_counted_exactly(db: &DatabaseConnecti
     let attempts_left: i32 = db
         .query_one_raw(Statement::from_string(
             db.get_database_backend(),
-            "SELECT attempts_left FROM verification_tokens",
+            "SELECT attempts_left FROM aster_forge_verification_tokens",
         ))
         .await
         .unwrap()
@@ -237,7 +244,7 @@ async fn assert_concurrent_code_misses_are_counted_exactly(db: &DatabaseConnecti
 /// afterwards: exactly one is allowed, whether the row exists or not.
 async fn assert_concurrent_cooldowns_allow_one(db: &DatabaseConnection) {
     reset(db).await;
-    let store = VerificationStore::new();
+    let store = VerificationStore::new(test_code_key());
     for round in 0..3 {
         // Round 0 races on a missing row (insert), later rounds on an expired
         // one (conditional update).
@@ -287,13 +294,13 @@ async fn assert_concurrent_cooldowns_allow_one(db: &DatabaseConnection) {
 /// refused start leaves the transaction usable.
 async fn assert_old_snapshots_see_committed_cooldowns(db: &DatabaseConnection) {
     reset(db).await;
-    let store = VerificationStore::new();
+    let store = VerificationStore::new(test_code_key());
     let txn = begin(db).await.unwrap();
     // Establish the snapshot before the other request commits.
     let _ = txn
         .query_one_raw(Statement::from_string(
             db.get_database_backend(),
-            "SELECT COUNT(*) FROM verification_cooldowns",
+            "SELECT COUNT(*) FROM aster_forge_verification_cooldowns",
         ))
         .await
         .unwrap();
@@ -326,7 +333,7 @@ async fn assert_old_snapshots_see_committed_cooldowns(db: &DatabaseConnection) {
         .unwrap();
     commit(txn).await.unwrap();
     assert_eq!(
-        scalar(db, "SELECT COUNT(*) FROM verification_tokens").await,
+        scalar(db, "SELECT COUNT(*) FROM aster_forge_verification_tokens").await,
         1
     );
 }
@@ -335,7 +342,7 @@ async fn assert_old_snapshots_see_committed_cooldowns(db: &DatabaseConnection) {
 /// expiry and cleanup boundaries match `SQLite`'s.
 async fn assert_boundaries(db: &DatabaseConnection) {
     reset(db).await;
-    let store = VerificationStore::new();
+    let store = VerificationStore::new(test_code_key());
     let deadline = t0() + chrono::Duration::minutes(10);
     for (at, live) in [
         (deadline - chrono::Duration::microseconds(1), true),
@@ -369,7 +376,7 @@ async fn assert_boundaries(db: &DatabaseConnection) {
 /// backend (`MySQL`'s default collation would merge them).
 async fn assert_subjects_compare_byte_for_byte(db: &DatabaseConnection) {
     reset(db).await;
-    let store = VerificationStore::new();
+    let store = VerificationStore::new(test_code_key());
     let mut secrets = Vec::new();
     for owner in ["abc", "Abc", "ABC", "abé"] {
         secrets.push(
@@ -381,7 +388,7 @@ async fn assert_subjects_compare_byte_for_byte(db: &DatabaseConnection) {
         );
     }
     assert_eq!(
-        scalar(db, "SELECT COUNT(*) FROM verification_tokens").await,
+        scalar(db, "SELECT COUNT(*) FROM aster_forge_verification_tokens").await,
         4
     );
     assert!(store.revoke(db, RESET, &subject("abc")).await.unwrap());
@@ -535,7 +542,10 @@ async fn assert_concurrent_callbacks_consume_a_login_flow_once(db: &DatabaseConn
 
 async fn run_all(db: &DatabaseConnection) {
     migrate(db).await;
-    VerificationStore::new().verify_schema(db).await.unwrap();
+    VerificationStore::new(test_code_key())
+        .verify_schema(db)
+        .await
+        .unwrap();
     assert_boundaries(db).await;
     assert_subjects_compare_byte_for_byte(db).await;
     assert_concurrent_issues_supersede(db).await;

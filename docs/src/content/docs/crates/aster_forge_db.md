@@ -434,17 +434,18 @@ store 负责：
 
 ## Verification Tokens 与 Cooldowns（`verification`）
 
-一次性验证 token（激活、密码重置、联系方式变更、登录邮件验证码、external-auth 邮箱验证）和请求冷却的唯一实现（#150）。表由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `verification` feature，并在 Migrator 最后一行注册一次 `forge_migrations()`（`verification_tokens`、`verification_cooldowns`）。store 在第一次操作或 `verify_schema()` 时检查表和它用到的每一列，缺失返回 `VerificationError::SchemaOutdated { missing, migration }`。
+一次性验证 token（激活、密码重置、联系方式变更、登录邮件验证码、external-auth 邮箱验证）和请求冷却的唯一实现（#150）。表由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `verification` feature，并在 Migrator 最后一行注册一次 `forge_migrations()`（`aster_forge_verification_tokens`、`aster_forge_verification_cooldowns`）。store 在第一次操作或 `verify_schema()` 时检查表和它用到的每一列，缺失返回 `VerificationError::SchemaOutdated { missing, migration }`。
 
 ```rust
 use aster_forge_db::verification::{
-    CooldownDecision, CooldownKey, Lifetime, LinkSecret, VerificationPurpose, VerificationStore,
+    CodeHashKey, CooldownDecision, CooldownKey, Lifetime, LinkSecret, VerificationPurpose, VerificationStore,
     VerificationSubject, VerificationTarget,
 };
 
 const CONTACT_CHANGE: VerificationPurpose = VerificationPurpose::new("contact_change");
 const TTL: Lifetime = Lifetime::from_secs(24 * 60 * 60); // 越界的常量编译失败
-let store = VerificationStore::new(); // 启动时一个，clone 共享
+// 启动时一个，clone 共享；验证码以 HMAC-SHA-256 存储，密钥 ≥32 字节、放在数据库之外（例如由主密钥派生）。
+let store = VerificationStore::new(CodeHashKey::new(code_key_bytes)?);
 
 // 请求：在产品事务里先锁账号行，再决定冷却、签发、入队邮件。
 let subject = VerificationSubject::new(account_id)?;
@@ -470,13 +471,13 @@ apply_email_change(txn, &record.subject, record.target).await?;
 
 **不变量**
 
-- 只存 SHA-256；原始 secret 只在 `IssuedVerification` 里出现一次（Debug 脱敏）。link 为 256 位随机值（43 字符 URL-safe base64）；code 为 6–10 位数字，哈希绑定 purpose + subject，只能按自己的 subject 校验（`consume_code`），不能当 link 消费，link 也不能当 code。
+- 只存 SHA-256；原始 secret 只在 `IssuedVerification` 里出现一次（Debug 脱敏）。link 为 256 位随机值（43 字符 URL-safe base64）；code 为 6–10 位数字，以 `CodeHashKey` 做 HMAC-SHA-256、绑定 purpose + subject（只拿到数据表无法枚举出 code），只能按自己的 subject 校验（`consume_code`），不能当 link 消费，link 也不能当 code。
 - purpose（`VerificationPurpose::new` 常量，非法名在 `const` 中编译失败）与 subject（账号 id、flow id；不允许首尾空白，所有后端按字节比较，MySQL 上 `subject` 列使用 `utf8mb4_bin`，大小写或重音不同的 subject 不会合并）绑定；target 只存于服务端记录，消费时没有任何 API 接受调用方给出的 target。
 - 每个 (purpose, subject) 至多一行：签发是单条 upsert，旧 token（无论是否已消费）在同一条语句里被取代。并发签发只有最后写入的那个有效。
 - 消费只接受 `find_link` 返回的 `FoundLink`（typestate：不查找就无法消费），是以那一次签发（token hash + 随机 issue id）为 fence 的单条条件 `UPDATE`：并发消费恰好一个成功；查找与消费之间被重新签发时不会被消费，返回的 target 永远属于这次签发。提交的 secret 先经 `LinkSecret::parse` 检查形状（43 个 URL-safe base64 字符），其他输入不查库。
 - 有效期：`now < expires_at`。恰好在 `expires_at` 失效。`VerificationTarget::with_binding` 可存一个签发方绑定值（例如请求邮箱变更时账号当时的已确认地址），确认时由消费方复查；验证码消费以 hash 和签发时间为 fence，重新签发碰巧相同的 code 时旧读取不会消费新记录。时间截断到微秒（三种后端存储精度一致）。TTL 与冷却是 `Lifetime`（1 秒到 30 天，`Lifetime::new` 构造时校验，`Lifetime::from_secs` 常量越界编译失败），store 不再接受越界时长。
 - 所有拒绝（未知、错 purpose、错 subject、过期、已消费、被取代、次数用尽）都是 `None`，不区分。
-- code 的尝试次数：`VerificationCodePolicy { digits, max_attempts, ttl }`（默认 8 位、5 次、10 分钟）。每次不匹配（包括格式错误）原子地扣一次；第 `max_attempts` 次不匹配后正确的 code 也失效。并发的正确提交只有一个成功，输家不扣次数。**拒绝后的事务必须提交**（或在事务外调用）：回滚会把扣掉的次数退回，次数上限就形同虚设。
+- code 的尝试次数：`VerificationCodePolicy { digits, max_attempts, ttl }`（默认 8 位、5 次、10 分钟）。每次不匹配（包括格式错误）原子地扣一次；第 `max_attempts` 次不匹配后正确的 code 也失效。并发的正确提交只有一个成功，输家不扣次数。不论该 subject 有没有有效 code，`consume_code` 都做一次读取、一次哈希和一次以签发为 fence 的写，工作量与 code 是否存在无关。**拒绝后的事务必须提交**（或在事务外调用）：回滚会把扣掉的次数退回，次数上限就形同虚设。
 - 锁顺序：产品同时锁账号行时，签发与确认都**先锁账号行**，再操作 token，避免死锁；`find_link` 用于确认前取得 owner。
 - `revoke(purpose, subject)` 撤回待处理的 token（例如取消邮箱变更）。
 
@@ -490,9 +491,9 @@ apply_email_change(txn, &record.subject, record.target).await?;
 
 `aster_forge_db::external_auth` 拥有 external sign-in 的三张 Forge 表及其行级操作（#148），语义由 `aster_forge_auth_account::ExternalAccountFlows` 负责：
 
-- `external_auth_login_flows`：主键 `state` 的 SHA-256，绑定浏览器 binding secret 的哈希；`consume_login_flow` 是先读后以 state + browser hash 为 fence 的条件 `UPDATE`，并发回调恰好一个成功（pause point `external_auth.consume_login.after_read`），恰好在 `expires_at` 失效。
-- `external_auth_pending_flows`：主键 flow token 的 SHA-256；`find_pending_flow` 只读，`lock_pending_flow` 在写事务里 `FOR UPDATE`；`offer_link(flow, &LinkOffer)` 把链接提供给一个账号（`LinkBasis::ConfirmedEmail` 或 `Password`），读回确认后返回 `OfferOutcome::{Offered, FlowClosed}`；`consume_pending_flow` 为条件 `UPDATE`，只成功一次。读回的 `PendingFlowRecord { flow, offer: Option<LinkOffer> }` 不会出现「有地址无账号」的状态。
-- `external_auth_identities`：主键 `IdentityHash::of(namespace, subject)`（带命名空间长度前缀，任意字符都不会碰撞），`insert_identity(&NewIdentity)` 为 `ON CONFLICT DO NOTHING`，读回后返回 `IdentityOwner::{ThisAccount, OtherAccount}`，同一身份至多链接一个账号；`NewIdentity` 没有主键字段，主键只能由 store 推导。`account` 与 `provider_key` 在 MySQL 上为 `utf8mb4_bin`。
+- `aster_forge_external_auth_login_flows`：主键 `state` 的 SHA-256，绑定浏览器 binding secret 的哈希；`consume_login_flow` 是先读后以 state + browser hash 为 fence 的条件 `UPDATE`，并发回调恰好一个成功（pause point `external_auth.consume_login.after_read`），恰好在 `expires_at` 失效。
+- `aster_forge_external_auth_pending_flows`：主键 flow token 的 SHA-256；`find_pending_flow` 只读，`lock_pending_flow` 在写事务里 `FOR UPDATE`；`offer_link(flow, &LinkOffer)` 把链接提供给一个账号（`LinkBasis::ConfirmedEmail` 或 `Password`），以加锁读回确认后返回 `OfferOutcome::{Offered, FlowClosed}`（与 `insert_identity` 相同）；`consume_pending_flow` 为条件 `UPDATE`，只成功一次。读回的 `PendingFlowRecord { flow, offer: Option<LinkOffer> }` 不会出现「有地址无账号」的状态。
+- `aster_forge_external_auth_identities`：主键 `IdentityHash::of(namespace, subject)`（带命名空间长度前缀，任意字符都不会碰撞），`insert_identity(&NewIdentity)` 为 `ON CONFLICT DO NOTHING`，读回后返回 `IdentityOwner::{ThisAccount, OtherAccount}`，同一身份至多链接一个账号；`NewIdentity` 没有主键字段，主键只能由 store 推导。`account` 与 `provider_key` 在 MySQL 上为 `utf8mb4_bin`。
 - 只存 `state`、binding secret、flow token 的哈希；`LoginFlowRecord` 的 `Debug` 不显示 nonce 和 PKCE verifier。`delete_expired` 清理两张流程表。表由 `aster_forge_db_migration` 的 `external-auth-flows` feature 交付；缺表或缺列时返回 `ExternalAuthStoreError::SchemaOutdated { missing, migration }`。账号键是 `AccountKey`（非空、≤191 字节、无首尾空白和控制字符，构造时校验，否则 `InvalidAccountKey`）；`StateHash`、`BrowserBinding`、`FlowHash`、`IdentityHash` 是互不相同的哈希类型（`Debug` 脱敏），不能互换传参。
 
 ## Cargo 接入

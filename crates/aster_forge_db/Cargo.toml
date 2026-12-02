@@ -17,6 +17,7 @@ publish = true
 features = ["all"]
 
 [dependencies]
+zeroize = { workspace = true, optional = true }
 aster_forge_api = { workspace = true }
 aster_forge_config = { workspace = true, features = ["sea-orm-core"], optional = true }
 aster_forge_crypto = { workspace = true, optional = true }
@@ -61,7 +62,14 @@ system-config = ["dep:aster_forge_config"]
 # External sign-in flows and linked identities (`external_auth`).
 external-auth-flows = ["dep:aster_forge_crypto", "aster_forge_crypto/sha256"]
 # One-time verification tokens and request cooldowns (`verification`).
-verification = ["dep:aster_forge_crypto", "aster_forge_crypto/sha256", "dep:base64", "dep:rand"]
+verification = [
+    "dep:aster_forge_crypto",
+    "aster_forge_crypto/sha256",
+    "aster_forge_crypto/hmac-sha256",
+    "dep:base64",
+    "dep:rand",
+    "dep:zeroize",
+]
 database-container-tests = ["test-support"]
 # Product test support: commit failure injection (`transaction::test_support`)
 # and live `pause_point!`s with the `interleave` scenario API. Without it,

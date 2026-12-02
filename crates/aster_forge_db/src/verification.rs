@@ -56,12 +56,17 @@
 //!
 //! Two Forge-owned tables, created by
 //! `aster_forge_db_migration::forge_migrations()`:
-//! `verification_tokens` (one row per purpose and subject) and
-//! `verification_cooldowns` (one row per purpose and subject digest; the
+//! `aster_forge_verification_tokens` (one row per purpose and subject) and
+//! `aster_forge_verification_cooldowns` (one row per purpose and subject digest; the
 //! subject itself, often an address of someone without an account, is stored
 //! only as its SHA-256). Both are bounded by the number of distinct subjects;
 //! [`VerificationStore::delete_expired`] removes rows that no longer matter and
 //! belongs in a periodic cleanup task.
+//!
+//! Products use these tables only through [`VerificationStore`] (or the
+//! account-flow kernels built on it): they never build rows, query them or
+//! run SQL against them. The table names and builders exist for
+//! `aster_forge_db_migration` only.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -80,20 +85,26 @@ use crate::DbError;
 use crate::lock::LockingSelect;
 
 /// Verification token table name.
-pub const VERIFICATION_TOKENS_TABLE: &str = "verification_tokens";
+#[doc(hidden)]
+pub const VERIFICATION_TOKENS_TABLE: &str = "aster_forge_verification_tokens";
 /// Verification cooldown table name.
-pub const VERIFICATION_COOLDOWNS_TABLE: &str = "verification_cooldowns";
-/// Index on `verification_tokens.token_hash`, used by link lookups.
-pub const VERIFICATION_TOKENS_HASH_INDEX: &str = "idx_verification_tokens_token_hash";
-/// Index on `verification_tokens.expires_at`, used by cleanup.
-pub const VERIFICATION_TOKENS_EXPIRES_AT_INDEX: &str = "idx_verification_tokens_expires_at";
-/// Index on `verification_cooldowns.available_at`, used by cleanup.
+#[doc(hidden)]
+pub const VERIFICATION_COOLDOWNS_TABLE: &str = "aster_forge_verification_cooldowns";
+/// Index on `aster_forge_verification_tokens.token_hash`, used by link lookups.
+#[doc(hidden)]
+pub const VERIFICATION_TOKENS_HASH_INDEX: &str = "idx_aster_forge_verification_tokens_token_hash";
+/// Index on `aster_forge_verification_tokens.expires_at`, used by cleanup.
+#[doc(hidden)]
+pub const VERIFICATION_TOKENS_EXPIRES_AT_INDEX: &str =
+    "idx_aster_forge_verification_tokens_expires_at";
+/// Index on `aster_forge_verification_cooldowns.available_at`, used by cleanup.
+#[doc(hidden)]
 pub const VERIFICATION_COOLDOWNS_AVAILABLE_AT_INDEX: &str =
-    "idx_verification_cooldowns_available_at";
+    "idx_aster_forge_verification_cooldowns_available_at";
 
-/// Name of the Forge migration that creates `verification_tokens`.
+/// Name of the Forge migration that creates `aster_forge_verification_tokens`.
 pub const FORGE_VERIFICATION_TOKENS_MIGRATION: &str = "forge_m20261202_000300_verification_tokens";
-/// Name of the Forge migration that creates `verification_cooldowns`.
+/// Name of the Forge migration that creates `aster_forge_verification_cooldowns`.
 pub const FORGE_VERIFICATION_COOLDOWNS_MIGRATION: &str =
     "forge_m20261202_000301_verification_cooldowns";
 
@@ -686,12 +697,15 @@ pub enum VerificationError {
          migration `{migration}`"
     )]
     SchemaOutdated {
-        /// What is missing, such as ``table `verification_tokens` `` or
-        /// ``column `verification_tokens.binding` ``.
+        /// What is missing, such as ``table `aster_forge_verification_tokens` `` or
+        /// ``column `aster_forge_verification_tokens.binding` ``.
         missing: String,
         /// Name of the Forge migration that provides it.
         migration: &'static str,
     },
+    /// A [`CodeHashKey`] was shorter than [`MIN_CODE_HASH_KEY_BYTES`].
+    #[error("verification code hash key must be at least 32 bytes")]
+    InvalidCodeHashKey,
     /// A database operation failed.
     #[error(transparent)]
     Database(#[from] DbError),
@@ -722,9 +736,45 @@ impl VerificationError {
 /// [`verify_schema`](Self::verify_schema)) checks that both tables exist and
 /// fails with [`VerificationError::SchemaOutdated`] otherwise; a failed check
 /// is repeated on the next operation.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct VerificationStore {
     schema_verified: Arc<AtomicBool>,
+    code_key: CodeHashKey,
+}
+
+/// The secret verification codes are hashed with (HMAC-SHA-256). Codes are
+/// short (6 to 10 digits): an unkeyed hash of one falls to enumeration from
+/// a copy of the table, a keyed one does not without the key. Supply a
+/// stable secret of at least 32 bytes kept outside the database (for
+/// example derived from the product's master key); changing it invalidates
+/// outstanding codes only. Links are 256-bit secrets and are not keyed.
+/// `Debug` hides the key, and its memory is zeroed on drop.
+#[derive(Clone)]
+pub struct CodeHashKey(Arc<zeroize::Zeroizing<Vec<u8>>>);
+
+/// Fewest bytes a [`CodeHashKey`] takes.
+pub const MIN_CODE_HASH_KEY_BYTES: usize = 32;
+
+impl CodeHashKey {
+    /// A key from `secret`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VerificationError::InvalidCodeHashKey`] for fewer than
+    /// [`MIN_CODE_HASH_KEY_BYTES`] bytes.
+    pub fn new(secret: impl Into<Vec<u8>>) -> Result<Self, VerificationError> {
+        let secret = zeroize::Zeroizing::new(secret.into());
+        if secret.len() < MIN_CODE_HASH_KEY_BYTES {
+            return Err(VerificationError::InvalidCodeHashKey);
+        }
+        Ok(Self(Arc::new(secret)))
+    }
+}
+
+impl std::fmt::Debug for CodeHashKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CodeHashKey(..)")
+    }
 }
 
 impl std::fmt::Debug for VerificationStore {
@@ -735,15 +785,19 @@ impl std::fmt::Debug for VerificationStore {
                 "schema_verified",
                 &self.schema_verified.load(Ordering::Acquire),
             )
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl VerificationStore {
-    /// A store whose schema has not been checked yet.
+    /// A store hashing codes with `code_key`, whose schema has not been
+    /// checked yet.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(code_key: CodeHashKey) -> Self {
+        Self {
+            schema_verified: Arc::default(),
+            code_key,
+        }
     }
 
     /// Checks the schema now, for products that want to fail fast at startup.
@@ -857,7 +911,7 @@ impl VerificationStore {
         now: DateTime<Utc>,
     ) -> Result<IssuedVerification, VerificationError> {
         let code = random_code(policy.digits);
-        let token_hash = code_hash(purpose, subject, &code);
+        let token_hash = self.code_hash(purpose, subject, &code)?;
         self.write_token(
             db,
             TokenWrite {
@@ -1053,7 +1107,7 @@ impl VerificationStore {
         // re-issue between the read and the write (even of the same code at
         // the same instant) is neither consumed with the old target nor
         // charged for a guess made against the old code.
-        let Some(row) = token::Entity::find()
+        let row = token::Entity::find()
             .filter(token::Column::Purpose.eq(purpose.as_str()))
             .filter(token::Column::Subject.eq(subject.as_str()))
             .filter(token::Column::Kind.eq(TokenKind::Code.as_str()))
@@ -1061,27 +1115,31 @@ impl VerificationStore {
             .filter(token::Column::ExpiresAt.gt(now))
             .filter(token::Column::AttemptsLeft.gt(0))
             .one(db)
-            .await?
-        else {
-            return Ok(None);
-        };
-        let matches = is_code_shaped(code)
-            && constant_time_eq(
-                code_hash(purpose, subject, code).as_bytes(),
-                row.token_hash.as_bytes(),
-            );
+            .await?;
+        // The hash is computed and one fenced write is issued whether or not
+        // a live code exists, so a check does the same work for a subject
+        // with a code as for one without.
+        let candidate = self.code_hash(purpose, subject, code)?;
+        let matches = row.as_ref().is_some_and(|row| {
+            is_code_shaped(code)
+                && constant_time_eq(candidate.as_bytes(), row.token_hash.as_bytes())
+        });
+        // No issue id is empty, so without a live code the write matches nothing.
+        let issue_id = row
+            .as_ref()
+            .map_or_else(String::new, |row| row.issue_id.clone());
         crate::pause_point!("verification.consume.after_read");
         let same_issue = || {
             token::Entity::update_many()
                 .filter(token::Column::Purpose.eq(purpose.as_str()))
                 .filter(token::Column::Subject.eq(subject.as_str()))
                 .filter(token::Column::Kind.eq(TokenKind::Code.as_str()))
-                .filter(token::Column::IssueId.eq(row.issue_id.as_str()))
+                .filter(token::Column::IssueId.eq(issue_id.as_str()))
                 .filter(token::Column::ConsumedAt.is_null())
                 .filter(token::Column::ExpiresAt.gt(now))
                 .filter(token::Column::AttemptsLeft.gt(0))
         };
-        if matches {
+        if let Some(row) = row.filter(|_| matches) {
             let consumed = same_issue()
                 .col_expr(token::Column::ConsumedAt, Expr::value(Some(now)))
                 .exec(db)
@@ -1197,6 +1255,22 @@ impl VerificationStore {
         })
     }
 
+    /// Codes are keyed-hashed with their purpose and subject, so equal codes
+    /// of different owners never share a hash, a code hash is never a link
+    /// hash, and the table alone does not reveal a code.
+    fn code_hash(
+        &self,
+        purpose: VerificationPurpose,
+        subject: &VerificationSubject,
+        code: &str,
+    ) -> Result<String, VerificationError> {
+        aster_forge_crypto::hmac_sha256_hex(
+            &self.code_key.0,
+            format!("code\n{}\n{}\n{code}", purpose.as_str(), subject.as_str()).as_bytes(),
+        )
+        .map_err(|_| VerificationError::InvalidCodeHashKey)
+    }
+
     /// Deletes tokens expired before `now` and cooldowns that ended before
     /// `now`, returning the number of rows removed. Consumed tokens are kept
     /// until they expire, then removed too.
@@ -1302,7 +1376,7 @@ fn cooldown_upsert(
             values.extend([now.into(), holder.into(), now.into(), available_at.into()]);
             Statement::from_sql_and_values(
                 backend,
-                "INSERT INTO verification_cooldowns (purpose, subject_digest, available_at, holder) \
+                "INSERT INTO aster_forge_verification_cooldowns (purpose, subject_digest, available_at, holder) \
                  VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE \
                  holder = IF(available_at <= ?, ?, holder), \
                  available_at = IF(available_at <= ?, ?, available_at)",
@@ -1314,10 +1388,10 @@ fn cooldown_upsert(
             values.push(now.into());
             Statement::from_sql_and_values(
                 backend,
-                "INSERT INTO verification_cooldowns (purpose, subject_digest, available_at, holder) \
+                "INSERT INTO aster_forge_verification_cooldowns (purpose, subject_digest, available_at, holder) \
                  VALUES ($1, $2, $3, $4) ON CONFLICT (purpose, subject_digest) DO UPDATE \
                  SET available_at = EXCLUDED.available_at, holder = EXCLUDED.holder \
-                 WHERE verification_cooldowns.available_at <= $5",
+                 WHERE aster_forge_verification_cooldowns.available_at <= $5",
                 values,
             )
         }
@@ -1326,10 +1400,10 @@ fn cooldown_upsert(
             values.push(now.into());
             Statement::from_sql_and_values(
                 backend,
-                "INSERT INTO verification_cooldowns (purpose, subject_digest, available_at, holder) \
+                "INSERT INTO aster_forge_verification_cooldowns (purpose, subject_digest, available_at, holder) \
                  VALUES (?, ?, ?, ?) ON CONFLICT (purpose, subject_digest) DO UPDATE \
                  SET available_at = excluded.available_at, holder = excluded.holder \
-                 WHERE verification_cooldowns.available_at <= ?",
+                 WHERE aster_forge_verification_cooldowns.available_at <= ?",
                 values,
             )
         }
@@ -1340,21 +1414,14 @@ fn link_hash(secret: &str) -> String {
     aster_forge_crypto::sha256_hex(secret.as_bytes())
 }
 
-/// Codes are hashed with their purpose and subject, so equal codes of
-/// different owners never share a hash and a code hash is never a link hash.
-fn code_hash(purpose: VerificationPurpose, subject: &VerificationSubject, code: &str) -> String {
-    aster_forge_crypto::sha256_hex(
-        format!("code\n{}\n{}\n{code}", purpose.as_str(), subject.as_str()).as_bytes(),
-    )
-}
-
 fn is_code_shaped(code: &str) -> bool {
     (usize::from(MIN_VERIFICATION_CODE_DIGITS)..=usize::from(MAX_VERIFICATION_CODE_DIGITS))
         .contains(&code.len())
         && code.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-/// Builds the `verification_tokens` table.
+/// Builds the `aster_forge_verification_tokens` table.
+#[doc(hidden)]
 #[must_use]
 pub fn create_verification_tokens_table(backend: DatabaseBackend) -> TableCreateStatement {
     Table::create()
@@ -1395,7 +1462,8 @@ pub fn create_verification_tokens_table(backend: DatabaseBackend) -> TableCreate
         .to_owned()
 }
 
-/// Builds the index on `verification_tokens.token_hash`.
+/// Builds the index on `aster_forge_verification_tokens.token_hash`.
+#[doc(hidden)]
 #[must_use]
 pub fn create_verification_tokens_hash_index() -> IndexCreateStatement {
     Index::create()
@@ -1406,7 +1474,8 @@ pub fn create_verification_tokens_hash_index() -> IndexCreateStatement {
         .to_owned()
 }
 
-/// Builds the index on `verification_tokens.expires_at`.
+/// Builds the index on `aster_forge_verification_tokens.expires_at`.
+#[doc(hidden)]
 #[must_use]
 pub fn create_verification_tokens_expires_at_index() -> IndexCreateStatement {
     Index::create()
@@ -1417,7 +1486,8 @@ pub fn create_verification_tokens_expires_at_index() -> IndexCreateStatement {
         .to_owned()
 }
 
-/// Builds the `verification_cooldowns` table.
+/// Builds the `aster_forge_verification_cooldowns` table.
+#[doc(hidden)]
 #[must_use]
 pub fn create_verification_cooldowns_table(backend: DatabaseBackend) -> TableCreateStatement {
     Table::create()
@@ -1447,7 +1517,8 @@ pub fn create_verification_cooldowns_table(backend: DatabaseBackend) -> TableCre
         .to_owned()
 }
 
-/// Builds the index on `verification_cooldowns.available_at`.
+/// Builds the index on `aster_forge_verification_cooldowns.available_at`.
+#[doc(hidden)]
 #[must_use]
 pub fn create_verification_cooldowns_available_at_index() -> IndexCreateStatement {
     Index::create()
@@ -1498,7 +1569,7 @@ mod token {
     use super::{VerificationError, VerificationRecord, VerificationSubject, VerificationTarget};
 
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
-    #[sea_orm(table_name = "verification_tokens")]
+    #[sea_orm(table_name = "aster_forge_verification_tokens")]
     pub struct Model {
         #[sea_orm(primary_key, auto_increment = false)]
         pub purpose: String,
@@ -1542,7 +1613,7 @@ mod cooldown {
     use sea_orm::entity::prelude::*;
 
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
-    #[sea_orm(table_name = "verification_cooldowns")]
+    #[sea_orm(table_name = "aster_forge_verification_cooldowns")]
     pub struct Model {
         #[sea_orm(primary_key, auto_increment = false)]
         pub purpose: String,

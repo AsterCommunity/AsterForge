@@ -537,7 +537,7 @@ async fn a_table_missing_a_column_is_a_typed_schema_error() {
         .await
         .unwrap();
     db.execute_unprepared(
-        "CREATE TABLE external_auth_pending_flows (flow_hash TEXT PRIMARY KEY, expires_at TEXT)",
+        "CREATE TABLE aster_forge_external_auth_pending_flows (flow_hash TEXT PRIMARY KEY, expires_at TEXT)",
     )
     .await
     .unwrap();
@@ -549,7 +549,7 @@ async fn a_table_missing_a_column_is_a_typed_schema_error() {
         matches!(
             &error,
             ExternalAuthStoreError::SchemaOutdated { missing, migration }
-                if missing == "column `external_auth_pending_flows.browser_binding_hash`"
+                if missing == "column `aster_forge_external_auth_pending_flows.browser_binding_hash`"
                     && *migration == FORGE_EXTERNAL_AUTH_PENDING_FLOWS_MIGRATION
         ),
         "{error:?}"
@@ -587,7 +587,7 @@ async fn a_table_without_its_primary_key_is_a_typed_schema_error() {
         .await
         .unwrap();
     db.execute_unprepared(
-        "CREATE TABLE external_auth_identities (identity_hash TEXT, account TEXT, \
+        "CREATE TABLE aster_forge_external_auth_identities (identity_hash TEXT, account TEXT, \
          provider_key TEXT, identity_namespace TEXT, subject TEXT, email_snapshot TEXT, \
          display_name_snapshot TEXT, created_at TEXT, updated_at TEXT, last_login_at TEXT)",
     )
@@ -601,8 +601,57 @@ async fn a_table_without_its_primary_key_is_a_typed_schema_error() {
         matches!(
             &error,
             ExternalAuthStoreError::SchemaOutdated { missing, .. }
-                if missing == "primary key `external_auth_identities(identity_hash)`"
+                if missing == "primary key `aster_forge_external_auth_identities(identity_hash)`"
         ),
         "{error:?}"
     );
+}
+
+#[test]
+fn records_hide_addresses_subjects_and_names_in_debug() {
+    let identity = IdentityRecord {
+        identity: IdentityHash::of("https://issuer.example", "subject-secret"),
+        account: account("account-42"),
+        provider_key: "oidc".into(),
+        identity_namespace: "https://issuer.example".into(),
+        subject: "subject-secret".into(),
+        email_snapshot: Some("alice@example.com".into()),
+        display_name_snapshot: Some("Alice Person".into()),
+        created_at: t0(),
+        last_login_at: None,
+    };
+    let new = NewIdentity {
+        account: account("account-42"),
+        provider_key: "oidc".into(),
+        identity_namespace: "https://issuer.example".into(),
+        subject: "subject-secret".into(),
+        email_snapshot: Some("alice@example.com".into()),
+        display_name_snapshot: Some("Alice Person".into()),
+        linked_at: t0(),
+    };
+    let flow = PendingFlow {
+        provider_email: Some("alice@example.com".into()),
+        display_name: Some("Alice Person".into()),
+        ..pending_flow("token-secret", "browser-secret")
+    };
+    for debug in [
+        format!("{identity:?}"),
+        format!("{new:?}"),
+        format!("{flow:?}"),
+        format!(
+            "{:?}",
+            LinkBasis::ConfirmedEmail("alice@example.com".into())
+        ),
+        format!("{:?}", account("account-42")),
+    ] {
+        for hidden in [
+            "alice",
+            "subject-secret",
+            "Alice Person",
+            "account-42",
+            "1001",
+        ] {
+            assert!(!debug.contains(hidden), "{debug} shows {hidden}");
+        }
+    }
 }
