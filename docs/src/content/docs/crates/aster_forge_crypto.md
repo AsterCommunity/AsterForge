@@ -166,7 +166,7 @@ if opened.needs_reseal() { /* 用当前 key 重新 seal 并保存，完成轮换
 
 - `MasterKey::new` 的统一规则：32 到 1024 字节可打印 ASCII，首尾不能有空白（不会被 trim，
   key 字节原样使用，已有 envelope 保持可读），至少 8 个不同字符（拒绝重复字符或短模式）。
-  失败返回 `CryptoError::InvalidMasterKey(MasterKeyProblem)`，不含 key。
+  失败返回自己的错误类型 `MasterKeyProblem`（先报首尾空白，再报长度），不含 key；`CryptoError` 不随 feature 增减变体。
 - `MasterKey::generate()` 生成 32 字节系统随机数的小写 hex（64 字符），供写回配置；
   `Debug` / `Display` 脱敏，`MasterKey` 自己持有的那份内存在 drop 时清零（`zeroize`）；它清不掉调用方别处保留的副本，所以把配置里的字符串移交（`take`）而不是 `clone`。
 - `SecretSealer` 绑定一个 `SecretContext`（HKDF info）：一种用途的 sealer 打不开另一种用途的

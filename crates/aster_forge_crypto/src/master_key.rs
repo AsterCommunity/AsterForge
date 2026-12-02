@@ -25,8 +25,9 @@ pub const MIN_MASTER_KEY_DISTINCT_BYTES: usize = 8;
 /// Random bytes in a generated key (hex-encoded to twice as many characters).
 const GENERATED_KEY_BYTES: usize = 32;
 
-/// Why a master key was rejected. Never carries the key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a master key was rejected: the error of [`MasterKey::new`]. Never
+/// carries the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum MasterKeyProblem {
     /// Shorter than [`MIN_MASTER_KEY_BYTES`].
@@ -45,11 +46,11 @@ pub enum MasterKeyProblem {
 impl std::fmt::Display for MasterKeyProblem {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::TooShort => "shorter than 32 bytes",
-            Self::TooLong => "longer than 1024 bytes",
-            Self::SurroundingWhitespace => "surrounded by whitespace",
-            Self::InvalidCharacter => "not printable ASCII",
-            Self::Weak => "too few distinct characters",
+            Self::TooShort => "invalid master key: shorter than 32 bytes",
+            Self::TooLong => "invalid master key: longer than 1024 bytes",
+            Self::SurroundingWhitespace => "invalid master key: surrounded by whitespace",
+            Self::InvalidCharacter => "invalid master key: not printable ASCII",
+            Self::Weak => "invalid master key: too few distinct characters",
         })
     }
 }
@@ -69,17 +70,18 @@ impl MasterKey {
     ///
     /// # Errors
     ///
-    /// Returns [`CryptoError::InvalidMasterKey`] naming the
-    /// [`MasterKeyProblem`]; the error never contains the key.
-    pub fn new(key: impl Into<String>) -> Result<Self> {
+    /// Returns the [`MasterKeyProblem`]; it never contains the key.
+    /// Surrounding whitespace is reported before length, so a padded key is
+    /// named for what is wrong with it.
+    pub fn new(key: impl Into<String>) -> std::result::Result<Self, MasterKeyProblem> {
         let key = Zeroizing::new(key.into());
         let bytes = key.as_bytes();
-        let problem = if bytes.len() < MIN_MASTER_KEY_BYTES {
+        let problem = if !key.is_empty() && key.trim() != key.as_str() {
+            Some(MasterKeyProblem::SurroundingWhitespace)
+        } else if bytes.len() < MIN_MASTER_KEY_BYTES {
             Some(MasterKeyProblem::TooShort)
         } else if bytes.len() > MAX_MASTER_KEY_BYTES {
             Some(MasterKeyProblem::TooLong)
-        } else if key.trim() != key.as_str() {
-            Some(MasterKeyProblem::SurroundingWhitespace)
         } else if !bytes.iter().all(|byte| (0x20..0x7f).contains(byte)) {
             Some(MasterKeyProblem::InvalidCharacter)
         } else if distinct_bytes(bytes) < MIN_MASTER_KEY_DISTINCT_BYTES {
@@ -88,7 +90,7 @@ impl MasterKey {
             None
         };
         match problem {
-            Some(problem) => Err(CryptoError::InvalidMasterKey(problem)),
+            Some(problem) => Err(problem),
             None => Ok(Self(key)),
         }
     }
@@ -330,11 +332,7 @@ mod tests {
     }
 
     fn problem(value: &str) -> Option<MasterKeyProblem> {
-        match MasterKey::new(value) {
-            Ok(_) => None,
-            Err(CryptoError::InvalidMasterKey(problem)) => Some(problem),
-            Err(other) => panic!("{other:?}"),
-        }
+        MasterKey::new(value).err()
     }
 
     /// 32 distinct-enough printable characters, varied by length.
@@ -354,6 +352,16 @@ mod tests {
         assert_eq!(problem(&key_of_len(1024)), None);
         assert_eq!(problem(&key_of_len(1025)), Some(MasterKeyProblem::TooLong));
         assert_eq!(problem(""), Some(MasterKeyProblem::TooShort));
+        // Whitespace is named before length: a padded short key is reported
+        // for the padding, not only its length.
+        assert_eq!(
+            problem(" short "),
+            Some(MasterKeyProblem::SurroundingWhitespace)
+        );
+        assert_eq!(
+            problem(&format!("{} ", key_of_len(1100))),
+            Some(MasterKeyProblem::SurroundingWhitespace)
+        );
     }
 
     #[test]

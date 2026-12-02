@@ -387,3 +387,25 @@ fn a_fifo_is_refused_without_blocking() {
         Err(GeneratedSecretsError::NotARegularFile { .. })
     ));
 }
+
+/// An empty value is a missing secret: it is generated and replaced where
+/// it stands, keeping the rest of the file; a non-empty value is kept.
+#[test]
+fn an_empty_secret_is_generated_in_place() {
+    let dir = TestTempDir::new("generated-secrets-empty");
+    let path = dir.join("config.toml");
+    std::fs::write(
+        &path,
+        "# settings\n[auth]\nmfa_secret_key = \"\"\nother = 1\n",
+    )
+    .unwrap();
+    let generate = fixed("generated-value");
+    let report = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap();
+    assert_eq!(report.written(), ["auth.mfa_secret_key"]);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# settings\n[auth]\nmfa_secret_key = \"generated-value\"\nother = 1\n"
+    );
+    let again = ensure_generated_secrets(&path, &[mfa(&fixed("other-value"))], no_env).unwrap();
+    assert_eq!(again.written(), [] as [&str; 0]);
+}

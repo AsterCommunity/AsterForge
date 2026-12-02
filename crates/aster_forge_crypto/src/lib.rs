@@ -74,11 +74,6 @@ pub enum CryptoError {
     #[error("invalid secret envelope policy")]
     InvalidSecretEnvelopePolicy,
 
-    /// A configured master key failed validation. Never carries the key.
-    #[cfg(feature = "secret-envelope")]
-    #[error("invalid master key: {0}")]
-    InvalidMasterKey(MasterKeyProblem),
-
     /// The stored secret envelope is malformed.
     #[error("invalid secret envelope")]
     InvalidSecretEnvelope,

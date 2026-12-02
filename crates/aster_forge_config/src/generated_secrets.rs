@@ -208,9 +208,10 @@ pub fn ensure_generated_secrets(
             continue;
         }
         let table = table_mut(&mut document, secret.table, path)?;
-        if table.contains_key(secret.key) {
+        if is_present(table.get(secret.key)) {
             continue;
         }
+        // An empty value counts as missing and is replaced where it stands.
         table.insert(secret.key, value((secret.generate)()));
         written.push(dotted(secret.table, secret.key));
     }
@@ -265,11 +266,16 @@ fn any_missing(
                     })?),
                 };
         }
-        if !table.is_some_and(|table| table.contains_key(secret.key)) {
+        if !is_present(table.and_then(|table| table.get(secret.key))) {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Whether a configured secret is set: present and not an empty string.
+fn is_present(item: Option<&toml_edit::Item>) -> bool {
+    item.is_some_and(|item| item.as_str() != Some(""))
 }
 
 fn read_existing(path: &Path) -> Result<Option<String>, GeneratedSecretsError> {
