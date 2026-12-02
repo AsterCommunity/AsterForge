@@ -334,6 +334,52 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One database opening API; `aster_forge_db` owns its metrics hook (breaking)** —
+  `aster_forge_db` (L0) no longer depends on `aster_forge_metrics` (L1), as RFC 0001
+  requires.
+  - `connect`, `connect_with_metrics`, `connect_reader_for_writer` and
+    `connect_reader_for_writer_with_metrics` are replaced by
+    `Database::connect(&cfg).metrics(recorder).open() -> DbHandles`. `.metrics(..)` is
+    optional, and without it the handles record no DB metrics. `open()` runs the new
+    `DatabaseConfig::validate()` first (empty URL, bad credentials, `pool_size == 0` fail
+    non-retryably), then connects the writer.
+  - The reader is the writer until `DbHandles::attach_reader()`, which the product calls
+    after its migrations (a fresh SQLite read-only reader cannot open before the schema
+    exists). It opens the split SQLite reader pool with the same recorder, keeps reading
+    through the writer otherwise, and errors when called twice.
+  - `DbHandles` keeps its recorder: `record_pool_metrics(identity)` takes no recorder and
+    is a no-op without one.
+  - `DbMetricsRecorder`, `DbQueryMetric`, `DbMetricBackend`, `DbQueryKind` and
+    `SharedDbMetricsRecorder` move to `aster_forge_db`, without `as_label()` /
+    `status_label()`. The trait gains `record_db_pool(&DbPoolMetric)` (default no-op).
+    `NoopDbMetrics` is removed.
+  - `aster_forge_metrics` gains `DbClientMetrics::new(&provider)` behind the new `db`
+    feature. It implements `DbMetricsRecorder` and records the `db.client.*` instruments
+    under the same names and labels. `InfrastructureMetricsRecorder` no longer records DB
+    metrics or registers those instruments.
+  - `MetricsRecorder` is no longer a subtrait of `DbMetricsRecorder`: `enabled()` becomes
+    its own required method and `db_pool` is removed.
+
+  Before and after:
+
+  ```rust
+  // before
+  let writer = aster_forge_db::connect_with_metrics(&cfg, metrics.clone()).await?;
+  run_migrations(&writer).await?;
+  let db = aster_forge_db::connect_reader_for_writer_with_metrics(&cfg, writer, metrics.clone()).await?;
+  db.record_pool_metrics("main", metrics.as_ref());
+
+  // after: aster_forge_metrics = { ..., features = ["db"] }
+  let mut db = aster_forge_db::Database::connect(&cfg)
+      .metrics(Arc::new(aster_forge_metrics::DbClientMetrics::new(&provider)?))
+      .open()
+      .await?;
+  run_migrations(db.writer()).await?;
+  db.attach_reader().await?;
+  db.record_pool_metrics("main");
+  ```
+
+  (#178)
 - **Metrics profile namespaces are validated reverse-DNS identifiers (breaking)** —
   `MetricsIdentity::profile_namespace` is checked with `ReverseDns::parse` instead of "contains a
   dot and no surrounding whitespace", so values such as `a.`, `..` or `Com.astercosm.drive` are

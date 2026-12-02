@@ -138,13 +138,16 @@ mod tests {
 
     #[tokio::test]
     async fn sqlite_locked_reads_return_rows_inside_a_write_transaction() {
-        let db = crate::connection::connect(&crate::connection::DatabaseConfig {
+        let db = crate::Database::connect(&crate::connection::DatabaseConfig {
             url: "sqlite::memory:".into(),
             pool_size: 1,
             retry_count: 0,
         })
+        .open()
         .await
-        .expect("sqlite memory database should connect");
+        .expect("sqlite memory database should connect")
+        .writer()
+        .clone();
         db.execute_unprepared(
             "CREATE TABLE lock_items (id INTEGER PRIMARY KEY, value INTEGER NOT NULL);
              INSERT INTO lock_items (id, value) VALUES (1, 10), (2, 20);",

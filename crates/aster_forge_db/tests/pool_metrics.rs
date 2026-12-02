@@ -1,84 +1,109 @@
-//! Native pool sampling without acquisition, ping, or fictitious readers.
-use aster_forge_db::{DatabaseConfig, DbHandles, connect, connect_reader_for_writer};
-use aster_forge_metrics::{DbMetricsRecorder, DbQueryMetric, MetricsRecorder};
+//! Native pool sampling through the recorder the handles were opened with: no acquisition, no
+//! ping, no fictitious readers, and nothing at all without a recorder.
+use aster_forge_db::{
+    Database, DatabaseConfig, DbHandles, DbMetricsRecorder, DbPoolMetric, DbQueryMetric,
+};
 use aster_forge_test::temp::SqliteTestDatabase;
-use sea_orm::{DatabaseConnection, TransactionTrait};
-use std::sync::Mutex;
+use sea_orm::TransactionTrait;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, PartialEq)]
 struct Sample(String, u32, u32, Option<u32>);
 
 #[derive(Default)]
-struct Capture(Mutex<Vec<Sample>>);
+struct Capture {
+    samples: Mutex<Vec<Sample>>,
+    queries: AtomicUsize,
+}
+
+impl Capture {
+    fn names(&self) -> Vec<String> {
+        self.samples
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|sample| sample.0.clone())
+            .collect()
+    }
+}
+
 impl DbMetricsRecorder for Capture {
     fn enabled(&self) -> bool {
         true
     }
     fn record_db_query(&self, _: &DbQueryMetric) {
-        panic!("pool sampling must not execute a query");
+        self.queries.fetch_add(1, Ordering::SeqCst);
     }
-}
-impl MetricsRecorder for Capture {
-    fn db_pool(&self, name: &str, idle: u32, used: u32, max: Option<u32>) {
-        self.0
-            .lock()
-            .unwrap()
-            .push(Sample(name.to_owned(), idle, used, max));
+    fn record_db_pool(&self, pool: &DbPoolMetric<'_>) {
+        self.samples.lock().unwrap().push(Sample(
+            pool.pool.to_owned(),
+            pool.idle,
+            pool.used,
+            pool.max,
+        ));
     }
 }
 
-#[test]
-fn disconnected_handles_emit_no_fictitious_zero_pool() {
-    let handles = DbHandles::single(DatabaseConnection::default());
-    let recorder = Capture::default();
-    handles.record_pool_metrics("main", &recorder);
-    assert!(recorder.0.lock().unwrap().is_empty());
+fn config(url: &str, pool_size: u32) -> DatabaseConfig {
+    DatabaseConfig {
+        url: url.into(),
+        pool_size,
+        retry_count: 0,
+    }
+}
+
+async fn open_with(url: &str, pool_size: u32, recorder: &Arc<Capture>) -> DbHandles {
+    Database::connect(&config(url, pool_size))
+        .metrics(recorder.clone())
+        .open()
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
 async fn independent_handle_groups_keep_distinct_names_on_one_recorder() {
-    let main = DbHandles::single(sea_orm::Database::connect("sqlite::memory:").await.unwrap());
-    let audit = DbHandles::single(sea_orm::Database::connect("sqlite::memory:").await.unwrap());
-    let recorder = Capture::default();
-    main.record_pool_metrics("main", &recorder);
-    audit.record_pool_metrics("audit", &recorder);
-    {
-        let samples = recorder.0.lock().unwrap();
-        assert_eq!(samples.len(), 2);
-        assert_eq!(samples[0].0, "main.writer");
-        assert_eq!(samples[1].0, "audit.writer");
-    }
+    let recorder = Arc::new(Capture::default());
+    let main = open_with("sqlite::memory:", 1, &recorder).await;
+    let audit = open_with("sqlite::memory:", 1, &recorder).await;
+    main.record_pool_metrics("main");
+    audit.record_pool_metrics("audit");
+    assert_eq!(recorder.names(), vec!["main.writer", "audit.writer"]);
     main.close().await.unwrap();
     audit.close().await.unwrap();
 }
 
 #[tokio::test]
-async fn lazy_postgres_and_mysql_pools_are_sampled_without_connecting() {
-    // Port zero is deliberately unusable. min_connections=0 keeps these real
-    // native pools disconnected; metrics must read their local state only.
-    let postgres = sea_orm::sqlx::postgres::PgPoolOptions::new()
-        .min_connections(0)
-        .max_connections(7)
-        .connect_lazy("postgres://unused@127.0.0.1:0/unused")
+async fn handles_without_a_recorder_record_nothing() {
+    let recorder = Arc::new(Capture::default());
+    let with = open_with("sqlite::memory:", 1, &recorder).await;
+    let without = Database::connect(&config("sqlite::memory:", 1))
+        .open()
+        .await
         .unwrap();
-    let mysql = sea_orm::sqlx::mysql::MySqlPoolOptions::new()
-        .min_connections(0)
-        .max_connections(9)
-        .connect_lazy("mysql://unused@127.0.0.1:0/unused")
-        .unwrap();
-    for (db, maximum) in [
-        (DatabaseConnection::from(postgres), 7),
-        (DatabaseConnection::from(mysql), 9),
-    ] {
-        let handles = DbHandles::single(db);
-        let recorder = Capture::default();
-        handles.record_pool_metrics("main", &recorder);
-        assert_eq!(
-            *recorder.0.lock().unwrap(),
-            vec![Sample("main.writer".into(), 0, 0, Some(maximum))]
-        );
-        handles.close().await.unwrap();
-    }
+    let wrapped = DbHandles::single(with.writer().clone());
+    without.record_pool_metrics("without");
+    wrapped.record_pool_metrics("wrapped");
+    with.record_pool_metrics("with");
+    // Only the handles opened with the recorder reach it; the others are no-ops.
+    assert_eq!(recorder.names(), vec!["with.writer"]);
+    without.close().await.unwrap();
+    with.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_reader_pool_is_sampled_only_once_attached() {
+    let database = SqliteTestDatabase::new("metrics-attach-pools");
+    let recorder = Arc::new(Capture::default());
+    let mut handles = open_with(database.url(), 3, &recorder).await;
+    handles.record_pool_metrics("main");
+    assert_eq!(recorder.names(), vec!["main.writer"]);
+
+    handles.attach_reader().await.unwrap();
+    recorder.samples.lock().unwrap().clear();
+    handles.record_pool_metrics("main");
+    assert_eq!(recorder.names(), vec!["main.writer", "main.reader"]);
+    handles.close().await.unwrap();
 }
 
 #[expect(
@@ -88,13 +113,9 @@ async fn lazy_postgres_and_mysql_pools_are_sampled_without_connecting() {
 #[tokio::test]
 async fn split_sqlite_pools_report_held_writer_and_independent_reader_limits() {
     let database = SqliteTestDatabase::new("metrics-split-pools");
-    let config = DatabaseConfig {
-        url: database.url().into(),
-        pool_size: 3,
-        retry_count: 0,
-    };
-    let writer = connect(&config).await.unwrap();
-    let handles = connect_reader_for_writer(&config, writer).await.unwrap();
+    let recorder = Arc::new(Capture::default());
+    let mut handles = open_with(database.url(), 3, &recorder).await;
+    handles.attach_reader().await.unwrap();
     assert!(handles.sqlite_read_write_split());
     let transaction = handles.writer().begin().await.unwrap();
     // SQLx may return from pool construction while a background connection is still being
@@ -108,11 +129,16 @@ async fn split_sqlite_pools_report_held_writer_and_independent_reader_limits() {
     })
     .await
     .expect("reader fixture should finish returning its initial connection");
-    let recorder = Capture::default();
+    let queries = recorder.queries.load(Ordering::SeqCst);
     // With the only writer held, any acquisition by the sampler would block.
-    handles.record_pool_metrics("main", &recorder);
+    handles.record_pool_metrics("main");
+    assert_eq!(
+        recorder.queries.load(Ordering::SeqCst),
+        queries,
+        "pool sampling must not execute a query"
+    );
     {
-        let samples = recorder.0.lock().unwrap();
+        let samples = recorder.samples.lock().unwrap();
         assert_eq!(samples.len(), 2);
         assert_eq!(samples[0], Sample("main.writer".into(), 0, 1, Some(1)));
         assert_eq!(samples[1].0, "main.reader");

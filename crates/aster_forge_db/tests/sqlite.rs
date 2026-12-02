@@ -4,14 +4,22 @@
 //! semantics: concurrent transactions are serialized by the pool instead of silently opening
 //! multiple write-capable `SQLite` connections.
 
-use aster_forge_db::{DatabaseConfig, connect};
+use aster_forge_db::DatabaseConfig;
 use aster_forge_test::temp::{SqliteTestDatabase, TestTempDir, sqlite_database_url};
 use sea_orm::{ConnectionTrait, Database, TransactionTrait};
 use tokio::time::{Duration, timeout};
 
+/// Opens the writer only, as these tests need a bare connection.
+async fn connect(config: &DatabaseConfig) -> aster_forge_db::Result<sea_orm::DatabaseConnection> {
+    aster_forge_db::Database::connect(config)
+        .open()
+        .await
+        .map(|handles| handles.writer().clone())
+}
+
 #[tokio::test]
 async fn pool_metrics_read_native_snapshot_without_inventing_reader() {
-    use aster_forge_metrics::{DbMetricsRecorder, DbQueryMetric, MetricsRecorder};
+    use aster_forge_db::{DbMetricsRecorder, DbPoolMetric, DbQueryMetric};
     struct PoolSample {
         name: String,
         idle: u32,
@@ -25,21 +33,26 @@ async fn pool_metrics_read_native_snapshot_without_inventing_reader() {
             true
         }
         fn record_db_query(&self, _: &DbQueryMetric) {}
-    }
-    impl MetricsRecorder for Capture {
-        fn db_pool(&self, pool: &str, idle: u32, used: u32, max: Option<u32>) {
+        fn record_db_pool(&self, pool: &DbPoolMetric<'_>) {
             self.0.lock().unwrap().push(PoolSample {
-                name: pool.to_owned(),
-                idle,
-                used,
-                max,
+                name: pool.pool.to_owned(),
+                idle: pool.idle,
+                used: pool.used,
+                max: pool.max,
             });
         }
     }
-    let db = Database::connect("sqlite::memory:").await.unwrap();
-    let handles = aster_forge_db::DbHandles::single(db);
-    let recorder = Capture::default();
-    handles.record_pool_metrics("main", &recorder);
+    let recorder = std::sync::Arc::new(Capture::default());
+    let handles = aster_forge_db::Database::connect(&DatabaseConfig {
+        url: "sqlite::memory:".into(),
+        pool_size: 1,
+        retry_count: 0,
+    })
+    .metrics(recorder.clone())
+    .open()
+    .await
+    .unwrap();
+    handles.record_pool_metrics("main");
     let snapshots = recorder.0.lock().unwrap();
     assert_eq!(snapshots.len(), 1);
     assert_eq!(snapshots[0].name, "main.writer");

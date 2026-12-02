@@ -10,12 +10,20 @@ use aster_forge_db::transaction::test_support::fail_commit;
 use aster_forge_db::transaction::{
     TransactionEffects, TransactionOutcome, with_effects, with_read_snapshot, with_transaction,
 };
-use aster_forge_db::{DatabaseConfig, DatabaseErrorKind, DbError, connect};
+use aster_forge_db::{DatabaseConfig, DatabaseErrorKind, DbError};
 use aster_forge_test::{
     mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, Statement};
 use tokio::sync::{Barrier, Notify};
+
+/// Opens the writer only, as these tests need a bare connection.
+async fn connect(config: &DatabaseConfig) -> aster_forge_db::Result<sea_orm::DatabaseConnection> {
+    aster_forge_db::Database::connect(config)
+        .open()
+        .await
+        .map(|handles| handles.writer().clone())
+}
 
 /// Upper bound for a coordinated two-connection scenario. A branch that fails
 /// before signalling would otherwise leave the other one waiting forever.

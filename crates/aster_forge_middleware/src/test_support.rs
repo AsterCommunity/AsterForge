@@ -55,15 +55,11 @@ impl RecordingMetrics {
     }
 }
 
-impl aster_forge_metrics::DbMetricsRecorder for RecordingMetrics {
+impl MetricsRecorder for RecordingMetrics {
     fn enabled(&self) -> bool {
         self.enabled
     }
 
-    fn record_db_query(&self, _metric: &aster_forge_metrics::DbQueryMetric) {}
-}
-
-impl MetricsRecorder for RecordingMetrics {
     fn http_active(&self, _: &str, _: &str, delta: i64) {
         *self.active_requests.lock().expect("metrics active lock") += delta;
     }

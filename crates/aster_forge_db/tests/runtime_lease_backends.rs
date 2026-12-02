@@ -13,7 +13,7 @@ use aster_forge_db::runtime_lease::{
     check_runtime_lease_fence,
 };
 use aster_forge_db::transaction::with_transaction;
-use aster_forge_db::{DatabaseConfig, DbError, connect};
+use aster_forge_db::{DatabaseConfig, DbError};
 use aster_forge_runtime::{
     RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseFence, RuntimeLeaseStore,
 };
@@ -23,6 +23,14 @@ use aster_forge_test::{
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, Statement};
 use tokio::sync::Notify;
+
+/// Opens the writer only, as these tests need a bare connection.
+async fn connect(config: &DatabaseConfig) -> aster_forge_db::Result<sea_orm::DatabaseConnection> {
+    aster_forge_db::Database::connect(config)
+        .open()
+        .await
+        .map(|handles| handles.writer().clone())
+}
 
 const LEASE: &str = "forge.lease.test";
 /// Upper bound for a coordinated two-connection scenario.

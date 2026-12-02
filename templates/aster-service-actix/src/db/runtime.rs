@@ -16,7 +16,10 @@ pub fn database_component(
     aster_forge_db::database_component_after(db_handles, DATABASE_SHUTDOWN_DEPENDENCIES)
 }
 
-/// Connects database handles.
+/// Connects the writer, runs the migrations on it, then attaches the reader.
+///
+/// DB metrics are recorded when the shared recorder has a provider (the `metrics` feature with
+/// Prometheus enabled); otherwise the handles record none.
 pub async fn prepare_database_handles(
     database: &crate::config::DatabaseConfig,
     metrics: aster_forge_metrics::SharedMetricsRecorder,
@@ -26,13 +29,18 @@ pub async fn prepare_database_handles(
         pool_size: database.pool_size,
         retry_count: database.retry_count,
     };
-    let writer = aster_forge_db::connect_with_metrics(&config, metrics.clone()).await?;
+    let mut open = aster_forge_db::Database::connect(&config);
+    if let Some(provider) = metrics.provider() {
+        let db_metrics = aster_forge_metrics::DbClientMetrics::new(&provider)
+            .map_err(|error| crate::errors::AppError::Config(error.to_string()))?;
+        open = open.metrics(std::sync::Arc::new(db_metrics));
+    }
+    let mut db_handles = open.open().await?;
 
-    {{crate_name}}_migration::run(&writer)
+    {{crate_name}}_migration::run(db_handles.writer())
         .await
         .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
 
-    aster_forge_db::connect_reader_for_writer_with_metrics(&config, writer, metrics)
-        .await
-        .map_err(Into::into)
+    db_handles.attach_reader().await?;
+    Ok(db_handles)
 }

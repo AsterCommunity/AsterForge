@@ -10,7 +10,7 @@ title: "aster_forge_db"
 
 ## 适用场景
 
-原生池观测使用 `DbHandles::record_pool_metrics("main", &dyn MetricsRecorder)`：调用方提供应用内唯一、静态、低基数的池身份，组合 writer/reader 角色形成 `main.writer` / `main.reader`，多个 DbHandles 必须使用不同身份（如 main/audit），不能从 URL、凭据或用户输入生成。只读 SQLx idle/used/真实 max，不执行 SQL/Ping。独立 SQLite reader 单独采样，复用 writer 不伪造 reader。mock/disconnected 无原生统计，省略。SQLx 未公开累计等待和获取阶段超时，当前不伪造这些指标。
+原生池观测使用 `DbHandles::record_pool_metrics("main")`，报给打开句柄时传入的 recorder；没有 recorder 时什么也不做。调用方提供应用内唯一、静态、低基数的池身份，组合 writer/reader 角色形成 `main.writer` / `main.reader`，多个 DbHandles 必须使用不同身份（如 main/audit），不能从 URL、凭据或用户输入生成。只读 SQLx idle/used/真实 max，不执行 SQL/Ping。独立 SQLite reader 单独采样，复用 writer 不伪造 reader。mock/disconnected 无原生统计，省略。SQLx 未公开累计等待和获取阶段超时，当前不伪造这些指标。
 
 - 多数据库 URL 连接和连接池配置。
 - `DbHandles` 管理读写连接并在 shutdown 时关闭。
@@ -485,18 +485,41 @@ Cargo 的 feature 合并会把这些测试钩子带进发布产物，所以 `ast
 
 核心类型：
 
-- `DatabaseConfig`
-- `DatabaseUrl`
+- `Database`（入口）和它返回的 builder `DatabaseOpen`
+- `DatabaseConfig`、`DatabaseUrl`
 - `DbHandles`
-- `aster_forge_metrics::DbMetricsRecorder`
-- `aster_forge_metrics::NoopDbMetrics`
+- `DbMetricsRecorder`、`SharedDbMetricsRecorder`
+- `DbQueryMetric`（`DbMetricBackend`、`DbQueryKind`）和 `DbPoolMetric`
 
 典型接入：
 
 ```rust
-let db = aster_forge_db::connect_with_metrics(&config.database, metrics.clone()).await?;
-let db_handles = aster_forge_db::DbHandles::single(db);
+// 不调用 .metrics(..) 就没有 DB 指标，调用处一眼可见。
+let mut db = aster_forge_db::Database::connect(&config.database)
+    .metrics(Arc::new(aster_forge_metrics::DbClientMetrics::new(&provider)?))
+    .open()
+    .await?;
+run_migrations(db.writer()).await?;
+db.attach_reader().await?;
+db.record_pool_metrics("main");
 ```
+
+- `open()` 先执行 `DatabaseConfig::validate()`（空 URL、无法合并的凭据、`pool_size` 为 0 都直接返回
+  non-retryable 错误，不进入重试），再按 `retry_count` 连接 writer。
+- 打开后 reader 就是 writer。产品跑完 migration 后调用 `attach_reader()`：文件型 SQLite 打开独立的
+  `query_only` reader 池（最多 `pool_size` 个连接，writer 仍是单连接）；其他后端和内存 SQLite 继续经
+  writer 读。reader 必须在 migration 之后接上，因为全新安装时只读 reader 无法在数据库文件和 schema
+  存在之前打开。重复调用返回错误。
+- 句柄保存打开时的 recorder：查询回调、reader 的回调和 `record_pool_metrics` 都用它。
+  `DbHandles::single(connection)` 包装已有连接，没有 recorder，`attach_reader` 继续经它读。
+
+指标钩子归本 crate 所有，`aster_forge_db` 不依赖任何指标后端（RFC 0001：L0 不依赖 L1）。
+`DbMetricsRecorder` 只描述 db 产出的事实：每条查询的后端、低基数类型、是否失败和耗时，以及
+`record_pool_metrics` 读到的原生连接池快照；不含 SQL 文本和参数。打开时 `enabled()` 返回 `false`
+则不安装逐查询回调。`record_db_pool` 默认什么也不做。label 和 instrument 由实现方决定：
+`aster_forge_metrics::DbClientMetrics`（`db` feature）记录共享的 `db.client.*` instruments，产品也
+可以自己实现这个 trait。SeaORM 只对 `execute_raw` 和查询方法调用指标回调，`execute_unprepared`
+不计入。
 
 已有合法、已经 percent-encoded 的完整 URL 使用兼容模式：
 

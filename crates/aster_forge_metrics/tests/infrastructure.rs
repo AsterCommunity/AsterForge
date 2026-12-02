@@ -1,6 +1,10 @@
 //! Contract tests for shared infrastructure metrics: HTTP outcomes, database attributes, shared
 //! events, readiness pools, and diagnostic health reporting over the Prometheus exporter.
 #![cfg(feature = "backend-prometheus")]
+#[cfg(feature = "db")]
+use aster_forge_db::{
+    DbMetricBackend, DbMetricsRecorder, DbPoolMetric, DbQueryKind, DbQueryMetric,
+};
 use aster_forge_metrics::*;
 use std::time::Duration;
 
@@ -131,9 +135,21 @@ async fn http_outcomes_and_duration_attributes_follow_transport_results() {
     provider.shutdown(Duration::from_secs(1)).await.unwrap();
 }
 
+#[cfg(feature = "db")]
+fn db_pool(recorder: &impl DbMetricsRecorder, pool: &str, idle: u32, used: u32, max: Option<u32>) {
+    recorder.record_db_pool(&DbPoolMetric {
+        pool,
+        idle,
+        used,
+        max,
+    });
+}
+
+#[cfg(feature = "db")]
 #[tokio::test]
 async fn database_attributes_normalize_backends_operations_and_omit_success_error() {
-    let (provider, recorder) = setup();
+    let (provider, _) = setup();
+    let recorder = DbClientMetrics::new(&provider).unwrap();
     for (backend, _) in [
         (DbMetricBackend::Sqlite, "sqlite"),
         (DbMetricBackend::MySql, "mysql"),
@@ -277,12 +293,14 @@ async fn shared_events_preserve_counts_units_and_pending_is_an_absolute_gauge() 
     provider.shutdown(Duration::from_secs(1)).await.unwrap();
 }
 
+#[cfg(feature = "db")]
 #[tokio::test]
 async fn readiness_pool_snapshots_and_local_task_handlers_have_independent_lifetimes() {
     let (provider, recorder) = setup();
+    let db = DbClientMetrics::new(&provider).unwrap();
     recorder.role_readiness(false);
-    recorder.db_pool("writer", 2, 1, Some(8));
-    recorder.db_pool("reader", 0, 0, None);
+    db_pool(&db, "writer", 2, 1, Some(8));
+    db_pool(&db, "reader", 0, 0, None);
     recorder.task_handler_active("cleanup", 2);
     let active = provider
         .export_prometheus(Duration::from_secs(1))
@@ -301,7 +319,7 @@ async fn readiness_pool_snapshots_and_local_task_handlers_have_independent_lifet
         )
     );
     recorder.role_readiness(true);
-    recorder.db_pool("writer", 1, 2, Some(8));
+    db_pool(&db, "writer", 1, 2, Some(8));
     recorder.task_handler_active("cleanup", -2);
     for result in ["returned", "error", "canceled"] {
         recorder.task_handler_finished("cleanup", result, 0.5);

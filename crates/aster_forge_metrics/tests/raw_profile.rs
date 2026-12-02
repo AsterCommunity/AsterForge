@@ -25,14 +25,9 @@ async fn actual_export_matches_reviewed_wire_contract_and_resource() {
         .unwrap();
     let recorder = InfrastructureMetricsRecorder::new(provider.clone()).unwrap();
     recorder.record_http_request("GET", "http", "/files/{id}", 200, 0.125);
-    recorder.record_db_query(&DbQueryMetric::new(
-        DbMetricBackend::Postgres,
-        DbQueryKind::Select,
-        false,
-        Duration::from_millis(2),
-    ));
+    #[cfg(feature = "db")]
+    record_db_contract(&provider);
     recorder.role_readiness(true);
-    recorder.db_pool("writer", 2, 1, Some(8));
     recorder.set_background_tasks_pending(3);
     recorder.set_background_tasks_oldest_age_seconds(2.5);
     recorder.record_task_lease_takeover("archive");
@@ -40,19 +35,26 @@ async fn actual_export_matches_reviewed_wire_contract_and_resource() {
         .export_prometheus(Duration::from_secs(1))
         .await
         .unwrap();
-    for expected in [
+    // The db.client.* series exist only with the `db` feature.
+    let db_expected: &[&str] = if cfg!(feature = "db") {
+        &[
+            "# TYPE db_client_operation_duration_seconds histogram",
+            "# TYPE db_client_connection_count gauge",
+            "db_system_name=\"postgresql\"",
+        ]
+    } else {
+        &[]
+    };
+    for expected in db_expected.iter().copied().chain([
         "# TYPE http_server_request_duration_seconds histogram",
-        "# TYPE db_client_operation_duration_seconds histogram",
-        "# TYPE db_client_connection_count gauge",
         "# TYPE aster_runtime_ready gauge",
         "aster_task_lease_takeovers_total{kind=\"archive\"",
         "# TYPE target_info gauge",
         "aster_metrics_schema_version=\"astercosm-metrics/v1\"",
         "aster_node_mode=\"primary\"",
         "aster_role=\"api\"",
-        "db_system_name=\"postgresql\"",
         "http_route=\"/files/{id}\"",
-    ] {
+    ]) {
         assert!(raw.contains(expected), "missing {expected}: {raw}");
     }
     assert!(
@@ -96,10 +98,31 @@ async fn actual_export_matches_reviewed_wire_contract_and_resource() {
                     || !(line.starts_with("aster.runtime.health.")
                         || line.starts_with("aster.runtime.component.health.")))
                 && (cfg!(feature = "otlp") || !line.starts_with("aster.telemetry."))
+                && (cfg!(feature = "db") || !line.starts_with("db.client."))
         })
         .fold(String::new(), |mut output, line| {
             writeln!(output, "{line}").unwrap();
             output
         });
     assert_eq!(output, expected);
+}
+
+#[cfg(feature = "db")]
+fn record_db_contract(provider: &MetricsProvider) {
+    use aster_forge_db::{
+        DbMetricBackend, DbMetricsRecorder, DbPoolMetric, DbQueryKind, DbQueryMetric,
+    };
+    let recorder = DbClientMetrics::new(provider).unwrap();
+    recorder.record_db_query(&DbQueryMetric::new(
+        DbMetricBackend::Postgres,
+        DbQueryKind::Select,
+        false,
+        Duration::from_millis(2),
+    ));
+    recorder.record_db_pool(&DbPoolMetric {
+        pool: "writer",
+        idle: 2,
+        used: 1,
+        max: Some(8),
+    });
 }

@@ -5,14 +5,22 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use aster_forge_db::DatabaseConfig;
 use aster_forge_db::scheduled_task::{Entity, ScheduledTaskDbStore};
-use aster_forge_db::{DatabaseConfig, connect};
 use aster_forge_tasks::{ScheduledTaskCatalogEntry, ScheduledTaskClaimRequest};
 use aster_forge_test::{
     mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
 };
 use chrono::Utc;
 use sea_orm::{ConnectionTrait, DatabaseConnection, Schema};
+
+/// Opens the writer only, as these tests need a bare connection.
+async fn connect(config: &DatabaseConfig) -> aster_forge_db::Result<sea_orm::DatabaseConnection> {
+    aster_forge_db::Database::connect(config)
+        .open()
+        .await
+        .map(|handles| handles.writer().clone())
+}
 
 fn test_suite() -> &'static TestContainerSuite {
     static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
