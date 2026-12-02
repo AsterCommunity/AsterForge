@@ -17,14 +17,14 @@ layer = "L3"
 same-layer-deps = []
 
 [package.metadata.docs.rs]
-# `metrics-auth` needs an auth JWT backend, which products choose; document it with AWS-LC.
-features = ["actix", "axum", "metrics", "metrics-auth", "aster_forge_auth/aws-lc-rs"]
+features = ["actix", "axum", "metrics", "metrics-auth"]
 
 [dependencies]
 actix-web = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 cookie = { workspace = true, optional = true }
 aster_forge_metrics = { workspace = true, optional = true }
+# Only password hashing: no JWT, so no backend to choose or forward.
 aster_forge_auth = { workspace = true, optional = true, features = ["password"] }
 aster_forge_utils = { workspace = true }
 base64.workspace = true
@@ -47,7 +47,7 @@ metrics = ["dep:aster_forge_metrics"]
 metrics-auth = ["actix", "dep:aster_forge_metrics", "dep:aster_forge_auth"]
 
 [dev-dependencies]
-aster_forge_auth = { workspace = true, features = ["aws-lc-rs", "password"] }
+aster_forge_auth = { workspace = true, features = ["password"] }
 aster_forge_crypto = { workspace = true, features = ["password"] }
 aster_forge_http.workspace = true
 aster_forge_config.workspace = true

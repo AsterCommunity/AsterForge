@@ -19,12 +19,15 @@ same-layer-deps = []
 [package.metadata.docs.rs]
 # JWT backends are mutually exclusive; document the default AWS-LC backend.
 no-default-features = true
-features = ["aws-lc-rs", "password", "login-backoff"]
+features = ["aws-lc-rs", "password", "login-backoff", "credentials"]
 
 [features]
 default = ["aws-lc-rs"]
-aws-lc-rs = ["jsonwebtoken/aws_lc_rs"]
-rust-crypto = ["jsonwebtoken/rust_crypto"]
+# JWT token contracts, sessions and refresh rotation. Needs exactly one
+# backend; enabling a backend enables `jwt`.
+jwt = ["dep:jsonwebtoken", "dep:serde", "dep:async-trait", "dep:tokio-util", "dep:uuid"]
+aws-lc-rs = ["jwt", "jsonwebtoken/aws_lc_rs"]
+rust-crypto = ["jwt", "jsonwebtoken/rust_crypto"]
 password = ["dep:aster_forge_crypto", "aster_forge_crypto/password"]
 login-backoff = [
     "dep:aster_forge_cache",
@@ -33,6 +36,9 @@ login-backoff = [
     "dep:aster_forge_validation",
     "dep:tracing",
 ]
+# The one local-password entry point: identifier parsing, backoff check,
+# lookup, one hash (dummy for unknown accounts), then the account. No JWT.
+credentials = ["password", "login-backoff", "dep:uuid"]
 # Runs the login backoff against a real Redis container (needs Docker).
 login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 
@@ -40,20 +46,46 @@ login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 aster_forge_cache = { workspace = true, optional = true }
 aster_forge_crypto = { workspace = true, optional = true }
 aster_forge_validation = { workspace = true, optional = true }
-async-trait.workspace = true
-jsonwebtoken.workspace = true
-serde.workspace = true
+async-trait = { workspace = true, optional = true }
+jsonwebtoken = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }
-tokio-util.workspace = true
+tokio-util = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
-uuid.workspace = true
+uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
+async-trait.workspace = true
 aster_forge_cache = { workspace = true, features = ["memory"] }
 aster_forge_test = { workspace = true, features = ["redis"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[[test]]
+name = "algorithms"
+path = "tests/algorithms.rs"
+required-features = ["jwt"]
+
+[[test]]
+name = "contract"
+path = "tests/contract.rs"
+required-features = ["jwt"]
+
+[[test]]
+name = "provider"
+path = "tests/provider.rs"
+required-features = ["jwt"]
+
+[[test]]
+name = "refresh_contract"
+path = "tests/refresh_contract.rs"
+required-features = ["jwt"]
+
+[[example]]
+name = "session_flow"
+path = "examples/session_flow.rs"
+required-features = ["jwt"]
 
 [[test]]
 name = "login_backoff"

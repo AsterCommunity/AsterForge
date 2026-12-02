@@ -1,21 +1,26 @@
 //! Product-neutral local session authentication mechanics.
 //!
 //! `aster_forge_auth` owns JWT token contracts, validation policy, token-pair issuance, and the
-//! refresh-rotation coordinator. Product repositories own account state, database transactions,
-//! session tables, cookies, permissions, audit events, and error presentation. Persistence is
-//! accessed through [`RefreshSessionStore`], so this crate does not depend on `SeaORM` or a product
-//! schema.
+//! refresh-rotation coordinator (feature `jwt`), password-hash execution (`password`), login
+//! failure backoff (`login-backoff`) and the one local-password entry point (`credentials`).
+//! Product repositories own account state, database transactions, session tables, cookies,
+//! permissions, audit events, and error presentation. Persistence is accessed through
+//! `RefreshSessionStore`, so this crate does not depend on `SeaORM` or a product schema.
 //!
-//! Select exactly one Cargo backend feature: `aws-lc-rs` (default) or `rust-crypto`.
-//! The product entrypoint must call [`initialize_jwt_crypto_provider`] before any JWT use,
+//! JWT support is the `jwt` feature and needs exactly one backend feature: `aws-lc-rs` (default)
+//! or `rust-crypto`; each backend enables `jwt`. A consumer that needs only `password`,
+//! `login-backoff` or `credentials` disables default features and compiles no JWT code and no
+//! `jsonwebtoken`.
+//! The product entrypoint must call `initialize_jwt_crypto_provider` before any JWT use,
 //! including direct `jsonwebtoken` calls. This installs a process-wide provider, not an
-//! instance-specific backend. Signing algorithms remain a runtime [`JwtPolicy`] choice.
+//! instance-specific backend. Signing algorithms remain a runtime `JwtPolicy` choice.
 //!
 //! ```
+//! # #[cfg(feature = "jwt")]
+//! # fn main() -> aster_forge_auth::Result<()> {
 //! use aster_forge_auth::{AuthTokenType, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
 //!     Restriction, SessionId, SessionVersion, Subject};
 //!
-//! # fn main() -> aster_forge_auth::Result<()> {
 //! aster_forge_auth::initialize_jwt_crypto_provider()?;
 //! let key = JwtKey::hmac([42; 32])?; // Product loads a dedicated random signing key.
 //! let policy = JwtPolicy::new("product", "local-web", 900, 604_800)?;
@@ -28,6 +33,8 @@
 //! // Product persists the session before publishing pair, and checks current authorization.
 //! # Ok(())
 //! # }
+//! # #[cfg(not(feature = "jwt"))]
+//! # fn main() {}
 //! ```
 #![deny(missing_docs)]
 #![cfg_attr(
@@ -46,27 +53,40 @@
 compile_error!(
     "aster_forge_auth: features `aws-lc-rs` and `rust-crypto` are mutually exclusive; disable default features to select `rust-crypto`"
 );
-#[cfg(not(any(feature = "aws-lc-rs", feature = "rust-crypto")))]
+#[cfg(all(
+    feature = "jwt",
+    not(any(feature = "aws-lc-rs", feature = "rust-crypto"))
+))]
 compile_error!(
-    "aster_forge_auth: select exactly one JWT backend feature: `aws-lc-rs` or `rust-crypto`"
+    "aster_forge_auth: feature `jwt` needs exactly one JWT backend feature: `aws-lc-rs` or `rust-crypto`"
 );
 
+#[cfg(feature = "jwt")]
 mod coordinator;
 mod error;
+#[cfg(feature = "jwt")]
 mod ids;
+#[cfg(feature = "jwt")]
 mod jwt;
+#[cfg(feature = "jwt")]
 mod provider;
+#[cfg(feature = "jwt")]
 mod refresh;
 mod time;
 
+#[cfg(feature = "jwt")]
 pub use coordinator::RefreshCoordinator;
 pub use error::{AuthError, Result};
+#[cfg(feature = "jwt")]
 pub use ids::{IdSource, RandomIdSource, RefreshJti, SessionId, Subject};
+#[cfg(feature = "jwt")]
 pub use jwt::{
     AuthTokenPair, AuthTokenType, JwtAlgorithm, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
     Restriction, SessionVersion, TokenClaims, VerifiedToken,
 };
+#[cfg(feature = "jwt")]
 pub use provider::initialize_jwt_crypto_provider;
+#[cfg(feature = "jwt")]
 pub use refresh::{
     ClientContext, RefreshDecision, RefreshError, RefreshOutcome, RefreshPolicy, RefreshRejection,
     RefreshRotationRequest, RefreshSession, RefreshSessionStore, RefreshStoreOutcome,
@@ -86,4 +106,13 @@ pub use login_backoff::{
 #[cfg(feature = "password")]
 mod password;
 #[cfg(feature = "password")]
-pub use password::*;
+pub use password::{DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY, PasswordHashRuntime, PasswordWorkError};
+
+#[cfg(feature = "credentials")]
+mod credentials;
+#[cfg(feature = "credentials")]
+pub use credentials::{
+    CredentialAccount, CredentialAttempt, CredentialError, CredentialLimits, CredentialOutcome,
+    CredentialRejection, CredentialRejectionReason, CredentialVerifier,
+    DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, VerifiedCredential,
+};

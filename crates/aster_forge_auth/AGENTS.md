@@ -4,6 +4,8 @@
 
 可选 `login-backoff` feature 提供按「标识符 + 来源 IP」计数的登录失败退避（`LoginBackoff`），只在该 feature 下依赖 `aster_forge_cache`。来源以 `IpAddr` 传入，客户端 IP 提取与可信代理仍归 `aster_forge_middleware::client_ip`；本 crate 只做来源归组（IPv6 /64、IPv4-mapped → IPv4）。什么算失败、调用顺序、429 渲染和开关由产品决定。
 
+可选 `credentials` feature 提供 `CredentialVerifier`：所有本地密码路径的唯一入口，按「解析标识符 → 退避检查 → 产品 lookup → 一个哈希许可内的密码验证（无账号或 hash 不可用时验 dummy）→ 交还账号」的固定顺序执行，拒绝是不透明的 `CredentialRejection`。不要为某个产品路径绕开它、增加读取账号状态的回调、让任何路径排队两次，或用 `#[error(transparent)]` 把驱动消息转进 `Display`。
+
 产品负责账号状态、权限、Cookie/Authorization transport、数据库实体与事务、会话与 token 缓存、审计、密钥加载/轮换和 API 错误映射。不要在这里引入 SeaORM、Actix、`aster_forge_middleware`、产品实体或业务权限。
 
 ## 验证
@@ -18,12 +20,13 @@ cargo clippy -p aster_forge_auth --no-default-features --features rust-crypto,pa
 cargo test -p aster_forge_auth --features login-backoff --all-targets
 cargo test -p aster_forge_auth --features login-backoff-redis-tests --test login_backoff_redis
 cargo clippy -p aster_forge_auth --features password,login-backoff --all-targets -- -D warnings
+cargo test -p aster_forge_auth --no-default-features --features password,login-backoff,credentials --all-targets
 bash scripts/test-auth-features.sh
 ```
 
 登录退避的计数依赖 `CacheBackend::increment` 的原子性（每个窗口 epoch 一个计数器 + 一个截止时间 key），不要退回 set-if-absent 槽位或令牌之类的模拟。登录退避测试用注入时钟（不 sleep），memory 与 Redis 跑同一套场景（`tests/login_backoff_support`）；并发测试用 barrier，顺序敏感的竞态用可控的缓存包装强制交错，不靠调度运气。
 
-`aws-lc-rs`（默认）和 `rust-crypto` 必须恰好选择一个，零/双 feature 编译失败，不使用 `--all-features`。产品组合入口先调用一次 `initialize_jwt_crypto_provider()`；不得在请求路径隐式安装/覆盖上游进程 provider。算法由运行时 policy 显式选择，保持 HS256/384/512 和 key 长度绑定。进程级初始化测试使用独立子进程。
+JWT 相关模块（jwt、ids、provider、refresh、coordinator）都在 `jwt` feature 下；`aws-lc-rs`（默认）和 `rust-crypto` 都启用 `jwt`。启用 `jwt` 时必须恰好选择一个后端，`jwt` 无后端或双后端编译失败，不使用 `--all-features`；不启用 `jwt` 的组合（`password`、`login-backoff`）合法且不引入 `jsonwebtoken`。新增的非 JWT 功能不能依赖 `jwt` 下的模块。产品组合入口先调用一次 `initialize_jwt_crypto_provider()`；不得在请求路径隐式安装/覆盖上游进程 provider。算法由运行时 policy 显式选择，保持 HS256/384/512 和 key 长度绑定。进程级初始化测试使用独立子进程。
 
 refresh store 必须证明 CAS 是跨实例事实源；`RefreshCoordinator` 由产品实例持有，包含有界请求预算、取消和回收，不能每次请求重建，也不能替代数据库 CAS。
 

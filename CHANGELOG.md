@@ -39,6 +39,31 @@ cutover: stop old instances before the new one migrates. (#139)
   input contains `@`, otherwise a username, and `canonical()` is the one key
   account lookup and login backoff share. (#157)
 
+- **One credential-verification entry point** — `aster_forge_auth`'s new
+  `credentials` feature (no JWT needed) adds
+  `CredentialVerifier::verify(attempt, lookup)`, the single path for every
+  local password check (web login, Yggdrasil `authenticate`, WebDAV Basic
+  auth, password linking). The order is fixed by the API: the identifier is
+  parsed into a `LoginIdentifier` under the product's `UsernamePolicy` (empty,
+  oversized or unparsable identifiers are rejected at once, touching no
+  bucket, lookup or hash, since no account can match them); the login backoff
+  of the canonical identifier and source is checked (refused attempts do no
+  lookup, no hash and are not recorded); the product's lookup runs; one queued
+  hash permit verifies the password against the account's hash, or against a
+  dummy hash made with the same policy when there is no account, no local
+  password or an unusable stored hash (the dummy runs on the same permit, so
+  an unusable hash queues exactly once, like an unknown account); the backoff
+  is checked again so a queued burst attempt never learns its result; and the
+  account is handed back only in `CredentialOutcome::Accepted`, so account
+  state is never observable without the password. Every rejection is an
+  opaque `CredentialRejection` whose reason is for audit only; only `Backoff`
+  is distinguishable, and unknown accounts back off the same way. A rejection
+  records one failure, an acceptance a success; `needs_rehash` asks for a
+  rehash after the product's state checks. `CredentialError` variants display
+  fixed text and keep the lookup's error as their source. Accepted residual
+  risk: a hash with older Argon2 parameters costs its own parameters, not the
+  dummy's, until it is rehashed on login. (#152)
+
 - **Forge-owned tables in their own history (breaking)** — Forge's
   infrastructure tables carry the `aster_forge_` prefix (`aster_forge_runtime_leases`,
   `aster_forge_scheduled_tasks`, `aster_forge_mail_outbox`, `aster_forge_audit_logs`,
@@ -313,6 +338,21 @@ cutover: stop old instances before the new one migrates. (#139)
   `MetricsIdentity::profile_namespace` is checked with `ReverseDns::parse` instead of "contains a
   dot and no surrounding whitespace", so values such as `a.`, `..` or `Com.astercosm.drive` are
   rejected; the error names the broken rule, not the value. (#184)
+- **JWT support is an optional feature of `aster_forge_auth` (breaking for
+  `default-features = false` users of JWT)** — the JWT, session-id and
+  refresh-rotation modules sit behind the new `jwt` feature, which brings in
+  `jsonwebtoken` (plus `serde`, `async-trait`, `tokio-util` and `uuid`). Each
+  backend enables it: `aws-lc-rs = ["jwt", ...]`, `rust-crypto = ["jwt", ...]`.
+  Exactly one backend is still required when `jwt` is on (`jwt` alone or both
+  backends fail with `compile_error!`); without `jwt`, no backend is needed and
+  no JWT code is compiled. `default` stays `["aws-lc-rs"]`, so default users
+  are unchanged. Consumers that only need `password` or `login-backoff` use
+  `default-features = false` and no longer inherit or forward a JWT backend;
+  `aster_forge_middleware`'s `metrics-auth` now depends on auth with `password`
+  only. For `default-features = false` consumers, JWT items now exist only
+  with `jwt`: a crate that uses them names a backend feature itself instead of
+  relying on another crate's feature unification. `--all-features` on auth
+  still enables both backends and fails, so auth keeps its own CI matrix.
 - **`NormalizedEmail` is the one email normalization (breaking)** —
   `aster_forge_validation::email::{normalize_email, email_domain}` are
   removed. `NormalizedEmail::parse` applies the specification frozen in

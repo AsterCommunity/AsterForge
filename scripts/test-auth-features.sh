@@ -20,12 +20,16 @@ name = "auth-backend-consumer"
 version = "0.0.0"
 edition = "2024"
 [features]
+jwt = ["aster_forge_auth/jwt"]
 aws-lc-rs = ["aster_forge_auth/aws-lc-rs"]
 rust-crypto = ["aster_forge_auth/rust-crypto"]
-merge = ["jsonwebtoken/aws_lc_rs", "jsonwebtoken/rust_crypto"]
+password = ["aster_forge_auth/password"]
+login-backoff = ["aster_forge_auth/login-backoff"]
+credentials = ["aster_forge_auth/credentials"]
+merge = ["dep:jsonwebtoken", "jsonwebtoken/aws_lc_rs", "jsonwebtoken/rust_crypto"]
 [dependencies]
 aster_forge_auth = { path = "$repo_root/crates/aster_forge_auth", default-features = false }
-jsonwebtoken = { version = "$jwt_requirement", default-features = false }
+jsonwebtoken = { version = "$jwt_requirement", default-features = false, optional = true }
 EOF
 
 # Reuse artifacts while keeping resolution isolated from workspace feature unification.
@@ -45,12 +49,36 @@ expect_failure() {
     printf 'Rejected invalid auth features: %s\n' "${features:-none}"
 }
 
-expect_failure '' 'select exactly one JWT backend feature'
+expect_failure 'jwt' 'needs exactly one JWT backend feature'
 expect_failure 'aws-lc-rs,rust-crypto' 'are mutually exclusive'
+expect_failure 'jwt,aws-lc-rs,rust-crypto' 'are mutually exclusive'
+
+# Without a backend there is no JWT: it compiles, runs, and jsonwebtoken is not in the tree.
+expect_no_jwt() {
+    local features=$1
+    cargo run --locked --manifest-path "$consumer/Cargo.toml" ${features:+--features "$features"}
+    if cargo tree --locked --manifest-path "$consumer/Cargo.toml" ${features:+--features "$features"} -e features -i jsonwebtoken > "$consumer/tree.log" 2>&1; then
+        cat "$consumer/tree.log" >&2
+        printf 'jsonwebtoken is in the tree without a JWT backend: %s\n' "${features:-none}" >&2
+        exit 1
+    fi
+    if ! grep -Fq -- 'did not match any packages' "$consumer/tree.log"; then
+        cat "$consumer/tree.log" >&2
+        exit 1
+    fi
+    printf 'No JWT and no jsonwebtoken: %s\n' "${features:-none}"
+}
+expect_no_jwt ''
+expect_no_jwt 'password'
+expect_no_jwt 'login-backoff'
+expect_no_jwt 'password,login-backoff'
+expect_no_jwt 'credentials'
 
 for backend in aws-lc-rs rust-crypto; do
     cargo run --locked --manifest-path "$consumer/Cargo.toml" --features "$backend" -- missing
     cargo run --locked --manifest-path "$consumer/Cargo.toml" --features "$backend"
+    # `jwt` named explicitly next to a backend is the same build.
+    cargo run --locked --manifest-path "$consumer/Cargo.toml" --features "jwt,$backend,password,login-backoff,credentials"
     cargo tree --locked --manifest-path "$consumer/Cargo.toml" --features "$backend" -e features > "$consumer/$backend.tree"
     if test "$backend" = rust-crypto; then
         if grep -Eq -- 'aws-lc-(rs|sys)|feature "(use_pem|aws_lc_rs)"|simple_asn1|pem v' "$consumer/$backend.tree"; then
