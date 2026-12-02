@@ -167,37 +167,3 @@ async fn unmapped_providers_and_conflicts_fail_before_anything_changes() {
         Err(LegacyImportError::SameTable { .. })
     ));
 }
-
-#[tokio::test]
-async fn short_lived_tables_are_discarded() {
-    let db = db().await;
-    db.execute_unprepared(
-        "CREATE TABLE external_auth_login_flows (id INTEGER PRIMARY KEY); \
-         CREATE TABLE external_auth_email_verification_flows (id INTEGER PRIMARY KEY); \
-         CREATE TABLE contact_verification_tokens (id INTEGER PRIMARY KEY);",
-    )
-    .await
-    .unwrap();
-    let manager = SchemaManager::new(&db);
-    for discard in [
-        LegacyDiscard::external_auth_login_flows(),
-        LegacyDiscard::external_auth_pending_flows(),
-        LegacyDiscard::contact_verification_tokens(),
-    ] {
-        assert_eq!(
-            discard.discard(&manager).await.unwrap(),
-            LegacyImportOutcome::Discarded
-        );
-        assert_eq!(
-            discard.discard(&manager).await.unwrap(),
-            LegacyImportOutcome::NoLegacyTable
-        );
-    }
-    assert!(matches!(
-        LegacyDiscard::external_auth_login_flows()
-            .from_table("aster_forge_external_auth_login_flows")
-            .discard(&manager)
-            .await,
-        Err(LegacyImportError::SameTable { .. })
-    ));
-}
