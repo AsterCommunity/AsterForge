@@ -50,9 +50,13 @@ tracing.workspace = true
 utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
-aster_forge_test = { workspace = true, features = ["redis"] }
+aster_forge_test = { workspace = true, features = ["logs", "redis"] }
 tokio = { workspace = true, features = ["test-util"] }
 uuid.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+# Sets the process umask in the generated-secrets permission test's child process.
+rustix.workspace = true
 
 [[test]]
 name = "redis_config_sync"

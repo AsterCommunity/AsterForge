@@ -7,23 +7,32 @@
 //!
 //! - A secret supplied through its environment override is never written
 //!   back (the operator chose where it lives).
-//! - Existing keys, comments and formatting are kept (`toml_edit`).
-//! - The write is atomic: a private temporary file in the same directory is
-//!   synced and renamed over the configuration, so a crash leaves either the
-//!   old or the new file, never a torn one. A sidecar `<file>.lock` file
+//! - Existing keys, comments and formatting are kept: `toml_edit` edits the
+//!   parsed document and serializes it again, which keeps ordinary layouts
+//!   as they were but is not a byte-for-byte guarantee (for example,
+//!   interleaved dotted keys may be regrouped).
+//! - The write is atomic and durable: a private temporary file in the same
+//!   directory is written, synced and renamed over the configuration, then
+//!   (on Unix) the directory is synced, so a crash leaves either the old or
+//!   the new file, never a torn one. If that directory sync fails, the call
+//!   fails with `DirectorySync`: the secrets were generated, but whether
+//!   they survive a crash is unknown, so they must not be used. A sidecar `<file>.lock` file
 //!   serializes concurrent starts: the first one generates and writes, the
 //!   others re-read under the lock and find the keys present. The writer
 //!   holds the lock until after the directory sync.
 //! - A start that finds nothing missing does not take the exclusive lock.
 //!   If the lock file exists (a writer has run), it waits on a shared lock,
-//!   reads again and syncs the directory, so it never uses a key another
+//!   reads again and syncs the directory (Unix), so it never uses a key another
 //!   start has renamed in but not yet made durable, even if that start
 //!   crashed between its rename and its directory sync. The same holds for a
 //!   start that finds the file complete under the exclusive lock. The lock
 //!   file sits next to the resolved target, so every spelling of the path
 //!   (relative, absolute, through a symlink) shares it.
-//! - On Unix the written file is mode `0600`. On Windows the file inherits
-//!   the directory's ACL; restrict the directory instead.
+//! - On Unix the written file and the lock file are exactly mode `0600`,
+//!   set through the handle whatever the umask. On Windows the file inherits
+//!   the directory's ACL; restrict the directory instead. Windows has no
+//!   directory sync (std cannot open a directory there); the file itself is
+//!   still synced.
 //! - When nothing is missing the file is only read: no lock file is created,
 //!   and read-only mounts, symlinks and unwritable directories are fine. The
 //!   same holds when another start completed the file while this one waited
@@ -44,12 +53,13 @@
 //!   empty key for anything sealed from now on).
 //! - Inline tables (`auth = { ... }`) are read and extended like standard
 //!   ones; missing tables are created as standard tables.
-//! - After the rename, the directory is synced; if that sync fails the call
-//!   still succeeds (the file is replaced) and logs a warning, so a crash
-//!   right after may lose the new file and regenerate the secret on the next
-//!   start. A reader's directory sync fails the same way (logged, the
-//!   configuration is still used): on a read-only mount no rename can be
-//!   pending.
+//! - A reader's directory sync (before using a file another start wrote)
+//!   only logs a warning when it fails and the configuration is still used:
+//!   on a read-only mount no rename can be pending, and the keys were made
+//!   durable or refused by their writer.
+//! - When the lock file cannot be created (an unwritable directory) and the
+//!   configuration itself would also refuse the write (read-only, a link),
+//!   the configuration's error is reported, not the lock's.
 //! - Values never reach logs or errors.
 
 use std::fs::{File, OpenOptions};
@@ -163,6 +173,22 @@ pub enum GeneratedSecretsError {
         /// The configuration file.
         path: PathBuf,
     },
+    /// Generated secrets were written and the configuration replaced, but
+    /// syncing its directory failed: whether the new file survives a crash is
+    /// unknown, so the secrets must not be used yet. Restarting retries the
+    /// sync.
+    #[error(
+        "the configuration in {} was replaced with generated secrets, but syncing the directory \
+         failed, so they may not survive a crash: {source}",
+        directory.display()
+    )]
+    DirectorySync {
+        /// The directory that could not be synced.
+        directory: PathBuf,
+        /// The underlying error.
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 /// Fills in every missing secret of `secrets` in the configuration at `path`
@@ -180,6 +206,8 @@ pub enum GeneratedSecretsError {
 /// parsed or replaced, is a link or read-only, or a table on a secret's path
 /// is not a table. The configuration file is not replaced in that case; the
 /// sidecar `<file>.lock` may already have been created and is left in place.
+/// The one exception is [`GeneratedSecretsError::DirectorySync`]: the file was
+/// replaced, but its durability is unknown, so the secrets must not be used.
 pub fn ensure_generated_secrets(
     path: &Path,
     secrets: &[GeneratedSecret<'_>],
@@ -198,31 +226,17 @@ struct Pauses<'a> {
     after_rename: Option<Box<dyn FnOnce() + 'a>>,
     /// After the directory sync, before the lock is released.
     after_sync: Option<Box<dyn FnOnce() + 'a>>,
-    /// On the read path, right before waiting for the shared lock.
-    before_shared_lock: Option<Box<dyn FnOnce() + 'a>>,
+    /// On the read path, when the shared lock was found held by a writer,
+    /// before waiting for it.
+    shared_lock_contended: Option<Box<dyn FnOnce() + 'a>>,
+    /// Makes every directory sync fail, to test both failure policies.
+    #[cfg(test)]
+    fail_directory_sync: bool,
 }
 
 impl Pauses<'_> {
-    fn before_lock(&mut self) {
-        if let Some(pause) = self.before_lock.take() {
-            pause();
-        }
-    }
-
-    fn after_rename(&mut self) {
-        if let Some(pause) = self.after_rename.take() {
-            pause();
-        }
-    }
-
-    fn after_sync(&mut self) {
-        if let Some(pause) = self.after_sync.take() {
-            pause();
-        }
-    }
-
-    fn before_shared_lock(&mut self) {
-        if let Some(pause) = self.before_shared_lock.take() {
+    fn run(pause: &mut Option<Box<dyn FnOnce() + '_>>) {
+        if let Some(pause) = pause.take() {
             pause();
         }
     }
@@ -245,6 +259,11 @@ fn ensure_with_pauses(
         &env_is_set,
         path,
     )? {
+        // Absent and nothing to generate: nothing was ever written, so there
+        // is nothing to wait for and no lock to resolve.
+        let Some(content) = content else {
+            return Ok(unchanged(String::new()));
+        };
         // A writer may have renamed its file in but not yet synced the
         // directory: then the key is visible but not yet durable. A writer
         // creates the lock file before it renames and holds the lock until
@@ -258,16 +277,21 @@ fn ensure_with_pauses(
             Ok(lock) => lock,
             // No writer has ever run: nothing is in flight.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(GeneratedSecretsReport {
-                    content: content.unwrap_or_default(),
-                    written: Vec::new(),
-                });
+                return Ok(unchanged(content));
             }
             Err(source) => return Err(io_error("open lock", &lock_path, source)),
         };
-        pauses.before_shared_lock();
-        lock.lock_shared()
-            .map_err(|source| io_error("lock", &lock_path, source))?;
+        match lock.try_lock_shared() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                Pauses::run(&mut pauses.shared_lock_contended);
+                lock.lock_shared()
+                    .map_err(|source| io_error("lock", &lock_path, source))?;
+            }
+            Err(std::fs::TryLockError::Error(source)) => {
+                return Err(io_error("lock", &lock_path, source));
+            }
+        }
         let content = read_config(path)?;
         if !any_missing(
             &parse(path, content.as_deref().unwrap_or_default())?,
@@ -275,26 +299,21 @@ fn ensure_with_pauses(
             &env_is_set,
             path,
         )? {
-            // A writer that crashed between its rename and its directory
-            // sync released the lock without making the rename durable.
-            sync_target_dir(path);
-            return Ok(GeneratedSecretsReport {
-                content: content.unwrap_or_default(),
-                written: Vec::new(),
-            });
+            sync_before_use(path, pauses);
+            return Ok(unchanged(content.unwrap_or_default()));
         }
         // The file changed under us (a secret was removed): write it back.
     }
 
-    pauses.before_lock();
+    Pauses::run(&mut pauses.before_lock);
     let lock_path = lock_path(path)?;
-    let lock = private_options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-        .map_err(|source| io_error("open lock", &lock_path, source))?;
+    let lock = match open_private(&lock_path, false) {
+        Ok(lock) => lock,
+        Err(source) => {
+            let error = io_error("open lock", &lock_path, source);
+            return Err(classify_lock_failure(path, secrets, &env_is_set, error));
+        }
+    };
     lock.lock()
         .map_err(|source| io_error("lock", &lock_path, source))?;
 
@@ -305,13 +324,8 @@ fn ensure_with_pauses(
     let existing = read_config(path)?;
     let mut document = parse(path, existing.as_deref().unwrap_or_default())?;
     if !any_missing(&document, secrets, &env_is_set, path)? {
-        // As on the read path: another start's rename may not be durable if
-        // it crashed before its directory sync.
-        sync_target_dir(path);
-        return Ok(GeneratedSecretsReport {
-            content: existing.unwrap_or_default(),
-            written: Vec::new(),
-        });
+        sync_before_use(path, pauses);
+        return Ok(unchanged(existing.unwrap_or_default()));
     }
     check_writable(path)?;
 
@@ -344,7 +358,7 @@ fn ensure_with_pauses(
     }
 
     let content = document.to_string();
-    replace_atomically(path, &content, pauses)?;
+    persist(path, &content, pauses)?;
     tracing::info!(
         count = written.len(),
         keys = ?written,
@@ -355,6 +369,32 @@ fn ensure_with_pauses(
     // durable file (see the fast path).
     drop(lock);
     Ok(GeneratedSecretsReport { content, written })
+}
+
+const fn unchanged(content: String) -> GeneratedSecretsReport {
+    GeneratedSecretsReport {
+        content,
+        written: Vec::new(),
+    }
+}
+
+/// The lock file could not be opened (typically: the directory is not
+/// writable). If the configuration itself would refuse the write, report
+/// that instead, so a read-only file is named as such; a file completed by
+/// another start meanwhile is not refused here (the lock error stands).
+fn classify_lock_failure(
+    path: &Path,
+    secrets: &[GeneratedSecret<'_>],
+    env_is_set: &impl Fn(&str) -> bool,
+    lock_error: GeneratedSecretsError,
+) -> GeneratedSecretsError {
+    let still_missing = read_config(path)
+        .and_then(|content| parse(path, content.as_deref().unwrap_or_default()))
+        .and_then(|document| any_missing(&document, secrets, env_is_set, path));
+    match still_missing {
+        Ok(true) => check_writable(path).err().unwrap_or(lock_error),
+        _ => lock_error,
+    }
 }
 
 /// The sidecar lock of the configuration's resolved target, so every
@@ -374,16 +414,17 @@ fn lock_path(path: &Path) -> Result<PathBuf, GeneratedSecretsError> {
     Ok(sidecar(&resolved, ".lock"))
 }
 
-/// Syncs the directory holding the configuration's resolved target before a
-/// complete configuration written by another start is used. Like the
-/// writer's own sync, a failure (for example on a read-only mount, where no
-/// rename can be pending) is logged and the configuration is still used.
-fn sync_target_dir(path: &Path) {
-    match std::fs::canonicalize(path) {
-        Ok(resolved) => sync_parent(&resolved),
-        Err(error) => {
-            tracing::warn!(%error, "could not resolve the configuration to sync its directory");
-        }
+/// Before a start uses a complete configuration that another start may have
+/// written, syncs the directory holding its resolved target: a writer that
+/// crashed between its rename and its directory sync left the rename
+/// undurable. Unlike the writer's own sync, a failure here (for example on a
+/// read-only mount, where no rename can be pending) is logged and the
+/// configuration is still used.
+fn sync_before_use(path: &Path, pauses: &Pauses<'_>) {
+    let synced = std::fs::canonicalize(path)
+        .and_then(|resolved| sync_directory(parent_dir(&resolved), pauses));
+    if let Err(error) = synced {
+        tracing::warn!(%error, "could not sync the configuration directory before using it");
     }
 }
 
@@ -515,9 +556,16 @@ fn dotted(table: &[&str], key: &str) -> String {
         .join(".")
 }
 
-/// Writes `content` to a private temporary file next to `path`, syncs it and
-/// renames it over `path`, then syncs the directory on Unix.
-fn replace_atomically(
+/// The one durable write-back: a private temporary file next to `path`
+/// (exactly `0600` on Unix, whatever the umask), written and synced, renamed
+/// over `path`, then the directory synced. Every write path goes through it.
+///
+/// A failure before the rename leaves `path` untouched and removes the
+/// temporary file. A failed directory sync is
+/// [`GeneratedSecretsError::DirectorySync`]: the file is replaced but may not
+/// survive a crash. On Windows there is no directory sync (std cannot open a
+/// directory there); the file itself is still synced.
+fn persist(
     path: &Path,
     content: &str,
     pauses: &mut Pauses<'_>,
@@ -534,31 +582,45 @@ fn replace_atomically(
     );
     // A name clash fails here before anything is ours to clean up; only a
     // file this call created is removed on a later failure.
-    let mut file: File = private_options()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .map_err(|source| io_error("create", &temporary, source))?;
-    let result = (|| {
-        file.write_all(content.as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(|source| io_error("write", &temporary, source))?;
-        std::fs::rename(&temporary, path).map_err(|source| io_error("replace", path, source))?;
-        pauses.after_rename();
-        sync_parent(path);
-        pauses.after_sync();
-        Ok(())
-    })();
-    if result.is_err() {
+    let mut file =
+        open_private(&temporary, true).map_err(|source| io_error("create", &temporary, source))?;
+    let replaced = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|source| io_error("write", &temporary, source))
+        .and_then(|()| {
+            std::fs::rename(&temporary, path).map_err(|source| io_error("replace", path, source))
+        });
+    if let Err(error) = replaced {
         let _ = std::fs::remove_file(&temporary);
+        return Err(error);
     }
-    result
+    Pauses::run(&mut pauses.after_rename);
+    let directory = parent_dir(path);
+    sync_directory(directory, pauses).map_err(|source| GeneratedSecretsError::DirectorySync {
+        directory: directory.to_path_buf(),
+        source,
+    })?;
+    Pauses::run(&mut pauses.after_sync);
+    Ok(())
 }
 
-#[cfg(unix)]
-fn sync_parent(path: &Path) {
-    if let Err(error) = File::open(parent_dir(path)).and_then(|directory| directory.sync_all()) {
-        tracing::warn!(%error, "could not sync the configuration directory");
+/// Syncs a directory, making a rename in it durable. A no-op on Windows.
+fn sync_directory(directory: &Path, pauses: &Pauses<'_>) -> std::io::Result<()> {
+    #[cfg(test)]
+    if pauses.fail_directory_sync {
+        return Err(std::io::Error::other("injected directory sync failure"));
+    }
+    #[cfg(not(test))]
+    let _ = pauses;
+    #[cfg(unix)]
+    {
+        File::open(directory)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = directory;
+        Ok(())
     }
 }
 
@@ -571,18 +633,32 @@ fn parent_dir(path: &Path) -> &Path {
     }
 }
 
-#[cfg(not(unix))]
-fn sync_parent(_path: &Path) {}
-
-fn private_options() -> OpenOptions {
-    #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix sets a mode"))]
+/// Opens a private file for reading and writing: a new one (`create_new`) or
+/// an existing or new one. On Unix it is set to exactly `0600` through the
+/// handle before anything is written, so a restrictive umask can neither
+/// widen nor narrow it (a file the owner cannot read would fail the next
+/// start). On Windows the file inherits the directory's ACL.
+fn open_private(path: &Path, create_new: bool) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    if create_new {
+        options.create_new(true);
+    } else {
+        options.create(true).truncate(false);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
+        use std::os::unix::fs::PermissionsExt as _;
         options.mode(0o600);
+        let file = options.open(path)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        Ok(file)
     }
-    options
+    #[cfg(not(unix))]
+    {
+        options.open(path)
+    }
 }
 
 /// `<dir>/<file name><suffix>`.

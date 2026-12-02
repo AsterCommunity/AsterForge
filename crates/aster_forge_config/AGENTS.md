@@ -20,7 +20,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Value-parsing errors name the key and the shape problem but never quote the value or wrap a `serde_json` message that does; configuration values can be personal data and error text reaches logs.
 - Preserve namespace and origin filtering, self-message suppression, reconnect behavior, cancellation, and observer-failure isolation.
 - Configuration marked `requires_restart` must not be represented as hot-reloaded.
-- `generated_secrets` never writes a secret supplied through its environment override, never puts a value in a log or an error, and refuses to replace a link, a read-only file or a non-regular file. Windows hard links are a documented, accepted gap (no stable std link count, no unsafe FFI).
+- `generated_secrets` never writes a secret supplied through its environment override, never puts a value in a log or an error, and refuses to replace a link, a read-only file or a non-regular file. Windows hard links are a documented, accepted gap (no stable std link count, no unsafe FFI). Every write goes through `persist` (private temp file set to exactly `0600`, fsync, rename, directory fsync); a failed directory sync after writing is an error (`DirectorySync`), while a reader's sync before using another start's file only warns. Do not add a second write path.
 - The `openapi`, `sea-orm`, and `redis-pubsub` features must compile independently. The default core must not pull in a backend implicitly.
 
 ## Validation

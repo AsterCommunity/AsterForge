@@ -726,7 +726,7 @@ fn reader_waits_for_the_writer(path: &Path, reader_path: &Path) {
     let synced = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (renamed, wait_renamed) = std::sync::mpsc::channel();
     let (release, gate) = std::sync::mpsc::channel::<()>();
-    let (waiting, wait_waiting) = std::sync::mpsc::channel();
+    let (contended, wait_contended) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
         let writer = scope.spawn({
             let synced = Arc::clone(&synced);
@@ -771,7 +771,11 @@ fn reader_waits_for_the_writer(path: &Path, reader_path: &Path) {
                     &[mfa(&generate)],
                     no_env,
                     &mut Pauses {
-                        before_shared_lock: Some(Box::new(move || waiting.send(()).unwrap())),
+                        // Runs only when the reader's non-blocking attempt at
+                        // the shared lock found it held by the writer.
+                        shared_lock_contended: Some(Box::new(move || {
+                            contended.send(()).unwrap();
+                        })),
                         ..Pauses::default()
                     },
                 )
@@ -785,10 +789,12 @@ fn reader_waits_for_the_writer(path: &Path, reader_path: &Path) {
                 report
             }
         });
-        // Without the shared-lock wait the reader never gets here.
-        wait_waiting
+        // Proof that the shared lock actually contended with the writer's
+        // exclusive lock before the writer is released; a reader that skips
+        // the lock, or takes it without contention, never sends this.
+        wait_contended
             .recv_timeout(timeout)
-            .expect("the reader skipped the shared-lock wait");
+            .expect("the reader's shared lock never contended with the writer");
         release.send(()).unwrap();
         let written = writer.join().unwrap();
         let read = reader.join().unwrap();
@@ -909,4 +915,161 @@ fn the_report_holds_the_file_value_not_the_override() {
         report.content(),
         "[auth]\nmfa_secret_key = \"file-value\"\n"
     );
+}
+
+/// Review regression (Major): when a write-back cannot sync the directory,
+/// the new file is in place but may not survive a crash, so the call fails
+/// with `DirectorySync`, naming the directory, instead of handing out the
+/// generated key.
+#[test]
+fn a_failed_directory_sync_after_writing_is_an_error() {
+    let dir = TestTempDir::new("generated-secrets-dir-sync-writer");
+    let path = dir.join("config.toml");
+    std::fs::write(&path, "[auth]\n").unwrap();
+    let generate = fixed("generated-value");
+    let error = ensure_with_pauses(
+        &path,
+        &[mfa(&generate)],
+        no_env,
+        &mut Pauses {
+            fail_directory_sync: true,
+            ..Pauses::default()
+        },
+    )
+    .unwrap_err();
+    let GeneratedSecretsError::DirectorySync { directory, .. } = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(directory, &dir.path().to_path_buf());
+    let text = error.to_string();
+    assert!(text.contains("syncing the directory failed"), "{text}");
+    assert!(!text.contains("generated-value"), "{text}");
+    // The rename happened; a restart finds the key and syncs again.
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("generated-value")
+    );
+    let restart = ensure_generated_secrets(&path, &[mfa(&fixed("other"))], no_env).unwrap();
+    assert_eq!(restart.written(), [] as [&str; 0]);
+    assert!(restart.content().contains("generated-value"));
+}
+
+/// A start that only reads keys another start wrote keeps going when its own
+/// directory sync fails (read-only mounts), with a warning.
+#[test]
+fn a_failed_directory_sync_before_reading_only_warns() {
+    let dir = TestTempDir::new("generated-secrets-dir-sync-reader");
+    let path = dir.join("config.toml");
+    std::fs::write(&path, "[auth]\n").unwrap();
+    ensure_generated_secrets(&path, &[mfa(&fixed("written"))], no_env).unwrap();
+    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let report = logs
+        .capture(|| {
+            ensure_with_pauses(
+                &path,
+                &[mfa(&fixed("must-not-generate"))],
+                no_env,
+                &mut Pauses {
+                    fail_directory_sync: true,
+                    ..Pauses::default()
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(report.written(), [] as [&str; 0]);
+    assert!(report.content().contains("written"));
+    assert!(
+        logs.text()
+            .lines()
+            .any(|line| line.contains("WARN") && line.contains("before using it")),
+        "{}",
+        logs.text()
+    );
+}
+
+/// Review regression: an absent configuration with nothing to generate
+/// (every secret overridden) resolves no lock path, so a directory that does
+/// not exist is fine.
+#[test]
+fn an_absent_configuration_with_nothing_to_generate_resolves_no_lock() {
+    let dir = TestTempDir::new("generated-secrets-absent-dir");
+    let path = dir.join("missing-directory").join("config.toml");
+    let report =
+        ensure_generated_secrets(&path, &[mfa(&fixed("generated"))], |name| name == ENV).unwrap();
+    assert_eq!(report.written(), [] as [&str; 0]);
+    assert_eq!(report.content(), "");
+    assert!(!dir.join("missing-directory").exists());
+}
+
+/// Review regression: with a read-only configuration in a directory the
+/// lock file cannot be created in, the read-only file is reported, not the
+/// directory's permission error.
+#[cfg(unix)]
+#[test]
+fn a_read_only_file_is_not_masked_by_an_unwritable_directory() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = TestTempDir::new("generated-secrets-error-precedence");
+    let config_dir = dir.join("etc");
+    std::fs::create_dir(&config_dir).unwrap();
+    let path = config_dir.join("config.toml");
+    std::fs::write(&path, "[auth]\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+    std::fs::set_permissions(&config_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let privileged = std::fs::write(config_dir.join("probe"), "").is_ok();
+    let result = ensure_generated_secrets(&path, &[mfa(&fixed("generated"))], no_env);
+    std::fs::set_permissions(&config_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    if privileged {
+        return;
+    }
+    let error = result.unwrap_err();
+    assert!(
+        matches!(error, GeneratedSecretsError::ReadOnly { .. }),
+        "{error:?}"
+    );
+}
+
+/// Review regression: the written file is exactly `0600` whatever the
+/// process umask. A umask is process-wide, so it is set in a child process
+/// running `umask_child` below.
+#[cfg(unix)]
+#[test]
+fn the_written_file_is_0600_under_a_restrictive_umask() {
+    let dir = TestTempDir::new("generated-secrets-umask");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "generated_secrets::tests::umask_child",
+            "--exact",
+            "--ignored",
+            "--test-threads",
+            "1",
+        ])
+        .env("ASTER_FORGE_UMASK_CHILD_DIR", dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let path = dir.join("config.toml");
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("mfa_secret_key")
+    );
+    assert_private(&path);
+    assert_private(&dir.join("config.toml.lock"));
+}
+
+/// Run only by `the_written_file_is_0600_under_a_restrictive_umask`.
+#[cfg(unix)]
+#[test]
+#[ignore = "child process of the umask test"]
+fn umask_child() {
+    let Some(dir) = std::env::var_os("ASTER_FORGE_UMASK_CHILD_DIR") else {
+        return;
+    };
+    // Owner write and execute only: without the explicit mode, files would
+    // be created 0400 (secrets) and the owner could not rewrite them.
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o277));
+    let path = Path::new(&dir).join("config.toml");
+    ensure_generated_secrets(&path, &[mfa(&fixed("generated"))], no_env).unwrap();
 }

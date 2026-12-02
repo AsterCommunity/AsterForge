@@ -137,8 +137,11 @@ impl MasterKey {
 }
 
 impl PartialEq for MasterKey {
+    /// Constant-time in the key bytes (`subtle`); keys of different lengths
+    /// compare unequal.
     fn eq(&self, other: &Self) -> bool {
-        constant_time_eq(self.0.as_bytes(), other.0.as_bytes())
+        use subtle::ConstantTimeEq as _;
+        bool::from(self.0.as_bytes().ct_eq(other.0.as_bytes()))
     }
 }
 
@@ -167,15 +170,6 @@ fn distinct_bytes(bytes: &[u8]) -> usize {
         }
     }
     count
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    left.len() == right.len()
-        && left
-            .iter()
-            .zip(right)
-            .fold(0_u8, |difference, (a, b)| difference | (a ^ b))
-            == 0
 }
 
 #[cfg(test)]
@@ -379,6 +373,22 @@ mod tests {
             assert!(!text.contains(value.trim()), "{text}");
             assert!(!format!("{error:?}").contains(value.trim()));
         }
+    }
+
+    #[test]
+    fn equality_compares_whole_keys() {
+        let base = key_of_len(40);
+        assert_eq!(key(&base), key(&base));
+        // Same length, one byte differs (first, middle, last).
+        for index in [0, 20, 39] {
+            let mut bytes = base.clone().into_bytes();
+            bytes[index] = if bytes[index] == b'z' { b'y' } else { b'z' };
+            let other = String::from_utf8(bytes).unwrap();
+            assert_ne!(key(&base), key(&other), "{index}");
+        }
+        // A prefix is not equal, in either order.
+        assert_ne!(key(&key_of_len(32)), key(&key_of_len(33)));
+        assert_ne!(key(&key_of_len(33)), key(&key_of_len(32)));
     }
 
     #[test]

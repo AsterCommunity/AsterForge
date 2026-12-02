@@ -119,13 +119,17 @@ cutover: stop old instances before the new one migrates. (#139)
 - **Generated secrets written back to `config.toml`** —
   `aster_forge_config`'s new `generated-secrets` feature adds
   `ensure_generated_secrets`, which fills missing (absent or empty) secrets
-  into the product's static configuration and persists them atomically
-  (private temporary file, fsync, rename, directory fsync, `0600` on Unix)
+  into the product's static configuration and persists them atomically and
+  durably in one sequence (private temporary file set to exactly `0600` on
+  Unix whatever the umask, fsync, rename, directory fsync on Unix; a failed
+  directory sync after writing is a `DirectorySync` error, since the new
+  secrets' durability is unknown)
   under a sidecar lock held until the directory is synced, so concurrent
   starts write once and load the same value, and a start that finds the key
   already present waits on a shared lock (when a lock file exists) instead of
-  using a key that is not yet durable. It keeps comments and formatting byte
-  for byte, never generates or writes back a secret supplied through its
+  using a key that is not yet durable. It keeps comments and formatting
+  (`toml_edit` re-serializes the document, so this is not a byte-for-byte
+  guarantee), never generates or writes back a secret supplied through its
   environment override (`report.content()` holds the file's values; products
   apply their overrides after loading it), only reads the file when nothing
   is missing (read-only mounts work), and, when it must write, refuses

@@ -706,6 +706,7 @@ dependencies = [
  "async-trait",
  "futures",
  "redis",
+ "rustix",
  "sea-orm",
  "serde",
  "serde_json",
@@ -739,6 +740,7 @@ dependencies = [
  "hmac 0.13.0",
  "rand 0.10.4",
  "sha2 0.11.3",
+ "subtle",
  "thiserror 2.0.21",
  "zeroize",
 ]
