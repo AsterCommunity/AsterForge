@@ -64,7 +64,7 @@ async fn persistence_contract(db: &DatabaseConnection) {
     assert_eq!(count(db).await, 0);
     assert!(matches!(
         writer.record(request(0)).await,
-        Err(RecordError::NotRunning(_))
+        Err(AuditRecordError::NotRunning)
     ));
     writer.start().await.unwrap();
     writer.record(request(1)).await.unwrap();
@@ -77,7 +77,7 @@ async fn persistence_contract(db: &DatabaseConnection) {
     assert_eq!(count(db).await, 4);
     let (one, two) = tokio::join!(writer.stop(deadline()), writer.stop(deadline()));
     assert_eq!((one.snapshot.persisted, two.snapshot.persisted), (4, 4));
-    assert!(writer.unconfirmed().is_empty());
+    assert_eq!(writer.unconfirmed(), []);
     assert_eq!(writer.start().await, Err(BufferedWriterState::Stopped));
 }
 
@@ -113,14 +113,13 @@ async fn invalid_batch_contract(db: &DatabaseConnection) {
     let mut invalid = request(2);
     invalid.action = "x".repeat(65);
     writer.record(valid).await.unwrap();
-    let Err(RecordError::Invalid { item, error }) = writer.record(invalid.clone()).await else {
-        panic!("invalid record must be returned before admission");
+    let Err(AuditRecordError::Invalid(error)) = writer.record(invalid).await else {
+        panic!("an invalid record must be rejected before admission");
     };
-    assert_eq!(item, invalid);
     assert!(!error.is_retryable());
     writer.flush(deadline()).await.unwrap();
     assert_eq!(count(db).await, 1);
-    assert!(writer.unconfirmed().is_empty());
+    assert_eq!(writer.unconfirmed(), []);
     assert!(
         writer
             .stop(deadline())
@@ -567,7 +566,7 @@ async fn panic_cleanup_contract(db: DatabaseConnection, phase: &'static str) {
     assert!(!report.has_failures());
     assert!(closed.load(std::sync::atomic::Ordering::SeqCst));
     assert_eq!(writer.snapshot().persisted, 1);
-    assert!(writer.unconfirmed().is_empty());
+    assert_eq!(writer.unconfirmed(), []);
 }
 
 struct PanickingCancellationGuard;
@@ -666,7 +665,7 @@ async fn cancellation_panic_cleanup_contract(db: DatabaseConnection) {
     assert_eq!(report.phases.last().unwrap().name, "database_close");
     assert!(closed.load(std::sync::atomic::Ordering::SeqCst));
     assert_eq!(writer.snapshot().persisted, 2);
-    assert!(writer.unconfirmed().is_empty());
+    assert_eq!(writer.unconfirmed(), []);
 }
 
 #[tokio::test]
@@ -721,13 +720,13 @@ async fn exact_audit_field_boundaries_admit_valid_and_reject_overflow() {
                 "field={field}, overflow={overflow}"
             );
             if overflow {
-                assert!(matches!(result, Err(RecordError::Invalid { .. })));
+                assert!(matches!(result, Err(AuditRecordError::Invalid(_))));
             }
         }
     }
     writer.flush(deadline()).await.unwrap();
     assert_eq!(count(&db).await, 5);
-    assert!(writer.unconfirmed().is_empty());
+    assert_eq!(writer.unconfirmed(), []);
     writer.stop(deadline()).await;
 }
 

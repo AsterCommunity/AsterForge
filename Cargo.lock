@@ -770,10 +770,13 @@ name = "aster_forge_db_migration"
 version = "0.1.0-alpha.4"
 dependencies = [
  "aster_forge_db",
+ "aster_forge_mail",
  "aster_forge_runtime",
+ "aster_forge_tasks",
  "aster_forge_test",
  "chrono",
  "sea-orm-migration",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]

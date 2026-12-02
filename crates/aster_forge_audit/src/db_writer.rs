@@ -22,6 +22,71 @@ use serde::Serialize;
 
 use crate::{AUDIT_LOGS_COMPONENT, AUDIT_MANAGER_COMPONENT, AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE};
 
+/// Why [`AuditWriter::record`] did not accept a record.
+///
+/// Carries no record contents, so logging it (`Debug` or `Display`) never leaks audit details;
+/// the rejected record is dropped. Products map the variants to their own logs or metrics.
+///
+/// `Debug` and `Display` show only the failure class of [`Self::DirectFailed`]: database error
+/// text can echo row values (a unique-constraint violation quotes the duplicate key). The original
+/// failure stays reachable through the variant. [`Self::Invalid`] carries the validation error,
+/// whose messages name the field and limit, never the value.
+#[non_exhaustive]
+pub enum AuditRecordError {
+    /// The record failed validation and was never admitted.
+    Invalid(DbError),
+    /// The writer has not started or is draining.
+    NotRunning,
+    /// The queue and the direct-write lane are full.
+    Full,
+    /// The record was accepted for a direct write, which failed. The writer keeps it
+    /// unconfirmed and may persist it later; do not write it again.
+    DirectFailed(WriteFailure<DbError>),
+}
+
+impl AuditRecordError {
+    /// Maps a runtime admission failure, dropping the rejected record.
+    fn from_rejection(error: RecordError<AuditLogCreate, DbError>) -> Self {
+        match error {
+            RecordError::Invalid { error, .. } => Self::Invalid(error),
+            RecordError::NotRunning(_) => Self::NotRunning,
+            RecordError::Full(_) => Self::Full,
+            RecordError::DirectFailed(failure) => Self::DirectFailed(failure),
+        }
+    }
+}
+
+impl std::fmt::Debug for AuditRecordError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(error) => formatter.debug_tuple("Invalid").field(error).finish(),
+            Self::NotRunning => formatter.write_str("NotRunning"),
+            Self::Full => formatter.write_str("Full"),
+            Self::DirectFailed(failure) => formatter
+                .debug_struct("DirectFailed")
+                .field("class", &failure.class)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+impl std::fmt::Display for AuditRecordError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(error) => write!(formatter, "audit record rejected as invalid: {error}"),
+            Self::NotRunning => formatter.write_str("audit writer is not running"),
+            Self::Full => formatter.write_str("audit writer is full"),
+            Self::DirectFailed(failure) => write!(
+                formatter,
+                "audit record direct write failed ({:?})",
+                failure.class
+            ),
+        }
+    }
+}
+
+impl std::error::Error for AuditRecordError {}
+
 /// Default queue capacity; an additional single overflow record can be pending.
 pub const DEFAULT_AUDIT_LOG_QUEUE_CAPACITY: usize = 4096;
 /// Default immediate-flush threshold.
@@ -143,19 +208,25 @@ impl AuditWriter {
     /// Admits an audit record. `Queued` acknowledges memory only; `DirectPersisted` acknowledges
     /// just this overflow record. A cancelled direct waiter does not revoke accepted admission.
     ///
+    /// A rejected record is dropped: the error never carries (or prints) its contents. Do not
+    /// retry it or write it another way. After [`AuditRecordError::DirectFailed`] the writer still
+    /// owns the record and may persist it later, so a second write risks a duplicate. Callers that
+    /// truly need a retry clone the request before calling.
+    ///
     /// # Errors
-    /// Rejected records are returned. Direct failures retain the accepted record in this writer.
+    /// [`AuditRecordError`] when the record is invalid, the writer is not running or full, or an
+    /// accepted direct write failed (the record then stays unconfirmed in this writer).
     pub async fn record(
         &self,
         request: AuditLogCreate,
-    ) -> Result<RecordAdmission, RecordError<AuditLogCreate, DbError>> {
+    ) -> Result<RecordAdmission, AuditRecordError> {
         if let Err(error) = request.validate() {
-            return Err(RecordError::Invalid {
-                item: request,
-                error,
-            });
+            return Err(AuditRecordError::Invalid(error));
         }
-        self.writer.record(request).await
+        self.writer
+            .record(request)
+            .await
+            .map_err(AuditRecordError::from_rejection)
     }
     /// Atomically closes admission while keeping accepted records available for drain.
     /// Call after all product producers and the server-shutdown audit hook have finished.
@@ -459,6 +530,113 @@ where
 
 #[cfg(test)]
 mod tests {
+    /// The record error stays small (Clippy's default 128-byte `result_large_err` threshold)
+    /// and carries no record.
+    #[test]
+    fn record_error_stays_small() {
+        let size = std::mem::size_of::<super::AuditRecordError>();
+        assert!(size <= 128, "AuditRecordError is {size} bytes");
+    }
+
+    /// A direct-write failure prints only its class: the database error text, which can echo
+    /// row values, stays inside the variant.
+    #[test]
+    fn direct_failure_formats_only_its_class() {
+        let failure = aster_forge_runtime::WriteFailure {
+            class: aster_forge_runtime::WriteFailureClass::Permanent,
+            cause: aster_forge_runtime::WriteFailureCause::Persistence(std::sync::Arc::new(
+                aster_forge_db::DbError::database_operation(
+                    "duplicate key value violates unique constraint: (entity_name)=(alice-secret)",
+                ),
+            )),
+        };
+        let error = super::AuditRecordError::DirectFailed(failure);
+        assert_eq!(
+            format!("{error:?}"),
+            "DirectFailed { class: Permanent, .. }"
+        );
+        assert!(!format!("{error}").contains("alice-secret"), "{error}");
+        let super::AuditRecordError::DirectFailed(failure) = error else {
+            unreachable!("constructed above");
+        };
+        assert!(
+            matches!(
+                failure.cause,
+                aster_forge_runtime::WriteFailureCause::Persistence(_)
+            ),
+            "the original failure stays reachable"
+        );
+    }
+
+    /// Validation errors name the field and limit, never the value.
+    #[test]
+    fn invalid_record_errors_do_not_echo_values() {
+        let mut record = aster_forge_db::AuditLogCreate {
+            user_id: 1,
+            action: format!("secret-{}", "x".repeat(80)),
+            entity_type: "user".to_owned(),
+            entity_id: None,
+            entity_name: Some(format!("alice-{}", "y".repeat(300))),
+            details: None,
+            ip_address: Some(format!("192.0.2.1-{}", "z".repeat(200))),
+            user_agent: Some(format!("agent-{}", "w".repeat(2000))),
+            created_at: chrono::Utc::now(),
+        };
+        for _ in 0..4 {
+            let error = super::AuditRecordError::Invalid(
+                record.validate().expect_err("over the field limits"),
+            );
+            let shown = format!("{error} {error:?}");
+            for secret in ["secret-", "alice-", "192.0.2.1", "agent-"] {
+                assert!(!shown.contains(secret), "{shown}");
+            }
+            // Fix the reported field and validate again, reaching every length check.
+            if record.action.len() > 64 {
+                record.action = "ok".to_owned();
+            } else if record
+                .entity_name
+                .as_ref()
+                .is_some_and(|name| name.len() > 255)
+            {
+                record.entity_name = None;
+            } else if record.ip_address.as_ref().is_some_and(|ip| ip.len() > 128) {
+                record.ip_address = None;
+            } else {
+                record.user_agent = None;
+            }
+        }
+    }
+
+    /// Neither `Debug` nor `Display` can show record contents: the error has none.
+    #[test]
+    fn record_error_mapping_drops_the_record() {
+        let record = aster_forge_db::AuditLogCreate {
+            user_id: 1,
+            action: "secret_action".to_owned(),
+            entity_type: "user".to_owned(),
+            entity_id: None,
+            entity_name: Some("alice".to_owned()),
+            details: Some(r#"{"token":"s3cr3t"}"#.to_owned()),
+            ip_address: Some("192.0.2.1".to_owned()),
+            user_agent: None,
+            created_at: chrono::Utc::now(),
+        };
+        for rejection in [
+            aster_forge_runtime::RecordError::NotRunning(record.clone()),
+            aster_forge_runtime::RecordError::Full(record.clone()),
+            aster_forge_runtime::RecordError::Invalid {
+                item: record.clone(),
+                error: aster_forge_db::DbError::non_retryable("audit log action too long"),
+            },
+        ] {
+            let error = super::AuditRecordError::from_rejection(rejection);
+            let shown = format!("{error} {error:?}");
+            for secret in ["secret_action", "alice", "s3cr3t", "192.0.2.1"] {
+                assert!(!shown.contains(secret), "{shown}");
+            }
+        }
+    }
+
     use super::*;
     use aster_forge_db::DatabaseErrorKind;
     use aster_forge_runtime::WriteFailureCause;

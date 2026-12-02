@@ -41,6 +41,16 @@ jobs:
         run: cargo +stable test --locked -p "$PACKAGE" --all-targets
       - name: Clippy default features
         run: cargo +stable clippy --locked -p "$PACKAGE" --all-targets -- -D warnings
+      - name: Clippy all features
+        # Feature-gated code is linted on every change, not first by a toolchain bump.
+        # aster_forge_auth's JWT backends are exclusive; rust-auth.yml lints each one.
+        if: inputs.package != 'aster_forge_auth'
+        run: cargo +stable clippy --locked -p "$PACKAGE" --all-targets --all-features -- -D warnings
+      - name: Forge table migrations
+        # The table groups of forge_migrations() sit behind features, so the
+        # default-feature test run above does not build them.
+        if: inputs.package == 'aster_forge_db_migration'
+        run: cargo +stable test --locked -p aster_forge_db_migration --all-features --test forge_tables --test forge_migrations
       - name: Release-profile test-support guard
         # Builds a fixture crate against aster_forge_db's build.rs; ignored in ordinary test runs.
         if: inputs.package == 'aster_forge_db'

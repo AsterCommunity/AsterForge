@@ -165,7 +165,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(recorder.records().is_empty());
+        assert_eq!(recorder.records(), []);
         assert_eq!(recorder.active_requests(), 1);
         drop(response);
         assert_eq!(recorder.records().len(), 1);

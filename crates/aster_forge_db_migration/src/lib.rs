@@ -25,7 +25,10 @@ mod search;
 pub use coordination::{
     MigrationFuture, MigrationLockOptions, run_migrator_with_lock, with_migration_lock,
 };
-pub use forge::forge_migrations;
+pub use forge::{
+    ForgeMigrationsError, ForgeMigrationsPending, forge_migrations, run_product_migrations,
+    verify_forge_migrations_applied,
+};
 pub use index::{drop_index_if_exists, rename_mysql_index_if_exists};
 pub use schema::{
     big_integer_primary_key, json_text_column_for_final_schema,
@@ -34,5 +37,5 @@ pub use schema::{
 pub use search::{
     SqliteFtsConfig, ensure_postgres_extension, execute_sqlite_statements,
     mysql_fulltext_index_sql, postgres_drop_index, postgres_trigram_index,
-    sqlite_fts_down_statements, sqlite_fts_up_statements,
+    sqlite_fts_down_statements, sqlite_fts_up_statements, sqlite_fts_up_statements_with_rowid,
 };

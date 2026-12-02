@@ -217,8 +217,9 @@ shutdown phase 名继续保留。`AsterRuntime::run()` 会在所有 shutdown pha
 
 - `Queued`：仅接收到内存，不代表持久化。mandatory 策略不能仅检查此结果。
 - `DirectPersisted`：仅本次 overflow 记录已提交，不代表 queued batch 提交。
-- `NotRunning(record)` / `Full(record)`：未接受记录，所有权返回产品。
-- `DirectFailed(failure)`：已接受的 direct record 保留在 writer，错误保留原始 `DbError`。
+- 错误为 `AuditRecordError`（`Invalid(DbError)` / `NotRunning` / `Full` / `DirectFailed(WriteFailure<DbError>)`）。它**不携带记录内容**：被拒绝的记录直接丢弃，`Debug` / `Display` 打日志不会泄露 action、实体名或 details。
+- `NotRunning` / `Full`：未接受记录。不要重试或改走另一条写入路径；确实需要重试的产品在调用前自行 clone。
+- `DirectFailed(failure)`：已接受的 direct record 仍保留在 writer，之后可能被持久化，再写一次会产生重复；错误保留原始 `DbError`。
 
 需要自定义容量、延迟、拒绝 overflow 或有界观测事件时，使用
 `AuditWriter::with_config(db, config, OverflowPolicy, events)`。
@@ -328,4 +329,4 @@ Forge 侧承接：
 
 ## 入队前字段校验
 
-`AuditWriter::record` 复用 `AuditLogCreate::validate()`，在队列和 direct-overflow admission 前拒绝确定性非法字段，返回 `RecordError::Invalid { item, error }`，原记录交还调用方。非法记录不占容量、不触发数据库 I/O，也不阻塞后续正常审计。调用方穷尽匹配必须处理新变体。真正的数据库失败仍按原语义保留记录，永久失败和未知提交不会自动重放。
+`AuditWriter::record` 复用 `AuditLogCreate::validate()`，在队列和 direct-overflow admission 前拒绝确定性非法字段，返回 `AuditRecordError::Invalid(error)`，记录被丢弃。非法记录不占容量、不触发数据库 I/O，也不阻塞后续正常审计。调用方穷尽匹配必须处理新变体。真正的数据库失败仍按原语义保留记录，永久失败和未知提交不会自动重放。

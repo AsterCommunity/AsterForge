@@ -195,58 +195,27 @@ startup 阶段可以用 `aster_forge_runtime::StartupCoordinator` 记录必需/�
 
 ## 数据库和 migration
 
-新项目不要复制 Forge 已经拥有的基础表结构：
+新项目不要复制 Forge 已经拥有的基础表结构，也不要自己调用 Forge builder 建这些表。Forge 自有表（`runtime_leases`、`scheduled_tasks`、`system_config`、`mail_outbox`、`audit_logs`）的建表、索引和之后的每次变更都由 `aster_forge_db_migration::forge_migrations()` 交付；产品按需启用表 feature，并把它注册为 Migrator 的最后一行：
 
-```rust
-manager
-    .create_table(aster_forge_db::create_runtime_leases_table(
-        manager.get_database_backend(),
-    ))
-    .await?;
-
-manager
-    .create_table(aster_forge_db::create_scheduled_tasks_table(
-        manager.get_database_backend(),
-    ))
-    .await?;
-
-manager
-    .create_table(aster_forge_db::create_system_config_table(
-        manager.get_database_backend(),
-    ))
-    .await?;
-
-manager
-    .create_table(aster_forge_db::create_mail_outbox_table(
-        manager.get_database_backend(),
-    ))
-    .await?;
-
-manager
-    .create_table(aster_forge_db::create_audit_logs_table(
-        manager.get_database_backend(),
-    ))
-    .await?;
+```toml
+aster_forge_db_migration = { workspace = true, features = ["scheduled-task", "system-config", "mail-outbox", "audit-log"] }
 ```
 
-索引也从 Forge builder 来：
-
 ```rust
-manager
-    .create_index(aster_forge_db::create_system_config_key_unique_index())
-    .await?;
-
-for index in aster_forge_db::create_audit_logs_base_indexes() {
-    manager.create_index(index).await?;
-}
-
-for index in aster_forge_db::create_audit_logs_query_indexes() {
-    manager.create_index(index).await?;
+impl MigratorTrait for Migrator {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        let mut migrations: Vec<Box<dyn MigrationTrait>> = vec![
+            // 产品 migration 写在这里
+        ];
+        migrations.extend(aster_forge_db_migration::forge_migrations()); // 永远最后一行
+        migrations
+    }
 }
 ```
 
-产品 migration 只维护产品实体表和产品专属索引。旧项目如果已经发布 migration，不要回改历史文件，用新的 migration 补齐字段宽度或索引。
+启动和测试统一调用 `aster_forge_db_migration::run_product_migrations::<Migrator>(&db, &MigrationLockOptions::new("<product>:database_migrations"))`：它在跨进程锁内执行 migration，再校验每个 Forge 条目都已注册并应用。
 
+产品 migration 只维护产品实体表和产品专属索引，不依赖 Forge 自有表（不建外键、不做 DDL、不回填数据）。旧项目如果已经发布 migration，不要回改历史文件，用新的 migration 补齐字段宽度或索引。
 ## Audit 接入
 
 产品侧只保留业务语义：

@@ -2,7 +2,58 @@
 
 ## [Unreleased]
 
+### Migrations
+
+This release appends entries to `aster_forge_db_migration::forge_migrations()`.
+Run them before (or while) rolling out; rolling a binary back to a release
+without them fails startup (`Migration file ... is missing`).
+
+- `forge_m20261201_000001_runtime_leases`, `forge_m20261201_000002_runtime_lease_generation`
+  (always included; #135).
+- `forge_m20261202_000100_scheduled_tasks` (feature `scheduled-task`),
+  `forge_m20261202_000101_mail_outbox` (`mail-outbox` / `mail-outbox-native-tls`),
+  `forge_m20261202_000102_audit_logs` (`audit-log`),
+  `forge_m20261202_000103_system_config` (`system-config`). Each creates its
+  table when missing and adds each missing Forge index by name; on tables a
+  product already created with the Forge builders it only fills the gaps. (#139)
+
 ### Added
+
+- **Every Forge-owned table ships through `forge_migrations()`** —
+  `scheduled_tasks`, `mail_outbox`, `audit_logs` and `system_config` join
+  `runtime_leases`, each behind an `aster_forge_db_migration` feature named
+  like its `aster_forge_db` feature, so a product registers only the tables it
+  uses. The list is a fixed sequence of per-table groups; later schema changes
+  append to their table's group. Entries are expand-only and idempotent at
+  each step; `down` of a create entry is a no-op because the table may belong
+  to a product migration. Migration name constants live next to each table
+  (`FORGE_SCHEDULED_TASKS_MIGRATION`, `FORGE_MAIL_OUTBOX_MIGRATION`,
+  `FORGE_AUDIT_LOGS_MIGRATION`, `FORGE_SYSTEM_CONFIG_MIGRATION`). Products
+  delete nothing: their own create migrations stay, and the Forge entries find
+  the tables. (#139)
+- **Startup check and locked runner for product migrations** —
+  `verify_forge_migrations_applied::<Migrator, _>(&db)` reads the history
+  (read-only) and returns `ForgeMigrationsError::Pending(ForgeMigrationsPending
+  { not_registered, not_applied })` naming every Forge entry the Migrator does
+  not list or has not run. A table a product created under its own migration
+  name does not stand in for the Forge entry. `run_product_migrations::<Migrator>(&db,
+  &MigrationLockOptions)` runs the Migrator under the cross-process migration
+  lock and then verifies; products call it at startup and in tests instead of
+  `MigratorTrait::up`. The crate docs state the product rules: the Forge list
+  is the last line of the Migrator forever, product migrations never depend
+  on Forge-owned tables, and downgrading Forge across an entry is unsupported.
+  (#139)
+- **FTS tables keyed by any integer column** —
+  `sqlite_fts_up_statements_with_rowid(&config, rowid_column)` uses
+  `rowid_column` as the FTS `rowid` in the backfill and all three triggers
+  (validated like the other identifiers), so tables keyed by another integer
+  column, such as `user_profiles.user_id`, can use the builder.
+  `sqlite_fts_up_statements` keeps keying by `id` and its emitted SQL is
+  unchanged (shipped migrations replay it). The new builder's update trigger
+  fires on any change of the key or indexed text, including a key changed
+  through the `rowid` alias, and re-keys the FTS row. Search identifiers may no
+  longer be all digits, and SQLite FTS names may not start with a digit
+  (MySQL full-text names still may). (#146)
 
 - **Structured system config errors (breaking)** — `system_config` store
   failures that products map to API errors are now `DbError::SystemConfig`
@@ -198,6 +249,17 @@
 
 ### Changed
 
+- **The service template migrates through Forge** — the generated migration
+  crate no longer has a foundation migration that builds the Forge tables; it
+  registers `forge_migrations()` with the four table features, and startup and
+  tests call `{crate}_migration::run`, which wraps `run_product_migrations`
+  with the service's lock namespace. (#139)
+- **CI lints feature-gated code** — the per-crate job also runs stable Clippy
+  with `--all-features` (except `aster_forge_auth`, whose exclusive backends
+  `rust-auth.yml` lints one by one), and `aster_forge_db_migration` runs its
+  feature-gated table migration tests. Code that compiled only with
+  non-default features was previously linted weekly at best. (#130)
+
 - **Log-safe validation errors (breaking, error text)** —
   `aster_forge_validation::ValidationError` no longer embeds the validated
   input: email-policy domain errors drop the domain/email text, filename
@@ -313,6 +375,26 @@
   at runtime.
 
 ### Fixed
+
+- **Stable Clippy with all features** — `assert_is_empty` in middleware,
+  metrics and audit tests, the needless `async` on the OTLP exporter's
+  `export` (now a ready future: the blocking send already runs on the
+  periodic reader's thread). (#130)
+- **Audit writer rejections carry no record (breaking)** — `AuditWriter::record`
+  returns `AuditRecordError` (`Invalid(DbError)`, `NotRunning`, `Full`,
+  `DirectFailed(WriteFailure<DbError>)`) instead of the generic
+  `RecordError<AuditLogCreate, DbError>`, which handed the ~230-byte record back
+  by value. No caller used the returned record, and logging the old error
+  Debug-printed the whole request, details included. The rejected record is
+  dropped; callers must not retry or write it another way (after
+  `DirectFailed` the writer may still persist it). The error stays small
+  (asserted), so stable Clippy's `result_large_err` no longer fires.
+  `aster_forge_runtime::RecordError` is unchanged. (#130)
+- **Master CI runs no longer cancel each other** — `cloud-files.yml` and
+  `template.yml` keyed their concurrency group on the caller's workflow and
+  ref, so a newer master push cancelled the previous push's Cloud Files job
+  and failed its Required Rust CI gate. Push runs now key on the commit, like
+  `rust.yml`. (#117)
 
 - **Rate-limit memory growth (security)** — Keyed rate limiters no longer keep
   one bucket per key forever unless the product remembers to sweep them. The

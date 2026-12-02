@@ -28,7 +28,9 @@ pub async fn prepare_database_handles(
     };
     let writer = aster_forge_db::connect_with_metrics(&config, metrics.clone()).await?;
 
-    {{crate_name}}_migration::Migrator::up(&writer, None).await?;
+    {{crate_name}}_migration::run(&writer)
+        .await
+        .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
 
     aster_forge_db::connect_reader_for_writer_with_metrics(&config, writer, metrics)
         .await

@@ -277,7 +277,7 @@ mod tests {
                 .to_request(),
         )
         .await;
-        assert!(metrics.records().is_empty());
+        assert_eq!(metrics.records(), []);
         assert_eq!(metrics.active_requests(), 1);
         drop(response);
         assert_eq!(metrics.records().len(), 1);

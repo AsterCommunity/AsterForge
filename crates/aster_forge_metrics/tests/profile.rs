@@ -67,7 +67,7 @@ async fn translated_name_and_attribute_collisions_are_rejected_atomically() {
         provider.register_batch(&[a, b]).err(),
         Some(MetricError::DuplicateRegistration)
     );
-    assert!(provider.descriptors().is_empty());
+    assert_eq!(provider.descriptors(), []);
     let invalid =
         MetricDescriptor::gauge("", "test.labels", "Labels.", &["http.route", "http_route"]);
     assert_eq!(
