@@ -18,7 +18,7 @@ all-features = true
 [features]
 default = []
 actix = ["dep:actix-web"]
-axum = ["dep:axum"]
+axum = ["dep:axum", "dep:http-body-util"]
 
 [dependencies]
 actix-web = { workspace = true, optional = true }
@@ -31,8 +31,13 @@ chrono = { workspace = true, features = ["clock"] }
 futures.workspace = true
 headers.workspace = true
 http.workspace = true
+http-body-util = { workspace = true, optional = true }
 percent-encoding.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+tower = { workspace = true, features = ["util"] }
 
 [lints]
 workspace = true

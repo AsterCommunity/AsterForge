@@ -56,6 +56,11 @@ jobs:
         # default-feature test run above does not build them.
         if: inputs.package == 'aster_forge_db_migration'
         run: cargo +stable test --locked -p aster_forge_db_migration --all-features --no-fail-fast --test forge_tables --test forge_migrations --test forge_schema
+      - name: WebDAV transport adapter tests
+        # The Actix and Axum adapter tests are gated on the crate's `actix` and
+        # `axum` features, so the default-feature test run above skips them.
+        if: inputs.package == 'aster_forge_webdav'
+        run: cargo +stable test --locked -p aster_forge_webdav --all-features --no-fail-fast --test actix --test axum
       - name: Runtime-only table features
         # Every aster_forge_db table feature on its own builds without the
         # migration crate (and without sea-orm-migration) in its tree.

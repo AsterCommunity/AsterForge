@@ -444,6 +444,23 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Fixed
 
+- **Axum WebDAV body limits classified by type (breaking for `axum` users)** —
+  `aster_forge_webdav::axum::prepare_request_body` no longer decides between
+  `BodyTooLarge` and `ReadFailed` by searching the read error's text for
+  "length limit", so a reworded axum or http-body-util message can no longer
+  turn an oversized body (413) into a read failure (400), and a read error
+  that merely mentions a length limit stays a read failure. The adapter
+  enforces its own limit while the body streams in, like the Actix adapter:
+  exactly `maximum` bytes are accepted and the chunk that crosses it ends the
+  read. A limit applied upstream (`http_body_util::Limited`, as installed by
+  axum's `with_limited_body` under `DefaultBodyLimit` or by tower-http's
+  `RequestBodyLimitLayer`) is recognised by finding `LengthLimitError` in
+  the error's source chain. Under the `Empty` policy, a body longer than one
+  byte now returns `BodyNotAllowed` (415) as documented, not `ReadFailed`.
+  The adapter's duplicate `axum::DavBodyError` is removed: it returns the
+  crate's `DavBodyError`, which `body_error_response` maps to 400/413/415.
+  Rust CI now runs the crate's Actix and Axum adapter tests, which the
+  default-feature run skipped. (#137)
 - **Stable Clippy with all features** — `assert_is_empty` in middleware,
   metrics and audit tests, the needless `async` on the OTLP exporter's
   `export` (now a ready future: the blocking send already runs on the

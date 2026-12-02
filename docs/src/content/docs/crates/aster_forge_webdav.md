@@ -246,7 +246,7 @@ let prepared = aster_forge_webdav::actix::prepare_request_body(
 .await?;
 ```
 
-Axum adapter 的对应入口接收整个 `Request` 并按同一 policy 消费 body；policy 为 `Empty` 时非空 body 返回 `DavBodyError::BodyNotAllowed`，超限返回 `DavBodyError::BodyTooLarge`：
+Axum adapter 的对应入口接收整个 `Request` 并按同一 policy 消费 body；policy 为 `Empty` 时第一个非空 chunk 即返回 `DavBodyError::BodyNotAllowed`，有界 policy 在读流过程中执行上限：恰好 `maximum` 字节通过，跨过上限的那个 chunk 立即返回 `DavBodyError::BodyTooLarge`，不会先缓冲整个 body。读取错误只按类型分类，不看错误文本：上游的 `http_body_util::Limited`（axum `DefaultBodyLimit` 下的 `with_limited_body`、tower-http `RequestBodyLimitLayer`）先截断 body 时，adapter 在错误的 source chain 中找到 `LengthLimitError`，返回 `BodyTooLarge`（`Empty` policy 下为 `BodyNotAllowed`）；其余读取错误一律是 `ReadFailed`。两个 adapter 返回同一个 `DavBodyError`，用 `body_error_response` 映射为 400/413/415：
 
 ```rust
 let prepared = aster_forge_webdav::axum::prepare_request_body(
@@ -579,6 +579,7 @@ VERSION-TREE 的 selector 复制预算使用调用方的 `DavReportLimits::maxim
 - fake backend 矩阵覆盖 ETag + lock token 联合解析、tagged lock root、父级锁、父集合、lock-null 文件创建，以及 metadata/open/finish 错误传播。
 - XML 边界矩阵覆盖空体、QName 冲突、未知子树、重复/互斥控制、DTD/ENTITY、reader I/O、输入大小与深度精确临界、非法 UTF-8、转义和大属性值。
 - XML response 矩阵覆盖状态行、元素顺序、QName、namespace shadowing/undeclaration、锁字段、死属性重建、异常旧值转义，以及非法 writer model 与深度临界。
+- transport body 测试（`tests/actix.rs`、`tests/axum.rs`，需启用对应 feature）必须覆盖恰好上限、上限 +1、上限 0、空 body、跨上限的分块流、`Empty` policy 的首个非空 chunk、真实读取失败、仅文本声称 length limit 的错误，以及 axum 上游 `Limited` 截断与最终 400/413/415 状态。
 - 产品仓库保留真实认证、数据库、存储、quota、audit、能力 provider 和客户端集成测试。
 - capability 测试必须覆盖全部 resource state、GET/HEAD 规范化、Class 1/2/3 独立关系、locking、
   22 个 RFC package、DeltaV prerequisite、SEARCH/DASL、兼容性 headers、未知 method，以及
