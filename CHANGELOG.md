@@ -21,6 +21,14 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`ReverseDns` identifiers** — `aster_forge_utils::reverse_dns::ReverseDns` is the one
+  reverse-DNS identifier type (`com.astercosm.forge.audit`): at least 2 segments, each starting
+  with a lowercase ASCII letter, containing only `[a-z0-9_-]`, not ending with `-`, at most 63
+  bytes; at most 128 bytes in total. `ReverseDns::new` is a `const fn` (an invalid literal in a
+  `const` item fails to compile) and `ReverseDns::parse` validates runtime values; there is no
+  unvalidated constructor. `ReverseDnsError` names the rule and segment and never contains the
+  input. `segments()`, `is_within(&namespace)` (whole-segment prefix) and `Display` are provided;
+  the `serde` feature (de)serializes it as a string and validates on deserialize. (#184)
 - **Canonical usernames and login identifiers** — `aster_forge_validation`
   gains `username::{UsernamePolicy, Username}` and `login::LoginIdentifier`.
   A `Username` holds one value: trimmed, checked against the product's
@@ -301,6 +309,10 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Metrics profile namespaces are validated reverse-DNS identifiers (breaking)** —
+  `MetricsIdentity::profile_namespace` is checked with `ReverseDns::parse` instead of "contains a
+  dot and no surrounding whitespace", so values such as `a.`, `..` or `Com.astercosm.drive` are
+  rejected; the error names the broken rule, not the value. (#184)
 - **`NormalizedEmail` is the one email normalization (breaking)** —
   `aster_forge_validation::email::{normalize_email, email_domain}` are
   removed. `NormalizedEmail::parse` applies the specification frozen in

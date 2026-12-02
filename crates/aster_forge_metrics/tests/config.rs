@@ -56,6 +56,36 @@ fn source_constructor_rejects_invalid_identity_before_building_provider() {
     }
 }
 
+/// The profile namespace is a reverse-DNS identifier: `a.` and `..` (accepted by the earlier
+/// "contains a dot" check) are rejected with the rule, never the value.
+#[test]
+fn profile_namespace_must_be_a_reverse_dns_identifier() {
+    for namespace in [
+        "a.",
+        "..",
+        ".com.astercosm",
+        "com..astercosm",
+        "aster",
+        "Com.astercosm.drive",
+        "com.astercosm.drive-",
+        "com.astercosm.dr ive",
+    ] {
+        let mut invalid = identity();
+        invalid.profile_namespace = namespace.into();
+        let error = ValidatableConfig::validate(&invalid)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("identity.profile_namespace must be a reverse-DNS namespace: "),
+            "{namespace:?}: {error}"
+        );
+        assert!(!error.contains(namespace), "{namespace:?}: {error}");
+    }
+    let mut valid = identity();
+    valid.profile_namespace = "com.astercosm.drive".into();
+    ValidatableConfig::validate(&valid).expect("a reverse-DNS namespace");
+}
+
 #[test]
 fn identity_validation_reports_the_invalid_field() {
     for (field, mutate) in [

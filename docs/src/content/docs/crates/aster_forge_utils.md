@@ -40,7 +40,7 @@ title: "aster_forge_utils"
 aster_forge_utils = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
-当前没有 feature flag。退避模块默认可用，使用 `rand` 生成抖动；需要可重复测试时使用
+唯一的 feature 是 `serde`：为 `reverse_dns::ReverseDns` 提供序列化，反序列化时同样校验。退避模块默认可用，使用 `rand` 生成抖动；需要可重复测试时使用
 确定性的 `apply_jitter`。
 
 ## 模块
@@ -179,6 +179,28 @@ WOPI 或其他协议所需的状态码和响应体。
 - `task_temp_dir`
 
 这些函数处理的是运行时路径，不负责 object storage key 安全。
+
+### reverse_dns
+
+`ReverseDns` 是反向域名标识符（`com.astercosm.forge.audit`），用于 metrics profile namespace、Forge 领域名、产品
+插件 id 等。没有哪个领域 crate 天然拥有这种格式，所以规则只在这里写一份，调用方不再各自手写检查。
+
+- 规则：至少 2 段，以 `.` 分隔，不能有空段（因此没有前导、结尾或连续的 `.`）；每段以小写 ASCII 字母开头，只含
+  `[a-z0-9_-]`，不以 `-` 结尾，最长 63 字节（DNS label 上限）；总长最多 128 字节。总长最先检查，超长输入不会被逐字节扫描。
+- 只能经校验构造：`ReverseDns::new(&'static str)` 是 `const fn`，非法字面量写在 `const` 里直接编译失败（运行时
+  调用会 panic）；运行时的值（配置、数据库、插件清单）用 `ReverseDns::parse`，失败返回 `ReverseDnsError`。没有
+  不校验的构造方式。
+- `ReverseDnsError` 说明违反的规则和段的位置（从 1 开始），从不包含输入本身；可以转换成 `UtilsError::InvalidValue`。
+- `as_str()`、`segments()`（从最泛的一段开始）、`Display`；`is_within(&namespace)` 按整段比较前缀：
+  `com.astercosm.forge.audit` 在 `com.astercosm.forge` 之内，`com.astercosm.forgery` 不在；一个值也在它自己之内。
+
+```rust
+use aster_forge_utils::reverse_dns::ReverseDns;
+
+const FORGE: ReverseDns = ReverseDns::new("com.astercosm.forge");
+let audit = ReverseDns::parse("com.astercosm.forge.audit")?;
+assert!(audit.is_within(&FORGE));
+```
 
 ### raii
 

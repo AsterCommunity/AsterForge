@@ -374,13 +374,13 @@ fn validate_identity(identity: &MetricsIdentity) -> ConfigResult<()> {
             )));
         }
     }
-    if identity.profile_namespace.trim() != identity.profile_namespace
-        || !identity.profile_namespace.contains('.')
-    {
-        return Err(ConfigCoreError::invalid_value(
-            "observability.identity.profile_namespace must be a reverse-DNS namespace",
-        ));
-    }
+    aster_forge_utils::reverse_dns::ReverseDns::parse(&identity.profile_namespace).map_err(
+        |error| {
+            ConfigCoreError::invalid_value(format!(
+                "observability.identity.profile_namespace must be a reverse-DNS namespace: {error}"
+            ))
+        },
+    )?;
     Ok(())
 }
 

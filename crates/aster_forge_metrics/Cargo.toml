@@ -46,6 +46,7 @@ hashbrown.workspace = true
 aster_forge_alloc = { workspace = true, optional = true }
 aster_forge_crypto = { workspace = true, optional = true }
 aster_forge_runtime = { workspace = true, optional = true }
+aster_forge_utils.workspace = true
 prometheus = { workspace = true, optional = true }
 sysinfo.workspace = true
 serde.workspace = true

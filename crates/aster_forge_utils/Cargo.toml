@@ -16,12 +16,17 @@ publish = true
 layer = "L0"
 same-layer-deps = []
 
+[features]
+default = []
+serde = ["dep:serde"]
+
 [dependencies]
 http.workspace = true
 httpdate.workspace = true
 headers.workspace = true
 ipnet.workspace = true
 md-5.workspace = true
+serde = { workspace = true, optional = true }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "time"] }
