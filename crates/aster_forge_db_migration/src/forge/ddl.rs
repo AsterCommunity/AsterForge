@@ -42,6 +42,8 @@ pub(super) fn binary_key(backend: DatabaseBackend, column: &'static str, length:
     feature = "mail-outbox-native-tls",
     feature = "scheduled-task",
     feature = "system-config",
+    feature = "verification",
+    feature = "external-auth-flows",
 ))]
 pub(super) fn index(
     name: &'static str,

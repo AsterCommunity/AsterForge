@@ -114,6 +114,33 @@ fn declared_indexes(table: &str) -> Vec<(&'static str, bool, Vec<&'static str>)>
             true,
             vec![schema::system_config::KEY],
         )],
+        schema::verification_tokens::TABLE => {
+            use schema::verification_tokens as tokens;
+            vec![
+                (tokens::TOKEN_HASH_INDEX, false, vec![tokens::TOKEN_HASH]),
+                (tokens::EXPIRES_AT_INDEX, false, vec![tokens::EXPIRES_AT]),
+            ]
+        }
+        schema::verification_cooldowns::TABLE => {
+            use schema::verification_cooldowns as cooldowns;
+            vec![(
+                cooldowns::AVAILABLE_AT_INDEX,
+                false,
+                vec![cooldowns::AVAILABLE_AT],
+            )]
+        }
+        schema::external_auth_login_flows::TABLE => {
+            use schema::external_auth_login_flows as login;
+            vec![(login::EXPIRES_AT_INDEX, false, vec![login::EXPIRES_AT])]
+        }
+        schema::external_auth_pending_flows::TABLE => {
+            use schema::external_auth_pending_flows as pending;
+            vec![(pending::EXPIRES_AT_INDEX, false, vec![pending::EXPIRES_AT])]
+        }
+        schema::external_auth_identities::TABLE => {
+            use schema::external_auth_identities as identities;
+            vec![(identities::ACCOUNT_INDEX, false, vec![identities::ACCOUNT])]
+        }
         _ => Vec::new(),
     }
 }
@@ -141,6 +168,27 @@ fn entity_tables(backend: DatabaseBackend) -> Vec<(&'static str, TableCreateStat
         (
             schema::system_config::TABLE,
             schema_builder.create_table_from_entity(aster_forge_db::system_config::Entity),
+        ),
+        (
+            schema::verification_tokens::TABLE,
+            schema_builder.create_table_from_entity(aster_forge_db::verification::token::Entity),
+        ),
+        (
+            schema::verification_cooldowns::TABLE,
+            schema_builder.create_table_from_entity(aster_forge_db::verification::cooldown::Entity),
+        ),
+        (
+            schema::external_auth_login_flows::TABLE,
+            schema_builder.create_table_from_entity(aster_forge_db::external_auth::login::Entity),
+        ),
+        (
+            schema::external_auth_pending_flows::TABLE,
+            schema_builder.create_table_from_entity(aster_forge_db::external_auth::pending::Entity),
+        ),
+        (
+            schema::external_auth_identities::TABLE,
+            schema_builder
+                .create_table_from_entity(aster_forge_db::external_auth::identity::Entity),
         ),
     ]
 }
@@ -498,6 +546,178 @@ async fn facade_round_trip(db: &DatabaseConnection) {
     round_trip_mail_outbox(db).await;
     round_trip_audit_logs(db).await;
     round_trip_system_config(db).await;
+    round_trip_verification(db).await;
+    round_trip_external_auth(db).await;
+}
+
+async fn round_trip_verification(db: &DatabaseConnection) {
+    use aster_forge_db::verification::{
+        CodeHashKey, CooldownDecision, CooldownKey, Lifetime, LinkSecret, VerificationPurpose,
+        VerificationStore, VerificationSubject, VerificationTarget, token,
+    };
+    const PURPOSE: VerificationPurpose = VerificationPurpose::new("forge.schema.round_trip");
+    let store = VerificationStore::new(CodeHashKey::new(vec![7_u8; 32]).expect("code key"));
+    let now = at_micros(150, 654_321);
+    // Maximum-length subjects that differ only in case stay two owners.
+    let upper = VerificationSubject::new(long("SUBJECT", 191)).expect("subject");
+    let lower = VerificationSubject::new(long("subject", 191)).expect("subject");
+    let target = VerificationTarget::new(long("target@", 512))
+        .and_then(|target| target.with_binding(long("binding@", 512)))
+        .expect("target");
+    let mut secrets = Vec::new();
+    for subject in [&upper, &lower] {
+        let issued = store
+            .issue_link(
+                db,
+                PURPOSE,
+                subject,
+                Some(&target),
+                Lifetime::from_secs(600),
+                now,
+            )
+            .await
+            .expect("issue");
+        secrets.push(issued.into_secret());
+    }
+    for (subject, secret) in [(&upper, &secrets[0]), (&lower, &secrets[1])] {
+        let row =
+            token::Entity::find_by_id((PURPOSE.as_str().to_owned(), subject.as_str().to_owned()))
+                .one(db)
+                .await
+                .expect("read token")
+                .expect("token row");
+        assert_eq!(row.issued_at, now);
+        assert_eq!(row.target.as_deref(), Some(target.as_str()));
+        assert_eq!(row.binding.as_deref(), target.binding());
+        let found = store
+            .find_link(
+                db,
+                PURPOSE,
+                &LinkSecret::parse(secret).expect("secret"),
+                now,
+            )
+            .await
+            .expect("find")
+            .expect("live link");
+        let consumed = store
+            .consume_link(db, found, now)
+            .await
+            .expect("consume")
+            .expect("consumed");
+        assert_eq!(&consumed.subject, subject);
+        assert_eq!(consumed.target.as_ref(), Some(&target));
+    }
+    assert_eq!(
+        store
+            .try_start_cooldown(
+                db,
+                PURPOSE,
+                &CooldownKey::new("Alice"),
+                Lifetime::from_secs(60),
+                now
+            )
+            .await
+            .expect("cooldown"),
+        CooldownDecision::Allowed
+    );
+    assert_eq!(
+        store
+            .try_start_cooldown(
+                db,
+                PURPOSE,
+                &CooldownKey::new("alice"),
+                Lifetime::from_secs(60),
+                now
+            )
+            .await
+            .expect("cooldown"),
+        CooldownDecision::Allowed,
+        "keys differing only in case are two cooldowns"
+    );
+}
+
+async fn round_trip_external_auth(db: &DatabaseConnection) {
+    use aster_forge_db::external_auth::{
+        AccountKey, BrowserBinding, ExternalAuthFlowStore, FlowHash, IdentityOwner,
+        LoginFlowRecord, NewIdentity, PendingFlow, PendingFlowRecord, StateHash,
+    };
+    let store = ExternalAuthFlowStore::new();
+    let now = at_micros(180, 7);
+    let login = LoginFlowRecord {
+        state: StateHash::of("state"),
+        browser: BrowserBinding::of("browser"),
+        provider_key: long("Provider-", 191),
+        nonce: Some(long("nonce", 512)),
+        pkce_verifier: Some(long("verifier", 512)),
+        redirect_uri: long("https://app.example/", 2048),
+        return_path: long("/", 2048),
+        expires_at: at_micros(480, 999_999),
+    };
+    store
+        .insert_login_flow(db, login.clone(), now)
+        .await
+        .expect("login flow");
+    let consumed = store
+        .consume_login_flow(db, &login.state, &login.browser, now)
+        .await
+        .expect("consume login")
+        .expect("login row");
+    assert_eq!(consumed, login);
+    let pending = PendingFlow {
+        flow: FlowHash::of("token"),
+        browser: BrowserBinding::of("browser"),
+        provider_key: long("provider-", 191),
+        identity_namespace: long("https://issuer.example/", 512),
+        subject: long("Subject", 512),
+        provider_email: Some(long("mail@", 320)),
+        display_name: Some(long("Name ", 255)),
+        preferred_username: Some(long("user", 255)),
+        return_path: long("/", 2048),
+        expires_at: at_micros(1_980, 1),
+    };
+    store
+        .insert_pending_flow(db, pending.clone(), now)
+        .await
+        .expect("pending flow");
+    assert_eq!(
+        store
+            .find_pending_flow(db, &pending.flow, &pending.browser, now)
+            .await
+            .expect("find pending"),
+        Some(PendingFlowRecord {
+            flow: pending.clone(),
+            offer: None,
+        })
+    );
+    // Accounts differing only in case are two accounts; one identity per subject spelling.
+    for (account, subject) in [
+        ("Account-1", "Abc"),
+        ("account-1", "abc"),
+        ("account-2", "abç"),
+    ] {
+        let link = NewIdentity {
+            account: AccountKey::new(long(account, 191)).expect("account"),
+            provider_key: long("provider-", 191),
+            identity_namespace: long("https://issuer.example/", 512),
+            subject: subject.to_owned(),
+            email_snapshot: Some(long("mail@", 320)),
+            display_name_snapshot: Some(long("Name ", 255)),
+            linked_at: now,
+        };
+        assert_eq!(
+            store.insert_identity(db, &link).await.expect("identity"),
+            IdentityOwner::ThisAccount,
+            "{subject}"
+        );
+        let listed = store
+            .list_identities(db, &link.account)
+            .await
+            .expect("list");
+        assert_eq!(listed.len(), 1, "{account}");
+        assert_eq!(listed[0].subject, subject);
+        assert_eq!(listed[0].created_at, now);
+        assert_eq!(listed[0].email_snapshot, link.email_snapshot);
+    }
 }
 
 async fn round_trip_runtime_leases(db: &DatabaseConnection) {

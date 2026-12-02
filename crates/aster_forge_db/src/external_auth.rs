@@ -26,89 +26,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, Utc};
-use sea_orm::sea_query::{
-    Alias, ColumnDef, Expr, Index, IndexCreateStatement, Table, TableCreateStatement,
-};
-use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, EntityTrait, QueryFilter, QueryOrder,
-    Set,
-};
+use sea_orm::sea_query::Expr;
+use sea_orm::{ColumnTrait, Condition, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, Set};
 
 use crate::DbError;
 use crate::lock::LockingSelect;
-
-/// Login flow table name.
-#[doc(hidden)]
-pub const EXTERNAL_AUTH_LOGIN_FLOWS_TABLE: &str = "aster_forge_external_auth_login_flows";
-/// Pending flow table name.
-#[doc(hidden)]
-pub const EXTERNAL_AUTH_PENDING_FLOWS_TABLE: &str = "aster_forge_external_auth_pending_flows";
-/// Identity table name.
-#[doc(hidden)]
-pub const EXTERNAL_AUTH_IDENTITIES_TABLE: &str = "aster_forge_external_auth_identities";
-/// Index on `aster_forge_external_auth_login_flows.expires_at`.
-#[doc(hidden)]
-pub const EXTERNAL_AUTH_LOGIN_FLOWS_EXPIRES_AT_INDEX: &str =
-    "idx_aster_forge_external_auth_login_flows_expires_at";
-/// Index on `aster_forge_external_auth_pending_flows.expires_at`.
-#[doc(hidden)]
-pub const EXTERNAL_AUTH_PENDING_FLOWS_EXPIRES_AT_INDEX: &str =
-    "idx_aster_forge_external_auth_pending_flows_expires_at";
-/// Index on `aster_forge_external_auth_identities.account`.
-#[doc(hidden)]
-pub const EXTERNAL_AUTH_IDENTITIES_ACCOUNT_INDEX: &str =
-    "idx_aster_forge_external_auth_identities_account";
-
-/// Name of the Forge migration that creates `aster_forge_external_auth_login_flows`.
-pub const FORGE_EXTERNAL_AUTH_LOGIN_FLOWS_MIGRATION: &str =
-    "forge_m20261202_000302_external_auth_login_flows";
-/// Name of the Forge migration that creates `aster_forge_external_auth_pending_flows`.
-pub const FORGE_EXTERNAL_AUTH_PENDING_FLOWS_MIGRATION: &str =
-    "forge_m20261202_000303_external_auth_pending_flows";
-/// Name of the Forge migration that creates `aster_forge_external_auth_identities`.
-pub const FORGE_EXTERNAL_AUTH_IDENTITIES_MIGRATION: &str =
-    "forge_m20261202_000304_external_auth_identities";
-
-const LOGIN_FLOW_COLUMNS: &[&str] = &[
-    "state_hash",
-    "browser_binding_hash",
-    "provider_key",
-    "nonce",
-    "pkce_verifier",
-    "redirect_uri",
-    "return_path",
-    "created_at",
-    "expires_at",
-    "consumed_at",
-];
-const PENDING_FLOW_COLUMNS: &[&str] = &[
-    "flow_hash",
-    "browser_binding_hash",
-    "provider_key",
-    "identity_namespace",
-    "subject",
-    "email",
-    "link_account",
-    "provider_email",
-    "display_name",
-    "preferred_username",
-    "return_path",
-    "created_at",
-    "expires_at",
-    "consumed_at",
-];
-const IDENTITY_COLUMNS: &[&str] = &[
-    "identity_hash",
-    "account",
-    "provider_key",
-    "identity_namespace",
-    "subject",
-    "email_snapshot",
-    "display_name_snapshot",
-    "created_at",
-    "updated_at",
-    "last_login_at",
-];
+use crate::schema::{
+    external_auth_identities as identities, external_auth_login_flows as login_flows,
+    external_auth_pending_flows as pending_flows,
+};
 
 /// Longest stored redirect URI or return path, in bytes.
 pub const MAX_EXTERNAL_AUTH_URL_LEN: usize = 2048;
@@ -455,18 +381,10 @@ pub struct IdentityRecord {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ExternalAuthStoreError {
-    /// The database lacks a Forge-owned external-auth table or column.
-    #[error(
-        "external auth schema is missing {missing}; register \
-         aster_forge_db_migration::forge_migrations() in the product Migrator and run \
-         migration `{migration}`"
-    )]
-    SchemaOutdated {
-        /// What is missing, such as ``table `aster_forge_external_auth_identities` ``.
-        missing: String,
-        /// Name of the Forge migration that provides it.
-        migration: &'static str,
-    },
+    /// The database lacks a Forge-owned external-auth table or column: the
+    /// Forge migrations have not run (`aster_forge_db_migration::run_product_migrations`).
+    #[error("external auth schema is missing {0}; run the Forge migrations")]
+    SchemaOutdated(crate::SchemaGap),
     /// A database operation failed.
     #[error(transparent)]
     Database(#[from] DbError),
@@ -498,7 +416,7 @@ impl ExternalAuthFlowStore {
     /// # Errors
     ///
     /// Returns [`ExternalAuthStoreError::SchemaOutdated`] naming the missing
-    /// migration, or a database error.
+    /// table or columns, or a database error.
     pub async fn verify_schema<C: ConnectionTrait>(
         &self,
         db: &C,
@@ -506,44 +424,13 @@ impl ExternalAuthFlowStore {
         if self.schema_verified.load(Ordering::Acquire) {
             return Ok(());
         }
-        for (table, migration, columns, key) in [
-            (
-                EXTERNAL_AUTH_LOGIN_FLOWS_TABLE,
-                FORGE_EXTERNAL_AUTH_LOGIN_FLOWS_MIGRATION,
-                LOGIN_FLOW_COLUMNS,
-                "state_hash",
-            ),
-            (
-                EXTERNAL_AUTH_PENDING_FLOWS_TABLE,
-                FORGE_EXTERNAL_AUTH_PENDING_FLOWS_MIGRATION,
-                PENDING_FLOW_COLUMNS,
-                "flow_hash",
-            ),
-            (
-                EXTERNAL_AUTH_IDENTITIES_TABLE,
-                FORGE_EXTERNAL_AUTH_IDENTITIES_MIGRATION,
-                IDENTITY_COLUMNS,
-                "identity_hash",
-            ),
+        for (table, columns) in [
+            (login_flows::TABLE, login_flows::COLUMNS),
+            (pending_flows::TABLE, pending_flows::COLUMNS),
+            (identities::TABLE, identities::COLUMNS),
         ] {
-            let missing = crate::schema_check::missing_columns(db, table, columns).await?;
-            if missing.len() == columns.len() {
-                return Err(ExternalAuthStoreError::SchemaOutdated {
-                    missing: format!("table `{table}`"),
-                    migration,
-                });
-            }
-            if let Some(column) = missing.first() {
-                return Err(ExternalAuthStoreError::SchemaOutdated {
-                    missing: format!("column `{table}.{column}`"),
-                    migration,
-                });
-            }
-            if !crate::schema_check::has_primary_key(db, table, &[key]).await? {
-                return Err(ExternalAuthStoreError::SchemaOutdated {
-                    missing: format!("primary key `{table}({key})`"),
-                    migration,
-                });
+            if let Some(gap) = crate::schema::missing(db, table, columns).await? {
+                return Err(ExternalAuthStoreError::SchemaOutdated(gap));
             }
         }
         self.schema_verified.store(true, Ordering::Release);
@@ -975,162 +862,51 @@ fn micros(time: DateTime<Utc>) -> DateTime<Utc> {
     time.trunc_subsecs(6)
 }
 
-fn utc(backend: DatabaseBackend, column: &str) -> ColumnDef {
-    let mut definition = ColumnDef::new(Alias::new(column));
-    match backend {
-        DatabaseBackend::MySql => {
-            definition.custom(Alias::new("datetime(6)"));
-        }
-        _ => {
-            definition.timestamp_with_time_zone();
-        }
-    }
-    definition
-}
-
-fn text(column: &str, len: u32) -> ColumnDef {
-    let mut definition = ColumnDef::new(Alias::new(column));
-    definition.string_len(len);
-    definition
-}
-
-/// A key column compared byte for byte (`utf8mb4_bin` on `MySQL`). Its PAD
-/// SPACE rule ignores trailing spaces, so writers reject keys with
-/// surrounding whitespace (the kernel validates account keys).
-fn key(backend: DatabaseBackend, column: &str, len: u32) -> ColumnDef {
-    let mut definition = ColumnDef::new(Alias::new(column));
-    match backend {
-        DatabaseBackend::MySql => {
-            definition.custom(Alias::new(format!(
-                "varchar({len}) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"
-            )));
-        }
-        _ => {
-            definition.string_len(len);
-        }
-    }
-    definition
-}
-
-/// Builds `aster_forge_external_auth_login_flows`.
 #[doc(hidden)]
-#[must_use]
-pub fn create_external_auth_login_flows_table(backend: DatabaseBackend) -> TableCreateStatement {
-    Table::create()
-        .table(Alias::new(EXTERNAL_AUTH_LOGIN_FLOWS_TABLE))
-        .if_not_exists()
-        .col(text("state_hash", 64).not_null().primary_key())
-        .col(text("browser_binding_hash", 64).not_null())
-        .col(key(backend, "provider_key", 191).not_null())
-        .col(text("nonce", 512).null())
-        .col(text("pkce_verifier", 512).null())
-        .col(text("redirect_uri", 2048).not_null())
-        .col(text("return_path", 2048).not_null())
-        .col(utc(backend, "created_at").not_null())
-        .col(utc(backend, "expires_at").not_null())
-        .col(utc(backend, "consumed_at").null())
-        .to_owned()
-}
+pub mod login {
+    //! `SeaORM` entity of `aster_forge_external_auth_login_flows`: Forge-internal; products
+    //! use the account-flow kernels.
 
-/// Builds the index on `aster_forge_external_auth_login_flows.expires_at`.
-#[doc(hidden)]
-#[must_use]
-pub fn create_external_auth_login_flows_expires_at_index() -> IndexCreateStatement {
-    Index::create()
-        .name(EXTERNAL_AUTH_LOGIN_FLOWS_EXPIRES_AT_INDEX)
-        .table(Alias::new(EXTERNAL_AUTH_LOGIN_FLOWS_TABLE))
-        .col(Alias::new("expires_at"))
-        .if_not_exists()
-        .to_owned()
-}
-
-/// Builds `aster_forge_external_auth_pending_flows`.
-#[doc(hidden)]
-#[must_use]
-pub fn create_external_auth_pending_flows_table(backend: DatabaseBackend) -> TableCreateStatement {
-    Table::create()
-        .table(Alias::new(EXTERNAL_AUTH_PENDING_FLOWS_TABLE))
-        .if_not_exists()
-        .col(text("flow_hash", 64).not_null().primary_key())
-        .col(text("browser_binding_hash", 64).not_null())
-        .col(key(backend, "provider_key", 191).not_null())
-        .col(text("identity_namespace", 512).not_null())
-        .col(text("subject", 512).not_null())
-        .col(text("email", 320).null())
-        .col(key(backend, "link_account", 191).null())
-        .col(text("provider_email", 320).null())
-        .col(text("display_name", 255).null())
-        .col(text("preferred_username", 255).null())
-        .col(text("return_path", 2048).not_null())
-        .col(utc(backend, "created_at").not_null())
-        .col(utc(backend, "expires_at").not_null())
-        .col(utc(backend, "consumed_at").null())
-        .to_owned()
-}
-
-/// Builds the index on `aster_forge_external_auth_pending_flows.expires_at`.
-#[doc(hidden)]
-#[must_use]
-pub fn create_external_auth_pending_flows_expires_at_index() -> IndexCreateStatement {
-    Index::create()
-        .name(EXTERNAL_AUTH_PENDING_FLOWS_EXPIRES_AT_INDEX)
-        .table(Alias::new(EXTERNAL_AUTH_PENDING_FLOWS_TABLE))
-        .col(Alias::new("expires_at"))
-        .if_not_exists()
-        .to_owned()
-}
-
-/// Builds `aster_forge_external_auth_identities`.
-#[doc(hidden)]
-#[must_use]
-pub fn create_external_auth_identities_table(backend: DatabaseBackend) -> TableCreateStatement {
-    Table::create()
-        .table(Alias::new(EXTERNAL_AUTH_IDENTITIES_TABLE))
-        .if_not_exists()
-        .col(text("identity_hash", 64).not_null().primary_key())
-        .col(key(backend, "account", 191).not_null())
-        .col(key(backend, "provider_key", 191).not_null())
-        .col(text("identity_namespace", 512).not_null())
-        .col(text("subject", 512).not_null())
-        .col(text("email_snapshot", 320).null())
-        .col(text("display_name_snapshot", 255).null())
-        .col(utc(backend, "created_at").not_null())
-        .col(utc(backend, "updated_at").not_null())
-        .col(utc(backend, "last_login_at").null())
-        .to_owned()
-}
-
-/// Builds the index on `aster_forge_external_auth_identities.account`.
-#[doc(hidden)]
-#[must_use]
-pub fn create_external_auth_identities_account_index() -> IndexCreateStatement {
-    Index::create()
-        .name(EXTERNAL_AUTH_IDENTITIES_ACCOUNT_INDEX)
-        .table(Alias::new(EXTERNAL_AUTH_IDENTITIES_TABLE))
-        .col(Alias::new("account"))
-        .if_not_exists()
-        .to_owned()
-}
-
-mod login {
     use sea_orm::entity::prelude::*;
 
+    /// One started sign-in.
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
     #[sea_orm(table_name = "aster_forge_external_auth_login_flows")]
     pub struct Model {
-        #[sea_orm(primary_key, auto_increment = false)]
+        /// SHA-256 of the state.
+        #[sea_orm(
+            primary_key,
+            auto_increment = false,
+            column_type = "String(StringLen::N(64))"
+        )]
         pub state_hash: String,
+        /// SHA-256 of the binding secret.
+        #[sea_orm(column_type = "String(StringLen::N(64))")]
         pub browser_binding_hash: String,
+        /// Provider key.
+        #[sea_orm(column_type = "String(StringLen::N(191))")]
         pub provider_key: String,
+        /// OIDC nonce.
+        #[sea_orm(column_type = "String(StringLen::N(512))", nullable)]
         pub nonce: Option<String>,
+        /// PKCE verifier.
+        #[sea_orm(column_type = "String(StringLen::N(512))", nullable)]
         pub pkce_verifier: Option<String>,
+        /// Redirect URI.
+        #[sea_orm(column_type = "String(StringLen::N(2048))")]
         pub redirect_uri: String,
+        /// Return path.
+        #[sea_orm(column_type = "String(StringLen::N(2048))")]
         pub return_path: String,
+        /// Creation time.
         pub created_at: DateTimeUtc,
+        /// Expiry.
         pub expires_at: DateTimeUtc,
+        /// Consumption time.
         pub consumed_at: Option<DateTimeUtc>,
     }
 
+    /// No relations.
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
 
@@ -1152,29 +928,63 @@ mod login {
     }
 }
 
-mod pending {
+#[doc(hidden)]
+pub mod pending {
+    //! `SeaORM` entity of `aster_forge_external_auth_pending_flows`: Forge-internal; products
+    //! use the account-flow kernels.
+
     use sea_orm::entity::prelude::*;
 
+    /// One pending flow.
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
     #[sea_orm(table_name = "aster_forge_external_auth_pending_flows")]
     pub struct Model {
-        #[sea_orm(primary_key, auto_increment = false)]
+        /// SHA-256 of the flow token.
+        #[sea_orm(
+            primary_key,
+            auto_increment = false,
+            column_type = "String(StringLen::N(64))"
+        )]
         pub flow_hash: String,
+        /// SHA-256 of the binding secret.
+        #[sea_orm(column_type = "String(StringLen::N(64))")]
         pub browser_binding_hash: String,
+        /// Provider key.
+        #[sea_orm(column_type = "String(StringLen::N(191))")]
         pub provider_key: String,
+        /// Identity namespace.
+        #[sea_orm(column_type = "String(StringLen::N(512))")]
         pub identity_namespace: String,
+        /// Identity subject.
+        #[sea_orm(column_type = "String(StringLen::N(512))")]
         pub subject: String,
+        /// Address an offer rests on.
+        #[sea_orm(column_type = "String(StringLen::N(320))", nullable)]
         pub email: Option<String>,
+        /// Account a link was offered to.
+        #[sea_orm(column_type = "String(StringLen::N(191))", nullable)]
         pub link_account: Option<String>,
+        /// Provider-verified address.
+        #[sea_orm(column_type = "String(StringLen::N(320))", nullable)]
         pub provider_email: Option<String>,
+        /// Provider display name.
+        #[sea_orm(column_type = "String(StringLen::N(255))", nullable)]
         pub display_name: Option<String>,
+        /// Provider preferred username.
+        #[sea_orm(column_type = "String(StringLen::N(255))", nullable)]
         pub preferred_username: Option<String>,
+        /// Return path.
+        #[sea_orm(column_type = "String(StringLen::N(2048))")]
         pub return_path: String,
+        /// Creation time.
         pub created_at: DateTimeUtc,
+        /// Expiry.
         pub expires_at: DateTimeUtc,
+        /// Consumption time.
         pub consumed_at: Option<DateTimeUtc>,
     }
 
+    /// No relations.
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
 
@@ -1208,25 +1018,51 @@ mod pending {
     }
 }
 
-mod identity {
+#[doc(hidden)]
+pub mod identity {
+    //! `SeaORM` entity of `aster_forge_external_auth_identities`: Forge-internal; products use
+    //! `ExternalAccountFlows` and the legacy importer.
+
     use sea_orm::entity::prelude::*;
 
+    /// One linked identity.
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
     #[sea_orm(table_name = "aster_forge_external_auth_identities")]
     pub struct Model {
-        #[sea_orm(primary_key, auto_increment = false)]
+        /// Identity hash.
+        #[sea_orm(
+            primary_key,
+            auto_increment = false,
+            column_type = "String(StringLen::N(64))"
+        )]
         pub identity_hash: String,
+        /// Account key.
+        #[sea_orm(column_type = "String(StringLen::N(191))")]
         pub account: String,
+        /// Provider key.
+        #[sea_orm(column_type = "String(StringLen::N(191))")]
         pub provider_key: String,
+        /// Identity namespace.
+        #[sea_orm(column_type = "String(StringLen::N(512))")]
         pub identity_namespace: String,
+        /// Identity subject.
+        #[sea_orm(column_type = "String(StringLen::N(512))")]
         pub subject: String,
+        /// Email snapshot.
+        #[sea_orm(column_type = "String(StringLen::N(320))", nullable)]
         pub email_snapshot: Option<String>,
+        /// Display name snapshot.
+        #[sea_orm(column_type = "String(StringLen::N(255))", nullable)]
         pub display_name_snapshot: Option<String>,
+        /// Link time.
         pub created_at: DateTimeUtc,
+        /// Update time.
         pub updated_at: DateTimeUtc,
+        /// Last sign-in.
         pub last_login_at: Option<DateTimeUtc>,
     }
 
+    /// No relations.
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
 

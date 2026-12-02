@@ -13,16 +13,16 @@ use aster_forge_db::transaction::{begin, commit, with_transaction};
 use aster_forge_db::verification::{
     CodeHashKey, CooldownDecision, CooldownKey, Lifetime, LinkSecret, VerificationCodePolicy,
     VerificationError, VerificationPurpose, VerificationRecord, VerificationStore,
-    VerificationSubject, VerificationTarget, create_verification_cooldowns_available_at_index,
-    create_verification_cooldowns_table, create_verification_tokens_expires_at_index,
-    create_verification_tokens_hash_index, create_verification_tokens_table,
+    VerificationSubject, VerificationTarget,
 };
 use aster_forge_db::{DatabaseConfig, DbError, connect};
+use aster_forge_db_migration::ForgeMigrator;
 use aster_forge_test::{
     mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
 };
 use chrono::{DateTime, TimeZone, Utc};
-use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
+use sea_orm_migration::MigratorTrait as _;
+use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 
 const RESET: VerificationPurpose = VerificationPurpose::new("password_reset");
 const CODE: VerificationPurpose = VerificationPurpose::new("login.email_code");
@@ -57,23 +57,10 @@ async fn pool(url: &str) -> DatabaseConnection {
     .expect("test database should connect")
 }
 
+/// The Forge tables, created by Forge's own migrations (the real DDL, with
+/// its byte-exact key columns on `MySQL`).
 async fn migrate(db: &DatabaseConnection) {
-    let backend = db.get_database_backend();
-    db.execute(&create_verification_tokens_table(backend))
-        .await
-        .unwrap();
-    db.execute(&create_verification_tokens_hash_index())
-        .await
-        .unwrap();
-    db.execute(&create_verification_tokens_expires_at_index())
-        .await
-        .unwrap();
-    db.execute(&create_verification_cooldowns_table(backend))
-        .await
-        .unwrap();
-    db.execute(&create_verification_cooldowns_available_at_index())
-        .await
-        .unwrap();
+    ForgeMigrator::up(db, None).await.unwrap();
 }
 
 async fn reset(db: &DatabaseConnection) {
@@ -410,17 +397,7 @@ async fn assert_subjects_compare_byte_for_byte(db: &DatabaseConnection) {
 async fn assert_identity_links_are_exclusive(db: &DatabaseConnection) {
     use aster_forge_db::external_auth::{
         AccountKey, ExternalAuthFlowStore, IdentityOwner, NewIdentity,
-        create_external_auth_identities_table, create_external_auth_login_flows_table,
-        create_external_auth_pending_flows_table,
     };
-    let backend = db.get_database_backend();
-    for statement in [
-        create_external_auth_login_flows_table(backend),
-        create_external_auth_pending_flows_table(backend),
-        create_external_auth_identities_table(backend),
-    ] {
-        db.execute(&statement).await.unwrap();
-    }
     let store = ExternalAuthFlowStore::new();
     let key = |account: &str| AccountKey::new(account).unwrap();
     let link = |account: &str, subject: &str| NewIdentity {

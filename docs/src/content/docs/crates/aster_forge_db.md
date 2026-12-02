@@ -434,7 +434,7 @@ store 负责：
 
 ## Verification Tokens 与 Cooldowns（`verification`）
 
-一次性验证 token（激活、密码重置、联系方式变更、登录邮件验证码、external-auth 邮箱验证）和请求冷却的唯一实现（#150）。表由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `verification` feature，并在 Migrator 最后一行注册一次 `forge_migrations()`（`aster_forge_verification_tokens`、`aster_forge_verification_cooldowns`）。store 在第一次操作或 `verify_schema()` 时检查表和它用到的每一列，缺失返回 `VerificationError::SchemaOutdated { missing, migration }`。
+一次性验证 token（激活、密码重置、联系方式变更、登录邮件验证码、external-auth 邮箱验证）和请求冷却的唯一实现（#150）。表由 Forge 自己的 migration 交付：产品启用 `aster_forge_db_migration` 的 `verification` feature，`run_product_migrations` 先运行 `ForgeMigrator`（`m20261202_000200_verification_tokens`、`m20261202_000201_verification_cooldowns`）。store 在第一次操作或 `verify_schema()` 时检查表和它用到的每一列，缺失返回 `VerificationError::SchemaOutdated(SchemaGap)`。
 
 ```rust
 use aster_forge_db::verification::{
@@ -496,7 +496,7 @@ apply_email_change(txn, &record.subject, record.target).await?;
 - `aster_forge_external_auth_login_flows`：主键 `state` 的 SHA-256，绑定浏览器 binding secret 的哈希；`consume_login_flow` 是先读后以 state + browser hash 为 fence 的条件 `UPDATE`，并发回调恰好一个成功（pause point `external_auth.consume_login.after_read`），恰好在 `expires_at` 失效。
 - `aster_forge_external_auth_pending_flows`：主键 flow token 的 SHA-256；`find_pending_flow` 只读，`lock_pending_flow` 在写事务里 `FOR UPDATE`；`offer_link(flow, &LinkOffer)` 把链接提供给一个账号（`LinkBasis::ConfirmedEmail` 或 `Password`），以加锁读回确认后返回 `OfferOutcome::{Offered, FlowClosed}`（与 `insert_identity` 相同）；`consume_pending_flow` 为条件 `UPDATE`，只成功一次。读回的 `PendingFlowRecord { flow, offer: Option<LinkOffer> }` 不会出现「有地址无账号」的状态。
 - `aster_forge_external_auth_identities`：主键 `IdentityHash::of(namespace, subject)`（带命名空间长度前缀，任意字符都不会碰撞），`insert_identity(&NewIdentity)` 为 `ON CONFLICT DO NOTHING`，读回后返回 `IdentityOwner::{ThisAccount, OtherAccount}`，同一身份至多链接一个账号；`NewIdentity` 没有主键字段，主键只能由 store 推导。`account` 与 `provider_key` 在 MySQL 上为 `utf8mb4_bin`。
-- 只存 `state`、binding secret、flow token 的哈希；`LoginFlowRecord` 的 `Debug` 不显示 nonce 和 PKCE verifier。`delete_expired` 清理两张流程表。表由 `aster_forge_db_migration` 的 `external-auth-flows` feature 交付；缺表或缺列时返回 `ExternalAuthStoreError::SchemaOutdated { missing, migration }`。账号键是 `AccountKey`（非空、≤191 字节、无首尾空白和控制字符，构造时校验，否则 `InvalidAccountKey`）；`StateHash`、`BrowserBinding`、`FlowHash`、`IdentityHash` 是互不相同的哈希类型（`Debug` 脱敏），不能互换传参。
+- 只存 `state`、binding secret、flow token 的哈希；`LoginFlowRecord` 的 `Debug` 不显示 nonce 和 PKCE verifier。`delete_expired` 清理两张流程表。表由 `aster_forge_db_migration` 的 `external-auth-flows` feature 交付；表由 `ForgeMigrator` 的 `m20261202_000202`–`000204` 条目创建；缺表或缺列时返回 `ExternalAuthStoreError::SchemaOutdated(SchemaGap)`。账号键是 `AccountKey`（非空、≤191 字节、无首尾空白和控制字符，构造时校验，否则 `InvalidAccountKey`）；`StateHash`、`BrowserBinding`、`FlowHash`、`IdentityHash` 是互不相同的哈希类型（`Debug` 脱敏），不能互换传参。
 
 ## Cargo 接入
 

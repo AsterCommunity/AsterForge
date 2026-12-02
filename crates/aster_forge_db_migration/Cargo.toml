@@ -36,18 +36,20 @@ mail-outbox-native-tls = ["aster_forge_db/mail-outbox-native-tls"]
 scheduled-task = ["aster_forge_db/scheduled-task"]
 system-config = ["aster_forge_db/system-config"]
 verification = ["aster_forge_db/verification"]
-external-auth-flows = ["aster_forge_db/external-auth-flows"]
+external-auth-flows = ["aster_forge_db/external-auth-flows", "dep:chrono"]
 
 [dependencies]
 # Forge-owned infrastructure tables: names, create builders and the entity the
 # Forge migrations bring products up to.
 aster_forge_db = { workspace = true, features = ["runtime-lease"] }
 sea-orm-migration.workspace = true
+chrono = { workspace = true, optional = true }
 thiserror.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
+futures.workspace = true
 aster_forge_config.workspace = true
 aster_forge_mail = { workspace = true, features = ["rustls"] }
 aster_forge_runtime.workspace = true
@@ -68,11 +70,16 @@ required-features = ["audit-log", "external-auth-flows", "mail-outbox", "schedul
 [[test]]
 name = "forge_schema"
 path = "tests/forge_schema.rs"
-required-features = ["audit-log", "mail-outbox", "scheduled-task", "system-config"]
+required-features = ["audit-log", "external-auth-flows", "mail-outbox", "scheduled-task", "system-config", "verification"]
 
 [[test]]
 name = "coordination_containers"
 path = "tests/coordination_containers.rs"
+
+[[test]]
+name = "verification_backends"
+path = "tests/verification_backends.rs"
+required-features = ["external-auth-flows", "verification"]
 
 [lints]
 workspace = true

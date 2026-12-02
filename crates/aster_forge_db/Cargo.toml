@@ -102,11 +102,6 @@ path = "tests/runtime_lease_backends.rs"
 required-features = ["database-container-tests", "runtime-lease"]
 
 [[test]]
-name = "verification_backends"
-path = "tests/verification_backends.rs"
-required-features = ["database-container-tests", "external-auth-flows", "verification"]
-
-[[test]]
 name = "transaction_backends"
 path = "tests/transaction_backends.rs"
 required-features = ["database-container-tests"]

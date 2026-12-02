@@ -54,8 +54,8 @@
 //!
 //! # Storage
 //!
-//! Two Forge-owned tables, created by
-//! `aster_forge_db_migration::forge_migrations()`:
+//! Two Forge-owned tables, created by `aster_forge_db_migration`'s
+//! `ForgeMigrator` (through `run_product_migrations`):
 //! `aster_forge_verification_tokens` (one row per purpose and subject) and
 //! `aster_forge_verification_cooldowns` (one row per purpose and subject digest; the
 //! subject itself, often an address of someone without an account, is stored
@@ -73,40 +73,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use sea_orm::sea_query::{
-    Alias, ColumnDef, Expr, ExprTrait as _, Index, IndexCreateStatement, OnConflict, Table,
-    TableCreateStatement,
-};
+use sea_orm::sea_query::{Expr, ExprTrait as _, OnConflict};
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, QueryFilter, Set, Statement,
 };
 
 use crate::DbError;
 use crate::lock::LockingSelect;
-
-/// Verification token table name.
-#[doc(hidden)]
-pub const VERIFICATION_TOKENS_TABLE: &str = "aster_forge_verification_tokens";
-/// Verification cooldown table name.
-#[doc(hidden)]
-pub const VERIFICATION_COOLDOWNS_TABLE: &str = "aster_forge_verification_cooldowns";
-/// Index on `aster_forge_verification_tokens.token_hash`, used by link lookups.
-#[doc(hidden)]
-pub const VERIFICATION_TOKENS_HASH_INDEX: &str = "idx_aster_forge_verification_tokens_token_hash";
-/// Index on `aster_forge_verification_tokens.expires_at`, used by cleanup.
-#[doc(hidden)]
-pub const VERIFICATION_TOKENS_EXPIRES_AT_INDEX: &str =
-    "idx_aster_forge_verification_tokens_expires_at";
-/// Index on `aster_forge_verification_cooldowns.available_at`, used by cleanup.
-#[doc(hidden)]
-pub const VERIFICATION_COOLDOWNS_AVAILABLE_AT_INDEX: &str =
-    "idx_aster_forge_verification_cooldowns_available_at";
-
-/// Name of the Forge migration that creates `aster_forge_verification_tokens`.
-pub const FORGE_VERIFICATION_TOKENS_MIGRATION: &str = "forge_m20261202_000300_verification_tokens";
-/// Name of the Forge migration that creates `aster_forge_verification_cooldowns`.
-pub const FORGE_VERIFICATION_COOLDOWNS_MIGRATION: &str =
-    "forge_m20261202_000301_verification_cooldowns";
+use crate::schema::{verification_cooldowns as cooldowns, verification_tokens as tokens};
 
 /// Longest purpose name, in bytes.
 pub const MAX_VERIFICATION_PURPOSE_LEN: usize = 64;
@@ -122,22 +96,6 @@ pub const MIN_VERIFICATION_CODE_DIGITS: u8 = 6;
 pub const MAX_VERIFICATION_CODE_DIGITS: u8 = 10;
 /// Most attempts a verification code may allow.
 pub const MAX_VERIFICATION_CODE_ATTEMPTS: u8 = 20;
-
-/// Columns the store reads and writes, checked by `verify_schema`.
-const TOKEN_COLUMNS: &[&str] = &[
-    "purpose",
-    "subject",
-    "kind",
-    "token_hash",
-    "target",
-    "binding",
-    "attempts_left",
-    "issue_id",
-    "issued_at",
-    "expires_at",
-    "consumed_at",
-];
-const COOLDOWN_COLUMNS: &[&str] = &["purpose", "subject_digest", "available_at", "holder"];
 
 /// Random bytes in a link secret (256 bits).
 const LINK_SECRET_BYTES: usize = 32;
@@ -690,19 +648,10 @@ pub enum VerificationError {
     /// representable time.
     #[error("invalid verification policy")]
     InvalidPolicy,
-    /// The database lacks a Forge-owned verification table.
-    #[error(
-        "verification schema is missing {missing}; register \
-         aster_forge_db_migration::forge_migrations() in the product Migrator and run \
-         migration `{migration}`"
-    )]
-    SchemaOutdated {
-        /// What is missing, such as ``table `aster_forge_verification_tokens` `` or
-        /// ``column `aster_forge_verification_tokens.binding` ``.
-        missing: String,
-        /// Name of the Forge migration that provides it.
-        migration: &'static str,
-    },
+    /// The database lacks a Forge-owned verification table or column: the
+    /// Forge migrations have not run (`aster_forge_db_migration::run_product_migrations`).
+    #[error("verification schema is missing {0}; run the Forge migrations")]
+    SchemaOutdated(crate::SchemaGap),
     /// A [`CodeHashKey`] was shorter than [`MIN_CODE_HASH_KEY_BYTES`].
     #[error("verification code hash key must be at least 32 bytes")]
     InvalidCodeHashKey,
@@ -823,45 +772,19 @@ impl VerificationStore {
     ///
     /// # Errors
     ///
-    /// Returns [`VerificationError::SchemaOutdated`] naming the missing Forge
-    /// migration, or [`VerificationError::Database`] when the catalog query
+    /// Returns [`VerificationError::SchemaOutdated`] naming the missing table
+    /// or columns, or [`VerificationError::Database`] when the catalog query
     /// fails.
     pub async fn verify_schema<C: ConnectionTrait>(&self, db: &C) -> Result<(), VerificationError> {
         if self.schema_verified.load(Ordering::Acquire) {
             return Ok(());
         }
-        for (table, migration, columns, key) in [
-            (
-                VERIFICATION_TOKENS_TABLE,
-                FORGE_VERIFICATION_TOKENS_MIGRATION,
-                TOKEN_COLUMNS,
-                &["purpose", "subject"][..],
-            ),
-            (
-                VERIFICATION_COOLDOWNS_TABLE,
-                FORGE_VERIFICATION_COOLDOWNS_MIGRATION,
-                COOLDOWN_COLUMNS,
-                &["purpose", "subject_digest"][..],
-            ),
+        for (table, columns) in [
+            (tokens::TABLE, tokens::COLUMNS),
+            (cooldowns::TABLE, cooldowns::COLUMNS),
         ] {
-            let missing = crate::schema_check::missing_columns(db, table, columns).await?;
-            if missing.len() == columns.len() {
-                return Err(VerificationError::SchemaOutdated {
-                    missing: format!("table `{table}`"),
-                    migration,
-                });
-            }
-            if let Some(column) = missing.first() {
-                return Err(VerificationError::SchemaOutdated {
-                    missing: format!("column `{table}.{column}`"),
-                    migration,
-                });
-            }
-            if !crate::schema_check::has_primary_key(db, table, key).await? {
-                return Err(VerificationError::SchemaOutdated {
-                    missing: format!("primary key `{table}({})`", key.join(", ")),
-                    migration,
-                });
+            if let Some(gap) = crate::schema::missing(db, table, columns).await? {
+                return Err(VerificationError::SchemaOutdated(gap));
             }
         }
         self.schema_verified.store(true, Ordering::Release);
@@ -1439,172 +1362,59 @@ fn is_code_shaped(code: &str) -> bool {
         && code.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-/// Builds the `aster_forge_verification_tokens` table.
 #[doc(hidden)]
-#[must_use]
-pub fn create_verification_tokens_table(backend: DatabaseBackend) -> TableCreateStatement {
-    Table::create()
-        .table(Alias::new(VERIFICATION_TOKENS_TABLE))
-        .if_not_exists()
-        .col(
-            ColumnDef::new(Alias::new("purpose"))
-                .string_len(64)
-                .not_null(),
-        )
-        .col(subject_column(backend))
-        .col(ColumnDef::new(Alias::new("kind")).string_len(8).not_null())
-        .col(
-            ColumnDef::new(Alias::new("token_hash"))
-                .string_len(64)
-                .not_null(),
-        )
-        .col(ColumnDef::new(Alias::new("target")).string_len(512).null())
-        .col(ColumnDef::new(Alias::new("binding")).string_len(512).null())
-        .col(
-            ColumnDef::new(Alias::new("attempts_left"))
-                .integer()
-                .not_null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new("issue_id"))
-                .string_len(32)
-                .not_null(),
-        )
-        .col(utc_datetime_column(backend, "issued_at").not_null())
-        .col(utc_datetime_column(backend, "expires_at").not_null())
-        .col(utc_datetime_column(backend, "consumed_at").null())
-        .primary_key(
-            Index::create()
-                .col(Alias::new("purpose"))
-                .col(Alias::new("subject")),
-        )
-        .to_owned()
-}
+pub mod token {
+    //! `SeaORM` entity of `aster_forge_verification_tokens`: Forge-internal (the
+    //! store, its tests and the schema tests); products use [`super::VerificationStore`].
 
-/// Builds the index on `aster_forge_verification_tokens.token_hash`.
-#[doc(hidden)]
-#[must_use]
-pub fn create_verification_tokens_hash_index() -> IndexCreateStatement {
-    Index::create()
-        .name(VERIFICATION_TOKENS_HASH_INDEX)
-        .table(Alias::new(VERIFICATION_TOKENS_TABLE))
-        .col(Alias::new("token_hash"))
-        .if_not_exists()
-        .to_owned()
-}
-
-/// Builds the index on `aster_forge_verification_tokens.expires_at`.
-#[doc(hidden)]
-#[must_use]
-pub fn create_verification_tokens_expires_at_index() -> IndexCreateStatement {
-    Index::create()
-        .name(VERIFICATION_TOKENS_EXPIRES_AT_INDEX)
-        .table(Alias::new(VERIFICATION_TOKENS_TABLE))
-        .col(Alias::new("expires_at"))
-        .if_not_exists()
-        .to_owned()
-}
-
-/// Builds the `aster_forge_verification_cooldowns` table.
-#[doc(hidden)]
-#[must_use]
-pub fn create_verification_cooldowns_table(backend: DatabaseBackend) -> TableCreateStatement {
-    Table::create()
-        .table(Alias::new(VERIFICATION_COOLDOWNS_TABLE))
-        .if_not_exists()
-        .col(
-            ColumnDef::new(Alias::new("purpose"))
-                .string_len(64)
-                .not_null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new("subject_digest"))
-                .string_len(64)
-                .not_null(),
-        )
-        .col(utc_datetime_column(backend, "available_at").not_null())
-        .col(
-            ColumnDef::new(Alias::new("holder"))
-                .string_len(32)
-                .not_null(),
-        )
-        .primary_key(
-            Index::create()
-                .col(Alias::new("purpose"))
-                .col(Alias::new("subject_digest")),
-        )
-        .to_owned()
-}
-
-/// Builds the index on `aster_forge_verification_cooldowns.available_at`.
-#[doc(hidden)]
-#[must_use]
-pub fn create_verification_cooldowns_available_at_index() -> IndexCreateStatement {
-    Index::create()
-        .name(VERIFICATION_COOLDOWNS_AVAILABLE_AT_INDEX)
-        .table(Alias::new(VERIFICATION_COOLDOWNS_TABLE))
-        .col(Alias::new("available_at"))
-        .if_not_exists()
-        .to_owned()
-}
-
-/// `subject` compares byte for byte on every backend. `MySQL`'s default
-/// collations ignore case and accents, which would merge `Abc` and `abc` into
-/// one token row; the binary collation keeps them apart (surrounding spaces,
-/// which its PAD SPACE rule would ignore, are rejected by
-/// [`VerificationSubject::new`]).
-fn subject_column(backend: DatabaseBackend) -> ColumnDef {
-    let mut definition = ColumnDef::new(Alias::new("subject"));
-    match backend {
-        DatabaseBackend::MySql => {
-            definition.custom(Alias::new(
-                "varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",
-            ));
-        }
-        _ => {
-            definition.string_len(191);
-        }
-    }
-    definition.not_null();
-    definition
-}
-
-fn utc_datetime_column(backend: DatabaseBackend, column: &str) -> ColumnDef {
-    let mut definition = ColumnDef::new(Alias::new(column));
-    match backend {
-        DatabaseBackend::MySql => {
-            definition.custom(Alias::new("datetime(6)"));
-        }
-        _ => {
-            definition.timestamp_with_time_zone();
-        }
-    }
-    definition
-}
-
-mod token {
     use sea_orm::entity::prelude::*;
 
     use super::{VerificationError, VerificationRecord, VerificationSubject, VerificationTarget};
 
+    /// One token row.
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
     #[sea_orm(table_name = "aster_forge_verification_tokens")]
     pub struct Model {
-        #[sea_orm(primary_key, auto_increment = false)]
+        /// Purpose.
+        #[sea_orm(
+            primary_key,
+            auto_increment = false,
+            column_type = "String(StringLen::N(64))"
+        )]
         pub purpose: String,
-        #[sea_orm(primary_key, auto_increment = false)]
+        /// Owner.
+        #[sea_orm(
+            primary_key,
+            auto_increment = false,
+            column_type = "String(StringLen::N(191))"
+        )]
         pub subject: String,
+        /// `link` or `code`.
+        #[sea_orm(column_type = "String(StringLen::N(8))")]
         pub kind: String,
+        /// Secret hash.
+        #[sea_orm(column_type = "String(StringLen::N(64))")]
         pub token_hash: String,
+        /// Confirmed target.
+        #[sea_orm(column_type = "String(StringLen::N(512))", nullable)]
         pub target: Option<String>,
+        /// Issuer-side binding.
+        #[sea_orm(column_type = "String(StringLen::N(512))", nullable)]
         pub binding: Option<String>,
+        /// Remaining attempts.
         pub attempts_left: i32,
+        /// Random issue id.
+        #[sea_orm(column_type = "String(StringLen::N(32))")]
         pub issue_id: String,
+        /// Issue time.
         pub issued_at: DateTimeUtc,
+        /// Expiry.
         pub expires_at: DateTimeUtc,
+        /// Consumption time.
         pub consumed_at: Option<DateTimeUtc>,
     }
 
+    /// No relations.
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
 
@@ -1628,20 +1438,39 @@ mod token {
     }
 }
 
-mod cooldown {
+#[doc(hidden)]
+pub mod cooldown {
+    //! `SeaORM` entity of `aster_forge_verification_cooldowns`: Forge-internal; products use
+    //! [`super::VerificationStore::try_start_cooldown`].
+
     use sea_orm::entity::prelude::*;
 
+    /// One cooldown row.
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
     #[sea_orm(table_name = "aster_forge_verification_cooldowns")]
     pub struct Model {
-        #[sea_orm(primary_key, auto_increment = false)]
+        /// Purpose.
+        #[sea_orm(
+            primary_key,
+            auto_increment = false,
+            column_type = "String(StringLen::N(64))"
+        )]
         pub purpose: String,
-        #[sea_orm(primary_key, auto_increment = false)]
+        /// SHA-256 of the cooldown key.
+        #[sea_orm(
+            primary_key,
+            auto_increment = false,
+            column_type = "String(StringLen::N(64))"
+        )]
         pub subject_digest: String,
+        /// End of the running cooldown.
         pub available_at: DateTimeUtc,
+        /// Holder of the running cooldown.
+        #[sea_orm(column_type = "String(StringLen::N(32))")]
         pub holder: String,
     }
 
+    /// No relations.
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
 

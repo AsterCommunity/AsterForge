@@ -59,6 +59,16 @@ mod m20261202_000102_mail_outbox;
 mod m20261202_000103_audit_logs;
 #[cfg(feature = "system-config")]
 mod m20261202_000104_system_config;
+#[cfg(feature = "verification")]
+mod m20261202_000200_verification_tokens;
+#[cfg(feature = "verification")]
+mod m20261202_000201_verification_cooldowns;
+#[cfg(feature = "external-auth-flows")]
+mod m20261202_000202_external_auth_login_flows;
+#[cfg(feature = "external-auth-flows")]
+mod m20261202_000203_external_auth_pending_flows;
+#[cfg(feature = "external-auth-flows")]
+mod m20261202_000204_external_auth_identities;
 
 /// History table of the Forge migrations, next to the product's `seaql_migrations`.
 pub const FORGE_MIGRATION_TABLE: &str = "aster_forge_migrations";
@@ -67,7 +77,8 @@ pub const FORGE_MIGRATION_TABLE: &str = "aster_forge_migrations";
 ///
 /// The list is grouped by table. `aster_forge_runtime_leases` is always included; every other
 /// table joins through its Cargo feature (`scheduled-task`, `mail-outbox` or
-/// `mail-outbox-native-tls`, `audit-log`, `system-config`), so a product only gets the tables it
+/// `mail-outbox-native-tls`, `audit-log`, `system-config`, `verification`,
+/// `external-auth-flows`), so a product only gets the tables it
 /// uses. Enabling a feature later adds that group's entries as pending. Disabling it after they
 /// ran is refused at startup: the history then records entries this build does not know.
 ///
@@ -102,6 +113,16 @@ pub(crate) fn forge_tables() -> Vec<ForgeTableEntry> {
         m20261202_000103_audit_logs::ENTRY,
         #[cfg(feature = "system-config")]
         m20261202_000104_system_config::ENTRY,
+        #[cfg(feature = "verification")]
+        m20261202_000200_verification_tokens::ENTRY,
+        #[cfg(feature = "verification")]
+        m20261202_000201_verification_cooldowns::ENTRY,
+        #[cfg(feature = "external-auth-flows")]
+        m20261202_000202_external_auth_login_flows::ENTRY,
+        #[cfg(feature = "external-auth-flows")]
+        m20261202_000203_external_auth_pending_flows::ENTRY,
+        #[cfg(feature = "external-auth-flows")]
+        m20261202_000204_external_auth_identities::ENTRY,
     ]
 }
 
@@ -409,6 +430,15 @@ mod tests {
         }
         if cfg!(feature = "system-config") {
             expected.push("m20261202_000104_system_config");
+        }
+        if cfg!(feature = "verification") {
+            expected.push("m20261202_000200_verification_tokens");
+            expected.push("m20261202_000201_verification_cooldowns");
+        }
+        if cfg!(feature = "external-auth-flows") {
+            expected.push("m20261202_000202_external_auth_login_flows");
+            expected.push("m20261202_000203_external_auth_pending_flows");
+            expected.push("m20261202_000204_external_auth_identities");
         }
         assert_eq!(names, expected);
         assert_eq!(

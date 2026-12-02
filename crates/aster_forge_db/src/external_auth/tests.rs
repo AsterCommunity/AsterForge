@@ -24,22 +24,37 @@ async fn bare_db() -> DatabaseConnection {
 }
 
 async fn db() -> DatabaseConnection {
+    use crate::schema::{
+        external_auth_identities as identities, external_auth_login_flows as login_flows,
+        external_auth_pending_flows as pending_flows,
+    };
     let db = bare_db().await;
-    let backend = db.get_database_backend();
-    for statement in [
-        create_external_auth_login_flows_table(backend),
-        create_external_auth_pending_flows_table(backend),
-        create_external_auth_identities_table(backend),
-    ] {
-        db.execute(&statement).await.unwrap();
-    }
-    for index in [
-        create_external_auth_login_flows_expires_at_index(),
-        create_external_auth_pending_flows_expires_at_index(),
-        create_external_auth_identities_account_index(),
-    ] {
-        db.execute(&index).await.unwrap();
-    }
+    crate::schema::create_test_table(
+        &db,
+        login::Entity,
+        &[(
+            login_flows::EXPIRES_AT_INDEX,
+            &[login_flows::EXPIRES_AT],
+            false,
+        )],
+    )
+    .await;
+    crate::schema::create_test_table(
+        &db,
+        pending::Entity,
+        &[(
+            pending_flows::EXPIRES_AT_INDEX,
+            &[pending_flows::EXPIRES_AT],
+            false,
+        )],
+    )
+    .await;
+    crate::schema::create_test_table(
+        &db,
+        identity::Entity,
+        &[(identities::ACCOUNT_INDEX, &[identities::ACCOUNT], false)],
+    )
+    .await;
     db
 }
 
@@ -104,15 +119,13 @@ async fn missing_tables_are_typed_schema_errors() {
         .unwrap_err();
     assert!(
         matches!(
-            error,
-            ExternalAuthStoreError::SchemaOutdated {
-                migration: FORGE_EXTERNAL_AUTH_LOGIN_FLOWS_MIGRATION,
-                ..
-            }
+            &error,
+            ExternalAuthStoreError::SchemaOutdated(crate::SchemaGap::Table(table))
+                if *table == crate::schema::external_auth_login_flows::TABLE
         ),
         "{error:?}"
     );
-    assert!(error.to_string().contains("forge_migrations()"));
+    assert!(error.to_string().contains("run the Forge migrations"));
 }
 
 #[test]
@@ -133,14 +146,18 @@ fn identity_hashes_separate_namespace_and_subject() {
 }
 
 #[test]
-fn key_columns_compare_byte_for_byte_on_mysql() {
-    use sea_orm::sea_query::MysqlQueryBuilder;
-    let sql =
-        create_external_auth_identities_table(DatabaseBackend::MySql).to_string(MysqlQueryBuilder);
-    assert!(
-        sql.contains("`account` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL"),
-        "{sql}"
+fn entities_use_the_schema_names() {
+    use crate::schema::{
+        external_auth_identities as identities, external_auth_login_flows as login_flows,
+        external_auth_pending_flows as pending_flows,
+    };
+    crate::schema::assert_entity_names(login::Entity, login_flows::TABLE, login_flows::COLUMNS);
+    crate::schema::assert_entity_names(
+        pending::Entity,
+        pending_flows::TABLE,
+        pending_flows::COLUMNS,
     );
+    crate::schema::assert_entity_names(identity::Entity, identities::TABLE, identities::COLUMNS);
 }
 
 #[test]
@@ -524,20 +541,19 @@ async fn cleanup_removes_flows_expired_at_or_before_now() {
     );
 }
 
-/// An existing table without a column the store writes is reported with the
-/// migration that provides it, before any write.
+/// An existing table without a column the store writes is reported by
+/// name, before any write.
 #[tokio::test]
 async fn a_table_missing_a_column_is_a_typed_schema_error() {
+    use crate::schema::external_auth_pending_flows as pending_flows;
     let db = bare_db().await;
-    let backend = db.get_database_backend();
-    db.execute(&create_external_auth_login_flows_table(backend))
-        .await
-        .unwrap();
-    db.execute(&create_external_auth_identities_table(backend))
-        .await
-        .unwrap();
+    crate::schema::create_test_table(&db, login::Entity, &[]).await;
+    crate::schema::create_test_table(&db, identity::Entity, &[]).await;
     db.execute_unprepared(
-        "CREATE TABLE aster_forge_external_auth_pending_flows (flow_hash TEXT PRIMARY KEY, expires_at TEXT)",
+        "CREATE TABLE aster_forge_external_auth_pending_flows (flow_hash TEXT PRIMARY KEY, \
+         browser_binding_hash TEXT, provider_key TEXT, identity_namespace TEXT, subject TEXT, \
+         email TEXT, link_account TEXT, display_name TEXT, preferred_username TEXT, \
+         return_path TEXT, created_at TEXT, expires_at TEXT, consumed_at TEXT)",
     )
     .await
     .unwrap();
@@ -548,9 +564,8 @@ async fn a_table_missing_a_column_is_a_typed_schema_error() {
     assert!(
         matches!(
             &error,
-            ExternalAuthStoreError::SchemaOutdated { missing, migration }
-                if missing == "column `aster_forge_external_auth_pending_flows.browser_binding_hash`"
-                    && *migration == FORGE_EXTERNAL_AUTH_PENDING_FLOWS_MIGRATION
+            ExternalAuthStoreError::SchemaOutdated(crate::SchemaGap::Columns { table, columns })
+                if *table == pending_flows::TABLE && *columns == [pending_flows::PROVIDER_EMAIL]
         ),
         "{error:?}"
     );
@@ -574,37 +589,6 @@ fn hashed_keys_hide_their_values_in_debug() {
     ] {
         assert!(debug.ends_with("(..)"), "{debug}");
     }
-}
-
-#[tokio::test]
-async fn a_table_without_its_primary_key_is_a_typed_schema_error() {
-    let db = bare_db().await;
-    let backend = db.get_database_backend();
-    db.execute(&create_external_auth_login_flows_table(backend))
-        .await
-        .unwrap();
-    db.execute(&create_external_auth_pending_flows_table(backend))
-        .await
-        .unwrap();
-    db.execute_unprepared(
-        "CREATE TABLE aster_forge_external_auth_identities (identity_hash TEXT, account TEXT, \
-         provider_key TEXT, identity_namespace TEXT, subject TEXT, email_snapshot TEXT, \
-         display_name_snapshot TEXT, created_at TEXT, updated_at TEXT, last_login_at TEXT)",
-    )
-    .await
-    .unwrap();
-    let error = ExternalAuthFlowStore::new()
-        .verify_schema(&db)
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(
-            &error,
-            ExternalAuthStoreError::SchemaOutdated { missing, .. }
-                if missing == "primary key `aster_forge_external_auth_identities(identity_hash)`"
-        ),
-        "{error:?}"
-    );
 }
 
 #[test]

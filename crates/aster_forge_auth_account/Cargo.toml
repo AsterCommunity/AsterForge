@@ -41,6 +41,8 @@ tracing.workspace = true
 aster_forge_cache = { workspace = true, features = ["memory"] }
 aster_forge_crypto = { workspace = true, features = ["password", "sha256"] }
 aster_forge_db = { workspace = true, features = ["rustls", "external-auth-flows", "verification", "test-support"] }
+aster_forge_db_migration = { path = "../aster_forge_db_migration", features = ["external-auth-flows", "verification"] }
+sea-orm-migration.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]

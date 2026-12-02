@@ -96,23 +96,27 @@ async fn bare_db() -> DatabaseConnection {
     .unwrap()
 }
 
-async fn create_schema<C: ConnectionTrait>(db: &C) {
-    let backend = db.get_database_backend();
-    db.execute(&create_verification_tokens_table(backend))
-        .await
-        .unwrap();
-    db.execute(&create_verification_tokens_hash_index())
-        .await
-        .unwrap();
-    db.execute(&create_verification_tokens_expires_at_index())
-        .await
-        .unwrap();
-    db.execute(&create_verification_cooldowns_table(backend))
-        .await
-        .unwrap();
-    db.execute(&create_verification_cooldowns_available_at_index())
-        .await
-        .unwrap();
+async fn create_schema(db: &DatabaseConnection) {
+    use crate::schema::{verification_cooldowns as cooldowns, verification_tokens as tokens};
+    crate::schema::create_test_table(
+        db,
+        token::Entity,
+        &[
+            (tokens::TOKEN_HASH_INDEX, &[tokens::TOKEN_HASH], false),
+            (tokens::EXPIRES_AT_INDEX, &[tokens::EXPIRES_AT], false),
+        ],
+    )
+    .await;
+    crate::schema::create_test_table(
+        db,
+        cooldown::Entity,
+        &[(
+            cooldowns::AVAILABLE_AT_INDEX,
+            &[cooldowns::AVAILABLE_AT],
+            false,
+        )],
+    )
+    .await;
 }
 
 async fn db() -> DatabaseConnection {
@@ -300,6 +304,7 @@ fn retry_after_rounds_up_and_is_never_zero() {
 
 #[tokio::test]
 async fn a_missing_table_is_a_typed_schema_error_until_the_migration_runs() {
+    use crate::schema::{verification_cooldowns as cooldowns, verification_tokens as tokens};
     let db = bare_db().await;
     let store = VerificationStore::new(test_code_key());
     let error = store
@@ -308,24 +313,16 @@ async fn a_missing_table_is_a_typed_schema_error_until_the_migration_runs() {
         .unwrap_err();
     assert!(error.is_schema_outdated());
     assert!(
-        error
-            .to_string()
-            .contains(FORGE_VERIFICATION_TOKENS_MIGRATION)
+        matches!(&error, VerificationError::SchemaOutdated(crate::SchemaGap::Table(table)) if *table == tokens::TABLE),
+        "{error:?}"
     );
-    db.execute(&create_verification_tokens_table(db.get_database_backend()))
-        .await
-        .unwrap();
+    crate::schema::create_test_table(&db, token::Entity, &[]).await;
     let error = store.verify_schema(&db).await.unwrap_err();
     assert!(
-        error
-            .to_string()
-            .contains(FORGE_VERIFICATION_COOLDOWNS_MIGRATION)
+        matches!(&error, VerificationError::SchemaOutdated(crate::SchemaGap::Table(table)) if *table == cooldowns::TABLE),
+        "{error:?}"
     );
-    db.execute(&create_verification_cooldowns_table(
-        db.get_database_backend(),
-    ))
-    .await
-    .unwrap();
+    crate::schema::create_test_table(&db, cooldown::Entity, &[]).await;
     store.verify_schema(&db).await.unwrap();
     // Remembered for clones.
     assert!(
@@ -579,14 +576,10 @@ async fn a_new_token_supersedes_the_previous_one_of_the_same_purpose_and_subject
 }
 
 #[test]
-fn subjects_compare_byte_for_byte_on_mysql() {
-    use sea_orm::sea_query::MysqlQueryBuilder;
-    let mysql =
-        create_verification_tokens_table(DatabaseBackend::MySql).to_string(MysqlQueryBuilder);
-    assert!(
-        mysql.contains("`subject` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL"),
-        "{mysql}"
-    );
+fn entities_use_the_schema_names() {
+    use crate::schema::{verification_cooldowns as cooldowns, verification_tokens as tokens};
+    crate::schema::assert_entity_names(token::Entity, tokens::TABLE, tokens::COLUMNS);
+    crate::schema::assert_entity_names(cooldown::Entity, cooldowns::TABLE, cooldowns::COLUMNS);
 }
 
 #[tokio::test]
@@ -1342,6 +1335,7 @@ async fn bindings_are_stored_with_the_target() {
 
 #[tokio::test]
 async fn a_table_missing_a_column_is_a_typed_schema_error() {
+    use crate::schema::verification_tokens as tokens;
     let db = bare_db().await;
     db.execute_unprepared(
         "CREATE TABLE aster_forge_verification_tokens (purpose TEXT, subject TEXT, kind TEXT, \
@@ -1350,11 +1344,7 @@ async fn a_table_missing_a_column_is_a_typed_schema_error() {
     )
     .await
     .unwrap();
-    db.execute(&create_verification_cooldowns_table(
-        db.get_database_backend(),
-    ))
-    .await
-    .unwrap();
+    crate::schema::create_test_table(&db, cooldown::Entity, &[]).await;
     let error = VerificationStore::new(test_code_key())
         .verify_schema(&db)
         .await
@@ -1362,9 +1352,8 @@ async fn a_table_missing_a_column_is_a_typed_schema_error() {
     assert!(
         matches!(
             &error,
-            VerificationError::SchemaOutdated { missing, migration }
-                if missing == "column `aster_forge_verification_tokens.binding`"
-                    && *migration == FORGE_VERIFICATION_TOKENS_MIGRATION
+            VerificationError::SchemaOutdated(crate::SchemaGap::Columns { table, columns })
+                if *table == tokens::TABLE && *columns == [tokens::BINDING, tokens::ISSUE_ID]
         ),
         "{error:?}"
     );
@@ -1457,35 +1446,24 @@ async fn a_miss_against_a_replaced_code_does_not_charge_the_new_one() {
     );
 }
 
-/// A table with every column but without the `(purpose, subject)` key the
-/// upsert relies on is reported at the schema check, not at the first issue.
-#[tokio::test]
-async fn a_table_without_its_primary_key_is_a_typed_schema_error() {
-    let db = bare_db().await;
-    db.execute_unprepared(
-        "CREATE TABLE aster_forge_verification_tokens (purpose TEXT, subject TEXT, kind TEXT, \
-         token_hash TEXT, target TEXT, binding TEXT, attempts_left INTEGER, issue_id TEXT, \
-         issued_at TEXT, expires_at TEXT, consumed_at TEXT)",
-    )
-    .await
-    .unwrap();
-    db.execute(&create_verification_cooldowns_table(
-        db.get_database_backend(),
-    ))
-    .await
-    .unwrap();
-    let error = VerificationStore::new(test_code_key())
-        .verify_schema(&db)
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(
-            &error,
-            VerificationError::SchemaOutdated { missing, .. }
-                if missing == "primary key `aster_forge_verification_tokens(purpose, subject)`"
-        ),
-        "{error:?}"
-    );
+/// The cooldown statements name the table from `schema`, the one source.
+#[test]
+fn the_cooldown_statement_uses_the_schema_name() {
+    use crate::schema::verification_cooldowns as cooldowns;
+    for backend in [
+        DatabaseBackend::Sqlite,
+        DatabaseBackend::Postgres,
+        DatabaseBackend::MySql,
+    ] {
+        let statement = cooldown_upsert(backend, RESET, "digest", t0(), "holder", t0());
+        assert!(
+            statement
+                .sql
+                .contains(&format!("INSERT INTO {} ", cooldowns::TABLE)),
+            "{}",
+            statement.sql
+        );
+    }
 }
 
 #[tokio::test]

@@ -28,7 +28,7 @@ title: "aster_forge_auth_account"
 
 ## External sign-in（#148）
 
-`ExternalAccountFlows` 是 provider 驱动之上的账号流程内核。provider I/O（授权 URL、code 交换、profile）由产品通过 `aster_forge_external_auth` 的驱动完成，内核消费驱动类型（`ExternalAuthAuthorizationStart`、`ExternalAuthCallback`、`ExternalAuthProfile`），自身不做 HTTP，因而可确定性测试。流程与身份表由 `aster_forge_db` 的 `external-auth-flows` 交付（`forge_migrations()`：`aster_forge_external_auth_login_flows`、`aster_forge_external_auth_pending_flows`、`aster_forge_external_auth_identities`）。
+`ExternalAccountFlows` 是 provider 驱动之上的账号流程内核。provider I/O（授权 URL、code 交换、profile）由产品通过 `aster_forge_external_auth` 的驱动完成，内核消费驱动类型（`ExternalAuthAuthorizationStart`、`ExternalAuthCallback`、`ExternalAuthProfile`），自身不做 HTTP，因而可确定性测试。流程与身份表由 `aster_forge_db_migration` 的 `external-auth-flows` 交付（Forge 自己的 migration：`aster_forge_external_auth_login_flows`、`aster_forge_external_auth_pending_flows`、`aster_forge_external_auth_identities`）。
 
 ```rust
 // 开始：驱动生成 state/nonce/PKCE，内核记录一次性、绑定浏览器的流程。
@@ -85,7 +85,7 @@ aster_forge_auth_account = { git = "https://github.com/AsterCommunity/AsterForge
 # aster_forge_auth_account = { git = "...", default-features = false, features = ["rust-crypto"] }
 ```
 
-`aws-lc-rs`（默认）与 `rust-crypto` 转发给 `aster_forge_auth`，必须恰好选一个。数据库 TLS 后端由产品在 `aster_forge_db` 上选择。表由 `aster_forge_db_migration` 交付：启用它的 `verification`（联系人验证与恢复）和 `external-auth-flows`（external sign-in）feature，并注册 `forge_migrations()`；启动时用 `run_product_migrations` / `verify_forge_migrations_applied` 确认已应用。
+`aws-lc-rs`（默认）与 `rust-crypto` 转发给 `aster_forge_auth`，必须恰好选一个。数据库 TLS 后端由产品在 `aster_forge_db` 上选择。表由 `aster_forge_db_migration` 交付：启用它的 `verification`（联系人验证与恢复）和 `external-auth-flows`（external sign-in）feature，启动时调用 `run_product_migrations`（先运行 Forge 自己的 migration，再运行产品的）。旧的产品表用 `legacy::LegacyIdentityImport`（外部身份）和 `legacy::LegacyDiscard`（流程与 token）迁移。
 
 ## 最小接入示例
 

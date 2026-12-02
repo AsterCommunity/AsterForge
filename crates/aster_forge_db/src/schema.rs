@@ -247,6 +247,210 @@ pub mod system_config {
     ];
 }
 
+/// `aster_forge_verification_tokens`.
+#[cfg(feature = "verification")]
+pub mod verification_tokens {
+    /// Verification token table name.
+    pub const TABLE: &str = "aster_forge_verification_tokens";
+    /// Purpose column.
+    pub const PURPOSE: &str = "purpose";
+    /// Owner (subject) column.
+    pub const SUBJECT: &str = "subject";
+    /// Link or code column.
+    pub const KIND: &str = "kind";
+    /// Secret hash column.
+    pub const TOKEN_HASH: &str = "token_hash";
+    /// Confirmed target column.
+    pub const TARGET: &str = "target";
+    /// Issuer-side binding column.
+    pub const BINDING: &str = "binding";
+    /// Remaining code attempts column.
+    pub const ATTEMPTS_LEFT: &str = "attempts_left";
+    /// Random issue id column (the consumption fence).
+    pub const ISSUE_ID: &str = "issue_id";
+    /// Issue timestamp column.
+    pub const ISSUED_AT: &str = "issued_at";
+    /// Expiry timestamp column.
+    pub const EXPIRES_AT: &str = "expires_at";
+    /// Consumption timestamp column.
+    pub const CONSUMED_AT: &str = "consumed_at";
+    /// Index name for link lookups by hash.
+    pub const TOKEN_HASH_INDEX: &str = "idx_aster_forge_verification_tokens_token_hash";
+    /// Index name for cleanup scans.
+    pub const EXPIRES_AT_INDEX: &str = "idx_aster_forge_verification_tokens_expires_at";
+    /// Every column, in table order.
+    pub const COLUMNS: &[&str] = &[
+        PURPOSE,
+        SUBJECT,
+        KIND,
+        TOKEN_HASH,
+        TARGET,
+        BINDING,
+        ATTEMPTS_LEFT,
+        ISSUE_ID,
+        ISSUED_AT,
+        EXPIRES_AT,
+        CONSUMED_AT,
+    ];
+}
+
+/// `aster_forge_verification_cooldowns`.
+#[cfg(feature = "verification")]
+pub mod verification_cooldowns {
+    /// Verification cooldown table name.
+    pub const TABLE: &str = "aster_forge_verification_cooldowns";
+    /// Purpose column.
+    pub const PURPOSE: &str = "purpose";
+    /// SHA-256 of the cooldown key column.
+    pub const SUBJECT_DIGEST: &str = "subject_digest";
+    /// End of the running cooldown column.
+    pub const AVAILABLE_AT: &str = "available_at";
+    /// Random holder of the running cooldown column.
+    pub const HOLDER: &str = "holder";
+    /// Index name for cleanup scans.
+    pub const AVAILABLE_AT_INDEX: &str = "idx_aster_forge_verification_cooldowns_available_at";
+    /// Every column, in table order.
+    pub const COLUMNS: &[&str] = &[PURPOSE, SUBJECT_DIGEST, AVAILABLE_AT, HOLDER];
+}
+
+/// `aster_forge_external_auth_login_flows`.
+#[cfg(feature = "external-auth-flows")]
+pub mod external_auth_login_flows {
+    /// Login flow table name.
+    pub const TABLE: &str = "aster_forge_external_auth_login_flows";
+    /// SHA-256 of the OAuth `state` column.
+    pub const STATE_HASH: &str = "state_hash";
+    /// SHA-256 of the browser binding secret column.
+    pub const BROWSER_BINDING_HASH: &str = "browser_binding_hash";
+    /// Provider key column.
+    pub const PROVIDER_KEY: &str = "provider_key";
+    /// OIDC nonce column.
+    pub const NONCE: &str = "nonce";
+    /// PKCE verifier column.
+    pub const PKCE_VERIFIER: &str = "pkce_verifier";
+    /// Redirect URI column.
+    pub const REDIRECT_URI: &str = "redirect_uri";
+    /// In-app return path column.
+    pub const RETURN_PATH: &str = "return_path";
+    /// Creation timestamp column.
+    pub const CREATED_AT: &str = "created_at";
+    /// Expiry timestamp column.
+    pub const EXPIRES_AT: &str = "expires_at";
+    /// Consumption timestamp column.
+    pub const CONSUMED_AT: &str = "consumed_at";
+    /// Index name for cleanup scans.
+    pub const EXPIRES_AT_INDEX: &str = "idx_aster_forge_external_auth_login_flows_expires_at";
+    /// Every column, in table order.
+    pub const COLUMNS: &[&str] = &[
+        STATE_HASH,
+        BROWSER_BINDING_HASH,
+        PROVIDER_KEY,
+        NONCE,
+        PKCE_VERIFIER,
+        REDIRECT_URI,
+        RETURN_PATH,
+        CREATED_AT,
+        EXPIRES_AT,
+        CONSUMED_AT,
+    ];
+}
+
+/// `aster_forge_external_auth_pending_flows`.
+#[cfg(feature = "external-auth-flows")]
+pub mod external_auth_pending_flows {
+    /// Pending flow table name.
+    pub const TABLE: &str = "aster_forge_external_auth_pending_flows";
+    /// SHA-256 of the flow token column.
+    pub const FLOW_HASH: &str = "flow_hash";
+    /// SHA-256 of the browser binding secret column.
+    pub const BROWSER_BINDING_HASH: &str = "browser_binding_hash";
+    /// Provider key column.
+    pub const PROVIDER_KEY: &str = "provider_key";
+    /// Identity namespace column.
+    pub const IDENTITY_NAMESPACE: &str = "identity_namespace";
+    /// Identity subject column.
+    pub const SUBJECT: &str = "subject";
+    /// Confirmed address an offer rests on column.
+    pub const EMAIL: &str = "email";
+    /// Account a link was offered to column.
+    pub const LINK_ACCOUNT: &str = "link_account";
+    /// Provider-verified address column.
+    pub const PROVIDER_EMAIL: &str = "provider_email";
+    /// Provider display name column.
+    pub const DISPLAY_NAME: &str = "display_name";
+    /// Provider preferred username column.
+    pub const PREFERRED_USERNAME: &str = "preferred_username";
+    /// In-app return path column.
+    pub const RETURN_PATH: &str = "return_path";
+    /// Creation timestamp column.
+    pub const CREATED_AT: &str = "created_at";
+    /// Expiry timestamp column.
+    pub const EXPIRES_AT: &str = "expires_at";
+    /// Consumption timestamp column.
+    pub const CONSUMED_AT: &str = "consumed_at";
+    /// Index name for cleanup scans.
+    pub const EXPIRES_AT_INDEX: &str = "idx_aster_forge_external_auth_pending_flows_expires_at";
+    /// Every column, in table order.
+    pub const COLUMNS: &[&str] = &[
+        FLOW_HASH,
+        BROWSER_BINDING_HASH,
+        PROVIDER_KEY,
+        IDENTITY_NAMESPACE,
+        SUBJECT,
+        EMAIL,
+        LINK_ACCOUNT,
+        PROVIDER_EMAIL,
+        DISPLAY_NAME,
+        PREFERRED_USERNAME,
+        RETURN_PATH,
+        CREATED_AT,
+        EXPIRES_AT,
+        CONSUMED_AT,
+    ];
+}
+
+/// `aster_forge_external_auth_identities`.
+#[cfg(feature = "external-auth-flows")]
+pub mod external_auth_identities {
+    /// Linked identity table name.
+    pub const TABLE: &str = "aster_forge_external_auth_identities";
+    /// Identity hash (primary key) column.
+    pub const IDENTITY_HASH: &str = "identity_hash";
+    /// Linked account key column.
+    pub const ACCOUNT: &str = "account";
+    /// Provider key column.
+    pub const PROVIDER_KEY: &str = "provider_key";
+    /// Identity namespace column.
+    pub const IDENTITY_NAMESPACE: &str = "identity_namespace";
+    /// Identity subject column.
+    pub const SUBJECT: &str = "subject";
+    /// Provider email at the last sign-in column.
+    pub const EMAIL_SNAPSHOT: &str = "email_snapshot";
+    /// Provider display name at the last sign-in column.
+    pub const DISPLAY_NAME_SNAPSHOT: &str = "display_name_snapshot";
+    /// Link creation timestamp column.
+    pub const CREATED_AT: &str = "created_at";
+    /// Row update timestamp column.
+    pub const UPDATED_AT: &str = "updated_at";
+    /// Last sign-in timestamp column.
+    pub const LAST_LOGIN_AT: &str = "last_login_at";
+    /// Index name for per-account listings.
+    pub const ACCOUNT_INDEX: &str = "idx_aster_forge_external_auth_identities_account";
+    /// Every column, in table order.
+    pub const COLUMNS: &[&str] = &[
+        IDENTITY_HASH,
+        ACCOUNT,
+        PROVIDER_KEY,
+        IDENTITY_NAMESPACE,
+        SUBJECT,
+        EMAIL_SNAPSHOT,
+        DISPLAY_NAME_SNAPSHOT,
+        CREATED_AT,
+        UPDATED_AT,
+        LAST_LOGIN_AT,
+    ];
+}
+
 /// What part of a Forge-owned table's schema is missing, by name (from this module). A store
 /// that checks its schema reports this; the migration entry that would provide it is known only
 /// to `aster_forge_db_migration`.
@@ -281,7 +485,11 @@ impl std::fmt::Display for SchemaGap {
 /// # Errors
 ///
 /// Returns the catalog query's error.
-#[cfg(feature = "runtime-lease")]
+#[cfg(any(
+    feature = "runtime-lease",
+    feature = "verification",
+    feature = "external-auth-flows"
+))]
 pub(crate) async fn missing<C: sea_orm::ConnectionTrait>(
     db: &C,
     table: &'static str,
@@ -334,7 +542,11 @@ pub(crate) async fn missing<C: sea_orm::ConnectionTrait>(
 }
 
 /// Whether `table` resolves, independently of its columns (a table can have none).
-#[cfg(feature = "runtime-lease")]
+#[cfg(any(
+    feature = "runtime-lease",
+    feature = "verification",
+    feature = "external-auth-flows"
+))]
 async fn table_exists<C: sea_orm::ConnectionTrait>(
     db: &C,
     backend: sea_orm::DatabaseBackend,
@@ -374,6 +586,8 @@ async fn table_exists<C: sea_orm::ConnectionTrait>(
         feature = "mail-outbox-native-tls",
         feature = "scheduled-task",
         feature = "system-config",
+        feature = "verification",
+        feature = "external-auth-flows",
     )
 ))]
 pub(crate) async fn create_test_table<E>(
@@ -413,6 +627,8 @@ pub(crate) async fn create_test_table<E>(
         feature = "runtime-lease",
         feature = "scheduled-task",
         feature = "system-config",
+        feature = "verification",
+        feature = "external-auth-flows",
     )
 ))]
 pub(crate) fn assert_entity_names<E>(entity: E, table: &str, columns: &[&str])

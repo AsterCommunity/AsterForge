@@ -119,6 +119,15 @@ pub enum LegacyImportError {
         /// Rows not found in the target.
         missing: u64,
     },
+    /// Legacy rows point at a provider (or another referenced row) that does not exist, so
+    /// they cannot be mapped; nothing was changed.
+    #[error("{rows} rows of {legacy_table} reference a provider that does not exist")]
+    UnmappedProviders {
+        /// The legacy table.
+        legacy_table: String,
+        /// How many rows cannot be mapped.
+        rows: u64,
+    },
     /// A statement failed.
     #[error(transparent)]
     Database(#[from] DbErr),
@@ -641,7 +650,7 @@ async fn execute<C: ConnectionTrait>(
 }
 
 /// The column names of `table` in the connection's current schema or database.
-async fn table_columns<C: ConnectionTrait>(
+pub(super) async fn table_columns<C: ConnectionTrait>(
     db: &C,
     backend: DatabaseBackend,
     table: &str,
@@ -683,7 +692,7 @@ fn equal(backend: DatabaseBackend, column: &str, null_safe: bool) -> String {
     }
 }
 
-fn quote(backend: DatabaseBackend, identifier: &str) -> String {
+pub(super) fn quote(backend: DatabaseBackend, identifier: &str) -> String {
     match backend {
         DatabaseBackend::MySql => format!("`{}`", identifier.replace('`', "``")),
         _ => format!("\"{}\"", identifier.replace('"', "\"\"")),

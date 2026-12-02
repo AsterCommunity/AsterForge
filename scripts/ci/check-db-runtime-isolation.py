@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 
-FEATURES = ["runtime-lease", "scheduled-task", "mail-outbox", "audit-log", "system-config"]
+FEATURES = ["runtime-lease", "scheduled-task", "mail-outbox", "audit-log", "system-config", "verification", "external-auth-flows"]
 FORBIDDEN = ["aster_forge_db_migration", "sea-orm-migration"]
 BACKEND = "rustls"
 

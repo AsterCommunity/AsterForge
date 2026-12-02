@@ -14,6 +14,15 @@ own migrations. Its entries (see the crate docs for the table shapes):
   `aster_forge_mail_outbox`.
 - `m20261202_000103_audit_logs` (`audit-log`) — `aster_forge_audit_logs`.
 - `m20261202_000104_system_config` (`system-config`) — `aster_forge_system_config`.
+- `m20261202_000200_verification_tokens`, `m20261202_000201_verification_cooldowns`
+  (`verification`; #150) — `aster_forge_verification_tokens`,
+  `aster_forge_verification_cooldowns`.
+- `m20261202_000202_external_auth_login_flows`,
+  `m20261202_000203_external_auth_pending_flows`,
+  `m20261202_000204_external_auth_identities` (`external-auth-flows`; #148) —
+  `aster_forge_external_auth_*`. Products import their linked identities with
+  `legacy::LegacyIdentityImport` and discard their flows and tokens with
+  `legacy::LegacyDiscard`.
 
 Products adopting it add one import migration per legacy table (see
 **Forge-owned tables in their own history**). The adoption release needs a hard
@@ -161,7 +170,7 @@ cutover: stop old instances before the new one migrates. (#139)
   separately. `aster_forge_db`'s new `external-auth-flows` feature
   owns the three tables (`aster_forge_external_auth_login_flows`,
   `aster_forge_external_auth_pending_flows`, `aster_forge_external_auth_identities`), delivered
-  through `forge_migrations()` (`forge_m20261202_000302`–`000304`).
+  by the Forge migrations (`m20261202_000202`–`000204`).
 - **Account flow kernels (new crate `aster_forge_auth_account`)** —
   contact verification and account recovery on top of `VerificationStore`
   and the auth primitives (#153). `AccountFlows` implements registration
@@ -242,9 +251,9 @@ cutover: stop old instances before the new one migrates. (#139)
   hashed), decided by one upsert plus a holder read-back so concurrent starts
   allow exactly one and never deadlock on MySQL. Everything runs on the
   caller's connection, inside its transaction. The tables ship through
-  `forge_migrations()` (`forge_m20261202_000300_verification_tokens`,
-  `forge_m20261202_000301_verification_cooldowns`); the store checks them and
-  fails with `VerificationError::SchemaOutdated`. (#150)
+  the Forge migrations (`m20261202_000200_verification_tokens`,
+  `m20261202_000201_verification_cooldowns`); the store checks them and fails
+  with `VerificationError::SchemaOutdated(SchemaGap)`. (#150)
 - **Structured system config errors (breaking)** — `system_config` store
   failures that products map to API errors are now `DbError::SystemConfig`
   carrying a `SystemConfigError` (`KeyNotFound`, `SystemKeyDeletionForbidden`,

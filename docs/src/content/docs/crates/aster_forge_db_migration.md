@@ -87,6 +87,8 @@ run_product_migrations::<Migrator>(&db, &MigrationLockOptions::new("aster_produc
 | `mail-outbox` / `mail-outbox-native-tls` | `aster_forge_mail_outbox`（与 `aster_forge_db` 相同的 TLS 选择） |
 | `audit-log` | `aster_forge_audit_logs` |
 | `system-config` | `aster_forge_system_config` |
+| `verification` | `aster_forge_verification_tokens`、`aster_forge_verification_cooldowns` |
+| `external-auth-flows` | `aster_forge_external_auth_login_flows`、`aster_forge_external_auth_pending_flows`、`aster_forge_external_auth_identities` |
 
 ### 当前列表
 
@@ -99,6 +101,11 @@ run_product_migrations::<Migrator>(&db, &MigrationLockOptions::new("aster_produc
 | `m20261202_000102_mail_outbox` | `mail-outbox` | `aster_forge_mail_outbox`；`idx_aster_forge_mail_outbox_due`、`_processing`、`_sent_at` |
 | `m20261202_000103_audit_logs` | `audit-log` | `aster_forge_audit_logs`；`idx_aster_forge_audit_logs_created_at`、`_action`、`_user_id`、`_action_created_user`、`_created_id`、`_user_created_id`、`_action_created_id`、`_entity_type_created_id` |
 | `m20261202_000104_system_config` | `system-config` | `aster_forge_system_config`；`idx_aster_forge_system_config_key_unique`（唯一） |
+| `m20261202_000200_verification_tokens` | `verification` | `aster_forge_verification_tokens`（主键 `(purpose, subject)`，`subject` 按字节比较）；`idx_aster_forge_verification_tokens_token_hash`、`_expires_at` |
+| `m20261202_000201_verification_cooldowns` | `verification` | `aster_forge_verification_cooldowns`（主键 `(purpose, subject_digest)`）；`idx_aster_forge_verification_cooldowns_available_at` |
+| `m20261202_000202_external_auth_login_flows` | `external-auth-flows` | `aster_forge_external_auth_login_flows`；`idx_aster_forge_external_auth_login_flows_expires_at` |
+| `m20261202_000203_external_auth_pending_flows` | `external-auth-flows` | `aster_forge_external_auth_pending_flows`；`idx_aster_forge_external_auth_pending_flows_expires_at` |
+| `m20261202_000204_external_auth_identities` | `external-auth-flows` | `aster_forge_external_auth_identities`（主键为 namespace + subject 的哈希，`account`、`provider_key` 按字节比较）；`idx_aster_forge_external_auth_identities_account` |
 
 条目规则：
 
@@ -136,6 +143,8 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
    - 在复制和删除之间中断后重跑，发现行都已存在，只删表（`Imported { inserted: 0, already_present }`）。
 
 全新安装时，旧 migration 建出空表，导入什么也不搬，直接删掉它们。短期状态（租约、登录流程、待用 token）不导入：用 `discard(manager)` 只删除旧表。`runtime_leases` 推荐 discard。错误可直接 `?` 成 `DbErr`。
+
+**账号流程的表**（`external-auth-flows`）：外部身份由 `legacy::LegacyIdentityImport::new().run(manager)` 导入。Forge 的主键是 namespace + subject 的哈希，在 Rust 里计算（SQLite 没有 SHA-256），所以它分批读取旧行，而不是服务端 `INSERT … SELECT`；契约与 `LegacyImport::run` 相同：先检查（目标表存在、旧表列完全符合、每行的 provider 都存在：`UnmappedProviders`；身份没有链接到别的账号：`Conflicts`），一个事务里插入尚未导入的身份并逐行核对账号，最后删除旧表；provider 表是产品自己的，保留。Drive 与 Yggdrasil 的旧身份行自带 `identity_namespace`、`subject`，provider 的 key 通过 `provider_id` 连到 `external_auth_providers`，不需要任何运行时配置。登录流程、待处理验证与验证 token 不导入：`LegacyDiscard::{external_auth_login_flows, external_auth_pending_flows, contact_verification_tokens}().discard(manager)`。
 
 采用版本需要硬切换：旧实例读写旧表，新实例迁移之前必须全部停止。
 
@@ -234,9 +243,9 @@ manager
 
 `canonicalize_username_column(db, table, column)` 把已有的用户名列原地迁移为 `aster_forge_validation::username::Username` 的小写规范形式，按唯一安全的顺序：
 
-1. 检查列能否改为按字节比较（SQLite 的 `NOCASE`/`RTRIM`、PostgreSQL 的非确定性 collation、带默认值的 MySQL 列返回 `Unsupported`，需要手工处理），然后找出小写后冲突的用户名；有冲突时返回 `UsernameMigrationError::Collisions`，列出每组的全部写法，**任何修改之前**失败，绝不自动改名。
-2. 在一个事务里 `UPDATE ... SET username = LOWER(username)`，三种后端都可回滚。
-3. 最后，只在 MySQL 上（唯一非事务的一步）把列连同唯一索引改为 `utf8mb4_bin`，保留类型与可空性（列注释不保留）；先查 `information_schema`，已是 `utf8mb4_bin` 时不执行，重跑幂等。PostgreSQL 确定性 collation 与 SQLite `BINARY` 本来就按字节比较。
+1. 在 catalog 里检查列能否改为按字节比较（SQLite 的 `NOCASE`/`RTRIM`、PostgreSQL 的非确定性 collation、带默认值或类型不是 `CHAR`/`VARCHAR`/`BINARY`/`VARBINARY` 的 MySQL 列返回 `Unsupported`，需要手工处理）。
+2. 在一个事务里先挡住写入（PostgreSQL `LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE`，MySQL 读取时 `FOR UPDATE`，SQLite 只有一个写者），读出全部用户名：有非 ASCII 的返回 `UsernameMigrationError::NonAscii`，按 ASCII 小写后冲突的返回 `Collisions`（列出每组全部写法），都在**任何修改之前**失败，绝不自动改名；然后把每个不是小写的用户名改为 Rust 计算的 ASCII 小写（不用数据库随 locale 与 collation 变化的 `LOWER`）。
+3. 最后，只在 MySQL 上（唯一非事务的一步）把列连同唯一索引改为二进制 collation（服务器有 `utf8mb4_0900_bin` 时用它，否则 `utf8mb4_bin`），保留类型与可空性（列注释不保留）；先查 `information_schema`：已是 `utf8mb4_*_bin` 的列和 `BINARY`/`VARBINARY` 列不动，重跑幂等。PostgreSQL 确定性 collation 与 SQLite `BINARY` 本来就按字节比较。
 
 ```rust
 async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {

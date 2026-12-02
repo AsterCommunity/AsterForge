@@ -15,19 +15,14 @@ use aster_forge_auth_account::{
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
 };
-use aster_forge_db::external_auth::{
-    create_external_auth_identities_table, create_external_auth_login_flows_table,
-    create_external_auth_pending_flows_table,
-};
-use aster_forge_db::verification::{
-    CodeHashKey, VerificationStore, create_verification_cooldowns_table,
-    create_verification_tokens_table,
-};
+use aster_forge_db::verification::{CodeHashKey, VerificationStore};
 use aster_forge_db::{DatabaseConfig, DatabaseErrorKind, connect, database_error_kind};
+use aster_forge_db_migration::ForgeMigrator;
 use chrono::{DateTime, TimeZone, Utc};
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, Statement, Value,
 };
+use sea_orm_migration::MigratorTrait as _;
 
 pub fn addr(address: &str) -> NormalizedEmail {
     NormalizedEmail::parse(address).unwrap()
@@ -378,19 +373,8 @@ pub async fn product_with(policy: AccountFlowPolicy) -> Product {
     )
     .await
     .unwrap();
-    db.execute(&create_verification_tokens_table(DbBackend::Sqlite))
-        .await
-        .unwrap();
-    db.execute(&create_verification_cooldowns_table(DbBackend::Sqlite))
-        .await
-        .unwrap();
-    for statement in [
-        create_external_auth_login_flows_table(DbBackend::Sqlite),
-        create_external_auth_pending_flows_table(DbBackend::Sqlite),
-        create_external_auth_identities_table(DbBackend::Sqlite),
-    ] {
-        db.execute(&statement).await.unwrap();
-    }
+    // The Forge tables, created by Forge's own migrations.
+    ForgeMigrator::up(&db, None).await.unwrap();
     let clock = TestClock::new();
     let backoff = LoginBackoff::with_clock(
         Arc::new(aster_forge_cache::MemoryCache::new(3_600)),

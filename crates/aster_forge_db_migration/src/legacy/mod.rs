@@ -20,10 +20,16 @@
 //! tables, the import moves nothing and drops them. The adoption release needs a hard cutover:
 //! old instances (which use the legacy tables) must be stopped before the new one migrates.
 //!
+//! The account-flow kernels' tables (`external-auth-flows`) adopt the same way:
+//! [`LegacyIdentityImport`] moves the products' linked identities, [`LegacyDiscard`] drops their
+//! sign-in flows, pending verifications and verification tokens.
+//!
 //! TODO(v1.0.0): delete this module. Products squash their migration histories into a baseline
 //! (`AsterDrive` at 0.9.0 or 1.0.0, `AsterYggdrasil` at 0.1.0); after that no shipped migration
 //! refers to the legacy shapes and nothing needs importing.
 
+#[cfg(feature = "external-auth-flows")]
+mod account_flows;
 mod audit_logs;
 mod import;
 mod mail_outbox;
@@ -31,6 +37,8 @@ mod runtime_leases;
 mod scheduled_tasks;
 mod system_config;
 
+#[cfg(feature = "external-auth-flows")]
+pub use account_flows::{LegacyDiscard, LegacyIdentityImport};
 pub use audit_logs::{
     AUDIT_LOG_ACTION_COLUMN, AUDIT_LOG_ACTION_CREATED_ID_INDEX,
     AUDIT_LOG_ACTION_CREATED_USER_INDEX, AUDIT_LOG_ACTION_INDEX, AUDIT_LOG_CREATED_AT_COLUMN,
