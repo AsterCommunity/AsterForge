@@ -1,0 +1,51 @@
+name: Docs Check
+
+# PR-time counterpart of docs-deploy.yml: the same build (link validation and
+# scripts/check-routes.mjs) without publishing. Listed in .github/aster-automation.json
+# so PR Gate waits for it on matching pull requests. No Rust toolchain: the crate list
+# check only reads Cargo manifests.
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'docs/**'
+      - 'Cargo.toml'
+      - 'crates/*/Cargo.toml'
+      - 'crates/*/*/Cargo.toml'
+      - '.github/workflows/docs-check.yml'
+      - '.github/workflows/docs-deploy.yml'
+
+concurrency:
+  group: docs-check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Docs build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: docs
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          # Starlight's lastUpdated reads each page's git history.
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: docs/.nvmrc
+
+      - name: Setup bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build, validate links and check routes
+        run: bun run docs:build

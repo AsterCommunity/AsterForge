@@ -264,6 +264,17 @@
         ".github/workflows/forge-release*",
         ".github/actions/sync-forge-dependencies/**"
       ]
+    },
+    {
+      "name": "Docs Check",
+      "paths": [
+        "docs/**",
+        "Cargo.toml",
+        "crates/*/Cargo.toml",
+        "crates/*/*/Cargo.toml",
+        ".github/workflows/docs-check.yml",
+        ".github/workflows/docs-deploy.yml"
+      ]
     }
   ],
   "linkedIssues": {

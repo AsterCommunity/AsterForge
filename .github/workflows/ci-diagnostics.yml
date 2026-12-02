@@ -13,6 +13,7 @@ on:
       - Rust CI
       - Security Audit
       - Forge Release Checks
+      - Docs Check
     types: [completed]
 
 concurrency:

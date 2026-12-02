@@ -54,9 +54,19 @@ validation cross-builds it with `--all`. All of these jobs already feed
 no rustdoc step. docs.rs itself uses nightly and `--cfg docsrs`; this check uses
 the CI toolchain.
 
+## Documentation site
+
+`docs-check.yml` (`Docs Check`) runs `bun install --frozen-lockfile` and
+`bun run docs:build` on pull requests that touch `docs/**`, the workspace or
+crate manifests (the build checks `docs/src/lib/crates.ts` against the
+workspace) or the docs workflows. The build validates links and runs
+`docs/scripts/check-routes.mjs`; no Rust toolchain is installed. It is listed
+under `workflows` in `.github/aster-automation.json` and subscribed by
+`ci-diagnostics.yml`, so PR Gate waits for it on matching pull requests.
+`docs-deploy.yml` runs the same build on master and publishes it.
+
 Workspace coverage/Codecov reports run in full validation, not on every PR.
-Documentation deployment and scheduled dependency auditing retain their own
-workflows. New workspace members automatically join selection and generic crate
+Scheduled dependency auditing retains its own workflow. New workspace members automatically join selection and generic crate
 checks; add a dedicated workflow only for additional platform or feature rules.
 
 SQLx 0.9.1 resolves libsqlite3-sys 0.40.0, so the old SQLite advisory
@@ -71,6 +81,7 @@ Validate changes locally:
 ```sh
 python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
 python3 scripts/ci/docs-rs-rustdoc.py --all   # needs the x86_64-pc-windows-msvc target
+(cd docs && bun install --frozen-lockfile && bun run docs:build)
 actionlint -ignore 'unexpected key "queue" for "concurrency" section'
 git diff --check
 ```

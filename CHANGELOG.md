@@ -257,6 +257,9 @@ without them fails startup (`Migration file ... is missing`).
   lifecycle) moves from the private module docs onto `ensure_active_task`, where
   docs.rs shows it; `EnsuredTask::DedupeKeyHeld` no longer links to a private
   item. (#160)
+- **PR-time documentation check** — `Docs Check` builds the documentation site
+  (links and routes) on pull requests touching `docs/**`, the Cargo manifests or
+  the docs workflows, and PR Gate waits for it.
 - **API reference moves to docs.rs** — the documentation site no longer
   builds or hosts its own rustdoc; the crate overview
   (`https://forge.docs.astercosm.com/crates/`) and every crate guide link to
