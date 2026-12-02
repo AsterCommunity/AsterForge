@@ -39,8 +39,17 @@ pub const DEFAULT_MAX_IDENTIFIER_BYTES: usize = 512;
 /// rejected without hashing, so request bodies cannot buy unbounded hash work.
 pub const DEFAULT_MAX_PASSWORD_BYTES: usize = 1024;
 
-/// An account as the verifier sees it: only its local password hash.
+/// An account as the verifier sees it: the login value it was found by and
+/// its local password hash.
 pub trait CredentialAccount: Send {
+    /// The account's stored login value the lookup matched (its username or
+    /// email column, as stored). The verifier compares it byte for byte with
+    /// the identifier's canonical key and treats a mismatch as an unknown
+    /// account, so a lookup whose collation matches more spellings (for
+    /// example accent- or case-insensitive) can never reach an account under
+    /// a backoff bucket other than its own.
+    fn login_key(&self) -> &str;
+
     /// The stored password hash, or `None` for an account without a local
     /// password (external sign-in only), which verifies like an unknown one.
     fn password_hash(&self) -> Option<&str>;
@@ -197,6 +206,11 @@ pub enum CredentialRejectionReason {
     NoLocalPassword,
     /// The password did not match.
     WrongPassword,
+    /// The account's stored hash cannot be verified (corrupt, empty, a
+    /// legacy format, or over the verification limits). Logged as a warning;
+    /// the attempt cost a dummy hash and counts toward the backoff like any
+    /// other rejection.
+    UnusableStoredHash,
 }
 
 impl CredentialRejectionReason {
@@ -209,6 +223,7 @@ impl CredentialRejectionReason {
             Self::UnknownAccount => "unknown_account",
             Self::NoLocalPassword => "no_local_password",
             Self::WrongPassword => "wrong_password",
+            Self::UnusableStoredHash => "unusable_stored_hash",
         }
     }
 }
@@ -220,8 +235,8 @@ pub enum CredentialError<E> {
     /// The product's lookup failed; its error is returned unchanged.
     #[error("credential lookup failed")]
     Lookup(#[source] E),
-    /// Password verification failed to run, or the stored hash is invalid or
-    /// over the verification limits.
+    /// Password verification could not run (the hash worker is closed or
+    /// failed). An unusable stored hash is a rejection, not this error.
     #[error("credential verification failed")]
     PasswordWork(#[source] PasswordWorkError),
 }
@@ -249,8 +264,10 @@ impl<C> std::fmt::Debug for CredentialVerifier<C> {
 }
 
 impl<C: Clock> CredentialVerifier<C> {
-    /// A verifier over the product's password-hash runtime and login backoff
-    /// (use [`LoginBackoff::disabled`] when rate limiting is off).
+    /// A verifier over the product's password-hash runtime, login backoff
+    /// (use [`LoginBackoff::disabled`] when rate limiting is off) and username
+    /// policy: the product's one policy, the same it registers and derives
+    /// usernames with; identifiers without `@` are parsed with it.
     ///
     /// Hashes a random secret with the runtime's policy once, as the dummy
     /// that unknown identifiers are verified against, so their cost matches
@@ -262,6 +279,7 @@ impl<C: Clock> CredentialVerifier<C> {
     pub async fn new(
         hasher: PasswordHashRuntime,
         backoff: LoginBackoff<C>,
+        usernames: UsernamePolicy,
     ) -> Result<Self, PasswordWorkError> {
         let dummy_hash = hasher
             .hash_password(&uuid::Uuid::new_v4().to_string())
@@ -271,17 +289,8 @@ impl<C: Clock> CredentialVerifier<C> {
             backoff,
             dummy_hash: Arc::from(dummy_hash),
             limits: CredentialLimits::default(),
-            usernames: UsernamePolicy::default(),
+            usernames,
         })
-    }
-
-    /// Replaces the username policy identifiers without `@` are parsed with
-    /// (default [`UsernamePolicy::ASCII_4_TO_16`]). Use the product's one
-    /// policy, the same it registers and derives usernames with.
-    #[must_use]
-    pub const fn with_username_policy(mut self, usernames: UsernamePolicy) -> Self {
-        self.usernames = usernames;
-        self
     }
 
     /// The username policy in use.
@@ -391,14 +400,35 @@ impl<C: Clock> CredentialVerifier<C> {
                 .await);
         };
 
-        let account = lookup(&identifier).await.map_err(CredentialError::Lookup)?;
+        // Only an account stored under exactly this canonical key is this
+        // identifier's account.
+        let account = lookup(&identifier)
+            .await
+            .map_err(CredentialError::Lookup)?
+            .filter(|account| account.login_key() == identifier.canonical());
         let stored_hash = account.as_ref().and_then(CredentialAccount::password_hash);
         let has_local_password = stored_hash.is_some();
-        let verification = self
+        let verification = match self
             .hasher
             .verify_password(attempt.password, stored_hash.unwrap_or(&self.dummy_hash))
             .await
-            .map_err(CredentialError::PasswordWork)?;
+        {
+            Ok(verification) => verification,
+            // The stored hash itself is unusable: cost a hash like any other
+            // attempt and reject it like a wrong password, so the account's
+            // existence stays unobservable and the attempt is budgeted.
+            Err(PasswordWorkError::Crypto(_)) if has_local_password => {
+                tracing::warn!("stored password hash cannot be verified; rejecting the attempt");
+                self.burn_dummy(attempt.password).await?;
+                if let Some(backoff) = self.backoff_after_hash(&key).await {
+                    return Ok(backoff);
+                }
+                return Ok(self
+                    .reject(&key, CredentialRejectionReason::UnusableStoredHash)
+                    .await);
+            }
+            Err(error) => return Err(CredentialError::PasswordWork(error)),
+        };
         if let Some(backoff) = self.backoff_after_hash(&key).await {
             return Ok(backoff);
         }

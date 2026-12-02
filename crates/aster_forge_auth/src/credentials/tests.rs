@@ -26,11 +26,16 @@ fn policy(memory_kib: u32) -> PasswordHashPolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Account {
     id: u32,
+    login: String,
     disabled: bool,
     hash: Option<String>,
 }
 
 impl CredentialAccount for Account {
+    fn login_key(&self) -> &str {
+        &self.login
+    }
+
     fn password_hash(&self) -> Option<&str> {
         self.hash.as_deref()
     }
@@ -53,12 +58,15 @@ async fn fixture(threshold: u32, concurrency: usize) -> Fixture {
     let hasher = PasswordHashRuntime::with_policy(concurrency, policy(8)).unwrap();
     let hash = hash_password_with_policy("right horse", &policy(8)).unwrap();
     Fixture {
-        verifier: CredentialVerifier::new(hasher, backoff).await.unwrap(),
+        verifier: CredentialVerifier::new(hasher, backoff, UsernamePolicy::ASCII_4_TO_16)
+            .await
+            .unwrap(),
         accounts: vec![
             (
                 "alice",
                 Account {
                     id: 1,
+                    login: "alice".into(),
                     disabled: false,
                     hash: Some(hash.clone()),
                 },
@@ -67,6 +75,7 @@ async fn fixture(threshold: u32, concurrency: usize) -> Fixture {
                 "dora",
                 Account {
                     id: 2,
+                    login: "dora".into(),
                     disabled: true,
                     hash: Some(hash),
                 },
@@ -75,6 +84,7 @@ async fn fixture(threshold: u32, concurrency: usize) -> Fixture {
                 "extern",
                 Account {
                     id: 3,
+                    login: "extern".into(),
                     disabled: false,
                     hash: None,
                 },
@@ -423,19 +433,6 @@ async fn infrastructure_failures_record_nothing() {
         failed,
         Err(CredentialError::Lookup("lookup down"))
     ));
-    let corrupt = Account {
-        id: 9,
-        disabled: false,
-        hash: Some("not a phc string".into()),
-    };
-    let failed = fixture
-        .verifier
-        .verify(attempt, |_: &LoginIdentifier| {
-            let corrupt = corrupt.clone();
-            async move { Ok::<_, Infallible>(Some(corrupt)) }
-        })
-        .await;
-    assert!(matches!(failed, Err(CredentialError::PasswordWork(_))));
     // Threshold 1: a single recorded failure would back off now.
     assert!(matches!(
         fixture.verify("alice", "right horse").await,
@@ -454,11 +451,13 @@ async fn outdated_hashes_ask_for_a_rehash_after_acceptance() {
             LoginBackoffPolicy::default(),
             FixedClock::new(NOW),
         ),
+        UsernamePolicy::ASCII_4_TO_16,
     )
     .await
     .unwrap();
     let old = Account {
         id: 1,
+        login: "alice".into(),
         disabled: false,
         hash: Some(hash_password_with_policy("pw", &policy(8)).unwrap()),
     };
@@ -487,6 +486,7 @@ async fn a_disabled_backoff_still_verifies_and_debug_hides_the_attempt() {
     let verifier = CredentialVerifier::new(
         PasswordHashRuntime::with_policy(1, policy(8)).unwrap(),
         LoginBackoff::disabled(),
+        UsernamePolicy::ASCII_4_TO_16,
     )
     .await
     .unwrap();
@@ -586,7 +586,9 @@ async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_ba
         );
         let hasher = PasswordHashRuntime::with_policy(1, policy(8)).unwrap();
         let mut fixture = fixture(3, 1).await;
-        fixture.verifier = CredentialVerifier::new(hasher, backoff).await.unwrap();
+        fixture.verifier = CredentialVerifier::new(hasher, backoff, UsernamePolicy::ASCII_4_TO_16)
+            .await
+            .unwrap();
         let fixture = Arc::new(fixture);
         let budget = fixture.verifier.hasher.budget_for_tests();
         let permit = Arc::clone(&budget).acquire_owned().await.unwrap();
@@ -634,6 +636,7 @@ async fn the_dummy_hash_follows_the_runtime_policy() {
         let verifier = CredentialVerifier::new(
             PasswordHashRuntime::with_policy(1, policy(memory_kib)).unwrap(),
             LoginBackoff::disabled(),
+            UsernamePolicy::ASCII_4_TO_16,
         )
         .await
         .unwrap();
@@ -642,6 +645,87 @@ async fn the_dummy_hash_follows_the_runtime_policy() {
             verifier.dummy_hash.contains(&params),
             "{memory_kib} KiB: {}",
             verifier.dummy_hash
+        );
+    }
+}
+
+/// An unusable stored hash (corrupt, empty, a legacy format) is a budgeted
+/// rejection that costs a hash, never a fast error that would reveal the
+/// account.
+#[tokio::test]
+async fn an_unusable_stored_hash_is_a_counted_rejection() {
+    let fixture = fixture(2, 2).await;
+    for stored in ["not a phc string", "", "$2b$12$legacybcrypthashvalue"] {
+        let account = Account {
+            id: 9,
+            login: "alice".into(),
+            disabled: false,
+            hash: Some(stored.into()),
+        };
+        let outcome = fixture
+            .verifier
+            .verify(
+                CredentialAttempt {
+                    identifier: "alice",
+                    password: "anything",
+                    source: SOURCE.parse().unwrap(),
+                },
+                |_: &LoginIdentifier| {
+                    let account = account.clone();
+                    async move { Ok::<_, Infallible>(Some(account)) }
+                },
+            )
+            .await
+            .unwrap();
+        if stored == "$2b$12$legacybcrypthashvalue" {
+            // Threshold 2: the first two rejections counted.
+            assert!(
+                matches!(outcome, CredentialOutcome::Backoff { .. }),
+                "{outcome:?}"
+            );
+        } else {
+            assert_eq!(
+                rejected(&outcome),
+                Some(CredentialRejectionReason::UnusableStoredHash),
+                "{stored:?}"
+            );
+        }
+    }
+}
+
+/// An account found by a lookup whose comparison is looser than bytes (an
+/// accent- or case-insensitive collation) is not the identifier's account:
+/// it verifies like an unknown one, under the identifier's own bucket.
+#[tokio::test]
+async fn an_account_stored_under_another_spelling_is_unknown() {
+    let fixture = fixture(16, 2).await;
+    let hash = hash_password_with_policy("right horse", &policy(8)).unwrap();
+    for stored in ["álice", "alice\u{200b}", "Alice"] {
+        let account = Account {
+            id: 1,
+            login: stored.into(),
+            disabled: false,
+            hash: Some(hash.clone()),
+        };
+        let outcome = fixture
+            .verifier
+            .verify(
+                CredentialAttempt {
+                    identifier: "alice",
+                    password: "right horse",
+                    source: SOURCE.parse().unwrap(),
+                },
+                |_: &LoginIdentifier| {
+                    let account = account.clone();
+                    async move { Ok::<_, Infallible>(Some(account)) }
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            rejected(&outcome),
+            Some(CredentialRejectionReason::UnknownAccount),
+            "{stored:?}"
         );
     }
 }

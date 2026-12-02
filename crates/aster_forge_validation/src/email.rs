@@ -67,11 +67,14 @@ pub fn normalize_email(email: &str) -> Result<String> {
     Ok(normalized)
 }
 
-/// An email address normalized with [`normalize_email`] (trimmed, lowercased,
-/// validated): the form accounts store, cooldowns key on and ownership is
-/// decided by. Parse submitted addresses once at the boundary and pass this
-/// type inward, so an unnormalized address cannot reach a comparison.
-/// `Debug` hides the address.
+/// An email address in its one canonical form: no control or invisible
+/// formatting characters (Unicode category Cf, such as zero-width spaces),
+/// composed to Unicode NFC, then [`normalize_email`] (trimmed, ASCII case
+/// folded, validated). It is the form accounts store, cooldowns and login
+/// backoff key on, and ownership is decided by. Parse submitted addresses
+/// once at the boundary and pass this type inward, so an unnormalized
+/// address cannot reach a comparison; the column it is stored in must
+/// compare bytes exactly. `Debug` hides the address.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct NormalizedEmail(String);
 
@@ -81,9 +84,32 @@ impl NormalizedEmail {
     ///
     /// # Errors
     ///
-    /// As [`normalize_email`].
+    /// A `ControlChar` error for control characters, a `ForbiddenChar` error
+    /// for invisible formatting characters, otherwise as [`normalize_email`].
     pub fn parse(input: &str) -> Result<Self> {
-        normalize_email(input).map(Self)
+        use unicode_normalization::UnicodeNormalization as _;
+        if input.chars().any(char::is_control) {
+            return Err(control_char());
+        }
+        if input.chars().any(is_format_char) {
+            return Err(ValidationError::new(
+                ValidationErrorKind::ForbiddenChar,
+                FIELD,
+                "email must not contain invisible formatting characters",
+            ));
+        }
+        let composed: String = input.nfc().collect();
+        normalize_email(&composed).map(Self)
+    }
+
+    /// The domain in its ASCII (IDNA/punycode) form, for comparing against
+    /// domain lists whatever form either side was written in.
+    ///
+    /// # Errors
+    ///
+    /// As [`ascii_domain`].
+    pub fn ascii_domain(&self) -> Result<String> {
+        ascii_domain(self.domain())
     }
 
     /// The address.
@@ -109,6 +135,49 @@ impl std::fmt::Debug for NormalizedEmail {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("NormalizedEmail(..)")
     }
+}
+
+/// A domain in its ASCII (IDNA/punycode) form, lowercased: `bücher.example`
+/// and `xn--bcher-kva.example` give the same value.
+///
+/// # Errors
+///
+/// Returns a `Malformed` error for a domain IDNA rejects.
+pub fn ascii_domain(domain: &str) -> Result<String> {
+    idna::domain_to_ascii(domain.trim())
+        .ok()
+        .filter(|ascii| !ascii.is_empty())
+        .ok_or_else(|| {
+            ValidationError::new(ValidationErrorKind::Malformed, "domain", "invalid domain")
+        })
+}
+
+/// Unicode format characters (category Cf): invisible, so two addresses
+/// that differ only by them look identical.
+const fn is_format_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0xAD | 0x600..=0x605
+            | 0x61C
+            | 0x6DD
+            | 0x70F
+            | 0x890..=0x891
+            | 0x8E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
 }
 
 /// Returns the lowercased domain portion of an email address.

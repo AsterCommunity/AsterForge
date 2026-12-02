@@ -34,6 +34,7 @@ login-backoff = [
 credentials = ["password", "login-backoff"]
 # TOTP and recovery-code primitives; secrets sealed with aster_forge_crypto.
 mfa = [
+    "login-backoff",
     "dep:aster_forge_crypto",
     "aster_forge_crypto/secret-envelope",
     "aster_forge_crypto/sha256",

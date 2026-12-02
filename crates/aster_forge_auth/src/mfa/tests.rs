@@ -409,3 +409,113 @@ fn secrets_and_errors_are_redacted() {
         assert!(!error.to_string().contains("1234567890"));
     }
 }
+
+fn budget(
+    now: i64,
+    cache: &Arc<dyn aster_forge_cache::CacheBackend>,
+) -> SecondFactorVerifier<crate::FixedClock> {
+    SecondFactorVerifier::new(crate::LoginBackoff::with_clock(
+        Arc::clone(cache),
+        "test:mfa",
+        crate::LoginBackoffPolicy::new(3, 900, 900, 900).unwrap(),
+        crate::FixedClock::new(now),
+    ))
+}
+
+/// A burst of attempts reserves before verifying: at most the budget
+/// reaches the store, the rest are refused untouched.
+#[tokio::test]
+async fn a_concurrent_burst_reaches_the_store_at_most_budget_times() {
+    let cache: Arc<dyn aster_forge_cache::CacheBackend> =
+        Arc::new(aster_forge_cache::MemoryCache::new(3_600));
+    let verifier = Arc::new(budget(1_000, &cache));
+    let secret = rfc();
+    let store = Arc::new(MemorySteps::default());
+    let account = BackoffAccount::new(7);
+    let attempts: Vec<_> = (0..12)
+        .map(|_| {
+            let (verifier, secret, store, account) = (
+                Arc::clone(&verifier),
+                secret.clone(),
+                Arc::clone(&store),
+                account.clone(),
+            );
+            tokio::spawn(async move {
+                verifier
+                    .verify_totp(&account, &secret, "000000", 59, &*store)
+                    .await
+                    .unwrap()
+            })
+        })
+        .collect();
+    let mut backoffs = 0;
+    for attempt in attempts {
+        if matches!(attempt.await.unwrap(), SecondFactorOutcome::Backoff { .. }) {
+            backoffs += 1;
+        }
+    }
+    assert_eq!(backoffs, 9);
+    assert!(
+        store.calls.load(Ordering::SeqCst) <= 3,
+        "wrong codes never reach the store past the budget"
+    );
+}
+
+/// Once the budget is spent, even the owner's right code is refused without
+/// advancing its step, so it still works after the backoff.
+#[tokio::test]
+async fn a_spent_budget_never_burns_the_owners_code() {
+    let cache: Arc<dyn aster_forge_cache::CacheBackend> =
+        Arc::new(aster_forge_cache::MemoryCache::new(3_600));
+    let verifier = budget(1_000, &cache);
+    let secret = rfc();
+    let store = MemorySteps::default();
+    let account = BackoffAccount::new(7);
+    let right = secret.code_for_time(59).unwrap();
+    let wrong = if right == "000000" {
+        "000001"
+    } else {
+        "000000"
+    };
+    for _ in 0..3 {
+        assert_eq!(
+            verifier
+                .verify_totp(&account, &secret, wrong, 59, &store)
+                .await
+                .unwrap(),
+            SecondFactorOutcome::Rejected
+        );
+    }
+    assert!(matches!(
+        verifier
+            .verify_totp(&account, &secret, &right, 59, &store)
+            .await
+            .unwrap(),
+        SecondFactorOutcome::Backoff { .. }
+    ));
+    assert_eq!(
+        *store.last.lock().unwrap(),
+        None,
+        "the step was not advanced"
+    );
+    // The budget is per counting window: once its epochs have passed, the
+    // owner's code (never consumed) is accepted.
+    let later = budget(1_000 + 3 * 900, &cache);
+    assert_eq!(
+        later
+            .verify_totp(&account, &secret, &right, 59, &store)
+            .await
+            .unwrap(),
+        SecondFactorOutcome::Accepted
+    );
+    // An acceptance clears the budget; another account is untouched.
+    let codes = RecoveryCodes::generate(1).unwrap();
+    let recovery = MemoryCodes::new(&codes);
+    assert_eq!(
+        later
+            .verify_recovery_code(&BackoffAccount::new(8), codes.codes()[0], &recovery)
+            .await
+            .unwrap(),
+        SecondFactorOutcome::Accepted
+    );
+}

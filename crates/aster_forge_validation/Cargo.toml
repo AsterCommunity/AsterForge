@@ -13,6 +13,7 @@ categories = ["development-tools"]
 publish = true
 
 [dependencies]
+idna.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 unicode-normalization = { workspace = true }

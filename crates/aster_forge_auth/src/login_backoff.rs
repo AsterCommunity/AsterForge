@@ -228,8 +228,8 @@ impl LoginBackoffKey {
     /// million values must not be searchable by rotating sources. The bucket never shares state
     /// with a per-source bucket of the same identifier.
     #[must_use]
-    pub fn account_wide(identifier: &str) -> Self {
-        Self::from_parts(identifier, "*")
+    pub fn account_wide(account: &BackoffAccount) -> Self {
+        Self::from_parts(&account.0, "*")
     }
 
     /// Hashes the identifier and the source label. The identifier comes first and the label
@@ -240,6 +240,32 @@ impl LoginBackoffKey {
                 format!("{identifier}\n{source_label}").as_bytes(),
             ),
         }
+    }
+}
+
+/// One counted attempt: the bucket's failure count and the backoff it started, if any.
+struct Counted {
+    /// Attempts counted in the bucket's windows, uncapped.
+    attempts: u64,
+    delay: Option<u64>,
+}
+
+/// An account as a second-factor budget is keyed: its stable id (never a login identifier),
+/// built once from the product's id type. Debug output hides it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BackoffAccount(String);
+
+impl BackoffAccount {
+    /// The budget key of the account `id` (its `Display` form).
+    #[must_use]
+    pub fn new(id: impl std::fmt::Display) -> Self {
+        Self(id.to_string())
+    }
+}
+
+impl std::fmt::Debug for BackoffAccount {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("BackoffAccount(..)")
     }
 }
 
@@ -391,9 +417,49 @@ impl<C: Clock> LoginBackoff<C> {
     /// fallback), a disabled backoff or a clock before the Unix epoch records nothing. All of these
     /// return [`LoginBackoffDecision::Allowed`] or under-count, never over-count.
     pub async fn record_failure(&self, key: &LoginBackoffKey) -> LoginBackoffDecision {
-        let Some((store, now)) = self.store_and_now() else {
-            return LoginBackoffDecision::Allowed;
-        };
+        match self.count_attempt(key).await {
+            Some(Counted {
+                delay: Some(delay), ..
+            }) => LoginBackoffDecision::Backoff {
+                retry_after_seconds: delay,
+            },
+            Some(Counted { delay: None, .. }) | None => LoginBackoffDecision::Allowed,
+        }
+    }
+
+    /// Spends one attempt of the key's budget before the attempt is checked, and admits it only
+    /// if it is within the budget: the order second factors need, where verifying is itself the
+    /// costly side effect (a matching TOTP code advances its step).
+    ///
+    /// A running backoff refuses without counting. Otherwise the attempt is counted with the same
+    /// atomic increment as [`record_failure`](Self::record_failure) and admitted while the count is
+    /// at most the threshold; the count that reaches the threshold starts the backoff and is still
+    /// admitted, every later one is refused. Of a concurrent burst, at most the remaining budget is
+    /// admitted, whatever the interleaving. The budget is therefore a hard cap per counting window:
+    /// once spent, attempts stay refused until the window's counts expire (one to two windows),
+    /// not only until the backoff deadline. Call [`record_success`](Self::record_success) after an
+    /// admitted attempt succeeds; a rejected one is already counted.
+    ///
+    /// A disabled backoff, an uncountable cache or a clock before the Unix epoch admits.
+    pub async fn reserve(&self, key: &LoginBackoffKey) -> LoginBackoffDecision {
+        if let backoff @ LoginBackoffDecision::Backoff { .. } = self.check(key).await {
+            return backoff;
+        }
+        match self.count_attempt(key).await {
+            Some(Counted {
+                attempts,
+                delay: Some(delay),
+            }) if attempts > u64::from(self.policy.threshold) => LoginBackoffDecision::Backoff {
+                retry_after_seconds: delay,
+            },
+            Some(Counted { .. }) | None => LoginBackoffDecision::Allowed,
+        }
+    }
+
+    /// Counts one attempt and writes the backoff deadline it reaches; `None` when nothing could
+    /// be counted.
+    async fn count_attempt(&self, key: &LoginBackoffKey) -> Option<Counted> {
+        let (store, now) = self.store_and_now()?;
         let window = self.policy.window_seconds;
         let epoch = now / window;
         // A counter is read as the next epoch's, its own, and the previous epoch's: two windows
@@ -405,7 +471,7 @@ impl<C: Clock> LoginBackoff<C> {
             .await
         else {
             tracing::warn!("login failure backoff could not count a failure; allowing");
-            return LoginBackoffDecision::Allowed;
+            return None;
         };
         let mut failures = current;
         for neighbour in [epoch.checked_sub(1), epoch.checked_add(1)]
@@ -422,28 +488,27 @@ impl<C: Clock> LoginBackoff<C> {
                 failures = failures.saturating_add(count);
             }
         }
+        let attempts = failures;
         let failures = u32::try_from(failures)
             .unwrap_or(u32::MAX)
             .min(self.policy.saturating_count());
-        let Some(delay) = self.policy.delay_for(failures) else {
-            return LoginBackoffDecision::Allowed;
-        };
-        store
-            .cache
-            .set_bytes(
-                &store.deadline_key(key),
-                now.saturating_add(delay).to_be_bytes().to_vec(),
-                Some(delay),
-            )
-            .await;
-        tracing::debug!(
-            failures,
-            backoff_seconds = delay,
-            "login identifier and source entered failure backoff"
-        );
-        LoginBackoffDecision::Backoff {
-            retry_after_seconds: delay,
+        let delay = self.policy.delay_for(failures);
+        if let Some(delay) = delay {
+            store
+                .cache
+                .set_bytes(
+                    &store.deadline_key(key),
+                    now.saturating_add(delay).to_be_bytes().to_vec(),
+                    Some(delay),
+                )
+                .await;
+            tracing::debug!(
+                failures,
+                backoff_seconds = delay,
+                "login identifier and source entered failure backoff"
+            );
         }
+        Some(Counted { attempts, delay })
     }
 
     /// Forgets the key's failures and backoff after its password was accepted.
@@ -756,10 +821,19 @@ mod tests {
 
     #[test]
     fn account_wide_keys_ignore_the_source_and_never_collide_with_sourced_ones() {
-        let wide = LoginBackoffKey::account_wide("4242");
-        assert_eq!(wide, LoginBackoffKey::account_wide("4242"));
-        assert_ne!(wide, LoginBackoffKey::account_wide("4243"));
-        assert_ne!(wide, LoginBackoffKey::account_wide("4242 "));
+        let wide = LoginBackoffKey::account_wide(&BackoffAccount::new("4242"));
+        assert_eq!(
+            wide,
+            LoginBackoffKey::account_wide(&BackoffAccount::new("4242"))
+        );
+        assert_ne!(
+            wide,
+            LoginBackoffKey::account_wide(&BackoffAccount::new("4243"))
+        );
+        assert_ne!(
+            wide,
+            LoginBackoffKey::account_wide(&BackoffAccount::new("4242 "))
+        );
         for source in ["198.51.100.7", "::", "0.0.0.0", "2001:db8::1"] {
             assert_ne!(
                 wide,
@@ -769,7 +843,7 @@ mod tests {
         }
         // A newline inside the identifier cannot forge another bucket's source label.
         assert_ne!(
-            LoginBackoffKey::account_wide("4242\n198.51.100.7"),
+            LoginBackoffKey::account_wide(&BackoffAccount::new("4242\n198.51.100.7")),
             LoginBackoffKey::new(&id("4242"), ip("198.51.100.7"))
         );
     }

@@ -3,13 +3,15 @@
 //! - [`TotpSecret`] generates, encodes and seals TOTP secrets (RFC 6238:
 //!   HMAC-SHA1, 6 digits, 30-second steps, the form every authenticator app
 //!   supports) and builds the `otpauth://` provisioning URI.
-//! - [`verify_totp`] accepts a code of the current step or one step either
-//!   side and enforces replay protection through the product's
-//!   [`TotpStepStore`]: a step is accepted only if it is later than the last
-//!   accepted one, so a code never verifies twice, even concurrently.
+//! - [`SecondFactorVerifier`] is the one way to check a code: it spends one
+//!   attempt of the account's budget first, and only an admitted attempt
+//!   reaches the product's store. A TOTP code of the current step or one
+//!   step either side is accepted only if the product's [`TotpStepStore`]
+//!   advances to its step, so a code never verifies twice, even
+//!   concurrently; a recovery code is consumed through the product's
+//!   [`RecoveryCodeStore`].
 //! - [`RecoveryCodes`] generates single-use recovery codes (80 random bits
-//!   each) and [`verify_recovery_code`] consumes one through the product's
-//!   [`RecoveryCodeStore`]; only SHA-256 hashes are stored.
+//!   each); only SHA-256 hashes are stored.
 //!
 //! # Storage decision
 //!
@@ -22,27 +24,26 @@
 //!
 //! # Attempt budget
 //!
-//! A TOTP code is six digits. Budget second-factor attempts per account, not
-//! per source: whoever reaches this step already holds the password. Use a
-//! `LoginBackoff` (feature `login-backoff`) under its own namespace with
-//! `LoginBackoffKey::account_wide` keyed by the account id, checked
-//! before [`verify_totp`] / [`verify_recovery_code`] and recording each
-//! rejection; a policy such as 5 failures, then 15 minutes, matches the usual
-//! budget.
-//!
-//! That check bounds attempts after the fact: requests that all pass it
-//! before any failure is recorded are each verified. Check the backoff again
-//! after verifying and before using the result (as
-//! `CredentialVerifier` does), so a burst learns nothing once its
-//! bucket backs off; and run second-factor attempts of one account one at a
-//! time (for example under the account row lock that completes the sign-in)
-//! when a hard cap per window is required.
+//! A TOTP code is six digits, so attempts are budgeted per account, not per
+//! source: whoever reaches this step already holds the password. The
+//! verifier reserves an attempt with [`LoginBackoff::reserve`] on the
+//! account's [`LoginBackoffKey::account_wide`] bucket before verifying:
+//! counting comes first, so of a concurrent burst at most the remaining
+//! budget is verified, and an attempt over the budget never touches the
+//! store (it cannot advance a step and burn the owner's current code). An
+//! accepted code clears the budget. Give the verifier its own `LoginBackoff`
+//! namespace; a policy such as 5 attempts, then 15 minutes, matches the
+//! usual budget.
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use sha1::Sha1;
 use zeroize::Zeroizing;
 
 use aster_forge_crypto::{CryptoError, SecretSealer};
+
+use crate::{
+    BackoffAccount, Clock, LoginBackoff, LoginBackoffDecision, LoginBackoffKey, SystemClock,
+};
 
 /// Seconds per TOTP step.
 pub const TOTP_STEP_SECONDS: i64 = 30;
@@ -315,7 +316,7 @@ pub trait TotpStepStore: Send + Sync {
 /// # Errors
 ///
 /// Returns the store's error unchanged.
-pub async fn verify_totp<S: TotpStepStore>(
+pub(crate) async fn verify_totp<S: TotpStepStore>(
     secret: &TotpSecret,
     code: &str,
     now_unix: i64,
@@ -507,7 +508,7 @@ pub trait RecoveryCodeStore: Send + Sync {
 /// # Errors
 ///
 /// Returns the store's error unchanged.
-pub async fn verify_recovery_code<S: RecoveryCodeStore>(
+pub(crate) async fn verify_recovery_code<S: RecoveryCodeStore>(
     input: &str,
     store: &S,
 ) -> Result<FactorCheck, S::Error> {
@@ -518,6 +519,99 @@ pub async fn verify_recovery_code<S: RecoveryCodeStore>(
         RecoveryCodeUse::Consumed => FactorCheck::Accepted,
         RecoveryCodeUse::Unavailable => FactorCheck::Rejected,
     })
+}
+
+/// Result of a second-factor check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum SecondFactorOutcome {
+    /// The code was valid and is now spent; the account's budget is cleared.
+    Accepted,
+    /// Malformed, wrong, replayed or already used; one response for all. The
+    /// attempt counted toward the budget.
+    Rejected,
+    /// The account's budget is spent: nothing was verified and the store was
+    /// not touched. Answer `429` with `Retry-After`.
+    Backoff {
+        /// Whole seconds until the next attempt is admitted.
+        retry_after_seconds: u64,
+    },
+}
+
+/// Checks second factors in the one safe order: reserve an attempt of the
+/// account's budget, then verify. Construct one per process over a
+/// [`LoginBackoff`] in its own namespace and share clones.
+#[derive(Clone, Debug)]
+pub struct SecondFactorVerifier<C = SystemClock> {
+    budget: LoginBackoff<C>,
+}
+
+impl<C: Clock> SecondFactorVerifier<C> {
+    /// A verifier over the account budget `budget` (use
+    /// [`LoginBackoff::disabled`] when rate limiting is off).
+    #[must_use]
+    pub const fn new(budget: LoginBackoff<C>) -> Self {
+        Self { budget }
+    }
+
+    /// Checks a TOTP `code` of `account` at `now_unix` against `secret`,
+    /// consuming its step through `store` (see [`TotpStepStore`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns the store's error unchanged; the attempt stays counted.
+    pub async fn verify_totp<S: TotpStepStore>(
+        &self,
+        account: &BackoffAccount,
+        secret: &TotpSecret,
+        code: &str,
+        now_unix: i64,
+        store: &S,
+    ) -> Result<SecondFactorOutcome, S::Error> {
+        self.admitted(account, async || {
+            verify_totp(secret, code, now_unix, store).await
+        })
+        .await
+    }
+
+    /// Consumes the recovery code `input` of `account` through `store` (see
+    /// [`RecoveryCodeStore`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns the store's error unchanged; the attempt stays counted.
+    pub async fn verify_recovery_code<S: RecoveryCodeStore>(
+        &self,
+        account: &BackoffAccount,
+        input: &str,
+        store: &S,
+    ) -> Result<SecondFactorOutcome, S::Error> {
+        self.admitted(account, async || verify_recovery_code(input, store).await)
+            .await
+    }
+
+    async fn admitted<E>(
+        &self,
+        account: &BackoffAccount,
+        check: impl AsyncFnOnce() -> Result<FactorCheck, E>,
+    ) -> Result<SecondFactorOutcome, E> {
+        let key = LoginBackoffKey::account_wide(account);
+        if let LoginBackoffDecision::Backoff {
+            retry_after_seconds,
+        } = self.budget.reserve(&key).await
+        {
+            return Ok(SecondFactorOutcome::Backoff {
+                retry_after_seconds,
+            });
+        }
+        match check().await? {
+            FactorCheck::Accepted => {
+                self.budget.record_success(&key).await;
+                Ok(SecondFactorOutcome::Accepted)
+            }
+            FactorCheck::Rejected => Ok(SecondFactorOutcome::Rejected),
+        }
+    }
 }
 
 #[cfg(test)]

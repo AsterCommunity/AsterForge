@@ -147,7 +147,7 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 
 **语义（AsterYggdrasil #96、#117 决定）**
 
-- 桶 = 标识符的规范键 + 来源。`LoginBackoffKey::new` 只接受解析后的 `aster_forge_validation::login::LoginIdentifier`（#157）：用户名不区分大小写，`Alice`、` alice `、`ALICE` 是同一个桶；邮箱用 `normalize_email` 的结果。原始字符串进不了桶，产品查找账号与退避使用同一个规范键，二者不会漂移；`check`、`record_failure`、`record_success` 三步使用同一个 key。`LoginBackoffKey::account_wide(identifier)` 是不分来源的账号级桶，用于 MFA 等第二因素的尝试预算，不与任何按来源的桶共享状态。IPv4 用完整地址；IPv4-mapped IPv6（`::ffff:a.b.c.d`）按 IPv4 处理；其他 IPv6 按 /64 归组（`login_backoff_source`）。缓存键是二者的 SHA-256，明文标识符和地址不进入缓存。
+- 桶 = 标识符的规范键 + 来源。`LoginBackoffKey::new` 只接受解析后的 `aster_forge_validation::login::LoginIdentifier`（#157）：用户名不区分大小写，`Alice`、` alice `、`ALICE` 是同一个桶；邮箱用 `normalize_email` 的结果。原始字符串进不了桶，产品查找账号与退避使用同一个规范键，二者不会漂移；`check`、`record_failure`、`record_success` 三步使用同一个 key。`LoginBackoffKey::account_wide(&BackoffAccount)` 是不分来源的账号级桶（`BackoffAccount::new(account_id)`，不是登录标识符），用于 MFA 等第二因素的尝试预算，不与任何按来源的桶共享状态。IPv4 用完整地址；IPv4-mapped IPv6（`::ffff:a.b.c.d`）按 IPv4 处理；其他 IPv6 按 /64 归组（`login_backoff_source`）。缓存键是二者的 SHA-256，明文标识符和地址不进入缓存。
 - 默认策略：15 分钟窗口内第 3 次失败起退避 2s，之后每次失败翻倍（4/8/16/32），上限 60s。`LoginBackoffPolicy::new(threshold, window, initial, max)` 可调，非法组合返回 `AuthError::InvalidPolicy`；窗口和最大延迟不超过 `MAX_LOGIN_BACKOFF_SECONDS`（30 天），保证作为缓存 TTL 时任何后端都能表示，不会因溢出立即过期而让退避静默失效。
 - **计数窗口**：失败按注入 `Clock` 的窗口长度 epoch（`now / window`）计数，在自己所在的 epoch 和下一个 epoch 内有效，即 1 到 2 个窗口：持续失败的来源跨窗口保持上限，两个窗口内不再失败的来源从零开始。
 - `check` 报告退避时产品不得再记录这次尝试：被拦截的尝试不计数，也不延长退避。恰好到截止时间的尝试放行；`retry_after_seconds` 至少为 1，且不超过策略最大延迟（即使截止时间由时钟偏快的实例写入）。
@@ -170,12 +170,12 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 use aster_forge_auth::{CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff};
 
 // 启动时：复用产品的 PasswordHashRuntime 与 LoginBackoff（关闭限流时用 LoginBackoff::disabled()）。
-let verifier = CredentialVerifier::new(password_hash_runtime, backoff).await?;
+let verifier = CredentialVerifier::new(password_hash_runtime, backoff, UsernamePolicy::ASCII_4_TO_16).await?;
 
 // 请求里：
 let attempt = CredentialAttempt { identifier, password, source: real_client_ip };
-// 用户名按 verifier 的 UsernamePolicy 解析（默认 4–16 位 ASCII 字母数字与 `-`/`_`，
-// `.with_username_policy(..)` 可换）；lookup 按 identifier.canonical() 做字节精确比较。
+// 用户名按 verifier 的 UsernamePolicy 解析（两个产品用 ASCII_4_TO_16，
+// 由构造参数给出，必须是产品唯一的那份策略）；lookup 按 identifier.canonical() 做字节精确比较。
 match verifier.verify(attempt, |identifier| repo.find_by_login(identifier)).await? {
     CredentialOutcome::Accepted(verified) => {
         // 密码已匹配，这里才看账号状态（禁用、待激活）、MFA，再签发会话；
@@ -193,7 +193,9 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier)).awai
 - **工作量**：退避时什么都不做；空的或超长的标识符/密码（默认 512 / 1024 字节，`CredentialLimits` 可调，含边界）不 lookup、不哈希（成本与账号无关，也不让请求体买到无限的哈希工作）；其他所有情况（格式非法、未知账号、无本地密码、密码错或对）恰好排队做一次密码验证，使用排队的 `verify_password`，不用 `try_verify_password`。
 - **记录**：每个拒绝恰好记录一次失败，包括未知标识符；接受记录成功（在产品的状态检查之前）。密码正确后的状态拒绝不记录失败。
 - **类型**：`CredentialRejection` 不透明，只有审计用的 `reason()`（`CredentialRejectionReason`，`#[non_exhaustive]`）。只有 `Backoff` 可区分（429），未知标识符同样会退避，因此不泄露账号是否存在。
-- **错误**：`CredentialError::Lookup(E)` 原样返回产品错误；`CredentialError::PasswordWork` 表示哈希无法执行或存储的 hash 非法/超出验证上限。两者都不记录退避。在密码哈希完成前取消 future 不记录任何东西，阻塞哈希仍在自己的 permit 上跑完；在记录阶段取消与退避自身的 `record_failure` / `record_success` 相同（失败可能已计数但未写截止时间，成功清除可能只完成一部分，见上文“失败与取消”）。
+- **账号匹配**：`CredentialAccount::login_key()` 返回查找匹配到的存储值（用户名或邮箱列），verifier 与标识符的规范键逐字节比较，不一致按未知账号处理（仍做 dummy 哈希）。这样产品列的排序规则比字节宽（大小写或重音不敏感）时，变体也进不了别的账号的退避桶；产品的用户名、邮箱列仍应按字节比较。
+- **不可用的存储 hash**：存储的 hash 损坏、为空、旧格式或超出验证上限时，做一次 dummy 验证、记录警告并拒绝为 `UnusableStoredHash`，计入退避；不会以快速报错暴露账号存在。
+- **错误**：`CredentialError::Lookup(E)` 原样返回产品错误；`CredentialError::PasswordWork` 只表示哈希无法执行（worker 关闭或失败）。两者都不记录退避。在密码哈希完成前取消 future 不记录任何东西，阻塞哈希仍在自己的 permit 上跑完；在记录阶段取消与退避自身的 `record_failure` / `record_success` 相同（失败可能已计数但未写截止时间，成功清除可能只完成一部分，见上文“失败与取消”）。
 - **剩余差异**：dummy hash 使用当前策略；仍保存旧（更弱）参数的账号验证更快，已存在账号与未知账号的耗时会有可测差异，差异大小取决于参数差距。`needs_rehash` 会在下次成功登录时把账号升级到当前策略，差异随之收敛；产品可在调参后强制所有账号重新设置或在登录时升级。
 - **产品保留**：用户名策略的取值（`UsernamePolicy`）、账号实体、状态规则、MFA、会话、错误码和审计事件。共享静态凭据（例如 metrics Basic Auth）不走这里。
 
@@ -202,21 +204,30 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier)).awai
 TOTP 与恢复码原语（#142），以 AsterDrive 的实现为基线：
 
 ```rust
-use aster_forge_auth::mfa::{FactorCheck, RecoveryCodes, TotpSecret, verify_recovery_code, verify_totp};
+use aster_forge_auth::BackoffAccount;
+use aster_forge_auth::mfa::{RecoveryCodes, SecondFactorOutcome, SecondFactorVerifier, TotpSecret};
+
+// 启动时：账号级预算用独立 namespace 的 LoginBackoff。
+let second_factor = SecondFactorVerifier::new(LoginBackoff::new(cache, "auth:mfa", LoginBackoffPolicy::new(5, 900, 900, 900)?));
 
 // 注册：生成 secret，展示 provisioning URI（含 secret，只展示一次），密封后存入产品的 factor 表。
 let secret = TotpSecret::generate();
 let uri = secret.provisioning_uri(site_name, username)?; // 标签含冒号返回 MfaError::InvalidLabel
 let stored = secret.seal(&mfa_sealer, format!("mfa_factor:{account_id}:totp").as_bytes())?;
 
-// 挑战：先查账号级 MFA 预算（LoginBackoff + LoginBackoffKey::account_wide(account_id)），再验证。
+// 挑战：先占用账号预算的一次尝试，再验证；超出预算的尝试不触达 store。
 let (secret, needs_reseal) = TotpSecret::open(&mfa_sealer, aad, &stored)?;
-let check = verify_totp(&secret, code, now_unix, &factor_step_store).await?; // FactorCheck::{Accepted, Rejected}
+let account = BackoffAccount::new(account_id);
+match second_factor.verify_totp(&account, &secret, code, now_unix, &factor_step_store).await? {
+    SecondFactorOutcome::Accepted => { /* 完成登录 */ }
+    SecondFactorOutcome::Rejected => { /* 统一错误 */ }
+    SecondFactorOutcome::Backoff { retry_after_seconds } => { /* 429 + Retry-After */ }
+}
 
 // 恢复码：只存哈希，展示一次明文。
 let codes = RecoveryCodes::generate(10)?;
 store_hashes(codes.hashes()); show_once(codes.codes());
-let check = verify_recovery_code(input, &account_recovery_store).await?;
+let outcome = second_factor.verify_recovery_code(&account, input, &account_recovery_store).await?;
 ```
 
 - **TOTP**：RFC 6238 HMAC-SHA1、6 位、30 秒步长（所有认证器 App 支持的形式），接受当前步及前后各一步（`TOTP_SKEW_STEPS`）。secret 20 字节随机，接受 16–64 字节；base32 解码容忍大小写和空白。`provisioning_uri` 生成 `otpauth://totp/` URI，issuer/account 百分号编码；为空或含冒号（Key URI Format 的分隔符）返回 `MfaError::InvalidLabel`。
@@ -224,7 +235,7 @@ let check = verify_recovery_code(input, &account_recovery_store).await?;
 - **恢复码**：16 个 base32 字符（80 位），展示为 `XXXX-XXXX-XXXX-XXXX`，一次生成 1–32 个、互不重复。存储 SHA-256（带域分隔前缀）。输入忽略空白和 `-`、不区分大小写；格式错误不触达 store。`RecoveryCodeStore::consume(hash)` 返回 `RecoveryCodeUse::{Consumed, Unavailable}`，是单条条件 `UPDATE ... WHERE account_id = :id AND code_hash = :hash AND used_at IS NULL`：每个 code 至多消费一次，不会消费别的账号的 code。
 - **密封**：`TotpSecret::seal` / `open` 使用 `aster_forge_crypto::SecretSealer`（校验型 `MasterKey` + 用途 context，见 #145），AAD 绑定 factor 所有者；旧 key 打开时报告需要重新密封。
 - **存储决策**：factor、恢复码和重放标记留在产品表里，通过两个 store trait 接入，因为它们属于产品账号（外键、级联删除、管理员重置、审计），Forge 没有账号表可挂。
-- **尝试预算**：6 位 code 必须按账号限制尝试次数，而不是按来源：到达这一步的人已经持有密码。使用独立 namespace 的 `LoginBackoff`，键为 `LoginBackoffKey::account_wide(account_id)`，在验证前 `check`，拒绝时 `record_failure`；例如阈值 5、初始/最大延迟 900 秒，即 5 次失败后每次失败锁 15 分钟。这个检查是事后约束：在任何失败被记录前同时通过 `check` 的并发请求都会被验证。验证后、使用结果前再 `check` 一次（与 `CredentialVerifier` 相同），使突发请求在桶进入退避后得不到结果；需要严格的窗口上限时，在完成登录的账号行锁内逐个处理同一账号的第二因素尝试。
+- **尝试预算**：6 位 code 必须按账号限制尝试次数，而不是按来源：到达这一步的人已经持有密码。`SecondFactorVerifier` 是唯一的验证入口，顺序由类型决定：先用 `LoginBackoff::reserve` 在 `LoginBackoffKey::account_wide(&BackoffAccount)` 桶上原子地占用一次尝试，计数不超过阈值才验证；超出的尝试直接 `Backoff`，不触达 store，因此不会推进 step、烧掉账号主人当前的 code。并发突发中最多剩余预算个尝试被验证。接受时清空预算。预算是每个计数窗口的硬上限：用完后在计数过期（1 到 2 个窗口）之前一直拒绝。例如阈值 5、初始/最大延迟 900 秒。
 - **产品保留**：注册与挑战的 HTTP 流程、UI、审计事件、哪些账号必须启用 MFA、factor 表结构。
 
 ## 测试要求

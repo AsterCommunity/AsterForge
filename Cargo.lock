@@ -795,6 +795,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1102,6 +1103,7 @@ dependencies = [
 name = "aster_forge_validation"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "idna",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

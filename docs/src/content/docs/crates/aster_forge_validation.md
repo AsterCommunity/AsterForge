@@ -76,7 +76,7 @@ aster_forge_validation = { git = "https://github.com/AsterCommunity/AsterForge" 
 - 邮箱是否必须唯一。
 - 邮箱变更是否需要验证。
 
-`NormalizedEmail::parse` 在边界把地址解析一次（同一套 `normalize_email` 规则，幂等），之后流程与端口只传这个类型；`Debug` 脱敏。
+`NormalizedEmail::parse` 在边界把地址解析一次：拒绝控制字符和不可见格式字符（Unicode Cf，例如零宽空格），做 NFC 组合，再走 `normalize_email`（幂等）；之后流程与端口只传这个类型，`Debug` 脱敏。存放它的列必须按字节比较。`ascii_domain` / `NormalizedEmail::ascii_domain` 给出域名的 IDNA ASCII 形式，Unicode 与 punycode 写法比较为同一个域名。
 
 ## Username 与登录标识符
 

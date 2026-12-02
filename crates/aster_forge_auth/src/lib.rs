@@ -78,7 +78,7 @@ pub use time::{Clock, FixedClock, SystemClock};
 mod login_backoff;
 #[cfg(feature = "login-backoff")]
 pub use login_backoff::{
-    LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
+    BackoffAccount, LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
     MAX_LOGIN_BACKOFF_DOUBLINGS, MAX_LOGIN_BACKOFF_SECONDS, MAX_LOGIN_BACKOFF_THRESHOLD,
     login_backoff_source,
 };

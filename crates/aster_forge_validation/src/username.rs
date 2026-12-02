@@ -188,12 +188,6 @@ impl UsernamePolicy {
     }
 }
 
-impl Default for UsernamePolicy {
-    fn default() -> Self {
-        Self::ASCII_4_TO_16
-    }
-}
-
 fn error(
     kind: ValidationErrorKind,
     message: impl Into<std::borrow::Cow<'static, str>>,

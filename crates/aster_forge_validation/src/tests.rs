@@ -410,3 +410,65 @@ mod usernames {
         );
     }
 }
+
+mod normalized_emails {
+    use crate::ValidationErrorKind;
+    use crate::email::{NormalizedEmail, ascii_domain};
+
+    #[test]
+    fn invisible_and_control_characters_are_rejected() {
+        for (input, kind) in [
+            (
+                "ali\u{200b}ce@example.com",
+                ValidationErrorKind::ForbiddenChar,
+            ),
+            (
+                "\u{feff}alice@example.com",
+                ValidationErrorKind::ForbiddenChar,
+            ),
+            (
+                "alice\u{ad}@example.com",
+                ValidationErrorKind::ForbiddenChar,
+            ),
+            (
+                "alice@exa\u{2060}mple.com",
+                ValidationErrorKind::ForbiddenChar,
+            ),
+            ("alice\u{0}@example.com", ValidationErrorKind::ControlChar),
+            ("\talice@example.com", ValidationErrorKind::ControlChar),
+        ] {
+            assert_eq!(
+                NormalizedEmail::parse(input).map_err(|error| error.kind()),
+                Err(kind),
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn composed_and_decomposed_spellings_are_one_address() {
+        let composed = NormalizedEmail::parse("\u{e1}lice@example.com").unwrap();
+        let decomposed = NormalizedEmail::parse("a\u{301}lice@example.com").unwrap();
+        assert_eq!(composed, decomposed);
+        assert_eq!(composed.as_str(), "\u{e1}lice@example.com");
+        assert_ne!(
+            composed,
+            NormalizedEmail::parse("alice@example.com").unwrap()
+        );
+    }
+
+    #[test]
+    fn domains_compare_in_their_ascii_form() {
+        let unicode = NormalizedEmail::parse("a@b\u{fc}cher.example").unwrap();
+        assert_eq!(unicode.ascii_domain().unwrap(), "xn--bcher-kva.example");
+        assert_eq!(
+            ascii_domain("XN--BCHER-KVA.example").unwrap(),
+            "xn--bcher-kva.example"
+        );
+        assert_eq!(
+            ascii_domain("B\u{fc}cher.Example").unwrap(),
+            "xn--bcher-kva.example"
+        );
+        assert!(ascii_domain("").is_err());
+    }
+}

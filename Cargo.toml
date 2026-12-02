@@ -93,6 +93,7 @@ libc = { version = "0.2" }
 proptest = { version = "1.12.0" }
 roxmltree = { version = "0.21.2" }
 unicode-normalization = { version = "0.1" }
+idna = { version = "1.1.0" }
 xmltree = { version = "0.12.0" }
 toml_edit = { version = "0.25.21", default-features = false, features = ["parse", "display"] }
 zeroize = { version = "1.9.2" }
