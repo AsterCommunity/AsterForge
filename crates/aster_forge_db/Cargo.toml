@@ -87,6 +87,11 @@ path = "tests/runtime_lease_backends.rs"
 required-features = ["database-container-tests", "runtime-lease"]
 
 [[test]]
+name = "forge_store_backends"
+path = "tests/forge_store_backends.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
 name = "transaction_backends"
 path = "tests/transaction_backends.rs"
 required-features = ["database-container-tests"]
