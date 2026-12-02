@@ -9,7 +9,7 @@ title: "RFC 0001：Crate 分层与领域自有表"
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |
 | 相关 | #110、#165、#170、#172、#174、#175、#177、#180–#184 |
-| 修订 | 2026-12-03：采纳越界审查结论（#180–#183）；确定启动 API（`ForgeReady`）；确定连接归属（原 #172 D2）；领域名使用反向域名（#184） |
+| 修订 | 2026-12-03：采纳越界审查结论（#180–#183）；确定启动 API（`ForgeReady`）；确定连接归属（原 #172 D2）；领域名使用反向域名（#184）；L0 补上同层依赖一列，`db → metrics` 已经由 #187 解决 |
 
 ## 摘要
 
@@ -67,24 +67,24 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 
 ### L0 原语
 
-| Crate | 职责 | 现在的依赖 | 目标 |
-| --- | --- | --- | --- |
-| `aster_forge_utils` | 通用小工具 | — | 不变 |
-| `aster_forge_api` | API 响应、分页类型 | — | 不变 |
-| `aster_forge_api_docs_macros` | OpenAPI 属性宏 | — | 不变 |
-| `aster_forge_macros` | 字符串协议枚举宏 | — | 不变 |
-| `aster_forge_alloc` | 分配器统计 | — | 不变 |
-| `aster_forge_crypto` | 密码哈希、摘要、密文信封 | — | 不变 |
-| `aster_forge_validation` | 输入校验与规范化 | — | 不变 |
-| `aster_forge_http` | 出站 HTTP 客户端机制 | — | 不变 |
-| `aster_forge_xml` | 有界 XML 解析 | `utils` | 不变 |
-| `aster_forge_process` | 有界子进程执行 | — | 不变 |
-| `aster_forge_panic` | panic 报告 | — | 不变 |
-| `aster_forge_storage_core` | 与驱动无关的存储工具 | — | 不变 |
-| `aster_forge_file_classification` | 扩展名与文件分类 | — | 不变 |
-| `aster_forge_cloud_files_core` | 云文件 portable 核心 | — | 不变 |
-| `aster_forge_db` | 连接、重试、分页、搜索、排序、事务原语、行锁、`ForgeStore` 机制与 `ForgeReady`、pause point | `api`、`config?`、`mail?`、`metrics`、`runtime?`、`tasks?`、`utils` | 只依赖 `api`、`utils`；**不再有任何表**；数据库句柄的运行时组件移入 `runtime`（#180） |
-| `aster_forge_db_migration` | 迁移执行器、独立历史表、迁移锁、DDL 辅助、导入机制 | `db` | 只依赖 `db`；**不再有任何表或表级 feature** |
+| Crate | 职责 | 现在的依赖 | 目标 | 已登记的同层依赖 |
+| --- | --- | --- | --- | --- |
+| `aster_forge_utils` | 通用小工具 | — | 不变 | — |
+| `aster_forge_api` | API 响应、分页类型 | — | 不变 | — |
+| `aster_forge_api_docs_macros` | OpenAPI 属性宏 | — | 不变 | — |
+| `aster_forge_macros` | 字符串协议枚举宏 | — | 不变 | — |
+| `aster_forge_alloc` | 分配器统计 | — | 不变 | — |
+| `aster_forge_crypto` | 密码哈希、摘要、密文信封 | — | 不变 | — |
+| `aster_forge_validation` | 输入校验与规范化 | — | 不变 | — |
+| `aster_forge_http` | 出站 HTTP 客户端机制 | — | 不变 | — |
+| `aster_forge_xml` | 有界 XML 解析 | `utils` | 不变 | `utils` |
+| `aster_forge_process` | 有界子进程执行 | — | 不变 | — |
+| `aster_forge_panic` | panic 报告 | — | 不变 | — |
+| `aster_forge_storage_core` | 与驱动无关的存储工具 | — | 不变 | — |
+| `aster_forge_file_classification` | 扩展名与文件分类 | — | 不变 | — |
+| `aster_forge_cloud_files_core` | 云文件 portable 核心 | — | 不变 | — |
+| `aster_forge_db` | 连接、重试、分页、搜索、排序、事务原语、行锁、`ForgeStore` 机制与 `ForgeReady`、pause point | `api`、`config?`、`mail?`、`runtime?`、`tasks?`、`utils` | 只依赖 `api`、`utils`；**不再有任何表**；数据库句柄的运行时组件移入 `runtime`（#180） | `api`、`utils` |
+| `aster_forge_db_migration` | 迁移执行器、独立历史表、迁移锁、DDL 辅助、导入机制 | `db` | 只依赖 `db`；**不再有任何表或表级 feature** | `db` |
 
 ### L1 基础设施
 
@@ -96,7 +96,7 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | `aster_forge_runtime` | 进程/运行时原语、组件、租约 | `utils` | `aster_forge_runtime_leases` | — |
 | `aster_forge_tasks` | 后台任务机制 | `config?`、`runtime?`、`utils` | `aster_forge_scheduled_tasks` | `config`、`runtime` |
 | `aster_forge_cache` | 缓存抽象与后端 | `config`、`runtime?`、`utils?` | — | `config`、`runtime` |
-| `aster_forge_metrics` | 指标 recorder 与注册 | `alloc?`、`config`、`crypto?`、`http?`、`runtime?` | — | `config`、`runtime` |
+| `aster_forge_metrics` | 指标 recorder 与注册；`DbClientMetrics`（feature `db`） | `alloc?`、`config`、`crypto?`、`db?`、`http?`、`runtime?`、`utils` | — | `config`、`runtime` |
 | `aster_forge_observability` | HTTP 可观测端点 | `metrics?` | — | `metrics` |
 | `aster_forge_logging` | tracing 初始化 | `config` | — | `config` |
 | `aster_forge_cloud_files_linux` / `_windows` / `_macos_bridge` | 云文件平台适配：只是 core 的平台适配，没有领域语义 | `cloud_files_core` | — | — |
@@ -130,7 +130,7 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | --- | --- |
 | `db`（L0）依赖 `mail?`、`tasks?`、`config?`，以及 `runtime?` 的 `runtime-lease` 部分（L1/L2） | 这些依赖只为 db 里的表 store 服务。表搬到拥有它的 crate 之后，这些依赖一并删除。 |
 | `db`（L0）通过 `runtime-component` feature 依赖 `runtime`（L1）；总开关 feature `all` 会把 L1/L2 的 crate 一起拉进来 | `runtime-component` 是数据库句柄的生命周期适配器，不是表的 store，搬表之后它仍然在。改为放到 `aster_forge_runtime` 中、由一个依赖 `db` 的 feature 开启；`all` 不再引入更高层的 crate（#180）。 |
-| `db`（L0）依赖 `metrics`（L1） | 依赖倒置：查询指标的 trait 和 `DbQueryKind` 移进 `db`，由 `metrics` 在 `db` feature 下实现，或者由产品在启动时接入。`metrics → db` 是 L1 依赖 L0，方向正确。注意 `MetricsRecorder: DbMetricsRecorder` 现在是无条件的 supertrait，倒置时要么也挂到 feature 下，要么拆开。 |
+| ~~`db`（L0）依赖 `metrics`（L1）~~ **已解决（#187）** | 依赖倒置：查询指标的 trait 和 `DbQueryKind` 移进 `db`，由 `metrics` 在 `db` feature 下实现，或者由产品在启动时接入。`metrics → db` 是 L1 依赖 L0，方向正确。#187 的做法：db 自己定义 `DbMetricsRecorder`，`metrics` 在 `db` feature 下提供 `DbClientMetrics::new(&provider)`；supertrait 直接删掉；打开数据库的 API 统一为 `Database::connect(&cfg).metrics(..).open()`。 |
 | `db_migration` 认识所有 Forge 表 | 迁移条目搬到拥有表的 crate；`db_migration` 只保留执行器、历史表、锁、DDL 辅助和导入机制。 |
 | `audit`（L2）依赖 `mail`（L2），没有登记 | 它只用到一个组件名常量 `MAIL_OUTBOX_COMPONENT`，用来声明关机顺序。改成由产品显式传入组件依赖，删掉这条依赖。 |
 
@@ -221,11 +221,12 @@ let mail = MailOutboxStore::connect(&ready)?;
 
 0. **本 RFC 与分层表定稿**（#178）。
 1. **机制，不搬表**：
-   - 给每个 crate 加上层的元数据和 `check-crate-layers.py`。当前违规先作为带 `TODO(RFC-0001)` 的例外登记，后续阶段逐项删除；
-   - `db` 解除对 `metrics` 的依赖（依赖倒置）；
-   - `db_migration` 接收显式的、带领域前缀的条目集合（`ForgeMigrations`）；
-   - `ForgeStore` 机制与 `ForgeReady`，`run_product_migrations` 返回 `ForgeReady`。
-2. **试点 audit**（第 1 阶段完成之后）：表、store、迁移条目、旧表导入和测试全部搬进 `aster_forge_audit`，`audit → mail` 改为显式传入。
+   - ✅ 给每个 crate 加上层的元数据和 `check-crate-layers.py`。当前违规先作为带 `TODO(RFC-0001)` 的例外登记，后续阶段逐项删除（#179）；
+   - ✅ `ReverseDns`（#184）；
+   - ✅ `db` 解除对 `metrics` 的依赖（依赖倒置），统一打开数据库的 API（#187）；
+   - `ForgeStore` 机制与 `ForgeReady`（#185）；
+   - `db_migration` 接收显式的、带领域前缀的条目集合，`run_product_migrations` 返回 `ForgeReady`（#186）。
+2. **试点 audit**（第 1 阶段完成之后；先定下未决问题 1）：表、store、迁移条目、旧表导入和测试全部搬进 `aster_forge_audit`，`audit → mail` 改为显式传入。
 3. **其余领域**：`mail`（同时处理 #181）、`tasks`、`runtime`（同时处理 #180）、`config`（合并 #172）。删除 `db` 和 `db_migration` 中的表级 feature 与相关依赖，删除对应的例外登记。#182、#183 可以在任意阶段独立完成。
 4. **auth 重做**从 P6 开始，表直接写在拥有它的 crate 中。#177 的容器测试直接落进各领域 crate。
 
@@ -240,7 +241,7 @@ let mail = MailOutboxStore::connect(&ready)?;
 
 ## 未决问题
 
-1. **TLS backend 的选择**：领域 crate 的 `store` feature 不应自行选择 TLS。由产品通过 `aster_forge_db` 统一选择，领域 crate 使用 `default-features = false`。与 #166 一起确定。
+1. **TLS backend 的选择**：领域 crate 的 `store` feature 不应自行选择 TLS。由产品通过 `aster_forge_db` 统一选择，领域 crate 使用 `default-features = false`。与 #166 一起确定。**这是第 2 阶段的前置条件。**
 2. **auth 相关表归属哪个 crate**：`aster_forge_auth`、`aster_forge_external_auth`，还是 L3 的账号流程 kernel，在 P6 开工前确定。
-3. **`metrics` 实现 `db` 的指标 trait**，还是由产品接入：在第 1 阶段 PR 中决定，同时处理 `MetricsRecorder: DbMetricsRecorder` 这个 supertrait。
+3. ~~**`metrics` 实现 `db` 的指标 trait**，还是由产品接入~~ **已解决（#187）**：`metrics` 在 `db` feature 下提供 `DbClientMetrics::new(&provider)`，实现 db 的 `DbMetricsRecorder`；产品也可以自己实现这个 trait。`MetricsRecorder` 不再要求实现数据库 trait。
 4. **`ValidatableConfig` 是否下沉到 L0**：`config_macros` 属于 L1，L0 的 `db` 因此无法为 `DatabaseConfig` 实现 `ValidatableConfig`，产品只能自己包一层。如果 #85 的统一校验约定要覆盖所有配置 section，这个 trait 应该下沉到 L0。
