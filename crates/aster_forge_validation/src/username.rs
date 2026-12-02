@@ -185,15 +185,17 @@ impl UsernamePolicy {
             .max_len
             .checked_sub(suffix.len() + separator.len())
             .filter(|&room| room > 0)?;
-        let mut stem = base.as_str().to_string();
-        stem.truncate(stem_max);
-        // Drop punctuation the cut left next to the separator (`alicesmith-` + `-x7k2`), but
-        // keep a base that is punctuation only (`____` + `-1`).
-        let trimmed = stem.trim_end_matches(|c: char| c.is_ascii_punctuation());
-        let stem = if trimmed.is_empty() {
-            stem.as_str()
-        } else {
-            trimmed
+        let base = base.as_str();
+        let stem = match base.get(..stem_max) {
+            // Cut to fit (usernames are ASCII, so every index is a boundary). Drop punctuation
+            // the cut left next to the separator (`alicesmith-` + `-x7k2`), unless nothing else
+            // remains (`____`).
+            Some(cut) if cut.len() < base.len() => {
+                let trimmed = cut.trim_end_matches(|c: char| c.is_ascii_punctuation());
+                if trimmed.is_empty() { cut } else { trimmed }
+            }
+            // The base fits whole and is kept as it is (`alice_` + `-1`).
+            _ => base,
         };
         self.parse(&format!("{stem}{separator}{suffix}")).ok()
     }

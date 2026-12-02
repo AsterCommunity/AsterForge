@@ -398,6 +398,21 @@ mod usernames {
             "the hyphen left at the cut is dropped"
         );
         assert_eq!(suffixed("_alice", "1").as_deref(), Some("_alice-1"));
+        assert_eq!(
+            suffixed("alice_", "1").as_deref(),
+            Some("alice_-1"),
+            "an uncut base keeps its trailing punctuation"
+        );
+        assert_eq!(
+            suffixed("abcdefghijklm_", "1").as_deref(),
+            Some("abcdefghijklm_-1"),
+            "a base exactly filling the room is not cut"
+        );
+        assert_eq!(
+            suffixed("abcdefghijklmn_", "1").as_deref(),
+            Some("abcdefghijklmn-1"),
+            "a cut ending in punctuation drops it"
+        );
         assert_eq!(suffixed("alice", "1").as_deref(), Some("alice-1"));
         assert_eq!(
             suffixed("abcd", "x".repeat(11).as_str()).as_deref(),
