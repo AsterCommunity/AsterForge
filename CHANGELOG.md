@@ -24,16 +24,22 @@ cutover: stop old instances before the new one migrates. (#139)
 - **Shared test services, per-test resources and schema templates (breaking for
   `aster_forge_test`)** — backing services run as shared, ownerless containers:
   one per service configuration on a machine (`aster-forge-test-<service>-<fingerprint>`),
-  arbitrated by Docker name uniqueness (409 means reuse), health-checked before
-  use (running, configuration labels, published port by container id, backend
-  probe). Only deterministic states replace a container (removed by id and
-  recreated): mismatched configuration, not running, never started past the
-  startup grace, or running without its port. A running container that fails
-  its probe (connection limit, recovery, overload) is never removed: it is
-  awaited for two minutes, then the ensure panics with a diagnosis. These rules
-  are part of the container format (`forge-test-container/2`), so Forge versions
-  with different rules never judge each other's containers. A container still
-  starting in another process is awaited. Only containers with the
+  health-checked before use (running, configuration labels, published port by
+  container id, backend probe). Creating, starting and replacing one happen only
+  under a host-wide advisory file lock per container name (released by the
+  operating system however the holder exits), from the state inspected under
+  that lock; reusing a healthy container takes no lock. Only deterministic
+  states replace a container (removed by id and recreated): missing,
+  mismatched configuration, not running, created and never started, or running
+  without its port; one seen stopped is removed only if it is still stopped. A
+  running container that fails its probe (connection limit, recovery,
+  overload), or a paused or restarting one, is never removed: it is awaited for
+  two minutes, then the ensure panics with a diagnosis. These rules are part of
+  the container format (`forge-test-container/3`), so Forge versions with
+  different rules never judge each other's containers. Dedicated containers
+  (stopped or password-protected Redis) belong to a guard that exists before
+  the create request and removes them by id; ones left by a dead process, or
+  older than six hours, are reclaimed. Only containers with the
   `io.astercommunity.forge-test` label are ever removed, and tests never remove
   shared ones; `remove_test_containers()` is the explicit cleanup.
   `postgres()` / `mysql()` hand out per-test databases (`database()`,
@@ -52,7 +58,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_db_migration::forge_schema_fingerprint()` (new, with
   `aster_forge_db::SOURCE_FINGERPRINT`): a hash of the Forge sources and enabled
   table features, so Forge upgrades, feature changes and path or patched Forge
-  dependencies all get a new template. Every process that uses a
+  crates all get a new template (other patched dependencies are not hashed). Every process that uses a
   template holds a server-side in-use lock on it until it exits; templates of
   other fingerprints are reclaimed from their name and those locks only (dead
   builds always, published ones when old and unused). The lock names are a

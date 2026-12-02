@@ -1,11 +1,13 @@
 //! Shared integration-test infrastructure for Aster services.
 //!
 //! Backing services (`PostgreSQL`, `MySQL`, Redis, Mailpit) run as shared, ownerless containers:
-//! one per service configuration on a machine, created by whichever process gets there first
-//! (Docker name uniqueness arbitrates), health-checked before use and recreated when broken (see
-//! the `docker` module, feature `containers`). Tests take isolated per-test resources from them: databases and Redis
-//! namespaces owned by RAII guards, with leftovers reclaimed by age; and immutable,
-//! fingerprint-addressed schema templates built once under a database-server lock.
+//! one per service configuration on a machine, health-checked before use, and created or replaced
+//! (only when missing or deterministically broken) under a host-wide lock per container (see the
+//! `docker` module, feature `containers`). Tests take isolated per-test resources from them:
+//! databases and Redis namespaces owned by RAII guards; and immutable, fingerprint-addressed schema
+//! templates built once under a database-server lock. Databases a crashed test leaves behind are
+//! reclaimed by age; Redis keys it leaves behind are not, and are evicted by `allkeys-lru` under
+//! memory pressure.
 //!
 //! Everything here is test support code. Failures panic with descriptive messages instead of
 //! returning recoverable errors, because a broken test environment should fail fast and loud.
@@ -29,7 +31,7 @@ pub mod wait;
 mod database;
 #[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 mod inuse;
-#[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
+#[cfg(feature = "containers")]
 mod pause;
 #[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 mod server;

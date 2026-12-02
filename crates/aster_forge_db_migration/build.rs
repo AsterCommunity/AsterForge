@@ -70,8 +70,13 @@ fn source_fingerprint() -> std::io::Result<String> {
         write(&mut hash, name.bytes());
         write(&mut hash, fs::read(file)?);
     }
-    let mut features: Vec<String> = env::vars()
-        .filter_map(|(key, _)| key.strip_prefix("CARGO_FEATURE_").map(str::to_owned))
+    // Keys only: a non-UTF-8 value of an unrelated variable must not abort the build.
+    let mut features: Vec<String> = env::vars_os()
+        .filter_map(|(key, _)| {
+            key.to_str()?
+                .strip_prefix("CARGO_FEATURE_")
+                .map(str::to_owned)
+        })
         .collect();
     features.sort();
     for feature in features {

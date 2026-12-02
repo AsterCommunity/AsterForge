@@ -37,7 +37,9 @@ pub use forge::{
 /// A hash of the sources and enabled features of this crate and of `aster_forge_db` (whose
 /// definitions the Forge table migrations use), computed by their build scripts. It changes
 /// whenever this build could create different Forge tables: another Forge version, another set of
-/// table features, or an edited path or patched dependency. Products add it to the fingerprint of
+/// table features, or edits to either crate through a path dependency or `[patch]`. Other
+/// dependencies are not hashed: a product testing against a patched dependency that changes the
+/// generated DDL (`SeaQuery`, say) changes its own fingerprint. Products add it to the fingerprint of
 /// their test schema templates next to a hash of their own migrations, so a template is never
 /// reused for a different schema.
 #[must_use]

@@ -26,7 +26,10 @@
 //! enabled features, as `aster_forge_db::SOURCE_FINGERPRINT`. The Forge table migrations build
 //! their tables from this crate's definitions, so test schema templates include it (through
 //! `aster_forge_db_migration::forge_schema_fingerprint`) and are rebuilt whenever this build
-//! could create a different schema, including from a path or patched dependency.
+//! could create a different schema, including when this crate comes from a path or `[patch]`.
+//! Only this crate's sources and features are hashed: a change in another dependency that alters
+//! the generated DDL (a patched `SeaQuery`, say) does not change it, so a product testing against
+//! such a patch changes its own template fingerprint.
 //!
 //! # Escape hatch
 //!
@@ -152,8 +155,13 @@ fn source_fingerprint() -> std::io::Result<String> {
         write(&mut hash, name.bytes());
         write(&mut hash, fs::read(file)?);
     }
-    let mut features: Vec<String> = env::vars()
-        .filter_map(|(key, _)| key.strip_prefix("CARGO_FEATURE_").map(str::to_owned))
+    // Keys only: a non-UTF-8 value of an unrelated variable must not abort the build.
+    let mut features: Vec<String> = env::vars_os()
+        .filter_map(|(key, _)| {
+            key.to_str()?
+                .strip_prefix("CARGO_FEATURE_")
+                .map(str::to_owned)
+        })
         .collect();
     features.sort();
     for feature in features {

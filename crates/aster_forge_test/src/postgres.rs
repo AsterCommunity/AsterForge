@@ -411,7 +411,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::io::AsyncReadExt;
 
     use sea_orm::{ConnectionTrait, Statement};
 
@@ -452,23 +452,63 @@ mod tests {
         names
     }
 
-    const TAIL_LINES: usize = 40;
+    /// How much of each child stream the failure report keeps.
+    const TAIL_BYTES: usize = 16 * 1024;
 
-    fn keep_tail(tail: &mut std::collections::VecDeque<String>, line: String) {
-        if tail.len() == TAIL_LINES {
-            tail.pop_front();
+    /// The last [`TAIL_BYTES`] of a stream. Read in chunks, so memory stays bounded even for
+    /// output without line breaks.
+    #[derive(Default)]
+    struct ByteTail(std::collections::VecDeque<u8>);
+
+    impl ByteTail {
+        fn push(&mut self, bytes: &[u8]) {
+            self.0.extend(bytes);
+            let excess = self.0.len().saturating_sub(TAIL_BYTES);
+            self.0.drain(..excess);
         }
-        tail.push_back(line);
+
+        fn contains(&mut self, needle: &[u8]) -> bool {
+            self.0
+                .make_contiguous()
+                .windows(needle.len())
+                .any(|window| window == needle)
+        }
+
+        fn text(&mut self) -> String {
+            String::from_utf8_lossy(self.0.make_contiguous()).into_owned()
+        }
     }
 
-    /// The last [`TAIL_LINES`] lines of a child stream; memory stays bounded.
-    async fn tail_lines(stream: impl tokio::io::AsyncRead + Unpin) -> Vec<String> {
-        let mut tail = std::collections::VecDeque::new();
-        let mut lines = BufReader::new(stream).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            keep_tail(&mut tail, line);
+    /// Reads `stream` into `tail` until it ends, or until `marker` (matched across chunk
+    /// boundaries, since the tail is far longer than a marker) appears; returns whether it did.
+    async fn read_tail(
+        stream: &mut (impl tokio::io::AsyncRead + Unpin),
+        tail: &mut ByteTail,
+        marker: Option<&[u8]>,
+    ) -> bool {
+        let mut chunk = [0_u8; 4096];
+        loop {
+            let read = match stream.read(&mut chunk).await {
+                Ok(0) | Err(_) => return false,
+                Ok(read) => read,
+            };
+            tail.push(&chunk[..read]);
+            if marker.is_some_and(|marker| tail.contains(marker)) {
+                return true;
+            }
         }
-        tail.into()
+    }
+
+    #[test]
+    fn the_byte_tail_is_bounded_and_finds_a_marker_across_chunks() {
+        let mut tail = ByteTail::default();
+        tail.push(&vec![b'x'; 3 * TAIL_BYTES]);
+        assert_eq!(tail.0.len(), TAIL_BYTES);
+        tail.push(b"...FORGE_TEMPLATE_");
+        assert!(!tail.contains(b"FORGE_TEMPLATE_BUILDING"));
+        tail.push(b"BUILDING");
+        assert!(tail.contains(b"FORGE_TEMPLATE_BUILDING"));
+        assert_eq!(tail.0.len(), TAIL_BYTES);
     }
 
     /// Builds a template of `spec` created at `created` without holding it in use, as a process
@@ -768,20 +808,24 @@ mod tests {
             .kill_on_drop(true)
             .spawn()
             .expect("spawn builder process");
-        // Both streams are read concurrently and only their last lines kept, for the failure
+        // Both streams are read concurrently and only their last bytes kept, for the failure
         // report.
-        let stderr = tokio::spawn(tail_lines(child.stderr.take().expect("stderr")));
-        let mut stdout_tail = std::collections::VecDeque::new();
-        let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
-        let marker = tokio::time::timeout(Duration::from_mins(2), async {
-            while let Ok(Some(line)) = lines.next_line().await {
-                if line.contains("FORGE_TEMPLATE_BUILDING") {
-                    return true;
-                }
-                keep_tail(&mut stdout_tail, line);
-            }
-            false
-        })
+        let mut stderr_stream = child.stderr.take().expect("stderr");
+        let stderr = tokio::spawn(async move {
+            let mut tail = ByteTail::default();
+            read_tail(&mut stderr_stream, &mut tail, None).await;
+            tail.text()
+        });
+        let mut stdout_tail = ByteTail::default();
+        let mut stdout = child.stdout.take().expect("stdout");
+        let marker = tokio::time::timeout(
+            Duration::from_mins(2),
+            read_tail(
+                &mut stdout,
+                &mut stdout_tail,
+                Some(b"FORGE_TEMPLATE_BUILDING"),
+            ),
+        )
         .await;
         if marker != Ok(true) {
             let status = child.try_wait().expect("child status");
@@ -790,8 +834,8 @@ mod tests {
             panic!(
                 "the builder process never reported its build ({marker:?}, exit {status:?})\n\
                  stdout tail:\n{}\nstderr tail:\n{}",
-                Vec::from(stdout_tail).join("\n"),
-                stderr_tail.join("\n")
+                stdout_tail.text(),
+                stderr_tail
             );
         }
         assert_eq!(
@@ -852,7 +896,10 @@ mod tests {
         let pg = postgres().await;
         let product = product();
         let runs = Arc::new(AtomicUsize::new(0));
-        let old = unix_now() - 7 * 3_600;
+        // Older than the threshold the sweep uses, whatever `ASTER_TEST_RESOURCE_MAX_AGE_HOURS`
+        // configures.
+        let old =
+            unix_now() - crate::resource::reclaim_age(crate::resource::max_age()).as_secs() - 3_600;
 
         let abandoned =
             template_left_behind(&pg, TemplateSpec::new(&product, "v1"), &runs, old).await;
@@ -941,6 +988,115 @@ mod tests {
             fresh,
             "the earlier lock is taken again on the fresh session"
         );
+    }
+
+    /// A keeper request to a server that never answers ends at its deadline, and does not
+    /// delay a request to a healthy server meanwhile.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_keeper_request_does_not_block_others() {
+        let pg = postgres().await;
+        // Accepts connections and never answers: a PostgreSQL handshake there hangs.
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        let (connected, first_connection) = tokio::sync::oneshot::channel();
+        let silent = tokio::spawn(async move {
+            let mut connected = Some(connected);
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+                if let Some(connected) = connected.take() {
+                    let _ = connected.send(());
+                }
+            }
+        });
+        let slow = tokio::spawn(inuse::hold_within(
+            UseLock::Postgres {
+                url: format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres"),
+                key: 1,
+            },
+            Duration::from_secs(5),
+        ));
+        // The slow request is already in the keeper (connecting) before the healthy one is sent,
+        // so a keeper that served requests one at a time would delay the healthy one.
+        first_connection.await.expect("the slow request connects");
+        let template = format!(
+            "forge_keeper_{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..12]
+        );
+        let started = std::time::Instant::now();
+        inuse::hold_within(
+            Postgres::use_lock(pg.admin_url(), &template),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("the healthy server answers");
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "not delayed by the silent server: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            !slow.is_finished(),
+            "the silent server's request is still waiting"
+        );
+        let error = slow
+            .await
+            .expect("slow request task")
+            .expect_err("the silent server never answers");
+        assert!(error.contains("within"), "{error}");
+        silent.abort();
+    }
+
+    /// A request for a lock another session holds exclusively runs out of time without costing
+    /// the locks the keeper already holds, and succeeds once the lock is free.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_contended_keeper_request_keeps_the_held_locks() {
+        let pg = postgres().await;
+        let url = format!("{}?application_name=forge_keeper_contended", pg.admin_url());
+        let template = format!(
+            "forge_keeper_{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..12]
+        );
+        let held_key = advisory_key(&format!("use:{template}"));
+        let contended_key = advisory_key(&format!("use:{template}_b"));
+        inuse::hold(UseLock::Postgres {
+            url: url.clone(),
+            key: held_key,
+        })
+        .await;
+        let holder = admin(&pg).await;
+        holder
+            .execute(&format!("SELECT pg_advisory_lock({contended_key})"))
+            .await;
+        let error = inuse::hold_within(
+            UseLock::Postgres {
+                url: url.clone(),
+                key: contended_key,
+            },
+            Duration::from_secs(1),
+        )
+        .await
+        .expect_err("held exclusively elsewhere");
+        assert!(error.contains("within"), "{error}");
+        assert_eq!(
+            lock_sessions(&pg, held_key, true).await.len(),
+            1,
+            "the earlier lock is still held"
+        );
+        holder
+            .execute(&format!("SELECT pg_advisory_unlock({contended_key})"))
+            .await;
+        holder.close().await;
+        inuse::hold(UseLock::Postgres {
+            url,
+            key: contended_key,
+        })
+        .await;
+        // Held on the keeper's session (a replaced session may still be closing).
+        assert!(!lock_sessions(&pg, contended_key, true).await.is_empty());
+        assert!(!lock_sessions(&pg, held_key, true).await.is_empty());
     }
 
     /// A template build lock held elsewhere blocks a builder: it waits (bounded by

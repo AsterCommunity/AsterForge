@@ -218,7 +218,7 @@ impl Backend for MySql {
     fn use_lock(admin_url: &str, template: &str) -> UseLock {
         UseLock::MySql {
             url: admin_url.to_owned(),
-            name: use_lock_name(template),
+            prefix: use_lock_prefix(template),
         }
     }
 
@@ -268,13 +268,10 @@ fn build_lock_name(family: &str) -> String {
     format!("ftb_{}", short_hash(family))
 }
 
-/// This process's "in use" lock name for a template (`ftu_<16 hex>_<12 hex>`, unique per
-/// process, frozen).
-fn use_lock_name(template: &str) -> String {
-    static PROCESS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let process =
-        PROCESS.get_or_init(|| uuid::Uuid::new_v4().simple().to_string()[..12].to_owned());
-    format!("ftu_{}_{process}", short_hash(template))
+/// The "in use" lock name prefix of a template (`ftu_<16 hex>_`, frozen); each keeper session
+/// appends its own 12-hex id, so a full name is unique per session.
+fn use_lock_prefix(template: &str) -> String {
+    format!("ftu_{}_", short_hash(template))
 }
 
 /// Handle to the machine-wide shared `MySQL` service.
@@ -339,6 +336,10 @@ pub struct MysqlTemplate {
 
 #[derive(Debug)]
 struct Snapshot {
+    /// The template database's default character set and collation, applied to a clone before
+    /// its tables, so tables a test creates without an explicit collation match the template.
+    character_set: String,
+    collation: String,
     create_tables: Vec<String>,
     /// Non-empty tables with their stored (non-generated) columns, in table order.
     tables_with_rows: Vec<(String, Vec<String>)>,
@@ -387,6 +388,14 @@ impl MysqlService {
         let database = self.database().await;
         let connection =
             Admin::<MySql>::connect(&database_url(&self.root_url, database.name())).await;
+        connection
+            .execute(&format!(
+                "ALTER DATABASE {} CHARACTER SET {} COLLATE {}",
+                MySql::quote(database.name()),
+                template.snapshot.character_set,
+                template.snapshot.collation
+            ))
+            .await;
         connection.execute("SET FOREIGN_KEY_CHECKS = 0").await;
         // DDL replays with the server's session defaults, the same ones the template build used
         // (including `innodb_ft_enable_stopword`, which FULLTEXT indexes capture at creation).
@@ -533,6 +542,26 @@ async fn unsupported_objects(admin: &Admin<MySql>, name: &str) -> Vec<String> {
         .await
 }
 
+/// A default (character set or collation) of database `name`, spliced into `ALTER DATABASE`
+/// unquoted, so it is checked to be a plain server-provided name.
+async fn schema_default(admin: &Admin<MySql>, name: &str, column: &str) -> String {
+    let value: String = admin
+        .value_at(
+            &format!("SELECT {column} FROM information_schema.schemata WHERE schema_name = ?"),
+            vec![name.into()],
+            0,
+        )
+        .await
+        .unwrap_or_else(|| panic!("template {name} has no schema row"));
+    assert!(
+        value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+        "unexpected {column} {value:?} of template {name}"
+    );
+    value
+}
+
 /// Reads the DDL and copy plan of a published template (checked for unsupported objects when
 /// it was published).
 async fn read_snapshot(admin: &Admin<MySql>, name: &str) -> Snapshot {
@@ -546,6 +575,8 @@ async fn read_snapshot(admin: &Admin<MySql>, name: &str) -> Snapshot {
         )
         .await;
     let mut snapshot = Snapshot {
+        character_set: schema_default(admin, name, "default_character_set_name").await,
+        collation: schema_default(admin, name, "default_collation_name").await,
         create_tables: Vec::with_capacity(tables.len()),
         tables_with_rows: Vec::new(),
     };
@@ -641,6 +672,8 @@ mod tests {
             Box::pin(async move {
                 runs.fetch_add(1, Ordering::SeqCst);
                 for sql in [
+                    // A non-default database collation, which clones must keep.
+                    "ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",
                     "CREATE TABLE parent (id BIGINT PRIMARY KEY, title VARCHAR(64), \
                      title_upper VARCHAR(64) AS (UPPER(title)) STORED, \
                      secret VARCHAR(16) NOT NULL DEFAULT 's' INVISIBLE, \
@@ -775,6 +808,24 @@ mod tests {
             .expect("marker query")
             .and_then(|row| row.try_get_by_index::<i64>(0).ok());
         assert_eq!(marker, Some(0), "the ready marker is not cloned");
+        connection
+            .execute_unprepared("CREATE TABLE created_by_the_test (name VARCHAR(16))")
+            .await
+            .expect("create table");
+        let collation = connection
+            .query_one_raw(Statement::from_string(
+                sea_orm::DatabaseBackend::MySql,
+                "SELECT table_collation FROM information_schema.tables \
+                 WHERE table_schema = DATABASE() AND table_name = 'created_by_the_test'",
+            ))
+            .await
+            .expect("collation query")
+            .and_then(|row| row.try_get_by_index::<String>(0).ok());
+        assert_eq!(
+            collation.as_deref(),
+            Some("utf8mb4_bin"),
+            "the template's default collation is cloned"
+        );
         connection.close().await.expect("close");
         clone.cleanup().await;
         drop_named(&service, template.name()).await;
@@ -900,7 +951,10 @@ mod tests {
         let service = mysql().await;
         let product = product();
         let runs = Arc::new(AtomicUsize::new(0));
-        let old = unix_now() - 7 * 3_600;
+        // Older than the threshold the sweep uses, whatever `ASTER_TEST_RESOURCE_MAX_AGE_HOURS`
+        // configures.
+        let old =
+            unix_now() - crate::resource::reclaim_age(crate::resource::max_age()).as_secs() - 3_600;
 
         let abandoned =
             template_left_behind(&service, TemplateSpec::new(&product, "v1"), &runs, old).await;

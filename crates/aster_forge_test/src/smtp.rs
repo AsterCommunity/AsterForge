@@ -146,8 +146,7 @@ impl Mailbox {
     ///
     /// Panics when the Mailpit API fails.
     pub async fn clear(&self) {
-        // Collect every matching ID first, then delete in batches: deleting while paging by offset
-        // would skip messages. An empty ID list would delete the whole mailbox, so it is never sent.
+        // Collect every matching ID first (from one search response), then delete in batches. An empty ID list would delete the whole mailbox, so it is never sent.
         let ids = self.message_ids().await;
         for batch in ids.chunks(PAGE_SIZE) {
             let response = client()
@@ -166,20 +165,24 @@ impl Mailbox {
 
     /// IDs of the messages with a recipient address in this mailbox's domain. Mailpit's search
     /// matches substrings of the whole message (display names included), so its results are only
-    /// candidates, confirmed against the parsed recipient addresses. Pages advance by the
-    /// server's candidate count until every candidate was seen.
+    /// candidates, confirmed against the parsed recipient addresses.
+    ///
+    /// The IDs always come from one search response that lists every candidate: Mailpit pages by
+    /// offset, and an offset goes stale when another mailbox deletes a candidate in between (the
+    /// next message moves forward and would be skipped). When the first response does not hold
+    /// every candidate, the search is repeated from the start with a limit of the candidate count
+    /// it reported, until one response holds them all.
     async fn message_ids(&self) -> Vec<String> {
-        self.message_ids_paged(PAGE_SIZE).await
+        self.message_ids_from(PAGE_SIZE).await
     }
 
-    async fn message_ids_paged(&self, page_size: usize) -> Vec<String> {
+    async fn message_ids_from(&self, first_limit: usize) -> Vec<String> {
         let suffix = format!("@{}", self.domain);
-        let mut ids = Vec::new();
-        let mut start = 0_u64;
+        let mut limit = u64::try_from(first_limit).unwrap_or(u64::MAX);
         loop {
             let response = client()
                 .get(format!(
-                    "{}/api/v1/search?query=%22%40{}%22&start={start}&limit={page_size}",
+                    "{}/api/v1/search?query=%22%40{}%22&start=0&limit={limit}",
                     self.api_base_url, self.domain
                 ))
                 .send()
@@ -197,26 +200,26 @@ impl Mailbox {
             let candidates = body["messages_count"]
                 .as_u64()
                 .expect("Mailpit search response should include messages_count");
-            ids.extend(
-                messages
-                    .iter()
-                    .filter(|message| {
-                        ["To", "Cc", "Bcc"].iter().any(|field| {
-                            message[field].as_array().is_some_and(|recipients| {
-                                recipients.iter().any(|recipient| {
-                                    recipient["Address"].as_str().is_some_and(|address| {
-                                        address.to_ascii_lowercase().ends_with(&suffix)
-                                    })
+            if u64::try_from(messages.len()).unwrap_or(u64::MAX) < candidates {
+                crate::pause::point(&format!("smtp.search_again:{}", self.domain)).await;
+                limit = candidates;
+                continue;
+            }
+            return messages
+                .iter()
+                .filter(|message| {
+                    ["To", "Cc", "Bcc"].iter().any(|field| {
+                        message[field].as_array().is_some_and(|recipients| {
+                            recipients.iter().any(|recipient| {
+                                recipient["Address"].as_str().is_some_and(|address| {
+                                    address.to_ascii_lowercase().ends_with(&suffix)
                                 })
                             })
                         })
                     })
-                    .filter_map(|message| message["ID"].as_str().map(str::to_owned)),
-            );
-            start += u64::try_from(messages.len()).unwrap_or(u64::MAX);
-            if messages.is_empty() || start >= candidates {
-                return ids;
-            }
+                })
+                .filter_map(|message| message["ID"].as_str().map(str::to_owned))
+                .collect();
         }
     }
 }
@@ -234,6 +237,10 @@ mod tests {
     use super::*;
 
     async fn send(smtp: SocketAddr, to: &str) {
+        send_with_body(smtp, to, "body").await;
+    }
+
+    async fn send_with_body(smtp: SocketAddr, to: &str, body: &str) {
         let stream = tokio::net::TcpStream::connect(smtp).await.expect("SMTP");
         let (read, mut write) = stream.into_split();
         let mut lines = BufReader::new(read).lines();
@@ -243,7 +250,7 @@ mod tests {
             "MAIL FROM:<sender@forge.test>".to_owned(),
             format!("RCPT TO:<{to}>"),
             "DATA".to_owned(),
-            format!("To: {to}\r\nSubject: page\r\n\r\nbody\r\n."),
+            format!("To: {to}\r\nSubject: page\r\n\r\n{body}\r\n."),
             "QUIT".to_owned(),
         ] {
             if !command.is_empty() {
@@ -262,7 +269,7 @@ mod tests {
         }
     }
 
-    /// Counting and clearing walk every page of candidates, not just the first.
+    /// Counting and clearing see every candidate, not just the first page.
     #[tokio::test]
     async fn every_page_is_counted_and_cleared() {
         let service = mailpit().await;
@@ -274,7 +281,41 @@ mod tests {
             )
             .await;
         }
-        assert_eq!(mailbox.message_ids_paged(2).await.len(), 5);
+        assert_eq!(mailbox.message_ids_from(2).await.len(), 5);
+        mailbox.clear().await;
+        assert_eq!(mailbox.message_count().await, 0);
+    }
+
+    /// Another mailbox deleting a candidate (a message that only mentions this mailbox's address)
+    /// between two searches hides none of this mailbox's messages.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_candidate_deleted_between_searches_hides_nothing() {
+        let service = mailpit().await;
+        let mailbox = service.mailbox();
+        let other = service.mailbox();
+        for index in 0..3 {
+            send(
+                service.smtp_address(),
+                &mailbox.address(&format!("user{index}")),
+            )
+            .await;
+        }
+        // Newest first, so it sits on the first page of this mailbox's candidates.
+        send_with_body(
+            service.smtp_address(),
+            &other.address("user"),
+            &format!("forwarded from {}", mailbox.address("user0")),
+        )
+        .await;
+        let again = crate::pause::Pause::arm(format!("smtp.search_again:{}", mailbox.domain));
+        let search = {
+            let mailbox = mailbox.clone();
+            tokio::spawn(async move { mailbox.message_ids_from(2).await })
+        };
+        again.reached().await;
+        other.clear().await;
+        again.release();
+        assert_eq!(search.await.expect("search").len(), 3);
         mailbox.clear().await;
         assert_eq!(mailbox.message_count().await, 0);
     }

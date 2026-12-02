@@ -71,11 +71,20 @@ pub(crate) const fn is_stale(created_at: u64, now: u64, max_age: Duration) -> bo
 /// # Panics
 ///
 /// Panics when the variable is set but not a whole number of hours of at least one
-/// ([`MIN_MAX_AGE`]).
+/// ([`MIN_MAX_AGE`]), including when it is not valid Unicode.
 #[cfg(any(feature = "postgres-core", feature = "mysql-core"))]
 #[must_use]
 pub fn max_age() -> Duration {
-    std::env::var(MAX_AGE_HOURS_ENV).map_or(DEFAULT_MAX_AGE, |hours| parse_max_age(&hours))
+    match std::env::var(MAX_AGE_HOURS_ENV) {
+        Ok(hours) => parse_max_age(&hours),
+        Err(std::env::VarError::NotPresent) => DEFAULT_MAX_AGE,
+        Err(std::env::VarError::NotUnicode(hours)) => {
+            panic!(
+                "{MAX_AGE_HOURS_ENV} must be a whole number of hours, at least 1, got {} (not valid Unicode)",
+                hours.display()
+            )
+        }
+    }
 }
 
 #[cfg(any(feature = "postgres-core", feature = "mysql-core"))]

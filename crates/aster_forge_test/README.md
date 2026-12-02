@@ -3,9 +3,11 @@
 Shared integration-test infrastructure for Aster services.
 
 Backing services (PostgreSQL, MySQL, Redis, Mailpit) run as shared, ownerless, health-checked
-containers arbitrated by Docker name uniqueness. Tests take isolated per-test databases and Redis
-namespaces owned by RAII guards (leftovers are reclaimed by age), and immutable,
-fingerprint-addressed schema templates built once under a database-server lock.
+containers, created and replaced only under a host-wide lock per container. Tests take isolated
+per-test databases and Redis namespaces owned by RAII guards, and immutable, fingerprint-addressed
+schema templates built once under a database-server lock. Databases a crashed test leaves behind
+are reclaimed by age; Redis keys it leaves behind are not, and are evicted by `allkeys-lru` under
+memory pressure.
 
 Everything here is test support code. Failures panic with descriptive messages instead of
 returning recoverable errors, because a broken test environment should fail fast and loud.

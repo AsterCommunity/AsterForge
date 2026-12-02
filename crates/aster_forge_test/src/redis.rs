@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use aster_forge_utils::url::url_with_credentials;
 
-use crate::docker::{ProbeFuture, ServiceCache, ServiceEndpoint, ServiceSpec, start_dedicated};
+use crate::docker::{DedicatedContainer, ProbeFuture, ServiceCache, ServiceEndpoint, ServiceSpec};
 use crate::resource::{Ownership, blocking_cleanup};
 use crate::wait::wait_until;
 
@@ -267,28 +267,6 @@ async fn delete_prefix(url: &str, prefix: &str) -> Result<usize, String> {
     }
 }
 
-/// A dedicated Redis container: not shared, removed when dropped (best effort, on a separate
-/// thread). It publishes only on `127.0.0.1` and carries the Forge label, so
-/// [`crate::docker::remove_test_containers`] reclaims one a crashed test left behind.
-struct DedicatedContainer {
-    id: String,
-}
-
-impl Drop for DedicatedContainer {
-    fn drop(&mut self) {
-        let id = self.id.clone();
-        blocking_cleanup(
-            &format!("dedicated test container {id}"),
-            CLEANUP_TIMEOUT,
-            async move {
-                let docker = crate::docker::docker().await;
-                crate::docker::remove_by_id(&docker, &id).await;
-                Ok(())
-            },
-        );
-    }
-}
-
 /// A Redis container owned by one test, for outage tests that stop and restart it.
 pub struct IsolatedRedisTestContainer {
     url: String,
@@ -306,21 +284,22 @@ impl IsolatedRedisTestContainer {
         // The host port is chosen before Docker binds it, so another process can take it in
         // between; pick a new one and retry a bounded number of times.
         let mut attempt = 0;
-        let (id, host_port) = loop {
+        let (container, host_port) = loop {
             attempt += 1;
             let host_port = std::net::TcpListener::bind(("127.0.0.1", 0))
                 .and_then(|listener| listener.local_addr())
                 .expect("reserve a Redis test host port")
                 .port();
-            match start_dedicated("redis", REDIS_TAG, &[], REDIS_PORT, Some(host_port)).await {
-                Ok(started) => break started,
+            match DedicatedContainer::start("redis", REDIS_TAG, &[], REDIS_PORT, Some(host_port))
+                .await
+            {
+                Ok(started) => break (started, host_port),
                 Err(error) if attempt < 5 => {
                     tracing::warn!(%error, host_port, "dedicated Redis start failed; retrying");
                 }
                 Err(error) => panic!("failed to start dedicated Redis test container: {error}"),
             }
         };
-        let container = DedicatedContainer { id };
         let url = redis_url(host_port);
         wait_for_redis(&url, "dedicated Redis test container").await;
         Self { url, container }
@@ -343,7 +322,7 @@ impl IsolatedRedisTestContainer {
             .build();
         crate::docker::docker()
             .await
-            .stop_container(&self.container.id, Some(options))
+            .stop_container(self.container.id(), Some(options))
             .await
             .expect("failed to stop Redis test container");
     }
@@ -358,7 +337,7 @@ impl IsolatedRedisTestContainer {
     pub async fn restart(&self) {
         crate::docker::docker()
             .await
-            .start_container(&self.container.id, None)
+            .start_container(self.container.id(), None)
             .await
             .expect("failed to restart Redis test container");
         wait_for_redis(&self.url, "restarted Redis test container").await;
@@ -382,19 +361,28 @@ impl AuthenticatedRedisTestContainer {
     /// Panics when the container cannot be started, the credential URL is invalid, or Redis does
     /// not become ready before the timeout.
     pub async fn start(password: &str) -> Self {
-        let (id, port) = start_dedicated(
-            "redis",
-            REDIS_TAG,
-            &["redis-server", "--requirepass", password],
-            REDIS_PORT,
-            None,
-        )
-        .await
-        .unwrap_or_else(|error| {
-            panic!("failed to start authenticated Redis test container: {error}")
-        });
-        let container = DedicatedContainer { id };
-        let base_url = redis_url(port);
+        // The password is set over the Redis connection, never in the container command line,
+        // which the Docker client may log.
+        let container = DedicatedContainer::start("redis", REDIS_TAG, &[], REDIS_PORT, None)
+            .await
+            .unwrap_or_else(|error| {
+                panic!("failed to start authenticated Redis test container: {error}")
+            });
+        let base_url = redis_url(container.port());
+        wait_for_redis(&base_url, "authenticated Redis test container").await;
+        let mut connection = redis::Client::open(base_url.as_str())
+            .expect("Redis client")
+            .get_multiplexed_async_connection()
+            .await
+            .expect("Redis connection");
+        redis::cmd("CONFIG")
+            .arg("SET")
+            .arg("requirepass")
+            .arg(password)
+            .query_async::<()>(&mut connection)
+            .await
+            .expect("set the Redis password");
+        drop(connection);
         let credential_url = url_with_credentials(
             &base_url,
             None,
@@ -455,11 +443,10 @@ mod tests {
     async fn the_shared_acl_allows_what_forge_uses_and_refuses_the_rest() {
         let cmd = service_spec().cmd;
         let cmd: Vec<&str> = cmd.iter().map(String::as_str).collect();
-        let (id, port) = start_dedicated("redis", REDIS_TAG, &cmd, REDIS_PORT, None)
+        let container = DedicatedContainer::start("redis", REDIS_TAG, &cmd, REDIS_PORT, None)
             .await
             .expect("dedicated Redis");
-        let _container = DedicatedContainer { id };
-        let url = redis_url(port);
+        let url = redis_url(container.port());
         wait_for_redis(&url, "ACL test Redis").await;
         let mut connection = redis::Client::open(url.as_str())
             .expect("client")

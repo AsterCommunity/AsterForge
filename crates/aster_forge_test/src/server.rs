@@ -12,7 +12,7 @@
 //! | Lock | `PostgreSQL` | `MySQL` |
 //! | --- | --- | --- |
 //! | family build lock | `pg_advisory_lock(k("build:" + family))` | `GET_LOCK('ftb_' + h(family))` |
-//! | template in-use lock | `pg_advisory_lock_shared(k("use:" + template))` | `GET_LOCK('ftu_' + h(template) + '_' + <12 hex per process>)` |
+//! | template in-use lock | shared advisory lock on `k("use:" + template)` (`pg_try_advisory_lock_shared`) | `GET_LOCK('ftu_' + h(template) + '_' + <12 hex per keeper session>, 0)` |
 //!
 //! `h(s)` is the 16-hex FNV-1a-64 of `s`; `k(s)` is FNV-1a-64 of [`LOCK_NAMESPACE`] then `s`
 //! (each part followed by `0xff`), shifted right by one bit to stay a positive `bigint`.
