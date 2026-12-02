@@ -1,0 +1,243 @@
+//! Case-insensitive usernames: one parser, a product-chosen policy, and a
+//! canonical key.
+//!
+//! A [`Username`](crate::username::Username) exists only through
+//! [`UsernamePolicy::parse`](crate::username::UsernamePolicy::parse) (or the
+//! derivation helpers built on it) and holds one value: trimmed,
+//! policy-checked and ASCII-lowercased. That value is stored, shown, looked
+//! up, kept unique and used for login backoff buckets and credential
+//! checks; there is no separate display form, so products show usernames
+//! in lowercase, as stored. Policies are ASCII-only, so folding is plain
+//! ASCII lowercasing, identical on every database backend when the value is
+//! stored in a binary-collated column.
+
+use crate::{Result, ValidationError, ValidationErrorKind};
+
+const FIELD: &str = "username";
+
+/// Lengths and characters a product allows in usernames. ASCII letters and
+/// digits are always allowed; `extra` adds ASCII punctuation such as `_` and
+/// `-`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsernamePolicy {
+    min_len: usize,
+    max_len: usize,
+    extra: &'static str,
+}
+
+impl UsernamePolicy {
+    /// 4 to 16 characters of ASCII letters, digits, `_` and `-`: the rule
+    /// both Aster products share.
+    pub const ASCII_4_TO_16: Self = Self::new(4, 16, "-_");
+
+    /// A policy of `min_len..=max_len` characters from ASCII letters, digits
+    /// and `extra`.
+    ///
+    /// ```
+    /// use aster_forge_validation::username::UsernamePolicy;
+    /// const HANDLES: UsernamePolicy = UsernamePolicy::new(3, 32, "_.");
+    /// ```
+    ///
+    /// An invalid policy in a `const` fails compilation:
+    ///
+    /// ```compile_fail
+    /// use aster_forge_validation::username::UsernamePolicy;
+    /// const BAD: UsernamePolicy = UsernamePolicy::new(4, 16, "é");
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when `min_len` is zero, `min_len > max_len`, or `extra` holds
+    /// anything but ASCII punctuation other than `@` (which marks an email
+    /// address); in a `const` item that is a compile
+    /// error.
+    #[must_use]
+    pub const fn new(min_len: usize, max_len: usize, extra: &'static str) -> Self {
+        assert!(
+            min_len >= 1 && min_len <= max_len,
+            "username policy needs 1 <= min_len <= max_len"
+        );
+        let bytes = extra.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() {
+            assert!(
+                bytes[index].is_ascii_punctuation() && bytes[index] != b'@',
+                "username policy extras must be ASCII punctuation other than '@'"
+            );
+            index += 1;
+        }
+        Self {
+            min_len,
+            max_len,
+            extra,
+        }
+    }
+
+    /// Fewest characters.
+    #[must_use]
+    pub const fn min_len(&self) -> usize {
+        self.min_len
+    }
+
+    /// Most characters.
+    #[must_use]
+    pub const fn max_len(&self) -> usize {
+        self.max_len
+    }
+
+    fn allows(&self, byte: u8) -> bool {
+        byte.is_ascii_alphanumeric() || self.extra.as_bytes().contains(&byte)
+    }
+
+    /// Parses submitted text: rejects control characters, trims surrounding
+    /// whitespace, then applies the length and character rules.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ValidationError`] for the `username` field: `ControlChar`,
+    /// `Empty`, `TooShort`, `TooLong`, `NonAscii` or `ForbiddenChar`. The
+    /// error never contains the input.
+    pub fn parse(&self, input: &str) -> Result<Username> {
+        if input.chars().any(char::is_control) {
+            return Err(error(
+                ValidationErrorKind::ControlChar,
+                "username must not contain control characters",
+            ));
+        }
+        let display = input.trim();
+        if display.is_empty() {
+            return Err(error(ValidationErrorKind::Empty, "username is required"));
+        }
+        if !display.is_ascii() {
+            return Err(error(
+                ValidationErrorKind::NonAscii,
+                "username may only contain ASCII characters",
+            ));
+        }
+        if display.len() < self.min_len {
+            return Err(error(
+                ValidationErrorKind::TooShort,
+                format!("username must be at least {} characters", self.min_len),
+            ));
+        }
+        if display.len() > self.max_len {
+            return Err(error(
+                ValidationErrorKind::TooLong,
+                format!("username must be at most {} characters", self.max_len),
+            ));
+        }
+        if !display.bytes().all(|byte| self.allows(byte)) {
+            return Err(error(
+                ValidationErrorKind::ForbiddenChar,
+                "username contains a character that is not allowed",
+            ));
+        }
+        Ok(Username(display.to_ascii_lowercase()))
+    }
+
+    /// Derives a username from a hint such as a provider's preferred username
+    /// or an email's local part: lowercases, keeps allowed characters, turns
+    /// `.` and spaces into the policy's first extra character (dropped when
+    /// it has none), trims extras from both ends and cuts to the maximum
+    /// length. `None` when fewer than the minimum characters remain.
+    #[must_use]
+    pub fn derive(&self, hint: &str) -> Option<Username> {
+        let separator = self.extra.as_bytes().first().copied();
+        let mapped: String = hint
+            .bytes()
+            .filter_map(|byte| {
+                let byte = byte.to_ascii_lowercase();
+                if byte.is_ascii() && self.allows(byte) {
+                    Some(char::from(byte))
+                } else if matches!(byte, b'.' | b' ') {
+                    separator.map(char::from)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let cut = |value: &str| -> String {
+            value
+                .trim_matches(|c: char| c.is_ascii_punctuation())
+                .to_string()
+        };
+        let mut base = cut(&mapped);
+        if base.len() > self.max_len {
+            base.truncate(self.max_len);
+            base = cut(&base);
+        }
+        self.parse(&base).ok()
+    }
+
+    /// `base` with `suffix` appended after the policy's first extra
+    /// character (or directly), the base cut so the result fits the maximum
+    /// length: the candidate to try when `base` is taken. `None` when no
+    /// valid username fits.
+    #[must_use]
+    pub fn with_suffix(&self, base: &Username, suffix: &str) -> Option<Username> {
+        let separator = self
+            .extra
+            .chars()
+            .next()
+            .map_or_else(String::new, String::from);
+        let stem_max = self.max_len.checked_sub(suffix.len() + separator.len())?;
+        let mut stem = base.as_str().to_string();
+        stem.truncate(stem_max);
+        let stem = stem.trim_matches(|c: char| c.is_ascii_punctuation());
+        self.parse(&format!("{stem}{separator}{suffix}")).ok()
+    }
+}
+
+impl Default for UsernamePolicy {
+    fn default() -> Self {
+        Self::ASCII_4_TO_16
+    }
+}
+
+fn error(
+    kind: ValidationErrorKind,
+    message: impl Into<std::borrow::Cow<'static, str>>,
+) -> ValidationError {
+    ValidationError::new(kind, FIELD, message)
+}
+
+/// A username that passed a [`UsernamePolicy`]: trimmed, checked and
+/// ASCII-lowercased. `Alice`, `ALICE` and `alice` parse to the same
+/// `Username`, whose value is `alice`. It is the one form a product stores,
+/// shows, looks accounts up by, keeps unique (a binary-collated unique
+/// index), and keys login backoff and credential checks on.
+///
+/// # Adopting it in a product with existing usernames
+///
+/// One migration, in place: the product keeps its `username` column and
+/// only ever writes `Username` values to it. In order:
+///
+/// 1. Before any change, find usernames that collide after lowercasing and
+///    fail with an operator report listing them; never rename automatically.
+/// 2. Lowercase the column in one transaction.
+/// 3. Last (the only non-transactional step, on `MySQL`), make the unique
+///    index byte-exact (`utf8mb4_bin`), after checking the catalog so a rerun
+///    changes nothing.
+///
+/// `aster_forge_db_migration::canonicalize_username_column` does all three.
+/// Under Forge's rolling-deploy policy (before a product's first stable
+/// release, a release may require upgrading all instances together and says
+/// so in its release notes), the adoption release is such a release: an older
+/// instance would look mixed-case input up against lowercased rows, and could
+/// insert mixed-case usernames meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Username(String);
+
+impl Username {
+    /// The username.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The username as an owned string.
+    #[must_use]
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}

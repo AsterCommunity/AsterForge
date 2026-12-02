@@ -72,7 +72,7 @@ async fn fixture(threshold: u32, concurrency: usize) -> Fixture {
                 },
             ),
             (
-                "ext",
+                "extern",
                 Account {
                     id: 3,
                     disabled: false,
@@ -84,10 +84,8 @@ async fn fixture(threshold: u32, concurrency: usize) -> Fixture {
     }
 }
 
-/// Case-insensitive usernames, as one product might define them.
-fn normalize(identifier: &str) -> Option<String> {
-    let trimmed = identifier.trim();
-    (!trimmed.is_empty() && !trimmed.contains('!')).then(|| trimmed.to_lowercase())
+fn parsed(identifier: &str) -> LoginIdentifier {
+    LoginIdentifier::parse(identifier, &UsernamePolicy::ASCII_4_TO_16).unwrap()
 }
 
 impl Fixture {
@@ -110,12 +108,11 @@ impl Fixture {
                     password,
                     source: source.parse().unwrap(),
                 },
-                normalize,
-                |canonical: &str| {
+                |identifier: &LoginIdentifier| {
                     lookups.fetch_add(1, Ordering::SeqCst);
                     let found = accounts
                         .iter()
-                        .find(|(name, _)| *name == canonical)
+                        .find(|(name, _)| *name == identifier.canonical())
                         .map(|(_, account)| account.clone());
                     async move { Ok::<_, Infallible>(found) }
                 },
@@ -144,7 +141,7 @@ async fn the_right_password_hands_back_the_account_whatever_its_state() {
             CredentialOutcome::Accepted(verified) => {
                 assert_eq!(verified.account().id, id);
                 assert_eq!(
-                    verified.canonical_identifier(),
+                    verified.identifier().canonical(),
                     identifier.trim().to_lowercase()
                 );
                 assert!(!verified.needs_rehash());
@@ -171,7 +168,7 @@ async fn every_rejection_is_the_same_opaque_outcome() {
             CredentialRejectionReason::UnknownAccount,
         ),
         (
-            "ext",
+            "extern",
             "right horse",
             CredentialRejectionReason::NoLocalPassword,
         ),
@@ -233,11 +230,10 @@ async fn input_limits_are_inclusive() {
                         password,
                         source: SOURCE.parse().unwrap(),
                     },
-                    normalize,
-                    |canonical: &str| {
+                    |identifier: &LoginIdentifier| {
                         let found = accounts
                             .iter()
-                            .find(|(name, _)| *name == canonical)
+                            .find(|(name, _)| *name == identifier.canonical())
                             .map(|(_, account)| account.clone());
                         async move { Ok::<_, Infallible>(found) }
                     },
@@ -325,12 +321,13 @@ async fn rejections_back_off_and_backed_off_attempts_do_no_work_and_are_not_reco
     ));
 }
 
-/// The bucket is the normalizer's output: spelling variants of one canonical
-/// identifier share it, and a success resets it.
+/// The bucket is the canonical key: case and whitespace variants of one
+/// username share it, and a success resets it.
 #[tokio::test]
 async fn the_backoff_bucket_is_the_canonical_identifier() {
     let fixture = fixture(3, 2).await;
     for spelling in ["alice", " Alice", "ALICE "] {
+        assert_eq!(parsed(spelling), parsed("alice"));
         assert!(rejected(&fixture.verify(spelling, "wrong").await).is_some());
     }
     assert!(matches!(
@@ -418,7 +415,7 @@ async fn infrastructure_failures_record_nothing() {
     };
     let failed = fixture
         .verifier
-        .verify(attempt, normalize, |_: &str| async {
+        .verify(attempt, |_: &LoginIdentifier| async {
             Err::<Option<Account>, _>("lookup down")
         })
         .await;
@@ -433,7 +430,7 @@ async fn infrastructure_failures_record_nothing() {
     };
     let failed = fixture
         .verifier
-        .verify(attempt, normalize, |_: &str| {
+        .verify(attempt, |_: &LoginIdentifier| {
             let corrupt = corrupt.clone();
             async move { Ok::<_, Infallible>(Some(corrupt)) }
         })
@@ -472,8 +469,7 @@ async fn outdated_hashes_ask_for_a_rehash_after_acceptance() {
                 password: "pw",
                 source: SOURCE.parse().unwrap(),
             },
-            |identifier: &str| Some(identifier.to_string()),
-            |_: &str| {
+            |_: &LoginIdentifier| {
                 let old = old.clone();
                 async move { Ok::<_, Infallible>(Some(old)) }
             },
@@ -504,7 +500,7 @@ async fn a_disabled_backoff_still_verifies_and_debug_hides_the_attempt() {
     assert!(!debug.contains("alice") && !debug.contains("hunter2") && !debug.contains("argon2"));
     for _ in 0..5 {
         let outcome = verifier
-            .verify(attempt, normalize, |_: &str| async {
+            .verify(attempt, |_: &LoginIdentifier| async {
                 Ok::<Option<Account>, Infallible>(None)
             })
             .await
@@ -574,8 +570,8 @@ impl CacheBackend for SignallingCache {
 #[tokio::test]
 async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_backs_off() {
     for (identifier, password, bucket) in [
-        ("alice", "right horse", "alice"),
-        ("bad!name", "whatever", "bad!name"),
+        ("alice", "right horse", Some("alice")),
+        ("bad!name", "whatever", None),
     ] {
         let (reads, mut read) = tokio::sync::mpsc::unbounded_channel();
         let cache: Arc<dyn CacheBackend> = Arc::new(SignallingCache {
@@ -600,7 +596,10 @@ async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_ba
             async move { fixture.verify(identifier, password).await }
         });
         read.recv().await.unwrap(); // the first check read: Allowed
-        let key = LoginBackoffKey::new(bucket, SOURCE.parse().unwrap());
+        let key = bucket.map_or_else(
+            || LoginBackoffKey::malformed(identifier, SOURCE.parse().unwrap()),
+            |bucket| LoginBackoffKey::new(&parsed(bucket), SOURCE.parse().unwrap()),
+        );
         for _ in 0..3 {
             let _ = fixture.verifier.backoff().record_failure(&key).await;
         }
@@ -622,6 +621,27 @@ async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_ba
                 retry_after_seconds: 4
             },
             "{identifier}"
+        );
+    }
+}
+
+/// The dummy hash an unknown account is checked against costs what a real
+/// account's hash costs: it is made with the runtime's own policy, never a
+/// cheaper fixed one.
+#[tokio::test]
+async fn the_dummy_hash_follows_the_runtime_policy() {
+    for memory_kib in [8, 16] {
+        let verifier = CredentialVerifier::new(
+            PasswordHashRuntime::with_policy(1, policy(memory_kib)).unwrap(),
+            LoginBackoff::disabled(),
+        )
+        .await
+        .unwrap();
+        let params = format!("$m={memory_kib},");
+        assert!(
+            verifier.dummy_hash.contains(&params),
+            "{memory_kib} KiB: {}",
+            verifier.dummy_hash
         );
     }
 }

@@ -54,6 +54,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
 
 use aster_forge_cache::CacheBackend;
+use aster_forge_validation::login::LoginIdentifier;
 
 use crate::{AuthError, Clock, Result, SystemClock};
 
@@ -189,13 +190,10 @@ impl Default for LoginBackoffPolicy {
 
 /// The bucket one login attempt is counted in: a canonical identifier and a client source.
 ///
-/// The identifier is used exactly as given: Forge does not trim, case-fold or otherwise normalize
-/// it, because what makes two spellings the same account is product semantics. Pass the
-/// canonical form the product resolves the account by (the normalized email for email login; for
-/// usernames, whatever their uniqueness rule is, case-folded only when usernames are
-/// case-insensitive), and pass that same form to [`LoginBackoff::check`],
-/// [`LoginBackoff::record_failure`] and [`LoginBackoff::record_success`]. A spelling the product
-/// treats as a different account gets a different bucket.
+/// The identifier is a parsed [`LoginIdentifier`], so the bucket is always its canonical key:
+/// spelling variants the product resolves to one account (`Alice`, ` alice `, `ALICE`; an address
+/// in any case) share one bucket, and a raw string cannot reach it. Pass the same key to
+/// [`LoginBackoff::check`], [`LoginBackoff::record_failure`] and [`LoginBackoff::record_success`].
 ///
 /// IPv4 sources are used whole, IPv6 sources are reduced to their /64, and IPv4-mapped IPv6
 /// addresses (`::ffff:a.b.c.d`) count as the IPv4 address. Debug output never shows the identifier
@@ -206,14 +204,24 @@ pub struct LoginBackoffKey {
 }
 
 impl LoginBackoffKey {
-    /// The bucket for the canonical `identifier` submitted from `source`.
+    /// The bucket for `identifier` submitted from `source`.
     #[must_use]
-    pub fn new(identifier: &str, source: IpAddr) -> Self {
+    pub fn new(identifier: &LoginIdentifier, source: IpAddr) -> Self {
         let source = login_backoff_source(source);
-        Self::from_parts(identifier, &source.to_string())
+        Self::from_parts(identifier.canonical(), &source.to_string())
     }
 
-    /// The bucket for the canonical `identifier` from every source at once.
+    /// The bucket for an identifier that did not parse, submitted from `source`. Its label
+    /// differs from every parsed identifier's, so a malformed spelling never shares a bucket
+    /// with an account.
+    #[cfg(any(feature = "credentials", test))]
+    pub(crate) fn malformed(raw: &str, source: IpAddr) -> Self {
+        let source = login_backoff_source(source);
+        Self::from_parts(raw, &format!("malformed {source}"))
+    }
+
+    /// The bucket for an account (its stable id, not a login identifier) from every source at
+    /// once.
     ///
     /// For attempts that must be budgeted per account rather than per source, such as second
     /// factors: whoever reaches that step already holds the password, and a code space of a few
@@ -686,70 +694,83 @@ mod tests {
         );
     }
 
+    fn id(identifier: &str) -> LoginIdentifier {
+        LoginIdentifier::parse(
+            identifier,
+            &aster_forge_validation::username::UsernamePolicy::ASCII_4_TO_16,
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn keys_use_the_identifier_verbatim_and_bucket_sources() {
+    fn keys_are_the_canonical_identifier_and_bucket_sources() {
         let source = ip("198.51.100.7");
-        // Forge never trims or case-folds: the product's canonical form is the bucket.
+        // Case and whitespace variants of one identifier share a bucket.
         for (left, right) in [
             ("Alice", "alice"),
             (" alice", "alice"),
-            ("alice\t", "alice"),
-            ("ÄLICE", "älice"),
+            ("ALICE ", "alice"),
             ("Alice@Example.COM", "alice@example.com"),
-            ("al ice", "alice"),
-            ("alice", "bob"),
-            ("", " "),
         ] {
-            assert_ne!(
-                LoginBackoffKey::new(left, source),
-                LoginBackoffKey::new(right, source),
-                "{left:?} and {right:?} are distinct canonical identifiers"
-            );
-        }
-        for identifier in ["alice", "Alice", "alice@example.com", "", " padded "] {
             assert_eq!(
-                LoginBackoffKey::new(identifier, source),
-                LoginBackoffKey::new(identifier, source),
-                "{identifier:?}"
+                LoginBackoffKey::new(&id(left), source),
+                LoginBackoffKey::new(&id(right), source),
+                "{left:?} and {right:?} are one identifier"
             );
         }
-        // The digest is exactly SHA-256 over the identifier as given, a newline and the source.
+        for (left, right) in [("alice", "bobby"), ("alice", "alice@example.com")] {
+            assert_ne!(
+                LoginBackoffKey::new(&id(left), source),
+                LoginBackoffKey::new(&id(right), source),
+                "{left:?} and {right:?} are distinct identifiers"
+            );
+        }
+        // The digest is exactly SHA-256 over the canonical key, a newline and the source.
         assert_eq!(
-            LoginBackoffKey::new(" Alice ", source).digest,
-            aster_forge_crypto::sha256_hex(b" Alice \n198.51.100.7")
+            LoginBackoffKey::new(&id(" Alice "), source).digest,
+            aster_forge_crypto::sha256_hex(b"alice\n198.51.100.7")
+        );
+        // A malformed spelling never shares a bucket with a parsed identifier.
+        assert_ne!(
+            LoginBackoffKey::malformed("alice", source),
+            LoginBackoffKey::new(&id("alice"), source)
         );
         // Source grouping is unchanged.
         assert_eq!(
-            LoginBackoffKey::new("alice", ip("::ffff:198.51.100.7")),
-            LoginBackoffKey::new("alice", source)
+            LoginBackoffKey::new(&id("alice"), ip("::ffff:198.51.100.7")),
+            LoginBackoffKey::new(&id("alice"), source)
         );
         assert_eq!(
-            LoginBackoffKey::new("alice", ip("2001:db8::1")),
-            LoginBackoffKey::new("alice", ip("2001:db8::2"))
+            LoginBackoffKey::new(&id("alice"), ip("2001:db8::1")),
+            LoginBackoffKey::new(&id("alice"), ip("2001:db8::2"))
         );
         assert_ne!(
-            LoginBackoffKey::new("alice", ip("2001:db8::1")),
-            LoginBackoffKey::new("alice", ip("2001:db8:0:1::1"))
+            LoginBackoffKey::new(&id("alice"), ip("2001:db8::1")),
+            LoginBackoffKey::new(&id("alice"), ip("2001:db8:0:1::1"))
         );
         assert_ne!(
-            LoginBackoffKey::new("alice", source),
-            LoginBackoffKey::new("alice", ip("198.51.100.8"))
+            LoginBackoffKey::new(&id("alice"), source),
+            LoginBackoffKey::new(&id("alice"), ip("198.51.100.8"))
         );
     }
 
     #[test]
     fn account_wide_keys_ignore_the_source_and_never_collide_with_sourced_ones() {
-        let wide = LoginBackoffKey::account_wide("42");
-        assert_eq!(wide, LoginBackoffKey::account_wide("42"));
-        assert_ne!(wide, LoginBackoffKey::account_wide("43"));
-        assert_ne!(wide, LoginBackoffKey::account_wide("42 "));
+        let wide = LoginBackoffKey::account_wide("4242");
+        assert_eq!(wide, LoginBackoffKey::account_wide("4242"));
+        assert_ne!(wide, LoginBackoffKey::account_wide("4243"));
+        assert_ne!(wide, LoginBackoffKey::account_wide("4242 "));
         for source in ["198.51.100.7", "::", "0.0.0.0", "2001:db8::1"] {
-            assert_ne!(wide, LoginBackoffKey::new("42", ip(source)), "{source}");
+            assert_ne!(
+                wide,
+                LoginBackoffKey::new(&id("4242"), ip(source)),
+                "{source}"
+            );
         }
         // A newline inside the identifier cannot forge another bucket's source label.
         assert_ne!(
-            LoginBackoffKey::account_wide("42\n198.51.100.7"),
-            LoginBackoffKey::new("42", ip("198.51.100.7"))
+            LoginBackoffKey::account_wide("4242\n198.51.100.7"),
+            LoginBackoffKey::new(&id("4242"), ip("198.51.100.7"))
         );
     }
 
@@ -771,7 +792,7 @@ mod tests {
         );
         let epoch = now / LoginBackoffPolicy::default().window_seconds();
 
-        let alice = LoginBackoffKey::new("alice", ip("198.51.100.7"));
+        let alice = LoginBackoffKey::new(&id("alice"), ip("198.51.100.7"));
         for value in [vec![0xff; 9], vec![0xff; 7], Vec::new(), b"later".to_vec()] {
             store
                 .cache
@@ -805,7 +826,7 @@ mod tests {
             "only this backoff's own counter counts"
         );
 
-        let bob = LoginBackoffKey::new("bob", ip("198.51.100.7"));
+        let bob = LoginBackoffKey::new(&id("bobby"), ip("198.51.100.7"));
         store
             .cache
             .set_bytes(&store.counter_key(&bob, epoch), b"many".to_vec(), None)
@@ -821,7 +842,7 @@ mod tests {
 
     #[test]
     fn key_debug_and_cache_keys_hide_identifier_and_source() {
-        let key = LoginBackoffKey::new("alice@example.com", "198.51.100.7".parse().unwrap());
+        let key = LoginBackoffKey::new(&id("alice@example.com"), "198.51.100.7".parse().unwrap());
         let debug = format!("{key:?}");
         assert!(!debug.contains("alice") && !debug.contains("198.51"));
         let store = Store {

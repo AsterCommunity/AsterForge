@@ -26,6 +26,7 @@ login-backoff = [
     "dep:aster_forge_cache",
     "dep:aster_forge_crypto",
     "aster_forge_crypto/sha256",
+    "dep:aster_forge_validation",
     "dep:tracing",
 ]
 # The one local-password entry point: backoff check, lookup, hash (dummy for
@@ -49,6 +50,7 @@ login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 [dependencies]
 aster_forge_cache = { workspace = true, optional = true }
 aster_forge_crypto = { workspace = true, optional = true }
+aster_forge_validation = { workspace = true, optional = true }
 async-trait.workspace = true
 data-encoding = { workspace = true, optional = true }
 hmac = { workspace = true, optional = true }

@@ -610,6 +610,7 @@ dependencies = [
  "aster_forge_cache",
  "aster_forge_crypto",
  "aster_forge_test",
+ "aster_forge_validation",
  "async-trait",
  "data-encoding",
  "hmac 0.13.0",

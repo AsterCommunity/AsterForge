@@ -25,6 +25,9 @@ use std::future::Future;
 use std::net::IpAddr;
 use std::sync::Arc;
 
+use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::username::UsernamePolicy;
+
 use crate::{
     Clock, LoginBackoff, LoginBackoffDecision, LoginBackoffKey, PasswordHashRuntime,
     PasswordWorkError, SystemClock,
@@ -132,7 +135,7 @@ pub enum CredentialOutcome<A> {
 #[derive(Debug)]
 pub struct VerifiedCredential<A> {
     account: A,
-    canonical_identifier: String,
+    identifier: LoginIdentifier,
     needs_rehash: bool,
 }
 
@@ -149,10 +152,10 @@ impl<A> VerifiedCredential<A> {
         self.account
     }
 
-    /// The identifier as the product's normalizer returned it.
+    /// The parsed identifier the account was looked up by.
     #[must_use]
-    pub fn canonical_identifier(&self) -> &str {
-        &self.canonical_identifier
+    pub const fn identifier(&self) -> &LoginIdentifier {
+        &self.identifier
     }
 
     /// Whether the stored hash uses an outdated work factor. Rehash only after
@@ -231,6 +234,7 @@ pub struct CredentialVerifier<C = SystemClock> {
     backoff: LoginBackoff<C>,
     dummy_hash: Arc<str>,
     limits: CredentialLimits,
+    usernames: UsernamePolicy,
 }
 
 impl<C> std::fmt::Debug for CredentialVerifier<C> {
@@ -239,6 +243,7 @@ impl<C> std::fmt::Debug for CredentialVerifier<C> {
             .debug_struct("CredentialVerifier")
             .field("backoff", &self.backoff)
             .field("limits", &self.limits)
+            .field("usernames", &self.usernames)
             .finish_non_exhaustive()
     }
 }
@@ -266,7 +271,23 @@ impl<C: Clock> CredentialVerifier<C> {
             backoff,
             dummy_hash: Arc::from(dummy_hash),
             limits: CredentialLimits::default(),
+            usernames: UsernamePolicy::default(),
         })
+    }
+
+    /// Replaces the username policy identifiers without `@` are parsed with
+    /// (default [`UsernamePolicy::ASCII_4_TO_16`]). Use the product's one
+    /// policy, the same it registers and derives usernames with.
+    #[must_use]
+    pub const fn with_username_policy(mut self, usernames: UsernamePolicy) -> Self {
+        self.usernames = usernames;
+        self
+    }
+
+    /// The username policy in use.
+    #[must_use]
+    pub const fn username_policy(&self) -> &UsernamePolicy {
+        &self.usernames
     }
 
     /// Replaces the input limits.
@@ -284,11 +305,13 @@ impl<C: Clock> CredentialVerifier<C> {
 
     /// Checks one credential.
     ///
-    /// `normalize` turns the submitted identifier into the product's canonical
-    /// form, the one it resolves accounts by (`None` when malformed); the
-    /// backoff bucket and the lookup both use that exact value. `lookup` finds
-    /// the account by the canonical identifier; it runs only after the backoff
-    /// admitted the attempt, and its result reaches the caller only inside
+    /// The submitted identifier is parsed into a [`LoginIdentifier`] (an
+    /// email address when it contains `@`, otherwise a username under
+    /// [`username_policy`](Self::username_policy)); the backoff bucket and the
+    /// lookup both use its canonical key, so case variants share one bucket.
+    /// `lookup` finds the account by that identifier (by its canonical key,
+    /// compared byte-exactly); it runs only after the backoff admitted the
+    /// attempt, and its result reaches the caller only inside
     /// [`CredentialOutcome::Accepted`].
     ///
     /// Work per outcome, so response time does not reveal whether an account
@@ -316,32 +339,33 @@ impl<C: Clock> CredentialVerifier<C> {
     /// [`CredentialError::PasswordWork`] reports a failed or rejected hash
     /// verification (for example a stored hash over the verification limits).
     /// Neither records anything.
-    pub async fn verify<A, E, N, L, F>(
+    pub async fn verify<A, E, L, F>(
         &self,
         attempt: CredentialAttempt<'_>,
-        normalize: N,
         lookup: L,
     ) -> Result<CredentialOutcome<A>, CredentialError<E>>
     where
         A: CredentialAccount,
-        N: FnOnce(&str) -> Option<String>,
-        L: FnOnce(&str) -> F,
+        L: FnOnce(&LoginIdentifier) -> F,
         F: Future<Output = Result<Option<A>, E>>,
     {
         let identifier_ok = !attempt.identifier.is_empty()
             && attempt.identifier.len() <= self.limits.max_identifier_bytes;
         let password_ok = !attempt.password.is_empty()
             && attempt.password.len() <= self.limits.max_password_bytes;
-        let canonical = identifier_ok
-            .then(|| normalize(attempt.identifier))
+        let identifier = identifier_ok
+            .then(|| LoginIdentifier::parse(attempt.identifier, &self.usernames).ok())
             .flatten()
-            .filter(|canonical| {
-                !canonical.is_empty() && canonical.len() <= self.limits.max_identifier_bytes
-            });
-        let bucket = canonical.as_deref().unwrap_or_else(|| {
-            bounded_prefix(attempt.identifier, self.limits.max_identifier_bytes)
-        });
-        let key = LoginBackoffKey::new(bucket, attempt.source);
+            .filter(|identifier| identifier.canonical().len() <= self.limits.max_identifier_bytes);
+        let key = identifier.as_ref().map_or_else(
+            || {
+                LoginBackoffKey::malformed(
+                    bounded_prefix(attempt.identifier, self.limits.max_identifier_bytes),
+                    attempt.source,
+                )
+            },
+            |identifier| LoginBackoffKey::new(identifier, attempt.source),
+        );
 
         if let LoginBackoffDecision::Backoff {
             retry_after_seconds,
@@ -357,7 +381,7 @@ impl<C: Clock> CredentialVerifier<C> {
                 .reject(&key, CredentialRejectionReason::InvalidInput)
                 .await);
         }
-        let Some(canonical) = canonical else {
+        let Some(identifier) = identifier else {
             self.burn_dummy(attempt.password).await?;
             if let Some(backoff) = self.backoff_after_hash(&key).await {
                 return Ok(backoff);
@@ -367,7 +391,7 @@ impl<C: Clock> CredentialVerifier<C> {
                 .await);
         };
 
-        let account = lookup(&canonical).await.map_err(CredentialError::Lookup)?;
+        let account = lookup(&identifier).await.map_err(CredentialError::Lookup)?;
         let stored_hash = account.as_ref().and_then(CredentialAccount::password_hash);
         let has_local_password = stored_hash.is_some();
         let verification = self
@@ -392,7 +416,7 @@ impl<C: Clock> CredentialVerifier<C> {
                 self.backoff.record_success(&key).await;
                 Ok(CredentialOutcome::Accepted(VerifiedCredential {
                     account,
-                    canonical_identifier: canonical,
+                    identifier,
                     needs_rehash: verification.needs_rehash,
                 }))
             }

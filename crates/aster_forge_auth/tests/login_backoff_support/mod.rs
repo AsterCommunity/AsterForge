@@ -47,7 +47,15 @@ fn ip(value: &str) -> IpAddr {
 }
 
 fn key(identifier: &str, source: &str) -> LoginBackoffKey {
-    LoginBackoffKey::new(identifier, ip(source))
+    LoginBackoffKey::new(&support_id(identifier), ip(source))
+}
+
+pub fn support_id(identifier: &str) -> aster_forge_validation::login::LoginIdentifier {
+    aster_forge_validation::login::LoginIdentifier::parse(
+        identifier,
+        &aster_forge_validation::username::UsernamePolicy::ASCII_4_TO_16,
+    )
+    .unwrap()
 }
 
 const fn backoff(retry_after_seconds: u64) -> LoginBackoffDecision {
@@ -445,7 +453,7 @@ pub async fn sources_and_identifiers_are_isolated(cache: Arc<dyn CacheBackend>, 
     for other in [
         key("alice", "198.51.100.7"),
         key("alice", "203.0.113.10"),
-        key("bob", "203.0.113.9"),
+        key("bobby", "203.0.113.9"),
         key("alice", "2001:db8::1"),
     ] {
         assert_eq!(guard.check(&other).await, Allowed, "{other:?}");
@@ -476,45 +484,41 @@ pub async fn ipv6_prefix_and_mapped_ipv4_buckets(cache: Arc<dyn CacheBackend>, n
     assert_eq!(guard.check(&key("alice", "2001:db8:1:3::1")).await, Allowed);
     assert_eq!(guard.check(&key("alice", "2001:db8:1::1")).await, Allowed);
 
-    guard.record_failure(&key("bob", "198.51.100.7")).await;
+    guard.record_failure(&key("bobby", "198.51.100.7")).await;
     guard
-        .record_failure(&key("bob", "::ffff:198.51.100.7"))
+        .record_failure(&key("bobby", "::ffff:198.51.100.7"))
         .await;
     assert_eq!(
-        guard.record_failure(&key("bob", "198.51.100.7")).await,
+        guard.record_failure(&key("bobby", "198.51.100.7")).await,
         backoff(2)
     );
     assert_eq!(
-        guard.check(&key("bob", "::ffff:198.51.100.7")).await,
+        guard.check(&key("bobby", "::ffff:198.51.100.7")).await,
         backoff(2)
     );
-    assert_eq!(guard.check(&key("bob", "198.51.100.8")).await, Allowed);
+    assert_eq!(guard.check(&key("bobby", "198.51.100.8")).await, Allowed);
 }
 
-/// Identifiers are used verbatim (#157): only the exact canonical form the product passes shares
-/// a bucket, and case or whitespace variants are separate accounts as far as Forge knows.
-pub async fn identifiers_are_used_verbatim(cache: Arc<dyn CacheBackend>, namespace: &str) {
+/// Case and whitespace variants of one username are one identifier (#157): failures under
+/// different spellings count in one bucket, and a success under any spelling clears it.
+pub async fn case_variants_share_one_bucket(cache: Arc<dyn CacheBackend>, namespace: &str) {
     let clock = ManualClock::at(START);
     let guard = backoff_at(&cache, namespace, &clock);
-    for _ in 0..2 {
-        guard.record_failure(&key("Alice", "198.51.100.7")).await;
-    }
+    guard.record_failure(&key("Alice", "198.51.100.7")).await;
+    guard.record_failure(&key("ALICE", "198.51.100.7")).await;
     assert_eq!(
-        guard.record_failure(&key("Alice", "198.51.100.7")).await,
+        guard.record_failure(&key(" alice ", "198.51.100.7")).await,
         backoff(2)
     );
-    assert_eq!(guard.check(&key("Alice", "198.51.100.7")).await, backoff(2));
-    for variant in ["alice", " Alice", "Alice ", "ALICE", "Alice\t"] {
+    for variant in ["alice", " Alice", "Alice ", "ALICE"] {
         assert_eq!(
             guard.check(&key(variant, "198.51.100.7")).await,
-            Allowed,
-            "{variant:?} is a different canonical identifier"
+            backoff(2),
+            "{variant:?} is the same identifier"
         );
     }
-    // A success under a variant does not clear the canonical bucket.
-    guard.record_success(&key("alice", "198.51.100.7")).await;
-    assert_eq!(guard.check(&key("Alice", "198.51.100.7")).await, backoff(2));
-    guard.record_success(&key("Alice", "198.51.100.7")).await;
+    assert_eq!(guard.check(&key("bobby", "198.51.100.7")).await, Allowed);
+    guard.record_success(&key("aLiCe", "198.51.100.7")).await;
     assert_eq!(guard.check(&key("Alice", "198.51.100.7")).await, Allowed);
 }
 
@@ -719,7 +723,7 @@ pub async fn clock_edge_cases(cache: Arc<dyn CacheBackend>, namespace: &str) {
     let (counted, counts) = counting(Arc::clone(&cache));
     let before_epoch = ManualClock::at(-5);
     let broken = backoff_at(&counted, namespace, &before_epoch);
-    let bob = key("bob", "198.51.100.7");
+    let bob = key("bobby", "198.51.100.7");
     for _ in 0..5 {
         assert_eq!(broken.record_failure(&bob).await, Allowed);
     }
@@ -863,7 +867,7 @@ pub async fn clock_skew_across_an_epoch_boundary(cache: Arc<dyn CacheBackend>, n
     // A single clock stepping back across the boundary behaves the same.
     let stepping = ManualClock::at(boundary + 3);
     let guard = backoff_at(&cache, namespace, &stepping);
-    let bob = key("bob", "198.51.100.7");
+    let bob = key("bobby", "198.51.100.7");
     guard.record_failure(&bob).await;
     guard.record_failure(&bob).await;
     stepping.set(boundary - 3);
@@ -1018,7 +1022,7 @@ where
     scenario!(success_resets_only_its_own_source);
     scenario!(sources_and_identifiers_are_isolated);
     scenario!(ipv6_prefix_and_mapped_ipv4_buckets);
-    scenario!(identifiers_are_used_verbatim);
+    scenario!(case_variants_share_one_bucket);
     scenario!(concurrent_failures_are_all_counted);
     scenario!(concurrent_success_and_failure_stay_consistent);
     scenario!(instances_sharing_a_cache_share_buckets);

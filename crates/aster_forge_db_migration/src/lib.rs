@@ -23,6 +23,7 @@ mod index;
 pub mod legacy;
 mod schema;
 mod search;
+mod username;
 
 pub use coordination::{
     MigrationFuture, MigrationLockOptions, run_migrator_with_lock, with_migration_lock,
@@ -42,3 +43,8 @@ pub use search::{
     mysql_fulltext_index_sql, postgres_drop_index, postgres_trigram_index,
     sqlite_fts_down_statements, sqlite_fts_up_statements, sqlite_fts_up_statements_with_rowid,
 };
+pub use username::{
+    UsernameCanonicalization, UsernameCollisions, UsernameMigrationError,
+    canonicalize_username_column,
+};
+

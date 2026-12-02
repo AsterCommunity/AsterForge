@@ -76,6 +76,29 @@ aster_forge_validation = { git = "https://github.com/AsterCommunity/AsterForge" 
 - 邮箱是否必须唯一。
 - 邮箱变更是否需要验证。
 
+`NormalizedEmail::parse` 在边界把地址解析一次（同一套 `normalize_email` 规则，幂等），之后流程与端口只传这个类型；`Debug` 脱敏。
+
+## Username 与登录标识符
+
+用户名不区分大小写，机制在 Forge，策略在产品：
+
+```rust
+use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::username::{Username, UsernamePolicy};
+
+// 两个产品现行规则：4–16 个 ASCII 字母、数字、`-`、`_`。
+const USERNAMES: UsernamePolicy = UsernamePolicy::ASCII_4_TO_16;
+let username: Username = USERNAMES.parse(" Alice ")?; // 值为 "alice"
+let identifier = LoginIdentifier::parse(input, &USERNAMES)?; // 含 @ 为邮箱，否则为用户名
+```
+
+- `Username` 只有一个值：去掉首尾空白、拒绝控制字符、按策略检查长度与字符、ASCII 小写化。存储、展示、查找、唯一约束、登录退避与 `CredentialVerifier` 都用这个值，三种后端按字节比较（MySQL 列为 `utf8mb4_bin`）。产品按存储的小写形式展示用户名，这是预期行为。`Alice`、`ALICE`、`alice` 解析为同一个 `Username`。
+- `UsernamePolicy::new(min, max, extra)` 是 `const fn`：额外字符只能是 ASCII 标点且不能含 `@`（保证与邮箱不歧义），非法策略在 `const` 中编译失败。策略只允许 ASCII，所以大小写折叠就是 ASCII 小写化。
+- `derive(hint)` 从 provider 的首选用户名或邮箱本地部分推导候选（小写、保留允许字符、`.` 与空格换成第一个额外字符、截断到上限，不足下限为 `None`）；`with_suffix(base, suffix)` 生成冲突时的下一个候选。external sign-in 用它们生成用户名，产品不再各自复制长度逻辑。
+- 错误是字段 `username` 的 `ValidationError`（`ControlChar`、`Empty`、`TooShort`、`TooLong`、`NonAscii`、`ForbiddenChar`），不包含输入。
+
+**已有用户名的产品接入**：一个 migration、原地完成、不加新列，产品继续只用 `username` 列。顺序：(1) 任何修改之前找出小写后冲突的用户名，有冲突就返回列出它们的错误，交给运维处理，绝不自动改名；(2) 在一个事务里把列小写化；(3) 最后（MySQL 上唯一非事务的一步）把唯一索引改为按字节比较，先查 catalog，重跑不改变任何东西。`aster_forge_db_migration::canonicalize_username_column` 完成这三步。按 Forge 的滚动部署策略（产品首个稳定版之前，一个版本可以要求所有实例一起升级，并在 release notes 写明），接入版本就是这样的版本：旧实例会用混合大小写的输入查找已小写化的行，并可能在窗口内写入混合大小写的用户名。新代码只写规范值。
+
 ## Email Policy
 
 模块：`email_policy`

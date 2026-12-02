@@ -67,6 +67,50 @@ pub fn normalize_email(email: &str) -> Result<String> {
     Ok(normalized)
 }
 
+/// An email address normalized with [`normalize_email`] (trimmed, lowercased,
+/// validated): the form accounts store, cooldowns key on and ownership is
+/// decided by. Parse submitted addresses once at the boundary and pass this
+/// type inward, so an unnormalized address cannot reach a comparison.
+/// `Debug` hides the address.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct NormalizedEmail(String);
+
+impl NormalizedEmail {
+    /// Normalizes and validates `input`. Parsing an already normalized
+    /// address returns it unchanged.
+    ///
+    /// # Errors
+    ///
+    /// As [`normalize_email`].
+    pub fn parse(input: &str) -> Result<Self> {
+        normalize_email(input).map(Self)
+    }
+
+    /// The address.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The domain, after the last `@`.
+    #[must_use]
+    pub fn domain(&self) -> &str {
+        self.0.rsplit_once('@').map_or("", |(_, domain)| domain)
+    }
+
+    /// The address as an owned string.
+    #[must_use]
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for NormalizedEmail {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("NormalizedEmail(..)")
+    }
+}
+
 /// Returns the lowercased domain portion of an email address.
 ///
 /// # Errors

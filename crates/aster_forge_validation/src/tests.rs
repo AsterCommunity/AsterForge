@@ -292,3 +292,121 @@ fn display_helpers_report_only_the_field_label_and_limit() {
     assert_eq!(error.kind(), ValidationErrorKind::TooLong);
     assert_eq!(error.to_string(), "branding_favicon_url exceeds 512 bytes");
 }
+
+mod usernames {
+    use crate::ValidationErrorKind;
+    use crate::email::NormalizedEmail;
+    use crate::login::LoginIdentifier;
+    use crate::username::UsernamePolicy;
+
+    const POLICY: UsernamePolicy = UsernamePolicy::ASCII_4_TO_16;
+
+    fn kind(input: &str) -> Option<ValidationErrorKind> {
+        POLICY.parse(input).err().map(|error| error.kind())
+    }
+
+    #[test]
+    fn length_boundaries_are_inclusive() {
+        assert_eq!(kind("abc"), Some(ValidationErrorKind::TooShort));
+        assert_eq!(kind("abcd"), None);
+        assert_eq!(kind(&"a".repeat(16)), None);
+        assert_eq!(kind(&"a".repeat(17)), Some(ValidationErrorKind::TooLong));
+        assert_eq!(kind(""), Some(ValidationErrorKind::Empty));
+        assert_eq!(kind("    "), Some(ValidationErrorKind::Empty));
+    }
+
+    #[test]
+    fn only_the_policy_charset_is_allowed() {
+        for ok in ["alice", "Al_ce-01", "____", "a-b_c"] {
+            assert_eq!(kind(ok), None, "{ok}");
+        }
+        for (bad, expected) in [
+            ("ali ce", ValidationErrorKind::ForbiddenChar),
+            ("ali.ce", ValidationErrorKind::ForbiddenChar),
+            ("ali@ce", ValidationErrorKind::ForbiddenChar),
+            ("alicé", ValidationErrorKind::NonAscii),
+            ("ａｌｉｃｅ", ValidationErrorKind::NonAscii),
+        ] {
+            assert_eq!(kind(bad), Some(expected), "{bad}");
+        }
+        let dotted = UsernamePolicy::new(3, 8, ".");
+        assert!(dotted.parse("a.b").is_ok());
+        assert!(dotted.parse("a_b").is_err());
+    }
+
+    #[test]
+    fn surrounding_whitespace_is_trimmed_and_control_characters_rejected() {
+        assert_eq!(POLICY.parse("  Alice  ").unwrap().as_str(), "alice");
+        for bad in ["\talice", "alice\n", "al\u{0}ice", "ali\u{7f}ce"] {
+            assert_eq!(kind(bad), Some(ValidationErrorKind::ControlChar), "{bad:?}");
+        }
+        let error = POLICY.parse("bad name!").unwrap_err();
+        assert!(!error.to_string().contains("bad name"));
+        assert_eq!(error.field(), "username");
+    }
+
+    #[test]
+    fn case_variants_are_one_lowercase_username() {
+        let alice = POLICY.parse("alice").unwrap();
+        for input in ["Alice", "ALICE", "alice", " aLiCe "] {
+            let username = POLICY.parse(input).unwrap();
+            assert_eq!(username, alice, "{input}");
+            assert_eq!(username.as_str(), "alice", "{input}");
+        }
+    }
+
+    #[test]
+    fn derived_usernames_follow_the_policy() {
+        let derive = |hint: &str| {
+            POLICY
+                .derive(hint)
+                .map(super::super::username::Username::into_string)
+        };
+        assert_eq!(derive("Alice.Smith").as_deref(), Some("alice-smith"));
+        assert_eq!(derive("  John Doe  ").as_deref(), Some("john-doe"));
+        assert_eq!(derive("-_alice_-").as_deref(), Some("alice"));
+        assert_eq!(
+            derive("averyveryverylongusername").as_deref(),
+            Some("averyveryverylon")
+        );
+        assert_eq!(
+            derive("abcdefghijklmno.p").as_deref(),
+            Some("abcdefghijklmno")
+        );
+        assert_eq!(derive("ab"), None);
+        assert_eq!(derive("李四"), None);
+        let base = POLICY.parse("alicesmithjones1").unwrap();
+        let candidate = POLICY.with_suffix(&base, "x7k2").unwrap();
+        assert_eq!(candidate.as_str(), "alicesmithj-x7k2");
+        assert!(candidate.as_str().len() <= POLICY.max_len());
+        assert_eq!(POLICY.with_suffix(&base, &"x".repeat(16)), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "ASCII punctuation")]
+    fn a_policy_with_non_punctuation_extras_panics_at_runtime() {
+        let extra: &'static str = Box::leak(String::from("a").into_boxed_str());
+        let _ = UsernamePolicy::new(4, 16, extra);
+    }
+
+    #[test]
+    fn login_identifiers_pick_email_or_username_and_share_canonical_keys() {
+        let parse = |input: &str| LoginIdentifier::parse(input, &POLICY).unwrap();
+        assert_eq!(parse("Alice").canonical(), "alice");
+        assert_eq!(parse(" ALICE ").canonical(), "alice");
+        assert_eq!(parse("Alice@Example.COM").canonical(), "alice@example.com");
+        assert!(matches!(parse("alice"), LoginIdentifier::Username(_)));
+        assert!(matches!(parse("a@b.example"), LoginIdentifier::Email(_)));
+        assert!(LoginIdentifier::parse("al", &POLICY).is_err());
+        assert!(LoginIdentifier::parse("a@b", &POLICY).is_err());
+        let email = NormalizedEmail::parse(" Bob@Example.com ").unwrap();
+        assert_eq!(email.as_str(), "bob@example.com");
+        assert_eq!(email.domain(), "example.com");
+        assert_eq!(format!("{email:?}"), "NormalizedEmail(..)");
+        assert_eq!(
+            NormalizedEmail::parse(email.as_str()).unwrap(),
+            email,
+            "idempotent"
+        );
+    }
+}

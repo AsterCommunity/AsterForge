@@ -496,3 +496,106 @@ async fn postgres_extension_and_index_names_remain_data() {
     db.close().await.unwrap();
     fixture.cleanup().await;
 }
+
+/// The in-place username migration on a real backend, run through a
+/// migration's `SchemaManager`: collisions fail before anything changes, the
+/// data is lowercased, the column compares bytes afterwards, and a rerun
+/// changes nothing.
+async fn assert_username_migration(db: &DatabaseConnection, collisions_possible: bool) {
+    use aster_forge_db_migration::{UsernameMigrationError, canonicalize_username_column};
+    let backend = db.get_database_backend();
+    db.execute_unprepared(
+        "CREATE TABLE users (id INTEGER NOT NULL PRIMARY KEY, username VARCHAR(64) NOT NULL)",
+    )
+    .await
+    .unwrap();
+    db.execute_unprepared("CREATE UNIQUE INDEX idx_users_username ON users (username)")
+        .await
+        .unwrap();
+    db.execute_unprepared("INSERT INTO users (id, username) VALUES (1, 'Alice'), (2, 'bob')")
+        .await
+        .unwrap();
+    let manager = sea_orm_migration::SchemaManager::new(db);
+    let names = || async {
+        db.query_all_raw(Statement::from_string(
+            backend,
+            "SELECT username FROM users ORDER BY id",
+        ))
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.try_get_by_index::<String>(0).unwrap())
+        .collect::<Vec<_>>()
+    };
+    if collisions_possible {
+        db.execute_unprepared("INSERT INTO users (id, username) VALUES (3, 'ALICE')")
+            .await
+            .unwrap();
+        let error = canonicalize_username_column(manager.get_connection(), "users", "username")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, UsernameMigrationError::Collisions { collisions }
+                if collisions.groups() == [vec!["ALICE".to_string(), "Alice".into()]]),
+            "{error:?}"
+        );
+        assert_eq!(names().await, ["Alice", "bob", "ALICE"], "nothing changed");
+        db.execute_unprepared("DELETE FROM users WHERE id = 3")
+            .await
+            .unwrap();
+    }
+    let first = canonicalize_username_column(manager.get_connection(), "users", "username")
+        .await
+        .unwrap();
+    assert_eq!(first.lowercased, 1);
+    assert_eq!(first.collation_changed, backend == DbBackend::MySql);
+    assert_eq!(names().await, ["alice", "bob"]);
+    let again = canonicalize_username_column(manager.get_connection(), "users", "username")
+        .await
+        .unwrap();
+    assert_eq!((again.lowercased, again.collation_changed), (0, false));
+    // Byte-exact afterwards: a lookup by another case finds nothing, and
+    // names differing only by an accent are distinct under the unique index.
+    let found = db
+        .query_one_raw(Statement::from_string(
+            backend,
+            "SELECT id FROM users WHERE username = 'ALICE'",
+        ))
+        .await
+        .unwrap();
+    assert!(found.is_none());
+    db.execute_unprepared("INSERT INTO users (id, username) VALUES (4, 'abc'), (5, 'abç')")
+        .await
+        .unwrap();
+    assert!(
+        db.execute_unprepared("INSERT INTO users (id, username) VALUES (6, 'abc')")
+            .await
+            .is_err(),
+        "the unique index still holds"
+    );
+}
+
+#[tokio::test]
+async fn postgres_username_migration_is_checked_transactional_and_idempotent() {
+    let container = PostgresTestContainer::start(test_suite()).await;
+    let fixture = container
+        .create_database(&unique_database_name("usernames"))
+        .await;
+    assert_username_migration(&fixture.connect().await, true).await;
+}
+
+#[tokio::test]
+async fn mysql_username_migration_is_checked_transactional_and_idempotent() {
+    let container = MysqlTestContainer::start(test_suite()).await;
+    let database_name = unique_database_name("usernames");
+    container.remember_resource(&database_name);
+    let root = Database::connect(container.root_url()).await.unwrap();
+    root.execute_unprepared(&format!("CREATE DATABASE `{database_name}`"))
+        .await
+        .unwrap();
+    let database = Database::connect(container.database_url(&database_name))
+        .await
+        .unwrap();
+    // MySQL's default collation already refused case-colliding rows.
+    assert_username_migration(&database, false).await;
+}

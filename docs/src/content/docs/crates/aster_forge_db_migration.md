@@ -230,6 +230,23 @@ manager
 
 `drop_index_if_exists` 在 PostgreSQL 和 SQLite 使用原生 `IF EXISTS`；MySQL 会先查询 `information_schema.statistics`。`rename_mysql_index_if_exists` 仅用于 MySQL，并在源索引不存在或目标索引已经存在时保持幂等。
 
+## 用户名规范化 helper
+
+`canonicalize_username_column(db, table, column)` 把已有的用户名列原地迁移为 `aster_forge_validation::username::Username` 的小写规范形式，按唯一安全的顺序：
+
+1. 检查列能否改为按字节比较（SQLite 的 `NOCASE`/`RTRIM`、PostgreSQL 的非确定性 collation、带默认值的 MySQL 列返回 `Unsupported`，需要手工处理），然后找出小写后冲突的用户名；有冲突时返回 `UsernameMigrationError::Collisions`，列出每组的全部写法，**任何修改之前**失败，绝不自动改名。
+2. 在一个事务里 `UPDATE ... SET username = LOWER(username)`，三种后端都可回滚。
+3. 最后，只在 MySQL 上（唯一非事务的一步）把列连同唯一索引改为 `utf8mb4_bin`，保留类型与可空性（列注释不保留）；先查 `information_schema`，已是 `utf8mb4_bin` 时不执行，重跑幂等。PostgreSQL 确定性 collation 与 SQLite `BINARY` 本来就按字节比较。
+
+```rust
+async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+    canonicalize_username_column(manager.get_connection(), "users", "username").await?;
+    Ok(())
+}
+```
+
+`UsernameMigrationError` 可直接 `?` 转成 `DbErr`。按本页的滚动部署策略，运行它的版本要求所有实例一起升级，并在 release notes 写明。
+
 ## 搜索加速 helper
 
 SQLite FTS5 同步、PostgreSQL trigram extension/index 和 MySQL ngram full-text builder 也属于 migration 机械层。产品只保留具体表名、字段名、索引名和 trigger 名：
