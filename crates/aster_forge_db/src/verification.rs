@@ -76,7 +76,8 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Expr, ExprTrait as _, OnConflict};
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, QueryFilter, Set, Statement,
+    ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseTransaction, EntityTrait, QueryFilter,
+    Set, Statement,
 };
 
 use crate::DbError;
@@ -786,9 +787,9 @@ impl VerificationStore {
     /// # Errors
     ///
     /// Returns a schema or database error.
-    pub async fn issue_link<C: ConnectionTrait>(
+    pub async fn issue_link(
         &self,
-        db: &C,
+        txn: &DatabaseTransaction,
         purpose: VerificationPurpose,
         subject: &VerificationSubject,
         target: Option<&VerificationTarget>,
@@ -798,7 +799,7 @@ impl VerificationStore {
         let secret = random_link_secret();
         let token_hash = link_hash(&secret);
         self.write_token(
-            db,
+            txn,
             TokenWrite {
                 purpose,
                 subject,
@@ -825,9 +826,9 @@ impl VerificationStore {
     /// # Errors
     ///
     /// Returns a schema or database error.
-    pub async fn issue_code<C: ConnectionTrait>(
+    pub async fn issue_code(
         &self,
-        db: &C,
+        txn: &DatabaseTransaction,
         purpose: VerificationPurpose,
         subject: &VerificationSubject,
         target: Option<&VerificationTarget>,
@@ -837,7 +838,7 @@ impl VerificationStore {
         let code = random_code(policy.digits);
         let token_hash = self.code_hash(purpose, subject, &code)?;
         self.write_token(
-            db,
+            txn,
             TokenWrite {
                 purpose,
                 subject,
@@ -977,9 +978,9 @@ impl VerificationStore {
     /// # Errors
     ///
     /// Returns a schema or database error.
-    pub async fn consume_link<C: ConnectionTrait>(
+    pub async fn consume_link(
         &self,
-        db: &C,
+        txn: &DatabaseTransaction,
         link: FoundLink,
         now: DateTime<Utc>,
     ) -> Result<Option<VerificationRecord>, VerificationError> {
@@ -993,7 +994,7 @@ impl VerificationStore {
             .filter(token::Column::IssueId.eq(link.issue_id.0.as_str()))
             .filter(token::Column::ConsumedAt.is_null())
             .filter(token::Column::ExpiresAt.gt(now))
-            .exec(db)
+            .exec(txn)
             .await?;
         Ok((consumed.rows_affected == 1).then_some(link.record))
     }
@@ -1012,9 +1013,9 @@ impl VerificationStore {
     /// # Errors
     ///
     /// Returns a schema or database error.
-    pub async fn consume_code<C: ConnectionTrait>(
+    pub async fn consume_code(
         &self,
-        db: &C,
+        txn: &DatabaseTransaction,
         purpose: VerificationPurpose,
         subject: &VerificationSubject,
         code: &str,
@@ -1033,7 +1034,7 @@ impl VerificationStore {
             .filter(token::Column::ConsumedAt.is_null())
             .filter(token::Column::ExpiresAt.gt(now))
             .filter(token::Column::AttemptsLeft.gt(0))
-            .one(db)
+            .one(txn)
             .await?;
         // The hash is computed and one fenced write is issued whether or not
         // a live code exists, so a check does the same work for a subject
@@ -1061,7 +1062,7 @@ impl VerificationStore {
         if let Some(row) = row.filter(|_| matches) {
             let consumed = same_issue()
                 .col_expr(token::Column::ConsumedAt, Expr::value(Some(now)))
-                .exec(db)
+                .exec(txn)
                 .await?;
             return if consumed.rows_affected == 1 {
                 Ok(Some(row.into_record()?))
@@ -1076,7 +1077,7 @@ impl VerificationStore {
                 token::Column::AttemptsLeft,
                 Expr::col(token::Column::AttemptsLeft).sub(1),
             )
-            .exec(db)
+            .exec(txn)
             .await?;
         Ok(None)
     }
@@ -1088,16 +1089,16 @@ impl VerificationStore {
     /// # Errors
     ///
     /// Returns a schema or database error.
-    pub async fn revoke<C: ConnectionTrait>(
+    pub async fn revoke(
         &self,
-        db: &C,
+        txn: &DatabaseTransaction,
         purpose: VerificationPurpose,
         subject: &VerificationSubject,
     ) -> Result<bool, VerificationError> {
         let deleted = token::Entity::delete_many()
             .filter(token::Column::Purpose.eq(purpose.as_str()))
             .filter(token::Column::Subject.eq(subject.as_str()))
-            .exec(db)
+            .exec(txn)
             .await?;
         Ok(deleted.rows_affected > 0)
     }
@@ -1119,9 +1120,9 @@ impl VerificationStore {
     ///
     /// Returns [`VerificationError::InvalidPolicy`] when `now + cooldown` is
     /// not a representable time, a schema or database error.
-    pub async fn try_start_cooldown<C: ConnectionTrait>(
+    pub async fn try_start_cooldown(
         &self,
-        db: &C,
+        txn: &DatabaseTransaction,
         purpose: VerificationPurpose,
         key: &CooldownKey,
         cooldown: Lifetime,
@@ -1135,8 +1136,8 @@ impl VerificationStore {
         // row lock directly (no read-then-write and no shared-then-exclusive
         // lock upgrade, which deadlocks concurrent starts on MySQL).
         let holder = random_hex_128();
-        db.execute_raw(cooldown_upsert(
-            db.get_database_backend(),
+        txn.execute_raw(cooldown_upsert(
+            txn.get_database_backend(),
             purpose,
             digest,
             available_at,
@@ -1144,13 +1145,12 @@ impl VerificationStore {
             now,
         ))
         .await?;
-        crate::pause_point!("verification.cooldown.after_upsert");
         // Whoever's holder is on the row started the running cooldown. The
         // locking read sees the latest row even under MySQL's repeatable read.
         let current = cooldown::Entity::find()
             .filter(cooldown::Column::Purpose.eq(purpose.as_str()))
             .filter(cooldown::Column::SubjectDigest.eq(digest))
-            .one_for_update(db)
+            .one_for_update(txn)
             .await?;
         Ok(match current {
             Some(current) if current.holder == holder => CooldownDecision::Allowed,
@@ -1336,8 +1336,28 @@ fn is_code_shaped(code: &str) -> bool {
         && code.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// Test support: the entities' create statements, for the schema-equals-entity check in
+/// `aster_forge_db_migration`. The entities themselves stay crate-private.
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
-pub mod token {
+#[must_use]
+pub fn entity_create_statements(
+    backend: sea_orm::DatabaseBackend,
+) -> [(&'static str, sea_orm::sea_query::TableCreateStatement); 2] {
+    let schema = sea_orm::Schema::new(backend);
+    [
+        (
+            tokens::TABLE,
+            schema.create_table_from_entity(token::Entity),
+        ),
+        (
+            cooldowns::TABLE,
+            schema.create_table_from_entity(cooldown::Entity),
+        ),
+    ]
+}
+
+pub(crate) mod token {
     //! `SeaORM` entity of `aster_forge_verification_tokens`: Forge-internal (the
     //! store, its tests and the schema tests); products use [`super::VerificationStore`].
 
@@ -1412,8 +1432,7 @@ pub mod token {
     }
 }
 
-#[doc(hidden)]
-pub mod cooldown {
+pub(crate) mod cooldown {
     //! `SeaORM` entity of `aster_forge_verification_cooldowns`: Forge-internal; products use
     //! [`super::VerificationStore::try_start_cooldown`].
 

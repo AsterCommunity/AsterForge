@@ -22,7 +22,9 @@ use aster_forge_test::{
 };
 use chrono::{DateTime, TimeZone, Utc};
 use sea_orm_migration::MigratorTrait as _;
-use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
+use sea_orm_migration::sea_orm::{
+    ConnectionTrait, DatabaseConnection, DatabaseTransaction, Statement,
+};
 
 const RESET: VerificationPurpose = VerificationPurpose::new("password_reset");
 const CODE: VerificationPurpose = VerificationPurpose::new("login.email_code");
@@ -85,17 +87,17 @@ async fn scalar(db: &DatabaseConnection, sql: &str) -> i64 {
 
 /// Concurrent issues for one owner leave exactly one row and exactly one
 /// secret that verifies; the target read back is the winner's.
-/// Finds and consumes a link by its raw secret, on one connection.
-async fn consume_secret<C: ConnectionTrait>(
+/// Finds and consumes a link by its raw secret, in one transaction.
+async fn consume_secret(
     store: &VerificationStore,
-    db: &C,
+    txn: &DatabaseTransaction,
     purpose: VerificationPurpose,
     secret: &str,
     now: DateTime<Utc>,
 ) -> Result<Option<VerificationRecord>, VerificationError> {
     let secret = LinkSecret::parse(secret).unwrap();
-    match store.find_link(db, purpose, &secret, now).await? {
-        Some(found) => store.consume_link(db, found, now).await,
+    match store.find_link(txn, purpose, &secret, now).await? {
+        Some(found) => store.consume_link(txn, found, now).await,
         None => Ok(None),
     }
 }
@@ -115,10 +117,13 @@ async fn assert_concurrent_issues_supersede(db: &DatabaseConnection) {
         tokio::spawn(async move {
             let target = VerificationTarget::new(format!("{index}@example.com")).unwrap();
             barrier.wait().await;
-            let issued = store
-                .issue_link(&db, RESET, &subject("42"), Some(&target), TTL, t0())
-                .await
-                .unwrap();
+            let issued = with_transaction(&db, async |txn| {
+                store
+                    .issue_link(txn, RESET, &subject("42"), Some(&target), TTL, t0())
+                    .await
+            })
+            .await
+            .unwrap();
             (issued.into_secret(), target)
         })
     });
@@ -150,11 +155,14 @@ async fn assert_concurrent_consumers_have_one_winner(db: &DatabaseConnection) {
         let store = VerificationStore::connect(db, test_code_key())
             .await
             .unwrap();
-        let secret = store
-            .issue_link(db, RESET, &subject("42"), None, TTL, t0())
-            .await
-            .unwrap()
-            .into_secret();
+        let secret = with_transaction(db, async |txn| {
+            store
+                .issue_link(txn, RESET, &subject("42"), None, TTL, t0())
+                .await
+        })
+        .await
+        .unwrap()
+        .into_secret();
         let barrier = Arc::new(tokio::sync::Barrier::new(RACERS));
         let consumers = (0..RACERS).map(|_| {
             let (db, store, barrier, secret) =
@@ -193,21 +201,23 @@ async fn assert_concurrent_code_misses_are_counted_exactly(db: &DatabaseConnecti
     let flow = subject("flow-1");
     let attempts = u8::try_from(RACERS + 1).unwrap();
     let policy = VerificationCodePolicy::new(6, attempts, TTL).unwrap();
-    let code = store
-        .issue_code(db, CODE, &flow, None, policy, t0())
-        .await
-        .unwrap()
-        .into_secret();
+    let code = with_transaction(db, async |txn| {
+        store.issue_code(txn, CODE, &flow, None, policy, t0()).await
+    })
+    .await
+    .unwrap()
+    .into_secret();
     let wrong = if code == "000000" { "000001" } else { "000000" };
     let barrier = Arc::new(tokio::sync::Barrier::new(RACERS));
     let misses = (0..RACERS).map(|_| {
         let (db, store, barrier, flow) = (db.clone(), store.clone(), barrier.clone(), flow.clone());
         tokio::spawn(async move {
             barrier.wait().await;
-            store
-                .consume_code(&db, CODE, &flow, wrong, t0())
-                .await
-                .unwrap()
+            with_transaction(&db, async |txn| {
+                store.consume_code(txn, CODE, &flow, wrong, t0()).await
+            })
+            .await
+            .unwrap()
         })
     });
     for miss in futures::future::join_all(misses).await {
@@ -225,11 +235,12 @@ async fn assert_concurrent_code_misses_are_counted_exactly(db: &DatabaseConnecti
         .unwrap();
     assert_eq!(attempts_left, 1);
     assert!(
-        store
-            .consume_code(db, CODE, &flow, &code, t0())
-            .await
-            .unwrap()
-            .is_some()
+        with_transaction(db, async |txn| store
+            .consume_code(txn, CODE, &flow, &code, t0())
+            .await)
+        .await
+        .unwrap()
+        .is_some()
     );
 }
 
@@ -302,10 +313,11 @@ async fn assert_old_snapshots_see_committed_cooldowns(db: &DatabaseConnection) {
         .await
         .unwrap();
     assert_eq!(
-        store
-            .try_start_cooldown(db, RESET, &alice(), COOLDOWN, t0())
-            .await
-            .unwrap(),
+        with_transaction(db, async |txn| store
+            .try_start_cooldown(txn, RESET, &alice(), COOLDOWN, t0())
+            .await)
+        .await
+        .unwrap(),
         CooldownDecision::Allowed
     );
     assert_eq!(
@@ -347,16 +359,22 @@ async fn assert_boundaries(db: &DatabaseConnection) {
         (deadline - chrono::Duration::microseconds(1), true),
         (deadline, false),
     ] {
-        let secret = store
-            .issue_link(db, RESET, &subject("42"), None, TTL, t0())
+        let secret = with_transaction(db, async |txn| {
+            store
+                .issue_link(txn, RESET, &subject("42"), None, TTL, t0())
+                .await
+        })
+        .await
+        .unwrap()
+        .into_secret();
+        assert_eq!(
+            with_transaction(db, async |txn| consume_secret(
+                &store, txn, RESET, &secret, at
+            )
+            .await)
             .await
             .unwrap()
-            .into_secret();
-        assert_eq!(
-            consume_secret(&store, db, RESET, &secret, at)
-                .await
-                .unwrap()
-                .is_some(),
+            .is_some(),
             live,
             "{at}"
         );
@@ -381,24 +399,40 @@ async fn assert_subjects_compare_byte_for_byte(db: &DatabaseConnection) {
     let mut secrets = Vec::new();
     for owner in ["abc", "Abc", "ABC", "abé"] {
         secrets.push(
-            store
-                .issue_link(db, RESET, &subject(owner), None, TTL, t0())
-                .await
-                .unwrap()
-                .into_secret(),
+            with_transaction(db, async |txn| {
+                store
+                    .issue_link(txn, RESET, &subject(owner), None, TTL, t0())
+                    .await
+            })
+            .await
+            .unwrap()
+            .into_secret(),
         );
     }
     assert_eq!(
         scalar(db, "SELECT COUNT(*) FROM aster_forge_verification_tokens").await,
         4
     );
-    assert!(store.revoke(db, RESET, &subject("abc")).await.unwrap());
+    assert!(
+        with_transaction(db, async |txn| store
+            .revoke(txn, RESET, &subject("abc"))
+            .await)
+        .await
+        .unwrap()
+    );
     for (index, secret) in secrets.iter().enumerate() {
         assert_eq!(
-            consume_secret(&store, db, RESET, secret, t0())
-                .await
-                .unwrap()
-                .is_some(),
+            with_transaction(db, async |txn| consume_secret(
+                &store,
+                txn,
+                RESET,
+                secret,
+                t0()
+            )
+            .await)
+            .await
+            .unwrap()
+            .is_some(),
             index != 0,
             "{index}"
         );
@@ -424,25 +458,28 @@ async fn assert_identity_links_are_exclusive(db: &DatabaseConnection) {
         linked_at: t0(),
     };
     assert_eq!(
-        store
-            .insert_identity(db, &link("Abc", "subject-1"))
-            .await
-            .unwrap(),
+        with_transaction(db, async |txn| store
+            .insert_identity(txn, &link("Abc", "subject-1"))
+            .await)
+        .await
+        .unwrap(),
         IdentityOwner::ThisAccount
     );
     assert_eq!(
-        store
-            .insert_identity(db, &link("abc", "subject-1"))
-            .await
-            .unwrap(),
+        with_transaction(db, async |txn| store
+            .insert_identity(txn, &link("abc", "subject-1"))
+            .await)
+        .await
+        .unwrap(),
         IdentityOwner::OtherAccount,
         "an account key differing only in case is another account"
     );
     assert_eq!(
-        store
-            .insert_identity(db, &link("Abc", "subject-1"))
-            .await
-            .unwrap(),
+        with_transaction(db, async |txn| store
+            .insert_identity(txn, &link("Abc", "subject-1"))
+            .await)
+        .await
+        .unwrap(),
         IdentityOwner::ThisAccount
     );
     assert_eq!(
@@ -458,10 +495,11 @@ async fn assert_identity_links_are_exclusive(db: &DatabaseConnection) {
     // collation would match them to one another).
     for (account, subject) in [("10", "Abc"), ("11", "abc"), ("12", "abç")] {
         assert_eq!(
-            store
-                .insert_identity(db, &link(account, subject))
-                .await
-                .unwrap(),
+            with_transaction(db, async |txn| store
+                .insert_identity(txn, &link(account, subject))
+                .await)
+            .await
+            .unwrap(),
             IdentityOwner::ThisAccount,
             "{subject}"
         );
@@ -651,6 +689,129 @@ async fn assert_concurrent_callbacks_consume_a_login_flow_once(db: &DatabaseConn
     }
 }
 
+/// Replaces the stored issue of the code, as a concurrent re-issue does: a new
+/// issue id, and optionally a new target, with the same hash and issue time.
+async fn reissue_in_place(db: &DatabaseConnection, issue_id: &str, target: Option<&str>) {
+    use sea_orm_migration::sea_orm::DatabaseBackend;
+    let backend = db.get_database_backend();
+    let (sql, values): (&str, Vec<sea_orm_migration::sea_orm::Value>) = match (backend, target) {
+        (DatabaseBackend::Postgres, None) => (
+            "UPDATE aster_forge_verification_tokens SET issue_id = $1",
+            vec![issue_id.into()],
+        ),
+        (DatabaseBackend::Postgres, Some(target)) => (
+            "UPDATE aster_forge_verification_tokens SET issue_id = $1, target = $2",
+            vec![issue_id.into(), target.into()],
+        ),
+        (_, None) => (
+            "UPDATE aster_forge_verification_tokens SET issue_id = ?",
+            vec![issue_id.into()],
+        ),
+        (_, Some(target)) => (
+            "UPDATE aster_forge_verification_tokens SET issue_id = ?, target = ?",
+            vec![issue_id.into(), target.into()],
+        ),
+    };
+    db.execute_raw(Statement::from_sql_and_values(backend, sql, values))
+        .await
+        .unwrap();
+}
+
+/// Consumptions of one code issue in real transactions: concurrent correct
+/// codes have one winner and spend nothing; a consumer that read the row
+/// before a re-issue (paused between its read and its fenced write) neither
+/// charges nor consumes the new issue.
+async fn assert_code_consumption_is_fenced_by_its_issue(db: &DatabaseConnection) {
+    use aster_forge_db::interleave::Scenario;
+    let store = VerificationStore::connect(db, test_code_key())
+        .await
+        .unwrap();
+    let flow = subject("flow-fenced");
+    let issue = async |attempts: u8, target: Option<&str>| {
+        let policy = VerificationCodePolicy::new(6, attempts, TTL).unwrap();
+        let target = target.map(|target| VerificationTarget::new(target).unwrap());
+        with_transaction(db, async |txn| {
+            store
+                .issue_code(txn, CODE, &flow, target.as_ref(), policy, t0())
+                .await
+        })
+        .await
+        .unwrap()
+        .into_secret()
+    };
+    let consume = |code: String| {
+        let (db, store, flow) = (db.clone(), store.clone(), flow.clone());
+        async move {
+            with_transaction(&db, async |txn| {
+                store.consume_code(txn, CODE, &flow, &code, t0()).await
+            })
+            .await
+            .unwrap()
+        }
+    };
+
+    // Concurrent correct codes: one winner, and no attempt spent.
+    reset(db).await;
+    let code = issue(2, None).await;
+    let barrier = Arc::new(tokio::sync::Barrier::new(RACERS));
+    let racers = (0..RACERS).map(|_| {
+        let (barrier, consume) = (barrier.clone(), consume(code.clone()));
+        tokio::spawn(async move {
+            barrier.wait().await;
+            consume.await
+        })
+    });
+    let winners = futures::future::join_all(racers)
+        .await
+        .into_iter()
+        .filter(|won| won.as_ref().unwrap().is_some())
+        .count();
+    assert_eq!(winners, 1);
+    let attempts_left: i32 = db
+        .query_one_raw(Statement::from_string(
+            db.get_database_backend(),
+            "SELECT attempts_left FROM aster_forge_verification_tokens",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index(0)
+        .unwrap();
+    assert_eq!(attempts_left, 2, "the losers spent no attempt");
+
+    // A miss read before a re-issue does not charge the new issue.
+    reset(db).await;
+    let code = issue(1, None).await;
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    let scenario = Scenario::new();
+    let after_read = scenario.arm("verification.consume.after_read").unwrap();
+    let guess = scenario.spawn("guess", consume(wrong.to_owned()));
+    let paused = after_read.reached().await.unwrap();
+    reissue_in_place(db, &"e".repeat(32), None).await;
+    paused.release();
+    assert_eq!(guess.join().await.unwrap(), None);
+    assert!(
+        consume(code).await.is_some(),
+        "the single attempt of the re-issued code is intact"
+    );
+
+    // A match read before an identical re-issue does not consume it.
+    reset(db).await;
+    let code = issue(3, Some("old@x")).await;
+    let scenario = Scenario::new();
+    let after_read = scenario.arm("verification.consume.after_read").unwrap();
+    let consumer = scenario.spawn("consumer", consume(code.clone()));
+    let paused = after_read.reached().await.unwrap();
+    reissue_in_place(db, &"f".repeat(32), Some("new@x")).await;
+    paused.release();
+    assert_eq!(consumer.join().await.unwrap(), None);
+    let record = consume(code).await.unwrap();
+    assert_eq!(
+        record.target,
+        Some(VerificationTarget::new("new@x").unwrap())
+    );
+}
+
 async fn run_all(db: &DatabaseConnection) {
     // Before the migration no store connects; after it, every one does.
     assert!(matches!(
@@ -669,6 +830,7 @@ async fn run_all(db: &DatabaseConnection) {
     assert_concurrent_issues_supersede(db).await;
     assert_concurrent_consumers_have_one_winner(db).await;
     assert_concurrent_code_misses_are_counted_exactly(db).await;
+    assert_code_consumption_is_fenced_by_its_issue(db).await;
     assert_concurrent_cooldowns_allow_one(db).await;
     assert_old_snapshots_see_committed_cooldowns(db).await;
     assert_identity_links_are_exclusive(db).await;

@@ -123,7 +123,10 @@ cutover: stop old instances before the new one migrates. (#139)
   for any missing table or column, and `aster_forge_db::SchemaGaps` collects
   every store's gap so startup (migrate, connect the stores, assemble, serve)
   fails once listing all of them. `ExternalAccountFlows::new` takes the
-  connected `ExternalAuthFlowStore`. The store takes a `CodeHashKey`
+  connected `ExternalAuthFlowStore`. Store methods that lock, consume or
+  compose with product writes take `&DatabaseTransaction`; the entities are
+  crate-private (`entity_create_statements` behind `test-support` serves the
+  schema test). The store takes a `CodeHashKey`
   (by default `CodeHashKey::derive(&MasterKey)`, HKDF-SHA256 through the new
   `MasterKey::derive_subkey`, in `aster_forge_crypto`'s new `master-key`
   feature, which `secret-envelope` builds on): codes are stored under HMAC-SHA-256, and `consume_code` does the same work

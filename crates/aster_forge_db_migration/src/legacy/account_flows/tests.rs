@@ -1,4 +1,5 @@
 use aster_forge_db::external_auth::{AccountKey, ExternalAuthFlowStore, IdentityHash};
+use aster_forge_db::transaction::with_transaction;
 use sea_orm_migration::sea_orm::{ConnectionTrait, Database, DatabaseConnection};
 
 use super::*;
@@ -93,23 +94,26 @@ async fn an_interrupted_import_resumes_and_only_drops() {
     insert(&db, &[(1, 10, 1, "https://github.com", "1001")]).await;
     let manager = SchemaManager::new(&db);
     // The identity is already there, as after a copy whose drop did not happen.
-    let _ = ExternalAuthFlowStore::connect(&db)
-        .await
-        .unwrap()
-        .insert_identity(
-            &db,
-            &aster_forge_db::external_auth::NewIdentity {
-                account: AccountKey::new("10").unwrap(),
-                provider_key: "github".into(),
-                identity_namespace: "https://github.com".into(),
-                subject: "1001".into(),
-                email_snapshot: None,
-                display_name_snapshot: None,
-                linked_at: chrono::Utc::now(),
-            },
-        )
-        .await
-        .unwrap();
+    let _ = with_transaction(&db, async |txn| {
+        ExternalAuthFlowStore::connect(txn)
+            .await
+            .unwrap()
+            .insert_identity(
+                txn,
+                &aster_forge_db::external_auth::NewIdentity {
+                    account: AccountKey::new("10").unwrap(),
+                    provider_key: "github".into(),
+                    identity_namespace: "https://github.com".into(),
+                    subject: "1001".into(),
+                    email_snapshot: None,
+                    display_name_snapshot: None,
+                    linked_at: chrono::Utc::now(),
+                },
+            )
+            .await
+    })
+    .await
+    .unwrap();
     assert_eq!(
         LegacyIdentityImport::new().run(&manager).await.unwrap(),
         LegacyImportOutcome::Imported {
@@ -133,23 +137,26 @@ async fn unmapped_providers_and_conflicts_fail_before_anything_changes() {
         .await
         .unwrap();
     // Already linked to another account in the Forge table.
-    let _ = ExternalAuthFlowStore::connect(&db)
-        .await
-        .unwrap()
-        .insert_identity(
-            &db,
-            &aster_forge_db::external_auth::NewIdentity {
-                account: AccountKey::new("99").unwrap(),
-                provider_key: "github".into(),
-                identity_namespace: "https://github.com".into(),
-                subject: "1001".into(),
-                email_snapshot: None,
-                display_name_snapshot: None,
-                linked_at: chrono::Utc::now(),
-            },
-        )
-        .await
-        .unwrap();
+    let _ = with_transaction(&db, async |txn| {
+        ExternalAuthFlowStore::connect(txn)
+            .await
+            .unwrap()
+            .insert_identity(
+                txn,
+                &aster_forge_db::external_auth::NewIdentity {
+                    account: AccountKey::new("99").unwrap(),
+                    provider_key: "github".into(),
+                    identity_namespace: "https://github.com".into(),
+                    subject: "1001".into(),
+                    email_snapshot: None,
+                    display_name_snapshot: None,
+                    linked_at: chrono::Utc::now(),
+                },
+            )
+            .await
+    })
+    .await
+    .unwrap();
     assert!(matches!(
         LegacyIdentityImport::new().run(&manager).await,
         Err(LegacyImportError::Conflicts { rows: 1, .. })
@@ -178,23 +185,26 @@ async fn unmapped_providers_and_conflicts_fail_before_anything_changes() {
 async fn an_identity_linked_through_another_provider_is_a_conflict() {
     let db = db().await;
     insert(&db, &[(1, 10, 1, "https://github.com", "1001")]).await;
-    let _ = ExternalAuthFlowStore::connect(&db)
-        .await
-        .unwrap()
-        .insert_identity(
-            &db,
-            &aster_forge_db::external_auth::NewIdentity {
-                account: AccountKey::new("10").unwrap(),
-                provider_key: "oidc".into(),
-                identity_namespace: "https://github.com".into(),
-                subject: "1001".into(),
-                email_snapshot: None,
-                display_name_snapshot: None,
-                linked_at: chrono::Utc::now(),
-            },
-        )
-        .await
-        .unwrap();
+    let _ = with_transaction(&db, async |txn| {
+        ExternalAuthFlowStore::connect(txn)
+            .await
+            .unwrap()
+            .insert_identity(
+                txn,
+                &aster_forge_db::external_auth::NewIdentity {
+                    account: AccountKey::new("10").unwrap(),
+                    provider_key: "oidc".into(),
+                    identity_namespace: "https://github.com".into(),
+                    subject: "1001".into(),
+                    email_snapshot: None,
+                    display_name_snapshot: None,
+                    linked_at: chrono::Utc::now(),
+                },
+            )
+            .await
+    })
+    .await
+    .unwrap();
     let manager = SchemaManager::new(&db);
     assert!(matches!(
         LegacyIdentityImport::new().run(&manager).await,
@@ -252,23 +262,26 @@ async fn duplicate_legacy_identities_are_refused() {
         LegacyIdentityImport::new().run(&manager).await,
         Err(LegacyImportError::DuplicateKeys { rows: 1, .. })
     ));
-    let _ = ExternalAuthFlowStore::connect(&db)
-        .await
-        .unwrap()
-        .insert_identity(
-            &db,
-            &aster_forge_db::external_auth::NewIdentity {
-                account: AccountKey::new("10").unwrap(),
-                provider_key: "github".into(),
-                identity_namespace: "https://github.com".into(),
-                subject: "1001".into(),
-                email_snapshot: None,
-                display_name_snapshot: None,
-                linked_at: chrono::Utc::now(),
-            },
-        )
-        .await
-        .unwrap();
+    let _ = with_transaction(&db, async |txn| {
+        ExternalAuthFlowStore::connect(txn)
+            .await
+            .unwrap()
+            .insert_identity(
+                txn,
+                &aster_forge_db::external_auth::NewIdentity {
+                    account: AccountKey::new("10").unwrap(),
+                    provider_key: "github".into(),
+                    identity_namespace: "https://github.com".into(),
+                    subject: "1001".into(),
+                    email_snapshot: None,
+                    display_name_snapshot: None,
+                    linked_at: chrono::Utc::now(),
+                },
+            )
+            .await
+    })
+    .await
+    .unwrap();
     assert!(matches!(
         LegacyIdentityImport::new().run(&manager).await,
         Err(LegacyImportError::DuplicateKeys { rows: 1, .. })

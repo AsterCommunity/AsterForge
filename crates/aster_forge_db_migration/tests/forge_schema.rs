@@ -13,6 +13,7 @@
 
 mod common;
 
+use aster_forge_db::transaction::with_transaction;
 use std::collections::{BTreeMap, BTreeSet};
 
 use aster_forge_config::{ConfigRegistry, ConfigVisibility};
@@ -148,7 +149,7 @@ fn declared_indexes(table: &str) -> Vec<(&'static str, bool, Vec<&'static str>)>
 /// Every Forge table, with its entity's create statement.
 fn entity_tables(backend: DatabaseBackend) -> Vec<(&'static str, TableCreateStatement)> {
     let schema_builder = Schema::new(backend);
-    vec![
+    let mut tables = vec![
         (
             schema::runtime_leases::TABLE,
             schema_builder.create_table_from_entity(aster_forge_db::runtime_lease::Entity),
@@ -169,28 +170,14 @@ fn entity_tables(backend: DatabaseBackend) -> Vec<(&'static str, TableCreateStat
             schema::system_config::TABLE,
             schema_builder.create_table_from_entity(aster_forge_db::system_config::Entity),
         ),
-        (
-            schema::verification_tokens::TABLE,
-            schema_builder.create_table_from_entity(aster_forge_db::verification::token::Entity),
-        ),
-        (
-            schema::verification_cooldowns::TABLE,
-            schema_builder.create_table_from_entity(aster_forge_db::verification::cooldown::Entity),
-        ),
-        (
-            schema::external_auth_login_flows::TABLE,
-            schema_builder.create_table_from_entity(aster_forge_db::external_auth::login::Entity),
-        ),
-        (
-            schema::external_auth_pending_flows::TABLE,
-            schema_builder.create_table_from_entity(aster_forge_db::external_auth::pending::Entity),
-        ),
-        (
-            schema::external_auth_identities::TABLE,
-            schema_builder
-                .create_table_from_entity(aster_forge_db::external_auth::identity::Entity),
-        ),
-    ]
+    ];
+    tables.extend(aster_forge_db::verification::entity_create_statements(
+        backend,
+    ));
+    tables.extend(aster_forge_db::external_auth::entity_create_statements(
+        backend,
+    ));
+    tables
 }
 
 async fn rows(
@@ -553,7 +540,7 @@ async fn facade_round_trip(db: &DatabaseConnection) {
 async fn round_trip_verification(db: &DatabaseConnection) {
     use aster_forge_db::verification::{
         CodeHashKey, CooldownDecision, CooldownKey, Lifetime, LinkSecret, VerificationPurpose,
-        VerificationStore, VerificationSubject, VerificationTarget, token,
+        VerificationStore, VerificationSubject, VerificationTarget,
     };
     const PURPOSE: VerificationPurpose = VerificationPurpose::new("forge.schema.round_trip");
     let store = VerificationStore::connect(db, CodeHashKey::new(vec![7_u8; 32]).expect("code key"))
@@ -568,29 +555,34 @@ async fn round_trip_verification(db: &DatabaseConnection) {
         .expect("target");
     let mut secrets = Vec::new();
     for subject in [&upper, &lower] {
-        let issued = store
-            .issue_link(
-                db,
-                PURPOSE,
-                subject,
-                Some(&target),
-                Lifetime::from_secs(600),
-                now,
-            )
-            .await
-            .expect("issue");
+        let issued = with_transaction(db, async |txn| {
+            store
+                .issue_link(
+                    txn,
+                    PURPOSE,
+                    subject,
+                    Some(&target),
+                    Lifetime::from_secs(600),
+                    now,
+                )
+                .await
+        })
+        .await
+        .expect("issue");
         secrets.push(issued.into_secret());
     }
     for (subject, secret) in [(&upper, &secrets[0]), (&lower, &secrets[1])] {
-        let row =
-            token::Entity::find_by_id((PURPOSE.as_str().to_owned(), subject.as_str().to_owned()))
-                .one(db)
-                .await
-                .expect("read token")
-                .expect("token row");
-        assert_eq!(row.issued_at, now);
-        assert_eq!(row.target.as_deref(), Some(target.as_str()));
-        assert_eq!(row.binding.as_deref(), target.binding());
+        let row = store
+            .find_pending(db, PURPOSE, subject, now)
+            .await
+            .expect("read token")
+            .expect("token row");
+        assert_eq!(row.issued_at, now, "microseconds kept");
+        assert_eq!(
+            row.target.as_ref(),
+            Some(&target),
+            "target and binding kept"
+        );
         let found = store
             .find_link(
                 db,
@@ -601,8 +593,7 @@ async fn round_trip_verification(db: &DatabaseConnection) {
             .await
             .expect("find")
             .expect("live link");
-        let consumed = store
-            .consume_link(db, found, now)
+        let consumed = with_transaction(db, async |txn| store.consume_link(txn, found, now).await)
             .await
             .expect("consume")
             .expect("consumed");
@@ -610,29 +601,31 @@ async fn round_trip_verification(db: &DatabaseConnection) {
         assert_eq!(consumed.target.as_ref(), Some(&target));
     }
     assert_eq!(
-        store
+        with_transaction(db, async |txn| store
             .try_start_cooldown(
-                db,
+                txn,
                 PURPOSE,
                 &CooldownKey::new("Alice"),
                 Lifetime::from_secs(60),
                 now
             )
-            .await
-            .expect("cooldown"),
+            .await)
+        .await
+        .expect("cooldown"),
         CooldownDecision::Allowed
     );
     assert_eq!(
-        store
+        with_transaction(db, async |txn| store
             .try_start_cooldown(
-                db,
+                txn,
                 PURPOSE,
                 &CooldownKey::new("alice"),
                 Lifetime::from_secs(60),
                 now
             )
-            .await
-            .expect("cooldown"),
+            .await)
+        .await
+        .expect("cooldown"),
         CooldownDecision::Allowed,
         "keys differing only in case are two cooldowns"
     );
@@ -659,11 +652,14 @@ async fn round_trip_external_auth(db: &DatabaseConnection) {
         .insert_login_flow(db, login.clone(), now)
         .await
         .expect("login flow");
-    let consumed = store
-        .consume_login_flow(db, &login.state, &login.browser, now)
-        .await
-        .expect("consume login")
-        .expect("login row");
+    let consumed = with_transaction(db, async |txn| {
+        store
+            .consume_login_flow(txn, &login.state, &login.browser, now)
+            .await
+    })
+    .await
+    .expect("consume login")
+    .expect("login row");
     assert_eq!(consumed, login);
     let pending = PendingFlow {
         flow: FlowHash::of("token"),
@@ -707,7 +703,9 @@ async fn round_trip_external_auth(db: &DatabaseConnection) {
             linked_at: now,
         };
         assert_eq!(
-            store.insert_identity(db, &link).await.expect("identity"),
+            with_transaction(db, async |txn| store.insert_identity(txn, &link).await)
+                .await
+                .expect("identity"),
             IdentityOwner::ThisAccount,
             "{subject}"
         );

@@ -24,7 +24,10 @@
 
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait, Condition, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+use sea_orm::{
+    ColumnTrait, Condition, ConnectionTrait, DatabaseTransaction, EntityTrait, QueryFilter,
+    QueryOrder, Set,
+};
 
 use crate::DbError;
 use crate::lock::LockingSelect;
@@ -469,9 +472,9 @@ impl ExternalAuthFlowStore {
     /// # Errors
     ///
     /// Returns a schema or database error.
-    pub async fn consume_login_flow<C: ConnectionTrait>(
+    pub async fn consume_login_flow(
         &self,
-        db: &C,
+        txn: &DatabaseTransaction,
         state: &StateHash,
         browser: &BrowserBinding,
         now: DateTime<Utc>,
@@ -484,14 +487,14 @@ impl ExternalAuthFlowStore {
                 .add(login::Column::ConsumedAt.is_null())
                 .add(login::Column::ExpiresAt.gt(now))
         };
-        let Some(row) = login::Entity::find().filter(live()).one(db).await? else {
+        let Some(row) = login::Entity::find().filter(live()).one(txn).await? else {
             return Ok(None);
         };
         crate::pause_point!("external_auth.consume_login.after_read");
         let consumed = login::Entity::update_many()
             .col_expr(login::Column::ConsumedAt, Expr::value(Some(now)))
             .filter(live())
-            .exec(db)
+            .exec(txn)
             .await?;
         Ok((consumed.rows_affected == 1).then(|| row.into_record()))
     }
@@ -552,15 +555,15 @@ impl ExternalAuthFlowStore {
     /// # Errors
     ///
     /// Returns a schema or database error.
-    pub async fn lock_pending_flow<C: ConnectionTrait>(
+    pub async fn lock_pending_flow(
         &self,
-        db: &C,
+        txn: &DatabaseTransaction,
         flow: &FlowHash,
         browser: &BrowserBinding,
         now: DateTime<Utc>,
     ) -> Result<Option<PendingFlowRecord>, ExternalAuthStoreError> {
         Ok(live_pending(flow, browser, now)
-            .one_for_update(db)
+            .one_for_update(txn)
             .await?
             .map(pending::Model::into_record))
     }
@@ -572,9 +575,9 @@ impl ExternalAuthFlowStore {
     /// # Errors
     ///
     /// Returns a schema or database error.
-    pub async fn offer_link<C: ConnectionTrait>(
+    pub async fn offer_link(
         &self,
-        db: &C,
+        txn: &DatabaseTransaction,
         flow: &FlowHash,
         offer: &LinkOffer,
         now: DateTime<Utc>,
@@ -597,7 +600,7 @@ impl ExternalAuthFlowStore {
             )
             .col_expr(pending::Column::Email, Expr::value(email))
             .filter(live())
-            .exec(db)
+            .exec(txn)
             .await?;
         // A locking read, like `insert_identity`'s: it sees a consumption
         // another transaction committed in between, even under MySQL's
@@ -605,7 +608,7 @@ impl ExternalAuthFlowStore {
         // ends.
         let standing = pending::Entity::find()
             .filter(live())
-            .one_for_update(db)
+            .one_for_update(txn)
             .await?
             .and_then(|row| row.into_record().offer);
         Ok(if standing.as_ref() == Some(offer) {
@@ -621,9 +624,9 @@ impl ExternalAuthFlowStore {
     /// # Errors
     ///
     /// Returns a schema or database error.
-    pub async fn consume_pending_flow<C: ConnectionTrait>(
+    pub async fn consume_pending_flow(
         &self,
-        db: &C,
+        txn: &DatabaseTransaction,
         flow: &FlowHash,
         now: DateTime<Utc>,
     ) -> Result<bool, ExternalAuthStoreError> {
@@ -633,7 +636,7 @@ impl ExternalAuthFlowStore {
             .filter(pending::Column::FlowHash.eq(flow.as_str()))
             .filter(pending::Column::ConsumedAt.is_null())
             .filter(pending::Column::ExpiresAt.gt(now))
-            .exec(db)
+            .exec(txn)
             .await?;
         Ok(consumed.rows_affected == 1)
     }
@@ -667,9 +670,9 @@ impl ExternalAuthFlowStore {
     /// # Errors
     ///
     /// Returns a schema or database error.
-    pub async fn insert_identity<C: ConnectionTrait>(
+    pub async fn insert_identity(
         &self,
-        db: &C,
+        txn: &DatabaseTransaction,
         link: &NewIdentity,
     ) -> Result<IdentityOwner, ExternalAuthStoreError> {
         let key = IdentityHash::of(&link.identity_namespace, &link.subject);
@@ -686,13 +689,13 @@ impl ExternalAuthFlowStore {
             last_login_at: Set(Some(micros(link.linked_at))),
         })
         .on_conflict_do_nothing_on([identity::Column::IdentityHash])
-        .exec(db)
+        .exec(txn)
         .await?;
         // A locking read sees the row another transaction committed even under
         // MySQL's repeatable read, where a plain read could use a snapshot
         // taken before it and miss the winner.
         let owner = identity::Entity::find_by_id(key.0)
-            .one_for_update(db)
+            .one_for_update(txn)
             .await?
             .ok_or_else(|| {
                 DbError::database_operation("external auth identity missing after insert")
@@ -712,9 +715,9 @@ impl ExternalAuthFlowStore {
     /// # Errors
     ///
     /// Returns a schema or database error.
-    pub async fn touch_identity<C: ConnectionTrait>(
+    pub async fn touch_identity(
         &self,
-        db: &C,
+        txn: &DatabaseTransaction,
         linked: &IdentityRecord,
         email_snapshot: Option<&str>,
         display_name_snapshot: Option<&str>,
@@ -735,7 +738,7 @@ impl ExternalAuthFlowStore {
             .filter(identity::Column::IdentityHash.eq(linked.identity.as_str()))
             .filter(identity::Column::Account.eq(linked.account.as_str()))
             .filter(identity::Column::ProviderKey.eq(linked.provider_key.as_str()))
-            .exec(db)
+            .exec(txn)
             .await?;
         Ok(if touched.rows_affected == 1 {
             IdentityTouch::Recorded
@@ -792,14 +795,14 @@ impl ExternalAuthFlowStore {
     /// # Errors
     ///
     /// Returns a schema or database error.
-    pub async fn delete_account_identities<C: ConnectionTrait>(
+    pub async fn delete_account_identities(
         &self,
-        db: &C,
+        txn: &DatabaseTransaction,
         account: &AccountKey,
     ) -> Result<u64, ExternalAuthStoreError> {
         Ok(identity::Entity::delete_many()
             .filter(identity::Column::Account.eq(account.as_str()))
-            .exec(db)
+            .exec(txn)
             .await?
             .rows_affected)
     }
@@ -845,8 +848,32 @@ fn micros(time: DateTime<Utc>) -> DateTime<Utc> {
     time.trunc_subsecs(6)
 }
 
+/// Test support: the entities' create statements, for the schema-equals-entity check in
+/// `aster_forge_db_migration`. The entities themselves stay crate-private.
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
-pub mod login {
+#[must_use]
+pub fn entity_create_statements(
+    backend: sea_orm::DatabaseBackend,
+) -> [(&'static str, sea_orm::sea_query::TableCreateStatement); 3] {
+    let schema = sea_orm::Schema::new(backend);
+    [
+        (
+            login_flows::TABLE,
+            schema.create_table_from_entity(login::Entity),
+        ),
+        (
+            pending_flows::TABLE,
+            schema.create_table_from_entity(pending::Entity),
+        ),
+        (
+            identities::TABLE,
+            schema.create_table_from_entity(identity::Entity),
+        ),
+    ]
+}
+
+pub(crate) mod login {
     //! `SeaORM` entity of `aster_forge_external_auth_login_flows`: Forge-internal; products
     //! use the account-flow kernels.
 
@@ -911,8 +938,7 @@ pub mod login {
     }
 }
 
-#[doc(hidden)]
-pub mod pending {
+pub(crate) mod pending {
     //! `SeaORM` entity of `aster_forge_external_auth_pending_flows`: Forge-internal; products
     //! use the account-flow kernels.
 
@@ -1001,8 +1027,7 @@ pub mod pending {
     }
 }
 
-#[doc(hidden)]
-pub mod identity {
+pub(crate) mod identity {
     //! `SeaORM` entity of `aster_forge_external_auth_identities`: Forge-internal; products use
     //! `ExternalAccountFlows` and the legacy importer.
 

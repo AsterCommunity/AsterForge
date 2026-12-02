@@ -10,14 +10,11 @@
 
 use std::collections::HashSet;
 
-use aster_forge_db::external_auth::{IdentityHash, identity};
+use aster_forge_db::external_auth::IdentityHash;
 use aster_forge_db::schema::external_auth_identities as names;
 use chrono::{DateTime, Utc};
 use sea_orm_migration::prelude::*;
-use sea_orm_migration::sea_orm::{
-    ActiveModelTrait as _, ConnectionTrait, DatabaseBackend, EntityTrait as _, Set,
-    TransactionTrait as _,
-};
+use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend, TransactionTrait as _};
 
 use super::{LegacyImportError, LegacyImportOutcome};
 
@@ -376,16 +373,30 @@ async fn presence<C: ConnectionTrait>(db: &C, row: &LegacyIdentity) -> Result<Pr
     let Some(provider_key) = &row.provider_key else {
         return Ok(Presence::Unmapped);
     };
-    let existing = identity::Entity::find_by_id(
-        IdentityHash::of(&row.identity_namespace, &row.subject).as_str(),
-    )
-    .one(db)
-    .await?;
+    let select = Query::select()
+        .columns([Alias::new(names::ACCOUNT), Alias::new(names::PROVIDER_KEY)])
+        .from(Alias::new(names::TABLE))
+        .and_where(
+            Expr::col(Alias::new(names::IDENTITY_HASH)).eq(IdentityHash::of(
+                &row.identity_namespace,
+                &row.subject,
+            )
+            .as_str()),
+        )
+        .to_owned();
+    let existing = db
+        .query_one_raw(db.get_database_backend().build(&select))
+        .await?
+        .map(|found| {
+            Ok::<_, DbErr>((
+                found.try_get_by_index::<String>(0)?,
+                found.try_get_by_index::<String>(1)?,
+            ))
+        })
+        .transpose()?;
     Ok(match existing {
         None => Presence::Absent(provider_key.clone()),
-        Some(existing)
-            if existing.account == row.account && existing.provider_key == *provider_key =>
-        {
+        Some((account, provider)) if account == row.account && provider == *provider_key => {
             Presence::Imported
         }
         Some(_) => Presence::Conflict,
@@ -459,23 +470,47 @@ async fn insert<C: ConnectionTrait>(
     row: LegacyIdentity,
     provider_key: String,
 ) -> Result<(), DbErr> {
-    identity::ActiveModel {
-        identity_hash: Set(IdentityHash::of(&row.identity_namespace, &row.subject)
-            .as_str()
-            .to_owned()),
-        account: Set(row.account),
-        provider_key: Set(provider_key),
-        identity_namespace: Set(row.identity_namespace),
-        subject: Set(row.subject),
-        email_snapshot: Set(row.email_snapshot),
-        display_name_snapshot: Set(row.display_name_snapshot),
-        created_at: Set(row.created_at),
-        updated_at: Set(row.updated_at),
-        last_login_at: Set(row.last_login_at),
-    }
-    .insert(db)
-    .await
-    .map(drop)
+    let insert = Query::insert()
+        .into_table(Alias::new(names::TABLE))
+        .columns(
+            [
+                names::IDENTITY_HASH,
+                names::ACCOUNT,
+                names::PROVIDER_KEY,
+                names::IDENTITY_NAMESPACE,
+                names::SUBJECT,
+                names::EMAIL_SNAPSHOT,
+                names::DISPLAY_NAME_SNAPSHOT,
+                names::CREATED_AT,
+                names::UPDATED_AT,
+                names::LAST_LOGIN_AT,
+            ]
+            .map(Alias::new),
+        )
+        .values_panic([
+            IdentityHash::of(&row.identity_namespace, &row.subject)
+                .as_str()
+                .into(),
+            row.account.into(),
+            provider_key.into(),
+            row.identity_namespace.into(),
+            row.subject.into(),
+            row.email_snapshot.into(),
+            row.display_name_snapshot.into(),
+            micros(row.created_at).into(),
+            micros(row.updated_at).into(),
+            row.last_login_at.map(micros).into(),
+        ])
+        .to_owned();
+    db.execute_raw(db.get_database_backend().build(&insert))
+        .await
+        .map(drop)
+}
+
+/// A time at the stored precision (microseconds), as the store writes it.
+fn micros(time: DateTime<Utc>) -> DateTime<Utc> {
+    use chrono::SubsecRound as _;
+    time.trunc_subsecs(6)
 }
 
 #[cfg(test)]

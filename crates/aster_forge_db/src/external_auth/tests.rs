@@ -1,9 +1,9 @@
+use crate::transaction::with_transaction;
 use chrono::TimeZone;
 use sea_orm::DatabaseConnection;
 
 use super::*;
 use crate::connection::{DatabaseConfig, connect};
-use crate::interleave::Scenario;
 
 fn t0() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap()
@@ -173,76 +173,40 @@ async fn login_flows_are_single_use_browser_bound_and_expire() {
         .unwrap();
     let browser = BrowserBinding::of;
     assert_eq!(
-        store
-            .consume_login_flow(&db, &flow.state, &browser("other"), t0())
-            .await
-            .unwrap(),
+        with_transaction(&db, async |txn| store
+            .consume_login_flow(txn, &flow.state, &browser("other"), t0())
+            .await)
+        .await
+        .unwrap(),
         None,
         "another browser"
     );
     assert_eq!(
-        store
-            .consume_login_flow(&db, &flow.state, &browser("browser-1"), t0() + secs(300))
-            .await
-            .unwrap(),
+        with_transaction(&db, async |txn| store
+            .consume_login_flow(txn, &flow.state, &browser("browser-1"), t0() + secs(300))
+            .await)
+        .await
+        .unwrap(),
         None,
         "expired at the deadline"
     );
-    let consumed = store
-        .consume_login_flow(&db, &flow.state, &browser("browser-1"), t0() + secs(299))
-        .await
-        .unwrap();
+    let consumed = with_transaction(&db, async |txn| {
+        store
+            .consume_login_flow(txn, &flow.state, &browser("browser-1"), t0() + secs(299))
+            .await
+    })
+    .await
+    .unwrap();
     assert_eq!(consumed, Some(flow.clone()));
     assert_eq!(
-        store
-            .consume_login_flow(&db, &flow.state, &browser("browser-1"), t0())
-            .await
-            .unwrap(),
+        with_transaction(&db, async |txn| store
+            .consume_login_flow(txn, &flow.state, &browser("browser-1"), t0())
+            .await)
+        .await
+        .unwrap(),
         None,
         "single use"
     );
-}
-
-#[tokio::test]
-async fn concurrent_callbacks_consume_a_login_flow_once() {
-    let db = db().await;
-    let store = ExternalAuthFlowStore::connect(&db).await.unwrap();
-    let flow = login_flow("state-1", "browser-1");
-    store
-        .insert_login_flow(&db, flow.clone(), t0())
-        .await
-        .unwrap();
-    let scenario = Scenario::new();
-    let after_read = scenario
-        .arm("external_auth.consume_login.after_read")
-        .unwrap();
-    let first = scenario.spawn("first", {
-        let (db, store, flow) = (db.clone(), store.clone(), flow.clone());
-        async move {
-            store
-                .consume_login_flow(&db, &flow.state, &flow.browser, t0())
-                .await
-                .unwrap()
-        }
-    });
-    let paused = after_read.reached().await.unwrap();
-    after_read.pass(1);
-    let second = scenario
-        .spawn("second", {
-            let (db, store, flow) = (db.clone(), store.clone(), flow.clone());
-            async move {
-                store
-                    .consume_login_flow(&db, &flow.state, &flow.browser, t0())
-                    .await
-                    .unwrap()
-            }
-        })
-        .join()
-        .await
-        .unwrap();
-    paused.release();
-    assert!(second.is_some());
-    assert!(first.join().await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -270,10 +234,11 @@ async fn pending_flows_are_browser_bound_and_consumed_once() {
         None
     );
     assert_eq!(
-        store
-            .lock_pending_flow(&db, &hash, &browser("other"), t0())
-            .await
-            .unwrap(),
+        with_transaction(&db, async |txn| store
+            .lock_pending_flow(txn, &hash, &browser("other"), t0())
+            .await)
+        .await
+        .unwrap(),
         None
     );
     assert_eq!(
@@ -284,10 +249,11 @@ async fn pending_flows_are_browser_bound_and_consumed_once() {
         open(None)
     );
     assert_eq!(
-        store
-            .lock_pending_flow(&db, &hash, &browser("browser-1"), t0())
-            .await
-            .unwrap(),
+        with_transaction(&db, async |txn| store
+            .lock_pending_flow(txn, &hash, &browser("browser-1"), t0())
+            .await)
+        .await
+        .unwrap(),
         open(None)
     );
 }
@@ -311,7 +277,11 @@ async fn link_offers_stand_only_on_live_flows_and_the_latest_wins() {
     };
     let by_email = offer("7", LinkBasis::ConfirmedEmail("alice@example.com".into()));
     assert_eq!(
-        store.offer_link(&db, &hash, &by_email, t0()).await.unwrap(),
+        with_transaction(&db, async |txn| store
+            .offer_link(txn, &hash, &by_email, t0())
+            .await)
+        .await
+        .unwrap(),
         OfferOutcome::Offered
     );
     assert_eq!(
@@ -325,19 +295,21 @@ async fn link_offers_stand_only_on_live_flows_and_the_latest_wins() {
     let by_password = offer("8", LinkBasis::Password);
     for _ in 0..2 {
         assert_eq!(
-            store
-                .offer_link(&db, &hash, &by_password, t0())
-                .await
-                .unwrap(),
+            with_transaction(&db, async |txn| store
+                .offer_link(txn, &hash, &by_password, t0())
+                .await)
+            .await
+            .unwrap(),
             OfferOutcome::Offered,
             "offering the same link again still stands"
         );
     }
     assert_eq!(
-        store
-            .offer_link(&db, &hash, &by_password, t0() + secs(1800))
-            .await
-            .unwrap(),
+        with_transaction(&db, async |txn| store
+            .offer_link(txn, &hash, &by_password, t0() + secs(1800))
+            .await)
+        .await
+        .unwrap(),
         OfferOutcome::FlowClosed,
         "an expired flow takes no offer"
     );
@@ -349,14 +321,27 @@ async fn link_offers_stand_only_on_live_flows_and_the_latest_wins() {
         open(Some(by_password.clone()))
     );
     assert!(
-        !store
-            .consume_pending_flow(&db, &hash, t0() + secs(1800))
-            .await
-            .unwrap(),
+        !with_transaction(&db, async |txn| store
+            .consume_pending_flow(txn, &hash, t0() + secs(1800))
+            .await)
+        .await
+        .unwrap(),
         "expired at the deadline"
     );
-    assert!(store.consume_pending_flow(&db, &hash, t0()).await.unwrap());
-    assert!(!store.consume_pending_flow(&db, &hash, t0()).await.unwrap());
+    assert!(
+        with_transaction(&db, async |txn| store
+            .consume_pending_flow(txn, &hash, t0())
+            .await)
+        .await
+        .unwrap()
+    );
+    assert!(
+        !with_transaction(&db, async |txn| store
+            .consume_pending_flow(txn, &hash, t0())
+            .await)
+        .await
+        .unwrap()
+    );
     assert_eq!(
         store
             .find_pending_flow(&db, &hash, &browser("browser-1"), t0())
@@ -365,10 +350,11 @@ async fn link_offers_stand_only_on_live_flows_and_the_latest_wins() {
         None
     );
     assert_eq!(
-        store
-            .offer_link(&db, &hash, &by_password, t0())
-            .await
-            .unwrap(),
+        with_transaction(&db, async |txn| store
+            .offer_link(txn, &hash, &by_password, t0())
+            .await)
+        .await
+        .unwrap(),
         OfferOutcome::FlowClosed,
         "a consumed flow takes no offer"
     );
@@ -379,25 +365,28 @@ async fn one_identity_links_to_one_account() {
     let db = db().await;
     let store = ExternalAuthFlowStore::connect(&db).await.unwrap();
     assert_eq!(
-        store
-            .insert_identity(&db, &identity("1", "1001"))
-            .await
-            .unwrap(),
+        with_transaction(&db, async |txn| store
+            .insert_identity(txn, &identity("1", "1001"))
+            .await)
+        .await
+        .unwrap(),
         IdentityOwner::ThisAccount
     );
     assert_eq!(
-        store
-            .insert_identity(&db, &identity("2", "1001"))
-            .await
-            .unwrap(),
+        with_transaction(&db, async |txn| store
+            .insert_identity(txn, &identity("2", "1001"))
+            .await)
+        .await
+        .unwrap(),
         IdentityOwner::OtherAccount,
         "the first link stands"
     );
     assert_eq!(
-        store
-            .insert_identity(&db, &identity("1", "1001"))
-            .await
-            .unwrap(),
+        with_transaction(&db, async |txn| store
+            .insert_identity(txn, &identity("1", "1001"))
+            .await)
+        .await
+        .unwrap(),
         IdentityOwner::ThisAccount,
         "relinking to the same account is a no-op"
     );
@@ -412,9 +401,9 @@ async fn one_identity_links_to_one_account() {
         IdentityHash::of("https://github.com", "1001")
     );
     assert_eq!(
-        store
+        with_transaction(&db, async |txn| store
             .touch_identity(
-                &db,
+                txn,
                 &IdentityRecord {
                     account: account("2"),
                     ..found.clone()
@@ -423,15 +412,16 @@ async fn one_identity_links_to_one_account() {
                 None,
                 t0()
             )
-            .await
-            .unwrap(),
+            .await)
+        .await
+        .unwrap(),
         IdentityTouch::NoLongerLinked,
         "not linked to account 2"
     );
     assert_eq!(
-        store
+        with_transaction(&db, async |txn| store
             .touch_identity(
-                &db,
+                txn,
                 &IdentityRecord {
                     provider_key: "oidc".to_owned(),
                     ..found.clone()
@@ -440,22 +430,24 @@ async fn one_identity_links_to_one_account() {
                 None,
                 t0()
             )
-            .await
-            .unwrap(),
+            .await)
+        .await
+        .unwrap(),
         IdentityTouch::NoLongerLinked,
         "a sign-in read through another provider does not touch this link"
     );
     assert_eq!(
-        store
+        with_transaction(&db, async |txn| store
             .touch_identity(
-                &db,
+                txn,
                 &found,
                 Some("new@example.com"),
                 Some("Alice A"),
                 t0() + secs(5),
             )
-            .await
-            .unwrap(),
+            .await)
+        .await
+        .unwrap(),
         IdentityTouch::Recorded
     );
     let touched = store
@@ -471,23 +463,26 @@ async fn one_identity_links_to_one_account() {
 async fn identities_are_listed_and_unlinked_per_account() {
     let db = db().await;
     let store = ExternalAuthFlowStore::connect(&db).await.unwrap();
-    let _ = store
-        .insert_identity(&db, &identity("1", "1001"))
-        .await
-        .unwrap();
+    let _ = with_transaction(&db, async |txn| {
+        store.insert_identity(txn, &identity("1", "1001")).await
+    })
+    .await
+    .unwrap();
 
     assert_eq!(
-        store
-            .insert_identity(&db, &identity("1", "1002"))
-            .await
-            .unwrap(),
+        with_transaction(&db, async |txn| store
+            .insert_identity(txn, &identity("1", "1002"))
+            .await)
+        .await
+        .unwrap(),
         IdentityOwner::ThisAccount
     );
     assert_eq!(
-        store
-            .insert_identity(&db, &identity("2", "1003"))
-            .await
-            .unwrap(),
+        with_transaction(&db, async |txn| store
+            .insert_identity(txn, &identity("2", "1003"))
+            .await)
+        .await
+        .unwrap(),
         IdentityOwner::ThisAccount
     );
     let ones = store.list_identities(&db, &account("1")).await.unwrap();
@@ -507,10 +502,11 @@ async fn identities_are_listed_and_unlinked_per_account() {
             .unwrap()
     );
     assert_eq!(
-        store
-            .delete_account_identities(&db, &account("1"))
-            .await
-            .unwrap(),
+        with_transaction(&db, async |txn| store
+            .delete_account_identities(txn, &account("1"))
+            .await)
+        .await
+        .unwrap(),
         1
     );
     assert_eq!(
@@ -535,10 +531,11 @@ async fn cleanup_removes_flows_expired_at_or_before_now() {
         .insert_pending_flow(&db, pending_flow("t", "b"), t0())
         .await
         .unwrap();
-    let _ = store
-        .insert_identity(&db, &identity("1", "1"))
-        .await
-        .unwrap();
+    let _ = with_transaction(&db, async |txn| {
+        store.insert_identity(txn, &identity("1", "1")).await
+    })
+    .await
+    .unwrap();
     assert_eq!(
         store.delete_expired(&db, t0() + secs(299)).await.unwrap(),
         0

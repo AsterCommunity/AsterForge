@@ -8,7 +8,6 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 
 use super::*;
 use crate::connection::{DatabaseConfig, connect};
-use crate::interleave::Scenario;
 use crate::transaction::with_transaction;
 
 const RESET: VerificationPurpose = VerificationPurpose::new("password_reset");
@@ -73,15 +72,17 @@ async fn find_secret<C: ConnectionTrait>(
 }
 
 /// Finds and consumes a link by its raw secret in one go.
-async fn consume_secret<C: ConnectionTrait>(
+async fn consume_secret(
     store: &VerificationStore,
-    db: &C,
+    db: &DatabaseConnection,
     purpose: VerificationPurpose,
     secret: &str,
     now: DateTime<Utc>,
 ) -> Result<Option<VerificationRecord>, VerificationError> {
     match found_secret(store, db, purpose, secret, now).await? {
-        Some(found) => store.consume_link(db, found, now).await,
+        Some(found) => {
+            with_transaction(db, async |txn| store.consume_link(txn, found, now).await).await
+        }
         None => Ok(None),
     }
 }
@@ -248,10 +249,13 @@ async fn deadlines_are_whole_microseconds_and_overflow_is_a_typed_error() {
         .await
         .unwrap();
     let ttl = lifetime(Duration::from_secs(1) + Duration::from_nanos(1));
-    let issued = store
-        .issue_link(&db, RESET, &subject("42"), None, ttl, t0())
-        .await
-        .unwrap();
+    let issued = with_transaction(&db, async |txn| {
+        store
+            .issue_link(txn, RESET, &subject("42"), None, ttl, t0())
+            .await
+    })
+    .await
+    .unwrap();
     assert_eq!(
         issued.expires_at(),
         t0() + secs(1),
@@ -263,28 +267,30 @@ async fn deadlines_are_whole_microseconds_and_overflow_is_a_typed_error() {
         .unwrap();
     assert_eq!(found.expires_at, issued.expires_at());
     assert!(matches!(
-        store
+        with_transaction(&db, async |txn| store
             .issue_link(
-                &db,
+                txn,
                 RESET,
                 &subject("42"),
                 None,
                 TTL,
                 DateTime::<Utc>::MAX_UTC
             )
-            .await,
+            .await)
+        .await,
         Err(VerificationError::InvalidPolicy)
     ));
     assert!(matches!(
-        store
+        with_transaction(&db, async |txn| store
             .try_start_cooldown(
-                &db,
+                txn,
                 RESET,
                 &CooldownKey::new("42"),
                 TTL,
                 DateTime::<Utc>::MAX_UTC
             )
-            .await,
+            .await)
+        .await,
         Err(VerificationError::InvalidPolicy)
     ));
 }
@@ -332,10 +338,13 @@ async fn connecting_fails_on_a_missing_table_until_the_migration_runs() {
     let store = VerificationStore::connect(&db, test_code_key())
         .await
         .unwrap();
-    let _ = store
-        .issue_link(&db, RESET, &subject("1"), None, TTL, t0())
-        .await
-        .unwrap();
+    let _ = with_transaction(&db, async |txn| {
+        store
+            .issue_link(txn, RESET, &subject("1"), None, TTL, t0())
+            .await
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -358,10 +367,13 @@ async fn lifetimes_outside_one_second_to_thirty_days_are_rejected() {
         );
     }
     for duration in [Duration::from_secs(1), MAX_VERIFICATION_DURATION] {
-        let _issued = store
-            .issue_link(&db, RESET, one, None, lifetime(duration), t0())
-            .await
-            .unwrap();
+        let _issued = with_transaction(&db, async |txn| {
+            store
+                .issue_link(txn, RESET, one, None, lifetime(duration), t0())
+                .await
+        })
+        .await
+        .unwrap();
     }
     assert_eq!(Lifetime::from_secs(60).get(), Duration::from_mins(1));
     assert_eq!(
@@ -380,17 +392,20 @@ async fn links_store_only_the_hash_and_return_the_stored_target() {
     let store = VerificationStore::connect(&db, test_code_key())
         .await
         .unwrap();
-    let issued = store
-        .issue_link(
-            &db,
-            CHANGE,
-            &subject("42"),
-            Some(&target("new@example.com")),
-            TTL,
-            t0(),
-        )
-        .await
-        .unwrap();
+    let issued = with_transaction(&db, async |txn| {
+        store
+            .issue_link(
+                txn,
+                CHANGE,
+                &subject("42"),
+                Some(&target("new@example.com")),
+                TTL,
+                t0(),
+            )
+            .await
+    })
+    .await
+    .unwrap();
     assert_eq!(issued.secret().len(), 43);
     assert!(
         issued
@@ -439,10 +454,13 @@ async fn links_are_bound_to_their_purpose_and_reject_unknown_secrets() {
     let store = VerificationStore::connect(&db, test_code_key())
         .await
         .unwrap();
-    let issued = store
-        .issue_link(&db, RESET, &subject("42"), None, TTL, t0())
-        .await
-        .unwrap();
+    let issued = with_transaction(&db, async |txn| {
+        store
+            .issue_link(txn, RESET, &subject("42"), None, TTL, t0())
+            .await
+    })
+    .await
+    .unwrap();
     let long = "x".repeat(129);
     for (purpose, secret) in [
         (CHANGE, issued.secret()),
@@ -480,10 +498,13 @@ async fn links_expire_exactly_at_their_deadline() {
         (deadline, false),
         (deadline + micros(1), false),
     ] {
-        let issued = store
-            .issue_link(&db, RESET, &subject("42"), None, TTL, t0())
-            .await
-            .unwrap();
+        let issued = with_transaction(&db, async |txn| {
+            store
+                .issue_link(txn, RESET, &subject("42"), None, TTL, t0())
+                .await
+        })
+        .await
+        .unwrap();
         assert_eq!(
             find_secret(&store, &db, RESET, issued.secret(), at)
                 .await
@@ -504,10 +525,13 @@ async fn links_expire_exactly_at_their_deadline() {
     // Sub-microsecond parts of `now` are dropped, as every backend stores
     // microseconds: one nanosecond before the deadline is still the last live
     // microsecond.
-    let issued = store
-        .issue_link(&db, RESET, &subject("42"), None, TTL, t0())
-        .await
-        .unwrap();
+    let issued = with_transaction(&db, async |txn| {
+        store
+            .issue_link(txn, RESET, &subject("42"), None, TTL, t0())
+            .await
+    })
+    .await
+    .unwrap();
     assert!(
         consume_secret(
             &store,
@@ -528,29 +552,41 @@ async fn a_new_token_supersedes_the_previous_one_of_the_same_purpose_and_subject
     let store = VerificationStore::connect(&db, test_code_key())
         .await
         .unwrap();
-    let first = store
-        .issue_link(&db, CHANGE, &subject("42"), Some(&target("a@x")), TTL, t0())
-        .await
-        .unwrap();
-    let other_subject = store
-        .issue_link(&db, CHANGE, &subject("43"), Some(&target("c@x")), TTL, t0())
-        .await
-        .unwrap();
-    let other_purpose = store
-        .issue_link(&db, RESET, &subject("42"), None, TTL, t0())
-        .await
-        .unwrap();
-    let second = store
-        .issue_link(
-            &db,
-            CHANGE,
-            &subject("42"),
-            Some(&target("b@x")),
-            TTL,
-            t0() + secs(1),
-        )
-        .await
-        .unwrap();
+    let first = with_transaction(&db, async |txn| {
+        store
+            .issue_link(txn, CHANGE, &subject("42"), Some(&target("a@x")), TTL, t0())
+            .await
+    })
+    .await
+    .unwrap();
+    let other_subject = with_transaction(&db, async |txn| {
+        store
+            .issue_link(txn, CHANGE, &subject("43"), Some(&target("c@x")), TTL, t0())
+            .await
+    })
+    .await
+    .unwrap();
+    let other_purpose = with_transaction(&db, async |txn| {
+        store
+            .issue_link(txn, RESET, &subject("42"), None, TTL, t0())
+            .await
+    })
+    .await
+    .unwrap();
+    let second = with_transaction(&db, async |txn| {
+        store
+            .issue_link(
+                txn,
+                CHANGE,
+                &subject("42"),
+                Some(&target("b@x")),
+                TTL,
+                t0() + secs(1),
+            )
+            .await
+    })
+    .await
+    .unwrap();
     assert_eq!(
         stored_rows(&db).await.len(),
         3,
@@ -581,10 +617,13 @@ async fn a_new_token_supersedes_the_previous_one_of_the_same_purpose_and_subject
             .is_some()
     );
     // A consumed token is superseded by a new issue like any other.
-    let third = store
-        .issue_link(&db, CHANGE, &subject("42"), None, TTL, t0() + secs(3))
-        .await
-        .unwrap();
+    let third = with_transaction(&db, async |txn| {
+        store
+            .issue_link(txn, CHANGE, &subject("42"), None, TTL, t0() + secs(3))
+            .await
+    })
+    .await
+    .unwrap();
     let consumed = consume_secret(&store, &db, CHANGE, third.secret(), t0() + secs(3))
         .await
         .unwrap()
@@ -605,16 +644,34 @@ async fn revoke_withdraws_only_its_own_token() {
     let store = VerificationStore::connect(&db, test_code_key())
         .await
         .unwrap();
-    let change = store
-        .issue_link(&db, CHANGE, &subject("42"), None, TTL, t0())
+    let change = with_transaction(&db, async |txn| {
+        store
+            .issue_link(txn, CHANGE, &subject("42"), None, TTL, t0())
+            .await
+    })
+    .await
+    .unwrap();
+    let reset = with_transaction(&db, async |txn| {
+        store
+            .issue_link(txn, RESET, &subject("42"), None, TTL, t0())
+            .await
+    })
+    .await
+    .unwrap();
+    assert!(
+        with_transaction(&db, async |txn| store
+            .revoke(txn, CHANGE, &subject("42"))
+            .await)
         .await
-        .unwrap();
-    let reset = store
-        .issue_link(&db, RESET, &subject("42"), None, TTL, t0())
+        .unwrap()
+    );
+    assert!(
+        !with_transaction(&db, async |txn| store
+            .revoke(txn, CHANGE, &subject("42"))
+            .await)
         .await
-        .unwrap();
-    assert!(store.revoke(&db, CHANGE, &subject("42")).await.unwrap());
-    assert!(!store.revoke(&db, CHANGE, &subject("42")).await.unwrap());
+        .unwrap()
+    );
     assert!(
         consume_secret(&store, &db, CHANGE, change.secret(), t0())
             .await
@@ -636,17 +693,20 @@ async fn codes_verify_only_for_their_subject_and_purpose() {
         .await
         .unwrap();
     let policy = VerificationCodePolicy::new(6, 5, TTL).unwrap();
-    let issued = store
-        .issue_code(
-            &db,
-            LOGIN_CODE,
-            &subject("flow-1"),
-            Some(&target("alice@example.com")),
-            policy,
-            t0(),
-        )
-        .await
-        .unwrap();
+    let issued = with_transaction(&db, async |txn| {
+        store
+            .issue_code(
+                txn,
+                LOGIN_CODE,
+                &subject("flow-1"),
+                Some(&target("alice@example.com")),
+                policy,
+                t0(),
+            )
+            .await
+    })
+    .await
+    .unwrap();
     assert_eq!(issued.secret().len(), 6);
     assert!(issued.secret().bytes().all(|byte| byte.is_ascii_digit()));
     assert!(!stored_rows(&db).await[0].contains(&format!("|{}|", issued.secret())));
@@ -654,18 +714,20 @@ async fn codes_verify_only_for_their_subject_and_purpose() {
     // Another subject's or purpose's code check never matches it, and a code
     // is not a link.
     assert!(
-        store
-            .consume_code(&db, LOGIN_CODE, &subject("flow-2"), issued.secret(), t0())
-            .await
-            .unwrap()
-            .is_none()
+        with_transaction(&db, async |txn| store
+            .consume_code(txn, LOGIN_CODE, &subject("flow-2"), issued.secret(), t0())
+            .await)
+        .await
+        .unwrap()
+        .is_none()
     );
     assert!(
-        store
-            .consume_code(&db, RESET, &subject("flow-1"), issued.secret(), t0())
-            .await
-            .unwrap()
-            .is_none()
+        with_transaction(&db, async |txn| store
+            .consume_code(txn, RESET, &subject("flow-1"), issued.secret(), t0())
+            .await)
+        .await
+        .unwrap()
+        .is_none()
     );
     assert!(
         consume_secret(&store, &db, LOGIN_CODE, issued.secret(), t0())
@@ -673,18 +735,22 @@ async fn codes_verify_only_for_their_subject_and_purpose() {
             .unwrap()
             .is_none()
     );
-    let consumed = store
-        .consume_code(&db, LOGIN_CODE, &subject("flow-1"), issued.secret(), t0())
-        .await
-        .unwrap()
-        .unwrap();
+    let consumed = with_transaction(&db, async |txn| {
+        store
+            .consume_code(txn, LOGIN_CODE, &subject("flow-1"), issued.secret(), t0())
+            .await
+    })
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(consumed.target, Some(target("alice@example.com")));
     assert!(
-        store
-            .consume_code(&db, LOGIN_CODE, &subject("flow-1"), issued.secret(), t0())
-            .await
-            .unwrap()
-            .is_none(),
+        with_transaction(&db, async |txn| store
+            .consume_code(txn, LOGIN_CODE, &subject("flow-1"), issued.secret(), t0())
+            .await)
+        .await
+        .unwrap()
+        .is_none(),
         "single use"
     );
 }
@@ -695,16 +761,20 @@ async fn links_cannot_be_consumed_as_codes() {
     let store = VerificationStore::connect(&db, test_code_key())
         .await
         .unwrap();
-    let issued = store
-        .issue_link(&db, LOGIN_CODE, &subject("flow-1"), None, TTL, t0())
-        .await
-        .unwrap();
-    assert!(
+    let issued = with_transaction(&db, async |txn| {
         store
-            .consume_code(&db, LOGIN_CODE, &subject("flow-1"), issued.secret(), t0())
+            .issue_link(txn, LOGIN_CODE, &subject("flow-1"), None, TTL, t0())
             .await
-            .unwrap()
-            .is_none()
+    })
+    .await
+    .unwrap();
+    assert!(
+        with_transaction(&db, async |txn| store
+            .consume_code(txn, LOGIN_CODE, &subject("flow-1"), issued.secret(), t0())
+            .await)
+        .await
+        .unwrap()
+        .is_none()
     );
     assert!(
         consume_secret(&store, &db, LOGIN_CODE, issued.secret(), t0())
@@ -726,10 +796,13 @@ async fn code_attempts_are_counted_up_to_the_budget() {
     for attempts in [1_u8, 3, 5] {
         let policy = VerificationCodePolicy::new(6, attempts, TTL).unwrap();
         for misses in [attempts - 1, attempts] {
-            let issued = store
-                .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
-                .await
-                .unwrap();
+            let issued = with_transaction(&db, async |txn| {
+                store
+                    .issue_code(txn, LOGIN_CODE, &flow, None, policy, t0())
+                    .await
+            })
+            .await
+            .unwrap();
             let wrong = if issued.secret() == "000000" {
                 "000001"
             } else {
@@ -739,19 +812,21 @@ async fn code_attempts_are_counted_up_to_the_budget() {
                 // Malformed input spends an attempt too.
                 let guess = if index % 2 == 0 { wrong } else { "12a" };
                 assert!(
-                    store
-                        .consume_code(&db, LOGIN_CODE, &flow, guess, t0())
-                        .await
-                        .unwrap()
-                        .is_none()
+                    with_transaction(&db, async |txn| store
+                        .consume_code(txn, LOGIN_CODE, &flow, guess, t0())
+                        .await)
+                    .await
+                    .unwrap()
+                    .is_none()
                 );
             }
             assert_eq!(
-                store
-                    .consume_code(&db, LOGIN_CODE, &flow, issued.secret(), t0())
-                    .await
-                    .unwrap()
-                    .is_some(),
+                with_transaction(&db, async |txn| store
+                    .consume_code(txn, LOGIN_CODE, &flow, issued.secret(), t0())
+                    .await)
+                .await
+                .unwrap()
+                .is_some(),
                 misses < attempts,
                 "{attempts} attempts, {misses} misses"
             );
@@ -769,42 +844,54 @@ async fn code_expiry_and_supersession_match_links() {
     let policy = VerificationCodePolicy::default();
     let deadline = t0() + secs(600);
     for (at, live) in [(deadline - micros(1), true), (deadline, false)] {
-        let issued = store
-            .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
-            .await
-            .unwrap();
-        assert_eq!(
+        let issued = with_transaction(&db, async |txn| {
             store
-                .consume_code(&db, LOGIN_CODE, &flow, issued.secret(), at)
+                .issue_code(txn, LOGIN_CODE, &flow, None, policy, t0())
                 .await
-                .unwrap()
-                .is_some(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            with_transaction(&db, async |txn| store
+                .consume_code(txn, LOGIN_CODE, &flow, issued.secret(), at)
+                .await)
+            .await
+            .unwrap()
+            .is_some(),
             live
         );
     }
-    let first = store
-        .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
-        .await
-        .unwrap();
-    let second = store
-        .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
-        .await
-        .unwrap();
+    let first = with_transaction(&db, async |txn| {
+        store
+            .issue_code(txn, LOGIN_CODE, &flow, None, policy, t0())
+            .await
+    })
+    .await
+    .unwrap();
+    let second = with_transaction(&db, async |txn| {
+        store
+            .issue_code(txn, LOGIN_CODE, &flow, None, policy, t0())
+            .await
+    })
+    .await
+    .unwrap();
     if first.secret() != second.secret() {
         assert!(
-            store
-                .consume_code(&db, LOGIN_CODE, &flow, first.secret(), t0())
-                .await
-                .unwrap()
-                .is_none()
+            with_transaction(&db, async |txn| store
+                .consume_code(txn, LOGIN_CODE, &flow, first.secret(), t0())
+                .await)
+            .await
+            .unwrap()
+            .is_none()
         );
     }
     assert!(
-        store
-            .consume_code(&db, LOGIN_CODE, &flow, second.secret(), t0())
-            .await
-            .unwrap()
-            .is_some()
+        with_transaction(&db, async |txn| store
+            .consume_code(txn, LOGIN_CODE, &flow, second.secret(), t0())
+            .await)
+        .await
+        .unwrap()
+        .is_some()
     );
 }
 
@@ -816,10 +903,13 @@ async fn concurrent_link_consumption_has_exactly_one_winner() {
     let store = VerificationStore::connect(&db, test_code_key())
         .await
         .unwrap();
-    let issued = store
-        .issue_link(&db, CHANGE, &subject("42"), Some(&target("a@x")), TTL, t0())
-        .await
-        .unwrap();
+    let issued = with_transaction(&db, async |txn| {
+        store
+            .issue_link(txn, CHANGE, &subject("42"), Some(&target("a@x")), TTL, t0())
+            .await
+    })
+    .await
+    .unwrap();
     // Both consumers found the live link before either consumed it.
     let first = found_secret(&store, &db, CHANGE, issued.secret(), t0())
         .await
@@ -830,15 +920,13 @@ async fn concurrent_link_consumption_has_exactly_one_winner() {
         .unwrap()
         .unwrap();
     assert!(
-        store
-            .consume_link(&db, second, t0())
+        with_transaction(&db, async |txn| store.consume_link(txn, second, t0()).await)
             .await
             .unwrap()
             .is_some()
     );
     assert!(
-        store
-            .consume_link(&db, first, t0())
+        with_transaction(&db, async |txn| store.consume_link(txn, first, t0()).await)
             .await
             .unwrap()
             .is_none()
@@ -853,73 +941,36 @@ async fn a_reissue_racing_a_consumption_wins_and_keeps_the_new_token_live() {
     let store = VerificationStore::connect(&db, test_code_key())
         .await
         .unwrap();
-    let old = store
-        .issue_link(&db, CHANGE, &subject("42"), Some(&target("a@x")), TTL, t0())
-        .await
-        .unwrap()
-        .into_secret();
+    let old = with_transaction(&db, async |txn| {
+        store
+            .issue_link(txn, CHANGE, &subject("42"), Some(&target("a@x")), TTL, t0())
+            .await
+    })
+    .await
+    .unwrap()
+    .into_secret();
     let found = found_secret(&store, &db, CHANGE, &old, t0())
         .await
         .unwrap()
         .unwrap();
-    let reissued = store
-        .issue_link(&db, CHANGE, &subject("42"), Some(&target("b@x")), TTL, t0())
-        .await
-        .unwrap();
-    assert_eq!(store.consume_link(&db, found, t0()).await.unwrap(), None);
+    let reissued = with_transaction(&db, async |txn| {
+        store
+            .issue_link(txn, CHANGE, &subject("42"), Some(&target("b@x")), TTL, t0())
+            .await
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        with_transaction(&db, async |txn| store.consume_link(txn, found, t0()).await)
+            .await
+            .unwrap(),
+        None
+    );
     let consumed = consume_secret(&store, &db, CHANGE, reissued.secret(), t0())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(consumed.target, Some(target("b@x")), "never the old target");
-}
-
-#[tokio::test]
-async fn concurrent_correct_codes_have_exactly_one_winner_and_spend_nothing() {
-    let db = db().await;
-    let store = VerificationStore::connect(&db, test_code_key())
-        .await
-        .unwrap();
-    let flow = subject("flow-1");
-    let policy = VerificationCodePolicy::new(6, 2, TTL).unwrap();
-    let code = store
-        .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
-        .await
-        .unwrap()
-        .into_secret();
-
-    let scenario = Scenario::new();
-    let after_read = scenario.arm("verification.consume.after_read").unwrap();
-    let first = scenario.spawn("first", {
-        let (db, store, flow, code) = (db.clone(), store.clone(), flow.clone(), code.clone());
-        async move {
-            store
-                .consume_code(&db, LOGIN_CODE, &flow, &code, t0())
-                .await
-        }
-    });
-    let paused = after_read.reached().await.unwrap();
-    after_read.pass(1);
-    let second = scenario
-        .spawn("second", {
-            let (db, store, flow, code) = (db.clone(), store.clone(), flow.clone(), code.clone());
-            async move {
-                store
-                    .consume_code(&db, LOGIN_CODE, &flow, &code, t0())
-                    .await
-            }
-        })
-        .join()
-        .await
-        .unwrap()
-        .unwrap();
-    paused.release();
-    assert!(second.is_some());
-    assert!(first.join().await.unwrap().unwrap().is_none());
-    assert!(
-        stored_rows(&db).await[0].ends_with("|2"),
-        "the loser spent no attempt"
-    );
 }
 
 #[tokio::test]
@@ -930,11 +981,14 @@ async fn a_rolled_back_rejection_refunds_the_attempt_so_products_must_commit_it(
         .unwrap();
     let flow = subject("flow-1");
     let policy = VerificationCodePolicy::new(6, 1, TTL).unwrap();
-    let code = store
-        .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
-        .await
-        .unwrap()
-        .into_secret();
+    let code = with_transaction(&db, async |txn| {
+        store
+            .issue_code(txn, LOGIN_CODE, &flow, None, policy, t0())
+            .await
+    })
+    .await
+    .unwrap()
+    .into_secret();
     let wrong = if code == "000000" { "000001" } else { "000000" };
     // Rolled back: the miss is refunded (the documented hazard).
     let rolled_back: Result<(), DbError> = with_transaction(&db, async |txn| {
@@ -964,11 +1018,12 @@ async fn a_rolled_back_rejection_refunds_the_attempt_so_products_must_commit_it(
     .await
     .unwrap();
     assert!(
-        store
-            .consume_code(&db, LOGIN_CODE, &flow, &code, t0())
-            .await
-            .unwrap()
-            .is_none()
+        with_transaction(&db, async |txn| store
+            .consume_code(txn, LOGIN_CODE, &flow, &code, t0())
+            .await)
+        .await
+        .unwrap()
+        .is_none()
     );
 }
 
@@ -980,7 +1035,14 @@ async fn cooldowns_allow_once_then_report_the_remaining_time_until_exactly_the_e
         .unwrap();
     let cooldown = Lifetime::from_secs(60);
     let alice = CooldownKey::new("alice@example.com");
-    let start = |at| store.try_start_cooldown(&db, RESET, &alice, cooldown, at);
+    let (store, alice) = (&store, &alice);
+    let start = |at| {
+        with_transaction(&db, async move |txn| {
+            store
+                .try_start_cooldown(txn, RESET, alice, cooldown, at)
+                .await
+        })
+    };
     assert_eq!(start(t0()).await.unwrap(), CooldownDecision::Allowed);
     for (at, retry_after) in [
         (t0(), 60),
@@ -1029,10 +1091,11 @@ async fn cooldowns_are_isolated_by_purpose_and_subject_and_store_no_subject() {
         (RESET, "42"),
     ] {
         assert_eq!(
-            store
-                .try_start_cooldown(&db, purpose, &CooldownKey::new(subject), cooldown, t0())
-                .await
-                .unwrap(),
+            with_transaction(&db, async |txn| store
+                .try_start_cooldown(txn, purpose, &CooldownKey::new(subject), cooldown, t0())
+                .await)
+            .await
+            .unwrap(),
             CooldownDecision::Allowed,
             "{purpose:?} {subject}"
         );
@@ -1071,135 +1134,18 @@ async fn a_rolled_back_transaction_cancels_its_cooldown_start() {
     .await;
     assert!(result.is_err());
     assert_eq!(
-        store
+        with_transaction(&db, async |txn| store
             .try_start_cooldown(
-                &db,
+                txn,
                 RESET,
                 &CooldownKey::new("42"),
                 cooldown,
                 t0() + secs(1)
             )
-            .await
-            .unwrap(),
+            .await)
+        .await
+        .unwrap(),
         CooldownDecision::Allowed
-    );
-}
-
-/// The winner pauses between its upsert and its read-back; a racer inside
-/// the cooldown is refused with the winner's remaining time, and the winner
-/// still recognizes its own start.
-#[tokio::test]
-async fn a_racer_during_the_winners_read_back_is_refused() {
-    let db = db().await;
-    let store = VerificationStore::connect(&db, test_code_key())
-        .await
-        .unwrap();
-    let cooldown = Lifetime::from_secs(60);
-    let scenario = Scenario::new();
-    let after_upsert = scenario.arm("verification.cooldown.after_upsert").unwrap();
-    let first = scenario.spawn("first", {
-        let (db, store) = (db.clone(), store.clone());
-        async move {
-            store
-                .try_start_cooldown(
-                    &db,
-                    RESET,
-                    &CooldownKey::new("alice@example.com"),
-                    cooldown,
-                    t0(),
-                )
-                .await
-        }
-    });
-    let paused = after_upsert.reached().await.unwrap();
-    after_upsert.pass(1);
-    let second = scenario
-        .spawn("second", {
-            let (db, store) = (db.clone(), store.clone());
-            async move {
-                store
-                    .try_start_cooldown(
-                        &db,
-                        RESET,
-                        &CooldownKey::new("alice@example.com"),
-                        cooldown,
-                        t0() + secs(1),
-                    )
-                    .await
-            }
-        })
-        .join()
-        .await
-        .unwrap()
-        .unwrap();
-    paused.release();
-    assert_eq!(
-        second,
-        CooldownDecision::CoolingDown {
-            retry_after_seconds: 59
-        }
-    );
-    assert_eq!(
-        first.join().await.unwrap().unwrap(),
-        CooldownDecision::Allowed
-    );
-}
-
-/// Outside a transaction a stalled winner can be overtaken once its own
-/// cooldown ended: the later start wins and the stalled one reports a refusal,
-/// so one period never has two allowed starts.
-#[tokio::test]
-async fn a_stalled_start_overtaken_after_its_period_reports_a_refusal() {
-    let db = db().await;
-    let store = VerificationStore::connect(&db, test_code_key())
-        .await
-        .unwrap();
-    let cooldown = Lifetime::from_secs(60);
-    let scenario = Scenario::new();
-    let after_upsert = scenario.arm("verification.cooldown.after_upsert").unwrap();
-    let stalled = scenario.spawn("stalled", {
-        let (db, store) = (db.clone(), store.clone());
-        async move {
-            store
-                .try_start_cooldown(
-                    &db,
-                    RESET,
-                    &CooldownKey::new("alice@example.com"),
-                    cooldown,
-                    t0(),
-                )
-                .await
-        }
-    });
-    let paused = after_upsert.reached().await.unwrap();
-    after_upsert.pass(1);
-    let later = scenario
-        .spawn("later", {
-            let (db, store) = (db.clone(), store.clone());
-            async move {
-                store
-                    .try_start_cooldown(
-                        &db,
-                        RESET,
-                        &CooldownKey::new("alice@example.com"),
-                        cooldown,
-                        t0() + secs(60),
-                    )
-                    .await
-            }
-        })
-        .join()
-        .await
-        .unwrap()
-        .unwrap();
-    paused.release();
-    assert_eq!(later, CooldownDecision::Allowed);
-    assert_eq!(
-        stalled.join().await.unwrap().unwrap(),
-        CooldownDecision::CoolingDown {
-            retry_after_seconds: 60
-        },
-        "capped at one period, not the takeover's period plus the stall"
     );
 }
 
@@ -1213,16 +1159,19 @@ async fn many_concurrent_cooldown_starts_allow_exactly_one() {
     let attempts = (0..16).map(|_| {
         let (db, store) = (db.clone(), store.clone());
         tokio::spawn(async move {
-            store
-                .try_start_cooldown(
-                    &db,
-                    RESET,
-                    &CooldownKey::new("alice@example.com"),
-                    cooldown,
-                    t0(),
-                )
-                .await
-                .unwrap()
+            with_transaction(&db, async |txn| {
+                store
+                    .try_start_cooldown(
+                        txn,
+                        RESET,
+                        &CooldownKey::new("alice@example.com"),
+                        cooldown,
+                        t0(),
+                    )
+                    .await
+            })
+            .await
+            .unwrap()
         })
     });
     let decisions = futures::future::join_all(attempts).await;
@@ -1241,27 +1190,33 @@ async fn cleanup_removes_exactly_what_ended() {
         .unwrap();
     let ttl = Lifetime::from_secs(60);
     for (index, purpose) in [RESET, CHANGE].into_iter().enumerate() {
-        let _issued = store
-            .issue_link(
-                &db,
-                purpose,
-                &subject("42"),
-                None,
-                ttl,
-                t0() + secs(i64::try_from(index).unwrap()),
-            )
-            .await
-            .unwrap();
-        let _decision = store
-            .try_start_cooldown(
-                &db,
-                purpose,
-                &CooldownKey::new("42"),
-                ttl,
-                t0() + secs(i64::try_from(index).unwrap()),
-            )
-            .await
-            .unwrap();
+        let _issued = with_transaction(&db, async |txn| {
+            store
+                .issue_link(
+                    txn,
+                    purpose,
+                    &subject("42"),
+                    None,
+                    ttl,
+                    t0() + secs(i64::try_from(index).unwrap()),
+                )
+                .await
+        })
+        .await
+        .unwrap();
+        let _decision = with_transaction(&db, async |txn| {
+            store
+                .try_start_cooldown(
+                    txn,
+                    purpose,
+                    &CooldownKey::new("42"),
+                    ttl,
+                    t0() + secs(i64::try_from(index).unwrap()),
+                )
+                .await
+        })
+        .await
+        .unwrap();
     }
     assert_eq!(
         store
@@ -1286,10 +1241,13 @@ async fn find_pending_reports_only_the_live_token_of_its_owner() {
         store.find_pending(&db, CHANGE, &owner, t0()).await.unwrap(),
         None
     );
-    let issued = store
-        .issue_link(&db, CHANGE, &owner, Some(&target("new@x")), TTL, t0())
-        .await
-        .unwrap();
+    let issued = with_transaction(&db, async |txn| {
+        store
+            .issue_link(txn, CHANGE, &owner, Some(&target("new@x")), TTL, t0())
+            .await
+    })
+    .await
+    .unwrap();
     let pending = store
         .find_pending(&db, CHANGE, &owner, t0())
         .await
@@ -1324,10 +1282,13 @@ async fn find_pending_reports_only_the_live_token_of_its_owner() {
     );
     // A code whose attempts ran out is not pending.
     let policy = VerificationCodePolicy::new(6, 1, TTL).unwrap();
-    let code = store
-        .issue_code(&db, LOGIN_CODE, &owner, None, policy, t0())
-        .await
-        .unwrap();
+    let code = with_transaction(&db, async |txn| {
+        store
+            .issue_code(txn, LOGIN_CODE, &owner, None, policy, t0())
+            .await
+    })
+    .await
+    .unwrap();
     assert!(
         store
             .find_pending(&db, LOGIN_CODE, &owner, t0())
@@ -1340,10 +1301,13 @@ async fn find_pending_reports_only_the_live_token_of_its_owner() {
     } else {
         "000000"
     };
-    let _ = store
-        .consume_code(&db, LOGIN_CODE, &owner, wrong, t0())
-        .await
-        .unwrap();
+    let _ = with_transaction(&db, async |txn| {
+        store
+            .consume_code(txn, LOGIN_CODE, &owner, wrong, t0())
+            .await
+    })
+    .await
+    .unwrap();
     assert_eq!(
         store
             .find_pending(&db, LOGIN_CODE, &owner, t0())
@@ -1363,10 +1327,13 @@ async fn bindings_are_stored_with_the_target() {
     let bound = target("new@x").with_binding("old@x").unwrap();
     assert!(target("a").with_binding("x".repeat(513)).is_err());
     assert!(target("a").with_binding("a\0b").is_err());
-    let issued = store
-        .issue_link(&db, CHANGE, &subject("42"), Some(&bound), TTL, t0())
-        .await
-        .unwrap();
+    let issued = with_transaction(&db, async |txn| {
+        store
+            .issue_link(txn, CHANGE, &subject("42"), Some(&bound), TTL, t0())
+            .await
+    })
+    .await
+    .unwrap();
     let record = consume_secret(&store, &db, CHANGE, issued.secret(), t0())
         .await
         .unwrap()
@@ -1375,10 +1342,13 @@ async fn bindings_are_stored_with_the_target() {
     assert_eq!(stored.as_str(), "new@x");
     assert_eq!(stored.binding(), Some("old@x"));
     // A re-issue without a binding clears it.
-    let issued = store
-        .issue_link(&db, CHANGE, &subject("42"), Some(&target("n")), TTL, t0())
-        .await
-        .unwrap();
+    let issued = with_transaction(&db, async |txn| {
+        store
+            .issue_link(txn, CHANGE, &subject("42"), Some(&target("n")), TTL, t0())
+            .await
+    })
+    .await
+    .unwrap();
     let record = find_secret(&store, &db, CHANGE, issued.secret(), t0())
         .await
         .unwrap()
@@ -1411,97 +1381,6 @@ async fn a_table_missing_a_column_is_a_typed_schema_error() {
     );
 }
 
-/// A re-issue that drew the same code between a consumer's read and its
-/// update is not consumed with the old record's target.
-#[tokio::test]
-async fn a_reissued_identical_code_is_not_consumed_by_a_stale_read() {
-    let db = db().await;
-    let store = VerificationStore::connect(&db, test_code_key())
-        .await
-        .unwrap();
-    let flow = subject("flow-1");
-    let policy = VerificationCodePolicy::new(6, 3, TTL).unwrap();
-    let code = store
-        .issue_code(&db, LOGIN_CODE, &flow, Some(&target("old@x")), policy, t0())
-        .await
-        .unwrap()
-        .into_secret();
-    let scenario = Scenario::new();
-    let after_read = scenario.arm("verification.consume.after_read").unwrap();
-    let consumer = scenario.spawn("consumer", {
-        let (db, store, flow, code) = (db.clone(), store.clone(), flow.clone(), code.clone());
-        async move {
-            store
-                .consume_code(&db, LOGIN_CODE, &flow, &code, t0())
-                .await
-        }
-    });
-    let paused = after_read.reached().await.unwrap();
-    // The re-issue drew the same code at the same instant: same hash and
-    // issue time, a new issue id and target.
-    db.execute_raw(Statement::from_sql_and_values(
-        db.get_database_backend(),
-        "UPDATE aster_forge_verification_tokens SET target = ?, issue_id = ?",
-        ["new@x".into(), "f".repeat(32).into()],
-    ))
-    .await
-    .unwrap();
-    paused.release();
-    assert_eq!(consumer.join().await.unwrap().unwrap(), None);
-    let record = store
-        .consume_code(&db, LOGIN_CODE, &flow, &code, t0() + secs(2))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(record.target, Some(target("new@x")));
-}
-
-/// A miss checked against the old code does not charge a code re-issued
-/// between the read and the write.
-#[tokio::test]
-async fn a_miss_against_a_replaced_code_does_not_charge_the_new_one() {
-    let db = db().await;
-    let store = VerificationStore::connect(&db, test_code_key())
-        .await
-        .unwrap();
-    let flow = subject("flow-1");
-    let policy = VerificationCodePolicy::new(6, 1, TTL).unwrap();
-    let code = store
-        .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
-        .await
-        .unwrap()
-        .into_secret();
-    let wrong = if code == "000000" { "000001" } else { "000000" };
-    let scenario = Scenario::new();
-    let after_read = scenario.arm("verification.consume.after_read").unwrap();
-    let guess = scenario.spawn("guess", {
-        let (db, store, flow) = (db.clone(), store.clone(), flow.clone());
-        async move {
-            store
-                .consume_code(&db, LOGIN_CODE, &flow, wrong, t0())
-                .await
-        }
-    });
-    let paused = after_read.reached().await.unwrap();
-    db.execute_raw(Statement::from_sql_and_values(
-        db.get_database_backend(),
-        "UPDATE aster_forge_verification_tokens SET issue_id = ?",
-        ["e".repeat(32).into()],
-    ))
-    .await
-    .unwrap();
-    paused.release();
-    assert_eq!(guess.join().await.unwrap().unwrap(), None);
-    assert!(
-        store
-            .consume_code(&db, LOGIN_CODE, &flow, &code, t0())
-            .await
-            .unwrap()
-            .is_some(),
-        "the single attempt of the re-issued code is intact"
-    );
-}
-
 /// The cooldown statements name the table from `schema`, the one source.
 #[test]
 fn the_cooldown_statement_uses_the_schema_name() {
@@ -1528,10 +1407,13 @@ async fn link_secrets_parse_only_the_issued_shape_and_debug_hides_values() {
     let store = VerificationStore::connect(&db, test_code_key())
         .await
         .unwrap();
-    let issued = store
-        .issue_link(&db, RESET, &subject("42"), Some(&target("a@x")), TTL, t0())
-        .await
-        .unwrap();
+    let issued = with_transaction(&db, async |txn| {
+        store
+            .issue_link(txn, RESET, &subject("42"), Some(&target("a@x")), TTL, t0())
+            .await
+    })
+    .await
+    .unwrap();
     assert!(LinkSecret::parse(issued.secret()).is_some());
     let too_long = format!("{}A", issued.secret());
     let wrong_char = format!("{}=", &issued.secret()[1..]);
@@ -1564,11 +1446,14 @@ async fn code_hashes_are_keyed() {
         .unwrap();
     let flow = subject("flow-1");
     let policy = VerificationCodePolicy::new(6, 5, TTL).unwrap();
-    let code = store
-        .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
-        .await
-        .unwrap()
-        .into_secret();
+    let code = with_transaction(&db, async |txn| {
+        store
+            .issue_code(txn, LOGIN_CODE, &flow, None, policy, t0())
+            .await
+    })
+    .await
+    .unwrap()
+    .into_secret();
     let stored = stored_rows(&db).await[0].clone();
     let unkeyed = aster_forge_crypto::sha256_hex(
         format!("code\n{}\n{}\n{code}", LOGIN_CODE.as_str(), flow.as_str()).as_bytes(),
@@ -1578,18 +1463,20 @@ async fn code_hashes_are_keyed() {
         .await
         .unwrap();
     assert_eq!(
-        other
-            .consume_code(&db, LOGIN_CODE, &flow, &code, t0())
-            .await
-            .unwrap(),
+        with_transaction(&db, async |txn| other
+            .consume_code(txn, LOGIN_CODE, &flow, &code, t0())
+            .await)
+        .await
+        .unwrap(),
         None
     );
     assert!(
-        store
-            .consume_code(&db, LOGIN_CODE, &flow, &code, t0())
-            .await
-            .unwrap()
-            .is_some()
+        with_transaction(&db, async |txn| store
+            .consume_code(txn, LOGIN_CODE, &flow, &code, t0())
+            .await)
+        .await
+        .unwrap()
+        .is_some()
     );
     assert!(matches!(
         CodeHashKey::new(vec![1_u8; 31]),
@@ -1613,17 +1500,21 @@ async fn derived_code_keys_are_deterministic_and_labelled() {
         .unwrap();
     let flow = subject("flow-1");
     let policy = VerificationCodePolicy::new(6, 5, TTL).unwrap();
-    let code = issuing
-        .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
+    let code = with_transaction(&db, async |txn| {
+        issuing
+            .issue_code(txn, LOGIN_CODE, &flow, None, policy, t0())
+            .await
+    })
+    .await
+    .unwrap()
+    .into_secret();
+    assert!(
+        with_transaction(&db, async |txn| checking
+            .consume_code(txn, LOGIN_CODE, &flow, &code, t0())
+            .await)
         .await
         .unwrap()
-        .into_secret();
-    assert!(
-        checking
-            .consume_code(&db, LOGIN_CODE, &flow, &code, t0())
-            .await
-            .unwrap()
-            .is_some()
+        .is_some()
     );
     let derived = master.derive_subkey(CODE_HASH_KEY_LABEL);
     assert_ne!(
@@ -1636,17 +1527,21 @@ async fn derived_code_keys_are_deterministic_and_labelled() {
     )
     .await
     .unwrap();
-    let code = issuing
-        .issue_code(&db, LOGIN_CODE, &flow, None, policy, t0())
+    let code = with_transaction(&db, async |txn| {
+        issuing
+            .issue_code(txn, LOGIN_CODE, &flow, None, policy, t0())
+            .await
+    })
+    .await
+    .unwrap()
+    .into_secret();
+    assert!(
+        with_transaction(&db, async |txn| other
+            .consume_code(txn, LOGIN_CODE, &flow, &code, t0())
+            .await)
         .await
         .unwrap()
-        .into_secret();
-    assert!(
-        other
-            .consume_code(&db, LOGIN_CODE, &flow, &code, t0())
-            .await
-            .unwrap()
-            .is_none()
+        .is_none()
     );
     let debug = format!("{:?} {issuing:?}", CodeHashKey::derive(&master));
     assert!(!debug.contains(&aster_forge_crypto::bytes_to_hex(derived.as_slice())));

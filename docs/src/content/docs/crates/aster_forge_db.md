@@ -445,6 +445,14 @@ let identities = gaps.check(ExternalAuthFlowStore::connect(&db).await)?;
 gaps.finish()?; // 全部构造成功：上面的 Option 都是 Some
 ```
 
+**Store 的统一形状**（新 store 照此实现）：
+
+- 每个 store 有自己的错误类型，带 `SchemaOutdated(SchemaGap)` 变体并实现 `SchemaOutdatedError`，`SchemaGaps::check` 由此收集缺口；不用 `DbError` 表达缺 schema。
+- 构造即检查：`connect(db, ..).await?` 检查 store 读写的每一列，拿到 store 值就说明 schema 已验证；不做逐方法或延迟检查，也没有记住检查结果的标志。
+- 类型约束事务：锁行、消费、或与产品写入组合的方法只接受 `&DatabaseTransaction`（verification 的 `issue_*`、`consume_*`、`revoke`、`try_start_cooldown`；external-auth 的 `consume_login_flow`、`lock_pending_flow`、`offer_link`、`consume_pending_flow`、`insert_identity`、`touch_identity`、`delete_account_identities`）；纯读取、独立插入和周期清理接受任意连接。
+- 实体（SeaORM entity）是 crate 私有的；只有 `aster_forge_db::schema` 的名称是 `#[doc(hidden)]` 公开的。schema-equals-entity 测试通过 `test-support` 下 `#[doc(hidden)]` 的 `entity_create_statements(backend)` 取得建表语句。
+- 产品通过 `aster_forge_auth_account` 的 `AccountFlows` / `ExternalAccountFlows` 使用这两个 store，只负责在启动时构造并传入；store 方法仍是 `pub`，因为内核在另一个 crate。
+
 ```rust
 use aster_forge_db::verification::{
     CodeHashKey, CooldownDecision, CooldownKey, Lifetime, LinkSecret, VerificationPurpose, VerificationStore,

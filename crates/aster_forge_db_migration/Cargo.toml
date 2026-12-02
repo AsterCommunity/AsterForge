@@ -49,6 +49,8 @@ tracing.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
+# `test-support` exposes the entities' create statements to the schema-equals-entity test.
+aster_forge_db = { workspace = true, features = ["runtime-lease", "test-support"] }
 futures.workspace = true
 aster_forge_config.workspace = true
 aster_forge_mail = { workspace = true, features = ["rustls"] }

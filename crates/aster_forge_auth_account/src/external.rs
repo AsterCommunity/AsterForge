@@ -59,7 +59,7 @@ use aster_forge_external_auth::{
     ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile,
 };
 use chrono::{DateTime, Utc};
-use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction};
+use sea_orm::{DatabaseConnection, DatabaseTransaction};
 
 use aster_forge_validation::email::ascii_domain;
 use aster_forge_validation::{ValidationError, ValidationErrorKind};
@@ -765,17 +765,24 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
         state: &str,
         browser_secret: &str,
     ) -> Result<Option<LoginCallback>, FlowError<P::Error>> {
-        Ok(self
-            .inner
-            .flows
-            .consume_login_flow(
-                &self.inner.db,
-                &StateHash::of(state),
-                &BrowserBinding::of(browser_secret),
-                self.now(),
-            )
-            .await?
-            .map(|flow| LoginCallback { flow }))
+        transact(
+            &self.inner.db,
+            async |txn| -> Result<_, Abort<P::Error, std::convert::Infallible>> {
+                Ok(self
+                    .inner
+                    .flows
+                    .consume_login_flow(
+                        txn,
+                        &StateHash::of(state),
+                        &BrowserBinding::of(browser_secret),
+                        self.now(),
+                    )
+                    .await?
+                    .map(|flow| LoginCallback { flow }))
+            },
+            |never| match never {},
+        )
+        .await
     }
 
     /// Resolves the profile the driver returned for `callback` under the
@@ -919,9 +926,9 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
     }
 
     /// Offers the pending flow's link to `account` only.
-    async fn offer<Cn: ConnectionTrait>(
+    async fn offer(
         &self,
-        conn: &Cn,
+        conn: &DatabaseTransaction,
         pending: &PendingLink,
         account: &P::AccountId,
         basis: LinkBasis,
@@ -1352,18 +1359,24 @@ impl<P: ExternalAccountPorts, C: Clock> ExternalAccountFlows<P, C> {
                 let account = verified.into_account().id;
                 let pending = PendingLink(open.flow.flow);
                 // The password proved the account, not an address.
-                match self
-                    .offer(db, &pending, &account, LinkBasis::Password, self.now())
-                    .await
-                {
-                    Ok(()) => Ok(PasswordLink::LinkPending {
+                let offered = transact(
+                    db,
+                    async |txn| {
+                        self.offer(txn, &pending, &account, LinkBasis::Password, self.now())
+                            .await
+                            .map(Ok)
+                    },
+                    Err,
+                )
+                .await?;
+                Ok(match offered {
+                    Ok(()) => PasswordLink::LinkPending {
                         account,
                         pending,
                         return_path: open.flow.return_path,
-                    }),
-                    Err(Abort::Rollback(rejection)) => Ok(PasswordLink::Rejected(rejection)),
-                    Err(Abort::Fail(error)) => Err(error),
-                }
+                    },
+                    Err(rejection) => PasswordLink::Rejected(rejection),
+                })
             }
             CredentialOutcome::Rejected(rejection) => {
                 Ok(PasswordLink::InvalidCredentials(rejection))
