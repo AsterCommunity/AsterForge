@@ -9,326 +9,46 @@
 
 use chrono::{DateTime, Utc};
 use sea_orm::entity::prelude::*;
-use sea_orm::sea_query::{
-    Alias, ColumnDef, Index, IndexCreateStatement, Table, TableCreateStatement, TableDropStatement,
-};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DatabaseConnection,
-    EntityTrait, ExprTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
-    sea_query::Expr,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait,
+    ExprTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, sea_query::Expr,
 };
 
-/// Audit log table name.
-pub const AUDIT_LOGS_TABLE: &str = "audit_logs";
-/// Stable row id column.
-pub const AUDIT_LOG_ID_COLUMN: &str = "id";
-/// Actor user id column. System events use `0`.
-pub const AUDIT_LOG_USER_ID_COLUMN: &str = "user_id";
-/// Stable action wire value column.
-pub const AUDIT_LOG_ACTION_COLUMN: &str = "action";
-/// Target entity type column.
-pub const AUDIT_LOG_ENTITY_TYPE_COLUMN: &str = "entity_type";
-/// Optional target entity id column.
-pub const AUDIT_LOG_ENTITY_ID_COLUMN: &str = "entity_id";
-/// Optional target entity display name column.
-pub const AUDIT_LOG_ENTITY_NAME_COLUMN: &str = "entity_name";
-/// Optional product-owned JSON detail column.
-pub const AUDIT_LOG_DETAILS_COLUMN: &str = "details";
-/// Optional client IP column.
-pub const AUDIT_LOG_IP_ADDRESS_COLUMN: &str = "ip_address";
-/// Optional user-agent column.
-pub const AUDIT_LOG_USER_AGENT_COLUMN: &str = "user_agent";
-/// Row creation timestamp column.
-pub const AUDIT_LOG_CREATED_AT_COLUMN: &str = "created_at";
-
-/// Index name for created-at scans.
-pub const AUDIT_LOG_CREATED_AT_INDEX: &str = "idx_audit_logs_created_at";
-/// Index name for action filtering.
-pub const AUDIT_LOG_ACTION_INDEX: &str = "idx_audit_logs_action";
-/// Index name for user filtering.
-pub const AUDIT_LOG_USER_ID_INDEX: &str = "idx_audit_logs_user_id";
-/// Index name for action/time/user activity aggregation.
-pub const AUDIT_LOG_ACTION_CREATED_USER_INDEX: &str = "idx_audit_logs_action_created_user";
-/// Index name for cursor scans by created-at/id.
-pub const AUDIT_LOG_CREATED_ID_INDEX: &str = "idx_audit_logs_created_id";
-/// Index name for user cursor scans.
-pub const AUDIT_LOG_USER_CREATED_ID_INDEX: &str = "idx_audit_logs_user_created_id";
-/// Index name for action cursor scans.
-pub const AUDIT_LOG_ACTION_CREATED_ID_INDEX: &str = "idx_audit_logs_action_created_id";
-/// Index name for entity-type cursor scans.
-pub const AUDIT_LOG_ENTITY_TYPE_CREATED_ID_INDEX: &str = "idx_audit_logs_entity_type_created_id";
-
-/// Name of the Forge migration that creates `audit_logs` and its indexes when they are missing.
-///
-/// Shipped in `aster_forge_db_migration::forge_migrations()` (its `audit-log` feature); the name is a
-/// persistent contract recorded in each product's migration history.
-pub const FORGE_AUDIT_LOGS_MIGRATION: &str = "forge_m20261202_000102_audit_logs";
-
-const AUDIT_LOG_ACTION_MAX_LEN: u32 = 64;
 const AUDIT_LOG_ACTION_MAX_BYTES: usize = 64;
-const AUDIT_LOG_ENTITY_TYPE_MAX_LEN: u32 = 64;
 const AUDIT_LOG_ENTITY_TYPE_MAX_BYTES: usize = 64;
 const AUDIT_LOG_ENTITY_NAME_MAX_BYTES: usize = 255;
 const AUDIT_LOG_IP_ADDRESS_MAX_BYTES: usize = 128;
 const AUDIT_LOG_USER_AGENT_MAX_BYTES: usize = 512;
 
-/// Builds the shared `audit_logs` table creation statement.
-#[must_use]
-pub fn create_audit_logs_table(backend: DatabaseBackend) -> TableCreateStatement {
-    Table::create()
-        .table(audit_logs_table())
-        .if_not_exists()
-        .col(
-            ColumnDef::new(audit_log_id())
-                .big_integer()
-                .not_null()
-                .auto_increment()
-                .primary_key(),
-        )
-        .col(
-            ColumnDef::new(audit_log_user_id())
-                .big_integer()
-                .not_null()
-                .default(0),
-        )
-        .col(
-            ColumnDef::new(audit_log_action())
-                .string_len(AUDIT_LOG_ACTION_MAX_LEN)
-                .not_null(),
-        )
-        .col(
-            ColumnDef::new(audit_log_entity_type())
-                .string_len(AUDIT_LOG_ENTITY_TYPE_MAX_LEN)
-                .not_null(),
-        )
-        .col(ColumnDef::new(audit_log_entity_id()).big_integer().null())
-        .col(
-            ColumnDef::new(audit_log_entity_name())
-                .string_len(255)
-                .null(),
-        )
-        .col(ColumnDef::new(audit_log_details()).text().null())
-        .col(
-            ColumnDef::new(audit_log_ip_address())
-                .string_len(128)
-                .null(),
-        )
-        .col(
-            ColumnDef::new(audit_log_user_agent())
-                .string_len(512)
-                .null(),
-        )
-        .col(utc_datetime_column(backend, audit_log_created_at()).not_null())
-        .to_owned()
-}
-
-/// Builds the shared `audit_logs` table drop statement.
-#[must_use]
-pub fn drop_audit_logs_table() -> TableDropStatement {
-    Table::drop()
-        .table(audit_logs_table())
-        .if_exists()
-        .to_owned()
-}
-
-/// Builds the created-at index.
-#[must_use]
-pub fn create_audit_logs_created_at_index() -> IndexCreateStatement {
-    Index::create()
-        .name(AUDIT_LOG_CREATED_AT_INDEX)
-        .table(audit_logs_table())
-        .col(audit_log_created_at())
-        .if_not_exists()
-        .to_owned()
-}
-
-/// Builds the action index.
-#[must_use]
-pub fn create_audit_logs_action_index() -> IndexCreateStatement {
-    Index::create()
-        .name(AUDIT_LOG_ACTION_INDEX)
-        .table(audit_logs_table())
-        .col(audit_log_action())
-        .if_not_exists()
-        .to_owned()
-}
-
-/// Builds the user id index.
-#[must_use]
-pub fn create_audit_logs_user_id_index() -> IndexCreateStatement {
-    Index::create()
-        .name(AUDIT_LOG_USER_ID_INDEX)
-        .table(audit_logs_table())
-        .col(audit_log_user_id())
-        .if_not_exists()
-        .to_owned()
-}
-
-/// Builds the action/created/user activity index.
-#[must_use]
-pub fn create_audit_logs_action_created_user_index() -> IndexCreateStatement {
-    Index::create()
-        .name(AUDIT_LOG_ACTION_CREATED_USER_INDEX)
-        .table(audit_logs_table())
-        .col(audit_log_action())
-        .col(audit_log_created_at())
-        .col(audit_log_user_id())
-        .if_not_exists()
-        .to_owned()
-}
-
-/// Builds the created-at/id cursor index.
-#[must_use]
-pub fn create_audit_logs_created_id_index() -> IndexCreateStatement {
-    Index::create()
-        .name(AUDIT_LOG_CREATED_ID_INDEX)
-        .table(audit_logs_table())
-        .col(audit_log_created_at())
-        .col(audit_log_id())
-        .if_not_exists()
-        .to_owned()
-}
-
-/// Builds the user/created-at/id cursor index.
-#[must_use]
-pub fn create_audit_logs_user_created_id_index() -> IndexCreateStatement {
-    Index::create()
-        .name(AUDIT_LOG_USER_CREATED_ID_INDEX)
-        .table(audit_logs_table())
-        .col(audit_log_user_id())
-        .col(audit_log_created_at())
-        .col(audit_log_id())
-        .if_not_exists()
-        .to_owned()
-}
-
-/// Builds the action/created-at/id cursor index.
-#[must_use]
-pub fn create_audit_logs_action_created_id_index() -> IndexCreateStatement {
-    Index::create()
-        .name(AUDIT_LOG_ACTION_CREATED_ID_INDEX)
-        .table(audit_logs_table())
-        .col(audit_log_action())
-        .col(audit_log_created_at())
-        .col(audit_log_id())
-        .if_not_exists()
-        .to_owned()
-}
-
-/// Builds the entity-type/created-at/id cursor index.
-#[must_use]
-pub fn create_audit_logs_entity_type_created_id_index() -> IndexCreateStatement {
-    Index::create()
-        .name(AUDIT_LOG_ENTITY_TYPE_CREATED_ID_INDEX)
-        .table(audit_logs_table())
-        .col(audit_log_entity_type())
-        .col(audit_log_created_at())
-        .col(audit_log_id())
-        .if_not_exists()
-        .to_owned()
-}
-
-/// Returns the base index builders used by the current shared schema.
-#[must_use]
-pub fn create_audit_logs_base_indexes() -> [IndexCreateStatement; 3] {
-    [
-        create_audit_logs_created_at_index(),
-        create_audit_logs_action_index(),
-        create_audit_logs_user_id_index(),
-    ]
-}
-
-/// Returns the optional activity/query index builders used by admin views.
-#[must_use]
-pub fn create_audit_logs_query_indexes() -> [IndexCreateStatement; 5] {
-    [
-        create_audit_logs_action_created_user_index(),
-        create_audit_logs_created_id_index(),
-        create_audit_logs_user_created_id_index(),
-        create_audit_logs_action_created_id_index(),
-        create_audit_logs_entity_type_created_id_index(),
-    ]
-}
-
-fn audit_logs_table() -> Alias {
-    Alias::new(AUDIT_LOGS_TABLE)
-}
-
-fn audit_log_id() -> Alias {
-    Alias::new(AUDIT_LOG_ID_COLUMN)
-}
-
-fn audit_log_user_id() -> Alias {
-    Alias::new(AUDIT_LOG_USER_ID_COLUMN)
-}
-
-fn audit_log_action() -> Alias {
-    Alias::new(AUDIT_LOG_ACTION_COLUMN)
-}
-
-fn audit_log_entity_type() -> Alias {
-    Alias::new(AUDIT_LOG_ENTITY_TYPE_COLUMN)
-}
-
-fn audit_log_entity_id() -> Alias {
-    Alias::new(AUDIT_LOG_ENTITY_ID_COLUMN)
-}
-
-fn audit_log_entity_name() -> Alias {
-    Alias::new(AUDIT_LOG_ENTITY_NAME_COLUMN)
-}
-
-fn audit_log_details() -> Alias {
-    Alias::new(AUDIT_LOG_DETAILS_COLUMN)
-}
-
-fn audit_log_ip_address() -> Alias {
-    Alias::new(AUDIT_LOG_IP_ADDRESS_COLUMN)
-}
-
-fn audit_log_user_agent() -> Alias {
-    Alias::new(AUDIT_LOG_USER_AGENT_COLUMN)
-}
-
-fn audit_log_created_at() -> Alias {
-    Alias::new(AUDIT_LOG_CREATED_AT_COLUMN)
-}
-
-fn utc_datetime_column(backend: DatabaseBackend, column: Alias) -> ColumnDef {
-    let mut definition = ColumnDef::new(column);
-    match backend {
-        DatabaseBackend::MySql => {
-            definition.custom(Alias::new("datetime(6)"));
-        }
-        _ => {
-            definition.timestamp_with_time_zone();
-        }
-    }
-    definition
-}
-
 /// `SeaORM` model for `audit_logs` with product-neutral string action values.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-#[sea_orm(table_name = "audit_logs")]
+#[sea_orm(table_name = "aster_forge_audit_logs")]
 pub struct Model {
     /// Stable row id.
     #[sea_orm(primary_key)]
     pub id: i64,
     /// Actor user id. System events use `0`.
+    #[sea_orm(default_value = 0)]
     pub user_id: i64,
     /// Stable action wire value.
+    #[sea_orm(column_type = "String(StringLen::N(64))")]
     pub action: String,
     /// Target entity type.
+    #[sea_orm(column_type = "String(StringLen::N(64))")]
     pub entity_type: String,
     /// Optional target entity id.
     pub entity_id: Option<i64>,
     /// Optional target entity display name.
+    #[sea_orm(column_type = "String(StringLen::N(255))")]
     pub entity_name: Option<String>,
     /// Optional product-owned JSON detail payload.
+    #[sea_orm(column_type = "Text")]
     pub details: Option<String>,
     /// Optional client IP.
+    #[sea_orm(column_type = "String(StringLen::N(128))")]
     pub ip_address: Option<String>,
     /// Optional user-agent.
+    #[sea_orm(column_type = "String(StringLen::N(512))")]
     pub user_agent: Option<String>,
     /// Row creation timestamp.
     pub created_at: DateTimeUtc,
@@ -830,17 +550,11 @@ fn validate_max_len(name: &str, value: &str, max_len: usize) -> crate::Result<()
 #[cfg(test)]
 mod tests {
     use chrono::{Duration, Utc};
-    use sea_orm::sea_query::SqliteQueryBuilder;
-    use sea_orm::{ConnectionTrait, DbBackend, EntityTrait, Set};
+
+    use sea_orm::{EntityTrait, Set};
 
     use super::{
-        AUDIT_LOG_ACTION_CREATED_USER_INDEX, AUDIT_LOG_CREATED_ID_INDEX,
-        AUDIT_LOG_ENTITY_TYPE_CREATED_ID_INDEX, AUDIT_LOG_USER_CREATED_ID_INDEX, ActiveModel,
-        AuditLogCreate, AuditLogDbStore, AuditLogQuery, Entity, create_audit_log_rows,
-        create_audit_logs_action_created_user_index, create_audit_logs_base_indexes,
-        create_audit_logs_created_id_index, create_audit_logs_entity_type_created_id_index,
-        create_audit_logs_query_indexes, create_audit_logs_table,
-        create_audit_logs_user_created_id_index,
+        ActiveModel, AuditLogCreate, AuditLogDbStore, AuditLogQuery, Entity, create_audit_log_rows,
     };
     use crate::DatabaseErrorKind;
 
@@ -848,19 +562,7 @@ mod tests {
         let db = sea_orm::Database::connect("sqlite::memory:")
             .await
             .expect("audit log test database should connect");
-        db.execute(&create_audit_logs_table(DbBackend::Sqlite))
-            .await
-            .expect("audit logs table builder should execute");
-        for index in create_audit_logs_base_indexes() {
-            db.execute(&index)
-                .await
-                .expect("audit logs base index builder should execute");
-        }
-        for index in create_audit_logs_query_indexes() {
-            db.execute(&index)
-                .await
-                .expect("audit logs query index builder should execute");
-        }
+        crate::schema::create_test_table(&db, Entity, &[]).await;
         AuditLogDbStore::new(db)
     }
 
@@ -883,9 +585,7 @@ mod tests {
         let db = sea_orm::Database::connect("sqlite::memory:")
             .await
             .expect("audit log test database should connect");
-        db.execute(&create_audit_logs_table(DbBackend::Sqlite))
-            .await
-            .expect("audit logs table builder should execute");
+        crate::schema::create_test_table(&db, Entity, &[]).await;
 
         let duplicate_row = || {
             let mut model = create_request(Utc::now(), "audit.test")
@@ -911,35 +611,9 @@ mod tests {
     }
 
     #[test]
-    fn create_audit_logs_table_uses_stable_shape() {
-        let sql = create_audit_logs_table(DbBackend::Sqlite).to_string(SqliteQueryBuilder);
-        assert!(sql.contains("CREATE TABLE IF NOT EXISTS \"audit_logs\""));
-        assert!(sql.contains("\"user_id\""));
-        assert!(sql.contains("DEFAULT"));
-        assert!(sql.contains("\"action\""));
-        assert!(sql.contains("\"entity_type\""));
-        assert!(sql.contains("\"ip_address\""));
-
-        assert!(
-            create_audit_logs_action_created_user_index()
-                .to_string(SqliteQueryBuilder)
-                .contains(AUDIT_LOG_ACTION_CREATED_USER_INDEX)
-        );
-        assert!(
-            create_audit_logs_created_id_index()
-                .to_string(SqliteQueryBuilder)
-                .contains(AUDIT_LOG_CREATED_ID_INDEX)
-        );
-        assert!(
-            create_audit_logs_user_created_id_index()
-                .to_string(SqliteQueryBuilder)
-                .contains(AUDIT_LOG_USER_CREATED_ID_INDEX)
-        );
-        assert!(
-            create_audit_logs_entity_type_created_id_index()
-                .to_string(SqliteQueryBuilder)
-                .contains(AUDIT_LOG_ENTITY_TYPE_CREATED_ID_INDEX)
-        );
+    fn the_entity_uses_the_schema_names() {
+        use crate::schema::audit_logs as names;
+        crate::schema::assert_entity_names(Entity, names::TABLE, names::COLUMNS);
     }
 
     #[tokio::test]
@@ -1146,18 +820,5 @@ mod tests {
             .await
             .expect_err("invalid request batch should be rejected");
         assert!(error.to_string().contains("audit log action"));
-    }
-
-    #[tokio::test]
-    async fn audit_logs_builders_execute_on_sqlite_connection() {
-        let db = sea_orm::Database::connect("sqlite::memory:")
-            .await
-            .expect("audit log builder test database should connect");
-        db.execute(&create_audit_logs_table(DbBackend::Sqlite))
-            .await
-            .expect("audit logs table builder should execute");
-        db.execute(&create_audit_logs_created_id_index())
-            .await
-            .expect("audit log index builder should execute");
     }
 }

@@ -6,31 +6,34 @@ use sea_orm_migration::prelude::MigratorTrait;
 use sea_orm_migration::prelude::SchemaManager;
 
 const FORGE_TABLES: [&str; 5] = [
-    "runtime_leases",
-    "scheduled_tasks",
-    "system_config",
-    "mail_outbox",
-    "audit_logs",
+    "aster_forge_runtime_leases",
+    "aster_forge_scheduled_tasks",
+    "aster_forge_system_config",
+    "aster_forge_mail_outbox",
+    "aster_forge_audit_logs",
 ];
 
 #[test]
-fn forge_migrations_are_the_last_entries() {
-    let names: Vec<String> = {{crate_name}}_migration::Migrator::migrations()
+fn forge_tables_come_from_their_own_migrator() {
+    let product: Vec<String> = {{crate_name}}_migration::Migrator::migrations()
         .iter()
         .map(|migration| migration.name().to_string())
         .collect();
-    let forge: Vec<String> = aster_forge_db_migration::forge_migrations()
+    let forge: Vec<String> = aster_forge_db_migration::ForgeMigrator::migrations()
         .iter()
         .map(|migration| migration.name().to_string())
         .collect();
-    assert!(names.ends_with(&forge), "{names:?}");
-    for table in [
-        "forge_m20261202_000100_scheduled_tasks",
-        "forge_m20261202_000101_mail_outbox",
-        "forge_m20261202_000102_audit_logs",
-        "forge_m20261202_000103_system_config",
+    assert!(
+        product.iter().all(|name| !forge.contains(name)),
+        "the product list never repeats Forge entries: {product:?}"
+    );
+    for entry in [
+        "m20261202_000101_scheduled_tasks",
+        "m20261202_000102_mail_outbox",
+        "m20261202_000103_audit_logs",
+        "m20261202_000104_system_config",
     ] {
-        assert!(forge.iter().any(|name| name == table), "{table} enabled");
+        assert!(forge.iter().any(|name| name == entry), "{entry} enabled");
     }
 }
 
@@ -56,10 +59,10 @@ async fn migrations_apply_and_verify_on_sqlite() {
     }
     assert!(
         manager
-            .has_column("runtime_leases", "generation")
+            .has_table(aster_forge_db_migration::FORGE_MIGRATION_TABLE)
             .await
-            .expect("query runtime lease generation"),
-        "forge_migrations() adds the lease generation column"
+            .expect("query the Forge history"),
+        "Forge records its migrations in its own history"
     );
     {{crate_name}}_migration::run(&db)
         .await

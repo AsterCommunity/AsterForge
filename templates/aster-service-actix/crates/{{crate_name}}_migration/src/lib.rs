@@ -1,10 +1,11 @@
 //! Database migrations for the generated Aster service.
 //!
-//! Forge ships the migrations of its own infrastructure tables (runtime leases, scheduled tasks,
-//! system config, mail outbox, audit logs) through `aster_forge_db_migration::forge_migrations()`,
-//! registered once as the last line of the list below. Product-specific migrations go before it,
-//! as new modules in this crate, and never depend on a Forge-owned table. Start the service
-//! through [`run`], which migrates under the cross-process lock and verifies the Forge entries.
+//! Forge creates its own infrastructure tables (`aster_forge_runtime_leases`,
+//! `aster_forge_scheduled_tasks`, `aster_forge_system_config`, `aster_forge_mail_outbox`,
+//! `aster_forge_audit_logs`) with its own migrator and history (`aster_forge_migrations`). The
+//! list below holds only this service's migrations, as new modules in this crate; they may use
+//! the Forge tables only through Forge's APIs. Start the service through [`run`], which runs the
+//! Forge migrations first, then these, under one cross-process lock, and verifies the result.
 #![deny(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 #![cfg_attr(
     not(test),
@@ -27,9 +28,9 @@ pub struct Migrator;
 /// stable across releases so instances of different versions serialize on the same lock.
 pub const MIGRATION_LOCK_NAMESPACE: &str = "{{crate_name}}:database_migrations";
 
-/// Runs every pending migration under the cross-process migration lock, then verifies that every
-/// Forge migration is registered and applied. Startup and tests call this instead of
-/// `MigratorTrait::up`.
+/// Runs the pending Forge migrations, then this service's, under the cross-process migration
+/// lock, then verifies that every Forge migration is applied. Startup and tests call this
+/// instead of `MigratorTrait::up`.
 ///
 /// # Errors
 ///
@@ -47,11 +48,8 @@ pub async fn run(
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        // Product migrations go here, before the Forge list.
-        let mut migrations: Vec<Box<dyn MigrationTrait>> = Vec::new();
-        // Forge's own infrastructure-table migrations: always the last line. Forge
-        // upgrades append to this list.
-        migrations.extend(aster_forge_db_migration::forge_migrations());
-        migrations
+        // This service's migrations, in order. Forge's tables are not listed here: they come
+        // from `aster_forge_db_migration::ForgeMigrator`, which `run` executes first.
+        Vec::new()
     }
 }

@@ -1,20 +1,31 @@
 //! Migration CLI.
 //!
-//! Every form of `up` (including no subcommand) runs through the same cross-process migration
-//! lock and Forge verification as service startup. `up -n` is refused: the locked runner applies
-//! every pending migration. For `up`, the database URL and schema come from `-u/--database-url`
-//! and `-s/--database-schema`, or the exported `DATABASE_URL` and `DATABASE_SCHEMA`; no `.env`
-//! file is read. Other subcommands (`status`, and the local-development `down`, `fresh`,
-//! `refresh`, `reset`) go to `SeaORM`'s CLI unchanged, which also reads a `.env` file.
+//! Every form of `up` (including no subcommand) runs through the same path as service startup:
+//! the Forge migrations, then this service's, under one cross-process migration lock, then the
+//! Forge verification. `up -n` is refused: the locked runner applies every pending migration.
+//! `status` lists both histories: the Forge migrations (`aster_forge_migrations`) and this
+//! service's (`seaql_migrations`). For `up` and `status`, the database URL and schema come from
+//! `-u/--database-url` and `-s/--database-schema`, or the exported `DATABASE_URL` and
+//! `DATABASE_SCHEMA`; no `.env` file is read. The local-development `down`, `fresh`, `refresh`
+//! and `reset` go to `SeaORM`'s CLI unchanged (it also reads a `.env` file) and act on this
+//! service's migrations only; `fresh` drops every table, including Forge's, so follow it with
+//! `up`.
 
+use aster_forge_db_migration::{FORGE_MIGRATION_TABLE, ForgeMigrator};
+use sea_orm_migration::MigratorTrait;
 use sea_orm_migration::cli;
-use sea_orm_migration::sea_orm::{ConnectOptions, Database};
+use sea_orm_migration::sea_orm::{ConnectOptions, Database, DatabaseConnection};
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     /// `up` through the migration lock.
     LockedUp {
+        url: Option<String>,
+        schema: Option<String>,
+    },
+    /// `status` of both histories.
+    Status {
         url: Option<String>,
         schema: Option<String>,
     },
@@ -61,6 +72,11 @@ fn parse(args: &[String]) -> Result<Command, String> {
              arguments: {}",
             rest.join(" ")
         )),
+        Some("status") if rest.is_empty() => Ok(Command::Status { url, schema }),
+        Some("status") => Err(format!(
+            "`status` lists both histories and takes only -u and -s; unsupported arguments: {}",
+            rest.join(" ")
+        )),
         Some(_) => Ok(Command::SeaOrm),
     }
 }
@@ -81,21 +97,48 @@ fn attached_value<'a>(token: &'a str, long: &str, short: &str) -> Option<&'a str
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let Command::LockedUp { url, schema } = parse(&args)? else {
-        cli::run_cli({{crate_name}}_migration::Migrator).await;
-        return Ok(());
-    };
+    match parse(&args)? {
+        Command::LockedUp { url, schema } => {
+            let db = connect(url, schema).await?;
+            {{crate_name}}_migration::run(&db).await?;
+            db.close().await?;
+        }
+        Command::Status { url, schema } => {
+            let db = connect(url, schema).await?;
+            print_status::<ForgeMigrator>(&db, FORGE_MIGRATION_TABLE).await?;
+            print_status::<{{crate_name}}_migration::Migrator>(&db, "seaql_migrations")
+                .await?;
+            db.close().await?;
+        }
+        Command::SeaOrm => cli::run_cli({{crate_name}}_migration::Migrator).await,
+    }
+    Ok(())
+}
+
+async fn connect(
+    url: Option<String>,
+    schema: Option<String>,
+) -> Result<DatabaseConnection, Box<dyn std::error::Error>> {
     let url = url
         .or_else(|| std::env::var("DATABASE_URL").ok())
-        .ok_or("export DATABASE_URL (or pass -u) to name the database to migrate")?;
+        .ok_or("export DATABASE_URL (or pass -u) to name the database")?;
     let mut options = ConnectOptions::new(url);
     // The locked runner and the Forge verification reuse these options, so both see the schema.
     if let Some(schema) = schema.or_else(|| std::env::var("DATABASE_SCHEMA").ok()) {
         options.set_schema_search_path(schema);
     }
-    let db = Database::connect(options).await?;
-    {{crate_name}}_migration::run(&db).await?;
-    db.close().await?;
+    Ok(Database::connect(options).await?)
+}
+
+/// Prints one history without creating its table.
+async fn print_status<M: MigratorTrait>(
+    db: &DatabaseConnection,
+    table: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    println!("{table}:");
+    for migration in M::get_migration_with_status_read_only(db).await? {
+        println!("  {} {}", migration.status(), migration.name());
+    }
     Ok(())
 }
 
@@ -155,15 +198,31 @@ mod tests {
     }
 
     #[test]
+    fn status_covers_both_histories() {
+        assert_eq!(
+            parse(&args("status")),
+            Ok(Command::Status {
+                url: None,
+                schema: None
+            })
+        );
+        assert_eq!(
+            parse(&args("-u x status -s app")),
+            Ok(Command::Status {
+                url: Some("x".to_owned()),
+                schema: Some("app".to_owned())
+            })
+        );
+    }
+
+    #[test]
+    fn status_refuses_other_arguments() {
+        assert!(parse(&args("status --extra")).is_err());
+    }
+
+    #[test]
     fn other_subcommands_and_help_go_to_seaorm() {
-        for line in [
-            "status",
-            "down -n 2",
-            "fresh",
-            "-u x status",
-            "up --help",
-            "-h",
-        ] {
+        for line in ["down -n 2", "fresh", "status --help", "up --help", "-h"] {
             assert_eq!(parse(&args(line)), Ok(Command::SeaOrm), "{line:?}");
         }
     }

@@ -10,11 +10,11 @@ use testcontainers::{
 
 const TEST_DATABASE_BACKEND_ENV: &str = "ASTER_TEST_DATABASE_BACKEND";
 const FOUNDATION_TABLES: [&str; 5] = [
-    "runtime_leases",
-    "scheduled_tasks",
-    "system_config",
-    "mail_outbox",
-    "audit_logs",
+    "aster_forge_runtime_leases",
+    "aster_forge_scheduled_tasks",
+    "aster_forge_system_config",
+    "aster_forge_mail_outbox",
+    "aster_forge_audit_logs",
 ];
 
 #[tokio::test]

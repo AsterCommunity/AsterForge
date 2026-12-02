@@ -2,8 +2,9 @@
 //!
 //! Products retain their migration lists, history compatibility policy, table definitions, and
 //! data backfills. This crate owns the reusable execution mechanics, migration-only helpers, and
-//! the migrations of Forge's own infrastructure tables ([`forge_migrations`]), which products
-//! register once in their migration list.
+//! the migrations of Forge's own infrastructure tables ([`ForgeMigrator`], with its own history),
+//! which [`run_product_migrations`] runs before the product's own. The [`legacy`] module holds the
+//! frozen pre-`aster_forge_` table builders and the helpers that import them.
 #![cfg_attr(
     not(test),
     deny(
@@ -19,6 +20,7 @@
 mod coordination;
 mod forge;
 mod index;
+pub mod legacy;
 mod schema;
 mod search;
 
@@ -26,7 +28,8 @@ pub use coordination::{
     MigrationFuture, MigrationLockOptions, run_migrator_with_lock, with_migration_lock,
 };
 pub use forge::{
-    ForgeMigrationsError, ForgeMigrationsPending, forge_migrations, run_product_migrations,
+    FORGE_MIGRATION_TABLE, ForgeHistory, ForgeMigrationsError, ForgeMigrationsPending,
+    ForgeMigrator, UnknownForgeMigrations, inspect_forge_history, run_product_migrations,
     verify_forge_migrations_applied,
 };
 pub use index::{drop_index_if_exists, rename_mysql_index_if_exists};

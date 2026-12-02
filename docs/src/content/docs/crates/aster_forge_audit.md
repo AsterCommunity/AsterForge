@@ -12,7 +12,7 @@ title: "aster_forge_audit"
 - 产品希望在 HTTP / mail / task 停止后记录 `server_shutdown` 这类进程生命周期审计事件。
 - 产品已经使用 `aster_forge_runtime::AsterRuntime` component 模式，希望 audit 组件参与同一份 shutdown dependency graph。
 - 产品希望 database shutdown 自动等待 audit flush 完成。
-- 产品使用 Forge `audit_logs` store，希望复用同一套批量阈值、延迟 flush 和 queue overflow direct-write 行为。
+- 产品使用 Forge `aster_forge_audit_logs` store，希望复用同一套批量阈值、延迟 flush 和 queue overflow direct-write 行为。
 
 不适合放在这里的内容：
 
@@ -119,10 +119,10 @@ factory，再由产品聚合 component 统一注册 bundle。不要在产品侧�
 
 ## Database
 
-audit runtime component 只管生命周期，不管表结构。共享 `audit_logs` schema 和基础写入 store 在 `aster_forge_db::audit_log`：
+audit runtime component 只管生命周期，不管表结构。共享 `aster_forge_audit_logs` schema 和基础写入 store 在 `aster_forge_db::audit_log`：
 
 ```text
-audit_logs
+aster_forge_audit_logs
   id            bigint primary key
   user_id       bigint not null default 0
   action        varchar(64) not null
@@ -135,25 +135,7 @@ audit_logs
   created_at    timestamp / datetime(6)
 ```
 
-新产品或新 migration 应直接调用 Forge builder，不要复制列定义：
-
-```rust
-manager
-    .create_table(aster_forge_db::create_audit_logs_table(
-        manager.get_database_backend(),
-    ))
-    .await?;
-
-for index in aster_forge_db::create_audit_logs_base_indexes() {
-    manager.create_index(index).await?;
-}
-
-for index in aster_forge_db::create_audit_logs_query_indexes() {
-    manager.create_index(index).await?;
-}
-```
-
-历史产品 migration 如果已经发布，不要为了接 Forge 回改旧文件；用新 migration 补齐缺失索引或字段宽度。Schema 目标以 Forge 为准。
+表和全部索引由 Forge 自己的迁移器创建：产品启用 `aster_forge_db_migration` 的 `audit-log` feature，启动时调用 `run_product_migrations`，不复制列定义，也不在产品 migration 里建表。采用之前建过旧表 `audit_logs` 的产品用一条导入 migration（`aster_forge_db_migration::legacy::LegacyImport::audit_logs()`）把数据搬过来，见 `aster_forge_db_migration` 文档。
 
 运行时写入和通用查询可以走 `AuditLogDbStore` 或函数式 helper：
 
@@ -322,7 +304,7 @@ Forge 侧承接：
 - shutdown component 名称、依赖和 phase。
 - `server_shutdown` hook 与 manager flush 的顺序。
 - 调用方持有的 `AuditWriter`、显式生命周期、默认 buffering policy 和分类失败恢复边界。
-- `audit_logs` 通用表结构、索引 builder 和基础 store。
+- `aster_forge_audit_logs` 通用表结构和基础 store。
 - 通用 cursor query、count、distinct user count、delete 和 write helper。
 
 测试覆盖构造无后台工作、startup 边界、threshold/delayed/manual flush、overflow 和在途容量、批次原子失败、原始错误、未知提交不重放、取消、drain timeout、并发 producer/stop、observer 隔离及数据库关闭顺序。

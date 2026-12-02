@@ -10,7 +10,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Ownership Boundaries
 
 - This crate owns typed definitions and registries, structured storage-value conversion, synchronous and asynchronous runtime snapshots, diff and restart decisions, and cross-process reload-notification mechanics.
-- The `system_config` entity, table builder, and store belong to `aster_forge_db`.
+- The `aster_forge_system_config` entity, schema, and store belong to `aster_forge_db`; the table comes from the Forge migrator.
 - Products own keys, categories, i18n, defaults, business normalizers and dependencies, administration APIs, permissions, audit, and derived runtime state.
 
 ## Change Constraints

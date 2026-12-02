@@ -5,7 +5,7 @@ use std::sync::Arc;
 use sea_orm_migration::MigratorTrait;
 use sea_orm_migration::sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseExecutor, DatabaseTransaction, DbBackend, DbErr,
-    RuntimeErr, Statement, TransactionTrait,
+    RuntimeErr, SqliteTransactionMode, Statement, TransactionOptions, TransactionTrait,
 };
 
 const DEFAULT_MYSQL_LOCK_TIMEOUT_SECONDS: u64 = 300;
@@ -102,7 +102,8 @@ impl MigrationLockOptions {
 /// `PostgreSQL` acquires a session advisory lock without opening a waiting transaction;
 /// the callback is transactional unless explicitly disabled in the options. `MySQL`
 /// uses a dedicated session and named lock without a DDL transaction. `SQLite` runs
-/// the callback in a transaction without an additional external lock.
+/// the callback in a `BEGIN IMMEDIATE` transaction: the database write lock is the
+/// migration lock, and a concurrent starter waits for it up to the busy timeout.
 ///
 /// # Errors
 ///
@@ -139,7 +140,14 @@ async fn run_transactional_migration<T, F>(
 where
     F: for<'a> FnOnce(DatabaseExecutor<'a>) -> MigrationFuture<'a, T>,
 {
-    let transaction = database.begin().await?;
+    // `BEGIN IMMEDIATE` takes the write lock up front, so a second process waits (up to the
+    // connection's busy timeout) instead of failing to upgrade a read lock halfway through.
+    let transaction = database
+        .begin_with_options(TransactionOptions {
+            sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
+            ..TransactionOptions::default()
+        })
+        .await?;
     let operation_result = operation((&transaction).into()).await;
 
     match operation_result {

@@ -35,7 +35,7 @@ Forge 配置段可以提供基础校验；产品需要增加规则时使用组�
 
 `aster_forge_config` 提供 Aster 服务的运行时配置公共内核。它负责配置定义注册、结构化值转换、存储字符串验证、默认值 seed 记录生成、定义元数据覆盖、展示脱敏、审计字符串转换、运行时快照 reload diff，以及可选的 Redis reload pub/sub 通知。
 
-它不负责管理 API、前端配置页、翻译文案、业务 normalizer 的具体规则，也不负责把配置变更写入审计。`system_config` 的共享 SeaORM entity、store、table builder 和 index builder 放在 `aster_forge_db::system_config`；产品仓库只需要把自己的配置项注册进 Forge registry，并在产品边界绑定 registry、权限和审计语义。
+它不负责管理 API、前端配置页、翻译文案、业务 normalizer 的具体规则，也不负责把配置变更写入审计。`aster_forge_system_config` 表的共享 SeaORM entity 和 store 放在 `aster_forge_db::system_config`（表由 Forge 的迁移器创建）；产品仓库只需要把自己的配置项注册进 Forge registry，并在产品边界绑定 registry、权限和审计语义。
 
 ## 适用场景
 
@@ -51,7 +51,7 @@ Forge 配置段可以提供基础校验；产品需要增加规则时使用组�
 - 产品自己的 category 列表。
 - 产品自己的 i18n key。
 - 产品自己的业务实体、产品专属 migration / repository SQL。
-- `system_config` 的 SeaORM entity、store 和 table builder；这些属于 `aster_forge_db::system_config`。
+- `aster_forge_system_config` 的 SeaORM entity 和 store；这些属于 `aster_forge_db::system_config`，表由 Forge 的迁移器创建。
 - 产品自己的审计详情、权限判断和管理 API envelope。
 - 由配置派生出的产品运行时状态，例如邮件模板、审计 action set、Yggdrasil 策略对象。
 
@@ -312,7 +312,7 @@ let audit_value = aster_forge_config::config_value_audit_string(
 );
 ```
 
-如果产品使用 Forge DB store，`system_config` 表、entity 和 repository 机械层应该来自 `aster_forge_db::system_config`。产品 repository 只绑定 `CONFIG_REGISTRY`、deprecated keys、产品错误映射和权限语义，不再复制 SeaORM entity 或等价 CRUD。
+如果产品使用 Forge DB store，`aster_forge_system_config` 表、entity 和 repository 机械层应该来自 `aster_forge_db::system_config`。产品 repository 只绑定 `CONFIG_REGISTRY`、deprecated keys、产品错误映射和权限语义，不再复制 SeaORM entity 或等价 CRUD。
 
 ### String Enum 兼容解析
 

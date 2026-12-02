@@ -8,12 +8,9 @@
 use std::time::Duration;
 
 use sea_orm::entity::prelude::*;
-use sea_orm::sea_query::{
-    Alias, ColumnDef, Index, IndexCreateStatement, Table, TableCreateStatement, TableDropStatement,
-};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, DatabaseBackend, DatabaseConnection, EntityTrait,
-    QueryFilter, Set, sea_query::Expr,
+    ActiveModelTrait, ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, Set,
+    sea_query::Expr,
 };
 
 use crate::DbError;
@@ -22,199 +19,36 @@ use aster_forge_tasks::{
     ScheduledTaskClaimRequest, ScheduledTaskCompletion,
 };
 
-/// Scheduled task table name.
-pub const SCHEDULED_TASKS_TABLE: &str = "scheduled_tasks";
-/// Stable row identifier column.
-pub const SCHEDULED_TASK_ID_COLUMN: &str = "task_id";
-/// Product namespace column.
-pub const SCHEDULED_TASK_NAMESPACE_COLUMN: &str = "namespace";
-/// Product task name column.
-pub const SCHEDULED_TASK_NAME_COLUMN: &str = "task_name";
-/// Operator-facing display name column.
-pub const SCHEDULED_TASK_DISPLAY_NAME_COLUMN: &str = "display_name";
-/// Next due timestamp column.
-pub const SCHEDULED_TASK_NEXT_RUN_AT_COLUMN: &str = "next_run_at";
-/// Current claim owner column.
-pub const SCHEDULED_TASK_CLAIM_OWNER_ID_COLUMN: &str = "claim_owner_id";
-/// Current claim expiry column.
-pub const SCHEDULED_TASK_CLAIM_EXPIRES_AT_COLUMN: &str = "claim_expires_at";
-/// Last claim timestamp column.
-pub const SCHEDULED_TASK_LAST_CLAIMED_AT_COLUMN: &str = "last_claimed_at";
-/// Last completion timestamp column.
-pub const SCHEDULED_TASK_LAST_FINISHED_AT_COLUMN: &str = "last_finished_at";
-/// Row creation timestamp column.
-pub const SCHEDULED_TASK_CREATED_AT_COLUMN: &str = "created_at";
-/// Row update timestamp column.
-pub const SCHEDULED_TASK_UPDATED_AT_COLUMN: &str = "updated_at";
-/// Unique index name for one task per namespace/name pair.
-pub const SCHEDULED_TASK_NAMESPACE_NAME_UNIQUE_INDEX: &str =
-    "idx_scheduled_tasks_namespace_name_unique";
-/// Index name for due-time claim scans.
-pub const SCHEDULED_TASK_NEXT_RUN_INDEX: &str = "idx_scheduled_tasks_next_run";
-
-/// Name of the Forge migration that creates `scheduled_tasks` and its indexes when they are missing.
-///
-/// Shipped in `aster_forge_db_migration::forge_migrations()` (its `scheduled-task` feature); the name is a
-/// persistent contract recorded in each product's migration history.
-pub const FORGE_SCHEDULED_TASKS_MIGRATION: &str = "forge_m20261202_000100_scheduled_tasks";
-
 const SCHEDULED_TASK_ID_MAX_LEN: usize = 191;
 const SCHEDULED_TASK_NAMESPACE_MAX_LEN: usize = 64;
 const SCHEDULED_TASK_NAME_MAX_LEN: usize = 128;
 const SCHEDULED_TASK_DISPLAY_NAME_MAX_LEN: usize = 191;
 const SCHEDULED_TASK_OWNER_ID_MAX_LEN: usize = 191;
 
-/// Builds the shared `scheduled_tasks` table creation statement.
-#[must_use]
-pub fn create_scheduled_tasks_table(backend: DatabaseBackend) -> TableCreateStatement {
-    Table::create()
-        .table(scheduled_tasks_table())
-        .if_not_exists()
-        .col(
-            ColumnDef::new(scheduled_task_id())
-                .string_len(191)
-                .not_null()
-                .primary_key(),
-        )
-        .col(
-            ColumnDef::new(scheduled_task_namespace())
-                .string_len(64)
-                .not_null(),
-        )
-        .col(
-            ColumnDef::new(scheduled_task_name())
-                .string_len(128)
-                .not_null(),
-        )
-        .col(
-            ColumnDef::new(scheduled_task_display_name())
-                .string_len(191)
-                .not_null(),
-        )
-        .col(utc_datetime_column(backend, scheduled_task_next_run_at()).not_null())
-        .col(
-            ColumnDef::new(scheduled_task_claim_owner_id())
-                .string_len(191)
-                .null(),
-        )
-        .col(utc_datetime_column(backend, scheduled_task_claim_expires_at()).null())
-        .col(utc_datetime_column(backend, scheduled_task_last_claimed_at()).null())
-        .col(utc_datetime_column(backend, scheduled_task_last_finished_at()).null())
-        .col(utc_datetime_column(backend, scheduled_task_created_at()).not_null())
-        .col(utc_datetime_column(backend, scheduled_task_updated_at()).not_null())
-        .to_owned()
-}
-
-/// Builds the shared `scheduled_tasks` table drop statement.
-#[must_use]
-pub fn drop_scheduled_tasks_table() -> TableDropStatement {
-    Table::drop()
-        .table(scheduled_tasks_table())
-        .if_exists()
-        .to_owned()
-}
-
-/// Builds the unique index for one scheduled task per namespace/name pair.
-#[must_use]
-pub fn create_scheduled_tasks_namespace_name_unique_index() -> IndexCreateStatement {
-    Index::create()
-        .name(SCHEDULED_TASK_NAMESPACE_NAME_UNIQUE_INDEX)
-        .table(scheduled_tasks_table())
-        .col(scheduled_task_namespace())
-        .col(scheduled_task_name())
-        .unique()
-        .if_not_exists()
-        .to_owned()
-}
-
-/// Builds the due-time index used by scheduled task claim checks.
-#[must_use]
-pub fn create_scheduled_tasks_next_run_index() -> IndexCreateStatement {
-    Index::create()
-        .name(SCHEDULED_TASK_NEXT_RUN_INDEX)
-        .table(scheduled_tasks_table())
-        .col(scheduled_task_next_run_at())
-        .if_not_exists()
-        .to_owned()
-}
-
-fn scheduled_tasks_table() -> Alias {
-    Alias::new(SCHEDULED_TASKS_TABLE)
-}
-
-fn scheduled_task_id() -> Alias {
-    Alias::new(SCHEDULED_TASK_ID_COLUMN)
-}
-
-fn scheduled_task_namespace() -> Alias {
-    Alias::new(SCHEDULED_TASK_NAMESPACE_COLUMN)
-}
-
-fn scheduled_task_name() -> Alias {
-    Alias::new(SCHEDULED_TASK_NAME_COLUMN)
-}
-
-fn scheduled_task_display_name() -> Alias {
-    Alias::new(SCHEDULED_TASK_DISPLAY_NAME_COLUMN)
-}
-
-fn scheduled_task_next_run_at() -> Alias {
-    Alias::new(SCHEDULED_TASK_NEXT_RUN_AT_COLUMN)
-}
-
-fn scheduled_task_claim_owner_id() -> Alias {
-    Alias::new(SCHEDULED_TASK_CLAIM_OWNER_ID_COLUMN)
-}
-
-fn scheduled_task_claim_expires_at() -> Alias {
-    Alias::new(SCHEDULED_TASK_CLAIM_EXPIRES_AT_COLUMN)
-}
-
-fn scheduled_task_last_claimed_at() -> Alias {
-    Alias::new(SCHEDULED_TASK_LAST_CLAIMED_AT_COLUMN)
-}
-
-fn scheduled_task_last_finished_at() -> Alias {
-    Alias::new(SCHEDULED_TASK_LAST_FINISHED_AT_COLUMN)
-}
-
-fn scheduled_task_created_at() -> Alias {
-    Alias::new(SCHEDULED_TASK_CREATED_AT_COLUMN)
-}
-
-fn scheduled_task_updated_at() -> Alias {
-    Alias::new(SCHEDULED_TASK_UPDATED_AT_COLUMN)
-}
-
-fn utc_datetime_column(backend: DatabaseBackend, column: Alias) -> ColumnDef {
-    let mut definition = ColumnDef::new(column);
-    match backend {
-        DatabaseBackend::MySql => {
-            definition.custom(Alias::new("datetime(6)"));
-        }
-        _ => {
-            definition.timestamp_with_time_zone();
-        }
-    }
-    definition
-}
-
 /// `SeaORM` model for `scheduled_tasks`.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-#[sea_orm(table_name = "scheduled_tasks")]
+#[sea_orm(table_name = "aster_forge_scheduled_tasks")]
 pub struct Model {
     /// Stable row identifier built from namespace and task name.
-    #[sea_orm(primary_key, auto_increment = false)]
+    #[sea_orm(
+        primary_key,
+        auto_increment = false,
+        column_type = "String(StringLen::N(191))"
+    )]
     pub task_id: String,
     /// Product namespace.
+    #[sea_orm(column_type = "String(StringLen::N(64))")]
     pub namespace: String,
     /// Stable product task name.
+    #[sea_orm(column_type = "String(StringLen::N(128))")]
     pub task_name: String,
     /// Operator-facing display name.
+    #[sea_orm(column_type = "String(StringLen::N(191))")]
     pub display_name: String,
     /// Next due timestamp.
     pub next_run_at: DateTimeUtc,
     /// Runtime owner currently claiming this due run.
+    #[sea_orm(column_type = "String(StringLen::N(191))")]
     pub claim_owner_id: Option<String>,
     /// Timestamp after which another runtime may reclaim this due run.
     pub claim_expires_at: Option<DateTimeUtc>,
@@ -653,14 +487,12 @@ fn chrono_duration_from_std(duration: Duration) -> crate::Result<chrono::Duratio
 #[cfg(test)]
 mod tests {
     use chrono::{Duration as ChronoDuration, TimeZone, Utc};
-    use sea_orm::sea_query::{MysqlQueryBuilder, PostgresQueryBuilder, SqliteQueryBuilder};
-    use sea_orm::{ConnectionTrait, Database, DatabaseBackend, EntityTrait, Schema};
+
+    use sea_orm::{ConnectionTrait, Database, EntityTrait, Schema};
 
     use super::{
         Entity, ScheduledTaskCatalogEntry, ScheduledTaskClaimRenewal, ScheduledTaskClaimRequest,
         ScheduledTaskCompletion, ScheduledTaskDbStore,
-        create_scheduled_tasks_namespace_name_unique_index, create_scheduled_tasks_next_run_index,
-        create_scheduled_tasks_table,
     };
 
     async fn sqlite_store() -> ScheduledTaskDbStore {
@@ -676,30 +508,22 @@ mod tests {
     }
 
     async fn sqlite_store_from_builders() -> ScheduledTaskDbStore {
+        use crate::schema::scheduled_tasks as names;
+
         let db = Database::connect("sqlite::memory:")
             .await
             .expect("sqlite memory database should connect");
-        let backend = db.get_database_backend();
-        db.execute(&create_scheduled_tasks_table(backend))
-            .await
-            .expect("scheduled tasks table builder should execute");
-        db.execute(&create_scheduled_tasks_namespace_name_unique_index())
-            .await
-            .expect("scheduled tasks unique index builder should execute");
-        db.execute(&create_scheduled_tasks_next_run_index())
-            .await
-            .expect("scheduled tasks due index builder should execute");
+        crate::schema::create_test_table(
+            &db,
+            Entity,
+            &[(
+                names::NAMESPACE_NAME_UNIQUE_INDEX,
+                &[names::NAMESPACE, names::NAME],
+                true,
+            )],
+        )
+        .await;
         ScheduledTaskDbStore::new(db)
-    }
-
-    fn create_table_sql(backend: DatabaseBackend) -> String {
-        let table = create_scheduled_tasks_table(backend);
-        match backend {
-            DatabaseBackend::MySql => table.to_string(MysqlQueryBuilder),
-            DatabaseBackend::Postgres => table.to_string(PostgresQueryBuilder),
-            DatabaseBackend::Sqlite => table.to_string(SqliteQueryBuilder),
-            _ => unreachable!("unsupported backend in scheduled task table test"),
-        }
     }
 
     fn entry(first_run_at: chrono::DateTime<Utc>) -> ScheduledTaskCatalogEntry<'static> {
@@ -712,24 +536,9 @@ mod tests {
     }
 
     #[test]
-    fn create_scheduled_tasks_table_uses_stable_shape() {
-        let sqlite_sql = create_table_sql(DatabaseBackend::Sqlite);
-        assert!(sqlite_sql.contains("CREATE TABLE IF NOT EXISTS \"scheduled_tasks\""));
-        assert!(sqlite_sql.contains("\"task_id\" varchar(191) NOT NULL PRIMARY KEY"));
-        assert!(sqlite_sql.contains("\"namespace\" varchar(64) NOT NULL"));
-        assert!(sqlite_sql.contains("\"next_run_at\" timestamp_with_timezone_text NOT NULL"));
-        let namespace_index =
-            create_scheduled_tasks_namespace_name_unique_index().to_string(SqliteQueryBuilder);
-        assert!(namespace_index.contains("idx_scheduled_tasks_namespace_name_unique"));
-        assert!(namespace_index.contains("\"namespace\", \"task_name\""));
-        let next_run_index = create_scheduled_tasks_next_run_index().to_string(SqliteQueryBuilder);
-        assert!(next_run_index.contains("idx_scheduled_tasks_next_run"));
-
-        let mysql_sql = create_table_sql(DatabaseBackend::MySql);
-        assert!(mysql_sql.contains("`next_run_at` datetime(6) NOT NULL"));
-
-        let postgres_sql = create_table_sql(DatabaseBackend::Postgres);
-        assert!(postgres_sql.contains("\"next_run_at\" timestamp with time zone NOT NULL"));
+    fn the_entity_uses_the_schema_names() {
+        use crate::schema::scheduled_tasks as names;
+        crate::schema::assert_entity_names(Entity, names::TABLE, names::COLUMNS);
     }
 
     #[tokio::test]

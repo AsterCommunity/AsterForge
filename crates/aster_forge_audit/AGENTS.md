@@ -10,7 +10,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Ownership Boundaries
 
 - This crate owns the generic audit runtime component, startup and shutdown phases, buffered DB writer, and flush mechanics.
-- Generic `audit_logs` schemas, stores, and queries belong to `aster_forge_db`; this crate reuses them behind features rather than duplicating repositories.
+- Generic `aster_forge_audit_logs` schemas, stores, and queries belong to `aster_forge_db`; this crate reuses them behind features rather than duplicating repositories.
 - Products own `AuditAction`, entity types, detail schemas, redaction, permissions, presentation, statistical definitions, and the decision to record a given action.
 - `mail-outbox-dependency` expresses a shared shutdown-graph relationship only. It does not let audit code interpret mail business semantics.
 

@@ -10,13 +10,9 @@ use std::future::Future;
 
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::entity::prelude::*;
-use sea_orm::sea_query::{
-    Alias, ColumnDef, Index, IndexCreateStatement, Table, TableCreateStatement, TableDropStatement,
-};
 use sea_orm::{
-    ActiveEnum, ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseBackend,
-    DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
-    sea_query::Expr,
+    ActiveEnum, ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection,
+    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, sea_query::Expr,
 };
 
 use crate::DbError;
@@ -25,230 +21,34 @@ use aster_forge_mail::{
     MailOutboxStatus, MailTemplateCode, StoredMailPayload,
 };
 
-/// Mail outbox table name.
-pub const MAIL_OUTBOX_TABLE: &str = "mail_outbox";
-/// Stable row id column.
-pub const MAIL_OUTBOX_ID_COLUMN: &str = "id";
-/// Template code column.
-pub const MAIL_OUTBOX_TEMPLATE_CODE_COLUMN: &str = "template_code";
-/// Recipient email address column.
-pub const MAIL_OUTBOX_TO_ADDRESS_COLUMN: &str = "to_address";
-/// Optional recipient display name column.
-pub const MAIL_OUTBOX_TO_NAME_COLUMN: &str = "to_name";
-/// Stored template payload JSON column.
-pub const MAIL_OUTBOX_PAYLOAD_JSON_COLUMN: &str = "payload_json";
-/// Dispatch status column.
-pub const MAIL_OUTBOX_STATUS_COLUMN: &str = "status";
-/// Delivery attempt count column.
-pub const MAIL_OUTBOX_ATTEMPT_COUNT_COLUMN: &str = "attempt_count";
-/// Next delivery attempt timestamp column.
-pub const MAIL_OUTBOX_NEXT_ATTEMPT_AT_COLUMN: &str = "next_attempt_at";
-/// Processing claim timestamp column.
-pub const MAIL_OUTBOX_PROCESSING_STARTED_AT_COLUMN: &str = "processing_started_at";
-/// Sent timestamp column.
-pub const MAIL_OUTBOX_SENT_AT_COLUMN: &str = "sent_at";
-/// Last delivery error column.
-pub const MAIL_OUTBOX_LAST_ERROR_COLUMN: &str = "last_error";
-/// Row creation timestamp column.
-pub const MAIL_OUTBOX_CREATED_AT_COLUMN: &str = "created_at";
-/// Row update timestamp column.
-pub const MAIL_OUTBOX_UPDATED_AT_COLUMN: &str = "updated_at";
-/// Index name for due-row dispatch scans.
-pub const MAIL_OUTBOX_DUE_INDEX: &str = "idx_mail_outbox_due";
-/// Index name for stale-processing recovery scans.
-pub const MAIL_OUTBOX_PROCESSING_INDEX: &str = "idx_mail_outbox_processing";
-/// Index name for sent-row retention scans.
-pub const MAIL_OUTBOX_SENT_AT_INDEX: &str = "idx_mail_outbox_sent_at";
-
-/// Name of the Forge migration that creates `mail_outbox` and its indexes when they are missing.
-///
-/// Shipped in `aster_forge_db_migration::forge_migrations()` (its `mail-outbox` feature); the name is a
-/// persistent contract recorded in each product's migration history.
-pub const FORGE_MAIL_OUTBOX_MIGRATION: &str = "forge_m20261202_000101_mail_outbox";
-
-const MAIL_TEMPLATE_CODE_MAX_LEN: u32 = 64;
 const MAIL_TEMPLATE_CODE_MAX_BYTES: usize = 64;
 const MAIL_OUTBOX_TO_ADDRESS_MAX_LEN: usize = 255;
 const MAIL_OUTBOX_TO_NAME_MAX_LEN: usize = 255;
 
-/// Builds the shared `mail_outbox` table creation statement.
-#[must_use]
-pub fn create_mail_outbox_table(backend: DatabaseBackend) -> TableCreateStatement {
-    Table::create()
-        .table(mail_outbox_table())
-        .if_not_exists()
-        .col(
-            ColumnDef::new(mail_outbox_id())
-                .big_integer()
-                .not_null()
-                .auto_increment()
-                .primary_key(),
-        )
-        .col(
-            ColumnDef::new(mail_outbox_template_code())
-                .string_len(MAIL_TEMPLATE_CODE_MAX_LEN)
-                .not_null(),
-        )
-        .col(
-            ColumnDef::new(mail_outbox_to_address())
-                .string_len(255)
-                .not_null(),
-        )
-        .col(ColumnDef::new(mail_outbox_to_name()).string_len(255).null())
-        .col(ColumnDef::new(mail_outbox_payload_json()).text().not_null())
-        .col(
-            ColumnDef::new(mail_outbox_status())
-                .string_len(16)
-                .not_null(),
-        )
-        .col(
-            ColumnDef::new(mail_outbox_attempt_count())
-                .integer()
-                .not_null()
-                .default(0),
-        )
-        .col(utc_datetime_column(backend, mail_outbox_next_attempt_at()).not_null())
-        .col(utc_datetime_column(backend, mail_outbox_processing_started_at()).null())
-        .col(utc_datetime_column(backend, mail_outbox_sent_at()).null())
-        .col(ColumnDef::new(mail_outbox_last_error()).text().null())
-        .col(utc_datetime_column(backend, mail_outbox_created_at()).not_null())
-        .col(utc_datetime_column(backend, mail_outbox_updated_at()).not_null())
-        .to_owned()
-}
-
-/// Builds the shared `mail_outbox` table drop statement.
-#[must_use]
-pub fn drop_mail_outbox_table() -> TableDropStatement {
-    Table::drop()
-        .table(mail_outbox_table())
-        .if_exists()
-        .to_owned()
-}
-
-/// Builds the due-row index used by dispatch polling.
-#[must_use]
-pub fn create_mail_outbox_due_index() -> IndexCreateStatement {
-    Index::create()
-        .name(MAIL_OUTBOX_DUE_INDEX)
-        .table(mail_outbox_table())
-        .col(mail_outbox_status())
-        .col(mail_outbox_next_attempt_at())
-        .col(mail_outbox_created_at())
-        .if_not_exists()
-        .to_owned()
-}
-
-/// Builds the processing-stale index used by dispatch recovery.
-#[must_use]
-pub fn create_mail_outbox_processing_index() -> IndexCreateStatement {
-    Index::create()
-        .name(MAIL_OUTBOX_PROCESSING_INDEX)
-        .table(mail_outbox_table())
-        .col(mail_outbox_status())
-        .col(mail_outbox_processing_started_at())
-        .col(mail_outbox_created_at())
-        .if_not_exists()
-        .to_owned()
-}
-
-/// Builds the sent timestamp index used by retention and admin queries.
-#[must_use]
-pub fn create_mail_outbox_sent_at_index() -> IndexCreateStatement {
-    Index::create()
-        .name(MAIL_OUTBOX_SENT_AT_INDEX)
-        .table(mail_outbox_table())
-        .col(mail_outbox_sent_at())
-        .if_not_exists()
-        .to_owned()
-}
-
-fn mail_outbox_table() -> Alias {
-    Alias::new(MAIL_OUTBOX_TABLE)
-}
-
-fn mail_outbox_id() -> Alias {
-    Alias::new(MAIL_OUTBOX_ID_COLUMN)
-}
-
-fn mail_outbox_template_code() -> Alias {
-    Alias::new(MAIL_OUTBOX_TEMPLATE_CODE_COLUMN)
-}
-
-fn mail_outbox_to_address() -> Alias {
-    Alias::new(MAIL_OUTBOX_TO_ADDRESS_COLUMN)
-}
-
-fn mail_outbox_to_name() -> Alias {
-    Alias::new(MAIL_OUTBOX_TO_NAME_COLUMN)
-}
-
-fn mail_outbox_payload_json() -> Alias {
-    Alias::new(MAIL_OUTBOX_PAYLOAD_JSON_COLUMN)
-}
-
-fn mail_outbox_status() -> Alias {
-    Alias::new(MAIL_OUTBOX_STATUS_COLUMN)
-}
-
-fn mail_outbox_attempt_count() -> Alias {
-    Alias::new(MAIL_OUTBOX_ATTEMPT_COUNT_COLUMN)
-}
-
-fn mail_outbox_next_attempt_at() -> Alias {
-    Alias::new(MAIL_OUTBOX_NEXT_ATTEMPT_AT_COLUMN)
-}
-
-fn mail_outbox_processing_started_at() -> Alias {
-    Alias::new(MAIL_OUTBOX_PROCESSING_STARTED_AT_COLUMN)
-}
-
-fn mail_outbox_sent_at() -> Alias {
-    Alias::new(MAIL_OUTBOX_SENT_AT_COLUMN)
-}
-
-fn mail_outbox_last_error() -> Alias {
-    Alias::new(MAIL_OUTBOX_LAST_ERROR_COLUMN)
-}
-
-fn mail_outbox_created_at() -> Alias {
-    Alias::new(MAIL_OUTBOX_CREATED_AT_COLUMN)
-}
-
-fn mail_outbox_updated_at() -> Alias {
-    Alias::new(MAIL_OUTBOX_UPDATED_AT_COLUMN)
-}
-
-fn utc_datetime_column(backend: DatabaseBackend, column: Alias) -> ColumnDef {
-    let mut definition = ColumnDef::new(column);
-    match backend {
-        DatabaseBackend::MySql => {
-            definition.custom(Alias::new("datetime(6)"));
-        }
-        _ => {
-            definition.timestamp_with_time_zone();
-        }
-    }
-    definition
-}
-
 /// `SeaORM` model for `mail_outbox`.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-#[sea_orm(table_name = "mail_outbox")]
+#[sea_orm(table_name = "aster_forge_mail_outbox")]
 pub struct Model {
     /// Stable row id.
     #[sea_orm(primary_key)]
     pub id: i64,
     /// Shared Aster mail template code.
+    #[sea_orm(column_type = "String(StringLen::N(64))")]
     pub template_code: MailTemplateCode,
     /// Recipient email address.
+    #[sea_orm(column_type = "String(StringLen::N(255))")]
     pub to_address: String,
     /// Optional recipient display name.
+    #[sea_orm(column_type = "String(StringLen::N(255))")]
     pub to_name: Option<String>,
     /// Stored template payload JSON.
+    #[sea_orm(column_type = "Text")]
     pub payload_json: StoredMailPayload,
     /// Dispatch status.
+    #[sea_orm(column_type = "String(StringLen::N(16))")]
     pub status: MailOutboxStatus,
     /// Delivery attempt count.
+    #[sea_orm(default_value = 0)]
     pub attempt_count: i32,
     /// Next delivery attempt timestamp.
     pub next_attempt_at: DateTimeUtc,
@@ -257,6 +57,7 @@ pub struct Model {
     /// Sent timestamp.
     pub sent_at: Option<DateTimeUtc>,
     /// Last delivery error.
+    #[sea_orm(column_type = "Text")]
     pub last_error: Option<String>,
     /// Row creation timestamp.
     pub created_at: DateTimeUtc,
@@ -697,18 +498,14 @@ fn validate_max_len(name: &str, value: &str, max_len: usize) -> crate::Result<()
 #[cfg(test)]
 mod tests {
     use chrono::{Duration as ChronoDuration, TimeZone, Utc};
-    use sea_orm::sea_query::{MysqlQueryBuilder, PostgresQueryBuilder, SqliteQueryBuilder};
-    use sea_orm::{ConnectionTrait, Database, DatabaseBackend, EntityTrait};
+
+    use sea_orm::{Database, EntityTrait};
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     };
 
-    use super::{
-        Entity, MailOutboxCreate, MailOutboxDbStore, create_mail_outbox_due_index,
-        create_mail_outbox_processing_index, create_mail_outbox_sent_at_index,
-        create_mail_outbox_table,
-    };
+    use super::{Entity, MailOutboxCreate, MailOutboxDbStore};
     use crate::DbError;
     use aster_forge_mail::{
         DEFAULT_ERROR_MAX_LEN, MailOutboxDispatchConfig, MailOutboxDispatchContext,
@@ -719,30 +516,8 @@ mod tests {
         let db = Database::connect("sqlite::memory:")
             .await
             .expect("sqlite memory database should connect");
-        let backend = db.get_database_backend();
-        db.execute(&create_mail_outbox_table(backend))
-            .await
-            .expect("mail outbox table builder should execute");
-        db.execute(&create_mail_outbox_due_index())
-            .await
-            .expect("mail outbox due index builder should execute");
-        db.execute(&create_mail_outbox_processing_index())
-            .await
-            .expect("mail outbox processing index builder should execute");
-        db.execute(&create_mail_outbox_sent_at_index())
-            .await
-            .expect("mail outbox sent index builder should execute");
+        crate::schema::create_test_table(&db, Entity, &[]).await;
         MailOutboxDbStore::new(db)
-    }
-
-    fn create_table_sql(backend: DatabaseBackend) -> String {
-        let table = create_mail_outbox_table(backend);
-        match backend {
-            DatabaseBackend::MySql => table.to_string(MysqlQueryBuilder),
-            DatabaseBackend::Postgres => table.to_string(PostgresQueryBuilder),
-            DatabaseBackend::Sqlite => table.to_string(SqliteQueryBuilder),
-            _ => unreachable!("unsupported backend in mail outbox table test"),
-        }
     }
 
     fn create_request(now: chrono::DateTime<Utc>) -> MailOutboxCreate {
@@ -757,21 +532,9 @@ mod tests {
     }
 
     #[test]
-    fn create_mail_outbox_table_uses_stable_shape() {
-        let sqlite_sql = create_table_sql(DatabaseBackend::Sqlite);
-        assert!(sqlite_sql.contains("CREATE TABLE IF NOT EXISTS \"mail_outbox\""));
-        assert!(sqlite_sql.contains("\"template_code\" varchar(64) NOT NULL"));
-        assert!(sqlite_sql.contains("\"status\" varchar(16) NOT NULL"));
-        assert!(sqlite_sql.contains("\"next_attempt_at\" timestamp_with_timezone_text NOT NULL"));
-        let due_index = create_mail_outbox_due_index().to_string(SqliteQueryBuilder);
-        assert!(due_index.contains("idx_mail_outbox_due"));
-        assert!(due_index.contains("\"status\", \"next_attempt_at\", \"created_at\""));
-
-        let mysql_sql = create_table_sql(DatabaseBackend::MySql);
-        assert!(mysql_sql.contains("`next_attempt_at` datetime(6) NOT NULL"));
-
-        let postgres_sql = create_table_sql(DatabaseBackend::Postgres);
-        assert!(postgres_sql.contains("\"next_attempt_at\" timestamp with time zone NOT NULL"));
+    fn the_entity_uses_the_schema_names() {
+        use crate::schema::mail_outbox as names;
+        crate::schema::assert_entity_names(Entity, names::TABLE, names::COLUMNS);
     }
 
     #[tokio::test]

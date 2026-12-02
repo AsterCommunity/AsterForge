@@ -17,7 +17,11 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Change Constraints
 
 - Keep features split by shared table or runtime capability. The default build must not implicitly create infrastructure tables.
-- Schema constants, builders, entities, and store predicates must remain aligned. Treat field-width and index-name changes as compatibility changes.
+- Schema constants, builders, entities, and store predicates must remain aligned. Treat field-width and index-name changes as compatibility changes. Forge-owned tables are `aster_forge_*` (indexes `idx_aster_forge_*`, every identifier within 63 bytes).
+- This crate has no DDL and knows no migration names. Every table, column and index name is a constant in `schema` (`schema::<table>::*`, plus `COLUMNS`), the single source the migration entries in `aster_forge_db_migration` use. Entities keep their literal names; each table's unit test pins the entity's table and columns to `schema`.
+- A schema change is an entity change here plus a new migration entry in `aster_forge_db_migration`, in the same PR. The `forge_schema` test checks that a fresh database migrated by every entry equals the entities, so an entity change without migration DDL (or the reverse) fails; it cannot tell a new entry from an edit of a shipped one. Shipped entries never change: that is a review rule until a schema snapshot gate exists (#169).
+- Runtime-only consumers depend on this crate alone: no table feature may pull in `aster_forge_db_migration` or `sea-orm-migration` (`scripts/ci/check-db-runtime-isolation.py`). Store schema checks report missing tables and columns by name (`SchemaGap`), never a migration entry.
+- The pre-prefix shapes live frozen in `aster_forge_db_migration::legacy`, never here.
 - Claim, renew, complete, lease takeover, and mail try-claim writes need owner, token, or timestamp fences. Never create a race with a read-then-write sequence.
 - Retry only errors backed by driver evidence and safe replay semantics. Do not blindly replay non-idempotent writes or work that already produced external side effects.
 - Transaction diagnostics capture the real caller before entering async execution, preserve operation ancestry, and report phase/outcome/timing without raw callback errors or SQL. A dropped future has unknown durable outcome; observability must not alter transaction or retry control flow.

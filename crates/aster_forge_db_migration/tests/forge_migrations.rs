@@ -1,105 +1,86 @@
-//! `forge_migrations()` against every backend: fresh databases, the original
-//! `runtime_leases` shape with rows, repeated runs, down/up, a product
-//! Migrator that created the table under its own name, and the lease store's
-//! startup schema check. `SQLite` always runs; `PostgreSQL` and `MySQL` use
-//! test containers (`MySQL` runs in CI).
+//! [`ForgeMigrator`] and [`run_product_migrations`] on every backend: Forge first in its own
+//! history, the product after it under one lock, the history classification (empty, current,
+//! unknown), a rerun, the startup check, concurrent starters, and a `PostgreSQL` schema other
+//! than `public`. `SQLite` always runs; `PostgreSQL` and `MySQL` use the shared test services
+//! (`MySQL` runs in CI).
 
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+mod common;
 
-use aster_forge_db::runtime_lease::{
-    FORGE_RUNTIME_LEASE_GENERATION_MIGRATION, FORGE_RUNTIME_LEASES_MIGRATION, RuntimeLeaseDbStore,
-    RuntimeLeaseStoreError, create_runtime_leases_table,
-};
+use aster_forge_db::RuntimeLeaseDbStore;
 use aster_forge_db_migration::{
-    ForgeMigrationsError, MigrationLockOptions, forge_migrations, run_product_migrations,
-    verify_forge_migrations_applied,
+    FORGE_MIGRATION_TABLE, ForgeHistory, ForgeMigrationsError, ForgeMigrator, MigrationLockOptions,
+    inspect_forge_history, run_product_migrations, verify_forge_migrations_applied,
 };
 use aster_forge_runtime::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseStore};
-use aster_forge_test::mysql::MysqlTestContainer;
-use aster_forge_test::postgres::PostgresTestContainer;
-use aster_forge_test::suite::TestContainerSuite;
 use chrono::Utc;
+use common::TestDatabase;
 use sea_orm_migration::async_trait::async_trait;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{
     ConnectOptions, ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement,
 };
 
-const LEASE: &str = "forge.migration.test";
+/// A product with one migration that relies on the Forge tables existing.
+struct Product;
 
-/// A product that only registers Forge's list.
-struct ForgeOnly;
+struct ProductTable;
 
-impl MigratorTrait for ForgeOnly {
-    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        forge_migrations()
-    }
-}
-
-/// A product that created `runtime_leases` under its own migration name
-/// (like `AsterYggdrasil`'s `m20260626_000001_runtime_leases`), then appends
-/// Forge's list.
-struct DownstreamProduct;
-
-struct ProductRuntimeLeases;
-
-impl MigrationName for ProductRuntimeLeases {
+impl MigrationName for ProductTable {
     fn name(&self) -> &'static str {
-        "m20260626_000001_runtime_leases"
+        "m20261202_000001_product_table"
     }
 }
 
 #[async_trait]
-impl MigrationTrait for ProductRuntimeLeases {
+impl MigrationTrait for ProductTable {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        // Forge runs first: its tables are already there.
+        if !manager.has_table("aster_forge_runtime_leases").await? {
+            return Err(DbErr::Migration("the Forge tables are missing".to_owned()));
+        }
         manager
-            .create_table(create_runtime_leases_table(manager.get_database_backend()))
+            .create_table(
+                Table::create()
+                    .table(Alias::new("product_items"))
+                    .if_not_exists()
+                    .col(
+                        ColumnDef::new(Alias::new("id"))
+                            .big_integer()
+                            .not_null()
+                            .primary_key(),
+                    )
+                    .to_owned(),
+            )
             .await
     }
-
-    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .drop_table(aster_forge_db::drop_runtime_leases_table())
-            .await
-    }
 }
 
-impl MigratorTrait for DownstreamProduct {
+impl MigratorTrait for Product {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        let mut migrations: Vec<Box<dyn MigrationTrait>> = vec![Box::new(ProductRuntimeLeases)];
-        migrations.extend(forge_migrations());
-        migrations
+        vec![Box::new(ProductTable)]
     }
 }
 
-/// A product that forgot to append Forge's list.
-struct ForgetsForge;
-
-impl MigratorTrait for ForgetsForge {
-    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(ProductRuntimeLeases)]
-    }
+fn lock() -> MigrationLockOptions {
+    MigrationLockOptions::new("aster-forge-db-migration-test")
 }
 
-/// Names of `forge_migrations()` as the history lists them (sorted). With the
-/// table features enabled the list also carries the table groups.
-fn forge_history() -> Vec<String> {
-    let mut names: Vec<String> = forge_migrations()
+fn forge_names() -> Vec<String> {
+    ForgeMigrator::migrations()
         .iter()
         .map(|migration| migration.name().to_owned())
-        .collect();
-    names.sort();
-    names
+        .collect()
 }
 
 async fn reset(db: &DatabaseConnection) {
     for table in [
-        "runtime_leases",
-        "scheduled_tasks",
-        "mail_outbox",
-        "audit_logs",
-        "system_config",
+        "product_items",
+        "aster_forge_runtime_leases",
+        "aster_forge_scheduled_tasks",
+        "aster_forge_mail_outbox",
+        "aster_forge_audit_logs",
+        "aster_forge_system_config",
+        FORGE_MIGRATION_TABLE,
         "seaql_migrations",
     ] {
         db.execute_unprepared(&format!("DROP TABLE IF EXISTS {table}"))
@@ -108,39 +89,26 @@ async fn reset(db: &DatabaseConnection) {
     }
 }
 
-async fn scalar(db: &DatabaseConnection, sql: &str) -> i64 {
-    db.query_one_raw(Statement::from_string(db.get_database_backend(), sql))
+async fn history(db: &DatabaseConnection, table: &str) -> Vec<String> {
+    let mut names: Vec<String> = db
+        .query_all_raw(Statement::from_string(
+            db.get_database_backend(),
+            format!("SELECT version FROM {table}"),
+        ))
         .await
-        .expect("scalar query")
-        .expect("scalar row")
-        .try_get_by_index::<i64>(0)
-        .expect("scalar value")
-}
-
-async fn has_generation(db: &DatabaseConnection) -> bool {
-    SchemaManager::new(db)
-        .has_column("runtime_leases", "generation")
-        .await
-        .expect("column check")
-}
-
-async fn applied(db: &DatabaseConnection) -> Vec<String> {
-    db.query_all_raw(Statement::from_string(
-        db.get_database_backend(),
-        "SELECT version FROM seaql_migrations ORDER BY version",
-    ))
-    .await
-    .expect("migration history")
-    .iter()
-    .map(|row| row.try_get_by_index::<String>(0).expect("version"))
-    .collect()
+        .expect("history")
+        .iter()
+        .map(|row| row.try_get_by_index::<String>(0).expect("version"))
+        .collect();
+    names.sort();
+    names
 }
 
 async fn acquire(db: &DatabaseConnection, owner: &str) -> RuntimeLeaseAcquire {
     let now = Utc::now();
     RuntimeLeaseDbStore::new(db.clone())
         .try_acquire(RuntimeLeaseClaim {
-            lease_id: LEASE,
+            lease_id: "forge.migration.test",
             owner_id: owner,
             now,
             expires_at: now + chrono::Duration::seconds(30),
@@ -149,242 +117,145 @@ async fn acquire(db: &DatabaseConnection, owner: &str) -> RuntimeLeaseAcquire {
         .expect("acquire")
 }
 
-async fn insert_old_rows(db: &DatabaseConnection) {
-    // Expired rows written by an old binary, before the generation column, in
-    // the timestamp format each backend's column stores.
-    let at = match db.get_database_backend() {
-        DatabaseBackend::Sqlite => "2000-01-01T00:00:00+00:00",
-        DatabaseBackend::Postgres => "2000-01-01 00:00:00+00",
-        _ => "2000-01-01 00:00:00",
-    };
-    for (lease, owner) in [(LEASE, "old-node"), ("forge.other", "old-node")] {
-        db.execute_unprepared(&format!(
-            "INSERT INTO runtime_leases (lease_id, owner_id, expires_at, last_renewed_at, \
-             created_at, updated_at) VALUES ('{lease}', '{owner}', '{at}', '{at}', '{at}', '{at}')"
-        ))
-        .await
-        .expect("old row");
-    }
-}
-
-/// Fresh database: the list creates the complete table and the store works.
+/// Empty history: everything runs, Forge first; then current with nothing pending.
 async fn fresh_database(db: &DatabaseConnection) {
     reset(db).await;
-    let check = RuntimeLeaseDbStore::new(db.clone()).verify_schema().await;
-    assert!(
-        matches!(
-            check,
-            Err(RuntimeLeaseStoreError::SchemaOutdated {
-                migration: FORGE_RUNTIME_LEASES_MIGRATION,
-                ..
-            })
-        ),
-        "{check:?}"
-    );
-    ForgeOnly::up(db, None).await.expect("forge migrations");
-    assert!(has_generation(db).await);
-    assert_eq!(applied(db).await, forge_history());
-    RuntimeLeaseDbStore::new(db.clone())
-        .verify_schema()
-        .await
-        .expect("schema check passes");
     assert_eq!(
-        acquire(db, "node-a").await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        inspect_forge_history(db).await.expect("inspect"),
+        ForgeHistory::Empty
     );
-}
-
-/// The original shape with rows: the store refuses it, the migration keeps
-/// the rows at generation 0 and the next acquisition moves to 1.
-async fn old_shape_with_rows(db: &DatabaseConnection) {
-    reset(db).await;
-    db.execute(&create_runtime_leases_table(db.get_database_backend()))
+    let error = verify_forge_migrations_applied(db)
         .await
-        .expect("old shape");
-    insert_old_rows(db).await;
-    let check = RuntimeLeaseDbStore::new(db.clone()).verify_schema().await;
-    assert!(
-        matches!(
-            check,
-            Err(RuntimeLeaseStoreError::SchemaOutdated {
-                missing: "column `runtime_leases.generation`",
-                migration: FORGE_RUNTIME_LEASE_GENERATION_MIGRATION,
-            })
-        ),
-        "{check:?}"
-    );
-
-    ForgeOnly::up(db, None).await.expect("forge migrations");
-    assert_eq!(
-        scalar(
-            db,
-            "SELECT COUNT(*) FROM runtime_leases WHERE generation = 0"
-        )
-        .await,
-        2,
-        "existing rows keep their data at generation 0"
-    );
-    assert_eq!(
-        acquire(db, "node-a").await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
-    );
-}
-
-/// Running every migration again, directly and through the Migrator, changes nothing.
-async fn idempotent(db: &DatabaseConnection) {
-    reset(db).await;
-    ForgeOnly::up(db, None).await.expect("first run");
-    acquire(db, "node-a").await;
-    let manager = SchemaManager::new(db);
-    for _ in 0..2 {
-        for migration in forge_migrations() {
-            migration.up(&manager).await.expect("re-run is a no-op");
-        }
-    }
-    ForgeOnly::up(db, None).await.expect("nothing pending");
-    assert_eq!(applied(db).await, forge_history());
-    assert_eq!(
-        scalar(db, "SELECT generation FROM runtime_leases").await,
-        1,
-        "re-running does not touch rows"
-    );
-}
-
-/// Down drops the column and keeps the table and rows; up restores the column.
-async fn down_then_up(db: &DatabaseConnection) {
-    reset(db).await;
-    ForgeOnly::up(db, None).await.expect("up");
-    acquire(db, "node-a").await;
-    ForgeOnly::down(db, None).await.expect("down");
-    assert_eq!(applied(db).await, Vec::<String>::new());
-    assert!(!has_generation(db).await);
-    assert_eq!(
-        scalar(db, "SELECT COUNT(*) FROM runtime_leases").await,
-        1,
-        "the table may belong to a product migration and stays"
-    );
-    // Down is idempotent too.
-    let manager = SchemaManager::new(db);
-    for migration in forge_migrations().iter().rev() {
-        migration.down(&manager).await.expect("repeat down");
-    }
-    ForgeOnly::up(db, None).await.expect("up again");
-    assert!(has_generation(db).await);
-    assert_eq!(scalar(db, "SELECT generation FROM runtime_leases").await, 0);
-}
-
-/// A product Migrator that created the table under its own name, with rows,
-/// then appends `forge_migrations()`.
-async fn downstream_product(db: &DatabaseConnection) {
-    reset(db).await;
-    DownstreamProduct::up(db, Some(1))
-        .await
-        .expect("product migration");
-    insert_old_rows(db).await;
-    DownstreamProduct::up(db, None)
-        .await
-        .expect("forge list appended");
-    let mut history = forge_history();
-    history.push("m20260626_000001_runtime_leases".to_owned());
-    history.sort();
-    assert_eq!(applied(db).await, history);
-    assert_eq!(
-        scalar(
-            db,
-            "SELECT COUNT(*) FROM runtime_leases WHERE generation = 0"
-        )
-        .await,
-        2
-    );
-    assert_eq!(
-        acquire(db, "node-a").await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
-    );
-    // A fresh database of the same product runs both creators; the Forge one is a no-op.
-    reset(db).await;
-    DownstreamProduct::up(db, None)
-        .await
-        .expect("fresh product");
-    assert!(has_generation(db).await);
-}
-
-/// The one startup call: migrates under the lock and verifies, and a
-/// Migrator without the Forge list fails with the unregistered names.
-async fn product_startup(db: &DatabaseConnection) {
-    reset(db).await;
-    let lock = MigrationLockOptions::new("aster-forge-db-migration-test");
-    run_product_migrations::<DownstreamProduct>(db, &lock)
-        .await
-        .expect("migrate and verify");
-    run_product_migrations::<DownstreamProduct>(db, &lock)
-        .await
-        .expect("second start is a no-op");
-    reset(db).await;
-    let error = run_product_migrations::<ForgetsForge>(db, &lock)
-        .await
-        .expect_err("Forge list not appended");
+        .expect_err("nothing applied yet");
     let ForgeMigrationsError::Pending(pending) = error else {
         panic!("unexpected error: {error}");
     };
-    let mut not_registered = pending.not_registered;
-    not_registered.sort();
-    assert_eq!(not_registered, forge_history());
-    assert_eq!(pending.not_applied, Vec::<String>::new());
+    assert_eq!(pending.not_applied, forge_names());
+    run_product_migrations::<Product>(db, &lock())
+        .await
+        .expect("migrate");
+    let mut expected = forge_names();
+    expected.sort();
+    assert_eq!(history(db, FORGE_MIGRATION_TABLE).await, expected);
+    assert_eq!(
+        history(db, "seaql_migrations").await,
+        vec!["m20261202_000001_product_table".to_owned()]
+    );
+    assert_eq!(
+        inspect_forge_history(db).await.expect("inspect"),
+        ForgeHistory::Current {
+            pending: Vec::new()
+        }
+    );
+    assert_eq!(
+        acquire(db, "node-a").await,
+        RuntimeLeaseAcquire::Acquired { generation: 1 },
+        "the lease table has its final shape"
+    );
+    run_product_migrations::<Product>(db, &lock())
+        .await
+        .expect("a rerun is a no-op");
+    assert_eq!(history(db, FORGE_MIGRATION_TABLE).await, expected);
 }
 
-async fn run_all(db: &DatabaseConnection) {
+/// A history with an entry this release does not know: refused before anything runs, with the
+/// recovery advice. Every Forge entry is still pending, so a check moved after
+/// `ForgeMigrator::up` would show up as created Forge tables or new history rows.
+async fn unknown_history(db: &DatabaseConnection) {
+    reset(db).await;
+    db.execute_unprepared(&format!(
+        "CREATE TABLE {FORGE_MIGRATION_TABLE} (version VARCHAR(255) NOT NULL PRIMARY KEY, \
+         applied_at BIGINT NOT NULL)"
+    ))
+    .await
+    .expect("history table only");
+    db.execute_unprepared(&format!(
+        "INSERT INTO {FORGE_MIGRATION_TABLE} (version, applied_at) \
+         VALUES ('m20991231_000999_from_the_future', 0)"
+    ))
+    .await
+    .expect("future entry");
+    let error = run_product_migrations::<Product>(db, &lock())
+        .await
+        .expect_err("unknown history");
+    let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
+        panic!("unexpected error: {error}");
+    };
+    assert_eq!(unknown.unknown, ["m20991231_000999_from_the_future"]);
+    let message = error.to_string();
+    assert!(message.contains("restore a backup"), "{message}");
+    assert!(message.contains("supported release line"), "{message}");
+    for table in ["product_items", "aster_forge_runtime_leases"] {
+        assert!(
+            !SchemaManager::new(db)
+                .has_table(table)
+                .await
+                .expect("table check"),
+            "nothing ran: {table}"
+        );
+    }
+    assert_eq!(
+        history(db, FORGE_MIGRATION_TABLE).await,
+        ["m20991231_000999_from_the_future"],
+        "no Forge entry was recorded"
+    );
+    assert!(matches!(
+        verify_forge_migrations_applied(db).await,
+        Err(ForgeMigrationsError::UnknownHistory(_))
+    ));
+}
+
+/// Two instances start at once: they serialize on the lock and both succeed.
+async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnection) {
+    reset(first).await;
+    let lock = lock();
+    let (one, two) = tokio::join!(
+        run_product_migrations::<Product>(first, &lock),
+        run_product_migrations::<Product>(second, &lock),
+    );
+    one.expect("first starter");
+    two.expect("second starter");
+    let mut expected = forge_names();
+    expected.sort();
+    assert_eq!(history(first, FORGE_MIGRATION_TABLE).await, expected);
+    assert_eq!(history(first, "seaql_migrations").await.len(), 1);
+}
+
+async fn run_all(db: &DatabaseConnection, second: &DatabaseConnection) {
     fresh_database(db).await;
-    old_shape_with_rows(db).await;
-    idempotent(db).await;
-    down_then_up(db).await;
-    downstream_product(db).await;
-    product_startup(db).await;
+    unknown_history(db).await;
+    concurrent_starts(db, second).await;
+    reset(db).await;
 }
 
 #[tokio::test]
-async fn sqlite_forge_migrations() {
-    let mut options = ConnectOptions::new("sqlite::memory:");
-    options.max_connections(1);
-    let db = Database::connect(options).await.expect("sqlite");
-    run_all(&db).await;
-}
-
-fn test_suite() -> &'static TestContainerSuite {
-    static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
-    SUITE.get_or_init(|| TestContainerSuite::new("aster-forge-db-migration-forge"))
-}
-
-fn unique_name(prefix: &str) -> String {
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    format!(
-        "{prefix}_{}_{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    )
+async fn sqlite_forge_migrator() {
+    let directory = aster_forge_test::temp::TestTempDir::new("forge-migrator");
+    let options = common::sqlite_options(&directory, "forge.db");
+    let db = Database::connect(options.clone()).await.expect("sqlite");
+    let second = Database::connect(options).await.expect("sqlite");
+    run_all(&db, &second).await;
+    second.close().await.expect("close");
+    db.close().await.expect("close");
 }
 
 #[tokio::test]
-async fn postgres_forge_migrations() {
-    let container = PostgresTestContainer::start(test_suite()).await;
-    let database = container
-        .create_database(&unique_name("forge_migrations"))
-        .await;
-    let db = Database::connect(database.url()).await.expect("postgres");
-    run_all(&db).await;
+async fn postgres_forge_migrator() {
+    let database = TestDatabase::postgres("forge_migrator").await;
+    let db = database.connect().await;
+    let second = database.connect().await;
+    run_all(&db, &second).await;
+    second.close().await.expect("close");
     db.close().await.expect("close");
     database.cleanup().await;
 }
 
-/// A connection whose `search_path` names another schema: the locked runner and the
-/// verification both use it, so the migrations land in that schema and only that schema
-/// verifies.
+/// A connection whose `search_path` names another schema: both histories and every table land
+/// in that schema, and only that schema verifies.
 #[tokio::test]
 async fn postgres_runs_and_verifies_in_the_configured_schema() {
-    let container = PostgresTestContainer::start(test_suite()).await;
-    let database = container
-        .create_database(&unique_name("forge_schema"))
-        .await;
-    let public = Database::connect(database.url()).await.expect("postgres");
+    let database = TestDatabase::postgres("forge_schema_path").await;
+    let public = database.connect().await;
     public
         .execute_unprepared("CREATE SCHEMA app")
         .await
@@ -394,8 +265,7 @@ async fn postgres_runs_and_verifies_in_the_configured_schema() {
     let app = Database::connect(options)
         .await
         .expect("postgres app schema");
-    let lock = MigrationLockOptions::new("aster-forge-db-migration-schema-test");
-    run_product_migrations::<ForgeOnly>(&app, &lock)
+    run_product_migrations::<Product>(&app, &lock())
         .await
         .expect("migrate and verify in schema app");
     let located = |relation: &'static str| {
@@ -413,11 +283,12 @@ async fn postgres_runs_and_verifies_in_the_configured_schema() {
                 .expect("bool")
         }
     };
-    assert!(located("app.runtime_leases").await);
+    assert!(located("app.aster_forge_runtime_leases").await);
+    assert!(located("app.aster_forge_migrations").await);
     assert!(located("app.seaql_migrations").await);
-    assert!(!located("public.runtime_leases").await);
-    assert!(!located("public.seaql_migrations").await);
-    let error = verify_forge_migrations_applied::<ForgeOnly, _>(&public)
+    assert!(!located("public.aster_forge_runtime_leases").await);
+    assert!(!located("public.aster_forge_migrations").await);
+    let error = verify_forge_migrations_applied(&public)
         .await
         .expect_err("nothing is applied in public");
     assert!(matches!(error, ForgeMigrationsError::Pending(_)), "{error}");
@@ -427,26 +298,12 @@ async fn postgres_runs_and_verifies_in_the_configured_schema() {
 }
 
 #[tokio::test]
-async fn mysql_forge_migrations() {
-    let container = MysqlTestContainer::start(test_suite()).await;
-    // Process-scoped resource with a unique name: a failed run leaves nothing a
-    // rerun collides with, and the container reaps it.
-    let name = unique_name("forge_migrations");
-    container.remember_resource(&name);
-    let root = Database::connect(container.root_url())
-        .await
-        .expect("mysql root");
-    root.execute_unprepared(&format!("CREATE DATABASE `{name}`"))
-        .await
-        .expect("create database");
-    let db = Database::connect(container.database_url(&name))
-        .await
-        .expect("mysql");
-    run_all(&db).await;
+async fn mysql_forge_migrator() {
+    let database = TestDatabase::mysql("forge_migrator").await;
+    let db = database.connect().await;
+    let second = database.connect().await;
+    run_all(&db, &second).await;
+    second.close().await.expect("close");
     db.close().await.expect("close");
-    root.execute_unprepared(&format!("DROP DATABASE IF EXISTS `{name}`"))
-        .await
-        .expect("drop database");
-    root.close().await.expect("close root");
-    container.forget_resource(&name);
+    database.cleanup().await;
 }

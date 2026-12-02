@@ -1,0 +1,201 @@
+//! Frozen legacy `system_config` schema builders (see the [`super`] module docs).
+
+use sea_orm_migration::sea_orm::DatabaseBackend;
+use sea_orm_migration::sea_orm::sea_query::{
+    Alias, ColumnDef, Index, IndexCreateStatement, Table, TableCreateStatement, TableDropStatement,
+};
+
+/// Shared system configuration table name.
+pub const SYSTEM_CONFIG_TABLE: &str = "system_config";
+/// Stable row id column.
+pub const SYSTEM_CONFIG_ID_COLUMN: &str = "id";
+/// Stable configuration key column.
+pub const SYSTEM_CONFIG_KEY_COLUMN: &str = "key";
+/// Storage value column.
+pub const SYSTEM_CONFIG_VALUE_COLUMN: &str = "value";
+/// Storage value type column.
+pub const SYSTEM_CONFIG_VALUE_TYPE_COLUMN: &str = "value_type";
+/// Restart-required marker column.
+pub const SYSTEM_CONFIG_REQUIRES_RESTART_COLUMN: &str = "requires_restart";
+/// Sensitive-value marker column.
+pub const SYSTEM_CONFIG_IS_SENSITIVE_COLUMN: &str = "is_sensitive";
+/// System/custom source column.
+pub const SYSTEM_CONFIG_SOURCE_COLUMN: &str = "source";
+/// Consumer visibility column.
+pub const SYSTEM_CONFIG_VISIBILITY_COLUMN: &str = "visibility";
+/// Optional product namespace column.
+pub const SYSTEM_CONFIG_NAMESPACE_COLUMN: &str = "namespace";
+/// Product category column.
+pub const SYSTEM_CONFIG_CATEGORY_COLUMN: &str = "category";
+/// Product description column.
+pub const SYSTEM_CONFIG_DESCRIPTION_COLUMN: &str = "description";
+/// Last update timestamp column.
+pub const SYSTEM_CONFIG_UPDATED_AT_COLUMN: &str = "updated_at";
+/// Optional actor user id column.
+pub const SYSTEM_CONFIG_UPDATED_BY_COLUMN: &str = "updated_by";
+/// Unique index name for configuration keys.
+pub const SYSTEM_CONFIG_KEY_UNIQUE_INDEX: &str = "idx_system_config_key_unique";
+
+/// Builds the shared `system_config` table creation statement.
+#[must_use]
+pub fn create_system_config_table(backend: DatabaseBackend) -> TableCreateStatement {
+    Table::create()
+        .table(system_config_table())
+        .if_not_exists()
+        .col(
+            ColumnDef::new(system_config_id())
+                .big_integer()
+                .not_null()
+                .auto_increment()
+                .primary_key(),
+        )
+        .col(
+            ColumnDef::new(system_config_key())
+                .string_len(128)
+                .not_null(),
+        )
+        .col(ColumnDef::new(system_config_value()).text().not_null())
+        .col(
+            ColumnDef::new(system_config_value_type())
+                .string_len(32)
+                .not_null()
+                .default("string"),
+        )
+        .col(
+            ColumnDef::new(system_config_requires_restart())
+                .boolean()
+                .not_null()
+                .default(false),
+        )
+        .col(
+            ColumnDef::new(system_config_is_sensitive())
+                .boolean()
+                .not_null()
+                .default(false),
+        )
+        .col(
+            ColumnDef::new(system_config_source())
+                .string_len(16)
+                .not_null()
+                .default("system"),
+        )
+        .col(
+            ColumnDef::new(system_config_visibility())
+                .string_len(16)
+                .not_null()
+                .default("private"),
+        )
+        .col(
+            ColumnDef::new(system_config_namespace())
+                .string_len(64)
+                .not_null()
+                .default(""),
+        )
+        .col(
+            ColumnDef::new(system_config_category())
+                .string_len(64)
+                .not_null(),
+        )
+        .col(
+            ColumnDef::new(system_config_description())
+                .string_len(512)
+                .not_null(),
+        )
+        .col(utc_datetime_column(backend, system_config_updated_at()).not_null())
+        .col(
+            ColumnDef::new(system_config_updated_by())
+                .big_integer()
+                .null(),
+        )
+        .to_owned()
+}
+
+/// Builds the shared `system_config` table drop statement.
+#[must_use]
+pub fn drop_system_config_table() -> TableDropStatement {
+    Table::drop()
+        .table(system_config_table())
+        .if_exists()
+        .to_owned()
+}
+
+/// Builds the unique index for stable configuration keys.
+#[must_use]
+pub fn create_system_config_key_unique_index() -> IndexCreateStatement {
+    Index::create()
+        .name(SYSTEM_CONFIG_KEY_UNIQUE_INDEX)
+        .table(system_config_table())
+        .col(system_config_key())
+        .unique()
+        .if_not_exists()
+        .to_owned()
+}
+
+fn system_config_table() -> Alias {
+    Alias::new(SYSTEM_CONFIG_TABLE)
+}
+
+fn system_config_id() -> Alias {
+    Alias::new(SYSTEM_CONFIG_ID_COLUMN)
+}
+
+fn system_config_key() -> Alias {
+    Alias::new(SYSTEM_CONFIG_KEY_COLUMN)
+}
+
+fn system_config_value() -> Alias {
+    Alias::new(SYSTEM_CONFIG_VALUE_COLUMN)
+}
+
+fn system_config_value_type() -> Alias {
+    Alias::new(SYSTEM_CONFIG_VALUE_TYPE_COLUMN)
+}
+
+fn system_config_requires_restart() -> Alias {
+    Alias::new(SYSTEM_CONFIG_REQUIRES_RESTART_COLUMN)
+}
+
+fn system_config_is_sensitive() -> Alias {
+    Alias::new(SYSTEM_CONFIG_IS_SENSITIVE_COLUMN)
+}
+
+fn system_config_source() -> Alias {
+    Alias::new(SYSTEM_CONFIG_SOURCE_COLUMN)
+}
+
+fn system_config_visibility() -> Alias {
+    Alias::new(SYSTEM_CONFIG_VISIBILITY_COLUMN)
+}
+
+fn system_config_namespace() -> Alias {
+    Alias::new(SYSTEM_CONFIG_NAMESPACE_COLUMN)
+}
+
+fn system_config_category() -> Alias {
+    Alias::new(SYSTEM_CONFIG_CATEGORY_COLUMN)
+}
+
+fn system_config_description() -> Alias {
+    Alias::new(SYSTEM_CONFIG_DESCRIPTION_COLUMN)
+}
+
+fn system_config_updated_at() -> Alias {
+    Alias::new(SYSTEM_CONFIG_UPDATED_AT_COLUMN)
+}
+
+fn system_config_updated_by() -> Alias {
+    Alias::new(SYSTEM_CONFIG_UPDATED_BY_COLUMN)
+}
+
+fn utc_datetime_column(backend: DatabaseBackend, column: Alias) -> ColumnDef {
+    let mut definition = ColumnDef::new(column);
+    match backend {
+        DatabaseBackend::MySql => {
+            definition.custom(Alias::new("datetime(6)"));
+        }
+        _ => {
+            definition.timestamp_with_time_zone();
+        }
+    }
+    definition
+}
