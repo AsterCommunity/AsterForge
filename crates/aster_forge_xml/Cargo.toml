@@ -12,6 +12,10 @@ keywords = ["xml", "parser", "parsing", "bounded"]
 categories = ["parsing", "encoding"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L0"
+same-layer-deps = ["aster_forge_utils"]
+
 [dependencies]
 aster_forge_utils = { workspace = true }
 quick-xml = { workspace = true }

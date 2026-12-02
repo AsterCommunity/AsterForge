@@ -12,6 +12,10 @@ keywords = ["metrics", "telemetry", "prometheus", "observability"]
 categories = ["development-tools"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L1"
+same-layer-deps = ["aster_forge_config", "aster_forge_runtime"]
+
 [package.metadata.docs.rs]
 # Default rustls (AWS-LC) backend; `rustls-ring` and the native-tls features are alternatives.
 features = ["allocator-metrics", "backend-prometheus", "basic-auth", "otlp", "runtime-health"]

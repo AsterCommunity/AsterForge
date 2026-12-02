@@ -12,6 +12,10 @@ keywords = ["windows", "cloud-files", "files", "filesystem"]
 categories = ["filesystem", "os"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L1"
+same-layer-deps = []
+
 [package.metadata.docs.rs]
 # The Cloud Files bindings only exist on Windows.
 default-target = "x86_64-pc-windows-msvc"

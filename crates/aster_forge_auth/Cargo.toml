@@ -12,6 +12,10 @@ keywords = ["authentication", "session", "password", "login"]
 categories = ["authentication"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L2"
+same-layer-deps = []
+
 [package.metadata.docs.rs]
 # JWT backends are mutually exclusive; document the default AWS-LC backend.
 no-default-features = true

@@ -101,6 +101,8 @@ jobs:
         run: perl scripts/check-lint-attributes.pl
       - name: Default TLS policy
         run: python3 scripts/check-native-tls.py
+      - name: Crate layer policy (RFC 0001)
+        run: python3 scripts/ci/check-crate-layers.py
 
   affected-crates:
     name: ${{ matrix.package }}

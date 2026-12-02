@@ -12,6 +12,10 @@ keywords = ["config", "macros", "derive", "validation"]
 categories = ["development-tools", "config"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L1"
+same-layer-deps = []
+
 [lib]
 proc-macro = true
 

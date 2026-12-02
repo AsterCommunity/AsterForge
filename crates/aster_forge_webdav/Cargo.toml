@@ -12,6 +12,10 @@ keywords = ["webdav", "http", "protocol", "dav"]
 categories = ["network-programming", "web-programming"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L2"
+same-layer-deps = []
+
 [package.metadata.docs.rs]
 all-features = true
 

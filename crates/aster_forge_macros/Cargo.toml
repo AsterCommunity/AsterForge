@@ -12,6 +12,10 @@ keywords = ["macros", "enums", "string", "protocol"]
 categories = ["development-tools", "rust-patterns"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L0"
+same-layer-deps = []
+
 [dev-dependencies]
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

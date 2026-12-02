@@ -12,6 +12,10 @@ keywords = ["cache", "caching", "redis", "memory"]
 categories = ["caching", "asynchronous"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L1"
+same-layer-deps = ["aster_forge_config", "aster_forge_runtime"]
+
 [package.metadata.docs.rs]
 # rustls Redis transport; `redis-native-tls` is the alternative backend.
 features = ["bloom", "redis", "runtime-component"]

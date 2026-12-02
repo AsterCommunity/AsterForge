@@ -12,6 +12,10 @@ keywords = ["cloud-files", "storage", "files", "contracts"]
 categories = ["filesystem", "api-bindings"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L0"
+same-layer-deps = []
+
 [dependencies]
 async-trait.workspace = true
 bytes.workspace = true

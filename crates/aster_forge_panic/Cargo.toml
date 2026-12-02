@@ -12,6 +12,10 @@ keywords = ["panic", "crash-report", "diagnostics", "backtrace"]
 categories = ["development-tools"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L0"
+same-layer-deps = []
+
 [dependencies]
 time.workspace = true
 

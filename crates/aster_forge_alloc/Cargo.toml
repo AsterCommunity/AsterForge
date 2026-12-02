@@ -12,6 +12,10 @@ keywords = ["allocator", "memory", "stats", "tracking"]
 categories = ["memory-management", "development-tools"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L0"
+same-layer-deps = []
+
 [package.metadata.docs.rs]
 all-features = true
 
