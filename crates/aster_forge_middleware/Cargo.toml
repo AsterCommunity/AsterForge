@@ -12,6 +12,10 @@ keywords = ["middleware", "http", "request", "response"]
 categories = ["web-programming", "network-programming"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L3"
+same-layer-deps = []
+
 [package.metadata.docs.rs]
 # `metrics-auth` needs an auth JWT backend, which products choose; document it with AWS-LC.
 features = ["actix", "axum", "metrics", "metrics-auth", "aster_forge_auth/aws-lc-rs"]

@@ -12,6 +12,10 @@ keywords = ["logging", "tracing", "subscriber", "diagnostics"]
 categories = ["development-tools"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L1"
+same-layer-deps = ["aster_forge_config"]
+
 [dependencies]
 aster_forge_config.workspace = true
 serde.workspace = true

@@ -12,6 +12,10 @@ keywords = ["fuse", "linux", "filesystem", "cloud-files"]
 categories = ["filesystem", "os"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L2"
+same-layer-deps = []
+
 [dependencies]
 aster_forge_cloud_files_core = { workspace = true }
 async-trait.workspace = true

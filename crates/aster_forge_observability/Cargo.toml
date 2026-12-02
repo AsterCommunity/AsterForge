@@ -12,6 +12,10 @@ keywords = ["observability", "metrics", "health", "prometheus"]
 categories = ["web-programming", "development-tools"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L1"
+same-layer-deps = ["aster_forge_metrics"]
+
 [package.metadata.docs.rs]
 all-features = true
 

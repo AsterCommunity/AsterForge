@@ -12,6 +12,10 @@ keywords = ["validation", "input", "sanitization"]
 categories = ["development-tools"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L0"
+same-layer-deps = []
+
 [dependencies]
 idna.workspace = true
 serde.workspace = true

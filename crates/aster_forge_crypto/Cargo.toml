@@ -12,6 +12,10 @@ keywords = ["cryptography", "crypto", "password", "hashing", "encryption"]
 categories = ["cryptography"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L0"
+same-layer-deps = []
+
 [package.metadata.docs.rs]
 all-features = true
 

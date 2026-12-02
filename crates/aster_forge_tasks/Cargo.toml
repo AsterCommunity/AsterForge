@@ -12,6 +12,10 @@ keywords = ["tasks", "background", "scheduler", "worker"]
 categories = ["asynchronous", "concurrency"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L1"
+same-layer-deps = ["aster_forge_config", "aster_forge_runtime"]
+
 [package.metadata.docs.rs]
 all-features = true
 

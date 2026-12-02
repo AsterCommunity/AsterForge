@@ -96,6 +96,8 @@ If an old function carries a product-boundary responsibility such as error mappi
 - Do not let `aster_forge_config` define product configuration keys, categories, i18n text, administration APIs, or business normalizers.
 - Do not copy Drive or Yggdrasil business enums, permission rules, or audit fields into Forge.
 
+Crates are layered (L0 primitives, L1 infrastructure, L2 domains, L3 compositions, plus dev-only test support) as [RFC 0001](docs/src/content/docs/rfcs/0001-crate-layers-and-domain-owned-tables.md) defines. Each crate declares `[package.metadata.aster-forge] layer` and its `same-layer-deps`, and Rust CI runs `python3 scripts/ci/check-crate-layers.py`: normal and build dependencies, optional ones included, may only point to a lower layer or a listed same-layer crate. A new crate or a new same-layer dependency needs the RFC's layer table and the metadata updated together. Never add an entry to the script's `EXCEPTIONS`; it only holds the current violations the RFC phases remove.
+
 ## Crate Adoption Order
 
 Integrate Forge in foundation order instead of treating it as a loose utility collection:

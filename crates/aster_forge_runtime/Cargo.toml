@@ -12,6 +12,10 @@ keywords = ["runtime", "tokio", "shutdown", "lifecycle"]
 categories = ["asynchronous", "development-tools"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L1"
+same-layer-deps = []
+
 [package.metadata.docs.rs]
 all-features = true
 

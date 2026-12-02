@@ -12,6 +12,10 @@ keywords = ["email", "mail", "smtp", "outbox"]
 categories = ["email"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L2"
+same-layer-deps = []
+
 [package.metadata.docs.rs]
 # Document exactly one SMTP TLS backend (the default rustls).
 no-default-features = true

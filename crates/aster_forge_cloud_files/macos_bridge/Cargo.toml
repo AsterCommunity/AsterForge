@@ -12,6 +12,10 @@ keywords = ["file-provider", "macos", "apple", "cloud-files"]
 categories = ["filesystem", "os"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L2"
+same-layer-deps = []
+
 [lib]
 crate-type = ["rlib", "staticlib"]
 

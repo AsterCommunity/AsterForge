@@ -12,6 +12,10 @@ keywords = ["database", "migration", "sea-orm", "schema"]
 categories = ["database"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L0"
+same-layer-deps = ["aster_forge_db"]
+
 [package.metadata.docs.rs]
 # Default rustls backend; the `*-native-tls` features are alternative backends.
 features = ["audit-log", "mail-outbox", "scheduled-task", "system-config"]

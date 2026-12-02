@@ -12,6 +12,10 @@ keywords = ["storage", "filesystem", "files", "paths"]
 categories = ["filesystem"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L0"
+same-layer-deps = []
+
 [dependencies]
 http.workspace = true
 thiserror.workspace = true

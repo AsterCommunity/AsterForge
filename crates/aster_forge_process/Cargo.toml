@@ -12,6 +12,10 @@ keywords = ["process", "subprocess", "child-process", "lifecycle"]
 categories = ["os", "development-tools"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L0"
+same-layer-deps = []
+
 [dependencies]
 process-wrap.workspace = true
 tokio = { workspace = true, features = ["io-util", "process", "sync", "time"] }

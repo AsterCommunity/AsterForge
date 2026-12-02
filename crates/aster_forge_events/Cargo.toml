@@ -12,6 +12,10 @@ keywords = ["events", "event-bus", "transport", "pubsub"]
 categories = ["asynchronous"]
 publish = true
 
+[package.metadata.aster-forge]
+layer = "L1"
+same-layer-deps = []
+
 [package.metadata.docs.rs]
 # rustls Redis transport; `redis-native-tls` is the alternative backend.
 features = ["redis"]
