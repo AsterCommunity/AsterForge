@@ -69,7 +69,7 @@ fn existing_content_comments_and_keys_are_kept() {
     // A second run finds everything present and does not touch the file.
     let before = std::fs::metadata(&path).unwrap().modified().unwrap();
     let report = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap();
-    assert!(report.written().is_empty());
+    assert_eq!(report.written(), [] as [&str; 0]);
     assert_eq!(
         std::fs::metadata(&path).unwrap().modified().unwrap(),
         before
@@ -107,7 +107,7 @@ fn an_environment_override_is_never_written_back() {
         "generated".to_string()
     };
     let report = ensure_generated_secrets(&path, &[mfa(&generate)], |name| name == ENV).unwrap();
-    assert!(report.written().is_empty());
+    assert_eq!(report.written(), [] as [&str; 0]);
     assert_eq!(
         calls.load(Ordering::SeqCst),
         0,
@@ -274,7 +274,7 @@ fn nothing_missing_needs_no_lock_and_no_write_access() {
     permissions.set_readonly(true);
     std::fs::set_permissions(&complete, permissions).unwrap();
     let report = ensure_generated_secrets(&complete, &[mfa(&generate)], no_env).unwrap();
-    assert!(report.written().is_empty());
+    assert_eq!(report.written(), [] as [&str; 0]);
     assert_eq!(report.content(), "[auth]\nmfa_secret_key = \"present\"\n");
     assert!(!dir.join("complete.toml.lock").exists());
 
@@ -331,7 +331,7 @@ fn inline_tables_are_read_and_extended() {
     let generate = fixed("generated");
     std::fs::write(&path, "auth = { mfa_secret_key = \"present\" }\n").unwrap();
     let report = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap();
-    assert!(report.written().is_empty());
+    assert_eq!(report.written(), [] as [&str; 0]);
 
     std::fs::write(&path, "auth = { jwt_secret = \"kept\" }\n").unwrap();
     let report = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap();
@@ -364,7 +364,7 @@ fn a_missing_file_with_nothing_to_generate_stays_missing() {
     let generate = fixed("generated");
     for secrets in [vec![mfa(&generate)], Vec::new()] {
         let report = ensure_generated_secrets(&path, &secrets, |name| name == ENV).unwrap();
-        assert!(report.written().is_empty());
+        assert_eq!(report.written(), [] as [&str; 0]);
         assert_eq!(report.content(), "");
         assert!(!path.exists());
         assert!(!dir.join("config.toml.lock").exists());

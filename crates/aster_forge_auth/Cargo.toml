@@ -15,7 +15,7 @@ publish = true
 [package.metadata.docs.rs]
 # JWT backends are mutually exclusive; document the default AWS-LC backend.
 no-default-features = true
-features = ["aws-lc-rs", "password", "login-backoff"]
+features = ["aws-lc-rs", "password", "login-backoff", "credentials", "mfa"]
 
 [features]
 default = ["aws-lc-rs"]

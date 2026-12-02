@@ -324,7 +324,7 @@ async fn a_verified_address_of_an_existing_account_never_signs_in_by_itself() {
         resolution,
         ExternalSignIn::LinkPending { account: 1, .. }
     ));
-    assert!(p.external.linked_identities(&1).await.unwrap().is_empty());
+    assert_eq!(p.external.linked_identities(&1).await.unwrap(), []);
 
     let (resolution, _) = sign_in(
         &p,
@@ -611,7 +611,7 @@ async fn confirming_an_owned_address_yields_only_a_pending_link() {
         panic!("{resolution:?}");
     };
     assert_eq!(account, 1);
-    assert!(p.external.linked_identities(&1).await.unwrap().is_empty());
+    assert_eq!(p.external.linked_identities(&1).await.unwrap(), []);
     // Replay of the mail link is refused.
     assert!(matches!(
         p.external
@@ -734,7 +734,7 @@ async fn a_password_link_is_only_a_first_factor() {
         panic!("{outcome:?}");
     };
     assert_eq!(account, 1);
-    assert!(p.external.linked_identities(&1).await.unwrap().is_empty());
+    assert_eq!(p.external.linked_identities(&1).await.unwrap(), []);
     assert_eq!(
         complete(&p, &provider(), &pending, &browser, 1).await,
         Ok(true)
@@ -858,7 +858,7 @@ async fn completion_rechecks_browser_provider_account_and_identity() {
         complete(&p, &auto, &pending, &browser, 1).await,
         Err(ExternalRejection::IdentityLinkedElsewhere)
     );
-    assert!(p.external.linked_identities(&1).await.unwrap().is_empty());
+    assert_eq!(p.external.linked_identities(&1).await.unwrap(), []);
 }
 
 #[tokio::test]
@@ -886,13 +886,7 @@ async fn identities_are_listed_and_unlinked_per_account() {
             .unwrap()
     );
     assert!(p.external.unlink_identity(&account, &hash).await.unwrap());
-    assert!(
-        p.external
-            .linked_identities(&account)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(p.external.linked_identities(&account).await.unwrap(), []);
 
     let (resolution, _) = sign_in(
         &p,
@@ -1006,7 +1000,7 @@ async fn pending_links_expiring_during_the_lock_wait_are_refused() {
         complete(&p, &auto, &pending, &browser, 1).await,
         Err(ExternalRejection::FlowInvalid)
     );
-    assert!(p.external.linked_identities(&1).await.unwrap().is_empty());
+    assert_eq!(p.external.linked_identities(&1).await.unwrap(), []);
 }
 
 /// A pending flow that started without provider-verified evidence cannot

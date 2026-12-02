@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_auth_account`. See [`../../docs/crates/aster_forge_auth_account.md`](../../docs/crates/aster_forge_auth_account.md) for the flow contracts, the port contract and the response rules.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_auth_account`. See [`../../docs/src/content/docs/crates/aster_forge_auth_account.md`](../../docs/src/content/docs/crates/aster_forge_auth_account.md) for the flow contracts, the port contract and the response rules.
 
 ## Before Making Changes
 

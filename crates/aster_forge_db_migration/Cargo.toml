@@ -14,7 +14,14 @@ publish = true
 
 [package.metadata.docs.rs]
 # Default rustls backend; the `*-native-tls` features are alternative backends.
-features = ["audit-log", "mail-outbox", "scheduled-task", "system-config"]
+features = [
+    "audit-log",
+    "external-auth-flows",
+    "mail-outbox",
+    "scheduled-task",
+    "system-config",
+    "verification",
+]
 
 [features]
 default = ["rustls"]

@@ -1164,7 +1164,7 @@ async fn cleanup_removes_exactly_what_ended() {
     );
     assert_eq!(store.delete_expired(&db, t0() + secs(60)).await.unwrap(), 2);
     assert_eq!(store.delete_expired(&db, t0() + secs(61)).await.unwrap(), 2);
-    assert!(stored_rows(&db).await.is_empty());
+    assert_eq!(stored_rows(&db).await, Vec::<String>::new());
 }
 
 #[tokio::test]

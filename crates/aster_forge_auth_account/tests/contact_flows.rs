@@ -393,7 +393,7 @@ async fn eligibility_is_decided_by_the_deferred_work_not_the_request() {
     let request = p.flows.request_password_reset("alice@example.com").unwrap();
     p.set_active(1, false).await;
     request.run().await.unwrap();
-    assert!(p.mails().await.is_empty());
+    assert_eq!(p.mails().await, []);
 }
 
 // ---- email change --------------------------------------------------------

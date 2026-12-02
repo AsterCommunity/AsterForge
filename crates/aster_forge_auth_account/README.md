@@ -27,4 +27,4 @@ Select exactly one JWT backend for `aster_forge_auth`: `aws-lc-rs` (default) or 
 
 ## Documentation
 
-See [`docs/crates/aster_forge_auth_account.md`](https://forge.docs.astercosm.com/crates/aster_forge_auth_account).
+See the [integration guide](https://forge.docs.astercosm.com/crates/aster_forge_auth_account/).

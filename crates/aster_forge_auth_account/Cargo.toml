@@ -12,6 +12,11 @@ keywords = ["authentication", "account", "verification", "oauth"]
 categories = ["authentication"]
 publish = true
 
+[package.metadata.docs.rs]
+# JWT backends are mutually exclusive; document the default AWS-LC backend.
+no-default-features = true
+features = ["aws-lc-rs"]
+
 [features]
 default = ["aws-lc-rs"]
 # Exactly one JWT backend for aster_forge_auth, forwarded like auth's own.
