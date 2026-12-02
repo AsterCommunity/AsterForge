@@ -69,6 +69,8 @@ pub use aster_forge_config_macros::ValidateConfig;
 
 pub mod avatar;
 mod error;
+#[cfg(feature = "generated-secrets")]
+pub mod generated_secrets;
 mod notification;
 mod registry;
 mod runtime;

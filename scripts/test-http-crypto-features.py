@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 ENV = dict(os.environ, CARGO_TARGET_DIR=os.environ.get("CARGO_TARGET_DIR", str(ROOT / "target")))
 HTTP = ["json", "form", "query", "multipart", "stream", "blocking", "http2", "charset", "system-proxy", "rustls", "rustls-aws-lc-rs", "rustls-ring", "native-tls", "native-tls-vendored"]
-CRYPTO = ["password", "sha256", "hmac-sha256", "secret-envelope"]
+CRYPTO = ["password", "sha256", "hmac-sha256", "master-key", "secret-envelope"]
 
 
 def cargo(path, args, features=(), failure=None):
@@ -120,7 +120,7 @@ def main():
         assert "http2" in http2["hyper"] and "http2" in http2["hyper-util"]
         charset = resolved(http, ["charset"])
         assert "encoding_rs" in charset
-        for feature, absent in [("password", {"aes-gcm", "hkdf", "hmac", "sha2"}), ("sha256", {"argon2", "aes-gcm", "hkdf", "hmac"}), ("hmac-sha256", {"argon2", "aes-gcm", "hkdf"}), ("secret-envelope", {"argon2"})]:
+        for feature, absent in [("password", {"aes-gcm", "hkdf", "hmac", "sha2"}), ("sha256", {"argon2", "aes-gcm", "hkdf", "hmac"}), ("hmac-sha256", {"argon2", "aes-gcm", "hkdf"}), ("master-key", {"argon2", "aes-gcm", "base64"}), ("secret-envelope", {"argon2"})]:
             deps = resolved(crypto, [feature])
             assert not absent & deps.keys(), (feature, absent & deps.keys())
         for method, argument in [("json", "&[1]"), ("form", '&[("a", "b")]'), ("query", '&[("a", "b")]')]:
@@ -132,6 +132,8 @@ def main():
         negative(http, http_source, 'let _ = aster_forge_http::HttpClient::builder().tls_backend(aster_forge_http::TlsBackend::Rustls)', 'could not find `TlsBackend`')
         for function, args in [("sha256_hex", 'b"test"'), ("hash_password", '"test"'), ("hmac_sha256_hex", 'b"key", b"test"'), ("encrypt_secret", 'b"key", b"context", b"aad", b"test"')]:
             negative(crypto, crypto_source, f"let _ = aster_forge_crypto::{function}({args})", f"cannot find function `{function}`")
+        negative(crypto, crypto_source, "let _ = aster_forge_crypto::MasterKey::generate()", "MasterKey")
+        negative(crypto, crypto_source, 'let _ = aster_forge_crypto::SecretContext::new("c")', "SecretContext")
         external = base / "external-auth"
         external.mkdir()
         (external / "src").mkdir()

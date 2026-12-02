@@ -17,6 +17,10 @@
 )]
 
 pub mod hash;
+#[cfg(feature = "master-key")]
+mod master_key;
+#[cfg(feature = "secret-envelope")]
+mod sealer;
 #[cfg(feature = "secret-envelope")]
 pub mod secret_envelope;
 
@@ -31,6 +35,13 @@ pub use hash::{
 };
 #[cfg(feature = "sha256")]
 pub use hash::{new_sha256, sha256_digest_to_hex, sha256_hex};
+#[cfg(feature = "master-key")]
+pub use master_key::{
+    MAX_MASTER_KEY_BYTES, MIN_MASTER_KEY_BYTES, MIN_MASTER_KEY_DISTINCT_BYTES, MasterKey,
+    MasterKeyProblem,
+};
+#[cfg(feature = "secret-envelope")]
+pub use sealer::{OpenedSecret, SecretContext, SecretSealer};
 #[cfg(feature = "secret-envelope")]
 pub use secret_envelope::{decrypt_secret, encrypt_secret};
 

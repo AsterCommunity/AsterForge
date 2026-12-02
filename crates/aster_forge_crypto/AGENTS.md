@@ -9,8 +9,8 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Ownership Boundaries
 
-- This crate owns Argon2 password hashing and verification, SHA-256 digest and hex helpers, and a narrow, mappable error surface.
-- Products own password strength, legacy-hash migration, login lockout, reset tokens, pepper and secret management, KMS integration, and user-facing messages.
+- This crate owns Argon2 password hashing and verification, SHA-256 digest and hex helpers, the secret envelope with its validated `MasterKey` and purpose-bound `SecretSealer`, and a narrow, mappable error surface. Master-key validation rules live only in `MasterKey::new`; never add a second length check in a wrapper.
+- Products own password strength, legacy-hash migration, login lockout, reset tokens, pepper, where secrets come from and when they rotate, KMS integration, and user-facing messages.
 
 ## Change Constraints
 
@@ -18,6 +18,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Verification behavior must not leak additional account state. Collapse implementation errors into `CryptoError`, then let products map presentation.
 - Hash output, parameter upgrades, and wire/storage compatibility are persistence contracts. Changes require a strategy for verifying and migrating old values.
 - Digest helpers must define byte inputs and output size explicitly, and hex casing must remain stable.
+- `SecretSealer` must open every envelope `encrypt_secret` ever wrote with a key `MasterKey` accepts; envelopes of keys it refuses migrate through `decrypt_secret` with the old key bytes. Never loosen `MasterKey::new` to read them. The frozen fixtures in `tests/secret_sealer_legacy.rs` are outputs of an older release: never regenerate or edit them; add one for each new product context.
 
 ## Validation
 

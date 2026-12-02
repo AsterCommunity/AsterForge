@@ -46,6 +46,15 @@ jobs:
         # aster_forge_auth's JWT backends are exclusive; rust-auth.yml lints each one.
         if: inputs.package != 'aster_forge_auth'
         run: cargo +stable clippy --locked -p "$PACKAGE" --all-targets --all-features -- -D warnings
+      - name: Secret envelope, master key and sealer tests
+        # Every crypto feature is off by default, so the default-feature run
+        # above builds none of them; the legacy-envelope fixtures live here.
+        if: inputs.package == 'aster_forge_crypto'
+        run: cargo +stable test --locked -p aster_forge_crypto --all-features --all-targets
+      - name: Generated-secrets write-back tests
+        # `generated-secrets` is off by default.
+        if: inputs.package == 'aster_forge_config'
+        run: cargo +stable test --locked -p aster_forge_config --features generated-secrets --lib generated_secrets
       - name: Rustdoc with docs.rs features
         # docs.rs hosts the API reference; build it with the crate's
         # [package.metadata.docs.rs] features and deny rustdoc warnings.

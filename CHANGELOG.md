@@ -84,6 +84,55 @@ cutover: stop old instances before the new one migrates. (#139)
   risk: a hash with older Argon2 parameters costs its own parameters, not the
   dummy's, until it is rehashed on login. (#152)
 
+- **Validated master keys and purpose-bound secret sealing (breaking for
+  deployments with weak keys)** — `aster_forge_crypto`'s new `master-key`
+  feature adds `MasterKey`, the one validation rule for secret-envelope master
+  keys: 32–1024 bytes of printable ASCII, no surrounding whitespace, at least
+  8 distinct characters. Keys are never trimmed, so existing envelopes stay
+  readable; `Debug`/`Display` are redacted and the key is zeroed on drop.
+  `MasterKey::new` returns its own `MasterKeyProblem`, whose message names the
+  fix and never the key, so `CryptoError` keeps the same variants whatever
+  features are enabled. Products validate at startup and refuse to start on
+  any problem; there is no warn-and-continue mode. `MasterKey::generate()`
+  makes 32 random bytes as hex, and `derive_subkey(label)` derives
+  independent HKDF-SHA256 subkeys. `secret-envelope` now includes
+  `master-key` and adds `SecretSealer`, which binds a key to one
+  `SecretContext` (another context's sealer cannot open its envelopes, even
+  through the previous key) and can fall back to the key from before a
+  rotation for opening (`OpenedSecret::needs_reseal`). The envelope format is
+  unchanged: frozen envelopes written by the earlier `encrypt_secret` for
+  AsterDrive's MFA and storage-credential contexts and AsterYggdrasil#102's
+  signature key are tested to open. (#145)
+
+  **Upgrade notes.** A deployment whose key is shorter than 32 bytes, has
+  surrounding whitespace, has fewer than 8 distinct characters or contains
+  non-printable-ASCII characters refuses to start once its product adopts
+  `MasterKey`, with an error naming the problem. Keys the products generated
+  themselves (64 hex characters) are unaffected. AsterDrive's
+  storage-credential wrapper trimmed its key, so removing the whitespace from
+  the configuration keeps those envelopes readable; its MFA wrapper did not
+  trim and had no length check, so MFA secrets sealed with a padded or short
+  key cannot be opened by any `SecretSealer`. They stay recoverable: migrate
+  them with `decrypt_secret` and the old key bytes, then seal them again under
+  a valid key (or have users enroll MFA again).
+
+- **Generated secrets written back to `config.toml`** —
+  `aster_forge_config`'s new `generated-secrets` feature adds
+  `ensure_generated_secrets`, which fills missing (absent or empty) secrets
+  into the product's static configuration and persists them atomically
+  (private temporary file, fsync, rename, directory fsync, `0600` on Unix)
+  under a sidecar lock held until the directory is synced, so concurrent
+  starts write once and load the same value, and a start that finds the key
+  already present waits on a shared lock (when a lock file exists) instead of
+  using a key that is not yet durable. It keeps comments and formatting byte
+  for byte, never generates or writes back a secret supplied through its
+  environment override (`report.content()` holds the file's values; products
+  apply their overrides after loading it), only reads the file when nothing
+  is missing (read-only mounts work), and, when it must write, refuses
+  symlinks, hard-linked files, FIFOs and read-only files with typed errors.
+  Known limitation: hard links are not detected on Windows, where std's link
+  count is unstable. (#145)
+
 - **Forge-owned tables in their own history (breaking)** — Forge's
   infrastructure tables carry the `aster_forge_` prefix (`aster_forge_runtime_leases`,
   `aster_forge_scheduled_tasks`, `aster_forge_mail_outbox`, `aster_forge_audit_logs`,

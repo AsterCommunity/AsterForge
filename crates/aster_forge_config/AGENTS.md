@@ -9,7 +9,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Ownership Boundaries
 
-- This crate owns typed definitions and registries, structured storage-value conversion, synchronous and asynchronous runtime snapshots, diff and restart decisions, and cross-process reload-notification mechanics.
+- This crate owns typed definitions and registries, structured storage-value conversion, synchronous and asynchronous runtime snapshots, diff and restart decisions, cross-process reload-notification mechanics, and (feature `generated-secrets`) the startup write-back of generated secrets to the product's static `config.toml`.
 - The `aster_forge_system_config` entity, schema, and store belong to `aster_forge_db`; the table comes from the Forge migrator.
 - Products own keys, categories, i18n, defaults, business normalizers and dependencies, administration APIs, permissions, audit, and derived runtime state.
 
@@ -20,6 +20,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Value-parsing errors name the key and the shape problem but never quote the value or wrap a `serde_json` message that does; configuration values can be personal data and error text reaches logs.
 - Preserve namespace and origin filtering, self-message suppression, reconnect behavior, cancellation, and observer-failure isolation.
 - Configuration marked `requires_restart` must not be represented as hot-reloaded.
+- `generated_secrets` never writes a secret supplied through its environment override, never puts a value in a log or an error, and refuses to replace a link, a read-only file or a non-regular file. Windows hard links are a documented, accepted gap (no stable std link count, no unsafe FFI).
 - The `openapi`, `sea-orm`, and `redis-pubsub` features must compile independently. The default core must not pull in a backend implicitly.
 
 ## Validation

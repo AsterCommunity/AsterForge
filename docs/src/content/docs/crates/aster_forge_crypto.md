@@ -39,7 +39,8 @@ aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", fea
 | `password` | Argon2id、PHC 校验和密码策略；只引入 Argon2 |
 | `sha256` | SHA-256 digest、hex 和增量 hasher |
 | `hmac-sha256` | HMAC-SHA-256；同时启用 `sha256` |
-| `secret-envelope` | 现有 v1 AES-256-GCM/HKDF-SHA256 envelope；同时启用 `sha256` |
+| `master-key` | 校验型 `MasterKey`、生成与 HKDF-SHA256 子密钥（`derive_subkey`）；同时启用 `sha256`，不引入 AEAD |
+| `secret-envelope` | 现有 v1 AES-256-GCM/HKDF-SHA256 envelope 与绑定用途的 `SecretSealer`；同时启用 `master-key` |
 
 未启用的算法模块和 API 不参与编译，算法及持久化格式不改变。`aster_forge_auth/password` 只领取 `password`；external-auth 的 state/token 摘要只领取 `sha256`。
 这是 alpha.1 之后的 feature 收紧；旧消费者须显式补齐 feature，不能依赖 workspace 里其他成员的 feature 合并。HTTP 的 rustls/AWS-LC/ring 是 TLS provider 选择，与这里的算法能力选择分别配置。
@@ -146,10 +147,64 @@ let plaintext = decrypt_secret(master_key, CONTEXT, aad, &envelope)?;
 协议的一部分；已有值不能静默重命名。解析会严格拒绝未知版本、额外字段、非法
 base64url、错误 nonce 长度和认证失败。
 
-Forge 不 trim master key，也不规定字符长度。产品应在调用前实施自己的配置策略，并把
-字符串按原有规则转换为字节。产品还负责 key 加载、轮换、实体相关 AAD 和错误映射。
+`encrypt_secret` / `decrypt_secret` 本身不校验 key。产品代码使用校验型主密钥和绑定
+用途的 sealer（#145），不要自己写长度检查：
+
+```rust
+use aster_forge_crypto::{MasterKey, SecretContext, SecretSealer};
+
+const MFA_SECRET: SecretContext = SecretContext::new("asterdrive:mfa-secret:v1");
+
+// 启动时校验一次，失败就拒绝启动；previous 是轮换前的 key，只在轮换期间配置。
+let mut sealer = SecretSealer::new(MFA_SECRET, MasterKey::new(std::mem::take(&mut config.mfa_secret_key))?);
+if let Some(previous) = config.mfa_previous_secret_key.take() {
+    sealer = sealer.with_previous(MasterKey::new(previous)?);
+}
+let envelope = sealer.seal(aad, secret)?;
+let opened = sealer.open(aad, &envelope)?;
+if opened.needs_reseal() { /* 用当前 key 重新 seal 并保存，完成轮换 */ }
+```
+
+- **fail-fast**：`MasterKey::new` 是唯一的校验规则：32 到 1024 字节的可打印 ASCII，首尾不能有
+  空白（不会被 trim，key 字节原样使用，已有 envelope 保持可读），至少 8 个不同字符（拒绝重复字符
+  或短模式）。失败返回 `MasterKeyProblem`（先报首尾空白，再报长度），`Display` 说明问题和修法、
+  不含 key。产品在启动时校验，任何 `MasterKeyProblem` 都拒绝启动；没有"警告后继续"模式。
+  `CryptoError` 不随 feature 增减变体。
+- `MasterKey::generate()` 生成 32 字节系统随机数的小写 hex（64 字符），供写回配置；
+  `Debug` / `Display` 脱敏，`MasterKey` 自己持有的那份内存在 drop 时清零（`zeroize`）。它清不掉
+  调用方别处保留的副本，所以把配置里的字符串移交（`take`）而不是 `clone`。
+- `derive_subkey(label)` 是 HKDF-SHA256（无 salt，IKM 为 key 字节，info 为固定且带版本的
+  label），同一 key 和 label 结果确定，不同 label 互相独立。
+- `SecretSealer` 绑定一个 `SecretContext`（HKDF info）：一种用途的 sealer 打不开另一种用途的
+  envelope，previous key 回退也一样。`with_previous` 只用于解密回退，`OpenedSecret::needs_reseal()`
+  报告是否由旧 key 打开；非认证类错误（格式错误、未知版本）不会回退重试。明文在 `OpenedSecret`
+  drop 时清零。
+- **格式不变**：sealer 写出的就是 `encrypt_secret` 的 v1 envelope，用同样的 key 字节和 context
+  能读出 `encrypt_secret` 写过的所有 envelope，旧版本的 `decrypt_secret` 也能读 sealer 写的
+  envelope。`tests/secret_sealer_legacy.rs` 用升级前 `encrypt_secret` 生成的冻结 fixture
+  （Drive 的 MFA 与存储凭据、Ygg#102 的签名私钥）锁住这一点。
+- 生成缺失 key 并写回 `config.toml` 见 `aster_forge_config` 的 `generated-secrets` feature。
+
+升级注意（breaking）：之前不满足上述规则的 key（短于 32 字节、首尾空白、少于 8 个不同字符、
+非可打印 ASCII）现在会拒绝启动。产品各自生成的 64 位 hex key 不受影响。Drive 的存储凭据
+wrapper 之前会 trim key，去掉配置里的首尾空白后旧 envelope 仍可读；MFA wrapper 之前不 trim、
+也不检查长度，用带首尾空白或过短的 key 加密的数据无法再用任何 `SecretSealer` 打开。这些数据
+仍可恢复：迁移时用 `decrypt_secret` 和旧 key 的原始字节解密，再用合法 key `seal`（或让用户
+重新绑定 MFA）。`MasterKey` 对正在使用的 key 的校验不放宽。
+
+产品负责 key 的配置字段名、加载、实体相关 AAD、错误映射和把旧明文值升级为 envelope。
 `CryptoError` 的 secret-envelope variants 只暴露稳定分类，不包含 master key、AAD、
 plaintext 或 ciphertext。
+
+### 产品接入
+
+| 产品路径 | 现在 | 接入后 |
+| --- | --- | --- |
+| Drive 存储凭据（`services/storage_policy/credential/crypto.rs`） | trim 后检查 ≥ 32 字符，调用时才校验 | 启动时 `MasterKey::new(storage_credential_secret_key)`，持有 `SecretSealer::new(STORAGE, ..)`；删掉 `validate_master_key` |
+| Drive MFA（`services/auth/mfa/crypto.rs`） | 无长度检查 | 启动时 `MasterKey::new(mfa_secret_key)`，持有 `SecretSealer::new(MFA, ..)`，获得同一套校验 |
+| Ygg 签名私钥（AsterYggdrasil#102） | 明文 PEM | 新增 `signature_key_secret_key`，`SecretContext::new("asteryggdrasil:signature-private-key:v1")`，AAD `system_config:yggdrasil_signature_private_key` |
+
+context 和 AAD 字符串保持原样，已有 envelope 无需迁移。
 
 ## 接入边界
 
@@ -160,7 +215,7 @@ plaintext 或 ciphertext。
 - 是否需要旧 hash 迁移。
 - 登录失败提示。
 - HMAC key 的来源、用途隔离和轮换。
-- secret-envelope master key 的字符策略、来源和轮换。
+- secret-envelope master key 的来源和轮换节奏（字符与长度规则统一由 `MasterKey` 实施）。
 - 各用途稳定且互不相同的 HKDF context，以及实体相关 AAD。
 - Argon2 的产品并发上限与等待/立即拒绝策略（blocking/semaphore 执行机制见 `aster_forge_auth/password`）。
 
@@ -179,6 +234,11 @@ Forge 只保证同一套哈希实现被多个项目复用。
 - 产品侧密码策略测试不要搬到 Forge。
 - secret envelope 覆盖空、binary、较大 plaintext、wrong key/context/AAD、篡改、截断、
   非法 nonce、未知版本和固定兼容 fixture。
+- `MasterKey` 覆盖长度 31/32/33/1024/1025、首尾空白（含各种 Unicode 空白）、非可打印 ASCII、
+  不同字符数 7/8 边界、错误信息脱敏且给出修法、子密钥固定向量。
+- `SecretSealer` 覆盖 context 隔离（含 previous key 回退）、previous key 回退与 `needs_reseal`、
+  以及升级前 `encrypt_secret` 生成的冻结 fixture；产品新增 context 时把它的 fixture 加进
+  `tests/secret_sealer_legacy.rs`。
 
 ## 参考项目
 
