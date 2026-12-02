@@ -13,28 +13,56 @@ const FORGE_TABLES: [&str; 5] = [
     "aster_forge_audit_logs",
 ];
 
-#[test]
-fn forge_tables_come_from_their_own_migrator() {
+/// The Forge entries come from the extended migration sets, under their domain prefixes, and
+/// the product list never repeats one. On an empty database every Forge entry is pending.
+#[tokio::test]
+async fn forge_tables_come_from_their_own_migration_sets() {
+    let database = SqliteTestDatabase::new("foundation-forge-sets");
+    let db = Database::connect(database.url())
+        .await
+        .expect("connect sqlite migration test database");
+    let forge = match aster_forge_db_migration::verify_forge_migrations_applied(
+        &db,
+        &{{crate_name}}_migration::forge_migrations(),
+    )
+    .await
+    {
+        Err(aster_forge_db_migration::ForgeMigrationsError::Pending(pending)) => {
+            pending.not_applied
+        }
+        other => panic!("every Forge entry is pending on an empty database: {other:?}"),
+    };
     let product: Vec<String> = {{crate_name}}_migration::Migrator::migrations()
         .iter()
         .map(|migration| migration.name().to_string())
         .collect();
-    let forge: Vec<String> = aster_forge_db_migration::ForgeMigrator::migrations()
+    // The history records `<domain>/<entry>`; the product list holds bare entry names.
+    let forge_entries: Vec<&str> = forge
         .iter()
-        .map(|migration| migration.name().to_string())
+        .map(|name| {
+            name.split_once('/')
+                .map(|(_, entry)| entry)
+                .expect("a Forge entry is recorded as <domain>/<entry>")
+        })
         .collect();
     assert!(
-        product.iter().all(|name| !forge.contains(name)),
+        product
+            .iter()
+            .all(|name| !forge_entries.contains(&name.as_str())),
         "the product list never repeats Forge entries: {product:?}"
     );
     for entry in [
-        "m20261202_000101_scheduled_tasks",
-        "m20261202_000102_mail_outbox",
-        "m20261202_000103_audit_logs",
-        "m20261202_000104_system_config",
+        "com.astercosm.forge.runtime/m20261202_000100_runtime_leases",
+        "com.astercosm.forge.tasks/m20261202_000101_scheduled_tasks",
+        "com.astercosm.forge.mail/m20261202_000102_mail_outbox",
+        "com.astercosm.forge.audit/m20261202_000103_audit_logs",
+        "com.astercosm.forge.config/m20261202_000104_system_config",
     ] {
-        assert!(forge.iter().any(|name| name == entry), "{entry} enabled");
+        assert!(forge.iter().any(|name| name == entry), "{entry} extended");
     }
+    db.close()
+        .await
+        .expect("close sqlite migration test database");
 }
 
 #[tokio::test]

@@ -8,12 +8,17 @@ This release introduces the Forge migration history `aster_forge_migrations`,
 run by `aster_forge_db_migration::run_product_migrations` before the product's
 own migrations. Its entries (see the crate docs for the table shapes):
 
-- `m20261202_000100_runtime_leases` (always) — `aster_forge_runtime_leases`.
-- `m20261202_000101_scheduled_tasks` (`scheduled-task`) — `aster_forge_scheduled_tasks`.
-- `m20261202_000102_mail_outbox` (`mail-outbox` / `mail-outbox-native-tls`) —
+- `com.astercosm.forge.runtime/m20261202_000100_runtime_leases`
+  (`runtime_lease_migrations()`) — `aster_forge_runtime_leases`.
+- `com.astercosm.forge.tasks/m20261202_000101_scheduled_tasks`
+  (`scheduled_task_migrations()`, `scheduled-task`) — `aster_forge_scheduled_tasks`.
+- `com.astercosm.forge.mail/m20261202_000102_mail_outbox`
+  (`mail_outbox_migrations()`, `mail-outbox` / `mail-outbox-native-tls`) —
   `aster_forge_mail_outbox`.
-- `m20261202_000103_audit_logs` (`audit-log`) — `aster_forge_audit_logs`.
-- `m20261202_000104_system_config` (`system-config`) — `aster_forge_system_config`.
+- `com.astercosm.forge.audit/m20261202_000103_audit_logs`
+  (`audit_log_migrations()`, `audit-log`) — `aster_forge_audit_logs`.
+- `com.astercosm.forge.config/m20261202_000104_system_config`
+  (`system_config_migrations()`, `system-config`) — `aster_forge_system_config`.
 
 Products adopting it add one import migration per legacy table (see
 **Forge-owned tables in their own history**). The adoption release needs a hard
@@ -21,6 +26,32 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Explicit, reverse-DNS-named Forge migration sets (breaking)** —
+  `aster_forge_db_migration` drops the static `ForgeMigrator`. Each domain
+  contributes a `ForgeMigrationSet::new(domain, tables).entry(...)`, named by
+  its `ReverseDns` (the same constant as its store's `ForgeStore::DOMAIN`) and
+  carrying its `TableSpec`s; products collect the domains they use with
+  `ForgeMigrations::new().extend(set)…` (order irrelevant: sets run in domain
+  order). Entries are recorded as `<domain>/<entry>`, e.g.
+  `com.astercosm.forge.audit/m20261202_000103_audit_logs`; the unreleased
+  entries since #170 are renamed, and a history with the old names is refused
+  as unknown. `run_product_migrations::<M>(&db, forge, &options)` now returns
+  `ForgeReady`: under one lock it inspects the history (`UnknownHistory` before
+  any change), runs the Forge entries, runs the product Migrator, verifies the
+  history, and after the commit verifies every declared table and column on
+  `db` and reports every gap in one error. Each step logs through tracing; `ForgeMigrationsError` names the failing step (`Assembly`,
+  `UnknownHistory`, `History`, `Lock`, `ForgeEntries`, `ProductMigrations`,
+  `Pending`, `Schema`), replacing `Migration`. A domain extended twice, an
+  invalid entry name (`[a-z][a-z0-9_]*`, at most 126 bytes) or a duplicate
+  entry is an assembly error before any database access.
+  `inspect_forge_history` and `verify_forge_migrations_applied` take the
+  `&ForgeMigrations`. Until RFC 0001 moves the tables, the crate provides one
+  set function per current table behind its feature (`runtime_lease_migrations`,
+  `scheduled_task_migrations`, `mail_outbox_migrations`, `audit_log_migrations`,
+  `system_config_migrations`); their domains are
+  `com.astercosm.forge.{runtime,tasks,mail,audit,config}`, defined as
+  `aster_forge_db::schema::<table>::DOMAIN`. `ForgeReady` is re-exported, and
+  `schema::ReverseDns` re-exported from `aster_forge_db`. (#186)
 - **`ReverseDns` identifiers** — `aster_forge_utils::reverse_dns::ReverseDns` is the one
   reverse-DNS identifier type (`com.astercosm.forge.audit`): at least 2 segments, each starting
   with a lowercase ASCII letter, containing only `[a-z0-9_-]`, not ending with `-`, at most 63
@@ -88,11 +119,11 @@ cutover: stop old instances before the new one migrates. (#139)
   infrastructure tables carry the `aster_forge_` prefix (`aster_forge_runtime_leases`,
   `aster_forge_scheduled_tasks`, `aster_forge_mail_outbox`, `aster_forge_audit_logs`,
   `aster_forge_system_config`; indexes `idx_aster_forge_*`; every identifier
-  within PostgreSQL's 63 bytes, checked by a test). `ForgeMigrator` creates each
-  in its final shape and records its entries in its own history table,
-  `aster_forge_migrations`. `run_product_migrations::<Migrator>(&db, &options)`
-  runs `ForgeMigrator`, then the product Migrator, under one cross-process lock,
-  then `verify_forge_migrations_applied(&db)`. Products no longer list Forge
+  within PostgreSQL's 63 bytes, checked by a test). The Forge migration sets
+  create each in its final shape and record their entries in their own history
+  table, `aster_forge_migrations` (see **Explicit, reverse-DNS-named Forge
+  migration sets**). `run_product_migrations` runs them, then the product
+  Migrator, under one cross-process lock, then verifies. Products no longer list Forge
   entries: `forge_migrations()` and the "last line forever" and "no dependency
   on Forge tables" rules are gone; product migrations may rely on the Forge
   tables existing, through Forge's stores and import helpers only. Before

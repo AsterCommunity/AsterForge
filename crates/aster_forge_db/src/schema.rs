@@ -9,6 +9,10 @@
 /// `aster_forge_runtime_leases`.
 #[cfg(feature = "runtime-lease")]
 pub mod runtime_leases {
+    /// The domain that owns this table: the name of its migration set and the prefix of its
+    /// migration entries. TODO(RFC-0001): moves to `aster_forge_runtime` with the table.
+    pub const DOMAIN: aster_forge_utils::reverse_dns::ReverseDns =
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.runtime");
     /// Runtime lease table name.
     pub const TABLE: &str = "aster_forge_runtime_leases";
     /// Runtime lease identifier column name.
@@ -40,6 +44,10 @@ pub mod runtime_leases {
 /// `aster_forge_scheduled_tasks`.
 #[cfg(feature = "scheduled-task")]
 pub mod scheduled_tasks {
+    /// The domain that owns this table: the name of its migration set and the prefix of its
+    /// migration entries. TODO(RFC-0001): moves to `aster_forge_tasks` with the table.
+    pub const DOMAIN: aster_forge_utils::reverse_dns::ReverseDns =
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.tasks");
     /// Scheduled task table name.
     pub const TABLE: &str = "aster_forge_scheduled_tasks";
     /// Stable row identifier column.
@@ -87,6 +95,10 @@ pub mod scheduled_tasks {
 /// `aster_forge_mail_outbox`.
 #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
 pub mod mail_outbox {
+    /// The domain that owns this table: the name of its migration set and the prefix of its
+    /// migration entries. TODO(RFC-0001): moves to `aster_forge_mail` with the table.
+    pub const DOMAIN: aster_forge_utils::reverse_dns::ReverseDns =
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.mail");
     /// Mail outbox table name.
     pub const TABLE: &str = "aster_forge_mail_outbox";
     /// Stable row id column.
@@ -142,6 +154,10 @@ pub mod mail_outbox {
 /// `aster_forge_audit_logs`.
 #[cfg(feature = "audit-log")]
 pub mod audit_logs {
+    /// The domain that owns this table: the name of its migration set and the prefix of its
+    /// migration entries. TODO(RFC-0001): moves to `aster_forge_audit` with the table.
+    pub const DOMAIN: aster_forge_utils::reverse_dns::ReverseDns =
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.audit");
     /// Audit log table name.
     pub const TABLE: &str = "aster_forge_audit_logs";
     /// Stable row id column.
@@ -199,6 +215,10 @@ pub mod audit_logs {
 /// `aster_forge_system_config`.
 #[cfg(feature = "system-config")]
 pub mod system_config {
+    /// The domain that owns this table: the name of its migration set and the prefix of its
+    /// migration entries. TODO(RFC-0001): moves to `aster_forge_config` with the table.
+    pub const DOMAIN: aster_forge_utils::reverse_dns::ReverseDns =
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.config");
     /// Shared system configuration table name.
     pub const TABLE: &str = "aster_forge_system_config";
     /// Stable row id column.
@@ -281,7 +301,7 @@ impl std::fmt::Display for SchemaGap {
     }
 }
 
-use aster_forge_utils::reverse_dns::ReverseDns;
+pub use aster_forge_utils::reverse_dns::ReverseDns;
 
 /// Name and columns of one Forge table, read from its entity (never listed by hand).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -315,8 +335,8 @@ impl TableSpec {
 }
 
 /// Proof that the tables of a set of [`TableSpec`]s were found on a connection, with every
-/// column. Only [`verify`] creates one (directly, or through [`SchemaPreflight::run`]; the
-/// migration runner of #186 calls it too); stores are then built from it with
+/// column. Only [`verify`] creates one (directly, or through [`SchemaPreflight::run`] and
+/// `aster_forge_db_migration::run_product_migrations`); stores are then built from it with
 /// [`ForgeStore::connect`], without querying the database again.
 ///
 /// Nothing outside this module can build it (its fields are private):
@@ -694,8 +714,8 @@ pub async fn verify(
 }
 
 /// The schema check for a runtime that runs no migrations: it verifies every table of the
-/// required stores and returns the [`ForgeReady`] they are then connected from. (Products that
-/// run migrations will get theirs from the migration runner, #186.)
+/// required stores and returns the [`ForgeReady`] they are then connected from. Products that
+/// run migrations get theirs from `aster_forge_db_migration::run_product_migrations`.
 ///
 /// ```ignore
 /// let ready = SchemaPreflight::new(&db)
