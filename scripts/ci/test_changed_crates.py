@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -164,6 +165,35 @@ class SelectionTests(unittest.TestCase):
         self.metadata["workspace_members"] = [item["id"] for item in self.packages]
         outputs = ci.make_outputs({"aster_forge_http"}, [], self.metadata)
         self.assertEqual(outputs["has_template"], "true")
+
+    def test_database_container_suite_follows_the_feature(self):
+        self.packages[0]["features"] = {"database-container-tests": ["test-support"], "test-support": []}
+        self.packages[1]["features"] = {"other": []}
+        self.assertEqual(ci.make_outputs({"foundation"}, [], self.metadata)["has_db_containers"], "true")
+        self.assertEqual(ci.make_outputs({"consumer", "unrelated"}, [], self.metadata)["has_db_containers"], "false")
+        self.assertEqual(ci.make_outputs(set(), [], self.metadata)["has_db_containers"], "false")
+        # A change to a dependency selects the container suite through its reverse dependencies.
+        names = ci.affected_packages(["crates/indirect/src/lib.rs"], self.metadata)
+        self.assertEqual(ci.make_outputs(names, [], self.metadata)["has_db_containers"], "false")
+        # Only `indirect` declares the feature now: selecting it must come from the reverse edge.
+        self.packages[0]["features"] = {}
+        self.packages[2]["features"] = {"database-container-tests": []}
+        names = ci.affected_packages(["crates/foundation/src/lib.rs"], self.metadata)
+        self.assertEqual(ci.make_outputs(names, [], self.metadata)["has_db_containers"], "true")
+
+    def test_reusable_rust_workflows_select_all_crates(self):
+        # Editing a workflow that Rust CI calls must rerun the crates it checks.
+        called = set(re.findall(
+            r"^\s*uses:\s*[\"']?\./(\.github/workflows/[\w.-]+)",
+            (ci.ROOT / ".github/workflows/rust.yml").read_text(),
+            re.MULTILINE,
+        ))
+        self.assertIn(".github/workflows/rust-db-containers.yml", called)
+        for path in sorted(called):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    ci.affected_packages([path], self.metadata), set(self.metadata["workspace_members"])
+                )
 
     def test_initial_push_selects_everything(self):
         self.assertEqual(ci.changed_paths("0" * 40, "HEAD"), ["Cargo.lock"])

@@ -1,0 +1,61 @@
+name: Rust Database Container Tests
+
+# The store tests against real PostgreSQL and MySQL sit behind the test-only
+# `database-container-tests` feature, which no other job enables. Each target
+# starts its databases through aster_forge_test's containers on the runner's
+# Docker, like aster_forge_db_migration's container tests in rust-crate.yml.
+# scripts/ci/check-db-container-coverage.py fails Rust CI when a target that
+# needs the feature is not run by a step here (or another required step).
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  db:
+    name: aster_forge_db on PostgreSQL and MySQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: db-containers-aster_forge_db
+      - name: Sync manually versioned local dependencies
+        uses: ./.github/actions/sync-forge-dependencies
+      - name: Store, transaction and credential tests on real databases
+        run: >-
+          cargo test --locked -p aster_forge_db
+          --features database-container-tests,runtime-lease,scheduled-task,system-config
+          --no-fail-fast
+          --test credentialed_databases
+          --test runtime_lease_backends
+          --test scheduled_task_backends
+          --test system_config_write
+          --test transaction_backends
+
+  audit:
+    # The writer's container tests are PostgreSQL-only today.
+    name: aster_forge_audit on PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: db-containers-aster_forge_audit
+      - name: Sync manually versioned local dependencies
+        uses: ./.github/actions/sync-forge-dependencies
+      - name: Audit writer tests on real databases
+        run: cargo test --locked -p aster_forge_audit --features database-container-tests --no-fail-fast --test writer

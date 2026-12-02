@@ -15,6 +15,7 @@ SUITES = {
     "cloud-files-contract": "has_cloud_files",
     "xml-fuzz": "has_xml",
     "template": "has_template",
+    "db-container-tests": "has_db_containers",
 }
 
 

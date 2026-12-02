@@ -44,6 +44,7 @@ RUST_WORKFLOWS = {
     "rust.yml",
     "rust-auth.yml",
     "rust-crate.yml",
+    "rust-db-containers.yml",
     "rust-full.yml",
     "rust-http-crypto.yml",
     "rust-panic.yml",
@@ -185,6 +186,13 @@ def make_outputs(names: set[str], changed_paths: list[str], metadata: dict) -> d
         "template": bool(names & template_dependencies)
         or any(path.startswith("templates/") for path in changed_paths)
         or "scripts/local-consumer-patch.py" in changed_paths,
+        # Crates whose real-database tests sit behind `database-container-tests`
+        # (scripts/ci/check-db-container-coverage.py keeps their targets in rust-db-containers.yml).
+        "db_containers": any(
+            "database-container-tests" in (packages[name].get("features") or {})
+            for name in names
+            if name in packages
+        ),
     }
     return {
         "cloud_packages": json.dumps(sorted(names & CLOUD_PACKAGES)),

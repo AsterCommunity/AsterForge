@@ -56,6 +56,7 @@ jobs:
       has_rust: ${{ steps.classify.outputs.has_rust }}
       has_xml: ${{ steps.classify.outputs.has_xml }}
       has_template: ${{ steps.classify.outputs.has_template }}
+      has_db_containers: ${{ steps.classify.outputs.has_db_containers }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -68,6 +69,9 @@ jobs:
         run: python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
       - name: Test workspace dependency selection
         run: python3 scripts/ci/changed-crates.py --self-test
+      - name: Database container test coverage
+        # Every target that needs `database-container-tests` must be run by a required step.
+        run: python3 scripts/ci/check-db-container-coverage.py
       - name: Resolve PR merge base
         if: github.event_name == 'pull_request'
         env:
@@ -158,6 +162,12 @@ jobs:
     if: needs.changes.outputs.has_template == 'true'
     uses: ./.github/workflows/template.yml
 
+  db-container-tests:
+    name: Database container tests
+    needs: changes
+    if: needs.changes.outputs.has_db_containers == 'true'
+    uses: ./.github/workflows/rust-db-containers.yml
+
   ci-gate:
     name: Required Rust CI
     if: always()
@@ -172,6 +182,7 @@ jobs:
       - cloud-files-contract
       - xml-fuzz
       - template
+      - db-container-tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
