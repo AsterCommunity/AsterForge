@@ -29,6 +29,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ```bash
 cargo test -p aster_forge_webdav
 cargo test -p aster_forge_webdav --features actix
+cargo test -p aster_forge_webdav --features axum
 cargo clippy -p aster_forge_webdav --all-targets --all-features -- -D warnings
 ```
 

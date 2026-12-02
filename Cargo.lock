@@ -1090,8 +1090,11 @@ dependencies = [
  "futures",
  "headers",
  "http 1.5.0",
+ "http-body-util",
  "percent-encoding",
  "thiserror 2.0.21",
+ "tokio",
+ "tower",
 ]
 
 [[package]]

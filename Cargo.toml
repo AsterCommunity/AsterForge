@@ -120,6 +120,7 @@ hmac = "0.13"
 hkdf = "0.13"
 http = "1"
 http-body = "1"
+http-body-util = "0.1"
 httpdate = "1"
 ipnet = "2.12.3"
 jsonwebtoken = { version = "12", default-features = false }

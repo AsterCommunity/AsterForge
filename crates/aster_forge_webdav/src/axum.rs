@@ -1,16 +1,17 @@
 //! Optional Axum transport adapter for the `WebDAV` protocol model.
 
 use axum::{
-    body::{Body, to_bytes},
+    body::Body,
     extract::Request,
     response::{IntoResponse, Response},
 };
 use futures::StreamExt;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
+use http_body_util::LengthLimitError;
 
 use crate::{
-    DavBodyPolicy, DavMethod, DavRequestHead, DavRequestOrigin, DavRequestTarget, DavResponse,
-    DavResponseBody, protocol::DavProtocolError,
+    DavBodyError, DavBodyPolicy, DavMethod, DavRequestHead, DavRequestOrigin, DavRequestTarget,
+    DavResponse, DavResponseBody, protocol::DavProtocolError,
 };
 
 /// Request body prepared according to the selected `WebDAV` method contract.
@@ -21,20 +22,6 @@ pub enum DavPreparedBody {
     Xml(Vec<u8>),
     /// Opaque bytes collected under a bounded body policy.
     Bytes(Vec<u8>),
-}
-
-/// Errors raised while collecting an Axum request body for a `WebDAV` method.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum DavBodyError {
-    /// The request body stream failed before completion.
-    #[error("failed to read WebDAV request body")]
-    ReadFailed,
-    /// The body exceeded the limit configured by the body policy.
-    #[error("WebDAV request body is too large")]
-    BodyTooLarge,
-    /// The selected method contract does not accept a request body.
-    #[error("WebDAV method does not accept a request body")]
-    BodyNotAllowed,
 }
 
 /// Parses an Axum request into a transport-neutral request head.
@@ -138,6 +125,19 @@ pub fn convert_header_map(source: &HeaderMap) -> Result<HeaderMap, DavProtocolEr
 
 /// Collects a request body according to the selected bounded body policy.
 ///
+/// The limit is enforced while the body streams in: a body of exactly `maximum` bytes is
+/// accepted, and the chunk that would take it past `maximum` ends the read with
+/// [`DavBodyError::BodyTooLarge`] without buffering the rest. A forbidden body is rejected at
+/// its first non-empty chunk.
+///
+/// A read error is classified by its type, never by its text. When a limit applied upstream of
+/// this adapter cuts the body off first (an [`http_body_util::Limited`] body, as installed by
+/// axum's `RequestExt::with_limited_body` under `DefaultBodyLimit` or by
+/// `tower_http::limit::RequestBodyLimitLayer`), its [`LengthLimitError`] is found in the error's
+/// source chain and reported as [`DavBodyError::BodyTooLarge`], or as
+/// [`DavBodyError::BodyNotAllowed`] under the `Empty` policy, because that limit only trips on
+/// body data. Every other read error is [`DavBodyError::ReadFailed`].
+///
 /// # Errors
 ///
 /// Returns a body error when reading fails, the limit is exceeded, or a body is forbidden.
@@ -146,42 +146,70 @@ pub async fn prepare_request_body(
     request: Request,
 ) -> Result<DavPreparedBody, DavBodyError> {
     match policy {
-        DavBodyPolicy::Empty => {
-            let body = to_bytes(request.into_body(), 1)
-                .await
-                .map_err(|_| DavBodyError::ReadFailed)?;
-            if body.is_empty() {
-                Ok(DavPreparedBody::None)
-            } else {
-                Err(DavBodyError::BodyNotAllowed)
-            }
-        }
-        DavBodyPolicy::BoundedXml { maximum } => to_bytes(request.into_body(), maximum)
+        DavBodyPolicy::Empty => ensure_empty_body(request.into_body())
             .await
-            .map(|b| DavPreparedBody::Xml(b.to_vec()))
-            .map_err(|error| {
-                // aster-allow(message-classification): the body length limit is recognised by the
-                // axum error text; tracked in
-                // https://github.com/AsterCommunity/AsterForge/issues/137
-                if error.to_string().contains("length limit") {
-                    DavBodyError::BodyTooLarge
-                } else {
-                    DavBodyError::ReadFailed
-                }
-            }),
-        DavBodyPolicy::Bounded { maximum } => to_bytes(request.into_body(), maximum)
+            .map(|()| DavPreparedBody::None),
+        DavBodyPolicy::BoundedXml { maximum } => collect_bounded_body(request.into_body(), maximum)
             .await
-            .map(|b| DavPreparedBody::Bytes(b.to_vec()))
-            .map_err(|error| {
-                // aster-allow(message-classification): the body length limit is recognised by the
-                // axum error text; tracked in
-                // https://github.com/AsterCommunity/AsterForge/issues/137
-                if error.to_string().contains("length limit") {
-                    DavBodyError::BodyTooLarge
-                } else {
-                    DavBodyError::ReadFailed
-                }
-            }),
+            .map(DavPreparedBody::Xml),
+        DavBodyPolicy::Bounded { maximum } => collect_bounded_body(request.into_body(), maximum)
+            .await
+            .map(DavPreparedBody::Bytes),
         DavBodyPolicy::Stream | DavBodyPolicy::Unused => Ok(DavPreparedBody::None),
     }
+}
+
+/// Rejects the first non-empty chunk without reading the rest of the body.
+async fn ensure_empty_body(body: Body) -> Result<(), DavBodyError> {
+    let mut chunks = body.into_data_stream();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|error| {
+            if is_length_limit_error(&error) {
+                DavBodyError::BodyNotAllowed
+            } else {
+                DavBodyError::ReadFailed
+            }
+        })?;
+        if !chunk.is_empty() {
+            return Err(DavBodyError::BodyNotAllowed);
+        }
+    }
+    Ok(())
+}
+
+/// Collects at most `maximum` bytes, failing on the chunk that would exceed it.
+async fn collect_bounded_body(body: Body, maximum: usize) -> Result<Vec<u8>, DavBodyError> {
+    let mut chunks = body.into_data_stream();
+    let mut collected = Vec::with_capacity(maximum.min(4096));
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|error| {
+            if is_length_limit_error(&error) {
+                DavBodyError::BodyTooLarge
+            } else {
+                DavBodyError::ReadFailed
+            }
+        })?;
+        let next_len = collected
+            .len()
+            .checked_add(chunk.len())
+            .ok_or(DavBodyError::BodyTooLarge)?;
+        if next_len > maximum {
+            return Err(DavBodyError::BodyTooLarge);
+        }
+        collected.extend_from_slice(&chunk);
+    }
+    Ok(collected)
+}
+
+/// Whether an upstream [`http_body_util::Limited`] body ended the read, found by type anywhere in
+/// the error's source chain (axum boxes the body error once per body wrapper).
+fn is_length_limit_error(error: &axum::Error) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(error) = current {
+        if error.is::<LengthLimitError>() {
+            return true;
+        }
+        current = error.source();
+    }
+    false
 }
