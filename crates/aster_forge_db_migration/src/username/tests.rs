@@ -115,3 +115,35 @@ async fn columns_that_cannot_be_made_exact_or_do_not_exist_are_refused() {
         ));
     }
 }
+
+#[tokio::test]
+async fn non_ascii_usernames_fail_before_anything_changes() {
+    let db = db(USERS).await;
+    db.execute_unprepared(
+        "INSERT INTO users (username) VALUES ('Alice'), ('ADMIN'), ('j\u{f6}rg'), ('\u{130}nci')",
+    )
+    .await
+    .unwrap();
+    let before = usernames(&db).await;
+    let error = canonicalize_username_column(&db, "users", "username")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, UsernameMigrationError::NonAscii { usernames }
+            if usernames == &["j\u{f6}rg".to_string(), "\u{130}nci".to_string()]),
+        "{error:?}"
+    );
+    assert_eq!(usernames(&db).await, before, "nothing changed");
+    db.execute_unprepared("DELETE FROM users WHERE username NOT IN ('Alice', 'ADMIN')")
+        .await
+        .unwrap();
+    let done = canonicalize_username_column(&db, "users", "username")
+        .await
+        .unwrap();
+    assert_eq!(done.lowercased, 2);
+    // ASCII lowercasing, whatever the database locale: ADMIN becomes admin.
+    assert_eq!(
+        usernames(&db).await,
+        [Some("alice".to_string()), Some("admin".into())]
+    );
+}

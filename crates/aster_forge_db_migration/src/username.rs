@@ -2,7 +2,7 @@
 //! canonical form of `aster_forge_validation::username::Username`.
 
 use aster_forge_db::DbError;
-use aster_forge_db::transaction::{begin, commit};
+use aster_forge_db::transaction::{begin, commit, rollback};
 use sea_orm_migration::sea_orm::{
     ConnectionTrait, DatabaseBackend, DbErr, Statement, TransactionSession, TransactionTrait,
 };
@@ -13,6 +13,32 @@ use sea_orm_migration::sea_orm::{
 pub struct UsernameCollisions(Vec<Vec<String>>);
 
 impl UsernameCollisions {
+    /// Groups the spellings that are equal after ASCII lowercasing; only
+    /// groups of two or more are kept.
+    fn of(usernames: &[String]) -> Self {
+        let mut sorted: Vec<&String> = usernames.iter().collect();
+        sorted.sort_by(|left, right| {
+            left.to_ascii_lowercase()
+                .cmp(&right.to_ascii_lowercase())
+                .then_with(|| left.cmp(right))
+        });
+        let mut groups: Vec<Vec<String>> = Vec::new();
+        for username in sorted {
+            match groups.last_mut() {
+                Some(group)
+                    if group
+                        .first()
+                        .is_some_and(|first| first.eq_ignore_ascii_case(username)) =>
+                {
+                    group.push(username.clone());
+                }
+                Some(_) | None => groups.push(vec![username.clone()]),
+            }
+        }
+        groups.retain(|group| group.len() > 1);
+        Self(groups)
+    }
+
     /// The colliding groups, sorted.
     #[must_use]
     pub fn groups(&self) -> &[Vec<String>] {
@@ -47,6 +73,18 @@ pub enum UsernameMigrationError {
         /// The colliding usernames.
         collisions: UsernameCollisions,
     },
+    /// Usernames outside ASCII, which no username policy allows and whose
+    /// lowercase form would depend on locale and collation. Nothing was
+    /// changed: fix them by hand, then rerun.
+    #[error(
+        "{} username(s) are not ASCII; nothing was changed. Fix them by hand, then rerun: {}",
+        usernames.len(),
+        usernames.join(", ")
+    )]
+    NonAscii {
+        /// The non-ASCII usernames.
+        usernames: Vec<String>,
+    },
     /// The table or column name is not a plain identifier.
     #[error("invalid table or column name for the username migration")]
     InvalidIdentifier,
@@ -60,7 +98,8 @@ pub enum UsernameMigrationError {
     },
     /// The column's comparison cannot be made byte-exact in place (an
     /// `SQLite` `NOCASE`/`RTRIM` collation, a non-deterministic `PostgreSQL`
-    /// collation, or a `MySQL` column with a default value).
+    /// collation, a `MySQL` column with a default value or of another type
+    /// than `CHAR`, `VARCHAR`, `BINARY` or `VARBINARY`).
     #[error("username column `{table}.{column}` needs a manual change: {reason}")]
     Unsupported {
         /// The table.
@@ -102,21 +141,27 @@ pub struct UsernameCanonicalization {
 /// Migrates `table.column` in place to lowercase canonical usernames compared
 /// byte-exactly, in the only safe order:
 ///
-/// 1. Checks the column's comparison can be made byte-exact and finds the
-///    usernames that collide after lowercasing. Any collision returns
-///    [`UsernameMigrationError::Collisions`] listing them before anything
-///    changes; nothing is ever renamed automatically.
-/// 2. Lowercases every username in one transaction (rolled back on any
-///    failure, on every backend).
+/// 1. Checks in the catalog that the column's comparison can be made
+///    byte-exact.
+/// 2. In one transaction, with the table's writers held off (`LOCK TABLE ...
+///    IN SHARE ROW EXCLUSIVE MODE` on `PostgreSQL`, the rows read `FOR
+///    UPDATE` on `MySQL`; `SQLite` has one writer): reads every username,
+///    refuses non-ASCII ones ([`UsernameMigrationError::NonAscii`]) and
+///    usernames that collide after ASCII lowercasing
+///    ([`UsernameMigrationError::Collisions`]) before changing anything, and
+///    never renames; then rewrites each username that is not lowercase to
+///    its ASCII lowercase form, computed here rather than by the database's
+///    locale- and collation-dependent `LOWER`.
 /// 3. Last, and only on `MySQL` (the one non-transactional step), changes
-///    the column, and with it its unique index, to `utf8mb4_bin`. The catalog
-///    is checked first, so a rerun changes nothing. `PostgreSQL` columns with
-///    a deterministic collation and `SQLite` `BINARY` columns already compare
-///    bytes.
+///    the column, and with it its unique index, to a binary `utf8mb4`
+///    collation (`utf8mb4_0900_bin` where the server has it, else
+///    `utf8mb4_bin`). The catalog is checked first: a binary collation or a
+///    `binary`/`varbinary` column is left as it is, so a rerun changes
+///    nothing. `PostgreSQL` columns with a deterministic collation and
+///    `SQLite` `BINARY` columns already compare bytes.
 ///
-/// Usernames are lowercased with the database's `LOWER`; the policy they
-/// were created under is ASCII-only, where every backend agrees. The `MySQL`
-/// column keeps its type and nullability; a column comment is not kept.
+/// The `MySQL` column keeps its type and nullability; a column comment is
+/// not kept.
 ///
 /// Under Forge's rolling-deploy policy (before a product's first stable
 /// release, a release may require upgrading all instances together and must
@@ -141,49 +186,37 @@ where
         return Err(UsernameMigrationError::InvalidIdentifier);
     }
     let backend = db.get_database_backend();
-    let mysql_collation = check_column(db, backend, table, column).await?;
-    let collisions = find_collisions(db, backend, table, column).await?;
-    if !collisions.0.is_empty() {
-        return Err(UsernameMigrationError::Collisions { collisions });
-    }
+    let mysql_column = check_column(db, backend, table, column).await?;
+    let t = quote(backend, table);
+    let c = quote(backend, column);
     let txn = begin(db).await?;
-    let lowercased = txn
-        .execute_raw(Statement::from_string(
-            backend,
-            format!(
-                "UPDATE {t} SET {c} = LOWER({c}) WHERE {c} IS NOT NULL AND {differs}",
-                t = quote(backend, table),
-                c = quote(backend, column),
-                differs = differs_from_lower(backend, &quote(backend, column)),
-            ),
-        ))
-        .await?
-        .rows_affected();
+    let lowercased = match lowercase_locked(&txn, backend, &t, &c).await {
+        Ok(lowercased) => lowercased,
+        Err(error) => {
+            // Nothing was written; end the transaction and report the cause.
+            let _ = rollback(txn).await;
+            return Err(error);
+        }
+    };
     commit(txn).await?;
-    let collation_changed = match mysql_collation {
-        Some(MysqlColumn {
-            collation_is_binary: false,
+    let collation_changed = match mysql_column {
+        Some(MysqlColumn::NeedsBinaryCollation {
             column_type,
             nullable,
         }) => {
+            let collation = mysql_binary_collation(db).await?;
             db.execute_raw(Statement::from_string(
                 backend,
                 format!(
                     "ALTER TABLE {t} MODIFY {c} {column_type} CHARACTER SET utf8mb4 \
-                     COLLATE utf8mb4_bin {null}",
-                    t = quote(backend, table),
-                    c = quote(backend, column),
+                     COLLATE {collation} {null}",
                     null = if nullable { "NULL" } else { "NOT NULL" },
                 ),
             ))
             .await?;
             true
         }
-        Some(MysqlColumn {
-            collation_is_binary: true,
-            ..
-        })
-        | None => false,
+        Some(MysqlColumn::AlreadyBinary) | None => false,
     };
     Ok(UsernameCanonicalization {
         lowercased,
@@ -191,10 +224,93 @@ where
     })
 }
 
-struct MysqlColumn {
-    collation_is_binary: bool,
-    column_type: String,
-    nullable: bool,
+/// Steps 2's checks and rewrite, inside the transaction.
+async fn lowercase_locked<C: ConnectionTrait>(
+    txn: &C,
+    backend: DatabaseBackend,
+    t: &str,
+    c: &str,
+) -> Result<u64, UsernameMigrationError> {
+    let mut read = format!("SELECT {c} FROM {t} WHERE {c} IS NOT NULL");
+    match backend {
+        DatabaseBackend::Postgres => {
+            txn.execute_raw(Statement::from_string(
+                backend,
+                format!("LOCK TABLE {t} IN SHARE ROW EXCLUSIVE MODE"),
+            ))
+            .await?;
+        }
+        DatabaseBackend::MySql => read.push_str(" FOR UPDATE"),
+        _ => {}
+    }
+    let rows = txn
+        .query_all_raw(Statement::from_string(backend, read))
+        .await?;
+    let mut usernames = Vec::with_capacity(rows.len());
+    for row in rows {
+        usernames.push(row.try_get_by_index::<String>(0)?);
+    }
+    let mut non_ascii: Vec<String> = usernames
+        .iter()
+        .filter(|username| !username.is_ascii())
+        .cloned()
+        .collect();
+    if !non_ascii.is_empty() {
+        non_ascii.sort();
+        return Err(UsernameMigrationError::NonAscii {
+            usernames: non_ascii,
+        });
+    }
+    let collisions = UsernameCollisions::of(&usernames);
+    if !collisions.0.is_empty() {
+        return Err(UsernameMigrationError::Collisions { collisions });
+    }
+    let matches = match backend {
+        DatabaseBackend::MySql => format!("BINARY {c} = ?"),
+        DatabaseBackend::Postgres => format!("{c} = $2"),
+        _ => format!("{c} = ?"),
+    };
+    let set = match backend {
+        DatabaseBackend::Postgres => "$1",
+        _ => "?",
+    };
+    let mut lowercased = 0;
+    for username in usernames {
+        let lower = username.to_ascii_lowercase();
+        if lower == username {
+            continue;
+        }
+        lowercased += txn
+            .execute_raw(Statement::from_sql_and_values(
+                backend,
+                format!("UPDATE {t} SET {c} = {set} WHERE {matches}"),
+                [lower.into(), username.into()],
+            ))
+            .await?
+            .rows_affected();
+    }
+    Ok(lowercased)
+}
+
+/// `utf8mb4_0900_bin` (NO PAD) where the server has it, else `utf8mb4_bin`.
+async fn mysql_binary_collation<C: ConnectionTrait>(db: &C) -> Result<&'static str, DbErr> {
+    let has_0900 = db
+        .query_one_raw(Statement::from_string(
+            DatabaseBackend::MySql,
+            "SELECT 1 FROM information_schema.COLLATIONS WHERE COLLATION_NAME = 'utf8mb4_0900_bin'",
+        ))
+        .await?
+        .is_some();
+    Ok(if has_0900 {
+        "utf8mb4_0900_bin"
+    } else {
+        "utf8mb4_bin"
+    })
+}
+
+enum MysqlColumn {
+    AlreadyBinary,
+    NeedsBinaryCollation { column_type: String, nullable: bool },
 }
 
 /// Checks the column exists and its comparison can be made byte-exact; for
@@ -219,26 +335,37 @@ async fn check_column<C: ConnectionTrait>(
             let row = db
                 .query_one_raw(Statement::from_sql_and_values(
                     backend,
-                    "SELECT COLLATION_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT \
+                    "SELECT DATA_TYPE, COLLATION_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT \
                      FROM information_schema.COLUMNS \
                      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?",
                     [table.into(), column.into()],
                 ))
                 .await?
                 .ok_or_else(missing)?;
-            let collation: Option<String> = row.try_get_by_index(0)?;
-            let column_type: String = row.try_get_by_index(1)?;
-            let nullable: String = row.try_get_by_index(2)?;
-            let default: Option<String> = row.try_get_by_index(3)?;
-            let collation_is_binary = collation.as_deref() == Some("utf8mb4_bin");
-            if !collation_is_binary && default.is_some() {
-                return Err(unsupported("the column has a default value"));
+            let data_type: String = row.try_get_by_index(0)?;
+            let collation: Option<String> = row.try_get_by_index(1)?;
+            let column_type: String = row.try_get_by_index(2)?;
+            let nullable: String = row.try_get_by_index(3)?;
+            let default: Option<String> = row.try_get_by_index(4)?;
+            match data_type.to_ascii_lowercase().as_str() {
+                "binary" | "varbinary" => Ok(Some(MysqlColumn::AlreadyBinary)),
+                "char" | "varchar" => {
+                    let collation = collation.unwrap_or_default();
+                    if collation.starts_with("utf8mb4_") && collation.ends_with("_bin") {
+                        Ok(Some(MysqlColumn::AlreadyBinary))
+                    } else if default.is_some() {
+                        Err(unsupported("the column has a default value"))
+                    } else {
+                        Ok(Some(MysqlColumn::NeedsBinaryCollation {
+                            column_type,
+                            nullable: nullable == "YES",
+                        }))
+                    }
+                }
+                _ => Err(unsupported(
+                    "the column is not CHAR, VARCHAR, BINARY or VARBINARY",
+                )),
             }
-            Ok(Some(MysqlColumn {
-                collation_is_binary,
-                column_type,
-                nullable: nullable == "YES",
-            }))
         }
         DatabaseBackend::Postgres => {
             let row = db
@@ -290,58 +417,6 @@ async fn check_column<C: ConnectionTrait>(
             }
             Ok(None)
         }
-    }
-}
-
-async fn find_collisions<C: ConnectionTrait>(
-    db: &C,
-    backend: DatabaseBackend,
-    table: &str,
-    column: &str,
-) -> Result<UsernameCollisions, DbErr> {
-    let t = quote(backend, table);
-    let c = quote(backend, column);
-    let rows = db
-        .query_all_raw(Statement::from_string(
-            backend,
-            format!(
-                "SELECT {c} FROM {t} WHERE {c} IS NOT NULL AND LOWER({c}) IN \
-                 (SELECT LOWER({c}) FROM {t} WHERE {c} IS NOT NULL \
-                  GROUP BY LOWER({c}) HAVING COUNT(*) > 1)"
-            ),
-        ))
-        .await?;
-    let mut spellings = Vec::with_capacity(rows.len());
-    for row in rows {
-        spellings.push(row.try_get_by_index::<String>(0)?);
-    }
-    spellings.sort_by(|left, right| {
-        left.to_lowercase()
-            .cmp(&right.to_lowercase())
-            .then_with(|| left.cmp(right))
-    });
-    let mut groups: Vec<Vec<String>> = Vec::new();
-    for spelling in spellings {
-        match groups.last_mut() {
-            Some(group)
-                if group
-                    .first()
-                    .is_some_and(|first| first.to_lowercase() == spelling.to_lowercase()) =>
-            {
-                group.push(spelling);
-            }
-            Some(_) | None => groups.push(vec![spelling]),
-        }
-    }
-    Ok(UsernameCollisions(groups))
-}
-
-/// A byte-exact "differs from its lowercase" test (`MySQL`'s default
-/// collations would call `Alice` and `alice` equal).
-fn differs_from_lower(backend: DatabaseBackend, column: &str) -> String {
-    match backend {
-        DatabaseBackend::MySql => format!("BINARY {column} <> BINARY LOWER({column})"),
-        _ => format!("{column} <> LOWER({column})"),
     }
 }
 

@@ -598,4 +598,106 @@ async fn mysql_username_migration_is_checked_transactional_and_idempotent() {
         .unwrap();
     // MySQL's default collation already refused case-colliding rows.
     assert_username_migration(&database, false).await;
+    // Columns that already compare bytes keep their collation: a binary
+    // NO PAD collation is not downgraded, and VARBINARY is left as it is.
+    for (table, definition) in [
+        (
+            "handles_0900",
+            "VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin",
+        ),
+        ("handles_bytes", "VARBINARY(64)"),
+    ] {
+        database
+            .execute_unprepared(&format!(
+                "CREATE TABLE {table} (id INTEGER NOT NULL PRIMARY KEY, \
+                 username {definition} NOT NULL UNIQUE)"
+            ))
+            .await
+            .unwrap();
+        database
+            .execute_unprepared(&format!(
+                "INSERT INTO {table} (id, username) VALUES (1, 'Bob')"
+            ))
+            .await
+            .unwrap();
+        let done =
+            aster_forge_db_migration::canonicalize_username_column(&database, table, "username")
+                .await
+                .unwrap();
+        assert_eq!(
+            (done.lowercased, done.collation_changed),
+            (1, false),
+            "{table}"
+        );
+        let collation = database
+            .query_one_raw(Statement::from_string(
+                DbBackend::MySql,
+                format!(
+                    "SELECT COLLATION_NAME FROM information_schema.COLUMNS \
+                     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{table}' \
+                     AND COLUMN_NAME = 'username'"
+                ),
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get_by_index::<Option<String>>(0)
+            .unwrap();
+        assert_eq!(
+            collation.as_deref(),
+            (table == "handles_0900").then_some("utf8mb4_0900_bin"),
+            "{table}"
+        );
+    }
+}
+
+/// The collision check runs inside the migration's transaction with writers
+/// held off: a colliding insert that is still open when the migration starts
+/// is waited for and seen, never slipped in between check and rewrite.
+#[tokio::test]
+async fn postgres_username_migration_sees_a_concurrent_colliding_insert() {
+    use aster_forge_db_migration::{UsernameMigrationError, canonicalize_username_column};
+    use sea_orm_migration::sea_orm::TransactionTrait as _;
+    let container = PostgresTestContainer::start(test_suite()).await;
+    let fixture = container
+        .create_database(&unique_database_name("usernames_race"))
+        .await;
+    let db = fixture.connect().await;
+    db.execute_unprepared(
+        "CREATE TABLE users (id INTEGER NOT NULL PRIMARY KEY, username VARCHAR(64) NOT NULL UNIQUE)",
+    )
+    .await
+    .unwrap();
+    db.execute_unprepared("INSERT INTO users (id, username) VALUES (1, 'Alice')")
+        .await
+        .unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test holds a raw open writer transaction"
+    )]
+    let writer = db.begin().await.unwrap();
+    writer
+        .execute_unprepared("INSERT INTO users (id, username) VALUES (2, 'ALICE')")
+        .await
+        .unwrap();
+    let migration = tokio::spawn({
+        let db = db.clone();
+        async move { canonicalize_username_column(&db, "users", "username").await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !migration.is_finished(),
+        "the migration waits for the open writer"
+    );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "commits the raw writer transaction above"
+    )]
+    writer.commit().await.unwrap();
+    let error = migration.await.unwrap().unwrap_err();
+    assert!(
+        matches!(&error, UsernameMigrationError::Collisions { collisions }
+            if collisions.groups() == [vec!["ALICE".to_string(), "Alice".into()]]),
+        "{error:?}"
+    );
 }
