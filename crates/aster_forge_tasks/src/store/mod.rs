@@ -31,26 +31,22 @@ use entity::{ActiveModel, Column, Entity, Model};
 /// (`com.astercosm.forge.tasks/<entry>`) and [`ScheduledTaskDbStore`]'s `ForgeStore::DOMAIN`.
 pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.tasks");
 
-const SCHEDULED_TASK_ID_MAX_LEN: usize = 191;
-const SCHEDULED_TASK_NAMESPACE_MAX_LEN: usize = 64;
-const SCHEDULED_TASK_NAME_MAX_LEN: usize = 128;
+// The key's limits (namespace, name, id) are the key types' own; only these two values reach the
+// store unvalidated.
 const SCHEDULED_TASK_DISPLAY_NAME_MAX_LEN: usize = 191;
 const SCHEDULED_TASK_OWNER_ID_MAX_LEN: usize = 191;
 
 /// The value of a scheduled task request that [`ScheduledTaskStoreError::InvalidEntry`] refers to.
+///
+/// The task's namespace and name are not among them: a [`ScheduledTaskKey`](crate::ScheduledTaskKey)
+/// is valid by construction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum ScheduledTaskField {
-    /// The product namespace.
-    Namespace,
-    /// The stable task name.
-    TaskName,
     /// The operator-facing display name.
     DisplayName,
     /// The runtime owner id of a claim.
     OwnerId,
-    /// The row id `<namespace>:<task name>`.
-    TaskId,
     /// The claim TTL.
     ClaimTtl,
     /// The next due timestamp of a completion.
@@ -60,11 +56,8 @@ pub enum ScheduledTaskField {
 impl std::fmt::Display for ScheduledTaskField {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::Namespace => "scheduled task namespace",
-            Self::TaskName => "scheduled task name",
             Self::DisplayName => "scheduled task display name",
             Self::OwnerId => "scheduled task owner id",
-            Self::TaskId => "scheduled task id",
             Self::ClaimTtl => "scheduled task claim TTL",
             Self::NextRunAt => "scheduled task next run",
         })
@@ -263,11 +256,11 @@ async fn ensure_task(
     entry: ScheduledTaskCatalogEntry<'_>,
 ) -> Result<Model> {
     validate_catalog_entry(entry)?;
-    let task_id = scheduled_task_row_id(entry.namespace, entry.task_name)?;
+    let task_id = entry.key.id();
     let insert_result = ActiveModel {
         task_id: Set(task_id.clone()),
-        namespace: Set(entry.namespace.to_string()),
-        task_name: Set(entry.task_name.to_string()),
+        namespace: Set(entry.key.namespace().as_str().to_owned()),
+        task_name: Set(entry.key.name().as_str().to_owned()),
         display_name: Set(entry.display_name.to_string()),
         next_run_at: Set(entry.first_run_at),
         claim_owner_id: Set(None),
@@ -326,7 +319,7 @@ async fn claim_due(
     request: ScheduledTaskClaimRequest<'_>,
 ) -> Result<Option<ScheduledTaskClaim>> {
     validate_claim_request(request)?;
-    let task_id = scheduled_task_row_id(request.namespace, request.task_name)?;
+    let task_id = request.key.id();
     let Some(existing) = Entity::find_by_id(task_id.clone())
         .one(db)
         .await
@@ -368,9 +361,7 @@ async fn claim_due(
     }
 
     Ok(Some(ScheduledTaskClaim {
-        task_id,
-        namespace: existing.namespace,
-        task_name: existing.task_name,
+        key: request.key.clone(),
         owner_id: request.owner_id.to_string(),
         scheduled_at: existing.next_run_at,
         claimed_at: request.now,
@@ -389,7 +380,7 @@ async fn renew_claim(
     let update = Entity::update_many()
         .col_expr(Column::ClaimExpiresAt, Expr::value(Some(claim_expires_at)))
         .col_expr(Column::UpdatedAt, Expr::value(renewal.now))
-        .filter(Column::TaskId.eq(renewal.claim.task_id.clone()))
+        .filter(Column::TaskId.eq(renewal.claim.key.id()))
         .filter(Column::ClaimOwnerId.eq(renewal.claim.owner_id.clone()))
         .filter(Column::LastClaimedAt.eq(renewal.claim.claimed_at))
         .exec(db)
@@ -411,7 +402,7 @@ async fn release_claim(
             Expr::value(Option::<chrono::DateTime<chrono::Utc>>::None),
         )
         .col_expr(Column::UpdatedAt, Expr::value(now))
-        .filter(Column::TaskId.eq(claim.task_id.clone()))
+        .filter(Column::TaskId.eq(claim.key.id()))
         .filter(Column::ClaimOwnerId.eq(claim.owner_id.clone()))
         .filter(Column::LastClaimedAt.eq(claim.claimed_at))
         .exec(db)
@@ -438,7 +429,7 @@ async fn complete_claim(
             Expr::value(Some(completion.finished_at)),
         )
         .col_expr(Column::UpdatedAt, Expr::value(completion.finished_at))
-        .filter(Column::TaskId.eq(completion.claim.task_id))
+        .filter(Column::TaskId.eq(completion.claim.key.id()))
         .filter(Column::ClaimOwnerId.eq(completion.claim.owner_id))
         .filter(Column::LastClaimedAt.eq(completion.claim.claimed_at))
         .exec(db)
@@ -467,33 +458,8 @@ fn claim_expiry(
         .ok_or(ScheduledTaskStoreError::ClaimExpiryOverflow)
 }
 
-fn scheduled_task_row_id(namespace: &str, task_name: &str) -> Result<String> {
-    let task_id = format!("{namespace}:{task_name}");
-    if task_id.len() > SCHEDULED_TASK_ID_MAX_LEN {
-        return Err(ScheduledTaskStoreError::invalid(
-            ScheduledTaskField::TaskId,
-            ScheduledTaskFieldProblem::TooLong {
-                max_bytes: SCHEDULED_TASK_ID_MAX_LEN,
-            },
-        ));
-    }
-    Ok(task_id)
-}
-
 fn validate_catalog_entry(entry: ScheduledTaskCatalogEntry<'_>) -> Result<()> {
-    validate_non_empty(ScheduledTaskField::Namespace, entry.namespace)?;
-    validate_non_empty(ScheduledTaskField::TaskName, entry.task_name)?;
     validate_non_empty(ScheduledTaskField::DisplayName, entry.display_name)?;
-    validate_max_len(
-        ScheduledTaskField::Namespace,
-        entry.namespace,
-        SCHEDULED_TASK_NAMESPACE_MAX_LEN,
-    )?;
-    validate_max_len(
-        ScheduledTaskField::TaskName,
-        entry.task_name,
-        SCHEDULED_TASK_NAME_MAX_LEN,
-    )?;
     validate_max_len(
         ScheduledTaskField::DisplayName,
         entry.display_name,
@@ -507,16 +473,6 @@ fn validate_claim_request(request: ScheduledTaskClaimRequest<'_>) -> Result<()> 
         ScheduledTaskField::OwnerId,
         request.owner_id,
         SCHEDULED_TASK_OWNER_ID_MAX_LEN,
-    )?;
-    validate_max_len(
-        ScheduledTaskField::Namespace,
-        request.namespace,
-        SCHEDULED_TASK_NAMESPACE_MAX_LEN,
-    )?;
-    validate_max_len(
-        ScheduledTaskField::TaskName,
-        request.task_name,
-        SCHEDULED_TASK_NAME_MAX_LEN,
     )?;
     validate_non_zero_ttl(request.claim_ttl)
 }

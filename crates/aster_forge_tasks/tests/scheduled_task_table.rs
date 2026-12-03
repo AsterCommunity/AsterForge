@@ -17,29 +17,36 @@ use std::time::Duration;
 use aster_forge_db::schema::{
     ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
 };
+use aster_forge_db_migration::legacy::LegacyImportOutcome;
 use aster_forge_db_migration::{
     FORGE_MIGRATION_TABLE, ForgeMigrations, ForgeMigrationsAssemblyError, ForgeMigrationsError,
     run_product_migrations,
 };
+use aster_forge_tasks::legacy::{LegacyKeyCollision, NamespaceRename, ScheduledTaskImportError};
 use aster_forge_tasks::{
-    DOMAIN, ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRenewal,
-    ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskDbStore, ScheduledTaskField,
-    ScheduledTaskFieldProblem, ScheduledTaskStore, ScheduledTaskStoreError, legacy, migrations,
+    DOMAIN, SCHEDULED_TASK_ID_MAX_LEN, SCHEDULED_TASK_NAME_MAX_LEN, ScheduledTaskCatalogEntry,
+    ScheduledTaskClaim, ScheduledTaskClaimRenewal, ScheduledTaskClaimRequest,
+    ScheduledTaskCompletion, ScheduledTaskDbStore, ScheduledTaskField, ScheduledTaskFieldProblem,
+    ScheduledTaskKey, ScheduledTaskName, ScheduledTaskNameError, ScheduledTaskStore,
+    ScheduledTaskStoreError, legacy, migrations,
 };
+use aster_forge_utils::reverse_dns::{REVERSE_DNS_MAX_LEN, ReverseDns};
 use chrono::{DateTime, Utc};
 use common::{Backend, NoProduct, TestDatabase, at, lock, migrate_tasks};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
 
 const TABLE: &str = "aster_forge_scheduled_tasks";
-const NAMESPACE: &str = "aster_forge";
-const TASK: &str = "cleanup";
+const NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.forge.test");
+static KEY: ScheduledTaskKey = ScheduledTaskKey::new(NAMESPACE, ScheduledTaskName::new("cleanup"));
+/// The legacy namespace the adoption tests rename to [`NAMESPACE`].
+const LEGACY_NAMESPACE: &str = "aster_forge";
+const RENAMES: &[NamespaceRename] = &[NamespaceRename::new(LEGACY_NAMESPACE, NAMESPACE)];
 const CLAIM_TTL: Duration = Duration::from_secs(30);
 
 fn entry(first_run_at: DateTime<Utc>) -> ScheduledTaskCatalogEntry<'static> {
     ScheduledTaskCatalogEntry {
-        namespace: NAMESPACE,
-        task_name: TASK,
+        key: &KEY,
         display_name: "Cleanup",
         first_run_at,
     }
@@ -47,8 +54,7 @@ fn entry(first_run_at: DateTime<Utc>) -> ScheduledTaskCatalogEntry<'static> {
 
 fn request(owner_id: &str, now: DateTime<Utc>) -> ScheduledTaskClaimRequest<'_> {
     ScheduledTaskClaimRequest {
-        namespace: NAMESPACE,
-        task_name: TASK,
+        key: &KEY,
         owner_id,
         now,
         claim_ttl: CLAIM_TTL,
@@ -285,7 +291,8 @@ async fn the_store_round_trip(backend: Backend) {
         })
         .await
         .expect("refresh");
-    let task_id = format!("{NAMESPACE}:{TASK}");
+    let task_id = KEY.id();
+    assert_eq!(task_id, "com.astercosm.forge.test:cleanup");
     assert_eq!(
         column(&database.db, &task_id, "display_name")
             .await
@@ -298,7 +305,7 @@ async fn the_store_round_trip(backend: Backend) {
         .await
         .expect("claim")
         .expect("due");
-    assert_eq!(claim.task_id, task_id);
+    assert_eq!(claim.key, KEY);
     assert_eq!(claim.owner_id, "runtime-a");
     assert_eq!(claim.claimed_at, now);
     assert!(
@@ -482,47 +489,65 @@ async fn claim_expiry_is_the_exact_takeover_boundary(backend: Backend) {
     database.cleanup().await;
 }
 
-/// The longest namespace and name, and ids that differ only in case, are distinct rows.
-async fn catalog_limits_and_case(backend: Backend) {
+/// The longest key fills the id column exactly on every backend, and keys whose parts differ
+/// only in where a segment ends are distinct rows: the id is unambiguous.
+async fn catalog_limits_and_distinct_keys(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = store_on(&database).await;
-    let namespace = long("ns", 64);
-    let name = long("Task", 191 - 65);
-    for task_name in [name.clone(), name.to_ascii_lowercase()] {
+    let mut namespace = String::from("com.");
+    while namespace.len() + 61 < REVERSE_DNS_MAX_LEN {
+        namespace.push_str(&"n".repeat(60));
+        namespace.push('.');
+    }
+    let namespace = long(&namespace, REVERSE_DNS_MAX_LEN);
+    let longest = ScheduledTaskKey::new(
+        ReverseDns::parse(&namespace).expect("longest namespace"),
+        ScheduledTaskName::parse(&long("t", SCHEDULED_TASK_NAME_MAX_LEN)).expect("longest name"),
+    );
+    assert_eq!(longest.id().len(), SCHEDULED_TASK_ID_MAX_LEN);
+    let split = |namespace: &'static str, name: &'static str| {
+        ScheduledTaskKey::new(ReverseDns::new(namespace), ScheduledTaskName::new(name))
+    };
+    let keys = [
+        longest,
+        split("com.example.a", "b"),
+        split("com.example", "a-b"),
+        split("com.example_a", "b"),
+    ];
+    for key in &keys {
         store
             .ensure_scheduled_task(ScheduledTaskCatalogEntry {
-                namespace: &namespace,
-                task_name: &task_name,
+                key,
                 display_name: &long("Display ", 191),
                 first_run_at: at(60, 999_999),
             })
             .await
             .expect("ensure task");
-        let task_id = format!("{namespace}:{task_name}");
-        assert_eq!(task_id.len(), 191);
         assert_eq!(
-            column(&database.db, &task_id, "display_name").await,
-            Some(long("Display ", 191))
+            column(&database.db, &key.id(), "namespace")
+                .await
+                .as_deref(),
+            Some(key.namespace().as_str())
         );
+        assert_eq!(
+            column(&database.db, &key.id(), "task_name")
+                .await
+                .as_deref(),
+            Some(key.name().as_str())
+        );
+        let claim = store
+            .claim_scheduled_task(ScheduledTaskClaimRequest {
+                key,
+                owner_id: "runtime-a",
+                now: at(61, 0),
+                claim_ttl: CLAIM_TTL,
+            })
+            .await
+            .expect("claim")
+            .expect("due");
+        assert_eq!(&claim.key, key);
     }
-    assert_eq!(count_rows(&database.db, TABLE).await, 2);
-    let error = store
-        .ensure_scheduled_task(ScheduledTaskCatalogEntry {
-            namespace: &long("ns", 65),
-            task_name: "x",
-            display_name: "x",
-            first_run_at: at(0, 0),
-        })
-        .await
-        .expect_err("namespace over the limit");
-    assert!(matches!(
-        error,
-        ScheduledTaskStoreError::InvalidEntry {
-            field: ScheduledTaskField::Namespace,
-            problem: ScheduledTaskFieldProblem::TooLong { max_bytes: 64 },
-        }
-    ));
-    assert_eq!(count_rows(&database.db, TABLE).await, 2, "nothing written");
+    assert_eq!(count_rows(&database.db, TABLE).await, 4);
     database.cleanup().await;
 }
 
@@ -566,7 +591,7 @@ impl MigrationName for ImportScheduledTasks {
 #[async_trait::async_trait]
 impl MigrationTrait for ImportScheduledTasks {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        legacy::import().run(manager).await?;
+        legacy::import(RENAMES).run(manager).await?;
         Ok(())
     }
 }
@@ -610,41 +635,74 @@ async fn adoption_on_a_fresh_install(backend: Backend) {
     database.cleanup().await;
 }
 
-/// An upgrade moves the catalog with each task's next run and drops the legacy table; the moved
-/// row is claimable at its kept schedule.
+/// Inserts legacy rows `(task_id, namespace, task_name)`, all due at `next_run`.
+async fn seed_legacy(
+    db: &DatabaseConnection,
+    rows: &[(&str, &str, &str)],
+    next_run: DateTime<Utc>,
+) {
+    for (task_id, namespace, task_name) in rows {
+        let mut insert = Query::insert();
+        insert
+            .into_table(Alias::new("scheduled_tasks"))
+            .columns(
+                [
+                    "task_id",
+                    "namespace",
+                    "task_name",
+                    "display_name",
+                    "next_run_at",
+                    "created_at",
+                    "updated_at",
+                ]
+                .map(Alias::new),
+            )
+            .values_panic([
+                (*task_id).into(),
+                (*namespace).into(),
+                (*task_name).into(),
+                "Legacy cleanup".into(),
+                next_run.into(),
+                at(0, 0).into(),
+                at(0, 0).into(),
+            ]);
+        db.execute(&insert).await.expect("seed legacy row");
+    }
+}
+
+/// The legacy rows' ids, sorted.
+async fn legacy_ids(db: &DatabaseConnection) -> Vec<String> {
+    db.query_all_raw(Statement::from_string(
+        db.get_database_backend(),
+        "SELECT task_id FROM scheduled_tasks ORDER BY task_id",
+    ))
+    .await
+    .expect("legacy rows")
+    .iter()
+    .map(|row| row.try_get_by_index::<String>(0).expect("task_id"))
+    .collect()
+}
+
+/// An upgrade moves the catalog to the reverse-DNS namespace with each task's next run and drops
+/// the legacy table; the moved row is claimable under its new key at its kept schedule.
 async fn adoption_keeps_the_next_run(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     PreAdoption::up(db, None).await.expect("legacy schema");
     let next_run = at(100, 5);
-    let mut insert = Query::insert();
-    insert
-        .into_table(Alias::new("scheduled_tasks"))
-        .columns(
-            [
-                "task_id",
-                "namespace",
-                "task_name",
-                "display_name",
-                "next_run_at",
-                "created_at",
-                "updated_at",
-            ]
-            .map(Alias::new),
-        )
-        .values_panic([
-            format!("{NAMESPACE}:{TASK}").into(),
-            NAMESPACE.into(),
-            TASK.into(),
-            "Legacy cleanup".into(),
-            next_run.into(),
-            at(0, 0).into(),
-            at(0, 0).into(),
-        ]);
-    db.execute(&insert).await.expect("seed legacy row");
+    seed_legacy(
+        db,
+        &[("aster_forge:cleanup", LEGACY_NAMESPACE, "cleanup")],
+        next_run,
+    )
+    .await;
     let store = ScheduledTaskDbStore::connect(&adopt(db).await.expect("adopt")).expect("store");
     assert!(!has_table(db, "scheduled_tasks").await);
     assert_eq!(count_rows(db, TABLE).await, 1);
+    assert_eq!(
+        column(db, &KEY.id(), "namespace").await.as_deref(),
+        Some("com.astercosm.forge.test")
+    );
     assert!(
         store
             .claim_scheduled_task(request(
@@ -661,6 +719,213 @@ async fn adoption_keeps_the_next_run(backend: Backend) {
         .expect("claim")
         .expect("due at the imported next run");
     assert_eq!(claim.scheduled_at, next_run);
+    assert_eq!(claim.key, KEY);
+    database.cleanup().await;
+}
+
+/// The legacy table with its rows, the Forge table empty: the product's history holds only the
+/// legacy migration.
+async fn legacy_only(db: &DatabaseConnection, rows: &[(&str, &str, &str)]) {
+    run_product_migrations::<PreAdoption>(db, ForgeMigrations::new().extend(migrations()), &lock())
+        .await
+        .expect("forge table and legacy schema");
+    // A test resetting the legacy table between cases recreates it with the shipped migration.
+    if !has_table(db, "scheduled_tasks").await {
+        LegacyScheduledTasks
+            .up(&SchemaManager::new(db))
+            .await
+            .expect("legacy table");
+    }
+    seed_legacy(db, rows, at(100, 0)).await;
+}
+
+/// Seeds a fresh legacy table with `rows`, runs the import with `renames`, and checks it was
+/// refused without changing anything.
+async fn refused_import(
+    db: &DatabaseConnection,
+    rows: &[(&str, &str, &str)],
+    renames: &[NamespaceRename],
+) -> ScheduledTaskImportError {
+    db.execute_unprepared("DROP TABLE IF EXISTS scheduled_tasks")
+        .await
+        .expect("reset legacy");
+    legacy_only(db, rows).await;
+    let before = legacy_ids(db).await;
+    let error = legacy::import(renames)
+        .run(&SchemaManager::new(db))
+        .await
+        .expect_err("refused");
+    assert_eq!(
+        legacy_ids(db).await,
+        before,
+        "the legacy rows are unchanged"
+    );
+    assert_eq!(count_rows(db, TABLE).await, 0, "nothing copied");
+    error
+}
+
+/// Rows the renames cannot place are refused, all of them reported, and nothing changes: rows
+/// in a namespace no rename maps, an invalid legacy name, and rows that two renames would fold
+/// into one key.
+async fn adoption_refuses_unplaceable_rows(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let db = &database.db;
+    let refused = async |rows: &[(&str, &str, &str)], renames: &[NamespaceRename]| {
+        refused_import(db, rows, renames).await
+    };
+
+    let error = refused(
+        &[
+            ("aster_forge:cleanup", LEGACY_NAMESPACE, "cleanup"),
+            ("other_b:x", "other_b", "x"),
+            ("other_a:x", "other_a", "x"),
+            ("other_a:y", "other_a", "y"),
+        ],
+        RENAMES,
+    )
+    .await;
+    assert!(
+        matches!(
+            &error,
+            ScheduledTaskImportError::UnmappedNamespaces { namespaces }
+                if namespaces == &["other_a".to_owned(), "other_b".to_owned()]
+        ),
+        "{error:?}"
+    );
+
+    let error = refused(
+        &[("aster_forge:Cleanup", LEGACY_NAMESPACE, "Cleanup")],
+        RENAMES,
+    )
+    .await;
+    assert!(
+        matches!(
+            &error,
+            ScheduledTaskImportError::InvalidTaskName { task_id, error: ScheduledTaskNameError::InvalidStart }
+                if task_id == "aster_forge:Cleanup"
+        ),
+        "{error:?}"
+    );
+
+    // Two legacy namespaces renamed onto one, each with a `cleanup`.
+    let both = [
+        NamespaceRename::new(LEGACY_NAMESPACE, NAMESPACE),
+        NamespaceRename::new("aster_forge_old", NAMESPACE),
+    ];
+    let error = refused(
+        &[
+            ("aster_forge:cleanup", LEGACY_NAMESPACE, "cleanup"),
+            ("aster_forge_old:cleanup", "aster_forge_old", "cleanup"),
+            ("aster_forge_old:other", "aster_forge_old", "other"),
+        ],
+        &both,
+    )
+    .await;
+    let ScheduledTaskImportError::Collisions { collisions } = &error else {
+        panic!("expected collisions, got {error:?}");
+    };
+    assert_eq!(
+        collisions,
+        &[LegacyKeyCollision {
+            task_id: KEY.id(),
+            legacy_task_ids: vec![
+                "aster_forge:cleanup".to_owned(),
+                "aster_forge_old:cleanup".to_owned()
+            ],
+        }]
+    );
+
+    database.cleanup().await;
+}
+
+/// Renames that are ambiguous or do not fit the legacy column are refused, and nothing changes.
+async fn adoption_refuses_bad_renames(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let db = &database.db;
+    let refused = async |rows: &[(&str, &str, &str)], renames: &[NamespaceRename]| {
+        refused_import(db, rows, renames).await
+    };
+    let rows = [("aster_forge:cleanup", LEGACY_NAMESPACE, "cleanup")];
+    let ambiguous = [
+        NamespaceRename::new(LEGACY_NAMESPACE, NAMESPACE),
+        NamespaceRename::new(LEGACY_NAMESPACE, ReverseDns::new("com.astercosm.other")),
+    ];
+    assert!(matches!(
+        refused(&rows, &ambiguous).await,
+        ScheduledTaskImportError::AmbiguousRename {
+            legacy: LEGACY_NAMESPACE
+        }
+    ));
+    let chained = [
+        NamespaceRename::new(LEGACY_NAMESPACE, NAMESPACE),
+        NamespaceRename::new(
+            "com.astercosm.forge.test",
+            ReverseDns::new("com.astercosm.other"),
+        ),
+    ];
+    assert!(matches!(
+        refused(&rows, &chained).await,
+        ScheduledTaskImportError::AmbiguousRename {
+            legacy: "com.astercosm.forge.test"
+        }
+    ));
+    // 65 bytes: valid reverse DNS, longer than the legacy namespace column.
+    let too_long = [NamespaceRename::new(
+        LEGACY_NAMESPACE,
+        ReverseDns::new("com.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    )];
+    assert!(matches!(
+        refused(&rows, &too_long).await,
+        ScheduledTaskImportError::RenameTooLong {
+            legacy: LEGACY_NAMESPACE
+        }
+    ));
+    database.cleanup().await;
+}
+
+/// A rerun after an interruption between the rename and the copy: rows already under the target
+/// namespace are taken as renamed, the rest are renamed, and everything is copied once.
+async fn adoption_resumes_after_the_rename(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let db = &database.db;
+    legacy_only(
+        db,
+        &[
+            (
+                "com.astercosm.forge.test:cleanup",
+                "com.astercosm.forge.test",
+                "cleanup",
+            ),
+            (
+                "aster_forge:audit-cleanup",
+                LEGACY_NAMESPACE,
+                "audit-cleanup",
+            ),
+        ],
+    )
+    .await;
+    let outcome = legacy::import(RENAMES)
+        .run(&SchemaManager::new(db))
+        .await
+        .expect("import");
+    assert_eq!(
+        outcome,
+        LegacyImportOutcome::Imported {
+            inserted: 2,
+            already_present: 0
+        }
+    );
+    assert!(!has_table(db, "scheduled_tasks").await);
+    for id in [
+        "com.astercosm.forge.test:cleanup",
+        "com.astercosm.forge.test:audit-cleanup",
+    ] {
+        assert_eq!(
+            column(db, id, "namespace").await.as_deref(),
+            Some("com.astercosm.forge.test"),
+            "{id}"
+        );
+    }
     database.cleanup().await;
 }
 
@@ -674,9 +939,12 @@ async fn contract(backend: Backend) {
     unknown_tasks_history_is_refused(backend).await;
     the_store_round_trip(backend).await;
     claim_expiry_is_the_exact_takeover_boundary(backend).await;
-    catalog_limits_and_case(backend).await;
+    catalog_limits_and_distinct_keys(backend).await;
     adoption_on_a_fresh_install(backend).await;
     adoption_keeps_the_next_run(backend).await;
+    adoption_refuses_unplaceable_rows(backend).await;
+    adoption_refuses_bad_renames(backend).await;
+    adoption_resumes_after_the_rename(backend).await;
 }
 
 #[tokio::test]

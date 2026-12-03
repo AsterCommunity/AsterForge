@@ -9,10 +9,10 @@ column created_at timestamp with time zone NOT NULL
 column display_name character varying(191) NOT NULL
 column last_claimed_at timestamp with time zone
 column last_finished_at timestamp with time zone
-column namespace character varying(64) NOT NULL
+column namespace character varying(128) NOT NULL
 column next_run_at timestamp with time zone NOT NULL
 column task_id character varying(191) NOT NULL
-column task_name character varying(128) NOT NULL
+column task_name character varying(62) NOT NULL
 column updated_at timestamp with time zone NOT NULL
 constraint aster_forge_scheduled_tasks_pkey PRIMARY KEY (task_id)
 index CREATE INDEX idx_aster_forge_scheduled_tasks_next_run ON public.aster_forge_scheduled_tasks USING btree (next_run_at)
