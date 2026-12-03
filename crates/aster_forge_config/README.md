@@ -24,7 +24,7 @@ aster_forge_config = "=0.1.0-alpha.5"
 
 Default features: none.
 
-Available features: `openapi`, `redis-pubsub`, `sea-orm`. Select features according to the integration documentation.
+Available features: `generated-secrets`, `openapi`, `redis-pubsub`, `sea-orm`. Select features according to the integration documentation.
 
 ## Documentation
 

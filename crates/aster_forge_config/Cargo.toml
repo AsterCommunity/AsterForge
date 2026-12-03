@@ -18,11 +18,13 @@ same-layer-deps = ["aster_forge_config_macros", "aster_forge_events"]
 
 [package.metadata.docs.rs]
 # rustls variants; the `*-native-tls` features are alternative backends.
-features = ["openapi", "redis-pubsub", "sea-orm"]
+features = ["generated-secrets", "openapi", "redis-pubsub", "sea-orm"]
 
 [features]
 default = []
 openapi = ["dep:utoipa"]
+# Generated secret keys written back to `config.toml` (`generated_secrets`).
+generated-secrets = ["dep:toml_edit"]
 redis-pubsub-core = ["dep:redis", "aster_forge_events/redis-core"]
 redis-pubsub = ["redis-pubsub-core", "redis/tokio-rustls-comp", "aster_forge_events/redis"]
 redis-pubsub-native-tls = ["redis-pubsub-core", "redis/tokio-native-tls-comp", "aster_forge_events/redis-native-tls"]
@@ -43,13 +45,18 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tokio-util.workspace = true
+toml_edit = { workspace = true, optional = true }
 tracing.workspace = true
 utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
-aster_forge_test = { workspace = true, features = ["redis"] }
+aster_forge_test = { workspace = true, features = ["logs", "redis"] }
 tokio = { workspace = true, features = ["test-util"] }
 uuid.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+# Sets the process umask in the generated-secrets permission test's child process.
+rustix.workspace = true
 
 [[test]]
 name = "redis_config_sync"

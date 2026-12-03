@@ -77,6 +77,55 @@ aster_forge_config = {
 
 默认不启用 Redis。单进程服务和测试可以使用 `InMemoryConfigNotifier`。
 
+- `generated-secrets`：首次启动时生成缺失的密钥并写回 `config.toml`（#145）。下例生成加密主密钥，所以还要启用 `aster_forge_crypto` 的 `master-key`：
+
+```toml
+aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge", features = ["generated-secrets"] }
+aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", features = ["master-key"] }
+```
+
+```rust
+use aster_forge_config::generated_secrets::{GeneratedSecret, ensure_generated_secrets};
+
+let generate_key = || aster_forge_crypto::MasterKey::generate().expose_secret().to_string();
+let report = ensure_generated_secrets(
+    &config_path,
+    &[GeneratedSecret {
+        table: &["auth"],
+        key: "mfa_secret_key",
+        env_var: "ASTER__AUTH__MFA_SECRET_KEY",
+        generate: &generate_key,
+    }],
+    |name| std::env::var_os(name).is_some(),
+)?;
+// 从 report.content() 加载配置，再照常应用环境变量覆盖：
+// content 只含文件里的值，不含环境变量的值。
+// 这样本次生成的 secret 一定就是已持久化的那个值；被环境变量覆盖的 secret 以环境变量为准，它不写回文件。
+```
+
+语义：
+
+- 环境变量覆盖时从不写回（也不生成）。
+- 空字符串视为缺失，原地生成替换；已有 key、注释和格式保留：`toml_edit` 修改解析后的文档再整体序列化，常见写法保持原样，但不承诺逐字节一致（例如交错的点分 key 可能被重新归组）。文件不存在时创建只含生成值的文件。
+- 写入是原子且持久的，由同一个函数完成：同目录私有临时文件（Unix 上通过句柄显式设为 `0600`，不受 umask 影响）写入并 fsync，rename 覆盖，再 fsync 目录（**只在 Unix 上**；Windows 上 std 无法打开目录，只 fsync 文件本身）。旁路 `<file>.lock` 串行化并发启动，后来者在锁内重读并发现 key 已存在，因此并发启动恰好写一次、读到同一个 key。写入方持有锁直到目录 fsync 完成。
+- 没有缺失项的启动不取排他锁；但只要锁文件存在（有写入方运行过），它先取共享锁（被写入方占用时等待）、重读、再 fsync 目录（Unix），所以不会用到另一个启动刚 rename 进来、尚未持久的 key，即使那个启动在 rename 与目录 fsync 之间崩溃。在排他锁内发现文件已完整时同样先 fsync 目录。读取方的这次目录 fsync 失败只记录警告并继续使用配置（只读挂载上不可能有待持久的 rename）。配置文件不存在且没有需要生成的项时，直接返回，不解析锁路径。
+- 锁文件放在解析后的目标文件旁边（`canonicalize`），所以相对路径、绝对路径和符号链接等不同写法共用同一把锁。
+- 等锁期间如果文件已被别的启动或运维补全，直接使用补全后的文件，即使它已变成只读或符号链接；只读、链接等写入前提只在本次确实要写时检查。
+- 没有缺失项时只读文件：不创建锁文件，只读挂载（如 Kubernetes ConfigMap）、符号链接和不可写目录都能正常启动。
+- Unix 上写入的文件和锁文件权限恰好为 `0600`，通过句柄显式设置，不受进程 umask 影响（原来是 `0644` 的文件写入后也变为 `0600`；过严的 umask 也不会让下次启动读不了文件）；Windows 上继承目录 ACL，应限制目录。
+- 需要写入时：符号链接、存在其他硬链接或非普通文件（如 FIFO，不会阻塞）返回 `NotARegularFile`（rename 会静默断开链接）；只读文件返回 `ReadOnly`；目录不可写返回 `Io`，但配置文件本身也不可写（只读、链接）时报告配置文件的错误，不被目录权限错误掩盖；非表路径返回 `NotATable`；非法 TOML 返回只含字节位置的 `InvalidToml`。出错时配置文件不会被替换；旁路 `<file>.lock` 可能已经创建，会保留下来。
+- 写入方 rename 成功后目录 fsync 失败时返回 `DirectorySync`（指明目录）：文件已替换，但新生成的 key 能否在崩溃后保留未知，因此不能使用，启动应失败（fail-fast）。重启时 key 已在文件中，按读取路径再次 fsync 目录。
+- 内联表（`auth = { ... }`）与标准表一样读取和追加；缺失的表按标准表创建。
+- 日志只记录 key 名，不记录值；错误不含值和文件内容。
+- 阻塞等待锁，只在启动阶段调用。
+
+已知限制：
+
+- **Windows 不检测硬链接**：std 在 Windows 上的链接数 API 尚未稳定，Forge 不为此写 unsafe FFI。在 Windows 上写入有其他硬链接的配置时只替换这个文件名，其他链接仍是旧内容。该行为写在 `cfg(windows)` 测试里，但 CI 只在 Linux 上跑本 crate，未实际执行。
+- **空值会被重新生成**：如果产品的已有数据可能是用空 key 加密的（Drive 的 MFA wrapper 以前接受空 key），产品必须在调用前拒绝这种配置，否则重新生成的 key 打不开旧数据。
+
+产品保留字段名、环境变量名、哪些 secret 需要生成以及旧明文值的升级。生成的 key 再交给 `aster_forge_crypto::MasterKey::new` 校验（见 `aster_forge_crypto`）。
+
 ## 模块地图
 
 主要 API 分组：
@@ -654,6 +703,7 @@ Forge 返回 `ConfigCoreError`。产品侧应该在 service/API 边界映射为�
 - 跨字段校验，例如 CORS `*` 与 credentials 的组合。
 - `requires_restart` 热更新不覆盖进程内旧值。
 - Redis reload 如果启用，只触发 reload，不直接携带值。
+- `generated-secrets` 如果启用：环境变量覆盖不写回、并发启动只写一次、注释和格式保留、`0600`（含严格 umask）；存在缺失项需要写入时，只读文件、符号链接、FIFO 和（仅 Unix）硬链接被拒绝且文件不变；写入后目录 fsync 失败是错误；没有缺失项时，只读文件和符号链接照常启动。
 - 单次通知、首次连接或重连后的临时读取失败，在没有新通知时也能恢复；受控时间覆盖退避增长/上限、状态清除、连续通知合并、namespace/origin 过滤、重连协调、取消等待和取消正在执行的回调。
 
 ## 参考项目

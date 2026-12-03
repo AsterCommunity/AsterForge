@@ -23,6 +23,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         aster_forge_crypto::hmac_sha256_hex(&[0x0b; 20], b"Hi There")?,
         "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
     );
+    #[cfg(feature = "master-key")]
+    {
+        let key = aster_forge_crypto::MasterKey::generate();
+        assert_eq!(
+            *key.derive_subkey("fixture:v1"),
+            *key.derive_subkey("fixture:v1")
+        );
+        assert!(aster_forge_crypto::MasterKey::new("short").is_err());
+    }
+    #[cfg(feature = "secret-envelope")]
+    {
+        use aster_forge_crypto::{MasterKey, SecretContext, SecretSealer};
+        const CONTEXT: SecretContext = SecretContext::new("fixture:v1");
+        let sealer = SecretSealer::new(CONTEXT, MasterKey::generate());
+        let envelope = sealer.seal(b"aad", b"test")?;
+        assert_eq!(sealer.open(b"aad", &envelope)?.plaintext(), b"test");
+    }
     #[cfg(feature = "secret-envelope")]
     {
         let envelope = aster_forge_crypto::encrypt_secret(
