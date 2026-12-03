@@ -771,6 +771,17 @@ cutover: stop old instances before the new one migrates. (#139)
   constants) instead of the enum. A single `MailTemplateDefinition` passed as
   `register(&DEFINITION)` must be a `static`, since the code's `Cow` keeps a `const` from being
   promoted to `&'static`; definitions in a `const` slice are unchanged.
+- **No JWT provider installation: jsonwebtoken's backend is checked at compile time (breaking,
+  RFC 0003 rule 5)** — `aster_forge_auth::initialize_jwt_crypto_provider()`,
+  `AuthError::CryptoProviderNotInitialized` and `AuthError::CryptoProviderAlreadyInstalled` are
+  removed without replacement, and signing and verification no longer check an initialization
+  flag. jsonwebtoken chooses its process-wide provider from the one backend compiled in
+  (`aws-lc-rs` or `rust-crypto`) on first use. A second jsonwebtoken backend enabled anywhere in
+  the dependency graph, which would defeat that choice and panic on the first token, now fails the
+  build with E0659 (an ambiguous `rust_crypto` or `aws_lc`); the error site names
+  `cargo tree -e features -i jsonwebtoken` to find the dependency. Migration: delete the startup
+  call and any match arms on the two removed variants. A product that installs the same backend
+  through jsonwebtoken itself still works.
 - **One shared idempotency key: `aster_forge_utils::idempotency_key::IdempotencyKey` replaces
   `TaskDedupeKey` (breaking, #232)** — the caller-supplied identity of one logical create now has
   a single type for every store that dedupes inserts (task enqueueing today; the mail outbox

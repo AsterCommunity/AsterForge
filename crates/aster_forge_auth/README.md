@@ -11,15 +11,15 @@ schema.
 JWT support is the `jwt` feature and needs exactly one backend feature: `aws-lc-rs` (default)
 or `rust-crypto`, each of which enables `jwt`. Consumers that need only `password`,
 `login-backoff` or `credentials` disable default features and compile no JWT code and no `jsonwebtoken`.
-The product entrypoint must call `initialize_jwt_crypto_provider` before any JWT use,
-including direct `jsonwebtoken` calls. This installs a process-wide provider, not an
-instance-specific backend. Signing algorithms remain a runtime `JwtPolicy` choice.
+Nothing is installed at startup: jsonwebtoken picks its process-wide crypto provider from the
+one backend compiled in. A second jsonwebtoken backend enabled anywhere in the dependency graph
+fails the build (find it with `cargo tree -e features -i jsonwebtoken`). Signing algorithms
+remain a runtime `JwtPolicy` choice.
 
 ```
 use aster_forge_auth::{AuthTokenType, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
 AccountPublicId, Restriction, SessionId, SessionVersion};
 
-aster_forge_auth::initialize_jwt_crypto_provider()?;
 let key = JwtKey::hmac([42; 32])?; // Product loads a dedicated random signing key.
 let policy = JwtPolicy::new("product", "local-web", 900, 604_800)?;
 let signer = JwtSigner::with_system_clock(key.clone(), policy.clone());

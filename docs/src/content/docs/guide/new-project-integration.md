@@ -99,7 +99,7 @@ aster_forge_xml = { git = "https://github.com/AsterCommunity/AsterForge", packag
 
 按需开启 feature：
 
-- 本地 JWT：`aster_forge_auth` 默认 `aws-lc-rs`；改用 RustCrypto 时设置 `default-features = false, features = ["rust-crypto"]`。两个后端 feature 必须二选一，零选/双选编译失败；产品启动入口调用一次 `initialize_jwt_crypto_provider()`，算法仍由运行时 `JwtPolicy::with_algorithm` 选择。见 [auth 后端与初始化边界](/crates/aster_forge_auth/#cargo-与-features)。
+- 本地 JWT：`aster_forge_auth` 默认 `aws-lc-rs`；改用 RustCrypto 时设置 `default-features = false, features = ["rust-crypto"]`。两个后端 feature 必须二选一，零选/双选编译失败；启动时不调用任何 JWT 初始化（jsonwebtoken 按唯一后端自动选择，第二个后端被编进依赖图时构建失败），算法仍由运行时 `JwtPolicy::with_algorithm` 选择。见 [auth 后端与 JWT 加密实现](/crates/aster_forge_auth/#cargo-与-features)。
 - cache 后端：`aster_forge_cache` 默认只启用 `memory`；需要 Redis 时显式启用 `redis`，需要 runtime health 组件时显式启用 `runtime-component`。
 - config 同步：`aster_forge_config` 的 `redis-pubsub`。
 - task runtime：只用 retry、dedupe、steps、spec 时不需要 feature；需要 worker、scheduled task 或 runtime component 时启用 `aster_forge_tasks` 的 `runtime-component`。
@@ -136,7 +136,6 @@ panic hook 只在可执行入口显式安装；CLI 按产品输出合同选择 `
 ```rust
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    aster_forge_auth::initialize_jwt_crypto_provider().map_err(to_io_error)?;
     aster_forge_panic::install_panic_hook(aster_forge_panic::PanicHookConfig::new(
         env!("CARGO_PKG_NAME"),
         env!("CARGO_PKG_VERSION"),

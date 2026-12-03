@@ -75,7 +75,6 @@ expect_no_jwt 'password,login-backoff'
 expect_no_jwt 'credentials'
 
 for backend in aws-lc-rs rust-crypto; do
-    cargo run --locked --manifest-path "$consumer/Cargo.toml" --features "$backend" -- missing
     cargo run --locked --manifest-path "$consumer/Cargo.toml" --features "$backend"
     # `jwt` named explicitly next to a backend is the same build.
     cargo run --locked --manifest-path "$consumer/Cargo.toml" --features "jwt,$backend,password,login-backoff,credentials"
@@ -87,10 +86,9 @@ for backend in aws-lc-rs rust-crypto; do
             exit 1
         fi
     fi
-    # The other backend can be enabled directly on jsonwebtoken without enabling a second Forge
-    # feature. Explicit startup must still select Forge's configured provider, or reject conflict.
-    cargo run --locked --manifest-path "$consumer/Cargo.toml" --features "$backend,merge"
-    cargo run --locked --manifest-path "$consumer/Cargo.toml" --features "$backend,merge" -- conflict
-    cargo run --locked --manifest-path "$consumer/Cargo.toml" --features "$backend,merge" -- missing
 done
-printf 'Auth backend compile diagnostics, initialization and dependency isolation passed\n'
+# A dependency can enable the other backend directly on jsonwebtoken without a second Forge
+# feature; jsonwebtoken then cannot choose its provider, so the build must fail (RFC 0003 rule 5).
+expect_failure 'aws-lc-rs,merge' '`rust_crypto` is ambiguous'
+expect_failure 'rust-crypto,merge' '`aws_lc` is ambiguous'
+printf 'Auth backend compile diagnostics, provider selection and dependency isolation passed\n'
