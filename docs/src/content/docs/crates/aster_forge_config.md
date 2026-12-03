@@ -33,6 +33,20 @@ Forge 配置段可以提供基础校验；产品需要增加规则时使用组�
 `ValidatableConfig`，先调用 Forge 段校验，再执行产品规则。产品不能替换或跳过 Forge
 基础边界。
 
+其他 Forge crate 的配置类型由本 crate 中以那个 crate 命名的 feature 实现这个 trait，规则仍只写在那个 crate 里：
+产品的 `[database]` 段是 `aster_forge_db::DatabaseConfigInput`，需要 `db` feature，加载时校验调用
+`DatabaseConfigInput::validate()`（给出的 URL 非空、凭据能与 base URL 合并、`pool_size` 至少为 1；没写 URL 合法）。
+启动时 `resolve(产品默认 URL)` 补上 URL 并整体校验，得到连接用的 `DatabaseConfig`。校验放在输入一侧，因为根配置里存的、
+`load_config` 看到的是它；解析后的 `DatabaseConfig` 只在 `resolve` 之后才存在，而 `resolve` 本身就会校验。产品删除自己的
+`DatabaseConfig` 副本和转换函数（见 [aster_forge_db](/crates/aster_forge_db/#作为产品配置段)）。忘开 feature 时 derive
+编译失败，错误的 note 会指出要开 `aster_forge_config/db`：
+
+```text
+error[E0277]: `DatabaseConfigInput` is not a validated configuration section
+  = note: a Forge config type is validated through the matching `aster_forge_config` feature:
+          `aster_forge_db::DatabaseConfigInput` needs `aster_forge_config/db`
+```
+
 `aster_forge_config` 提供 Aster 服务的运行时配置公共内核。它负责配置定义注册、结构化值转换、存储字符串验证、默认值 seed 记录生成、定义元数据覆盖、展示脱敏、审计字符串转换、运行时快照 reload diff，以及可选的 Redis reload pub/sub 通知。
 
 它不负责管理 API、前端配置页、翻译文案、业务 normalizer 的具体规则，也不负责把配置变更写入审计。系统配置表 `aster_forge_system_config` 也归这个 crate（feature `store` / `migrations`，见[系统配置表](#系统配置表)）；产品仓库只需要把自己的配置项注册进 Forge registry，并在产品边界绑定 registry、权限和审计语义。
@@ -64,6 +78,7 @@ aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge" }
 可选 feature：
 
 - `openapi`：在 debug + openapi 构建下为公共 API 类型派生 `utoipa::ToSchema`。
+- `db`：为 `aster_forge_db::DatabaseConfigInput` 实现 `ValidatableConfig`，产品根配置直接嵌入它作为 `[database]` 段（#197，见[配置段校验契约](#配置段校验契约)）。不选数据库 TLS 后端。
 - `store`：系统配置表 `aster_forge_system_config` 的 `SystemConfigStore`（`ForgeStore`），只做运行时读写的组件只开它。不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次。
 - `migrations`：在 `store` 之上加这张表的 Forge 迁移集合 `migrations()` 和旧表导入 `legacy`，给运行迁移的组件开。
 - `database-container-tests`：仅测试用，在 PostgreSQL / MySQL 容器上跑表测试。
