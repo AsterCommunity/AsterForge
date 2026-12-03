@@ -9,8 +9,7 @@ use sea_orm_migration::sea_orm::{
 
 /// How the rows of one legacy table map into its `aster_forge_*` table.
 ///
-/// Products take one from the crate that owns the table (`aster_forge_audit::legacy::import()`,
-/// or the constructor here for the table this crate still holds, [`Self::system_config`]),
+/// Products take one from the crate that owns the table (`aster_forge_audit::legacy::import()`),
 /// optionally point it
 /// at another source table name with [`Self::from_table`], and call [`Self::run`] (or
 /// [`Self::discard`]) from a product migration:
@@ -180,35 +179,6 @@ impl LegacyImport {
     pub const fn serial(mut self, column: &'static str) -> Self {
         self.serial = Some(column);
         self
-    }
-
-    /// `system_config` into `aster_forge_system_config` (ids kept).
-    #[cfg(feature = "system-config")]
-    #[must_use]
-    pub fn system_config() -> Self {
-        Self {
-            legacy_table: super::SYSTEM_CONFIG_TABLE.to_owned(),
-            target: aster_forge_db::schema::system_config::TABLE,
-            columns: &[
-                super::SYSTEM_CONFIG_ID_COLUMN,
-                super::SYSTEM_CONFIG_KEY_COLUMN,
-                super::SYSTEM_CONFIG_VALUE_COLUMN,
-                super::SYSTEM_CONFIG_VALUE_TYPE_COLUMN,
-                super::SYSTEM_CONFIG_REQUIRES_RESTART_COLUMN,
-                super::SYSTEM_CONFIG_IS_SENSITIVE_COLUMN,
-                super::SYSTEM_CONFIG_SOURCE_COLUMN,
-                super::SYSTEM_CONFIG_VISIBILITY_COLUMN,
-                super::SYSTEM_CONFIG_NAMESPACE_COLUMN,
-                super::SYSTEM_CONFIG_CATEGORY_COLUMN,
-                super::SYSTEM_CONFIG_DESCRIPTION_COLUMN,
-                super::SYSTEM_CONFIG_UPDATED_AT_COLUMN,
-                super::SYSTEM_CONFIG_UPDATED_BY_COLUMN,
-            ],
-            optional_columns: &[],
-            key: &[super::SYSTEM_CONFIG_ID_COLUMN],
-            unique: &[&[super::SYSTEM_CONFIG_KEY_COLUMN]],
-            serial: Some(super::SYSTEM_CONFIG_ID_COLUMN),
-        }
     }
 
     /// Reads the legacy rows from `table` instead of the default legacy name.

@@ -103,10 +103,7 @@ impl MigratorTrait for BrokenProduct {
 
 /// Every set of this build, in one `extend` order.
 fn forge() -> ForgeMigrations {
-    let forge = ForgeMigrations::new().extend(aster_forge_runtime::migrations());
-    #[cfg(feature = "system-config")]
-    let forge = forge.extend(aster_forge_db_migration::system_config_migrations());
-    forge
+    ForgeMigrations::new().extend(aster_forge_runtime::migrations())
 }
 
 /// A test domain with one entry that creates `forge_test_extra`.
@@ -144,10 +141,7 @@ impl MigrationTrait for ExtraTable {
 
 /// The same sets, extended in the reverse order.
 fn forge_reversed() -> ForgeMigrations {
-    let forge = ForgeMigrations::new();
-    #[cfg(feature = "system-config")]
-    let forge = forge.extend(aster_forge_db_migration::system_config_migrations());
-    forge.extend(aster_forge_runtime::migrations())
+    ForgeMigrations::new().extend(aster_forge_runtime::migrations())
 }
 
 fn lock() -> MigrationLockOptions {
@@ -168,7 +162,6 @@ async fn reset(db: &DatabaseConnection) {
         "product_items",
         "forge_test_extra",
         "aster_forge_runtime_leases",
-        "aster_forge_system_config",
         FORGE_MIGRATION_TABLE,
         "seaql_migrations",
     ] {
