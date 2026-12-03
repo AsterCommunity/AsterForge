@@ -18,10 +18,12 @@
 
 #[cfg(feature = "bloom")]
 pub mod bloom;
+mod gcra;
 #[cfg(feature = "runtime-component")]
 mod health;
 #[cfg(feature = "memory")]
 mod memory;
+mod metrics;
 #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
 mod redis_cache;
 #[cfg(feature = "memory")]
@@ -33,6 +35,11 @@ use std::borrow::Cow;
 #[cfg(feature = "memory")]
 use std::sync::Arc;
 
+pub use gcra::{
+    DEFAULT_GCRA_BUCKET_CAPACITY, GcraClock, GcraDecision, GcraError, GcraFallback, GcraLimit,
+    GcraLimitError, GcraOutcome, GcraRefusal, GcraSource, MAX_GCRA_KEY_BYTES, MAX_GCRA_SPAN,
+    SystemGcraClock,
+};
 #[cfg(feature = "runtime-component")]
 pub use health::{
     CACHE_COMPONENT, CACHE_HEALTH_CHECK, CACHE_HEALTH_CHECK_TIMEOUT, CacheHealthComponent,
@@ -40,6 +47,7 @@ pub use health::{
 };
 #[cfg(feature = "memory")]
 pub use memory::MemoryCache;
+pub use metrics::{CacheMetrics, CacheMetricsRecorder, GcraEvent};
 #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
 pub use redis_cache::RedisCache;
 
@@ -69,6 +77,26 @@ pub enum CacheError {
     RedisHealthCheckTimeout {
         /// Health-check timeout in milliseconds.
         timeout_ms: u128,
+    },
+    /// The Redis server is older than the cache requires (`gcra_acquire` reads `TIME` inside a
+    /// script that writes, which needs Redis 5.0 or later).
+    #[error(
+        "redis cache requires Redis {required} or later, but the server reports {found}; upgrade Redis"
+    )]
+    RedisVersionUnsupported {
+        /// The version the server reported.
+        found: String,
+        /// The minimum version.
+        required: &'static str,
+    },
+    /// The Redis server's version could not be read from `INFO server`.
+    #[error(
+        "redis cache could not read the Redis version from INFO server; it requires Redis \
+         {required} or later and permission to run INFO"
+    )]
+    RedisVersionUnknown {
+        /// The minimum version.
+        required: &'static str,
     },
 }
 
@@ -325,6 +353,48 @@ pub trait CacheBackend: Send + Sync {
     /// Backends that cannot count atomically return `None`. Wrappers must forward the call;
     /// there is deliberately no default implementation, so a decorator cannot silently drop it.
     async fn increment(&self, key: &str, delta: u64, ttl_secs: Option<u64>) -> Option<u64>;
+    /// Atomically takes one attempt from the GCRA bucket ("leaky bucket as a meter") named
+    /// `key`.
+    ///
+    /// The bucket admits a burst of `limit.burst()` attempts, then one more every
+    /// `limit.period()`: over any interval of length `t`, at most `B + t/T` attempts are
+    /// admitted, with no window-boundary exception.
+    ///
+    /// - **Own namespace.** GCRA buckets are not byte-API keys: no `get_bytes`, `set_bytes`,
+    ///   `delete`, `take_bytes` or `invalidate_prefix` call can read, write or reset one, on any
+    ///   backend. A bucket refills on its own, one attempt per period. (Redis keeps buckets
+    ///   under a reserved binary prefix no `&str` key can produce; memory keeps them in a
+    ///   separate map.)
+    /// - **Atomic.** Reading the bucket, deciding and writing it back is atomic per bucket, so `M`
+    ///   concurrent attempts on a full bucket of `B` admit exactly `min(M, B)`. A
+    ///   [`GcraDecision::Limited`] or [`GcraDecision::Refused`] attempt changes nothing.
+    /// - **Time.** Redis decides with the Redis server's clock (`TIME`, read inside the script),
+    ///   so every instance shares one clock; a step of that clock refills early by at most the
+    ///   step, or limits more. The memory backend and the Redis fallback read `clock` after
+    ///   taking their lock, so a time is never stale.
+    /// - **Bounded state.** A bucket is dropped once the bucket would be full again. The memory
+    ///   backend keeps at most its capacity of live buckets (default
+    ///   [`DEFAULT_GCRA_BUCKET_CAPACITY`]) and never evicts a live one (that would hand out a
+    ///   fresh budget): a new bucket beyond it is [`GcraRefusal::CapacityExhausted`], logged and
+    ///   counted.
+    /// - **Outage.** When Redis is unavailable, `fallback` applies (see [`GcraFallback`]); the
+    ///   backend logs a warning and reports [`GcraEvent`]s to its [`CacheMetrics`].
+    ///
+    /// # Errors
+    ///
+    /// A [`GcraError`] when there is no decision: an over-long key, a clock out of range, a
+    /// backend that cannot decide atomically, corrupt stored state, an unavailable store under
+    /// [`GcraFallback::Refuse`], or a command error. Treat every error as "not admitted" where
+    /// the budget guards credentials.
+    ///
+    /// Wrappers must forward the call; there is deliberately no default implementation.
+    async fn gcra_acquire(
+        &self,
+        key: &str,
+        limit: GcraLimit,
+        clock: &dyn GcraClock,
+        fallback: GcraFallback,
+    ) -> std::result::Result<GcraOutcome, GcraError>;
     /// Removes a key from the cache.
     async fn delete(&self, key: &str);
     /// Removes multiple keys from the cache.
@@ -395,11 +465,17 @@ impl CacheExt for dyn CacheBackend {
 pub async fn create_cache_with_policy(
     config: &CacheConfig,
     failure_policy: CacheBackendFailurePolicy,
+    metrics: CacheMetrics,
 ) -> Result<Arc<dyn CacheBackend>> {
     match config.normalized_backend().as_ref() {
         #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
         "redis" => {
-            match redis_cache::RedisCache::from_endpoint(&config.endpoint, config.default_ttl).await
+            match redis_cache::RedisCache::from_endpoint(
+                &config.endpoint,
+                config.default_ttl,
+                metrics.clone(),
+            )
+            .await
             {
                 Ok(cache) => {
                     tracing::info!(
@@ -408,17 +484,18 @@ pub async fn create_cache_with_policy(
                     );
                     Ok(Arc::new(cache))
                 }
-                Err(error) => handle_cache_backend_failure(config, failure_policy, error),
+                Err(error) => handle_cache_backend_failure(config, failure_policy, error, metrics),
             }
         }
         "memory" => {
             tracing::info!("cache backend: memory (ttl={}s)", config.default_ttl);
-            Ok(create_memory_cache(config.default_ttl))
+            Ok(create_memory_cache(config.default_ttl, metrics))
         }
         backend => handle_cache_backend_failure(
             config,
             failure_policy,
             CacheError::InvalidConfiguration(format!("unsupported cache backend '{backend}'")),
+            metrics,
         ),
     }
 }
@@ -428,6 +505,7 @@ fn handle_cache_backend_failure(
     config: &CacheConfig,
     failure_policy: CacheBackendFailurePolicy,
     error: CacheError,
+    metrics: CacheMetrics,
 ) -> Result<Arc<dyn CacheBackend>> {
     match failure_policy {
         CacheBackendFailurePolicy::ReturnError => Err(error),
@@ -436,7 +514,7 @@ fn handle_cache_backend_failure(
                 error = %error,
                 "cache backend construction failed; falling back to memory cache"
             );
-            Ok(create_memory_cache(config.default_ttl))
+            Ok(create_memory_cache(config.default_ttl, metrics))
         }
     }
 }
@@ -446,22 +524,28 @@ fn handle_cache_backend_failure(
 /// Runtime assembly code should prefer [`create_cache_with_policy`] so the availability contract is
 /// explicit. This compatibility entry point keeps existing callers source-compatible.
 #[cfg(feature = "memory")]
-pub async fn create_cache(config: &CacheConfig) -> Arc<dyn CacheBackend> {
-    match create_cache_with_policy(config, CacheBackendFailurePolicy::FallbackToMemory).await {
+pub async fn create_cache(config: &CacheConfig, metrics: CacheMetrics) -> Arc<dyn CacheBackend> {
+    match create_cache_with_policy(
+        config,
+        CacheBackendFailurePolicy::FallbackToMemory,
+        metrics.clone(),
+    )
+    .await
+    {
         Ok(cache) => cache,
         Err(error) => {
             tracing::warn!(
                 error = %error,
                 "cache compatibility constructor encountered an unexpected error; using memory cache"
             );
-            create_memory_cache(config.default_ttl)
+            create_memory_cache(config.default_ttl, metrics)
         }
     }
 }
 
 #[cfg(feature = "memory")]
-fn create_memory_cache(default_ttl: u64) -> Arc<dyn CacheBackend> {
-    Arc::new(memory::MemoryCache::new(default_ttl))
+fn create_memory_cache(default_ttl: u64, metrics: CacheMetrics) -> Arc<dyn CacheBackend> {
+    Arc::new(memory::MemoryCache::new(default_ttl, metrics))
 }
 
 #[cfg(test)]
@@ -558,10 +642,13 @@ mod tests {
     #[cfg(feature = "memory")]
     #[tokio::test]
     async fn create_cache_uses_normalized_memory_backend() {
-        let cache = super::create_cache(&CacheConfig {
-            backend: " MeMoRy ".to_string(),
-            ..CacheConfig::default()
-        })
+        let cache = super::create_cache(
+            &CacheConfig {
+                backend: " MeMoRy ".to_string(),
+                ..CacheConfig::default()
+            },
+            crate::CacheMetrics::disabled(),
+        )
         .await;
 
         assert_eq!(cache.backend_name(), "memory");
@@ -570,11 +657,14 @@ mod tests {
     #[cfg(feature = "memory")]
     #[tokio::test]
     async fn create_cache_uses_memory_for_unknown_backend() {
-        let cache = super::create_cache(&CacheConfig {
-            backend: "unknown".to_string(),
-            endpoint: "redis://127.0.0.1/".into(),
-            default_ttl: 5,
-        })
+        let cache = super::create_cache(
+            &CacheConfig {
+                backend: "unknown".to_string(),
+                endpoint: "redis://127.0.0.1/".into(),
+                default_ttl: 5,
+            },
+            crate::CacheMetrics::disabled(),
+        )
         .await;
 
         assert_eq!(cache.backend_name(), "memory");
@@ -590,6 +680,7 @@ mod tests {
                 ..CacheConfig::default()
             },
             CacheBackendFailurePolicy::ReturnError,
+            crate::CacheMetrics::disabled(),
         )
         .await
         else {
@@ -613,6 +704,7 @@ mod tests {
                 default_ttl: 60,
             },
             CacheBackendFailurePolicy::ReturnError,
+            crate::CacheMetrics::disabled(),
         )
         .await
         else {

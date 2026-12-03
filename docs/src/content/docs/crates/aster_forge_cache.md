@@ -73,8 +73,14 @@ let config = aster_forge_cache::CacheConfig {
 let cache = aster_forge_cache::create_cache_with_policy(
     &config,
     aster_forge_cache::CacheBackendFailurePolicy::ReturnError,
+    // 产品的 recorder；不计数时显式传 CacheMetrics::disabled()。
+    aster_forge_cache::CacheMetrics::new(cache_metrics_recorder),
 ).await?;
 ```
+
+每个构造入口（`create_cache_with_policy`、`create_cache`、`MemoryCache::new`、`RedisCache::new`、`RedisCache::from_credentials`）都必须传 `CacheMetrics`：`CacheMetrics::new(recorder)` 接入产品的 `CacheMetricsRecorder`，或者显式写 `CacheMetrics::disabled()` 表示不计数。没有默认值，所以"不计数"在调用处是可见的选择。backend 在发生降级的地方自己上报（见下文 `GcraEvent`），不依赖调用方记得去记。`aster_forge_metrics` 的实现（`cache` feature）会在后续 PR 中提供。
+
+Redis backend 在连接时读取 `INFO server`。服务端低于 Redis 5.0 时构造失败，返回 `CacheError::RedisVersionUnsupported`，错误信息写明版本要求；读不到版本时返回 `CacheError::RedisVersionUnknown`（需要 INFO 权限）。旧版本因此在启动时就被拒绝，而不是到运行时才以脚本错误的形式出现。
 
 默认配置使用 `memory` backend、空 `endpoint` 和 3600 秒 TTL，和 Aster 产品配置文件里的历史默认值保持一致。
 
@@ -114,6 +120,7 @@ default_ttl = 3600
 - `set_bytes`
 - `set_bytes_if_absent`
 - `increment`
+- `gcra_acquire`
 - `delete`
 - `delete_many`
 - `invalidate_prefix`
@@ -135,6 +142,50 @@ JSON 反序列化失败时返回 `None`，不会抛出产品错误。对关键�
 - Redis 用一个 Lua 脚本原子完成（检查、`INCRBY`、仅创建时 `EXPIRE`），只用 `EVAL`，不提高 Redis 版本要求；新值以字符串返回，避免 Lua double 让超过 2^53 的值失真。memory 用 moka 的按 key 串行化 compute，过期时间沿用创建时的值。
 - 失败约定与其他写操作一致：Redis 不可用或命令错误时在本地 fallback 计数（计数只在本实例内，恢复后 Redis 重新权威并清除本地影子）；值被拒绝（nil 回复）不是故障，不会转去本地计数，也不会打开 circuit。
 - trait 方法没有默认实现：不能原子计数的 backend 返回 `None`，包装器必须转发，避免装饰器悄悄丢掉计数。
+
+`gcra_acquire(key, limit, clock, fallback) -> Result<GcraOutcome, GcraError>` 是原子的 GCRA（"leaky bucket as a meter"，crates.io 发布限流和 `governor` 用的同一种算法）配额（#189）：
+
+```rust
+use aster_forge_cache::{GcraDecision, GcraError, GcraFallback, GcraLimit, GcraRefusal, SystemGcraClock};
+
+// 突发 5 次，之后每 60 秒一次；产品启动时构造一次，非法配置在启动时失败。
+let limit = GcraLimit::new(Duration::from_secs(60), NonZeroU32::new(5).unwrap())?;
+match cache.gcra_acquire(&key, limit, &SystemGcraClock, GcraFallback::Local).await {
+    Ok(outcome) => match outcome.decision() {
+        GcraDecision::Allowed { remaining } => { /* 放行 */ }
+        GcraDecision::Limited { retry_after } => { /* 429 + Retry-After */ }
+        GcraDecision::Refused { reason: GcraRefusal::CapacityExhausted } => { /* 不放行，与限流区分 */ }
+    },
+    Err(GcraError::InvalidKey { .. }) => { /* 调用方的 bug：key 超过 512 字节 */ }
+    Err(_) => { /* 没有判定：保护凭据的配额按"不放行"处理 */ }
+}
+```
+
+- **保证**：桶允许一次突发 `B`（`limit.burst()`），之后每个周期 `T`（`limit.period()`）再放行一次。**任意**长度为 `t` 的区间内至多放行 `B + t/T` 次，不存在窗口边界上的例外（固定窗口计数器在边界附近会放行两倍）。
+- **独立的命名空间（结构保证）**：GCRA 桶不是字节 API 的 key。任何 `get_bytes`、`set_bytes`、`delete`、`take_bytes`、`invalidate_prefix` 调用都读不到、写不了、也重置不了桶，两种 backend 都一样。
+  - Redis 上，桶的 key 以 `\xff\xfe` 开头，后面是保留前缀，再接调用方的 key。字节 API 的 key 是 `&str`，而合法 UTF-8 字符串不会以 `0xFF` 开头，所以从类型上就不可能撞上。`invalidate_prefix("")` 扫描到的非 UTF-8 key 也不会被删除。
+  - memory 上，桶存在独立的表里，不在 moka 中。
+  - 因此 #189 不提供重置：桶按每个周期一次自行回填。
+- **原子**：读取、判定、写回对单个桶原子，`M` 个并发尝试打在满桶 `B` 上恰好放行 `min(M, B)`。被限流（`Limited`）或被拒绝（`Refused`）的尝试不写任何东西，不消耗配额；`retry_after` 不为零，向上取整到整微秒。
+- **时间**：
+  - Redis 在脚本里用服务端 `TIME` 判定，所有实例共用一个时钟，实例间的时钟偏差因此不存在。服务端时钟向前跳会让桶提前回填，最多提前跳变的量；向后跳只会限得更严。`gcra_acquire` 因此要求 Redis ≥ 5.0（脚本先读 `TIME` 再写入需要 effects replication），构造时已校验。
+  - memory backend 和 Redis 的本地 fallback 拿到锁之后才读注入的 `GcraClock`，读到的时间不会过期。
+  - 所有数值都保持在 2^53 以下，Redis Lua（double）与 Rust 的计算逐位一致：`GcraLimit::new` 要求周期至少 1 微秒且为整微秒、`burst × period` 不超过 `MAX_GCRA_SPAN`（100 年）；时钟早于 epoch 或晚于约 2112 年时返回 `GcraError::ClockOutOfRange`。
+- **有界的状态**：
+  - 桶在重新装满时失效：Redis key 精确地在 `ceil(TAT / 1000)` 毫秒过期，不会早于 TAT；memory 上 `TAT ≤ now` 即视为空桶。
+  - memory 的桶表每个 store 最多保存 `DEFAULT_GCRA_BUCKET_CAPACITY`（262,144）个存活的桶，可用 `with_gcra_capacity` 调整。key 最长 `MAX_GCRA_KEY_BYTES`（512 字节），超过返回 `GcraError::InvalidKey { len, max }`。
+  - **权衡**：存活的桶从不淘汰，因为淘汰等于送攻击者一份新配额。代价是大量不同的 key 可以占满桶表。占满时，表会按过期顺序清掉已过期的桶；仍然满就返回 `GcraDecision::Refused { reason: CapacityExhausted }`，并记 warn（不含 key）、经 recorder 计数，调用方能把它与限流区分开。按过期顺序排列的索引让"满且无可清理"的拒绝无需扫描整表。
+- **Redis 不可用时（47 于 2026-12-03 决定）**：每次调用必须显式传 `GcraFallback`，没有默认值，降级行为在调用处可见。
+  - 只有"不可用"才走降级：circuit 已打开、连接失败或超时、服务端瞬时状态（`LOADING`、`TRYAGAIN` 等）。确定性命令错误（权限、脚本错误等）返回 `GcraError::CommandFailed`，无论选哪种 fallback：否则一个拒绝脚本的 Redis 会在健康检查正常的情况下，悄悄把所有配额都变成单实例的。
+  - **推荐 `GcraFallback::Local`**：运行中的系统遇到不受自己控制的故障时降级，而不是硬拒绝（fail-fast 只适用于启动）。由本实例的本地桶判定，`outcome.source()` 为 `GcraSource::LocalFallback`，每次记 warn（不含 key），并经 recorder 上报 `GcraEvent::RedisUnavailable` 与 `GcraEvent::FallbackUsed`。
+    - **最坏情况**：故障期间每个实例各有一个桶。攻击者把尝试分散到 `N` 个实例上，一次最多得到 `N × B`，区间 `t` 内最多 `N × (B + t/T)`。
+    - 本地桶与 Redis 的回答、字节影子完全隔离：故障、恢复、再故障时会延续同一个本地桶，不会被重置。
+  - `GcraFallback::Refuse`：返回 `GcraError::Unavailable`，同样每次 warn 并计数。只用于确实不能降级的少数配额，在调用处写明理由。
+  - 超时的结果**未知**：超时的脚本可能已经记下这次尝试，重试可能重复消耗配额；`Local` 下同一次超时还可能同时计入两边。只会多计，不会少计。
+  - memory backend 没有共享存储，忽略这个参数。
+- **指标**：backend 在发生的地方经 `CacheMetricsRecorder::record_gcra` 上报 `GcraEvent::{RedisUnavailable, FallbackUsed, CapacityExhausted { source }}`，不在锁内调用 recorder。
+- **实现**：Redis 用一个 Lua 脚本原子完成（`TIME`、`GET`、计算、仅放行时 `SET ... PX`），只用 `EVAL`。memory 用一把锁保护整张桶表，锁内不 await。
+- trait 方法没有默认实现：不能原子判定的 backend（如 noop）返回 `GcraError::Unsupported`，包装器必须转发；crate 外的 backend 用公开的 `GcraOutcome::new(decision, source)` 构造结果。
 
 `invalidate_prefix(prefix)` 的前缀按**字面**语义处理。Redis backend 用 SCAN MATCH（glob 语法）实现，内部会先转义前缀里的 `\`、`*`、`?`、`[`、`]` 再拼通配符——产品侧可以安全地把含用户可控部分的 key 前缀传进来，不会因为 glob 元字符误删非预期 key 或漏删目标 key。
 
@@ -221,6 +272,25 @@ registry.register_bundle(aster_forge_cache::cache_health_component(
 - TTL 边界：`Some(0)` 立即过期、1 秒 TTL 在服务端真实过期。
 - Redis 错误分类：WRONGTYPE 等命令错误不触发 fallback circuit。
 - `increment` 契约（`tests/increment_contract`，memory 与真实 Redis 跑同一套）：创建与累加、零 delta、大值与 `i64::MAX` 溢出、非整数值、零 TTL、TTL 只在创建时设置且过期后重新计数、默认 TTL、8 任务 × 50 次并发无丢失且返回值唯一、与 delete/take/invalidate_prefix/delete_many 的交互、300 轮 set_if_absent 与 increment 竞争的线性一致性；Redis 专项：服务端 TTL 不被刷新、已存在无过期 key 保持无过期、WRONGTYPE 不降级；fake driver 单元测试覆盖 circuit 打开、IO 故障、命令错误回退、拒绝值不回退、超限 delta 不访问 Redis。
+- `gcra_acquire`：
+  - 契约（`tests/gcra_contract`，memory 与转发包装器，注入的手动时钟）：恰好放行 `B`、第 `B+1` 次被限流且 `retry_after` 恰为一个周期、恰好在 `T` 时放行而 `T − 1ns` 时不放行、被限流的尝试不消耗配额、`burst = 1`、时钟回拨不提前放行、最大跨度与 `u32::MAX` 突发、key 512/513 字节、时钟超出范围、首次获取与访问器、48 个并发尝试对 `B = 1/5/47` 恰好放行 `B`、字节 API 碰不到桶。
+  - 桶表单元测试：恰好在 TAT 过期（TAT−1 仍存活、TAT 已空出）、恰好在容量时放行、容量 + 1 时拒绝（warn 不含 key，并计数）、按过期顺序只清理已过期的桶、表与索引大小一致、时钟在拿到锁之后读取、48 个线程恰好放行 `B`。
+  - Redis：
+    - 差分测试：用同一段算术脚本（时间换成固定参数），在真实 Redis 上跑 1800 个边界组合，与 Rust 的 `gcra::step` 逐一对比返回值和存储值。
+    - 真实服务端时钟：突发与限流，且调用方时钟被忽略。
+    - 4 个连接的并发恰好放行 `B`。
+    - `PEXPIRETIME` 恰为 `ceil(TAT/1000)` 毫秒，被限流的尝试不改变它。
+    - 保留 key 上的 WRONGTYPE 是 `CorruptState` 且不降级。
+    - `invalidate_prefix("")` 删字节 key、不删桶。
+    - 版本检查在 5.0 两侧（`INFO server` 解析）。
+    - 测试结束时清理本轮的桶。
+  - fake driver：
+    - Redis 不可达时 `Local`（本地判定、`LocalFallback`、每次 warn 不含 key、计数）。
+    - `Refuse`（`Unavailable`、不写本地桶、计数）。
+    - 命令错误在两种策略下都是 `CommandFailed`。
+    - 故障、恢复（含 Redis 回答与同名字节调用）、再故障时延续本地桶。
+    - 本地桶表满时拒绝并以 `LocalFallback` 为来源计数。
+    - 超长 key 不访问 Redis。
 - 产品关键缓存 key 的命名和失效策略。
 
 真实 Redis 集成测试使用 `aster_forge_test` 的共享容器（`tests/redis_container.rs`），运行：

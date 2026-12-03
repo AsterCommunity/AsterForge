@@ -36,7 +36,7 @@ async fn redis_cache_satisfies_the_backoff_contract() {
         let url = url.clone();
         async move {
             let cache: Arc<dyn CacheBackend> = Arc::new(
-                RedisCache::new(&url, 60)
+                RedisCache::new(&url, 60, aster_forge_cache::CacheMetrics::disabled())
                     .await
                     .expect("Redis cache should connect to the test container"),
             );

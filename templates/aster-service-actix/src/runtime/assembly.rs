@@ -16,6 +16,9 @@ pub async fn prepare_state(config: crate::config::AppConfig) -> Result<crate::ru
     let cache = aster_forge_cache::create_cache_with_policy(
         &config.cache,
         aster_forge_cache::CacheBackendFailurePolicy::ReturnError,
+        // Until `aster_forge_metrics` implements `CacheMetricsRecorder` (its `cache` feature),
+        // the template reports no cache metrics; a product passes its recorder here.
+        aster_forge_cache::CacheMetrics::disabled(),
     )
     .await?;
     let config_sync =

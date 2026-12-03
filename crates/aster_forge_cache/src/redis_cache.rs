@@ -7,7 +7,9 @@
 //! are logged and fall back for that single operation without degrading the backend.
 
 use super::{
-    CacheBackend, CacheEndpoint, CacheError, MAX_COUNTER_VALUE, Result, memory::MemoryCache,
+    CacheBackend, CacheEndpoint, CacheError, CacheMetrics, GcraClock, GcraDecision, GcraError,
+    GcraEvent, GcraFallback, GcraLimit, GcraOutcome, GcraSource, MAX_COUNTER_VALUE, Result,
+    memory::MemoryCache,
 };
 use async_trait::async_trait;
 use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions};
@@ -56,6 +58,82 @@ end
 return next_value
 ";
 
+/// The oldest Redis `gcra_acquire` supports: its script reads `TIME` and then writes, which needs
+/// effects replication (the default since Redis 5.0; Redis 7 only replicates effects).
+pub(crate) const MIN_REDIS_VERSION: (u32, u32) = (5, 0);
+const MIN_REDIS_VERSION_TEXT: &str = "5.0";
+
+/// Prefix of every GCRA bucket key. It starts with `0xFF`, which no UTF-8 string does, so no
+/// byte-API key (always a `&str`) can name, overwrite, delete or scan a bucket.
+pub(crate) const GCRA_KEY_PREFIX: &[u8] = b"\xff\xfeaster-forge-gcra\0";
+
+/// The Redis key of a GCRA bucket.
+fn gcra_redis_key(key: &str) -> Vec<u8> {
+    let mut redis_key = Vec::with_capacity(GCRA_KEY_PREFIX.len() + key.len());
+    redis_key.extend_from_slice(GCRA_KEY_PREFIX);
+    redis_key.extend_from_slice(key.as_bytes());
+    redis_key
+}
+
+/// The time source of [`GCRA_SCRIPT`]: the Redis server clock, read inside the script, so every
+/// instance decides with one clock.
+const GCRA_TIME_FROM_SERVER: &str = r"
+local server_time = redis.call('TIME')
+local now = tonumber(server_time[1]) * 1000000 + tonumber(server_time[2])
+";
+
+/// `gcra_acquire`'s arithmetic, `gcra::step` line for line, after a time source has set `now`.
+///
+/// `ARGV` is the period and the burst, validated in Rust so every value stays below 2^53 and
+/// Lua's doubles compute exactly. Replies: `{1, remaining}` admitted, `{0, retry_after_micros}`
+/// limited (nothing written), `{2, 0}` a clock out of range, `false` (nil) a stored value that
+/// is not a canonical TAT below 2^53 or a key of another type (nothing written). The key
+/// expires at `ceil(TAT / 1000)` ms: `PX` counts from the millisecond floor of `now`, so the
+/// TTL is taken from that floor and the key never expires before its TAT. Numbers are written
+/// with `%.0f`, since `tostring` switches to exponent notation.
+const GCRA_BODY: &str = r"
+if now > 4503599627370496 then
+    return {2, 0}
+end
+local period = tonumber(ARGV[1])
+local burst = tonumber(ARGV[2])
+local stored = redis.pcall('GET', KEYS[1])
+if type(stored) == 'table' then
+    return false
+end
+local tat = now
+if stored then
+    if #stored > 16 or not (stored == '0' or string.match(stored, '^[1-9]%d*$')) then
+        return false
+    end
+    local parsed = tonumber(stored)
+    if parsed > 9007199254740991 then
+        return false
+    end
+    if parsed > tat then
+        tat = parsed
+    end
+end
+local new_tat = tat + period
+if new_tat > 9007199254740991 then
+    return false
+end
+local deadline = now + burst * period
+if new_tat > deadline then
+    return {0, new_tat - deadline}
+end
+local slack = deadline - new_tat
+local remaining = math.floor(slack / period)
+if (remaining + 1) * period <= slack then
+    remaining = remaining + 1
+elseif remaining * period > slack then
+    remaining = remaining - 1
+end
+local ttl_millis = math.ceil(new_tat / 1000) - math.floor(now / 1000)
+redis.call('SET', KEYS[1], string.format('%.0f', new_tat), 'PX', string.format('%.0f', ttl_millis))
+return {1, remaining}
+";
+
 /// Escapes a literal key prefix for use inside a Redis `SCAN MATCH` glob pattern.
 ///
 /// Redis glob patterns treat `*`, `?`, `[...]` (including ranges and negation) as
@@ -80,8 +158,10 @@ pub struct RedisCache {
 struct RedisCacheInner<R> {
     redis: R,
     default_ttl: u64,
+    /// Byte shadows and, in its own GCRA map, the fallback buckets.
     local: MemoryCache,
     availability: RedisAvailability,
+    metrics: CacheMetrics,
 }
 
 #[async_trait]
@@ -102,11 +182,19 @@ trait RedisClient: Send + Sync {
         delta: u64,
         ttl: u64,
     ) -> redis::RedisResult<Option<Vec<u8>>>;
+    /// Runs the GCRA script for the bucket at `key` (already prefixed).
+    async fn gcra(
+        &self,
+        key: &[u8],
+        period_micros: u64,
+        burst: u32,
+    ) -> redis::RedisResult<Option<(i64, i64)>>;
+    /// One `SCAN` page; keys come back raw, since a scan may meet keys that are not UTF-8.
     async fn scan_prefix(
         &self,
         cursor: u64,
         pattern: &str,
-    ) -> redis::RedisResult<(u64, Vec<String>)>;
+    ) -> redis::RedisResult<(u64, Vec<Vec<u8>>)>;
     async fn delete_keys(&self, keys: &[String]) -> redis::RedisResult<()>;
     async fn ping(&self) -> redis::RedisResult<String>;
 }
@@ -183,11 +271,26 @@ impl RedisClient for RedisConnectionManager {
             .await
     }
 
+    async fn gcra(
+        &self,
+        key: &[u8],
+        period_micros: u64,
+        burst: u32,
+    ) -> redis::RedisResult<Option<(i64, i64)>> {
+        let mut conn = self.conn.clone();
+        redis::Script::new(&gcra_script())
+            .key(key)
+            .arg(period_micros)
+            .arg(burst)
+            .invoke_async::<Option<(i64, i64)>>(&mut conn)
+            .await
+    }
+
     async fn scan_prefix(
         &self,
         cursor: u64,
         pattern: &str,
-    ) -> redis::RedisResult<(u64, Vec<String>)> {
+    ) -> redis::RedisResult<(u64, Vec<Vec<u8>>)> {
         let mut conn = self.conn.clone();
         let mut scan_cmd = redis::cmd("SCAN");
         scan_cmd
@@ -196,7 +299,7 @@ impl RedisClient for RedisConnectionManager {
             .arg(pattern)
             .arg("COUNT")
             .arg(100)
-            .query_async::<(u64, Vec<String>)>(&mut conn)
+            .query_async::<(u64, Vec<Vec<u8>>)>(&mut conn)
             .await
     }
 
@@ -212,14 +315,25 @@ impl RedisClient for RedisConnectionManager {
 }
 
 impl RedisCache {
-    /// Creates a Redis cache from a Redis URL and default TTL in seconds.
+    /// Creates a Redis cache from a Redis URL and default TTL in seconds, reporting to `metrics`
+    /// ([`CacheMetrics::disabled`] to report nothing).
     ///
     /// # Errors
     ///
-    /// Returns [`CacheError`] when the URL is invalid or the initial Redis connection fails.
-    pub async fn new(url: &str, default_ttl: u64) -> Result<Self> {
+    /// Returns [`CacheError`] when the URL is invalid, the initial Redis connection fails, or the
+    /// server is older than Redis 5.0 or does not report its version
+    /// ([`CacheError::RedisVersionUnsupported`], [`CacheError::RedisVersionUnknown`]).
+    pub async fn new(url: &str, default_ttl: u64, metrics: CacheMetrics) -> Result<Self> {
         let client = redis::Client::open(url)?;
-        Self::from_client(client, default_ttl).await
+        Self::from_client(client, default_ttl, metrics).await
+    }
+
+    /// Sets how many live GCRA buckets the local fallback keeps (default
+    /// [`DEFAULT_GCRA_BUCKET_CAPACITY`](crate::DEFAULT_GCRA_BUCKET_CAPACITY)).
+    #[must_use]
+    pub fn with_gcra_capacity(mut self, capacity: std::num::NonZeroUsize) -> Self {
+        self.inner.local = self.inner.local.with_gcra_capacity(capacity);
+        self
     }
 
     /// Creates a Redis cache from a base URL and raw credentials.
@@ -233,6 +347,7 @@ impl RedisCache {
         username: Option<&str>,
         password: Option<&str>,
         default_ttl: u64,
+        metrics: CacheMetrics,
     ) -> Result<Self> {
         let url = aster_forge_utils::url::url_with_credentials(
             base_url,
@@ -246,12 +361,16 @@ impl RedisCache {
                 "invalid Redis cache connection configuration".to_string(),
             )
         })?;
-        Self::from_client(client, default_ttl).await
+        Self::from_client(client, default_ttl, metrics).await
     }
 
-    pub(crate) async fn from_endpoint(endpoint: &CacheEndpoint, default_ttl: u64) -> Result<Self> {
+    pub(crate) async fn from_endpoint(
+        endpoint: &CacheEndpoint,
+        default_ttl: u64,
+        metrics: CacheMetrics,
+    ) -> Result<Self> {
         match endpoint {
-            CacheEndpoint::Url(url) => Self::new(url, default_ttl).await,
+            CacheEndpoint::Url(url) => Self::new(url, default_ttl, metrics).await,
             CacheEndpoint::Credentials {
                 base_url,
                 username,
@@ -262,22 +381,37 @@ impl RedisCache {
                     username.as_deref(),
                     password.as_deref(),
                     default_ttl,
+                    metrics,
                 )
                 .await
             }
         }
     }
 
-    async fn from_client(client: redis::Client, default_ttl: u64) -> Result<Self> {
+    async fn from_client(
+        client: redis::Client,
+        default_ttl: u64,
+        metrics: CacheMetrics,
+    ) -> Result<Self> {
         let manager_config = redis::aio::ConnectionManagerConfig::new()
             .set_response_timeout(Some(REDIS_CACHE_OPERATION_TIMEOUT))
             .set_connection_timeout(Some(REDIS_CACHE_CONNECTION_TIMEOUT))
             .set_min_delay(REDIS_CACHE_RECONNECT_MIN_DELAY)
             .set_max_delay(REDIS_CACHE_RECONNECT_MAX_DELAY)
             .set_number_of_retries(REDIS_CACHE_RECONNECT_RETRIES);
-        let conn = redis::aio::ConnectionManager::new_with_config(client, manager_config).await?;
+        let mut conn =
+            redis::aio::ConnectionManager::new_with_config(client, manager_config).await?;
+        // Fail fast: an old server would otherwise surface only at runtime, as a script error.
+        let info = redis::cmd("INFO")
+            .arg("server")
+            .query_async::<String>(&mut conn)
+            .await
+            .map_err(|_| CacheError::RedisVersionUnknown {
+                required: MIN_REDIS_VERSION_TEXT,
+            })?;
+        check_redis_version(&info)?;
         Ok(Self {
-            inner: RedisCacheInner::new(RedisConnectionManager::new(conn), default_ttl),
+            inner: RedisCacheInner::new(RedisConnectionManager::new(conn), default_ttl, metrics),
         })
     }
 }
@@ -286,12 +420,13 @@ impl<R> RedisCacheInner<R>
 where
     R: RedisClient,
 {
-    fn new(redis: R, default_ttl: u64) -> Self {
+    fn new(redis: R, default_ttl: u64, metrics: CacheMetrics) -> Self {
         Self {
             redis,
             default_ttl,
-            local: MemoryCache::new(default_ttl),
+            local: MemoryCache::local_fallback(default_ttl, metrics.clone()),
             availability: RedisAvailability::default(),
+            metrics,
         }
     }
 
@@ -320,7 +455,14 @@ where
         self.local.invalidate_prefix(prefix).await;
     }
 
-    async fn redis_operation<T, Fut>(&self, operation: &'static str, future: Fut) -> Option<T>
+    /// Runs one Redis operation under the timeout and the fallback circuit, and says why there
+    /// was no answer. Most callers treat both failures alike (`.ok()`); `gcra_acquire` lets only
+    /// [`RedisFailure::Unavailable`] reach the caller's fallback policy.
+    async fn redis_operation<T, Fut>(
+        &self,
+        operation: &'static str,
+        future: Fut,
+    ) -> std::result::Result<T, RedisFailure>
     where
         T: Send,
         Fut: Future<Output = redis::RedisResult<T>> + Send,
@@ -331,21 +473,25 @@ where
                 remaining_ms = duration_millis_u64(remaining),
                 "redis cache circuit open; skipping redis operation"
             );
-            return None;
+            return Err(RedisFailure::Unavailable);
         }
 
         match tokio::time::timeout(REDIS_CACHE_OPERATION_TIMEOUT, future).await {
             Ok(Ok(value)) => {
                 self.mark_redis_success(operation);
-                Some(value)
+                Ok(value)
             }
             Ok(Err(error)) => {
                 self.mark_redis_error(operation, &error);
-                None
+                Err(if redis_error_indicates_unavailability(&error) {
+                    RedisFailure::Unavailable
+                } else {
+                    RedisFailure::Command
+                })
             }
             Err(_) => {
                 self.mark_redis_timeout(operation);
-                None
+                Err(RedisFailure::Unavailable)
             }
         }
     }
@@ -439,7 +585,7 @@ where
     }
 
     async fn get_bytes(&self, key: &str) -> Option<Vec<u8>> {
-        match self.redis_operation("get", self.redis.get(key)).await {
+        match self.redis_operation("get", self.redis.get(key)).await.ok() {
             // A successful Redis read makes Redis authoritative for this key: a local
             // shadow left by a previous outage is redundant at best and stale at worst,
             // and keeping it would resurrect never-persisted data during the next outage.
@@ -452,7 +598,11 @@ where
     }
 
     async fn take_bytes(&self, key: &str) -> Option<Vec<u8>> {
-        match self.redis_operation("take", self.redis.take(key)).await {
+        match self
+            .redis_operation("take", self.redis.take(key))
+            .await
+            .ok()
+        {
             Some(value) => {
                 self.delete_local(key).await;
                 value
@@ -473,6 +623,7 @@ where
         if self
             .redis_operation("set", self.redis.set_ex(key, value.clone(), ttl))
             .await
+            .ok()
             .is_some()
         {
             self.delete_local(key).await;
@@ -489,6 +640,7 @@ where
             return match self
                 .redis_operation("set_if_absent", self.redis.get(key))
                 .await
+                .ok()
             {
                 Some(existing) => {
                     self.delete_local(key).await;
@@ -503,6 +655,7 @@ where
                 self.redis.set_nx_ex(key, value.clone(), ttl),
             )
             .await
+            .ok()
         {
             Some(Some(_)) => {
                 self.delete_local(key).await;
@@ -524,6 +677,7 @@ where
         match self
             .redis_operation("increment", self.redis.increment(key, delta, ttl))
             .await
+            .ok()
         {
             // Redis answered, so it is authoritative for the counter: drop any local shadow
             // left from an outage. A nil reply is a rejected value, not an outage.
@@ -537,9 +691,64 @@ where
         }
     }
 
+    async fn gcra_acquire(
+        &self,
+        key: &str,
+        limit: GcraLimit,
+        clock: &dyn GcraClock,
+        fallback: GcraFallback,
+    ) -> std::result::Result<GcraOutcome, GcraError> {
+        crate::gcra::check_key(key)?;
+        let redis_key = gcra_redis_key(key);
+        match self
+            .redis_operation(
+                "gcra_acquire",
+                self.redis
+                    .gcra(&redis_key, limit.period_micros(), limit.burst().get()),
+            )
+            .await
+        {
+            // Redis decided with its own clock. The fallback's buckets are untouched: they live
+            // in a separate map, so neither this answer nor any byte call can reset them.
+            Ok(reply) => gcra_decision_from_reply(reply)
+                .map(|decision| GcraOutcome::new(decision, GcraSource::Backend)),
+            // A deterministic error (permissions, a script error) is not an outage: falling back
+            // would quietly make every acquisition per-instance while Redis looks healthy.
+            Err(RedisFailure::Command) => Err(GcraError::CommandFailed),
+            Err(RedisFailure::Unavailable) => {
+                self.metrics.record_gcra(GcraEvent::RedisUnavailable);
+                match fallback {
+                    GcraFallback::Local => {
+                        tracing::warn!(
+                            operation = "gcra_acquire",
+                            fallback = "local",
+                            "redis cache unavailable for a GCRA acquisition; using this \
+                             instance's local bucket"
+                        );
+                        self.metrics.record_gcra(GcraEvent::FallbackUsed);
+                        self.local
+                            .gcra_decide(key, limit, clock)
+                            .map(|decision| GcraOutcome::new(decision, GcraSource::LocalFallback))
+                    }
+                    GcraFallback::Refuse => {
+                        tracing::warn!(
+                            operation = "gcra_acquire",
+                            fallback = "refuse",
+                            "redis cache unavailable for a GCRA acquisition; refusing"
+                        );
+                        Err(GcraError::Unavailable)
+                    }
+                }
+            }
+        }
+    }
+
     async fn delete(&self, key: &str) {
         self.delete_local(key).await;
-        let _: Option<()> = self.redis_operation("delete", self.redis.delete(key)).await;
+        let _: Option<()> = self
+            .redis_operation("delete", self.redis.delete(key))
+            .await
+            .ok();
     }
 
     async fn delete_many(&self, keys: &[String]) {
@@ -549,7 +758,8 @@ where
         if !keys.is_empty() {
             let _: Option<()> = self
                 .redis_operation("delete_many", self.redis.delete_keys(keys))
-                .await;
+                .await
+                .ok();
         }
     }
 
@@ -565,13 +775,21 @@ where
                     self.redis.scan_prefix(cursor, &pattern),
                 )
                 .await
+                .ok()
             else {
                 break;
             };
+            // Byte-API keys are UTF-8; anything else (GCRA buckets under their reserved prefix,
+            // keys of other programs) is not this namespace's to delete.
+            let keys: Vec<String> = keys
+                .into_iter()
+                .filter_map(|key| String::from_utf8(key).ok())
+                .collect();
             if !keys.is_empty()
                 && self
                     .redis_operation("invalidate_prefix_delete", self.redis.delete_keys(&keys))
                     .await
+                    .ok()
                     .is_none()
             {
                 break;
@@ -614,6 +832,16 @@ impl CacheBackend for RedisCache {
         self.inner.increment(key, delta, ttl_secs).await
     }
 
+    async fn gcra_acquire(
+        &self,
+        key: &str,
+        limit: GcraLimit,
+        clock: &dyn GcraClock,
+        fallback: GcraFallback,
+    ) -> std::result::Result<GcraOutcome, GcraError> {
+        self.inner.gcra_acquire(key, limit, clock, fallback).await
+    }
+
     async fn delete(&self, key: &str) {
         self.inner.delete(key).await;
     }
@@ -625,6 +853,55 @@ impl CacheBackend for RedisCache {
     async fn invalidate_prefix(&self, prefix: &str) {
         self.inner.invalidate_prefix(prefix).await;
     }
+}
+
+/// The production GCRA script: the server clock, then the shared arithmetic.
+fn gcra_script() -> String {
+    format!("{GCRA_TIME_FROM_SERVER}{GCRA_BODY}")
+}
+
+/// Decodes the script's reply.
+fn gcra_decision_from_reply(
+    reply: Option<(i64, i64)>,
+) -> std::result::Result<GcraDecision, GcraError> {
+    match reply {
+        Some((1, remaining)) => u32::try_from(remaining)
+            .map(|remaining| GcraDecision::Allowed { remaining })
+            .map_err(|_| GcraError::CorruptState),
+        Some((0, micros)) => u64::try_from(micros)
+            .ok()
+            .filter(|micros| *micros > 0)
+            .map(|micros| GcraDecision::Limited {
+                retry_after: Duration::from_micros(micros),
+            })
+            .ok_or(GcraError::CorruptState),
+        Some((2, _)) => Err(GcraError::ClockOutOfRange),
+        _ => Err(GcraError::CorruptState),
+    }
+}
+
+/// Checks `INFO server` for Redis 5.0 or later.
+fn check_redis_version(info: &str) -> Result<()> {
+    let found = info
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("redis_version:"))
+        .map(str::trim)
+        .ok_or(CacheError::RedisVersionUnknown {
+            required: MIN_REDIS_VERSION_TEXT,
+        })?;
+    let mut parts = found.split('.').map(str::parse::<u32>);
+    let (Some(Ok(major)), Some(Ok(minor))) = (parts.next(), parts.next()) else {
+        return Err(CacheError::RedisVersionUnknown {
+            required: MIN_REDIS_VERSION_TEXT,
+        });
+    };
+    if (major, minor) < MIN_REDIS_VERSION {
+        return Err(CacheError::RedisVersionUnsupported {
+            found: found.to_string(),
+            required: MIN_REDIS_VERSION_TEXT,
+        });
+    }
+    Ok(())
 }
 
 fn duration_millis_u64(duration: Duration) -> u64 {
@@ -647,6 +924,17 @@ fn redis_error_indicates_unavailability(error: &redis::RedisError) -> bool {
         ),
         _ => false,
     }
+}
+
+/// Why a Redis operation gave no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RedisFailure {
+    /// The circuit is open, the connection failed or timed out, or the server is in a transient
+    /// state: what the fallback circuit and a caller's fallback policy exist for.
+    Unavailable,
+    /// A deterministic command or data error (WRONGTYPE, NOPERM, a script error): retrying
+    /// elsewhere would not fix it.
+    Command,
 }
 
 #[derive(Default)]
@@ -703,6 +991,11 @@ mod tests {
     #[derive(Default)]
     struct FakeRedisClient {
         entries: Mutex<HashMap<String, Vec<u8>>>,
+        /// GCRA buckets, keyed by the raw (prefixed) Redis key.
+        gcra_buckets: Mutex<HashMap<Vec<u8>, u64>>,
+        /// The fake server clock, in microseconds since the epoch.
+        server_now: AtomicU64,
+        gcra_calls: AtomicUsize,
         scan_pages: Mutex<HashMap<u64, Vec<String>>>,
         fail_operations: AtomicBool,
         fail_command_errors: AtomicBool,
@@ -759,6 +1052,10 @@ mod tests {
 
         fn increment_call_count(&self) -> usize {
             self.increment_calls.load(Ordering::SeqCst)
+        }
+
+        fn gcra_call_count(&self) -> usize {
+            self.gcra_calls.load(Ordering::SeqCst)
         }
 
         fn delete_call_count(&self) -> usize {
@@ -881,6 +1178,42 @@ mod tests {
             Ok(Some(next.to_string().into_bytes()))
         }
 
+        async fn gcra(
+            &self,
+            key: &[u8],
+            period_micros: u64,
+            burst: u32,
+        ) -> redis::RedisResult<Option<(i64, i64)>> {
+            self.gcra_calls.fetch_add(1, Ordering::SeqCst);
+            self.maybe_fail()?;
+            assert!(key.starts_with(super::GCRA_KEY_PREFIX));
+            let limit = crate::GcraLimit::new(
+                Duration::from_micros(period_micros),
+                std::num::NonZeroU32::new(burst).expect("a validated burst"),
+            )
+            .expect("a validated limit");
+            let now = self.server_now.load(Ordering::SeqCst);
+            let mut buckets = self
+                .gcra_buckets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let stored = buckets.get(key).copied().filter(|tat| *tat > now);
+            let Some(step) = crate::gcra::step(stored, now, limit) else {
+                return Ok(None);
+            };
+            Ok(Some(match (step.decision, step.new_tat) {
+                (crate::GcraDecision::Allowed { remaining }, Some(new_tat)) => {
+                    buckets.insert(key.to_vec(), new_tat);
+                    (1, i64::from(remaining))
+                }
+                (crate::GcraDecision::Limited { retry_after }, None) => (
+                    0,
+                    i64::try_from(retry_after.as_micros()).expect("below 2^53"),
+                ),
+                other => panic!("inconsistent GCRA step {other:?}"),
+            }))
+        }
+
         async fn delete(&self, key: &str) -> redis::RedisResult<()> {
             self.delete_calls.fetch_add(1, Ordering::SeqCst);
             self.maybe_fail()?;
@@ -895,7 +1228,7 @@ mod tests {
             &self,
             cursor: u64,
             pattern: &str,
-        ) -> redis::RedisResult<(u64, Vec<String>)> {
+        ) -> redis::RedisResult<(u64, Vec<Vec<u8>>)> {
             const PAGE_SIZE: usize = 2;
 
             self.scan_calls.fetch_add(1, Ordering::SeqCst);
@@ -937,7 +1270,10 @@ mod tests {
                     .insert(next_cursor, remaining);
                 next_cursor
             };
-            Ok((next_cursor, page))
+            Ok((
+                next_cursor,
+                page.into_iter().map(String::into_bytes).collect(),
+            ))
         }
 
         async fn delete_keys(&self, keys: &[String]) -> redis::RedisResult<()> {
@@ -964,7 +1300,10 @@ mod tests {
         default_ttl: u64,
     ) -> (RedisCacheInner<Arc<FakeRedisClient>>, Arc<FakeRedisClient>) {
         let redis = Arc::new(FakeRedisClient::default());
-        (RedisCacheInner::new(redis.clone(), default_ttl), redis)
+        (
+            RedisCacheInner::new(redis.clone(), default_ttl, crate::CacheMetrics::disabled()),
+            redis,
+        )
     }
 
     fn open_fallback_circuit<R: RedisClient>(cache: &RedisCacheInner<R>) {
@@ -1720,5 +2059,533 @@ mod tests {
                 "{kind:?} should not indicate unavailability"
             );
         }
+    }
+
+    // ----- GCRA -----
+
+    const GCRA_T0: u64 = 1_800_000_000_000_000;
+
+    fn gcra_limit(period: Duration, burst: u32) -> crate::GcraLimit {
+        crate::GcraLimit::new(period, std::num::NonZeroU32::new(burst).unwrap()).unwrap()
+    }
+
+    fn manual_clock(micros: u64) -> crate::gcra::tests::ManualClock {
+        crate::gcra::tests::ManualClock::at(micros)
+    }
+
+    fn cache_with_recorder() -> (
+        RedisCacheInner<Arc<FakeRedisClient>>,
+        Arc<FakeRedisClient>,
+        Arc<crate::gcra::tests::CountingRecorder>,
+    ) {
+        let redis = Arc::new(FakeRedisClient::default());
+        redis.server_now.store(GCRA_T0, Ordering::SeqCst);
+        let recorder = Arc::new(crate::gcra::tests::CountingRecorder::default());
+        (
+            RedisCacheInner::new(
+                redis.clone(),
+                60,
+                crate::CacheMetrics::new(recorder.clone()),
+            ),
+            redis,
+            recorder,
+        )
+    }
+
+    fn events(recorder: &crate::gcra::tests::CountingRecorder) -> Vec<crate::GcraEvent> {
+        std::mem::take(&mut *recorder.events.lock().unwrap())
+    }
+
+    #[tokio::test]
+    async fn gcra_decides_in_redis_with_the_server_clock_while_it_answers() {
+        let (cache, redis, recorder) = cache_with_recorder();
+        let limit = gcra_limit(Duration::from_secs(1), 2);
+        // The caller's clock is ignored on the Redis path: it is far off on purpose.
+        let clock = manual_clock(0);
+        for remaining in [1, 0] {
+            let outcome = cache
+                .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Refuse)
+                .await
+                .unwrap();
+            assert_eq!(
+                outcome.decision(),
+                crate::GcraDecision::Allowed { remaining }
+            );
+            assert_eq!(outcome.source(), crate::GcraSource::Backend);
+        }
+        assert_eq!(
+            cache
+                .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Refuse)
+                .await
+                .unwrap()
+                .decision(),
+            crate::GcraDecision::Limited {
+                retry_after: Duration::from_secs(1)
+            }
+        );
+        assert_eq!(redis.gcra_call_count(), 3);
+        assert_eq!(events(&recorder), []);
+    }
+
+    /// Redis unreachable, `Local`: the local bucket decides with the caller's clock, every
+    /// outcome says so, and every fallback warns (never with the key) and is counted.
+    #[tokio::test]
+    async fn gcra_local_fallback_decides_locally_reports_and_counts_while_redis_is_unreachable() {
+        let (cache, redis, recorder) = cache_with_recorder();
+        redis.set_fail_operations(true);
+        let limit = gcra_limit(Duration::from_secs(1), 2);
+        let clock = manual_clock(GCRA_T0);
+        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let outcomes = logs
+            .capture_future(async {
+                let mut outcomes = Vec::new();
+                for offset in [0, 0, 0, 999_999, 1_000_000] {
+                    clock.set(GCRA_T0 + offset);
+                    outcomes.push(
+                        cache
+                            .gcra_acquire("acct:7f3a9c", limit, &clock, crate::GcraFallback::Local)
+                            .await
+                            .unwrap(),
+                    );
+                }
+                outcomes
+            })
+            .await;
+        assert_eq!(
+            outcomes
+                .iter()
+                .map(crate::GcraOutcome::decision)
+                .collect::<Vec<_>>(),
+            [
+                crate::GcraDecision::Allowed { remaining: 1 },
+                crate::GcraDecision::Allowed { remaining: 0 },
+                crate::GcraDecision::Limited {
+                    retry_after: Duration::from_secs(1)
+                },
+                crate::GcraDecision::Limited {
+                    retry_after: Duration::from_micros(1)
+                },
+                crate::GcraDecision::Allowed { remaining: 0 },
+            ]
+        );
+        assert!(
+            outcomes
+                .iter()
+                .all(|outcome| outcome.source() == crate::GcraSource::LocalFallback)
+        );
+        assert!(
+            cache.redis_unavailable_for().is_some(),
+            "the circuit opened"
+        );
+        assert_eq!(redis.gcra_call_count(), 1, "the open circuit skips Redis");
+        let text = logs.text();
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.contains("WARN") && line.contains("local bucket"))
+                .count(),
+            5,
+            "{text}"
+        );
+        assert!(!text.contains("7f3a9c"), "keys are never logged: {text}");
+        let seen = events(&recorder);
+        assert_eq!(
+            seen.iter()
+                .filter(|event| **event == crate::GcraEvent::RedisUnavailable)
+                .count(),
+            5
+        );
+        assert_eq!(
+            seen.iter()
+                .filter(|event| **event == crate::GcraEvent::FallbackUsed)
+                .count(),
+            5
+        );
+    }
+
+    /// Redis unreachable, `Refuse`: `Unavailable`, nothing stored locally, a warning and a
+    /// count each time; once Redis is back the bucket was never spent.
+    #[tokio::test]
+    async fn gcra_refuse_is_unavailable_while_redis_is_unreachable() {
+        let (cache, redis, recorder) = cache_with_recorder();
+        redis.set_fail_operations(true);
+        let limit = gcra_limit(Duration::from_secs(1), 2);
+        let clock = manual_clock(GCRA_T0);
+        let logs = aster_forge_test::logs::CapturedLogs::default();
+        logs.capture_future(async {
+            for _ in 0..2 {
+                assert_eq!(
+                    cache
+                        .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Refuse)
+                        .await,
+                    Err(crate::GcraError::Unavailable)
+                );
+            }
+        })
+        .await;
+        assert_eq!(
+            logs.text()
+                .lines()
+                .filter(|line| line.contains("WARN") && line.contains("refusing"))
+                .count(),
+            2
+        );
+        assert_eq!(events(&recorder), [crate::GcraEvent::RedisUnavailable; 2]);
+        // Nothing was put in the local bucket: a later outage starts it fresh.
+        redis.set_fail_operations(false);
+        cache.availability.mark_success();
+        assert_eq!(
+            cache
+                .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Refuse)
+                .await
+                .unwrap()
+                .decision(),
+            crate::GcraDecision::Allowed { remaining: 1 }
+        );
+    }
+
+    /// A command error is not an outage: `CommandFailed` under both policies, no local bucket,
+    /// no open circuit, nothing counted as unavailability.
+    #[tokio::test]
+    async fn gcra_command_error_is_no_decision_whatever_the_fallback() {
+        let (cache, redis, recorder) = cache_with_recorder();
+        redis.set_fail_command_errors(true);
+        let limit = gcra_limit(Duration::from_secs(1), 1);
+        let clock = manual_clock(GCRA_T0);
+        for fallback in [crate::GcraFallback::Local, crate::GcraFallback::Refuse] {
+            assert_eq!(
+                cache.gcra_acquire("bucket", limit, &clock, fallback).await,
+                Err(crate::GcraError::CommandFailed),
+                "{fallback:?}"
+            );
+        }
+        assert!(cache.redis_unavailable_for().is_none());
+        assert_eq!(events(&recorder), []);
+        // The local bucket was not touched: an outage now starts it fresh.
+        redis.set_fail_command_errors(false);
+        redis.set_fail_operations(true);
+        assert_eq!(
+            cache
+                .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Local)
+                .await
+                .unwrap()
+                .decision(),
+            crate::GcraDecision::Allowed { remaining: 0 }
+        );
+    }
+
+    /// Review regression (rounds 2 and 4): outage, recovery, outage. The local bucket spent in
+    /// the first outage is continued in the second, even after Redis answered for that very
+    /// name and the byte API read, wrote and deleted the same name in between.
+    #[tokio::test]
+    async fn gcra_local_bucket_survives_recovery_and_byte_calls_between_outages() {
+        let (cache, redis, _) = cache_with_recorder();
+        let limit = gcra_limit(Duration::from_mins(1), 1);
+        let clock = manual_clock(GCRA_T0);
+        redis.set_fail_operations(true);
+        let first = cache
+            .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Local)
+            .await
+            .unwrap();
+        assert!(first.is_allowed());
+        assert_eq!(first.source(), crate::GcraSource::LocalFallback);
+        // Recovery: Redis answers, for the bucket and for byte calls on the same name.
+        redis.set_fail_operations(false);
+        cache.availability.mark_success();
+        let shared = cache
+            .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Local)
+            .await
+            .unwrap();
+        assert_eq!(shared.source(), crate::GcraSource::Backend);
+        assert_eq!(cache.get_bytes("bucket").await, None);
+        cache.set_bytes("bucket", b"x".to_vec(), Some(60)).await;
+        cache.delete("bucket").await;
+        cache.invalidate_prefix("").await;
+        // Second outage: the local bucket is still spent.
+        redis.set_fail_operations(true);
+        let second = cache
+            .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Local)
+            .await
+            .unwrap();
+        assert_eq!(second.source(), crate::GcraSource::LocalFallback);
+        assert_eq!(
+            second.decision(),
+            crate::GcraDecision::Limited {
+                retry_after: Duration::from_mins(1)
+            }
+        );
+    }
+
+    /// A full fallback map refuses new buckets with a distinct decision, counted with the
+    /// fallback as its source.
+    #[tokio::test]
+    async fn gcra_full_fallback_map_refuses_and_counts() {
+        let (cache, redis, recorder) = cache_with_recorder();
+        let cache = RedisCacheInner {
+            local: super::MemoryCache::local_fallback(60, cache.metrics.clone())
+                .with_gcra_capacity(std::num::NonZeroUsize::MIN),
+            ..cache
+        };
+        redis.set_fail_operations(true);
+        let limit = gcra_limit(Duration::from_mins(1), 1);
+        let clock = manual_clock(GCRA_T0);
+        assert!(
+            cache
+                .gcra_acquire("a", limit, &clock, crate::GcraFallback::Local)
+                .await
+                .unwrap()
+                .is_allowed()
+        );
+        assert_eq!(
+            cache
+                .gcra_acquire("b", limit, &clock, crate::GcraFallback::Local)
+                .await
+                .unwrap()
+                .decision(),
+            crate::GcraDecision::Refused {
+                reason: crate::GcraRefusal::CapacityExhausted
+            }
+        );
+        assert!(
+            events(&recorder).contains(&crate::GcraEvent::CapacityExhausted {
+                source: crate::GcraSource::LocalFallback
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn gcra_over_long_keys_are_refused_before_redis() {
+        let (cache, redis, _) = cache_with_recorder();
+        let limit = gcra_limit(Duration::from_secs(1), 1);
+        let clock = manual_clock(GCRA_T0);
+        assert!(
+            cache
+                .gcra_acquire(&"k".repeat(512), limit, &clock, crate::GcraFallback::Refuse)
+                .await
+                .is_ok()
+        );
+        assert_eq!(
+            cache
+                .gcra_acquire(&"k".repeat(513), limit, &clock, crate::GcraFallback::Refuse)
+                .await,
+            Err(crate::GcraError::InvalidKey { len: 513, max: 512 })
+        );
+        assert_eq!(redis.gcra_call_count(), 1);
+    }
+
+    #[test]
+    fn gcra_bucket_keys_cannot_collide_with_byte_keys() {
+        let key = super::gcra_redis_key("bucket");
+        assert!(key.starts_with(super::GCRA_KEY_PREFIX));
+        assert!(std::str::from_utf8(&key).is_err(), "no &str can equal it");
+    }
+
+    #[test]
+    fn gcra_replies_decode_only_well_formed_values() {
+        use super::gcra_decision_from_reply as decode;
+        assert_eq!(
+            decode(Some((1, 0))),
+            Ok(crate::GcraDecision::Allowed { remaining: 0 })
+        );
+        assert_eq!(
+            decode(Some((0, 1))),
+            Ok(crate::GcraDecision::Limited {
+                retry_after: Duration::from_micros(1)
+            })
+        );
+        assert_eq!(decode(Some((2, 0))), Err(crate::GcraError::ClockOutOfRange));
+        for invalid in [
+            None,
+            Some((1, -1)),
+            Some((1, i64::from(u32::MAX) + 1)),
+            Some((0, 0)),
+            Some((0, -5)),
+            Some((3, 1)),
+            Some((-1, 1)),
+        ] {
+            assert_eq!(
+                decode(invalid),
+                Err(crate::GcraError::CorruptState),
+                "{invalid:?}"
+            );
+        }
+    }
+
+    /// Both sides of the Redis 5.0 boundary, read from `INFO server`.
+    #[test]
+    fn the_redis_version_is_checked_at_both_sides_of_five() {
+        let info = |version: &str| {
+            format!("# Server\r\nredis_version:{version}\r\nredis_mode:standalone\r\n")
+        };
+        for supported in ["5.0.0", "5.0.14", "6.2.6", "7.2.4", "10.0.0"] {
+            assert!(
+                super::check_redis_version(&info(supported)).is_ok(),
+                "{supported}"
+            );
+        }
+        for old in ["4.0.14", "4.9.9", "3.2.0"] {
+            assert!(
+                matches!(
+                    super::check_redis_version(&info(old)),
+                    Err(crate::CacheError::RedisVersionUnsupported { ref found, required: "5.0" }) if found == old
+                ),
+                "{old}"
+            );
+        }
+        for unknown in [
+            "# Server\r\nredis_mode:standalone\r\n".to_string(),
+            info(""),
+            info("seven"),
+            info("7"),
+        ] {
+            assert!(matches!(
+                super::check_redis_version(&unknown),
+                Err(crate::CacheError::RedisVersionUnknown { required: "5.0" })
+            ));
+        }
+        let message = super::check_redis_version(&info("4.0.14"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("requires Redis 5.0") && message.contains("4.0.14"),
+            "{message}"
+        );
+    }
+
+    /// The production arithmetic text run in a real Redis, with its time source swapped for a
+    /// fixed `now`, matches `gcra::step` exactly across boundaries: the Lua and the Rust
+    /// implementation are one algorithm. (The server-clock source itself is exercised by the
+    /// container tests.)
+    #[tokio::test]
+    async fn the_lua_arithmetic_matches_gcra_step_exactly() {
+        const GCRA_TIME_FROM_ARGV: &str = "\nlocal now = tonumber(ARGV[3])\n";
+        static SUITE: std::sync::OnceLock<aster_forge_test::suite::TestContainerSuite> =
+            std::sync::OnceLock::new();
+        let suite = SUITE
+            .get_or_init(|| aster_forge_test::suite::TestContainerSuite::new("asterforge-cache"));
+        let container = aster_forge_test::redis::RedisTestContainer::start(suite).await;
+        let client = redis::Client::open(container.url()).unwrap();
+        let mut conn = client.get_multiplexed_async_connection().await.unwrap();
+        let script = redis::Script::new(&format!("{GCRA_TIME_FROM_ARGV}{}", super::GCRA_BODY));
+        let run = format!("lua-diff:{}", std::process::id());
+
+        let periods = [1_u64, 7, 1_000, 1_000_000, 86_400_000_000];
+        let bursts = [1_u32, 2, 5, 47];
+        let nows = [
+            0_u64,
+            1,
+            GCRA_T0,
+            crate::gcra::MAX_GCRA_NOW_MICROS - 1,
+            crate::gcra::MAX_GCRA_NOW_MICROS,
+        ];
+        let mut cases = 0;
+        for period in periods {
+            for burst in bursts {
+                let limit = gcra_limit(Duration::from_micros(period), burst);
+                let span = period * u64::from(burst);
+                for now in nows {
+                    let mut stored = vec![None, Some(0), Some(now)];
+                    for offset in [1, period - 1, period, period + 1, span - 1, span, span + 1] {
+                        stored.push(now.checked_sub(offset));
+                        stored.push(now.checked_add(offset));
+                    }
+                    stored.push(Some(crate::gcra::MAX_GCRA_TAT_MICROS));
+                    for stored in stored {
+                        check_lua_case(
+                            &script,
+                            &mut conn,
+                            &format!("{run}:{cases}"),
+                            limit,
+                            now,
+                            stored,
+                        )
+                        .await;
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        // A clock out of range.
+        let key = format!("{run}:late");
+        let reply: Option<(i64, i64)> = script
+            .key(&key)
+            .arg(1_000)
+            .arg(1)
+            .arg(crate::gcra::MAX_GCRA_NOW_MICROS + 1)
+            .invoke_async(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(reply, Some((2, 0)));
+        // 5 periods × 4 bursts × 5 times × 18 stored values.
+        assert_eq!(cases, 1_800);
+    }
+
+    /// One case of [`the_lua_arithmetic_matches_gcra_step_exactly`]: plant `stored`, run the
+    /// script at `now`, and compare reply and stored value with `gcra::step`.
+    async fn check_lua_case(
+        script: &redis::Script,
+        conn: &mut redis::aio::MultiplexedConnection,
+        key: &str,
+        limit: crate::GcraLimit,
+        now: u64,
+        stored: Option<u64>,
+    ) {
+        if let Some(tat) = stored {
+            redis::cmd("SET")
+                .arg(key)
+                .arg(tat.to_string())
+                .query_async::<()>(conn)
+                .await
+                .unwrap();
+        }
+        let reply: Option<(i64, i64)> = script
+            .key(key)
+            .arg(limit.period_micros())
+            .arg(limit.burst().get())
+            .arg(now)
+            .invoke_async(conn)
+            .await
+            .unwrap();
+        let after: Option<String> = redis::cmd("GET").arg(key).query_async(conn).await.unwrap();
+        let context = format!("{limit:?}, now {now}, stored {stored:?}");
+        match crate::gcra::step(stored, now, limit) {
+            None => {
+                assert_eq!(reply, None, "{context}");
+                assert_eq!(after, stored.map(|tat| tat.to_string()), "{context}");
+            }
+            Some(crate::gcra::GcraStep {
+                decision: crate::GcraDecision::Allowed { remaining },
+                new_tat: Some(new_tat),
+            }) => {
+                assert_eq!(reply, Some((1, i64::from(remaining))), "{context}");
+                // `PX` counts in Redis's real time, while this `now` is fixed: a TTL of a few
+                // milliseconds can run out before the `GET`. (With the production server-clock
+                // source the two agree; the container tests pin the expiry exactly.)
+                if new_tat - now >= 100_000 {
+                    assert_eq!(after, Some(new_tat.to_string()), "{context}");
+                } else {
+                    assert!(
+                        after.is_none() || after == Some(new_tat.to_string()),
+                        "{context}: {after:?}"
+                    );
+                }
+            }
+            Some(crate::gcra::GcraStep {
+                decision: crate::GcraDecision::Limited { retry_after },
+                new_tat: None,
+            }) => {
+                assert_eq!(
+                    reply,
+                    Some((0, i64::try_from(retry_after.as_micros()).unwrap())),
+                    "{context}"
+                );
+                assert_eq!(after, stored.map(|tat| tat.to_string()), "{context}");
+            }
+            Some(other) => panic!("inconsistent step {other:?}"),
+        }
+        redis::cmd("DEL")
+            .arg(key)
+            .query_async::<()>(conn)
+            .await
+            .unwrap();
     }
 }
