@@ -11,11 +11,10 @@
 
 use aster_forge_db::DbError;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection,
-    DatabaseTransaction, EntityTrait, ExprTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, Set, sea_query::Expr,
+    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
+    ExprTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, sea_query::Expr,
 };
 
 pub(crate) mod entity;
@@ -38,6 +37,10 @@ const AUDIT_LOG_CREATED_AT_MIN_MICROS: i64 = -30_610_224_000_000_000;
 /// The latest `created_at` every backend stores, in microseconds since the epoch:
 /// 9999-12-31T23:59:59.999999Z, where `MySQL`'s `datetime(6)` ends.
 const AUDIT_LOG_CREATED_AT_MAX_MICROS: i64 = 253_402_300_799_999_999;
+/// The finest `created_at` precision every backend stores: microseconds (`MySQL`'s
+/// `datetime(6)`, `PostgreSQL`'s `timestamptz`). `SQLite` would keep nanoseconds, so the store
+/// truncates to this on every backend and all three hold, and return, the same value.
+const AUDIT_LOG_CREATED_AT_SUBSEC_DIGITS: u16 = 6;
 const AUDIT_LOG_IP_ADDRESS_MAX_BYTES: usize = 128;
 const AUDIT_LOG_USER_AGENT_MAX_BYTES: usize = 512;
 
@@ -203,7 +206,8 @@ pub struct AuditLogCreate {
     pub ip_address: Option<String>,
     /// Optional user-agent.
     pub user_agent: Option<String>,
-    /// Row creation timestamp.
+    /// Row creation timestamp. Stored at microsecond precision, the finest every backend keeps;
+    /// finer digits are truncated, the same way on every backend.
     pub created_at: DateTime<Utc>,
 }
 
@@ -223,21 +227,55 @@ impl AuditLogCreate {
         validate_create(self).err()
     }
 
-    /// Converts the request into a validated active model.
-    fn into_active_model(self) -> Result<ActiveModel> {
+    /// The request exactly as every backend stores it: validated, with `created_at` truncated to
+    /// microseconds.
+    fn into_stored(mut self) -> Result<StoredAuditLog> {
         self.validate()?;
-        Ok(ActiveModel {
-            id: sea_orm::ActiveValue::default(),
-            user_id: Set(self.user_id),
-            action: Set(self.action),
-            entity_type: Set(self.entity_type),
-            entity_id: Set(self.entity_id),
-            entity_name: Set(self.entity_name),
-            details: Set(self.details),
-            ip_address: Set(self.ip_address),
-            user_agent: Set(self.user_agent),
-            created_at: Set(self.created_at),
-        })
+        // Validated first: the range check keeps the truncation far from chrono's limits.
+        self.created_at = self
+            .created_at
+            .trunc_subsecs(AUDIT_LOG_CREATED_AT_SUBSEC_DIGITS);
+        Ok(StoredAuditLog(self))
+    }
+}
+
+/// An [`AuditLogCreate`] that passed validation and holds the values the row will hold, so the
+/// entry built from it equals a later read of the row on every backend.
+#[derive(Clone)]
+struct StoredAuditLog(AuditLogCreate);
+
+impl StoredAuditLog {
+    fn into_active_model(self) -> ActiveModel {
+        let Self(request) = self;
+        ActiveModel {
+            id: sea_orm::ActiveValue::NotSet,
+            user_id: Set(request.user_id),
+            action: Set(request.action),
+            entity_type: Set(request.entity_type),
+            entity_id: Set(request.entity_id),
+            entity_name: Set(request.entity_name),
+            details: Set(request.details),
+            ip_address: Set(request.ip_address),
+            user_agent: Set(request.user_agent),
+            created_at: Set(request.created_at),
+        }
+    }
+
+    /// The row this request became under the id the insert reported.
+    fn into_entry(self, id: i64) -> AuditLogEntry {
+        let Self(request) = self;
+        AuditLogEntry {
+            id,
+            user_id: request.user_id,
+            action: request.action,
+            entity_type: request.entity_type,
+            entity_id: request.entity_id,
+            entity_name: request.entity_name,
+            details: request.details,
+            ip_address: request.ip_address,
+            user_agent: request.user_agent,
+            created_at: request.created_at,
+        }
     }
 }
 
@@ -350,21 +388,28 @@ impl AuditLogStore {
         &self.db
     }
 
-    /// Inserts one audit log row.
+    /// Inserts one audit log row and returns it.
+    ///
+    /// The insert is the only statement: the entry is built from the request and the id the
+    /// insert reported (`RETURNING id` where the backend supports it, as `PostgreSQL` does, the
+    /// driver's last insert id on `MySQL`), never read back. Once the row is written nothing
+    /// else can fail, so an error means the row was not written and retrying cannot store it
+    /// twice. The entry equals what a later read returns, on every backend (`created_at` at
+    /// microsecond precision).
     ///
     /// # Errors
     ///
-    /// Returns an error when the request is invalid or the database operation fails.
+    /// Returns an error when the request is invalid or the insert fails.
     pub async fn create(&self, request: AuditLogCreate) -> Result<AuditLogEntry> {
         create_row(&self.db, request).await
     }
 
     /// Inserts one audit log row in the product's transaction, so it commits or rolls back with
-    /// the product's own writes.
+    /// the product's own writes. Like [`Self::create`], one statement and no read-back.
     ///
     /// # Errors
     ///
-    /// Returns an error when the request is invalid or the database operation fails.
+    /// Returns an error when the request is invalid or the insert fails.
     pub async fn create_in(
         &self,
         txn: &DatabaseTransaction,
@@ -545,16 +590,24 @@ impl AuditLogStore {
     }
 }
 
+/// One `INSERT`, and the entry built from what it stored. `ActiveModel::insert` would read the
+/// row back on backends without `RETURNING` (`MySQL`, and `SQLite` unless sea-orm's
+/// `sqlite-use-returning-for-3_35` happens to be unified in): a failure of that read after an
+/// autocommitted insert reported a stored row as a retryable error, and the retry stored it twice.
 async fn create_row<C>(db: &C, request: AuditLogCreate) -> Result<AuditLogEntry>
 where
     C: ConnectionTrait,
 {
-    request
-        .into_active_model()?
-        .insert(db)
+    let stored = request.into_stored()?;
+    let id = Entity::insert(stored.clone().into_active_model())
+        .exec(db)
         .await
-        .map(AuditLogEntry::from)
-        .map_err(database)
+        .map_err(database)?
+        .last_insert_id;
+    // Test hook: the row is written (committed, outside a transaction). Nothing after this point
+    // may touch the database, or its failure would report a stored row as failed.
+    aster_forge_db::pause_point!("audit_log_create.after_insert");
+    Ok(stored.into_entry(id))
 }
 
 /// Validates and inserts `requests` on `db`; the writer calls it in its own transaction on the
@@ -568,7 +621,7 @@ where
     }
     let models = requests
         .into_iter()
-        .map(AuditLogCreate::into_active_model)
+        .map(|request| request.into_stored().map(StoredAuditLog::into_active_model))
         .collect::<Result<Vec<_>>>()?;
     Entity::insert_many(models)
         .exec(db)

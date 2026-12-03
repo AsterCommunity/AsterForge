@@ -1027,6 +1027,19 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Fixed
 
+- **An audit create can no longer report a stored row as failed (#211; `created_at` precision
+  changes)** — `AuditLogStore::create` and `create_in` used `ActiveModel::insert`, which on
+  backends without `RETURNING` (MySQL, and SQLite unless sea-orm's `sqlite-use-returning-for-3_35`
+  was unified in) inserts and then reads the row back. When the insert had committed and the
+  read-back failed (lock timeout, dropped connection), the caller got a retryable
+  `Database(..)` and a retry stored the entry twice. The create is now one `INSERT`; the returned
+  `AuditLogEntry` is built from the request and the id the insert reported, and nothing after the
+  insert can fail. `created_at` is now truncated to microseconds before every write (`create`,
+  `create_many`, the writer), so all three backends store and return the same value: SQLite used
+  to keep nanoseconds, and PostgreSQL's driver rounded pre-2000 sub-microsecond times up. A test
+  pauses the create after its insert while readers are locked out, on SQLite, PostgreSQL and
+  MySQL, and checks the returned entries against a fresh read.
+
 - **Raw credentials containing `%` round-trip exactly** —
   `aster_forge_utils::url::url_with_credentials` escapes `%` before setting the userinfo, so a raw
   password such as `raw%2F` reaches the consumer (Redis, a database URL) as `raw%2F` instead of

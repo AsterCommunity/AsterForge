@@ -173,7 +173,7 @@ let entry: aster_forge_audit::AuditLogEntry = audit
 
 | 方法 | 说明 |
 | --- | --- |
-| `create` / `create_in(txn, ..)` | 写一行，返回 `AuditLogEntry`；`_in` 在产品事务里写，随产品数据一起提交或回滚。 |
+| `create` / `create_in(txn, ..)` | 写一行，返回 `AuditLogEntry`；`_in` 在产品事务里写，随产品数据一起提交或回滚。只有一条 `INSERT`，不回读：返回值由请求和 insert 报告的 id 构造，与之后读到的行在三个后端上完全相同。行写入之后不再有任何可能失败的步骤，所以报错就表示没写入，重试不会写出第二行。 |
 | `create_many` / `create_many_in(txn, ..)` | 先校验全部请求，再一条语句写入；有一条非法则什么都不写，空批次直接返回。 |
 | `count_created_between(start, end)` | 统计 `[start, end)` 内的行。 |
 | `count_created_between_with_actions` | 同上，限定 action；action 列表为空返回 0。 |
@@ -184,6 +184,8 @@ let entry: aster_forge_audit::AuditLogEntry = audit
 错误类型是 `AuditLogStoreError`：
 
 - `InvalidEntry { field: AuditLogField, problem: AuditLogFieldProblem }`：写入前的校验失败，不碰数据库，原样重试会同样失败。`problem` 是 `Empty`、`TooLong { max_bytes }`、`Negative`（`user_id < 0`）、`ContainsNul`（字符串里有 NUL 字符：PostgreSQL 的文本列存不了，所以三个后端一律在写入前拒绝）或 `OutOfRange`（`created_at` 不在 1000-01-01 到 9999-12-31 UTC 之间，即 MySQL `datetime(6)` 的范围）。按变体匹配，不要解析文案。
+
+`created_at` 按微秒存储：这是三个后端都能保存的最细精度，更细的部分在写入前统一截断（向下取整），`create` 的返回值、`create_many` 写入的行和之后的读取结果都是截断后的值。
 
 字段上限（字节）：`action`、`entity_type` 64，`entity_name` 255，`ip_address` 128，`user_agent` 512，`details` 65,535。`details` 列在 MySQL 上是 `TEXT`，最多 65,535 字节；这个上限在 Rust 里对三个后端统一校验，所以三个后端接受的记录相同，MySQL 也不会在非严格 `sql_mode` 下悄悄截断。
 - `Database(DbError)`：数据库操作失败。`Display` 固定为 “the audit log database operation failed”，不带驱动文本（驱动错误可能带出行里的值）；`DbError` 在变体里，也是 `source()`，保留驱动分类（可重试、提交结果未知、唯一约束、锁超时等）。
@@ -322,6 +324,8 @@ startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 
 | `AuditRecordError::Invalid(DbError)` | `AuditRecordError::Invalid { field, problem }` |
 | `created_at` 超出 1000-01-01 到 9999-12-31（UTC）：MySQL 报数据库错误，PostgreSQL、SQLite 照存 | 返回 `InvalidEntry { field: CreatedAt, problem: OutOfRange }`，不写入 |
 | 字符串里的 NUL 字符：PostgreSQL 报数据库错误，SQLite、MySQL 照存 | 任何字符串字段含 NUL 都返回 `InvalidEntry { field, problem: ContainsNul }`，不写入 |
+| `create` / `create_in` 在没有 `RETURNING` 的后端（MySQL；SQLite 取决于 sea-orm 的 `sqlite-use-returning-for-3_35` 是否被 feature 合并打开）插入后再按 id 回读；行已提交而回读失败（锁超时、断连）时报可重试的 `Database(..)`，重试会写出第二行 | 一条 `INSERT`，不回读，返回值由请求和 insert 报告的 id 构造（#211） |
+| `created_at` 的亚微秒部分：SQLite 原样存纳秒，MySQL 向下截断，PostgreSQL 驱动按距 2000-01-01 的微秒数向零截断（2000 年以前的时间因此进位） | 三个后端写入前统一向下截断到微秒 |
 | `details` 不限长度（PostgreSQL、SQLite 接受任意长度；MySQL 超过 65,535 字节时报错或截断） | `details` 最多 65,535 字节，超出返回 `InvalidEntry { field: Details, problem: TooLong { max_bytes: 65_535 } }`，不写入 |
 | feature `db-writer` / `db-writer-native-tls` | `store`（不再选 TLS 后端） |
 | feature `mail-outbox-dependency` 和按它补默认依赖的构造函数 | 每个构造函数显式传 `shutdown_dependencies`；原来的 `*_after` 变体改名为不带后缀的名字 |
@@ -344,7 +348,7 @@ Forge 侧承接：
 - `aster_forge_audit_logs` 表：entity、`AuditLogStore`、迁移条目、旧表导入。
 - 通用 cursor query、count、distinct user count、delete 和写入。
 
-测试覆盖：表由本 crate 的迁移经 `run_product_migrations` 建出（不用 `create_table_from_entity`），在 SQLite、PostgreSQL、MySQL 上验证启动契约（extend 后可 connect、未 extend 时缺表、删列后缺列、重复 extend、未知历史）、schema 与 entity 一致、facade 往返和各操作的边界、旧表导入；writer 侧覆盖构造无后台工作、startup 边界、threshold/delayed/manual flush、overflow 和在途容量、批次原子失败、原始错误、未知提交不重放、取消、drain timeout、并发 producer/stop、observer 隔离及数据库关闭顺序。
+测试覆盖：表由本 crate 的迁移经 `run_product_migrations` 建出（不用 `create_table_from_entity`），在 SQLite、PostgreSQL、MySQL 上验证启动契约（extend 后可 connect、未 extend 时缺表、删列后缺列、重复 extend、未知历史）、schema 与 entity 一致、facade 往返和各操作的边界、`create` 的返回值等于重新读取的行（含 1970、2000 年前和范围两端的亚微秒时间）、insert 之后的失败不会让 `create` 报错（暂停点 `audit_log_create.after_insert` 加锁超时）、旧表导入；writer 侧覆盖构造无后台工作、startup 边界、threshold/delayed/manual flush、overflow 和在途容量、批次原子失败、原始错误、未知提交不重放、取消、drain timeout、并发 producer/stop、observer 隔离及数据库关闭顺序。
 
 运行 `cargo test -p aster_forge_audit`、`cargo test -p aster_forge_audit --features migrations`（SQLite）、
 `cargo test -p aster_forge_audit --all-features`（含 Docker PostgreSQL / MySQL 测试与 doctest）、

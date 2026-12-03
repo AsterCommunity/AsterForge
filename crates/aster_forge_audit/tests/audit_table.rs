@@ -7,6 +7,8 @@
 //!   twice is refused before any database access; history entries the build does not know are
 //!   refused as unknown.
 //! - **Facade**: a round trip at the field limits, and every store operation at its boundaries.
+//! - **Returned entries**: what a create returns is the stored row, and a failure after the insert
+//!   cannot report a stored row as failed (#211).
 //! - **Adoption**: the legacy `audit_logs` table imported by `legacy::import()`.
 
 mod common;
@@ -64,6 +66,12 @@ fn query(limit: u64) -> AuditLogQuery<'static> {
         limit,
         cursor: None,
     }
+}
+
+fn utc(text: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(text)
+        .expect("timestamp")
+        .to_utc()
 }
 
 async fn has_table(db: &DatabaseConnection, table: &str) -> bool {
@@ -1025,11 +1033,6 @@ async fn created_at_is_limited_on_every_backend(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
         .expect("store");
-    let utc = |text: &str| {
-        chrono::DateTime::parse_from_rfc3339(text)
-            .expect("timestamp")
-            .to_utc()
-    };
     let min = utc("1000-01-01T00:00:00Z");
     let max = utc("9999-12-31T23:59:59.999999Z");
     for created_at in [min, max] {
@@ -1072,6 +1075,201 @@ async fn created_at_is_limited_on_every_backend(backend: Backend) {
         2,
         "nothing outside was written"
     );
+    database.cleanup().await;
+}
+
+// --- Returned entries -------------------------------------------------------------------------
+
+/// Every entry `create` and `create_in` return equals a fresh read of its row, field by field, on
+/// every backend: `created_at` is truncated to microseconds the same way everywhere, including
+/// before 1970 and 2000 (where `PostgreSQL`'s wire format counts from) and at both ends of the
+/// range. `create_many` stores the same truncated values.
+async fn returned_entries_equal_a_fresh_read(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
+        .expect("store");
+    let sub_micro = Duration::nanoseconds(999);
+    let cases = [
+        (at(0, 1) + sub_micro, at(0, 1)),
+        (
+            utc("1999-12-31T23:59:59.999999999Z"),
+            utc("1999-12-31T23:59:59.999999Z"),
+        ),
+        (
+            utc("1969-12-31T23:59:59.000000001Z"),
+            utc("1969-12-31T23:59:59Z"),
+        ),
+        (
+            utc("1000-01-01T00:00:00.000000999Z"),
+            utc("1000-01-01T00:00:00Z"),
+        ),
+        (
+            utc("9999-12-31T23:59:59.999999999Z"),
+            utc("9999-12-31T23:59:59.999999Z"),
+        ),
+    ];
+    let mut returned = Vec::new();
+    for (created_at, stored) in cases {
+        let entry = store
+            .create(request("returned", created_at))
+            .await
+            .expect("create");
+        assert_eq!(
+            entry.created_at, stored,
+            "{created_at} truncates to {stored}"
+        );
+        returned.push(entry);
+    }
+    let txn = transaction::begin(&database.db).await.expect("begin");
+    let in_txn = store
+        .create_in(&txn, request("returned", at(5, 7) + sub_micro))
+        .await
+        .expect("create in the transaction");
+    transaction::commit(txn).await.expect("commit");
+    assert_eq!(in_txn.created_at, at(5, 7));
+    returned.push(in_txn);
+
+    // A fresh read, on a connection the creates never used.
+    let reader = database.second_connection().await;
+    let fresh_store = AuditLogStore::connect(
+        &SchemaPreflight::new(&reader)
+            .require::<AuditLogStore>()
+            .run()
+            .await
+            .expect("preflight"),
+    )
+    .expect("reader store");
+    let mut fresh = fresh_store
+        .find_with_filters_cursor(AuditLogQuery {
+            action: Some("returned"),
+            ..query(10)
+        })
+        .await
+        .expect("read")
+        .items;
+    fresh.sort_by_key(|entry| entry.id);
+    assert_eq!(fresh, returned, "the returned entries are the stored rows");
+
+    store
+        .create_many(vec![
+            request("many", at(9, 3) + sub_micro),
+            request("many", utc("1969-12-31T23:59:59.000000001Z")),
+        ])
+        .await
+        .expect("create many");
+    let many: Vec<DateTime<Utc>> = fresh_store
+        .find_with_filters_cursor(AuditLogQuery {
+            action: Some("many"),
+            ..query(10)
+        })
+        .await
+        .expect("read many")
+        .items
+        .iter()
+        .map(|entry| entry.created_at)
+        .collect();
+    assert_eq!(many, [at(9, 3), utc("1969-12-31T23:59:59Z")]);
+    reader.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A failure after the insert cannot fail `create`, so a retry cannot store the row twice (#211).
+/// The create is paused right after its insert (`audit_log_create.after_insert`) while another
+/// connection locks every reader out of the table: from then on, any statement on the store's
+/// connection fails with a retryable lock timeout, the failure that `ActiveModel::insert`'s
+/// read-back on `MySQL` turned a stored row into. The create still returns its entry, exactly one
+/// row exists, and a fresh read equals the entry.
+async fn a_failure_after_the_insert_cannot_fail_the_create(backend: Backend) {
+    use aster_forge_db::interleave::Scenario;
+
+    let database = TestDatabase::new(backend).await;
+    migrate_audit(&database.db).await.expect("migrate");
+    // The store gets one connection whose lock waits end quickly, the locker another.
+    let store_db = database.second_connection().await;
+    store_db
+        .execute_unprepared(match backend {
+            Backend::Sqlite => "PRAGMA busy_timeout = 50",
+            #[cfg(feature = "database-container-tests")]
+            Backend::Postgres => "SET lock_timeout = '50ms'",
+            #[cfg(feature = "database-container-tests")]
+            Backend::MySql => "SET SESSION lock_wait_timeout = 1",
+        })
+        .await
+        .expect("short lock waits");
+    let store = AuditLogStore::connect(
+        &SchemaPreflight::new(&store_db)
+            .require::<AuditLogStore>()
+            .run()
+            .await
+            .expect("preflight"),
+    )
+    .expect("store");
+    let locker = database.second_connection().await;
+
+    let scenario = Scenario::new();
+    let after_insert = scenario.arm("audit_log_create.after_insert").expect("arm");
+    let writer = store.clone();
+    let create = scenario.spawn("create", async move {
+        writer.create(request("once", at(30, 0))).await
+    });
+    let paused = after_insert
+        .reached()
+        .await
+        .expect("paused after the insert");
+    let (lock, unlock): (&[&str], &str) = match backend {
+        // In the default rollback journal an exclusive lock keeps every reader out.
+        Backend::Sqlite => (&["BEGIN EXCLUSIVE"], "ROLLBACK"),
+        #[cfg(feature = "database-container-tests")]
+        Backend::Postgres => (
+            &[
+                "BEGIN",
+                "LOCK TABLE aster_forge_audit_logs IN ACCESS EXCLUSIVE MODE",
+            ],
+            "ROLLBACK",
+        ),
+        #[cfg(feature = "database-container-tests")]
+        Backend::MySql => (
+            &["LOCK TABLES aster_forge_audit_logs WRITE"],
+            "UNLOCK TABLES",
+        ),
+    };
+    for statement in lock {
+        locker
+            .execute_unprepared(statement)
+            .await
+            .expect("lock readers out");
+    }
+    paused.release();
+    let created = create.join().await.expect("create task");
+
+    // The lock is real: a statement on the store's connection now fails with the retryable
+    // error a read-back would have surfaced.
+    let blocked = store
+        .count_created_between(at(0, 0), at(60, 0))
+        .await
+        .expect_err("readers are locked out");
+    let AuditLogStoreError::Database(blocked) = blocked else {
+        panic!("expected a database error, got {blocked:?}");
+    };
+    assert_eq!(
+        blocked.database_error_kind(),
+        Some(DatabaseErrorKind::LockTimeout)
+    );
+    assert!(blocked.is_retryable());
+    locker.execute_unprepared(unlock).await.expect("unlock");
+
+    let entry = created.unwrap_or_else(|error| {
+        panic!("the stored row was reported as failed: {error:?}");
+    });
+    assert_eq!(count_rows(&database.db, TABLE).await, 1, "exactly one row");
+    let fresh = store
+        .find_with_filters_cursor(query(10))
+        .await
+        .expect("read")
+        .items;
+    assert_eq!(fresh, [entry], "the entry is the stored row");
+    locker.close().await.expect("close locker");
+    store_db.close().await.expect("close store connection");
     database.cleanup().await;
 }
 
@@ -1211,6 +1409,8 @@ async fn contract(backend: Backend) {
     details_are_limited_on_every_backend(backend).await;
     a_nul_in_any_string_is_refused_on_every_backend(backend).await;
     created_at_is_limited_on_every_backend(backend).await;
+    returned_entries_equal_a_fresh_read(backend).await;
+    a_failure_after_the_insert_cannot_fail_the_create(backend).await;
 }
 
 #[tokio::test]
