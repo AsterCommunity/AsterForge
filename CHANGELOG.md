@@ -548,8 +548,8 @@ cutover: stop old instances before the new one migrates. (#139)
   that enabled `sea-orm-native-tls` switches to `sea-orm` and selects `native-tls` on
   `aster_forge_db`. A new Rust CI guard, `scripts/ci/check-db-tls-selection.py`, fails when any
   crate other than `aster_forge_db` and `aster_forge_db_migration` selects a sea-orm, sqlx or
-  `aster_forge_db` runtime or TLS feature (RFC 0001 open question 1); `aster_forge_audit` (#202)
-  and `aster_forge_config` (#172) are its temporary exceptions. (#182)
+  `aster_forge_db` runtime or TLS feature (RFC 0001 open question 1); `aster_forge_config` (#172)
+  is its temporary exception (`aster_forge_audit`'s went with #202). (#182)
 
 - **`aster_forge_audit` owns the audit log table (breaking, RFC 0001 phase 2)** —
   the `aster_forge_audit_logs` entity, store, Forge migrations and legacy import
