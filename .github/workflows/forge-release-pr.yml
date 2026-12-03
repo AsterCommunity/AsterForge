@@ -54,6 +54,11 @@ jobs:
           else
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
+      - name: Stamp the released schema snapshots
+        # Every entry of a published crate's schema snapshots is marked (released) with its
+        # schema recorded; from then on the snapshot test refuses edits to those entries (#169).
+        if: steps.plan.outputs.changed == 'true'
+        run: python3 scripts/ci/stamp-schema-snapshots.py --plan release-plan.json
       - name: Require the release bot App
         if: steps.plan.outputs.changed == 'true'
         env:
@@ -80,4 +85,5 @@ jobs:
             Cargo.toml
             Cargo.lock
             crates/**/Cargo.toml
+            crates/**/schema/**/*.sql
             release-plan.json

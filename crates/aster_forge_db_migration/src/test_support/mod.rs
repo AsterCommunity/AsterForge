@@ -10,6 +10,8 @@
 //!   `MySQL`.
 //! - [`capture_schema`]: one table's schema as its own database reports it ([`SchemaCapture`]),
 //!   which the comparison is built on.
+//! - [`assert_schema_snapshot`]: each table of a domain's set matches the snapshot committed in
+//!   the domain crate (`schema/<backend>/<table>.sql`), and released entries never change.
 //!
 //! The functions panic on a mismatch, like assertions.
 //!
@@ -35,6 +37,7 @@ mod capture;
 mod expand;
 mod expected;
 mod identifiers;
+mod snapshot;
 mod sqlite_sql;
 
 use std::collections::BTreeSet;
@@ -48,6 +51,7 @@ pub use capture::{SchemaCapture, capture_schema};
 pub use expand::assert_expand_only;
 pub use expected::EntityTable;
 pub use identifiers::{ForgeEntry, assert_forge_identifiers};
+pub use snapshot::{UPDATE_VARIABLE as UPDATE_SCHEMA_SNAPSHOTS, assert_schema_snapshot};
 
 /// Asserts that every table of `tables`, as the migrations created it on `migrated`, has exactly
 /// the shape its entity and declarations describe, and that `migrated` holds no other Forge table
@@ -117,7 +121,7 @@ pub async fn assert_schema_equals_entities(
 }
 
 /// The Forge tables of `db` (`aster_forge_*`), without the migration history.
-async fn forge_tables(db: &DatabaseConnection) -> Vec<String> {
+pub(super) async fn forge_tables(db: &DatabaseConnection) -> Vec<String> {
     let sql = match db.get_database_backend() {
         DatabaseBackend::Postgres => {
             "SELECT tablename::text FROM pg_tables WHERE schemaname = current_schema()"

@@ -67,8 +67,19 @@ as authoritative for migration coordination and schema helpers.
   PostgreSQL's deparsers, MySQL's `SHOW CREATE TABLE`, SQLite's stored `CREATE` text), never a
   hand-written catalog model; the expected side is the entity's statement with the `EntityTable`
   declarations (named and unique indexes, `binary_key`, MySQL's `datetime(6)`), and an undeclared
-  `aster_forge_*` table fails. It cannot tell a new entry from an edited shipped one: shipped
-  entries never change, by review, until a schema snapshot gate (#169).
+  `aster_forge_*` table fails. It cannot tell a new entry from an edited shipped one; the release
+  schema snapshots can.
+- Each crate that owns Forge tables commits release schema snapshots, `schema/<backend>/<table>.sql`
+  on all three backends, checked by `test_support::assert_schema_snapshot` (pass every set of the
+  crate). A snapshot lists the set's entries and the table's `SchemaCapture` after them. The
+  release-PR workflow (`scripts/ci/stamp-schema-snapshots.py`) marks the entries of each published
+  crate `(released)` and records the released schema; after that a change to a released entry's
+  schema fails, a released entry cannot be renamed, removed or reordered, and once every entry is
+  released a schema change needs a new entry (`AddForgeColumns`, `CreateForgeTable`). Before the
+  first release nothing is stamped and entries may still be edited: regenerate with
+  `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`, which never rewrites a released schema. A table added
+  after a release gets an empty released schema (it did not ship). Never edit or stamp a snapshot
+  by hand.
 - The schema check has its own regression suite, `tests/schema_cases.rs` with the cases in
   `tests/fixtures/schema_cases/` (`cases.toml` lists each with its origin). **Every schema-check
   bug lands first as a failing case** (a `wrong-<n>.sql` that captures equal, or an `equal-<n>.sql`
