@@ -23,7 +23,7 @@ aster_forge_db = "=0.1.0-alpha.7"
 
 Default features: none.
 
-Available features: `database-container-tests`, `system-config`, `test-support`. Select features according to the integration documentation.
+Available features: `database-container-tests`, `native-tls`, `rustls`, `test-support`. Select features according to the integration documentation.
 
 ## Race tests with pause points
 

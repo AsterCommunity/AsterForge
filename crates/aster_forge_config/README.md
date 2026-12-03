@@ -24,7 +24,14 @@ aster_forge_config = "=0.1.0-alpha.5"
 
 Default features: none.
 
-Available features: `generated-secrets`, `openapi`, `redis-pubsub`, `sea-orm`. Select features according to the integration documentation.
+Available features:
+
+- `generated-secrets`: generated secret keys written back to `config.toml`.
+- `openapi`: `utoipa::ToSchema` for the public API types.
+- `redis-pubsub`: Redis config reload notifications through `aster_forge_events`. It selects no Redis TLS backend; the product selects one on `aster_forge_redis`.
+- `store`: the `aster_forge_system_config` table through `SystemConfigStore` (built from a verified `ForgeReady`). It selects no database TLS backend; the product selects one on `aster_forge_db`.
+- `migrations`: implies `store`; the domain's Forge migration set `migrations()` and the legacy-table import `legacy`.
+- `database-container-tests`: test-only PostgreSQL and MySQL tests.
 
 ## Documentation
 

@@ -11,7 +11,7 @@ use std::task::Poll;
 
 use aster_forge_config::{
     AsyncConfigSnapshot, AsyncConfigStore, AsyncRuntimeConfig, ConfigCoreError, ConfigSource,
-    ConfigValueType, ConfigVisibility, Result, RuntimeConfigChange, StoredConfig,
+    ConfigValueType, ConfigVisibility, Result, RuntimeConfigChange, SystemConfigEntry,
 };
 use async_trait::async_trait;
 use futures::poll;
@@ -20,12 +20,12 @@ use tokio::sync::{mpsc, oneshot};
 type LoadGate = oneshot::Sender<Result<()>>;
 
 struct ControlledStore {
-    rows: Mutex<Vec<StoredConfig>>,
+    rows: Mutex<Vec<SystemConfigEntry>>,
     loads: mpsc::UnboundedSender<LoadGate>,
 }
 
 impl ControlledStore {
-    fn new(rows: Vec<StoredConfig>) -> (Self, mpsc::UnboundedReceiver<LoadGate>) {
+    fn new(rows: Vec<SystemConfigEntry>) -> (Self, mpsc::UnboundedReceiver<LoadGate>) {
         let (loads, receiver) = mpsc::unbounded_channel();
         (
             Self {
@@ -36,14 +36,14 @@ impl ControlledStore {
         )
     }
 
-    fn set_rows(&self, rows: Vec<StoredConfig>) {
+    fn set_rows(&self, rows: Vec<SystemConfigEntry>) {
         *self.rows.lock().unwrap() = rows;
     }
 }
 
 #[async_trait]
 impl AsyncConfigStore for ControlledStore {
-    async fn load_all(&self) -> Result<Vec<StoredConfig>> {
+    async fn load_all(&self) -> Result<Vec<SystemConfigEntry>> {
         let rows = self.rows.lock().unwrap().clone();
         let (release, wait) = oneshot::channel();
         self.loads.send(release).expect("load observer stays open");
@@ -53,17 +53,17 @@ impl AsyncConfigStore for ControlledStore {
     }
 }
 
-struct StaticStore(Vec<StoredConfig>);
+struct StaticStore(Vec<SystemConfigEntry>);
 
 #[async_trait]
 impl AsyncConfigStore for StaticStore {
-    async fn load_all(&self) -> Result<Vec<StoredConfig>> {
+    async fn load_all(&self) -> Result<Vec<SystemConfigEntry>> {
         Ok(self.0.clone())
     }
 }
 
-fn row(key: &str, value: &str, requires_restart: bool) -> StoredConfig {
-    StoredConfig {
+fn row(key: &str, value: &str, requires_restart: bool) -> SystemConfigEntry {
+    SystemConfigEntry {
         id: 1,
         key: key.to_string(),
         value: value.to_string(),
@@ -74,6 +74,9 @@ fn row(key: &str, value: &str, requires_restart: bool) -> StoredConfig {
         visibility: ConfigVisibility::Private,
         category: "test".to_string(),
         description: "test row".to_string(),
+        namespace: String::new(),
+        updated_at: chrono::DateTime::UNIX_EPOCH,
+        updated_by: None,
     }
 }
 

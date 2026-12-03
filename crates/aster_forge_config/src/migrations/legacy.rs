@@ -1,5 +1,27 @@
-//! Frozen legacy `system_config` schema builders (see the [`super`] module docs).
+//! The legacy (pre-`aster_forge_`) `system_config` table and its import into
+//! `aster_forge_system_config` (feature `migrations`).
+//!
+//! **Frozen.** Before Forge owned the table in its own migration set, products created
+//! `system_config` in their own migrations with builders Forge exported. This module keeps those
+//! builders and names byte for byte (a test pins their SQL on every backend) for two uses:
+//!
+//! - products' **already shipped** migrations, which keep producing the legacy table they always
+//!   produced (only their import path changed, to this module); and
+//! - the source shape of [`import`], which moves the rows into `aster_forge_system_config`.
+//!
+//! Never change anything here, and never use the builders in new migrations.
+//!
+//! **Adoption.** A product adopts the Forge table with one ordinary product migration appended to
+//! its own list (it runs after the Forge migrations, which `run_product_migrations` always runs
+//! first): `import().run(manager)` copies the rows, keeping their ids, and drops the legacy
+//! table; on a fresh install the legacy migration creates an empty table and the import drops
+//! it. See `aster_forge_db_migration::legacy` for the guarantees of the import and the hard
+//! cutover the adoption release needs.
+//!
+//! TODO(v1.0.0): delete this module, with `aster_forge_db_migration::legacy`, once the products
+//! have squashed their migration histories.
 
+use aster_forge_db_migration::legacy::LegacyImport;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 use sea_orm_migration::sea_orm::sea_query::{
     Alias, ColumnDef, Index, IndexCreateStatement, Table, TableCreateStatement, TableDropStatement,
@@ -129,6 +151,35 @@ pub fn create_system_config_key_unique_index() -> IndexCreateStatement {
         .unique()
         .if_not_exists()
         .to_owned()
+}
+
+/// `system_config` into `aster_forge_system_config`, keeping the ids (the `PostgreSQL` sequence
+/// moves past them). Call [`LegacyImport::run`] from a product migration;
+/// [`LegacyImport::from_table`] reads another legacy table name.
+#[must_use]
+pub fn import() -> LegacyImport {
+    LegacyImport::new(
+        SYSTEM_CONFIG_TABLE,
+        super::names::TABLE,
+        &[
+            SYSTEM_CONFIG_ID_COLUMN,
+            SYSTEM_CONFIG_KEY_COLUMN,
+            SYSTEM_CONFIG_VALUE_COLUMN,
+            SYSTEM_CONFIG_VALUE_TYPE_COLUMN,
+            SYSTEM_CONFIG_REQUIRES_RESTART_COLUMN,
+            SYSTEM_CONFIG_IS_SENSITIVE_COLUMN,
+            SYSTEM_CONFIG_SOURCE_COLUMN,
+            SYSTEM_CONFIG_VISIBILITY_COLUMN,
+            SYSTEM_CONFIG_NAMESPACE_COLUMN,
+            SYSTEM_CONFIG_CATEGORY_COLUMN,
+            SYSTEM_CONFIG_DESCRIPTION_COLUMN,
+            SYSTEM_CONFIG_UPDATED_AT_COLUMN,
+            SYSTEM_CONFIG_UPDATED_BY_COLUMN,
+        ],
+        &[SYSTEM_CONFIG_ID_COLUMN],
+    )
+    .unique_keys(&[&[SYSTEM_CONFIG_KEY_COLUMN]])
+    .serial(SYSTEM_CONFIG_ID_COLUMN)
 }
 
 fn system_config_table() -> Alias {

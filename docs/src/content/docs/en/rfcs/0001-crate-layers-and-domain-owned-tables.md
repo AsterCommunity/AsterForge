@@ -91,7 +91,7 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | `aster_forge_storage_core` | Driver-independent storage helpers | — | unchanged | — |
 | `aster_forge_file_classification` | Extensions and file categories | — | unchanged | — |
 | `aster_forge_cloud_files_core` | Portable cloud-files core | — | unchanged | — |
-| `aster_forge_db` | Connections, retry, pagination, search, sorting, transaction primitives, row locks, the `ForgeStore` mechanism and `ForgeReady`, pause points | `api`, `config?`, `utils` | depends only on `api`, `utils`; **owns no tables**; the DB-handle runtime component moves to `runtime` (#180) | `api`, `utils` |
+| `aster_forge_db` | Connections, retry, pagination, search, sorting, transaction primitives, row locks, the `ForgeStore` mechanism and `ForgeReady`, pause points | `api`, `utils` | depends only on `api`, `utils`; **owns no tables**; the DB-handle runtime component moves to `runtime` (#180) | `api`, `utils` |
 | `aster_forge_db_migration` | Migration runner, separate history table, migration lock, DDL helpers, import mechanics | `db` | depends only on `db`; **no tables or per-table features** | `db` |
 | `aster_forge_redis` | Redis client construction: URL and credentials, connection management, timeouts; **the only place that selects Redis TLS** (#166 follow-up) | (new) | depends only on `utils`; `cache`, `events` and `config` connect to Redis through it and select no TLS themselves | `utils` |
 
@@ -139,10 +139,10 @@ Registered L2 same-layer edge: `external_auth → auth` (`default-features = fal
 
 | Violation | Fix |
 | --- | --- |
-| `db` (L0) depends on `config?` (L1); `mail?`, `tasks?` and `runtime?` resolved (#216, #222, and the runtime move) | These exist only for the table stores in `db`. They are removed when the tables move to their owning crates. |
+| ~~`db` (L0) depends on `mail?`, `tasks?`, `config?`, and the `runtime-lease` part of `runtime?` (L1/L2)~~ **Resolved (#216, #222, the runtime move, #172)** | These exist only for the table stores in `db`. They are removed when the tables move to their owning crates. How it was done: each table moved with its store into the owning crate; the config move removed the last edge, `db → config`, so `db` depends only on `api` and `utils`. |
 | ~~`db` (L0) depends on `runtime` (L1) through the `runtime-component` feature, and the umbrella feature `all` pulls in L1/L2 crates~~ **Resolved (#180)** | `runtime-component` is a DB-handle lifecycle adapter, not a table store, so it survives the table moves. It moves into `aster_forge_runtime` behind a feature that depends on `db`, and `all` stops pulling in higher layers (#180). How it was done: `aster_forge_runtime`'s `db` feature holds the database component and health check with their names unchanged; `aster_forge_db` drops `runtime-component` and `all`. |
 | ~~`db` (L0) depends on `metrics` (L1)~~ **Resolved (#187)** | Invert it. The query-metrics trait and `DbQueryKind` move into `db`, and `metrics` implements them behind a `db` feature, or products wire them at startup. `metrics → db` is L1 → L0, the right direction. How #187 did it: db defines `DbMetricsRecorder` itself; `metrics` provides `DbClientMetrics::new(&provider)` behind feature `db`; the supertrait is removed; opening a database becomes `Database::connect(&cfg).metrics(..).open()`. |
-| `db_migration` knows every Forge table | Migration entries move to the owning crates. `db_migration` keeps the runner, history table, lock, DDL helpers and import mechanics. |
+| ~~`db_migration` knows every Forge table~~ **Resolved (#172)** | Migration entries move to the owning crates. `db_migration` keeps the runner, history table, lock, DDL helpers and import mechanics. How it was done: every table's entries, schema names and legacy builders moved with the table; `db_migration` has no table features and no per-table set functions. |
 | ~~`audit` (L2) depends on `mail` (L2), unlisted~~ **Resolved (#202)** | It only uses the component name `MAIL_OUTBOX_COMPONENT` to declare shutdown order. Products pass component dependencies explicitly instead, and the dependency goes away: every audit constructor takes `shutdown_dependencies`. |
 
 As far as dependency direction goes, all other current dependencies already follow the rules. The same-layer dependencies listed in the L1 table are ordinary dependencies between mechanisms and stay.
@@ -240,7 +240,7 @@ It never repairs tables, never creates or alters tables outside migration entrie
 | --- | --- | --- |
 | `aster_forge_runtime_leases` | `db` + `db_migration` | `aster_forge_runtime` (L1) |
 | `aster_forge_scheduled_tasks` | `db` + `db_migration` | `aster_forge_tasks` (L1) |
-| `aster_forge_system_config` | `db` + `db_migration` | `aster_forge_config` (L1), together with #172 |
+| `aster_forge_system_config` | `aster_forge_config` (done in #172) | `aster_forge_config` (L1) |
 | `aster_forge_mail_outbox` | `db` + `db_migration` | `aster_forge_mail` (L2) |
 | `aster_forge_audit_logs` | `aster_forge_audit` (done in #202) | `aster_forge_audit` (L2) |
 | verification tokens, cooldowns, MFA | not merged yet (auth redo) | `aster_forge_auth` (P4, P6, P7) |
