@@ -103,6 +103,8 @@ jobs:
         run: python3 scripts/check-native-tls.py
       - name: Crate layer policy (RFC 0001)
         run: python3 scripts/ci/check-crate-layers.py
+      - name: Database TLS selection policy (RFC 0001)
+        run: python3 scripts/ci/check-db-tls-selection.py
 
   affected-crates:
     name: ${{ matrix.package }}

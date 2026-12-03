@@ -98,6 +98,8 @@ If an old function carries a product-boundary responsibility such as error mappi
 
 Crates are layered (L0 primitives, L1 infrastructure, L2 domains, L3 compositions, plus dev-only test support) as [RFC 0001](docs/src/content/docs/rfcs/0001-crate-layers-and-domain-owned-tables.md) defines. Each crate declares `[package.metadata.aster-forge] layer` and its `same-layer-deps`, and Rust CI runs `python3 scripts/ci/check-crate-layers.py`: normal and build dependencies, optional ones included, may only point to a lower layer or a listed same-layer crate. A new crate or a new same-layer dependency needs the RFC's layer table and the metadata updated together. Never add an entry to the script's `EXCEPTIONS`; it only holds the current violations the RFC phases remove.
 
+Only `aster_forge_db` and `aster_forge_db_migration` select the database runtime and TLS backend (RFC 0001 open question 1): every other crate depends on them with `default-features = false` and no TLS feature, and on sea-orm, sea-orm-migration and sqlx without `runtime-*` or TLS features (a derive needs only `sea-orm = ["dep:sea-orm"]`). Rust CI runs `python3 scripts/ci/check-db-tls-selection.py` on `cargo metadata`; its `EXCEPTIONS` only shrink. SMTP, Redis and HTTP TLS are out of its scope (#166).
+
 ## Crate Adoption Order
 
 Integrate Forge in foundation order instead of treating it as a loose utility collection:

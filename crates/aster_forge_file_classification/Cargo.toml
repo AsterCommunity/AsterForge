@@ -17,15 +17,15 @@ layer = "L0"
 same-layer-deps = []
 
 [package.metadata.docs.rs]
-# rustls variant; `sea-orm-native-tls` is the alternative backend.
+# `sea-orm` adds only the derive; it selects no database runtime or TLS backend.
 features = ["openapi", "sea-orm"]
 
 [features]
 default = []
 openapi = ["dep:utoipa"]
-sea-orm-core = ["dep:sea-orm"]
-sea-orm = ["sea-orm-core", "sea-orm/runtime-tokio-rustls"]
-sea-orm-native-tls = ["sea-orm-core", "sea-orm/runtime-tokio-native-tls"]
+# SeaORM `ActiveEnum` for `FileCategory`. Runtime-neutral: the product picks its database runtime
+# and TLS backend once, on `aster_forge_db`.
+sea-orm = ["dep:sea-orm"]
 
 [dependencies]
 sea-orm = { workspace = true, optional = true }
