@@ -24,22 +24,37 @@ toolchain = "msrv"
 checks = ["test", "doctest"]
 
 [package.metadata.docs.rs]
-all-features = true
+# No database TLS backend: the product selects it once on `aster_forge_db`.
+# `database-container-tests` is test-only.
+features = ["openapi", "runtime-component", "store", "migrations"]
 
 [features]
 default = []
 openapi = ["dep:utoipa"]
 runtime = ["dep:aster_forge_config", "dep:aster_forge_runtime", "dep:uuid"]
 runtime-component = ["runtime"]
+# The `aster_forge_scheduled_tasks` table: `ScheduledTaskDbStore` (a `ForgeStore`, the
+# database `ScheduledTaskStore`). Runtime-only consumers enable this alone.
+store = ["runtime", "dep:aster_forge_db", "dep:sea-orm"]
+# The table's Forge migration set (`migrations()`) and its legacy import, for the
+# component that runs the migrations.
+migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
+# Test-only: PostgreSQL and MySQL container tests.
+database-container-tests = ["migrations"]
 
 [dependencies]
 aster_forge_config = { workspace = true, optional = true }
+# Never a database TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
+aster_forge_db = { workspace = true, optional = true }
+aster_forge_db_migration = { workspace = true, optional = true }
 aster_forge_runtime = { workspace = true, optional = true }
 aster_forge_utils = { workspace = true }
 async-trait.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 futures.workspace = true
 rand.workspace = true
+sea-orm = { workspace = true, optional = true }
+sea-orm-migration = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -53,9 +68,13 @@ uuid = { workspace = true, optional = true }
 workspace = true
 
 [dev-dependencies]
-aster_forge_test = { workspace = true, features = ["logs"] }
-tokio = { workspace = true, features = ["test-util"] }
+# Tests pick the rustls backend, as a product would.
+aster_forge_db = { workspace = true, features = ["rustls"] }
+aster_forge_db_migration = { workspace = true, features = ["rustls", "test-support"] }
+aster_forge_test = { workspace = true, features = ["logs", "mysql", "postgres"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tracing-subscriber.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 
 [[example]]
 name = "consumer_wakeup"

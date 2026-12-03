@@ -27,7 +27,6 @@
 
 mod import;
 mod runtime_leases;
-mod scheduled_tasks;
 mod system_config;
 
 pub use import::{LegacyImport, LegacyImportError, LegacyImportOutcome};
@@ -36,16 +35,6 @@ pub use runtime_leases::{
     RUNTIME_LEASE_GENERATION_COLUMN, RUNTIME_LEASE_ID_COLUMN, RUNTIME_LEASE_LAST_RENEWED_AT_COLUMN,
     RUNTIME_LEASE_OWNER_ID_COLUMN, RUNTIME_LEASE_UPDATED_AT_COLUMN, RUNTIME_LEASES_TABLE,
     create_runtime_leases_table, drop_runtime_leases_table,
-};
-pub use scheduled_tasks::{
-    SCHEDULED_TASK_CLAIM_EXPIRES_AT_COLUMN, SCHEDULED_TASK_CLAIM_OWNER_ID_COLUMN,
-    SCHEDULED_TASK_CREATED_AT_COLUMN, SCHEDULED_TASK_DISPLAY_NAME_COLUMN, SCHEDULED_TASK_ID_COLUMN,
-    SCHEDULED_TASK_LAST_CLAIMED_AT_COLUMN, SCHEDULED_TASK_LAST_FINISHED_AT_COLUMN,
-    SCHEDULED_TASK_NAME_COLUMN, SCHEDULED_TASK_NAMESPACE_COLUMN,
-    SCHEDULED_TASK_NAMESPACE_NAME_UNIQUE_INDEX, SCHEDULED_TASK_NEXT_RUN_AT_COLUMN,
-    SCHEDULED_TASK_NEXT_RUN_INDEX, SCHEDULED_TASK_UPDATED_AT_COLUMN, SCHEDULED_TASKS_TABLE,
-    create_scheduled_tasks_namespace_name_unique_index, create_scheduled_tasks_next_run_index,
-    create_scheduled_tasks_table, drop_scheduled_tasks_table,
 };
 pub use system_config::{
     SYSTEM_CONFIG_CATEGORY_COLUMN, SYSTEM_CONFIG_DESCRIPTION_COLUMN, SYSTEM_CONFIG_ID_COLUMN,

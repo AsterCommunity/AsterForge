@@ -66,8 +66,6 @@ use crate::coordination::{MigrationLockOptions, with_migration_lock};
 mod add_columns;
 pub mod ddl;
 mod m20261202_000100_runtime_leases;
-#[cfg(feature = "scheduled-task")]
-mod m20261202_000101_scheduled_tasks;
 #[cfg(feature = "system-config")]
 mod m20261202_000104_system_config;
 
@@ -584,8 +582,6 @@ where
 pub(crate) fn forge_tables() -> Vec<CreateForgeTable> {
     vec![
         m20261202_000100_runtime_leases::ENTRY,
-        #[cfg(feature = "scheduled-task")]
-        m20261202_000101_scheduled_tasks::ENTRY,
         #[cfg(feature = "system-config")]
         m20261202_000104_system_config::ENTRY,
     ]
@@ -600,18 +596,6 @@ pub fn runtime_lease_migrations() -> ForgeMigrationSet {
         vec![TableSpec::of::<aster_forge_db::runtime_lease::Entity>()],
     )
     .entry(m20261202_000100_runtime_leases::ENTRY)
-}
-
-/// The Forge migration set of `aster_forge_scheduled_tasks`.
-/// TODO(RFC-0001): moves to `aster_forge_tasks`.
-#[cfg(feature = "scheduled-task")]
-#[must_use]
-pub fn scheduled_task_migrations() -> ForgeMigrationSet {
-    ForgeMigrationSet::new(
-        aster_forge_db::schema::scheduled_tasks::DOMAIN,
-        vec![TableSpec::of::<aster_forge_db::scheduled_task::Entity>()],
-    )
-    .entry(m20261202_000101_scheduled_tasks::ENTRY)
 }
 
 /// The Forge migration set of `aster_forge_system_config`.
@@ -737,8 +721,6 @@ mod tests {
         let forge = ForgeMigrations::new();
         #[cfg(feature = "system-config")]
         let forge = forge.extend(system_config_migrations());
-        #[cfg(feature = "scheduled-task")]
-        let forge = forge.extend(scheduled_task_migrations());
         forge.extend(runtime_lease_migrations())
     }
 
@@ -761,9 +743,6 @@ mod tests {
             expected.push("com.astercosm.forge.config/m20261202_000104_system_config");
         }
         expected.push("com.astercosm.forge.runtime/m20261202_000100_runtime_leases");
-        if cfg!(feature = "scheduled-task") {
-            expected.push("com.astercosm.forge.tasks/m20261202_000101_scheduled_tasks");
-        }
         assert_eq!(names(&every_set()), expected);
         let tables: Vec<&str> = every_set()
             .plan()
@@ -795,11 +774,6 @@ mod tests {
             &aster_forge_db::schema::runtime_leases::DOMAIN
         );
         assert!(runtime.domain().is_within(&forge));
-        #[cfg(feature = "scheduled-task")]
-        assert_eq!(
-            scheduled_task_migrations().domain(),
-            &aster_forge_db::schema::scheduled_tasks::DOMAIN
-        );
         #[cfg(feature = "system-config")]
         assert_eq!(
             system_config_migrations().domain(),

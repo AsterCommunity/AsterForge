@@ -1,13 +1,13 @@
 //! Frozen: creates `aster_forge_scheduled_tasks` and its indexes. A later change is a new entry.
 
-use aster_forge_db::schema::scheduled_tasks as names;
+use aster_forge_db_migration::CreateForgeTable;
+use aster_forge_db_migration::ddl::{binary_key, index, timestamp};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
-use super::CreateForgeTable;
-use super::ddl::{binary_key, index, timestamp};
+use super::names;
 
-pub(super) const NAME: &str = "m20261202_000101_scheduled_tasks";
+pub(super) const NAME: &str = "m20261204_000001_scheduled_tasks";
 
 pub(super) const ENTRY: CreateForgeTable =
     CreateForgeTable::new(NAME, names::TABLE, create, indexes);

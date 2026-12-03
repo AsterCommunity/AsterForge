@@ -41,57 +41,6 @@ pub mod runtime_leases {
     ];
 }
 
-/// `aster_forge_scheduled_tasks`.
-#[cfg(feature = "scheduled-task")]
-pub mod scheduled_tasks {
-    /// The domain that owns this table: the name of its migration set and the prefix of its
-    /// migration entries. TODO(RFC-0001): moves to `aster_forge_tasks` with the table.
-    pub const DOMAIN: aster_forge_utils::reverse_dns::ReverseDns =
-        aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.tasks");
-    /// Scheduled task table name.
-    pub const TABLE: &str = "aster_forge_scheduled_tasks";
-    /// Stable row identifier column.
-    pub const ID: &str = "task_id";
-    /// Product namespace column.
-    pub const NAMESPACE: &str = "namespace";
-    /// Product task name column.
-    pub const NAME: &str = "task_name";
-    /// Operator-facing display name column.
-    pub const DISPLAY_NAME: &str = "display_name";
-    /// Next due timestamp column.
-    pub const NEXT_RUN_AT: &str = "next_run_at";
-    /// Current claim owner column.
-    pub const CLAIM_OWNER_ID: &str = "claim_owner_id";
-    /// Current claim expiry column.
-    pub const CLAIM_EXPIRES_AT: &str = "claim_expires_at";
-    /// Last claim timestamp column.
-    pub const LAST_CLAIMED_AT: &str = "last_claimed_at";
-    /// Last completion timestamp column.
-    pub const LAST_FINISHED_AT: &str = "last_finished_at";
-    /// Row creation timestamp column.
-    pub const CREATED_AT: &str = "created_at";
-    /// Row update timestamp column.
-    pub const UPDATED_AT: &str = "updated_at";
-    /// Unique index name for one task per namespace/name pair.
-    pub const NAMESPACE_NAME_UNIQUE_INDEX: &str = "idx_aster_forge_scheduled_tasks_namespace_name";
-    /// Index name for due-time claim scans.
-    pub const NEXT_RUN_INDEX: &str = "idx_aster_forge_scheduled_tasks_next_run";
-    /// Every column, in table order.
-    pub const COLUMNS: &[&str] = &[
-        ID,
-        NAMESPACE,
-        NAME,
-        DISPLAY_NAME,
-        NEXT_RUN_AT,
-        CLAIM_OWNER_ID,
-        CLAIM_EXPIRES_AT,
-        LAST_CLAIMED_AT,
-        LAST_FINISHED_AT,
-        CREATED_AT,
-        UPDATED_AT,
-    ];
-}
-
 /// `aster_forge_system_config`.
 #[cfg(feature = "system-config")]
 pub mod system_config {
@@ -788,7 +737,7 @@ async fn table_kind<C: sea_orm::ConnectionTrait>(
 
 /// Test support: a table created from its entity, plus the named indexes a test relies on. The
 /// real DDL is the migration entry's; a store test only needs a table the entity can use.
-#[cfg(all(test, any(feature = "scheduled-task", feature = "system-config",)))]
+#[cfg(all(test, feature = "system-config"))]
 pub(crate) async fn create_test_table<E>(
     db: &sea_orm::DatabaseConnection,
     entity: E,
@@ -817,14 +766,7 @@ pub(crate) async fn create_test_table<E>(
 /// Test support: the entity's table and columns are exactly the names of `schema`. `SeaORM` takes
 /// the table name as a literal and the column names from the fields, so this closes the gap
 /// between the entity and the constants the migrations use.
-#[cfg(all(
-    test,
-    any(
-        feature = "runtime-lease",
-        feature = "scheduled-task",
-        feature = "system-config",
-    )
-))]
+#[cfg(all(test, any(feature = "runtime-lease", feature = "system-config",)))]
 pub(crate) fn assert_entity_names<E>(entity: E, table: &str, columns: &[&str])
 where
     E: sea_orm::EntityTrait,

@@ -20,11 +20,10 @@ use std::collections::BTreeSet;
 use aster_forge_config::{ConfigRegistry, ConfigVisibility};
 use aster_forge_db::schema;
 use aster_forge_db::system_config::SystemConfigUpsert;
-use aster_forge_db::{RuntimeLeaseDbStore, ScheduledTaskDbStore, SystemConfigDbStore};
+use aster_forge_db::{RuntimeLeaseDbStore, SystemConfigDbStore};
 use aster_forge_db_migration::test_support::{EntityTable, assert_schema_equals_entities};
 use aster_forge_db_migration::{MigrationLockOptions, run_product_migrations};
 use aster_forge_runtime::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseStore};
-use aster_forge_tasks::ScheduledTaskCatalogEntry;
 use chrono::{DateTime, TimeZone, Utc};
 use common::TestDatabase;
 use sea_orm_migration::prelude::*;
@@ -37,18 +36,9 @@ use sea_orm_migration::sea_orm::{
 /// `ddl::binary_key`. A unique column of the entity (`#[sea_orm(unique)]`) is declared as the
 /// migration's unique index.
 fn entity_tables() -> Vec<EntityTable> {
-    use schema::{runtime_leases as leases, scheduled_tasks as tasks, system_config as config};
+    use schema::{runtime_leases as leases, system_config as config};
     vec![
         EntityTable::of::<aster_forge_db::runtime_lease::Entity>().binary_key(leases::ID),
-        EntityTable::of::<aster_forge_db::scheduled_task::Entity>()
-            .unique_index(
-                tasks::NAMESPACE_NAME_UNIQUE_INDEX,
-                &[tasks::NAMESPACE, tasks::NAME],
-            )
-            .index(tasks::NEXT_RUN_INDEX, &[tasks::NEXT_RUN_AT])
-            .binary_key(tasks::ID)
-            .binary_key(tasks::NAMESPACE)
-            .binary_key(tasks::NAME),
         EntityTable::of::<aster_forge_db::system_config::Entity>()
             .unique_index(config::KEY_UNIQUE_INDEX, &[config::KEY]),
     ]
@@ -77,7 +67,6 @@ fn text(row: &sea_orm_migration::sea_orm::QueryResult, index: usize) -> Option<S
 fn every_forge_set() -> aster_forge_db_migration::ForgeMigrations {
     aster_forge_db_migration::ForgeMigrations::new()
         .extend(aster_forge_db_migration::runtime_lease_migrations())
-        .extend(aster_forge_db_migration::scheduled_task_migrations())
         .extend(aster_forge_db_migration::system_config_migrations())
 }
 
@@ -122,7 +111,6 @@ static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[]);
 /// Test 2: one row per table through the public stores, read back field by field.
 async fn facade_round_trip(db: &DatabaseConnection) {
     round_trip_runtime_leases(db).await;
-    round_trip_scheduled_tasks(db).await;
     round_trip_system_config(db).await;
 }
 
@@ -169,43 +157,6 @@ async fn round_trip_runtime_leases(db: &DatabaseConnection) {
     );
 }
 
-async fn round_trip_scheduled_tasks(db: &DatabaseConnection) {
-    use aster_forge_db::scheduled_task;
-
-    // Scheduled tasks: the longest namespace and name, and case-distinct task ids.
-    let tasks = ScheduledTaskDbStore::new(db.clone());
-    let namespace = long("ns", 64);
-    let name = long("Task", 191 - 65);
-    for task_name in [name.clone(), name.to_ascii_lowercase()] {
-        let written = tasks
-            .ensure_task(ScheduledTaskCatalogEntry {
-                namespace: &namespace,
-                task_name: &task_name,
-                display_name: &long("Display ", 191),
-                first_run_at: at_micros(60, 999_999),
-            })
-            .await
-            .expect("ensure task");
-        let read = scheduled_task::Entity::find_by_id(written.task_id.clone())
-            .one(db)
-            .await
-            .expect("read task")
-            .expect("task row");
-        assert_eq!(read, written);
-        assert_eq!(read.next_run_at, at_micros(60, 999_999));
-        assert_eq!(read.display_name, long("Display ", 191));
-    }
-    assert_eq!(
-        scheduled_task::Entity::find()
-            .all(db)
-            .await
-            .expect("tasks")
-            .len(),
-        2,
-        "case-distinct task ids are two rows"
-    );
-}
-
 async fn round_trip_system_config(db: &DatabaseConnection) {
     use aster_forge_db::system_config;
 
@@ -232,11 +183,8 @@ async fn round_trip_system_config(db: &DatabaseConnection) {
 /// Forge tables whose store is not a `ForgeStore` yet.
 /// TODO(RFC-0001): each table moves to the crate that owns it, with a `ForgeStore`; remove its
 /// entry then.
-const TABLES_WITHOUT_FORGE_STORE: &[&str] = &[
-    schema::runtime_leases::TABLE,
-    schema::scheduled_tasks::TABLE,
-    schema::system_config::TABLE,
-];
+const TABLES_WITHOUT_FORGE_STORE: &[&str] =
+    &[schema::runtime_leases::TABLE, schema::system_config::TABLE];
 
 /// The tables every Forge `ForgeStore` checks at construction: `S::tables()` of each store.
 fn forge_store_tables() -> Vec<aster_forge_db::TableSpec> {

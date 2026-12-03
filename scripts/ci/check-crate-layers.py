@@ -37,7 +37,6 @@ EXCEPTIONS = {
         "TODO(RFC-0001 phase 3, #180): the runtime-lease table moves to runtime in phase 3; "
         "the runtime-component adapter and the `all` umbrella feature per #180"
     ),
-    ("aster_forge_db", "aster_forge_tasks"): "TODO(RFC-0001 phase 3): the scheduled task table moves to tasks",
 }
 
 
