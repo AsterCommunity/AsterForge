@@ -94,10 +94,13 @@ local now = tonumber(server_time[1]) * 1000000 + tonumber(server_time[2])
 /// with `TYPE`, so any other error (a permission error, say) aborts the script and surfaces as
 /// a command error, not as corrupt state.
 ///
-/// The key's expiry is set relative to Redis's command time, which may be a millisecond apart
-/// from the `TIME` sample, so the TTL counts from the millisecond floor of `now` plus one
-/// millisecond of margin: the key never expires before its TAT and at most two milliseconds
-/// after it. Numbers are written with `%.0f`, since `tostring` switches to exponent notation.
+/// The key's expiry is absolute (`PEXPIREAT`, available on Redis 5.0, unlike `SET … PXAT`), so it
+/// does not depend on when the write runs: the key lives through the millisecond
+/// `ceil(TAT / 1000) + 1` and is gone after it, never before its TAT and at most two
+/// milliseconds after. The extra millisecond keeps the deadline in the future even if the
+/// server's clock ticks into the next millisecond between `TIME` and `PEXPIREAT` (a deadline at
+/// or before the current millisecond deletes the key at once). Numbers are written with `%.0f`,
+/// since `tostring` switches to exponent notation.
 const GCRA_BODY: &str = r"
 if now < 0 or now > 4503599627370496 then
     return {2, 0}
@@ -138,8 +141,8 @@ if (remaining + 1) * period <= slack then
 elseif remaining * period > slack then
     remaining = remaining - 1
 end
-local ttl_millis = math.ceil(new_tat / 1000) - math.floor(now / 1000) + 1
-redis.call('SET', KEYS[1], string.format('%.0f', new_tat), 'PX', string.format('%.0f', ttl_millis))
+redis.call('SET', KEYS[1], string.format('%.0f', new_tat))
+redis.call('PEXPIREAT', KEYS[1], string.format('%.0f', math.ceil(new_tat / 1000) + 1))
 return {1, remaining}
 ";
 
@@ -440,8 +443,8 @@ impl RedisCache {
         let memory = redis::cmd("INFO")
             .arg("memory")
             .query_async::<String>(&mut conn)
-            .await?;
-        check_gcra_eviction(&memory, gcra_eviction)?;
+            .await;
+        apply_gcra_eviction(memory, gcra_eviction)?;
         Ok(Self {
             inner: RedisCacheInner::new(RedisConnectionManager::new(conn), default_ttl, metrics),
         })
@@ -970,6 +973,28 @@ fn parse_redis_eviction(info: &str) -> std::result::Result<RedisEviction, &'stat
         maxmemory,
         policy: policy.to_string(),
     })
+}
+
+/// Applies the product's [`GcraEvictionPolicy`](crate::GcraEvictionPolicy) to the `INFO memory`
+/// reply, or to its failure (an ACL may allow `INFO server` but not `INFO memory`):
+/// `RequireNoEviction` fails with Redis's error, `AcceptEvictionRisk` warns once and goes on.
+fn apply_gcra_eviction(
+    info: redis::RedisResult<String>,
+    choice: crate::GcraEvictionPolicy,
+) -> Result<()> {
+    match (info, choice) {
+        (Ok(info), choice) => check_gcra_eviction(&info, choice),
+        (Err(error), crate::GcraEvictionPolicy::RequireNoEviction) => Err(error.into()),
+        (Err(error), crate::GcraEvictionPolicy::AcceptEvictionRisk) => {
+            tracing::warn!(
+                error = %error,
+                "redis cache could not read INFO memory (GcraEvictionPolicy::AcceptEvictionRisk): \
+                 if Redis evicts, an evicted GCRA bucket starts full again and may admit up to its \
+                 burst of extra attempts"
+            );
+            Ok(())
+        }
+    }
 }
 
 /// Applies the product's [`GcraEvictionPolicy`](crate::GcraEvictionPolicy) to `INFO memory` at
@@ -2686,6 +2711,43 @@ mod tests {
         );
     }
 
+    /// Review regression (remote round 1): an `INFO memory` that fails (an ACL allowing only
+    /// `INFO server`) fails `RequireNoEviction` with Redis's error, while `AcceptEvictionRisk`
+    /// warns once and constructs.
+    #[test]
+    fn an_unreadable_info_memory_fails_only_require_no_eviction() {
+        let denied = || {
+            Err(redis::RedisError::from((
+                redis::ErrorKind::Server(redis::ServerErrorKind::NoPerm),
+                "NOPERM",
+                "User cache has no permissions to run the 'info' command".to_string(),
+            )))
+        };
+        assert!(matches!(
+            super::apply_gcra_eviction(denied(), crate::GcraEvictionPolicy::RequireNoEviction),
+            Err(crate::CacheError::RedisConnection(message)) if message.contains("no permissions")
+        ));
+        let logs = aster_forge_test::logs::CapturedLogs::default();
+        logs.capture(|| {
+            assert!(
+                super::apply_gcra_eviction(denied(), crate::GcraEvictionPolicy::AcceptEvictionRisk)
+                    .is_ok()
+            );
+        });
+        let text = logs.text();
+        let warnings: Vec<_> = text.lines().filter(|line| line.contains("WARN")).collect();
+        assert_eq!(warnings.len(), 1, "{text}");
+        assert!(warnings[0].contains("INFO memory"), "{text}");
+        // A readable reply goes through the field check under both choices.
+        assert!(matches!(
+            super::apply_gcra_eviction(
+                Ok(info_memory(Some("1"), Some("allkeys-lru"))),
+                crate::GcraEvictionPolicy::RequireNoEviction
+            ),
+            Err(crate::CacheError::RedisEvictionUnsafe { .. })
+        ));
+    }
+
     /// Both sides of the Redis 5.0 boundary, read from `INFO server`.
     #[test]
     fn the_redis_version_is_checked_at_both_sides_of_five() {
@@ -2742,13 +2804,21 @@ mod tests {
         let client = redis::Client::open(container.url()).unwrap();
         let mut conn = client.get_multiplexed_async_connection().await.unwrap();
         let script = redis::Script::new(&format!("{GCRA_TIME_FROM_ARGV}{}", super::GCRA_BODY));
-        // The same body, plus the stored value read in the same execution: Redis does not expire
-        // keys while a script runs, so a short TTL cannot hide the written TAT.
+        // The same body, plus what it wrote, read in the same execution. A local `redis` shadows
+        // the global one so the body's `PEXPIREAT` is recorded rather than applied: the fixed
+        // `now` here is not Redis's real time, and an absolute deadline in the past would delete
+        // the key before it could be compared.
         let observed = redis::Script::new(&format!(
-            "{GCRA_TIME_FROM_ARGV}local reply = (function(){}end)()\n\
-             local after = redis.call('GET', KEYS[1]) or ''\n\
-             if not reply then return {{-1, 0, after}} end\n\
-             return {{reply[1], reply[2], after}}",
+            "local server = redis\n\
+             local expire_at = -1\n\
+             local redis = setmetatable({{call = function(command, ...)\n\
+                 if command == 'PEXPIREAT' then expire_at = tonumber(select(2, ...)) return 1 end\n\
+                 return server.call(command, ...)\n\
+             end}}, {{__index = server}})\n\
+             {GCRA_TIME_FROM_ARGV}local reply = (function(){}end)()\n\
+             local after = server.call('GET', KEYS[1]) or ''\n\
+             if not reply then return {{-1, 0, after, expire_at}} end\n\
+             return {{reply[1], reply[2], after, expire_at}}",
             super::GCRA_BODY
         ));
         let run = format!("lua-diff:{}", std::process::id());
@@ -2849,7 +2919,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let (kind, value, after): (i64, i64, String) = script
+        let (kind, value, after, expire_at): (i64, i64, String, i64) = script
             .key(key)
             .arg(limit.period_micros())
             .arg(limit.burst().get())
@@ -2864,6 +2934,7 @@ mod tests {
             None => {
                 assert_eq!(reply, None, "{context}");
                 assert_eq!(after, stored.map(|tat| tat.to_string()), "{context}");
+                assert_eq!(expire_at, -1, "{context}: nothing written, no expiry set");
             }
             Some(crate::gcra::GcraStep {
                 decision: crate::GcraDecision::Allowed { remaining },
@@ -2871,6 +2942,12 @@ mod tests {
             }) => {
                 assert_eq!(reply, Some((1, i64::from(remaining))), "{context}");
                 assert_eq!(after, Some(new_tat.to_string()), "{context}");
+                // Review regression (remote round 1): an absolute deadline, from the TAT alone.
+                assert_eq!(
+                    expire_at,
+                    i64::try_from(new_tat.div_ceil(1_000) + 1).unwrap(),
+                    "{context}"
+                );
             }
             Some(crate::gcra::GcraStep {
                 decision: crate::GcraDecision::Limited { retry_after },
@@ -2882,6 +2959,7 @@ mod tests {
                     "{context}"
                 );
                 assert_eq!(after, stored.map(|tat| tat.to_string()), "{context}");
+                assert_eq!(expire_at, -1, "{context}: nothing written, no expiry set");
             }
             Some(other) => panic!("inconsistent step {other:?}"),
         }

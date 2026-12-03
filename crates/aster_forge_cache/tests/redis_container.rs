@@ -433,9 +433,10 @@ async fn gcra_decides_with_the_redis_server_clock() {
     );
 }
 
-/// The key never expires before its TAT and at most two milliseconds after it (one millisecond
-/// of rounding margin, one for the `TIME` and command-time samples), and a limited attempt
-/// leaves the expiry alone. The period has a sub-millisecond remainder to exercise rounding.
+/// The key's deadline is exactly `ceil(TAT / 1000) + 1` ms (absolute, independent of when the
+/// write ran), so it never expires before its TAT and at most two milliseconds after; a limited
+/// attempt leaves the deadline alone. The period has a sub-millisecond remainder to exercise
+/// rounding.
 #[tokio::test]
 async fn gcra_keys_expire_at_the_tat_never_before() {
     use aster_forge_cache::GcraFallback;
@@ -466,10 +467,7 @@ async fn gcra_keys_expire_at_the_tat_never_before() {
         .expect("PEXPIRETIME");
     let expire_at = u64::try_from(expire_at).expect("an expiry is set");
     assert!(expire_at * 1_000 >= tat, "never before the TAT");
-    assert!(
-        (tat.div_ceil(1_000)..=tat.div_ceil(1_000) + 2).contains(&expire_at),
-        "{expire_at} vs TAT {tat}"
-    );
+    assert_eq!(expire_at, tat.div_ceil(1_000) + 1, "TAT {tat}");
     assert!(
         !cache
             .gcra_acquire(&key, limit, &wrong_clock(), GcraFallback::Refuse)
@@ -813,4 +811,72 @@ async fn the_gcra_eviction_policy_is_checked_against_a_real_redis() {
     let warnings: Vec<_> = text.lines().filter(|line| line.contains("WARN")).collect();
     assert_eq!(warnings.len(), 1, "{text}");
     assert!(warnings[0].contains("allkeys-lru"), "{text}");
+}
+
+/// Review regression (remote round 1): an ACL that allows `INFO server` but not `INFO memory`.
+/// `AcceptEvictionRisk` starts with one warning; `RequireNoEviction` refuses with Redis's error.
+#[tokio::test]
+async fn an_acl_denying_info_memory_fails_only_require_no_eviction() {
+    use aster_forge_cache::{CacheError, GcraEvictionPolicy};
+    let container = RedisTestContainer::start(test_suite()).await;
+    let admin = redis::Client::open(container.url()).expect("redis client should open");
+    let mut conn = admin
+        .get_multiplexed_async_connection()
+        .await
+        .expect("redis connection should establish");
+    let user = format!("gcra-info-server-only-{}", std::process::id());
+    redis::cmd("ACL")
+        .arg("SETUSER")
+        .arg(&user)
+        .arg("on")
+        .arg(">secret-pass")
+        .arg("~*")
+        .arg("+@all")
+        .arg("-info")
+        .arg("+info|server")
+        .query_async::<()>(&mut conn)
+        .await
+        .expect("create an ACL user");
+    let url = container
+        .url()
+        .replacen("redis://", &format!("redis://{user}:secret-pass@"), 1);
+
+    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let accepted = logs
+        .capture_future(RedisCache::new(
+            &url,
+            60,
+            aster_forge_cache::CacheMetrics::disabled(),
+            GcraEvictionPolicy::AcceptEvictionRisk,
+        ))
+        .await;
+    assert!(
+        accepted.is_ok(),
+        "AcceptEvictionRisk starts without INFO memory"
+    );
+    let text = logs.text();
+    let warnings: Vec<_> = text.lines().filter(|line| line.contains("WARN")).collect();
+    assert_eq!(warnings.len(), 1, "{text}");
+    assert!(warnings[0].contains("INFO memory"), "{text}");
+
+    let refused = RedisCache::new(
+        &url,
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+        GcraEvictionPolicy::RequireNoEviction,
+    )
+    .await;
+    match refused {
+        Err(CacheError::RedisConnection(message)) => {
+            assert!(message.contains("no permissions"), "{message}");
+        }
+        Err(other) => panic!("RequireNoEviction must fail with Redis's error, got {other:?}"),
+        Ok(_) => panic!("RequireNoEviction must not start without INFO memory"),
+    }
+    redis::cmd("ACL")
+        .arg("DELUSER")
+        .arg(&user)
+        .query_async::<()>(&mut conn)
+        .await
+        .expect("remove the ACL user");
 }

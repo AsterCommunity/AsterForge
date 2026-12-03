@@ -73,8 +73,9 @@ cutover: stop old instances before the new one migrates. (#139)
     Redis fallback read the injected `GcraClock` after taking their lock. All
     values stay below 2^53, and a differential test checks the script against
     the Rust arithmetic exactly.
-  - **Bounded state.** Redis keys expire at their TAT, never before it and at
-    most 2 ms after it (`ceil(TAT/1000)` ms plus 1 ms of margin). Memory
+  - **Bounded state.** Redis keys expire at an absolute deadline of
+    `ceil(TAT/1000) + 1` ms (`PEXPIREAT`): never before the TAT and at most
+    2 ms after it. Memory
     keeps at most `DEFAULT_GCRA_BUCKET_CAPACITY` (262,144) live buckets per
     store (`with_gcra_capacity`) and never evicts a live one, since that would
     hand out a fresh budget. A new bucket beyond the cap is
@@ -114,8 +115,15 @@ cutover: stop old instances before the new one migrates. (#139)
     (`CacheError::RedisEvictionUnsafe`, or `RedisEvictionUnknown` when a field
     is missing). `AcceptEvictionRisk`, for a Redis that is also a
     general-purpose cache with eviction, starts anyway and logs one warning
-    with the observed setting. Products that share one evicting Redis between
-    the cache and security limits must choose explicitly. (#189)
+    with the observed setting (also when `INFO memory` itself is denied, which
+    fails `RequireNoEviction` with Redis's error). Products that share one evicting Redis between
+    the cache and security limits must choose explicitly.
+  - Startup configuration errors (`RedisVersionUnsupported`,
+    `RedisVersionUnknown`, `RedisEvictionUnsafe`, `RedisEvictionUnknown`) fail
+    construction under `CacheBackendFailurePolicy::FallbackToMemory` too;
+    only other construction errors (an unreachable Redis, for instance) still
+    fall back. `create_cache` therefore returns
+    `Result<Arc<dyn CacheBackend>>`. (#189)
 
 - **`ReverseDns` identifiers** — `aster_forge_utils::reverse_dns::ReverseDns` is the one
   reverse-DNS identifier type (`com.astercosm.forge.audit`): at least 2 segments, each starting

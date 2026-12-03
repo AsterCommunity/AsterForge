@@ -55,7 +55,8 @@ async fn wait_for_redis_cache(endpoint: String) -> Arc<dyn aster_forge_cache::Ca
             aster_forge_cache::CacheMetrics::disabled(),
             aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
         )
-        .await;
+        .await
+        .expect("cache construction");
         if cache.backend_name() == "redis" {
             return cache;
         }
@@ -74,7 +75,8 @@ async fn test_create_cache_memory_backend_preserves_runtime_semantics() {
         aster_forge_cache::CacheMetrics::disabled(),
         aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
-    .await;
+    .await
+    .expect("cache construction");
 
     assert_eq!(cache.backend_name(), "memory");
     cache.health_check().await.unwrap();
@@ -108,7 +110,8 @@ async fn test_memory_cache_round_trips_json_and_ignores_invalid_json() {
         aster_forge_cache::CacheMetrics::disabled(),
         aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
-    .await;
+    .await
+    .expect("cache construction");
 
     assert_eq!(cache.backend_name(), "memory");
     cache.set("json", &vec!["alpha", "beta"], Some(60)).await;
@@ -128,7 +131,8 @@ async fn test_memory_cache_delete_and_invalidate_prefix_remove_entries_and_reser
         aster_forge_cache::CacheMetrics::disabled(),
         aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
-    .await;
+    .await
+    .expect("cache construction");
 
     cache.set_bytes("folder:1", b"one".to_vec(), Some(60)).await;
     cache.set_bytes("folder:2", b"two".to_vec(), Some(60)).await;
@@ -163,7 +167,8 @@ async fn test_memory_cache_set_if_absent_is_atomic_for_concurrent_callers() {
         aster_forge_cache::CacheMetrics::disabled(),
         aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
-    .await;
+    .await
+    .expect("cache construction");
     let mut tasks = Vec::new();
 
     for i in 0..24 {
@@ -193,7 +198,8 @@ async fn test_memory_cache_zero_ttl_entries_expire_immediately() {
         aster_forge_cache::CacheMetrics::disabled(),
         aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
-    .await;
+    .await
+    .expect("cache construction");
 
     cache.set_bytes("expired", b"value".to_vec(), Some(0)).await;
     assert_eq!(cache.get_bytes("expired").await, None);
@@ -223,7 +229,8 @@ async fn test_redis_backend_with_invalid_url_falls_back_to_memory() {
         aster_forge_cache::CacheMetrics::disabled(),
         aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
-    .await;
+    .await
+    .expect("cache construction");
 
     assert_eq!(cache.backend_name(), "memory");
     cache
