@@ -119,6 +119,24 @@ services = ["redis"]
 toolchain = "msrv"
 checks = ["test"]
 
+# The lock-order witness on SQLite, with no JWT: `with_auth_transaction` commits and rolls
+# back, and the doctests hold its compile-fail proofs.
+[[package.metadata.aster-forge.test]]
+name = "store"
+no-default-features = true
+features = ["store"]
+tests = ["lib", "account"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test", "doctest", "clippy", "doc"]
+
+# `store` builds without the migration crate, sea-orm-migration or a database TLS backend (the
+# script checks every domain crate's store; it runs here so auth changes trigger it).
+[[package.metadata.aster-forge.test]]
+name = "runtime-isolation"
+script = "scripts/ci/check-db-runtime-isolation.py"
+toolchain = "msrv"
+
 # Isolated consumers: invalid backend combinations fail with their diagnostics, initialization
 # selects the configured provider, and jsonwebtoken stays out of the tree without a backend.
 [[package.metadata.aster-forge.test]]
@@ -129,7 +147,7 @@ toolchain = "msrv"
 [package.metadata.docs.rs]
 # JWT backends are mutually exclusive; document the default AWS-LC backend.
 no-default-features = true
-features = ["aws-lc-rs", "password", "login-backoff", "credentials"]
+features = ["aws-lc-rs", "password", "login-backoff", "credentials", "store"]
 
 [features]
 default = ["aws-lc-rs"]
@@ -151,13 +169,19 @@ login-backoff = [
 credentials = ["password", "login-backoff", "dep:uuid"]
 # Runs the login backoff against a real Redis container (needs Docker).
 login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
+# `AccountId` stores: the `AuthTxn` lock-order witness over a transaction
+# `with_auth_transaction` begins. Never selects a database TLS backend.
+store = ["dep:aster_forge_db", "dep:sea-orm"]
 
 [dependencies]
 aster_forge_cache = { workspace = true, optional = true }
 aster_forge_crypto = { workspace = true, optional = true }
+# Never a TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
+aster_forge_db = { workspace = true, optional = true }
 aster_forge_validation = { workspace = true, optional = true }
 async-trait = { workspace = true, optional = true }
 jsonwebtoken = { workspace = true, optional = true }
+sea-orm = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }
@@ -168,6 +192,8 @@ uuid = { workspace = true, optional = true }
 [dev-dependencies]
 async-trait.workspace = true
 aster_forge_cache = { workspace = true, features = ["memory"] }
+# Tests pick the rustls backend, as a product would.
+aster_forge_db = { workspace = true, features = ["rustls"] }
 aster_forge_test = { workspace = true, features = ["redis"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
@@ -201,6 +227,11 @@ required-features = ["jwt"]
 name = "login_backoff"
 path = "tests/login_backoff.rs"
 required-features = ["login-backoff"]
+
+[[test]]
+name = "account"
+path = "tests/account.rs"
+required-features = ["store"]
 
 [[test]]
 name = "login_backoff_redis"

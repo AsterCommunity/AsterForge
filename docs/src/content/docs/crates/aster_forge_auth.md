@@ -211,6 +211,44 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.canoni
 - **接入前提**：不符合当前 `UsernamePolicy` 的历史用户名无法再用用户名登录（解析失败即拒绝），产品接入前要先迁移这类用户名或让用户改用邮箱登录。
 - **产品保留**：用户名策略的取值、账号实体、状态规则、MFA、会话、错误码和审计事件。共享静态凭据（例如 metrics Basic Auth）不走这里。
 
+## 账号与锁序（`store`）
+
+`AccountId(i64)` 是产品的账号 id（不带 feature）。Forge 没有账号表：Forge 拥有的 auth 表都存产品的 id，不跨 domain 建外键。
+
+`AuthTxn<'t, Stage, Holder = AccountHeld>`（feature `store`）是 auth 写入全局锁序的见证：
+
+**（open →）account → flow → mfa → cooldown → token → identity**
+
+```toml
+[dependencies]
+aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["store"] }
+```
+
+`store` 不选数据库 TLS 后端，由产品在 `aster_forge_db` 上选一次。
+
+```rust
+use aster_forge_auth::stage::Flow;
+use aster_forge_auth::with_auth_transaction;
+
+let value = with_auth_transaction(&db, async |auth| {
+    lock_account_row(auth.transaction(), account).await?; // SELECT … FOR UPDATE
+    let flow = auth.account_locked(account).advance::<Flow>();
+    lock_login_flow(flow.transaction(), &flow_token).await?;
+    // 之后的阶段交给 Forge 的 store 方法，例如 flow.advance::<Mfa>()
+    Ok(value)
+})
+.await?;
+```
+
+- **唯一入口**：只有 `with_auth_transaction(&db, async |auth| { … })` 产生见证。它建在 `aster_forge_db::transaction::with_transaction` 上，在连接上开一个新事务，把它以 `stage::Open` 的见证交给回调：`Ok` 提交，`Err` 回滚并原样返回，begin/commit 错误经 `E: From<DbError>` 返回，提交结果未知时是 `DbError::CommitOutcomeUnknown`。见证没有公开构造入口，所以产品手里的事务、savepoint 或同一事务的第二份都建不了见证。
+- **只往前**：产品先在 `auth.transaction()` 上锁账号行，再 `auth.account_locked(account)` 进入 `stage::Account`（holder 变为 `AccountHeld`）。匿名流程（例如按地址申请重置密码）从 `Open` 直接往后走，不持有账号。之后只能按值 `advance::<Next>()` 往后走（`Precedes` 每个正向阶段对一个 impl，sealed）。见证不是 `Clone`/`Copy`，留不住较早的阶段。每个 store 方法要求自己那一阶段，需要账号的还要求 `AccountHeld`。
+- **借出的事务**：`transaction()` 返回 `&impl ConnectionTrait`，只能执行语句和查询，没有 `begin`（savepoint）、`commit`、`rollback`，也不是原始的 `DatabaseTransaction`。事务何时结束只由 `with_auth_transaction` 决定。
+- **生命周期**：见证借用回调的事务，离不开回调。
+
+Forge 的 store（都要求阶段见证）因此在事务里不可能先锁较后阶段再锁较早阶段，Forge 在事务里的写入和回调结果一起提交或回滚。构造见证、往回走、复制较早阶段、借出的事务开 savepoint、拿到原始事务、把见证带出回调，都有 compile-fail 文档测试。见证约束的是接受它的 store API，看不到产品通过 `transaction()` 执行的自有 SQL：这些 SQL 仍须自己遵守全局锁序（在 `Open` 锁账号行，在 `Flow` 锁自己的 flow 行，之后不再锁更早的东西），产品也要保证锁的是正确的账号行；经它执行的事务控制 SQL（`SAVEPOINT`、`ROLLBACK TO`）不在契约内。
+
+两次 `with_auth_transaction` 调用是两个连接上的两个事务：锁序只在各自内部成立，一个请求里嵌套调用并锁同一行会等自己。一个请求的 auth 写入放在一次调用里。
+
 ## 测试要求
 
 - JWT 的必需字段、类型、空/超长/非法 ID、错 key/算法/用途/issuer/audience、未来/过期/nbf/时间溢出、畸形/超大 token、密钥长度和 redaction。
@@ -222,6 +260,7 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.canoni
 - 资源超限、锁回收、排队到期、显式取消、future drop、shutdown 与实例隔离，使用 gate/barrier/注入时钟而非随意 sleep。
 - 本地密码验证入口：每种拒绝的公开形态相同、输入上限含边界、已知/未知账号各排队恰好一个哈希许可（含不可用的存储 hash：空、bcrypt、过长、超出上限）、被退避的尝试不做事也不记录、并发失败精确计数（阈值 −1 与阈值）、突发中排队的尝试在退避后拿不到结果、dummy 跟随运行时策略、无法解析的标识符不碰任何桶、恰好在退避截止时刻的成功清空桶、旧参数 hash 的耗时差异（已接受风险）、过时 hash 接受后要求重新哈希、错误 `Display` 不含来源消息。
 - 登录失败退避（memory 与真实 Redis 跑同一套场景，注入时钟、无 sleep）：无失败放行且 `check` 只读一次、单次调用的读写次数、阈值边界与每级精确延迟、上限前后（cap−1/cap/cap+1）、截止时间前一秒/恰好/后一秒、`retry_after` 不为 0 且被限制在最大延迟内、被拦截尝试不计数、计数窗口 1 到 2 个 epoch 的四个边界与两个窗口后重置、窗口在退避中途结束、成功只重置本来源且清除全部 key、来源/标识符隔离、IPv6 /64 与 IPv4-mapped、标识符规范化、2 到 24 个并发失败全部精确计数、成功与失败并发后状态一致、较晚的截止时间写入不丢计数、取消的失败仍计数、多实例共享、跨 epoch 时钟偏差、持续失败跨三个窗口保持上限、自定义策略、最长合法时长、时钟回拨与早于 epoch（不读写缓存）、disabled/no-op 缓存、外来值。单元测试覆盖延迟公式的全范围属性循环与策略校验的全部边界。可信代理解析的伪造头测试归 `aster_forge_middleware::client_ip`。
+- 锁序见证（`tests/account.rs`，SQLite）：`with_auth_transaction` 在 `Ok` 时提交回调写入的内容，在 `Err` 时回滚并原样返回错误，语句失败时整个回调回滚，各阶段都带着锁住的账号；compile-fail 文档测试覆盖构造见证、往回走、在后面的阶段 `account_locked`、复制、借出事务开 savepoint、拿原始事务、读私有字段和把见证带出回调。
 - Drive 的真实 router + SQLite 回归、CAS/audit 触发器与延迟外键 commit 故障注入、缓存删除失败和旧缓存回填；PG/MySQL 接入使用产品测试的 `ASTER_TEST_DATABASE_BACKEND`。SQLite 专用故障注入只在 SQLite 执行，其余适用用例验证三种后端。
 
 ```bash
@@ -236,12 +275,14 @@ cargo test -p aster_forge_auth --features login-backoff --all-targets
 cargo test -p aster_forge_auth --features login-backoff-redis-tests --test login_backoff_redis   # 需要 Docker
 cargo clippy -p aster_forge_auth --features password,login-backoff --all-targets -- -D warnings
 cargo test -p aster_forge_auth --no-default-features --features password,login-backoff,credentials --all-targets
+cargo test -p aster_forge_auth --no-default-features --features store --lib --test account
+cargo test -p aster_forge_auth --no-default-features --features store --doc
 bash scripts/test-auth-features.sh
 cargo check --workspace
 cargo test --workspace
 ```
 
-CI 在 Rust 1.95.0 的 Linux/macOS/Windows 分别执行两个后端的 tests、doctests、example、Clippy 和 rustdoc，并在不启用 JWT 的情况下测试和 Clippy `password` + `login-backoff`。workspace 的全 feature 检查排除 auth，再按上述合法组合单独检查；docs.rs 使用 AWS-LC + `password` + `login-backoff` + `credentials`（见 `[package.metadata.docs.rs]`），RustCrypto rustdoc 由 CI 单独编译。
+CI 在 Rust 1.95.0 的 Linux/macOS/Windows 分别执行两个后端的 tests、doctests、example、Clippy 和 rustdoc，并在不启用 JWT 的情况下测试和 Clippy `password` + `login-backoff`。workspace 的全 feature 检查排除 auth，再按上述合法组合单独检查；docs.rs 使用 AWS-LC + `password` + `login-backoff` + `credentials` + `store`（见 `[package.metadata.docs.rs]`），RustCrypto rustdoc 由 CI 单独编译。
 
 ## 参考项目
 

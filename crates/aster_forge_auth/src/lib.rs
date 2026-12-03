@@ -4,8 +4,10 @@
 //! refresh-rotation coordinator (feature `jwt`), password-hash execution (`password`), login
 //! failure backoff (`login-backoff`) and the one local-password entry point (`credentials`).
 //! Product repositories own account state, database transactions, session tables, cookies,
-//! permissions, audit events, and error presentation. Persistence is accessed through
-//! `RefreshSessionStore`, so this crate does not depend on `SeaORM` or a product schema.
+//! permissions, audit events, and error presentation. Refresh sessions are accessed through
+//! `RefreshSessionStore`, so the JWT, password, backoff and credentials code does not depend on
+//! `SeaORM` or a product schema. Feature `store` adds [`AccountId`] stores: the lock-order witness
+//! of auth writes (`AuthTxn`, `with_auth_transaction`) over a `SeaORM` transaction.
 //!
 //! JWT support is the `jwt` feature and needs exactly one backend feature: `aws-lc-rs` (default)
 //! or `rust-crypto`; each backend enables `jwt`. A consumer that needs only `password`,
@@ -61,6 +63,7 @@ compile_error!(
     "aster_forge_auth: feature `jwt` needs exactly one JWT backend feature: `aws-lc-rs` or `rust-crypto`"
 );
 
+mod account;
 #[cfg(feature = "jwt")]
 mod coordinator;
 mod error;
@@ -74,6 +77,9 @@ mod provider;
 mod refresh;
 mod time;
 
+pub use account::AccountId;
+#[cfg(feature = "store")]
+pub use account::{AuthTxn, Precedes, stage, with_auth_transaction};
 #[cfg(feature = "jwt")]
 pub use coordinator::RefreshCoordinator;
 pub use error::{AuthError, Result};

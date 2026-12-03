@@ -611,10 +611,12 @@ version = "0.1.0-alpha.6"
 dependencies = [
  "aster_forge_cache",
  "aster_forge_crypto",
+ "aster_forge_db",
  "aster_forge_test",
  "aster_forge_validation",
  "async-trait",
  "jsonwebtoken",
+ "sea-orm",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

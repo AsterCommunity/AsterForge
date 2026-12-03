@@ -19,13 +19,16 @@ import subprocess
 import sys
 
 FEATURES = ["runtime-lease", "system-config"]
-# Domain crates that own their table (RFC 0001), checked with `--features store` plus the
-# non-database backend features the crate needs to build (empty: none).
+# Domain crates that own tables (RFC 0001), checked with `--features store` plus the
+# capabilities whose tables they own and the non-database backend features the crate needs to
+# build (empty: none).
 DOMAIN_CRATES = {
-    "aster_forge_audit": "",
+    "aster_forge_audit": {"capabilities": "", "backend": ""},
+    # `store` is the lock-order witness for now; capabilities with tables join it here.
+    "aster_forge_auth": {"capabilities": "", "backend": ""},
     # The SMTP transport needs a TLS backend to build; choosing it stays as it is until #166.
-    "aster_forge_mail": "rustls",
-    "aster_forge_tasks": "",
+    "aster_forge_mail": {"capabilities": "", "backend": "rustls"},
+    "aster_forge_tasks": {"capabilities": "", "backend": ""},
 }
 # Dependencies through which a crate could select a database TLS backend.
 DATABASE_CRATES = ["aster_forge_db", "aster_forge_db_migration", "sea-orm", "sea-orm-migration"]
@@ -72,8 +75,8 @@ def database_tls_in_manifest(packages, package):
     ]
 
 
-def check_domain(packages, package, backend):
-    features = ",".join(filter(None, ["store", backend]))
+def check_domain(packages, package, capabilities, backend):
+    features = ",".join(filter(None, ["store", capabilities, backend]))
     if not backend:
         return [check(package, features, FORBIDDEN + TLS)]
     return [
@@ -93,8 +96,8 @@ def main():
         *(check("aster_forge_db", f"{BACKEND},{feature}", FORBIDDEN) for feature in FEATURES),
         *(
             failure
-            for package, backend in DOMAIN_CRATES.items()
-            for failure in check_domain(packages, package, backend)
+            for package, domain in DOMAIN_CRATES.items()
+            for failure in check_domain(packages, package, domain["capabilities"], domain["backend"])
         ),
     ]
     failures = [failure for failure in failures if failure]
