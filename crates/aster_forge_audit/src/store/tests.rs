@@ -227,6 +227,46 @@ fn a_nul_in_any_string_field_is_refused() {
     );
 }
 
+fn utc(text: &str) -> chrono::DateTime<Utc> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .expect("timestamp")
+        .to_utc()
+}
+
+/// `created_at` is accepted exactly at 1000-01-01T00:00:00Z and 9999-12-31T23:59:59.999999Z
+/// (`MySQL`'s `datetime(6)` range) and refused one microsecond outside either bound, and at
+/// chrono's own extremes.
+#[test]
+fn created_at_is_limited_to_the_range_every_backend_stores() {
+    let min = utc("1000-01-01T00:00:00Z");
+    let max = utc("9999-12-31T23:59:59.999999Z");
+    assert_eq!(
+        min.timestamp_micros(),
+        super::AUDIT_LOG_CREATED_AT_MIN_MICROS
+    );
+    assert_eq!(
+        max.timestamp_micros(),
+        super::AUDIT_LOG_CREATED_AT_MAX_MICROS
+    );
+    let one = chrono::Duration::microseconds(1);
+    for (created_at, accepted) in [
+        (min, true),
+        (max, true),
+        (min - one, false),
+        (max + one, false),
+        (chrono::DateTime::<Utc>::MIN_UTC, false),
+        (chrono::DateTime::<Utc>::MAX_UTC, false),
+    ] {
+        let mut record = request();
+        record.created_at = created_at;
+        assert_eq!(
+            record.invalid_field(),
+            (!accepted).then_some((AuditLogField::CreatedAt, AuditLogFieldProblem::OutOfRange)),
+            "{created_at}"
+        );
+    }
+}
+
 /// The texts name the field and the rule; the database variant hides the driver text.
 #[test]
 fn error_texts_are_fixed() {

@@ -32,6 +32,12 @@ const AUDIT_LOG_ENTITY_NAME_MAX_BYTES: usize = 255;
 /// `MySQL`'s `TEXT` holds 65,535 bytes. The limit applies on every backend, so all three accept
 /// the same records and `MySQL` never truncates one.
 const AUDIT_LOG_DETAILS_MAX_BYTES: usize = 65_535;
+/// The earliest `created_at` every backend stores, in microseconds since the epoch:
+/// 1000-01-01T00:00:00Z, where `MySQL`'s `datetime(6)` starts.
+const AUDIT_LOG_CREATED_AT_MIN_MICROS: i64 = -30_610_224_000_000_000;
+/// The latest `created_at` every backend stores, in microseconds since the epoch:
+/// 9999-12-31T23:59:59.999999Z, where `MySQL`'s `datetime(6)` ends.
+const AUDIT_LOG_CREATED_AT_MAX_MICROS: i64 = 253_402_300_799_999_999;
 const AUDIT_LOG_IP_ADDRESS_MAX_BYTES: usize = 128;
 const AUDIT_LOG_USER_AGENT_MAX_BYTES: usize = 512;
 
@@ -53,6 +59,8 @@ pub enum AuditLogField {
     IpAddress,
     /// The user-agent.
     UserAgent,
+    /// The creation timestamp.
+    CreatedAt,
 }
 
 impl std::fmt::Display for AuditLogField {
@@ -65,6 +73,7 @@ impl std::fmt::Display for AuditLogField {
             Self::Details => "audit log details",
             Self::IpAddress => "audit log ip address",
             Self::UserAgent => "audit log user agent",
+            Self::CreatedAt => "audit log created at",
         })
     }
 }
@@ -84,6 +93,9 @@ pub enum AuditLogFieldProblem {
     Negative,
     /// The text contains a NUL character, which `PostgreSQL` cannot store in a text column.
     ContainsNul,
+    /// The timestamp lies outside 1000-01-01 to 9999-12-31 (UTC), the range every backend
+    /// stores.
+    OutOfRange,
 }
 
 impl std::fmt::Display for AuditLogFieldProblem {
@@ -93,6 +105,9 @@ impl std::fmt::Display for AuditLogFieldProblem {
             Self::TooLong { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
             Self::Negative => formatter.write_str("must be non-negative"),
             Self::ContainsNul => formatter.write_str("must not contain NUL characters"),
+            Self::OutOfRange => {
+                formatter.write_str("must lie between 1000-01-01 and 9999-12-31 (UTC)")
+            }
         }
     }
 }
@@ -609,6 +624,11 @@ fn validate_create(request: &AuditLogCreate) -> std::result::Result<(), Invalid>
             value,
             AUDIT_LOG_USER_AGENT_MAX_BYTES,
         )?;
+    }
+    if !(AUDIT_LOG_CREATED_AT_MIN_MICROS..=AUDIT_LOG_CREATED_AT_MAX_MICROS)
+        .contains(&request.created_at.timestamp_micros())
+    {
+        return Err((AuditLogField::CreatedAt, AuditLogFieldProblem::OutOfRange));
     }
     Ok(())
 }

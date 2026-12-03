@@ -183,7 +183,7 @@ let entry: aster_forge_audit::AuditLogEntry = audit
 
 错误类型是 `AuditLogStoreError`：
 
-- `InvalidEntry { field: AuditLogField, problem: AuditLogFieldProblem }`：写入前的校验失败，不碰数据库，原样重试会同样失败。`problem` 是 `Empty`、`TooLong { max_bytes }`、`Negative`（`user_id < 0`）或 `ContainsNul`（字符串里有 NUL 字符：PostgreSQL 的文本列存不了，所以三个后端一律在写入前拒绝）。按变体匹配，不要解析文案。
+- `InvalidEntry { field: AuditLogField, problem: AuditLogFieldProblem }`：写入前的校验失败，不碰数据库，原样重试会同样失败。`problem` 是 `Empty`、`TooLong { max_bytes }`、`Negative`（`user_id < 0`）、`ContainsNul`（字符串里有 NUL 字符：PostgreSQL 的文本列存不了，所以三个后端一律在写入前拒绝）或 `OutOfRange`（`created_at` 不在 1000-01-01 到 9999-12-31 UTC 之间，即 MySQL `datetime(6)` 的范围）。按变体匹配，不要解析文案。
 
 字段上限（字节）：`action`、`entity_type` 64，`entity_name` 255，`ip_address` 128，`user_agent` 512，`details` 65,535。`details` 列在 MySQL 上是 `TEXT`，最多 65,535 字节；这个上限在 Rust 里对三个后端统一校验，所以三个后端接受的记录相同，MySQL 也不会在非严格 `sql_mode` 下悄悄截断。
 - `Database(DbError)`：数据库操作失败。`Display` 固定为 “the audit log database operation failed”，不带驱动文本（驱动错误可能带出行里的值）；`DbError` 在变体里，也是 `source()`，保留驱动分类（可重试、提交结果未知、唯一约束、锁超时等）。
@@ -320,6 +320,7 @@ startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 
 | `AuditWriter::new(DatabaseConnection)` | `AuditWriter::new(AuditLogStore)` |
 | 返回 `aster_forge_db::DbError`（校验失败是 `non_retryable` 文本） | 返回 `AuditLogStoreError`：校验失败是 `InvalidEntry { field, problem }`，数据库失败是 `Database(DbError)`；writer 的 `flush`/`stop`/`snapshot` 和 `WriteFailure` 都改用它 |
 | `AuditRecordError::Invalid(DbError)` | `AuditRecordError::Invalid { field, problem }` |
+| `created_at` 超出 1000-01-01 到 9999-12-31（UTC）：MySQL 报数据库错误，PostgreSQL、SQLite 照存 | 返回 `InvalidEntry { field: CreatedAt, problem: OutOfRange }`，不写入 |
 | 字符串里的 NUL 字符：PostgreSQL 报数据库错误，SQLite、MySQL 照存 | 任何字符串字段含 NUL 都返回 `InvalidEntry { field, problem: ContainsNul }`，不写入 |
 | `details` 不限长度（PostgreSQL、SQLite 接受任意长度；MySQL 超过 65,535 字节时报错或截断） | `details` 最多 65,535 字节，超出返回 `InvalidEntry { field: Details, problem: TooLong { max_bytes: 65_535 } }`，不写入 |
 | feature `db-writer` / `db-writer-native-tls` | `store`（不再选 TLS 后端） |

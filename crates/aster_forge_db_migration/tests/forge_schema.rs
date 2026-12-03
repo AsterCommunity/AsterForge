@@ -3,8 +3,10 @@
 //! 1. **Schema equals entity.** An empty database migrated by every Forge migration set this
 //!    crate still holds is compared with its entities plus the declared index set below, through
 //!    the shared `test_support::assert_schema_equals_entities` (the domain crates run the same
-//!    check on their own sets). Changing an entity without a new migration entry, or the reverse,
-//!    fails here.
+//!    check on their own sets). It checks only the final schema an empty database reaches
+//!    through the current entries: an entity changed without a matching entry, or the reverse,
+//!    fails here, but an edited released entry that still reaches the same final schema does not.
+//!    Released entries stay unchanged by review until the schema snapshot gate (#169).
 //! 2. **Facade round trip.** One row per table, written through the public store with every field
 //!    populated and edge values (microsecond timestamps, maximum lengths, ids that differ only in
 //!    case), reads back equal, field by field.

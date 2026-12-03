@@ -1019,6 +1019,62 @@ async fn a_nul_in_any_string_is_refused_on_every_backend(backend: Backend) {
     database.cleanup().await;
 }
 
+/// `created_at` at both ends of the range every backend stores round-trips exactly; one
+/// microsecond outside either end is `InvalidEntry { CreatedAt, OutOfRange }` and nothing is written.
+async fn created_at_is_limited_on_every_backend(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
+        .expect("store");
+    let utc = |text: &str| {
+        chrono::DateTime::parse_from_rfc3339(text)
+            .expect("timestamp")
+            .to_utc()
+    };
+    let min = utc("1000-01-01T00:00:00Z");
+    let max = utc("9999-12-31T23:59:59.999999Z");
+    for created_at in [min, max] {
+        let entry = store
+            .create(request("range.edge", created_at))
+            .await
+            .expect("an edge of the range is stored");
+        assert_eq!(entry.created_at, created_at);
+    }
+    let read = store
+        .find_with_filters_cursor(AuditLogQuery {
+            action: Some("range.edge"),
+            ..query(10)
+        })
+        .await
+        .expect("read");
+    let stored: Vec<_> = read.items.iter().map(|item| item.created_at).collect();
+    assert_eq!(stored, [max, min], "read back exactly, newest first");
+
+    let one = Duration::microseconds(1);
+    for created_at in [min - one, max + one] {
+        let error = store
+            .create(request("range.out", created_at))
+            .await
+            .map(|entry| entry.id)
+            .expect_err("outside the range");
+        assert!(
+            matches!(
+                error,
+                AuditLogStoreError::InvalidEntry {
+                    field: AuditLogField::CreatedAt,
+                    problem: AuditLogFieldProblem::OutOfRange
+                }
+            ),
+            "{created_at}: {error:?}"
+        );
+    }
+    assert_eq!(
+        count_rows(&database.db, TABLE).await,
+        2,
+        "nothing outside was written"
+    );
+    database.cleanup().await;
+}
+
 // --- Snapshot ---------------------------------------------------------------------------------
 
 /// The total and the page come from one snapshot. The cursor query is paused between its count
@@ -1154,6 +1210,7 @@ async fn contract(backend: Backend) {
     the_total_and_the_page_share_one_snapshot(backend).await;
     details_are_limited_on_every_backend(backend).await;
     a_nul_in_any_string_is_refused_on_every_backend(backend).await;
+    created_at_is_limited_on_every_backend(backend).await;
 }
 
 #[tokio::test]

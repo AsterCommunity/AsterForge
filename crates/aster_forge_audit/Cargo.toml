@@ -25,6 +25,13 @@ os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test"]
 
+# `store` alone builds without the migration crate, sea-orm-migration or a database TLS backend
+# (the script checks every domain crate's `store`; it runs here so audit changes trigger it).
+[[package.metadata.aster-forge.test]]
+name = "runtime-isolation"
+script = "scripts/ci/check-db-runtime-isolation.py"
+toolchain = "msrv"
+
 # The table, its migrations and the writer sit behind `store` and `migrations`, which the
 # default-feature run leaves off.
 [[package.metadata.aster-forge.test]]

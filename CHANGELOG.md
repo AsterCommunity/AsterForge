@@ -581,7 +581,7 @@ cutover: stop old instances before the new one migrates. (#139)
     `aster_forge_db::DbError`. Validation failures, previously
     `DbError::non_retryable` text, are
     `InvalidEntry { field: AuditLogField, problem: AuditLogFieldProblem }`
-    (`Empty`, `TooLong { max_bytes }`, `Negative`, `ContainsNul`); database failures are
+    (`Empty`, `TooLong { max_bytes }`, `Negative`, `ContainsNul`, `OutOfRange`); database failures are
     `Database(DbError)`, whose `Display` no longer shows driver text (the
     `DbError` is the variant and the `source()`). `AuditLogCreate::validate`
     returns it too. `AuditRecordError::Invalid` is now `Invalid { field, problem }`,
@@ -599,6 +599,11 @@ cutover: stop old instances before the new one migrates. (#139)
     `InvalidEntry { field, problem: ContainsNul }` before any write, on every
     backend. PostgreSQL already refused it (as a database error); SQLite and MySQL
     used to store it.
+  - **Behavior change:** `created_at` must lie between 1000-01-01T00:00:00Z and
+    9999-12-31T23:59:59.999999Z (MySQL's `datetime(6)` range), checked before any
+    write on every backend; outside it is
+    `InvalidEntry { field: CreatedAt, problem: OutOfRange }`. MySQL refused such
+    values (as a database error); PostgreSQL and SQLite stored them.
   - `find_with_filters_cursor` reads the total and the page in one read-only
     snapshot (`with_read_snapshot`), so `total`, `items` and `has_more` come from
     one committed state; before, the two independent statements
