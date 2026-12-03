@@ -75,10 +75,28 @@ fn a_tls_endpoint_builds_with_a_backend() {
     client(&url("valkeys://cache.example")).expect("valkeys");
 }
 
+/// Raw credentials reach redis-rs exactly, reserved characters and `%XX` sequences included.
+#[test]
+fn raw_credentials_reach_the_client_unchanged() {
+    for raw in ["raw%2F#\u{5bc6}\u{7801}", "p@ss:word/?[]", "%", "100%25"] {
+        let endpoint = RedisEndpoint::Credentials {
+            base_url: "redis://cache.example:6379/0".into(),
+            username: Some(raw.into()),
+            password: Some(raw.into()),
+        };
+        let client = client(&endpoint).expect(raw);
+        let settings = client.get_connection_info().redis_settings();
+        assert_eq!(settings.username(), Some(raw));
+        assert_eq!(settings.password(), Some(raw));
+    }
+}
+
 #[test]
 fn tls_schemes_are_recognized_exactly() {
     assert_eq!(tls_scheme("rediss://h"), Some("rediss"));
     assert_eq!(tls_scheme("Valkeys://h"), Some("valkeys"));
+    // The URL parser strips leading C0 controls and spaces, so detection must too.
+    assert_eq!(tls_scheme(" \n\trediss://h"), Some("rediss"));
     for plain in [
         "redis://h",
         "redis+unix:///tmp/r.sock",

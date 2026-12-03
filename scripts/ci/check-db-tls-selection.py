@@ -66,8 +66,9 @@ FAMILIES = (
 OWNERS = FAMILIES[0].owners
 # Current violations that a tracked change removes. Each must still match a violation: a stale
 # entry fails the check, so this list only shrinks.
+# Keyed by crate and family: an exception excuses only that family's selections.
 EXCEPTIONS = {
-    "aster_forge_config": "TODO(RFC-0001 phase 3, #172 D7): the config move drops the sea-orm features",
+    ("aster_forge_config", "database"): "TODO(RFC-0001 phase 3, #172 D7): the config move drops the sea-orm features",
 }
 
 
@@ -155,18 +156,15 @@ def tls_errors(packages: list[dict], exceptions: dict = EXCEPTIONS) -> list[str]
         name = package["name"]
         if is_test_support(package):
             continue
-        found = feature_violations(package) + dependency_violations(package)
-        if not found:
-            continue
-        if name in exceptions:
-            excused.add(name)
-            continue
-        for family, problem in found:
+        for family, problem in feature_violations(package) + dependency_violations(package):
+            if (name, family.name) in exceptions:
+                excused.add((name, family.name))
+                continue
             errors.append(f"{name}: {problem}; {advice(family)}")
-    for name, reason in sorted(exceptions.items()):
-        if name not in excused:
+    for (name, family), reason in sorted(exceptions.items()):
+        if (name, family) not in excused:
             errors.append(
-                f"{name}: exception no longer needed ({reason}); delete it from EXCEPTIONS in "
+                f"{name}: {family} exception no longer needed ({reason}); delete it from EXCEPTIONS in "
                 "scripts/ci/check-db-tls-selection.py"
             )
     return errors

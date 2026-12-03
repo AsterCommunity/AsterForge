@@ -967,6 +967,10 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Fixed
 
+- **Raw credentials containing `%` round-trip exactly** —
+  `aster_forge_utils::url::url_with_credentials` escapes `%` before setting the userinfo, so a raw
+  password such as `raw%2F` reaches the consumer (Redis, a database URL) as `raw%2F` instead of
+  being decoded to `raw/`. Affects every `Credentials` endpoint of cache, events and config.
 - **Choosing native TLS no longer also compiles rustls (#166)** — `redis-native-tls` in
   `aster_forge_events`, `aster_forge_cache` and `aster_forge_test` forwarded
   `redis/tokio-native-tls-comp` next to a crate feature named `redis`, so Cargo enabled that rustls

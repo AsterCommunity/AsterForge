@@ -189,8 +189,16 @@ class DbTlsSelectionTests(unittest.TestCase):
 
     def test_exceptions_excuse_a_listed_crate_and_go_stale(self):
         offender = pkg("audit", {"db-writer": ["aster_forge_db/rustls"]})
-        self.assertEqual(errors(offender, exceptions={"audit": "moves"}), [])
-        self.assert_one_error(errors(pkg("audit"), exceptions={"audit": "moves"}), "no longer needed")
+        self.assertEqual(errors(offender, exceptions={("audit", "database"): "moves"}), [])
+        self.assert_one_error(errors(pkg("audit"), exceptions={("audit", "database"): "moves"}), "no longer needed")
+
+    def test_an_exception_excuses_only_its_family(self):
+        both = pkg("config", {"sea-orm": ["sea-orm/runtime-tokio-rustls"], "redis": ["redis/tokio-native-tls-comp"]})
+        self.assert_one_error(
+            errors(both, exceptions={("config", "database"): "moves"}),
+            "`redis/tokio-native-tls-comp`",
+            "Redis",
+        )
 
 
 if __name__ == "__main__":

@@ -153,9 +153,12 @@ pub fn client(endpoint: &RedisEndpoint) -> Result<redis::Client, RedisClientErro
     redis::Client::open(url).map_err(RedisClientError::InvalidUrl)
 }
 
-/// The TLS scheme `url` starts with, if any (case-insensitive, as URL schemes are).
+/// The TLS scheme `url` starts with, if any. Like the URL parser, it ignores leading C0 controls
+/// and spaces, and compares the scheme case-insensitively.
 fn tls_scheme(url: &str) -> Option<&'static str> {
-    let (scheme, _) = url.split_once("://")?;
+    let (scheme, _) = url
+        .trim_start_matches(|c: char| c <= ' ')
+        .split_once("://")?;
     TLS_SCHEMES
         .into_iter()
         .find(|tls| scheme.eq_ignore_ascii_case(tls))
