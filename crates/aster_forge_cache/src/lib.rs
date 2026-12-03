@@ -16,15 +16,6 @@
     )
 )]
 
-// redis-rs silently prefers rustls when both TLS integrations are compiled in, so "both" would
-// leave the backend to whichever dependency edge enabled the second one (#166).
-#[cfg(all(feature = "redis", feature = "redis-native-tls"))]
-compile_error!(
-    "aster_forge_cache: features `redis` (rustls) and `redis-native-tls` select the Redis TLS backend and \
-     are mutually exclusive; enable exactly one, and find the edge that enabled the other with \
-     `cargo tree -e features -i aster_forge_cache`"
-);
-
 #[cfg(feature = "bloom")]
 pub mod bloom;
 mod gcra;
@@ -34,7 +25,7 @@ mod limiter;
 #[cfg(feature = "memory")]
 mod memory;
 mod metrics;
-#[cfg(any(feature = "redis", feature = "redis-native-tls"))]
+#[cfg(feature = "redis")]
 mod redis_cache;
 #[cfg(feature = "memory")]
 mod reservation;
@@ -59,7 +50,7 @@ pub use limiter::{GcraLimitConfig, GcraLimiter, GcraReady, GcraStartupError, Red
 #[cfg(feature = "memory")]
 pub use memory::MemoryCache;
 pub use metrics::{CacheEvent, CacheMetrics, CacheMetricsRecorder, GcraEvent, RedisCircuitReason};
-#[cfg(any(feature = "redis", feature = "redis-native-tls"))]
+#[cfg(feature = "redis")]
 pub use redis_cache::RedisCache;
 
 /// Result type returned by cache operations.
@@ -80,6 +71,13 @@ pub enum CacheError {
         /// Remaining fallback-circuit duration in milliseconds.
         remaining_ms: u128,
     },
+    /// The Redis endpoint could not be turned into a connection: an invalid URL or credentials,
+    /// a TLS endpoint without a Redis TLS backend
+    /// ([`RedisClientError::TlsBackendNotCompiled`](aster_forge_redis::RedisClientError::TlsBackendNotCompiled)),
+    /// or a failed first connection.
+    #[cfg(feature = "redis")]
+    #[error("redis cache endpoint: {0}")]
+    RedisClient(#[source] aster_forge_redis::RedisClientError),
     /// Redis health check returned an error.
     #[error("redis cache health check: {0}")]
     RedisHealthCheck(String),
@@ -91,7 +89,14 @@ pub enum CacheError {
     },
 }
 
-#[cfg(any(feature = "redis", feature = "redis-native-tls"))]
+#[cfg(feature = "redis")]
+impl From<aster_forge_redis::RedisClientError> for CacheError {
+    fn from(value: aster_forge_redis::RedisClientError) -> Self {
+        Self::RedisClient(value)
+    }
+}
+
+#[cfg(feature = "redis")]
 impl From<redis::RedisError> for CacheError {
     fn from(value: redis::RedisError) -> Self {
         Self::RedisConnection(value.to_string())
@@ -258,7 +263,7 @@ impl aster_forge_config::ValidatableConfig for CacheConfig {
     }
 }
 
-#[cfg(any(feature = "redis", feature = "redis-native-tls"))]
+#[cfg(feature = "redis")]
 fn redis_backend_target_url(endpoint: &str) -> String {
     let Some((scheme, rest)) = endpoint.split_once("://") else {
         return "configured".to_string();
@@ -273,7 +278,7 @@ fn redis_backend_target_url(endpoint: &str) -> String {
     }
 }
 
-#[cfg(any(feature = "redis", feature = "redis-native-tls"))]
+#[cfg(feature = "redis")]
 fn redis_backend_target(endpoint: &CacheEndpoint) -> String {
     match endpoint {
         CacheEndpoint::Url(url) => redis_backend_target_url(url),
@@ -506,7 +511,7 @@ pub async fn create_cache(config: &CacheConfig, metrics: CacheMetrics) -> Arc<dy
 /// Builds the configured backend, without any fallback.
 #[cfg(feature = "memory")]
 #[cfg_attr(
-    not(any(feature = "redis", feature = "redis-native-tls")),
+    not(feature = "redis"),
     expect(
         clippy::unused_async,
         reason = "The Redis feature awaits connection setup; keep one factory API across feature sets."
@@ -517,7 +522,7 @@ async fn construct_cache(
     metrics: &CacheMetrics,
 ) -> Result<Arc<dyn CacheBackend>> {
     match config.normalized_backend().as_ref() {
-        #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
+        #[cfg(feature = "redis")]
         "redis" => {
             let cache = redis_cache::RedisCache::from_endpoint(
                 &config.endpoint,
@@ -751,7 +756,7 @@ mod tests {
         );
     }
 
-    #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
+    #[cfg(feature = "redis")]
     #[tokio::test]
     async fn explicit_error_policy_returns_redis_construction_error() {
         let Err(error) = super::create_cache_with_policy(
@@ -768,10 +773,20 @@ mod tests {
             panic!("invalid Redis endpoint should be returned to explicit callers");
         };
 
-        assert!(error.to_string().contains("redis cache connection"));
+        assert!(
+            matches!(
+                error,
+                CacheError::RedisClient(aster_forge_redis::RedisClientError::InvalidUrl(_))
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "redis cache endpoint: invalid Redis connection URL"
+        );
     }
 
-    #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
+    #[cfg(feature = "redis")]
     #[test]
     fn redis_backend_target_strips_credentials() {
         assert_eq!(
@@ -782,7 +797,7 @@ mod tests {
         );
     }
 
-    #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
+    #[cfg(feature = "redis")]
     #[test]
     fn redis_backend_target_keeps_host_without_credentials() {
         assert_eq!(
@@ -791,7 +806,7 @@ mod tests {
         );
     }
 
-    #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
+    #[cfg(feature = "redis")]
     #[test]
     fn redis_backend_target_handles_malformed_or_empty_hosts() {
         assert_eq!(

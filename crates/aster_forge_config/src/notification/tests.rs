@@ -1,4 +1,4 @@
-#[cfg(not(any(feature = "redis-pubsub", feature = "redis-pubsub-native-tls")))]
+#[cfg(not(feature = "redis-pubsub"))]
 use super::CONFIG_SYNC_BACKEND_REDIS;
 use super::{
     CONFIG_SYNC_BACKEND_DISABLED, ConfigChangeEvent, ConfigChangeNotifier,
@@ -330,7 +330,7 @@ fn config_sync_topic_maps_to_redis_channel_shape() {
     );
 }
 
-#[cfg(not(any(feature = "redis-pubsub", feature = "redis-pubsub-native-tls")))]
+#[cfg(not(feature = "redis-pubsub"))]
 #[test]
 fn redis_config_sync_backend_requires_feature() {
     let result = build_config_sync_runtime(
@@ -350,6 +350,26 @@ fn redis_config_sync_backend_requires_feature() {
             .to_string()
             .contains("requires the redis-pubsub feature")
     );
+}
+
+/// The Redis TLS backend is the product's choice on `aster_forge_redis`; without one, a
+/// `rediss://` config sync endpoint fails at construction naming the features to enable.
+#[cfg(feature = "redis-pubsub")]
+#[test]
+fn a_tls_redis_endpoint_needs_the_products_redis_tls_backend() {
+    let result =
+        crate::RedisConfigChangeNotifier::from_url("rediss://cache.example:6380", "aster:config");
+    if aster_forge_redis::tls_backend().is_some() {
+        result.expect("a TLS backend is compiled in");
+        return;
+    }
+    let Err(error) = result else {
+        panic!("rediss:// without a TLS backend must be refused");
+    };
+    let message = error.to_string();
+    for needle in ["rediss://", "rustls", "native-tls", "aster_forge_redis"] {
+        assert!(message.contains(needle), "{message}");
+    }
 }
 
 #[tokio::test]

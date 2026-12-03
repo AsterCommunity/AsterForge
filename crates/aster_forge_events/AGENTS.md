@@ -20,6 +20,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Distinguish connection failure, stream termination, and cancellation explicitly. Never reconnect after cancellation.
 - Backoff requires a cap and jitter. Tests use controlled policies rather than real long sleeps.
 - With the `redis` feature disabled, the local bus and broker-neutral supervisor must remain usable.
+- Redis clients are built through `aster_forge_redis` (`default-features = false`); never enable a TLS feature of `redis` here. The product selects the Redis TLS backend on `aster_forge_redis` (#166).
 
 ## Validation
 

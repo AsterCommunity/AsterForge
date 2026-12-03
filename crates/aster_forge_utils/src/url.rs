@@ -128,11 +128,15 @@ pub fn url_with_credentials(
         return Ok(url);
     }
 
-    url.set_username(username.unwrap_or_default())
+    // `Url` percent-encodes userinfo but leaves `%` itself alone, so a raw `%2F` would decode to
+    // `/`. Escaping `%` first makes every raw value round-trip exactly.
+    let username = username.map(|value| value.replace('%', "%25"));
+    let password = password.map(|value| value.replace('%', "%25"));
+    url.set_username(username.as_deref().unwrap_or_default())
         .map_err(|()| {
             UtilsError::invalid_value(format!("{context} does not support username credentials"))
         })?;
-    url.set_password(password).map_err(|()| {
+    url.set_password(password.as_deref()).map_err(|()| {
         UtilsError::invalid_value(format!("{context} does not support password credentials"))
     })?;
     Ok(url)
@@ -483,6 +487,23 @@ mod tests {
         assert!(!url.as_str().contains(username));
         assert!(!url.as_str().contains(password));
         assert_eq!(Url::parse(url.as_str()).unwrap(), url);
+    }
+
+    #[test]
+    fn credentials_with_percent_escapes_round_trip_unchanged() {
+        // A raw `%2F` must stay the three characters `%`, `2`, `F` after the consumer decodes
+        // the userinfo, not become `/`.
+        for raw in ["raw%2F#\u{5bc6}\u{7801}", "%41%", "100%25"] {
+            let url = url_with_credentials(
+                "redis://cache.example:6379/0",
+                Some(raw),
+                Some(raw),
+                "Redis base URL",
+            )
+            .unwrap();
+            assert_eq!(decode_userinfo(url.username()), raw);
+            assert_eq!(decode_userinfo(url.password().unwrap()), raw);
+        }
     }
 
     #[test]

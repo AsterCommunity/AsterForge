@@ -34,9 +34,9 @@ default = []
 containers = ["dep:fs2", "dep:serde", "dep:serde_json", "dep:testcontainers", "dep:tokio"]
 process = []
 smtp = ["dep:aster_forge_http", "aster_forge_http/json", "containers"]
-redis-core = ["containers", "dep:redis"]
-redis = ["redis-core", "redis/tokio-rustls-comp"]
-redis-native-tls = ["redis-core", "redis?/tokio-native-tls-comp"]
+# A plaintext Redis container. No TLS backend: the crate under test brings the product's choice
+# through aster_forge_redis (#166).
+redis = ["containers", "dep:redis"]
 database-core = ["containers", "dep:sea-orm"]
 postgres = ["database-core", "sea-orm/runtime-tokio-rustls"]
 mysql = ["database-core", "sea-orm/runtime-tokio-rustls"]

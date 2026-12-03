@@ -16,7 +16,7 @@ publish = true
 layer = "L1"
 same-layer-deps = ["aster_forge_config_macros", "aster_forge_events"]
 # Forwarded TLS backends exclude each other (#166); the generic all-features run keeps the first.
-exclusive-features = [["redis-pubsub", "redis-pubsub-native-tls"], ["sea-orm", "sea-orm-native-tls"]]
+exclusive-features = [["sea-orm", "sea-orm-native-tls"]]
 
 # CI test sets (RFC 0002). Redis config synchronization runs against a Redis container.
 [[package.metadata.aster-forge.test]]
@@ -37,7 +37,7 @@ checks = ["test"]
 # The native-tls forwards build together with the other optional features (#166).
 [[package.metadata.aster-forge.test]]
 name = "tls-native"
-features = ["openapi", "generated-secrets", "redis-pubsub-native-tls", "sea-orm-native-tls"]
+features = ["openapi", "generated-secrets", "redis-pubsub", "sea-orm-native-tls"]
 checks = ["clippy"]
 
 [package.metadata.docs.rs]
@@ -49,9 +49,9 @@ default = []
 openapi = ["dep:utoipa"]
 # Generated secret keys written back to `config.toml` (`generated_secrets`).
 generated-secrets = ["dep:toml_edit"]
-redis-pubsub-core = ["dep:redis", "aster_forge_events/redis-core"]
-redis-pubsub = ["redis-pubsub-core", "redis/tokio-rustls-comp", "aster_forge_events/redis"]
-redis-pubsub-native-tls = ["redis-pubsub-core", "redis/tokio-native-tls-comp", "aster_forge_events/redis-native-tls"]
+# Redis Pub/Sub config sync through aster_forge_events. It selects no TLS backend: the product
+# selects one on aster_forge_redis (#166).
+redis-pubsub = ["dep:redis", "aster_forge_events/redis"]
 sea-orm-core = ["dep:sea-orm"]
 sea-orm = ["sea-orm-core", "sea-orm/runtime-tokio-rustls"]
 sea-orm-native-tls = ["sea-orm-core", "sea-orm?/runtime-tokio-native-tls"]
@@ -74,6 +74,8 @@ tracing.workspace = true
 utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
+# No TLS backend: the tests check what a product without one gets.
+aster_forge_redis.workspace = true
 aster_forge_test = { workspace = true, features = ["logs", "redis"] }
 tokio = { workspace = true, features = ["test-util"] }
 uuid.workspace = true

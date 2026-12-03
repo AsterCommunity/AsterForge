@@ -238,7 +238,15 @@ async fn test_redis_backend_with_invalid_url_can_return_the_construction_error()
         panic!("explicit error policy should preserve Redis construction failure");
     };
 
-    assert!(error.to_string().contains("redis cache connection"));
+    assert!(
+        matches!(
+            error,
+            aster_forge_cache::CacheError::RedisClient(
+                aster_forge_redis::RedisClientError::InvalidUrl(_)
+            )
+        ),
+        "{error:?}"
+    );
 }
 
 #[cfg(feature = "redis")]

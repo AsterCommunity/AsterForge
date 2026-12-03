@@ -32,6 +32,7 @@ members = [
     "crates/aster_forge_storage_core",
     "crates/aster_forge_tasks",
     "crates/aster_forge_test",
+    "crates/aster_forge_redis",
     "crates/aster_forge_utils",
     "crates/aster_forge_validation",
     "crates/aster_forge_webdav",
@@ -85,6 +86,7 @@ aster_forge_observability = { path = "crates/aster_forge_observability", version
 aster_forge_runtime = { path = "crates/aster_forge_runtime", version = "=0.1.0-alpha.5" }
 aster_forge_tasks = { path = "crates/aster_forge_tasks", version = "=0.1.0-alpha.5", default-features = false }
 aster_forge_test = { path = "crates/aster_forge_test", version = "=0.1.0-alpha.5" }
+aster_forge_redis = { path = "crates/aster_forge_redis", version = "=0.1.0-alpha.1", default-features = false }
 aster_forge_utils = { path = "crates/aster_forge_utils", version = "=0.1.0-alpha.4" }
 aster_forge_validation = { path = "crates/aster_forge_validation", version = "=0.1.0-alpha.2" }
 aster_forge_xml = { path = "crates/aster_forge_xml", version = "=0.1.0-alpha.4" }

@@ -1,0 +1,66 @@
+[package]
+name = "aster_forge_redis"
+version = "0.1.0-alpha.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Redis client construction and the one Redis TLS backend choice for Aster services"
+readme = "README.md"
+keywords = ["redis", "tls", "client"]
+categories = ["database"]
+publish = true
+
+[package.metadata.aster-forge]
+layer = "L0"
+same-layer-deps = ["aster_forge_utils"]
+# Two TLS backends together are rejected (#166); the generic all-features run keeps the first.
+exclusive-features = [["rustls", "native-tls"]]
+
+# CI test sets (RFC 0002).
+# Redis TLS backend selection (#166): both together are a compile error; each backend alone and
+# no backend build and pass their tests (without one, a `rediss://` endpoint is a typed error).
+[[package.metadata.aster-forge.test]]
+name = "tls-both-rejected"
+no-default-features = true
+features = ["rustls", "native-tls"]
+expect = "compile-error"
+
+[[package.metadata.aster-forge.test]]
+name = "tls-native"
+no-default-features = true
+features = ["native-tls"]
+checks = ["test", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "tls-none"
+no-default-features = true
+checks = ["test", "clippy"]
+
+# cache, events and config with every Redis feature resolve to the one backend the product picks
+# on this crate, whichever it is.
+[[package.metadata.aster-forge.test]]
+name = "tls-selection"
+script = "scripts/test-redis-tls-selection.py"
+
+[package.metadata.docs.rs]
+# The default rustls backend; `native-tls` is the alternative.
+features = ["rustls"]
+
+[features]
+default = ["rustls"]
+# The Redis TLS backend. Select exactly one, once, here; cache, events and config never do.
+rustls = ["redis/tokio-rustls-comp"]
+native-tls = ["redis/tokio-native-tls-comp"]
+
+[dependencies]
+aster_forge_utils.workspace = true
+redis.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

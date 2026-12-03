@@ -14,9 +14,11 @@ use crate::{
 /// Redis event transport errors returned while creating a publisher.
 #[derive(Debug, thiserror::Error)]
 pub enum RedisEventBusError {
-    /// The Redis client could not be created from the configured URL.
-    #[error("open Redis event URL: {0}")]
-    Open(String),
+    /// The Redis client could not be created from the configured endpoint: an invalid URL or
+    /// credentials, or a TLS endpoint without a Redis TLS backend
+    /// ([`aster_forge_redis::RedisClientError::TlsBackendNotCompiled`]).
+    #[error("open Redis event endpoint: {0}")]
+    Open(#[source] aster_forge_redis::RedisClientError),
     /// A configured event topic is empty.
     #[error("event topic must not be empty")]
     EmptyTopic,
@@ -73,8 +75,9 @@ impl RedisEventBus {
         if topic.trim().is_empty() {
             return Err(RedisEventBusError::EmptyTopic);
         }
-        let client = redis::Client::open(url)
-            .map_err(|error| RedisEventBusError::Open(error.to_string()))?;
+        let client =
+            aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(url.to_owned()))
+                .map_err(RedisEventBusError::Open)?;
         Ok(Self {
             client,
             topic,
@@ -101,16 +104,12 @@ impl RedisEventBus {
         if topic.trim().is_empty() {
             return Err(RedisEventBusError::EmptyTopic);
         }
-        let url = aster_forge_utils::url::url_with_credentials(
-            base_url,
-            username,
-            password,
-            "Redis event base URL",
-        )
-        .map_err(|error| RedisEventBusError::Open(error.to_string()))?;
-        let client = redis::Client::open(url).map_err(|_| {
-            RedisEventBusError::Open("invalid Redis event connection configuration".to_string())
-        })?;
+        let client = aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Credentials {
+            base_url: base_url.to_owned(),
+            username: username.map(str::to_owned),
+            password: password.map(str::to_owned),
+        })
+        .map_err(RedisEventBusError::Open)?;
         Ok(Self {
             client,
             topic,
@@ -259,6 +258,30 @@ impl EventSubscriptionSource for RedisEventBus {
 #[cfg(test)]
 mod tests {
     use super::{RedisEventBus, RedisEventBusError};
+
+    /// The TLS backend is the product's choice on `aster_forge_redis`; without one, a `rediss://`
+    /// bus fails at construction with the typed error naming the features.
+    #[test]
+    fn a_tls_endpoint_needs_the_products_redis_tls_backend() {
+        let result = RedisEventBus::from_url("rediss://cache.example:6380", "aster.events");
+        if aster_forge_redis::tls_backend().is_some() {
+            result.expect("a TLS backend is compiled in");
+            return;
+        }
+        let Err(error) = result else {
+            panic!("rediss:// without a TLS backend must be refused");
+        };
+        assert!(
+            matches!(
+                error,
+                RedisEventBusError::Open(
+                    aster_forge_redis::RedisClientError::TlsBackendNotCompiled { scheme: "rediss" }
+                )
+            ),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("aster_forge_redis"), "{error}");
+    }
 
     #[test]
     fn rejects_empty_topics() {

@@ -108,7 +108,7 @@ impl MemoryCache {
     }
 
     /// The memory cache inside the Redis backend: its GCRA map holds the fallback buckets.
-    #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
+    #[cfg(feature = "redis")]
     pub(crate) fn local_fallback(default_ttl: u64, metrics: CacheMetrics) -> Self {
         Self::with_source(default_ttl, metrics, GcraSource::LocalFallback)
     }

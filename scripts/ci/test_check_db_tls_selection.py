@@ -85,10 +85,51 @@ class DbTlsSelectionTests(unittest.TestCase):
     def test_other_features_of_the_owners_pass(self):
         self.assertEqual(errors(pkg("domain", {"store": ["dep:aster_forge_db", "aster_forge_db/system-config"]})), [])
 
-    def test_smtp_and_redis_tls_are_out_of_scope(self):
+    def test_smtp_tls_is_out_of_scope(self):
+        self.assertEqual(errors(pkg("mail", {"rustls": ["lettre/tokio1-rustls-tls"]})), [])
+
+    def test_only_aster_forge_redis_selects_the_redis_backend(self):
         self.assertEqual(
-            errors(pkg("mail", {"rustls": ["lettre/tokio1-rustls-tls"], "redis": ["redis/tokio-rustls-comp"]})),
+            errors(
+                pkg(
+                    "aster_forge_redis",
+                    {"rustls": ["redis/tokio-rustls-comp"], "native-tls": ["redis/tokio-native-tls-comp"]},
+                    [("redis", None, ["tokio-comp"], False)],
+                )
+            ),
             [],
+        )
+        for value in ["redis/tokio-rustls-comp", "redis?/tokio-native-tls-comp", "redis/tls-rustls", "aster_forge_redis/native-tls"]:
+            self.assert_one_error(
+                errors(pkg("cache", {"redis": ["dep:redis", value]})),
+                "cache",
+                f"`{value}`",
+                "only aster_forge_redis selects the Redis TLS backend",
+            )
+        # Redis features that select no TLS pass.
+        self.assertEqual(errors(pkg("cache", {"redis": ["dep:redis", "redis/script", "dep:aster_forge_redis"]})), [])
+
+    def test_aster_forge_redis_with_default_features_selects_rustls(self):
+        self.assert_one_error(
+            errors(pkg("events", deps=[("aster_forge_redis", None, [], True)])),
+            "dependency `aster_forge_redis` uses its default features",
+        )
+        self.assert_one_error(
+            errors(pkg("events", deps=[("redis", None, ["tokio-comp", "tokio-native-tls-comp"], False)])),
+            "dependency `redis`",
+            "Redis",
+        )
+
+    def test_an_owner_may_select_only_its_own_family(self):
+        self.assert_one_error(
+            errors(pkg("aster_forge_db", {"redis": ["redis/tokio-rustls-comp"]})),
+            "aster_forge_db",
+            "Redis",
+        )
+        self.assert_one_error(
+            errors(pkg("aster_forge_redis", {"db": ["sea-orm/runtime-tokio-rustls"]})),
+            "aster_forge_redis",
+            "database",
         )
 
     def test_a_dependency_declared_with_a_tls_feature_fails(self):
@@ -148,8 +189,16 @@ class DbTlsSelectionTests(unittest.TestCase):
 
     def test_exceptions_excuse_a_listed_crate_and_go_stale(self):
         offender = pkg("audit", {"db-writer": ["aster_forge_db/rustls"]})
-        self.assertEqual(errors(offender, exceptions={"audit": "moves"}), [])
-        self.assert_one_error(errors(pkg("audit"), exceptions={"audit": "moves"}), "no longer needed")
+        self.assertEqual(errors(offender, exceptions={("audit", "database"): "moves"}), [])
+        self.assert_one_error(errors(pkg("audit"), exceptions={("audit", "database"): "moves"}), "no longer needed")
+
+    def test_an_exception_excuses_only_its_family(self):
+        both = pkg("config", {"sea-orm": ["sea-orm/runtime-tokio-rustls"], "redis": ["redis/tokio-native-tls-comp"]})
+        self.assert_one_error(
+            errors(both, exceptions={("config", "database"): "moves"}),
+            "`redis/tokio-native-tls-comp`",
+            "Redis",
+        )
 
 
 if __name__ == "__main__":

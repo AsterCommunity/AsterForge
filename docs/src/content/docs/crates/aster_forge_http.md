@@ -68,8 +68,8 @@ Forge 不自动安装全局 provider；provider 冲突由产品入口处理。
   `build()` / `build_blocking()` 必须先调用 `HttpClient::builder().tls_backend(TlsBackend::Rustls)` 或
   `TlsBackend::Native`，否则在构造时（也就是产品启动时）返回 `HttpClientBuildError::TlsBackendNotChosen`，
   错误信息写明两个后端和要调用的方法。Forge 不会退回 reqwest 自己的默认（两者都在时 reqwest 默认选 native-tls）。
-- 这是 http 与 `aster_forge_db`、`aster_forge_events`、`aster_forge_cache` 的区别：sqlx 和 redis-rs 没有按连接选择后端的能力，
-  两者都编译时会静默选一个（sqlx 选 native-tls，redis-rs 选 rustls），所以那三个 crate 直接 `compile_error!`；
+- 这是 http 与 `aster_forge_db`、`aster_forge_redis` 的区别：sqlx 和 redis-rs 没有按连接选择后端的能力，
+  两者都编译时会静默选一个（sqlx 选 native-tls，redis-rs 选 rustls），所以那两个 crate 直接 `compile_error!`；
   http 能按 client 选择，所以只要求显式选择。
 - `build()` / `build_blocking()` 的错误类型是 `HttpClientBuildError { TlsBackendNotChosen, Transport(reqwest::Error) }`。
 - `TlsBackend` 与 `tls_backend()` 总是存在；未编译任何 TLS feature 时 `TlsBackend` 没有 variant。证书 API 仍只在编译了 TLS 时存在；

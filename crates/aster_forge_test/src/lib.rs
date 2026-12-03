@@ -36,5 +36,5 @@ pub mod smtp;
 pub mod mysql;
 #[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
 pub mod postgres;
-#[cfg(any(feature = "redis", feature = "redis-native-tls"))]
+#[cfg(feature = "redis")]
 pub mod redis;

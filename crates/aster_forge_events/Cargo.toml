@@ -15,8 +15,6 @@ publish = true
 [package.metadata.aster-forge]
 layer = "L1"
 same-layer-deps = []
-# Two TLS backends together are rejected (#166); the generic all-features run keeps the first.
-exclusive-features = [["redis", "redis-native-tls"]]
 
 # CI test sets (RFC 0002). The Redis event bus contract runs against a Redis container.
 [[package.metadata.aster-forge.test]]
@@ -26,32 +24,21 @@ tests = ["redis_event_bus"]
 services = ["redis"]
 checks = ["test"]
 
-# Redis TLS backend selection (#166): both together are a compile error; native-tls builds. The
-# default features select no backend.
-[[package.metadata.aster-forge.test]]
-name = "tls-both-rejected"
-features = ["redis", "redis-native-tls"]
-expect = "compile-error"
-
-[[package.metadata.aster-forge.test]]
-name = "tls-native"
-features = ["redis-native-tls"]
-checks = ["clippy"]
-
 [package.metadata.docs.rs]
-# rustls Redis transport; `redis-native-tls` is the alternative backend.
+# The Redis transport. The TLS backend is the product's choice on aster_forge_redis.
 features = ["redis"]
 
 [features]
 default = []
-redis-core = ["dep:redis"]
-redis = ["redis-core", "redis/tokio-rustls-comp"]
-redis-native-tls = ["redis-core", "redis?/tokio-native-tls-comp"]
+# The Redis Pub/Sub transport. It selects no TLS backend: the product selects one on
+# aster_forge_redis (#166).
+redis = ["dep:redis", "dep:aster_forge_redis"]
 
 [dependencies]
 async-trait.workspace = true
 aster_forge_utils = { workspace = true }
 futures.workspace = true
+aster_forge_redis = { workspace = true, optional = true }
 redis = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }

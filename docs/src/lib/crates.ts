@@ -51,6 +51,7 @@ export const crateGroups: ForgeCrateGroup[] = [
 		crates: [
 			{ name: 'aster_forge_db', label: 'Database', guide: true },
 			{ name: 'aster_forge_db_migration', label: 'Database migration', guide: true },
+			{ name: 'aster_forge_redis', label: 'Redis', guide: true },
 			{ name: 'aster_forge_cache', label: 'Cache', guide: true },
 			{ name: 'aster_forge_events', label: 'Events', guide: true },
 			{ name: 'aster_forge_tasks', label: 'Tasks', guide: true },

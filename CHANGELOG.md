@@ -573,15 +573,37 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_redis`: the one place that selects Redis TLS (breaking, #166 follow-up)** — a
+  new L0 crate owns Redis client construction (`RedisEndpoint`, `client()`,
+  `connection_manager()` with an explicit `RedisConnectionPolicy`, the typed `RedisClientError`)
+  and the Redis TLS backend: `rustls` (default) or `native-tls`, a compile error when both are on,
+  and neither allowed (`rediss://` / `valkeys://` then fail at construction with
+  `RedisClientError::TlsBackendNotCompiled`, which names the features). Cargo unifies every
+  crate's `redis` features, so per-crate guards could not see a mix such as
+  `aster_forge_cache/redis-native-tls` with `aster_forge_events/redis`; now there is one choice.
+  `aster_forge_cache`, `aster_forge_events` and `aster_forge_config` select no Redis TLS and
+  build their clients through it. Removed without aliases: `redis-native-tls` and `redis-core` of
+  `aster_forge_cache`, `aster_forge_events` and `aster_forge_test`; `redis-pubsub-core` and
+  `redis-pubsub-native-tls` of `aster_forge_config`; the cache and events `compile_error!` guards.
+  `CacheError` gains `RedisClient(RedisClientError)` for construction failures (an invalid URL was
+  `RedisConnection(String)`); `RedisEventBusError::Open` now carries the `RedisClientError` as its
+  source instead of a string. `check-db-tls-selection.py` checks both families: only
+  `aster_forge_db` / `aster_forge_db_migration` select database TLS and only
+  `aster_forge_redis` selects Redis TLS. Migration: products that use Redis add
+  `aster_forge_redis` (default features for rustls, or `default-features = false, features =
+  ["native-tls"]`) and drop any `redis-native-tls` / `redis-pubsub-native-tls`; without a
+  backend, `rediss://` endpoints fail at startup with the error above. Match
+  `CacheError::RedisClient` and `RedisEventBusError::Open(RedisClientError)` where the old string
+  variants were matched.
 - **TLS backends: rustls by default, native-tls only by explicit choice, and both compiled in
   means you must choose (breaking, #166)** — measured on the locked versions: with both backends
   compiled in, sqlx 0.9.1 silently uses native-tls, redis 1.8.3 silently uses rustls, and reqwest
   0.13.5 defaults to native-tls unless a client picks one.
-  - `aster_forge_db` (`rustls` + `native-tls`), `aster_forge_events` and `aster_forge_cache`
-    (`redis` + `redis-native-tls`) reject both together with a `compile_error!` naming both
-    features and `cargo tree -e features -i <crate>`. sqlx and redis-rs cannot choose per
-    connection, so there is nothing to fall back to. Migration: enable exactly one; the error
-    names the edge to remove.
+  - `aster_forge_db` (`rustls` + `native-tls`) and `aster_forge_redis` (see its entry above)
+    reject both together with a `compile_error!` naming both features and
+    `cargo tree -e features -i <crate>`. sqlx and redis-rs cannot choose per connection, so
+    there is nothing to fall back to. Migration: enable exactly one; the error names the edge to
+    remove.
   - `aster_forge_http` keeps both as a legal build, because reqwest chooses per client. With both
     compiled in, `HttpClientBuilder::build()` / `build_blocking()` without `.tls_backend(..)` now
     fail with `HttpClientBuildError::TlsBackendNotChosen` instead of silently using native-tls.
@@ -961,12 +983,16 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Fixed
 
-- **`redis-native-tls` no longer also selects rustls (#166)** — in `aster_forge_events`,
-  `aster_forge_cache` and `aster_forge_test`, `redis-native-tls` forwarded `redis/tokio-native-tls-comp`
-  next to a crate feature named `redis`, so Cargo enabled that rustls feature too and redis-rs used
-  rustls. `aster_forge_config`'s `sea-orm-native-tls` did the same with its `sea-orm` feature, which
-  compiled both sqlx stacks. The forwards now use `dep?/feature`, so these features select native
-  TLS only.
+- **Raw credentials containing `%` round-trip exactly** —
+  `aster_forge_utils::url::url_with_credentials` escapes `%` before setting the userinfo, so a raw
+  password such as `raw%2F` reaches the consumer (Redis, a database URL) as `raw%2F` instead of
+  being decoded to `raw/`. Affects every `Credentials` endpoint of cache, events and config.
+- **Choosing native TLS no longer also compiles rustls (#166)** — `redis-native-tls` in
+  `aster_forge_events`, `aster_forge_cache` and `aster_forge_test` forwarded
+  `redis/tokio-native-tls-comp` next to a crate feature named `redis`, so Cargo enabled that rustls
+  feature too and redis-rs used rustls; those features are now gone, replaced by the choice on
+  `aster_forge_redis`. `aster_forge_config`'s `sea-orm-native-tls` did the same with its `sea-orm`
+  feature, which compiled both sqlx stacks; it now forwards with `dep?/feature`.
 
 - **Email policy domains match Unicode domains** —
   `normalized_email_and_domain` returns the domain in its ASCII (punycode)

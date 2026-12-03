@@ -77,7 +77,7 @@ mod runtime;
 mod value;
 
 pub use error::{ConfigCoreError, Result};
-#[cfg(any(feature = "redis-pubsub", feature = "redis-pubsub-native-tls"))]
+#[cfg(feature = "redis-pubsub")]
 pub use notification::RedisConfigChangeNotifier;
 pub use notification::{
     CONFIG_SYNC_BACKEND_DISABLED, CONFIG_SYNC_BACKEND_REDIS, ConfigChangeEvent,
