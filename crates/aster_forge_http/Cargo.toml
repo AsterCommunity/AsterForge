@@ -16,6 +16,12 @@ publish = true
 layer = "L0"
 same-layer-deps = []
 
+# Isolated consumers: each feature alone and combined, dependency isolation (AWS-LC, ring, native TLS) and disabled APIs.
+[[package.metadata.aster-forge.test]]
+name = "feature-consumers"
+script = "scripts/test-http-crypto-features.py"
+toolchain = "msrv"
+
 [package.metadata.docs.rs]
 # rustls (AWS-LC) backend; `rustls-ring` and the native-tls features are alternatives.
 features = ["rustls-aws-lc-rs", "blocking", "charset", "form", "http2", "json", "multipart", "query", "stream", "system-proxy"]

@@ -13,12 +13,6 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CLOUD_PACKAGES = {
-    "aster_forge_cloud_files_core",
-    "aster_forge_cloud_files_linux",
-    "aster_forge_cloud_files_macos_bridge",
-    "aster_forge_cloud_files_windows",
-}
 GLOBAL_PATHS = {
     "Cargo.toml",
     "Cargo.lock",
@@ -34,23 +28,15 @@ GLOBAL_PATHS = {
     "scripts/check-lint-attributes.pl",
 }
 RUST_WORKFLOWS = {
-    "cloud-files.yml",
     "template.yml",
     "rust.yml",
-    "rust-auth.yml",
     "rust-crate-tests.yml",
     "rust-full.yml",
-    "rust-http-crypto.yml",
-    "rust-panic.yml",
-    "rust-process.yml",
-    "rust-xml.yml",
 }
 # Scripts a crate test plan (RFC 0002) names select their owning crates from the metadata;
 # these are the scripts and fixtures no plan names.
 SCRIPT_PACKAGES = {
     "scripts/test-api-response-sdk.sh": {"aster_forge_api"},
-    "scripts/test-auth-features.sh": {"aster_forge_auth"},
-    "scripts/test-http-crypto-features.py": {"aster_forge_http", "aster_forge_crypto"},
     "scripts/fixtures/api-response-sdk.ts": {"aster_forge_api"},
     "scripts/fixtures/auth-backend-consumer.rs": {"aster_forge_auth"},
     "scripts/fixtures/crypto-feature-consumer.rs": {"aster_forge_crypto"},
@@ -178,12 +164,6 @@ def make_outputs(names: set[str], changed_paths: list[str], metadata: dict) -> d
                 pending.append(name)
     suites = {
         "rust": bool(names),
-        "panic": bool(names & {"aster_forge_panic", "aster_forge_utils", "aster_forge_tasks", "aster_forge_test", "aster_forge_audit"}),
-        "process": "aster_forge_process" in names,
-        "auth": "aster_forge_auth" in names,
-        "cloud_files": any(name.startswith("aster_forge_cloud_files_") for name in names),
-        "http_crypto": bool(names & {"aster_forge_http", "aster_forge_crypto"}),
-        "xml": "aster_forge_xml" in names,
         "template": bool(names & template_dependencies)
         or any(path.startswith("templates/") for path in changed_paths)
         or "scripts/local-consumer-patch.py" in changed_paths,
@@ -191,7 +171,6 @@ def make_outputs(names: set[str], changed_paths: list[str], metadata: dict) -> d
     return {
         # crate-test-plan.py --list --packages turns these into the crate test matrix.
         "packages": json.dumps(sorted(names)),
-        "cloud_packages": json.dumps(sorted(names & CLOUD_PACKAGES)),
         **{f"has_{suite}": str(enabled).lower() for suite, enabled in suites.items()},
     }
 
@@ -227,7 +206,7 @@ def self_test() -> None:
     assert affected_packages(["Cargo.lock"], metadata) == {"core", "consumer", "unrelated"}
     assert affected_packages(["docs/src/content/docs/guide/index.md"], metadata) == set()
     outputs = make_outputs({"aster_forge_panic"}, [], metadata)
-    assert outputs["has_panic"] == "true" and outputs["has_cloud_files"] == "false"
+    assert outputs["packages"] == '["aster_forge_panic"]' and outputs["has_rust"] == "true"
     print("changed-crates self-test passed")
 
 

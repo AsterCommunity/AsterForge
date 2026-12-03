@@ -87,8 +87,8 @@ class SelectionTests(unittest.TestCase):
         }
         scenarios = {
             "scripts/test-api-response-sdk.sh": {"aster_forge_api"},
-            "scripts/test-auth-features.sh": {"aster_forge_auth"},
-            "scripts/test-http-crypto-features.py": {"aster_forge_http", "aster_forge_crypto"},
+            "scripts/fixtures/auth-backend-consumer.rs": {"aster_forge_auth"},
+            "scripts/fixtures/crypto-feature-consumer.rs": {"aster_forge_crypto"},
         }
         for path, expected in scenarios.items():
             with self.subTest(path=path):
@@ -122,33 +122,24 @@ class SelectionTests(unittest.TestCase):
             {"consumer", "indirect"},
         )
 
-    def test_panic_does_not_select_unrelated_suites(self):
+    def test_outputs_are_the_packages_rust_and_template(self):
         outputs = ci.make_outputs({"aster_forge_panic"}, [], self.metadata)
-        for suite in ["cloud_files", "process", "auth", "http_crypto", "xml"]:
-            self.assertEqual(outputs[f"has_{suite}"], "false")
-        self.assertEqual(outputs["has_panic"], "true")
+        self.assertEqual(sorted(outputs), ["has_rust", "has_template", "packages"])
+        self.assertEqual(json.loads(outputs["packages"]), ["aster_forge_panic"])
         self.assertEqual(outputs["has_template"], "true")
 
-    def test_filesystem_packages_select_platform_behavior_contract(self):
-        for package in ["aster_forge_utils", "aster_forge_tasks", "aster_forge_test", "aster_forge_audit"]:
-            with self.subTest(package=package):
-                self.assertEqual(ci.make_outputs({package}, [], self.metadata)["has_panic"], "true")
-
-    def test_release_plan_requires_workspace_and_platform_behavior_validation(self):
+    def test_release_plan_requires_workspace_validation(self):
+        # Every crate, so every platform set (the three-platform filesystem contracts included).
         names = ci.affected_packages(["release-plan.json"], self.metadata)
         self.assertEqual(names, set(self.metadata["workspace_members"]))
-        outputs = ci.make_outputs(names | {"aster_forge_panic"}, [], self.metadata)
-        self.assertEqual(outputs["has_panic"], "true")
 
     def test_every_affected_crate_is_listed_for_the_test_matrix(self):
         outputs = ci.make_outputs(
             {"aster_forge_cloud_files_linux", "aster_forge_utils"}, [], self.metadata
         )
-        self.assertEqual(outputs["has_cloud_files"], "true")
         self.assertEqual(
             json.loads(outputs["packages"]), ["aster_forge_cloud_files_linux", "aster_forge_utils"]
         )
-        self.assertEqual(json.loads(outputs["cloud_packages"]), ["aster_forge_cloud_files_linux"])
         self.assertEqual(json.loads(ci.make_outputs(set(), [], self.metadata)["packages"]), [])
 
     def test_plan_scripts_select_their_owning_crates(self):
@@ -185,6 +176,27 @@ class SelectionTests(unittest.TestCase):
 
     def test_initial_push_selects_everything(self):
         self.assertEqual(ci.changed_paths("0" * 40, "HEAD"), ["Cargo.lock"])
+
+
+class RepositoryScriptTests(unittest.TestCase):
+    def test_plan_scripts_select_the_crates_that_name_them(self):
+        metadata = json.loads(subprocess.run(
+            ["cargo", "metadata", "--format-version", "1", "--no-deps"],
+            cwd=ci.ROOT, check=True, capture_output=True, text=True,
+        ).stdout)
+        owners = ci.script_packages(metadata)
+        self.assertEqual(owners["scripts/test-auth-features.sh"], {"aster_forge_auth"})
+        self.assertEqual(owners["scripts/test-http-crypto-features.py"], {
+            "aster_forge_http", "aster_forge_crypto", "aster_forge_external_auth",
+            "aster_forge_metrics", "aster_forge_db",
+        })
+        self.assertEqual(owners["scripts/test-cloud-files-miri.sh"], {
+            "aster_forge_cloud_files_core", "aster_forge_cloud_files_linux",
+            "aster_forge_cloud_files_macos_bridge", "aster_forge_cloud_files_windows",
+        })
+        for path in owners:
+            with self.subTest(path=path):
+                self.assertTrue((ci.ROOT / path).is_file())
 
 
 class GitDiffTests(unittest.TestCase):

@@ -71,6 +71,12 @@ checks = ["test"]
 name = "dependency-isolation"
 script = "scripts/test-metrics-features.sh"
 
+# An isolated consumer of metrics, db, middleware and observability keeps AWS-LC and native TLS out.
+[[package.metadata.aster-forge.test]]
+name = "feature-consumers"
+script = "scripts/test-http-crypto-features.py"
+toolchain = "msrv"
+
 [package.metadata.docs.rs]
 # Default rustls (AWS-LC) backend; `rustls-ring` and the native-tls features are alternatives.
 features = ["allocator-metrics", "backend-prometheus", "basic-auth", "cache", "db", "otlp", "runtime-health"]

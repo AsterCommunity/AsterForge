@@ -47,14 +47,7 @@ jobs:
     outputs:
       test_matrix: ${{ steps.plans.outputs.test_matrix }}
       has_tests: ${{ steps.plans.outputs.has_tests }}
-      has_panic: ${{ steps.classify.outputs.has_panic }}
-      has_process: ${{ steps.classify.outputs.has_process }}
-      has_auth: ${{ steps.classify.outputs.has_auth }}
-      has_cloud_files: ${{ steps.classify.outputs.has_cloud_files }}
-      cloud_packages: ${{ steps.classify.outputs.cloud_packages }}
-      has_http_crypto: ${{ steps.classify.outputs.has_http_crypto }}
       has_rust: ${{ steps.classify.outputs.has_rust }}
-      has_xml: ${{ steps.classify.outputs.has_xml }}
       has_template: ${{ steps.classify.outputs.has_template }}
     steps:
       - uses: actions/checkout@v6
@@ -125,44 +118,6 @@ jobs:
     with:
       matrix: ${{ needs.changes.outputs.test_matrix }}
 
-  panic-contract:
-    name: Panic contract
-    needs: changes
-    if: needs.changes.outputs.has_panic == 'true'
-    uses: ./.github/workflows/rust-panic.yml
-
-  process-contract:
-    name: Process contract
-    needs: changes
-    if: needs.changes.outputs.has_process == 'true'
-    uses: ./.github/workflows/rust-process.yml
-
-  auth-contract:
-    name: Auth contract
-    needs: changes
-    if: needs.changes.outputs.has_auth == 'true'
-    uses: ./.github/workflows/rust-auth.yml
-
-  http-crypto-contract:
-    name: HTTP and crypto feature isolation
-    needs: changes
-    if: needs.changes.outputs.has_http_crypto == 'true'
-    uses: ./.github/workflows/rust-http-crypto.yml
-
-  cloud-files-contract:
-    name: Cloud Files contract
-    needs: changes
-    if: needs.changes.outputs.has_cloud_files == 'true'
-    uses: ./.github/workflows/cloud-files.yml
-    with:
-      packages: ${{ needs.changes.outputs.cloud_packages }}
-
-  xml-fuzz:
-    name: XML fuzz harness
-    needs: changes
-    if: needs.changes.outputs.has_xml == 'true'
-    uses: ./.github/workflows/rust-xml.yml
-
   template:
     name: Service template
     needs: changes
@@ -176,12 +131,6 @@ jobs:
       - changes
       - quality
       - crate-tests
-      - panic-contract
-      - process-contract
-      - auth-contract
-      - http-crypto-contract
-      - cloud-files-contract
-      - xml-fuzz
       - template
     runs-on: ubuntu-latest
     steps:

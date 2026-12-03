@@ -16,6 +16,15 @@ publish = true
 layer = "L2"
 same-layer-deps = []
 
+# CI test sets (RFC 0002). Private audit recovery and the writer lifecycle on each platform.
+[[package.metadata.aster-forge.test]]
+name = "writer-platform"
+features = ["db-writer"]
+tests = ["writer"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test"]
+
 [package.metadata.docs.rs]
 # rustls writer only; `database-container-tests` is test-only.
 features = ["db-writer", "mail-outbox-dependency"]

@@ -18,6 +18,114 @@ same-layer-deps = []
 # The JWT backends are exclusive: Clippy with all features keeps aws-lc-rs and drops rust-crypto.
 exclusive-features = [["aws-lc-rs", "rust-crypto"]]
 
+# CI test sets (RFC 0002). Each JWT backend, and no JWT, on Linux, macOS and Windows with Rust 1.95.0.
+[[package.metadata.aster-forge.test]]
+name = "aws-lc-rs"
+no-default-features = true
+features = ["aws-lc-rs"]
+examples = ["session_flow"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test"]
+
+[[package.metadata.aster-forge.test]]
+name = "aws-lc-rs-password"
+no-default-features = true
+features = ["aws-lc-rs", "password"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test", "doctest", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "aws-lc-rs-login-backoff"
+no-default-features = true
+features = ["aws-lc-rs", "login-backoff"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test"]
+
+[[package.metadata.aster-forge.test]]
+name = "aws-lc-rs-password-login-backoff"
+no-default-features = true
+features = ["aws-lc-rs", "password", "login-backoff"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "aws-lc-rs-credentials"
+no-default-features = true
+features = ["aws-lc-rs", "credentials"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test", "clippy", "doc"]
+
+[[package.metadata.aster-forge.test]]
+name = "rust-crypto"
+no-default-features = true
+features = ["rust-crypto"]
+examples = ["session_flow"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test"]
+
+[[package.metadata.aster-forge.test]]
+name = "rust-crypto-password"
+no-default-features = true
+features = ["rust-crypto", "password"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test", "doctest", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "rust-crypto-login-backoff"
+no-default-features = true
+features = ["rust-crypto", "login-backoff"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test"]
+
+[[package.metadata.aster-forge.test]]
+name = "rust-crypto-password-login-backoff"
+no-default-features = true
+features = ["rust-crypto", "password", "login-backoff"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "rust-crypto-credentials"
+no-default-features = true
+features = ["rust-crypto", "credentials"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test", "clippy", "doc"]
+
+# Password, login backoff and credentials without a backend: no JWT code and no jsonwebtoken.
+[[package.metadata.aster-forge.test]]
+name = "no-jwt"
+no-default-features = true
+features = ["password", "login-backoff", "credentials"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test", "clippy"]
+
+# The login backoff contract against a Redis container.
+[[package.metadata.aster-forge.test]]
+name = "login-backoff-redis"
+features = ["login-backoff-redis-tests"]
+tests = ["login_backoff_redis"]
+services = ["redis"]
+toolchain = "msrv"
+checks = ["test"]
+
+# Isolated consumers: invalid backend combinations fail with their diagnostics, initialization
+# selects the configured provider, and jsonwebtoken stays out of the tree without a backend.
+[[package.metadata.aster-forge.test]]
+name = "feature-consumers"
+script = "scripts/test-auth-features.sh"
+toolchain = "msrv"
+
 [package.metadata.docs.rs]
 # JWT backends are mutually exclusive; document the default AWS-LC backend.
 no-default-features = true

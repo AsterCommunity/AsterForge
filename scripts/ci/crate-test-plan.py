@@ -70,8 +70,6 @@ UNCOVERED = {
     ("aster_forge_db", "runtime_lease_backends"): "TODO(RFC-0002 phase 2, #171): database container set",
     ("aster_forge_db", "scheduled_task_backends"): "TODO(RFC-0002 phase 2, #171): database container set",
     ("aster_forge_db", "transaction_backends"): "TODO(RFC-0002 phase 2, #171): database container set",
-    ("aster_forge_auth", "login_backoff"): "TODO(RFC-0002 phase 1, #195): rust-auth.yml runs it until auth's sets land",
-    ("aster_forge_auth", "login_backoff_redis"): "TODO(RFC-0002 phase 1, #195): rust-auth.yml runs it until auth's sets land",
 }
 
 
