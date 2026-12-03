@@ -7,8 +7,7 @@
 //!   twice is refused before any database access; history entries the build does not know are
 //!   refused as unknown.
 //! - **Facade**: a round trip at the field limits, seeding, pages, audiences, rewrites, deletes
-//!   and rollbacks; key spellings (a conflict under `MySQL`'s case-insensitive default
-//!   collation, distinct rows elsewhere).
+//!   and rollbacks; keys compared byte for byte on every backend.
 //! - **Locks (#172 D3)**: a second holder of a key's lock, on another connection (a second pool
 //!   on the same file for `SQLite`), waits until the first commits and then reads what it
 //!   committed; with a short lock wait it fails with a retryable lock timeout instead.
@@ -21,6 +20,9 @@
 #[path = "system_config_table/adoption.rs"]
 mod adoption;
 mod common;
+#[cfg(feature = "database-container-tests")]
+#[path = "system_config_table/interleavings.rs"]
+mod interleavings;
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -29,9 +31,10 @@ use aster_forge_config::{
     ConfigAudience, ConfigChangeEvent, ConfigChangeNotifier, ConfigCoreError, ConfigDefinition,
     ConfigNotification, ConfigNotificationSource, ConfigRegistry, ConfigReloadMessage,
     ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueLookup, ConfigValueType,
-    ConfigVisibility, DOMAIN, InMemoryConfigNotifier, SeedReport, Seeded, SyncRuntimeConfig,
-    SystemConfigEntry, SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig,
-    SystemConfigStoreError, SystemConfigUpsert, migrations, normalize_bounded_u64_config_value,
+    ConfigVisibility, DOMAIN, InMemoryConfigNotifier, SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport,
+    Seeded, SyncRuntimeConfig, SystemConfigEntry, SystemConfigPageRequest, SystemConfigStore,
+    SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert, migrations,
+    normalize_bounded_u64_config_value,
 };
 use aster_forge_db::schema::{
     ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
@@ -498,6 +501,60 @@ async fn seeding_pages_and_audiences(backend: Backend) {
     database.cleanup().await;
 }
 
+/// The page size is clamped to `1..=SYSTEM_CONFIG_PAGE_MAX_LIMIT` (100): with 102 rows, limits
+/// 0, 1, 99, 100, 101 and `u64::MAX` return 1, 1, 99, 100, 100 and 100 rows, and the cursor after
+/// a capped page continues with the rest.
+async fn page_limits_at_the_cap(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = migrated(&database, SEED_CONFIG).await;
+    for index in 0..102 {
+        store
+            .upsert(upsert(&format!("custom.page.{index:03}"), "value"))
+            .await
+            .expect("row");
+    }
+    assert_eq!(SYSTEM_CONFIG_PAGE_MAX_LIMIT, 100);
+    for (limit, expected) in [
+        (0, 1),
+        (1, 1),
+        (99, 99),
+        (100, 100),
+        (101, 100),
+        (u64::MAX, 100),
+    ] {
+        let page = store
+            .list_page(SystemConfigPageRequest {
+                limit,
+                after_id: None,
+            })
+            .await
+            .expect("page");
+        assert_eq!(page.items.len(), expected, "limit {limit}");
+        assert_eq!(page.total, 102);
+        assert!(page.has_more, "limit {limit}");
+    }
+    let first = store
+        .list_page(SystemConfigPageRequest {
+            limit: u64::MAX,
+            after_id: None,
+        })
+        .await
+        .expect("first page");
+    let rest = store
+        .list_page(SystemConfigPageRequest {
+            limit: u64::MAX,
+            after_id: first.items.last().map(|entry| entry.id),
+        })
+        .await
+        .expect("rest");
+    assert_eq!(rest.items.len(), 2);
+    assert!(!rest.has_more);
+    let mut all = first.items;
+    all.extend(rest.items);
+    assert_eq!(all, store.list_all().await.expect("list"));
+    database.cleanup().await;
+}
+
 /// A rewrite keeps the last editor, deletes refuse system rows, and every transactional write
 /// rolls back with the product's transaction.
 async fn transactional_writes(backend: Backend) {
@@ -573,13 +630,13 @@ async fn transactional_writes(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Keys that differ only in case: under `MySQL`'s default collation (`utf8mb4_0900_ai_ci`, the
-/// table's natural one) they name one row, so a write or a seed under the other spelling is a
-/// conflict that changes nothing; on `PostgreSQL` and `SQLite` they are two rows.
-async fn key_spellings(backend: Backend) {
+/// Keys compare byte for byte on every backend (`utf8mb4_0900_bin` on `MySQL`): keys that differ
+/// only in case or accent are distinct rows, each written, seeded, locked, rewritten and deleted
+/// on its own.
+async fn keys_compare_byte_for_byte(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = migrated(&database, SEED_CONFIG).await;
-    let stored = store
+    let upper = store
         .upsert(SystemConfigUpsert {
             visibility: Some(ConfigVisibility::Public),
             updated_by: Some(42),
@@ -587,82 +644,76 @@ async fn key_spellings(backend: Backend) {
         })
         .await
         .expect("an uppercase custom row");
-    let custom = store
-        .upsert(upsert("Custom.Key", "first"))
+    assert_eq!(
+        store.ensure_defaults().await.expect("seed"),
+        SeedReport {
+            inserted: 2,
+            deprecated_deleted: 0,
+        },
+        "the registry key is not the uppercase row"
+    );
+    let seeded = store
+        .find("site_name")
         .await
-        .expect("custom");
-    let other_spelling = store.upsert(upsert("custom.key", "second")).await;
-    let seeded = store.ensure_defaults().await;
-    if backend_is_mysql(backend) {
-        assert!(
-            matches!(
-                &other_spelling,
-                Err(SystemConfigStoreError::KeySpellingConflict { key, existing_key })
-                    if key == "custom.key" && existing_key == "Custom.Key"
-            ),
-            "{other_spelling:?}"
-        );
-        assert!(
-            matches!(
-                &seeded,
-                Err(SystemConfigStoreError::KeySpellingConflict { key, existing_key })
-                    if key == "site_name" && existing_key == "SITE_NAME"
-            ),
-            "{seeded:?}"
-        );
+        .expect("find")
+        .expect("seeded");
+    assert_eq!(seeded.value, "Aster");
+    assert_eq!(seeded.source, ConfigSource::System);
+    assert_ne!(seeded.id, upper.id);
+    let mut rows = Vec::new();
+    for key in ["Foo", "foo", "FOO", "föo", "foo "] {
+        rows.push(store.upsert(upsert(key, key)).await.expect("distinct row"));
+    }
+    for row in &rows {
+        assert_eq!(row.value, row.key, "each key wrote its own row");
         assert_eq!(
-            store.list_all().await.expect("list"),
-            [stored, custom],
-            "a conflicting write or seed changes nothing"
+            store.find(&row.key).await.expect("find").as_ref(),
+            Some(row)
         );
-    } else {
-        assert_eq!(other_spelling.expect("a second row").key, "custom.key");
-        seeded.expect("seed");
-        assert_eq!(store.list_all().await.expect("list").len(), 5);
-        assert_eq!(store.find("SITE_NAME").await.expect("find"), Some(stored));
-        assert_eq!(store.find("Custom.Key").await.expect("find"), Some(custom));
     }
+    with_transaction(&database.db, async |txn| {
+        assert_eq!(store.lock_key_in(txn, "foo").await?.value, "foo");
+        assert!(
+            store
+                .rewrite_value_in(txn, "Foo", |_| Some("rewritten".to_owned()))
+                .await?
+        );
+        store.delete_custom_in(txn, "FOO").await
+    })
+    .await
+    .expect("one key at a time");
+    let values = |key: &'static str| {
+        let store = store.clone();
+        async move { store.find(key).await.expect("find").map(|row| row.value) }
+    };
+    assert_eq!(values("Foo").await.as_deref(), Some("rewritten"));
+    assert_eq!(values("foo").await.as_deref(), Some("foo"));
+    assert_eq!(values("FOO").await, None);
+    assert_eq!(values("föo").await.as_deref(), Some("föo"));
+    assert_eq!(values("foo ").await.as_deref(), Some("foo "));
+    assert_eq!(store.find("SITE_NAME").await.expect("find"), Some(upper));
     database.cleanup().await;
-}
-
-fn backend_is_mysql(backend: Backend) -> bool {
-    match backend {
-        Backend::Sqlite => false,
-        #[cfg(feature = "database-container-tests")]
-        Backend::Postgres => false,
-        #[cfg(feature = "database-container-tests")]
-        Backend::MySql => true,
-    }
 }
 
 // --- Locks (#172 D3) --------------------------------------------------------------------------
 
 const LOCKED_KEY: &str = "custom.limit";
 
-/// Queries that show a contender waiting for the holder's lock on `PostgreSQL` and `MySQL`.
-/// `SQLite` has no such view (the contender waits in its busy handler), so there the contender
-/// must not finish within a bounded window instead.
-struct LockWaitProbe {
-    holder_id_sql: &'static str,
-    /// `{holder}` is replaced by the holder's connection id.
-    blocked_by_holder_sql: &'static str,
-}
-
-fn lock_wait_probe(backend: Backend) -> Option<LockWaitProbe> {
+/// The statement counting the sessions of this test's database that wait for a row lock, on
+/// `PostgreSQL` and `MySQL`. `SQLite` has no such view: a writer waits in its busy handler.
+fn lock_waits_sql(backend: Backend) -> Option<&'static str> {
     match backend {
         Backend::Sqlite => None,
         #[cfg(feature = "database-container-tests")]
-        Backend::Postgres => Some(LockWaitProbe {
-            holder_id_sql: "SELECT pg_backend_pid()::bigint",
-            blocked_by_holder_sql: "SELECT COUNT(*)::bigint FROM pg_stat_activity \
-                                    WHERE {holder} = ANY(pg_blocking_pids(pid))",
-        }),
+        Backend::Postgres => Some(
+            "SELECT COUNT(*)::bigint FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        ),
         #[cfg(feature = "database-container-tests")]
-        Backend::MySql => Some(LockWaitProbe {
-            holder_id_sql: "SELECT CAST(CONNECTION_ID() AS SIGNED)",
-            blocked_by_holder_sql: "SELECT CAST(COUNT(*) AS SIGNED) FROM sys.innodb_lock_waits \
-                                    WHERE blocking_pid = {holder}",
-        }),
+        Backend::MySql => Some(
+            "SELECT CAST(COUNT(*) AS SIGNED) FROM sys.innodb_lock_waits \
+             WHERE locked_table_schema = DATABASE()",
+        ),
     }
 }
 
@@ -677,63 +728,73 @@ fn short_lock_waits(backend: Backend) -> &'static str {
     }
 }
 
-/// Waits until `contender` is seen waiting on the holder (`holder_id`, through `probe` on `db`),
-/// or, without a probe, until a bounded window passes; panics if it finishes first.
-async fn wait_until_blocked<F>(
-    db: &DatabaseConnection,
-    probe: Option<&LockWaitProbe>,
-    holder_id: Option<i64>,
-    contender: &mut F,
-) where
-    F: Future + Unpin,
-    F::Output: std::fmt::Debug,
-{
-    let Some(probe) = probe else {
-        tokio::select! {
-            result = contender => {
-                panic!("the contender locked while the holder held the lock: {result:?}")
-            }
-            () = tokio::time::sleep(Duration::from_millis(300)) => {}
-        }
-        return;
-    };
-    let sql = probe.blocked_by_holder_sql.replace(
-        "{holder}",
-        &holder_id.expect("the holder's connection id").to_string(),
-    );
-    loop {
-        let blocked = async {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            scalar(db, &sql).await > 0
-        };
-        tokio::select! {
-            result = &mut *contender => {
-                panic!("the contender locked while the holder held the lock: {result:?}")
-            }
-            blocked = blocked => if blocked { return; }
-        }
-    }
+/// How a concurrent writer stood while a lock holder was paused.
+#[derive(Debug)]
+enum Contender<T> {
+    /// The server showed it waiting for a row lock.
+    Blocked,
+    /// It finished first (the holder held no lock it needed).
+    Finished(T),
 }
 
-/// Locks `LOCKED_KEY` in a transaction on `db`, in a task of its own (another process, in effect):
-/// once locked it sends its connection id (through `probe`, if any) on `locked`, waits for
-/// `release`, writes `write` if given, and commits. Returns the row it locked.
+/// Polls `contender` until it finishes or `sql` counts a lock wait in the database. Bounded by
+/// [`COORDINATION_TIMEOUT`].
+async fn blocked_or_finished<F>(
+    db: &DatabaseConnection,
+    sql: &str,
+    contender: &mut F,
+) -> Contender<F::Output>
+where
+    F: Future + Unpin,
+{
+    tokio::time::timeout(COORDINATION_TIMEOUT, async {
+        loop {
+            let blocked = async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                scalar(db, sql).await > 0
+            };
+            tokio::select! {
+                result = &mut *contender => return Contender::Finished(result),
+                blocked = blocked => if blocked { return Contender::Blocked; }
+            }
+        }
+    })
+    .await
+    .expect("the contender neither waited nor finished")
+}
+
+/// Asserts that a connection with short lock waits cannot lock [`LOCKED_KEY`] now: the attempt
+/// fails with a retryable lock timeout. On `SQLite` this is how a test sees the database write
+/// lock held.
+async fn assert_locked_out(probe: &DatabaseConnection, store: &SystemConfigStore) {
+    let error = with_transaction(probe, async |txn| store.lock_key_in(txn, LOCKED_KEY).await)
+        .await
+        .expect_err("the key is locked");
+    let SystemConfigStoreError::Database(database_error) = &error else {
+        panic!("expected a database error, got {error:?}");
+    };
+    assert_eq!(
+        database_error.database_error_kind(),
+        Some(DatabaseErrorKind::LockTimeout),
+        "{database_error:?}"
+    );
+    assert!(database_error.is_retryable());
+}
+
+/// Locks `LOCKED_KEY` in a transaction on `db`, in a task of its own (another process, in
+/// effect): once locked it signals `locked`, waits for `release`, writes `write` if given, and
+/// commits. Returns the row it locked.
 fn spawn_holder(
     db: DatabaseConnection,
     store: SystemConfigStore,
-    probe: Option<&'static str>,
     write: Option<&'static str>,
-    locked: oneshot::Sender<Option<i64>>,
+    locked: oneshot::Sender<()>,
     release: oneshot::Receiver<()>,
 ) -> tokio::task::JoinHandle<Result<SystemConfigEntry, SystemConfigStoreError>> {
     tokio::spawn(async move {
         with_transaction(&db, async |txn| {
             let seen = store.lock_key_in(txn, LOCKED_KEY).await?;
-            let holder_id = match probe {
-                Some(sql) => Some(scalar(txn, sql).await),
-                None => None,
-            };
-            locked.send(holder_id).expect("the test waits for the lock");
+            locked.send(()).expect("the test waits for the lock");
             release.await.expect("the test releases the holder");
             if let Some(value) = write {
                 store.upsert_in(txn, upsert(LOCKED_KEY, value)).await?;
@@ -745,9 +806,11 @@ fn spawn_holder(
 }
 
 /// A holder locks the key and, before it commits, writes the value its decision produced. A
-/// contender on another connection locks the same key: it waits (the server shows it blocked by
-/// the holder; on `SQLite` it does not finish while the holder is open), and once the holder
-/// commits its lock returns the committed value, never the one the holder replaced.
+/// contender on another connection locks the same key: it waits (`PostgreSQL` and `MySQL` show
+/// it waiting; on `SQLite` a short-timeout attempt on the contender's connection fails with a
+/// lock timeout first), and once the holder commits its lock returns the committed value, never
+/// the one the holder replaced. A short lock wait fails with a retryable lock timeout on every
+/// backend, and the holder is unaffected.
 async fn a_second_holder_waits_and_reads_the_committed_value(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = migrated(&database, SEED_CONFIG).await;
@@ -756,24 +819,34 @@ async fn a_second_holder_waits_and_reads_the_committed_value(backend: Backend) {
         .await
         .expect("row");
     let second = database.second_connection().await;
-    let probe = lock_wait_probe(backend);
+    let impatient = database.second_connection().await;
+    impatient
+        .execute_unprepared(short_lock_waits(backend))
+        .await
+        .expect("short lock waits");
     let (locked_tx, locked) = oneshot::channel();
     let (release, release_rx) = oneshot::channel();
     let holder = spawn_holder(
         database.db.clone(),
         store.clone(),
-        probe.as_ref().map(|probe| probe.holder_id_sql),
         Some("decided by the holder"),
         locked_tx,
         release_rx,
     );
     let contender = tokio::time::timeout(COORDINATION_TIMEOUT, async {
-        let holder_id = locked.await.expect("the holder locked");
+        locked.await.expect("the holder locked");
+        assert_locked_out(&impatient, &store).await;
         let attempt = with_transaction(&second, async |txn| {
             store.lock_key_in(txn, LOCKED_KEY).await
         });
         tokio::pin!(attempt);
-        wait_until_blocked(&database.db, probe.as_ref(), holder_id, &mut attempt).await;
+        if let Some(sql) = lock_waits_sql(backend) {
+            let state = blocked_or_finished(&database.db, sql, &mut attempt).await;
+            assert!(
+                matches!(state, Contender::Blocked),
+                "the contender locked while the holder held the lock: {state:?}"
+            );
+        }
         release.send(()).expect("the holder waits");
         attempt.await
     })
@@ -791,59 +864,6 @@ async fn a_second_holder_waits_and_reads_the_committed_value(backend: Backend) {
         "decided by the holder"
     );
     second.close().await.expect("close");
-    database.cleanup().await;
-}
-
-/// With a short lock wait the contender fails with a retryable lock timeout (structured, from
-/// the driver's error code) and the holder is unaffected.
-async fn a_short_lock_wait_fails_with_a_lock_timeout(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database, SEED_CONFIG).await;
-    store
-        .upsert(upsert(LOCKED_KEY, "before"))
-        .await
-        .expect("row");
-    let impatient = database.second_connection().await;
-    impatient
-        .execute_unprepared(short_lock_waits(backend))
-        .await
-        .expect("short lock waits");
-    let (locked_tx, locked) = oneshot::channel();
-    let (release, release_rx) = oneshot::channel();
-    let holder = spawn_holder(
-        database.db.clone(),
-        store.clone(),
-        None,
-        None,
-        locked_tx,
-        release_rx,
-    );
-    let contender = tokio::time::timeout(COORDINATION_TIMEOUT, async {
-        locked.await.expect("the holder locked");
-        let result = with_transaction(&impatient, async |txn| {
-            store.lock_key_in(txn, LOCKED_KEY).await
-        })
-        .await;
-        release.send(()).expect("the holder waits");
-        result
-    })
-    .await
-    .expect("the contender should finish");
-    tokio::time::timeout(COORDINATION_TIMEOUT, holder)
-        .await
-        .expect("the holder should finish")
-        .expect("holder task")
-        .expect("the holder commits");
-    let error = contender.expect_err("the contender gives up");
-    let SystemConfigStoreError::Database(database_error) = &error else {
-        panic!("expected a database error, got {error:?}");
-    };
-    assert_eq!(
-        database_error.database_error_kind(),
-        Some(DatabaseErrorKind::LockTimeout),
-        "{database_error:?}"
-    );
-    assert!(database_error.is_retryable());
     impatient.close().await.expect("close");
     database.cleanup().await;
 }
@@ -1333,10 +1353,10 @@ async fn contract(backend: Backend) {
     unknown_config_history_is_refused(backend).await;
     facade_round_trip(backend).await;
     seeding_pages_and_audiences(backend).await;
+    page_limits_at_the_cap(backend).await;
     transactional_writes(backend).await;
-    key_spellings(backend).await;
+    keys_compare_byte_for_byte(backend).await;
     a_second_holder_waits_and_reads_the_committed_value(backend).await;
-    a_short_lock_wait_fails_with_a_lock_timeout(backend).await;
 }
 
 /// The write-boundary scenarios, on one migrated database.
@@ -1371,12 +1391,14 @@ async fn sqlite_system_config_table() {
 #[tokio::test]
 async fn postgres_system_config_table() {
     every_scenario(Backend::Postgres).await;
+    interleavings::interleavings(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn mysql_system_config_table() {
     every_scenario(Backend::MySql).await;
+    interleavings::interleavings(Backend::MySql).await;
 }
 
 /// The store's domain is the set's: the one constant.

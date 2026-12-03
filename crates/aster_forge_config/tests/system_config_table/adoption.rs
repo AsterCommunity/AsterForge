@@ -2,10 +2,11 @@
 //! `system_config` table (the shape `AsterDrive` and `AsterYggdrasil` ship) adds an import
 //! migration, and `run_product_migrations` runs Forge first, then the product. Covered: a fresh
 //! install, an upgrade with seeded rows (data equality), a rerun, pre-check failures that change
-//! nothing, the import outcomes, and two starters at once.
+//! nothing, a legacy table whose keys collide byte for byte, the import outcomes, and two starters
+//! at once.
 
 use aster_forge_config::legacy;
-use aster_forge_db_migration::legacy::{LegacyImport, LegacyImportOutcome};
+use aster_forge_db_migration::legacy::{LegacyImport, LegacyImportError, LegacyImportOutcome};
 use aster_forge_db_migration::{
     FORGE_MIGRATION_TABLE, ForgeMigrationsError, MigrationLockOptions, run_product_migrations,
 };
@@ -455,6 +456,78 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     assert_eq!(count(db, "aster_forge_system_config").await, 2);
 }
 
+/// A legacy table whose keys collide once compared byte for byte (here it lost its unique index,
+/// so two rows share a key) is refused before anything changes, listing every duplicated key:
+/// the Forge key is byte-exact and unique. Keys differing only in case are not duplicates.
+async fn byte_duplicate_keys_are_refused(db: &DatabaseConnection) {
+    reset(db).await;
+    PreAdoption::up(db, None)
+        .await
+        .expect("pre-adoption schema");
+    run_product_migrations::<PreAdoption>(db, config_set(), &lock())
+        .await
+        .expect("forge tables");
+    let backend = db.get_database_backend();
+    let index = legacy::SYSTEM_CONFIG_KEY_UNIQUE_INDEX;
+    db.execute_unprepared(&if backend == DatabaseBackend::MySql {
+        format!("DROP INDEX {index} ON {LEGACY}")
+    } else {
+        format!("DROP INDEX {index}")
+    })
+    .await
+    .expect("drop the legacy unique index");
+    let row = |id: i64, key: &str| -> Vec<SimpleExpr> {
+        vec![
+            id.into(),
+            key.into(),
+            "value".into(),
+            "string".into(),
+            false.into(),
+            false.into(),
+            "custom".into(),
+            "private".into(),
+            "".into(),
+            "".into(),
+            "".into(),
+            at(0).into(),
+            Option::<i64>::None.into(),
+        ]
+    };
+    db.execute_raw(insert(
+        backend,
+        LEGACY,
+        COLUMNS,
+        vec![
+            row(1, "twice"),
+            row(2, "twice"),
+            row(3, "Dup"),
+            row(4, "dup"),
+            row(5, "dup"),
+            row(6, "single"),
+        ],
+    ))
+    .await
+    .expect("legacy rows");
+    let before = legacy_snapshot(db).await;
+    let error = legacy::import()
+        .run(&SchemaManager::new(db))
+        .await
+        .expect_err("duplicate keys");
+    let LegacyImportError::DuplicateKeys {
+        legacy_table,
+        key,
+        values,
+    } = &error
+    else {
+        panic!("expected duplicate keys, got {error:?}");
+    };
+    assert_eq!(legacy_table, LEGACY);
+    assert_eq!(key, &["key"]);
+    assert_eq!(values, &[vec!["dup".to_owned()], vec!["twice".to_owned()]]);
+    assert_eq!(legacy_snapshot(db).await, before, "nothing changed");
+    assert_eq!(count(db, TABLE).await, 0);
+}
+
 /// The import outcomes, called directly: an import pointed at another source table that does not
 /// exist finds nothing. (Discarding runs on the runtime lease table in `aster_forge_runtime`; the
 /// interrupted-copy and same-table cases on the audit table in `aster_forge_audit`.)
@@ -619,6 +692,7 @@ pub(super) async fn adoption(database: &TestDatabase) {
     upgrade_then_rerun(db).await;
     precheck_failures_change_nothing(db).await;
     import_outcomes(db).await;
+    byte_duplicate_keys_are_refused(db).await;
     let second = database.second_connection().await;
     concurrent_starts(db, &second).await;
     second.close().await.expect("close");

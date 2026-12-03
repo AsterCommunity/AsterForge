@@ -1,18 +1,17 @@
-//! Store tests on `SQLite`, over the table the domain's migrations create (except the collation
-//! fixtures, which need a case-insensitive key column). The startup contract, the lock contention
-//! and the facade on every backend are in `tests/system_config_table.rs`.
+//! Store tests on `SQLite`, over the table the domain's migrations create. The startup contract,
+//! the lock contention, the interleavings and the facade on every backend are in
+//! `tests/system_config_table.rs`.
 
 use chrono::{TimeZone, Utc};
-use sea_orm::sea_query::SqliteQueryBuilder;
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseBackend, DatabaseConnection};
+use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
 
-use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
+use aster_forge_db::schema::ForgeStore;
 use aster_forge_db::transaction;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
 use super::{
-    ConfigAudience, ConfigSensitivity, Entity, SeedReport, Seeded, SystemConfigPageRequest,
+    ConfigAudience, ConfigSensitivity, SeedReport, Seeded, SystemConfigPageRequest,
     SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert,
 };
 use crate::{
@@ -88,31 +87,6 @@ async fn store_on(db: &DatabaseConnection, config: SystemConfigStoreConfig) -> S
 
 async fn sqlite_store() -> SystemConfigStore {
     store_on(&memory_db().await, CONFIG).await
-}
-
-/// A table whose key column compares case-insensitively, as `MySQL`'s default collation does:
-/// the entity's table with `COLLATE NOCASE` on the key and a case-insensitive unique index.
-async fn nocase_store() -> SystemConfigStore {
-    let db = memory_db().await;
-    let sql = sea_orm::Schema::new(DatabaseBackend::Sqlite)
-        .create_table_from_entity(Entity)
-        .to_string(SqliteQueryBuilder)
-        .replace(
-            "\"key\" varchar(128)",
-            "\"key\" varchar(128) COLLATE NOCASE",
-        );
-    db.execute_unprepared(&sql).await.expect("nocase table");
-    db.execute_unprepared(
-        "CREATE UNIQUE INDEX config_key_nocase ON aster_forge_system_config (key COLLATE NOCASE)",
-    )
-    .await
-    .expect("nocase index");
-    let ready = SchemaPreflight::new(&db)
-        .require::<SystemConfigStore>()
-        .run()
-        .await
-        .expect("preflight");
-    SystemConfigStore::connect_with(&ready, CONFIG).expect("store")
 }
 
 fn upsert(key: &str) -> SystemConfigUpsert<'_> {
@@ -536,48 +510,6 @@ async fn missing_keys_are_reported_exactly() {
                 .expect_err("missing");
         assert_eq!(key_not_found(&error), Some(key.as_str()), "{key:?}");
     }
-}
-
-/// Under a case-insensitive key column a key spelled differently from the stored one is a
-/// conflict, reported before anything changes: for seeding and for an upsert.
-#[tokio::test]
-async fn spelling_conflicts_change_nothing() {
-    let store = nocase_store().await;
-    let alias = store
-        .upsert(SystemConfigUpsert {
-            visibility: Some(ConfigVisibility::Public),
-            updated_by: Some(42),
-            ..upsert("PRIMARY_KEY")
-        })
-        .await
-        .expect("an uppercase custom row");
-    for _ in 0..2 {
-        assert!(matches!(
-            store.ensure_defaults().await,
-            Err(SystemConfigStoreError::KeySpellingConflict { ref key, ref existing_key })
-                if key == PRIMARY_KEY && existing_key == "PRIMARY_KEY"
-        ));
-        assert_eq!(
-            store.find("PRIMARY_KEY").await.expect("find").as_ref(),
-            Some(&alias),
-            "the alias row is not repaired"
-        );
-    }
-    let custom = store.upsert(upsert("Custom 'Key'")).await.expect("custom");
-    assert!(matches!(
-        store
-            .upsert(SystemConfigUpsert {
-                value: "alias write",
-                ..upsert("custom 'key'")
-            })
-            .await,
-        Err(SystemConfigStoreError::KeySpellingConflict { ref key, ref existing_key })
-            if key == "custom 'key'" && existing_key == "Custom 'Key'"
-    ));
-    assert_eq!(
-        store.find("Custom 'Key'").await.expect("find"),
-        Some(custom)
-    );
 }
 
 /// An insert that reports a conflict with no row behind it (here a trigger drops it) is a missing
