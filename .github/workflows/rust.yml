@@ -46,6 +46,9 @@ jobs:
   changes:
     name: Detect affected crates
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       test_matrix: ${{ steps.plans.outputs.test_matrix }}
       has_tests: ${{ steps.plans.outputs.has_tests }}
@@ -69,10 +72,25 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: echo "PR_BASE=$(git merge-base "$BASE_SHA" "$HEAD_SHA")" >> "$GITHUB_ENV"
+      # A newer master push cancels an older run (concurrency), so the push's own
+      # `before` commit may never have been verified. Diff against the last master
+      # commit whose Rust CI succeeded instead; without one, validate everything.
+      - name: Resolve the last verified master commit
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/rust.yml/runs?branch=master&event=push&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // empty')
+          if [[ -n "$base" ]] && git merge-base --is-ancestor "$base" "$GITHUB_SHA"; then
+            echo "PUSH_BASE=$base" >> "$GITHUB_ENV"
+          else
+            echo "PUSH_BASE=0000000000000000000000000000000000000000" >> "$GITHUB_ENV"
+          fi
       - name: Classify changed crates and reverse dependencies
         id: classify
         env:
-          BASE_SHA: ${{ env.PR_BASE || github.event.before }}
+          BASE_SHA: ${{ env.PR_BASE || env.PUSH_BASE }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 scripts/ci/changed-crates.py --base "$BASE_SHA" --head "$HEAD_SHA" >> "$GITHUB_OUTPUT"
       - name: Build the crate test matrix (RFC 0002)
