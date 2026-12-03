@@ -55,8 +55,7 @@ pub(crate) fn outbound_http_user_agent(provider: &driver::ExternalAuthProviderCo
 }
 
 /// The provider's own client when the product injected none: the fallback user agent, `timeout`,
-/// and the only compiled TLS backend. With both TLS backends compiled in this is a configuration
-/// error naming the fix; Forge never falls back to native TLS.
+/// and the TLS backend the product compiled into `aster_forge_http` (this crate never chooses one).
 #[cfg(any(feature = "oauth2", feature = "oidc"))]
 pub(crate) fn default_outbound_http_client(
     provider: &driver::ExternalAuthProviderConfig,
@@ -67,16 +66,5 @@ pub(crate) fn default_outbound_http_client(
         .timeout(timeout)
         .user_agent(outbound_http_user_agent(provider))
         .build()
-        .map_err(|error| match error {
-            aster_forge_http::HttpClientBuildError::TlsBackendNotChosen => {
-                error::ExternalAuthError::config_error(format!(
-                    "{purpose}: both TLS backends are compiled in (rustls and native-tls) and the \
-                     provider has no outbound_http_client; set \
-                     ExternalAuthProviderConfig::outbound_http_client to a client built with \
-                     HttpClientBuilder::tls_backend(TlsBackend::Rustls) or \
-                     HttpClientBuilder::tls_backend(TlsBackend::Native)"
-                ))
-            }
-            other => error::ExternalAuthError::internal_error(format!("{purpose}: {other}")),
-        })
+        .map_err(|error| error::ExternalAuthError::internal_error(format!("{purpose}: {error}")))
 }

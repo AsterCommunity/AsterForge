@@ -230,7 +230,9 @@ impl ExternalAuthProviderRegistry {
     ///
     /// # Errors
     ///
-    /// Returns [`ExternalAuthError`] when the provider is unsupported or its config is invalid.
+    /// Returns [`ExternalAuthError`] when the provider is unsupported or its config is invalid,
+    /// and [`ExternalAuthError::Tls`] when an endpoint is `https` but `aster_forge_http` has no
+    /// TLS backend (RFC 0003 rule 4), before any request.
     pub fn validate_provider_config(
         &self,
         provider: &ExternalAuthProviderConfig,
@@ -244,6 +246,8 @@ impl ExternalAuthProviderRegistry {
                 descriptor.protocol.as_str()
             )));
         }
+        #[cfg(any(feature = "oauth2", feature = "oidc"))]
+        require_tls_for_https_endpoints(provider)?;
         Ok(descriptor)
     }
 
@@ -325,6 +329,30 @@ impl Default for ExternalAuthProviderRegistry {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Every configured `https` endpoint (issuer, authorization, token, userinfo) needs a TLS backend
+/// in `aster_forge_http`; without one the provider fails here instead of at its first request.
+#[cfg(any(feature = "oauth2", feature = "oidc"))]
+fn require_tls_for_https_endpoints(provider: &ExternalAuthProviderConfig) -> Result<()> {
+    let https = [
+        &provider.issuer_url,
+        &provider.authorization_url,
+        &provider.token_url,
+        &provider.userinfo_url,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|url| {
+        url.trim_start()
+            .get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+    });
+    if https {
+        aster_forge_http::require_tls("an https:// external auth provider endpoint")
+            .map_err(ExternalAuthError::Tls)?;
+    }
+    Ok(())
 }
 
 /// Returns a process-wide default registry populated with feature-enabled drivers.
@@ -632,11 +660,50 @@ mod tests {
             .expect("test driver should register");
         let provider = oidc_provider_config();
 
-        let driver = registry
-            .driver_for_provider(&provider)
-            .expect("valid provider should resolve driver");
+        // The config's issuer is https: it resolves only with an HTTP TLS backend.
+        match aster_forge_http::require_tls("an https:// external auth provider endpoint") {
+            Ok(()) => {
+                let driver = registry
+                    .driver_for_provider(&provider)
+                    .expect("valid provider should resolve driver");
+                assert_eq!(driver.kind(), ExternalAuthProviderKind::Oidc);
+            }
+            Err(missing) => {
+                let error = registry
+                    .driver_for_provider(&provider)
+                    .err()
+                    .expect("no TLS backend");
+                assert!(matches!(error, ExternalAuthError::Tls(found) if found == missing));
+            }
+        }
+    }
 
-        assert_eq!(driver.kind(), ExternalAuthProviderKind::Oidc);
+    /// An https endpoint needs an HTTP TLS backend, checked at the config boundary before any
+    /// request; http (loopback) endpoints need none. Which branch runs depends on the build.
+    #[test]
+    fn registry_validate_provider_config_requires_tls_for_https_endpoints() {
+        let mut registry = ExternalAuthProviderRegistry {
+            drivers: HashMap::new(),
+        };
+        registry
+            .add(TestOidcDriver)
+            .expect("test driver should register");
+        let mut provider = oidc_provider_config();
+        provider.issuer_url = Some("HTTPS://issuer.example.com".to_string());
+        let result = registry.validate_provider_config(&provider);
+        match aster_forge_http::require_tls("an https:// external auth provider endpoint") {
+            Ok(()) => assert!(result.is_ok()),
+            Err(missing) => {
+                let error = result.expect_err("no TLS backend");
+                assert!(matches!(error, ExternalAuthError::Tls(found) if found == missing));
+                assert_eq!(
+                    error.to_string(),
+                    "the external auth provider requires TLS, which this build lacks"
+                );
+            }
+        }
+        provider.issuer_url = Some("http://127.0.0.1:8080".to_string());
+        assert!(registry.validate_provider_config(&provider).is_ok());
     }
 
     #[test]

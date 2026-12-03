@@ -158,13 +158,12 @@ HTTP `route` 必须是路由模板；DB 只记录 backend/kind/status/elapsed，
 
 `OtlpMetricsConfig` 显式持有完整 `/v1/metrics` endpoint、headers、timeout、interval、请求/响应大小上限。只实现 HTTP/protobuf；不提供无效的 gRPC、traces 或 logs 开关。不读取 `OTEL_*` 或 SDK credential headers；禁止重定向、URL 用户信息、query/fragment、保留 transport headers 和畸形 header。
 
-`outbound_http: Option<aster_forge_http::HttpClientBuilder>` 是产品的出站 HTTP 配置（TLS 后端、proxy、信任根、User-Agent），
+`outbound_http: Option<aster_forge_http::HttpClientBuilder>` 是产品的出站 HTTP 配置（proxy、信任根、User-Agent），
 和产品给 external_auth 的 client 一样只配置一次。exporter 只覆盖两项：`timeout` 和 `connect_timeout` 都设为 `OtlpMetricsConfig::timeout`；
-TLS 后端、proxy、信任根、User-Agent 和连接池设置原样保留。exporter 用的是 blocking client，没有 idle-read 计时器和 async observer，
+proxy、信任根、User-Agent 和连接池设置原样保留。exporter 用的是 blocking client，没有 idle-read 计时器和 async observer，
 所以 builder 上的 `read_timeout` 和 `observer` 对它不生效。Forge 在专用线程上 `build_blocking()`，产品不会碰到「在 async runtime 内构造 blocking client」的 panic。
 
-`None` 使用 Forge 的默认：直连（不读代理环境变量）、只编译了一个 TLS 后端时用它、HTTPS 使用系统信任。rustls 与 native-tls
-都编译进来时，`None` 在 exporter 构造（启动）时返回 `MetricError::TlsBackendNotChosen`，绝不退回 native-tls。
+`None` 使用 Forge 的默认：直连（不读代理环境变量）、HTTPS 使用系统信任。TLS 后端始终是产品在 `aster_forge_http` 上编译期选定的那个（RFC 0003）。
 通过 `ObservabilityConfigSource` 构造时，实现 `otlp_outbound_http()` 传入 builder；`ObservabilityConfig::create_provider` 使用 `None`。
 
 同一 OTel MeterProvider 为 Prometheus 与 OTLP 分别维护 reader aggregation。OTLP 使用 cumulative temporality 与 descriptor buckets；重启会有新的 start timestamp。失败在下一周期重发累计快照，没有业务重试队列；scrape 不触发 push。只有 collector 成功确认才更新本地成功时间，不代表下游平台已经持久化。
@@ -188,7 +187,7 @@ fn create() -> MetricResult<MetricsProvider> {
         interval: Duration::from_secs(30),
         max_request_bytes: 16 * 1024 * 1024,
         max_response_bytes: 64 * 1024,
-        // Or Some(HttpClient::builder().tls_backend(..).proxy(..)): the product's transport.
+        // Or Some(HttpClient::builder().proxy(..)): the product's transport.
         outbound_http: None,
     })?;
     let provider = builder.build()?;
@@ -324,4 +323,4 @@ role_readiness 来自产品 ready 端点同一结果；health diagnostics 0/1/2 
 
 ## OTLP 的 TLS 编译选择
 
-alpha.2版本的默认 `rustls-aws-lc-rs` feature 仅在启用 `otlp`、实际存在 HTTP 依赖时转发，不为仅使用本地指标的进程引入 TLS。切换后端时关闭默认 features，并与 `otlp` 一起选择 `rustls-ring` 或 `native-tls`。ring 的 provider 由产品入口安装；Exporter 不安装全局 provider。仅 HTTP 的本地 Collector 可不选择 TLS。JSON/form/multipart 不随 protobuf exporter 隐式启用。
+metrics 是中间 crate，不选 TLS（RFC 0003）：没有 TLS feature，依赖 `aster_forge_http` 时 `default-features = false`。OTLP exporter 用产品在 `aster_forge_http` 上选的后端（例如产品依赖 `aster_forge_http` 的默认 `rustls-aws-lc-rs`，或 `default-features = false, features = ["native-tls"]`）。仅 HTTP 的本地 Collector 可不选择 TLS；`https` 端点在没有 TLS 后端的构建里于 `validate()`（启动时）以 `MetricError::Tls` 失败，`source()` 是写明应开哪个 feature 的 `aster_forge_tls::TlsNotCompiled`（经由 `aster_forge_http::require_tls`）。JSON/form/multipart 不随 protobuf exporter 隐式启用。

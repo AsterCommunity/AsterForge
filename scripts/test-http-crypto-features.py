@@ -12,7 +12,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV = dict(os.environ, CARGO_TARGET_DIR=os.environ.get("CARGO_TARGET_DIR", str(ROOT / "target")))
-HTTP = ["json", "form", "query", "multipart", "stream", "blocking", "http2", "charset", "system-proxy", "rustls", "rustls-aws-lc-rs", "rustls-ring", "native-tls", "native-tls-vendored"]
+HTTP_TLS = ["rustls-aws-lc-rs", "rustls-ring", "native-tls", "native-tls-vendored"]
+HTTP_NON_TLS = ["json", "form", "query", "multipart", "stream", "blocking", "http2", "charset", "system-proxy"]
+HTTP = HTTP_NON_TLS + HTTP_TLS
 CRYPTO = ["password", "sha256", "hmac-sha256", "master-key", "secret-envelope"]
 
 
@@ -47,15 +49,12 @@ edition = "2024"
         forwards = [f"{crate}/{feature}"]
         if feature == "stream":
             forwards.append("dep:futures-util")
-        if feature in ("rustls", "rustls-ring"):
-            forwards.append("dep:rustls")
         manifest += f'{feature} = {json.dumps(forwards)}\n'
     manifest += f'''[dependencies]
 {crate} = {{ path = {json.dumps(str(ROOT / "crates" / crate))}, default-features = false }}
 '''
     if kind == "http":
         manifest += '''reqwest = { version = "0.13", default-features = false }
-rustls = { version = "0.23", default-features = false, features = ["std", "ring"], optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
 '''
     (path / "Cargo.toml").write_text(manifest)
@@ -82,7 +81,8 @@ def http_consumers(base):
     """Each HTTP feature alone and together, cross-feature interactions, TLS isolation, disabled APIs."""
     http = base / "http"
     http_source = fixture(http, "http", HTTP)
-    for selected in [[], *[[f] for f in HTTP], HTTP]:
+    # Every feature alone, and everything with each TLS backend (one per crate, #166).
+    for selected in [[], *[[f] for f in HTTP], *[HTTP_NON_TLS + [tls] for tls in HTTP_TLS]]:
         cargo(http, ["run"], selected)
         print(f"PASS http: {','.join(selected) or 'none'}", flush=True)
     for selected in [
@@ -92,18 +92,30 @@ def http_consumers(base):
         ["blocking", "rustls-aws-lc-rs"],
         ["http2", "rustls-aws-lc-rs"],
         ["charset", "json"],
-        ["system-proxy", "rustls"],
-        ["rustls-aws-lc-rs", "native-tls"],
-        ["rustls-ring", "native-tls"],
+        ["system-proxy", "rustls-ring"],
     ]:
         cargo(http, ["run"], selected)
-    print("PASS http: 9 cross-feature interactions", flush=True)
+    print("PASS http: 7 cross-feature interactions", flush=True)
+    # Two backends in one crate fail to compile there (#166).
+    for selected, diagnostic in [
+        (["rustls-aws-lc-rs", "native-tls"], "mutually exclusive"),
+        (["rustls-ring", "native-tls"], "mutually exclusive"),
+        # Two rustls providers already fail in aster_forge_tls, which http depends on.
+        (["rustls-aws-lc-rs", "rustls-ring"], "are both enabled"),
+    ]:
+        cargo(http, ["check"], selected, failure=diagnostic)
+    print("PASS http: two TLS backends are a compile error", flush=True)
     minimal = resolved(http, ["json", "rustls-aws-lc-rs"])
     forbidden = {"form", "query", "multipart", "stream", "charset", "http2", "system-proxy", "default-tls", "default", "native-tls"}
     assert not minimal["reqwest"] & forbidden, minimal["reqwest"]
     assert not {"serde_urlencoded", "mime_guess", "encoding_rs", "native-tls", "openssl", "futures-executor"} & minimal.keys(), minimal.keys()
     ring = resolved(http, ["json", "rustls-ring"])
     assert "ring" in ring and not {"aws-lc-rs", "aws-lc-sys", "native-tls", "openssl"} & ring.keys()
+    # The provider choice reaches rustls itself, so rustls derives its process default from its
+    # features and nothing installs one (the fixture installs none, RFC 0003 rule 5).
+    assert "ring" in ring["rustls"] and "aws_lc_rs" not in ring["rustls"], ring["rustls"]
+    aws = resolved(http, ["rustls-aws-lc-rs"])
+    assert "aws_lc_rs" in aws["rustls"] and "ring" not in aws["rustls"], aws["rustls"]
     native = resolved(http, ["native-tls"])
     assert not {"aws-lc-rs", "aws-lc-sys", "ring", "rustls"} & native.keys()
     vendored = resolved(http, ["native-tls-vendored"])
@@ -122,8 +134,68 @@ def http_consumers(base):
     negative(http, http_source, 'let _ = |r: reqwest::Response| r.bytes_stream()', 'no method named `bytes_stream`')
     negative(http, http_source, 'let _ = aster_forge_http::HttpClient::builder().build_blocking()', 'no method named `build_blocking`')
     negative(http, http_source, 'let _ = aster_forge_http::HttpClient::builder().add_root_certificate(())', 'no method named `add_root_certificate`')
-    # Without a TLS feature the selector exists but has no backend to name (#166).
-    negative(http, http_source, 'let _ = aster_forge_http::HttpClient::builder().tls_backend(aster_forge_http::TlsBackend::Rustls)', 'no variant or associated item named `Rustls`')
+    # No runtime TLS selection exists (#166).
+    negative(http, http_source, 'let _ = aster_forge_http::HttpClient::builder().tls_backend(())', 'no method named `tls_backend`')
+    mixed_provider_consumer(base)
+    default_has_no_ring(base, "http")
+
+
+def default_has_no_ring(base, kind):
+    """A driver crate's default build (rustls with aws-lc-rs) has no ring in its normal tree."""
+    consumer = base / f"{kind}-default"
+    consumer.mkdir()
+    (consumer / "src").mkdir()
+    (consumer / "src/main.rs").write_text("fn main() {}\n")
+    crate = f"aster_forge_{kind}"
+    (consumer / "Cargo.toml").write_text(f'''[workspace]
+[package]
+name = "{kind}-default-consumer"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+{crate} = {{ path = {json.dumps(str(ROOT / "crates" / crate))} }}
+''')
+    # RFC 0003: `cargo tree -e normal -i ring` is empty for every target (the metadata resolve
+    # also lists build and dev edges, so it would over-report).
+    # Cargo prints nothing (exit 0) when ring is locked but unused, and fails with "did not match
+    # any packages" when the lockfile has no ring at all; both mean no ring.
+    cmd = ["cargo", "tree", "-e", "normal", "--target", "all", "-i", "ring", "--manifest-path", str(consumer / "Cargo.toml")]
+    if os.environ.get("FORGE_FEATURE_TEST_OFFLINE"):
+        cmd += ["--offline"]
+    tree = subprocess.run(cmd, env=ENV, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert (tree.returncode == 0 and not tree.stdout.strip()) or (
+        tree.returncode != 0 and "did not match any packages" in tree.stderr
+    ), tree.stdout + tree.stderr
+    deps = resolved(consumer, [])
+    assert "aws-lc-rs" in deps and deps["aster_forge_tls"] == {"aws-lc-rs"}, deps.get("aster_forge_tls")
+    print(f"PASS {kind}: the default build is rustls with aws-lc-rs and has no ring", flush=True)
+
+
+def mixed_provider_consumer(base):
+    """Two rustls crypto providers in one product fail to compile in aster_forge_tls (#166).
+
+    Through Forge's own features the two meet in `aster_forge_tls`'s `compile_error!`.
+    """
+    http = json.dumps(str(ROOT / "crates/aster_forge_http"))
+    tls = json.dumps(str(ROOT / "crates/aster_forge_tls"))
+    for name, dependencies, diagnostic in [
+        ("forge-features", f'''aster_forge_http = {{ path = {http}, default-features = false, features = ["rustls-ring"] }}
+aster_forge_tls = {{ path = {tls}, features = ["aws-lc-rs"] }}
+''', "are both enabled"),
+    ]:
+        mixed = base / f"mixed-provider-{name}"
+        mixed.mkdir()
+        (mixed / "src").mkdir()
+        (mixed / "src/main.rs").write_text("fn main() {}\n")
+        (mixed / "Cargo.toml").write_text(f'''[workspace]
+[package]
+name = "mixed-provider-consumer"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+{dependencies}''')
+        cargo(mixed, ["check"], failure=diagnostic)
+        print(f"PASS mixed rustls providers are a compile error: {name}", flush=True)
 
 
 def crypto_consumers(base):
@@ -162,18 +234,24 @@ aster_forge_external_auth = {{ path = {json.dumps(str(ROOT / "crates/aster_forge
 ''')
     cargo(external, ["check"])
     external_deps = resolved(external, [])
+    # An intermediate crate never chooses TLS: the default build has none (#166).
+    assert not {"__tls", "__rustls", "native-tls"} & external_deps["reqwest"], external_deps["reqwest"]
+    # aster_forge_tls is there for its shared error only, with no provider, and rustls is absent.
+    assert not {"aws-lc-rs", "ring"} & external_deps.get("aster_forge_tls", set()), external_deps["aster_forge_tls"]
+    assert not {"rustls", "native-tls", "aws-lc-rs", "ring"} & external_deps.keys(), external_deps.keys()
     assert not {"form", "query", "multipart", "stream", "charset", "http2", "system-proxy"} & external_deps["reqwest"], external_deps["reqwest"]
     assert external_deps["aster_forge_crypto"] <= {"sha256", "default"} and "sha256" in external_deps["aster_forge_crypto"], external_deps["aster_forge_crypto"]
 
 
 def metrics_consumer(base):
-    """Metrics, DB, middleware and observability together keep AWS-LC and native TLS disabled."""
+    """Metrics, DB, middleware and observability choose no HTTP TLS; the product's ring choice stays ring."""
     metrics = base / "metrics-consumer"
     metrics.mkdir()
     (metrics / "src").mkdir()
     (metrics / "src/main.rs").write_text("fn main() {}\n")
-    manifest = '[workspace]\n[package]\nname = "metrics-feature-consumer"\nversion = "0.0.0"\nedition = "2024"\n[features]\nring = ["aster_forge_metrics/rustls-ring"]\n[dependencies]\n'
+    manifest = '[workspace]\n[package]\nname = "metrics-feature-consumer"\nversion = "0.0.0"\nedition = "2024"\n[features]\nring = ["aster_forge_http/rustls-ring"]\n[dependencies]\n'
     for name, extra in [
+        ("http", ', default-features = false'),
         ("metrics", ', default-features = false, features = ["otlp"]'),
         ("db", ', default-features = false'),
         ("middleware", ', default-features = false, features = ["metrics"]'),
@@ -185,10 +263,11 @@ def metrics_consumer(base):
     for features in [[], ["ring"]]:
         cargo(metrics, ["check"], features)
         deps = resolved(metrics, features)
-        assert "rustls-aws-lc-rs" not in deps["aster_forge_metrics"], deps["aster_forge_metrics"]
         assert "__rustls-aws-lc-rs" not in deps["reqwest"], deps["reqwest"]
         assert "native-tls" not in deps["reqwest"], deps["reqwest"]
-    print("PASS combined DB/middleware/observability: HTTP-only and ring OTLP keep AWS-LC disabled", flush=True)
+        # metrics itself chooses nothing: TLS comes only from the product's own choice.
+        assert ("__rustls" in deps["reqwest"]) == (features == ["ring"]), deps["reqwest"]
+    print("PASS combined DB/middleware/observability: no HTTP TLS unless the product chooses ring", flush=True)
 
 
 def database_consumer(base):
