@@ -45,8 +45,9 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_db_migration`, `scheduled_task_migrations()`, `LegacyImport::scheduled_tasks()`,
   the `scheduled_tasks` legacy builders in `aster_forge_db_migration::legacy` and
   `schema::scheduled_tasks`. `aster_forge_db` no longer depends on `aster_forge_tasks`.
-  Migration: enable `aster_forge_tasks/migrations` (or `store`); extend
-  `aster_forge_tasks::migrations()`; build the store once with
+  Migration: the component that runs the migrations enables `aster_forge_tasks/migrations`
+  (which implies `store`) and extends `aster_forge_tasks::migrations()`; runtime-only
+  components enable just `store`. Build the store once with
   `ScheduledTaskDbStore::connect(&ready)` and pass it to `LeasedScheduledRuntimeConfig::new`;
   match `ScheduledTaskStoreError` instead of `DbError`; import the legacy builders and
   `legacy::import()` from `aster_forge_tasks`. (#172)
