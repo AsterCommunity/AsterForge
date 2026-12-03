@@ -14,7 +14,7 @@ publish = true
 
 [package.metadata.aster-forge]
 layer = "L0"
-same-layer-deps = []
+same-layer-deps = ["aster_forge_utils"]
 
 # Isolated consumers: each feature alone and combined, dependency isolation (AWS-LC, ring, native TLS) and disabled APIs.
 [[package.metadata.aster-forge.test]]
@@ -68,6 +68,7 @@ native-tls = ["reqwest/native-tls"]
 native-tls-vendored = ["native-tls", "reqwest/native-tls-vendored"]
 
 [dependencies]
+aster_forge_utils.workspace = true
 http.workspace = true
 reqwest.workspace = true
 rustls = { workspace = true, optional = true }

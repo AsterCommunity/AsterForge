@@ -3,7 +3,7 @@
 
 Rustls is the baseline (#166): native TLS is used only when a product chooses it, on
 `aster_forge_db` (`native-tls`), on a crate's `*-native-tls` feature, or per client with
-`aster_forge_http::TlsBackend::Native`. A default feature that enabled it, directly or through a
+`aster_forge_utils::tls::TlsBackend::Native`. A default feature that enabled it, directly or through a
 forward, would make that choice for every product. For each workspace member this resolves its
 normal and build dependency tree with default features on every target (`cargo tree -p <crate>
 --target all -e normal,build`) and fails, naming the crate, if a native TLS crate is in it.

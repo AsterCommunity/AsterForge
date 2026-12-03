@@ -54,6 +54,8 @@ edition = "2024"
 {crate} = {{ path = {json.dumps(str(ROOT / "crates" / crate))}, default-features = false }}
 '''
     if kind == "http":
+        manifest += f'''aster_forge_utils = {{ path = {json.dumps(str(ROOT / "crates" / "aster_forge_utils"))} }}
+'''
         manifest += '''reqwest = { version = "0.13", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"], optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
@@ -122,8 +124,8 @@ def http_consumers(base):
     negative(http, http_source, 'let _ = |r: reqwest::Response| r.bytes_stream()', 'no method named `bytes_stream`')
     negative(http, http_source, 'let _ = aster_forge_http::HttpClient::builder().build_blocking()', 'no method named `build_blocking`')
     negative(http, http_source, 'let _ = aster_forge_http::HttpClient::builder().add_root_certificate(())', 'no method named `add_root_certificate`')
-    # Without a TLS feature the selector exists but has no backend to name (#166).
-    negative(http, http_source, 'let _ = aster_forge_http::HttpClient::builder().tls_backend(aster_forge_http::TlsBackend::Rustls)', 'no variant or associated item named `Rustls`')
+    # Without a TLS feature, naming a backend is refused at build time (the fixture asserts it
+    # in the no-feature run above, #166).
 
 
 def crypto_consumers(base):

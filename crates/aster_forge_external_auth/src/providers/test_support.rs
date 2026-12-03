@@ -53,13 +53,13 @@ pub(crate) fn http_builder() -> aster_forge_http::HttpClientBuilder {
         feature = "rustls-aws-lc-rs",
         any(feature = "native-tls", feature = "native-tls-vendored")
     ))]
-    let builder = builder.tls_backend(aster_forge_http::TlsBackend::Rustls);
+    let builder = builder.tls_backend(aster_forge_utils::tls::TlsBackend::Rustls);
     #[cfg(all(
         not(feature = "rustls-aws-lc-rs"),
         feature = "rustls-ring",
         any(feature = "native-tls", feature = "native-tls-vendored")
     ))]
-    let builder = builder.tls_backend(aster_forge_http::TlsBackend::Native);
+    let builder = builder.tls_backend(aster_forge_utils::tls::TlsBackend::Native);
     builder
 }
 

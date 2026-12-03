@@ -257,5 +257,5 @@ alpha.1 之后，连接器显式请求 HTTP 的 `json` 和 crypto 的 `sha256`�
 
 需要系统 TLS 或 vendored OpenSSL 时分别使用 `native-tls` 或 `native-tls-vendored`；两者都不是默认路径。
 rustls 与 native-tls 都编译进来时，没有 `outbound_http_client` 的 provider 在构建 HTTP client 时返回
-`ExternalAuthError::Config`，信息写明两个后端和修复方法：传入用 `HttpClientBuilder::tls_backend(..)` 选定后端的 client。
+`ExternalAuthError::Config`，信息写明两个后端和修复方法：传入用 `HttpClientBuilder::tls_backend(..)`（`aster_forge_utils::tls::TlsBackend`）选定后端的 client。
 Forge 不替产品选 native-tls（#166）。`reqwest` 的 `default-features = false` 是刻意的，TLS 后端由产品 feature 统一选择。

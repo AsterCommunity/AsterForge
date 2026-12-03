@@ -17,7 +17,7 @@ No features are enabled by default. Select request encodings (`json`, `form`, `q
 
 HTTPS requires an explicit backend: `rustls-aws-lc-rs`, `rustls-ring`, `rustls` with an application-installed provider, or `native-tls` / `native-tls-vendored`. For ring, install `rustls::crypto::ring::default_provider()` at the application entrypoint before building clients. Forge never installs a global crypto provider. Certificate and hostname verification stay enabled.
 
-When Cargo unifies multiple backends, `.tls_backend(TlsBackend::Rustls)` or `TlsBackend::Native` makes the application choice explicit for async and blocking clients. Bounded response reads work without the `stream` feature.
+When Cargo unifies multiple backends, `.tls_backend(TlsBackend::Rustls)` or `TlsBackend::Native` (`aster_forge_utils::tls::TlsBackend`) makes the application choice explicit for async and blocking clients; a backend this build did not compile is refused with `HttpClientBuildError::TlsBackendNotCompiled`. Bounded response reads work without the `stream` feature.
 
 These feature boundaries are planned for `0.1.0-alpha.2`, which is not yet published; use the matching release or Git revision.
 

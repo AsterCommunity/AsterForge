@@ -846,6 +846,7 @@ dependencies = [
 name = "aster_forge_http"
 version = "0.1.0-alpha.4"
 dependencies = [
+ "aster_forge_utils",
  "http 1.5.0",
  "rcgen",
  "reqwest",

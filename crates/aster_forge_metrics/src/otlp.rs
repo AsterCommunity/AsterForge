@@ -231,6 +231,9 @@ impl HttpExporter {
                 aster_forge_http::HttpClientBuildError::TlsBackendNotChosen => {
                     MetricError::TlsBackendNotChosen
                 }
+                aster_forge_http::HttpClientBuildError::TlsBackendNotCompiled { backend } => {
+                    MetricError::TlsBackendNotCompiled { backend }
+                }
                 _ => MetricError::Initialization,
             })?;
         Ok(Self {
@@ -403,11 +406,11 @@ pub(crate) mod tests {
         any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
         any(feature = "native-tls", feature = "native-tls-vendored")
     ))]
-    fn chosen_backend() -> aster_forge_http::TlsBackend {
+    fn chosen_backend() -> aster_forge_utils::tls::TlsBackend {
         #[cfg(feature = "rustls-aws-lc-rs")]
-        return aster_forge_http::TlsBackend::Rustls;
+        return aster_forge_utils::tls::TlsBackend::Rustls;
         #[cfg(not(feature = "rustls-aws-lc-rs"))]
-        aster_forge_http::TlsBackend::Native
+        aster_forge_utils::tls::TlsBackend::Native
     }
 
     const BOTH_TLS: bool = cfg!(all(
@@ -478,9 +481,9 @@ pub(crate) mod tests {
         let backends = [
             // rustls with ring needs an application-installed provider; see `chosen_backend`.
             #[cfg(feature = "rustls-aws-lc-rs")]
-            aster_forge_http::TlsBackend::Rustls,
+            aster_forge_utils::tls::TlsBackend::Rustls,
             #[cfg(any(feature = "native-tls", feature = "native-tls-vendored"))]
-            aster_forge_http::TlsBackend::Native,
+            aster_forge_utils::tls::TlsBackend::Native,
         ];
         for backend in backends {
             let mut config = config("http://127.0.0.1:9/v1/metrics".into());

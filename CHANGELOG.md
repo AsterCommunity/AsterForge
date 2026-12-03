@@ -643,6 +643,22 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One shared TLS backend selector: `aster_forge_utils::tls::TlsBackend` replaces
+  `aster_forge_http::TlsBackend` (breaking, #166)** — the crates that can choose a TLS backend per
+  client or transport (`aster_forge_http` now, `aster_forge_mail` next) share one selector and
+  one rule, `aster_forge_utils::tls::resolve_tls_backend(chosen, compiled)`: an explicit choice is
+  used if compiled in, otherwise the only compiled backend; none compiled and none chosen resolves
+  to `None` (plaintext); both compiled and none chosen is `TlsBackendChoiceError::NotChosen`,
+  never a silent native-tls default. `TlsBackend { Rustls, Native }` has both variants in every
+  build (it used to have only the compiled ones); a choice the crate was not built with is the new
+  typed `HttpClientBuildError::TlsBackendNotCompiled { backend }` from `resolved_tls_backend()`,
+  `build()` and `build_blocking()`, naming the feature, instead of a compile error.
+  `aster_forge_metrics` gains `MetricError::TlsBackendNotCompiled { backend }` for an
+  `outbound_http` builder that chose such a backend (it used to surface as `Initialization`), and
+  `aster_forge_external_auth` reports it as a configuration error naming the feature. Removed:
+  `aster_forge_http::TlsBackend` (no re-export). Migration: import
+  `aster_forge_utils::tls::TlsBackend` instead of `aster_forge_http::TlsBackend`; exhaustive
+  matches on `HttpClientBuildError` and `MetricError` gain the `TlsBackendNotCompiled` arm.
 - **`aster_forge_redis`: the one place that selects Redis TLS (breaking, #166 follow-up)** — a
   new L0 crate owns Redis client construction (`RedisEndpoint`, `client()`,
   `connection_manager()` with an explicit `RedisConnectionPolicy`, the typed `RedisClientError`)

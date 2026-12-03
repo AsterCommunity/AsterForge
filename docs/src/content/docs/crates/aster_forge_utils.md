@@ -220,6 +220,15 @@ Unicode segmentation 策略。
 `truncate_utf8_to_max_bytes` 用于保守的字节限制，例如文件名、任务展示名、外部错误摘要等。
 它不会截断到非法 UTF-8 边界。
 
+### tls
+
+`TlsBackend { Rustls, Native }` 是能按 client / transport 选择 TLS 后端的 crate 共用的选择器（`aster_forge_http` 经 reqwest、`aster_forge_mail` 经 lettre，#166）。两个 variant 在任何构建里都存在，各 crate 自己声明编译了哪些后端，再用 `resolve_tls_backend(chosen, compiled)` 按同一条规则解析：
+
+- 显式选择且已编译：用它；显式选择但没编译：`TlsBackendChoiceError::NotCompiled { backend }`，不会换成另一个；
+- 没有选择：只编译一个就用它，一个都没有返回 `None`（只能明文），两个都编译返回 `TlsBackendChoiceError::NotChosen`，绝不默认 native-tls。
+
+各 crate 把这两个错误映射成自己的类型化错误（例如 `HttpClientBuildError::TlsBackendNotChosen` / `TlsBackendNotCompiled { backend }`）。`TlsBackend::feature()` 和 `Display` 给出对应的 Cargo feature 名（`rustls`、`native-tls`），错误信息用它说明要开哪个 feature。
+
 ### url
 
 主要 API：

@@ -15,6 +15,6 @@ pub fn initialize_tls() {
 pub fn builder() -> aster_forge_http::HttpClientBuilder {
     let builder = aster_forge_http::HttpClient::builder();
     #[cfg(all(feature = "rustls", feature = "native-tls"))]
-    let builder = builder.tls_backend(aster_forge_http::TlsBackend::Rustls);
+    let builder = builder.tls_backend(aster_forge_utils::tls::TlsBackend::Rustls);
     builder
 }

@@ -12,9 +12,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         feature = "rustls-aws-lc-rs",
         feature = "rustls-ring"
     ))]
-    let builder = builder.tls_backend(aster_forge_http::TlsBackend::Rustls);
+    let builder = builder.tls_backend(aster_forge_utils::tls::TlsBackend::Rustls);
     #[cfg(all(feature = "native-tls", not(feature = "rustls-ring")))]
-    let builder = builder.tls_backend(aster_forge_http::TlsBackend::Native);
+    let builder = builder.tls_backend(aster_forge_utils::tls::TlsBackend::Native);
+    // Without a TLS feature, a named backend is refused when the client is built (#166).
+    #[cfg(not(any(
+        feature = "rustls",
+        feature = "rustls-aws-lc-rs",
+        feature = "rustls-ring",
+        feature = "native-tls",
+        feature = "native-tls-vendored"
+    )))]
+    for backend in [
+        aster_forge_utils::tls::TlsBackend::Rustls,
+        aster_forge_utils::tls::TlsBackend::Native,
+    ] {
+        assert!(matches!(
+            builder.clone().tls_backend(backend).build(),
+            Err(aster_forge_http::HttpClientBuildError::TlsBackendNotCompiled { backend: refused })
+                if refused == backend
+        ));
+    }
     // With both backends compiled in, every build must name one (#166); the blocking client
     // reuses the same choice.
     #[cfg(feature = "blocking")]

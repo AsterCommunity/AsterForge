@@ -164,7 +164,7 @@ TLS 后端、proxy、信任根、User-Agent 和连接池设置原样保留。exp
 所以 builder 上的 `read_timeout` 和 `observer` 对它不生效。Forge 在专用线程上 `build_blocking()`，产品不会碰到「在 async runtime 内构造 blocking client」的 panic。
 
 `None` 使用 Forge 的默认：直连（不读代理环境变量）、只编译了一个 TLS 后端时用它、HTTPS 使用系统信任。rustls 与 native-tls
-都编译进来时，`None` 在 exporter 构造（启动）时返回 `MetricError::TlsBackendNotChosen`，绝不退回 native-tls。
+都编译进来时，`None` 在 exporter 构造（启动）时返回 `MetricError::TlsBackendNotChosen`，绝不退回 native-tls。传入的 builder 选了 `aster_forge_http` 没编译进来的后端时返回 `MetricError::TlsBackendNotCompiled { backend }`。
 通过 `ObservabilityConfigSource` 构造时，实现 `otlp_outbound_http()` 传入 builder；`ObservabilityConfig::create_provider` 使用 `None`。
 
 同一 OTel MeterProvider 为 Prometheus 与 OTLP 分别维护 reader aggregation。OTLP 使用 cumulative temporality 与 descriptor buckets；重启会有新的 start timestamp。失败在下一周期重发累计快照，没有业务重试队列；scrape 不触发 push。只有 collector 成功确认才更新本地成功时间，不代表下游平台已经持久化。

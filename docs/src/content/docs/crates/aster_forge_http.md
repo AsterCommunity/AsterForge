@@ -65,14 +65,17 @@ Forge 不自动安装全局 provider；provider 冲突由产品入口处理。
 
 - 只编译一个后端时，builder 不选也会用它（`resolved_tls_backend()` 返回该后端）。
 - rustls 和 native-tls 可以因 Cargo 合并同时编译进来，这是合法状态：reqwest 能按 client 选择后端。此时
-  `build()` / `build_blocking()` 必须先调用 `HttpClient::builder().tls_backend(TlsBackend::Rustls)` 或
+  `build()` / `build_blocking()` 必须先调用 `HttpClient::builder().tls_backend(TlsBackend::Rustls)`（`aster_forge_utils::tls::TlsBackend`）或
   `TlsBackend::Native`，否则在构造时（也就是产品启动时）返回 `HttpClientBuildError::TlsBackendNotChosen`，
   错误信息写明两个后端和要调用的方法。Forge 不会退回 reqwest 自己的默认（两者都在时 reqwest 默认选 native-tls）。
 - 这是 http 与 `aster_forge_db`、`aster_forge_redis` 的区别：sqlx 和 redis-rs 没有按连接选择后端的能力，
   两者都编译时会静默选一个（sqlx 选 native-tls，redis-rs 选 rustls），所以那两个 crate 直接 `compile_error!`；
   http 能按 client 选择，所以只要求显式选择。
-- `build()` / `build_blocking()` 的错误类型是 `HttpClientBuildError { TlsBackendNotChosen, Transport(reqwest::Error) }`。
-- `TlsBackend` 与 `tls_backend()` 总是存在；未编译任何 TLS feature 时 `TlsBackend` 没有 variant。证书 API 仍只在编译了 TLS 时存在；
+- `build()` / `build_blocking()` 的错误类型是 `HttpClientBuildError { TlsBackendNotChosen, TlsBackendNotCompiled { backend }, Transport(reqwest::Error) }`。
+- 选择器是共享的 `aster_forge_utils::tls::TlsBackend { Rustls, Native }`（mail 用同一个类型），任何构建里两个 variant 都在；
+  选了本次构建没编译进来的后端时，`resolved_tls_backend()` 和 `build()` / `build_blocking()` 返回
+  `HttpClientBuildError::TlsBackendNotCompiled { backend }`，错误信息写明要开的 feature，不会换成已编译的另一个。
+  解析规则由 `aster_forge_utils::tls::resolve_tls_backend` 统一实现。`tls_backend()` 总是存在；证书 API 仍只在编译了 TLS 时存在；
   关闭 TLS feature 不等于关闭证书验证，HTTPS 需要选择一个受验证的后端。
 - 接收产品 builder 的组件可以用 `settings()`（`HttpClientSettings`：显式 TLS 后端、超时、proxy 选择）说明并测试自己改了什么。
 

@@ -32,6 +32,7 @@ pub mod reverse_dns;
 #[cfg(unix)]
 pub mod state_directory;
 pub mod text;
+pub mod tls;
 pub mod url;
 
 /// Result type returned by utility helpers.

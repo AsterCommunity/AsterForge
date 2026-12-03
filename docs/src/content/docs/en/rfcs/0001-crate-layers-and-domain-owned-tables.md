@@ -84,7 +84,7 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | `aster_forge_alloc` | Allocator statistics | — | unchanged | — |
 | `aster_forge_crypto` | Password hashing, digests, secret envelopes | — | unchanged | — |
 | `aster_forge_validation` | Input validation and normalization | — | unchanged | — |
-| `aster_forge_http` | Outbound HTTP client mechanics | — | unchanged | — |
+| `aster_forge_http` | Outbound HTTP client mechanics | — | depends on `utils` for the shared TLS selector `TlsBackend` (#166) | `utils` |
 | `aster_forge_xml` | Bounded XML parsing | `utils` | unchanged | `utils` |
 | `aster_forge_process` | Bounded child processes | — | unchanged | — |
 | `aster_forge_panic` | Panic reporting | — | unchanged | — |

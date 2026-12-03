@@ -57,9 +57,19 @@ pub enum MetricError {
         "both TLS backends are compiled in (rustls and native-tls) and none was chosen for the \
          OTLP exporter; set OtlpMetricsConfig::outbound_http to \
          HttpClient::builder().tls_backend(TlsBackend::Rustls) or \
-         HttpClient::builder().tls_backend(TlsBackend::Native)"
+         HttpClient::builder().tls_backend(TlsBackend::Native) (aster_forge_utils::tls::TlsBackend)"
     )]
     TlsBackendNotChosen,
+    /// `OtlpMetricsConfig::outbound_http` chose a TLS backend that `aster_forge_http` was built
+    /// without.
+    #[error(
+        "the OTLP exporter's HTTP client chose the {backend} TLS backend, which aster_forge_http \
+         was built without; enable its `{backend}` feature"
+    )]
+    TlsBackendNotCompiled {
+        /// The chosen backend.
+        backend: aster_forge_utils::tls::TlsBackend,
+    },
     /// No exporter is attached for the requested operation.
     #[error("metrics exporter is unavailable")]
     Unavailable,

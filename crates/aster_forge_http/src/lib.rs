@@ -16,9 +16,7 @@ mod client;
 mod reqwest_client;
 mod response_body;
 
-pub use builder::{
-    HttpClientBuildError, HttpClientBuilder, HttpClientSettings, HttpProxySetting, TlsBackend,
-};
+pub use builder::{HttpClientBuildError, HttpClientBuilder, HttpClientSettings, HttpProxySetting};
 pub use client::{HttpClient, HttpObservation, HttpObserver, HttpOutcome, HttpRequestBuilder};
 pub use reqwest_client::{BufferedHttpError, execute_reqwest_buffered_limited};
 pub use response_body::read_reqwest_body_limited;
@@ -41,7 +39,7 @@ mod test_support {
     pub fn builder() -> crate::HttpClientBuilder {
         let builder = crate::HttpClient::builder();
         #[cfg(all(feature = "rustls", feature = "native-tls"))]
-        let builder = builder.tls_backend(crate::TlsBackend::Rustls);
+        let builder = builder.tls_backend(aster_forge_utils::tls::TlsBackend::Rustls);
         builder
     }
 }

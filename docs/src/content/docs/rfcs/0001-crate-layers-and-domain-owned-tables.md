@@ -76,7 +76,7 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | `aster_forge_alloc` | 分配器统计 | — | 不变 | — |
 | `aster_forge_crypto` | 密码哈希、摘要、密文信封 | — | 不变 | — |
 | `aster_forge_validation` | 输入校验与规范化 | — | 不变 | — |
-| `aster_forge_http` | 出站 HTTP 客户端机制 | — | 不变 | — |
+| `aster_forge_http` | 出站 HTTP 客户端机制 | — | 依赖 `utils` 的共享 TLS 选择器 `TlsBackend`（#166） | `utils` |
 | `aster_forge_xml` | 有界 XML 解析 | `utils` | 不变 | `utils` |
 | `aster_forge_process` | 有界子进程执行 | — | 不变 | — |
 | `aster_forge_panic` | panic 报告 | — | 不变 | — |

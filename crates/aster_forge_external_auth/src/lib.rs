@@ -74,7 +74,14 @@ pub(crate) fn default_outbound_http_client(
                      provider has no outbound_http_client; set \
                      ExternalAuthProviderConfig::outbound_http_client to a client built with \
                      HttpClientBuilder::tls_backend(TlsBackend::Rustls) or \
-                     HttpClientBuilder::tls_backend(TlsBackend::Native)"
+                     HttpClientBuilder::tls_backend(TlsBackend::Native) \
+                     (aster_forge_utils::tls::TlsBackend)"
+                ))
+            }
+            aster_forge_http::HttpClientBuildError::TlsBackendNotCompiled { backend } => {
+                error::ExternalAuthError::config_error(format!(
+                    "{purpose}: the outbound HTTP client chose the {backend} TLS backend, which \
+                     aster_forge_http was built without; enable its `{backend}` feature"
                 ))
             }
             other => error::ExternalAuthError::internal_error(format!("{purpose}: {other}")),

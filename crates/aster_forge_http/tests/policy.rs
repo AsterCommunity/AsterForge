@@ -176,12 +176,12 @@ fn certificate() -> (
     (root, Arc::new(config))
 }
 #[cfg(any(feature = "rustls", feature = "native-tls"))]
-fn tls_backends() -> Vec<aster_forge_http::TlsBackend> {
+fn tls_backends() -> Vec<aster_forge_utils::tls::TlsBackend> {
     vec![
         #[cfg(feature = "rustls")]
-        aster_forge_http::TlsBackend::Rustls,
+        aster_forge_utils::tls::TlsBackend::Rustls,
         #[cfg(feature = "native-tls")]
-        aster_forge_http::TlsBackend::Native,
+        aster_forge_utils::tls::TlsBackend::Native,
     ]
 }
 

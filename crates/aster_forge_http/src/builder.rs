@@ -1,24 +1,23 @@
 //! The only reqwest pool construction point. No arbitrary redirect/TLS bypass hooks.
 use crate::{HttpClient, HttpObserver};
+use aster_forge_utils::tls::{TlsBackend, TlsBackendChoiceError, resolve_tls_backend};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-/// The TLS backend of a client. Rustls is the baseline; native TLS is used only when the product
-/// chooses it, by enabling only `native-tls` or by passing `TlsBackend::Native`.
+/// The TLS backends this build compiled in. Rustls is the baseline (AWS-LC fallback or the
+/// provider selected at application startup); native TLS is used only when the product chooses
+/// it, by enabling only `native-tls` or by passing [`TlsBackend::Native`].
 ///
 /// With exactly one backend compiled in, a builder without a choice uses that one. With both
 /// compiled in (Cargo feature unification can do that), [`HttpClientBuilder::build`] requires
 /// [`HttpClientBuilder::tls_backend`] and otherwise fails with
-/// [`HttpClientBuildError::TlsBackendNotChosen`]: Forge never falls back to native TLS. Without
-/// any TLS feature the enum has no variants.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TlsBackend {
-    /// Rustls with AWS-LC fallback or the provider selected at application startup.
+/// [`HttpClientBuildError::TlsBackendNotChosen`]: Forge never falls back to native TLS. A choice
+/// this build did not compile fails with [`HttpClientBuildError::TlsBackendNotCompiled`].
+const COMPILED_TLS_BACKENDS: &[TlsBackend] = &[
     #[cfg(feature = "rustls")]
-    Rustls,
-    /// The platform's native TLS implementation.
+    TlsBackend::Rustls,
     #[cfg(feature = "native-tls")]
-    Native,
-}
+    TlsBackend::Native,
+];
 
 /// Product-neutral client assembly. Redirects and automatic retries are always disabled.
 /// Transport retries and protocol redirects must be explicitly implemented by the caller.
@@ -76,6 +75,15 @@ pub enum HttpClientBuildError {
          HttpClientBuilder::tls_backend(TlsBackend::Native)"
     )]
     TlsBackendNotChosen,
+    /// The builder chose a [`TlsBackend`] that `aster_forge_http` was built without.
+    #[error(
+        "the {backend} TLS backend was chosen but aster_forge_http was built without its \
+         `{backend}` feature"
+    )]
+    TlsBackendNotCompiled {
+        /// The chosen backend.
+        backend: TlsBackend,
+    },
     /// reqwest rejected the client configuration; its error is the source.
     #[error("the HTTP client could not be configured")]
     Transport(#[source] reqwest::Error),
@@ -128,23 +136,20 @@ impl HttpClientBuilder {
         }
     }
 
-    /// The backend the client will use: the explicit choice, or the only compiled backend.
+    /// The backend the client will use: the explicit choice, or the only compiled backend;
+    /// `None` without any TLS backend.
     ///
     /// # Errors
     /// [`HttpClientBuildError::TlsBackendNotChosen`] when both backends are compiled in and none
-    /// was chosen.
+    /// was chosen, [`HttpClientBuildError::TlsBackendNotCompiled`] when the choice is not
+    /// compiled in.
     pub fn resolved_tls_backend(&self) -> Result<Option<TlsBackend>, HttpClientBuildError> {
-        if let Some(backend) = self.tls_backend {
-            return Ok(Some(backend));
-        }
-        #[cfg(all(feature = "rustls", feature = "native-tls"))]
-        return Err(HttpClientBuildError::TlsBackendNotChosen);
-        #[cfg(all(feature = "rustls", not(feature = "native-tls")))]
-        return Ok(Some(TlsBackend::Rustls));
-        #[cfg(all(feature = "native-tls", not(feature = "rustls")))]
-        return Ok(Some(TlsBackend::Native));
-        #[cfg(not(any(feature = "rustls", feature = "native-tls")))]
-        return Ok(None);
+        resolve_tls_backend(self.tls_backend, COMPILED_TLS_BACKENDS).map_err(|error| match error {
+            TlsBackendChoiceError::NotChosen => HttpClientBuildError::TlsBackendNotChosen,
+            TlsBackendChoiceError::NotCompiled { backend } => {
+                HttpClientBuildError::TlsBackendNotCompiled { backend }
+            }
+        })
     }
 
     /// Set the pool-wide default identity; malformed values fail before network I/O.
@@ -200,7 +205,8 @@ impl HttpClientBuilder {
         self
     }
     /// Select a compiled TLS backend without changing certificate or hostname verification.
-    /// Required when both backends are compiled in; with one, it is that one already.
+    /// Required when both backends are compiled in; with one, it is that one already. A backend
+    /// this build did not compile fails [`Self::build`].
     pub fn tls_backend(mut self, backend: TlsBackend) -> Self {
         self.tls_backend = Some(backend);
         self
@@ -253,16 +259,24 @@ impl HttpClientBuilder {
             builder = builder.no_proxy();
         }
         // Always explicit, so reqwest's own default (native TLS when both are compiled) never applies.
-        #[cfg(not(any(feature = "rustls", feature = "native-tls")))]
-        let _: Option<TlsBackend> = backend;
-        #[cfg(any(feature = "rustls", feature = "native-tls"))]
+        // `resolved_tls_backend` returns only a compiled backend; the refusals below keep that
+        // typed instead of a panic.
         if let Some(backend) = backend {
-            builder = match backend {
-                #[cfg(feature = "rustls")]
-                TlsBackend::Rustls => builder.tls_backend_rustls(),
-                #[cfg(feature = "native-tls")]
-                TlsBackend::Native => builder.tls_backend_native(),
-            };
+            #[cfg(not(any(feature = "rustls", feature = "native-tls")))]
+            return Err(HttpClientBuildError::TlsBackendNotCompiled { backend });
+            #[cfg(any(feature = "rustls", feature = "native-tls"))]
+            {
+                builder = match backend {
+                    #[cfg(feature = "rustls")]
+                    TlsBackend::Rustls => builder.tls_backend_rustls(),
+                    #[cfg(feature = "native-tls")]
+                    TlsBackend::Native => builder.tls_backend_native(),
+                    #[cfg(not(all(feature = "rustls", feature = "native-tls")))]
+                    backend => {
+                        return Err(HttpClientBuildError::TlsBackendNotCompiled { backend });
+                    }
+                };
+            }
         }
         #[cfg(any(feature = "rustls", feature = "native-tls"))]
         for certificate in self.roots {
@@ -305,16 +319,24 @@ impl HttpClientBuilder {
             builder = builder.no_proxy();
         }
         // Always explicit, so reqwest's own default (native TLS when both are compiled) never applies.
-        #[cfg(not(any(feature = "rustls", feature = "native-tls")))]
-        let _: Option<TlsBackend> = backend;
-        #[cfg(any(feature = "rustls", feature = "native-tls"))]
+        // `resolved_tls_backend` returns only a compiled backend; the refusals below keep that
+        // typed instead of a panic.
         if let Some(backend) = backend {
-            builder = match backend {
-                #[cfg(feature = "rustls")]
-                TlsBackend::Rustls => builder.tls_backend_rustls(),
-                #[cfg(feature = "native-tls")]
-                TlsBackend::Native => builder.tls_backend_native(),
-            };
+            #[cfg(not(any(feature = "rustls", feature = "native-tls")))]
+            return Err(HttpClientBuildError::TlsBackendNotCompiled { backend });
+            #[cfg(any(feature = "rustls", feature = "native-tls"))]
+            {
+                builder = match backend {
+                    #[cfg(feature = "rustls")]
+                    TlsBackend::Rustls => builder.tls_backend_rustls(),
+                    #[cfg(feature = "native-tls")]
+                    TlsBackend::Native => builder.tls_backend_native(),
+                    #[cfg(not(all(feature = "rustls", feature = "native-tls")))]
+                    backend => {
+                        return Err(HttpClientBuildError::TlsBackendNotCompiled { backend });
+                    }
+                };
+            }
         }
         #[cfg(any(feature = "rustls", feature = "native-tls"))]
         for certificate in self.roots {
@@ -390,6 +412,43 @@ mod tests {
         let expected: Option<TlsBackend> = None;
         assert_eq!(builder.resolved_tls_backend().unwrap(), expected);
         builder.build().unwrap();
+    }
+
+    /// A choice this build did not compile is refused at build time with the backend, never
+    /// replaced by the compiled one.
+    #[cfg(not(all(feature = "rustls", feature = "native-tls")))]
+    #[test]
+    fn a_backend_this_build_lacks_is_a_typed_error_naming_its_feature() {
+        use super::{COMPILED_TLS_BACKENDS, HttpClientBuildError};
+        let missing: Vec<TlsBackend> = [TlsBackend::Rustls, TlsBackend::Native]
+            .into_iter()
+            .filter(|backend| !COMPILED_TLS_BACKENDS.contains(backend))
+            .collect();
+        assert_ne!(missing.len(), 0);
+        for backend in missing {
+            let builder = HttpClient::builder().tls_backend(backend);
+            assert!(matches!(
+                builder.resolved_tls_backend(),
+                Err(HttpClientBuildError::TlsBackendNotCompiled { backend: refused })
+                    if refused == backend
+            ));
+            let error = builder.clone().build().err().unwrap();
+            assert!(matches!(
+                error,
+                HttpClientBuildError::TlsBackendNotCompiled { backend: refused } if refused == backend
+            ));
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("`{}`", backend.feature())),
+                "{error}"
+            );
+            #[cfg(feature = "blocking")]
+            assert!(matches!(
+                builder.build_blocking().err().unwrap(),
+                HttpClientBuildError::TlsBackendNotCompiled { backend: refused } if refused == backend
+            ));
+        }
     }
 
     #[test]
