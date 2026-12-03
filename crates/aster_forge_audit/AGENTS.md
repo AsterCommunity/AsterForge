@@ -33,8 +33,8 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ```bash
 cargo test -p aster_forge_audit
-cargo test -p aster_forge_audit --features migrations                  # SQLite: store, writer, schema, legacy
-cargo test -p aster_forge_audit --all-features                         # adds PostgreSQL and MySQL containers, doctests
+python3 scripts/ci/crate-test-plan.py --run aster_forge_audit migrations   # SQLite: store, writer, schema, legacy, doctests
+python3 scripts/ci/crate-test-plan.py --run aster_forge_audit containers   # PostgreSQL and MySQL (Docker)
 cargo clippy -p aster_forge_audit --all-targets --all-features -- -D warnings
 python3 scripts/ci/check-db-runtime-isolation.py
 ```

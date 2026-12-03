@@ -981,6 +981,7 @@ mod tests {
         assert!(!rejects(&migrated, &expected, keyed_unique).await);
     }
 
+    #[cfg(feature = "database-container-tests")]
     #[tokio::test]
     async fn postgres_timestamp_precision_is_compared() {
         use aster_forge_test::postgres::PostgresTestContainer;
@@ -1097,10 +1098,12 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "database-container-tests")]
     fn keyed_name_unique() -> Vec<EntityTable> {
         vec![EntityTable::of::<keyed::Entity>().unique_index("idx_t_keyed_name", &["name"])]
     }
 
+    #[cfg(feature = "database-container-tests")]
     #[tokio::test]
     async fn postgres_expression_index_keys_are_kept() {
         use aster_forge_test::postgres::PostgresTestContainer;
@@ -1128,6 +1131,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "database-container-tests")]
     #[tokio::test]
     async fn mysql_timestamps_must_be_migrated_as_datetime_6() {
         use aster_forge_test::mysql::MysqlTestContainer;
@@ -1169,10 +1173,12 @@ mod tests {
         root.close().await.expect("close root");
     }
 
+    #[cfg(feature = "database-container-tests")]
     fn keyed_name_index() -> Vec<EntityTable> {
         vec![EntityTable::of::<keyed::Entity>().index("idx_t_keyed_name", &["name"])]
     }
 
+    #[cfg(feature = "database-container-tests")]
     #[tokio::test]
     async fn mysql_prefix_index_does_not_pass_for_a_full_one() {
         use aster_forge_test::mysql::MysqlTestContainer;
@@ -1217,10 +1223,12 @@ mod tests {
         root.close().await.expect("close root");
     }
 
+    #[cfg(feature = "database-container-tests")]
     fn suite() -> aster_forge_test::suite::TestContainerSuite {
         aster_forge_test::suite::TestContainerSuite::new("aster-forge-db-migration-test-support")
     }
 
+    #[cfg(feature = "database-container-tests")]
     fn unique(prefix: &str) -> String {
         static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         format!(

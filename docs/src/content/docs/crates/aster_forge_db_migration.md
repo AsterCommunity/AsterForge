@@ -320,8 +320,9 @@ Callback 失败且清理成功时，原始 callback `DbErr` 会保持不变。�
 
 ```bash
 cargo test -p aster_forge_db_migration --lib
-cargo test -p aster_forge_db_migration --test coordination_containers
-cargo test -p aster_forge_db_migration --all-features --test forge_tables
+# 容器测试（PostgreSQL、MySQL，需要 Docker）都在测试专用 feature `database-container-tests` 后面，
+# 由 Cargo.toml 里声明的 `containers` 测试集运行（RFC 0002）：
+python3 scripts/ci/crate-test-plan.py --run aster_forge_db_migration containers
 cargo clippy -p aster_forge_db_migration --all-targets --all-features -- -D warnings
 ```
 

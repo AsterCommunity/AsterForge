@@ -25,6 +25,22 @@ os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test"]
 
+# The table, its migrations and the writer sit behind `store` and `migrations`, which the
+# default-feature run leaves off.
+[[package.metadata.aster-forge.test]]
+name = "migrations"
+features = ["migrations"]
+tests = ["lib", "audit_table", "writer", "legacy_schema"]
+checks = ["test", "doctest"]
+
+# The same contract on PostgreSQL and MySQL.
+[[package.metadata.aster-forge.test]]
+name = "containers"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["lib", "audit_table", "writer"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
 # No database TLS backend: the product selects it once on `aster_forge_db`.
 # `database-container-tests` is test-only.

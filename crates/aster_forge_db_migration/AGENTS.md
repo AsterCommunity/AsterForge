@@ -98,10 +98,13 @@ as authoritative for migration coordination and schema helpers.
 ## Validation
 
 ```bash
-cargo test -p aster_forge_db_migration
-cargo test -p aster_forge_db_migration --all-features --test forge_tables --test forge_migrations --test forge_schema   # MySQL in CI
+cargo test -p aster_forge_db_migration                                     # SQLite-only lib and legacy tests
+python3 scripts/ci/crate-test-plan.py --run aster_forge_db_migration containers   # PostgreSQL and MySQL (Docker)
 cargo clippy -p aster_forge_db_migration --all-targets --all-features -- -D warnings
 ```
+
+Every test that starts a container sits behind the test-only `database-container-tests` and runs in
+the `containers` set (RFC 0002, declared in `Cargo.toml`); a new container target joins that set.
 
 Coordination changes also require real PostgreSQL and MySQL concurrency coverage through
 `aster_forge_test`, plus a downstream product migration test through a local patch.

@@ -16,17 +16,20 @@ publish = true
 layer = "L0"
 same-layer-deps = ["aster_forge_db"]
 
-# CI test sets (RFC 0002). The Forge table entries (ForgeMigrator), the adoption imports and the
-# schema-equals-entity check sit behind the table features, so the default-feature run skips them.
+# CI test sets (RFC 0002). Every test that starts PostgreSQL or MySQL sits behind the test-only
+# `database-container-tests`: the Forge entries and history, the adoption imports, the
+# schema-equals-entity check, migration-lock coordination and `test_support`'s own container
+# cases. The default-feature run keeps the SQLite-only lib and legacy tests.
 [[package.metadata.aster-forge.test]]
-name = "forge-tables"
-all-features = true
-tests = ["forge_tables", "forge_migrations", "forge_schema"]
+name = "containers"
+features = ["database-container-tests", "mail-outbox", "scheduled-task", "system-config"]
+services = ["postgres", "mysql"]
+tests = ["lib", "forge_tables", "forge_migrations", "forge_schema", "coordination_containers"]
 checks = ["test"]
 
 [package.metadata.docs.rs]
 # Default rustls backend; the `*-native-tls` features are alternative backends.
-# `test-support` is test-only.
+# `test-support` and `database-container-tests` are test-only.
 features = ["mail-outbox", "scheduled-task", "system-config"]
 
 [features]
@@ -44,6 +47,8 @@ system-config = ["aster_forge_db/system-config"]
 # Test support for crates that own Forge tables (`test_support`): the identifier
 # and schema-equals-entity checks. Dev-dependencies only.
 test-support = []
+# Test-only: the tests that start PostgreSQL and MySQL containers. Dev-dependencies only.
+database-container-tests = ["test-support"]
 
 [dependencies]
 # Forge-owned infrastructure tables: names, create builders and the entity the
@@ -68,20 +73,22 @@ tokio = { workspace = true, features = ["sync"] }
 [[test]]
 name = "forge_migrations"
 path = "tests/forge_migrations.rs"
+required-features = ["database-container-tests"]
 
 [[test]]
 name = "forge_tables"
 path = "tests/forge_tables.rs"
-required-features = ["mail-outbox", "scheduled-task", "system-config"]
+required-features = ["database-container-tests", "mail-outbox", "scheduled-task", "system-config"]
 
 [[test]]
 name = "forge_schema"
 path = "tests/forge_schema.rs"
-required-features = ["mail-outbox", "scheduled-task", "system-config", "test-support"]
+required-features = ["database-container-tests", "mail-outbox", "scheduled-task", "system-config"]
 
 [[test]]
 name = "coordination_containers"
 path = "tests/coordination_containers.rs"
+required-features = ["database-container-tests"]
 
 [lints]
 workspace = true
