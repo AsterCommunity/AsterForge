@@ -1,20 +1,21 @@
-//! Runtime component integration for database handles.
+//! Runtime component integration for `aster_forge_db` handles (feature `db`).
 //!
 //! Product crates still own database configuration, migrations, repositories,
 //! and health-check semantics. Forge owns the repeated lifecycle mechanics for
 //! already prepared handles: registering the `database` runtime component,
 //! applying product-declared shutdown dependencies, and closing the handles
-//! exactly once during dependency-aware shutdown.
+//! exactly once during dependency-aware shutdown. The adapter lives here, not in
+//! `aster_forge_db`, so the database layer stays below the runtime (RFC 0001).
 
-use aster_forge_runtime::{
+use aster_forge_db::{DbHandles, ping_database};
+use sea_orm::DatabaseConnection;
+use std::time::Duration;
+
+use crate::{
     HealthCheckOptions, HealthCheckScopes, HealthComponentReport, RuntimeComponentBundle,
     RuntimeComponentBundleRegistration, RuntimeComponentKind, RuntimeComponentRegistry,
     runtime_component,
 };
-use sea_orm::DatabaseConnection;
-use std::time::Duration;
-
-use crate::DbHandles;
 
 /// Stable component name used for database handles.
 pub const DATABASE_COMPONENT: &str = "database";
@@ -162,34 +163,24 @@ pub async fn check_database_component(db: &DatabaseConnection) -> HealthComponen
     }
 }
 
-/// Pings the database connection used by the standard health check.
-///
-/// # Errors
-///
-/// Returns an error when the database operation fails.
-pub async fn ping_database(db: &DatabaseConnection) -> crate::Result<()> {
-    tracing::debug!("pinging database health check");
-    db.ping().await.map_err(crate::DbError::from)
-}
-
 #[cfg(test)]
 mod tests {
-    use aster_forge_runtime::{RuntimeComponentBundle, RuntimeComponentKind};
+    use crate::{RuntimeComponentBundle, RuntimeComponentKind};
 
     use super::{
         DATABASE_COMPONENT, DATABASE_CONNECTIONS_SHUTDOWN_PHASE, DATABASE_HEALTH_CHECK,
         check_database_component, database_component_after, database_health_component,
     };
-    use aster_forge_runtime::{HealthCheckScope, HealthStatus};
+    use crate::{HealthCheckScope, HealthStatus};
 
     #[tokio::test]
     async fn database_component_registers_dependencies_and_shutdown() {
         let db = sea_orm::Database::connect("sqlite::memory:")
             .await
             .expect("database runtime component test database should connect");
-        let db_handles = crate::DbHandles::single(db);
+        let db_handles = aster_forge_db::DbHandles::single(db);
 
-        let registry = aster_forge_runtime::RuntimeComponentRegistry::configured(|registry| {
+        let registry = crate::RuntimeComponentRegistry::configured(|registry| {
             database_component_after(db_handles, &["background_tasks", "mail_outbox"])
                 .register(registry);
         });
@@ -236,7 +227,7 @@ mod tests {
         let db = sea_orm::Database::connect("sqlite::memory:")
             .await
             .expect("database readiness test database should connect");
-        let mut registry = aster_forge_runtime::RuntimeComponentRegistry::new();
+        let mut registry = crate::RuntimeComponentRegistry::new();
 
         database_health_component(db).register(&mut registry);
 
@@ -257,7 +248,7 @@ mod tests {
             .await
             .expect("database health component test database should connect");
 
-        let mut registry = aster_forge_runtime::RuntimeComponentRegistry::configured(|registry| {
+        let mut registry = crate::RuntimeComponentRegistry::configured(|registry| {
             database_health_component(db).register(registry);
         });
 

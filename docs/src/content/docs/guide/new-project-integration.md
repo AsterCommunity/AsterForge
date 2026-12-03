@@ -83,13 +83,13 @@ aster_forge_api = { git = "https://github.com/AsterCommunity/AsterForge", packag
 aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_audit", features = ["store"] }
 aster_forge_cache = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_cache", features = ["memory", "runtime-component"] }
 aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_config" }
-aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_db", features = ["all"] }
+aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_db" }
 aster_forge_db_migration = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_db_migration" }
 aster_forge_logging = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_logging" }
 aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_mail", features = ["store", "runtime-component"] }
 aster_forge_metrics = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_metrics" }
 aster_forge_panic = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_panic" }
-aster_forge_runtime = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_runtime" }
+aster_forge_runtime = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_runtime", features = ["db"] }
 aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_tasks", features = ["runtime-component"] }
 aster_forge_utils = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_utils" }
 aster_forge_validation = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_validation" }
@@ -118,7 +118,7 @@ Feature 边界要保持显式。默认 feature 只应该带最小可用内核，
 | `aster_forge_audit` | 无 | `store`, `migrations` | lifecycle 默认不依赖 DB；`store` 是 audit log 表的 store 和 buffered writer，`migrations` 是它的迁移集合（给跑迁移的 crate）。`audit_logs -> mail_outbox` 这类 shutdown 顺序由构造函数参数显式传入。 |
 | `aster_forge_cache` | `memory` | `redis`, `runtime-component` | Redis 后端显式启用；runtime health component 单独启用。 |
 | `aster_forge_config` | 无 | `redis-pubsub`, `sea-orm`, `openapi` | 配置 reload 通知后端和数据库转换能力分开启用。 |
-| `aster_forge_db` | 无 | `all`, `runtime-component`, `runtime-lease`, `system-config` | 连接、transaction、pagination 等基础能力默认可用；共享表/store 按需启用。 |
+| `aster_forge_db` | `rustls`（数据库 TLS） | `native-tls`, `system-config` | 连接、transaction、pagination 等基础能力默认可用；产品在这里选一次数据库 TLS 后端。其余 Forge 表在它们的领域 crate。 |
 | `aster_forge_db_migration` | 无 | 无 | Migration 并发协调、跨数据库 index/search helper、主键和 UTC/JSON column builder；产品保留 migration list 和历史兼容策略。 |
 | `aster_forge_mail` | `rustls`（SMTP） | `store`, `migrations`, `runtime-component`, `openapi` | sender/template 默认可用；`store` 是 `aster_forge_mail_outbox` 表和 `MailOutboxStore`，`migrations` 加上它的 migration 集合，runtime drain component 单独启用。 |
 | `aster_forge_metrics` | `rustls-aws-lc-rs`（仅 OTLP 启用后转发） | `backend-prometheus`, `otlp`, `runtime-health`, `allocator-metrics` | 产品显式创建 provider 并添加 reader；pull/push 可同时开启。 |

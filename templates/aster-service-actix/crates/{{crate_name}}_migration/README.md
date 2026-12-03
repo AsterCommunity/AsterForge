@@ -9,7 +9,7 @@ migration sets this crate extends in `forge_migrations()` (one per domain, named
 reverse-DNS domain), and records them as `<domain>/<entry>` in its own history table,
 `aster_forge_migrations`:
 
-- `aster_forge_runtime_leases`
+- `aster_forge_runtime_leases` (`aster_forge_runtime::migrations()`, feature `migrations`)
 - `aster_forge_scheduled_tasks` (`aster_forge_tasks::migrations()`, feature `migrations`)
 - `aster_forge_system_config` (feature `system-config`)
 - `aster_forge_mail_outbox` (`aster_forge_mail::migrations()`, feature `migrations`)

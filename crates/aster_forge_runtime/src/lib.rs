@@ -3,9 +3,23 @@
 //! This crate contains small process/runtime building blocks that are not tied
 //! to a concrete product domain: health report aggregation, startup phase
 //! coordination, shutdown phase coordination, buffered side-effect writing, and
-//! termination signal handling. Product crates still own runtime state, audit
-//! events, background task shutdown order, database handles, and
-//! service-specific readiness checks.
+//! termination signal handling, and runtime-lease supervision. Product crates still
+//! own runtime state, audit events, background task shutdown order, database
+//! handles, and service-specific readiness checks.
+//!
+//! Features:
+//!
+//! - `store`: the `aster_forge_runtime_leases` table, owned by this crate (RFC 0001):
+//!   `RuntimeLeaseDbStore`, a `ForgeStore` built from a `ForgeReady` and the database
+//!   implementation of [`RuntimeLeaseStore`], plus `check_runtime_lease_fence`.
+//!   Runtime-only consumers enable this alone.
+//! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and
+//!   the legacy-table import (`legacy`), for the component that runs the migrations.
+//! - `db`: the `database` runtime component and health check over `aster_forge_db`
+//!   handles.
+//!
+//! None of them selects a database TLS backend: the product selects it once on
+//! `aster_forge_db`.
 #![cfg_attr(
     not(test),
     deny(
@@ -20,11 +34,17 @@
 
 pub mod buffered;
 pub mod component;
+#[cfg(feature = "db")]
+mod database;
 pub mod health;
 pub mod lease;
 pub mod lifecycle;
+#[cfg(feature = "migrations")]
+mod migrations;
 pub mod shutdown;
 pub mod startup;
+#[cfg(feature = "store")]
+mod store;
 
 pub use buffered::{
     BufferFlushError, BufferStopReport, BufferedBatchConfig, BufferedWriterEvent,
@@ -35,6 +55,13 @@ pub use component::{
     RuntimeComponentBuilder, RuntimeComponentBundle, RuntimeComponentDescriptor,
     RuntimeComponentGraphError, RuntimeComponentKind, RuntimeComponentRegistry,
     RuntimeShutdownDescriptor, RuntimeStartupDescriptor, RuntimeTaskDescriptor,
+};
+#[cfg(feature = "db")]
+pub use database::{
+    DATABASE_COMPONENT, DATABASE_CONNECTIONS_SHUTDOWN_PHASE, DATABASE_HEALTH_CHECK,
+    DATABASE_HEALTH_CHECK_TIMEOUT, DatabaseHealthComponent, DatabaseRuntimeComponent,
+    check_database_component, database_component, database_component_after,
+    database_health_component, database_health_options,
 };
 pub use health::{
     HealthCheckDescriptor, HealthCheckOptions, HealthCheckRegistry, HealthCheckRegistryBuilder,
@@ -54,6 +81,8 @@ pub use lifecycle::{
     runtime_component, runtime_component_with_shutdown, shutdown_resource_component,
     shutdown_resource_component_after, try_runtime_component_with_shutdown,
 };
+#[cfg(feature = "migrations")]
+pub use migrations::{legacy, migrations};
 pub use shutdown::{
     RuntimeSignalError, ShutdownCoordinator, ShutdownPhaseReport, ShutdownPhaseStatus,
     ShutdownReport, TerminationSignal, log_shutdown_report, spawn_termination_signal_handler,
@@ -63,4 +92,9 @@ pub use startup::{
     RuntimeTempDirError, StartupCoordinator, StartupPhaseFailurePolicy, StartupPhaseOutcome,
     StartupPhaseReport, StartupPhaseStatus, StartupReport, create_runtime_temp_dir_guard,
     ensure_runtime_temp_dir, run_optional_startup_phase, run_required_startup_phase,
+};
+#[cfg(feature = "store")]
+pub use store::{
+    DOMAIN, RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError,
+    check_runtime_lease_fence,
 };

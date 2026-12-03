@@ -25,7 +25,7 @@ use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_produc
 
 // 领域列表只写一次；extend 的先后不影响结果，同一个领域 extend 两次会报错。
 let forge = ForgeMigrations::new()
-    .extend(aster_forge_db_migration::runtime_lease_migrations())
+    .extend(aster_forge_runtime::migrations())
     .extend(aster_forge_audit::migrations())
     .extend(aster_forge_mail::migrations());
 
@@ -38,11 +38,10 @@ let ready = run_product_migrations::<Migrator>(
 .await?;
 ```
 
-拥有表的领域 crate 自己提供迁移集合：`aster_forge_audit::migrations()`（feature `migrations`，领域 `com.astercosm.forge.audit`）是第一个，也是其余领域照搬的模板；`aster_forge_mail::migrations()`（领域 `com.astercosm.forge.mail`）和 `aster_forge_tasks::migrations()`（领域 `com.astercosm.forge.tasks`）已经照搬。过渡期（RFC 0001 第 3 阶段把剩下的表搬到各自领域 crate 之前），其余每张表由本 crate 的一个函数提供迁移集合，挂在原来的表 feature 后面，并标注 `TODO(RFC-0001)`：
+拥有表的领域 crate 自己提供迁移集合：`aster_forge_audit::migrations()`（feature `migrations`，领域 `com.astercosm.forge.audit`）是第一个，也是其余领域照搬的模板；`aster_forge_mail::migrations()`（领域 `com.astercosm.forge.mail`）、`aster_forge_tasks::migrations()`（领域 `com.astercosm.forge.tasks`）和 `aster_forge_runtime::migrations()`（领域 `com.astercosm.forge.runtime`）已经照搬。过渡期（RFC 0001 第 3 阶段把剩下的表搬到各自领域 crate 之前），其余每张表由本 crate 的一个函数提供迁移集合，挂在原来的表 feature 后面，并标注 `TODO(RFC-0001)`：
 
 | 函数 | Feature | 领域 | 之后搬到 |
 | --- | --- | --- | --- |
-| `runtime_lease_migrations()` | （默认） | `com.astercosm.forge.runtime` | `aster_forge_runtime` |
 | `system_config_migrations()` | `system-config` | `com.astercosm.forge.config` | `aster_forge_config` |
 
 过渡期集合的领域常量暂时定义在 `aster_forge_db::schema::<table>::DOMAIN`。领域 crate 的结构（以 `aster_forge_audit` 为准）：
@@ -157,7 +156,7 @@ let ready = run_product_migrations::<Migrator>(
 
 ### 表的选择
 
-产品只扩展自己用到的领域。过渡期的集合函数挂在表 feature 后面（见上表），`runtime_lease_migrations()` 总是可用；领域 crate 的集合挂在它的 `migrations` feature 后面，不选数据库 TLS 后端。
+产品只扩展自己用到的领域。过渡期的集合函数挂在表 feature 后面（见上表）；领域 crate 的集合挂在它的 `migrations` feature 后面，不选数据库 TLS 后端。
 
 ### 当前列表
 
@@ -165,10 +164,10 @@ let ready = run_product_migrations::<Migrator>(
 
 | 名称 | Feature | 创建 |
 | --- | --- | --- |
-| `com.astercosm.forge.runtime/m20261202_000100_runtime_leases` | 默认 | `aster_forge_runtime_leases`（含 `generation` fencing 列） |
 | `com.astercosm.forge.audit/m20261204_000001_audit_logs` | `aster_forge_audit` 的 `migrations` | `aster_forge_audit_logs`；`idx_aster_forge_audit_logs_created_at`、`_action`、`_user_id`、`_action_created_user`、`_created_id`、`_user_created_id`、`_action_created_id`、`_entity_type_created_id` |
 | `com.astercosm.forge.mail/m20261204_000001_mail_outbox` | `aster_forge_mail` 的 `migrations` | `aster_forge_mail_outbox`；`idx_aster_forge_mail_outbox_due`、`_processing`、`_sent_at` |
 | `com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks` | `aster_forge_tasks` 的 `migrations` | `aster_forge_scheduled_tasks`；`idx_aster_forge_scheduled_tasks_namespace_name`（唯一）、`idx_aster_forge_scheduled_tasks_next_run` |
+| `com.astercosm.forge.runtime/m20261204_000001_runtime_leases` | `aster_forge_runtime` 的 `migrations` | `aster_forge_runtime_leases`（含 `generation` fencing 列） |
 | `com.astercosm.forge.config/m20261202_000104_system_config` | `system-config` | `aster_forge_system_config`；`idx_aster_forge_system_config_key_unique`（唯一） |
 
 条目规则：

@@ -26,16 +26,9 @@
 //! refers to the legacy shapes and nothing needs importing.
 
 mod import;
-mod runtime_leases;
 mod system_config;
 
 pub use import::{LegacyImport, LegacyImportError, LegacyImportOutcome};
-pub use runtime_leases::{
-    RUNTIME_LEASE_CREATED_AT_COLUMN, RUNTIME_LEASE_EXPIRES_AT_COLUMN,
-    RUNTIME_LEASE_GENERATION_COLUMN, RUNTIME_LEASE_ID_COLUMN, RUNTIME_LEASE_LAST_RENEWED_AT_COLUMN,
-    RUNTIME_LEASE_OWNER_ID_COLUMN, RUNTIME_LEASE_UPDATED_AT_COLUMN, RUNTIME_LEASES_TABLE,
-    create_runtime_leases_table, drop_runtime_leases_table,
-};
 pub use system_config::{
     SYSTEM_CONFIG_CATEGORY_COLUMN, SYSTEM_CONFIG_DESCRIPTION_COLUMN, SYSTEM_CONFIG_ID_COLUMN,
     SYSTEM_CONFIG_IS_SENSITIVE_COLUMN, SYSTEM_CONFIG_KEY_COLUMN, SYSTEM_CONFIG_KEY_UNIQUE_INDEX,

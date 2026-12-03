@@ -11,9 +11,9 @@
 //! built from. Product
 //! migrations may rely on the Forge tables existing (through Forge's facades and the
 //! [`crate::legacy`] import helpers only, never by writing to them directly). Each domain crate
-//! defines its own set (`aster_forge_audit::migrations()`, RFC 0001); until RFC 0001 phase 3 moves
-//! the remaining tables, this crate still provides one set per table it holds
-//! (`runtime_lease_migrations`, …).
+//! defines its own set (`aster_forge_audit::migrations()`, `aster_forge_runtime::migrations()`,
+//! RFC 0001); until RFC 0001 phase 3 moves the remaining table, this crate still provides its set
+//! (`system_config_migrations`).
 //!
 //! The Forge history is classified before anything runs (see [`inspect_forge_history`]):
 //!
@@ -65,7 +65,6 @@ use crate::coordination::{MigrationLockOptions, with_migration_lock};
 
 mod add_columns;
 pub mod ddl;
-mod m20261202_000100_runtime_leases;
 #[cfg(feature = "system-config")]
 mod m20261202_000104_system_config;
 
@@ -140,7 +139,7 @@ impl ForgeMigrationSet {
 ///
 /// ```ignore
 /// let forge = ForgeMigrations::new()
-///     .extend(aster_forge_db_migration::runtime_lease_migrations())
+///     .extend(aster_forge_runtime::migrations())
 ///     .extend(aster_forge_audit::migrations());
 /// let ready = run_product_migrations::<Migrator>(&db, forge, &options).await?;
 /// ```
@@ -593,21 +592,9 @@ where
 #[cfg(test)]
 pub(crate) fn forge_tables() -> Vec<CreateForgeTable> {
     vec![
-        m20261202_000100_runtime_leases::ENTRY,
         #[cfg(feature = "system-config")]
         m20261202_000104_system_config::ENTRY,
     ]
-}
-
-/// The Forge migration set of `aster_forge_runtime_leases`.
-/// TODO(RFC-0001): moves to `aster_forge_runtime`.
-#[must_use]
-pub fn runtime_lease_migrations() -> ForgeMigrationSet {
-    ForgeMigrationSet::new(
-        aster_forge_db::schema::runtime_leases::DOMAIN,
-        vec![TableSpec::of::<aster_forge_db::runtime_lease::Entity>()],
-    )
-    .entry(m20261202_000100_runtime_leases::ENTRY)
 }
 
 /// The Forge migration set of `aster_forge_system_config`.
@@ -733,7 +720,7 @@ mod tests {
         let forge = ForgeMigrations::new();
         #[cfg(feature = "system-config")]
         let forge = forge.extend(system_config_migrations());
-        forge.extend(runtime_lease_migrations())
+        forge
     }
 
     fn names(forge: &ForgeMigrations) -> Vec<String> {
@@ -754,7 +741,6 @@ mod tests {
         if cfg!(feature = "system-config") {
             expected.push("com.astercosm.forge.config/m20261202_000104_system_config");
         }
-        expected.push("com.astercosm.forge.runtime/m20261202_000100_runtime_leases");
         assert_eq!(names(&every_set()), expected);
         let tables: Vec<&str> = every_set()
             .plan()
@@ -780,12 +766,9 @@ mod tests {
     #[test]
     fn every_set_is_named_by_its_tables_domain() {
         let forge = ReverseDns::new("com.astercosm.forge");
-        let runtime = runtime_lease_migrations();
-        assert_eq!(
-            runtime.domain(),
-            &aster_forge_db::schema::runtime_leases::DOMAIN
-        );
-        assert!(runtime.domain().is_within(&forge));
+        for set in every_set().sets {
+            assert!(set.domain().is_within(&forge), "{}", set.domain());
+        }
         #[cfg(feature = "system-config")]
         assert_eq!(
             system_config_migrations().domain(),
@@ -913,9 +896,17 @@ mod tests {
     /// `NOT NULL` and `PRIMARY KEY` (anywhere else it is a syntax error).
     #[test]
     fn mysql_binary_keys_are_valid_column_definitions() {
-        let leases = m20261202_000100_runtime_leases::ENTRY
-            .create_statement(DatabaseBackend::MySql)
-            .to_string(MysqlQueryBuilder);
+        let table = |backend| {
+            Table::create()
+                .table(Alias::new("aster_forge_keys"))
+                .col(
+                    ddl::binary_key(backend, "lease_id", 191)
+                        .not_null()
+                        .primary_key(),
+                )
+                .to_owned()
+        };
+        let leases = table(DatabaseBackend::MySql).to_string(MysqlQueryBuilder);
         assert!(
             leases.contains(
                 "`lease_id` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL \
@@ -923,9 +914,7 @@ mod tests {
             ),
             "{leases}"
         );
-        let postgres = m20261202_000100_runtime_leases::ENTRY
-            .create_statement(DatabaseBackend::Postgres)
-            .to_string(PostgresQueryBuilder);
+        let postgres = table(DatabaseBackend::Postgres).to_string(PostgresQueryBuilder);
         assert!(
             postgres.contains("\"lease_id\" varchar(191) NOT NULL PRIMARY KEY"),
             "{postgres}"

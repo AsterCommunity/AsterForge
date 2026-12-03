@@ -8,16 +8,17 @@
 
 mod common;
 
-use aster_forge_db::RuntimeLeaseDbStore;
 use aster_forge_db::SchemaGap;
 use aster_forge_db::schema::{ForgeReady, ReverseDns, SchemaCheckError, TableSpec};
+use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
 use aster_forge_db_migration::{
     FORGE_MIGRATION_TABLE, ForgeHistory, ForgeMigrationSet, ForgeMigrations,
     ForgeMigrationsAssemblyError, ForgeMigrationsError, MigrationLockOptions,
-    inspect_forge_history, run_product_migrations, runtime_lease_migrations,
-    verify_forge_migrations_applied,
+    inspect_forge_history, run_product_migrations, verify_forge_migrations_applied,
 };
-use aster_forge_runtime::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseStore};
+use aster_forge_runtime::{
+    RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseDbStore, RuntimeLeaseStore,
+};
 use chrono::Utc;
 use common::TestDatabase;
 use sea_orm_migration::async_trait::async_trait;
@@ -102,7 +103,7 @@ impl MigratorTrait for BrokenProduct {
 
 /// Every set of this build, in one `extend` order.
 fn forge() -> ForgeMigrations {
-    let forge = ForgeMigrations::new().extend(runtime_lease_migrations());
+    let forge = ForgeMigrations::new().extend(aster_forge_runtime::migrations());
     #[cfg(feature = "system-config")]
     let forge = forge.extend(aster_forge_db_migration::system_config_migrations());
     forge
@@ -146,7 +147,7 @@ fn forge_reversed() -> ForgeMigrations {
     let forge = ForgeMigrations::new();
     #[cfg(feature = "system-config")]
     let forge = forge.extend(aster_forge_db_migration::system_config_migrations());
-    forge.extend(runtime_lease_migrations())
+    forge.extend(aster_forge_runtime::migrations())
 }
 
 fn lock() -> MigrationLockOptions {
@@ -194,7 +195,13 @@ async fn history(db: &DatabaseConnection, table: &str) -> Vec<String> {
 
 async fn acquire(db: &DatabaseConnection, owner: &str) -> RuntimeLeaseAcquire {
     let now = Utc::now();
-    RuntimeLeaseDbStore::new(db.clone())
+    let ready = SchemaPreflight::new(db)
+        .require::<RuntimeLeaseDbStore>()
+        .run()
+        .await
+        .expect("preflight");
+    RuntimeLeaseDbStore::connect(&ready)
+        .expect("store")
         .try_acquire(RuntimeLeaseClaim {
             lease_id: "forge.migration.test",
             owner_id: owner,
@@ -233,7 +240,7 @@ async fn fresh_database(db: &DatabaseConnection) {
         "{names:?}"
     );
     assert!(
-        names.contains(&"com.astercosm.forge.runtime/m20261202_000100_runtime_leases".to_owned())
+        names.contains(&"com.astercosm.forge.runtime/m20261204_000001_runtime_leases".to_owned())
     );
     let ready = migrate(db, forge()).await;
     let mut expected = names.clone();
@@ -281,7 +288,7 @@ async fn empty_sets(db: &DatabaseConnection) {
         .expect("nothing to run");
     assert_eq!(ready.tables(), []);
     let empty = ForgeMigrations::new().extend(ForgeMigrationSet::new(
-        aster_forge_db::schema::runtime_leases::DOMAIN,
+        aster_forge_runtime::DOMAIN,
         Vec::new(),
     ));
     let ready = run_product_migrations::<NoProduct>(db, empty, &lock())
@@ -302,8 +309,8 @@ async fn duplicate_domain(db: &DatabaseConnection) {
     let error = run_product_migrations::<Product>(
         db,
         ForgeMigrations::new()
-            .extend(runtime_lease_migrations())
-            .extend(runtime_lease_migrations()),
+            .extend(aster_forge_runtime::migrations())
+            .extend(aster_forge_runtime::migrations()),
         &lock(),
     )
     .await

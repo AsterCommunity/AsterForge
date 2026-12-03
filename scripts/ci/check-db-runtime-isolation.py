@@ -18,7 +18,7 @@ import os
 import subprocess
 import sys
 
-FEATURES = ["runtime-lease", "system-config"]
+FEATURES = ["system-config"]
 # Domain crates that own tables (RFC 0001), checked with `--features store` plus the
 # capabilities whose tables they own and the non-database backend features the crate needs to
 # build (empty: none).
@@ -28,6 +28,7 @@ DOMAIN_CRATES = {
     "aster_forge_auth": {"capabilities": "", "backend": ""},
     # The SMTP transport needs a TLS backend to build; choosing it stays as it is until #166.
     "aster_forge_mail": {"capabilities": "", "backend": "rustls"},
+    "aster_forge_runtime": {"capabilities": "", "backend": ""},
     "aster_forge_tasks": {"capabilities": "", "backend": ""},
 }
 # Dependencies through which a crate could select a database TLS backend.

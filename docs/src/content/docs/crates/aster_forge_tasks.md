@@ -360,7 +360,7 @@ claim 的 consumer/lane/sequence 可与真实 caller/transaction ID、begin/call
 
 ```rust
 aster_forge_tasks::run_leased_background_tasks(
-    aster_forge_db::RuntimeLeaseDbStore::new(writer_db.clone()),
+    lease_store.clone(),
     aster_forge_runtime::RuntimeLeaseConfig::new("aster_product.background_tasks", owner_id),
     shutdown_token,
     move |leased_shutdown_token, fence| {
@@ -619,7 +619,7 @@ const RENAMES: &[NamespaceRename] = &[NamespaceRename::new(
 let ready = run_product_migrations::<Migrator>(
     &db,
     ForgeMigrations::new()
-        .extend(aster_forge_db_migration::runtime_lease_migrations())
+        .extend(aster_forge_runtime::migrations())
         .extend(aster_forge_tasks::migrations()),
     &options,
 )

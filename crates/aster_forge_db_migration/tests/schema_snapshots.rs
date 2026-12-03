@@ -20,11 +20,8 @@ use aster_forge_test::temp::TestTempDir;
 use sea_orm_migration::sea_orm::Database;
 
 /// Every set this crate holds; a snapshot of any other table is a removed one.
-fn sets() -> [ForgeMigrationSet; 2] {
-    [
-        aster_forge_db_migration::runtime_lease_migrations(),
-        aster_forge_db_migration::system_config_migrations(),
-    ]
+fn sets() -> [ForgeMigrationSet; 1] {
+    [aster_forge_db_migration::system_config_migrations()]
 }
 
 fn directory() -> &'static Path {

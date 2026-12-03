@@ -1,5 +1,26 @@
-//! Frozen legacy `runtime_leases` schema builders (see the [`super`] module docs).
+//! The legacy (pre-`aster_forge_`) `runtime_leases` table and its import into
+//! `aster_forge_runtime_leases` (feature `migrations`).
+//!
+//! **Frozen.** Before Forge owned the table in its own migration set, products created
+//! `runtime_leases` in their own migrations with builders Forge exported. This module keeps
+//! those builders and names byte for byte (a test pins their SQL on every backend) for two uses:
+//!
+//! - products' **already shipped** migrations, which keep producing the legacy table they always
+//!   produced (only their import path changed, to this module); and
+//! - the source shape of [`import`], which moves the rows into `aster_forge_runtime_leases`.
+//!
+//! Never change anything here, and never use the builders in new migrations.
+//!
+//! **Adoption.** Leases are short-lived state: the adoption migration usually calls
+//! `import().discard(manager)`, which drops the legacy table without copying (the adoption
+//! release stops every old instance, so no holder survives); `import().run(manager)` copies the
+//! rows instead. See `aster_forge_db_migration::legacy` for the guarantees of the import and the
+//! hard cutover the adoption release needs.
+//!
+//! TODO(v1.0.0): delete this module, with `aster_forge_db_migration::legacy`, once the products
+//! have squashed their migration histories.
 
+use aster_forge_db_migration::legacy::LegacyImport;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 use sea_orm_migration::sea_orm::sea_query::{
     Alias, ColumnDef, Table, TableCreateStatement, TableDropStatement,
@@ -56,6 +77,27 @@ pub fn drop_runtime_leases_table() -> TableDropStatement {
         .table(runtime_leases_table())
         .if_exists()
         .to_owned()
+}
+
+/// `runtime_leases` into `aster_forge_runtime_leases`. Leases are short-lived: prefer
+/// [`LegacyImport::discard`] (the adoption release stops every old instance, so no holder
+/// survives). The `generation` column is copied when the legacy table has it.
+#[must_use]
+pub fn import() -> LegacyImport {
+    LegacyImport::new(
+        RUNTIME_LEASES_TABLE,
+        super::names::TABLE,
+        &[
+            RUNTIME_LEASE_ID_COLUMN,
+            RUNTIME_LEASE_OWNER_ID_COLUMN,
+            RUNTIME_LEASE_EXPIRES_AT_COLUMN,
+            RUNTIME_LEASE_LAST_RENEWED_AT_COLUMN,
+            RUNTIME_LEASE_CREATED_AT_COLUMN,
+            RUNTIME_LEASE_UPDATED_AT_COLUMN,
+        ],
+        &[RUNTIME_LEASE_ID_COLUMN],
+    )
+    .optional_columns(&[RUNTIME_LEASE_GENERATION_COLUMN])
 }
 
 fn runtime_leases_table() -> Alias {

@@ -69,7 +69,7 @@ aster_forge_runtime::run_runtime_lease_supervisor(
 .await;
 ```
 
-`RuntimeLeaseStore` 是存储抽象。数据库产品优先使用 `aster_forge_db::RuntimeLeaseDbStore`，表 `aster_forge_runtime_leases` 由 Forge 自己的迁移器创建，产品启动时经 `aster_forge_db_migration::run_product_migrations` 获得（见 `aster_forge_db` 文档“Runtime Leases”）。store 在第一次操作时检查 schema，缺少 Forge migration 时返回 `RuntimeLeaseStoreError::SchemaOutdated`，不会降级运行。如果未来某个产品需要 etcd、Redis 或其他协调后端，只需要实现同一个 trait。实现必须满足：
+`RuntimeLeaseStore` 是存储抽象。数据库产品使用这个 crate 的 `RuntimeLeaseDbStore`（feature `store`，见下文“Runtime lease 表”），它从启动时校验过的 `ForgeReady` 构造，缺表缺列在启动时失败，不会降级运行。如果未来某个产品需要 etcd、Redis 或其他协调后端，只需要实现同一个 trait。实现必须满足：
 
 - `try_acquire` 每次成功都返回并持久化严格递增的 `generation`（`RuntimeLeaseAcquire::Acquired { generation }`），包括同一 owner 重新获得；generation 在 release 后保留，不能因删除 row 归零。
 - `renew(&fence, now, expires_at)` 按 lease id + owner id + generation 匹配，永不改变 generation。
@@ -85,9 +85,122 @@ lease 本身只是建议性的：续约卡住（数据库慢或被锁、进程�
    - safety margin 应覆盖主机间时钟偏差和 workload 停止开始新工作所需时间。零值取 TTL 的 1/5；margin 上限为 `(TTL − effective renew interval) / 2`（例如 TTL 30 秒、续约 10 秒时，配置 15 秒或 19.9 秒都取 10 秒），保证**按计划发出**的续约从发出到它要赶上的 deadline 之间至少有这段时间完成；上一次续约迟到导致这一次晚发时，只剩到旧 deadline 为止的实际时间。显式 renew interval 超过 TTL 的 3/4 时按 TTL 的一半处理，给 margin、续约往返和定时器精度留出空间。续约请求和调度仍必须在 deadline 之前完成，否则 workload 会被停止并重新获取。renew interval 推导值的 1 秒下限不会超过 TTL 的一半，所以短 TTL 也会在 deadline 前续约；TTL 仍应明显大于 1 毫秒的定时器精度。
    - deadline 取消 token 并停止 workload，但只有**在开始每项新工作前检查 token** 的 workload 才会因此不再开始新工作；不检查 token 的通用 workload 在 `stop_workload` 返回前仍可能开始下一项操作（`BackgroundTasks` 在 shutdown grace 后 abort）。Forge 的 scheduled runner 在 claim 前后都检查 token。已经发出的写入无法被 deadline 撤回，由下面的 fence 独立保护。
    - tokio 定时器精度为 1 毫秒。
-2. **fencing token（关闭受保护写入的窗口）**。workload 收到本次获得的 `RuntimeLeaseFence { lease_id, owner_id, generation }`。有破坏性副作用的写入在同一事务里调用 `aster_forge_db::runtime_lease::check_runtime_lease_fence(txn, &fence)`，并在写入之前检查、用 `.await?`（或等效方式）传播错误让事务回滚：只要另一次获得已经发生，检查就返回 `Superseded`。函数本身不回滚事务，忽略这个错误继续写入就失去保护。只有经过 fence 检查的写入受保护；没有检查的写入、事务外的副作用（对象存储删除、发邮件、外部 HTTP 调用）不受保护。
+2. **fencing token（关闭受保护写入的窗口）**。workload 收到本次获得的 `RuntimeLeaseFence { lease_id, owner_id, generation }`。有破坏性副作用的写入在同一事务里调用 `aster_forge_runtime::check_runtime_lease_fence(txn, &fence)`，并在写入之前检查、用 `.await?`（或等效方式）传播错误让事务回滚：只要另一次获得已经发生，检查就返回 `Superseded`。函数本身不回滚事务，忽略这个错误继续写入就失去保护。只有经过 fence 检查的写入受保护；没有检查的写入、事务外的副作用（对象存储删除、发邮件、外部 HTTP 调用）不受保护。
 
-lease **不**保证：任意时刻至多一个进程在执行代码；未经 fence 检查的写入只发生一次；滚动升级期间与旧版本实例之间的 fencing（旧版本不递增 generation，release 时还会删除 row 让 generation 归零，见 `aster_forge_db` 文档的启用条件）。
+lease **不**保证：任意时刻至多一个进程在执行代码；未经 fence 检查的写入只发生一次；滚动升级期间与旧版本实例之间的 fencing（旧版本不递增 generation，release 时还会删除 row 让 generation 归零，见下文“Runtime lease 表”的启用条件）。
+
+### Runtime lease 表
+
+模块：`aster_forge_runtime::store`（feature `store`），migration：`aster_forge_runtime::migrations()`（feature `migrations`）
+
+`RuntimeLeaseDbStore` 是 `RuntimeLeaseStore` 的数据库实现，用来协调多实例服务里的 process-level singleton worker group。名字保留 `Db` 后缀，因为 `RuntimeLeaseStore` 是与后端无关的契约 trait。表、crate 私有 entity、store、`check_runtime_lease_fence`、migration 条目和旧表导入都在这个 crate；它只管理 `aster_forge_runtime_leases` 表，不管理产品任务表。两个 feature 都不选数据库 TLS 后端；只开 `store` 时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
+
+表结构：
+
+```text
+aster_forge_runtime_leases
+  lease_id          primary key
+  owner_id          current process/node owner
+  expires_at        takeover deadline
+  last_renewed_at   last successful acquire/renew
+  created_at
+  updated_at
+  generation        fencing token：每次获得 +1，续约和释放不变
+```
+
+建表由这个 crate 的 migration 集合交付：产品 extend `aster_forge_runtime::migrations()`，条目 `com.astercosm.forge.runtime/m20261204_000001_runtime_leases` 建出最终形状，启动时经 `run_product_migrations` 先于产品自己的 migration 运行。产品 migration 不复制列定义，也不调用建表 builder。
+
+- 采用之前用自己的 migration 建过旧表 `runtime_leases` 的产品：旧 migration 改用 `aster_forge_runtime::legacy` 的冻结 builder，追加一条导入 migration；租约是短期状态，推荐 `aster_forge_runtime::legacy::import().discard(manager)`。
+- 采用 `aster_forge_runtime_leases` 的版本要硬切换：旧实例使用旧表 `runtime_leases`，新实例迁移前必须全部停止，否则两边会各自选出 leader。
+
+启动接入：
+
+```rust
+let ready = run_product_migrations::<Migrator>(
+    &db,
+    ForgeMigrations::new().extend(aster_forge_runtime::migrations()),
+    &options,
+)
+.await?;
+let lease_store = aster_forge_runtime::RuntimeLeaseDbStore::connect(&ready)?;
+```
+
+不跑 migration 的运行时用 `SchemaPreflight::new(&db).require::<RuntimeLeaseDbStore>().run().await?`。缺表或缺列在这里失败，错误按名称指出缺失的表或列和要 extend 的领域；store 方法里不再有 schema 检查，也没有 `new`、`db()`、`verify_schema()`。store 在启动时建一次，clone 后复用（clone 共享连接池）。
+
+acquire 语义：
+
+- 没有 row：插入并获得 lease，`generation = 1`。
+- row 已过期，或 row 属于同 owner：按读到的 generation 做 compare-and-set，更新 owner/expiry，`generation + 1`，并获得 lease。读取到同一 generation 的并发获得只有一个胜出；同一 owner 的请求若读取到更新后的 generation，仍可以再次获得（得到下一个 generation），不会有两个获得拿到同一 generation。
+- row 属于其他未过期 owner：返回 standby owner，generation 不变。
+
+renew 和 release 都要求 `lease_id + owner_id + generation` 匹配，renew 永不改变 generation。release 不删除 row，而是把 `expires_at` 设为 Unix epoch 作为“已释放”标记：任何获取方无论本地时钟如何都视其为已过期、立即可获取；释放之后才到达数据库的续约会被拒绝，不能让 lease 复活；自然过期但尚未被接管的 lease 仍可由原 owner 续约。generation 保留，下一次获得仍然拿到更大的值。不要手动删除 `aster_forge_runtime_leases` 的 row，删除会让 generation 从 1 重新开始，过期 fence 可能再次匹配。
+
+#### 用 fence 保护破坏性任务
+
+lease 的完整保证见上文“保证与边界”。破坏性的 leased 任务（例如 blob 清理）应把副作用的提交放进一个先检查 fence 的事务：
+
+```rust
+use aster_forge_runtime::{RuntimeLeaseFenceError, check_runtime_lease_fence};
+
+with_transaction(&writer_db, async |txn| {
+    check_runtime_lease_fence(txn, &fence).await?;
+    // 在同一事务里删除/标记 blob row，提交后再做幂等的物理清理。
+    delete_orphan_blob_rows(txn, batch).await?;
+    Ok::<_, ProductError>(())
+})
+.await?;
+```
+
+- PostgreSQL/MySQL 上，检查用 `SELECT ... FOR UPDATE` 锁住 lease row：接管时更新同一行的 `UPDATE` 会等待这个事务结束，所以受保护的写入要么在接管前提交，要么在接管后被拒绝。SQLite 上同一进程内由单连接 writer 串行化；另一个进程的接管会让本事务之后的写入因 `SQLITE_BUSY` 失败（见 `aster_forge_db::lock`）。
+- 检查失败返回 `RuntimeLeaseFenceError::Superseded { held, current }`（`is_superseded()`），读不到 lease row 时 `current` 为 `None`；数据库错误为 `RuntimeLeaseFenceError::Database`。产品把它映射到自己的错误并让事务回滚，不要按消息字符串分类。
+- 只检查 generation 和 owner，不检查 `expires_at`：已过期但还没有人接管的 lease 仍然可以安全写入，也不依赖主机时钟。
+- 行锁也会阻塞本 leader 自己的续约，受保护事务要短；长时间批处理应分成多个小事务，每个事务各自检查 fence。
+- fence 只保护事务内的数据库写入。事务外的副作用（对象存储删除、外部调用）应由已提交的数据库状态驱动并保持幂等，例如先在受保护事务里删除 blob row，再删除物理对象。
+
+`check_runtime_lease_fence` 是这张表唯一不挂在 store 上的公开函数：它接收产品的事务，事务所在的数据库必须是 store 校验过的那个。它是否改成 store 方法尚未决定（#172 D10b）。
+
+## 数据库组件
+
+feature：`db`
+
+```toml
+aster_forge_runtime = { git = "https://github.com/AsterCommunity/AsterForge", features = ["db"] }
+```
+
+`aster_forge_db` 句柄的生命周期适配器：`database_component(...)`、`database_component_after(...)`、`database_health_component(...)`、`DatabaseRuntimeComponent`、`DatabaseHealthComponent`、`check_database_component(...)`、`database_health_options()` 以及组件、shutdown phase 和健康检查的名字（`DATABASE_COMPONENT` = `database`、`DATABASE_CONNECTIONS_SHUTDOWN_PHASE` = `database_connections`、`DATABASE_HEALTH_CHECK` = `database`、`DATABASE_HEALTH_CHECK_TIMEOUT`）。它们以前在 `aster_forge_db` 的 `runtime-component` feature 下；搬到这里让 L0 的 db 不依赖 runtime（RFC 0001，#180）。名字的字符串值没变，产品的 shutdown 顺序不受影响。ping 原语 `aster_forge_db::ping_database` 留在 db。这个 feature 不选数据库 TLS 后端。
+
+使用 `AsterRuntime` component 模式的产品把数据库句柄注册成 runtime component：
+
+```rust
+aster_forge_runtime::AsterRuntime::builder()
+    .component(aster_forge_runtime::database_component_after(
+        db_handles,
+        &[
+            aster_forge_tasks::BACKGROUND_TASKS_COMPONENT,
+            aster_forge_mail::MAIL_OUTBOX_COMPONENT,
+            aster_forge_audit::AUDIT_MANAGER_COMPONENT,
+        ],
+    ));
+```
+
+`database_component_after()` 负责通用生命周期：注册 `database` 组件、注册标准 database ping health check、保存产品声明的 shutdown 依赖、在依赖组件关闭后消费 `DbHandles` 并调用 `close()`。产品仍然负责连接配置、migration、repository、额外业务健康检查和错误映射。
+
+只需要标准数据库 ping 检查时：
+
+```rust
+registry.register_bundle(aster_forge_runtime::database_health_component(
+    db_handles.reader().clone(),
+));
+```
+
+这个检查注册在 `database` component 下，覆盖 readiness 和 diagnostics scope，默认 timeout 为 `DATABASE_HEALTH_CHECK_TIMEOUT`。它只做 `DatabaseConnection::ping()`，返回标准的 `HealthComponentReport`：
+
+- 成功：`database ping succeeded`
+- 失败：`database ping failed: ...`
+
+产品仍然负责决定使用 reader 还是 writer 连接、是否还需要 migration 状态、replica lag、follower readiness 等更高层诊断。不要在产品侧重复写普通 ping health，除非确实有额外业务语义。
+
+新产品接入时优先使用 `database_component_after(...)` 或 `database_health_component(...)`。低层 registry 注册函数是内部实现细节，不作为子系统 API 暴露。
 
 ## Runtime Component Registry
 
@@ -122,7 +235,7 @@ use aster_forge_runtime::{
 pub fn core_health_component(
     state: &AppState,
 ) -> RuntimeComponentBundleRegistration<impl RuntimeComponentBundle> {
-    let database = aster_forge_db::database_health_component(state.reader_db().clone());
+    let database = aster_forge_runtime::database_health_component(state.reader_db().clone());
     let cache = aster_forge_cache::cache_health_component(
         state.config().cache.clone(),
         state.cache().clone(),
@@ -165,7 +278,7 @@ let mail_outbox = aster_forge_runtime::shutdown_resource_component_after(
 更专门的公共 crate 可以在此基础上继续提供领域组件，例如：
 
 - `aster_forge_tasks::background_task_component_with_definitions_from_shutdown(...)`
-- `aster_forge_db::database_component_after(...)`
+- `aster_forge_runtime::database_component_after(...)`
 
 entrypoint 里可以直接注册这些 component：
 
@@ -177,7 +290,7 @@ AsterRuntime::builder()
         |shutdown_token| spawn_runtime_background_tasks(state.clone(), shutdown_token),
     ))
     .component(mail_outbox)
-    .component(aster_forge_db::database_component_after(...));
+    .component(aster_forge_runtime::database_component_after(...));
 ```
 
 如果入口要组合多个资源包，直接链式注册 bundle：
@@ -196,8 +309,8 @@ shutdown 也走同一个注册模型。普通产品代码优先使用领域 crat
 ```rust
 pub fn database_component(
     db_handles: DbHandles,
-) -> RuntimeComponentBundleRegistration<aster_forge_db::DatabaseRuntimeComponent> {
-    aster_forge_db::database_component_after(
+) -> RuntimeComponentBundleRegistration<aster_forge_runtime::DatabaseRuntimeComponent> {
+    aster_forge_runtime::database_component_after(
         db_handles,
         &[
             aster_forge_tasks::BACKGROUND_TASKS_COMPONENT,
@@ -237,7 +350,7 @@ registry.component_shutdown_once(
 );
 ```
 
-这些 shortcut 是给 shared crate 实现 component 时使用的低层 API。产品侧优先调用 `aster_forge_db::database_component_after(...)`、`aster_forge_tasks::background_task_component_with_definitions_from_shutdown(...)` 这类领域 component factory，不要在入口里重复写 shutdown 注册逻辑，也不要为了拿 runtime shutdown token 自己实现一层 `AsterRuntimeComponent`。
+这些 shortcut 是给 shared crate 实现 component 时使用的低层 API。产品侧优先调用 `aster_forge_runtime::database_component_after(...)`、`aster_forge_tasks::background_task_component_with_definitions_from_shutdown(...)` 这类领域 component factory，不要在入口里重复写 shutdown 注册逻辑，也不要为了拿 runtime shutdown token 自己实现一层 `AsterRuntimeComponent`。
 
 边界约定：
 
@@ -448,7 +561,7 @@ Forge 只提供健康报告模型和聚合规则：
 ```rust
 let mut registry = aster_forge_runtime::RuntimeComponentRegistry::new();
 registry
-    .register_bundle(aster_forge_db::database_health_component(reader_db.clone()))
+    .register_bundle(aster_forge_runtime::database_health_component(reader_db.clone()))
     .register_bundle(aster_forge_cache::cache_health_component(
         cache_config.clone(),
         cache.clone(),
@@ -532,7 +645,7 @@ pub fn primary_health_component<S>(
 where
     S: RemoteProtocolRuntimeState + Clone + Send + Sync + 'static,
 {
-    let database = aster_forge_db::database_health_component(state.writer_db().clone());
+    let database = aster_forge_runtime::database_health_component(state.writer_db().clone());
     let cache = aster_forge_cache::cache_health_component(
         state.config().cache.clone(),
         state.cache().clone(),

@@ -49,23 +49,22 @@ expect = "compile-error"
 [[package.metadata.aster-forge.test]]
 name = "tls-native"
 no-default-features = true
-features = ["native-tls", "all", "test-support"]
+features = ["native-tls", "system-config", "test-support"]
 checks = ["clippy"]
 
 [[package.metadata.aster-forge.test]]
 name = "tls-none"
 no-default-features = true
-features = ["runtime-component", "runtime-lease", "system-config"]
+features = ["system-config"]
 checks = ["clippy"]
 
 [package.metadata.docs.rs]
 # Default rustls backend; `test-support` and `database-container-tests` are test-only.
-features = ["all"]
+features = ["system-config"]
 
 [dependencies]
 aster_forge_api = { workspace = true }
 aster_forge_config = { workspace = true, features = ["sea-orm-core"], optional = true }
-aster_forge_runtime = { workspace = true, optional = true }
 aster_forge_utils = { workspace = true }
 async-trait.workspace = true
 chrono = { workspace = true, features = ["clock"] }
@@ -80,13 +79,6 @@ uuid.workspace = true
 default = ["rustls"]
 rustls = ["sea-orm/runtime-tokio-rustls"]
 native-tls = ["sea-orm/runtime-tokio-native-tls"]
-all = [
-    "runtime-component",
-    "runtime-lease",
-    "system-config",
-]
-runtime-component = ["dep:aster_forge_runtime"]
-runtime-lease = ["dep:aster_forge_runtime"]
 system-config = ["dep:aster_forge_config"]
 database-container-tests = ["test-support"]
 # Product test support: commit failure injection (`transaction::test_support`)
@@ -107,11 +99,6 @@ uuid.workspace = true
 name = "credentialed_databases"
 path = "tests/credentialed_databases.rs"
 required-features = ["database-container-tests"]
-
-[[test]]
-name = "runtime_lease_backends"
-path = "tests/runtime_lease_backends.rs"
-required-features = ["database-container-tests", "runtime-lease"]
 
 [[test]]
 name = "forge_store_backends"

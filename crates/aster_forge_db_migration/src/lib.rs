@@ -44,7 +44,7 @@ pub use forge::{
     FORGE_MIGRATION_TABLE, ForgeHistory, ForgeMigrationSet, ForgeMigrations,
     ForgeMigrationsAssemblyError, ForgeMigrationsError, ForgeMigrationsPending,
     UnknownForgeMigrations, inspect_forge_history, run_product_migrations,
-    runtime_lease_migrations, verify_forge_migrations_applied,
+    verify_forge_migrations_applied,
 };
 pub use index::{drop_index_if_exists, rename_mysql_index_if_exists};
 pub use schema::{

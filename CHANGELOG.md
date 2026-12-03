@@ -8,8 +8,8 @@ This release introduces the Forge migration history `aster_forge_migrations`,
 run by `aster_forge_db_migration::run_product_migrations` before the product's
 own migrations. Its entries (see the crate docs for the table shapes):
 
-- `com.astercosm.forge.runtime/m20261202_000100_runtime_leases`
-  (`runtime_lease_migrations()`) — `aster_forge_runtime_leases`.
+- `com.astercosm.forge.runtime/m20261204_000001_runtime_leases`
+  (`aster_forge_runtime::migrations()`, feature `migrations`) — `aster_forge_runtime_leases`.
 - `com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks`
   (`aster_forge_tasks::migrations()`, feature `migrations`) — `aster_forge_scheduled_tasks`.
 - `com.astercosm.forge.mail/m20261204_000001_mail_outbox`
@@ -26,6 +26,41 @@ Products adopting it add one import migration per legacy table (see
 cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
+
+- **The runtime lease table and the database runtime component move into `aster_forge_runtime`
+  (breaking, RFC 0001 phase 3, #180)** — `aster_forge_runtime_leases` is now owned by
+  `aster_forge_runtime`: the crate-private entity, `RuntimeLeaseDbStore` and
+  `check_runtime_lease_fence` behind feature `store`, the migration set
+  `aster_forge_runtime::migrations()` (domain `com.astercosm.forge.runtime`, entry renamed to
+  `com.astercosm.forge.runtime/m20261204_000001_runtime_leases`; unreleased, so no compatibility
+  name) and `aster_forge_runtime::legacy` (the frozen `runtime_leases` builders and `import()`)
+  behind feature `migrations`. `RuntimeLeaseDbStore` is a `ForgeStore` built only with
+  `RuntimeLeaseDbStore::connect(&ready)`; the lazy schema check, its `schema_verified` flag,
+  `new`, `db()`, `verify_schema()`, `RuntimeLeaseStoreError::SchemaOutdated` and
+  `is_schema_outdated()` are gone (a missing table or column fails at startup).
+  `RuntimeLeaseStoreError::Database` and `RuntimeLeaseFenceError::Database` keep the driver
+  failure, with its retry classification, as their source instead of passing its text through
+  `Display` (the shape of `AuditLogStoreError` and `ScheduledTaskStoreError`). Acquire, renew,
+  release and fence semantics are unchanged; `check_runtime_lease_fence` keeps its
+  free-function signature (whether it becomes a store method is #172 D10b). The store keeps the
+  `Db` suffix because `RuntimeLeaseStore` is the backend-neutral trait it implements. The
+  `database` runtime component moves from `aster_forge_db`'s `runtime-component` feature to
+  `aster_forge_runtime`'s `db` feature (`database_component`, `database_component_after`,
+  `database_health_component`, `DatabaseRuntimeComponent`, `DatabaseHealthComponent`,
+  `check_database_component`, `database_health_options` and the `DATABASE_*` names, whose string
+  values are unchanged, so shutdown ordering is unaffected); `ping_database` stays in
+  `aster_forge_db`. Removed without replacement: `aster_forge_db::runtime_lease`, the
+  `runtime-lease`, `runtime-component` and `all` features of `aster_forge_db`,
+  `runtime_lease_migrations()`, `LegacyImport::runtime_leases()`, the `runtime_leases` legacy
+  builders in `aster_forge_db_migration::legacy` and `schema::runtime_leases`. `aster_forge_db`
+  no longer depends on `aster_forge_runtime`. Migration: the component that runs the migrations
+  enables `aster_forge_runtime/migrations` (which implies `store`) and extends
+  `aster_forge_runtime::migrations()`; runtime-only components enable just `store`; a product
+  that registers the database component enables `aster_forge_runtime/db` and drops
+  `aster_forge_db/runtime-component`. Build `RuntimeLeaseDbStore::connect(&ready)` once and reuse
+  it (Drive's tunnel owner builds one per call today); import the component,
+  `check_runtime_lease_fence`, the legacy builders and `legacy::import()` from
+  `aster_forge_runtime`. (#172, #180)
 
 - **The scheduled task table moves into `aster_forge_tasks` (breaking, RFC 0001 phase 3)** —
   `aster_forge_scheduled_tasks` is now owned by `aster_forge_tasks`: the crate-private entity and
