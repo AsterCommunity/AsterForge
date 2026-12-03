@@ -21,8 +21,8 @@ use sea_orm::{
 };
 
 use crate::{
-    DispatchStats, MailOutboxDispatchConfig, MailOutboxDispatchContext, MailOutboxDispatchRow,
-    MailOutboxStatus, MailTemplateCode, StoredMailPayload,
+    DispatchStats, MailOutboxClaim, MailOutboxDispatchConfig, MailOutboxDispatchContext,
+    MailOutboxDispatchRow, MailOutboxMark, MailOutboxStatus, MailTemplateCode, StoredMailPayload,
 };
 
 pub(crate) mod entity;
@@ -178,6 +178,66 @@ impl From<Model> for MailOutboxEntry {
     }
 }
 
+/// The listed and claimed rows `dispatch_due` works with: the model, so the claim can match the
+/// `state_version` the listing read. Delivery receives it as a [`MailOutboxEntry`].
+impl MailOutboxDispatchRow for Model {
+    fn id(&self) -> i64 {
+        self.id
+    }
+
+    fn attempt_count(&self) -> i32 {
+        self.attempt_count
+    }
+
+    fn template_code(&self) -> &str {
+        self.template_code.as_str()
+    }
+
+    fn to_address(&self) -> &str {
+        &self.to_address
+    }
+
+    fn to_name(&self) -> Option<&str> {
+        self.to_name.as_deref()
+    }
+}
+
+/// What a claim of `dispatch_due` holds: the row and the `state_version` the claim set. Sent,
+/// retry and failed marks match both and move the version on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ClaimFence {
+    id: i64,
+    state_version: i64,
+}
+
+impl ClaimFence {
+    /// The rows a fenced mark may write: this row, still at this claim's version.
+    fn held(self) -> Condition {
+        Condition::all()
+            .add(Column::Id.eq(self.id))
+            .add(Column::StateVersion.eq(self.state_version))
+    }
+
+    /// The version a fenced mark writes, which ends this claim.
+    const fn released(self) -> i64 {
+        next_state_version(self.state_version)
+    }
+}
+
+/// The version after `current`. Fencing needs only that it differs from every version the row
+/// had since the claim it replaces, so wrapping at `i64::MAX` is harmless.
+const fn next_state_version(current: i64) -> i64 {
+    current.wrapping_add(1)
+}
+
+fn mark(rows_affected: u64) -> MailOutboxMark {
+    if rows_affected == 1 {
+        MailOutboxMark::Applied
+    } else {
+        MailOutboxMark::ClaimLost
+    }
+}
+
 impl MailOutboxDispatchRow for MailOutboxEntry {
     fn id(&self) -> i64 {
         self.id
@@ -318,6 +378,17 @@ impl MailOutboxStore {
     /// over when `processing_started_at <= now - processing_stale_secs`), and each
     /// sent/retry/failed mark. Production passes [`SystemMailOutboxClock`].
     ///
+    /// Claims and marks are fenced on the row's state version, which every claim and mark moves
+    /// on in the same conditional `UPDATE`:
+    ///
+    /// - a claim succeeds only if the row is still claimable and unchanged since this pass listed
+    ///   it, so `deliver` and the hooks see the row as claimed, with its current `attempt_count`;
+    /// - a sent, retry or failed mark (every `mark_sent` retry included) writes only while the
+    ///   row still carries this claim's version. When another dispatcher took the row over after
+    ///   this claim went stale, the mark writes nothing, the takeover's outcome stands, and the
+    ///   pass counts the row in [`DispatchStats::claims_lost`] without calling `on_sent` or
+    ///   `on_failed`.
+    ///
     /// # Errors
     ///
     /// Returns an error when the database operation fails.
@@ -325,7 +396,7 @@ impl MailOutboxStore {
         &self,
         clock: &C,
         config: &MailOutboxDispatchConfig,
-        deliver: Deliver,
+        mut deliver: Deliver,
         on_sent: OnSent,
         on_failed: OnFailed,
     ) -> std::result::Result<DispatchStats, E>
@@ -348,22 +419,26 @@ impl MailOutboxStore {
                     .await
                     .map_err(E::from)
             },
-            |id| async move {
+            |listed| async move {
                 let now = clock.now();
                 let stale_before = now - Duration::seconds(config.processing_stale_secs);
-                self.try_claim(id, now, stale_before).await.map_err(E::from)
-            },
-            deliver,
-            |id, _attempt| async move { self.mark_sent(id, clock.now()).await.map_err(E::from) },
-            |id, attempt_count, retry_delay_secs, error_message| async move {
-                let now = clock.now();
-                let retry_at = now + Duration::seconds(retry_delay_secs);
-                self.mark_retry(id, attempt_count, now, retry_at, &error_message)
+                self.try_claim(listed, now, stale_before)
                     .await
                     .map_err(E::from)
             },
-            |id, attempt_count, error_message| async move {
-                self.mark_failed(id, attempt_count, clock.now(), &error_message)
+            |row| deliver(MailOutboxEntry::from(row)),
+            |fence, _attempt| async move {
+                self.mark_sent(fence, clock.now()).await.map_err(E::from)
+            },
+            |fence, attempt_count, retry_delay_secs, error_message| async move {
+                let now = clock.now();
+                let retry_at = now + Duration::seconds(retry_delay_secs);
+                self.mark_retry(fence, attempt_count, now, retry_at, &error_message)
+                    .await
+                    .map_err(E::from)
+            },
+            |fence, attempt_count, error_message| async move {
+                self.mark_failed(fence, attempt_count, clock.now(), &error_message)
                     .await
                     .map_err(E::from)
             },
@@ -379,26 +454,26 @@ impl MailOutboxStore {
         now: DateTime<Utc>,
         stale_before: DateTime<Utc>,
         limit: u64,
-    ) -> Result<Vec<MailOutboxEntry>> {
-        Ok(Entity::find()
+    ) -> Result<Vec<Model>> {
+        Entity::find()
             .filter(claimable_condition(now, stale_before))
             .order_by_asc(Column::CreatedAt)
             .limit(limit)
             .all(&self.db)
             .await
-            .map_err(database)?
-            .into_iter()
-            .map(MailOutboxEntry::from)
-            .collect())
+            .map_err(database)
     }
 
-    /// Attempts to claim one row for processing.
+    /// Claims `listed` for processing if it is still claimable at `now` and still carries the
+    /// state version it was listed with. Returns the row as claimed and the claim's fence, or
+    /// `None` when another dispatcher claimed or changed the row since it was listed.
     pub(crate) async fn try_claim(
         &self,
-        id: i64,
+        listed: Model,
         now: DateTime<Utc>,
         stale_before: DateTime<Utc>,
-    ) -> Result<bool> {
+    ) -> Result<Option<MailOutboxClaim<Model, ClaimFence>>> {
+        let state_version = next_state_version(listed.state_version);
         let result = Entity::update_many()
             .col_expr(
                 Column::Status,
@@ -406,16 +481,39 @@ impl MailOutboxStore {
             )
             .col_expr(Column::ProcessingStartedAt, Expr::value(Some(now)))
             .col_expr(Column::UpdatedAt, Expr::value(now))
-            .filter(Column::Id.eq(id))
+            .col_expr(Column::StateVersion, Expr::value(state_version))
+            .filter(Column::Id.eq(listed.id))
+            .filter(Column::StateVersion.eq(listed.state_version))
             .filter(claimable_condition(now, stale_before))
             .exec(&self.db)
             .await
             .map_err(database)?;
-        Ok(result.rows_affected == 1)
+        if result.rows_affected != 1 {
+            return Ok(None);
+        }
+        // The version matched, so every other column still holds what the listing read.
+        let fence = ClaimFence {
+            id: listed.id,
+            state_version,
+        };
+        Ok(Some(MailOutboxClaim {
+            row: Model {
+                status: MailOutboxStatus::Processing,
+                processing_started_at: Some(now),
+                updated_at: now,
+                state_version,
+                ..listed
+            },
+            fence,
+        }))
     }
 
-    /// Marks a processing row as sent and clears its sensitive payload.
-    pub(crate) async fn mark_sent(&self, id: i64, sent_at: DateTime<Utc>) -> Result<bool> {
+    /// Marks the claimed row as sent and clears its sensitive payload, if the claim still holds.
+    pub(crate) async fn mark_sent(
+        &self,
+        fence: ClaimFence,
+        sent_at: DateTime<Utc>,
+    ) -> Result<MailOutboxMark> {
         let result = Entity::update_many()
             .col_expr(
                 Column::Status,
@@ -432,23 +530,23 @@ impl MailOutboxStore {
                 Expr::value(StoredMailPayload::CLEARED_JSON),
             )
             .col_expr(Column::UpdatedAt, Expr::value(sent_at))
-            .filter(Column::Id.eq(id))
-            .filter(Column::Status.eq(MailOutboxStatus::Processing))
+            .col_expr(Column::StateVersion, Expr::value(fence.released()))
+            .filter(fence.held())
             .exec(&self.db)
             .await
             .map_err(database)?;
-        Ok(result.rows_affected == 1)
+        Ok(mark(result.rows_affected))
     }
 
-    /// Marks a processing row for retry.
+    /// Schedules the claimed row for another attempt, if the claim still holds.
     pub(crate) async fn mark_retry(
         &self,
-        id: i64,
+        fence: ClaimFence,
         attempt_count: i32,
         now: DateTime<Utc>,
         next_attempt_at: DateTime<Utc>,
         last_error: &str,
-    ) -> Result<bool> {
+    ) -> Result<MailOutboxMark> {
         let result = Entity::update_many()
             .col_expr(
                 Column::Status,
@@ -462,22 +560,23 @@ impl MailOutboxStore {
             )
             .col_expr(Column::LastError, Expr::value(Some(last_error)))
             .col_expr(Column::UpdatedAt, Expr::value(now))
-            .filter(Column::Id.eq(id))
-            .filter(Column::Status.eq(MailOutboxStatus::Processing))
+            .col_expr(Column::StateVersion, Expr::value(fence.released()))
+            .filter(fence.held())
             .exec(&self.db)
             .await
             .map_err(database)?;
-        Ok(result.rows_affected == 1)
+        Ok(mark(result.rows_affected))
     }
 
-    /// Marks a processing row as permanently failed and clears its sensitive payload.
+    /// Marks the claimed row as permanently failed and clears its sensitive payload, if the
+    /// claim still holds.
     pub(crate) async fn mark_failed(
         &self,
-        id: i64,
+        fence: ClaimFence,
         attempt_count: i32,
         failed_at: DateTime<Utc>,
         last_error: &str,
-    ) -> Result<bool> {
+    ) -> Result<MailOutboxMark> {
         let result = Entity::update_many()
             .col_expr(
                 Column::Status,
@@ -495,12 +594,12 @@ impl MailOutboxStore {
                 Expr::value(StoredMailPayload::CLEARED_JSON),
             )
             .col_expr(Column::UpdatedAt, Expr::value(failed_at))
-            .filter(Column::Id.eq(id))
-            .filter(Column::Status.eq(MailOutboxStatus::Processing))
+            .col_expr(Column::StateVersion, Expr::value(fence.released()))
+            .filter(fence.held())
             .exec(&self.db)
             .await
             .map_err(database)?;
-        Ok(result.rows_affected == 1)
+        Ok(mark(result.rows_affected))
     }
 }
 
@@ -523,6 +622,7 @@ where
         last_error: Set(None),
         created_at: Set(request.now),
         updated_at: Set(request.now),
+        state_version: Set(0),
         ..Default::default()
     }
     .insert(db)

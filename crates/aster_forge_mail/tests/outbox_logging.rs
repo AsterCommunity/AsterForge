@@ -1,8 +1,8 @@
 //! Strict outbox log assertions run in their own test binary so unrelated
 //! subscriber registration and callsite-interest rebuilds cannot affect capture.
 use aster_forge_mail::{
-    DEFAULT_ERROR_MAX_LEN, MailOutboxDispatchConfig, MailOutboxDispatchRow, MailOutboxRetryPolicy,
-    dispatch_mail_outbox,
+    DEFAULT_ERROR_MAX_LEN, MailOutboxClaim, MailOutboxDispatchConfig, MailOutboxDispatchRow,
+    MailOutboxMark, MailOutboxRetryPolicy, dispatch_mail_outbox,
 };
 
 struct StoredRow {
@@ -52,11 +52,11 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
                         to_name: None,
                     }])
                 },
-                |_| async { Ok::<_, String>(true) },
+                |row| async { Ok::<_, String>(Some(MailOutboxClaim { row, fence: () })) },
                 |_| async { Err::<String, _>("transport\nforged\u{1b}[31m".to_string()) },
-                |_, _| async { Ok::<_, String>(true) },
-                |_, _, _, _| async { Ok::<_, String>(true) },
-                |_, _, _| async { Ok::<_, String>(true) },
+                |(), _| async { Ok::<_, String>(MailOutboxMark::Applied) },
+                |(), _, _, _| async { Ok::<_, String>(MailOutboxMark::Applied) },
+                |(), _, _| async { Ok::<_, String>(MailOutboxMark::Applied) },
                 |_, _, _| async {},
                 |_, _, _| async {},
             ))

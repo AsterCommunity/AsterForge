@@ -43,6 +43,10 @@ pub(crate) struct Model {
     pub(crate) created_at: DateTimeUtc,
     /// Row update timestamp.
     pub(crate) updated_at: DateTimeUtc,
+    /// The claim fence: every claim and every sent, retry and failed mark sets it to a new value,
+    /// and each one writes only while the row still carries the value it read.
+    #[sea_orm(default_value = 0)]
+    pub(crate) state_version: i64,
 }
 
 /// `SeaORM` relation marker; the entity defines no relations.

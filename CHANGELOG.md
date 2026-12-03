@@ -14,7 +14,7 @@ own migrations. Its entries (see the crate docs for the table shapes):
   (`aster_forge_tasks::migrations()`, feature `migrations`) — `aster_forge_scheduled_tasks`.
 - `com.astercosm.forge.mail/m20261204_000001_mail_outbox`
   (`aster_forge_mail::migrations()`, feature `migrations`) —
-  `aster_forge_mail_outbox`.
+  `aster_forge_mail_outbox`, including the claim fence column `state_version` (#204).
 - `com.astercosm.forge.audit/m20261204_000001_audit_logs`
   (`aster_forge_audit::migrations()`, feature `migrations` of `aster_forge_audit`)
   — `aster_forge_audit_logs`.
@@ -1098,6 +1098,28 @@ cutover: stop old instances before the new one migrates. (#139)
   take and set racing an increment end in one of the two sequential orders. Each value is built
   under the key lock, so a write that waited for it keeps its full TTL, and the stored bytes are
   shared, so moka's clone of the value on each write and read no longer copies the payload.
+- **Mail outbox completion is fenced on the claim, and dispatch delivers the claimed row
+  (breaking, #204)** — `MailOutboxStore::dispatch_due` claimed a listed row by `id` and then
+  delivered the listed snapshot, so a row retried by another dispatcher in between was delivered
+  with a stale `attempt_count` and could exceed `max_attempts`; and `mark_sent` / `mark_retry` /
+  `mark_failed` matched only `id` and `status = Processing`, so a claimant whose row had gone
+  stale and been taken over could overwrite the takeover (a stale `mark_failed` even cleared the
+  payload the takeover was delivering). Every claim and mark now moves the row's new
+  `state_version` on in the same conditional `UPDATE`: a claim succeeds only if the row still
+  carries the version it was listed with, and each mark, every `mark_sent` retry included, writes
+  only while the row carries the claim's version. A version rather than `processing_started_at`,
+  because an integer compare is exact on every backend and needs no clock monotonicity, timestamp
+  precision or `processing_stale_secs > 0`. A lost claim writes nothing, the takeover's outcome
+  stands, and the pass counts it in the new `DispatchStats::claims_lost` without calling
+  `on_sent` or `on_failed`. The generic dispatcher changes with it: `dispatch_mail_outbox`'s claim
+  callback takes the listed row and returns `Option<MailOutboxClaim<R, F>>` (the claimed row and
+  its fence, new); the mark callbacks take the fence instead of the id and return
+  `MailOutboxMark` (`Applied` / `ClaimLost`, new) instead of `bool`, as does `retry_mark_sent`,
+  which stops at `ClaimLost`. The table gains `state_version` (`NOT NULL DEFAULT 0`) in its
+  unreleased create entry, so imported rows start at version 0. Migration: products on
+  `dispatch_due` add `claims_lost: _` where they destructure `DispatchStats`; products with
+  their own outbox table add a fence to their claim and marks and adapt the callbacks. Tested on
+  SQLite, PostgreSQL and MySQL with injected-clock interleavings of two dispatch passes.
 - **Raw credentials containing `%` round-trip exactly** —
   `aster_forge_utils::url::url_with_credentials` escapes `%` before setting the userinfo, so a raw
   password such as `raw%2F` reaches the consumer (Redis, a database URL) as `raw%2F` instead of

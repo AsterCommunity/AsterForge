@@ -18,7 +18,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Change Constraints
 
 - If SMTP succeeds and `mark_sent` fails, use only the existing best-effort persistence retry. Never resend and create a duplicate message.
-- Claim, sent, retry, and failed transitions retain their fences. Permanent failure clears sensitive payloads according to the contract.
+- Claim, sent, retry, and failed transitions are fenced on `state_version` (#204): each one is a single conditional `UPDATE` that matches the version it read and writes the next one. A claim matches the listed version, so the claimed row is the listed row; a mark matches the claim's version and returns `MailOutboxMark::ClaimLost` when another dispatcher took over. Any new write to an outbox row moves the version on too. Permanent failure clears sensitive payloads according to the contract.
 - Retry policy, error truncation, and drain deadlines need explicit caps, and truncation must be UTF-8-safe.
 - Placeholder replacement remains single-pass. Unknown or unclosed tokens, HTML escaping, and text fallback must not introduce recursive expansion or double decoding.
 - Template code and variable uniqueness are build-time errors; later registrations must not silently overwrite earlier ones.

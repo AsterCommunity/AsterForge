@@ -60,6 +60,12 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .col(ColumnDef::new(Alias::new(names::LAST_ERROR)).text().null())
         .col(timestamp(backend, names::CREATED_AT).not_null())
         .col(timestamp(backend, names::UPDATED_AT).not_null())
+        .col(
+            ColumnDef::new(Alias::new(names::STATE_VERSION))
+                .big_integer()
+                .not_null()
+                .default(0),
+        )
         .to_owned()
 }
 

@@ -10,6 +10,11 @@
 //!   product transaction, and a dispatch pass end to end.
 //! - **Injected clock**: a row is due exactly at `next_attempt_at` and a processing row can be
 //!   taken over exactly `processing_stale_secs` after its claim, each a tick either side.
+//! - **Claim fencing** (#204): a claimant whose row was taken over cannot mark it sent, retry or
+//!   failed, and a row retried after a dispatcher listed it is not claimed from that listing,
+//!   which would deliver it with a stale attempt count. (Fencing rejects a stale claim's outcome;
+//!   it cannot recall a delivery that claim already started.) Interleavings are driven by the
+//!   injected clock and `Notify` hand-offs between two dispatch passes, never by sleeps.
 //! - **Adoption**: the legacy `mail_outbox` table imported by `legacy::import()`.
 
 mod common;
@@ -23,14 +28,16 @@ use aster_forge_db_migration::{
     run_product_migrations,
 };
 use aster_forge_mail::{
-    DEFAULT_ERROR_MAX_LEN, DOMAIN, MailOutboxClock, MailOutboxCreate, MailOutboxDispatchConfig,
-    MailOutboxField, MailOutboxFieldProblem, MailOutboxRetryPolicy, MailOutboxStatus,
-    MailOutboxStore, MailOutboxStoreError, MailTemplateCode, StoredMailPayload, legacy, migrations,
+    DEFAULT_ERROR_MAX_LEN, DOMAIN, DispatchStats, MailOutboxClock, MailOutboxCreate,
+    MailOutboxDispatchConfig, MailOutboxField, MailOutboxFieldProblem, MailOutboxRetryPolicy,
+    MailOutboxStatus, MailOutboxStore, MailOutboxStoreError, MailTemplateCode, StoredMailPayload,
+    legacy, migrations,
 };
 use chrono::{DateTime, Duration, Utc};
 use common::{Backend, NoProduct, TestDatabase, at, lock, migrate_mail};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
+use tokio::sync::Notify;
 
 const TABLE: &str = "aster_forge_mail_outbox";
 
@@ -518,6 +525,274 @@ async fn a_processing_row_is_taken_over_exactly_when_stale(backend: Backend) {
     database.cleanup().await;
 }
 
+// --- Claim fencing ----------------------------------------------------------------------------
+
+/// What the first claimant's delivery does once the takeover is delivering.
+#[derive(Clone, Copy, Debug)]
+enum FirstOutcome {
+    Sent,
+    Retry,
+    Failed,
+}
+
+impl FirstOutcome {
+    /// The first claimant's configuration: `Failed` needs its delivery to be the last attempt.
+    fn config(self) -> MailOutboxDispatchConfig {
+        let max_attempts = match self {
+            Self::Sent | Self::Retry => 3,
+            Self::Failed => 1,
+        };
+        MailOutboxDispatchConfig::new(
+            20,
+            60,
+            1,
+            MailOutboxRetryPolicy::new(max_attempts, DEFAULT_ERROR_MAX_LEN),
+        )
+    }
+
+    fn delivery(self) -> Result<String, TestDispatchError> {
+        match self {
+            Self::Sent => Ok("Subject".to_owned()),
+            Self::Retry | Self::Failed => Err(TestDispatchError::Delivery),
+        }
+    }
+}
+
+/// A row claimed by a first dispatcher at `claimed` is taken over by a second one at the stale
+/// threshold while the first is still delivering. The first then finishes with `outcome`: its
+/// mark writes nothing and the pass reports the lost claim, the row stays the takeover's claim
+/// with its payload, and the takeover's own mark applies.
+async fn a_taken_over_claim_cannot_overwrite_the_takeover(backend: Backend, outcome: FirstOutcome) {
+    let database = TestDatabase::new(backend).await;
+    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
+        .expect("store");
+    let claimed = instant();
+    let row = store
+        .create(request(
+            "contended@example.com",
+            claimed - Duration::seconds(1),
+        ))
+        .await
+        .expect("row");
+    let takeover_at = claimed + Duration::seconds(threshold_config().processing_stale_secs);
+    let (first_delivering, takeover_delivering, release_takeover) =
+        (&Notify::new(), &Notify::new(), &Notify::new());
+
+    let first = async {
+        let stats = store
+            .dispatch_due(
+                &At(claimed),
+                &outcome.config(),
+                |_row| async {
+                    first_delivering.notify_one();
+                    takeover_delivering.notified().await;
+                    outcome.delivery()
+                },
+                |_context, _attempt, _subject| async { panic!("the first claim was lost") },
+                |_context, _attempt, _error| async { panic!("the first claim was lost") },
+            )
+            .await
+            .expect("first dispatch");
+        // The takeover is still delivering: the row must still be its claim.
+        let row_now = stored_row(&database, row.id).await;
+        release_takeover.notify_one();
+        (stats, row_now)
+    };
+    let takeover = async {
+        first_delivering.notified().await;
+        let stats = store
+            .dispatch_due(
+                &At(takeover_at),
+                &threshold_config(),
+                |taken| async move {
+                    assert_eq!(taken.processing_started_at, Some(takeover_at));
+                    takeover_delivering.notify_one();
+                    release_takeover.notified().await;
+                    Ok::<_, TestDispatchError>("Subject".to_owned())
+                },
+                |_context, _attempt, _subject| async {},
+                |_context, _attempt, _error| async {},
+            )
+            .await
+            .expect("takeover dispatch");
+        // Without a takeover the first claimant would wait for it forever: fail instead.
+        assert_eq!(
+            stats.claimed, 1,
+            "{outcome:?}: the stale claim was not taken over"
+        );
+        stats
+    };
+    let ((first_stats, while_taken_over), takeover_stats) = tokio::join!(first, takeover);
+
+    assert_eq!(
+        first_stats,
+        DispatchStats {
+            claimed: 1,
+            claims_lost: 1,
+            ..DispatchStats::default()
+        },
+        "{outcome:?}"
+    );
+    assert_eq!(
+        while_taken_over,
+        StoredRow {
+            status: "processing".to_owned(),
+            attempt_count: 0,
+            processing_started_at: Some(takeover_at),
+            payload_json: r#"{"code":"123456"}"#.to_owned(),
+        },
+        "{outcome:?}: the first claimant's mark wrote nothing"
+    );
+    assert_eq!(
+        (takeover_stats.claimed, takeover_stats.sent),
+        (1, 1),
+        "{outcome:?}: the takeover's outcome stands"
+    );
+    assert_eq!(
+        stored_row(&database, row.id).await,
+        StoredRow {
+            status: "sent".to_owned(),
+            attempt_count: 0,
+            processing_started_at: None,
+            payload_json: StoredMailPayload::CLEARED_JSON.to_owned(),
+        },
+        "{outcome:?}"
+    );
+    database.cleanup().await;
+}
+
+/// A row that a second dispatcher claims, fails and schedules for a retry after the first one
+/// listed it, due again exactly when the first one reaches it, is not claimed from the first
+/// one's stale listing. Every delivery sees the row as claimed, so this row is delivered exactly
+/// `max_attempts` times.
+async fn a_retry_after_the_listing_does_not_lose_an_attempt(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
+        .expect("store");
+    let first_at = instant();
+    let created = first_at - Duration::seconds(10);
+    store
+        .create(request("first@example.com", created))
+        .await
+        .expect("row");
+    let contended = store
+        .create(MailOutboxCreate {
+            now: created + TICK,
+            ..request("contended@example.com", created)
+        })
+        .await
+        .expect("row");
+    let policy = MailOutboxRetryPolicy::new(2, DEFAULT_ERROR_MAX_LEN);
+    let config = MailOutboxDispatchConfig::new(20, 60, 1, policy.clone());
+    // The second dispatcher's retry is due exactly at the first one's clock.
+    let second_at = first_at - Duration::seconds(policy.retry_delay_secs(1));
+    let deliveries = std::sync::Mutex::new(Vec::new());
+
+    // Delivers `row` at `now`: records its attempt count and claim, and fails the contended row.
+    let deliver = |row: aster_forge_mail::MailOutboxEntry, now: DateTime<Utc>| {
+        assert_eq!(row.status, MailOutboxStatus::Processing, "the claimed row");
+        assert_eq!(row.processing_started_at, Some(now), "the claimed row");
+        if row.id == contended.id {
+            deliveries
+                .lock()
+                .expect("deliveries")
+                .push(row.attempt_count);
+            Err(TestDispatchError::Delivery)
+        } else {
+            Ok("Subject".to_owned())
+        }
+    };
+
+    let stats = store
+        .dispatch_due(
+            &At(first_at),
+            &config,
+            |row| async {
+                if row.id != contended.id {
+                    // While the first dispatcher delivers the first row, a second one with an
+                    // earlier clock claims the contended row and fails it.
+                    let second = store
+                        .dispatch_due(
+                            &At(second_at),
+                            &config,
+                            |row| async move { deliver(row, second_at) },
+                            |_context, _attempt, _subject| async {},
+                            |_context, _attempt, _error| async {},
+                        )
+                        .await
+                        .expect("second dispatch");
+                    assert_eq!((second.claimed, second.retried), (1, 1));
+                }
+                deliver(row, first_at)
+            },
+            |_context, _attempt, _subject| async {},
+            |_context, _attempt, _error| async {},
+        )
+        .await
+        .expect("first dispatch");
+    assert_eq!(
+        (stats.claimed, stats.sent, stats.retried),
+        (1, 1, 0),
+        "the stale listing does not claim the contended row: {stats:?}"
+    );
+    assert_eq!(*deliveries.lock().expect("deliveries"), [0]);
+
+    // The contended row's retry is due at the first dispatcher's clock: its last attempt.
+    let stats = store
+        .dispatch_due(
+            &At(first_at),
+            &config,
+            |row| async move { deliver(row, first_at) },
+            |_context, _attempt, _subject| async {},
+            |_context, _attempt, _error| async {},
+        )
+        .await
+        .expect("last attempt");
+    assert_eq!((stats.claimed, stats.failed), (1, 1));
+    assert_eq!(
+        *deliveries.lock().expect("deliveries"),
+        [0, 1],
+        "exactly max_attempts deliveries, each with the stored attempt count"
+    );
+    let failed = stored_row(&database, contended.id).await;
+    assert_eq!(
+        (failed.status.as_str(), failed.attempt_count),
+        ("failed", 2)
+    );
+    assert_eq!(claimed_at(&store, first_at + Duration::days(1)).await, 0);
+    database.cleanup().await;
+}
+
+/// The columns the fencing tests compare, read with SQL.
+#[derive(Debug, PartialEq, Eq)]
+struct StoredRow {
+    status: String,
+    attempt_count: i32,
+    processing_started_at: Option<DateTime<Utc>>,
+    payload_json: String,
+}
+
+async fn stored_row(database: &TestDatabase, id: i64) -> StoredRow {
+    let row = database
+        .db
+        .query_one_raw(Statement::from_string(
+            database.backend(),
+            format!(
+                "SELECT status, attempt_count, processing_started_at, payload_json FROM {TABLE} \
+                 WHERE id = {id}"
+            ),
+        ))
+        .await
+        .expect("row query")
+        .expect("row");
+    StoredRow {
+        status: row.try_get_by_index(0).expect("status"),
+        attempt_count: row.try_get_by_index(1).expect("attempt_count"),
+        processing_started_at: row.try_get_by_index(2).expect("processing_started_at"),
+        payload_json: row.try_get_by_index(3).expect("payload_json"),
+    }
+}
+
 /// The product error of the dispatch test: a store failure or a failed delivery.
 #[derive(Debug)]
 enum TestDispatchError {
@@ -673,6 +948,21 @@ async fn adoption_moves_rows_and_ids(backend: Backend) {
         1,
         "the pending row"
     );
+    // Imported rows start at state version 0, and the first claim fences them like any other.
+    let stats = store
+        .dispatch_due(
+            &aster_forge_mail::SystemMailOutboxClock,
+            &threshold_config(),
+            |row| async move {
+                assert_eq!(row.id, 3, "the imported pending row");
+                Ok::<_, TestDispatchError>("Subject".to_owned())
+            },
+            |_context, _attempt, _subject| async {},
+            |_context, _attempt, _error| async {},
+        )
+        .await
+        .expect("dispatch the imported row");
+    assert_eq!((stats.claimed, stats.sent), (1, 1));
     let next = store
         .create(request("after@example.com", Utc::now()))
         .await
@@ -696,6 +986,14 @@ async fn contract(backend: Backend) {
     dispatch_marks_sent_and_retry(backend).await;
     a_row_is_due_exactly_at_its_next_attempt(backend).await;
     a_processing_row_is_taken_over_exactly_when_stale(backend).await;
+    for outcome in [
+        FirstOutcome::Sent,
+        FirstOutcome::Retry,
+        FirstOutcome::Failed,
+    ] {
+        a_taken_over_claim_cannot_overwrite_the_takeover(backend, outcome).await;
+    }
+    a_retry_after_the_listing_does_not_lose_an_attempt(backend).await;
     adoption_on_a_fresh_install(backend).await;
     adoption_moves_rows_and_ids(backend).await;
 }

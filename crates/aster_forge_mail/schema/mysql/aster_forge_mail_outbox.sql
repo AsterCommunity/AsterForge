@@ -15,6 +15,7 @@ item `next_attempt_at` datetime(6) NOT NULL
 item `payload_json` text NOT NULL
 item `processing_started_at` datetime(6) DEFAULT NULL
 item `sent_at` datetime(6) DEFAULT NULL
+item `state_version` bigint NOT NULL DEFAULT '0'
 item `status` varchar(16) NOT NULL
 item `template_code` varchar(64) NOT NULL
 item `to_address` varchar(255) NOT NULL
