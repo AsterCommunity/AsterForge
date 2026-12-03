@@ -1,11 +1,11 @@
-//! Explicitly owned audit persistence using the product-neutral DB store.
+//! Explicitly owned, buffered audit persistence over [`AuditLogStore`].
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aster_forge_db::{AuditLogCreate, DbError, create_audit_log_requests};
+use aster_forge_db::DbError;
 use aster_forge_runtime::{
     BufferFlushError, BufferStopReport, BufferedBatchConfig, BufferedWriterEvent,
     BufferedWriterSnapshot, BufferedWriterState, ManagedBatchWriter, OverflowPolicy,
@@ -13,14 +13,14 @@ use aster_forge_runtime::{
     RuntimeComponentKind, RuntimeComponentRegistry, StartupPhaseFailurePolicy, WriteFailure,
     WriteFailureClass, runtime_component,
 };
-use sea_orm::DatabaseConnection;
+use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-#[cfg(any(feature = "db-writer", feature = "db-writer-native-tls"))]
-use serde::Serialize;
-
-use crate::{AUDIT_LOGS_COMPONENT, AUDIT_MANAGER_COMPONENT, AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE};
+use crate::{
+    AUDIT_LOGS_COMPONENT, AUDIT_MANAGER_COMPONENT, AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE,
+    AuditLogCreate, AuditLogStore,
+};
 
 /// Why [`AuditWriter::record`] did not accept a record.
 ///
@@ -135,8 +135,9 @@ impl Default for AuditLogBufferConfig {
 
 /// Caller-owned audit writer. Construction starts no workers, timers, or database operations.
 ///
-/// Queued admission acknowledges memory only. Mandatory audit should use the DB store in the
-/// business transaction, or explicitly await `flush` and map failures at the product boundary.
+/// Queued admission acknowledges memory only. Mandatory audit should use
+/// [`AuditLogStore::create_in`] in the business transaction, or explicitly await `flush` and map
+/// failures at the product boundary.
 /// A failed or interrupted write remains available through `unconfirmed`; never replay an unknown
 /// commit without reconciling it first. Stop/join this writer before closing the database.
 pub struct AuditWriter {
@@ -146,9 +147,9 @@ pub struct AuditWriter {
 impl AuditWriter {
     /// Uses default bounds and a bounded direct-overflow lane.
     #[must_use]
-    pub fn new(db: DatabaseConnection) -> Self {
+    pub fn new(store: AuditLogStore) -> Self {
         Self::with_config(
-            db,
+            store,
             AuditLogBufferConfig::default(),
             OverflowPolicy::DirectWrite,
             None,
@@ -159,7 +160,7 @@ impl AuditWriter {
     /// by this writer; a slow, panicking, or absent event consumer cannot block persistence.
     #[must_use]
     pub fn with_config(
-        db: DatabaseConnection,
+        store: AuditLogStore,
         config: AuditLogBufferConfig,
         overflow: OverflowPolicy,
         events: Option<mpsc::Sender<BufferedWriterEvent>>,
@@ -173,7 +174,7 @@ impl AuditWriter {
             overflow,
             events,
             move |requests: Vec<AuditLogCreate>| {
-                let db = db.clone();
+                let store = store.clone();
                 async move {
                     // A single transaction per chunk makes failure atomic and exposes uncertain
                     // commit outcomes. Disable internal retries: the owner decides whether to retry.
@@ -182,11 +183,11 @@ impl AuditWriter {
                         ..aster_forge_db::retry::RetryConfig::deadlock()
                     };
                     aster_forge_db::transaction::with_transaction_retry(
-                        &db,
+                        store.connection(),
                         &retry,
                         move |txn| {
                             let requests = requests.clone();
-                            Box::pin(async move { create_audit_log_requests(txn, requests).await })
+                            Box::pin(async move { crate::store::create_rows(txn, requests).await })
                         },
                         DbError::is_retryable,
                     )
@@ -268,7 +269,6 @@ impl AuditWriter {
     }
 }
 
-#[cfg(any(feature = "db-writer", feature = "db-writer-native-tls"))]
 #[derive(Serialize)]
 struct AuditRecoveryEnvelope {
     version: u32,
@@ -281,7 +281,6 @@ struct AuditRecoveryEnvelope {
     records: Vec<AuditRecoveryRecord>,
 }
 
-#[cfg(any(feature = "db-writer", feature = "db-writer-native-tls"))]
 #[derive(Serialize)]
 struct AuditRecoveryRecord {
     user_id: i64,
@@ -295,7 +294,6 @@ struct AuditRecoveryRecord {
     created_at: String,
 }
 
-#[cfg(any(feature = "db-writer", feature = "db-writer-native-tls"))]
 impl From<AuditLogCreate> for AuditRecoveryRecord {
     fn from(record: AuditLogCreate) -> Self {
         Self {
@@ -312,7 +310,6 @@ impl From<AuditLogCreate> for AuditRecoveryRecord {
     }
 }
 
-#[cfg(any(feature = "db-writer", feature = "db-writer-native-tls"))]
 fn failure_classification<E>(failure: Option<&WriteFailure<E>>) -> Option<&'static str> {
     failure.map(|failure| match failure.class {
         WriteFailureClass::Retryable => "Retryable",
@@ -327,7 +324,6 @@ fn failure_classification<E>(failure: Option<&WriteFailure<E>>) -> Option<&'stat
 /// # Errors
 /// Returns filesystem, privacy validation, or serialization errors. No file is written when the
 /// writer has no unconfirmed records.
-#[cfg(any(feature = "db-writer", feature = "db-writer-native-tls"))]
 pub fn preserve_unconfirmed(writer: &AuditWriter, directory: &Path) -> io::Result<Option<PathBuf>> {
     let snapshot = writer.snapshot();
     if snapshot.state != BufferedWriterState::Stopped {
@@ -360,7 +356,6 @@ pub fn preserve_unconfirmed(writer: &AuditWriter, directory: &Path) -> io::Resul
 /// # Errors
 /// Returns the original service error when drain succeeds. Incomplete drain returns an error
 /// including the original service failure and the recovery path or preservation failure.
-#[cfg(any(feature = "db-writer", feature = "db-writer-native-tls"))]
 pub async fn finish_audit<T>(
     result: Result<T, io::Error>,
     writer: &AuditWriter,
@@ -409,7 +404,7 @@ fn classify_failure(error: DbError) -> WriteFailure<DbError> {
 /// Registers explicit writer startup and drain/stop on the existing audit graph.
 ///
 /// Register this bundle BEFORE lifecycle audit hooks so startup can record through the writer.
-/// `audit_manager` stops after `audit_logs` (and its producer/mail dependencies); database close
+/// `audit_manager` stops after `audit_logs` (and its declared shutdown dependencies); database close
 /// must depend on `AUDIT_MANAGER_COMPONENT`. The timeout belongs to the writer, so the runtime
 /// must not externally time out this phase before it joins its worker.
 /// Drain failures are reported as failed runtime phases, independently of lifecycle-hook policy.
@@ -468,37 +463,12 @@ async fn stop_writer(writer: &AuditWriter, timeout: Duration) -> Result<(), Stri
 /// Composes owned writer startup, product lifecycle hooks, and mandatory shutdown drain.
 ///
 /// Unlike a manual collection of hooks, this bundle always registers writer startup first.
-/// Lifecycle records keep their product-defined semantics and error policy. With
-/// `mail-outbox-dependency`, mail drain finishes before the shutdown record is admitted.
-/// Do not also register `audit_component`/`audit_manager_component`, which own the same phase.
+/// Lifecycle records keep their product-defined semantics and error policy. The shutdown record
+/// is admitted after every component in `shutdown_dependencies` has shut down (for example
+/// `aster_forge_mail::MAIL_OUTBOX_COMPONENT`, so mail drain finishes first; a follower with tasks
+/// but no mail outbox names only its producers); the writer stops after that record. Do not also
+/// register `audit_component`/`audit_manager_component`, which own the same phase.
 pub fn audit_component_with_writer<T, StartFn, StartFut, ShutdownFn, ShutdownFut>(
-    resources: T,
-    writer: Arc<AuditWriter>,
-    drain_timeout: Duration,
-    record_server_start: StartFn,
-    record_server_shutdown: ShutdownFn,
-) -> RuntimeComponentBundleRegistration<impl RuntimeComponentBundle>
-where
-    T: Clone + Send + 'static,
-    StartFn: FnOnce(T) -> StartFut + Send + Sync + 'static,
-    StartFut: std::future::Future<Output = Result<(), String>> + Send + 'static,
-    ShutdownFn: FnOnce(T) -> ShutdownFut + Send + Sync + 'static,
-    ShutdownFut: std::future::Future<Output = Result<(), String>> + Send + 'static,
-{
-    audit_component_with_writer_after(
-        resources,
-        writer,
-        drain_timeout,
-        crate::DEFAULT_SERVER_SHUTDOWN_AUDIT_DEPENDENCIES,
-        record_server_start,
-        record_server_shutdown,
-    )
-}
-
-/// Owned audit bundle with explicit producer dependencies, for example a follower with tasks
-/// but no mail outbox. Writer startup still precedes product hooks; stop follows every declared
-/// producer. Use this rather than registering placeholder components to satisfy default edges.
-pub fn audit_component_with_writer_after<T, StartFn, StartFut, ShutdownFn, ShutdownFut>(
     resources: T,
     writer: Arc<AuditWriter>,
     drain_timeout: Duration,
@@ -515,7 +485,7 @@ where
 {
     let owner = audit_writer_component(writer, drain_timeout);
     let start = crate::server_start_audit_component(resources.clone(), record_server_start);
-    let shutdown = crate::server_shutdown_audit_component_after(
+    let shutdown = crate::server_shutdown_audit_component(
         resources,
         shutdown_dependencies,
         record_server_shutdown,
@@ -571,7 +541,7 @@ mod tests {
     /// Validation errors name the field and limit, never the value.
     #[test]
     fn invalid_record_errors_do_not_echo_values() {
-        let mut record = aster_forge_db::AuditLogCreate {
+        let mut record = crate::AuditLogCreate {
             user_id: 1,
             action: format!("secret-{}", "x".repeat(80)),
             entity_type: "user".to_owned(),
@@ -610,7 +580,7 @@ mod tests {
     /// Neither `Debug` nor `Display` can show record contents: the error has none.
     #[test]
     fn record_error_mapping_drops_the_record() {
-        let record = aster_forge_db::AuditLogCreate {
+        let record = crate::AuditLogCreate {
             user_id: 1,
             action: "secret_action".to_owned(),
             entity_type: "user".to_owned(),

@@ -9,17 +9,20 @@ use sea_orm_migration::sea_orm::{
 
 /// How the rows of one legacy table map into its `aster_forge_*` table.
 ///
-/// Build one with the constructor of the table ([`Self::runtime_leases`],
-/// [`Self::scheduled_tasks`], [`Self::mail_outbox`], [`Self::audit_logs`],
-/// [`Self::system_config`]), optionally point it at another source table name with
-/// [`Self::from_table`], and call [`Self::run`] (or [`Self::discard`]) from a product migration:
+/// Products take one from the crate that owns the table (`aster_forge_audit::legacy::import()`,
+/// or the constructors here for the tables this crate still holds: [`Self::runtime_leases`],
+/// [`Self::scheduled_tasks`], [`Self::mail_outbox`], [`Self::system_config`]), optionally point it
+/// at another source table name with [`Self::from_table`], and call [`Self::run`] (or
+/// [`Self::discard`]) from a product migration:
 ///
 /// ```ignore
 /// async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-///     aster_forge_db_migration::legacy::LegacyImport::audit_logs().run(manager).await?;
+///     aster_forge_audit::legacy::import().run(manager).await?;
 ///     Ok(())
 /// }
 /// ```
+///
+/// A domain crate describes the mapping of its table with [`Self::new`] and the builder methods.
 #[derive(Clone, Debug)]
 pub struct LegacyImport {
     legacy_table: String,
@@ -134,6 +137,51 @@ impl From<LegacyImportError> for DbErr {
 }
 
 impl LegacyImport {
+    /// The rows of `legacy_table` into the Forge table `target`: every column of `columns` is
+    /// copied into the same-named target column, and `key` (the target's primary key) decides
+    /// which rows are already imported. Without further settings the legacy table must have
+    /// exactly `columns`, the target has no other unique key, and no sequence moves.
+    #[must_use]
+    pub fn new(
+        legacy_table: &'static str,
+        target: &'static str,
+        columns: &'static [&'static str],
+        key: &'static [&'static str],
+    ) -> Self {
+        Self {
+            legacy_table: legacy_table.to_owned(),
+            target,
+            columns,
+            optional_columns: &[],
+            key,
+            unique: &[],
+            serial: None,
+        }
+    }
+
+    /// Columns some legacy tables have: copied when present, never required.
+    #[must_use]
+    pub const fn optional_columns(mut self, columns: &'static [&'static str]) -> Self {
+        self.optional_columns = columns;
+        self
+    }
+
+    /// The target's unique keys other than the primary key: legacy rows colliding on one with a
+    /// different target row are refused before anything changes.
+    #[must_use]
+    pub const fn unique_keys(mut self, keys: &'static [&'static [&'static str]]) -> Self {
+        self.unique = keys;
+        self
+    }
+
+    /// The target's auto-increment key: on `PostgreSQL` its sequence moves past the imported
+    /// values.
+    #[must_use]
+    pub const fn serial(mut self, column: &'static str) -> Self {
+        self.serial = Some(column);
+        self
+    }
+
     /// `runtime_leases` into `aster_forge_runtime_leases`. Leases are short-lived: prefer
     /// [`Self::discard`] (the adoption release stops every old instance, so no holder survives).
     #[must_use]
@@ -212,32 +260,6 @@ impl LegacyImport {
             key: &[super::MAIL_OUTBOX_ID_COLUMN],
             unique: &[],
             serial: Some(super::MAIL_OUTBOX_ID_COLUMN),
-        }
-    }
-
-    /// `audit_logs` into `aster_forge_audit_logs` (ids kept).
-    #[cfg(feature = "audit-log")]
-    #[must_use]
-    pub fn audit_logs() -> Self {
-        Self {
-            legacy_table: super::AUDIT_LOGS_TABLE.to_owned(),
-            target: aster_forge_db::schema::audit_logs::TABLE,
-            columns: &[
-                super::AUDIT_LOG_ID_COLUMN,
-                super::AUDIT_LOG_USER_ID_COLUMN,
-                super::AUDIT_LOG_ACTION_COLUMN,
-                super::AUDIT_LOG_ENTITY_TYPE_COLUMN,
-                super::AUDIT_LOG_ENTITY_ID_COLUMN,
-                super::AUDIT_LOG_ENTITY_NAME_COLUMN,
-                super::AUDIT_LOG_DETAILS_COLUMN,
-                super::AUDIT_LOG_IP_ADDRESS_COLUMN,
-                super::AUDIT_LOG_USER_AGENT_COLUMN,
-                super::AUDIT_LOG_CREATED_AT_COLUMN,
-            ],
-            optional_columns: &[],
-            key: &[super::AUDIT_LOG_ID_COLUMN],
-            unique: &[],
-            serial: Some(super::AUDIT_LOG_ID_COLUMN),
         }
     }
 

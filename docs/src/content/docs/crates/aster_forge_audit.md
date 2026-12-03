@@ -4,7 +4,7 @@ title: "aster_forge_audit"
 
 > API 参考：[docs.rs/aster_forge_audit](https://docs.rs/aster_forge_audit)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-`aster_forge_audit` 提供 Aster 产品共享的 audit runtime component，以及可选的数据库缓冲写入机制。它不定义产品审计动作，也不接管 audit presentation；它把 Aster 服务里重复的 shutdown 生命周期、batch/delayed flush、queue overflow 和显式 writer ownership 收敛到统一实现。
+`aster_forge_audit` 提供 Aster 产品共享的 audit runtime component，并拥有 audit log 表 `aster_forge_audit_logs`：表的 entity、store、Forge 迁移条目、旧表导入和缓冲写入器都在这个 crate 里（RFC 0001 领域自有表，audit 是第一个试点）。它不定义产品审计动作，也不接管 audit presentation；它把 Aster 服务里重复的 shutdown 生命周期、batch/delayed flush、queue overflow 和显式 writer ownership 收敛到统一实现。
 
 ## 适用场景
 
@@ -26,29 +26,21 @@ title: "aster_forge_audit"
 
 ```toml
 [dependencies]
-aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", features = ["db-writer"] }
+# 运行时：store 与缓冲 writer
+aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", features = ["store"] }
+
+# 跑迁移的组件（产品的 migration crate）
+aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", features = ["migrations"] }
 ```
 
-默认 feature 只提供 lifecycle component。需要 Forge 数据库缓冲 writer 时启用
-`db-writer`；该 feature 会启用 `aster_forge_db/audit-log`，产品不需要再复制
-`AuditWriter`。另有测试专用 feature `database-container-tests`，它只启用 `db-writer`
-并供 Forge 自己的 testcontainer 集成测试使用，产品仓库不需要启用。
+| Feature | 内容 |
+| --- | --- |
+| （默认） | 只有 lifecycle component，不依赖数据库。 |
+| `store` | `aster_forge_audit_logs` 表：`AuditLogStore`（`ForgeStore`）、facade 类型和缓冲 `AuditWriter`。只读写、不跑迁移的消费方只开这个，依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`（CI 的 `check-db-runtime-isolation.py` 检查）。 |
+| `migrations` | 依赖 `store`；本领域的迁移集合 `migrations()` 和旧表导入 `legacy`。 |
+| `database-container-tests` | 测试专用：PostgreSQL / MySQL 容器测试，产品不要启用。 |
 
-默认不依赖 `aster_forge_mail`。如果产品有 mail outbox，并且希望 shutdown audit 在
-outbox drain 之后执行，显式启用 `mail-outbox-dependency`。启用后调用点不需要变化，
-仍然使用 `audit_component(...)`：
-
-```toml
-[dependencies]
-aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", features = ["db-writer", "mail-outbox-dependency"] }
-```
-
-产品 migration、查询和统计仍直接配合 `aster_forge_db`：
-
-```toml
-[dependencies]
-aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge" }
-```
+两个 feature 都不选数据库 TLS 后端（RFC 0001 未决问题 1）：产品在 `aster_forge_db` 上选一次（默认 `rustls`），Cargo 的 feature 合并会让整棵树用上它。这个 crate 不依赖 `aster_forge_mail`：关机顺序由产品显式传入（见下节）。
 
 ## Component
 
@@ -67,6 +59,8 @@ audit_manager  -> depends_on audit_logs
 - `SERVER_SHUTDOWN_AUDIT_PHASE`
 - `AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE`
 
+每个构造函数都显式接收 `shutdown_dependencies`：`server_shutdown` 记录要等哪些组件停完（比如 `aster_forge_mail::MAIL_OUTBOX_COMPONENT`、`BACKGROUND_TASKS_COMPONENT`），没有就传 `&[]`。Forge 不再按 feature 隐式补依赖。
+
 不使用 DB buffer 的产品可以提供资源和三个 hook。hook 内部处理错误并返回 `()` 时，
 使用 `audit_component_infallible(...)`。使用 DB buffer 时优先使用下方的
 `audit_component_with_writer(...)`，由 Forge 明确启动并停止 writer：
@@ -74,6 +68,7 @@ audit_manager  -> depends_on audit_logs
 ```rust
 aster_forge_audit::audit_component_infallible(
     resources,
+    &[aster_forge_mail::MAIL_OUTBOX_COMPONENT],
     |resources| async move { record_server_start(&resources).await },
     |resources| async move { record_server_shutdown(&resources).await },
     |()| async move { stop_product_audit_sink().await },
@@ -86,8 +81,7 @@ aster_forge_audit::audit_component_infallible(
 返回 `Result<(), String>`。Forge 同时保留 fallible 和 infallible 入口，不要求产品为了
 公共 API 改变自己的错误策略。
 
-启用 `mail-outbox-dependency` feature 后，同一个 `audit_component(...)` 会把
-`audit_logs` 声明为依赖 `aster_forge_mail::MAIL_OUTBOX_COMPONENT`：
+产品传入 `&[MAIL_OUTBOX_COMPONENT]` 时的关机图：
 
 ```text
 mail_outbox    -> depends_on background_tasks
@@ -97,21 +91,7 @@ audit_manager  -> depends_on audit_logs
 
 `MAIL_OUTBOX_COMPONENT` 这个常量不需要启用 mail 的 `runtime-component` feature；只有产品实际注册 mail outbox drain 组件时，才需要在 `aster_forge_mail` 上启用 `runtime-component`。
 
-如果产品有别的 shutdown 依赖，使用 caller-provided 变体：
-
-```rust
-aster_forge_audit::audit_component_after_infallible(
-    resources,
-    &[MY_COMPONENT],
-    record_server_start,
-    record_server_shutdown,
-    flush_audit_manager,
-)
-```
-
-常规 infallible 产品入口应该直接使用 `audit_component_infallible(...)`，需要自定义
-依赖时才用 `audit_component_after_infallible(...)`；需要传播 hook 错误时使用对应的
-fallible 变体 `audit_component(...)` / `audit_component_after(...)`。不要在产品侧手写 tuple 去拼
+需要传播 hook 错误时使用 fallible 变体 `audit_component(...)`，参数相同。不要在产品侧手写 tuple 去拼
 `server_start_audit_component(...)`、`server_shutdown_audit_component(...)` 和
 `audit_manager_component(...)`。如果产品确实需要拆开注册，也应该使用这些 component
 factory，再由产品聚合 component 统一注册 bundle。不要在产品侧直接调用低层 registry
@@ -119,7 +99,7 @@ factory，再由产品聚合 component 统一注册 bundle。不要在产品侧�
 
 ## Database
 
-audit runtime component 只管生命周期，不管表结构。共享 `aster_forge_audit_logs` schema 和基础写入 store 在 `aster_forge_db::audit_log`：
+audit runtime component 只管生命周期。表 `aster_forge_audit_logs` 由本 crate 的 `store` feature 拥有：
 
 ```text
 aster_forge_audit_logs
@@ -135,15 +115,44 @@ aster_forge_audit_logs
   created_at    timestamp / datetime(6)
 ```
 
-表和全部索引由 Forge 自己的迁移器创建：产品启用 `aster_forge_db_migration` 的 `audit-log` feature，启动时调用 `run_product_migrations`，不复制列定义，也不在产品 migration 里建表。采用之前建过旧表 `audit_logs` 的产品用一条导入 migration（`aster_forge_db_migration::legacy::LegacyImport::audit_logs()`）把数据搬过来，见 `aster_forge_db_migration` 文档。
+索引：`idx_aster_forge_audit_logs_created_at`、`_action`、`_user_id`、`_action_created_user`、`_created_id`、`_user_created_id`、`_action_created_id`、`_entity_type_created_id`。
 
-运行时写入和通用查询可以走 `AuditLogDbStore` 或函数式 helper：
+### 迁移与启动
+
+表和全部索引由本 crate 的迁移集合创建。产品 extend 它，启动时走 `run_product_migrations`，再用返回的 `ForgeReady` 构造 store：
 
 ```rust
-let store = aster_forge_db::AuditLogDbStore::new(writer_db.clone());
+use aster_forge_db::ForgeStore;
 
-store
-    .create(aster_forge_db::AuditLogCreate {
+let forge = aster_forge_db_migration::ForgeMigrations::new()
+    .extend(aster_forge_audit::migrations());
+let ready = aster_forge_db_migration::run_product_migrations::<Migrator>(&db, forge, &options).await?;
+let audit = aster_forge_audit::AuditLogStore::connect(&ready)?;
+```
+
+- 条目以 `com.astercosm.forge.audit/m20261204_000001_audit_logs` 记录在 `aster_forge_migrations`；领域常量 `aster_forge_audit::DOMAIN` 同时是 store 的 `ForgeStore::DOMAIN`。
+- 没有 extend audit 时，`AuditLogStore::connect` 在启动时失败（`StoreNotReady`），写明缺失的表和要 extend 的领域；列缺失时 `run_product_migrations` 返回 `ForgeMigrationsError::Schema`，逐列列出。同一领域 extend 两次是装配错误；历史里有本次构建不认识的 audit 条目时返回 `UnknownHistory`，不做任何修改。
+- 只跑运行时、不跑迁移的消费方用 `SchemaPreflight::new(&db).require::<AuditLogStore>().run().await?` 得到 `ForgeReady`。
+- store 只在启动时构造一次，之后 clone（共享连接池）。
+
+采用之前建过旧表 `audit_logs` 的产品：旧 migration 改用 `aster_forge_audit::legacy` 的冻结 builder（`create_audit_logs_table` 等，原来在 `aster_forge_db_migration::legacy`），再追加一条导入 migration：
+
+```rust
+async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+    aster_forge_audit::legacy::import().run(manager).await?;
+    Ok(())
+}
+```
+
+导入保留 id（PostgreSQL 的序列会移到导入值之后），先检查再改动，校验行数后提交，最后删旧表，可重复执行；详细保证见 `aster_forge_db_migration` 文档的旧表导入一节。
+
+### Store
+
+entity 和行类型是 crate 私有的，产品只能通过 `AuditLogStore` 读写（`compile_fail` doctest 保证外部无法引用 `Entity`、`Model`、`ActiveModel`、`Column`）：
+
+```rust
+let entry: aster_forge_audit::AuditLogEntry = audit
+    .create(aster_forge_audit::AuditLogCreate {
         user_id: ctx.user_id,
         action: action.as_str().to_string(),
         entity_type: entity_type.as_str().to_string(),
@@ -157,11 +166,21 @@ store
     .await?;
 ```
 
-批量写入优先用 `create_many_requests(...)` 或 `create_audit_log_requests(...)`，不要在产品侧重复维护通用 active model builder。
+| 方法 | 说明 |
+| --- | --- |
+| `create` / `create_in(txn, ..)` | 写一行，返回 `AuditLogEntry`；`_in` 在产品事务里写，随产品数据一起提交或回滚。 |
+| `create_many` / `create_many_in(txn, ..)` | 先校验全部请求，再一条语句写入；有一条非法则什么都不写，空批次直接返回。 |
+| `count_created_between(start, end)` | 统计 `[start, end)` 内的行。 |
+| `count_created_between_with_actions` | 同上，限定 action；action 列表为空返回 0。 |
+| `count_distinct_users_created_between_with_actions` | 统计正数 user id 的去重数（系统事件 `0` 不计）。 |
+| `delete_before(cutoff)` | 删除 `created_at < cutoff` 的行，返回删除数。 |
+| `find_with_filters_cursor(AuditLogQuery)` | 按 `(created_at, id)` 倒序 cursor 分页，`limit` 限制在 `1..=200`。 |
+
+错误类型是 `aster_forge_db::DbError`，保留驱动分类（唯一约束、锁冲突等）。
 
 ### Buffered writer
 
-启用 `db-writer` 后，显式创建 `Arc<AuditWriter>` 放到产品资源里。构造不创建 worker、
+启用 `store` 后，用 store 显式创建 `Arc<AuditWriter>` 放到产品资源里。构造不创建 worker、
 timer 或执行数据库操作。默认 queue capacity 为 4096，batch size 为 100，部分批次延迟
 1 秒；默认 overflow 为额外一个有界 direct-write slot。
 
@@ -169,11 +188,12 @@ timer 或执行数据库操作。默认 queue capacity 为 4096，batch size 为
 use std::{sync::Arc, time::Duration};
 use aster_forge_audit::{AuditWriter, audit_component_with_writer};
 
-let writer = Arc::new(AuditWriter::new(writer_db.clone()));
+let writer = Arc::new(AuditWriter::new(audit.clone()));
 let component = audit_component_with_writer(
     writer.clone(),
     writer.clone(),
     Duration::from_secs(5),
+    &[aster_forge_mail::MAIL_OUTBOX_COMPONENT],
     |writer| async move {
         writer.record(product_server_start_request()).await
             .map(|_| ()).map_err(|error| error.to_string())
@@ -193,8 +213,8 @@ shutdown phase 名继续保留。`AsterRuntime::run()` 会在所有 shutdown pha
 将 drain 等失败作为 `AsterRuntimeError::Shutdown { report }` 返回产品；startup 中断时也
 保留 cleanup report。startup hook panic 遵循 required 策略并进入清理；
 产品 `before_shutdown` hook panic 同样会执行 audit drain 和数据库关闭，再返回
-`AsterRuntimeError::BeforeShutdown { shutdown_report }`。没有 mail outbox 的 follower 可使用
-`audit_component_with_writer_after(..., &[BACKGROUND_TASKS_COMPONENT], ...)`，显式覆盖生产者依赖。已有 lifecycle factory 的高级集成可以单独注册
+`AsterRuntimeError::BeforeShutdown { shutdown_report }`。没有 mail outbox 的 follower 传
+`&[BACKGROUND_TASKS_COMPONENT]` 这样的生产者依赖即可，不要为了凑依赖注册占位组件。已有 lifecycle factory 的高级集成可以单独注册
 `audit_writer_component(writer, drain_timeout)`，但必须在 server-start hook 前注册，
 且不要再注册另一个 `audit_manager_component` 或含 flush 的完整旧 hook bundle。
 
@@ -208,7 +228,7 @@ shutdown phase 名继续保留。`AsterRuntime::run()` 会在所有 shutdown pha
 - `DirectFailed(failure)`：已接受的 direct record 仍保留在 writer，之后可能被持久化，再写一次会产生重复；错误保留原始 `DbError`。
 
 需要自定义容量、延迟、拒绝 overflow 或有界观测事件时，使用
-`AuditWriter::with_config(db, config, OverflowPolicy, events)`。
+`AuditWriter::with_config(store, config, OverflowPolicy, events)`。
 每个 writer 有独立的队列、worker、取消 token、状态和计数。batch capacity 包含在途记录，
 direct slot 仅允许一个未确认记录，两条 lane 由同一 worker 公平调度。
 
@@ -236,7 +256,7 @@ stop 停止 admission，等待已接受写入直到 deadline 或不可继续的�
 等待方或 flush future 不会丢弃已接受记录。取消 stop 等待方后仍需另一次 stop 完成 join。
 产品应保留 writer 句柄，在失败退出前获取 `unconfirmed()` 并执行自己的恢复策略。
 
-启用 `db-writer` 或 `db-writer-native-tls` 后，可使用
+启用 `store` 后，可使用
 `preserve_unconfirmed(writer, directory)` 将残留记录写入私有的
 `audit-<uuid>.json`。文件包含 `version: 1`、队列/失败分类和完整记录，并使用临时文件加
 rename 原子发布；Forge 永远不会自动重放这些记录，产品或运维必须先核对数据库提交结果。
@@ -266,28 +286,28 @@ callback；慢 consumer、panic 或关闭 channel 不影响审计持久化，丢
 | `record_audit_log` | `writer.record(request)`，显式处理 admission/error |
 | `flush_global_audit_log_manager` | `writer.flush(deadline)` |
 | `shutdown_global_audit_log_manager` / `cancel` | `writer.stop(deadline)` 并检查 remaining/failure |
-| `write_audit_log_direct` | `aster_forge_db::create_audit_log_row(&connection_or_transaction, request)`，传播错误 |
+| `write_audit_log_direct` | `AuditLogStore::create` / `create_in(txn, request)`，传播错误 |
 
-startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 使用 DB store/helper，
+startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 使用 `AuditLogStore::create_in`，
 与产品业务更新放在同一事务，并由产品映射错误；best-effort 策略也应显式处理记录拒绝、
 缓冲写失败和 drain failure。产品 action/detail、脱敏、权限和展示继续留在产品仓库。
 
-通用 cursor 查询、按 action 统计、distinct user 统计和 retention 删除也由 Forge 承接：
+### 迁移：RFC 0001 第 2 阶段（audit 拥有自己的表）
 
-```rust
-let page = store
-    .find_with_filters_cursor(aster_forge_db::AuditLogQuery {
-        user_id: filters.user_id,
-        action: filters.action.as_deref(),
-        entity_type: filters.entity_type.as_deref(),
-        entity_id: filters.entity_id,
-        after: filters.after,
-        before: filters.before,
-        limit,
-        cursor,
-    })
-    .await?;
-```
+| 删除的 API | 新接入方式 |
+| --- | --- |
+| `aster_forge_db` 的 `audit-log` feature 与 `audit_log` 模块 | `aster_forge_audit` 的 `store` feature |
+| `aster_forge_db::AuditLogDbStore::new(db)` | `AuditLogStore::connect(&ready)`（`ready` 来自 `run_product_migrations` 或 `SchemaPreflight`） |
+| `create_audit_log_row` / `create_audit_log_requests` / `create_audit_log_rows` 等自由函数 | `AuditLogStore` 的方法；事务内写入用 `create_in` / `create_many_in` |
+| `AuditLogDbStore::create_many(Vec<ActiveModel>)`、`create_many_requests` | `create_many(Vec<AuditLogCreate>)` |
+| `audit_log::Model`（查询结果） | `AuditLogEntry` |
+| `aster_forge_db_migration` 的 `audit-log` feature 与 `audit_log_migrations()` | `aster_forge_audit` 的 `migrations` feature 与 `aster_forge_audit::migrations()` |
+| 条目 `com.astercosm.forge.audit/m20261202_000103_audit_logs` | `com.astercosm.forge.audit/m20261204_000001_audit_logs`（#170 之后的条目都未发布，不做兼容） |
+| `aster_forge_db_migration::legacy::{create_audit_logs_table, …, AUDIT_LOG_*}` | `aster_forge_audit::legacy::{…}`，内容不变 |
+| `LegacyImport::audit_logs()` | `aster_forge_audit::legacy::import()` |
+| `AuditWriter::new(DatabaseConnection)` | `AuditWriter::new(AuditLogStore)` |
+| feature `db-writer` / `db-writer-native-tls` | `store`（不再选 TLS 后端） |
+| feature `mail-outbox-dependency` 和按它补默认依赖的构造函数 | 每个构造函数显式传 `shutdown_dependencies`；原来的 `*_after` 变体改名为不带后缀的名字 |
 
 ## 产品边界
 
@@ -304,13 +324,13 @@ Forge 侧承接：
 - shutdown component 名称、依赖和 phase。
 - `server_shutdown` hook 与 manager flush 的顺序。
 - 调用方持有的 `AuditWriter`、显式生命周期、默认 buffering policy 和分类失败恢复边界。
-- `aster_forge_audit_logs` 通用表结构和基础 store。
-- 通用 cursor query、count、distinct user count、delete 和 write helper。
+- `aster_forge_audit_logs` 表：entity、`AuditLogStore`、迁移条目、旧表导入。
+- 通用 cursor query、count、distinct user count、delete 和写入。
 
-测试覆盖构造无后台工作、startup 边界、threshold/delayed/manual flush、overflow 和在途容量、批次原子失败、原始错误、未知提交不重放、取消、drain timeout、并发 producer/stop、observer 隔离及数据库关闭顺序。
+测试覆盖：表由本 crate 的迁移经 `run_product_migrations` 建出（不用 `create_table_from_entity`），在 SQLite、PostgreSQL、MySQL 上验证启动契约（extend 后可 connect、未 extend 时缺表、删列后缺列、重复 extend、未知历史）、schema 与 entity 一致、facade 往返和各操作的边界、旧表导入；writer 侧覆盖构造无后台工作、startup 边界、threshold/delayed/manual flush、overflow 和在途容量、批次原子失败、原始错误、未知提交不重放、取消、drain timeout、并发 producer/stop、observer 隔离及数据库关闭顺序。
 
-运行 `cargo test -p aster_forge_audit`、`cargo test -p aster_forge_audit --features db-writer`、
-`cargo test -p aster_forge_audit --all-features`（含 Docker PostgreSQL 测试）、
+运行 `cargo test -p aster_forge_audit`、`cargo test -p aster_forge_audit --features migrations`（SQLite）、
+`cargo test -p aster_forge_audit --all-features`（含 Docker PostgreSQL / MySQL 测试与 doctest）、
 `cargo test -p aster_forge_runtime --all-features` 和相关 crates 的 Clippy。这个边界避免 Drive、Yggdrasil 和后续 Aster 服务在表结构、shutdown 顺序、批量写入和索引名上继续分叉，同时不把业务审计语义塞进共享 crate。
 
 ## 入队前字段校验

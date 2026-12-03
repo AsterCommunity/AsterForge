@@ -1,18 +1,20 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_audit`. Treat [`../../docs/src/content/docs/crates/aster_forge_audit.md`](../../docs/src/content/docs/crates/aster_forge_audit.md) as the source of truth for lifecycle, buffered-writer, and product-boundary behavior.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_audit`. Treat [`../../docs/src/content/docs/crates/aster_forge_audit.md`](../../docs/src/content/docs/crates/aster_forge_audit.md) as the source of truth for lifecycle, buffered-writer, table and product-boundary behavior.
 
 ## Before Making Changes
 
-- Read the crate documentation, `Cargo.toml`, `src/lib.rs`, `src/db_writer.rs`, and the relevant `aster_forge_runtime`, `aster_forge_db`, and `aster_forge_mail` documentation.
+- Read the crate documentation, `Cargo.toml`, `src/lib.rs`, `src/db_writer.rs`, `src/store/`, `src/migrations/`, and the relevant `aster_forge_runtime`, `aster_forge_db` (`schema`: `ForgeStore`, `ForgeReady`) and `aster_forge_db_migration` (`ForgeMigrationSet`, `CreateForgeTable`, `test_support`) documentation.
 - Map the shutdown dependencies first: what stops producing audit records, when lifecycle events are recorded, when buffers flush, and when database handles close.
 
 ## Ownership Boundaries
 
 - This crate owns the generic audit runtime component, startup and shutdown phases, buffered DB writer, and flush mechanics.
-- Generic `aster_forge_audit_logs` schemas, stores, and queries belong to `aster_forge_db`; this crate reuses them behind features rather than duplicating repositories.
+- It owns the `aster_forge_audit_logs` table (RFC 0001 phase 2, the template every other domain copies):
+  - `src/store/` (feature `store`): `pub const DOMAIN`, `AuditLogStore` (`impl ForgeStore`), the facade types, and the entity, which is crate-private (`compile_fail` doctests prove `Entity`, `Model`, `ActiveModel` and `Column` do not resolve outside).
+  - `src/migrations/` (feature `migrations`, depends on `store`): `pub fn migrations()`, one frozen module per entry, the schema names the entries use (`names.rs`), and `legacy` (the frozen pre-prefix builders and `import()`).
 - Products own `AuditAction`, entity types, detail schemas, redaction, permissions, presentation, statistical definitions, and the decision to record a given action.
-- `mail-outbox-dependency` expresses a shared shutdown-graph relationship only. It does not let audit code interpret mail business semantics.
+- Products pass the components the shutdown record waits for (for example `aster_forge_mail::MAIL_OUTBOX_COMPONENT`) to every constructor. This crate does not depend on `aster_forge_mail` and has no default dependencies.
 
 ## Change Constraints
 
@@ -20,13 +22,19 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Clearly distinguish best-effort lifecycle audit from mandatory flush failure policy. Do not collapse them into one error class.
 - Queue overflow, delayed flush, direct-write fallback, and shutdown flush must not lose records or create uncontrolled duplication.
 - Writers must be explicitly owned, started, drained, and joined. Global manager APIs have been removed; do not restore global state or implicit pre-start fallback.
+- Features stay exactly `store` and `migrations`. Neither selects a database TLS backend: `aster_forge_db`, `aster_forge_db_migration` and `sea-orm` are depended on with `default-features = false` and no TLS feature; only dev-dependencies pick `rustls`. `store` must not pull in `aster_forge_db_migration` or `sea-orm-migration` (`scripts/ci/check-db-runtime-isolation.py`).
+- Products reach the table only through `AuditLogStore`; keep the entity and row types crate-private. A missing capability is a new store method, with an `_in(&DatabaseTransaction, ..)` variant when the write must commit with product data.
+- Migrations are history, the entity is current state. A schema change is an entity change plus a new entry module appended to `migrations()`, in the same change; a released entry and the `ddl` helpers never change. Entry names are `m<date>_<seq>_<table>`, the sequence counting from `000001` within the domain; they are recorded as `com.astercosm.forge.audit/<entry>` and are persistent once released.
+- `legacy` is frozen byte for byte (`tests/legacy_schema.rs` pins the SQL). TODO(v1.0.0): delete it once the products have squashed their histories.
 
 ## Validation
 
 ```bash
 cargo test -p aster_forge_audit
-cargo test -p aster_forge_audit --all-features
+cargo test -p aster_forge_audit --features migrations                  # SQLite: store, writer, schema, legacy
+cargo test -p aster_forge_audit --all-features                         # adds PostgreSQL and MySQL containers, doctests
 cargo clippy -p aster_forge_audit --all-targets --all-features -- -D warnings
+python3 scripts/ci/check-db-runtime-isolation.py
 ```
 
-Cover pre-start admission rejection, batching, delay, overflow, retained failures, unknown commits, cancellation, drain deadlines, component dependency order, runtime error propagation, and the DB/mail feature combinations.
+Cover pre-start admission rejection, batching, delay, overflow, retained failures, unknown commits, cancellation, drain deadlines, component dependency order, runtime error propagation, and the startup contract on every backend: the audit set yields a store, a missing table or column is reported exactly, a domain extended twice and an unknown history are refused. Container tests create the table only through this crate's migrations and `run_product_migrations`.

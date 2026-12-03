@@ -15,8 +15,9 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.mail/m20261202_000102_mail_outbox`
   (`mail_outbox_migrations()`, `mail-outbox` / `mail-outbox-native-tls`) —
   `aster_forge_mail_outbox`.
-- `com.astercosm.forge.audit/m20261202_000103_audit_logs`
-  (`audit_log_migrations()`, `audit-log`) — `aster_forge_audit_logs`.
+- `com.astercosm.forge.audit/m20261204_000001_audit_logs`
+  (`aster_forge_audit::migrations()`, feature `migrations` of `aster_forge_audit`)
+  — `aster_forge_audit_logs`.
 - `com.astercosm.forge.config/m20261202_000104_system_config`
   (`system_config_migrations()`, `system-config`) — `aster_forge_system_config`.
 
@@ -550,6 +551,63 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_db` runtime or TLS feature (RFC 0001 open question 1); `aster_forge_audit` (#202)
   and `aster_forge_config` (#172) are its temporary exceptions. (#182)
 
+- **`aster_forge_audit` owns the audit log table (breaking, RFC 0001 phase 2)** —
+  the `aster_forge_audit_logs` entity, store, Forge migrations and legacy import
+  move from `aster_forge_db` and `aster_forge_db_migration` into
+  `aster_forge_audit`, as the template for the other domains. Behavior is
+  unchanged; the API changes:
+  - Features: `store` (the table through `AuditLogStore` and the buffered
+    `AuditWriter`; no `aster_forge_db_migration` in the tree) and `migrations`
+    (implies `store`; `aster_forge_audit::migrations()` and
+    `aster_forge_audit::legacy`). Neither selects a database TLS backend: select
+    it on `aster_forge_db`. Removed: `db-writer`, `db-writer-native-tls`,
+    `mail-outbox-dependency`; `aster_forge_db`'s and
+    `aster_forge_db_migration`'s `audit-log` features.
+  - `AuditLogStore` (was `aster_forge_db::AuditLogDbStore`) is a `ForgeStore`:
+    build it once with `AuditLogStore::connect(&ready)` from the `ForgeReady` of
+    `run_product_migrations` (with `aster_forge_audit::migrations()` extended) or
+    of a `SchemaPreflight`. The entity is crate-private; reads return
+    `AuditLogEntry`. The free functions over any connection
+    (`create_audit_log_row`, `create_audit_log_requests`, `create_audit_log_rows`,
+    `count_audit_logs_*`, `delete_audit_logs_before`,
+    `find_audit_logs_with_filters_cursor`) are store methods now; writes that
+    commit with product data use `create_in(txn, ..)` / `create_many_in(txn, ..)`.
+    `create_many` takes `AuditLogCreate`s (the `ActiveModel` variant and
+    `create_many_requests` are gone). `AuditLogCreate`, `AuditLogQuery` and
+    `AuditLogCursorSlice` move to `aster_forge_audit`.
+  - `AuditWriter::new` / `with_config` take the `AuditLogStore` instead of a
+    `DatabaseConnection`.
+  - Shutdown order is explicit: every constructor takes
+    `shutdown_dependencies` (pass `&[aster_forge_mail::MAIL_OUTBOX_COMPONENT]`
+    where mail drains first, `&[]` when nothing does). The `*_after` variants
+    take the base names (`audit_component`, `audit_component_infallible`,
+    `shutdown_audit_component`, `server_shutdown_audit_component`,
+    `audit_component_with_writer`); the default-dependency constructors are
+    removed, so a dropped feature cannot silently lose the mail ordering.
+    `aster_forge_audit` no longer depends on `aster_forge_mail`.
+  - Migration entry `com.astercosm.forge.audit/m20261202_000103_audit_logs` is
+    renamed `com.astercosm.forge.audit/m20261204_000001_audit_logs` (entries
+    since #170 are unreleased); `audit_log_migrations()` is replaced by
+    `aster_forge_audit::migrations()`.
+  - The frozen legacy `audit_logs` builders and constants move from
+    `aster_forge_db_migration::legacy` to `aster_forge_audit::legacy`, unchanged;
+    `LegacyImport::audit_logs()` becomes `aster_forge_audit::legacy::import()`.
+
+  Migration for products: depend on `aster_forge_audit` with `store` (runtime)
+  and `migrations` (migration crate); replace `audit_log_migrations()` with
+  `aster_forge_audit::migrations()`; build `AuditLogStore` from the `ForgeReady`
+  and pass it to `AuditWriter::new`; pass the mail component explicitly; replace
+  the `_after` names and the free functions as above. (#202, #178)
+- **Mechanism for domain crates that own tables** — `aster_forge_db_migration`
+  exposes `CreateForgeTable` (a create-table entry from frozen DDL, replacing the
+  crate-private entry type), the frozen `ddl::{timestamp, binary_key, index}`
+  helpers, a public `LegacyImport::new(legacy_table, target, columns, key)` with
+  `optional_columns`, `unique_keys` and `serial`, and a test-only
+  `test-support` feature with `test_support::assert_forge_identifiers` and
+  `test_support::{EntityTable, assert_schema_equals_entities}` (the
+  schema-equals-entity check every domain runs on SQLite, PostgreSQL and
+  MySQL). `aster_forge_db_migration` is now a workspace dependency with
+  `default-features = false`. (#202)
 - **One database opening API; `aster_forge_db` owns its metrics hook (breaking)** —
   `aster_forge_db` (L0) no longer depends on `aster_forge_metrics` (L1), as RFC 0001
   requires.

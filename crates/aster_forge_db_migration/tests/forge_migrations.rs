@@ -107,8 +107,6 @@ fn forge() -> ForgeMigrations {
     let forge = forge.extend(aster_forge_db_migration::scheduled_task_migrations());
     #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
     let forge = forge.extend(aster_forge_db_migration::mail_outbox_migrations());
-    #[cfg(feature = "audit-log")]
-    let forge = forge.extend(aster_forge_db_migration::audit_log_migrations());
     #[cfg(feature = "system-config")]
     let forge = forge.extend(aster_forge_db_migration::system_config_migrations());
     forge
@@ -152,8 +150,6 @@ fn forge_reversed() -> ForgeMigrations {
     let forge = ForgeMigrations::new();
     #[cfg(feature = "system-config")]
     let forge = forge.extend(aster_forge_db_migration::system_config_migrations());
-    #[cfg(feature = "audit-log")]
-    let forge = forge.extend(aster_forge_db_migration::audit_log_migrations());
     #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
     let forge = forge.extend(aster_forge_db_migration::mail_outbox_migrations());
     #[cfg(feature = "scheduled-task")]
@@ -181,7 +177,6 @@ async fn reset(db: &DatabaseConnection) {
         "aster_forge_runtime_leases",
         "aster_forge_scheduled_tasks",
         "aster_forge_mail_outbox",
-        "aster_forge_audit_logs",
         "aster_forge_system_config",
         FORGE_MIGRATION_TABLE,
         "seaql_migrations",
@@ -408,7 +403,7 @@ async fn unknown_history(db: &DatabaseConnection) {
     assert_refused_unchanged(db, &["m20991231_000999_from_the_future"]).await;
     let unprefixed = [
         "m20261202_000100_runtime_leases",
-        "m20261202_000103_audit_logs",
+        "m20261202_000102_mail_outbox",
     ];
     history_only(db, &unprefixed).await;
     assert_refused_unchanged(db, &unprefixed).await;

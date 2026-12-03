@@ -33,7 +33,7 @@ impl AppState {
     /// Creates runtime state from prepared resources.
     pub fn new(
         config: AppConfig,
-        db_handles: aster_forge_db::DbHandles,
+        database: crate::db::runtime::PreparedDatabase,
         cache: Arc<dyn aster_forge_cache::CacheBackend>,
         config_sync: aster_forge_config::ConfigSyncRuntime,
         metrics: aster_forge_metrics::SharedMetricsRecorder,
@@ -44,10 +44,8 @@ impl AppState {
     ) -> Self {
         Self {
             config: Arc::new(config),
-            audit_writer: Arc::new(aster_forge_audit::AuditWriter::new(
-                db_handles.writer().clone(),
-            )),
-            db_handles,
+            audit_writer: Arc::new(aster_forge_audit::AuditWriter::new(database.audit)),
+            db_handles: database.handles,
             cache,
             config_sync,
             metrics,

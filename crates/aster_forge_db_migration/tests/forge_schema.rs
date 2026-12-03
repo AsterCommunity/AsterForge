@@ -1,11 +1,10 @@
 //! The two halves of every Forge table agree, on every backend:
 //!
-//! 1. **Schema equals entity.** An empty database migrated by every Forge migration set is
-//!    introspected (columns with normalized types, nullability and defaults, primary key, unique
-//!    keys, named indexes) and compared with the same introspection of a database whose tables
-//!    come from the current entities (`Schema::create_table_from_entity`) plus the declared index
-//!    set below.
-//!    Changing an entity without a new migration entry, or the reverse, fails here.
+//! 1. **Schema equals entity.** An empty database migrated by every Forge migration set this
+//!    crate still holds is compared with its entities plus the declared index set below, through
+//!    the shared `test_support::assert_schema_equals_entities` (the domain crates run the same
+//!    check on their own sets). Changing an entity without a new migration entry, or the reverse,
+//!    fails here.
 //! 2. **Facade round trip.** One row per table, written through the public store with every field
 //!    populated and edge values (microsecond timestamps, maximum lengths, ids that differ only in
 //!    case), reads back equal, field by field.
@@ -14,15 +13,16 @@
 
 mod common;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use aster_forge_config::{ConfigRegistry, ConfigVisibility};
 use aster_forge_db::schema;
 use aster_forge_db::system_config::SystemConfigUpsert;
 use aster_forge_db::{
-    AuditLogCreate, AuditLogDbStore, MailOutboxCreate, MailOutboxDbStore, RuntimeLeaseDbStore,
-    ScheduledTaskDbStore, SystemConfigDbStore,
+    MailOutboxCreate, MailOutboxDbStore, RuntimeLeaseDbStore, ScheduledTaskDbStore,
+    SystemConfigDbStore,
 };
+use aster_forge_db_migration::test_support::{EntityTable, assert_schema_equals_entities};
 use aster_forge_db_migration::{MigrationLockOptions, run_product_migrations};
 use aster_forge_mail::{MailTemplateCode, StoredMailPayload};
 use aster_forge_runtime::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseStore};
@@ -31,118 +31,34 @@ use chrono::{DateTime, TimeZone, Utc};
 use common::TestDatabase;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{
-    ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, EntityTrait, Schema, Statement,
+    ConnectionTrait, Database, DatabaseConnection, EntityTrait, Statement,
 };
 
-/// One column as the catalog describes it, normalized across backends.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Column {
-    kind: String,
-    nullable: bool,
-    default: Option<String>,
-    auto_increment: bool,
-}
-
-/// One table as the catalog describes it.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Shape {
-    columns: BTreeMap<String, Column>,
-    primary_key: Vec<String>,
-    /// Unique column sets other than the primary key, whatever their index or constraint name.
-    unique: BTreeSet<Vec<String>>,
-    /// Indexes by name (primary key and unnamed constraint indexes excluded): unique, columns.
-    named_indexes: BTreeMap<String, (bool, Vec<String>)>,
-}
-
-/// The declared index set of each table: what the entities cannot express. Unique keys the
-/// entity declares (`#[sea_orm(unique)]`) are compared through `Shape::unique` instead.
-fn declared_indexes(table: &str) -> Vec<(&'static str, bool, Vec<&'static str>)> {
-    use schema::{audit_logs as audit, mail_outbox as mail, scheduled_tasks as tasks};
-    match table {
-        schema::scheduled_tasks::TABLE => vec![
-            (
-                tasks::NAMESPACE_NAME_UNIQUE_INDEX,
-                true,
-                vec![tasks::NAMESPACE, tasks::NAME],
-            ),
-            (tasks::NEXT_RUN_INDEX, false, vec![tasks::NEXT_RUN_AT]),
-        ],
-        schema::mail_outbox::TABLE => vec![
-            (
-                mail::DUE_INDEX,
-                false,
-                vec![mail::STATUS, mail::NEXT_ATTEMPT_AT, mail::CREATED_AT],
-            ),
-            (
-                mail::PROCESSING_INDEX,
-                false,
-                vec![mail::STATUS, mail::PROCESSING_STARTED_AT, mail::CREATED_AT],
-            ),
-            (mail::SENT_AT_INDEX, false, vec![mail::SENT_AT]),
-        ],
-        schema::audit_logs::TABLE => vec![
-            (audit::CREATED_AT_INDEX, false, vec![audit::CREATED_AT]),
-            (audit::ACTION_INDEX, false, vec![audit::ACTION]),
-            (audit::USER_ID_INDEX, false, vec![audit::USER_ID]),
-            (
-                audit::ACTION_CREATED_USER_INDEX,
-                false,
-                vec![audit::ACTION, audit::CREATED_AT, audit::USER_ID],
-            ),
-            (
-                audit::CREATED_ID_INDEX,
-                false,
-                vec![audit::CREATED_AT, audit::ID],
-            ),
-            (
-                audit::USER_CREATED_ID_INDEX,
-                false,
-                vec![audit::USER_ID, audit::CREATED_AT, audit::ID],
-            ),
-            (
-                audit::ACTION_CREATED_ID_INDEX,
-                false,
-                vec![audit::ACTION, audit::CREATED_AT, audit::ID],
-            ),
-            (
-                audit::ENTITY_TYPE_CREATED_ID_INDEX,
-                false,
-                vec![audit::ENTITY_TYPE, audit::CREATED_AT, audit::ID],
-            ),
-        ],
-        schema::system_config::TABLE => vec![(
-            schema::system_config::KEY_UNIQUE_INDEX,
-            true,
-            vec![schema::system_config::KEY],
-        )],
-        _ => Vec::new(),
-    }
-}
-
-/// Every Forge table, with its entity's create statement.
-fn entity_tables(backend: DatabaseBackend) -> Vec<(&'static str, TableCreateStatement)> {
-    let schema_builder = Schema::new(backend);
+/// Every table these sets create, as its entity describes it, plus the indexes its entry
+/// creates (what the entities cannot express). Unique keys the entity declares
+/// (`#[sea_orm(unique)]`) are compared as unique column sets.
+fn entity_tables() -> Vec<EntityTable> {
+    use schema::{mail_outbox as mail, scheduled_tasks as tasks, system_config as config};
     vec![
-        (
-            schema::runtime_leases::TABLE,
-            schema_builder.create_table_from_entity(aster_forge_db::runtime_lease::Entity),
-        ),
-        (
-            schema::scheduled_tasks::TABLE,
-            schema_builder.create_table_from_entity(aster_forge_db::scheduled_task::Entity),
-        ),
-        (
-            schema::mail_outbox::TABLE,
-            schema_builder.create_table_from_entity(aster_forge_db::mail_outbox::Entity),
-        ),
-        (
-            schema::audit_logs::TABLE,
-            schema_builder.create_table_from_entity(aster_forge_db::audit_log::Entity),
-        ),
-        (
-            schema::system_config::TABLE,
-            schema_builder.create_table_from_entity(aster_forge_db::system_config::Entity),
-        ),
+        EntityTable::of::<aster_forge_db::runtime_lease::Entity>(),
+        EntityTable::of::<aster_forge_db::scheduled_task::Entity>()
+            .unique_index(
+                tasks::NAMESPACE_NAME_UNIQUE_INDEX,
+                &[tasks::NAMESPACE, tasks::NAME],
+            )
+            .index(tasks::NEXT_RUN_INDEX, &[tasks::NEXT_RUN_AT]),
+        EntityTable::of::<aster_forge_db::mail_outbox::Entity>()
+            .index(
+                mail::DUE_INDEX,
+                &[mail::STATUS, mail::NEXT_ATTEMPT_AT, mail::CREATED_AT],
+            )
+            .index(
+                mail::PROCESSING_INDEX,
+                &[mail::STATUS, mail::PROCESSING_STARTED_AT, mail::CREATED_AT],
+            )
+            .index(mail::SENT_AT_INDEX, &[mail::SENT_AT]),
+        EntityTable::of::<aster_forge_db::system_config::Entity>()
+            .unique_index(config::KEY_UNIQUE_INDEX, &[config::KEY]),
     ]
 }
 
@@ -165,271 +81,12 @@ fn text(row: &sea_orm_migration::sea_orm::QueryResult, index: usize) -> Option<S
         .unwrap_or_else(|error| panic!("catalog column {index}: {error}"))
 }
 
-/// Normalizes a type name: lower case, `MySQL`'s `tinyint(1)` is a boolean, `int` and `int4` are
-/// `integer`. One timestamp pair is allowlisted, on `MySQL` only: the migrations' `datetime(6)`
-/// (microseconds and the full date range) and the entity's `DateTimeUtc`, which maps to plain
-/// `timestamp`; the round trip below checks the precision. Any other spelling or precision
-/// (`datetime(0)`, `timestamp(6)`, which ends in 2038) is kept, and so is `PostgreSQL`'s
-/// `timestamp with time zone` against `timestamp without time zone`.
-fn kind(backend: DatabaseBackend, raw: &str) -> String {
-    let raw = raw.trim().to_ascii_lowercase();
-    match raw.as_str() {
-        "tinyint(1)" | "bool" | "boolean" => "boolean".to_owned(),
-        "int" | "int4" | "integer" => "integer".to_owned(),
-        "int8" | "bigint" => "bigint".to_owned(),
-        "datetime(6)" | "timestamp" if backend == DatabaseBackend::MySql => "timestamp".to_owned(),
-        value => value
-            .replace("character varying", "varchar")
-            .replace(' ', ""),
-    }
-}
-
-/// Normalizes a default: no casts, no quotes, booleans as `true`/`false`.
-fn default(raw: Option<String>, kind: &str) -> Option<String> {
-    let raw = raw?;
-    if raw.eq_ignore_ascii_case("null") || raw.starts_with("nextval(") {
-        return None;
-    }
-    let value = raw
-        .split("::")
-        .next()
-        .unwrap_or(&raw)
-        .trim()
-        .trim_matches('\'')
-        .to_owned();
-    Some(if kind == "boolean" {
-        match value.to_ascii_lowercase().as_str() {
-            "0" | "false" | "f" => "false".to_owned(),
-            "1" | "true" | "t" => "true".to_owned(),
-            other => other.to_owned(),
-        }
-    } else {
-        value
-    })
-}
-
-async fn introspect(db: &DatabaseConnection, table: &str) -> Shape {
-    match db.get_database_backend() {
-        DatabaseBackend::Postgres => introspect_postgres(db, table).await,
-        DatabaseBackend::MySql => introspect_mysql(db, table).await,
-        _ => introspect_sqlite(db, table).await,
-    }
-}
-
-async fn introspect_postgres(db: &DatabaseConnection, table: &str) -> Shape {
-    let mut shape = Shape::default();
-    for row in rows(
-        db,
-        "SELECT column_name::text, data_type::text, \
-         CAST(character_maximum_length AS TEXT), is_nullable::text, column_default::text, \
-         is_identity::text FROM information_schema.columns \
-         WHERE table_schema = current_schema() AND table_name = $1",
-        table,
-    )
-    .await
-    {
-        let name = text(&row, 0).unwrap_or_default();
-        let mut raw = text(&row, 1).unwrap_or_default();
-        // The catalog's type name keeps `character` (padded) apart from `character varying`.
-        if let Some(length) = text(&row, 2) {
-            raw = match raw.as_str() {
-                "character varying" => format!("varchar({length})"),
-                "character" => format!("char({length})"),
-                other => format!("{other}({length})"),
-            };
-        }
-        let kind = kind(DatabaseBackend::Postgres, &raw);
-        let raw_default = text(&row, 4);
-        let auto_increment = text(&row, 5).as_deref() == Some("YES")
-            || raw_default
-                .as_deref()
-                .is_some_and(|value| value.starts_with("nextval("));
-        shape.columns.insert(
-            name,
-            Column {
-                default: default(raw_default, &kind),
-                nullable: text(&row, 3).as_deref() == Some("YES"),
-                kind,
-                auto_increment,
-            },
-        );
-    }
-    for row in rows(
-        db,
-        "SELECT i.relname::text, CAST(ix.indisunique AS TEXT), CAST(ix.indisprimary AS TEXT), \
-         CAST(c.contype AS TEXT), array_to_string(array_agg(a.attname::text ORDER BY k.n), ',') \
-         FROM pg_index ix JOIN pg_class i ON i.oid = ix.indexrelid \
-         JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, n) ON true \
-         JOIN pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = k.attnum \
-         LEFT JOIN pg_constraint c ON c.conindid = ix.indexrelid \
-         WHERE ix.indrelid = to_regclass($1) \
-         GROUP BY i.relname, ix.indisunique, ix.indisprimary, c.contype",
-        table,
-    )
-    .await
-    {
-        let name = text(&row, 0).unwrap_or_default();
-        let unique = text(&row, 1).as_deref() == Some("true");
-        let primary = text(&row, 2).as_deref() == Some("true");
-        let constraint = text(&row, 3).is_some();
-        let columns: Vec<String> = text(&row, 4)
-            .unwrap_or_default()
-            .split(',')
-            .map(str::to_owned)
-            .collect();
-        record_index(&mut shape, &name, unique, primary, constraint, columns);
-    }
-    shape
-}
-
-async fn introspect_mysql(db: &DatabaseConnection, table: &str) -> Shape {
-    let mut shape = Shape::default();
-    for row in rows(
-        db,
-        "SELECT column_name, CAST(column_type AS CHAR), is_nullable, column_default, extra \
-         FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ?",
-        table,
-    )
-    .await
-    {
-        let kind = kind(DatabaseBackend::MySql, &text(&row, 1).unwrap_or_default());
-        shape.columns.insert(
-            text(&row, 0).unwrap_or_default(),
-            Column {
-                default: default(text(&row, 3), &kind),
-                nullable: text(&row, 2).as_deref() == Some("YES"),
-                auto_increment: text(&row, 4).is_some_and(|extra| extra.contains("auto_increment")),
-                kind,
-            },
-        );
-    }
-    let mut indexes: BTreeMap<String, (bool, Vec<(i64, String)>)> = BTreeMap::new();
-    for row in rows(
-        db,
-        "SELECT index_name, CAST(non_unique AS CHAR), column_name, CAST(seq_in_index AS CHAR) \
-         FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ?",
-        table,
-    )
-    .await
-    {
-        let entry = indexes
-            .entry(text(&row, 0).unwrap_or_default())
-            .or_insert((text(&row, 1).as_deref() == Some("0"), Vec::new()));
-        entry.1.push((
-            text(&row, 3).and_then(|seq| seq.parse().ok()).unwrap_or(0),
-            text(&row, 2).unwrap_or_default(),
-        ));
-    }
-    for (name, (unique, mut columns)) in indexes {
-        columns.sort();
-        let columns = columns.into_iter().map(|(_, column)| column).collect();
-        let primary = name == "PRIMARY";
-        // A unique column constraint gets an index named after the column.
-        let constraint = unique && !primary && !name.starts_with("idx_");
-        record_index(&mut shape, &name, unique, primary, constraint, columns);
-    }
-    shape
-}
-
-async fn introspect_sqlite(db: &DatabaseConnection, table: &str) -> Shape {
-    let mut shape = Shape::default();
-    let create_sql: String = rows(
-        db,
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
-        table,
-    )
-    .await
-    .first()
-    .and_then(|row| text(row, 0))
-    .unwrap_or_default();
-    let mut primary_key = Vec::new();
-    for row in rows(
-        db,
-        "SELECT name, type, CAST(\"notnull\" AS TEXT), dflt_value, CAST(pk AS TEXT) \
-         FROM pragma_table_info(?)",
-        table,
-    )
-    .await
-    {
-        let name = text(&row, 0).unwrap_or_default();
-        let kind = kind(DatabaseBackend::Sqlite, &text(&row, 1).unwrap_or_default());
-        let primary = text(&row, 4).as_deref() != Some("0");
-        if primary {
-            primary_key.push(name.clone());
-        }
-        shape.columns.insert(
-            name,
-            Column {
-                default: default(text(&row, 3), &kind),
-                nullable: text(&row, 2).as_deref() == Some("0"),
-                auto_increment: primary
-                    && create_sql.to_ascii_uppercase().contains("AUTOINCREMENT"),
-                kind,
-            },
-        );
-    }
-    shape.primary_key = primary_key;
-    for row in rows(
-        db,
-        "SELECT name, CAST(\"unique\" AS TEXT), origin FROM pragma_index_list(?)",
-        table,
-    )
-    .await
-    {
-        let name = text(&row, 0).unwrap_or_default();
-        let origin = text(&row, 2).unwrap_or_default();
-        let columns: Vec<String> = rows(
-            db,
-            "SELECT name FROM pragma_index_info(?) ORDER BY seqno",
-            &name,
-        )
-        .await
-        .iter()
-        .map(|column| text(column, 0).unwrap_or_default())
-        .collect();
-        record_index(
-            &mut shape,
-            &name,
-            text(&row, 1).as_deref() == Some("1"),
-            origin == "pk",
-            origin == "u",
-            columns,
-        );
-    }
-    shape
-}
-
-fn record_index(
-    shape: &mut Shape,
-    name: &str,
-    unique: bool,
-    primary: bool,
-    constraint: bool,
-    columns: Vec<String>,
-) {
-    if primary {
-        if shape.primary_key.is_empty() {
-            shape.primary_key = columns;
-        }
-        return;
-    }
-    if unique {
-        shape.unique.insert(columns.clone());
-    }
-    if !constraint {
-        shape
-            .named_indexes
-            .insert(name.to_owned(), (unique, columns));
-    }
-}
-
 /// Every Forge migration set (the test runs with every table feature).
 fn every_forge_set() -> aster_forge_db_migration::ForgeMigrations {
     aster_forge_db_migration::ForgeMigrations::new()
         .extend(aster_forge_db_migration::runtime_lease_migrations())
         .extend(aster_forge_db_migration::scheduled_task_migrations())
         .extend(aster_forge_db_migration::mail_outbox_migrations())
-        .extend(aster_forge_db_migration::audit_log_migrations())
         .extend(aster_forge_db_migration::system_config_migrations())
 }
 
@@ -452,51 +109,7 @@ async fn schema_equals_entities(migrated: &DatabaseConnection, expected: &Databa
     )
     .await
     .expect("Forge migrations");
-    let backend = expected.get_database_backend();
-    for (table, create) in entity_tables(backend) {
-        expected.execute(&create).await.expect("entity table");
-        for (name, unique, columns) in declared_indexes(table) {
-            let mut index = Index::create();
-            index.name(name).table(Alias::new(table));
-            for column in &columns {
-                index.col(Alias::new(*column));
-            }
-            if unique {
-                index.unique();
-            }
-            expected.execute(&index).await.expect("declared index");
-        }
-    }
-    for (table, _) in entity_tables(backend) {
-        let actual = introspect(migrated, table).await;
-        let mut wanted = introspect(expected, table).await;
-        assert!(!actual.columns.is_empty(), "{table} was migrated");
-        // The entity declares a unique key as a column constraint; the migration as a named
-        // unique index. The unique column sets are compared either way; the names come from the
-        // declared set.
-        wanted.named_indexes = declared_indexes(table)
-            .into_iter()
-            .map(|(name, unique, columns)| {
-                (
-                    name.to_owned(),
-                    (unique, columns.into_iter().map(str::to_owned).collect()),
-                )
-            })
-            .collect();
-        assert_eq!(
-            actual.columns, wanted.columns,
-            "{table} columns ({backend:?})"
-        );
-        assert_eq!(
-            actual.primary_key, wanted.primary_key,
-            "{table} primary key"
-        );
-        assert_eq!(actual.unique, wanted.unique, "{table} unique keys");
-        assert_eq!(
-            actual.named_indexes, wanted.named_indexes,
-            "{table} indexes ({backend:?})"
-        );
-    }
+    assert_schema_equals_entities(migrated, expected, entity_tables()).await;
 }
 
 fn at_micros(seconds: i64, micros: u32) -> DateTime<Utc> {
@@ -520,7 +133,6 @@ async fn facade_round_trip(db: &DatabaseConnection) {
     round_trip_runtime_leases(db).await;
     round_trip_scheduled_tasks(db).await;
     round_trip_mail_outbox(db).await;
-    round_trip_audit_logs(db).await;
     round_trip_system_config(db).await;
 }
 
@@ -632,33 +244,6 @@ async fn round_trip_mail_outbox(db: &DatabaseConnection) {
     assert_eq!(read.to_address.len(), 255);
 }
 
-async fn round_trip_audit_logs(db: &DatabaseConnection) {
-    use aster_forge_db::audit_log;
-
-    // Audit logs: every optional field, maximum lengths, extreme ids.
-    let audit = AuditLogDbStore::new(db.clone())
-        .create(AuditLogCreate {
-            user_id: i64::MAX,
-            action: long("action.", 64),
-            entity_type: long("entity", 64),
-            entity_id: Some(i64::MIN),
-            entity_name: Some(long("Entity ", 255)),
-            details: Some(format!("{{\"d\":\"{}\"}}", long("d", 10_000))),
-            ip_address: Some(long("2001:db8::", 128)),
-            user_agent: Some(long("Agent/", 512)),
-            created_at: at_micros(120, 500_001),
-        })
-        .await
-        .expect("audit");
-    let read = audit_log::Entity::find_by_id(audit.id)
-        .one(db)
-        .await
-        .expect("read audit")
-        .expect("audit row");
-    assert_eq!(read, audit);
-    assert_eq!(read.created_at, at_micros(120, 500_001));
-}
-
 async fn round_trip_system_config(db: &DatabaseConnection) {
     use aster_forge_db::system_config;
 
@@ -689,7 +274,6 @@ const TABLES_WITHOUT_FORGE_STORE: &[&str] = &[
     schema::runtime_leases::TABLE,
     schema::scheduled_tasks::TABLE,
     schema::mail_outbox::TABLE,
-    schema::audit_logs::TABLE,
     schema::system_config::TABLE,
 ];
 

@@ -80,7 +80,7 @@ aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", packa
 aster_forge_middleware = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_middleware", features = ["metrics"] }
 aster_forge_observability = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_observability" }
 aster_forge_api = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_api" }
-aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_audit", features = ["db-writer", "mail-outbox-dependency"] }
+aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_audit", features = ["store"] }
 aster_forge_cache = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_cache", features = ["memory", "runtime-component"] }
 aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_config" }
 aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_db", features = ["all"] }
@@ -115,10 +115,10 @@ Feature 边界要保持显式。默认 feature 只应该带最小可用内核，
 | `aster_forge_auth` | `aws-lc-rs` | `rust-crypto`, `password` | JWT 后端二选一；`password` 独立可选，启动时显式初始化进程 provider。 |
 | `aster_forge_middleware` | `actix` | `metrics`、`axum` | 共享 HTTP middleware；框架适配位于显式 `actix` / `axum` 模块。 |
 | `aster_forge_observability` | `actix` | `prometheus`、`axum` | 显式注入的 exposition resource/Router；未编译 Prometheus 时无端点 API。 |
-| `aster_forge_audit` | 无 | `db-writer`, `mail-outbox-dependency` | lifecycle 默认不依赖 DB/mail；共享 buffered DB writer 和 `audit_logs -> mail_outbox` shutdown 顺序分别显式启用。 |
+| `aster_forge_audit` | 无 | `store`, `migrations` | lifecycle 默认不依赖 DB；`store` 是 audit log 表的 store 和 buffered writer，`migrations` 是它的迁移集合（给跑迁移的 crate）。`audit_logs -> mail_outbox` 这类 shutdown 顺序由构造函数参数显式传入。 |
 | `aster_forge_cache` | `memory` | `redis`, `runtime-component` | Redis 后端显式启用；runtime health component 单独启用。 |
 | `aster_forge_config` | 无 | `redis-pubsub`, `sea-orm`, `openapi` | 配置 reload 通知后端和数据库转换能力分开启用。 |
-| `aster_forge_db` | 无 | `all`, `audit-log`, `mail-outbox`, `runtime-component`, `runtime-lease`, `scheduled-task`, `system-config` | 连接、transaction、pagination 等基础能力默认可用；共享表/store 按需启用。 |
+| `aster_forge_db` | 无 | `all`, `mail-outbox`, `runtime-component`, `runtime-lease`, `scheduled-task`, `system-config` | 连接、transaction、pagination 等基础能力默认可用；共享表/store 按需启用。 |
 | `aster_forge_db_migration` | 无 | 无 | Migration 并发协调、跨数据库 index/search helper、主键和 UTC/JSON column builder；产品保留 migration list 和历史兼容策略。 |
 | `aster_forge_mail` | 无 | `persistence`, `runtime-component`, `openapi` | sender/template 默认可用；SeaORM outbox model 和 runtime drain component 分开启用。 |
 | `aster_forge_metrics` | `rustls-aws-lc-rs`（仅 OTLP 启用后转发） | `backend-prometheus`, `otlp`, `runtime-health`, `allocator-metrics` | 产品显式创建 provider 并添加 reader；pull/push 可同时开启。 |
@@ -197,10 +197,11 @@ startup 阶段可以用 `aster_forge_runtime::StartupCoordinator` 记录必需/�
 
 ## 数据库和 migration
 
-新项目不要复制 Forge 已经拥有的基础表结构，也不要自己建这些表。Forge 自有表（`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`）的建表、索引和之后的每次变更都由各领域的 Forge 迁移集合交付，条目以 `<领域>/<条目名>` 记录在独立的历史表 `aster_forge_migrations`；产品按需启用表 feature 并显式 extend 用到的领域（`ForgeMigrations::new().extend(aster_forge_db_migration::runtime_lease_migrations())…`），自己的 Migrator 只列产品 migration：
+新项目不要复制 Forge 已经拥有的基础表结构，也不要自己建这些表。Forge 自有表（`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`）的建表、索引和之后的每次变更都由各领域的 Forge 迁移集合交付，条目以 `<领域>/<条目名>` 记录在独立的历史表 `aster_forge_migrations`；产品按需启用表 feature 并显式 extend 用到的领域（`ForgeMigrations::new().extend(aster_forge_db_migration::runtime_lease_migrations()).extend(aster_forge_audit::migrations())…`；已经搬到领域 crate 的表由那个 crate 的 `migrations` feature 提供），自己的 Migrator 只列产品 migration：
 
 ```toml
-aster_forge_db_migration = { workspace = true, features = ["scheduled-task", "system-config", "mail-outbox", "audit-log"] }
+aster_forge_audit = { workspace = true, features = ["migrations"] }
+aster_forge_db_migration = { workspace = true, features = ["scheduled-task", "system-config", "mail-outbox"] }
 ```
 
 ```rust
@@ -226,12 +227,12 @@ impl MigratorTrait for Migrator {
 - presentation。
 - 哪些 action 需要记录、哪些 action 归入业务统计。
 
-写入、批量写入、cursor query、count、distinct user count、delete 用 Forge：
+写入、批量写入、cursor query、count、distinct user count、delete 用 Forge 的 `AuditLogStore`（启动时用 `AuditLogStore::connect(&ready)` 构造一次）；要和产品数据同一事务提交时用 `create_in(txn, ..)`：
 
 ```rust
-aster_forge_db::create_audit_log_row(
-    state.writer_db(),
-    aster_forge_db::AuditLogCreate {
+state.audit_store.create_in(
+    txn,
+    aster_forge_audit::AuditLogCreate {
         user_id: ctx.user_id,
         action: action.as_str().to_string(),
         entity_type: entity_type.as_str().to_string(),
@@ -246,7 +247,7 @@ aster_forge_db::create_audit_log_row(
 .await?;
 ```
 
-如果产品需要 typed `AuditAction` 给 API schema 使用，可以保留一个查询边界，把 `aster_forge_db::audit_log::Model.action: String` 转回产品 enum。不要再复制 SeaORM cursor 条件。
+如果产品需要 typed `AuditAction` 给 API schema 使用，可以保留一个查询边界，把 `aster_forge_audit::AuditLogEntry.action: String` 转回产品 enum。不要再复制 SeaORM cursor 条件。
 
 ## Mail 接入
 

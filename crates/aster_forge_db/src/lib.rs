@@ -17,8 +17,6 @@
     )
 )]
 
-#[cfg(feature = "audit-log")]
-pub mod audit_log;
 #[cfg(feature = "runtime-component")]
 mod component;
 pub mod connection;
@@ -44,14 +42,6 @@ pub mod sort;
 pub mod system_config;
 pub mod transaction;
 
-#[cfg(feature = "audit-log")]
-pub use audit_log::{
-    AuditLogCreate, AuditLogCursorSlice, AuditLogDbStore, AuditLogQuery,
-    count_audit_logs_created_between, count_audit_logs_created_between_with_actions,
-    count_distinct_audit_log_users_created_between_with_actions, create_audit_log_requests,
-    create_audit_log_row, create_audit_log_rows, delete_audit_logs_before,
-    find_audit_logs_with_filters_cursor,
-};
 #[cfg(feature = "runtime-component")]
 pub use component::{
     DATABASE_COMPONENT, DATABASE_CONNECTIONS_SHUTDOWN_PHASE, DATABASE_HEALTH_CHECK,

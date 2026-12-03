@@ -23,8 +23,11 @@ as authoritative for migration coordination and schema helpers.
   `<domain>/<entry>` in the history table `aster_forge_migrations`, then the product Migrator,
   under one lock, then verifies the history under that lock; after the commit and the lock's
   release it verifies every declared table on `db` and returns `ForgeReady`.
-  Products never list Forge entries. Until phases 2–3 move the tables, this crate also holds one
-  set function per current table (`TODO(RFC-0001): moves to <crate>`); new tables go straight to
+  Products never list Forge entries. Domain crates build their sets from `CreateForgeTable`, the
+  frozen `ddl` helpers and `LegacyImport::new`, and run `test_support` (feature `test-support`,
+  dev-dependencies only) for the identifier and schema-equals-entity checks; `aster_forge_audit`
+  is the template. Until phase 3 moves the remaining tables, this crate also holds one set
+  function per table it still has (`TODO(RFC-0001): moves to <crate>`); new tables go straight to
   their owning crate.
 - It owns `legacy`: the frozen pre-prefix builders products' shipped migrations call, and the
   import helpers (`LegacyImport`) products use to adopt the Forge tables. TODO(v1.0.0): delete it
@@ -49,18 +52,18 @@ as authoritative for migration coordination and schema helpers.
 - Each table's entries form its domain's set, in a fixed order; sets run in domain order whatever
   the `extend` order, so sets must not depend on each other (no cross-domain foreign keys or DDL).
   A schema change appends its entry at the end of its set. Entry names are `[a-z][a-z0-9_]*`, at
-  most 126 bytes; a domain extended twice or an entry name used twice is an assembly error. Sequence ranges: `000100`–`000199` the core tables, `000200`–`000299`
-  account verification and external authentication. Columns added to an existing table before
-  any release records it (mail outbox, audit logs) fold into its create entry, with no range. The name constant
-  lives next to the table in `aster_forge_db` (`FORGE_<TABLE>_MIGRATION`), and the table is
-  described once in `aster_forge_db::forge_schema`.
+  most 126 bytes; a domain extended twice or an entry name used twice is an assembly error. The
+  sequence counts from `000001` within each domain (the domain prefix keeps names apart); the sets
+  still held here keep their `0001xx` numbers until they move. Columns added to an existing table
+  before any release records it (mail outbox) fold into its create entry.
 - Migrations are history, entities are current state. Each entry is its own module
-  (`src/forge/m<date>_<seq>_<table>.rs`) carrying its frozen DDL; the shared column helpers
-  (`src/forge/ddl.rs`) are frozen too. Names come only from `aster_forge_db::schema`, never as
-  literals here. A schema change is an entity change in `aster_forge_db` plus a new entry here, in
-  the same PR. `tests/forge_schema.rs` (schema equals entity, facade round trip, on all three
-  backends) fails when the migrated schema and the entities disagree; its allowlist of
-  intentional differences carries a reason per entry. It cannot tell a new entry from an edited
+  (`src/forge/m<date>_<seq>_<table>.rs` here, `src/migrations/` in a domain crate) carrying its
+  frozen DDL; the shared helpers (`ddl`, public for domain crates) are frozen too: a new shape is
+  a new helper. Names here come only from `aster_forge_db::schema`, never as literals. A schema
+  change is an entity change plus a new entry, in the same PR. `test_support::
+  assert_schema_equals_entities` (used by `tests/forge_schema.rs` here and by each domain crate,
+  on all three backends) fails when the migrated schema and the entities disagree; its
+  normalizations carry a reason each. It cannot tell a new entry from an edited
   shipped one: shipped entries never change, by review, until a schema snapshot gate (#169).
 - The dependency direction is strictly migration → db: this crate's features enable the matching
   `aster_forge_db` features, never the reverse. Map store errors to entry names here if needed.
@@ -82,7 +85,8 @@ as authoritative for migration coordination and schema helpers.
   history, and product migrations may depend on Forge tables only through Forge facades and the
   import helpers.
 - `legacy` is frozen: never change a builder, name or constant there (a test pins the SQL byte
-  for byte). Imports check before they change anything, copy server-side in one transaction,
+  for byte). A table's legacy shapes move with the table to its domain crate, unchanged
+  (`aster_forge_audit::legacy`). Imports check before they change anything, copy server-side in one transaction,
   verify counts before committing, drop the legacy table last, and are idempotent.
 - The store that needs a Forge schema verifies it once per store and fails with a typed error
   naming the Forge migration; it never degrades to another schema.
@@ -95,7 +99,7 @@ as authoritative for migration coordination and schema helpers.
 
 ```bash
 cargo test -p aster_forge_db_migration
-cargo test -p aster_forge_db_migration --all-features --test forge_tables --test forge_migrations   # MySQL in CI
+cargo test -p aster_forge_db_migration --all-features --test forge_tables --test forge_migrations --test forge_schema   # MySQL in CI
 cargo clippy -p aster_forge_db_migration --all-targets --all-features -- -D warnings
 ```
 

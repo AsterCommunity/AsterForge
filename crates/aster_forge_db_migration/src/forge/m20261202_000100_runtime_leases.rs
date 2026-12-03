@@ -4,17 +4,13 @@ use aster_forge_db::schema::runtime_leases as names;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
-use super::ForgeTableEntry;
+use super::CreateForgeTable;
 use super::ddl::{binary_key, timestamp};
 
 pub(super) const NAME: &str = "m20261202_000100_runtime_leases";
 
-pub(super) const ENTRY: ForgeTableEntry = ForgeTableEntry {
-    name: NAME,
-    table: names::TABLE,
-    create,
-    indexes: Vec::new,
-};
+pub(super) const ENTRY: CreateForgeTable =
+    CreateForgeTable::new(NAME, names::TABLE, create, Vec::new);
 
 fn create(backend: DatabaseBackend) -> TableCreateStatement {
     Table::create()

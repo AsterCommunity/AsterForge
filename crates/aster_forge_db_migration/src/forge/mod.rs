@@ -10,8 +10,10 @@
 //! on the pool (not protected by the lock), and only then returns the `ForgeReady` the stores are
 //! built from. Product
 //! migrations may rely on the Forge tables existing (through Forge's facades and the
-//! [`crate::legacy`] import helpers only, never by writing to them directly). Until RFC 0001 moves
-//! the tables, this crate provides one set per current table (`runtime_lease_migrations`, …).
+//! [`crate::legacy`] import helpers only, never by writing to them directly). Each domain crate
+//! defines its own set (`aster_forge_audit::migrations()`, RFC 0001); until RFC 0001 phase 3 moves
+//! the remaining tables, this crate still provides one set per table it holds
+//! (`runtime_lease_migrations`, …).
 //!
 //! The Forge history is classified before anything runs (see [`inspect_forge_history`]):
 //!
@@ -31,9 +33,10 @@
 //! - Entry names are `m<date>_<seq>_<table>`, recorded as `<domain>/<entry>`, and are persistent
 //!   once released: a later schema change
 //!   of a table appends a new entry to that table's group; entries are never renamed, removed or
-//!   reordered. Sequence ranges: `000100`-`000199` the core tables below, `000200`-`000299`
-//!   account verification and external authentication. Columns added to an existing table
-//!   before a release records it fold into its create entry.
+//!   reordered. The sequence counts per domain, from `000001` (the domain prefix keeps names of
+//!   different domains apart); the sets still held here keep their `0001xx` numbers until they
+//!   move. Columns added to an existing table before a release records it fold into its create
+//!   entry.
 //! - Entries are expand-only, written to be safe for rolling deploys: new tables, nullable
 //!   columns or columns with a default, and indexes. Rolling deploys are a *guarantee* only from
 //!   Forge 1.0 on, and for a product only from its first stable release; before that a release may
@@ -60,14 +63,12 @@ use sea_orm_migration::sea_orm::{
 
 use crate::coordination::{MigrationLockOptions, with_migration_lock};
 
-mod ddl;
+pub mod ddl;
 mod m20261202_000100_runtime_leases;
 #[cfg(feature = "scheduled-task")]
 mod m20261202_000101_scheduled_tasks;
 #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
 mod m20261202_000102_mail_outbox;
-#[cfg(feature = "audit-log")]
-mod m20261202_000103_audit_logs;
 #[cfg(feature = "system-config")]
 mod m20261202_000104_system_config;
 
@@ -87,8 +88,8 @@ pub const FORGE_ENTRY_NAME_MAX_LEN: usize = 126;
 ///
 /// ```ignore
 /// pub fn migrations() -> ForgeMigrationSet {
-///     ForgeMigrationSet::new(DOMAIN, vec![TableSpec::of::<entity::Entity>()])
-///         .entry(m20261204_000001_audit_logs::Migration)
+///     ForgeMigrationSet::new(DOMAIN, AuditLogStore::tables())
+///         .entry(m20261204_000001_audit_logs::ENTRY)
 /// }
 /// ```
 pub struct ForgeMigrationSet {
@@ -129,7 +130,7 @@ impl ForgeMigrationSet {
 /// ```ignore
 /// let forge = ForgeMigrations::new()
 ///     .extend(aster_forge_db_migration::runtime_lease_migrations())
-///     .extend(aster_forge_db_migration::audit_log_migrations());
+///     .extend(aster_forge_audit::migrations());
 /// let ready = run_product_migrations::<Migrator>(&db, forge, &options).await?;
 /// ```
 ///
@@ -579,15 +580,13 @@ where
 /// Every table entry of this build (one group per table, behind its feature), for the
 /// identifier checks.
 #[cfg(test)]
-pub(crate) fn forge_tables() -> Vec<ForgeTableEntry> {
+pub(crate) fn forge_tables() -> Vec<CreateForgeTable> {
     vec![
         m20261202_000100_runtime_leases::ENTRY,
         #[cfg(feature = "scheduled-task")]
         m20261202_000101_scheduled_tasks::ENTRY,
         #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
         m20261202_000102_mail_outbox::ENTRY,
-        #[cfg(feature = "audit-log")]
-        m20261202_000103_audit_logs::ENTRY,
         #[cfg(feature = "system-config")]
         m20261202_000104_system_config::ENTRY,
     ]
@@ -601,7 +600,7 @@ pub fn runtime_lease_migrations() -> ForgeMigrationSet {
         aster_forge_db::schema::runtime_leases::DOMAIN,
         vec![TableSpec::of::<aster_forge_db::runtime_lease::Entity>()],
     )
-    .entry(CreateForgeTable(m20261202_000100_runtime_leases::ENTRY))
+    .entry(m20261202_000100_runtime_leases::ENTRY)
 }
 
 /// The Forge migration set of `aster_forge_scheduled_tasks`.
@@ -613,7 +612,7 @@ pub fn scheduled_task_migrations() -> ForgeMigrationSet {
         aster_forge_db::schema::scheduled_tasks::DOMAIN,
         vec![TableSpec::of::<aster_forge_db::scheduled_task::Entity>()],
     )
-    .entry(CreateForgeTable(m20261202_000101_scheduled_tasks::ENTRY))
+    .entry(m20261202_000101_scheduled_tasks::ENTRY)
 }
 
 /// The Forge migration set of `aster_forge_mail_outbox`.
@@ -625,19 +624,7 @@ pub fn mail_outbox_migrations() -> ForgeMigrationSet {
         aster_forge_db::schema::mail_outbox::DOMAIN,
         vec![TableSpec::of::<aster_forge_db::mail_outbox::Entity>()],
     )
-    .entry(CreateForgeTable(m20261202_000102_mail_outbox::ENTRY))
-}
-
-/// The Forge migration set of `aster_forge_audit_logs`.
-/// TODO(RFC-0001): moves to `aster_forge_audit`.
-#[cfg(feature = "audit-log")]
-#[must_use]
-pub fn audit_log_migrations() -> ForgeMigrationSet {
-    ForgeMigrationSet::new(
-        aster_forge_db::schema::audit_logs::DOMAIN,
-        vec![TableSpec::of::<aster_forge_db::audit_log::Entity>()],
-    )
-    .entry(CreateForgeTable(m20261202_000103_audit_logs::ENTRY))
+    .entry(m20261202_000102_mail_outbox::ENTRY)
 }
 
 /// The Forge migration set of `aster_forge_system_config`.
@@ -649,29 +636,69 @@ pub fn system_config_migrations() -> ForgeMigrationSet {
         aster_forge_db::schema::system_config::DOMAIN,
         vec![TableSpec::of::<aster_forge_db::system_config::Entity>()],
     )
-    .entry(CreateForgeTable(m20261202_000104_system_config::ENTRY))
+    .entry(m20261202_000104_system_config::ENTRY)
 }
 
-/// A Forge entry that creates one table: its frozen DDL, kept in the entry's own module, with the
-/// names from `aster_forge_db::schema`.
+/// A Forge entry that creates one table and its named indexes, idempotently at each step, from
+/// the frozen DDL in the entry's own module. A domain crate keeps one constant per entry and adds
+/// it to its set with [`ForgeMigrationSet::entry`]:
+///
+/// ```ignore
+/// pub(super) const ENTRY: CreateForgeTable =
+///     CreateForgeTable::new("m20261204_000001_audit_logs", names::TABLE, create, indexes);
+/// ```
+///
+/// `create` must be `IF NOT EXISTS`; `indexes` returns each index with its name, and an index is
+/// created only when no index of that name exists (`MySQL` has no `CREATE INDEX IF NOT EXISTS`),
+/// so a rerun after an interrupted first run completes the entry.
 #[derive(Clone, Copy)]
-pub(crate) struct ForgeTableEntry {
-    /// The entry's persistent name.
-    pub(crate) name: &'static str,
-    /// The table it creates.
-    pub(crate) table: &'static str,
-    /// The table's create statement (`IF NOT EXISTS`).
-    pub(crate) create: fn(sea_orm_migration::sea_orm::DatabaseBackend) -> TableCreateStatement,
-    /// The table's indexes, each with its name.
-    pub(crate) indexes: fn() -> Vec<(&'static str, IndexCreateStatement)>,
+pub struct CreateForgeTable {
+    name: &'static str,
+    table: &'static str,
+    create: fn(DatabaseBackend) -> TableCreateStatement,
+    indexes: fn() -> Vec<(&'static str, IndexCreateStatement)>,
 }
 
-/// The migration of one [`ForgeTableEntry`].
-struct CreateForgeTable(ForgeTableEntry);
+impl CreateForgeTable {
+    /// The entry `name` (persistent once released), creating `table` with `create` and then the
+    /// named `indexes`.
+    #[must_use]
+    pub const fn new(
+        name: &'static str,
+        table: &'static str,
+        create: fn(DatabaseBackend) -> TableCreateStatement,
+        indexes: fn() -> Vec<(&'static str, IndexCreateStatement)>,
+    ) -> Self {
+        Self {
+            name,
+            table,
+            create,
+            indexes,
+        }
+    }
+
+    /// The table the entry creates.
+    #[must_use]
+    pub const fn table(&self) -> &'static str {
+        self.table
+    }
+
+    /// The table's create statement for `backend`.
+    #[must_use]
+    pub fn create_statement(&self, backend: DatabaseBackend) -> TableCreateStatement {
+        (self.create)(backend)
+    }
+
+    /// The table's indexes, each with its name.
+    #[must_use]
+    pub fn index_statements(&self) -> Vec<(&'static str, IndexCreateStatement)> {
+        (self.indexes)()
+    }
+}
 
 impl MigrationName for CreateForgeTable {
     fn name(&self) -> &str {
-        self.0.name
+        self.name
     }
 }
 
@@ -679,12 +706,12 @@ impl MigrationName for CreateForgeTable {
 impl MigrationTrait for CreateForgeTable {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         manager
-            .create_table((self.0.create)(manager.get_database_backend()))
+            .create_table(self.create_statement(manager.get_database_backend()))
             .await?;
         // `MySQL` has no `CREATE INDEX IF NOT EXISTS`: check each index by name, so a rerun after
         // an interrupted first run completes it.
-        for (name, index) in (self.0.indexes)() {
-            if !manager.has_index(self.0.table, name).await? {
+        for (name, index) in self.index_statements() {
+            if !manager.has_index(self.table, name).await? {
                 manager.create_index(index).await?;
             }
         }
@@ -695,7 +722,7 @@ impl MigrationTrait for CreateForgeTable {
         manager
             .drop_table(
                 Table::drop()
-                    .table(Alias::new(self.0.table))
+                    .table(Alias::new(self.table))
                     .if_exists()
                     .to_owned(),
             )
@@ -714,9 +741,7 @@ pub(crate) fn statement(
 
 #[cfg(test)]
 mod tests {
-    use sea_orm_migration::sea_orm::sea_query::{
-        MysqlQueryBuilder, PostgresQueryBuilder, SqliteQueryBuilder,
-    };
+    use sea_orm_migration::sea_orm::sea_query::{MysqlQueryBuilder, PostgresQueryBuilder};
 
     use super::*;
 
@@ -725,8 +750,6 @@ mod tests {
         let forge = ForgeMigrations::new();
         #[cfg(feature = "system-config")]
         let forge = forge.extend(system_config_migrations());
-        #[cfg(feature = "audit-log")]
-        let forge = forge.extend(audit_log_migrations());
         #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
         let forge = forge.extend(mail_outbox_migrations());
         #[cfg(feature = "scheduled-task")]
@@ -749,9 +772,6 @@ mod tests {
     #[test]
     fn entry_names_and_order_are_a_stable_contract() {
         let mut expected = Vec::new();
-        if cfg!(feature = "audit-log") {
-            expected.push("com.astercosm.forge.audit/m20261202_000103_audit_logs");
-        }
         if cfg!(feature = "system-config") {
             expected.push("com.astercosm.forge.config/m20261202_000104_system_config");
         }
@@ -805,11 +825,6 @@ mod tests {
         assert_eq!(
             mail_outbox_migrations().domain(),
             &aster_forge_db::schema::mail_outbox::DOMAIN
-        );
-        #[cfg(feature = "audit-log")]
-        assert_eq!(
-            audit_log_migrations().domain(),
-            &aster_forge_db::schema::audit_logs::DOMAIN
         );
         #[cfg(feature = "system-config")]
         assert_eq!(
@@ -938,7 +953,8 @@ mod tests {
     /// `NOT NULL` and `PRIMARY KEY` (anywhere else it is a syntax error).
     #[test]
     fn mysql_binary_keys_are_valid_column_definitions() {
-        let leases = (m20261202_000100_runtime_leases::ENTRY.create)(DatabaseBackend::MySql)
+        let leases = m20261202_000100_runtime_leases::ENTRY
+            .create_statement(DatabaseBackend::MySql)
             .to_string(MysqlQueryBuilder);
         assert!(
             leases.contains(
@@ -947,7 +963,8 @@ mod tests {
             ),
             "{leases}"
         );
-        let postgres = (m20261202_000100_runtime_leases::ENTRY.create)(DatabaseBackend::Postgres)
+        let postgres = m20261202_000100_runtime_leases::ENTRY
+            .create_statement(DatabaseBackend::Postgres)
             .to_string(PostgresQueryBuilder);
         assert!(
             postgres.contains("\"lease_id\" varchar(191) NOT NULL PRIMARY KEY"),
@@ -955,65 +972,14 @@ mod tests {
         );
     }
 
-    /// Quoted identifiers of a rendered statement.
-    fn identifiers(sql: &str) -> Vec<String> {
-        let mut found = Vec::new();
-        for quote in ['"', '`'] {
-            let mut parts = sql.split(quote);
-            parts.next();
-            while let (Some(identifier), Some(_)) = (parts.next(), parts.next()) {
-                found.push(identifier.to_owned());
-            }
-        }
-        found
-    }
-
-    /// Every identifier Forge creates fits `PostgreSQL`'s 63-byte limit (and so `MySQL`'s 64):
-    /// table, column and index names on every backend, and the names `PostgreSQL` derives itself
-    /// (`<table>_pkey`, and `<table>_<column>_seq` for an auto-increment key). Names are chosen
-    /// to fit; nothing may rely on truncation.
+    /// Every identifier the tables held here create fits `PostgreSQL`'s 63-byte limit, with the
+    /// Forge prefixes (see [`crate::test_support::assert_forge_identifiers`]).
     #[test]
     fn every_forge_identifier_fits_the_postgres_limit() {
-        const LIMIT: usize = 63;
-        let mut checked = 0;
-        for schema in forge_tables() {
-            let mut names = vec![
-                FORGE_MIGRATION_TABLE.to_owned(),
-                format!("{FORGE_MIGRATION_TABLE}_pkey"),
-                format!("{}_pkey", schema.table),
-                format!("{}_id_seq", schema.table),
-            ];
-            for backend in [
-                DatabaseBackend::Postgres,
-                DatabaseBackend::MySql,
-                DatabaseBackend::Sqlite,
-            ] {
-                let create = (schema.create)(backend);
-                names.extend(identifiers(&create.to_string(PostgresQueryBuilder)));
-                names.extend(identifiers(&create.to_string(MysqlQueryBuilder)));
-                names.extend(identifiers(&create.to_string(SqliteQueryBuilder)));
-            }
-            for (name, index) in (schema.indexes)() {
-                names.push(name.to_owned());
-                names.extend(identifiers(&index.to_string(PostgresQueryBuilder)));
-                names.extend(identifiers(&index.to_string(MysqlQueryBuilder)));
-            }
-            assert!(
-                schema.table.starts_with("aster_forge_"),
-                "{} has the Forge prefix",
-                schema.table
-            );
-            for (name, _) in (schema.indexes)() {
-                assert!(
-                    name.starts_with("idx_aster_forge_"),
-                    "{name} has the Forge prefix"
-                );
-            }
-            for name in names {
-                assert!(name.len() <= LIMIT, "{name} is {} bytes", name.len());
-                checked += 1;
-            }
+        let tables = forge_tables();
+        assert!(!tables.is_empty());
+        for table in &tables {
+            crate::test_support::assert_forge_identifiers(table);
         }
-        assert!(checked > 0);
     }
 }

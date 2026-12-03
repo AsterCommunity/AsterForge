@@ -16,14 +16,23 @@ pub fn database_component(
     aster_forge_db::database_component_after(db_handles, DATABASE_SHUTDOWN_DEPENDENCIES)
 }
 
-/// Connects the writer, runs the migrations on it, then attaches the reader.
+/// The database handles and the Forge stores built from the verified migrations.
+pub struct PreparedDatabase {
+    /// Database reader/writer handles.
+    pub handles: aster_forge_db::DbHandles,
+    /// The audit log store, over the verified writer connection.
+    pub audit: aster_forge_audit::AuditLogStore,
+}
+
+/// Connects the writer, runs the migrations on it, builds the Forge stores from the verified
+/// result, then attaches the reader.
 ///
 /// DB metrics are recorded when the shared recorder has a provider (the `metrics` feature with
 /// Prometheus enabled); otherwise the handles record none.
 pub async fn prepare_database_handles(
     database: &crate::config::DatabaseConfig,
     metrics: aster_forge_metrics::SharedMetricsRecorder,
-) -> Result<aster_forge_db::DbHandles> {
+) -> Result<PreparedDatabase> {
     let config = aster_forge_db::DatabaseConfig {
         url: database.url.clone(),
         pool_size: database.pool_size,
@@ -37,12 +46,16 @@ pub async fn prepare_database_handles(
     }
     let mut db_handles = open.open().await?;
 
-    // TODO(RFC-0001): build the Forge stores from the returned `ForgeReady` once they are
-    // `ForgeStore`s.
-    {{crate_name}}_migration::run(db_handles.writer())
+    let ready = {{crate_name}}_migration::run(db_handles.writer())
         .await
+        .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
+    // TODO(RFC-0001 phase 3): build the other Forge stores here once they are `ForgeStore`s.
+    let audit = <aster_forge_audit::AuditLogStore as aster_forge_db::ForgeStore>::connect(&ready)
         .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
 
     db_handles.attach_reader().await?;
-    Ok(db_handles)
+    Ok(PreparedDatabase {
+        handles: db_handles,
+        audit,
+    })
 }

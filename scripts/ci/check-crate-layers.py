@@ -39,7 +39,6 @@ EXCEPTIONS = {
     ),
     ("aster_forge_db", "aster_forge_tasks"): "TODO(RFC-0001 phase 3): the scheduled task table moves to tasks",
     ("aster_forge_db", "aster_forge_mail"): "TODO(RFC-0001 phase 3): the mail outbox table moves to mail",
-    ("aster_forge_audit", "aster_forge_mail"): "TODO(RFC-0001 phase 2): products pass the shutdown order explicitly",
 }
 
 

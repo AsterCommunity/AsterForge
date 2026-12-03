@@ -151,67 +151,6 @@ pub mod mail_outbox {
     ];
 }
 
-/// `aster_forge_audit_logs`.
-#[cfg(feature = "audit-log")]
-pub mod audit_logs {
-    /// The domain that owns this table: the name of its migration set and the prefix of its
-    /// migration entries. TODO(RFC-0001): moves to `aster_forge_audit` with the table.
-    pub const DOMAIN: aster_forge_utils::reverse_dns::ReverseDns =
-        aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.audit");
-    /// Audit log table name.
-    pub const TABLE: &str = "aster_forge_audit_logs";
-    /// Stable row id column.
-    pub const ID: &str = "id";
-    /// Actor user id column. System events use `0`.
-    pub const USER_ID: &str = "user_id";
-    /// Stable action wire value column.
-    pub const ACTION: &str = "action";
-    /// Target entity type column.
-    pub const ENTITY_TYPE: &str = "entity_type";
-    /// Optional target entity id column.
-    pub const ENTITY_ID: &str = "entity_id";
-    /// Optional target entity display name column.
-    pub const ENTITY_NAME: &str = "entity_name";
-    /// Optional product-owned JSON detail column.
-    pub const DETAILS: &str = "details";
-    /// Optional client IP column.
-    pub const IP_ADDRESS: &str = "ip_address";
-    /// Optional user-agent column.
-    pub const USER_AGENT: &str = "user_agent";
-    /// Row creation timestamp column.
-    pub const CREATED_AT: &str = "created_at";
-    /// Index name for created-at scans.
-    pub const CREATED_AT_INDEX: &str = "idx_aster_forge_audit_logs_created_at";
-    /// Index name for action filtering.
-    pub const ACTION_INDEX: &str = "idx_aster_forge_audit_logs_action";
-    /// Index name for user filtering.
-    pub const USER_ID_INDEX: &str = "idx_aster_forge_audit_logs_user_id";
-    /// Index name for action/time/user activity aggregation.
-    pub const ACTION_CREATED_USER_INDEX: &str = "idx_aster_forge_audit_logs_action_created_user";
-    /// Index name for cursor scans by created-at/id.
-    pub const CREATED_ID_INDEX: &str = "idx_aster_forge_audit_logs_created_id";
-    /// Index name for user cursor scans.
-    pub const USER_CREATED_ID_INDEX: &str = "idx_aster_forge_audit_logs_user_created_id";
-    /// Index name for action cursor scans.
-    pub const ACTION_CREATED_ID_INDEX: &str = "idx_aster_forge_audit_logs_action_created_id";
-    /// Index name for entity-type cursor scans.
-    pub const ENTITY_TYPE_CREATED_ID_INDEX: &str =
-        "idx_aster_forge_audit_logs_entity_type_created_id";
-    /// Every column, in table order.
-    pub const COLUMNS: &[&str] = &[
-        ID,
-        USER_ID,
-        ACTION,
-        ENTITY_TYPE,
-        ENTITY_ID,
-        ENTITY_NAME,
-        DETAILS,
-        IP_ADDRESS,
-        USER_AGENT,
-        CREATED_AT,
-    ];
-}
-
 /// `aster_forge_system_config`.
 #[cfg(feature = "system-config")]
 pub mod system_config {
@@ -435,8 +374,8 @@ impl<S> Verified<S> {
 /// use `Config = ()` and the short [`Self::connect`].
 ///
 /// ```ignore
-/// impl ForgeStore for AuditLogDbStore {
-///     const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.audit");
+/// impl ForgeStore for AuditLogStore {
+///     const DOMAIN: ReverseDns = DOMAIN;
 ///     type Config = ();
 ///     fn tables() -> Vec<TableSpec> {
 ///         vec![TableSpec::of::<entity::Entity>()]
@@ -446,7 +385,7 @@ impl<S> Verified<S> {
 ///     }
 /// }
 ///
-/// let audit = AuditLogDbStore::connect(&ready)?;
+/// let audit = AuditLogStore::connect(&ready)?;
 /// let tokens = VerificationTokenStore::connect_with(&ready, code_hash_key)?;
 /// ```
 ///
@@ -720,11 +659,11 @@ pub async fn verify(
 /// ```ignore
 /// let ready = SchemaPreflight::new(&db)
 ///     .require::<MailOutboxDbStore>()
-///     .require::<AuditLogDbStore>()
+///     .require::<AuditLogStore>()
 ///     .run()
 ///     .await?;
 /// let mail = MailOutboxDbStore::connect(&ready)?;
-/// let audit = AuditLogDbStore::connect(&ready)?;
+/// let audit = AuditLogStore::connect(&ready)?;
 /// ```
 #[must_use = "the check runs in `run`"]
 pub struct SchemaPreflight<'db> {
@@ -911,7 +850,6 @@ async fn table_kind<C: sea_orm::ConnectionTrait>(
 #[cfg(all(
     test,
     any(
-        feature = "audit-log",
         feature = "mail-outbox",
         feature = "mail-outbox-native-tls",
         feature = "scheduled-task",
@@ -949,7 +887,6 @@ pub(crate) async fn create_test_table<E>(
 #[cfg(all(
     test,
     any(
-        feature = "audit-log",
         feature = "mail-outbox",
         feature = "mail-outbox-native-tls",
         feature = "runtime-lease",

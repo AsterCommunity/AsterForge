@@ -1,10 +1,11 @@
 //! Legacy (pre-`aster_forge_`) Forge table shapes and the helpers that move products off them.
 //!
 //! **Frozen.** Before Forge owned its tables in its own migration sets
-//! ([`crate::ForgeMigrations`]), products created them under unprefixed names (`runtime_leases`, `scheduled_tasks`, `mail_outbox`, `audit_logs`,
-//! `system_config`) in their own migrations, with builders Forge exported. This module keeps
-//! those builders and names byte for byte (a test pins their SQL on every backend) for exactly
-//! two uses:
+//! ([`crate::ForgeMigrations`]), products created them under unprefixed names (`runtime_leases`,
+//! `scheduled_tasks`, `mail_outbox`, `audit_logs`, `system_config`) in their own migrations, with
+//! builders Forge exported. This module keeps those builders and names byte for byte (a test pins
+//! their SQL on every backend) for exactly two uses (a domain crate that owns its table keeps its
+//! legacy shapes and import itself, as `aster_forge_audit::legacy` does for `audit_logs`):
 //!
 //! - products' **already shipped** migrations, which keep producing the legacy tables they always
 //!   produced (only their import path changed, from `aster_forge_db::` to this module); and
@@ -24,28 +25,12 @@
 //! (`AsterDrive` at 0.9.0 or 1.0.0, `AsterYggdrasil` at 0.1.0); after that no shipped migration
 //! refers to the legacy shapes and nothing needs importing.
 
-mod audit_logs;
 mod import;
 mod mail_outbox;
 mod runtime_leases;
 mod scheduled_tasks;
 mod system_config;
 
-pub use audit_logs::{
-    AUDIT_LOG_ACTION_COLUMN, AUDIT_LOG_ACTION_CREATED_ID_INDEX,
-    AUDIT_LOG_ACTION_CREATED_USER_INDEX, AUDIT_LOG_ACTION_INDEX, AUDIT_LOG_CREATED_AT_COLUMN,
-    AUDIT_LOG_CREATED_AT_INDEX, AUDIT_LOG_CREATED_ID_INDEX, AUDIT_LOG_DETAILS_COLUMN,
-    AUDIT_LOG_ENTITY_ID_COLUMN, AUDIT_LOG_ENTITY_NAME_COLUMN, AUDIT_LOG_ENTITY_TYPE_COLUMN,
-    AUDIT_LOG_ENTITY_TYPE_CREATED_ID_INDEX, AUDIT_LOG_ID_COLUMN, AUDIT_LOG_IP_ADDRESS_COLUMN,
-    AUDIT_LOG_USER_AGENT_COLUMN, AUDIT_LOG_USER_CREATED_ID_INDEX, AUDIT_LOG_USER_ID_COLUMN,
-    AUDIT_LOG_USER_ID_INDEX, AUDIT_LOGS_TABLE, create_audit_logs_action_created_id_index,
-    create_audit_logs_action_created_user_index, create_audit_logs_action_index,
-    create_audit_logs_base_indexes, create_audit_logs_created_at_index,
-    create_audit_logs_created_id_index, create_audit_logs_entity_type_created_id_index,
-    create_audit_logs_query_indexes, create_audit_logs_table,
-    create_audit_logs_user_created_id_index, create_audit_logs_user_id_index,
-    drop_audit_logs_table,
-};
 pub use import::{LegacyImport, LegacyImportError, LegacyImportOutcome};
 pub use mail_outbox::{
     MAIL_OUTBOX_ATTEMPT_COUNT_COLUMN, MAIL_OUTBOX_CREATED_AT_COLUMN, MAIL_OUTBOX_DUE_INDEX,

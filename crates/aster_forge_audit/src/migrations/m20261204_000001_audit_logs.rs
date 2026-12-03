@@ -1,20 +1,17 @@
 //! Frozen: creates `aster_forge_audit_logs` and its indexes. A later change is a new entry.
 
-use aster_forge_db::schema::audit_logs as names;
+use aster_forge_db_migration::CreateForgeTable;
+use aster_forge_db_migration::ddl::{index, timestamp};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
-use super::ForgeTableEntry;
-use super::ddl::{index, timestamp};
+use super::names;
 
-pub(super) const NAME: &str = "m20261202_000103_audit_logs";
+/// The entry's persistent name, recorded as `com.astercosm.forge.audit/<NAME>`.
+pub(super) const NAME: &str = "m20261204_000001_audit_logs";
 
-pub(super) const ENTRY: ForgeTableEntry = ForgeTableEntry {
-    name: NAME,
-    table: names::TABLE,
-    create,
-    indexes,
-};
+pub(super) const ENTRY: CreateForgeTable =
+    CreateForgeTable::new(NAME, names::TABLE, create, indexes);
 
 fn create(backend: DatabaseBackend) -> TableCreateStatement {
     Table::create()

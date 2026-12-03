@@ -26,20 +26,24 @@ checks = ["test"]
 
 [package.metadata.docs.rs]
 # Default rustls backend; the `*-native-tls` features are alternative backends.
-features = ["audit-log", "mail-outbox", "scheduled-task", "system-config"]
+# `test-support` is test-only.
+features = ["mail-outbox", "scheduled-task", "system-config"]
 
 [features]
 default = ["rustls"]
 rustls = ["sea-orm-migration/runtime-tokio-rustls", "aster_forge_db/rustls"]
 native-tls = ["sea-orm-migration/runtime-tokio-native-tls", "aster_forge_db/native-tls"]
-# Forge-owned tables beyond `runtime_leases`, one feature per table. Each adds
-# that table's entries to `forge_migrations()`; enable the tables the product
-# uses and keep them enabled once their migrations have run.
-audit-log = ["aster_forge_db/audit-log"]
+# Forge-owned tables this crate still holds beyond `runtime_leases`, one feature
+# per table, each adding that table's migration set. TODO(RFC-0001 phase 3): they
+# move to their domain crates, which own their sets (`aster_forge_audit` already
+# does).
 mail-outbox = ["aster_forge_db/mail-outbox"]
 mail-outbox-native-tls = ["aster_forge_db/mail-outbox-native-tls"]
 scheduled-task = ["aster_forge_db/scheduled-task"]
 system-config = ["aster_forge_db/system-config"]
+# Test support for crates that own Forge tables (`test_support`): the identifier
+# and schema-equals-entity checks. Dev-dependencies only.
+test-support = []
 
 [dependencies]
 # Forge-owned infrastructure tables: names, create builders and the entity the
@@ -66,12 +70,12 @@ path = "tests/forge_migrations.rs"
 [[test]]
 name = "forge_tables"
 path = "tests/forge_tables.rs"
-required-features = ["audit-log", "mail-outbox", "scheduled-task", "system-config"]
+required-features = ["mail-outbox", "scheduled-task", "system-config"]
 
 [[test]]
 name = "forge_schema"
 path = "tests/forge_schema.rs"
-required-features = ["audit-log", "mail-outbox", "scheduled-task", "system-config"]
+required-features = ["mail-outbox", "scheduled-task", "system-config", "test-support"]
 
 [[test]]
 name = "coordination_containers"

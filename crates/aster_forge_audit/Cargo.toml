@@ -19,38 +19,63 @@ same-layer-deps = []
 # CI test sets (RFC 0002). Private audit recovery and the writer lifecycle on each platform.
 [[package.metadata.aster-forge.test]]
 name = "writer-platform"
-features = ["db-writer"]
+features = ["migrations"]
 tests = ["writer"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test"]
 
 [package.metadata.docs.rs]
-# rustls writer only; `database-container-tests` is test-only.
-features = ["db-writer", "mail-outbox-dependency"]
+# No database TLS backend: the product selects it once on `aster_forge_db`.
+# `database-container-tests` is test-only.
+features = ["store", "migrations"]
 
 [features]
 default = []
-db-writer-core = ["dep:aster_forge_db", "dep:sea-orm"]
-db-writer = ["db-writer-core", "dep:serde", "dep:serde_json", "dep:rustix", "dep:uuid", "aster_forge_db/rustls", "sea-orm/runtime-tokio-rustls"]
-db-writer-native-tls = ["db-writer-core", "dep:serde", "dep:serde_json", "dep:rustix", "dep:uuid", "sea-orm/runtime-tokio-native-tls", "aster_forge_db/native-tls"]
-database-container-tests = ["db-writer"]
-mail-outbox-dependency = ["dep:aster_forge_mail", "aster_forge_mail/rustls"]
+# The `aster_forge_audit_logs` table: `AuditLogStore` (a `ForgeStore`) and the
+# buffered `AuditWriter` over it. Runtime-only consumers enable this alone.
+store = ["dep:aster_forge_db", "dep:chrono", "dep:sea-orm", "dep:serde", "dep:serde_json", "dep:rustix", "dep:uuid"]
+# The table's Forge migration set (`migrations()`) and its legacy import, for the
+# component that runs the migrations.
+migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
+# Test-only: PostgreSQL and MySQL container tests.
+database-container-tests = ["migrations"]
 
 [dependencies]
-aster_forge_db = { workspace = true, default-features = false, features = ["audit-log"], optional = true }
-aster_forge_mail = { workspace = true, optional = true }
+# Never a TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
+aster_forge_db = { workspace = true, optional = true }
+aster_forge_db_migration = { workspace = true, optional = true }
 aster_forge_runtime = { workspace = true }
+chrono = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
+sea-orm-migration = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["sync", "time"] }
 uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
-aster_forge_test = { workspace = true, features = ["postgres"] }
-chrono.workspace = true
+# Tests pick the rustls backend, as a product would.
+aster_forge_db = { workspace = true, features = ["rustls"] }
+aster_forge_db_migration = { workspace = true, features = ["rustls", "test-support"] }
+aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
+chrono = { workspace = true, features = ["clock"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[[test]]
+name = "writer"
+path = "tests/writer.rs"
+required-features = ["migrations"]
+
+[[test]]
+name = "audit_table"
+path = "tests/audit_table.rs"
+required-features = ["migrations"]
+
+[[test]]
+name = "legacy_schema"
+path = "tests/legacy_schema.rs"
+required-features = ["migrations"]
 
 [lints]
 workspace = true

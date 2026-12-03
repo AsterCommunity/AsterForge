@@ -26,7 +26,7 @@ use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_produc
 // 领域列表只写一次；extend 的先后不影响结果，同一个领域 extend 两次会报错。
 let forge = ForgeMigrations::new()
     .extend(aster_forge_db_migration::runtime_lease_migrations())
-    .extend(aster_forge_db_migration::audit_log_migrations())
+    .extend(aster_forge_audit::migrations())
     .extend(aster_forge_db_migration::mail_outbox_migrations());
 
 // 迁移和校验一步完成；校验通过才返回 ForgeReady，store 从它构造。
@@ -38,28 +38,49 @@ let ready = run_product_migrations::<Migrator>(
 .await?;
 ```
 
-过渡期（RFC 0001 第 2、3 阶段把表搬到各自领域 crate 之前），每张现有表由本 crate 的一个函数提供迁移集合，挂在原来的表 feature 后面，并标注 `TODO(RFC-0001)`：
+拥有表的领域 crate 自己提供迁移集合：`aster_forge_audit::migrations()`（feature `migrations`，领域 `com.astercosm.forge.audit`）是第一个，也是其余领域照搬的模板。过渡期（RFC 0001 第 3 阶段把剩下的表搬到各自领域 crate 之前），其余每张表由本 crate 的一个函数提供迁移集合，挂在原来的表 feature 后面，并标注 `TODO(RFC-0001)`：
 
 | 函数 | Feature | 领域 | 之后搬到 |
 | --- | --- | --- | --- |
 | `runtime_lease_migrations()` | （默认） | `com.astercosm.forge.runtime` | `aster_forge_runtime` |
 | `scheduled_task_migrations()` | `scheduled-task` | `com.astercosm.forge.tasks` | `aster_forge_tasks` |
 | `mail_outbox_migrations()` | `mail-outbox` / `mail-outbox-native-tls` | `com.astercosm.forge.mail` | `aster_forge_mail` |
-| `audit_log_migrations()` | `audit-log` | `com.astercosm.forge.audit` | `aster_forge_audit` |
 | `system_config_migrations()` | `system-config` | `com.astercosm.forge.config` | `aster_forge_config` |
 
-领域常量暂时定义在 `aster_forge_db::schema::<table>::DOMAIN`。领域 crate 自己的集合写法是 `ForgeMigrationSet::new(DOMAIN, vec![TableSpec::of::<Entity>()]).entry(...)`：条目名只能是 `[a-z][a-z0-9_]*`、最长 126 字节（不含 `/`，所以 `<领域>/<条目名>` 只有一种拆法），同一个集合里不能重名；集合里的表规格就是执行后要校验的表。
+过渡期集合的领域常量暂时定义在 `aster_forge_db::schema::<table>::DOMAIN`。领域 crate 的结构（以 `aster_forge_audit` 为准）：
+
+```text
+src/store/        pub const DOMAIN、store（impl ForgeStore）、crate 私有的 entity   ← feature `store`
+src/migrations/   pub fn migrations()、每个条目一个冻结模块、schema 名字、legacy 导入  ← feature `migrations`（依赖 `store`）
+```
+
+```rust
+pub fn migrations() -> ForgeMigrationSet {
+    ForgeMigrationSet::new(DOMAIN, AuditLogStore::tables())
+        .entry(m20261204_000001_audit_logs::ENTRY)
+}
+
+// m20261204_000001_audit_logs.rs
+pub(super) const ENTRY: CreateForgeTable =
+    CreateForgeTable::new("m20261204_000001_audit_logs", names::TABLE, create, indexes);
+```
+
+- 表规格直接取 store 的 `ForgeStore::tables()`，所以集合声明的表和 store 需要的表不会对不上；这些就是执行后要校验的表。
+- 建表条目用本 crate 的 `CreateForgeTable`（`IF NOT EXISTS` 建表，再按名称检查后建索引）和冻结的 `ddl::{timestamp, binary_key, index}` helper；需要别的 DDL 的条目直接实现 `MigrationTrait`。
+- 条目名只能是 `[a-z][a-z0-9_]*`、最长 126 字节（不含 `/`，所以 `<领域>/<条目名>` 只有一种拆法），同一个集合里不能重名。序号在领域内从 `000001` 起算。
+- 领域 crate 依赖 `aster_forge_db`、`aster_forge_db_migration` 时一律 `default-features = false`，不选 TLS 后端。
+- feature `test-support`（只用于 dev-dependencies）提供每个领域都要跑的检查：`test_support::assert_forge_identifiers(&ENTRY)`（前缀与 63 字节上限）和 `test_support::assert_schema_equals_entities(&migrated, &expected, [EntityTable::of::<Entity>().index(..)])`（schema 等于 entity）。entity 是 crate 私有的，所以后者写成领域 crate 的单元测试，在三个后端上跑。
 
 ### 结构：migration 是历史，entity 是当前状态
 
-- **DDL 只在 migration 条目里**：每个 Forge 条目是 `aster_forge_db_migration` 里的一个模块（`src/forge/m<date>_<seq>_<table>.rs`），自带冻结的 DDL（表、列类型、默认值、索引、约束）。条目发布后永不修改，之后的任何变更都是新条目。共享的列 helper（`src/forge/ddl.rs`）同样冻结。
-- **名称只在 `aster_forge_db::schema`**：表、列、索引名都是 `aster_forge_db::schema::<table>::*` 常量（以及每张表的 `COLUMNS` 列表）。条目引用这些常量，名称漂移会直接编译失败；`aster_forge_db` 不导出任何建表 builder，也不知道 migration 条目名。
-- **entity 是当前状态**：`aster_forge_db` 的 entity、store 和查询描述当前 schema。entity 的列类型、长度和默认值与最新条目一致。
+- **DDL 只在 migration 条目里**：每个 Forge 条目是一个模块（领域 crate 的 `src/migrations/m<date>_<seq>_<table>.rs`，过渡期的表在本 crate 的 `src/forge/`），自带冻结的 DDL（表、列类型、默认值、索引、约束）。条目发布后永不修改，之后的任何变更都是新条目。共享的列 helper（`ddl`）同样冻结。
+- **名称有唯一来源**：领域 crate 的名称常量在它的 `migrations` 模块里（crate 私有），过渡期的表在 `aster_forge_db::schema::<table>::*`。条目引用这些常量，名称漂移会直接编译失败；store 一侧不导出任何建表 builder，也不知道 migration 条目名。
+- **entity 是当前状态**：entity、store 和查询描述当前 schema。entity 的列类型、长度和默认值与最新条目一致。
 - **一次 schema 变更 = entity 变更 + 新条目，同一个 PR**。以下测试保证迁移出的 schema 与 entity 一致（它分不出“新条目”和“改了已发布条目”，已发布条目不变仍靠 review，直到 schema 快照门禁 #169）：
-  - `tests/forge_schema.rs` 在 SQLite、PostgreSQL、MySQL 上用全部迁移集合迁移空库，按列（归一化类型、可空、默认值）、主键、唯一键和具名索引，与“从当前 entity `Schema::create_table_from_entity` 建表 + 声明的索引集”比较。差异只允许出现在带理由的白名单里：MySQL 的 `datetime(6)` 与 `timestamp` 归一为 timestamp；唯一键名不同（entity 用列约束，条目用具名唯一索引）；MySQL 键列的 `utf8mb4_0900_bin` 排序规则。
+  - 领域 crate 的单元测试和本 crate 的 `tests/forge_schema.rs`（过渡期的表）都调用 `test_support::assert_schema_equals_entities`：在 SQLite、PostgreSQL、MySQL 上用迁移集合迁移空库，按列（归一化类型、可空、默认值）、主键、唯一键和具名索引，与“从当前 entity `Schema::create_table_from_entity` 建表 + 声明的索引集”比较。差异只允许出现在带理由的白名单里：MySQL 的 `datetime(6)` 与 `timestamp` 归一为 timestamp；唯一键名不同（entity 用列约束，条目用具名唯一索引）；MySQL 键列的 `utf8mb4_0900_bin` 排序规则。
   - 同一测试经公开 store 每表写一行（微秒时间戳、最大长度、只差大小写的 id），读回逐字段比较。
-  - `aster_forge_db` 里每张表都有一个不需要数据库的单元测试：entity 的表名、列集合与 `schema` 常量完全一致，`cargo test -p aster_forge_db --features <table>` 立即发现漂移。
-- **依赖方向只能是 migration → db**：只用表功能的程序（只发邮件的 worker、只查审计日志的读服务）只依赖 `aster_forge_db`；migration 由拥有 schema 的组件（服务启动、迁移 CLI）运行。`scripts/ci/check-db-runtime-isolation.py` 检查每个表 feature 单独启用时 `aster_forge_db` 能构建，且依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
+  - 每张表都有一个不需要数据库的单元测试：entity 的表名、列集合与名称常量完全一致（领域 crate 里在 `migrations` 模块，过渡期的表在 `aster_forge_db`）。
+- **依赖方向只能是 migration → db**：只用表功能的程序（只发邮件的 worker、只查审计日志的读服务）只依赖 `aster_forge_db`；migration 由拥有 schema 的组件（服务启动、迁移 CLI）运行。`scripts/ci/check-db-runtime-isolation.py` 检查每个表 feature 单独启用时 `aster_forge_db` 能构建、每个领域 crate 只开 `store` 时能构建，且依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`（领域 crate 的树里也没有 TLS 后端）。
 
 ### 产品规则
 
@@ -119,40 +140,40 @@ let ready = run_product_migrations::<Migrator>(
 
 ### 当前列表
 
-每个领域的条目在集合里按添加顺序执行，领域之间按领域名排序（与 extend 顺序无关）。发布后，名称是持久契约：某张表之后的 schema 变更作为新条目追加到该表的组里，条目永不改名、删除或重排。序号区段：`000100`–`000199` 为下表的核心表，`000200`–`000299` 为账号验证与外部认证。发布记录之前给已有表加的列（邮件 outbox、审计日志）并入该表的建表条目，不占区段。
+每个领域的条目在集合里按添加顺序执行，领域之间按领域名排序（与 extend 顺序无关）。发布后，名称是持久契约：某张表之后的 schema 变更作为新条目追加到该表的组里，条目永不改名、删除或重排。序号在领域内从 `000001` 起算（领域前缀已经把不同领域的名字分开）；过渡期留在本 crate 的集合保留 `0001xx` 序号，搬走时再按领域重新编号（#170 之后的条目都还没发布）。发布记录之前给已有表加的列（邮件 outbox）并入该表的建表条目。
 
 | 名称 | Feature | 创建 |
 | --- | --- | --- |
 | `com.astercosm.forge.runtime/m20261202_000100_runtime_leases` | 默认 | `aster_forge_runtime_leases`（含 `generation` fencing 列） |
 | `com.astercosm.forge.tasks/m20261202_000101_scheduled_tasks` | `scheduled-task` | `aster_forge_scheduled_tasks`；`idx_aster_forge_scheduled_tasks_namespace_name`（唯一）、`idx_aster_forge_scheduled_tasks_next_run` |
 | `com.astercosm.forge.mail/m20261202_000102_mail_outbox` | `mail-outbox` | `aster_forge_mail_outbox`；`idx_aster_forge_mail_outbox_due`、`_processing`、`_sent_at` |
-| `com.astercosm.forge.audit/m20261202_000103_audit_logs` | `audit-log` | `aster_forge_audit_logs`；`idx_aster_forge_audit_logs_created_at`、`_action`、`_user_id`、`_action_created_user`、`_created_id`、`_user_created_id`、`_action_created_id`、`_entity_type_created_id` |
+| `com.astercosm.forge.audit/m20261204_000001_audit_logs` | `aster_forge_audit` 的 `migrations` | `aster_forge_audit_logs`；`idx_aster_forge_audit_logs_created_at`、`_action`、`_user_id`、`_action_created_user`、`_created_id`、`_user_created_id`、`_action_created_id`、`_entity_type_created_id` |
 | `com.astercosm.forge.config/m20261202_000104_system_config` | `system-config` | `aster_forge_system_config`；`idx_aster_forge_system_config_key_unique`（唯一） |
 
 条目规则：
 
 - 每条都建出表的最终形状和全部索引，**每一步**都幂等：表用 `IF NOT EXISTS`，索引按名称检查。MySQL 没有事务性 DDL，中途失败后整条从头重跑。`down` 删除表，只给本地开发用。
 - 只做扩张（expand-only），按滚动部署安全的标准编写：只会新增表、nullable 或带默认值的列和索引。删除、改名、收窄类型、无默认值的 `NOT NULL` 走 expand/contract，跨两个版本完成。**滚动部署的支持范围**：Forge 发布 1.0 正式版之后，才保证 Forge 条目可以滚动部署；产品则从它自己的首个正式版开始保证。在此之前，某次发版可能要求所有实例一起升级（采用 `aster_forge_` 表的这次就是），会在 release notes 里写明。
-- 每个后端行为一致。Forge 创建的每个标识符（表、列、索引、约束、PostgreSQL 自动生成的 `<表>_pkey` 和 `<表>_id_seq`）都不超过 PostgreSQL 的 63 字节，也就满足 MySQL 的 64；由单元测试检查，名称按长度选定，不依赖截断。
+- 每个后端行为一致。Forge 创建的每个标识符（表、列、索引、约束、PostgreSQL 自动生成的 `<表>_pkey` 和 `<表>_id_seq`）都不超过 PostgreSQL 的 63 字节，也就满足 MySQL 的 64；由单元测试检查，名称按长度选定，不依赖截断（`test_support::assert_forge_identifiers`）。
 - 每个追加条目的 Forge 发版都会在 CHANGELOG 的 **Migrations** 中写明。Forge 在 1.0 把自己的列表压成一个 baseline，规则与产品相同：更早的历史按 unknown 拒绝。
-- 目前只有 runtime lease store 在第一次操作时检查 schema：它检查自己读写的每一列，缺失时返回按名称（来自 `aster_forge_db::schema`）指出缺失表或列的 `RuntimeLeaseStoreError::SchemaOutdated(SchemaGap)`，从不降级到别的 schema，也不提 migration 条目名。audit、mail、system-config 和 scheduled-task store 还没有这项检查，靠启动时的 `verify_forge_migrations_applied` 保证。
+- 目前只有 runtime lease store 在第一次操作时检查 schema：它检查自己读写的每一列，缺失时返回按名称（来自 `aster_forge_db::schema`）指出缺失表或列的 `RuntimeLeaseStoreError::SchemaOutdated(SchemaGap)`，从不降级到别的 schema，也不提 migration 条目名。audit store 是 `ForgeStore`，由启动时的 `ForgeReady` 证明表和列存在；mail、system-config 和 scheduled-task store 还没有检查，靠启动时的历史和表校验保证。
 
 ### 采用：从旧的无前缀表导入（`legacy`）
 
 采用 `aster_forge_` 表之前，产品在自己的 migration 里用 Forge 导出的 builder 建过无前缀的表（`runtime_leases`、`scheduled_tasks`、`mail_outbox`、`audit_logs`、`system_config`）。这些 migration 已经发布，不能修改行为。
 
-- **冻结的旧 builder**：`aster_forge_db_migration::legacy` 原样保留这些 builder、表名、索引名和列名常量（SQL 在每个后端上逐字节由测试钉住）。它们只有两个用途：产品**已发布**的 migration 继续生成原来的旧表（只把导入路径从 `aster_forge_db::` 改成 `aster_forge_db_migration::legacy::`，SQL 完全相同），以及作为导入 helper 的源形状。新 migration 不得使用。
+- **冻结的旧 builder**：`aster_forge_db_migration::legacy`（`audit_logs` 在拥有它的 `aster_forge_audit::legacy`）原样保留这些 builder、表名、索引名和列名常量（SQL 在每个后端上逐字节由测试钉住）。它们只有两个用途：产品**已发布**的 migration 继续生成原来的旧表（只把导入路径从 `aster_forge_db::` 改成 `aster_forge_db_migration::legacy::`，SQL 完全相同），以及作为导入 helper 的源形状。新 migration 不得使用。
 - **TODO(v1.0.0) 删除**：产品把 migration 历史压成 baseline（AsterDrive 在 0.9.0 或 1.0.0，AsterYggdrasil 在 0.1.0）之后，没有已发布 migration 再引用旧形状，`legacy` 模块随之删除。
 - **导入 migration**：每张旧表一条普通的产品 migration，追加在产品自己的列表末尾（它在 Forge migration 之后运行）：
 
 ```rust
 async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-    aster_forge_db_migration::legacy::LegacyImport::audit_logs().run(manager).await?;
+    aster_forge_audit::legacy::import().run(manager).await?;
     Ok(())
 }
 ```
 
-`LegacyImport::{runtime_leases, scheduled_tasks, mail_outbox, audit_logs, system_config}()` 给出每张表的列映射（`from_table(...)` 可改源表名）。`run(manager)` 的步骤：
+`aster_forge_audit::legacy::import()` 和过渡期的 `LegacyImport::{runtime_leases, scheduled_tasks, mail_outbox, system_config}()` 给出每张表的列映射（`from_table(...)` 可改源表名）。领域 crate 用 `LegacyImport::new(legacy_table, target, columns, key)` 加 `.optional_columns(..)`、`.unique_keys(..)`、`.serial(..)` 描述自己的映射。`run(manager)` 的步骤：
 
 1. **先检查，再修改**，失败时返回类型化的 `LegacyImportError`：
    - `TargetMissing`：Forge 没有先运行；

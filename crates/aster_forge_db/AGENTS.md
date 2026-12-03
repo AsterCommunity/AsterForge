@@ -5,13 +5,13 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Before Making Changes
 
 1. Read `Cargo.toml`, `src/lib.rs`, the target module, `tests/sqlite.rs`, and the corresponding crate documentation.
-2. For shared tables, also read the crate that owns the higher-level mechanics: runtime leases in `aster_forge_runtime`, scheduled tasks in `aster_forge_tasks`, and likewise for mail, audit, and configuration.
+2. For shared tables, also read the crate that owns the higher-level mechanics: runtime leases in `aster_forge_runtime`, scheduled tasks in `aster_forge_tasks`, and likewise for mail and configuration. Audit logs already live in `aster_forge_audit` (RFC 0001 phase 2), the template for moving the rest.
 3. Write down `old schema/store -> Forge API -> product-owned responsibility -> required behavior tests`. Historical product migrations remain product-owned; do not pull them back into Forge.
 
 ## Ownership Boundaries
 
 - This crate owns SeaORM connections and handles, retry classification, transactions, pagination, sorting, search, and schemas, indexes, entities, and stores for product-neutral infrastructure tables.
-- It may own generic persistence mechanics for runtime leases, scheduled tasks, system configuration, mail outbox, and audit logs.
+- Until RFC 0001 phase 3 it still holds the persistence mechanics for runtime leases, scheduled tasks, system configuration and mail outbox; each moves to its domain crate the way the audit log table moved to `aster_forge_audit`. Add no new table here.
 - It does not own product entities, historical migrations, business repositories, permission filtering, API DTOs or text, or product statistical definitions.
 
 ## Change Constraints

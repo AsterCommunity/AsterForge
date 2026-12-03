@@ -113,7 +113,7 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 
 | Crate | Role | Current dependencies | Owns table |
 | --- | --- | --- | --- |
-| `aster_forge_audit` | Audit writing and export | `db?`, `mail?`, `runtime` | `aster_forge_audit_logs` |
+| `aster_forge_audit` | Audit writing and export | `db?`, `db_migration?`, `runtime` (after phase 2) | `aster_forge_audit_logs` |
 | `aster_forge_mail` | Mail sending, outbox dispatch | `runtime?`, `tasks?`, `utils`, `validation` | `aster_forge_mail_outbox` |
 | `aster_forge_auth` | Sessions, JWT, passwords, login backoff | `cache?`, `crypto?`, `validation?` | auth redo tables (verification, cooldown); ownership decided before P6 |
 | `aster_forge_external_auth` | External auth provider drivers | `crypto`, `http?`, `utils`, `validation` | external auth tables; ownership decided before P11 |
@@ -140,7 +140,7 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | `db` (L0) depends on `runtime` (L1) through the `runtime-component` feature, and the umbrella feature `all` pulls in L1/L2 crates | `runtime-component` is a DB-handle lifecycle adapter, not a table store, so it survives the table moves. It moves into `aster_forge_runtime` behind a feature that depends on `db`, and `all` stops pulling in higher layers (#180). |
 | ~~`db` (L0) depends on `metrics` (L1)~~ **Resolved (#187)** | Invert it. The query-metrics trait and `DbQueryKind` move into `db`, and `metrics` implements them behind a `db` feature, or products wire them at startup. `metrics → db` is L1 → L0, the right direction. How #187 did it: db defines `DbMetricsRecorder` itself; `metrics` provides `DbClientMetrics::new(&provider)` behind feature `db`; the supertrait is removed; opening a database becomes `Database::connect(&cfg).metrics(..).open()`. |
 | `db_migration` knows every Forge table | Migration entries move to the owning crates. `db_migration` keeps the runner, history table, lock, DDL helpers and import mechanics. |
-| `audit` (L2) depends on `mail` (L2), unlisted | It only uses the component name `MAIL_OUTBOX_COMPONENT` to declare shutdown order. Products pass component dependencies explicitly instead, and the dependency goes away. |
+| ~~`audit` (L2) depends on `mail` (L2), unlisted~~ **Resolved (#202)** | It only uses the component name `MAIL_OUTBOX_COMPONENT` to declare shutdown order. Products pass component dependencies explicitly instead, and the dependency goes away: every audit constructor takes `shutdown_dependencies`. |
 
 As far as dependency direction goes, all other current dependencies already follow the rules. The same-layer dependencies listed in the L1 table are ordinary dependencies between mechanisms and stay.
 
@@ -222,7 +222,7 @@ It never repairs tables, never creates or alters tables outside migration entrie
 | `aster_forge_scheduled_tasks` | `db` + `db_migration` | `aster_forge_tasks` (L1) |
 | `aster_forge_system_config` | `db` + `db_migration` | `aster_forge_config` (L1), together with #172 |
 | `aster_forge_mail_outbox` | `db` + `db_migration` | `aster_forge_mail` (L2) |
-| `aster_forge_audit_logs` | `db` + `db_migration` | `aster_forge_audit` (L2) |
+| `aster_forge_audit_logs` | `aster_forge_audit` (done in #202) | `aster_forge_audit` (L2) |
 | verification, cooldown, external auth | not merged yet (auth redo) | written directly in the owning crate |
 
 ## Phases
@@ -236,7 +236,7 @@ It never repairs tables, never creates or alters tables outside migration entrie
    - ✅ `db` stops depending on `metrics` (inversion), with one opening API (#187).
    - ✅ The `ForgeStore` mechanism and `ForgeReady` (#185).
    - ✅ `db_migration` takes explicit, domain-prefixed entry sets, and `run_product_migrations` returns `ForgeReady` (#186).
-2. **Pilot: audit** (after phase 1, #202). Its table, store, entries, importer and tests move into `aster_forge_audit`, and `audit → mail` becomes an explicit input.
+2. ✅ **Pilot: audit** (#202). Its table, store, entries, importer and tests move into `aster_forge_audit`, and `audit → mail` becomes an explicit input. It sets the layout the other domains copy: the features are named `store` and `migrations` (which depends on `store`); one `pub const DOMAIN` shared by the store and the migration set; `pub fn migrations()` declares its tables with `ForgeMigrationSet::new(DOMAIN, Store::tables())`; create entries use `db_migration`'s `CreateForgeTable` and the frozen `ddl` helpers, with sequence numbers counting from `000001` within the domain; the legacy import uses `LegacyImport::new(..)`; the schema-equals-entity check uses `test_support` from `db_migration`'s `test-support` feature.
 3. **Remaining domains:** `mail`, `tasks`, `runtime` (with #180), and `config` (folding in #172), each a mechanical move; #181 follows the mail move. **`mail` must go first, as a Cargo constraint:** once `runtime` or `tasks` owns its table it depends on `db`, and while `db → mail → runtime/tasks` exists that closes a cycle (Cargo counts optional dependencies), so `db → mail` has to be gone first. Per-table features and the related dependencies are removed from `db` and `db_migration`, and the exceptions are deleted. #182 and #183 can land independently at any point.
 4. **Auth redo** from P6 on writes its tables directly in their owning crates. The container tests of #177 land in their domain crates.
 
