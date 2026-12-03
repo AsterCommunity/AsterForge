@@ -41,7 +41,7 @@ checks = ["test"]
 [[package.metadata.aster-forge.test]]
 name = "tls-native"
 no-default-features = true
-features = ["native-tls", "scheduled-task", "system-config", "mail-outbox-native-tls"]
+features = ["native-tls", "scheduled-task", "system-config"]
 checks = ["clippy"]
 
 [package.metadata.docs.rs]

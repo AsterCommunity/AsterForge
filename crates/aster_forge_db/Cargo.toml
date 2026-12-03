@@ -49,7 +49,7 @@ expect = "compile-error"
 [[package.metadata.aster-forge.test]]
 name = "tls-native"
 no-default-features = true
-features = ["native-tls", "all", "mail-outbox-native-tls", "test-support"]
+features = ["native-tls", "all", "test-support"]
 checks = ["clippy"]
 
 [[package.metadata.aster-forge.test]]
