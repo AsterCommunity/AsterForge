@@ -94,7 +94,8 @@ use ring as _;              // two `ring`s → E0659 (ambiguous name), compile e
 
 - rustls's `crypto::ring` and `crypto::aws_lc_rs` modules exist only when their features are on, and features come from the whole dependency graph, so the check catches a second provider brought in by any dependency. If the build compiles, rustls has exactly one provider and the automatic choice succeeds.
 - A comment at the error site explains the cause and gives the command to find it: `cargo tree -e features -i rustls`.
-- **Nothing is called at runtime** and there is no proof type: no `install_default_provider`, `TlsProvider` or `TlsProviderConflict`. Forge never writes the rustls process default.
+- **Nothing is called at runtime** and there is no proof type: no `install_default_provider`, `TlsProvider` or `TlsProviderConflict`. Forge never chooses a provider.
+- One caveat: under `rustls-ring` (`rustls-no-provider`), reqwest 0.13.5 reads only an **installed** default (`client.rs:721`), never derives one from features, and panics without one (`:2499`). So under `rustls-ring`, `aster_forge_http` calls `rustls::ClientConfig::builder()` once before building a client, which triggers rustls's own feature-derived initialization, the same path redis-rs takes. The result is fixed by features; Forge chooses nothing.
 - rustls's `custom-provider` feature disables the automatic choice and is not supported.
 - This relies on rustls's public module names; a test pins them, so a rustls upgrade that renames them fails the test.
 

@@ -94,7 +94,8 @@ use ring as _;              // 两个 `ring` 同时存在 → E0659（名称歧�
 
 - rustls 的 `crypto::ring` 和 `crypto::aws_lc_rs` 模块只在对应 feature 打开时存在，而 feature 来自整个依赖图，所以这个检查能发现任何依赖带进来的第二个加密实现。能编译通过，就说明 rustls 中只有一个加密实现，自动选择一定成功。
 - 报错位置的注释说明原因，并给出排查命令：`cargo tree -e features -i rustls`。
-- **运行时不需要调用任何函数**，也没有凭证类型：没有 `install_default_provider`、`TlsProvider` 或 `TlsProviderConflict`。Forge 从不写 rustls 的进程默认值。
+- **运行时不需要调用任何函数**，也没有凭证类型：没有 `install_default_provider`、`TlsProvider` 或 `TlsProviderConflict`。Forge 从不选择加密实现。
+- 一处说明：reqwest 0.13.5 在 `rustls-ring`（`rustls-no-provider`）下只读取**已安装**的默认值（`client.rs:721`），不会按 feature 自动推断，读不到就 panic（`:2499`）。因此 `aster_forge_http` 在 `rustls-ring` 下构建客户端前，会先调用一次 `rustls::ClientConfig::builder()`，触发 rustls 自己按 feature 推断并安装默认值，和 redis-rs 走的是同一条路径。结果完全由 feature 决定，Forge 并不做选择。
 - rustls 的 `custom-provider` feature 会关闭自动选择，不支持。
 - 依赖 rustls 公开的模块名；有测试固定住这一点，升级 rustls 时如果模块名变化，测试会失败。
 
