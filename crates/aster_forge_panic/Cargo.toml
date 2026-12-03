@@ -16,7 +16,9 @@ publish = true
 layer = "L0"
 same-layer-deps = []
 
-# CI test sets (RFC 0002). The real hook and the private-file contract on each platform.
+# CI test sets (RFC 0002). The real hook, the private-file contract and the stderr
+# fallback (tests/fallback.rs) on each platform: the default writer opens only on
+# Linux, so macOS and Windows exercise the fallback path with it.
 [[package.metadata.aster-forge.test]]
 name = "platform"
 os = ["linux", "macos", "windows"]

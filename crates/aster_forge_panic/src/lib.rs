@@ -2,6 +2,8 @@
 //!
 //! Full reports can contain sensitive payloads and source paths. Only the report
 //! writer receives them; public sinks receive a separate, minimal diagnostic.
+//! When the private report cannot be written, human output follows the
+//! application's explicit [`StderrFallback`] policy.
 //! Libraries must not install this hook. Callbacks must never panic or block:
 //! Rust aborts on a panic inside a panic hook, even with `catch_unwind`.
 #![cfg_attr(
@@ -29,6 +31,9 @@ mod private_file;
 pub const DEFAULT_CRASH_LOG_PATH: &str = "data/crash.log";
 /// Default repository issue template.
 pub const DEFAULT_ISSUE_TEMPLATE: &str = "issues/new?template=bug_report.yml";
+/// Most backtrace frames a [`StderrFallback::Locatable`] diagnostic prints.
+/// Further frames are counted and reported as omitted.
+pub const LOCATABLE_BACKTRACE_FRAMES: usize = 32;
 static INSTALLED: OnceLock<()> = OnceLock::new();
 
 /// Receives sensitive developer reports. Implementations must not panic or wait
@@ -54,15 +59,42 @@ pub struct PublicDiagnostic {
 }
 
 /// Public output policy. A custom sink receives no developer report.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub enum PanicOutput {
-    /// Best-effort human notice on stderr.
-    #[default]
-    Human,
-    /// No public output at all.
+    /// Best-effort human notice on stderr, plus the selected fallback when the
+    /// private report could not be written.
+    Human(StderrFallback),
+    /// No public output at all, whatever happened to the private report.
     Silent,
-    /// Product-defined output (for example a JSON envelope).
+    /// Product-defined output (for example a JSON envelope). The sink only
+    /// receives [`PublicDiagnostic`]; no fallback is written beside it.
     Sink(Arc<dyn DiagnosticSink>),
+}
+
+impl Default for PanicOutput {
+    /// Human output with the summary-only fallback.
+    fn default() -> Self {
+        Self::Human(StderrFallback::Summary)
+    }
+}
+
+/// What human output adds on stderr when the private report was not written.
+///
+/// A written report always produces only the summary line. The application
+/// chooses the fallback; Forge never widens it on its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StderrFallback {
+    /// Only the summary line, which says the private report is unavailable.
+    #[default]
+    Summary,
+    /// The summary line, then a locatable diagnostic: application name,
+    /// version, platform, timestamp, panic location and at most
+    /// [`LOCATABLE_BACKTRACE_FRAMES`] backtrace frames. It never contains the
+    /// panic payload or the thread name, which can carry runtime input.
+    Locatable,
+    /// The summary line, then the complete private report, including the raw
+    /// payload and thread name. Only for operators who control where stderr goes.
+    FullReport,
 }
 
 /// Public output adapter. Must not panic or block; errors are ignored.
@@ -87,7 +119,7 @@ pub struct PanicHookConfig {
     pub crash_log_path: PathBuf,
     /// Repository-relative issue template in the private report.
     pub issue_template: String,
-    /// Public output policy; defaults to human stderr.
+    /// Public output policy; defaults to human stderr with the summary-only fallback.
     pub output: PanicOutput,
     /// Product-owned secure writer, replacing the default file writer.
     pub report_writer: Option<Arc<dyn ReportWriter>>,
@@ -108,7 +140,7 @@ impl PanicHookConfig {
             repository: repository.into(),
             crash_log_path: DEFAULT_CRASH_LOG_PATH.into(),
             issue_template: DEFAULT_ISSUE_TEMPLATE.into(),
-            output: PanicOutput::Human,
+            output: PanicOutput::default(),
             report_writer: None,
             timestamp: utc_timestamp,
         }
@@ -178,31 +210,45 @@ pub fn install_panic_hook(config: PanicHookConfig) -> InstallOutcome {
             };
             let thread = std::thread::current();
             let context = PanicContext {
-                app_name: config.app_name.clone(),
-                version: config.version.clone(),
-                platform: std::env::consts::OS,
+                locatable: LocatableContext {
+                    app_name: config.app_name.clone(),
+                    version: config.version.clone(),
+                    platform: std::env::consts::OS,
+                    timestamp: (config.timestamp)(),
+                    location: format_location(
+                        info.location()
+                            .map(|loc| (loc.file(), loc.line(), loc.column())),
+                    ),
+                },
                 repository: config.repository.clone(),
                 issue_template: config.issue_template.clone(),
-                timestamp: (config.timestamp)(),
                 thread_name: thread.name().unwrap_or("<unnamed>").to_string(),
-                location: format_location(
-                    info.location()
-                        .map(|loc| (loc.file(), loc.line(), loc.column())),
-                ),
                 message: panic_payload_message(info.payload()),
             };
-            let report = render_crash_report(
-                &context,
-                &std::backtrace::Backtrace::force_capture().to_string(),
-            );
+            // One capture serves the private report and any stderr fallback.
+            let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+            let report = render_crash_report(&context, &backtrace);
             let diagnostic = PublicDiagnostic {
-                app_name: context.app_name,
-                timestamp: context.timestamp,
+                app_name: context.locatable.app_name.clone(),
+                timestamp: context.locatable.timestamp.clone(),
                 report_written: writer.write_report(&report).is_ok(),
             };
             match &config.output {
-                PanicOutput::Human => {
-                    let _ = writeln!(io::stderr(), "{}", human_notice(&diagnostic));
+                PanicOutput::Human(fallback) => {
+                    let mut notice = human_notice(&diagnostic);
+                    notice.push('\n');
+                    if !diagnostic.report_written {
+                        match fallback {
+                            StderrFallback::Summary => {}
+                            StderrFallback::Locatable => notice.push_str(
+                                &render_locatable_diagnostic(&context.locatable, &backtrace),
+                            ),
+                            StderrFallback::FullReport => notice.push_str(&report),
+                        }
+                    }
+                    // One write keeps the block whole; a closed or broken
+                    // stderr is ignored and never changes the exit path.
+                    let _ = io::stderr().write_all(notice.as_bytes());
                 }
                 PanicOutput::Silent => {}
                 PanicOutput::Sink(sink) => {
@@ -258,15 +304,22 @@ fn human_notice(diagnostic: &PublicDiagnostic) -> String {
     )
 }
 
-struct PanicContext {
+/// Fields that may leave the process on stderr in the locatable fallback.
+/// Runtime input (payload, thread name) is deliberately not part of this type.
+struct LocatableContext {
     app_name: String,
     version: String,
     platform: &'static str,
+    timestamp: String,
+    location: String,
+}
+
+/// Complete developer context for the private report.
+struct PanicContext {
+    locatable: LocatableContext,
     repository: String,
     issue_template: String,
-    timestamp: String,
     thread_name: String,
-    location: String,
     message: String,
 }
 
@@ -294,9 +347,11 @@ fn issue_report_target(repository: &str, issue_template: &str) -> String {
     }
 }
 
-/// Renders sensitive developer context for the private writer only.
+/// Renders sensitive developer context for the private writer, or for stderr
+/// only under [`StderrFallback::FullReport`].
 fn render_crash_report(context: &PanicContext, backtrace: &str) -> String {
     let report_target = issue_report_target(&context.repository, &context.issue_template);
+    let locatable = &context.locatable;
     format!(
         "=== {} Panic Report ===\n\
          Version:   {}\n\
@@ -308,21 +363,157 @@ fn render_crash_report(context: &PanicContext, backtrace: &str) -> String {
          Report:    {}\n\
          Backtrace:\n{}\n\
          ===============================\n\n",
-        context.app_name,
-        context.version,
-        context.platform,
-        context.timestamp,
+        locatable.app_name,
+        locatable.version,
+        locatable.platform,
+        locatable.timestamp,
         context.thread_name,
-        context.location,
+        locatable.location,
         context.message,
         report_target,
         backtrace.trim_end()
     )
 }
 
+/// Renders the locatable stderr fallback from fields free of runtime input.
+fn render_locatable_diagnostic(context: &LocatableContext, backtrace: &str) -> String {
+    let bounded = BoundedBacktrace::new(backtrace, LOCATABLE_BACKTRACE_FRAMES);
+    let mut text = format!(
+        "=== {} Panic Diagnostic ===\n\
+         Version:   {}\n\
+         Platform:  {}\n\
+         Timestamp: {}\n\
+         Location:  {}\n\
+         Backtrace:\n{}\n",
+        context.app_name,
+        context.version,
+        context.platform,
+        context.timestamp,
+        context.location,
+        bounded.kept.trim_end(),
+    );
+    if bounded.omitted > 0 {
+        text.push_str("  ... ");
+        text.push_str(&bounded.omitted.to_string());
+        text.push_str(" more frame(s) omitted\n");
+    }
+    text.push_str("===============================\n\n");
+    text
+}
+
+/// The leading frames of a rendered backtrace and the number cut off.
+#[derive(Debug, PartialEq, Eq)]
+struct BoundedBacktrace<'a> {
+    kept: &'a str,
+    omitted: usize,
+}
+
+impl<'a> BoundedBacktrace<'a> {
+    /// Keeps at most `max_frames` frames of `std::backtrace::Backtrace`'s
+    /// rendering: a frame starts at a line whose first non-blank text is
+    /// `<index>:`, and its `at <file>` lines stay with it.
+    fn new(backtrace: &'a str, max_frames: usize) -> Self {
+        let mut frames = 0_usize;
+        let mut cut = None;
+        let mut offset = 0_usize;
+        for line in backtrace.split_inclusive('\n') {
+            if is_frame_header(line) {
+                if frames == max_frames && cut.is_none() {
+                    cut = Some(offset);
+                }
+                frames += 1;
+            }
+            offset += line.len();
+        }
+        match cut {
+            Some(cut) => Self {
+                kept: &backtrace[..cut],
+                omitted: frames - max_frames,
+            },
+            None => Self {
+                kept: backtrace,
+                omitted: 0,
+            },
+        }
+    }
+}
+
+/// Whether a backtrace line opens a frame (`   12: symbol`).
+fn is_frame_header(line: &str) -> bool {
+    let line = line.trim_start();
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && line.as_bytes().get(digits) == Some(&b':')
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::{format_location, format_timestamp, panic_payload_message, utc_timestamp};
+    use crate::{
+        BoundedBacktrace, LOCATABLE_BACKTRACE_FRAMES, LocatableContext, format_location,
+        format_timestamp, panic_payload_message, render_locatable_diagnostic, utc_timestamp,
+    };
+
+    fn frames(count: usize) -> String {
+        use std::fmt::Write;
+        (0..count).fold(String::new(), |mut text, index| {
+            writeln!(
+                text,
+                "  {index:>2}: frame_{index}\n             at src/lib.rs:{index}:1"
+            )
+            .unwrap();
+            text
+        })
+    }
+
+    #[test]
+    fn backtrace_bound_keeps_exactly_the_limit() {
+        for (count, limit, kept, omitted) in [
+            (0, 3, 0, 0),
+            (2, 3, 2, 0),
+            (3, 3, 3, 0),
+            (4, 3, 3, 1),
+            (9, 3, 3, 6),
+            (1, 0, 0, 1),
+        ] {
+            let backtrace = frames(count);
+            let bounded = BoundedBacktrace::new(&backtrace, limit);
+            assert_eq!(bounded.omitted, omitted, "{count}/{limit}");
+            assert_eq!(bounded.kept, frames(kept), "{count}/{limit}");
+        }
+        // Text without frame headers ("disabled backtrace") is kept whole.
+        assert_eq!(
+            BoundedBacktrace::new("disabled backtrace", 0),
+            BoundedBacktrace {
+                kept: "disabled backtrace",
+                omitted: 0
+            }
+        );
+        // Inline frames reuse the index format; `at` lines never count.
+        assert_eq!(
+            BoundedBacktrace::new("   0: a\n      at 1: b\n   1: c\n", 1).omitted,
+            1
+        );
+    }
+
+    #[test]
+    fn locatable_diagnostic_at_and_over_the_frame_limit() {
+        let context = LocatableContext {
+            app_name: "App".into(),
+            version: "1.2.3".into(),
+            platform: "linux",
+            timestamp: "2030-01-02T03:04:05.000Z".into(),
+            location: "src/main.rs:7:9".into(),
+        };
+        let at_limit = render_locatable_diagnostic(&context, &frames(LOCATABLE_BACKTRACE_FRAMES));
+        assert!(at_limit.starts_with("=== App Panic Diagnostic ===\nVersion:   1.2.3\n"));
+        assert!(at_limit.contains("Location:  src/main.rs:7:9\n"));
+        assert!(at_limit.contains(&format!("frame_{}\n", LOCATABLE_BACKTRACE_FRAMES - 1)));
+        assert!(!at_limit.contains("omitted"));
+        let over = render_locatable_diagnostic(&context, &frames(LOCATABLE_BACKTRACE_FRAMES + 1));
+        assert!(over.contains(&format!("frame_{}\n", LOCATABLE_BACKTRACE_FRAMES - 1)));
+        assert!(!over.contains(&format!("frame_{LOCATABLE_BACKTRACE_FRAMES}\n")));
+        assert!(over.contains("\n  ... 1 more frame(s) omitted\n"));
+        assert!(over.ends_with("===============================\n\n"));
+    }
     #[test]
     fn payload_location_and_time() {
         assert_eq!(panic_payload_message(&42_u32), "<non-string panic payload>");

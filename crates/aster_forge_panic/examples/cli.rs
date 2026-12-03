@@ -1,5 +1,7 @@
-//! Run with `--json` or `--silent` to select a public diagnostic policy.
-use aster_forge_panic::{DiagnosticSink, PanicHookConfig, PanicOutput, PublicDiagnostic};
+//! Run with `--json`, `--silent` or `--locatable` to select a public diagnostic policy.
+use aster_forge_panic::{
+    DiagnosticSink, PanicHookConfig, PanicOutput, PublicDiagnostic, StderrFallback,
+};
 use std::io::{self, Write};
 use std::sync::Arc;
 
@@ -22,8 +24,11 @@ fn main() {
         PanicOutput::Sink(Arc::new(CliJson))
     } else if std::env::args().any(|arg| arg == "--silent") {
         PanicOutput::Silent
+    } else if std::env::args().any(|arg| arg == "--locatable") {
+        // Without a private report, stderr gets location and a bounded backtrace.
+        PanicOutput::Human(StderrFallback::Locatable)
     } else {
-        PanicOutput::Human
+        PanicOutput::default()
     };
     aster_forge_panic::install_panic_hook(
         PanicHookConfig::new("example-cli", env!("CARGO_PKG_VERSION"), "").with_output(output),

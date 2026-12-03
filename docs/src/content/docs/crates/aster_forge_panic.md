@@ -31,9 +31,32 @@ let outcome = install_panic_hook(
 );
 ```
 
-默认 `PanicOutput::Human` 在 stderr 输出简短提示；`Silent` 完全不输出；`Sink(Arc<dyn DiagnosticSink>)` 由产品选择输出通道和 JSON envelope。见[可编译 CLI 示例](https://github.com/AsterCommunity/AsterForge/blob/master/crates/aster_forge_panic/examples/cli.rs)。
+默认 `PanicOutput::default()`（即 `Human(StderrFallback::Summary)`）在 stderr 输出一行简短提示；`Silent` 完全不输出；`Sink(Arc<dyn DiagnosticSink>)` 由产品选择输出通道和 JSON envelope。见[可编译 CLI 示例](https://github.com/AsterCommunity/AsterForge/blob/master/crates/aster_forge_panic/examples/cli.rs)。
 
-`PublicDiagnostic` 只有应用名、时间、报告写入结果，永远没有原始 payload、location、backtrace、文件路径或 writer 错误。失败也不会将完整报告回退到 stderr。应用名和自定义时间是产品提供的公开值，不能放凭据。
+`PublicDiagnostic` 只有应用名、时间、报告写入结果，永远没有原始 payload、location、backtrace、文件路径或 writer 错误。应用名和自定义时间是产品提供的公开值，不能放凭据。
+
+## 私有报告不可用时的 stderr 回退
+
+`PanicOutput::Human` 携带一个 `StderrFallback`，由应用显式选择私有报告没有写成（writer 打不开、写入失败或正忙）时 stderr 额外输出什么。私有报告写成时，三种策略都只输出摘要行。
+
+| 策略 | 私有报告不可用时 stderr 的内容 |
+| --- | --- |
+| `Summary`（默认） | 只有摘要行：`Private diagnostic report: unavailable` |
+| `Locatable` | 摘要行，加一份可定位诊断：应用名、版本、平台、时间、崩溃位置（`file:line:col`），以及最多 `LOCATABLE_BACKTRACE_FRAMES`（32）帧调用栈，超出部分只报省略的帧数 |
+| `FullReport` | 摘要行，加完整私有报告，含原始 payload 和线程名 |
+
+```rust
+use aster_forge_panic::{PanicHookConfig, PanicOutput, StderrFallback};
+
+let config = PanicHookConfig::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"), "")
+    .with_output(PanicOutput::Human(StderrFallback::Locatable));
+```
+
+- 可定位诊断与私有报告复用同一次 backtrace 捕获，由结构化的 panic 上下文直接生成；消费方只选择策略，不解析报告文本，也不接管全局 hook。
+- panic payload 和线程名可能携带运行时输入，**永远不进入** `Summary` 或 `Locatable` 输出，只出现在私有报告或显式开启的 `FullReport` 中。调用栈与源码路径仍可能暴露构建环境信息，开启 `Locatable` 前确认 stderr 的去向。
+- `FullReport` 只适合操作者控制日志去向的一次性诊断。
+- `Silent` 和 `Sink` 没有回退：静默就是不输出，JSON CLI 的 stderr 仍然只有 sink 自己写的文档。私有文件预打开失败时是否告警、写到哪里，同样由应用按自己选择的输出通道决定，Forge 不额外输出。
+- macOS 和 Windows 上默认 `PrivateReportWriter` 拒绝落盘，没有注入 writer 时每次 panic 都走回退；需要现场定位时选 `Locatable`，或注入执行私有 ACL 策略的 writer。
 
 ## 时间、私有 writer 与隐私
 
@@ -53,13 +76,13 @@ let outcome = install_panic_hook(
 
 `install_panic_hook` 返回 `InstallOutcome`。首次安装替换已有 hook，**不链式调用**旧 hook，避免旧输出泄漏完整报告。后续调用返回 `AlreadyInstalled` 且不执行 `set_hook`；宿主后来替换 hook 时也不重新抢回。panicking thread 调用返回 `PanickingThread`。并发宿主自行调用 `set_hook` 不在此合同内。
 
-hook 使用 try_lock 串行化完整处理；其他线程同时 panic 时跳过报告，不等待占用的 hook。默认文件 writer 也使用 try_lock。文件与 stderr I/O、用户 writer/sink 错误均 best-effort 忽略，不产生原始报告回退。同步文件/输出 I/O 本身没有超时保证。
+hook 使用 try_lock 串行化完整处理；其他线程同时 panic 时跳过报告，不等待占用的 hook。默认文件 writer 也使用 try_lock。文件与 stderr I/O、用户 writer/sink 错误均 best-effort 忽略；writer 失败时只输出应用选择的回退，不会自行扩大。摘要行和回退一次写出，stderr 关闭或断管时直接丢弃，不改变退出语义。同步文件/输出 I/O 本身没有超时保证。
 
 **自定义 writer、sink 和时钟必须不 panic、不阻塞等待锁。** Rust 在 hook 内二次 panic 会直接 abort，不能依赖 `catch_unwind` 救回。分配失败、栈溢出、abort 类故障也不保证报告生成。
 
 ## 测试要求
 
-纯函数覆盖非字符串 payload、缺失 location、UTC；真实全局 hook 使用独立子进程验证 human/JSON/silent、首次安装、旧宿主 hook 交互、writer/sink 失败与并发 panic。文件测试覆盖追加、权限、链接、目录失败与锁占用。不要污染测试进程全局状态或仓库 `data/`。
+纯函数覆盖非字符串 payload、缺失 location、UTC、调用栈恰好等于和超过帧数上限；真实全局 hook 使用独立子进程验证 human/JSON/silent、首次安装、旧宿主 hook 交互、writer/sink 失败与并发 panic。stderr 回退（`tests/fallback.rs`）覆盖私有报告写成、预打开失败、运行中写入失败、含换行和标记的 payload（标记只能出现在私有报告或 `FullReport` 中）、静默与 JSON、并发 panic、stderr 断管，以及真实调用栈的帧数上限；`platform` 测试集在 Linux、macOS、Windows 上运行，默认 writer 的平台差异由测试按平台断言。文件测试覆盖追加、权限、链接、目录失败与锁占用。不要污染测试进程全局状态或仓库 `data/`。
 
 ## 参考项目
 
