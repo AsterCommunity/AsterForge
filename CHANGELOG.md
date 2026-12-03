@@ -577,6 +577,21 @@ cutover: stop old instances before the new one migrates. (#139)
     `AuditLogCursorSlice` move to `aster_forge_audit`.
   - `AuditWriter::new` / `with_config` take the `AuditLogStore` instead of a
     `DatabaseConnection`.
+  - Typed errors: the store returns `AuditLogStoreError` instead of
+    `aster_forge_db::DbError`. Validation failures, previously
+    `DbError::non_retryable` text, are
+    `InvalidEntry { field: AuditLogField, problem: AuditLogFieldProblem }`
+    (`Empty`, `TooLong { max_bytes }`, `Negative`); database failures are
+    `Database(DbError)`, whose `Display` no longer shows driver text (the
+    `DbError` is the variant and the `source()`). `AuditLogCreate::validate`
+    returns it too. `AuditRecordError::Invalid` is now `Invalid { field, problem }`,
+    and the writer's `flush`, `stop`, `snapshot` and `WriteFailure` carry
+    `AuditLogStoreError`. Migration: match the variants instead of the text; reach
+    the driver classification through `AuditLogStoreError::Database(error)`.
+  - `find_with_filters_cursor` reads the total and the page in one read-only
+    snapshot (`with_read_snapshot`), so a concurrent write is in both or in neither
+    and `has_more` agrees with `total`; before, the two independent statements
+    could disagree.
   - Shutdown order is explicit: every constructor takes
     `shutdown_dependencies` (pass `&[aster_forge_mail::MAIL_OUTBOX_COMPONENT]`
     where mail drains first, `&[]` when nothing does). The `*_after` variants
@@ -606,7 +621,12 @@ cutover: stop old instances before the new one migrates. (#139)
   `test-support` feature with `test_support::assert_forge_identifiers` and
   `test_support::{EntityTable, assert_schema_equals_entities}` (the
   schema-equals-entity check every domain runs on SQLite, PostgreSQL and
-  MySQL). `aster_forge_db_migration` is now a workspace dependency with
+  MySQL). Compared with the check it replaces in `tests/forge_schema.rs`, it also
+  catches a `::` inside a string default, a different composite primary key
+  order (SQLite), a partial index passing for a full one (SQLite, PostgreSQL), a
+  different timestamp precision (PostgreSQL) and a prefix index passing for a
+  full one (MySQL); the identifier check reads names from the statement builders
+  and checks the sequence PostgreSQL derives from the real auto-increment column. `aster_forge_db_migration` is now a workspace dependency with
   `default-features = false`. (#202)
 - **One database opening API; `aster_forge_db` owns its metrics hook (breaking)** —
   `aster_forge_db` (L0) no longer depends on `aster_forge_metrics` (L1), as RFC 0001

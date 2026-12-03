@@ -12,7 +12,8 @@
 mod common;
 
 use aster_forge_audit::{
-    AuditLogCreate, AuditLogEntry, AuditLogQuery, AuditLogStore, DOMAIN, legacy, migrations,
+    AuditLogCreate, AuditLogEntry, AuditLogField, AuditLogFieldProblem, AuditLogQuery,
+    AuditLogStore, AuditLogStoreError, DOMAIN, legacy, migrations,
 };
 use aster_forge_db::schema::{
     ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
@@ -494,9 +495,18 @@ async fn invalid_requests_write_nothing(backend: Backend) {
         })
         .await
         .expect_err("empty action");
-    assert!(!error.is_retryable());
+    assert!(
+        matches!(
+            error,
+            AuditLogStoreError::InvalidEntry {
+                field: AuditLogField::Action,
+                problem: AuditLogFieldProblem::Empty
+            }
+        ),
+        "{error:?}"
+    );
     store.create_many(Vec::new()).await.expect("empty batch");
-    store
+    let error = store
         .create_many(vec![
             request("valid", Utc::now()),
             AuditLogCreate {
@@ -506,6 +516,16 @@ async fn invalid_requests_write_nothing(backend: Backend) {
         ])
         .await
         .expect_err("one invalid request");
+    assert!(
+        matches!(
+            error,
+            AuditLogStoreError::InvalidEntry {
+                field: AuditLogField::Action,
+                problem: AuditLogFieldProblem::TooLong { max_bytes: 64 }
+            }
+        ),
+        "{error:?}"
+    );
     assert_eq!(count_rows(&database.db, TABLE).await, 0);
     database.cleanup().await;
 }
@@ -880,6 +900,89 @@ async fn an_interrupted_import_resumes(backend: Backend) {
     database.cleanup().await;
 }
 
+// --- Snapshot ---------------------------------------------------------------------------------
+
+/// The total and the page come from one snapshot. The cursor query is paused between its count
+/// and its page read (`audit_log_cursor.after_count`) while another connection commits a newer
+/// matching row; the row is then in neither, and `has_more` agrees with the total. Without the
+/// snapshot the page would show the row the total did not count, and claim another page.
+async fn the_total_and_the_page_share_one_snapshot(backend: Backend) {
+    use aster_forge_db::interleave::Scenario;
+
+    let database = TestDatabase::new(backend).await;
+    if backend_is_sqlite(&database.db) {
+        // A WAL reader keeps its snapshot while another connection commits.
+        database
+            .db
+            .execute_unprepared("PRAGMA journal_mode=WAL")
+            .await
+            .expect("wal");
+    }
+    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
+        .expect("store");
+    let seeded: Vec<AuditLogCreate> = (0..3).map(|i| request("snap", at(i, 0))).collect();
+    store.create_many(seeded).await.expect("seed");
+
+    let scenario = Scenario::new();
+    let after_count = scenario.arm("audit_log_cursor.after_count").expect("arm");
+    let reader = store.clone();
+    let page = scenario.spawn("page", async move {
+        reader
+            .find_with_filters_cursor(AuditLogQuery {
+                action: Some("snap"),
+                ..query(3)
+            })
+            .await
+    });
+    let paused = after_count.reached().await.expect("paused after the count");
+
+    let writer = database.second_connection().await;
+    let concurrent = AuditLogStore::connect(
+        &SchemaPreflight::new(&writer)
+            .require::<AuditLogStore>()
+            .run()
+            .await
+            .expect("preflight"),
+    )
+    .expect("second store")
+    .create(request("snap", at(100, 0)))
+    .await
+    .expect("concurrent insert commits");
+    paused.release();
+    let slice = page.join().await.expect("page task").expect("page");
+
+    let ids: Vec<i64> = slice.items.iter().map(|item| item.id).collect();
+    assert_eq!(slice.total, 3, "the total predates the insert");
+    assert!(
+        !ids.contains(&concurrent.id),
+        "{ids:?}: the page predates it too"
+    );
+    assert_eq!(ids.len(), 3);
+    assert_eq!(
+        slice.has_more,
+        slice.total > <u64 as TryFrom<usize>>::try_from(ids.len()).expect("small"),
+        "has_more agrees with the total"
+    );
+    assert!(!slice.has_more);
+    // Afterwards both see the row.
+    let after = store
+        .find_with_filters_cursor(AuditLogQuery {
+            action: Some("snap"),
+            ..query(3)
+        })
+        .await
+        .expect("after");
+    assert_eq!(after.total, 4);
+    assert_eq!(after.items[0].id, concurrent.id);
+    assert!(after.has_more);
+    writer.close().await.expect("close");
+    database.cleanup().await;
+}
+
+fn backend_is_sqlite(db: &DatabaseConnection) -> bool {
+    db.get_database_backend() == DatabaseBackend::Sqlite
+}
+
 // --- Driver errors ----------------------------------------------------------------------------
 
 /// A failed insert keeps the driver's classification: on `PostgreSQL` a row written with an
@@ -897,6 +1000,9 @@ async fn driver_errors_keep_their_classification(backend: Backend) {
     let result = store.create(request("next", Utc::now())).await;
     if backend_is_postgres(db) {
         let error = result.expect_err("the sequence still hands out 1");
+        let AuditLogStoreError::Database(error) = error else {
+            panic!("expected a database error, got {error:?}");
+        };
         assert_eq!(
             error.database_error_kind(),
             Some(DatabaseErrorKind::UniqueConstraint)
@@ -926,6 +1032,7 @@ async fn contract(backend: Backend) {
     an_unexpected_legacy_column_is_refused(backend).await;
     an_interrupted_import_resumes(backend).await;
     driver_errors_keep_their_classification(backend).await;
+    the_total_and_the_page_share_one_snapshot(backend).await;
 }
 
 #[tokio::test]

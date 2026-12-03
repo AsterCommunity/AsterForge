@@ -61,6 +61,8 @@ aster_forge_runtime.workspace = true
 aster_forge_tasks.workspace = true
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 chrono = { workspace = true, features = ["clock"] }
+# The entity derives of `test_support`'s own tests expand to `sea_orm::` paths.
+sea-orm.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
 [[test]]

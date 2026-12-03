@@ -9,6 +9,7 @@
 //! contains the table (`run_product_migrations` with [`crate::migrations()`] extended, or a
 //! `SchemaPreflight` requiring the store). The entity is crate-private: products use the store.
 
+use aster_forge_db::DbError;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use chrono::{DateTime, Utc};
 use sea_orm::{
@@ -30,6 +31,92 @@ const AUDIT_LOG_ENTITY_TYPE_MAX_BYTES: usize = 64;
 const AUDIT_LOG_ENTITY_NAME_MAX_BYTES: usize = 255;
 const AUDIT_LOG_IP_ADDRESS_MAX_BYTES: usize = 128;
 const AUDIT_LOG_USER_AGENT_MAX_BYTES: usize = 512;
+
+/// The value of an [`AuditLogCreate`] that [`AuditLogStoreError::InvalidEntry`] refers to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum AuditLogField {
+    /// The actor user id.
+    UserId,
+    /// The action wire value.
+    Action,
+    /// The target entity type.
+    EntityType,
+    /// The target entity display name.
+    EntityName,
+    /// The client IP.
+    IpAddress,
+    /// The user-agent.
+    UserAgent,
+}
+
+impl std::fmt::Display for AuditLogField {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::UserId => "audit log user id",
+            Self::Action => "audit log action",
+            Self::EntityType => "audit log entity type",
+            Self::EntityName => "audit log entity name",
+            Self::IpAddress => "audit log ip address",
+            Self::UserAgent => "audit log user agent",
+        })
+    }
+}
+
+/// Why an [`AuditLogField`] was refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum AuditLogFieldProblem {
+    /// The value is empty or only whitespace.
+    Empty,
+    /// The value is longer than the column holds.
+    TooLong {
+        /// The maximum length in bytes.
+        max_bytes: usize,
+    },
+    /// The id is negative; system events use `0`.
+    Negative,
+}
+
+impl std::fmt::Display for AuditLogFieldProblem {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => formatter.write_str("must not be empty"),
+            Self::TooLong { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
+            Self::Negative => formatter.write_str("must be non-negative"),
+        }
+    }
+}
+
+/// Errors returned by [`AuditLogStore`] and the [`crate::AuditWriter`] built on it.
+///
+/// `Display` never shows record values or driver text: [`Self::InvalidEntry`] names the field and
+/// the rule, and [`Self::Database`] keeps the driver error as its `source()`.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum AuditLogStoreError {
+    /// A request value was refused before the database was touched. Retrying the same request
+    /// fails the same way.
+    #[error("{field} {problem}")]
+    InvalidEntry {
+        /// The refused value.
+        field: AuditLogField,
+        /// Why it was refused.
+        problem: AuditLogFieldProblem,
+    },
+    /// A database operation failed. The `DbError` (its `source()`) carries Forge's
+    /// classification: retryable or not, commit outcome unknown, driver error kind.
+    #[error("the audit log database operation failed")]
+    Database(#[from] DbError),
+}
+
+impl AuditLogStoreError {
+    const fn invalid(field: AuditLogField, problem: AuditLogFieldProblem) -> Self {
+        Self::InvalidEntry { field, problem }
+    }
+}
+
+type Result<T> = std::result::Result<T, AuditLogStoreError>;
 
 /// One stored audit log row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,13 +187,20 @@ impl AuditLogCreate {
     /// Validates deterministic field constraints without allocating models or performing I/O.
     ///
     /// # Errors
-    /// Returns a non-retryable error when a record violates the shared schema contract.
-    pub fn validate(&self) -> aster_forge_db::Result<()> {
+    /// [`AuditLogStoreError::InvalidEntry`] naming the first field, in declaration order, that
+    /// violates the shared schema contract.
+    pub fn validate(&self) -> Result<()> {
         validate_create(self)
+            .map_err(|(field, problem)| AuditLogStoreError::invalid(field, problem))
+    }
+
+    /// The first field that violates the shared schema contract, and why.
+    pub(crate) fn invalid_field(&self) -> Option<(AuditLogField, AuditLogFieldProblem)> {
+        validate_create(self).err()
     }
 
     /// Converts the request into a validated active model.
-    fn into_active_model(self) -> aster_forge_db::Result<ActiveModel> {
+    fn into_active_model(self) -> Result<ActiveModel> {
         self.validate()?;
         Ok(ActiveModel {
             id: sea_orm::ActiveValue::default(),
@@ -156,23 +250,18 @@ pub struct AuditLogCursorSlice {
 }
 
 impl AuditLogCursorSlice {
-    fn from_overfetch(items: Vec<Model>, total: u64, limit: u64) -> aster_forge_db::Result<Self> {
+    /// `limit` is the clamped page size (at most 200); the query fetched up to `limit + 1` rows.
+    fn from_overfetch(items: Vec<Model>, total: u64, limit: u64) -> Self {
         let mut items: Vec<AuditLogEntry> = items.into_iter().map(AuditLogEntry::from).collect();
-        let item_count = u64::try_from(items.len()).map_err(|_| {
-            aster_forge_db::DbError::non_retryable("audit log cursor item count is too large")
-        })?;
-        let has_more = item_count > limit;
-        if has_more {
-            let target_len = usize::try_from(limit).map_err(|_| {
-                aster_forge_db::DbError::non_retryable("audit log cursor limit is too large")
-            })?;
-            items.truncate(target_len);
-        }
-        Ok(Self {
+        // Both conversions are lossless for a clamped limit; saturating keeps them total.
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let has_more = items.len() > limit;
+        items.truncate(limit);
+        Self {
             items,
             total,
             has_more,
-        })
+        }
     }
 }
 
@@ -242,7 +331,7 @@ impl AuditLogStore {
     /// # Errors
     ///
     /// Returns an error when the request is invalid or the database operation fails.
-    pub async fn create(&self, request: AuditLogCreate) -> aster_forge_db::Result<AuditLogEntry> {
+    pub async fn create(&self, request: AuditLogCreate) -> Result<AuditLogEntry> {
         create_row(&self.db, request).await
     }
 
@@ -256,7 +345,7 @@ impl AuditLogStore {
         &self,
         txn: &DatabaseTransaction,
         request: AuditLogCreate,
-    ) -> aster_forge_db::Result<AuditLogEntry> {
+    ) -> Result<AuditLogEntry> {
         create_row(txn, request).await
     }
 
@@ -266,7 +355,7 @@ impl AuditLogStore {
     /// # Errors
     ///
     /// Returns an error when a request is invalid or the database operation fails.
-    pub async fn create_many(&self, requests: Vec<AuditLogCreate>) -> aster_forge_db::Result<()> {
+    pub async fn create_many(&self, requests: Vec<AuditLogCreate>) -> Result<()> {
         create_rows(&self.db, requests).await
     }
 
@@ -279,7 +368,7 @@ impl AuditLogStore {
         &self,
         txn: &DatabaseTransaction,
         requests: Vec<AuditLogCreate>,
-    ) -> aster_forge_db::Result<()> {
+    ) -> Result<()> {
         create_rows(txn, requests).await
     }
 
@@ -292,13 +381,13 @@ impl AuditLogStore {
         &self,
         start: DateTime<Utc>,
         end: DateTime<Utc>,
-    ) -> aster_forge_db::Result<u64> {
+    ) -> Result<u64> {
         Entity::find()
             .filter(Column::CreatedAt.gte(start))
             .filter(Column::CreatedAt.lt(end))
             .count(&self.db)
             .await
-            .map_err(aster_forge_db::DbError::from)
+            .map_err(database)
     }
 
     /// Counts rows for any of the supplied action wire values in `[start, end)`.
@@ -311,7 +400,7 @@ impl AuditLogStore {
         start: DateTime<Utc>,
         end: DateTime<Utc>,
         actions: &[&str],
-    ) -> aster_forge_db::Result<u64> {
+    ) -> Result<u64> {
         if actions.is_empty() {
             return Ok(0);
         }
@@ -321,7 +410,7 @@ impl AuditLogStore {
             .filter(Column::Action.is_in(actions.iter().copied()))
             .count(&self.db)
             .await
-            .map_err(aster_forge_db::DbError::from)
+            .map_err(database)
     }
 
     /// Counts distinct positive user ids for any supplied action wire value in `[start, end)`.
@@ -334,7 +423,7 @@ impl AuditLogStore {
         start: DateTime<Utc>,
         end: DateTime<Utc>,
         actions: &[&str],
-    ) -> aster_forge_db::Result<u64> {
+    ) -> Result<u64> {
         if actions.is_empty() {
             return Ok(0);
         }
@@ -351,12 +440,11 @@ impl AuditLogStore {
             .into_tuple::<i64>()
             .one(&self.db)
             .await
-            .map_err(aster_forge_db::DbError::from)?
+            .map_err(database)?
             .unwrap_or(0);
 
-        u64::try_from(count).map_err(|_| {
-            aster_forge_db::DbError::non_retryable("distinct audit log user count is negative")
-        })
+        // `COUNT(DISTINCT ..)` is never negative.
+        Ok(u64::try_from(count).unwrap_or(0))
     }
 
     /// Deletes rows created before the supplied cutoff and returns how many were deleted.
@@ -364,16 +452,20 @@ impl AuditLogStore {
     /// # Errors
     ///
     /// Returns an error when the database operation fails.
-    pub async fn delete_before(&self, before: DateTime<Utc>) -> aster_forge_db::Result<u64> {
+    pub async fn delete_before(&self, before: DateTime<Utc>) -> Result<u64> {
         let result = Entity::delete_many()
             .filter(Column::CreatedAt.lt(before))
             .exec(&self.db)
             .await
-            .map_err(aster_forge_db::DbError::from)?;
+            .map_err(database)?;
         Ok(result.rows_affected)
     }
 
     /// Finds audit logs with shared cursor filtering, newest first.
+    ///
+    /// The total and the page are read in one read-only snapshot
+    /// (`aster_forge_db::transaction::with_read_snapshot`), so they describe the same committed
+    /// state: a row written concurrently is in both or in neither.
     ///
     /// # Errors
     ///
@@ -381,7 +473,7 @@ impl AuditLogStore {
     pub async fn find_with_filters_cursor(
         &self,
         query: AuditLogQuery<'_>,
-    ) -> aster_forge_db::Result<AuditLogCursorSlice> {
+    ) -> Result<AuditLogCursorSlice> {
         let mut statement = Entity::find();
         let limit = query.limit.clamp(1, 200);
 
@@ -403,12 +495,7 @@ impl AuditLogStore {
         if let Some(before) = query.before {
             statement = statement.filter(Column::CreatedAt.lte(before));
         }
-
-        let total = statement
-            .clone()
-            .count(&self.db)
-            .await
-            .map_err(aster_forge_db::DbError::from)?;
+        let count = statement.clone();
         if let Some((created_at, id)) = query.cursor {
             statement = statement.filter(
                 Condition::any().add(Column::CreatedAt.lt(created_at)).add(
@@ -418,19 +505,23 @@ impl AuditLogStore {
                 ),
             );
         }
-
-        let items = statement
+        let page = statement
             .order_by_desc(Column::CreatedAt)
             .order_by_desc(Column::Id)
-            .limit(limit.saturating_add(1))
-            .all(&self.db)
-            .await
-            .map_err(aster_forge_db::DbError::from)?;
-        AuditLogCursorSlice::from_overfetch(items, total, limit)
+            .limit(limit.saturating_add(1));
+
+        aster_forge_db::transaction::with_read_snapshot(&self.db, async |snapshot| {
+            let total = count.count(snapshot).await.map_err(database)?;
+            // Test hook: a write committed here must not reach the page read below.
+            aster_forge_db::pause_point!("audit_log_cursor.after_count");
+            let items = page.all(snapshot).await.map_err(database)?;
+            Ok(AuditLogCursorSlice::from_overfetch(items, total, limit))
+        })
+        .await
     }
 }
 
-async fn create_row<C>(db: &C, request: AuditLogCreate) -> aster_forge_db::Result<AuditLogEntry>
+async fn create_row<C>(db: &C, request: AuditLogCreate) -> Result<AuditLogEntry>
 where
     C: ConnectionTrait,
 {
@@ -439,15 +530,12 @@ where
         .insert(db)
         .await
         .map(AuditLogEntry::from)
-        .map_err(aster_forge_db::DbError::from)
+        .map_err(database)
 }
 
 /// Validates and inserts `requests` on `db`; the writer calls it in its own transaction on the
 /// store's connection.
-pub(crate) async fn create_rows<C>(
-    db: &C,
-    requests: Vec<AuditLogCreate>,
-) -> aster_forge_db::Result<()>
+pub(crate) async fn create_rows<C>(db: &C, requests: Vec<AuditLogCreate>) -> Result<()>
 where
     C: ConnectionTrait,
 {
@@ -457,49 +545,55 @@ where
     let models = requests
         .into_iter()
         .map(AuditLogCreate::into_active_model)
-        .collect::<aster_forge_db::Result<Vec<_>>>()?;
+        .collect::<Result<Vec<_>>>()?;
     Entity::insert_many(models)
         .exec(db)
         .await
-        .map_err(aster_forge_db::DbError::from)?;
+        .map_err(database)?;
     Ok(())
 }
 
-fn validate_create(request: &AuditLogCreate) -> aster_forge_db::Result<()> {
+/// A driver error, classified by `DbError`.
+fn database(error: sea_orm::DbErr) -> AuditLogStoreError {
+    AuditLogStoreError::Database(DbError::from(error))
+}
+
+/// A field the shared schema refuses, and why.
+type Invalid = (AuditLogField, AuditLogFieldProblem);
+
+fn validate_create(request: &AuditLogCreate) -> std::result::Result<(), Invalid> {
     if request.user_id < 0 {
-        return Err(aster_forge_db::DbError::non_retryable(
-            "audit log user id must be non-negative",
-        ));
+        return Err((AuditLogField::UserId, AuditLogFieldProblem::Negative));
     }
-    validate_non_empty("audit log action", &request.action)?;
+    validate_non_empty(AuditLogField::Action, &request.action)?;
     validate_max_len(
-        "audit log action",
+        AuditLogField::Action,
         &request.action,
         AUDIT_LOG_ACTION_MAX_BYTES,
     )?;
-    validate_non_empty("audit log entity type", &request.entity_type)?;
+    validate_non_empty(AuditLogField::EntityType, &request.entity_type)?;
     validate_max_len(
-        "audit log entity type",
+        AuditLogField::EntityType,
         &request.entity_type,
         AUDIT_LOG_ENTITY_TYPE_MAX_BYTES,
     )?;
     if let Some(value) = &request.entity_name {
         validate_max_len(
-            "audit log entity name",
+            AuditLogField::EntityName,
             value,
             AUDIT_LOG_ENTITY_NAME_MAX_BYTES,
         )?;
     }
     if let Some(value) = &request.ip_address {
         validate_max_len(
-            "audit log ip address",
+            AuditLogField::IpAddress,
             value,
             AUDIT_LOG_IP_ADDRESS_MAX_BYTES,
         )?;
     }
     if let Some(value) = &request.user_agent {
         validate_max_len(
-            "audit log user agent",
+            AuditLogField::UserAgent,
             value,
             AUDIT_LOG_USER_AGENT_MAX_BYTES,
         )?;
@@ -507,20 +601,20 @@ fn validate_create(request: &AuditLogCreate) -> aster_forge_db::Result<()> {
     Ok(())
 }
 
-fn validate_non_empty(name: &str, value: &str) -> aster_forge_db::Result<()> {
+fn validate_non_empty(field: AuditLogField, value: &str) -> std::result::Result<(), Invalid> {
     if value.trim().is_empty() {
-        return Err(aster_forge_db::DbError::non_retryable(format!(
-            "{name} cannot be empty"
-        )));
+        return Err((field, AuditLogFieldProblem::Empty));
     }
     Ok(())
 }
 
-fn validate_max_len(name: &str, value: &str, max_len: usize) -> aster_forge_db::Result<()> {
-    if value.len() > max_len {
-        return Err(aster_forge_db::DbError::non_retryable(format!(
-            "{name} must be at most {max_len} bytes",
-        )));
+fn validate_max_len(
+    field: AuditLogField,
+    value: &str,
+    max_bytes: usize,
+) -> std::result::Result<(), Invalid> {
+    if value.len() > max_bytes {
+        return Err((field, AuditLogFieldProblem::TooLong { max_bytes }));
     }
     Ok(())
 }

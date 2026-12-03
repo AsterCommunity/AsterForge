@@ -34,7 +34,7 @@ features = ["store", "migrations"]
 default = []
 # The `aster_forge_audit_logs` table: `AuditLogStore` (a `ForgeStore`) and the
 # buffered `AuditWriter` over it. Runtime-only consumers enable this alone.
-store = ["dep:aster_forge_db", "dep:chrono", "dep:sea-orm", "dep:serde", "dep:serde_json", "dep:rustix", "dep:uuid"]
+store = ["dep:aster_forge_db", "dep:chrono", "dep:sea-orm", "dep:serde", "dep:serde_json", "dep:rustix", "dep:thiserror", "dep:uuid"]
 # The table's Forge migration set (`migrations()`) and its legacy import, for the
 # component that runs the migrations.
 migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
@@ -51,12 +51,13 @@ sea-orm = { workspace = true, optional = true }
 sea-orm-migration = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["sync", "time"] }
 uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
-# Tests pick the rustls backend, as a product would.
-aster_forge_db = { workspace = true, features = ["rustls"] }
+# Tests pick the rustls backend, as a product would; `test-support` arms pause points.
+aster_forge_db = { workspace = true, features = ["rustls", "test-support"] }
 aster_forge_db_migration = { workspace = true, features = ["rustls", "test-support"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 chrono = { workspace = true, features = ["clock"] }

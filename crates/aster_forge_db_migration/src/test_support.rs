@@ -19,9 +19,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sea_orm_migration::prelude::*;
-use sea_orm_migration::sea_orm::sea_query::{
-    MysqlQueryBuilder, PostgresQueryBuilder, SqliteQueryBuilder,
-};
 use sea_orm_migration::sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, QueryResult, Schema,
     Statement,
@@ -33,46 +30,18 @@ use crate::CreateForgeTable;
 const IDENTIFIER_LIMIT: usize = 63;
 
 /// Asserts that every identifier `entry` creates fits `PostgreSQL`'s 63-byte limit (and so
-/// `MySQL`'s 64): the table, column and index names on every backend, and the names `PostgreSQL`
-/// derives itself (`<table>_pkey`, and `<table>_id_seq` for an auto-increment key), plus the
-/// history table's. The table starts with `aster_forge_` and every index with
-/// `idx_aster_forge_`. Names are chosen to fit; nothing may rely on truncation.
+/// `MySQL`'s 64): the table, column and index names, read from the statement builders on every
+/// backend (never from rendered SQL, where a quoted default could pass for a name), and the names
+/// `PostgreSQL` derives itself: `<table>_pkey`, `<table>_<column>_seq` for each auto-increment
+/// column and `<table>_<column>_key` for each column-level unique constraint, plus the history
+/// table's. The table starts with `aster_forge_` and every index with `idx_aster_forge_`. Names are
+/// chosen to fit; nothing may rely on truncation.
 ///
 /// # Panics
 ///
 /// When an identifier is too long or lacks the Forge prefix.
 pub fn assert_forge_identifiers(entry: &CreateForgeTable) {
-    let table = entry.table();
-    assert!(
-        table.starts_with("aster_forge_"),
-        "{table} has the Forge prefix"
-    );
-    let mut names = vec![
-        crate::FORGE_MIGRATION_TABLE.to_owned(),
-        format!("{}_pkey", crate::FORGE_MIGRATION_TABLE),
-        format!("{table}_pkey"),
-        format!("{table}_id_seq"),
-    ];
-    for backend in [
-        DatabaseBackend::Postgres,
-        DatabaseBackend::MySql,
-        DatabaseBackend::Sqlite,
-    ] {
-        let create = entry.create_statement(backend);
-        names.extend(quoted_identifiers(&create.to_string(PostgresQueryBuilder)));
-        names.extend(quoted_identifiers(&create.to_string(MysqlQueryBuilder)));
-        names.extend(quoted_identifiers(&create.to_string(SqliteQueryBuilder)));
-    }
-    for (name, index) in entry.index_statements() {
-        assert!(
-            name.starts_with("idx_aster_forge_"),
-            "{name} has the Forge prefix"
-        );
-        names.push(name.to_owned());
-        names.extend(quoted_identifiers(&index.to_string(PostgresQueryBuilder)));
-        names.extend(quoted_identifiers(&index.to_string(MysqlQueryBuilder)));
-    }
-    for name in names {
+    for name in forge_identifiers(entry) {
         assert!(
             name.len() <= IDENTIFIER_LIMIT,
             "{name} is {} bytes",
@@ -81,17 +50,47 @@ pub fn assert_forge_identifiers(entry: &CreateForgeTable) {
     }
 }
 
-/// Quoted identifiers of a rendered statement.
-fn quoted_identifiers(sql: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    for quote in ['"', '`'] {
-        let mut parts = sql.split(quote);
-        parts.next();
-        while let (Some(identifier), Some(_)) = (parts.next(), parts.next()) {
-            found.push(identifier.to_owned());
+/// Every identifier `entry` creates or makes `PostgreSQL` derive; panics on a missing prefix.
+fn forge_identifiers(entry: &CreateForgeTable) -> Vec<String> {
+    let table = entry.table();
+    assert!(
+        table.starts_with("aster_forge_"),
+        "{table} has the Forge prefix"
+    );
+    let mut names = vec![
+        table.to_owned(),
+        crate::FORGE_MIGRATION_TABLE.to_owned(),
+        format!("{}_pkey", crate::FORGE_MIGRATION_TABLE),
+        format!("{table}_pkey"),
+    ];
+    for backend in [
+        DatabaseBackend::Postgres,
+        DatabaseBackend::MySql,
+        DatabaseBackend::Sqlite,
+    ] {
+        for column in entry.create_statement(backend).get_columns() {
+            let name = column.get_column_name();
+            let spec = column.get_column_spec();
+            if spec.auto_increment {
+                names.push(format!("{table}_{name}_seq"));
+            }
+            if spec.unique {
+                names.push(format!("{table}_{name}_key"));
+            }
+            names.push(name);
         }
     }
-    found
+    for (name, index) in entry.index_statements() {
+        assert!(
+            name.starts_with("idx_aster_forge_"),
+            "{name} has the Forge prefix"
+        );
+        names.push(name.to_owned());
+        let spec = index.get_index_spec();
+        names.extend(spec.get_name().map(str::to_owned));
+        names.extend(spec.get_column_names());
+    }
+    names
 }
 
 /// One table as its entity describes it, plus the named indexes its migration entries create
@@ -208,10 +207,11 @@ pub async fn assert_schema_equals_entities(
             .map(|declared| {
                 (
                     declared.name.to_owned(),
-                    (
-                        declared.unique,
-                        declared.columns.into_iter().map(str::to_owned).collect(),
-                    ),
+                    IndexShape {
+                        unique: declared.unique,
+                        partial: false,
+                        columns: declared.columns.into_iter().map(str::to_owned).collect(),
+                    },
                 )
             })
             .collect();
@@ -243,6 +243,16 @@ struct Column {
     auto_increment: bool,
 }
 
+/// One named index as the catalog describes it.
+#[derive(Debug, PartialEq, Eq)]
+struct IndexShape {
+    unique: bool,
+    /// Covers only the rows of a `WHERE` predicate. Declared indexes are always full.
+    partial: bool,
+    /// Columns in index order; a `MySQL` prefix index column is written `name(length)`.
+    columns: Vec<String>,
+}
+
 /// One table as the catalog describes it.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Shape {
@@ -250,8 +260,8 @@ struct Shape {
     primary_key: Vec<String>,
     /// Unique column sets other than the primary key, whatever their index or constraint name.
     unique: BTreeSet<Vec<String>>,
-    /// Indexes by name (primary key and unnamed constraint indexes excluded): unique, columns.
-    named_indexes: BTreeMap<String, (bool, Vec<String>)>,
+    /// Indexes by name (primary key and unnamed constraint indexes excluded).
+    named_indexes: BTreeMap<String, IndexShape>,
 }
 
 async fn rows(db: &DatabaseConnection, sql: &str, table: &str) -> Vec<QueryResult> {
@@ -287,19 +297,26 @@ fn kind(backend: DatabaseBackend, raw: &str) -> String {
     }
 }
 
-/// Normalizes a default: no casts, no quotes, booleans as `true`/`false`.
-fn default(raw: Option<String>, kind: &str) -> Option<String> {
+/// Normalizes a default: the content of a quoted literal (`''` unescaped) without the cast
+/// `PostgreSQL` appends after it, an unquoted `PostgreSQL` expression without its trailing cast,
+/// anything else as the catalog shows it; booleans as `true`/`false`. A `::` inside a literal
+/// is content, never a cast.
+fn default(backend: DatabaseBackend, raw: Option<String>, kind: &str) -> Option<String> {
     let raw = raw?;
+    let raw = raw.trim();
     if raw.eq_ignore_ascii_case("null") || raw.starts_with("nextval(") {
         return None;
     }
-    let value = raw
-        .split("::")
-        .next()
-        .unwrap_or(&raw)
-        .trim()
-        .trim_matches('\'')
-        .to_owned();
+    let value = if let Some(literal) = raw.strip_prefix('\'') {
+        quoted_literal(literal)
+    } else if backend == DatabaseBackend::Postgres {
+        raw.split_once("::")
+            .map_or(raw, |(value, _cast)| value)
+            .trim()
+            .to_owned()
+    } else {
+        raw.to_owned()
+    };
     Some(if kind == "boolean" {
         match value.to_ascii_lowercase().as_str() {
             "0" | "false" | "f" => "false".to_owned(),
@@ -309,6 +326,24 @@ fn default(raw: Option<String>, kind: &str) -> Option<String> {
     } else {
         value
     })
+}
+
+/// The content of a single-quoted SQL literal whose opening quote is already consumed, up to the
+/// closing quote; `''` is an escaped quote. Whatever follows (a cast) is ignored.
+fn quoted_literal(rest: &str) -> String {
+    let mut value = String::new();
+    let mut chars = rest.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character == '\'' {
+            if chars.peek() == Some(&'\'') {
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        value.push(character);
+    }
+    value
 }
 
 async fn introspect(db: &DatabaseConnection, table: &str) -> Shape {
@@ -325,7 +360,7 @@ async fn introspect_postgres(db: &DatabaseConnection, table: &str) -> Shape {
         db,
         "SELECT column_name::text, data_type::text, \
          CAST(character_maximum_length AS TEXT), is_nullable::text, column_default::text, \
-         is_identity::text FROM information_schema.columns \
+         is_identity::text, CAST(datetime_precision AS TEXT) FROM information_schema.columns \
          WHERE table_schema = current_schema() AND table_name = $1",
         table,
     )
@@ -341,6 +376,12 @@ async fn introspect_postgres(db: &DatabaseConnection, table: &str) -> Shape {
                 other => format!("{other}({length})"),
             };
         }
+        // `timestamp(0)` and `timestamp(6)` share a data type: the precision tells them apart.
+        if (raw.starts_with("timestamp") || raw.starts_with("time ") || raw == "time")
+            && let Some(precision) = text(&row, 6)
+        {
+            raw = format!("{raw}({precision})");
+        }
         let kind = kind(DatabaseBackend::Postgres, &raw);
         let raw_default = text(&row, 4);
         let auto_increment = text(&row, 5).as_deref() == Some("YES")
@@ -350,7 +391,7 @@ async fn introspect_postgres(db: &DatabaseConnection, table: &str) -> Shape {
         shape.columns.insert(
             name,
             Column {
-                default: default(raw_default, &kind),
+                default: default(DatabaseBackend::Postgres, raw_default, &kind),
                 nullable: text(&row, 3).as_deref() == Some("YES"),
                 kind,
                 auto_increment,
@@ -360,13 +401,14 @@ async fn introspect_postgres(db: &DatabaseConnection, table: &str) -> Shape {
     for row in rows(
         db,
         "SELECT i.relname::text, CAST(ix.indisunique AS TEXT), CAST(ix.indisprimary AS TEXT), \
-         CAST(c.contype AS TEXT), array_to_string(array_agg(a.attname::text ORDER BY k.n), ',') \
+         CAST(c.contype AS TEXT), array_to_string(array_agg(a.attname::text ORDER BY k.n), ','), \
+         CAST(ix.indpred IS NOT NULL AS TEXT) \
          FROM pg_index ix JOIN pg_class i ON i.oid = ix.indexrelid \
          JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, n) ON true \
          JOIN pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = k.attnum \
          LEFT JOIN pg_constraint c ON c.conindid = ix.indexrelid \
          WHERE ix.indrelid = to_regclass($1) \
-         GROUP BY i.relname, ix.indisunique, ix.indisprimary, c.contype",
+         GROUP BY i.relname, ix.indisunique, ix.indisprimary, c.contype, ix.indpred IS NOT NULL",
         table,
     )
     .await
@@ -380,7 +422,18 @@ async fn introspect_postgres(db: &DatabaseConnection, table: &str) -> Shape {
             .split(',')
             .map(str::to_owned)
             .collect();
-        record_index(&mut shape, &name, unique, primary, constraint, columns);
+        let partial = text(&row, 5).as_deref() == Some("true");
+        record_index(
+            &mut shape,
+            &name,
+            IndexKind {
+                unique,
+                primary,
+                constraint,
+                partial,
+            },
+            columns,
+        );
     }
     shape
 }
@@ -399,7 +452,7 @@ async fn introspect_mysql(db: &DatabaseConnection, table: &str) -> Shape {
         shape.columns.insert(
             text(&row, 0).unwrap_or_default(),
             Column {
-                default: default(text(&row, 3), &kind),
+                default: default(DatabaseBackend::MySql, text(&row, 3), &kind),
                 nullable: text(&row, 2).as_deref() == Some("YES"),
                 auto_increment: text(&row, 4).is_some_and(|extra| extra.contains("auto_increment")),
                 kind,
@@ -409,7 +462,8 @@ async fn introspect_mysql(db: &DatabaseConnection, table: &str) -> Shape {
     let mut indexes: BTreeMap<String, (bool, Vec<(i64, String)>)> = BTreeMap::new();
     for row in rows(
         db,
-        "SELECT index_name, CAST(non_unique AS CHAR), column_name, CAST(seq_in_index AS CHAR) \
+        "SELECT index_name, CAST(non_unique AS CHAR), column_name, CAST(seq_in_index AS CHAR), \
+         CAST(sub_part AS CHAR) \
          FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ?",
         table,
     )
@@ -418,9 +472,15 @@ async fn introspect_mysql(db: &DatabaseConnection, table: &str) -> Shape {
         let entry = indexes
             .entry(text(&row, 0).unwrap_or_default())
             .or_insert((text(&row, 1).as_deref() == Some("0"), Vec::new()));
+        let column = text(&row, 2).unwrap_or_default();
+        // A prefix index (`key(8)`) is not an index on the whole column.
+        let column = match text(&row, 4) {
+            Some(prefix) => format!("{column}({prefix})"),
+            None => column,
+        };
         entry.1.push((
             text(&row, 3).and_then(|seq| seq.parse().ok()).unwrap_or(0),
-            text(&row, 2).unwrap_or_default(),
+            column,
         ));
     }
     for (name, (unique, mut columns)) in indexes {
@@ -429,7 +489,18 @@ async fn introspect_mysql(db: &DatabaseConnection, table: &str) -> Shape {
         let primary = name == "PRIMARY";
         // A unique column constraint gets an index named after the column.
         let constraint = unique && !primary && !name.starts_with("idx_");
-        record_index(&mut shape, &name, unique, primary, constraint, columns);
+        record_index(
+            &mut shape,
+            &name,
+            IndexKind {
+                unique,
+                primary,
+                constraint,
+                // MySQL has no partial indexes.
+                partial: false,
+            },
+            columns,
+        );
     }
     shape
 }
@@ -445,7 +516,8 @@ async fn introspect_sqlite(db: &DatabaseConnection, table: &str) -> Shape {
     .first()
     .and_then(|row| text(row, 0))
     .unwrap_or_default();
-    let mut primary_key = Vec::new();
+    // (position in the key, column); `pk` is the 1-based position, 0 outside the key.
+    let mut primary_key: Vec<(i64, String)> = Vec::new();
     for row in rows(
         db,
         "SELECT name, type, CAST(\"notnull\" AS TEXT), dflt_value, CAST(pk AS TEXT) \
@@ -456,14 +528,15 @@ async fn introspect_sqlite(db: &DatabaseConnection, table: &str) -> Shape {
     {
         let name = text(&row, 0).unwrap_or_default();
         let kind = kind(DatabaseBackend::Sqlite, &text(&row, 1).unwrap_or_default());
-        let primary = text(&row, 4).as_deref() != Some("0");
+        let position: i64 = text(&row, 4).and_then(|pk| pk.parse().ok()).unwrap_or(0);
+        let primary = position > 0;
         if primary {
-            primary_key.push(name.clone());
+            primary_key.push((position, name.clone()));
         }
         shape.columns.insert(
             name,
             Column {
-                default: default(text(&row, 3), &kind),
+                default: default(DatabaseBackend::Sqlite, text(&row, 3), &kind),
                 nullable: text(&row, 2).as_deref() == Some("0"),
                 auto_increment: primary
                     && create_sql.to_ascii_uppercase().contains("AUTOINCREMENT"),
@@ -471,10 +544,12 @@ async fn introspect_sqlite(db: &DatabaseConnection, table: &str) -> Shape {
             },
         );
     }
-    shape.primary_key = primary_key;
+    primary_key.sort();
+    shape.primary_key = primary_key.into_iter().map(|(_, column)| column).collect();
     for row in rows(
         db,
-        "SELECT name, CAST(\"unique\" AS TEXT), origin FROM pragma_index_list(?)",
+        "SELECT name, CAST(\"unique\" AS TEXT), origin, CAST(partial AS TEXT) \
+         FROM pragma_index_list(?)",
         table,
     )
     .await
@@ -493,35 +568,506 @@ async fn introspect_sqlite(db: &DatabaseConnection, table: &str) -> Shape {
         record_index(
             &mut shape,
             &name,
-            text(&row, 1).as_deref() == Some("1"),
-            origin == "pk",
-            origin == "u",
+            IndexKind {
+                unique: text(&row, 1).as_deref() == Some("1"),
+                primary: origin == "pk",
+                constraint: origin == "u",
+                partial: text(&row, 3).as_deref() == Some("1"),
+            },
             columns,
         );
     }
     shape
 }
 
-fn record_index(
-    shape: &mut Shape,
-    name: &str,
+/// What kind of index a catalog row describes.
+#[derive(Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent catalog flags, read as reported"
+)]
+struct IndexKind {
     unique: bool,
     primary: bool,
+    /// Backs a constraint (named after it, not by the migration).
     constraint: bool,
-    columns: Vec<String>,
-) {
-    if primary {
+    partial: bool,
+}
+
+fn record_index(shape: &mut Shape, name: &str, kind: IndexKind, columns: Vec<String>) {
+    if kind.primary {
         if shape.primary_key.is_empty() {
             shape.primary_key = columns;
         }
         return;
     }
-    if unique {
+    // A partial unique index does not make its columns unique across the table.
+    if kind.unique && !kind.partial {
         shape.unique.insert(columns.clone());
     }
-    if !constraint {
-        shape
-            .named_indexes
-            .insert(name.to_owned(), (unique, columns));
+    if !kind.constraint {
+        shape.named_indexes.insert(
+            name.to_owned(),
+            IndexShape {
+                unique: kind.unique,
+                partial: kind.partial,
+                columns,
+            },
+        );
+    }
+}
+
+/// Each case proves one thing the checks must catch (it fails without the fix that added it)
+/// and that the correct shape still passes.
+#[cfg(test)]
+mod tests {
+    use sea_orm_migration::prelude::*;
+    use sea_orm_migration::sea_orm::{
+        ConnectOptions, ConnectionTrait, Database, DatabaseBackend, DatabaseConnection,
+        EntityTrait, Schema,
+    };
+
+    use super::{
+        CreateForgeTable, EntityTable, IDENTIFIER_LIMIT, assert_forge_identifiers,
+        assert_schema_equals_entities, default, forge_identifiers,
+    };
+
+    /// `column VARCHAR(16) DEFAULT 'prod'`.
+    mod mode {
+        use sea_orm::entity::prelude::*;
+
+        #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+        #[sea_orm(table_name = "t_mode")]
+        pub struct Model {
+            #[sea_orm(primary_key)]
+            pub id: i64,
+            #[sea_orm(column_type = "String(StringLen::N(16))", default_value = "prod")]
+            pub mode: String,
+        }
+
+        #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+        pub enum Relation {}
+
+        impl ActiveModelBehavior for ActiveModel {}
+    }
+
+    /// The same table with `DEFAULT 'prod::shadow'`.
+    mod shadow_mode {
+        use sea_orm::entity::prelude::*;
+
+        #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+        #[sea_orm(table_name = "t_mode")]
+        pub struct Model {
+            #[sea_orm(primary_key)]
+            pub id: i64,
+            #[sea_orm(
+                column_type = "String(StringLen::N(16))",
+                default_value = "prod::shadow"
+            )]
+            pub mode: String,
+        }
+
+        #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+        pub enum Relation {}
+
+        impl ActiveModelBehavior for ActiveModel {}
+    }
+
+    /// A composite primary key `(a, b)`.
+    mod pair {
+        use sea_orm::entity::prelude::*;
+
+        #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+        #[sea_orm(table_name = "t_pair")]
+        pub struct Model {
+            #[sea_orm(primary_key, auto_increment = false)]
+            pub a: i64,
+            #[sea_orm(primary_key, auto_increment = false)]
+            pub b: i64,
+        }
+
+        #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+        pub enum Relation {}
+
+        impl ActiveModelBehavior for ActiveModel {}
+    }
+
+    /// A table with a key column and a timestamp.
+    mod keyed {
+        use sea_orm::entity::prelude::*;
+
+        #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+        #[sea_orm(table_name = "t_keyed")]
+        pub struct Model {
+            #[sea_orm(primary_key)]
+            pub id: i64,
+            #[sea_orm(column_type = "String(StringLen::N(64))")]
+            pub ns: String,
+            #[sea_orm(column_type = "String(StringLen::N(128))")]
+            pub name: String,
+            pub at: DateTimeUtc,
+        }
+
+        #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+        pub enum Relation {}
+
+        impl ActiveModelBehavior for ActiveModel {}
+    }
+
+    async fn entity_table<E: EntityTrait>(db: &DatabaseConnection, entity: E) {
+        db.execute(&Schema::new(db.get_database_backend()).create_table_from_entity(entity))
+            .await
+            .expect("entity table");
+    }
+
+    async fn run(db: &DatabaseConnection, sql: &str) {
+        db.execute_unprepared(sql)
+            .await
+            .unwrap_or_else(|error| panic!("{sql}: {error}"));
+    }
+
+    /// Whether the check rejects `migrated` against `tables`: it panics on a mismatch.
+    async fn rejects(
+        migrated: &DatabaseConnection,
+        expected: &DatabaseConnection,
+        tables: fn() -> Vec<EntityTable>,
+    ) -> bool {
+        let (migrated, expected) = (migrated.clone(), expected.clone());
+        tokio::spawn(
+            async move { assert_schema_equals_entities(&migrated, &expected, tables()).await },
+        )
+        .await
+        .is_err_and(|error| error.is_panic())
+    }
+
+    /// Two empty `SQLite` databases: (migrated, expected).
+    async fn sqlite_pair(
+        directory: &aster_forge_test::temp::TestTempDir,
+    ) -> [DatabaseConnection; 2] {
+        let mut pair = Vec::new();
+        for file in ["migrated.db", "expected.db"] {
+            let mut options = ConnectOptions::new(aster_forge_test::temp::sqlite_database_url(
+                directory.join(file),
+            ));
+            options.max_connections(1);
+            pair.push(Database::connect(options).await.expect("sqlite"));
+        }
+        pair.try_into().expect("two connections")
+    }
+
+    #[test]
+    fn a_double_colon_inside_a_literal_is_content() {
+        for backend in [
+            DatabaseBackend::Sqlite,
+            DatabaseBackend::Postgres,
+            DatabaseBackend::MySql,
+        ] {
+            assert_eq!(
+                default(backend, Some("'prod::shadow'".to_owned()), "varchar"),
+                Some("prod::shadow".to_owned()),
+                "{backend:?}"
+            );
+        }
+        assert_eq!(
+            default(
+                DatabaseBackend::Postgres,
+                Some("'prod::shadow'::character varying".to_owned()),
+                "varchar"
+            ),
+            Some("prod::shadow".to_owned())
+        );
+        assert_eq!(
+            default(
+                DatabaseBackend::Postgres,
+                Some("'it''s'::text".to_owned()),
+                "text"
+            ),
+            Some("it's".to_owned())
+        );
+        assert_eq!(
+            default(
+                DatabaseBackend::MySql,
+                Some("prod::shadow".to_owned()),
+                "varchar"
+            ),
+            Some("prod::shadow".to_owned())
+        );
+        assert_eq!(
+            default(DatabaseBackend::Postgres, Some("0".to_owned()), "bigint"),
+            Some("0".to_owned())
+        );
+        assert_eq!(
+            default(
+                DatabaseBackend::Postgres,
+                Some("false".to_owned()),
+                "boolean"
+            ),
+            Some("false".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_defaults_differing_after_a_double_colon_are_refused() {
+        let directory = aster_forge_test::temp::TestTempDir::new("schema-default");
+        let [migrated, expected] = sqlite_pair(&directory).await;
+        entity_table(&migrated, shadow_mode::Entity).await;
+        assert!(
+            rejects(&migrated, &expected, || vec![
+                EntityTable::of::<mode::Entity>()
+            ])
+            .await
+        );
+
+        let directory = aster_forge_test::temp::TestTempDir::new("schema-default-ok");
+        let [migrated, expected] = sqlite_pair(&directory).await;
+        entity_table(&migrated, shadow_mode::Entity).await;
+        assert!(
+            !rejects(&migrated, &expected, || vec![EntityTable::of::<
+                shadow_mode::Entity,
+            >()])
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_composite_primary_key_order_is_compared() {
+        let directory = aster_forge_test::temp::TestTempDir::new("schema-pk");
+        let [migrated, expected] = sqlite_pair(&directory).await;
+        run(
+            &migrated,
+            "CREATE TABLE t_pair (a integer NOT NULL, b integer NOT NULL, PRIMARY KEY (b, a))",
+        )
+        .await;
+        assert!(
+            rejects(&migrated, &expected, || vec![
+                EntityTable::of::<pair::Entity>()
+            ])
+            .await
+        );
+
+        let directory = aster_forge_test::temp::TestTempDir::new("schema-pk-ok");
+        let [migrated, expected] = sqlite_pair(&directory).await;
+        run(
+            &migrated,
+            "CREATE TABLE t_pair (a integer NOT NULL, b integer NOT NULL, PRIMARY KEY (a, b))",
+        )
+        .await;
+        assert!(
+            !rejects(&migrated, &expected, || vec![
+                EntityTable::of::<pair::Entity>()
+            ])
+            .await
+        );
+    }
+
+    fn keyed_unique() -> Vec<EntityTable> {
+        vec![
+            EntityTable::of::<keyed::Entity>().unique_index("idx_t_keyed_ns_name", &["ns", "name"]),
+        ]
+    }
+
+    #[tokio::test]
+    async fn sqlite_partial_index_does_not_pass_for_a_full_one() {
+        let directory = aster_forge_test::temp::TestTempDir::new("schema-partial");
+        let [migrated, expected] = sqlite_pair(&directory).await;
+        entity_table(&migrated, keyed::Entity).await;
+        run(
+            &migrated,
+            "CREATE UNIQUE INDEX idx_t_keyed_ns_name ON t_keyed (ns, name) WHERE ns <> 'excluded'",
+        )
+        .await;
+        assert!(rejects(&migrated, &expected, keyed_unique).await);
+
+        let directory = aster_forge_test::temp::TestTempDir::new("schema-partial-ok");
+        let [migrated, expected] = sqlite_pair(&directory).await;
+        entity_table(&migrated, keyed::Entity).await;
+        run(
+            &migrated,
+            "CREATE UNIQUE INDEX idx_t_keyed_ns_name ON t_keyed (ns, name)",
+        )
+        .await;
+        assert!(!rejects(&migrated, &expected, keyed_unique).await);
+    }
+
+    #[tokio::test]
+    async fn postgres_timestamp_precision_is_compared() {
+        use aster_forge_test::postgres::PostgresTestContainer;
+        let container = PostgresTestContainer::start(&suite()).await;
+        for (precision, refused) in [("0", true), ("6", false)] {
+            let migrated_database = container.create_database(&unique("ts_migrated")).await;
+            let expected_database = container.create_database(&unique("ts_expected")).await;
+            let migrated = migrated_database.connect().await;
+            let expected = expected_database.connect().await;
+            entity_table(&migrated, keyed::Entity).await;
+            run(
+                &migrated,
+                &format!(
+                    "ALTER TABLE t_keyed ALTER COLUMN at TYPE timestamp({precision}) with time zone"
+                ),
+            )
+            .await;
+            assert_eq!(
+                rejects(&migrated, &expected, || vec![EntityTable::of::<
+                    keyed::Entity,
+                >()])
+                .await,
+                refused,
+                "timestamp({precision})"
+            );
+            migrated.close().await.expect("close");
+            expected.close().await.expect("close");
+            migrated_database.cleanup().await;
+            expected_database.cleanup().await;
+        }
+    }
+
+    fn keyed_name_index() -> Vec<EntityTable> {
+        vec![EntityTable::of::<keyed::Entity>().index("idx_t_keyed_name", &["name"])]
+    }
+
+    #[tokio::test]
+    async fn mysql_prefix_index_does_not_pass_for_a_full_one() {
+        use aster_forge_test::mysql::MysqlTestContainer;
+        let container = MysqlTestContainer::start(&suite()).await;
+        let root = Database::connect(container.root_url()).await.expect("root");
+        for (column, refused) in [("name(8)", true), ("name", false)] {
+            let names = [unique("idx_migrated"), unique("idx_expected")];
+            for name in &names {
+                container.remember_resource(name);
+                run(&root, &format!("CREATE DATABASE `{name}`")).await;
+            }
+            let migrated = Database::connect(container.database_url(&names[0]))
+                .await
+                .expect("migrated");
+            let expected = Database::connect(container.database_url(&names[1]))
+                .await
+                .expect("expected");
+            entity_table(&migrated, keyed::Entity).await;
+            run(
+                &migrated,
+                &format!("CREATE INDEX idx_t_keyed_name ON t_keyed ({column})"),
+            )
+            .await;
+            assert_eq!(
+                rejects(&migrated, &expected, keyed_name_index).await,
+                refused,
+                "index on {column}"
+            );
+            migrated.close().await.expect("close");
+            expected.close().await.expect("close");
+            for name in &names {
+                run(&root, &format!("DROP DATABASE IF EXISTS `{name}`")).await;
+                container.forget_resource(name);
+            }
+        }
+        root.close().await.expect("close root");
+    }
+
+    fn suite() -> aster_forge_test::suite::TestContainerSuite {
+        aster_forge_test::suite::TestContainerSuite::new("aster-forge-db-migration-test-support")
+    }
+
+    fn unique(prefix: &str) -> String {
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        format!(
+            "{prefix}_{}_{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        )
+    }
+
+    // --- Identifiers ---------------------------------------------------------------------------
+
+    /// 58 bytes: `<table>_pkey` is exactly 63.
+    const LONG_TABLE: &str = "aster_forge_0123456789012345678901234567890123456789012345";
+    /// 40 bytes.
+    const MID_TABLE: &str = "aster_forge_0123456789012345678901234567";
+
+    fn without_serial(_: DatabaseBackend) -> TableCreateStatement {
+        Table::create()
+            .table(Alias::new(LONG_TABLE))
+            .col(
+                ColumnDef::new(Alias::new("k"))
+                    .string_len(8)
+                    .not_null()
+                    .primary_key(),
+            )
+            .to_owned()
+    }
+
+    fn with_long_serial(_: DatabaseBackend) -> TableCreateStatement {
+        Table::create()
+            .table(Alias::new(MID_TABLE))
+            .col(
+                ColumnDef::new(Alias::new("row_identifier_value"))
+                    .big_integer()
+                    .not_null()
+                    .auto_increment()
+                    .primary_key(),
+            )
+            .to_owned()
+    }
+
+    fn with_quoted_default(_: DatabaseBackend) -> TableCreateStatement {
+        Table::create()
+            .table(Alias::new("aster_forge_quoted"))
+            .col(
+                ColumnDef::new(Alias::new("id"))
+                    .big_integer()
+                    .not_null()
+                    .primary_key(),
+            )
+            .col(
+                ColumnDef::new(Alias::new("note"))
+                    .string_len(255)
+                    .not_null()
+                    .default(format!("\"{}\"", "x".repeat(70))),
+            )
+            .to_owned()
+    }
+
+    fn no_indexes() -> Vec<(&'static str, IndexCreateStatement)> {
+        Vec::new()
+    }
+
+    #[test]
+    fn identifier_limits_follow_the_sequence_postgres_derives() {
+        assert_eq!(LONG_TABLE.len() + "_pkey".len(), IDENTIFIER_LIMIT);
+        // No auto-increment column: no sequence, and the 63-byte primary key name fits.
+        let names = forge_identifiers(&CreateForgeTable::new(
+            "m1",
+            LONG_TABLE,
+            without_serial,
+            no_indexes,
+        ));
+        assert!(
+            !names.iter().any(|name| name.ends_with("_seq")),
+            "{names:?}"
+        );
+        assert_forge_identifiers(&CreateForgeTable::new(
+            "m1",
+            LONG_TABLE,
+            without_serial,
+            no_indexes,
+        ));
+
+        // The sequence is named after the real column: 40 + 1 + 20 + 4 = 65 bytes.
+        let serial = CreateForgeTable::new("m1", MID_TABLE, with_long_serial, no_indexes);
+        let sequence = format!("{MID_TABLE}_row_identifier_value_seq");
+        assert_eq!(sequence.len(), 65);
+        assert!(forge_identifiers(&serial).contains(&sequence));
+        assert!(
+            std::panic::catch_unwind(|| assert_forge_identifiers(&serial)).is_err(),
+            "{sequence} is over the limit"
+        );
+    }
+
+    #[test]
+    fn a_quoted_string_in_a_default_is_not_an_identifier() {
+        let entry =
+            CreateForgeTable::new("m1", "aster_forge_quoted", with_quoted_default, no_indexes);
+        let names = forge_identifiers(&entry);
+        assert!(names.iter().all(|name| !name.contains("xxx")), "{names:?}");
+        assert_forge_identifiers(&entry);
     }
 }

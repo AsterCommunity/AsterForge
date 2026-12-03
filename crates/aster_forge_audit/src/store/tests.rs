@@ -4,7 +4,10 @@
 use chrono::{TimeZone, Utc};
 
 use super::entity::Model;
-use super::{AuditLogCreate, AuditLogCursorSlice, AuditLogEntry};
+use super::{
+    AuditLogCreate, AuditLogCursorSlice, AuditLogEntry, AuditLogField, AuditLogFieldProblem,
+    AuditLogStoreError,
+};
 
 fn model(id: i64) -> Model {
     Model {
@@ -37,8 +40,7 @@ fn over_fetch_slices_at_the_limit() {
         (200, 200, 200, false),
         (201, 200, 200, true),
     ] {
-        let slice = AuditLogCursorSlice::from_overfetch(models(fetched), 7, limit)
-            .expect("slice of a page");
+        let slice = AuditLogCursorSlice::from_overfetch(models(fetched), 7, limit);
         assert_eq!(slice.items.len(), kept, "{fetched} rows, limit {limit}");
         assert_eq!(slice.has_more, has_more, "{fetched} rows, limit {limit}");
         assert_eq!(slice.total, 7);
@@ -90,47 +92,126 @@ fn request() -> AuditLogCreate {
     }
 }
 
-/// A named change to a valid request.
-type Change = (&'static str, fn(&mut AuditLogCreate));
+/// A named change to a valid request, and the exact refusal it must produce.
+type Case = (fn(&mut AuditLogCreate), AuditLogField, AuditLogFieldProblem);
 
-/// Every limit admits its exact length and refuses one byte more; empty or blank required
-/// fields and a negative actor are refused.
+fn too_long(max_bytes: usize) -> AuditLogFieldProblem {
+    AuditLogFieldProblem::TooLong { max_bytes }
+}
+
+/// Every field at its limit is accepted; every field one byte over its limit, empty or blank,
+/// or negative is refused with exactly that field and problem, as `InvalidEntry` before any
+/// database access.
 #[test]
-fn validation_accepts_each_limit_and_refuses_one_more() {
+fn validation_refuses_every_field_and_problem_exactly() {
     assert!(request().validate().is_ok(), "every field at its limit");
-    let over: [Change; 5] = [
-        ("action", |r| r.action.push('x')),
-        ("entity type", |r| r.entity_type.push('x')),
-        ("entity name", |r| {
-            r.entity_name.as_mut().expect("set").push('x');
-        }),
-        ("ip address", |r| {
-            r.ip_address.as_mut().expect("set").push('x');
-        }),
-        ("user agent", |r| {
-            r.user_agent.as_mut().expect("set").push('x');
-        }),
-    ];
-    for (field, grow) in over {
-        let mut record = request();
-        grow(&mut record);
-        let error = record.validate().expect_err(field);
-        assert!(!error.is_retryable(), "{field}: {error}");
-        assert!(error.to_string().contains(field), "{field}: {error}");
-    }
-    let refused: [Change; 5] = [
-        ("empty action", |r| r.action.clear()),
-        ("blank action", |r| r.action = " \t".to_owned()),
-        ("empty entity type", |r| r.entity_type.clear()),
-        ("blank entity type", |r| r.entity_type = " ".to_owned()),
-        ("negative user", |r| r.user_id = -1),
-    ];
-    for (case, change) in refused {
-        let mut record = request();
-        change(&mut record);
-        assert!(record.validate().is_err(), "{case}");
-    }
     let mut system = request();
     system.user_id = 0;
     assert!(system.validate().is_ok(), "user 0 is the system actor");
+    let cases: [Case; 10] = [
+        (
+            |r| r.user_id = -1,
+            AuditLogField::UserId,
+            AuditLogFieldProblem::Negative,
+        ),
+        (
+            |r| r.user_id = i64::MIN,
+            AuditLogField::UserId,
+            AuditLogFieldProblem::Negative,
+        ),
+        (
+            |r| r.action.clear(),
+            AuditLogField::Action,
+            AuditLogFieldProblem::Empty,
+        ),
+        (
+            |r| r.action = " \t".to_owned(),
+            AuditLogField::Action,
+            AuditLogFieldProblem::Empty,
+        ),
+        (|r| r.action.push('x'), AuditLogField::Action, too_long(64)),
+        (
+            |r| r.entity_type = " ".to_owned(),
+            AuditLogField::EntityType,
+            AuditLogFieldProblem::Empty,
+        ),
+        (
+            |r| r.entity_type.push('x'),
+            AuditLogField::EntityType,
+            too_long(64),
+        ),
+        (
+            |r| r.entity_name.as_mut().expect("set").push('x'),
+            AuditLogField::EntityName,
+            too_long(255),
+        ),
+        (
+            |r| r.ip_address.as_mut().expect("set").push('x'),
+            AuditLogField::IpAddress,
+            too_long(128),
+        ),
+        (
+            |r| r.user_agent.as_mut().expect("set").push('x'),
+            AuditLogField::UserAgent,
+            too_long(512),
+        ),
+    ];
+    for (change, field, problem) in cases {
+        let mut record = request();
+        change(&mut record);
+        let error = record.validate().expect_err("refused");
+        assert!(
+            matches!(
+                error,
+                AuditLogStoreError::InvalidEntry { field: f, problem: p } if f == field && p == problem
+            ),
+            "{field:?} {problem:?}: {error:?}"
+        );
+        assert_eq!(record.invalid_field(), Some((field, problem)));
+        assert_eq!(error.to_string(), format!("{field} {problem}"));
+    }
+    let mut empty_type = request();
+    empty_type.entity_type.clear();
+    assert_eq!(
+        empty_type.invalid_field(),
+        Some((AuditLogField::EntityType, AuditLogFieldProblem::Empty))
+    );
+}
+
+/// The texts name the field and the rule; the database variant hides the driver text.
+#[test]
+fn error_texts_are_fixed() {
+    assert_eq!(
+        AuditLogStoreError::InvalidEntry {
+            field: AuditLogField::UserAgent,
+            problem: too_long(512)
+        }
+        .to_string(),
+        "audit log user agent must be at most 512 bytes"
+    );
+    assert_eq!(
+        format!(
+            "{} {}",
+            AuditLogField::UserId,
+            AuditLogFieldProblem::Negative
+        ),
+        "audit log user id must be non-negative"
+    );
+    assert_eq!(
+        format!("{} {}", AuditLogField::Action, AuditLogFieldProblem::Empty),
+        "audit log action must not be empty"
+    );
+    let database = AuditLogStoreError::Database(aster_forge_db::DbError::database_operation(
+        "duplicate key (entity_name)=(alice)",
+    ));
+    assert_eq!(
+        database.to_string(),
+        "the audit log database operation failed"
+    );
+    assert!(
+        std::error::Error::source(&database)
+            .expect("driver error")
+            .to_string()
+            .contains("alice")
+    );
 }

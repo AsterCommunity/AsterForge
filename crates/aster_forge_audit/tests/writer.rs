@@ -163,10 +163,16 @@ async fn invalid_batch_contract(db: &DatabaseConnection) {
     let mut invalid = request(2);
     invalid.action = "x".repeat(65);
     writer.record(valid).await.unwrap();
-    let Err(AuditRecordError::Invalid(error)) = writer.record(invalid).await else {
+    let Err(AuditRecordError::Invalid { field, problem }) = writer.record(invalid).await else {
         panic!("an invalid record must be rejected before admission");
     };
-    assert!(!error.is_retryable());
+    assert_eq!(
+        (field, problem),
+        (
+            AuditLogField::Action,
+            AuditLogFieldProblem::TooLong { max_bytes: 64 }
+        )
+    );
     writer.flush(deadline()).await.unwrap();
     assert_eq!(count(db).await, 1);
     assert_eq!(writer.unconfirmed(), []);
@@ -321,6 +327,9 @@ async fn postgres_constraint_failure(db: &DatabaseConnection) {
     let WriteFailureCause::Persistence(error) = failure.cause else {
         panic!("lost database error")
     };
+    let AuditLogStoreError::Database(error) = &*error else {
+        panic!("expected a database error, got {error:?}")
+    };
     assert_eq!(
         error.database_error_kind(),
         Some(DatabaseErrorKind::UniqueConstraint)
@@ -381,6 +390,9 @@ async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
     assert_eq!(failure.class, WriteFailureClass::Retryable);
     let WriteFailureCause::Persistence(error) = failure.cause else {
         panic!("lost database error")
+    };
+    let AuditLogStoreError::Database(error) = &*error else {
+        panic!("expected a database error, got {error:?}")
     };
     assert_eq!(
         error.database_error_kind(),
@@ -751,7 +763,13 @@ async fn exact_audit_field_boundaries_admit_valid_and_reject_overflow() {
     let db = sqlite().await;
     let writer = writer(&db, 16, 16, Duration::from_secs(30)).await;
     writer.start().await.unwrap();
-    for (field, maximum) in [(0, 64), (1, 64), (2, 255), (3, 128), (4, 512)] {
+    for (field, maximum, refused) in [
+        (0, 64, AuditLogField::Action),
+        (1, 64, AuditLogField::EntityType),
+        (2, 255, AuditLogField::EntityName),
+        (3, 128, AuditLogField::IpAddress),
+        (4, 512, AuditLogField::UserAgent),
+    ] {
         for overflow in [false, true] {
             let mut record = request(field);
             let value = "x".repeat(maximum + usize::from(overflow));
@@ -769,7 +787,16 @@ async fn exact_audit_field_boundaries_admit_valid_and_reject_overflow() {
                 "field={field}, overflow={overflow}"
             );
             if overflow {
-                assert!(matches!(result, Err(AuditRecordError::Invalid(_))));
+                let Err(AuditRecordError::Invalid { field, problem }) = result else {
+                    panic!("expected an invalid record, got {result:?}");
+                };
+                assert_eq!(
+                    (field, problem),
+                    (
+                        refused,
+                        AuditLogFieldProblem::TooLong { max_bytes: maximum }
+                    )
+                );
             }
         }
     }

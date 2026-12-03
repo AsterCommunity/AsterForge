@@ -99,6 +99,24 @@ impl TestDatabase {
         }
     }
 
+    /// A second, independent connection to the same database, for a concurrent writer.
+    pub async fn second_connection(&self) -> DatabaseConnection {
+        match &self.owner {
+            Owner::Sqlite(directory) => {
+                let mut options =
+                    ConnectOptions::new(sqlite_database_url(directory.join("audit.db")));
+                options.max_connections(1);
+                Database::connect(options).await.expect("second sqlite")
+            }
+            #[cfg(feature = "database-container-tests")]
+            Owner::Postgres(_, database) => database.connect().await,
+            #[cfg(feature = "database-container-tests")]
+            Owner::MySql(container, name) => Database::connect(container.database_url(name))
+                .await
+                .expect("second mysql"),
+        }
+    }
+
     pub fn backend(&self) -> DatabaseBackend {
         self.db.get_database_backend()
     }

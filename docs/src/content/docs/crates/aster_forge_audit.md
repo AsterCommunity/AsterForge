@@ -24,12 +24,17 @@ title: "aster_forge_audit"
 
 ## Cargo
 
+运行时 crate（用 store 和缓冲 writer）的 `Cargo.toml`：
+
 ```toml
 [dependencies]
-# 运行时：store 与缓冲 writer
 aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", features = ["store"] }
+```
 
-# 跑迁移的组件（产品的 migration crate）
+跑迁移的 crate（产品的 migration crate）的 `Cargo.toml`：
+
+```toml
+[dependencies]
 aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", features = ["migrations"] }
 ```
 
@@ -176,7 +181,12 @@ let entry: aster_forge_audit::AuditLogEntry = audit
 | `delete_before(cutoff)` | 删除 `created_at < cutoff` 的行，返回删除数。 |
 | `find_with_filters_cursor(AuditLogQuery)` | 按 `(created_at, id)` 倒序 cursor 分页，`limit` 限制在 `1..=200`。 |
 
-错误类型是 `aster_forge_db::DbError`，保留驱动分类（唯一约束、锁冲突等）。
+错误类型是 `AuditLogStoreError`：
+
+- `InvalidEntry { field: AuditLogField, problem: AuditLogFieldProblem }`：写入前的校验失败，不碰数据库，原样重试会同样失败。`problem` 是 `Empty`、`TooLong { max_bytes }` 或 `Negative`（`user_id < 0`）。按变体匹配，不要解析文案。
+- `Database(DbError)`：数据库操作失败。`Display` 固定为 “the audit log database operation failed”，不带驱动文本（驱动错误可能带出行里的值）；`DbError` 在变体里，也是 `source()`，保留驱动分类（可重试、提交结果未知、唯一约束、锁超时等）。
+
+`find_with_filters_cursor` 在一个只读快照（`aster_forge_db::transaction::with_read_snapshot`）里先数总数、再取这一页，所以 `total`、`items` 和 `has_more` 描述的是同一个提交状态：并发写入的行要么同时出现在两者里，要么都不出现。
 
 ### Buffered writer
 
@@ -223,7 +233,7 @@ shutdown phase 名继续保留。`AsterRuntime::run()` 会在所有 shutdown pha
 
 - `Queued`：仅接收到内存，不代表持久化。mandatory 策略不能仅检查此结果。
 - `DirectPersisted`：仅本次 overflow 记录已提交，不代表 queued batch 提交。
-- 错误为 `AuditRecordError`（`Invalid(DbError)` / `NotRunning` / `Full` / `DirectFailed(WriteFailure<DbError>)`）。它**不携带记录内容**：被拒绝的记录直接丢弃，`Debug` / `Display` 打日志不会泄露 action、实体名或 details。
+- 错误为 `AuditRecordError`（`Invalid { field, problem }` / `NotRunning` / `Full` / `DirectFailed(WriteFailure<AuditLogStoreError>)`）。它**不携带记录内容**：被拒绝的记录直接丢弃，`Debug` / `Display` 打日志不会泄露 action、实体名或 details。
 - `NotRunning` / `Full`：未接受记录。不要重试或改走另一条写入路径；确实需要重试的产品在调用前自行 clone。
 - `DirectFailed(failure)`：已接受的 direct record 仍保留在 writer，之后可能被持久化，再写一次会产生重复；错误保留原始 `DbError`。
 
@@ -306,6 +316,8 @@ startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 
 | `aster_forge_db_migration::legacy::{create_audit_logs_table, …, AUDIT_LOG_*}` | `aster_forge_audit::legacy::{…}`，内容不变 |
 | `LegacyImport::audit_logs()` | `aster_forge_audit::legacy::import()` |
 | `AuditWriter::new(DatabaseConnection)` | `AuditWriter::new(AuditLogStore)` |
+| 返回 `aster_forge_db::DbError`（校验失败是 `non_retryable` 文本） | 返回 `AuditLogStoreError`：校验失败是 `InvalidEntry { field, problem }`，数据库失败是 `Database(DbError)`；writer 的 `flush`/`stop`/`snapshot` 和 `WriteFailure` 都改用它 |
+| `AuditRecordError::Invalid(DbError)` | `AuditRecordError::Invalid { field, problem }` |
 | feature `db-writer` / `db-writer-native-tls` | `store`（不再选 TLS 后端） |
 | feature `mail-outbox-dependency` 和按它补默认依赖的构造函数 | 每个构造函数显式传 `shutdown_dependencies`；原来的 `*_after` 变体改名为不带后缀的名字 |
 
@@ -335,4 +347,4 @@ Forge 侧承接：
 
 ## 入队前字段校验
 
-`AuditWriter::record` 复用 `AuditLogCreate::validate()`，在队列和 direct-overflow admission 前拒绝确定性非法字段，返回 `AuditRecordError::Invalid(error)`，记录被丢弃。非法记录不占容量、不触发数据库 I/O，也不阻塞后续正常审计。调用方穷尽匹配必须处理新变体。真正的数据库失败仍按原语义保留记录，永久失败和未知提交不会自动重放。
+`AuditWriter::record` 复用 `AuditLogCreate::validate()`，在队列和 direct-overflow admission 前拒绝确定性非法字段，返回 `AuditRecordError::Invalid { field, problem }`，记录被丢弃。非法记录不占容量、不触发数据库 I/O，也不阻塞后续正常审计。调用方穷尽匹配必须处理新变体。真正的数据库失败仍按原语义保留记录，永久失败和未知提交不会自动重放。
