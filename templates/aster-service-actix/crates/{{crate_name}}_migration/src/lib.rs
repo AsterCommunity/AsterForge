@@ -35,7 +35,7 @@ pub const MIGRATION_LOCK_NAMESPACE: &str = "{{crate_name}}:database_migrations";
 pub fn forge_migrations() -> aster_forge_db_migration::ForgeMigrations {
     aster_forge_db_migration::ForgeMigrations::new()
         .extend(aster_forge_db_migration::runtime_lease_migrations())
-        .extend(aster_forge_db_migration::scheduled_task_migrations())
+        .extend(aster_forge_tasks::migrations())
         .extend(aster_forge_db_migration::system_config_migrations())
         .extend(aster_forge_mail::migrations())
         .extend(aster_forge_audit::migrations())

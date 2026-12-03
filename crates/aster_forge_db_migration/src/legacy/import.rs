@@ -11,7 +11,7 @@ use sea_orm_migration::sea_orm::{
 ///
 /// Products take one from the crate that owns the table (`aster_forge_audit::legacy::import()`,
 /// or the constructors here for the tables this crate still holds: [`Self::runtime_leases`],
-/// [`Self::scheduled_tasks`], [`Self::system_config`]), optionally point it
+/// [`Self::system_config`]), optionally point it
 /// at another source table name with [`Self::from_table`], and call [`Self::run`] (or
 /// [`Self::discard`]) from a product migration:
 ///
@@ -200,36 +200,6 @@ impl LegacyImport {
             optional_columns: &[super::RUNTIME_LEASE_GENERATION_COLUMN],
             key: &[super::RUNTIME_LEASE_ID_COLUMN],
             unique: &[],
-            serial: None,
-        }
-    }
-
-    /// `scheduled_tasks` into `aster_forge_scheduled_tasks` (keeps each task's next run).
-    #[cfg(feature = "scheduled-task")]
-    #[must_use]
-    pub fn scheduled_tasks() -> Self {
-        Self {
-            legacy_table: super::SCHEDULED_TASKS_TABLE.to_owned(),
-            target: aster_forge_db::schema::scheduled_tasks::TABLE,
-            columns: &[
-                super::SCHEDULED_TASK_ID_COLUMN,
-                super::SCHEDULED_TASK_NAMESPACE_COLUMN,
-                super::SCHEDULED_TASK_NAME_COLUMN,
-                super::SCHEDULED_TASK_DISPLAY_NAME_COLUMN,
-                super::SCHEDULED_TASK_NEXT_RUN_AT_COLUMN,
-                super::SCHEDULED_TASK_CLAIM_OWNER_ID_COLUMN,
-                super::SCHEDULED_TASK_CLAIM_EXPIRES_AT_COLUMN,
-                super::SCHEDULED_TASK_LAST_CLAIMED_AT_COLUMN,
-                super::SCHEDULED_TASK_LAST_FINISHED_AT_COLUMN,
-                super::SCHEDULED_TASK_CREATED_AT_COLUMN,
-                super::SCHEDULED_TASK_UPDATED_AT_COLUMN,
-            ],
-            optional_columns: &[],
-            key: &[super::SCHEDULED_TASK_ID_COLUMN],
-            unique: &[&[
-                super::SCHEDULED_TASK_NAMESPACE_COLUMN,
-                super::SCHEDULED_TASK_NAME_COLUMN,
-            ]],
             serial: None,
         }
     }

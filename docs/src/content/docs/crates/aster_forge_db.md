@@ -6,7 +6,7 @@ title: "aster_forge_db"
 
 `aster_forge_db` 提供 SeaORM 相关的共享基础设施：数据库连接、连接关闭、查询重试、分页构造、搜索 query 处理、排序 helper、事务封装、runtime lease 数据库 store、scheduled task catalog 数据库 store、system config store 和 mail outbox store（audit log store 在 `aster_forge_audit`）。Migration 执行协调和 migration-only schema helper 由 `aster_forge_db_migration` 提供。
 
-只用表功能（store、facade、`verify_schema`）的程序只依赖 `aster_forge_db`：表 feature（`runtime-lease`、`scheduled-task`、`system-config`）不会把 `aster_forge_db_migration` 或 `sea-orm-migration` 拉进依赖树（CI 用 `scripts/ci/check-db-runtime-isolation.py` 检查）。建表由拥有 schema 的组件运行 `aster_forge_db_migration::run_product_migrations` 完成，可以是另一个二进制或迁移 CLI。表、列、索引名的唯一来源是 `aster_forge_db::schema`（供 migration crate 使用）；这个 crate 不含 DDL，也不知道 migration 条目名。
+只用表功能（store、facade、`verify_schema`）的程序只依赖 `aster_forge_db`：表 feature（`runtime-lease`、`system-config`）不会把 `aster_forge_db_migration` 或 `sea-orm-migration` 拉进依赖树（CI 用 `scripts/ci/check-db-runtime-isolation.py` 检查）。建表由拥有 schema 的组件运行 `aster_forge_db_migration::run_product_migrations` 完成，可以是另一个二进制或迁移 CLI。表、列、索引名的唯一来源是 `aster_forge_db::schema`（供 migration crate 使用）；这个 crate 不含 DDL，也不知道 migration 条目名。
 
 ## 适用场景
 
@@ -89,54 +89,6 @@ with_transaction(&writer_db, async |txn| {
 - 只检查 generation 和 owner，不检查 `expires_at`：已过期但还没有人接管的 lease 仍然可以安全写入，也不依赖主机时钟。
 - 行锁也会阻塞本 leader 自己的续约，受保护事务要短；长时间批处理应分成多个小事务，每个事务各自检查 fence。
 - fence 只保护事务内的数据库写入。事务外的副作用（对象存储删除、外部调用）应由已提交的数据库状态驱动并保持幂等，例如先在受保护事务里删除 blob row，再删除物理对象。
-
-## Scheduled Tasks
-
-模块：`scheduled_task`
-
-`ScheduledTaskDbStore` 是 `aster_forge_tasks::ScheduledTaskStore` 的 SeaORM 实现，用来协调多实例服务里的固定周期任务。调度 DTO 和 runner trait 归 `aster_forge_tasks` 所有；这个 crate 只管理 `aster_forge_scheduled_tasks` 表的 schema 和 SeaORM store，不替产品执行任务，也不替代产品自己的 `background_tasks` 表。
-
-claim 生命周期有三个条件更新，全部以 task id + owner id + `last_claimed_at` 为 ownership 谓词：
-
-- `claim_due`：原子认领 due firing，fresh claim 或未到期的 row 返回 `None`。
-- `renew_claim`：任务体执行期间延长 `claim_expires_at`，谓词不匹配（firing 已被其他 runtime 认领）返回 `false`，不更新任何 row。
-- `complete_claim`：推进 `next_run_at` 并释放 claim，谓词不匹配返回 `false`。
-
-表结构由 Forge 维护：
-
-```text
-aster_forge_scheduled_tasks
-  task_id           primary key, usually namespace:task_name
-  namespace         product namespace
-  task_name         stable task wire name
-  display_name      operator-facing display name
-  next_run_at       next due time
-  claim_owner_id    current runtime owner
-  claim_expires_at  claim takeover deadline
-  last_claimed_at
-  last_finished_at
-  created_at
-  updated_at
-```
-
-这张表（`aster_forge_scheduled_tasks`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `scheduled-task` feature 并 extend `scheduled_task_migrations()`，条目 `com.astercosm.forge.tasks/m20261202_000101_scheduled_tasks` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `scheduled_tasks` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
-
-运行时接入：
-
-```rust
-let store = aster_forge_db::ScheduledTaskDbStore::new(writer_db.clone());
-```
-
-claim 语义：
-
-- row 不存在：由 runner 先 ensure catalog row。
-- `next_run_at` 还没到：不执行。
-- row 已到期且没有 fresh claim：当前 runtime 写入 `claim_owner_id` 并执行。
-- row 被其他 runtime fresh claim：跳过本轮。
-- claim 过期：其他 runtime 可以接管，适合进程崩溃恢复。
-- completion 要求 claim owner 和 claim timestamp 匹配，然后推进 `next_run_at` 并清理 claim。
-
-推荐配合 `background_tasks.dedupe_key` 使用。`aster_forge_scheduled_tasks` 解决“谁跑这一次计划触发”，`background_tasks.dedupe_key` 解决“这一次触发最多写一条历史/业务任务 row”。
 
 ## System Config
 
@@ -294,7 +246,6 @@ aster_forge_db = {
     features = [
         "runtime-component",
         "runtime-lease",
-        "scheduled-task",
         "system-config",
     ],
 }

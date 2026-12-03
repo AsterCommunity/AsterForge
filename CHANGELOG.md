@@ -10,8 +10,8 @@ own migrations. Its entries (see the crate docs for the table shapes):
 
 - `com.astercosm.forge.runtime/m20261202_000100_runtime_leases`
   (`runtime_lease_migrations()`) — `aster_forge_runtime_leases`.
-- `com.astercosm.forge.tasks/m20261202_000101_scheduled_tasks`
-  (`scheduled_task_migrations()`, `scheduled-task`) — `aster_forge_scheduled_tasks`.
+- `com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks`
+  (`aster_forge_tasks::migrations()`, feature `migrations`) — `aster_forge_scheduled_tasks`.
 - `com.astercosm.forge.mail/m20261204_000001_mail_outbox`
   (`aster_forge_mail::migrations()`, feature `migrations`) —
   `aster_forge_mail_outbox`.
@@ -26,6 +26,32 @@ Products adopting it add one import migration per legacy table (see
 cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
+
+- **The scheduled task table moves into `aster_forge_tasks` (breaking, RFC 0001 phase 3)** —
+  `aster_forge_scheduled_tasks` is now owned by `aster_forge_tasks`: the crate-private entity and
+  `ScheduledTaskDbStore` behind feature `store`, the migration set `aster_forge_tasks::migrations()`
+  (domain `com.astercosm.forge.tasks`, entry renamed to
+  `com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks`; unreleased, so no compatibility
+  name) and `aster_forge_tasks::legacy` (the frozen `scheduled_tasks` builders and `import()`)
+  behind feature `migrations`. `ScheduledTaskDbStore` is a `ForgeStore` built only with
+  `ScheduledTaskDbStore::connect(&ready)`; its public surface is the `ScheduledTaskStore` trait
+  (the inherent methods and the entity `Model` they returned are gone), with
+  `type Error = ScheduledTaskStoreError`: `InvalidEntry { field: ScheduledTaskField, problem:
+  ScheduledTaskFieldProblem }`, `ClaimExpiryOverflow` and `Database(DbError)` (the driver failure, with its retry classification, as its
+  source; the same shape as `AuditLogStoreError` and `MailOutboxStoreError`) replace the `DbError::NonRetryable` strings. It keeps the `Db` suffix because `ScheduledTaskStore` is the
+  backend-neutral trait it implements. Claim, renew, release and completion semantics are
+  unchanged. Removed without replacement: `aster_forge_db::scheduled_task` (entity,
+  `ScheduledTaskDbStore::new`), the `scheduled-task` features of `aster_forge_db` and
+  `aster_forge_db_migration`, `scheduled_task_migrations()`, `LegacyImport::scheduled_tasks()`,
+  the `scheduled_tasks` legacy builders in `aster_forge_db_migration::legacy` and
+  `schema::scheduled_tasks`. `aster_forge_db` no longer depends on `aster_forge_tasks`.
+  Migration: the component that runs the migrations enables `aster_forge_tasks/migrations`
+  (which implies `store`) and extends `aster_forge_tasks::migrations()`; runtime-only
+  components enable just `store`. Build the store once with
+  `ScheduledTaskDbStore::connect(&ready)` and pass it to `LeasedScheduledRuntimeConfig::new`;
+  match `ScheduledTaskStoreError` instead of `DbError`; import the legacy builders and
+  `legacy::import()` from `aster_forge_tasks`. (#172)
+
 
 - **Expand-only add-column entries** — `aster_forge_db_migration::AddForgeColumns` is the
   entry for a new column on an existing Forge table, next to `CreateForgeTable`, with its DDL

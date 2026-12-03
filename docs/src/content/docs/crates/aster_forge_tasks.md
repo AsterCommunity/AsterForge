@@ -39,6 +39,9 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 - `openapi`：给 step/status 等类型派生 OpenAPI schema。
 - `runtime`：启用 runtime worker、leased background tasks、periodic task 和 scheduled task runner。
 - `runtime-component`：启用 `background_task_component(...)`、`background_task_component_with_definitions(...)` 以及从 `AsterRuntime` shutdown token 生成 worker 的 component factory，并自动启用 `runtime`。
+- `store`：`aster_forge_scheduled_tasks` 表（RFC 0001，这个 crate 拥有）：`ScheduledTaskDbStore`（`ForgeStore`，`ScheduledTaskStore` 的数据库实现）、`ScheduledTaskStoreError` 和 `DOMAIN`，自动启用 `runtime`。只读写表、不跑 migration 的运行时只开这个。
+- `migrations`：表的 Forge migration 集合 `migrations()` 和旧表导入 `legacy`（冻结的 `scheduled_tasks` builder 与 `legacy::import()`），自动启用 `store`。只开 `store` 时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
+- `store` 和 `migrations` 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次。
 
 ## 模块地图
 
@@ -470,9 +473,9 @@ let outcome = aster_forge_tasks::ensure_active_task(
 - `Err(_)` 视为瞬时存储错误，记录 warn 后下一 tick 重试。
 - 续约失败永远不中止业务函数——产品任务体跑到一半被强制取消可能比偶发重复执行更危险。
 
-`ScheduledTaskDbStore::renew_claim` 只更新 `claim_expires_at`/`updated_at`，且谓词与 completion 相同：其他 runtime 已认领的 firing（新 owner 或更新的 `last_claimed_at`）无法被续约"复活"。过期但无人争抢的 row 可以被原 owner 续约续上，避免 DB 瞬时故障恢复后 firing 被重复执行。
+`ScheduledTaskDbStore` 的续约只更新 `claim_expires_at`/`updated_at`，且谓词与 completion 相同：其他 runtime 已认领的 firing（新 owner 或更新的 `last_claimed_at`）无法被续约"复活"。过期但无人争抢的 row 可以被原 owner 续约续上，避免 DB 瞬时故障恢复后 firing 被重复执行。
 
-`aster_forge_db` 提供了默认的 `aster_forge_scheduled_tasks` 表和 `ScheduledTaskDbStore`。表由 Forge 自己的迁移器创建：产品启用 `aster_forge_db_migration` 的 `scheduled-task` feature，启动时调用 `run_product_migrations`，不在产品 migration 里建这张表（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。
+默认的 `aster_forge_scheduled_tasks` 表和 `ScheduledTaskDbStore` 在这个 crate 里（见下文“Scheduled task 表”）。
 
 产品 runtime 侧优先使用 `LeasedScheduledRuntimeConfig::new(...).run(...)`。这个入口同时承接：
 
@@ -491,8 +494,8 @@ let outcome = aster_forge_tasks::ensure_active_task(
 let config = aster_forge_tasks::LeasedScheduledRuntimeConfig::new(
     "aster_yggdrasil",
     "aster_yggdrasil.background_tasks",
-    aster_forge_db::RuntimeLeaseDbStore::new(writer_db.clone()),
-    aster_forge_db::ScheduledTaskDbStore::new(writer_db.clone()),
+    lease_store.clone(),
+    schedule_store.clone(),
     state,
     |panic_message| RuntimeTaskRunOutcome::failed(Some("Task panicked".to_string()), panic_message),
     record_scheduled_task_outcome,
@@ -547,6 +550,72 @@ group 在每次获得 lease 时重建，闭包捕获的 fence 总是属于同一
 `runtime.singleton_worker(...)` 只用于确实需要全局单 owner 的常驻维护。普通持久化任务消费者必须独立启动，不能放进这个组，否则扩副本仍然只有一个进程消费。`runtime.scheduled(...)` 适合 mail outbox dispatch、audit cleanup、health check 这类固定周期任务。
 
 `run_scheduled_periodic_task` 是低阶 primitive，只有在产品已经自己管理 runtime lease 和 `BackgroundTasks` group 时才应该直接用。常规产品入口不要手写 owner id、lease supervisor、scheduled task registrar 这类 glue。
+
+### Scheduled task 表
+
+模块：`aster_forge_tasks::store`（feature `store`），migration：`aster_forge_tasks::migrations()`（feature `migrations`）
+
+`ScheduledTaskDbStore` 是 `ScheduledTaskStore` 的数据库实现，用来协调多实例服务里的固定周期任务。名字保留 `Db` 后缀，因为 `ScheduledTaskStore` 是与后端无关的契约 trait；这个类型是它的数据库实现。表、crate 私有 entity、store、migration 条目和旧表导入都在这个 crate；它不替产品执行任务，也不替代产品自己的 `background_tasks` 表。
+
+claim 生命周期有四个条件更新，分两类谓词：
+
+- 首次认领 `claim_scheduled_task` 不要求 owner：条件是 task id、读到的 `next_run_at` 未变且 `<= now`，以及 claim 可用（没有 owner、没有过期时间，或 `claim_expires_at <= now`）。
+- renew、release、complete 以 task id + owner id + `last_claimed_at` 为 ownership 谓词，只有当前 claim 的持有者能更新。
+
+- `claim_scheduled_task`：原子认领 due firing，fresh claim 或未到期的 row 返回 `None`。
+- `renew_scheduled_task_claim`：任务体执行期间延长 `claim_expires_at`，谓词不匹配（firing 已被其他 runtime 认领）返回 `false`，不更新任何 row。
+- `release_scheduled_task_claim`：任务体没启动时释放 claim，保留 `next_run_at`，谓词不匹配返回 `false`。
+- `complete_scheduled_task`：推进 `next_run_at` 并释放 claim，谓词不匹配返回 `false`。
+
+这些 trait 方法就是这张表对产品的全部 facade。
+
+表结构：
+
+```text
+aster_forge_scheduled_tasks
+  task_id           primary key, usually namespace:task_name
+  namespace         product namespace
+  task_name         stable task wire name
+  display_name      operator-facing display name
+  next_run_at       next due time
+  claim_owner_id    current runtime owner
+  claim_expires_at  claim takeover deadline
+  last_claimed_at
+  last_finished_at
+  created_at
+  updated_at
+```
+
+建表和索引由这个 crate 的 migration 集合交付：产品 extend `aster_forge_tasks::migrations()`，条目 `com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks` 建出最终形状和全部索引。之后的列变更只以新的条目交付。采用之前建过旧表 `scheduled_tasks` 的产品：旧 migration 改用 `aster_forge_tasks::legacy` 的冻结 builder，再追加一条产品 migration 调 `aster_forge_tasks::legacy::import().run(manager)`（保留每个任务的 `next_run_at`）。
+
+启动接入：
+
+```rust
+let ready = run_product_migrations::<Migrator>(
+    &db,
+    ForgeMigrations::new()
+        .extend(aster_forge_db_migration::runtime_lease_migrations())
+        .extend(aster_forge_tasks::migrations()),
+    &options,
+)
+.await?;
+let schedule_store = aster_forge_tasks::ScheduledTaskDbStore::connect(&ready)?;
+```
+
+不跑 migration 的运行时用 `SchemaPreflight::new(&db).require::<ScheduledTaskDbStore>().run().await?`。store 在启动时建一次，clone 进 `LeasedScheduledRuntimeConfig`；没有别的构造函数，entity 不公开。
+
+错误是 `ScheduledTaskStoreError`：`InvalidEntry { field, problem }`（空值、超长、零 TTL、completion 没有推进计划时间；请求没有触达数据库，原样重试结果相同）、`ClaimExpiryOverflow`、`Database(DbError)`。
+
+claim 语义：
+
+- row 不存在：由 runner 先 ensure catalog row。
+- `next_run_at` 还没到：不执行。
+- row 已到期且没有 fresh claim：当前 runtime 写入 `claim_owner_id` 并执行。
+- row 被其他 runtime fresh claim：跳过本轮。
+- claim 过期：其他 runtime 可以接管，适合进程崩溃恢复。
+- completion 要求 claim owner 和 claim timestamp 匹配，然后推进 `next_run_at` 并清理 claim。
+
+推荐配合 `background_tasks.dedupe_key` 使用。`aster_forge_scheduled_tasks` 解决“谁跑这一次计划触发”，`background_tasks.dedupe_key` 解决“这一次触发最多写一条历史/业务任务 row”。
 
 这张表不替代产品的 `background_tasks` 表。推荐分工是：
 

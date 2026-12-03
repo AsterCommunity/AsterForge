@@ -39,8 +39,6 @@ mod pause_point;
 pub mod retry;
 #[cfg(feature = "runtime-lease")]
 pub mod runtime_lease;
-#[cfg(feature = "scheduled-task")]
-pub mod scheduled_task;
 #[doc(hidden)]
 pub mod schema;
 pub mod search_query;
@@ -65,8 +63,6 @@ pub use metrics::{
 pub use runtime_lease::{
     RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError, check_runtime_lease_fence,
 };
-#[cfg(feature = "scheduled-task")]
-pub use scheduled_task::ScheduledTaskDbStore;
 pub use schema::{
     ForgeReady, ForgeStore, SchemaCheckError, SchemaGap, SchemaOutdated, SchemaPreflight,
     SchemaPreflightError, StoreNotReady, TableSpec, Verified,

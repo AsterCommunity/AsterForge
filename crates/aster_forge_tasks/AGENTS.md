@@ -5,14 +5,14 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Before Making Changes
 
 1. Read `Cargo.toml`, `src/lib.rs`, the target module, and the crate documentation.
-2. For persistence changes, also read `aster_forge_db::scheduled_task`; for lifecycle changes, read `aster_forge_runtime`.
+2. For persistence changes, also read `src/store/`, `src/migrations/` and the `ForgeStore` rules in `../aster_forge_db/AGENTS.md`; for lifecycle changes, read `aster_forge_runtime`.
 3. Map `claim -> heartbeat/renew -> execute -> persist outcome -> release/retry`, marking every token fence, cancellation point, and crash point.
 
 ## Ownership Boundaries
 
 - This crate owns typed task specs and registries, payload/result codecs, deduplication, steps, claim/heartbeat/lease mechanics, lane concurrency, dispatch and drain, periodic and scheduled runtimes, and component factories.
 - Products own task kinds, business payload and result schemas, concrete processors, SeaORM entities and repositories, runtime configuration, metrics labels, audit, and administration APIs.
-- The generic scheduled-task catalog store lives in `aster_forge_db`; this crate defines broker-neutral and runtime contracts.
+- This crate owns the `aster_forge_scheduled_tasks` table (RFC 0001): the crate-private entity and `ScheduledTaskDbStore` (the database `ScheduledTaskStore`) behind `store`, the frozen migration entries, their names (`src/migrations/names.rs`) and the legacy import behind `migrations`. A schema change is an entity change plus a new entry in `src/migrations/`, in the same change; released entries never change. Container tests run with `database-container-tests` and create tables only through `migrations()`. Neither feature selects a database TLS backend.
 
 ## Change Constraints
 
@@ -24,7 +24,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Dedupe-key length, namespace, and wire stability are cross-process persistence contracts.
 - Runtime/task registries must keep enums, wire values, presentation codes, and actually scheduled definitions consistent in both directions.
 - Consumer wakeups use per-runner subscriptions to `TaskWakeup`; enqueue notifications must reach every subscribed lane and survive in-flight claims. Never restore a shared competing `Notify::notify_one` adapter. Diagnostics preserve consumer/claim/task ancestry, use bounded safe fields, and keep idle polls at TRACE.
-- With `runtime` and `runtime-component` disabled, the spec, retry, and step core remains lightweight.
+- With `runtime`, `runtime-component`, `store` and `migrations` disabled, the spec, retry, and step core remains lightweight (no SeaORM).
 
 ## Validation
 

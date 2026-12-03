@@ -103,8 +103,6 @@ impl MigratorTrait for BrokenProduct {
 /// Every set of this build, in one `extend` order.
 fn forge() -> ForgeMigrations {
     let forge = ForgeMigrations::new().extend(runtime_lease_migrations());
-    #[cfg(feature = "scheduled-task")]
-    let forge = forge.extend(aster_forge_db_migration::scheduled_task_migrations());
     #[cfg(feature = "system-config")]
     let forge = forge.extend(aster_forge_db_migration::system_config_migrations());
     forge
@@ -148,8 +146,6 @@ fn forge_reversed() -> ForgeMigrations {
     let forge = ForgeMigrations::new();
     #[cfg(feature = "system-config")]
     let forge = forge.extend(aster_forge_db_migration::system_config_migrations());
-    #[cfg(feature = "scheduled-task")]
-    let forge = forge.extend(aster_forge_db_migration::scheduled_task_migrations());
     forge.extend(runtime_lease_migrations())
 }
 
@@ -171,7 +167,6 @@ async fn reset(db: &DatabaseConnection) {
         "product_items",
         "forge_test_extra",
         "aster_forge_runtime_leases",
-        "aster_forge_scheduled_tasks",
         "aster_forge_system_config",
         FORGE_MIGRATION_TABLE,
         "seaql_migrations",

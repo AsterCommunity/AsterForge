@@ -3,10 +3,21 @@
 //! This crate owns product-neutral task mechanics: step state transitions, typed payload/result
 //! serialization, retry classification, erased task-spec adapters, registry generation, runtime
 //! worker loops, lease guards, heartbeat loops, lane claiming, dispatch aggregation, drain loops,
-//! and task artifact temporary-directory helpers. It deliberately does not own database entities,
-//! `SeaORM` repositories, product task kind enums, runtime configuration, metrics labels, or concrete
+//! and task artifact temporary-directory helpers. It deliberately does not own product entities
+//! or repositories, product task kind enums, runtime configuration, metrics labels, or concrete
 //! task implementations. Product crates keep those boundaries and register their specs and storage
 //! adapters explicitly.
+//!
+//! Features beyond the core:
+//!
+//! - `store` (implies `runtime`): the `aster_forge_scheduled_tasks` table, owned by this crate
+//!   (RFC 0001): `ScheduledTaskDbStore`, a `ForgeStore` built from a `ForgeReady` and the
+//!   database implementation of `ScheduledTaskStore`. Runtime-only consumers enable this alone.
+//! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and the
+//!   legacy-table import (`legacy`), for the component that runs the migrations.
+//!
+//! Neither feature selects a database TLS backend: the product selects it once on
+//! `aster_forge_db`.
 #![cfg_attr(
     not(test),
     deny(
@@ -30,6 +41,8 @@ mod error;
 mod execution;
 mod heartbeat;
 mod lease;
+#[cfg(feature = "migrations")]
+mod migrations;
 mod registry;
 mod retry;
 #[cfg(feature = "runtime")]
@@ -39,6 +52,8 @@ mod runtime_metadata;
 mod schedule;
 mod spec;
 mod steps;
+#[cfg(feature = "store")]
+mod store;
 mod temp;
 #[cfg(feature = "runtime")]
 mod wakeup;
@@ -82,6 +97,8 @@ pub use lease::{
     TaskExecutionContext, TaskLease, TaskLeaseGuard, task_lease_expires_at,
     task_lease_renewal_timeout,
 };
+#[cfg(feature = "migrations")]
+pub use migrations::{legacy, migrations};
 pub use registry::TaskRecord;
 pub use retry::{TaskRetryClass, default_task_retry_delay_secs};
 #[cfg(feature = "runtime")]
@@ -108,6 +125,11 @@ pub use spec::{
 pub use steps::{
     TaskStepInfo, TaskStepSpec, TaskStepStatus, initial_task_steps_from_specs,
     mark_active_step_failed, set_task_step_active, set_task_step_skipped, set_task_step_succeeded,
+};
+#[cfg(feature = "store")]
+pub use store::{
+    DOMAIN, ScheduledTaskDbStore, ScheduledTaskField, ScheduledTaskFieldProblem,
+    ScheduledTaskStoreError,
 };
 pub use temp::{
     cleanup_runtime_temp_root, cleanup_task_temp_dir_for_lease_in_root,

@@ -47,7 +47,7 @@ macro_rules! statement {
     };
 }
 
-fn runtime_leases_and_scheduled_tasks(out: &mut String) {
+fn runtime_leases(out: &mut String) {
     table!(
         out,
         "create_runtime_leases_table",
@@ -57,26 +57,6 @@ fn runtime_leases_and_scheduled_tasks(out: &mut String) {
         out,
         "drop_runtime_leases_table",
         legacy::drop_runtime_leases_table()
-    );
-    table!(
-        out,
-        "create_scheduled_tasks_table",
-        legacy::create_scheduled_tasks_table
-    );
-    statement!(
-        out,
-        "drop_scheduled_tasks_table",
-        legacy::drop_scheduled_tasks_table()
-    );
-    statement!(
-        out,
-        "create_scheduled_tasks_namespace_name_unique_index",
-        legacy::create_scheduled_tasks_namespace_name_unique_index()
-    );
-    statement!(
-        out,
-        "create_scheduled_tasks_next_run_index",
-        legacy::create_scheduled_tasks_next_run_index()
     );
 }
 
@@ -101,7 +81,7 @@ fn system_config(out: &mut String) {
 #[test]
 fn legacy_builders_render_exactly_the_shipped_sql() {
     let mut rendered = String::new();
-    runtime_leases_and_scheduled_tasks(&mut rendered);
+    runtime_leases(&mut rendered);
     system_config(&mut rendered);
     assert_eq!(rendered, GOLDEN);
 }
@@ -110,16 +90,7 @@ fn legacy_builders_render_exactly_the_shipped_sql() {
 fn grouped_builders_and_names_are_the_shipped_ones() {
     for (constant, expected) in [
         (legacy::RUNTIME_LEASES_TABLE, "runtime_leases"),
-        (legacy::SCHEDULED_TASKS_TABLE, "scheduled_tasks"),
         (legacy::SYSTEM_CONFIG_TABLE, "system_config"),
-        (
-            legacy::SCHEDULED_TASK_NEXT_RUN_INDEX,
-            "idx_scheduled_tasks_next_run",
-        ),
-        (
-            legacy::SCHEDULED_TASK_NAMESPACE_NAME_UNIQUE_INDEX,
-            "idx_scheduled_tasks_namespace_name_unique",
-        ),
         (
             legacy::SYSTEM_CONFIG_KEY_UNIQUE_INDEX,
             "idx_system_config_key_unique",

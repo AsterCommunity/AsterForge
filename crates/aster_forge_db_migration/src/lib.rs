@@ -37,8 +37,6 @@ pub use coordination::{
     MigrationFuture, MigrationLockOptions, run_migrator_with_lock, with_migration_lock,
 };
 pub use forge::ddl;
-#[cfg(feature = "scheduled-task")]
-pub use forge::scheduled_task_migrations;
 #[cfg(feature = "system-config")]
 pub use forge::system_config_migrations;
 pub use forge::{

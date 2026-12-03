@@ -3,8 +3,7 @@
 //! A scheduled task is a product-owned runtime job with a stable name and interval. Forge keeps
 //! the reusable coordination contract here: products register catalog entries, a store atomically
 //! claims due firings, and the runner records one panic-protected execution before advancing the
-//! next due timestamp. Concrete persistence is supplied by another crate, typically
-//! `aster_forge_db`.
+//! next due timestamp. The database implementation is `ScheduledTaskDbStore` (feature `store`).
 
 use std::future::Future;
 use std::marker::PhantomData;

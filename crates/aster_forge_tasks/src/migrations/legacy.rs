@@ -1,5 +1,27 @@
-//! Frozen legacy `scheduled_tasks` schema builders (see the [`super`] module docs).
+//! The legacy (pre-`aster_forge_`) `scheduled_tasks` table and its import into
+//! `aster_forge_scheduled_tasks` (feature `migrations`).
+//!
+//! **Frozen.** Before Forge owned the table in its own migration set, products created
+//! `scheduled_tasks` in their own migrations with builders Forge exported. This module keeps
+//! those builders and names byte for byte (a test pins their SQL on every backend) for two uses:
+//!
+//! - products' **already shipped** migrations, which keep producing the legacy table they always
+//!   produced (only their import path changed, to this module); and
+//! - the source shape of [`import`], which moves the rows into `aster_forge_scheduled_tasks`.
+//!
+//! Never change anything here, and never use the builders in new migrations.
+//!
+//! **Adoption.** A product adopts the Forge table with one ordinary product migration appended to
+//! its own list (it runs after the Forge migrations, which `run_product_migrations` always runs
+//! first): `import().run(manager)` copies the catalog, keeping each task's next run, and drops
+//! the legacy table; on a fresh install the legacy migration creates an empty table and the
+//! import drops it. See `aster_forge_db_migration::legacy` for the guarantees of the import and
+//! the hard cutover the adoption release needs.
+//!
+//! TODO(v1.0.0): delete this module, with `aster_forge_db_migration::legacy`, once the products
+//! have squashed their migration histories.
 
+use aster_forge_db_migration::legacy::LegacyImport;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 use sea_orm_migration::sea_orm::sea_query::{
     Alias, ColumnDef, Index, IndexCreateStatement, Table, TableCreateStatement, TableDropStatement,
@@ -107,6 +129,32 @@ pub fn create_scheduled_tasks_next_run_index() -> IndexCreateStatement {
         .col(scheduled_task_next_run_at())
         .if_not_exists()
         .to_owned()
+}
+
+/// `scheduled_tasks` into `aster_forge_scheduled_tasks`, keeping each task's next run. Call
+/// [`LegacyImport::run`] from a product migration; [`LegacyImport::from_table`] reads another
+/// legacy table name.
+#[must_use]
+pub fn import() -> LegacyImport {
+    LegacyImport::new(
+        SCHEDULED_TASKS_TABLE,
+        super::names::TABLE,
+        &[
+            SCHEDULED_TASK_ID_COLUMN,
+            SCHEDULED_TASK_NAMESPACE_COLUMN,
+            SCHEDULED_TASK_NAME_COLUMN,
+            SCHEDULED_TASK_DISPLAY_NAME_COLUMN,
+            SCHEDULED_TASK_NEXT_RUN_AT_COLUMN,
+            SCHEDULED_TASK_CLAIM_OWNER_ID_COLUMN,
+            SCHEDULED_TASK_CLAIM_EXPIRES_AT_COLUMN,
+            SCHEDULED_TASK_LAST_CLAIMED_AT_COLUMN,
+            SCHEDULED_TASK_LAST_FINISHED_AT_COLUMN,
+            SCHEDULED_TASK_CREATED_AT_COLUMN,
+            SCHEDULED_TASK_UPDATED_AT_COLUMN,
+        ],
+        &[SCHEDULED_TASK_ID_COLUMN],
+    )
+    .unique_keys(&[&[SCHEDULED_TASK_NAMESPACE_COLUMN, SCHEDULED_TASK_NAME_COLUMN]])
 }
 
 fn scheduled_tasks_table() -> Alias {

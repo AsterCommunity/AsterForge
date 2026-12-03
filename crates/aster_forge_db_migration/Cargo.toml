@@ -40,7 +40,7 @@ checks = ["test", "doctest"]
 
 [[package.metadata.aster-forge.test]]
 name = "containers"
-features = ["database-container-tests", "scheduled-task", "system-config"]
+features = ["database-container-tests", "system-config"]
 services = ["postgres", "mysql"]
 tests = ["lib", "forge_tables", "forge_migrations", "forge_schema", "coordination_containers", "schema_cases", "add_columns"]
 checks = ["test"]
@@ -49,13 +49,13 @@ checks = ["test"]
 [[package.metadata.aster-forge.test]]
 name = "tls-native"
 no-default-features = true
-features = ["native-tls", "scheduled-task", "system-config"]
+features = ["native-tls", "system-config"]
 checks = ["clippy"]
 
 [package.metadata.docs.rs]
 # Default rustls backend; the `*-native-tls` features are alternative backends.
 # `test-support` and `database-container-tests` are test-only.
-features = ["scheduled-task", "system-config"]
+features = ["system-config"]
 
 [features]
 default = ["rustls"]
@@ -65,7 +65,6 @@ native-tls = ["sea-orm-migration/runtime-tokio-native-tls", "aster_forge_db/nati
 # per table, each adding that table's migration set. TODO(RFC-0001 phase 3): they
 # move to their domain crates, which own their sets (`aster_forge_audit` already
 # does).
-scheduled-task = ["aster_forge_db/scheduled-task"]
 system-config = ["aster_forge_db/system-config"]
 # Test support for crates that own Forge tables (`test_support`): the identifier
 # and schema-equals-entity checks. Dev-dependencies only.
@@ -85,7 +84,6 @@ tokio = { workspace = true, features = ["time"] }
 [dev-dependencies]
 aster_forge_config.workspace = true
 aster_forge_runtime.workspace = true
-aster_forge_tasks.workspace = true
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 chrono = { workspace = true, features = ["clock"] }
 # The entity derives of `test_support`'s own tests expand to `sea_orm::` paths.
@@ -112,12 +110,12 @@ required-features = ["database-container-tests"]
 [[test]]
 name = "forge_tables"
 path = "tests/forge_tables.rs"
-required-features = ["database-container-tests", "scheduled-task", "system-config"]
+required-features = ["database-container-tests", "system-config"]
 
 [[test]]
 name = "forge_schema"
 path = "tests/forge_schema.rs"
-required-features = ["database-container-tests", "scheduled-task", "system-config"]
+required-features = ["database-container-tests", "system-config"]
 
 [[test]]
 name = "coordination_containers"
