@@ -61,7 +61,7 @@ fn now_is_whole_microseconds_within_range() {
         Some(1)
     );
     assert_eq!(
-        now_micros(UNIX_EPOCH.checked_sub(Duration::from_nanos(1)).unwrap()),
+        now_micros(UNIX_EPOCH.checked_sub(Duration::from_micros(1)).unwrap()),
         None
     );
     assert_eq!(

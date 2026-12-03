@@ -2368,7 +2368,18 @@ mod tests {
             2
         );
         assert_eq!(events(&recorder), [crate::GcraEvent::RedisUnavailable; 2]);
-        // Nothing was put in the local bucket: a later outage starts it fresh.
+        // Nothing was put in the local bucket: still in the outage, at the same time, `Local` on
+        // the same key finds it full.
+        let local = cache
+            .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Local)
+            .await
+            .unwrap();
+        assert_eq!(local.source(), crate::GcraSource::LocalFallback);
+        assert_eq!(
+            local.decision(),
+            crate::GcraDecision::Allowed { remaining: 1 }
+        );
+        // Once Redis is back, Redis decides; it never saw the refused attempts either.
         redis.set_fail_operations(false);
         cache.availability.mark_success();
         assert_eq!(
