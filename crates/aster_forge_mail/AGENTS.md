@@ -13,7 +13,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - It owns the `aster_forge_mail_outbox` table (RFC 0001): the crate-private entity and `MailOutboxStore` behind `store`, the frozen migration entries, their names (`src/migrations/names.rs`) and the legacy import behind `migrations`. A schema change is an entity change plus a new entry in `src/migrations/`, in the same change; released entries never change. Container tests run with `database-container-tests` and create tables only through `migrations()`.
 - Neither `store` nor `migrations` selects a database TLS backend; `aster_forge_db` and `aster_forge_db_migration` stay `default-features = false` here.
 - Store errors are `MailOutboxStoreError`: a refused value is `InvalidEntry { field, problem }`, never `DbError::non_retryable(text)`, and `Database(DbError)` keeps the driver error as its `source()` with a fixed `Display`. A new rule is a new `MailOutboxFieldProblem` variant.
-- Products own configuration keys, template codes, payloads and text, business URLs, localization, recipient and user context, audit, and concrete repository adapters.
+- Products own configuration keys, template codes, payloads and text, business URLs, localization, recipient and user context, audit, and concrete repository adapters. This crate owns only the format of a template code (`MailTemplateCode`, #181): never add an enum or list of product mails here.
 
 ## Change Constraints
 

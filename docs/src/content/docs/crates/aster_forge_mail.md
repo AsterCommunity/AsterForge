@@ -6,14 +6,14 @@ title: "aster_forge_mail"
 
 SMTP 默认使用 rustls。产品可在关闭默认 features 后选择 `native-tls`；两条路径都由 lettre 显式启用，Forge 不在运行时切换 TLS。
 
-`aster_forge_mail` 提供产品无关的邮件基础机械层。它拥有 Aster 产品共享的邮件状态、模板 code 和投递控制流，但不拥有 SMTP 配置 key、产品模板 payload、用户上下文、审计记录或数据库实体。
+`aster_forge_mail` 提供产品无关的邮件基础机械层。它拥有 Aster 产品共享的邮件状态、模板 code 的格式规则和投递控制流，但不拥有具体有哪些模板 code、SMTP 配置 key、产品模板 payload、用户上下文、审计记录或数据库实体。
 
 当前这个 crate 主要覆盖各服务里重复出现的 outbox 投递机制：
 
 - SMTP / sender / 模板配置值的产品无关规范化；
 - SMTP runtime settings 模型、默认端口和 readiness 判定；
 - 投递计数统计；
-- 共享 Aster `MailTemplateCode`、`MailOutboxStatus` 和 `StoredMailPayload`；
+- 由产品提供、经过校验的 `MailTemplateCode`，以及 `MailOutboxStatus` 和 `StoredMailPayload`；
 - 重试延迟策略；
 - 投递错误截断；
 - SMTP 成功后对 `mark_sent` 的最佳努力重试。
@@ -114,7 +114,7 @@ aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", featu
 aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", features = ["store"] }
 ```
 
-- `store`：`MailOutboxStore`（`ForgeStore`）、`MailOutboxEntry`、`MailOutboxCreate`、`DOMAIN`。`MailTemplateCode`、`MailOutboxStatus`、`StoredMailPayload` 的 SeaORM 映射只在这个 feature 下存在，供 crate 私有 entity 使用。
+- `store`：`MailOutboxStore`（`ForgeStore`）、`MailOutboxEntry`、`MailOutboxCreate`、`DOMAIN`。`MailTemplateCode`、`MailOutboxStatus`、`StoredMailPayload` 的 SeaORM 映射只在这个 feature 下存在，供 crate 私有 entity 使用。读出的 `template_code` 也按 `MailTemplateCode` 的规则校验：表外写入的非法值让列出失败（`Database` 错误），不会以未校验的 code 进入投递。
 - `migrations`（隐含 `store`）：`migrations()` 和 `legacy`（冻结的旧 `mail_outbox` builder 与 `legacy::import()`）。只开 `store` 的运行时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 - 两个 feature 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次（`rustls` 或 `native-tls`）。旧的 `persistence` feature 已删除。
 
@@ -135,7 +135,7 @@ aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", featu
 ```text
 aster_forge_mail_outbox
   id                     primary key
-  template_code          shared Aster template code, varchar(64)
+  template_code          product template code (MailTemplateCode), varchar(64)
   to_address             recipient address
   to_name                optional recipient display name
   payload_json           stored template payload JSON
@@ -151,7 +151,7 @@ aster_forge_mail_outbox
 
 建表和索引由这个 crate 的 migration 集合交付：产品 extend `aster_forge_mail::migrations()`，条目 `com.astercosm.forge.mail/m20261204_000001_mail_outbox` 建出最终形状和全部索引，包括 claim fence 列 `state_version`（`NOT NULL DEFAULT 0`，导入的旧行从 0 开始）。发布之后的列变更只以新的条目交付。采用之前建过旧表 `mail_outbox` 的产品：旧 migration 改用 `aster_forge_mail::legacy` 的冻结 builder，再追加一条产品 migration 调 `aster_forge_mail::legacy::import().run(manager)`。
 
-`template_code` 按 64 字节建列，刻意比现有最长的 `external_auth_email_verification` 更宽，避免新增共享模板名时为一个 code 再做迁移。历史上建成 32 字节的产品库应在导入之前用已有的产品迁移放宽到 64（AsterDrive 和 AsterYggdrasil 已完成）。
+`template_code` 按 64 字节建列，正好是 `MailTemplateCode::MAX_BYTES`。历史上建成 32 字节的产品库应在导入之前用已有的产品迁移放宽到 64（AsterDrive 和 AsterYggdrasil 已完成）。
 
 启动接入：
 
@@ -183,7 +183,7 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready)?;
 
 `deliver` 收到 `MailOutboxEntry`（普通 DTO，实现 `MailOutboxDispatchRow`），`on_sent` / `on_failed` 收到轻量的 `MailOutboxDispatchContext`。
 
-错误是 `MailOutboxStoreError`：`InvalidEntry { field, problem }`（`MailOutboxField` × `MailOutboxFieldProblem`：空值、超长；请求没有触达数据库，原样重试结果相同）和 `Database(DbError)`（驱动错误连同重试分类作为 source，与 `AuditLogStoreError` 同形）。`dispatch_due` 要求产品错误类型实现 `From<MailOutboxStoreError>`。只有当产品不使用这张表时，才需要直接接入 `dispatch_mail_outbox(...)`。
+错误是 `MailOutboxStoreError`：`InvalidEntry { field, problem }`（`MailOutboxField`（收件地址、收件人名称）× `MailOutboxFieldProblem`：空值、超长；模板 code 由类型保证，不会在这里出错；请求没有触达数据库，原样重试结果相同）和 `Database(DbError)`（驱动错误连同重试分类作为 source，与 `AuditLogStoreError` 同形）。`dispatch_due` 要求产品错误类型实现 `From<MailOutboxStoreError>`。只有当产品不使用这张表时，才需要直接接入 `dispatch_mail_outbox(...)`。
 
 ## Sender
 
@@ -254,10 +254,29 @@ fn map_mail_delivery_error(error: aster_forge_mail::MailDeliveryError) -> AsterE
 - `truncate_error(error, max_len)`
 - `retry_mark_sent(id, retry_delays_ms, mark_sent)`
 
-`MailTemplateCode` 只标准化当前 Aster 产品共享的持久化模板 code，例如
-`password_reset`、`external_auth_email_verification` 和 `user_invitation`。产品仍然维护自己的
-payload enum、模板文件、链接构造、变量列表和渲染分支。共享数据库 schema 给
-`template_code` 预留 64 字节；新增共享模板 code 时要保持稳定、snake_case，并避免超过这个长度。
+`MailTemplateCode` 是产品自己的模板 code（#181）。Forge 不列举有哪些邮件：哪些 code 存在由产品决定（产品自己的 enum 或常量），Forge 只保证 code 能在三种数据库上原样存进 `template_code` 并读回：
+
+- 1 到 64（`MailTemplateCode::MAX_BYTES`）字节，等于列宽；
+- 小写 ASCII 字母开头，后面只有小写 ASCII 字母、数字和 `_`（snake_case，例如 `password_reset`）。
+
+只用 ASCII，64 字节的上限在按字符计数的 PostgreSQL / MySQL `varchar(64)` 上也精确；只用小写，MySQL 默认大小写不敏感的排序规则下不会有两个 code 比较相等；不允许空白、标点和控制字符，存储值保持可读，也能安全地用作日志字段和指标 label。
+
+```rust
+use aster_forge_mail::{MailOutboxFieldProblem, MailTemplateCode};
+
+// 字面量在编译期校验：非法的 const 无法编译。
+const PASSWORD_RESET: MailTemplateCode = MailTemplateCode::new("password_reset");
+
+// 运行时输入用 parse，违反的规则以 MailOutboxFieldProblem 返回，错误里不带输入本身。
+assert_eq!(
+    MailTemplateCode::parse("Password-Reset"),
+    Err(MailOutboxFieldProblem::InvalidStart),
+);
+```
+
+违反规则时的 `MailOutboxFieldProblem`：`Empty`、`TooLong { max_bytes: 64 }`、`InvalidStart`、`InvalidCharacter`。code 应是产品的静态常量，不要从用户输入或其他无界的值构造（它会成为指标 label）。今天两个产品存储的 code（`register_activation`、`password_reset`、`user_invitation` 等）都满足这些规则，已有行无需迁移。
+
+产品仍然维护自己的 payload enum、模板文件、链接构造、变量列表和渲染分支。模板目录（`MailTemplateDefinition::code`）用的也是同一个 `MailTemplateCode`，所以注册的模板和 outbox 里存的 code 是同一个类型。
 
 ### 统计和策略
 
@@ -454,7 +473,9 @@ let message = MailMessage {
 Forge 不定义任何产品模板 code，也不解析产品 payload。产品侧把自己的模板注册成静态定义：
 
 ```rust
-use aster_forge_mail::{MailTemplateDefinition, MailTemplateRegistry, TemplateVariableSpec};
+use aster_forge_mail::{
+    MailTemplateCode, MailTemplateDefinition, MailTemplateRegistry, TemplateVariableSpec,
+};
 
 const USERNAME: TemplateVariableSpec = TemplateVariableSpec::new(
     "username",
@@ -468,7 +489,7 @@ const SITE_NAME: TemplateVariableSpec = TemplateVariableSpec::new(
 );
 const WELCOME_VARIABLES: &[TemplateVariableSpec] = &[USERNAME, SITE_NAME];
 const DEFINITIONS: &[MailTemplateDefinition] = &[MailTemplateDefinition::new(
-    "welcome",
+    MailTemplateCode::new("welcome"),
     "mail_template",
     "settings_mail_template_group_welcome",
     WELCOME_VARIABLES,
@@ -482,17 +503,18 @@ let groups = registry.variable_groups();
 如果一个产品由多个子系统分别提供模板，可以用 `MailTemplateCatalogBuilder` 做组合注册。这样主程序只负责装配，子系统自己导出自己的静态 definitions：
 
 ```rust
-use aster_forge_mail::{MailTemplateCatalog, MailTemplateDefinition};
+use aster_forge_mail::{MailTemplateCatalog, MailTemplateCode, MailTemplateDefinition};
 
+// 单个定义用 `static`：code 里的 `Cow` 让 `const` 无法在 `register(&...)` 处提升为 `&'static`。
 static ACCOUNT_TEMPLATE: MailTemplateDefinition = MailTemplateDefinition::new(
-    "account_welcome",
+    MailTemplateCode::new("account_welcome"),
     "mail_template",
     "settings_mail_template_group_account_welcome",
     &[],
 );
 
 static BILLING_TEMPLATE: MailTemplateDefinition = MailTemplateDefinition::new(
-    "billing_invoice",
+    MailTemplateCode::new("billing_invoice"),
     "mail_template",
     "settings_mail_template_group_billing_invoice",
     &[],
@@ -523,8 +545,7 @@ let catalog = MailTemplateCatalog::from_registrars(&[
 
 `build()` 会校验：
 
-- 模板 code 不能为空；
-- 模板 code 不能重复；
+- 模板 code 不能重复（code 本身的格式由 `MailTemplateCode` 在构造时保证）；
 - 同一个模板里的变量 key 不能为空；
 - 同一个模板里的变量 key 不能重复。
 
@@ -567,6 +588,8 @@ Forge 测试覆盖：
 - `retry_mark_sent` 的重试成功和最终失败行为，以及遇到 `ClaimLost` 立即停止；
 - dispatch 使用 claim 到的行，每次标记（包括 `mark_sent` 重试）都带同一个 fence，`ClaimLost` 计入 `claims_lost` 且不调用 hook；
 - 在 SQLite、PostgreSQL 和 MySQL 上用注入时钟和两轮 dispatch 之间的 `Notify` 交接（不用 sleep）构造确定性交错：被接管的 claim 无法把行标记为 sent/retry/failed，接管者的结果保留；列出之后被别的 dispatcher 重试过的行不会从旧列表 claim，投递次数不超过 `max_attempts`；
+- `MailTemplateCode` 的边界：64 字节通过、65 字节 `TooLong`，空值、开头字符和字符集各自的问题，长度先于字符检查，serde 往返和非法输入；
+- 产品自己的 code（不在原来 8 个之内、恰好 64 字节）在 SQLite、PostgreSQL 和 MySQL 上经过入队、claim、投递原样读回，导入的旧行按原字符串读回，表外写入的非法 code 让列出以 `Database` 错误失败；
 - 模板 registry 的变量组生成；
 - placeholder 渲染、HTML escape 和 text fallback。
 

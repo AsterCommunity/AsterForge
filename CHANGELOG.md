@@ -749,6 +749,28 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_http` with default features while another selects `native-tls` now fails to
   compile: set `default-features = false` there.
 
+- **Products supply their own mail template codes (breaking, #181)** — `aster_forge_mail` no
+  longer enumerates product account flows: the closed `MailTemplateCode` enum (eight account
+  mails) becomes a validated newtype over the product's code, used by `MailOutboxCreate`,
+  `MailOutboxEntry`, the outbox column and `MailTemplateDefinition::code`, so the outbox carries
+  any mail a product registers. A code is 1 to 64 bytes (`MailTemplateCode::MAX_BYTES`, the column
+  width), a lowercase ASCII letter followed by `[a-z0-9_]`: ASCII keeps the byte limit exact on
+  `varchar(64)`, lowercase keeps codes distinct under MySQL's case-insensitive collation, and the
+  stored value stays readable and safe as a log field or metric label. `MailTemplateCode::new`
+  validates a literal at compile time; `MailTemplateCode::parse` validates runtime input and
+  returns a `MailOutboxFieldProblem` (`Empty`, `TooLong`, and the new `InvalidStart` and
+  `InvalidCharacter`), which now lives in `outbox` and is available without `store`. Stored rows
+  are read through the same rules, so a value written outside the store fails the listing with a
+  `Database` error. Removed: the enum variants, `MailOutboxField::TemplateCode` and
+  `MailTemplateRegistryError::EmptyTemplateCode` (both unreachable now); the registry errors carry
+  the `MailTemplateCode`. Migration: no data migration, every code Drive and Yggdrasil store today
+  is valid. Products define their codes as `const` items
+  (`const PASSWORD_RESET: MailTemplateCode = MailTemplateCode::new("password_reset");`) or map
+  their own enum to them, pass them in `MailOutboxCreate::template_code` and
+  `MailTemplateDefinition::new`, and match on `entry.template_code.as_str()` (or compare with their
+  constants) instead of the enum. A single `MailTemplateDefinition` passed as
+  `register(&DEFINITION)` must be a `static`, since the code's `Cow` keeps a `const` from being
+  promoted to `&'static`; definitions in a `const` slice are unchanged.
 - **One shared idempotency key: `aster_forge_utils::idempotency_key::IdempotencyKey` replaces
   `TaskDedupeKey` (breaking, #232)** — the caller-supplied identity of one logical create now has
   a single type for every store that dedupes inserts (task enqueueing today; the mail outbox
