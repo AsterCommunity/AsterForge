@@ -178,6 +178,62 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(workflow.count('--run "$PACKAGE" "$SET"'), plan.MAX_SETS_PER_JOB)
         self.assertIn("name: ${{ matrix.name }}", workflow)
 
+    def test_macos_jobs_collapse_into_one_batched_job_per_toolchain(self):
+        a = pkg(name="a", sets=[
+            {"name": "everywhere", "os": ["linux", "macos", "windows"], "toolchain": "msrv", "checks": ["test"]},
+            {"name": "mac-lint", "os": ["macos"], "toolchain": "msrv", "checks": ["clippy"]},
+        ])
+        b = pkg(name="b", sets=[{"name": "platform", "os": ["linux", "macos"], "toolchain": "msrv", "checks": ["test"]}])
+        jobs = plan.batched(plan.matrix([a, b], ROOT))
+        mac = [job for job in jobs if job["os"] == "macos"]
+        self.assertEqual(len(mac), 1)
+        self.assertEqual(mac[0], {
+            "name": "batch/macos/msrv", "package": "", "os": "macos", "runner": "macos-latest", "toolchain": "1.95.0",
+            "msrv": "", "components": "clippy", "services": [], "sets": [],
+            "batch": [{"package": "a", "set": "everywhere"}, {"package": "a", "set": "mac-lint"},
+                      {"package": "b", "set": "platform"}],
+        })
+        # Other OSes keep one job per package x OS x toolchain, with an empty batch.
+        others = {job["name"]: job for job in jobs if job["os"] != "macos"}
+        self.assertEqual(set(others), {"a/linux", "a/linux/msrv", "a/windows/msrv", "b/linux", "b/linux/msrv"})
+        self.assertEqual({len(job["batch"]) for job in others.values()}, {0})
+        self.assertEqual(others["a/windows/msrv"]["sets"], ["everywhere"])
+
+    def test_batched_jobs_keep_toolchains_apart_and_share_one_msrv(self):
+        stable = pkg(name="a", sets=[{"name": "mac-stable", "os": ["macos"], "checks": ["test"]}])
+        msrv = pkg(name="b", sets=[{"name": "mac-msrv", "os": ["macos"], "toolchain": "msrv", "checks": ["test"]}])
+        names = sorted(job["name"] for job in plan.batched(plan.matrix([stable, msrv], ROOT)) if job["os"] == "macos")
+        self.assertEqual(names, ["batch/macos", "batch/macos/msrv"])
+        jobs = [{"name": f"{n}/macos", "package": n, "os": "macos", "toolchain": "stable", "msrv": v,
+                 "components": "", "sets": ["generic"]} for n, v in (("a", "1.95.0"), ("b", "1.96.0"))]
+        with self.assertRaises(SystemExit) as raised:
+            plan.batched(jobs)
+        self.assertIn("1.95.0, 1.96.0", str(raised.exception))
+
+    def test_run_batch_runs_every_pair_after_a_failure(self):
+        calls = []
+        def fake_run(package, names, root, dry_run):
+            calls.append((package["name"], names))
+            return 1 if names == ["bad"] else 0
+        pairs = [{"package": "a", "set": "bad"}, {"package": "b", "set": "good"}]
+        packages = {"a": {"name": "a"}, "b": {"name": "b"}}
+        with mock.patch.object(plan, "run", fake_run), mock.patch.dict(os.environ, {}, clear=True), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(plan.run_batch(pairs, packages, ROOT, False), 1)
+        self.assertEqual(calls, [("a", ["bad"]), ("b", ["good"])])
+        self.assertIn("1 of 2 batched set(s) failed: a/bad", err.getvalue())
+        with mock.patch.object(plan, "run", fake_run), mock.patch.dict(os.environ, {}, clear=True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(plan.run_batch(pairs[1:], packages, ROOT, False), 0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(plan.run_batch([{"package": "zz", "set": "x"}], packages, ROOT, False), 1)
+
+    def test_workflow_runs_the_batch_step(self):
+        workflow = (ROOT / ".github/workflows/rust-crate-tests.yml").read_text()
+        self.assertIn("if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.batch[0] }}", workflow)
+        self.assertEqual(workflow.count('--run-batch "$BATCH"'), 1)
+        self.assertIn("BATCH: ${{ toJson(matrix.batch) }}", workflow)
+
     def test_compile_error_builds_without_tests(self):
         package = pkg(features={"x": [], "y": []}, sets=[{"name": "s", "features": ["x", "y"], "expect": "compile-error"}])
         step = plan.steps(package, declared(package)["s"], ROOT, Path())[0]
@@ -562,6 +618,17 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len(runs), len(set(runs)))
         self.assertEqual({p["name"] for p in packages}, {job["package"] for job in jobs if "generic" in job["sets"]})
         self.assertEqual([job["name"] for job in jobs if job["services"] and job["os"] != "linux"], [])
+
+    def test_real_batched_matrix_runs_every_macos_set_once(self):
+        packages, root = plan.workspace(str(ROOT / "Cargo.toml"))
+        jobs = plan.matrix(packages, root)
+        on_batched_os = [job for job in jobs if job["os"] in plan.BATCHED_OS]
+        expected = sorted((job["package"], name) for job in on_batched_os for name in job["sets"])
+        batched = plan.batched(jobs)
+        mac = [job for job in batched if job["os"] in plan.BATCHED_OS]
+        self.assertEqual(len(mac), len({job["toolchain"] for job in on_batched_os}))
+        self.assertEqual(sorted((pair["package"], pair["set"]) for job in mac for pair in job["batch"]), expected)
+        self.assertEqual(len(batched) - len(mac), len(jobs) - len(on_batched_os))
 
 
 if __name__ == "__main__":

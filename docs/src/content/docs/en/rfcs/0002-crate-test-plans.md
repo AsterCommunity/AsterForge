@@ -9,7 +9,7 @@ title: "RFC 0002: Crate test plans declared in Cargo metadata"
 | Date | 2026-12-03 |
 | Tracking issue | [#195](https://github.com/AsterCommunity/AsterForge/issues/195) |
 | Related | RFC 0001 (#178), #171, #166, #173, #175 |
-| Revision | 2026-12-03: field changes from the phase 1 implementation written back (`tests` accepts `lib`; new `test-args` and `examples`; `checks` gains `doctest`; `toolchain` accepts a pinned nightly date; `services` is Linux-only); open question 2 resolved: one job per package × OS × toolchain, with the sets as its steps; "nothing passes without running" extended to every target a set's features build when it has no `tests` (review of #200) |
+| Revision | 2026-12-03: field changes from the phase 1 implementation written back (`tests` accepts `lib`; new `test-args` and `examples`; `checks` gains `doctest`; `toolchain` accepts a pinned nightly date; `services` is Linux-only); open question 2 resolved: one job per package × OS × toolchain, with the sets as its steps; "nothing passes without running" extended to every target a set's features build when it has no `tests` (review of #200); same day: macOS jobs of a run merged into one batched job per toolchain |
 
 ## Summary
 
@@ -125,5 +125,5 @@ The guard compares `cargo metadata` with the plans. It parses no YAML, bash or R
 ## Open questions
 
 1. **Can `isolated` become fully generic?** The existing http/crypto and auth consumer scripts also check that certain crates are absent from the dependency tree. Phase 1 keeps them as `script` sets; a later field such as `forbid-deps` may replace them.
-2. ~~**Matrix size.**~~ **Resolved (2026-12-03):** one job per set took a full run from 54 to 134 jobs, and macOS and Windows queue behind the organization's concurrency limits. Instead, one job runs per package × OS × toolchain, with the sets as sequential steps and no command dropped. There is no `os-full`; PR coverage stays the same.
+2. ~~**Matrix size.**~~ **Resolved (2026-12-03):** one job per set took a full run from 54 to 134 jobs, and macOS and Windows queue behind the organization's concurrency limits. Instead, one job runs per package × OS × toolchain, with the sets as sequential steps and no command dropped. There is no `os-full`; PR coverage stays the same. Hosted macOS runners allow only 5 concurrent jobs per account, so several PRs still queued; macOS jobs are therefore merged into one batched job per toolchain (`batch/macos/msrv`) that runs every (package, set) pair in turn. A run takes one slot, with the same coverage.
 3. **Field names.** The names above are a proposal. Phase 1 may adjust them, and any change is written back to this RFC.

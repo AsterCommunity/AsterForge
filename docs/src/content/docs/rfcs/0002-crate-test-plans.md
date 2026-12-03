@@ -9,7 +9,7 @@ title: "RFC 0002：在 Cargo 元数据中声明 crate 的测试计划"
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#195](https://github.com/AsterCommunity/AsterForge/issues/195) |
 | 相关 | RFC 0001（#178）、#171、#166、#173、#175 |
-| 修订 | 2026-12-03：第 1 阶段实现回写字段改动（`tests` 可以写 `lib`，新增 `test-args`、`examples`，`checks` 增加 `doctest`，`toolchain` 可以钉 nightly 日期，`services` 只能在 Linux 上）；未决问题 2 已解决：一个 job 对应“包 × 系统 × 工具链”，测试集作为其中的步骤；“不靠运行就能通过的一律失败”扩展到没写 `tests` 时按 feature 构建出的每个 target（#200 review） |
+| 修订 | 2026-12-03：第 1 阶段实现回写字段改动（`tests` 可以写 `lib`，新增 `test-args`、`examples`，`checks` 增加 `doctest`，`toolchain` 可以钉 nightly 日期，`services` 只能在 Linux 上）；未决问题 2 已解决：一个 job 对应“包 × 系统 × 工具链”，测试集作为其中的步骤；“不靠运行就能通过的一律失败”扩展到没写 `tests` 时按 feature 构建出的每个 target（#200 review）；同日：macOS 的 job 每次运行合并为每个工具链一个批处理 job |
 
 ## 摘要
 
@@ -123,5 +123,5 @@ services = ["postgres", "mysql"]
 ## 未决问题
 
 1. **`isolated` 能否完全通用化**：现有的 http/crypto、auth 消费者脚本还会检查依赖树中"不应出现的 crate"。第 1 阶段先保留为 `script`，之后再决定是否增加一个 `forbid-deps` 之类的字段。
-2. ~~**矩阵规模**~~ **已解决（2026-12-03）**：按测试集拆 job 时，全选会从 54 个涨到 134 个，macOS 和 Windows 受组织并发上限影响要排队。改为一个 job 对应“包 × 系统 × 工具链”，测试集作为步骤依次运行，命令一条不少；不引入 `os-full`，PR 上的覆盖保持不变。
+2. ~~**矩阵规模**~~ **已解决（2026-12-03）**：按测试集拆 job 时，全选会从 54 个涨到 134 个，macOS 和 Windows 受组织并发上限影响要排队。改为一个 job 对应“包 × 系统 × 工具链”，测试集作为步骤依次运行，命令一条不少；不引入 `os-full`，PR 上的覆盖保持不变。macOS 托管 runner 整个账号只能并发 5 个，几个 PR 同时跑时仍然排队，所以 macOS 上的 job 再合并成每个工具链一个批处理 job（`batch/macos/msrv`），依次运行所有（包，测试集），一次运行只占一个名额，覆盖不变。
 3. **字段命名**：上面的字段名是提案，第 1 阶段实现时可以调整，但调整要回写本 RFC。

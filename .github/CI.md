@@ -83,6 +83,7 @@ python3 scripts/ci/crate-test-plan.py --check                      # the guard (
 python3 scripts/ci/crate-test-plan.py --list --packages <crate>... # the JSON matrix
 python3 scripts/ci/crate-test-plan.py --run <crate> [<set>...]     # run sets locally (default: generic + this OS)
 python3 scripts/ci/crate-test-plan.py --run <crate> <set> --dry-run
+python3 scripts/ci/crate-test-plan.py --run-batch '<json pairs>' --dry-run  # what a batched job runs
 python3 scripts/ci/crate-test-plan.py --compatible-features      # "<crate>\t<cargo args>" per crate: every compatible feature
 ```
 
@@ -90,6 +91,11 @@ The change-detection job turns `changed-crates.py`'s `packages` into the matrix
 with `--list`. It groups the sets into one job per package, OS and toolchain,
 named `<package>/<os>`, with the toolchain appended when it is not `stable`
 (`aster_forge_auth/macos/msrv`); `generic` joins the package's Linux stable job.
+On macOS, whose hosted runners allow only 5 concurrent jobs per account, those
+jobs are merged into one batched job per toolchain (`batch/macos/msrv`): its
+"Batched sets" step runs `--run-batch` over every (package, set) pair in turn,
+keeps going after a failure, and fails if any pair failed (`BATCHED_OS` in the
+script). A CI run then takes one macOS slot instead of one per crate.
 In `rust-crate-tests.yml` each set is a step running `--run <package> <set>`,
 in declared order and in one `target/`. Every set step runs even when an
 earlier one failed, and a failed set fails the job, so one failure never hides
