@@ -19,10 +19,14 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const REDIS_CACHE_OPERATION_TIMEOUT: Duration = Duration::from_millis(250);
-const REDIS_CACHE_CONNECTION_TIMEOUT: Duration = Duration::from_millis(500);
-const REDIS_CACHE_RECONNECT_MIN_DELAY: Duration = Duration::from_millis(100);
-const REDIS_CACHE_RECONNECT_MAX_DELAY: Duration = Duration::from_millis(500);
-const REDIS_CACHE_RECONNECT_RETRIES: usize = 1;
+const REDIS_CACHE_CONNECTION_POLICY: aster_forge_redis::RedisConnectionPolicy =
+    aster_forge_redis::RedisConnectionPolicy {
+        response_timeout: REDIS_CACHE_OPERATION_TIMEOUT,
+        connection_timeout: Duration::from_millis(500),
+        reconnect_min_delay: Duration::from_millis(100),
+        reconnect_max_delay: Duration::from_millis(500),
+        reconnect_retries: 1,
+    };
 const REDIS_CACHE_FALLBACK_COOLDOWN: Duration = Duration::from_secs(5);
 
 /// `increment` as one atomic script: Redis runs a script without interleaving other commands.
@@ -348,8 +352,12 @@ impl RedisCache {
     ///
     /// Returns [`CacheError`] when the URL is invalid or the initial Redis connection fails.
     pub async fn new(url: &str, default_ttl: u64, metrics: CacheMetrics) -> Result<Self> {
-        let client = redis::Client::open(url)?;
-        Self::from_client(client, default_ttl, metrics).await
+        Self::connect(
+            &aster_forge_redis::RedisEndpoint::Url(url.to_owned()),
+            default_ttl,
+            metrics,
+        )
+        .await
     }
 
     /// Sets how many live GCRA buckets the local fallback keeps (default
@@ -376,19 +384,12 @@ impl RedisCache {
         default_ttl: u64,
         metrics: CacheMetrics,
     ) -> Result<Self> {
-        let url = aster_forge_utils::url::url_with_credentials(
-            base_url,
-            username,
-            password,
-            "Redis cache base URL",
-        )
-        .map_err(|error| CacheError::InvalidConfiguration(error.to_string()))?;
-        let client = redis::Client::open(url).map_err(|_| {
-            CacheError::InvalidConfiguration(
-                "invalid Redis cache connection configuration".to_string(),
-            )
-        })?;
-        Self::from_client(client, default_ttl, metrics).await
+        let endpoint = aster_forge_redis::RedisEndpoint::Credentials {
+            base_url: base_url.to_owned(),
+            username: username.map(str::to_owned),
+            password: password.map(str::to_owned),
+        };
+        Self::connect(&endpoint, default_ttl, metrics).await
     }
 
     pub(crate) async fn from_endpoint(
@@ -415,18 +416,14 @@ impl RedisCache {
         }
     }
 
-    async fn from_client(
-        client: redis::Client,
+    async fn connect(
+        endpoint: &aster_forge_redis::RedisEndpoint,
         default_ttl: u64,
         metrics: CacheMetrics,
     ) -> Result<Self> {
-        let manager_config = redis::aio::ConnectionManagerConfig::new()
-            .set_response_timeout(Some(REDIS_CACHE_OPERATION_TIMEOUT))
-            .set_connection_timeout(Some(REDIS_CACHE_CONNECTION_TIMEOUT))
-            .set_min_delay(REDIS_CACHE_RECONNECT_MIN_DELAY)
-            .set_max_delay(REDIS_CACHE_RECONNECT_MAX_DELAY)
-            .set_number_of_retries(REDIS_CACHE_RECONNECT_RETRIES);
-        let conn = redis::aio::ConnectionManager::new_with_config(client, manager_config).await?;
+        let client = aster_forge_redis::client(endpoint)?;
+        let conn =
+            aster_forge_redis::connection_manager(client, REDIS_CACHE_CONNECTION_POLICY).await?;
         Ok(Self {
             inner: RedisCacheInner::new(RedisConnectionManager::new(conn), default_ttl, metrics),
         })
@@ -3438,5 +3435,33 @@ mod tests {
             .query_async::<()>(conn)
             .await
             .unwrap();
+    }
+
+    /// The TLS backend is the product's choice on `aster_forge_redis`; without one, a `rediss://`
+    /// cache fails at construction, before any connection, with the typed error.
+    #[tokio::test]
+    async fn a_tls_endpoint_needs_the_products_redis_tls_backend() {
+        if aster_forge_redis::tls_backend().is_some() {
+            // With a backend this would try to connect; aster_forge_redis covers that case.
+            return;
+        }
+        let Err(error) = super::RedisCache::new(
+            "rediss://cache.example:6380",
+            60,
+            crate::CacheMetrics::disabled(),
+        )
+        .await
+        else {
+            panic!("rediss:// without a TLS backend must be refused");
+        };
+        assert!(
+            matches!(
+                error,
+                crate::CacheError::RedisClient(
+                    aster_forge_redis::RedisClientError::TlsBackendNotCompiled { scheme: "rediss" }
+                )
+            ),
+            "{error:?}"
+        );
     }
 }

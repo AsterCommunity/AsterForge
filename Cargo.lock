@@ -629,9 +629,9 @@ name = "aster_forge_cache"
 version = "0.1.0-alpha.5"
 dependencies = [
  "aster_forge_config",
+ "aster_forge_redis",
  "aster_forge_runtime",
  "aster_forge_test",
- "aster_forge_utils",
  "async-trait",
  "bloomfilter",
  "criterion",
@@ -704,6 +704,7 @@ version = "0.1.0-alpha.5"
 dependencies = [
  "aster_forge_config_macros",
  "aster_forge_events",
+ "aster_forge_redis",
  "aster_forge_test",
  "aster_forge_utils",
  "async-trait",
@@ -795,6 +796,7 @@ dependencies = [
 name = "aster_forge_events"
 version = "0.1.0-alpha.4"
 dependencies = [
+ "aster_forge_redis",
  "aster_forge_test",
  "aster_forge_utils",
  "async-trait",
@@ -989,6 +991,16 @@ dependencies = [
  "tokio",
  "tokio-util",
  "windows",
+]
+
+[[package]]
+name = "aster_forge_redis"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "aster_forge_utils",
+ "redis",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

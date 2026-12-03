@@ -32,4 +32,4 @@ cargo test -p aster_forge_cache --all-features
 cargo clippy -p aster_forge_cache --all-targets --all-features -- -D warnings
 ```
 
-Redis behavior changes must run `tests/redis_container.rs`. Concurrent set-if-absent tests need a rendezvous and one-winner postconditions; do not gamble correctness on sleeps and scheduler luck.
+Redis clients are built through `aster_forge_redis` (`default-features = false`); never enable a TLS feature of `redis` here, since the product selects the Redis TLS backend on `aster_forge_redis` (#166). Redis behavior changes must run `tests/redis_container.rs`. Concurrent set-if-absent tests need a rendezvous and one-winner postconditions; do not gamble correctness on sleeps and scheduler luck.

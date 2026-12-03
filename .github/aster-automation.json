@@ -137,6 +137,7 @@
           "crates/aster_forge_alloc/**",
           "crates/aster_forge_events/**",
           "crates/aster_forge_cache/**",
+          "crates/aster_forge_redis/**",
           "crates/aster_forge_config/**",
           "crates/aster_forge_config_macros/**"
         ]

@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
-#[cfg(any(feature = "redis-pubsub", feature = "redis-pubsub-native-tls"))]
+#[cfg(feature = "redis-pubsub")]
 use std::sync::Arc;
 
 use crate::{ConfigCoreError, Result};
 
-#[cfg(any(feature = "redis-pubsub", feature = "redis-pubsub-native-tls"))]
+#[cfg(feature = "redis-pubsub")]
 use super::notifier::RedisConfigChangeNotifier;
-#[cfg(any(feature = "redis-pubsub", feature = "redis-pubsub-native-tls"))]
+#[cfg(feature = "redis-pubsub")]
 use super::notifier::SharedConfigChangeNotifier;
 use super::runtime::ConfigSyncRuntime;
 
@@ -144,11 +144,11 @@ impl crate::ValidatableConfig for ConfigSyncConfig {
         match self.backend.trim().to_ascii_lowercase().as_str() {
             "" | "disabled" | "none" => Ok(()),
             CONFIG_SYNC_BACKEND_REDIS => {
-                #[cfg(not(any(feature = "redis-pubsub", feature = "redis-pubsub-native-tls")))]
+                #[cfg(not(feature = "redis-pubsub"))]
                 return Err(ConfigCoreError::invalid_value(
                     "config_sync.backend 'redis' requires the redis-pubsub feature",
                 ));
-                #[cfg(any(feature = "redis-pubsub", feature = "redis-pubsub-native-tls"))]
+                #[cfg(feature = "redis-pubsub")]
                 match &self.endpoint {
                     ConfigSyncEndpoint::Url(endpoint) if endpoint.trim().is_empty() => {
                         Err(ConfigCoreError::invalid_value(
@@ -235,7 +235,7 @@ fn config_sync_topic(config: &ConfigSyncConfig, namespace: &str) -> String {
     }
 }
 
-#[cfg(any(feature = "redis-pubsub", feature = "redis-pubsub-native-tls"))]
+#[cfg(feature = "redis-pubsub")]
 fn build_redis_config_sync_runtime(
     config: &ConfigSyncConfig,
     namespace: &str,
@@ -277,7 +277,7 @@ fn build_redis_config_sync_runtime(
     ))
 }
 
-#[cfg(not(any(feature = "redis-pubsub", feature = "redis-pubsub-native-tls")))]
+#[cfg(not(feature = "redis-pubsub"))]
 fn build_redis_config_sync_runtime(
     _config: &ConfigSyncConfig,
     _namespace: &str,
@@ -289,10 +289,7 @@ fn build_redis_config_sync_runtime(
     ))
 }
 
-#[cfg(any(
-    any(feature = "redis-pubsub", feature = "redis-pubsub-native-tls"),
-    test
-))]
+#[cfg(any(feature = "redis-pubsub", test))]
 pub(super) fn redis_channel_from_topic(topic: &str) -> String {
     topic.trim().replace('.', ":")
 }

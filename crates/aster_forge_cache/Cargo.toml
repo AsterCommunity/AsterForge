@@ -15,8 +15,6 @@ publish = true
 [package.metadata.aster-forge]
 layer = "L1"
 same-layer-deps = ["aster_forge_config", "aster_forge_runtime"]
-# Two TLS backends together are rejected (#166); the generic all-features run keeps the first.
-exclusive-features = [["redis", "redis-native-tls"]]
 
 # CI test sets (RFC 0002). The Redis backend contracts (increment, GCRA, fallback and round trip in
 # `cache`; edge semantics in `redis_container`) run against a Redis container.
@@ -27,35 +25,23 @@ tests = ["cache", "redis_container"]
 services = ["redis"]
 checks = ["test"]
 
-# Redis TLS backend selection (#166): both together are a compile error; native-tls builds. The
-# default features select no backend.
-[[package.metadata.aster-forge.test]]
-name = "tls-both-rejected"
-features = ["redis", "redis-native-tls"]
-expect = "compile-error"
-
-[[package.metadata.aster-forge.test]]
-name = "tls-native"
-features = ["bloom", "redis-native-tls", "runtime-component"]
-checks = ["clippy"]
-
 [package.metadata.docs.rs]
-# rustls Redis transport; `redis-native-tls` is the alternative backend.
+# The Redis backend. The TLS backend is the product's choice on aster_forge_redis.
 features = ["bloom", "redis", "runtime-component"]
 
 [features]
 default = ["memory"]
 bloom = ["dep:bloomfilter", "dep:parking_lot"]
 memory = []
-redis-core = ["memory", "dep:aster_forge_utils", "dep:redis"]
-redis = ["redis-core", "redis/tokio-rustls-comp"]
-redis-native-tls = ["redis-core", "redis?/tokio-native-tls-comp"]
+# The Redis backend. It selects no TLS backend: the product selects one on
+# aster_forge_redis (#166).
+redis = ["memory", "dep:aster_forge_redis", "dep:redis"]
 runtime-component = ["dep:aster_forge_runtime"]
 
 [dependencies]
 aster_forge_config.workspace = true
 aster_forge_runtime = { workspace = true, optional = true }
-aster_forge_utils = { workspace = true, optional = true }
+aster_forge_redis = { workspace = true, optional = true }
 async-trait.workspace = true
 bloomfilter = { workspace = true, optional = true }
 moka.workspace = true
