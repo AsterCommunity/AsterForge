@@ -161,7 +161,8 @@ const KEYWORDS: &[&str] = &[
 ];
 
 fn identifier(name: &str) -> String {
-    format!("\"{}\"", name.to_lowercase().replace('"', "\"\""))
+    // SQLite folds only ASCII case when it compares names.
+    format!("\"{}\"", name.to_ascii_lowercase().replace('"', "\"\""))
 }
 
 /// The tokens of `sql` (see the module docs).

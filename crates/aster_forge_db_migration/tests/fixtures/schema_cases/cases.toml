@@ -197,3 +197,21 @@ id = "generated-vs-default"
 origin = "new"
 backends = ["sqlite", "postgres", "mysql"]
 what = "a generated column does not pass for one with the same expression as its default"
+
+[[case]]
+id = "trigger-enabled"
+origin = "new"
+backends = ["postgres"]
+what = "a disabled or always-enabled trigger does not pass for an enabled one"
+
+[[case]]
+id = "table-comment"
+origin = "new"
+backends = ["mysql"]
+what = "a table comment is compared whole, even where it spells AUTO_INCREMENT=N"
+
+[[case]]
+id = "identifier-case-is-ascii-only"
+origin = "new"
+backends = ["sqlite"]
+what = "SQLite folds only ASCII case in names: \"ä\" and \"Ä\" are different columns"

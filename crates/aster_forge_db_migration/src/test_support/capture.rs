@@ -147,7 +147,7 @@ FROM pg_index i JOIN t ON i.indrelid = t.oid
 WHERE NOT EXISTS (
     SELECT 1 FROM pg_constraint con WHERE con.conindid = i.indexrelid AND con.conrelid = i.indrelid)
 UNION ALL
-SELECT 'trigger', pg_get_triggerdef(tg.oid, true)
+SELECT 'trigger', pg_get_triggerdef(tg.oid, true) || ' ENABLED ' || tg.tgenabled::text
 FROM pg_trigger tg JOIN t ON tg.tgrelid = t.oid
 WHERE NOT tg.tgisinternal
 UNION ALL
@@ -202,7 +202,8 @@ async fn capture_mysql(db: &DatabaseConnection, table: &str) -> Vec<String> {
 }
 
 /// `SHOW CREATE TABLE` text as lines: each column or key definition, and the table options
-/// without the `AUTO_INCREMENT=N` row counter.
+/// without the `AUTO_INCREMENT=N` row counter (the option itself: a quoted value such as a
+/// comment that spells it stays whole).
 pub(super) fn mysql_lines(create: &str) -> Vec<String> {
     let lines: Vec<&str> = create.lines().collect();
     let Some((options, definitions)) = lines.split_last() else {
@@ -213,12 +214,36 @@ pub(super) fn mysql_lines(create: &str) -> Vec<String> {
         .skip(1)
         .map(|line| format!("item {}", line.trim().trim_end_matches(',')))
         .collect();
-    let options: Vec<&str> = options
-        .split(' ')
-        .filter(|word| !word.starts_with("AUTO_INCREMENT="))
-        .collect();
-    out.push(format!("options {}", options.join(" ")));
+    out.push(format!("options {}", without_row_counter(options)));
     out
+}
+
+/// `options` without the `AUTO_INCREMENT=<digits>` option outside quotes.
+fn without_row_counter(options: &str) -> String {
+    const COUNTER: &str = " AUTO_INCREMENT=";
+    let mut kept = String::new();
+    let mut quoted = false;
+    let mut rest = options;
+    while let Some(character) = rest.chars().next() {
+        if !quoted && rest.starts_with(COUNTER) {
+            let digits = rest[COUNTER.len()..]
+                .bytes()
+                .take_while(u8::is_ascii_digit)
+                .count();
+            let end = COUNTER.len() + digits;
+            if digits > 0 && rest[end..].chars().next().is_none_or(|next| next == ' ') {
+                rest = &rest[end..];
+                continue;
+            }
+        }
+        // `''` inside a quoted value toggles twice and stays quoted.
+        if character == '\'' {
+            quoted = !quoted;
+        }
+        kept.push(character);
+        rest = &rest[character.len_utf8()..];
+    }
+    kept
 }
 
 async fn capture_sqlite(db: &DatabaseConnection, table: &str) -> Vec<String> {
@@ -268,6 +293,14 @@ mod tests {
             ]
         );
         assert_eq!(mysql_lines(""), Vec::<String>::new());
+        // The option, not the same text inside a comment, and not a longer word.
+        assert_eq!(
+            super::without_row_counter(
+                ") ENGINE=InnoDB AUTO_INCREMENT=9 COMMENT='it''s AUTO_INCREMENT=4 x' \
+                 AUTO_INCREMENT=12x"
+            ),
+            ") ENGINE=InnoDB COMMENT='it''s AUTO_INCREMENT=4 x' AUTO_INCREMENT=12x"
+        );
     }
 
     #[test]
