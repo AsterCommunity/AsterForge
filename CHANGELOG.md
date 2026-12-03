@@ -59,7 +59,8 @@ cutover: stop old instances before the new one migrates. (#139)
     the products' own no-op `update_many` locks. Every write that depends on the stored row (an
     upsert of an existing key, `delete_custom_in`, `rewrite_value_in`, the metadata repair in
     `ensure_defaults`) locks the row the same way and decides on the locked row, so a concurrent
-    write waits instead of being lost to a decision made on an older read.
+    write waits instead of being lost to a decision made on an older read. A sensitive custom row
+    that a registry key takes over stays sensitive.
   - **Keys compare byte for byte.** The `key` column is `utf8mb4_0900_bin` on MySQL (the
     unreleased entry is edited in place), as it already compared on PostgreSQL and SQLite: keys
     differing only in case or accent are distinct rows on every backend. The legacy import

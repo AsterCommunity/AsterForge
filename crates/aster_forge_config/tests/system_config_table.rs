@@ -919,19 +919,22 @@ async fn reset_write_boundary(db: &DatabaseConnection) {
 /// Makes every update of the config table fail.
 async fn reject_updates(db: &DatabaseConnection) {
     let statements: &[&str] = match db.get_database_backend() {
+        // Only value updates fail: SQLite's lock (`UPDATE … SET key = key`) still succeeds, so the
+        // failure is the store's value write.
         DatabaseBackend::Sqlite => &[
-            "CREATE TRIGGER reject_write BEFORE UPDATE ON aster_forge_system_config \
+            "CREATE TRIGGER reject_write BEFORE UPDATE OF value ON aster_forge_system_config \
              BEGIN SELECT RAISE(ABORT, 'write rejected'); END",
         ],
         DatabaseBackend::Postgres => &[
             "CREATE FUNCTION reject_write() RETURNS trigger AS $$ \
              BEGIN RAISE EXCEPTION 'write rejected'; END $$ LANGUAGE plpgsql",
-            "CREATE TRIGGER reject_write BEFORE UPDATE ON aster_forge_system_config \
+            "CREATE TRIGGER reject_write BEFORE UPDATE OF value ON aster_forge_system_config \
              FOR EACH ROW EXECUTE FUNCTION reject_write()",
         ],
         _ => &[
             "CREATE TRIGGER reject_write BEFORE UPDATE ON aster_forge_system_config \
-             FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'write rejected'",
+             FOR EACH ROW BEGIN IF NOT (NEW.value <=> OLD.value) THEN \
+             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'write rejected'; END IF; END",
         ],
     };
     for statement in statements {

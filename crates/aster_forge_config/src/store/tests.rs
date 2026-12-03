@@ -129,7 +129,7 @@ async fn ensure_defaults_inserts_once_repairs_metadata_and_deletes_deprecated_ke
     store
         .db
         .execute_unprepared(
-            "UPDATE aster_forge_system_config SET source = 'custom', value_type = 'number', \
+            "UPDATE aster_forge_system_config SET value_type = 'number', \
              requires_restart = true, is_sensitive = true, visibility = 'authenticated', \
              category = 'wrong', description = 'wrong', value = 'kept' WHERE key = 'primary_key'",
         )
@@ -148,6 +148,44 @@ async fn ensure_defaults_inserts_once_repairs_metadata_and_deletes_deprecated_ke
         repaired.value, "kept",
         "the stored value is never overwritten"
     );
+}
+
+/// A sensitive custom row whose key a registry now declares as not sensitive is taken over as a
+/// system row but stays sensitive: its value was redacted and must not start showing. A custom
+/// row that was not sensitive takes the registry's sensitivity.
+#[tokio::test]
+async fn a_taken_over_sensitive_custom_row_stays_sensitive() {
+    let store = sqlite_store().await;
+    store
+        .upsert(SystemConfigUpsert {
+            sensitivity: Some(ConfigSensitivity::Sensitive),
+            ..upsert(PRIMARY_KEY)
+        })
+        .await
+        .expect_err("the registry declares the key: no sensitivity on it");
+    store
+        .db
+        .execute_unprepared(&format!(
+            "INSERT INTO aster_forge_system_config (key, value, value_type, requires_restart, \
+             is_sensitive, source, visibility, namespace, category, description, updated_at) \
+             VALUES ('{PRIMARY_KEY}', 'secret', 'string', false, true, 'custom', 'private', '', \
+             '', '', '2026-01-01 00:00:00'), ('{ARRAY_KEY}', '[]', 'string', false, false, \
+             'custom', 'private', '', '', '', '2026-01-01 00:00:00')"
+        ))
+        .await
+        .expect("custom rows from before the registry declared the keys");
+    store.ensure_defaults().await.expect("seed");
+    let taken = store.find(PRIMARY_KEY).await.expect("find").expect("row");
+    assert_eq!(taken.source, ConfigSource::System);
+    assert!(taken.is_sensitive, "a redacted value stays redacted");
+    assert_eq!(taken.value, "secret");
+    assert_eq!(
+        taken.clone().present(|_| {}).value,
+        ConfigValue::REDACTED.into()
+    );
+    let plain = store.find(ARRAY_KEY).await.expect("find").expect("row");
+    assert_eq!(plain.source, ConfigSource::System);
+    assert!(!plain.is_sensitive);
 }
 
 #[tokio::test]

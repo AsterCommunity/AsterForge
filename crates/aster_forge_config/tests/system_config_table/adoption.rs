@@ -82,6 +82,15 @@ fn legacy_tables() -> Vec<Box<dyn MigrationTrait>> {
     })]
 }
 
+/// A product without migrations, for creating only the Forge table.
+struct NoLegacy;
+
+impl MigratorTrait for NoLegacy {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        Vec::new()
+    }
+}
+
 /// The product before it adopted the Forge table.
 struct PreAdoption;
 
@@ -528,6 +537,67 @@ async fn byte_duplicate_keys_are_refused(db: &DatabaseConnection) {
     assert_eq!(count(db, TABLE).await, 0);
 }
 
+/// On `SQLite` a legacy key column may declare `COLLATE NOCASE`: keys differing only in case are
+/// still distinct byte for byte, so they import as two rows instead of being refused as
+/// duplicates (the duplicate check groups with `COLLATE BINARY`).
+async fn nocase_legacy_keys_import_as_distinct_rows(db: &DatabaseConnection) {
+    if db.get_database_backend() != DatabaseBackend::Sqlite {
+        return;
+    }
+    reset(db).await;
+    run_product_migrations::<NoLegacy>(db, config_set(), &lock())
+        .await
+        .expect("forge tables");
+    let create = db
+        .get_database_backend()
+        .build(&legacy::create_system_config_table(DatabaseBackend::Sqlite))
+        .to_string()
+        .replace(
+            "\"key\" varchar(128)",
+            "\"key\" varchar(128) COLLATE NOCASE",
+        );
+    assert!(create.contains("COLLATE NOCASE"), "{create}");
+    db.execute_unprepared(&create)
+        .await
+        .expect("nocase legacy table");
+    let row = |id: i64, key: &str| -> Vec<SimpleExpr> {
+        vec![
+            id.into(),
+            key.into(),
+            key.into(),
+            "string".into(),
+            false.into(),
+            false.into(),
+            "custom".into(),
+            "private".into(),
+            "".into(),
+            "".into(),
+            "".into(),
+            at(0).into(),
+            Option::<i64>::None.into(),
+        ]
+    };
+    db.execute_raw(insert(
+        DatabaseBackend::Sqlite,
+        LEGACY,
+        COLUMNS,
+        vec![row(1, "SITE_NAME"), row(2, "site_name")],
+    ))
+    .await
+    .expect("legacy rows");
+    assert_eq!(
+        legacy::import()
+            .run(&SchemaManager::new(db))
+            .await
+            .expect("distinct keys import"),
+        LegacyImportOutcome::Imported {
+            inserted: 2,
+            already_present: 0,
+        }
+    );
+    assert_eq!(count(db, TABLE).await, 2);
+}
+
 /// The import outcomes, called directly: an import pointed at another source table that does not
 /// exist finds nothing. (Discarding runs on the runtime lease table in `aster_forge_runtime`; the
 /// interrupted-copy and same-table cases on the audit table in `aster_forge_audit`.)
@@ -693,6 +763,7 @@ pub(super) async fn adoption(database: &TestDatabase) {
     precheck_failures_change_nothing(db).await;
     import_outcomes(db).await;
     byte_duplicate_keys_are_refused(db).await;
+    nocase_legacy_keys_import_as_distinct_rows(db).await;
     let second = database.second_connection().await;
     concurrent_starts(db, &second).await;
     second.close().await.expect("close");

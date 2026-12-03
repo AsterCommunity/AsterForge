@@ -440,6 +440,8 @@ impl LegacyImport {
                 let column = quote(backend, column);
                 match backend {
                     DatabaseBackend::MySql => format!("CAST(s.{column} AS BINARY)"),
+                    // A legacy column may declare `NOCASE`; `GROUP BY` would follow it.
+                    DatabaseBackend::Sqlite => format!("s.{column} COLLATE BINARY"),
                     _ => format!("s.{column}"),
                 }
             };
