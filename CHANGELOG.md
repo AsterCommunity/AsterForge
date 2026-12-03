@@ -14,7 +14,8 @@ own migrations. Its entries (see the crate docs for the table shapes):
   (`aster_forge_tasks::migrations()`, feature `migrations`) — `aster_forge_scheduled_tasks`.
 - `com.astercosm.forge.mail/m20261204_000001_mail_outbox`
   (`aster_forge_mail::migrations()`, feature `migrations`) —
-  `aster_forge_mail_outbox`, including the claim fence column `state_version` (#204).
+  `aster_forge_mail_outbox`, including the claim fence column `state_version` (#204), the
+  unique byte-wise `idempotency_key` and the `request_digest` (#232).
 - `com.astercosm.forge.audit/m20261204_000001_audit_logs`
   (`aster_forge_audit::migrations()`, feature `migrations` of `aster_forge_audit`)
   — `aster_forge_audit_logs`.
@@ -749,6 +750,36 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_http` with default features while another selects `native-tls` now fails to
   compile: set `default-features = false` there.
 
+- **Mail outbox creates are idempotent: one `create_in` with a required key (breaking, #232)**
+  — a lost response to the outbox `INSERT` (a dropped connection after the server committed)
+  left the caller unable to tell whether the mail was queued, and a retry queued, and sent, it
+  twice. `MailOutboxCreate` now requires `idempotency_key: IdempotencyKey`
+  (`aster_forge_utils::idempotency_key`), stored in a unique byte-wise column, and the row stores
+  `request_digest`, a SHA-256 over the template code, recipient address and name, payload and
+  requested `next_attempt_at` (microseconds), fixed at insert. The create is one
+  `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING` (`ON DUPLICATE KEY UPDATE id = id` on
+  MySQL, never `INSERT IGNORE`) and returns `MailOutboxCreateOutcome`: `Created(entry)` (built
+  without a read-back, as before), or, when the key is taken, the stored row read with a locking
+  read: `AlreadyPresent(entry)` when its digest equals the request's (whatever the row's state,
+  sent and cleared included), the new `MailOutboxStoreError::IdempotencyConflict` when it
+  differs. Retrying the same request with the same key is now safe. `MailOutboxEntry` gains
+  `idempotency_key`. **One entry point:** `MailOutboxStore::create(request)` is removed and
+  `create_in` takes any `C: ConnectionTrait` (the product's connection, its transaction, or a
+  connection a lock-order witness lends) instead of `&DatabaseTransaction`. The columns are in the
+  unreleased create entry `m20261204_000001_mail_outbox`. `legacy::import()` now returns
+  `MailLegacyImport` (`run`, `from_table`, `source`, `target`), which first adds the two columns to
+  the legacy table and fills them per row (key `legacy:<id>`, digest of the row as stored;
+  Forge computes it since SQLite has no SHA-256), then runs the usual `LegacyImport` copy, which
+  refuses a `legacy:<id>` a product row already took. Migration: replace
+  `store.create(request)` with `store.create_in(&db, request)` and match the outcome (or call
+  `.into_entry()`); set `idempotency_key` to a value derived from what makes the mail unique (for
+  example `password_reset:<request id>`), not a fresh random value per attempt; retry by resending
+  the same `MailOutboxCreate` (clone it), since a request rebuilt with a new `next_attempt_at` is
+  a different request; don't use the `legacy:` key prefix; handle `IdempotencyConflict` as a
+  product bug (one key for two mails). Tests on SQLite, PostgreSQL and MySQL: the same request
+  twice (before and after sending), a different request per field, case-distinct keys, a retry
+  after a create cancelled right after its insert, eight concurrent creates of one request, the
+  transaction callback, and the legacy key derivation and collision.
 - **Products supply their own mail template codes (breaking, #181)** — `aster_forge_mail` no
   longer enumerates product account flows: the closed `MailTemplateCode` enum (eight account
   mails) becomes a validated newtype over the product's code, used by `MailOutboxCreate`,
@@ -1294,7 +1325,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `dispatch_due` writes, so all three backends store and return the same value and the claimed
   row `deliver` receives equals a fresh read (SQLite used to keep nanoseconds; MySQL rounds and
   PostgreSQL's driver truncates toward 2000-01-01). A lost response to the insert itself still
-  leaves the outcome unknown (#232 makes creates idempotent). Migration: none at call sites; code
+  leaves the outcome unknown (#232 makes a retry with the same idempotency key safe). Migration: none at call sites; code
   that compared a returned entry or delivered row with a sub-microsecond input now sees the
   truncated value. A test pauses the create after its insert while readers are locked out, on
   SQLite, PostgreSQL and MySQL, and checks returned and claimed rows against a fresh read.

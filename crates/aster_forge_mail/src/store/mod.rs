@@ -11,12 +11,13 @@
 
 use std::future::Future;
 
-use aster_forge_db::DbError;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::{DatabaseErrorKind, DbError};
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use sea_orm::{
-    ActiveEnum, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
-    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, sea_query::Expr,
+    ActiveEnum, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait,
+    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, TryInsertResult, sea_query::Expr,
 };
 
 use crate::{
@@ -25,9 +26,11 @@ use crate::{
     MailTemplateCode, StoredMailPayload,
 };
 
+pub(crate) mod digest;
 pub(crate) mod entity;
 
-use entity::{ActiveModel, Column, Entity, Model};
+use digest::{REQUEST_DIGEST_BYTES, RequestFields, request_digest};
+use entity::{ActiveModel, Column, Entity, KeyColumn, Model};
 
 /// The mail domain: the name of its migration set, the prefix of its migration entries
 /// (`com.astercosm.forge.mail/<entry>`) and [`MailOutboxStore`]'s `ForgeStore::DOMAIN`.
@@ -72,6 +75,12 @@ pub enum MailOutboxStoreError {
         /// Why it was refused.
         problem: MailOutboxFieldProblem,
     },
+    /// The idempotency key is already taken by a row created from a different request: another
+    /// mail, or the same mail with different content or a different requested
+    /// `next_attempt_at`. Nothing was written. Retrying the same request fails the same way; the
+    /// caller reused a key for two requests.
+    #[error("the mail outbox idempotency key is already used by a different request")]
+    IdempotencyConflict,
     /// A database operation failed. The driver's text stays in the source, with Forge's
     /// classification ([`DbError::is_retryable`], [`DbError::database_error_kind`]).
     #[error("the mail outbox database operation failed")]
@@ -110,6 +119,8 @@ fn database(error: sea_orm::DbErr) -> MailOutboxStoreError {
 pub struct MailOutboxEntry {
     /// Stable row id.
     pub id: i64,
+    /// The idempotency key the row was created with (`legacy:<id>` for an imported legacy row).
+    pub idempotency_key: IdempotencyKey,
     /// The product's template code.
     pub template_code: MailTemplateCode,
     /// Recipient email address.
@@ -140,6 +151,7 @@ impl From<Model> for MailOutboxEntry {
     fn from(model: Model) -> Self {
         Self {
             id: model.id,
+            idempotency_key: model.idempotency_key.0,
             template_code: model.template_code,
             to_address: model.to_address,
             to_name: model.to_name,
@@ -238,9 +250,52 @@ impl MailOutboxDispatchRow for MailOutboxEntry {
     }
 }
 
+/// What [`MailOutboxStore::create_in`] did with a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "an outcome tells whether this call queued the mail"]
+pub enum MailOutboxCreateOutcome {
+    /// The request queued a new pending row; the entry is that row.
+    Created(MailOutboxEntry),
+    /// A row with the request's idempotency key was already stored, created from the same
+    /// request: an earlier attempt queued it (its response may have been lost). Nothing was
+    /// written. The entry is the row as it is now, in whatever state dispatch moved it to (it may
+    /// be sent, with its payload cleared).
+    AlreadyPresent(MailOutboxEntry),
+}
+
+impl MailOutboxCreateOutcome {
+    /// The row, created now or earlier.
+    #[must_use]
+    pub fn entry(&self) -> &MailOutboxEntry {
+        match self {
+            Self::Created(entry) | Self::AlreadyPresent(entry) => entry,
+        }
+    }
+
+    /// The row, created now or earlier.
+    #[must_use]
+    pub fn into_entry(self) -> MailOutboxEntry {
+        match self {
+            Self::Created(entry) | Self::AlreadyPresent(entry) => entry,
+        }
+    }
+}
+
 /// Product request to enqueue one mail outbox row.
+///
+/// A retry of a create must send the same request: clone it, don't rebuild it. The store compares
+/// a retry with the stored row through a digest of the template code, the recipient address and
+/// name, the payload and `next_attempt_at` (at microsecond precision), so a request rebuilt with a
+/// fresh `next_attempt_at` is a different request and fails with
+/// [`MailOutboxStoreError::IdempotencyConflict`]. `now` is not compared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailOutboxCreate {
+    /// Identifies this mail across retries: a create whose key is already stored returns that row
+    /// instead of queueing the mail again. Derive it from what makes the mail unique in the
+    /// product (the action and its id, for example `password_reset:<request id>`), never from a
+    /// fresh random value per attempt. Keys starting with `legacy:` are taken by imported legacy
+    /// rows.
+    pub idempotency_key: IdempotencyKey,
     /// The product's template code.
     pub template_code: MailTemplateCode,
     /// Recipient email address.
@@ -265,20 +320,36 @@ impl MailOutboxCreate {
             .next_attempt_at
             .trunc_subsecs(MAIL_OUTBOX_TIMESTAMP_SUBSEC_DIGITS);
         self.now = self.now.trunc_subsecs(MAIL_OUTBOX_TIMESTAMP_SUBSEC_DIGITS);
-        Ok(StoredMailOutbox(self))
+        Ok(StoredMailOutbox::new(self))
     }
 }
 
 /// A [`MailOutboxCreate`] that passed validation and holds the values the row will hold, so the
-/// entry built from it equals a later read of the row on every backend.
+/// entry built from it equals a later read of the row on every backend, and its request digest.
 #[derive(Clone)]
-struct StoredMailOutbox(MailOutboxCreate);
+struct StoredMailOutbox {
+    request: MailOutboxCreate,
+    digest: [u8; REQUEST_DIGEST_BYTES],
+}
 
 impl StoredMailOutbox {
+    fn new(request: MailOutboxCreate) -> Self {
+        let digest = request_digest(&RequestFields {
+            template_code: request.template_code.as_str(),
+            to_address: &request.to_address,
+            to_name: request.to_name.as_deref(),
+            payload_json: request.payload_json.as_ref(),
+            next_attempt_at: request.next_attempt_at,
+        });
+        Self { request, digest }
+    }
+
     fn into_active_model(self) -> ActiveModel {
-        let Self(request) = self;
+        let Self { request, digest } = self;
         ActiveModel {
             id: sea_orm::ActiveValue::NotSet,
+            idempotency_key: Set(KeyColumn(request.idempotency_key)),
+            request_digest: Set(digest.to_vec()),
             template_code: Set(request.template_code),
             to_address: Set(request.to_address),
             to_name: Set(request.to_name),
@@ -297,9 +368,10 @@ impl StoredMailOutbox {
 
     /// The pending row this request became under the id the insert reported.
     fn into_entry(self, id: i64) -> MailOutboxEntry {
-        let Self(request) = self;
+        let Self { request, .. } = self;
         MailOutboxEntry {
             id,
+            idempotency_key: request.idempotency_key,
             template_code: request.template_code,
             to_address: request.to_address,
             to_name: request.to_name,
@@ -319,9 +391,9 @@ impl StoredMailOutbox {
 /// The mail outbox store over `aster_forge_mail_outbox`.
 ///
 /// Built once at startup with [`ForgeStore::connect`] and cloned where mail is enqueued or
-/// dispatched (clones share the pool). Products enqueue with [`Self::create`] (or
-/// [`Self::create_in`] inside their own transaction), dispatch with [`Self::dispatch_due`], and
-/// read the backlog with [`Self::count_active`]; claiming and marking rows stay inside
+/// dispatched (clones share the pool). Products enqueue with [`Self::create_in`] (on their
+/// connection, or inside their own transaction), dispatch with [`Self::dispatch_due`], and read
+/// the backlog with [`Self::count_active`]; claiming and marking rows stay inside
 /// [`Self::dispatch_due`].
 ///
 /// The entity is crate-private and there is no other constructor:
@@ -370,38 +442,50 @@ impl ForgeStore for MailOutboxStore {
 }
 
 impl MailOutboxStore {
-    /// Enqueues one pending mail outbox row and returns it.
+    /// Enqueues one pending mail outbox row on `conn`, once per idempotency key.
     ///
-    /// The insert is the only statement: the entry is built from the request and the id the
-    /// insert reported (`RETURNING id` where the backend supports it, as `PostgreSQL` does, the
-    /// driver's last insert id on `MySQL`), never read back, so no failure after the write can
-    /// report a queued mail as failed and make a retry queue it, and send it, twice. A retryable
-    /// error (lock timeout, deadlock) comes from the insert itself, which then wrote nothing. A
-    /// lost response to the insert (a dropped connection) leaves the outcome unknown, as for any
-    /// write; it is not classified retryable, and a caller that retries it anyway must check the
-    /// table first. The entry equals what a later read returns, on every backend (timestamps at
+    /// `conn` is the product's connection for a mail queued on its own, or the product's
+    /// transaction (any `ConnectionTrait`, such as a transaction a lock-order witness lends) for a
+    /// mail that must be queued only when the product's writes commit. It must reach the database
+    /// the store was connected to.
+    ///
+    /// One `INSERT` that does nothing when the key is taken (`ON CONFLICT DO NOTHING` on
+    /// `PostgreSQL` and `SQLite`, `ON DUPLICATE KEY UPDATE id = id` on `MySQL`, never
+    /// `INSERT IGNORE`, which would hide other errors):
+    ///
+    /// - **Inserted:** [`MailOutboxCreateOutcome::Created`], built from the request and the id the
+    ///   insert reported, never read back (#211), so no failure after the write can report a
+    ///   queued mail as failed.
+    /// - **Key taken:** the stored row is read (a locking read, so a transaction sees the latest
+    ///   committed row) and its request digest compared with this request's. Equal is
+    ///   [`MailOutboxCreateOutcome::AlreadyPresent`] with the row as it is now; different is
+    ///   [`MailOutboxStoreError::IdempotencyConflict`]. Nothing is written either way.
+    ///
+    /// A lost response to the insert (a dropped connection) leaves its outcome unknown, as for
+    /// any write, and the error is not classified retryable. Retrying the same request with the
+    /// same key is safe all the same: it returns the row the lost attempt stored, or queues the
+    /// mail if that attempt stored nothing. Inside a product transaction the retry belongs to the
+    /// product's transaction retry, since a failed statement may have ended the transaction.
+    ///
+    /// The returned entry equals what a later read returns, on every backend (timestamps at
     /// microsecond precision).
     ///
     /// # Errors
     ///
-    /// Returns an error when the request is invalid or the insert fails.
-    pub async fn create(&self, request: MailOutboxCreate) -> Result<MailOutboxEntry> {
-        create_row(&self.db, request).await
-    }
-
-    /// Enqueues one pending mail outbox row in the product's transaction, so the mail is queued
-    /// only when the product's own writes commit. Like [`Self::create`], one statement and no
-    /// read-back.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the request is invalid or the insert fails.
-    pub async fn create_in(
+    /// [`MailOutboxStoreError::InvalidEntry`] when the request is invalid,
+    /// [`MailOutboxStoreError::IdempotencyConflict`] when its key belongs to a different request,
+    /// and [`MailOutboxStoreError::Database`] when a statement fails. A row whose key the insert
+    /// found taken but the read then could not find (deleted in between) is a retryable
+    /// `Database` error classified as a serialization failure: nothing was written.
+    pub async fn create_in<C>(
         &self,
-        txn: &DatabaseTransaction,
+        conn: &C,
         request: MailOutboxCreate,
-    ) -> Result<MailOutboxEntry> {
-        create_row(txn, request).await
+    ) -> Result<MailOutboxCreateOutcome>
+    where
+        C: ConnectionTrait,
+    {
+        create_row(conn, request).await
     }
 
     /// Counts pending or retry rows.
@@ -662,25 +746,71 @@ impl MailOutboxStore {
     }
 }
 
-/// One `INSERT`, and the entry built from what it stored. `ActiveModel::insert` would read the
-/// row back on backends without `RETURNING` (`MySQL`, and `SQLite` unless sea-orm's
+/// One `INSERT ... ON CONFLICT DO NOTHING`, and the entry built from what it stored or, when the
+/// key was taken, the stored row if it came from the same request. `ActiveModel::insert` would
+/// read the row back on backends without `RETURNING` (`MySQL`, and `SQLite` unless sea-orm's
 /// `sqlite-use-returning-for-3_35` happens to be unified in): a failure of that read after an
 /// autocommitted insert reported a queued mail as a retryable error, and the retry queued it, and
 /// sent it, twice (#211).
-async fn create_row<C>(db: &C, request: MailOutboxCreate) -> Result<MailOutboxEntry>
+async fn create_row<C>(db: &C, request: MailOutboxCreate) -> Result<MailOutboxCreateOutcome>
 where
     C: ConnectionTrait,
 {
     let stored = request.into_stored()?;
-    let id = Entity::insert(stored.clone().into_active_model())
+    // On `MySQL` sea-orm renders `ON DUPLICATE KEY UPDATE id = id` (the primary key, a no-op
+    // update) and reports the no-op as a conflict: `last_insert_id` is 0 when no row was inserted.
+    let inserted = Entity::insert(stored.clone().into_active_model())
+        .on_conflict_do_nothing_on([Column::IdempotencyKey])
         .exec(db)
         .await
-        .map_err(database)?
-        .last_insert_id;
-    // Test hook: the row is written (committed, outside a transaction). Nothing after this point
-    // may touch the database, or its failure would report a queued mail as failed.
-    aster_forge_db::pause_point!("mail_outbox_create.after_insert");
-    Ok(stored.into_entry(id))
+        .map_err(database)?;
+    match inserted {
+        TryInsertResult::Inserted(result) => {
+            // Test hook: the row is written (committed, outside a transaction). Nothing after
+            // this point may touch the database, or its failure would report a queued mail as
+            // failed.
+            aster_forge_db::pause_point!("mail_outbox_create.after_insert");
+            Ok(MailOutboxCreateOutcome::Created(
+                stored.into_entry(result.last_insert_id),
+            ))
+        }
+        // `Empty` means no statement ran, which a single row never produces; reading by the key
+        // is correct for it too.
+        TryInsertResult::Conflicted | TryInsertResult::Empty => already_present(db, stored).await,
+    }
+}
+
+/// The stored row holding `stored`'s key, if it was created from the same request. Runs only
+/// after an insert that wrote nothing, so any failure here leaves nothing written.
+async fn already_present<C>(db: &C, stored: StoredMailOutbox) -> Result<MailOutboxCreateOutcome>
+where
+    C: ConnectionTrait,
+{
+    // A locking read: inside a `MySQL` repeatable-read transaction a plain read would use the
+    // transaction's snapshot, which may predate the row that took the key. (`SQLite` has one
+    // writer and no row locks; sea-query renders no lock clause there.)
+    let existing = Entity::find()
+        .filter(Column::IdempotencyKey.eq(stored.request.idempotency_key.as_str()))
+        .lock_shared()
+        .one(db)
+        .await
+        .map_err(database)?;
+    let Some(existing) = existing else {
+        // The key was taken when the insert ran and is free now: the row was deleted in
+        // between. A retry inserts it.
+        return Err(MailOutboxStoreError::Database(
+            DbError::database_operation_classified(
+                "the mail outbox row holding the idempotency key disappeared",
+                DatabaseErrorKind::SerializationFailure,
+            ),
+        ));
+    };
+    if existing.request_digest.as_slice() != stored.digest.as_slice() {
+        return Err(MailOutboxStoreError::IdempotencyConflict);
+    }
+    Ok(MailOutboxCreateOutcome::AlreadyPresent(
+        MailOutboxEntry::from(existing),
+    ))
 }
 
 fn claimable_condition(now: DateTime<Utc>, stale_before: DateTime<Utc>) -> Condition {

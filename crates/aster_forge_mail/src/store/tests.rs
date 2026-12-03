@@ -7,6 +7,7 @@ use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use aster_forge_db::DbError;
 use aster_forge_db::schema::ForgeStore;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 use sea_orm::{ColumnTrait, ConnectOptions, Database, EntityTrait, QueryFilter, sea_query::Expr};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 use std::sync::{
@@ -15,8 +16,8 @@ use std::sync::{
 };
 
 use super::{
-    ClaimFence, Column, Entity, MailOutboxCreate, MailOutboxField, MailOutboxFieldProblem,
-    MailOutboxStore, MailOutboxStoreError, Model,
+    ClaimFence, Column, Entity, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry,
+    MailOutboxField, MailOutboxFieldProblem, MailOutboxStore, MailOutboxStoreError, Model,
 };
 use crate::{
     DEFAULT_ERROR_MAX_LEN, MailOutboxClaim, MailOutboxDispatchConfig, MailOutboxDispatchContext,
@@ -50,8 +51,27 @@ async fn sqlite_store() -> MailOutboxStore {
     MailOutboxStore::connect(&ready).expect("the store connects")
 }
 
+/// Unwraps the entry of an outcome that must have queued a new row.
+trait Created {
+    fn created(self) -> MailOutboxEntry;
+}
+
+impl Created for MailOutboxCreateOutcome {
+    fn created(self) -> MailOutboxEntry {
+        match self {
+            MailOutboxCreateOutcome::Created(entry) => entry,
+            MailOutboxCreateOutcome::AlreadyPresent(entry) => {
+                panic!("expected a new row, the key was taken by row {}", entry.id)
+            }
+        }
+    }
+}
+
+/// A request with a fresh idempotency key, so every call queues its own row.
 fn create_request(now: chrono::DateTime<Utc>) -> MailOutboxCreate {
     MailOutboxCreate {
+        idempotency_key: IdempotencyKey::parse(&uuid::Uuid::new_v4().to_string())
+            .expect("a UUID is a valid key"),
         template_code: MailTemplateCode::new("login_email_code"),
         to_address: "operator@example.com".to_string(),
         to_name: Some("Operator".to_string()),
@@ -67,9 +87,10 @@ async fn mail_outbox_store_creates_and_counts_active_rows() {
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
 
     let row = store
-        .create(create_request(now))
+        .create_in(&store.db, create_request(now))
         .await
-        .expect("mail outbox row should insert");
+        .expect("mail outbox row should insert")
+        .created();
 
     assert_eq!(row.template_code.as_str(), "login_email_code");
     assert_eq!(row.status, MailOutboxStatus::Pending);
@@ -82,10 +103,13 @@ async fn mail_outbox_store_rejects_invalid_create_values() {
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
 
     let error = store
-        .create(MailOutboxCreate {
-            to_address: " ".to_string(),
-            ..create_request(now)
-        })
+        .create_in(
+            &store.db,
+            MailOutboxCreate {
+                to_address: " ".to_string(),
+                ..create_request(now)
+            },
+        )
         .await
         .expect_err("blank recipient should be rejected");
     assert!(matches!(
@@ -135,7 +159,10 @@ async fn mail_outbox_store_reports_each_invalid_field_exactly() {
         ),
     ];
     for (request, field, problem) in cases {
-        let error = store.create(request).await.expect_err("invalid");
+        let error = store
+            .create_in(&store.db, request)
+            .await
+            .expect_err("invalid");
         assert!(
             matches!(
                 error,
@@ -163,7 +190,11 @@ async fn mail_outbox_store_reports_each_invalid_field_exactly() {
             ..create_request(now)
         },
     ] {
-        store.create(request).await.expect("at the limit");
+        store
+            .create_in(&store.db, request)
+            .await
+            .expect("at the limit")
+            .created();
     }
     assert_eq!(
         MailOutboxStoreError::InvalidEntry {
@@ -262,9 +293,10 @@ async fn a_claim_returns_the_row_as_claimed_once() {
     let store = sqlite_store().await;
     let now = instant();
     let row = store
-        .create(create_request(now))
+        .create_in(&store.db, create_request(now))
         .await
-        .expect("mail outbox row should insert");
+        .expect("mail outbox row should insert")
+        .created();
     let snapshot = listed(&store, now).await;
     assert_eq!(snapshot.state_version, 0, "a new row");
 
@@ -315,9 +347,10 @@ async fn a_row_changed_since_listing_is_not_claimed_from_that_listing() {
     let store = sqlite_store().await;
     let now = instant();
     let row = store
-        .create(create_request(now))
+        .create_in(&store.db, create_request(now))
         .await
-        .expect("mail outbox row should insert");
+        .expect("mail outbox row should insert")
+        .created();
     let stale_listing = listed(&store, now).await;
 
     let (_, other) = claim(&store, stale_listing.clone(), now).await;
@@ -354,9 +387,10 @@ async fn a_processing_row_is_listed_again_once_stale() {
     let store = sqlite_store().await;
     let now = instant();
     store
-        .create(create_request(now))
+        .create_in(&store.db, create_request(now))
         .await
-        .expect("mail outbox row should insert");
+        .expect("mail outbox row should insert")
+        .created();
     claim(&store, listed(&store, now).await, now).await;
 
     let stale_before = now + ChronoDuration::minutes(1);
@@ -383,9 +417,10 @@ async fn a_taken_over_claim_cannot_mark_the_row() {
     let store = sqlite_store().await;
     let now = instant();
     let row = store
-        .create(create_request(now))
+        .create_in(&store.db, create_request(now))
         .await
-        .expect("mail outbox row should insert");
+        .expect("mail outbox row should insert")
+        .created();
     let (_, first) = claim(&store, listed(&store, now).await, now).await;
 
     let later = now + ChronoDuration::minutes(10);
@@ -447,9 +482,10 @@ async fn each_mark_writes_its_state_and_ends_the_claim() {
     let store = sqlite_store().await;
     let now = instant();
     let row = store
-        .create(create_request(now))
+        .create_in(&store.db, create_request(now))
         .await
-        .expect("mail outbox row should insert");
+        .expect("mail outbox row should insert")
+        .created();
 
     let (_, fence) = claim(&store, listed(&store, now).await, now).await;
     let retry_at = now + ChronoDuration::seconds(5);
@@ -505,9 +541,10 @@ async fn the_state_version_wraps_at_its_maximum() {
     let store = sqlite_store().await;
     let now = instant();
     let row = store
-        .create(create_request(now))
+        .create_in(&store.db, create_request(now))
         .await
-        .expect("mail outbox row should insert");
+        .expect("mail outbox row should insert")
+        .created();
     Entity::update_many()
         .col_expr(Column::StateVersion, Expr::value(i64::MAX))
         .filter(Column::Id.eq(row.id))
@@ -531,9 +568,10 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
     let store = sqlite_store().await;
     let now = Utc::now();
     let row = store
-        .create(create_request(now - ChronoDuration::seconds(5)))
+        .create_in(&store.db, create_request(now - ChronoDuration::seconds(5)))
         .await
-        .expect("mail outbox row should insert");
+        .expect("mail outbox row should insert")
+        .created();
     let config = MailOutboxDispatchConfig::new(
         20,
         60,
@@ -600,9 +638,10 @@ async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
     let store = sqlite_store().await;
     let now = Utc::now();
     let row = store
-        .create(create_request(now - ChronoDuration::seconds(5)))
+        .create_in(&store.db, create_request(now - ChronoDuration::seconds(5)))
         .await
-        .expect("mail outbox row should insert");
+        .expect("mail outbox row should insert")
+        .created();
     let config = MailOutboxDispatchConfig::new(
         20,
         60,

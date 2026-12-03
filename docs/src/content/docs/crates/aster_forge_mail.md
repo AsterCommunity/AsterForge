@@ -114,8 +114,8 @@ aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", featu
 aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", features = ["store"] }
 ```
 
-- `store`：`MailOutboxStore`（`ForgeStore`）、`MailOutboxEntry`、`MailOutboxCreate`、`DOMAIN`。`MailTemplateCode`、`MailOutboxStatus`、`StoredMailPayload` 的 SeaORM 映射只在这个 feature 下存在，供 crate 私有 entity 使用。读出的 `template_code` 也按 `MailTemplateCode` 的规则校验：表外写入的非法值让列出失败（`Database` 错误），不会以未校验的 code 进入投递。
-- `migrations`（隐含 `store`）：`migrations()` 和 `legacy`（冻结的旧 `mail_outbox` builder 与 `legacy::import()`）。只开 `store` 的运行时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
+- `store`：`MailOutboxStore`（`ForgeStore`）、`MailOutboxEntry`、`MailOutboxCreate`、`MailOutboxCreateOutcome`、`DOMAIN`。`MailTemplateCode`、`MailOutboxStatus`、`StoredMailPayload` 的 SeaORM 映射只在这个 feature 下存在，供 crate 私有 entity 使用。读出的 `template_code` 也按 `MailTemplateCode` 的规则校验：表外写入的非法值让列出失败（`Database` 错误），不会以未校验的 code 进入投递。
+- `migrations`（隐含 `store`）：`migrations()` 和 `legacy`（冻结的旧 `mail_outbox` builder 与 `legacy::import()`，返回 `MailLegacyImport`）。只开 `store` 的运行时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 - 两个 feature 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次（`rustls` 或 `native-tls`）。旧的 `persistence` feature 已删除。
 
 如果产品要接入 `mail_outbox_component(...)`，开启：
@@ -135,6 +135,8 @@ aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", featu
 ```text
 aster_forge_mail_outbox
   id                     primary key
+  idempotency_key        caller's IdempotencyKey, varchar(191) byte-wise, unique (#232)
+  request_digest         SHA-256 of the request, binary(32) (#232)
   template_code          product template code (MailTemplateCode), varchar(64)
   to_address             recipient address
   to_name                optional recipient display name
@@ -149,7 +151,7 @@ aster_forge_mail_outbox
   updated_at
 ```
 
-建表和索引由这个 crate 的 migration 集合交付：产品 extend `aster_forge_mail::migrations()`，条目 `com.astercosm.forge.mail/m20261204_000001_mail_outbox` 建出最终形状和全部索引，包括 claim fence 列 `state_version`（`NOT NULL DEFAULT 0`，导入的旧行从 0 开始）。发布之后的列变更只以新的条目交付。采用之前建过旧表 `mail_outbox` 的产品：旧 migration 改用 `aster_forge_mail::legacy` 的冻结 builder，再追加一条产品 migration 调 `aster_forge_mail::legacy::import().run(manager)`。
+建表和索引由这个 crate 的 migration 集合交付：产品 extend `aster_forge_mail::migrations()`，条目 `com.astercosm.forge.mail/m20261204_000001_mail_outbox` 建出最终形状和全部索引，包括 claim fence 列 `state_version`（`NOT NULL DEFAULT 0`，导入的旧行从 0 开始）、幂等键 `idempotency_key`（`ddl::binary_key`，MySQL 上 `utf8mb4_0900_bin`，唯一索引 `idx_aster_forge_mail_outbox_idempotency_key`）和请求摘要 `request_digest`（`binary(32)`）。发布之后的列变更只以新的条目交付。采用之前建过旧表 `mail_outbox` 的产品：旧 migration 改用 `aster_forge_mail::legacy` 的冻结 builder，再追加一条产品 migration 调 `aster_forge_mail::legacy::import().run(manager)`。旧行没有幂等键：导入先给旧表补上可空的 `idempotency_key` 和 `request_digest` 两列，按 500 行一批（每批一个事务）填成 `legacy:<id>` 和该行导入时内容的摘要（SQLite 没有 SHA-256 函数，所以摘要由 Forge 计算；已发送的行 payload 早已清空，摘要覆盖的就是清空后的 payload），再走通用的 `LegacyImport` 拷贝。`legacy:` 前缀因此被导入行占用，产品不要用它作键；若产品已经用某个 `legacy:<id>` 建过行，导入在改动 Forge 表之前以 `LegacyImportError::Conflicts` 拒绝。与通用拷贝的检查不同，补列这一步在拷贝可能被拒绝之前就改了旧表；补的列可空，旧版本产品照样能写这张表。
 
 `template_code` 按 64 字节建列，正好是 `MailTemplateCode::MAX_BYTES`。历史上建成 32 字节的产品库应在导入之前用已有的产品迁移放宽到 64（AsterDrive 和 AsterYggdrasil 已完成）。
 
@@ -169,8 +171,12 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready)?;
 
 产品可用的操作：
 
-- `create(request)` / `create_in(&txn, request)`：插入 pending row 并做长度/空值校验；`_in` 变体随产品事务提交或回滚。只有一条 `INSERT`，不回读（#211）：返回值由请求和 insert 报告的 id 构造，与之后读到的行在三个后端上完全相同。行写入之后不再有任何可能失败的步骤，不会把已入队的邮件报成失败、让重试再入队一次并重复发送。可重试的错误（锁超时、死锁）只会来自 insert 本身，此时没有写入；insert 自身的响应丢失（连接断开）时结果未知，和任何写操作一样，这类错误不归为可重试，调用方若仍要重试，须先核对表里是否已有这一行。
-- 时间精度：store 写入的每个时间（`next_attempt_at`、`now`，以及 `dispatch_due` 每次读时钟写入的 claim/sent/retry/failed 时间）都先向下截断到微秒，这是三个后端都能保存的最细精度。`create` 的返回值、`deliver` 拿到的 claim 后的行和之后的读取结果都是截断后的值。
+- `create_in(&conn, request)`：唯一的入队入口，每个幂等键只入队一次（#232）。`conn` 是任意 `ConnectionTrait`：单独入队传产品的 `DatabaseConnection`，要随产品写入一起提交时传产品事务（包括 lock-order witness 借出的 `&impl ConnectionTrait`），事务回滚则这行不存在。`MailOutboxCreate::idempotency_key`（`aster_forge_utils::idempotency_key::IdempotencyKey`，必填）标识这封邮件，应由产品里使这封邮件唯一的东西派生（例如 `password_reset:<request id>`），不能每次尝试随机生成。
+  - 只有一条 `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING`（MySQL 上是 sea-orm 生成的 `ON DUPLICATE KEY UPDATE id = id`，不是会吞掉其他错误的 `INSERT IGNORE`）。插入成功返回 `MailOutboxCreateOutcome::Created(entry)`：由请求和 insert 报告的 id 构造，不回读（#211），与之后读到的行在三个后端上完全相同；行写入之后不再有任何可能失败的步骤。
+  - 键已被占用时，用加锁读（MySQL 可重复读事务里普通读会用旧快照）读出那一行，比较请求摘要：相同返回 `AlreadyPresent(entry)`（行的当前状态，可能已 claim、已发送、payload 已清空）；不同返回 `MailOutboxStoreError::IdempotencyConflict`（`Display` 不含任何值）。两种情况都没有写入。插入时键被占、读时行已不在（中间被删除）是可重试的 `Database` 错误（归为 serialization failure），同样没有写入。
+  - 请求摘要是 SHA-256，覆盖 template code、收件地址、收件人名、payload 字节和请求的 `next_attempt_at`（截断到微秒），在插入时写入，此后不变，所以行被 retry 推迟 `next_attempt_at` 或发送后清空 payload 都不影响比较。`now` 不参与比较。编码带版本标签、字段长度前缀，由测试钉住。
+  - 因此 insert 响应丢失（连接断开）后用同一个键重试是安全的：要么拿到丢失那次存下的行，要么那次什么都没写、这次入队。重试必须发送**同一个请求**（clone 它，不要重建）：用新的 `next_attempt_at` 重建的请求是另一个请求，会得到 `IdempotencyConflict`。在产品事务里，重试属于产品的事务重试，因为失败的语句可能已经结束了事务。
+- 时间精度：store 写入的每个时间（`next_attempt_at`、`now`，以及 `dispatch_due` 每次读时钟写入的 claim/sent/retry/failed 时间）都先向下截断到微秒，这是三个后端都能保存的最细精度。`create_in` 的返回值、`deliver` 拿到的 claim 后的行和之后的读取结果都是截断后的值。
 - `count_active()`：统计 pending/retry row。
 - `dispatch_due(clock, config, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
   - `clock: &impl MailOutboxClock` 是这轮 dispatch 的唯一时间来源，生产传 `SystemMailOutboxClock`。
@@ -591,7 +597,8 @@ Forge 测试覆盖：
 - 在 SQLite、PostgreSQL 和 MySQL 上用注入时钟和两轮 dispatch 之间的 `Notify` 交接（不用 sleep）构造确定性交错：被接管的 claim 无法把行标记为 sent/retry/failed，接管者的结果保留；列出之后被别的 dispatcher 重试过的行不会从旧列表 claim，投递次数不超过 `max_attempts`；
 - `MailTemplateCode` 的边界：64 字节通过、65 字节 `TooLong`，空值、开头字符和字符集各自的问题，长度先于字符检查，serde 往返和非法输入；
 - 产品自己的 code（不在原来 8 个之内、恰好 64 字节）在 SQLite、PostgreSQL 和 MySQL 上经过入队、claim、投递原样读回，导入的旧行按原字符串读回，表外写入的非法 code 让列出以 `Database` 错误失败；
-- `create` / `create_in` 的返回值和 `deliver` 拿到的 claim 后的行都等于重新读取的行（SQLite、PostgreSQL、MySQL，含 1970、2000 年前和 `datetime(6)` 范围两端的亚微秒时间）；insert 之后的失败不会让 `create` 报错（暂停点 `mail_outbox_create.after_insert` 加锁超时），表里恰好一行；
+- `create_in` 的返回值和 `deliver` 拿到的 claim 后的行都等于重新读取的行（SQLite、PostgreSQL、MySQL，含 1970、2000 年前和 `datetime(6)` 范围两端的亚微秒时间）；insert 之后的失败不会让 `create_in` 报错（暂停点 `mail_outbox_create.after_insert` 加锁超时），表里恰好一行；
+- 幂等入队（#232，三个后端）：同一请求两次是一行（发送并清空 payload 之后仍是 `AlreadyPresent`），`now` 和亚微秒不参与比较；同键不同请求逐字段（含 `next_attempt_at` 差 1 微秒）是 `IdempotencyConflict`，行不变；`Key`/`key`/`KEY` 是三行；暂停在 insert 之后取消 create（响应丢失）再重试得到 `AlreadyPresent`，恰好一行；8 个连接并发提交同一请求恰好一个 `Created`；`with_transaction` 里回滚没有行、提交一行、再次提交 `AlreadyPresent`；导入的旧行键为 `legacy:<id>`、摘要与同内容请求一致，产品已占用的 `legacy:<id>` 让导入以 `Conflicts` 拒绝；摘要编码由独立计算的值钉住；
 - 模板 registry 的变量组生成；
 - placeholder 渲染、HTML escape 和 text fallback。
 

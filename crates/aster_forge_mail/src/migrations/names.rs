@@ -5,6 +5,10 @@
 pub(crate) const TABLE: &str = "aster_forge_mail_outbox";
 /// Stable row id column.
 pub(crate) const ID: &str = "id";
+/// The caller's idempotency key column (#232): unique, compared byte for byte.
+pub(crate) const IDEMPOTENCY_KEY: &str = "idempotency_key";
+/// The SHA-256 request digest column (#232): what a retry with the same key must match.
+pub(crate) const REQUEST_DIGEST: &str = "request_digest";
 /// Template code column.
 pub(crate) const TEMPLATE_CODE: &str = "template_code";
 /// Recipient email address column.
@@ -31,6 +35,8 @@ pub(crate) const CREATED_AT: &str = "created_at";
 pub(crate) const UPDATED_AT: &str = "updated_at";
 /// Claim fence column, moved on by every claim and mark (#204).
 pub(crate) const STATE_VERSION: &str = "state_version";
+/// Unique index name for the idempotency key.
+pub(crate) const IDEMPOTENCY_KEY_INDEX: &str = "idx_aster_forge_mail_outbox_idempotency_key";
 /// Index name for due-row dispatch scans.
 pub(crate) const DUE_INDEX: &str = "idx_aster_forge_mail_outbox_due";
 /// Index name for stale-processing recovery scans.
@@ -41,6 +47,8 @@ pub(crate) const SENT_AT_INDEX: &str = "idx_aster_forge_mail_outbox_sent_at";
 #[cfg(test)]
 pub(crate) const COLUMNS: &[&str] = &[
     ID,
+    IDEMPOTENCY_KEY,
+    REQUEST_DIGEST,
     TEMPLATE_CODE,
     TO_ADDRESS,
     TO_NAME,
