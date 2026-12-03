@@ -1,0 +1,1 @@
+CREATE TABLE aster_forge_t (id bigint PRIMARY KEY AUTO_INCREMENT, name varchar(64) NOT NULL, note text, status varchar(16) NOT NULL DEFAULT 'new', seen_at datetime(6), KEY idx_aster_forge_t_status (status));

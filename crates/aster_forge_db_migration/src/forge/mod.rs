@@ -63,6 +63,7 @@ use sea_orm_migration::sea_orm::{
 
 use crate::coordination::{MigrationLockOptions, with_migration_lock};
 
+mod add_columns;
 pub mod ddl;
 mod m20261202_000100_runtime_leases;
 #[cfg(feature = "scheduled-task")]
@@ -71,6 +72,8 @@ mod m20261202_000101_scheduled_tasks;
 mod m20261202_000102_mail_outbox;
 #[cfg(feature = "system-config")]
 mod m20261202_000104_system_config;
+
+pub use add_columns::{AddForgeColumns, AddedColumn, AddedIndex};
 
 /// History table of the Forge migrations, next to the product's `seaql_migrations`.
 pub const FORGE_MIGRATION_TABLE: &str = "aster_forge_migrations";

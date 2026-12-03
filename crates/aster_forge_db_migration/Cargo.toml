@@ -30,11 +30,19 @@ features = ["test-support"]
 tests = ["lib", "schema_cases"]
 checks = ["test"]
 
+# AddForgeColumns on SQLite (no services), and its compile-fail doctests: no constructor
+# writes a NOT NULL column without a default or a unique index.
+[[package.metadata.aster-forge.test]]
+name = "add-columns"
+features = ["test-support"]
+tests = ["add_columns"]
+checks = ["test", "doctest"]
+
 [[package.metadata.aster-forge.test]]
 name = "containers"
 features = ["database-container-tests", "mail-outbox", "scheduled-task", "system-config"]
 services = ["postgres", "mysql"]
-tests = ["lib", "forge_tables", "forge_migrations", "forge_schema", "coordination_containers", "schema_cases"]
+tests = ["lib", "forge_tables", "forge_migrations", "forge_schema", "coordination_containers", "schema_cases", "add_columns"]
 checks = ["test"]
 
 # The native-tls forward builds with every table feature (#166).
@@ -88,6 +96,11 @@ sea-orm.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 # The schema-case manifest (tests/fixtures/schema_cases/cases.toml).
 toml_edit.workspace = true
+
+[[test]]
+name = "add_columns"
+path = "tests/add_columns.rs"
+required-features = ["test-support"]
 
 [[test]]
 name = "schema_cases"

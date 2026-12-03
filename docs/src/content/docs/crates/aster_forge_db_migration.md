@@ -58,18 +58,38 @@ src/migrations/   pub fn migrations()、每个条目一个冻结模块、schema 
 pub fn migrations() -> ForgeMigrationSet {
     ForgeMigrationSet::new(DOMAIN, AuditLogStore::tables())
         .entry(m20261204_000001_audit_logs::ENTRY)
+        // 发布之后要加列：新条目追加在末尾，已发布的条目不再改。
+        .entry(m20270110_000002_audit_logs_origin::ENTRY)
 }
 
 // m20261204_000001_audit_logs.rs
 pub(super) const ENTRY: CreateForgeTable =
     CreateForgeTable::new("m20261204_000001_audit_logs", names::TABLE, create, indexes);
+
+// m20270110_000002_audit_logs_origin.rs（示意）
+pub(super) const ENTRY: AddForgeColumns =
+    AddForgeColumns::new("m20270110_000002_audit_logs_origin", names::TABLE, columns, indexes);
+
+fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
+    vec![
+        AddedColumn::nullable(names::ORIGIN_ID, ColumnType::String(StringLen::N(64))),
+        AddedColumn::with_default(names::ORIGIN_KIND, ColumnType::String(StringLen::N(16)), "none"),
+        AddedColumn::nullable(names::ORIGIN_AT, ddl::timestamp_type(backend)),
+    ]
+}
+
+fn indexes() -> Vec<AddedIndex> {
+    vec![AddedIndex::new(names::ORIGIN_INDEX, &[names::ORIGIN_ID])]
+}
 ```
 
 - 表规格直接取 store 的 `ForgeStore::tables()`，所以集合声明的表和 store 需要的表不会对不上；这些就是执行后要校验的表。
-- 建表条目用本 crate 的 `CreateForgeTable`（`IF NOT EXISTS` 建表，再按名称检查后建索引）和冻结的 `ddl::{timestamp, binary_key, index}` helper；需要别的 DDL 的条目直接实现 `MigrationTrait`。
+- 建表条目用本 crate 的 `CreateForgeTable`（`IF NOT EXISTS` 建表，再按名称检查后建索引）和冻结的 `ddl::{timestamp, binary_key, index}` helper。
+- 给已有的表加列用 `AddForgeColumns`，它**只能表达扩张**，由类型保证：列只能是 `AddedColumn::nullable(名, 类型)` 或 `AddedColumn::with_default(名, 类型, 常量)`（`NOT NULL DEFAULT 常量`，旧版本写入时不带这一列也会落到默认值）；索引只能是非唯一的 `AddedIndex::new(名, 列)`；没有删除、改名、改类型的写法，也没有唯一、主键、自增。按后端不同的类型用 `ddl::timestamp_type(backend)`、`ddl::binary_key_type(backend, 长度)`。每一列都先查 `has_column`、每个索引先查 `has_index`，中途中断后重跑会补完（MySQL 没有 `ADD COLUMN IF NOT EXISTS`，DDL 也不在事务里）。`SQLite` 只接受常量、非 NULL 的默认值；MySQL 的 `TEXT`、`BLOB` 不能有字面默认值，带默认值的列用 `varchar`。收缩类的步骤（删列、收紧约束）以后需要时另立条目类型。
+- 其他 DDL 的条目直接实现 `MigrationTrait`。
 - 条目名只能是 `[a-z][a-z0-9_]*`、最长 126 字节（不含 `/`，所以 `<领域>/<条目名>` 只有一种拆法），同一个集合里不能重名。序号在领域内从 `000001` 起算。
 - 领域 crate 依赖 `aster_forge_db`、`aster_forge_db_migration` 时一律 `default-features = false`，不选 TLS 后端。
-- feature `test-support`（只用于 dev-dependencies）提供每个领域都要跑的检查：`test_support::assert_forge_identifiers(&ENTRY)`（前缀与 63 字节上限）和 `test_support::assert_schema_equals_entities(&migrated, &expected, [EntityTable::of::<Entity>().index(..).binary_key(..)])`（schema 等于 entity），以及它所基于的 `test_support::capture_schema`（单张表的 `SchemaCapture`）。entity 是 crate 私有的，所以后者写成领域 crate 的单元测试，在三个后端上跑。
+- feature `test-support`（只用于 dev-dependencies）提供每个领域都要跑的检查：`test_support::assert_forge_identifiers(&ENTRY)`（前缀与 63 字节上限，建表和加列两种条目都适用）、`test_support::assert_expand_only(&ENTRY)`（加列条目渲染出的 DDL 在每个后端上都只是扩张：可空或非 NULL 常量默认值，没有唯一、主键、自增、生成列、外键、检查约束，索引不唯一；用来兜住借 `ColumnType::custom` 夹带约束的写法）和 `test_support::assert_schema_equals_entities(&migrated, &expected, [EntityTable::of::<Entity>().index(..).binary_key(..)])`（schema 等于 entity），以及它所基于的 `test_support::capture_schema`（单张表的 `SchemaCapture`）。entity 是 crate 私有的，所以后者写成领域 crate 的单元测试，在三个后端上跑。
 
 ### 结构：migration 是历史，entity 是当前状态
 

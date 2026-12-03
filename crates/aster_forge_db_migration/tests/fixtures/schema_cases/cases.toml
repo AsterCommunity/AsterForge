@@ -215,3 +215,9 @@ id = "identifier-case-is-ascii-only"
 origin = "new"
 backends = ["sqlite"]
 what = "SQLite folds only ASCII case in names: \"ä\" and \"Ä\" are different columns"
+
+[[case]]
+id = "added-column"
+origin = "new"
+backends = ["sqlite", "postgres", "mysql"]
+what = "a column or index added later (AddForgeColumns, #207) captures the same as one created inline"

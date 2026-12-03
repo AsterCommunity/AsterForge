@@ -44,9 +44,10 @@ pub use forge::scheduled_task_migrations;
 #[cfg(feature = "system-config")]
 pub use forge::system_config_migrations;
 pub use forge::{
-    CreateForgeTable, FORGE_ENTRY_NAME_MAX_LEN, FORGE_MIGRATION_TABLE, ForgeHistory,
-    ForgeMigrationSet, ForgeMigrations, ForgeMigrationsAssemblyError, ForgeMigrationsError,
-    ForgeMigrationsPending, UnknownForgeMigrations, inspect_forge_history, run_product_migrations,
+    AddForgeColumns, AddedColumn, AddedIndex, CreateForgeTable, FORGE_ENTRY_NAME_MAX_LEN,
+    FORGE_MIGRATION_TABLE, ForgeHistory, ForgeMigrationSet, ForgeMigrations,
+    ForgeMigrationsAssemblyError, ForgeMigrationsError, ForgeMigrationsPending,
+    UnknownForgeMigrations, inspect_forge_history, run_product_migrations,
     runtime_lease_migrations, verify_forge_migrations_applied,
 };
 pub use index::{drop_index_if_exists, rename_mysql_index_if_exists};
