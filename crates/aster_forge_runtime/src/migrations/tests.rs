@@ -112,9 +112,11 @@ fn legacy_builders_render_exactly_the_shipped_sql() {
     assert_eq!(legacy::import().source(), legacy::RUNTIME_LEASES_TABLE);
 }
 
-/// The table as the entity describes it, plus the binary key the entry creates.
+/// The table as the entity describes it, plus the binary keys the entry creates.
 fn runtime_leases_table() -> EntityTable {
-    EntityTable::of::<entity::Entity>().binary_key(names::ID)
+    EntityTable::of::<entity::Entity>()
+        .binary_key(names::ID)
+        .binary_key(names::OWNER_ID)
 }
 
 /// A product without migrations of its own.

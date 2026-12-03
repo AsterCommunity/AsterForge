@@ -203,6 +203,8 @@ async fn acquire_existing_lease(
     let Some(existing) = existing else {
         return Err(duplicate_key.into());
     };
+    // Test hook: the row is read, the compare-and-set below has not run.
+    aster_forge_db::pause_point!("runtime_lease_acquire.after_read");
 
     if existing.owner_id != owner_id && existing.expires_at > now {
         return Ok(standby_from_model(existing));

@@ -9,6 +9,6 @@ item `expires_at` datetime(6) NOT NULL
 item `generation` bigint NOT NULL DEFAULT '0'
 item `last_renewed_at` datetime(6) NOT NULL
 item `lease_id` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
-item `owner_id` varchar(191) NOT NULL
+item `owner_id` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
 item `updated_at` datetime(6) NOT NULL
 options ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci

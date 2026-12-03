@@ -133,6 +133,8 @@ acquire 语义：
 - row 已过期，或 row 属于同 owner：按读到的 generation 做 compare-and-set，更新 owner/expiry，`generation + 1`，并获得 lease。读取到同一 generation 的并发获得只有一个胜出；同一 owner 的请求若读取到更新后的 generation，仍可以再次获得（得到下一个 generation），不会有两个获得拿到同一 generation。
 - row 属于其他未过期 owner：返回 standby owner，generation 不变。
 
+`lease_id` 和 `owner_id` 都按字节比较（MySQL 上是 `utf8mb4_0900_bin`），只差大小写的两个 owner id 是两个 owner。
+
 store 写入和比较的所有时间（acquire、renew、release 的 `now` 与 `expires_at`）都截断到微秒，这是三种数据库都能存的最细精度，所以三种后端存下、比较和读回的值相同（`SQLite` 原本会保留纳秒）。
 
 renew 和 release 都要求 `lease_id + owner_id + generation` 匹配，renew 永不改变 generation。release 不删除 row，而是把 `expires_at` 设为 Unix epoch 作为“已释放”标记：任何获取方无论本地时钟如何都视其为已过期、立即可获取；释放之后才到达数据库的续约会被拒绝，不能让 lease 复活；自然过期但尚未被接管的 lease 仍可由原 owner 续约。generation 保留，下一次获得仍然拿到更大的值。不要手动删除 `aster_forge_runtime_leases` 的 row，删除会让 generation 从 1 重新开始，过期 fence 可能再次匹配。

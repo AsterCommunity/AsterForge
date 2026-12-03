@@ -598,6 +598,80 @@ async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backend: Backend
     database.cleanup().await;
 }
 
+/// Owner ids compare byte for byte on every backend. A claimant `NODE-A` reads `node-a`'s
+/// expired lease and pauses before its compare-and-set (`runtime_lease_acquire.after_read`);
+/// `node-a` renews meanwhile. The takeover then matches neither the owner (another id) nor
+/// expiry, so it does not happen: under a case-insensitive `owner_id` (MySQL's default
+/// collation) it took the renewed lease over. `NODE-A`'s fence never renews or releases
+/// `node-a`'s lease either.
+async fn owner_ids_differing_in_case_are_different_owners(backend: Backend) {
+    use aster_forge_db::interleave::Scenario;
+
+    let database = TestDatabase::new(backend).await;
+    let store = migrated(&database).await;
+    let start = utc("2026-06-01T12:00:00Z");
+    assert_eq!(
+        acquire(&store, "node-a", start, 1).await,
+        RuntimeLeaseAcquire::Acquired { generation: 1 }
+    );
+    let later = start + chrono::Duration::seconds(5);
+
+    let scenario = Scenario::new();
+    let after_read = scenario
+        .arm("runtime_lease_acquire.after_read")
+        .expect("arm");
+    let claimant = store.clone();
+    let takeover = scenario.spawn("takeover", async move {
+        acquire(&claimant, "NODE-A", later, 30).await
+    });
+    let paused = after_read.reached().await.expect("paused after the read");
+    assert!(
+        store
+            .renew(
+                &fence("node-a", 1),
+                later,
+                later + chrono::Duration::seconds(30)
+            )
+            .await
+            .expect("renew"),
+        "the holder renews its expired, untaken lease"
+    );
+    paused.release();
+    assert_eq!(
+        takeover.join().await.expect("takeover task"),
+        RuntimeLeaseAcquire::Standby {
+            owner: Some(RuntimeLeaseOwner {
+                owner_id: "node-a".to_owned(),
+                expires_at: later + chrono::Duration::seconds(30),
+            }),
+        },
+        "a renewed lease is not taken over by an owner id differing only in case"
+    );
+
+    assert!(
+        !store
+            .renew(
+                &fence("NODE-A", 1),
+                later,
+                later + chrono::Duration::seconds(60)
+            )
+            .await
+            .expect("renew"),
+        "another owner's fence does not renew"
+    );
+    store
+        .release(&fence("NODE-A", 1), later)
+        .await
+        .expect("release");
+    let row = stored_lease(&database.db).await;
+    assert_eq!(
+        (row.owner_id.as_str(), row.generation, row.expires_at),
+        ("node-a", 1, later + chrono::Duration::seconds(30)),
+        "another owner's fence does not release"
+    );
+    database.cleanup().await;
+}
+
 /// The returned fence passes the fence check in a fresh transaction.
 async fn assert_fence_current(db: &DatabaseConnection, fence: &RuntimeLeaseFence) {
     with_transaction(db, async |txn| check_runtime_lease_fence(txn, fence).await)
@@ -1212,6 +1286,7 @@ async fn contract(backend: Backend) {
     acquire_fence_takeover_release(backend).await;
     stored_timestamps_equal_a_fresh_read(backend).await;
     a_failure_after_the_insert_cannot_fail_the_acquisition(backend).await;
+    owner_ids_differing_in_case_are_different_owners(backend).await;
     adoption_discards_the_legacy_leases(backend).await;
     adoption_can_import_a_lease_without_generation(backend).await;
 }

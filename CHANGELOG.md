@@ -1167,6 +1167,16 @@ cutover: stop old instances before the new one migrates. (#139)
   as distinct rows, the longest key filling the id column, and every import refusal leaving the
   legacy rows unchanged.
 
+- **Runtime lease owner ids compare byte for byte on MySQL** — `aster_forge_runtime_leases.owner_id`
+  was a plain `varchar(191)`, so under MySQL's default case-insensitive collation the takeover's
+  compare-and-set matched an owner id differing only in case: a claimant `NODE-A` that had read
+  `node-a`'s expired lease took it over even after `node-a` renewed it. The column now uses the
+  binary key type of `lease_id` (`utf8mb4_0900_bin`), so the takeover and the fence conditions
+  compare exactly, as the store's own checks always did. The entry
+  `com.astercosm.forge.runtime/m20261204_000001_runtime_leases` is unreleased and changed in place.
+  A test pauses the takeover between its read and its compare-and-set while the holder renews, on
+  SQLite, PostgreSQL and MySQL.
+
 - **A first runtime lease acquisition can no longer skip a generation or fail while holding the
   lease (#211; timestamp precision changes)** — `RuntimeLeaseDbStore::try_acquire` inserted a new
   lease row with `ActiveModel::insert`, which on backends without `RETURNING` (MySQL, and SQLite

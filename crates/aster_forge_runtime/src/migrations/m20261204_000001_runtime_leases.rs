@@ -17,11 +17,9 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .table(Alias::new(names::TABLE))
         .if_not_exists()
         .col(binary_key(backend, names::ID, 191).not_null().primary_key())
-        .col(
-            ColumnDef::new(Alias::new(names::OWNER_ID))
-                .string_len(191)
-                .not_null(),
-        )
+        // Owner ids are compared in the takeover and fence conditions: byte for byte, like the
+        // lease id, so owners differing only in case never match on MySQL.
+        .col(binary_key(backend, names::OWNER_ID, 191).not_null())
         .col(timestamp(backend, names::EXPIRES_AT).not_null())
         .col(timestamp(backend, names::LAST_RENEWED_AT).not_null())
         .col(timestamp(backend, names::CREATED_AT).not_null())
