@@ -11,7 +11,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Ownership Boundaries
 
 - This crate owns SeaORM connections and handles, retry classification, transactions, pagination, sorting, search, and schemas, indexes, entities, and stores for product-neutral infrastructure tables.
-- Until RFC 0001 phase 3 it still holds the persistence mechanics for runtime leases, scheduled tasks, system configuration and mail outbox; each moves to its domain crate the way the audit log table moved to `aster_forge_audit`. Add no new table here.
+- Until RFC 0001 phase 3 it still holds the persistence mechanics for runtime leases, scheduled tasks and system configuration; each moves to its domain crate the way the audit log and mail outbox tables moved to `aster_forge_audit` and `aster_forge_mail`. Add no new table here.
 - It does not own product entities, historical migrations, business repositories, permission filtering, API DTOs or text, or product statistical definitions.
 
 ## Change Constraints

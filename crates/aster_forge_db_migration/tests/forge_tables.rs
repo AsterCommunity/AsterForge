@@ -8,12 +8,11 @@
 
 mod common;
 
-use aster_forge_db::{MailOutboxCreate, MailOutboxDbStore, ScheduledTaskDbStore};
+use aster_forge_db::ScheduledTaskDbStore;
 use aster_forge_db_migration::legacy::{self, LegacyImport, LegacyImportOutcome};
 use aster_forge_db_migration::{
     FORGE_MIGRATION_TABLE, ForgeMigrationsError, MigrationLockOptions, run_product_migrations,
 };
-use aster_forge_mail::{MailTemplateCode, StoredMailPayload};
 use aster_forge_tasks::ScheduledTaskCatalogEntry;
 use chrono::{DateTime, TimeZone, Utc};
 use common::TestDatabase;
@@ -31,7 +30,7 @@ struct Moved {
     key: &'static str,
 }
 
-const MOVED: [Moved; 3] = [
+const MOVED: [Moved; 2] = [
     Moved {
         legacy: "scheduled_tasks",
         forge: "aster_forge_scheduled_tasks",
@@ -49,26 +48,6 @@ const MOVED: [Moved; 3] = [
             "updated_at",
         ],
         key: "task_id",
-    },
-    Moved {
-        legacy: "mail_outbox",
-        forge: "aster_forge_mail_outbox",
-        columns: &[
-            "id",
-            "template_code",
-            "to_address",
-            "to_name",
-            "payload_json",
-            "status",
-            "attempt_count",
-            "next_attempt_at",
-            "processing_started_at",
-            "sent_at",
-            "last_error",
-            "created_at",
-            "updated_at",
-        ],
-        key: "id",
     },
     Moved {
         legacy: "system_config",
@@ -145,20 +124,6 @@ fn legacy_tables() -> Vec<Box<dyn MigrationTrait>> {
                         &legacy::create_scheduled_tasks_namespace_name_unique_index(),
                     ),
                     build(manager, &legacy::create_scheduled_tasks_next_run_index()),
-                ]
-            },
-        }),
-        Box::new(LegacyTable {
-            name: "m20260101_000003_mail_outbox",
-            create: |manager| {
-                vec![
-                    build(
-                        manager,
-                        &legacy::create_mail_outbox_table(manager.get_database_backend()),
-                    ),
-                    build(manager, &legacy::create_mail_outbox_due_index()),
-                    build(manager, &legacy::create_mail_outbox_processing_index()),
-                    build(manager, &legacy::create_mail_outbox_sent_at_index()),
                 ]
             },
         }),
@@ -293,11 +258,6 @@ impl MigratorTrait for Adopted {
                 discard: false,
             }),
             Box::new(Adopt {
-                name: "m20261202_000003_import_mail_outbox",
-                import: LegacyImport::mail_outbox,
-                discard: false,
-            }),
-            Box::new(Adopt {
                 name: "m20261202_000005_import_system_config",
                 import: LegacyImport::system_config,
                 discard: false,
@@ -315,11 +275,9 @@ async fn reset(db: &DatabaseConnection) {
     for table in [
         "runtime_leases",
         "scheduled_tasks",
-        "mail_outbox",
         "system_config",
         "aster_forge_runtime_leases",
         "aster_forge_scheduled_tasks",
-        "aster_forge_mail_outbox",
         "aster_forge_system_config",
         FORGE_MIGRATION_TABLE,
         "seaql_migrations",
@@ -369,7 +327,6 @@ fn every_forge_set() -> aster_forge_db_migration::ForgeMigrations {
     aster_forge_db_migration::ForgeMigrations::new()
         .extend(aster_forge_db_migration::runtime_lease_migrations())
         .extend(aster_forge_db_migration::scheduled_task_migrations())
-        .extend(aster_forge_db_migration::mail_outbox_migrations())
         .extend(aster_forge_db_migration::system_config_migrations())
 }
 
@@ -378,7 +335,6 @@ fn forge_entry_names() -> Vec<String> {
     let mut names: Vec<String> = [
         "com.astercosm.forge.runtime/m20261202_000100_runtime_leases",
         "com.astercosm.forge.tasks/m20261202_000101_scheduled_tasks",
-        "com.astercosm.forge.mail/m20261202_000102_mail_outbox",
         "com.astercosm.forge.config/m20261202_000104_system_config",
     ]
     .map(str::to_owned)
@@ -457,7 +413,6 @@ async fn seed_legacy(db: &DatabaseConnection) {
     for statement in [
         seed_runtime_leases(backend),
         seed_scheduled_tasks(backend),
-        seed_mail_outbox(backend),
         seed_system_config(backend),
     ] {
         db.execute_raw(statement).await.expect("seed legacy row");
@@ -523,51 +478,11 @@ fn seed_scheduled_tasks(backend: DatabaseBackend) -> Statement {
     )
 }
 
-fn seed_mail_outbox(backend: DatabaseBackend) -> Statement {
-    insert(
-        backend,
-        "mail_outbox",
-        MOVED[1].columns,
-        vec![
-            vec![
-                7_i64.into(),
-                "login_email_code".into(),
-                "a@example.com".into(),
-                Some("A".to_owned()).into(),
-                "{\"code\":\"1\"}".into(),
-                "pending".into(),
-                0_i32.into(),
-                at(10).into(),
-                Option::<DateTime<Utc>>::None.into(),
-                Option::<DateTime<Utc>>::None.into(),
-                Option::<String>::None.into(),
-                at(0).into(),
-                at(0).into(),
-            ],
-            vec![
-                9_i64.into(),
-                "login_email_code".into(),
-                "b@example.com".into(),
-                Option::<String>::None.into(),
-                "{}".into(),
-                "sent".into(),
-                2_i32.into(),
-                at(20).into(),
-                Some(at(21)).into(),
-                Some(at(22)).into(),
-                Some("retry".to_owned()).into(),
-                at(1).into(),
-                at(22).into(),
-            ],
-        ],
-    )
-}
-
 fn seed_system_config(backend: DatabaseBackend) -> Statement {
     insert(
         backend,
         "system_config",
-        MOVED[2].columns,
+        MOVED[1].columns,
         vec![
             vec![
                 5_i64.into(),
@@ -623,18 +538,6 @@ async fn forge_snapshot(db: &DatabaseConnection) -> Vec<Vec<Vec<Option<String>>>
 /// `PostgreSQL` identity sequences moved).
 async fn stores_continue(db: &DatabaseConnection) {
     let now = Utc::now();
-    let mail = MailOutboxDbStore::new(db.clone())
-        .create(MailOutboxCreate {
-            template_code: MailTemplateCode::LoginEmailCode,
-            to_address: "new@example.com".to_owned(),
-            to_name: None,
-            payload_json: StoredMailPayload::from("{}".to_owned()),
-            next_attempt_at: now,
-            now,
-        })
-        .await
-        .expect("new mail after the import");
-    assert!(mail.id > 9, "{}", mail.id);
     ScheduledTaskDbStore::new(db.clone())
         .ensure_task(ScheduledTaskCatalogEntry {
             namespace: "core",
@@ -734,24 +637,24 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     )
     .await
     .expect("conflicting Forge row");
-    let config_before = rows(db, "system_config", MOVED[2].columns, "id").await;
+    let config_before = rows(db, "system_config", MOVED[1].columns, "id").await;
     let error = run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
         .await
         .expect_err("unique conflict");
     assert!(error.to_string().contains("collide"), "{error}");
     assert_eq!(
-        rows(db, "system_config", MOVED[2].columns, "id").await,
+        rows(db, "system_config", MOVED[1].columns, "id").await,
         config_before
     );
-    let mail_imported = history(db, "seaql_migrations")
+    let tasks_imported = history(db, "seaql_migrations")
         .await
-        .contains(&"m20261202_000003_import_mail_outbox".to_owned());
+        .contains(&"m20261202_000002_import_scheduled_tasks".to_owned());
     assert_eq!(
-        mail_imported,
+        tasks_imported,
         db.get_database_backend() == DatabaseBackend::MySql,
-        "the earlier mail import stays done only where it was committed"
+        "the earlier scheduled task import stays done only where it was committed"
     );
-    assert_eq!(has_table(db, "mail_outbox").await, !mail_imported);
+    assert_eq!(has_table(db, "scheduled_tasks").await, !tasks_imported);
     assert_eq!(count(db, "aster_forge_system_config").await, 1);
     db.execute_unprepared("DELETE FROM aster_forge_system_config WHERE id = 900")
         .await
@@ -759,8 +662,8 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
         .await
         .expect("adopt after fixing the causes");
-    assert!(!has_table(db, "mail_outbox").await);
-    assert_eq!(count(db, "aster_forge_mail_outbox").await, 2);
+    assert!(!has_table(db, "scheduled_tasks").await);
+    assert_eq!(count(db, "aster_forge_scheduled_tasks").await, 2);
     assert_eq!(count(db, "aster_forge_system_config").await, 2);
 }
 

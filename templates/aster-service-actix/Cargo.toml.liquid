@@ -148,9 +148,9 @@ aster_forge_audit = { workspace = true, features = ["store"] }
 aster_forge_auth.workspace = true
 aster_forge_cache = { workspace = true, features = ["memory", "redis", "runtime-component"] }
 aster_forge_config = { workspace = true, features = ["redis-pubsub"] }
-aster_forge_db = { workspace = true, features = ["runtime-component", "mail-outbox"] }
+aster_forge_db = { workspace = true, features = ["runtime-component"] }
 aster_forge_logging.workspace = true
-aster_forge_mail = { workspace = true, features = ["runtime-component"] }
+aster_forge_mail = { workspace = true, features = ["runtime-component", "store"] }
 aster_forge_metrics = { workspace = true, features = ["cache", "db"] }
 aster_forge_middleware = { workspace = true, features = ["metrics", "metrics-auth"] }
 aster_forge_observability.workspace = true

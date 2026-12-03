@@ -20,13 +20,9 @@ use std::collections::BTreeSet;
 use aster_forge_config::{ConfigRegistry, ConfigVisibility};
 use aster_forge_db::schema;
 use aster_forge_db::system_config::SystemConfigUpsert;
-use aster_forge_db::{
-    MailOutboxCreate, MailOutboxDbStore, RuntimeLeaseDbStore, ScheduledTaskDbStore,
-    SystemConfigDbStore,
-};
+use aster_forge_db::{RuntimeLeaseDbStore, ScheduledTaskDbStore, SystemConfigDbStore};
 use aster_forge_db_migration::test_support::{EntityTable, assert_schema_equals_entities};
 use aster_forge_db_migration::{MigrationLockOptions, run_product_migrations};
-use aster_forge_mail::{MailTemplateCode, StoredMailPayload};
 use aster_forge_runtime::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseStore};
 use aster_forge_tasks::ScheduledTaskCatalogEntry;
 use chrono::{DateTime, TimeZone, Utc};
@@ -41,10 +37,7 @@ use sea_orm_migration::sea_orm::{
 /// `ddl::binary_key`. A unique column of the entity (`#[sea_orm(unique)]`) is declared as the
 /// migration's unique index.
 fn entity_tables() -> Vec<EntityTable> {
-    use schema::{
-        mail_outbox as mail, runtime_leases as leases, scheduled_tasks as tasks,
-        system_config as config,
-    };
+    use schema::{runtime_leases as leases, scheduled_tasks as tasks, system_config as config};
     vec![
         EntityTable::of::<aster_forge_db::runtime_lease::Entity>().binary_key(leases::ID),
         EntityTable::of::<aster_forge_db::scheduled_task::Entity>()
@@ -56,16 +49,6 @@ fn entity_tables() -> Vec<EntityTable> {
             .binary_key(tasks::ID)
             .binary_key(tasks::NAMESPACE)
             .binary_key(tasks::NAME),
-        EntityTable::of::<aster_forge_db::mail_outbox::Entity>()
-            .index(
-                mail::DUE_INDEX,
-                &[mail::STATUS, mail::NEXT_ATTEMPT_AT, mail::CREATED_AT],
-            )
-            .index(
-                mail::PROCESSING_INDEX,
-                &[mail::STATUS, mail::PROCESSING_STARTED_AT, mail::CREATED_AT],
-            )
-            .index(mail::SENT_AT_INDEX, &[mail::SENT_AT]),
         EntityTable::of::<aster_forge_db::system_config::Entity>()
             .unique_index(config::KEY_UNIQUE_INDEX, &[config::KEY]),
     ]
@@ -95,7 +78,6 @@ fn every_forge_set() -> aster_forge_db_migration::ForgeMigrations {
     aster_forge_db_migration::ForgeMigrations::new()
         .extend(aster_forge_db_migration::runtime_lease_migrations())
         .extend(aster_forge_db_migration::scheduled_task_migrations())
-        .extend(aster_forge_db_migration::mail_outbox_migrations())
         .extend(aster_forge_db_migration::system_config_migrations())
 }
 
@@ -141,7 +123,6 @@ static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[]);
 async fn facade_round_trip(db: &DatabaseConnection) {
     round_trip_runtime_leases(db).await;
     round_trip_scheduled_tasks(db).await;
-    round_trip_mail_outbox(db).await;
     round_trip_system_config(db).await;
 }
 
@@ -225,34 +206,6 @@ async fn round_trip_scheduled_tasks(db: &DatabaseConnection) {
     );
 }
 
-async fn round_trip_mail_outbox(db: &DatabaseConnection) {
-    use aster_forge_db::mail_outbox;
-
-    // Mail outbox: maximum lengths, a long payload.
-    let mail = MailOutboxDbStore::new(db.clone())
-        .create(MailOutboxCreate {
-            template_code: MailTemplateCode::LoginEmailCode,
-            to_address: format!("{}@example.com", long("a", 255 - "@example.com".len())),
-            to_name: Some(long("Name ", 255)),
-            payload_json: StoredMailPayload::from(format!(
-                "{{\"text\":\"{}\"}}",
-                long("p", 60_000)
-            )),
-            next_attempt_at: at_micros(90, 1),
-            now: at_micros(0, 2),
-        })
-        .await
-        .expect("mail");
-    let read = mail_outbox::Entity::find_by_id(mail.id)
-        .one(db)
-        .await
-        .expect("read mail")
-        .expect("mail row");
-    assert_eq!(read, mail);
-    assert_eq!(read.next_attempt_at, at_micros(90, 1));
-    assert_eq!(read.to_address.len(), 255);
-}
-
 async fn round_trip_system_config(db: &DatabaseConnection) {
     use aster_forge_db::system_config;
 
@@ -282,7 +235,6 @@ async fn round_trip_system_config(db: &DatabaseConnection) {
 const TABLES_WITHOUT_FORGE_STORE: &[&str] = &[
     schema::runtime_leases::TABLE,
     schema::scheduled_tasks::TABLE,
-    schema::mail_outbox::TABLE,
     schema::system_config::TABLE,
 ];
 

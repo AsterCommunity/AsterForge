@@ -1,13 +1,13 @@
 //! Frozen: creates `aster_forge_mail_outbox` and its indexes. A later change is a new entry.
 
-use aster_forge_db::schema::mail_outbox as names;
+use aster_forge_db_migration::CreateForgeTable;
+use aster_forge_db_migration::ddl::{index, timestamp};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
-use super::CreateForgeTable;
-use super::ddl::{index, timestamp};
+use super::names;
 
-pub(super) const NAME: &str = "m20261202_000102_mail_outbox";
+pub(super) const NAME: &str = "m20261204_000001_mail_outbox";
 
 pub(super) const ENTRY: CreateForgeTable =
     CreateForgeTable::new(NAME, names::TABLE, create, indexes);

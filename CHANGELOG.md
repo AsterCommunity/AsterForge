@@ -12,8 +12,8 @@ own migrations. Its entries (see the crate docs for the table shapes):
   (`runtime_lease_migrations()`) — `aster_forge_runtime_leases`.
 - `com.astercosm.forge.tasks/m20261202_000101_scheduled_tasks`
   (`scheduled_task_migrations()`, `scheduled-task`) — `aster_forge_scheduled_tasks`.
-- `com.astercosm.forge.mail/m20261202_000102_mail_outbox`
-  (`mail_outbox_migrations()`, `mail-outbox` / `mail-outbox-native-tls`) —
+- `com.astercosm.forge.mail/m20261204_000001_mail_outbox`
+  (`aster_forge_mail::migrations()`, feature `migrations`) —
   `aster_forge_mail_outbox`.
 - `com.astercosm.forge.audit/m20261204_000001_audit_logs`
   (`aster_forge_audit::migrations()`, feature `migrations` of `aster_forge_audit`)
@@ -74,6 +74,35 @@ cutover: stop old instances before the new one migrates. (#139)
   status. Migration: replace `PanicOutput::Human` with
   `PanicOutput::Human(StderrFallback::Summary)` or `PanicOutput::default()`.
   (#92)
+- **The mail outbox table moves into `aster_forge_mail` (breaking, RFC 0001 phase 3)** —
+  `aster_forge_mail_outbox` is now owned by `aster_forge_mail`: the crate-private entity and
+  `MailOutboxStore` behind feature `store`, the migration set `aster_forge_mail::migrations()`
+  (domain `com.astercosm.forge.mail`, entry renamed to
+  `com.astercosm.forge.mail/m20261204_000001_mail_outbox`; unreleased, so no compatibility
+  name) and `aster_forge_mail::legacy` (the frozen `mail_outbox` builders and `import()`)
+  behind feature `migrations`. `MailOutboxStore` is a `ForgeStore` built only with
+  `MailOutboxStore::connect(&ready)`; it returns `MailOutboxEntry` DTOs instead of the entity
+  `Model`, offers `create`, `create_in(&DatabaseTransaction, ..)`, `count_active` and
+  `dispatch_due`, and keeps claiming and marking rows internal. Its error is
+  `MailOutboxStoreError`: `InvalidEntry { field: MailOutboxField, problem:
+  MailOutboxFieldProblem }` replaces the `DbError::NonRetryable` validation strings, and
+  `Database(DbError)` keeps the driver failure (with its retry classification) as its source,
+  the same shape as `AuditLogStoreError`; `dispatch_due` takes an injected `MailOutboxClock` (production passes `SystemMailOutboxClock`; the listing, each claim and each mark read it when they run, so tests control the due and takeover thresholds now that the claim and mark functions are crate-private) and requires `E: From<MailOutboxStoreError>`. The store keeps no `Db` suffix
+  because the crate has no backend-neutral store trait of that name. Neither feature selects a
+  database TLS backend. Removed without replacement: `aster_forge_db::mail_outbox` (entity,
+  `MailOutboxDbStore`, `create_mail_outbox_row`), the `mail-outbox`, `mail-outbox-core` and
+  `mail-outbox-native-tls` features of `aster_forge_db` and `aster_forge_db_migration`,
+  `aster_forge_db_migration::mail_outbox_migrations()`, `LegacyImport::mail_outbox()`, the
+  `mail_outbox` legacy builders in `aster_forge_db_migration::legacy`, `schema::mail_outbox` and
+  `aster_forge_mail`'s `persistence` feature. `aster_forge_db` no longer depends on
+  `aster_forge_mail`, which removes that RFC 0001 layer exception and the cycle that blocked the
+  `tasks` and `runtime` moves. Migration: depend on `aster_forge_mail` with `migrations` (or
+  `store` for runtime-only consumers); extend `aster_forge_mail::migrations()` instead of
+  `mail_outbox_migrations()`; connect `MailOutboxStore` from the `ForgeReady`; replace
+  `create_mail_outbox_row(db, ..)` with `store.create_in(&txn, ..)` (or `create`); read
+  `MailOutboxEntry` fields where the entity `Model` was used; match `MailOutboxStoreError`
+  (and implement `From<MailOutboxStoreError>` for the dispatch error) instead of `DbError`; pass `&SystemMailOutboxClock` as `dispatch_due`'s first argument;
+  import the legacy builders and `legacy::import()` from `aster_forge_mail`. (#172)
 
 - **Explicit, reverse-DNS-named Forge migration sets (breaking)** —
   `aster_forge_db_migration` drops the static `ForgeMigrator`. Each domain

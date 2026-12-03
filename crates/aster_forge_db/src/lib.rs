@@ -33,8 +33,6 @@ pub mod connection;
 #[cfg(any(test, feature = "test-support"))]
 pub mod interleave;
 pub mod lock;
-#[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
-pub mod mail_outbox;
 pub mod metrics;
 pub mod pagination;
 mod pause_point;
@@ -59,8 +57,6 @@ pub use component::{
     database_health_component, database_health_options, ping_database,
 };
 pub use connection::{Database, DatabaseConfig, DatabaseOpen, DatabaseUrl, DbHandles};
-#[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
-pub use mail_outbox::{MailOutboxCreate, MailOutboxDbStore, create_mail_outbox_row};
 pub use metrics::{
     DbMetricBackend, DbMetricsRecorder, DbPoolMetric, DbQueryKind, DbQueryMetric,
     SharedDbMetricsRecorder,

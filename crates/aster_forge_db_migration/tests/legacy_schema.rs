@@ -80,34 +80,6 @@ fn runtime_leases_and_scheduled_tasks(out: &mut String) {
     );
 }
 
-fn mail_outbox(out: &mut String) {
-    table!(
-        out,
-        "create_mail_outbox_table",
-        legacy::create_mail_outbox_table
-    );
-    statement!(
-        out,
-        "drop_mail_outbox_table",
-        legacy::drop_mail_outbox_table()
-    );
-    statement!(
-        out,
-        "create_mail_outbox_due_index",
-        legacy::create_mail_outbox_due_index()
-    );
-    statement!(
-        out,
-        "create_mail_outbox_processing_index",
-        legacy::create_mail_outbox_processing_index()
-    );
-    statement!(
-        out,
-        "create_mail_outbox_sent_at_index",
-        legacy::create_mail_outbox_sent_at_index()
-    );
-}
-
 fn system_config(out: &mut String) {
     table!(
         out,
@@ -130,7 +102,6 @@ fn system_config(out: &mut String) {
 fn legacy_builders_render_exactly_the_shipped_sql() {
     let mut rendered = String::new();
     runtime_leases_and_scheduled_tasks(&mut rendered);
-    mail_outbox(&mut rendered);
     system_config(&mut rendered);
     assert_eq!(rendered, GOLDEN);
 }
@@ -140,7 +111,6 @@ fn grouped_builders_and_names_are_the_shipped_ones() {
     for (constant, expected) in [
         (legacy::RUNTIME_LEASES_TABLE, "runtime_leases"),
         (legacy::SCHEDULED_TASKS_TABLE, "scheduled_tasks"),
-        (legacy::MAIL_OUTBOX_TABLE, "mail_outbox"),
         (legacy::SYSTEM_CONFIG_TABLE, "system_config"),
         (
             legacy::SCHEDULED_TASK_NEXT_RUN_INDEX,

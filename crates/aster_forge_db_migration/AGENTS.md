@@ -100,7 +100,7 @@ as authoritative for migration coordination and schema helpers.
   import helpers.
 - `legacy` is frozen: never change a builder, name or constant there (a test pins the SQL byte
   for byte). A table's legacy shapes move with the table to its domain crate, unchanged
-  (`aster_forge_audit::legacy`). Imports check before they change anything, copy server-side in one transaction,
+  (`aster_forge_audit::legacy`, `aster_forge_mail::legacy`). Imports check before they change anything, copy server-side in one transaction,
   verify counts before committing, drop the legacy table last, and are idempotent.
 - The store that needs a Forge schema verifies it once per store and fails with a typed error
   naming the Forge migration; it never degrades to another schema.

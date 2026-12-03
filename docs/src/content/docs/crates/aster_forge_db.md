@@ -6,7 +6,7 @@ title: "aster_forge_db"
 
 `aster_forge_db` 提供 SeaORM 相关的共享基础设施：数据库连接、连接关闭、查询重试、分页构造、搜索 query 处理、排序 helper、事务封装、runtime lease 数据库 store、scheduled task catalog 数据库 store、system config store 和 mail outbox store（audit log store 在 `aster_forge_audit`）。Migration 执行协调和 migration-only schema helper 由 `aster_forge_db_migration` 提供。
 
-只用表功能（store、facade、`verify_schema`）的程序只依赖 `aster_forge_db`：表 feature（`runtime-lease`、`scheduled-task`、`mail-outbox`、`system-config`）不会把 `aster_forge_db_migration` 或 `sea-orm-migration` 拉进依赖树（CI 用 `scripts/ci/check-db-runtime-isolation.py` 检查）。建表由拥有 schema 的组件运行 `aster_forge_db_migration::run_product_migrations` 完成，可以是另一个二进制或迁移 CLI。表、列、索引名的唯一来源是 `aster_forge_db::schema`（供 migration crate 使用）；这个 crate 不含 DDL，也不知道 migration 条目名。
+只用表功能（store、facade、`verify_schema`）的程序只依赖 `aster_forge_db`：表 feature（`runtime-lease`、`scheduled-task`、`system-config`）不会把 `aster_forge_db_migration` 或 `sea-orm-migration` 拉进依赖树（CI 用 `scripts/ci/check-db-runtime-isolation.py` 检查）。建表由拥有 schema 的组件运行 `aster_forge_db_migration::run_product_migrations` 完成，可以是另一个二进制或迁移 CLI。表、列、索引名的唯一来源是 `aster_forge_db::schema`（供 migration crate 使用）；这个 crate 不含 DDL，也不知道 migration 条目名。
 
 ## 适用场景
 
@@ -278,64 +278,6 @@ audit log 表 `aster_forge_audit_logs` 归 `aster_forge_audit` 所有（RFC 0001
 
 `drop_index_if_exists` 接受任意 SeaORM `ConnectionTrait`。migration 传入 `manager.get_connection()` 即可；SQLite/PostgreSQL 使用原生 `IF EXISTS`，MySQL 由 Forge 查询 `information_schema.statistics` 后再执行 `DROP INDEX ... ON ...`，产品不需要复制数据库 metadata 查询。MySQL 索引随业务表或字段改名时，使用幂等的 `rename_mysql_index_if_exists`；它只在源索引存在且目标索引不存在时执行重命名。
 
-## Mail Outbox
-
-模块：`mail_outbox`
-
-`MailOutboxDbStore` 提供 Aster 产品通用的 mail outbox 持久化状态机。`aster_forge_mail`
-拥有 `MailOutboxStatus`、`MailTemplateCode` 和 `StoredMailPayload`；这个 crate 拥有表结构
-和 SeaORM store。产品仍然负责模板 payload enum、模板渲染、发信审计和业务上下文。
-
-表结构由 Forge 维护：
-
-```text
-aster_forge_mail_outbox
-  id                     primary key
-  template_code          shared Aster template code, varchar(64)
-  to_address             recipient address
-  to_name                optional recipient display name
-  payload_json           stored template payload JSON
-  status                 pending / processing / retry / sent / failed
-  attempt_count
-  next_attempt_at
-  processing_started_at
-  sent_at
-  last_error
-  created_at
-  updated_at
-```
-
-这张表（`aster_forge_mail_outbox`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `mail-outbox` feature 并 extend `mail_outbox_migrations()`，条目 `com.astercosm.forge.mail/m20261202_000102_mail_outbox` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `mail_outbox` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
-
-`template_code` 当前按 64 字节建列。这个长度刻意比现有最长的
-`external_auth_email_verification` 更宽，避免新增共享模板名时为了一个 code 再做产品迁移。
-已经存在的产品库如果历史上建成 32 字节，应在导入之前用已有的产品迁移放宽到 64（AsterDrive 和 AsterYggdrasil 已完成），不要修改历史迁移文件。
-
-运行时接入：
-
-```rust
-let store = aster_forge_db::MailOutboxDbStore::new(writer_db.clone());
-```
-
-store 负责：
-
-- `create(...)` 插入 pending row 并做基础长度/空值校验。
-- `list_claimable(...)` 找到 due pending/retry row 和 stale processing row。
-- `try_claim(...)` 原子切到 processing。
-- `mark_sent(...)` 切到 sent，清空 `payload_json` 和 `last_error`。
-- `mark_retry(...)` 更新 attempt、next attempt 和 last error。
-- `mark_failed(...)` 切到 failed，并清空 `payload_json`。
-- `count_active(...)` 统计 pending/retry row。
-- `dispatch_due(...)` 运行一轮标准 outbox dispatch，内部复用 shared claim/retry/sent/failed 状态机。
-
-常规产品接入应该直接调用 `MailOutboxDbStore::dispatch_due(...)`，只提供：
-
-- `deliver(row)`：模板渲染和实际发送；
-- `on_sent(context, attempt_count, subject)`：发送成功后的产品审计；
-- `on_failed(context, attempt_count, error_message)`：永久失败后的产品审计。
-
-不要在产品侧重复写 claim/retry/sent/failed 状态机。只有当产品没有使用 Forge 的
-`aster_forge_mail_outbox` 表时，才需要直接接入 `aster_forge_mail::dispatch_mail_outbox(...)`。
 
 ## Cargo 接入
 
@@ -354,7 +296,6 @@ aster_forge_db = {
         "runtime-lease",
         "scheduled-task",
         "system-config",
-        "mail-outbox",
     ],
 }
 ```

@@ -32,6 +32,15 @@ impl From<aster_forge_db::DbError> for AppError {
     }
 }
 
+impl From<aster_forge_mail::MailOutboxStoreError> for AppError {
+    fn from(error: aster_forge_mail::MailOutboxStoreError) -> Self {
+        // The display text names the operation; the driver detail is in the source chain.
+        let detail = std::error::Error::source(&error)
+            .map_or_else(String::new, |source| format!(": {source}"));
+        Self::Database(format!("{error}{detail}"))
+    }
+}
+
 impl From<sea_orm::DbErr> for AppError {
     fn from(error: sea_orm::DbErr) -> Self {
         Self::Database(error.to_string())

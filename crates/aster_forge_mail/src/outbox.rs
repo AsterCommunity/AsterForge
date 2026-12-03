@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-#[cfg(feature = "persistence")]
+#[cfg(feature = "store")]
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
 #[cfg(all(debug_assertions, feature = "openapi"))]
@@ -26,49 +26,43 @@ pub const DEFAULT_MARK_SENT_RETRY_DELAYS_MS: &[u64] = &[0, 100, 500, 2_000, 5_00
 /// renderer; this type only standardizes the persisted template code for the
 /// common catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "persistence", derive(EnumIter, DeriveActiveEnum))]
+#[cfg_attr(feature = "store", derive(EnumIter, DeriveActiveEnum))]
 #[cfg_attr(all(debug_assertions, feature = "openapi"), derive(ToSchema))]
 #[cfg_attr(
-    feature = "persistence",
+    feature = "store",
     sea_orm(rs_type = "String", db_type = "String(StringLen::N(64))")
 )]
 #[serde(rename_all = "snake_case")]
 pub enum MailTemplateCode {
     /// Account registration activation message.
-    #[cfg_attr(feature = "persistence", sea_orm(string_value = "register_activation"))]
+    #[cfg_attr(feature = "store", sea_orm(string_value = "register_activation"))]
     RegisterActivation,
     /// Confirmation message for changing a contact address.
     #[cfg_attr(
-        feature = "persistence",
+        feature = "store",
         sea_orm(string_value = "contact_change_confirmation")
     )]
     ContactChangeConfirmation,
     /// Password reset message.
-    #[cfg_attr(feature = "persistence", sea_orm(string_value = "password_reset"))]
+    #[cfg_attr(feature = "store", sea_orm(string_value = "password_reset"))]
     PasswordReset,
     /// Password reset notice message.
-    #[cfg_attr(
-        feature = "persistence",
-        sea_orm(string_value = "password_reset_notice")
-    )]
+    #[cfg_attr(feature = "store", sea_orm(string_value = "password_reset_notice"))]
     PasswordResetNotice,
     /// Contact change notice message.
-    #[cfg_attr(
-        feature = "persistence",
-        sea_orm(string_value = "contact_change_notice")
-    )]
+    #[cfg_attr(feature = "store", sea_orm(string_value = "contact_change_notice"))]
     ContactChangeNotice,
     /// External auth email verification message.
     #[cfg_attr(
-        feature = "persistence",
+        feature = "store",
         sea_orm(string_value = "external_auth_email_verification")
     )]
     ExternalAuthEmailVerification,
     /// Login email code message.
-    #[cfg_attr(feature = "persistence", sea_orm(string_value = "login_email_code"))]
+    #[cfg_attr(feature = "store", sea_orm(string_value = "login_email_code"))]
     LoginEmailCode,
     /// User invitation message.
-    #[cfg_attr(feature = "persistence", sea_orm(string_value = "user_invitation"))]
+    #[cfg_attr(feature = "store", sea_orm(string_value = "user_invitation"))]
     UserInvitation,
 }
 
@@ -91,7 +85,7 @@ impl MailTemplateCode {
 
 /// Raw JSON payload stored in `mail_outbox.payload_json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "persistence", derive(DeriveValueType))]
+#[cfg_attr(feature = "store", derive(DeriveValueType))]
 pub struct StoredMailPayload(pub String);
 
 impl StoredMailPayload {
@@ -126,28 +120,28 @@ impl From<StoredMailPayload> for String {
 
 /// Persistent mail outbox row status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "persistence", derive(EnumIter, DeriveActiveEnum))]
+#[cfg_attr(feature = "store", derive(EnumIter, DeriveActiveEnum))]
 #[cfg_attr(all(debug_assertions, feature = "openapi"), derive(ToSchema))]
 #[cfg_attr(
-    feature = "persistence",
+    feature = "store",
     sea_orm(rs_type = "String", db_type = "String(StringLen::N(16))")
 )]
 #[serde(rename_all = "snake_case")]
 pub enum MailOutboxStatus {
     /// Row is waiting for first delivery attempt.
-    #[cfg_attr(feature = "persistence", sea_orm(string_value = "pending"))]
+    #[cfg_attr(feature = "store", sea_orm(string_value = "pending"))]
     Pending,
     /// Row is claimed by a dispatcher.
-    #[cfg_attr(feature = "persistence", sea_orm(string_value = "processing"))]
+    #[cfg_attr(feature = "store", sea_orm(string_value = "processing"))]
     Processing,
     /// Row is waiting for another delivery attempt.
-    #[cfg_attr(feature = "persistence", sea_orm(string_value = "retry"))]
+    #[cfg_attr(feature = "store", sea_orm(string_value = "retry"))]
     Retry,
     /// Row was delivered and marked sent.
-    #[cfg_attr(feature = "persistence", sea_orm(string_value = "sent"))]
+    #[cfg_attr(feature = "store", sea_orm(string_value = "sent"))]
     Sent,
     /// Row exhausted retry policy.
-    #[cfg_attr(feature = "persistence", sea_orm(string_value = "failed"))]
+    #[cfg_attr(feature = "store", sea_orm(string_value = "failed"))]
     Failed,
 }
 

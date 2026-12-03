@@ -755,7 +755,6 @@ version = "0.1.0-alpha.7"
 dependencies = [
  "aster_forge_api",
  "aster_forge_config",
- "aster_forge_mail",
  "aster_forge_runtime",
  "aster_forge_tasks",
  "aster_forge_test",
@@ -780,7 +779,6 @@ version = "0.1.0-alpha.4"
 dependencies = [
  "aster_forge_config",
  "aster_forge_db",
- "aster_forge_mail",
  "aster_forge_runtime",
  "aster_forge_tasks",
  "aster_forge_test",
@@ -885,18 +883,24 @@ dependencies = [
 name = "aster_forge_mail"
 version = "0.1.0-alpha.5"
 dependencies = [
+ "aster_forge_db",
+ "aster_forge_db_migration",
  "aster_forge_runtime",
  "aster_forge_tasks",
  "aster_forge_test",
  "aster_forge_utils",
  "aster_forge_validation",
  "async-trait",
+ "chrono",
  "lettre",
  "sea-orm",
+ "sea-orm-migration",
  "serde",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "utoipa",
+ "uuid",
 ]
 
 [[package]]
