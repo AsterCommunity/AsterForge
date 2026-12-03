@@ -146,14 +146,24 @@ impl CacheBackend for CountingCache {
         self.inner.increment(key, delta, ttl_secs).await
     }
 
+    async fn check_gcra_support(
+        &self,
+        eviction: aster_forge_cache::RedisEvictionPolicy,
+    ) -> Result<(), aster_forge_cache::GcraStartupError> {
+        self.inner.check_gcra_support(eviction).await
+    }
+
     async fn gcra_acquire(
         &self,
+        ready: &aster_forge_cache::GcraReady,
         key: &str,
         limit: aster_forge_cache::GcraLimit,
         clock: &dyn aster_forge_cache::GcraClock,
         fallback: aster_forge_cache::GcraFallback,
     ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
-        self.inner.gcra_acquire(key, limit, clock, fallback).await
+        self.inner
+            .gcra_acquire(ready, key, limit, clock, fallback)
+            .await
     }
 
     async fn delete(&self, key: &str) {
@@ -790,14 +800,24 @@ impl CacheBackend for ParkFirstBackoffWrite {
         self.inner.increment(key, delta, ttl_secs).await
     }
 
+    async fn check_gcra_support(
+        &self,
+        eviction: aster_forge_cache::RedisEvictionPolicy,
+    ) -> Result<(), aster_forge_cache::GcraStartupError> {
+        self.inner.check_gcra_support(eviction).await
+    }
+
     async fn gcra_acquire(
         &self,
+        ready: &aster_forge_cache::GcraReady,
         key: &str,
         limit: aster_forge_cache::GcraLimit,
         clock: &dyn aster_forge_cache::GcraClock,
         fallback: aster_forge_cache::GcraFallback,
     ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
-        self.inner.gcra_acquire(key, limit, clock, fallback).await
+        self.inner
+            .gcra_acquire(ready, key, limit, clock, fallback)
+            .await
     }
 
     async fn delete(&self, key: &str) {

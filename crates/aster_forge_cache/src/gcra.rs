@@ -130,29 +130,6 @@ impl GcraLimit {
     }
 }
 
-/// How a Redis backend treats Redis evicting GCRA buckets, chosen once at construction with no
-/// default, so a deployment that weakens a security limit is a visible decision.
-///
-/// A GCRA limit on Redis holds only while Redis keeps each bucket until it expires. Under an
-/// eviction policy (`allkeys-*`, or `volatile-*`, since buckets carry a TTL) and memory pressure,
-/// Redis may drop a live bucket; the next attempt finds it full again, which admits up to `B`
-/// extra attempts, and no [`GcraFallback`] applies because Redis answered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GcraEvictionPolicy {
-    /// Refuse to construct unless `INFO memory` shows Redis does not evict: `maxmemory:0` or
-    /// `maxmemory_policy:noeviction`. Anything else, or a missing or unreadable field, fails with
-    /// [`CacheError::RedisEvictionUnsafe`](crate::CacheError::RedisEvictionUnsafe) or
-    /// [`CacheError::RedisEvictionUnknown`](crate::CacheError::RedisEvictionUnknown). Choose
-    /// this when GCRA protects credentials or other security budgets. The check runs at
-    /// construction only: keep the setting in the deployment's Redis configuration.
-    RequireNoEviction,
-    /// Construct whatever the eviction setting, for a Redis that is also a general-purpose cache
-    /// with eviction. When `INFO memory` shows Redis may evict (or cannot be read), construction
-    /// logs one warning with the observed setting, and an evicted bucket may admit up to `B`
-    /// extra attempts.
-    AcceptEvictionRisk,
-}
-
 /// What a backend with a shared store (Redis) does when that store is unavailable: the circuit
 /// is open, the connection failed or timed out, or the server is in a transient state. Every
 /// call names it, so the behaviour during an outage is visible at the call site. A deterministic

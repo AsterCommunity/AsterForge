@@ -1,14 +1,53 @@
 //! Cache metrics hook.
 //!
-//! Backends report runtime degradation to a [`CacheMetricsRecorder`] themselves, at the point
-//! where it happens, so counting never depends on a caller remembering to do it. The recorder
-//! decides labels and instruments; this crate never depends on a metrics backend. Every backend
+//! Backends report every runtime degradation ([`CacheEvent`]) to a [`CacheMetricsRecorder`]
+//! themselves, at the point where it happens, so counting never depends on a caller remembering
+//! to do it. The recorder decides labels and instruments (`aster_forge_metrics` ships one behind
+//! its `cache` feature); this crate never depends on a metrics backend. Every backend
 //! constructor takes a [`CacheMetrics`]: [`CacheMetrics::new`] with a recorder, or
 //! [`CacheMetrics::disabled`] as an explicit, visible choice not to count.
 
 use std::sync::Arc;
 
 use crate::GcraSource;
+
+/// One cache event worth counting: a runtime degradation, or its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CacheEvent {
+    /// A GCRA event.
+    Gcra(GcraEvent),
+    /// The Redis fallback circuit opened: Redis became unavailable and the local cache serves.
+    /// Recorded once per outage, on the transition, not for every operation while open.
+    RedisCircuitOpened {
+        /// What opened it.
+        reason: RedisCircuitReason,
+    },
+    /// The Redis fallback circuit closed: an operation succeeded after an outage. Recorded once
+    /// per outage.
+    RedisCircuitClosed,
+    /// Redis answered an operation with a deterministic command error (WRONGTYPE, NOPERM, a
+    /// script error). The circuit stays closed; recorded for every such answer.
+    RedisCommandFailed {
+        /// The cache operation, such as `get_bytes` or `gcra_acquire`.
+        operation: &'static str,
+    },
+    /// Cache construction failed and [`CacheBackendFailurePolicy::FallbackToMemory`] built a
+    /// memory cache instead.
+    ///
+    /// [`CacheBackendFailurePolicy::FallbackToMemory`]: crate::CacheBackendFailurePolicy::FallbackToMemory
+    StartupFellBackToMemory,
+}
+
+/// Why the Redis fallback circuit opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RedisCircuitReason {
+    /// The connection failed or the server is in a transient state (`LOADING`, `TRYAGAIN`, ...).
+    Unavailable,
+    /// An operation exceeded the operation timeout.
+    Timeout,
+}
 
 /// One GCRA event worth counting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,8 +67,8 @@ pub enum GcraEvent {
 
 /// Receives cache metrics from the backends.
 pub trait CacheMetricsRecorder: Send + Sync {
-    /// Records one GCRA event. Called outside every cache lock; keep it cheap.
-    fn record_gcra(&self, event: GcraEvent);
+    /// Records one event. Called outside every cache lock; keep it cheap.
+    fn record(&self, event: CacheEvent);
 }
 
 /// The metrics a backend reports to: a recorder, or explicitly none.
@@ -53,14 +92,18 @@ impl CacheMetrics {
         Self { recorder: None }
     }
 
+    pub(crate) fn record(&self, event: CacheEvent) {
+        if let Some(recorder) = &self.recorder {
+            recorder.record(event);
+        }
+    }
+
     #[cfg_attr(
         not(feature = "memory"),
         expect(dead_code, reason = "only the backends behind `memory` record events")
     )]
     pub(crate) fn record_gcra(&self, event: GcraEvent) {
-        if let Some(recorder) = &self.recorder {
-            recorder.record_gcra(event);
-        }
+        self.record(CacheEvent::Gcra(event));
     }
 }
 
@@ -70,5 +113,29 @@ impl std::fmt::Debug for CacheMetrics {
             .debug_struct("CacheMetrics")
             .field("enabled", &self.recorder.is_some())
             .finish()
+    }
+}
+
+#[cfg(all(test, feature = "memory"))]
+mod tests {
+    use super::{CacheEvent, CacheMetrics, GcraEvent};
+
+    /// A recorder receives each event exactly once; `disabled` has nowhere to send one.
+    #[test]
+    fn events_reach_the_recorder_once_and_disabled_records_nothing() {
+        let recorder = std::sync::Arc::new(crate::gcra::tests::CountingRecorder::default());
+        let metrics = CacheMetrics::new(recorder.clone());
+        metrics.record(CacheEvent::RedisCircuitClosed);
+        metrics.record_gcra(GcraEvent::FallbackUsed);
+        assert_eq!(
+            *recorder.others.lock().unwrap(),
+            [CacheEvent::RedisCircuitClosed]
+        );
+        assert_eq!(*recorder.events.lock().unwrap(), [GcraEvent::FallbackUsed]);
+
+        let disabled = CacheMetrics::disabled();
+        disabled.record(CacheEvent::StartupFellBackToMemory);
+        assert_eq!(format!("{disabled:?}"), "CacheMetrics { enabled: false }");
+        assert_eq!(recorder.others.lock().unwrap().len(), 1, "nothing leaked");
     }
 }

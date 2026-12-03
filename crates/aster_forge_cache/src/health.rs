@@ -193,8 +193,16 @@ mod tests {
             None
         }
 
+        async fn check_gcra_support(
+            &self,
+            _eviction: crate::RedisEvictionPolicy,
+        ) -> Result<(), crate::GcraStartupError> {
+            Err(crate::GcraStartupError::Unsupported)
+        }
+
         async fn gcra_acquire(
             &self,
+            _ready: &crate::GcraReady,
             _key: &str,
             _limit: crate::GcraLimit,
             _clock: &dyn crate::GcraClock,

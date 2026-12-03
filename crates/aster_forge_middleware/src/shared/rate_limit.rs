@@ -5,12 +5,12 @@
 //! (see [`sweep_interval`](crate::shared::rate_limit::sweep_interval)), so
 //! attacker-controlled keys such as client IPs or usernames cannot grow memory
 //! without bound and products do not need a maintenance task. `retain_recent()` stays available for explicit control.
+pub use aster_forge_cache::GcraLimitConfig;
 use governor::clock::{Clock, DefaultClock, QuantaInstant, Reference};
 use governor::middleware::NoOpMiddleware;
 use governor::state::keyed::DefaultKeyedStateStore;
 use governor::{NotUntil, Quota, RateLimiter};
 use std::hash::Hash;
-use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -170,15 +170,10 @@ impl<C: Clock> Clone for NormalizedStringRateLimiter<C> {
 }
 
 impl NormalizedStringRateLimiter<DefaultClock> {
-    /// Builds a limiter from a non-zero quota and enabled flag.
+    /// Builds a limiter from a configured limit and enabled flag.
     #[must_use]
-    pub fn new(enabled: bool, seconds_per_request: NonZeroU64, burst_size: NonZeroU32) -> Self {
-        Self::with_clock(
-            enabled,
-            seconds_per_request,
-            burst_size,
-            DefaultClock::default(),
-        )
+    pub fn new(enabled: bool, limit: GcraLimitConfig) -> Self {
+        Self::with_clock(enabled, limit, DefaultClock::default())
     }
 }
 
@@ -186,18 +181,10 @@ impl<C: Clock> NormalizedStringRateLimiter<C> {
     /// Builds a limiter on an explicitly supplied clock, for deterministic tests
     /// or products with a deliberate custom clock source.
     #[must_use]
-    pub fn with_clock(
-        enabled: bool,
-        seconds_per_request: NonZeroU64,
-        burst_size: NonZeroU32,
-        clock: C,
-    ) -> Self {
+    pub fn with_clock(enabled: bool, limit: GcraLimitConfig, clock: C) -> Self {
         Self {
             enabled,
-            limiter: Arc::new(SweepingKeyedLimiter::new(
-                rate_limit_quota(seconds_per_request, burst_size),
-                clock,
-            )),
+            limiter: Arc::new(SweepingKeyedLimiter::new(rate_limit_quota(limit), clock)),
         }
     }
 
@@ -253,16 +240,18 @@ impl RateLimitRejection {
     }
 }
 
-/// Builds a governor quota from non-zero seconds and burst size.
+/// Builds a governor quota from a configured limit: a burst of `burst_size`, then one more
+/// every `seconds_per_request`. The same [`GcraLimitConfig`] drives the cache's shared GCRA
+/// limits, so a product configures each tier once.
 ///
 /// # Panics
 /// Panics only if governor rejects a non-zero period.
 #[expect(clippy::expect_used, reason = "NonZeroU64 creates a non-zero duration")]
 #[must_use]
-pub fn rate_limit_quota(seconds_per_request: NonZeroU64, burst_size: NonZeroU32) -> Quota {
-    Quota::with_period(Duration::from_secs(seconds_per_request.get()))
+pub fn rate_limit_quota(limit: GcraLimitConfig) -> Quota {
+    Quota::with_period(Duration::from_secs(limit.seconds_per_request().get()))
         .expect("non-zero period")
-        .allow_burst(burst_size)
+        .allow_burst(limit.burst_size())
 }
 
 #[cfg(test)]
@@ -273,7 +262,13 @@ mod tests {
     #[test]
     fn quota_refills_at_the_exact_boundary_without_sleep() {
         let clock = FakeRelativeClock::default();
-        let quota = rate_limit_quota(NonZeroU64::new(2).unwrap(), NonZeroU32::new(2).unwrap());
+        let quota = rate_limit_quota(
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(2).unwrap(),
+                NonZeroU32::new(2).unwrap(),
+            )
+            .unwrap(),
+        );
         let limiter = RateLimiter::dashmap_with_clock(quota, clock.clone());
         assert!(limiter.check_key(&"one").is_ok());
         assert!(limiter.check_key(&"one").is_ok());
@@ -284,6 +279,50 @@ mod tests {
         clock.advance(Duration::from_millis(1));
         assert!(limiter.check_key(&"one").is_ok());
         assert!(limiter.check_key(&"one").is_err());
+    }
+
+    /// One configured limit, two limiters: governor (in-process) and the cache's GCRA (shared)
+    /// admit and refuse the same attempts at the same times, so a product's tier means the
+    /// same thing wherever it is enforced.
+    #[tokio::test]
+    async fn governor_and_the_cache_gcra_agree_on_one_configured_limit() {
+        use aster_forge_cache::{
+            CacheBackend, GcraClock, GcraFallback, GcraLimiter, MemoryCache, RedisEvictionPolicy,
+        };
+        use std::sync::atomic::AtomicU64;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        struct Manual(AtomicU64);
+        impl GcraClock for Manual {
+            fn now(&self) -> SystemTime {
+                UNIX_EPOCH + Duration::from_millis(self.0.load(Ordering::SeqCst))
+            }
+        }
+        let limit: GcraLimitConfig =
+            serde_json::from_str(r#"{"seconds_per_request": 3, "burst_size": 2}"#).unwrap();
+        let fake = FakeRelativeClock::default();
+        let governor = RateLimiter::dashmap_with_clock(rate_limit_quota(limit), fake.clone());
+        let manual = std::sync::Arc::new(Manual(AtomicU64::new(1_800_000_000_000)));
+        let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(MemoryCache::new(
+            60,
+            aster_forge_cache::CacheMetrics::disabled(),
+        ));
+        let gcra = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction)
+            .await
+            .unwrap()
+            .with_clock(manual.clone());
+        // Elapsed milliseconds before each attempt: the burst, the boundary of one period, and a
+        // long pause that refills the whole burst.
+        for step in [0, 0, 0, 2_999, 1, 0, 2_999, 1, 30_000, 0, 0, 0] {
+            fake.advance(Duration::from_millis(step));
+            manual.0.fetch_add(step, Ordering::SeqCst);
+            let by_governor = governor.check_key(&"key").is_ok();
+            let by_gcra = gcra
+                .acquire("key", limit, GcraFallback::Refuse)
+                .await
+                .unwrap()
+                .is_allowed();
+            assert_eq!(by_governor, by_gcra, "after +{step} ms");
+        }
     }
 
     #[test]
@@ -314,8 +353,11 @@ mod tests {
     fn normalized_string_limiter_can_be_disabled() {
         let limiter = NormalizedStringRateLimiter::new(
             false,
-            NonZeroU64::new(60).unwrap(),
-            NonZeroU32::new(1).unwrap(),
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
         );
 
         assert!(limiter.check("admin@example.com").is_none());
@@ -330,18 +372,32 @@ mod tests {
     ) {
         let clock = FakeRelativeClock::default();
         let quota = rate_limit_quota(
-            NonZeroU64::new(seconds_per_request).unwrap(),
-            NonZeroU32::new(burst).unwrap(),
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(seconds_per_request).unwrap(),
+                NonZeroU32::new(burst).unwrap(),
+            )
+            .unwrap(),
         );
         (clock.clone(), SweepingKeyedLimiter::new(quota, clock))
     }
 
     #[test]
     fn sweep_interval_is_the_replenish_period_floored_at_one_second() {
-        let per_minute =
-            rate_limit_quota(NonZeroU64::new(60).unwrap(), NonZeroU32::new(5).unwrap());
+        let per_minute = rate_limit_quota(
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(5).unwrap(),
+            )
+            .unwrap(),
+        );
         assert_eq!(sweep_interval(per_minute), Duration::from_mins(1));
-        let per_second = rate_limit_quota(NonZeroU64::new(1).unwrap(), NonZeroU32::new(1).unwrap());
+        let per_second = rate_limit_quota(
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(1).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
+        );
         assert_eq!(sweep_interval(per_second), MIN_SWEEP_INTERVAL);
         let sub_second = Quota::with_period(Duration::from_millis(10)).unwrap();
         assert_eq!(sweep_interval(sub_second), MIN_SWEEP_INTERVAL);
@@ -587,8 +643,11 @@ mod tests {
         let clock = FakeRelativeClock::default();
         let limiter = NormalizedStringRateLimiter::with_clock(
             true,
-            NonZeroU64::new(60).unwrap(),
-            NonZeroU32::new(1).unwrap(),
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
             clock.clone(),
         );
         for user in 0..100 {
@@ -607,8 +666,11 @@ mod tests {
         let clock = FakeRelativeClock::default();
         let limiter = NormalizedStringRateLimiter::with_clock(
             true,
-            NonZeroU64::new(60).unwrap(),
-            NonZeroU32::new(1).unwrap(),
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
             clock.clone(),
         );
         assert!(limiter.check("old").is_none());
@@ -630,8 +692,11 @@ mod tests {
     fn disabled_normalized_limiter_tracks_nothing() {
         let limiter = NormalizedStringRateLimiter::new(
             false,
-            NonZeroU64::new(1).unwrap(),
-            NonZeroU32::new(1).unwrap(),
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(1).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
         );
         for user in 0..10 {
             assert!(limiter.check(&format!("user{user}")).is_none());
@@ -643,8 +708,11 @@ mod tests {
     fn normalized_string_limiter_trims_and_lowercases_keys() {
         let limiter = NormalizedStringRateLimiter::new(
             true,
-            NonZeroU64::new(60).unwrap(),
-            NonZeroU32::new(1).unwrap(),
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
         );
 
         assert!(limiter.check("Admin@Example.com").is_none());

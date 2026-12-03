@@ -21,6 +21,7 @@ pub mod bloom;
 mod gcra;
 #[cfg(feature = "runtime-component")]
 mod health;
+mod limiter;
 #[cfg(feature = "memory")]
 mod memory;
 mod metrics;
@@ -36,18 +37,19 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 pub use gcra::{
-    DEFAULT_GCRA_BUCKET_CAPACITY, GcraClock, GcraDecision, GcraError, GcraEvictionPolicy,
-    GcraFallback, GcraLimit, GcraLimitError, GcraOutcome, GcraRefusal, GcraSource,
-    MAX_GCRA_KEY_BYTES, MAX_GCRA_SPAN, SystemGcraClock,
+    DEFAULT_GCRA_BUCKET_CAPACITY, GcraClock, GcraDecision, GcraError, GcraFallback, GcraLimit,
+    GcraLimitError, GcraOutcome, GcraRefusal, GcraSource, MAX_GCRA_KEY_BYTES, MAX_GCRA_SPAN,
+    SystemGcraClock,
 };
 #[cfg(feature = "runtime-component")]
 pub use health::{
     CACHE_COMPONENT, CACHE_HEALTH_CHECK, CACHE_HEALTH_CHECK_TIMEOUT, CacheHealthComponent,
     cache_health_component, cache_health_options, check_cache_component,
 };
+pub use limiter::{GcraLimitConfig, GcraLimiter, GcraReady, GcraStartupError, RedisEvictionPolicy};
 #[cfg(feature = "memory")]
 pub use memory::MemoryCache;
-pub use metrics::{CacheMetrics, CacheMetricsRecorder, GcraEvent};
+pub use metrics::{CacheEvent, CacheMetrics, CacheMetricsRecorder, GcraEvent, RedisCircuitReason};
 #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
 pub use redis_cache::RedisCache;
 
@@ -77,65 +79,6 @@ pub enum CacheError {
     RedisHealthCheckTimeout {
         /// Health-check timeout in milliseconds.
         timeout_ms: u128,
-    },
-    /// The Redis server is older than the cache requires (`gcra_acquire` reads `TIME` inside a
-    /// script that writes, which needs Redis 5.0 or later).
-    #[error(
-        "redis cache requires Redis {required} or later, but the server reports {found}; upgrade Redis"
-    )]
-    RedisVersionUnsupported {
-        /// The version the server reported.
-        found: String,
-        /// The minimum version.
-        required: &'static str,
-    },
-    /// `INFO server` answered without a `redis_version` the cache can read. (A refused `INFO`,
-    /// for instance one an ACL forbids, is [`CacheError::RedisStartupCheckRefused`].)
-    #[error(
-        "redis cache could not read the Redis version from INFO server; it requires Redis \
-         {required} or later"
-    )]
-    RedisVersionUnknown {
-        /// The minimum version.
-        required: &'static str,
-    },
-    /// [`GcraEvictionPolicy::RequireNoEviction`] was chosen, but Redis may evict GCRA buckets.
-    #[error(
-        "redis cache refuses to start: GcraEvictionPolicy::RequireNoEviction needs Redis to keep \
-         GCRA buckets until they expire (maxmemory 0 or maxmemory-policy noeviction), but INFO \
-         memory reports maxmemory {maxmemory} with maxmemory-policy {policy}; set \
-         maxmemory-policy noeviction (or maxmemory 0), use a Redis that does not evict for \
-         security limits, or construct the cache with GcraEvictionPolicy::AcceptEvictionRisk"
-    )]
-    RedisEvictionUnsafe {
-        /// `maxmemory` as reported, in bytes.
-        maxmemory: u64,
-        /// `maxmemory_policy` as reported.
-        policy: String,
-    },
-    /// [`GcraEvictionPolicy::RequireNoEviction`] was chosen, but `INFO memory` has no readable
-    /// value for a field the check needs.
-    #[error(
-        "redis cache refuses to start: GcraEvictionPolicy::RequireNoEviction needs {field} from \
-         INFO memory to confirm Redis does not evict GCRA buckets, but it is missing or \
-         unreadable"
-    )]
-    RedisEvictionUnknown {
-        /// The `INFO memory` field: `maxmemory` or `maxmemory_policy`.
-        field: &'static str,
-    },
-    /// Redis refused a command a startup check needs, with an error that is not an outage (for
-    /// instance an ACL `NOPERM`). An unreachable or transient Redis is
-    /// [`CacheError::RedisConnection`] instead.
-    #[error(
-        "redis cache refuses to start: Redis refused {command}, which the startup checks need: \
-         {error}; allow it for the cache's Redis user"
-    )]
-    RedisStartupCheckRefused {
-        /// The command: `INFO server` or `INFO memory`.
-        command: &'static str,
-        /// Redis's error.
-        error: String,
     },
 }
 
@@ -244,20 +187,15 @@ impl Default for CacheConfig {
     }
 }
 
-/// Controls how cache construction handles a requested backend that cannot be created.
-///
-/// Startup configuration errors fail construction under either policy, since falling back would
-/// bypass the check: a Redis older than 5.0 ([`CacheError::RedisVersionUnsupported`],
-/// [`CacheError::RedisVersionUnknown`]) and an evicting Redis under
-/// [`GcraEvictionPolicy::RequireNoEviction`] ([`CacheError::RedisEvictionUnsafe`],
-/// [`CacheError::RedisEvictionUnknown`]), and a startup check Redis refuses outright
-/// ([`CacheError::RedisStartupCheckRefused`], for instance an ACL denying `INFO`).
+/// Controls how cache construction handles a requested backend that cannot be created, such as
+/// a Redis that is unreachable at startup. Cache construction runs no GCRA checks; those belong
+/// to [`GcraLimiter::new`], which fails whatever this policy says.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CacheBackendFailurePolicy {
     /// Return the construction error to the caller.
     ReturnError,
-    /// Preserve the compatibility behavior by constructing a memory cache (for instance when
-    /// Redis is unreachable at startup), except for the startup configuration errors above.
+    /// Construct a memory cache instead, logged and counted
+    /// ([`CacheEvent::StartupFellBackToMemory`]).
     #[default]
     FallbackToMemory,
 }
@@ -400,8 +338,26 @@ pub trait CacheBackend: Send + Sync {
     /// Backends that cannot count atomically return `None`. Wrappers must forward the call;
     /// there is deliberately no default implementation, so a decorator cannot silently drop it.
     async fn increment(&self, key: &str, delta: u64, ttl_secs: Option<u64>) -> Option<u64>;
+    /// Runs the backend's GCRA startup checks under the product's `eviction` setting. Called by
+    /// [`GcraLimiter::new`], which alone can then call [`gcra_acquire`](Self::gcra_acquire).
+    ///
+    /// Redis checks the server version (5.0 or later) and its eviction setting; a backend with
+    /// nothing to check returns `Ok`; a backend that cannot decide GCRA atomically returns
+    /// [`GcraStartupError::Unsupported`].
+    ///
+    /// # Errors
+    ///
+    /// A [`GcraStartupError`]: the product refuses to start.
+    ///
+    /// Wrappers must forward the call; there is deliberately no default implementation, so a
+    /// decorator cannot skip the inner backend's checks.
+    async fn check_gcra_support(
+        &self,
+        eviction: RedisEvictionPolicy,
+    ) -> std::result::Result<(), GcraStartupError>;
     /// Atomically takes one attempt from the GCRA bucket ("leaky bucket as a meter") named
-    /// `key`.
+    /// `key`. Reached through [`GcraLimiter::acquire`]: `ready` proves that
+    /// [`check_gcra_support`](Self::check_gcra_support) passed.
     ///
     /// The bucket admits a burst of `limit.burst()` attempts, then one more every
     /// `limit.period()`: over any interval of length `t`, at most `B + t/T` attempts are
@@ -427,8 +383,8 @@ pub trait CacheBackend: Send + Sync {
     /// - **Redis eviction.** The limit holds on Redis only while Redis keeps the bucket until
     ///   it expires (`maxmemory 0`, or `maxmemory-policy noeviction`): an evicted bucket starts
     ///   full again, admitting up to `B` extra attempts, and no fallback applies because Redis
-    ///   answered. The product chooses at construction, with no default, whether an evicting
-    ///   Redis refuses to start or is accepted with a warning; see [`GcraEvictionPolicy`].
+    ///   answered. The product's [`RedisEvictionPolicy`] decides at startup whether an evicting
+    ///   Redis refuses to start (the default) or is accepted with a warning.
     /// - **Outage.** When Redis is unavailable, `fallback` applies (see [`GcraFallback`]); the
     ///   backend logs a warning and reports [`GcraEvent`]s to its [`CacheMetrics`].
     ///
@@ -442,6 +398,7 @@ pub trait CacheBackend: Send + Sync {
     /// Wrappers must forward the call; there is deliberately no default implementation.
     async fn gcra_acquire(
         &self,
+        ready: &GcraReady,
         key: &str,
         limit: GcraLimit,
         clock: &dyn GcraClock,
@@ -500,15 +457,44 @@ impl CacheExt for dyn CacheBackend {
     }
 }
 
-/// Creates a cache backend with an explicit construction-failure policy. `gcra_eviction` applies
-/// to a Redis backend (see [`GcraEvictionPolicy`]); a memory backend has no eviction of live
-/// buckets.
+/// Creates a cache backend with an explicit construction-failure policy.
 ///
 /// # Errors
 ///
 /// Returns [`CacheError`] when the requested backend is unsupported or Redis initialization fails
-/// (including a [`GcraEvictionPolicy::RequireNoEviction`] check) and
-/// [`CacheBackendFailurePolicy::ReturnError`] is selected.
+/// and [`CacheBackendFailurePolicy::ReturnError`] is selected.
+#[cfg(feature = "memory")]
+pub async fn create_cache_with_policy(
+    config: &CacheConfig,
+    failure_policy: CacheBackendFailurePolicy,
+    metrics: CacheMetrics,
+) -> Result<Arc<dyn CacheBackend>> {
+    match construct_cache(config, &metrics).await {
+        Ok(cache) => Ok(cache),
+        Err(error) => match failure_policy {
+            CacheBackendFailurePolicy::ReturnError => Err(error),
+            CacheBackendFailurePolicy::FallbackToMemory => {
+                Ok(fall_back_to_memory(config, &error, metrics))
+            }
+        },
+    }
+}
+
+/// Creates a cache backend using the memory-fallback behavior
+/// ([`CacheBackendFailurePolicy::FallbackToMemory`]): a construction error builds a memory cache
+/// instead, logged and counted ([`CacheEvent::StartupFellBackToMemory`]).
+///
+/// Runtime assembly code should prefer [`create_cache_with_policy`] so the availability contract is
+/// explicit.
+#[cfg(feature = "memory")]
+pub async fn create_cache(config: &CacheConfig, metrics: CacheMetrics) -> Arc<dyn CacheBackend> {
+    match construct_cache(config, &metrics).await {
+        Ok(cache) => cache,
+        Err(error) => fall_back_to_memory(config, &error, metrics),
+    }
+}
+
+/// Builds the configured backend, without any fallback.
 #[cfg(feature = "memory")]
 #[cfg_attr(
     not(any(feature = "redis", feature = "redis-native-tls")),
@@ -517,105 +503,48 @@ impl CacheExt for dyn CacheBackend {
         reason = "The Redis feature awaits connection setup; keep one factory API across feature sets."
     )
 )]
-pub async fn create_cache_with_policy(
+async fn construct_cache(
     config: &CacheConfig,
-    failure_policy: CacheBackendFailurePolicy,
-    metrics: CacheMetrics,
-    #[cfg_attr(
-        not(any(feature = "redis", feature = "redis-native-tls")),
-        expect(
-            unused_variables,
-            reason = "Only the Redis backend reads it; keep one factory API across feature sets."
-        )
-    )]
-    gcra_eviction: GcraEvictionPolicy,
+    metrics: &CacheMetrics,
 ) -> Result<Arc<dyn CacheBackend>> {
     match config.normalized_backend().as_ref() {
         #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
         "redis" => {
-            match redis_cache::RedisCache::from_endpoint(
+            let cache = redis_cache::RedisCache::from_endpoint(
                 &config.endpoint,
                 config.default_ttl,
                 metrics.clone(),
-                gcra_eviction,
             )
-            .await
-            {
-                Ok(cache) => {
-                    tracing::info!(
-                        target = %redis_backend_target(&config.endpoint),
-                        "cache backend: redis"
-                    );
-                    Ok(Arc::new(cache))
-                }
-                Err(error) => handle_cache_backend_failure(config, failure_policy, error, metrics),
-            }
+            .await?;
+            tracing::info!(
+                target = %redis_backend_target(&config.endpoint),
+                "cache backend: redis"
+            );
+            Ok(Arc::new(cache))
         }
         "memory" => {
             tracing::info!("cache backend: memory (ttl={}s)", config.default_ttl);
-            Ok(create_memory_cache(config.default_ttl, metrics))
+            Ok(create_memory_cache(config.default_ttl, metrics.clone()))
         }
-        backend => handle_cache_backend_failure(
-            config,
-            failure_policy,
-            CacheError::InvalidConfiguration(format!("unsupported cache backend '{backend}'")),
-            metrics,
-        ),
+        backend => Err(CacheError::InvalidConfiguration(format!(
+            "unsupported cache backend '{backend}'"
+        ))),
     }
 }
 
+/// The memory cache [`CacheBackendFailurePolicy::FallbackToMemory`] builds, logged and counted.
 #[cfg(feature = "memory")]
-fn handle_cache_backend_failure(
+fn fall_back_to_memory(
     config: &CacheConfig,
-    failure_policy: CacheBackendFailurePolicy,
-    error: CacheError,
+    error: &CacheError,
     metrics: CacheMetrics,
-) -> Result<Arc<dyn CacheBackend>> {
-    match (failure_policy, error) {
-        // Fail fast whatever the policy: these are the deployment's configuration, and a memory
-        // fallback would turn the startup checks off with one flag.
-        (
-            _,
-            error @ (CacheError::RedisVersionUnsupported { .. }
-            | CacheError::RedisVersionUnknown { .. }
-            | CacheError::RedisEvictionUnsafe { .. }
-            | CacheError::RedisEvictionUnknown { .. }
-            | CacheError::RedisStartupCheckRefused { .. }),
-        )
-        | (CacheBackendFailurePolicy::ReturnError, error) => Err(error),
-        (CacheBackendFailurePolicy::FallbackToMemory, error) => {
-            tracing::warn!(
-                error = %error,
-                "cache backend construction failed; falling back to memory cache"
-            );
-            Ok(create_memory_cache(config.default_ttl, metrics))
-        }
-    }
-}
-
-/// Creates a cache backend using the historical memory-fallback behavior
-/// ([`CacheBackendFailurePolicy::FallbackToMemory`]).
-///
-/// Runtime assembly code should prefer [`create_cache_with_policy`] so the availability contract is
-/// explicit.
-///
-/// # Errors
-///
-/// Returns the startup configuration errors that fail construction under every policy (see
-/// [`CacheBackendFailurePolicy`]); every other construction error falls back to memory.
-#[cfg(feature = "memory")]
-pub async fn create_cache(
-    config: &CacheConfig,
-    metrics: CacheMetrics,
-    gcra_eviction: GcraEvictionPolicy,
-) -> Result<Arc<dyn CacheBackend>> {
-    create_cache_with_policy(
-        config,
-        CacheBackendFailurePolicy::FallbackToMemory,
-        metrics,
-        gcra_eviction,
-    )
-    .await
+) -> Arc<dyn CacheBackend> {
+    tracing::warn!(
+        error = %error,
+        "cache backend construction failed; falling back to memory cache"
+    );
+    metrics.record(CacheEvent::StartupFellBackToMemory);
+    create_memory_cache(config.default_ttl, metrics)
 }
 
 #[cfg(feature = "memory")]
@@ -625,7 +554,9 @@ fn create_memory_cache(default_ttl: u64, metrics: CacheMetrics) -> Arc<dyn Cache
 
 #[cfg(test)]
 mod tests {
-    use super::{CacheBackendFailurePolicy, CacheConfig, CacheEndpoint, CacheError};
+    #[cfg(feature = "memory")]
+    use super::CacheBackendFailurePolicy;
+    use super::{CacheConfig, CacheEndpoint, CacheError};
 
     #[test]
     fn counters_parse_only_canonical_non_negative_decimals_up_to_i64_max() {
@@ -723,10 +654,8 @@ mod tests {
                 ..CacheConfig::default()
             },
             crate::CacheMetrics::disabled(),
-            super::GcraEvictionPolicy::RequireNoEviction,
         )
-        .await
-        .expect("a memory cache");
+        .await;
 
         assert_eq!(cache.backend_name(), "memory");
     }
@@ -741,70 +670,53 @@ mod tests {
                 default_ttl: 5,
             },
             crate::CacheMetrics::disabled(),
-            super::GcraEvictionPolicy::RequireNoEviction,
         )
-        .await
-        .expect("a memory cache");
+        .await;
 
         assert_eq!(cache.backend_name(), "memory");
         cache.health_check().await.expect("memory cache is healthy");
     }
 
-    /// Review regression (remote round 1): the startup configuration errors fail construction
-    /// under `FallbackToMemory` too; anything else (Redis unreachable) still falls back.
+    /// Every fallback to memory at construction is counted once, through both entry points;
+    /// `ReturnError` counts nothing.
     #[cfg(feature = "memory")]
-    #[test]
-    fn startup_configuration_errors_fail_whatever_the_failure_policy() {
-        let config = CacheConfig {
-            backend: "redis".to_string(),
+    #[tokio::test]
+    async fn a_fallback_to_memory_at_construction_is_counted_once() {
+        use crate::gcra::tests::CountingRecorder;
+        let unknown = CacheConfig {
+            backend: "unknown".to_string(),
             ..CacheConfig::default()
         };
-        let configuration_errors = || {
-            [
-                CacheError::RedisVersionUnsupported {
-                    found: "4.0.14".to_string(),
-                    required: "5.0",
-                },
-                CacheError::RedisVersionUnknown { required: "5.0" },
-                CacheError::RedisEvictionUnsafe {
-                    maxmemory: 67_108_864,
-                    policy: "allkeys-lru".to_string(),
-                },
-                CacheError::RedisEvictionUnknown {
-                    field: "maxmemory_policy",
-                },
-                CacheError::RedisStartupCheckRefused {
-                    command: "INFO server",
-                    error: "NoPerm: User cache has no permissions to run the 'info' command"
-                        .to_string(),
-                },
-            ]
-        };
-        for policy in [
+        let recorder = std::sync::Arc::new(CountingRecorder::default());
+        let metrics = || crate::CacheMetrics::new(recorder.clone());
+        let others = || std::mem::take(&mut *recorder.others.lock().unwrap());
+
+        let cache = super::create_cache(&unknown, metrics()).await;
+        assert_eq!(cache.backend_name(), "memory");
+        assert_eq!(others(), [crate::CacheEvent::StartupFellBackToMemory]);
+
+        let cache = super::create_cache_with_policy(
+            &unknown,
             CacheBackendFailurePolicy::FallbackToMemory,
-            CacheBackendFailurePolicy::ReturnError,
-        ] {
-            for error in configuration_errors() {
-                let expected = error.to_string();
-                let Err(returned) = super::handle_cache_backend_failure(
-                    &config,
-                    policy,
-                    error,
-                    crate::CacheMetrics::disabled(),
-                ) else {
-                    panic!("{expected} must fail construction under {policy:?}");
-                };
-                assert_eq!(returned.to_string(), expected);
-            }
-        }
-        let fallback = super::handle_cache_backend_failure(
-            &config,
-            CacheBackendFailurePolicy::FallbackToMemory,
-            CacheError::RedisConnection("Connection refused (os error 61)".to_string()),
-            crate::CacheMetrics::disabled(),
+            metrics(),
         )
-        .expect("an unreachable Redis still falls back under FallbackToMemory");
-        assert_eq!(fallback.backend_name(), "memory");
+        .await
+        .expect("FallbackToMemory builds a memory cache");
+        assert_eq!(cache.backend_name(), "memory");
+        assert_eq!(others(), [crate::CacheEvent::StartupFellBackToMemory]);
+
+        assert!(
+            super::create_cache_with_policy(
+                &unknown,
+                CacheBackendFailurePolicy::ReturnError,
+                metrics()
+            )
+            .await
+            .is_err()
+        );
+        let memory = CacheConfig::default();
+        let _ = super::create_cache(&memory, metrics()).await;
+        assert_eq!(others(), [], "a configured memory cache is no fallback");
     }
 
     #[cfg(feature = "memory")]
@@ -817,7 +729,6 @@ mod tests {
             },
             CacheBackendFailurePolicy::ReturnError,
             crate::CacheMetrics::disabled(),
-            super::GcraEvictionPolicy::RequireNoEviction,
         )
         .await
         else {
@@ -842,7 +753,6 @@ mod tests {
             },
             CacheBackendFailurePolicy::ReturnError,
             crate::CacheMetrics::disabled(),
-            super::GcraEvictionPolicy::RequireNoEviction,
         )
         .await
         else {

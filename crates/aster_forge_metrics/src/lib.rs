@@ -24,12 +24,16 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
+#[cfg(feature = "cache")]
+mod cache;
 mod config;
 #[cfg(feature = "db")]
 mod db;
 mod instruments;
 mod provider;
 mod shared;
+#[cfg(feature = "cache")]
+pub use cache::CacheClientMetrics;
 pub use config::*;
 #[cfg(feature = "db")]
 pub use db::DbClientMetrics;

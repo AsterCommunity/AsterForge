@@ -7,8 +7,9 @@
 //! are logged and fall back for that single operation without degrading the backend.
 
 use super::{
-    CacheBackend, CacheEndpoint, CacheError, CacheMetrics, GcraClock, GcraDecision, GcraError,
-    GcraEvent, GcraFallback, GcraLimit, GcraOutcome, GcraSource, MAX_COUNTER_VALUE, Result,
+    CacheBackend, CacheEndpoint, CacheError, CacheEvent, CacheMetrics, GcraClock, GcraDecision,
+    GcraError, GcraEvent, GcraFallback, GcraLimit, GcraOutcome, GcraReady, GcraSource,
+    GcraStartupError, MAX_COUNTER_VALUE, RedisCircuitReason, RedisEvictionPolicy, Result,
     memory::MemoryCache,
 };
 use async_trait::async_trait;
@@ -212,6 +213,7 @@ trait RedisClient: Send + Sync {
     ) -> redis::RedisResult<(u64, Vec<Vec<u8>>)>;
     async fn delete_keys(&self, keys: &[String]) -> redis::RedisResult<()>;
     async fn ping(&self) -> redis::RedisResult<String>;
+    async fn info(&self, section: &'static str) -> redis::RedisResult<String>;
 }
 
 struct RedisConnectionManager {
@@ -327,32 +329,27 @@ impl RedisClient for RedisConnectionManager {
         let mut conn = self.conn.clone();
         redis::cmd("PING").query_async::<String>(&mut conn).await
     }
+
+    async fn info(&self, section: &'static str) -> redis::RedisResult<String> {
+        let mut conn = self.conn.clone();
+        redis::cmd("INFO")
+            .arg(section)
+            .query_async::<String>(&mut conn)
+            .await
+    }
 }
 
 impl RedisCache {
     /// Creates a Redis cache from a Redis URL and default TTL in seconds, reporting to `metrics`
-    /// ([`CacheMetrics::disabled`] to report nothing).
+    /// ([`CacheMetrics::disabled`] to report nothing). GCRA's startup checks are not part of
+    /// construction; see [`GcraLimiter::new`](crate::GcraLimiter::new).
     ///
     /// # Errors
     ///
-    /// `gcra_eviction` states how GCRA treats Redis's eviction policy; see
-    /// [`GcraEvictionPolicy`](crate::GcraEvictionPolicy).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CacheError`] when the URL is invalid, the initial Redis connection fails, the
-    /// server is older than Redis 5.0 or does not report its version
-    /// ([`CacheError::RedisVersionUnsupported`], [`CacheError::RedisVersionUnknown`]), or
-    /// `RequireNoEviction` finds that Redis may evict
-    /// ([`CacheError::RedisEvictionUnsafe`], [`CacheError::RedisEvictionUnknown`]).
-    pub async fn new(
-        url: &str,
-        default_ttl: u64,
-        metrics: CacheMetrics,
-        gcra_eviction: crate::GcraEvictionPolicy,
-    ) -> Result<Self> {
+    /// Returns [`CacheError`] when the URL is invalid or the initial Redis connection fails.
+    pub async fn new(url: &str, default_ttl: u64, metrics: CacheMetrics) -> Result<Self> {
         let client = redis::Client::open(url)?;
-        Self::from_client(client, default_ttl, metrics, gcra_eviction).await
+        Self::from_client(client, default_ttl, metrics).await
     }
 
     /// Sets how many live GCRA buckets the local fallback keeps (default
@@ -370,15 +367,14 @@ impl RedisCache {
     ///
     /// # Errors
     ///
-    /// Returns [`CacheError`] when credential injection or URL parsing fails, Redis cannot be
-    /// reached during initialization, or a startup check of [`RedisCache::new`] fails.
+    /// Returns [`CacheError`] when credential injection or URL parsing fails, or Redis cannot be
+    /// reached during initialization.
     pub async fn from_credentials(
         base_url: &str,
         username: Option<&str>,
         password: Option<&str>,
         default_ttl: u64,
         metrics: CacheMetrics,
-        gcra_eviction: crate::GcraEvictionPolicy,
     ) -> Result<Self> {
         let url = aster_forge_utils::url::url_with_credentials(
             base_url,
@@ -392,17 +388,16 @@ impl RedisCache {
                 "invalid Redis cache connection configuration".to_string(),
             )
         })?;
-        Self::from_client(client, default_ttl, metrics, gcra_eviction).await
+        Self::from_client(client, default_ttl, metrics).await
     }
 
     pub(crate) async fn from_endpoint(
         endpoint: &CacheEndpoint,
         default_ttl: u64,
         metrics: CacheMetrics,
-        gcra_eviction: crate::GcraEvictionPolicy,
     ) -> Result<Self> {
         match endpoint {
-            CacheEndpoint::Url(url) => Self::new(url, default_ttl, metrics, gcra_eviction).await,
+            CacheEndpoint::Url(url) => Self::new(url, default_ttl, metrics).await,
             CacheEndpoint::Credentials {
                 base_url,
                 username,
@@ -414,7 +409,6 @@ impl RedisCache {
                     password.as_deref(),
                     default_ttl,
                     metrics,
-                    gcra_eviction,
                 )
                 .await
             }
@@ -425,7 +419,6 @@ impl RedisCache {
         client: redis::Client,
         default_ttl: u64,
         metrics: CacheMetrics,
-        gcra_eviction: crate::GcraEvictionPolicy,
     ) -> Result<Self> {
         let manager_config = redis::aio::ConnectionManagerConfig::new()
             .set_response_timeout(Some(REDIS_CACHE_OPERATION_TIMEOUT))
@@ -433,23 +426,7 @@ impl RedisCache {
             .set_min_delay(REDIS_CACHE_RECONNECT_MIN_DELAY)
             .set_max_delay(REDIS_CACHE_RECONNECT_MAX_DELAY)
             .set_number_of_retries(REDIS_CACHE_RECONNECT_RETRIES);
-        let mut conn =
-            redis::aio::ConnectionManager::new_with_config(client, manager_config).await?;
-        // Fail fast: an old server would otherwise surface only at runtime, as a script error.
-        // A refused INFO (an ACL) is a configuration error; an unreachable Redis stays a
-        // connection error, which `FallbackToMemory` may cover.
-        let info = redis::cmd("INFO")
-            .arg("server")
-            .query_async::<String>(&mut conn)
-            .await
-            .map_err(|error| startup_check_error("INFO server", error))?;
-        check_redis_version(&info)?;
-        // `INFO`, not `CONFIG GET`: managed Redis services often disable `CONFIG`.
-        let memory = redis::cmd("INFO")
-            .arg("memory")
-            .query_async::<String>(&mut conn)
-            .await;
-        apply_gcra_eviction(memory, gcra_eviction)?;
+        let conn = redis::aio::ConnectionManager::new_with_config(client, manager_config).await?;
         Ok(Self {
             inner: RedisCacheInner::new(RedisConnectionManager::new(conn), default_ttl, metrics),
         })
@@ -507,18 +484,21 @@ where
         T: Send,
         Fut: Future<Output = redis::RedisResult<T>> + Send,
     {
-        if let Some(remaining) = self.redis_unavailable_for() {
-            tracing::trace!(
-                operation,
-                remaining_ms = duration_millis_u64(remaining),
-                "redis cache circuit open; skipping redis operation"
-            );
-            return Err(RedisFailure::Unavailable);
-        }
+        let epoch = match self.availability.admit(Instant::now()) {
+            Ok(epoch) => epoch,
+            Err(remaining) => {
+                tracing::trace!(
+                    operation,
+                    remaining_ms = duration_millis_u64(remaining),
+                    "redis cache circuit open; skipping redis operation"
+                );
+                return Err(RedisFailure::Unavailable);
+            }
+        };
 
         match tokio::time::timeout(REDIS_CACHE_OPERATION_TIMEOUT, future).await {
             Ok(Ok(value)) => {
-                self.mark_redis_success(operation);
+                self.mark_redis_success(operation, epoch);
                 Ok(value)
             }
             Ok(Err(error)) => {
@@ -536,13 +516,37 @@ where
         }
     }
 
+    /// One `INFO` section for GCRA's startup checks, under the operation timeout and outside the
+    /// fallback circuit (these checks decide whether to start, not how to degrade).
+    async fn startup_info(
+        &self,
+        section: &'static str,
+        command: &'static str,
+    ) -> std::result::Result<String, GcraStartupError> {
+        match tokio::time::timeout(REDIS_CACHE_OPERATION_TIMEOUT, self.redis.info(section)).await {
+            Ok(Ok(info)) => Ok(info),
+            Ok(Err(error)) => Err(startup_check_error(command, &error)),
+            Err(_) => Err(GcraStartupError::RedisUnavailable {
+                command,
+                error: format!(
+                    "timed out after {}ms",
+                    duration_millis_u64(REDIS_CACHE_OPERATION_TIMEOUT)
+                ),
+            }),
+        }
+    }
+
+    #[cfg(test)]
     fn redis_unavailable_for(&self) -> Option<Duration> {
         self.availability.unavailable_for(Instant::now())
     }
 
-    fn mark_redis_success(&self, operation: &'static str) {
-        if self.availability.mark_success() {
+    /// Records a success of an operation admitted in circuit `epoch`; only a success from the
+    /// current epoch can close the circuit (see [`RedisAvailability::mark_success`]).
+    fn mark_redis_success(&self, operation: &'static str, epoch: CircuitEpoch) {
+        if self.availability.mark_success(epoch) {
             tracing::info!(operation, "redis cache recovered; closing fallback circuit");
+            self.metrics.record(CacheEvent::RedisCircuitClosed);
         }
     }
 
@@ -553,12 +557,17 @@ where
                 error = %error,
                 "redis cache command error; leaving fallback circuit closed"
             );
+            self.metrics
+                .record(CacheEvent::RedisCommandFailed { operation });
             return;
         }
         if self
             .availability
             .mark_failure(Instant::now(), REDIS_CACHE_FALLBACK_COOLDOWN)
         {
+            self.metrics.record(CacheEvent::RedisCircuitOpened {
+                reason: RedisCircuitReason::Unavailable,
+            });
             tracing::warn!(
                 operation,
                 error = %error,
@@ -579,6 +588,9 @@ where
             .availability
             .mark_failure(Instant::now(), REDIS_CACHE_FALLBACK_COOLDOWN)
         {
+            self.metrics.record(CacheEvent::RedisCircuitOpened {
+                reason: RedisCircuitReason::Timeout,
+            });
             tracing::warn!(
                 operation,
                 timeout_ms = duration_millis_u64(REDIS_CACHE_OPERATION_TIMEOUT),
@@ -600,15 +612,16 @@ where
     R: RedisClient,
 {
     async fn health_check(&self) -> Result<()> {
-        if let Some(remaining) = self.redis_unavailable_for() {
-            return Err(CacheError::RedisFallbackMode {
+        let epoch = self
+            .availability
+            .admit(Instant::now())
+            .map_err(|remaining| CacheError::RedisFallbackMode {
                 remaining_ms: remaining.as_millis(),
-            });
-        }
+            })?;
 
         match tokio::time::timeout(REDIS_CACHE_OPERATION_TIMEOUT, self.redis.ping()).await {
             Ok(Ok(_)) => {
-                self.mark_redis_success("health_check");
+                self.mark_redis_success("health_check", epoch);
                 Ok(())
             }
             Ok(Err(error)) => {
@@ -731,8 +744,21 @@ where
         }
     }
 
+    async fn check_gcra_support(
+        &self,
+        eviction: RedisEvictionPolicy,
+    ) -> std::result::Result<(), GcraStartupError> {
+        // Fail fast: an old server would otherwise surface only at runtime, as a script error.
+        let server = self.startup_info("server", "INFO server").await?;
+        check_redis_version(&server)?;
+        // `INFO`, not `CONFIG GET`: managed Redis services often disable `CONFIG`.
+        let memory = self.startup_info("memory", "INFO memory").await;
+        apply_redis_eviction(memory, eviction)
+    }
+
     async fn gcra_acquire(
         &self,
+        _ready: &GcraReady,
         key: &str,
         limit: GcraLimit,
         clock: &dyn GcraClock,
@@ -872,14 +898,24 @@ impl CacheBackend for RedisCache {
         self.inner.increment(key, delta, ttl_secs).await
     }
 
+    async fn check_gcra_support(
+        &self,
+        eviction: RedisEvictionPolicy,
+    ) -> std::result::Result<(), GcraStartupError> {
+        self.inner.check_gcra_support(eviction).await
+    }
+
     async fn gcra_acquire(
         &self,
+        ready: &GcraReady,
         key: &str,
         limit: GcraLimit,
         clock: &dyn GcraClock,
         fallback: GcraFallback,
     ) -> std::result::Result<GcraOutcome, GcraError> {
-        self.inner.gcra_acquire(key, limit, clock, fallback).await
+        self.inner
+            .gcra_acquire(ready, key, limit, clock, fallback)
+            .await
     }
 
     async fn delete(&self, key: &str) {
@@ -921,22 +957,22 @@ fn gcra_decision_from_reply(
 }
 
 /// Checks `INFO server` for Redis 5.0 or later.
-fn check_redis_version(info: &str) -> Result<()> {
+fn check_redis_version(info: &str) -> std::result::Result<(), GcraStartupError> {
     let found = info
         .lines()
         .find_map(|line| line.trim().strip_prefix("redis_version:"))
         .map(str::trim)
-        .ok_or(CacheError::RedisVersionUnknown {
+        .ok_or(GcraStartupError::RedisVersionUnknown {
             required: MIN_REDIS_VERSION_TEXT,
         })?;
     let mut parts = found.split('.').map(str::parse::<u32>);
     let (Some(Ok(major)), Some(Ok(minor))) = (parts.next(), parts.next()) else {
-        return Err(CacheError::RedisVersionUnknown {
+        return Err(GcraStartupError::RedisVersionUnknown {
             required: MIN_REDIS_VERSION_TEXT,
         });
     };
     if (major, minor) < MIN_REDIS_VERSION {
-        return Err(CacheError::RedisVersionUnsupported {
+        return Err(GcraStartupError::RedisVersionUnsupported {
             found: found.to_string(),
             required: MIN_REDIS_VERSION_TEXT,
         });
@@ -980,76 +1016,81 @@ fn parse_redis_eviction(info: &str) -> std::result::Result<RedisEviction, &'stat
     })
 }
 
-/// The error of a startup check command: an outage (unreachable, timed out, transient) stays
-/// [`CacheError::RedisConnection`]; anything else Redis answers with (an ACL `NOPERM`, a renamed
-/// command) is [`CacheError::RedisStartupCheckRefused`], which no failure policy falls back on.
-fn startup_check_error(command: &'static str, error: redis::RedisError) -> CacheError {
-    if redis_error_indicates_unavailability(&error) {
-        error.into()
+/// The error of a startup check command: an outage (unreachable, timed out, transient) is
+/// [`GcraStartupError::RedisUnavailable`]; anything else Redis answers with (an ACL `NOPERM`, a
+/// renamed command) is [`GcraStartupError::RedisCheckRefused`]. Both refuse to start.
+fn startup_check_error(command: &'static str, error: &redis::RedisError) -> GcraStartupError {
+    if redis_error_indicates_unavailability(error) {
+        GcraStartupError::RedisUnavailable {
+            command,
+            error: error.to_string(),
+        }
     } else {
-        CacheError::RedisStartupCheckRefused {
+        GcraStartupError::RedisCheckRefused {
             command,
             error: error.to_string(),
         }
     }
 }
 
-/// Applies the product's [`GcraEvictionPolicy`](crate::GcraEvictionPolicy) to the `INFO memory`
-/// reply, or to its failure (an ACL may allow `INFO server` but not `INFO memory`):
-/// `RequireNoEviction` fails (see [`startup_check_error`]), `AcceptEvictionRisk` warns once and
-/// goes on.
-fn apply_gcra_eviction(
-    info: redis::RedisResult<String>,
-    choice: crate::GcraEvictionPolicy,
-) -> Result<()> {
+/// Applies the product's [`RedisEvictionPolicy`] to the `INFO memory` reply, or to its failure
+/// (an ACL may allow `INFO server` but not `INFO memory`): `RequireNoEviction` refuses to start,
+/// `AcceptEvictionRisk` warns once and goes on.
+fn apply_redis_eviction(
+    info: std::result::Result<String, GcraStartupError>,
+    choice: RedisEvictionPolicy,
+) -> std::result::Result<(), GcraStartupError> {
     match (info, choice) {
-        (Ok(info), choice) => check_gcra_eviction(&info, choice),
-        (Err(error), crate::GcraEvictionPolicy::RequireNoEviction) => {
-            Err(startup_check_error("INFO memory", error))
-        }
-        (Err(error), crate::GcraEvictionPolicy::AcceptEvictionRisk) => {
+        (Ok(info), choice) => check_redis_eviction(&info, choice),
+        (Err(error), RedisEvictionPolicy::RequireNoEviction) => Err(error),
+        (Err(error), RedisEvictionPolicy::AcceptEvictionRisk) => {
             tracing::warn!(
                 error = %error,
-                "redis cache could not read INFO memory (GcraEvictionPolicy::AcceptEvictionRisk): \
-                 if Redis evicts, an evicted GCRA bucket starts full again and may admit up to its \
-                 burst of extra attempts"
+                "GCRA rate limits could not read INFO memory (redis_eviction = \
+                 \"accept_eviction_risk\"): if Redis evicts, an evicted GCRA bucket starts full \
+                 again and may admit up to its burst of extra attempts"
             );
             Ok(())
         }
     }
 }
 
-/// Applies the product's [`GcraEvictionPolicy`](crate::GcraEvictionPolicy) to `INFO memory` at
-/// construction: refuse, or warn once.
-fn check_gcra_eviction(info: &str, choice: crate::GcraEvictionPolicy) -> Result<()> {
+/// Applies the product's [`RedisEvictionPolicy`] to `INFO memory` at startup: refuse, or warn
+/// once.
+fn check_redis_eviction(
+    info: &str,
+    choice: RedisEvictionPolicy,
+) -> std::result::Result<(), GcraStartupError> {
     let observed = parse_redis_eviction(info);
     match choice {
-        crate::GcraEvictionPolicy::RequireNoEviction => {
-            let eviction = observed.map_err(|field| CacheError::RedisEvictionUnknown { field })?;
+        RedisEvictionPolicy::RequireNoEviction => {
+            let eviction =
+                observed.map_err(|field| GcraStartupError::RedisEvictionUnknown { field })?;
             if eviction.keeps_keys() {
                 Ok(())
             } else {
-                Err(CacheError::RedisEvictionUnsafe {
+                Err(GcraStartupError::RedisEvictionUnsafe {
                     maxmemory: eviction.maxmemory,
                     policy: eviction.policy,
                 })
             }
         }
-        crate::GcraEvictionPolicy::AcceptEvictionRisk => {
+        RedisEvictionPolicy::AcceptEvictionRisk => {
             match observed {
                 Ok(eviction) if eviction.keeps_keys() => {}
                 Ok(eviction) => tracing::warn!(
                     maxmemory = eviction.maxmemory,
                     maxmemory_policy = %eviction.policy,
-                    "redis cache may evict GCRA buckets (GcraEvictionPolicy::AcceptEvictionRisk): \
-                     an evicted bucket starts full again and may admit up to its burst of extra \
+                    "Redis may evict GCRA buckets (redis_eviction = \"accept_eviction_risk\"): an \
+                     evicted bucket starts full again and may admit up to its burst of extra \
                      attempts"
                 ),
                 Err(field) => tracing::warn!(
                     field,
-                    "redis cache could not read its eviction setting from INFO memory \
-                     (GcraEvictionPolicy::AcceptEvictionRisk): if Redis evicts, an evicted GCRA \
-                     bucket starts full again and may admit up to its burst of extra attempts"
+                    "GCRA rate limits could not read the eviction setting from INFO memory \
+                     (redis_eviction = \"accept_eviction_risk\"): if Redis evicts, an evicted \
+                     GCRA bucket starts full again and may admit up to its burst of extra \
+                     attempts"
                 ),
             }
             Ok(())
@@ -1090,37 +1131,86 @@ enum RedisFailure {
     Command,
 }
 
+/// The fallback circuit. While `Open`, operations skip Redis; once the cooldown expires the
+/// circuit is `Probing`: operations reach Redis again, but it only counts as closed when one
+/// succeeds. Each outage therefore reports one opening and one closing, whether it ends on the
+/// first probe or after several.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum CircuitState {
+    #[default]
+    Closed,
+    Open {
+        until: Instant,
+    },
+    Probing,
+}
+
+/// Which opening of the circuit an operation was admitted under. Every opening starts a new
+/// epoch, so the answer to a request sent before it cannot close it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CircuitEpoch(u64);
+
 #[derive(Default)]
 struct RedisAvailability {
-    unavailable_until: Mutex<Option<Instant>>,
+    state: Mutex<(CircuitState, u64)>,
 }
 
 impl RedisAvailability {
+    /// How long operations still skip Redis; `None` once they may reach it.
+    #[cfg(test)]
     fn unavailable_for(&self, now: Instant) -> Option<Duration> {
-        let mut unavailable_until = self.lock_unavailable_until();
-        match *unavailable_until {
-            Some(deadline) if deadline > now => Some(deadline.duration_since(now)),
-            Some(_) => {
-                *unavailable_until = None;
-                None
+        self.admit(now).err()
+    }
+
+    /// Admits an operation to Redis, returning the epoch it runs in, or how long the circuit
+    /// stays open.
+    fn admit(&self, now: Instant) -> std::result::Result<CircuitEpoch, Duration> {
+        let mut guard = self.lock_state();
+        let (state, epoch) = &mut *guard;
+        match *state {
+            CircuitState::Open { until } if until > now => Err(until.duration_since(now)),
+            CircuitState::Open { .. } => {
+                *state = CircuitState::Probing;
+                Ok(CircuitEpoch(*epoch))
             }
-            None => None,
+            CircuitState::Closed | CircuitState::Probing => Ok(CircuitEpoch(*epoch)),
         }
     }
 
+    /// Opens (or reopens) the circuit for `cooldown` and starts a new epoch; `true` only when it
+    /// was closed, so an outage reports one opening however many operations fail.
     fn mark_failure(&self, now: Instant, cooldown: Duration) -> bool {
-        let mut unavailable_until = self.lock_unavailable_until();
-        let was_available = unavailable_until.is_none_or(|deadline| deadline <= now);
-        *unavailable_until = now.checked_add(cooldown).or(Some(now));
-        was_available
+        let mut guard = self.lock_state();
+        let (state, epoch) = &mut *guard;
+        let was_closed = *state == CircuitState::Closed;
+        *state = CircuitState::Open {
+            until: now.checked_add(cooldown).unwrap_or(now),
+        };
+        *epoch = epoch.wrapping_add(1);
+        was_closed
     }
 
-    fn mark_success(&self) -> bool {
-        self.lock_unavailable_until().take().is_some()
+    /// Closes the circuit after a success admitted in `admitted`; `true` only when that closed
+    /// an open or probing circuit, so recovery reports once. A success admitted before the
+    /// latest opening is stale (its request may have left before the outage) and changes
+    /// nothing: its caller still gets the answer, but the circuit keeps its cooldown.
+    fn mark_success(&self, admitted: CircuitEpoch) -> bool {
+        let mut guard = self.lock_state();
+        let (state, epoch) = &mut *guard;
+        if admitted.0 != *epoch {
+            return false;
+        }
+        std::mem::take(state) != CircuitState::Closed
     }
 
-    fn lock_unavailable_until(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
-        self.unavailable_until
+    /// The current epoch, for tests that close the circuit by hand.
+    #[cfg(test)]
+    fn epoch(&self) -> CircuitEpoch {
+        CircuitEpoch(self.lock_state().1)
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, (CircuitState, u64)> {
+        self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -1162,11 +1252,35 @@ mod tests {
         scan_calls: AtomicUsize,
         delete_keys_calls: AtomicUsize,
         ping_calls: AtomicUsize,
+        /// `PING` answers only after the operation timeout.
+        hang_pings: AtomicBool,
+        /// Scripted `INFO` replies by section; a missing section answers like a Redis 7 that
+        /// does not evict.
+        info_replies: Mutex<HashMap<&'static str, FakeInfo>>,
+    }
+
+    /// A scripted `INFO` reply.
+    #[derive(Clone)]
+    enum FakeInfo {
+        Reply(String),
+        /// An ACL `NOPERM`.
+        Denied,
+        /// A dropped connection.
+        Dropped,
+        /// No answer before the operation timeout.
+        Hangs,
     }
 
     impl FakeRedisClient {
         fn set_fail_operations(&self, fail: bool) {
             self.fail_operations.store(fail, Ordering::SeqCst);
+        }
+
+        fn script_info(&self, section: &'static str, reply: FakeInfo) {
+            self.info_replies
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(section, reply);
         }
 
         fn set_fail_command_errors(&self, fail: bool) {
@@ -1444,8 +1558,41 @@ mod tests {
 
         async fn ping(&self) -> redis::RedisResult<String> {
             self.ping_calls.fetch_add(1, Ordering::SeqCst);
+            if self.hang_pings.load(Ordering::SeqCst) {
+                sleep(super::REDIS_CACHE_OPERATION_TIMEOUT * 2).await;
+            }
             self.maybe_fail()?;
             Ok("PONG".to_string())
+        }
+
+        async fn info(&self, section: &'static str) -> redis::RedisResult<String> {
+            let scripted = self
+                .info_replies
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(section)
+                .cloned();
+            match scripted {
+                Some(FakeInfo::Reply(reply)) => Ok(reply),
+                Some(FakeInfo::Denied) => Err(redis::RedisError::from((
+                    redis::ErrorKind::Server(redis::ServerErrorKind::NoPerm),
+                    "NOPERM",
+                    "User cache has no permissions to run the 'info' command".to_string(),
+                ))),
+                Some(FakeInfo::Dropped) => Err(redis::RedisError::from(std::io::Error::from(
+                    std::io::ErrorKind::ConnectionReset,
+                ))),
+                Some(FakeInfo::Hangs) => {
+                    sleep(super::REDIS_CACHE_OPERATION_TIMEOUT * 2).await;
+                    Ok(String::new())
+                }
+                None if section == "server" => {
+                    Ok("# Server\r\nredis_version:7.2.4\r\n".to_string())
+                }
+                None => {
+                    Ok("# Memory\r\nmaxmemory:0\r\nmaxmemory_policy:noeviction\r\n".to_string())
+                }
+            }
         }
     }
 
@@ -1491,8 +1638,9 @@ mod tests {
         let now = Instant::now();
 
         assert!(availability.mark_failure(now, Duration::from_secs(5)));
-        assert!(availability.mark_success());
-        assert!(!availability.mark_success());
+        let epoch = availability.epoch();
+        assert!(availability.mark_success(epoch));
+        assert!(!availability.mark_success(epoch));
     }
 
     #[test]
@@ -1550,7 +1698,7 @@ mod tests {
             .set_bytes("snapshot", b"stale-local".to_vec(), Some(60))
             .await;
         redis.set_fail_operations(false);
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
 
         assert_eq!(cache.get_bytes("snapshot").await, None);
         assert_eq!(redis.get_call_count(), 1);
@@ -1565,7 +1713,7 @@ mod tests {
             .set_bytes("snapshot", b"local-only".to_vec(), Some(60))
             .await;
         redis.set_fail_operations(false);
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
 
         // Redis answers with a miss: the shadow must be deleted, not just bypassed.
         assert_eq!(cache.get_bytes("snapshot").await, None);
@@ -1585,7 +1733,7 @@ mod tests {
             .set_bytes("profile", b"local-shadow".to_vec(), Some(60))
             .await;
         redis.set_fail_operations(false);
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
 
         assert_eq!(
             cache.get_bytes("profile").await,
@@ -1601,7 +1749,7 @@ mod tests {
         cache
             .set_bytes("profile", b"local-shadow".to_vec(), Some(60))
             .await;
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
 
         cache
             .set_bytes("profile", b"redis-value".to_vec(), Some(60))
@@ -1656,7 +1804,7 @@ mod tests {
         cache
             .set_bytes("challenge", b"local".to_vec(), Some(60))
             .await;
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
         redis.set_fail_operations(true);
 
         assert_eq!(cache.take_bytes("challenge").await, Some(b"local".to_vec()));
@@ -1783,7 +1931,7 @@ mod tests {
         cache
             .set_bytes("remove:local", b"local".to_vec(), Some(60))
             .await;
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
 
         cache
             .delete_many(&[
@@ -1862,7 +2010,7 @@ mod tests {
         cache
             .set_bytes("folder:local", b"local".to_vec(), Some(60))
             .await;
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
 
         cache.invalidate_prefix("folder:").await;
 
@@ -2245,6 +2393,151 @@ mod tests {
         )
     }
 
+    fn other_events(recorder: &crate::gcra::tests::CountingRecorder) -> Vec<crate::CacheEvent> {
+        std::mem::take(&mut *recorder.others.lock().unwrap())
+    }
+
+    /// An outage opens the circuit once however many operations fail, and its recovery closes
+    /// it once; a failed probe after the cooldown is still the same outage.
+    #[tokio::test]
+    async fn an_outage_reports_one_opening_and_one_closing() {
+        use crate::{CacheEvent, RedisCircuitReason};
+        let (cache, redis, recorder) = cache_with_recorder();
+        redis.set_fail_operations(true);
+        for _ in 0..3 {
+            assert_eq!(cache.get_bytes("key").await, None);
+        }
+        cache.set_bytes("key", b"v".to_vec(), Some(60)).await;
+        assert_eq!(
+            other_events(&recorder),
+            [CacheEvent::RedisCircuitOpened {
+                reason: RedisCircuitReason::Unavailable
+            }]
+        );
+        // The cooldown expires and the probe fails again: no new opening.
+        expire_cooldown(&cache);
+        assert_eq!(cache.get_bytes("key").await, Some(b"v".to_vec()));
+        assert_eq!(other_events(&recorder), []);
+        // Redis is back: the next probe closes the circuit, once.
+        redis.set_fail_operations(false);
+        expire_cooldown(&cache);
+        cache.set_bytes("key", b"w".to_vec(), Some(60)).await;
+        cache.set_bytes("key", b"x".to_vec(), Some(60)).await;
+        assert_eq!(other_events(&recorder), [CacheEvent::RedisCircuitClosed]);
+    }
+
+    /// Review regression (#205): after the cooldown expired, a successful probe used to find the
+    /// circuit already cleared, so recovery was neither logged nor counted.
+    #[tokio::test]
+    async fn recovery_after_the_cooldown_is_reported() {
+        let (cache, redis, recorder) = cache_with_recorder();
+        redis.set_fail_operations(true);
+        let _ = cache.get_bytes("key").await;
+        let _ = other_events(&recorder);
+        redis.set_fail_operations(false);
+        expire_cooldown(&cache);
+        let logs = aster_forge_test::logs::CapturedLogs::default();
+        logs.capture_future(cache.get_bytes("key")).await;
+        assert_eq!(
+            other_events(&recorder),
+            [crate::CacheEvent::RedisCircuitClosed]
+        );
+        assert!(
+            logs.text().contains("redis cache recovered"),
+            "{}",
+            logs.text()
+        );
+    }
+
+    /// Review regression (local round 1): a success admitted before the circuit opened is
+    /// stale. It answers its caller but neither closes the circuit nor reports recovery, so the
+    /// cooldown holds; a probe admitted after the opening still closes it.
+    #[test]
+    fn a_stale_success_cannot_close_a_newer_opening() {
+        let availability = RedisAvailability::default();
+        let now = Instant::now();
+        let before = availability.admit(now).unwrap();
+        assert!(availability.mark_failure(now, Duration::from_secs(5)));
+        assert!(
+            !availability.mark_success(before),
+            "stale: sent before the outage"
+        );
+        assert_eq!(
+            availability.unavailable_for(now),
+            Some(Duration::from_secs(5)),
+            "the cooldown holds"
+        );
+        // A probe after the cooldown, then a reopening while it is in flight: stale too.
+        let probe = availability.admit(now + Duration::from_secs(6)).unwrap();
+        assert!(!availability.mark_failure(now + Duration::from_secs(6), Duration::from_secs(5)));
+        assert!(!availability.mark_success(probe));
+        assert!(
+            availability
+                .unavailable_for(now + Duration::from_secs(7))
+                .is_some()
+        );
+        // The next probe is current and closes it, once.
+        let current = availability.admit(now + Duration::from_secs(12)).unwrap();
+        assert!(availability.mark_success(current));
+        assert!(!availability.mark_success(current));
+        assert!(
+            availability
+                .unavailable_for(now + Duration::from_secs(12))
+                .is_none()
+        );
+    }
+
+    /// A timeout opens the circuit with its own reason.
+    #[tokio::test]
+    async fn a_timeout_opens_the_circuit_with_its_reason() {
+        use crate::{CacheEvent, RedisCircuitReason};
+        let (cache, redis, recorder) = cache_with_recorder();
+        redis.hang_pings.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            cache.health_check().await,
+            Err(crate::CacheError::RedisHealthCheckTimeout { .. })
+        ));
+        assert_eq!(
+            other_events(&recorder),
+            [CacheEvent::RedisCircuitOpened {
+                reason: RedisCircuitReason::Timeout
+            }]
+        );
+    }
+
+    /// Every command error is counted with its operation, and the circuit stays closed.
+    #[tokio::test]
+    async fn command_errors_are_counted_per_operation_and_leave_the_circuit_closed() {
+        use crate::CacheEvent;
+        let (cache, redis, recorder) = cache_with_recorder();
+        redis.set_fail_command_errors(true);
+        let _ = cache.get_bytes("key").await;
+        let _ = cache.get_bytes("key").await;
+        cache.set_bytes("key", b"v".to_vec(), Some(60)).await;
+        assert_eq!(
+            other_events(&recorder),
+            [
+                CacheEvent::RedisCommandFailed { operation: "get" },
+                CacheEvent::RedisCommandFailed { operation: "get" },
+                CacheEvent::RedisCommandFailed { operation: "set" },
+            ]
+        );
+        assert!(
+            cache.redis_unavailable_for().is_none(),
+            "the circuit stays closed"
+        );
+    }
+
+    /// Moves the open circuit's deadline into the past, as if the cooldown had elapsed.
+    fn expire_cooldown<R: RedisClient>(cache: &RedisCacheInner<R>) {
+        let past = Instant::now()
+            .checked_sub(REDIS_CACHE_FALLBACK_COOLDOWN * 2)
+            .expect("the monotonic clock is past one cooldown");
+        let _ = cache
+            .availability
+            .mark_failure(past, REDIS_CACHE_FALLBACK_COOLDOWN);
+    }
+
     fn events(recorder: &crate::gcra::tests::CountingRecorder) -> Vec<crate::GcraEvent> {
         std::mem::take(&mut *recorder.events.lock().unwrap())
     }
@@ -2257,7 +2550,13 @@ mod tests {
         let clock = manual_clock(0);
         for remaining in [1, 0] {
             let outcome = cache
-                .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Refuse)
+                .gcra_acquire(
+                    &crate::GcraReady::for_tests(),
+                    "bucket",
+                    limit,
+                    &clock,
+                    crate::GcraFallback::Refuse,
+                )
                 .await
                 .unwrap();
             assert_eq!(
@@ -2268,7 +2567,13 @@ mod tests {
         }
         assert_eq!(
             cache
-                .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Refuse)
+                .gcra_acquire(
+                    &crate::GcraReady::for_tests(),
+                    "bucket",
+                    limit,
+                    &clock,
+                    crate::GcraFallback::Refuse
+                )
                 .await
                 .unwrap()
                 .decision(),
@@ -2296,7 +2601,13 @@ mod tests {
                     clock.set(GCRA_T0 + offset);
                     outcomes.push(
                         cache
-                            .gcra_acquire("acct:7f3a9c", limit, &clock, crate::GcraFallback::Local)
+                            .gcra_acquire(
+                                &crate::GcraReady::for_tests(),
+                                "acct:7f3a9c",
+                                limit,
+                                &clock,
+                                crate::GcraFallback::Local,
+                            )
                             .await
                             .unwrap(),
                     );
@@ -2365,7 +2676,13 @@ mod tests {
         let clock = manual_clock(crate::gcra::MAX_GCRA_NOW_MICROS + 1);
         assert_eq!(
             cache
-                .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Local)
+                .gcra_acquire(
+                    &crate::GcraReady::for_tests(),
+                    "bucket",
+                    limit,
+                    &clock,
+                    crate::GcraFallback::Local
+                )
                 .await,
             Err(crate::GcraError::ClockOutOfRange)
         );
@@ -2373,7 +2690,13 @@ mod tests {
         clock.set(GCRA_T0);
         assert!(
             cache
-                .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Local)
+                .gcra_acquire(
+                    &crate::GcraReady::for_tests(),
+                    "bucket",
+                    limit,
+                    &clock,
+                    crate::GcraFallback::Local
+                )
                 .await
                 .unwrap()
                 .is_allowed()
@@ -2400,7 +2723,13 @@ mod tests {
             for _ in 0..2 {
                 assert_eq!(
                     cache
-                        .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Refuse)
+                        .gcra_acquire(
+                            &crate::GcraReady::for_tests(),
+                            "bucket",
+                            limit,
+                            &clock,
+                            crate::GcraFallback::Refuse
+                        )
                         .await,
                     Err(crate::GcraError::Unavailable)
                 );
@@ -2418,7 +2747,13 @@ mod tests {
         // Nothing was put in the local bucket: still in the outage, at the same time, `Local` on
         // the same key finds it full.
         let local = cache
-            .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Local)
+            .gcra_acquire(
+                &crate::GcraReady::for_tests(),
+                "bucket",
+                limit,
+                &clock,
+                crate::GcraFallback::Local,
+            )
             .await
             .unwrap();
         assert_eq!(local.source(), crate::GcraSource::LocalFallback);
@@ -2428,10 +2763,16 @@ mod tests {
         );
         // Once Redis is back, Redis decides; it never saw the refused attempts either.
         redis.set_fail_operations(false);
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
         assert_eq!(
             cache
-                .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Refuse)
+                .gcra_acquire(
+                    &crate::GcraReady::for_tests(),
+                    "bucket",
+                    limit,
+                    &clock,
+                    crate::GcraFallback::Refuse
+                )
                 .await
                 .unwrap()
                 .decision(),
@@ -2449,7 +2790,15 @@ mod tests {
         let clock = manual_clock(GCRA_T0);
         for fallback in [crate::GcraFallback::Local, crate::GcraFallback::Refuse] {
             assert_eq!(
-                cache.gcra_acquire("bucket", limit, &clock, fallback).await,
+                cache
+                    .gcra_acquire(
+                        &crate::GcraReady::for_tests(),
+                        "bucket",
+                        limit,
+                        &clock,
+                        fallback
+                    )
+                    .await,
                 Err(crate::GcraError::CommandFailed),
                 "{fallback:?}"
             );
@@ -2461,7 +2810,13 @@ mod tests {
         redis.set_fail_operations(true);
         assert_eq!(
             cache
-                .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Local)
+                .gcra_acquire(
+                    &crate::GcraReady::for_tests(),
+                    "bucket",
+                    limit,
+                    &clock,
+                    crate::GcraFallback::Local
+                )
                 .await
                 .unwrap()
                 .decision(),
@@ -2479,16 +2834,28 @@ mod tests {
         let clock = manual_clock(GCRA_T0);
         redis.set_fail_operations(true);
         let first = cache
-            .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Local)
+            .gcra_acquire(
+                &crate::GcraReady::for_tests(),
+                "bucket",
+                limit,
+                &clock,
+                crate::GcraFallback::Local,
+            )
             .await
             .unwrap();
         assert!(first.is_allowed());
         assert_eq!(first.source(), crate::GcraSource::LocalFallback);
         // Recovery: Redis answers, for the bucket and for byte calls on the same name.
         redis.set_fail_operations(false);
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
         let shared = cache
-            .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Local)
+            .gcra_acquire(
+                &crate::GcraReady::for_tests(),
+                "bucket",
+                limit,
+                &clock,
+                crate::GcraFallback::Local,
+            )
             .await
             .unwrap();
         assert_eq!(shared.source(), crate::GcraSource::Backend);
@@ -2499,7 +2866,13 @@ mod tests {
         // Second outage: the local bucket is still spent.
         redis.set_fail_operations(true);
         let second = cache
-            .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Local)
+            .gcra_acquire(
+                &crate::GcraReady::for_tests(),
+                "bucket",
+                limit,
+                &clock,
+                crate::GcraFallback::Local,
+            )
             .await
             .unwrap();
         assert_eq!(second.source(), crate::GcraSource::LocalFallback);
@@ -2526,14 +2899,26 @@ mod tests {
         let clock = manual_clock(GCRA_T0);
         assert!(
             cache
-                .gcra_acquire("a", limit, &clock, crate::GcraFallback::Local)
+                .gcra_acquire(
+                    &crate::GcraReady::for_tests(),
+                    "a",
+                    limit,
+                    &clock,
+                    crate::GcraFallback::Local
+                )
                 .await
                 .unwrap()
                 .is_allowed()
         );
         assert_eq!(
             cache
-                .gcra_acquire("b", limit, &clock, crate::GcraFallback::Local)
+                .gcra_acquire(
+                    &crate::GcraReady::for_tests(),
+                    "b",
+                    limit,
+                    &clock,
+                    crate::GcraFallback::Local
+                )
                 .await
                 .unwrap()
                 .decision(),
@@ -2555,13 +2940,25 @@ mod tests {
         let clock = manual_clock(GCRA_T0);
         assert!(
             cache
-                .gcra_acquire(&"k".repeat(512), limit, &clock, crate::GcraFallback::Refuse)
+                .gcra_acquire(
+                    &crate::GcraReady::for_tests(),
+                    &"k".repeat(512),
+                    limit,
+                    &clock,
+                    crate::GcraFallback::Refuse
+                )
                 .await
                 .is_ok()
         );
         assert_eq!(
             cache
-                .gcra_acquire(&"k".repeat(513), limit, &clock, crate::GcraFallback::Refuse)
+                .gcra_acquire(
+                    &crate::GcraReady::for_tests(),
+                    &"k".repeat(513),
+                    limit,
+                    &clock,
+                    crate::GcraFallback::Refuse
+                )
                 .await,
             Err(crate::GcraError::InvalidKey { len: 513, max: 512 })
         );
@@ -2628,19 +3025,19 @@ mod tests {
     /// evicting or unreadable one with the setting it found.
     #[test]
     fn require_no_eviction_accepts_only_a_redis_that_does_not_evict() {
-        use crate::GcraEvictionPolicy::RequireNoEviction;
+        use crate::RedisEvictionPolicy::RequireNoEviction;
         for (maxmemory, policy) in [
             ("0", "noeviction"),
             ("67108864", "noeviction"),
             ("0", "allkeys-lru"),
             ("0", "volatile-ttl"),
         ] {
-            assert!(
-                super::check_gcra_eviction(
+            assert_eq!(
+                super::check_redis_eviction(
                     &info_memory(Some(maxmemory), Some(policy)),
                     RequireNoEviction
-                )
-                .is_ok(),
+                ),
+                Ok(()),
                 "{maxmemory} {policy}"
             );
         }
@@ -2654,30 +3051,27 @@ mod tests {
             "volatile-ttl",
         ] {
             assert_eq!(
-                super::check_gcra_eviction(
+                super::check_redis_eviction(
                     &info_memory(Some("1"), Some(policy)),
                     RequireNoEviction
-                )
-                .unwrap_err()
-                .to_string(),
-                crate::CacheError::RedisEvictionUnsafe {
+                ),
+                Err(crate::GcraStartupError::RedisEvictionUnsafe {
                     maxmemory: 1,
                     policy: policy.to_string()
-                }
-                .to_string(),
+                })
             );
         }
-        let refused = super::check_gcra_eviction(
+        let message = super::check_redis_eviction(
             &info_memory(Some("67108864"), Some("allkeys-lru")),
             RequireNoEviction,
         )
-        .unwrap_err();
-        let message = refused.to_string();
+        .unwrap_err()
+        .to_string();
         for needle in [
             "maxmemory 67108864",
             "maxmemory-policy allkeys-lru",
             "noeviction",
-            "AcceptEvictionRisk",
+            "redis_eviction = \"accept_eviction_risk\"",
         ] {
             assert!(message.contains(needle), "{needle}: {message}");
         }
@@ -2690,25 +3084,33 @@ mod tests {
             (info_memory(Some("0"), Some("")), "maxmemory_policy"),
             (String::new(), "maxmemory"),
         ] {
-            assert!(
-                matches!(
-                    super::check_gcra_eviction(&info, RequireNoEviction),
-                    Err(crate::CacheError::RedisEvictionUnknown { field }) if field == missing
-                ),
+            let refused = super::check_redis_eviction(&info, RequireNoEviction);
+            assert_eq!(
+                refused,
+                Err(crate::GcraStartupError::RedisEvictionUnknown { field: missing }),
                 "{info:?}"
+            );
+            assert!(
+                refused
+                    .unwrap_err()
+                    .to_string()
+                    .contains("redis_eviction = \"accept_eviction_risk\""),
             );
         }
     }
 
-    /// `AcceptEvictionRisk` always constructs; it warns once with the observed setting when Redis
+    /// `AcceptEvictionRisk` always starts; it warns once with the observed setting when Redis
     /// may evict or the setting cannot be read, and stays quiet when Redis does not evict.
     #[test]
-    fn accept_eviction_risk_constructs_and_warns_with_the_observed_setting() {
-        use crate::GcraEvictionPolicy::AcceptEvictionRisk;
+    fn accept_eviction_risk_starts_and_warns_with_the_observed_setting() {
+        use crate::RedisEvictionPolicy::AcceptEvictionRisk;
         let warnings = |info: String| {
             let logs = aster_forge_test::logs::CapturedLogs::default();
             logs.capture(|| {
-                assert!(super::check_gcra_eviction(&info, AcceptEvictionRisk).is_ok());
+                assert_eq!(
+                    super::check_redis_eviction(&info, AcceptEvictionRisk),
+                    Ok(())
+                );
             });
             logs.text()
                 .lines()
@@ -2733,52 +3135,85 @@ mod tests {
         );
     }
 
-    /// Review regression (remote round 1): an `INFO memory` that fails (an ACL allowing only
-    /// `INFO server`) fails `RequireNoEviction` with Redis's error, while `AcceptEvictionRisk`
-    /// warns once and constructs.
-    #[test]
-    fn an_unreadable_info_memory_fails_only_require_no_eviction() {
-        let denied = || {
-            Err(redis::RedisError::from((
-                redis::ErrorKind::Server(redis::ServerErrorKind::NoPerm),
-                "NOPERM",
-                "User cache has no permissions to run the 'info' command".to_string(),
-            )))
+    /// The whole startup check on the backend: version first, then eviction; every failure of
+    /// an `INFO` is classified (refused vs unavailable vs timed out), and only
+    /// `AcceptEvictionRisk` tolerates an unreadable `INFO memory`, with one warning.
+    #[tokio::test]
+    async fn gcra_startup_checks_classify_every_failure() {
+        use crate::GcraStartupError as E;
+        use crate::RedisEvictionPolicy::{AcceptEvictionRisk, RequireNoEviction};
+        let check = async |scripts: &[(&'static str, FakeInfo)], eviction| {
+            let (cache, redis) = cache_with_fake_redis(60);
+            for (section, reply) in scripts {
+                redis.script_info(section, reply.clone());
+            }
+            let logs = aster_forge_test::logs::CapturedLogs::default();
+            let result = logs
+                .capture_future(cache.check_gcra_support(eviction))
+                .await;
+            let warnings = logs
+                .text()
+                .lines()
+                .filter(|line| line.contains("WARN"))
+                .count();
+            (result, warnings)
         };
-        assert!(matches!(
-            super::apply_gcra_eviction(denied(), crate::GcraEvictionPolicy::RequireNoEviction),
-            Err(crate::CacheError::RedisStartupCheckRefused { command: "INFO memory", error })
-                if error.contains("no permissions")
-        ));
-        // An outage while reading INFO memory stays a connection error.
-        assert!(matches!(
-            super::apply_gcra_eviction(
-                Err(redis::RedisError::from(std::io::Error::from(
-                    std::io::ErrorKind::ConnectionReset
-                ))),
-                crate::GcraEvictionPolicy::RequireNoEviction
-            ),
-            Err(crate::CacheError::RedisConnection(_))
-        ));
-        let logs = aster_forge_test::logs::CapturedLogs::default();
-        logs.capture(|| {
-            assert!(
-                super::apply_gcra_eviction(denied(), crate::GcraEvictionPolicy::AcceptEvictionRisk)
-                    .is_ok()
+        for eviction in [RequireNoEviction, AcceptEvictionRisk] {
+            assert_eq!(check(&[], eviction).await, (Ok(()), 0));
+            let old = [(
+                "server",
+                FakeInfo::Reply("redis_version:4.0.14\r\n".to_string()),
+            )];
+            assert_eq!(
+                check(&old, eviction).await.0,
+                Err(E::RedisVersionUnsupported {
+                    found: "4.0.14".to_string(),
+                    required: "5.0"
+                })
             );
-        });
-        let text = logs.text();
-        let warnings: Vec<_> = text.lines().filter(|line| line.contains("WARN")).collect();
-        assert_eq!(warnings.len(), 1, "{text}");
-        assert!(warnings[0].contains("INFO memory"), "{text}");
-        // A readable reply goes through the field check under both choices.
+            let Err(E::RedisCheckRefused {
+                command: "INFO server",
+                error,
+            }) = check(&[("server", FakeInfo::Denied)], eviction).await.0
+            else {
+                panic!("a refused INFO server refuses to start");
+            };
+            assert!(error.contains("no permissions"), "{error}");
+            assert!(matches!(
+                check(&[("server", FakeInfo::Dropped)], eviction).await.0,
+                Err(E::RedisUnavailable {
+                    command: "INFO server",
+                    ..
+                })
+            ));
+            assert!(matches!(
+                check(&[("server", FakeInfo::Hangs)], eviction).await.0,
+                Err(E::RedisUnavailable { command: "INFO server", ref error }) if error.contains("timed out")
+            ));
+        }
+        let evicting = [(
+            "memory",
+            FakeInfo::Reply(info_memory(Some("1"), Some("allkeys-lru"))),
+        )];
         assert!(matches!(
-            super::apply_gcra_eviction(
-                Ok(info_memory(Some("1"), Some("allkeys-lru"))),
-                crate::GcraEvictionPolicy::RequireNoEviction
-            ),
-            Err(crate::CacheError::RedisEvictionUnsafe { .. })
+            check(&evicting, RequireNoEviction).await.0,
+            Err(E::RedisEvictionUnsafe { .. })
         ));
+        assert_eq!(check(&evicting, AcceptEvictionRisk).await, (Ok(()), 1));
+        for failure in [FakeInfo::Denied, FakeInfo::Dropped, FakeInfo::Hangs] {
+            let scripts = [("memory", failure)];
+            assert!(matches!(
+                check(&scripts, RequireNoEviction).await.0,
+                Err(E::RedisCheckRefused {
+                    command: "INFO memory",
+                    ..
+                } | E::RedisUnavailable {
+                    command: "INFO memory",
+                    ..
+                })
+            ));
+            assert_eq!(check(&scripts, AcceptEvictionRisk).await, (Ok(()), 1));
+        }
     }
 
     /// Both sides of the Redis 5.0 boundary, read from `INFO server`.
@@ -2788,17 +3223,19 @@ mod tests {
             format!("# Server\r\nredis_version:{version}\r\nredis_mode:standalone\r\n")
         };
         for supported in ["5.0.0", "5.0.14", "6.2.6", "7.2.4", "10.0.0"] {
-            assert!(
-                super::check_redis_version(&info(supported)).is_ok(),
+            assert_eq!(
+                super::check_redis_version(&info(supported)),
+                Ok(()),
                 "{supported}"
             );
         }
         for old in ["4.0.14", "4.9.9", "3.2.0"] {
-            assert!(
-                matches!(
-                    super::check_redis_version(&info(old)),
-                    Err(crate::CacheError::RedisVersionUnsupported { ref found, required: "5.0" }) if found == old
-                ),
+            assert_eq!(
+                super::check_redis_version(&info(old)),
+                Err(crate::GcraStartupError::RedisVersionUnsupported {
+                    found: old.to_string(),
+                    required: "5.0"
+                }),
                 "{old}"
             );
         }
@@ -2808,16 +3245,16 @@ mod tests {
             info("seven"),
             info("7"),
         ] {
-            assert!(matches!(
+            assert_eq!(
                 super::check_redis_version(&unknown),
-                Err(crate::CacheError::RedisVersionUnknown { required: "5.0" })
-            ));
+                Err(crate::GcraStartupError::RedisVersionUnknown { required: "5.0" })
+            );
         }
         let message = super::check_redis_version(&info("4.0.14"))
             .unwrap_err()
             .to_string();
         assert!(
-            message.contains("requires Redis 5.0") && message.contains("4.0.14"),
+            message.contains("require Redis 5.0") && message.contains("4.0.14"),
             "{message}"
         );
     }

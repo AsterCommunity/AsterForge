@@ -246,12 +246,18 @@ impl GcraClock for ManualClock {
 /// Counts events per kind.
 #[derive(Default)]
 pub(crate) struct CountingRecorder {
+    /// The GCRA events, in order.
     pub(crate) events: std::sync::Mutex<Vec<crate::GcraEvent>>,
+    /// Every other cache event, in order.
+    pub(crate) others: std::sync::Mutex<Vec<crate::CacheEvent>>,
 }
 
 impl crate::CacheMetricsRecorder for CountingRecorder {
-    fn record_gcra(&self, event: crate::GcraEvent) {
-        self.events.lock().unwrap().push(event);
+    fn record(&self, event: crate::CacheEvent) {
+        match event {
+            crate::CacheEvent::Gcra(event) => self.events.lock().unwrap().push(event),
+            other => self.others.lock().unwrap().push(other),
+        }
     }
 }
 

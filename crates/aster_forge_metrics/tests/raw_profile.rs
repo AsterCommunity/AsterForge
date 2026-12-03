@@ -27,6 +27,8 @@ async fn actual_export_matches_reviewed_wire_contract_and_resource() {
     recorder.record_http_request("GET", "http", "/files/{id}", 200, 0.125);
     #[cfg(feature = "db")]
     record_db_contract(&provider);
+    #[cfg(feature = "cache")]
+    record_cache_contract(&provider);
     recorder.role_readiness(true);
     recorder.set_background_tasks_pending(3);
     recorder.set_background_tasks_oldest_age_seconds(2.5);
@@ -99,12 +101,20 @@ async fn actual_export_matches_reviewed_wire_contract_and_resource() {
                         || line.starts_with("aster.runtime.component.health.")))
                 && (cfg!(feature = "otlp") || !line.starts_with("aster.telemetry."))
                 && (cfg!(feature = "db") || !line.starts_with("db.client."))
+                && (cfg!(feature = "cache") || !line.starts_with("aster.cache."))
         })
         .fold(String::new(), |mut output, line| {
             writeln!(output, "{line}").unwrap();
             output
         });
     assert_eq!(output, expected);
+}
+
+#[cfg(feature = "cache")]
+fn record_cache_contract(provider: &MetricsProvider) {
+    use aster_forge_cache::{CacheEvent, CacheMetricsRecorder};
+    let recorder = CacheClientMetrics::new(provider).unwrap();
+    recorder.record(CacheEvent::RedisCircuitClosed);
 }
 
 #[cfg(feature = "db")]

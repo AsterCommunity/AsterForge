@@ -78,8 +78,16 @@ impl CacheBackend for NoopCache {
         None
     }
 
+    async fn check_gcra_support(
+        &self,
+        _eviction: aster_forge_cache::RedisEvictionPolicy,
+    ) -> Result<(), aster_forge_cache::GcraStartupError> {
+        Err(aster_forge_cache::GcraStartupError::Unsupported)
+    }
+
     async fn gcra_acquire(
         &self,
+        _ready: &aster_forge_cache::GcraReady,
         _key: &str,
         _limit: aster_forge_cache::GcraLimit,
         _clock: &dyn aster_forge_cache::GcraClock,

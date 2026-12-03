@@ -53,78 +53,104 @@ cutover: stop old instances before the new one migrates. (#139)
   `com.astercosm.forge.{runtime,tasks,mail,audit,config}`, defined as
   `aster_forge_db::schema::<table>::DOMAIN`. `ForgeReady` is re-exported, and
   `schema::ReverseDns` re-exported from `aster_forge_db`. (#186)
-- **Atomic GCRA acquire in `aster_forge_cache` (breaking)** —
-  `CacheBackend::gcra_acquire(key, limit, clock, fallback)` takes one attempt
-  from a GCRA bucket ("leaky bucket as a meter", the model crates.io uses for
-  publish limits): a burst of `B`, then one more every `T`, so at most
-  `B + t/T` attempts over any interval `t`, with no window-boundary
+- **Atomic GCRA limits in `aster_forge_cache` (breaking)** — a `GcraLimiter`
+  takes one attempt from a GCRA bucket ("leaky bucket as a meter", the model
+  crates.io uses for publish limits): a burst of `B`, then one more every `T`,
+  so at most `B + t/T` attempts over any interval `t`, with no window-boundary
   exception.
-  - **Decisions and errors.** It returns `GcraOutcome` (`GcraDecision::{Allowed,
-    Limited, Refused}` plus `GcraSource::{Backend, LocalFallback}`), or a
-    structured `GcraError` when there is no decision: `InvalidKey { len, max }`
-    for keys over 512 bytes, `ClockOutOfRange`, `Unsupported`, `CorruptState`,
-    `Unavailable`, `CommandFailed`.
+  - **Startup.** `GcraLimiter::new(cache, redis_eviction).await?` runs the
+    backend's checks once, only in products that use GCRA. On Redis it
+    requires Redis 5.0 or later (`INFO server`) and applies the product's
+    `RedisEvictionPolicy` to `INFO memory` (not `CONFIG GET`, often disabled
+    on managed Redis). Every failure is a structured `GcraStartupError` and
+    refuses to start: `RedisVersionUnsupported`, `RedisVersionUnknown`,
+    `RedisEvictionUnsafe { maxmemory, policy }`, `RedisEvictionUnknown
+    { field }`, `RedisCheckRefused { command, error }` (an ACL `NOPERM`),
+    `RedisUnavailable { command, error }`, or `Unsupported` for a backend that
+    cannot decide atomically. Cache construction runs none of this: it takes
+    no GCRA parameter, issues no `INFO`, and works on any Redis.
+  - **Enforced by construction.** `CacheBackend::gcra_acquire` takes a
+    `&GcraReady` proof that only `GcraLimiter::new` can build, so no caller
+    skips the checks by calling the backend. `check_gcra_support` and
+    `gcra_acquire` have no default implementation; wrappers forward both.
+  - **`redis_eviction` (fail-fast default).** A GCRA limit on Redis holds only
+    while Redis keeps buckets until they expire: an evicted bucket starts full
+    again. The default `require_no_eviction` refuses to start unless Redis has
+    `maxmemory 0` or `maxmemory-policy noeviction`, with an error naming the
+    setting found and `accept_eviction_risk`. `accept_eviction_risk`, for a
+    Redis that is also a general-purpose cache with eviction, starts anyway
+    and logs one warning with the observed setting.
+  - **Configuration.** `GcraLimitConfig { seconds_per_request, burst_size }`
+    and `RedisEvictionPolicy` are serde types in `aster_forge_cache`.
+    `GcraLimitConfig` is valid by construction: `burst × period` over 100
+    years is rejected when the configuration loads. The middleware's
+    in-process limits take the same type, so a product configures each tier
+    once.
+  - **Decisions and errors.** `acquire` returns `GcraOutcome`
+    (`GcraDecision::{Allowed, Limited, Refused}` plus
+    `GcraSource::{Backend, LocalFallback}`), or a structured `GcraError` when
+    there is no decision: `InvalidKey { len, max }` for keys over 512 bytes,
+    `ClockOutOfRange`, `Unsupported`, `CorruptState`, `Unavailable`,
+    `CommandFailed`.
   - **Own namespace.** GCRA buckets are their own namespace. On Redis they sit
     under a reserved binary prefix that no `&str` key can produce; on memory
     they sit in a separate map. No byte-API call can read, overwrite, delete or
     invalidate a bucket, and buckets refill on their own (there is no reset).
   - **Time.** Redis decides atomically in one Lua script using the server's
     `TIME`, so every instance shares one clock. The memory backend and the
-    Redis fallback read the injected `GcraClock` after taking their lock. All
+    Redis fallback read the limiter's `GcraClock` after taking their lock. All
     values stay below 2^53, and a differential test checks the script against
     the Rust arithmetic exactly.
   - **Bounded state.** Redis keys expire at an absolute deadline of
     `ceil(TAT/1000) + 1` ms (`PEXPIREAT`): never before the TAT and at most
-    2 ms after it. Memory
-    keeps at most `DEFAULT_GCRA_BUCKET_CAPACITY` (262,144) live buckets per
-    store (`with_gcra_capacity`) and never evicts a live one, since that would
-    hand out a fresh budget. A new bucket beyond the cap is
-    `Refused { reason: CapacityExhausted }`, logged and counted.
+    2 ms after it. Memory keeps at most `DEFAULT_GCRA_BUCKET_CAPACITY`
+    (262,144) live buckets per store (`with_gcra_capacity`) and never evicts a
+    live one, since that would hand out a fresh budget. A new bucket beyond the
+    cap is `Refused { reason: CapacityExhausted }`, logged and counted.
   - **Outage.** While Redis is unavailable, the caller's explicit
     `GcraFallback` applies. `Local` (recommended) decides with this instance's
     bucket, reported as `GcraSource::LocalFallback`, with a warning each time;
     the documented worst case is `N × B` across `N` instances. `Refuse` returns
     `Unavailable`. A command error never falls back.
-  - **Metrics.** Backends report `GcraEvent::{RedisUnavailable, FallbackUsed,
-    CapacityExhausted}` to a new `CacheMetricsRecorder` themselves. The
-    `aster_forge_metrics` implementation follows in its own PR.
-  - **Redis eviction.** The product chooses at construction whether an
-    evicting Redis refuses to start (`GcraEvictionPolicy::RequireNoEviction`)
-    or is accepted with a warning (`AcceptEvictionRisk`).
-  - **Redis version.** The Redis backend now refuses to construct against a
-    server older than Redis 5.0 (`CacheError::RedisVersionUnsupported`) or one
-    whose `INFO server` has no readable version (`RedisVersionUnknown`). An
-    `INFO` the server refuses (an ACL, say) fails as
-    `RedisStartupCheckRefused` with Redis's own error.
 
   Migration:
-  - `CacheBackend` implementors and wrappers add `gcra_acquire`: forward it,
-    or return `Err(GcraError::Unsupported)`. There is no default
-    implementation.
-  - `MemoryCache::new`, `RedisCache::new`, `RedisCache::from_credentials`,
-    `create_cache` and `create_cache_with_policy` take a `CacheMetrics`: pass
-    `CacheMetrics::new(recorder)`, or `CacheMetrics::disabled()` as an
-    explicit choice.
-  - Deployments on Redis older than 5.0 must upgrade, and the cache's Redis
-    user needs permission to run `INFO`.
-  - `RedisCache::new`, `RedisCache::from_credentials`, `create_cache` and
-    `create_cache_with_policy` also take a `GcraEvictionPolicy`, with no
-    default. An evicted GCRA bucket starts full again, so
-    `RequireNoEviction` reads `INFO memory` at connect and refuses to start
-    unless Redis has `maxmemory 0` or `maxmemory-policy noeviction`
-    (`CacheError::RedisEvictionUnsafe`, or `RedisEvictionUnknown` when a field
-    is missing). `AcceptEvictionRisk`, for a Redis that is also a
-    general-purpose cache with eviction, starts anyway and logs one warning
-    with the observed setting (also when `INFO memory` itself is denied, which
-    fails `RequireNoEviction` with `RedisStartupCheckRefused`). Products that share one evicting Redis between
-    the cache and security limits must choose explicitly.
-  - Startup configuration errors (`RedisVersionUnsupported`,
-    `RedisVersionUnknown`, `RedisEvictionUnsafe`, `RedisEvictionUnknown`, and
-    `RedisStartupCheckRefused` when Redis refuses `INFO`, e.g. an ACL) fail
-    construction under `CacheBackendFailurePolicy::FallbackToMemory` too;
-    only other construction errors (an unreachable Redis, for instance) still
-    fall back. `create_cache` therefore returns
-    `Result<Arc<dyn CacheBackend>>`. (#189)
+  - `CacheBackend` implementors and wrappers add `check_gcra_support` and
+    `gcra_acquire`: forward both, or return `GcraStartupError::Unsupported`
+    and `GcraError::Unsupported`. There is no default implementation.
+  - Products that use GCRA add `redis_eviction` to their `[rate_limit]`
+    configuration (or keep the default) and build one `GcraLimiter` at
+    startup. Their Redis must be 5.0 or later, its cache user must be allowed
+    to run `INFO`, and, under the default, it must not evict. Products that
+    share one evicting Redis between the cache and security limits must now
+    choose explicitly.
+  - Products replace their own rate-limit tier type with `GcraLimitConfig`;
+    the TOML shape (`seconds_per_request`, `burst_size`) is unchanged.
+  - `aster_forge_middleware` takes a `GcraLimitConfig` where it took
+    `seconds_per_request, burst_size`: `rate_limit_quota(limit)`,
+    `NormalizedStringRateLimiter::{new, with_clock}`,
+    `build_ip_rate_limit_config{,_with_rejection_response}` and the Axum
+    `IpRateLimitConfig::{new, with_clock}`. It re-exports the type and now
+    depends on `aster_forge_cache` with no backend enabled. (#189, #206)
+- **Every cache degradation is counted (breaking)** — the cache reports each
+  runtime degradation to `CacheMetricsRecorder::record(CacheEvent)` from where
+  it happens: `RedisCircuitOpened { reason: Unavailable | Timeout }` once per
+  outage, `RedisCircuitClosed` once per recovery, `RedisCommandFailed
+  { operation }` for every command error, `StartupFellBackToMemory` when
+  `FallbackToMemory` builds a memory cache, and `Gcra(GcraEvent)`. The
+  fallback circuit gains a probing state: recovery after the cooldown used to
+  find the circuit already cleared and was neither logged nor counted. Every
+  opening starts a new epoch, so a late success for a request sent before the
+  outage no longer closes the circuit early.
+  `aster_forge_metrics::CacheClientMetrics` (feature `cache`, a new same-layer
+  dependency on `aster_forge_cache`) records them under `aster.cache.*`.
+
+  Migration:
+  - Every cache constructor (`create_cache`, `create_cache_with_policy`,
+    `MemoryCache::new`, `RedisCache::new`, `RedisCache::from_credentials`)
+    takes a `CacheMetrics`: `CacheMetrics::new(Arc::new(
+    CacheClientMetrics::new(&provider)?))`, your own recorder, or
+    `CacheMetrics::disabled()` as an explicit choice. A custom recorder
+    implements `record(CacheEvent)`. (#205)
 
 - **`ReverseDns` identifiers** — `aster_forge_utils::reverse_dns::ReverseDns` is the one
   reverse-DNS identifier type (`com.astercosm.forge.audit`): at least 2 segments, each starting
