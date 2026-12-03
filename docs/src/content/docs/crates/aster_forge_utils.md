@@ -40,7 +40,7 @@ title: "aster_forge_utils"
 aster_forge_utils = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
-唯一的 feature 是 `serde`：为 `reverse_dns::ReverseDns` 提供序列化，反序列化时同样校验。退避模块默认可用，使用 `rand` 生成抖动；需要可重复测试时使用
+唯一的 feature 是 `serde`：为 `reverse_dns::ReverseDns` 和 `idempotency_key::IdempotencyKey` 提供序列化，反序列化时同样校验。退避模块默认可用，使用 `rand` 生成抖动；需要可重复测试时使用
 确定性的 `apply_jitter`。
 
 ## 模块
@@ -118,6 +118,21 @@ Spotlight/Finder 或文件监听器在删除过程中短暂写入目录的情况
 - `UNIQUE_UUID_MAX_ATTEMPTS`
 
 唯一 UUID 生成流程通过 `UniqueUuidAttempt` 把“候选冲突”和“成功结果”表达出来。产品侧决定冲突如何查询数据库。
+
+### idempotency_key
+
+`IdempotencyKey` 是调用方给一次逻辑创建的身份（#232）：store 把它存进唯一列，同一个 key 的重复创建返回已有的行而不是再写一行（邮件 outbox、任务入队，以后的审计）。格式和上限只在这里写一份，所有表存的是同一种 key。
+
+- 规则：1 到 `IdempotencyKey::MAX_BYTES`（191）字节，这是 `MySQL` `utf8mb4` 唯一索引能覆盖的最长值，三个后端都能对整个 key 建索引；只允许不含空格的可打印 ASCII（`!` 到 `~`）。ASCII 让字节上限等于 `varchar` 按字符计的上限；不含空白和控制字符，所以没有 PostgreSQL 文本存不了的 NUL，也没有会被补空格排序规则忽略的结尾空格。长度最先检查，超长输入不会被逐字节扫描。
+- 只能经校验构造：`IdempotencyKey::parse(&str)`（输入先借用校验，通过后才复制，非法输入不分配），失败返回 `IdempotencyKeyError`（`Empty`、`TooLong { max_bytes }`、`InvalidCharacter`），从不包含输入本身。key 是运行时的值，没有 `const` 构造。
+- 表按字节比较 key：用 `aster_forge_db_migration::ddl::binary_key` 建列（MySQL 上是 `utf8mb4_0900_bin`、`NO PAD`），不能放在大小写或重音不敏感的排序规则下，否则两个不同的 key 会被当成同一个。
+- `as_str()`、`into_string()`、`Display`。
+
+```rust
+use aster_forge_utils::idempotency_key::IdempotencyKey;
+
+let key = IdempotencyKey::parse(request_id)?;
+```
 
 ### http_range
 

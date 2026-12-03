@@ -73,7 +73,7 @@ pub use component::{
 pub use consumer::{
     TaskConsumer, TaskConsumerConfig, TaskConsumerReport, TaskRuntimeStatus, run_task_consumer,
 };
-pub use dedupe::{TASK_DEDUPE_KEY_MAX_LEN, TaskDedupeKey, scheduled_task_dedupe_key};
+pub use dedupe::scheduled_task_dedupe_key;
 pub use dispatch::{
     ClaimableTaskRecord, ClaimedTask, DispatchStats, TaskClaimCandidate, TaskClaimRequest,
     TaskClaimStore, TaskDispatchOutcome, TaskLaneConfig, available_lane_capacity,

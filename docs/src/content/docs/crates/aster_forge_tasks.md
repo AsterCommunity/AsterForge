@@ -49,7 +49,7 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 
 - `consumer`：独立的持久化队列消费、持续补位、状态与两阶段关闭（`runtime` feature）。
 - `dispatch`：原子 lane claim 契约、并发执行、dispatch stats、手动 drain。
-- `dedupe`：`TaskDedupeKey` 和 `scheduled_task_dedupe_key(...)`。
+- `dedupe`：`scheduled_task_dedupe_key(...)`，返回共享的 `aster_forge_utils::idempotency_key::IdempotencyKey`。
 - `ensure`：`ensure_active_task(...)`、`TaskLifecycleState`、`LifecycleTaskRecord`、`TaskEnqueueOutcome`、`EnsuredTask`。
 - `execution`：claimed task 的完整执行生命周期。
 - `heartbeat`：lease heartbeat loop。
@@ -374,8 +374,10 @@ aster_forge_tasks::run_leased_background_tasks(
 runtime lease 能让正常情况下只有一个实例运行 scheduler，但 leader 切换、短暂 split-brain、进程重试或重复提交仍然可能让同一个计划触发点尝试创建多条任务。因此任务表应该有一个 nullable unique dedupe key：
 
 ```text
-background_tasks.dedupe_key UNIQUE NULL
+background_tasks.dedupe_key UNIQUE NULL   -- ddl::binary_key(backend, "dedupe_key", 191)
 ```
+
+key 的类型是 `aster_forge_utils::idempotency_key::IdempotencyKey`（最多 191 字节、不含空格的可打印 ASCII），列用 `aster_forge_db_migration::ddl::binary_key` 按字节比较。
 
 推荐策略：
 
@@ -390,6 +392,8 @@ let key = aster_forge_tasks::scheduled_task_dedupe_key(
     scheduled_at,
 )?;
 ```
+
+`scheduled_task_dedupe_key` 的格式是 `schedule:<namespace>:<task_name>:<RFC 3339 秒级时间>`；namespace 或任务名含空格、控制字符或非 ASCII 时返回 `IdempotencyKeyError::InvalidCharacter`，总长超过 191 字节时返回 `TooLong`。
 
 产品 repository 应该在 unique conflict 后按 `dedupe_key` 查询并返回已有 row。这样就算两个进程同时认为自己可以 enqueue，同一个逻辑触发点也只会落一条任务记录。
 
