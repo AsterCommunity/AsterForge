@@ -1335,6 +1335,23 @@ cutover: stop old instances before the new one migrates. (#139)
   take and set racing an increment end in one of the two sequential orders. Each value is built
   under the key lock, so a write that waited for it keeps its full TTL, and the stored bytes are
   shared, so moka's clone of the value on each write and read no longer copies the payload.
+- **A mail outbox create can no longer report a queued mail as failed (#211; timestamp
+  precision changes)** — `MailOutboxStore::create` and `create_in` used `ActiveModel::insert`,
+  which on backends without `RETURNING` (MySQL, and SQLite unless sea-orm's
+  `sqlite-use-returning-for-3_35` was unified in) inserts and then reads the row back. When the
+  insert had committed and the read-back failed (lock timeout, dropped connection), the caller got
+  a retryable `Database(..)`, and a retry queued the same mail again, so it was sent twice. The
+  create is now one `INSERT`; the returned `MailOutboxEntry` is built from the request and the id
+  the insert reported, and nothing after the insert can fail. `next_attempt_at` and `now` are now
+  truncated to microseconds before they are written, and so is every clock reading
+  `dispatch_due` writes, so all three backends store and return the same value and the claimed
+  row `deliver` receives equals a fresh read (SQLite used to keep nanoseconds; MySQL rounds and
+  PostgreSQL's driver truncates toward 2000-01-01). A lost response to the insert itself still
+  leaves the outcome unknown (#232 makes creates idempotent). Migration: none at call sites; code
+  that compared a returned entry or delivered row with a sub-microsecond input now sees the
+  truncated value. A test pauses the create after its insert while readers are locked out, on
+  SQLite, PostgreSQL and MySQL, and checks returned and claimed rows against a fresh read.
+
 - **Mail outbox completion is fenced on the claim, and dispatch delivers the claimed row
   (breaking, #204)** — `MailOutboxStore::dispatch_due` claimed a listed row by `id` and then
   delivered the listed snapshot, so a row retried by another dispatcher in between was delivered
