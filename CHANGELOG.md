@@ -557,6 +557,45 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **TLS backends: rustls by default, native-tls only by explicit choice, and both compiled in
+  means you must choose (breaking, #166)** — measured on the locked versions: with both backends
+  compiled in, sqlx 0.9.1 silently uses native-tls, redis 1.8.3 silently uses rustls, and reqwest
+  0.13.5 defaults to native-tls unless a client picks one.
+  - `aster_forge_db` (`rustls` + `native-tls`), `aster_forge_events` and `aster_forge_cache`
+    (`redis` + `redis-native-tls`) reject both together with a `compile_error!` naming both
+    features and `cargo tree -e features -i <crate>`. sqlx and redis-rs cannot choose per
+    connection, so there is nothing to fall back to. Migration: enable exactly one; the error
+    names the edge to remove.
+  - `aster_forge_http` keeps both as a legal build, because reqwest chooses per client. With both
+    compiled in, `HttpClientBuilder::build()` / `build_blocking()` without `.tls_backend(..)` now
+    fail with `HttpClientBuildError::TlsBackendNotChosen` instead of silently using native-tls.
+    Both return `Result<_, HttpClientBuildError>` (was `reqwest::Error`); the reqwest failure is
+    `HttpClientBuildError::Transport`, with the reqwest error as its source. `TlsBackend` and
+    `tls_backend()` always exist (no variants without a TLS feature). New: `HttpClientBuilder`
+    is `Clone`; `resolved_tls_backend()`; `settings()` → `HttpClientSettings` /
+    `HttpProxySetting`. Migration: map the new error type; products that compile both backends
+    call `.tls_backend(..)` on every builder.
+  - `aster_forge_metrics`: `OtlpMetricsConfig` gains `outbound_http:
+    Option<aster_forge_http::HttpClientBuilder>`, the product's TLS backend, proxy, roots and
+    user agent. The exporter overrides only `timeout` and `connect_timeout` (both set to
+    `OtlpMetricsConfig::timeout`). `None` keeps the previous behaviour (direct connection, the only
+    compiled backend), and with both backends compiled it fails with the new
+    `MetricError::TlsBackendNotChosen` at exporter construction. `ObservabilityConfigSource` gains a
+    provided `otlp_outbound_http()` (default `None`). Migration: add `outbound_http: None` to
+    `OtlpMetricsConfig` literals, or pass the product's builder.
+  - `aster_forge_external_auth`: with both backends compiled in, a provider without
+    `outbound_http_client` fails to build its fallback client with `ExternalAuthError::Config`
+    naming both backends and the fix (inject a client with a chosen backend).
+  - CI: each guarded or forwarding crate declares `exclusive-features`, so the generic
+    all-compatible-features Clippy enables one backend; new `tls-both-rejected`
+    (`expect = "compile-error"`), `tls-native`, `tls-none` and `tls-both` sets cover the rest.
+    `rust-full.yml` runs Clippy and the all-features tests per crate with
+    `crate-test-plan.py --compatible-features`, and `cargo hack --each-feature` skips its implicit
+    `--all-features` run. `scripts/check-native-tls.py` now checks each crate separately: default
+    features reach no native TLS, and each `*native-tls*` feature alone reaches no rustls.
+  - Mail is the last crate left: its rule (choose per transport, like http) lands with the mail
+    table move and #163.
+
 - **`aster_forge_file_classification`'s `sea-orm` feature no longer selects a database TLS
   backend (breaking)** — `sea-orm = ["dep:sea-orm"]` now only enables the `FileCategory`
   `ActiveEnum` derive; it no longer turns on `sea-orm/runtime-tokio-rustls`. `sea-orm-core` and
@@ -905,6 +944,13 @@ cutover: stop old instances before the new one migrates. (#139)
   at runtime.
 
 ### Fixed
+
+- **`redis-native-tls` no longer also selects rustls (#166)** — in `aster_forge_events`,
+  `aster_forge_cache` and `aster_forge_test`, `redis-native-tls` forwarded `redis/tokio-native-tls-comp`
+  next to a crate feature named `redis`, so Cargo enabled that rustls feature too and redis-rs used
+  rustls. `aster_forge_config`'s `sea-orm-native-tls` did the same with its `sea-orm` feature, which
+  compiled both sqlx stacks. The forwards now use `dep?/feature`, so these features select native
+  TLS only.
 
 - **Email policy domains match Unicode domains** —
   `normalized_email_and_domain` returns the domain in its ASCII (punycode)

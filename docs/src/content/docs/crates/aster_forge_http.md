@@ -59,13 +59,27 @@ rustls::crypto::ring::default_provider()
     .map_err(|_| ProductError::conflicting_crypto_provider())?;
 ```
 
-Forge 不自动安装全局 provider。多个 TLS/provider feature 可以因 Cargo 合并同时存在；产品需要固定 TLS 实现时使用
-`HttpClient::builder().tls_backend(TlsBackend::Rustls)` 或 `TlsBackend::Native`，async/blocking 一致。
-未显式选择时沿用 reqwest 对已编译后端的默认选择；provider 冲突由产品入口处理。
-未编译 TLS 时不暴露证书及 TLS selector API；关闭 TLS feature 不等于关闭证书验证，HTTPS 需要显式选择一个受验证的后端。
+Forge 不自动安装全局 provider；provider 冲突由产品入口处理。
 
-外部认证默认保持 rustls/AWS-LC；切换时关闭其默认 feature 后显式选择 provider 和 TLS feature。
-metrics 默认的 `rustls-aws-lc-rs` 只在启用 OTLP 时转发，不单独引入 HTTP；Mailpit 的本地 HTTP fixture 只请求 JSON。
+**TLS 规则（#166）：rustls 是默认；native-tls 只能由产品显式选择；两个后端同时编译进来时必须显式选择。**
+
+- 只编译一个后端时，builder 不选也会用它（`resolved_tls_backend()` 返回该后端）。
+- rustls 和 native-tls 可以因 Cargo 合并同时编译进来，这是合法状态：reqwest 能按 client 选择后端。此时
+  `build()` / `build_blocking()` 必须先调用 `HttpClient::builder().tls_backend(TlsBackend::Rustls)` 或
+  `TlsBackend::Native`，否则在构造时（也就是产品启动时）返回 `HttpClientBuildError::TlsBackendNotChosen`，
+  错误信息写明两个后端和要调用的方法。Forge 不会退回 reqwest 自己的默认（两者都在时 reqwest 默认选 native-tls）。
+- 这是 http 与 `aster_forge_db`、`aster_forge_events`、`aster_forge_cache` 的区别：sqlx 和 redis-rs 没有按连接选择后端的能力，
+  两者都编译时会静默选一个（sqlx 选 native-tls，redis-rs 选 rustls），所以那三个 crate 直接 `compile_error!`；
+  http 能按 client 选择，所以只要求显式选择。
+- `build()` / `build_blocking()` 的错误类型是 `HttpClientBuildError { TlsBackendNotChosen, Transport(reqwest::Error) }`。
+- `TlsBackend` 与 `tls_backend()` 总是存在；未编译任何 TLS feature 时 `TlsBackend` 没有 variant。证书 API 仍只在编译了 TLS 时存在；
+  关闭 TLS feature 不等于关闭证书验证，HTTPS 需要选择一个受验证的后端。
+- 接收产品 builder 的组件可以用 `settings()`（`HttpClientSettings`：显式 TLS 后端、超时、proxy 选择）说明并测试自己改了什么。
+
+外部认证默认保持 rustls/AWS-LC；切换时关闭其默认 feature 后显式选择 provider 和 TLS feature。两个后端都编译时，
+产品通过 `ExternalAuthProviderConfig::outbound_http_client` 传入已选后端的 client，否则 provider 构建返回配置错误。
+metrics 默认的 `rustls-aws-lc-rs` 只在启用 OTLP 时转发，不单独引入 HTTP；OTLP exporter 通过
+`OtlpMetricsConfig::outbound_http` 接收产品的 `HttpClientBuilder`。Mailpit 的本地 HTTP fixture 只请求 JSON。
 
 ## 读取有界响应体
 

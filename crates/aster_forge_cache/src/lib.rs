@@ -16,6 +16,15 @@
     )
 )]
 
+// redis-rs silently prefers rustls when both TLS integrations are compiled in, so "both" would
+// leave the backend to whichever dependency edge enabled the second one (#166).
+#[cfg(all(feature = "redis", feature = "redis-native-tls"))]
+compile_error!(
+    "aster_forge_cache: features `redis` (rustls) and `redis-native-tls` select the Redis TLS backend and \
+     are mutually exclusive; enable exactly one, and find the edge that enabled the other with \
+     `cargo tree -e features -i aster_forge_cache`"
+);
+
 #[cfg(feature = "bloom")]
 pub mod bloom;
 mod gcra;

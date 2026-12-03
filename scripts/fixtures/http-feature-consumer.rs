@@ -15,6 +15,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let builder = builder.tls_backend(aster_forge_http::TlsBackend::Rustls);
     #[cfg(all(feature = "native-tls", not(feature = "rustls-ring")))]
     let builder = builder.tls_backend(aster_forge_http::TlsBackend::Native);
+    // With both backends compiled in, every build must name one (#166); the blocking client
+    // reuses the same choice.
+    #[cfg(feature = "blocking")]
+    let blocking = builder.clone();
     let client = builder.build()?;
     let request = client
         .post("http://example.invalid/")
@@ -81,6 +85,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     #[cfg(feature = "blocking")]
-    let _client = HttpClient::builder().no_proxy().build_blocking()?;
+    let _client = blocking.build_blocking()?;
     Ok(())
 }

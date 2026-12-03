@@ -19,7 +19,6 @@ use crate::driver::{
     ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
     ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
 };
-use crate::outbound_http_user_agent;
 use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{ExternalAuthError, MapExternalAuthErr, Result};
 use aster_forge_utils::url::parse_url;
@@ -237,14 +236,11 @@ pub(super) fn oauth2_http_client(
     if let Some(client) = &provider.outbound_http_client {
         return Ok(client.clone());
     }
-    aster_forge_http::HttpClient::builder()
-        .timeout(std::time::Duration::from_secs(TOKEN_ENDPOINT_TIMEOUT_SECS))
-        .user_agent(outbound_http_user_agent(provider))
-        .build()
-        .map_external_auth_err_ctx(
-            "failed to build OAuth2 HTTP client",
-            ExternalAuthError::internal_error,
-        )
+    crate::default_outbound_http_client(
+        provider,
+        std::time::Duration::from_secs(TOKEN_ENDPOINT_TIMEOUT_SECS),
+        "failed to build OAuth2 HTTP client",
+    )
 }
 
 pub(super) fn require_url<'a>(
@@ -707,6 +703,11 @@ mod tests {
         );
     }
 
+    // The fallback client exists only with one TLS backend compiled in.
+    #[cfg(not(all(
+        any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
+        any(feature = "native-tls", feature = "native-tls-vendored")
+    )))]
     #[actix_web::test]
     async fn oauth2_http_client_uses_default_crate_user_agent_when_app_value_is_missing() {
         let user_agent = observed_user_agent(None).await;
@@ -714,6 +715,11 @@ mod tests {
         assert_eq!(user_agent.as_deref(), Some(crate::OUTBOUND_HTTP_USER_AGENT));
     }
 
+    // The fallback client exists only with one TLS backend compiled in.
+    #[cfg(not(all(
+        any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
+        any(feature = "native-tls", feature = "native-tls-vendored")
+    )))]
     #[actix_web::test]
     async fn oauth2_http_client_uses_application_user_agent() {
         let user_agent = observed_user_agent(Some("AsterYggdrasil/0.1.0-beta.1")).await;
@@ -721,6 +727,11 @@ mod tests {
         assert_eq!(user_agent.as_deref(), Some("AsterYggdrasil/0.1.0-beta.1"));
     }
 
+    // The fallback client exists only with one TLS backend compiled in.
+    #[cfg(not(all(
+        any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
+        any(feature = "native-tls", feature = "native-tls-vendored")
+    )))]
     #[actix_web::test]
     async fn oauth2_http_client_falls_back_for_blank_application_user_agent() {
         let user_agent = observed_user_agent(Some(" \t\n ")).await;
@@ -728,6 +739,10 @@ mod tests {
         assert_eq!(user_agent.as_deref(), Some(crate::OUTBOUND_HTTP_USER_AGENT));
     }
 
+    #[cfg(not(all(
+        any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
+        any(feature = "native-tls", feature = "native-tls-vendored")
+    )))]
     async fn observed_user_agent(configured_user_agent: Option<&str>) -> Option<String> {
         use actix_web::{App, HttpRequest, HttpResponse, HttpServer, web};
 
@@ -798,6 +813,11 @@ mod tests {
 
         let mut provider = provider();
         provider.userinfo_url = Some(format!("http://127.0.0.1:{}/userinfo", addr.port()));
+        provider.outbound_http_client = Some(
+            crate::providers::test_support::http_builder()
+                .build()
+                .expect("HTTP client should build"),
+        );
         let http_client = oauth2_http_client(&provider).expect("HTTP client should build");
 
         let error = fetch_userinfo(&http_client, &provider, "opaque-access-token")
@@ -897,7 +917,7 @@ mod injected_transport_tests {
             provider.token_url = Some(url);
             provider.client_secret = secret.then(|| "request-secret".into());
             provider.outbound_http_client = Some(
-                aster_forge_http::HttpClient::builder()
+                crate::providers::test_support::http_builder()
                     .no_proxy()
                     .user_agent("TokenProduct/42")
                     .build()
@@ -968,7 +988,7 @@ mod injected_transport_tests {
         let mut provider = crate::registry::tests_for_transport_config();
         provider.outbound_http_user_agent = Some("must-not-override-product".into());
         provider.outbound_http_client = Some(
-            aster_forge_http::HttpClient::builder()
+            crate::providers::test_support::http_builder()
                 .no_proxy()
                 .user_agent("Product/42")
                 .build()
@@ -985,7 +1005,7 @@ mod injected_transport_tests {
     async fn injected_transport_preserves_product_timeout() {
         let mut provider = crate::registry::tests_for_transport_config();
         provider.outbound_http_client = Some(
-            aster_forge_http::HttpClient::builder()
+            crate::providers::test_support::http_builder()
                 .no_proxy()
                 .timeout(std::time::Duration::from_millis(50))
                 .build()

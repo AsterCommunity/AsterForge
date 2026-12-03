@@ -2,7 +2,7 @@
 //! reuse across clones, deadlines, streamed bodies, and distinct failure boundaries.
 mod support;
 
-use aster_forge_http::{HttpClient, HttpObservation, HttpObserver, HttpOutcome};
+use aster_forge_http::{HttpObservation, HttpObserver, HttpOutcome};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -40,7 +40,7 @@ async fn shared_factory_preserves_signed_request_and_never_follows_redirects() {
     let response: &'static [u8] = Box::leak(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{}/leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",target.local_addr().unwrap()).into_bytes().into_boxed_slice());
     let (url, received) = server(response, Duration::ZERO).await;
     let events = Arc::new(Events::default());
-    let client = HttpClient::builder()
+    let client = support::builder()
         .user_agent("Product/42")
         .no_proxy()
         .observer(events.clone())
@@ -80,7 +80,7 @@ async fn observer_distinguishes_timeout_and_dropped_request_cancellation() {
         Duration::from_millis(100),
     )
     .await;
-    let client = HttpClient::builder()
+    let client = support::builder()
         .no_proxy()
         .timeout(Duration::from_millis(20))
         .observer(events.clone())
@@ -90,7 +90,7 @@ async fn observer_distinguishes_timeout_and_dropped_request_cancellation() {
     task.await.unwrap();
     assert_eq!(events.0.lock().unwrap()[0].outcome, HttpOutcome::Timeout);
     let (url, task) = server(b"", Duration::from_millis(100)).await;
-    let client = HttpClient::builder()
+    let client = support::builder()
         .no_proxy()
         .observer(events.clone())
         .build()
@@ -134,7 +134,7 @@ async fn cloned_clients_reuse_one_pool_and_observe_each_exchange_once() {
         }
     });
     let events = Arc::new(Events::default());
-    let client = HttpClient::builder()
+    let client = support::builder()
         .no_proxy()
         .user_agent("shared-default")
         .observer(events.clone())
@@ -182,7 +182,7 @@ async fn cloned_clients_reuse_one_pool_and_observe_each_exchange_once() {
 #[tokio::test]
 async fn request_builders_preserve_method_headers_encoding_and_request_deadline() {
     support::initialize_tls();
-    let client = HttpClient::builder().no_proxy().build().unwrap();
+    let client = support::builder().no_proxy().build().unwrap();
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert("x-provider-version", "one".parse().unwrap());
     let json = client
@@ -280,7 +280,7 @@ async fn streamed_multipart_is_not_clonable_and_keeps_boundary_body_and_auth() {
             .unwrap();
         String::from_utf8(bytes).unwrap()
     });
-    let client = HttpClient::builder().no_proxy().build().unwrap();
+    let client = support::builder().no_proxy().build().unwrap();
     let form = reqwest::multipart::Form::new()
         .text("key", "logical/object")
         .part(
@@ -305,7 +305,7 @@ async fn streamed_multipart_is_not_clonable_and_keeps_boundary_body_and_auth() {
 async fn preparation_connect_and_protocol_failures_have_distinct_observation_boundaries() {
     support::initialize_tls();
     let events = Arc::new(Events::default());
-    let client = HttpClient::builder()
+    let client = support::builder()
         .no_proxy()
         .observer(events.clone())
         .build()
@@ -333,7 +333,7 @@ async fn request_timeout_overrides_the_pool_deadline() {
         Duration::from_millis(100),
     )
     .await;
-    let client = HttpClient::builder()
+    let client = support::builder()
         .no_proxy()
         .timeout(Duration::from_secs(2))
         .build()
@@ -353,7 +353,7 @@ async fn request_timeout_overrides_the_pool_deadline() {
 #[tokio::test]
 async fn shared_sessions_can_extend_deadlines_without_changing_other_requests() {
     support::initialize_tls();
-    let client = HttpClient::builder()
+    let client = support::builder()
         .no_proxy()
         .timeout(Duration::from_millis(20))
         .build()

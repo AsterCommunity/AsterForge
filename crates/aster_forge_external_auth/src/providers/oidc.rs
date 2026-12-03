@@ -16,7 +16,6 @@ use openidconnect::{
 };
 use openidconnect::{EndpointMaybeSet, EndpointNotSet, EndpointSet};
 
-use crate::outbound_http_user_agent;
 use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{ExternalAuthError, MapExternalAuthErr, Result};
 
@@ -240,14 +239,11 @@ pub(super) fn oidc_http_client(provider: &ExternalAuthProviderConfig) -> Result<
             client: client.clone(),
         });
     }
-    let client = aster_forge_http::HttpClient::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .user_agent(outbound_http_user_agent(provider))
-        .build()
-        .map_external_auth_err_ctx(
-            "failed to build OIDC HTTP client",
-            ExternalAuthError::internal_error,
-        )?;
+    let client = crate::default_outbound_http_client(
+        provider,
+        std::time::Duration::from_secs(15),
+        "failed to build OIDC HTTP client",
+    )?;
     Ok(OidcHttpClient { client })
 }
 
@@ -397,7 +393,7 @@ mod injected_transport_tests {
         });
         let mut provider = crate::registry::tests_for_transport_config();
         provider.outbound_http_client = Some(
-            aster_forge_http::HttpClient::builder()
+            crate::providers::test_support::http_builder()
                 .no_proxy()
                 .user_agent("OidcProduct/42")
                 .build()
@@ -431,7 +427,7 @@ mod injected_transport_tests {
         let mut provider = crate::registry::tests_for_transport_config();
         provider.outbound_http_user_agent = Some("must-not-override-product".into());
         provider.outbound_http_client = Some(
-            aster_forge_http::HttpClient::builder()
+            crate::providers::test_support::http_builder()
                 .no_proxy()
                 .user_agent("Product/42")
                 .build()
@@ -448,7 +444,7 @@ mod injected_transport_tests {
     async fn injected_transport_preserves_product_timeout() {
         let mut provider = crate::registry::tests_for_transport_config();
         provider.outbound_http_client = Some(
-            aster_forge_http::HttpClient::builder()
+            crate::providers::test_support::http_builder()
                 .no_proxy()
                 .timeout(std::time::Duration::from_millis(50))
                 .build()

@@ -22,6 +22,29 @@ name = "feature-consumers"
 script = "scripts/test-http-crypto-features.py"
 toolchain = "msrv"
 
+# TLS backend selection (#166): both may be compiled in, and then each client must choose one;
+# each backend alone resolves without a choice.
+[[package.metadata.aster-forge.test]]
+name = "tls-both"
+no-default-features = true
+features = ["rustls-aws-lc-rs", "native-tls", "blocking"]
+tests = ["lib", "client", "policy"]
+checks = ["test", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "tls-rustls"
+no-default-features = true
+features = ["rustls-aws-lc-rs", "blocking"]
+tests = ["lib"]
+checks = ["test"]
+
+[[package.metadata.aster-forge.test]]
+name = "tls-native"
+no-default-features = true
+features = ["native-tls", "blocking"]
+tests = ["lib"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
 # rustls (AWS-LC) backend; `rustls-ring` and the native-tls features are alternatives.
 features = ["rustls-aws-lc-rs", "blocking", "charset", "form", "http2", "json", "multipart", "query", "stream", "system-proxy"]

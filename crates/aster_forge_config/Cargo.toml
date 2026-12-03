@@ -15,6 +15,8 @@ publish = true
 [package.metadata.aster-forge]
 layer = "L1"
 same-layer-deps = ["aster_forge_config_macros", "aster_forge_events"]
+# Forwarded TLS backends exclude each other (#166); the generic all-features run keeps the first.
+exclusive-features = [["redis-pubsub", "redis-pubsub-native-tls"], ["sea-orm", "sea-orm-native-tls"]]
 
 # CI test sets (RFC 0002). Redis config synchronization runs against a Redis container.
 [[package.metadata.aster-forge.test]]
@@ -32,6 +34,12 @@ tests = ["lib"]
 test-args = ["generated_secrets"]
 checks = ["test"]
 
+# The native-tls forwards build together with the other optional features (#166).
+[[package.metadata.aster-forge.test]]
+name = "tls-native"
+features = ["openapi", "generated-secrets", "redis-pubsub-native-tls", "sea-orm-native-tls"]
+checks = ["clippy"]
+
 [package.metadata.docs.rs]
 # rustls variants; the `*-native-tls` features are alternative backends.
 features = ["generated-secrets", "openapi", "redis-pubsub", "sea-orm"]
@@ -46,7 +54,7 @@ redis-pubsub = ["redis-pubsub-core", "redis/tokio-rustls-comp", "aster_forge_eve
 redis-pubsub-native-tls = ["redis-pubsub-core", "redis/tokio-native-tls-comp", "aster_forge_events/redis-native-tls"]
 sea-orm-core = ["dep:sea-orm"]
 sea-orm = ["sea-orm-core", "sea-orm/runtime-tokio-rustls"]
-sea-orm-native-tls = ["sea-orm-core", "sea-orm/runtime-tokio-native-tls"]
+sea-orm-native-tls = ["sea-orm-core", "sea-orm?/runtime-tokio-native-tls"]
 
 [dependencies]
 async-trait.workspace = true

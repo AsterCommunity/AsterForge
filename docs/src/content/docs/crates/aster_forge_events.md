@@ -8,9 +8,14 @@ title: "aster_forge_events"
 
 ## Cargo feature
 
-默认不启用 transport。
+默认不启用 transport，也不编译 TLS。
 
-- `redis`：启用 `RedisEventBus`。
+- `redis`：启用 `RedisEventBus`，Redis TLS 使用 rustls。
+- `redis-native-tls`：启用 `RedisEventBus`，Redis TLS 使用平台 native TLS。
+
+**TLS 规则（#166）：rustls 是默认；native-tls 只能由产品显式选择；两个后端同时编译进来时必须显式选择。** redis-rs 无法按连接选择后端，两者都编译时会静默使用 rustls，所以同时开启 `redis` 和 `redis-native-tls`
+是编译错误，错误信息给出用 `cargo tree -e features -i aster_forge_events` 找到另一条依赖边的方法。在本次修复（#166）之前，
+`redis-native-tls` 会经 Cargo 的同名 feature 规则连带开启 `redis`，实际使用的一直是 rustls；现在只开启 native-tls。
 
 ```toml
 aster_forge_events = { git = "https://github.com/AsterCommunity/AsterForge", features = ["redis"] }

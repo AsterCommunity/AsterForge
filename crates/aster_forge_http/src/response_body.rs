@@ -126,7 +126,7 @@ mod tests {
             }
         });
         crate::test_support::initialize_tls();
-        let response = crate::HttpClient::builder()
+        let response = crate::test_support::builder()
             .no_proxy()
             .build()
             .unwrap()
