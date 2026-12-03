@@ -394,6 +394,52 @@ mod tests {
         assert_eq!(cache.increment("key", 1, Some(60)).await, Some(11));
     }
 
+    /// A write that waits on the per-key compute lock longer than its TTL is still live once
+    /// written: its expiry is taken under the lock, not when the call started waiting.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ttl_starts_after_the_key_lock_is_taken() {
+        let cache = Arc::new(MemoryCache::new(60, crate::CacheMetrics::disabled()));
+        for (key, conditional) in [("set", false), ("if-absent", true)] {
+            let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+            let holder = tokio::spawn({
+                let cache = Arc::clone(&cache);
+                async move {
+                    cache
+                        .cache
+                        .entry(key.to_string())
+                        .and_compute_with(|_| async move {
+                            locked_tx.send(()).unwrap();
+                            release_rx.await.unwrap();
+                            moka::ops::compute::Op::Nop
+                        })
+                        .await;
+                }
+            });
+            locked_rx.await.unwrap();
+            let writer = tokio::spawn({
+                let cache = Arc::clone(&cache);
+                async move {
+                    if conditional {
+                        assert!(
+                            cache
+                                .set_bytes_if_absent(key, b"value".to_vec(), Some(1))
+                                .await
+                        );
+                    } else {
+                        cache.set_bytes(key, b"value".to_vec(), Some(1)).await;
+                    }
+                }
+            });
+            // Longer than the 1-second TTL, while the writer waits on the held key lock.
+            tokio::time::sleep(Duration::from_millis(1_300)).await;
+            release_tx.send(()).unwrap();
+            holder.await.unwrap();
+            writer.await.unwrap();
+            assert_eq!(cache.get_bytes(key).await, Some(b"value".to_vec()), "{key}");
+        }
+    }
+
     use super::{CacheBackend, MemoryCache, entry_weight};
     use std::sync::Arc;
     use std::time::Duration;
