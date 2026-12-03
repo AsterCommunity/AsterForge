@@ -15,10 +15,9 @@ const MAIL_OUTBOX_DISPATCH_CONFIG: aster_forge_mail::MailOutboxDispatchConfig =
 
 /// Dispatches due mail outbox rows using the Forge DB-backed state machine.
 pub async fn dispatch_due_with(
-    db: &sea_orm::DatabaseConnection,
+    store: &aster_forge_mail::MailOutboxStore,
     mail_sender: &std::sync::Arc<dyn aster_forge_mail::MailSender>,
 ) -> Result<aster_forge_mail::DispatchStats> {
-    let store = aster_forge_db::MailOutboxDbStore::new(db.clone());
     store
         .dispatch_due(
             &MAIL_OUTBOX_DISPATCH_CONFIG,
@@ -45,7 +44,7 @@ pub async fn dispatch_due_with(
 
 async fn deliver_one(
     mail_sender: &std::sync::Arc<dyn aster_forge_mail::MailSender>,
-    row: &aster_forge_db::mail_outbox::Model,
+    row: &aster_forge_mail::MailOutboxEntry,
 ) -> Result<String> {
     // Replace this placeholder with product template rendering.
     let subject = format!("{} notification", row.template_code.as_str());
@@ -78,11 +77,11 @@ pub mod runtime {
     > {
         aster_forge_mail::mail_outbox_component(
             MailOutboxRuntimeResources {
-                db: state.db_handles.writer().clone(),
+                store: state.mail_outbox.clone(),
                 mail_sender: state.mail_sender.clone(),
             },
             |resources| async move {
-                super::dispatch_due_with(&resources.db, &resources.mail_sender)
+                super::dispatch_due_with(&resources.store, &resources.mail_sender)
                     .await
                     .map(|_| ())
                     .map_err(|error| error.to_string())
@@ -92,7 +91,7 @@ pub mod runtime {
 
     /// Minimal resources needed for shutdown drain.
     pub struct MailOutboxRuntimeResources {
-        db: sea_orm::DatabaseConnection,
+        store: aster_forge_mail::MailOutboxStore,
         mail_sender: std::sync::Arc<dyn aster_forge_mail::MailSender>,
     }
 }

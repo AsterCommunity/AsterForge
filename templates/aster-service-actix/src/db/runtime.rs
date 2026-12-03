@@ -22,6 +22,8 @@ pub struct PreparedDatabase {
     pub handles: aster_forge_db::DbHandles,
     /// The audit log store, over the verified writer connection.
     pub audit: aster_forge_audit::AuditLogStore,
+    /// The mail outbox store, over the verified writer connection.
+    pub mail_outbox: aster_forge_mail::MailOutboxStore,
 }
 
 /// Connects the writer, runs the migrations on it, builds the Forge stores from the verified
@@ -52,10 +54,14 @@ pub async fn prepare_database_handles(
     // TODO(RFC-0001 phase 3): build the other Forge stores here once they are `ForgeStore`s.
     let audit = <aster_forge_audit::AuditLogStore as aster_forge_db::ForgeStore>::connect(&ready)
         .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
+    let mail_outbox =
+        <aster_forge_mail::MailOutboxStore as aster_forge_db::ForgeStore>::connect(&ready)
+            .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
 
     db_handles.attach_reader().await?;
     Ok(PreparedDatabase {
         handles: db_handles,
         audit,
+        mail_outbox,
     })
 }

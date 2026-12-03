@@ -11,7 +11,7 @@ use sea_orm_migration::sea_orm::{
 ///
 /// Products take one from the crate that owns the table (`aster_forge_audit::legacy::import()`,
 /// or the constructors here for the tables this crate still holds: [`Self::runtime_leases`],
-/// [`Self::scheduled_tasks`], [`Self::mail_outbox`], [`Self::system_config`]), optionally point it
+/// [`Self::scheduled_tasks`], [`Self::system_config`]), optionally point it
 /// at another source table name with [`Self::from_table`], and call [`Self::run`] (or
 /// [`Self::discard`]) from a product migration:
 ///
@@ -231,35 +231,6 @@ impl LegacyImport {
                 super::SCHEDULED_TASK_NAME_COLUMN,
             ]],
             serial: None,
-        }
-    }
-
-    /// `mail_outbox` into `aster_forge_mail_outbox` (pending and sent mail, ids kept).
-    #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
-    #[must_use]
-    pub fn mail_outbox() -> Self {
-        Self {
-            legacy_table: super::MAIL_OUTBOX_TABLE.to_owned(),
-            target: aster_forge_db::schema::mail_outbox::TABLE,
-            columns: &[
-                super::MAIL_OUTBOX_ID_COLUMN,
-                super::MAIL_OUTBOX_TEMPLATE_CODE_COLUMN,
-                super::MAIL_OUTBOX_TO_ADDRESS_COLUMN,
-                super::MAIL_OUTBOX_TO_NAME_COLUMN,
-                super::MAIL_OUTBOX_PAYLOAD_JSON_COLUMN,
-                super::MAIL_OUTBOX_STATUS_COLUMN,
-                super::MAIL_OUTBOX_ATTEMPT_COUNT_COLUMN,
-                super::MAIL_OUTBOX_NEXT_ATTEMPT_AT_COLUMN,
-                super::MAIL_OUTBOX_PROCESSING_STARTED_AT_COLUMN,
-                super::MAIL_OUTBOX_SENT_AT_COLUMN,
-                super::MAIL_OUTBOX_LAST_ERROR_COLUMN,
-                super::MAIL_OUTBOX_CREATED_AT_COLUMN,
-                super::MAIL_OUTBOX_UPDATED_AT_COLUMN,
-            ],
-            optional_columns: &[],
-            key: &[super::MAIL_OUTBOX_ID_COLUMN],
-            unique: &[],
-            serial: Some(super::MAIL_OUTBOX_ID_COLUMN),
         }
     }
 

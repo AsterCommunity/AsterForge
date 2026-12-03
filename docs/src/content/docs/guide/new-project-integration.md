@@ -86,7 +86,7 @@ aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge", pac
 aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_db", features = ["all"] }
 aster_forge_db_migration = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_db_migration" }
 aster_forge_logging = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_logging" }
-aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_mail", features = ["persistence", "runtime-component"] }
+aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_mail", features = ["store", "runtime-component"] }
 aster_forge_metrics = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_metrics" }
 aster_forge_panic = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_panic" }
 aster_forge_runtime = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_runtime" }
@@ -118,9 +118,9 @@ Feature 边界要保持显式。默认 feature 只应该带最小可用内核，
 | `aster_forge_audit` | 无 | `store`, `migrations` | lifecycle 默认不依赖 DB；`store` 是 audit log 表的 store 和 buffered writer，`migrations` 是它的迁移集合（给跑迁移的 crate）。`audit_logs -> mail_outbox` 这类 shutdown 顺序由构造函数参数显式传入。 |
 | `aster_forge_cache` | `memory` | `redis`, `runtime-component` | Redis 后端显式启用；runtime health component 单独启用。 |
 | `aster_forge_config` | 无 | `redis-pubsub`, `sea-orm`, `openapi` | 配置 reload 通知后端和数据库转换能力分开启用。 |
-| `aster_forge_db` | 无 | `all`, `mail-outbox`, `runtime-component`, `runtime-lease`, `scheduled-task`, `system-config` | 连接、transaction、pagination 等基础能力默认可用；共享表/store 按需启用。 |
+| `aster_forge_db` | 无 | `all`, `runtime-component`, `runtime-lease`, `scheduled-task`, `system-config` | 连接、transaction、pagination 等基础能力默认可用；共享表/store 按需启用。 |
 | `aster_forge_db_migration` | 无 | 无 | Migration 并发协调、跨数据库 index/search helper、主键和 UTC/JSON column builder；产品保留 migration list 和历史兼容策略。 |
-| `aster_forge_mail` | 无 | `persistence`, `runtime-component`, `openapi` | sender/template 默认可用；SeaORM outbox model 和 runtime drain component 分开启用。 |
+| `aster_forge_mail` | `rustls`（SMTP） | `store`, `migrations`, `runtime-component`, `openapi` | sender/template 默认可用；`store` 是 `aster_forge_mail_outbox` 表和 `MailOutboxStore`，`migrations` 加上它的 migration 集合，runtime drain component 单独启用。 |
 | `aster_forge_metrics` | `rustls-aws-lc-rs`（仅 OTLP 启用后转发） | `backend-prometheus`, `otlp`, `runtime-health`, `allocator-metrics` | 产品显式创建 provider 并添加 reader；pull/push 可同时开启。 |
 | `aster_forge_tasks` | 无 | `runtime`, `runtime-component`, `openapi` | retry、dedupe、steps、spec 默认可用；worker/scheduled runtime 和 component factory 分开启用。 |
 | `aster_forge_webdav` | 无 | `actix` | transport-neutral 协议内核默认可用；Actix adapter 显式启用。 |
@@ -201,7 +201,8 @@ startup 阶段可以用 `aster_forge_runtime::StartupCoordinator` 记录必需/�
 
 ```toml
 aster_forge_audit = { workspace = true, features = ["migrations"] }
-aster_forge_db_migration = { workspace = true, features = ["scheduled-task", "system-config", "mail-outbox"] }
+aster_forge_db_migration = { workspace = true, features = ["scheduled-task", "system-config"] }
+aster_forge_mail = { workspace = true, features = ["migrations"] }
 ```
 
 ```rust
@@ -259,18 +260,17 @@ Forge 承接 outbox 状态机、dispatch loop、retry decision、sender trait、
 - 发信审计 hook。
 - 哪些业务流程创建 outbox row。
 
-新项目应该让 `aster_forge_mail_outbox` 表和 claim/retry/sent/failed 状态机走 `aster_forge_db::MailOutboxDbStore`，不要自己再写 claimable 查询。
+新项目应该让 `aster_forge_mail_outbox` 表和 claim/retry/sent/failed 状态机走 `aster_forge_mail::MailOutboxStore`（feature `store`，启动时从 `ForgeReady` 构造一次，放进 app state），不要自己再写 claimable 查询。
 
 推荐的 dispatch 边界是：Forge DB store 管状态机，产品只给模板渲染、发送和审计 hook。
 
 ```rust
 pub async fn dispatch_due_with(
+    store: &aster_forge_mail::MailOutboxStore,
     db: &sea_orm::DatabaseConnection,
     runtime_config: &RuntimeConfig,
     mail_sender: &std::sync::Arc<dyn aster_forge_mail::MailSender>,
 ) -> Result<aster_forge_mail::DispatchStats> {
-    let store = aster_forge_db::MailOutboxDbStore::new(db.clone());
-
     store
         .dispatch_due(
             &MAIL_OUTBOX_DISPATCH_CONFIG,

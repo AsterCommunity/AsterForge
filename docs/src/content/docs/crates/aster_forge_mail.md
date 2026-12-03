@@ -105,11 +105,18 @@ aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge" }
 
 默认 feature 提供 sender、template、config normalizer 和产品无关 outbox dispatch 控制流。
 
-如果产品要把 `MailTemplateCode`、`MailOutboxStatus`、`StoredMailPayload` 作为 SeaORM 持久化类型使用，开启：
+共享的 `aster_forge_mail_outbox` 表属于这个 crate（RFC 0001），两个 feature：
 
 ```toml
-aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", features = ["persistence"] }
+# 跑 migration 的组件（通常是产品主进程）：表的 Forge migration 集合 + 旧表导入
+aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", features = ["migrations"] }
+# 只读写表、不跑 migration 的运行时（例如独立 worker）
+aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", features = ["store"] }
 ```
+
+- `store`：`MailOutboxStore`（`ForgeStore`）、`MailOutboxEntry`、`MailOutboxCreate`、`DOMAIN`。`MailTemplateCode`、`MailOutboxStatus`、`StoredMailPayload` 的 SeaORM 映射只在这个 feature 下存在，供 crate 私有 entity 使用。
+- `migrations`（隐含 `store`）：`migrations()` 和 `legacy`（冻结的旧 `mail_outbox` builder 与 `legacy::import()`）。只开 `store` 的运行时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
+- 两个 feature 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次（`rustls` 或 `native-tls`）。旧的 `persistence` feature 已删除。
 
 如果产品要接入 `mail_outbox_component(...)`，开启：
 
@@ -118,6 +125,57 @@ aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", featu
 ```
 
 `runtime-component` 会启用 `aster_forge_runtime` 和 `aster_forge_tasks/runtime-component`，因为 mail outbox drain 的标准 shutdown 顺序依赖 `background_tasks`。
+
+## Mail outbox 表
+
+模块：`aster_forge_mail::store`（feature `store`），migration：`aster_forge_mail::migrations()`（feature `migrations`）
+
+`MailOutboxStore` 提供 Aster 产品通用的 mail outbox 持久化状态机。表、crate 私有 entity、store、migration 条目和旧表导入都在这个 crate；产品仍然负责模板 payload enum、模板渲染、发信审计和业务上下文。
+
+```text
+aster_forge_mail_outbox
+  id                     primary key
+  template_code          shared Aster template code, varchar(64)
+  to_address             recipient address
+  to_name                optional recipient display name
+  payload_json           stored template payload JSON
+  status                 pending / processing / retry / sent / failed
+  attempt_count
+  next_attempt_at
+  processing_started_at
+  sent_at
+  last_error
+  created_at
+  updated_at
+```
+
+建表和索引由这个 crate 的 migration 集合交付：产品 extend `aster_forge_mail::migrations()`，条目 `com.astercosm.forge.mail/m20261204_000001_mail_outbox` 建出最终形状和全部索引。之后的列变更只以新的条目交付。采用之前建过旧表 `mail_outbox` 的产品：旧 migration 改用 `aster_forge_mail::legacy` 的冻结 builder，再追加一条产品 migration 调 `aster_forge_mail::legacy::import().run(manager)`。
+
+`template_code` 按 64 字节建列，刻意比现有最长的 `external_auth_email_verification` 更宽，避免新增共享模板名时为一个 code 再做迁移。历史上建成 32 字节的产品库应在导入之前用已有的产品迁移放宽到 64（AsterDrive 和 AsterYggdrasil 已完成）。
+
+启动接入：
+
+```rust
+let ready = run_product_migrations::<Migrator>(
+    &db,
+    ForgeMigrations::new().extend(aster_forge_mail::migrations()),
+    &options,
+)
+.await?;
+let outbox = aster_forge_mail::MailOutboxStore::connect(&ready)?;
+```
+
+不跑 migration 的运行时用 `SchemaPreflight::new(&db).require::<MailOutboxStore>().run().await?` 拿到同样的 `ForgeReady`。store 在启动时建一次，clone 后复用（clone 共享连接池）；没有别的构造函数，entity 不公开。
+
+产品可用的操作：
+
+- `create(request)` / `create_in(&txn, request)`：插入 pending row 并做长度/空值校验；`_in` 变体随产品事务提交或回滚。
+- `count_active()`：统计 pending/retry row。
+- `dispatch_due(config, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
+
+`deliver` 收到 `MailOutboxEntry`（普通 DTO，实现 `MailOutboxDispatchRow`），`on_sent` / `on_failed` 收到轻量的 `MailOutboxDispatchContext`。
+
+错误是 `MailOutboxStoreError`：`InvalidEntry { field, problem }`（`MailOutboxField` × `MailOutboxFieldProblem`：空值、超长；请求没有触达数据库，原样重试结果相同）和 `Database(DbError)`（驱动错误连同重试分类作为 source，与 `AuditLogStoreError` 同形）。`dispatch_due` 要求产品错误类型实现 `From<MailOutboxStoreError>`。只有当产品不使用这张表时，才需要直接接入 `dispatch_mail_outbox(...)`。
 
 ## Sender
 
@@ -248,8 +306,8 @@ Forge 只决定“永久失败还是重试”和“错误字符串如何截断�
 - 调用产品传入的 audit callback，callback 收到轻量 `MailOutboxDispatchContext`；
 - 返回统一的 `DispatchStats`。
 
-如果产品使用 `aster_forge_db` 的共享 `aster_forge_mail_outbox` 表，优先调用
-`MailOutboxDbStore::dispatch_due(...)`，不要直接拼这些 callback。直接接入
+如果产品使用共享的 `aster_forge_mail_outbox` 表，优先调用
+`MailOutboxStore::dispatch_due(...)`（见下文“Mail outbox 表”），不要直接拼这些 callback。直接接入
 `dispatch_mail_outbox(...)` 主要留给非 Forge DB store 或定制 outbox persistence。
 这类高级接入仍然由产品侧保留具体 entity/repository、claimable 查询条件、timestamp 计算、
 模板渲染、audit 写入和产品错误类型。

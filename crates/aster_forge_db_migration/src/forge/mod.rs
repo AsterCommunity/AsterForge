@@ -67,8 +67,6 @@ pub mod ddl;
 mod m20261202_000100_runtime_leases;
 #[cfg(feature = "scheduled-task")]
 mod m20261202_000101_scheduled_tasks;
-#[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
-mod m20261202_000102_mail_outbox;
 #[cfg(feature = "system-config")]
 mod m20261202_000104_system_config;
 
@@ -585,8 +583,6 @@ pub(crate) fn forge_tables() -> Vec<CreateForgeTable> {
         m20261202_000100_runtime_leases::ENTRY,
         #[cfg(feature = "scheduled-task")]
         m20261202_000101_scheduled_tasks::ENTRY,
-        #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
-        m20261202_000102_mail_outbox::ENTRY,
         #[cfg(feature = "system-config")]
         m20261202_000104_system_config::ENTRY,
     ]
@@ -613,18 +609,6 @@ pub fn scheduled_task_migrations() -> ForgeMigrationSet {
         vec![TableSpec::of::<aster_forge_db::scheduled_task::Entity>()],
     )
     .entry(m20261202_000101_scheduled_tasks::ENTRY)
-}
-
-/// The Forge migration set of `aster_forge_mail_outbox`.
-/// TODO(RFC-0001): moves to `aster_forge_mail`.
-#[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
-#[must_use]
-pub fn mail_outbox_migrations() -> ForgeMigrationSet {
-    ForgeMigrationSet::new(
-        aster_forge_db::schema::mail_outbox::DOMAIN,
-        vec![TableSpec::of::<aster_forge_db::mail_outbox::Entity>()],
-    )
-    .entry(m20261202_000102_mail_outbox::ENTRY)
 }
 
 /// The Forge migration set of `aster_forge_system_config`.
@@ -750,8 +734,6 @@ mod tests {
         let forge = ForgeMigrations::new();
         #[cfg(feature = "system-config")]
         let forge = forge.extend(system_config_migrations());
-        #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
-        let forge = forge.extend(mail_outbox_migrations());
         #[cfg(feature = "scheduled-task")]
         let forge = forge.extend(scheduled_task_migrations());
         forge.extend(runtime_lease_migrations())
@@ -774,12 +756,6 @@ mod tests {
         let mut expected = Vec::new();
         if cfg!(feature = "system-config") {
             expected.push("com.astercosm.forge.config/m20261202_000104_system_config");
-        }
-        if cfg!(any(
-            feature = "mail-outbox",
-            feature = "mail-outbox-native-tls"
-        )) {
-            expected.push("com.astercosm.forge.mail/m20261202_000102_mail_outbox");
         }
         expected.push("com.astercosm.forge.runtime/m20261202_000100_runtime_leases");
         if cfg!(feature = "scheduled-task") {
@@ -820,11 +796,6 @@ mod tests {
         assert_eq!(
             scheduled_task_migrations().domain(),
             &aster_forge_db::schema::scheduled_tasks::DOMAIN
-        );
-        #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
-        assert_eq!(
-            mail_outbox_migrations().domain(),
-            &aster_forge_db::schema::mail_outbox::DOMAIN
         );
         #[cfg(feature = "system-config")]
         assert_eq!(

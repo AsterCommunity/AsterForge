@@ -1,12 +1,24 @@
 //! Shared mail infrastructure helpers for Aster services.
 //!
 //! This crate intentionally does not own product templates, recipients, audit
-//! records, user context, SMTP configuration keys, or database entities. It only
-//! provides small mechanics that recur around mail outbox dispatch: dispatch
-//! counters, retry delay selection, error truncation, and best-effort retry when
-//! persisting a successful SMTP delivery. It also provides a product-neutral
-//! template registry and placeholder rendering helpers for services that own
-//! their own template codes and payloads.
+//! records, user context, or SMTP configuration keys. It provides the mechanics
+//! that recur around mail outbox dispatch: dispatch counters, retry delay
+//! selection, error truncation, and best-effort retry when persisting a
+//! successful SMTP delivery. It also provides a product-neutral template registry
+//! and placeholder rendering helpers for services that own their own template
+//! codes and payloads.
+//!
+//! Features:
+//!
+//! - `store`: the `aster_forge_mail_outbox` table, owned by this crate (RFC 0001):
+//!   `MailOutboxStore`, a `ForgeStore` built from a `ForgeReady`. Runtime-only
+//!   consumers enable this alone.
+//! - `migrations` (implies `store`): the domain's Forge migration set
+//!   `migrations()` and the legacy-table import (`legacy`), for the component
+//!   that runs the migrations.
+//!
+//! Neither feature selects a database TLS backend: the product selects it once on
+//! `aster_forge_db`.
 #![cfg_attr(
     not(test),
     deny(
@@ -23,8 +35,12 @@
 mod component;
 pub mod config;
 pub mod message;
+#[cfg(feature = "migrations")]
+mod migrations;
 pub mod outbox;
 pub mod sender;
+#[cfg(feature = "store")]
+mod store;
 pub mod template;
 
 /// Stable component name used for mail outbox lifecycle handling.
@@ -41,6 +57,8 @@ pub use config::{
     normalize_smtp_port_config_value, parse_smtp_port,
 };
 pub use message::{MailMessage, MailRecipient};
+#[cfg(feature = "migrations")]
+pub use migrations::{legacy, migrations};
 pub use outbox::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats,
     MailOutboxDeliveryFailureDecision, MailOutboxDispatchConfig, MailOutboxDispatchContext,
@@ -51,6 +69,11 @@ pub use sender::{
     DEFAULT_SMTP_SEND_TIMEOUT_SECS, MailDeliveryError, MailSendResult, MailSender,
     MemoryMailSender, SmtpMailSender, memory_sender, memory_sender_ref, send_rendered_with,
     smtp_sender,
+};
+#[cfg(feature = "store")]
+pub use store::{
+    DOMAIN, MailOutboxCreate, MailOutboxEntry, MailOutboxField, MailOutboxFieldProblem,
+    MailOutboxStore, MailOutboxStoreError,
 };
 pub use template::{
     MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateDefinition, MailTemplateRegistrar,

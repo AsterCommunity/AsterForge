@@ -7,16 +7,27 @@ store on its own (an `aster_forge_db` table feature with the default TLS backend
 crate's `store` feature), the normal dependency tree must not contain `aster_forge_db_migration`
 or `sea-orm-migration`, and the crate must build. The tree must not contain `aster_forge_metrics`
 either: db owns its metrics hook and metrics implements it (RFC 0001). A domain crate's `store`
-must not select a database TLS backend either (no `rustls` or `native-tls` in its tree): the
-product selects it once.
+must not select a database TLS backend either: the product selects it once. Without a backend of
+its own, its tree has no `rustls` or `native-tls` at all; a crate that needs another TLS backend
+to build (`aster_forge_mail`'s SMTP transport) is checked with that backend, and its manifest is
+checked instead: no normal dependency on the database crates may use default features or name a
+TLS feature.
 """
+import json
 import os
 import subprocess
 import sys
 
-FEATURES = ["runtime-lease", "scheduled-task", "mail-outbox", "system-config"]
-# Domain crates that own their table (RFC 0001), checked with `--features store` alone.
-DOMAIN_CRATES = ["aster_forge_audit"]
+FEATURES = ["runtime-lease", "scheduled-task", "system-config"]
+# Domain crates that own their table (RFC 0001), checked with `--features store` plus the
+# non-database backend features the crate needs to build (empty: none).
+DOMAIN_CRATES = {
+    "aster_forge_audit": "",
+    # The SMTP transport needs a TLS backend to build; choosing it stays as it is until #166.
+    "aster_forge_mail": "rustls",
+}
+# Dependencies through which a crate could select a database TLS backend.
+DATABASE_CRATES = ["aster_forge_db", "aster_forge_db_migration", "sea-orm", "sea-orm-migration"]
 FORBIDDEN = ["aster_forge_db_migration", "sea-orm-migration", "aster_forge_metrics"]
 TLS = ["rustls", "native-tls"]
 BACKEND = "rustls"
@@ -45,10 +56,45 @@ def check(package, features, forbidden):
     return None
 
 
+def database_tls_in_manifest(packages, package):
+    """Normal dependencies of `package` that could select a database TLS backend."""
+    manifest = next(candidate for candidate in packages if candidate["name"] == package)
+    return [
+        f"{package} -> {dependency['name']}"
+        for dependency in manifest["dependencies"]
+        if dependency["name"] in DATABASE_CRATES
+        and dependency.get("kind") is None
+        and (
+            dependency["uses_default_features"]
+            or any("tls" in feature for feature in dependency["features"])
+        )
+    ]
+
+
+def check_domain(packages, package, backend):
+    features = ",".join(filter(None, ["store", backend]))
+    if not backend:
+        return [check(package, features, FORBIDDEN + TLS)]
+    return [
+        check(package, features, FORBIDDEN),
+        *(
+            f"{leak}: selects a database TLS backend (default features or a TLS feature)"
+            for leak in database_tls_in_manifest(packages, package)
+        ),
+    ]
+
+
 def main():
+    packages = json.loads(cargo("metadata", "--locked", "--no-deps", "--format-version", "1"))[
+        "packages"
+    ]
     failures = [
         *(check("aster_forge_db", f"{BACKEND},{feature}", FORBIDDEN) for feature in FEATURES),
-        *(check(package, "store", FORBIDDEN + TLS) for package in DOMAIN_CRATES),
+        *(
+            failure
+            for package, backend in DOMAIN_CRATES.items()
+            for failure in check_domain(packages, package, backend)
+        ),
     ]
     failures = [failure for failure in failures if failure]
     if failures:

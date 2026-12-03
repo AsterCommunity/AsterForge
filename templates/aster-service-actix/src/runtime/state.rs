@@ -24,6 +24,8 @@ pub struct AppState {
     pub metrics: aster_forge_metrics::SharedMetricsRecorder,
     /// Product mail sender.
     pub mail_sender: Arc<dyn aster_forge_mail::MailSender>,
+    /// The mail outbox store, built once from the verified migrations.
+    pub mail_outbox: aster_forge_mail::MailOutboxStore,
     /// Process-wide Prometheus scrape checker; every HTTP worker shares its password budget.
     pub metrics_auth:
         actix_web::web::Data<aster_forge_middleware::actix::metrics_auth::MetricsBasicAuth>,
@@ -46,6 +48,7 @@ impl AppState {
             config: Arc::new(config),
             audit_writer: Arc::new(aster_forge_audit::AuditWriter::new(database.audit)),
             db_handles: database.handles,
+            mail_outbox: database.mail_outbox,
             cache,
             config_sync,
             metrics,

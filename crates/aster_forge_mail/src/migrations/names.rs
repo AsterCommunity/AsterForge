@@ -1,0 +1,54 @@
+//! The schema names of `aster_forge_mail_outbox` the frozen entries use. The entity carries the
+//! same names as literals; a test pins it to these.
+
+/// Mail outbox table name.
+pub(crate) const TABLE: &str = "aster_forge_mail_outbox";
+/// Stable row id column.
+pub(crate) const ID: &str = "id";
+/// Template code column.
+pub(crate) const TEMPLATE_CODE: &str = "template_code";
+/// Recipient email address column.
+pub(crate) const TO_ADDRESS: &str = "to_address";
+/// Optional recipient display name column.
+pub(crate) const TO_NAME: &str = "to_name";
+/// Stored template payload JSON column.
+pub(crate) const PAYLOAD_JSON: &str = "payload_json";
+/// Dispatch status column.
+pub(crate) const STATUS: &str = "status";
+/// Delivery attempt count column.
+pub(crate) const ATTEMPT_COUNT: &str = "attempt_count";
+/// Next delivery attempt timestamp column.
+pub(crate) const NEXT_ATTEMPT_AT: &str = "next_attempt_at";
+/// Processing claim timestamp column.
+pub(crate) const PROCESSING_STARTED_AT: &str = "processing_started_at";
+/// Sent timestamp column.
+pub(crate) const SENT_AT: &str = "sent_at";
+/// Last delivery error column.
+pub(crate) const LAST_ERROR: &str = "last_error";
+/// Row creation timestamp column.
+pub(crate) const CREATED_AT: &str = "created_at";
+/// Row update timestamp column.
+pub(crate) const UPDATED_AT: &str = "updated_at";
+/// Index name for due-row dispatch scans.
+pub(crate) const DUE_INDEX: &str = "idx_aster_forge_mail_outbox_due";
+/// Index name for stale-processing recovery scans.
+pub(crate) const PROCESSING_INDEX: &str = "idx_aster_forge_mail_outbox_processing";
+/// Index name for sent-row retention scans.
+pub(crate) const SENT_AT_INDEX: &str = "idx_aster_forge_mail_outbox_sent_at";
+/// Every column, in table order.
+#[cfg(test)]
+pub(crate) const COLUMNS: &[&str] = &[
+    ID,
+    TEMPLATE_CODE,
+    TO_ADDRESS,
+    TO_NAME,
+    PAYLOAD_JSON,
+    STATUS,
+    ATTEMPT_COUNT,
+    NEXT_ATTEMPT_AT,
+    PROCESSING_STARTED_AT,
+    SENT_AT,
+    LAST_ERROR,
+    CREATED_AT,
+    UPDATED_AT,
+];

@@ -25,7 +25,7 @@ aster_forge_mail = "=0.1.0-alpha.5"
 
 Default features: none.
 
-Available features: `openapi`, `persistence`, `runtime-component`. Select features according to the integration documentation.
+Available features: `database-container-tests`, `migrations`, `openapi`, `runtime-component`, `store`. Select features according to the integration documentation.
 
 ## Documentation
 

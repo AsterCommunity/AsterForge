@@ -37,7 +37,7 @@ pub fn forge_migrations() -> aster_forge_db_migration::ForgeMigrations {
         .extend(aster_forge_db_migration::runtime_lease_migrations())
         .extend(aster_forge_db_migration::scheduled_task_migrations())
         .extend(aster_forge_db_migration::system_config_migrations())
-        .extend(aster_forge_db_migration::mail_outbox_migrations())
+        .extend(aster_forge_mail::migrations())
         .extend(aster_forge_audit::migrations())
 }
 

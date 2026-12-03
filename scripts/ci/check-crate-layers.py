@@ -38,7 +38,6 @@ EXCEPTIONS = {
         "the runtime-component adapter and the `all` umbrella feature per #180"
     ),
     ("aster_forge_db", "aster_forge_tasks"): "TODO(RFC-0001 phase 3): the scheduled task table moves to tasks",
-    ("aster_forge_db", "aster_forge_mail"): "TODO(RFC-0001 phase 3): the mail outbox table moves to mail",
 }
 
 

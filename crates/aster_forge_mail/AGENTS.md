@@ -4,13 +4,15 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Before Making Changes
 
-- Read `Cargo.toml`, `src/lib.rs`, and the target module. For persistence, inspect `aster_forge_db::mail_outbox`; for lifecycle, inspect `aster_forge_runtime` and `aster_forge_tasks`.
+- Read `Cargo.toml`, `src/lib.rs`, and the target module. For persistence, read `src/store/` and `src/migrations/` and the `ForgeStore` rules in `../aster_forge_db/AGENTS.md`; for lifecycle, inspect `aster_forge_runtime` and `aster_forge_tasks`.
 - Separate three outcomes before coding: SMTP accepted the message, the DB marked it sent, and the product audit callback completed. Do not flatten distributed side effects into one vague `Result`.
 
 ## Ownership Boundaries
 
 - This crate owns SMTP runtime settings and normalizers, messages and senders, the generic template catalog and renderer, outbox dispatch, retry and drain, and the mail runtime component.
-- Shared outbox schemas and stores belong to `aster_forge_db`.
+- It owns the `aster_forge_mail_outbox` table (RFC 0001): the crate-private entity and `MailOutboxStore` behind `store`, the frozen migration entries, their names (`src/migrations/names.rs`) and the legacy import behind `migrations`. A schema change is an entity change plus a new entry in `src/migrations/`, in the same change; released entries never change. Container tests run with `database-container-tests` and create tables only through `migrations()`.
+- Neither `store` nor `migrations` selects a database TLS backend; `aster_forge_db` and `aster_forge_db_migration` stay `default-features = false` here.
+- Store errors are `MailOutboxStoreError`: a refused value is `InvalidEntry { field, problem }`, never `DbError::non_retryable(text)`, and `Database(DbError)` keeps the driver error as its `source()` with a fixed `Display`. A new rule is a new `MailOutboxFieldProblem` variant.
 - Products own configuration keys, template codes, payloads and text, business URLs, localization, recipient and user context, audit, and concrete repository adapters.
 
 ## Change Constraints
@@ -26,9 +28,10 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ```bash
 cargo test -p aster_forge_mail
-cargo check -p aster_forge_mail --no-default-features
-cargo test -p aster_forge_mail --all-features
+python3 scripts/ci/crate-test-plan.py --run aster_forge_mail migrations   # SQLite: store, schema, legacy, doctests
+python3 scripts/ci/crate-test-plan.py --run aster_forge_mail containers   # PostgreSQL and MySQL (Docker)
 cargo clippy -p aster_forge_mail --all-targets --all-features -- -D warnings
+python3 scripts/ci/check-db-runtime-isolation.py
 ```
 
 Cover SMTP timeout and temporary/permanent failure, mark-sent retry, claim races, drain deadlines, sensitive-field cleanup, duplicate templates, unknown tokens, nested HTML, and feature combinations.

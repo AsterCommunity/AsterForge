@@ -92,65 +92,6 @@ pub mod scheduled_tasks {
     ];
 }
 
-/// `aster_forge_mail_outbox`.
-#[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
-pub mod mail_outbox {
-    /// The domain that owns this table: the name of its migration set and the prefix of its
-    /// migration entries. TODO(RFC-0001): moves to `aster_forge_mail` with the table.
-    pub const DOMAIN: aster_forge_utils::reverse_dns::ReverseDns =
-        aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.mail");
-    /// Mail outbox table name.
-    pub const TABLE: &str = "aster_forge_mail_outbox";
-    /// Stable row id column.
-    pub const ID: &str = "id";
-    /// Template code column.
-    pub const TEMPLATE_CODE: &str = "template_code";
-    /// Recipient email address column.
-    pub const TO_ADDRESS: &str = "to_address";
-    /// Optional recipient display name column.
-    pub const TO_NAME: &str = "to_name";
-    /// Stored template payload JSON column.
-    pub const PAYLOAD_JSON: &str = "payload_json";
-    /// Dispatch status column.
-    pub const STATUS: &str = "status";
-    /// Delivery attempt count column.
-    pub const ATTEMPT_COUNT: &str = "attempt_count";
-    /// Next delivery attempt timestamp column.
-    pub const NEXT_ATTEMPT_AT: &str = "next_attempt_at";
-    /// Processing claim timestamp column.
-    pub const PROCESSING_STARTED_AT: &str = "processing_started_at";
-    /// Sent timestamp column.
-    pub const SENT_AT: &str = "sent_at";
-    /// Last delivery error column.
-    pub const LAST_ERROR: &str = "last_error";
-    /// Row creation timestamp column.
-    pub const CREATED_AT: &str = "created_at";
-    /// Row update timestamp column.
-    pub const UPDATED_AT: &str = "updated_at";
-    /// Index name for due-row dispatch scans.
-    pub const DUE_INDEX: &str = "idx_aster_forge_mail_outbox_due";
-    /// Index name for stale-processing recovery scans.
-    pub const PROCESSING_INDEX: &str = "idx_aster_forge_mail_outbox_processing";
-    /// Index name for sent-row retention scans.
-    pub const SENT_AT_INDEX: &str = "idx_aster_forge_mail_outbox_sent_at";
-    /// Every column, in table order.
-    pub const COLUMNS: &[&str] = &[
-        ID,
-        TEMPLATE_CODE,
-        TO_ADDRESS,
-        TO_NAME,
-        PAYLOAD_JSON,
-        STATUS,
-        ATTEMPT_COUNT,
-        NEXT_ATTEMPT_AT,
-        PROCESSING_STARTED_AT,
-        SENT_AT,
-        LAST_ERROR,
-        CREATED_AT,
-        UPDATED_AT,
-    ];
-}
-
 /// `aster_forge_system_config`.
 #[cfg(feature = "system-config")]
 pub mod system_config {
@@ -658,11 +599,11 @@ pub async fn verify(
 ///
 /// ```ignore
 /// let ready = SchemaPreflight::new(&db)
-///     .require::<MailOutboxDbStore>()
+///     .require::<MailOutboxStore>()
 ///     .require::<AuditLogStore>()
 ///     .run()
 ///     .await?;
-/// let mail = MailOutboxDbStore::connect(&ready)?;
+/// let mail = MailOutboxStore::connect(&ready)?;
 /// let audit = AuditLogStore::connect(&ready)?;
 /// ```
 #[must_use = "the check runs in `run`"]
@@ -847,15 +788,7 @@ async fn table_kind<C: sea_orm::ConnectionTrait>(
 
 /// Test support: a table created from its entity, plus the named indexes a test relies on. The
 /// real DDL is the migration entry's; a store test only needs a table the entity can use.
-#[cfg(all(
-    test,
-    any(
-        feature = "mail-outbox",
-        feature = "mail-outbox-native-tls",
-        feature = "scheduled-task",
-        feature = "system-config",
-    )
-))]
+#[cfg(all(test, any(feature = "scheduled-task", feature = "system-config",)))]
 pub(crate) async fn create_test_table<E>(
     db: &sea_orm::DatabaseConnection,
     entity: E,
@@ -887,8 +820,6 @@ pub(crate) async fn create_test_table<E>(
 #[cfg(all(
     test,
     any(
-        feature = "mail-outbox",
-        feature = "mail-outbox-native-tls",
         feature = "runtime-lease",
         feature = "scheduled-task",
         feature = "system-config",
