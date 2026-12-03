@@ -184,9 +184,11 @@ let entry: aster_forge_audit::AuditLogEntry = audit
 错误类型是 `AuditLogStoreError`：
 
 - `InvalidEntry { field: AuditLogField, problem: AuditLogFieldProblem }`：写入前的校验失败，不碰数据库，原样重试会同样失败。`problem` 是 `Empty`、`TooLong { max_bytes }` 或 `Negative`（`user_id < 0`）。按变体匹配，不要解析文案。
+
+字段上限（字节）：`action`、`entity_type` 64，`entity_name` 255，`ip_address` 128，`user_agent` 512，`details` 65,535。`details` 列在 MySQL 上是 `TEXT`，最多 65,535 字节；这个上限在 Rust 里对三个后端统一校验，所以三个后端接受的记录相同，MySQL 也不会在非严格 `sql_mode` 下悄悄截断。
 - `Database(DbError)`：数据库操作失败。`Display` 固定为 “the audit log database operation failed”，不带驱动文本（驱动错误可能带出行里的值）；`DbError` 在变体里，也是 `source()`，保留驱动分类（可重试、提交结果未知、唯一约束、锁超时等）。
 
-`find_with_filters_cursor` 在一个只读快照（`aster_forge_db::transaction::with_read_snapshot`）里先数总数、再取这一页，所以 `total`、`items` 和 `has_more` 描述的是同一个提交状态：并发写入的行要么同时出现在两者里，要么都不出现。
+`find_with_filters_cursor` 在一个只读快照（`aster_forge_db::transaction::with_read_snapshot`）里先数总数、再取这一页，所以 `total`、`items` 和 `has_more` 来自同一个提交状态：`total` 数的是这个快照里所有匹配的行（不只是当前页），`items` 是同一快照里的这一页，`has_more` 与两者一致。并发写入只会在下一次查询的快照里出现。
 
 ### Buffered writer
 
@@ -318,6 +320,7 @@ startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 
 | `AuditWriter::new(DatabaseConnection)` | `AuditWriter::new(AuditLogStore)` |
 | 返回 `aster_forge_db::DbError`（校验失败是 `non_retryable` 文本） | 返回 `AuditLogStoreError`：校验失败是 `InvalidEntry { field, problem }`，数据库失败是 `Database(DbError)`；writer 的 `flush`/`stop`/`snapshot` 和 `WriteFailure` 都改用它 |
 | `AuditRecordError::Invalid(DbError)` | `AuditRecordError::Invalid { field, problem }` |
+| `details` 不限长度（PostgreSQL、SQLite 接受任意长度；MySQL 超过 65,535 字节时报错或截断） | `details` 最多 65,535 字节，超出返回 `InvalidEntry { field: Details, problem: TooLong { max_bytes: 65_535 } }`，不写入 |
 | feature `db-writer` / `db-writer-native-tls` | `store`（不再选 TLS 后端） |
 | feature `mail-outbox-dependency` 和按它补默认依赖的构造函数 | 每个构造函数显式传 `shutdown_dependencies`；原来的 `*_after` 变体改名为不带后缀的名字 |
 

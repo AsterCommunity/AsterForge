@@ -588,9 +588,15 @@ cutover: stop old instances before the new one migrates. (#139)
     and the writer's `flush`, `stop`, `snapshot` and `WriteFailure` carry
     `AuditLogStoreError`. Migration: match the variants instead of the text; reach
     the driver classification through `AuditLogStoreError::Database(error)`.
+  - **Behavior change:** `details` is limited to 65,535 bytes (MySQL's `TEXT`),
+    validated before any write on every backend: a longer value is
+    `InvalidEntry { field: Details, problem: TooLong { max_bytes: 65_535 } }`.
+    PostgreSQL and SQLite used to accept longer values; MySQL refused them (strict
+    mode) or truncated them (non-strict). Products that store larger payloads must
+    shorten them or keep them elsewhere. The column stays `TEXT`.
   - `find_with_filters_cursor` reads the total and the page in one read-only
-    snapshot (`with_read_snapshot`), so a concurrent write is in both or in neither
-    and `has_more` agrees with `total`; before, the two independent statements
+    snapshot (`with_read_snapshot`), so `total`, `items` and `has_more` come from
+    one committed state; before, the two independent statements
     could disagree.
   - Shutdown order is explicit: every constructor takes
     `shutdown_dependencies` (pass `&[aster_forge_mail::MAIL_OUTBOX_COMPONENT]`
@@ -624,9 +630,14 @@ cutover: stop old instances before the new one migrates. (#139)
   MySQL). Compared with the check it replaces in `tests/forge_schema.rs`, it also
   catches a `::` inside a string default, a different composite primary key
   order (SQLite), a partial index passing for a full one (SQLite, PostgreSQL), a
-  different timestamp precision (PostgreSQL) and a prefix index passing for a
-  full one (MySQL); the identifier check reads names from the statement builders
-  and checks the sequence PostgreSQL derives from the real auto-increment column. `aster_forge_db_migration` is now a workspace dependency with
+  different timestamp precision (PostgreSQL), a prefix index passing for a full
+  one (MySQL), an expression index key (PostgreSQL), an extra generated column
+  (SQLite), `AUTOINCREMENT` only where SQL reads it as a keyword (SQLite), and a
+  migrated plain `timestamp` where the entity needs `datetime(6)` (MySQL); the
+  identifier check reads names from the statement builders, including indexes
+  and foreign keys declared inside the create statement, and checks the
+  sequence PostgreSQL derives from the real auto-increment column.
+  `aster_forge_db_migration` is now a workspace dependency with
   `default-features = false`. (#202)
 - **One database opening API; `aster_forge_db` owns its metrics hook (breaking)** —
   `aster_forge_db` (L0) no longer depends on `aster_forge_metrics` (L1), as RFC 0001

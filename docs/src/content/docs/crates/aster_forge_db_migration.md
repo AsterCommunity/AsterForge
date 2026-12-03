@@ -77,10 +77,10 @@ pub(super) const ENTRY: CreateForgeTable =
 - **名称有唯一来源**：领域 crate 的名称常量在它的 `migrations` 模块里（crate 私有），过渡期的表在 `aster_forge_db::schema::<table>::*`。条目引用这些常量，名称漂移会直接编译失败；store 一侧不导出任何建表 builder，也不知道 migration 条目名。
 - **entity 是当前状态**：entity、store 和查询描述当前 schema。entity 的列类型、长度和默认值与最新条目一致。
 - **一次 schema 变更 = entity 变更 + 新条目，同一个 PR**。以下测试保证迁移出的 schema 与 entity 一致（它分不出“新条目”和“改了已发布条目”，已发布条目不变仍靠 review，直到 schema 快照门禁 #169）：
-  - 领域 crate 的单元测试和本 crate 的 `tests/forge_schema.rs`（过渡期的表）都调用 `test_support::assert_schema_equals_entities`：在 SQLite、PostgreSQL、MySQL 上用迁移集合迁移空库，按列（归一化类型、可空、默认值）、主键、唯一键和具名索引，与“从当前 entity `Schema::create_table_from_entity` 建表 + 声明的索引集”比较。差异只允许出现在带理由的白名单里：MySQL 的 `datetime(6)` 与 `timestamp` 归一为 timestamp；唯一键名不同（entity 用列约束，条目用具名唯一索引）；MySQL 键列的 `utf8mb4_0900_bin` 排序规则。
+  - 领域 crate 的单元测试和本 crate 的 `tests/forge_schema.rs`（过渡期的表）都调用 `test_support::assert_schema_equals_entities`：在 SQLite、PostgreSQL、MySQL 上用迁移集合迁移空库，按列（归一化类型、可空、默认值）、主键、唯一键和具名索引，与“从当前 entity `Schema::create_table_from_entity` 建表 + 声明的索引集”比较。差异只允许出现在带理由的白名单里：MySQL 上 entity 的 `DateTimeUtc` 映射为 `timestamp`，迁移必须建成 `datetime(6)`（只放行这一个方向，迁移侧的普通 `timestamp` 会失败）；唯一键名不同（entity 用列约束，条目用具名唯一索引）；MySQL 键列的 `utf8mb4_0900_bin` 排序规则。
   - 同一测试经公开 store 每表写一行（微秒时间戳、最大长度、只差大小写的 id），读回逐字段比较。
   - 每张表都有一个不需要数据库的单元测试：entity 的表名、列集合与名称常量完全一致（领域 crate 里在 `migrations` 模块，过渡期的表在 `aster_forge_db`）。
-- **依赖方向只能是 migration → db**：只用表功能的程序（只发邮件的 worker、只查审计日志的读服务）只依赖 `aster_forge_db`；migration 由拥有 schema 的组件（服务启动、迁移 CLI）运行。`scripts/ci/check-db-runtime-isolation.py` 检查每个表 feature 单独启用时 `aster_forge_db` 能构建、每个领域 crate 只开 `store` 时能构建，且依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`（领域 crate 的树里也没有 TLS 后端）。
+- **依赖方向只能是 migration → db**：只用表功能的程序（只发邮件的 worker、只查审计日志的读服务）只依赖 store：过渡期的表用 `aster_forge_db` 的表 feature，领域 crate 的表用该 crate 的 `store` feature（例如只查审计日志的读服务依赖 `aster_forge_audit` 的 `store`）；migration 由拥有 schema 的组件（服务启动、迁移 CLI）运行。`scripts/ci/check-db-runtime-isolation.py` 检查每个表 feature 单独启用时 `aster_forge_db` 能构建、每个领域 crate 只开 `store` 时能构建，且依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`（领域 crate 的树里也没有 TLS 后端）。
 
 ### 产品规则
 

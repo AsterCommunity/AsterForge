@@ -85,7 +85,7 @@ fn request() -> AuditLogCreate {
         entity_type: "t".repeat(64),
         entity_id: None,
         entity_name: Some("n".repeat(255)),
-        details: None,
+        details: Some("d".repeat(65_535)),
         ip_address: Some("i".repeat(128)),
         user_agent: Some("u".repeat(512)),
         created_at: Utc::now(),
@@ -108,7 +108,7 @@ fn validation_refuses_every_field_and_problem_exactly() {
     let mut system = request();
     system.user_id = 0;
     assert!(system.validate().is_ok(), "user 0 is the system actor");
-    let cases: [Case; 10] = [
+    let cases: [Case; 11] = [
         (
             |r| r.user_id = -1,
             AuditLogField::UserId,
@@ -144,6 +144,11 @@ fn validation_refuses_every_field_and_problem_exactly() {
             |r| r.entity_name.as_mut().expect("set").push('x'),
             AuditLogField::EntityName,
             too_long(255),
+        ),
+        (
+            |r| r.details.as_mut().expect("set").push('x'),
+            AuditLogField::Details,
+            too_long(65_535),
         ),
         (
             |r| r.ip_address.as_mut().expect("set").push('x'),

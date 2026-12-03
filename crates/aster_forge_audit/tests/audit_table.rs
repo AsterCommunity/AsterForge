@@ -900,6 +900,65 @@ async fn an_interrupted_import_resumes(backend: Backend) {
     database.cleanup().await;
 }
 
+/// `details` is limited to 65,535 bytes (`MySQL`'s `TEXT`) on every backend: exactly the limit
+/// is stored and read back whole, one byte more is `InvalidEntry` before any write. `MySQL` runs
+/// in strict mode, so an oversized value could not be truncated silently either.
+async fn details_are_limited_on_every_backend(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
+        .expect("store");
+    if database.backend() == DatabaseBackend::MySql {
+        let mode: String = database
+            .db
+            .query_one_raw(Statement::from_string(
+                DatabaseBackend::MySql,
+                "SELECT @@SESSION.sql_mode",
+            ))
+            .await
+            .expect("sql_mode")
+            .and_then(|row| row.try_get_by_index::<String>(0).ok())
+            .unwrap_or_default();
+        assert!(mode.contains("STRICT_TRANS_TABLES"), "{mode}");
+    }
+    let at_limit = store
+        .create(AuditLogCreate {
+            details: Some("d".repeat(65_535)),
+            ..request("details.limit", Utc::now())
+        })
+        .await
+        .expect("exactly 65,535 bytes");
+    let read = store
+        .find_with_filters_cursor(AuditLogQuery {
+            action: Some("details.limit"),
+            ..query(1)
+        })
+        .await
+        .expect("read");
+    assert_eq!(read.items, std::slice::from_ref(&at_limit));
+    assert_eq!(at_limit.details.map(|details| details.len()), Some(65_535));
+
+    let error = store
+        .create(AuditLogCreate {
+            details: Some("d".repeat(65_536)),
+            ..request("details.over", Utc::now())
+        })
+        .await
+        .map(|entry| entry.id)
+        .expect_err("one byte over is refused, never stored");
+    assert!(
+        matches!(
+            error,
+            AuditLogStoreError::InvalidEntry {
+                field: AuditLogField::Details,
+                problem: AuditLogFieldProblem::TooLong { max_bytes: 65_535 }
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(count_rows(&database.db, TABLE).await, 1, "nothing written");
+    database.cleanup().await;
+}
+
 // --- Snapshot ---------------------------------------------------------------------------------
 
 /// The total and the page come from one snapshot. The cursor query is paused between its count
@@ -1033,6 +1092,7 @@ async fn contract(backend: Backend) {
     an_interrupted_import_resumes(backend).await;
     driver_errors_keep_their_classification(backend).await;
     the_total_and_the_page_share_one_snapshot(backend).await;
+    details_are_limited_on_every_backend(backend).await;
 }
 
 #[tokio::test]

@@ -29,6 +29,9 @@ pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.audit");
 const AUDIT_LOG_ACTION_MAX_BYTES: usize = 64;
 const AUDIT_LOG_ENTITY_TYPE_MAX_BYTES: usize = 64;
 const AUDIT_LOG_ENTITY_NAME_MAX_BYTES: usize = 255;
+/// `MySQL`'s `TEXT` holds 65,535 bytes. The limit applies on every backend, so all three accept
+/// the same records and `MySQL` never truncates one.
+const AUDIT_LOG_DETAILS_MAX_BYTES: usize = 65_535;
 const AUDIT_LOG_IP_ADDRESS_MAX_BYTES: usize = 128;
 const AUDIT_LOG_USER_AGENT_MAX_BYTES: usize = 512;
 
@@ -44,6 +47,8 @@ pub enum AuditLogField {
     EntityType,
     /// The target entity display name.
     EntityName,
+    /// The product-owned JSON detail payload.
+    Details,
     /// The client IP.
     IpAddress,
     /// The user-agent.
@@ -57,6 +62,7 @@ impl std::fmt::Display for AuditLogField {
             Self::Action => "audit log action",
             Self::EntityType => "audit log entity type",
             Self::EntityName => "audit log entity name",
+            Self::Details => "audit log details",
             Self::IpAddress => "audit log ip address",
             Self::UserAgent => "audit log user agent",
         })
@@ -583,6 +589,9 @@ fn validate_create(request: &AuditLogCreate) -> std::result::Result<(), Invalid>
             value,
             AUDIT_LOG_ENTITY_NAME_MAX_BYTES,
         )?;
+    }
+    if let Some(value) = &request.details {
+        validate_max_len(AuditLogField::Details, value, AUDIT_LOG_DETAILS_MAX_BYTES)?;
     }
     if let Some(value) = &request.ip_address {
         validate_max_len(
