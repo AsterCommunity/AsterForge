@@ -9,7 +9,7 @@ title: "RFC 0001：Crate 分层与领域自有表"
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |
 | 相关 | #110、#165、#170、#172、#174、#175、#177、#180–#184 |
-| 修订 | 2026-12-03：采纳越界审查结论（#180–#183）；确定启动 API（`ForgeReady`）；确定连接归属（原 #172 D2）；领域名使用反向域名（#184）；L0 补上同层依赖一列，`db → metrics` 已经由 #187 解决；确定 TLS 后端的选择方式（未决问题 1） |
+| 修订 | 2026-12-03：采纳越界审查结论（#180–#183）；确定启动 API（`ForgeReady`）；确定连接归属（原 #172 D2）；领域名使用反向域名（#184）；L0 补上同层依赖一列，`db → metrics` 已经由 #187 解决；确定 TLS 后端的选择方式（未决问题 1）；第 1 阶段完成（#185、#186）；未决问题 4 已解决（#197，排在 #172 之后）；第 3 阶段先搬 mail，这是 Cargo 的硬约束；#181 改到 mail 机械搬迁之后；补充迁移条目和 store 的命名规则；store 的领域错误用带类型的错误；登记 `metrics → cache` 同层依赖（#205） |
 
 ## 摘要
 
@@ -96,7 +96,7 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | `aster_forge_runtime` | 进程/运行时原语、组件、租约 | `utils` | `aster_forge_runtime_leases` | — |
 | `aster_forge_tasks` | 后台任务机制 | `config?`、`runtime?`、`utils` | `aster_forge_scheduled_tasks` | `config`、`runtime` |
 | `aster_forge_cache` | 缓存抽象与后端 | `config`、`runtime?`、`utils?` | — | `config`、`runtime` |
-| `aster_forge_metrics` | 指标 recorder 与注册；`DbClientMetrics`（feature `db`） | `alloc?`、`config`、`crypto?`、`db?`、`http?`、`runtime?`、`utils` | — | `config`、`runtime` |
+| `aster_forge_metrics` | 指标 recorder 与注册；`DbClientMetrics`（feature `db`）；缓存降级指标（feature `cache`，#205） | `alloc?`、`config`、`crypto?`、`db?`、`http?`、`runtime?`、`utils` | — | `cache`（#205）、`config`、`runtime` |
 | `aster_forge_observability` | HTTP 可观测端点 | `metrics?` | — | `metrics` |
 | `aster_forge_logging` | tracing 初始化 | `config` | — | `config` |
 | `aster_forge_cloud_files_linux` / `_windows` / `_macos_bridge` | 云文件平台适配：只是 core 的平台适配，没有领域语义 | `cloud_files_core` | — | — |
@@ -142,7 +142,7 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 
 | Issue | 问题 | 违反的规则 |
 | --- | --- | --- |
-| #181 | mail 的 `MailTemplateCode` 是写死的 8 个账号流程枚举，outbox 表的列类型直接用它 | 产品语义混进 Forge；改为由产品传入、经过校验的 newtype，随 mail 搬表一起处理 |
+| #181 | mail 的 `MailTemplateCode` 是写死的 8 个账号流程枚举，outbox 表的列类型直接用它 | 产品语义混进 Forge；改为由产品传入、经过校验的 newtype，在 mail 机械搬表之后于 `aster_forge_mail` 中处理 |
 | #182 | `file_classification`（L0）的 sea-orm derive 只挂在会选择 TLS 后端的 feature 上 | TLS 只能由产品通过 `db` 选一次（未决问题 1） |
 | #183 | utils 里有 Drive 专用的上传路径布局、任务临时目录布局；tasks、mail 里有纯转发函数；config 里有 Gravatar 配置的规范化 | 产品或领域语义下沉到 L0；不写转发函数 |
 
@@ -203,6 +203,8 @@ let mail = MailOutboxStore::connect(&ready)?;
 - **只跑运行时的消费方**（不开 `migrations` feature）用 `SchemaPreflight::new(&db).require::<S>()…run().await?` 得到 `ForgeReady`，调用的是同一个校验函数。同一个 store 被 require 两次时报错。
 - **不使用按元组长度生成 impl 的宏**：所有"收集多个"的 API 都用链式调用，builder 内部只保存普通数据（同 `aster_forge_runtime` 的 `register_bundle`）。
 - 领域 crate 的 `migrations` feature 依赖 `store` feature，因为迁移集合要携带本领域的表信息。
+- **条目和 store 的命名**：条目名的本地部分是 `m<日期>_<序号>_<表名>`，序号在每个领域内从 `000001` 开始，各领域互不影响。store 默认叫 `<名称>Store`（如 `AuditLogStore`、`MailOutboxStore`）。如果同一个 crate 里已经有同名、不绑定后端的 trait（`aster_forge_tasks::ScheduledTaskStore`、`aster_forge_runtime::RuntimeLeaseStore`），数据库实现就叫 `<名称>DbStore`，意思是“这个契约的数据库实现”，trait 不改名。
+- **领域错误带类型**：store 的输入校验返回本领域带类型的错误（如 `ScheduledTaskStoreError::InvalidEntry { field, problem }`），不能用 `DbError::non_retryable(String)` 这种只有文字的错误；数据库错误包成单独的变体，`Display` 不带驱动报错的原文。
 
 ### 表的归属
 
@@ -224,10 +226,10 @@ let mail = MailOutboxStore::connect(&ready)?;
    - ✅ 给每个 crate 加上层的元数据和 `check-crate-layers.py`。当前违规先作为带 `TODO(RFC-0001)` 的例外登记，后续阶段逐项删除（#179）；
    - ✅ `ReverseDns`（#184）；
    - ✅ `db` 解除对 `metrics` 的依赖（依赖倒置），统一打开数据库的 API（#187）；
-   - `ForgeStore` 机制与 `ForgeReady`（#185）；
-   - `db_migration` 接收显式的、带领域前缀的条目集合，`run_product_migrations` 返回 `ForgeReady`（#186）。
-2. **试点 audit**（第 1 阶段完成之后）：表、store、迁移条目、旧表导入和测试全部搬进 `aster_forge_audit`，`audit → mail` 改为显式传入。
-3. **其余领域**：`mail`（同时处理 #181）、`tasks`、`runtime`（同时处理 #180）、`config`（合并 #172）。删除 `db` 和 `db_migration` 中的表级 feature 与相关依赖，删除对应的例外登记。#182、#183 可以在任意阶段独立完成。
+   - ✅ `ForgeStore` 机制与 `ForgeReady`（#185）；
+   - ✅ `db_migration` 接收显式的、带领域前缀的条目集合，`run_product_migrations` 返回 `ForgeReady`（#186）。
+2. **试点 audit**（第 1 阶段完成之后，#202）：表、store、迁移条目、旧表导入和测试全部搬进 `aster_forge_audit`，`audit → mail` 改为显式传入。
+3. **其余领域**：`mail`、`tasks`、`runtime`（同时处理 #180）、`config`（合并 #172），都是机械搬迁；#181 在 mail 搬完之后处理。**必须先搬 `mail`，这是 Cargo 的硬约束**：只要 `runtime` 或 `tasks` 拥有自己的表，就会依赖 `db`，而 `db → mail → runtime/tasks` 还在，就成了环（Cargo 判环时 optional 依赖也算），所以 `db → mail` 必须先删掉。删除 `db` 和 `db_migration` 中的表级 feature 与相关依赖，删除对应的例外登记。#182、#183 可以在任意阶段独立完成。
 4. **auth 重做**从 P6 开始，表直接写在拥有它的 crate 中。#177 的容器测试直接落进各领域 crate。
 
 每个阶段一个或几个可以独立 review 的 PR，表的搬迁按机械搬迁处理（不改行为），以便 review。
@@ -250,4 +252,4 @@ let mail = MailOutboxStore::connect(&ready)?;
    - **范围**：这里只涉及数据库这一层的 TLS。SMTP（lettre）、Redis、出站 HTTP 的 TLS 是各自独立的后端，同样的问题由 #166 统一处理。
 2. **auth 相关表归属哪个 crate**：`aster_forge_auth`、`aster_forge_external_auth`，还是 L3 的账号流程 kernel，在 P6 开工前确定。
 3. ~~**`metrics` 实现 `db` 的指标 trait**，还是由产品接入~~ **已解决（#187）**：`metrics` 在 `db` feature 下提供 `DbClientMetrics::new(&provider)`，实现 db 的 `DbMetricsRecorder`；产品也可以自己实现这个 trait。`MetricsRecorder` 不再要求实现数据库 trait。
-4. **`ValidatableConfig` 是否下沉到 L0**：`config_macros` 属于 L1，L0 的 `db` 因此无法为 `DatabaseConfig` 实现 `ValidatableConfig`，产品只能自己包一层。如果 #85 的统一校验约定要覆盖所有配置 section，这个 trait 应该下沉到 L0。
+4. ~~**`ValidatableConfig` 是否下沉到 L0**~~ **已解决（2026-12-03）**：不下沉。`aster_forge_config` 增加 `db` feature，依赖 `aster_forge_db`（L1 → L0，方向正确），为 `aster_forge_db::DatabaseConfig` 实现 `ValidatableConfig`；校验规则只保留在 `db` 中，做法与 #187 相同（#197）。前提是 `db → config` 这条依赖先消失，否则会成环，所以 #197 排在第 3 阶段 `config` 搬表（#172）之后。之后产品删掉自己复制的 `DatabaseConfig` 和转换函数。

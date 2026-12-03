@@ -9,6 +9,7 @@ title: "RFC 0002: Crate test plans declared in Cargo metadata"
 | Date | 2026-12-03 |
 | Tracking issue | [#195](https://github.com/AsterCommunity/AsterForge/issues/195) |
 | Related | RFC 0001 (#178), #171, #166, #173, #175 |
+| Revision | 2026-12-03: field changes from the phase 1 implementation written back (`tests` accepts `lib`; new `test-args` and `examples`; `checks` gains `doctest`; `toolchain` accepts a pinned nightly date; `services` is Linux-only); open question 2 resolved: one job per package × OS × toolchain, with the sets as its steps |
 
 ## Summary
 
@@ -69,23 +70,25 @@ Fields:
 | --- | --- | --- |
 | `name` | Set name, unique within the package; used in job names and errors | required |
 | `features` / `no-default-features` / `all-features` | The set's feature selection. `all-features` means every feature that can be enabled together once the exclusive groups are respected | default features |
-| `tests` | Run only these test targets (`--test`); omitted means all targets | all |
+| `tests` | Run only these test targets (`--test`); `lib` means `--lib`; omitted means all targets | all |
+| `test-args` | Arguments passed to the test binary after `--`, such as `["--ignored"]` or a test-name filter | none |
+| `examples` | Examples to `cargo run`; they count as covered only when `checks` includes `test` | none |
 | `os` | Any of `linux`, `macos`, `windows` | `["linux"]` |
-| `services` | Any of `postgres`, `mysql`, `redis`. CI starts service containers, and an unavailable service fails the set instead of skipping it | none |
+| `services` | Any of `postgres`, `mysql`, `redis`. The tests start the service containers themselves, so the set needs Docker and is Linux-only; the guard rejects `services` with another OS. An unavailable service fails the set instead of skipping it | none |
 | `expect` | `pass`, or `compile-error` (this combination must fail to build) | `pass` |
 | `isolated` | Build in a generated consumer crate, away from workspace feature unification, to catch missing feature dependencies | `false` |
-| `checks` | Which checks the set runs: `test`, `clippy`, `doc` | all three |
-| `toolchain` | `stable`, `msrv`, `nightly` | `stable` |
+| `checks` | Which checks the set runs: `test`, `doctest` (`cargo test --doc`, not part of `--all-targets`), `clippy`, `doc` | `test`, `clippy`, `doc` |
+| `toolchain` | `stable`, `msrv`, `nightly`, or a pinned `nightly-YYYY-MM-DD` | `stable` |
 | `script` | For checks the fields can't express (Miri, fuzz builds, macOS Swift, platform crash tests), a path to a script in the repository. It is still declared in metadata, so it can be discovered and checked by the guard | none |
 
 **Generic checks run for every crate and need no declaration:** tests and clippy with default features, clippy with all compatible features (exclusive groups respected), the MSRV check, and docs.rs rustdoc.
 
 ### 2. One script builds the matrix and runs it
 
-- `crate-test-plan.py --list [--packages …]` reads `cargo metadata` and prints a JSON matrix of package × set × OS for the workflow's `strategy.matrix`. `changed-crates.py` only reports the affected packages; it no longer has a `has_*` output per crate.
+- `crate-test-plan.py --list [--packages …]` reads `cargo metadata` and prints a JSON matrix for the workflow's `strategy.matrix`: one entry per package × OS × toolchain, carrying the sets that entry runs. `changed-crates.py` only reports the affected packages; it no longer has a `has_*` output per crate.
 - `crate-test-plan.py --run <package> <set>` runs the declared test, clippy and doc checks. With `expect = "compile-error"` it asserts that the build fails. With `isolated = true` it generates a consumer crate and builds that. An unavailable service fails the set.
 - **Nothing passes without running.** A target listed in `tests` that executes zero tests fails the set, so a file compiled empty by a file-level `cfg` can't leave CI green (from #171).
-- A single generic `rust-crate-tests.yml` runs the matrix, with job names `<package>/<set>/<os>`. `check-results.py` and the CI gate register only this one entry.
+- A single generic `rust-crate-tests.yml` runs the matrix, with job names `<package>/<os>`. A job runs its sets as sequential steps in one shared `target/`; a failing set doesn't stop the later ones, and the job fails at the end if any set failed. `check-results.py` and the CI gate register only this one entry.
 
 ### 3. A metadata-only guard
 
@@ -117,5 +120,5 @@ The guard compares `cargo metadata` with the plans. It parses no YAML, bash or R
 ## Open questions
 
 1. **Can `isolated` become fully generic?** The existing http/crypto and auth consumer scripts also check that certain crates are absent from the dependency tree. Phase 1 keeps them as `script` sets; a later field such as `forbid-deps` may replace them.
-2. **Matrix size.** All sets × operating systems could noticeably increase the number of PR jobs. Phase 1 measures it first. If needed, macOS and Windows run only in the scheduled full validation and PRs run Linux only, with fields that tell `os` from `os-full`.
+2. ~~**Matrix size.**~~ **Resolved (2026-12-03):** one job per set took a full run from 54 to 134 jobs, and macOS and Windows queue behind the organization's concurrency limits. Instead, one job runs per package × OS × toolchain, with the sets as sequential steps and no command dropped. There is no `os-full`; PR coverage stays the same.
 3. **Field names.** The names above are a proposal. Phase 1 may adjust them, and any change is written back to this RFC.

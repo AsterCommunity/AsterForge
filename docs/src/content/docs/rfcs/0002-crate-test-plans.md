@@ -9,6 +9,7 @@ title: "RFC 0002：在 Cargo 元数据中声明 crate 的测试计划"
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#195](https://github.com/AsterCommunity/AsterForge/issues/195) |
 | 相关 | RFC 0001（#178）、#171、#166、#173、#175 |
+| 修订 | 2026-12-03：第 1 阶段实现回写字段改动（`tests` 可以写 `lib`，新增 `test-args`、`examples`，`checks` 增加 `doctest`，`toolchain` 可以钉 nightly 日期，`services` 只能在 Linux 上）；未决问题 2 已解决：一个 job 对应“包 × 系统 × 工具链”，测试集作为其中的步骤 |
 
 ## 摘要
 
@@ -70,23 +71,25 @@ services = ["postgres", "mysql"]
 | --- | --- | --- |
 | `name` | 测试集名，包内唯一，用在 job 名和报错里 | 必填 |
 | `features` / `no-default-features` / `all-features` | 这一组的 feature 选择；`all-features` 表示"去掉互斥组之后能同时开启的全部 feature" | 默认 feature |
-| `tests` | 只跑这些 test target（`--test`）；不写表示全部 target | 全部 |
+| `tests` | 只跑这些 test target（`--test`），`lib` 表示 `--lib`；不写表示全部 target | 全部 |
+| `test-args` | 放在 `--` 之后传给测试程序的参数，例如 `["--ignored"]` 或测试名过滤 | 无 |
+| `examples` | 要用 `cargo run` 执行的 example；只有 `checks` 包含 `test` 时才算覆盖 | 无 |
 | `os` | `linux`、`macos`、`windows` 中的若干个 | `["linux"]` |
-| `services` | `postgres`、`mysql`、`redis` 中的若干个；CI 启动服务容器，服务不可用时失败，不跳过 | 无 |
+| `services` | `postgres`、`mysql`、`redis` 中的若干个；测试自己启动服务容器，需要 Docker，所以只能在 Linux 上运行，守卫拒绝和其他系统一起声明；服务不可用时失败，不跳过 | 无 |
 | `expect` | `pass`，或 `compile-error`（这个组合必须编译失败） | `pass` |
 | `isolated` | 在单独生成的消费者 crate 中构建，避开 workspace 的 feature 合并，用来发现"漏写了 feature 依赖" | `false` |
-| `checks` | 这一组要跑的检查：`test`、`clippy`、`doc` | 三者都跑 |
-| `toolchain` | `stable`、`msrv`、`nightly` | `stable` |
+| `checks` | 这一组要跑的检查：`test`、`doctest`（`cargo test --doc`，`--all-targets` 不包含它）、`clippy`、`doc` | `test`、`clippy`、`doc` |
+| `toolchain` | `stable`、`msrv`、`nightly`，或者钉住日期的 `nightly-YYYY-MM-DD` | `stable` |
 | `script` | 确实无法用上面字段表达的检查（Miri、fuzz 构建、macOS Swift、平台崩溃测试），指向仓库内的脚本；它仍然登记在元数据里，能被发现、被守卫检查 | 无 |
 
 **每个 crate 都会自动执行的通用检查不需要声明**：默认 feature 的 test 和 clippy、去掉互斥组后的全 feature clippy、MSRV check、docs.rs rustdoc。
 
 ### 2. 一个脚本生成矩阵并执行
 
-- `crate-test-plan.py --list [--packages …]`：读取 `cargo metadata`，输出"包 × 测试集 × 操作系统"的 JSON 矩阵，供 workflow 的 `strategy.matrix` 使用。`changed-crates.py` 只负责给出受影响的包，不再为每个 crate 输出一个 `has_*`。
+- `crate-test-plan.py --list [--packages …]`：读取 `cargo metadata`，输出 JSON 矩阵供 workflow 的 `strategy.matrix` 使用，每一项是“包 × 操作系统 × 工具链”，带上这一项要跑的测试集。`changed-crates.py` 只负责给出受影响的包，不再为每个 crate 输出一个 `has_*`。
 - `crate-test-plan.py --run <包> <测试集>`：按声明执行 test、clippy、doc。`expect = "compile-error"` 时断言编译失败；`isolated = true` 时生成消费者 crate 再构建；`services` 不可用时直接失败。
 - **不靠运行就能通过的情况一律失败**：声明了 `tests` 却一个测试都没执行的 target 视为失败，避免文件级 `cfg` 把整个文件编译成空、CI 却一片绿（来自 #171）。
-- workflow 只保留一个通用的 `rust-crate-tests.yml`，按矩阵运行，job 名为 `<包>/<测试集>/<系统>`；`check-results.py` 和 ci-gate 只登记这一个入口。
+- workflow 只保留一个通用的 `rust-crate-tests.yml`，按矩阵运行，job 名为 `<包>/<系统>`；同一个 job 里的测试集作为步骤依次运行、共用一个 `target/`，前面的测试集失败时后面的照常运行，最后统一判定 job 失败；`check-results.py` 和 ci-gate 只登记这一个入口。
 
 ### 3. 只读元数据的守卫
 
@@ -115,5 +118,5 @@ services = ["postgres", "mysql"]
 ## 未决问题
 
 1. **`isolated` 能否完全通用化**：现有的 http/crypto、auth 消费者脚本还会检查依赖树中"不应出现的 crate"。第 1 阶段先保留为 `script`，之后再决定是否增加一个 `forbid-deps` 之类的字段。
-2. **矩阵规模**：所有测试集 × 操作系统可能让 PR 的 job 数明显增加。第 1 阶段要先测量；必要时 macOS 和 Windows 只在定时全量验证中跑，PR 中只跑 Linux（字段可以区分 `os` 和 `os-full`）。
+2. ~~**矩阵规模**~~ **已解决（2026-12-03）**：按测试集拆 job 时，全选会从 54 个涨到 134 个，macOS 和 Windows 受组织并发上限影响要排队。改为一个 job 对应“包 × 系统 × 工具链”，测试集作为步骤依次运行，命令一条不少；不引入 `os-full`，PR 上的覆盖保持不变。
 3. **字段命名**：上面的字段名是提案，第 1 阶段实现时可以调整，但调整要回写本 RFC。

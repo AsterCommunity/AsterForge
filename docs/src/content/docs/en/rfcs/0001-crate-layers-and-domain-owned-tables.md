@@ -9,7 +9,7 @@ title: "RFC 0001: Crate layers and domain-owned tables"
 | Date | 2026-12-03 |
 | Tracking issue | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |
 | Related | #110, #165, #170, #172, #174, #175, #177, #180–#184 |
-| Revision | 2026-12-03: boundary audit findings adopted (#180–#183); startup API settled (`ForgeReady`); connection ownership settled (formerly #172 D2); domain names are reverse-DNS (#184); L0 gains a same-layer column; `db → metrics` resolved by #187; TLS backend selection settled (open question 1) |
+| Revision | 2026-12-03: boundary audit findings adopted (#180–#183); startup API settled (`ForgeReady`); connection ownership settled (formerly #172 D2); domain names are reverse-DNS (#184); L0 gains a same-layer column; `db → metrics` resolved by #187; TLS backend selection settled (open question 1); phase 1 complete (#185, #186); open question 4 resolved (#197, after #172); phase 3 moves `mail` first, a Cargo constraint; #181 follows the mechanical mail move; entry and store naming rules; typed domain errors in stores; `metrics → cache` same-layer edge registered (#205) |
 
 ## Summary
 
@@ -104,7 +104,7 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | `aster_forge_runtime` | Process/runtime primitives, components, leases | `utils` | `aster_forge_runtime_leases` | — |
 | `aster_forge_tasks` | Background task mechanics | `config?`, `runtime?`, `utils` | `aster_forge_scheduled_tasks` | `config`, `runtime` |
 | `aster_forge_cache` | Cache abstractions and backends | `config`, `runtime?`, `utils?` | — | `config`, `runtime` |
-| `aster_forge_metrics` | Metrics recorders and registration; `DbClientMetrics` (feature `db`) | `alloc?`, `config`, `crypto?`, `db?`, `http?`, `runtime?`, `utils` | — | `config`, `runtime` |
+| `aster_forge_metrics` | Metrics recorders and registration; `DbClientMetrics` (feature `db`); cache degradation metrics (feature `cache`, #205) | `alloc?`, `config`, `crypto?`, `db?`, `http?`, `runtime?`, `utils` | — | `cache` (#205), `config`, `runtime` |
 | `aster_forge_observability` | HTTP observability endpoints | `metrics?` | — | `metrics` |
 | `aster_forge_logging` | Tracing setup | `config` | — | `config` |
 | `aster_forge_cloud_files_linux` / `_windows` / `_macos_bridge` | Cloud-files platform adapters of the core, with no domain semantics | `cloud_files_core` | — | — |
@@ -150,7 +150,7 @@ The boundary audit also found violations that don't involve dependency direction
 
 | Issue | Problem | Rule broken |
 | --- | --- | --- |
-| #181 | mail's `MailTemplateCode` is a closed enum of 8 account flows, and the outbox table's column type is that enum | Product semantics in Forge. The fix is a product-supplied, validated newtype, done together with the mail table move. |
+| #181 | mail's `MailTemplateCode` is a closed enum of 8 account flows, and the outbox table's column type is that enum | Product semantics in Forge. The fix is a product-supplied, validated newtype, done in `aster_forge_mail` after the mechanical mail table move. |
 | #182 | `file_classification` (L0) gates its sea-orm derive on a TLS-selecting feature | Products pick the TLS backend once through `db` (open question 1). |
 | #183 | utils holds Drive-specific upload path layouts and task temp-dir layouts; tasks and mail have pure forwarders; config normalizes Gravatar settings | Product or domain semantics in L0; no forwarders. |
 
@@ -211,6 +211,8 @@ It never repairs tables, never creates or alters tables outside migration entrie
 - **Runtime-only consumers** (without the `migrations` feature) get a `ForgeReady` from `SchemaPreflight::new(&db).require::<S>()…run().await?`, which calls the same verification function. Requiring the same store twice is an error.
 - **No tuple-arity macros.** Every API that collects several things uses chained calls whose builder holds plain data, like `aster_forge_runtime`'s `register_bundle`.
 - A domain crate's `migrations` feature depends on its `store` feature, because the migration set carries the domain's table specs.
+- **Entry and store names.** An entry name's local part is `m<date>_<seq>_<table>`; the sequence counts from `000001` within each domain, independently of other domains. A store is named `<Name>Store` by default (`AuditLogStore`, `MailOutboxStore`). If the same crate already has a backend-neutral trait of that name (`aster_forge_tasks::ScheduledTaskStore`, `aster_forge_runtime::RuntimeLeaseStore`), the database implementation is `<Name>DbStore`, "the database implementation of that contract", and the trait keeps its name.
+- **Typed domain errors.** A store's input validation returns the domain's typed error (for example `ScheduledTaskStoreError::InvalidEntry { field, problem }`), never a text-only `DbError::non_retryable(String)`. Database errors get their own variant, whose `Display` doesn't carry driver text.
 
 ### Table ownership
 
@@ -232,10 +234,10 @@ It never repairs tables, never creates or alters tables outside migration entrie
    - ✅ Layer metadata on every crate, plus `check-crate-layers.py`. Current violations are `TODO(RFC-0001)` exceptions that later phases delete (#179).
    - ✅ `ReverseDns` (#184).
    - ✅ `db` stops depending on `metrics` (inversion), with one opening API (#187).
-   - The `ForgeStore` mechanism and `ForgeReady` (#185).
-   - `db_migration` takes explicit, domain-prefixed entry sets, and `run_product_migrations` returns `ForgeReady` (#186).
-2. **Pilot: audit** (after phase 1). Its table, store, entries, importer and tests move into `aster_forge_audit`, and `audit → mail` becomes an explicit input.
-3. **Remaining domains:** `mail` (with #181), `tasks`, `runtime` (with #180), and `config` (folding in #172). Per-table features and the related dependencies are removed from `db` and `db_migration`, and the exceptions are deleted. #182 and #183 can land independently at any point.
+   - ✅ The `ForgeStore` mechanism and `ForgeReady` (#185).
+   - ✅ `db_migration` takes explicit, domain-prefixed entry sets, and `run_product_migrations` returns `ForgeReady` (#186).
+2. **Pilot: audit** (after phase 1, #202). Its table, store, entries, importer and tests move into `aster_forge_audit`, and `audit → mail` becomes an explicit input.
+3. **Remaining domains:** `mail`, `tasks`, `runtime` (with #180), and `config` (folding in #172), each a mechanical move; #181 follows the mail move. **`mail` must go first, as a Cargo constraint:** once `runtime` or `tasks` owns its table it depends on `db`, and while `db → mail → runtime/tasks` exists that closes a cycle (Cargo counts optional dependencies), so `db → mail` has to be gone first. Per-table features and the related dependencies are removed from `db` and `db_migration`, and the exceptions are deleted. #182 and #183 can land independently at any point.
 4. **Auth redo** from P6 on writes its tables directly in their owning crates. The container tests of #177 land in their domain crates.
 
 Each phase is one or a few independently reviewable PRs. Table moves are mechanical (no behaviour change) to keep them reviewable.
@@ -258,4 +260,4 @@ Each phase is one or a few independently reviewable PRs. Table moves are mechani
    - **Scope:** only the database layer's TLS. SMTP (lettre), Redis and outbound HTTP TLS are separate backends; #166 handles the same problem for them.
 2. **Which crate owns the auth tables:** `aster_forge_auth`, `aster_forge_external_auth`, or the L3 account-flow kernel. Settle before P6.
 3. ~~**Whether `metrics` implements `db`'s metrics trait or products wire it.**~~ **Resolved (#187):** `metrics` provides `DbClientMetrics::new(&provider)` behind feature `db`, implementing db's `DbMetricsRecorder`. Products may also implement the trait themselves, and `MetricsRecorder` no longer requires it.
-4. **Whether `ValidatableConfig` moves down to L0.** Because `config_macros` is L1, `db` (L0) can't implement `ValidatableConfig` for `DatabaseConfig`, and products have to wrap it. If #85's uniform validation convention is to cover every config section, the trait should move down to L0.
+4. ~~**Whether `ValidatableConfig` moves down to L0.**~~ **Resolved (2026-12-03):** it doesn't. `aster_forge_config` gains a `db` feature that depends on `aster_forge_db` (L1 → L0, allowed) and implements `ValidatableConfig` for `aster_forge_db::DatabaseConfig`; the rules stay only in `db`, mirroring #187 (#197). This needs the `db → config` edge gone first, or it forms a cycle, so #197 follows the phase 3 `config` move (#172). Products then delete their copies of `DatabaseConfig` and the conversion functions.
