@@ -1,0 +1,1 @@
+CREATE TABLE aster_forge_t (id INTEGER PRIMARY KEY, a TEXT);

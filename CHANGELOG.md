@@ -27,6 +27,22 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **The schema-equals-entity check compares each server's own description of the table
+  (breaking for domain tests)** — `aster_forge_db_migration::test_support::
+  assert_schema_equals_entities` no longer reads each catalog by hand. It creates the entity's
+  table on a scratch database of the same backend and compares two `SchemaCapture`s
+  (`test_support::capture_schema`, new): PostgreSQL's deparsers (`pg_get_*def`, `format_type`,
+  plus owned sequences), MySQL's `SHOW CREATE TABLE` plus triggers, and SQLite's stored `CREATE`
+  text, normalized only for order and spelling. Precision, collation, partial and expression
+  indexes, generated columns, defaults, check constraints, foreign-key actions, triggers and table
+  options now compare as the server stores them; the old reader could not see MySQL collations at
+  all. Domain tests declare what the entity cannot express: `EntityTable::binary_key(column)`
+  (new, matching `ddl::binary_key`) for byte-wise keys, and an entity's unique column as its
+  migration's `unique_index`, which is now required. A migrated `aster_forge_*` table that no
+  `EntityTable` declares fails. The check's regression suite is
+  `tests/schema_cases.rs` with fixture cases per backend, every finding of #202's reviews among
+  them. (#210)
+
 - **Locatable panic fallback on stderr (breaking)** — `aster_forge_panic`'s
   `PanicOutput::Human` now carries a `StderrFallback`, the application's
   explicit choice of what stderr gets when the private report was not written

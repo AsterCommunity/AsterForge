@@ -29,13 +29,17 @@ pub fn binary_key(backend: DatabaseBackend, column: &'static str, length: u32) -
     let mut definition = ColumnDef::new(Alias::new(column));
     if backend == DatabaseBackend::MySql {
         // The character set and collation belong to the type, before NOT NULL and PRIMARY KEY.
-        definition.custom(Alias::new(format!(
-            "varchar({length}) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin"
-        )));
+        definition.custom(Alias::new(mysql_binary_key(length)));
     } else {
         definition.string_len(length);
     }
     definition
+}
+
+/// `MySQL`'s type for a [`binary_key`] of `length`; `test_support` declares the same type on the
+/// entity side (`EntityTable::binary_key`).
+pub(crate) fn mysql_binary_key(length: u32) -> String {
+    format!("varchar({length}) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin")
 }
 
 /// A non-unique index `name` on `columns` of `table` (`IF NOT EXISTS` where the backend has it).
