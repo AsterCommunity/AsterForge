@@ -65,7 +65,7 @@ checks = ["test"]
 | --- | --- | --- |
 | `name` | Unique within the crate; the set's step name in its job. `generic` is reserved | required |
 | `features`, `no-default-features`, `all-features` | Feature selection; `all-features` respects `exclusive-features` | default features |
-| `tests` | Run only these test targets; `lib` means the library's unit tests. Each listed target must run at least one test | all targets |
+| `tests` | Run only these test targets; `lib` means the library's unit tests. Each listed target must run at least one test; without `tests`, so must each feature-gated test target the set's features build (the generic set included), and a `test-args` filter must select at least one test | all targets |
 | `test-args` | Arguments after `--` for the test run, e.g. `["--ignored"]` | none |
 | `examples` | Examples to `cargo run` after the tests | none |
 | `os` | `linux`, `macos`, `windows` | `["linux"]` |

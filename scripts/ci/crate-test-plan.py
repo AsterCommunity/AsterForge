@@ -196,6 +196,14 @@ def implicit() -> list[dict]:
     return [{**DEFAULTS, "checks": ["test", "clippy"]}, {**DEFAULTS, "all-features": True, "checks": ["clippy"]}]
 
 
+def gated_tests(package: dict, plan: dict) -> list[str]:
+    """The feature-gated test targets a set's features build. Without `tests`, the run checks that
+    each of them ran a test, so a target the guard counts as covered can't pass empty."""
+    on = enabled(package, plan)
+    return [t["name"] for t in package["targets"]
+            if "test" in t["kind"] and t.get("required-features") and set(t["required-features"]) <= on]
+
+
 def covers(package: dict, plan: dict, target: dict) -> bool:
     if plan["script"] or plan["expect"] != "pass" or plan["isolated"]:
         return False
@@ -281,7 +289,7 @@ def generic_steps(package: dict) -> list[dict]:
     compat = feature_args(package, {**DEFAULTS, "all-features": True})
     steps = [cargo(package["rust_version"], "check", package, ["--all-targets"])] if package.get("rust_version") else []
     steps += [
-        cargo("stable", "test", package, ["--all-targets"]),
+        cargo("stable", "test", package, ["--all-targets"], count=gated_tests(package, DEFAULTS)),
         cargo("stable", "clippy", package, ["--all-targets", "--", "-D", "warnings"]),
         cargo("stable", "clippy", package, ["--all-targets", *compat, "--", "-D", "warnings"]),
     ]
@@ -310,8 +318,10 @@ def steps(package: dict, plan: dict, root: Path, consumer: Path) -> list[dict]:
     if "test" in plan["checks"]:
         targets = [arg for t in plan["tests"] for arg in (["--lib"] if t == "lib" else ["--test", t])] or ["--all-targets"]
         args = ["--", *plan["test-args"]] if plan["test-args"] else []
-        # Listed targets must each run a test; a name filter over all targets must run at least one.
-        run.append(cargo(tc, "test", package, [*features, "--no-fail-fast", *targets, *args], count=plan["tests"],
+        # Listed targets, or without `tests` every feature-gated target built, must each run a test;
+        # a name filter over all targets must run at least one.
+        count = plan["tests"] or gated_tests(package, plan)
+        run.append(cargo(tc, "test", package, [*features, "--no-fail-fast", *targets, *args], count=count,
                          any=bool(plan["test-args"]) and not plan["tests"]))
         run += [cargo(tc, "run", package, [*features, "--example", e]) for e in plan["examples"]]
     if "doctest" in plan["checks"]:

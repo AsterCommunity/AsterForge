@@ -415,11 +415,15 @@ class RunnerTests(unittest.TestCase):
             {"name": "same-name", "tests": ["lib", "probe"], "checks": ["test"]},
             {"name": "filter-none", "test-args": ["renamed_case", "--exact"], "checks": ["test"]},
             {"name": "filter-some", "test-args": ["runs"], "checks": ["test"]},
+            {"name": "gated", "features": ["g"], "checks": ["test"]},
+            {"name": "gated-filter-lib-only", "features": ["g"], "test-args": ["--exact", "tests::unit"], "checks": ["test"]},
+            {"name": "gated-filter-all", "features": ["g"], "test-args": ["unit"], "checks": ["test"]},
+            {"name": "hollow", "features": ["h"], "checks": ["test"]},
         ]
-        toml = "[features]\na = []\nb = []\n\n" + "".join(
+        toml = "[features]\na = []\nb = []\ng = []\nh = []\n\n" + "".join(
             "[[package.metadata.aster-forge.test]]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in s.items()) + "\n"
             for s in sets
-        )
+        ) + '[[test]]\nname = "gated"\nrequired-features = ["g"]\n\n[[test]]\nname = "hollow"\nrequired-features = ["h"]\n\n'
         write_crate(self.root, "probe", toml, {
             "src/lib.rs": '#[cfg(all(feature = "a", feature = "b"))]\ncompile_error!("a and b are exclusive");\n'
                           "#[cfg(test)]\nmod tests {\n    #[test]\n    fn unit() {}\n}\n",
@@ -427,6 +431,9 @@ class RunnerTests(unittest.TestCase):
             "tests/empty.rs": '#![cfg(feature = "never")]\n',
             # An integration test named like the library, compiled empty.
             "tests/probe.rs": '#![cfg(feature = "never")]\n',
+            "tests/gated.rs": "#[test]\nfn unit_in_gated() {}\n",
+            # Built once `h` is on (its required feature), but compiled empty.
+            "tests/hollow.rs": '#![cfg(feature = "never")]\n',
         })
 
     def tearDown(self):
@@ -457,6 +464,25 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("no test ran in probe", stderr)
         self.assertNotIn("lib", stderr.split("no test ran in", 1)[1])
+
+    def test_every_feature_gated_target_built_without_tests_must_run_a_test(self):
+        # Without `tests`, the guard counts a set as covering each gated target its features build,
+        # so each such target must run a test even though the lib runs some.
+        self.assertEqual(self.run_sets(self.root, "gated")[0], 0)
+        code, stderr = self.run_sets(self.root, "gated-filter-lib-only")
+        self.assertEqual(code, 1)
+        self.assertIn("no test ran in gated", stderr)
+        self.assertEqual(self.run_sets(self.root, "gated-filter-all")[0], 0)
+        code, stderr = self.run_sets(self.root, "hollow")
+        self.assertEqual(code, 1)
+        self.assertIn("no test ran in hollow", stderr)
+
+    def test_the_generic_test_run_checks_the_gated_targets_default_features_build(self):
+        package = pkg(features={"default": ["x"], "x": [], "y": []},
+                      targets=[("on", "test", ["x"]), ("off", "test", ["y"]), ("plain", "test", None)])
+        test_step = next(step for step in plan.generic_steps(package) if step["argv"][2] == "test")
+        self.assertEqual(test_step["count"], ["on"])
+        self.assertEqual(plan.gated_tests(package, {**plan.DEFAULTS, "features": ["y"], "no-default-features": True}), ["off"])
 
     def test_a_name_filter_over_all_targets_must_run_a_test(self):
         code, stderr = self.run_sets(self.root, "filter-none")
@@ -494,7 +520,7 @@ class RunnerTests(unittest.TestCase):
         jobs = json.loads(stdout.getvalue())
         self.assertEqual([(job["name"], job["sets"]) for job in jobs], [("probe/linux", [
             "generic", "both", "one", "both-isolated", "one-isolated", "real", "empty", "ignored", "redis",
-            "same-name", "filter-none", "filter-some",
+            "same-name", "filter-none", "filter-some", "gated", "gated-filter-lib-only", "gated-filter-all", "hollow",
         ])])
         self.assertEqual((jobs[0]["msrv"], jobs[0]["services"]), ("1.85", ["redis"]))
         with contextlib.redirect_stderr(io.StringIO()), mock.patch.object(plan, "UNCOVERED", {}):
