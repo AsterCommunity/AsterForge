@@ -392,10 +392,12 @@ impl AuditLogStore {
     ///
     /// The insert is the only statement: the entry is built from the request and the id the
     /// insert reported (`RETURNING id` where the backend supports it, as `PostgreSQL` does, the
-    /// driver's last insert id on `MySQL`), never read back. Once the row is written nothing
-    /// else can fail, so an error means the row was not written and retrying cannot store it
-    /// twice. The entry equals what a later read returns, on every backend (`created_at` at
-    /// microsecond precision).
+    /// driver's last insert id on `MySQL`), never read back, so no failure after the write can
+    /// report a stored row as failed. A retryable error (lock timeout, deadlock) comes from the
+    /// insert itself, which then wrote nothing. A lost response to the insert (a dropped
+    /// connection) leaves the outcome unknown, as for any write; it is not classified retryable,
+    /// and a caller that retries it anyway must check the table first. The entry equals what a
+    /// later read returns, on every backend (`created_at` at microsecond precision).
     ///
     /// # Errors
     ///
