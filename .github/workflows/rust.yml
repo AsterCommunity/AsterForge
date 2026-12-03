@@ -31,8 +31,10 @@ on:
       - '.github/workflows/**'
 
 concurrency:
-  group: rust-ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # One run per ref: a newer push to a pull request or to master supersedes the
+  # older run, so consecutive merges test only the latest master commit.
+  group: rust-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
