@@ -22,6 +22,14 @@ name = "feature-consumers"
 script = "scripts/test-http-crypto-features.py"
 toolchain = "msrv"
 
+# Both HTTP TLS backends compiled in: fallback clients are a configuration error and injected
+# clients are used as given (#166).
+[[package.metadata.aster-forge.test]]
+name = "tls-both"
+features = ["native-tls", "github", "google", "microsoft", "qq"]
+tests = ["lib"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
 # Default rustls (AWS-LC) backend; the native-tls and ring features are alternatives.
 features = ["github", "google", "microsoft", "qq", "openapi", "sea-orm"]

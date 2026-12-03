@@ -35,6 +35,16 @@ pub struct OtlpMetricsConfig {
     pub max_request_bytes: usize,
     /// Upper bound accepted for one export response body (at most 1 MiB).
     pub max_response_bytes: usize,
+    /// The product's outbound HTTP configuration (TLS backend, proxy, trust roots, user agent),
+    /// configured once like the client it passes to external authentication.
+    ///
+    /// The exporter overrides only its deadlines: `timeout` and `connect_timeout` are both set to
+    /// [`Self::timeout`]. Everything else, including the proxy, is kept as given.
+    ///
+    /// `None` uses Forge's default: direct connections (no proxy) and the only compiled TLS
+    /// backend. With both rustls and native-tls compiled in, `None` fails exporter construction
+    /// with [`MetricError::TlsBackendNotChosen`]; it never falls back to native TLS.
+    pub outbound_http: Option<aster_forge_http::HttpClientBuilder>,
 }
 
 impl fmt::Debug for OtlpMetricsConfig {
@@ -44,6 +54,13 @@ impl fmt::Debug for OtlpMetricsConfig {
             .field("headers", &"[REDACTED]")
             .field("timeout", &self.timeout)
             .field("interval", &self.interval)
+            .field(
+                "outbound_http",
+                &self
+                    .outbound_http
+                    .as_ref()
+                    .map(aster_forge_http::HttpClientBuilder::settings),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -170,25 +187,9 @@ impl MetricsProviderBuilder {
                 "OTLP exporter is already configured".into(),
             ));
         }
-        let timeout = config.timeout;
-        // reqwest's blocking client must be built outside an async runtime.
-        let client = std::thread::spawn(move || {
-            aster_forge_http::HttpClient::builder()
-                .timeout(timeout)
-                .connect_timeout(timeout)
-                .no_proxy()
-                .build_blocking()
-        })
-        .join()
-        .map_err(|_| MetricError::Initialization)?
-        .map_err(|_| MetricError::Initialization)?;
         let interval = config.interval;
         let diagnostics = OtlpExportDiagnostics::default();
-        let exporter = HttpExporter {
-            config,
-            client,
-            diagnostics: diagnostics.clone(),
-        };
+        let exporter = HttpExporter::new(config, diagnostics.clone())?;
         self.sdk = self.sdk.with_reader(
             PeriodicReader::builder(exporter)
                 .with_interval(interval)
@@ -207,6 +208,36 @@ struct HttpExporter {
 }
 
 impl HttpExporter {
+    /// The client configuration: the product's builder, or Forge's direct-connection default,
+    /// with only the exporter's deadlines applied on top.
+    fn http_builder(config: &OtlpMetricsConfig) -> aster_forge_http::HttpClientBuilder {
+        match &config.outbound_http {
+            Some(builder) => builder.clone(),
+            None => aster_forge_http::HttpClient::builder().no_proxy(),
+        }
+        .timeout(config.timeout)
+        .connect_timeout(config.timeout)
+    }
+
+    fn new(config: OtlpMetricsConfig, diagnostics: OtlpExportDiagnostics) -> MetricResult<Self> {
+        let builder = Self::http_builder(&config);
+        // reqwest's blocking client must be built outside an async runtime.
+        let client = std::thread::spawn(move || builder.build_blocking())
+            .join()
+            .map_err(|_| MetricError::Initialization)?
+            .map_err(|error| match error {
+                aster_forge_http::HttpClientBuildError::TlsBackendNotChosen => {
+                    MetricError::TlsBackendNotChosen
+                }
+                _ => MetricError::Initialization,
+            })?;
+        Ok(Self {
+            config,
+            client,
+            diagnostics,
+        })
+    }
+
     fn send(&self, metrics: &ResourceMetrics) -> MetricResult<()> {
         use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
         for scope in metrics.scope_metrics() {
@@ -302,7 +333,7 @@ impl PushMetricExporter for HttpExporter {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{MetricDescriptor, MetricsProvider, ProductCounter};
     use std::{
@@ -359,7 +390,121 @@ mod tests {
             interval: Duration::from_mins(1),
             max_request_bytes: 1024 * 1024,
             max_response_bytes: 1024,
+            outbound_http: outbound_http(),
         }
+    }
+
+    /// The test product's explicit backend when both are compiled in, as every product must name
+    /// one. rustls with ring needs the application to install its provider, which these tests
+    /// don't, so they name native TLS there.
+    #[cfg(all(
+        any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
+        any(feature = "native-tls", feature = "native-tls-vendored")
+    ))]
+    fn chosen_backend() -> aster_forge_http::TlsBackend {
+        #[cfg(feature = "rustls-aws-lc-rs")]
+        return aster_forge_http::TlsBackend::Rustls;
+        #[cfg(not(feature = "rustls-aws-lc-rs"))]
+        aster_forge_http::TlsBackend::Native
+    }
+
+    const BOTH_TLS: bool = cfg!(all(
+        any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
+        any(feature = "native-tls", feature = "native-tls-vendored")
+    ));
+
+    /// The test product's builder (direct connections) only when both backends are compiled in,
+    /// where every product must name one; otherwise Forge's default.
+    pub(crate) fn outbound_http() -> Option<aster_forge_http::HttpClientBuilder> {
+        BOTH_TLS.then(|| product_builder().no_proxy())
+    }
+
+    fn product_builder() -> aster_forge_http::HttpClientBuilder {
+        let builder = aster_forge_http::HttpClient::builder();
+        #[cfg(all(
+            any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
+            any(feature = "native-tls", feature = "native-tls-vendored")
+        ))]
+        let builder = builder.tls_backend(chosen_backend());
+        builder
+    }
+
+    #[cfg(not(all(
+        any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
+        any(feature = "native-tls", feature = "native-tls-vendored")
+    )))]
+    #[test]
+    fn default_outbound_http_uses_the_single_compiled_backend_without_a_proxy() {
+        let mut config = config("http://127.0.0.1:9/v1/metrics".into());
+        config.outbound_http = None;
+        let http = HttpExporter::http_builder(&config).settings();
+        HttpExporter::new(config, OtlpExportDiagnostics::default()).unwrap();
+        assert_eq!(http.tls_backend, None);
+        assert_eq!(http.proxy, aster_forge_http::HttpProxySetting::Disabled);
+        assert_eq!(http.timeout, Some(Duration::from_millis(250)));
+        assert_eq!(http.connect_timeout, Duration::from_millis(250));
+    }
+
+    #[cfg(all(
+        any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
+        any(feature = "native-tls", feature = "native-tls-vendored")
+    ))]
+    #[test]
+    fn default_outbound_http_with_both_backends_compiled_is_a_typed_startup_error() {
+        let mut config = config("http://127.0.0.1:9/v1/metrics".into());
+        config.outbound_http = None;
+        let error = HttpExporter::new(config.clone(), OtlpExportDiagnostics::default())
+            .err()
+            .unwrap();
+        assert_eq!(error, MetricError::TlsBackendNotChosen);
+        let message = error.to_string();
+        for needle in ["rustls", "native-tls", "outbound_http", "tls_backend"] {
+            assert!(message.contains(needle), "{message}");
+        }
+        let built = MetricsProvider::builder().with_otlp(config).err().unwrap();
+        assert_eq!(built, MetricError::TlsBackendNotChosen);
+    }
+
+    #[cfg(any(
+        feature = "rustls-aws-lc-rs",
+        feature = "rustls-ring",
+        feature = "native-tls",
+        feature = "native-tls-vendored"
+    ))]
+    #[test]
+    fn product_builder_keeps_its_backend_and_proxy_and_takes_the_exporter_deadlines() {
+        let backends = [
+            // rustls with ring needs an application-installed provider; see `chosen_backend`.
+            #[cfg(feature = "rustls-aws-lc-rs")]
+            aster_forge_http::TlsBackend::Rustls,
+            #[cfg(any(feature = "native-tls", feature = "native-tls-vendored"))]
+            aster_forge_http::TlsBackend::Native,
+        ];
+        for backend in backends {
+            let mut config = config("http://127.0.0.1:9/v1/metrics".into());
+            config.outbound_http = Some(
+                aster_forge_http::HttpClient::builder()
+                    .tls_backend(backend)
+                    .proxy(reqwest::Proxy::all("http://127.0.0.1:3128").unwrap())
+                    .timeout(Duration::from_secs(50))
+                    .connect_timeout(Duration::from_secs(40)),
+            );
+            let http = HttpExporter::http_builder(&config).settings();
+            HttpExporter::new(config, OtlpExportDiagnostics::default()).unwrap();
+            assert_eq!(http.tls_backend, Some(backend));
+            assert_eq!(http.proxy, aster_forge_http::HttpProxySetting::Explicit);
+            assert_eq!(http.timeout, Some(Duration::from_millis(250)));
+            assert_eq!(http.connect_timeout, Duration::from_millis(250));
+        }
+    }
+
+    #[test]
+    fn product_builder_without_a_proxy_override_keeps_system_proxies() {
+        let mut config = config("http://127.0.0.1:9/v1/metrics".into());
+        config.outbound_http = Some(product_builder());
+        let http = HttpExporter::http_builder(&config).settings();
+        HttpExporter::new(config, OtlpExportDiagnostics::default()).unwrap();
+        assert_eq!(http.proxy, aster_forge_http::HttpProxySetting::System);
     }
 
     #[tokio::test]
@@ -590,15 +735,7 @@ mod tests {
             let (endpoint, received) = receiver(status, response);
             let mut config = config(endpoint);
             config.max_response_bytes = limit;
-            let exporter = HttpExporter {
-                client: aster_forge_http::HttpClient::builder()
-                    .no_proxy()
-                    .timeout(config.timeout)
-                    .build_blocking()
-                    .unwrap(),
-                config,
-                diagnostics: OtlpExportDiagnostics::default(),
-            };
+            let exporter = HttpExporter::new(config, OtlpExportDiagnostics::default()).unwrap();
             assert_eq!(
                 exporter.send(&ResourceMetrics::default()),
                 Err(MetricError::Export)
@@ -620,15 +757,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             drop(stream);
         });
-        let exporter = HttpExporter {
-            client: aster_forge_http::HttpClient::builder()
-                .no_proxy()
-                .timeout(config.timeout)
-                .build_blocking()
-                .unwrap(),
-            config,
-            diagnostics: OtlpExportDiagnostics::default(),
-        };
+        let exporter = HttpExporter::new(config, OtlpExportDiagnostics::default()).unwrap();
         let start = std::time::Instant::now();
         assert_eq!(
             exporter.send(&ResourceMetrics::default()),

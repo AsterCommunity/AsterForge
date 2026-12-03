@@ -95,7 +95,7 @@ mod tests {
             .expect("test request should build");
 
         let response = execute_reqwest_buffered_limited(
-            &crate::HttpClient::builder().build().unwrap(),
+            &crate::test_support::builder().build().unwrap(),
             request,
             4,
         )
@@ -119,7 +119,7 @@ mod tests {
             .expect("test request should build");
 
         let error = execute_reqwest_buffered_limited(
-            &crate::HttpClient::builder().build().unwrap(),
+            &crate::test_support::builder().build().unwrap(),
             request,
             4,
         )

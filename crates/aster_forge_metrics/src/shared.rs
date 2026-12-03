@@ -615,6 +615,7 @@ mod tests {
                 interval: Duration::from_mins(1),
                 max_request_bytes: 1024 * 1024,
                 max_response_bytes: 1024,
+                outbound_http: crate::otlp::tests::outbound_http(),
             })
             .unwrap();
         let provider = builder.build().unwrap();

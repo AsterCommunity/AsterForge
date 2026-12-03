@@ -4,7 +4,11 @@ title: "aster_forge_cache"
 
 > API 参考：[docs.rs/aster_forge_cache](https://docs.rs/aster_forge_cache)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-Redis 连接默认通过 rustls (`redis` feature)。需要平台 TLS 时，关闭默认 features 并使用 `redis-native-tls`；内存 backend 不编译任何 TLS 后端。
+默认 features（`memory`）不编译 Redis，也不编译 TLS。Redis backend 由产品二选一：`redis`（rustls）或 `redis-native-tls`（平台 TLS）。
+
+**TLS 规则（#166）：rustls 是默认；native-tls 只能由产品显式选择；两个后端同时编译进来时必须显式选择。** redis-rs 无法按连接选择后端，两者都编译时会静默使用 rustls，所以同时开启 `redis` 和 `redis-native-tls` 是编译错误，
+错误信息给出用 `cargo tree -e features -i aster_forge_cache` 找到另一条依赖边的方法。在本次修复（#166）之前，`redis-native-tls`
+会经 Cargo 的同名 feature 规则连带开启 `redis`，实际使用的一直是 rustls；现在只开启 native-tls。
 
 `aster_forge_cache` 提供共享缓存抽象和内存/Redis 后端构造。公共 API 是 byte-oriented 的 object-safe trait，并通过扩展 trait 提供 JSON 便利方法。
 

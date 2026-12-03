@@ -10,3 +10,11 @@ pub fn initialize_tls() {
         let _ = provider.install_default();
     }
 }
+
+/// A builder that names the backend whenever both are compiled in, as products must.
+pub fn builder() -> aster_forge_http::HttpClientBuilder {
+    let builder = aster_forge_http::HttpClient::builder();
+    #[cfg(all(feature = "rustls", feature = "native-tls"))]
+    let builder = builder.tls_backend(aster_forge_http::TlsBackend::Rustls);
+    builder
+}

@@ -139,6 +139,13 @@ pub trait ObservabilityConfigSource {
     fn otlp_metrics(&self) -> Option<OtlpMetricsSettings>;
     /// Metrics identity.
     fn identity(&self) -> MetricsIdentity;
+    /// The product's outbound HTTP configuration for the OTLP exporter; see
+    /// [`OtlpMetricsConfig::outbound_http`]. Required (with a chosen TLS backend) when both TLS
+    /// backends are compiled in.
+    #[cfg(feature = "otlp")]
+    fn otlp_outbound_http(&self) -> Option<aster_forge_http::HttpClientBuilder> {
+        None
+    }
 }
 
 impl ValidatableConfig for ObservabilityConfig {
@@ -253,6 +260,7 @@ impl ObservabilityConfig {
             interval: std::time::Duration::from_secs(self.otlp_metrics.interval_seconds),
             max_request_bytes: 16 * 1024 * 1024,
             max_response_bytes: 64 * 1024,
+            outbound_http: None,
         }
     }
 }
@@ -325,6 +333,7 @@ impl MetricsProvider {
                 interval: std::time::Duration::from_secs(settings.interval_seconds),
                 max_request_bytes: 16 * 1024 * 1024,
                 max_response_bytes: 64 * 1024,
+                outbound_http: source.otlp_outbound_http(),
             };
             builder.with_otlp(transport)?.0
         } else {

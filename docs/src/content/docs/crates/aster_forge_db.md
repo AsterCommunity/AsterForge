@@ -365,6 +365,15 @@ aster_forge_db = {
 aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge", features = ["all"] }
 ```
 
+### 数据库 TLS 后端
+
+**TLS 规则（#166）：rustls 是默认；native-tls 只能由产品显式选择；两个后端同时编译进来时必须显式选择。**
+
+- 默认 feature `rustls` 选择 rustls。需要平台 TLS 时关闭默认 features 并开启 `native-tls`。
+- 两者都不开也能编译（RFC 0001 OQ1）：TLS 后端由产品在 `aster_forge_db` 上选一次，其他 Forge crate 不替产品选。
+- sqlx 无法按连接选择后端，两者都编译时会静默使用 native-tls，所以同时开启 `rustls` 和 `native-tls` 是编译错误。错误信息
+  说明要关闭默认 features，并给出用 `cargo tree -e features -i aster_forge_db` 找到另一条依赖边的方法。
+
 ### 测试专用 feature 与 release 构建
 
 `test-support`（`database-container-tests` 也会隐式开启它）把活的 `pause_point!`、`interleave` 场景 API 和

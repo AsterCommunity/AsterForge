@@ -17,6 +17,15 @@
     )
 )]
 
+// sqlx (through sea-orm) silently prefers native-tls when both runtimes are compiled in, so
+// "both" would leave the backend to whichever dependency edge enabled the second one (#166).
+#[cfg(all(feature = "rustls", feature = "native-tls"))]
+compile_error!(
+    "aster_forge_db: features `rustls` and `native-tls` select the database TLS backend and are \
+     mutually exclusive; enable exactly one (`native-tls` needs `default-features = false`), and \
+     find the edge that enabled the other with `cargo tree -e features -i aster_forge_db`"
+);
+
 #[cfg(feature = "runtime-component")]
 mod component;
 pub mod connection;

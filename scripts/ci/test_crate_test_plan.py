@@ -511,6 +511,12 @@ class RunnerTests(unittest.TestCase):
             "cargo +stable test --locked -p probe --no-fail-fast --test real",
         ])
 
+    def test_compatible_features_prints_each_crates_all_compatible_feature_args(self):
+        # The arguments are feature_args' all-features form; exclusive groups are covered above.
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(plan.main(["--manifest-path", str(self.root / "Cargo.toml"), "--compatible-features"]), 0)
+        self.assertEqual(stdout.getvalue(), "probe\t--all-features\n")
+
     def test_check_and_list_from_cargo_metadata(self):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as stderr:
             self.assertEqual(plan.main(["--manifest-path", str(self.root / "Cargo.toml"), "--check"]), 1)

@@ -2,7 +2,6 @@
 //! TLS trust roots and hostname validation, and blocking-factory identity selection.
 mod support;
 
-use aster_forge_http::HttpClient;
 #[cfg(any(feature = "rustls", feature = "native-tls"))]
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,7 +27,7 @@ async fn explicit_proxy_and_pinned_dns_have_an_order_independent_boundary() {
     support::initialize_tls();
     // An HTTP forward proxy receives the absolute target, without needing target DNS.
     let (proxy, task) = origin().await;
-    let client = HttpClient::builder()
+    let client = support::builder()
         .proxy(reqwest::Proxy::all(format!("http://{proxy}")).unwrap())
         .build()
         .unwrap();
@@ -53,7 +52,7 @@ async fn explicit_proxy_and_pinned_dns_have_an_order_independent_boundary() {
         let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy = reqwest::Proxy::all(format!("http://{}", proxy_listener.local_addr().unwrap()))
             .unwrap();
-        let builder = HttpClient::builder()
+        let builder = support::builder()
             .connect_timeout(Duration::from_secs(1))
             .pool_idle_timeout(Duration::from_secs(2))
             .pool_max_idle_per_host(1);
@@ -104,7 +103,7 @@ async fn idle_read_timer_does_not_become_a_whole_download_deadline() {
             socket.write_all(&[*byte]).await.unwrap();
         }
     });
-    let client = HttpClient::builder()
+    let client = support::builder()
         .no_proxy()
         .without_total_timeout()
         .read_timeout(Duration::from_millis(100))
@@ -140,7 +139,7 @@ async fn idle_read_timer_does_not_become_a_whole_download_deadline() {
     );
     task.await.unwrap();
     // Upload protocols can explicitly disable the header-read timer and own progress cancellation.
-    let _client = HttpClient::builder()
+    let _client = support::builder()
         .without_read_timeout()
         .without_total_timeout()
         .build()
@@ -215,7 +214,7 @@ async fn added_trust_roots_preserve_certificate_and_hostname_validation() {
                 tls.shutdown().await.unwrap();
             }
         });
-        let builder = HttpClient::builder()
+        let builder = support::builder()
             .tls_backend(backend)
             .resolve_to_addrs(host, &[addr]);
         let builder = if trusted {
@@ -257,7 +256,7 @@ fn blocking_factory_preserves_proxy_dns_tls_root_and_no_redirect_contracts() {
             String::from_utf8_lossy(&bytes[..len]).to_string()
         });
         let proxy = reqwest::Proxy::all("http://127.0.0.1:1").unwrap();
-        let builder = HttpClient::builder()
+        let builder = support::builder()
             .user_agent("BlockingProduct/42")
             .connect_timeout(Duration::from_secs(1))
             .without_total_timeout()
@@ -295,7 +294,7 @@ fn blocking_factory_preserves_proxy_dns_tls_root_and_no_redirect_contracts() {
             .unwrap();
         String::from_utf8_lossy(&bytes[..len]).to_string()
     });
-    let client = HttpClient::builder()
+    let client = support::builder()
         .proxy(reqwest::Proxy::all(format!("http://{addr}")).unwrap())
         .timeout(Duration::from_secs(1))
         .build_blocking()
@@ -335,7 +334,7 @@ fn blocking_default_identity_and_invalid_identity_are_explicit() {
             .unwrap();
         String::from_utf8_lossy(&bytes[..len]).to_string()
     });
-    let client = HttpClient::builder()
+    let client = support::builder()
         .no_proxy()
         .timeout(Duration::from_secs(2))
         .build_blocking()
@@ -350,13 +349,13 @@ fn blocking_default_identity_and_invalid_identity_are_explicit() {
     );
     assert!(task.join().unwrap().contains("aster_forge_http/"));
     assert!(
-        HttpClient::builder()
+        support::builder()
             .user_agent("bad\r\nidentity")
             .build_blocking()
             .is_err()
     );
     assert!(
-        HttpClient::builder()
+        support::builder()
             .user_agent("bad\r\nidentity")
             .build()
             .is_err()
@@ -395,7 +394,7 @@ fn blocking_tls_selection_preserves_trust_and_hostname_validation() {
                     });
             });
             let addr = address.recv_timeout(Duration::from_secs(5)).unwrap();
-            let builder = HttpClient::builder()
+            let builder = support::builder()
                 .tls_backend(backend)
                 .timeout(Duration::from_secs(5))
                 .resolve_to_addrs(host, &[addr]);

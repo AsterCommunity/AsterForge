@@ -83,6 +83,7 @@ python3 scripts/ci/crate-test-plan.py --check                      # the guard (
 python3 scripts/ci/crate-test-plan.py --list --packages <crate>... # the JSON matrix
 python3 scripts/ci/crate-test-plan.py --run <crate> [<set>...]     # run sets locally (default: generic + this OS)
 python3 scripts/ci/crate-test-plan.py --run <crate> <set> --dry-run
+python3 scripts/ci/crate-test-plan.py --compatible-features      # "<crate>\t<cargo args>" per crate: every compatible feature
 ```
 
 The change-detection job turns `changed-crates.py`'s `packages` into the matrix

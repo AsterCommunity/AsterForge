@@ -1,45 +1,96 @@
 #!/usr/bin/env python3
-"""Keep the default Forge workspace dependency graph on rustls."""
+"""Rustls by default; native TLS only by explicit choice, and then native TLS alone.
+
+Rustls is the baseline (#166): native TLS is used only when a product chooses it, on
+`aster_forge_db` (`native-tls`), on a crate's `*-native-tls` feature, or per client with
+`aster_forge_http::TlsBackend::Native`. A default feature that enabled it, directly or through a
+forward, would make that choice for every product. For each workspace member this resolves its
+normal and build dependency tree with default features on every target (`cargo tree -p <crate>
+--target all -e normal,build`) and fails, naming the crate, if a native TLS crate is in it.
+
+The reverse also holds: a crate's `*native-tls*` feature, enabled alone, must reach no rustls
+stack. Cargo makes `dep/feature` also enable a crate feature named `dep`, so a
+`redis-native-tls = ["redis/tokio-native-tls-comp"]` next to a rustls `redis` feature silently
+selected both (and redis-rs then used rustls); such forwards must use `dep?/feature`.
+
+Dev-dependencies are exempt: tests pick a backend as a product would. So is test support
+(`layer = "test"`), whose container clients bring their own TLS.
+
+    check-native-tls.py [--manifest-path Cargo.toml]
+"""
 
 from __future__ import annotations
 
+import argparse
+import json
 import subprocess
 import sys
 
+# Crates that exist in a dependency tree only when something selected native TLS.
+NATIVE_TLS_CRATES = frozenset(
+    {"native-tls", "tokio-native-tls", "hyper-tls", "async-native-tls", "openssl", "openssl-sys"}
+)
 
-def main() -> int:
-    result = subprocess.run(
-        [
-            "cargo",
-            "tree",
-            "--workspace",
-            "--all-targets",
-            "--locked",
-            "--prefix",
-            "none",
-            "-e",
-            "normal,build",
-        ],
-        check=False,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    if result.returncode:
-        print(result.stdout, end="")
-        return result.returncode
-    native = [
-        line
-        for line in result.stdout.splitlines()
-        if any(token in {"native-tls", "native-tls-vendored"} for token in line.split())
-    ]
-    if native:
-        print("default workspace graph unexpectedly enables native-tls:", file=sys.stderr)
-        print("\n".join(native), file=sys.stderr)
-        return 1
-    print("PASS default workspace graph: native-tls absent; rustls remains the default")
-    return 0
+
+# Crates that exist in a dependency tree only when something selected rustls.
+RUSTLS_CRATES = frozenset({"rustls", "tokio-rustls", "hyper-rustls", "rustls-platform-verifier"})
+
+
+def crates_in(tree: str, names: frozenset[str]) -> list[str]:
+    """The `names` in `cargo tree --prefix none -f '{p}'` output (`name vX.Y.Z ...`)."""
+    return sorted({line.split()[0] for line in tree.splitlines() if line.split() and line.split()[0] in names})
+
+
+def native_crates(tree: str) -> list[str]:
+    return crates_in(tree, NATIVE_TLS_CRATES)
+
+
+def rustls_crates(tree: str) -> list[str]:
+    return crates_in(tree, RUSTLS_CRATES)
+
+
+def tree(manifest_path: str | None, package: str, *features: str) -> str:
+    selection = ["--no-default-features", "--features", ",".join(features)] if features else []
+    return cargo(manifest_path, "tree", "--locked", "-p", package, *selection, "--target", "all",
+                 "-e", "normal,build", "--prefix", "none", "-f", "{p}")
+
+
+def cargo(manifest_path: str | None, *args: str) -> str:
+    command = ["cargo", *args, *(["--manifest-path", manifest_path] if manifest_path else [])]
+    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--manifest-path")
+    args = parser.parse_args(argv)
+    metadata = json.loads(cargo(args.manifest_path, "metadata", "--format-version", "1", "--no-deps"))
+    members = set(metadata["workspace_members"])
+    errors = []
+    for package in sorted((p for p in metadata["packages"] if p["id"] in members), key=lambda p: p["name"]):
+        if found := native_crates(tree(args.manifest_path, package["name"])):
+            errors.append(
+                f"{package['name']}: default features pull native TLS ({', '.join(found)}); rustls is the "
+                f"default and native TLS must be an explicit product choice (#166). Find the edge with "
+                f"`cargo tree -p {package['name']} -e features -i {found[0]}`"
+            )
+        if ((package.get("metadata") or {}).get("aster-forge") or {}).get("layer") == "test":
+            continue
+        for feature in sorted(f for f in package["features"] if "native-tls" in f):
+            if found := rustls_crates(tree(args.manifest_path, package["name"], feature)):
+                errors.append(
+                    f"{package['name']}: feature {feature} alone also pulls rustls ({', '.join(found)}), so "
+                    f"choosing native TLS still compiles (and may use) rustls; forward with `dep?/feature` "
+                    f"when the crate has a feature named like the dependency. Find the edge with "
+                    f"`cargo tree -p {package['name']} --no-default-features --features {feature} -e features -i {found[0]}`"
+                )
+    for error in errors:
+        print(f"error: {error}", file=sys.stderr)
+    if not errors:
+        print(f"TLS selection: {len(members)} workspace crates reach no native TLS by default, and each "
+              "native-tls feature reaches no rustls")
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())

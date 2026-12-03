@@ -15,6 +15,8 @@ publish = true
 [package.metadata.aster-forge]
 layer = "L0"
 same-layer-deps = ["aster_forge_db"]
+# Forwarded TLS backends exclude each other (#166); the generic all-features run keeps the first.
+exclusive-features = [["rustls", "native-tls"]]
 
 # CI test sets (RFC 0002). Every test that starts PostgreSQL or MySQL sits behind the test-only
 # `database-container-tests`: the Forge entries and history, the adoption imports, the
@@ -26,6 +28,13 @@ features = ["database-container-tests", "mail-outbox", "scheduled-task", "system
 services = ["postgres", "mysql"]
 tests = ["lib", "forge_tables", "forge_migrations", "forge_schema", "coordination_containers"]
 checks = ["test"]
+
+# The native-tls forward builds with every table feature (#166).
+[[package.metadata.aster-forge.test]]
+name = "tls-native"
+no-default-features = true
+features = ["native-tls", "audit-log", "scheduled-task", "system-config", "mail-outbox-native-tls"]
+checks = ["clippy"]
 
 [package.metadata.docs.rs]
 # Default rustls backend; the `*-native-tls` features are alternative backends.

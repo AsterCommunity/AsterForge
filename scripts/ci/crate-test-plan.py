@@ -21,6 +21,8 @@ docs/src/content/docs/rfcs/0002-crate-test-plans.md and .github/CI.md. The guard
     crate-test-plan.py --check                        validate every plan
     crate-test-plan.py --list [--packages P...]       print the CI matrix as JSON
     crate-test-plan.py --run P [SET...] [--dry-run]   run sets (default: all for this OS)
+    crate-test-plan.py --compatible-features          print "<crate>\t<cargo feature args>" for
+                                                      each crate's all-compatible-features build
 """
 
 from __future__ import annotations
@@ -438,12 +440,18 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--check", action="store_true", help="validate every plan")
     mode.add_argument("--list", action="store_true", help="print the CI matrix as JSON")
     mode.add_argument("--run", nargs="+", metavar=("PACKAGE", "SET"), help="run sets of one package")
+    mode.add_argument("--compatible-features", action="store_true",
+                      help="print each crate's all-compatible-features cargo arguments (for workspace sweeps)")
     parser.add_argument("--packages", nargs="*", help="--list only these packages")
     parser.add_argument("--dry-run", action="store_true", help="--run: print the commands only")
     parser.add_argument("--manifest-path")
     args = parser.parse_args(argv)
     packages, root = workspace(args.manifest_path)
     by_name = {p["name"]: p for p in packages}
+    if args.compatible_features:
+        for package in sorted(packages, key=lambda p: p["name"]):
+            print(package["name"], " ".join(feature_args(package, {**DEFAULTS, "all-features": True})), sep="\t")
+        return 0
     if args.run:
         if args.run[0] not in by_name:
             parser.error(f"not a workspace member: {args.run[0]}")
