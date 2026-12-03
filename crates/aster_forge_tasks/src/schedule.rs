@@ -19,7 +19,7 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 use crate::runtime::panic_payload_message;
 use crate::{
     BackgroundTasks, RecordedTaskHooks, RegisteredRuntimeTaskKind, ScheduledTaskKey,
-    ScheduledTaskName, ScheduledTaskNameError, periodic_sleep_duration,
+    periodic_sleep_duration,
 };
 
 /// One scheduled runtime task entry registered by a product runtime.
@@ -426,22 +426,17 @@ where
     /// Registers one scheduled runtime task in the lease-scoped worker group.
     ///
     /// The task's catalog key is the group's namespace and `name`'s wire value
-    /// ([`RegisteredRuntimeTaskKind::as_str`]), checked here, once: a wire value that is not a
-    /// valid [`ScheduledTaskName`] registers nothing and returns the error, instead of failing
-    /// every claim. A product test can check every kind up front with
-    /// [`ScheduledTaskName::parse`].
-    ///
-    /// # Errors
-    ///
-    /// [`ScheduledTaskNameError`] when `name`'s wire value is not a valid scheduled task name.
+    /// ([`RegisteredRuntimeTaskKind::wire_value`]). The wire value is already a validated
+    /// [`ScheduledTaskName`](crate::ScheduledTaskName), checked at compile time by
+    /// [`crate::runtime_task_registry!`], so registration cannot fail and the group never starts
+    /// without one of its scheduled tasks.
     pub fn scheduled<IntervalFn, TaskFn, TaskFut, RecordFut>(
         &mut self,
         name: Name,
         interval_fn: IntervalFn,
         jitter_cap: Option<Duration>,
         task_fn: TaskFn,
-    ) -> Result<(), ScheduledTaskNameError>
-    where
+    ) where
         IntervalFn: Fn(&State) -> Duration + Send + Sync + 'static,
         TaskFn: Fn(State) -> TaskFut + Send + Sync + 'static,
         TaskFut: Future<Output = Outcome> + Send + 'static,
@@ -449,10 +444,7 @@ where
             Fn(State, Name, ScheduledTaskClaim, DateTime<Utc>, DateTime<Utc>, Outcome) -> RecordFut,
         RecordFut: Future<Output = ()> + Send + 'static,
     {
-        let key = ScheduledTaskKey::new(
-            self.namespace.clone(),
-            ScheduledTaskName::parse(name.as_str())?,
-        );
+        let key = ScheduledTaskKey::new(self.namespace.clone(), name.wire_value().clone());
         self.tasks
             .push(run_scheduled_periodic_task(ScheduledPeriodicTask {
                 name,
@@ -471,7 +463,6 @@ where
                     self.record_outcome.clone(),
                 ),
             }));
-        Ok(())
     }
 }
 
@@ -1018,8 +1009,9 @@ mod tests {
     }
 
     impl RegisteredRuntimeTaskKind for TestRuntimeTask {
-        fn as_str(self) -> &'static str {
-            "cleanup"
+        fn wire_value(self) -> &'static ScheduledTaskName {
+            static CLEANUP: ScheduledTaskName = ScheduledTaskName::new("cleanup");
+            &CLEANUP
         }
 
         fn display_name(self) -> &'static str {
@@ -1445,15 +1437,13 @@ mod tests {
                         shutdown_token.cancelled().await;
                     });
                     let scheduled_runs = scheduled_runs_for_group.clone();
-                    group
-                        .scheduled(TestRuntimeTask::Cleanup, test_interval, None, move |()| {
-                            let scheduled_runs = scheduled_runs.clone();
-                            async move {
-                                scheduled_runs.fetch_add(1, Ordering::SeqCst);
-                                "ok"
-                            }
-                        })
-                        .expect("a valid task name");
+                    group.scheduled(TestRuntimeTask::Cleanup, test_interval, None, move |()| {
+                        let scheduled_runs = scheduled_runs.clone();
+                        async move {
+                            scheduled_runs.fetch_add(1, Ordering::SeqCst);
+                            "ok"
+                        }
+                    });
                 },
             )
             .await;

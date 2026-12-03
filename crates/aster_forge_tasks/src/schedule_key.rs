@@ -6,8 +6,8 @@
 //! unambiguous by construction (`("a:b", "c")` and `("a", "b:c")` cannot both exist), and the
 //! limits make every id fit the id column: [`REVERSE_DNS_MAX_LEN`] + 1 +
 //! [`SCHEDULED_TASK_NAME_MAX_LEN`] = [`SCHEDULED_TASK_ID_MAX_LEN`]. Products declare their keys as
-//! constants, so a malformed namespace or name fails to compile, and a name that only exists at
-//! runtime (a task kind's wire value) is checked once, when the task is registered.
+//! constants, so a malformed namespace or name fails to compile; a task kind's wire value is a
+//! `ScheduledTaskName` built at compile time by [`crate::runtime_task_registry!`].
 
 use std::borrow::Cow;
 use std::fmt;

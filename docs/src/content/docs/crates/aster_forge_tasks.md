@@ -154,14 +154,17 @@ aster_forge_tasks::runtime_task_registry! {
     }
 }
 
-assert_eq!(registered_runtime_tasks::as_str(SystemRuntimeTaskKind::SystemHealthCheck), "system-health-check");
+assert_eq!(
+    registered_runtime_tasks::wire_value(SystemRuntimeTaskKind::SystemHealthCheck).as_str(),
+    "system-health-check"
+);
 assert_eq!(
     registered_runtime_tasks::from_wire_value("system-health-check"),
     Some(SystemRuntimeTaskKind::SystemHealthCheck)
 );
 ```
 
-宏会生成一致的 lookup 函数，并在测试里检查 wire value、display name、presentation code 和反向解析是否一致。产品仍然自己决定：
+宏会生成一致的 lookup 函数，并在测试里检查 wire value、display name、presentation code 和反向解析是否一致。每个 wire value 都在一个 `static` 里构造成 `ScheduledTaskName`，所以不合法的 wire value（例如含 `:`、大写字母或超过 62 字节）在编译期失败，即使没有代码调用 `wire_value`；任何 kind 都能直接作为 scheduled task 的名字，不需要运行时校验。产品仍然自己决定：
 
 - runtime task enum 有哪些 variant；
 - 哪些任务被实际调度；
@@ -174,8 +177,8 @@ assert_eq!(
 
 ```rust
 impl aster_forge_tasks::RegisteredRuntimeTaskKind for SystemRuntimeTaskKind {
-    fn as_str(self) -> &'static str {
-        registered_runtime_tasks::as_str(self)
+    fn wire_value(self) -> &'static aster_forge_tasks::ScheduledTaskName {
+        registered_runtime_tasks::wire_value(self)
     }
 
     fn display_name(self) -> &'static str {
@@ -511,29 +514,23 @@ let config = aster_forge_tasks::LeasedScheduledRuntimeConfig::new(
 
 config
     .run(shutdown_token, |runtime| {
-        let registered = runtime
-            .scheduled(
-                SystemRuntimeTaskKind::MailOutboxDispatch,
-                mail_outbox_dispatch_interval,
-                None,
-                run_mail_outbox_dispatch,
-            )
-            .and_then(|()| {
-                runtime.scheduled(
-                    SystemRuntimeTaskKind::AuditCleanup,
-                    maintenance_cleanup_interval,
-                    Some(Duration::from_secs(30)),
-                    run_audit_cleanup,
-                )
-            });
-        if let Err(error) = registered {
-            tracing::error!(%error, "a scheduled task kind has an invalid name");
-        }
+        runtime.scheduled(
+            SystemRuntimeTaskKind::MailOutboxDispatch,
+            mail_outbox_dispatch_interval,
+            None,
+            run_mail_outbox_dispatch,
+        );
+        runtime.scheduled(
+            SystemRuntimeTaskKind::AuditCleanup,
+            maintenance_cleanup_interval,
+            Some(Duration::from_secs(30)),
+            run_audit_cleanup,
+        );
     })
     .await;
 ```
 
-`scheduled(...)` 用 group 的 namespace 和任务 kind 的 wire 值（`RegisteredRuntimeTaskKind::as_str()`）组成 `ScheduledTaskKey`，在注册时校验一次：wire 值不是合法的 `ScheduledTaskName` 时不注册这个任务并返回 `ScheduledTaskNameError`，不会每次 claim 都失败一遍。kind 都是产品的编译期常量，产品应在单元测试里对每个 kind 调一次 `ScheduledTaskName::parse(kind.as_str())`，把这个错误挡在发布之前。
+`scheduled(...)` 用 group 的 namespace 和任务 kind 的 wire 值（`RegisteredRuntimeTaskKind::wire_value()`）组成 `ScheduledTaskKey`。wire 值本身就是 `runtime_task_registry!` 在编译期校验过的 `ScheduledTaskName`，所以注册不会失败、没有返回值：名字不合法的 kind 根本编译不过，服务不可能在缺少某个计划任务的状态下启动。
 
 有破坏性副作用的 scheduled task 从 group 取出本次获得的 fence，在提交副作用的事务里检查。把注册写进**同一个** `run` 闭包（`run` 会消耗 config 并等待 supervisor 退出，同一个任务组不要启动两次）；下面是上例闭包的扩展写法：
 
@@ -541,14 +538,12 @@ config
 config
     .run(shutdown_token, |runtime| {
         let fence = runtime.lease_fence();
-        if let Err(error) = runtime.scheduled(
+        runtime.scheduled(
             SystemRuntimeTaskKind::BlobCleanup,
             blob_cleanup_interval,
             None,
             move |state| run_blob_cleanup(state, fence.clone()),
-        ) {
-            tracing::error!(%error, "a scheduled task kind has an invalid name");
-        }
+        );
     })
     .await;
 ```
