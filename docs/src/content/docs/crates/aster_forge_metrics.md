@@ -209,7 +209,7 @@ fn create() -> MetricResult<MetricsProvider> {
 | 请求预算 | 大于零，最多 64 MiB |
 | 响应预算 | 大于零，最多 1 MiB |
 
-不接受重定向，也不读取代理环境变量；需要代理时使用明确可达的 collector endpoint。SDK 定期 worker 负责后台发送，业务记录不执行网络 I/O。HTTP 成功还必须得到可接受的 OTLP acknowledgement；部分拒绝等情况按失败处理。Debug、错误、诊断计数不暴露 endpoint、headers 或远端响应体。
+不接受重定向。代理取决于 `outbound_http`：为 `None` 时直连，不读代理环境变量；需要代理时传入配置了 proxy 的产品 builder（`HttpClient::builder().proxy(..)`，或保留其默认的系统代理），exporter 原样保留它的 proxy 设置。SDK 定期 worker 负责后台发送，业务记录不执行网络 I/O。HTTP 成功还必须得到可接受的 OTLP acknowledgement；部分拒绝等情况按失败处理。Debug、错误、诊断计数不暴露 endpoint、headers 或远端响应体。
 
 ### 通用基础设施 schema
 
