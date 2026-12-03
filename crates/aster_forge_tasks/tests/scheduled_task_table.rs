@@ -702,3 +702,37 @@ fn the_store_and_the_set_share_the_domain() {
     assert_eq!(<ScheduledTaskDbStore as ForgeStore>::DOMAIN, DOMAIN);
     assert_eq!(migrations().domain(), &DOMAIN);
 }
+
+/// The release schema snapshot of the scheduled task table
+/// (`schema/<backend>/aster_forge_scheduled_tasks.sql`, #169): it matches what the set creates,
+/// and released entries never change. Regenerate with `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
+async fn schema_snapshot(backend: Backend) {
+    let current = TestDatabase::new(backend).await;
+    let released = TestDatabase::new(backend).await;
+    aster_forge_db_migration::test_support::assert_schema_snapshot(
+        &current.db,
+        &released.db,
+        [migrations()],
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/schema")),
+    )
+    .await;
+    current.cleanup().await;
+    released.cleanup().await;
+}
+
+#[tokio::test]
+async fn sqlite_schema_snapshot() {
+    schema_snapshot(Backend::Sqlite).await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn postgres_schema_snapshot() {
+    schema_snapshot(Backend::Postgres).await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn mysql_schema_snapshot() {
+    schema_snapshot(Backend::MySql).await;
+}

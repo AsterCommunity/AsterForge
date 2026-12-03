@@ -32,6 +32,16 @@ pub struct SchemaCapture {
 }
 
 impl SchemaCapture {
+    /// A capture of `table` made of `lines` (sorted here), e.g. read back from a snapshot.
+    #[must_use]
+    pub(super) fn from_lines(table: &str, mut lines: Vec<String>) -> Self {
+        lines.sort();
+        Self {
+            table: table.to_owned(),
+            lines,
+        }
+    }
+
     /// The captured table.
     #[must_use]
     pub fn table(&self) -> &str {

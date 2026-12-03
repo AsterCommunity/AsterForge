@@ -38,11 +38,19 @@ features = ["test-support"]
 tests = ["add_columns"]
 checks = ["test", "doctest"]
 
+# The release schema snapshots of this crate's sets on SQLite (no services); `containers` runs
+# them on PostgreSQL and MySQL.
+[[package.metadata.aster-forge.test]]
+name = "schema-snapshots"
+features = ["test-support", "system-config"]
+tests = ["schema_snapshots"]
+checks = ["test"]
+
 [[package.metadata.aster-forge.test]]
 name = "containers"
 features = ["database-container-tests", "system-config"]
 services = ["postgres", "mysql"]
-tests = ["lib", "forge_tables", "forge_migrations", "forge_schema", "coordination_containers", "schema_cases", "add_columns"]
+tests = ["lib", "forge_tables", "forge_migrations", "forge_schema", "coordination_containers", "schema_cases", "add_columns", "schema_snapshots"]
 checks = ["test"]
 
 # The native-tls forward builds with every table feature (#166).
@@ -96,6 +104,11 @@ toml_edit.workspace = true
 name = "add_columns"
 path = "tests/add_columns.rs"
 required-features = ["test-support"]
+
+[[test]]
+name = "schema_snapshots"
+path = "tests/schema_snapshots.rs"
+required-features = ["test-support", "system-config"]
 
 [[test]]
 name = "schema_cases"

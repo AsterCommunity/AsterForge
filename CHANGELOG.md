@@ -52,6 +52,18 @@ cutover: stop old instances before the new one migrates. (#139)
   match `ScheduledTaskStoreError` instead of `DbError`; import the legacy builders and
   `legacy::import()` from `aster_forge_tasks`. (#172)
 
+- **Release schema snapshots: released entries never change** —
+  `aster_forge_db_migration::test_support::assert_schema_snapshot` checks each table of a
+  crate's Forge migration sets against a committed snapshot, `schema/<backend>/<table>.sql` on
+  SQLite, PostgreSQL and MySQL: the set's entries in order, and the table's `SchemaCapture` (#210)
+  after them. The release-PR workflow stamps the entries of every published crate `(released)`
+  and records the schema they shipped (`scripts/ci/stamp-schema-snapshots.py`). From then on a
+  change to a released entry's schema fails, a released entry cannot be renamed, removed or
+  reordered, and once every entry is released a schema change needs a new entry
+  (`AddForgeColumns`, `CreateForgeTable`). Before the first release nothing is stamped, and
+  `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1` regenerates the snapshots (never a released schema).
+  `aster_forge_db_migration`, `aster_forge_audit`, `aster_forge_mail` and `aster_forge_tasks`
+  commit theirs. (#169)
 
 - **Expand-only add-column entries** — `aster_forge_db_migration::AddForgeColumns` is the
   entry for a new column on an existing Forge table, next to `CreateForgeTable`, with its DDL
