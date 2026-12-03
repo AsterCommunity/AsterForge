@@ -62,7 +62,7 @@ BUILD_ONLY = ("tests", "test-args", "examples", "checks")
 TOOLCHAIN = re.compile(r"stable|msrv|nightly(-\d{4}-\d{2}-\d{2})?")
 SET_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 NOT_LIB = {"bin", "test", "example", "bench", "custom-build"}
-# rust-crate-tests.yml has this many set steps; a job runs at most this many sets.
+# rust-crate-tests.yml has this many set steps; a job with more sets is split into numbered parts.
 MAX_SETS_PER_JOB = 16
 # Runner pools with a small account-wide concurrency limit (GitHub-hosted macOS: 5 jobs). All of a
 # run's jobs on such an OS collapse into one batched job per toolchain, so one CI run takes one slot
@@ -276,13 +276,24 @@ def matrix(packages: list[dict], root: Path) -> list[dict]:
                     job["components"] = "clippy"
                 if plan["name"] == GENERIC:
                     job["msrv"] = package.get("rust_version") or ""
-    too_many = [f"{job['name']} has {len(job['sets'])} sets" for job in jobs.values() if len(job["sets"]) > MAX_SETS_PER_JOB]
-    if too_many:
-        raise SystemExit(
-            f"error: {'; '.join(too_many)}, more than the {MAX_SETS_PER_JOB} set steps of "
-            ".github/workflows/rust-crate-tests.yml; add steps there and raise MAX_SETS_PER_JOB"
-        )
-    return list(jobs.values())
+    return [part for job in jobs.values() for part in split(job)]
+
+
+def split(job: dict) -> list[dict]:
+    """A job with more sets than the workflow has set steps, as numbered parts in set order.
+
+    Each part is a job of its own (`<name>/part-<n>`) with the job's toolchain, components and
+    services; only the part that runs `generic` installs the extra MSRV toolchain.
+    """
+    sets = job["sets"]
+    if len(sets) <= MAX_SETS_PER_JOB:
+        return [job]
+    chunks = [sets[start:start + MAX_SETS_PER_JOB] for start in range(0, len(sets), MAX_SETS_PER_JOB)]
+    return [
+        {**job, "name": f"{job['name']}/part-{index}", "sets": chunk,
+         "msrv": job["msrv"] if GENERIC in chunk else ""}
+        for index, chunk in enumerate(chunks, start=1)
+    ]
 
 
 def batched(jobs: list[dict]) -> list[dict]:
