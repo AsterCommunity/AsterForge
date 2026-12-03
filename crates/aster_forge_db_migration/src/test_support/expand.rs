@@ -36,29 +36,61 @@ pub fn assert_expand_only(entry: &AddForgeColumns) {
         DatabaseBackend::Sqlite,
     ] {
         for column in entry.columns(backend) {
+            let name = column.name();
             let sql = render_alter(&entry.add_column_statement(&column), backend);
-            let words = tokens(&sql);
+            let words = definition(&sql, name);
             let at = |word: &str| words.iter().position(|token| token == word);
             for (word, what) in FORBIDDEN {
                 assert!(
                     at(word).is_none(),
-                    "{table}.{} adds {what} ({backend:?}): {sql}",
-                    column.name()
+                    "{table}.{name} adds {what} ({backend:?}): {sql}"
                 );
             }
             let not_null = words.windows(2).any(|pair| pair == ["NOT", "NULL"]);
-            let default = at("DEFAULT").and_then(|index| words.get(index + 1));
+            let defaults = words.iter().filter(|token| *token == "DEFAULT").count();
+            let default = at("DEFAULT").map(|index| &words[index + 1..]);
             assert!(
-                default.is_none_or(|value| value != "NULL"),
-                "{table}.{} has a NULL default ({backend:?}): {sql}",
-                column.name()
+                defaults <= 1 && default.is_none_or(constant),
+                "{table}.{name} has a default that is not one non-null constant ({backend:?}): {sql}"
             );
             assert!(
                 !not_null || default.is_some(),
-                "{table}.{} is NOT NULL without a default ({backend:?}): {sql}",
-                column.name()
+                "{table}.{name} is NOT NULL without a default ({backend:?}): {sql}"
             );
         }
+    }
+}
+
+/// The tokens of the added column's definition: what follows its name in
+/// `ALTER TABLE … ADD COLUMN <name> …` (the name itself may spell a keyword).
+fn definition(sql: &str, name: &str) -> Vec<String> {
+    let words = tokens(sql);
+    let quoted = format!("\"{}\"", name.to_ascii_lowercase());
+    let start = words
+        .iter()
+        .position(|token| *token == "\"column\"")
+        .and_then(|column| {
+            words[column + 1..]
+                .iter()
+                .position(|token| *token == quoted)
+                .map(|at| column + 2 + at)
+        })
+        .unwrap_or_else(|| panic!("no column {name} in {sql}"));
+    words[start..].to_vec()
+}
+
+/// Whether `value` (the tokens after `DEFAULT`) starts with a constant SQL literal (a string, a
+/// possibly negative number, a boolean): what `SQLite` accepts as the default of a column added to
+/// a table with rows, and what an old writer's insert falls back to.
+fn constant(value: &[String]) -> bool {
+    let number = |token: Option<&String>| {
+        token.is_some_and(|token| token.starts_with(|first: char| first.is_ascii_digit()))
+    };
+    match value.first().map(String::as_str) {
+        Some("-") => number(value.get(1)),
+        Some("TRUE" | "FALSE") => true,
+        Some(token) => token.starts_with('\'') || number(value.first()),
+        None => false,
     }
 }
 
@@ -144,6 +176,30 @@ mod tests {
             ColumnType::Text,
             Option::<String>::None
         )]));
+        // A default that is not a constant (SQLite refuses it on a table with rows).
+        assert!(rejected(|_| vec![AddedColumn::nullable(
+            "seen_at",
+            ColumnType::custom("timestamp DEFAULT CURRENT_TIMESTAMP")
+        )]));
+        assert!(rejected(|_| vec![AddedColumn::nullable(
+            "n",
+            ColumnType::custom("integer DEFAULT (1 + 1)")
+        )]));
+        assert!(rejected(|_| vec![AddedColumn::with_default(
+            "n",
+            ColumnType::custom("integer DEFAULT 1"),
+            2
+        )]));
+        assert!(rejected(|_| vec![AddedColumn::nullable(
+            "n",
+            ColumnType::custom("integer DEFAULT - n")
+        )]));
+        // A column named like a constraint keyword is a name, not a constraint.
+        assert!(!rejected(|_| vec![
+            AddedColumn::nullable("identity", ColumnType::Text),
+            AddedColumn::nullable("auto_increment", ColumnType::Text),
+            AddedColumn::with_default("unique", ColumnType::Integer, -1),
+        ]));
         // Content of a default is content, not a keyword.
         assert!(!rejected(|_| vec![AddedColumn::with_default(
             "k",
