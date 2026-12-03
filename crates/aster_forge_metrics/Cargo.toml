@@ -24,6 +24,13 @@ features = ["db", "backend-prometheus"]
 tests = ["db_recorder", "infrastructure", "raw_profile"]
 checks = ["test"]
 
+# CacheClientMetrics and its `aster.cache.*` part of the raw profile sit behind the `cache` feature.
+[[package.metadata.aster-forge.test]]
+name = "cache-recorder"
+features = ["cache", "backend-prometheus"]
+tests = ["cache_recorder", "raw_profile"]
+checks = ["test"]
+
 # Library tests for each exporter combination, without default features.
 [[package.metadata.aster-forge.test]]
 name = "no-default"
