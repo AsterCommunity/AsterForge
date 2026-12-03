@@ -11,8 +11,8 @@
 //! - `store`: the `aster_forge_audit_logs` table, owned by this crate (RFC 0001):
 //!   [`AuditLogStore`], a `ForgeStore` built from a `ForgeReady`, and the buffered
 //!   [`AuditWriter`] over it. Runtime-only consumers enable this alone.
-//! - `migrations` (implies `store`): the domain's Forge migration set [`migrations()`] and the
-//!   legacy-table import ([`legacy`]), for the component that runs the migrations.
+//! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and the
+//!   legacy-table import (`legacy`), for the component that runs the migrations.
 //!
 //! Neither feature selects a database TLS backend: the product selects it once on
 //! `aster_forge_db`.

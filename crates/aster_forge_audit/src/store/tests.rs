@@ -183,6 +183,50 @@ fn validation_refuses_every_field_and_problem_exactly() {
     );
 }
 
+/// A string field and how to set it.
+type StringField = (AuditLogField, fn(&mut AuditLogCreate, String));
+
+/// Puts a NUL at `position` (0 start, 1 middle, 2 end) of `value`.
+fn with_nul(value: &str, position: usize) -> String {
+    match position {
+        0 => format!("\0{value}"),
+        1 => format!("{}\0{}", &value[..1], &value[1..]),
+        _ => format!("{value}\0"),
+    }
+}
+
+/// A NUL anywhere in any stored string is `ContainsNul` for that field, whatever its length.
+#[test]
+fn a_nul_in_any_string_field_is_refused() {
+    let fields: [StringField; 6] = [
+        (AuditLogField::Action, |r, v| r.action = v),
+        (AuditLogField::EntityType, |r, v| r.entity_type = v),
+        (AuditLogField::EntityName, |r, v| r.entity_name = Some(v)),
+        (AuditLogField::Details, |r, v| r.details = Some(v)),
+        (AuditLogField::IpAddress, |r, v| r.ip_address = Some(v)),
+        (AuditLogField::UserAgent, |r, v| r.user_agent = Some(v)),
+    ];
+    for (field, set) in fields {
+        for position in 0..3 {
+            let mut record = request();
+            set(&mut record, with_nul("ab", position));
+            assert_eq!(
+                record.invalid_field(),
+                Some((field, AuditLogFieldProblem::ContainsNul)),
+                "{field:?} at {position}"
+            );
+        }
+    }
+    assert_eq!(
+        format!(
+            "{} {}",
+            AuditLogField::Details,
+            AuditLogFieldProblem::ContainsNul
+        ),
+        "audit log details must not contain NUL characters"
+    );
+}
+
 /// The texts name the field and the rule; the database variant hides the driver text.
 #[test]
 fn error_texts_are_fixed() {

@@ -177,7 +177,14 @@ async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
     let SchemaPreflightError::Check(SchemaCheckError::SchemaOutdated(outdated)) = error else {
         panic!("expected a schema gap, got {error:?}");
     };
-    assert_eq!(outdated.gaps().len(), 1);
+    assert_eq!(
+        outdated.gaps(),
+        [SchemaGap::Columns {
+            table: TABLE,
+            columns: vec!["user_agent"],
+        }],
+        "the preflight names exactly the dropped column"
+    );
     database.cleanup().await;
 }
 
@@ -959,6 +966,59 @@ async fn details_are_limited_on_every_backend(backend: Backend) {
     database.cleanup().await;
 }
 
+/// A string field and how to set it.
+type StringField = (AuditLogField, fn(&mut AuditLogCreate, String));
+
+/// A NUL at the start, middle or end of any stored string is `InvalidEntry { field, ContainsNul }`
+/// on every backend (`PostgreSQL` cannot store it, so all three refuse it the same way), alone or
+/// inside a batch, and nothing is written.
+async fn a_nul_in_any_string_is_refused_on_every_backend(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
+        .expect("store");
+    let fields: [StringField; 6] = [
+        (AuditLogField::Action, |r, v| r.action = v),
+        (AuditLogField::EntityType, |r, v| r.entity_type = v),
+        (AuditLogField::EntityName, |r, v| r.entity_name = Some(v)),
+        (AuditLogField::Details, |r, v| r.details = Some(v)),
+        (AuditLogField::IpAddress, |r, v| r.ip_address = Some(v)),
+        (AuditLogField::UserAgent, |r, v| r.user_agent = Some(v)),
+    ];
+    for (field, set) in fields {
+        for value in ["\0ab", "a\0b", "ab\0"] {
+            let mut record = request("nul", Utc::now());
+            set(&mut record, value.to_owned());
+            let error = store
+                .create(record.clone())
+                .await
+                .map(|entry| entry.id)
+                .expect_err("a NUL is refused");
+            assert!(
+                matches!(
+                    error,
+                    AuditLogStoreError::InvalidEntry { field: f, problem: AuditLogFieldProblem::ContainsNul }
+                        if f == field
+                ),
+                "{field:?} {value:?}: {error:?}"
+            );
+            let error = store
+                .create_many(vec![request("valid", Utc::now()), record])
+                .await
+                .expect_err("one NUL refuses the batch");
+            assert!(
+                matches!(
+                    error,
+                    AuditLogStoreError::InvalidEntry { field: f, problem: AuditLogFieldProblem::ContainsNul }
+                        if f == field
+                ),
+                "{field:?} {value:?}: {error:?}"
+            );
+        }
+    }
+    assert_eq!(count_rows(&database.db, TABLE).await, 0, "nothing written");
+    database.cleanup().await;
+}
+
 // --- Snapshot ---------------------------------------------------------------------------------
 
 /// The total and the page come from one snapshot. The cursor query is paused between its count
@@ -1093,6 +1153,7 @@ async fn contract(backend: Backend) {
     driver_errors_keep_their_classification(backend).await;
     the_total_and_the_page_share_one_snapshot(backend).await;
     details_are_limited_on_every_backend(backend).await;
+    a_nul_in_any_string_is_refused_on_every_backend(backend).await;
 }
 
 #[tokio::test]

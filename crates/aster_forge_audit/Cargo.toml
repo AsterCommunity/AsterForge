@@ -33,6 +33,13 @@ features = ["migrations"]
 tests = ["lib", "audit_table", "writer", "legacy_schema"]
 checks = ["test", "doctest"]
 
+# What a runtime-only consumer builds: `store` alone, linted and documented (rustdoc with
+# `-D warnings` catches links to items that exist only with `migrations`).
+[[package.metadata.aster-forge.test]]
+name = "store"
+features = ["store"]
+checks = ["clippy", "doc"]
+
 # The same contract on PostgreSQL and MySQL.
 [[package.metadata.aster-forge.test]]
 name = "containers"

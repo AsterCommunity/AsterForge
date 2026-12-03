@@ -6,7 +6,7 @@
 //! module owns the table and the product-neutral write, count, query and delete operations.
 //!
 //! [`AuditLogStore`] is a `ForgeStore`: it is built only from a `ForgeReady` whose verified set
-//! contains the table (`run_product_migrations` with [`crate::migrations()`] extended, or a
+//! contains the table (`run_product_migrations` with `aster_forge_audit::migrations()` extended, or a
 //! `SchemaPreflight` requiring the store). The entity is crate-private: products use the store.
 
 use aster_forge_db::DbError;
@@ -82,6 +82,8 @@ pub enum AuditLogFieldProblem {
     },
     /// The id is negative; system events use `0`.
     Negative,
+    /// The text contains a NUL character, which `PostgreSQL` cannot store in a text column.
+    ContainsNul,
 }
 
 impl std::fmt::Display for AuditLogFieldProblem {
@@ -90,6 +92,7 @@ impl std::fmt::Display for AuditLogFieldProblem {
             Self::Empty => formatter.write_str("must not be empty"),
             Self::TooLong { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
             Self::Negative => formatter.write_str("must be non-negative"),
+            Self::ContainsNul => formatter.write_str("must not contain NUL characters"),
         }
     }
 }
@@ -572,36 +575,36 @@ fn validate_create(request: &AuditLogCreate) -> std::result::Result<(), Invalid>
         return Err((AuditLogField::UserId, AuditLogFieldProblem::Negative));
     }
     validate_non_empty(AuditLogField::Action, &request.action)?;
-    validate_max_len(
+    validate_text(
         AuditLogField::Action,
         &request.action,
         AUDIT_LOG_ACTION_MAX_BYTES,
     )?;
     validate_non_empty(AuditLogField::EntityType, &request.entity_type)?;
-    validate_max_len(
+    validate_text(
         AuditLogField::EntityType,
         &request.entity_type,
         AUDIT_LOG_ENTITY_TYPE_MAX_BYTES,
     )?;
     if let Some(value) = &request.entity_name {
-        validate_max_len(
+        validate_text(
             AuditLogField::EntityName,
             value,
             AUDIT_LOG_ENTITY_NAME_MAX_BYTES,
         )?;
     }
     if let Some(value) = &request.details {
-        validate_max_len(AuditLogField::Details, value, AUDIT_LOG_DETAILS_MAX_BYTES)?;
+        validate_text(AuditLogField::Details, value, AUDIT_LOG_DETAILS_MAX_BYTES)?;
     }
     if let Some(value) = &request.ip_address {
-        validate_max_len(
+        validate_text(
             AuditLogField::IpAddress,
             value,
             AUDIT_LOG_IP_ADDRESS_MAX_BYTES,
         )?;
     }
     if let Some(value) = &request.user_agent {
-        validate_max_len(
+        validate_text(
             AuditLogField::UserAgent,
             value,
             AUDIT_LOG_USER_AGENT_MAX_BYTES,
@@ -617,11 +620,16 @@ fn validate_non_empty(field: AuditLogField, value: &str) -> std::result::Result<
     Ok(())
 }
 
-fn validate_max_len(
+/// Every stored string: no NUL (the same rule on every backend, since `PostgreSQL` refuses it in
+/// text), and at most `max_bytes`.
+fn validate_text(
     field: AuditLogField,
     value: &str,
     max_bytes: usize,
 ) -> std::result::Result<(), Invalid> {
+    if value.contains('\0') {
+        return Err((field, AuditLogFieldProblem::ContainsNul));
+    }
     if value.len() > max_bytes {
         return Err((field, AuditLogFieldProblem::TooLong { max_bytes }));
     }
