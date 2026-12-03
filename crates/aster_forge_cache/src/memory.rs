@@ -13,7 +13,7 @@ use super::{
 };
 use async_trait::async_trait;
 use moka::future::Cache;
-use moka::ops::compute::Op;
+use moka::ops::compute::{CompResult, Op};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,9 +33,11 @@ pub struct MemoryCache {
     metrics: CacheMetrics,
 }
 
+/// A stored value. The bytes are shared because moka clones the value on every read and on every
+/// `and_compute_with` put; the byte API copies them out only where it returns an owned `Vec`.
 #[derive(Clone)]
 struct MemoryCacheValue {
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     expires_at: Instant,
 }
 
@@ -43,7 +45,7 @@ impl MemoryCacheValue {
     fn new(bytes: Vec<u8>, ttl_secs: u64) -> Self {
         let now = Instant::now();
         Self {
-            bytes,
+            bytes: Arc::new(bytes),
             expires_at: now
                 .checked_add(Duration::from_secs(ttl_secs))
                 .unwrap_or(now),
@@ -176,7 +178,6 @@ impl MemoryCache {
         ttl_secs: Option<u64>,
         guard: ReservationGuard<'_>,
     ) -> bool {
-        let new_value = self.cache_value(value, ttl_secs);
         let mut inserted = false;
         self.cache
             .entry(key.to_string())
@@ -186,7 +187,8 @@ impl MemoryCache {
                     Op::Nop
                 } else {
                     inserted = true;
-                    Op::Put(new_value)
+                    // Built under the key lock, so waiting for it does not use up the TTL.
+                    Op::Put(self.cache_value(value, ttl_secs))
                 })
             })
             .await;
@@ -197,6 +199,28 @@ impl MemoryCache {
         }
         // Otherwise dropping the guard releases the reservation.
         inserted
+    }
+
+    /// Removes `key` under the per-key compute lock, returning the removed value.
+    ///
+    /// moka's plain `remove` and `insert` take no key lock, so they interleave with a running
+    /// `and_compute_with`: an `increment` that read the counter before a plain removal writes its
+    /// sum back afterwards and silently undoes the removal. Every write to the byte cache goes
+    /// through `and_compute_with` instead, so it runs strictly before or after an increment.
+    async fn remove_serialized(&self, key: &str) -> Option<MemoryCacheValue> {
+        self.reservations.remove(key);
+        match self
+            .cache
+            .entry(key.to_string())
+            .and_compute_with(|_| std::future::ready(Op::Remove))
+            .await
+        {
+            CompResult::Removed(entry) => Some(entry.into_value()),
+            CompResult::Inserted(_)
+            | CompResult::ReplacedWith(_)
+            | CompResult::Unchanged(_)
+            | CompResult::StillNone(_) => None,
+        }
     }
 }
 
@@ -226,21 +250,24 @@ impl CacheBackend for MemoryCache {
             self.reservations.remove(key);
             return None;
         }
-        Some(value.bytes)
+        Some(value.bytes.to_vec())
     }
 
     async fn take_bytes(&self, key: &str) -> Option<Vec<u8>> {
-        self.reservations.remove(key);
-        let value = self.cache.remove(key).await?;
+        let value = self.remove_serialized(key).await?;
         if value.is_expired() {
             return None;
         }
-        Some(value.bytes)
+        Some(Arc::unwrap_or_clone(value.bytes))
     }
 
     async fn set_bytes(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) {
+        // Through the key lock like `remove_serialized`, so a racing increment cannot write its
+        // sum over the new value. The value is built under the lock, so waiting for it does not
+        // use up the TTL.
         self.cache
-            .insert(key.to_string(), self.cache_value(value, ttl_secs))
+            .entry(key.to_string())
+            .and_compute_with(|_| std::future::ready(Op::Put(self.cache_value(value, ttl_secs))))
             .await;
     }
 
@@ -273,7 +300,7 @@ impl CacheBackend for MemoryCache {
                         .map_or(Op::Nop, |next| {
                             new_value = Some(next);
                             Op::Put(MemoryCacheValue {
-                                bytes: next.to_string().into_bytes(),
+                                bytes: Arc::new(next.to_string().into_bytes()),
                                 expires_at: current.expires_at,
                             })
                         })
@@ -313,8 +340,7 @@ impl CacheBackend for MemoryCache {
     }
 
     async fn delete(&self, key: &str) {
-        self.reservations.remove(key);
-        self.cache.remove(key).await;
+        self.remove_serialized(key).await;
     }
 
     async fn delete_many(&self, keys: &[String]) {
@@ -332,7 +358,7 @@ impl CacheBackend for MemoryCache {
             .map(|(k, _)| k.clone())
             .collect();
         for key in keys {
-            self.cache.remove(key.as_ref()).await;
+            self.remove_serialized(key.as_ref()).await;
         }
     }
 }
@@ -366,6 +392,52 @@ mod tests {
                 .await
         );
         assert_eq!(cache.increment("key", 1, Some(60)).await, Some(11));
+    }
+
+    /// A write that waits on the per-key compute lock longer than its TTL is still live once
+    /// written: its expiry is taken under the lock, not when the call started waiting.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ttl_starts_after_the_key_lock_is_taken() {
+        let cache = Arc::new(MemoryCache::new(60, crate::CacheMetrics::disabled()));
+        for (key, conditional) in [("set", false), ("if-absent", true)] {
+            let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+            let holder = tokio::spawn({
+                let cache = Arc::clone(&cache);
+                async move {
+                    cache
+                        .cache
+                        .entry(key.to_string())
+                        .and_compute_with(|_| async move {
+                            locked_tx.send(()).unwrap();
+                            release_rx.await.unwrap();
+                            moka::ops::compute::Op::Nop
+                        })
+                        .await;
+                }
+            });
+            locked_rx.await.unwrap();
+            let writer = tokio::spawn({
+                let cache = Arc::clone(&cache);
+                async move {
+                    if conditional {
+                        assert!(
+                            cache
+                                .set_bytes_if_absent(key, b"value".to_vec(), Some(1))
+                                .await
+                        );
+                    } else {
+                        cache.set_bytes(key, b"value".to_vec(), Some(1)).await;
+                    }
+                }
+            });
+            // Longer than the 1-second TTL, while the writer waits on the held key lock.
+            tokio::time::sleep(Duration::from_millis(1_300)).await;
+            release_tx.send(()).unwrap();
+            holder.await.unwrap();
+            writer.await.unwrap();
+            assert_eq!(cache.get_bytes(key).await, Some(b"value".to_vec()), "{key}");
+        }
     }
 
     use super::{CacheBackend, MemoryCache, entry_weight};

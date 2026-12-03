@@ -295,6 +295,79 @@ pub async fn set_if_absent_and_increment_are_linearizable(
     }
 }
 
+/// `delete`, `take_bytes` and `set_bytes` racing an increment of a live counter always end as one
+/// of the two sequential orders. An increment that read the counter before the write must not
+/// write its sum back over it: a reset that a racing increment silently undoes is lost.
+pub async fn writes_and_increment_are_linearizable(cache: Arc<dyn CacheBackend>, prefix: &str) {
+    for round in 0..300 {
+        let key = format!("{prefix}:delete-{round}");
+        let (counted, ()) = race_with_increment(&cache, &key, |cache, key| async move {
+            cache.delete(&key).await;
+        })
+        .await;
+        match (counted, cache.get_bytes(&key).await.as_deref()) {
+            (Some(3), None) | (Some(1), Some(b"1")) => {}
+            outcome => panic!("delete round {round}: no sequential order explains {outcome:?}"),
+        }
+
+        let key = format!("{prefix}:take-{round}");
+        let (counted, taken) = race_with_increment(&cache, &key, |cache, key| async move {
+            cache.take_bytes(&key).await
+        })
+        .await;
+        match (
+            counted,
+            taken.as_deref(),
+            cache.get_bytes(&key).await.as_deref(),
+        ) {
+            (Some(3), Some(b"3"), None) | (Some(1), Some(b"2"), Some(b"1")) => {}
+            outcome => panic!("take round {round}: no sequential order explains {outcome:?}"),
+        }
+
+        let key = format!("{prefix}:set-{round}");
+        let (counted, ()) = race_with_increment(&cache, &key, |cache, key| async move {
+            cache.set_bytes(&key, b"10".to_vec(), LONG_TTL).await;
+        })
+        .await;
+        match (counted, cache.get_bytes(&key).await.as_deref()) {
+            (Some(3), Some(b"10")) | (Some(11), Some(b"11")) => {}
+            outcome => panic!("set round {round}: no sequential order explains {outcome:?}"),
+        }
+    }
+}
+
+/// Creates `key` at 2, then releases `write` and an increment by 1 together; returns the
+/// increment's result and `write`'s.
+async fn race_with_increment<W, Fut, T>(
+    cache: &Arc<dyn CacheBackend>,
+    key: &str,
+    write: W,
+) -> (Option<u64>, T)
+where
+    W: FnOnce(Arc<dyn CacheBackend>, String) -> Fut + Send + 'static,
+    Fut: Future<Output = T> + Send,
+    T: Send + 'static,
+{
+    assert_eq!(cache.increment(key, 2, LONG_TTL).await, Some(2));
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let writer = tokio::spawn({
+        let (cache, key, barrier) = (Arc::clone(cache), key.to_owned(), Arc::clone(&barrier));
+        async move {
+            barrier.wait().await;
+            write(cache, key).await
+        }
+    });
+    let increment = tokio::spawn({
+        let (cache, key, barrier) = (Arc::clone(cache), key.to_owned(), Arc::clone(&barrier));
+        async move {
+            barrier.wait().await;
+            cache.increment(&key, 1, LONG_TTL).await
+        }
+    });
+    let written = writer.await.unwrap();
+    (increment.await.unwrap(), written)
+}
+
 /// Runs every scenario. `cache` builds a backend with a long default TTL, `default_ttl_cache` one
 /// whose default TTL is 1 second.
 pub async fn run_all<F, Fut, G, Gut>(prefix: &str, cache: F, default_ttl_cache: G)
@@ -321,4 +394,5 @@ where
     delete_take_and_invalidate_reset_counters(cache().await, &format!("{prefix}:interaction"))
         .await;
     set_if_absent_and_increment_are_linearizable(cache().await, &format!("{prefix}:linear")).await;
+    writes_and_increment_are_linearizable(cache().await, &format!("{prefix}:writes")).await;
 }
