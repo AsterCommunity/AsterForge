@@ -151,7 +151,7 @@ impl<T> EnsuredTask<T> {
 ///   are woken right after it returns. It reports a dedupe-key collision as
 ///   [`TaskEnqueueOutcome::Deduplicated`] with the row that holds the key.
 /// - `wake` notifies task consumers, for example `|| wakeup.notify()` with a
-///   [`TaskWakeup`](crate::TaskWakeup). It runs at most once, only for `Enqueued` and
+///   `TaskWakeup` (feature `runtime`). It runs at most once, only for `Enqueued` and
 ///   `AlreadyActive`, and never when an operation fails.
 ///
 /// # Errors
