@@ -557,7 +557,10 @@ group 在每次获得 lease 时重建，闭包捕获的 fence 总是属于同一
 
 `ScheduledTaskDbStore` 是 `ScheduledTaskStore` 的数据库实现，用来协调多实例服务里的固定周期任务。名字保留 `Db` 后缀，因为 `ScheduledTaskStore` 是与后端无关的契约 trait；这个类型是它的数据库实现。表、crate 私有 entity、store、migration 条目和旧表导入都在这个 crate；它不替产品执行任务，也不替代产品自己的 `background_tasks` 表。
 
-claim 生命周期有三个条件更新，全部以 task id + owner id + `last_claimed_at` 为 ownership 谓词：
+claim 生命周期有四个条件更新，分两类谓词：
+
+- 首次认领 `claim_scheduled_task` 不要求 owner：条件是 task id、读到的 `next_run_at` 未变且 `<= now`，以及 claim 可用（没有 owner、没有过期时间，或 `claim_expires_at <= now`）。
+- renew、release、complete 以 task id + owner id + `last_claimed_at` 为 ownership 谓词，只有当前 claim 的持有者能更新。
 
 - `claim_scheduled_task`：原子认领 due firing，fresh claim 或未到期的 row 返回 `None`。
 - `renew_scheduled_task_claim`：任务体执行期间延长 `claim_expires_at`，谓词不匹配（firing 已被其他 runtime 认领）返回 `false`，不更新任何 row。
@@ -591,7 +594,7 @@ aster_forge_scheduled_tasks
 let ready = run_product_migrations::<Migrator>(
     &db,
     ForgeMigrations::new()
-        .extend(aster_forge_runtime::migrations())
+        .extend(aster_forge_db_migration::runtime_lease_migrations())
         .extend(aster_forge_tasks::migrations()),
     &options,
 )
