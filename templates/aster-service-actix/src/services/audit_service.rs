@@ -16,6 +16,8 @@ pub mod runtime {
             (),
             state.audit_writer.clone(),
             std::time::Duration::from_secs(5),
+            // The shutdown record waits for the mail outbox to drain.
+            &[aster_forge_mail::MAIL_OUTBOX_COMPONENT],
             |()| async {
                 tracing::info!("server start audit placeholder");
                 Ok(())

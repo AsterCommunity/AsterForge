@@ -4,8 +4,11 @@
 //! data backfills. This crate owns the reusable execution mechanics, migration-only helpers, and
 //! the runner of Forge's own migrations: products collect the domains' [`ForgeMigrationSet`]s in
 //! [`ForgeMigrations`], and [`run_product_migrations`] runs them in their own history before the
-//! product's own and returns the verified `ForgeReady`. The [`legacy`] module holds the
-//! frozen pre-`aster_forge_` table builders and the helpers that import them.
+//! product's own and returns the verified `ForgeReady`. Domain crates write their entries with
+//! [`CreateForgeTable`] and the frozen [`ddl`] helpers. The [`legacy`] module holds the frozen
+//! pre-`aster_forge_` table builders and the helpers that import them. The `test-support` feature
+//! (dev-dependencies only) adds `test_support`, the identifier and schema-equals-entity checks
+//! every domain runs on its entries.
 #![cfg_attr(
     not(test),
     deny(
@@ -24,6 +27,8 @@ mod index;
 pub mod legacy;
 mod schema;
 mod search;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 /// The proof [`run_product_migrations`] returns, re-exported for products that build their
 /// stores from it.
@@ -31,8 +36,7 @@ pub use aster_forge_db::schema::ForgeReady;
 pub use coordination::{
     MigrationFuture, MigrationLockOptions, run_migrator_with_lock, with_migration_lock,
 };
-#[cfg(feature = "audit-log")]
-pub use forge::audit_log_migrations;
+pub use forge::ddl;
 #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
 pub use forge::mail_outbox_migrations;
 #[cfg(feature = "scheduled-task")]
@@ -40,9 +44,9 @@ pub use forge::scheduled_task_migrations;
 #[cfg(feature = "system-config")]
 pub use forge::system_config_migrations;
 pub use forge::{
-    FORGE_ENTRY_NAME_MAX_LEN, FORGE_MIGRATION_TABLE, ForgeHistory, ForgeMigrationSet,
-    ForgeMigrations, ForgeMigrationsAssemblyError, ForgeMigrationsError, ForgeMigrationsPending,
-    UnknownForgeMigrations, inspect_forge_history, run_product_migrations,
+    CreateForgeTable, FORGE_ENTRY_NAME_MAX_LEN, FORGE_MIGRATION_TABLE, ForgeHistory,
+    ForgeMigrationSet, ForgeMigrations, ForgeMigrationsAssemblyError, ForgeMigrationsError,
+    ForgeMigrationsPending, UnknownForgeMigrations, inspect_forge_history, run_product_migrations,
     runtime_lease_migrations, verify_forge_migrations_applied,
 };
 pub use index::{drop_index_if_exists, rename_mysql_index_if_exists};

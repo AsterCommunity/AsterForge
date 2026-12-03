@@ -11,7 +11,8 @@ workspace = true
 
 [dependencies]
 async-trait.workspace = true
-aster_forge_db_migration = { workspace = true, features = ["audit-log", "mail-outbox", "scheduled-task", "system-config"] }
+aster_forge_audit = { workspace = true, features = ["migrations"] }
+aster_forge_db_migration = { workspace = true, features = ["mail-outbox", "scheduled-task", "system-config"] }
 sea-orm-migration = { workspace = true, features = ["cli", "sqlx-mysql", "sqlx-postgres", "sqlx-sqlite", "runtime-tokio-rustls"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 

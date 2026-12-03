@@ -591,14 +591,16 @@ name = "aster_forge_audit"
 version = "0.1.0-alpha.7"
 dependencies = [
  "aster_forge_db",
- "aster_forge_mail",
+ "aster_forge_db_migration",
  "aster_forge_runtime",
  "aster_forge_test",
  "chrono",
  "rustix",
  "sea-orm",
+ "sea-orm-migration",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
  "uuid",
 ]
@@ -782,6 +784,7 @@ dependencies = [
  "aster_forge_tasks",
  "aster_forge_test",
  "chrono",
+ "sea-orm",
  "sea-orm-migration",
  "thiserror 2.0.21",
  "tokio",

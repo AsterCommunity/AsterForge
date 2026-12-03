@@ -141,7 +141,7 @@ actix-web.workspace = true
 aster_forge_alloc.workspace = true
 aster_forge_api.workspace = true
 aster_forge_api_docs_macros.workspace = true
-aster_forge_audit = { workspace = true, features = ["db-writer", "mail-outbox-dependency"] }
+aster_forge_audit = { workspace = true, features = ["store"] }
 # Selects the JWT crypto backend (`aws-lc-rs` by default) that the scrape checker's password
 # runtime is compiled with; the template issues no tokens itself.
 aster_forge_auth.workspace = true

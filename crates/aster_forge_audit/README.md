@@ -2,14 +2,13 @@
 
 Shared audit runtime integration for Aster services.
 
-Product crates own audit actions, detail schemas, authorization rules,
+Product crates own audit actions, detail schemas, authorization rules and
 operator-facing presentation. Forge owns the runtime lifecycle contract shared
-by Aster products: record a best-effort server shutdown audit event, then stop/join
-the caller-owned audit writer before database handles close. With the `db-writer` feature,
-Forge also owns the shared buffered database writer used by Aster products.
-Products that also use a mail outbox can enable the `mail-outbox-dependency`
-feature to make the standard audit constructors depend on the mail outbox drain
-component.
+by Aster products: record a best-effort server shutdown audit event after the
+components the product names (for example the mail outbox drain), then stop/join
+the caller-owned audit writer before database handles close. This crate also owns
+the `aster_forge_audit_logs` table: its store, its Forge migrations and the
+buffered database writer.
 
 Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-neutral shared runtime foundation for Aster services.
 
@@ -26,7 +25,11 @@ aster_forge_audit = "=0.1.0-alpha.7"
 
 Default features: none.
 
-Available features: `database-container-tests`, `db-writer`, `db-writer-native-tls`, `mail-outbox-dependency`. The writer features include private recovery-file preservation.
+Available features:
+
+- `store`: the `aster_forge_audit_logs` table through `AuditLogStore` (built from a verified `ForgeReady`) and the buffered `AuditWriter`, including private recovery-file preservation. It selects no database TLS backend; the product selects one on `aster_forge_db`.
+- `migrations`: implies `store`; the domain's Forge migration set `migrations()` and the legacy-table import `legacy`.
+- `database-container-tests`: test-only PostgreSQL and MySQL tests.
 
 ## Documentation
 

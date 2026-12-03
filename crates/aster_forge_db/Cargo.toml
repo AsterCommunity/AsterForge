@@ -61,14 +61,12 @@ default = ["rustls"]
 rustls = ["sea-orm/runtime-tokio-rustls"]
 native-tls = ["sea-orm/runtime-tokio-native-tls"]
 all = [
-    "audit-log",
     "mail-outbox",
     "runtime-component",
     "runtime-lease",
     "scheduled-task",
     "system-config",
 ]
-audit-log = []
 mail-outbox-core = ["dep:aster_forge_mail"]
 mail-outbox = ["mail-outbox-core", "aster_forge_mail/rustls"]
 mail-outbox-native-tls = ["mail-outbox-core", "aster_forge_mail/native-tls"]

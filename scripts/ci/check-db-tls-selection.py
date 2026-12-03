@@ -32,7 +32,6 @@ DRIVERS = {"sea-orm", "sea-orm-migration", "sqlx", "sqlx-core"}
 # Current violations that a tracked change removes. Each must still match a violation: a stale
 # entry fails the check, so this list only shrinks.
 EXCEPTIONS = {
-    "aster_forge_audit": "TODO(RFC-0001 phase 2, #202): the audit table move drops db-writer's TLS",
     "aster_forge_config": "TODO(RFC-0001 phase 3, #172 D7): the config move drops the sea-orm features",
 }
 

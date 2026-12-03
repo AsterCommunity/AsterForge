@@ -1,11 +1,13 @@
-//! `SQLite` and `PostgreSQL` exercise the same public persistence and runtime contracts.
-#![cfg(feature = "db-writer")]
+//! `SQLite` and `PostgreSQL` exercise the same public persistence and runtime contracts. The table
+//! comes from the audit migrations; the writer is built over an `AuditLogStore`.
 
 use aster_forge_audit::*;
-use aster_forge_db::{AuditLogCreate, audit_log};
+use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
+use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_runtime::*;
 use chrono::Utc;
-use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, PaginatorTrait};
+use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
+use sea_orm_migration::{MigrationTrait, MigratorTrait};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -27,24 +29,71 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
 async fn count(db: &DatabaseConnection) -> u64 {
-    audit_log::Entity::find().count(db).await.unwrap()
+    let rows = db
+        .query_one_raw(Statement::from_string(
+            db.get_database_backend(),
+            "SELECT COUNT(*) FROM aster_forge_audit_logs",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index::<i64>(0)
+        .unwrap();
+    u64::try_from(rows).unwrap()
 }
+/// A product without migrations of its own.
+struct NoProduct;
+impl MigratorTrait for NoProduct {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        Vec::new()
+    }
+}
+/// Creates the table the way a product does: the audit migration set, through
+/// `run_product_migrations`.
 async fn schema(db: &DatabaseConnection) {
-    db.execute(
-        &sea_orm::Schema::new(db.get_database_backend())
-            .create_table_from_entity(audit_log::Entity),
+    run_product_migrations::<NoProduct>(
+        db,
+        ForgeMigrations::new().extend(aster_forge_audit::migrations()),
+        &MigrationLockOptions::new("aster-forge-audit-writer-test"),
     )
     .await
     .unwrap();
+}
+/// The store over `db`, from the schema preflight a runtime-only consumer uses.
+async fn store(db: &DatabaseConnection) -> AuditLogStore {
+    let ready = SchemaPreflight::new(db)
+        .require::<AuditLogStore>()
+        .run()
+        .await
+        .unwrap();
+    AuditLogStore::connect(&ready).unwrap()
 }
 async fn sqlite() -> DatabaseConnection {
     let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
     schema(&db).await;
     db
 }
-fn writer(db: &DatabaseConnection, capacity: usize, batch: usize, delay: Duration) -> AuditWriter {
+/// A writer whose every write fails: its table is dropped after the store was connected.
+async fn writer_without_table(
+    capacity: usize,
+    batch: usize,
+    delay: Duration,
+) -> (DatabaseConnection, AuditWriter) {
+    let db = sqlite().await;
+    let writer = writer(&db, capacity, batch, delay).await;
+    db.execute_unprepared("DROP TABLE aster_forge_audit_logs")
+        .await
+        .unwrap();
+    (db, writer)
+}
+async fn writer(
+    db: &DatabaseConnection,
+    capacity: usize,
+    batch: usize,
+    delay: Duration,
+) -> AuditWriter {
     AuditWriter::with_config(
-        db.clone(),
+        store(db).await,
         AuditLogBufferConfig::new(capacity, batch, delay),
         OverflowPolicy::DirectWrite,
         None,
@@ -61,7 +110,7 @@ async fn wait_for_count(db: &DatabaseConnection, expected: u64) {
 }
 
 async fn persistence_contract(db: &DatabaseConnection) {
-    let writer = writer(db, 3, 2, Duration::from_millis(30));
+    let writer = writer(db, 3, 2, Duration::from_millis(30)).await;
     assert_eq!(count(db).await, 0);
     assert!(matches!(
         writer.record(request(0)).await,
@@ -92,7 +141,7 @@ async fn sqlite_persistence_and_lifecycle_contract() {
 #[tokio::test]
 async fn full_queue_direct_write_does_not_flush_or_acknowledge_queued_records() {
     let db = sqlite().await;
-    let writer = writer(&db, 1, 100, Duration::from_secs(30));
+    let writer = writer(&db, 1, 100, Duration::from_secs(30)).await;
     writer.start().await.unwrap();
     writer.record(request(1)).await.unwrap();
     assert_eq!(
@@ -108,16 +157,22 @@ async fn full_queue_direct_write_does_not_flush_or_acknowledge_queued_records() 
 }
 
 async fn invalid_batch_contract(db: &DatabaseConnection) {
-    let writer = writer(db, 4, 2, Duration::from_secs(30));
+    let writer = writer(db, 4, 2, Duration::from_secs(30)).await;
     writer.start().await.unwrap();
     let valid = request(1);
     let mut invalid = request(2);
     invalid.action = "x".repeat(65);
     writer.record(valid).await.unwrap();
-    let Err(AuditRecordError::Invalid(error)) = writer.record(invalid).await else {
+    let Err(AuditRecordError::Invalid { field, problem }) = writer.record(invalid).await else {
         panic!("an invalid record must be rejected before admission");
     };
-    assert!(!error.is_retryable());
+    assert_eq!(
+        (field, problem),
+        (
+            AuditLogField::Action,
+            AuditLogFieldProblem::TooLong { max_bytes: 64 }
+        )
+    );
     writer.flush(deadline()).await.unwrap();
     assert_eq!(count(db).await, 1);
     assert_eq!(writer.unconfirmed(), []);
@@ -140,7 +195,7 @@ async fn validation_failure_is_rejected_and_valid_records_persist() {
 
 async fn runtime_contract(db: DatabaseConnection, fail: bool) {
     let fault_db = db.clone();
-    let writer = Arc::new(writer(&db, 4, 100, Duration::from_secs(30)));
+    let writer = Arc::new(writer(&db, 4, 100, Duration::from_secs(30)).await);
     let mut registry = RuntimeComponentRegistry::new();
     let start_writer = writer.clone();
     let shutdown_writer = writer.clone();
@@ -148,6 +203,7 @@ async fn runtime_contract(db: DatabaseConnection, fail: bool) {
         (),
         writer.clone(),
         Duration::from_secs(2),
+        &[],
         move |()| async move {
             start_writer
                 .record(request(10))
@@ -168,10 +224,6 @@ async fn runtime_contract(db: DatabaseConnection, fail: bool) {
         },
     )
     .register(&mut registry);
-    #[cfg(feature = "mail-outbox-dependency")]
-    registry
-        .component(aster_forge_mail::MAIL_OUTBOX_COMPONENT)
-        .shutdown("mail_drain", None, || async { Ok(()) });
     let close_writer = writer.clone();
     registry
         .component("database")
@@ -264,7 +316,7 @@ async fn postgres_constraint_failure(db: &DatabaseConnection) {
     )
     .await
     .unwrap();
-    let writer = writer(db, 4, 2, Duration::from_secs(30));
+    let writer = writer(db, 4, 2, Duration::from_secs(30)).await;
     writer.start().await.unwrap();
     writer.record(request(1)).await.unwrap();
     writer.record(request(1)).await.unwrap();
@@ -274,6 +326,9 @@ async fn postgres_constraint_failure(db: &DatabaseConnection) {
     assert_eq!(failure.class, WriteFailureClass::Permanent);
     let WriteFailureCause::Persistence(error) = failure.cause else {
         panic!("lost database error")
+    };
+    let AuditLogStoreError::Database(error) = &*error else {
+        panic!("expected a database error, got {error:?}")
     };
     assert_eq!(
         error.database_error_kind(),
@@ -289,7 +344,7 @@ async fn postgres_blocked_drain(db: &DatabaseConnection) {
     lock.execute_unprepared("LOCK TABLE aster_forge_audit_logs IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
-    let writer = writer(db, 2, 1, Duration::from_secs(30));
+    let writer = writer(db, 2, 1, Duration::from_secs(30)).await;
     writer.start().await.unwrap();
     writer.record(request(1)).await.unwrap();
     let report = writer
@@ -326,7 +381,7 @@ async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
     lock.execute_unprepared("LOCK TABLE aster_forge_audit_logs IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
-    let writer = writer(&writer_db, 2, 1, Duration::from_secs(30));
+    let writer = writer(&writer_db, 2, 1, Duration::from_secs(30)).await;
     writer.start().await.unwrap();
     writer.record(request(1)).await.unwrap();
     let Err(BufferFlushError::Write(failure)) = writer.flush(deadline()).await else {
@@ -335,6 +390,9 @@ async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
     assert_eq!(failure.class, WriteFailureClass::Retryable);
     let WriteFailureCause::Persistence(error) = failure.cause else {
         panic!("lost database error")
+    };
+    let AuditLogStoreError::Database(error) = &*error else {
+        panic!("expected a database error, got {error:?}")
     };
     assert_eq!(
         error.database_error_kind(),
@@ -351,11 +409,11 @@ async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
 }
 
 #[tokio::test]
-async fn explicit_producer_dependencies_override_default_mail_edge() {
+async fn explicit_producer_dependencies_order_the_shutdown_record() {
     let db = sqlite().await;
-    let writer = Arc::new(AuditWriter::new(db.clone()));
+    let writer = Arc::new(AuditWriter::new(store(&db).await));
     let mut registry = RuntimeComponentRegistry::new();
-    audit_component_with_writer_after(
+    audit_component_with_writer(
         (),
         writer.clone(),
         Duration::from_secs(2),
@@ -395,9 +453,9 @@ async fn explicit_producer_dependencies_override_default_mail_edge() {
 #[tokio::test]
 async fn unrepresentable_component_deadline_reports_failure_after_joining() {
     let db = sqlite().await;
-    let writer = Arc::new(AuditWriter::new(db.clone()));
+    let writer = Arc::new(AuditWriter::new(store(&db).await));
     let mut registry = RuntimeComponentRegistry::new();
-    audit_component_with_writer_after(
+    audit_component_with_writer(
         (),
         writer.clone(),
         Duration::MAX,
@@ -417,7 +475,7 @@ async fn unrepresentable_component_deadline_reports_failure_after_joining() {
 #[tokio::test]
 async fn runtime_run_propagates_failed_audit_drain_after_database_close() {
     let db = sqlite().await;
-    let writer = Arc::new(AuditWriter::new(db.clone()));
+    let writer = Arc::new(AuditWriter::new(store(&db).await));
     let fault_db = db.clone();
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let close_writer = writer.clone();
@@ -432,7 +490,7 @@ async fn runtime_run_propagates_failed_audit_drain_after_database_close() {
                 || async {},
             )
         }))
-        .component(audit_component_with_writer_after(
+        .component(audit_component_with_writer(
             writer.clone(),
             writer.clone(),
             Duration::from_secs(1),
@@ -491,7 +549,7 @@ async fn panicking_lifecycle_phases_flush_accepted_audit_before_database_close()
 
 async fn panic_cleanup_contract(db: DatabaseConnection, phase: &'static str) {
     let startup_panics = phase == "startup";
-    let writer = Arc::new(AuditWriter::new(db.clone()));
+    let writer = Arc::new(AuditWriter::new(store(&db).await));
     let (close_writer, start_writer) = (writer.clone(), writer.clone());
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let close_flag = closed.clone();
@@ -507,7 +565,7 @@ async fn panic_cleanup_contract(db: DatabaseConnection, phase: &'static str) {
                 || async {},
             )
         }))
-        .component(audit_component_with_writer_after(
+        .component(audit_component_with_writer(
             (),
             writer.clone(),
             Duration::from_secs(1),
@@ -585,7 +643,7 @@ async fn producer_timeout_destructor_panic_still_drains_audit_and_joins_before_d
 }
 
 async fn cancellation_panic_cleanup_contract(db: DatabaseConnection) {
-    let writer = Arc::new(AuditWriter::new(db.clone()));
+    let writer = Arc::new(AuditWriter::new(store(&db).await));
     let (start_writer, shutdown_writer, close_writer) =
         (writer.clone(), writer.clone(), writer.clone());
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -612,7 +670,7 @@ async fn cancellation_panic_cleanup_contract(db: DatabaseConnection) {
                 );
             },
         ))
-        .component(audit_component_with_writer_after(
+        .component(audit_component_with_writer(
             (),
             writer.clone(),
             Duration::from_secs(2),
@@ -674,7 +732,7 @@ async fn cancellation_panic_cleanup_contract(db: DatabaseConnection) {
 #[tokio::test]
 async fn malformed_audit_record_is_rejected_before_queue_or_overflow_admission() {
     let db = sqlite().await;
-    let writer = writer(&db, 1, 100, Duration::from_secs(30));
+    let writer = writer(&db, 1, 100, Duration::from_secs(30)).await;
     writer.start().await.unwrap();
     for full in [false, true] {
         if full {
@@ -703,9 +761,15 @@ async fn malformed_audit_record_is_rejected_before_queue_or_overflow_admission()
 #[tokio::test]
 async fn exact_audit_field_boundaries_admit_valid_and_reject_overflow() {
     let db = sqlite().await;
-    let writer = writer(&db, 16, 16, Duration::from_secs(30));
+    let writer = writer(&db, 16, 16, Duration::from_secs(30)).await;
     writer.start().await.unwrap();
-    for (field, maximum) in [(0, 64), (1, 64), (2, 255), (3, 128), (4, 512)] {
+    for (field, maximum, refused) in [
+        (0, 64, AuditLogField::Action),
+        (1, 64, AuditLogField::EntityType),
+        (2, 255, AuditLogField::EntityName),
+        (3, 128, AuditLogField::IpAddress),
+        (4, 512, AuditLogField::UserAgent),
+    ] {
         for overflow in [false, true] {
             let mut record = request(field);
             let value = "x".repeat(maximum + usize::from(overflow));
@@ -723,7 +787,16 @@ async fn exact_audit_field_boundaries_admit_valid_and_reject_overflow() {
                 "field={field}, overflow={overflow}"
             );
             if overflow {
-                assert!(matches!(result, Err(AuditRecordError::Invalid(_))));
+                let Err(AuditRecordError::Invalid { field, problem }) = result else {
+                    panic!("expected an invalid record, got {result:?}");
+                };
+                assert_eq!(
+                    (field, problem),
+                    (
+                        refused,
+                        AuditLogFieldProblem::TooLong { max_bytes: maximum }
+                    )
+                );
             }
         }
     }
@@ -738,8 +811,7 @@ async fn exact_audit_field_boundaries_admit_valid_and_reject_overflow() {
 async fn recovery_file_preserves_unconfirmed_records_without_replay() {
     use aster_forge_test::temp::TestTempDir;
 
-    let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
-    let writer = writer(&db, 4, 1, Duration::from_secs(30));
+    let (db, writer) = writer_without_table(4, 1, Duration::from_secs(30)).await;
     writer.start().await.unwrap();
     writer.record(request(991)).await.unwrap();
     let report = writer.stop(deadline()).await;
@@ -787,8 +859,7 @@ async fn recovery_file_preserves_unconfirmed_records_without_replay() {
 #[cfg(unix)]
 #[tokio::test]
 async fn recovery_requires_stopped_writer_and_finish_never_hides_incomplete_drain() {
-    let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
-    let writer = writer(&db, 4, 1, Duration::from_secs(30));
+    let (db, writer) = writer_without_table(4, 1, Duration::from_secs(30)).await;
     let root = aster_forge_test::temp::TestTempDir::new("audit-finish");
     let directory = root.path().canonicalize().unwrap().join("private");
     assert_eq!(
@@ -828,7 +899,7 @@ async fn recovery_requires_stopped_writer_and_finish_never_hides_incomplete_drai
 #[tokio::test]
 async fn empty_recovery_preserves_service_result_without_creating_storage() {
     let db = sqlite().await;
-    let writer = AuditWriter::new(db.clone());
+    let writer = AuditWriter::new(store(&db).await);
     let root = aster_forge_test::temp::TestTempDir::new("audit-empty");
     let directory = root.join("absent");
     assert_eq!(
@@ -857,8 +928,7 @@ async fn empty_recovery_preserves_service_result_without_creating_storage() {
 #[cfg(not(unix))]
 #[tokio::test]
 async fn unsupported_recovery_platform_fails_closed() {
-    let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
-    let writer = writer(&db, 4, 1, Duration::from_secs(30));
+    let (db, writer) = writer_without_table(4, 1, Duration::from_secs(30)).await;
     writer.start().await.unwrap();
     writer.record(request(993)).await.unwrap();
     writer.stop(deadline()).await;

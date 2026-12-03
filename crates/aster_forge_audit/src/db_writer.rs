@@ -1,11 +1,10 @@
-//! Explicitly owned audit persistence using the product-neutral DB store.
+//! Explicitly owned, buffered audit persistence over [`AuditLogStore`].
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aster_forge_db::{AuditLogCreate, DbError, create_audit_log_requests};
 use aster_forge_runtime::{
     BufferFlushError, BufferStopReport, BufferedBatchConfig, BufferedWriterEvent,
     BufferedWriterSnapshot, BufferedWriterState, ManagedBatchWriter, OverflowPolicy,
@@ -13,14 +12,14 @@ use aster_forge_runtime::{
     RuntimeComponentKind, RuntimeComponentRegistry, StartupPhaseFailurePolicy, WriteFailure,
     WriteFailureClass, runtime_component,
 };
-use sea_orm::DatabaseConnection;
+use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-#[cfg(any(feature = "db-writer", feature = "db-writer-native-tls"))]
-use serde::Serialize;
-
-use crate::{AUDIT_LOGS_COMPONENT, AUDIT_MANAGER_COMPONENT, AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE};
+use crate::{
+    AUDIT_LOGS_COMPONENT, AUDIT_MANAGER_COMPONENT, AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE,
+    AuditLogCreate, AuditLogField, AuditLogFieldProblem, AuditLogStore, AuditLogStoreError,
+};
 
 /// Why [`AuditWriter::record`] did not accept a record.
 ///
@@ -29,26 +28,40 @@ use crate::{AUDIT_LOGS_COMPONENT, AUDIT_MANAGER_COMPONENT, AUDIT_MANAGER_FLUSH_S
 ///
 /// `Debug` and `Display` show only the failure class of [`Self::DirectFailed`]: database error
 /// text can echo row values (a unique-constraint violation quotes the duplicate key). The original
-/// failure stays reachable through the variant. [`Self::Invalid`] carries the validation error,
-/// whose messages name the field and limit, never the value.
+/// failure stays reachable through the variant. [`Self::Invalid`] names the field and the rule,
+/// never the value.
 #[non_exhaustive]
 pub enum AuditRecordError {
     /// The record failed validation and was never admitted.
-    Invalid(DbError),
+    Invalid {
+        /// The refused value.
+        field: AuditLogField,
+        /// Why it was refused.
+        problem: AuditLogFieldProblem,
+    },
     /// The writer has not started or is draining.
     NotRunning,
     /// The queue and the direct-write lane are full.
     Full,
     /// The record was accepted for a direct write, which failed. The writer keeps it
     /// unconfirmed and may persist it later; do not write it again.
-    DirectFailed(WriteFailure<DbError>),
+    DirectFailed(WriteFailure<AuditLogStoreError>),
 }
 
 impl AuditRecordError {
     /// Maps a runtime admission failure, dropping the rejected record.
-    fn from_rejection(error: RecordError<AuditLogCreate, DbError>) -> Self {
+    fn from_rejection(error: RecordError<AuditLogCreate, AuditLogStoreError>) -> Self {
         match error {
-            RecordError::Invalid { error, .. } => Self::Invalid(error),
+            RecordError::Invalid {
+                error: AuditLogStoreError::InvalidEntry { field, problem },
+                ..
+            } => Self::Invalid { field, problem },
+            // The batch writer validates nothing itself (`record` validates before admission), so
+            // a database error here can only describe a failed write.
+            RecordError::Invalid {
+                error: error @ AuditLogStoreError::Database(_),
+                ..
+            } => Self::DirectFailed(classify_failure(error)),
             RecordError::NotRunning(_) => Self::NotRunning,
             RecordError::Full(_) => Self::Full,
             RecordError::DirectFailed(failure) => Self::DirectFailed(failure),
@@ -59,7 +72,11 @@ impl AuditRecordError {
 impl std::fmt::Debug for AuditRecordError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Invalid(error) => formatter.debug_tuple("Invalid").field(error).finish(),
+            Self::Invalid { field, problem } => formatter
+                .debug_struct("Invalid")
+                .field("field", field)
+                .field("problem", problem)
+                .finish(),
             Self::NotRunning => formatter.write_str("NotRunning"),
             Self::Full => formatter.write_str("Full"),
             Self::DirectFailed(failure) => formatter
@@ -73,7 +90,12 @@ impl std::fmt::Debug for AuditRecordError {
 impl std::fmt::Display for AuditRecordError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Invalid(error) => write!(formatter, "audit record rejected as invalid: {error}"),
+            Self::Invalid { field, problem } => {
+                write!(
+                    formatter,
+                    "audit record rejected as invalid: {field} {problem}"
+                )
+            }
             Self::NotRunning => formatter.write_str("audit writer is not running"),
             Self::Full => formatter.write_str("audit writer is full"),
             Self::DirectFailed(failure) => write!(
@@ -135,20 +157,21 @@ impl Default for AuditLogBufferConfig {
 
 /// Caller-owned audit writer. Construction starts no workers, timers, or database operations.
 ///
-/// Queued admission acknowledges memory only. Mandatory audit should use the DB store in the
-/// business transaction, or explicitly await `flush` and map failures at the product boundary.
+/// Queued admission acknowledges memory only. Mandatory audit should use
+/// [`AuditLogStore::create_in`] in the business transaction, or explicitly await `flush` and map
+/// failures at the product boundary.
 /// A failed or interrupted write remains available through `unconfirmed`; never replay an unknown
 /// commit without reconciling it first. Stop/join this writer before closing the database.
 pub struct AuditWriter {
-    writer: ManagedBatchWriter<AuditLogCreate, DbError>,
+    writer: ManagedBatchWriter<AuditLogCreate, AuditLogStoreError>,
 }
 
 impl AuditWriter {
     /// Uses default bounds and a bounded direct-overflow lane.
     #[must_use]
-    pub fn new(db: DatabaseConnection) -> Self {
+    pub fn new(store: AuditLogStore) -> Self {
         Self::with_config(
-            db,
+            store,
             AuditLogBufferConfig::default(),
             OverflowPolicy::DirectWrite,
             None,
@@ -159,7 +182,7 @@ impl AuditWriter {
     /// by this writer; a slow, panicking, or absent event consumer cannot block persistence.
     #[must_use]
     pub fn with_config(
-        db: DatabaseConnection,
+        store: AuditLogStore,
         config: AuditLogBufferConfig,
         overflow: OverflowPolicy,
         events: Option<mpsc::Sender<BufferedWriterEvent>>,
@@ -173,7 +196,7 @@ impl AuditWriter {
             overflow,
             events,
             move |requests: Vec<AuditLogCreate>| {
-                let db = db.clone();
+                let store = store.clone();
                 async move {
                     // A single transaction per chunk makes failure atomic and exposes uncertain
                     // commit outcomes. Disable internal retries: the owner decides whether to retry.
@@ -182,13 +205,15 @@ impl AuditWriter {
                         ..aster_forge_db::retry::RetryConfig::deadlock()
                     };
                     aster_forge_db::transaction::with_transaction_retry(
-                        &db,
+                        store.connection(),
                         &retry,
                         move |txn| {
                             let requests = requests.clone();
-                            Box::pin(async move { create_audit_log_requests(txn, requests).await })
+                            Box::pin(async move { crate::store::create_rows(txn, requests).await })
                         },
-                        DbError::is_retryable,
+                        |error: &AuditLogStoreError| {
+                            matches!(error, AuditLogStoreError::Database(error) if error.is_retryable())
+                        },
                     )
                     .await
                     .map_err(classify_failure)
@@ -220,8 +245,8 @@ impl AuditWriter {
         &self,
         request: AuditLogCreate,
     ) -> Result<RecordAdmission, AuditRecordError> {
-        if let Err(error) = request.validate() {
-            return Err(AuditRecordError::Invalid(error));
+        if let Some((field, problem)) = request.invalid_field() {
+            return Err(AuditRecordError::Invalid { field, problem });
         }
         self.writer
             .record(request)
@@ -241,13 +266,16 @@ impl AuditWriter {
     ///
     /// # Errors
     /// Returns lifecycle, original classified persistence, or deadline errors.
-    pub async fn flush(&self, deadline: Instant) -> Result<(), BufferFlushError<DbError>> {
+    pub async fn flush(
+        &self,
+        deadline: Instant,
+    ) -> Result<(), BufferFlushError<AuditLogStoreError>> {
         self.writer.flush(deadline).await
     }
     /// Closes admission, attempts drain, then cancels and joins the worker before returning.
     /// Inspect remaining counts/failures before deciding product exit behavior. Repeated and
     /// concurrent calls are safe; database handles must remain open until this completes.
-    pub async fn stop(&self, deadline: Instant) -> BufferStopReport<DbError> {
+    pub async fn stop(&self, deadline: Instant) -> BufferStopReport<AuditLogStoreError> {
         self.writer.stop(deadline).await
     }
     /// Explicitly resumes only retry-safe failures; unknown commits and permanent failures stay
@@ -257,7 +285,7 @@ impl AuditWriter {
     }
     /// Returns per-instance state, acknowledgment counters, and original classified failures.
     #[must_use]
-    pub fn snapshot(&self) -> BufferedWriterSnapshot<DbError> {
+    pub fn snapshot(&self) -> BufferedWriterSnapshot<AuditLogStoreError> {
         self.writer.snapshot()
     }
     /// Copies unacknowledged records for product-controlled reconciliation. Stop the writer
@@ -268,7 +296,6 @@ impl AuditWriter {
     }
 }
 
-#[cfg(any(feature = "db-writer", feature = "db-writer-native-tls"))]
 #[derive(Serialize)]
 struct AuditRecoveryEnvelope {
     version: u32,
@@ -281,7 +308,6 @@ struct AuditRecoveryEnvelope {
     records: Vec<AuditRecoveryRecord>,
 }
 
-#[cfg(any(feature = "db-writer", feature = "db-writer-native-tls"))]
 #[derive(Serialize)]
 struct AuditRecoveryRecord {
     user_id: i64,
@@ -295,7 +321,6 @@ struct AuditRecoveryRecord {
     created_at: String,
 }
 
-#[cfg(any(feature = "db-writer", feature = "db-writer-native-tls"))]
 impl From<AuditLogCreate> for AuditRecoveryRecord {
     fn from(record: AuditLogCreate) -> Self {
         Self {
@@ -312,7 +337,6 @@ impl From<AuditLogCreate> for AuditRecoveryRecord {
     }
 }
 
-#[cfg(any(feature = "db-writer", feature = "db-writer-native-tls"))]
 fn failure_classification<E>(failure: Option<&WriteFailure<E>>) -> Option<&'static str> {
     failure.map(|failure| match failure.class {
         WriteFailureClass::Retryable => "Retryable",
@@ -327,7 +351,6 @@ fn failure_classification<E>(failure: Option<&WriteFailure<E>>) -> Option<&'stat
 /// # Errors
 /// Returns filesystem, privacy validation, or serialization errors. No file is written when the
 /// writer has no unconfirmed records.
-#[cfg(any(feature = "db-writer", feature = "db-writer-native-tls"))]
 pub fn preserve_unconfirmed(writer: &AuditWriter, directory: &Path) -> io::Result<Option<PathBuf>> {
     let snapshot = writer.snapshot();
     if snapshot.state != BufferedWriterState::Stopped {
@@ -360,7 +383,6 @@ pub fn preserve_unconfirmed(writer: &AuditWriter, directory: &Path) -> io::Resul
 /// # Errors
 /// Returns the original service error when drain succeeds. Incomplete drain returns an error
 /// including the original service failure and the recovery path or preservation failure.
-#[cfg(any(feature = "db-writer", feature = "db-writer-native-tls"))]
 pub async fn finish_audit<T>(
     result: Result<T, io::Error>,
     writer: &AuditWriter,
@@ -395,13 +417,15 @@ pub async fn finish_audit<T>(
     }
 }
 
-fn classify_failure(error: DbError) -> WriteFailure<DbError> {
-    let class = if error.commit_outcome_is_unknown() {
-        WriteFailureClass::UnknownCommit
-    } else if error.is_retryable() {
-        WriteFailureClass::Retryable
-    } else {
-        WriteFailureClass::Permanent
+fn classify_failure(error: AuditLogStoreError) -> WriteFailure<AuditLogStoreError> {
+    let class = match &error {
+        AuditLogStoreError::Database(error) if error.commit_outcome_is_unknown() => {
+            WriteFailureClass::UnknownCommit
+        }
+        AuditLogStoreError::Database(error) if error.is_retryable() => WriteFailureClass::Retryable,
+        AuditLogStoreError::Database(_) | AuditLogStoreError::InvalidEntry { .. } => {
+            WriteFailureClass::Permanent
+        }
     };
     WriteFailure::new(class, error)
 }
@@ -409,7 +433,7 @@ fn classify_failure(error: DbError) -> WriteFailure<DbError> {
 /// Registers explicit writer startup and drain/stop on the existing audit graph.
 ///
 /// Register this bundle BEFORE lifecycle audit hooks so startup can record through the writer.
-/// `audit_manager` stops after `audit_logs` (and its producer/mail dependencies); database close
+/// `audit_manager` stops after `audit_logs` (and its declared shutdown dependencies); database close
 /// must depend on `AUDIT_MANAGER_COMPONENT`. The timeout belongs to the writer, so the runtime
 /// must not externally time out this phase before it joins its worker.
 /// Drain failures are reported as failed runtime phases, independently of lifecycle-hook policy.
@@ -468,37 +492,12 @@ async fn stop_writer(writer: &AuditWriter, timeout: Duration) -> Result<(), Stri
 /// Composes owned writer startup, product lifecycle hooks, and mandatory shutdown drain.
 ///
 /// Unlike a manual collection of hooks, this bundle always registers writer startup first.
-/// Lifecycle records keep their product-defined semantics and error policy. With
-/// `mail-outbox-dependency`, mail drain finishes before the shutdown record is admitted.
-/// Do not also register `audit_component`/`audit_manager_component`, which own the same phase.
+/// Lifecycle records keep their product-defined semantics and error policy. The shutdown record
+/// is admitted after every component in `shutdown_dependencies` has shut down (for example
+/// `aster_forge_mail::MAIL_OUTBOX_COMPONENT`, so mail drain finishes first; a follower with tasks
+/// but no mail outbox names only its producers); the writer stops after that record. Do not also
+/// register `audit_component`/`audit_manager_component`, which own the same phase.
 pub fn audit_component_with_writer<T, StartFn, StartFut, ShutdownFn, ShutdownFut>(
-    resources: T,
-    writer: Arc<AuditWriter>,
-    drain_timeout: Duration,
-    record_server_start: StartFn,
-    record_server_shutdown: ShutdownFn,
-) -> RuntimeComponentBundleRegistration<impl RuntimeComponentBundle>
-where
-    T: Clone + Send + 'static,
-    StartFn: FnOnce(T) -> StartFut + Send + Sync + 'static,
-    StartFut: std::future::Future<Output = Result<(), String>> + Send + 'static,
-    ShutdownFn: FnOnce(T) -> ShutdownFut + Send + Sync + 'static,
-    ShutdownFut: std::future::Future<Output = Result<(), String>> + Send + 'static,
-{
-    audit_component_with_writer_after(
-        resources,
-        writer,
-        drain_timeout,
-        crate::DEFAULT_SERVER_SHUTDOWN_AUDIT_DEPENDENCIES,
-        record_server_start,
-        record_server_shutdown,
-    )
-}
-
-/// Owned audit bundle with explicit producer dependencies, for example a follower with tasks
-/// but no mail outbox. Writer startup still precedes product hooks; stop follows every declared
-/// producer. Use this rather than registering placeholder components to satisfy default edges.
-pub fn audit_component_with_writer_after<T, StartFn, StartFut, ShutdownFn, ShutdownFut>(
     resources: T,
     writer: Arc<AuditWriter>,
     drain_timeout: Duration,
@@ -515,7 +514,7 @@ where
 {
     let owner = audit_writer_component(writer, drain_timeout);
     let start = crate::server_start_audit_component(resources.clone(), record_server_start);
-    let shutdown = crate::server_shutdown_audit_component_after(
+    let shutdown = crate::server_shutdown_audit_component(
         resources,
         shutdown_dependencies,
         record_server_shutdown,
@@ -530,11 +529,15 @@ where
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use aster_forge_db::{DatabaseErrorKind, DbError};
+    use aster_forge_runtime::WriteFailureCause;
+
     /// The record error stays small (Clippy's default 128-byte `result_large_err` threshold)
     /// and carries no record.
     #[test]
     fn record_error_stays_small() {
-        let size = std::mem::size_of::<super::AuditRecordError>();
+        let size = std::mem::size_of::<AuditRecordError>();
         assert!(size <= 128, "AuditRecordError is {size} bytes");
     }
 
@@ -542,36 +545,37 @@ mod tests {
     /// row values, stays inside the variant.
     #[test]
     fn direct_failure_formats_only_its_class() {
-        let failure = aster_forge_runtime::WriteFailure {
-            class: aster_forge_runtime::WriteFailureClass::Permanent,
-            cause: aster_forge_runtime::WriteFailureCause::Persistence(std::sync::Arc::new(
-                aster_forge_db::DbError::database_operation(
+        let failure = WriteFailure {
+            class: WriteFailureClass::Permanent,
+            cause: WriteFailureCause::Persistence(std::sync::Arc::new(
+                AuditLogStoreError::Database(DbError::database_operation(
                     "duplicate key value violates unique constraint: (entity_name)=(alice-secret)",
-                ),
+                )),
             )),
         };
-        let error = super::AuditRecordError::DirectFailed(failure);
+        let error = AuditRecordError::DirectFailed(failure);
         assert_eq!(
             format!("{error:?}"),
             "DirectFailed { class: Permanent, .. }"
         );
         assert!(!format!("{error}").contains("alice-secret"), "{error}");
-        let super::AuditRecordError::DirectFailed(failure) = error else {
+        let AuditRecordError::DirectFailed(failure) = error else {
             unreachable!("constructed above");
         };
-        assert!(
-            matches!(
-                failure.cause,
-                aster_forge_runtime::WriteFailureCause::Persistence(_)
-            ),
-            "the original failure stays reachable"
-        );
+        let WriteFailureCause::Persistence(cause) = failure.cause else {
+            panic!("the original failure stays reachable");
+        };
+        // The store error's own text hides the driver's; the driver error is its source.
+        assert_eq!(cause.to_string(), "the audit log database operation failed");
+        let source = std::error::Error::source(&*cause).expect("driver error as source");
+        assert!(source.to_string().contains("alice-secret"), "{source}");
     }
 
-    /// Validation errors name the field and limit, never the value.
+    /// Validation errors name the field and the rule, never the value: each over-limit field in
+    /// turn is reported exactly.
     #[test]
-    fn invalid_record_errors_do_not_echo_values() {
-        let mut record = aster_forge_db::AuditLogCreate {
+    fn invalid_record_errors_name_the_field_and_never_echo_values() {
+        let mut record = crate::AuditLogCreate {
             user_id: 1,
             action: format!("secret-{}", "x".repeat(80)),
             entity_type: "user".to_owned(),
@@ -582,35 +586,39 @@ mod tests {
             user_agent: Some(format!("agent-{}", "w".repeat(2000))),
             created_at: chrono::Utc::now(),
         };
-        for _ in 0..4 {
-            let error = super::AuditRecordError::Invalid(
-                record.validate().expect_err("over the field limits"),
+        for (field, max_bytes) in [
+            (AuditLogField::Action, 64),
+            (AuditLogField::EntityName, 255),
+            (AuditLogField::IpAddress, 128),
+            (AuditLogField::UserAgent, 512),
+        ] {
+            let (found, problem) = record.invalid_field().expect("over the field limits");
+            assert_eq!(
+                (found, problem),
+                (field, AuditLogFieldProblem::TooLong { max_bytes })
             );
+            let error = AuditRecordError::Invalid {
+                field: found,
+                problem,
+            };
             let shown = format!("{error} {error:?}");
             for secret in ["secret-", "alice-", "192.0.2.1", "agent-"] {
                 assert!(!shown.contains(secret), "{shown}");
             }
-            // Fix the reported field and validate again, reaching every length check.
-            if record.action.len() > 64 {
-                record.action = "ok".to_owned();
-            } else if record
-                .entity_name
-                .as_ref()
-                .is_some_and(|name| name.len() > 255)
-            {
-                record.entity_name = None;
-            } else if record.ip_address.as_ref().is_some_and(|ip| ip.len() > 128) {
-                record.ip_address = None;
-            } else {
-                record.user_agent = None;
+            match field {
+                AuditLogField::Action => record.action = "ok".to_owned(),
+                AuditLogField::EntityName => record.entity_name = None,
+                AuditLogField::IpAddress => record.ip_address = None,
+                _ => record.user_agent = None,
             }
         }
+        assert_eq!(record.invalid_field(), None);
     }
 
     /// Neither `Debug` nor `Display` can show record contents: the error has none.
     #[test]
     fn record_error_mapping_drops_the_record() {
-        let record = aster_forge_db::AuditLogCreate {
+        let record = crate::AuditLogCreate {
             user_id: 1,
             action: "secret_action".to_owned(),
             entity_type: "user".to_owned(),
@@ -621,15 +629,29 @@ mod tests {
             user_agent: None,
             created_at: chrono::Utc::now(),
         };
+        let invalid = aster_forge_runtime::RecordError::Invalid {
+            item: record.clone(),
+            error: AuditLogStoreError::InvalidEntry {
+                field: AuditLogField::Action,
+                problem: AuditLogFieldProblem::TooLong { max_bytes: 64 },
+            },
+        };
+        assert!(matches!(
+            AuditRecordError::from_rejection(invalid),
+            AuditRecordError::Invalid {
+                field: AuditLogField::Action,
+                problem: AuditLogFieldProblem::TooLong { max_bytes: 64 }
+            }
+        ));
         for rejection in [
             aster_forge_runtime::RecordError::NotRunning(record.clone()),
             aster_forge_runtime::RecordError::Full(record.clone()),
             aster_forge_runtime::RecordError::Invalid {
                 item: record.clone(),
-                error: aster_forge_db::DbError::non_retryable("audit log action too long"),
+                error: AuditLogStoreError::Database(DbError::database_operation("alice")),
             },
         ] {
-            let error = super::AuditRecordError::from_rejection(rejection);
+            let error = AuditRecordError::from_rejection(rejection);
             let shown = format!("{error} {error:?}");
             for secret in ["secret_action", "alice", "s3cr3t", "192.0.2.1"] {
                 assert!(!shown.contains(secret), "{shown}");
@@ -637,24 +659,21 @@ mod tests {
         }
     }
 
-    use super::*;
-    use aster_forge_db::DatabaseErrorKind;
-    use aster_forge_runtime::WriteFailureCause;
-
     #[test]
     fn retains_native_classification_and_unknown_commit_has_priority() {
-        let retry = classify_failure(DbError::database_operation_classified(
-            "deadlock",
-            DatabaseErrorKind::Deadlock,
+        let retry = classify_failure(AuditLogStoreError::Database(
+            DbError::database_operation_classified("deadlock", DatabaseErrorKind::Deadlock),
         ));
         assert_eq!(retry.class, WriteFailureClass::Retryable);
-        let unknown = classify_failure(DbError::commit_outcome_unknown(
-            "response lost",
-            Some(DatabaseErrorKind::Deadlock),
+        let unknown = classify_failure(AuditLogStoreError::Database(
+            DbError::commit_outcome_unknown("response lost", Some(DatabaseErrorKind::Deadlock)),
         ));
         assert_eq!(unknown.class, WriteFailureClass::UnknownCommit);
         let WriteFailureCause::Persistence(error) = unknown.cause else {
             panic!("original error missing")
+        };
+        let AuditLogStoreError::Database(error) = &*error else {
+            panic!("database error expected")
         };
         assert!(error.commit_outcome_is_unknown());
         assert_eq!(
@@ -662,7 +681,18 @@ mod tests {
             Some(DatabaseErrorKind::Deadlock)
         );
         assert_eq!(
-            classify_failure(DbError::non_retryable("invalid record")).class,
+            classify_failure(AuditLogStoreError::Database(DbError::non_retryable(
+                "invalid record"
+            )))
+            .class,
+            WriteFailureClass::Permanent
+        );
+        assert_eq!(
+            classify_failure(AuditLogStoreError::InvalidEntry {
+                field: AuditLogField::UserId,
+                problem: AuditLogFieldProblem::Negative,
+            })
+            .class,
             WriteFailureClass::Permanent
         );
     }

@@ -2,14 +2,13 @@
 //! legacy unprefixed tables (the shapes `AsterDrive` and `AsterYggdrasil` ship) adds import
 //! migrations, and [`run_product_migrations`] runs Forge first, then the product. Covered: a
 //! fresh install, an upgrade with seeded rows (data equality), a rerun, pre-check failures that
-//! change nothing, an interrupted import, and two starters at once. `SQLite` always runs;
+//! change nothing, the import outcomes, and two starters at once. The audit table's adoption is
+//! tested in `aster_forge_audit`, which owns it. `SQLite` always runs;
 //! `PostgreSQL` and `MySQL` use the shared test services (`MySQL` runs in CI).
 
 mod common;
 
-use aster_forge_db::{
-    AuditLogCreate, AuditLogDbStore, MailOutboxCreate, MailOutboxDbStore, ScheduledTaskDbStore,
-};
+use aster_forge_db::{MailOutboxCreate, MailOutboxDbStore, ScheduledTaskDbStore};
 use aster_forge_db_migration::legacy::{self, LegacyImport, LegacyImportOutcome};
 use aster_forge_db_migration::{
     FORGE_MIGRATION_TABLE, ForgeMigrationsError, MigrationLockOptions, run_product_migrations,
@@ -32,7 +31,7 @@ struct Moved {
     key: &'static str,
 }
 
-const MOVED: [Moved; 4] = [
+const MOVED: [Moved; 3] = [
     Moved {
         legacy: "scheduled_tasks",
         forge: "aster_forge_scheduled_tasks",
@@ -68,23 +67,6 @@ const MOVED: [Moved; 4] = [
             "last_error",
             "created_at",
             "updated_at",
-        ],
-        key: "id",
-    },
-    Moved {
-        legacy: "audit_logs",
-        forge: "aster_forge_audit_logs",
-        columns: &[
-            "id",
-            "user_id",
-            "action",
-            "entity_type",
-            "entity_id",
-            "entity_name",
-            "details",
-            "ip_address",
-            "user_agent",
-            "created_at",
         ],
         key: "id",
     },
@@ -178,21 +160,6 @@ fn legacy_tables() -> Vec<Box<dyn MigrationTrait>> {
                     build(manager, &legacy::create_mail_outbox_processing_index()),
                     build(manager, &legacy::create_mail_outbox_sent_at_index()),
                 ]
-            },
-        }),
-        Box::new(LegacyTable {
-            name: "m20260101_000004_audit_logs",
-            create: |manager| {
-                let mut statements = vec![build(
-                    manager,
-                    &legacy::create_audit_logs_table(manager.get_database_backend()),
-                )];
-                statements.extend(
-                    legacy::create_audit_logs_base_indexes()
-                        .iter()
-                        .map(|index| build(manager, index)),
-                );
-                statements
             },
         }),
         Box::new(LegacyTable {
@@ -331,11 +298,6 @@ impl MigratorTrait for Adopted {
                 discard: false,
             }),
             Box::new(Adopt {
-                name: "m20261202_000004_import_audit_logs",
-                import: LegacyImport::audit_logs,
-                discard: false,
-            }),
-            Box::new(Adopt {
                 name: "m20261202_000005_import_system_config",
                 import: LegacyImport::system_config,
                 discard: false,
@@ -354,12 +316,10 @@ async fn reset(db: &DatabaseConnection) {
         "runtime_leases",
         "scheduled_tasks",
         "mail_outbox",
-        "audit_logs",
         "system_config",
         "aster_forge_runtime_leases",
         "aster_forge_scheduled_tasks",
         "aster_forge_mail_outbox",
-        "aster_forge_audit_logs",
         "aster_forge_system_config",
         FORGE_MIGRATION_TABLE,
         "seaql_migrations",
@@ -410,7 +370,6 @@ fn every_forge_set() -> aster_forge_db_migration::ForgeMigrations {
         .extend(aster_forge_db_migration::runtime_lease_migrations())
         .extend(aster_forge_db_migration::scheduled_task_migrations())
         .extend(aster_forge_db_migration::mail_outbox_migrations())
-        .extend(aster_forge_db_migration::audit_log_migrations())
         .extend(aster_forge_db_migration::system_config_migrations())
 }
 
@@ -420,7 +379,6 @@ fn forge_entry_names() -> Vec<String> {
         "com.astercosm.forge.runtime/m20261202_000100_runtime_leases",
         "com.astercosm.forge.tasks/m20261202_000101_scheduled_tasks",
         "com.astercosm.forge.mail/m20261202_000102_mail_outbox",
-        "com.astercosm.forge.audit/m20261202_000103_audit_logs",
         "com.astercosm.forge.config/m20261202_000104_system_config",
     ]
     .map(str::to_owned)
@@ -500,7 +458,6 @@ async fn seed_legacy(db: &DatabaseConnection) {
         seed_runtime_leases(backend),
         seed_scheduled_tasks(backend),
         seed_mail_outbox(backend),
-        seed_audit_logs(backend),
         seed_system_config(backend),
     ] {
         db.execute_raw(statement).await.expect("seed legacy row");
@@ -606,45 +563,11 @@ fn seed_mail_outbox(backend: DatabaseBackend) -> Statement {
     )
 }
 
-fn seed_audit_logs(backend: DatabaseBackend) -> Statement {
-    insert(
-        backend,
-        "audit_logs",
-        MOVED[2].columns,
-        vec![
-            vec![
-                3_i64.into(),
-                0_i64.into(),
-                "system.start".into(),
-                "system".into(),
-                Option::<i64>::None.into(),
-                Option::<String>::None.into(),
-                Option::<String>::None.into(),
-                Option::<String>::None.into(),
-                Option::<String>::None.into(),
-                at(0).into(),
-            ],
-            vec![
-                40_i64.into(),
-                42_i64.into(),
-                "user.login".into(),
-                "user".into(),
-                Some(42_i64).into(),
-                Some("alice".to_owned()).into(),
-                Some("{\"ok\":true}".to_owned()).into(),
-                Some("127.0.0.1".to_owned()).into(),
-                Some("test".to_owned()).into(),
-                at(5).into(),
-            ],
-        ],
-    )
-}
-
 fn seed_system_config(backend: DatabaseBackend) -> Statement {
     insert(
         backend,
         "system_config",
-        MOVED[3].columns,
+        MOVED[2].columns,
         vec![
             vec![
                 5_i64.into(),
@@ -712,21 +635,6 @@ async fn stores_continue(db: &DatabaseConnection) {
         .await
         .expect("new mail after the import");
     assert!(mail.id > 9, "{}", mail.id);
-    AuditLogDbStore::new(db.clone())
-        .create(AuditLogCreate {
-            user_id: 0,
-            action: "after.import".to_owned(),
-            entity_type: "test".to_owned(),
-            entity_id: None,
-            entity_name: None,
-            details: None,
-            ip_address: None,
-            user_agent: None,
-            created_at: now,
-        })
-        .await
-        .expect("new audit row after the import");
-    assert_eq!(count(db, "aster_forge_audit_logs").await, 3);
     ScheduledTaskDbStore::new(db.clone())
         .ensure_task(ScheduledTaskCatalogEntry {
             namespace: "core",
@@ -737,120 +645,6 @@ async fn stores_continue(db: &DatabaseConnection) {
         .await
         .expect("an imported task is found, not duplicated");
     assert_eq!(count(db, "aster_forge_scheduled_tasks").await, 2);
-}
-
-/// The ids of `table`, in numeric order (`rows` orders by the text cast, which a locale may
-/// sort ignoring the minus sign).
-async fn audit_ids(db: &DatabaseConnection, table: &str) -> Vec<i64> {
-    let mut ids: Vec<i64> = rows(db, table, &["id"], "id")
-        .await
-        .into_iter()
-        .map(|row| {
-            row[0]
-                .as_deref()
-                .and_then(|id| id.parse().ok())
-                .expect("numeric id")
-        })
-        .collect();
-    ids.sort_unstable();
-    ids
-}
-
-async fn new_audit_id(db: &DatabaseConnection) -> i64 {
-    AuditLogDbStore::new(db.clone())
-        .create(AuditLogCreate {
-            user_id: 0,
-            action: "after.import".to_owned(),
-            entity_type: "test".to_owned(),
-            entity_id: None,
-            entity_name: None,
-            details: None,
-            ip_address: None,
-            user_agent: None,
-            created_at: Utc::now(),
-        })
-        .await
-        .expect("new audit row after the import")
-        .id
-}
-
-/// Imported ids that leave no positive maximum (an empty legacy table, or one whose rows all
-/// have ids below 1) still let new rows be inserted: the `PostgreSQL` sequence restarts at 1,
-/// never at 0 or below its minimum.
-async fn ids_below_one_restart_the_sequence(db: &DatabaseConnection) {
-    reset(db).await;
-    PreAdoption::up(db, None)
-        .await
-        .expect("pre-adoption schema");
-    run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
-        .await
-        .expect("empty import");
-    assert_eq!(new_audit_id(db).await, 1, "empty legacy table");
-
-    for ids in [&[-1_i64][..], &[-5, 0][..]] {
-        reset(db).await;
-        PreAdoption::up(db, None)
-            .await
-            .expect("pre-adoption schema");
-        // A stored 0 survives only with `NO_AUTO_VALUE_ON_ZERO` on `MySQL`: a statement-scoped
-        // hint, so the pooled session is left as it was.
-        let mysql_hint = if db.get_database_backend() == DatabaseBackend::MySql {
-            let mode: String = db
-                .query_one_raw(Statement::from_string(
-                    DatabaseBackend::MySql,
-                    "SELECT @@SESSION.sql_mode",
-                ))
-                .await
-                .expect("sql_mode")
-                .and_then(|row| row.try_get_by_index::<String>(0).ok())
-                .unwrap_or_default();
-            let mode = if mode.is_empty() {
-                "NO_AUTO_VALUE_ON_ZERO".to_owned()
-            } else {
-                format!("{mode},NO_AUTO_VALUE_ON_ZERO")
-            };
-            Some(format!("INSERT /*+ SET_VAR(sql_mode = '{mode}') */ "))
-        } else {
-            None
-        };
-        for &id in ids {
-            let mut seed = insert(
-                db.get_database_backend(),
-                "audit_logs",
-                MOVED[2].columns,
-                vec![vec![
-                    id.into(),
-                    0_i64.into(),
-                    "legacy".into(),
-                    "test".into(),
-                    Option::<i64>::None.into(),
-                    Option::<String>::None.into(),
-                    Option::<String>::None.into(),
-                    Option::<String>::None.into(),
-                    Option::<String>::None.into(),
-                    at(0).into(),
-                ]],
-            );
-            if let Some(hint) = &mysql_hint {
-                seed.sql = seed.sql.replacen("INSERT ", hint, 1);
-            }
-            db.execute_raw(seed).await.expect("seed legacy audit row");
-        }
-        assert_eq!(audit_ids(db, "audit_logs").await, ids, "{ids:?} seeded");
-        run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
-            .await
-            .expect("import ids below one");
-        assert_eq!(
-            audit_ids(db, "aster_forge_audit_logs").await,
-            ids,
-            "{ids:?} imported unchanged"
-        );
-        let next = new_audit_id(db).await;
-        assert!(next >= 1, "{ids:?}: next id {next}");
-        if db.get_database_backend() == DatabaseBackend::Postgres {
-            assert_eq!(next, 1, "{ids:?}");
-        }
-    }
 }
 
 /// A new database: the legacy migrations create empty tables, the imports move nothing and
@@ -905,82 +699,18 @@ async fn upgrade_then_rerun(db: &DatabaseConnection) {
     stores_continue(db).await;
 }
 
-/// `PostgreSQL` keeps quoted names case-sensitive: a legacy `"ACTION"` next to `action` is
-/// another column, refused as unexpected; the source table and its rows are kept.
-async fn case_variant_column_is_refused(
-    db: &DatabaseConnection,
-    audit_before: &[Vec<Option<String>>],
-) {
-    if db.get_database_backend() != DatabaseBackend::Postgres {
-        return;
-    }
-    db.execute_unprepared("ALTER TABLE audit_logs ADD COLUMN \"ACTION\" VARCHAR(16)")
-        .await
-        .expect("case-variant column");
-    db.execute_unprepared("UPDATE audit_logs SET \"ACTION\" = 'kept'")
-        .await
-        .expect("case-variant data");
-    let error = run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
-        .await
-        .expect_err("case-variant column");
-    assert!(error.to_string().contains("ACTION"), "{error}");
-    assert!(
-        has_table(db, "audit_logs").await,
-        "the source table is kept"
-    );
-    assert_eq!(
-        rows(db, "audit_logs", MOVED[2].columns, "id").await,
-        audit_before
-    );
-    db.execute_unprepared("ALTER TABLE audit_logs DROP COLUMN \"ACTION\"")
-        .await
-        .expect("drop case-variant column");
-}
-
-/// Checks that fail before the failing import changes anything: an unexpected legacy column
-/// (on `PostgreSQL` also one differing from an expected column only in case), and a legacy row
-/// colliding on a unique key with a different Forge row. The failing import keeps its source
-/// table and rows; imports that finished before it stay done where the backend committed them
-/// (`MySQL`, whose DDL is not transactional) and are rolled back with the run elsewhere. Fixing
-/// the cause and rerunning adopts.
+/// A check that fails before the failing import changes anything: a legacy row colliding on a
+/// unique key with a different Forge row. The failing import keeps its source table and rows;
+/// imports that finished before it stay done where the backend committed them (`MySQL`, whose
+/// DDL is not transactional) and are rolled back with the run elsewhere. Fixing the cause and
+/// rerunning adopts. (The unexpected-column checks run on the audit table in
+/// `aster_forge_audit`.)
 async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     reset(db).await;
     PreAdoption::up(db, None)
         .await
         .expect("pre-adoption schema");
     seed_legacy(db).await;
-    db.execute_unprepared("ALTER TABLE audit_logs ADD COLUMN extra_note VARCHAR(16)")
-        .await
-        .expect("extra column");
-    let audit_before = rows(db, "audit_logs", MOVED[2].columns, "id").await;
-    let error = run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
-        .await
-        .expect_err("unexpected column");
-    assert!(
-        matches!(&error, ForgeMigrationsError::ProductMigrations(_))
-            && error.to_string().contains("extra_note"),
-        "{error}"
-    );
-    assert_eq!(
-        rows(db, "audit_logs", MOVED[2].columns, "id").await,
-        audit_before
-    );
-    assert!(
-        !has_table(db, "aster_forge_audit_logs").await
-            || count(db, "aster_forge_audit_logs").await == 0,
-        "nothing imported"
-    );
-    assert!(
-        !history(db, "seaql_migrations")
-            .await
-            .contains(&"m20261202_000004_import_audit_logs".to_owned())
-    );
-    db.execute_unprepared("ALTER TABLE audit_logs DROP COLUMN extra_note")
-        .await
-        .expect("drop extra column");
-
-    case_variant_column_is_refused(db, &audit_before).await;
-
     // A different Forge row already holds a legacy row's unique key.
     if !has_table(db, "aster_forge_system_config").await {
         run_product_migrations::<PreAdoption>(db, every_forge_set(), &lock())
@@ -1004,24 +734,24 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     )
     .await
     .expect("conflicting Forge row");
-    let config_before = rows(db, "system_config", MOVED[3].columns, "id").await;
+    let config_before = rows(db, "system_config", MOVED[2].columns, "id").await;
     let error = run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
         .await
         .expect_err("unique conflict");
     assert!(error.to_string().contains("collide"), "{error}");
     assert_eq!(
-        rows(db, "system_config", MOVED[3].columns, "id").await,
+        rows(db, "system_config", MOVED[2].columns, "id").await,
         config_before
     );
-    let audit_imported = history(db, "seaql_migrations")
+    let mail_imported = history(db, "seaql_migrations")
         .await
-        .contains(&"m20261202_000004_import_audit_logs".to_owned());
+        .contains(&"m20261202_000003_import_mail_outbox".to_owned());
     assert_eq!(
-        audit_imported,
+        mail_imported,
         db.get_database_backend() == DatabaseBackend::MySql,
-        "the earlier audit import stays done only where it was committed"
+        "the earlier mail import stays done only where it was committed"
     );
-    assert_eq!(has_table(db, "audit_logs").await, !audit_imported);
+    assert_eq!(has_table(db, "mail_outbox").await, !mail_imported);
     assert_eq!(count(db, "aster_forge_system_config").await, 1);
     db.execute_unprepared("DELETE FROM aster_forge_system_config WHERE id = 900")
         .await
@@ -1029,14 +759,15 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
         .await
         .expect("adopt after fixing the causes");
-    assert!(!has_table(db, "audit_logs").await);
-    assert_eq!(count(db, "aster_forge_audit_logs").await, 2);
+    assert!(!has_table(db, "mail_outbox").await);
+    assert_eq!(count(db, "aster_forge_mail_outbox").await, 2);
     assert_eq!(count(db, "aster_forge_system_config").await, 2);
 }
 
-/// The import outcomes, called directly: an interruption after the copy (rows present, legacy
-/// table not dropped yet) resumes by only dropping; a second call finds nothing.
-async fn interrupted_import_resumes(db: &DatabaseConnection) {
+/// The import outcomes, called directly: a discard drops the legacy table once, and an import
+/// pointed at another source table that does not exist finds nothing. (The interrupted-copy and
+/// same-table cases run on the audit table in `aster_forge_audit`.)
+async fn import_outcomes(db: &DatabaseConnection) {
     reset(db).await;
     PreAdoption::up(db, None)
         .await
@@ -1046,56 +777,6 @@ async fn interrupted_import_resumes(db: &DatabaseConnection) {
         .await
         .expect("forge tables");
     let manager = SchemaManager::new(db);
-    let import = LegacyImport::audit_logs();
-    db.execute_unprepared(
-        "INSERT INTO aster_forge_audit_logs SELECT * FROM audit_logs WHERE id = 3",
-    )
-    .await
-    .expect("half copied");
-    // An imported row must be identical: a different one under the same key is a conflict.
-    db.execute_unprepared("UPDATE aster_forge_audit_logs SET action = 'changed' WHERE id = 3")
-        .await
-        .expect("diverge");
-    let error = import.run(&manager).await.expect_err("diverged row");
-    assert!(
-        matches!(
-            &error,
-            aster_forge_db_migration::legacy::LegacyImportError::Conflicts { key, rows: 1, .. }
-                if key == &vec!["id".to_owned()]
-        ),
-        "{error}"
-    );
-    db.execute_unprepared("UPDATE aster_forge_audit_logs SET action = 'system.start' WHERE id = 3")
-        .await
-        .expect("restore");
-    // Naming the Forge table as the source is refused before anything changes.
-    for result in [
-        LegacyImport::audit_logs()
-            .from_table("aster_forge_audit_logs")
-            .run(&manager)
-            .await,
-        LegacyImport::audit_logs()
-            .from_table("aster_forge_audit_logs")
-            .discard(&manager)
-            .await,
-    ] {
-        assert!(matches!(
-            result,
-            Err(aster_forge_db_migration::legacy::LegacyImportError::SameTable { .. })
-        ));
-    }
-    assert!(has_table(db, "aster_forge_audit_logs").await);
-    assert_eq!(
-        import.run(&manager).await.expect("resume"),
-        LegacyImportOutcome::Imported {
-            inserted: 1,
-            already_present: 1
-        }
-    );
-    assert_eq!(
-        import.run(&manager).await.expect("again"),
-        LegacyImportOutcome::NoLegacyTable
-    );
     assert_eq!(
         LegacyImport::runtime_leases()
             .discard(&manager)
@@ -1260,8 +941,7 @@ async fn run_all(db: &DatabaseConnection) {
     fresh_install(db).await;
     upgrade_then_rerun(db).await;
     precheck_failures_change_nothing(db).await;
-    interrupted_import_resumes(db).await;
-    ids_below_one_restart_the_sequence(db).await;
+    import_outcomes(db).await;
     reset(db).await;
 }
 

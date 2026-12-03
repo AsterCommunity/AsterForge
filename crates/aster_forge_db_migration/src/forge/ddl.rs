@@ -1,12 +1,14 @@
-//! Column helpers shared by the Forge entries. Frozen like the entries: a change here would
-//! change what released entries create.
+//! Column and index helpers for the DDL of Forge entries ([`crate::CreateForgeTable`]), in this
+//! crate and in the domain crates that own their tables. Frozen like the entries: a change here
+//! would change what released entries create, so a new shape is a new helper.
 
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
 /// A UTC timestamp: `datetime(6)` on `MySQL` (microseconds, no 2038 limit), `timestamp with time
 /// zone` elsewhere.
-pub(super) fn timestamp(backend: DatabaseBackend, column: &'static str) -> ColumnDef {
+#[must_use]
+pub fn timestamp(backend: DatabaseBackend, column: &'static str) -> ColumnDef {
     let mut definition = ColumnDef::new(Alias::new(column));
     match backend {
         DatabaseBackend::MySql => {
@@ -22,7 +24,8 @@ pub(super) fn timestamp(backend: DatabaseBackend, column: &'static str) -> Colum
 /// A `varchar(length)` column compared byte for byte: `utf8mb4_0900_bin` on `MySQL` (binary and
 /// `NO PAD`, unlike the case-folding default and the trailing-space-padding `utf8mb4_bin`), the
 /// default elsewhere (already binary).
-pub(super) fn binary_key(backend: DatabaseBackend, column: &'static str, length: u32) -> ColumnDef {
+#[must_use]
+pub fn binary_key(backend: DatabaseBackend, column: &'static str, length: u32) -> ColumnDef {
     let mut definition = ColumnDef::new(Alias::new(column));
     if backend == DatabaseBackend::MySql {
         // The character set and collation belong to the type, before NOT NULL and PRIMARY KEY.
@@ -35,15 +38,9 @@ pub(super) fn binary_key(backend: DatabaseBackend, column: &'static str, length:
     definition
 }
 
-/// A non-unique index on `columns`.
-#[cfg(any(
-    feature = "audit-log",
-    feature = "mail-outbox",
-    feature = "mail-outbox-native-tls",
-    feature = "scheduled-task",
-    feature = "system-config",
-))]
-pub(super) fn index(
+/// A non-unique index `name` on `columns` of `table` (`IF NOT EXISTS` where the backend has it).
+#[must_use]
+pub fn index(
     name: &'static str,
     table: &'static str,
     columns: &[&'static str],

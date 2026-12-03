@@ -1,6 +1,7 @@
 //! The legacy builders are frozen: their SQL on every backend is pinned, byte for byte, to what
 //! they produced when products shipped migrations calling them (`tests/fixtures/legacy_schema.sql`).
-//! Products' shipped migrations keep producing exactly those tables.
+//! Products' shipped migrations keep producing exactly those tables. A domain crate that owns its
+//! table pins its own legacy builders (`aster_forge_audit/tests/legacy_schema.rs`).
 
 use aster_forge_db_migration::legacy;
 use sea_orm_migration::sea_orm::DatabaseBackend;
@@ -107,59 +108,6 @@ fn mail_outbox(out: &mut String) {
     );
 }
 
-fn audit_logs(out: &mut String) {
-    table!(
-        out,
-        "create_audit_logs_table",
-        legacy::create_audit_logs_table
-    );
-    statement!(
-        out,
-        "drop_audit_logs_table",
-        legacy::drop_audit_logs_table()
-    );
-    statement!(
-        out,
-        "create_audit_logs_created_at_index",
-        legacy::create_audit_logs_created_at_index()
-    );
-    statement!(
-        out,
-        "create_audit_logs_action_index",
-        legacy::create_audit_logs_action_index()
-    );
-    statement!(
-        out,
-        "create_audit_logs_user_id_index",
-        legacy::create_audit_logs_user_id_index()
-    );
-    statement!(
-        out,
-        "create_audit_logs_action_created_user_index",
-        legacy::create_audit_logs_action_created_user_index()
-    );
-    statement!(
-        out,
-        "create_audit_logs_created_id_index",
-        legacy::create_audit_logs_created_id_index()
-    );
-    statement!(
-        out,
-        "create_audit_logs_user_created_id_index",
-        legacy::create_audit_logs_user_created_id_index()
-    );
-    statement!(
-        out,
-        "create_audit_logs_action_created_id_index",
-        legacy::create_audit_logs_action_created_id_index()
-    );
-    statement!(
-        out,
-        "create_audit_logs_entity_type_created_id_index",
-        legacy::create_audit_logs_entity_type_created_id_index()
-    );
-}
-
 fn system_config(out: &mut String) {
     table!(
         out,
@@ -183,34 +131,16 @@ fn legacy_builders_render_exactly_the_shipped_sql() {
     let mut rendered = String::new();
     runtime_leases_and_scheduled_tasks(&mut rendered);
     mail_outbox(&mut rendered);
-    audit_logs(&mut rendered);
     system_config(&mut rendered);
     assert_eq!(rendered, GOLDEN);
 }
 
 #[test]
 fn grouped_builders_and_names_are_the_shipped_ones() {
-    let base: Vec<String> = legacy::create_audit_logs_base_indexes()
-        .iter()
-        .map(|index| index.to_string(PostgresQueryBuilder))
-        .collect();
-    assert_eq!(
-        base,
-        [
-            legacy::create_audit_logs_created_at_index(),
-            legacy::create_audit_logs_action_index(),
-            legacy::create_audit_logs_user_id_index(),
-        ]
-        .iter()
-        .map(|index| index.to_string(PostgresQueryBuilder))
-        .collect::<Vec<_>>()
-    );
-    assert_eq!(legacy::create_audit_logs_query_indexes().len(), 5);
     for (constant, expected) in [
         (legacy::RUNTIME_LEASES_TABLE, "runtime_leases"),
         (legacy::SCHEDULED_TASKS_TABLE, "scheduled_tasks"),
         (legacy::MAIL_OUTBOX_TABLE, "mail_outbox"),
-        (legacy::AUDIT_LOGS_TABLE, "audit_logs"),
         (legacy::SYSTEM_CONFIG_TABLE, "system_config"),
         (
             legacy::SCHEDULED_TASK_NEXT_RUN_INDEX,

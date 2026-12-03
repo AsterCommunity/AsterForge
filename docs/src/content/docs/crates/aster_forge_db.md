@@ -4,9 +4,9 @@ title: "aster_forge_db"
 
 > API 参考：[docs.rs/aster_forge_db](https://docs.rs/aster_forge_db)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-`aster_forge_db` 提供 SeaORM 相关的共享基础设施：数据库连接、连接关闭、查询重试、分页构造、搜索 query 处理、排序 helper、事务封装、runtime lease 数据库 store、scheduled task catalog 数据库 store、system config store、mail outbox store 和 audit log store。Migration 执行协调和 migration-only schema helper 由 `aster_forge_db_migration` 提供。
+`aster_forge_db` 提供 SeaORM 相关的共享基础设施：数据库连接、连接关闭、查询重试、分页构造、搜索 query 处理、排序 helper、事务封装、runtime lease 数据库 store、scheduled task catalog 数据库 store、system config store 和 mail outbox store（audit log store 在 `aster_forge_audit`）。Migration 执行协调和 migration-only schema helper 由 `aster_forge_db_migration` 提供。
 
-只用表功能（store、facade、`verify_schema`）的程序只依赖 `aster_forge_db`：表 feature（`runtime-lease`、`scheduled-task`、`mail-outbox`、`audit-log`、`system-config`）不会把 `aster_forge_db_migration` 或 `sea-orm-migration` 拉进依赖树（CI 用 `scripts/ci/check-db-runtime-isolation.py` 检查）。建表由拥有 schema 的组件运行 `aster_forge_db_migration::run_product_migrations` 完成，可以是另一个二进制或迁移 CLI。表、列、索引名的唯一来源是 `aster_forge_db::schema`（供 migration crate 使用）；这个 crate 不含 DDL，也不知道 migration 条目名。
+只用表功能（store、facade、`verify_schema`）的程序只依赖 `aster_forge_db`：表 feature（`runtime-lease`、`scheduled-task`、`mail-outbox`、`system-config`）不会把 `aster_forge_db_migration` 或 `sea-orm-migration` 拉进依赖树（CI 用 `scripts/ci/check-db-runtime-isolation.py` 检查）。建表由拥有 schema 的组件运行 `aster_forge_db_migration::run_product_migrations` 完成，可以是另一个二进制或迁移 CLI。表、列、索引名的唯一来源是 `aster_forge_db::schema`（供 migration crate 使用）；这个 crate 不含 DDL，也不知道 migration 条目名。
 
 ## 适用场景
 
@@ -21,7 +21,6 @@ title: "aster_forge_db"
 - 多实例 scheduled task catalog 的默认数据库表和 store。
 - system config 的默认数据库表、唯一索引、实体和 store。
 - mail outbox 的默认数据库表、索引和 dispatch store。
-- audit logs 的默认数据库表、索引和基础写入/统计 store。
 
 不适合放在这里的内容：
 
@@ -275,103 +274,9 @@ fn map_store_error(error: aster_forge_db::DbError) -> ProductError {
 
 ## Audit Logs
 
-模块：`audit_log`
-
-`AuditLogDbStore` 提供 Aster 产品通用的 audit log 表结构、基础写入、cursor 查询、统计和删除 helper。产品仍然负责 typed action enum、detail schema、权限、展示和统计口径。
-
-表结构由 Forge 维护：
-
-```text
-aster_forge_audit_logs
-  id            primary key
-  user_id       actor user id, system events use 0
-  action        stable action wire value, varchar(64)
-  entity_type   target entity type, varchar(64)
-  entity_id     optional target entity id
-  entity_name   optional target display name
-  details       optional product-owned JSON text
-  ip_address    optional client IP
-  user_agent    optional user-agent
-  created_at
-```
-
-这张表（`aster_forge_audit_logs`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `audit-log` feature 并 extend `audit_log_migrations()`，条目 `com.astercosm.forge.audit/m20261202_000103_audit_logs` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `audit_logs` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
-
-索引（全部由 Forge 条目创建）。时间、action、user 查询：
-
-- `idx_aster_forge_audit_logs_created_at`
-- `idx_aster_forge_audit_logs_action`
-- `idx_aster_forge_audit_logs_user_id`
-
-Aster 管理后台常见 cursor/aggregation 查询：
-
-- `idx_aster_forge_audit_logs_action_created_user`
-- `idx_aster_forge_audit_logs_created_id`
-- `idx_aster_forge_audit_logs_user_created_id`
-- `idx_aster_forge_audit_logs_action_created_id`
-- `idx_aster_forge_audit_logs_entity_type_created_id`
+audit log 表 `aster_forge_audit_logs` 归 `aster_forge_audit` 所有（RFC 0001 第 2 阶段）：entity、`AuditLogStore`、迁移条目和旧表导入都在那个 crate 的 `store` / `migrations` feature 下，见 [aster_forge_audit](/crates/aster_forge_audit/)。这个 crate 不再有 `audit-log` feature 和 `audit_log` 模块。
 
 `drop_index_if_exists` 接受任意 SeaORM `ConnectionTrait`。migration 传入 `manager.get_connection()` 即可；SQLite/PostgreSQL 使用原生 `IF EXISTS`，MySQL 由 Forge 查询 `information_schema.statistics` 后再执行 `DROP INDEX ... ON ...`，产品不需要复制数据库 metadata 查询。MySQL 索引随业务表或字段改名时，使用幂等的 `rename_mysql_index_if_exists`；它只在源索引存在且目标索引不存在时执行重命名。
-
-运行时写入：
-
-```rust
-let store = aster_forge_db::AuditLogDbStore::new(writer_db.clone());
-
-store
-    .create(aster_forge_db::AuditLogCreate {
-        user_id: ctx.user_id,
-        action: action.as_str().to_string(),
-        entity_type: entity_type.as_str().to_string(),
-        entity_id,
-        entity_name: entity_name.map(ToOwned::to_owned),
-        details: details.map(|value| value.to_string()),
-        ip_address: ctx.ip_address.clone(),
-        user_agent: ctx.user_agent.clone(),
-        created_at: chrono::Utc::now(),
-    })
-    .await?;
-```
-
-批量写入优先用 `create_many_requests(...)` 或 `create_audit_log_requests(...)`。如果产品为了 API schema 仍保留自己的 typed SeaORM entity，也不要再复制通用 insert/batch insert 和 cursor query 逻辑；读写可以统一落到 Forge 的 string-action model，再在产品边界把 action string 转回 typed enum。
-
-通用查询：
-
-```rust
-let page = store
-    .find_with_filters_cursor(aster_forge_db::AuditLogQuery {
-        user_id: filters.user_id,
-        action: filters.action.as_deref(),
-        entity_type: filters.entity_type.as_deref(),
-        entity_id: filters.entity_id,
-        after: filters.after,
-        before: filters.before,
-        limit,
-        cursor,
-    })
-    .await?;
-```
-
-`AuditLogQuery` 固定按 `(created_at, id)` 倒序 cursor 查询，并把 `limit` 限制在 `1..=200`。这样 account/admin audit log 列表不需要在每个产品里重复写 cursor 条件。
-
-store 负责：
-
-- 校验 `user_id >= 0`。
-- 校验 `action`、`entity_type` 非空且不超过 64 字节。
-- 校验 `entity_name`、`ip_address`、`user_agent` 长度。
-- 单条和批量插入。
-- 通用 cursor filter 查询。
-- `[start, end)` 时间范围统计。
-- action 范围统计。
-- action 范围内 distinct positive user 统计。
-- retention 删除。
-
-产品侧仍然负责：
-
-- `AuditAction` enum、group 和 action allowlist。
-- detail JSON schema、脱敏和序列化。
-- admin/account API 的权限过滤和 presentation。
-- 统计口径，比如哪些 action 算登录活跃、Yggdrasil API 调用或管理操作。
 
 ## Mail Outbox
 
@@ -450,7 +355,6 @@ aster_forge_db = {
         "scheduled-task",
         "system-config",
         "mail-outbox",
-        "audit-log",
     ],
 }
 ```
@@ -633,7 +537,7 @@ registry.register_bundle(aster_forge_db::database_health_component(
 只覆盖常见唯一键和外键约束；deadlock 等其他错误仍应通过 `RuntimeErr::SqlxError`
 下钻到驱动错误。Forge 只提供分类，不会替产品决定是否重跑事务。
 
-从 `sea_orm::DbErr` 构造 `DbError` 时统一走 `DbError::from`（自动携带分类），不要用 `DbError::database_operation`——后者会丢弃分类，让上层重试判断退化为"未分类错误不可重试"。audit_log helper、health check ping 和 PRAGMA 设置都遵循这条规则；只有携带产品自定义消息（无对应驱动错误）时才用 `database_operation`。
+从 `sea_orm::DbErr` 构造 `DbError` 时统一走 `DbError::from`（自动携带分类），不要用 `DbError::database_operation`——后者会丢弃分类，让上层重试判断退化为"未分类错误不可重试"。store helper、health check ping 和 PRAGMA 设置都遵循这条规则；只有携带产品自定义消息（无对应驱动错误）时才用 `database_operation`。
 
 所有重试层的可重试判断都从 `database_error_kind` 派生，任何一层都不读取错误消息文本：
 
@@ -1102,8 +1006,8 @@ let others = OtherDbStore::connect(&ready)?;
   `DuplicateStore`。`SchemaOutdated::gaps()` 是 `SchemaGap` 列表；`Catalog` 的文案不带驱动错误文本（驱动错误在
   `source()` 里）。
 - store 在启动时构造一次，之后复用或 clone（clone 共享连接池），不要每个请求构造。
-- 现有的 runtime lease、scheduled task、system config、mail outbox 和 audit log store 还没有接入，随 RFC 0001
-  的表迁移一起改；`aster_forge_db_migration` 的 `forge_schema` 测试要求每张 Forge 表要么被某个 `ForgeStore`
+- audit log store（`aster_forge_audit::AuditLogStore`）已接入，是领域 crate 的模板；runtime lease、scheduled
+  task、system config 和 mail outbox store 还没有接入，随 RFC 0001 第 3 阶段的表迁移一起改；`aster_forge_db_migration` 的 `forge_schema` 测试要求每张 Forge 表要么被某个 `ForgeStore`
   检查，要么在 `TODO(RFC-0001)` 例外名单上。
 
 ## 错误边界

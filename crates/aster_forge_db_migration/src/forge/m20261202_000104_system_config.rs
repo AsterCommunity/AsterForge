@@ -4,17 +4,13 @@ use aster_forge_db::schema::system_config as names;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
-use super::ForgeTableEntry;
+use super::CreateForgeTable;
 use super::ddl::{index, timestamp};
 
 pub(super) const NAME: &str = "m20261202_000104_system_config";
 
-pub(super) const ENTRY: ForgeTableEntry = ForgeTableEntry {
-    name: NAME,
-    table: names::TABLE,
-    create,
-    indexes,
-};
+pub(super) const ENTRY: CreateForgeTable =
+    CreateForgeTable::new(NAME, names::TABLE, create, indexes);
 
 fn create(backend: DatabaseBackend) -> TableCreateStatement {
     let string = |column: &'static str, length: u32| {

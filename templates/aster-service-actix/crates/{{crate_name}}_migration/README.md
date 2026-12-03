@@ -13,7 +13,8 @@ reverse-DNS domain), and records them as `<domain>/<entry>` in its own history t
 - `aster_forge_scheduled_tasks` (feature `scheduled-task`)
 - `aster_forge_system_config` (feature `system-config`)
 - `aster_forge_mail_outbox` (feature `mail-outbox`)
-- `aster_forge_audit_logs` (feature `audit-log`)
+- `aster_forge_audit_logs` (`aster_forge_audit::migrations()`, feature `migrations` of
+  `aster_forge_audit`, which owns the table)
 
 They are not part of `Migrator::migrations()`. Upgrading Forge brings later changes to these
 tables as new Forge entries. Keep every extended domain once its migrations have run: a history

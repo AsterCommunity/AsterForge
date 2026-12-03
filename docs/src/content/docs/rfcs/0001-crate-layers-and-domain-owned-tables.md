@@ -105,7 +105,7 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 
 | Crate | 职责 | 现在的依赖 | 拥有的表 |
 | --- | --- | --- | --- |
-| `aster_forge_audit` | 审计写入、导出 | `db?`、`mail?`、`runtime` | `aster_forge_audit_logs` |
+| `aster_forge_audit` | 审计写入、导出 | `db?`、`db_migration?`、`runtime`（第 2 阶段之后） | `aster_forge_audit_logs` |
 | `aster_forge_mail` | 邮件发送、outbox 派发 | `runtime?`、`tasks?`、`utils`、`validation` | `aster_forge_mail_outbox` |
 | `aster_forge_auth` | 会话、JWT、密码、登录退避 | `cache?`、`crypto?`、`validation?` | auth 重做的表（verification、cooldown），归属在 P6 开工前确定 |
 | `aster_forge_external_auth` | 外部认证 provider 驱动 | `crypto`、`http?`、`utils`、`validation` | external auth 的表，归属在 P11 开工前确定 |
@@ -132,7 +132,7 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | `db`（L0）通过 `runtime-component` feature 依赖 `runtime`（L1）；总开关 feature `all` 会把 L1/L2 的 crate 一起拉进来 | `runtime-component` 是数据库句柄的生命周期适配器，不是表的 store，搬表之后它仍然在。改为放到 `aster_forge_runtime` 中、由一个依赖 `db` 的 feature 开启；`all` 不再引入更高层的 crate（#180）。 |
 | ~~`db`（L0）依赖 `metrics`（L1）~~ **已解决（#187）** | 依赖倒置：查询指标的 trait 和 `DbQueryKind` 移进 `db`，由 `metrics` 在 `db` feature 下实现，或者由产品在启动时接入。`metrics → db` 是 L1 依赖 L0，方向正确。#187 的做法：db 自己定义 `DbMetricsRecorder`，`metrics` 在 `db` feature 下提供 `DbClientMetrics::new(&provider)`；supertrait 直接删掉；打开数据库的 API 统一为 `Database::connect(&cfg).metrics(..).open()`。 |
 | `db_migration` 认识所有 Forge 表 | 迁移条目搬到拥有表的 crate；`db_migration` 只保留执行器、历史表、锁、DDL 辅助和导入机制。 |
-| `audit`（L2）依赖 `mail`（L2），没有登记 | 它只用到一个组件名常量 `MAIL_OUTBOX_COMPONENT`，用来声明关机顺序。改成由产品显式传入组件依赖，删掉这条依赖。 |
+| ~~`audit`（L2）依赖 `mail`（L2），没有登记~~ **已解决（#202）** | 它只用到一个组件名常量 `MAIL_OUTBOX_COMPONENT`，用来声明关机顺序。改成由产品显式传入组件依赖，删掉这条依赖：每个 audit 构造函数都接收 `shutdown_dependencies`。 |
 
 依赖方向上，除上表外，现有依赖都符合分层规则。上面 L1 表中登记的同层依赖都是机制之间的正常依赖，予以保留。
 
@@ -214,7 +214,7 @@ let mail = MailOutboxStore::connect(&ready)?;
 | `aster_forge_scheduled_tasks` | `db` + `db_migration` | `aster_forge_tasks`（L1） |
 | `aster_forge_system_config` | `db` + `db_migration` | `aster_forge_config`（L1），与 #172 合并处理 |
 | `aster_forge_mail_outbox` | `db` + `db_migration` | `aster_forge_mail`（L2） |
-| `aster_forge_audit_logs` | `db` + `db_migration` | `aster_forge_audit`（L2） |
+| `aster_forge_audit_logs` | `aster_forge_audit`（#202 已完成） | `aster_forge_audit`（L2） |
 | verification、cooldown、external auth | 尚未合并（auth 重做） | 直接写在拥有它的 crate 中 |
 
 ## 实施步骤
@@ -228,7 +228,7 @@ let mail = MailOutboxStore::connect(&ready)?;
    - ✅ `db` 解除对 `metrics` 的依赖（依赖倒置），统一打开数据库的 API（#187）；
    - ✅ `ForgeStore` 机制与 `ForgeReady`（#185）；
    - ✅ `db_migration` 接收显式的、带领域前缀的条目集合，`run_product_migrations` 返回 `ForgeReady`（#186）。
-2. **试点 audit**（第 1 阶段完成之后，#202）：表、store、迁移条目、旧表导入和测试全部搬进 `aster_forge_audit`，`audit → mail` 改为显式传入。
+2. ✅ **试点 audit**（#202）：表、store、迁移条目、旧表导入和测试全部搬进 `aster_forge_audit`，`audit → mail` 改为显式传入。它定下其余领域照搬的结构：feature 只叫 `store` 和 `migrations`（后者依赖前者）；一个 `pub const DOMAIN`，store 和迁移集合共用；`pub fn migrations()` 用 `ForgeMigrationSet::new(DOMAIN, Store::tables())` 声明表；建表条目用 `db_migration` 的 `CreateForgeTable` 和冻结的 `ddl` helper，条目序号在领域内从 `000001` 起算；旧表导入用 `LegacyImport::new(..)`；schema 等于 entity 的检查用 `db_migration` 的 `test-support` 提供的 `test_support`。
 3. **其余领域**：`mail`、`tasks`、`runtime`（同时处理 #180）、`config`（合并 #172），都是机械搬迁；#181 在 mail 搬完之后处理。**必须先搬 `mail`，这是 Cargo 的硬约束**：只要 `runtime` 或 `tasks` 拥有自己的表，就会依赖 `db`，而 `db → mail → runtime/tasks` 还在，就成了环（Cargo 判环时 optional 依赖也算），所以 `db → mail` 必须先删掉。删除 `db` 和 `db_migration` 中的表级 feature 与相关依赖，删除对应的例外登记。#182、#183 可以在任意阶段独立完成。
 4. **auth 重做**从 P6 开始，表直接写在拥有它的 crate 中。#177 的容器测试直接落进各领域 crate。
 
