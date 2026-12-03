@@ -21,7 +21,8 @@ as authoritative for migration coordination and schema helpers.
   named by its `ReverseDns` and carrying the domain's `TableSpec`s), `ForgeMigrations` (the sets a
   product extends) and `run_product_migrations`, which runs the sets first, recorded as
   `<domain>/<entry>` in the history table `aster_forge_migrations`, then the product Migrator,
-  under one lock, then verifies the history and every declared table and returns `ForgeReady`.
+  under one lock, then verifies the history under that lock; after the commit and the lock's
+  release it verifies every declared table on `db` and returns `ForgeReady`.
   Products never list Forge entries. Until phases 2–3 move the tables, this crate also holds one
   set function per current table (`TODO(RFC-0001): moves to <crate>`); new tables go straight to
   their owning crate.

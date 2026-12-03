@@ -38,8 +38,9 @@ cutover: stop old instances before the new one migrates. (#139)
   as unknown. `run_product_migrations::<M>(&db, forge, &options)` now returns
   `ForgeReady`: under one lock it inspects the history (`UnknownHistory` before
   any change), runs the Forge entries, runs the product Migrator, verifies the
-  history, and after the commit verifies every declared table and column on
-  `db` and reports every gap in one error. Each step logs through tracing; `ForgeMigrationsError` names the failing step (`Assembly`,
+  history, and after the commit and the lock's release verifies every declared
+  table and column on `db` and reports every gap in one error. Each step logs
+  through tracing; `ForgeMigrationsError` names the failing step (`Assembly`,
   `UnknownHistory`, `History`, `Lock`, `ForgeEntries`, `ProductMigrations`,
   `Pending`, `Schema`), replacing `Migration`. A domain extended twice, an
   invalid entry name (`[a-z][a-z0-9_]*`, at most 126 bytes) or a duplicate
@@ -176,7 +177,8 @@ cutover: stop old instances before the new one migrates. (#139)
   create each in its final shape and record their entries in their own history
   table, `aster_forge_migrations` (see **Explicit, reverse-DNS-named Forge
   migration sets**). `run_product_migrations` runs them, then the product
-  Migrator, under one cross-process lock, then verifies. Products no longer list Forge
+  Migrator, under one cross-process lock, verifies the history there, and
+  verifies the tables after the commit. Products no longer list Forge
   entries: `forge_migrations()` and the "last line forever" and "no dependency
   on Forge tables" rules are gone; product migrations may rely on the Forge
   tables existing, through Forge's stores and import helpers only. Before

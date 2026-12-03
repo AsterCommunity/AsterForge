@@ -213,7 +213,7 @@ impl MigratorTrait for Migrator {
 }
 ```
 
-启动和测试统一调用 `aster_forge_db_migration::run_product_migrations::<Migrator>(&db, forge, &MigrationLockOptions::new("<product>:database_migrations"))`：它在同一个跨进程锁内先执行 Forge 的 migration、再执行产品的，然后校验 Forge 历史和每个扩展领域的每张表、每一列，返回 store 构造所需的 `ForgeReady`。
+启动和测试统一调用 `aster_forge_db_migration::run_product_migrations::<Migrator>(&db, forge, &MigrationLockOptions::new("<product>:database_migrations"))`：它在同一个跨进程锁内先执行 Forge 的 migration、再执行产品的，并校验 Forge 历史；提交并释放锁之后，再在 `db` 上校验每个扩展领域的每张表、每一列（这一步不受迁移锁保护），全部通过才返回 store 构造所需的 `ForgeReady`。
 
 产品 migration 只维护产品实体表和产品专属索引。Forge 表先于产品 migration 存在，但产品只通过 Forge 的 store 和导入 helper 使用它们（不建外键、不做 DDL、不直接写入）。
 ## Audit 接入

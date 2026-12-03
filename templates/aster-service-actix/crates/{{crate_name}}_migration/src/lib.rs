@@ -6,7 +6,8 @@
 //! ([`forge_migrations`]), recorded in their own history (`aster_forge_migrations`). The list below
 //! holds only this service's migrations, as new modules in this crate; they may use the Forge
 //! tables only through Forge's APIs. Start the service through [`run`], which runs the Forge
-//! migrations first, then these, under one cross-process lock, and verifies the result.
+//! migrations first, then these, under one cross-process lock, and verifies the result (the
+//! history under the lock, the tables after the commit).
 #![deny(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 #![cfg_attr(
     not(test),
@@ -41,7 +42,8 @@ pub fn forge_migrations() -> aster_forge_db_migration::ForgeMigrations {
 }
 
 /// Runs the pending Forge migrations, then this service's, under the cross-process migration
-/// lock, then verifies the Forge history and every Forge table and column. Startup and tests call
+/// lock, and verifies the Forge history under it; after the commit and the lock's release it
+/// verifies every Forge table and column. Startup and tests call
 /// this instead of `MigratorTrait::up`. The returned `ForgeReady` is what Forge stores are built
 /// from.
 ///

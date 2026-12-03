@@ -2,11 +2,13 @@
 //!
 //! Each domain contributes a [`ForgeMigrationSet`] named by its reverse-DNS domain (RFC 0001):
 //! its entries and the tables it declares. Products collect the sets they use in
-//! [`ForgeMigrations`] and call [`run_product_migrations`], the one startup call: under the
+//! [`ForgeMigrations`] and call [`run_product_migrations`], the one startup call. Under the
 //! cross-process migration lock it runs the Forge entries first, recorded as `<domain>/<entry>`
 //! in their own history table [`FORGE_MIGRATION_TABLE`] (`aster_forge_migrations`, separate from
-//! the product's `seaql_migrations`), then the product's Migrator, then verifies the history and
-//! every declared table, and returns the `ForgeReady` the stores are built from. Product
+//! the product's `seaql_migrations`), then the product's Migrator, then verifies the history.
+//! After the run committed and the lock is released, it verifies every declared table and column
+//! on the pool (not protected by the lock), and only then returns the `ForgeReady` the stores are
+//! built from. Product
 //! migrations may rely on the Forge tables existing (through Forge's facades and the
 //! [`crate::legacy`] import helpers only, never by writing to them directly). Until RFC 0001 moves
 //! the tables, this crate provides one set per current table (`runtime_lease_migrations`, …).
