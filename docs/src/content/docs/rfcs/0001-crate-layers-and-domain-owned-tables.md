@@ -9,7 +9,7 @@ title: "RFC 0001：Crate 分层与领域自有表"
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |
 | 相关 | #110、#165、#170、#172、#174、#175、#177、#180–#184 |
-| 修订 | 2026-12-03：采纳越界审查结论（#180–#183）；确定启动 API（`ForgeReady`）；确定连接归属（原 #172 D2）；领域名使用反向域名（#184）；L0 补上同层依赖一列，`db → metrics` 已经由 #187 解决；确定 TLS 后端的选择方式（未决问题 1）；第 1 阶段完成（#185、#186）；未决问题 4 已解决（#197，排在 #172 之后）；第 3 阶段先搬 mail，这是 Cargo 的硬约束；#181 改到 mail 机械搬迁之后；补充迁移条目和 store 的命名规则；store 的领域错误用带类型的错误；登记 `metrics → cache` 同层依赖（#205）；未决问题 2 已解决：auth 的表归 `auth` 和 `external_auth`，不建拥有表的 L3 crate，登记 `external_auth → auth` 同层依赖；一个 crate 可以拥有多个领域（auth 的 MFA，#142）；middleware 依赖 `cache`（#209）；新增 L0 `aster_forge_redis`，Redis 的 TLS 只由它选择；TLS 规则扩展到 Redis、HTTP、SMTP：默认 rustls，native-tls 只能显式选择，同时编译两种时 db 和 redis 编译失败、http 和 mail 构造时必须显式选择（#166） |
+| 修订 | 2026-12-03：采纳越界审查结论（#180–#183）；确定启动 API（`ForgeReady`）；确定连接归属（原 #172 D2）；领域名使用反向域名（#184）；L0 补上同层依赖一列，`db → metrics` 已经由 #187 解决；确定 TLS 后端的选择方式（未决问题 1）；第 1 阶段完成（#185、#186）；未决问题 4 已解决（#197，排在 #172 之后）；第 3 阶段先搬 mail，这是 Cargo 的硬约束；#181 改到 mail 机械搬迁之后；补充迁移条目和 store 的命名规则；store 的领域错误用带类型的错误；登记 `metrics → cache` 同层依赖（#205）；未决问题 2 已解决：auth 的表归 `auth` 和 `external_auth`，不建拥有表的 L3 crate，登记 `external_auth → auth` 同层依赖；一个 crate 可以拥有多个领域（auth 的 MFA，#142）；middleware 依赖 `cache`（#209）；2026-12-04：补充改表结构时各情况用哪种迁移条目（`AddForgeColumns`，#207；发版快照，#169）；新增 L0 `aster_forge_redis`，Redis 的 TLS 只由它选择；TLS 规则扩展到 Redis、HTTP、SMTP：默认 rustls，native-tls 只能显式选择，同时编译两种时 db 和 redis 编译失败、http 和 mail 构造时必须显式选择（#166） |
 
 ## 摘要
 
@@ -208,6 +208,22 @@ let mail = MailOutboxStore::connect(&ready)?;
 - 领域 crate 的 `migrations` feature 依赖 `store` feature，因为迁移集合要携带本领域的表信息。
 - **一个 crate 可以拥有多个领域**：每个领域有自己的 `DOMAIN` 常量和 `migrations()` 集合，比如 `aster_forge_auth` 的 `com.astercosm.forge.auth` 和 `com.astercosm.forge.auth.mfa`。crate 级的 feature 仍然只有 `store`、`migrations`；可选的领域由能力 feature（如 `mfa`）同时控制它的 API 和迁移集合。产品只 extend 自己用到的领域，没 extend 的领域不建表；store 依赖的领域没 extend 时，`connect` 在启动时报错。
 - **条目和 store 的命名**：条目名的本地部分是 `m<日期>_<序号>_<表名>`，序号在每个领域内从 `000001` 开始，各领域互不影响。store 默认叫 `<名称>Store`（如 `AuditLogStore`、`MailOutboxStore`）。如果同一个 crate 里已经有同名、不绑定后端的 trait（`aster_forge_tasks::ScheduledTaskStore`、`aster_forge_runtime::RuntimeLeaseStore`），数据库实现就叫 `<名称>DbStore`，意思是“这个契约的数据库实现”，trait 不改名。
+- **改表结构用哪种条目**：
+
+  | 情况 | 条目 | 说明 |
+  | --- | --- | --- |
+  | 新领域、新表（任何时候） | `CreateForgeTable` | 在本领域的集合里追加一个条目 |
+  | 发版前改还没发布过的表 | 直接改原来的 `CreateForgeTable` 条目 | 发版前不做兼容处理 |
+  | 发版后给已有的表加列、加索引 | `AddForgeColumns`（#207），追加 `m<日期>_<序号>_<内容>` | 只能往外扩：列只能是可为空，或带常量默认值；索引只能是非唯一的。唯一键、主键、删列、改名、改类型在类型上写不出来，所以滚动升级时旧版本程序照常读写 |
+  | 发版后删列、改名、收紧约束 | 暂无对应条目 | 走“先扩后缩”两个版本，第一次需要时再设计“收缩”条目 |
+
+  已发布的条目永远不改。发版快照（#169）在每个后端记录 schema，并把条目标成已发布；schema 变了而已发布条目的清单没变时 CI 失败。一个领域的集合因此会长成：
+
+  ```rust
+  ForgeMigrationSet::new(DOMAIN, MailOutboxStore::tables())
+      .entry(m20261204_000001_mail_outbox::ENTRY)        // CreateForgeTable，首个版本
+      .entry(m20270115_000002_origin_correlation::ENTRY) // AddForgeColumns，发版后追加
+  ```
 - **领域错误带类型**：store 的输入校验返回本领域带类型的错误（如 `ScheduledTaskStoreError::InvalidEntry { field, problem }`），不能用 `DbError::non_retryable(String)` 这种只有文字的错误；数据库错误包成单独的变体，`Display` 不带驱动报错的原文。
 
 ### 表的归属

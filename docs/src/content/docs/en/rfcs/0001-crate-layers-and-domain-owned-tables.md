@@ -9,7 +9,7 @@ title: "RFC 0001: Crate layers and domain-owned tables"
 | Date | 2026-12-03 |
 | Tracking issue | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |
 | Related | #110, #165, #170, #172, #174, #175, #177, #180–#184 |
-| Revision | 2026-12-03: boundary audit findings adopted (#180–#183); startup API settled (`ForgeReady`); connection ownership settled (formerly #172 D2); domain names are reverse-DNS (#184); L0 gains a same-layer column; `db → metrics` resolved by #187; TLS backend selection settled (open question 1); phase 1 complete (#185, #186); open question 4 resolved (#197, after #172); phase 3 moves `mail` first, a Cargo constraint; #181 follows the mechanical mail move; entry and store naming rules; typed domain errors in stores; `metrics → cache` same-layer edge registered (#205); open question 2 resolved: the auth tables go to `auth` and `external_auth`, with no L3 crate owning tables, and the same-layer edge `external_auth → auth` registered; a crate may own several domains (auth's MFA, #142); middleware depends on `cache` (#209); new L0 `aster_forge_redis`, the only place that selects Redis TLS; the TLS rule extended to Redis, HTTP and SMTP: rustls by default, native-tls only by explicit choice, and with both backends compiled db and redis fail to compile while http and mail require an explicit choice at construction (#166) |
+| Revision | 2026-12-03: boundary audit findings adopted (#180–#183); startup API settled (`ForgeReady`); connection ownership settled (formerly #172 D2); domain names are reverse-DNS (#184); L0 gains a same-layer column; `db → metrics` resolved by #187; TLS backend selection settled (open question 1); phase 1 complete (#185, #186); open question 4 resolved (#197, after #172); phase 3 moves `mail` first, a Cargo constraint; #181 follows the mechanical mail move; entry and store naming rules; typed domain errors in stores; `metrics → cache` same-layer edge registered (#205); open question 2 resolved: the auth tables go to `auth` and `external_auth`, with no L3 crate owning tables, and the same-layer edge `external_auth → auth` registered; a crate may own several domains (auth's MFA, #142); middleware depends on `cache` (#209); 2026-12-04: which migration entry each kind of schema change uses (`AddForgeColumns`, #207; release snapshots, #169); new L0 `aster_forge_redis`, the only place that selects Redis TLS; the TLS rule extended to Redis, HTTP and SMTP: rustls by default, native-tls only by explicit choice, and with both backends compiled db and redis fail to compile while http and mail require an explicit choice at construction (#166) |
 
 ## Summary
 
@@ -216,6 +216,22 @@ It never repairs tables, never creates or alters tables outside migration entrie
 - A domain crate's `migrations` feature depends on its `store` feature, because the migration set carries the domain's table specs.
 - **A crate may own several domains.** Each domain has its own `DOMAIN` constant and `migrations()` set, for example `aster_forge_auth`'s `com.astercosm.forge.auth` and `com.astercosm.forge.auth.mfa`. Crate features stay `store` and `migrations`; an optional domain is gated by a capability feature (such as `mfa`) that controls both its API and its migration set. Products extend only the domains they use, a domain that isn't extended creates no tables, and a store whose domain wasn't extended fails at `connect` on startup.
 - **Entry and store names.** An entry name's local part is `m<date>_<seq>_<table>`; the sequence counts from `000001` within each domain, independently of other domains. A store is named `<Name>Store` by default (`AuditLogStore`, `MailOutboxStore`). If the same crate already has a backend-neutral trait of that name (`aster_forge_tasks::ScheduledTaskStore`, `aster_forge_runtime::RuntimeLeaseStore`), the database implementation is `<Name>DbStore`, "the database implementation of that contract", and the trait keeps its name.
+- **Which entry a schema change uses.**
+
+  | Case | Entry | Notes |
+  | --- | --- | --- |
+  | A new domain or table (any time) | `CreateForgeTable` | append an entry to the domain's set |
+  | Before the release, a table not yet shipped | edit its `CreateForgeTable` entry | no compatibility before the release |
+  | After the release, add columns or indexes to a table | `AddForgeColumns` (#207), appended as `m<date>_<seq>_<what>` | expand-only: a column is nullable or has a constant default, and an index is non-unique. Unique keys, primary keys, drops, renames and type changes can't be written, so old binaries keep reading and writing during a rolling deploy |
+  | After the release, drop or rename a column, or tighten a constraint | no entry type yet | expand/contract over two releases; a contract entry is designed when first needed |
+
+  Shipped entries never change. The release snapshots (#169) record each backend's schema and mark entries released; a schema change with an unchanged list of released entries fails CI. A domain's set therefore grows like this:
+
+  ```rust
+  ForgeMigrationSet::new(DOMAIN, MailOutboxStore::tables())
+      .entry(m20261204_000001_mail_outbox::ENTRY)        // CreateForgeTable, first release
+      .entry(m20270115_000002_origin_correlation::ENTRY) // AddForgeColumns, appended later
+  ```
 - **Typed domain errors.** A store's input validation returns the domain's typed error (for example `ScheduledTaskStoreError::InvalidEntry { field, problem }`), never a text-only `DbError::non_retryable(String)`. Database errors get their own variant, whose `Display` doesn't carry driver text.
 
 ### Table ownership
