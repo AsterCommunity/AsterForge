@@ -1065,7 +1065,15 @@ cutover: stop old instances before the new one migrates. (#139)
   to keep nanoseconds, and PostgreSQL's driver rounded pre-2000 sub-microsecond times up. A test
   pauses the create after its insert while readers are locked out, on SQLite, PostgreSQL and
   MySQL, and checks the returned entries against a fresh read.
-
+- **Memory cache writes no longer lose to a racing increment** — `MemoryCache::delete`,
+  `delete_many`, `take_bytes`, `set_bytes` and `invalidate_prefix` used moka's plain `remove` and
+  `insert`, which do not take the per-key lock `increment` computes under, so an increment that
+  read a counter before the write stored its sum afterwards and undid the write. A login-backoff
+  reset racing a failure could keep every earlier failure. All byte-cache writes now go through
+  the same per-key compute, and the increment contract (memory and Redis) checks that delete,
+  take and set racing an increment end in one of the two sequential orders. Each value is built
+  under the key lock, so a write that waited for it keeps its full TTL, and the stored bytes are
+  shared, so moka's clone of the value on each write and read no longer copies the payload.
 - **Raw credentials containing `%` round-trip exactly** —
   `aster_forge_utils::url::url_with_credentials` escapes `%` before setting the userinfo, so a raw
   password such as `raw%2F` reaches the consumer (Redis, a database URL) as `raw%2F` instead of

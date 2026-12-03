@@ -13,7 +13,7 @@ use super::{
 };
 use async_trait::async_trait;
 use moka::future::Cache;
-use moka::ops::compute::Op;
+use moka::ops::compute::{CompResult, Op};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -198,6 +198,28 @@ impl MemoryCache {
         // Otherwise dropping the guard releases the reservation.
         inserted
     }
+
+    /// Removes `key` under the per-key compute lock, returning the removed value.
+    ///
+    /// moka's plain `remove` and `insert` take no key lock, so they interleave with a running
+    /// `and_compute_with`: an `increment` that read the counter before a plain removal writes its
+    /// sum back afterwards and silently undoes the removal. Every write to the byte cache goes
+    /// through `and_compute_with` instead, so it runs strictly before or after an increment.
+    async fn remove_serialized(&self, key: &str) -> Option<MemoryCacheValue> {
+        self.reservations.remove(key);
+        match self
+            .cache
+            .entry(key.to_string())
+            .and_compute_with(|_| std::future::ready(Op::Remove))
+            .await
+        {
+            CompResult::Removed(entry) => Some(entry.into_value()),
+            CompResult::Inserted(_)
+            | CompResult::ReplacedWith(_)
+            | CompResult::Unchanged(_)
+            | CompResult::StillNone(_) => None,
+        }
+    }
 }
 
 fn entry_weight(key_len: usize, value_len: usize) -> u32 {
@@ -230,8 +252,7 @@ impl CacheBackend for MemoryCache {
     }
 
     async fn take_bytes(&self, key: &str) -> Option<Vec<u8>> {
-        self.reservations.remove(key);
-        let value = self.cache.remove(key).await?;
+        let value = self.remove_serialized(key).await?;
         if value.is_expired() {
             return None;
         }
@@ -239,8 +260,12 @@ impl CacheBackend for MemoryCache {
     }
 
     async fn set_bytes(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) {
+        let value = self.cache_value(value, ttl_secs);
+        // Through the key lock like `remove_serialized`, so a racing increment cannot write its
+        // sum over the new value.
         self.cache
-            .insert(key.to_string(), self.cache_value(value, ttl_secs))
+            .entry(key.to_string())
+            .and_compute_with(|_| std::future::ready(Op::Put(value)))
             .await;
     }
 
@@ -313,8 +338,7 @@ impl CacheBackend for MemoryCache {
     }
 
     async fn delete(&self, key: &str) {
-        self.reservations.remove(key);
-        self.cache.remove(key).await;
+        self.remove_serialized(key).await;
     }
 
     async fn delete_many(&self, keys: &[String]) {
@@ -332,7 +356,7 @@ impl CacheBackend for MemoryCache {
             .map(|(k, _)| k.clone())
             .collect();
         for key in keys {
-            self.cache.remove(key.as_ref()).await;
+            self.remove_serialized(key.as_ref()).await;
         }
     }
 }
