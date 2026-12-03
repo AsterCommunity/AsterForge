@@ -30,7 +30,7 @@ aster_forge_file_classification = { git = "https://github.com/AsterCommunity/Ast
 可选 feature：
 
 - `openapi`：给分类类型派生 OpenAPI schema。
-- `sea-orm`：让 `FileCategory` 直接实现 SeaORM `ActiveEnum`，使用稳定的小写字符串值持久化。
+- `sea-orm`：让 `FileCategory` 直接实现 SeaORM `ActiveEnum`，使用稳定的小写字符串值持久化。这个 feature 只带 derive，不选数据库运行时和 TLS 后端。
 
 ## 核心 API
 
@@ -86,7 +86,7 @@ let classification = aster_forge_file_classification::classify_file(
 aster_forge_file_classification = { git = "https://github.com/AsterCommunity/AsterForge", features = ["sea-orm"] }
 ```
 
-启用后，`FileCategory` 可以直接作为 SeaORM entity 字段类型。产品仓库不应该再定义同名枚举或编写分类值转换层；产品 migration 仍然由产品仓库维护。
+启用后，`FileCategory` 可以直接作为 SeaORM entity 字段类型。这个 feature 不选 sqlx 运行时，也不选 TLS 后端：数据库运行时和 TLS 由产品在 `aster_forge_db` 上选一次（`rustls` 或 `native-tls`，RFC 0001），Cargo 的 feature 合并会把它带给 sea-orm。原来的 `sea-orm-native-tls` 和 `sea-orm-core` 已删除。产品仓库不应该再定义同名枚举或编写分类值转换层；产品 migration 仍然由产品仓库维护。
 
 持久化 `extension`、`compound_extension` 和 `FileCategory` 时，字符串列宽至少使用
 `FILE_CLASSIFICATION_STORAGE_LEN`。当前值为 `32`，产品 migration 可以直接引用该常量：

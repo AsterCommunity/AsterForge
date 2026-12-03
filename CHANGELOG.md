@@ -539,6 +539,17 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_file_classification`'s `sea-orm` feature no longer selects a database TLS
+  backend (breaking)** — `sea-orm = ["dep:sea-orm"]` now only enables the `FileCategory`
+  `ActiveEnum` derive; it no longer turns on `sea-orm/runtime-tokio-rustls`. `sea-orm-core` and
+  `sea-orm-native-tls` are removed without aliases. Products keep `features = ["sea-orm"]` (AsterDrive
+  does) and get their sqlx runtime and TLS backend from `aster_forge_db` as before; a product
+  that enabled `sea-orm-native-tls` switches to `sea-orm` and selects `native-tls` on
+  `aster_forge_db`. A new Rust CI guard, `scripts/ci/check-db-tls-selection.py`, fails when any
+  crate other than `aster_forge_db` and `aster_forge_db_migration` selects a sea-orm, sqlx or
+  `aster_forge_db` runtime or TLS feature (RFC 0001 open question 1); `aster_forge_audit` (#202)
+  and `aster_forge_config` (#172) are its temporary exceptions. (#182)
+
 - **One database opening API; `aster_forge_db` owns its metrics hook (breaking)** —
   `aster_forge_db` (L0) no longer depends on `aster_forge_metrics` (L1), as RFC 0001
   requires.
