@@ -7,7 +7,7 @@
 //! holds only this service's migrations, as new modules in this crate; they may use the Forge
 //! tables only through Forge's APIs. Start the service through [`run`], which runs the Forge
 //! migrations first, then these, under one cross-process lock, and verifies the result (the
-//! history under the lock, the tables after the commit).
+//! history under the lock, the tables after the commit and unlock).
 #![deny(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 #![cfg_attr(
     not(test),

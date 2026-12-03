@@ -2,7 +2,8 @@
 //!
 //! Every form of `up` (including no subcommand) runs through the same path as service startup:
 //! the Forge migrations, then this service's, under one cross-process migration lock, then the
-//! Forge verification (the history under the lock, the tables after the commit). `up -n` is refused: the locked runner applies every pending migration.
+//! Forge verification (the history under the lock, the tables after the commit and unlock).
+//! `up -n` is refused: the locked runner applies every pending migration.
 //! `status` lists both histories: the Forge migrations (`aster_forge_migrations`) and this
 //! service's (`seaql_migrations`). For `up` and `status`, the database URL and schema come from
 //! `-u/--database-url` and `-s/--database-schema`, or the exported `DATABASE_URL` and

@@ -455,14 +455,15 @@ const STEP_FINISH: u8 = 3;
 ///    change);
 /// 2. run the pending entries of `forge`, in domain order;
 /// 3. run the product Migrator `M`;
-/// 4. verify the Forge history ([`ForgeMigrationsError::Pending`]);
-/// 5. after the run committed, verify every table and column every extended domain declares on
-///    `db` itself, reporting all gaps in one error ([`ForgeMigrationsError::Schema`]). A gap here
-///    is a fail-fast startup error like any other (on `MySQL` the DDL has committed statement by
-///    statement anyway).
+/// 4. verify the Forge history ([`ForgeMigrationsError::Pending`]).
 ///
-/// The proof is for `db`, the pool that was checked. Products keep
-/// their existing lock namespace (and `PostgreSQL` key) in `options`. Concurrent instances
+/// Then, after the run committed and the lock is released, it verifies every table and column
+/// every extended domain declares, read-only, on `db` itself, reporting all gaps in one error
+/// ([`ForgeMigrationsError::Schema`]). This check is not protected by the migration lock. A gap
+/// here is a fail-fast startup error like any other (on `MySQL` the DDL has committed statement by
+/// statement anyway). The returned proof is for `db`, the pool that was checked.
+///
+/// Products keep their existing lock namespace (and `PostgreSQL` key) in `options`. Concurrent instances
 /// serialize on the lock. Each step logs through `tracing`. It never repairs or creates tables
 /// outside migration entries and never touches the product's tables.
 ///
