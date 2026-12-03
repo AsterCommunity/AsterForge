@@ -283,11 +283,13 @@ impl MailOutboxCreateOutcome {
 
 /// Product request to enqueue one mail outbox row.
 ///
-/// A retry of a create must send the same request: clone it, don't rebuild it. The store compares
-/// a retry with the stored row through a digest of the template code, the recipient address and
-/// name, the payload and `next_attempt_at` (at microsecond precision), so a request rebuilt with a
-/// fresh `next_attempt_at` is a different request and fails with
-/// [`MailOutboxStoreError::IdempotencyConflict`]. `now` is not compared.
+/// A retry of a create is the same mail when it carries the same key and content. The store
+/// compares a retry with the stored row through a digest of the content only: the template code,
+/// the recipient address and name, and the payload. Times are not compared: a retry rebuilt later,
+/// with a fresh `next_attempt_at` or `now`, returns
+/// [`MailOutboxCreateOutcome::AlreadyPresent`] with the stored row, which keeps the first
+/// create's schedule. A different content under the same key fails with
+/// [`MailOutboxStoreError::IdempotencyConflict`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailOutboxCreate {
     /// Identifies this mail across retries: a create whose key is already stored returns that row
@@ -339,7 +341,6 @@ impl StoredMailOutbox {
             to_address: &request.to_address,
             to_name: request.to_name.as_deref(),
             payload_json: request.payload_json.as_ref(),
-            next_attempt_at: request.next_attempt_at,
         });
         Self { request, digest }
     }

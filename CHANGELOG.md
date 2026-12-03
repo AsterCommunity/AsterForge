@@ -755,8 +755,8 @@ cutover: stop old instances before the new one migrates. (#139)
   left the caller unable to tell whether the mail was queued, and a retry queued, and sent, it
   twice. `MailOutboxCreate` now requires `idempotency_key: IdempotencyKey`
   (`aster_forge_utils::idempotency_key`), stored in a unique byte-wise column, and the row stores
-  `request_digest`, a SHA-256 over the template code, recipient address and name, payload and
-  requested `next_attempt_at` (microseconds), fixed at insert. The create is one
+  `request_digest`, a SHA-256 over the mail's content only (template code, recipient address and
+  name, payload; no time), fixed at insert. The create is one
   `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING` (`ON DUPLICATE KEY UPDATE id = id` on
   MySQL, never `INSERT IGNORE`) and returns `MailOutboxCreateOutcome`: `Created(entry)` (built
   without a read-back, as before), or, when the key is taken, the stored row read with a locking
@@ -773,11 +773,12 @@ cutover: stop old instances before the new one migrates. (#139)
   refuses a `legacy:<id>` a product row already took. Migration: replace
   `store.create(request)` with `store.create_in(&db, request)` and match the outcome (or call
   `.into_entry()`); set `idempotency_key` to a value derived from what makes the mail unique (for
-  example `password_reset:<request id>`), not a fresh random value per attempt; retry by resending
-  the same `MailOutboxCreate` (clone it), since a request rebuilt with a new `next_attempt_at` is
-  a different request; don't use the `legacy:` key prefix; handle `IdempotencyConflict` as a
-  product bug (one key for two mails). Tests on SQLite, PostgreSQL and MySQL: the same request
-  twice (before and after sending), a different request per field, case-distinct keys, a retry
+  example `password_reset:<request id>`), not a fresh random value per attempt; a retry may
+  rebuild the request at a later time: with the same key and content it returns `AlreadyPresent`
+  and the stored row keeps the first create's `next_attempt_at`; don't use the `legacy:` key
+  prefix; handle `IdempotencyConflict` as a product bug (one key for two mails). Tests on SQLite, PostgreSQL and MySQL: the same request
+  twice (before and after sending), a request rebuilt with other times (`AlreadyPresent`, first
+  schedule kept), a different content per field, case-distinct keys, a retry
   after a create cancelled right after its insert, eight concurrent creates of one request, the
   transaction callback, and the legacy key derivation and collision.
 - **Products supply their own mail template codes (breaking, #181)** — `aster_forge_mail` no

@@ -25,7 +25,6 @@
 
 use aster_forge_db_migration::ddl::binary_key;
 use aster_forge_db_migration::legacy::{LegacyImport, LegacyImportError, LegacyImportOutcome};
-use chrono::{DateTime, Utc};
 use sea_orm_migration::SchemaManager;
 use sea_orm_migration::sea_orm::sea_query::{
     Alias, ColumnDef, Expr, ExprTrait, Index, IndexCreateStatement, Order, Query, Table,
@@ -317,7 +316,6 @@ impl MailLegacyImport {
                                 MAIL_OUTBOX_TO_ADDRESS_COLUMN,
                                 MAIL_OUTBOX_TO_NAME_COLUMN,
                                 MAIL_OUTBOX_PAYLOAD_JSON_COLUMN,
-                                MAIL_OUTBOX_NEXT_ATTEMPT_AT_COLUMN,
                             ]
                             .map(Alias::new),
                         )
@@ -337,14 +335,11 @@ impl MailLegacyImport {
                 let to_address: String = row.try_get("", MAIL_OUTBOX_TO_ADDRESS_COLUMN)?;
                 let to_name: Option<String> = row.try_get("", MAIL_OUTBOX_TO_NAME_COLUMN)?;
                 let payload_json: String = row.try_get("", MAIL_OUTBOX_PAYLOAD_JSON_COLUMN)?;
-                let next_attempt_at: DateTime<Utc> =
-                    row.try_get("", MAIL_OUTBOX_NEXT_ATTEMPT_AT_COLUMN)?;
                 let digest = request_digest(&RequestFields {
                     template_code: &template_code,
                     to_address: &to_address,
                     to_name: to_name.as_deref(),
                     payload_json: &payload_json,
-                    next_attempt_at,
                 });
                 transaction
                     .execute(

@@ -9,7 +9,8 @@
 //! - **Facade**: a round trip at the field limits, invalid requests, `create_in` following the
 //!   product transaction (`with_transaction`), and a dispatch pass end to end.
 //! - **Idempotent creates** (#232): the same request twice is one row, before and after it was
-//!   sent; a different request under a taken key is a conflict, field by field; keys compare
+//!   sent; a request rebuilt with other times is the same mail and keeps the first schedule; a
+//!   different content under a taken key is a conflict, field by field; keys compare
 //!   byte for byte; a retry after a lost insert response finds the row; concurrent creates of one
 //!   request queue exactly one row.
 //! - **Injected clock**: a row is due exactly at `next_attempt_at` and a processing row can be
@@ -432,8 +433,7 @@ fn key(value: &str) -> IdempotencyKey {
 }
 
 /// A retry with the same key and request returns the stored row and writes nothing, whatever
-/// happened to the row since: still pending, claimed, or sent with its payload cleared. `now` is
-/// not compared, and digits below a microsecond in `next_attempt_at` are not either.
+/// happened to the row since: still pending, claimed, or sent with its payload cleared.
 async fn the_same_request_twice_is_one_row(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
@@ -490,8 +490,8 @@ async fn the_same_request_twice_is_one_row(backend: Backend) {
     database.cleanup().await;
 }
 
-/// A different request under a taken key is refused, field by field, and the stored row is
-/// unchanged. One microsecond of `next_attempt_at` is a different request.
+/// A different content under a taken key is refused, field by field, and the stored row is
+/// unchanged.
 async fn a_different_request_under_a_taken_key_conflicts(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
@@ -522,10 +522,6 @@ async fn a_different_request_under_a_taken_key_conflicts(backend: Backend) {
             payload_json: StoredMailPayload::from(r#"{"code":"654321"}"#.to_owned()),
             ..first.clone()
         },
-        MailOutboxCreate {
-            next_attempt_at: first.next_attempt_at + Duration::microseconds(1),
-            ..first.clone()
-        },
     ] {
         let error = store
             .create_in(&database.db, different)
@@ -542,6 +538,50 @@ async fn a_different_request_under_a_taken_key_conflicts(backend: Backend) {
     }
     assert_eq!(count_rows(&database.db, TABLE).await, 1);
     assert_eq!(fresh_entry(&database.db, created.id).await, created);
+    database.cleanup().await;
+}
+
+/// A retry rebuilt later, with a fresh `next_attempt_at` and `now` (earlier or later, by a
+/// microsecond or by minutes), is the same mail: `AlreadyPresent` with the stored row, which keeps
+/// the first create's schedule. Only the content is compared, never a time.
+async fn a_request_rebuilt_at_another_time_is_already_present(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
+        .expect("store");
+    let first = MailOutboxCreate {
+        idempotency_key: key("verify:rebuilt"),
+        next_attempt_at: at(10, 0),
+        ..request("rebuilt@example.com", at(0, 0))
+    };
+    let created = store
+        .create_in(&database.db, first.clone())
+        .await
+        .expect("create")
+        .created();
+    for (next_attempt_at, now) in [
+        (at(10, 0) + Duration::microseconds(1), at(0, 0)),
+        (at(10, 0) - Duration::microseconds(1), at(0, 0)),
+        (at(40, 0), at(40, 0)),
+        (at(5, 0), at(30, 0)),
+    ] {
+        let rebuilt = MailOutboxCreate {
+            next_attempt_at,
+            now,
+            ..first.clone()
+        };
+        assert_eq!(
+            store
+                .create_in(&database.db, rebuilt)
+                .await
+                .expect("rebuilt retry"),
+            MailOutboxCreateOutcome::AlreadyPresent(created.clone()),
+            "a retry at {next_attempt_at} is the same mail"
+        );
+    }
+    assert_eq!(count_rows(&database.db, TABLE).await, 1);
+    let stored = fresh_entry(&database.db, created.id).await;
+    assert_eq!(stored, created);
+    assert_eq!(stored.next_attempt_at, at(10, 0));
     database.cleanup().await;
 }
 
@@ -1838,6 +1878,7 @@ async fn contract(backend: Backend) {
     create_in_follows_the_product_transaction(backend).await;
     the_same_request_twice_is_one_row(backend).await;
     a_different_request_under_a_taken_key_conflicts(backend).await;
+    a_request_rebuilt_at_another_time_is_already_present(backend).await;
     keys_differing_in_case_are_distinct(backend).await;
     a_retry_after_a_lost_response_finds_the_row(backend).await;
     concurrent_creates_of_one_request_queue_one_row(backend).await;
