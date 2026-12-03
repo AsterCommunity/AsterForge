@@ -18,9 +18,10 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .if_not_exists()
         .col(binary_key(backend, names::ID, 191).not_null().primary_key())
         // The id is `<namespace>:<name>`: all three compare the same way, so the unique
-        // (namespace, name) index never folds two distinct ids together.
-        .col(binary_key(backend, names::NAMESPACE, 64).not_null())
-        .col(binary_key(backend, names::NAME, 128).not_null())
+        // (namespace, name) index never folds two distinct ids together. The widths are the
+        // key's limits: a reverse-DNS namespace (128), a name (62), and both with the `:` (191).
+        .col(binary_key(backend, names::NAMESPACE, 128).not_null())
+        .col(binary_key(backend, names::NAME, 62).not_null())
         .col(
             ColumnDef::new(Alias::new(names::DISPLAY_NAME))
                 .string_len(191)

@@ -50,6 +50,7 @@ mod runtime;
 mod runtime_metadata;
 #[cfg(feature = "runtime")]
 mod schedule;
+mod schedule_key;
 mod spec;
 mod steps;
 #[cfg(feature = "store")]
@@ -117,6 +118,10 @@ pub use schedule::{
     ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRenewal,
     ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskStore, next_scheduled_run_at,
     run_scheduled_claim_renewal_loop, run_scheduled_periodic_task, scheduled_claim_renew_interval,
+};
+pub use schedule_key::{
+    SCHEDULED_TASK_ID_MAX_LEN, SCHEDULED_TASK_NAME_MAX_LEN, ScheduledTaskKey, ScheduledTaskName,
+    ScheduledTaskNameError,
 };
 pub use spec::{
     BackgroundTaskSpec, ErasedBackgroundTaskSpec, TaskProcessFuture, TaskSpecAdapter,

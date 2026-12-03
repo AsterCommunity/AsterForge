@@ -14,18 +14,19 @@ use futures::FutureExt;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
+use aster_forge_utils::reverse_dns::ReverseDns;
+
 use crate::runtime::panic_payload_message;
 use crate::{
-    BackgroundTasks, RecordedTaskHooks, RegisteredRuntimeTaskKind, periodic_sleep_duration,
+    BackgroundTasks, RecordedTaskHooks, RegisteredRuntimeTaskKind, ScheduledTaskKey,
+    periodic_sleep_duration,
 };
 
 /// One scheduled runtime task entry registered by a product runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScheduledTaskCatalogEntry<'a> {
-    /// Product namespace.
-    pub namespace: &'a str,
-    /// Stable task wire name.
-    pub task_name: &'a str,
+    /// The task's namespace and name.
+    pub key: &'a ScheduledTaskKey,
     /// Operator-facing display name.
     pub display_name: &'a str,
     /// First due timestamp used when inserting a new catalog row.
@@ -35,10 +36,8 @@ pub struct ScheduledTaskCatalogEntry<'a> {
 /// Request to atomically claim one due scheduled task firing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScheduledTaskClaimRequest<'a> {
-    /// Product namespace.
-    pub namespace: &'a str,
-    /// Stable task wire name.
-    pub task_name: &'a str,
+    /// The task to claim.
+    pub key: &'a ScheduledTaskKey,
     /// Process-unique runtime owner id.
     pub owner_id: &'a str,
     /// Current timestamp.
@@ -50,12 +49,8 @@ pub struct ScheduledTaskClaimRequest<'a> {
 /// Claimed scheduled task firing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduledTaskClaim {
-    /// Stable row identifier.
-    pub task_id: String,
-    /// Product namespace.
-    pub namespace: String,
-    /// Stable task wire name.
-    pub task_name: String,
+    /// The claimed task.
+    pub key: ScheduledTaskKey,
     /// Runtime owner id that owns this claim.
     pub owner_id: String,
     /// Due timestamp that was claimed.
@@ -79,7 +74,7 @@ pub struct ScheduledTaskCompletion {
 
 /// Renewal update for a claim whose task body is still running.
 ///
-/// The store must apply the same ownership predicate as completion (task id,
+/// The store must apply the same ownership predicate as completion (task key,
 /// owner id, and claim acquisition timestamp), so a renewal can never revive a
 /// claim another runtime has already reclaimed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +118,7 @@ pub trait ScheduledTaskStore: Clone + Send + Sync + 'static {
     /// Releases an owned claim whose task body never started, keeping the
     /// due timestamp so another runtime can claim the same firing at once.
     ///
-    /// The store must apply the completion ownership predicate (task id,
+    /// The store must apply the completion ownership predicate (task key,
     /// owner id and claim acquisition timestamp) so a claim another runtime
     /// has taken over is never cleared. Returns whether the claim was released.
     async fn release_scheduled_task_claim(
@@ -143,10 +138,8 @@ pub trait ScheduledTaskStore: Clone + Send + Sync + 'static {
 pub struct ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn> {
     /// Product task identifier.
     pub name: Name,
-    /// Product namespace.
-    pub namespace: &'static str,
-    /// Stable task wire name.
-    pub task_name: &'static str,
+    /// The task's namespace and name in the scheduled task catalog.
+    pub key: ScheduledTaskKey,
     /// Operator-facing display name.
     pub display_name: &'static str,
     /// Process-unique runtime owner id.
@@ -185,8 +178,8 @@ pub struct LeasedScheduledRuntimeConfig<
     RecordFn,
 > {
     status: Option<crate::TaskRuntimeStatus>,
-    namespace: &'static str,
-    lease_id: String,
+    namespace: ReverseDns,
+    lease_id: ReverseDns,
     lease_store: LeaseStore,
     schedule_store: ScheduleStore,
     claim_ttl: Duration,
@@ -205,9 +198,15 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
     LeasedScheduledRuntimeConfig<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
 {
     /// Creates configuration for one leased scheduled runtime task group.
+    ///
+    /// `namespace` is the product's namespace in the scheduled task catalog (the namespace of
+    /// every [`ScheduledTaskKey`] the group registers), and `lease_id` names the runtime lease
+    /// that elects the group's leader. Both are reverse-DNS constants, for example
+    /// `com.astercosm.drive` and `com.astercosm.drive.background-tasks`, so a malformed value
+    /// fails to compile.
     pub fn new<RecordFut>(
-        namespace: &'static str,
-        lease_id: impl Into<String>,
+        namespace: ReverseDns,
+        lease_id: ReverseDns,
         lease_store: LeaseStore,
         schedule_store: ScheduleStore,
         state: State,
@@ -223,7 +222,7 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
         Self {
             status: None,
             namespace,
-            lease_id: lease_id.into(),
+            lease_id,
             lease_store,
             schedule_store,
             claim_ttl: Duration::from_mins(2),
@@ -321,7 +320,7 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
     ) -> LeasedScheduledRuntimeParts<State, LeaseStore, ScheduleStore, PanicFn, RecordFn> {
         let owner_id = aster_forge_runtime::new_runtime_lease_owner_id();
         let lease_config =
-            aster_forge_runtime::RuntimeLeaseConfig::new(self.lease_id, owner_id.clone())
+            aster_forge_runtime::RuntimeLeaseConfig::new(self.lease_id.as_str(), owner_id.clone())
                 .ttl(self.lease_ttl)
                 .renew_interval(self.lease_renew_interval)
                 .standby_retry_interval(self.lease_standby_retry_interval)
@@ -341,7 +340,7 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
 }
 
 struct LeasedScheduledRuntimeParts<State, LeaseStore, ScheduleStore, PanicFn, RecordFn> {
-    namespace: &'static str,
+    namespace: ReverseDns,
     owner_id: String,
     lease_store: LeaseStore,
     schedule_store: ScheduleStore,
@@ -361,7 +360,7 @@ struct LeasedScheduledRuntimeParts<State, LeaseStore, ScheduleStore, PanicFn, Re
 /// catalog.
 pub struct ScheduledRuntimeTaskGroup<'a, Name, State, Store, PanicFn, RecordFn, Outcome> {
     tasks: &'a mut BackgroundTasks,
-    namespace: &'static str,
+    namespace: ReverseDns,
     owner_id: String,
     lease_fence: aster_forge_runtime::RuntimeLeaseFence,
     claim_ttl: Duration,
@@ -425,6 +424,12 @@ where
     Outcome: Send + 'static,
 {
     /// Registers one scheduled runtime task in the lease-scoped worker group.
+    ///
+    /// The task's catalog key is the group's namespace and `name`'s wire value
+    /// ([`RegisteredRuntimeTaskKind::wire_value`]). The wire value is already a validated
+    /// [`ScheduledTaskName`](crate::ScheduledTaskName), checked at compile time by
+    /// [`crate::runtime_task_registry!`], so registration cannot fail and the group never starts
+    /// without one of its scheduled tasks.
     pub fn scheduled<IntervalFn, TaskFn, TaskFut, RecordFut>(
         &mut self,
         name: Name,
@@ -439,11 +444,11 @@ where
             Fn(State, Name, ScheduledTaskClaim, DateTime<Utc>, DateTime<Utc>, Outcome) -> RecordFut,
         RecordFut: Future<Output = ()> + Send + 'static,
     {
+        let key = ScheduledTaskKey::new(self.namespace.clone(), name.wire_value().clone());
         self.tasks
             .push(run_scheduled_periodic_task(ScheduledPeriodicTask {
                 name,
-                namespace: self.namespace,
-                task_name: name.as_str(),
+                key,
                 display_name: name.display_name(),
                 owner_id: self.owner_id.clone(),
                 claim_ttl: self.claim_ttl,
@@ -536,7 +541,7 @@ async fn run_leased_scheduled_runtime_tasks<
             let group_shutdown_token = tasks.shutdown_token();
             let mut group = ScheduledRuntimeTaskGroup {
                 tasks: &mut tasks,
-                namespace,
+                namespace: namespace.clone(),
                 owner_id: owner_id.clone(),
                 lease_fence,
                 claim_ttl,
@@ -602,7 +607,10 @@ pub async fn run_scheduled_periodic_task<
     }
 
     run_scheduled_periodic_iteration(&task)
-        .instrument(tracing::info_span!("bg_task", task.name = task.task_name))
+        .instrument(tracing::info_span!(
+            "bg_task",
+            task.name = task.key.name().as_str()
+        ))
         .await;
 
     loop {
@@ -619,7 +627,10 @@ pub async fn run_scheduled_periodic_task<
         }
 
         run_scheduled_periodic_iteration(&task)
-            .instrument(tracing::info_span!("bg_task", task.name = task.task_name))
+            .instrument(tracing::info_span!(
+                "bg_task",
+                task.name = task.key.name().as_str()
+            ))
             .await;
     }
 }
@@ -671,14 +682,14 @@ pub async fn run_scheduled_claim_renewal_loop<Store>(
                     Ok(true) => {}
                     Ok(false) => {
                         tracing::warn!(
-                            task.name = claim.task_name,
+                            task.name = claim.key.name().as_str(),
                             "scheduled task claim lost; stopping claim renewal"
                         );
                         return;
                     }
                     Err(error) => {
                         tracing::warn!(
-                            task.name = claim.task_name,
+                            task.name = claim.key.name().as_str(),
                             error = %error,
                             "scheduled task claim renewal failed; retrying next tick"
                         );
@@ -725,15 +736,14 @@ async fn run_scheduled_periodic_iteration<
     if let Err(error) = task
         .store
         .ensure_scheduled_task(ScheduledTaskCatalogEntry {
-            namespace: task.namespace,
-            task_name: task.task_name,
+            key: &task.key,
             display_name: task.display_name,
             first_run_at: now,
         })
         .await
     {
         tracing::warn!(
-            task.name = task.task_name,
+            task.name = task.key.name().as_str(),
             error = %error,
             "failed to ensure scheduled task catalog row"
         );
@@ -749,8 +759,7 @@ async fn run_scheduled_periodic_iteration<
     let claim = match task
         .store
         .claim_scheduled_task(ScheduledTaskClaimRequest {
-            namespace: task.namespace,
-            task_name: task.task_name,
+            key: &task.key,
             owner_id: &task.owner_id,
             now,
             claim_ttl: task.claim_ttl,
@@ -761,7 +770,7 @@ async fn run_scheduled_periodic_iteration<
         Ok(None) => return,
         Err(error) => {
             tracing::warn!(
-                task.name = task.task_name,
+                task.name = task.key.name().as_str(),
                 error = %error,
                 "failed to claim scheduled task"
             );
@@ -780,15 +789,15 @@ async fn run_scheduled_periodic_iteration<
             .await
         {
             Ok(true) => tracing::info!(
-                task.name = task.task_name,
+                task.name = task.key.name().as_str(),
                 "scheduled task claimed after its runtime was cancelled; claim released"
             ),
             Ok(false) => tracing::warn!(
-                task.name = task.task_name,
+                task.name = task.key.name().as_str(),
                 "scheduled task claim was not released because ownership changed"
             ),
             Err(error) => tracing::warn!(
-                task.name = task.task_name,
+                task.name = task.key.name().as_str(),
                 error = %error,
                 "failed to release a scheduled task claim; it expires after its TTL"
             ),
@@ -814,7 +823,7 @@ async fn run_scheduled_periodic_iteration<
         Err(panic) => {
             let panic_message = panic_payload_message(&panic);
             tracing::error!(
-                task.name = task.task_name,
+                task.name = task.key.name().as_str(),
                 "scheduled task panicked: {panic_message}"
             );
             (task.hooks.panic_outcome)(panic_message)
@@ -825,7 +834,7 @@ async fn run_scheduled_periodic_iteration<
     renewal_stop.cancel();
     if let Err(error) = renewal_handle.await {
         tracing::warn!(
-            task.name = task.task_name,
+            task.name = task.key.name().as_str(),
             error = %error,
             "scheduled task claim renewal worker stopped unexpectedly"
         );
@@ -844,7 +853,7 @@ async fn run_scheduled_periodic_iteration<
     if let Err(panic) = record_result {
         let panic_message = panic_payload_message(&panic);
         tracing::error!(
-            task.name = task.task_name,
+            task.name = task.key.name().as_str(),
             "scheduled task outcome recorder panicked: {panic_message}"
         );
         return;
@@ -853,7 +862,7 @@ async fn run_scheduled_periodic_iteration<
     let Some(next_run_at) = next_scheduled_run_at(finished_at, (task.interval_fn)(&task.state))
     else {
         tracing::warn!(
-            task.name = task.task_name,
+            task.name = task.key.name().as_str(),
             "scheduled task interval overflowed while computing next run"
         );
         return;
@@ -871,13 +880,13 @@ async fn run_scheduled_periodic_iteration<
         Ok(true) => {}
         Ok(false) => {
             tracing::warn!(
-                task.name = task.task_name,
+                task.name = task.key.name().as_str(),
                 "scheduled task claim was not completed because ownership changed"
             );
         }
         Err(error) => {
             tracing::warn!(
-                task.name = task.task_name,
+                task.name = task.key.name().as_str(),
                 error = %error,
                 "failed to complete scheduled task claim"
             );
@@ -912,7 +921,17 @@ mod tests {
         run_scheduled_claim_renewal_loop, run_scheduled_periodic_task,
         scheduled_claim_renew_interval,
     };
-    use crate::{RecordedTaskHooks, RegisteredRuntimeTaskKind};
+    use crate::{
+        RecordedTaskHooks, RegisteredRuntimeTaskKind, ScheduledTaskKey, ScheduledTaskName,
+    };
+    use aster_forge_utils::reverse_dns::ReverseDns;
+
+    fn test_key() -> ScheduledTaskKey {
+        ScheduledTaskKey::new(
+            ReverseDns::new("com.astercosm.test"),
+            ScheduledTaskName::new("cleanup"),
+        )
+    }
 
     #[derive(Clone)]
     struct MemoryScheduleStore {
@@ -990,8 +1009,9 @@ mod tests {
     }
 
     impl RegisteredRuntimeTaskKind for TestRuntimeTask {
-        fn as_str(self) -> &'static str {
-            "cleanup"
+        fn wire_value(self) -> &'static ScheduledTaskName {
+            static CLEANUP: ScheduledTaskName = ScheduledTaskName::new("cleanup");
+            &CLEANUP
         }
 
         fn display_name(self) -> &'static str {
@@ -1011,8 +1031,7 @@ mod tests {
             &self,
             entry: ScheduledTaskCatalogEntry<'_>,
         ) -> Result<(), Self::Error> {
-            assert_eq!(entry.namespace, "aster_test");
-            assert_eq!(entry.task_name, "cleanup");
+            assert_eq!(entry.key, &test_key());
             if let Some(token) = self
                 .cancel_during_ensure
                 .lock()
@@ -1040,9 +1059,7 @@ mod tests {
                 token.cancel();
             }
             Ok(Some(ScheduledTaskClaim {
-                task_id: "aster_test:cleanup".to_string(),
-                namespace: request.namespace.to_string(),
-                task_name: request.task_name.to_string(),
+                key: request.key.clone(),
                 owner_id: request.owner_id.to_string(),
                 scheduled_at: request.now,
                 claimed_at: request.now,
@@ -1054,7 +1071,7 @@ mod tests {
             &self,
             renewal: super::ScheduledTaskClaimRenewal<'_>,
         ) -> Result<bool, Self::Error> {
-            assert_eq!(renewal.claim.task_name, "cleanup");
+            assert_eq!(renewal.claim.key.name().as_str(), "cleanup");
             assert!(!renewal.claim_ttl.is_zero());
             self.renewals.fetch_add(1, Ordering::SeqCst);
             let scripted = self
@@ -1081,7 +1098,7 @@ mod tests {
             &self,
             completion: ScheduledTaskCompletion,
         ) -> Result<bool, Self::Error> {
-            assert_eq!(completion.claim.task_name, "cleanup");
+            assert_eq!(completion.claim.key.name().as_str(), "cleanup");
             assert!(completion.next_run_at >= completion.finished_at);
             self.completions.fetch_add(1, Ordering::SeqCst);
             Ok(true)
@@ -1114,8 +1131,7 @@ mod tests {
 
         run_scheduled_periodic_task(ScheduledPeriodicTask {
             name: "cleanup",
-            namespace: "aster_test",
-            task_name: "cleanup",
+            key: test_key(),
             display_name: "Cleanup",
             owner_id: "runtime-a".to_string(),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -1164,8 +1180,7 @@ mod tests {
 
         run_scheduled_periodic_task(ScheduledPeriodicTask {
             name: "cleanup",
-            namespace: "aster_test",
-            task_name: "cleanup",
+            key: test_key(),
             display_name: "Cleanup",
             owner_id: "runtime-a".to_string(),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -1223,8 +1238,7 @@ mod tests {
 
         run_scheduled_periodic_task(ScheduledPeriodicTask {
             name: "cleanup",
-            namespace: "aster_test",
-            task_name: "cleanup",
+            key: test_key(),
             display_name: "Cleanup",
             owner_id: "runtime-a".to_string(),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -1251,7 +1265,7 @@ mod tests {
                     let recorded = recorded_for_hook.clone();
                     let shutdown = shutdown_for_hook.clone();
                     async move {
-                        assert_eq!(claim.task_name, "cleanup");
+                        assert_eq!(claim.key.name().as_str(), "cleanup");
                         assert_eq!(outcome, "ok");
                         recorded.fetch_add(1, Ordering::SeqCst);
                         shutdown.cancel();
@@ -1277,8 +1291,7 @@ mod tests {
 
         run_scheduled_periodic_task(ScheduledPeriodicTask {
             name: "cleanup",
-            namespace: "aster_test",
-            task_name: "cleanup",
+            key: test_key(),
             display_name: "Cleanup",
             owner_id: "runtime-a".to_string(),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -1330,8 +1343,7 @@ mod tests {
 
         run_scheduled_periodic_task(ScheduledPeriodicTask {
             name: "cleanup",
-            namespace: "aster_test",
-            task_name: "cleanup",
+            key: test_key(),
             display_name: "Cleanup",
             owner_id: "runtime-a".to_string(),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -1372,8 +1384,8 @@ mod tests {
         let shutdown = CancellationToken::new();
         let status = crate::TaskRuntimeStatus::default();
         let config = LeasedScheduledRuntimeConfig::new(
-            "aster_test",
-            "aster_test.background",
+            ReverseDns::new("com.astercosm.test"),
+            ReverseDns::new("com.astercosm.test.background"),
             lease_store,
             schedule_store,
             (),
@@ -1385,7 +1397,7 @@ mod tests {
                     let recorded_runs = recorded_runs.clone();
                     let shutdown = shutdown.clone();
                     async move {
-                        assert_eq!(claim.task_name, "cleanup");
+                        assert_eq!(claim.key.name().as_str(), "cleanup");
                         assert_eq!(outcome, "ok");
                         recorded_runs.fetch_add(1, Ordering::SeqCst);
                         shutdown.cancel();
@@ -1443,7 +1455,7 @@ mod tests {
         assert_eq!(released.load(Ordering::SeqCst), 1);
         let fences = fences.lock().expect("fences should lock");
         assert_eq!(fences.len(), 1);
-        assert_eq!(fences[0].lease_id, "aster_test.background");
+        assert_eq!(fences[0].lease_id, "com.astercosm.test.background");
         assert_eq!(fences[0].generation, 1);
         assert!(fences[0].owner_id.starts_with("runtime-"));
         assert_eq!(worker_runs.load(Ordering::SeqCst), 1);
@@ -1464,9 +1476,7 @@ mod tests {
     fn test_claim() -> ScheduledTaskClaim {
         let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
         ScheduledTaskClaim {
-            task_id: "aster_test:cleanup".to_string(),
-            namespace: "aster_test".to_string(),
-            task_name: "cleanup".to_string(),
+            key: test_key(),
             owner_id: "runtime-a".to_string(),
             scheduled_at: now,
             claimed_at: now,
@@ -1578,8 +1588,7 @@ mod tests {
 
         run_scheduled_periodic_task(ScheduledPeriodicTask {
             name: "cleanup",
-            namespace: "aster_test",
-            task_name: "cleanup",
+            key: test_key(),
             display_name: "Cleanup",
             owner_id: "runtime-a".to_string(),
             // 30ms TTL derives a 10ms renewal interval, so a body that waits for

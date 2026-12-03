@@ -11,9 +11,9 @@ table def "created_at" "timestamp_with_timezone_text" NOT NULL
 table def "display_name" "varchar" ( 191 ) NOT NULL
 table def "last_claimed_at" "timestamp_with_timezone_text"
 table def "last_finished_at" "timestamp_with_timezone_text"
-table def "namespace" "varchar" ( 64 ) NOT NULL
+table def "namespace" "varchar" ( 128 ) NOT NULL
 table def "next_run_at" "timestamp_with_timezone_text" NOT NULL
 table def "task_id" "varchar" ( 191 ) NOT NULL PRIMARY KEY
-table def "task_name" "varchar" ( 128 ) NOT NULL
+table def "task_name" "varchar" ( 62 ) NOT NULL
 table def "updated_at" "timestamp_with_timezone_text" NOT NULL
 table options 

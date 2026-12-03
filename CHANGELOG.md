@@ -1096,6 +1096,42 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Fixed
 
+- **Scheduled tasks are identified by a validated `ScheduledTaskKey` with an unambiguous id
+  (breaking, #223)** — the persisted id was `format!("{namespace}:{task_name}")` over two
+  unchecked strings, so `("a:b", "c")` and `("a", "b:c")` shared one row, and an over-long
+  namespace or name (64 + 1 + 128 bytes allowed a 193-byte id for a 191-byte column) failed as a
+  store error on every claim instead of at startup. Now `aster_forge_tasks::ScheduledTaskKey {
+  namespace: ReverseDns, name: ScheduledTaskName }` names a task: `ScheduledTaskName` is one
+  reverse-DNS segment of at most 62 bytes (`SCHEDULED_TASK_NAME_MAX_LEN`), neither part can
+  contain `:`, and 128 + 1 + 62 = 191 (`SCHEDULED_TASK_ID_MAX_LEN`), so every key's `id()` is
+  unambiguous and fits. `ScheduledTaskName::new` and `ScheduledTaskKey::new` are `const fn`s: a
+  malformed literal fails to compile; `ScheduledTaskName::parse` checks runtime values.
+  `ScheduledTaskCatalogEntry`, `ScheduledTaskClaimRequest` and `ScheduledPeriodicTask` take a
+  `key` instead of `namespace`/`task_name`; `ScheduledTaskClaim` carries `key` instead of
+  `task_id`/`namespace`/`task_name`. `LeasedScheduledRuntimeConfig::new` takes the namespace and
+  the runtime lease id as `ReverseDns` (for example `com.astercosm.drive` and
+  `com.astercosm.drive.background-tasks`). A runtime task kind's wire value is now a validated
+  name: `RegisteredRuntimeTaskKind::as_str` is replaced by `wire_value(self) -> &'static
+  ScheduledTaskName`, and `runtime_task_registry!` generates `wire_value(kind)` (replacing
+  `as_str(kind)`; use `wire_value(kind).as_str()` for the string) whose values are built in
+  `static`s, so a wire value that is not a valid name fails to compile.
+  `ScheduledRuntimeTaskGroup::scheduled` builds the key from it and returns `()`: registration
+  cannot fail, so a service can never start without one of its scheduled tasks.
+  `ScheduledTaskField` loses `Namespace`, `TaskName` and `TaskId`. The unreleased entry `com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks` changes in
+  place: `namespace` widens to 128 bytes and `task_name` narrows to 62.
+  `aster_forge_tasks::legacy::import` takes the product's `NamespaceRename`s (`aster_drive` →
+  `com.astercosm.drive`) and returns a `ScheduledTaskImport`: it checks every legacy row first and
+  reports unmapped namespaces, invalid names and rows that would share a key
+  (`ScheduledTaskImportError`) without changing anything, never merging; then it renames the rows
+  and copies them. Migration: declare the namespace and lease id as `ReverseDns` constants, implement
+  `RegisteredRuntimeTaskKind::wire_value` by delegating to the registry module's `wire_value`
+  (call sites of the module's `as_str(kind)` use `wire_value(kind).as_str()`), drop any handling
+  of a `scheduled(...)` result, and pass the namespace renames to `legacy::import`. Tested on
+  SQLite, PostgreSQL and MySQL: limits at and one over, compile-fail literals and registry wire
+  values (mutation-checked), distinct keys
+  as distinct rows, the longest key filling the id column, and every import refusal leaving the
+  legacy rows unchanged.
+
 - **An audit create can no longer report a stored row as failed (#211; `created_at` precision
   changes)** — `AuditLogStore::create` and `create_in` used `ActiveModel::insert`, which on
   backends without `RETURNING` (MySQL, and SQLite unless sea-orm's `sqlite-use-returning-for-3_35`

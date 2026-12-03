@@ -7,18 +7,18 @@ use sea_orm::entity::prelude::*;
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
 #[sea_orm(table_name = "aster_forge_scheduled_tasks")]
 pub(crate) struct Model {
-    /// Stable row identifier built from namespace and task name.
+    /// The task key's id, `<namespace>:<task name>` (`ScheduledTaskKey::id`).
     #[sea_orm(
         primary_key,
         auto_increment = false,
         column_type = "String(StringLen::N(191))"
     )]
     pub(crate) task_id: String,
-    /// Product namespace.
-    #[sea_orm(column_type = "String(StringLen::N(64))")]
-    pub(crate) namespace: String,
-    /// Stable product task name.
+    /// Product namespace, a reverse-DNS identifier (at most `REVERSE_DNS_MAX_LEN` bytes).
     #[sea_orm(column_type = "String(StringLen::N(128))")]
+    pub(crate) namespace: String,
+    /// Task name (at most `SCHEDULED_TASK_NAME_MAX_LEN` bytes).
+    #[sea_orm(column_type = "String(StringLen::N(62))")]
     pub(crate) task_name: String,
     /// Operator-facing display name.
     #[sea_orm(column_type = "String(StringLen::N(191))")]

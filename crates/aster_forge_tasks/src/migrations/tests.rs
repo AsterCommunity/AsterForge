@@ -29,6 +29,30 @@ fn the_entity_uses_the_migration_names() {
     );
 }
 
+/// The key columns are exactly as wide as the key's limits, so every valid key fits and the
+/// schema-equals-entity tests tie the entry's widths to the same numbers.
+#[test]
+fn the_key_columns_are_the_key_limits() {
+    use sea_orm::{ColumnTrait, ColumnType, sea_query::StringLen};
+
+    let width = |column: entity::Column| match column.def().get_column_type() {
+        ColumnType::String(StringLen::N(width)) => usize::try_from(*width).expect("width"),
+        other => panic!("{column:?} is {other:?}"),
+    };
+    assert_eq!(
+        width(entity::Column::TaskId),
+        crate::SCHEDULED_TASK_ID_MAX_LEN
+    );
+    assert_eq!(
+        width(entity::Column::Namespace),
+        aster_forge_utils::reverse_dns::REVERSE_DNS_MAX_LEN
+    );
+    assert_eq!(
+        width(entity::Column::TaskName),
+        crate::SCHEDULED_TASK_NAME_MAX_LEN
+    );
+}
+
 /// The set is the tasks domain's, declares exactly the store's tables, and its entry names are a
 /// persistent contract: changing one breaks every database that recorded it.
 #[test]
@@ -129,8 +153,8 @@ fn legacy_builders_render_exactly_the_shipped_sql() {
         legacy::SCHEDULED_TASK_NAMESPACE_NAME_UNIQUE_INDEX,
         "idx_scheduled_tasks_namespace_name_unique"
     );
-    assert_eq!(legacy::import().target(), names::TABLE);
-    assert_eq!(legacy::import().source(), legacy::SCHEDULED_TASKS_TABLE);
+    assert_eq!(legacy::import(&[]).target(), names::TABLE);
+    assert_eq!(legacy::import(&[]).source(), legacy::SCHEDULED_TASKS_TABLE);
 }
 
 /// The table as the entity describes it, plus the indexes the entry creates.

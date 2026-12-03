@@ -40,7 +40,7 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 - `runtime`：启用 runtime worker、leased background tasks、periodic task 和 scheduled task runner。
 - `runtime-component`：启用 `background_task_component(...)`、`background_task_component_with_definitions(...)` 以及从 `AsterRuntime` shutdown token 生成 worker 的 component factory，并自动启用 `runtime`。
 - `store`：`aster_forge_scheduled_tasks` 表（RFC 0001，这个 crate 拥有）：`ScheduledTaskDbStore`（`ForgeStore`，`ScheduledTaskStore` 的数据库实现）、`ScheduledTaskStoreError` 和 `DOMAIN`，自动启用 `runtime`。只读写表、不跑 migration 的运行时只开这个。
-- `migrations`：表的 Forge migration 集合 `migrations()` 和旧表导入 `legacy`（冻结的 `scheduled_tasks` builder 与 `legacy::import()`），自动启用 `store`。只开 `store` 时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
+- `migrations`：表的 Forge migration 集合 `migrations()` 和旧表导入 `legacy`（冻结的 `scheduled_tasks` builder 与 `legacy::import(renames)`），自动启用 `store`。只开 `store` 时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 - `store` 和 `migrations` 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次。
 
 ## 模块地图
@@ -154,14 +154,17 @@ aster_forge_tasks::runtime_task_registry! {
     }
 }
 
-assert_eq!(registered_runtime_tasks::as_str(SystemRuntimeTaskKind::SystemHealthCheck), "system-health-check");
+assert_eq!(
+    registered_runtime_tasks::wire_value(SystemRuntimeTaskKind::SystemHealthCheck).as_str(),
+    "system-health-check"
+);
 assert_eq!(
     registered_runtime_tasks::from_wire_value("system-health-check"),
     Some(SystemRuntimeTaskKind::SystemHealthCheck)
 );
 ```
 
-宏会生成一致的 lookup 函数，并在测试里检查 wire value、display name、presentation code 和反向解析是否一致。产品仍然自己决定：
+宏会生成一致的 lookup 函数，并在测试里检查 wire value、display name、presentation code 和反向解析是否一致。每个 wire value 都在一个 `static` 里构造成 `ScheduledTaskName`，所以不合法的 wire value（例如含 `:`、大写字母或超过 62 字节）在编译期失败，即使没有代码调用 `wire_value`；任何 kind 都能直接作为 scheduled task 的名字，不需要运行时校验。产品仍然自己决定：
 
 - runtime task enum 有哪些 variant；
 - 哪些任务被实际调度；
@@ -174,8 +177,8 @@ assert_eq!(
 
 ```rust
 impl aster_forge_tasks::RegisteredRuntimeTaskKind for SystemRuntimeTaskKind {
-    fn as_str(self) -> &'static str {
-        registered_runtime_tasks::as_str(self)
+    fn wire_value(self) -> &'static aster_forge_tasks::ScheduledTaskName {
+        registered_runtime_tasks::wire_value(self)
     }
 
     fn display_name(self) -> &'static str {
@@ -492,12 +495,16 @@ let outcome = aster_forge_tasks::ensure_active_task(
 - task outcome record hook；
 - 失去 lease、本地 deadline 到达或进程 shutdown 时的整组 worker 关闭（`lease_safety_margin(...)` 调整 deadline 余量，默认 TTL 的 1/5）。
 
-产品侧只声明常驻 singleton worker 和 scheduled task 列表：
+产品侧只声明常驻 singleton worker 和 scheduled task 列表。namespace（scheduled task catalog 里所有 key 的 namespace）和 runtime lease id 都是 `ReverseDns` 常量，写错在编译期失败：
 
 ```rust
+const NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.yggdrasil");
+const BACKGROUND_TASKS_LEASE: ReverseDns =
+    ReverseDns::new("com.astercosm.yggdrasil.background-tasks");
+
 let config = aster_forge_tasks::LeasedScheduledRuntimeConfig::new(
-    "aster_yggdrasil",
-    "aster_yggdrasil.background_tasks",
+    NAMESPACE,
+    BACKGROUND_TASKS_LEASE,
     lease_store.clone(),
     schedule_store.clone(),
     state,
@@ -527,17 +534,13 @@ config
     .await;
 ```
 
+`scheduled(...)` 用 group 的 namespace 和任务 kind 的 wire 值（`RegisteredRuntimeTaskKind::wire_value()`）组成 `ScheduledTaskKey`。wire 值本身就是 `runtime_task_registry!` 在编译期校验过的 `ScheduledTaskName`，所以注册不会失败、没有返回值：名字不合法的 kind 根本编译不过，服务不可能在缺少某个计划任务的状态下启动。
+
 有破坏性副作用的 scheduled task 从 group 取出本次获得的 fence，在提交副作用的事务里检查。把注册写进**同一个** `run` 闭包（`run` 会消耗 config 并等待 supervisor 退出，同一个任务组不要启动两次）；下面是上例闭包的扩展写法：
 
 ```rust
 config
     .run(shutdown_token, |runtime| {
-        runtime.scheduled(
-            SystemRuntimeTaskKind::MailOutboxDispatch,
-            mail_outbox_dispatch_interval,
-            None,
-            run_mail_outbox_dispatch,
-        );
         let fence = runtime.lease_fence();
         runtime.scheduled(
             SystemRuntimeTaskKind::BlobCleanup,
@@ -573,13 +576,22 @@ claim 生命周期有四个条件更新，分两类谓词：
 
 这些 trait 方法就是这张表对产品的全部 facade。
 
+每个任务由 `ScheduledTaskKey { namespace: ReverseDns, name: ScheduledTaskName }` 标识。`ScheduledTaskName` 是一段反向域名的规则（小写字母开头，只含 `[a-z0-9_-]`，不以 `-` 结尾），最长 `SCHEDULED_TASK_NAME_MAX_LEN`（62）字节；两部分都不可能含 `:`，所以持久化的 id `<namespace>:<name>`（`ScheduledTaskKey::id()`）没有歧义：`("a:b", "c")` 和 `("a", "b:c")` 这样会撞在同一行的两个 key 根本构造不出来。长度按列宽定：namespace 最长 128（`REVERSE_DNS_MAX_LEN`）+ 1 + 62 = 191（`SCHEDULED_TASK_ID_MAX_LEN`，id 列宽）。常量 key 写错在编译期失败：
+
+```rust
+const CLEANUP: ScheduledTaskKey = ScheduledTaskKey::new(
+    ReverseDns::new("com.astercosm.drive"),
+    ScheduledTaskName::new("trash-cleanup"),
+);
+```
+
 表结构：
 
 ```text
 aster_forge_scheduled_tasks
-  task_id           primary key, usually namespace:task_name
-  namespace         product namespace
-  task_name         stable task wire name
+  task_id           primary key, ScheduledTaskKey::id() = namespace:task_name (191)
+  namespace         reverse-DNS product namespace (128)
+  task_name         task name, one reverse-DNS segment (62)
   display_name      operator-facing display name
   next_run_at       next due time
   claim_owner_id    current runtime owner
@@ -590,7 +602,16 @@ aster_forge_scheduled_tasks
   updated_at
 ```
 
-建表和索引由这个 crate 的 migration 集合交付：产品 extend `aster_forge_tasks::migrations()`，条目 `com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks` 建出最终形状和全部索引。之后的列变更只以新的条目交付。采用之前建过旧表 `scheduled_tasks` 的产品：旧 migration 改用 `aster_forge_tasks::legacy` 的冻结 builder，再追加一条产品 migration 调 `aster_forge_tasks::legacy::import().run(manager)`（保留每个任务的 `next_run_at`）。
+建表和索引由这个 crate 的 migration 集合交付：产品 extend `aster_forge_tasks::migrations()`，条目 `com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks` 建出最终形状和全部索引。之后的列变更只以新的条目交付。采用之前建过旧表 `scheduled_tasks` 的产品：旧 migration 改用 `aster_forge_tasks::legacy` 的冻结 builder，再追加一条产品 migration 调 `aster_forge_tasks::legacy::import(RENAMES).run(manager)`，保留每个任务的 `next_run_at`。旧表里的 namespace（`aster_drive`）不是反向域名，产品用 `NamespaceRename` 给出映射：
+
+```rust
+const RENAMES: &[NamespaceRename] = &[NamespaceRename::new(
+    "aster_drive",
+    ReverseDns::new("com.astercosm.drive"),
+)];
+```
+
+导入先读出全部旧行并逐一检查，任何一项不通过都不改动任何东西，并把问题全部报出来：没有映射的 namespace（`UnmappedNamespaces`）、不合法的旧任务名（`InvalidTaskName`）、重命名后落到同一个 key 的多行（`Collisions`，只报告，绝不合并）、有歧义的映射（同一个旧 namespace 出现两次，或旧 namespace 又是某个映射的目标）和放不进旧表 64 字节 namespace 列的目标（`RenameTooLong`）。检查通过后在一个事务里把旧表里每行的 `namespace` 和 `task_id` 改成新 key，再由 `LegacyImport` 复制进 Forge 表并删掉旧表。中途中断后重跑：已经改名的行（namespace 已是映射目标）照常认作已改名，只做剩下的改名和复制。
 
 启动接入：
 
@@ -608,7 +629,7 @@ let schedule_store = aster_forge_tasks::ScheduledTaskDbStore::connect(&ready)?;
 
 不跑 migration 的运行时用 `SchemaPreflight::new(&db).require::<ScheduledTaskDbStore>().run().await?`。store 在启动时建一次，clone 进 `LeasedScheduledRuntimeConfig`；没有别的构造函数，entity 不公开。
 
-错误是 `ScheduledTaskStoreError`：`InvalidEntry { field, problem }`（空值、超长、零 TTL、completion 没有推进计划时间；请求没有触达数据库，原样重试结果相同）、`ClaimExpiryOverflow`、`Database(DbError)`。
+错误是 `ScheduledTaskStoreError`：`InvalidEntry { field, problem }`（只剩类型表达不了的值：display name 或 owner id 为空、超长，零 TTL，completion 没有推进计划时间；key 由类型保证合法。请求没有触达数据库，原样重试结果相同）、`ClaimExpiryOverflow`、`Database(DbError)`。
 
 claim 语义：
 

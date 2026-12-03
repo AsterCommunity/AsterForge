@@ -15,8 +15,14 @@ use super::{
 };
 use crate::{
     ScheduledTaskCatalogEntry, ScheduledTaskClaimRenewal, ScheduledTaskClaimRequest,
-    ScheduledTaskCompletion, ScheduledTaskStore,
+    ScheduledTaskCompletion, ScheduledTaskKey, ScheduledTaskName, ScheduledTaskStore,
 };
+use aster_forge_utils::reverse_dns::ReverseDns;
+
+static KEY: ScheduledTaskKey = ScheduledTaskKey::new(
+    ReverseDns::new("com.astercosm.yggdrasil"),
+    ScheduledTaskName::new("audit-cleanup"),
+);
 
 /// A product without migrations of its own.
 struct NoProduct;
@@ -51,8 +57,7 @@ async fn store_on(db: &DatabaseConnection) -> ScheduledTaskDbStore {
 
 fn entry(first_run_at: chrono::DateTime<Utc>) -> ScheduledTaskCatalogEntry<'static> {
     ScheduledTaskCatalogEntry {
-        namespace: "aster_yggdrasil",
-        task_name: "audit-cleanup",
+        key: &KEY,
         display_name: "Audit cleanup",
         first_run_at,
     }
@@ -68,76 +73,55 @@ async fn the_migrated_table_takes_the_first_entry() {
         .await
         .expect("scheduled task should insert into the migrated table");
 
-    assert_eq!(inserted.task_id, "aster_yggdrasil:audit-cleanup");
+    assert_eq!(inserted.task_id, "com.astercosm.yggdrasil:audit-cleanup");
 }
 
+/// The key is valid by construction; the display name is the one catalog value the store checks.
 #[tokio::test]
-async fn ensure_task_rejects_invalid_catalog_values() {
+async fn ensure_task_rejects_invalid_display_names() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
 
     let empty = store
         .ensure_task(ScheduledTaskCatalogEntry {
-            namespace: " ",
+            display_name: " ",
             ..entry(now)
         })
         .await
-        .expect_err("empty namespace should be rejected");
+        .expect_err("an empty display name is rejected");
     assert!(matches!(
         empty,
         ScheduledTaskStoreError::InvalidEntry {
-            field: ScheduledTaskField::Namespace,
+            field: ScheduledTaskField::DisplayName,
             problem: ScheduledTaskFieldProblem::Empty,
         }
     ));
     assert_eq!(
         empty.to_string(),
-        "scheduled task namespace must not be empty"
+        "scheduled task display name must not be empty"
     );
 
     let too_long = store
         .ensure_task(ScheduledTaskCatalogEntry {
-            task_name: "x".repeat(129).as_str(),
+            display_name: "x".repeat(192).as_str(),
             ..entry(now)
         })
         .await
-        .expect_err("long task name should be rejected");
+        .expect_err("a 192-byte display name is rejected");
     assert!(matches!(
         too_long,
         ScheduledTaskStoreError::InvalidEntry {
-            field: ScheduledTaskField::TaskName,
-            problem: ScheduledTaskFieldProblem::TooLong { max_bytes: 128 },
-        }
-    ));
-    assert_eq!(
-        too_long.to_string(),
-        "scheduled task name must be at most 128 bytes"
-    );
-
-    // Exactly at the limit is accepted; the combined id limit is checked separately.
-    store
-        .ensure_task(ScheduledTaskCatalogEntry {
-            namespace: "n",
-            task_name: "x".repeat(128).as_str(),
-            ..entry(now)
-        })
-        .await
-        .expect("a 128-byte task name fits");
-    let id_too_long = store
-        .ensure_task(ScheduledTaskCatalogEntry {
-            namespace: "x".repeat(63).as_str(),
-            task_name: "x".repeat(128).as_str(),
-            ..entry(now)
-        })
-        .await
-        .expect_err("a 192-byte task id is refused");
-    assert!(matches!(
-        id_too_long,
-        ScheduledTaskStoreError::InvalidEntry {
-            field: ScheduledTaskField::TaskId,
+            field: ScheduledTaskField::DisplayName,
             problem: ScheduledTaskFieldProblem::TooLong { max_bytes: 191 },
         }
     ));
+    store
+        .ensure_task(ScheduledTaskCatalogEntry {
+            display_name: "x".repeat(191).as_str(),
+            ..entry(now)
+        })
+        .await
+        .expect("a 191-byte display name fits");
 }
 
 #[tokio::test]
@@ -149,7 +133,7 @@ async fn ensure_task_inserts_and_refreshes_display_name_without_resetting_schedu
         .ensure_task(entry(first_run_at))
         .await
         .expect("scheduled task should insert");
-    assert_eq!(inserted.task_id, "aster_yggdrasil:audit-cleanup");
+    assert_eq!(inserted.task_id, "com.astercosm.yggdrasil:audit-cleanup");
     assert_eq!(inserted.next_run_at, first_run_at);
 
     let refreshed = store
@@ -175,8 +159,7 @@ async fn claim_due_claims_once_until_completion_or_expiry() {
 
     let claim = store
         .claim_due(ScheduledTaskClaimRequest {
-            namespace: "aster_yggdrasil",
-            task_name: "audit-cleanup",
+            key: &KEY,
             owner_id: "runtime-a",
             now,
             claim_ttl: std::time::Duration::from_secs(30),
@@ -188,8 +171,7 @@ async fn claim_due_claims_once_until_completion_or_expiry() {
 
     let blocked = store
         .claim_due(ScheduledTaskClaimRequest {
-            namespace: "aster_yggdrasil",
-            task_name: "audit-cleanup",
+            key: &KEY,
             owner_id: "runtime-b",
             now: now + ChronoDuration::seconds(1),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -200,8 +182,7 @@ async fn claim_due_claims_once_until_completion_or_expiry() {
 
     let reclaimed = store
         .claim_due(ScheduledTaskClaimRequest {
-            namespace: "aster_yggdrasil",
-            task_name: "audit-cleanup",
+            key: &KEY,
             owner_id: "runtime-b",
             now: now + ChronoDuration::seconds(31),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -223,8 +204,7 @@ async fn claim_due_blocks_duplicate_fresh_claim_from_same_owner() {
 
     let first = store
         .claim_due(ScheduledTaskClaimRequest {
-            namespace: "aster_yggdrasil",
-            task_name: "audit-cleanup",
+            key: &KEY,
             owner_id: "runtime-a",
             now,
             claim_ttl: std::time::Duration::from_secs(30),
@@ -236,8 +216,7 @@ async fn claim_due_blocks_duplicate_fresh_claim_from_same_owner() {
 
     let duplicate = store
         .claim_due(ScheduledTaskClaimRequest {
-            namespace: "aster_yggdrasil",
-            task_name: "audit-cleanup",
+            key: &KEY,
             owner_id: "runtime-a",
             now: now + ChronoDuration::seconds(1),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -258,8 +237,7 @@ async fn claim_due_skips_not_due_and_rejects_zero_ttl() {
 
     let not_due = store
         .claim_due(ScheduledTaskClaimRequest {
-            namespace: "aster_yggdrasil",
-            task_name: "audit-cleanup",
+            key: &KEY,
             owner_id: "runtime-a",
             now,
             claim_ttl: std::time::Duration::from_secs(30),
@@ -270,8 +248,7 @@ async fn claim_due_skips_not_due_and_rejects_zero_ttl() {
 
     let zero_ttl = store
         .claim_due(ScheduledTaskClaimRequest {
-            namespace: "aster_yggdrasil",
-            task_name: "audit-cleanup",
+            key: &KEY,
             owner_id: "runtime-a",
             now,
             claim_ttl: std::time::Duration::ZERO,
@@ -301,8 +278,7 @@ async fn completing_claim_advances_next_run_and_clears_claim() {
         .expect("scheduled task should insert");
     let claim = store
         .claim_due(ScheduledTaskClaimRequest {
-            namespace: "aster_yggdrasil",
-            task_name: "audit-cleanup",
+            key: &KEY,
             owner_id: "runtime-a",
             now,
             claim_ttl: std::time::Duration::from_secs(30),
@@ -325,8 +301,7 @@ async fn completing_claim_advances_next_run_and_clears_claim() {
 
     let second = store
         .claim_due(ScheduledTaskClaimRequest {
-            namespace: "aster_yggdrasil",
-            task_name: "audit-cleanup",
+            key: &KEY,
             owner_id: "runtime-a",
             now: now + ChronoDuration::minutes(30),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -346,8 +321,7 @@ async fn complete_claim_requires_matching_owner_and_claim_timestamp() {
         .expect("scheduled task should insert");
     let claim = store
         .claim_due(ScheduledTaskClaimRequest {
-            namespace: "aster_yggdrasil",
-            task_name: "audit-cleanup",
+            key: &KEY,
             owner_id: "runtime-a",
             now,
             claim_ttl: std::time::Duration::from_secs(30),
@@ -393,8 +367,7 @@ async fn complete_claim_rejects_next_run_that_does_not_advance_schedule() {
         .expect("scheduled task should insert");
     let claim = store
         .claim_due(ScheduledTaskClaimRequest {
-            namespace: "aster_yggdrasil",
-            task_name: "audit-cleanup",
+            key: &KEY,
             owner_id: "runtime-a",
             now,
             claim_ttl: std::time::Duration::from_secs(30),
@@ -435,8 +408,7 @@ async fn renew_claim_extends_expiry_and_blocks_reclaim_while_fresh() {
         .expect("scheduled task should insert");
     let claim = store
         .claim_due(ScheduledTaskClaimRequest {
-            namespace: "aster_yggdrasil",
-            task_name: "audit-cleanup",
+            key: &KEY,
             owner_id: "runtime-a",
             now,
             claim_ttl: std::time::Duration::from_secs(30),
@@ -460,8 +432,7 @@ async fn renew_claim_extends_expiry_and_blocks_reclaim_while_fresh() {
     // Past the original expiry, the renewed claim still blocks other runtimes.
     let blocked = store
         .claim_due(ScheduledTaskClaimRequest {
-            namespace: "aster_yggdrasil",
-            task_name: "audit-cleanup",
+            key: &KEY,
             owner_id: "runtime-b",
             now: now + ChronoDuration::seconds(40),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -473,8 +444,7 @@ async fn renew_claim_extends_expiry_and_blocks_reclaim_while_fresh() {
     // Past the renewed expiry, the firing is reclaimable again.
     let reclaimed = store
         .claim_due(ScheduledTaskClaimRequest {
-            namespace: "aster_yggdrasil",
-            task_name: "audit-cleanup",
+            key: &KEY,
             owner_id: "runtime-b",
             now: now + ChronoDuration::seconds(56),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -494,8 +464,7 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
         .await
         .expect("scheduled task should insert");
     let request = |owner_id, now| ScheduledTaskClaimRequest {
-        namespace: "aster_yggdrasil",
-        task_name: "audit-cleanup",
+        key: &KEY,
         owner_id,
         now,
         claim_ttl: std::time::Duration::from_secs(30),
@@ -523,7 +492,7 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
     );
 
     assert!(store.release_claim(&claim, now).await.expect("release"));
-    let row = Entity::find_by_id(claim.task_id.clone())
+    let row = Entity::find_by_id(claim.key.id())
         .one(&store.db)
         .await
         .expect("row")
@@ -610,8 +579,7 @@ async fn a_firing_claimed_just_before_shutdown_is_picked_up_by_the_next_runner()
             let runs = runs.clone();
             ScheduledPeriodicTask {
                 name: "audit-cleanup",
-                namespace: "aster_yggdrasil",
-                task_name: "audit-cleanup",
+                key: KEY.clone(),
                 display_name: "Audit cleanup",
                 owner_id: owner.to_string(),
                 claim_ttl: std::time::Duration::from_secs(30),
@@ -692,8 +660,7 @@ async fn renew_claim_requires_matching_owner_and_claim_timestamp() {
         .expect("scheduled task should insert");
     let claim = store
         .claim_due(ScheduledTaskClaimRequest {
-            namespace: "aster_yggdrasil",
-            task_name: "audit-cleanup",
+            key: &KEY,
             owner_id: "runtime-a",
             now,
             claim_ttl: std::time::Duration::from_secs(30),
@@ -739,8 +706,7 @@ async fn renew_claim_after_expiry_without_contestation_revives_claim() {
         .expect("scheduled task should insert");
     let claim = store
         .claim_due(ScheduledTaskClaimRequest {
-            namespace: "aster_yggdrasil",
-            task_name: "audit-cleanup",
+            key: &KEY,
             owner_id: "runtime-a",
             now,
             claim_ttl: std::time::Duration::from_secs(30),
@@ -774,8 +740,7 @@ async fn renew_claim_rejects_zero_ttl() {
         .expect("scheduled task should insert");
     let claim = store
         .claim_due(ScheduledTaskClaimRequest {
-            namespace: "aster_yggdrasil",
-            task_name: "audit-cleanup",
+            key: &KEY,
             owner_id: "runtime-a",
             now,
             claim_ttl: std::time::Duration::from_secs(30),

@@ -12,9 +12,9 @@ item `created_at` datetime(6) NOT NULL
 item `display_name` varchar(191) NOT NULL
 item `last_claimed_at` datetime(6) DEFAULT NULL
 item `last_finished_at` datetime(6) DEFAULT NULL
-item `namespace` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
+item `namespace` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
 item `next_run_at` datetime(6) NOT NULL
 item `task_id` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
-item `task_name` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
+item `task_name` varchar(62) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
 item `updated_at` datetime(6) NOT NULL
 options ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
