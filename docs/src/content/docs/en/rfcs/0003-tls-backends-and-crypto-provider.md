@@ -9,6 +9,7 @@ title: "RFC 0003: TLS backends and the rustls crypto provider"
 | Date | 2026-12-03 |
 | Tracking issue | [#248](https://github.com/AsterCommunity/AsterForge/issues/248) |
 | Related | RFC 0001 (#178), RFC 0002 (#195), #166, #163, #215, #218 |
+| Revision | 2026-12-03: rule 5 corrected, because reqwest under `rustls-ring` relies on the process default as well as redis; both now install it through `aster_forge_tls::install_default_provider()` |
 
 ## Summary
 
@@ -41,7 +42,7 @@ There were two root causes. Cargo features flow only from dependent to dependenc
 
 ### The provider problem
 
-A dependency graph has one `rustls` crate, and rustls can derive a process-default crypto provider only when exactly one provider is compiled in. reqwest, sqlx and lettre pass their provider explicitly (`builder_with_provider`). redis-rs 1.8.3 calls `rustls::ClientConfig::builder()` (`connection.rs:1227`), which relies on the process default.
+A dependency graph has one `rustls` crate, and rustls can derive a process-default crypto provider only when exactly one provider is compiled in. sqlx passes its provider explicitly (`builder_with_provider`). redis-rs 1.8.3 calls `rustls::ClientConfig::builder()` (`connection.rs:1227`), which relies on the process default. reqwest 0.13.5's `rustls` feature means aws-lc-rs; ring needs `rustls-no-provider`, and in that mode reqwest reads the process default and panics without one (`src/async_impl/client.rs:2499-2507`). lettre prefers an installed default and otherwise uses the provider it was built with (`src/rustls_crypto.rs`).
 
 In today's default build, lettre's `tokio1-rustls-tls` and sea-orm's `runtime-tokio-rustls` (which maps to sqlx `tls-rustls` → `tls-rustls-ring`) pull in ring, while http defaults to aws-lc-rs. AsterDrive's and AsterYggdrasil's builds contain both. Building a Redis client for a `rediss://` URL therefore panics. No deployment uses `rediss://` yet, so it hasn't surfaced.
 
@@ -79,9 +80,9 @@ No crate other than a driver crate (external_auth, metrics, cache, events, confi
 
 Building with no backend is allowed (#163); the driver crate then connects in plaintext only. A configuration that requires TLS (`https://`, `rediss://`, SMTP TLS modes and so on) fails at construction with the one shared error `TlsNotCompiled` from `aster_forge_tls`, which names the feature to enable. Each crate wraps it in a single variant: `Tls(#[source] TlsNotCompiled)`, with a fixed Display.
 
-### 5. The one place that touches the process default: redis
+### 5. The process default is installed only by `aster_forge_tls`
 
-`aster_forge_tls` sees only Forge's features. The product or a third-party dependency can still enable a second rustls provider directly, which makes the process default ambiguous again. reqwest, sqlx and lettre pass their provider explicitly and aren't affected; only redis-rs relies on the default. So `aster_forge_redis`, when it builds a client (at startup), installs the provider `aster_forge_tls` was built with if `CryptoProvider::get_default()` is empty. Installation is first-wins: if one is already installed it is left alone, and a debug log records which one is in effect. It never installs a provider the product didn't choose. This is the only place in Forge that touches the rustls process default.
+`aster_forge_tls` sees only Forge's features. The product or a third-party dependency can still enable a second rustls provider directly, which makes the process default ambiguous again. Two driver paths rely on the process default: redis-rs, and reqwest under `rustls-ring` (under `rustls-aws-lc-rs` reqwest falls back to aws-lc-rs itself). `aster_forge_tls::install_default_provider()` installs the provider the build chose. It is first-wins: an already installed provider is left alone, it never installs a provider the product didn't choose, and a debug log records which one is in effect. Both paths call it when they build a client (at startup): `aster_forge_http` under `rustls-ring`, and `aster_forge_redis`. It is the only function in Forge that writes the rustls process default.
 
 (`aster_forge_auth::initialize_jwt_crypto_provider` installs jsonwebtoken's own provider registry, which is unrelated to rustls's process default.)
 

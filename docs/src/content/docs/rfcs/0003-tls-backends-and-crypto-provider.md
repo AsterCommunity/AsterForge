@@ -9,6 +9,7 @@ title: "RFC 0003：TLS 后端与 rustls 加密实现"
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#248](https://github.com/AsterCommunity/AsterForge/issues/248) |
 | 相关 | RFC 0001（#178）、RFC 0002（#195）、#166、#163、#215、#218 |
+| 修订 | 2026-12-03：规则 5 更正，依赖进程默认值的不只 redis，还有 `rustls-ring` 下的 reqwest；改为由 `aster_forge_tls::install_default_provider()` 统一安装 |
 
 ## 摘要
 
@@ -41,7 +42,7 @@ Forge 的很多 crate 各自都提供一对 TLS feature（db 的 `rustls`/`nativ
 
 ### 加密实现的问题
 
-依赖图里只有一个 `rustls` crate。只有在恰好编进一个加密实现时，rustls 才能推出进程级的默认加密实现。reqwest、sqlx 和 lettre 构造配置时都显式传入加密实现（`builder_with_provider`），但 redis-rs 1.8.3 用的是 `rustls::ClientConfig::builder()`（`connection.rs:1227`），也就是依赖进程默认值。
+依赖图里只有一个 `rustls` crate。只有在恰好编进一个加密实现时，rustls 才能推出进程级的默认加密实现。sqlx 构造配置时显式传入加密实现（`builder_with_provider`）。redis-rs 1.8.3 用的是 `rustls::ClientConfig::builder()`（`connection.rs:1227`），依赖进程默认值。reqwest 0.13.5 的 `rustls` feature 就是 aws-lc-rs；要用 ring 只能开 `rustls-no-provider`，这时它读取进程默认值，读不到就 panic（`src/async_impl/client.rs:2499-2507`）。lettre 优先使用已安装的默认值，没有时才用自己编进来的那个（`src/rustls_crypto.rs`）。
 
 目前的默认构建中，lettre 的 `tokio1-rustls-tls` 和 sea-orm 的 `runtime-tokio-rustls`（映射到 sqlx 的 `tls-rustls` → `tls-rustls-ring`）会带进 ring，http 默认用 aws-lc-rs。AsterDrive 和 AsterYggdrasil 的构建里两者都有。因此只要把 Redis 地址配置成 `rediss://`，构造 Redis 客户端时就会 panic。现有部署都没有使用 `rediss://`，所以至今没有暴露。
 
@@ -79,9 +80,9 @@ ring 作为兼容选项保留，给不能使用 aws-lc-rs 的其他 Forge 使用
 
 一个后端都不编是允许的（#163），这时驱动 crate 只能进行明文连接。如果配置要求 TLS（`https://`、`rediss://`、SMTP 的 TLS 模式等），构造阶段返回 `aster_forge_tls` 中定义的唯一一个共享错误 `TlsNotCompiled`，错误信息里写明应该开启哪个 feature。每个 crate 只用一个变体包装它：`Tls(#[source] TlsNotCompiled)`，显示文本固定。
 
-### 5. 唯一会碰进程默认值的地方：redis
+### 5. 进程默认值：只由 `aster_forge_tls` 安装
 
-`aster_forge_tls` 只能看到 Forge 自己的 feature。产品本身或者某个第三方依赖仍然可能直接给 rustls 打开另一个加密实现，这时进程默认值又会变得不确定。reqwest、sqlx 和 lettre 都显式传入加密实现，不受影响；只有 redis-rs 依赖进程默认值。因此 `aster_forge_redis` 在构造客户端时（启动阶段），如果 `CryptoProvider::get_default()` 为空，就安装 `aster_forge_tls` 编译时选定的那个加密实现。安装是先到先得的：已经有人安装过就不再改动，同时用 debug 日志记下实际生效的是哪一个。它绝不会安装产品没有选的加密实现。这是 Forge 中唯一会接触 rustls 进程默认值的地方。
+`aster_forge_tls` 只能看到 Forge 自己的 feature。产品本身或者某个第三方依赖仍然可能直接给 rustls 打开另一个加密实现，这时进程默认值又会变得不确定。依赖进程默认值的驱动路径有两条：redis-rs，以及 `rustls-ring` 下的 reqwest（`rustls-aws-lc-rs` 下 reqwest 会自己回退到 aws-lc-rs）。`aster_forge_tls::install_default_provider()` 安装编译时选定的那个加密实现：先到先得，已经有人安装过就不再改动，绝不会安装产品没有选的加密实现，并用 debug 日志记下实际生效的是哪一个。这两条路径在构造客户端时（启动阶段）调用它：`rustls-ring` 下的 `aster_forge_http`，以及 `aster_forge_redis`。Forge 中只有这一个函数会写 rustls 的进程默认值。
 
 （`aster_forge_auth::initialize_jwt_crypto_provider` 安装的是 jsonwebtoken 自己的加密实现注册表，和 rustls 的进程默认值无关。）
 
