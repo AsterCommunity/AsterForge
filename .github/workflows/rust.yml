@@ -45,8 +45,8 @@ jobs:
     name: Detect affected crates
     runs-on: ubuntu-latest
     outputs:
-      generic_matrix: ${{ steps.classify.outputs.generic_matrix }}
-      has_generic: ${{ steps.classify.outputs.has_generic }}
+      test_matrix: ${{ steps.plans.outputs.test_matrix }}
+      has_tests: ${{ steps.plans.outputs.has_tests }}
       has_panic: ${{ steps.classify.outputs.has_panic }}
       has_process: ${{ steps.classify.outputs.has_process }}
       has_auth: ${{ steps.classify.outputs.has_auth }}
@@ -80,6 +80,15 @@ jobs:
           BASE_SHA: ${{ env.PR_BASE || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 scripts/ci/changed-crates.py --base "$BASE_SHA" --head "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+      - name: Build the crate test matrix (RFC 0002)
+        id: plans
+        env:
+          PACKAGES: ${{ steps.classify.outputs.packages }}
+        run: |
+          mapfile -t packages < <(jq -r '.[]' <<< "$PACKAGES")
+          matrix=$(python3 scripts/ci/crate-test-plan.py --list --packages "${packages[@]}")
+          echo "test_matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "has_tests=$([[ $matrix == '[]' ]] && echo false || echo true)" >> "$GITHUB_OUTPUT"
 
   quality:
     name: Format and workspace policies
@@ -105,18 +114,16 @@ jobs:
         run: python3 scripts/ci/check-crate-layers.py
       - name: Database TLS selection policy (RFC 0001)
         run: python3 scripts/ci/check-db-tls-selection.py
+      - name: Crate test plan policy (RFC 0002)
+        run: python3 scripts/ci/crate-test-plan.py --check
 
-  affected-crates:
-    name: ${{ matrix.package }}
+  crate-tests:
+    name: Crate tests
     needs: changes
-    if: needs.changes.outputs.has_generic == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJson(needs.changes.outputs.generic_matrix) }}
-    uses: ./.github/workflows/rust-crate.yml
+    if: needs.changes.outputs.has_tests == 'true'
+    uses: ./.github/workflows/rust-crate-tests.yml
     with:
-      package: ${{ matrix.package }}
+      matrix: ${{ needs.changes.outputs.test_matrix }}
 
   panic-contract:
     name: Panic contract
@@ -168,7 +175,7 @@ jobs:
     needs:
       - changes
       - quality
-      - affected-crates
+      - crate-tests
       - panic-contract
       - process-contract
       - auth-contract

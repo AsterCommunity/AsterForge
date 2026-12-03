@@ -58,7 +58,7 @@ class SelectionTests(unittest.TestCase):
         for path in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml",
                      "scripts/ci/changed-crates.py", "scripts/fixtures/consumer.rs",
                      "scripts/check-lint-attributes.pl",
-                     ".github/workflows/rust-crate.yml"]:
+                     ".github/workflows/rust-crate-tests.yml"]:
             with self.subTest(path=path):
                 self.assertEqual(
                     ci.affected_packages([path], self.metadata),
@@ -89,8 +89,6 @@ class SelectionTests(unittest.TestCase):
             "scripts/test-api-response-sdk.sh": {"aster_forge_api"},
             "scripts/test-auth-features.sh": {"aster_forge_auth"},
             "scripts/test-http-crypto-features.py": {"aster_forge_http", "aster_forge_crypto"},
-            "scripts/test-metrics-features.sh": {"aster_forge_metrics"},
-            "scripts/test-middleware-features.sh": {"aster_forge_middleware"},
         }
         for path, expected in scenarios.items():
             with self.subTest(path=path):
@@ -126,7 +124,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_panic_does_not_select_unrelated_suites(self):
         outputs = ci.make_outputs({"aster_forge_panic"}, [], self.metadata)
-        for suite in ["cloud_files", "process", "auth", "http_crypto", "generic", "xml"]:
+        for suite in ["cloud_files", "process", "auth", "http_crypto", "xml"]:
             self.assertEqual(outputs[f"has_{suite}"], "false")
         self.assertEqual(outputs["has_panic"], "true")
         self.assertEqual(outputs["has_template"], "true")
@@ -142,13 +140,33 @@ class SelectionTests(unittest.TestCase):
         outputs = ci.make_outputs(names | {"aster_forge_panic"}, [], self.metadata)
         self.assertEqual(outputs["has_panic"], "true")
 
-    def test_dedicated_crates_are_not_duplicated_in_generic_matrix(self):
+    def test_every_affected_crate_is_listed_for_the_test_matrix(self):
         outputs = ci.make_outputs(
             {"aster_forge_cloud_files_linux", "aster_forge_utils"}, [], self.metadata
         )
         self.assertEqual(outputs["has_cloud_files"], "true")
-        self.assertEqual(json.loads(outputs["generic_matrix"]), [{"package": "aster_forge_utils"}])
+        self.assertEqual(
+            json.loads(outputs["packages"]), ["aster_forge_cloud_files_linux", "aster_forge_utils"]
+        )
         self.assertEqual(json.loads(outputs["cloud_packages"]), ["aster_forge_cloud_files_linux"])
+        self.assertEqual(json.loads(ci.make_outputs(set(), [], self.metadata)["packages"]), [])
+
+    def test_plan_scripts_select_their_owning_crates(self):
+        self.packages[0]["metadata"] = {
+            "aster-forge": {"test": [{"name": "isolation", "script": "scripts/test-shared.sh"}]}
+        }
+        self.packages[3]["metadata"] = {
+            "aster-forge": {"test": [{"name": "isolation", "script": "scripts/test-shared.sh"}, {"name": "x"}]}
+        }
+        self.assertEqual(
+            ci.affected_packages(["scripts/test-shared.sh"], self.metadata),
+            {"foundation", "consumer", "indirect", "unrelated"},
+        )
+        self.packages[3]["metadata"] = None
+        self.assertEqual(
+            ci.affected_packages(["scripts/test-shared.sh"], self.metadata),
+            {"foundation", "consumer", "indirect"},
+        )
 
     def test_template_only_does_not_select_rust_crates(self):
         outputs = ci.make_outputs(set(), ["templates/aster-service-actix/build.rs"], self.metadata)

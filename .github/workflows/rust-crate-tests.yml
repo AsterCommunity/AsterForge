@@ -1,0 +1,150 @@
+name: Rust Crate Tests
+
+# Runs the crate test plans (RFC 0002). `python3 scripts/ci/crate-test-plan.py --list` groups each
+# crate's [[package.metadata.aster-forge.test]] sets, plus the implicit `generic` set, into one job
+# per package x OS x toolchain. The job runs its sets in order, one step each, in one target/.
+# Every set step runs even when an earlier set failed, and any failed set fails the job. A job has
+# at most MAX_SETS_PER_JOB (crate-test-plan.py) sets: keep the steps below in step with it.
+on:
+  workflow_call:
+    inputs:
+      matrix:
+        description: JSON matrix entries from crate-test-plan.py --list
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  crate:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(inputs.matrix) }}
+    env:
+      PACKAGE: ${{ matrix.package }}
+      # Plain `cargo` (metadata, scripts) uses the job's toolchain, not rust-toolchain.toml.
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+      PYTHON: ${{ matrix.os == 'windows' && 'python' || 'python3' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: ${{ matrix.components }}
+      - name: Install the MSRV toolchain for the generic check
+        if: matrix.msrv != ''
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.msrv }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: crate-${{ matrix.package }}-${{ matrix.toolchain }}
+      - name: Sync manually versioned local dependencies
+        id: setup
+        uses: ./.github/actions/sync-forge-dependencies
+      - name: ${{ matrix.sets[0] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[0] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[0] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[1] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[1] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[1] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[2] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[2] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[2] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[3] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[3] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[3] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[4] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[4] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[4] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[5] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[5] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[5] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[6] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[6] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[6] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[7] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[7] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[7] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[8] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[8] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[8] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[9] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[9] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[9] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[10] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[10] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[10] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[11] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[11] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[11] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[12] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[12] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[12] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[13] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[13] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[13] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[14] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[14] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[14] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[15] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[15] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[15] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'

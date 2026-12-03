@@ -1,6 +1,5 @@
 import importlib.util
 from pathlib import Path
-import re
 import unittest
 
 
@@ -16,27 +15,20 @@ def load(name, file):
 
 
 rustdoc = load("docs_rs_rustdoc", "docs-rs-rustdoc.py")
-selection = load("changed_crates", "changed-crates.py")
+plans = load("crate_test_plan", "crate-test-plan.py")
 
 
 class DocsRsRustdocTests(unittest.TestCase):
     def test_command_construction(self):
         rustdoc.self_test()
 
-    def test_dedicated_packages_have_a_rustdoc_step(self):
-        # Generic crates get the step from rust-crate.yml; crates routed to dedicated
-        # workflows must run it there, or their docs.rs build goes unchecked on PRs.
-        workflows = "\n".join(
-            path.read_text() for path in (ROOT / ".github/workflows").glob("*.yml") if path.name != "rust-full.yml"
-        )
-        covered = {
-            name
-            for line in workflows.splitlines()
-            if "docs-rs-rustdoc.py" in line
-            for name in re.findall(r"\baster_forge_\w+", line)
-        }
-        self.assertTrue(re.search(r'docs-rs-rustdoc\.py .*"\$PACKAGE"', workflows))
-        self.assertEqual(sorted(selection.DEDICATED_PACKAGES - covered), [])
+    def test_every_crate_builds_its_docs_rs_rustdoc_in_the_generic_set(self):
+        # The crate test plans' implicit generic set (RFC 0002) runs on every crate's PR.
+        packages, _ = plans.workspace(str(ROOT / "Cargo.toml"))
+        for package in packages:
+            with self.subTest(package=package["name"]):
+                argv = plans.generic_steps(package)[-1]["argv"]
+                self.assertEqual(argv[1:], [str(HERE / "docs-rs-rustdoc.py"), "--toolchain", "stable", package["name"]])
 
 
 if __name__ == "__main__":

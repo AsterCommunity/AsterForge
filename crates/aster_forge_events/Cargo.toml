@@ -16,6 +16,14 @@ publish = true
 layer = "L1"
 same-layer-deps = []
 
+# CI test sets (RFC 0002). The Redis event bus contract runs against a Redis container.
+[[package.metadata.aster-forge.test]]
+name = "redis"
+features = ["redis"]
+tests = ["redis_event_bus"]
+services = ["redis"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
 # rustls Redis transport; `redis-native-tls` is the alternative backend.
 features = ["redis"]

@@ -7,7 +7,7 @@ import os
 
 SUITES = {
     "quality": "has_rust",
-    "affected-crates": "has_generic",
+    "crate-tests": "has_tests",
     "panic-contract": "has_panic",
     "process-contract": "has_process",
     "auth-contract": "has_auth",

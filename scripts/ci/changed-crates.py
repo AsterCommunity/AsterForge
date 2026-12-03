@@ -19,11 +19,6 @@ CLOUD_PACKAGES = {
     "aster_forge_cloud_files_macos_bridge",
     "aster_forge_cloud_files_windows",
 }
-DEDICATED_PACKAGES = {
-    "aster_forge_auth",
-    "aster_forge_panic",
-    "aster_forge_process",
-} | CLOUD_PACKAGES
 GLOBAL_PATHS = {
     "Cargo.toml",
     "Cargo.lock",
@@ -43,19 +38,19 @@ RUST_WORKFLOWS = {
     "template.yml",
     "rust.yml",
     "rust-auth.yml",
-    "rust-crate.yml",
+    "rust-crate-tests.yml",
     "rust-full.yml",
     "rust-http-crypto.yml",
     "rust-panic.yml",
     "rust-process.yml",
     "rust-xml.yml",
 }
+# Scripts a crate test plan (RFC 0002) names select their owning crates from the metadata;
+# these are the scripts and fixtures no plan names.
 SCRIPT_PACKAGES = {
     "scripts/test-api-response-sdk.sh": {"aster_forge_api"},
     "scripts/test-auth-features.sh": {"aster_forge_auth"},
     "scripts/test-http-crypto-features.py": {"aster_forge_http", "aster_forge_crypto"},
-    "scripts/test-metrics-features.sh": {"aster_forge_metrics"},
-    "scripts/test-middleware-features.sh": {"aster_forge_middleware"},
     "scripts/fixtures/api-response-sdk.ts": {"aster_forge_api"},
     "scripts/fixtures/auth-backend-consumer.rs": {"aster_forge_auth"},
     "scripts/fixtures/crypto-feature-consumer.rs": {"aster_forge_crypto"},
@@ -67,8 +62,19 @@ NON_RUST_SCRIPTS = {
 }
 
 
+def script_packages(metadata: dict) -> dict[str, set[str]]:
+    """Each script path mapped to the crates whose test plans or SCRIPT_PACKAGES name it."""
+    owners = {path: set(names) for path, names in SCRIPT_PACKAGES.items()}
+    for package in metadata["packages"]:
+        for plan in ((package.get("metadata") or {}).get("aster-forge") or {}).get("test", []):
+            if isinstance(plan, dict) and isinstance(plan.get("script"), str):
+                owners.setdefault(plan["script"], set()).add(package["name"])
+    return owners
+
+
 def affected_packages(changed_paths: list[str], metadata: dict) -> set[str]:
     packages = {package["id"]: package for package in metadata["packages"]}
+    owners = script_packages(metadata)
     workspace_ids = set(metadata["workspace_members"])
     package_dirs = {
         package_id: Path(package["manifest_path"]).parent.relative_to(ROOT).as_posix()
@@ -92,7 +98,7 @@ def affected_packages(changed_paths: list[str], metadata: dict) -> set[str]:
         path
         for path in changed_paths
         if path.startswith("scripts/")
-        and path not in SCRIPT_PACKAGES
+        and path not in owners
         and path not in NON_RUST_SCRIPTS
     }
     if unknown_scripts:
@@ -112,13 +118,11 @@ def affected_packages(changed_paths: list[str], metadata: dict) -> set[str]:
         for package_id, package_dir in package_dirs.items()
         if path == package_dir or path.startswith(f"{package_dir}/")
     }
-    script_packages = {
-        name for path in changed_paths for name in SCRIPT_PACKAGES.get(path, set())
-    }
+    script_owners = {name for path in changed_paths for name in owners.get(path, set())}
     directly_changed.update(
         package_id
         for package_id in workspace_ids
-        if packages[package_id]["name"] in script_packages
+        if packages[package_id]["name"] in script_owners
     )
     if not directly_changed:
         return set()
@@ -147,7 +151,6 @@ def affected_packages(changed_paths: list[str], metadata: dict) -> set[str]:
 
 
 def make_outputs(names: set[str], changed_paths: list[str], metadata: dict) -> dict[str, str]:
-    generic = sorted(names - DEDICATED_PACKAGES)
     packages = {
         package["name"]: package for package in metadata["packages"]
     }
@@ -174,7 +177,6 @@ def make_outputs(names: set[str], changed_paths: list[str], metadata: dict) -> d
                 template_dependencies.add(name)
                 pending.append(name)
     suites = {
-        "generic": bool(generic),
         "rust": bool(names),
         "panic": bool(names & {"aster_forge_panic", "aster_forge_utils", "aster_forge_tasks", "aster_forge_test", "aster_forge_audit"}),
         "process": "aster_forge_process" in names,
@@ -187,10 +189,9 @@ def make_outputs(names: set[str], changed_paths: list[str], metadata: dict) -> d
         or "scripts/local-consumer-patch.py" in changed_paths,
     }
     return {
+        # crate-test-plan.py --list --packages turns these into the crate test matrix.
+        "packages": json.dumps(sorted(names)),
         "cloud_packages": json.dumps(sorted(names & CLOUD_PACKAGES)),
-        "generic_matrix": json.dumps(
-            [{"package": name} for name in generic] or [{"package": "__none__"}]
-        ),
         **{f"has_{suite}": str(enabled).lower() for suite, enabled in suites.items()},
     }
 
