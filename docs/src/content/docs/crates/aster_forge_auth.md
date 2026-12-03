@@ -4,7 +4,7 @@ title: "aster_forge_auth"
 
 > API 参考：[docs.rs/aster_forge_auth](https://docs.rs/aster_forge_auth)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-本 crate 拥有产品无关的本地网页会话机制：严格 JWT 签发/验证、Subject/SessionId/RefreshJti/SessionVersion 类型、refresh 状态决策、有界实例协调和事务感知的存储 port。
+本 crate 拥有产品无关的本地网页会话机制：严格 JWT 签发/验证、AccountPublicId/SessionId/RefreshJti/SessionVersion 类型、refresh 状态决策、有界实例协调和事务感知的存储 port。
 
 可选 `login-backoff` feature 另外提供按「提交的标识符 + 客户端来源」计数的登录失败退避；`credentials` 提供所有本地密码路径共用的验证入口（见下文）。
 
@@ -76,7 +76,7 @@ HS256/384/512 的 HMAC key 至少分别为 32/48/64 字节；`JwtAlgorithm::mini
 
 ```rust
 use aster_forge_auth::{AuthTokenType, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
-    Restriction, SessionId, SessionVersion, Subject};
+    AccountPublicId, Restriction, SessionId, SessionVersion};
 
 fn example(signing_key_bytes: &[u8]) -> aster_forge_auth::Result<()> {
     aster_forge_auth::initialize_jwt_crypto_provider()?; // 产品启动入口，只执行一次
@@ -84,10 +84,12 @@ fn example(signing_key_bytes: &[u8]) -> aster_forge_auth::Result<()> {
     let policy = JwtPolicy::new("aster-drive", "aster-drive-web", 900, 604_800)?;
     let signer = JwtSigner::with_system_clock(key.clone(), policy.clone());
     let verifier = JwtVerifier::with_system_clock(key, policy);
-    let pair = signer.issue(Subject::new("42")?, SessionId::new("session-1")?,
+    // 账号的公开 id，从产品自己的列读出；绝不是内部 id。
+    let account = AccountPublicId::generate();
+    let pair = signer.issue(account, SessionId::new("session-1")?,
         SessionVersion::new(1), Restriction::None)?;
     let verified = verifier.verify(&pair.access_token, AuthTokenType::Access)?;
-    assert_eq!(verified.claims().sub.as_str(), "42");
+    assert_eq!(verified.claims().sub, account);
     // 产品先提交会话创建，再发送 pair；鉴权还需要当前账号状态和有效授权。
     Ok(())
 }
@@ -100,6 +102,8 @@ cargo run -p aster_forge_auth --example session_flow
 ```
 
 JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；refresh 还必需非空 JTI，access 不允许携带 JTI。`nbf` 可选。验证要求明确的预期 token 用途，算法、issuer 和 audience 不可由客户端 header 选择；不提供禁用 namespace/session 校验的兼容开关。默认最大 token 16 KiB，在解析 header 前检查。时间和 ID 来源可注入，时间转换/溢出和标识符约束均显式检查。
+
+`sub` 只能是 `AccountPublicId`（#227）：签发只接受它，验证后的 `TokenClaims::sub` 也是它。它的文本形式只有一种，即小写、带连字符的规范 UUID v4（RFC 9562 变体）；`sub` 是整数 id、大写/无连字符/带花括号/URN 形式的 UUID、或别的版本的 UUID 时，token 一律返回 `InvalidToken`。升级前签发的 token（`sub` 是整数 id）因此全部失效，用户重新登录，没有兼容路径。
 
 ## 运行时资源
 
@@ -215,6 +219,8 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.canoni
 
 `AccountId(i64)` 是产品的账号 id（不带 feature）。Forge 没有账号表：Forge 拥有的 auth 表都存产品的 id，不跨 domain 建外键。
 
+`AccountPublicId` 是账号的公开身份，也是唯一的 JWT subject（不带 feature）：随机 UUID v4，存在产品 `users` 表自己的列里（服务端用 `AccountPublicId::generate()` 生成、唯一、不再修改），产品把它解析回自己的 `AccountId`。两者之间没有任何转换，公开 id 也不从内部 id 推导。它是身份而不是凭据，知道它不授予任何权限。从字符串只接受规范形式（`FromStr`），从产品的 UUID 列读出时用 `TryFrom<Uuid>`，两者都只接受 v4，错误是 `AccountPublicIdError::{NotCanonical, NotVersion4}`。账号表之后移入 Forge 时（#230 第 2 阶段），这一列原样导入。
+
 `AuthTxn<'t, Stage, Holder = AccountHeld>`（feature `store`）是 auth 写入全局锁序的见证：
 
 **（open →）account → flow → mfa → cooldown → token → identity**
@@ -288,7 +294,7 @@ CI 在 Rust 1.95.0 的 Linux/macOS/Windows 分别执行两个后端的 tests、d
 
 | 原模块 | Forge 机制 | 产品保留责任 | 行为测试 |
 | --- | --- | --- | --- |
-| Drive JWT encode/decode | `JwtSigner` / `JwtVerifier` / typed claims | key 配置、TTL、整数账号转换、restriction 及实时授权 | namespace/type/时间/旧格式拒绝、登录及受限登录 |
+| Drive JWT encode/decode | `JwtSigner` / `JwtVerifier` / typed claims | key 配置、TTL、`AccountPublicId` 与内部账号 id 的解析、restriction 及实时授权 | namespace/type/时间/旧格式拒绝、登录及受限登录 |
 | Drive 全局 JTI 锁与重复 refresh 流程 | `RefreshCoordinator` / `RefreshTokenService` / `classify_refresh` | 实例初始化、关闭、明确 stale 策略、HTTP 错误与指标 | 真正等待、多实例 CAS、取消、超限、回收、历史 replay |
 | Drive session 轮换 SQL 与 reuse 副作用 | `RefreshSessionStore` 提交契约 | writer 事务、账号状态、条件 SQL、版本递增、purge、安全审计、缓存失效 | CAS/revoke/audit/commit 故障回滚、跨账号/会话 fence、旧缓存回填 |
 | Yggdrasil `services::auth::login_backoff`、Drive `webdav/auth/rate_limit.rs` 的账号失败退避 | `LoginBackoff` / `LoginBackoffKey` / `LoginBackoffPolicy` | 入口与顺序（验证码、令牌桶之后）、什么算失败、来源解析（`client_ip` + 可信代理）、429 渲染、`rate_limit.enabled` 开关、key 命名空间 | 单来源不能锁死其他来源、/64 归组、伪造转发头不改变桶、既有 #96 行为 |
@@ -298,6 +304,6 @@ AsterDrive 的 `services/auth/local/tokens` 保存产品 policy/claims projectio
 
 Drive 账号 generation 使用同事务的原子递增，改密、账号级撤销、MFA 重置、管理员状态修改和 reuse 不再覆盖并发版本。负值或 `i64::MAX` 视为不可继续递增，返回基础设施失败并回滚，不能饱和后仍宣称旧 access 已撤销。持久化的亚秒级 `last_seen_at` 不因秒级 JWT 时间倒退；缺失 UA/IP 保留历史字段，但 replay 决策只使用本次请求证据。
 
-AsterGate 后续使用 UUID subject 和独立 issuer/audience/key，保留自己的实体、即时撤销、system permissions、step-up 和 audit；不能照搬 Drive 的 access 到期窗口。
+AsterGate 后续同样以 `AccountPublicId` 为 subject，使用独立 issuer/audience/key，保留自己的实体、即时撤销、system permissions、step-up 和 audit；不能照搬 Drive 的 access 到期窗口。
 
 `password` 在 alpha.2 feature 拆分中仅启用 `aster_forge_crypto/password`，不再隐式编译 SHA-256/HMAC/secret-envelope；JWT 的 AWS-LC/RustCrypto 后端仍按本页规则独立选择。

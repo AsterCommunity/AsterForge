@@ -1,8 +1,8 @@
 //! Refresh state-machine decisions and a transaction-aware persistence port.
 
 use crate::{
-    AuthError, AuthTokenPair, AuthTokenType, Clock, JwtSigner, JwtVerifier, RefreshCoordinator,
-    RefreshJti, Restriction, SessionId, SessionVersion, Subject,
+    AccountPublicId, AuthError, AuthTokenPair, AuthTokenType, Clock, JwtSigner, JwtVerifier,
+    RefreshCoordinator, RefreshJti, Restriction, SessionId, SessionVersion,
 };
 use async_trait::async_trait;
 use std::{fmt, sync::Arc};
@@ -36,7 +36,7 @@ pub enum RefreshPolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefreshSession {
     /// Account owning this session.
-    pub subject: Subject,
+    pub subject: AccountPublicId,
     /// Stable session identity used to identify replays older than the previous JTI.
     pub session_id: SessionId,
     /// Currently usable refresh identity.
@@ -59,7 +59,7 @@ pub struct RefreshSession {
 #[derive(Debug, Clone)]
 pub struct RefreshRotationRequest {
     /// Verified account subject.
-    pub subject: Subject,
+    pub subject: AccountPublicId,
     /// Verified session identity.
     pub session_id: SessionId,
     /// Verified account generation.
@@ -319,7 +319,7 @@ impl<S: RefreshSessionStore + ?Sized> RefreshTokenService<S> {
         self.verifier.verify(token, AuthTokenType::Refresh)?;
         let now = self.clock.now_unix_seconds()?;
         let candidate = self.signer.issue(
-            claims.sub.clone(),
+            claims.sub,
             claims.sid.clone(),
             claims.session_version,
             claims.restriction,
