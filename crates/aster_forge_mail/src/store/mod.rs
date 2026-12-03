@@ -13,11 +13,10 @@ use std::future::Future;
 
 use aster_forge_db::DbError;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SubsecRound, Utc};
 use sea_orm::{
-    ActiveEnum, ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection,
-    DatabaseTransaction, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
-    sea_query::Expr,
+    ActiveEnum, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
+    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, sea_query::Expr,
 };
 
 use crate::{
@@ -34,6 +33,10 @@ use entity::{ActiveModel, Column, Entity, Model};
 /// (`com.astercosm.forge.mail/<entry>`) and [`MailOutboxStore`]'s `ForgeStore::DOMAIN`.
 pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.mail");
 
+/// The finest timestamp precision every backend stores: microseconds (`MySQL`'s `datetime(6)`,
+/// `PostgreSQL`'s `timestamptz`). `SQLite` would keep nanoseconds, so the store truncates every
+/// timestamp it writes to this, and all three backends hold, and return, the same value.
+const MAIL_OUTBOX_TIMESTAMP_SUBSEC_DIGITS: u16 = 6;
 const MAIL_OUTBOX_TO_ADDRESS_MAX_LEN: usize = 255;
 const MAIL_OUTBOX_TO_NAME_MAX_LEN: usize = 255;
 
@@ -246,10 +249,71 @@ pub struct MailOutboxCreate {
     pub to_name: Option<String>,
     /// Stored template payload JSON.
     pub payload_json: StoredMailPayload,
-    /// Initial next attempt timestamp.
+    /// Initial next attempt timestamp. Stored at microsecond precision, the finest every backend
+    /// keeps; finer digits are truncated, the same way on every backend.
     pub next_attempt_at: DateTime<Utc>,
-    /// Row creation/update timestamp.
+    /// Row creation/update timestamp, stored at microsecond precision like `next_attempt_at`.
     pub now: DateTime<Utc>,
+}
+
+impl MailOutboxCreate {
+    /// The request exactly as every backend stores it: validated, with its timestamps truncated
+    /// to microseconds.
+    fn into_stored(mut self) -> Result<StoredMailOutbox> {
+        validate_create(&self)?;
+        self.next_attempt_at = self
+            .next_attempt_at
+            .trunc_subsecs(MAIL_OUTBOX_TIMESTAMP_SUBSEC_DIGITS);
+        self.now = self.now.trunc_subsecs(MAIL_OUTBOX_TIMESTAMP_SUBSEC_DIGITS);
+        Ok(StoredMailOutbox(self))
+    }
+}
+
+/// A [`MailOutboxCreate`] that passed validation and holds the values the row will hold, so the
+/// entry built from it equals a later read of the row on every backend.
+#[derive(Clone)]
+struct StoredMailOutbox(MailOutboxCreate);
+
+impl StoredMailOutbox {
+    fn into_active_model(self) -> ActiveModel {
+        let Self(request) = self;
+        ActiveModel {
+            id: sea_orm::ActiveValue::NotSet,
+            template_code: Set(request.template_code),
+            to_address: Set(request.to_address),
+            to_name: Set(request.to_name),
+            payload_json: Set(request.payload_json),
+            status: Set(MailOutboxStatus::Pending),
+            attempt_count: Set(0),
+            next_attempt_at: Set(request.next_attempt_at),
+            processing_started_at: Set(None),
+            sent_at: Set(None),
+            last_error: Set(None),
+            created_at: Set(request.now),
+            updated_at: Set(request.now),
+            state_version: Set(0),
+        }
+    }
+
+    /// The pending row this request became under the id the insert reported.
+    fn into_entry(self, id: i64) -> MailOutboxEntry {
+        let Self(request) = self;
+        MailOutboxEntry {
+            id,
+            template_code: request.template_code,
+            to_address: request.to_address,
+            to_name: request.to_name,
+            payload_json: request.payload_json,
+            status: MailOutboxStatus::Pending,
+            attempt_count: 0,
+            next_attempt_at: request.next_attempt_at,
+            processing_started_at: None,
+            sent_at: None,
+            last_error: None,
+            created_at: request.now,
+            updated_at: request.now,
+        }
+    }
 }
 
 /// The mail outbox store over `aster_forge_mail_outbox`.
@@ -306,21 +370,32 @@ impl ForgeStore for MailOutboxStore {
 }
 
 impl MailOutboxStore {
-    /// Enqueues one pending mail outbox row.
+    /// Enqueues one pending mail outbox row and returns it.
+    ///
+    /// The insert is the only statement: the entry is built from the request and the id the
+    /// insert reported (`RETURNING id` where the backend supports it, as `PostgreSQL` does, the
+    /// driver's last insert id on `MySQL`), never read back, so no failure after the write can
+    /// report a queued mail as failed and make a retry queue it, and send it, twice. A retryable
+    /// error (lock timeout, deadlock) comes from the insert itself, which then wrote nothing. A
+    /// lost response to the insert (a dropped connection) leaves the outcome unknown, as for any
+    /// write; it is not classified retryable, and a caller that retries it anyway must check the
+    /// table first. The entry equals what a later read returns, on every backend (timestamps at
+    /// microsecond precision).
     ///
     /// # Errors
     ///
-    /// Returns an error when the request is invalid or the database operation fails.
+    /// Returns an error when the request is invalid or the insert fails.
     pub async fn create(&self, request: MailOutboxCreate) -> Result<MailOutboxEntry> {
         create_row(&self.db, request).await
     }
 
     /// Enqueues one pending mail outbox row in the product's transaction, so the mail is queued
-    /// only when the product's own writes commit.
+    /// only when the product's own writes commit. Like [`Self::create`], one statement and no
+    /// read-back.
     ///
     /// # Errors
     ///
-    /// Returns an error when the request is invalid or the database operation fails.
+    /// Returns an error when the request is invalid or the insert fails.
     pub async fn create_in(
         &self,
         txn: &DatabaseTransaction,
@@ -351,7 +426,9 @@ impl MailOutboxStore {
     /// Every step reads `clock` when it runs, after the step before it finished: the listing,
     /// each claim (a row is due when `next_attempt_at <= now`, and a processing row can be taken
     /// over when `processing_started_at <= now - processing_stale_secs`), and each
-    /// sent/retry/failed mark. Production passes [`SystemMailOutboxClock`].
+    /// sent/retry/failed mark. Production passes [`SystemMailOutboxClock`]. Each reading is
+    /// truncated to microseconds, the precision every backend stores, so the claimed row that
+    /// `deliver` receives equals a fresh read of it.
     ///
     /// Claims and marks are fenced on the row's state version, which every claim and mark moves
     /// on in the same conditional `UPDATE`:
@@ -385,17 +462,24 @@ impl MailOutboxStore {
         OnFailed: FnMut(MailOutboxDispatchContext, i32, String) -> OnFailedFut,
         OnFailedFut: Future<Output = ()>,
     {
+        // Every timestamp the store writes is at microsecond precision, so the claimed row that
+        // delivery receives equals the stored row on every backend.
+        let clock_now = || {
+            clock
+                .now()
+                .trunc_subsecs(MAIL_OUTBOX_TIMESTAMP_SUBSEC_DIGITS)
+        };
         crate::dispatch_mail_outbox(
             config,
             |batch_size, stale_secs| async move {
-                let now = clock.now();
+                let now = clock_now();
                 let stale_before = now - Duration::seconds(stale_secs);
                 self.list_claimable(now, stale_before, batch_size)
                     .await
                     .map_err(E::from)
             },
             |listed| async move {
-                let now = clock.now();
+                let now = clock_now();
                 let stale_before = now - Duration::seconds(config.processing_stale_secs);
                 self.try_claim(listed, now, stale_before)
                     .await
@@ -403,17 +487,17 @@ impl MailOutboxStore {
             },
             |row| deliver(MailOutboxEntry::from(row)),
             |fence, _attempt| async move {
-                self.mark_sent(fence, clock.now()).await.map_err(E::from)
+                self.mark_sent(fence, clock_now()).await.map_err(E::from)
             },
             |fence, attempt_count, retry_delay_secs, error_message| async move {
-                let now = clock.now();
+                let now = clock_now();
                 let retry_at = now + Duration::seconds(retry_delay_secs);
                 self.mark_retry(fence, attempt_count, now, retry_at, &error_message)
                     .await
                     .map_err(E::from)
             },
             |fence, attempt_count, error_message| async move {
-                self.mark_failed(fence, attempt_count, clock.now(), &error_message)
+                self.mark_failed(fence, attempt_count, clock_now(), &error_message)
                     .await
                     .map_err(E::from)
             },
@@ -578,32 +662,25 @@ impl MailOutboxStore {
     }
 }
 
-/// Inserts one pending row on `db`, the store's connection or the product's transaction.
+/// One `INSERT`, and the entry built from what it stored. `ActiveModel::insert` would read the
+/// row back on backends without `RETURNING` (`MySQL`, and `SQLite` unless sea-orm's
+/// `sqlite-use-returning-for-3_35` happens to be unified in): a failure of that read after an
+/// autocommitted insert reported a queued mail as a retryable error, and the retry queued it, and
+/// sent it, twice (#211).
 async fn create_row<C>(db: &C, request: MailOutboxCreate) -> Result<MailOutboxEntry>
 where
     C: ConnectionTrait,
 {
-    validate_create(&request)?;
-    ActiveModel {
-        template_code: Set(request.template_code),
-        to_address: Set(request.to_address),
-        to_name: Set(request.to_name),
-        payload_json: Set(request.payload_json),
-        status: Set(MailOutboxStatus::Pending),
-        attempt_count: Set(0),
-        next_attempt_at: Set(request.next_attempt_at),
-        processing_started_at: Set(None),
-        sent_at: Set(None),
-        last_error: Set(None),
-        created_at: Set(request.now),
-        updated_at: Set(request.now),
-        state_version: Set(0),
-        ..Default::default()
-    }
-    .insert(db)
-    .await
-    .map(MailOutboxEntry::from)
-    .map_err(database)
+    let stored = request.into_stored()?;
+    let id = Entity::insert(stored.clone().into_active_model())
+        .exec(db)
+        .await
+        .map_err(database)?
+        .last_insert_id;
+    // Test hook: the row is written (committed, outside a transaction). Nothing after this point
+    // may touch the database, or its failure would report a queued mail as failed.
+    aster_forge_db::pause_point!("mail_outbox_create.after_insert");
+    Ok(stored.into_entry(id))
 }
 
 fn claimable_condition(now: DateTime<Utc>, stale_before: DateTime<Utc>) -> Condition {

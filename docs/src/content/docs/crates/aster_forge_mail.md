@@ -169,7 +169,8 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready)?;
 
 产品可用的操作：
 
-- `create(request)` / `create_in(&txn, request)`：插入 pending row 并做长度/空值校验；`_in` 变体随产品事务提交或回滚。
+- `create(request)` / `create_in(&txn, request)`：插入 pending row 并做长度/空值校验；`_in` 变体随产品事务提交或回滚。只有一条 `INSERT`，不回读（#211）：返回值由请求和 insert 报告的 id 构造，与之后读到的行在三个后端上完全相同。行写入之后不再有任何可能失败的步骤，不会把已入队的邮件报成失败、让重试再入队一次并重复发送。可重试的错误（锁超时、死锁）只会来自 insert 本身，此时没有写入；insert 自身的响应丢失（连接断开）时结果未知，和任何写操作一样，这类错误不归为可重试，调用方若仍要重试，须先核对表里是否已有这一行。
+- 时间精度：store 写入的每个时间（`next_attempt_at`、`now`，以及 `dispatch_due` 每次读时钟写入的 claim/sent/retry/failed 时间）都先向下截断到微秒，这是三个后端都能保存的最细精度。`create` 的返回值、`deliver` 拿到的 claim 后的行和之后的读取结果都是截断后的值。
 - `count_active()`：统计 pending/retry row。
 - `dispatch_due(clock, config, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
   - `clock: &impl MailOutboxClock` 是这轮 dispatch 的唯一时间来源，生产传 `SystemMailOutboxClock`。
@@ -590,6 +591,7 @@ Forge 测试覆盖：
 - 在 SQLite、PostgreSQL 和 MySQL 上用注入时钟和两轮 dispatch 之间的 `Notify` 交接（不用 sleep）构造确定性交错：被接管的 claim 无法把行标记为 sent/retry/failed，接管者的结果保留；列出之后被别的 dispatcher 重试过的行不会从旧列表 claim，投递次数不超过 `max_attempts`；
 - `MailTemplateCode` 的边界：64 字节通过、65 字节 `TooLong`，空值、开头字符和字符集各自的问题，长度先于字符检查，serde 往返和非法输入；
 - 产品自己的 code（不在原来 8 个之内、恰好 64 字节）在 SQLite、PostgreSQL 和 MySQL 上经过入队、claim、投递原样读回，导入的旧行按原字符串读回，表外写入的非法 code 让列出以 `Database` 错误失败；
+- `create` / `create_in` 的返回值和 `deliver` 拿到的 claim 后的行都等于重新读取的行（SQLite、PostgreSQL、MySQL，含 1970、2000 年前和 `datetime(6)` 范围两端的亚微秒时间）；insert 之后的失败不会让 `create` 报错（暂停点 `mail_outbox_create.after_insert` 加锁超时），表里恰好一行；
 - 模板 registry 的变量组生成；
 - placeholder 渲染、HTML escape 和 text fallback。
 

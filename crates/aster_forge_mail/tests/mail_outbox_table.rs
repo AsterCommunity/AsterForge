@@ -15,6 +15,8 @@
 //!   which would deliver it with a stale attempt count. (Fencing rejects a stale claim's outcome;
 //!   it cannot recall a delivery that claim already started.) Interleavings are driven by the
 //!   injected clock and `Notify` hand-offs between two dispatch passes, never by sleeps.
+//! - **Returned rows** (#211): what a create returns, and the claimed row delivery receives, is
+//!   the stored row, and a failure after the insert cannot report a queued mail as failed.
 //! - **Adoption**: the legacy `mail_outbox` table imported by `legacy::import()`.
 
 mod common;
@@ -22,16 +24,16 @@ mod common;
 use aster_forge_db::schema::{
     ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
 };
-use aster_forge_db::transaction;
+use aster_forge_db::{DatabaseErrorKind, transaction};
 use aster_forge_db_migration::{
     FORGE_MIGRATION_TABLE, ForgeMigrations, ForgeMigrationsAssemblyError, ForgeMigrationsError,
     run_product_migrations,
 };
 use aster_forge_mail::{
     DEFAULT_ERROR_MAX_LEN, DOMAIN, DispatchStats, MailOutboxClock, MailOutboxCreate,
-    MailOutboxDispatchConfig, MailOutboxField, MailOutboxFieldProblem, MailOutboxRetryPolicy,
-    MailOutboxStatus, MailOutboxStore, MailOutboxStoreError, MailTemplateCode, StoredMailPayload,
-    legacy, migrations,
+    MailOutboxDispatchConfig, MailOutboxEntry, MailOutboxField, MailOutboxFieldProblem,
+    MailOutboxRetryPolicy, MailOutboxStatus, MailOutboxStore, MailOutboxStoreError,
+    MailTemplateCode, StoredMailPayload, legacy, migrations,
 };
 use chrono::{DateTime, Duration, Utc};
 use common::{Backend, NoProduct, TestDatabase, at, lock, migrate_mail};
@@ -862,6 +864,252 @@ async fn a_retry_after_the_listing_does_not_lose_an_attempt(backend: Backend) {
     database.cleanup().await;
 }
 
+// --- Returned rows ----------------------------------------------------------------------------
+
+fn utc(text: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(text)
+        .expect("timestamp")
+        .to_utc()
+}
+
+/// The row `id` as a [`MailOutboxEntry`], read with SQL on `db` (a connection the store never
+/// used).
+async fn fresh_entry(db: &DatabaseConnection, id: i64) -> MailOutboxEntry {
+    let row = db
+        .query_one_raw(Statement::from_string(
+            db.get_database_backend(),
+            format!(
+                "SELECT template_code, to_address, to_name, payload_json, status, attempt_count, \
+                 next_attempt_at, processing_started_at, sent_at, last_error, created_at, \
+                 updated_at FROM {TABLE} WHERE id = {id}"
+            ),
+        ))
+        .await
+        .expect("row query")
+        .expect("row");
+    let template_code: String = row.try_get_by_index(0).expect("template_code");
+    let payload_json: String = row.try_get_by_index(3).expect("payload_json");
+    let status: String = row.try_get_by_index(4).expect("status");
+    MailOutboxEntry {
+        id,
+        template_code: MailTemplateCode::parse(&template_code).expect("stored code"),
+        to_address: row.try_get_by_index(1).expect("to_address"),
+        to_name: row.try_get_by_index(2).expect("to_name"),
+        payload_json: StoredMailPayload::from(payload_json),
+        status: match status.as_str() {
+            "pending" => MailOutboxStatus::Pending,
+            "processing" => MailOutboxStatus::Processing,
+            "retry" => MailOutboxStatus::Retry,
+            "sent" => MailOutboxStatus::Sent,
+            "failed" => MailOutboxStatus::Failed,
+            other => panic!("unknown status {other}"),
+        },
+        attempt_count: row.try_get_by_index(5).expect("attempt_count"),
+        next_attempt_at: row.try_get_by_index(6).expect("next_attempt_at"),
+        processing_started_at: row.try_get_by_index(7).expect("processing_started_at"),
+        sent_at: row.try_get_by_index(8).expect("sent_at"),
+        last_error: row.try_get_by_index(9).expect("last_error"),
+        created_at: row.try_get_by_index(10).expect("created_at"),
+        updated_at: row.try_get_by_index(11).expect("updated_at"),
+    }
+}
+
+/// Every entry `create` and `create_in` return equals a fresh read of its row, field by field, on
+/// every backend: the timestamps are truncated to microseconds the same way everywhere,
+/// including before 1970 and 2000 (where `PostgreSQL`'s wire format counts from) and at both
+/// ends of `MySQL`'s `datetime(6)` range. The claimed row `deliver` receives, built from the
+/// listing and a clock reading with sub-microsecond digits, equals a fresh read too.
+async fn returned_rows_equal_a_fresh_read(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
+        .expect("store");
+    let sub_micro = Duration::nanoseconds(999);
+    let cases = [
+        (at(0, 1) + sub_micro, at(0, 1)),
+        (
+            utc("1999-12-31T23:59:59.999999999Z"),
+            utc("1999-12-31T23:59:59.999999Z"),
+        ),
+        (
+            utc("1969-12-31T23:59:59.000000001Z"),
+            utc("1969-12-31T23:59:59Z"),
+        ),
+        (
+            utc("1000-01-01T00:00:00.000000999Z"),
+            utc("1000-01-01T00:00:00Z"),
+        ),
+        (
+            utc("9999-12-31T23:59:59.999999999Z"),
+            utc("9999-12-31T23:59:59.999999Z"),
+        ),
+    ];
+    let mut returned = Vec::new();
+    for (written, stored) in cases {
+        // `now` and `next_attempt_at` differ, so a swap between them shows.
+        let entry = store
+            .create(MailOutboxCreate {
+                next_attempt_at: written,
+                ..request("returned@example.com", at(1, 2) + sub_micro)
+            })
+            .await
+            .expect("create");
+        assert_eq!(
+            entry.next_attempt_at, stored,
+            "{written} truncates to {stored}"
+        );
+        assert_eq!(entry.created_at, at(1, 2));
+        returned.push(entry);
+    }
+    let txn = transaction::begin(&database.db).await.expect("begin");
+    let in_txn = store
+        .create_in(&txn, request("in-txn@example.com", at(5, 7) + sub_micro))
+        .await
+        .expect("create in the transaction");
+    transaction::commit(txn).await.expect("commit");
+    assert_eq!(in_txn.next_attempt_at, at(5, 7));
+    returned.push(in_txn);
+
+    // A fresh read, on a connection the creates never used.
+    let reader = database.second_connection().await;
+    for entry in &returned {
+        assert_eq!(
+            &fresh_entry(&reader, entry.id).await,
+            entry,
+            "the returned entry is the stored row"
+        );
+    }
+
+    // Every row except the one due in 9999 is due at this reading; its claim writes the reading.
+    let reading = at(60, 3) + sub_micro;
+    let compared = std::sync::Mutex::new(Vec::new());
+    let stats = store
+        .dispatch_due(
+            &At(reading),
+            &threshold_config(),
+            |row| {
+                let reader = &reader;
+                let compared = &compared;
+                async move {
+                    let fresh = fresh_entry(reader, row.id).await;
+                    assert_eq!(row.processing_started_at, Some(at(60, 3)));
+                    compared.lock().expect("compared").push((row, fresh));
+                    Ok::<_, TestDispatchError>("Subject".to_owned())
+                }
+            },
+            |_context, _attempt, _subject| async {},
+            |_context, _attempt, _error| async {},
+        )
+        .await
+        .expect("dispatch");
+    assert_eq!(stats.claimed, 5);
+    for (claimed, fresh) in compared.into_inner().expect("compared") {
+        assert_eq!(claimed, fresh, "the claimed row is the stored row");
+    }
+    reader.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A failure after the insert cannot fail `create`, so a retry cannot queue and send the mail
+/// twice (#211). The create is paused right after its insert (`mail_outbox_create.after_insert`)
+/// while another connection locks every reader out of the table: from then on, any statement on
+/// the store's connection fails with a retryable lock timeout, the failure that
+/// `ActiveModel::insert`'s read-back on `MySQL` turned a queued mail into. The create still
+/// returns its entry, exactly one row exists, and a fresh read equals the entry.
+async fn a_failure_after_the_insert_cannot_fail_the_create(backend: Backend) {
+    use aster_forge_db::interleave::Scenario;
+
+    let database = TestDatabase::new(backend).await;
+    migrate_mail(&database.db).await.expect("migrate");
+    // The store gets one connection whose lock waits end quickly, the locker another.
+    let store_db = database.second_connection().await;
+    store_db
+        .execute_unprepared(match backend {
+            Backend::Sqlite => "PRAGMA busy_timeout = 50",
+            #[cfg(feature = "database-container-tests")]
+            Backend::Postgres => "SET lock_timeout = '50ms'",
+            #[cfg(feature = "database-container-tests")]
+            Backend::MySql => "SET SESSION lock_wait_timeout = 1",
+        })
+        .await
+        .expect("short lock waits");
+    let store = MailOutboxStore::connect(
+        &SchemaPreflight::new(&store_db)
+            .require::<MailOutboxStore>()
+            .run()
+            .await
+            .expect("preflight"),
+    )
+    .expect("store");
+    let locker = database.second_connection().await;
+
+    let scenario = Scenario::new();
+    let after_insert = scenario
+        .arm("mail_outbox_create.after_insert")
+        .expect("arm");
+    let writer = store.clone();
+    let create = scenario.spawn("create", async move {
+        writer.create(request("once@example.com", at(30, 0))).await
+    });
+    let paused = after_insert
+        .reached()
+        .await
+        .expect("paused after the insert");
+    let (lock, unlock): (&[&str], &str) = match backend {
+        // In the default rollback journal an exclusive lock keeps every reader out.
+        Backend::Sqlite => (&["BEGIN EXCLUSIVE"], "ROLLBACK"),
+        #[cfg(feature = "database-container-tests")]
+        Backend::Postgres => (
+            &[
+                "BEGIN",
+                "LOCK TABLE aster_forge_mail_outbox IN ACCESS EXCLUSIVE MODE",
+            ],
+            "ROLLBACK",
+        ),
+        #[cfg(feature = "database-container-tests")]
+        Backend::MySql => (
+            &["LOCK TABLES aster_forge_mail_outbox WRITE"],
+            "UNLOCK TABLES",
+        ),
+    };
+    for statement in lock {
+        locker
+            .execute_unprepared(statement)
+            .await
+            .expect("lock readers out");
+    }
+    paused.release();
+    let created = create.join().await.expect("create task");
+
+    // The lock is real: a statement on the store's connection now fails with the retryable
+    // error a read-back would have surfaced.
+    let blocked = store
+        .count_active()
+        .await
+        .expect_err("readers are locked out");
+    let MailOutboxStoreError::Database(blocked) = blocked else {
+        panic!("expected a database error, got {blocked:?}");
+    };
+    assert_eq!(
+        blocked.database_error_kind(),
+        Some(DatabaseErrorKind::LockTimeout)
+    );
+    assert!(blocked.is_retryable());
+    locker.execute_unprepared(unlock).await.expect("unlock");
+
+    let entry = created.unwrap_or_else(|error| {
+        panic!("the queued mail was reported as failed: {error:?}");
+    });
+    assert_eq!(count_rows(&database.db, TABLE).await, 1, "exactly one row");
+    assert_eq!(
+        fresh_entry(&database.db, entry.id).await,
+        entry,
+        "the entry is the stored row"
+    );
+    locker.close().await.expect("close locker");
+    store_db.close().await.expect("close store connection");
+    database.cleanup().await;
+}
+
 /// The columns the fencing tests compare, read with SQL.
 #[derive(Debug, PartialEq, Eq)]
 struct StoredRow {
@@ -1104,6 +1352,8 @@ async fn contract(backend: Backend) {
         a_taken_over_claim_cannot_overwrite_the_takeover(backend, outcome).await;
     }
     a_retry_after_the_listing_does_not_lose_an_attempt(backend).await;
+    returned_rows_equal_a_fresh_read(backend).await;
+    a_failure_after_the_insert_cannot_fail_the_create(backend).await;
     adoption_on_a_fresh_install(backend).await;
     adoption_moves_rows_and_ids(backend).await;
 }
