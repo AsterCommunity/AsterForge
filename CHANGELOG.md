@@ -102,7 +102,10 @@ cutover: stop old instances before the new one migrates. (#139)
     `CacheMetrics::new(recorder)`, or `CacheMetrics::disabled()` as an
     explicit choice.
   - Deployments on Redis older than 5.0 must upgrade, and the cache's Redis
-    user needs permission to run `INFO`. (#189)
+    user needs permission to run `INFO`.
+  - GCRA limits hold on Redis only without eviction (`maxmemory 0` or
+    `maxmemory-policy noeviction`): an evicted bucket starts full again. Put
+    limits that protect security on a Redis that does not evict. (#189)
 
 - **`ReverseDns` identifiers** — `aster_forge_utils::reverse_dns::ReverseDns` is the one
   reverse-DNS identifier type (`com.astercosm.forge.audit`): at least 2 segments, each starting

@@ -207,7 +207,9 @@ pub async fn extremes_and_invalid_input(cache: Arc<dyn CacheBackend>, prefix: &s
     );
 
     let range = format!("{prefix}:range");
-    for micros in [(1_u64 << 52) + 1, u64::MAX / 2] {
+    // 2^60 µs (about 36,500 years) is far out of range yet representable as a `SystemTime` on
+    // every platform (Windows counts 100 ns units in a u64).
+    for micros in [(1_u64 << 52) + 1, 1_u64 << 60] {
         clock.set(micros);
         assert_eq!(
             acquire(&cache, &range, small, &clock).await,

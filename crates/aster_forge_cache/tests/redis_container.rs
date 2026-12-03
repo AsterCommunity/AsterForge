@@ -677,3 +677,52 @@ async fn gcra_permission_errors_are_command_errors_not_corrupt_state() {
             .expect("remove the ACL user");
     }
 }
+
+/// Review regression (round 6): on the oldest supported Redis (5.0) with
+/// `lua-replicate-commands no`, an admitting acquisition still writes its TAT: the script turns
+/// on effects replication before reading `TIME`. This also runs the whole script on 5.0.
+#[tokio::test]
+async fn gcra_runs_on_redis_5_without_script_effects_replication() {
+    use aster_forge_cache::{GcraDecision, GcraFallback};
+    use testcontainers::core::{IntoContainerPort, WaitFor};
+    use testcontainers::runners::AsyncRunner;
+    use testcontainers::{GenericImage, ImageExt};
+
+    let container = GenericImage::new("redis", "5.0-alpine")
+        .with_exposed_port(6379.tcp())
+        .with_wait_for(WaitFor::message_on_stdout("Ready to accept connections"))
+        .with_cmd(["redis-server", "--lua-replicate-commands", "no"])
+        .start()
+        .await
+        .expect("a Redis 5.0 container should start");
+    let port = container
+        .get_host_port_ipv4(6379.tcp())
+        .await
+        .expect("the Redis 5.0 port should be mapped");
+    let cache = RedisCache::new(
+        &format!("redis://127.0.0.1:{port}/0"),
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+    )
+    .await
+    .expect("Redis 5.0 satisfies the version requirement");
+    let limit = gcra_limit(std::time::Duration::from_secs(30), 2);
+    let mut decisions = Vec::new();
+    for _ in 0..3 {
+        decisions.push(
+            cache
+                .gcra_acquire("gcra-redis-5", limit, &wrong_clock(), GcraFallback::Refuse)
+                .await
+                .expect("Redis 5.0 decides")
+                .decision(),
+        );
+    }
+    assert_eq!(decisions[0], GcraDecision::Allowed { remaining: 1 });
+    assert_eq!(decisions[1], GcraDecision::Allowed { remaining: 0 });
+    assert!(
+        matches!(decisions[2], GcraDecision::Limited { retry_after }
+            if retry_after > std::time::Duration::ZERO
+                && retry_after <= std::time::Duration::from_secs(30)),
+        "{decisions:?}"
+    );
+}

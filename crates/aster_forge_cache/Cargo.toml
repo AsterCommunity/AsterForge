@@ -48,6 +48,7 @@ tracing.workspace = true
 aster_forge_test = { workspace = true, features = ["logs", "redis"] }
 criterion.workspace = true
 futures.workspace = true
+testcontainers.workspace = true
 
 [[bench]]
 name = "cache"

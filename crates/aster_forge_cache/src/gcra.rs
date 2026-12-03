@@ -43,6 +43,10 @@ pub(crate) const MAX_GCRA_TAT_MICROS: u64 = (1 << 53) - 1;
 /// backend itself uses the Redis server clock, shared by every instance.
 pub trait GcraClock: Send + Sync {
     /// The current time.
+    ///
+    /// Backends call this while holding their bucket map's lock, so the sample is taken after
+    /// any wait for the lock. It must return promptly and must not call into, or wait on, a GCRA
+    /// acquisition of the same cache: that acquisition would wait for the lock this call holds.
     fn now(&self) -> SystemTime;
 }
 

@@ -76,8 +76,11 @@ fn gcra_redis_key(key: &str) -> Vec<u8> {
 }
 
 /// The time source of [`GCRA_SCRIPT`]: the Redis server clock, read inside the script, so every
-/// instance decides with one clock.
+/// instance decides with one clock. `redis.replicate_commands()` comes first: Redis 5 and 6 with
+/// `lua-replicate-commands no` reject a write after `TIME` unless the script replicates its
+/// effects (the default from Redis 5, and the only mode from Redis 7, where the call is a no-op).
 const GCRA_TIME_FROM_SERVER: &str = r"
+redis.replicate_commands()
 local server_time = redis.call('TIME')
 local now = tonumber(server_time[1]) * 1000000 + tonumber(server_time[2])
 ";
@@ -732,10 +735,10 @@ where
                             "redis cache unavailable for a GCRA acquisition; using this \
                              instance's local bucket"
                         );
+                        let decision = self.local.gcra_decide(key, limit, clock)?;
+                        // Counted only when the local bucket decided (a refusal is a decision).
                         self.metrics.record_gcra(GcraEvent::FallbackUsed);
-                        self.local
-                            .gcra_decide(key, limit, clock)
-                            .map(|decision| GcraOutcome::new(decision, GcraSource::LocalFallback))
+                        Ok(GcraOutcome::new(decision, GcraSource::LocalFallback))
                     }
                     GcraFallback::Refuse => {
                         tracing::warn!(
@@ -2209,6 +2212,38 @@ mod tests {
         );
     }
 
+    /// Review regression (round 6): when the local bucket gives no decision (a clock out of
+    /// range), the outage is counted but the fallback is not.
+    #[tokio::test]
+    async fn gcra_local_fallback_without_a_decision_is_not_counted_as_used() {
+        let (cache, redis, recorder) = cache_with_recorder();
+        redis.set_fail_operations(true);
+        let limit = gcra_limit(Duration::from_secs(1), 2);
+        let clock = manual_clock(crate::gcra::MAX_GCRA_NOW_MICROS + 1);
+        assert_eq!(
+            cache
+                .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Local)
+                .await,
+            Err(crate::GcraError::ClockOutOfRange)
+        );
+        assert_eq!(events(&recorder), [crate::GcraEvent::RedisUnavailable]);
+        clock.set(GCRA_T0);
+        assert!(
+            cache
+                .gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Local)
+                .await
+                .unwrap()
+                .is_allowed()
+        );
+        assert_eq!(
+            events(&recorder),
+            [
+                crate::GcraEvent::RedisUnavailable,
+                crate::GcraEvent::FallbackUsed
+            ]
+        );
+    }
+
     /// Redis unreachable, `Refuse`: `Unavailable`, nothing stored locally, a warning and a
     /// count each time; once Redis is back the bucket was never spent.
     #[tokio::test]
@@ -2473,6 +2508,15 @@ mod tests {
         let client = redis::Client::open(container.url()).unwrap();
         let mut conn = client.get_multiplexed_async_connection().await.unwrap();
         let script = redis::Script::new(&format!("{GCRA_TIME_FROM_ARGV}{}", super::GCRA_BODY));
+        // The same body, plus the stored value read in the same execution: Redis does not expire
+        // keys while a script runs, so a short TTL cannot hide the written TAT.
+        let observed = redis::Script::new(&format!(
+            "{GCRA_TIME_FROM_ARGV}local reply = (function(){}end)()\n\
+             local after = redis.call('GET', KEYS[1]) or ''\n\
+             if not reply then return {{-1, 0, after}} end\n\
+             return {{reply[1], reply[2], after}}",
+            super::GCRA_BODY
+        ));
         let run = format!("lua-diff:{}", std::process::id());
 
         let periods = [1_u64, 7, 1_000, 1_000_000, 86_400_000_000];
@@ -2498,7 +2542,7 @@ mod tests {
                     stored.push(Some(crate::gcra::MAX_GCRA_TAT_MICROS));
                     for stored in stored {
                         check_lua_case(
-                            &script,
+                            &observed,
                             &mut conn,
                             &format!("{run}:{cases}"),
                             limit,
@@ -2519,7 +2563,7 @@ mod tests {
         let first = crate::gcra::step(None, top, widest).unwrap().new_tat;
         for stored in [None, first] {
             check_lua_case(
-                &script,
+                &observed,
                 &mut conn,
                 &format!("{run}:top-{stored:?}"),
                 widest,
@@ -2553,7 +2597,8 @@ mod tests {
     }
 
     /// One case of [`the_lua_arithmetic_matches_gcra_step_exactly`]: plant `stored`, run the
-    /// script at `now`, and compare reply and stored value with `gcra::step`.
+    /// script at `now`, and compare its reply and the value it left (read inside the same
+    /// execution) with `gcra::step`.
     async fn check_lua_case(
         script: &redis::Script,
         conn: &mut redis::aio::MultiplexedConnection,
@@ -2570,7 +2615,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let reply: Option<(i64, i64)> = script
+        let (kind, value, after): (i64, i64, String) = script
             .key(key)
             .arg(limit.period_micros())
             .arg(limit.burst().get())
@@ -2578,7 +2623,8 @@ mod tests {
             .invoke_async(conn)
             .await
             .unwrap();
-        let after: Option<String> = redis::cmd("GET").arg(key).query_async(conn).await.unwrap();
+        let reply = (kind != -1).then_some((kind, value));
+        let after = (!after.is_empty()).then_some(after);
         let context = format!("{limit:?}, now {now}, stored {stored:?}");
         match crate::gcra::step(stored, now, limit) {
             None => {
@@ -2590,17 +2636,7 @@ mod tests {
                 new_tat: Some(new_tat),
             }) => {
                 assert_eq!(reply, Some((1, i64::from(remaining))), "{context}");
-                // `PX` counts in Redis's real time, while this `now` is fixed: a TTL of a few
-                // milliseconds can run out before the `GET`. (With the production server-clock
-                // source the two agree; the container tests pin the expiry exactly.)
-                if new_tat - now >= 100_000 {
-                    assert_eq!(after, Some(new_tat.to_string()), "{context}");
-                } else {
-                    assert!(
-                        after.is_none() || after == Some(new_tat.to_string()),
-                        "{context}: {after:?}"
-                    );
-                }
+                assert_eq!(after, Some(new_tat.to_string()), "{context}");
             }
             Some(crate::gcra::GcraStep {
                 decision: crate::GcraDecision::Limited { retry_after },

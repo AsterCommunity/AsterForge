@@ -379,6 +379,12 @@ pub trait CacheBackend: Send + Sync {
     ///   [`DEFAULT_GCRA_BUCKET_CAPACITY`]) and never evicts a live one (that would hand out a
     ///   fresh budget): a new bucket beyond it is [`GcraRefusal::CapacityExhausted`], logged and
     ///   counted.
+    /// - **Redis deployment.** The limit holds on Redis only while Redis keeps the bucket until
+    ///   it expires: `maxmemory 0`, or `maxmemory-policy noeviction`. Under any eviction policy
+    ///   (`volatile-*` included, since buckets carry a TTL) a bucket evicted under memory
+    ///   pressure starts full again, which admits up to `B` extra attempts, and no fallback
+    ///   applies because Redis answered. Run limits that protect security on a Redis that does
+    ///   not evict, such as a dedicated instance.
     /// - **Outage.** When Redis is unavailable, `fallback` applies (see [`GcraFallback`]); the
     ///   backend logs a warning and reports [`GcraEvent`]s to its [`CacheMetrics`].
     ///

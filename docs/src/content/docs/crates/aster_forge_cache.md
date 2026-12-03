@@ -173,6 +173,7 @@ match cache.gcra_acquire(&key, limit, &SystemGcraClock, GcraFallback::Local).awa
   - 所有数值都保持在 2^53 以下，Redis Lua（double）与 Rust 的计算逐位一致：`GcraLimit::new` 要求周期至少 1 微秒且为整微秒、`burst × period` 不超过 `MAX_GCRA_SPAN`（100 年）；时钟早于 epoch 或晚于约 2112 年时返回 `GcraError::ClockOutOfRange`。
 - **有界的状态**：
   - 桶在重新装满时失效：Redis key 在 `ceil(TAT / 1000)` 毫秒再加 1 毫秒余量时过期，不会早于 TAT，最多晚 2 毫秒；memory 上 `TAT ≤ now` 即视为空桶。
+  - **Redis 部署要求**：Redis 必须把桶保留到过期为止，即 `maxmemory 0` 或 `maxmemory-policy noeviction`。任何淘汰策略（包括 `volatile-*`，桶都带 TTL）下，内存压力会让桶被提前淘汰，下一次获取视为满桶，最多多放行 `B` 次；此时 Redis 正常回答，`GcraFallback` 不会介入。保护安全的限流应放在不淘汰的 Redis 上，比如专用实例。
   - memory 的桶表每个 store 最多保存 `DEFAULT_GCRA_BUCKET_CAPACITY`（262,144）个存活的桶，可用 `with_gcra_capacity` 调整。key 最长 `MAX_GCRA_KEY_BYTES`（512 字节），超过返回 `GcraError::InvalidKey { len, max }`。
   - **权衡**：存活的桶从不淘汰，因为淘汰等于送攻击者一份新配额。代价是大量不同的 key 可以占满桶表。占满时，表会按过期顺序清掉已过期的桶；仍然满就返回 `GcraDecision::Refused { reason: CapacityExhausted }`，并记 warn（不含 key）、经 recorder 计数，调用方能把它与限流区分开。按过期顺序排列的索引让"满且无可清理"的拒绝无需扫描整表。
 - **Redis 不可用时（47 于 2026-12-03 决定）**：每次调用必须显式传 `GcraFallback`，没有默认值，降级行为在调用处可见。
@@ -276,7 +277,7 @@ registry.register_bundle(aster_forge_cache::cache_health_component(
   - 契约（`tests/gcra_contract`，memory 与转发包装器，注入的手动时钟）：恰好放行 `B`、第 `B+1` 次被限流且 `retry_after` 恰为一个周期、恰好在 `T` 时放行而 `T − 1ns` 时不放行、被限流的尝试不消耗配额、`burst = 1`、时钟回拨不提前放行、最大跨度与 `u32::MAX` 突发、key 512/513 字节、时钟超出范围、首次获取与访问器、48 个并发尝试对 `B = 1/5/47` 恰好放行 `B`、字节 API 碰不到桶。
   - 桶表单元测试：恰好在 TAT 过期（TAT−1 仍存活、TAT 已空出）、恰好在容量时放行、容量 + 1 时拒绝（warn 不含 key，并计数）、按过期顺序只清理已过期的桶、表与索引大小一致、时钟在拿到锁之后读取、48 个线程恰好放行 `B`。
   - Redis：
-    - 差分测试：用同一段算术脚本（时间换成固定参数），在真实 Redis 上跑 1800 个边界组合，与 Rust 的 `gcra::step` 逐一对比返回值和存储值。
+    - 差分测试：用同一段算术脚本（时间换成固定参数），在真实 Redis 上跑 1800 个边界组合，与 Rust 的 `gcra::step` 逐一对比返回值和存储值（存储值在同一次脚本执行里读出，短 TTL 不会让它消失）。
     - 真实服务端时钟：突发与限流，且调用方时钟被忽略。
     - 4 个连接的并发恰好放行 `B`。
     - `PEXPIRETIME` 落在 `[ceil(TAT/1000), ceil(TAT/1000) + 2]` 毫秒内、不早于 TAT（周期带亚毫秒余数），被限流的尝试不改变它。
@@ -285,11 +286,13 @@ registry.register_bundle(aster_forge_cache::cache_health_component(
     - 保留 key 上的 WRONGTYPE 是 `CorruptState` 且不降级。
     - `invalidate_prefix("")` 删字节 key、不删桶（用独立的 Redis db，不碰其他测试的 key）。
     - 版本检查在 5.0 两侧（`INFO server` 解析）。
+    - Redis 5.0 且 `lua-replicate-commands no`：会写入的获取仍然成功（脚本先开启 effects replication），整段脚本在最低支持版本上跑通。
     - 测试结束时清理本轮的桶。
   - fake driver：
     - Redis 不可达时 `Local`（本地判定、`LocalFallback`、每次 warn 不含 key、计数）。
     - `Refuse`（`Unavailable`、不写本地桶、计数）。
     - 命令错误在两种策略下都是 `CommandFailed`。
+    - `Local` 下本地桶给不出判定（时钟超出范围）时只记 `RedisUnavailable`，不记 `FallbackUsed`。
     - 故障、恢复（含 Redis 回答与同名字节调用）、再故障时延续本地桶。
     - 本地桶表满时拒绝并以 `LocalFallback` 为来源计数。
     - 超长 key 不访问 Redis。
