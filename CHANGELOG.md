@@ -72,7 +72,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `MailOutboxStoreError`: `InvalidEntry { field: MailOutboxField, problem:
   MailOutboxFieldProblem }` replaces the `DbError::NonRetryable` validation strings, and
   `Database(DbError)` keeps the driver failure (with its retry classification) as its source,
-  the same shape as `AuditLogStoreError`; `dispatch_due` requires `E: From<MailOutboxStoreError>`. The store keeps no `Db` suffix
+  the same shape as `AuditLogStoreError`; `dispatch_due` takes an injected `MailOutboxClock` (production passes `SystemMailOutboxClock`; the listing, each claim and each mark read it when they run, so tests control the due and takeover thresholds now that the claim and mark functions are crate-private) and requires `E: From<MailOutboxStoreError>`. The store keeps no `Db` suffix
   because the crate has no backend-neutral store trait of that name. Neither feature selects a
   database TLS backend. Removed without replacement: `aster_forge_db::mail_outbox` (entity,
   `MailOutboxDbStore`, `create_mail_outbox_row`), the `mail-outbox`, `mail-outbox-core` and
@@ -86,7 +86,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `mail_outbox_migrations()`; connect `MailOutboxStore` from the `ForgeReady`; replace
   `create_mail_outbox_row(db, ..)` with `store.create_in(&txn, ..)` (or `create`); read
   `MailOutboxEntry` fields where the entity `Model` was used; match `MailOutboxStoreError`
-  (and implement `From<MailOutboxStoreError>` for the dispatch error) instead of `DbError`;
+  (and implement `From<MailOutboxStoreError>` for the dispatch error) instead of `DbError`; pass `&SystemMailOutboxClock` as `dispatch_due`'s first argument;
   import the legacy builders and `legacy::import()` from `aster_forge_mail`. (#172)
 
 - **Explicit, reverse-DNS-named Forge migration sets (breaking)** —

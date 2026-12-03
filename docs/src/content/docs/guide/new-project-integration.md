@@ -273,6 +273,7 @@ pub async fn dispatch_due_with(
 ) -> Result<aster_forge_mail::DispatchStats> {
     store
         .dispatch_due(
+            &aster_forge_mail::SystemMailOutboxClock,
             &MAIL_OUTBOX_DISPATCH_CONFIG,
             |row| async move { deliver_one(runtime_config, mail_sender, &row).await },
             |context, attempt_count, subject| async move {
@@ -297,8 +298,12 @@ pub async fn dispatch_due_with(
 闭包。只有没有使用 Forge `aster_forge_mail_outbox` 表的产品，才直接接底层
 `aster_forge_mail::dispatch_mail_outbox(...)`。
 
-产品错误类型需要能从 `aster_forge_db::DbError` 转入，例如实现 `From<DbError>` 或在产品
-error module 里提供等价映射。邮件发送失败仍然保持产品错误语义，不要包装成数据库错误。
+`dispatch_due` 要求产品错误类型实现 `From<aster_forge_mail::MailOutboxStoreError>`：outbox 的
+数据库失败以这个类型交回（上例的 `Result` 依赖它）。产品其余的数据库操作仍需要 `From<DbError>`
+或 error module 里的等价映射。邮件发送失败仍然保持产品错误语义，不要包装成数据库错误。
+
+第一个参数是时钟（`MailOutboxClock`），生产传 `SystemMailOutboxClock`；测试可以传固定时钟，
+精确控制“到期”和“可接管”的时刻。
 
 ## Task 接入
 

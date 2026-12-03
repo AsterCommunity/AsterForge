@@ -326,7 +326,13 @@ async fn mail_outbox_store_marks_retry_and_failed_only_from_processing() {
         .expect("mail outbox row should insert");
     assert!(
         !store
-            .mark_retry(row.id, 1, now + ChronoDuration::seconds(5), "smtp down")
+            .mark_retry(
+                row.id,
+                1,
+                now,
+                now + ChronoDuration::seconds(5),
+                "smtp down"
+            )
             .await
             .expect("retry without processing should query")
     );
@@ -338,7 +344,13 @@ async fn mail_outbox_store_marks_retry_and_failed_only_from_processing() {
     );
     assert!(
         store
-            .mark_retry(row.id, 1, now + ChronoDuration::seconds(5), "smtp down")
+            .mark_retry(
+                row.id,
+                1,
+                now,
+                now + ChronoDuration::seconds(5),
+                "smtp down"
+            )
             .await
             .expect("retry should query")
     );
@@ -398,6 +410,7 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
 
     let stats = store
         .dispatch_due(
+            &crate::SystemMailOutboxClock,
             &config,
             move |row| {
                 let delivered_payload_len = delivered_payload_len_for_deliver.clone();
@@ -462,6 +475,7 @@ async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
 
     let stats = store
         .dispatch_due(
+            &crate::SystemMailOutboxClock,
             &config,
             |_row| async {
                 Err::<String, DispatchError>(DbError::non_retryable("smtp down").into())

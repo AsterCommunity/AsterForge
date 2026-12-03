@@ -8,6 +8,8 @@
 //!   refused as unknown.
 //! - **Facade**: a round trip at the field limits, invalid requests, `create_in` following the
 //!   product transaction, and a dispatch pass end to end.
+//! - **Injected clock**: a row is due exactly at `next_attempt_at` and a processing row can be
+//!   taken over exactly `processing_stale_secs` after its claim, each a tick either side.
 //! - **Adoption**: the legacy `mail_outbox` table imported by `legacy::import()`.
 
 mod common;
@@ -21,9 +23,9 @@ use aster_forge_db_migration::{
     run_product_migrations,
 };
 use aster_forge_mail::{
-    DEFAULT_ERROR_MAX_LEN, DOMAIN, MailOutboxCreate, MailOutboxDispatchConfig, MailOutboxField,
-    MailOutboxFieldProblem, MailOutboxRetryPolicy, MailOutboxStatus, MailOutboxStore,
-    MailOutboxStoreError, MailTemplateCode, StoredMailPayload, legacy, migrations,
+    DEFAULT_ERROR_MAX_LEN, DOMAIN, MailOutboxClock, MailOutboxCreate, MailOutboxDispatchConfig,
+    MailOutboxField, MailOutboxFieldProblem, MailOutboxRetryPolicy, MailOutboxStatus,
+    MailOutboxStore, MailOutboxStoreError, MailTemplateCode, StoredMailPayload, legacy, migrations,
 };
 use chrono::{DateTime, Duration, Utc};
 use common::{Backend, NoProduct, TestDatabase, at, lock, migrate_mail};
@@ -354,6 +356,7 @@ async fn dispatch_marks_sent_and_retry(backend: Backend) {
     );
     let stats = store
         .dispatch_due(
+            &aster_forge_mail::SystemMailOutboxClock,
             &config,
             |row| async move {
                 if row.to_address == "ok@example.com" {
@@ -384,6 +387,134 @@ async fn dispatch_marks_sent_and_retry(backend: Backend) {
         .try_get_by_index(0)
         .expect("text");
     assert_eq!(payload, StoredMailPayload::CLEARED_JSON);
+    database.cleanup().await;
+}
+
+/// A clock fixed at one instant: the tests' injected time.
+struct At(DateTime<Utc>);
+
+impl MailOutboxClock for At {
+    fn now(&self) -> DateTime<Utc> {
+        self.0
+    }
+}
+
+/// The smallest step every backend stores: a microsecond.
+const TICK: Duration = Duration::microseconds(1);
+
+/// An instant with all six fractional digits set, so every backend keeps it exactly.
+fn instant() -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339("2026-12-03T10:00:00.123456Z")
+        .expect("instant")
+        .with_timezone(&Utc)
+}
+
+fn threshold_config() -> MailOutboxDispatchConfig {
+    MailOutboxDispatchConfig::new(
+        20,
+        60,
+        1,
+        MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN),
+    )
+}
+
+/// One pass at `clock` that delivers successfully; returns how many rows it claimed.
+async fn claimed_at(store: &MailOutboxStore, clock: DateTime<Utc>) -> usize {
+    store
+        .dispatch_due(
+            &At(clock),
+            &threshold_config(),
+            |_row| async { Ok::<_, TestDispatchError>("Subject".to_owned()) },
+            |_context, _attempt, _subject| async {},
+            |_context, _attempt, _error| async {},
+        )
+        .await
+        .expect("dispatch")
+        .claimed
+}
+
+/// A row is due exactly at `next_attempt_at` on the injected clock, not a tick before; a failed
+/// delivery schedules the retry from the same clock, due exactly `retry_delay_secs(1)` later.
+async fn a_row_is_due_exactly_at_its_next_attempt(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
+        .expect("store");
+    let due = instant();
+    store
+        .create(MailOutboxCreate {
+            now: due - Duration::seconds(1),
+            ..request("due@example.com", due)
+        })
+        .await
+        .expect("row");
+    assert_eq!(claimed_at(&store, due - TICK).await, 0, "a tick early");
+    // Exactly due: claimed, and the failed delivery is scheduled from this same instant.
+    let failed_at = due;
+    let stats = store
+        .dispatch_due(
+            &At(failed_at),
+            &threshold_config(),
+            |_row| async { Err::<String, _>(TestDispatchError::Delivery) },
+            |_context, _attempt, _subject| async {},
+            |_context, _attempt, _error| async {},
+        )
+        .await
+        .expect("dispatch");
+    assert_eq!((stats.claimed, stats.retried), (1, 1), "exactly due");
+    let retry_due = failed_at
+        + Duration::seconds(
+            MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN).retry_delay_secs(1),
+        );
+    assert_eq!(
+        claimed_at(&store, retry_due - TICK).await,
+        0,
+        "a tick before the retry"
+    );
+    assert_eq!(
+        claimed_at(&store, retry_due).await,
+        1,
+        "exactly at the retry"
+    );
+    assert_eq!(store.count_active().await.expect("count"), 0, "sent");
+    database.cleanup().await;
+}
+
+/// A processing row can be taken over exactly `processing_stale_secs` after its claim on the
+/// injected clock, not a tick before.
+async fn a_processing_row_is_taken_over_exactly_when_stale(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
+        .expect("store");
+    let claimed = instant();
+    store
+        .create(request("stuck@example.com", claimed - Duration::seconds(1)))
+        .await
+        .expect("row");
+    let stale = claimed + Duration::seconds(threshold_config().processing_stale_secs);
+    let seen = std::sync::Mutex::new(Vec::new());
+    let (store_ref, seen_ref) = (&store, &seen);
+    let stats = store
+        .dispatch_due(
+            &At(claimed),
+            &threshold_config(),
+            // While this claim is still processing, a second dispatcher looks at the row.
+            |_row| async move {
+                let early = claimed_at(store_ref, stale - TICK).await;
+                let takeover = claimed_at(store_ref, stale).await;
+                seen_ref.lock().expect("seen").extend([early, takeover]);
+                Ok::<_, TestDispatchError>("Subject".to_owned())
+            },
+            |_context, _attempt, _subject| async {},
+            |_context, _attempt, _error| async {},
+        )
+        .await
+        .expect("dispatch");
+    assert_eq!(stats.claimed, 1, "the first claim");
+    assert_eq!(
+        seen.into_inner().expect("seen"),
+        [0, 1],
+        "no takeover a tick before stale, a takeover exactly at it"
+    );
     database.cleanup().await;
 }
 
@@ -563,6 +694,8 @@ async fn contract(backend: Backend) {
     invalid_requests_write_nothing(backend).await;
     create_in_follows_the_product_transaction(backend).await;
     dispatch_marks_sent_and_retry(backend).await;
+    a_row_is_due_exactly_at_its_next_attempt(backend).await;
+    a_processing_row_is_taken_over_exactly_when_stale(backend).await;
     adoption_on_a_fresh_install(backend).await;
     adoption_moves_rows_and_ids(backend).await;
 }

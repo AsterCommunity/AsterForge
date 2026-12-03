@@ -171,7 +171,11 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready)?;
 
 - `create(request)` / `create_in(&txn, request)`：插入 pending row 并做长度/空值校验；`_in` 变体随产品事务提交或回滚。
 - `count_active()`：统计 pending/retry row。
-- `dispatch_due(config, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
+- `dispatch_due(clock, config, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
+  - `clock: &impl MailOutboxClock` 是这轮 dispatch 的唯一时间来源，生产传 `SystemMailOutboxClock`。
+  - 列出、每次 claim、每次 sent/retry/failed 标记都在执行时读取它，也就是等上一步完成之后才读。
+  - 到期条件是 `next_attempt_at <= now`；processing 行在 `processing_started_at <= now - processing_stale_secs` 时可被接管；retry 时间从同一时钟算起。
+  - 测试传固定时钟即可在“恰好到期”和“恰好可接管”处做确定性断言。
 
 `deliver` 收到 `MailOutboxEntry`（普通 DTO，实现 `MailOutboxDispatchRow`），`on_sent` / `on_failed` 收到轻量的 `MailOutboxDispatchContext`。
 
@@ -571,7 +575,7 @@ Forge 测试覆盖：
 
 ## 参考项目
 
-- AsterYggdrasil：模板 payload enum、模板渲染、业务 URL 和发信审计 hook 留在产品代码里；sender、dispatch stats、投递失败 decision、重试策略、截断、`mark_sent` 重试、模板 registry、placeholder 渲染和 HTML/text 转换走 Forge。使用 Forge `aster_forge_mail_outbox` 表时，claim/retry/sent/failed 状态机通过 `aster_forge_db::MailOutboxDbStore::dispatch_due(...)` 接入。
+- AsterYggdrasil：模板 payload enum、模板渲染、业务 URL 和发信审计 hook 留在产品代码里；sender、dispatch stats、投递失败 decision、重试策略、截断、`mark_sent` 重试、模板 registry、placeholder 渲染和 HTML/text 转换走 Forge。使用 Forge `aster_forge_mail_outbox` 表时，claim/retry/sent/failed 状态机通过 `aster_forge_mail::MailOutboxStore::dispatch_due(...)` 接入。
 
 ## 文本 fallback 与诊断边界
 

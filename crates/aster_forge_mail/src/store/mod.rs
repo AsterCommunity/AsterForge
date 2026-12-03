@@ -100,6 +100,26 @@ pub enum MailOutboxStoreError {
     Database(#[from] DbError),
 }
 
+/// The time source of [`MailOutboxStore::dispatch_due`]: when a row is due, when a processing
+/// row may be taken over, and the timestamps the dispatch writes.
+///
+/// Every step of a dispatch pass reads it when the step runs, so it must return promptly and must
+/// not wait on the dispatch it serves.
+pub trait MailOutboxClock: Send + Sync {
+    /// The current time.
+    fn now(&self) -> DateTime<Utc>;
+}
+
+/// [`MailOutboxClock`] reading the system clock; what production passes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemMailOutboxClock;
+
+impl MailOutboxClock for SystemMailOutboxClock {
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+}
+
 type Result<T> = std::result::Result<T, MailOutboxStoreError>;
 
 /// A driver error, classified by `DbError`.
@@ -293,17 +313,24 @@ impl MailOutboxStore {
     /// Products only provide rendering/delivery and audit hooks, which keeps every Aster service on
     /// the same state machine without copying payload-heavy rows across persistence callbacks.
     ///
+    /// Every step reads `clock` when it runs, after the step before it finished: the listing,
+    /// each claim (a row is due when `next_attempt_at <= now`, and a processing row can be taken
+    /// over when `processing_started_at <= now - processing_stale_secs`), and each
+    /// sent/retry/failed mark. Production passes [`SystemMailOutboxClock`].
+    ///
     /// # Errors
     ///
     /// Returns an error when the database operation fails.
-    pub async fn dispatch_due<E, Deliver, DeliverFut, OnSent, OnSentFut, OnFailed, OnFailedFut>(
+    pub async fn dispatch_due<C, E, Deliver, DeliverFut, OnSent, OnSentFut, OnFailed, OnFailedFut>(
         &self,
+        clock: &C,
         config: &MailOutboxDispatchConfig,
         deliver: Deliver,
         on_sent: OnSent,
         on_failed: OnFailed,
     ) -> std::result::Result<DispatchStats, E>
     where
+        C: MailOutboxClock + ?Sized,
         E: From<MailOutboxStoreError> + std::fmt::Display,
         Deliver: FnMut(MailOutboxEntry) -> DeliverFut,
         DeliverFut: Future<Output = std::result::Result<String, E>>,
@@ -315,27 +342,28 @@ impl MailOutboxStore {
         crate::dispatch_mail_outbox(
             config,
             |batch_size, stale_secs| async move {
-                let now = Utc::now();
+                let now = clock.now();
                 let stale_before = now - Duration::seconds(stale_secs);
                 self.list_claimable(now, stale_before, batch_size)
                     .await
                     .map_err(E::from)
             },
             |id| async move {
-                let now = Utc::now();
+                let now = clock.now();
                 let stale_before = now - Duration::seconds(config.processing_stale_secs);
                 self.try_claim(id, now, stale_before).await.map_err(E::from)
             },
             deliver,
-            |id, _attempt| async move { self.mark_sent(id, Utc::now()).await.map_err(E::from) },
+            |id, _attempt| async move { self.mark_sent(id, clock.now()).await.map_err(E::from) },
             |id, attempt_count, retry_delay_secs, error_message| async move {
-                let retry_at = Utc::now() + Duration::seconds(retry_delay_secs);
-                self.mark_retry(id, attempt_count, retry_at, &error_message)
+                let now = clock.now();
+                let retry_at = now + Duration::seconds(retry_delay_secs);
+                self.mark_retry(id, attempt_count, now, retry_at, &error_message)
                     .await
                     .map_err(E::from)
             },
             |id, attempt_count, error_message| async move {
-                self.mark_failed(id, attempt_count, Utc::now(), &error_message)
+                self.mark_failed(id, attempt_count, clock.now(), &error_message)
                     .await
                     .map_err(E::from)
             },
@@ -417,6 +445,7 @@ impl MailOutboxStore {
         &self,
         id: i64,
         attempt_count: i32,
+        now: DateTime<Utc>,
         next_attempt_at: DateTime<Utc>,
         last_error: &str,
     ) -> Result<bool> {
@@ -432,7 +461,7 @@ impl MailOutboxStore {
                 Expr::value(Option::<DateTime<Utc>>::None),
             )
             .col_expr(Column::LastError, Expr::value(Some(last_error)))
-            .col_expr(Column::UpdatedAt, Expr::value(Utc::now()))
+            .col_expr(Column::UpdatedAt, Expr::value(now))
             .filter(Column::Id.eq(id))
             .filter(Column::Status.eq(MailOutboxStatus::Processing))
             .exec(&self.db)
