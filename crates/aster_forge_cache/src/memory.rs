@@ -33,9 +33,11 @@ pub struct MemoryCache {
     metrics: CacheMetrics,
 }
 
+/// A stored value. The bytes are shared because moka clones the value on every read and on every
+/// `and_compute_with` put; the byte API copies them out only where it returns an owned `Vec`.
 #[derive(Clone)]
 struct MemoryCacheValue {
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     expires_at: Instant,
 }
 
@@ -43,7 +45,7 @@ impl MemoryCacheValue {
     fn new(bytes: Vec<u8>, ttl_secs: u64) -> Self {
         let now = Instant::now();
         Self {
-            bytes,
+            bytes: Arc::new(bytes),
             expires_at: now
                 .checked_add(Duration::from_secs(ttl_secs))
                 .unwrap_or(now),
@@ -176,7 +178,6 @@ impl MemoryCache {
         ttl_secs: Option<u64>,
         guard: ReservationGuard<'_>,
     ) -> bool {
-        let new_value = self.cache_value(value, ttl_secs);
         let mut inserted = false;
         self.cache
             .entry(key.to_string())
@@ -186,7 +187,8 @@ impl MemoryCache {
                     Op::Nop
                 } else {
                     inserted = true;
-                    Op::Put(new_value)
+                    // Built under the key lock, so waiting for it does not use up the TTL.
+                    Op::Put(self.cache_value(value, ttl_secs))
                 })
             })
             .await;
@@ -248,7 +250,7 @@ impl CacheBackend for MemoryCache {
             self.reservations.remove(key);
             return None;
         }
-        Some(value.bytes)
+        Some(value.bytes.to_vec())
     }
 
     async fn take_bytes(&self, key: &str) -> Option<Vec<u8>> {
@@ -256,16 +258,16 @@ impl CacheBackend for MemoryCache {
         if value.is_expired() {
             return None;
         }
-        Some(value.bytes)
+        Some(Arc::unwrap_or_clone(value.bytes))
     }
 
     async fn set_bytes(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) {
-        let value = self.cache_value(value, ttl_secs);
         // Through the key lock like `remove_serialized`, so a racing increment cannot write its
-        // sum over the new value.
+        // sum over the new value. The value is built under the lock, so waiting for it does not
+        // use up the TTL.
         self.cache
             .entry(key.to_string())
-            .and_compute_with(|_| std::future::ready(Op::Put(value)))
+            .and_compute_with(|_| std::future::ready(Op::Put(self.cache_value(value, ttl_secs))))
             .await;
     }
 
@@ -298,7 +300,7 @@ impl CacheBackend for MemoryCache {
                         .map_or(Op::Nop, |next| {
                             new_value = Some(next);
                             Op::Put(MemoryCacheValue {
-                                bytes: next.to_string().into_bytes(),
+                                bytes: Arc::new(next.to_string().into_bytes()),
                                 expires_at: current.expires_at,
                             })
                         })
