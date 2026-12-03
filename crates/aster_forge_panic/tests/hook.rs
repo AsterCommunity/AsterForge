@@ -2,7 +2,7 @@
 //! writing, and resilience to closed or broken stderr streams.
 use aster_forge_panic::{
     DiagnosticSink, InstallOutcome, PanicHookConfig, PanicOutput, PublicDiagnostic, ReportWriter,
-    install_panic_hook,
+    StderrFallback, install_panic_hook,
 };
 use aster_forge_test::temp::TestTempDir;
 use std::io::{self, Write};
@@ -81,7 +81,7 @@ fn child() {
         let _ = writeln!(io::stderr(), "OLD-HOOK-SECRET");
     }));
     let output = match mode.as_str() {
-        "human" => PanicOutput::Human,
+        "human" => PanicOutput::Human(StderrFallback::Summary),
         "silent" | "concurrent" | "busy" | "host" => PanicOutput::Silent,
         "broken" => PanicOutput::Sink(Arc::new(BrokenSink)),
         _ => PanicOutput::Sink(Arc::new(JsonSink)),
@@ -116,7 +116,10 @@ fn child() {
         }));
     }
     assert_eq!(
-        install_panic_hook(PanicHookConfig::new("Wrong", "2", "").with_output(PanicOutput::Human)),
+        install_panic_hook(
+            PanicHookConfig::new("Wrong", "2", "")
+                .with_output(PanicOutput::Human(StderrFallback::FullReport))
+        ),
         InstallOutcome::AlreadyInstalled
     );
     if mode == "busy" {

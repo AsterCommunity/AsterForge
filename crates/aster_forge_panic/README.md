@@ -7,6 +7,10 @@ full reports and separate human, silent or product-defined diagnostic output.
 `ReportWriter` lets products enforce their own secure storage/redaction policy;
 `DiagnosticSink` lets CLIs preserve their JSON envelope. Public diagnostics never
 receive raw payloads, backtraces, locations, file paths or writer error text.
+When the private report is unavailable, human output follows the application's
+`StderrFallback`: the summary line only (default), a locatable diagnostic with
+location and a bounded backtrace but no payload or thread name, or the full
+report as an explicit opt-in.
 
 ```rust
 use aster_forge_panic::{install_panic_hook, PanicHookConfig, PanicOutput};

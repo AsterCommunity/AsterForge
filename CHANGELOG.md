@@ -26,6 +26,23 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Locatable panic fallback on stderr (breaking)** — `aster_forge_panic`'s
+  `PanicOutput::Human` now carries a `StderrFallback`, the application's
+  explicit choice of what stderr gets when the private report was not written
+  (writer unavailable, failed or busy). `Summary`, the default
+  (`PanicOutput::default()`), keeps today's single summary line. `Locatable`
+  adds the application name, version, platform, timestamp, panic location and
+  at most `LOCATABLE_BACKTRACE_FRAMES` (32) backtrace frames from the same
+  capture as the private report, never the panic payload or thread name.
+  `FullReport` adds the complete private report, payload and thread name
+  included. A written report still prints only the summary; `Silent` and
+  `Sink` never get a fallback, so a JSON sink's output stays its own
+  documents. The notice and its fallback go out in one write, and stderr
+  errors are ignored, so a closed or broken stderr never changes the exit
+  status. Migration: replace `PanicOutput::Human` with
+  `PanicOutput::Human(StderrFallback::Summary)` or `PanicOutput::default()`.
+  (#92)
+
 - **Explicit, reverse-DNS-named Forge migration sets (breaking)** —
   `aster_forge_db_migration` drops the static `ForgeMigrator`. Each domain
   contributes a `ForgeMigrationSet::new(domain, tables).entry(...)`, named by
