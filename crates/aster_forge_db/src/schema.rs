@@ -1111,7 +1111,7 @@ mod tests {
     async fn an_empty_verification_is_ready_but_connects_no_store() {
         let db = memory().await;
         let ready = ready_for(&db, Vec::new()).await;
-        assert!(ready.tables().is_empty());
+        assert_eq!(ready.tables(), []);
         let error = Tokens::connect_with(&ready, 1).expect_err("t_tokens was not verified");
         assert_eq!(error.unverified(), [SchemaGap::Table("t_tokens")]);
     }
@@ -1283,7 +1283,7 @@ mod tests {
             .run()
             .await
             .expect("nothing to check");
-        assert!(ready.tables().is_empty());
+        assert_eq!(ready.tables(), []);
     }
 
     /// One store: its gaps, then a ready set it connects from.
