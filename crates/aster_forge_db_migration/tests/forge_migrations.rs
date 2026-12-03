@@ -1,15 +1,21 @@
-//! [`ForgeMigrator`] and [`run_product_migrations`] on every backend: Forge first in its own
-//! history, the product after it under one lock, the history classification (empty, current,
-//! unknown), a rerun, the startup check, concurrent starters, and a `PostgreSQL` schema other
-//! than `public`. `SQLite` always runs; `PostgreSQL` and `MySQL` use the shared test services
+//! [`run_product_migrations`] on every backend: the Forge sets first in their own history, the
+//! product after it under one lock, the history classification (empty, current, unknown,
+//! including a history from before the domain-prefixed names), a rerun, the explicit sets
+//! (empty, order, a domain not extended), the schema verification and its `ForgeReady`, step
+//! attribution of a failed product migration, concurrent starters, and a `PostgreSQL` schema
+//! other than `public`. `SQLite` always runs; `PostgreSQL` and `MySQL` use the shared test services
 //! (`MySQL` runs in CI).
 
 mod common;
 
 use aster_forge_db::RuntimeLeaseDbStore;
+use aster_forge_db::SchemaGap;
+use aster_forge_db::schema::{ForgeReady, ReverseDns, SchemaCheckError, TableSpec};
 use aster_forge_db_migration::{
-    FORGE_MIGRATION_TABLE, ForgeHistory, ForgeMigrationsError, ForgeMigrator, MigrationLockOptions,
-    inspect_forge_history, run_product_migrations, verify_forge_migrations_applied,
+    FORGE_MIGRATION_TABLE, ForgeHistory, ForgeMigrationSet, ForgeMigrations,
+    ForgeMigrationsAssemblyError, ForgeMigrationsError, MigrationLockOptions,
+    inspect_forge_history, run_product_migrations, runtime_lease_migrations,
+    verify_forge_migrations_applied,
 };
 use aster_forge_runtime::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseStore};
 use chrono::Utc;
@@ -61,20 +67,117 @@ impl MigratorTrait for Product {
     }
 }
 
+/// A product without migrations.
+struct NoProduct;
+
+impl MigratorTrait for NoProduct {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        Vec::new()
+    }
+}
+
+/// A product whose migration fails.
+struct BrokenProduct;
+
+struct Broken;
+
+impl MigrationName for Broken {
+    fn name(&self) -> &'static str {
+        "m20261202_000002_broken"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for Broken {
+    async fn up(&self, _manager: &SchemaManager) -> Result<(), DbErr> {
+        Err(DbErr::Migration("the product migration fails".to_owned()))
+    }
+}
+
+impl MigratorTrait for BrokenProduct {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        vec![Box::new(Broken)]
+    }
+}
+
+/// Every set of this build, in one `extend` order.
+fn forge() -> ForgeMigrations {
+    let forge = ForgeMigrations::new().extend(runtime_lease_migrations());
+    #[cfg(feature = "scheduled-task")]
+    let forge = forge.extend(aster_forge_db_migration::scheduled_task_migrations());
+    #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
+    let forge = forge.extend(aster_forge_db_migration::mail_outbox_migrations());
+    #[cfg(feature = "audit-log")]
+    let forge = forge.extend(aster_forge_db_migration::audit_log_migrations());
+    #[cfg(feature = "system-config")]
+    let forge = forge.extend(aster_forge_db_migration::system_config_migrations());
+    forge
+}
+
+/// A test domain with one entry that creates `forge_test_extra`.
+fn extra_set() -> ForgeMigrationSet {
+    ForgeMigrationSet::new(ReverseDns::new("com.example.extra"), Vec::new()).entry(ExtraTable)
+}
+
+struct ExtraTable;
+
+impl MigrationName for ExtraTable {
+    fn name(&self) -> &'static str {
+        "m20261203_000001_extra"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for ExtraTable {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .create_table(
+                Table::create()
+                    .table(Alias::new("forge_test_extra"))
+                    .if_not_exists()
+                    .col(
+                        ColumnDef::new(Alias::new("id"))
+                            .big_integer()
+                            .not_null()
+                            .primary_key(),
+                    )
+                    .to_owned(),
+            )
+            .await
+    }
+}
+
+/// The same sets, extended in the reverse order.
+fn forge_reversed() -> ForgeMigrations {
+    let forge = ForgeMigrations::new();
+    #[cfg(feature = "system-config")]
+    let forge = forge.extend(aster_forge_db_migration::system_config_migrations());
+    #[cfg(feature = "audit-log")]
+    let forge = forge.extend(aster_forge_db_migration::audit_log_migrations());
+    #[cfg(any(feature = "mail-outbox", feature = "mail-outbox-native-tls"))]
+    let forge = forge.extend(aster_forge_db_migration::mail_outbox_migrations());
+    #[cfg(feature = "scheduled-task")]
+    let forge = forge.extend(aster_forge_db_migration::scheduled_task_migrations());
+    forge.extend(runtime_lease_migrations())
+}
+
 fn lock() -> MigrationLockOptions {
     MigrationLockOptions::new("aster-forge-db-migration-test")
 }
 
-fn forge_names() -> Vec<String> {
-    ForgeMigrator::migrations()
-        .iter()
-        .map(|migration| migration.name().to_owned())
-        .collect()
+/// The recorded names of every entry of `forge`, in run order (all of them are pending on an
+/// empty database).
+async fn forge_names(db: &DatabaseConnection, forge: &ForgeMigrations) -> Vec<String> {
+    match verify_forge_migrations_applied(db, forge).await {
+        Err(ForgeMigrationsError::Pending(pending)) => pending.not_applied,
+        other => panic!("an empty history has every entry pending: {other:?}"),
+    }
 }
 
 async fn reset(db: &DatabaseConnection) {
     for table in [
         "product_items",
+        "forge_test_extra",
         "aster_forge_runtime_leases",
         "aster_forge_scheduled_tasks",
         "aster_forge_mail_outbox",
@@ -117,32 +220,48 @@ async fn acquire(db: &DatabaseConnection, owner: &str) -> RuntimeLeaseAcquire {
         .expect("acquire")
 }
 
-/// Empty history: everything runs, Forge first; then current with nothing pending.
+fn tables(ready: &ForgeReady) -> Vec<&'static str> {
+    let mut tables: Vec<&'static str> = ready.tables().iter().map(TableSpec::table).collect();
+    tables.sort_unstable();
+    tables
+}
+
+async fn migrate(db: &DatabaseConnection, forge: ForgeMigrations) -> ForgeReady {
+    run_product_migrations::<Product>(db, forge, &lock())
+        .await
+        .expect("migrate")
+}
+
+/// Empty history: everything runs, Forge first, and the ready set lists every extended table;
+/// then current with nothing pending, and a rerun is a no-op.
 async fn fresh_database(db: &DatabaseConnection) {
     reset(db).await;
     assert_eq!(
-        inspect_forge_history(db).await.expect("inspect"),
+        inspect_forge_history(db, &forge()).await.expect("inspect"),
         ForgeHistory::Empty
     );
-    let error = verify_forge_migrations_applied(db)
-        .await
-        .expect_err("nothing applied yet");
-    let ForgeMigrationsError::Pending(pending) = error else {
-        panic!("unexpected error: {error}");
-    };
-    assert_eq!(pending.not_applied, forge_names());
-    run_product_migrations::<Product>(db, &lock())
-        .await
-        .expect("migrate");
-    let mut expected = forge_names();
+    let names = forge_names(db, &forge()).await;
+    assert!(
+        names
+            .iter()
+            .all(|name| name.starts_with("com.astercosm.forge.")),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&"com.astercosm.forge.runtime/m20261202_000100_runtime_leases".to_owned())
+    );
+    let ready = migrate(db, forge()).await;
+    let mut expected = names.clone();
     expected.sort();
     assert_eq!(history(db, FORGE_MIGRATION_TABLE).await, expected);
     assert_eq!(
         history(db, "seaql_migrations").await,
         vec!["m20261202_000001_product_table".to_owned()]
     );
+    assert_eq!(tables(&ready).len(), names.len(), "one table per set");
+    assert!(tables(&ready).contains(&"aster_forge_runtime_leases"));
     assert_eq!(
-        inspect_forge_history(db).await.expect("inspect"),
+        inspect_forge_history(db, &forge()).await.expect("inspect"),
         ForgeHistory::Current {
             pending: Vec::new()
         }
@@ -152,16 +271,82 @@ async fn fresh_database(db: &DatabaseConnection) {
         RuntimeLeaseAcquire::Acquired { generation: 1 },
         "the lease table has its final shape"
     );
-    run_product_migrations::<Product>(db, &lock())
-        .await
-        .expect("a rerun is a no-op");
+    let again = migrate(db, forge()).await;
     assert_eq!(history(db, FORGE_MIGRATION_TABLE).await, expected);
+    assert_eq!(tables(&again), tables(&ready), "a rerun is a no-op");
 }
 
-/// A history with an entry this release does not know: refused before anything runs, with the
-/// recovery advice. Every Forge entry is still pending, so a check moved after
-/// `ForgeMigrator::up` would show up as created Forge tables or new history rows.
-async fn unknown_history(db: &DatabaseConnection) {
+/// The order of `extend` calls changes neither what runs nor what is recorded.
+async fn extend_order_does_not_matter(db: &DatabaseConnection) {
+    reset(db).await;
+    let names = forge_names(db, &forge()).await;
+    assert_eq!(forge_names(db, &forge_reversed()).await, names);
+    let ready = migrate(db, forge_reversed()).await;
+    let mut expected = names;
+    expected.sort();
+    assert_eq!(history(db, FORGE_MIGRATION_TABLE).await, expected);
+    assert_eq!(tables(&migrate(db, forge()).await), tables(&ready));
+}
+
+/// No set and an empty set: nothing Forge runs, the ready set is empty, the product still runs.
+async fn empty_sets(db: &DatabaseConnection) {
+    reset(db).await;
+    let ready = run_product_migrations::<NoProduct>(db, ForgeMigrations::new(), &lock())
+        .await
+        .expect("nothing to run");
+    assert_eq!(ready.tables(), []);
+    let empty = ForgeMigrations::new().extend(ForgeMigrationSet::new(
+        aster_forge_db::schema::runtime_leases::DOMAIN,
+        Vec::new(),
+    ));
+    let ready = run_product_migrations::<NoProduct>(db, empty, &lock())
+        .await
+        .expect("an empty set");
+    assert_eq!(ready.tables(), []);
+    assert_eq!(
+        history(db, FORGE_MIGRATION_TABLE).await,
+        Vec::<String>::new(),
+        "no Forge entry was recorded"
+    );
+}
+
+/// A domain extended twice fails before any database access: not even the history table is
+/// created.
+async fn duplicate_domain(db: &DatabaseConnection) {
+    reset(db).await;
+    let error = run_product_migrations::<Product>(
+        db,
+        ForgeMigrations::new()
+            .extend(runtime_lease_migrations())
+            .extend(runtime_lease_migrations()),
+        &lock(),
+    )
+    .await
+    .expect_err("runtime twice");
+    assert!(
+        matches!(
+            &error,
+            ForgeMigrationsError::Assembly(ForgeMigrationsAssemblyError::DuplicateDomain(domain))
+                if domain.as_str() == "com.astercosm.forge.runtime"
+        ),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("assembling the Forge migration sets failed"),
+        "{error}"
+    );
+    assert!(
+        !SchemaManager::new(db)
+            .has_table(FORGE_MIGRATION_TABLE)
+            .await
+            .expect("table check")
+    );
+}
+
+/// Writes a Forge history holding exactly `entries`, and nothing else.
+async fn history_only(db: &DatabaseConnection, entries: &[&str]) {
     reset(db).await;
     db.execute_unprepared(&format!(
         "CREATE TABLE {FORGE_MIGRATION_TABLE} (version VARCHAR(255) NOT NULL PRIMARY KEY, \
@@ -169,20 +354,31 @@ async fn unknown_history(db: &DatabaseConnection) {
     ))
     .await
     .expect("history table only");
-    db.execute_unprepared(&format!(
-        "INSERT INTO {FORGE_MIGRATION_TABLE} (version, applied_at) \
-         VALUES ('m20991231_000999_from_the_future', 0)"
-    ))
-    .await
-    .expect("future entry");
-    let error = run_product_migrations::<Product>(db, &lock())
+    for entry in entries {
+        db.execute_unprepared(&format!(
+            "INSERT INTO {FORGE_MIGRATION_TABLE} (version, applied_at) VALUES ('{entry}', 0)"
+        ))
+        .await
+        .expect("history entry");
+    }
+}
+
+/// Refused before anything runs: no table created, no history row added.
+async fn assert_refused_unchanged(db: &DatabaseConnection, recorded: &[&str]) {
+    let error = run_product_migrations::<Product>(db, forge(), &lock())
         .await
         .expect_err("unknown history");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
         panic!("unexpected error: {error}");
     };
-    assert_eq!(unknown.unknown, ["m20991231_000999_from_the_future"]);
+    let mut expected: Vec<String> = recorded.iter().map(|entry| (*entry).to_owned()).collect();
+    expected.sort();
+    assert_eq!(unknown.unknown, expected);
     let message = error.to_string();
+    assert!(
+        message.starts_with("inspecting the Forge migration history"),
+        "{message}"
+    );
     assert!(message.contains("restore a backup"), "{message}");
     assert!(message.contains("supported release line"), "{message}");
     for table in ["product_items", "aster_forge_runtime_leases"] {
@@ -196,13 +392,109 @@ async fn unknown_history(db: &DatabaseConnection) {
     }
     assert_eq!(
         history(db, FORGE_MIGRATION_TABLE).await,
-        ["m20991231_000999_from_the_future"],
+        expected,
         "no Forge entry was recorded"
     );
     assert!(matches!(
-        verify_forge_migrations_applied(db).await,
+        verify_forge_migrations_applied(db, &forge()).await,
         Err(ForgeMigrationsError::UnknownHistory(_))
     ));
+}
+
+/// A history with an entry from the future, and one from before the domain-prefixed names
+/// (unreleased, so it is not migrated: it is refused like any unknown history).
+async fn unknown_history(db: &DatabaseConnection) {
+    history_only(db, &["m20991231_000999_from_the_future"]).await;
+    assert_refused_unchanged(db, &["m20991231_000999_from_the_future"]).await;
+    let unprefixed = [
+        "m20261202_000100_runtime_leases",
+        "m20261202_000103_audit_logs",
+    ];
+    history_only(db, &unprefixed).await;
+    assert_refused_unchanged(db, &unprefixed).await;
+}
+
+/// A domain that ran before but is no longer extended is unknown history; extending it again
+/// is current.
+async fn a_dropped_domain_is_unknown_history(db: &DatabaseConnection) {
+    reset(db).await;
+    migrate(db, forge().extend(extra_set())).await;
+    assert!(
+        history(db, FORGE_MIGRATION_TABLE)
+            .await
+            .contains(&"com.example.extra/m20261203_000001_extra".to_owned())
+    );
+    let error = run_product_migrations::<Product>(db, forge(), &lock())
+        .await
+        .expect_err("extra is recorded but not extended");
+    let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
+        panic!("unexpected error: {error}");
+    };
+    assert_eq!(
+        unknown.unknown,
+        ["com.example.extra/m20261203_000001_extra"]
+    );
+    assert!(
+        error.to_string().contains("extend the missing domain"),
+        "{error}"
+    );
+    migrate(db, forge().extend(extra_set())).await;
+}
+
+/// A column dropped after the migrations ran is a schema gap, reported by the verification step.
+async fn a_dropped_column_is_a_gap(db: &DatabaseConnection) {
+    reset(db).await;
+    migrate(db, forge()).await;
+    db.execute_unprepared("ALTER TABLE aster_forge_runtime_leases DROP COLUMN last_renewed_at")
+        .await
+        .expect("drop column");
+    let error = run_product_migrations::<Product>(db, forge(), &lock())
+        .await
+        .expect_err("a column is missing");
+    let ForgeMigrationsError::Schema(SchemaCheckError::SchemaOutdated(outdated)) = &error else {
+        panic!("unexpected error: {error}");
+    };
+    assert_eq!(
+        outdated.gaps(),
+        [SchemaGap::Columns {
+            table: "aster_forge_runtime_leases",
+            columns: vec!["last_renewed_at"],
+        }]
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("verifying the Forge schema failed"),
+        "{error}"
+    );
+}
+
+/// A failing product migration is attributed to its step. With one outer transaction (`SQLite`,
+/// `PostgreSQL` by default) the Forge entries of the same run roll back with it; `MySQL` keeps them.
+async fn a_failed_product_migration_names_its_step(db: &DatabaseConnection) {
+    reset(db).await;
+    let error = run_product_migrations::<BrokenProduct>(db, forge(), &lock())
+        .await
+        .expect_err("the product migration fails");
+    assert!(
+        matches!(error, ForgeMigrationsError::ProductMigrations(_)),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("running the product migrations failed"),
+        "{error}"
+    );
+    if db.get_database_backend() != DatabaseBackend::MySql {
+        assert!(
+            !SchemaManager::new(db)
+                .has_table("aster_forge_runtime_leases")
+                .await
+                .expect("table check"),
+            "rolled back"
+        );
+    }
 }
 
 /// Two instances start at once: they serialize on the lock and both succeed.
@@ -210,20 +502,28 @@ async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnecti
     reset(first).await;
     let lock = lock();
     let (one, two) = tokio::join!(
-        run_product_migrations::<Product>(first, &lock),
-        run_product_migrations::<Product>(second, &lock),
+        run_product_migrations::<Product>(first, forge(), &lock),
+        run_product_migrations::<Product>(second, forge_reversed(), &lock),
     );
-    one.expect("first starter");
-    two.expect("second starter");
-    let mut expected = forge_names();
-    expected.sort();
-    assert_eq!(history(first, FORGE_MIGRATION_TABLE).await, expected);
+    let one = one.expect("first starter");
+    let two = two.expect("second starter");
+    assert_eq!(tables(&one), tables(&two));
+    assert_eq!(
+        history(first, FORGE_MIGRATION_TABLE).await.len(),
+        one.tables().len()
+    );
     assert_eq!(history(first, "seaql_migrations").await.len(), 1);
 }
 
 async fn run_all(db: &DatabaseConnection, second: &DatabaseConnection) {
     fresh_database(db).await;
+    extend_order_does_not_matter(db).await;
+    empty_sets(db).await;
+    duplicate_domain(db).await;
     unknown_history(db).await;
+    a_dropped_domain_is_unknown_history(db).await;
+    a_dropped_column_is_a_gap(db).await;
+    a_failed_product_migration_names_its_step(db).await;
     concurrent_starts(db, second).await;
     reset(db).await;
 }
@@ -265,9 +565,10 @@ async fn postgres_runs_and_verifies_in_the_configured_schema() {
     let app = Database::connect(options)
         .await
         .expect("postgres app schema");
-    run_product_migrations::<Product>(&app, &lock())
+    let ready = run_product_migrations::<Product>(&app, forge(), &lock())
         .await
         .expect("migrate and verify in schema app");
+    assert!(tables(&ready).contains(&"aster_forge_runtime_leases"));
     let located = |relation: &'static str| {
         let public = public.clone();
         async move {
@@ -288,7 +589,7 @@ async fn postgres_runs_and_verifies_in_the_configured_schema() {
     assert!(located("app.seaql_migrations").await);
     assert!(!located("public.aster_forge_runtime_leases").await);
     assert!(!located("public.aster_forge_migrations").await);
-    let error = verify_forge_migrations_applied(&public)
+    let error = verify_forge_migrations_applied(&public, &forge())
         .await
         .expect_err("nothing is applied in public");
     assert!(matches!(error, ForgeMigrationsError::Pending(_)), "{error}");

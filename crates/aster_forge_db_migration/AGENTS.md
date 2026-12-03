@@ -17,9 +17,15 @@ as authoritative for migration coordination and schema helpers.
 
 - This crate owns product-neutral migration execution mechanics: cross-process serialization,
   backend-specific migration locks, migration-only index helpers, and portable column builders.
-- It owns the migrations of Forge's own infrastructure tables (`aster_forge_*`): `ForgeMigrator`,
-  with its own history table `aster_forge_migrations`. `run_product_migrations` runs it first,
-  then the product Migrator, under one lock. Products never list Forge entries.
+- It owns the runner of Forge's own migrations (RFC 0001): `ForgeMigrationSet` (one per domain,
+  named by its `ReverseDns` and carrying the domain's `TableSpec`s), `ForgeMigrations` (the sets a
+  product extends) and `run_product_migrations`, which runs the sets first, recorded as
+  `<domain>/<entry>` in the history table `aster_forge_migrations`, then the product Migrator,
+  under one lock, then verifies the history under that lock; after the commit and the lock's
+  release it verifies every declared table on `db` and returns `ForgeReady`.
+  Products never list Forge entries. Until phases 2–3 move the tables, this crate also holds one
+  set function per current table (`TODO(RFC-0001): moves to <crate>`); new tables go straight to
+  their owning crate.
 - It owns `legacy`: the frozen pre-prefix builders products' shipped migrations call, and the
   import helpers (`LegacyImport`) products use to adopt the Forge tables. TODO(v1.0.0): delete it
   once the products have squashed their histories.
@@ -40,11 +46,10 @@ as authoritative for migration coordination and schema helpers.
 - The history is classified before anything runs (`inspect_forge_history`): empty, current, or
   unknown. Unknown (entries this build does not know) is refused with
   `ForgeMigrationsError::UnknownHistory` and recovery advice; keep it typed and actionable.
-- `ForgeMigrator` is a list of per-table groups in a fixed order: `aster_forge_runtime_leases`
-  always, then one group per table feature (`scheduled-task`, `mail-outbox` /
-  `mail-outbox-native-tls`, `audit-log`, `system-config`). A new table adds a feature and appends
-  its group; a schema change appends its entry at the end of that table's group. Groups must not
-  depend on each other. Sequence ranges: `000100`–`000199` the core tables, `000200`–`000299`
+- Each table's entries form its domain's set, in a fixed order; sets run in domain order whatever
+  the `extend` order, so sets must not depend on each other (no cross-domain foreign keys or DDL).
+  A schema change appends its entry at the end of its set. Entry names are `[a-z][a-z0-9_]*`, at
+  most 126 bytes; a domain extended twice or an entry name used twice is an assembly error. Sequence ranges: `000100`–`000199` the core tables, `000200`–`000299`
   account verification and external authentication. Columns added to an existing table before
   any release records it (mail outbox, audit logs) fold into its create entry, with no range. The name constant
   lives next to the table in `aster_forge_db` (`FORGE_<TABLE>_MIGRATION`), and the table is

@@ -12,8 +12,7 @@ use aster_forge_db::{
 };
 use aster_forge_db_migration::legacy::{self, LegacyImport, LegacyImportOutcome};
 use aster_forge_db_migration::{
-    FORGE_MIGRATION_TABLE, ForgeMigrationsError, ForgeMigrator, MigrationLockOptions,
-    run_product_migrations,
+    FORGE_MIGRATION_TABLE, ForgeMigrationsError, MigrationLockOptions, run_product_migrations,
 };
 use aster_forge_mail::{MailTemplateCode, StoredMailPayload};
 use aster_forge_tasks::ScheduledTaskCatalogEntry;
@@ -405,6 +404,31 @@ async fn history(db: &DatabaseConnection, table: &str) -> Vec<String> {
     names
 }
 
+/// Every Forge migration set (the test runs with every table feature).
+fn every_forge_set() -> aster_forge_db_migration::ForgeMigrations {
+    aster_forge_db_migration::ForgeMigrations::new()
+        .extend(aster_forge_db_migration::runtime_lease_migrations())
+        .extend(aster_forge_db_migration::scheduled_task_migrations())
+        .extend(aster_forge_db_migration::mail_outbox_migrations())
+        .extend(aster_forge_db_migration::audit_log_migrations())
+        .extend(aster_forge_db_migration::system_config_migrations())
+}
+
+/// The recorded names of every Forge entry, sorted.
+fn forge_entry_names() -> Vec<String> {
+    let mut names: Vec<String> = [
+        "com.astercosm.forge.runtime/m20261202_000100_runtime_leases",
+        "com.astercosm.forge.tasks/m20261202_000101_scheduled_tasks",
+        "com.astercosm.forge.mail/m20261202_000102_mail_outbox",
+        "com.astercosm.forge.audit/m20261202_000103_audit_logs",
+        "com.astercosm.forge.config/m20261202_000104_system_config",
+    ]
+    .map(str::to_owned)
+    .into();
+    names.sort();
+    names
+}
+
 fn names<M: MigratorTrait>() -> Vec<String> {
     let mut names: Vec<String> = M::migrations()
         .iter()
@@ -758,7 +782,7 @@ async fn ids_below_one_restart_the_sequence(db: &DatabaseConnection) {
     PreAdoption::up(db, None)
         .await
         .expect("pre-adoption schema");
-    run_product_migrations::<Adopted>(db, &lock())
+    run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
         .await
         .expect("empty import");
     assert_eq!(new_audit_id(db).await, 1, "empty legacy table");
@@ -813,7 +837,7 @@ async fn ids_below_one_restart_the_sequence(db: &DatabaseConnection) {
             db.execute_raw(seed).await.expect("seed legacy audit row");
         }
         assert_eq!(audit_ids(db, "audit_logs").await, ids, "{ids:?} seeded");
-        run_product_migrations::<Adopted>(db, &lock())
+        run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
             .await
             .expect("import ids below one");
         assert_eq!(
@@ -833,7 +857,7 @@ async fn ids_below_one_restart_the_sequence(db: &DatabaseConnection) {
 /// drop them, and only the Forge tables remain.
 async fn fresh_install(db: &DatabaseConnection) {
     reset(db).await;
-    run_product_migrations::<Adopted>(db, &lock())
+    run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
         .await
         .expect("fresh install");
     for moved in &MOVED {
@@ -844,7 +868,7 @@ async fn fresh_install(db: &DatabaseConnection) {
     assert!(has_table(db, "aster_forge_runtime_leases").await);
     assert_eq!(
         history(db, FORGE_MIGRATION_TABLE).await,
-        names::<ForgeMigrator>()
+        forge_entry_names()
     );
     assert_eq!(history(db, "seaql_migrations").await, names::<Adopted>());
 }
@@ -858,7 +882,7 @@ async fn upgrade_then_rerun(db: &DatabaseConnection) {
         .expect("pre-adoption schema");
     seed_legacy(db).await;
     let before = legacy_snapshot(db).await;
-    run_product_migrations::<Adopted>(db, &lock())
+    run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
         .await
         .expect("adopt");
     assert_eq!(
@@ -873,7 +897,7 @@ async fn upgrade_then_rerun(db: &DatabaseConnection) {
     assert_eq!(count(db, "aster_forge_runtime_leases").await, 0);
 
     let after = forge_snapshot(db).await;
-    run_product_migrations::<Adopted>(db, &lock())
+    run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
         .await
         .expect("rerun");
     assert_eq!(forge_snapshot(db).await, after, "a rerun changes nothing");
@@ -896,7 +920,7 @@ async fn case_variant_column_is_refused(
     db.execute_unprepared("UPDATE audit_logs SET \"ACTION\" = 'kept'")
         .await
         .expect("case-variant data");
-    let error = run_product_migrations::<Adopted>(db, &lock())
+    let error = run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
         .await
         .expect_err("case-variant column");
     assert!(error.to_string().contains("ACTION"), "{error}");
@@ -929,11 +953,11 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
         .await
         .expect("extra column");
     let audit_before = rows(db, "audit_logs", MOVED[2].columns, "id").await;
-    let error = run_product_migrations::<Adopted>(db, &lock())
+    let error = run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
         .await
         .expect_err("unexpected column");
     assert!(
-        matches!(&error, ForgeMigrationsError::Migration(_))
+        matches!(&error, ForgeMigrationsError::ProductMigrations(_))
             && error.to_string().contains("extra_note"),
         "{error}"
     );
@@ -959,7 +983,9 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
 
     // A different Forge row already holds a legacy row's unique key.
     if !has_table(db, "aster_forge_system_config").await {
-        ForgeMigrator::up(db, None).await.expect("forge tables");
+        run_product_migrations::<PreAdoption>(db, every_forge_set(), &lock())
+            .await
+            .expect("forge tables");
     }
     db.execute_unprepared(
         "INSERT INTO aster_forge_system_config (id, \"key\", value, value_type, requires_restart, \
@@ -979,7 +1005,7 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     .await
     .expect("conflicting Forge row");
     let config_before = rows(db, "system_config", MOVED[3].columns, "id").await;
-    let error = run_product_migrations::<Adopted>(db, &lock())
+    let error = run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
         .await
         .expect_err("unique conflict");
     assert!(error.to_string().contains("collide"), "{error}");
@@ -1000,7 +1026,7 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     db.execute_unprepared("DELETE FROM aster_forge_system_config WHERE id = 900")
         .await
         .expect("remove conflict");
-    run_product_migrations::<Adopted>(db, &lock())
+    run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
         .await
         .expect("adopt after fixing the causes");
     assert!(!has_table(db, "audit_logs").await);
@@ -1016,7 +1042,9 @@ async fn interrupted_import_resumes(db: &DatabaseConnection) {
         .await
         .expect("pre-adoption schema");
     seed_legacy(db).await;
-    ForgeMigrator::up(db, None).await.expect("forge tables");
+    run_product_migrations::<PreAdoption>(db, every_forge_set(), &lock())
+        .await
+        .expect("forge tables");
     let manager = SchemaManager::new(db);
     let import = LegacyImport::audit_logs();
     db.execute_unprepared(
@@ -1101,7 +1129,9 @@ async fn wait_until_contending(
     db: &DatabaseConnection,
     lock: &MigrationLockOptions,
     since: &str,
-    second: &tokio::task::JoinHandle<Result<(), ForgeMigrationsError>>,
+    second: &tokio::task::JoinHandle<
+        Result<aster_forge_db::schema::ForgeReady, ForgeMigrationsError>,
+    >,
 ) {
     let backend = db.get_database_backend();
     let probe = match backend {
@@ -1174,7 +1204,9 @@ async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnecti
     let start = |db: &DatabaseConnection| {
         let db = db.clone();
         let lock = lock.clone();
-        tokio::spawn(async move { run_product_migrations::<Gated>(&db, &lock).await })
+        tokio::spawn(
+            async move { run_product_migrations::<Gated>(&db, every_forge_set(), &lock).await },
+        )
     };
     let bound = std::time::Duration::from_mins(2);
     let one = start(first);
@@ -1219,7 +1251,7 @@ async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnecti
     assert_eq!(forge_snapshot(first).await, before);
     assert_eq!(
         history(first, FORGE_MIGRATION_TABLE).await,
-        names::<ForgeMigrator>()
+        forge_entry_names()
     );
     assert_eq!(history(first, "seaql_migrations").await, names::<Gated>());
 }

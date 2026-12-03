@@ -2,7 +2,8 @@
 //!
 //! Every form of `up` (including no subcommand) runs through the same path as service startup:
 //! the Forge migrations, then this service's, under one cross-process migration lock, then the
-//! Forge verification. `up -n` is refused: the locked runner applies every pending migration.
+//! Forge verification (the history under the lock, the tables after the commit and unlock).
+//! `up -n` is refused: the locked runner applies every pending migration.
 //! `status` lists both histories: the Forge migrations (`aster_forge_migrations`) and this
 //! service's (`seaql_migrations`). For `up` and `status`, the database URL and schema come from
 //! `-u/--database-url` and `-s/--database-schema`, or the exported `DATABASE_URL` and
@@ -11,7 +12,7 @@
 //! service's migrations only; `fresh` drops every table, including Forge's, so follow it with
 //! `up`.
 
-use aster_forge_db_migration::{FORGE_MIGRATION_TABLE, ForgeMigrator};
+use aster_forge_db_migration::{FORGE_MIGRATION_TABLE, ForgeHistory, inspect_forge_history};
 use sea_orm_migration::MigratorTrait;
 use sea_orm_migration::cli;
 use sea_orm_migration::sea_orm::{ConnectOptions, Database, DatabaseConnection};
@@ -105,7 +106,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Status { url, schema } => {
             let db = connect(url, schema).await?;
-            print_status::<ForgeMigrator>(&db, FORGE_MIGRATION_TABLE).await?;
+            print_forge_status(&db).await?;
             print_status::<{{crate_name}}_migration::Migrator>(&db, "seaql_migrations")
                 .await?;
             db.close().await?;
@@ -128,6 +129,23 @@ async fn connect(
         options.set_schema_search_path(schema);
     }
     Ok(Database::connect(options).await?)
+}
+
+/// Prints the Forge history of the extended sets without creating its table.
+async fn print_forge_status(db: &DatabaseConnection) -> Result<(), Box<dyn std::error::Error>> {
+    println!("{FORGE_MIGRATION_TABLE}:");
+    match inspect_forge_history(db, &{{crate_name}}_migration::forge_migrations()).await? {
+        ForgeHistory::Empty => println!("  no Forge migration has run"),
+        ForgeHistory::Current { pending } if pending.is_empty() => {
+            println!("  every Forge migration is applied");
+        }
+        ForgeHistory::Current { pending } => {
+            for name in pending {
+                println!("  Pending {name}");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Prints one history without creating its table.

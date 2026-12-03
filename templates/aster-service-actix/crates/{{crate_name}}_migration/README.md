@@ -4,8 +4,9 @@ This crate owns the database migration chain for the generated service.
 
 ## Forge Tables
 
-Forge creates the infrastructure tables used by the generated runtime components with its own
-migrator, `aster_forge_db_migration::ForgeMigrator`, and records them in its own history table,
+Forge creates the infrastructure tables used by the generated runtime components from the
+migration sets this crate extends in `forge_migrations()` (one per domain, named by its
+reverse-DNS domain), and records them as `<domain>/<entry>` in its own history table,
 `aster_forge_migrations`:
 
 - `aster_forge_runtime_leases`
@@ -15,8 +16,9 @@ migrator, `aster_forge_db_migration::ForgeMigrator`, and records them in its own
 - `aster_forge_audit_logs` (feature `audit-log`)
 
 They are not part of `Migrator::migrations()`. Upgrading Forge brings later changes to these
-tables as new Forge entries. Keep the enabled features once their migrations have run: a history
-with entries this build does not know is refused at startup.
+tables as new Forge entries. Keep every extended domain once its migrations have run: a history
+with entries this build does not know is refused at startup. `run` returns the verified
+`ForgeReady` that Forge stores are built from.
 
 ## Product Tables
 

@@ -1,9 +1,10 @@
 //! The two halves of every Forge table agree, on every backend:
 //!
-//! 1. **Schema equals entity.** An empty database migrated by [`ForgeMigrator`] is introspected
-//!    (columns with normalized types, nullability and defaults, primary key, unique keys, named
-//!    indexes) and compared with the same introspection of a database whose tables come from the
-//!    current entities (`Schema::create_table_from_entity`) plus the declared index set below.
+//! 1. **Schema equals entity.** An empty database migrated by every Forge migration set is
+//!    introspected (columns with normalized types, nullability and defaults, primary key, unique
+//!    keys, named indexes) and compared with the same introspection of a database whose tables
+//!    come from the current entities (`Schema::create_table_from_entity`) plus the declared index
+//!    set below.
 //!    Changing an entity without a new migration entry, or the reverse, fails here.
 //! 2. **Facade round trip.** One row per table, written through the public store with every field
 //!    populated and edge values (microsecond timestamps, maximum lengths, ids that differ only in
@@ -22,7 +23,7 @@ use aster_forge_db::{
     AuditLogCreate, AuditLogDbStore, MailOutboxCreate, MailOutboxDbStore, RuntimeLeaseDbStore,
     ScheduledTaskDbStore, SystemConfigDbStore,
 };
-use aster_forge_db_migration::ForgeMigrator;
+use aster_forge_db_migration::{MigrationLockOptions, run_product_migrations};
 use aster_forge_mail::{MailTemplateCode, StoredMailPayload};
 use aster_forge_runtime::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseStore};
 use aster_forge_tasks::ScheduledTaskCatalogEntry;
@@ -422,12 +423,35 @@ fn record_index(
     }
 }
 
+/// Every Forge migration set (the test runs with every table feature).
+fn every_forge_set() -> aster_forge_db_migration::ForgeMigrations {
+    aster_forge_db_migration::ForgeMigrations::new()
+        .extend(aster_forge_db_migration::runtime_lease_migrations())
+        .extend(aster_forge_db_migration::scheduled_task_migrations())
+        .extend(aster_forge_db_migration::mail_outbox_migrations())
+        .extend(aster_forge_db_migration::audit_log_migrations())
+        .extend(aster_forge_db_migration::system_config_migrations())
+}
+
+/// A product without migrations of its own.
+struct NoProduct;
+
+impl MigratorTrait for NoProduct {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        Vec::new()
+    }
+}
+
 /// Test 1 on one backend: `migrated` holds the Forge migrations, `expected` gets the entity
 /// tables and the declared indexes.
 async fn schema_equals_entities(migrated: &DatabaseConnection, expected: &DatabaseConnection) {
-    ForgeMigrator::up(migrated, None)
-        .await
-        .expect("Forge migrations");
+    run_product_migrations::<NoProduct>(
+        migrated,
+        every_forge_set(),
+        &MigrationLockOptions::new("aster-forge-schema-test"),
+    )
+    .await
+    .expect("Forge migrations");
     let backend = expected.get_database_backend();
     for (table, create) in entity_tables(backend) {
         expected.execute(&create).await.expect("entity table");

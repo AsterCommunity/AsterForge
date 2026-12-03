@@ -197,7 +197,7 @@ startup 阶段可以用 `aster_forge_runtime::StartupCoordinator` 记录必需/�
 
 ## 数据库和 migration
 
-新项目不要复制 Forge 已经拥有的基础表结构，也不要自己建这些表。Forge 自有表（`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`）的建表、索引和之后的每次变更都由 Forge 自己的迁移器 `aster_forge_db_migration::ForgeMigrator` 交付，记录在独立的历史表 `aster_forge_migrations`；产品按需启用表 feature，自己的 Migrator 只列产品 migration：
+新项目不要复制 Forge 已经拥有的基础表结构，也不要自己建这些表。Forge 自有表（`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`）的建表、索引和之后的每次变更都由各领域的 Forge 迁移集合交付，条目以 `<领域>/<条目名>` 记录在独立的历史表 `aster_forge_migrations`；产品按需启用表 feature 并显式 extend 用到的领域（`ForgeMigrations::new().extend(aster_forge_db_migration::runtime_lease_migrations())…`），自己的 Migrator 只列产品 migration：
 
 ```toml
 aster_forge_db_migration = { workspace = true, features = ["scheduled-task", "system-config", "mail-outbox", "audit-log"] }
@@ -213,7 +213,7 @@ impl MigratorTrait for Migrator {
 }
 ```
 
-启动和测试统一调用 `aster_forge_db_migration::run_product_migrations::<Migrator>(&db, &MigrationLockOptions::new("<product>:database_migrations"))`：它在同一个跨进程锁内先执行 Forge 的 migration、再执行产品的，最后校验每个 Forge 条目都已应用。
+启动和测试统一调用 `aster_forge_db_migration::run_product_migrations::<Migrator>(&db, forge, &MigrationLockOptions::new("<product>:database_migrations"))`：它在同一个跨进程锁内先执行 Forge 的 migration、再执行产品的，并校验 Forge 历史；提交并释放锁之后，再在 `db` 上校验每个扩展领域的每张表、每一列（这一步不受迁移锁保护），全部通过才返回 store 构造所需的 `ForgeReady`。
 
 产品 migration 只维护产品实体表和产品专属索引。Forge 表先于产品 migration 存在，但产品只通过 Forge 的 store 和导入 helper 使用它们（不建外键、不做 DDL、不直接写入）。
 ## Audit 接入
