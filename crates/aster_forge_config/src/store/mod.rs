@@ -627,7 +627,8 @@ async fn upsert_row(
             active.is_sensitive = Set(true);
         }
     }
-    active.updated_at = Set(now);
+    // Taken under the lock: a writer that waited never stamps a time before the one it follows.
+    active.updated_at = Set(Utc::now());
     active.updated_by = Set(request.updated_by);
     Ok(active.update(txn).await.map_err(database)?.into_entry())
 }
@@ -664,12 +665,15 @@ async fn ensure_defaults_in(
                 }
                 InsertOrLock::Locked(existing) => existing,
             };
-        // Only the registry's metadata changes; the stored value stays.
+        // Only the registry's metadata changes; the stored value stays. A custom row the registry
+        // takes over keeps its sensitivity: its value was redacted and stays redacted.
+        let is_sensitive = definition.is_sensitive
+            || (existing.source == ConfigSource::Custom && existing.is_sensitive);
         let mut active: ActiveModel = existing.into();
         active.source = Set(ConfigSource::System);
         active.value_type = Set(definition.value_type);
         active.requires_restart = Set(definition.requires_restart);
-        active.is_sensitive = Set(definition.is_sensitive);
+        active.is_sensitive = Set(is_sensitive);
         active.visibility = Set(definition.visibility);
         active.category = Set(definition.category.to_owned());
         active.description = Set(definition.description.to_owned());
