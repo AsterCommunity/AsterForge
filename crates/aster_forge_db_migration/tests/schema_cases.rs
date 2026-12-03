@@ -1,0 +1,505 @@
+//! The regression suite of `test_support`'s schema check.
+//!
+//! - **Capture cases** (`tests/fixtures/schema_cases/<backend>/<id>/`): `expected.sql` captured
+//!   twice must be equal (the capture is stable), each `equal-<n>.sql` must capture equal to it and
+//!   each `wrong-<n>.sql` different. `cases.toml` lists every case with its origin (the #202 review
+//!   finding, or `new`).
+//! - **Entity cases** (the functions below named after their `layer = "entity"` id): the
+//!   declarations of `EntityTable` and the checks `assert_schema_equals_entities` adds around the
+//!   capture.
+//!
+//! `SQLite` runs always; `PostgreSQL` and `MySQL` with `database-container-tests` (RFC 0002
+//! `containers` set). A schema-check bug lands here first, as a case that fails, and its fix
+//! turns it green.
+
+#[cfg_attr(
+    not(feature = "database-container-tests"),
+    expect(
+        dead_code,
+        reason = "the container databases are used with database-container-tests"
+    )
+)]
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use aster_forge_db_migration::test_support::{
+    EntityTable, assert_schema_equals_entities, capture_schema,
+};
+use aster_forge_test::temp::TestTempDir;
+use sea_orm_migration::sea_orm::{ConnectionTrait, Database, DatabaseConnection};
+
+/// The table every capture case creates.
+const TABLE: &str = "aster_forge_t";
+const BACKENDS: [&str; 3] = ["sqlite", "postgres", "mysql"];
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/schema_cases")
+}
+
+struct Case {
+    id: String,
+    backends: Vec<String>,
+    entity: bool,
+}
+
+fn manifest() -> Vec<Case> {
+    let text = std::fs::read_to_string(root().join("cases.toml")).expect("cases.toml");
+    let document: toml_edit::DocumentMut = text.parse().expect("cases.toml parses");
+    let cases = document["case"]
+        .as_array_of_tables()
+        .expect("[[case]] tables");
+    cases
+        .iter()
+        .map(|case| {
+            let field = |key: &str| {
+                case.get(key)
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_else(|| panic!("a case without {key}: {case}"))
+                    .to_owned()
+            };
+            let id = field("id");
+            let origin = field("origin");
+            assert!(
+                origin == "new" || origin.starts_with("#202 r"),
+                "{id}: origin is a #202 finding or new, got {origin}"
+            );
+            assert!(!field("what").is_empty(), "{id}: what is empty");
+            let backends: Vec<String> = case
+                .get("backends")
+                .and_then(|value| value.as_array())
+                .unwrap_or_else(|| panic!("{id}: backends"))
+                .iter()
+                .map(|backend| backend.as_str().expect("a backend name").to_owned())
+                .collect();
+            for backend in &backends {
+                assert!(
+                    BACKENDS.contains(&backend.as_str()),
+                    "{id}: backend {backend}"
+                );
+            }
+            let entity = match case.get("layer").map(|value| value.as_str()) {
+                None => false,
+                Some(Some("entity")) => true,
+                Some(layer) => panic!("{id}: layer {layer:?}"),
+            };
+            Case {
+                id,
+                backends,
+                entity,
+            }
+        })
+        .collect()
+}
+
+/// The capture-case directories of `backend`: id → its scripts (`expected.sql` first).
+fn scripts(backend: &str) -> BTreeMap<String, Vec<PathBuf>> {
+    let mut cases = BTreeMap::new();
+    let Ok(directories) = std::fs::read_dir(root().join(backend)) else {
+        return cases;
+    };
+    for directory in directories {
+        let directory = directory.expect("case directory").path();
+        let id = directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("case id")
+            .to_owned();
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&directory)
+            .expect("case files")
+            .map(|file| file.expect("case file").path())
+            .collect();
+        files.sort_by_key(|file| file.file_name().map(|name| name != "expected.sql"));
+        cases.insert(id, files);
+    }
+    cases
+}
+
+/// Each case's files match the manifest: every directory is listed, every listed capture case has
+/// `expected.sql` and at least one variant, entity cases have no files but a test of their name.
+#[test]
+fn the_manifest_lists_every_case() {
+    let cases = manifest();
+    let ids: BTreeSet<&str> = cases.iter().map(|case| case.id.as_str()).collect();
+    assert_eq!(ids.len(), cases.len(), "ids are unique");
+    let source = include_str!("schema_cases.rs");
+    for backend in BACKENDS {
+        let on_disk = scripts(backend);
+        for (id, files) in &on_disk {
+            let case = cases
+                .iter()
+                .find(|case| &case.id == id)
+                .unwrap_or_else(|| panic!("{backend}/{id} is not in cases.toml"));
+            assert!(!case.entity, "{backend}/{id}: an entity case has no files");
+            assert!(
+                case.backends.iter().any(|listed| listed == backend),
+                "{backend}/{id}: cases.toml does not list {backend}"
+            );
+            let names: Vec<&str> = files
+                .iter()
+                .filter_map(|file| file.file_name()?.to_str())
+                .collect();
+            assert_eq!(names.first(), Some(&"expected.sql"), "{backend}/{id}");
+            assert!(
+                names.len() > 1,
+                "{backend}/{id} has no equal-* or wrong-* script"
+            );
+            for name in &names[1..] {
+                assert!(
+                    name.starts_with("equal-") || name.starts_with("wrong-"),
+                    "{backend}/{id}/{name}"
+                );
+            }
+        }
+        for case in cases.iter().filter(|case| !case.entity) {
+            if case.backends.iter().any(|listed| listed == backend) {
+                assert!(
+                    on_disk.contains_key(&case.id),
+                    "{backend}/{} has no files",
+                    case.id
+                );
+            }
+        }
+    }
+    for case in cases.iter().filter(|case| case.entity) {
+        let function = format!("fn {}(", case.id.replace('-', "_"));
+        assert!(
+            source.contains(&function),
+            "entity case {} has no test {function}",
+            case.id
+        );
+    }
+}
+
+/// Runs every capture case of `backend`; `database()` gives a fresh empty database and a cleanup.
+async fn run_capture_cases<D, F, C, CF>(backend: &str, database: D, cleanup: C)
+where
+    D: Fn() -> F,
+    F: std::future::Future<Output = (DatabaseConnection, CF)>,
+    C: Fn(CF) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
+{
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for (id, files) in scripts(backend) {
+        let capture_of = async |file: &PathBuf| {
+            let (db, handle) = database().await;
+            let sql = std::fs::read_to_string(file).expect("script");
+            db.execute_unprepared(&sql)
+                .await
+                .unwrap_or_else(|error| panic!("{backend}/{id}/{}: {error}", file.display()));
+            let capture = capture_schema(&db, TABLE).await;
+            db.close().await.expect("close");
+            cleanup(handle).await;
+            capture
+        };
+        let expected = capture_of(&files[0]).await;
+        if capture_of(&files[0]).await != expected {
+            failures.push(format!(
+                "{backend}/{id}: expected.sql captures differently twice"
+            ));
+        }
+        for file in &files[1..] {
+            checked += 1;
+            let name = file
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            let capture = capture_of(file).await;
+            let must_equal = name.starts_with("equal-");
+            if (capture == expected) != must_equal {
+                failures.push(format!(
+                    "{backend}/{id}/{name}: must {} expected.sql\n{}",
+                    if must_equal {
+                        "capture equal to"
+                    } else {
+                        "differ from"
+                    },
+                    expected.diff(&capture)
+                ));
+            }
+        }
+    }
+    assert!(checked > 0, "{backend}: no capture cases ran");
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// A fresh file-backed `SQLite` database, removed with the returned directory.
+async fn sqlite() -> (DatabaseConnection, TestTempDir) {
+    let directory = TestTempDir::new("schema-case");
+    let db = Database::connect(common::sqlite_options(&directory, "case.db"))
+        .await
+        .expect("sqlite");
+    (db, directory)
+}
+
+#[tokio::test]
+async fn sqlite_capture_cases() {
+    run_capture_cases("sqlite", sqlite, |directory| {
+        Box::pin(async move { drop(directory) })
+    })
+    .await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn postgres_capture_cases() {
+    run_capture_cases(
+        "postgres",
+        async || {
+            let database = common::TestDatabase::postgres("schema_case").await;
+            (database.connect().await, database)
+        },
+        |database| Box::pin(database.cleanup()),
+    )
+    .await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn mysql_capture_cases() {
+    run_capture_cases(
+        "mysql",
+        async || {
+            let database = common::TestDatabase::mysql("schema_case").await;
+            (database.connect().await, database)
+        },
+        |database| Box::pin(database.cleanup()),
+    )
+    .await;
+}
+
+// --- Entity cases ------------------------------------------------------------------------------
+
+/// `id`, a timestamp.
+mod stamped {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "aster_forge_stamped")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        pub at: DateTimeUtc,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// `id`, a unique `varchar(64)` key.
+mod keyed {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "aster_forge_keyed")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        #[sea_orm(unique, column_type = "String(StringLen::N(64))")]
+        pub key: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+const KEY_INDEX: &str = "idx_aster_forge_keyed_key";
+
+/// Whether the check rejects `migrated` against `tables`: it panics on a mismatch.
+async fn rejects(
+    migrated: &DatabaseConnection,
+    expected: &DatabaseConnection,
+    tables: fn() -> Vec<EntityTable>,
+) -> bool {
+    let (migrated, expected) = (migrated.clone(), expected.clone());
+    tokio::spawn(async move { assert_schema_equals_entities(&migrated, &expected, tables()).await })
+        .await
+        .is_err_and(|error| error.is_panic())
+}
+
+/// Whether the check rejects a `SQLite` database migrated by `sql` against `tables`.
+async fn sqlite_rejects(sql: &str, tables: fn() -> Vec<EntityTable>) -> bool {
+    let ((migrated, _migrated_directory), (expected, _expected_directory)) =
+        (sqlite().await, sqlite().await);
+    migrated.execute_unprepared(sql).await.expect("migrated");
+    rejects(&migrated, &expected, tables).await
+}
+
+fn keyed_with_index() -> Vec<EntityTable> {
+    vec![EntityTable::of::<keyed::Entity>().unique_index(KEY_INDEX, &["key"])]
+}
+
+/// As a migration creates it: sea-query quotes every name (`key` is also a keyword).
+const KEYED: &str = "CREATE TABLE aster_forge_keyed (id integer NOT NULL PRIMARY KEY AUTOINCREMENT, \
+                     \"key\" varchar(64) NOT NULL); \
+                     CREATE UNIQUE INDEX idx_aster_forge_keyed_key ON aster_forge_keyed (\"key\");";
+
+/// An entity's unique column is compared as the migration's declared unique index, and the
+/// declaration is required: without it a missing unique key could not be told apart.
+#[tokio::test]
+async fn unique_column_declared_as_index() {
+    assert!(
+        !sqlite_rejects(KEYED, keyed_with_index).await,
+        "declared and migrated alike"
+    );
+    // Not declared: refused, whatever the migration did, even with no unique key at all (both
+    // sides would otherwise lack it alike).
+    assert!(sqlite_rejects(KEYED, || vec![EntityTable::of::<keyed::Entity>()]).await);
+    let without_key = KEYED.split(';').next().unwrap_or_default().to_owned();
+    assert!(sqlite_rejects(&without_key, || vec![EntityTable::of::<keyed::Entity>()]).await);
+    // Declared unique, migrated as a plain index or with no index at all.
+    let plain = KEYED.replace("CREATE UNIQUE INDEX", "CREATE INDEX");
+    assert!(sqlite_rejects(&plain, keyed_with_index).await);
+    assert!(sqlite_rejects(&without_key, keyed_with_index).await);
+    // Declared on two columns, or non-unique: not the column's unique key.
+    assert!(
+        sqlite_rejects(KEYED, || vec![
+            EntityTable::of::<keyed::Entity>().unique_index(KEY_INDEX, &["key", "id"])
+        ])
+        .await
+    );
+    assert!(
+        sqlite_rejects(KEYED, || vec![
+            EntityTable::of::<keyed::Entity>().index(KEY_INDEX, &["key"])
+        ])
+        .await
+    );
+}
+
+/// A Forge table the migrations created but no `EntityTable` declares is refused; the history
+/// table and non-Forge tables are not Forge tables.
+#[tokio::test]
+async fn undeclared_forge_table() {
+    let extra = format!("{KEYED} CREATE TABLE aster_forge_other (id integer PRIMARY KEY);");
+    assert!(sqlite_rejects(&extra, keyed_with_index).await);
+    let history = format!(
+        "{KEYED} CREATE TABLE aster_forge_migrations (version varchar PRIMARY KEY); \
+         CREATE TABLE product_table (id integer PRIMARY KEY);"
+    );
+    assert!(!sqlite_rejects(&history, keyed_with_index).await);
+}
+
+/// A declared table the migrations did not create, and declarations naming no entity column,
+/// are refused.
+#[tokio::test]
+async fn declarations_must_fit_the_entity() {
+    assert!(
+        sqlite_rejects("SELECT 1;", keyed_with_index).await,
+        "missing table"
+    );
+    assert!(
+        sqlite_rejects(KEYED, || vec![
+            EntityTable::of::<keyed::Entity>()
+                .unique_index(KEY_INDEX, &["key"])
+                .binary_key("nokey")
+        ])
+        .await
+    );
+    assert!(
+        sqlite_rejects(KEYED, || vec![
+            EntityTable::of::<keyed::Entity>()
+                .unique_index(KEY_INDEX, &["key"])
+                .index("idx_x", &["nokey"])
+        ])
+        .await
+    );
+    // A binary key changes nothing on SQLite (byte-wise already).
+    assert!(
+        !sqlite_rejects(KEYED, || vec![
+            EntityTable::of::<keyed::Entity>()
+                .unique_index(KEY_INDEX, &["key"])
+                .binary_key("key")
+        ])
+        .await
+    );
+}
+
+/// The capture compares what the server stores, so a different default is refused end to end.
+#[tokio::test]
+async fn entity_default_end_to_end() {
+    let stamped = "CREATE TABLE aster_forge_stamped (id integer NOT NULL PRIMARY KEY AUTOINCREMENT, \
+                   at timestamp_with_timezone_text NOT NULL);";
+    assert!(!sqlite_rejects(stamped, || vec![EntityTable::of::<stamped::Entity>()]).await);
+    let with_default = stamped.replace("NOT NULL);", "NOT NULL DEFAULT 'now');");
+    assert!(sqlite_rejects(&with_default, || vec![EntityTable::of::<stamped::Entity>()]).await);
+}
+
+/// On `MySQL` an entity timestamp is `timestamp`; the migration must create `datetime(6)`.
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn mysql_entity_timestamp() {
+    for (kind, refused) in [
+        ("datetime(6)", false),
+        ("timestamp", true),
+        ("timestamp(6)", true),
+        ("datetime", true),
+    ] {
+        let sql = format!(
+            "CREATE TABLE aster_forge_stamped (id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY, \
+             at {kind} NOT NULL)"
+        );
+        assert_eq!(
+            mysql_rejects(&sql, || vec![EntityTable::of::<stamped::Entity>()]).await,
+            refused,
+            "at {kind}"
+        );
+    }
+}
+
+/// On `MySQL` a byte-wise key has the `utf8mb4_0900_bin` collation, which the entity cannot
+/// express: `binary_key` declares it. The old catalog reader never compared collations.
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn mysql_binary_key_declaration() {
+    let binary = "CREATE TABLE aster_forge_keyed (id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY, \
+                  `key` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL, \
+                  UNIQUE KEY idx_aster_forge_keyed_key (`key`))";
+    let plain = "CREATE TABLE aster_forge_keyed (id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY, \
+                 `key` varchar(64) NOT NULL, UNIQUE KEY idx_aster_forge_keyed_key (`key`))";
+    let declared = || {
+        vec![
+            EntityTable::of::<keyed::Entity>()
+                .unique_index(KEY_INDEX, &["key"])
+                .binary_key("key"),
+        ]
+    };
+    assert!(
+        !mysql_rejects(binary, declared).await,
+        "declared and migrated byte-wise"
+    );
+    assert!(
+        mysql_rejects(binary, keyed_with_index).await,
+        "migrated byte-wise, not declared"
+    );
+    assert!(
+        mysql_rejects(plain, declared).await,
+        "declared, migrated case-folding"
+    );
+    assert!(!mysql_rejects(plain, keyed_with_index).await, "neither");
+}
+
+/// Whether the check rejects a `MySQL` database migrated by `sql` against `tables`.
+#[cfg(feature = "database-container-tests")]
+async fn mysql_rejects(sql: &str, tables: fn() -> Vec<EntityTable>) -> bool {
+    let migrated_database = common::TestDatabase::mysql("schema_entity").await;
+    let expected_database = common::TestDatabase::mysql("schema_entity").await;
+    let migrated = migrated_database.connect().await;
+    let expected = expected_database.connect().await;
+    migrated.execute_unprepared(sql).await.expect("migrated");
+    let refused = rejects(&migrated, &expected, tables).await;
+    migrated.close().await.expect("close");
+    expected.close().await.expect("close");
+    migrated_database.cleanup().await;
+    expected_database.cleanup().await;
+    refused
+}

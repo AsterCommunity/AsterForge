@@ -69,7 +69,7 @@ pub(super) const ENTRY: CreateForgeTable =
 - 建表条目用本 crate 的 `CreateForgeTable`（`IF NOT EXISTS` 建表，再按名称检查后建索引）和冻结的 `ddl::{timestamp, binary_key, index}` helper；需要别的 DDL 的条目直接实现 `MigrationTrait`。
 - 条目名只能是 `[a-z][a-z0-9_]*`、最长 126 字节（不含 `/`，所以 `<领域>/<条目名>` 只有一种拆法），同一个集合里不能重名。序号在领域内从 `000001` 起算。
 - 领域 crate 依赖 `aster_forge_db`、`aster_forge_db_migration` 时一律 `default-features = false`，不选 TLS 后端。
-- feature `test-support`（只用于 dev-dependencies）提供每个领域都要跑的检查：`test_support::assert_forge_identifiers(&ENTRY)`（前缀与 63 字节上限）和 `test_support::assert_schema_equals_entities(&migrated, &expected, [EntityTable::of::<Entity>().index(..)])`（schema 等于 entity）。entity 是 crate 私有的，所以后者写成领域 crate 的单元测试，在三个后端上跑。
+- feature `test-support`（只用于 dev-dependencies）提供每个领域都要跑的检查：`test_support::assert_forge_identifiers(&ENTRY)`（前缀与 63 字节上限）和 `test_support::assert_schema_equals_entities(&migrated, &expected, [EntityTable::of::<Entity>().index(..).binary_key(..)])`（schema 等于 entity），以及它所基于的 `test_support::capture_schema`（单张表的 `SchemaCapture`）。entity 是 crate 私有的，所以后者写成领域 crate 的单元测试，在三个后端上跑。
 
 ### 结构：migration 是历史，entity 是当前状态
 
@@ -77,7 +77,9 @@ pub(super) const ENTRY: CreateForgeTable =
 - **名称有唯一来源**：领域 crate 的名称常量在它的 `migrations` 模块里（crate 私有），过渡期的表在 `aster_forge_db::schema::<table>::*`。条目引用这些常量，名称漂移会直接编译失败；store 一侧不导出任何建表 builder，也不知道 migration 条目名。
 - **entity 是当前状态**：entity、store 和查询描述当前 schema。entity 的列类型、长度和默认值与最新条目一致。
 - **一次 schema 变更 = entity 变更 + 新条目，同一个 PR**。以下测试保证迁移出的 schema 与 entity 一致（它分不出“新条目”和“改了已发布条目”，已发布条目不变仍靠 review，直到 schema 快照门禁 #169）：
-  - 领域 crate 的单元测试和本 crate 的 `tests/forge_schema.rs`（过渡期的表）都调用 `test_support::assert_schema_equals_entities`：在 SQLite、PostgreSQL、MySQL 上用迁移集合迁移空库，按列（归一化类型、可空、默认值）、主键、唯一键和具名索引，与“从当前 entity `Schema::create_table_from_entity` 建表 + 声明的索引集”比较。差异只允许出现在带理由的白名单里：MySQL 上 entity 的 `DateTimeUtc` 映射为 `timestamp`，迁移必须建成 `datetime(6)`（只放行这一个方向，迁移侧的普通 `timestamp` 会失败）；唯一键名不同（entity 用列约束，条目用具名唯一索引）；MySQL 键列的 `utf8mb4_0900_bin` 排序规则。
+  - 领域 crate 的单元测试和本 crate 的 `tests/forge_schema.rs`（过渡期的表）都调用 `test_support::assert_schema_equals_entities`：在 SQLite、PostgreSQL、MySQL 上用迁移集合迁移空库，再在同一后端的另一个空库上按 entity 建出期望的表，两边都用 `capture_schema` 取数据库**自己**对这张表的描述后逐行比较：PostgreSQL 用服务端的反解析函数（`format_type`、`pg_get_expr`、`pg_get_constraintdef`、`pg_get_indexdef`、`pg_get_triggerdef`，加上自增列拥有的序列参数），MySQL 用 `SHOW CREATE TABLE`（加触发器），SQLite 用 `sqlite_master` 里保存的 `CREATE` 文本（分词后比较，字符串字面量逐字节保留）。只去掉噪声：顺序、拼写（大小写、引号、空白、注释、`IF NOT EXISTS`、SQLite 默认的裸 `NULL` 约束）、MySQL 的 `AUTO_INCREMENT=N` 计数器。精度、排序规则、部分索引和表达式索引、生成列、默认值、触发器、表选项因此都按数据库实际存储的样子比较，不再靠手写的目录读取器逐项建模（旧读取器看不到 MySQL 的排序规则）。
+  - entity 表达不了的部分用 `EntityTable` 显式声明，作用在期望侧的建表语句上（从不改抓取到的文本）：`.index` / `.unique_index`（具名索引；entity 的唯一列必须声明成单列 `unique_index`，期望侧去掉列约束、改建该索引）；`.binary_key(col)`（与 `ddl::binary_key` 同名，MySQL 上加 `utf8mb4_0900_bin`）；MySQL 上 entity 的 `DateTimeUtc` 自动按 `datetime(6)` 期望（迁移侧的普通 `timestamp` 会失败）。没声明的差异一律报错；迁移库里没被声明的 `aster_forge_*` 表也报错。
+  - 检查自己有回归套件：`tests/schema_cases.rs` 和 `tests/fixtures/schema_cases/`（`cases.toml` 列出每个用例及其来源，`<后端>/<id>/` 下有 `expected.sql`、必须抓取相等的 `equal-<n>.sql`、必须抓取不同的 `wrong-<n>.sql`）。SQLite 部分始终运行，PostgreSQL、MySQL 部分在 RFC 0002 的 `containers` 测试集中运行。检查的任何漏洞都先作为一个失败的用例加入，修复让它变绿。
   - 同一测试经公开 store 每表写一行（微秒时间戳、最大长度、只差大小写的 id），读回逐字段比较。
   - 每张表都有一个不需要数据库的单元测试：entity 的表名、列集合与名称常量完全一致（领域 crate 里在 `migrations` 模块，过渡期的表在 `aster_forge_db`）。
 - **依赖方向只能是 migration → db**：只用表功能的程序（只发邮件的 worker、只查审计日志的读服务）只依赖 store：过渡期的表用 `aster_forge_db` 的表 feature，领域 crate 的表用该 crate 的 `store` feature（例如只查审计日志的读服务依赖 `aster_forge_audit` 的 `store`）；migration 由拥有 schema 的组件（服务启动、迁移 CLI）运行。`scripts/ci/check-db-runtime-isolation.py` 检查每个表 feature 单独启用时 `aster_forge_db` 能构建、每个领域 crate 只开 `store` 时能构建，且依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`（领域 crate 的树里也没有 TLS 后端）。

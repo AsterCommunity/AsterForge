@@ -37,18 +37,25 @@ use sea_orm_migration::sea_orm::{
 };
 
 /// Every table these sets create, as its entity describes it, plus the indexes its entry
-/// creates (what the entities cannot express). Unique keys the entity declares
-/// (`#[sea_orm(unique)]`) are compared as unique column sets.
+/// creates (what the entities cannot express): named indexes, and the keys created with
+/// `ddl::binary_key`. A unique column of the entity (`#[sea_orm(unique)]`) is declared as the
+/// migration's unique index.
 fn entity_tables() -> Vec<EntityTable> {
-    use schema::{mail_outbox as mail, scheduled_tasks as tasks, system_config as config};
+    use schema::{
+        mail_outbox as mail, runtime_leases as leases, scheduled_tasks as tasks,
+        system_config as config,
+    };
     vec![
-        EntityTable::of::<aster_forge_db::runtime_lease::Entity>(),
+        EntityTable::of::<aster_forge_db::runtime_lease::Entity>().binary_key(leases::ID),
         EntityTable::of::<aster_forge_db::scheduled_task::Entity>()
             .unique_index(
                 tasks::NAMESPACE_NAME_UNIQUE_INDEX,
                 &[tasks::NAMESPACE, tasks::NAME],
             )
-            .index(tasks::NEXT_RUN_INDEX, &[tasks::NEXT_RUN_AT]),
+            .index(tasks::NEXT_RUN_INDEX, &[tasks::NEXT_RUN_AT])
+            .binary_key(tasks::ID)
+            .binary_key(tasks::NAMESPACE)
+            .binary_key(tasks::NAME),
         EntityTable::of::<aster_forge_db::mail_outbox::Entity>()
             .index(
                 mail::DUE_INDEX,

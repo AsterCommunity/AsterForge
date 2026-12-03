@@ -1,0 +1,1 @@
+CREATE TABLE aster_forge_t (id bigint PRIMARY KEY AUTO_INCREMENT, note varchar(16) DEFAULT 'AUTO_INCREMENT');

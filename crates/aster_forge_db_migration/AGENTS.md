@@ -62,9 +62,19 @@ as authoritative for migration coordination and schema helpers.
   a new helper. Names here come only from `aster_forge_db::schema`, never as literals. A schema
   change is an entity change plus a new entry, in the same PR. `test_support::
   assert_schema_equals_entities` (used by `tests/forge_schema.rs` here and by each domain crate,
-  on all three backends) fails when the migrated schema and the entities disagree; its
-  normalizations carry a reason each. It cannot tell a new entry from an edited
-  shipped one: shipped entries never change, by review, until a schema snapshot gate (#169).
+  on all three backends) fails when the migrated schema and the entities disagree. It compares
+  two captures of the same server's own description of the table (`test_support::capture_schema`:
+  PostgreSQL's deparsers, MySQL's `SHOW CREATE TABLE`, SQLite's stored `CREATE` text), never a
+  hand-written catalog model; the expected side is the entity's statement with the `EntityTable`
+  declarations (named and unique indexes, `binary_key`, MySQL's `datetime(6)`), and an undeclared
+  `aster_forge_*` table fails. It cannot tell a new entry from an edited shipped one: shipped
+  entries never change, by review, until a schema snapshot gate (#169).
+- The schema check has its own regression suite, `tests/schema_cases.rs` with the cases in
+  `tests/fixtures/schema_cases/` (`cases.toml` lists each with its origin). **Every schema-check
+  bug lands first as a failing case** (a `wrong-<n>.sql` that captures equal, or an `equal-<n>.sql`
+  that does not), and its fix turns it green; a case is never removed to make the check pass. The
+  normalizers remove noise only (order, spelling, row counters); anything they would hide is a
+  missed regression.
 - The dependency direction is strictly migration → db: this crate's features enable the matching
   `aster_forge_db` features, never the reverse. Map store errors to entry names here if needed.
 - Every entry creates the final shape idempotently **at each step** (`IF NOT EXISTS`, indexes by

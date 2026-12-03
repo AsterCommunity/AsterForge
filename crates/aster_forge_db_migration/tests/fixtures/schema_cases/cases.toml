@@ -1,0 +1,199 @@
+# The schema-capture regression suite (tests/schema_cases.rs). One [[case]] per id; its files
+# are <backend>/<id>/expected.sql, equal-<n>.sql (must capture equal to expected) and
+# wrong-<n>.sql (must capture different). `layer = "entity"` cases test the EntityTable
+# declarations and live in tests/schema_cases.rs. A schema-check bug lands here first, failing.
+
+[[case]]
+id = "auto-increment-key"
+origin = "#202 r3.2"
+backends = ["sqlite", "postgres", "mysql"]
+what = "auto-increment is read from the key, not from text elsewhere"
+
+[[case]]
+id = "bare-null-constraint"
+origin = "new"
+backends = ["sqlite"]
+what = "a bare NULL constraint and DEFAULT NULL are no constraint; NOT NULL is one"
+
+[[case]]
+id = "binary-key-collation"
+origin = "new"
+backends = ["mysql"]
+what = "the collation of a byte-wise key (the old helper could not see collation)"
+
+[[case]]
+id = "check-constraint"
+origin = "new"
+backends = ["postgres", "mysql"]
+what = "a check constraint"
+
+[[case]]
+id = "column-collation"
+origin = "new"
+backends = ["postgres"]
+what = "a column collation"
+
+[[case]]
+id = "composite-primary-key-order"
+origin = "#202 r2.3"
+backends = ["sqlite", "postgres", "mysql"]
+what = "a composite primary key's column order"
+
+[[case]]
+id = "double-colon-in-a-string-default"
+origin = "#202 r2.1"
+backends = ["sqlite", "postgres"]
+what = "a '::' inside a string default is content, not a cast"
+
+[[case]]
+id = "expression-index-key"
+origin = "#202 r3.5"
+backends = ["sqlite", "postgres", "mysql"]
+what = "an expression key in an index"
+
+[[case]]
+id = "extra-generated-column"
+origin = "#202 r3.1"
+backends = ["sqlite", "postgres", "mysql"]
+what = "an extra generated column"
+
+[[case]]
+id = "foreign-key-action"
+origin = "new"
+backends = ["postgres"]
+what = "a foreign key and its action"
+
+[[case]]
+id = "index-method-and-order"
+origin = "new"
+backends = ["postgres"]
+what = "an index's method, column order and direction"
+
+[[case]]
+id = "index-prefix-length"
+origin = "#202 r2.6"
+backends = ["mysql"]
+what = "a prefix index does not pass for a full-column one"
+
+[[case]]
+id = "mysql-entity-timestamp"
+origin = "#202 r3.3"
+backends = ["mysql"]
+layer = "entity"
+what = "an entity timestamp must be migrated as datetime(6) on MySQL"
+
+[[case]]
+id = "nullability-uniqueness-and-indexes"
+origin = "new"
+backends = ["postgres", "mysql"]
+what = "nullability, uniqueness, and an extra or missing index"
+
+[[case]]
+id = "numeric-precision-and-scale"
+origin = "#202 r4.2"
+backends = ["postgres", "mysql"]
+what = "decimal precision and scale"
+
+[[case]]
+id = "owned-sequence-options"
+origin = "new"
+backends = ["postgres"]
+what = "the options of the sequence a serial column owns"
+
+[[case]]
+id = "partial-unique-index"
+origin = "#202 r2.4"
+backends = ["sqlite", "postgres"]
+what = "a partial unique index does not pass for a full one"
+
+[[case]]
+id = "quoted-default-content"
+origin = "#202 r4.3"
+backends = ["sqlite", "postgres", "mysql"]
+what = "a string default whose content has quotes, or spells null"
+
+[[case]]
+id = "rows-are-not-schema"
+origin = "new"
+backends = ["sqlite", "postgres", "mysql"]
+what = "rows (auto-increment counters, sequence positions) are not schema"
+
+[[case]]
+id = "spelling-is-not-a-change"
+origin = "new"
+backends = ["sqlite"]
+what = "the case of a type or identifier is not a change"
+
+[[case]]
+id = "table-options"
+origin = "new"
+backends = ["sqlite", "mysql"]
+what = "table options: STRICT and WITHOUT ROWID; engine and row format"
+
+[[case]]
+id = "timestamp-precision"
+origin = "#202 r2.5"
+backends = ["postgres", "mysql"]
+what = "fractional-second precision of a timestamp"
+
+[[case]]
+id = "trigger"
+origin = "new"
+backends = ["sqlite", "postgres", "mysql"]
+what = "a trigger"
+
+[[case]]
+id = "unlogged-table"
+origin = "new"
+backends = ["postgres"]
+what = "an unlogged table"
+[[case]]
+id = "declarations-must-fit-the-entity"
+origin = "new"
+backends = ["sqlite"]
+layer = "entity"
+what = "a missing table, and a declaration naming no entity column, are refused"
+
+[[case]]
+id = "entity-default-end-to-end"
+origin = "new"
+backends = ["sqlite"]
+layer = "entity"
+what = "a default the entity does not have is refused through assert_schema_equals_entities"
+
+[[case]]
+id = "mysql-binary-key-declaration"
+origin = "new"
+backends = ["mysql"]
+layer = "entity"
+what = "binary_key declares MySQL's byte-wise collation; without it either side differs"
+
+[[case]]
+id = "undeclared-forge-table"
+origin = "new"
+backends = ["sqlite"]
+layer = "entity"
+what = "a migrated aster_forge_* table no EntityTable declares is refused"
+
+[[case]]
+id = "unique-column-declared-as-index"
+origin = "new"
+backends = ["sqlite"]
+layer = "entity"
+what = "an entity's unique column compares as the declared unique index, which is required"
+[[case]]
+id = "identity-kind"
+origin = "new"
+backends = ["postgres"]
+what = "an identity column's kind (always or by default)"
+
+[[case]]
+id = "null-default"
+origin = "new"
+backends = ["postgres", "mysql"]
+what = "DEFAULT NULL is no default; a 'NULL' string default is one"
+[[case]]
+id = "generated-vs-default"
+origin = "new"
+backends = ["sqlite", "postgres", "mysql"]
+what = "a generated column does not pass for one with the same expression as its default"

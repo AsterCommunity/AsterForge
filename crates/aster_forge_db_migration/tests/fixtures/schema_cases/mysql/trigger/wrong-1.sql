@@ -1,0 +1,2 @@
+CREATE TABLE aster_forge_t (id bigint PRIMARY KEY AUTO_INCREMENT, a int);
+CREATE TRIGGER trg BEFORE INSERT ON aster_forge_t FOR EACH ROW SET NEW.a = 1;
