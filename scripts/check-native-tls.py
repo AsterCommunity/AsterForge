@@ -57,7 +57,11 @@ def tree(manifest_path: str | None, package: str, *features: str) -> str:
 
 def cargo(manifest_path: str | None, *args: str) -> str:
     command = ["cargo", *args, *(["--manifest-path", manifest_path] if manifest_path else [])]
-    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        sys.stderr.write(result.stderr)
+        raise SystemExit(f"error: `{' '.join(command)}` exited with {result.returncode}")
+    return result.stdout
 
 
 def main(argv: list[str] | None = None) -> int:

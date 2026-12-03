@@ -39,7 +39,9 @@ pub struct OtlpMetricsConfig {
     /// configured once like the client it passes to external authentication.
     ///
     /// The exporter overrides only its deadlines: `timeout` and `connect_timeout` are both set to
-    /// [`Self::timeout`]. Everything else, including the proxy, is kept as given.
+    /// [`Self::timeout`]. The TLS backend, proxy, trust roots, user agent and pool settings are
+    /// kept as given. The exporter's client is a blocking client, which has no idle-read timer or
+    /// async observer, so the builder's `read_timeout` and `observer` do not apply to it.
     ///
     /// `None` uses Forge's default: direct connections (no proxy) and the only compiled TLS
     /// backend. With both rustls and native-tls compiled in, `None` fails exporter construction

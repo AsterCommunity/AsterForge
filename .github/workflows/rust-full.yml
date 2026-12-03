@@ -73,12 +73,13 @@ jobs:
         # Each crate with every compatible feature: a workspace-wide --all-features build would
         # unify mutually exclusive backends (auth crypto, database and Redis TLS; #166).
         run: |
-          python3 scripts/ci/crate-test-plan.py --compatible-features | while IFS=$'\t' read -r package features; do
+          plan=$(python3 scripts/ci/crate-test-plan.py --compatible-features)
+          while IFS=$'\t' read -r package features; do
             echo "::group::clippy $package $features"
             # shellcheck disable=SC2086 # features holds separate cargo arguments
             cargo clippy --locked -p "$package" --all-targets $features -- -D warnings
             echo "::endgroup::"
-          done
+          done <<< "$plan"
 
       - name: Lint attribute policy
         run: perl scripts/check-lint-attributes.pl
@@ -146,6 +147,7 @@ jobs:
           # backends (#166), so the all-features run is per crate with every compatible feature.
           cargo hack test --workspace --exclude aster_forge_auth --all-targets --no-default-features --no-fail-fast
           cargo hack test --workspace --exclude aster_forge_auth --all-targets --each-feature --exclude-all-features --no-fail-fast
+          plan=$(python3 scripts/ci/crate-test-plan.py --compatible-features)
           status=0
           while IFS=$'\t' read -r package features; do
             [ "$package" = aster_forge_auth ] && continue
@@ -153,7 +155,7 @@ jobs:
             # shellcheck disable=SC2086 # features holds separate cargo arguments
             cargo test --locked -p "$package" --all-targets $features --no-fail-fast || status=1
             echo "::endgroup::"
-          done < <(python3 scripts/ci/crate-test-plan.py --compatible-features)
+          done <<< "$plan"
           exit "$status"
 
   rustdoc:

@@ -160,7 +160,8 @@ HTTP `route` 必须是路由模板；DB 只记录 backend/kind/status/elapsed，
 
 `outbound_http: Option<aster_forge_http::HttpClientBuilder>` 是产品的出站 HTTP 配置（TLS 后端、proxy、信任根、User-Agent），
 和产品给 external_auth 的 client 一样只配置一次。exporter 只覆盖两项：`timeout` 和 `connect_timeout` 都设为 `OtlpMetricsConfig::timeout`；
-其余（包括 proxy）原样保留。Forge 在专用线程上 `build_blocking()`，产品不会碰到「在 async runtime 内构造 blocking client」的 panic。
+TLS 后端、proxy、信任根、User-Agent 和连接池设置原样保留。exporter 用的是 blocking client，没有 idle-read 计时器和 async observer，
+所以 builder 上的 `read_timeout` 和 `observer` 对它不生效。Forge 在专用线程上 `build_blocking()`，产品不会碰到「在 async runtime 内构造 blocking client」的 panic。
 
 `None` 使用 Forge 的默认：直连（不读代理环境变量）、只编译了一个 TLS 后端时用它、HTTPS 使用系统信任。rustls 与 native-tls
 都编译进来时，`None` 在 exporter 构造（启动）时返回 `MetricError::TlsBackendNotChosen`，绝不退回 native-tls。
