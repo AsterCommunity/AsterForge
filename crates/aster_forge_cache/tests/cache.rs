@@ -50,7 +50,12 @@ async fn wait_for_redis_cache(endpoint: String) -> Arc<dyn aster_forge_cache::Ca
     };
 
     loop {
-        let cache = create_cache(&config, aster_forge_cache::CacheMetrics::disabled()).await;
+        let cache = create_cache(
+            &config,
+            aster_forge_cache::CacheMetrics::disabled(),
+            aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+        )
+        .await;
         if cache.backend_name() == "redis" {
             return cache;
         }
@@ -67,6 +72,7 @@ async fn test_create_cache_memory_backend_preserves_runtime_semantics() {
     let cache = create_cache(
         &cache_config("memory", 60),
         aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
     .await;
 
@@ -100,6 +106,7 @@ async fn test_memory_cache_round_trips_json_and_ignores_invalid_json() {
     let cache = create_cache(
         &cache_config("memory", 60),
         aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
     .await;
 
@@ -119,6 +126,7 @@ async fn test_memory_cache_delete_and_invalidate_prefix_remove_entries_and_reser
     let cache = create_cache(
         &cache_config("unknown-backend", 60),
         aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
     .await;
 
@@ -153,6 +161,7 @@ async fn test_memory_cache_set_if_absent_is_atomic_for_concurrent_callers() {
     let cache = create_cache(
         &cache_config("memory", 60),
         aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
     .await;
     let mut tasks = Vec::new();
@@ -182,6 +191,7 @@ async fn test_memory_cache_zero_ttl_entries_expire_immediately() {
     let cache = create_cache(
         &cache_config("memory", 60),
         aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
     .await;
 
@@ -211,6 +221,7 @@ async fn test_redis_backend_with_invalid_url_falls_back_to_memory() {
             default_ttl: 60,
         },
         aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
     .await;
 
@@ -232,6 +243,7 @@ async fn test_redis_backend_with_invalid_url_can_return_the_construction_error()
         },
         CacheBackendFailurePolicy::ReturnError,
         aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
     .await
     else {

@@ -36,9 +36,9 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 pub use gcra::{
-    DEFAULT_GCRA_BUCKET_CAPACITY, GcraClock, GcraDecision, GcraError, GcraFallback, GcraLimit,
-    GcraLimitError, GcraOutcome, GcraRefusal, GcraSource, MAX_GCRA_KEY_BYTES, MAX_GCRA_SPAN,
-    SystemGcraClock,
+    DEFAULT_GCRA_BUCKET_CAPACITY, GcraClock, GcraDecision, GcraError, GcraEvictionPolicy,
+    GcraFallback, GcraLimit, GcraLimitError, GcraOutcome, GcraRefusal, GcraSource,
+    MAX_GCRA_KEY_BYTES, MAX_GCRA_SPAN, SystemGcraClock,
 };
 #[cfg(feature = "runtime-component")]
 pub use health::{
@@ -99,6 +99,31 @@ pub enum CacheError {
     RedisVersionUnknown {
         /// The minimum version.
         required: &'static str,
+    },
+    /// [`GcraEvictionPolicy::RequireNoEviction`] was chosen, but Redis may evict GCRA buckets.
+    #[error(
+        "redis cache refuses to start: GcraEvictionPolicy::RequireNoEviction needs Redis to keep \
+         GCRA buckets until they expire (maxmemory 0 or maxmemory-policy noeviction), but INFO \
+         memory reports maxmemory {maxmemory} with maxmemory-policy {policy}; set \
+         maxmemory-policy noeviction (or maxmemory 0), use a Redis that does not evict for \
+         security limits, or construct the cache with GcraEvictionPolicy::AcceptEvictionRisk"
+    )]
+    RedisEvictionUnsafe {
+        /// `maxmemory` as reported, in bytes.
+        maxmemory: u64,
+        /// `maxmemory_policy` as reported.
+        policy: String,
+    },
+    /// [`GcraEvictionPolicy::RequireNoEviction`] was chosen, but `INFO memory` has no readable
+    /// value for a field the check needs.
+    #[error(
+        "redis cache refuses to start: GcraEvictionPolicy::RequireNoEviction needs {field} from \
+         INFO memory to confirm Redis does not evict GCRA buckets, but it is missing or \
+         unreadable"
+    )]
+    RedisEvictionUnknown {
+        /// The `INFO memory` field: `maxmemory` or `maxmemory_policy`.
+        field: &'static str,
     },
 }
 
@@ -379,12 +404,11 @@ pub trait CacheBackend: Send + Sync {
     ///   [`DEFAULT_GCRA_BUCKET_CAPACITY`]) and never evicts a live one (that would hand out a
     ///   fresh budget): a new bucket beyond it is [`GcraRefusal::CapacityExhausted`], logged and
     ///   counted.
-    /// - **Redis deployment.** The limit holds on Redis only while Redis keeps the bucket until
-    ///   it expires: `maxmemory 0`, or `maxmemory-policy noeviction`. Under any eviction policy
-    ///   (`volatile-*` included, since buckets carry a TTL) a bucket evicted under memory
-    ///   pressure starts full again, which admits up to `B` extra attempts, and no fallback
-    ///   applies because Redis answered. Run limits that protect security on a Redis that does
-    ///   not evict, such as a dedicated instance.
+    /// - **Redis eviction.** The limit holds on Redis only while Redis keeps the bucket until
+    ///   it expires (`maxmemory 0`, or `maxmemory-policy noeviction`): an evicted bucket starts
+    ///   full again, admitting up to `B` extra attempts, and no fallback applies because Redis
+    ///   answered. The product chooses at construction, with no default, whether an evicting
+    ///   Redis refuses to start or is accepted with a warning; see [`GcraEvictionPolicy`].
     /// - **Outage.** When Redis is unavailable, `fallback` applies (see [`GcraFallback`]); the
     ///   backend logs a warning and reports [`GcraEvent`]s to its [`CacheMetrics`].
     ///
@@ -456,12 +480,15 @@ impl CacheExt for dyn CacheBackend {
     }
 }
 
-/// Creates a cache backend with an explicit construction-failure policy.
+/// Creates a cache backend with an explicit construction-failure policy. `gcra_eviction` applies
+/// to a Redis backend (see [`GcraEvictionPolicy`]); a memory backend has no eviction of live
+/// buckets.
 ///
 /// # Errors
 ///
 /// Returns [`CacheError`] when the requested backend is unsupported or Redis initialization fails
-/// and [`CacheBackendFailurePolicy::ReturnError`] is selected.
+/// (including a [`GcraEvictionPolicy::RequireNoEviction`] check) and
+/// [`CacheBackendFailurePolicy::ReturnError`] is selected.
 #[cfg(feature = "memory")]
 #[cfg_attr(
     not(any(feature = "redis", feature = "redis-native-tls")),
@@ -474,6 +501,14 @@ pub async fn create_cache_with_policy(
     config: &CacheConfig,
     failure_policy: CacheBackendFailurePolicy,
     metrics: CacheMetrics,
+    #[cfg_attr(
+        not(any(feature = "redis", feature = "redis-native-tls")),
+        expect(
+            unused_variables,
+            reason = "Only the Redis backend reads it; keep one factory API across feature sets."
+        )
+    )]
+    gcra_eviction: GcraEvictionPolicy,
 ) -> Result<Arc<dyn CacheBackend>> {
     match config.normalized_backend().as_ref() {
         #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
@@ -482,6 +517,7 @@ pub async fn create_cache_with_policy(
                 &config.endpoint,
                 config.default_ttl,
                 metrics.clone(),
+                gcra_eviction,
             )
             .await
             {
@@ -532,11 +568,16 @@ fn handle_cache_backend_failure(
 /// Runtime assembly code should prefer [`create_cache_with_policy`] so the availability contract is
 /// explicit. This compatibility entry point keeps existing callers source-compatible.
 #[cfg(feature = "memory")]
-pub async fn create_cache(config: &CacheConfig, metrics: CacheMetrics) -> Arc<dyn CacheBackend> {
+pub async fn create_cache(
+    config: &CacheConfig,
+    metrics: CacheMetrics,
+    gcra_eviction: GcraEvictionPolicy,
+) -> Arc<dyn CacheBackend> {
     match create_cache_with_policy(
         config,
         CacheBackendFailurePolicy::FallbackToMemory,
         metrics.clone(),
+        gcra_eviction,
     )
     .await
     {
@@ -656,6 +697,7 @@ mod tests {
                 ..CacheConfig::default()
             },
             crate::CacheMetrics::disabled(),
+            super::GcraEvictionPolicy::RequireNoEviction,
         )
         .await;
 
@@ -672,6 +714,7 @@ mod tests {
                 default_ttl: 5,
             },
             crate::CacheMetrics::disabled(),
+            super::GcraEvictionPolicy::RequireNoEviction,
         )
         .await;
 
@@ -689,6 +732,7 @@ mod tests {
             },
             CacheBackendFailurePolicy::ReturnError,
             crate::CacheMetrics::disabled(),
+            super::GcraEvictionPolicy::RequireNoEviction,
         )
         .await
         else {
@@ -713,6 +757,7 @@ mod tests {
             },
             CacheBackendFailurePolicy::ReturnError,
             crate::CacheMetrics::disabled(),
+            super::GcraEvictionPolicy::RequireNoEviction,
         )
         .await
         else {

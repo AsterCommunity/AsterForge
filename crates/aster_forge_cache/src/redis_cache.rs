@@ -329,12 +329,24 @@ impl RedisCache {
     ///
     /// # Errors
     ///
-    /// Returns [`CacheError`] when the URL is invalid, the initial Redis connection fails, or the
+    /// `gcra_eviction` states how GCRA treats Redis's eviction policy; see
+    /// [`GcraEvictionPolicy`](crate::GcraEvictionPolicy).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CacheError`] when the URL is invalid, the initial Redis connection fails, the
     /// server is older than Redis 5.0 or does not report its version
-    /// ([`CacheError::RedisVersionUnsupported`], [`CacheError::RedisVersionUnknown`]).
-    pub async fn new(url: &str, default_ttl: u64, metrics: CacheMetrics) -> Result<Self> {
+    /// ([`CacheError::RedisVersionUnsupported`], [`CacheError::RedisVersionUnknown`]), or
+    /// `RequireNoEviction` finds that Redis may evict
+    /// ([`CacheError::RedisEvictionUnsafe`], [`CacheError::RedisEvictionUnknown`]).
+    pub async fn new(
+        url: &str,
+        default_ttl: u64,
+        metrics: CacheMetrics,
+        gcra_eviction: crate::GcraEvictionPolicy,
+    ) -> Result<Self> {
         let client = redis::Client::open(url)?;
-        Self::from_client(client, default_ttl, metrics).await
+        Self::from_client(client, default_ttl, metrics, gcra_eviction).await
     }
 
     /// Sets how many live GCRA buckets the local fallback keeps (default
@@ -352,14 +364,15 @@ impl RedisCache {
     ///
     /// # Errors
     ///
-    /// Returns [`CacheError`] when credential injection or URL parsing fails, or Redis cannot be
-    /// reached during initialization.
+    /// Returns [`CacheError`] when credential injection or URL parsing fails, Redis cannot be
+    /// reached during initialization, or a startup check of [`RedisCache::new`] fails.
     pub async fn from_credentials(
         base_url: &str,
         username: Option<&str>,
         password: Option<&str>,
         default_ttl: u64,
         metrics: CacheMetrics,
+        gcra_eviction: crate::GcraEvictionPolicy,
     ) -> Result<Self> {
         let url = aster_forge_utils::url::url_with_credentials(
             base_url,
@@ -373,16 +386,17 @@ impl RedisCache {
                 "invalid Redis cache connection configuration".to_string(),
             )
         })?;
-        Self::from_client(client, default_ttl, metrics).await
+        Self::from_client(client, default_ttl, metrics, gcra_eviction).await
     }
 
     pub(crate) async fn from_endpoint(
         endpoint: &CacheEndpoint,
         default_ttl: u64,
         metrics: CacheMetrics,
+        gcra_eviction: crate::GcraEvictionPolicy,
     ) -> Result<Self> {
         match endpoint {
-            CacheEndpoint::Url(url) => Self::new(url, default_ttl, metrics).await,
+            CacheEndpoint::Url(url) => Self::new(url, default_ttl, metrics, gcra_eviction).await,
             CacheEndpoint::Credentials {
                 base_url,
                 username,
@@ -394,6 +408,7 @@ impl RedisCache {
                     password.as_deref(),
                     default_ttl,
                     metrics,
+                    gcra_eviction,
                 )
                 .await
             }
@@ -404,6 +419,7 @@ impl RedisCache {
         client: redis::Client,
         default_ttl: u64,
         metrics: CacheMetrics,
+        gcra_eviction: crate::GcraEvictionPolicy,
     ) -> Result<Self> {
         let manager_config = redis::aio::ConnectionManagerConfig::new()
             .set_response_timeout(Some(REDIS_CACHE_OPERATION_TIMEOUT))
@@ -420,6 +436,12 @@ impl RedisCache {
             .query_async::<String>(&mut conn)
             .await?;
         check_redis_version(&info)?;
+        // `INFO`, not `CONFIG GET`: managed Redis services often disable `CONFIG`.
+        let memory = redis::cmd("INFO")
+            .arg("memory")
+            .query_async::<String>(&mut conn)
+            .await?;
+        check_gcra_eviction(&memory, gcra_eviction)?;
         Ok(Self {
             inner: RedisCacheInner::new(RedisConnectionManager::new(conn), default_ttl, metrics),
         })
@@ -912,6 +934,80 @@ fn check_redis_version(info: &str) -> Result<()> {
         });
     }
     Ok(())
+}
+
+/// Redis's eviction setting, as `INFO memory` reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RedisEviction {
+    maxmemory: u64,
+    policy: String,
+}
+
+impl RedisEviction {
+    /// Whether Redis keeps every key until it expires: no memory limit, or a limit that makes
+    /// writes fail instead of evicting.
+    fn keeps_keys(&self) -> bool {
+        self.maxmemory == 0 || self.policy == "noeviction"
+    }
+}
+
+/// Reads `maxmemory` and `maxmemory_policy` from `INFO memory`; the error names the field that is
+/// missing or unreadable.
+fn parse_redis_eviction(info: &str) -> std::result::Result<RedisEviction, &'static str> {
+    let field = |name: &str| {
+        info.lines().find_map(|line| {
+            let (key, value) = line.trim().split_once(':')?;
+            (key == name).then(|| value.trim())
+        })
+    };
+    let maxmemory = field("maxmemory")
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or("maxmemory")?;
+    let policy = field("maxmemory_policy")
+        .filter(|value| !value.is_empty())
+        .ok_or("maxmemory_policy")?;
+    Ok(RedisEviction {
+        maxmemory,
+        policy: policy.to_string(),
+    })
+}
+
+/// Applies the product's [`GcraEvictionPolicy`](crate::GcraEvictionPolicy) to `INFO memory` at
+/// construction: refuse, or warn once.
+fn check_gcra_eviction(info: &str, choice: crate::GcraEvictionPolicy) -> Result<()> {
+    let observed = parse_redis_eviction(info);
+    match choice {
+        crate::GcraEvictionPolicy::RequireNoEviction => {
+            let eviction = observed.map_err(|field| CacheError::RedisEvictionUnknown { field })?;
+            if eviction.keeps_keys() {
+                Ok(())
+            } else {
+                Err(CacheError::RedisEvictionUnsafe {
+                    maxmemory: eviction.maxmemory,
+                    policy: eviction.policy,
+                })
+            }
+        }
+        crate::GcraEvictionPolicy::AcceptEvictionRisk => {
+            match observed {
+                Ok(eviction) if eviction.keeps_keys() => {}
+                Ok(eviction) => tracing::warn!(
+                    maxmemory = eviction.maxmemory,
+                    maxmemory_policy = %eviction.policy,
+                    "redis cache may evict GCRA buckets (GcraEvictionPolicy::AcceptEvictionRisk): \
+                     an evicted bucket starts full again and may admit up to its burst of extra \
+                     attempts"
+                ),
+                Err(field) => tracing::warn!(
+                    field,
+                    "redis cache could not read its eviction setting from INFO memory \
+                     (GcraEvictionPolicy::AcceptEvictionRisk): if Redis evicts, an evicted GCRA \
+                     bucket starts full again and may admit up to its burst of extra attempts"
+                ),
+            }
+            Ok(())
+        }
+    }
 }
 
 fn duration_millis_u64(duration: Duration) -> u64 {
@@ -2450,6 +2546,133 @@ mod tests {
                 "{invalid:?}"
             );
         }
+    }
+
+    /// An `INFO memory` reply with the given `maxmemory` and `maxmemory_policy` lines (`None`
+    /// leaves the line out), between the neighbouring fields a real reply has.
+    fn info_memory(maxmemory: Option<&str>, policy: Option<&str>) -> String {
+        let maxmemory = maxmemory
+            .map(|value| ["maxmemory:", value, "\r\nmaxmemory_human:0B\r\n"].concat())
+            .unwrap_or_default();
+        let policy = policy
+            .map(|value| ["maxmemory_policy:", value, "\r\n"].concat())
+            .unwrap_or_default();
+        [
+            "# Memory\r\nused_memory:1043280\r\nused_memory_human:1018.83K\r\n",
+            &maxmemory,
+            &policy,
+            "allocator_frag_ratio:1.00\r\n",
+        ]
+        .concat()
+    }
+
+    /// `RequireNoEviction` accepts only a Redis that keeps keys until they expire, and refuses an
+    /// evicting or unreadable one with the setting it found.
+    #[test]
+    fn require_no_eviction_accepts_only_a_redis_that_does_not_evict() {
+        use crate::GcraEvictionPolicy::RequireNoEviction;
+        for (maxmemory, policy) in [
+            ("0", "noeviction"),
+            ("67108864", "noeviction"),
+            ("0", "allkeys-lru"),
+            ("0", "volatile-ttl"),
+        ] {
+            assert!(
+                super::check_gcra_eviction(
+                    &info_memory(Some(maxmemory), Some(policy)),
+                    RequireNoEviction
+                )
+                .is_ok(),
+                "{maxmemory} {policy}"
+            );
+        }
+        for policy in [
+            "allkeys-lru",
+            "volatile-lru",
+            "allkeys-lfu",
+            "volatile-lfu",
+            "allkeys-random",
+            "volatile-random",
+            "volatile-ttl",
+        ] {
+            assert_eq!(
+                super::check_gcra_eviction(
+                    &info_memory(Some("1"), Some(policy)),
+                    RequireNoEviction
+                )
+                .unwrap_err()
+                .to_string(),
+                crate::CacheError::RedisEvictionUnsafe {
+                    maxmemory: 1,
+                    policy: policy.to_string()
+                }
+                .to_string(),
+            );
+        }
+        let refused = super::check_gcra_eviction(
+            &info_memory(Some("67108864"), Some("allkeys-lru")),
+            RequireNoEviction,
+        )
+        .unwrap_err();
+        let message = refused.to_string();
+        for needle in [
+            "maxmemory 67108864",
+            "maxmemory-policy allkeys-lru",
+            "noeviction",
+            "AcceptEvictionRisk",
+        ] {
+            assert!(message.contains(needle), "{needle}: {message}");
+        }
+        for (info, missing) in [
+            (info_memory(None, Some("noeviction")), "maxmemory"),
+            (info_memory(Some(""), Some("noeviction")), "maxmemory"),
+            (info_memory(Some("-1"), Some("noeviction")), "maxmemory"),
+            (info_memory(Some("64mb"), Some("noeviction")), "maxmemory"),
+            (info_memory(Some("0"), None), "maxmemory_policy"),
+            (info_memory(Some("0"), Some("")), "maxmemory_policy"),
+            (String::new(), "maxmemory"),
+        ] {
+            assert!(
+                matches!(
+                    super::check_gcra_eviction(&info, RequireNoEviction),
+                    Err(crate::CacheError::RedisEvictionUnknown { field }) if field == missing
+                ),
+                "{info:?}"
+            );
+        }
+    }
+
+    /// `AcceptEvictionRisk` always constructs; it warns once with the observed setting when Redis
+    /// may evict or the setting cannot be read, and stays quiet when Redis does not evict.
+    #[test]
+    fn accept_eviction_risk_constructs_and_warns_with_the_observed_setting() {
+        use crate::GcraEvictionPolicy::AcceptEvictionRisk;
+        let warnings = |info: String| {
+            let logs = aster_forge_test::logs::CapturedLogs::default();
+            logs.capture(|| {
+                assert!(super::check_gcra_eviction(&info, AcceptEvictionRisk).is_ok());
+            });
+            logs.text()
+                .lines()
+                .filter(|line| line.contains("WARN"))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let evicting = warnings(info_memory(Some("67108864"), Some("allkeys-lru")));
+        assert_eq!(evicting.len(), 1, "{evicting:?}");
+        assert!(evicting[0].contains("allkeys-lru"), "{evicting:?}");
+        assert!(evicting[0].contains("67108864"), "{evicting:?}");
+        let unreadable = warnings(info_memory(Some("0"), None));
+        assert_eq!(unreadable.len(), 1, "{unreadable:?}");
+        assert!(unreadable[0].contains("maxmemory_policy"), "{unreadable:?}");
+        assert_eq!(
+            warnings(info_memory(Some("0"), Some("allkeys-lru"))),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            warnings(info_memory(Some("67108864"), Some("noeviction"))),
+            Vec::<String>::new()
+        );
     }
 
     /// Both sides of the Redis 5.0 boundary, read from `INFO server`.

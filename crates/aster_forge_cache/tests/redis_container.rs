@@ -34,6 +34,7 @@ async fn redis_cache() -> (RedisTestContainer, RedisCache) {
         container.url(),
         60,
         aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
     .await
     .expect("Redis cache should connect to the test container");
@@ -50,6 +51,7 @@ async fn raw_reserved_password_connects_and_round_trips_cache_data() {
         Some(password),
         60,
         aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
     .await
     .expect("raw Redis password should be encoded by Forge");
@@ -71,6 +73,7 @@ async fn raw_reserved_password_connects_and_round_trips_cache_data() {
         Some(wrong_password),
         60,
         aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
     .await;
     let Err(error) = result else {
@@ -217,9 +220,14 @@ async fn redis_cache_satisfies_the_increment_contract() {
             let url = url.clone();
             async move {
                 let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(
-                    RedisCache::new(&url, 3_600, aster_forge_cache::CacheMetrics::disabled())
-                        .await
-                        .expect("Redis cache should connect to the test container"),
+                    RedisCache::new(
+                        &url,
+                        3_600,
+                        aster_forge_cache::CacheMetrics::disabled(),
+                        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+                    )
+                    .await
+                    .expect("Redis cache should connect to the test container"),
                 );
                 cache
             }
@@ -230,6 +238,7 @@ async fn redis_cache_satisfies_the_increment_contract() {
                     &default_ttl_url,
                     1,
                     aster_forge_cache::CacheMetrics::disabled(),
+                    aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
                 )
                 .await
                 .expect("Redis cache should connect to the test container"),
@@ -378,9 +387,14 @@ async fn gcra_decides_with_the_redis_server_clock() {
     use aster_forge_cache::{GcraDecision, GcraFallback, GcraSource};
     let container = RedisTestContainer::start(test_suite()).await;
     let url = own_database(container.url(), 14);
-    let cache = RedisCache::new(&url, 60, aster_forge_cache::CacheMetrics::disabled())
-        .await
-        .expect("Redis cache should connect to the test container");
+    let cache = RedisCache::new(
+        &url,
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+    )
+    .await
+    .expect("Redis cache should connect to the test container");
     let mut keys = GcraKeys::new(&url);
     let key = keys.key("gcra-server-clock");
     let period = std::time::Duration::from_secs(30);
@@ -488,6 +502,7 @@ async fn gcra_burst_over_several_connections_admits_exactly_the_burst() {
                 container.url(),
                 60,
                 aster_forge_cache::CacheMetrics::disabled(),
+                aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
             )
             .await
             .expect("Redis cache should connect to the test container"),
@@ -532,9 +547,14 @@ async fn gcra_corrupt_state_and_invalidation_leave_buckets_alone() {
     use aster_forge_cache::{GcraError, GcraFallback};
     let container = RedisTestContainer::start(test_suite()).await;
     let url = own_database(container.url(), 15);
-    let cache = RedisCache::new(&url, 60, aster_forge_cache::CacheMetrics::disabled())
-        .await
-        .expect("Redis cache should connect to the test container");
+    let cache = RedisCache::new(
+        &url,
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+    )
+    .await
+    .expect("Redis cache should connect to the test container");
     let client = redis::Client::open(url.as_str()).expect("redis client should open");
     let mut conn = client
         .get_multiplexed_async_connection()
@@ -589,6 +609,7 @@ async fn construction_checks_the_redis_version() {
         container.url(),
         60,
         aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
     .await
     .expect("Redis 7 satisfies the 5.0 requirement");
@@ -631,6 +652,7 @@ async fn gcra_permission_errors_are_command_errors_not_corrupt_state() {
         &with_user(&no_get),
         60,
         aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
     .await
     .expect("INFO is allowed for this user");
@@ -656,6 +678,7 @@ async fn gcra_permission_errors_are_command_errors_not_corrupt_state() {
         &with_user(&no_info),
         60,
         aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
     .await;
     let message = match refused {
@@ -703,6 +726,7 @@ async fn gcra_runs_on_redis_5_without_script_effects_replication() {
         &format!("redis://127.0.0.1:{port}/0"),
         60,
         aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
     .await
     .expect("Redis 5.0 satisfies the version requirement");
@@ -725,4 +749,68 @@ async fn gcra_runs_on_redis_5_without_script_effects_replication() {
                 && retry_after <= std::time::Duration::from_secs(30)),
         "{decisions:?}"
     );
+}
+
+/// An evicting Redis (`maxmemory 64mb`, `allkeys-lru`): `RequireNoEviction` refuses to start and
+/// names the setting found; `AcceptEvictionRisk` starts and warns once with it. (Every other
+/// test here constructs with `RequireNoEviction` on a Redis without `maxmemory`.)
+#[tokio::test]
+async fn the_gcra_eviction_policy_is_checked_against_a_real_redis() {
+    use aster_forge_cache::{CacheError, GcraEvictionPolicy};
+    use testcontainers::core::{IntoContainerPort, WaitFor};
+    use testcontainers::runners::AsyncRunner;
+    use testcontainers::{GenericImage, ImageExt};
+
+    let container = GenericImage::new("redis", "7-alpine")
+        .with_exposed_port(6379.tcp())
+        .with_wait_for(WaitFor::message_on_stdout("Ready to accept connections"))
+        .with_cmd([
+            "redis-server",
+            "--maxmemory",
+            "64mb",
+            "--maxmemory-policy",
+            "allkeys-lru",
+        ])
+        .start()
+        .await
+        .expect("an evicting Redis container should start");
+    let port = container
+        .get_host_port_ipv4(6379.tcp())
+        .await
+        .expect("the Redis port should be mapped");
+    let url = format!("redis://127.0.0.1:{port}/0");
+
+    let refused = RedisCache::new(
+        &url,
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+        GcraEvictionPolicy::RequireNoEviction,
+    )
+    .await;
+    match refused {
+        Err(CacheError::RedisEvictionUnsafe { maxmemory, policy }) => {
+            assert_eq!(maxmemory, 64 * 1024 * 1024);
+            assert_eq!(policy, "allkeys-lru");
+        }
+        Err(other) => panic!("an evicting Redis must be refused, got {other:?}"),
+        Ok(_) => panic!("an evicting Redis must be refused"),
+    }
+
+    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let accepted = logs
+        .capture_future(RedisCache::new(
+            &url,
+            60,
+            aster_forge_cache::CacheMetrics::disabled(),
+            GcraEvictionPolicy::AcceptEvictionRisk,
+        ))
+        .await;
+    assert!(
+        accepted.is_ok(),
+        "AcceptEvictionRisk starts on an evicting Redis"
+    );
+    let text = logs.text();
+    let warnings: Vec<_> = text.lines().filter(|line| line.contains("WARN")).collect();
+    assert_eq!(warnings.len(), 1, "{text}");
+    assert!(warnings[0].contains("allkeys-lru"), "{text}");
 }

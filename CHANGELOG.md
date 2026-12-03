@@ -87,6 +87,9 @@ cutover: stop old instances before the new one migrates. (#139)
   - **Metrics.** Backends report `GcraEvent::{RedisUnavailable, FallbackUsed,
     CapacityExhausted}` to a new `CacheMetricsRecorder` themselves. The
     `aster_forge_metrics` implementation follows in its own PR.
+  - **Redis eviction.** The product chooses at construction whether an
+    evicting Redis refuses to start (`GcraEvictionPolicy::RequireNoEviction`)
+    or is accepted with a warning (`AcceptEvictionRisk`).
   - **Redis version.** The Redis backend now refuses to construct against a
     server older than Redis 5.0 (`CacheError::RedisVersionUnsupported`) or one
     whose `INFO server` has no readable version (`RedisVersionUnknown`). An
@@ -103,9 +106,16 @@ cutover: stop old instances before the new one migrates. (#139)
     explicit choice.
   - Deployments on Redis older than 5.0 must upgrade, and the cache's Redis
     user needs permission to run `INFO`.
-  - GCRA limits hold on Redis only without eviction (`maxmemory 0` or
-    `maxmemory-policy noeviction`): an evicted bucket starts full again. Put
-    limits that protect security on a Redis that does not evict. (#189)
+  - `RedisCache::new`, `RedisCache::from_credentials`, `create_cache` and
+    `create_cache_with_policy` also take a `GcraEvictionPolicy`, with no
+    default. An evicted GCRA bucket starts full again, so
+    `RequireNoEviction` reads `INFO memory` at connect and refuses to start
+    unless Redis has `maxmemory 0` or `maxmemory-policy noeviction`
+    (`CacheError::RedisEvictionUnsafe`, or `RedisEvictionUnknown` when a field
+    is missing). `AcceptEvictionRisk`, for a Redis that is also a
+    general-purpose cache with eviction, starts anyway and logs one warning
+    with the observed setting. Products that share one evicting Redis between
+    the cache and security limits must choose explicitly. (#189)
 
 - **`ReverseDns` identifiers** — `aster_forge_utils::reverse_dns::ReverseDns` is the one
   reverse-DNS identifier type (`com.astercosm.forge.audit`): at least 2 segments, each starting
