@@ -197,12 +197,13 @@ startup 阶段可以用 `aster_forge_runtime::StartupCoordinator` 记录必需/�
 
 ## 数据库和 migration
 
-新项目不要复制 Forge 已经拥有的基础表结构，也不要自己建这些表。Forge 自有表（`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`）的建表、索引和之后的每次变更都由各领域的 Forge 迁移集合交付，条目以 `<领域>/<条目名>` 记录在独立的历史表 `aster_forge_migrations`；产品按需启用表 feature 并显式 extend 用到的领域（`ForgeMigrations::new().extend(aster_forge_db_migration::runtime_lease_migrations()).extend(aster_forge_audit::migrations())…`；已经搬到领域 crate 的表由那个 crate 的 `migrations` feature 提供），自己的 Migrator 只列产品 migration：
+新项目不要复制 Forge 已经拥有的基础表结构，也不要自己建这些表。Forge 自有表（`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`）的建表、索引和之后的每次变更都由各领域的 Forge 迁移集合交付，条目以 `<领域>/<条目名>` 记录在独立的历史表 `aster_forge_migrations`；产品按需启用表 feature 并显式 extend 用到的领域（`ForgeMigrations::new().extend(aster_forge_runtime::migrations()).extend(aster_forge_audit::migrations())…`；已经搬到领域 crate 的表由那个 crate 的 `migrations` feature 提供），自己的 Migrator 只列产品 migration：
 
 ```toml
 aster_forge_audit = { workspace = true, features = ["migrations"] }
 aster_forge_db_migration = { workspace = true, features = ["system-config"] }
 aster_forge_mail = { workspace = true, features = ["migrations"] }
+aster_forge_runtime = { workspace = true, features = ["migrations"] }
 aster_forge_tasks = { workspace = true, features = ["migrations"] }
 ```
 

@@ -393,12 +393,13 @@ async fn stored_lease(db: &DatabaseConnection) -> StoredLease {
 /// read on a connection the writes never used equals what each operation was given, truncated,
 /// after the first acquisition, a renewal, a release and a takeover, each a microsecond apart so
 /// that every written field moves and every kept one is seen to stay. A contender's standby
-/// reports the stored expiry.
+/// reports the stored expiry. The contender has a pool of its own; `reader` only reads.
 async fn stored_timestamps_equal_a_fresh_read(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = migrated(&database).await;
     let reader = database.second_connection().await;
-    let contender = store_on(&reader).await;
+    let contender_db = database.second_connection().await;
+    let contender = store_on(&contender_db).await;
     let cases = [
         (
             utc("2026-06-01T12:00:00.123456789Z"),
@@ -449,6 +450,7 @@ async fn stored_timestamps_equal_a_fresh_read(backend: Backend) {
 
         assert_later_steps(&store, &contender, &reader, given, stored).await;
     }
+    contender_db.close().await.expect("close");
     reader.close().await.expect("close");
     database.cleanup().await;
 }
@@ -557,6 +559,57 @@ fn reader_lock(backend: Backend) -> (&'static [&'static str], &'static str) {
             "UNLOCK TABLES",
         ),
     }
+}
+
+/// Records the kind of every query a connection runs.
+#[derive(Default)]
+struct QueryLog(std::sync::Mutex<Vec<aster_forge_db::DbQueryKind>>);
+
+impl QueryLog {
+    fn take(&self) -> Vec<aster_forge_db::DbQueryKind> {
+        std::mem::take(&mut *self.0.lock().expect("query log"))
+    }
+}
+
+impl aster_forge_db::DbMetricsRecorder for QueryLog {
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn record_db_query(&self, metric: &aster_forge_db::DbQueryMetric) {
+        self.0.lock().expect("query log").push(metric.kind);
+    }
+}
+
+/// The first acquisition of a lease is exactly one `INSERT` on the store's connection: no read
+/// before it and none after it (#211). Any statement after the insert could fail while the lease
+/// is already held; the lock probe below shows such a failure is reported, this shows none is
+/// issued, wherever it would sit relative to the test hook.
+async fn the_first_acquisition_is_exactly_one_insert(backend: Backend) {
+    use aster_forge_db::DbQueryKind;
+
+    let database = TestDatabase::new(backend).await;
+    migrate_runtime(&database.db).await.expect("migrate");
+    let log = std::sync::Arc::new(QueryLog::default());
+    let handles = database.recorded_connection(log.clone()).await;
+    let store = store_on(handles.writer()).await;
+    log.take();
+    assert_eq!(
+        acquire(&store, "node-a", Utc::now(), 30).await,
+        RuntimeLeaseAcquire::Acquired { generation: 1 }
+    );
+    assert_eq!(log.take(), [DbQueryKind::Insert], "the first acquisition");
+    // A takeover is not a first acquisition: it reads the row, then updates it.
+    let later = Utc::now() + chrono::Duration::minutes(5);
+    assert_eq!(
+        acquire(&store, "node-b", later, 30).await,
+        RuntimeLeaseAcquire::Acquired { generation: 2 }
+    );
+    let takeover = log.take();
+    assert_eq!(takeover.first(), Some(&DbQueryKind::Insert), "{takeover:?}");
+    assert!(takeover.contains(&DbQueryKind::Update), "{takeover:?}");
+    handles.close().await.expect("close");
+    database.cleanup().await;
 }
 
 /// A failure after the insert cannot fail the first acquisition or skip a generation (#211).
@@ -880,6 +933,14 @@ mod races {
     /// contender that reads after another one won legitimately reacquires with
     /// the next generation; what must never happen is two contenders getting
     /// the same generation.
+    ///
+    /// Probabilistic coverage: `tokio::spawn` does not force two contenders to read the same
+    /// generation before either compare-and-set runs, so a missing generation predicate fails
+    /// this test only when the scheduler happens to interleave them (ten rounds of eight raise
+    /// the odds; they do not guarantee it). `PostgreSQL` has a deterministic version
+    /// (`assert_same_owner_contenders_reading_one_generation_have_one_winner`); `MySQL` has
+    /// none, since its duplicate-key check blocks under the holder's lock. Converting these races
+    /// to pause-point interleavings is tracked in #240.
     pub(super) async fn assert_one_winner_for_same_owner_reacquire(db: &DatabaseConnection) {
         for _ in 0..10 {
             reset(db).await;
@@ -1353,6 +1414,7 @@ async fn contract(backend: Backend) {
     acquire_fence_takeover_release(backend).await;
     stored_timestamps_equal_a_fresh_read(backend).await;
     a_failure_after_the_insert_cannot_fail_the_acquisition(backend).await;
+    the_first_acquisition_is_exactly_one_insert(backend).await;
     owner_ids_differing_in_case_are_different_owners(backend).await;
     adoption_discards_the_legacy_leases(backend).await;
     adoption_can_import_a_lease_without_generation(backend).await;

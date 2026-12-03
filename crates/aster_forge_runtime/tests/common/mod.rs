@@ -126,6 +126,30 @@ impl TestDatabase {
         Database::connect(options).await.expect("second connection")
     }
 
+    /// A connection to the same database whose every query is reported to `recorder` (a pool
+    /// of one connection, through `aster_forge_db::Database`'s metrics hook).
+    pub async fn recorded_connection(
+        &self,
+        recorder: aster_forge_db::SharedDbMetricsRecorder,
+    ) -> aster_forge_db::DbHandles {
+        let url = match &self.owner {
+            Owner::Sqlite(directory) => sqlite_database_url(directory.join("runtime.db")),
+            #[cfg(feature = "database-container-tests")]
+            Owner::Postgres(_, database) => database.url().to_owned(),
+            #[cfg(feature = "database-container-tests")]
+            Owner::MySql(container, name) => container.database_url(name),
+        };
+        aster_forge_db::Database::connect(&aster_forge_db::DatabaseConfig {
+            url: url.into(),
+            pool_size: 1,
+            retry_count: 0,
+        })
+        .metrics(recorder)
+        .open()
+        .await
+        .expect("recorded connection")
+    }
+
     pub fn backend(&self) -> DatabaseBackend {
         sea_orm::ConnectionTrait::get_database_backend(&self.db)
     }

@@ -370,7 +370,7 @@ aster_forge_tasks::run_leased_background_tasks(
 .await;
 ```
 
-产品仍然负责 lease id、owner id、store、具体 worker 列表和每个 worker 的业务函数。Forge 只保证获得 lease 后启动 `BackgroundTasks`，并在失去 lease、本地 deadline 到达或进程 shutdown 时按统一规则关闭这组 worker。start 闭包收到的 `RuntimeLeaseFence` 属于本次获得，破坏性 worker 用它保护写入（见 `aster_forge_db` 文档“用 fence 保护破坏性任务”）。
+产品仍然负责 lease id、owner id、store、具体 worker 列表和每个 worker 的业务函数。Forge 只保证获得 lease 后启动 `BackgroundTasks`，并在失去 lease、本地 deadline 到达或进程 shutdown 时按统一规则关闭这组 worker。start 闭包收到的 `RuntimeLeaseFence` 属于本次获得，破坏性 worker 用它保护写入（见 [`aster_forge_runtime` 文档“用 fence 保护破坏性任务”](/crates/aster_forge_runtime/#用-fence-保护破坏性任务)）。
 
 ## Dedupe Key
 
