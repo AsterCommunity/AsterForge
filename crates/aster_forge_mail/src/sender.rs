@@ -10,8 +10,10 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aster_forge_utils::tls::{TlsBackend, TlsBackendChoiceError, resolve_tls_backend};
 use async_trait::async_trait;
 use lettre::message::{Mailbox, MultiPart, SinglePart, header::ContentType};
+use lettre::transport::smtp::AsyncSmtpTransportBuilder;
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Address, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use tokio::time::timeout;
@@ -20,6 +22,62 @@ use crate::{MailMessage, MailRecipient, MailRuntimeSettings, RenderedMail};
 
 /// Default timeout applied to one SMTP send attempt.
 pub const DEFAULT_SMTP_SEND_TIMEOUT_SECS: u64 = 15;
+
+/// The port on which [`SmtpMailSender`] uses implicit TLS (SMTPS); any other port with
+/// encryption enabled uses STARTTLS, required.
+#[cfg(any(feature = "rustls", feature = "native-tls"))]
+const IMPLICIT_TLS_PORT: u16 = 465;
+
+/// The TLS backends this build compiled in. Rustls is the default feature; native TLS is used
+/// only when the product chooses it, by enabling only `native-tls` or by passing
+/// [`TlsBackend::Native`].
+///
+/// With exactly one backend compiled in, a sender built without a choice uses that one. With both
+/// compiled in (Cargo feature unification can do that), [`SmtpMailSenderBuilder::build`]
+/// requires [`SmtpMailSenderBuilder::tls_backend`] and otherwise fails with
+/// [`SmtpMailSenderBuildError::TlsBackendNotChosen`]: Forge never falls back to native TLS.
+/// Without any TLS feature plaintext SMTP still works, and settings that require TLS fail with
+/// [`MailDeliveryError::TlsBackendNotCompiled`].
+const COMPILED_TLS_BACKENDS: &[TlsBackend] = &[
+    #[cfg(feature = "rustls")]
+    TlsBackend::Rustls,
+    #[cfg(feature = "native-tls")]
+    TlsBackend::Native,
+];
+
+/// Why [`SmtpMailSenderBuilder::build`] made no sender.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SmtpMailSenderBuildError {
+    /// Both the rustls and the native-tls backends are compiled in, and the builder was given no
+    /// [`TlsBackend`]. Forge does not pick one: native TLS is never an implicit default.
+    TlsBackendNotChosen,
+    /// The builder chose a [`TlsBackend`] that `aster_forge_mail` was built without.
+    TlsBackendNotCompiled {
+        /// The chosen backend.
+        backend: TlsBackend,
+    },
+}
+
+impl fmt::Display for SmtpMailSenderBuildError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TlsBackendNotChosen => formatter.write_str(
+                "both SMTP TLS backends are compiled in (rustls and native-tls) and none was \
+                 chosen; call SmtpMailSenderBuilder::tls_backend(TlsBackend::Rustls) or \
+                 SmtpMailSenderBuilder::tls_backend(TlsBackend::Native) \
+                 (aster_forge_utils::tls::TlsBackend)",
+            ),
+            Self::TlsBackendNotCompiled { backend } => write!(
+                formatter,
+                "the {backend} SMTP TLS backend was chosen but aster_forge_mail was built \
+                 without its `{backend}` feature"
+            ),
+        }
+    }
+}
+
+impl Error for SmtpMailSenderBuildError {}
 
 /// Error returned by shared mail senders.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +92,9 @@ pub enum MailDeliveryError {
     Delivery(String),
     /// Local sender state failed.
     Internal(String),
+    /// The SMTP settings require TLS (encryption enabled: implicit TLS on port 465, STARTTLS
+    /// otherwise) but this build has no TLS backend. Plaintext settings still deliver.
+    TlsBackendNotCompiled,
 }
 
 impl fmt::Display for MailDeliveryError {
@@ -44,6 +105,10 @@ impl fmt::Display for MailDeliveryError {
             | Self::Config(message)
             | Self::Delivery(message)
             | Self::Internal(message) => formatter.write_str(message),
+            Self::TlsBackendNotCompiled => formatter.write_str(
+                "the SMTP settings require TLS but aster_forge_mail was built without a TLS \
+                 backend; enable its `rustls` or `native-tls` feature",
+            ),
         }
     }
 }
@@ -72,14 +137,6 @@ pub fn memory_sender() -> Arc<dyn MailSender> {
 /// Downcasts a sender reference to [`MemoryMailSender`].
 pub fn memory_sender_ref(sender: &Arc<dyn MailSender>) -> Option<&MemoryMailSender> {
     sender.as_ref().as_any().downcast_ref::<MemoryMailSender>()
-}
-
-/// Creates an SMTP sender backed by a runtime settings provider.
-pub fn smtp_sender<F>(settings_provider: F) -> Arc<dyn MailSender>
-where
-    F: Fn() -> MailRuntimeSettings + Send + Sync + 'static,
-{
-    Arc::new(SmtpMailSender::new(settings_provider))
 }
 
 /// In-memory sender that stores sent messages.
@@ -130,33 +187,93 @@ impl MailSender for MemoryMailSender {
 }
 
 /// SMTP sender that reads runtime settings immediately before each delivery.
+///
+/// Built once at startup with [`SmtpMailSender::builder`], which resolves the TLS backend.
 pub struct SmtpMailSender<F>
 where
     F: Fn() -> MailRuntimeSettings + Send + Sync + 'static,
 {
     settings_provider: F,
     timeout: Duration,
+    tls_backend: Option<TlsBackend>,
 }
 
 impl<F> SmtpMailSender<F>
 where
     F: Fn() -> MailRuntimeSettings + Send + Sync + 'static,
 {
-    /// Creates an SMTP sender using the default send timeout.
-    pub fn new(settings_provider: F) -> Self {
-        Self {
+    /// Starts a sender that calls `settings_provider` before each delivery, with the default
+    /// send timeout ([`DEFAULT_SMTP_SEND_TIMEOUT_SECS`]) and no explicit TLS backend.
+    pub fn builder(settings_provider: F) -> SmtpMailSenderBuilder<F> {
+        SmtpMailSenderBuilder {
             settings_provider,
             timeout: Duration::from_secs(DEFAULT_SMTP_SEND_TIMEOUT_SECS),
+            tls_backend: None,
         }
     }
 
-    /// Creates an SMTP sender with a custom send timeout.
-    pub fn with_timeout(settings_provider: F, timeout: Duration) -> Self {
-        Self {
-            settings_provider,
-            timeout,
-        }
+    /// The TLS backend used when the settings require TLS: the explicit choice, or the only
+    /// compiled backend; `None` when no TLS backend is compiled in.
+    #[must_use]
+    pub const fn tls_backend(&self) -> Option<TlsBackend> {
+        self.tls_backend
     }
+}
+
+/// Configures an [`SmtpMailSender`]; see [`SmtpMailSender::builder`].
+#[must_use]
+pub struct SmtpMailSenderBuilder<F>
+where
+    F: Fn() -> MailRuntimeSettings + Send + Sync + 'static,
+{
+    settings_provider: F,
+    timeout: Duration,
+    tls_backend: Option<TlsBackend>,
+}
+
+impl<F> SmtpMailSenderBuilder<F>
+where
+    F: Fn() -> MailRuntimeSettings + Send + Sync + 'static,
+{
+    /// Bounds one SMTP send attempt.
+    pub const fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Chooses the TLS backend. Required when both backends are compiled in.
+    pub const fn tls_backend(mut self, backend: TlsBackend) -> Self {
+        self.tls_backend = Some(backend);
+        self
+    }
+
+    /// Resolves the TLS backend and builds the sender.
+    ///
+    /// # Errors
+    ///
+    /// [`SmtpMailSenderBuildError::TlsBackendNotChosen`] when both TLS backends are compiled in
+    /// and [`Self::tls_backend`] was not called, [`SmtpMailSenderBuildError::TlsBackendNotCompiled`]
+    /// when the chosen backend is not compiled in.
+    pub fn build(self) -> Result<SmtpMailSender<F>, SmtpMailSenderBuildError> {
+        Ok(SmtpMailSender {
+            tls_backend: resolved_tls_backend(self.tls_backend)?,
+            settings_provider: self.settings_provider,
+            timeout: self.timeout,
+        })
+    }
+}
+
+/// The explicit choice if compiled in, or the only compiled backend; never a silent pick
+/// between two.
+fn resolved_tls_backend(
+    chosen: Option<TlsBackend>,
+) -> Result<Option<TlsBackend>, SmtpMailSenderBuildError> {
+    resolve_tls_backend(chosen, COMPILED_TLS_BACKENDS).map_err(|error| match error {
+        TlsBackendChoiceError::NotChosen => SmtpMailSenderBuildError::TlsBackendNotChosen,
+        TlsBackendChoiceError::NotCompiled { backend } => {
+            SmtpMailSenderBuildError::TlsBackendNotCompiled { backend }
+        }
+    })
 }
 
 #[async_trait]
@@ -181,7 +298,7 @@ where
         );
 
         let email = build_lettre_message(message)?;
-        let mailer = build_transport(&settings)?;
+        let mailer = build_transport(&settings, self.tls_backend)?;
         match timeout(self.timeout, mailer.send(email)).await {
             Ok(Ok(_)) => {
                 tracing::debug!(
@@ -286,29 +403,27 @@ fn smtp_auth_enabled(settings: &MailRuntimeSettings) -> bool {
     !settings.smtp_username.trim().is_empty()
 }
 
+/// The transport for `settings`: plaintext, or TLS through `backend` (implicit on port 465,
+/// required STARTTLS otherwise). Settings that need TLS without a backend fail here, before any
+/// connection.
 fn build_transport(
     settings: &MailRuntimeSettings,
+    backend: Option<TlsBackend>,
 ) -> MailSendResult<AsyncSmtpTransport<Tokio1Executor>> {
     tracing::debug!(
         smtp_host = %settings.smtp_host,
         smtp_port = settings.smtp_port,
         encryption_enabled = settings.encryption_enabled,
+        tls_backend = ?backend,
         auth_enabled = smtp_auth_enabled(settings),
         "mail: building SMTP transport"
     );
-    let mut transport = if settings.encryption_enabled {
-        if settings.smtp_port == 465 {
-            AsyncSmtpTransport::<Tokio1Executor>::relay(&settings.smtp_host)
-                .map_err(|error| MailDeliveryError::Config(error.to_string()))?
-                .port(settings.smtp_port)
-        } else {
-            AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&settings.smtp_host)
-                .map_err(|error| MailDeliveryError::Config(error.to_string()))?
-                .port(settings.smtp_port)
-        }
-    } else {
-        AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&settings.smtp_host)
-            .port(settings.smtp_port)
+    let plaintext = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&settings.smtp_host)
+        .port(settings.smtp_port);
+    let mut transport = match (settings.encryption_enabled, backend) {
+        (false, _) => plaintext,
+        (true, None) => return Err(MailDeliveryError::TlsBackendNotCompiled),
+        (true, Some(backend)) => with_tls(plaintext, settings, backend)?,
     };
 
     if smtp_auth_enabled(settings) {
@@ -319,6 +434,44 @@ fn build_transport(
     }
 
     Ok(transport.build())
+}
+
+/// `transport` with TLS through `backend`, chosen explicitly: lettre's `relay` and
+/// `starttls_relay` would pick rustls silently when both backends are compiled in. A backend this
+/// build lacks is refused; [`SmtpMailSenderBuilder::build`] only resolves compiled ones.
+#[cfg(any(feature = "rustls", feature = "native-tls"))]
+fn with_tls(
+    transport: AsyncSmtpTransportBuilder,
+    settings: &MailRuntimeSettings,
+    backend: TlsBackend,
+) -> MailSendResult<AsyncSmtpTransportBuilder> {
+    use lettre::transport::smtp::client::{Tls, TlsParameters};
+
+    let domain = settings.smtp_host.clone();
+    let parameters = match backend {
+        #[cfg(feature = "rustls")]
+        TlsBackend::Rustls => TlsParameters::new_rustls(domain),
+        #[cfg(feature = "native-tls")]
+        TlsBackend::Native => TlsParameters::new_native(domain),
+        #[cfg(not(all(feature = "rustls", feature = "native-tls")))]
+        _ => return Err(MailDeliveryError::TlsBackendNotCompiled),
+    }
+    .map_err(|error| MailDeliveryError::Config(error.to_string()))?;
+    Ok(transport.tls(if settings.smtp_port == IMPLICIT_TLS_PORT {
+        Tls::Wrapper(parameters)
+    } else {
+        Tls::Required(parameters)
+    }))
+}
+
+/// No backend is compiled in, so no backend can carry TLS.
+#[cfg(not(any(feature = "rustls", feature = "native-tls")))]
+fn with_tls(
+    _transport: AsyncSmtpTransportBuilder,
+    _settings: &MailRuntimeSettings,
+    _backend: TlsBackend,
+) -> MailSendResult<AsyncSmtpTransportBuilder> {
+    Err(MailDeliveryError::TlsBackendNotCompiled)
 }
 
 fn build_lettre_message(message: MailMessage) -> MailSendResult<Message> {
@@ -352,11 +505,33 @@ fn mailbox(recipient: MailRecipient) -> MailSendResult<Mailbox> {
 #[cfg(test)]
 mod tests {
     mod security_regressions;
-    use super::{MailDeliveryError, MemoryMailSender, SmtpMailSender, send_rendered_with};
+    use super::{
+        MailDeliveryError, MemoryMailSender, SmtpMailSender, TlsBackend, send_rendered_with,
+    };
     use crate::{
         DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailMessage, MailRecipient,
         MailRuntimeSettings, MailSender, RenderedMail,
     };
+
+    /// A sender with the first compiled TLS backend chosen (required when both are compiled in).
+    fn sender<F>(settings_provider: F) -> SmtpMailSender<F>
+    where
+        F: Fn() -> MailRuntimeSettings + Send + Sync + 'static,
+    {
+        let compiled: &[TlsBackend] = &[
+            #[cfg(feature = "rustls")]
+            TlsBackend::Rustls,
+            #[cfg(feature = "native-tls")]
+            TlsBackend::Native,
+        ];
+        let builder = SmtpMailSender::builder(settings_provider);
+        match compiled.first() {
+            Some(&backend) => builder.tls_backend(backend),
+            None => builder,
+        }
+        .build()
+        .expect("a sender with a backend chosen")
+    }
 
     fn settings() -> MailRuntimeSettings {
         MailRuntimeSettings {
@@ -439,7 +614,7 @@ mod tests {
 
     #[tokio::test]
     async fn smtp_sender_rejects_incomplete_settings_before_transport() {
-        let sender = SmtpMailSender::new(|| MailRuntimeSettings {
+        let sender = sender(|| MailRuntimeSettings {
             smtp_host: String::new(),
             smtp_port: DEFAULT_MAIL_SMTP_PORT,
             smtp_username: String::new(),
@@ -514,7 +689,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_recipient_and_subject_cannot_create_extra_log_records() {
         let logs = aster_forge_test::logs::CapturedLogs::default();
-        let sender = SmtpMailSender::new(settings);
+        let sender = sender(settings);
         let result = logs
             .capture_future(sender.send(MailMessage {
                 from: MailRecipient {

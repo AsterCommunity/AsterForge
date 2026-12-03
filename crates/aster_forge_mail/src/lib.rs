@@ -67,8 +67,8 @@ pub use outbox::{
 };
 pub use sender::{
     DEFAULT_SMTP_SEND_TIMEOUT_SECS, MailDeliveryError, MailSendResult, MailSender,
-    MemoryMailSender, SmtpMailSender, memory_sender, memory_sender_ref, send_rendered_with,
-    smtp_sender,
+    MemoryMailSender, SmtpMailSender, SmtpMailSenderBuildError, SmtpMailSenderBuilder,
+    memory_sender, memory_sender_ref, send_rendered_with,
 };
 #[cfg(feature = "store")]
 pub use store::{

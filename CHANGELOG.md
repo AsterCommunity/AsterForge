@@ -659,6 +659,30 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_http::TlsBackend` (no re-export). Migration: import
   `aster_forge_utils::tls::TlsBackend` instead of `aster_forge_http::TlsBackend`; exhaustive
   matches on `HttpClientBuildError` and `MetricError` gain the `TlsBackendNotCompiled` arm.
+- **SMTP TLS backend: chosen per sender, and mail builds without TLS (breaking, #166, #163)** —
+  `aster_forge_mail` compiles with no TLS feature: lettre's `tokio1` is always on, and `rustls`
+  (still the default) and `native-tls` only add a backend. With neither, plaintext SMTP to a local
+  relay delivers, and settings with encryption enabled fail at transport construction with the new
+  `MailDeliveryError::TlsBackendNotCompiled` (naming both features), before any connection.
+  Both backends compiled in is allowed (no `compile_error!`, lettre chooses per transport), but a
+  sender must then choose: `SmtpMailSender::builder(provider).tls_backend(TlsBackend::Rustls
+  | Native).build()` (the shared `aster_forge_utils::tls::TlsBackend`, resolved by
+  `resolve_tls_backend` like `aster_forge_http`) returns
+  `SmtpMailSenderBuildError::TlsBackendNotChosen` without a choice, so a product finds out at
+  startup; with one backend compiled in it is used without a choice, and a choice the build lacks
+  is `SmtpMailSenderBuildError::TlsBackendNotCompiled { backend }`.
+  Forge never falls back to native TLS: transports are built with `TlsParameters::new_rustls` /
+  `new_native`, not lettre's `relay` / `starttls_relay`, which pick rustls silently when both are
+  compiled in. `SmtpMailSender::tls_backend()` reports the resolved backend. Removed:
+  `SmtpMailSender::new`, `SmtpMailSender::with_timeout` and `smtp_sender`, replaced by the
+  builder (`timeout(..)` replaces `with_timeout`). New test sets `tls-none`, `tls-native` and
+  `tls-both` run `tests/smtp_tls.rs` against a local SMTP peer; `check-db-runtime-isolation.py`
+  now checks mail's `store` with no TLS backend at all. Migration:
+  `smtp_sender(provider)` becomes
+  `Arc::new(SmtpMailSender::builder(provider).build()?)` (add `.tls_backend(..)` if both
+  backends end up compiled in), `SmtpMailSender::with_timeout(provider, t)` becomes
+  `SmtpMailSender::builder(provider).timeout(t).build()?`, and an exhaustive match on
+  `MailDeliveryError` gains the `TlsBackendNotCompiled` arm.
 - **`aster_forge_redis`: the one place that selects Redis TLS (breaking, #166 follow-up)** — a
   new L0 crate owns Redis client construction (`RedisEndpoint`, `client()`,
   `connection_manager()` with an explicit `RedisConnectionPolicy`, the typed `RedisClientError`)

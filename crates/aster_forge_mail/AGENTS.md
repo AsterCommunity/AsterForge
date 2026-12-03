@@ -17,6 +17,8 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Change Constraints
 
+- SMTP TLS (#166, #163): `rustls` is the default feature, `native-tls` only an explicit product choice. The selector is the shared `aster_forge_utils::tls::TlsBackend`, resolved with `aster_forge_utils::tls::resolve_tls_backend` against `COMPILED_TLS_BACKENDS`; never add a mail-only selector. Both compiled in is allowed, but `SmtpMailSenderBuilder::build` then requires `tls_backend(..)` and otherwise returns `SmtpMailSenderBuildError::TlsBackendNotChosen`; a choice the build lacks is `TlsBackendNotCompiled { backend }`; neither compiled in builds, delivers plaintext and fails TLS settings with `MailDeliveryError::TlsBackendNotCompiled`. Build TLS parameters per backend (`TlsParameters::new_rustls` / `new_native`); never `relay`, `starttls_relay` or `TlsParameters::new`, which pick rustls silently. No `compile_error!` for the combination.
+
 - If SMTP succeeds and `mark_sent` fails, use only the existing best-effort persistence retry. Never resend and create a duplicate message.
 - Claim, sent, retry, and failed transitions retain their fences. Permanent failure clears sensitive payloads according to the contract.
 - Retry policy, error truncation, and drain deadlines need explicit caps, and truncation must be UTF-8-safe.
@@ -31,6 +33,7 @@ cargo test -p aster_forge_mail
 python3 scripts/ci/crate-test-plan.py --run aster_forge_mail migrations   # SQLite: store, schema, legacy, doctests
 python3 scripts/ci/crate-test-plan.py --run aster_forge_mail containers   # PostgreSQL and MySQL (Docker)
 cargo clippy -p aster_forge_mail --all-targets --all-features -- -D warnings
+python3 scripts/ci/crate-test-plan.py --run aster_forge_mail tls-none      # also tls-native, tls-both
 python3 scripts/ci/check-db-runtime-isolation.py
 ```
 

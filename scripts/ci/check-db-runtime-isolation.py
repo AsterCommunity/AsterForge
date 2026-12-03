@@ -9,9 +9,8 @@ or `sea-orm-migration`, and the crate must build. The tree must not contain `ast
 either: db owns its metrics hook and metrics implements it (RFC 0001). A domain crate's `store`
 must not select a database TLS backend either: the product selects it once. Without a backend of
 its own, its tree has no `rustls` or `native-tls` at all; a crate that needs another TLS backend
-to build (`aster_forge_mail`'s SMTP transport) is checked with that backend, and its manifest is
-checked instead: no normal dependency on the database crates may use default features or name a
-TLS feature.
+to build is checked with that backend, and its manifest is checked instead: no normal dependency
+on the database crates may use default features or name a TLS feature.
 """
 import json
 import os
@@ -23,8 +22,7 @@ FEATURES = ["runtime-lease", "system-config"]
 # non-database backend features the crate needs to build (empty: none).
 DOMAIN_CRATES = {
     "aster_forge_audit": "",
-    # The SMTP transport needs a TLS backend to build; choosing it stays as it is until #166.
-    "aster_forge_mail": "rustls",
+    "aster_forge_mail": "",
     "aster_forge_tasks": "",
 }
 # Dependencies through which a crate could select a database TLS backend.

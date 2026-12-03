@@ -4,7 +4,26 @@ title: "aster_forge_mail"
 
 > API 参考：[docs.rs/aster_forge_mail](https://docs.rs/aster_forge_mail)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-SMTP 默认使用 rustls。产品可在关闭默认 features 后选择 `native-tls`；两条路径都由 lettre 显式启用，Forge 不在运行时切换 TLS。
+SMTP 的 TLS 后端（#166、#163）：默认 feature 是 `rustls`；`native-tls` 只在产品明确选择时使用。lettre 可以按 transport 选择后端，所以两个都编译进来是允许的，但此时每个 `SmtpMailSender` 必须明确选一个，Forge 从不静默回落到 native-tls。选择器是与 `aster_forge_http` 共用的 `aster_forge_utils::tls::TlsBackend`，按 `aster_forge_utils::tls::resolve_tls_backend` 的同一条规则解析；选了本次构建没编译进来的后端时，`build()` 返回 `SmtpMailSenderBuildError::TlsBackendNotCompiled { backend }`，写明要开的 feature。
+
+| 编译进来的后端 | 构建 sender 时不选 | 构建 sender 时选择 | 明文设置（`encryption_enabled = false`） | 需要 TLS 的设置 |
+| --- | --- | --- | --- | --- |
+| 都没有（`default-features = false`） | 可以，`tls_backend()` 是 `None` | 无可选项 | 正常投递（例如本机 relay） | 构建 transport 时返回 `MailDeliveryError::TlsBackendNotCompiled`，指出要开的 feature，不发起连接 |
+| 一个（`rustls` 或 `native-tls`） | 用这一个 | 用选择的 | 正常投递 | 用该后端：465 端口隐式 TLS，其他端口强制 STARTTLS |
+| 两个 | `build()` 返回 `SmtpMailSenderBuildError::TlsBackendNotChosen`，同时点名两种调用 | 用选择的 | 正常投递 | 用选择的后端 |
+
+```rust
+use aster_forge_mail::SmtpMailSender;
+use aster_forge_utils::tls::TlsBackend;
+
+// 启动时构建一次；两个后端都编译进来时必须调用 tls_backend，否则 build() 失败。
+let sender = SmtpMailSender::builder(move || runtime_mail_settings(&runtime_config))
+    .tls_backend(TlsBackend::Rustls)
+    .build()?;
+assert_eq!(sender.tls_backend(), Some(TlsBackend::Rustls));
+```
+
+构建 transport 时按选定后端显式构造 TLS 参数（lettre 的 `relay` / `starttls_relay` 在两个后端都在时会静默选 rustls，所以不用它们）。
 
 `aster_forge_mail` 提供产品无关的邮件基础机械层。它拥有 Aster 产品共享的邮件状态、模板 code 和投递控制流，但不拥有 SMTP 配置 key、产品模板 payload、用户上下文、审计记录或数据库实体。
 
@@ -192,7 +211,8 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready)?;
 - `MailSendResult<T>`
 - `SmtpMailSender`
 - `MemoryMailSender`
-- `smtp_sender(settings_provider)`
+- `SmtpMailSender::builder(settings_provider)` → `SmtpMailSenderBuilder`（`timeout`、`tls_backend`、`build`）
+- `SmtpMailSenderBuildError`（`TlsBackendNotChosen`、`TlsBackendNotCompiled { backend }`）；选择器是 `aster_forge_utils::tls::TlsBackend`
 - `memory_sender()`
 - `memory_sender_ref(sender)`
 - `send_rendered_with(sender, settings, to, rendered)`
@@ -201,10 +221,17 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready)?;
 `SmtpMailSender` 在每次投递前调用 `settings_provider`，因此产品侧可以继续从自己的 runtime config 快照读取最新 SMTP 设置：
 
 ```rust
-pub fn runtime_sender(runtime_config: Arc<RuntimeConfig>) -> Arc<dyn aster_forge_mail::MailSender> {
-    aster_forge_mail::smtp_sender(move || runtime_mail_settings(&runtime_config))
+pub fn runtime_sender(
+    runtime_config: Arc<RuntimeConfig>,
+) -> Result<Arc<dyn aster_forge_mail::MailSender>, aster_forge_mail::SmtpMailSenderBuildError> {
+    let sender =
+        aster_forge_mail::SmtpMailSender::builder(move || runtime_mail_settings(&runtime_config))
+            .build()?;
+    Ok(Arc::new(sender))
 }
 ```
+
+`build()` 在启动时解析 TLS 后端：只编译了一个后端时直接用它；两个都编译进来而没有调用 `tls_backend(...)` 时返回 `SmtpMailSenderBuildError::TlsBackendNotChosen`，选了没编译进来的后端时返回 `TlsBackendNotCompiled { backend }`，产品应当拒绝启动。
 
 `send_rendered_with` 只负责把 `RenderedMail` 和 `MailRuntimeSettings` 中的 sender identity 组装成 `MailMessage`，再交给传入的 sender。产品侧仍然负责把 `MailDeliveryError` 映射成自己的错误类型：
 
@@ -222,6 +249,9 @@ fn map_mail_delivery_error(error: aster_forge_mail::MailDeliveryError) -> AsterE
             AsterError::mail_delivery_failed(message)
         }
         aster_forge_mail::MailDeliveryError::Internal(message) => AsterError::internal_error(message),
+        error @ aster_forge_mail::MailDeliveryError::TlsBackendNotCompiled => {
+            AsterError::config_error(error.to_string())
+        }
     }
 }
 ```
@@ -561,7 +591,8 @@ Forge 测试覆盖：
 - UTF-8 安全截断；
 - `retry_mark_sent` 的重试成功和最终失败行为。
 - 模板 registry 的变量组生成；
-- placeholder 渲染、HTML escape 和 text fallback。
+- placeholder 渲染、HTML escape 和 text fallback；
+- SMTP TLS 后端（`tests/smtp_tls.rs`，测试集 `generic`（rustls）、`tls-native`、`tls-both`、`tls-none`）：不选 / 选择 × 明文 / 需要 TLS。通过 `SmtpMailSender::tls_backend()` 断言解析出的后端；明文设置向本地 SMTP 对端投递成功；STARTTLS 设置在对端只看到 `STARTTLS`、没有 `MAIL FROM`，对端不提供 STARTTLS 时不投递；没有后端时需要 TLS 的设置在连接之前失败。
 
 产品测试仍然应该覆盖：
 

@@ -47,6 +47,27 @@ services = ["postgres", "mysql"]
 tests = ["lib", "mail_outbox_table"]
 checks = ["test"]
 
+# SMTP TLS backends (#166, #163); `generic` covers rustls alone. Without a backend plaintext
+# delivery works and TLS settings fail with a typed error; with both, each sender must choose.
+[[package.metadata.aster-forge.test]]
+name = "tls-none"
+no-default-features = true
+tests = ["lib", "smtp_tls"]
+checks = ["test", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "tls-native"
+no-default-features = true
+features = ["native-tls"]
+tests = ["lib", "smtp_tls"]
+checks = ["test", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "tls-both"
+features = ["rustls", "native-tls"]
+tests = ["lib", "smtp_tls"]
+checks = ["test", "clippy"]
+
 [package.metadata.docs.rs]
 # Document exactly one SMTP TLS backend (the default rustls). No database TLS
 # backend: the product selects it once on `aster_forge_db`. `database-container-tests`
@@ -55,6 +76,9 @@ no-default-features = true
 features = ["rustls", "openapi", "store", "migrations", "runtime-component"]
 
 [features]
+# SMTP TLS backends (#166, #163). Rustls by default; both may be compiled in, and then each
+# `SmtpMailSender` must choose one (`SmtpMailSenderBuilder::tls_backend`). With neither, plaintext
+# SMTP works and settings that require TLS fail with `MailDeliveryError::TlsBackendNotCompiled`.
 default = ["rustls"]
 rustls = ["lettre/tokio1-rustls-tls"]
 native-tls = ["lettre/tokio1-native-tls"]
@@ -83,7 +107,8 @@ aster_forge_utils = { workspace = true }
 aster_forge_validation = { workspace = true }
 async-trait.workspace = true
 chrono = { workspace = true, features = ["clock"], optional = true }
-lettre.workspace = true
+# `tokio1` always, so the async SMTP transport exists without a TLS backend.
+lettre = { workspace = true, features = ["tokio1"] }
 sea-orm = { workspace = true, optional = true }
 sea-orm-migration = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
@@ -100,7 +125,7 @@ workspace = true
 aster_forge_db = { workspace = true, features = ["rustls"] }
 aster_forge_db_migration = { workspace = true, features = ["rustls", "test-support"] }
 aster_forge_test = { workspace = true, features = ["logs", "mysql", "postgres"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [[test]]
