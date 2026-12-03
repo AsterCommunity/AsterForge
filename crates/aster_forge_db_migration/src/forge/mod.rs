@@ -587,16 +587,6 @@ where
     }
 }
 
-/// Every table entry of this build (one group per table, behind its feature), for the
-/// identifier checks.
-#[cfg(test)]
-pub(crate) fn forge_tables() -> Vec<CreateForgeTable> {
-    vec![
-        #[cfg(feature = "system-config")]
-        m20261202_000104_system_config::ENTRY,
-    ]
-}
-
 /// The Forge migration set of `aster_forge_system_config`.
 /// TODO(RFC-0001): moves to `aster_forge_config`.
 #[cfg(feature = "system-config")]
@@ -921,14 +911,15 @@ mod tests {
         );
     }
 
-    /// Every identifier the tables held here create fits `PostgreSQL`'s 63-byte limit, with the
-    /// Forge prefixes (see [`crate::test_support::assert_forge_identifiers`]).
+    /// The identifiers of the system config entry, the one table still held here, fit
+    /// `PostgreSQL`'s 63-byte limit with the Forge prefixes. Each crate that owns a table checks its
+    /// own entries this way (see [`crate::test_support::assert_forge_identifiers`]); this crate has
+    /// no table list of its own.
+    #[cfg(feature = "system-config")]
     #[test]
-    fn every_forge_identifier_fits_the_postgres_limit() {
-        let tables = forge_tables();
-        assert!(!tables.is_empty());
-        for table in &tables {
-            crate::test_support::assert_forge_identifiers(table);
-        }
+    fn the_system_config_identifiers_fit_the_postgres_limit() {
+        crate::test_support::assert_forge_identifiers(
+            &super::m20261202_000104_system_config::ENTRY,
+        );
     }
 }
