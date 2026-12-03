@@ -24,6 +24,7 @@ pub mod html;
 pub mod http_range;
 pub mod http_validators;
 pub mod id;
+pub mod idempotency_key;
 pub mod net;
 pub mod numbers;
 pub mod paths;

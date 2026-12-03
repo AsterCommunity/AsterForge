@@ -667,6 +667,25 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One shared idempotency key: `aster_forge_utils::idempotency_key::IdempotencyKey` replaces
+  `TaskDedupeKey` (breaking, #232)** — the caller-supplied identity of one logical create now has
+  a single type for every store that dedupes inserts (task enqueueing today; the mail outbox
+  next). A key is 1 to 191 bytes (`IdempotencyKey::MAX_BYTES`, the longest `utf8mb4` value a
+  MySQL unique index covers) of printable ASCII without space: ASCII keeps the byte limit equal to
+  the `varchar` character limit, and no whitespace or control characters means no NUL (which
+  PostgreSQL text cannot store) and no trailing space a padding collation would ignore.
+  `IdempotencyKey::parse` returns the typed `IdempotencyKeyError` (`Empty`, `TooLong`,
+  `InvalidCharacter`), never echoing the input; with utils' `serde` feature it (de)serializes as
+  its string and validates on input. Tables store it with `ddl::binary_key`, compared byte for
+  byte. Removed: `aster_forge_tasks::TaskDedupeKey` and `TASK_DEDUPE_KEY_MAX_LEN`.
+  `scheduled_task_dedupe_key` now returns `Result<IdempotencyKey, IdempotencyKeyError>` instead of
+  `aster_forge_tasks::Result<TaskDedupeKey>`. Migration: replace `TaskDedupeKey::new(value)` with
+  `IdempotencyKey::parse(&value)` and `TASK_DEDUPE_KEY_MAX_LEN` with `IdempotencyKey::MAX_BYTES`;
+  map `IdempotencyKeyError` where `TaskCoreError` was matched. A key that `TaskDedupeKey` accepted
+  but contains a space, a control character or non-ASCII is now refused; the keys
+  `scheduled_task_dedupe_key` builds from ASCII names without spaces are unchanged. A product
+  `dedupe_key` column under a case-insensitive MySQL collation should move to
+  `ddl::binary_key` (`utf8mb4_0900_bin`).
 - **`aster_forge_redis`: the one place that selects Redis TLS (breaking, #166 follow-up)** — a
   new L0 crate owns Redis client construction (`RedisEndpoint`, `client()`,
   `connection_manager()` with an explicit `RedisConnectionPolicy`, the typed `RedisClientError`)

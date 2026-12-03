@@ -129,10 +129,11 @@ impl<T> EnsuredTask<T> {
 ///
 /// - **Without a dedupe key**, both inserts succeed and the target gets one redundant task. That
 ///   is acceptable when the work is idempotent (both tasks write the same immutable object).
-/// - **With a [`crate::TaskDedupeKey`]** in a unique column, the database admits one insert. The
-///   losing enqueue must return the row that holds the key as [`TaskEnqueueOutcome::Deduplicated`]
-///   instead of an error; ensure then classifies that row with the same matrix, so the race
-///   resolves to one `Enqueued` and one `AlreadyActive`.
+/// - **With a dedupe key** ([`aster_forge_utils::idempotency_key::IdempotencyKey`]) in a unique
+///   column, the database admits one insert. The losing enqueue must return the row that holds
+///   the key as [`TaskEnqueueOutcome::Deduplicated`] instead of an error; ensure then classifies
+///   that row with the same matrix, so the race resolves to one `Enqueued` and one
+///   `AlreadyActive`.
 ///
 /// A unique index has no state predicate: a terminal row keeps holding its key. If the product
 /// does not release the key when a task reaches `Succeeded` or `Canceled` (or `Failed`, before an
