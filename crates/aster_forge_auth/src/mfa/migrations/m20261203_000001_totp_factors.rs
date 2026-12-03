@@ -1,0 +1,45 @@
+//! Frozen: creates `aster_forge_auth_totp_factors`. A later change is a new entry.
+
+use aster_forge_db_migration::CreateForgeTable;
+use aster_forge_db_migration::ddl::timestamp;
+use sea_orm_migration::prelude::*;
+use sea_orm_migration::sea_orm::DatabaseBackend;
+
+use super::names;
+
+/// The entry's persistent name, recorded as `com.astercosm.forge.auth.mfa/<NAME>`.
+pub(super) const NAME: &str = "m20261203_000001_totp_factors";
+
+pub(super) const ENTRY: CreateForgeTable =
+    CreateForgeTable::new(NAME, names::TOTP_TABLE, create, Vec::new);
+
+fn create(backend: DatabaseBackend) -> TableCreateStatement {
+    Table::create()
+        .table(Alias::new(names::TOTP_TABLE))
+        .if_not_exists()
+        .col(
+            ColumnDef::new(Alias::new(names::ACCOUNT_ID))
+                .big_integer()
+                .not_null()
+                .primary_key(),
+        )
+        .col(
+            ColumnDef::new(Alias::new(names::SECRET_ENVELOPE))
+                .string_len(512)
+                .null(),
+        )
+        .col(timestamp(backend, names::ENABLED_AT).null())
+        .col(
+            ColumnDef::new(Alias::new(names::LAST_USED_STEP))
+                .big_integer()
+                .null(),
+        )
+        .col(
+            ColumnDef::new(Alias::new(names::PENDING_ENVELOPE))
+                .string_len(512)
+                .null(),
+        )
+        .col(timestamp(backend, names::PENDING_EXPIRES_AT).null())
+        .col(timestamp(backend, names::UPDATED_AT).not_null())
+        .to_owned()
+}

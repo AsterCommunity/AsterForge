@@ -114,6 +114,7 @@ bytes = "1"
 chrono = { version = "0.4.45", default-features = false, features = ["serde"] }
 time = { version = "0.3.55", default-features = false, features = ["std", "formatting", "macros"] }
 cookie = { version = "0.18", features = ["percent-encode"] }
+data-encoding = "2.11"
 criterion = { version = "0.8", features = ["async_tokio"] }
 fs2 = "0.4"
 fuser = "0.19.0"
@@ -151,6 +152,7 @@ sea-orm = { version = "2.0.4", default-features = false, features = ["sqlx-mysql
 sea-orm-migration = { version = "2.0.4", default-features = false, features = ["sqlx-mysql", "sqlx-postgres", "sqlx-sqlite"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha1 = "0.11"
 sha2 = "0.11"
 prometheus = { version = "0.14", default-features = false }
 subtle = "2"

@@ -8,7 +8,9 @@
 
 `AccountId` 是产品的账号 id；`AuthTxn<'t, Stage>`（`store`）见证全局锁序 account → flow → mfa → cooldown → token → identity。见证只由 `with_auth_transaction`（建在 `aster_forge_db::transaction::with_transaction` 上）产生，借用回调的事务，构造函数 crate 私有；`transaction()` 只借出 `&impl ConnectionTrait`。不要加公开构造入口、接收产品事务（包括 savepoint）的入口、`Clone`/`Copy`、回退的阶段转换、交出原始 `DatabaseTransaction` 或事务控制（begin/commit/rollback）的方法，也不要为见证另写一个事务边界。见证只约束 Forge 的 store，产品经 `transaction()` 的自有 SQL 自己守锁序。新的 store 方法要求自己那一阶段的 `AuthTxn`（需要账号的还要 `AccountHeld`），只往后 `advance`。
 
-产品负责账号状态、权限、Cookie/Authorization transport、产品自己的数据库实体与事务边界、会话与 token 缓存、审计、密钥加载/轮换和 API 错误映射。不要在这里引入 Actix、`aster_forge_middleware`、产品实体或业务权限。SeaORM 只在 `store` 后面使用，范围限于锁序见证 `AuthTxn` 和之后 Forge 自有的 auth 表（实体 crate-private，经 `ForgeStore` 暴露）；JWT、密码、退避和 credentials 的代码不得依赖它。
+可选 `mfa` feature 拥有 `aster_forge_auth_totp_factors` 和 `aster_forge_auth_recovery_codes`（domain `com.astercosm.forge.auth.mfa`，`mfa::migrations()` 需要 `migrations`）。迁移条目一经发布即冻结，schema 变化是 entity 变化加一个新条目。验证一律先扣 `SecondFactorBudget`，再加锁、再读时钟、再用一条条件更新消费（步数单调、两步同码记较晚一步、恢复码 `used_at IS NULL`）；不要先读后写、不要在扣预算前碰 store、不要让 `Display` 带 secret 或码，也不要为窗口外的同码碰撞加"往后延伸"之类的逻辑（已接受的残余风险）。secret 封装 context 和恢复码哈希前缀是持久化契约，改了就读不了已有数据。
+
+产品负责账号状态、权限、Cookie/Authorization transport、产品自己的数据库实体与事务边界、会话与 token 缓存、审计、密钥加载/轮换和 API 错误映射。不要在这里引入 Actix、`aster_forge_middleware`、产品实体或业务权限。SeaORM 只在 `store` / `migrations` 后面使用，范围限于锁序见证 `AuthTxn` 和 Forge 自有的 auth 表（实体 crate-private，经 `ForgeStore` 暴露）；JWT、密码、退避和 credentials 的代码不得依赖它。
 
 ## 验证
 
@@ -25,6 +27,8 @@ cargo clippy -p aster_forge_auth --features password,login-backoff --all-targets
 cargo test -p aster_forge_auth --no-default-features --features password,login-backoff,credentials --all-targets
 cargo test -p aster_forge_auth --no-default-features --features store --lib --test account
 cargo test -p aster_forge_auth --no-default-features --features store --doc
+cargo test -p aster_forge_auth --no-default-features --features mfa,migrations --lib --test mfa
+cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test mfa
 bash scripts/test-auth-features.sh
 ```
 

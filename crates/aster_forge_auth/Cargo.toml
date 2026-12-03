@@ -130,8 +130,38 @@ os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
 
-# `store` builds without the migration crate, sea-orm-migration or a database TLS backend (the
-# script checks every domain crate's store; it runs here so auth changes trigger it).
+# Second factors: the primitives, the MFA store and its migrations on SQLite, with no JWT.
+[[package.metadata.aster-forge.test]]
+name = "mfa"
+no-default-features = true
+features = ["mfa", "migrations"]
+tests = ["lib", "mfa"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test", "doctest", "clippy", "doc"]
+
+# What a runtime-only consumer builds: `mfa` (with `store`) and no migrations, linted and
+# documented (rustdoc with `-D warnings` catches links to items that exist only with
+# `migrations`).
+[[package.metadata.aster-forge.test]]
+name = "mfa-store"
+no-default-features = true
+features = ["mfa"]
+toolchain = "msrv"
+checks = ["clippy", "doc"]
+
+# The MFA tables on PostgreSQL and MySQL.
+[[package.metadata.aster-forge.test]]
+name = "mfa-containers"
+no-default-features = true
+features = ["database-container-tests"]
+tests = ["lib", "mfa"]
+services = ["postgres", "mysql"]
+toolchain = "msrv"
+checks = ["test"]
+
+# `store` with `mfa` builds without the migration crate, sea-orm-migration or a database TLS
+# backend (the script checks every domain crate's store; it runs here so auth changes trigger it).
 [[package.metadata.aster-forge.test]]
 name = "runtime-isolation"
 script = "scripts/ci/check-db-runtime-isolation.py"
@@ -147,7 +177,7 @@ toolchain = "msrv"
 [package.metadata.docs.rs]
 # JWT backends are mutually exclusive; document the default AWS-LC backend.
 no-default-features = true
-features = ["aws-lc-rs", "password", "login-backoff", "credentials", "store"]
+features = ["aws-lc-rs", "password", "login-backoff", "credentials", "store", "mfa", "migrations"]
 
 [features]
 default = ["aws-lc-rs"]
@@ -172,29 +202,64 @@ login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 # `AccountId` stores: the `AuthTxn` lock-order witness over a transaction
 # `with_auth_transaction` begins. Never selects a database TLS backend.
 store = ["dep:aster_forge_db", "dep:sea-orm"]
+# The Forge migration sets of the enabled capabilities, for the component that
+# runs the migrations.
+migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
+# Second factors: TOTP and recovery codes in Forge-owned tables (domain
+# `com.astercosm.forge.auth.mfa`, `mfa::migrations()` with `migrations`), and
+# the second-factor attempt budget on the cache's `GcraLimiter`.
+mfa = [
+    "store",
+    "dep:aster_forge_cache",
+    "dep:aster_forge_crypto",
+    "aster_forge_crypto/secret-envelope",
+    "aster_forge_crypto/sha256",
+    "dep:chrono",
+    "dep:data-encoding",
+    "dep:hmac",
+    "dep:percent-encoding",
+    "dep:rand",
+    "dep:sha1",
+    "dep:tracing",
+    "dep:zeroize",
+]
+# Test-only: the MFA tables on PostgreSQL and MySQL containers (needs Docker).
+database-container-tests = ["mfa", "migrations"]
 
 [dependencies]
 aster_forge_cache = { workspace = true, optional = true }
 aster_forge_crypto = { workspace = true, optional = true }
 # Never a TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
 aster_forge_db = { workspace = true, optional = true }
+aster_forge_db_migration = { workspace = true, optional = true }
 aster_forge_validation = { workspace = true, optional = true }
 async-trait = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+data-encoding = { workspace = true, optional = true }
+hmac = { workspace = true, optional = true }
 jsonwebtoken = { workspace = true, optional = true }
+percent-encoding = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
+sea-orm-migration = { workspace = true, optional = true }
+sha1 = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }
 tokio-util = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 async-trait.workspace = true
 aster_forge_cache = { workspace = true, features = ["memory"] }
 # Tests pick the rustls backend, as a product would.
 aster_forge_db = { workspace = true, features = ["rustls"] }
-aster_forge_test = { workspace = true, features = ["redis"] }
+aster_forge_db_migration = { workspace = true, features = ["rustls", "test-support"] }
+aster_forge_test = { workspace = true, features = ["mysql", "postgres", "redis"] }
+chrono = { workspace = true, features = ["clock"] }
+uuid.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
@@ -232,6 +297,11 @@ required-features = ["login-backoff"]
 name = "account"
 path = "tests/account.rs"
 required-features = ["store"]
+
+[[test]]
+name = "mfa"
+path = "tests/mfa.rs"
+required-features = ["mfa", "migrations"]
 
 [[test]]
 name = "login_backoff_redis"

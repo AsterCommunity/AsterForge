@@ -20,6 +20,11 @@ own migrations. Its entries (see the crate docs for the table shapes):
   — `aster_forge_audit_logs`.
 - `com.astercosm.forge.config/m20261202_000104_system_config`
   (`system_config_migrations()`, `system-config`) — `aster_forge_system_config`.
+- `com.astercosm.forge.auth.mfa/m20261203_000001_totp_factors` and
+  `com.astercosm.forge.auth.mfa/m20261203_000002_recovery_codes`
+  (`aster_forge_auth::mfa::migrations()`, features `mfa` and `migrations` of
+  `aster_forge_auth`) — `aster_forge_auth_totp_factors`,
+  `aster_forge_auth_recovery_codes`. Only products that use MFA extend them.
 
 Products adopting it add one import migration per legacy table (see
 **Forge-owned tables in their own history**). The adoption release needs a hard
@@ -62,8 +67,44 @@ cutover: stop old instances before the new one migrates. (#139)
   reordered, and once every entry is released a schema change needs a new entry
   (`AddForgeColumns`, `CreateForgeTable`). Before the first release nothing is stamped, and
   `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1` regenerates the snapshots (never a released schema).
-  `aster_forge_db_migration`, `aster_forge_audit`, `aster_forge_mail` and `aster_forge_tasks`
-  commit theirs. (#169)
+  `aster_forge_db_migration`, `aster_forge_audit`, `aster_forge_auth` (MFA), `aster_forge_mail`
+  and `aster_forge_tasks` commit theirs. (#169)
+- **Second factors in `aster_forge_auth` (feature `mfa`)** — TOTP and
+  recovery codes in Forge-owned tables, domain `com.astercosm.forge.auth.mfa`
+  (`MFA_DOMAIN`, `mfa::migrations()`), with `MfaStore` as their store.
+  - **TOTP**: RFC 6238 (HMAC-SHA1, six digits, 30-second steps, 20-byte
+    secrets), accepting the current step and one step either side. A
+    monotonic `last_used_step` (RFC 6238 §5.2) means a code, or any code of
+    the same or an earlier step, never verifies twice, even concurrently; a
+    code matching two steps of the window spends the later one. Digits shared
+    with a step that was outside the window when they were accepted are a
+    guess-equivalent collision, documented as accepted residual risk and
+    bounded by the budget. Enrolment is staged next to the active secret and
+    expires after `TOTP_ENROLLMENT_TTL` (300 s); the confirming step is spent,
+    so the confirming code cannot be replayed. Secrets are sealed with the
+    product's `MasterKey` under context
+    `com.astercosm.forge.auth.mfa/totp-secret/v1`, bound to account and slot,
+    and resealed on acceptance during a key rotation.
+  - **Recovery codes**: 10 by default (1 to 32), 80 random bits each, stored as
+    a prefixed SHA-256 and consumed by one conditional update, so each is used
+    at most once and only by its account.
+  - **Budget**: `SecondFactorBudget` is a GCRA tier per account on the
+    cache's `GcraLimiter` (`GcraFallback::Local`). Every check takes an
+    attempt first; an attempt over the budget returns `Limited` without
+    touching the store. The budget is per account on a shared Redis cache and
+    per instance on a memory cache or under the `Local` fallback during a
+    Redis outage (N instances admit up to N × `burst_size`, refilling N
+    attempts per period).
+  - Every write takes an `AuthTxn` at the `Mfa` stage inside the product's
+    `with_auth_transaction` call; an error the callback returns rolls back the
+    code or step, never the budget attempt (taken in the cache first). Errors
+    are structured (`MfaStoreError`), with no secret, code or driver text in
+    `Display`.
+  - `adopt_totp_secret_in` lets a product's one-off import migration move a
+    secret it decrypted with its own key into Forge's table, with the latest
+    step the product accepted (`Option<TotpStep>`) as the replay marker;
+    `None` needs the product's TOTP verification stopped for 90 s first.
+    (#142)
 - **`AccountId` and the auth lock-order witness** — `aster_forge_auth::AccountId(i64)`
   is the product's account id. With feature `store` (no database TLS backend),
   `AuthTxn<'t, Stage>` witnesses the global lock order of auth writes: (open →)

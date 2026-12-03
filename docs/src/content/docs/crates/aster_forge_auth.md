@@ -249,6 +249,80 @@ Forge 的 store（都要求阶段见证）因此在事务里不可能先锁较�
 
 两次 `with_auth_transaction` 调用是两个连接上的两个事务：锁序只在各自内部成立，一个请求里嵌套调用并锁同一行会等自己。一个请求的 auth 写入放在一次调用里。
 
+## 第二因子（`mfa`）
+
+`mfa` feature（隐含 `store`）提供 TOTP 和恢复码，表归 Forge，所在 domain 是 `MFA_DOMAIN`（`com.astercosm.forge.auth.mfa`），独立于 token 与 cooldown 的 `com.astercosm.forge.auth`。只用到 MFA 的产品才 extend 它：
+
+只使用 MFA 的运行时组件：
+
+```toml
+[dependencies]
+aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["mfa"] }
+```
+
+跑迁移的组件（二选一，不要在同一个 `[dependencies]` 里写两次）：
+
+```toml
+[dependencies]
+aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["mfa", "migrations"] }
+```
+
+```rust
+use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, SecondFactorBudget, SecondFactorOutcome};
+use aster_forge_db::schema::ForgeStore as _; // MfaStore::connect_with
+use aster_forge_auth::stage::{Flow, Mfa};
+use aster_forge_auth::{SystemClock, with_auth_transaction};
+
+// 启动时
+let forge = ForgeMigrations::new().extend(aster_forge_auth::mfa::migrations());
+let ready = run_product_migrations::<Migrator>(&db, forge, &options).await?;
+let store = MfaStore::connect_with(&ready, MfaSecretKeys::new(master_key))?;
+let limiter = GcraLimiter::new(cache, config.rate_limit.redis_eviction).await?;
+let login_budget = SecondFactorBudget::new(
+    limiter,
+    config.rate_limit.second_factor, // GcraLimitConfig，例如 { seconds_per_request = 180, burst_size = 5 }
+    ReverseDns::new("com.example.product.mfa-login"),
+);
+
+// 登录第二步，一个 auth 事务：产品先锁账号行，再在 flow 阶段锁自己的登录 flow
+let outcome = with_auth_transaction(&db, async |auth| {
+    lock_account_row(auth.transaction(), account).await?;
+    let flow = auth.account_locked(account).advance::<Flow>();
+    lock_login_flow(flow.transaction(), &flow_token).await?;
+    let mfa = flow.advance::<Mfa>();
+    let outcome = store.verify_totp_in(&mfa, &login_budget, &SystemClock, &code).await?;
+    if outcome == SecondFactorOutcome::Accepted {
+        consume_login_flow(mfa.transaction(), &flow_token).await?;
+    }
+    Ok(outcome)
+})
+.await?;
+match outcome {
+    SecondFactorOutcome::Accepted => { /* 签发会话 */ }
+    SecondFactorOutcome::Rejected => { /* 401 */ }
+    SecondFactorOutcome::Limited { retry_after } => { /* 429 + Retry-After */ }
+}
+```
+
+尝试预算在 cache 里扣减，发生在任何 MFA store 操作之前；示例里产品自己的账号锁和 flow 锁在它前面，所以被限流的请求仍会先拿到这两个锁。预算不属于这个事务：无论之后提交还是回滚，这次尝试都已计数，不会退还。
+
+- **表**：`aster_forge_auth_totp_factors`（每个账号一行：封装后的活动 secret、`enabled_at`、重放标记 `last_used_step`、待确认 secret 与其过期时间）和 `aster_forge_auth_recovery_codes`（恢复码哈希，唯一索引 `(account_id, code_hash)`）。`mfa::migrations()`（`mfa` + `migrations`）的条目是 `com.astercosm.forge.auth.mfa/m20261203_000001_totp_factors` 与 `…/m20261203_000002_recovery_codes`。没有 extend MFA domain 时，`MfaStore::connect_with` 在启动时失败，并列出两张缺失的表和要 extend 的 domain；不用 MFA 的产品不会有任何 MFA 表。之后从构建里去掉 MFA（关掉 feature）会被 `UnknownHistory` 拒绝，不会让历史悄悄漂移。
+- **TOTP**：RFC 6238，HMAC-SHA1、6 位、30 秒一步、20 字节随机 secret（存储接受 16 到 64 字节）。接受当前步和前后各一步（`TOTP_SKEW_STEPS = 1`），前后两步拒绝；多步都匹配时取最晚的一步并记为已用（同一 secret 的相邻两步可能产生相同的 6 位数字，记最早一步会让这串数字在窗口后移后再被接受一次）；输入里的空白忽略，其余必须恰好 6 位 ASCII 数字，窗口内每一步都计算并常数时间比较。
+- **已接受的残余风险**：码只匹配两步同码中较早的一步、较晚那步还在窗口外时，记的是较早那步；窗口移到较晚那步后，同一串数字会对它再被接受一次。这和对较晚那步的一次正确猜测无法区分，概率也相同（每次尝试百万分之一），所以算猜测而不是重放，由尝试预算限制。
+- **重放保护**：单调的 `last_used_step`。只有当步数大于上次接受的步数时，条件更新 `UPDATE … WHERE account_id = ? AND secret_envelope IS NOT NULL AND (last_used_step IS NULL OR last_used_step < ?)` 才影响一行。同一个码、同一步或更早一步的任何码都不会再通过，并发时恰好一个成功。比 AsterDrive 的逐步集合更严格，而且不需要清理。
+- **注册**：`stage_totp_in` 在活动 secret 旁边放一个待确认 secret，返回 `TotpEnrollment`（手动输入用的 base32 和二维码用的 `otpauth://` URI，`Debug` 隐藏，drop 时清零）。待确认 secret 在 `TOTP_ENROLLMENT_TTL`（300 秒）后过期：299 秒可确认，恰好 300 秒和 301 秒都拒绝。`confirm_totp_in` 通过后它替换活动 secret，确认用的那一步成为 `last_used_step`，所以确认码不能在登录时重放。重新注册期间旧 secret 继续可用，直到新的确认。
+- **URI**：`otpauth://totp/{issuer}:{account}?secret=…&issuer=…&algorithm=SHA1&digits=6&period=30`，标签中除 RFC 3986 unreserved 字符外都做百分号编码，与 AsterDrive 逐字节一致。标签为空、含冒号或超过 255 字节返回 `InvalidEntry`。
+- **封装**：用产品的 `MasterKey` 和 Forge 固定的 context `com.astercosm.forge.auth.mfa/totp-secret/v1` 封装，AAD 绑定账号和槽位（`totp:{account}:active` / `…:pending`）。复制到别的账号、或从待确认槽挪到活动槽的信封打不开，返回 `SecretUnreadable`，不会返回 `Accepted`。`MfaSecretKeys::with_previous` 支持轮换：旧 key 打开的 secret 在下次接受时用新 key 重新封装。
+- **替换恢复码**：先删旧码再插新码，都在 auth 事务里。出错时把错误从 `with_auth_transaction` 的回调返回，事务回滚（中途取消也回滚），否则提交会留下"旧码已删、新码未插"；`with_auth_transaction` 返回 `Ok`（已提交）后再展示新码。
+- **恢复码**：默认 10 个（1 到 32 个），每个 16 个 base32 字符（80 位随机），显示为 `XXXX-XXXX-XXXX-XXXX`，只返回一次。存储的是带固定前缀的 SHA-256：80 位随机量离线无法暴力破解，所以快速哈希足够，按索引查找并用一条条件更新消费（`used_at IS NULL`）。每个码至多使用一次，并发时也一样，且不会被别的账号用掉；输入里的空白和 `-` 忽略、字母转大写。`replace_recovery_codes_in` 整组替换。
+- **尝试预算**：`SecondFactorBudget` 是 cache 的 `GcraLimiter` 上每个账号一个 GCRA 档位（产品 `[rate_limit]` 里的一个 `GcraLimitConfig`），用 `scope` 区分登录和敏感操作，降级策略固定为 `GcraFallback::Local`。每次检查在任何 MFA store 操作**之前**扣一次尝试（产品在同一事务里自己的锁更早）：超出预算的尝试直接返回 `Limited { retry_after }`，不查询也不写入 MFA 表，所以用不掉账号主人当前的码。到达 store 的次数取决于 bucket 在哪：共享 Redis 时所有实例共用每个账号一个 bucket，并发突发最多 `burst_size` 次到达 store，之后每 `seconds_per_request` 一次；memory cache，以及 Redis 不可用时的 `Local` 降级下，每个实例各有一个 bucket，N 个实例的突发最多 N × `burst_size` 次，回填也是每 `seconds_per_request` N 次。通过的尝试同样消耗预算（GCRA 没有重置，靠时间回填）。bucket 表满或 cache 给不出判定时返回 `MfaStoreError::Budget`，按"不放行"处理，也不碰 store。
+- **时钟**：在 MFA 行锁之后读取，一次读数同时用于步数计算和这次操作的所有时间戳。时钟早于 epoch，或晚到注册过期时间会超过 9999-12-31（三种后端都能存的最晚时间）时返回 `MfaStoreError::Clock`，不写入；`adopt_totp_secret_in` 的 `enabled_at` 必须在 1000-01-01 到 9999-12-31（UTC）之间，否则 `InvalidEntry { AdoptedEnabledAt, OutsideStoredRange }`。
+- **事务**：所有写入都在产品的一次 `with_auth_transaction` 调用里（`*_in(&AuthTxn<'_, Mfa>, …)`）。产品的 flow 消费和 Forge 消费的码一起提交；回调返回错误时一起回滚，码（或步数）恢复可用，但已经在 cache 里扣掉的预算尝试不会退还。
+- **失败模型**：结果只有 `Accepted`、`Rejected`（格式不对、码错误、重放、已用、过期、没有因子，统一一个回答）和 `Limited`。错误是结构化的 `MfaStoreError::{InvalidEntry { field, problem }, SecretUnreadable, Sealing, Clock, Budget, Database}`，没有 `#[error(transparent)]`，`Display` 不带 secret、码或驱动文本。
+- **删除与重置**：`delete_account_in` 删掉账号的 TOTP 行和所有恢复码，用于删账号和管理员重置 MFA；谁可以这样做由产品决定。两条 DELETE 在同一个 auth 事务里：出错时把错误从回调返回让事务回滚（中途取消也回滚），否则提交可能只删了 TOTP 行、留下恢复码；`with_auth_transaction` 返回 `Ok` 后才能报告重置成功。
+- **接入已有数据**：`adopt_totp_secret_in` 接收产品用自己的 key 和 context 解密出的原始 secret，用 Forge 的 key 和 context 重新封装为活动 secret，供产品一次性的导入迁移使用。`last_used_step: Option<TotpStep>` 带入产品的重放状态：产品已用步数记录里最大的一步，导入后这一步及更早的码都被拒绝，导入前产品刚接受过的码不能再用一次；晚于当前窗口（当前步 + 1 之后）的值返回 `InvalidEntry { AdoptedLastUsedStep, AfterTheWindow }`。传 `None` 时重放标记从空开始，前提是产品的 TOTP 验证已经停止至少 90 秒（三步），否则停机前刚接受的码在导入后仍在窗口里。
+- **产品保留**：注册与登录挑战的 HTTP flow 及其 flow token、UI、审计事件、哪些账号必须启用 MFA、与 passkey 的关系。邮件验证码这类第二因子不在这里（之后基于 verification token）。
+
 ## 测试要求
 
 - JWT 的必需字段、类型、空/超长/非法 ID、错 key/算法/用途/issuer/audience、未来/过期/nbf/时间溢出、畸形/超大 token、密钥长度和 redaction。
@@ -261,6 +335,7 @@ Forge 的 store（都要求阶段见证）因此在事务里不可能先锁较�
 - 本地密码验证入口：每种拒绝的公开形态相同、输入上限含边界、已知/未知账号各排队恰好一个哈希许可（含不可用的存储 hash：空、bcrypt、过长、超出上限）、被退避的尝试不做事也不记录、并发失败精确计数（阈值 −1 与阈值）、突发中排队的尝试在退避后拿不到结果、dummy 跟随运行时策略、无法解析的标识符不碰任何桶、恰好在退避截止时刻的成功清空桶、旧参数 hash 的耗时差异（已接受风险）、过时 hash 接受后要求重新哈希、错误 `Display` 不含来源消息。
 - 登录失败退避（memory 与真实 Redis 跑同一套场景，注入时钟、无 sleep）：无失败放行且 `check` 只读一次、单次调用的读写次数、阈值边界与每级精确延迟、上限前后（cap−1/cap/cap+1）、截止时间前一秒/恰好/后一秒、`retry_after` 不为 0 且被限制在最大延迟内、被拦截尝试不计数、计数窗口 1 到 2 个 epoch 的四个边界与两个窗口后重置、窗口在退避中途结束、成功只重置本来源且清除全部 key、来源/标识符隔离、IPv6 /64 与 IPv4-mapped、标识符规范化、2 到 24 个并发失败全部精确计数、成功与失败并发后状态一致、较晚的截止时间写入不丢计数、取消的失败仍计数、多实例共享、跨 epoch 时钟偏差、持续失败跨三个窗口保持上限、自定义策略、最长合法时长、时钟回拨与早于 epoch（不读写缓存）、disabled/no-op 缓存、外来值。单元测试覆盖延迟公式的全范围属性循环与策略校验的全部边界。可信代理解析的伪造头测试归 `aster_forge_middleware::client_ip`。
 - 锁序见证（`tests/account.rs`，SQLite）：`with_auth_transaction` 在 `Ok` 时提交回调写入的内容，在 `Err` 时回滚并原样返回错误，语句失败时整个回调回滚，各阶段都带着锁住的账号；compile-fail 文档测试覆盖构造见证、往回走、在后面的阶段 `account_locked`、复制、借出事务开 savepoint、拿原始事务、读私有字段和把见证带出回调。
+- 第二因子（`tests/mfa.rs`，SQLite、PostgreSQL、MySQL 跑同一套，注入时钟、无 sleep）：MFA set 让 store 就绪；不 extend 时 connect 精确列出两张表和 domain，且不建表；auth 与 MFA 两个 domain 一起 extend 时各自以自己的前缀记录、重复运行无变化，去掉任何一个都以 `UnknownHistory` 精确列出该 domain 的条目；TOTP 前后一步接受、两步拒绝，同一步和更早的步重放拒绝，两步同码时记较晚一步、窗口后移后同一串数字被拒，导入时带入产品已用的最大步、导入前已接受的码导入后被拒，确认码不能在登录时重放；注册在 299 秒可确认、300 秒与 301 秒过期；重新注册在确认前保留旧 secret；信封绑定账号与槽位；密钥轮换时重新封装；同一个码 8 个各自独立连接上的并发事务恰好一个通过（PostgreSQL 和 MySQL 上其余都是 `Rejected`，这里能抓住无锁的先读后写；SQLite 上连接真实竞争，但单写锁本身已串行化写入，失败者只会是 `Rejected` 或 busy）；采用 AsterDrive v1 fixture 解密出的 secret；标签与数量边界不写入任何东西；恢复码只能用一次、只属于自己的账号、整组替换、数量 1 到 32、8 个独立连接并发恰好一个成功；回滚的事务不消耗码（预算尝试仍计数）；删除只影响该账号；预算耗尽时返回 `Limited`，回填后同一个码仍然可用，scope 彼此隔离，删掉两张表后被限的尝试仍然照常回答（证明不查询）；bucket 表满返回 `Budget(CapacityExhausted)`。单元测试覆盖 RFC 6238 向量、窗口在步边界的逐秒变化、epoch 前后、输入形态表、错误 secret、secret 长度、URI 与 AsterDrive 一致、最长标签下 URI 不重新分配、恢复码生成与规范化、哈希固定值和脱敏；迁移测试覆盖名称、标识符长度和三种后端的 schema 与 entity 一致。
 - Drive 的真实 router + SQLite 回归、CAS/audit 触发器与延迟外键 commit 故障注入、缓存删除失败和旧缓存回填；PG/MySQL 接入使用产品测试的 `ASTER_TEST_DATABASE_BACKEND`。SQLite 专用故障注入只在 SQLite 执行，其余适用用例验证三种后端。
 
 ```bash
@@ -277,12 +352,14 @@ cargo clippy -p aster_forge_auth --features password,login-backoff --all-targets
 cargo test -p aster_forge_auth --no-default-features --features password,login-backoff,credentials --all-targets
 cargo test -p aster_forge_auth --no-default-features --features store --lib --test account
 cargo test -p aster_forge_auth --no-default-features --features store --doc
+cargo test -p aster_forge_auth --no-default-features --features mfa,migrations --lib --test mfa
+cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test mfa   # 需要 Docker
 bash scripts/test-auth-features.sh
 cargo check --workspace
 cargo test --workspace
 ```
 
-CI 在 Rust 1.95.0 的 Linux/macOS/Windows 分别执行两个后端的 tests、doctests、example、Clippy 和 rustdoc，并在不启用 JWT 的情况下测试和 Clippy `password` + `login-backoff`。workspace 的全 feature 检查排除 auth，再按上述合法组合单独检查；docs.rs 使用 AWS-LC + `password` + `login-backoff` + `credentials` + `store`（见 `[package.metadata.docs.rs]`），RustCrypto rustdoc 由 CI 单独编译。
+CI 在 Rust 1.95.0 的 Linux/macOS/Windows 分别执行两个后端的 tests、doctests、example、Clippy 和 rustdoc，并在不启用 JWT 的情况下测试和 Clippy `password` + `login-backoff`。workspace 的全 feature 检查排除 auth，再按上述合法组合单独检查；docs.rs 使用 AWS-LC + `password` + `login-backoff` + `credentials` + `store` + `mfa` + `migrations`（见 `[package.metadata.docs.rs]`），RustCrypto rustdoc 由 CI 单独编译。
 
 ## 参考项目
 
