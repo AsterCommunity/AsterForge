@@ -129,9 +129,11 @@ let lease_store = aster_forge_runtime::RuntimeLeaseDbStore::connect(&ready)?;
 
 acquire 语义：
 
-- 没有 row：插入并获得 lease，`generation = 1`。
+- 没有 row：一条 `INSERT` 获得 lease，`generation = 1`。插入之后不再读回 row，所以插入已经提交之后不会再有失败把它变成错误或跳过 generation（#211）；只有主键冲突才走下面的接管路径，其他插入错误原样返回（响应丢失时结果未知，同一 owner 下一次尝试会以更大的 generation 拿回自己的 row）。
 - row 已过期，或 row 属于同 owner：按读到的 generation 做 compare-and-set，更新 owner/expiry，`generation + 1`，并获得 lease。读取到同一 generation 的并发获得只有一个胜出；同一 owner 的请求若读取到更新后的 generation，仍可以再次获得（得到下一个 generation），不会有两个获得拿到同一 generation。
 - row 属于其他未过期 owner：返回 standby owner，generation 不变。
+
+store 写入和比较的所有时间（acquire、renew、release 的 `now` 与 `expires_at`）都截断到微秒，这是三种数据库都能存的最细精度，所以三种后端存下、比较和读回的值相同（`SQLite` 原本会保留纳秒）。
 
 renew 和 release 都要求 `lease_id + owner_id + generation` 匹配，renew 永不改变 generation。release 不删除 row，而是把 `expires_at` 设为 Unix epoch 作为“已释放”标记：任何获取方无论本地时钟如何都视其为已过期、立即可获取；释放之后才到达数据库的续约会被拒绝，不能让 lease 复活；自然过期但尚未被接管的 lease 仍可由原 owner 续约。generation 保留，下一次获得仍然拿到更大的值。不要手动删除 `aster_forge_runtime_leases` 的 row，删除会让 generation 从 1 重新开始，过期 fence 可能再次匹配。
 

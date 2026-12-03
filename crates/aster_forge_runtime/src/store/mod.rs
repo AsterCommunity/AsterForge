@@ -14,12 +14,13 @@
 //! transaction when its [`RuntimeLeaseFence`] has been superseded, which is how destructive leased
 //! tasks guard their writes against a stalled former leader.
 
-use aster_forge_db::DbError;
 use aster_forge_db::lock::LockingSelect;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::{DatabaseErrorKind, DbError};
+use chrono::{DateTime, SubsecRound, Utc};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, DatabaseConnection, DatabaseTransaction, EntityTrait,
-    QueryFilter, Set, sea_query::Expr,
+    ColumnTrait, Condition, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter, Set,
+    sea_query::Expr,
 };
 
 use crate::{
@@ -122,8 +123,8 @@ impl RuntimeLeaseStore for RuntimeLeaseDbStore {
     async fn renew(
         &self,
         fence: &RuntimeLeaseFence,
-        now: chrono::DateTime<chrono::Utc>,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        now: DateTime<Utc>,
+        expires_at: DateTime<Utc>,
     ) -> std::result::Result<bool, Self::Error> {
         Ok(renew_lease(&self.db, fence, now, expires_at).await?)
     }
@@ -131,50 +132,79 @@ impl RuntimeLeaseStore for RuntimeLeaseDbStore {
     async fn release(
         &self,
         fence: &RuntimeLeaseFence,
-        now: chrono::DateTime<chrono::Utc>,
+        now: DateTime<Utc>,
     ) -> std::result::Result<(), Self::Error> {
         Ok(release_lease(&self.db, fence, now).await?)
     }
 }
 
+/// One `INSERT` for a lease nobody has held yet; on a duplicate key, the existing row's takeover.
+///
+/// `ActiveModel::insert` would read the row back on backends without `RETURNING` (`MySQL`, and
+/// `SQLite` unless sea-orm's `sqlite-use-returning-for-3_35` happens to be unified in). A failure
+/// of that read after the autocommitted insert sent the claim into the takeover path, which found
+/// the claimant's own row and bumped its generation to 2, skipping a fence value; when that read
+/// failed too, the claimant got an error while holding the lease (#211). Now nothing after the
+/// insert touches the database, and only a duplicate key means "the row exists": any other insert
+/// error is returned as it is (an insert that failed wrote nothing; a lost response leaves the
+/// outcome unknown, and the owner's next attempt reacquires its own row under a higher
+/// generation).
 async fn try_insert_lease(
     db: &DatabaseConnection,
     claim: RuntimeLeaseClaim<'_>,
 ) -> Result<RuntimeLeaseAcquire, RuntimeLeaseStoreError> {
-    let insert_result = ActiveModel {
-        lease_id: Set(claim.lease_id.to_string()),
-        owner_id: Set(claim.owner_id.to_string()),
-        expires_at: Set(claim.expires_at),
-        last_renewed_at: Set(claim.now),
-        created_at: Set(claim.now),
-        updated_at: Set(claim.now),
+    let now = stored_timestamp(claim.now);
+    let expires_at = stored_timestamp(claim.expires_at);
+    let inserted = Entity::insert(ActiveModel {
+        lease_id: Set(claim.lease_id.to_owned()),
+        owner_id: Set(claim.owner_id.to_owned()),
+        expires_at: Set(expires_at),
+        last_renewed_at: Set(now),
+        created_at: Set(now),
+        updated_at: Set(now),
         generation: Set(FIRST_GENERATION),
-    }
-    .insert(db)
-    .await;
+    })
+    .exec_without_returning(db)
+    .await
+    .map_err(DbError::from);
 
-    match insert_result {
-        Ok(_) => Ok(RuntimeLeaseAcquire::Acquired {
-            generation: FIRST_GENERATION,
-        }),
-        Err(insert_error) => acquire_existing_lease(db, claim, insert_error).await,
+    match inserted {
+        Ok(_) => {
+            // Test hook: the row is written (autocommitted). Nothing after this point may touch
+            // the database, or its failure would report a held lease as failed.
+            aster_forge_db::pause_point!("runtime_lease_acquire.after_insert");
+            Ok(RuntimeLeaseAcquire::Acquired {
+                generation: FIRST_GENERATION,
+            })
+        }
+        Err(error) if error.database_error_kind() == Some(DatabaseErrorKind::UniqueConstraint) => {
+            acquire_existing_lease(db, claim.lease_id, claim.owner_id, now, expires_at, error).await
+        }
+        Err(error) => Err(error.into()),
     }
 }
 
+/// Takes over (or reacquires) a lease whose row exists. `now` and `expires_at` are already at the
+/// stored precision.
 async fn acquire_existing_lease(
     db: &DatabaseConnection,
-    claim: RuntimeLeaseClaim<'_>,
-    insert_error: sea_orm::DbErr,
+    lease_id: &str,
+    owner_id: &str,
+    now: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+    duplicate_key: DbError,
 ) -> Result<RuntimeLeaseAcquire, RuntimeLeaseStoreError> {
-    let existing = Entity::find_by_id(claim.lease_id.to_string())
+    let existing = Entity::find_by_id(lease_id.to_owned())
         .one(db)
         .await
         .map_err(DbError::from)?;
+    // Rows are never deleted (release keeps them), so a duplicate key with no row means the
+    // table was changed outside the store: report the insert's error.
     let Some(existing) = existing else {
-        return Err(DbError::from(insert_error).into());
+        return Err(duplicate_key.into());
     };
 
-    if existing.owner_id != claim.owner_id && existing.expires_at > claim.now {
+    if existing.owner_id != owner_id && existing.expires_at > now {
         return Ok(standby_from_model(existing));
     }
 
@@ -186,15 +216,15 @@ async fn acquire_existing_lease(
         return Err(RuntimeLeaseStoreError::GenerationExhausted);
     };
     let owner_or_expired = Condition::any()
-        .add(Column::OwnerId.eq(claim.owner_id))
-        .add(Column::ExpiresAt.lte(claim.now));
+        .add(Column::OwnerId.eq(owner_id))
+        .add(Column::ExpiresAt.lte(now));
     let update = Entity::update_many()
-        .col_expr(Column::OwnerId, Expr::value(claim.owner_id.to_string()))
-        .col_expr(Column::ExpiresAt, Expr::value(claim.expires_at))
-        .col_expr(Column::LastRenewedAt, Expr::value(claim.now))
-        .col_expr(Column::UpdatedAt, Expr::value(claim.now))
+        .col_expr(Column::OwnerId, Expr::value(owner_id.to_owned()))
+        .col_expr(Column::ExpiresAt, Expr::value(expires_at))
+        .col_expr(Column::LastRenewedAt, Expr::value(now))
+        .col_expr(Column::UpdatedAt, Expr::value(now))
         .col_expr(Column::Generation, Expr::value(generation))
-        .filter(Column::LeaseId.eq(claim.lease_id))
+        .filter(Column::LeaseId.eq(lease_id))
         .filter(Column::Generation.eq(existing.generation))
         .filter(owner_or_expired)
         .exec(db)
@@ -205,7 +235,7 @@ async fn acquire_existing_lease(
         return Ok(RuntimeLeaseAcquire::Acquired { generation });
     }
 
-    Ok(Entity::find_by_id(claim.lease_id.to_string())
+    Ok(Entity::find_by_id(lease_id.to_owned())
         .one(db)
         .await
         .map_err(DbError::from)?
@@ -218,11 +248,12 @@ async fn acquire_existing_lease(
 async fn renew_lease(
     db: &DatabaseConnection,
     fence: &RuntimeLeaseFence,
-    now: chrono::DateTime<chrono::Utc>,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    now: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
 ) -> aster_forge_db::Result<bool> {
+    let now = stored_timestamp(now);
     let update = Entity::update_many()
-        .col_expr(Column::ExpiresAt, Expr::value(expires_at))
+        .col_expr(Column::ExpiresAt, Expr::value(stored_timestamp(expires_at)))
         .col_expr(Column::LastRenewedAt, Expr::value(now))
         .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(fence_condition(fence))
@@ -245,11 +276,11 @@ async fn renew_lease(
 async fn release_lease(
     db: &DatabaseConnection,
     fence: &RuntimeLeaseFence,
-    now: chrono::DateTime<chrono::Utc>,
+    now: DateTime<Utc>,
 ) -> aster_forge_db::Result<()> {
     Entity::update_many()
         .col_expr(Column::ExpiresAt, Expr::value(released_expires_at()))
-        .col_expr(Column::UpdatedAt, Expr::value(now))
+        .col_expr(Column::UpdatedAt, Expr::value(stored_timestamp(now)))
         .filter(fence_condition(fence))
         .exec(db)
         .await
@@ -268,8 +299,19 @@ fn fence_condition(fence: &RuntimeLeaseFence) -> Condition {
 /// Generation stored by the first acquisition of a lease row.
 const FIRST_GENERATION: i64 = 1;
 
+/// The finest timestamp precision every backend stores: microseconds (`MySQL`'s `datetime(6)`,
+/// `PostgreSQL`'s `timestamptz`). `SQLite` would keep nanoseconds, so the store truncates every
+/// timestamp it writes or compares to this, and all three backends hold, compare and return the
+/// same values.
+const STORED_SUBSEC_DIGITS: u16 = 6;
+
+/// `at` as every backend stores it.
+fn stored_timestamp(at: DateTime<Utc>) -> DateTime<Utc> {
+    at.trunc_subsecs(STORED_SUBSEC_DIGITS)
+}
+
 /// `expires_at` written by a cooperative release (the Unix epoch).
-fn released_expires_at() -> chrono::DateTime<chrono::Utc> {
+fn released_expires_at() -> DateTime<Utc> {
     chrono::DateTime::UNIX_EPOCH
 }
 

@@ -91,8 +91,8 @@ tracing.workspace = true
 utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
-# Tests pick the rustls backend, as a product would.
-aster_forge_db = { workspace = true, features = ["rustls"] }
+# Tests pick the rustls backend, as a product would; `test-support` arms pause points.
+aster_forge_db = { workspace = true, features = ["rustls", "test-support"] }
 aster_forge_db_migration = { workspace = true, features = ["rustls", "test-support"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 uuid = { workspace = true, features = ["v4"] }

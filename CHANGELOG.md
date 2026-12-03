@@ -40,8 +40,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `is_schema_outdated()` are gone (a missing table or column fails at startup).
   `RuntimeLeaseStoreError::Database` and `RuntimeLeaseFenceError::Database` keep the driver
   failure, with its retry classification, as their source instead of passing its text through
-  `Display` (the shape of `AuditLogStoreError` and `ScheduledTaskStoreError`). Acquire, renew,
-  release and fence semantics are unchanged; `check_runtime_lease_fence` keeps its
+  `Display` (the shape of `AuditLogStoreError` and `ScheduledTaskStoreError`). Renew, release and
+  fence semantics are unchanged (acquire: see **Fixed**); `check_runtime_lease_fence` keeps its
   free-function signature (whether it becomes a store method is #172 D10b). The store keeps the
   `Db` suffix because `RuntimeLeaseStore` is the backend-neutral trait it implements. The
   `database` runtime component moves from `aster_forge_db`'s `runtime-component` feature to
@@ -1166,6 +1166,21 @@ cutover: stop old instances before the new one migrates. (#139)
   values (mutation-checked), distinct keys
   as distinct rows, the longest key filling the id column, and every import refusal leaving the
   legacy rows unchanged.
+
+- **A first runtime lease acquisition can no longer skip a generation or fail while holding the
+  lease (#211; timestamp precision changes)** — `RuntimeLeaseDbStore::try_acquire` inserted a new
+  lease row with `ActiveModel::insert`, which on backends without `RETURNING` (MySQL, and SQLite
+  unless sea-orm's `sqlite-use-returning-for-3_35` was unified in) inserts and then reads the row
+  back. Any insert error, including a failed read-back after the insert had committed, sent the
+  claim into the takeover path: it found the claimant's own row and bumped its generation to 2,
+  skipping a fence value, and when that read failed too the claimant got an error while holding
+  the lease. The first acquisition is now one `INSERT` and returns generation 1 with nothing after
+  it touching the database; only a duplicate key takes the takeover path, and any other insert
+  error is returned as it is. Every timestamp the store writes or compares (`now`, `expires_at`
+  of acquire, renew and release) is now truncated to microseconds, so all three backends store,
+  compare and return the same values: SQLite used to keep nanoseconds. A test pauses the
+  acquisition after its insert while readers are locked out, on SQLite, PostgreSQL and MySQL, and
+  checks the stored row against a fresh read.
 
 - **An audit create can no longer report a stored row as failed (#211; `created_at` precision
   changes)** — `AuditLogStore::create` and `create_in` used `ActiveModel::insert`, which on
