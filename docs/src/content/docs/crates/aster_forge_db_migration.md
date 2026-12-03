@@ -157,13 +157,13 @@ let ready = run_product_migrations::<Migrator>(
 - 只做扩张（expand-only），按滚动部署安全的标准编写：只会新增表、nullable 或带默认值的列和索引。删除、改名、收窄类型、无默认值的 `NOT NULL` 走 expand/contract，跨两个版本完成。**滚动部署的支持范围**：Forge 发布 1.0 正式版之后，才保证 Forge 条目可以滚动部署；产品则从它自己的首个正式版开始保证。在此之前，某次发版可能要求所有实例一起升级（采用 `aster_forge_` 表的这次就是），会在 release notes 里写明。
 - 每个后端行为一致。Forge 创建的每个标识符（表、列、索引、约束、PostgreSQL 自动生成的 `<表>_pkey` 和 `<表>_id_seq`）都不超过 PostgreSQL 的 63 字节，也就满足 MySQL 的 64；由单元测试检查，名称按长度选定，不依赖截断（`test_support::assert_forge_identifiers`）。
 - 每个追加条目的 Forge 发版都会在 CHANGELOG 的 **Migrations** 中写明。Forge 在 1.0 把自己的列表压成一个 baseline，规则与产品相同：更早的历史按 unknown 拒绝。
-- 目前只有 runtime lease store 在第一次操作时检查 schema：它检查自己读写的每一列，缺失时返回按名称（来自 `aster_forge_db::schema`）指出缺失表或列的 `RuntimeLeaseStoreError::SchemaOutdated(SchemaGap)`，从不降级到别的 schema，也不提 migration 条目名。audit store 是 `ForgeStore`，由启动时的 `ForgeReady` 证明表和列存在；mail、system-config 和 scheduled-task store 还没有检查，靠启动时的历史和表校验保证。
+- 目前只有 runtime lease store 在第一次操作时检查 schema：它检查自己读写的每一列，缺失时返回按名称（来自 `aster_forge_db::schema`）指出缺失表或列的 `RuntimeLeaseStoreError::SchemaOutdated(SchemaGap)`，从不降级到别的 schema，也不提 migration 条目名。audit 和 mail store 是 `ForgeStore`，由启动时的 `ForgeReady` 证明表和列存在；system-config 和 scheduled-task store 还没有检查，靠启动时的历史和表校验保证。
 
 ### 采用：从旧的无前缀表导入（`legacy`）
 
 采用 `aster_forge_` 表之前，产品在自己的 migration 里用 Forge 导出的 builder 建过无前缀的表（`runtime_leases`、`scheduled_tasks`、`mail_outbox`、`audit_logs`、`system_config`）。这些 migration 已经发布，不能修改行为。
 
-- **冻结的旧 builder**：`aster_forge_db_migration::legacy`（`audit_logs` 在拥有它的 `aster_forge_audit::legacy`）原样保留这些 builder、表名、索引名和列名常量（SQL 在每个后端上逐字节由测试钉住）。它们只有两个用途：产品**已发布**的 migration 继续生成原来的旧表（只把导入路径从 `aster_forge_db::` 改成 `aster_forge_db_migration::legacy::`，SQL 完全相同），以及作为导入 helper 的源形状。新 migration 不得使用。
+- **冻结的旧 builder**：`aster_forge_db_migration::legacy`（`audit_logs` 在拥有它的 `aster_forge_audit::legacy`，`mail_outbox` 在 `aster_forge_mail::legacy`）原样保留这些 builder、表名、索引名和列名常量（SQL 在每个后端上逐字节由测试钉住）。它们只有两个用途：产品**已发布**的 migration 继续生成原来的旧表（只把导入路径从 `aster_forge_db::` 改成该表的 `legacy` 模块，如 `aster_forge_db_migration::legacy::` 或 `aster_forge_mail::legacy::`，SQL 完全相同），以及作为导入 helper 的源形状。新 migration 不得使用。
 - **TODO(v1.0.0) 删除**：产品把 migration 历史压成 baseline（AsterDrive 在 0.9.0 或 1.0.0，AsterYggdrasil 在 0.1.0）之后，没有已发布 migration 再引用旧形状，`legacy` 模块随之删除。
 - **导入 migration**：每张旧表一条普通的产品 migration，追加在产品自己的列表末尾（它在 Forge migration 之后运行）：
 
@@ -174,7 +174,7 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 }
 ```
 
-`aster_forge_audit::legacy::import()` 和过渡期的 `LegacyImport::{runtime_leases, scheduled_tasks, mail_outbox, system_config}()` 给出每张表的列映射（`from_table(...)` 可改源表名）。领域 crate 用 `LegacyImport::new(legacy_table, target, columns, key)` 加 `.optional_columns(..)`、`.unique_keys(..)`、`.serial(..)` 描述自己的映射。`run(manager)` 的步骤：
+`aster_forge_audit::legacy::import()`、`aster_forge_mail::legacy::import()` 和过渡期的 `LegacyImport::{runtime_leases, scheduled_tasks, system_config}()` 给出每张表的列映射（`from_table(...)` 可改源表名）。领域 crate 用 `LegacyImport::new(legacy_table, target, columns, key)` 加 `.optional_columns(..)`、`.unique_keys(..)`、`.serial(..)` 描述自己的映射。`run(manager)` 的步骤：
 
 1. **先检查，再修改**，失败时返回类型化的 `LegacyImportError`：
    - `TargetMissing`：Forge 没有先运行；
