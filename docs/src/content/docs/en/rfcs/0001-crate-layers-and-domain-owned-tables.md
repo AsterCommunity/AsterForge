@@ -9,7 +9,7 @@ title: "RFC 0001: Crate layers and domain-owned tables"
 | Date | 2026-12-03 |
 | Tracking issue | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |
 | Related | #110, #165, #170, #172, #174, #175, #177, #180–#184 |
-| Revision | 2026-12-03: boundary audit findings adopted (#180–#183); startup API settled (`ForgeReady`); connection ownership settled (formerly #172 D2); domain names are reverse-DNS (#184); L0 gains a same-layer column; `db → metrics` resolved by #187; TLS backend selection settled (open question 1); phase 1 complete (#185, #186); open question 4 resolved (#197, after #172); phase 3 moves `mail` first, a Cargo constraint; #181 follows the mechanical mail move; entry and store naming rules; typed domain errors in stores; `metrics → cache` same-layer edge registered (#205) |
+| Revision | 2026-12-03: boundary audit findings adopted (#180–#183); startup API settled (`ForgeReady`); connection ownership settled (formerly #172 D2); domain names are reverse-DNS (#184); L0 gains a same-layer column; `db → metrics` resolved by #187; TLS backend selection settled (open question 1); phase 1 complete (#185, #186); open question 4 resolved (#197, after #172); phase 3 moves `mail` first, a Cargo constraint; #181 follows the mechanical mail move; entry and store naming rules; typed domain errors in stores; `metrics → cache` same-layer edge registered (#205); open question 2 resolved: the auth tables go to `auth` and `external_auth`, with no L3 crate owning tables, and the same-layer edge `external_auth → auth` registered; a crate may own several domains (auth's MFA, #142); middleware depends on `cache` (#209); new L0 `aster_forge_redis`, the only place that selects Redis TLS; the TLS rule extended to Redis, HTTP and SMTP: rustls by default, native-tls only by explicit choice, and with both backends compiled db and redis fail to compile while http and mail require an explicit choice at construction (#166) |
 
 ## Summary
 
@@ -93,6 +93,7 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | `aster_forge_cloud_files_core` | Portable cloud-files core | — | unchanged | — |
 | `aster_forge_db` | Connections, retry, pagination, search, sorting, transaction primitives, row locks, the `ForgeStore` mechanism and `ForgeReady`, pause points | `api`, `config?`, `mail?`, `runtime?`, `tasks?`, `utils` | depends only on `api`, `utils`; **owns no tables**; the DB-handle runtime component moves to `runtime` (#180) | `api`, `utils` |
 | `aster_forge_db_migration` | Migration runner, separate history table, migration lock, DDL helpers, import mechanics | `db` | depends only on `db`; **no tables or per-table features** | `db` |
+| `aster_forge_redis` | Redis client construction: URL and credentials, connection management, timeouts; **the only place that selects Redis TLS** (#166 follow-up) | (new) | depends only on `utils`; `cache`, `events` and `config` connect to Redis through it and select no TLS themselves | `utils` |
 
 ### L1 infrastructure
 
@@ -104,7 +105,7 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | `aster_forge_runtime` | Process/runtime primitives, components, leases | `utils` | `aster_forge_runtime_leases` | — |
 | `aster_forge_tasks` | Background task mechanics | `config?`, `runtime?`, `utils` | `aster_forge_scheduled_tasks` | `config`, `runtime` |
 | `aster_forge_cache` | Cache abstractions and backends | `config`, `runtime?`, `utils?` | — | `config`, `runtime` |
-| `aster_forge_metrics` | Metrics recorders and registration; `DbClientMetrics` (feature `db`); cache degradation metrics (feature `cache`, #205) | `alloc?`, `config`, `crypto?`, `db?`, `http?`, `runtime?`, `utils` | — | `cache` (#205), `config`, `runtime` |
+| `aster_forge_metrics` | Metrics recorders and registration; `DbClientMetrics` (feature `db`); cache degradation metrics (feature `cache`, #205) | `alloc?`, `cache?`, `config`, `crypto?`, `db?`, `http?`, `runtime?`, `utils` | — | `cache` (#205), `config`, `runtime` |
 | `aster_forge_observability` | HTTP observability endpoints | `metrics?` | — | `metrics` |
 | `aster_forge_logging` | Tracing setup | `config` | — | `config` |
 | `aster_forge_cloud_files_linux` / `_windows` / `_macos_bridge` | Cloud-files platform adapters of the core, with no domain semantics | `cloud_files_core` | — | — |
@@ -115,15 +116,17 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | --- | --- | --- | --- |
 | `aster_forge_audit` | Audit writing and export | `db?`, `db_migration?`, `runtime` (after phase 2) | `aster_forge_audit_logs` |
 | `aster_forge_mail` | Mail sending, outbox dispatch | `runtime?`, `tasks?`, `utils`, `validation` | `aster_forge_mail_outbox` |
-| `aster_forge_auth` | Sessions, JWT, passwords, login backoff | `cache?`, `crypto?`, `validation?` | auth redo tables (verification, cooldown); ownership decided before P6 |
-| `aster_forge_external_auth` | External auth provider drivers | `crypto`, `http?`, `utils`, `validation` | external auth tables; ownership decided before P11 |
+| `aster_forge_auth` | Sessions, JWT, passwords, login backoff, MFA; the contact-verification and account-recovery flow kernel (#153) | `cache?`, `crypto?`, `validation?` | domain `com.astercosm.forge.auth`: verification tokens, cooldowns (P6, P7); domain `com.astercosm.forge.auth.mfa`: TOTP factors, recovery codes (P4, feature `mfa`) |
+| `aster_forge_external_auth` | External auth provider drivers; the external sign-in flow kernel (#148) | `crypto`, `http?`, `utils`, `validation`; planned: `auth` (same layer, P11) | external identities, login flows, pending flows (P11) |
 | `aster_forge_webdav` | WebDAV protocol engine | `utils`, `xml` | — |
+
+Registered L2 same-layer edge: `external_auth → auth` (`default-features = false`, added in P11). External identities are keyed by `AccountId` and follow auth's global lock order. Nothing points back, and `auth` doesn't depend on `external_auth`, so there is no cycle.
 
 ### L3 compositions
 
 | Crate | Role | Current dependencies |
 | --- | --- | --- |
-| `aster_forge_middleware` | HTTP middleware and Actix/Axum adapters | `auth?`, `metrics?`, `utils` |
+| `aster_forge_middleware` | HTTP middleware and Actix/Axum adapters | `auth?`, `cache` (no backend, only `GcraLimitConfig`, #209), `metrics?`, `utils` |
 | Account-flow kernel (planned) | Activation, reset, email change, external sign-in flows | decided by the auth redo |
 
 ### Test support
@@ -211,6 +214,7 @@ It never repairs tables, never creates or alters tables outside migration entrie
 - **Runtime-only consumers** (without the `migrations` feature) get a `ForgeReady` from `SchemaPreflight::new(&db).require::<S>()…run().await?`, which calls the same verification function. Requiring the same store twice is an error.
 - **No tuple-arity macros.** Every API that collects several things uses chained calls whose builder holds plain data, like `aster_forge_runtime`'s `register_bundle`.
 - A domain crate's `migrations` feature depends on its `store` feature, because the migration set carries the domain's table specs.
+- **A crate may own several domains.** Each domain has its own `DOMAIN` constant and `migrations()` set, for example `aster_forge_auth`'s `com.astercosm.forge.auth` and `com.astercosm.forge.auth.mfa`. Crate features stay `store` and `migrations`; an optional domain is gated by a capability feature (such as `mfa`) that controls both its API and its migration set. Products extend only the domains they use, a domain that isn't extended creates no tables, and a store whose domain wasn't extended fails at `connect` on startup.
 - **Entry and store names.** An entry name's local part is `m<date>_<seq>_<table>`; the sequence counts from `000001` within each domain, independently of other domains. A store is named `<Name>Store` by default (`AuditLogStore`, `MailOutboxStore`). If the same crate already has a backend-neutral trait of that name (`aster_forge_tasks::ScheduledTaskStore`, `aster_forge_runtime::RuntimeLeaseStore`), the database implementation is `<Name>DbStore`, "the database implementation of that contract", and the trait keeps its name.
 - **Typed domain errors.** A store's input validation returns the domain's typed error (for example `ScheduledTaskStoreError::InvalidEntry { field, problem }`), never a text-only `DbError::non_retryable(String)`. Database errors get their own variant, whose `Display` doesn't carry driver text.
 
@@ -223,7 +227,8 @@ It never repairs tables, never creates or alters tables outside migration entrie
 | `aster_forge_system_config` | `db` + `db_migration` | `aster_forge_config` (L1), together with #172 |
 | `aster_forge_mail_outbox` | `db` + `db_migration` | `aster_forge_mail` (L2) |
 | `aster_forge_audit_logs` | `aster_forge_audit` (done in #202) | `aster_forge_audit` (L2) |
-| verification, cooldown, external auth | not merged yet (auth redo) | written directly in the owning crate |
+| verification tokens, cooldowns, MFA | not merged yet (auth redo) | `aster_forge_auth` (P4, P6, P7) |
+| external identities, login flows, pending flows | not merged yet (auth redo) | `aster_forge_external_auth` (P11) |
 
 ## Phases
 
@@ -257,7 +262,11 @@ Each phase is one or a few independently reviewable PRs. Table moves are mechani
    - **Choosing both fails to compile:** a `compile_error!` in `aster_forge_db` (#166).
    - **Choosing neither is allowed,** for products that use only SQLite or plaintext local connections. But when the configuration requires TLS (e.g. `sslmode=require`) and none was compiled in, `Database::connect(..).open()` fails at startup and names the feature to enable.
    - **Mechanical enforcement:** no crate other than `aster_forge_db` and `aster_forge_db_migration` may enable sqlx or sea-orm TLS features, or features such as `aster_forge_db/rustls`. A guard reading `cargo metadata` checks this.
-   - **Scope:** only the database layer's TLS. SMTP (lettre), Redis and outbound HTTP TLS are separate backends; #166 handles the same problem for them.
-2. **Which crate owns the auth tables:** `aster_forge_auth`, `aster_forge_external_auth`, or the L3 account-flow kernel. Settle before P6.
+   - **Other TLS backends (2026-12-03, #166):** the same principle extends to Redis, outbound HTTP and SMTP.
+     - **Rustls by default.** Every crate's default features select rustls or no TLS at all; no path defaults to native-tls, which only an explicit product choice reaches. A guard checks that no crate's resolved default features include native-tls.
+     - **`aster_forge_redis` alone owns Redis**, as `aster_forge_db` owns the database. `cache`, `events` and `config` depend on it with `default-features = false`. The reason: Cargo unifies every crate's features onto the one `redis` crate, and a per-crate check can't see a mix across crates.
+     - **Both backends compiled.** Where the library can use only one per process (sqlx, redis), `aster_forge_db` and `aster_forge_redis` fail to compile. Where it can choose per client (reqwest, lettre), `aster_forge_http` and `aster_forge_mail` allow both, but building a client or transport requires an explicit choice and returns a typed error otherwise. Measured with both enabled, the libraries silently pick different backends: sqlx native-tls, redis rustls, reqwest native-tls by default.
+     - **None selected** is allowed. A configuration that requires TLS (`sslmode=require`, `rediss://`, STARTTLS) fails at construction with an error naming the feature to enable.
+2. ~~**Which crate owns the auth tables.**~~ **Resolved (2026-12-03):** the two existing L2 crates. `aster_forge_auth` owns verification tokens, cooldowns and MFA, and provides `AccountId` and the lock-order witness `AuthTxn<Stage>` (account → flow → mfa → cooldown → token → identity). `aster_forge_external_auth` owns identities and flows, with the new same-layer edge `external_auth → auth`. No L3 crate owns tables, since L3 only composes. Decisions and reasons: #150, #148, #142.
 3. ~~**Whether `metrics` implements `db`'s metrics trait or products wire it.**~~ **Resolved (#187):** `metrics` provides `DbClientMetrics::new(&provider)` behind feature `db`, implementing db's `DbMetricsRecorder`. Products may also implement the trait themselves, and `MetricsRecorder` no longer requires it.
 4. ~~**Whether `ValidatableConfig` moves down to L0.**~~ **Resolved (2026-12-03):** it doesn't. `aster_forge_config` gains a `db` feature that depends on `aster_forge_db` (L1 → L0, allowed) and implements `ValidatableConfig` for `aster_forge_db::DatabaseConfig`; the rules stay only in `db`, mirroring #187 (#197). This needs the `db → config` edge gone first, or it forms a cycle, so #197 follows the phase 3 `config` move (#172). Products then delete their copies of `DatabaseConfig` and the conversion functions.

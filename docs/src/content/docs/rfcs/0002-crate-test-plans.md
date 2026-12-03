@@ -9,7 +9,7 @@ title: "RFC 0002：在 Cargo 元数据中声明 crate 的测试计划"
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#195](https://github.com/AsterCommunity/AsterForge/issues/195) |
 | 相关 | RFC 0001（#178）、#171、#166、#173、#175 |
-| 修订 | 2026-12-03：第 1 阶段实现回写字段改动（`tests` 可以写 `lib`，新增 `test-args`、`examples`，`checks` 增加 `doctest`，`toolchain` 可以钉 nightly 日期，`services` 只能在 Linux 上）；未决问题 2 已解决：一个 job 对应“包 × 系统 × 工具链”，测试集作为其中的步骤 |
+| 修订 | 2026-12-03：第 1 阶段实现回写字段改动（`tests` 可以写 `lib`，新增 `test-args`、`examples`，`checks` 增加 `doctest`，`toolchain` 可以钉 nightly 日期，`services` 只能在 Linux 上）；未决问题 2 已解决：一个 job 对应“包 × 系统 × 工具链”，测试集作为其中的步骤；“不靠运行就能通过的一律失败”扩展到没写 `tests` 时按 feature 构建出的每个 target（#200 review） |
 
 ## 摘要
 
@@ -88,7 +88,12 @@ services = ["postgres", "mysql"]
 
 - `crate-test-plan.py --list [--packages …]`：读取 `cargo metadata`，输出 JSON 矩阵供 workflow 的 `strategy.matrix` 使用，每一项是“包 × 操作系统 × 工具链”，带上这一项要跑的测试集。`changed-crates.py` 只负责给出受影响的包，不再为每个 crate 输出一个 `has_*`。
 - `crate-test-plan.py --run <包> <测试集>`：按声明执行 test、clippy、doc。`expect = "compile-error"` 时断言编译失败；`isolated = true` 时生成消费者 crate 再构建；`services` 不可用时直接失败。
-- **不靠运行就能通过的情况一律失败**：声明了 `tests` 却一个测试都没执行的 target 视为失败，避免文件级 `cfg` 把整个文件编译成空、CI 却一片绿（来自 #171）。
+- **不靠运行就能通过的情况一律失败**：下面任何一项一个测试都没执行，这个测试集就失败：
+  - `tests` 里列出的每个 target（`lib` 也算一个）；
+  - 没写 `tests` 时，这个测试集开启的 feature 能构建出的每个带 `required-features` 的测试 target，隐式的 `generic` 测试集（默认 feature）也一样；
+  - 写了 `test-args` 又没写 `tests` 时，整次运行：名字过滤至少要选中一个测试。
+
+  这样文件级 `cfg` 把整个文件编译成空、或者名字过滤只命中了 lib，都不会让 CI 一片绿（来自 #171 和 #200 的 review）。不依赖 feature 的 target 可以一个测试都不跑：example、bench、没有单元测试的 lib 都是正常的。这条在执行时检查，不放在守卫里：守卫只读元数据，而要求每个测试集都写 `tests` 会让它不再跑 `--all-targets`，覆盖反而变少。执行时按 cargo 的 `Running <源文件>` 行逐个源文件统计通过的测试，先去掉 `CARGO_TERM_COLOR=always` 带来的颜色码。
 - workflow 只保留一个通用的 `rust-crate-tests.yml`，按矩阵运行，job 名为 `<包>/<系统>`；同一个 job 里的测试集作为步骤依次运行、共用一个 `target/`，前面的测试集失败时后面的照常运行，最后统一判定 job 失败；`check-results.py` 和 ci-gate 只登记这一个入口。
 
 ### 3. 只读元数据的守卫

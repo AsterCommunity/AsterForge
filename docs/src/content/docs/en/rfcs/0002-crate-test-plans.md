@@ -9,7 +9,7 @@ title: "RFC 0002: Crate test plans declared in Cargo metadata"
 | Date | 2026-12-03 |
 | Tracking issue | [#195](https://github.com/AsterCommunity/AsterForge/issues/195) |
 | Related | RFC 0001 (#178), #171, #166, #173, #175 |
-| Revision | 2026-12-03: field changes from the phase 1 implementation written back (`tests` accepts `lib`; new `test-args` and `examples`; `checks` gains `doctest`; `toolchain` accepts a pinned nightly date; `services` is Linux-only); open question 2 resolved: one job per package × OS × toolchain, with the sets as its steps |
+| Revision | 2026-12-03: field changes from the phase 1 implementation written back (`tests` accepts `lib`; new `test-args` and `examples`; `checks` gains `doctest`; `toolchain` accepts a pinned nightly date; `services` is Linux-only); open question 2 resolved: one job per package × OS × toolchain, with the sets as its steps; "nothing passes without running" extended to every target a set's features build when it has no `tests` (review of #200) |
 
 ## Summary
 
@@ -87,7 +87,12 @@ Fields:
 
 - `crate-test-plan.py --list [--packages …]` reads `cargo metadata` and prints a JSON matrix for the workflow's `strategy.matrix`: one entry per package × OS × toolchain, carrying the sets that entry runs. `changed-crates.py` only reports the affected packages; it no longer has a `has_*` output per crate.
 - `crate-test-plan.py --run <package> <set>` runs the declared test, clippy and doc checks. With `expect = "compile-error"` it asserts that the build fails. With `isolated = true` it generates a consumer crate and builds that. An unavailable service fails the set.
-- **Nothing passes without running.** A target listed in `tests` that executes zero tests fails the set, so a file compiled empty by a file-level `cfg` can't leave CI green (from #171).
+- **Nothing passes without running.** A set's run fails when any of the following ran zero tests:
+  - each target listed in `tests` (`lib` counts as a target);
+  - without `tests`, each test target with `required-features` that the set's features build. This applies to the implicit `generic` set with its default features too;
+  - with `test-args` and without `tests`, the run as a whole: the name filter must select at least one test.
+
+  So a file compiled empty by a file-level `cfg`, or a name filter that matches only the library, can't leave CI green (from #171 and the review of #200). Targets that aren't feature-gated may run zero tests: examples, benches, and a library without unit tests are legitimate. The check runs at execution time, not in the guard. The guard reads metadata only, and requiring `tests` on every set would drop `--all-targets` and shrink coverage. Passed tests are counted per target source file from cargo's `Running <src>` lines, after stripping the ANSI color that `CARGO_TERM_COLOR=always` adds.
 - A single generic `rust-crate-tests.yml` runs the matrix, with job names `<package>/<os>`. A job runs its sets as sequential steps in one shared `target/`; a failing set doesn't stop the later ones, and the job fails at the end if any set failed. `check-results.py` and the CI gate register only this one entry.
 
 ### 3. A metadata-only guard
