@@ -9,7 +9,7 @@ title: "RFC 0003: TLS backends and the rustls crypto provider"
 | Date | 2026-12-03 |
 | Tracking issue | [#248](https://github.com/AsterCommunity/AsterForge/issues/248) |
 | Related | RFC 0001 (#178), RFC 0002 (#195), #166, #163, #215, #218 |
-| Revision | 2026-12-03: rule 5 corrected, because reqwest under `rustls-ring` relies on the process default as well as redis; both now install it through `aster_forge_tls::install_default_provider()` |
+| Revision | 2026-12-03: rule 5 corrected, because reqwest under `rustls-ring` relies on the process default as well as redis; both now install it through `aster_forge_tls::install_default_provider()`; same day: rule 5 changed to features alone, with Forge checking at compile time that rustls (and jsonwebtoken) have exactly one provider compiled in; nothing is installed at runtime, and JWT works the same way |
 
 ## Summary
 
@@ -80,17 +80,33 @@ No crate other than a driver crate (external_auth, metrics, cache, events, confi
 
 Building with no backend is allowed (#163); the driver crate then connects in plaintext only. A configuration that requires TLS (`https://`, `rediss://`, SMTP TLS modes and so on) fails at construction with the one shared error `TlsNotCompiled` from `aster_forge_tls`, which names the feature to enable. Each crate wraps it in a single variant: `Tls(#[source] TlsNotCompiled)`, with a fixed Display.
 
-### 5. The process default is installed only by `aster_forge_tls`
+### 5. The process default: decided by features alone, nothing installed at runtime
 
-`aster_forge_tls` sees only Forge's features. The product or a third-party dependency can still enable a second rustls provider directly, which makes the process default ambiguous again. Two driver paths rely on the process default: redis-rs, and reqwest under `rustls-ring` (under `rustls-aws-lc-rs` reqwest falls back to aws-lc-rs itself). `aster_forge_tls::install_default_provider()` installs the provider the build chose. It is first-wins: an already installed provider is left alone, it never installs a provider the product didn't choose, and a debug log records which one is in effect. Both paths call it when they build a client (at startup): `aster_forge_http` under `rustls-ring`, and `aster_forge_redis`. It is the only function in Forge that writes the rustls process default.
+rustls and jsonwebtoken both derive the process default from crate features when **exactly one** provider is compiled in (rustls `crypto/mod.rs:245-267`, jsonwebtoken `crypto/mod.rs:116`). The paths that rely on the process default (redis-rs, and reqwest under `rustls-ring`) therefore need nobody to install anything at runtime. The only risk is the product or a third-party dependency enabling a second rustls provider, which defeats the automatic choice (and redis-rs then panics). Forge rules that out **at compile time**:
 
-(`aster_forge_auth::initialize_jwt_crypto_provider` installs jsonwebtoken's own provider registry, which is unrelated to rustls's process default.)
+```rust
+// aster_forge_tls with aws-lc-rs chosen (symmetric for ring)
+mod fallback { pub mod ring {} }
+use fallback::*;
+use rustls::crypto::*;      // imports rustls::crypto::ring only if rustls compiled ring too
+use ring as _;              // two `ring`s → E0659 (ambiguous name), compile error
+```
+
+- rustls's `crypto::ring` and `crypto::aws_lc_rs` modules exist only when their features are on, and features come from the whole dependency graph, so the check catches a second provider brought in by any dependency. If the build compiles, rustls has exactly one provider and the automatic choice succeeds.
+- A comment at the error site explains the cause and gives the command to find it: `cargo tree -e features -i rustls`.
+- **Nothing is called at runtime** and there is no proof type: no `install_default_provider`, `TlsProvider` or `TlsProviderConflict`. Forge never writes the rustls process default.
+- rustls's `custom-provider` feature disables the automatic choice and is not supported.
+- This relies on rustls's public module names; a test pins them, so a rustls upgrade that renames them fails the test.
+
+`aster_forge_auth`'s JWT provider works the same way: the same check on jsonwebtoken's `crypto::aws_lc` / `crypto::rust_crypto` modules. `initialize_jwt_crypto_provider()`, `CryptoProviderNotInitialized` and `CryptoProviderAlreadyInstalled` are removed, and products call nothing at startup.
+
+Once redis-rs accepts a caller-built rustls config (redis-rs#2601, tracked in #249), revisit whether the process default is needed at all.
 
 ## Product adoption
 
 | Product | Changes |
 | --- | --- |
-| AsterDrive | Choose one backend each for http, mail, db and redis in Cargo.toml (recommended: `rustls-aws-lc-rs` everywhere); drop the intermediate crates' TLS features. `rediss://` stops panicking |
+| AsterDrive | Choose one backend each for http, mail, db and redis in Cargo.toml (recommended: `rustls-aws-lc-rs` everywhere); drop the intermediate crates' TLS features. delete the `initialize_jwt_crypto_provider()` startup call; `rediss://` stops panicking |
 | AsterYggdrasil | Same |
 | AsterACME | Delete the two `.tls_backend(TlsBackend::Rustls)` calls (`crates/aster_acme/src/http_client.rs:21`, `crates/aster_acme_dns_http/src/lib.rs:81`) and switch to the new feature names |
 
@@ -102,7 +118,7 @@ Known risk: until they adopt this, AsterDrive and AsterYggdrasil panic if config
 | --- | --- | --- |
 | (a) | `aster_forge_tls` + http + external_auth + metrics, replacing #238 | — |
 | (b) | mail, replacing #241 | #163 |
-| (c) | db + redis (including the redis fallback) + the remaining intermediate crates | #166 |
+| (c) | db + redis + the remaining intermediate crates | #166 |
 
 Each driver crate's test plan declares `exclusive-features`. Isolated builds cover aws-lc-rs only, ring only, native-tls only, none, a mixed backend (http rustls with mail native-tls, which must build), a mixed provider (which must fail to compile), and a `rediss://` client that doesn't panic with both providers compiled in.
 

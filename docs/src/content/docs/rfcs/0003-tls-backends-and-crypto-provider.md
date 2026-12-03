@@ -9,7 +9,7 @@ title: "RFC 0003：TLS 后端与 rustls 加密实现"
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#248](https://github.com/AsterCommunity/AsterForge/issues/248) |
 | 相关 | RFC 0001（#178）、RFC 0002（#195）、#166、#163、#215、#218 |
-| 修订 | 2026-12-03：规则 5 更正，依赖进程默认值的不只 redis，还有 `rustls-ring` 下的 reqwest；改为由 `aster_forge_tls::install_default_provider()` 统一安装 |
+| 修订 | 2026-12-03：规则 5 更正，依赖进程默认值的不只 redis，还有 `rustls-ring` 下的 reqwest；改为由 `aster_forge_tls::install_default_provider()` 统一安装；同日：规则 5 改为只由 feature 决定，Forge 在编译期检查 rustls（和 jsonwebtoken）中只编进一个加密实现，运行时不安装任何东西，JWT 也一样 |
 
 ## 摘要
 
@@ -80,17 +80,33 @@ ring 作为兼容选项保留，给不能使用 aws-lc-rs 的其他 Forge 使用
 
 一个后端都不编是允许的（#163），这时驱动 crate 只能进行明文连接。如果配置要求 TLS（`https://`、`rediss://`、SMTP 的 TLS 模式等），构造阶段返回 `aster_forge_tls` 中定义的唯一一个共享错误 `TlsNotCompiled`，错误信息里写明应该开启哪个 feature。每个 crate 只用一个变体包装它：`Tls(#[source] TlsNotCompiled)`，显示文本固定。
 
-### 5. 进程默认值：只由 `aster_forge_tls` 安装
+### 5. 进程默认值：只由 feature 决定，运行时不安装任何东西
 
-`aster_forge_tls` 只能看到 Forge 自己的 feature。产品本身或者某个第三方依赖仍然可能直接给 rustls 打开另一个加密实现，这时进程默认值又会变得不确定。依赖进程默认值的驱动路径有两条：redis-rs，以及 `rustls-ring` 下的 reqwest（`rustls-aws-lc-rs` 下 reqwest 会自己回退到 aws-lc-rs）。`aster_forge_tls::install_default_provider()` 安装编译时选定的那个加密实现：先到先得，已经有人安装过就不再改动，绝不会安装产品没有选的加密实现，并用 debug 日志记下实际生效的是哪一个。这两条路径在构造客户端时（启动阶段）调用它：`rustls-ring` 下的 `aster_forge_http`，以及 `aster_forge_redis`。Forge 中只有这一个函数会写 rustls 的进程默认值。
+rustls 和 jsonwebtoken 都会在**恰好编进一个**加密实现时，根据 crate feature 自动确定进程默认值（rustls `crypto/mod.rs:245-267`，jsonwebtoken `crypto/mod.rs:116`）。依赖进程默认值的路径（redis-rs，以及 `rustls-ring` 下的 reqwest）因此不需要任何人在运行时安装。唯一的风险是产品或第三方依赖给 rustls 开了另一个加密实现，使自动选择失效（redis-rs 随后 panic）。Forge 在**编译期**排除这种情况：
 
-（`aster_forge_auth::initialize_jwt_crypto_provider` 安装的是 jsonwebtoken 自己的加密实现注册表，和 rustls 的进程默认值无关。）
+```rust
+// aster_forge_tls，选定 aws-lc-rs 时（ring 时对称）
+mod fallback { pub mod ring {} }
+use fallback::*;
+use rustls::crypto::*;      // 只有当 rustls 也编进了 ring，才会导入 rustls::crypto::ring
+use ring as _;              // 两个 `ring` 同时存在 → E0659（名称歧义），编译失败
+```
+
+- rustls 的 `crypto::ring` 和 `crypto::aws_lc_rs` 模块只在对应 feature 打开时存在，而 feature 来自整个依赖图，所以这个检查能发现任何依赖带进来的第二个加密实现。能编译通过，就说明 rustls 中只有一个加密实现，自动选择一定成功。
+- 报错位置的注释说明原因，并给出排查命令：`cargo tree -e features -i rustls`。
+- **运行时不需要调用任何函数**，也没有凭证类型：没有 `install_default_provider`、`TlsProvider` 或 `TlsProviderConflict`。Forge 从不写 rustls 的进程默认值。
+- rustls 的 `custom-provider` feature 会关闭自动选择，不支持。
+- 依赖 rustls 公开的模块名；有测试固定住这一点，升级 rustls 时如果模块名变化，测试会失败。
+
+`aster_forge_auth` 的 JWT 加密实现采用同样的方式：对 jsonwebtoken 的 `crypto::aws_lc` / `crypto::rust_crypto` 模块做同样的检查，删除 `initialize_jwt_crypto_provider()`、`CryptoProviderNotInitialized` 和 `CryptoProviderAlreadyInstalled`，产品启动时不再需要调用任何函数。
+
+等 redis-rs 可以接收调用方构造的 rustls 配置以后（redis-rs#2601，跟踪 #249），再评估是否还需要依赖进程默认值。
 
 ## 产品接入
 
 | 产品 | 需要改的地方 |
 | --- | --- |
-| AsterDrive | 在 Cargo.toml 中为 http、mail、db、redis 各选一个后端（推荐全部使用 `rustls-aws-lc-rs`）；中间 crate 的 TLS feature 删除；修复后 `rediss://` 不再 panic |
+| AsterDrive | 在 Cargo.toml 中为 http、mail、db、redis 各选一个后端（推荐全部使用 `rustls-aws-lc-rs`）；中间 crate 的 TLS feature 删除；删除启动时的 `initialize_jwt_crypto_provider()` 调用；修复后 `rediss://` 不再 panic |
 | AsterYggdrasil | 同上 |
 | AsterACME | 删除两处 `.tls_backend(TlsBackend::Rustls)`（`crates/aster_acme/src/http_client.rs:21`、`crates/aster_acme_dns_http/src/lib.rs:81`），并改用新的 feature 名称 |
 
@@ -102,7 +118,7 @@ ring 作为兼容选项保留，给不能使用 aws-lc-rs 的其他 Forge 使用
 | --- | --- | --- |
 | (a) | `aster_forge_tls` + http + external_auth + metrics，取代 #238 | — |
 | (b) | mail，取代 #241 | #163 |
-| (c) | db + redis（包括 redis 的兜底）+ 其余中间 crate | #166 |
+| (c) | db + redis + 其余中间 crate | #166 |
 
 各驱动 crate 的测试计划声明 `exclusive-features`。隔离构建覆盖以下情况：只开 aws-lc-rs、只开 ring、只开 native-tls、都不开、混用后端（http 用 rustls、mail 用 native-tls，必须能构建）、混用加密实现（必须编译失败），以及同时编进两种加密实现时 `rediss://` 客户端不 panic。
 
