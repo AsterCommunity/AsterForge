@@ -73,23 +73,17 @@ let config = aster_forge_cache::CacheConfig {
 let cache = aster_forge_cache::create_cache_with_policy(
     &config,
     aster_forge_cache::CacheBackendFailurePolicy::ReturnError,
-    // 产品的 recorder；不计数时显式传 CacheMetrics::disabled()。
-    aster_forge_cache::CacheMetrics::new(cache_metrics_recorder),
-    // Redis 必须不淘汰 GCRA 桶，否则启动失败；见下文。
-    aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+    // aster_forge_metrics 的 CacheClientMetrics（`cache` feature），或产品自己的 recorder；
+    // 不计数时显式传 CacheMetrics::disabled()。
+    aster_forge_cache::CacheMetrics::new(std::sync::Arc::new(
+        aster_forge_metrics::CacheClientMetrics::new(&provider)?,
+    )),
 ).await?;
 ```
 
-每个构造入口（`create_cache_with_policy`、`create_cache`、`MemoryCache::new`、`RedisCache::new`、`RedisCache::from_credentials`）都必须传 `CacheMetrics`：`CacheMetrics::new(recorder)` 接入产品的 `CacheMetricsRecorder`，或者显式写 `CacheMetrics::disabled()` 表示不计数。没有默认值，所以"不计数"在调用处是可见的选择。backend 在发生降级的地方自己上报（见下文 `GcraEvent`），不依赖调用方记得去记。`aster_forge_metrics` 的实现（`cache` feature）会在后续 PR 中提供。
+每个构造入口（`create_cache_with_policy`、`create_cache`、`MemoryCache::new`、`RedisCache::new`、`RedisCache::from_credentials`）都必须传 `CacheMetrics`：`CacheMetrics::new(recorder)` 接入 recorder，或者显式写 `CacheMetrics::disabled()` 表示不计数。没有默认值，所以"不计数"在调用处是可见的选择。backend 在发生降级的地方自己上报 `CacheEvent`，不依赖调用方记得去记（见下文"指标"）。`aster_forge_metrics` 的 `CacheClientMetrics`（`cache` feature）是现成的 recorder。
 
-Redis backend 在连接时读取 `INFO server`。服务端低于 Redis 5.0 时构造失败，返回 `CacheError::RedisVersionUnsupported`，错误信息写明版本要求；`INFO server` 里读不到版本时返回 `CacheError::RedisVersionUnknown`；Redis 拒绝 `INFO`（比如 ACL 返回 `NOPERM`）时返回 `CacheError::RedisStartupCheckRefused { command, error }`，带上 Redis 自己的错误；只有不可达、超时等不可用错误才是 `CacheError::RedisConnection`（按 redis 错误的结构化类型区分，不看错误文本）。旧版本因此在启动时就被拒绝，而不是到运行时才以脚本错误的形式出现。
-
-Redis 的构造入口（`RedisCache::new`、`RedisCache::from_credentials`、`create_cache_with_policy`、`create_cache`）还必须传 `GcraEvictionPolicy`，同样没有默认值：Redis 在内存压力下淘汰一个存活的 GCRA 桶，下一次获取就会把它当成满桶，最多多放行 `B` 次，而且 Redis 正常回答，`GcraFallback` 不会介入。这会悄悄削弱安全限流，所以要在启动时由产品显式选择：
-
-- `RequireNoEviction`：连接时读取 `INFO memory`（不用 `CONFIG GET`，托管 Redis 常禁用 `CONFIG`，而 `INFO` 构造时本来就需要）。只接受 `maxmemory:0` 或 `maxmemory_policy:noeviction`。其他设置构造失败，返回 `CacheError::RedisEvictionUnsafe { maxmemory, policy }`，错误信息写明读到的值和改法；字段缺失或无法解析时返回 `CacheError::RedisEvictionUnknown { field }`。只在启动时检查一次：这个设置要写进部署的 Redis 配置里。
-- `AcceptEvictionRisk`：用于同时充当通用缓存、需要淘汰的 Redis。总是构造成功；读到的设置会淘汰（或读不出）时，启动时记一次 warn，带上读到的 `maxmemory` 和 `maxmemory_policy`，并接受上面的最坏情况。设置不淘汰时不记日志。
-
-保护凭据的限流应选 `RequireNoEviction`，必要时给它一个独立的、不淘汰的 Redis。`RequireNoEviction` 下 Redis 拒绝 `INFO memory`（比如 ACL 只允许 `INFO server`）时返回 `CacheError::RedisStartupCheckRefused`；`AcceptEvictionRisk` 下则记一次 warn 后照常构造。这些都是启动配置错误，`CacheBackendFailurePolicy::FallbackToMemory` 不会把它们降级到 memory（见下文）。
+缓存构造不涉及 GCRA：不读 `INFO`，不需要淘汰策略参数，也不要求 Redis 版本。只有用 GCRA 的产品才在启动时构造 `GcraLimiter`，由它做 Redis 版本与淘汰检查（见下文 GCRA 一节）。
 
 默认配置使用 `memory` backend、空 `endpoint` 和 3600 秒 TTL，和 Aster 产品配置文件里的历史默认值保持一致。
 
@@ -116,11 +110,9 @@ default_ttl = 3600
 `create_cache_with_policy()` 让调用方显式决定 backend 构造失败时的行为，并返回 `Result<Arc<dyn CacheBackend>>`：
 
 - `CacheBackendFailurePolicy::ReturnError`：保留 Redis 连接错误或未知 backend 配置错误，由产品启动层映射和处理。
-- `CacheBackendFailurePolicy::FallbackToMemory`：记录 warn 并创建 memory backend（比如启动时 Redis 不可达）。
+- `CacheBackendFailurePolicy::FallbackToMemory`：记录 warn、计数（`CacheEvent::StartupFellBackToMemory`）并创建 memory backend（比如启动时 Redis 不可达）。
 
-启动配置错误在两种 policy 下都让构造失败（fail-fast）：Redis 低于 5.0 或读不到版本（`RedisVersionUnsupported`、`RedisVersionUnknown`），以及 `RequireNoEviction` 下会淘汰或读不到淘汰设置的 Redis（`RedisEvictionUnsafe`、`RedisEvictionUnknown`），还有 Redis 拒绝启动检查命令（`RedisStartupCheckRefused`）。否则一个 `FallbackToMemory` 就能绕过这些启动检查。
-
-`create_cache()` 等同于 `FallbackToMemory`，返回 `Result`：启动配置错误同样返回给调用方，其余构造错误降级到 memory；新的 runtime assembly 应优先调用显式 policy API。Forge 只提供机制，不替产品决定“启动失败”还是“降级运行”。
+`create_cache()` 等同于 `FallbackToMemory`，直接返回 `Arc<dyn CacheBackend>`：任何构造错误都降级到 memory，同样记 warn 并计数。新的 runtime assembly 应优先调用显式 policy API。GCRA 的启动检查不在构造里，所以两种 policy 都绕不过它们：`GcraLimiter::new` 失败就拒绝启动。Forge 只提供机制，不替产品决定“启动失败”还是“降级运行”。
 
 ## CacheBackend 边界
 
@@ -131,7 +123,7 @@ default_ttl = 3600
 - `set_bytes`
 - `set_bytes_if_absent`
 - `increment`
-- `gcra_acquire`
+- `check_gcra_support` / `gcra_acquire`（只经 `GcraLimiter` 调用）
 - `delete`
 - `delete_many`
 - `invalidate_prefix`
@@ -154,14 +146,27 @@ JSON 反序列化失败时返回 `None`，不会抛出产品错误。对关键�
 - 失败约定与其他写操作一致：Redis 不可用或命令错误时在本地 fallback 计数（计数只在本实例内，恢复后 Redis 重新权威并清除本地影子）；值被拒绝（nil 回复）不是故障，不会转去本地计数，也不会打开 circuit。
 - trait 方法没有默认实现：不能原子计数的 backend 返回 `None`，包装器必须转发，避免装饰器悄悄丢掉计数。
 
-`gcra_acquire(key, limit, clock, fallback) -> Result<GcraOutcome, GcraError>` 是原子的 GCRA（"leaky bucket as a meter"，crates.io 发布限流和 `governor` 用的同一种算法）配额（#189）：
+GCRA（"leaky bucket as a meter"，crates.io 发布限流和 `governor` 用的同一种算法）配额（#189、#206）只经 `GcraLimiter` 使用：
 
 ```rust
-use aster_forge_cache::{GcraDecision, GcraError, GcraFallback, GcraLimit, GcraRefusal, SystemGcraClock};
+use aster_forge_cache::{
+    GcraDecision, GcraError, GcraFallback, GcraLimitConfig, GcraLimiter, GcraRefusal,
+    RedisEvictionPolicy,
+};
 
-// 突发 5 次，之后每 60 秒一次；产品启动时构造一次，非法配置在启动时失败。
-let limit = GcraLimit::new(Duration::from_secs(60), NonZeroU32::new(5).unwrap())?;
-match cache.gcra_acquire(&key, limit, &SystemGcraClock, GcraFallback::Local).await {
+// 产品的 `[rate_limit]` 配置：各档位（auth、public、api、write 等是产品语义）都是
+// GcraLimitConfig，加一个 redis_eviction；非法值在加载配置时就失败。
+#[derive(serde::Deserialize)]
+struct RateLimitConfig {
+    #[serde(default)]
+    redis_eviction: RedisEvictionPolicy,
+    second_factor: GcraLimitConfig,
+}
+
+// 启动时构造一次：在 Redis 上检查版本与淘汰设置，失败就拒绝启动。
+let limiter = GcraLimiter::new(cache.clone(), config.rate_limit.redis_eviction).await?;
+
+match limiter.acquire(&key, config.rate_limit.second_factor, GcraFallback::Local).await {
     Ok(outcome) => match outcome.decision() {
         GcraDecision::Allowed { remaining } => { /* 放行 */ }
         GcraDecision::Limited { retry_after } => { /* 429 + Retry-After */ }
@@ -174,6 +179,24 @@ match cache.gcra_acquire(&key, limit, &SystemGcraClock, GcraFallback::Local).awa
 }
 ```
 
+```toml
+[rate_limit]
+redis_eviction = "require_no_eviction"  # 默认值，可省略
+second_factor = { seconds_per_request = 60, burst_size = 5 }
+```
+
+- **配置类型**：`GcraLimitConfig { seconds_per_request, burst_size }` 与中间件的进程内限流（`rate_limit_quota`、`NormalizedStringRateLimiter`、IP 限流）共用，同一个档位在两处含义相同（中间件有一个并排测试，governor 与 GCRA 对同一组时间点给出相同结果）。它构造即有效：`GcraLimitConfig::new` 与反序列化都拒绝 `burst_size × seconds_per_request` 超过 `MAX_GCRA_SPAN`（100 年）的值，未知字段也拒绝。需要亚秒周期时在代码里用 `GcraLimit::new`，`GcraLimit::from(config)` 两者互通。
+- **启动检查（fail-fast）**：`GcraLimiter::new(cache, redis_eviction)` 调一次 backend 的 `check_gcra_support`。memory backend 没有可检查的；不能原子判定的 backend（如 noop）返回 `GcraStartupError::Unsupported`。Redis 上：
+  - `INFO server`：低于 Redis 5.0 返回 `RedisVersionUnsupported`（错误信息写明版本要求），读不到版本返回 `RedisVersionUnknown`。脚本先读 `TIME` 再写入，需要 effects replication，所以要求 5.0。
+  - `INFO memory`（不用 `CONFIG GET`，托管 Redis 常禁用 `CONFIG`）：按 `redis_eviction` 处理，见下文。
+  - Redis 拒绝某条 `INFO`（比如 ACL 返回 `NOPERM`）时返回 `RedisCheckRefused { command, error }`；不可达、超时或瞬时状态时返回 `RedisUnavailable { command, error }`。按 redis 错误的结构化类型区分，不看错误文本。两者都拒绝启动。
+- **`redis_eviction`（默认 `require_no_eviction`，fail-fast）**：Redis 在内存压力下淘汰一个存活的 GCRA 桶，下一次获取就会把它当成满桶，最多多放行 `B` 次，而且 Redis 正常回答，`GcraFallback` 不会介入。这会悄悄削弱安全限流，所以默认拒绝启动，放宽要在配置里显式写出：
+  - `require_no_eviction`（默认）：只接受 `maxmemory:0` 或 `maxmemory_policy:noeviction`。其他设置返回 `GcraStartupError::RedisEvictionUnsafe { maxmemory, policy }`，字段缺失或无法解析返回 `RedisEvictionUnknown { field }`，`INFO memory` 被拒绝或不可达也拒绝启动。错误信息写明读到的值、改法和 `redis_eviction = "accept_eviction_risk"`。只在启动时检查一次：这个设置要写进部署的 Redis 配置里。
+  - `accept_eviction_risk`：用于同时充当通用缓存、需要淘汰的 Redis。总是启动；读到的设置会淘汰（或读不出，包括 `INFO memory` 被拒绝）时，启动时记一次 warn，带上读到的 `maxmemory` 和 `maxmemory_policy`，并接受上面的最坏情况。设置不淘汰时不记日志。
+  - 保护凭据的限流应保持默认，必要时给它一个独立的、不淘汰的 Redis。缓存本身不受这个设置影响：会淘汰的 Redis 照样可以做通用缓存。
+- **构造即保证**：`CacheBackend::gcra_acquire` 要一个 `&GcraReady` 证明，它只能由 `GcraLimiter::new` 在检查通过后构造，且不是 `Clone`/`Copy`，包装器只能转发、不能留存。所以产品没法绕过启动检查直接调 backend。`check_gcra_support` 和 `gcra_acquire` 都没有默认实现，包装器必须转发两者，否则装饰器会悄悄跳过内层 backend 的检查。
+- **时钟**：`GcraLimiter` 默认读系统时钟，`with_clock(Arc<dyn GcraClock>)` 注入测试时钟；它只用于 memory backend 和 Redis 的本地 fallback，Redis 本身总用服务端 `TIME`。
+
 - **保证**：桶允许一次突发 `B`（`limit.burst()`），之后每个周期 `T`（`limit.period()`）再放行一次。**任意**长度为 `t` 的区间内至多放行 `B + t/T` 次，不存在窗口边界上的例外（固定窗口计数器在边界附近会放行两倍）。
 - **独立的命名空间（结构保证）**：GCRA 桶不是字节 API 的 key。任何 `get_bytes`、`set_bytes`、`delete`、`take_bytes`、`invalidate_prefix` 调用都读不到、写不了、也重置不了桶，两种 backend 都一样。
   - Redis 上，桶的 key 以 `\xff\xfe` 开头，后面是保留前缀，再接调用方的 key。字节 API 的 key 是 `&str`，而合法 UTF-8 字符串不会以 `0xFF` 开头，所以从类型上就不可能撞上。`invalidate_prefix("")` 扫描到的非 UTF-8 key 也不会被删除。
@@ -181,12 +204,12 @@ match cache.gcra_acquire(&key, limit, &SystemGcraClock, GcraFallback::Local).awa
   - 因此 #189 不提供重置：桶按每个周期一次自行回填。
 - **原子**：读取、判定、写回对单个桶原子，`M` 个并发尝试打在满桶 `B` 上恰好放行 `min(M, B)`。被限流（`Limited`）或被拒绝（`Refused`）的尝试不写任何东西，不消耗配额；`retry_after` 不为零，向上取整到整微秒。
 - **时间**：
-  - Redis 在脚本里用服务端 `TIME` 判定，所有实例共用一个时钟，实例间的时钟偏差因此不存在。服务端时钟向前跳会让桶提前回填，最多提前跳变的量；向后跳只会限得更严。`gcra_acquire` 因此要求 Redis ≥ 5.0（脚本先读 `TIME` 再写入需要 effects replication），构造时已校验。
+  - Redis 在脚本里用服务端 `TIME` 判定，所有实例共用一个时钟，实例间的时钟偏差因此不存在。服务端时钟向前跳会让桶提前回填，最多提前跳变的量；向后跳只会限得更严。因此要求 Redis ≥ 5.0（脚本先读 `TIME` 再写入需要 effects replication），`GcraLimiter::new` 已校验。
   - memory backend 和 Redis 的本地 fallback 拿到锁之后才读注入的 `GcraClock`，读到的时间不会过期。
   - 所有数值都保持在 2^53 以下，Redis Lua（double）与 Rust 的计算逐位一致：`GcraLimit::new` 要求周期至少 1 微秒且为整微秒、`burst × period` 不超过 `MAX_GCRA_SPAN`（100 年）；时钟早于 epoch 或晚于约 2112 年时返回 `GcraError::ClockOutOfRange`。
 - **有界的状态**：
   - 桶在重新装满时失效：Redis key 用绝对时间 `PEXPIREAT ceil(TAT / 1000) + 1` 毫秒过期，与写入的执行时刻无关，不会早于 TAT，最多晚 2 毫秒（`SET` 同时带一个相对 `PX`，即使 `PEXPIREAT` 被拒绝，已写入的桶也会过期）；memory 上 `TAT ≤ now` 即视为空桶。
-  - **Redis 淘汰**：Redis 必须把桶保留到过期为止，即 `maxmemory 0` 或 `maxmemory-policy noeviction`。任何淘汰策略（包括 `volatile-*`，桶都带 TTL）下，桶被提前淘汰后视为满桶，最多多放行 `B` 次。构造时的 `GcraEvictionPolicy` 决定是拒绝启动（`RequireNoEviction`）还是接受这个风险并记 warn（`AcceptEvictionRisk`），见上文。
+  - **Redis 淘汰**：Redis 必须把桶保留到过期为止，即 `maxmemory 0` 或 `maxmemory-policy noeviction`。任何淘汰策略（包括 `volatile-*`，桶都带 TTL）下，桶被提前淘汰后视为满桶，最多多放行 `B` 次。`redis_eviction` 决定是拒绝启动（默认 `require_no_eviction`）还是接受这个风险并记 warn（`accept_eviction_risk`），见上文。
   - memory 的桶表每个 store 最多保存 `DEFAULT_GCRA_BUCKET_CAPACITY`（262,144）个存活的桶，可用 `with_gcra_capacity` 调整。key 最长 `MAX_GCRA_KEY_BYTES`（512 字节），超过返回 `GcraError::InvalidKey { len, max }`。
   - **权衡**：存活的桶从不淘汰，因为淘汰等于送攻击者一份新配额。代价是大量不同的 key 可以占满桶表。占满时，表会按过期顺序清掉已过期的桶；仍然满就返回 `GcraDecision::Refused { reason: CapacityExhausted }`，并记 warn（不含 key）、经 recorder 计数，调用方能把它与限流区分开。按过期顺序排列的索引让"满且无可清理"的拒绝无需扫描整表。
 - **Redis 不可用时（47 于 2026-12-03 决定）**：每次调用必须显式传 `GcraFallback`，没有默认值，降级行为在调用处可见。
@@ -197,9 +220,25 @@ match cache.gcra_acquire(&key, limit, &SystemGcraClock, GcraFallback::Local).awa
   - `GcraFallback::Refuse`：返回 `GcraError::Unavailable`，同样每次 warn 并计数。只用于确实不能降级的少数配额，在调用处写明理由。
   - 超时的结果**未知**：超时的脚本可能已经记下这次尝试，重试可能重复消耗配额；`Local` 下同一次超时还可能同时计入两边。只会多计，不会少计。
   - memory backend 没有共享存储，忽略这个参数。
-- **指标**：backend 在发生的地方经 `CacheMetricsRecorder::record_gcra` 上报 `GcraEvent::{RedisUnavailable, FallbackUsed, CapacityExhausted { source }}`，不在锁内调用 recorder。
+- **指标**：backend 在发生的地方上报 `CacheEvent::Gcra(GcraEvent::{RedisUnavailable, FallbackUsed, CapacityExhausted { source }})`，不在锁内调用 recorder。
 - **实现**：Redis 用一个 Lua 脚本原子完成（`TIME`、`GET`、计算、仅放行时 `SET ... PX`），只用 `EVAL`。memory 用一把锁保护整张桶表，锁内不 await。
-- trait 方法没有默认实现：不能原子判定的 backend（如 noop）返回 `GcraError::Unsupported`，包装器必须转发；crate 外的 backend 用公开的 `GcraOutcome::new(decision, source)` 构造结果。
+- trait 方法没有默认实现：不能原子判定的 backend（如 noop）在 `check_gcra_support` 返回 `GcraStartupError::Unsupported`（于是不会有 limiter），`gcra_acquire` 返回 `GcraError::Unsupported`；包装器必须转发；crate 外的 backend 用公开的 `GcraOutcome::new(decision, source)` 构造结果。
+
+## 指标（#205）
+
+每一处运行时降级都记日志**并且**计数，由 backend 在发生的地方上报 `CacheMetricsRecorder::record(CacheEvent)`，不依赖调用方：
+
+| `CacheEvent` | 何时 | 日志 |
+| --- | --- | --- |
+| `RedisCircuitOpened { reason: Unavailable \| Timeout }` | Redis 不可用或操作超时，fallback circuit 从关闭变为打开。每次故障只记一次：circuit 已打开时的失败、冷却期后探测仍失败都不再记 | warn |
+| `RedisCircuitClosed` | circuit 打开后（含冷却期结束后的探测）第一次成功，每次故障恢复只记一次 | info |
+| `RedisCommandFailed { operation }` | Redis 用确定性命令错误回答（WRONGTYPE、NOPERM、脚本错误），circuit 保持关闭。每次都记 | warn |
+| `StartupFellBackToMemory` | 构造失败、`FallbackToMemory`（含 `create_cache`）改建 memory cache | warn |
+| `Gcra(GcraEvent)` | GCRA 的 `RedisUnavailable`、`FallbackUsed`、`CapacityExhausted { source }` | warn |
+
+circuit 有三个状态：关闭、打开（冷却期内跳过 Redis）、探测（冷却期结束，操作重新访问 Redis，成功才算关闭）。之前冷却期结束时直接清空状态，之后的成功就找不到"打开"，恢复既没记日志也没计数；现在恢复一定记一次。
+
+`aster_forge_metrics::CacheClientMetrics`（`cache` feature）把这些事件记到 `aster.cache.*`：`aster.cache.redis.circuit.transitions{state, reason}`、`aster.cache.redis.command.failures{operation}`、`aster.cache.startup.fallbacks`、`aster.cache.gcra.events{event, source}`。`CacheMetrics::disabled()` 什么都不记。
 
 `invalidate_prefix(prefix)` 的前缀按**字面**语义处理。Redis backend 用 SCAN MATCH（glob 语法）实现，内部会先转义前缀里的 `\`、`*`、`?`、`[`、`]` 再拼通配符——产品侧可以安全地把含用户可控部分的 key 前缀传进来，不会因为 glob 元字符误删非预期 key 或漏删目标 key。
 
@@ -287,7 +326,7 @@ registry.register_bundle(aster_forge_cache::cache_health_component(
 - Redis 错误分类：WRONGTYPE 等命令错误不触发 fallback circuit。
 - `increment` 契约（`tests/increment_contract`，memory 与真实 Redis 跑同一套）：创建与累加、零 delta、大值与 `i64::MAX` 溢出、非整数值、零 TTL、TTL 只在创建时设置且过期后重新计数、默认 TTL、8 任务 × 50 次并发无丢失且返回值唯一、与 delete/take/invalidate_prefix/delete_many 的交互、300 轮 set_if_absent 与 increment 竞争的线性一致性；Redis 专项：服务端 TTL 不被刷新、已存在无过期 key 保持无过期、WRONGTYPE 不降级；fake driver 单元测试覆盖 circuit 打开、IO 故障、命令错误回退、拒绝值不回退、超限 delta 不访问 Redis。
 - `gcra_acquire`：
-  - 契约（`tests/gcra_contract`，memory 与转发包装器，注入的手动时钟）：恰好放行 `B`、第 `B+1` 次被限流且 `retry_after` 恰为一个周期、恰好在 `T` 时放行而 `T − 1ns` 时不放行、被限流的尝试不消耗配额、`burst = 1`、时钟回拨不提前放行、最大跨度与 `u32::MAX` 突发、key 512/513 字节、时钟超出范围、首次获取与访问器、48 个并发尝试对 `B = 1/5/47` 恰好放行 `B`、字节 API 碰不到桶。
+  - 契约（`tests/gcra_contract`，memory 与转发包装器，经 `GcraLimiter` 调用，注入的手动时钟）：恰好放行 `B`、第 `B+1` 次被限流且 `retry_after` 恰为一个周期、恰好在 `T` 时放行而 `T − 1ns` 时不放行、被限流的尝试不消耗配额、`burst = 1`、时钟回拨不提前放行、最大跨度与 `u32::MAX` 突发、key 512/513 字节、时钟超出范围、首次获取与访问器、48 个并发尝试对 `B = 1/5/47` 恰好放行 `B`、字节 API 碰不到桶。
   - 桶表单元测试：恰好在 TAT 过期（TAT−1 仍存活、TAT 已空出）、恰好在容量时放行、容量 + 1 时拒绝（warn 不含 key，并计数）、按过期顺序只清理已过期的桶、表与索引大小一致、时钟在拿到锁之后读取、48 个线程恰好放行 `B`。
   - Redis：
     - 差分测试：用同一段算术脚本（时间换成固定参数），在真实 Redis 上跑 1800 个边界组合，与 Rust 的 `gcra::step` 逐一对比返回值和存储值（存储值在同一次脚本执行里读出，短 TTL 不会让它消失）。
@@ -295,14 +334,15 @@ registry.register_bundle(aster_forge_cache::cache_health_component(
     - 4 个连接的并发恰好放行 `B`。
     - `PEXPIRETIME` 恰为 `ceil(TAT/1000) + 1` 毫秒、不早于 TAT（周期带亚毫秒余数），被限流的尝试不改变它；差分测试对每个放行的组合核对 `PEXPIREAT` 的参数。
     - 时间范围顶端（`now = 2^52`、最大跨度、`burst = 1`）连续两次：第二次是限流，不是损坏状态（Rust 与差分测试都覆盖）；`now < 0` 是时钟超出范围。
-    - 脚本内的权限错误（ACL 禁止 `GET`）是 `CommandFailed` 而不是 `CorruptState`；ACL 禁止 `INFO` 时构造失败并带 Redis 的错误。
+    - 脚本内的权限错误（ACL 禁止 `GET`）是 `CommandFailed` 而不是 `CorruptState`；ACL 禁止 `INFO` 时缓存照常构造、字节 API 可用，只有 `GcraLimiter::new` 以 `RedisCheckRefused { command: "INFO server" }` 拒绝启动（两种 `redis_eviction` 都一样）。
     - 保留 key 上的 WRONGTYPE 是 `CorruptState` 且不降级。
     - `invalidate_prefix("")` 删字节 key、不删桶（用独立的 Redis db，不碰其他测试的 key）。
-    - 版本检查在 5.0 两侧（`INFO server` 解析）。
-    - ACL 只允许 `INFO server`、禁止 `INFO memory`：`AcceptEvictionRisk` 构造成功并恰好一条 warn，`RequireNoEviction` 返回 `RedisStartupCheckRefused`；`INFO memory` 读取时的不可用错误仍是 `RedisConnection`。
+    - 版本检查在 5.0 两侧（`INFO server` 解析）；测试容器在两种 `redis_eviction` 下都通过启动检查。
+    - ACL 只允许 `INFO server`、禁止 `INFO memory`：`accept_eviction_risk` 启动并恰好一条 warn，`require_no_eviction` 返回 `RedisCheckRefused { command: "INFO memory" }`。
     - ACL 禁止 `PEXPIREAT`：获取返回 `CommandFailed`，已写入的桶仍有过期时间。
-    - 五种启动配置错误在 `FallbackToMemory` 与 `ReturnError` 下都让构造失败；Redis 不可达在 `FallbackToMemory` 下仍降级到 memory。
-    - 淘汰策略：`RequireNoEviction` 接受 `noeviction`、`maxmemory 0`（任意策略），拒绝 `maxmemory > 0` 时的全部七种淘汰策略并写明读到的值，字段缺失或无法解析（空、`-1`、`64mb`）也拒绝；`AcceptEvictionRisk` 总是构造成功，会淘汰或读不出时恰好一条 warn（带读到的设置），不淘汰时没有日志。真实 Redis（`maxmemory 64mb`、`allkeys-lru`）上两种选择各跑一次；其余容器测试都用 `RequireNoEviction` 跑在没有 `maxmemory` 的 Redis 上。
+    - 淘汰设置：`require_no_eviction` 接受 `noeviction`、`maxmemory 0`（任意策略），拒绝 `maxmemory > 0` 时的全部七种淘汰策略并写明读到的值和 `accept_eviction_risk`，字段缺失或无法解析（空、`-1`、`64mb`）也拒绝；`accept_eviction_risk` 总是启动，会淘汰或读不出时恰好一条 warn（带读到的设置），不淘汰时没有日志。真实 Redis（`maxmemory 64mb`、`allkeys-lru`）上：缓存照常可用，默认设置拒绝启动 limiter，`accept_eviction_risk` 启动并 warn 一次；其余容器测试都用默认设置跑在没有 `maxmemory` 的 Redis 上。
+    - 启动检查的每种失败（fake driver）：版本过旧、`INFO server` 被拒绝/连接断开/超时、`INFO memory` 被拒绝/断开/超时，分别是对应的 `GcraStartupError`；只有 `accept_eviction_risk` 容忍读不出的 `INFO memory`，且恰好一条 warn。
+    - 不能原子判定的 backend（以及转发它的包装器）在两种设置下都拒绝启动 limiter；memory backend 在两种设置下都启动，配置的限额与代码里的 `GcraLimit` 判定一致。
     - Redis 5.0 且 `lua-replicate-commands no`：会写入的获取仍然成功（脚本先开启 effects replication），整段脚本在最低支持版本上跑通。
     - 测试结束时清理本轮的桶。
   - fake driver：
@@ -313,6 +353,8 @@ registry.register_bundle(aster_forge_cache::cache_health_component(
     - 故障、恢复（含 Redis 回答与同名字节调用）、再故障时延续本地桶。
     - 本地桶表满时拒绝并以 `LocalFallback` 为来源计数。
     - 超长 key 不访问 Redis。
+- 指标（#205）：一次故障只记一次 `RedisCircuitOpened`（多次失败、冷却后探测失败都不重复），恢复只记一次 `RedisCircuitClosed`（冷却期结束后的探测成功也算，回归测试）；超时以 `Timeout` 为原因；每个命令错误按操作名计数且 circuit 保持关闭；构造降级到 memory 经两个入口各计一次、`ReturnError` 不计；`CacheMetrics::disabled()` 不记；`aster_forge_metrics` 的 `CacheClientMetrics` 把每种事件映射到各自的指标和标签。
+- `GcraLimitConfig`：100 年跨度上下两侧（构造与反序列化一致）、零值与未知字段拒绝、序列化形状；`redis_eviction` 默认 `require_no_eviction`，蛇形拼写。
 - 产品关键缓存 key 的命名和失效策略。
 
 真实 Redis 集成测试使用 `aster_forge_test` 的共享容器（`tests/redis_container.rs`），运行：

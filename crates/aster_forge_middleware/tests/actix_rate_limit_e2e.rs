@@ -22,8 +22,11 @@ async fn rate_limit_rejection_keeps_outer_http_middleware_headers() {
     let clock = FakeRelativeClock::default();
     let limit = RateLimiterConfig::with_clock(
         aster_forge_middleware::shared::rate_limit::rate_limit_quota(
-            NonZeroU64::new(60).unwrap(),
-            NonZeroU32::new(1).unwrap(),
+            aster_forge_middleware::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
         ),
         TrustedProxyIpKeyExtractor::new(&[]).with_rejection_response(
             move |retry_after, mut response| {
@@ -118,8 +121,11 @@ async fn rate_limit_rejection_keeps_outer_http_middleware_headers() {
 async fn rate_limit_wraps_body_transforming_cors_middleware() {
     let limit = RateLimiterConfig::new(
         aster_forge_middleware::shared::rate_limit::rate_limit_quota(
-            NonZeroU64::new(60).unwrap(),
-            NonZeroU32::new(1).unwrap(),
+            aster_forge_middleware::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
         ),
         TrustedProxyIpKeyExtractor::new(&[]),
     );

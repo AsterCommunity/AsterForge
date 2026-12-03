@@ -1,5 +1,6 @@
-//! `CacheBackend::gcra_acquire` contract for backends that decide with the injected clock (the
-//! memory backend, and wrappers that forward to it). Every scenario uses its own keys and a
+//! `CacheBackend::gcra_acquire` contract, reached the only way products can, through
+//! `GcraLimiter`, for backends that decide with the injected clock (the memory backend, and
+//! wrappers that forward to it). Every scenario uses its own keys and a
 //! manual clock, so it is deterministic. The Redis backend decides with the Redis server clock;
 //! `tests/redis_container.rs` covers it with real time, and the crate's unit tests compare its
 //! script with this arithmetic exactly.
@@ -10,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aster_forge_cache::{
-    CacheBackend, GcraClock, GcraDecision, GcraError, GcraFallback, GcraLimit, GcraSource,
-    MAX_GCRA_KEY_BYTES, MAX_GCRA_SPAN,
+    CacheBackend, GcraClock, GcraDecision, GcraError, GcraFallback, GcraLimit, GcraLimiter,
+    GcraSource, MAX_GCRA_KEY_BYTES, MAX_GCRA_SPAN, RedisEvictionPolicy,
 };
 
 /// A clock tests set by hand, in microseconds since the epoch.
@@ -33,6 +34,23 @@ impl GcraClock for ManualClock {
     }
 }
 
+/// The time a [`ManualClock`] read when the attempt was made.
+struct At(SystemTime);
+
+impl GcraClock for At {
+    fn now(&self) -> SystemTime {
+        self.0
+    }
+}
+
+/// A limiter on `cache` reading `clock` as it is now.
+async fn limiter(cache: &Arc<dyn CacheBackend>, clock: &ManualClock) -> GcraLimiter {
+    GcraLimiter::new(Arc::clone(cache), RedisEvictionPolicy::RequireNoEviction)
+        .await
+        .expect("the backend passes the GCRA startup checks")
+        .with_clock(Arc::new(At(clock.now())))
+}
+
 const T0: u64 = 1_800_000_000_000_000;
 const SECOND: u64 = 1_000_000;
 
@@ -47,8 +65,9 @@ async fn acquire(
     limit: GcraLimit,
     clock: &ManualClock,
 ) -> Result<GcraDecision, GcraError> {
-    cache
-        .gcra_acquire(key, limit, clock, GcraFallback::Refuse)
+    limiter(cache, clock)
+        .await
+        .acquire(key, limit, GcraFallback::Refuse)
         .await
         .map(|outcome| {
             assert_eq!(outcome.source(), GcraSource::Backend);
@@ -230,11 +249,11 @@ pub async fn extremes_and_invalid_input(cache: Arc<dyn CacheBackend>, prefix: &s
 /// outcome's accessors agree with its decision.
 pub async fn first_acquisition_and_accessors(cache: Arc<dyn CacheBackend>, prefix: &str) {
     let clock = ManualClock::at(T0);
-    let outcome = cache
-        .gcra_acquire(
+    let outcome = limiter(&cache, &clock)
+        .await
+        .acquire(
             &format!("{prefix}:first"),
             limit(Duration::from_secs(1), 1),
-            &clock,
             GcraFallback::Refuse,
         )
         .await

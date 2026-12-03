@@ -10,7 +10,7 @@ use aster_forge_middleware::actix::{
         RuntimeCorsConfig, RuntimeCorsPolicy,
     },
     csrf::{self, CsrfTokenNames, RequestSourceMode},
-    rate_limit::{RateLimit, build_ip_rate_limit_config_with_rejection_response},
+    rate_limit::{GcraLimitConfig, RateLimit, build_ip_rate_limit_config_with_rejection_response},
     request_id::RequestIdMiddleware,
     security_headers::default_headers,
 };
@@ -96,8 +96,12 @@ async fn main() -> io::Result<()> {
         public_origins: vec!["http://localhost:5173".into()],
     });
     let governor = build_ip_rate_limit_config_with_rejection_response(
-        NonZeroU64::new(1).ok_or_else(|| io::Error::other("invalid period"))?,
-        NonZeroU32::new(20).ok_or_else(|| io::Error::other("invalid burst"))?,
+        // A product deserializes this from its `[rate_limit]` tiers.
+        GcraLimitConfig::new(
+            NonZeroU64::new(1).ok_or_else(|| io::Error::other("invalid period"))?,
+            NonZeroU32::new(20).ok_or_else(|| io::Error::other("invalid burst"))?,
+        )
+        .map_err(io::Error::other)?,
         &[],
         |wait, mut response| {
             response

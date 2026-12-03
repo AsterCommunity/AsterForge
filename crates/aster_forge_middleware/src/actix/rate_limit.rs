@@ -19,7 +19,6 @@
 use std::fmt;
 use std::hash::Hash;
 use std::net::{IpAddr, Ipv4Addr};
-use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
 use actix_web::body::EitherBody;
@@ -33,7 +32,7 @@ use ipnet::IpNet;
 
 use crate::shared::rate_limit::SweepingKeyedLimiter;
 pub use crate::shared::rate_limit::{
-    NormalizedStringRateLimiter, RateLimitRejection, retry_after_seconds,
+    GcraLimitConfig, NormalizedStringRateLimiter, RateLimitRejection, retry_after_seconds,
 };
 
 /// Product-neutral contract for deriving a rate-limit key from a request and
@@ -324,16 +323,15 @@ impl RateLimitKeyExtractor for TrustedProxyIpKeyExtractor {
 
 /// Builds a rate-limit config using the trusted-proxy-aware IP extractor.
 ///
-/// The inputs are non-zero to match the application config model; the quota
-/// construction is therefore infallible.
+/// `limit` is validated when the configuration loads, so the quota construction is
+/// infallible.
 #[must_use]
 pub fn build_ip_rate_limit_config(
-    seconds_per_request: NonZeroU64,
-    burst_size: NonZeroU32,
+    limit: GcraLimitConfig,
     trusted_proxies: &[String],
 ) -> RateLimiterConfig<TrustedProxyIpKeyExtractor> {
     RateLimiterConfig::new(
-        crate::shared::rate_limit::rate_limit_quota(seconds_per_request, burst_size),
+        crate::shared::rate_limit::rate_limit_quota(limit),
         TrustedProxyIpKeyExtractor::new(trusted_proxies),
     )
 }
@@ -341,8 +339,7 @@ pub fn build_ip_rate_limit_config(
 /// Builds a rate-limit config with a product-provided rejection response.
 #[must_use]
 pub fn build_ip_rate_limit_config_with_rejection_response<F>(
-    seconds_per_request: NonZeroU64,
-    burst_size: NonZeroU32,
+    limit: GcraLimitConfig,
     trusted_proxies: &[String],
     rejection_response: F,
 ) -> RateLimiterConfig<TrustedProxyIpKeyExtractor>
@@ -350,7 +347,7 @@ where
     F: Fn(u64, HttpResponseBuilder) -> HttpResponse + Send + Sync + 'static,
 {
     RateLimiterConfig::new(
-        crate::shared::rate_limit::rate_limit_quota(seconds_per_request, burst_size),
+        crate::shared::rate_limit::rate_limit_quota(limit),
         TrustedProxyIpKeyExtractor::new(trusted_proxies)
             .with_rejection_response(rejection_response),
     )
@@ -446,7 +443,13 @@ mod tests {
     async fn allows_requests_within_burst_and_rejects_the_next_one() {
         use governor::clock::FakeRelativeClock;
 
-        let quota = rate_limit_quota(NonZeroU64::new(60).unwrap(), NonZeroU32::new(3).unwrap());
+        let quota = rate_limit_quota(
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(3).unwrap(),
+            )
+            .unwrap(),
+        );
         let config =
             RateLimiterConfig::with_clock(quota, StringKeyExtractor, FakeRelativeClock::default());
         let app = actix_test::init_service(
@@ -483,7 +486,13 @@ mod tests {
 
     #[actix_web::test]
     async fn burst_of_one_rejects_every_request_after_the_first() {
-        let quota = rate_limit_quota(NonZeroU64::new(60).unwrap(), NonZeroU32::new(1).unwrap());
+        let quota = rate_limit_quota(
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
+        );
         let app = actix_test::init_service(
             App::new()
                 .wrap(RateLimit::new(&string_config(quota)))
@@ -508,7 +517,13 @@ mod tests {
 
     #[actix_web::test]
     async fn distinct_keys_never_share_quota_state() {
-        let quota = rate_limit_quota(NonZeroU64::new(60).unwrap(), NonZeroU32::new(1).unwrap());
+        let quota = rate_limit_quota(
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
+        );
         let app = actix_test::init_service(
             App::new()
                 .wrap(RateLimit::new(&string_config(quota)))
@@ -548,7 +563,13 @@ mod tests {
         use governor::clock::FakeRelativeClock;
 
         let clock = FakeRelativeClock::default();
-        let quota = rate_limit_quota(NonZeroU64::new(1).unwrap(), NonZeroU32::new(1).unwrap());
+        let quota = rate_limit_quota(
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(1).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
+        );
         let config = RateLimiterConfig::with_clock(quota, StringKeyExtractor, clock.clone());
         let app = actix_test::init_service(
             App::new()
@@ -582,8 +603,11 @@ mod tests {
         // The plaintext default is the TrustedProxyIpKeyExtractor behavior;
         // requests without a peer address fall back to the loopback bucket key.
         let quota = crate::shared::rate_limit::rate_limit_quota(
-            NonZeroU64::new(30).unwrap(),
-            NonZeroU32::new(1).unwrap(),
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(30).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
         );
         let config = RateLimiterConfig::with_clock(
             quota,
@@ -625,7 +649,13 @@ mod tests {
 
     #[actix_web::test]
     async fn failed_extraction_does_not_consume_quota() {
-        let quota = rate_limit_quota(NonZeroU64::new(3600).unwrap(), NonZeroU32::new(1).unwrap());
+        let quota = rate_limit_quota(
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(3600).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
+        );
         let config: RateLimiterConfig<FailOnceExtractor> = RateLimiterConfig::new(
             quota,
             FailOnceExtractor {
@@ -662,7 +692,13 @@ mod tests {
 
     #[actix_web::test]
     async fn key_extraction_errors_are_propagated_untouched() {
-        let quota = rate_limit_quota(NonZeroU64::new(60).unwrap(), NonZeroU32::new(1).unwrap());
+        let quota = rate_limit_quota(
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
+        );
         let config: RateLimiterConfig<FailingKeyExtractor> =
             RateLimiterConfig::new(quota, FailingKeyExtractor);
         let app = actix_test::init_service(
@@ -689,7 +725,13 @@ mod tests {
 
     #[actix_web::test]
     async fn cloned_configs_consume_the_same_allowance_across_worker_apps() {
-        let quota = rate_limit_quota(NonZeroU64::new(3600).unwrap(), NonZeroU32::new(1).unwrap());
+        let quota = rate_limit_quota(
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(3600).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
+        );
         let shared = string_config(quota);
         let worker_one = shared.clone();
         let worker_two = shared.clone();
@@ -734,7 +776,13 @@ mod tests {
             },
         );
         let config = RateLimiterConfig::with_clock(
-            rate_limit_quota(NonZeroU64::new(60).unwrap(), NonZeroU32::new(1).unwrap()),
+            rate_limit_quota(
+                crate::shared::rate_limit::GcraLimitConfig::new(
+                    NonZeroU64::new(60).unwrap(),
+                    NonZeroU32::new(1).unwrap(),
+                )
+                .unwrap(),
+            ),
             extractor,
             FakeRelativeClock::default(),
         );
@@ -773,8 +821,11 @@ mod tests {
     async fn trusted_proxy_extractor_uses_client_ip_from_forwarded_chain_as_key() {
         // Two clients behind one trusted proxy must get independent buckets.
         let config = crate::actix::rate_limit::build_ip_rate_limit_config(
-            NonZeroU64::new(60).unwrap(),
-            NonZeroU32::new(1).unwrap(),
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
             &["10.0.0.0/8".to_string()],
         );
         let app = actix_test::init_service(
@@ -928,8 +979,11 @@ mod tests {
     ) {
         let clock = governor::clock::FakeRelativeClock::default();
         let quota = rate_limit_quota(
-            NonZeroU64::new(seconds_per_request).unwrap(),
-            NonZeroU32::new(burst).unwrap(),
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(seconds_per_request).unwrap(),
+                NonZeroU32::new(burst).unwrap(),
+            )
+            .unwrap(),
         );
         (
             clock.clone(),

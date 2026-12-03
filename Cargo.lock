@@ -898,6 +898,7 @@ name = "aster_forge_metrics"
 version = "0.1.0-alpha.6"
 dependencies = [
  "aster_forge_alloc",
+ "aster_forge_cache",
  "aster_forge_config",
  "aster_forge_crypto",
  "aster_forge_db",
@@ -927,6 +928,7 @@ version = "0.1.0-alpha.7"
 dependencies = [
  "actix-web",
  "aster_forge_auth",
+ "aster_forge_cache",
  "aster_forge_config",
  "aster_forge_crypto",
  "aster_forge_http",

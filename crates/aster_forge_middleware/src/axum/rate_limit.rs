@@ -3,7 +3,9 @@
 //! Both limiters sweep their own expired buckets on the request path once per
 //! [`crate::shared::rate_limit::sweep_interval`]; products do not schedule cleanup.
 use crate::shared::rate_limit::SweepingKeyedLimiter;
-pub use crate::shared::rate_limit::{NormalizedStringRateLimiter, RateLimitRejection};
+pub use crate::shared::rate_limit::{
+    GcraLimitConfig, NormalizedStringRateLimiter, RateLimitRejection,
+};
 use axum::{
     extract::{Request, State},
     middleware::Next,
@@ -13,7 +15,6 @@ use governor::clock::{Clock, DefaultClock};
 use ipnet::IpNet;
 use std::{
     net::{IpAddr, Ipv4Addr},
-    num::{NonZeroU32, NonZeroU64},
     sync::Arc,
 };
 
@@ -46,8 +47,7 @@ impl IpRateLimitConfig<DefaultClock> {
     /// Builds a shared IP limiter; the product supplies its 429 envelope and Retry-After policy.
     pub fn new<F>(
         enabled: bool,
-        seconds_per_request: NonZeroU64,
-        burst_size: NonZeroU32,
+        limit: GcraLimitConfig,
         trusted_proxies: &[String],
         rejection: F,
     ) -> Self
@@ -56,8 +56,7 @@ impl IpRateLimitConfig<DefaultClock> {
     {
         Self::with_clock(
             enabled,
-            seconds_per_request,
-            burst_size,
+            limit,
             trusted_proxies,
             rejection,
             DefaultClock::default(),
@@ -70,8 +69,7 @@ impl<C: Clock> IpRateLimitConfig<C> {
     /// deterministic tests or products with a deliberate custom clock source.
     pub fn with_clock<F>(
         enabled: bool,
-        seconds_per_request: NonZeroU64,
-        burst_size: NonZeroU32,
+        limit: GcraLimitConfig,
         trusted_proxies: &[String],
         rejection: F,
         clock: C,
@@ -83,7 +81,7 @@ impl<C: Clock> IpRateLimitConfig<C> {
             enabled,
             trusted: aster_forge_utils::net::parse_trusted_proxies(trusted_proxies),
             limiter: Arc::new(SweepingKeyedLimiter::new(
-                crate::shared::rate_limit::rate_limit_quota(seconds_per_request, burst_size),
+                crate::shared::rate_limit::rate_limit_quota(limit),
                 clock,
             )),
             peer: Arc::new(super::client_ip::direct_peer),
@@ -190,6 +188,7 @@ mod tests {
     use governor::clock::FakeRelativeClock;
     use http::{Request as HttpRequest, StatusCode};
     use std::net::SocketAddr;
+    use std::num::{NonZeroU32, NonZeroU64};
     use std::time::Duration;
     use tower::ServiceExt;
 
@@ -208,8 +207,11 @@ mod tests {
     fn ip_app(enabled: bool, burst: u32, trusted: &[String]) -> Router {
         let config = IpRateLimitConfig::new(
             enabled,
-            NonZeroU64::new(60).unwrap(),
-            NonZeroU32::new(burst).unwrap(),
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(burst).unwrap(),
+            )
+            .unwrap(),
             trusted,
             reject,
         );
@@ -296,8 +298,11 @@ mod tests {
     async fn disabled_ip_limit_never_extracts_the_peer() {
         let config = IpRateLimitConfig::new(
             false,
-            NonZeroU64::new(60).unwrap(),
-            NonZeroU32::new(1).unwrap(),
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
             &[],
             reject,
         )
@@ -346,8 +351,11 @@ mod tests {
     fn keyed_app(enabled: bool) -> Router {
         let limiter = NormalizedStringRateLimiter::new(
             enabled,
-            NonZeroU64::new(60).unwrap(),
-            NonZeroU32::new(1).unwrap(),
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
         );
         let config = KeyedRateLimitConfig::new(
             limiter,
@@ -420,8 +428,11 @@ mod tests {
         let clock = FakeRelativeClock::default();
         let config = IpRateLimitConfig::with_clock(
             true,
-            NonZeroU64::new(seconds_per_request).unwrap(),
-            NonZeroU32::new(burst).unwrap(),
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(seconds_per_request).unwrap(),
+                NonZeroU32::new(burst).unwrap(),
+            )
+            .unwrap(),
             &[],
             reject,
             clock.clone(),
@@ -557,8 +568,11 @@ mod tests {
         let clock = FakeRelativeClock::default();
         let limiter = NormalizedStringRateLimiter::with_clock(
             true,
-            NonZeroU64::new(60).unwrap(),
-            NonZeroU32::new(1).unwrap(),
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
             clock.clone(),
         );
         let config = KeyedRateLimitConfig::new(

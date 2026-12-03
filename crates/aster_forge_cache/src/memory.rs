@@ -291,8 +291,17 @@ impl CacheBackend for MemoryCache {
         new_value
     }
 
+    async fn check_gcra_support(
+        &self,
+        _eviction: crate::RedisEvictionPolicy,
+    ) -> std::result::Result<(), crate::GcraStartupError> {
+        // In-process buckets: no server to check, and live buckets are never evicted.
+        Ok(())
+    }
+
     async fn gcra_acquire(
         &self,
+        _ready: &crate::GcraReady,
         key: &str,
         limit: GcraLimit,
         clock: &dyn GcraClock,
@@ -608,7 +617,9 @@ mod tests {
         let cache = MemoryCache::new(3_600, crate::CacheMetrics::disabled());
         let clock = crate::gcra::tests::ManualClock::at(T0);
         let limit = gcra_limit(Duration::from_mins(1), 1);
-        let acquire = || cache.gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Refuse);
+        let ready = crate::GcraReady::for_tests();
+        let acquire =
+            || cache.gcra_acquire(&ready, "bucket", limit, &clock, crate::GcraFallback::Refuse);
         assert!(acquire().await.unwrap().is_allowed());
         assert_eq!(
             cache.get_bytes("bucket").await,
@@ -648,7 +659,13 @@ mod tests {
         for key in ["a", "b"] {
             assert!(
                 cache
-                    .gcra_acquire(key, limit, &clock, crate::GcraFallback::Local)
+                    .gcra_acquire(
+                        &crate::GcraReady::for_tests(),
+                        key,
+                        limit,
+                        &clock,
+                        crate::GcraFallback::Local
+                    )
                     .await
                     .unwrap()
                     .is_allowed()
@@ -656,7 +673,13 @@ mod tests {
         }
         assert_eq!(
             cache
-                .gcra_acquire("c", limit, &clock, crate::GcraFallback::Local)
+                .gcra_acquire(
+                    &crate::GcraReady::for_tests(),
+                    "c",
+                    limit,
+                    &clock,
+                    crate::GcraFallback::Local
+                )
                 .await
                 .unwrap()
                 .decision(),

@@ -27,6 +27,9 @@ aster_forge_metrics = { workspace = true, optional = true }
 # Only password hashing: no JWT, so no backend to choose or forward.
 aster_forge_auth = { workspace = true, optional = true, features = ["password"] }
 aster_forge_utils = { workspace = true }
+# `GcraLimitConfig`: one rate-limit parameter type for these in-process limits and the cache's
+# shared GCRA limits. No cache backend is enabled.
+aster_forge_cache = { workspace = true }
 base64.workspace = true
 futures.workspace = true
 governor.workspace = true
@@ -47,6 +50,8 @@ metrics = ["dep:aster_forge_metrics"]
 metrics-auth = ["actix", "dep:aster_forge_metrics", "dep:aster_forge_auth"]
 
 [dev-dependencies]
+# The parity test runs the same limit on the cache's memory GCRA.
+aster_forge_cache = { workspace = true, features = ["memory"] }
 aster_forge_auth = { workspace = true, features = ["password"] }
 aster_forge_crypto = { workspace = true, features = ["password"] }
 aster_forge_http.workspace = true

@@ -5,7 +5,7 @@ use aster_forge_middleware::axum::{
         runtime_cors,
     },
     csrf::{CsrfConfig, CsrfTokenNames, RequestSourceMode, RequestSourcePolicy, csrf},
-    rate_limit::{IpRateLimitConfig, ip_rate_limit},
+    rate_limit::{GcraLimitConfig, IpRateLimitConfig, ip_rate_limit},
     request_id, security_headers,
 };
 use axum::{Router, middleware, response::IntoResponse, routing::get};
@@ -60,8 +60,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .request_origin(|_| Ok(Some("http://127.0.0.1:3000".into())));
     let ip_config = IpRateLimitConfig::new(
         true,
-        NonZeroU64::new(1).ok_or("invalid quota period")?,
-        NonZeroU32::new(20).ok_or("invalid burst")?,
+        // A product deserializes this from its `[rate_limit]` tiers.
+        GcraLimitConfig::new(
+            NonZeroU64::new(1).ok_or("invalid quota period")?,
+            NonZeroU32::new(20).ok_or("invalid burst")?,
+        )?,
         &[],
         |rejection| {
             let wait = rejection.retry_after_seconds();

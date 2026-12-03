@@ -45,6 +45,7 @@ basic-auth hash 的基础校验（启用的 `prometheus.basic_auth` 必须同时
 | 两者 | 同一个 MeterProvider 的两个 reader | 同时添加，不重复业务埋点 |
 | `allocator-metrics` | allocator 快照 | infrastructure updater 采样 |
 | `runtime-health` | health report adapter | `recorder.record_health(scope, report)` |
+| `cache` | `CacheClientMetrics`：实现 `aster_forge_cache::CacheMetricsRecorder`，注册 `aster.cache.*` instruments，记录 cache 的每一处运行时降级（#205） | `CacheMetrics::new(Arc::new(CacheClientMetrics::new(&provider)?))` 传给 cache 构造入口 |
 | `db` | `DbClientMetrics`：实现 `aster_forge_db::DbMetricsRecorder`，注册 `db.client.*` instruments | `DbClientMetrics::new(&provider)?` 传给 `Database::connect(..).metrics(..)` |
 
 feature 只提供能力，不初始化全局 provider，也不注册 HTTP 路由。配置和部署默认值由产品决定。
@@ -201,7 +202,7 @@ fn create() -> MetricResult<MetricsProvider> {
 
 ### 通用基础设施 schema
 
-所有名称为实际导出名；C = counter，G = gauge，H = histogram。health、allocator、exporter 和 `db.client.*` 项分别需要对应 feature（`runtime-health`、`allocator-metrics`、`otlp`、`db`）。
+所有名称为实际导出名；C = counter，G = gauge，H = histogram。health、allocator、exporter、`aster.cache.*` 和 `db.client.*` 项分别需要对应 feature（`runtime-health`、`allocator-metrics`、`otlp`、`cache`、`db`）。
 
 精确 OTel 名、Prometheus 名、单位和类型见受测合同 fixtures/profile-v1.txt（crate tests 目录）。主要变化：
 
@@ -210,6 +211,10 @@ fn create() -> MetricResult<MetricsProvider> {
 | http.server.request.duration | http_server_request_duration_seconds | Histogram/s |
 | http.server.active_requests | http_server_active_requests | UpDownCounter/{request} |
 | db.client.operation.duration | db_client_operation_duration_seconds | Histogram/s |
+| aster.cache.redis.circuit.transitions | aster_cache_redis_circuit_transitions_total | Counter/{transition}，`state`=opened/closed，`reason`=unavailable/timeout（仅 opened） |
+| aster.cache.redis.command.failures | aster_cache_redis_command_failures_total | Counter/{failure}，`operation` |
+| aster.cache.startup.fallbacks | aster_cache_startup_fallbacks_total | Counter/{fallback} |
+| aster.cache.gcra.events | aster_cache_gcra_events_total | Counter/{event}，`event`=redis_unavailable/fallback_used/capacity_exhausted，`source`=backend/local_fallback（仅 capacity_exhausted） |
 | db.client.connection.count/max | db_client_connection_count/max | ObservableUpDownCounter/{connection} |
 | process.cpu.time | process_cpu_time_seconds_total | ObservableCounter/s |
 | process.memory.usage | process_memory_usage_bytes | ObservableUpDownCounter/By |

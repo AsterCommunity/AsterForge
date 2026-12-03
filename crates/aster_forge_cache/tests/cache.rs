@@ -50,13 +50,7 @@ async fn wait_for_redis_cache(endpoint: String) -> Arc<dyn aster_forge_cache::Ca
     };
 
     loop {
-        let cache = create_cache(
-            &config,
-            aster_forge_cache::CacheMetrics::disabled(),
-            aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
-        )
-        .await
-        .expect("cache construction");
+        let cache = create_cache(&config, aster_forge_cache::CacheMetrics::disabled()).await;
         if cache.backend_name() == "redis" {
             return cache;
         }
@@ -73,10 +67,8 @@ async fn test_create_cache_memory_backend_preserves_runtime_semantics() {
     let cache = create_cache(
         &cache_config("memory", 60),
         aster_forge_cache::CacheMetrics::disabled(),
-        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
-    .await
-    .expect("cache construction");
+    .await;
 
     assert_eq!(cache.backend_name(), "memory");
     cache.health_check().await.unwrap();
@@ -108,10 +100,8 @@ async fn test_memory_cache_round_trips_json_and_ignores_invalid_json() {
     let cache = create_cache(
         &cache_config("memory", 60),
         aster_forge_cache::CacheMetrics::disabled(),
-        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
-    .await
-    .expect("cache construction");
+    .await;
 
     assert_eq!(cache.backend_name(), "memory");
     cache.set("json", &vec!["alpha", "beta"], Some(60)).await;
@@ -129,10 +119,8 @@ async fn test_memory_cache_delete_and_invalidate_prefix_remove_entries_and_reser
     let cache = create_cache(
         &cache_config("unknown-backend", 60),
         aster_forge_cache::CacheMetrics::disabled(),
-        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
-    .await
-    .expect("cache construction");
+    .await;
 
     cache.set_bytes("folder:1", b"one".to_vec(), Some(60)).await;
     cache.set_bytes("folder:2", b"two".to_vec(), Some(60)).await;
@@ -165,10 +153,8 @@ async fn test_memory_cache_set_if_absent_is_atomic_for_concurrent_callers() {
     let cache = create_cache(
         &cache_config("memory", 60),
         aster_forge_cache::CacheMetrics::disabled(),
-        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
-    .await
-    .expect("cache construction");
+    .await;
     let mut tasks = Vec::new();
 
     for i in 0..24 {
@@ -196,10 +182,8 @@ async fn test_memory_cache_zero_ttl_entries_expire_immediately() {
     let cache = create_cache(
         &cache_config("memory", 60),
         aster_forge_cache::CacheMetrics::disabled(),
-        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
-    .await
-    .expect("cache construction");
+    .await;
 
     cache.set_bytes("expired", b"value".to_vec(), Some(0)).await;
     assert_eq!(cache.get_bytes("expired").await, None);
@@ -227,10 +211,8 @@ async fn test_redis_backend_with_invalid_url_falls_back_to_memory() {
             default_ttl: 60,
         },
         aster_forge_cache::CacheMetrics::disabled(),
-        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
-    .await
-    .expect("cache construction");
+    .await;
 
     assert_eq!(cache.backend_name(), "memory");
     cache
@@ -250,7 +232,6 @@ async fn test_redis_backend_with_invalid_url_can_return_the_construction_error()
         },
         CacheBackendFailurePolicy::ReturnError,
         aster_forge_cache::CacheMetrics::disabled(),
-        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
     .await
     else {
@@ -354,8 +335,8 @@ async fn test_memory_cache_satisfies_the_gcra_contract() {
     .await;
 }
 
-/// A decorator that forwards every call: `gcra_acquire` has no default implementation, so a
-/// wrapper must forward it, and then it satisfies the same contract.
+/// A decorator that forwards every call: `check_gcra_support` and `gcra_acquire` have no default
+/// implementation, so a wrapper must forward them, and then it satisfies the same contract.
 struct Forwarding(std::sync::Arc<dyn aster_forge_cache::CacheBackend>);
 
 #[async_trait::async_trait]
@@ -381,14 +362,23 @@ impl aster_forge_cache::CacheBackend for Forwarding {
     async fn increment(&self, key: &str, delta: u64, ttl_secs: Option<u64>) -> Option<u64> {
         self.0.increment(key, delta, ttl_secs).await
     }
+    async fn check_gcra_support(
+        &self,
+        eviction: aster_forge_cache::RedisEvictionPolicy,
+    ) -> Result<(), aster_forge_cache::GcraStartupError> {
+        self.0.check_gcra_support(eviction).await
+    }
     async fn gcra_acquire(
         &self,
+        ready: &aster_forge_cache::GcraReady,
         key: &str,
         limit: aster_forge_cache::GcraLimit,
         clock: &dyn aster_forge_cache::GcraClock,
         fallback: aster_forge_cache::GcraFallback,
     ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
-        self.0.gcra_acquire(key, limit, clock, fallback).await
+        self.0
+            .gcra_acquire(ready, key, limit, clock, fallback)
+            .await
     }
     async fn delete(&self, key: &str) {
         self.0.delete(key).await;
@@ -414,7 +404,8 @@ async fn test_a_forwarding_wrapper_satisfies_the_gcra_contract() {
     .await;
 }
 
-/// A backend that stores nothing cannot decide atomically: `Unsupported`, never an admission.
+/// A backend that stores nothing cannot decide atomically: its startup check says so, so no
+/// limiter is ever built on it.
 struct Noop;
 
 #[async_trait::async_trait]
@@ -443,8 +434,15 @@ impl aster_forge_cache::CacheBackend for Noop {
     async fn increment(&self, _key: &str, _delta: u64, _ttl_secs: Option<u64>) -> Option<u64> {
         None
     }
+    async fn check_gcra_support(
+        &self,
+        _eviction: aster_forge_cache::RedisEvictionPolicy,
+    ) -> Result<(), aster_forge_cache::GcraStartupError> {
+        Err(aster_forge_cache::GcraStartupError::Unsupported)
+    }
     async fn gcra_acquire(
         &self,
+        _ready: &aster_forge_cache::GcraReady,
         _key: &str,
         _limit: aster_forge_cache::GcraLimit,
         _clock: &dyn aster_forge_cache::GcraClock,
@@ -456,24 +454,70 @@ impl aster_forge_cache::CacheBackend for Noop {
     async fn invalidate_prefix(&self, _prefix: &str) {}
 }
 
+/// A backend that cannot run GCRA refuses to start a limiter under either eviction setting, and
+/// a forwarding wrapper passes the refusal on instead of hiding it.
 #[tokio::test]
-async fn test_a_noop_backend_never_decides_a_gcra_acquisition() {
-    let cache: std::sync::Arc<dyn aster_forge_cache::CacheBackend> = std::sync::Arc::new(Noop);
-    let limit = aster_forge_cache::GcraLimit::new(
-        std::time::Duration::from_secs(1),
-        std::num::NonZeroU32::new(1).unwrap(),
+async fn test_a_limiter_refuses_to_start_on_a_backend_without_gcra() {
+    use aster_forge_cache::{GcraLimiter, GcraStartupError, RedisEvictionPolicy};
+    let noop: std::sync::Arc<dyn aster_forge_cache::CacheBackend> = std::sync::Arc::new(Noop);
+    let wrapped: std::sync::Arc<dyn aster_forge_cache::CacheBackend> =
+        std::sync::Arc::new(Forwarding(std::sync::Arc::clone(&noop)));
+    for cache in [noop, wrapped] {
+        for eviction in [
+            RedisEvictionPolicy::RequireNoEviction,
+            RedisEvictionPolicy::AcceptEvictionRisk,
+        ] {
+            assert_eq!(
+                GcraLimiter::new(std::sync::Arc::clone(&cache), eviction)
+                    .await
+                    .err(),
+                Some(GcraStartupError::Unsupported)
+            );
+        }
+    }
+}
+
+/// The memory backend has nothing to check: a limiter starts under either eviction setting, and
+/// limits from configuration and from code decide the same.
+#[tokio::test]
+async fn test_a_limiter_starts_on_memory_and_takes_configured_limits() {
+    use aster_forge_cache::{
+        GcraDecision, GcraFallback, GcraLimit, GcraLimitConfig, GcraLimiter, RedisEvictionPolicy,
+    };
+    use std::num::{NonZeroU32, NonZeroU64};
+    let configured =
+        GcraLimitConfig::new(NonZeroU64::new(60).unwrap(), NonZeroU32::new(2).unwrap()).unwrap();
+    let coded = GcraLimit::new(
+        std::time::Duration::from_mins(1),
+        NonZeroU32::new(2).unwrap(),
     )
     .unwrap();
-    for fallback in [
-        aster_forge_cache::GcraFallback::Local,
-        aster_forge_cache::GcraFallback::Refuse,
+    assert_eq!(GcraLimit::from(configured), coded);
+    for eviction in [
+        RedisEvictionPolicy::RequireNoEviction,
+        RedisEvictionPolicy::AcceptEvictionRisk,
     ] {
-        assert_eq!(
-            cache
-                .gcra_acquire("key", limit, &aster_forge_cache::SystemGcraClock, fallback)
-                .await,
-            Err(aster_forge_cache::GcraError::Unsupported)
+        let cache: std::sync::Arc<dyn aster_forge_cache::CacheBackend> = std::sync::Arc::new(
+            aster_forge_cache::MemoryCache::new(3_600, aster_forge_cache::CacheMetrics::disabled()),
         );
+        let limiter = GcraLimiter::new(cache, eviction).await.unwrap();
+        let decide = async |limit: GcraLimit| {
+            limiter
+                .acquire("bucket", limit, GcraFallback::Refuse)
+                .await
+                .unwrap()
+                .decision()
+        };
+        assert_eq!(
+            limiter
+                .acquire("bucket", configured, GcraFallback::Refuse)
+                .await
+                .unwrap()
+                .decision(),
+            GcraDecision::Allowed { remaining: 1 }
+        );
+        assert_eq!(decide(coded).await, GcraDecision::Allowed { remaining: 0 });
+        assert!(matches!(decide(coded).await, GcraDecision::Limited { .. }));
     }
 }
 
