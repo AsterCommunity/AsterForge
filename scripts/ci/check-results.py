@@ -8,12 +8,6 @@ import os
 SUITES = {
     "quality": "has_rust",
     "crate-tests": "has_tests",
-    "panic-contract": "has_panic",
-    "process-contract": "has_process",
-    "auth-contract": "has_auth",
-    "http-crypto-contract": "has_http_crypto",
-    "cloud-files-contract": "has_cloud_files",
-    "xml-fuzz": "has_xml",
     "template": "has_template",
 }
 

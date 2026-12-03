@@ -16,6 +16,12 @@ publish = true
 layer = "L0"
 same-layer-deps = ["aster_forge_utils"]
 
+# CI test sets (RFC 0002). The fuzz harness (its own workspace under fuzz/) builds on nightly.
+[[package.metadata.aster-forge.test]]
+name = "fuzz-build"
+script = "scripts/test-xml-fuzz-build.sh"
+toolchain = "nightly"
+
 [dependencies]
 aster_forge_utils = { workspace = true }
 quick-xml = { workspace = true }

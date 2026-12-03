@@ -30,6 +30,12 @@ tests = ["release_guard"]
 test-args = ["--ignored"]
 checks = ["test"]
 
+# An isolated consumer with system-config keeps the native-tls and rustls backends independent.
+[[package.metadata.aster-forge.test]]
+name = "feature-consumers"
+script = "scripts/test-http-crypto-features.py"
+toolchain = "msrv"
+
 [package.metadata.docs.rs]
 # Default rustls backend; `test-support` and `database-container-tests` are test-only.
 features = ["all"]

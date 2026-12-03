@@ -18,25 +18,22 @@ scripts and fixtures select their owning contracts; selector/policy and unknown
 scripts fall back to every crate. Unknown/removed crate paths also fall back to every crate. Root
 documentation changes skip Rust compilation.
 
-Changes to `release-plan.json` select workspace validation, including the three-platform
-filesystem suite, so publication cannot rely only on package/archive compilation checks.
+Changes to `release-plan.json` select every crate, so every test set runs, including the
+three-platform filesystem sets, and publication cannot rely only on package/archive compilation checks.
 
 | Workflow | Scope |
 | --- | --- |
 | `rust-crate-tests.yml` | The crate test plans (see below): one `Crate tests / <package>/<os>[/<toolchain>]` job per selected crate, OS and toolchain, with one step per set, including every crate's implicit `generic` set |
-| `rust-panic.yml` | Filesystem behavior on Linux/macOS/Windows: panic install/private files, utils/task cleanup, fixture locks/publication, and audit recovery |
-| `rust-process.yml` | Process contract on three OSes, plus nonzero-test Miri gate |
-| `rust-auth.yml` | Exclusive JWT backends, platform tests and isolated consumers |
-| `rust-http-crypto.yml` | Isolated HTTP/crypto consumer feature contracts |
-| `rust-xml.yml` | XML fuzz harness build |
-| `cloud-files.yml` | Selected Cloud Files packages, native platform fixtures and Miri |
-| `template.yml` | Generated service checked against this checkout via a local Git-dependency patch |
-| `rust-full.yml` | Weekly/manual workspace MSRV, coverage, complete feature matrix, rustdoc of every crate with docs.rs features, and all specialized workflows |
+| `template.yml` | Generated service checked against this checkout via a local Git-dependency patch (the template is not a workspace crate, so it keeps its own workflow) |
+| `rust-full.yml` | Weekly/manual workspace MSRV, coverage, complete feature matrix, rustdoc of every crate with docs.rs features, and every crate's test sets on every OS they declare |
 
-Template selection reads Forge dependencies from the template manifest, so a
-panic change also verifies the generated service, while an unrelated Cloud Files
-change does not. A Cloud Files core change selects all dependent platform crates;
-a platform-only change selects that platform and its Miri tests.
+A crate's sets run when the crate is selected: the filesystem contracts of
+panic, utils, tasks, test and audit run on Linux, macOS and Windows when that
+crate changes or one it depends on does; a Cloud Files core change selects all
+dependent platform crates and their Miri sets, a platform-only change selects
+that platform. Template selection reads Forge dependencies from the template
+manifest, so a panic change also verifies the generated service, while an
+unrelated Cloud Files change does not.
 
 ## Crate test plans (RFC 0002)
 
@@ -200,8 +197,7 @@ actionlint -ignore 'unexpected key "queue" for "concurrency" section'
 ```
 
 Push CI concurrency groups include the commit SHA; only superseded PR runs are
-cancelled. This applies to reusable workflows too (`cloud-files.yml`,
-`template.yml`): inside a call, `github.workflow` and `github.ref` are the
+cancelled. This applies to reusable workflows too (`template.yml`): inside a call, `github.workflow` and `github.ref` are the
 caller's, so a group keyed only on them let a newer master push cancel the
 previous push's job and fail its Required Rust CI gate. Preparation and publication share a queue with queue: max so pending
 releases are retained. GitHub supports this field; actionlint 1.7.12 does not yet

@@ -162,23 +162,28 @@ jobs:
       - name: Rustdoc every crate with docs.rs features
         run: python3 scripts/ci/docs-rs-rustdoc.py --toolchain stable --all
 
-  panic-contract:
-    uses: ./.github/workflows/rust-panic.yml
+  crate-test-matrix:
+    name: Crate test matrix (every crate)
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plans.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Sync manually versioned local dependencies
+        uses: ./.github/actions/sync-forge-dependencies
+      - name: Build the crate test matrix (RFC 0002)
+        id: plans
+        run: echo "matrix=$(python3 scripts/ci/crate-test-plan.py --list)" >> "$GITHUB_OUTPUT"
 
-  process-contract:
-    uses: ./.github/workflows/rust-process.yml
-
-  auth-contract:
-    uses: ./.github/workflows/rust-auth.yml
-
-  http-crypto-feature-isolation:
-    uses: ./.github/workflows/rust-http-crypto.yml
-
-  cloud-files-contract:
-    uses: ./.github/workflows/cloud-files.yml
-
-  xml-fuzz:
-    uses: ./.github/workflows/rust-xml.yml
+  crate-tests:
+    name: Crate tests
+    needs: crate-test-matrix
+    uses: ./.github/workflows/rust-crate-tests.yml
+    with:
+      matrix: ${{ needs.crate-test-matrix.outputs.matrix }}
 
   template:
     uses: ./.github/workflows/template.yml

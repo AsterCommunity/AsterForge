@@ -24,9 +24,9 @@ class GateTests(unittest.TestCase):
         self.assertEqual(gate.failures(self.needs), [])
 
     def test_selected_suite_must_succeed(self):
-        self.needs["changes"]["outputs"]["has_panic"] = "true"
+        self.needs["changes"]["outputs"]["has_tests"] = "true"
         self.assertTrue(gate.failures(self.needs))
-        self.needs["panic-contract"]["result"] = "success"
+        self.needs["crate-tests"]["result"] = "success"
         self.assertEqual(gate.failures(self.needs), [])
 
     def test_failed_cancelled_or_missing_jobs_fail(self):

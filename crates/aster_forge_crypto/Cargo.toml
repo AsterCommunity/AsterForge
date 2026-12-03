@@ -23,6 +23,12 @@ name = "all-features"
 all-features = true
 checks = ["test"]
 
+# Isolated consumers: every feature combination, dependency isolation and disabled APIs.
+[[package.metadata.aster-forge.test]]
+name = "feature-consumers"
+script = "scripts/test-http-crypto-features.py"
+toolchain = "msrv"
+
 [package.metadata.docs.rs]
 all-features = true
 

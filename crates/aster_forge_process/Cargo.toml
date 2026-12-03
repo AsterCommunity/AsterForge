@@ -16,6 +16,19 @@ publish = true
 layer = "L0"
 same-layer-deps = []
 
+# CI test sets (RFC 0002). Process lifecycle boundaries on each platform.
+[[package.metadata.aster-forge.test]]
+name = "platform"
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test", "clippy"]
+
+# Miri over the library tests; native process fixtures and platform FFI stay in `platform`.
+[[package.metadata.aster-forge.test]]
+name = "miri"
+script = "scripts/test-process-miri.sh"
+toolchain = "nightly"
+
 [dependencies]
 process-wrap.workspace = true
 tokio = { workspace = true, features = ["io-util", "process", "sync", "time"] }

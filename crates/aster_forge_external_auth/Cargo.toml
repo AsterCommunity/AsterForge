@@ -16,6 +16,12 @@ publish = true
 layer = "L2"
 same-layer-deps = []
 
+# An isolated downstream consumer keeps reqwest and aster_forge_crypto to the features it needs.
+[[package.metadata.aster-forge.test]]
+name = "feature-consumers"
+script = "scripts/test-http-crypto-features.py"
+toolchain = "msrv"
+
 [package.metadata.docs.rs]
 # Default rustls (AWS-LC) backend; the native-tls and ring features are alternatives.
 features = ["github", "google", "microsoft", "qq", "openapi", "sea-orm"]

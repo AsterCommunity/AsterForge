@@ -16,6 +16,13 @@ publish = true
 layer = "L0"
 same-layer-deps = []
 
+# CI test sets (RFC 0002). Filesystem helpers and cleanup on each platform.
+[[package.metadata.aster-forge.test]]
+name = "platform"
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test", "doctest"]
+
 [features]
 default = []
 serde = ["dep:serde"]

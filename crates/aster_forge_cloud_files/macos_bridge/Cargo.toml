@@ -16,6 +16,26 @@ publish = true
 layer = "L1"
 same-layer-deps = []
 
+# CI test sets (RFC 0002). The bridge on macOS, and the Swift shell, fixture host and memory example.
+[[package.metadata.aster-forge.test]]
+name = "native"
+os = ["macos"]
+toolchain = "msrv"
+checks = ["test", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "swift"
+script = "scripts/test-cloud-files-macos-swift.sh"
+os = ["macos"]
+toolchain = "msrv"
+
+# Miri on the pinned nightly that is the strict-provenance baseline of the portable contracts,
+# independent of the workspace MSRV toolchain.
+[[package.metadata.aster-forge.test]]
+name = "miri"
+script = "scripts/test-cloud-files-miri.sh"
+toolchain = "nightly-2026-04-12"
+
 [lib]
 crate-type = ["rlib", "staticlib"]
 

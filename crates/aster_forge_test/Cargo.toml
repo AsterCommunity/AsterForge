@@ -16,6 +16,15 @@ publish = true
 layer = "test"
 same-layer-deps = []
 
+# CI test sets (RFC 0002). Fixture locks and state publication on each platform.
+[[package.metadata.aster-forge.test]]
+name = "fixture-platform"
+features = ["containers"]
+tests = ["lib"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test"]
+
 [package.metadata.docs.rs]
 # rustls variants; the `*-native-tls` features are alternative backends.
 features = ["logs", "mysql", "postgres", "process", "redis", "smtp"]
