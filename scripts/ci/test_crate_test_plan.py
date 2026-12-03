@@ -159,12 +159,18 @@ class FieldTests(unittest.TestCase):
     def assert_no_services_off_linux(self, jobs):
         self.assertEqual([job["name"] for job in jobs if job["services"] and job["os"] != "linux"], [])
 
-    def test_a_job_runs_at_most_the_workflow_steps(self):
+    def test_a_job_with_more_sets_than_steps_splits_into_parts(self):
         many = [{"name": f"s{index}", "checks": ["test"]} for index in range(plan.MAX_SETS_PER_JOB - 1)]
-        self.assertEqual(len(plan.matrix([pkg(sets=many)], ROOT)[0]["sets"]), plan.MAX_SETS_PER_JOB)
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
-            plan.matrix([pkg(sets=[*many, {"name": "one-more", "checks": ["test"]}])], ROOT)
-        self.assertIn(f"a/linux has {plan.MAX_SETS_PER_JOB + 1} sets", str(raised.exception))
+        self.assertEqual([job["name"] for job in plan.matrix([pkg(sets=many)], ROOT)], ["a/linux"])
+        more = [{"name": f"s{index}", "checks": ["test"]} for index in range(2 * plan.MAX_SETS_PER_JOB)]
+        jobs = plan.matrix([pkg(sets=more)], ROOT)
+        self.assertEqual([job["name"] for job in jobs], ["a/linux/part-1", "a/linux/part-2", "a/linux/part-3"])
+        self.assertTrue(all(len(job["sets"]) <= plan.MAX_SETS_PER_JOB for job in jobs))
+        # Every set runs exactly once, in declared order, generic first.
+        self.assertEqual([name for job in jobs for name in job["sets"]], ["generic", *(s["name"] for s in more)])
+        # Only the part with the generic set installs the extra MSRV toolchain.
+        self.assertEqual([job["msrv"] for job in jobs], ["1.95.0", "", ""])
+        self.assertEqual({job["components"] for job in jobs}, {"clippy"})
 
     def test_workflow_runs_every_set_step_after_a_failure(self):
         # The matrix carries each job's sets; rust-crate-tests.yml runs them as steps that do not

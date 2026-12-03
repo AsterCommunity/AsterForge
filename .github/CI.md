@@ -100,7 +100,9 @@ In `rust-crate-tests.yml` each set is a step running `--run <package> <set>`,
 in declared order and in one `target/`. Every set step runs even when an
 earlier one failed, and a failed set fails the job, so one failure never hides
 the sets after it. A job holds at most `MAX_SETS_PER_JOB` sets, the number of
-set steps in the workflow; `--list` fails above it. The guard fails when a test, example or bench
+set steps in the workflow; a job with more is split into numbered parts
+(`aster_forge_auth/linux/msrv/part-2`) in set order, and only the part with
+`generic` installs the extra MSRV toolchain. The guard fails when a test, example or bench
 target with `required-features` is not run (or, for examples and benches,
 built) by any set whose features, expanded through the feature graph, enable
 those features; the generic set counts. It also rejects unknown fields,
