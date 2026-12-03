@@ -118,6 +118,11 @@ const sidebar = assertUniqueSidebarLinks([
 				label: '0002 Crate 测试计划',
 				translations: { en: '0002 Crate Test Plans' },
 				link: '/rfcs/0002-crate-test-plans/'
+			},
+			{
+				label: '0003 TLS 后端与加密实现',
+				translations: { en: '0003 TLS Backends and Crypto Provider' },
+				link: '/rfcs/0003-tls-backends-and-crypto-provider/'
 			}
 		]
 	},
