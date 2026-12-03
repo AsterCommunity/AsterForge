@@ -138,7 +138,9 @@ cutover: stop old instances before the new one migrates. (#139)
   { operation }` for every command error, `StartupFellBackToMemory` when
   `FallbackToMemory` builds a memory cache, and `Gcra(GcraEvent)`. The
   fallback circuit gains a probing state: recovery after the cooldown used to
-  find the circuit already cleared and was neither logged nor counted.
+  find the circuit already cleared and was neither logged nor counted. Every
+  opening starts a new epoch, so a late success for a request sent before the
+  outage no longer closes the circuit early.
   `aster_forge_metrics::CacheClientMetrics` (feature `cache`, a new same-layer
   dependency on `aster_forge_cache`) records them under `aster.cache.*`.
 

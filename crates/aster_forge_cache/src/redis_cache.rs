@@ -484,18 +484,21 @@ where
         T: Send,
         Fut: Future<Output = redis::RedisResult<T>> + Send,
     {
-        if let Some(remaining) = self.redis_unavailable_for() {
-            tracing::trace!(
-                operation,
-                remaining_ms = duration_millis_u64(remaining),
-                "redis cache circuit open; skipping redis operation"
-            );
-            return Err(RedisFailure::Unavailable);
-        }
+        let epoch = match self.availability.admit(Instant::now()) {
+            Ok(epoch) => epoch,
+            Err(remaining) => {
+                tracing::trace!(
+                    operation,
+                    remaining_ms = duration_millis_u64(remaining),
+                    "redis cache circuit open; skipping redis operation"
+                );
+                return Err(RedisFailure::Unavailable);
+            }
+        };
 
         match tokio::time::timeout(REDIS_CACHE_OPERATION_TIMEOUT, future).await {
             Ok(Ok(value)) => {
-                self.mark_redis_success(operation);
+                self.mark_redis_success(operation, epoch);
                 Ok(value)
             }
             Ok(Err(error)) => {
@@ -533,12 +536,15 @@ where
         }
     }
 
+    #[cfg(test)]
     fn redis_unavailable_for(&self) -> Option<Duration> {
         self.availability.unavailable_for(Instant::now())
     }
 
-    fn mark_redis_success(&self, operation: &'static str) {
-        if self.availability.mark_success() {
+    /// Records a success of an operation admitted in circuit `epoch`; only a success from the
+    /// current epoch can close the circuit (see [`RedisAvailability::mark_success`]).
+    fn mark_redis_success(&self, operation: &'static str, epoch: CircuitEpoch) {
+        if self.availability.mark_success(epoch) {
             tracing::info!(operation, "redis cache recovered; closing fallback circuit");
             self.metrics.record(CacheEvent::RedisCircuitClosed);
         }
@@ -606,15 +612,16 @@ where
     R: RedisClient,
 {
     async fn health_check(&self) -> Result<()> {
-        if let Some(remaining) = self.redis_unavailable_for() {
-            return Err(CacheError::RedisFallbackMode {
+        let epoch = self
+            .availability
+            .admit(Instant::now())
+            .map_err(|remaining| CacheError::RedisFallbackMode {
                 remaining_ms: remaining.as_millis(),
-            });
-        }
+            })?;
 
         match tokio::time::timeout(REDIS_CACHE_OPERATION_TIMEOUT, self.redis.ping()).await {
             Ok(Ok(_)) => {
-                self.mark_redis_success("health_check");
+                self.mark_redis_success("health_check", epoch);
                 Ok(())
             }
             Ok(Err(error)) => {
@@ -1138,42 +1145,71 @@ enum CircuitState {
     Probing,
 }
 
+/// Which opening of the circuit an operation was admitted under. Every opening starts a new
+/// epoch, so the answer to a request sent before it cannot close it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CircuitEpoch(u64);
+
 #[derive(Default)]
 struct RedisAvailability {
-    state: Mutex<CircuitState>,
+    state: Mutex<(CircuitState, u64)>,
 }
 
 impl RedisAvailability {
     /// How long operations still skip Redis; `None` once they may reach it.
+    #[cfg(test)]
     fn unavailable_for(&self, now: Instant) -> Option<Duration> {
-        let mut state = self.lock_state();
+        self.admit(now).err()
+    }
+
+    /// Admits an operation to Redis, returning the epoch it runs in, or how long the circuit
+    /// stays open.
+    fn admit(&self, now: Instant) -> std::result::Result<CircuitEpoch, Duration> {
+        let mut guard = self.lock_state();
+        let (state, epoch) = &mut *guard;
         match *state {
-            CircuitState::Open { until } if until > now => Some(until.duration_since(now)),
+            CircuitState::Open { until } if until > now => Err(until.duration_since(now)),
             CircuitState::Open { .. } => {
                 *state = CircuitState::Probing;
-                None
+                Ok(CircuitEpoch(*epoch))
             }
-            CircuitState::Closed | CircuitState::Probing => None,
+            CircuitState::Closed | CircuitState::Probing => Ok(CircuitEpoch(*epoch)),
         }
     }
 
-    /// Opens (or reopens) the circuit for `cooldown`; `true` only when it was closed, so an
-    /// outage reports one opening however many operations fail.
+    /// Opens (or reopens) the circuit for `cooldown` and starts a new epoch; `true` only when it
+    /// was closed, so an outage reports one opening however many operations fail.
     fn mark_failure(&self, now: Instant, cooldown: Duration) -> bool {
-        let mut state = self.lock_state();
+        let mut guard = self.lock_state();
+        let (state, epoch) = &mut *guard;
         let was_closed = *state == CircuitState::Closed;
         *state = CircuitState::Open {
             until: now.checked_add(cooldown).unwrap_or(now),
         };
+        *epoch = epoch.wrapping_add(1);
         was_closed
     }
 
-    /// Closes the circuit; `true` only when it was open or probing, so recovery reports once.
-    fn mark_success(&self) -> bool {
-        std::mem::take(&mut *self.lock_state()) != CircuitState::Closed
+    /// Closes the circuit after a success admitted in `admitted`; `true` only when that closed
+    /// an open or probing circuit, so recovery reports once. A success admitted before the
+    /// latest opening is stale (its request may have left before the outage) and changes
+    /// nothing: its caller still gets the answer, but the circuit keeps its cooldown.
+    fn mark_success(&self, admitted: CircuitEpoch) -> bool {
+        let mut guard = self.lock_state();
+        let (state, epoch) = &mut *guard;
+        if admitted.0 != *epoch {
+            return false;
+        }
+        std::mem::take(state) != CircuitState::Closed
     }
 
-    fn lock_state(&self) -> std::sync::MutexGuard<'_, CircuitState> {
+    /// The current epoch, for tests that close the circuit by hand.
+    #[cfg(test)]
+    fn epoch(&self) -> CircuitEpoch {
+        CircuitEpoch(self.lock_state().1)
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, (CircuitState, u64)> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1602,8 +1638,9 @@ mod tests {
         let now = Instant::now();
 
         assert!(availability.mark_failure(now, Duration::from_secs(5)));
-        assert!(availability.mark_success());
-        assert!(!availability.mark_success());
+        let epoch = availability.epoch();
+        assert!(availability.mark_success(epoch));
+        assert!(!availability.mark_success(epoch));
     }
 
     #[test]
@@ -1661,7 +1698,7 @@ mod tests {
             .set_bytes("snapshot", b"stale-local".to_vec(), Some(60))
             .await;
         redis.set_fail_operations(false);
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
 
         assert_eq!(cache.get_bytes("snapshot").await, None);
         assert_eq!(redis.get_call_count(), 1);
@@ -1676,7 +1713,7 @@ mod tests {
             .set_bytes("snapshot", b"local-only".to_vec(), Some(60))
             .await;
         redis.set_fail_operations(false);
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
 
         // Redis answers with a miss: the shadow must be deleted, not just bypassed.
         assert_eq!(cache.get_bytes("snapshot").await, None);
@@ -1696,7 +1733,7 @@ mod tests {
             .set_bytes("profile", b"local-shadow".to_vec(), Some(60))
             .await;
         redis.set_fail_operations(false);
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
 
         assert_eq!(
             cache.get_bytes("profile").await,
@@ -1712,7 +1749,7 @@ mod tests {
         cache
             .set_bytes("profile", b"local-shadow".to_vec(), Some(60))
             .await;
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
 
         cache
             .set_bytes("profile", b"redis-value".to_vec(), Some(60))
@@ -1767,7 +1804,7 @@ mod tests {
         cache
             .set_bytes("challenge", b"local".to_vec(), Some(60))
             .await;
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
         redis.set_fail_operations(true);
 
         assert_eq!(cache.take_bytes("challenge").await, Some(b"local".to_vec()));
@@ -1894,7 +1931,7 @@ mod tests {
         cache
             .set_bytes("remove:local", b"local".to_vec(), Some(60))
             .await;
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
 
         cache
             .delete_many(&[
@@ -1973,7 +2010,7 @@ mod tests {
         cache
             .set_bytes("folder:local", b"local".to_vec(), Some(60))
             .await;
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
 
         cache.invalidate_prefix("folder:").await;
 
@@ -2412,6 +2449,44 @@ mod tests {
         );
     }
 
+    /// Review regression (local round 1): a success admitted before the circuit opened is
+    /// stale. It answers its caller but neither closes the circuit nor reports recovery, so the
+    /// cooldown holds; a probe admitted after the opening still closes it.
+    #[test]
+    fn a_stale_success_cannot_close_a_newer_opening() {
+        let availability = RedisAvailability::default();
+        let now = Instant::now();
+        let before = availability.admit(now).unwrap();
+        assert!(availability.mark_failure(now, Duration::from_secs(5)));
+        assert!(
+            !availability.mark_success(before),
+            "stale: sent before the outage"
+        );
+        assert_eq!(
+            availability.unavailable_for(now),
+            Some(Duration::from_secs(5)),
+            "the cooldown holds"
+        );
+        // A probe after the cooldown, then a reopening while it is in flight: stale too.
+        let probe = availability.admit(now + Duration::from_secs(6)).unwrap();
+        assert!(!availability.mark_failure(now + Duration::from_secs(6), Duration::from_secs(5)));
+        assert!(!availability.mark_success(probe));
+        assert!(
+            availability
+                .unavailable_for(now + Duration::from_secs(7))
+                .is_some()
+        );
+        // The next probe is current and closes it, once.
+        let current = availability.admit(now + Duration::from_secs(12)).unwrap();
+        assert!(availability.mark_success(current));
+        assert!(!availability.mark_success(current));
+        assert!(
+            availability
+                .unavailable_for(now + Duration::from_secs(12))
+                .is_none()
+        );
+    }
+
     /// A timeout opens the circuit with its own reason.
     #[tokio::test]
     async fn a_timeout_opens_the_circuit_with_its_reason() {
@@ -2688,7 +2763,7 @@ mod tests {
         );
         // Once Redis is back, Redis decides; it never saw the refused attempts either.
         redis.set_fail_operations(false);
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
         assert_eq!(
             cache
                 .gcra_acquire(
@@ -2772,7 +2847,7 @@ mod tests {
         assert_eq!(first.source(), crate::GcraSource::LocalFallback);
         // Recovery: Redis answers, for the bucket and for byte calls on the same name.
         redis.set_fail_operations(false);
-        cache.availability.mark_success();
+        cache.availability.mark_success(cache.availability.epoch());
         let shared = cache
             .gcra_acquire(
                 &crate::GcraReady::for_tests(),

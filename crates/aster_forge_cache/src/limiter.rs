@@ -238,6 +238,7 @@ impl GcraReady {
 /// share clones.
 ///
 /// ```
+/// # #[cfg(feature = "memory")]
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// use std::num::{NonZeroU32, NonZeroU64};
 /// use aster_forge_cache::{

@@ -236,7 +236,7 @@ second_factor = { seconds_per_request = 60, burst_size = 5 }
 | `StartupFellBackToMemory` | 构造失败、`FallbackToMemory`（含 `create_cache`）改建 memory cache | warn |
 | `Gcra(GcraEvent)` | GCRA 的 `RedisUnavailable`、`FallbackUsed`、`CapacityExhausted { source }` | warn |
 
-circuit 有三个状态：关闭、打开（冷却期内跳过 Redis）、探测（冷却期结束，操作重新访问 Redis，成功才算关闭）。之前冷却期结束时直接清空状态，之后的成功就找不到"打开"，恢复既没记日志也没计数；现在恢复一定记一次。
+circuit 有三个状态：关闭、打开（冷却期内跳过 Redis）、探测（冷却期结束，操作重新访问 Redis，成功才算关闭）。之前冷却期结束时直接清空状态，之后的成功就找不到"打开"，恢复既没记日志也没计数；现在恢复一定记一次。每次打开开始一个新的 epoch：在打开之前发出的请求，其成功回答照常返回给调用方，但不能关闭新打开的 circuit，冷却期因此不会被一个迟到的旧回答提前结束。
 
 `aster_forge_metrics::CacheClientMetrics`（`cache` feature）把这些事件记到 `aster.cache.*`：`aster.cache.redis.circuit.transitions{state, reason}`、`aster.cache.redis.command.failures{operation}`、`aster.cache.startup.fallbacks`、`aster.cache.gcra.events{event, source}`。`CacheMetrics::disabled()` 什么都不记。
 
@@ -353,6 +353,7 @@ registry.register_bundle(aster_forge_cache::cache_health_component(
     - 故障、恢复（含 Redis 回答与同名字节调用）、再故障时延续本地桶。
     - 本地桶表满时拒绝并以 `LocalFallback` 为来源计数。
     - 超长 key 不访问 Redis。
+- circuit epoch：打开前发出的请求成功不会关闭新打开的 circuit，也不报恢复；打开后发出的探测才能关闭它（含探测途中又被打开的情况）。
 - 指标（#205）：一次故障只记一次 `RedisCircuitOpened`（多次失败、冷却后探测失败都不重复），恢复只记一次 `RedisCircuitClosed`（冷却期结束后的探测成功也算，回归测试）；超时以 `Timeout` 为原因；每个命令错误按操作名计数且 circuit 保持关闭；构造降级到 memory 经两个入口各计一次、`ReturnError` 不计；`CacheMetrics::disabled()` 不记；`aster_forge_metrics` 的 `CacheClientMetrics` 把每种事件映射到各自的指标和标签。
 - `GcraLimitConfig`：100 年跨度上下两侧（构造与反序列化一致）、零值与未知字段拒绝、序列化形状；`redis_eviction` 默认 `require_no_eviction`，蛇形拼写。
 - 产品关键缓存 key 的命名和失效策略。
