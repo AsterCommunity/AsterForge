@@ -350,6 +350,7 @@ let system_config_store = aster_forge_config::SystemConfigStore::connect_with(
     ),
 )?;
 system_config_store.ensure_defaults().await?;
+// None: the key has no row; the product decides (not found, or the registry default).
 let entry = system_config_store.find(key).await?;
 ```
 
@@ -359,7 +360,9 @@ let entry = system_config_store.find(key).await?;
 产品 API DTO 可以继续留在产品仓库，但 stored row 到展示 row 的字段搬运和 value 脱敏不要再手写：
 
 ```rust
-let presented = entry.present(|error| tracing::warn!(%error, "invalid stored config value"));
+let presented = entry.map(|entry| {
+    entry.present(|error| tracing::warn!(%error, "invalid stored config value"))
+});
 ```
 
 新项目的 config sync 配置结构应该表达“notification backend / pubsub backend”，具体 Redis、RabbitMQ 或其他实现通过 feature 和 backend adapter 接入。

@@ -192,6 +192,7 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 1. **先检查，再修改**，失败时返回类型化的 `LegacyImportError`：
    - `TargetMissing`：Forge 没有先运行；
    - `ShapeMismatch { missing, unexpected }`：源表缺少映射的列，或有导入会丢掉的列；
+   - `DuplicateKeys { key, values }`：旧表里有按字节比较重复的唯一键（Forge 的 key 列按字节比较；旧表丢了唯一索引或用了不按字节比较的 collation 时可能出现），列出每个重复的值；
    - `Conflicts { key, rows }`：旧行在唯一键上与 Forge 表中另一行冲突。
 2. **一个事务内、服务端** `INSERT … SELECT`（行不经过应用）：插入主键还不在 Forge 表里的旧行。同一事务内核对插入数 = 应缺数、且每条旧行都已存在，否则回滚（`CountMismatch` / `Incomplete`）。PostgreSQL 上把主键序列推到导入的 id 之后。
 3. **最后才删除旧表**。MySQL 上这是非事务 DDL，所以只在全部核对通过之后执行。

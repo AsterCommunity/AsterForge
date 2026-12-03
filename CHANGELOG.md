@@ -54,14 +54,24 @@ cutover: stop old instances before the new one migrates. (#139)
   - **Locks (D3).** `lock_key_in(&txn, key)` locks on every backend and returns the row as read
     under the lock. PostgreSQL and MySQL use `SELECT … FOR UPDATE`. On SQLite it runs a no-op
     `UPDATE` first, so a second process on the same file waits on `busy_timeout` instead of
-    failing with `SQLITE_BUSY` when it upgrades a read. A waiter reads what the previous holder
-    committed. It replaces `lock_by_key` and the products' own no-op `update_many` locks.
+    failing with `SQLITE_BUSY` when it upgrades a read; call it before the transaction reads
+    anything. A waiter reads what the previous holder committed. It replaces `lock_by_key` and
+    the products' own no-op `update_many` locks. Every write that depends on the stored row (an
+    upsert of an existing key, `delete_custom_in`, `rewrite_value_in`, the metadata repair in
+    `ensure_defaults`) locks the row the same way and decides on the locked row, so a concurrent
+    write waits instead of being lost to a decision made on an older read.
+  - **Keys compare byte for byte.** The `key` column is `utf8mb4_0900_bin` on MySQL (the
+    unreleased entry is edited in place), as it already compared on PostgreSQL and SQLite: keys
+    differing only in case or accent are distinct rows on every backend. The legacy import
+    refuses, before changing anything, a legacy table whose keys collide once compared byte for
+    byte, listing every such key (`LegacyImportError::DuplicateKeys`). On MySQL, product code that
+    looked a key up under another case or accent must use the stored spelling.
   - **Writes.** `SystemConfigUpsert` gains `sensitivity: Option<ConfigSensitivity>` (D6). It
     applies to custom keys only (`SensitivityOnSystemKey` otherwise) and can only be added
     (`SensitivityRemoval`). `rewrite_value_in` keeps `updated_at` and `updated_by` (D5).
   - **Errors.** `SystemConfigStoreError` replaces `DbError::SystemConfig`, `SystemConfigError` and
     `DbError::system_config_error()`, none of which shipped. Its variants are `KeyNotFound`,
-    `SystemKeyDeletionForbidden`, `UnregisteredSystemKey`, `KeySpellingConflict`,
+    `SystemKeyDeletionForbidden`, `UnregisteredSystemKey`,
     `SensitivityOnSystemKey`, `SensitivityRemoval`, `InvalidRegistry` and `Database(DbError)`,
     which keeps the driver failure as its source.
   - **Features (D7).** `aster_forge_config`'s `sea-orm`, `sea-orm-native-tls` and `sea-orm-core`
@@ -548,7 +558,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - `LegacyImport::{runtime_leases, scheduled_tasks, mail_outbox, audit_logs,
     system_config}()` with `.run(manager)` checks before changing anything and
     returns a typed `LegacyImportError` (`TargetMissing`, `ShapeMismatch`,
-    `Conflicts`). It copies server-side with `INSERT … SELECT` in one
+    `DuplicateKeys`, `Conflicts`; `DuplicateKeys` lists every unique key the
+    legacy table holds twice compared byte for byte). It copies server-side with `INSERT … SELECT` in one
     transaction, verifies the counts (else rolls back: `CountMismatch`,
     `Incomplete`), moves the PostgreSQL sequence past the copied ids (never
     below 1, so tables with only ids below 1 or none import too), keeps stored

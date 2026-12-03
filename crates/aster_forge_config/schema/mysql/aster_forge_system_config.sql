@@ -9,7 +9,7 @@ item `category` varchar(64) NOT NULL
 item `description` varchar(512) NOT NULL
 item `id` bigint NOT NULL AUTO_INCREMENT
 item `is_sensitive` tinyint(1) NOT NULL DEFAULT '0'
-item `key` varchar(128) NOT NULL
+item `key` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
 item `namespace` varchar(64) NOT NULL DEFAULT ''
 item `requires_restart` tinyint(1) NOT NULL DEFAULT '0'
 item `source` varchar(16) NOT NULL DEFAULT 'system'

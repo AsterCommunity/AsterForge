@@ -118,7 +118,9 @@ fn legacy_builders_render_exactly_the_shipped_sql() {
 
 /// The table as the entity describes it, plus the unique key index the entry creates.
 fn system_config_table() -> EntityTable {
-    EntityTable::of::<entity::Entity>().unique_index(names::KEY_UNIQUE_INDEX, &[names::KEY])
+    EntityTable::of::<entity::Entity>()
+        .binary_key(names::KEY)
+        .unique_index(names::KEY_UNIQUE_INDEX, &[names::KEY])
 }
 
 /// A product without migrations of its own.

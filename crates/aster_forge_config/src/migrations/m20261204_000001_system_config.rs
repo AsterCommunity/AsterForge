@@ -1,7 +1,7 @@
 //! Frozen: creates `aster_forge_system_config` and its indexes. A later change is a new entry.
 
 use aster_forge_db_migration::CreateForgeTable;
-use aster_forge_db_migration::ddl::{index, timestamp};
+use aster_forge_db_migration::ddl::{binary_key, index, timestamp};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
@@ -29,7 +29,7 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .auto_increment()
                 .primary_key(),
         )
-        .col(string(names::KEY, 128))
+        .col(binary_key(backend, names::KEY, 128).not_null())
         .col(ColumnDef::new(Alias::new(names::VALUE)).text().not_null())
         .col(string(names::VALUE_TYPE, 32).default("string").to_owned())
         .col(

@@ -13,6 +13,12 @@
 //! verbatim. The registry supplies metadata, not write validation: callers validate the logical
 //! value first, then perform any product-owned secret encoding. Write and audit in one
 //! transaction; update snapshots and publish reload hints only after it commits.
+//!
+//! Concurrency: keys compare byte for byte on every backend (`utf8mb4_0900_bin` on `MySQL`), and
+//! every write that depends on the stored row (an upsert of an existing key, a delete, a rewrite)
+//! locks that row first, as [`SystemConfigStore::lock_key_in`] does, and decides on the locked
+//! row. A concurrent writer waits for the transaction instead of being overwritten by a decision
+//! made on an older read.
 
 use aster_forge_db::lock::LockingSelect;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
@@ -63,15 +69,6 @@ pub enum SystemConfigStoreError {
     UnregisteredSystemKey {
         /// The unregistered key.
         key: String,
-    },
-    /// The database matched the key to a row stored under another spelling (a case-insensitive
-    /// collation).
-    #[error("config key '{key}' conflicts with existing key '{existing_key}'")]
-    KeySpellingConflict {
-        /// The requested key.
-        key: String,
-        /// The stored spelling.
-        existing_key: String,
     },
     /// The upsert set a sensitivity on a system key; the registry decides those.
     #[error("the sensitivity of system config '{key}' comes from the registry")]
@@ -332,9 +329,13 @@ impl SystemConfigStore {
     /// a signature key, a concurrency limit): the returned row is the value to decide on, current
     /// as of the lock (a waiter sees what the previous holder committed). `PostgreSQL` and
     /// `MySQL` take `SELECT … FOR UPDATE`. `SQLite` has no row locks: the lock is a no-op
-    /// `UPDATE` of the row, which takes the database write lock first, so a second process on
-    /// the same file waits on `busy_timeout` instead of reading a snapshot and failing with
-    /// `SQLITE_BUSY` when it upgrades to a write.
+    /// `UPDATE` of the row, which takes the database write lock, so a second process on the same
+    /// file waits on `busy_timeout`.
+    ///
+    /// On `SQLite`, call it before the transaction reads anything: a transaction that already
+    /// read holds a read snapshot, and if another connection committed since, the write lock
+    /// fails at once with `SQLITE_BUSY` instead of waiting. Restart the whole transaction then;
+    /// retrying the statement alone cannot succeed.
     ///
     /// # Errors
     ///
@@ -345,27 +346,8 @@ impl SystemConfigStore {
         txn: &DatabaseTransaction,
         key: &str,
     ) -> Result<SystemConfigEntry> {
-        let locked = if txn.get_database_backend() == DatabaseBackend::Sqlite {
-            let updated = Entity::update_many()
-                .col_expr(Column::Key, Expr::col(Column::Key))
-                .filter(Column::Key.eq(key))
-                .exec(txn)
-                .await
-                .map_err(database)?
-                .rows_affected;
-            if updated == 0 {
-                None
-            } else {
-                find_model(txn, key).await?
-            }
-        } else {
-            Entity::find()
-                .filter(Column::Key.eq(key))
-                .one_for_update(txn)
-                .await
-                .map_err(database)?
-        };
-        locked
+        lock_row(txn, key)
+            .await?
             .map(Model::into_entry)
             .ok_or_else(|| key_not_found(key))
     }
@@ -378,10 +360,10 @@ impl SystemConfigStore {
     ///
     /// # Errors
     ///
-    /// [`SystemConfigStoreError::KeySpellingConflict`] when the key matches a row stored under
-    /// another spelling; [`SystemConfigStoreError::SensitivityOnSystemKey`] and
+    /// [`SystemConfigStoreError::SensitivityOnSystemKey`] and
     /// [`SystemConfigStoreError::SensitivityRemoval`] for a refused sensitivity;
-    /// [`SystemConfigStoreError::Database`] when a statement fails.
+    /// [`SystemConfigStoreError::KeyNotFound`] when the row vanished twice between the insert
+    /// attempt and the lock; [`SystemConfigStoreError::Database`] when a statement fails.
     pub async fn upsert_in(
         &self,
         txn: &DatabaseTransaction,
@@ -403,7 +385,7 @@ impl SystemConfigStore {
         .await
     }
 
-    /// Deletes a custom row in the product's transaction.
+    /// Deletes a custom row in the product's transaction, deciding on the locked row.
     ///
     /// # Errors
     ///
@@ -411,9 +393,10 @@ impl SystemConfigStore {
     /// [`SystemConfigStoreError::SystemKeyDeletionForbidden`] for a system row, and
     /// [`SystemConfigStoreError::Database`] when a statement fails.
     pub async fn delete_custom_in(&self, txn: &DatabaseTransaction, key: &str) -> Result<()> {
-        let existing = find_model(txn, key)
+        let existing = lock_row(txn, key)
             .await?
             .ok_or_else(|| key_not_found(key))?;
+        aster_forge_db::pause_point!("system_config_delete.after_lock");
         if existing.source == ConfigSource::System {
             return Err(SystemConfigStoreError::SystemKeyDeletionForbidden {
                 key: key.to_owned(),
@@ -427,7 +410,9 @@ impl SystemConfigStore {
     }
 
     /// Rewrites the stored value of `key` in the product's transaction when `rewrite` returns a
-    /// new one, for startup normalization of a stored format. Returns whether it wrote.
+    /// new one, for startup normalization of a stored format. Returns whether it wrote. `rewrite`
+    /// sees the locked row's value, so a value committed concurrently is never overwritten with
+    /// the rewrite of an older one.
     ///
     /// `updated_at` and `updated_by` stay unchanged: a format rewrite does not change the value's
     /// meaning, so the admin UI and audit keep showing the last real editor.
@@ -442,9 +427,10 @@ impl SystemConfigStore {
         key: &str,
         rewrite: impl FnOnce(&str) -> Option<String>,
     ) -> Result<bool> {
-        let Some(existing) = find_model(txn, key).await? else {
+        let Some(existing) = lock_row(txn, key).await? else {
             return Ok(false);
         };
+        aster_forge_db::pause_point!("system_config_rewrite.after_lock");
         let Some(value) = rewrite(&existing.value) else {
             return Ok(false);
         };
@@ -467,19 +453,32 @@ impl SystemConfigStore {
     /// # Errors
     ///
     /// [`SystemConfigStoreError::InvalidRegistry`] when the registry's defaults do not
-    /// normalize, [`SystemConfigStoreError::KeySpellingConflict`] when a row matches a registry
-    /// key under another spelling, and [`SystemConfigStoreError::Database`] when a statement
-    /// fails.
+    /// normalize, and [`SystemConfigStoreError::Database`] when a statement fails.
     pub async fn ensure_defaults(&self) -> Result<SeedReport> {
         let config = self.config;
         let seeds = config
             .registry
             .default_seed_records()
             .map_err(SystemConfigStoreError::InvalidRegistry)?;
-        transaction::with_transaction(&self.db, async |txn| {
+        let report = transaction::with_transaction(&self.db, async |txn| {
             ensure_defaults_in(txn, config, seeds).await
         })
-        .await
+        .await?;
+        // Logged after the commit: a rolled-back seeding changed nothing.
+        if report.deprecated_deleted > 0 {
+            tracing::info!(
+                count = report.deprecated_deleted,
+                keys = ?config.deprecated_keys,
+                "deleted deprecated system config keys"
+            );
+        }
+        if report.inserted > 0 {
+            tracing::info!(
+                count = report.inserted,
+                "initialized default configuration items"
+            );
+        }
+        Ok(report)
     }
 
     /// Inserts a system row with `value` when none exists. `value` is written verbatim; unlike
@@ -512,18 +511,55 @@ async fn find_model<C: ConnectionTrait>(db: &C, key: &str) -> Result<Option<Mode
         .map_err(database)
 }
 
-/// The row with `key`, refusing one stored under another spelling.
-async fn find_exact<C: ConnectionTrait>(db: &C, key: &str) -> Result<Model> {
-    let existing = find_model(db, key)
-        .await?
-        .ok_or_else(|| key_not_found(key))?;
-    if existing.key != key {
-        return Err(SystemConfigStoreError::KeySpellingConflict {
-            key: key.to_owned(),
-            existing_key: existing.key,
-        });
+/// Locks the row with `key` until `txn` ends and returns it as read under the lock (see
+/// [`SystemConfigStore::lock_key_in`]); `None` when no row has the key.
+async fn lock_row(txn: &DatabaseTransaction, key: &str) -> Result<Option<Model>> {
+    if txn.get_database_backend() == DatabaseBackend::Sqlite {
+        let updated = Entity::update_many()
+            .col_expr(Column::Key, Expr::col(Column::Key))
+            .filter(Column::Key.eq(key))
+            .exec(txn)
+            .await
+            .map_err(database)?
+            .rows_affected;
+        if updated == 0 {
+            return Ok(None);
+        }
+        find_model(txn, key).await
+    } else {
+        Entity::find()
+            .filter(Column::Key.eq(key))
+            .one_for_update(txn)
+            .await
+            .map_err(database)
     }
-    Ok(existing)
+}
+
+/// What [`insert_or_lock`] found.
+enum InsertOrLock {
+    /// The row was inserted.
+    Inserted,
+    /// A row with the key existed; it is locked until the transaction ends.
+    Locked(Model),
+}
+
+/// Inserts `row` unless its key exists, in which case it locks the existing row. A row deleted
+/// between the insert attempt and the lock (a concurrent delete that held it) gets one more
+/// insert attempt.
+async fn insert_or_lock(
+    txn: &DatabaseTransaction,
+    row: impl Fn() -> ActiveModel,
+    key: &str,
+) -> Result<InsertOrLock> {
+    for _ in 0..2 {
+        if insert_do_nothing(txn, row()).await? {
+            return Ok(InsertOrLock::Inserted);
+        }
+        if let Some(existing) = lock_row(txn, key).await? {
+            return Ok(InsertOrLock::Locked(existing));
+        }
+    }
+    Err(key_not_found(key))
 }
 
 async fn upsert_row(
@@ -538,54 +574,62 @@ async fn upsert_row(
             key: request.key.to_owned(),
         });
     }
-    let row = definition.map_or_else(
-        || {
-            custom_row(
-                request.key,
-                request.value.to_owned(),
-                request.visibility.unwrap_or_default(),
-                request.sensitivity == Some(ConfigSensitivity::Sensitive),
-                now,
-                request.updated_by,
-            )
-        },
-        |definition| {
-            system_row(
-                definition,
-                request.value.to_owned(),
-                now,
-                request.updated_by,
-            )
-        },
-    );
-    if !insert_do_nothing(txn, row).await? {
-        let existing = find_exact(txn, request.key).await?;
-        let custom = definition.is_none() && existing.source == ConfigSource::Custom;
-        if !custom && request.sensitivity.is_some() {
-            return Err(SystemConfigStoreError::SensitivityOnSystemKey {
-                key: request.key.to_owned(),
-            });
+    let new_row = || {
+        definition.map_or_else(
+            || {
+                custom_row(
+                    request.key,
+                    request.value.to_owned(),
+                    request.visibility.unwrap_or_default(),
+                    request.sensitivity == Some(ConfigSensitivity::Sensitive),
+                    now,
+                    request.updated_by,
+                )
+            },
+            |definition| {
+                system_row(
+                    definition,
+                    request.value.to_owned(),
+                    now,
+                    request.updated_by,
+                )
+            },
+        )
+    };
+    let existing = match insert_or_lock(txn, new_row, request.key).await? {
+        InsertOrLock::Inserted => {
+            return find_model(txn, request.key)
+                .await?
+                .map(Model::into_entry)
+                .ok_or_else(|| key_not_found(request.key));
         }
-        if existing.is_sensitive && request.sensitivity == Some(ConfigSensitivity::NotSensitive) {
-            return Err(SystemConfigStoreError::SensitivityRemoval {
-                key: request.key.to_owned(),
-            });
-        }
-        let mut active: ActiveModel = existing.into();
-        active.value = Set(request.value.to_owned());
-        if custom {
-            if let Some(visibility) = request.visibility {
-                active.visibility = Set(visibility);
-            }
-            if request.sensitivity == Some(ConfigSensitivity::Sensitive) {
-                active.is_sensitive = Set(true);
-            }
-        }
-        active.updated_at = Set(now);
-        active.updated_by = Set(request.updated_by);
-        active.update(txn).await.map_err(database)?;
+        InsertOrLock::Locked(existing) => existing,
+    };
+    aster_forge_db::pause_point!("system_config_upsert.after_lock");
+    let custom = definition.is_none() && existing.source == ConfigSource::Custom;
+    if !custom && request.sensitivity.is_some() {
+        return Err(SystemConfigStoreError::SensitivityOnSystemKey {
+            key: request.key.to_owned(),
+        });
     }
-    Ok(find_exact(txn, request.key).await?.into_entry())
+    if existing.is_sensitive && request.sensitivity == Some(ConfigSensitivity::NotSensitive) {
+        return Err(SystemConfigStoreError::SensitivityRemoval {
+            key: request.key.to_owned(),
+        });
+    }
+    let mut active: ActiveModel = existing.into();
+    active.value = Set(request.value.to_owned());
+    if custom {
+        if let Some(visibility) = request.visibility {
+            active.visibility = Set(visibility);
+        }
+        if request.sensitivity == Some(ConfigSensitivity::Sensitive) {
+            active.is_sensitive = Set(true);
+        }
+    }
+    active.updated_at = Set(now);
+    active.updated_by = Set(request.updated_by);
+    Ok(active.update(txn).await.map_err(database)?.into_entry())
 }
 
 async fn ensure_defaults_in(
@@ -593,6 +637,7 @@ async fn ensure_defaults_in(
     config: SystemConfigStoreConfig,
     seeds: Vec<ConfigSeedRecord>,
 ) -> Result<SeedReport> {
+    // Keys compare byte for byte, so only the listed spellings are deleted.
     let deprecated_deleted = if config.deprecated_keys.is_empty() {
         0
     } else {
@@ -603,26 +648,24 @@ async fn ensure_defaults_in(
             .map_err(database)?
             .rows_affected
     };
-    if deprecated_deleted > 0 {
-        tracing::info!(
-            count = deprecated_deleted,
-            keys = ?config.deprecated_keys,
-            "deleted deprecated system config keys"
-        );
-    }
 
     let mut inserted = 0;
+    let now = Utc::now();
     for seed in seeds {
-        let key = seed.key.clone();
-        if insert_do_nothing(txn, seed_row(seed, Utc::now())).await? {
-            inserted += 1;
-            continue;
-        }
-        let Some(definition) = config.registry.get(&key) else {
+        let Some(definition) = config.registry.get(&seed.key) else {
             // Seeds come from the registry, so every seed key is registered.
             continue;
         };
-        let mut active: ActiveModel = find_exact(txn, definition.key).await?.into();
+        let existing =
+            match insert_or_lock(txn, || seed_row(seed.clone(), now), definition.key).await? {
+                InsertOrLock::Inserted => {
+                    inserted += 1;
+                    continue;
+                }
+                InsertOrLock::Locked(existing) => existing,
+            };
+        // Only the registry's metadata changes; the stored value stays.
+        let mut active: ActiveModel = existing.into();
         active.source = Set(ConfigSource::System);
         active.value_type = Set(definition.value_type);
         active.requires_restart = Set(definition.requires_restart);
@@ -631,9 +674,6 @@ async fn ensure_defaults_in(
         active.category = Set(definition.category.to_owned());
         active.description = Set(definition.description.to_owned());
         active.update(txn).await.map_err(database)?;
-    }
-    if inserted > 0 {
-        tracing::info!("initialized {inserted} default configuration items");
     }
     Ok(SeedReport {
         inserted,
