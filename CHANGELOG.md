@@ -37,8 +37,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `ScheduledTaskDbStore::connect(&ready)`; its public surface is the `ScheduledTaskStore` trait
   (the inherent methods and the entity `Model` they returned are gone), with
   `type Error = ScheduledTaskStoreError`: `InvalidEntry { field: ScheduledTaskField, problem:
-  ScheduledTaskFieldProblem }`, `ClaimExpiryOverflow` and `Database(DbError)` (the driver failure as its source,
-  `database_error()` for its retry classification) replace the `DbError::NonRetryable` strings. It keeps the `Db` suffix because `ScheduledTaskStore` is the
+  ScheduledTaskFieldProblem }`, `ClaimExpiryOverflow` and `Database(DbError)` (the driver failure, with its retry classification, as its
+  source; the same shape as `AuditLogStoreError` and `MailOutboxStoreError`) replace the `DbError::NonRetryable` strings. It keeps the `Db` suffix because `ScheduledTaskStore` is the
   backend-neutral trait it implements. Claim, renew, release and completion semantics are
   unchanged. Removed without replacement: `aster_forge_db::scheduled_task` (entity,
   `ScheduledTaskDbStore::new`), the `scheduled-task` features of `aster_forge_db` and

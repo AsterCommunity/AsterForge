@@ -120,25 +120,10 @@ pub enum ScheduledTaskStoreError {
     /// A database operation failed. The driver's text stays in the source, with Forge's
     /// classification ([`DbError::is_retryable`], [`DbError::database_error_kind`]).
     #[error("the scheduled task database operation failed")]
-    Database(#[source] DbError),
-}
-
-impl From<DbError> for ScheduledTaskStoreError {
-    fn from(error: DbError) -> Self {
-        Self::Database(error)
-    }
+    Database(#[from] DbError),
 }
 
 impl ScheduledTaskStoreError {
-    /// The database failure, when this is one: its retry classification and driver kind.
-    #[must_use]
-    pub const fn database_error(&self) -> Option<&DbError> {
-        match self {
-            Self::Database(error) => Some(error),
-            Self::InvalidEntry { .. } | Self::ClaimExpiryOverflow => None,
-        }
-    }
-
     const fn invalid(field: ScheduledTaskField, problem: ScheduledTaskFieldProblem) -> Self {
         Self::InvalidEntry { field, problem }
     }

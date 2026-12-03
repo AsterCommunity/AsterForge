@@ -11,10 +11,10 @@
 //! Features beyond the core:
 //!
 //! - `store` (implies `runtime`): the `aster_forge_scheduled_tasks` table, owned by this crate
-//!   (RFC 0001): [`ScheduledTaskDbStore`], a `ForgeStore` built from a `ForgeReady` and the
+//!   (RFC 0001): `ScheduledTaskDbStore`, a `ForgeStore` built from a `ForgeReady` and the
 //!   database implementation of [`ScheduledTaskStore`]. Runtime-only consumers enable this alone.
-//! - `migrations` (implies `store`): the domain's Forge migration set [`migrations()`] and the
-//!   legacy-table import ([`legacy`]), for the component that runs the migrations.
+//! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and the
+//!   legacy-table import (`legacy`), for the component that runs the migrations.
 //!
 //! Neither feature selects a database TLS backend: the product selects it once on
 //! `aster_forge_db`.

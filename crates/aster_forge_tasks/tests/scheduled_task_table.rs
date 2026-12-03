@@ -10,8 +10,6 @@
 //!   its ownership fences at their boundaries, and the catalog at its field limits.
 //! - **Adoption**: the legacy `scheduled_tasks` table imported by `legacy::import()`.
 
-#![cfg(feature = "migrations")]
-
 mod common;
 
 use std::time::Duration;

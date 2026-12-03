@@ -70,7 +70,6 @@ UNCOVERED = {
     ("aster_forge_db", "credentialed_databases"): "TODO(RFC-0002 phase 2, #171): database container set",
     ("aster_forge_db", "forge_store_backends"): "TODO(RFC-0002 phase 2, #171): database container set",
     ("aster_forge_db", "runtime_lease_backends"): "TODO(RFC-0002 phase 2, #171): database container set",
-    ("aster_forge_db", "scheduled_task_backends"): "TODO(RFC-0002 phase 2, #171): database container set",
     ("aster_forge_db", "transaction_backends"): "TODO(RFC-0002 phase 2, #171): database container set",
 }
 

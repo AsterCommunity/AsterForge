@@ -813,7 +813,7 @@ fn database_errors_are_sources_not_display_text() {
         error.to_string(),
         "the scheduled task database operation failed"
     );
-    assert!(error.database_error().is_some());
+    assert!(matches!(error, ScheduledTaskStoreError::Database(_)));
     assert!(
         error
             .source()
@@ -821,7 +821,7 @@ fn database_errors_are_sources_not_display_text() {
     );
     assert!(
         ScheduledTaskStoreError::ClaimExpiryOverflow
-            .database_error()
+            .source()
             .is_none()
     );
 }

@@ -55,7 +55,7 @@ checks = ["clippy"]
 [[package.metadata.aster-forge.test]]
 name = "tls-none"
 no-default-features = true
-features = ["runtime-component", "runtime-lease", "scheduled-task", "system-config"]
+features = ["runtime-component", "runtime-lease", "system-config"]
 checks = ["clippy"]
 
 [package.metadata.docs.rs]

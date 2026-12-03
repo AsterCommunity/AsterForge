@@ -135,10 +135,13 @@ fn legacy_builders_render_exactly_the_shipped_sql() {
 
 /// The table as the entity describes it, plus the indexes the entry creates.
 fn scheduled_tasks_table() -> EntityTable {
-    use names::{NAME, NAMESPACE, NAMESPACE_NAME_UNIQUE_INDEX, NEXT_RUN_AT, NEXT_RUN_INDEX};
+    use names::{ID, NAME, NAMESPACE, NAMESPACE_NAME_UNIQUE_INDEX, NEXT_RUN_AT, NEXT_RUN_INDEX};
     EntityTable::of::<entity::Entity>()
         .unique_index(NAMESPACE_NAME_UNIQUE_INDEX, &[NAMESPACE, NAME])
         .index(NEXT_RUN_INDEX, &[NEXT_RUN_AT])
+        .binary_key(ID)
+        .binary_key(NAMESPACE)
+        .binary_key(NAME)
 }
 
 /// A product without migrations of its own.
