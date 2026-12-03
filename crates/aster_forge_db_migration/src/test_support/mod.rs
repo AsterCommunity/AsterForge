@@ -1,8 +1,9 @@
 //! Test support for the crates that own Forge tables (feature `test-support`, dev-dependencies
 //! only): the checks every domain runs on its own migration entries.
 //!
-//! - [`assert_forge_identifiers`]: every identifier an entry creates carries the Forge prefix and
-//!   fits `PostgreSQL`'s 63-byte limit.
+//! - [`assert_forge_identifiers`]: every identifier an entry ([`ForgeEntry`]) creates carries the
+//!   Forge prefix and fits `PostgreSQL`'s 63-byte limit.
+//! - [`assert_expand_only`]: an `AddForgeColumns` entry renders only expand steps.
 //! - [`assert_schema_equals_entities`]: a database migrated by the domain's entries has exactly
 //!   the schema its entities describe, plus the declared indexes and byte-wise keys (the entities
 //!   cannot express them), and no undeclared Forge table. Run it on `SQLite`, `PostgreSQL` and
@@ -31,6 +32,7 @@
 )]
 
 mod capture;
+mod expand;
 mod expected;
 mod identifiers;
 mod sqlite_sql;
@@ -43,8 +45,9 @@ use sea_orm_migration::sea_orm::{
 };
 
 pub use capture::{SchemaCapture, capture_schema};
+pub use expand::assert_expand_only;
 pub use expected::EntityTable;
-pub use identifiers::assert_forge_identifiers;
+pub use identifiers::{ForgeEntry, assert_forge_identifiers};
 
 /// Asserts that every table of `tables`, as the migrations created it on `migrated`, has exactly
 /// the shape its entity and declarations describe, and that `migrated` holds no other Forge table

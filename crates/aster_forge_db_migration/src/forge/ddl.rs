@@ -1,6 +1,7 @@
-//! Column and index helpers for the DDL of Forge entries ([`crate::CreateForgeTable`]), in this
-//! crate and in the domain crates that own their tables. Frozen like the entries: a change here
-//! would change what released entries create, so a new shape is a new helper.
+//! Column and index helpers for the DDL of Forge entries ([`crate::CreateForgeTable`],
+//! [`crate::AddForgeColumns`]), in this crate and in the domain crates that own their tables.
+//! Frozen like the entries: a change here would change what released entries create, so a new
+//! shape is a new helper.
 
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
@@ -34,6 +35,26 @@ pub fn binary_key(backend: DatabaseBackend, column: &'static str, length: u32) -
         definition.string_len(length);
     }
     definition
+}
+
+/// The column type of [`timestamp`], for an [`crate::AddedColumn`]: `datetime(6)` on `MySQL`,
+/// `timestamp with time zone` elsewhere.
+#[must_use]
+pub fn timestamp_type(backend: DatabaseBackend) -> ColumnType {
+    match backend {
+        DatabaseBackend::MySql => ColumnType::custom("datetime(6)"),
+        _ => ColumnType::TimestampWithTimeZone,
+    }
+}
+
+/// The column type of [`binary_key`], for an [`crate::AddedColumn`]: `varchar(length)` with the
+/// byte-wise `utf8mb4_0900_bin` collation on `MySQL`, a plain `varchar(length)` elsewhere.
+#[must_use]
+pub fn binary_key_type(backend: DatabaseBackend, length: u32) -> ColumnType {
+    match backend {
+        DatabaseBackend::MySql => ColumnType::custom(mysql_binary_key(length)),
+        _ => ColumnType::String(StringLen::N(length)),
+    }
 }
 
 /// `MySQL`'s type for a [`binary_key`] of `length`; `test_support` declares the same type on the

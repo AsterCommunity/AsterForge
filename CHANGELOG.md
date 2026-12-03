@@ -27,6 +27,21 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Expand-only add-column entries** — `aster_forge_db_migration::AddForgeColumns` is the
+  entry for a new column on an existing Forge table, next to `CreateForgeTable`, with its DDL
+  frozen in the entry's module. Only expand steps can be written: `AddedColumn::nullable(name,
+  type)` and `AddedColumn::with_default(name, type, constant)` (`NOT NULL DEFAULT`, which an old
+  writer's insert falls back to), and the non-unique `AddedIndex::new(name, columns)`; there is no
+  unique, primary-key, auto-increment, drop, rename or retype form. Each column is added only
+  when `has_column` is false and each index only when `has_index` is false, so a rerun after an
+  interrupted first run completes the entry. `ddl::timestamp_type` and `ddl::binary_key_type`
+  give the backend's type for an added column. `test_support::assert_expand_only` checks the
+  rendered DDL on every backend (a `ColumnType::custom` that smuggles a constraint, a `NULL`
+  default), and `assert_forge_identifiers` now takes either entry (`test_support::ForgeEntry`).
+  Tested on SQLite, PostgreSQL and MySQL: fresh and upgrade runs equal the entity, a rerun is a
+  no-op, an interrupted entry completes, `down` restores the previous shape, and a writer that only
+  knows the pre-add columns still inserts and reads. (#207)
+
 - **The schema-equals-entity check compares each server's own description of the table
   (breaking for domain tests)** — `aster_forge_db_migration::test_support::
   assert_schema_equals_entities` no longer reads each catalog by hand. It creates the entity's

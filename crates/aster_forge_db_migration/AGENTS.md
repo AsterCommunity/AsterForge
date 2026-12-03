@@ -84,7 +84,11 @@ as authoritative for migration coordination and schema helpers.
   PostgreSQL derives) fits PostgreSQL's 63-byte limit; a unit test checks it. Choose short names
   deliberately; never rely on truncation.
 - Entries are **expand-only** and written to be safe for rolling deploys: new tables, nullable
-  columns or columns with a default, and indexes. Support policy: rolling deploys are guaranteed
+  columns or columns with a default, and indexes. After a release, a new column on a Forge table is
+  an `AddForgeColumns` entry appended to the set (never an edit of a shipped entry, never a
+  hand-written `MigrationTrait`): `AddedColumn::nullable` / `AddedColumn::with_default(constant)`
+  and non-unique `AddedIndex` are the only shapes it can express, and the domain's tests run
+  `test_support::assert_expand_only` and `assert_forge_identifiers` on it. Support policy: rolling deploys are guaranteed
   only from Forge 1.0 on, and for a product only from its first stable release; before that a Forge
   or product release may require upgrading all instances together, and must say so in its release
   notes (the `aster_forge_` adoption release is one). Drops, renames, type narrowing and `NOT NULL` without a default

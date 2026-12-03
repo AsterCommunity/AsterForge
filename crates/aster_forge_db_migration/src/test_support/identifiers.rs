@@ -3,7 +3,26 @@
 
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
-use crate::CreateForgeTable;
+use crate::{AddForgeColumns, CreateForgeTable};
+
+const BACKENDS: [DatabaseBackend; 3] = [
+    DatabaseBackend::Postgres,
+    DatabaseBackend::MySql,
+    DatabaseBackend::Sqlite,
+];
+
+/// A Forge migration entry: [`CreateForgeTable`] or [`AddForgeColumns`]. Sealed.
+pub trait ForgeEntry: sealed::Identifiers {}
+
+impl ForgeEntry for CreateForgeTable {}
+impl ForgeEntry for AddForgeColumns {}
+
+mod sealed {
+    /// Every identifier an entry creates or makes `PostgreSQL` derive; panics on a missing prefix.
+    pub trait Identifiers {
+        fn identifiers(&self) -> Vec<String>;
+    }
+}
 
 /// `PostgreSQL`'s identifier limit in bytes (`MySQL`'s is 64).
 const IDENTIFIER_LIMIT: usize = 63;
@@ -14,13 +33,14 @@ const IDENTIFIER_LIMIT: usize = 63;
 /// `PostgreSQL` derives itself: `<table>_pkey`, `<table>_<column>_seq` for each auto-increment
 /// column and `<table>_<column>_key` for each column-level unique constraint, plus the history
 /// table's. The table starts with `aster_forge_` and every index with `idx_aster_forge_`. Names are
-/// chosen to fit; nothing may rely on truncation.
+/// chosen to fit; nothing may rely on truncation. For an [`AddForgeColumns`] entry: its table, the
+/// columns and the indexes it adds.
 ///
 /// # Panics
 ///
 /// When an identifier is too long or lacks the Forge prefix.
-pub fn assert_forge_identifiers(entry: &CreateForgeTable) {
-    for name in forge_identifiers(entry) {
+pub fn assert_forge_identifiers(entry: &impl ForgeEntry) {
+    for name in entry.identifiers() {
         assert!(
             name.len() <= IDENTIFIER_LIMIT,
             "{name} is {} bytes",
@@ -29,24 +49,56 @@ pub fn assert_forge_identifiers(entry: &CreateForgeTable) {
     }
 }
 
-/// Every identifier `entry` creates or makes `PostgreSQL` derive; panics on a missing prefix.
-fn forge_identifiers(entry: &CreateForgeTable) -> Vec<String> {
-    let table = entry.table();
+fn forge_table(table: &'static str) -> &'static str {
     assert!(
         table.starts_with("aster_forge_"),
         "{table} has the Forge prefix"
     );
+    table
+}
+
+fn forge_index(name: &str) -> String {
+    assert!(
+        name.starts_with("idx_aster_forge_"),
+        "{name} has the Forge prefix"
+    );
+    name.to_owned()
+}
+
+impl sealed::Identifiers for AddForgeColumns {
+    fn identifiers(&self) -> Vec<String> {
+        let mut names = vec![forge_table(self.table()).to_owned()];
+        for backend in BACKENDS {
+            names.extend(
+                self.columns(backend)
+                    .iter()
+                    .map(|column| column.name().to_owned()),
+            );
+        }
+        for index in self.indexes() {
+            names.push(forge_index(index.name()));
+            names.extend(index.columns().iter().map(|column| (*column).to_owned()));
+        }
+        names
+    }
+}
+
+impl sealed::Identifiers for CreateForgeTable {
+    fn identifiers(&self) -> Vec<String> {
+        forge_identifiers(self)
+    }
+}
+
+/// Every identifier `entry` creates or makes `PostgreSQL` derive; panics on a missing prefix.
+fn forge_identifiers(entry: &CreateForgeTable) -> Vec<String> {
+    let table = forge_table(entry.table());
     let mut names = vec![
         table.to_owned(),
         crate::FORGE_MIGRATION_TABLE.to_owned(),
         format!("{}_pkey", crate::FORGE_MIGRATION_TABLE),
         format!("{table}_pkey"),
     ];
-    for backend in [
-        DatabaseBackend::Postgres,
-        DatabaseBackend::MySql,
-        DatabaseBackend::Sqlite,
-    ] {
+    for backend in BACKENDS {
         let create = entry.create_statement(backend);
         // Indexes and foreign keys declared inside the create statement are named too.
         for index in create.get_indexes() {
@@ -70,11 +122,7 @@ fn forge_identifiers(entry: &CreateForgeTable) -> Vec<String> {
         }
     }
     for (name, index) in entry.index_statements() {
-        assert!(
-            name.starts_with("idx_aster_forge_"),
-            "{name} has the Forge prefix"
-        );
-        names.push(name.to_owned());
+        names.push(forge_index(name));
         let spec = index.get_index_spec();
         names.extend(spec.get_name().map(str::to_owned));
         names.extend(spec.get_column_names());
