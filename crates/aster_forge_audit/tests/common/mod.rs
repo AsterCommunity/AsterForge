@@ -99,22 +99,20 @@ impl TestDatabase {
         }
     }
 
-    /// A second, independent connection to the same database, for a concurrent writer.
+    /// A second, independent connection to the same database: a pool of exactly one
+    /// connection, so session state (`SET`, `PRAGMA`, `LOCK TABLES`, an open `BEGIN`) applies to
+    /// every later statement on it.
     pub async fn second_connection(&self) -> DatabaseConnection {
-        match &self.owner {
-            Owner::Sqlite(directory) => {
-                let mut options =
-                    ConnectOptions::new(sqlite_database_url(directory.join("audit.db")));
-                options.max_connections(1);
-                Database::connect(options).await.expect("second sqlite")
-            }
+        let url = match &self.owner {
+            Owner::Sqlite(directory) => sqlite_database_url(directory.join("audit.db")),
             #[cfg(feature = "database-container-tests")]
-            Owner::Postgres(_, database) => database.connect().await,
+            Owner::Postgres(_, database) => database.url().to_owned(),
             #[cfg(feature = "database-container-tests")]
-            Owner::MySql(container, name) => Database::connect(container.database_url(name))
-                .await
-                .expect("second mysql"),
-        }
+            Owner::MySql(container, name) => container.database_url(name),
+        };
+        let mut options = ConnectOptions::new(url);
+        options.max_connections(1).min_connections(1);
+        Database::connect(options).await.expect("second connection")
     }
 
     pub fn backend(&self) -> DatabaseBackend {
