@@ -5,6 +5,8 @@ name: Rust Crate Tests
 # per package x OS x toolchain. The job runs its sets in order, one step each, in one target/.
 # Every set step runs even when an earlier set failed, and any failed set fails the job. A job has
 # at most MAX_SETS_PER_JOB (crate-test-plan.py) sets: keep the steps below in step with it.
+# Jobs on a BATCHED_OS (macOS, whose hosted runners allow 5 concurrent jobs per account) are merged
+# into one job per toolchain that runs all of its (package, set) pairs in the "Batched sets" step.
 on:
   workflow_call:
     inputs:
@@ -48,10 +50,16 @@ jobs:
           toolchain: ${{ matrix.msrv }}
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: crate-${{ matrix.package }}-${{ matrix.toolchain }}
+          shared-key: crate-${{ matrix.package || matrix.name }}-${{ matrix.toolchain }}
       - name: Sync manually versioned local dependencies
         id: setup
         uses: ./.github/actions/sync-forge-dependencies
+      - name: Batched sets
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.batch[0] }}
+        shell: bash
+        env:
+          BATCH: ${{ toJson(matrix.batch) }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run-batch "$BATCH"'
       - name: ${{ matrix.sets[0] || 'unused' }}
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[0] }}
         shell: bash

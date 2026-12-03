@@ -20,6 +20,7 @@ docs/src/content/docs/rfcs/0002-crate-test-plans.md and .github/CI.md. The guard
 
     crate-test-plan.py --check                        validate every plan
     crate-test-plan.py --list [--packages P...]       print the CI matrix as JSON
+    crate-test-plan.py --run-batch JSON [--dry-run]   run a batched job's (package, set) pairs
     crate-test-plan.py --run P [SET...] [--dry-run]   run sets (default: all for this OS)
     crate-test-plan.py --compatible-features          print "<crate>\t<cargo feature args>" for
                                                       each crate's all-compatible-features build
@@ -63,6 +64,10 @@ SET_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 NOT_LIB = {"bin", "test", "example", "bench", "custom-build"}
 # rust-crate-tests.yml has this many set steps; a job runs at most this many sets.
 MAX_SETS_PER_JOB = 16
+# Runner pools with a small account-wide concurrency limit (GitHub-hosted macOS: 5 jobs). All of a
+# run's jobs on such an OS collapse into one batched job per toolchain, so one CI run takes one slot
+# instead of one per crate; the batched job runs every (package, set) pair in one target/.
+BATCHED_OS = ("macos",)
 
 # Feature-gated targets that no set runs yet. Each entry names the phase or issue adding its set;
 # an entry whose target is covered (or gone) fails the guard, so this list only shrinks.
@@ -280,6 +285,68 @@ def matrix(packages: list[dict], root: Path) -> list[dict]:
     return list(jobs.values())
 
 
+def batched(jobs: list[dict]) -> list[dict]:
+    """Collapse the jobs on a BATCHED_OS into one job per (OS, toolchain).
+
+    A batched job has no `package` or `sets`; its `batch` lists the (package, set) pairs in the
+    order the per-package jobs ran them. Every other job gets an empty `batch`.
+    """
+    result: list[dict] = []
+    groups: dict[tuple, list[dict]] = {}
+    for job in jobs:
+        if job["os"] in BATCHED_OS:
+            groups.setdefault((job["os"], job["toolchain"]), []).append(job)
+        else:
+            result.append({**job, "batch": []})
+    for (os_name, tc), members in groups.items():
+        msrv = sorted({job["msrv"] for job in members} - {""})
+        if len(msrv) > 1:
+            raise SystemExit(
+                f"error: the batched {os_name} jobs need MSRV toolchains {', '.join(msrv)}; "
+                "rust-crate-tests.yml installs one extra toolchain per job"
+            )
+        label = "/".join(members[0]["name"].split("/")[2:]) or "stable"
+        result.append({
+            "name": f"batch/{os_name}" + ("" if label == "stable" else f"/{label}"),
+            "package": "", "os": os_name, "runner": RUNNERS[os_name], "toolchain": tc,
+            "msrv": msrv[0] if msrv else "",
+            "components": "clippy" if any(job["components"] for job in members) else "",
+            "services": [], "sets": [],
+            "batch": [{"package": job["package"], "set": name} for job in members for name in job["sets"]],
+        })
+    return result
+
+
+def run_batch(pairs: list[dict], by_name: dict, root: Path, dry_run: bool) -> int:
+    """Run every (package, set) pair, continuing after a failure; fail if any pair failed."""
+    in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
+    unknown = sorted({pair["package"] for pair in pairs} - set(by_name))
+    if unknown:
+        print(f"error: not workspace members: {', '.join(unknown)}", file=sys.stderr)
+        return 1
+    failed = []
+    for pair in pairs:
+        label = f"{pair['package']}/{pair['set']}"
+        print(f"::group::{label}" if in_actions else f"== {label}", flush=True)
+        code = run(by_name[pair["package"]], [pair["set"]], root, dry_run)
+        if in_actions:
+            print("::endgroup::", flush=True)
+        if code:
+            failed.append(label)
+            if in_actions:
+                print(f"::error title=Crate test set failed::{label}", flush=True)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as out:
+            out.write("| Set | Result |\n| --- | --- |\n")
+            for pair in pairs:
+                label = f"{pair['package']}/{pair['set']}"
+                out.write(f"| `{label}` | {'failed' if label in failed else 'passed'} |\n")
+    if failed:
+        print(f"error: {len(failed)} of {len(pairs)} batched set(s) failed: {', '.join(failed)}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cargo(tc: str, command: str, package: dict, args: list[str], **step) -> dict:
     return {"argv": ["cargo", f"+{tc}", command, "--locked", "-p", package["name"], *args], **step}
 
@@ -439,10 +506,11 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--check", action="store_true", help="validate every plan")
     mode.add_argument("--list", action="store_true", help="print the CI matrix as JSON")
     mode.add_argument("--run", nargs="+", metavar=("PACKAGE", "SET"), help="run sets of one package")
+    mode.add_argument("--run-batch", metavar="JSON", help="run a batched job's (package, set) pairs")
     mode.add_argument("--compatible-features", action="store_true",
                       help="print each crate's all-compatible-features cargo arguments (for workspace sweeps)")
     parser.add_argument("--packages", nargs="*", help="--list only these packages")
-    parser.add_argument("--dry-run", action="store_true", help="--run: print the commands only")
+    parser.add_argument("--dry-run", action="store_true", help="--run, --run-batch: print the commands only")
     parser.add_argument("--manifest-path")
     args = parser.parse_args(argv)
     packages, root = workspace(args.manifest_path)
@@ -455,6 +523,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.run[0] not in by_name:
             parser.error(f"not a workspace member: {args.run[0]}")
         return run(by_name[args.run[0]], args.run[1:], root, args.dry_run)
+    if args.run_batch is not None:
+        return run_batch(json.loads(args.run_batch), by_name, root, args.dry_run)
     errors = guard(packages, root)
     for error in errors:
         print(f"error: {error}", file=sys.stderr)
@@ -467,7 +537,7 @@ def main(argv: list[str] | None = None) -> int:
     if unknown := sorted(set(args.packages or []) - set(by_name)):
         parser.error(f"not workspace members: {', '.join(unknown)}")
     selected = [by_name[n] for n in args.packages] if args.packages is not None else packages
-    print(json.dumps(matrix(selected, root), separators=(",", ":")))
+    print(json.dumps(batched(matrix(selected, root)), separators=(",", ":")))
     return 0
 
 
