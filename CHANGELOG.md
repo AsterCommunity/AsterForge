@@ -64,7 +64,19 @@ cutover: stop old instances before the new one migrates. (#139)
   `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1` regenerates the snapshots (never a released schema).
   `aster_forge_db_migration`, `aster_forge_audit`, `aster_forge_mail` and `aster_forge_tasks`
   commit theirs. (#169)
-
+- **`AccountId` and the auth lock-order witness** — `aster_forge_auth::AccountId(i64)`
+  is the product's account id. With feature `store` (no database TLS backend),
+  `AuthTxn<'t, Stage>` witnesses the global lock order of auth writes: (open →)
+  account → flow → mfa → cooldown → token → identity. Only
+  `with_auth_transaction(&db, async |auth| …)` makes one, at `stage::Open`, for
+  the transaction it begins through `aster_forge_db::transaction::with_transaction`
+  (`Ok` commits, `Err` rolls back and is returned unchanged). The witness borrows
+  that transaction for the callback, only moves forward by value
+  (`account_locked`, `advance`), is neither `Clone` nor `Copy`, and lends the
+  transaction as `&impl ConnectionTrait` (no savepoint, commit or rollback).
+  Forge's stores take their own stage, so they cannot lock out of order; the
+  product's own SQL through `transaction()` keeps the order itself. Two calls
+  are two transactions. Compile-fail doctests cover every way around it. (#142)
 - **Expand-only add-column entries** — `aster_forge_db_migration::AddForgeColumns` is the
   entry for a new column on an existing Forge table, next to `CreateForgeTable`, with its DDL
   frozen in the entry's module. Only expand steps can be written: `AddedColumn::nullable(name,
