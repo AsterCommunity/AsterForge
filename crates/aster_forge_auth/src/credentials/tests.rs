@@ -48,7 +48,10 @@ struct Fixture {
 }
 
 async fn fixture(threshold: u32, concurrency: usize) -> Fixture {
-    let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(3_600));
+    let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(
+        3_600,
+        aster_forge_cache::CacheMetrics::disabled(),
+    ));
     let backoff = LoginBackoff::with_clock(
         cache,
         "test:login",
@@ -455,7 +458,10 @@ async fn infrastructure_failures_record_nothing() {
 
 #[tokio::test]
 async fn outdated_hashes_ask_for_a_rehash_after_acceptance() {
-    let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(60));
+    let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+    ));
     let verifier = CredentialVerifier::new(
         PasswordHashRuntime::with_policy(1, policy(16)).unwrap(),
         LoginBackoff::with_clock(
@@ -558,6 +564,15 @@ impl CacheBackend for SignallingCache {
     async fn increment(&self, key: &str, delta: u64, ttl_secs: Option<u64>) -> Option<u64> {
         self.inner.increment(key, delta, ttl_secs).await
     }
+    async fn gcra_acquire(
+        &self,
+        key: &str,
+        limit: aster_forge_cache::GcraLimit,
+        clock: &dyn aster_forge_cache::GcraClock,
+        fallback: aster_forge_cache::GcraFallback,
+    ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
+        self.inner.gcra_acquire(key, limit, clock, fallback).await
+    }
     async fn delete(&self, key: &str) {
         self.inner.delete(key).await;
     }
@@ -576,7 +591,7 @@ async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_ba
     for (identifier, password) in [("alice", "right horse"), ("nobody", "whatever")] {
         let (reads, mut read) = tokio::sync::mpsc::unbounded_channel();
         let cache: Arc<dyn CacheBackend> = Arc::new(SignallingCache {
-            inner: MemoryCache::new(3_600),
+            inner: MemoryCache::new(3_600, aster_forge_cache::CacheMetrics::disabled()),
             reads,
         });
         let backoff = LoginBackoff::with_clock(
@@ -865,7 +880,10 @@ impl Clock for SteppingClock {
 #[tokio::test]
 async fn a_success_exactly_at_the_backoff_deadline_clears_the_bucket() {
     let clock = SteppingClock(Arc::new(std::sync::atomic::AtomicI64::new(NOW)));
-    let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(3_600));
+    let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(
+        3_600,
+        aster_forge_cache::CacheMetrics::disabled(),
+    ));
     let verifier = CredentialVerifier::new(
         PasswordHashRuntime::with_policy(2, policy(8)).unwrap(),
         LoginBackoff::with_clock(
@@ -947,7 +965,7 @@ async fn a_success_exactly_at_the_backoff_deadline_clears_the_bucket() {
 async fn an_unparsable_identifier_touches_no_bucket() {
     let (reads, mut read) = tokio::sync::mpsc::unbounded_channel();
     let cache: Arc<dyn CacheBackend> = Arc::new(SignallingCache {
-        inner: MemoryCache::new(3_600),
+        inner: MemoryCache::new(3_600, aster_forge_cache::CacheMetrics::disabled()),
         reads,
     });
     let mut fixture = fixture(1, 1).await;

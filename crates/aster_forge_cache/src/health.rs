@@ -193,6 +193,16 @@ mod tests {
             None
         }
 
+        async fn gcra_acquire(
+            &self,
+            _key: &str,
+            _limit: crate::GcraLimit,
+            _clock: &dyn crate::GcraClock,
+            _fallback: crate::GcraFallback,
+        ) -> Result<crate::GcraOutcome, crate::GcraError> {
+            Err(crate::GcraError::Unsupported)
+        }
+
         async fn delete(&self, _key: &str) {}
 
         async fn invalidate_prefix(&self, _prefix: &str) {}

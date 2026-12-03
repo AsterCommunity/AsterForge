@@ -9,7 +9,10 @@ use aster_forge_cache::{CacheBackend, MemoryCache};
 use login_backoff_support::ManualClock;
 
 fn memory_cache() -> Arc<dyn CacheBackend> {
-    Arc::new(MemoryCache::new(60))
+    Arc::new(MemoryCache::new(
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+    ))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -73,6 +76,16 @@ impl CacheBackend for NoopCache {
 
     async fn increment(&self, _key: &str, _delta: u64, _ttl_secs: Option<u64>) -> Option<u64> {
         None
+    }
+
+    async fn gcra_acquire(
+        &self,
+        _key: &str,
+        _limit: aster_forge_cache::GcraLimit,
+        _clock: &dyn aster_forge_cache::GcraClock,
+        _fallback: aster_forge_cache::GcraFallback,
+    ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
+        Err(aster_forge_cache::GcraError::Unsupported)
     }
 
     async fn delete(&self, _key: &str) {}

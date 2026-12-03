@@ -16,6 +16,14 @@ pub async fn prepare_state(config: crate::config::AppConfig) -> Result<crate::ru
     let cache = aster_forge_cache::create_cache_with_policy(
         &config.cache,
         aster_forge_cache::CacheBackendFailurePolicy::ReturnError,
+        // Until `aster_forge_metrics` implements `CacheMetricsRecorder` (its `cache` feature),
+        // the template reports no cache metrics; a product passes its recorder here.
+        aster_forge_cache::CacheMetrics::disabled(),
+        // Rate limits (GCRA) in this cache guard credentials, so a Redis backend must not evict
+        // them: startup fails on an evicting Redis. A service whose Redis is only a
+        // general-purpose cache with eviction, and which accepts weaker limits, chooses
+        // `AcceptEvictionRisk` here.
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
     .await?;
     let config_sync =

@@ -5,22 +5,32 @@
 //! cache operations keep the same semantics as the Redis backend.
 
 use super::{
-    CacheBackend, MAX_COUNTER_VALUE, Result, parse_counter,
+    CacheBackend, CacheMetrics, DEFAULT_GCRA_BUCKET_CAPACITY, GcraClock, GcraError, GcraFallback,
+    GcraLimit, GcraOutcome, GcraSource, MAX_COUNTER_VALUE, Result,
+    gcra::GcraStore,
+    parse_counter,
     reservation::{ReservationGuard, ReservationSet},
 };
 use async_trait::async_trait;
 use moka::future::Cache;
 use moka::ops::compute::Op;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const MEMORY_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 /// In-process cache backend backed by `moka`.
+///
+/// GCRA buckets live in their own map beside the byte cache (moka may evict or decline entries,
+/// which for a bucket would hand out a fresh budget), so no byte-API call can reach them.
 pub struct MemoryCache {
     cache: Cache<String, MemoryCacheValue>,
     default_ttl: u64,
     reservations: ReservationSet,
+    gcra: GcraStore,
+    gcra_role: GcraSource,
+    metrics: CacheMetrics,
 }
 
 #[derive(Clone)]
@@ -75,9 +85,35 @@ impl moka::Expiry<String, MemoryCacheValue> for MemoryCacheExpiry {
 }
 
 impl MemoryCache {
-    /// Creates a memory cache with the provided default TTL in seconds.
+    /// Creates a memory cache with the provided default TTL in seconds, reporting to `metrics`
+    /// ([`CacheMetrics::disabled`] to report nothing). Its GCRA bucket map holds
+    /// [`DEFAULT_GCRA_BUCKET_CAPACITY`] live buckets; see
+    /// [`with_gcra_capacity`](Self::with_gcra_capacity).
     #[must_use]
-    pub fn new(default_ttl: u64) -> Self {
+    pub fn new(default_ttl: u64, metrics: CacheMetrics) -> Self {
+        Self::with_source(default_ttl, metrics, GcraSource::Backend)
+    }
+
+    /// Sets how many live GCRA buckets the map keeps. Buckets are never evicted while live, so
+    /// once the map is full a new bucket is refused
+    /// ([`GcraRefusal::CapacityExhausted`](crate::GcraRefusal::CapacityExhausted)), logged and
+    /// counted until an existing one expires.
+    ///
+    /// Configure this at construction, before the cache is used or cloned: it replaces the
+    /// bucket map, so buckets recorded so far are dropped and clones keep the old map.
+    #[must_use]
+    pub fn with_gcra_capacity(mut self, capacity: NonZeroUsize) -> Self {
+        self.gcra = GcraStore::new(capacity, self.gcra_role, self.metrics.clone());
+        self
+    }
+
+    /// The memory cache inside the Redis backend: its GCRA map holds the fallback buckets.
+    #[cfg(any(feature = "redis", feature = "redis-native-tls"))]
+    pub(crate) fn local_fallback(default_ttl: u64, metrics: CacheMetrics) -> Self {
+        Self::with_source(default_ttl, metrics, GcraSource::LocalFallback)
+    }
+
+    fn with_source(default_ttl: u64, metrics: CacheMetrics, source: GcraSource) -> Self {
         let cache = Cache::builder()
             .max_capacity(MEMORY_CACHE_MAX_BYTES)
             .weigher(|key: &String, value: &MemoryCacheValue| {
@@ -89,7 +125,20 @@ impl MemoryCache {
             cache,
             default_ttl,
             reservations: ReservationSet::new(default_ttl),
+            gcra: GcraStore::new(DEFAULT_GCRA_BUCKET_CAPACITY, source, metrics.clone()),
+            gcra_role: source,
+            metrics,
         }
+    }
+
+    /// One acquisition from the bucket map, without the trait's outcome wrapping.
+    pub(crate) fn gcra_decide(
+        &self,
+        key: &str,
+        limit: GcraLimit,
+        clock: &dyn GcraClock,
+    ) -> std::result::Result<crate::GcraDecision, GcraError> {
+        self.gcra.acquire(key, limit, clock)
     }
 
     fn cache_value(&self, value: Vec<u8>, ttl_secs: Option<u64>) -> MemoryCacheValue {
@@ -242,6 +291,18 @@ impl CacheBackend for MemoryCache {
         new_value
     }
 
+    async fn gcra_acquire(
+        &self,
+        key: &str,
+        limit: GcraLimit,
+        clock: &dyn GcraClock,
+        _fallback: GcraFallback,
+    ) -> std::result::Result<GcraOutcome, GcraError> {
+        // No shared store, so the fallback never applies.
+        self.gcra_decide(key, limit, clock)
+            .map(|decision| GcraOutcome::new(decision, GcraSource::Backend))
+    }
+
     async fn delete(&self, key: &str) {
         self.reservations.remove(key);
         self.cache.remove(key).await;
@@ -275,7 +336,7 @@ mod tests {
     /// the increment ran first) instead of overwriting the counter.
     #[tokio::test]
     async fn increment_between_reserve_and_publish_wins_over_the_insert() {
-        let cache = MemoryCache::new(60);
+        let cache = MemoryCache::new(60, crate::CacheMetrics::disabled());
         let guard = cache
             .reserve_absent("key", Some(60))
             .await
@@ -314,7 +375,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_bytes_if_absent_allows_one_concurrent_insert() {
-        let cache = Arc::new(MemoryCache::new(60));
+        let cache = Arc::new(MemoryCache::new(60, crate::CacheMetrics::disabled()));
         let mut tasks = Vec::new();
         for _ in 0..16 {
             let cache = cache.clone();
@@ -337,7 +398,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_bytes_if_absent_keeps_reservation_after_successful_insert() {
-        let cache = MemoryCache::new(60);
+        let cache = MemoryCache::new(60, crate::CacheMetrics::disabled());
 
         assert!(
             cache
@@ -351,7 +412,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_bytes_if_absent_takes_no_reservation_when_value_is_already_visible() {
-        let cache = MemoryCache::new(60);
+        let cache = MemoryCache::new(60, crate::CacheMetrics::disabled());
         cache.set_bytes("nonce", b"plain".to_vec(), Some(60)).await;
 
         assert!(
@@ -368,7 +429,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_bytes_if_absent_respects_existing_set_value() {
-        let cache = MemoryCache::new(60);
+        let cache = MemoryCache::new(60, crate::CacheMetrics::disabled());
 
         cache.set_bytes("nonce", b"first".to_vec(), Some(60)).await;
 
@@ -382,7 +443,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_bytes_respects_entry_ttl() {
-        let cache = MemoryCache::new(60);
+        let cache = MemoryCache::new(60, crate::CacheMetrics::disabled());
 
         cache.set_bytes("short", b"value".to_vec(), Some(0)).await;
 
@@ -413,7 +474,7 @@ mod tests {
 
     #[tokio::test]
     async fn per_entry_ttl_outlives_shorter_default_ttl() {
-        let cache = MemoryCache::new(1);
+        let cache = MemoryCache::new(1, crate::CacheMetrics::disabled());
         cache.set_bytes("default", b"default".to_vec(), None).await;
         cache.set_bytes("long", b"long".to_vec(), Some(2)).await;
 
@@ -431,7 +492,7 @@ mod tests {
 
     #[tokio::test]
     async fn zero_default_ttl_still_stores_explicit_entry_ttl() {
-        let cache = MemoryCache::new(0);
+        let cache = MemoryCache::new(0, crate::CacheMetrics::disabled());
 
         cache
             .set_bytes("explicit", b"value".to_vec(), Some(60))
@@ -445,7 +506,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_bytes_if_absent_can_replace_expired_entry() {
-        let cache = MemoryCache::new(60);
+        let cache = MemoryCache::new(60, crate::CacheMetrics::disabled());
 
         cache.set_bytes("nonce", b"expired".to_vec(), Some(0)).await;
 
@@ -459,7 +520,7 @@ mod tests {
 
     #[tokio::test]
     async fn take_bytes_consumes_existing_entry_once() {
-        let cache = MemoryCache::new(60);
+        let cache = MemoryCache::new(60, crate::CacheMetrics::disabled());
 
         cache
             .set_bytes("challenge", b"value".to_vec(), Some(60))
@@ -472,7 +533,7 @@ mod tests {
 
     #[tokio::test]
     async fn take_bytes_returns_none_for_missing_or_expired_entry() {
-        let cache = MemoryCache::new(60);
+        let cache = MemoryCache::new(60, crate::CacheMetrics::disabled());
 
         assert_eq!(cache.take_bytes("missing").await, None);
         cache.set_bytes("expired", b"value".to_vec(), Some(0)).await;
@@ -483,7 +544,7 @@ mod tests {
 
     #[tokio::test]
     async fn take_bytes_allows_one_concurrent_consumer() {
-        let cache = Arc::new(MemoryCache::new(60));
+        let cache = Arc::new(MemoryCache::new(60, crate::CacheMetrics::disabled()));
         cache
             .set_bytes("challenge", b"value".to_vec(), Some(60))
             .await;
@@ -513,7 +574,7 @@ mod tests {
 
     #[tokio::test]
     async fn delete_many_removes_only_requested_entries() {
-        let cache = MemoryCache::new(60);
+        let cache = MemoryCache::new(60, crate::CacheMetrics::disabled());
         cache.set_bytes("remove:1", b"one".to_vec(), Some(60)).await;
         cache.set_bytes("remove:2", b"two".to_vec(), Some(60)).await;
         cache.set_bytes("keep", b"keep".to_vec(), Some(60)).await;
@@ -531,5 +592,77 @@ mod tests {
         assert_eq!(cache.get_bytes("remove:1").await, None);
         assert_eq!(cache.get_bytes("remove:2").await, None);
         assert_eq!(cache.get_bytes("keep").await, Some(b"keep".to_vec()));
+    }
+
+    fn gcra_limit(period: Duration, burst: u32) -> crate::GcraLimit {
+        crate::GcraLimit::new(period, std::num::NonZeroU32::new(burst).unwrap()).unwrap()
+    }
+
+    const T0: u64 = 1_800_000_000_000_000;
+
+    /// Review regression (round 4 minors 4–6, round 3): the byte API cannot reach a bucket.
+    /// Writing, reading, taking, deleting or invalidating the same name leaves a spent bucket
+    /// spent, and a bucket never appears through `get_bytes`.
+    #[tokio::test]
+    async fn gcra_buckets_are_out_of_reach_of_the_byte_api() {
+        let cache = MemoryCache::new(3_600, crate::CacheMetrics::disabled());
+        let clock = crate::gcra::tests::ManualClock::at(T0);
+        let limit = gcra_limit(Duration::from_mins(1), 1);
+        let acquire = || cache.gcra_acquire("bucket", limit, &clock, crate::GcraFallback::Refuse);
+        assert!(acquire().await.unwrap().is_allowed());
+        assert_eq!(
+            cache.get_bytes("bucket").await,
+            None,
+            "invisible to the byte API"
+        );
+        cache.set_bytes("bucket", b"0".to_vec(), Some(60)).await;
+        assert!(
+            cache
+                .set_bytes_if_absent("other", b"0".to_vec(), Some(60))
+                .await
+        );
+        assert_eq!(cache.take_bytes("bucket").await, Some(b"0".to_vec()));
+        cache.set_bytes("bucket", b"1".to_vec(), Some(60)).await;
+        cache.delete("bucket").await;
+        cache.delete_many(&["bucket".to_string()]).await;
+        cache.invalidate_prefix("").await;
+        assert_eq!(cache.increment("bucket", 1, Some(60)).await, Some(1));
+        let after = acquire().await.unwrap();
+        assert_eq!(
+            after.decision(),
+            crate::GcraDecision::Limited {
+                retry_after: Duration::from_mins(1)
+            },
+            "the bucket stayed spent"
+        );
+        assert_eq!(after.source(), crate::GcraSource::Backend);
+    }
+
+    /// The capacity set at construction applies; the default is documented elsewhere.
+    #[tokio::test]
+    async fn gcra_capacity_is_set_at_construction() {
+        let cache = MemoryCache::new(3_600, crate::CacheMetrics::disabled())
+            .with_gcra_capacity(std::num::NonZeroUsize::new(2).unwrap());
+        let clock = crate::gcra::tests::ManualClock::at(T0);
+        let limit = gcra_limit(Duration::from_mins(1), 1);
+        for key in ["a", "b"] {
+            assert!(
+                cache
+                    .gcra_acquire(key, limit, &clock, crate::GcraFallback::Local)
+                    .await
+                    .unwrap()
+                    .is_allowed()
+            );
+        }
+        assert_eq!(
+            cache
+                .gcra_acquire("c", limit, &clock, crate::GcraFallback::Local)
+                .await
+                .unwrap()
+                .decision(),
+            crate::GcraDecision::Refused {
+                reason: crate::GcraRefusal::CapacityExhausted
+            }
+        );
     }
 }

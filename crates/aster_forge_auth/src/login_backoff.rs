@@ -764,7 +764,10 @@ mod tests {
     #[tokio::test]
     async fn foreign_values_are_ignored() {
         let store = Store {
-            cache: Arc::new(aster_forge_cache::MemoryCache::new(60)),
+            cache: Arc::new(aster_forge_cache::MemoryCache::new(
+                60,
+                aster_forge_cache::CacheMetrics::disabled(),
+            )),
             namespace: Arc::from("ns"),
         };
         let now = 1_800_000_000_u64;
@@ -830,7 +833,10 @@ mod tests {
         let debug = format!("{key:?}");
         assert!(!debug.contains("alice") && !debug.contains("198.51"));
         let store = Store {
-            cache: Arc::new(aster_forge_cache::MemoryCache::new(60)),
+            cache: Arc::new(aster_forge_cache::MemoryCache::new(
+                60,
+                aster_forge_cache::CacheMetrics::disabled(),
+            )),
             namespace: Arc::from("ns"),
         };
         for cache_key in [store.counter_key(&key, 1), store.deadline_key(&key)] {

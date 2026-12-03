@@ -30,9 +30,14 @@ fn unique_key(name: &str) -> String {
 
 async fn redis_cache() -> (RedisTestContainer, RedisCache) {
     let container = RedisTestContainer::start(test_suite()).await;
-    let cache = RedisCache::new(container.url(), 60)
-        .await
-        .expect("Redis cache should connect to the test container");
+    let cache = RedisCache::new(
+        container.url(),
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+    )
+    .await
+    .expect("Redis cache should connect to the test container");
     (container, cache)
 }
 
@@ -40,9 +45,16 @@ async fn redis_cache() -> (RedisTestContainer, RedisCache) {
 async fn raw_reserved_password_connects_and_round_trips_cache_data() {
     let password = "cache#[]{}^+=*@:/?%Special";
     let container = AuthenticatedRedisTestContainer::start(password).await;
-    let cache = RedisCache::from_credentials(container.base_url(), None, Some(password), 60)
-        .await
-        .expect("raw Redis password should be encoded by Forge");
+    let cache = RedisCache::from_credentials(
+        container.base_url(),
+        None,
+        Some(password),
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+    )
+    .await
+    .expect("raw Redis password should be encoded by Forge");
     let key = unique_key("credentialed");
 
     cache
@@ -55,8 +67,15 @@ async fn raw_reserved_password_connects_and_round_trips_cache_data() {
     cache.delete(&key).await;
 
     let wrong_password = "wrong#cache-secret";
-    let result =
-        RedisCache::from_credentials(container.base_url(), None, Some(wrong_password), 60).await;
+    let result = RedisCache::from_credentials(
+        container.base_url(),
+        None,
+        Some(wrong_password),
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+    )
+    .await;
     let Err(error) = result else {
         panic!("wrong Redis password should fail cache initialization");
     };
@@ -201,18 +220,28 @@ async fn redis_cache_satisfies_the_increment_contract() {
             let url = url.clone();
             async move {
                 let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(
-                    RedisCache::new(&url, 3_600)
-                        .await
-                        .expect("Redis cache should connect to the test container"),
+                    RedisCache::new(
+                        &url,
+                        3_600,
+                        aster_forge_cache::CacheMetrics::disabled(),
+                        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+                    )
+                    .await
+                    .expect("Redis cache should connect to the test container"),
                 );
                 cache
             }
         },
         || async move {
             let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(
-                RedisCache::new(&default_ttl_url, 1)
-                    .await
-                    .expect("Redis cache should connect to the test container"),
+                RedisCache::new(
+                    &default_ttl_url,
+                    1,
+                    aster_forge_cache::CacheMetrics::disabled(),
+                    aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+                )
+                .await
+                .expect("Redis cache should connect to the test container"),
             );
             cache
         },
@@ -284,4 +313,641 @@ async fn increment_on_a_wrongtype_key_is_rejected_without_degrading() {
     conn.del::<_, ()>(&list_key)
         .await
         .expect("clean up list key");
+}
+
+// ----- GCRA against the Redis server clock -----
+
+/// The storage layout of a GCRA bucket (a persistence contract): a reserved prefix no UTF-8
+/// key can produce, then the caller's key.
+const GCRA_KEY_PREFIX: &[u8] = b"\xff\xfeaster-forge-gcra\0";
+
+fn gcra_key(key: &str) -> Vec<u8> {
+    [GCRA_KEY_PREFIX, key.as_bytes()].concat()
+}
+
+/// Removes the buckets a test created, also when an assertion fails.
+struct GcraKeys {
+    url: String,
+    keys: Vec<String>,
+}
+
+impl GcraKeys {
+    fn new(url: &str) -> Self {
+        Self {
+            url: url.to_string(),
+            keys: Vec::new(),
+        }
+    }
+
+    fn key(&mut self, name: &str) -> String {
+        let key = unique_key(name);
+        self.keys.push(key.clone());
+        key
+    }
+}
+
+impl Drop for GcraKeys {
+    fn drop(&mut self) {
+        if let Ok(mut conn) =
+            redis::Client::open(self.url.as_str()).and_then(|client| client.get_connection())
+        {
+            for key in &self.keys {
+                let _: redis::RedisResult<()> =
+                    redis::cmd("DEL").arg(gcra_key(key)).query(&mut conn);
+            }
+        }
+    }
+}
+
+fn gcra_limit(period: std::time::Duration, burst: u32) -> aster_forge_cache::GcraLimit {
+    aster_forge_cache::GcraLimit::new(period, std::num::NonZeroU32::new(burst).unwrap()).unwrap()
+}
+
+/// A caller clock far from real time: Redis must ignore it and use its own.
+fn wrong_clock() -> impl aster_forge_cache::GcraClock {
+    struct Epoch;
+    impl aster_forge_cache::GcraClock for Epoch {
+        fn now(&self) -> std::time::SystemTime {
+            std::time::UNIX_EPOCH
+        }
+    }
+    Epoch
+}
+
+/// A URL for a database of its own, so `invalidate_prefix("")` cannot touch other tests' keys.
+fn own_database(url: &str, database: u8) -> String {
+    let base = url.rsplit_once('/').map_or(url, |(base, _)| base);
+    format!("{base}/{database}")
+}
+
+/// Redis decides with its own clock: a burst, then limited for at most one period, with the
+/// caller's clock ignored.
+#[tokio::test]
+async fn gcra_decides_with_the_redis_server_clock() {
+    use aster_forge_cache::{GcraDecision, GcraFallback, GcraSource};
+    let container = RedisTestContainer::start(test_suite()).await;
+    let url = own_database(container.url(), 14);
+    let cache = RedisCache::new(
+        &url,
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+    )
+    .await
+    .expect("Redis cache should connect to the test container");
+    let mut keys = GcraKeys::new(&url);
+    let key = keys.key("gcra-server-clock");
+    let period = std::time::Duration::from_secs(30);
+    let limit = gcra_limit(period, 3);
+    for remaining in [2, 1, 0] {
+        let outcome = cache
+            .gcra_acquire(&key, limit, &wrong_clock(), GcraFallback::Refuse)
+            .await
+            .unwrap();
+        assert_eq!(outcome.decision(), GcraDecision::Allowed { remaining });
+        assert_eq!(outcome.source(), GcraSource::Backend);
+    }
+    let GcraDecision::Limited { retry_after } = cache
+        .gcra_acquire(&key, limit, &wrong_clock(), GcraFallback::Refuse)
+        .await
+        .unwrap()
+        .decision()
+    else {
+        panic!("the fourth attempt must be limited");
+    };
+    assert!(
+        retry_after > std::time::Duration::ZERO && retry_after <= period,
+        "{retry_after:?}"
+    );
+    // The bucket is invisible to the byte API, and byte calls on the same name leave it alone.
+    assert_eq!(cache.get_bytes(&key).await, None);
+    cache.set_bytes(&key, b"0".to_vec(), Some(60)).await;
+    cache.delete(&key).await;
+    cache.invalidate_prefix("").await;
+    assert!(
+        !cache
+            .gcra_acquire(&key, limit, &wrong_clock(), GcraFallback::Refuse)
+            .await
+            .unwrap()
+            .is_allowed()
+    );
+}
+
+/// The key's deadline is exactly `ceil(TAT / 1000) + 1` ms (absolute, independent of when the
+/// write ran), so it never expires before its TAT and at most two milliseconds after; a limited
+/// attempt leaves the deadline alone. The period has a sub-millisecond remainder to exercise
+/// rounding.
+#[tokio::test]
+async fn gcra_keys_expire_at_the_tat_never_before() {
+    use aster_forge_cache::GcraFallback;
+    let (container, cache) = redis_cache().await;
+    let client = redis::Client::open(container.url()).expect("redis client should open");
+    let mut conn = client
+        .get_multiplexed_async_connection()
+        .await
+        .expect("redis connection should establish");
+    let mut keys = GcraKeys::new(container.url());
+    let key = keys.key("gcra-expiry");
+    let limit = gcra_limit(std::time::Duration::from_micros(30_000_500), 2);
+    for _ in 0..2 {
+        assert!(
+            cache
+                .gcra_acquire(&key, limit, &wrong_clock(), GcraFallback::Refuse)
+                .await
+                .unwrap()
+                .is_allowed()
+        );
+    }
+    let tat: String = conn.get(gcra_key(&key)).await.expect("GET");
+    let tat: u64 = tat.parse().expect("a canonical TAT");
+    let expire_at: i64 = redis::cmd("PEXPIRETIME")
+        .arg(gcra_key(&key))
+        .query_async(&mut conn)
+        .await
+        .expect("PEXPIRETIME");
+    let expire_at = u64::try_from(expire_at).expect("an expiry is set");
+    assert!(expire_at * 1_000 >= tat, "never before the TAT");
+    assert_eq!(expire_at, tat.div_ceil(1_000) + 1, "TAT {tat}");
+    assert!(
+        !cache
+            .gcra_acquire(&key, limit, &wrong_clock(), GcraFallback::Refuse)
+            .await
+            .unwrap()
+            .is_allowed()
+    );
+    let after: i64 = redis::cmd("PEXPIRETIME")
+        .arg(gcra_key(&key))
+        .query_async(&mut conn)
+        .await
+        .expect("PEXPIRETIME");
+    assert_eq!(
+        u64::try_from(after).unwrap(),
+        expire_at,
+        "a limited attempt leaves the expiry alone"
+    );
+}
+
+/// A concurrent burst spread over several connections (as several instances would) admits
+/// exactly the burst.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gcra_burst_over_several_connections_admits_exactly_the_burst() {
+    use aster_forge_cache::{GcraDecision, GcraFallback};
+    let container = RedisTestContainer::start(test_suite()).await;
+    let mut caches = Vec::new();
+    for _ in 0..4 {
+        caches.push(std::sync::Arc::new(
+            RedisCache::new(
+                container.url(),
+                60,
+                aster_forge_cache::CacheMetrics::disabled(),
+                aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+            )
+            .await
+            .expect("Redis cache should connect to the test container"),
+        ));
+    }
+    let mut keys = GcraKeys::new(container.url());
+    for burst in [1_u32, 5, 47] {
+        let key = keys.key("gcra-race");
+        let limit = gcra_limit(std::time::Duration::from_mins(1), burst);
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(48));
+        let tasks: Vec<_> = (0..48)
+            .map(|index| {
+                let cache = std::sync::Arc::clone(&caches[index % caches.len()]);
+                let (barrier, key) = (std::sync::Arc::clone(&barrier), key.clone());
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    cache
+                        .gcra_acquire(&key, limit, &wrong_clock(), GcraFallback::Refuse)
+                        .await
+                        .unwrap()
+                        .decision()
+                })
+            })
+            .collect();
+        let mut admitted = Vec::new();
+        for task in tasks {
+            match task.await.unwrap() {
+                GcraDecision::Allowed { remaining } => admitted.push(remaining),
+                GcraDecision::Limited { .. } => {}
+                GcraDecision::Refused { reason } => panic!("refused: {reason:?}"),
+            }
+        }
+        admitted.sort_unstable();
+        assert_eq!(admitted, (0..burst).collect::<Vec<_>>(), "burst {burst}");
+    }
+}
+
+/// A key of another type at a bucket's place is corrupt state, never a fallback, and does not
+/// degrade the backend; `invalidate_prefix("")` neither fails on nor removes reserved keys.
+#[tokio::test]
+async fn gcra_corrupt_state_and_invalidation_leave_buckets_alone() {
+    use aster_forge_cache::{GcraError, GcraFallback};
+    let container = RedisTestContainer::start(test_suite()).await;
+    let url = own_database(container.url(), 15);
+    let cache = RedisCache::new(
+        &url,
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+    )
+    .await
+    .expect("Redis cache should connect to the test container");
+    let client = redis::Client::open(url.as_str()).expect("redis client should open");
+    let mut conn = client
+        .get_multiplexed_async_connection()
+        .await
+        .expect("redis connection should establish");
+    let mut keys = GcraKeys::new(&url);
+    let planted = keys.key("gcra-wrongtype");
+    conn.rpush::<_, _, ()>(gcra_key(&planted), "item")
+        .await
+        .expect("plant a list at the bucket's key");
+    let limit = gcra_limit(std::time::Duration::from_secs(30), 1);
+    for fallback in [GcraFallback::Local, GcraFallback::Refuse] {
+        assert_eq!(
+            cache
+                .gcra_acquire(&planted, limit, &wrong_clock(), fallback)
+                .await,
+            Err(GcraError::CorruptState)
+        );
+    }
+    cache
+        .health_check()
+        .await
+        .expect("corrupt state must not open the fallback circuit");
+
+    let live = keys.key("gcra-live");
+    assert!(
+        cache
+            .gcra_acquire(&live, limit, &wrong_clock(), GcraFallback::Refuse)
+            .await
+            .unwrap()
+            .is_allowed()
+    );
+    let byte_key = unique_key("gcra-neighbour");
+    cache.set_bytes(&byte_key, b"x".to_vec(), Some(60)).await;
+    cache.invalidate_prefix("").await;
+    assert_eq!(
+        cache.get_bytes(&byte_key).await,
+        None,
+        "byte keys are invalidated"
+    );
+    let exists: bool = conn.exists(gcra_key(&live)).await.expect("EXISTS");
+    assert!(exists, "buckets are not");
+    let length: usize = conn.llen(gcra_key(&planted)).await.expect("LLEN");
+    assert_eq!(length, 1);
+}
+
+/// Construction checks the server version; the test container (Redis 7) passes.
+#[tokio::test]
+async fn construction_checks_the_redis_version() {
+    let container = RedisTestContainer::start(test_suite()).await;
+    RedisCache::new(
+        container.url(),
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+    )
+    .await
+    .expect("Redis 7 satisfies the 5.0 requirement");
+}
+
+/// Review regression (round 5): a permission error inside the script is a command error, not
+/// corrupt state; and an ACL that forbids `INFO` fails construction with Redis's own error.
+#[tokio::test]
+async fn gcra_permission_errors_are_command_errors_not_corrupt_state() {
+    use aster_forge_cache::{CacheError, GcraError, GcraFallback};
+    let container = RedisTestContainer::start(test_suite()).await;
+    let admin = redis::Client::open(container.url()).expect("redis client should open");
+    let mut conn = admin
+        .get_multiplexed_async_connection()
+        .await
+        .expect("redis connection should establish");
+    let suffix = std::process::id();
+    let no_get = format!("gcra-no-get-{suffix}");
+    let no_info = format!("gcra-no-info-{suffix}");
+    for (user, denied) in [(&no_get, "-get"), (&no_info, "-info")] {
+        redis::cmd("ACL")
+            .arg("SETUSER")
+            .arg(user)
+            .arg("on")
+            .arg(">secret-pass")
+            .arg("~*")
+            .arg("+@all")
+            .arg(denied)
+            .query_async::<()>(&mut conn)
+            .await
+            .expect("create an ACL user");
+    }
+    let base = container.url();
+    let with_user =
+        |user: &str| base.replacen("redis://", &format!("redis://{user}:secret-pass@"), 1);
+
+    let mut keys = GcraKeys::new(base);
+    let key = keys.key("gcra-acl");
+    let cache = RedisCache::new(
+        &with_user(&no_get),
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+    )
+    .await
+    .expect("INFO is allowed for this user");
+    // Plant a value so the script reaches its GET.
+    conn.set::<_, _, ()>(gcra_key(&key), "1")
+        .await
+        .expect("plant a TAT");
+    for fallback in [GcraFallback::Local, GcraFallback::Refuse] {
+        assert_eq!(
+            cache
+                .gcra_acquire(
+                    &key,
+                    gcra_limit(std::time::Duration::from_secs(30), 1),
+                    &wrong_clock(),
+                    fallback
+                )
+                .await,
+            Err(GcraError::CommandFailed)
+        );
+    }
+
+    let refused = RedisCache::new(
+        &with_user(&no_info),
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+    )
+    .await;
+    // A refused startup check is a configuration error (no failure policy falls back on it),
+    // carrying Redis's error.
+    let message = match refused {
+        Err(CacheError::RedisStartupCheckRefused {
+            command: "INFO server",
+            error,
+        }) => error,
+        Err(other) => panic!("an ACL-denied INFO must be a refused startup check, got {other:?}"),
+        Ok(_) => panic!("an ACL-denied INFO must fail construction"),
+    };
+    assert!(message.contains("no permissions"), "{message}");
+
+    for user in [&no_get, &no_info] {
+        redis::cmd("ACL")
+            .arg("DELUSER")
+            .arg(user)
+            .query_async::<()>(&mut conn)
+            .await
+            .expect("remove the ACL user");
+    }
+}
+
+/// Review regression (round 6): on the oldest supported Redis (5.0) with
+/// `lua-replicate-commands no`, an admitting acquisition still writes its TAT: the script turns
+/// on effects replication before reading `TIME`. This also runs the whole script on 5.0.
+#[tokio::test]
+async fn gcra_runs_on_redis_5_without_script_effects_replication() {
+    use aster_forge_cache::{GcraDecision, GcraFallback};
+    use testcontainers::core::{IntoContainerPort, WaitFor};
+    use testcontainers::runners::AsyncRunner;
+    use testcontainers::{GenericImage, ImageExt};
+
+    let container = GenericImage::new("redis", "5.0-alpine")
+        .with_exposed_port(6379.tcp())
+        .with_wait_for(WaitFor::message_on_stdout("Ready to accept connections"))
+        .with_cmd(["redis-server", "--lua-replicate-commands", "no"])
+        .start()
+        .await
+        .expect("a Redis 5.0 container should start");
+    let port = container
+        .get_host_port_ipv4(6379.tcp())
+        .await
+        .expect("the Redis 5.0 port should be mapped");
+    let cache = RedisCache::new(
+        &format!("redis://127.0.0.1:{port}/0"),
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+    )
+    .await
+    .expect("Redis 5.0 satisfies the version requirement");
+    let limit = gcra_limit(std::time::Duration::from_secs(30), 2);
+    let mut decisions = Vec::new();
+    for _ in 0..3 {
+        decisions.push(
+            cache
+                .gcra_acquire("gcra-redis-5", limit, &wrong_clock(), GcraFallback::Refuse)
+                .await
+                .expect("Redis 5.0 decides")
+                .decision(),
+        );
+    }
+    assert_eq!(decisions[0], GcraDecision::Allowed { remaining: 1 });
+    assert_eq!(decisions[1], GcraDecision::Allowed { remaining: 0 });
+    assert!(
+        matches!(decisions[2], GcraDecision::Limited { retry_after }
+            if retry_after > std::time::Duration::ZERO
+                && retry_after <= std::time::Duration::from_secs(30)),
+        "{decisions:?}"
+    );
+}
+
+/// An evicting Redis (`maxmemory 64mb`, `allkeys-lru`): `RequireNoEviction` refuses to start and
+/// names the setting found; `AcceptEvictionRisk` starts and warns once with it. (Every other
+/// test here constructs with `RequireNoEviction` on a Redis without `maxmemory`.)
+#[tokio::test]
+async fn the_gcra_eviction_policy_is_checked_against_a_real_redis() {
+    use aster_forge_cache::{CacheError, GcraEvictionPolicy};
+    use testcontainers::core::{IntoContainerPort, WaitFor};
+    use testcontainers::runners::AsyncRunner;
+    use testcontainers::{GenericImage, ImageExt};
+
+    let container = GenericImage::new("redis", "7-alpine")
+        .with_exposed_port(6379.tcp())
+        .with_wait_for(WaitFor::message_on_stdout("Ready to accept connections"))
+        .with_cmd([
+            "redis-server",
+            "--maxmemory",
+            "64mb",
+            "--maxmemory-policy",
+            "allkeys-lru",
+        ])
+        .start()
+        .await
+        .expect("an evicting Redis container should start");
+    let port = container
+        .get_host_port_ipv4(6379.tcp())
+        .await
+        .expect("the Redis port should be mapped");
+    let url = format!("redis://127.0.0.1:{port}/0");
+
+    let refused = RedisCache::new(
+        &url,
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+        GcraEvictionPolicy::RequireNoEviction,
+    )
+    .await;
+    match refused {
+        Err(CacheError::RedisEvictionUnsafe { maxmemory, policy }) => {
+            assert_eq!(maxmemory, 64 * 1024 * 1024);
+            assert_eq!(policy, "allkeys-lru");
+        }
+        Err(other) => panic!("an evicting Redis must be refused, got {other:?}"),
+        Ok(_) => panic!("an evicting Redis must be refused"),
+    }
+
+    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let accepted = logs
+        .capture_future(RedisCache::new(
+            &url,
+            60,
+            aster_forge_cache::CacheMetrics::disabled(),
+            GcraEvictionPolicy::AcceptEvictionRisk,
+        ))
+        .await;
+    assert!(
+        accepted.is_ok(),
+        "AcceptEvictionRisk starts on an evicting Redis"
+    );
+    let text = logs.text();
+    let warnings: Vec<_> = text.lines().filter(|line| line.contains("WARN")).collect();
+    assert_eq!(warnings.len(), 1, "{text}");
+    assert!(warnings[0].contains("allkeys-lru"), "{text}");
+}
+
+/// Review regression (remote round 1): an ACL that allows `INFO server` but not `INFO memory`.
+/// `AcceptEvictionRisk` starts with one warning; `RequireNoEviction` refuses with Redis's error.
+#[tokio::test]
+async fn an_acl_denying_info_memory_fails_only_require_no_eviction() {
+    use aster_forge_cache::{CacheError, GcraEvictionPolicy};
+    let container = RedisTestContainer::start(test_suite()).await;
+    let admin = redis::Client::open(container.url()).expect("redis client should open");
+    let mut conn = admin
+        .get_multiplexed_async_connection()
+        .await
+        .expect("redis connection should establish");
+    let user = format!("gcra-info-server-only-{}", std::process::id());
+    redis::cmd("ACL")
+        .arg("SETUSER")
+        .arg(&user)
+        .arg("on")
+        .arg(">secret-pass")
+        .arg("~*")
+        .arg("+@all")
+        .arg("-info")
+        .arg("+info|server")
+        .query_async::<()>(&mut conn)
+        .await
+        .expect("create an ACL user");
+    let url = container
+        .url()
+        .replacen("redis://", &format!("redis://{user}:secret-pass@"), 1);
+
+    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let accepted = logs
+        .capture_future(RedisCache::new(
+            &url,
+            60,
+            aster_forge_cache::CacheMetrics::disabled(),
+            GcraEvictionPolicy::AcceptEvictionRisk,
+        ))
+        .await;
+    assert!(
+        accepted.is_ok(),
+        "AcceptEvictionRisk starts without INFO memory"
+    );
+    let text = logs.text();
+    let warnings: Vec<_> = text.lines().filter(|line| line.contains("WARN")).collect();
+    assert_eq!(warnings.len(), 1, "{text}");
+    assert!(warnings[0].contains("INFO memory"), "{text}");
+
+    let refused = RedisCache::new(
+        &url,
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+        GcraEvictionPolicy::RequireNoEviction,
+    )
+    .await;
+    match refused {
+        Err(CacheError::RedisStartupCheckRefused {
+            command: "INFO memory",
+            error,
+        }) => {
+            assert!(error.contains("no permissions"), "{error}");
+        }
+        Err(other) => panic!("RequireNoEviction must refuse to start, got {other:?}"),
+        Ok(_) => panic!("RequireNoEviction must not start without INFO memory"),
+    }
+    redis::cmd("ACL")
+        .arg("DELUSER")
+        .arg(&user)
+        .query_async::<()>(&mut conn)
+        .await
+        .expect("remove the ACL user");
+}
+
+/// Review regression (local round 9): a refused `PEXPIREAT` (an ACL here; a renamed command on
+/// Redis 5) fails the call, and the bucket the script already wrote still expires, since the
+/// `SET` carries a relative `PX`.
+#[tokio::test]
+async fn a_refused_pexpireat_still_leaves_an_expiring_bucket() {
+    use aster_forge_cache::{GcraError, GcraFallback};
+    let container = RedisTestContainer::start(test_suite()).await;
+    let admin = redis::Client::open(container.url()).expect("redis client should open");
+    let mut conn = admin
+        .get_multiplexed_async_connection()
+        .await
+        .expect("redis connection should establish");
+    let no_pexpireat = format!("gcra-no-pexpireat-{}", std::process::id());
+    redis::cmd("ACL")
+        .arg("SETUSER")
+        .arg(&no_pexpireat)
+        .arg("on")
+        .arg(">secret-pass")
+        .arg("~*")
+        .arg("+@all")
+        .arg("-pexpireat")
+        .query_async::<()>(&mut conn)
+        .await
+        .expect("create an ACL user");
+    let base = container.url();
+    let with_user =
+        |user: &str| base.replacen("redis://", &format!("redis://{user}:secret-pass@"), 1);
+    let mut keys = GcraKeys::new(base);
+    let fresh = keys.key("gcra-acl-pexpireat");
+    let cache = RedisCache::new(
+        &with_user(&no_pexpireat),
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+    )
+    .await
+    .expect("INFO is allowed for this user");
+    assert_eq!(
+        cache
+            .gcra_acquire(
+                &fresh,
+                gcra_limit(std::time::Duration::from_secs(30), 1),
+                &wrong_clock(),
+                GcraFallback::Refuse
+            )
+            .await,
+        Err(GcraError::CommandFailed)
+    );
+    let ttl: i64 = redis::cmd("PTTL")
+        .arg(gcra_key(&fresh))
+        .query_async(&mut conn)
+        .await
+        .expect("PTTL");
+    assert!(
+        (1..=30_002).contains(&ttl),
+        "the written bucket still expires: {ttl}"
+    );
+
+    redis::cmd("ACL")
+        .arg("DELUSER")
+        .arg(&no_pexpireat)
+        .query_async::<()>(&mut conn)
+        .await
+        .expect("remove the ACL user");
 }

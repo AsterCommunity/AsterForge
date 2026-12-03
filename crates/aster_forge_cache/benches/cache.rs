@@ -55,7 +55,10 @@ fn bench_bloom_bulk_insert(c: &mut Criterion) {
 
 fn bench_memory_get(c: &mut Criterion) {
     let runtime = tokio::runtime::Runtime::new().expect("Tokio runtime");
-    let cache = Arc::new(MemoryCache::new(3_600));
+    let cache = Arc::new(MemoryCache::new(
+        3_600,
+        aster_forge_cache::CacheMetrics::disabled(),
+    ));
     runtime.block_on(async {
         for index in 0..1_000 {
             cache
@@ -80,7 +83,10 @@ fn bench_memory_get(c: &mut Criterion) {
 
 fn bench_memory_set_and_delete(c: &mut Criterion) {
     let runtime = tokio::runtime::Runtime::new().expect("Tokio runtime");
-    let cache = Arc::new(MemoryCache::new(3_600));
+    let cache = Arc::new(MemoryCache::new(
+        3_600,
+        aster_forge_cache::CacheMetrics::disabled(),
+    ));
     let counter = std::sync::atomic::AtomicU64::new(0);
 
     c.bench_function("memory/set", |b| {
