@@ -149,7 +149,7 @@ aster_forge_mail_outbox
   updated_at
 ```
 
-建表和索引由这个 crate 的 migration 集合交付：产品 extend `aster_forge_mail::migrations()`，条目 `com.astercosm.forge.mail/m20261204_000001_mail_outbox` 建出最终形状和全部索引。之后的列变更只以新的条目交付。采用之前建过旧表 `mail_outbox` 的产品：旧 migration 改用 `aster_forge_mail::legacy` 的冻结 builder，再追加一条产品 migration 调 `aster_forge_mail::legacy::import().run(manager)`。
+建表和索引由这个 crate 的 migration 集合交付：产品 extend `aster_forge_mail::migrations()`，条目 `com.astercosm.forge.mail/m20261204_000001_mail_outbox` 建出最终形状和全部索引，包括 claim fence 列 `state_version`（`NOT NULL DEFAULT 0`，导入的旧行从 0 开始）。发布之后的列变更只以新的条目交付。采用之前建过旧表 `mail_outbox` 的产品：旧 migration 改用 `aster_forge_mail::legacy` 的冻结 builder，再追加一条产品 migration 调 `aster_forge_mail::legacy::import().run(manager)`。
 
 `template_code` 按 64 字节建列，刻意比现有最长的 `external_auth_email_verification` 更宽，避免新增共享模板名时为一个 code 再做迁移。历史上建成 32 字节的产品库应在导入之前用已有的产品迁移放宽到 64（AsterDrive 和 AsterYggdrasil 已完成）。
 
@@ -176,6 +176,10 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready)?;
   - 列出、每次 claim、每次 sent/retry/failed 标记都在执行时读取它，也就是等上一步完成之后才读。
   - 到期条件是 `next_attempt_at <= now`；processing 行在 `processing_started_at <= now - processing_stale_secs` 时可被接管；retry 时间从同一时钟算起。
   - 测试传固定时钟即可在“恰好到期”和“恰好可接管”处做确定性断言。
+- claim 和标记以行上的 `state_version` 为 fence（#204）。每次 claim 和每次 sent/retry/failed 标记都在同一条条件 `UPDATE` 里把版本推进一格，并且只在行仍是自己读到的版本时才写：
+  - claim 只在行仍可 claim、且自列出以来没被改过时成功，所以 `deliver` 和 hook 拿到的是 claim 之后的行（`Processing`、当前的 `attempt_count`），不是列出时的快照。列出之后被别的 dispatcher 处理过的行，这一轮直接跳过。
+  - 标记（包括 `mark_sent` 的每次重试）只在行仍带着本次 claim 的版本时才写。claim 过期后被别的 dispatcher 接管时，旧 claim 的标记一行都不写，接管者的结果保留；这一轮把它计入 `DispatchStats::claims_lost`，不调用 `on_sent` / `on_failed`。
+  - 选版本号而不是 `processing_started_at` 做 fence：整数比较在三种数据库上都精确，不依赖时钟单调、时间精度或 `processing_stale_secs > 0`；同一个版本号还证明了 claim 到的行就是列出的那一行。
 
 `deliver` 收到 `MailOutboxEntry`（普通 DTO，实现 `MailOutboxDispatchRow`），`on_sent` / `on_failed` 收到轻量的 `MailOutboxDispatchContext`。
 
@@ -233,6 +237,8 @@ fn map_mail_delivery_error(error: aster_forge_mail::MailDeliveryError) -> AsterE
 主要类型和函数：
 
 - `DispatchStats`
+- `MailOutboxClaim<R, F>`
+- `MailOutboxMark`
 - `MailTemplateCode`
 - `MailOutboxStatus`
 - `StoredMailPayload`
@@ -264,10 +270,11 @@ let mut total = DispatchStats::default();
 total.merge(DispatchStats {
     claimed: 1,
     sent: 1,
-    retried: 0,
-    failed: 0,
+    ..DispatchStats::default()
 });
 ```
+
+`claims_lost` 统计 sent/retry/failed 标记返回 `MailOutboxMark::ClaimLost` 的行。通常是 claim 已被别的 dispatcher 接管；但 `mark_sent` 第一次其实已提交、只是结果丢失时，带原 fence 的重试也返回 `ClaimLost` 并计入这里（行已经是 `Sent`，没有接管）。它既不是接管次数，也不是投递失败次数。
 
 `MailOutboxRetryPolicy` 描述产品无关的重试决策。产品代码传入“本次投递后的 attempt count”和原始错误，Forge 返回一个明确的 `MailOutboxDeliveryFailureDecision`：
 
@@ -303,11 +310,11 @@ Forge 只决定“永久失败还是重试”和“错误字符串如何截断�
 `dispatch_mail_outbox` 把 outbox 的控制流收进 Forge：
 
 - 拉取可 claim 的 rows；
-- 对每行按 `id` 执行 claim；
-- 成功 claim 后把 row move 给产品传入的 deliver；
-- deliver 成功后用 `retry_mark_sent` 尽力标记 sent；
-- deliver 失败后按 `MailOutboxRetryPolicy` 决定 retry / failed，并按 `id` 标记状态；
-- 调用产品传入的 audit callback，callback 收到轻量 `MailOutboxDispatchContext`；
+- 把列出的 row 交给 claim callback：它只在 row 仍可 claim、且自列出以来没变时成功，返回 `MailOutboxClaim { row, fence }`（claim 之后的 row 和本次 claim 的 fence），否则返回 `None`；
+- 把 claim 到的 row move 给产品传入的 deliver，`MailOutboxDispatchContext` 也从它构造；
+- deliver 成功后用 `retry_mark_sent` 尽力标记 sent，每次重试都带同一个 fence；
+- deliver 失败后按 `MailOutboxRetryPolicy` 决定 retry / failed，并带 fence 标记状态；
+- 标记返回 `MailOutboxMark`：`Applied` 才计入 `sent` / `retried` / `failed`，其中 sent 标记成功后调用 `on_sent`，failed 标记成功后调用 `on_failed`，retry 标记成功只计数、不调用 callback；`ClaimLost`（row 已不带这个 fence）计入 `claims_lost`，不调用 callback；
 - 返回统一的 `DispatchStats`。
 
 如果产品使用共享的 `aster_forge_mail_outbox` 表，优先调用
@@ -379,19 +386,17 @@ pub fn mail_outbox_component(
 `retry_mark_sent` 缩小了一个典型窗口：SMTP 已成功，但数据库行仍然是 `Processing`。
 
 ```rust
-use aster_forge_mail::{DEFAULT_MARK_SENT_RETRY_DELAYS_MS, retry_mark_sent};
+use aster_forge_mail::{DEFAULT_MARK_SENT_RETRY_DELAYS_MS, MailOutboxMark, retry_mark_sent};
 
-let updated = retry_mark_sent(
+let mark: MailOutboxMark = retry_mark_sent(
     outbox_id,
     DEFAULT_MARK_SENT_RETRY_DELAYS_MS,
-    |id, _attempt| async move {
-        product_mail_outbox_repo::mark_sent(db, id, now()).await
-    },
+    |_id, _attempt| product_mail_outbox_repo::mark_sent(db, fence.clone(), now()),
 )
 .await?;
 ```
 
-产品回调负责时间戳、repository 调用、错误类型、事务和日志上下文。Forge 只负责重试循环和延迟调度。
+产品回调负责时间戳、repository 调用、错误类型、事务和日志上下文，并且每次重试都必须用同一个 claim fence。返回 `ClaimLost` 时重试立即结束。注意：如果第一次标记其实已经提交、只是结果丢了，重试同样得到 `ClaimLost`（fence 已被这次标记推进）。Forge 只负责重试循环和延迟调度。
 
 ## Message Model
 
@@ -559,14 +564,15 @@ Forge 测试覆盖：
 - 默认重试延迟策略；
 - 投递失败 decision 分类；
 - UTF-8 安全截断；
-- `retry_mark_sent` 的重试成功和最终失败行为。
+- `retry_mark_sent` 的重试成功和最终失败行为，以及遇到 `ClaimLost` 立即停止；
+- dispatch 使用 claim 到的行，每次标记（包括 `mark_sent` 重试）都带同一个 fence，`ClaimLost` 计入 `claims_lost` 且不调用 hook；
+- 在 SQLite、PostgreSQL 和 MySQL 上用注入时钟和两轮 dispatch 之间的 `Notify` 交接（不用 sleep）构造确定性交错：被接管的 claim 无法把行标记为 sent/retry/failed，接管者的结果保留；列出之后被别的 dispatcher 重试过的行不会从旧列表 claim，投递次数不超过 `max_attempts`；
 - 模板 registry 的变量组生成；
 - placeholder 渲染、HTML escape 和 text fallback。
 
 产品测试仍然应该覆盖：
 
-- repository claim fence；
-- stale processing reclaim；
+- 使用 `dispatch_mail_outbox` 自管表时，自己的 repository claim fence 和 stale processing reclaim；
 - 模板渲染；
 - 模板 payload 编解码和业务 URL 生成；
 - 审计记录；

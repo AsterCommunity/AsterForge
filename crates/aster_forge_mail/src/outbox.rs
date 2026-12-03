@@ -164,6 +164,10 @@ pub struct DispatchStats {
     pub retried: usize,
     /// Rows permanently failed.
     pub failed: usize,
+    /// Rows whose sent, retry or failed mark returned [`MailOutboxMark::ClaimLost`]: usually
+    /// another dispatcher took the row over, but a `mark_sent` retry after a commit whose result
+    /// was lost counts here too. Not a count of takeovers or of failed deliveries.
+    pub claims_lost: usize,
 }
 
 impl DispatchStats {
@@ -173,13 +177,43 @@ impl DispatchStats {
         self.sent += other.sent;
         self.retried += other.retried;
         self.failed += other.failed;
+        self.claims_lost += other.claims_lost;
     }
 
     /// Returns whether the dispatch pass did any visible work.
     #[must_use]
     pub const fn is_empty(self) -> bool {
-        self.claimed == 0 && self.sent == 0 && self.retried == 0 && self.failed == 0
+        self.claimed == 0
+            && self.sent == 0
+            && self.retried == 0
+            && self.failed == 0
+            && self.claims_lost == 0
     }
+}
+
+/// A row a dispatcher claimed, and the fence its outcome must match.
+///
+/// The claim callback of [`dispatch_mail_outbox`] returns it. The delivery callback and the
+/// [`MailOutboxDispatchContext`] are built from `row`, never from the listed snapshot, and every
+/// sent, retry and failed mark of this claim (each `mark_sent` retry included) receives `fence`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailOutboxClaim<R, F> {
+    /// The row as the claim left it.
+    pub row: R,
+    /// What identifies this claim: a mark applies only while the row still carries it.
+    pub fence: F,
+}
+
+/// What a fenced sent, retry or failed mark did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum MailOutboxMark {
+    /// The row still carried the claim's fence and now has the new state.
+    Applied,
+    /// The row no longer carries the claim's fence, so nothing was written: another dispatcher
+    /// took the row over after this claim went stale, or an earlier attempt of the same mark
+    /// committed although its result was lost. The row's current state stands.
+    ClaimLost,
 }
 
 /// Lightweight row metadata captured before a dispatcher consumes the concrete row.
@@ -383,17 +417,29 @@ pub fn truncate_error(error: &str, max_len: usize) -> String {
 ///
 /// Forge owns the control flow and retry classification. Product crates own time calculation,
 /// repository calls, template rendering, mail auditing, and error types.
+///
+/// The persistence callbacks form a fenced state machine:
+///
+/// - `try_claim` receives a listed row and claims it only if the row is still claimable and
+///   unchanged since it was listed. It returns the claimed row and the claim's fence
+///   ([`MailOutboxClaim`]), or `None` when another dispatcher got there first. Delivery and the
+///   [`MailOutboxDispatchContext`] use the claimed row.
+/// - `mark_sent` (through [`retry_mark_sent`], every retry with the same fence), `mark_retry` and
+///   `mark_failed` receive the fence and write only while the row still carries it. A row taken
+///   over by another dispatcher returns [`MailOutboxMark::ClaimLost`]: this pass counts it in
+///   [`DispatchStats::claims_lost`] and calls no outcome hook.
+///
+/// # Errors
+///
+/// Returns the product callback error when listing, claiming, delivery, or outcome persistence fails.
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
     reason = "The dispatcher keeps claim, delivery, outcome persistence, retry, and audit callbacks in one fenced dispatch transaction."
 )]
-///
-/// # Errors
-///
-/// Returns the product callback error when listing, claiming, delivery, or outcome persistence fails.
 pub async fn dispatch_mail_outbox<
     R,
+    F,
     E,
     List,
     ListFut,
@@ -424,19 +470,20 @@ pub async fn dispatch_mail_outbox<
 ) -> Result<DispatchStats, E>
 where
     R: MailOutboxDispatchRow,
+    F: Clone,
     E: std::fmt::Display,
     List: FnMut(u64, i64) -> ListFut,
     ListFut: Future<Output = Result<Vec<R>, E>>,
-    Claim: FnMut(i64) -> ClaimFut,
-    ClaimFut: Future<Output = Result<bool, E>>,
+    Claim: FnMut(R) -> ClaimFut,
+    ClaimFut: Future<Output = Result<Option<MailOutboxClaim<R, F>>, E>>,
     Deliver: FnMut(R) -> DeliverFut,
     DeliverFut: Future<Output = Result<String, E>>,
-    MarkSent: FnMut(i64, usize) -> MarkSentFut,
-    MarkSentFut: Future<Output = Result<bool, E>>,
-    MarkRetry: FnMut(i64, i32, i64, String) -> MarkRetryFut,
-    MarkRetryFut: Future<Output = Result<bool, E>>,
-    MarkFailed: FnMut(i64, i32, String) -> MarkFailedFut,
-    MarkFailedFut: Future<Output = Result<bool, E>>,
+    MarkSent: FnMut(F, usize) -> MarkSentFut,
+    MarkSentFut: Future<Output = Result<MailOutboxMark, E>>,
+    MarkRetry: FnMut(F, i32, i64, String) -> MarkRetryFut,
+    MarkRetryFut: Future<Output = Result<MailOutboxMark, E>>,
+    MarkFailed: FnMut(F, i32, String) -> MarkFailedFut,
+    MarkFailedFut: Future<Output = Result<MailOutboxMark, E>>,
     OnSent: FnMut(MailOutboxDispatchContext, i32, String) -> OnSentFut,
     OnSentFut: Future<Output = ()>,
     OnFailed: FnMut(MailOutboxDispatchContext, i32, String) -> OnFailedFut,
@@ -451,16 +498,16 @@ where
         "dispatching due mail outbox rows"
     );
 
-    for row in rows {
-        let context = row.dispatch_context();
-        if !try_claim(context.id).await? {
+    for listed in rows {
+        let listed_id = listed.id();
+        let Some(MailOutboxClaim { row, fence }) = try_claim(listed).await? else {
             tracing::debug!(
-                mail_outbox_id = context.id,
-                template_code = ?context.template_code,
-                "mail outbox claim skipped because row was already claimed"
+                mail_outbox_id = listed_id,
+                "mail outbox claim skipped because the row was claimed or changed since it was listed"
             );
             continue;
-        }
+        };
+        let context = row.dispatch_context();
 
         stats.claimed += 1;
         tracing::debug!(
@@ -477,20 +524,25 @@ where
                     template_code = ?context.template_code,
                     "mail outbox delivery succeeded"
                 );
-                match retry_mark_sent(context.id, config.mark_sent_retry_delays_ms, &mut mark_sent)
-                    .await
+                match retry_mark_sent(
+                    context.id,
+                    config.mark_sent_retry_delays_ms,
+                    |_id, attempt| mark_sent(fence.clone(), attempt),
+                )
+                .await
                 {
-                    Ok(true) => {
+                    Ok(MailOutboxMark::Applied) => {
                         stats.sent += 1;
                         let attempt_count = context.delivery_attempt_count();
                         on_sent(context, attempt_count, subject).await;
                     }
-                    Ok(false) => {
+                    Ok(MailOutboxMark::ClaimLost) => {
+                        stats.claims_lost += 1;
                         tracing::warn!(
                             mail_outbox_id = context.id,
                             template_code = ?context.template_code,
                             to = ?context.to_address,
-                            "mark_sent affected 0 rows after successful delivery; state will be rechecked"
+                            "mail delivered, but the claim was lost before mark_sent; the row's current state stands"
                         );
                     }
                     Err(error) => {
@@ -515,45 +567,67 @@ where
                     MailOutboxDeliveryFailureDecision::PermanentFailure {
                         attempt_count,
                         error_message,
-                    } => {
-                        if mark_failed(context.id, attempt_count, error_message.clone()).await? {
+                    } => match mark_failed(fence, attempt_count, error_message.clone()).await? {
+                        MailOutboxMark::Applied => {
                             stats.failed += 1;
                             on_failed(context.clone(), attempt_count, error_message.clone()).await;
+                            tracing::warn!(
+                                mail_outbox_id = context.id,
+                                template_code = ?context.template_code,
+                                to = ?context.to_address,
+                                attempt_count,
+                                error = ?error_message,
+                                "mail outbox delivery permanently failed"
+                            );
                         }
-                        tracing::warn!(
-                            mail_outbox_id = context.id,
-                            template_code = ?context.template_code,
-                            to = ?context.to_address,
-                            attempt_count,
-                            error = ?error_message,
-                            "mail outbox delivery permanently failed"
-                        );
-                    }
+                        MailOutboxMark::ClaimLost => {
+                            stats.claims_lost += 1;
+                            tracing::warn!(
+                                mail_outbox_id = context.id,
+                                template_code = ?context.template_code,
+                                to = ?context.to_address,
+                                attempt_count,
+                                error = ?error_message,
+                                "mail outbox delivery failed, but the claim was lost before mark_failed; the row's current state stands"
+                            );
+                        }
+                    },
                     MailOutboxDeliveryFailureDecision::Retry {
                         attempt_count,
                         retry_delay_secs,
                         error_message,
-                    } => {
-                        if mark_retry(
-                            context.id,
-                            attempt_count,
-                            retry_delay_secs,
-                            error_message.clone(),
-                        )
-                        .await?
-                        {
+                    } => match mark_retry(
+                        fence,
+                        attempt_count,
+                        retry_delay_secs,
+                        error_message.clone(),
+                    )
+                    .await?
+                    {
+                        MailOutboxMark::Applied => {
                             stats.retried += 1;
+                            tracing::warn!(
+                                mail_outbox_id = context.id,
+                                template_code = ?context.template_code,
+                                to = ?context.to_address,
+                                attempt_count,
+                                retry_delay_secs,
+                                error = ?error_message,
+                                "mail outbox delivery failed; scheduled retry"
+                            );
                         }
-                        tracing::warn!(
-                            mail_outbox_id = context.id,
-                            template_code = ?context.template_code,
-                            to = ?context.to_address,
-                            attempt_count,
-                            retry_delay_secs,
-                            error = ?error_message,
-                            "mail outbox delivery failed; scheduled retry"
-                        );
-                    }
+                        MailOutboxMark::ClaimLost => {
+                            stats.claims_lost += 1;
+                            tracing::warn!(
+                                mail_outbox_id = context.id,
+                                template_code = ?context.template_code,
+                                to = ?context.to_address,
+                                attempt_count,
+                                error = ?error_message,
+                                "mail outbox delivery failed, but the claim was lost before mark_retry; the row's current state stands"
+                            );
+                        }
+                    },
                 }
             }
         }
@@ -564,6 +638,7 @@ where
         sent = stats.sent,
         retried = stats.retried,
         failed = stats.failed,
+        claims_lost = stats.claims_lost,
         "finished dispatching due mail outbox rows"
     );
     Ok(stats)
@@ -611,7 +686,10 @@ where
 /// This helper exists to narrow the duplicate-delivery window where SMTP has
 /// accepted a message but the database row still says `Processing`. The caller
 /// provides the actual persistence function so repositories, transactions,
-/// timestamps, and product errors stay in the product crate.
+/// timestamps, and product errors stay in the product crate. Each retry must be
+/// fenced on the same claim as the first attempt ([`dispatch_mail_outbox`] passes
+/// the claim's fence to every call); a mark that finds the claim lost returns
+/// [`MailOutboxMark::ClaimLost`], which ends the retries.
 ///
 /// # Errors
 ///
@@ -620,10 +698,10 @@ pub async fn retry_mark_sent<F, Fut, E>(
     id: i64,
     retry_delays_ms: &[u64],
     mut mark_sent: F,
-) -> Result<bool, E>
+) -> Result<MailOutboxMark, E>
 where
     F: FnMut(i64, usize) -> Fut,
-    Fut: Future<Output = Result<bool, E>>,
+    Fut: Future<Output = Result<MailOutboxMark, E>>,
     E: std::fmt::Display,
 {
     let mut last_err = None;
@@ -634,14 +712,14 @@ where
 
         let attempt = index + 1;
         match mark_sent(id, attempt).await {
-            Ok(updated) => {
+            Ok(mark) => {
                 tracing::debug!(
                     mail_outbox_id = id,
                     attempt,
-                    updated,
+                    ?mark,
                     "marked mail outbox row as sent"
                 );
-                return Ok(updated);
+                return Ok(mark);
             }
             Err(error) => {
                 tracing::warn!(
@@ -663,12 +741,13 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_ERROR_MAX_LEN, DispatchStats, MailOutboxDispatchConfig, MailOutboxDispatchContext,
-        MailOutboxDispatchRow, MailOutboxRetryPolicy, MailOutboxStatus, MailTemplateCode,
-        StoredMailPayload, dispatch_mail_outbox, retry_delay_secs, retry_mark_sent, truncate_error,
+        DEFAULT_ERROR_MAX_LEN, DispatchStats, MailOutboxClaim, MailOutboxDispatchConfig,
+        MailOutboxDispatchContext, MailOutboxDispatchRow, MailOutboxMark, MailOutboxRetryPolicy,
+        MailOutboxStatus, MailTemplateCode, StoredMailPayload, dispatch_mail_outbox,
+        retry_delay_secs, retry_mark_sent, truncate_error,
     };
     use std::sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     };
 
@@ -679,12 +758,14 @@ mod tests {
             sent: 2,
             retried: 3,
             failed: 4,
+            claims_lost: 5,
         };
         stats.merge(DispatchStats {
             claimed: 10,
             sent: 20,
             retried: 30,
             failed: 40,
+            claims_lost: 50,
         });
 
         assert_eq!(
@@ -694,10 +775,19 @@ mod tests {
                 sent: 22,
                 retried: 33,
                 failed: 44,
+                claims_lost: 55,
             }
         );
         assert!(!stats.is_empty());
         assert!(DispatchStats::default().is_empty());
+        assert!(
+            !DispatchStats {
+                claims_lost: 1,
+                ..DispatchStats::default()
+            }
+            .is_empty(),
+            "a lost claim is visible work"
+        );
     }
 
     #[test]
@@ -869,7 +959,9 @@ mod tests {
                     payload_json: "x".repeat(4096),
                 }])
             },
-            |id| async move { Ok::<_, String>(id == 7) },
+            |row: NonCloneDispatchRow| async move {
+                Ok::<_, String>((row.id == 7).then_some(MailOutboxClaim { row, fence: () }))
+            },
             move |row| {
                 let delivered_payload_len = delivered_payload_len_for_deliver.clone();
                 async move {
@@ -877,11 +969,11 @@ mod tests {
                     Ok::<_, String>("Subject".to_string())
                 }
             },
-            |_id, _attempt| async { Ok::<_, String>(true) },
-            |_id, _attempt_count, _retry_delay_secs, _error_message| async {
-                Ok::<_, String>(true)
+            |(), _attempt| async { Ok::<_, String>(MailOutboxMark::Applied) },
+            |(), _attempt_count, _retry_delay_secs, _error_message| async {
+                Ok::<_, String>(MailOutboxMark::Applied)
             },
-            |_id, _attempt_count, _error_message| async { Ok::<_, String>(true) },
+            |(), _attempt_count, _error_message| async { Ok::<_, String>(MailOutboxMark::Applied) },
             move |context, _attempt_count, _subject| {
                 let sent_context = sent_context_for_hook.clone();
                 async move {
@@ -900,8 +992,7 @@ mod tests {
             DispatchStats {
                 claimed: 1,
                 sent: 1,
-                retried: 0,
-                failed: 0,
+                ..DispatchStats::default()
             }
         );
         assert_eq!(delivered_payload_len.load(Ordering::SeqCst), 4096);
@@ -916,6 +1007,235 @@ mod tests {
         assert_eq!(context.to_name.as_deref(), Some("Operator"));
     }
 
+    fn row(attempt_count: i32) -> NonCloneDispatchRow {
+        NonCloneDispatchRow {
+            id: 7,
+            attempt_count,
+            template_code: "login_email_code".to_string(),
+            to_address: "operator@example.com".to_string(),
+            to_name: None,
+            payload_json: "{}".to_string(),
+        }
+    }
+
+    /// What the callbacks of one fenced dispatch saw.
+    #[derive(Debug, Default)]
+    struct Seen {
+        delivered_attempts: Vec<i32>,
+        /// `(fence, attempt_count)` of every mark: sent marks carry the `mark_sent` attempt.
+        sent: Vec<(u32, usize)>,
+        retried: Vec<(u32, i32)>,
+        failed: Vec<(u32, i32)>,
+        hooks: Vec<(i64, i32, i32)>,
+    }
+
+    /// One pass over a row listed with attempt count 0 and claimed (fence 70) with
+    /// `claimed_attempts`: the delivery outcome is `delivery`, `mark_sent` answers `sent_marks` in
+    /// turn, and retry and failed marks answer `mark`.
+    async fn fenced_pass(
+        claimed_attempts: i32,
+        delivery: Result<(), ()>,
+        sent_marks: Vec<Result<MailOutboxMark, String>>,
+        mark: MailOutboxMark,
+    ) -> (DispatchStats, Seen) {
+        let seen = Mutex::new(Seen::default());
+        let sent_marks = Mutex::new(sent_marks.into_iter());
+        let mut config = MailOutboxDispatchConfig::new(
+            20,
+            60,
+            1,
+            MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN),
+        );
+        config.mark_sent_retry_delays_ms = &[0, 0, 0];
+        let (seen_ref, sent_marks) = (&seen, &sent_marks);
+        let stats = dispatch_mail_outbox(
+            &config,
+            |_batch_size, _stale_secs| async { Ok::<_, String>(vec![row(0)]) },
+            |listed: NonCloneDispatchRow| async move {
+                assert_eq!(listed.attempt_count, 0, "the claim receives the listed row");
+                Ok::<_, String>(Some(MailOutboxClaim {
+                    row: row(claimed_attempts),
+                    fence: 70_u32,
+                }))
+            },
+            |claimed| async move {
+                seen_ref
+                    .lock()
+                    .expect("seen")
+                    .delivered_attempts
+                    .push(claimed.attempt_count);
+                delivery
+                    .map(|()| "Subject".to_string())
+                    .map_err(|()| "smtp down".to_string())
+            },
+            |fence, attempt| async move {
+                seen_ref.lock().expect("seen").sent.push((fence, attempt));
+                sent_marks.lock().expect("marks").next().expect("a mark")
+            },
+            |fence, attempt_count, _delay, _error| async move {
+                seen_ref
+                    .lock()
+                    .expect("seen")
+                    .retried
+                    .push((fence, attempt_count));
+                Ok::<_, String>(mark)
+            },
+            |fence, attempt_count, _error| async move {
+                seen_ref
+                    .lock()
+                    .expect("seen")
+                    .failed
+                    .push((fence, attempt_count));
+                Ok::<_, String>(mark)
+            },
+            |context, attempt_count, _subject| async move {
+                seen_ref.lock().expect("seen").hooks.push((
+                    context.id,
+                    context.attempt_count,
+                    attempt_count,
+                ));
+            },
+            |context, attempt_count, _error| async move {
+                seen_ref.lock().expect("seen").hooks.push((
+                    context.id,
+                    context.attempt_count,
+                    attempt_count,
+                ));
+            },
+        )
+        .await
+        .expect("dispatch should succeed");
+        (stats, seen.into_inner().expect("seen"))
+    }
+
+    /// Delivery, the context and the retry decision use the row as claimed (attempt count 1),
+    /// not as listed (0), and the marks carry the claim's fence.
+    #[tokio::test]
+    async fn dispatch_works_with_the_claimed_row() {
+        let (stats, seen) = fenced_pass(1, Ok(()), vec![Ok(MailOutboxMark::Applied)], {
+            MailOutboxMark::Applied
+        })
+        .await;
+        assert_eq!(
+            stats,
+            DispatchStats {
+                claimed: 1,
+                sent: 1,
+                ..DispatchStats::default()
+            }
+        );
+        assert_eq!(seen.delivered_attempts, [1]);
+        assert_eq!(seen.sent, [(70, 1)]);
+        assert_eq!(seen.hooks, [(7, 1, 2)], "the context is the claimed row's");
+
+        let (stats, seen) = fenced_pass(1, Err(()), Vec::new(), MailOutboxMark::Applied).await;
+        assert_eq!((stats.claimed, stats.retried), (1, 1));
+        assert_eq!(
+            seen.retried,
+            [(70, 2)],
+            "the claimed attempt count plus one"
+        );
+
+        let (stats, seen) = fenced_pass(2, Err(()), Vec::new(), MailOutboxMark::Applied).await;
+        assert_eq!((stats.claimed, stats.failed), (1, 1));
+        assert_eq!(seen.failed, [(70, 3)], "the third attempt is the last one");
+        assert_eq!(seen.hooks, [(7, 2, 3)]);
+    }
+
+    /// Every `mark_sent` retry carries the same claim fence.
+    #[tokio::test]
+    async fn every_mark_sent_retry_carries_the_claim_fence() {
+        let (stats, seen) = fenced_pass(
+            0,
+            Ok(()),
+            vec![
+                Err("database down".to_string()),
+                Err("database down".to_string()),
+                Ok(MailOutboxMark::Applied),
+            ],
+            MailOutboxMark::Applied,
+        )
+        .await;
+        assert_eq!(stats.sent, 1);
+        assert_eq!(seen.sent, [(70, 1), (70, 2), (70, 3)]);
+    }
+
+    /// A lost claim at the sent, retry or failed mark is counted in `claims_lost`, no outcome is
+    /// counted and no hook runs.
+    #[tokio::test]
+    async fn a_lost_claim_is_counted_and_calls_no_hook() {
+        let lost = DispatchStats {
+            claimed: 1,
+            claims_lost: 1,
+            ..DispatchStats::default()
+        };
+        for (claimed_attempts, delivery, sent_marks, mark) in [
+            (
+                0,
+                Ok(()),
+                vec![Ok(MailOutboxMark::ClaimLost)],
+                MailOutboxMark::Applied,
+            ),
+            (0, Err(()), Vec::new(), MailOutboxMark::ClaimLost),
+            (2, Err(()), Vec::new(), MailOutboxMark::ClaimLost),
+        ] {
+            let (stats, seen) = fenced_pass(claimed_attempts, delivery, sent_marks, mark).await;
+            assert_eq!(stats, lost, "{seen:?}");
+            assert!(seen.hooks.is_empty(), "{seen:?}");
+            assert_eq!(
+                seen.sent.len() + seen.retried.len() + seen.failed.len(),
+                1,
+                "one mark, no retry after a lost claim: {seen:?}"
+            );
+        }
+    }
+
+    /// A claim that returns `None` skips the row without delivering it.
+    #[tokio::test]
+    async fn a_row_that_is_not_claimed_is_skipped() {
+        let delivered = AtomicUsize::new(0);
+        let delivered_ref = &delivered;
+        let stats = dispatch_mail_outbox(
+            &MailOutboxDispatchConfig::new(
+                20,
+                60,
+                1,
+                MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN),
+            ),
+            |_batch_size, _stale_secs| async { Ok::<_, String>(vec![row(0), row(0)]) },
+            |_listed: NonCloneDispatchRow| async {
+                Ok::<Option<MailOutboxClaim<NonCloneDispatchRow, ()>>, String>(None)
+            },
+            |_row| async move {
+                delivered_ref.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, String>("Subject".to_string())
+            },
+            |(), _attempt| async { Ok::<_, String>(MailOutboxMark::Applied) },
+            |(), _attempt_count, _delay, _error| async { Ok::<_, String>(MailOutboxMark::Applied) },
+            |(), _attempt_count, _error| async { Ok::<_, String>(MailOutboxMark::Applied) },
+            |_context, _attempt_count, _subject| async {},
+            |_context, _attempt_count, _error| async {},
+        )
+        .await
+        .expect("dispatch should succeed");
+        assert!(stats.is_empty(), "{stats:?}");
+        assert_eq!(delivered.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn retry_mark_sent_stops_at_a_lost_claim() {
+        let attempts = AtomicUsize::new(0);
+        let attempts_ref = &attempts;
+        let mark = retry_mark_sent(42, &[0, 0, 0], |_id, _attempt| async move {
+            attempts_ref.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, &str>(MailOutboxMark::ClaimLost)
+        })
+        .await
+        .expect("mark_sent should answer");
+        assert_eq!(mark, MailOutboxMark::ClaimLost);
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
+
     #[tokio::test]
     async fn retry_mark_sent_retries_until_success() {
         let attempts = Arc::new(AtomicUsize::new(0));
@@ -928,14 +1248,14 @@ mod tests {
                 if current < 3 {
                     Err("temporary db error")
                 } else {
-                    Ok(true)
+                    Ok(MailOutboxMark::Applied)
                 }
             }
         })
         .await
         .expect("mark_sent should eventually succeed");
 
-        assert!(updated);
+        assert_eq!(updated, MailOutboxMark::Applied);
         assert_eq!(attempts.load(Ordering::SeqCst), 3);
     }
 
@@ -948,7 +1268,7 @@ mod tests {
             let attempts = attempts_for_closure.clone();
             async move {
                 attempts.fetch_add(1, Ordering::SeqCst);
-                Err::<bool, _>("db down")
+                Err::<MailOutboxMark, _>("db down")
             }
         })
         .await

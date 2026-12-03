@@ -2,12 +2,12 @@
 //! and dispatching, which the public API reaches only through `dispatch_due`. The startup contract
 //! and the facade run on every backend in `tests/mail_outbox_table.rs`.
 
-use chrono::{Duration as ChronoDuration, TimeZone, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 
 use aster_forge_db::DbError;
 use aster_forge_db::schema::ForgeStore;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
-use sea_orm::{ConnectOptions, Database, EntityTrait};
+use sea_orm::{ColumnTrait, ConnectOptions, Database, EntityTrait, QueryFilter, sea_query::Expr};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 use std::sync::{
     Arc, Mutex,
@@ -15,12 +15,12 @@ use std::sync::{
 };
 
 use super::{
-    Entity, MailOutboxCreate, MailOutboxField, MailOutboxFieldProblem, MailOutboxStore,
-    MailOutboxStoreError,
+    ClaimFence, Column, Entity, MailOutboxCreate, MailOutboxField, MailOutboxFieldProblem,
+    MailOutboxStore, MailOutboxStoreError, Model,
 };
 use crate::{
-    DEFAULT_ERROR_MAX_LEN, MailOutboxDispatchConfig, MailOutboxDispatchContext,
-    MailOutboxRetryPolicy, MailOutboxStatus, MailTemplateCode, StoredMailPayload,
+    DEFAULT_ERROR_MAX_LEN, MailOutboxClaim, MailOutboxDispatchConfig, MailOutboxDispatchContext,
+    MailOutboxMark, MailOutboxRetryPolicy, MailOutboxStatus, MailTemplateCode, StoredMailPayload,
 };
 
 /// A product without migrations of its own.
@@ -222,171 +222,309 @@ impl std::fmt::Display for DispatchError {
     }
 }
 
-#[tokio::test]
-async fn mail_outbox_store_claims_due_rows_once() {
-    let store = sqlite_store().await;
-    let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
-    let row = store
-        .create(create_request(now))
+/// The stored row.
+async fn stored(store: &MailOutboxStore, id: i64) -> Model {
+    Entity::find_by_id(id)
+        .one(&store.db)
         .await
-        .expect("mail outbox row should insert");
+        .expect("the row should query")
+        .expect("the row should exist")
+}
 
-    let claimable = store
+/// The one claimable row at `now`, with processing rows stale after five minutes.
+async fn listed(store: &MailOutboxStore, now: DateTime<Utc>) -> Model {
+    let mut rows = store
         .list_claimable(now, now - ChronoDuration::minutes(5), 10)
         .await
         .expect("claimable rows should query");
-    assert_eq!(claimable.len(), 1);
-
-    assert!(
-        store
-            .try_claim(row.id, now, now - ChronoDuration::minutes(5))
-            .await
-            .expect("claim should query")
-    );
-    assert!(
-        !store
-            .try_claim(
-                row.id,
-                now + ChronoDuration::seconds(1),
-                now - ChronoDuration::minutes(5)
-            )
-            .await
-            .expect("fresh duplicate claim should query")
-    );
+    assert_eq!(rows.len(), 1, "exactly one claimable row");
+    rows.remove(0)
 }
 
+/// Claims `row` at `now`, expecting the claim to succeed.
+async fn claim(store: &MailOutboxStore, row: Model, now: DateTime<Utc>) -> (Model, ClaimFence) {
+    let MailOutboxClaim { row, fence } = store
+        .try_claim(row, now, now - ChronoDuration::minutes(5))
+        .await
+        .expect("claim should query")
+        .expect("the row should be claimed");
+    (row, fence)
+}
+
+/// An instant every backend stores exactly (microseconds), so claimed and stored rows compare.
+fn instant() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap() + ChronoDuration::microseconds(123_456)
+}
+
+/// A claim returns the row exactly as stored after the claim, and a second claim from the same
+/// listing gets nothing.
 #[tokio::test]
-async fn mail_outbox_store_reclaims_stale_processing_rows() {
+async fn a_claim_returns_the_row_as_claimed_once() {
     let store = sqlite_store().await;
-    let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
+    let now = instant();
     let row = store
         .create(create_request(now))
         .await
         .expect("mail outbox row should insert");
-    assert!(
-        store
-            .try_claim(row.id, now, now - ChronoDuration::minutes(5))
-            .await
-            .expect("claim should query")
+    let snapshot = listed(&store, now).await;
+    assert_eq!(snapshot.state_version, 0, "a new row");
+
+    let (claimed, fence) = claim(&store, snapshot.clone(), now).await;
+    assert_eq!(
+        claimed,
+        stored(&store, row.id).await,
+        "the claimed row is the stored row"
+    );
+    assert_eq!(claimed.status, MailOutboxStatus::Processing);
+    assert_eq!(claimed.processing_started_at, Some(now));
+    assert_eq!(claimed.state_version, 1);
+    assert_eq!(
+        fence,
+        ClaimFence {
+            id: row.id,
+            state_version: 1
+        }
     );
 
+    assert!(
+        store
+            .try_claim(snapshot, now, now - ChronoDuration::minutes(5))
+            .await
+            .expect("duplicate claim should query")
+            .is_none(),
+        "the same listing claims once"
+    );
+    assert!(
+        store
+            .list_claimable(
+                now + ChronoDuration::seconds(1),
+                now - ChronoDuration::minutes(5),
+                10
+            )
+            .await
+            .expect("claimable rows should query")
+            .is_empty(),
+        "a fresh claim is not claimable"
+    );
+}
+
+/// A row that another dispatcher claimed and scheduled for an immediate retry after this
+/// listing is claimable again, but not from the stale listing: its claim would carry the old
+/// `attempt_count`.
+#[tokio::test]
+async fn a_row_changed_since_listing_is_not_claimed_from_that_listing() {
+    let store = sqlite_store().await;
+    let now = instant();
+    let row = store
+        .create(create_request(now))
+        .await
+        .expect("mail outbox row should insert");
+    let stale_listing = listed(&store, now).await;
+
+    let (_, other) = claim(&store, stale_listing.clone(), now).await;
+    assert_eq!(
+        store
+            .mark_retry(other, 1, now, now, "smtp down")
+            .await
+            .expect("retry should query"),
+        MailOutboxMark::Applied
+    );
+    let current = listed(&store, now).await;
+    assert_eq!(
+        (current.status, current.attempt_count),
+        (MailOutboxStatus::Retry, 1),
+        "due again"
+    );
+
+    assert!(
+        store
+            .try_claim(stale_listing, now, now - ChronoDuration::minutes(5))
+            .await
+            .expect("claim should query")
+            .is_none(),
+        "the stale listing does not claim"
+    );
+    assert_eq!(stored(&store, row.id).await, current, "nothing written");
+    let (claimed, _) = claim(&store, current, now).await;
+    assert_eq!(claimed.attempt_count, 1, "the current listing claims");
+}
+
+/// A processing row is listed again only once its claim is stale.
+#[tokio::test]
+async fn a_processing_row_is_listed_again_once_stale() {
+    let store = sqlite_store().await;
+    let now = instant();
+    store
+        .create(create_request(now))
+        .await
+        .expect("mail outbox row should insert");
+    claim(&store, listed(&store, now).await, now).await;
+
+    let stale_before = now + ChronoDuration::minutes(1);
     let reclaimed = store
-        .list_claimable(
-            now + ChronoDuration::minutes(10),
-            now + ChronoDuration::minutes(1),
-            10,
-        )
+        .list_claimable(now + ChronoDuration::minutes(10), stale_before, 10)
         .await
         .expect("stale processing rows should query");
     assert_eq!(reclaimed.len(), 1);
-}
-
-#[tokio::test]
-async fn mail_outbox_store_marks_sent_and_clears_payload() {
-    let store = sqlite_store().await;
-    let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
-    let row = store
-        .create(create_request(now))
-        .await
-        .expect("mail outbox row should insert");
-    assert!(
-        store
-            .try_claim(row.id, now, now - ChronoDuration::minutes(5))
-            .await
-            .expect("claim should query")
-    );
-
-    assert!(
-        store
-            .mark_sent(row.id, now + ChronoDuration::seconds(2))
-            .await
-            .expect("mark sent should query")
-    );
-
-    let stored = Entity::find_by_id(row.id)
-        .one(&store.db)
-        .await
-        .expect("sent row should query")
-        .expect("sent row should exist");
-    assert_eq!(stored.status, MailOutboxStatus::Sent);
     assert_eq!(
-        stored.payload_json.as_ref(),
-        StoredMailPayload::CLEARED_JSON
+        store
+            .list_claimable(now, now - ChronoDuration::minutes(5), 10)
+            .await
+            .expect("claimable rows should query"),
+        Vec::<Model>::new(),
+        "not before the claim is stale"
     );
-    assert_eq!(store.count_active().await.expect("count should query"), 0);
 }
 
+/// After a takeover, every mark of the first claim writes nothing and reports the lost claim;
+/// the takeover's own marks apply. A stale `mark_failed` must not clear the payload the takeover
+/// is delivering.
 #[tokio::test]
-async fn mail_outbox_store_marks_retry_and_failed_only_from_processing() {
+async fn a_taken_over_claim_cannot_mark_the_row() {
     let store = sqlite_store().await;
-    let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
+    let now = instant();
     let row = store
         .create(create_request(now))
         .await
         .expect("mail outbox row should insert");
-    assert!(
-        !store
-            .mark_retry(
-                row.id,
-                1,
-                now,
-                now + ChronoDuration::seconds(5),
-                "smtp down"
-            )
-            .await
-            .expect("retry without processing should query")
-    );
-    assert!(
+    let (_, first) = claim(&store, listed(&store, now).await, now).await;
+
+    let later = now + ChronoDuration::minutes(10);
+    let (taken_over, second) = claim(&store, listed(&store, later).await, later).await;
+    assert_eq!(second.state_version, 2);
+    assert_eq!(taken_over.processing_started_at, Some(later));
+
+    assert_eq!(
         store
-            .try_claim(row.id, now, now - ChronoDuration::minutes(5))
+            .mark_sent(first, later)
             .await
-            .expect("claim should query")
+            .expect("mark sent should query"),
+        MailOutboxMark::ClaimLost
     );
-    assert!(
+    assert_eq!(
         store
-            .mark_retry(
-                row.id,
-                1,
-                now,
-                now + ChronoDuration::seconds(5),
-                "smtp down"
-            )
+            .mark_retry(first, 1, later, later, "stale")
             .await
-            .expect("retry should query")
+            .expect("mark retry should query"),
+        MailOutboxMark::ClaimLost
+    );
+    assert_eq!(
+        store
+            .mark_failed(first, 1, later, "stale")
+            .await
+            .expect("mark failed should query"),
+        MailOutboxMark::ClaimLost
+    );
+    assert_eq!(
+        stored(&store, row.id).await,
+        taken_over,
+        "the takeover's row is untouched, payload included"
     );
 
-    let retry = Entity::find_by_id(row.id)
-        .one(&store.db)
+    assert_eq!(
+        store
+            .mark_sent(second, later)
+            .await
+            .expect("mark sent should query"),
+        MailOutboxMark::Applied
+    );
+    let sent = stored(&store, row.id).await;
+    assert_eq!(sent.status, MailOutboxStatus::Sent);
+    assert_eq!(sent.payload_json.as_ref(), StoredMailPayload::CLEARED_JSON);
+    assert_eq!(sent.state_version, 3);
+    assert_eq!(
+        store
+            .mark_sent(second, later)
+            .await
+            .expect("a repeated mark should query"),
+        MailOutboxMark::ClaimLost,
+        "a mark ends its claim: a repeat (a retry after a lost acknowledgement) writes nothing"
+    );
+}
+
+/// Each mark writes its state and moves the version on, so it ends the claim.
+#[tokio::test]
+async fn each_mark_writes_its_state_and_ends_the_claim() {
+    let store = sqlite_store().await;
+    let now = instant();
+    let row = store
+        .create(create_request(now))
         .await
-        .expect("retry row should query")
-        .expect("retry row should exist");
+        .expect("mail outbox row should insert");
+
+    let (_, fence) = claim(&store, listed(&store, now).await, now).await;
+    let retry_at = now + ChronoDuration::seconds(5);
+    assert_eq!(
+        store
+            .mark_retry(fence, 1, now, retry_at, "smtp down")
+            .await
+            .expect("retry should query"),
+        MailOutboxMark::Applied
+    );
+    let retry = stored(&store, row.id).await;
     assert_eq!(retry.status, MailOutboxStatus::Retry);
     assert_eq!(retry.attempt_count, 1);
+    assert_eq!(retry.next_attempt_at, retry_at);
+    assert_eq!(retry.processing_started_at, None);
     assert_eq!(retry.last_error.as_deref(), Some("smtp down"));
-
-    assert!(
+    assert_eq!(retry.state_version, 2);
+    assert_eq!(
         store
-            .try_claim(row.id, now + ChronoDuration::seconds(6), now)
+            .mark_failed(fence, 2, now, "late")
             .await
-            .expect("retry claim should query")
-    );
-    assert!(
-        store
-            .mark_failed(row.id, 2, now + ChronoDuration::seconds(7), "permanent")
-            .await
-            .expect("failed should query")
+            .expect("failed should query"),
+        MailOutboxMark::ClaimLost,
+        "the retry ended the claim"
     );
 
-    let failed = Entity::find_by_id(row.id)
-        .one(&store.db)
-        .await
-        .expect("failed row should query")
-        .expect("failed row should exist");
+    let (_, fence) = claim(&store, listed(&store, retry_at).await, retry_at).await;
+    assert_eq!(
+        store
+            .mark_failed(fence, 2, retry_at, "permanent")
+            .await
+            .expect("failed should query"),
+        MailOutboxMark::Applied
+    );
+    let failed = stored(&store, row.id).await;
     assert_eq!(failed.status, MailOutboxStatus::Failed);
+    assert_eq!(failed.attempt_count, 2);
+    assert_eq!(failed.last_error.as_deref(), Some("permanent"));
     assert_eq!(
         failed.payload_json.as_ref(),
         StoredMailPayload::CLEARED_JSON
     );
+    assert_eq!(failed.state_version, 4);
+    assert_eq!(store.count_active().await.expect("count should query"), 0);
+}
+
+/// The version wraps at `i64::MAX`: a fence needs only to differ from the versions before it.
+#[tokio::test]
+async fn the_state_version_wraps_at_its_maximum() {
+    assert_eq!(super::next_state_version(i64::MAX), i64::MIN);
+    assert_eq!(super::next_state_version(-1), 0);
+
+    let store = sqlite_store().await;
+    let now = instant();
+    let row = store
+        .create(create_request(now))
+        .await
+        .expect("mail outbox row should insert");
+    Entity::update_many()
+        .col_expr(Column::StateVersion, Expr::value(i64::MAX))
+        .filter(Column::Id.eq(row.id))
+        .exec(&store.db)
+        .await
+        .expect("set the version");
+    let (claimed, fence) = claim(&store, listed(&store, now).await, now).await;
+    assert_eq!(claimed.state_version, i64::MIN);
+    assert_eq!(
+        store
+            .mark_sent(fence, now)
+            .await
+            .expect("mark sent should query"),
+        MailOutboxMark::Applied
+    );
+    assert_eq!(stored(&store, row.id).await.state_version, i64::MIN + 1);
 }
 
 #[tokio::test]

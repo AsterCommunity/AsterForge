@@ -29,6 +29,8 @@ pub(crate) const LAST_ERROR: &str = "last_error";
 pub(crate) const CREATED_AT: &str = "created_at";
 /// Row update timestamp column.
 pub(crate) const UPDATED_AT: &str = "updated_at";
+/// Claim fence column, moved on by every claim and mark (#204).
+pub(crate) const STATE_VERSION: &str = "state_version";
 /// Index name for due-row dispatch scans.
 pub(crate) const DUE_INDEX: &str = "idx_aster_forge_mail_outbox_due";
 /// Index name for stale-processing recovery scans.
@@ -51,4 +53,5 @@ pub(crate) const COLUMNS: &[&str] = &[
     LAST_ERROR,
     CREATED_AT,
     UPDATED_AT,
+    STATE_VERSION,
 ];

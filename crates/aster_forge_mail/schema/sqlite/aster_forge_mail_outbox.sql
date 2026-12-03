@@ -14,6 +14,7 @@ table def "next_attempt_at" "timestamp_with_timezone_text" NOT NULL
 table def "payload_json" "text" NOT NULL
 table def "processing_started_at" "timestamp_with_timezone_text"
 table def "sent_at" "timestamp_with_timezone_text"
+table def "state_version" "integer" NOT NULL DEFAULT 0
 table def "status" "varchar" ( 16 ) NOT NULL
 table def "template_code" "varchar" ( 64 ) NOT NULL
 table def "to_address" "varchar" ( 255 ) NOT NULL
