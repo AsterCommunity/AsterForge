@@ -89,9 +89,8 @@ pub enum CacheError {
         /// The minimum version.
         required: &'static str,
     },
-    /// `INFO server` answered without a `redis_version` the cache can read. (A failing `INFO`,
-    /// for instance one an ACL forbids, is [`CacheError::RedisConnection`] with Redis's own
-    /// error.)
+    /// `INFO server` answered without a `redis_version` the cache can read. (A refused `INFO`,
+    /// for instance one an ACL forbids, is [`CacheError::RedisStartupCheckRefused`].)
     #[error(
         "redis cache could not read the Redis version from INFO server; it requires Redis \
          {required} or later"
@@ -124,6 +123,19 @@ pub enum CacheError {
     RedisEvictionUnknown {
         /// The `INFO memory` field: `maxmemory` or `maxmemory_policy`.
         field: &'static str,
+    },
+    /// Redis refused a command a startup check needs, with an error that is not an outage (for
+    /// instance an ACL `NOPERM`). An unreachable or transient Redis is
+    /// [`CacheError::RedisConnection`] instead.
+    #[error(
+        "redis cache refuses to start: Redis refused {command}, which the startup checks need: \
+         {error}; allow it for the cache's Redis user"
+    )]
+    RedisStartupCheckRefused {
+        /// The command: `INFO server` or `INFO memory`.
+        command: &'static str,
+        /// Redis's error.
+        error: String,
     },
 }
 
@@ -238,7 +250,8 @@ impl Default for CacheConfig {
 /// bypass the check: a Redis older than 5.0 ([`CacheError::RedisVersionUnsupported`],
 /// [`CacheError::RedisVersionUnknown`]) and an evicting Redis under
 /// [`GcraEvictionPolicy::RequireNoEviction`] ([`CacheError::RedisEvictionUnsafe`],
-/// [`CacheError::RedisEvictionUnknown`]).
+/// [`CacheError::RedisEvictionUnknown`]), and a startup check Redis refuses outright
+/// ([`CacheError::RedisStartupCheckRefused`], for instance an ACL denying `INFO`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CacheBackendFailurePolicy {
     /// Return the construction error to the caller.
@@ -566,7 +579,8 @@ fn handle_cache_backend_failure(
             error @ (CacheError::RedisVersionUnsupported { .. }
             | CacheError::RedisVersionUnknown { .. }
             | CacheError::RedisEvictionUnsafe { .. }
-            | CacheError::RedisEvictionUnknown { .. }),
+            | CacheError::RedisEvictionUnknown { .. }
+            | CacheError::RedisStartupCheckRefused { .. }),
         )
         | (CacheBackendFailurePolicy::ReturnError, error) => Err(error),
         (CacheBackendFailurePolicy::FallbackToMemory, error) => {
@@ -758,6 +772,11 @@ mod tests {
                 },
                 CacheError::RedisEvictionUnknown {
                     field: "maxmemory_policy",
+                },
+                CacheError::RedisStartupCheckRefused {
+                    command: "INFO server",
+                    error: "NoPerm: User cache has no permissions to run the 'info' command"
+                        .to_string(),
                 },
             ]
         };

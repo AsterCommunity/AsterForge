@@ -82,14 +82,14 @@ let cache = aster_forge_cache::create_cache_with_policy(
 
 每个构造入口（`create_cache_with_policy`、`create_cache`、`MemoryCache::new`、`RedisCache::new`、`RedisCache::from_credentials`）都必须传 `CacheMetrics`：`CacheMetrics::new(recorder)` 接入产品的 `CacheMetricsRecorder`，或者显式写 `CacheMetrics::disabled()` 表示不计数。没有默认值，所以"不计数"在调用处是可见的选择。backend 在发生降级的地方自己上报（见下文 `GcraEvent`），不依赖调用方记得去记。`aster_forge_metrics` 的实现（`cache` feature）会在后续 PR 中提供。
 
-Redis backend 在连接时读取 `INFO server`。服务端低于 Redis 5.0 时构造失败，返回 `CacheError::RedisVersionUnsupported`，错误信息写明版本要求；`INFO server` 里读不到版本时返回 `CacheError::RedisVersionUnknown`；`INFO` 本身失败（比如 ACL 不允许）时返回 `CacheError::RedisConnection`，带上 Redis 自己的错误。旧版本因此在启动时就被拒绝，而不是到运行时才以脚本错误的形式出现。
+Redis backend 在连接时读取 `INFO server`。服务端低于 Redis 5.0 时构造失败，返回 `CacheError::RedisVersionUnsupported`，错误信息写明版本要求；`INFO server` 里读不到版本时返回 `CacheError::RedisVersionUnknown`；Redis 拒绝 `INFO`（比如 ACL 返回 `NOPERM`）时返回 `CacheError::RedisStartupCheckRefused { command, error }`，带上 Redis 自己的错误；只有不可达、超时等不可用错误才是 `CacheError::RedisConnection`（按 redis 错误的结构化类型区分，不看错误文本）。旧版本因此在启动时就被拒绝，而不是到运行时才以脚本错误的形式出现。
 
 Redis 的构造入口（`RedisCache::new`、`RedisCache::from_credentials`、`create_cache_with_policy`、`create_cache`）还必须传 `GcraEvictionPolicy`，同样没有默认值：Redis 在内存压力下淘汰一个存活的 GCRA 桶，下一次获取就会把它当成满桶，最多多放行 `B` 次，而且 Redis 正常回答，`GcraFallback` 不会介入。这会悄悄削弱安全限流，所以要在启动时由产品显式选择：
 
 - `RequireNoEviction`：连接时读取 `INFO memory`（不用 `CONFIG GET`，托管 Redis 常禁用 `CONFIG`，而 `INFO` 构造时本来就需要）。只接受 `maxmemory:0` 或 `maxmemory_policy:noeviction`。其他设置构造失败，返回 `CacheError::RedisEvictionUnsafe { maxmemory, policy }`，错误信息写明读到的值和改法；字段缺失或无法解析时返回 `CacheError::RedisEvictionUnknown { field }`。只在启动时检查一次：这个设置要写进部署的 Redis 配置里。
 - `AcceptEvictionRisk`：用于同时充当通用缓存、需要淘汰的 Redis。总是构造成功；读到的设置会淘汰（或读不出）时，启动时记一次 warn，带上读到的 `maxmemory` 和 `maxmemory_policy`，并接受上面的最坏情况。设置不淘汰时不记日志。
 
-保护凭据的限流应选 `RequireNoEviction`，必要时给它一个独立的、不淘汰的 Redis。`RequireNoEviction` 下 `INFO memory` 本身失败（比如 ACL 只允许 `INFO server`）时返回 `CacheError::RedisConnection`，带上 Redis 的错误；`AcceptEvictionRisk` 下则记一次 warn 后照常构造。这些都是启动配置错误，`CacheBackendFailurePolicy::FallbackToMemory` 不会把它们降级到 memory（见下文）。
+保护凭据的限流应选 `RequireNoEviction`，必要时给它一个独立的、不淘汰的 Redis。`RequireNoEviction` 下 Redis 拒绝 `INFO memory`（比如 ACL 只允许 `INFO server`）时返回 `CacheError::RedisStartupCheckRefused`；`AcceptEvictionRisk` 下则记一次 warn 后照常构造。这些都是启动配置错误，`CacheBackendFailurePolicy::FallbackToMemory` 不会把它们降级到 memory（见下文）。
 
 默认配置使用 `memory` backend、空 `endpoint` 和 3600 秒 TTL，和 Aster 产品配置文件里的历史默认值保持一致。
 
@@ -118,7 +118,7 @@ default_ttl = 3600
 - `CacheBackendFailurePolicy::ReturnError`：保留 Redis 连接错误或未知 backend 配置错误，由产品启动层映射和处理。
 - `CacheBackendFailurePolicy::FallbackToMemory`：记录 warn 并创建 memory backend（比如启动时 Redis 不可达）。
 
-启动配置错误在两种 policy 下都让构造失败（fail-fast）：Redis 低于 5.0 或读不到版本（`RedisVersionUnsupported`、`RedisVersionUnknown`），以及 `RequireNoEviction` 下会淘汰或读不到淘汰设置的 Redis（`RedisEvictionUnsafe`、`RedisEvictionUnknown`）。否则一个 `FallbackToMemory` 就能绕过这些启动检查。
+启动配置错误在两种 policy 下都让构造失败（fail-fast）：Redis 低于 5.0 或读不到版本（`RedisVersionUnsupported`、`RedisVersionUnknown`），以及 `RequireNoEviction` 下会淘汰或读不到淘汰设置的 Redis（`RedisEvictionUnsafe`、`RedisEvictionUnknown`），还有 Redis 拒绝启动检查命令（`RedisStartupCheckRefused`）。否则一个 `FallbackToMemory` 就能绕过这些启动检查。
 
 `create_cache()` 等同于 `FallbackToMemory`，返回 `Result`：启动配置错误同样返回给调用方，其余构造错误降级到 memory；新的 runtime assembly 应优先调用显式 policy API。Forge 只提供机制，不替产品决定“启动失败”还是“降级运行”。
 
@@ -185,7 +185,7 @@ match cache.gcra_acquire(&key, limit, &SystemGcraClock, GcraFallback::Local).awa
   - memory backend 和 Redis 的本地 fallback 拿到锁之后才读注入的 `GcraClock`，读到的时间不会过期。
   - 所有数值都保持在 2^53 以下，Redis Lua（double）与 Rust 的计算逐位一致：`GcraLimit::new` 要求周期至少 1 微秒且为整微秒、`burst × period` 不超过 `MAX_GCRA_SPAN`（100 年）；时钟早于 epoch 或晚于约 2112 年时返回 `GcraError::ClockOutOfRange`。
 - **有界的状态**：
-  - 桶在重新装满时失效：Redis key 用绝对时间 `PEXPIREAT ceil(TAT / 1000) + 1` 毫秒过期，与写入的执行时刻无关，不会早于 TAT，最多晚 2 毫秒；memory 上 `TAT ≤ now` 即视为空桶。
+  - 桶在重新装满时失效：Redis key 用绝对时间 `PEXPIREAT ceil(TAT / 1000) + 1` 毫秒过期，与写入的执行时刻无关，不会早于 TAT，最多晚 2 毫秒（`SET` 同时带一个相对 `PX`，即使 `PEXPIREAT` 被拒绝，已写入的桶也会过期）；memory 上 `TAT ≤ now` 即视为空桶。
   - **Redis 淘汰**：Redis 必须把桶保留到过期为止，即 `maxmemory 0` 或 `maxmemory-policy noeviction`。任何淘汰策略（包括 `volatile-*`，桶都带 TTL）下，桶被提前淘汰后视为满桶，最多多放行 `B` 次。构造时的 `GcraEvictionPolicy` 决定是拒绝启动（`RequireNoEviction`）还是接受这个风险并记 warn（`AcceptEvictionRisk`），见上文。
   - memory 的桶表每个 store 最多保存 `DEFAULT_GCRA_BUCKET_CAPACITY`（262,144）个存活的桶，可用 `with_gcra_capacity` 调整。key 最长 `MAX_GCRA_KEY_BYTES`（512 字节），超过返回 `GcraError::InvalidKey { len, max }`。
   - **权衡**：存活的桶从不淘汰，因为淘汰等于送攻击者一份新配额。代价是大量不同的 key 可以占满桶表。占满时，表会按过期顺序清掉已过期的桶；仍然满就返回 `GcraDecision::Refused { reason: CapacityExhausted }`，并记 warn（不含 key）、经 recorder 计数，调用方能把它与限流区分开。按过期顺序排列的索引让"满且无可清理"的拒绝无需扫描整表。
@@ -299,8 +299,9 @@ registry.register_bundle(aster_forge_cache::cache_health_component(
     - 保留 key 上的 WRONGTYPE 是 `CorruptState` 且不降级。
     - `invalidate_prefix("")` 删字节 key、不删桶（用独立的 Redis db，不碰其他测试的 key）。
     - 版本检查在 5.0 两侧（`INFO server` 解析）。
-    - ACL 只允许 `INFO server`、禁止 `INFO memory`：`AcceptEvictionRisk` 构造成功并恰好一条 warn，`RequireNoEviction` 构造失败并带 Redis 的错误。
-    - 四种启动配置错误在 `FallbackToMemory` 与 `ReturnError` 下都让构造失败；Redis 不可达在 `FallbackToMemory` 下仍降级到 memory。
+    - ACL 只允许 `INFO server`、禁止 `INFO memory`：`AcceptEvictionRisk` 构造成功并恰好一条 warn，`RequireNoEviction` 返回 `RedisStartupCheckRefused`；`INFO memory` 读取时的不可用错误仍是 `RedisConnection`。
+    - ACL 禁止 `PEXPIREAT`：获取返回 `CommandFailed`，已写入的桶仍有过期时间。
+    - 五种启动配置错误在 `FallbackToMemory` 与 `ReturnError` 下都让构造失败；Redis 不可达在 `FallbackToMemory` 下仍降级到 memory。
     - 淘汰策略：`RequireNoEviction` 接受 `noeviction`、`maxmemory 0`（任意策略），拒绝 `maxmemory > 0` 时的全部七种淘汰策略并写明读到的值，字段缺失或无法解析（空、`-1`、`64mb`）也拒绝；`AcceptEvictionRisk` 总是构造成功，会淘汰或读不出时恰好一条 warn（带读到的设置），不淘汰时没有日志。真实 Redis（`maxmemory 64mb`、`allkeys-lru`）上两种选择各跑一次；其余容器测试都用 `RequireNoEviction` 跑在没有 `maxmemory` 的 Redis 上。
     - Redis 5.0 且 `lua-replicate-commands no`：会写入的获取仍然成功（脚本先开启 effects replication），整段脚本在最低支持版本上跑通。
     - 测试结束时清理本轮的桶。

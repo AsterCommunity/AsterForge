@@ -99,8 +99,10 @@ local now = tonumber(server_time[1]) * 1000000 + tonumber(server_time[2])
 /// `ceil(TAT / 1000) + 1` and is gone after it, never before its TAT and at most two
 /// milliseconds after. The extra millisecond keeps the deadline in the future even if the
 /// server's clock ticks into the next millisecond between `TIME` and `PEXPIREAT` (a deadline at
-/// or before the current millisecond deletes the key at once). Numbers are written with `%.0f`,
-/// since `tostring` switches to exponent notation.
+/// or before the current millisecond deletes the key at once). The `SET` already carries a
+/// relative `PX` to about the same deadline, so a refused `PEXPIREAT` (an ACL, a renamed
+/// command) still leaves a key that expires. Numbers are written with `%.0f`, since `tostring`
+/// switches to exponent notation.
 const GCRA_BODY: &str = r"
 if now < 0 or now > 4503599627370496 then
     return {2, 0}
@@ -141,8 +143,9 @@ if (remaining + 1) * period <= slack then
 elseif remaining * period > slack then
     remaining = remaining - 1
 end
-redis.call('SET', KEYS[1], string.format('%.0f', new_tat))
-redis.call('PEXPIREAT', KEYS[1], string.format('%.0f', math.ceil(new_tat / 1000) + 1))
+local deadline = math.ceil(new_tat / 1000) + 1
+redis.call('SET', KEYS[1], string.format('%.0f', new_tat), 'PX', string.format('%.0f', deadline - math.floor(now / 1000)))
+redis.call('PEXPIREAT', KEYS[1], string.format('%.0f', deadline))
 return {1, remaining}
 ";
 
@@ -433,11 +436,13 @@ impl RedisCache {
         let mut conn =
             redis::aio::ConnectionManager::new_with_config(client, manager_config).await?;
         // Fail fast: an old server would otherwise surface only at runtime, as a script error.
-        // A failing INFO (unreachable, or not permitted by an ACL) keeps Redis's own error.
+        // A refused INFO (an ACL) is a configuration error; an unreachable Redis stays a
+        // connection error, which `FallbackToMemory` may cover.
         let info = redis::cmd("INFO")
             .arg("server")
             .query_async::<String>(&mut conn)
-            .await?;
+            .await
+            .map_err(|error| startup_check_error("INFO server", error))?;
         check_redis_version(&info)?;
         // `INFO`, not `CONFIG GET`: managed Redis services often disable `CONFIG`.
         let memory = redis::cmd("INFO")
@@ -975,16 +980,33 @@ fn parse_redis_eviction(info: &str) -> std::result::Result<RedisEviction, &'stat
     })
 }
 
+/// The error of a startup check command: an outage (unreachable, timed out, transient) stays
+/// [`CacheError::RedisConnection`]; anything else Redis answers with (an ACL `NOPERM`, a renamed
+/// command) is [`CacheError::RedisStartupCheckRefused`], which no failure policy falls back on.
+fn startup_check_error(command: &'static str, error: redis::RedisError) -> CacheError {
+    if redis_error_indicates_unavailability(&error) {
+        error.into()
+    } else {
+        CacheError::RedisStartupCheckRefused {
+            command,
+            error: error.to_string(),
+        }
+    }
+}
+
 /// Applies the product's [`GcraEvictionPolicy`](crate::GcraEvictionPolicy) to the `INFO memory`
 /// reply, or to its failure (an ACL may allow `INFO server` but not `INFO memory`):
-/// `RequireNoEviction` fails with Redis's error, `AcceptEvictionRisk` warns once and goes on.
+/// `RequireNoEviction` fails (see [`startup_check_error`]), `AcceptEvictionRisk` warns once and
+/// goes on.
 fn apply_gcra_eviction(
     info: redis::RedisResult<String>,
     choice: crate::GcraEvictionPolicy,
 ) -> Result<()> {
     match (info, choice) {
         (Ok(info), choice) => check_gcra_eviction(&info, choice),
-        (Err(error), crate::GcraEvictionPolicy::RequireNoEviction) => Err(error.into()),
+        (Err(error), crate::GcraEvictionPolicy::RequireNoEviction) => {
+            Err(startup_check_error("INFO memory", error))
+        }
         (Err(error), crate::GcraEvictionPolicy::AcceptEvictionRisk) => {
             tracing::warn!(
                 error = %error,
@@ -2725,7 +2747,18 @@ mod tests {
         };
         assert!(matches!(
             super::apply_gcra_eviction(denied(), crate::GcraEvictionPolicy::RequireNoEviction),
-            Err(crate::CacheError::RedisConnection(message)) if message.contains("no permissions")
+            Err(crate::CacheError::RedisStartupCheckRefused { command: "INFO memory", error })
+                if error.contains("no permissions")
+        ));
+        // An outage while reading INFO memory stays a connection error.
+        assert!(matches!(
+            super::apply_gcra_eviction(
+                Err(redis::RedisError::from(std::io::Error::from(
+                    std::io::ErrorKind::ConnectionReset
+                ))),
+                crate::GcraEvictionPolicy::RequireNoEviction
+            ),
+            Err(crate::CacheError::RedisConnection(_))
         ));
         let logs = aster_forge_test::logs::CapturedLogs::default();
         logs.capture(|| {

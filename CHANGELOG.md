@@ -94,8 +94,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - **Redis version.** The Redis backend now refuses to construct against a
     server older than Redis 5.0 (`CacheError::RedisVersionUnsupported`) or one
     whose `INFO server` has no readable version (`RedisVersionUnknown`). An
-    `INFO` the server refuses (an ACL, say) fails as `RedisConnection` with
-    Redis's own error.
+    `INFO` the server refuses (an ACL, say) fails as
+    `RedisStartupCheckRefused` with Redis's own error.
 
   Migration:
   - `CacheBackend` implementors and wrappers add `gcra_acquire`: forward it,
@@ -116,10 +116,11 @@ cutover: stop old instances before the new one migrates. (#139)
     is missing). `AcceptEvictionRisk`, for a Redis that is also a
     general-purpose cache with eviction, starts anyway and logs one warning
     with the observed setting (also when `INFO memory` itself is denied, which
-    fails `RequireNoEviction` with Redis's error). Products that share one evicting Redis between
+    fails `RequireNoEviction` with `RedisStartupCheckRefused`). Products that share one evicting Redis between
     the cache and security limits must choose explicitly.
   - Startup configuration errors (`RedisVersionUnsupported`,
-    `RedisVersionUnknown`, `RedisEvictionUnsafe`, `RedisEvictionUnknown`) fail
+    `RedisVersionUnknown`, `RedisEvictionUnsafe`, `RedisEvictionUnknown`, and
+    `RedisStartupCheckRefused` when Redis refuses `INFO`, e.g. an ACL) fail
     construction under `CacheBackendFailurePolicy::FallbackToMemory` too;
     only other construction errors (an unreachable Redis, for instance) still
     fall back. `create_cache` therefore returns

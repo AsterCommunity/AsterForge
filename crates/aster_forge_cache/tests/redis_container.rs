@@ -679,15 +679,17 @@ async fn gcra_permission_errors_are_command_errors_not_corrupt_state() {
         aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
     )
     .await;
+    // A refused startup check is a configuration error (no failure policy falls back on it),
+    // carrying Redis's error.
     let message = match refused {
-        Err(CacheError::RedisConnection(message)) => message,
-        Err(other) => panic!("an ACL-denied INFO must fail with Redis's error, got {other:?}"),
+        Err(CacheError::RedisStartupCheckRefused {
+            command: "INFO server",
+            error,
+        }) => error,
+        Err(other) => panic!("an ACL-denied INFO must be a refused startup check, got {other:?}"),
         Ok(_) => panic!("an ACL-denied INFO must fail construction"),
     };
-    assert!(
-        message.contains("NOPERM") || message.contains("permission"),
-        "{message}"
-    );
+    assert!(message.contains("no permissions"), "{message}");
 
     for user in [&no_get, &no_info] {
         redis::cmd("ACL")
@@ -867,15 +869,84 @@ async fn an_acl_denying_info_memory_fails_only_require_no_eviction() {
     )
     .await;
     match refused {
-        Err(CacheError::RedisConnection(message)) => {
-            assert!(message.contains("no permissions"), "{message}");
+        Err(CacheError::RedisStartupCheckRefused {
+            command: "INFO memory",
+            error,
+        }) => {
+            assert!(error.contains("no permissions"), "{error}");
         }
-        Err(other) => panic!("RequireNoEviction must fail with Redis's error, got {other:?}"),
+        Err(other) => panic!("RequireNoEviction must refuse to start, got {other:?}"),
         Ok(_) => panic!("RequireNoEviction must not start without INFO memory"),
     }
     redis::cmd("ACL")
         .arg("DELUSER")
         .arg(&user)
+        .query_async::<()>(&mut conn)
+        .await
+        .expect("remove the ACL user");
+}
+
+/// Review regression (local round 9): a refused `PEXPIREAT` (an ACL here; a renamed command on
+/// Redis 5) fails the call, and the bucket the script already wrote still expires, since the
+/// `SET` carries a relative `PX`.
+#[tokio::test]
+async fn a_refused_pexpireat_still_leaves_an_expiring_bucket() {
+    use aster_forge_cache::{GcraError, GcraFallback};
+    let container = RedisTestContainer::start(test_suite()).await;
+    let admin = redis::Client::open(container.url()).expect("redis client should open");
+    let mut conn = admin
+        .get_multiplexed_async_connection()
+        .await
+        .expect("redis connection should establish");
+    let no_pexpireat = format!("gcra-no-pexpireat-{}", std::process::id());
+    redis::cmd("ACL")
+        .arg("SETUSER")
+        .arg(&no_pexpireat)
+        .arg("on")
+        .arg(">secret-pass")
+        .arg("~*")
+        .arg("+@all")
+        .arg("-pexpireat")
+        .query_async::<()>(&mut conn)
+        .await
+        .expect("create an ACL user");
+    let base = container.url();
+    let with_user =
+        |user: &str| base.replacen("redis://", &format!("redis://{user}:secret-pass@"), 1);
+    let mut keys = GcraKeys::new(base);
+    let fresh = keys.key("gcra-acl-pexpireat");
+    let cache = RedisCache::new(
+        &with_user(&no_pexpireat),
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+        aster_forge_cache::GcraEvictionPolicy::RequireNoEviction,
+    )
+    .await
+    .expect("INFO is allowed for this user");
+    assert_eq!(
+        cache
+            .gcra_acquire(
+                &fresh,
+                gcra_limit(std::time::Duration::from_secs(30), 1),
+                &wrong_clock(),
+                GcraFallback::Refuse
+            )
+            .await,
+        Err(GcraError::CommandFailed)
+    );
+    let ttl: i64 = redis::cmd("PTTL")
+        .arg(gcra_key(&fresh))
+        .query_async(&mut conn)
+        .await
+        .expect("PTTL");
+    assert!(
+        (1..=30_002).contains(&ttl),
+        "the written bucket still expires: {ttl}"
+    );
+
+    redis::cmd("ACL")
+        .arg("DELUSER")
+        .arg(&no_pexpireat)
         .query_async::<()>(&mut conn)
         .await
         .expect("remove the ACL user");
