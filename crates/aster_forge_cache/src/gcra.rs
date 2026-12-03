@@ -274,7 +274,7 @@ pub(crate) fn now_micros(now: SystemTime) -> Option<u64> {
 /// Parses a stored TAT: a canonical decimal integer (no sign, no leading zero) up to
 /// [`MAX_GCRA_TAT_MICROS`].
 /// Only tests read TATs back from bytes; the Redis script parses its own.
-#[cfg(test)]
+#[cfg(all(test, feature = "memory"))]
 pub(crate) fn parse_tat(bytes: &[u8]) -> Option<u64> {
     crate::parse_counter(bytes).filter(|tat| *tat <= MAX_GCRA_TAT_MICROS)
 }
@@ -294,24 +294,25 @@ pub(crate) struct GcraStep {
 pub(crate) fn step(stored_tat: Option<u64>, now: u64, limit: GcraLimit) -> Option<GcraStep> {
     let period = limit.period_micros();
     let tat = stored_tat.map_or(now, |stored| stored.max(now));
-    let new_tat = tat
-        .checked_add(period)
-        .filter(|new_tat| *new_tat <= MAX_GCRA_TAT_MICROS)?;
-    // Bounded by MAX_GCRA_SPAN when the limit was built, so this cannot overflow; neither can
-    // `now + span`, since `now` is at most MAX_GCRA_NOW_MICROS.
-    let span = period * u64::from(limit.burst.get());
-    // Admitted iff `new_tat − span ≤ now`, i.e. `new_tat ≤ now + span` (no negative
-    // intermediate near the epoch).
-    let deadline = now.checked_add(span)?;
-    if new_tat > deadline {
+    // How far the bucket is ahead of `now`, and how far it may be: `(B − 1) × T`. Both are
+    // computed before any new TAT, so a limited attempt never depends on the next TAT fitting.
+    let ahead = tat - now;
+    // Bounded by MAX_GCRA_SPAN when the limit was built, so this cannot overflow.
+    let tolerance = period * u64::from(limit.burst.get() - 1);
+    if ahead > tolerance {
         return Some(GcraStep {
             decision: GcraDecision::Limited {
-                retry_after: Duration::from_micros(new_tat - deadline),
+                retry_after: Duration::from_micros(ahead - tolerance),
             },
             new_tat: None,
         });
     }
-    let remaining = u32::try_from((deadline - new_tat) / period).ok()?;
+    // Admitted: `new_tat ≤ now + B × T`, below 2^53 whenever `now` is in range; the check only
+    // guards a corrupt stored value.
+    let new_tat = tat
+        .checked_add(period)
+        .filter(|new_tat| *new_tat <= MAX_GCRA_TAT_MICROS)?;
+    let remaining = u32::try_from((tolerance - ahead) / period).ok()?;
     Some(GcraStep {
         decision: GcraDecision::Allowed { remaining },
         new_tat: Some(new_tat),

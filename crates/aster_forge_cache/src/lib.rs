@@ -89,10 +89,12 @@ pub enum CacheError {
         /// The minimum version.
         required: &'static str,
     },
-    /// The Redis server's version could not be read from `INFO server`.
+    /// `INFO server` answered without a `redis_version` the cache can read. (A failing `INFO`,
+    /// for instance one an ACL forbids, is [`CacheError::RedisConnection`] with Redis's own
+    /// error.)
     #[error(
         "redis cache could not read the Redis version from INFO server; it requires Redis \
-         {required} or later and permission to run INFO"
+         {required} or later"
     )]
     RedisVersionUnknown {
         /// The minimum version.

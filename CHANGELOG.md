@@ -73,7 +73,8 @@ cutover: stop old instances before the new one migrates. (#139)
     Redis fallback read the injected `GcraClock` after taking their lock. All
     values stay below 2^53, and a differential test checks the script against
     the Rust arithmetic exactly.
-  - **Bounded state.** Redis keys expire exactly at `ceil(TAT/1000)` ms. Memory
+  - **Bounded state.** Redis keys expire at their TAT, never before it and at
+    most 2 ms after it (`ceil(TAT/1000)` ms plus 1 ms of margin). Memory
     keeps at most `DEFAULT_GCRA_BUCKET_CAPACITY` (262,144) live buckets per
     store (`with_gcra_capacity`) and never evicts a live one, since that would
     hand out a fresh budget. A new bucket beyond the cap is
@@ -88,7 +89,9 @@ cutover: stop old instances before the new one migrates. (#139)
     `aster_forge_metrics` implementation follows in its own PR.
   - **Redis version.** The Redis backend now refuses to construct against a
     server older than Redis 5.0 (`CacheError::RedisVersionUnsupported`) or one
-    whose version it cannot read (`RedisVersionUnknown`).
+    whose `INFO server` has no readable version (`RedisVersionUnknown`). An
+    `INFO` the server refuses (an ACL, say) fails as `RedisConnection` with
+    Redis's own error.
 
   Migration:
   - `CacheBackend` implementors and wrappers add `gcra_acquire`: forward it,

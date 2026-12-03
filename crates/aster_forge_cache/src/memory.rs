@@ -98,6 +98,9 @@ impl MemoryCache {
     /// once the map is full a new bucket is refused
     /// ([`GcraRefusal::CapacityExhausted`](crate::GcraRefusal::CapacityExhausted)), logged and
     /// counted until an existing one expires.
+    ///
+    /// Configure this at construction, before the cache is used or cloned: it replaces the
+    /// bucket map, so buckets recorded so far are dropped and clones keep the old map.
     #[must_use]
     pub fn with_gcra_capacity(mut self, capacity: NonZeroUsize) -> Self {
         self.gcra = GcraStore::new(capacity, self.gcra_role, self.metrics.clone());

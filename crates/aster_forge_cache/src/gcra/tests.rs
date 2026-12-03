@@ -190,11 +190,37 @@ fn early_times_and_the_top_of_the_range_are_exact() {
     let first = step(None, 0, limit).unwrap();
     assert_eq!(first.decision, GcraDecision::Allowed { remaining: 4 });
     assert_eq!(first.new_tat, Some(1_000));
-    assert_eq!(step(Some(MAX_GCRA_TAT_MICROS), 0, limit), None);
-    assert!(step(Some(MAX_GCRA_TAT_MICROS - 1_000), 0, limit).is_some());
+    // The largest stored TAT is limited, never refused: a limited attempt computes no new TAT.
+    assert_eq!(
+        step(Some(MAX_GCRA_TAT_MICROS), 0, limit),
+        Some(GcraStep {
+            decision: GcraDecision::Limited {
+                retry_after: Duration::from_micros(MAX_GCRA_TAT_MICROS - 4_000)
+            },
+            new_tat: None
+        })
+    );
     // The largest span from the latest time stays exact.
     let widest = GcraLimit::new(MAX_GCRA_SPAN, NonZeroU32::MIN).unwrap();
     assert!(step(None, MAX_GCRA_NOW_MICROS, widest).is_some());
+}
+
+/// Review regression (round 5): at the top of the time range with the widest span, a limited
+/// attempt is limited, not "corrupt": the limit is checked before the next TAT is computed.
+#[test]
+fn a_limited_attempt_at_the_top_of_the_range_is_limited() {
+    let widest = GcraLimit::new(MAX_GCRA_SPAN, NonZeroU32::MIN).unwrap();
+    let now = MAX_GCRA_NOW_MICROS;
+    let first = step(None, now, widest).unwrap();
+    assert_eq!(first.decision, GcraDecision::Allowed { remaining: 0 });
+    let second = step(first.new_tat, now, widest).unwrap();
+    assert_eq!(
+        second.decision,
+        GcraDecision::Limited {
+            retry_after: MAX_GCRA_SPAN
+        }
+    );
+    assert_eq!(second.new_tat, None);
 }
 
 /// A clock tests set by hand.

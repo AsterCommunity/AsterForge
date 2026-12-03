@@ -86,23 +86,28 @@ local now = tonumber(server_time[1]) * 1000000 + tonumber(server_time[2])
 ///
 /// `ARGV` is the period and the burst, validated in Rust so every value stays below 2^53 and
 /// Lua's doubles compute exactly. Replies: `{1, remaining}` admitted, `{0, retry_after_micros}`
-/// limited (nothing written), `{2, 0}` a clock out of range, `false` (nil) a stored value that
-/// is not a canonical TAT below 2^53 or a key of another type (nothing written). The key
-/// expires at `ceil(TAT / 1000)` ms: `PX` counts from the millisecond floor of `now`, so the
-/// TTL is taken from that floor and the key never expires before its TAT. Numbers are written
-/// with `%.0f`, since `tostring` switches to exponent notation.
+/// limited (nothing written), `{2, 0}` a clock out of range, `false` (nil) a key of another type
+/// or a stored value that is not a canonical TAT below 2^53 (nothing written). The type is read
+/// with `TYPE`, so any other error (a permission error, say) aborts the script and surfaces as
+/// a command error, not as corrupt state.
+///
+/// The key's expiry is set relative to Redis's command time, which may be a millisecond apart
+/// from the `TIME` sample, so the TTL counts from the millisecond floor of `now` plus one
+/// millisecond of margin: the key never expires before its TAT and at most two milliseconds
+/// after it. Numbers are written with `%.0f`, since `tostring` switches to exponent notation.
 const GCRA_BODY: &str = r"
-if now > 4503599627370496 then
+if now < 0 or now > 4503599627370496 then
     return {2, 0}
 end
 local period = tonumber(ARGV[1])
 local burst = tonumber(ARGV[2])
-local stored = redis.pcall('GET', KEYS[1])
-if type(stored) == 'table' then
+local kind = redis.call('TYPE', KEYS[1])['ok']
+if kind ~= 'none' and kind ~= 'string' then
     return false
 end
 local tat = now
-if stored then
+if kind == 'string' then
+    local stored = redis.call('GET', KEYS[1])
     if #stored > 16 or not (stored == '0' or string.match(stored, '^[1-9]%d*$')) then
         return false
     end
@@ -114,22 +119,23 @@ if stored then
         tat = parsed
     end
 end
+local ahead = tat - now
+local tolerance = (burst - 1) * period
+if ahead > tolerance then
+    return {0, ahead - tolerance}
+end
 local new_tat = tat + period
 if new_tat > 9007199254740991 then
     return false
 end
-local deadline = now + burst * period
-if new_tat > deadline then
-    return {0, new_tat - deadline}
-end
-local slack = deadline - new_tat
+local slack = tolerance - ahead
 local remaining = math.floor(slack / period)
 if (remaining + 1) * period <= slack then
     remaining = remaining + 1
 elseif remaining * period > slack then
     remaining = remaining - 1
 end
-local ttl_millis = math.ceil(new_tat / 1000) - math.floor(now / 1000)
+local ttl_millis = math.ceil(new_tat / 1000) - math.floor(now / 1000) + 1
 redis.call('SET', KEYS[1], string.format('%.0f', new_tat), 'PX', string.format('%.0f', ttl_millis))
 return {1, remaining}
 ";
@@ -330,6 +336,9 @@ impl RedisCache {
 
     /// Sets how many live GCRA buckets the local fallback keeps (default
     /// [`DEFAULT_GCRA_BUCKET_CAPACITY`](crate::DEFAULT_GCRA_BUCKET_CAPACITY)).
+    ///
+    /// Configure this at construction, before the cache is used: it replaces the fallback's
+    /// bucket map, so fallback buckets recorded so far are dropped.
     #[must_use]
     pub fn with_gcra_capacity(mut self, capacity: std::num::NonZeroUsize) -> Self {
         self.inner.local = self.inner.local.with_gcra_capacity(capacity);
@@ -402,13 +411,11 @@ impl RedisCache {
         let mut conn =
             redis::aio::ConnectionManager::new_with_config(client, manager_config).await?;
         // Fail fast: an old server would otherwise surface only at runtime, as a script error.
+        // A failing INFO (unreachable, or not permitted by an ACL) keeps Redis's own error.
         let info = redis::cmd("INFO")
             .arg("server")
             .query_async::<String>(&mut conn)
-            .await
-            .map_err(|_| CacheError::RedisVersionUnknown {
-                required: MIN_REDIS_VERSION_TEXT,
-            })?;
+            .await?;
         check_redis_version(&info)?;
         Ok(Self {
             inner: RedisCacheInner::new(RedisConnectionManager::new(conn), default_ttl, metrics),
@@ -2504,6 +2511,23 @@ mod tests {
                 }
             }
         }
+        // Review regression (round 5): the widest span at the top of the range, twice on one
+        // bucket. The second attempt is limited, not "corrupt".
+        let widest =
+            crate::GcraLimit::new(crate::MAX_GCRA_SPAN, std::num::NonZeroU32::MIN).unwrap();
+        let top = crate::gcra::MAX_GCRA_NOW_MICROS;
+        let first = crate::gcra::step(None, top, widest).unwrap().new_tat;
+        for stored in [None, first] {
+            check_lua_case(
+                &script,
+                &mut conn,
+                &format!("{run}:top-{stored:?}"),
+                widest,
+                top,
+                stored,
+            )
+            .await;
+        }
         // A clock out of range.
         let key = format!("{run}:late");
         let reply: Option<(i64, i64)> = script
@@ -2515,6 +2539,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reply, Some((2, 0)));
+        let before_epoch: Option<(i64, i64)> = script
+            .key(&key)
+            .arg(1_000)
+            .arg(1)
+            .arg(-1)
+            .invoke_async(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(before_epoch, Some((2, 0)));
         // 5 periods × 4 bursts × 5 times × 18 stored values.
         assert_eq!(cases, 1_800);
     }

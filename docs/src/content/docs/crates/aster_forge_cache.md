@@ -80,7 +80,7 @@ let cache = aster_forge_cache::create_cache_with_policy(
 
 每个构造入口（`create_cache_with_policy`、`create_cache`、`MemoryCache::new`、`RedisCache::new`、`RedisCache::from_credentials`）都必须传 `CacheMetrics`：`CacheMetrics::new(recorder)` 接入产品的 `CacheMetricsRecorder`，或者显式写 `CacheMetrics::disabled()` 表示不计数。没有默认值，所以"不计数"在调用处是可见的选择。backend 在发生降级的地方自己上报（见下文 `GcraEvent`），不依赖调用方记得去记。`aster_forge_metrics` 的实现（`cache` feature）会在后续 PR 中提供。
 
-Redis backend 在连接时读取 `INFO server`。服务端低于 Redis 5.0 时构造失败，返回 `CacheError::RedisVersionUnsupported`，错误信息写明版本要求；读不到版本时返回 `CacheError::RedisVersionUnknown`（需要 INFO 权限）。旧版本因此在启动时就被拒绝，而不是到运行时才以脚本错误的形式出现。
+Redis backend 在连接时读取 `INFO server`。服务端低于 Redis 5.0 时构造失败，返回 `CacheError::RedisVersionUnsupported`，错误信息写明版本要求；`INFO server` 里读不到版本时返回 `CacheError::RedisVersionUnknown`；`INFO` 本身失败（比如 ACL 不允许）时返回 `CacheError::RedisConnection`，带上 Redis 自己的错误。旧版本因此在启动时就被拒绝，而不是到运行时才以脚本错误的形式出现。
 
 默认配置使用 `memory` backend、空 `endpoint` 和 3600 秒 TTL，和 Aster 产品配置文件里的历史默认值保持一致。
 
@@ -172,7 +172,7 @@ match cache.gcra_acquire(&key, limit, &SystemGcraClock, GcraFallback::Local).awa
   - memory backend 和 Redis 的本地 fallback 拿到锁之后才读注入的 `GcraClock`，读到的时间不会过期。
   - 所有数值都保持在 2^53 以下，Redis Lua（double）与 Rust 的计算逐位一致：`GcraLimit::new` 要求周期至少 1 微秒且为整微秒、`burst × period` 不超过 `MAX_GCRA_SPAN`（100 年）；时钟早于 epoch 或晚于约 2112 年时返回 `GcraError::ClockOutOfRange`。
 - **有界的状态**：
-  - 桶在重新装满时失效：Redis key 精确地在 `ceil(TAT / 1000)` 毫秒过期，不会早于 TAT；memory 上 `TAT ≤ now` 即视为空桶。
+  - 桶在重新装满时失效：Redis key 在 `ceil(TAT / 1000)` 毫秒再加 1 毫秒余量时过期，不会早于 TAT，最多晚 2 毫秒；memory 上 `TAT ≤ now` 即视为空桶。
   - memory 的桶表每个 store 最多保存 `DEFAULT_GCRA_BUCKET_CAPACITY`（262,144）个存活的桶，可用 `with_gcra_capacity` 调整。key 最长 `MAX_GCRA_KEY_BYTES`（512 字节），超过返回 `GcraError::InvalidKey { len, max }`。
   - **权衡**：存活的桶从不淘汰，因为淘汰等于送攻击者一份新配额。代价是大量不同的 key 可以占满桶表。占满时，表会按过期顺序清掉已过期的桶；仍然满就返回 `GcraDecision::Refused { reason: CapacityExhausted }`，并记 warn（不含 key）、经 recorder 计数，调用方能把它与限流区分开。按过期顺序排列的索引让"满且无可清理"的拒绝无需扫描整表。
 - **Redis 不可用时（47 于 2026-12-03 决定）**：每次调用必须显式传 `GcraFallback`，没有默认值，降级行为在调用处可见。
@@ -279,9 +279,11 @@ registry.register_bundle(aster_forge_cache::cache_health_component(
     - 差分测试：用同一段算术脚本（时间换成固定参数），在真实 Redis 上跑 1800 个边界组合，与 Rust 的 `gcra::step` 逐一对比返回值和存储值。
     - 真实服务端时钟：突发与限流，且调用方时钟被忽略。
     - 4 个连接的并发恰好放行 `B`。
-    - `PEXPIRETIME` 恰为 `ceil(TAT/1000)` 毫秒，被限流的尝试不改变它。
+    - `PEXPIRETIME` 落在 `[ceil(TAT/1000), ceil(TAT/1000) + 2]` 毫秒内、不早于 TAT（周期带亚毫秒余数），被限流的尝试不改变它。
+    - 时间范围顶端（`now = 2^52`、最大跨度、`burst = 1`）连续两次：第二次是限流，不是损坏状态（Rust 与差分测试都覆盖）；`now < 0` 是时钟超出范围。
+    - 脚本内的权限错误（ACL 禁止 `GET`）是 `CommandFailed` 而不是 `CorruptState`；ACL 禁止 `INFO` 时构造失败并带 Redis 的错误。
     - 保留 key 上的 WRONGTYPE 是 `CorruptState` 且不降级。
-    - `invalidate_prefix("")` 删字节 key、不删桶。
+    - `invalidate_prefix("")` 删字节 key、不删桶（用独立的 Redis db，不碰其他测试的 key）。
     - 版本检查在 5.0 两侧（`INFO server` 解析）。
     - 测试结束时清理本轮的桶。
   - fake driver：
