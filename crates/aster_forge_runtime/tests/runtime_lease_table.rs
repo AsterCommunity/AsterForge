@@ -353,22 +353,27 @@ struct StoredLease {
     updated_at: DateTime<Utc>,
 }
 
+/// The lease row, read the way `ActiveModel::insert` read it back after its insert.
+async fn read_lease_row(db: &DatabaseConnection) -> Result<Option<sea_orm::QueryResult>, DbErr> {
+    db.query_one_raw(Statement::from_sql_and_values(
+        db.get_database_backend(),
+        match db.get_database_backend() {
+            DatabaseBackend::Postgres => {
+                "SELECT owner_id, generation, expires_at, last_renewed_at, created_at, \
+                 updated_at FROM aster_forge_runtime_leases WHERE lease_id = $1"
+            }
+            _ => {
+                "SELECT owner_id, generation, expires_at, last_renewed_at, created_at, \
+                 updated_at FROM aster_forge_runtime_leases WHERE lease_id = ?"
+            }
+        },
+        [LEASE.into()],
+    ))
+    .await
+}
+
 async fn stored_lease(db: &DatabaseConnection) -> StoredLease {
-    let row = db
-        .query_one_raw(Statement::from_sql_and_values(
-            db.get_database_backend(),
-            match db.get_database_backend() {
-                DatabaseBackend::Postgres => {
-                    "SELECT owner_id, generation, expires_at, last_renewed_at, created_at, \
-                     updated_at FROM aster_forge_runtime_leases WHERE lease_id = $1"
-                }
-                _ => {
-                    "SELECT owner_id, generation, expires_at, last_renewed_at, created_at, \
-                     updated_at FROM aster_forge_runtime_leases WHERE lease_id = ?"
-                }
-            },
-            [LEASE.into()],
-        ))
+    let row = read_lease_row(db)
         .await
         .expect("read the lease row")
         .expect("the lease row");
@@ -386,7 +391,8 @@ async fn stored_lease(db: &DatabaseConnection) -> StoredLease {
 /// including just before 2000 (where `PostgreSQL`'s wire format counts from; its driver used to
 /// round sub-microsecond times there up): a fresh
 /// read on a connection the writes never used equals what each operation was given, truncated,
-/// after the first acquisition, a renewal, a release and a takeover. A contender's standby
+/// after the first acquisition, a renewal, a release and a takeover, each a microsecond apart so
+/// that every written field moves and every kept one is seen to stay. A contender's standby
 /// reports the stored expiry.
 async fn stored_timestamps_equal_a_fresh_read(backend: Backend) {
     let database = TestDatabase::new(backend).await;
@@ -441,50 +447,116 @@ async fn stored_timestamps_equal_a_fresh_read(backend: Backend) {
             "standby at {given}"
         );
 
-        // A renewal at another time within the same microsecond.
-        let renewed = given - chrono::Duration::nanoseconds(1);
-        assert!(
-            store
-                .renew(&fence("node-a", 1), renewed, renewed + ttl)
-                .await
-                .expect("renew")
-        );
-        let after_renewal = stored_lease(&reader).await;
-        assert_eq!(after_renewal.expires_at, stored + ttl, "renewed at {given}");
-        assert_eq!(after_renewal.last_renewed_at, stored);
-        assert_eq!(after_renewal.updated_at, stored);
-        assert_eq!(after_renewal.created_at, stored);
-
-        // A release keeps the generation and expires the row at the epoch.
-        store
-            .release(&fence("node-a", 1), renewed)
-            .await
-            .expect("release");
-        let released = stored_lease(&reader).await;
-        assert_eq!(released.expires_at, DateTime::UNIX_EPOCH);
-        assert_eq!(released.updated_at, stored, "released at {given}");
-        assert_eq!(released.generation, 1);
-
-        // A takeover by the contender writes its own truncated values under the next generation.
-        assert_eq!(
-            acquire(&contender, "node-b", renewed, 60).await,
-            RuntimeLeaseAcquire::Acquired { generation: 2 }
-        );
-        assert_eq!(
-            stored_lease(&reader).await,
-            StoredLease {
-                owner_id: "node-b".to_owned(),
-                generation: 2,
-                expires_at: stored + chrono::Duration::seconds(60),
-                last_renewed_at: stored,
-                created_at: stored,
-                updated_at: stored,
-            },
-            "taken over at {given}"
-        );
+        assert_later_steps(&store, &contender, &reader, given, stored).await;
     }
     reader.close().await.expect("close");
     database.cleanup().await;
+}
+
+/// Renew, release and takeover of the lease acquired at `given` (stored as `stored`), each a
+/// microsecond after the previous step.
+async fn assert_later_steps(
+    store: &RuntimeLeaseDbStore,
+    contender: &RuntimeLeaseDbStore,
+    reader: &DatabaseConnection,
+    given: DateTime<Utc>,
+    stored: DateTime<Utc>,
+) {
+    let ttl = chrono::Duration::seconds(30);
+    // Each later step one microsecond on (and still sub-microsecond): every field it
+    // writes moves, every field it keeps stays.
+    let step = |micros: i64| given + chrono::Duration::microseconds(micros);
+    let stored_step = |micros: i64| stored + chrono::Duration::microseconds(micros);
+
+    // A renewal moves expiry, last renewal and update, never creation or generation.
+    assert!(
+        store
+            .renew(&fence("node-a", 1), step(1), step(1) + ttl)
+            .await
+            .expect("renew")
+    );
+    assert_eq!(
+        stored_lease(reader).await,
+        StoredLease {
+            owner_id: "node-a".to_owned(),
+            generation: 1,
+            expires_at: stored_step(1) + ttl,
+            last_renewed_at: stored_step(1),
+            created_at: stored,
+            updated_at: stored_step(1),
+        },
+        "renewed at {given}"
+    );
+
+    // A release expires the row at the epoch and moves only the update.
+    store
+        .release(&fence("node-a", 1), step(2))
+        .await
+        .expect("release");
+    assert_eq!(
+        stored_lease(reader).await,
+        StoredLease {
+            owner_id: "node-a".to_owned(),
+            generation: 1,
+            expires_at: DateTime::UNIX_EPOCH,
+            last_renewed_at: stored_step(1),
+            created_at: stored,
+            updated_at: stored_step(2),
+        },
+        "released at {given}"
+    );
+
+    // A takeover by the contender writes its own values under the next generation and keeps
+    // the creation time.
+    assert_eq!(
+        acquire(contender, "node-b", step(3), 60).await,
+        RuntimeLeaseAcquire::Acquired { generation: 2 }
+    );
+    assert_eq!(
+        stored_lease(reader).await,
+        StoredLease {
+            owner_id: "node-b".to_owned(),
+            generation: 2,
+            expires_at: stored_step(3) + chrono::Duration::seconds(60),
+            last_renewed_at: stored_step(3),
+            created_at: stored,
+            updated_at: stored_step(3),
+        },
+        "taken over at {given}"
+    );
+}
+
+/// The session setting that ends lock waits quickly.
+fn short_lock_waits(backend: Backend) -> &'static str {
+    match backend {
+        Backend::Sqlite => "PRAGMA busy_timeout = 50",
+        #[cfg(feature = "database-container-tests")]
+        Backend::Postgres => "SET lock_timeout = '50ms'",
+        #[cfg(feature = "database-container-tests")]
+        Backend::MySql => "SET SESSION lock_wait_timeout = 1",
+    }
+}
+
+/// Statements that lock every reader out of the lease table on one connection, and the one that
+/// lets them back in.
+fn reader_lock(backend: Backend) -> (&'static [&'static str], &'static str) {
+    match backend {
+        // In the default rollback journal an exclusive lock keeps every reader out.
+        Backend::Sqlite => (&["BEGIN EXCLUSIVE"], "ROLLBACK"),
+        #[cfg(feature = "database-container-tests")]
+        Backend::Postgres => (
+            &[
+                "BEGIN",
+                "LOCK TABLE aster_forge_runtime_leases IN ACCESS EXCLUSIVE MODE",
+            ],
+            "ROLLBACK",
+        ),
+        #[cfg(feature = "database-container-tests")]
+        Backend::MySql => (
+            &["LOCK TABLES aster_forge_runtime_leases WRITE"],
+            "UNLOCK TABLES",
+        ),
+    }
 }
 
 /// A failure after the insert cannot fail the first acquisition or skip a generation (#211).
@@ -502,13 +574,7 @@ async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backend: Backend
     // The store gets one connection whose lock waits end quickly, the locker another.
     let store_db = database.second_connection().await;
     store_db
-        .execute_unprepared(match backend {
-            Backend::Sqlite => "PRAGMA busy_timeout = 50",
-            #[cfg(feature = "database-container-tests")]
-            Backend::Postgres => "SET lock_timeout = '50ms'",
-            #[cfg(feature = "database-container-tests")]
-            Backend::MySql => "SET SESSION lock_wait_timeout = 1",
-        })
+        .execute_unprepared(short_lock_waits(backend))
         .await
         .expect("short lock waits");
     let store = store_on(&store_db).await;
@@ -534,23 +600,7 @@ async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backend: Backend
         .reached()
         .await
         .expect("paused after the insert");
-    let (lock, unlock): (&[&str], &str) = match backend {
-        // In the default rollback journal an exclusive lock keeps every reader out.
-        Backend::Sqlite => (&["BEGIN EXCLUSIVE"], "ROLLBACK"),
-        #[cfg(feature = "database-container-tests")]
-        Backend::Postgres => (
-            &[
-                "BEGIN",
-                "LOCK TABLE aster_forge_runtime_leases IN ACCESS EXCLUSIVE MODE",
-            ],
-            "ROLLBACK",
-        ),
-        #[cfg(feature = "database-container-tests")]
-        Backend::MySql => (
-            &["LOCK TABLES aster_forge_runtime_leases WRITE"],
-            "UNLOCK TABLES",
-        ),
-    };
+    let (lock, unlock) = reader_lock(backend);
     for statement in lock {
         locker
             .execute_unprepared(statement)
@@ -560,8 +610,17 @@ async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backend: Backend
     paused.release();
     let acquired = acquisition.join().await.expect("acquire task");
 
-    // The lock is real: an acquisition on the store's connection now fails with the retryable
-    // error a read-back would have hit. It is not a duplicate key, so it is returned as it is.
+    // The lock is real for the read-back path: the read `ActiveModel::insert` issued after its
+    // insert now fails on the store's connection with a retryable lock timeout.
+    let read_back = read_lease_row(&store_db)
+        .await
+        .expect_err("readers are locked out");
+    assert_eq!(
+        DbError::from(read_back).database_error_kind(),
+        Some(DatabaseErrorKind::LockTimeout)
+    );
+    // An acquisition fails with the same error. It is not a duplicate key, so it is returned as
+    // it is.
     let blocked = store
         .try_acquire(RuntimeLeaseClaim {
             lease_id: "forge.lease.other",
@@ -580,6 +639,13 @@ async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backend: Backend
     );
     assert!(blocked.is_retryable());
     locker.execute_unprepared(unlock).await.expect("unlock");
+    assert!(
+        read_lease_row(&store_db)
+            .await
+            .expect("the read works again")
+            .is_some(),
+        "the inserted row is there"
+    );
 
     let acquired = acquired.unwrap_or_else(|error| {
         panic!("the held lease was reported as failed: {error:?}");
@@ -601,7 +667,7 @@ async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backend: Backend
 /// Owner ids compare byte for byte on every backend. A claimant `NODE-A` reads `node-a`'s
 /// expired lease and pauses before its compare-and-set (`runtime_lease_acquire.after_read`);
 /// `node-a` renews meanwhile. The takeover then matches neither the owner (another id) nor
-/// expiry, so it does not happen: under a case-insensitive `owner_id` (MySQL's default
+/// expiry, so it does not happen: under a case-insensitive `owner_id` (`MySQL`'s default
 /// collation) it took the renewed lease over. `NODE-A`'s fence never renews or releases
 /// `node-a`'s lease either.
 async fn owner_ids_differing_in_case_are_different_owners(backend: Backend) {
@@ -1183,8 +1249,8 @@ impl MigratorTrait for Adopted {
     }
 }
 
-async fn seed_legacy_lease(db: &DatabaseConnection) {
-    let now = Utc::now();
+/// Seeds the legacy table with a lease `old-runtime` holds from `now` for 60 seconds.
+async fn seed_legacy_lease(db: &DatabaseConnection, now: DateTime<Utc>) {
     let mut insert = Query::insert();
     insert
         .into_table(Alias::new("runtime_leases"))
@@ -1216,7 +1282,8 @@ async fn adoption_discards_the_legacy_leases(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     PreAdoption::up(db, None).await.expect("legacy schema");
-    seed_legacy_lease(db).await;
+    let now = utc("2026-06-01T12:00:00Z");
+    seed_legacy_lease(db, now).await;
     let ready =
         run_product_migrations::<Adopted>(db, ForgeMigrations::new().extend(migrations()), &lock())
             .await
@@ -1233,7 +1300,7 @@ async fn adoption_discards_the_legacy_leases(backend: Backend) {
     );
     let store = RuntimeLeaseDbStore::connect(&ready).expect("store");
     assert_eq!(
-        acquire(&store, "node-a", Utc::now(), 30).await,
+        acquire(&store, "node-a", now, 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 1 }
     );
     database.cleanup().await;
@@ -1245,7 +1312,8 @@ async fn adoption_can_import_a_lease_without_generation(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     PreAdoption::up(db, None).await.expect("legacy schema");
-    seed_legacy_lease(db).await;
+    let now = utc("2026-06-01T12:00:00Z");
+    seed_legacy_lease(db, now).await;
     // The Forge table, with the product's history still holding only the legacy migration.
     let ready = run_product_migrations::<PreAdoption>(
         db,
@@ -1263,7 +1331,6 @@ async fn adoption_can_import_a_lease_without_generation(backend: Backend) {
         }
     );
     let store = RuntimeLeaseDbStore::connect(&ready).expect("store");
-    let now = Utc::now();
     assert!(matches!(
         acquire(&store, "node-a", now, 30).await,
         RuntimeLeaseAcquire::Standby { owner: Some(owner) } if owner.owner_id == "old-runtime"

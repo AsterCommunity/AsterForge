@@ -624,10 +624,11 @@ let ready = run_product_migrations::<Migrator>(
     &options,
 )
 .await?;
+let lease_store = aster_forge_runtime::RuntimeLeaseDbStore::connect(&ready)?;
 let schedule_store = aster_forge_tasks::ScheduledTaskDbStore::connect(&ready)?;
 ```
 
-不跑 migration 的运行时用 `SchemaPreflight::new(&db).require::<ScheduledTaskDbStore>().run().await?`。store 在启动时建一次，clone 进 `LeasedScheduledRuntimeConfig`；没有别的构造函数，entity 不公开。
+不跑 migration 的运行时用 `SchemaPreflight::new(&db).require::<RuntimeLeaseDbStore>().require::<ScheduledTaskDbStore>().run().await?`，再从同一个 `ForgeReady` 分别建两个 store。store 在启动时建一次，clone 进 `LeasedScheduledRuntimeConfig`；没有别的构造函数，entity 不公开。
 
 错误是 `ScheduledTaskStoreError`：`InvalidEntry { field, problem }`（只剩类型表达不了的值：display name 或 owner id 为空、超长，零 TTL，completion 没有推进计划时间；key 由类型保证合法。请求没有触达数据库，原样重试结果相同）、`ClaimExpiryOverflow`、`Database(DbError)`。
 

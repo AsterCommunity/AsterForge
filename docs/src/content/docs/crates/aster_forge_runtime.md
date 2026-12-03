@@ -125,7 +125,7 @@ let ready = run_product_migrations::<Migrator>(
 let lease_store = aster_forge_runtime::RuntimeLeaseDbStore::connect(&ready)?;
 ```
 
-不跑 migration 的运行时用 `SchemaPreflight::new(&db).require::<RuntimeLeaseDbStore>().run().await?`。缺表或缺列在这里失败，错误按名称指出缺失的表或列和要 extend 的领域；store 方法里不再有 schema 检查，也没有 `new`、`db()`、`verify_schema()`。store 在启动时建一次，clone 后复用（clone 共享连接池）。
+不跑 migration 的运行时用 `SchemaPreflight::new(&db).require::<RuntimeLeaseDbStore>().run().await?`。缺表或缺列在这里失败，错误按名称指出缺失的表或列，并提示先跑 Forge migrations；store 方法里不再有 schema 检查，也没有 `new`、`db()`、`verify_schema()`。store 在启动时建一次，clone 后复用（clone 共享连接池）。
 
 acquire 语义：
 
