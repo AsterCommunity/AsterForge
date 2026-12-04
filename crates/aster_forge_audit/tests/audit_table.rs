@@ -545,7 +545,9 @@ async fn invalid_requests_write_nothing(backend: Backend) {
     database.cleanup().await;
 }
 
-/// The `_in` variants commit and roll back with the product's transaction.
+/// The `_in` variants commit and roll back with the product's transaction, taken as the
+/// transaction itself or lent through a `TransactionRef` (as `aster_forge_auth`'s witness lends
+/// it).
 async fn writes_follow_the_product_transaction(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
@@ -556,7 +558,10 @@ async fn writes_follow_the_product_transaction(backend: Backend) {
         .await
         .expect("write");
     store
-        .create_many_in(&txn, vec![request("rolled_back", Utc::now())])
+        .create_many_in(
+            &transaction::TransactionRef::new(&txn),
+            vec![request("rolled_back", Utc::now())],
+        )
         .await
         .expect("write many");
     transaction::rollback(txn).await.expect("rollback");
@@ -568,7 +573,10 @@ async fn writes_follow_the_product_transaction(backend: Backend) {
         .await
         .expect("write");
     store
-        .create_many_in(&txn, vec![request("committed", Utc::now()); 2])
+        .create_many_in(
+            &transaction::TransactionRef::new(&txn),
+            vec![request("committed", Utc::now()); 2],
+        )
         .await
         .expect("write many");
     transaction::commit(txn).await.expect("commit");

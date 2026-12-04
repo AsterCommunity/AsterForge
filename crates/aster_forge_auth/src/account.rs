@@ -2,6 +2,8 @@
 //!
 //! [`AccountId`] is the product's account (user) id. Forge has no account table: every
 //! Forge-owned auth row carries the product's id, with no foreign key across domains.
+//! [`AccountPublicId`] is the account's public identity, a UUID v4 in the product's own column,
+//! and the only JWT subject: the internal id never reaches a client.
 //!
 //! [`AuthTxn`] (feature `store`) is the witness of the global lock order of auth writes:
 //!
@@ -40,8 +42,11 @@ impl std::fmt::Display for AccountId {
     }
 }
 
+pub use public_id::{AccountPublicId, AccountPublicIdError};
 #[cfg(feature = "store")]
 pub use witness::{AuthTxn, Precedes, stage, with_auth_transaction};
+
+mod public_id;
 
 #[cfg(feature = "store")]
 mod witness;

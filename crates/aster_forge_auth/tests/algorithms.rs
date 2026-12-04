@@ -1,5 +1,5 @@
 //! Fixed HMAC wire vectors shared by both backend test runs, independently checked with Python's
-//! stdlib hmac/hashlib. They also pin the pre-feature JWT format (jsonwebtoken 11.1.0).
+//! stdlib hmac/hashlib. They also pin the JWT format (jsonwebtoken 11.1.0), with the public id as `sub` (#227).
 
 use aster_forge_auth::*;
 use std::sync::Arc;
@@ -8,8 +8,8 @@ mod support;
 
 const NOW: i64 = 1_700_000_000;
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-const ACCESS: &str = "eyJzdWIiOiI0MiIsInNpZCI6InNlc3Npb24tMSIsInNlc3Npb25fdmVyc2lvbiI6NywidG9rZW5fdHlwZSI6ImFjY2VzcyIsInJlc3RyaWN0aW9uIjoibm9uZSIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjoxNzAwMDAwMDYwLCJpc3MiOiJpc3N1ZXIiLCJhdWQiOiJsb2NhbC13ZWIifQ";
-const REFRESH: &str = "eyJzdWIiOiI0MiIsInNpZCI6InNlc3Npb24tMSIsInNlc3Npb25fdmVyc2lvbiI6NywidG9rZW5fdHlwZSI6InJlZnJlc2giLCJqdGkiOiJyZWZyZXNoLWp0aS1zZWNyZXQiLCJyZXN0cmljdGlvbiI6Im5vbmUiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6MTcwMDAwMDYwMCwiaXNzIjoiaXNzdWVyIiwiYXVkIjoibG9jYWwtd2ViIn0";
+const ACCESS: &str = "eyJzdWIiOiJkYmY5YTVhYy1hMzZhLTRiZmItOGQ2NS00ZTlhODk1NGI3NDEiLCJzaWQiOiJzZXNzaW9uLTEiLCJzZXNzaW9uX3ZlcnNpb24iOjcsInRva2VuX3R5cGUiOiJhY2Nlc3MiLCJyZXN0cmljdGlvbiI6Im5vbmUiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6MTcwMDAwMDA2MCwiaXNzIjoiaXNzdWVyIiwiYXVkIjoibG9jYWwtd2ViIn0";
+const REFRESH: &str = "eyJzdWIiOiJkYmY5YTVhYy1hMzZhLTRiZmItOGQ2NS00ZTlhODk1NGI3NDEiLCJzaWQiOiJzZXNzaW9uLTEiLCJzZXNzaW9uX3ZlcnNpb24iOjcsInRva2VuX3R5cGUiOiJyZWZyZXNoIiwianRpIjoicmVmcmVzaC1qdGktc2VjcmV0IiwicmVzdHJpY3Rpb24iOiJub25lIiwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjE3MDAwMDA2MDAsImlzcyI6Imlzc3VlciIsImF1ZCI6ImxvY2FsLXdlYiJ9";
 
 struct FixedIds;
 impl IdSource for FixedIds {
@@ -36,7 +36,9 @@ fn signer(key: JwtKey, policy: JwtPolicy) -> JwtSigner {
 
 fn issue(signer: &JwtSigner) -> Result<AuthTokenPair> {
     signer.issue(
-        Subject::new("42").unwrap(),
+        "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+            .parse::<AccountPublicId>()
+            .unwrap(),
         SessionId::new("session-1").unwrap(),
         SessionVersion::new(7),
         Restriction::None,
@@ -49,20 +51,20 @@ fn every_runtime_algorithm_preserves_wire_format_and_rejects_wrong_keys_and_algo
         (
             JwtAlgorithm::Hs256,
             "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9",
-            "ZswmuY4sNeweDS4IR0Uy-b9Z8oqrhrRTVtZwtsIRELk",
-            "PliodjtFz14tXsxno0UD0xIVPfUkf_L5Vm7dqDhVR5w",
+            "4tscGQh0Rs5glljYCulEdJmIp08Kz-uCtkNpdTvm9lM",
+            "apD7hXCtk10TFWpQCyyC5j-Pyw4e4LIp0RYO6T6jYO8",
         ),
         (
             JwtAlgorithm::Hs384,
             "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzM4NCJ9",
-            "cpZf5NBIOFn7dwyAEHgx_9cyK8-pdLTnLXbYQoDbILzlwHNoKpFtXPW3Mh6j7WBo",
-            "Gr9msJ9hBCZUWHS13YmqdTcHVMfEyr1uztV9h3S_sVpJFV7RPBAMqPMZGu-JLlgB",
+            "mj4bu-ObU4W9O66PUa1gQCEIXzNNDZVZC-mgc_K19cKlDbzYeqXQlUX-XOM1KWT0",
+            "uDHfw1P2JuOWqV1J5nGxEkB3bi76d60YgL4UoQMmK9rBsbASRH0tEZrx7NWph0iw",
         ),
         (
             JwtAlgorithm::Hs512,
             "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9",
-            "ig988p0f6a3uEGfTJd1ZNKtTsRT4igXoN42pGRaWfyopMqGZCK6IxgqlqBsDal06FsdFTN5aom51GO_lGFE_vw",
-            "q58mGmkrNm0beADSlABXFdBnVyflXO5LxUYaZy8WQqZvLBEm2FgZIztiILJyZdl5TXSKtUrHTx8O1qJu31Z7rw",
+            "XCuS61q9Y6qLQQJ9Cn-_DtPIw4YH6_jr7apjTcHAh9uW-I_X7Kxi8ZC8xpw4JvfR4OqWmIB6E7TmzK-h13lIsw",
+            "krMOWvvNHLtRAm9ASCnkALALTOU263qMMcrPjtFWtNIzYzk90xQBULNwDm_fLyXx3WVpg44-lTOpgHB_cWPbqQ",
         ),
     ] {
         let policy = policy(algorithm);
@@ -94,9 +96,14 @@ fn every_runtime_algorithm_preserves_wire_format_and_rejects_wrong_keys_and_algo
             let legacy = format!("{header}.{payload}.{signature}");
             assert_eq!(*token, legacy, "{algorithm:?} {kind:?}");
             let verified = validator.verify(&legacy, kind).unwrap();
-            assert_eq!(verified.claims().sub.as_str(), "42");
+            assert_eq!(
+                verified.claims().sub.to_string(),
+                "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+            );
             assert_eq!(wrong_key.verify(token, kind), Err(AuthError::InvalidToken));
-            let tampered = format!("{header}.{payload}.a{}", &signature[1..]);
+            // Replace the first signature character with a different one.
+            let first = if signature.starts_with('a') { 'b' } else { 'a' };
+            let tampered = format!("{header}.{payload}.{first}{}", &signature[1..]);
             assert_eq!(
                 validator.verify(&tampered, kind),
                 Err(AuthError::InvalidToken)
