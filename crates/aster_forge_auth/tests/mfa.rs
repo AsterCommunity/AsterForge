@@ -326,10 +326,10 @@ async fn race(
 /// either: the barrier only lines up the starts, and the row lock serializes the checks, so a
 /// store that read the marker under the lock and then wrote unconditionally could also have one
 /// winner here. On `PostgreSQL` and `MySQL` every other check is `Rejected`. On `SQLite` the
-/// connections really
-/// contend, but its single writer lock already serializes them (a loser waits, or fails as busy on
-/// a stale snapshot), so no implementation could be accepted twice; the run checks that losers
-/// are only `Rejected` or busy.
+/// connections really contend and the run asserts exactly one `Accepted` while every other check
+/// is `Rejected` or fails as busy (a loser waiting for the writer lock past its timeout, or on a
+/// stale snapshot); the writer lock serializes the checks, which is not the replay guarantee
+/// either.
 async fn exactly_one_winner(database: &TestDatabase, store: &MfaStore, code: &str, recovery: bool) {
     let budget = Arc::new(ample().await);
     let clock = TestClock::at(T0 + 2 * STEP);
