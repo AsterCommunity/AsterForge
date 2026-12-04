@@ -534,15 +534,21 @@ async fn pending_flows_expire_and_are_consumed_once(backend: Backend) {
     database.cleanup().await;
 }
 
-/// An offer this store did not write (an unknown basis, a confirmed-email offer without its
-/// email) reads as no offer: fail closed.
+/// An offer of a shape this store does not write (an unknown basis, a confirmed-email offer
+/// without an email or with an empty one, a password offer with an email) reads as no offer:
+/// fail closed.
 async fn stored_offers_fail_closed(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (_, store) = stores(db).await;
     let clock = ManualClock::at(T0);
     let (flow, _) = pending_flow(db, &store, &*clock, "tampered").await;
-    for (basis, email) in [("magic", "NULL"), ("confirmed_email", "NULL")] {
+    for (basis, email) in [
+        ("magic", "NULL"),
+        ("confirmed_email", "NULL"),
+        ("confirmed_email", "''"),
+        ("password", "'owner@example.com'"),
+    ] {
         db.execute_unprepared(&format!(
             "UPDATE {PENDING_TABLE} SET offer_account_id = 7, offer_basis = '{basis}', \
              offer_email = {email} WHERE flow_hash = '{}'",
@@ -556,7 +562,7 @@ async fn stored_offers_fail_closed(backend: Backend) {
                 .expect("live")
                 .offer,
             None,
-            "{basis}"
+            "{basis} with {email}"
         );
     }
     database.cleanup().await;

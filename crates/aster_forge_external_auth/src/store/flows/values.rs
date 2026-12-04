@@ -1,10 +1,10 @@
-//! The keys and lifetimes of the flow tables. Secrets are stored only as their SHA-256 hashes
-//! (lowercase hex), computed here.
+//! The keys and lifetimes of the flow tables. The `state`, the browser secret and the pending
+//! flow token are stored only as their SHA-256 hashes (lowercase hex), computed here. The nonce
+//! and PKCE verifier are stored as they are: the callback needs them back.
 
 use super::super::{ExternalAuthField, ExternalAuthFieldProblem, Result, invalid};
 
-/// The hash of a sign-in's `state` (SHA-256, lowercase hex): a login flow's key. Secrets of the
-/// flow tables are stored only as such hashes.
+/// The hash of a sign-in's `state` (SHA-256, lowercase hex): a login flow's key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StateHash(String);
 

@@ -103,8 +103,9 @@ pub(crate) struct PendingFlow {
     pub(crate) display_name: Option<String>,
     pub(crate) preferred_username: Option<String>,
     pub(crate) return_path: String,
-    /// `None` until offered. A stored offer this store did not write (an unknown basis, a
-    /// confirmed-email offer without its email) reads as `None`: no offer, no link.
+    /// `None` until offered. A stored offer of a shape this store does not write (an unknown
+    /// basis, a confirmed-email offer without a valid email, a password offer with one) reads as
+    /// `None`: no offer, no link.
     pub(crate) offer: Option<LinkOffer>,
     pub(crate) created_at: DateTime<Utc>,
     pub(crate) expires_at: DateTime<Utc>,
@@ -452,6 +453,9 @@ impl ExternalAuthFlowStore {
 
     /// Deletes up to `limit` login and pending flows that expired by now, login flows first, in
     /// batches of at most 256 rows each committed on its own, and returns how many it deleted.
+    /// Maintenance, outside any auth transaction (as `VerificationTokenStore::delete_expired`):
+    /// each batch locks only rows no live step can take (already expired), and only of the flow
+    /// stage, so it cannot invert the lock order.
     /// Run it periodically: the tables are bounded only by the sign-ins started within the
     /// lifetimes plus what this has not removed yet.
     ///
@@ -551,13 +555,17 @@ fn pending(row: pending_flow::Model) -> PendingFlow {
         row.offer_basis.as_deref(),
         row.offer_email,
     ) {
-        (Some(account), Some(OFFER_CONFIRMED_EMAIL), Some(email)) => {
+        // Exactly the shapes `offer_in` writes: a confirmed email it would accept, or no email
+        // with a password offer.
+        (Some(account), Some(OFFER_CONFIRMED_EMAIL), Some(email))
+            if check_text(ExternalAuthField::Email, &email, SNAPSHOT_MAX_BYTES, false).is_ok() =>
+        {
             Some(LinkOffer::ConfirmedEmail {
                 account: AccountId::new(account),
                 email,
             })
         }
-        (Some(account), Some(OFFER_PASSWORD), _) => Some(LinkOffer::Password {
+        (Some(account), Some(OFFER_PASSWORD), None) => Some(LinkOffer::Password {
             account: AccountId::new(account),
         }),
         _ => None,
