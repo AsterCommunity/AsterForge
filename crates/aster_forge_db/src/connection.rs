@@ -248,7 +248,7 @@ fn validate_url(url: &DatabaseUrl) -> Result<()> {
 const SUPPORTED_SCHEMES: [&str; 4] = ["sqlite", "postgres", "postgresql", "mysql"];
 
 /// Rejects a URL whose scheme names no supported backend, such as `mariadb://` (#174, #278),
-/// before any connection: SeaORM has no driver for them and would fail on every connection retry.
+/// before any connection: `SeaORM` has no driver for them and would fail on every connection retry.
 fn require_supported_scheme(url: &str) -> Result<()> {
     let url = url.trim_start();
     let supported = url.split_once(':').is_some_and(|(scheme, _)| {
