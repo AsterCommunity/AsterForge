@@ -896,7 +896,14 @@ cutover: stop old instances before the new one migrates. (#139)
   replacement for each. The block is managed by aster-automation's shared
   clippy contract, which distributes it to products gated by their locked
   `aster_forge_db` version; raw uses opt out with
-  `#[expect(clippy::disallowed_methods, reason = "...")]`.
+  `#[expect(clippy::disallowed_methods, reason = "...")]`. Entities never
+  create tables (#177): the entity DDL builders
+  (`Schema::create_{table,table_with_index,index,enum}_from_entity`,
+  `Schema::create_enum_from_active_enum`, `SchemaBuilder::{register, apply}`)
+  are disallowed as well, gated by `aster_forge_db_migration`, so a table, in
+  tests too, comes only from its migration entries through
+  `run_product_migrations`; only the schema-equals-entity check builds entity
+  DDL.
 
 - **Runtime lease fencing** — A leader whose renewal stalls can no longer keep
   acting unchecked after another instance takes over (#124).
