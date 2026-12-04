@@ -9,6 +9,7 @@ item KEY `idx_aster_forge_mail_outbox_sent_at` (`sent_at`)
 item PRIMARY KEY (`id`)
 item UNIQUE KEY `idx_aster_forge_mail_outbox_idempotency_key` (`idempotency_key`)
 item `attempt_count` int NOT NULL DEFAULT '0'
+item `claimed_by` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL
 item `created_at` datetime(6) NOT NULL
 item `id` bigint NOT NULL AUTO_INCREMENT
 item `idempotency_key` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL

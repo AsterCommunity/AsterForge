@@ -37,6 +37,8 @@ pub(crate) const UPDATED_AT: &str = "updated_at";
 pub(crate) const STATE_VERSION: &str = "state_version";
 /// Unique index name for the idempotency key.
 pub(crate) const IDEMPOTENCY_KEY_INDEX: &str = "idx_aster_forge_mail_outbox_idempotency_key";
+/// The runtime instance that claimed the row last (#239), for operators only.
+pub(crate) const CLAIMED_BY: &str = "claimed_by";
 /// Index name for due-row dispatch scans.
 pub(crate) const DUE_INDEX: &str = "idx_aster_forge_mail_outbox_due";
 /// Index name for stale-processing recovery scans.
@@ -62,4 +64,5 @@ pub(crate) const COLUMNS: &[&str] = &[
     CREATED_AT,
     UPDATED_AT,
     STATE_VERSION,
+    CLAIMED_BY,
 ];

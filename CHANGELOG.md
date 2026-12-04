@@ -15,7 +15,8 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.mail/m20261204_000001_mail_outbox`
   (`aster_forge_mail::migrations()`, feature `migrations`) —
   `aster_forge_mail_outbox`, including the claim fence column `state_version` (#204), the
-  unique byte-wise `idempotency_key` and the `request_digest` (#232).
+  unique byte-wise `idempotency_key` and the `request_digest` (#232), and the operators' column
+  `claimed_by` (#239).
 - `com.astercosm.forge.audit/m20261204_000001_audit_logs`
   (`aster_forge_audit::migrations()`, feature `migrations` of `aster_forge_audit`)
   — `aster_forge_audit_logs`.
@@ -75,6 +76,11 @@ cutover: stop old instances before the new one migrates. (#139)
   supported.
   `TlsNotCompiled { krate, what }` is the one error for a configuration that requires TLS in a
   build without a backend.
+
+- **`aster_forge_utils::id::RuntimeId` (#239)** — a validated runtime instance id in the format
+  `new_runtime_id()` generates (`runtime-` and 32 lowercase hex digits, `RuntimeId::BYTES` = 40),
+  with `RuntimeIdError`, which never repeats the input. Stores that record which instance did
+  something take it (the mail outbox's `claimed_by`); no new generator.
 
 - **The scheduled task table moves into `aster_forge_tasks` (breaking, RFC 0001 phase 3)** —
   `aster_forge_scheduled_tasks` is now owned by `aster_forge_tasks`: the crate-private entity and
@@ -750,6 +756,36 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_http` with default features while another selects `native-tls` now fails to
   compile: set `default-features = false` there.
 
+- **Mail outbox: duplicate delivery only on a crash (breaking, #239)** — the takeover window
+  (`processing_stale_secs`) and the SMTP send timeout were configured independently, so with a
+  slow relay a second dispatcher could take over a row the first was still sending and both
+  delivered it. Now one value is configured: `MailOutboxDispatchConfig::new(batch_size,
+  send_timeout: Duration, drain_max_rounds, retry_policy)` returns
+  `Result<_, MailOutboxDispatchConfigError>` (`ZeroSendTimeout`, `SendTimeoutTooLong` past
+  `MAIL_OUTBOX_MAX_SEND_TIMEOUT`, one hour), `dispatch_mail_outbox` abandons a `deliver` that
+  outlives it (a failed attempt, `mail delivery timed out after <n> ms`), and
+  `processing_stale()` derives the window: send timeout + the `mark_sent` retry delays +
+  `MAIL_OUTBOX_TAKEOVER_MARGIN` (60 s), so a takeover only happens after the first dispatcher gave
+  up. The remaining duplicate, a crash between SMTP acceptance and the `sent` mark, is the
+  documented at-least-once residual; it is made harmless by a stable `Message-ID`: `MailMessage`
+  gains `idempotency_key: Option<IdempotencyKey>`, `MailMessage::message_id()` derives
+  `<sha256(tag, from address, key)@from-domain>`, and `SmtpMailSender` sets it, so every
+  redelivery of a row carries one id (direct sends without a key set none, as before). The
+  outbox records `claimed_by`, the `RuntimeId` of the last claimant, for operators
+  (`MailOutboxEntry::claimed_by`); it is never part of a fence. `MailOutboxStore` is now built
+  with `connect_with(&ready, instance)` (`ForgeStore::Config = RuntimeId`). Migration: replace
+  `MailOutboxDispatchConfig::new(batch, stale_secs, rounds, policy)` with
+  `MailOutboxDispatchConfig::new(batch, send_timeout, rounds, policy)?` at startup (pick the
+  send timeout your SMTP sender uses; the old stale value is gone) and read
+  `config.processing_stale()` instead of the field; a custom `list_claimable` for
+  `dispatch_mail_outbox` receives a `Duration`; pass `Some(entry.idempotency_key)` as the new
+  last argument of `send_rendered_with` when delivering an outbox row (`None` otherwise) and set
+  `idempotency_key` in `MailMessage` literals; build the store with
+  `MailOutboxStore::connect_with(&ready, RuntimeId::parse(&owner_id)?)` where `owner_id` is the
+  process's `new_runtime_lease_owner_id()`. Tests: the window boundaries and saturation, a
+  delivery abandoned exactly at the timeout on paused time, the pinned `Message-ID` and its
+  header, and on SQLite, PostgreSQL and MySQL a takeover by another instance overwriting
+  `claimed_by` while the version fence alone refuses the first claim.
 - **Mail outbox creates are idempotent: one `create_in` with a required key (breaking, #232)**
   — a lost response to the outbox `INSERT` (a dropped connection after the server committed)
   left the caller unable to tell whether the mail was queued, and a retry queued, and sent, it

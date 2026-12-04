@@ -49,6 +49,12 @@ use tokio::sync::Notify;
 
 const TABLE: &str = "aster_forge_mail_outbox";
 
+/// A runtime instance id, as a product passes the one its process generated.
+fn instance() -> aster_forge_utils::id::RuntimeId {
+    aster_forge_utils::id::RuntimeId::parse(&aster_forge_utils::id::new_runtime_id())
+        .expect("a generated runtime id")
+}
+
 /// A fresh idempotency key: every call queues its own row.
 fn fresh_key() -> IdempotencyKey {
     IdempotencyKey::parse(&uuid::Uuid::new_v4().to_string()).expect("a UUID is a valid key")
@@ -124,7 +130,7 @@ async fn the_mail_set_makes_the_store_ready(backend: Backend) {
             .collect::<Vec<_>>(),
         [TABLE]
     );
-    let store = MailOutboxStore::connect(&ready).expect("store");
+    let store = MailOutboxStore::connect_with(&ready, instance()).expect("store");
     store
         .create_in(&database.db, request("operator@example.com", Utc::now()))
         .await
@@ -136,7 +142,7 @@ async fn the_mail_set_makes_the_store_ready(backend: Backend) {
         .run()
         .await
         .expect("preflight");
-    MailOutboxStore::connect(&preflight).expect("store from the preflight");
+    MailOutboxStore::connect_with(&preflight, instance()).expect("store from the preflight");
     database.cleanup().await;
 }
 
@@ -147,7 +153,7 @@ async fn without_the_mail_set_the_table_is_missing(backend: Backend) {
     let ready = run_product_migrations::<NoProduct>(&database.db, ForgeMigrations::new(), &lock())
         .await
         .expect("no domain");
-    let error = MailOutboxStore::connect(&ready).expect_err("mail not extended");
+    let error = MailOutboxStore::connect_with(&ready, instance()).expect_err("mail not extended");
     assert_eq!(error.domain(), &DOMAIN);
     assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
     assert!(
@@ -272,8 +278,11 @@ async fn unknown_mail_history_is_refused(backend: Backend) {
 /// Every field at its limit and microsecond timestamps read back unchanged.
 async fn facade_round_trip(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     let address = format!("{}@example.com", long("a", 255 - "@example.com".len()));
     // A product's own code at the column's width.
     let code = format!("share_notice_{}", long("x", 64 - "share_notice_".len()));
@@ -315,8 +324,11 @@ async fn facade_round_trip(backend: Backend) {
 /// Invalid requests are refused before anything is written, exactly one byte past each limit.
 async fn invalid_requests_write_nothing(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     let now = Utc::now();
     for (invalid, field, problem) in [
         (
@@ -395,8 +407,11 @@ impl std::fmt::Display for ProductError {
 /// transaction; a retry of a committed request inside another transaction finds the row.
 async fn create_in_follows_the_product_transaction(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     let rolled_back = request("rolled-back@example.com", at(1, 0));
     let result = transaction::with_transaction(&database.db, async |txn| {
         store.create_in(txn, rolled_back.clone()).await?.created();
@@ -436,8 +451,11 @@ fn key(value: &str) -> IdempotencyKey {
 /// happened to the row since: still pending, claimed, or sent with its payload cleared.
 async fn the_same_request_twice_is_one_row(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     let first = MailOutboxCreate {
         idempotency_key: key("password_reset:42"),
         next_attempt_at: at(10, 5) + Duration::nanoseconds(300),
@@ -494,8 +512,11 @@ async fn the_same_request_twice_is_one_row(backend: Backend) {
 /// unchanged.
 async fn a_different_request_under_a_taken_key_conflicts(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     let first = MailOutboxCreate {
         idempotency_key: key("verify:7"),
         ..request("first@example.com", at(0, 0))
@@ -546,8 +567,11 @@ async fn a_different_request_under_a_taken_key_conflicts(backend: Backend) {
 /// the first create's schedule. Only the content is compared, never a time.
 async fn a_request_rebuilt_at_another_time_is_already_present(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     let first = MailOutboxCreate {
         idempotency_key: key("verify:rebuilt"),
         next_attempt_at: at(10, 0),
@@ -589,8 +613,11 @@ async fn a_request_rebuilt_at_another_time_is_already_present(backend: Backend) 
 /// `MySQL`, whose default collation would fold them together.
 async fn keys_differing_in_case_are_distinct(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     for value in ["Key", "key", "KEY"] {
         store
             .create_in(
@@ -615,8 +642,11 @@ async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend) {
     use aster_forge_db::interleave::{InterleaveError, Scenario};
 
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     let mail = MailOutboxCreate {
         idempotency_key: key("login_code:session-9"),
         ..request("lost@example.com", at(3, 4))
@@ -662,8 +692,11 @@ async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend) {
 #[cfg(feature = "database-container-tests")]
 async fn a_retry_in_an_older_snapshot_finds_the_row(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     let mail = MailOutboxCreate {
         idempotency_key: key("snapshot:1"),
         ..request("snapshot@example.com", at(0, 0))
@@ -689,8 +722,11 @@ async fn a_retry_in_an_older_snapshot_finds_the_row(backend: Backend) {
 async fn concurrent_creates_of_one_request_queue_one_row(backend: Backend) {
     const WRITERS: usize = 8;
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     let mail = MailOutboxCreate {
         idempotency_key: key("invite:team-3:user-8"),
         ..request("race@example.com", at(0, 0))
@@ -735,8 +771,11 @@ async fn concurrent_creates_of_one_request_queue_one_row(backend: Backend) {
 /// goes to retry with the delivery error; neither stays due.
 async fn dispatch_marks_sent_and_retry(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     let due = Utc::now() - Duration::seconds(5);
     let sent = store
         .create_in(&database.db, request("ok@example.com", due))
@@ -750,10 +789,11 @@ async fn dispatch_marks_sent_and_retry(backend: Backend) {
         .created();
     let config = MailOutboxDispatchConfig::new(
         20,
-        60,
+        std::time::Duration::from_mins(1),
         1,
         MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN),
-    );
+    )
+    .expect("a valid dispatch config");
     let stats = store
         .dispatch_due(
             &aster_forge_mail::SystemMailOutboxClock,
@@ -795,8 +835,11 @@ async fn dispatch_marks_sent_and_retry(backend: Backend) {
 async fn a_product_template_code_round_trips(backend: Backend) {
     const QUOTA_WARNING: MailTemplateCode = MailTemplateCode::new("quota_warning_90");
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     let row = store
         .create_in(
             &database.db,
@@ -839,8 +882,11 @@ async fn a_product_template_code_round_trips(backend: Backend) {
 /// a database error instead of reaching delivery as an unchecked code.
 async fn a_stored_code_breaking_the_rules_fails_the_listing(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     let row = store
         .create_in(
             &database.db,
@@ -913,10 +959,11 @@ fn instant() -> DateTime<Utc> {
 fn threshold_config() -> MailOutboxDispatchConfig {
     MailOutboxDispatchConfig::new(
         20,
-        60,
+        std::time::Duration::from_mins(1),
         1,
         MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN),
     )
+    .expect("a valid dispatch config")
 }
 
 /// One pass at `clock` that delivers successfully; returns how many rows it claimed.
@@ -938,8 +985,11 @@ async fn claimed_at(store: &MailOutboxStore, clock: DateTime<Utc>) -> usize {
 /// delivery schedules the retry from the same clock, due exactly `retry_delay_secs(1)` later.
 async fn a_row_is_due_exactly_at_its_next_attempt(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     let due = instant();
     store
         .create_in(
@@ -988,8 +1038,11 @@ async fn a_row_is_due_exactly_at_its_next_attempt(backend: Backend) {
 /// injected clock, not a tick before.
 async fn a_processing_row_is_taken_over_exactly_when_stale(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     let claimed = instant();
     store
         .create_in(
@@ -999,7 +1052,8 @@ async fn a_processing_row_is_taken_over_exactly_when_stale(backend: Backend) {
         .await
         .expect("row")
         .created();
-    let stale = claimed + Duration::seconds(threshold_config().processing_stale_secs);
+    let stale =
+        claimed + Duration::from_std(threshold_config().processing_stale()).expect("a window");
     let seen = std::sync::Mutex::new(Vec::new());
     let (store_ref, seen_ref) = (&store, &seen);
     let stats = store
@@ -1046,10 +1100,11 @@ impl FirstOutcome {
         };
         MailOutboxDispatchConfig::new(
             20,
-            60,
+            std::time::Duration::from_mins(1),
             1,
             MailOutboxRetryPolicy::new(max_attempts, DEFAULT_ERROR_MAX_LEN),
         )
+        .expect("a valid dispatch config")
     }
 
     fn delivery(self) -> Result<String, TestDispatchError> {
@@ -1060,14 +1115,110 @@ impl FirstOutcome {
     }
 }
 
+/// `claimed_by` records the instance that claimed the row last, for operators: unset on create,
+/// the claimant while it delivers, overwritten by a takeover from another instance, and kept by
+/// the sent mark. The first instance's mark is still refused by the version fence alone
+/// (`a_taken_over_claim_cannot_overwrite_the_takeover` runs the same takeover within one
+/// instance, where `claimed_by` cannot tell the claims apart).
+async fn a_takeover_records_the_new_claimant(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let ready = migrate_mail(&database.db).await.expect("migrate");
+    let (first_id, second_id) = (&instance(), &instance());
+    let first_store = MailOutboxStore::connect_with(&ready, first_id.clone()).expect("store");
+    let second_store = MailOutboxStore::connect_with(&ready, second_id.clone()).expect("store");
+    let db = &database.db;
+    let claimed = instant();
+    let row = first_store
+        .create_in(
+            &database.db,
+            request("claimant@example.com", claimed - Duration::seconds(1)),
+        )
+        .await
+        .expect("row")
+        .created();
+    assert_eq!(row.claimed_by, None, "no claim yet");
+    let takeover_at =
+        claimed + Duration::from_std(threshold_config().processing_stale()).expect("a window");
+    let (first_delivering, takeover_delivering, release_takeover) =
+        (&Notify::new(), &Notify::new(), &Notify::new());
+    let first = async {
+        first_store
+            .dispatch_due(
+                &At(claimed),
+                &threshold_config(),
+                |delivered| async move {
+                    assert_eq!(delivered.claimed_by.as_ref(), Some(first_id));
+                    assert_eq!(
+                        fresh_entry(db, delivered.id).await.claimed_by,
+                        Some(first_id.clone())
+                    );
+                    first_delivering.notify_one();
+                    takeover_delivering.notified().await;
+                    Ok::<_, TestDispatchError>("Subject".to_owned())
+                },
+                |_context, _attempt, _subject| async { panic!("the first claim was lost") },
+                |_context, _attempt, _error| async { panic!("the first claim was lost") },
+            )
+            .await
+            .expect("first dispatch")
+    };
+    let takeover = async {
+        first_delivering.notified().await;
+        let stats = second_store
+            .dispatch_due(
+                &At(takeover_at),
+                &threshold_config(),
+                |taken| async move {
+                    assert_eq!(taken.claimed_by.as_ref(), Some(second_id));
+                    assert_eq!(
+                        fresh_entry(db, taken.id).await.claimed_by,
+                        Some(second_id.clone()),
+                        "the takeover overwrote the claimant"
+                    );
+                    takeover_delivering.notify_one();
+                    release_takeover.notified().await;
+                    Ok::<_, TestDispatchError>("Subject".to_owned())
+                },
+                |_context, _attempt, _subject| async {},
+                |_context, _attempt, _error| async {},
+            )
+            .await
+            .expect("takeover dispatch");
+        assert_eq!(stats.claimed, 1, "the stale claim was not taken over");
+        stats
+    };
+    // The first claimant finishes (and loses its mark) before the takeover is released.
+    let (first_stats, takeover_stats) = tokio::join!(
+        async {
+            let stats = first.await;
+            release_takeover.notify_one();
+            stats
+        },
+        takeover
+    );
+    assert_eq!((first_stats.claimed, first_stats.claims_lost), (1, 1));
+    assert_eq!((takeover_stats.claimed, takeover_stats.sent), (1, 1));
+    let sent = fresh_entry(&database.db, row.id).await;
+    assert_eq!(sent.status, MailOutboxStatus::Sent);
+    assert_eq!(
+        sent.claimed_by,
+        Some(second_id.clone()),
+        "the sent mark keeps the claimant"
+    );
+    database.cleanup().await;
+}
+
 /// A row claimed by a first dispatcher at `claimed` is taken over by a second one at the stale
 /// threshold while the first is still delivering. The first then finishes with `outcome`: its
 /// mark writes nothing and the pass reports the lost claim, the row stays the takeover's claim
 /// with its payload, and the takeover's own mark applies.
 async fn a_taken_over_claim_cannot_overwrite_the_takeover(backend: Backend, outcome: FirstOutcome) {
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     let claimed = instant();
     let row = store
         .create_in(
@@ -1077,7 +1228,8 @@ async fn a_taken_over_claim_cannot_overwrite_the_takeover(backend: Backend, outc
         .await
         .expect("row")
         .created();
-    let takeover_at = claimed + Duration::seconds(threshold_config().processing_stale_secs);
+    let takeover_at =
+        claimed + Duration::from_std(threshold_config().processing_stale()).expect("a window");
     let (first_delivering, takeover_delivering, release_takeover) =
         (&Notify::new(), &Notify::new(), &Notify::new());
 
@@ -1170,8 +1322,11 @@ async fn a_taken_over_claim_cannot_overwrite_the_takeover(backend: Backend, outc
 /// `max_attempts` times.
 async fn a_retry_after_the_listing_does_not_lose_an_attempt(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     let first_at = instant();
     let created = first_at - Duration::seconds(10);
     store
@@ -1191,7 +1346,9 @@ async fn a_retry_after_the_listing_does_not_lose_an_attempt(backend: Backend) {
         .expect("row")
         .created();
     let policy = MailOutboxRetryPolicy::new(2, DEFAULT_ERROR_MAX_LEN);
-    let config = MailOutboxDispatchConfig::new(20, 60, 1, policy.clone());
+    let config =
+        MailOutboxDispatchConfig::new(20, std::time::Duration::from_mins(1), 1, policy.clone())
+            .expect("a valid dispatch config");
     // The second dispatcher's retry is due exactly at the first one's clock.
     let second_at = first_at - Duration::seconds(policy.retry_delay_secs(1));
     let deliveries = std::sync::Mutex::new(Vec::new());
@@ -1288,7 +1445,7 @@ async fn fresh_entry(db: &DatabaseConnection, id: i64) -> MailOutboxEntry {
             format!(
                 "SELECT template_code, to_address, to_name, payload_json, status, attempt_count, \
                  next_attempt_at, processing_started_at, sent_at, last_error, created_at, \
-                 updated_at, idempotency_key FROM {TABLE} WHERE id = {id}"
+                 updated_at, idempotency_key, claimed_by FROM {TABLE} WHERE id = {id}"
             ),
         ))
         .await
@@ -1298,6 +1455,7 @@ async fn fresh_entry(db: &DatabaseConnection, id: i64) -> MailOutboxEntry {
     let payload_json: String = row.try_get_by_index(3).expect("payload_json");
     let status: String = row.try_get_by_index(4).expect("status");
     let idempotency_key: String = row.try_get_by_index(12).expect("idempotency_key");
+    let claimed_by: Option<String> = row.try_get_by_index(13).expect("claimed_by");
     MailOutboxEntry {
         id,
         idempotency_key: IdempotencyKey::parse(&idempotency_key).expect("stored key"),
@@ -1320,6 +1478,8 @@ async fn fresh_entry(db: &DatabaseConnection, id: i64) -> MailOutboxEntry {
         last_error: row.try_get_by_index(9).expect("last_error"),
         created_at: row.try_get_by_index(10).expect("created_at"),
         updated_at: row.try_get_by_index(11).expect("updated_at"),
+        claimed_by: claimed_by
+            .map(|id| aster_forge_utils::id::RuntimeId::parse(&id).expect("stored runtime id")),
     }
 }
 
@@ -1330,8 +1490,11 @@ async fn fresh_entry(db: &DatabaseConnection, id: i64) -> MailOutboxEntry {
 /// listing and a clock reading with sub-microsecond digits, equals a fresh read too.
 async fn returned_rows_equal_a_fresh_read(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
     let sub_micro = Duration::nanoseconds(999);
     let cases = [
         (at(0, 1) + sub_micro, at(0, 1)),
@@ -1446,12 +1609,13 @@ async fn a_failure_after_the_insert_cannot_fail_the_create(backend: Backend) {
         })
         .await
         .expect("short lock waits");
-    let store = MailOutboxStore::connect(
+    let store = MailOutboxStore::connect_with(
         &SchemaPreflight::new(&store_db)
             .require::<MailOutboxStore>()
             .run()
             .await
             .expect("preflight"),
+        instance(),
     )
     .expect("store");
     let locker = database.second_connection().await;
@@ -1657,7 +1821,7 @@ async fn adoption_on_a_fresh_install(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let ready = adopt(&database.db).await.expect("fresh install");
     assert!(!has_table(&database.db, "mail_outbox").await);
-    let store = MailOutboxStore::connect(&ready).expect("store");
+    let store = MailOutboxStore::connect_with(&ready, instance()).expect("store");
     assert_eq!(
         store
             .create_in(&database.db, request("first@example.com", Utc::now()))
@@ -1747,7 +1911,8 @@ async fn adoption_moves_rows_and_ids(backend: Backend) {
             ]);
         db.execute(&insert).await.expect("seed legacy row");
     }
-    let store = MailOutboxStore::connect(&adopt(db).await.expect("adopt")).expect("store");
+    let store =
+        MailOutboxStore::connect_with(&adopt(db).await.expect("adopt"), instance()).expect("store");
     assert!(!has_table(db, "mail_outbox").await);
     assert_eq!(count_rows(db, TABLE).await, 2);
     assert_eq!(
@@ -1797,7 +1962,7 @@ async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     // The legacy schema and the Forge table, before the adoption migration runs.
-    let store = MailOutboxStore::connect(
+    let store = MailOutboxStore::connect_with(
         &run_product_migrations::<PreAdoption>(
             db,
             ForgeMigrations::new().extend(migrations()),
@@ -1805,6 +1970,7 @@ async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
         )
         .await
         .expect("pre-adoption"),
+        instance(),
     )
     .expect("store");
     let taken = store
@@ -1909,6 +2075,7 @@ async fn contract(backend: Backend) {
     ] {
         a_taken_over_claim_cannot_overwrite_the_takeover(backend, outcome).await;
     }
+    a_takeover_records_the_new_claimant(backend).await;
     a_retry_after_the_listing_does_not_lose_an_attempt(backend).await;
     returned_rows_equal_a_fresh_read(backend).await;
     a_failure_after_the_insert_cannot_fail_the_create(backend).await;

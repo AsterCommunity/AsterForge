@@ -8,6 +8,7 @@ index CREATE INDEX "idx_aster_forge_mail_outbox_processing" ON "aster_forge_mail
 index CREATE INDEX "idx_aster_forge_mail_outbox_sent_at" ON "aster_forge_mail_outbox" ( "sent_at" )
 index CREATE UNIQUE INDEX "idx_aster_forge_mail_outbox_idempotency_key" ON "aster_forge_mail_outbox" ( "idempotency_key" )
 table def "attempt_count" "integer" NOT NULL DEFAULT 0
+table def "claimed_by" "varchar" ( 40 )
 table def "created_at" "timestamp_with_timezone_text" NOT NULL
 table def "id" "integer" NOT NULL PRIMARY KEY AUTOINCREMENT
 table def "idempotency_key" "varchar" ( 191 ) NOT NULL

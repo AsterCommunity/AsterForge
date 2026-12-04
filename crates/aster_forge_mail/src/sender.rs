@@ -10,6 +10,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 use async_trait::async_trait;
 use lettre::message::{Mailbox, MultiPart, SinglePart, header::ContentType};
 use lettre::transport::smtp::authentication::Credentials;
@@ -231,6 +232,10 @@ where
 /// Sends a rendered message through a sender using the provided runtime settings for the sender
 /// envelope.
 ///
+/// `idempotency_key` is the outbox row's key when the message delivers an outbox row (pass
+/// `entry.idempotency_key`), so every redelivery carries the same `Message-ID`
+/// ([`MailMessage::message_id`]); `None` for a direct send.
+///
 /// # Errors
 ///
 /// Returns [`MailDeliveryError`] when settings are incomplete, the message is invalid, or delivery fails.
@@ -239,6 +244,7 @@ pub async fn send_rendered_with(
     settings: &MailRuntimeSettings,
     to: MailRecipient,
     rendered: RenderedMail,
+    idempotency_key: Option<IdempotencyKey>,
 ) -> MailSendResult<()> {
     let from = MailRecipient {
         address: settings.from_address.clone(),
@@ -258,6 +264,7 @@ pub async fn send_rendered_with(
             subject: rendered.subject,
             text_body: rendered.text_body,
             html_body: rendered.html_body,
+            idempotency_key,
         })
         .await
 }
@@ -322,12 +329,17 @@ fn build_transport(
 }
 
 fn build_lettre_message(message: MailMessage) -> MailSendResult<Message> {
+    let message_id = message.message_id();
     let from = mailbox(message.from)?;
     let to = mailbox(message.to)?;
 
-    Message::builder()
-        .from(from)
-        .to(to)
+    let builder = Message::builder().from(from).to(to);
+    // Without a key no `Message-ID` is set and the relay adds its own, as before.
+    let builder = match message_id {
+        Some(id) => builder.message_id(Some(id)),
+        None => builder,
+    };
+    builder
         .subject(message.subject)
         .multipart(
             MultiPart::alternative()
@@ -351,12 +363,14 @@ fn mailbox(recipient: MailRecipient) -> MailSendResult<Mailbox> {
 
 #[cfg(test)]
 mod tests {
+    mod message_id;
     mod security_regressions;
     use super::{MailDeliveryError, MemoryMailSender, SmtpMailSender, send_rendered_with};
     use crate::{
         DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailMessage, MailRecipient,
         MailRuntimeSettings, MailSender, RenderedMail,
     };
+    use aster_forge_utils::idempotency_key::IdempotencyKey;
 
     fn settings() -> MailRuntimeSettings {
         MailRuntimeSettings {
@@ -386,6 +400,7 @@ mod tests {
                 subject: "Hello".to_string(),
                 text_body: "Hello".to_string(),
                 html_body: "<p>Hello</p>".to_string(),
+                idempotency_key: None,
             })
             .await
             .unwrap();
@@ -409,6 +424,7 @@ mod tests {
                 text_body: "Text".to_string(),
                 html_body: "<p>Text</p>".to_string(),
             },
+            Some(IdempotencyKey::parse("verify:1").unwrap()),
         )
         .await
         .unwrap();
@@ -416,6 +432,11 @@ mod tests {
         let message = crate::memory_sender_ref(&sender)
             .and_then(MemoryMailSender::last_message)
             .unwrap();
+        assert_eq!(
+            message.idempotency_key.as_ref().map(IdempotencyKey::as_str),
+            Some("verify:1"),
+            "the outbox key reaches the sender"
+        );
         assert_eq!(message.from.address, "ops@example.com");
         assert_eq!(message.from.display_name.as_deref(), Some("Aster Ops"));
         assert_eq!(message.to.display_name.as_deref(), Some("User"));
@@ -462,6 +483,7 @@ mod tests {
                 subject: "Subject".to_string(),
                 text_body: "Text".to_string(),
                 html_body: "<p>Text</p>".to_string(),
+                idempotency_key: None,
             })
             .await
             .unwrap_err();
@@ -491,6 +513,7 @@ mod tests {
                 text_body: "text".into(),
                 html_body: "html".into(),
             },
+            None,
         ))
         .await
         .unwrap();
@@ -528,6 +551,7 @@ mod tests {
                 subject: "subject\nFORGED_SUBJECT".into(),
                 text_body: "text".into(),
                 html_body: "html".into(),
+                idempotency_key: None,
             }))
             .await;
         assert!(result.is_err());

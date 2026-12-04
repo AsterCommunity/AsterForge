@@ -116,8 +116,11 @@ Spotlight/Finder 或文件监听器在删除过程中短暂写入目录的情况
 - `new_short_token()`
 - `UniqueUuidAttempt<T>`
 - `UNIQUE_UUID_MAX_ATTEMPTS`
+- `new_runtime_id()`、`RuntimeId`、`RuntimeIdError`
 
 唯一 UUID 生成流程通过 `UniqueUuidAttempt` 把“候选冲突”和“成功结果”表达出来。产品侧决定冲突如何查询数据库。
+
+`new_runtime_id()` 生成进程级的 runtime 实例 id（`runtime-` 加 32 位小写十六进制，`aster_forge_runtime::new_runtime_lease_owner_id()` 返回的就是它）。`RuntimeId::parse` 校验这个格式（恰好 `RuntimeId::BYTES` = 40 字节），错误 `RuntimeIdError` 不回显输入；记录“哪个实例做了这件事”的 store 用它，例如邮件 outbox 的 `claimed_by`。它不是新的生成器：产品把进程已有的 id 解析一次传下去。
 
 ### idempotency_key
 

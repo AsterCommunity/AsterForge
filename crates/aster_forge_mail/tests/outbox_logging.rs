@@ -39,10 +39,11 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
             .capture_future(dispatch_mail_outbox(
                 &MailOutboxDispatchConfig::new(
                     20,
-                    60,
+                    std::time::Duration::from_mins(1),
                     1,
                     MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN),
-                ),
+                )
+                .expect("a valid dispatch config"),
                 move |_, _| async move {
                     Ok::<_, String>(vec![StoredRow {
                         id: 7,

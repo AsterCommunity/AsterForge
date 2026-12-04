@@ -4,6 +4,7 @@
 -- entry com.astercosm.forge.mail/m20261204_000001_mail_outbox
 -- current schema
 column attempt_count integer NOT NULL DEFAULT 0
+column claimed_by character varying(40)
 column created_at timestamp with time zone NOT NULL
 column id bigint NOT NULL IDENTITY d
 column idempotency_key character varying(191) NOT NULL

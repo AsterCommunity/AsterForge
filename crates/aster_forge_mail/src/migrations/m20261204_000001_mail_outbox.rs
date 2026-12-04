@@ -73,6 +73,8 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .not_null()
                 .default(0),
         )
+        // `aster_forge_utils::id::RuntimeId::BYTES`; operators only, never a fence (#239).
+        .col(binary_key(backend, names::CLAIMED_BY, 40).null())
         .to_owned()
 }
 

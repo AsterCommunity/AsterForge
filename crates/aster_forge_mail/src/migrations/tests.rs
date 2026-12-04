@@ -17,6 +17,12 @@ use super::{legacy, m20261204_000001_mail_outbox, migrations, names};
 use crate::MailOutboxStore;
 use crate::store::entity;
 
+/// The `claimed_by` column holds exactly a runtime id.
+#[test]
+fn claimed_by_fits_a_runtime_id() {
+    assert_eq!(aster_forge_utils::id::RuntimeId::BYTES, 40);
+}
+
 /// The entity carries its names as literals; the frozen entries use [`names`]. They agree.
 #[test]
 fn the_entity_uses_the_migration_names() {
@@ -135,6 +141,7 @@ fn mail_outbox_table() -> EntityTable {
     EntityTable::of::<entity::Entity>()
         .unique_index(IDEMPOTENCY_KEY_INDEX, &[IDEMPOTENCY_KEY])
         .binary_key(IDEMPOTENCY_KEY)
+        .binary_key(names::CLAIMED_BY)
         .index(DUE_INDEX, &[STATUS, NEXT_ATTEMPT_AT, CREATED_AT])
         .index(
             PROCESSING_INDEX,

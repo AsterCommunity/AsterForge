@@ -33,6 +33,12 @@ impl MigratorTrait for NoProduct {
     }
 }
 
+/// A runtime instance id, as a product passes the one its process generated.
+fn instance() -> aster_forge_utils::id::RuntimeId {
+    aster_forge_utils::id::RuntimeId::parse(&aster_forge_utils::id::new_runtime_id())
+        .expect("a generated runtime id")
+}
+
 /// One in-memory `SQLite` database (a single connection, so every handle sees it) migrated by
 /// this domain's entries, and the store connected from it.
 async fn sqlite_store() -> MailOutboxStore {
@@ -48,7 +54,7 @@ async fn sqlite_store() -> MailOutboxStore {
     )
     .await
     .expect("the mail migrations run");
-    MailOutboxStore::connect(&ready).expect("the store connects")
+    MailOutboxStore::connect_with(&ready, instance()).expect("the store connects")
 }
 
 /// Unwraps the entry of an outcome that must have queued a new row.
@@ -574,10 +580,11 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
         .created();
     let config = MailOutboxDispatchConfig::new(
         20,
-        60,
+        std::time::Duration::from_mins(1),
         1,
         MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN),
-    );
+    )
+    .expect("a valid dispatch config");
     let delivered_payload_len = Arc::new(AtomicUsize::new(0));
     let delivered_payload_len_for_deliver = delivered_payload_len.clone();
     let sent_context = Arc::new(Mutex::new(None::<MailOutboxDispatchContext>));
@@ -644,10 +651,11 @@ async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
         .created();
     let config = MailOutboxDispatchConfig::new(
         20,
-        60,
+        std::time::Duration::from_mins(1),
         1,
         MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN),
-    );
+    )
+    .expect("a valid dispatch config");
 
     let stats = store
         .dispatch_due(

@@ -151,7 +151,7 @@ aster_forge_mail_outbox
   updated_at
 ```
 
-建表和索引由这个 crate 的 migration 集合交付：产品 extend `aster_forge_mail::migrations()`，条目 `com.astercosm.forge.mail/m20261204_000001_mail_outbox` 建出最终形状和全部索引，包括 claim fence 列 `state_version`（`NOT NULL DEFAULT 0`，导入的旧行从 0 开始）、幂等键 `idempotency_key`（`ddl::binary_key`，MySQL 上 `utf8mb4_0900_bin`，唯一索引 `idx_aster_forge_mail_outbox_idempotency_key`）和请求摘要 `request_digest`（`binary(32)`）。发布之后的列变更只以新的条目交付。采用之前建过旧表 `mail_outbox` 的产品：旧 migration 改用 `aster_forge_mail::legacy` 的冻结 builder，再追加一条产品 migration 调 `aster_forge_mail::legacy::import().run(manager)`。旧行没有幂等键和请求摘要，导入**不修改旧表**，在拷贝中用 `LegacyImport` 的派生列补上：键 `legacy:<id>` 由数据库计算（`DerivedValue::PrefixedText`），所以若产品已经用某个 `legacy:<id>` 建过行，导入在任何写入之前以 `LegacyImportError::Conflicts` 拒绝；摘要覆盖该行导入时的内容（模板代码、收件人、payload），由 Forge 计算（`DerivedValue::ComputedBytes`，SQLite 没有 SHA-256 函数），在拷贝事务里写入。已发送的行 payload 早已清空，摘要覆盖的就是清空后的 payload。`legacy:` 前缀因此被导入行占用，产品不要用它作键。
+建表和索引由这个 crate 的 migration 集合交付：产品 extend `aster_forge_mail::migrations()`，条目 `com.astercosm.forge.mail/m20261204_000001_mail_outbox` 建出最终形状和全部索引，包括 claim fence 列 `state_version`（`NOT NULL DEFAULT 0`，导入的旧行从 0 开始）、幂等键 `idempotency_key`（`ddl::binary_key`，MySQL 上 `utf8mb4_0900_bin`，唯一索引 `idx_aster_forge_mail_outbox_idempotency_key`）、请求摘要 `request_digest`（`binary(32)`）和最近一次 claim 的实例 `claimed_by`（`ddl::binary_key`，40 字节，可空）。发布之后的列变更只以新的条目交付。采用之前建过旧表 `mail_outbox` 的产品：旧 migration 改用 `aster_forge_mail::legacy` 的冻结 builder，再追加一条产品 migration 调 `aster_forge_mail::legacy::import().run(manager)`。旧行没有幂等键和请求摘要，导入**不修改旧表**，在拷贝中用 `LegacyImport` 的派生列补上：键 `legacy:<id>` 由数据库计算（`DerivedValue::PrefixedText`），所以若产品已经用某个 `legacy:<id>` 建过行，导入在任何写入之前以 `LegacyImportError::Conflicts` 拒绝；摘要覆盖该行导入时的内容（模板代码、收件人、payload），由 Forge 计算（`DerivedValue::ComputedBytes`，SQLite 没有 SHA-256 函数），在拷贝事务里写入。已发送的行 payload 早已清空，摘要覆盖的就是清空后的 payload。`legacy:` 前缀因此被导入行占用，产品不要用它作键。
 
 `template_code` 按 64 字节建列，正好是 `MailTemplateCode::MAX_BYTES`。历史上建成 32 字节的产品库应在导入之前用已有的产品迁移放宽到 64（AsterDrive 和 AsterYggdrasil 已完成）。
 
@@ -164,7 +164,7 @@ let ready = run_product_migrations::<Migrator>(
     &options,
 )
 .await?;
-let outbox = aster_forge_mail::MailOutboxStore::connect(&ready)?;
+let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
 ```
 
 不跑 migration 的运行时用 `SchemaPreflight::new(&db).require::<MailOutboxStore>().run().await?` 拿到同样的 `ForgeReady`。store 在启动时建一次，clone 后复用（clone 共享连接池）；没有别的构造函数，entity 不公开。
@@ -181,12 +181,15 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready)?;
 - `dispatch_due(clock, config, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
   - `clock: &impl MailOutboxClock` 是这轮 dispatch 的唯一时间来源，生产传 `SystemMailOutboxClock`。
   - 列出、每次 claim、每次 sent/retry/failed 标记都在执行时读取它，也就是等上一步完成之后才读。
-  - 到期条件是 `next_attempt_at <= now`；processing 行在 `processing_started_at <= now - processing_stale_secs` 时可被接管；retry 时间从同一时钟算起。
+  - 到期条件是 `next_attempt_at <= now`；processing 行在 `processing_started_at <= now - config.processing_stale()` 时可被接管；retry 时间从同一时钟算起。
   - 测试传固定时钟即可在“恰好到期”和“恰好可接管”处做确定性断言。
 - claim 和标记以行上的 `state_version` 为 fence（#204）。每次 claim 和每次 sent/retry/failed 标记都在同一条条件 `UPDATE` 里把版本推进一格，并且只在行仍是自己读到的版本时才写：
   - claim 只在行仍可 claim、且自列出以来没被改过时成功，所以 `deliver` 和 hook 拿到的是 claim 之后的行（`Processing`、当前的 `attempt_count`），不是列出时的快照。列出之后被别的 dispatcher 处理过的行，这一轮直接跳过。
   - 标记（包括 `mark_sent` 的每次重试）只在行仍带着本次 claim 的版本时才写。claim 过期后被别的 dispatcher 接管时，旧 claim 的标记一行都不写，接管者的结果保留；这一轮把它计入 `DispatchStats::claims_lost`，不调用 `on_sent` / `on_failed`。
-  - 选版本号而不是 `processing_started_at` 做 fence：整数比较在三种数据库上都精确，不依赖时钟单调、时间精度或 `processing_stale_secs > 0`；同一个版本号还证明了 claim 到的行就是列出的那一行。
+  - 选版本号而不是 `processing_started_at` 做 fence：整数比较在三种数据库上都精确，不依赖时钟单调或时间精度；同一个版本号还证明了 claim 到的行就是列出的那一行。
+- **接管窗口由发送超时派生（#239）**：只配置一个时间值 `MailOutboxDispatchConfig::new(batch_size, send_timeout, drain_max_rounds, retry_policy)`。`dispatch_mail_outbox` 给每次 `deliver`（渲染加 SMTP 发送）套上 `send_timeout`，超时即放弃（future 被 drop），按一次失败的投递处理，错误为 `mail delivery timed out after <n> ms`。接管窗口 `processing_stale()` = `send_timeout` + `mark_sent_retry_delays_ms` 之和 + `MAIL_OUTBOX_TAKEOVER_MARGIN`（60 秒，覆盖 claim/标记语句本身的耗时和 dispatcher 节点之间的时钟偏差）。到窗口结束时，第一个 dispatcher 要么已经标记了这一行，要么已经放弃投递，所以慢 SMTP 不会再造成接管时的重复投递。`send_timeout` 为零或超过 `MAIL_OUTBOX_MAX_SEND_TIMEOUT`（1 小时）时 `new` 返回 `MailOutboxDispatchConfigError`，启动时构造一次，非法值让启动失败。`SmtpMailSender` 自己的超时（`DEFAULT_SMTP_SEND_TIMEOUT_SECS`）仍用于直接发送；在 outbox 里两者取先到的那个，窗口的保证只依赖 dispatch 的 `send_timeout`。
+- **至少一次的剩余窗口**：SMTP 没有幂等，邮件流只能在“至少一次”和“至多一次”之间选；验证码和重置密码邮件不能丢，所以是至少一次。剩下的重复只有一种：SMTP 服务器已经接受邮件，而 dispatcher 在写下 `sent` 之前崩溃（或 `mark_sent` 的重试全部失败），接管者会再投递一次。这无法避免，只能让它无害：每封 outbox 邮件带稳定的 `Message-ID`（见 Sender），按 `Message-ID` 去重的服务器和客户端把副本显示成同一封邮件。
+- **`claimed_by`（#239）**：每次 claim 在同一条 `UPDATE` 里写入当前进程的 runtime id，只给运维看（`MailOutboxEntry::claimed_by`，管理界面用来找出投递或失败的实例）。它从不参与 fence，也不出现在任何 `WHERE` 里：同一实例两次 claim（自己接管自己过期的 claim）靠版本号区分。sent/retry/failed 标记保留它，记录最后处理这一行的实例。runtime id 由产品在构造 store 时传入：`MailOutboxStore::connect_with(&ready, instance)`，`instance` 是 `aster_forge_utils::id::RuntimeId::parse(&owner_id)?`，`owner_id` 就是进程启动时 `aster_forge_runtime::new_runtime_lease_owner_id()` 生成的那个值（格式 `runtime-` 加 32 位小写十六进制）。
 
 `deliver` 收到 `MailOutboxEntry`（普通 DTO，实现 `MailOutboxDispatchRow`），`on_sent` / `on_failed` 收到轻量的 `MailOutboxDispatchContext`。
 
@@ -206,7 +209,7 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready)?;
 - `smtp_sender(settings_provider)`
 - `memory_sender()`
 - `memory_sender_ref(sender)`
-- `send_rendered_with(sender, settings, to, rendered)`
+- `send_rendered_with(sender, settings, to, rendered, idempotency_key)`
 - `DEFAULT_SMTP_SEND_TIMEOUT_SECS`
 
 `SmtpMailSender` 在每次投递前调用 `settings_provider`，因此产品侧可以继续从自己的 runtime config 快照读取最新 SMTP 设置：
@@ -217,7 +220,9 @@ pub fn runtime_sender(runtime_config: Arc<RuntimeConfig>) -> Arc<dyn aster_forge
 }
 ```
 
-`send_rendered_with` 只负责把 `RenderedMail` 和 `MailRuntimeSettings` 中的 sender identity 组装成 `MailMessage`，再交给传入的 sender。产品侧仍然负责把 `MailDeliveryError` 映射成自己的错误类型：
+`send_rendered_with` 只负责把 `RenderedMail` 和 `MailRuntimeSettings` 中的 sender identity 组装成 `MailMessage`，再交给传入的 sender。投递 outbox 行时传 `Some(entry.idempotency_key)`，直接发送传 `None`。
+
+**稳定的 `Message-ID`（#239）**：`MailMessage::idempotency_key` 有值时，`MailMessage::message_id()` 返回 `<h@domain>`，`domain` 是发件地址的域名，`h` 是标签、发件地址和幂等键（各带长度前缀）的 SHA-256 小写十六进制。同一 outbox 行的每次投递得到同一个 id；发件地址参与哈希，所以共用域名、键可能相同的两个产品得到不同的 id。`SmtpMailSender` 把它写进 `Message-ID` 头；没有键（直接发送）时不设置，由中继补上自己的，和以前一样。自己实现 `MailSender` 的产品应同样使用 `message_id()`。产品侧仍然负责把 `MailDeliveryError` 映射成自己的错误类型：
 
 ```rust
 fn map_mail_delivery_error(error: aster_forge_mail::MailDeliveryError) -> AsterError {
@@ -450,6 +455,8 @@ let message = MailMessage {
     subject: "Welcome".to_string(),
     text_body: "Welcome to Aster.".to_string(),
     html_body: "<p>Welcome to Aster.</p>".to_string(),
+    // An outbox delivery passes the row's key, so the message gets a stable Message-ID.
+    idempotency_key: None,
 };
 ```
 

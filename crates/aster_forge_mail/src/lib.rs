@@ -60,11 +60,12 @@ pub use message::{MailMessage, MailRecipient};
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
 pub use outbox::{
-    DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats, MailOutboxClaim,
-    MailOutboxDeliveryFailureDecision, MailOutboxDispatchConfig, MailOutboxDispatchContext,
-    MailOutboxDispatchRow, MailOutboxFieldProblem, MailOutboxMark, MailOutboxRetryPolicy,
-    MailOutboxStatus, MailTemplateCode, StoredMailPayload, dispatch_mail_outbox, drain_mail_outbox,
-    retry_mark_sent, truncate_error,
+    DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats,
+    MAIL_OUTBOX_MAX_SEND_TIMEOUT, MAIL_OUTBOX_TAKEOVER_MARGIN, MailOutboxClaim,
+    MailOutboxDeliveryFailureDecision, MailOutboxDispatchConfig, MailOutboxDispatchConfigError,
+    MailOutboxDispatchContext, MailOutboxDispatchRow, MailOutboxFieldProblem, MailOutboxMark,
+    MailOutboxRetryPolicy, MailOutboxStatus, MailTemplateCode, StoredMailPayload,
+    dispatch_mail_outbox, drain_mail_outbox, retry_mark_sent, truncate_error,
 };
 pub use sender::{
     DEFAULT_SMTP_SEND_TIMEOUT_SECS, MailDeliveryError, MailSendResult, MailSender,

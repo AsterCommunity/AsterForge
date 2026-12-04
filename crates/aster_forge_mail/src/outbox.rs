@@ -395,37 +395,107 @@ pub trait MailOutboxDispatchRow {
     }
 }
 
+/// What the takeover window adds to a claim's own time budget (the send timeout and the
+/// `mark_sent` retry delays): the duration of the claim, mark and listing statements themselves,
+/// and clock skew between dispatcher nodes, whose clocks write and compare
+/// `processing_started_at`.
+pub const MAIL_OUTBOX_TAKEOVER_MARGIN: Duration = Duration::from_mins(1);
+
+/// The longest send timeout [`MailOutboxDispatchConfig::new`] accepts.
+pub const MAIL_OUTBOX_MAX_SEND_TIMEOUT: Duration = Duration::from_hours(1);
+
 /// Configuration for the shared mail outbox dispatcher.
+///
+/// One time value is configured: the send timeout. The dispatcher abandons a delivery that runs
+/// longer, and the window after which another dispatcher may take over a processing row
+/// ([`Self::processing_stale`]) is derived from it, so a takeover only ever happens after the
+/// first dispatcher has given up on the row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailOutboxDispatchConfig {
     /// Maximum rows loaded in one dispatch pass.
     pub batch_size: u64,
-    /// Stale processing window in seconds. Product callbacks decide how this maps to timestamps.
-    pub processing_stale_secs: i64,
+    /// The longest one delivery (rendering and the SMTP send, the whole `deliver` callback) may
+    /// run; a longer one is abandoned and counts as a failed attempt.
+    send_timeout: Duration,
     /// Maximum dispatch rounds during a drain pass.
     pub drain_max_rounds: usize,
     /// Delivery retry policy.
     pub retry_policy: MailOutboxRetryPolicy,
-    /// Retry delays for marking a row as sent after delivery success.
+    /// Retry delays for marking a row as sent after delivery success. Their sum is part of
+    /// [`Self::processing_stale`].
     pub mark_sent_retry_delays_ms: &'static [u64],
 }
 
+/// Why [`MailOutboxDispatchConfig::new`] refused a send timeout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum MailOutboxDispatchConfigError {
+    /// The send timeout is zero: every delivery would be abandoned.
+    #[error("the mail outbox send timeout must be greater than zero")]
+    ZeroSendTimeout,
+    /// The send timeout is longer than [`MAIL_OUTBOX_MAX_SEND_TIMEOUT`].
+    #[error("the mail outbox send timeout must be at most {max_secs} seconds")]
+    SendTimeoutTooLong {
+        /// The maximum in seconds.
+        max_secs: u64,
+    },
+}
+
 impl MailOutboxDispatchConfig {
-    /// Creates a dispatch config.
-    #[must_use]
+    /// Creates a dispatch config. Build it once at startup, so a refused timeout stops the
+    /// startup.
+    ///
+    /// # Errors
+    ///
+    /// [`MailOutboxDispatchConfigError`] when `send_timeout` is zero or longer than
+    /// [`MAIL_OUTBOX_MAX_SEND_TIMEOUT`].
     pub const fn new(
         batch_size: u64,
-        processing_stale_secs: i64,
+        send_timeout: Duration,
         drain_max_rounds: usize,
         retry_policy: MailOutboxRetryPolicy,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, MailOutboxDispatchConfigError> {
+        if send_timeout.is_zero() {
+            return Err(MailOutboxDispatchConfigError::ZeroSendTimeout);
+        }
+        if send_timeout.as_nanos() > MAIL_OUTBOX_MAX_SEND_TIMEOUT.as_nanos() {
+            return Err(MailOutboxDispatchConfigError::SendTimeoutTooLong {
+                max_secs: MAIL_OUTBOX_MAX_SEND_TIMEOUT.as_secs(),
+            });
+        }
+        Ok(Self {
             batch_size,
-            processing_stale_secs,
+            send_timeout,
             drain_max_rounds,
             retry_policy,
             mark_sent_retry_delays_ms: DEFAULT_MARK_SENT_RETRY_DELAYS_MS,
-        }
+        })
+    }
+
+    /// The longest one delivery may run.
+    #[must_use]
+    pub const fn send_timeout(&self) -> Duration {
+        self.send_timeout
+    }
+
+    /// How long a row stays claimed before another dispatcher may take it over: the send timeout,
+    /// plus the `mark_sent` retry delays, plus [`MAIL_OUTBOX_TAKEOVER_MARGIN`].
+    ///
+    /// A claim's dispatcher has either finished with the row (marked it, or given up after the
+    /// last `mark_sent` retry) or abandoned the delivery by then, so a takeover never races a
+    /// delivery still in progress. What remains is a crash (or a lost `mark_sent`) after the SMTP
+    /// server accepted the message: the takeover delivers it again. That is the accepted
+    /// at-least-once residual; the stable `Message-ID` lets mail clients show the copies as one
+    /// message.
+    #[must_use]
+    pub fn processing_stale(&self) -> Duration {
+        let mark_sent: u64 = self
+            .mark_sent_retry_delays_ms
+            .iter()
+            .fold(0, |sum, delay| sum.saturating_add(*delay));
+        self.send_timeout
+            .saturating_add(Duration::from_millis(mark_sent))
+            .saturating_add(MAIL_OUTBOX_TAKEOVER_MARGIN)
     }
 }
 
@@ -536,6 +606,13 @@ pub fn truncate_error(error: &str, max_len: usize) -> String {
 /// Forge owns the control flow and retry classification. Product crates own time calculation,
 /// repository calls, template rendering, mail auditing, and error types.
 ///
+/// `list_claimable` receives the batch size and [`MailOutboxDispatchConfig::processing_stale`],
+/// the age after which a processing row may be taken over. Each `deliver` runs under
+/// [`MailOutboxDispatchConfig::send_timeout`]: a delivery that runs longer is abandoned (its
+/// future dropped) and handled as a failed attempt with the error
+/// `mail delivery timed out after <n> ms`, so a dispatcher is done with a row before its claim
+/// can go stale.
+///
 /// The persistence callbacks form a fenced state machine:
 ///
 /// - `try_claim` receives a listed row and claims it only if the row is still claimable and
@@ -590,7 +667,7 @@ where
     R: MailOutboxDispatchRow,
     F: Clone,
     E: std::fmt::Display,
-    List: FnMut(u64, i64) -> ListFut,
+    List: FnMut(u64, Duration) -> ListFut,
     ListFut: Future<Output = Result<Vec<R>, E>>,
     Claim: FnMut(R) -> ClaimFut,
     ClaimFut: Future<Output = Result<Option<MailOutboxClaim<R, F>>, E>>,
@@ -607,12 +684,13 @@ where
     OnFailed: FnMut(MailOutboxDispatchContext, i32, String) -> OnFailedFut,
     OnFailedFut: Future<Output = ()>,
 {
-    let rows = list_claimable(config.batch_size, config.processing_stale_secs).await?;
+    let processing_stale = config.processing_stale();
+    let rows = list_claimable(config.batch_size, processing_stale).await?;
     let mut stats = DispatchStats::default();
     tracing::debug!(
         batch_size = config.batch_size,
         due_count = rows.len(),
-        stale_secs = config.processing_stale_secs,
+        stale_secs = processing_stale.as_secs(),
         "dispatching due mail outbox rows"
     );
 
@@ -635,7 +713,15 @@ where
             "claimed mail outbox row"
         );
 
-        match deliver(row).await {
+        let delivery = match tokio::time::timeout(config.send_timeout, deliver(row)).await {
+            Ok(Ok(subject)) => Ok(subject),
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(_elapsed) => Err(format!(
+                "mail delivery timed out after {} ms",
+                config.send_timeout.as_millis()
+            )),
+        };
+        match delivery {
             Ok(subject) => {
                 tracing::debug!(
                     mail_outbox_id = context.id,
@@ -668,7 +754,7 @@ where
                             mail_outbox_id = context.id,
                             template_code = ?context.template_code,
                             to = ?context.to_address,
-                            stale_secs = config.processing_stale_secs,
+                            stale_secs = processing_stale.as_secs(),
                             error = ?error.to_string(),
                             "CRITICAL: mail delivery succeeded but mark_sent failed after all retries; \
                              row remains Processing and may be re-claimed, causing duplicate delivery"
@@ -680,7 +766,7 @@ where
                 let attempt_count = context.delivery_attempt_count();
                 match config
                     .retry_policy
-                    .delivery_failure_decision(attempt_count, error.to_string())
+                    .delivery_failure_decision(attempt_count, error)
                 {
                     MailOutboxDeliveryFailureDecision::PermanentFailure {
                         attempt_count,
@@ -858,6 +944,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    mod send_timeout;
+
     use super::{
         DEFAULT_ERROR_MAX_LEN, DispatchStats, MailOutboxClaim, MailOutboxDispatchConfig,
         MailOutboxDispatchContext, MailOutboxDispatchRow, MailOutboxFieldProblem, MailOutboxMark,
@@ -1123,10 +1211,11 @@ mod tests {
         let sent_context_for_hook = sent_context.clone();
         let config = MailOutboxDispatchConfig::new(
             20,
-            60,
+            std::time::Duration::from_mins(1),
             1,
             MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN),
-        );
+        )
+        .expect("a valid dispatch config");
 
         let stats = dispatch_mail_outbox(
             &config,
@@ -1223,10 +1312,11 @@ mod tests {
         let sent_marks = Mutex::new(sent_marks.into_iter());
         let mut config = MailOutboxDispatchConfig::new(
             20,
-            60,
+            std::time::Duration::from_mins(1),
             1,
             MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN),
-        );
+        )
+        .expect("a valid dispatch config");
         config.mark_sent_retry_delays_ms = &[0, 0, 0];
         let (seen_ref, sent_marks) = (&seen, &sent_marks);
         let stats = dispatch_mail_outbox(
@@ -1379,10 +1469,11 @@ mod tests {
         let stats = dispatch_mail_outbox(
             &MailOutboxDispatchConfig::new(
                 20,
-                60,
+                std::time::Duration::from_mins(1),
                 1,
                 MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN),
-            ),
+            )
+            .expect("a valid dispatch config"),
             |_batch_size, _stale_secs| async { Ok::<_, String>(vec![row(0), row(0)]) },
             |_listed: NonCloneDispatchRow| async {
                 Ok::<Option<MailOutboxClaim<NonCloneDispatchRow, ()>>, String>(None)
