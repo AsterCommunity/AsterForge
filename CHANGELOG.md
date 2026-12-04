@@ -27,6 +27,12 @@ own migrations. Its entries (see the crate docs for the table shapes):
   `aster_forge_auth_recovery_codes`. Only products that use MFA extend them.
 - `com.astercosm.forge.config/m20261204_000001_system_config`
   (`aster_forge_config::migrations()`, feature `migrations`) — `aster_forge_system_config`.
+- `com.astercosm.forge.auth/m20261203_000001_verification_tokens`
+  (`aster_forge_auth::verification::migrations()`, features `verification` and
+  `migrations` of `aster_forge_auth`) — `aster_forge_auth_verification_tokens`.
+  Products' `contact_verification_tokens` (and Drive's `mfa_email_codes`) are
+  discarded at adoption, not imported: outstanding links and codes stop working
+  and users request new ones.
 
 Products adopting it add one import migration per legacy table (see
 **Forge-owned tables in their own history**). The adoption release needs a hard
@@ -212,8 +218,38 @@ cutover: stop old instances before the new one migrates. (#139)
   reordered, and once every entry is released a schema change needs a new entry
   (`AddForgeColumns`, `CreateForgeTable`). Before the first release nothing is stamped, and
   `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1` regenerates the snapshots (never a released schema).
-  `aster_forge_db_migration`, `aster_forge_audit`, `aster_forge_auth` (MFA), `aster_forge_mail`
-  and `aster_forge_tasks` commit theirs. (#169)
+  `aster_forge_db_migration`, `aster_forge_audit`, `aster_forge_auth` (MFA and verification
+  tokens, checked together in `tests/verification.rs` with `mfa` on), `aster_forge_mail` and
+  `aster_forge_tasks` commit theirs. (#169)
+- **One-time verification tokens in `aster_forge_auth` (feature `verification`)** —
+  links and codes in `aster_forge_auth_verification_tokens`, domain
+  `com.astercosm.forge.auth` (`DOMAIN`, `verification::migrations()`), with
+  `VerificationTokenStore` (built with a `CodeHashKey`) as their store.
+  - One row per purpose (`VerificationPurpose`, reverse DNS) and subject
+    (`VerificationSubject`: `account:<id>` built only from an `AuthTxn` holding
+    the account, `flow:<hex>`, or `<rdns>#<id>` for a product flow); issuing
+    again supersedes. Every issue gets a new `IssueId` fence (on `IssuedLink`,
+    `IssuedCode`, `VerificationRecord`), for mail idempotency keys.
+  - Links are 256-bit secrets stored as SHA-256; codes (6 to 10 digits, 1 to 20
+    attempts) are stored as HMAC-SHA-256 under `CodeHashKey` (derived from the
+    master key with label `aster-forge/verification-code-hash/v1`, or given),
+    bound to purpose and subject. Wrong and malformed codes spend an attempt,
+    which holds once the caller commits.
+  - Unknown, expired, used, superseded, fenced and exhausted tokens are one
+    answer (`None` / `CodeVerdict::Rejected`). `find_link` reads without a lock
+    so the product learns the account to lock; `consume_link_in` consumes only
+    the issue it found.
+  - Writes take `&AuthTxn<'_, Token, H>` (generic over the holder, so anonymous
+    `flow:` subjects work) and a per-call `&dyn Clock`, read after the row lock;
+    an account subject in a transaction that does not hold that account is
+    `AccountNotHeld`. Issuing locks with ensure-and-lock (no shared-to-exclusive
+    upgrade). `Lifetime::not_after` caps an expiry at `min(now + ttl, cap)`.
+  - `revoke_in`, `revoke_subject_in` (account deletion, instead of a foreign
+    key), `find_pending` and the bounded `delete_expired`. Errors are
+    `VerificationStoreError` with fixed `Display` texts.
+  - `AuthTxn` stores generic over the holder bound `stage::Holder` (sealed).
+    The MFA and verification tests share `tests/database_support`, and the
+    schema snapshots of both domains are checked by one test. (#150)
 - **Second factors in `aster_forge_auth` (feature `mfa`)** — TOTP and
   recovery codes in Forge-owned tables, domain `com.astercosm.forge.auth.mfa`
   (`MFA_DOMAIN`, `mfa::migrations()`), with `MfaStore` as their store.

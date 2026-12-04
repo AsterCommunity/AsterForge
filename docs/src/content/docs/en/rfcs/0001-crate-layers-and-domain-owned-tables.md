@@ -117,7 +117,7 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | --- | --- | --- | --- |
 | `aster_forge_audit` | Audit writing and export | `db?`, `db_migration?`, `runtime` (after phase 2) | `aster_forge_audit_logs` |
 | `aster_forge_mail` | Mail sending, outbox dispatch | `runtime?`, `tasks?`, `utils`, `validation` | `aster_forge_mail_outbox` |
-| `aster_forge_auth` | Sessions, JWT, passwords, login backoff, MFA; the contact-verification and account-recovery flow kernel (#153) | `cache?`, `crypto?`, `validation?` | domain `com.astercosm.forge.auth`: verification tokens, cooldowns (P6, P7); domain `com.astercosm.forge.auth.mfa`: TOTP factors, recovery codes (P4, feature `mfa`) |
+| `aster_forge_auth` | Sessions, JWT, passwords, login backoff, MFA; the contact-verification and account-recovery flow kernel (#153) | `cache?`, `crypto?`, `validation?` | domain `com.astercosm.forge.auth`: verification tokens, cooldowns (P6, P7, feature `verification`); domain `com.astercosm.forge.auth.mfa`: TOTP factors, recovery codes (P4, feature `mfa`) |
 | `aster_forge_external_auth` | External auth provider drivers; the external sign-in flow kernel (#148) | `crypto`, `http?`, `utils`, `validation`; planned: `auth` (same layer, P11) | external identities, login flows, pending flows (P11) |
 | `aster_forge_webdav` | WebDAV protocol engine | `utils`, `xml` | — |
 
