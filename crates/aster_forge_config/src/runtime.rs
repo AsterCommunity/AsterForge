@@ -14,34 +14,7 @@ use std::sync::{
 use async_trait::async_trait;
 use tokio::sync::{Mutex, RwLock};
 
-use crate::{
-    ConfigCoreError, ConfigSource, ConfigValueLookup, ConfigValueType, ConfigVisibility, Result,
-};
-
-/// Stored representation of a configuration row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StoredConfig {
-    /// Database identifier owned by the product storage layer.
-    pub id: i64,
-    /// Stable storage key.
-    pub key: String,
-    /// Storage string.
-    pub value: String,
-    /// Storage and API value kind.
-    pub value_type: ConfigValueType,
-    /// Whether a running process should ignore hot updates after first load.
-    pub requires_restart: bool,
-    /// Whether the value must be redacted in API and audit output.
-    pub is_sensitive: bool,
-    /// Source of this value.
-    pub source: ConfigSource,
-    /// Consumer visibility.
-    pub visibility: ConfigVisibility,
-    /// Product-defined category.
-    pub category: String,
-    /// Backend-facing description.
-    pub description: String,
-}
+use crate::{ConfigCoreError, ConfigValueLookup, Result, SystemConfigEntry};
 
 /// Record type that can be stored in a runtime configuration snapshot.
 ///
@@ -59,9 +32,14 @@ pub trait RuntimeConfigRecord: Clone + PartialEq {
 
     /// Returns whether hot updates should be ignored after first load.
     fn config_requires_restart(&self) -> bool;
+
+    /// Whether `self` says the same as `previous` to a reader: every field except bookkeeping
+    /// that a write moves without changing the configuration (when and by whom it was last
+    /// written). The caches report an `Upserted` change only when this is `false`.
+    fn same_config_as(&self, previous: &Self) -> bool;
 }
 
-impl RuntimeConfigRecord for StoredConfig {
+impl RuntimeConfigRecord for SystemConfigEntry {
     fn config_key(&self) -> &str {
         &self.key
     }
@@ -73,6 +51,15 @@ impl RuntimeConfigRecord for StoredConfig {
     fn config_requires_restart(&self) -> bool {
         self.requires_restart
     }
+
+    /// Everything but `updated_at` and `updated_by`.
+    fn same_config_as(&self, previous: &Self) -> bool {
+        Self {
+            updated_at: previous.updated_at,
+            updated_by: previous.updated_by,
+            ..self.clone()
+        } == *previous
+    }
 }
 
 /// Trait implemented by product storage adapters that can load config rows for
@@ -80,12 +67,12 @@ impl RuntimeConfigRecord for StoredConfig {
 #[async_trait]
 pub trait AsyncConfigStore: Send + Sync {
     /// Loads every configuration row visible to this process.
-    async fn load_all(&self) -> Result<Vec<StoredConfig>>;
+    async fn load_all(&self) -> Result<Vec<SystemConfigEntry>>;
 }
 
 /// Immutable generic snapshot used by synchronous runtime caches.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SyncConfigSnapshot<T = StoredConfig> {
+pub struct SyncConfigSnapshot<T = SystemConfigEntry> {
     values: HashMap<String, T>,
 }
 
@@ -185,13 +172,13 @@ where
 /// Immutable snapshot exposed by [`AsyncRuntimeConfig`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AsyncConfigSnapshot {
-    values: HashMap<String, StoredConfig>,
+    values: HashMap<String, SystemConfigEntry>,
 }
 
 impl AsyncConfigSnapshot {
     /// Creates a snapshot from stored rows, keyed by config key.
     #[must_use]
-    pub fn from_configs(configs: Vec<StoredConfig>) -> Self {
+    pub fn from_configs(configs: Vec<SystemConfigEntry>) -> Self {
         Self {
             values: configs
                 .into_iter()
@@ -202,7 +189,7 @@ impl AsyncConfigSnapshot {
 
     /// Returns the stored model for `key`.
     #[must_use]
-    pub fn get_model(&self, key: &str) -> Option<&StoredConfig> {
+    pub fn get_model(&self, key: &str) -> Option<&SystemConfigEntry> {
         self.values.get(key)
     }
 
@@ -257,7 +244,7 @@ impl AsyncConfigSnapshot {
 
     /// Returns all values.
     #[must_use]
-    pub fn values(&self) -> &HashMap<String, StoredConfig> {
+    pub fn values(&self) -> &HashMap<String, SystemConfigEntry> {
         &self.values
     }
 }
@@ -270,8 +257,9 @@ impl ConfigValueLookup for AsyncConfigSnapshot {
 
 /// Description of one change applied to a runtime snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RuntimeConfigChange<T = StoredConfig> {
-    /// Key was inserted or changed.
+pub enum RuntimeConfigChange<T = SystemConfigEntry> {
+    /// Key was inserted or changed. A row where only bookkeeping moved (`updated_at`,
+    /// `updated_by`; see [`RuntimeConfigRecord::same_config_as`]) is stored without a change.
     Upserted(T),
     /// Key was removed.
     Removed(String),
@@ -284,7 +272,7 @@ pub enum RuntimeConfigChange<T = StoredConfig> {
 /// policy builders, and task registries need cheap synchronous reads from an
 /// in-memory snapshot.
 #[derive(Debug, Default)]
-pub struct SyncRuntimeConfig<T = StoredConfig> {
+pub struct SyncRuntimeConfig<T = SystemConfigEntry> {
     snapshot: StdRwLock<SyncConfigSnapshot<T>>,
 }
 
@@ -376,7 +364,7 @@ where
             return None;
         }
 
-        let changed = guard.values.get(&key) != Some(&config);
+        let changed = config_changed(guard.values.get(&key), &config);
         guard.values.insert(key, config.clone());
         changed.then_some(RuntimeConfigChange::Upserted(config))
     }
@@ -461,7 +449,7 @@ impl AsyncRuntimeConfig {
     }
 
     /// Returns the stored model for `key`.
-    pub async fn get_model(&self, key: &str) -> Option<StoredConfig> {
+    pub async fn get_model(&self, key: &str) -> Option<SystemConfigEntry> {
         self.snapshot.read().await.get_model(key).cloned()
     }
 
@@ -474,14 +462,14 @@ impl AsyncRuntimeConfig {
     ///
     /// If the incoming row requires restart and the key already exists, the
     /// update is ignored to preserve the in-process value until restart.
-    pub async fn apply(&self, config: StoredConfig) -> Option<RuntimeConfigChange> {
+    pub async fn apply(&self, config: SystemConfigEntry) -> Option<RuntimeConfigChange> {
         let _update_guard = self.update_lock.lock().await;
         let mut guard = self.snapshot.write().await;
         if config.requires_restart && guard.values.contains_key(&config.key) {
             return None;
         }
 
-        let changed = guard.values.get(&config.key) != Some(&config);
+        let changed = config_changed(guard.values.get(&config.key), &config);
         guard.values.insert(config.key.clone(), config.clone());
         changed.then_some(RuntimeConfigChange::Upserted(config))
     }
@@ -516,6 +504,12 @@ where
     }
 }
 
+/// Whether storing `next` changes what readers see: a new key, or a row that differs in more
+/// than bookkeeping ([`RuntimeConfigRecord::same_config_as`]).
+fn config_changed<T: RuntimeConfigRecord>(previous: Option<&T>, next: &T) -> bool {
+    previous.is_none_or(|previous| !next.same_config_as(previous))
+}
+
 fn diff_snapshots(
     previous: &AsyncConfigSnapshot,
     next: &AsyncConfigSnapshot,
@@ -527,7 +521,7 @@ fn diff_snapshots(
     let mut changes = Vec::new();
     for key in keys {
         match (previous.values.get(key), next.values.get(key)) {
-            (Some(old), Some(new)) if old == new => {}
+            (Some(old), Some(new)) if !config_changed(Some(old), new) => {}
             (_, Some(new)) => changes.push(RuntimeConfigChange::Upserted(new.clone())),
             (Some(_), None) => changes.push(RuntimeConfigChange::Removed(key.to_string())),
             (None, None) => {}
@@ -550,7 +544,7 @@ where
     let mut changes = Vec::new();
     for key in keys {
         match (previous.values.get(key), next.values.get(key)) {
-            (Some(old), Some(new)) if old == new => {}
+            (Some(old), Some(new)) if !config_changed(Some(old), new) => {}
             (_, Some(new)) => changes.push(RuntimeConfigChange::Upserted(new.clone())),
             (Some(_), None) => changes.push(RuntimeConfigChange::Removed(key.to_string())),
             (None, None) => {}
@@ -910,8 +904,8 @@ mod tests {
     use async_trait::async_trait;
 
     use super::{
-        AsyncConfigStore, AsyncRuntimeConfig, RuntimeConfigChange, StoredConfig, SyncRuntimeConfig,
-        normalize_bool_config_value, normalize_bounded_u8_config_value,
+        AsyncConfigStore, AsyncRuntimeConfig, RuntimeConfigChange, SyncRuntimeConfig,
+        SystemConfigEntry, normalize_bool_config_value, normalize_bounded_u8_config_value,
         normalize_bounded_u64_config_value, normalize_finite_f32_config_value,
         normalize_non_negative_u64_config_value, normalize_positive_u32_config_value,
         normalize_positive_u64_config_value, normalize_strict_bool_config_value,
@@ -923,8 +917,8 @@ mod tests {
     };
     use crate::{ConfigSource, ConfigValueType, ConfigVisibility, Result};
 
-    fn config(key: &str, value: &str, requires_restart: bool) -> StoredConfig {
-        StoredConfig {
+    fn config(key: &str, value: &str, requires_restart: bool) -> SystemConfigEntry {
+        SystemConfigEntry {
             id: 1,
             key: key.to_string(),
             value: value.to_string(),
@@ -935,14 +929,17 @@ mod tests {
             visibility: ConfigVisibility::Private,
             category: "general".to_string(),
             description: "test config".to_string(),
+            namespace: String::new(),
+            updated_at: chrono::DateTime::UNIX_EPOCH,
+            updated_by: None,
         }
     }
 
-    struct StaticStore(Vec<StoredConfig>);
+    struct StaticStore(Vec<SystemConfigEntry>);
 
     #[async_trait]
     impl AsyncConfigStore for StaticStore {
-        async fn load_all(&self) -> Result<Vec<StoredConfig>> {
+        async fn load_all(&self) -> Result<Vec<SystemConfigEntry>> {
             Ok(self.0.clone())
         }
     }

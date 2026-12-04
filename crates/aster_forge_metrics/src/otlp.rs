@@ -39,13 +39,13 @@ pub struct OtlpMetricsConfig {
     /// configured once like the client it passes to external authentication.
     ///
     /// The exporter overrides only its deadlines: `timeout` and `connect_timeout` are both set to
-    /// [`Self::timeout`]. The TLS backend, proxy, trust roots, user agent and pool settings are
+    /// [`Self::timeout`]. The proxy, trust roots, user agent and pool settings are
     /// kept as given. The exporter's client is a blocking client, which has no idle-read timer or
     /// async observer, so the builder's `read_timeout` and `observer` do not apply to it.
     ///
-    /// `None` uses Forge's default: direct connections (no proxy) and the only compiled TLS
-    /// backend. With both rustls and native-tls compiled in, `None` fails exporter construction
-    /// with [`MetricError::TlsBackendNotChosen`]; it never falls back to native TLS.
+    /// `None` uses Forge's default: direct connections (no proxy). The TLS backend is the one the
+    /// product compiled into `aster_forge_http` (this crate never chooses one); without any, an
+    /// `https` endpoint fails validation with [`MetricError::Tls`], at startup.
     pub outbound_http: Option<aster_forge_http::HttpClientBuilder>,
 }
 
@@ -69,7 +69,8 @@ impl fmt::Debug for OtlpMetricsConfig {
 
 impl OtlpMetricsConfig {
     /// # Errors
-    /// Returns a redacted error for invalid endpoints, headers, timeouts or size limits.
+    /// Returns a redacted error for invalid endpoints, headers, timeouts or size limits, and
+    /// [`MetricError::Tls`] for an `https` endpoint when `aster_forge_http` has no TLS backend.
     pub fn validate(&self) -> MetricResult<()> {
         let url = reqwest::Url::parse(&self.endpoint).map_err(|_| {
             MetricError::InvalidConfiguration(
@@ -135,6 +136,10 @@ impl OtlpMetricsConfig {
                     "observability.otlp_metrics.headers is reserved, oversized, or contains invalid bytes".into(),
                 ));
             }
+        }
+        if url.scheme() == "https" {
+            aster_forge_http::require_tls("an https:// OTLP metrics endpoint")
+                .map_err(MetricError::Tls)?;
         }
         Ok(())
     }
@@ -227,12 +232,7 @@ impl HttpExporter {
         let client = std::thread::spawn(move || builder.build_blocking())
             .join()
             .map_err(|_| MetricError::Initialization)?
-            .map_err(|error| match error {
-                aster_forge_http::HttpClientBuildError::TlsBackendNotChosen => {
-                    MetricError::TlsBackendNotChosen
-                }
-                _ => MetricError::Initialization,
-            })?;
+            .map_err(|_| MetricError::Initialization)?;
         Ok(Self {
             config,
             client,
@@ -396,104 +396,60 @@ pub(crate) mod tests {
         }
     }
 
-    /// The test product's explicit backend when both are compiled in, as every product must name
-    /// one. rustls with ring needs the application to install its provider, which these tests
-    /// don't, so they name native TLS there.
-    #[cfg(all(
-        any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
-        any(feature = "native-tls", feature = "native-tls-vendored")
-    ))]
-    fn chosen_backend() -> aster_forge_http::TlsBackend {
-        #[cfg(feature = "rustls-aws-lc-rs")]
-        return aster_forge_http::TlsBackend::Rustls;
-        #[cfg(not(feature = "rustls-aws-lc-rs"))]
-        aster_forge_http::TlsBackend::Native
-    }
-
-    const BOTH_TLS: bool = cfg!(all(
-        any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
-        any(feature = "native-tls", feature = "native-tls-vendored")
-    ));
-
-    /// The test product's builder (direct connections) only when both backends are compiled in,
-    /// where every product must name one; otherwise Forge's default.
+    /// Forge's default; the tests' product compiles one backend into `aster_forge_http`.
     pub(crate) fn outbound_http() -> Option<aster_forge_http::HttpClientBuilder> {
-        BOTH_TLS.then(|| product_builder().no_proxy())
+        None
     }
 
-    fn product_builder() -> aster_forge_http::HttpClientBuilder {
-        let builder = aster_forge_http::HttpClient::builder();
-        #[cfg(all(
-            any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
-            any(feature = "native-tls", feature = "native-tls-vendored")
-        ))]
-        let builder = builder.tls_backend(chosen_backend());
-        builder
-    }
-
-    #[cfg(not(all(
-        any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
-        any(feature = "native-tls", feature = "native-tls-vendored")
-    )))]
+    /// An `https` endpoint needs a TLS backend in `aster_forge_http`: validation passes with one
+    /// and fails at startup with the shared error without one; `http` needs none. Which branch
+    /// runs depends on the build (no backend in this crate's own sets, one in workspace builds).
     #[test]
-    fn default_outbound_http_uses_the_single_compiled_backend_without_a_proxy() {
+    fn an_https_endpoint_requires_a_tls_backend() {
+        let https = config("https://collector.invalid/v1/metrics".into());
+        match aster_forge_http::require_tls("an https:// OTLP metrics endpoint") {
+            Ok(()) => assert_eq!(https.validate(), Ok(())),
+            Err(missing) => {
+                let error = https.validate().expect_err("no TLS backend");
+                assert_eq!(error, MetricError::Tls(missing));
+                assert_eq!(
+                    error.to_string(),
+                    "the metrics configuration requires TLS, which this build lacks"
+                );
+                let source = std::error::Error::source(&error)
+                    .expect("the shared error")
+                    .to_string();
+                assert!(source.contains("`rustls-aws-lc-rs`"), "{source}");
+            }
+        }
+        assert_eq!(
+            config("http://collector.invalid/v1/metrics".into()).validate(),
+            Ok(())
+        );
+    }
+    #[test]
+    fn default_outbound_http_uses_the_compiled_backend_without_a_proxy() {
         let mut config = config("http://127.0.0.1:9/v1/metrics".into());
         config.outbound_http = None;
         let http = HttpExporter::http_builder(&config).settings();
         HttpExporter::new(config, OtlpExportDiagnostics::default()).unwrap();
-        assert_eq!(http.tls_backend, None);
         assert_eq!(http.proxy, aster_forge_http::HttpProxySetting::Disabled);
         assert_eq!(http.timeout, Some(Duration::from_millis(250)));
         assert_eq!(http.connect_timeout, Duration::from_millis(250));
     }
 
-    #[cfg(all(
-        any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
-        any(feature = "native-tls", feature = "native-tls-vendored")
-    ))]
     #[test]
-    fn default_outbound_http_with_both_backends_compiled_is_a_typed_startup_error() {
-        let mut config = config("http://127.0.0.1:9/v1/metrics".into());
-        config.outbound_http = None;
-        let error = HttpExporter::new(config.clone(), OtlpExportDiagnostics::default())
-            .err()
-            .unwrap();
-        assert_eq!(error, MetricError::TlsBackendNotChosen);
-        let message = error.to_string();
-        for needle in ["rustls", "native-tls", "outbound_http", "tls_backend"] {
-            assert!(message.contains(needle), "{message}");
-        }
-        let built = MetricsProvider::builder().with_otlp(config).err().unwrap();
-        assert_eq!(built, MetricError::TlsBackendNotChosen);
-    }
-
-    #[cfg(any(
-        feature = "rustls-aws-lc-rs",
-        feature = "rustls-ring",
-        feature = "native-tls",
-        feature = "native-tls-vendored"
-    ))]
-    #[test]
-    fn product_builder_keeps_its_backend_and_proxy_and_takes_the_exporter_deadlines() {
-        let backends = [
-            // rustls with ring needs an application-installed provider; see `chosen_backend`.
-            #[cfg(feature = "rustls-aws-lc-rs")]
-            aster_forge_http::TlsBackend::Rustls,
-            #[cfg(any(feature = "native-tls", feature = "native-tls-vendored"))]
-            aster_forge_http::TlsBackend::Native,
-        ];
-        for backend in backends {
+    fn product_builder_keeps_its_proxy_and_takes_the_exporter_deadlines() {
+        {
             let mut config = config("http://127.0.0.1:9/v1/metrics".into());
             config.outbound_http = Some(
                 aster_forge_http::HttpClient::builder()
-                    .tls_backend(backend)
                     .proxy(reqwest::Proxy::all("http://127.0.0.1:3128").unwrap())
                     .timeout(Duration::from_secs(50))
                     .connect_timeout(Duration::from_secs(40)),
             );
             let http = HttpExporter::http_builder(&config).settings();
             HttpExporter::new(config, OtlpExportDiagnostics::default()).unwrap();
-            assert_eq!(http.tls_backend, Some(backend));
             assert_eq!(http.proxy, aster_forge_http::HttpProxySetting::Explicit);
             assert_eq!(http.timeout, Some(Duration::from_millis(250)));
             assert_eq!(http.connect_timeout, Duration::from_millis(250));
@@ -503,7 +459,7 @@ pub(crate) mod tests {
     #[test]
     fn product_builder_without_a_proxy_override_keeps_system_proxies() {
         let mut config = config("http://127.0.0.1:9/v1/metrics".into());
-        config.outbound_http = Some(product_builder());
+        config.outbound_http = Some(aster_forge_http::HttpClient::builder());
         let http = HttpExporter::http_builder(&config).settings();
         HttpExporter::new(config, OtlpExportDiagnostics::default()).unwrap();
         assert_eq!(http.proxy, aster_forge_http::HttpProxySetting::System);

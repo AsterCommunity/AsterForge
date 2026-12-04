@@ -8,16 +8,16 @@ Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-
 
 ```toml
 [dependencies]
-aster_forge_http = { git = "https://github.com/AsterCommunity/AsterForge", features = ["json", "rustls-aws-lc-rs"] }
+aster_forge_http = { git = "https://github.com/AsterCommunity/AsterForge", features = ["json"] }
 ```
 
 ## Features
 
-No features are enabled by default. Select request encodings (`json`, `form`, `query`, `multipart`), `stream`, `blocking`, `http2`, `charset`, and `system-proxy` independently.
+The only default feature is the TLS backend `rustls-aws-lc-rs`. Select request encodings (`json`, `form`, `query`, `multipart`), `stream`, `blocking`, `http2`, `charset`, and `system-proxy` independently.
 
-HTTPS requires an explicit backend: `rustls-aws-lc-rs`, `rustls-ring`, `rustls` with an application-installed provider, or `native-tls` / `native-tls-vendored`. For ring, install `rustls::crypto::ring::default_provider()` at the application entrypoint before building clients. Forge never installs a global crypto provider. Certificate and hostname verification stay enabled.
+The TLS backend is chosen at compile time, one per crate: `rustls-aws-lc-rs` (the default and the recommendation), `rustls-ring` (supported for compatibility) or `native-tls` / `native-tls-vendored`; two are a compile error, none means plaintext only. There is no runtime selection, and no provider to install: the rustls provider is product-wide through `aster_forge_tls`. Crates that build on this one depend on it with `default-features = false` and leave the choice to the product.
 
-When Cargo unifies multiple backends, `.tls_backend(TlsBackend::Rustls)` or `TlsBackend::Native` makes the application choice explicit for async and blocking clients. Bounded response reads work without the `stream` feature.
+Bounded response reads work without the `stream` feature.
 
 These feature boundaries are planned for `0.1.0-alpha.2`, which is not yet published; use the matching release or Git revision.
 

@@ -208,8 +208,20 @@ mod tests {
         let mut process = TestProcess::spawn("capture", &mut command);
 
         process.assert_running();
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        let diagnostics = process.diagnostics();
+        // The output pipes are drained asynchronously, so poll instead of sleeping a fixed
+        // time: a busy runner can take longer than any fixed delay to schedule the shell.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let diagnostics = loop {
+            let diagnostics = process.diagnostics();
+            if diagnostics.contains("ready") && diagnostics.contains("warning") {
+                break diagnostics;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "process output not captured within 10s: {diagnostics}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
         assert!(diagnostics.contains("ready"));
         assert!(diagnostics.contains("warning"));
 

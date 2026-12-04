@@ -1,7 +1,8 @@
 //! Strict local-session JWT issuance and verification, backed by `jsonwebtoken`.
 
 use crate::{
-    AuthError, Clock, IdSource, RandomIdSource, RefreshJti, Result, SessionId, Subject, SystemClock,
+    AccountPublicId, AuthError, Clock, IdSource, RandomIdSource, RefreshJti, Result, SessionId,
+    SystemClock,
 };
 use jsonwebtoken::{
     Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, decode_header, encode,
@@ -60,8 +61,9 @@ impl SessionVersion {
 /// signed, not encrypted, and must never carry secrets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenClaims {
-    /// Stable product subject.
-    pub sub: Subject,
+    /// The account's public id; never the internal [`AccountId`](crate::AccountId). A token whose
+    /// `sub` is not a canonical UUID v4 (an integer id, say) fails verification.
+    pub sub: AccountPublicId,
     /// Server-side session identity, shared by access and refresh credentials.
     pub sid: SessionId,
     /// Account-wide generation fence checked against current product state.
@@ -327,7 +329,7 @@ impl JwtSigner {
     /// initialized the JWT backend at startup. Issuing alone does not create a persisted session.
     pub fn issue(
         &self,
-        subject: Subject,
+        subject: AccountPublicId,
         session: SessionId,
         version: SessionVersion,
         restriction: Restriction,

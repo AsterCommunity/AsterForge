@@ -52,7 +52,7 @@ async fn sqlite_store() -> MailOutboxStore {
 
 fn create_request(now: chrono::DateTime<Utc>) -> MailOutboxCreate {
     MailOutboxCreate {
-        template_code: MailTemplateCode::LoginEmailCode,
+        template_code: MailTemplateCode::new("login_email_code"),
         to_address: "operator@example.com".to_string(),
         to_name: Some("Operator".to_string()),
         payload_json: StoredMailPayload::from("{\"code\":\"123456\"}".to_string()),
@@ -71,7 +71,7 @@ async fn mail_outbox_store_creates_and_counts_active_rows() {
         .await
         .expect("mail outbox row should insert");
 
-    assert_eq!(row.template_code, MailTemplateCode::LoginEmailCode);
+    assert_eq!(row.template_code.as_str(), "login_email_code");
     assert_eq!(row.status, MailOutboxStatus::Pending);
     assert_eq!(store.count_active().await.expect("count should query"), 1);
 }
@@ -101,9 +101,8 @@ async fn mail_outbox_store_rejects_invalid_create_values() {
     );
 }
 
-/// Every reachable field and problem, at the limit and one byte past it. The template code's
-/// `TooLong` is unreachable while `MailTemplateCode` is a closed enum whose wire values fit
-/// (`outbox::tests::mail_template_code_storage_names_fit_shared_schema`).
+/// Every field and problem, at the limit and one byte past it. The template code is valid by
+/// construction (`outbox::tests::mail_template_code_length_boundaries`).
 #[tokio::test]
 async fn mail_outbox_store_reports_each_invalid_field_exactly() {
     let store = sqlite_store().await;
@@ -168,11 +167,11 @@ async fn mail_outbox_store_reports_each_invalid_field_exactly() {
     }
     assert_eq!(
         MailOutboxStoreError::InvalidEntry {
-            field: MailOutboxField::TemplateCode,
-            problem: MailOutboxFieldProblem::TooLong { max_bytes: 64 },
+            field: MailOutboxField::RecipientName,
+            problem: MailOutboxFieldProblem::TooLong { max_bytes: 255 },
         }
         .to_string(),
-        "mail outbox template code must be at most 64 bytes"
+        "mail outbox recipient name must be at most 255 bytes"
     );
 }
 

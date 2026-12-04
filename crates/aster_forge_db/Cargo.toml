@@ -19,7 +19,8 @@ same-layer-deps = ["aster_forge_api", "aster_forge_utils"]
 exclusive-features = [["rustls", "native-tls"]]
 
 # CI test sets (RFC 0002).
-# Each table feature alone builds without the migration crate, sea-orm-migration or aster_forge_metrics.
+# db alone, and each domain crate's `store`, builds without the migration crate, sea-orm-migration or
+# aster_forge_metrics.
 [[package.metadata.aster-forge.test]]
 name = "runtime-isolation"
 script = "scripts/ci/check-db-runtime-isolation.py"
@@ -32,14 +33,14 @@ tests = ["release_guard"]
 test-args = ["--ignored"]
 checks = ["test"]
 
-# An isolated consumer with system-config keeps the native-tls and rustls backends independent.
+# An isolated consumer of a domain store keeps the native-tls and rustls backends independent.
 [[package.metadata.aster-forge.test]]
 name = "feature-consumers"
 script = "scripts/test-http-crypto-features.py"
 toolchain = "msrv"
 
-# TLS backend selection (#166): both together are a compile error; native-tls with every table
-# feature builds; no backend builds (RFC 0001 OQ1: the product may leave the db TLS choice off).
+# TLS backend selection (#166): both together are a compile error; native-tls builds; no backend
+# builds (RFC 0001 OQ1: the product may leave the db TLS choice off).
 [[package.metadata.aster-forge.test]]
 name = "tls-both-rejected"
 no-default-features = true
@@ -49,23 +50,20 @@ expect = "compile-error"
 [[package.metadata.aster-forge.test]]
 name = "tls-native"
 no-default-features = true
-features = ["native-tls", "all", "test-support"]
+features = ["native-tls", "test-support"]
 checks = ["clippy"]
 
 [[package.metadata.aster-forge.test]]
 name = "tls-none"
 no-default-features = true
-features = ["runtime-component", "runtime-lease", "system-config"]
 checks = ["clippy"]
 
 [package.metadata.docs.rs]
 # Default rustls backend; `test-support` and `database-container-tests` are test-only.
-features = ["all"]
+features = []
 
 [dependencies]
 aster_forge_api = { workspace = true }
-aster_forge_config = { workspace = true, features = ["sea-orm-core"], optional = true }
-aster_forge_runtime = { workspace = true, optional = true }
 aster_forge_utils = { workspace = true }
 async-trait.workspace = true
 chrono = { workspace = true, features = ["clock"] }
@@ -80,14 +78,6 @@ uuid.workspace = true
 default = ["rustls"]
 rustls = ["sea-orm/runtime-tokio-rustls"]
 native-tls = ["sea-orm/runtime-tokio-native-tls"]
-all = [
-    "runtime-component",
-    "runtime-lease",
-    "system-config",
-]
-runtime-component = ["dep:aster_forge_runtime"]
-runtime-lease = ["dep:aster_forge_runtime"]
-system-config = ["dep:aster_forge_config"]
 database-container-tests = ["test-support"]
 # Product test support: commit failure injection (`transaction::test_support`)
 # and live `pause_point!`s with the `interleave` scenario API. Without it,
@@ -107,11 +97,6 @@ uuid.workspace = true
 name = "credentialed_databases"
 path = "tests/credentialed_databases.rs"
 required-features = ["database-container-tests"]
-
-[[test]]
-name = "runtime_lease_backends"
-path = "tests/runtime_lease_backends.rs"
-required-features = ["database-container-tests", "runtime-lease"]
 
 [[test]]
 name = "forge_store_backends"

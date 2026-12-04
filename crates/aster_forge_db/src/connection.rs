@@ -406,6 +406,17 @@ impl DbHandles {
     }
 }
 
+/// Pings `db`, the primitive behind the standard database health check
+/// (`aster_forge_runtime`'s `db` feature registers it as a runtime component).
+///
+/// # Errors
+///
+/// Returns an error when the database operation fails.
+pub async fn ping_database(db: &DatabaseConnection) -> Result<()> {
+    tracing::debug!("pinging database health check");
+    db.ping().await.map_err(DbError::from)
+}
+
 /// Returns the first close failure after both pools have been asked to close.
 fn first_close_error(
     reader: Option<std::result::Result<(), sea_orm::DbErr>>,

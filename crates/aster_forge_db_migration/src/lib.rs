@@ -5,9 +5,9 @@
 //! the runner of Forge's own migrations: products collect the domains' [`ForgeMigrationSet`]s in
 //! [`ForgeMigrations`], and [`run_product_migrations`] runs them in their own history before the
 //! product's own and returns the verified `ForgeReady`. Domain crates write their entries with
-//! [`CreateForgeTable`] and the frozen [`ddl`] helpers. The [`legacy`] module holds the frozen
-//! pre-`aster_forge_` table builders and the helpers that import them. The `test-support` feature
-//! (dev-dependencies only) adds `test_support`, the identifier and schema-equals-entity checks
+//! [`CreateForgeTable`] and the frozen [`ddl`] helpers. The [`legacy`] module holds the import
+//! mechanics domain crates use to move products off their pre-`aster_forge_` tables. The
+//! `test-support` feature (dev-dependencies only) adds `test_support`, the identifier and schema-equals-entity checks
 //! every domain runs on its entries.
 #![cfg_attr(
     not(test),
@@ -37,14 +37,12 @@ pub use coordination::{
     MigrationFuture, MigrationLockOptions, run_migrator_with_lock, with_migration_lock,
 };
 pub use forge::ddl;
-#[cfg(feature = "system-config")]
-pub use forge::system_config_migrations;
 pub use forge::{
     AddForgeColumns, AddedColumn, AddedIndex, CreateForgeTable, FORGE_ENTRY_NAME_MAX_LEN,
     FORGE_MIGRATION_TABLE, ForgeHistory, ForgeMigrationSet, ForgeMigrations,
     ForgeMigrationsAssemblyError, ForgeMigrationsError, ForgeMigrationsPending,
     UnknownForgeMigrations, inspect_forge_history, run_product_migrations,
-    runtime_lease_migrations, verify_forge_migrations_applied,
+    verify_forge_migrations_applied,
 };
 pub use index::{drop_index_if_exists, rename_mysql_index_if_exists};
 pub use schema::{

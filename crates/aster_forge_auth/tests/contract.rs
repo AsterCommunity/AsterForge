@@ -36,7 +36,9 @@ fn verifier(at: i64) -> JwtVerifier {
 fn pair() -> AuthTokenPair {
     signer(NOW)
         .issue(
-            Subject::new("42").unwrap(),
+            "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+                .parse::<AccountPublicId>()
+                .unwrap(),
             SessionId::new("session-1").unwrap(),
             SessionVersion::new(7),
             Restriction::None,
@@ -44,7 +46,7 @@ fn pair() -> AuthTokenPair {
         .unwrap()
 }
 fn claims() -> Value {
-    json!({"sub":"42","sid":"session-1","session_version":7,"token_type":"refresh","jti":"refresh-jti-secret","restriction":"none","iat":NOW,"exp":NOW+600,"iss":"issuer","aud":"local-web"})
+    json!({"sub":"dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741","sid":"session-1","session_version":7,"token_type":"refresh","jti":"refresh-jti-secret","restriction":"none","iat":NOW,"exp":NOW+600,"iss":"issuer","aud":"local-web"})
 }
 fn signed(value: &Value) -> String {
     support::initialize_provider();
@@ -60,12 +62,17 @@ fn verify(value: &Value) -> Result<VerifiedToken> {
 }
 
 #[test]
-fn pairs_bind_integer_and_uuid_subjects_to_one_session_and_distinct_purposes() {
-    for subject in ["42", "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"] {
+fn pairs_bind_the_public_id_to_one_session_and_distinct_purposes() {
+    for subject in [
+        "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+            .parse::<AccountPublicId>()
+            .unwrap(),
+        AccountPublicId::generate(),
+    ] {
         for restriction in [Restriction::None, Restriction::MustChangePassword] {
             let pair = signer(NOW)
                 .issue(
-                    Subject::new(subject).unwrap(),
+                    subject,
                     SessionId::new("session-1").unwrap(),
                     SessionVersion::new(7),
                     restriction,
@@ -79,7 +86,8 @@ fn pairs_bind_integer_and_uuid_subjects_to_one_session_and_distinct_purposes() {
                 .verify(&pair.refresh_token, AuthTokenType::Refresh)
                 .unwrap()
                 .into_claims();
-            assert_eq!(access.sub.as_str(), subject);
+            assert_eq!(access.sub, subject);
+            assert_eq!(refresh.sub, subject);
             assert_eq!(access.sid, refresh.sid);
             assert_eq!(access.session_version.value(), 7);
             assert_eq!(access.restriction, restriction);
@@ -133,8 +141,72 @@ fn signed_invalid_identifiers_cannot_bypass_newtype_constructors() {
             assert!(verify(&value).is_err(), "invalid {field}");
         }
     }
-    assert!(Subject::new("x".repeat(256)).is_ok());
     assert!(SessionId::new("valid/session").is_ok());
+}
+
+/// The subject is only ever a canonical UUID v4 public id (#227): a token signed with the right
+/// key whose `sub` is the internal integer id (every token issued before the change), or any other
+/// form of a UUID, fails verification, so the user signs in again.
+#[test]
+fn a_subject_other_than_a_canonical_v4_public_id_is_rejected() {
+    for bad in [
+        json!(42),
+        json!("42"),
+        json!("DBF9A5AC-A36A-4BFB-8D65-4E9A8954B741"),
+        json!("dbf9a5aca36a4bfb8d654e9a8954b741"),
+        json!("{dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741}"),
+        json!("urn:uuid:dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"),
+        json!(" dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"),
+        // Version 1 and version 7 UUIDs: canonical, but not random.
+        json!("dbf9a5ac-a36a-1bfb-8d65-4e9a8954b741"),
+        json!("0190f1e2-a36a-7bfb-8d65-4e9a8954b741"),
+        // Version 4, but not the RFC 9562 variant.
+        json!("dbf9a5ac-a36a-4bfb-0d65-4e9a8954b741"),
+        json!("00000000-0000-0000-0000-000000000000"),
+    ] {
+        let mut value = claims();
+        value["sub"] = bad.clone();
+        assert_eq!(verify(&value), Err(AuthError::InvalidToken), "{bad}");
+    }
+    let canonical = verify(&claims()).unwrap().into_claims().sub;
+    assert_eq!(
+        canonical.to_string(),
+        "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+    );
+}
+
+#[test]
+fn public_ids_parse_only_their_canonical_v4_form() {
+    let id = AccountPublicId::generate();
+    assert_eq!(id.to_string().parse::<AccountPublicId>(), Ok(id));
+    assert_eq!(AccountPublicId::try_from(id.get()), Ok(id));
+    assert_ne!(AccountPublicId::generate(), id);
+    for (text, error) in [
+        ("42", AccountPublicIdError::NotCanonical),
+        ("", AccountPublicIdError::NotCanonical),
+        (
+            "DBF9A5AC-A36A-4BFB-8D65-4E9A8954B741",
+            AccountPublicIdError::NotCanonical,
+        ),
+        (
+            "dbf9a5aca36a4bfb8d654e9a8954b741",
+            AccountPublicIdError::NotCanonical,
+        ),
+        (
+            "dbf9a5ac-a36a-1bfb-8d65-4e9a8954b741",
+            AccountPublicIdError::NotVersion4,
+        ),
+        (
+            "dbf9a5ac-a36a-4bfb-cd65-4e9a8954b741",
+            AccountPublicIdError::NotVersion4,
+        ),
+    ] {
+        assert_eq!(text.parse::<AccountPublicId>(), Err(error), "{text}");
+    }
+    assert_eq!(
+        AccountPublicId::try_from(uuid::Uuid::nil()),
+        Err(AccountPublicIdError::NotVersion4)
+    );
 }
 
 #[test]
@@ -269,7 +341,9 @@ fn negative_inconsistent_and_overflowing_times_fail_without_panics() {
     }
     assert_eq!(
         signer(-1).issue(
-            Subject::new("42").unwrap(),
+            "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+                .parse::<AccountPublicId>()
+                .unwrap(),
             SessionId::new("s").unwrap(),
             SessionVersion::new(1),
             Restriction::None
@@ -278,7 +352,9 @@ fn negative_inconsistent_and_overflowing_times_fail_without_panics() {
     );
     assert_eq!(
         signer(i64::MAX - 10).issue(
-            Subject::new("42").unwrap(),
+            "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+                .parse::<AccountPublicId>()
+                .unwrap(),
             SessionId::new("s").unwrap(),
             SessionVersion::new(1),
             Restriction::None
@@ -380,7 +456,9 @@ fn access_cannot_carry_a_refresh_identity_and_generation_failures_do_not_leak_pa
     );
     assert_eq!(
         failed.issue(
-            Subject::new("42").unwrap(),
+            "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+                .parse::<AccountPublicId>()
+                .unwrap(),
             SessionId::new("s").unwrap(),
             SessionVersion::new(7),
             Restriction::None

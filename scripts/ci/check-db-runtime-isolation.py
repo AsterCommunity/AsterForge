@@ -3,8 +3,8 @@
 
 A runtime-only consumer (a worker that only sends mail, a reader that only queries audit logs)
 depends on the store alone; the component that owns the schema runs the migrations. For every
-store on its own (an `aster_forge_db` table feature with the default TLS backend, or a domain
-crate's `store` feature), the normal dependency tree must not contain `aster_forge_db_migration`
+store on its own (a domain crate's `store` feature, and `aster_forge_db` itself with the default
+TLS backend), the normal dependency tree must not contain `aster_forge_db_migration`
 or `sea-orm-migration`, and the crate must build. The tree must not contain `aster_forge_metrics`
 either: db owns its metrics hook and metrics implements it (RFC 0001). A domain crate's `store`
 must not select a database TLS backend either: the product selects it once. Without a backend of
@@ -18,16 +18,17 @@ import os
 import subprocess
 import sys
 
-FEATURES = ["runtime-lease", "system-config"]
 # Domain crates that own tables (RFC 0001), checked with `--features store` plus the
 # capabilities whose tables they own and the non-database backend features the crate needs to
 # build (empty: none).
 DOMAIN_CRATES = {
     "aster_forge_audit": {"capabilities": "", "backend": ""},
+    "aster_forge_config": {"capabilities": "", "backend": ""},
     # The MFA tables belong to the `mfa` capability.
     "aster_forge_auth": {"capabilities": "mfa", "backend": ""},
     # The SMTP transport needs a TLS backend to build; choosing it stays as it is until #166.
     "aster_forge_mail": {"capabilities": "", "backend": "rustls"},
+    "aster_forge_runtime": {"capabilities": "", "backend": ""},
     "aster_forge_tasks": {"capabilities": "", "backend": ""},
 }
 # Dependencies through which a crate could select a database TLS backend.
@@ -93,7 +94,7 @@ def main():
         "packages"
     ]
     failures = [
-        *(check("aster_forge_db", f"{BACKEND},{feature}", FORBIDDEN) for feature in FEATURES),
+        check("aster_forge_db", BACKEND, FORBIDDEN),
         *(
             failure
             for package, domain in DOMAIN_CRATES.items()

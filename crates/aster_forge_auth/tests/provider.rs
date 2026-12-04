@@ -1,8 +1,8 @@
 //! Every initialization scenario runs in its own process, isolating upstream global state.
 
 use aster_forge_auth::{
-    AuthError, AuthTokenType, JwtKey, JwtPolicy, JwtSigner, JwtVerifier, Restriction, SessionId,
-    SessionVersion, Subject, initialize_jwt_crypto_provider,
+    AccountPublicId, AuthError, AuthTokenType, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
+    Restriction, SessionId, SessionVersion, initialize_jwt_crypto_provider,
 };
 use std::process::Command;
 
@@ -98,7 +98,9 @@ fn signer() -> JwtSigner {
 
 fn issue() -> aster_forge_auth::Result<aster_forge_auth::AuthTokenPair> {
     signer().issue(
-        Subject::new("42").unwrap(),
+        "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+            .parse::<AccountPublicId>()
+            .unwrap(),
         SessionId::new("session-1").unwrap(),
         SessionVersion::new(1),
         Restriction::None,

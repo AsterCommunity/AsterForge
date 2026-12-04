@@ -1,0 +1,522 @@
+//! Store tests on `SQLite`, over the table the domain's migrations create. The startup contract,
+//! the facade and the driver-dependent scenarios (row locks, lock waits) run on every backend in
+//! `tests/runtime_lease_table.rs`.
+
+use chrono::{DateTime, Utc};
+use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseBackend, EntityTrait};
+
+use aster_forge_db::schema::ForgeStore;
+use aster_forge_db::transaction::with_transaction;
+use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
+use sea_orm_migration::{MigrationTrait, MigratorTrait};
+
+use super::{
+    Entity, RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError,
+    check_runtime_lease_fence,
+};
+use crate::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseFence, RuntimeLeaseStore};
+
+const LEASE: &str = "aster.test";
+
+/// A product without migrations of its own.
+struct NoProduct;
+
+impl MigratorTrait for NoProduct {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        Vec::new()
+    }
+}
+
+/// One in-memory `SQLite` database (a single connection, so every handle sees it) migrated by
+/// this domain's entries, plus a table for guarded writes, and the store connected from it.
+async fn sqlite_store() -> RuntimeLeaseDbStore {
+    let mut options = ConnectOptions::new("sqlite::memory:");
+    options.max_connections(1);
+    let db = Database::connect(options)
+        .await
+        .expect("sqlite memory database should connect");
+    let ready = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new().extend(crate::migrations()),
+        &MigrationLockOptions::new("aster-forge-runtime-store-test"),
+    )
+    .await
+    .expect("the runtime migrations run");
+    db.execute_unprepared("CREATE TABLE guarded_writes (id INTEGER PRIMARY KEY)")
+        .await
+        .expect("guarded write table should be created");
+    RuntimeLeaseDbStore::connect(&ready).expect("the store connects")
+}
+
+fn claim(owner_id: &str, now: DateTime<Utc>, ttl_secs: i64) -> RuntimeLeaseClaim<'_> {
+    RuntimeLeaseClaim {
+        lease_id: LEASE,
+        owner_id,
+        now,
+        expires_at: now + chrono::Duration::seconds(ttl_secs),
+    }
+}
+
+fn fence(owner_id: &str, generation: i64) -> RuntimeLeaseFence {
+    RuntimeLeaseFence {
+        lease_id: LEASE.to_string(),
+        owner_id: owner_id.to_string(),
+        generation,
+    }
+}
+
+async fn acquire(
+    store: &RuntimeLeaseDbStore,
+    owner_id: &str,
+    now: DateTime<Utc>,
+    ttl_secs: i64,
+) -> RuntimeLeaseAcquire {
+    store
+        .try_acquire(claim(owner_id, now, ttl_secs))
+        .await
+        .expect("acquire should query")
+}
+
+async fn stored_generation(store: &RuntimeLeaseDbStore) -> i64 {
+    Entity::find_by_id(LEASE.to_string())
+        .one(&store.db)
+        .await
+        .expect("lease row should load")
+        .expect("lease row should exist")
+        .generation
+}
+
+/// Runs one guarded write: fence check, then an insert, in one transaction.
+async fn guarded_write(
+    store: &RuntimeLeaseDbStore,
+    fence: &RuntimeLeaseFence,
+    id: i64,
+) -> Result<(), RuntimeLeaseFenceError> {
+    with_transaction(&store.db, async |txn| {
+        check_runtime_lease_fence(txn, fence).await?;
+        txn.execute_unprepared(&format!("INSERT INTO guarded_writes (id) VALUES ({id})"))
+            .await
+            .map_err(aster_forge_db::DbError::from)?;
+        Ok::<_, RuntimeLeaseFenceError>(())
+    })
+    .await
+}
+
+async fn guarded_rows(store: &RuntimeLeaseDbStore) -> Vec<i64> {
+    store
+        .db
+        .query_all_raw(sea_orm::Statement::from_string(
+            DatabaseBackend::Sqlite,
+            "SELECT id FROM guarded_writes ORDER BY id",
+        ))
+        .await
+        .expect("guarded rows should load")
+        .iter()
+        .map(|row| row.try_get_by_index::<i64>(0).expect("id column"))
+        .collect()
+}
+
+#[tokio::test]
+async fn acquiring_new_lease_inserts_owner_at_generation_one() {
+    let store = sqlite_store().await;
+    assert_eq!(
+        acquire(&store, "node-a", Utc::now(), 30).await,
+        RuntimeLeaseAcquire::Acquired { generation: 1 }
+    );
+    assert_eq!(stored_generation(&store).await, 1);
+}
+
+#[tokio::test]
+async fn held_unexpired_lease_returns_standby_owner_without_moving_the_generation() {
+    let store = sqlite_store().await;
+    let now = Utc::now();
+    acquire(&store, "node-a", now, 30).await;
+
+    match acquire(&store, "node-b", now, 30).await {
+        RuntimeLeaseAcquire::Standby { owner: Some(owner) } => {
+            assert_eq!(owner.owner_id, "node-a");
+        }
+        other => panic!("expected standby owner, got {other:?}"),
+    }
+    assert_eq!(stored_generation(&store).await, 1);
+}
+
+#[tokio::test]
+async fn expiry_is_the_exact_takeover_boundary() {
+    let store = sqlite_store().await;
+    let now = Utc::now();
+    acquire(&store, "node-a", now, 10).await;
+    let expiry = now + chrono::Duration::seconds(10);
+
+    assert!(matches!(
+        acquire(
+            &store,
+            "node-b",
+            expiry - chrono::Duration::microseconds(1),
+            30
+        )
+        .await,
+        RuntimeLeaseAcquire::Standby { .. }
+    ));
+    assert_eq!(
+        acquire(&store, "node-b", expiry, 30).await,
+        RuntimeLeaseAcquire::Acquired { generation: 2 }
+    );
+}
+
+#[tokio::test]
+async fn every_takeover_increments_the_generation_and_renewal_never_does() {
+    let store = sqlite_store().await;
+    let now = Utc::now();
+    assert_eq!(
+        acquire(&store, "node-a", now, 1).await,
+        RuntimeLeaseAcquire::Acquired { generation: 1 }
+    );
+    for second in 0..3 {
+        let at = now + chrono::Duration::milliseconds(200 * (second + 1));
+        assert!(
+            store
+                .renew(&fence("node-a", 1), at, at + chrono::Duration::seconds(1))
+                .await
+                .expect("renew should query")
+        );
+        assert_eq!(stored_generation(&store).await, 1);
+    }
+
+    let later = now + chrono::Duration::seconds(5);
+    assert_eq!(
+        acquire(&store, "node-b", later, 1).await,
+        RuntimeLeaseAcquire::Acquired { generation: 2 }
+    );
+    let later = later + chrono::Duration::seconds(5);
+    assert_eq!(
+        acquire(&store, "node-a", later, 1).await,
+        RuntimeLeaseAcquire::Acquired { generation: 3 }
+    );
+    // The same owner reacquiring its own live row is a new acquisition too.
+    assert_eq!(
+        acquire(&store, "node-a", later, 30).await,
+        RuntimeLeaseAcquire::Acquired { generation: 4 }
+    );
+}
+
+#[tokio::test]
+async fn concurrent_takeover_and_stale_renewal_never_both_succeed() {
+    for _ in 0..20 {
+        let store = sqlite_store().await;
+        let now = Utc::now();
+        acquire(&store, "node-a", now - chrono::Duration::seconds(60), 1).await;
+        let leader_a = fence("node-a", 1);
+        let (renewed, takeover) = tokio::join!(
+            store.renew(&leader_a, now, now + chrono::Duration::seconds(30)),
+            acquire(&store, "node-b", now, 30),
+        );
+        match (renewed.expect("renew"), takeover) {
+            (true, RuntimeLeaseAcquire::Standby { .. }) => {
+                assert_eq!(stored_generation(&store).await, 1);
+            }
+            (false, RuntimeLeaseAcquire::Acquired { generation: 2 }) => {
+                assert_eq!(stored_generation(&store).await, 2);
+            }
+            other => panic!("renewal and takeover must exclude each other: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn concurrent_reacquisitions_by_the_same_owner_have_exactly_one_winner() {
+    // Same owner on both sides, so `owner_or_expired` holds for every
+    // contender and only the generation compare-and-set separates them.
+    // A contender reading after another won reacquires with the next
+    // generation; no two contenders may get the same one.
+    for _ in 0..20 {
+        let store = sqlite_store().await;
+        let now = Utc::now();
+        acquire(&store, "node-a", now, 30).await;
+        let contenders = (0..8).map(|_| store.try_acquire(claim("node-a", now, 30)));
+        let results = futures::future::join_all(contenders).await;
+        let winners: Vec<i64> = results
+            .into_iter()
+            .filter_map(|result| match result.expect("acquire") {
+                RuntimeLeaseAcquire::Acquired { generation } => Some(generation),
+                RuntimeLeaseAcquire::Standby { .. } => None,
+            })
+            .collect();
+        let mut winners = winners;
+        winners.sort_unstable();
+        let expected: Vec<i64> = (2..).take(winners.len()).collect();
+        assert_eq!(winners.first(), Some(&2), "at least one contender wins");
+        assert_eq!(winners, expected, "no generation is handed out twice");
+        assert_eq!(Some(&stored_generation(&store).await), winners.last());
+    }
+}
+
+#[tokio::test]
+async fn an_exhausted_generation_is_refused_instead_of_reissued() {
+    let store = sqlite_store().await;
+    let now = Utc::now();
+    acquire(&store, "node-a", now - chrono::Duration::seconds(60), 1).await;
+    store
+        .db
+        .execute_unprepared(&format!(
+            "UPDATE aster_forge_runtime_leases SET generation = {}",
+            i64::MAX
+        ))
+        .await
+        .expect("exhaust");
+    for owner in ["node-a", "node-b"] {
+        let error = store
+            .try_acquire(claim(owner, now, 30))
+            .await
+            .expect_err("no generation left");
+        assert!(matches!(error, RuntimeLeaseStoreError::GenerationExhausted));
+    }
+    assert_eq!(stored_generation(&store).await, i64::MAX);
+    let row = Entity::find_by_id(LEASE.to_string())
+        .one(&store.db)
+        .await
+        .expect("row")
+        .expect("row exists");
+    assert_eq!(row.owner_id, "node-a", "the row is left untouched");
+}
+
+#[tokio::test]
+async fn a_claimant_whose_clock_lags_the_expiry_stays_standby() {
+    // Wall-clock skew: B's clock reads 1s before A's expiry although A has
+    // stalled. B must not take over until its own clock passes the expiry;
+    // the leader's local deadline (TTL - margin) covers that skew.
+    let store = sqlite_store().await;
+    let now = Utc::now();
+    acquire(&store, "node-a", now, 10).await;
+    let lagging = now + chrono::Duration::seconds(9);
+    assert!(matches!(
+        acquire(&store, "node-b", lagging, 30).await,
+        RuntimeLeaseAcquire::Standby { .. }
+    ));
+    assert_eq!(stored_generation(&store).await, 1);
+}
+
+#[tokio::test]
+async fn renew_requires_matching_owner_and_generation() {
+    let store = sqlite_store().await;
+    let now = Utc::now();
+    acquire(&store, "node-a", now, 30).await;
+    let later = now + chrono::Duration::seconds(1);
+    let expires = now + chrono::Duration::seconds(31);
+
+    for stale in [fence("node-b", 1), fence("node-a", 0), fence("node-a", 2)] {
+        assert!(!store.renew(&stale, later, expires).await.expect("renew"));
+    }
+    assert!(
+        store
+            .renew(&fence("node-a", 1), later, expires)
+            .await
+            .expect("renew")
+    );
+}
+
+#[tokio::test]
+async fn release_requires_matching_fence_and_keeps_the_generation() {
+    let store = sqlite_store().await;
+    let now = Utc::now();
+    acquire(&store, "node-a", now, 30).await;
+    for stale in [fence("node-b", 1), fence("node-a", 2)] {
+        store.release(&stale, now).await.expect("release");
+    }
+    assert!(matches!(
+        acquire(&store, "node-c", now, 30).await,
+        RuntimeLeaseAcquire::Standby { .. }
+    ));
+
+    store
+        .release(&fence("node-a", 1), now)
+        .await
+        .expect("release");
+    assert_eq!(stored_generation(&store).await, 1, "release never resets");
+    assert_eq!(
+        acquire(&store, "node-c", now, 30).await,
+        RuntimeLeaseAcquire::Acquired { generation: 2 },
+        "a released lease is immediately acquirable at the next generation"
+    );
+}
+
+#[tokio::test]
+async fn a_renewal_arriving_after_release_cannot_revive_the_lease() {
+    let store = sqlite_store().await;
+    let now = Utc::now();
+    acquire(&store, "node-a", now, 30).await;
+    let leader_a = fence("node-a", 1);
+    // The renewal was sent before the release but reaches the database after it.
+    let sent = now + chrono::Duration::seconds(1);
+    store
+        .release(&leader_a, now + chrono::Duration::seconds(2))
+        .await
+        .expect("release");
+    assert!(
+        !store
+            .renew(&leader_a, sent, sent + chrono::Duration::seconds(30))
+            .await
+            .expect("renew"),
+        "a released lease is not renewable"
+    );
+    // A claimant whose clock is behind the releaser's still takes over at once.
+    assert_eq!(
+        acquire(&store, "node-b", now - chrono::Duration::seconds(10), 30).await,
+        RuntimeLeaseAcquire::Acquired { generation: 2 }
+    );
+}
+
+#[tokio::test]
+async fn a_naturally_expired_untaken_lease_can_still_be_renewed() {
+    let store = sqlite_store().await;
+    let now = Utc::now();
+    acquire(&store, "node-a", now - chrono::Duration::seconds(60), 1).await;
+    assert!(
+        store
+            .renew(
+                &fence("node-a", 1),
+                now,
+                now + chrono::Duration::seconds(30)
+            )
+            .await
+            .expect("renew")
+    );
+    assert!(matches!(
+        acquire(&store, "node-b", now, 30).await,
+        RuntimeLeaseAcquire::Standby { .. }
+    ));
+    assert_eq!(stored_generation(&store).await, 1);
+}
+
+#[tokio::test]
+async fn stale_leader_write_is_rejected_after_another_instance_takes_over() {
+    let store = sqlite_store().await;
+    let now = Utc::now();
+    acquire(&store, "node-a", now, 1).await;
+    let leader_a = fence("node-a", 1);
+    guarded_write(&store, &leader_a, 1)
+        .await
+        .expect("the current leader may write");
+
+    // A stalls past expiry; B takes over while A still believes it leads.
+    acquire(&store, "node-b", now + chrono::Duration::seconds(2), 30).await;
+    let error = guarded_write(&store, &leader_a, 2)
+        .await
+        .expect_err("a superseded fence must be rejected");
+    assert!(error.is_superseded());
+    assert!(matches!(
+        error,
+        RuntimeLeaseFenceError::Superseded {
+            held: 1,
+            current: Some(2)
+        }
+    ));
+
+    guarded_write(&store, &fence("node-b", 2), 3)
+        .await
+        .expect("the new leader is not falsely rejected");
+    assert_eq!(
+        guarded_rows(&store).await,
+        vec![1, 3],
+        "write 2 rolled back"
+    );
+}
+
+#[tokio::test]
+async fn clean_handoff_has_no_false_rejections() {
+    let store = sqlite_store().await;
+    let now = Utc::now();
+    acquire(&store, "node-a", now, 30).await;
+    let leader_a = fence("node-a", 1);
+    for (id, at) in [(1, 1), (2, 2)] {
+        let at = now + chrono::Duration::seconds(at);
+        assert!(
+            store
+                .renew(&leader_a, at, at + chrono::Duration::seconds(30))
+                .await
+                .expect("renew")
+        );
+        guarded_write(&store, &leader_a, id)
+            .await
+            .expect("renewals keep the fence valid");
+    }
+    store.release(&leader_a, now).await.expect("release");
+    acquire(&store, "node-b", now + chrono::Duration::seconds(3), 30).await;
+    guarded_write(&store, &fence("node-b", 2), 3)
+        .await
+        .expect("new leader writes right after a clean handoff");
+    assert!(
+        guarded_write(&store, &leader_a, 4)
+            .await
+            .expect_err("the released fence is stale")
+            .is_superseded()
+    );
+    assert_eq!(guarded_rows(&store).await, vec![1, 2, 3]);
+}
+
+#[tokio::test]
+async fn fence_check_on_a_missing_or_expired_but_untaken_lease() {
+    let store = sqlite_store().await;
+    let missing = guarded_write(&store, &fence("node-a", 1), 1)
+        .await
+        .expect_err("no lease row means no leadership");
+    assert!(matches!(
+        missing,
+        RuntimeLeaseFenceError::Superseded {
+            held: 1,
+            current: None
+        }
+    ));
+
+    // Expired but nobody took over: the generation still matches, so the
+    // write is safe and allowed (expiry is not part of the fence).
+    acquire(
+        &store,
+        "node-a",
+        Utc::now() - chrono::Duration::seconds(60),
+        1,
+    )
+    .await;
+    guarded_write(&store, &fence("node-a", 1), 2)
+        .await
+        .expect("an untaken expired lease still fences correctly");
+}
+
+/// Database failures keep Forge's classification as the source, and the display text names the
+/// operation, not the driver message.
+#[test]
+fn database_errors_are_sources_not_display_text() {
+    use std::error::Error as _;
+    let store = RuntimeLeaseStoreError::from(aster_forge_db::DbError::database_operation(
+        "driver says no",
+    ));
+    assert_eq!(
+        store.to_string(),
+        "the runtime lease database operation failed"
+    );
+    assert!(matches!(store, RuntimeLeaseStoreError::Database(_)));
+    assert!(
+        store
+            .source()
+            .is_some_and(|source| source.to_string().contains("driver says no"))
+    );
+    assert!(
+        RuntimeLeaseStoreError::GenerationExhausted
+            .source()
+            .is_none()
+    );
+    let fence = RuntimeLeaseFenceError::from(aster_forge_db::DbError::database_operation(
+        "driver says no",
+    ));
+    assert_eq!(
+        fence.to_string(),
+        "the runtime lease fence check could not read the lease row"
+    );
+    assert!(!fence.is_superseded());
+    assert!(matches!(fence, RuntimeLeaseFenceError::Database(_)));
+    assert!(
+        fence
+            .source()
+            .is_some_and(|source| source.to_string().contains("driver says no"))
+    );
+}

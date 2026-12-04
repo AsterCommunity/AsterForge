@@ -26,6 +26,10 @@ pub enum ExternalAuthError {
     /// Internal client setup or infrastructure failed.
     #[error("{0}")]
     Internal(String),
+    /// The provider configuration has an `https` endpoint, but `aster_forge_http` was built
+    /// without a TLS backend; the source names the feature to enable.
+    #[error("the external auth provider requires TLS, which this build lacks")]
+    Tls(#[source] aster_forge_tls::TlsNotCompiled),
 }
 
 impl ExternalAuthError {

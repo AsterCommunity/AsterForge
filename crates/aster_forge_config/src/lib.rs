@@ -3,9 +3,19 @@
 //! This crate owns product-neutral configuration mechanics: typed configuration
 //! definitions, registry construction, storage value conversion, in-process
 //! runtime snapshots, reload diffing, and cross-process reload notifications.
-//! Product crates still own their concrete database entities, repositories,
-//! localized labels, config keys, domain-specific normalizers, and any derived
-//! runtime state that is built from configuration values.
+//! Product crates still own their config keys, localized labels, domain-specific
+//! normalizers, and any derived runtime state that is built from configuration values.
+//!
+//! Features beyond the core:
+//!
+//! - `store`: the `aster_forge_system_config` table, owned by this crate (RFC 0001):
+//!   `SystemConfigStore`, a `ForgeStore` built from a `ForgeReady`. Runtime-only consumers enable
+//!   this alone.
+//! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and the
+//!   legacy-table import (`legacy`), for the component that runs the migrations.
+//!
+//! Neither feature selects a database TLS backend: the product selects it once on
+//! `aster_forge_db`.
 #![cfg_attr(
     not(test),
     deny(
@@ -71,12 +81,19 @@ pub mod avatar;
 mod error;
 #[cfg(feature = "generated-secrets")]
 pub mod generated_secrets;
+#[cfg(feature = "migrations")]
+mod migrations;
 mod notification;
 mod registry;
 mod runtime;
+#[cfg(feature = "store")]
+mod store;
+mod system_config;
 mod value;
 
 pub use error::{ConfigCoreError, Result};
+#[cfg(feature = "migrations")]
+pub use migrations::{legacy, migrations};
 #[cfg(feature = "redis-pubsub")]
 pub use notification::RedisConfigChangeNotifier;
 pub use notification::{
@@ -97,16 +114,23 @@ pub use registry::{
 };
 pub use runtime::{
     AsyncConfigSnapshot, AsyncConfigStore, AsyncRuntimeConfig, RuntimeConfigChange,
-    RuntimeConfigRecord, StoredConfig, SyncConfigSnapshot, SyncRuntimeConfig,
-    normalize_bool_config_value, normalize_bounded_u8_config_value,
-    normalize_bounded_u64_config_value, normalize_finite_f32_config_value,
-    normalize_non_negative_u64_config_value, normalize_positive_u32_config_value,
-    normalize_positive_u64_config_value, normalize_strict_bool_config_value, parse_bool_like_value,
-    parse_bounded_u8, parse_bounded_u64, parse_finite_f32, parse_non_negative_u64,
-    parse_positive_i32, parse_positive_u32, parse_positive_u64, parse_strict_bool_value, read_bool,
-    read_bounded_u8, read_bounded_u64, read_finite_f32, read_non_negative_u64, read_positive_i32,
-    read_positive_u32, read_positive_u64, read_positive_usize,
+    RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig, normalize_bool_config_value,
+    normalize_bounded_u8_config_value, normalize_bounded_u64_config_value,
+    normalize_finite_f32_config_value, normalize_non_negative_u64_config_value,
+    normalize_positive_u32_config_value, normalize_positive_u64_config_value,
+    normalize_strict_bool_config_value, parse_bool_like_value, parse_bounded_u8, parse_bounded_u64,
+    parse_finite_f32, parse_non_negative_u64, parse_positive_i32, parse_positive_u32,
+    parse_positive_u64, parse_strict_bool_value, read_bool, read_bounded_u8, read_bounded_u64,
+    read_finite_f32, read_non_negative_u64, read_positive_i32, read_positive_u32,
+    read_positive_u64, read_positive_usize,
 };
+#[cfg(feature = "store")]
+pub use store::{
+    ConfigAudience, ConfigSensitivity, DOMAIN, SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport, Seeded,
+    SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError,
+    SystemConfigUpsert,
+};
+pub use system_config::{PresentedSystemConfig, SystemConfigEntry};
 pub use value::{
     ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility, config_value_audit_string,
     normalize_string_enum_set_selection, parse_single_string_enum_selection,

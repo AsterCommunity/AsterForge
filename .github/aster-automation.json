@@ -122,6 +122,7 @@
         "label": "Scope: HTTP",
         "paths": [
           "crates/aster_forge_http/**",
+          "crates/aster_forge_tls/**",
           "crates/aster_forge_middleware/**",
           "crates/aster_forge_api/**",
           "crates/aster_forge_api_docs_macros/**"

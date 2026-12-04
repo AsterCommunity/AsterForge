@@ -24,11 +24,11 @@ aster_forge_external_auth = { git = "https://github.com/AsterCommunity/AsterForg
 
 ## Features
 
-Default features: `oidc`, `oauth2`, `rustls-aws-lc-rs`.
+Default features: `oidc`, `oauth2`.
 
-Available features: `github`, `google`, `microsoft`, `oauth2`, `oidc`, `openapi`, `qq`, `sea-orm`, `rustls-aws-lc-rs`, `rustls-ring`, `native-tls`. Select features according to the integration documentation.
+Available features: `github`, `google`, `microsoft`, `oauth2`, `oidc`, `openapi`, `qq`, `sea-orm`. Select features according to the integration documentation.
 
-HTTP encodings are explicit; the crypto dependency selects only SHA-256. To replace TLS, disable defaults and select provider and backend features together. Applications using ring must initialize its provider at startup. These backend controls were introduced in the published `0.1.0-alpha.2`; this candidate retains that feature contract.
+HTTP encodings are explicit; the crypto dependency selects only SHA-256. This crate chooses no TLS backend: connectors use the one the product compiles into `aster_forge_http` (RFC 0003).
 
 ## Documentation
 

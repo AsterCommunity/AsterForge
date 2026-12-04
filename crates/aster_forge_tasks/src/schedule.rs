@@ -399,7 +399,7 @@ where
     /// Returns the fence of the lease acquisition this group runs under.
     ///
     /// Capture it in task closures with destructive side effects and pass it
-    /// to `aster_forge_db::runtime_lease::check_runtime_lease_fence` inside the
+    /// to `aster_forge_runtime::check_runtime_lease_fence` inside the
     /// transaction that commits them; a stale former leader's transaction is
     /// then rejected. The group is rebuilt on every acquisition, so the fence
     /// captured here always belongs to the workers it is handed to.
