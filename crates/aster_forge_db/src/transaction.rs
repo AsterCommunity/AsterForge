@@ -32,11 +32,13 @@ use std::{future::Future, ops::AsyncFnOnce, pin::Pin, time::Duration};
 use tracing::Instrument;
 
 mod effects;
+mod in_transaction;
 mod snapshot;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
 pub use effects::{TransactionEffects, with_effects, with_effects_retry};
+pub use in_transaction::{InTransaction, TransactionRef};
 pub use snapshot::{begin_read_snapshot, with_read_snapshot};
 
 /// A connection that starts **top-level** transactions.
@@ -183,21 +185,38 @@ impl Drop for TransactionObservation {
     }
 }
 
-/// Begins and returns a transaction so the caller can commit or roll it back.
+/// Begins and returns a write transaction so the caller can commit or roll it back.
 ///
-/// This centralizes `begin` error mapping.
+/// This centralizes `begin` error mapping, and on `SQLite` it starts the transaction with
+/// `BEGIN IMMEDIATE`: the transaction takes the database's writer lock at BEGIN, before its first
+/// statement. A deferred transaction would read first and upgrade to a write later, and that
+/// upgrade fails with `SQLITE_BUSY_SNAPSHOT` (no busy wait) when another connection committed in
+/// between, as another writer pool or process on the same file can. Taking the lock first means
+/// a second writer waits at its own BEGIN, for up to the connection's busy timeout, and every
+/// read inside the transaction already sees the state its writes apply to. The cost: a
+/// transaction that only reads still holds the writer lock until it ends, so read-only work
+/// belongs in [`with_read_snapshot`], which takes no writer lock, and a write transaction on
+/// `SQLite`'s read-only reader handle fails at BEGIN.
+///
+/// `PostgreSQL` and `MySQL` ignore the `SQLite` mode. On an existing transaction it begins a
+/// savepoint, as before; the mode applies only to the top-level BEGIN.
 ///
 /// # Errors
 ///
-/// Returns an error when transaction setup, execution, or finalization fails.
+/// Returns an error when transaction setup, execution, or finalization fails. On `SQLite` a
+/// writer lock that stays held for the whole busy timeout fails here as
+/// [`crate::DatabaseErrorKind::LockTimeout`].
 pub async fn begin<C: sea_orm::TransactionTrait>(db: &C) -> Result<C::Transaction> {
     #[expect(
         clippy::disallowed_methods,
         reason = "the transaction boundary primitive that the lint redirects to"
     )]
-    db.begin()
-        .await
-        .map_err(|error| database_operation_with_context(&error, "begin transaction"))
+    db.begin_with_options(sea_orm::TransactionOptions {
+        sqlite_transaction_mode: Some(sea_orm::SqliteTransactionMode::Immediate),
+        ..sea_orm::TransactionOptions::default()
+    })
+    .await
+    .map_err(|error| database_operation_with_context(&error, "begin transaction"))
 }
 
 /// Commits a transaction and maps errors consistently.
@@ -481,6 +500,8 @@ where
 mod tests {
     mod commit_outcome;
     mod effects;
+    mod immediate;
+    mod in_transaction;
     pub(crate) mod rollback_failure;
     mod snapshot;
     use super::{

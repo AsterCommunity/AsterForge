@@ -17,17 +17,19 @@ instance-specific backend. Signing algorithms remain a runtime `JwtPolicy` choic
 
 ```
 use aster_forge_auth::{AuthTokenType, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
-Restriction, SessionId, SessionVersion, Subject};
+AccountPublicId, Restriction, SessionId, SessionVersion};
 
 aster_forge_auth::initialize_jwt_crypto_provider()?;
 let key = JwtKey::hmac([42; 32])?; // Product loads a dedicated random signing key.
 let policy = JwtPolicy::new("product", "local-web", 900, 604_800)?;
 let signer = JwtSigner::with_system_clock(key.clone(), policy.clone());
 let verifier = JwtVerifier::with_system_clock(key, policy);
-let pair = signer.issue(Subject::new("42")?, SessionId::new("session-1")?,
+// The account's public id, read from the product's column; never its internal id.
+let account = AccountPublicId::generate();
+let pair = signer.issue(account, SessionId::new("session-1")?,
 SessionVersion::new(1), Restriction::None)?;
 let verified = verifier.verify(&pair.access_token, AuthTokenType::Access)?;
-assert_eq!(verified.claims().sub.as_str(), "42");
+assert_eq!(verified.claims().sub, account);
 // Product persists the session before publishing pair, and checks current authorization.
 ```
 

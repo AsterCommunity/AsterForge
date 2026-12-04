@@ -2,7 +2,8 @@
 
 use super::AccountId;
 use aster_forge_db::DbError;
-use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction};
+use aster_forge_db::transaction::TransactionRef;
+use sea_orm::{DatabaseConnection, DatabaseTransaction};
 
 /// The stages of the global lock order, in order, and who holds the account.
 pub mod stage {
@@ -114,9 +115,11 @@ impl Precedes<Identity> for Token {}
 ///   [`Self::advance`], one `Precedes` impl per forward pair). It is neither `Clone` nor
 ///   `Copy`, so an earlier stage is never kept.
 /// - Each store method takes its own stage (and `AccountHeld` where it needs an account).
-/// - The product's own SQL goes through [`Self::transaction`], which lends the transaction
-///   as `&impl ConnectionTrait`: queries and statements only, with no `begin`, `commit`,
-///   `rollback` or savepoint, and never the raw `DatabaseTransaction`.
+/// - The product's own SQL, and other domains' `_in` methods, go through
+///   [`Self::transaction`], which lends the transaction as a
+///   [`TransactionRef`]: queries and statements only (it is `ConnectionTrait` and
+///   `aster_forge_db::transaction::InTransaction`), with no `begin`, `commit`, `rollback` or
+///   savepoint, and never the raw `DatabaseTransaction`.
 /// - It borrows the transaction for the callback only: it cannot leave the callback, and
 ///   [`with_auth_transaction`] commits or rolls back after the callback returns.
 ///
@@ -188,6 +191,13 @@ impl Precedes<Identity> for Token {}
 /// # }
 /// ```
 ///
+/// ```compile_fail,E0277
+/// # use aster_forge_auth::{AuthTxn, stage::Token};
+/// # async fn control(token: AuthTxn<'_, Token>) {
+/// let _ = aster_forge_db::transaction::rollback(token.transaction()).await;
+/// # }
+/// ```
+///
 /// ```compile_fail,E0308
 /// # use aster_forge_auth::{AuthTxn, stage::Token};
 /// # fn raw(token: AuthTxn<'_, Token>) {
@@ -199,6 +209,17 @@ impl Precedes<Identity> for Token {}
 /// # use aster_forge_auth::{AuthTxn, stage::Token};
 /// # fn raw(token: AuthTxn<'_, Token>) {
 /// let _raw = token.txn;
+/// # }
+/// ```
+///
+/// It is an `InTransaction`, so other domains' `_in` methods run in the same transaction:
+///
+/// ```
+/// # use aster_forge_auth::{AuthTxn, stage::Token};
+/// # use aster_forge_db::transaction::InTransaction;
+/// # async fn create_in(_txn: &impl InTransaction) {}
+/// # async fn compose(token: AuthTxn<'_, Token>) {
+/// create_in(token.transaction()).await;
 /// # }
 /// ```
 ///
@@ -219,7 +240,7 @@ impl Precedes<Identity> for Token {}
 #[derive(Debug)]
 #[must_use = "a witness does nothing until a store method or `transaction()` uses it"]
 pub struct AuthTxn<'t, S, H = AccountHeld> {
-    txn: &'t DatabaseTransaction,
+    txn: TransactionRef<'t>,
     holder: H,
     stage: std::marker::PhantomData<S>,
 }
@@ -229,7 +250,7 @@ impl<'t> AuthTxn<'t, Open, NoAccount> {
     /// product hands over.
     const fn open(txn: &'t DatabaseTransaction) -> Self {
         Self {
-            txn,
+            txn: TransactionRef::new(txn),
             holder: NoAccount,
             stage: std::marker::PhantomData,
         }
@@ -262,11 +283,13 @@ impl<'t, S, H> AuthTxn<'t, S, H> {
     }
 
     /// The transaction, for the product's own SQL at this stage (the account lock at
-    /// `Open`, its flow rows at `Flow`): statements and queries only. It has no `begin`
-    /// (savepoint), `commit` or `rollback`: [`with_auth_transaction`] ends the transaction.
+    /// `Open`, its flow rows at `Flow`) and for other domains' `_in` methods (an audit row or a
+    /// queued mail that must commit with the auth writes): statements and queries only. It has
+    /// no `begin` (savepoint), `commit` or `rollback`: [`with_auth_transaction`] ends the
+    /// transaction.
     #[must_use]
-    pub fn transaction(&self) -> &impl ConnectionTrait {
-        self.txn
+    pub const fn transaction(&self) -> &TransactionRef<'t> {
+        &self.txn
     }
 }
 

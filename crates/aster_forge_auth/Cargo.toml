@@ -204,7 +204,7 @@ features = ["aws-lc-rs", "password", "login-backoff", "credentials", "store", "m
 default = ["aws-lc-rs"]
 # JWT token contracts, sessions and refresh rotation. Needs exactly one
 # backend; enabling a backend enables `jwt`.
-jwt = ["dep:jsonwebtoken", "dep:serde", "dep:async-trait", "dep:tokio-util", "dep:uuid"]
+jwt = ["dep:jsonwebtoken", "dep:serde", "dep:async-trait", "dep:tokio-util"]
 aws-lc-rs = ["jwt", "jsonwebtoken/aws_lc_rs"]
 rust-crypto = ["jwt", "jsonwebtoken/rust_crypto"]
 password = ["dep:aster_forge_crypto", "aster_forge_crypto/password"]
@@ -217,7 +217,7 @@ login-backoff = [
 ]
 # The one local-password entry point: identifier parsing, backoff check,
 # lookup, one hash (dummy for unknown accounts), then the account. No JWT.
-credentials = ["password", "login-backoff", "dep:uuid"]
+credentials = ["password", "login-backoff"]
 # Runs the login backoff against a real Redis container (needs Docker).
 login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 # `AccountId` stores: the `AuthTxn` lock-order witness over a transaction
@@ -287,7 +287,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }
 tokio-util = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
-uuid = { workspace = true, optional = true }
+uuid.workspace = true
 zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]

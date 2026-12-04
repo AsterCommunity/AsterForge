@@ -49,11 +49,6 @@ macro_rules! identifier {
 }
 
 identifier!(
-    Subject,
-    "Stable product subject; integer IDs and UUIDs use their string representation.",
-    false
-);
-identifier!(
     SessionId,
     "Server-side session identity, distinct from its single-use refresh JTI.",
     false

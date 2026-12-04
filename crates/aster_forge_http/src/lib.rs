@@ -11,37 +11,35 @@
     )
 )]
 
+// One TLS backend per crate (#166): reqwest would otherwise pick between two silently.
+#[cfg(any(
+    all(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
+    all(feature = "rustls-aws-lc-rs", feature = "native-tls"),
+    all(feature = "rustls-ring", feature = "native-tls"),
+))]
+compile_error!(
+    "aster_forge_http: features `rustls-aws-lc-rs`, `rustls-ring` and `native-tls` choose this \
+     crate's TLS backend and are mutually exclusive; enable exactly one (or none), and find the \
+     edge that enabled another with `cargo tree -e features -i aster_forge_http`"
+);
+
 mod builder;
 mod client;
 mod reqwest_client;
 mod response_body;
+mod tls;
 
-pub use builder::{
-    HttpClientBuildError, HttpClientBuilder, HttpClientSettings, HttpProxySetting, TlsBackend,
-};
+pub use builder::{HttpClientBuildError, HttpClientBuilder, HttpClientSettings, HttpProxySetting};
 pub use client::{HttpClient, HttpObservation, HttpObserver, HttpOutcome, HttpRequestBuilder};
 pub use reqwest_client::{BufferedHttpError, execute_reqwest_buffered_limited};
 pub use response_body::read_reqwest_body_limited;
+pub use tls::require_tls;
 
 #[cfg(test)]
 mod test_support {
-    /// Initialize the provider at the test application boundary before constructing any client.
-    /// Keep provider selection in sync with tests/support/mod.rs; integration tests are separate crates.
-    pub fn initialize_tls() {
-        #[cfg(feature = "rustls")]
-        {
-            #[cfg(feature = "rustls-ring")]
-            let provider = tokio_rustls::rustls::crypto::ring::default_provider();
-            #[cfg(not(feature = "rustls-ring"))]
-            let provider = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider();
-            let _ = provider.install_default();
-        }
-    }
-    /// A builder that names the backend whenever both are compiled in, as products must.
+    /// A builder as a product makes one. Nothing installs a rustls provider: tests run the way a
+    /// product does (RFC 0003 rule 5).
     pub fn builder() -> crate::HttpClientBuilder {
-        let builder = crate::HttpClient::builder();
-        #[cfg(all(feature = "rustls", feature = "native-tls"))]
-        let builder = builder.tls_backend(crate::TlsBackend::Rustls);
-        builder
+        crate::HttpClient::builder()
     }
 }

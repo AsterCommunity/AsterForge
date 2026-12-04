@@ -35,7 +35,7 @@
 //! - **Fencing token.** Every acquisition increments the lease generation;
 //!   renewal never does. The workload receives a [`RuntimeLeaseFence`] for its
 //!   acquisition. A side-effecting write that checks the fence in the same
-//!   transaction (see `aster_forge_db::runtime_lease::check_runtime_lease_fence`)
+//!   transaction (see `check_runtime_lease_fence`, feature `store`)
 //!   is rejected once another acquisition has happened, which closes the
 //!   window for guarded writes. Unguarded writes have no such protection.
 

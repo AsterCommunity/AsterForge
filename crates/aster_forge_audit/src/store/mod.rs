@@ -11,10 +11,11 @@
 
 use aster_forge_db::DbError;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, SubsecRound, Utc};
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
-    ExprTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, sea_query::Expr,
+    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait, ExprTrait,
+    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, sea_query::Expr,
 };
 
 pub(crate) mod entity;
@@ -414,7 +415,7 @@ impl AuditLogStore {
     /// Returns an error when the request is invalid or the insert fails.
     pub async fn create_in(
         &self,
-        txn: &DatabaseTransaction,
+        txn: &impl InTransaction,
         request: AuditLogCreate,
     ) -> Result<AuditLogEntry> {
         create_row(txn, request).await
@@ -437,7 +438,7 @@ impl AuditLogStore {
     /// Returns an error when a request is invalid or the database operation fails.
     pub async fn create_many_in(
         &self,
-        txn: &DatabaseTransaction,
+        txn: &impl InTransaction,
         requests: Vec<AuditLogCreate>,
     ) -> Result<()> {
         create_rows(txn, requests).await

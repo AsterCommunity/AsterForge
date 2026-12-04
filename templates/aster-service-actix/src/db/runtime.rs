@@ -11,9 +11,10 @@ const DATABASE_SHUTDOWN_DEPENDENCIES: &[&str] = &[
 /// Creates the database runtime component used by the product entrypoint.
 pub fn database_component(
     db_handles: aster_forge_db::DbHandles,
-) -> aster_forge_runtime::RuntimeComponentBundleRegistration<aster_forge_db::DatabaseRuntimeComponent>
-{
-    aster_forge_db::database_component_after(db_handles, DATABASE_SHUTDOWN_DEPENDENCIES)
+) -> aster_forge_runtime::RuntimeComponentBundleRegistration<
+    aster_forge_runtime::DatabaseRuntimeComponent,
+> {
+    aster_forge_runtime::database_component_after(db_handles, DATABASE_SHUTDOWN_DEPENDENCIES)
 }
 
 /// The database handles and the Forge stores built from the verified migrations.

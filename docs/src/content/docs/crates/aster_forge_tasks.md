@@ -360,7 +360,7 @@ claim 的 consumer/lane/sequence 可与真实 caller/transaction ID、begin/call
 
 ```rust
 aster_forge_tasks::run_leased_background_tasks(
-    aster_forge_db::RuntimeLeaseDbStore::new(writer_db.clone()),
+    lease_store.clone(),
     aster_forge_runtime::RuntimeLeaseConfig::new("aster_product.background_tasks", owner_id),
     shutdown_token,
     move |leased_shutdown_token, fence| {
@@ -370,7 +370,7 @@ aster_forge_tasks::run_leased_background_tasks(
 .await;
 ```
 
-产品仍然负责 lease id、owner id、store、具体 worker 列表和每个 worker 的业务函数。Forge 只保证获得 lease 后启动 `BackgroundTasks`，并在失去 lease、本地 deadline 到达或进程 shutdown 时按统一规则关闭这组 worker。start 闭包收到的 `RuntimeLeaseFence` 属于本次获得，破坏性 worker 用它保护写入（见 `aster_forge_db` 文档“用 fence 保护破坏性任务”）。
+产品仍然负责 lease id、owner id、store、具体 worker 列表和每个 worker 的业务函数。Forge 只保证获得 lease 后启动 `BackgroundTasks`，并在失去 lease、本地 deadline 到达或进程 shutdown 时按统一规则关闭这组 worker。start 闭包收到的 `RuntimeLeaseFence` 属于本次获得，破坏性 worker 用它保护写入（见 [`aster_forge_runtime` 文档“用 fence 保护破坏性任务”](/crates/aster_forge_runtime/#用-fence-保护破坏性任务)）。
 
 ## Dedupe Key
 
@@ -619,15 +619,16 @@ const RENAMES: &[NamespaceRename] = &[NamespaceRename::new(
 let ready = run_product_migrations::<Migrator>(
     &db,
     ForgeMigrations::new()
-        .extend(aster_forge_db_migration::runtime_lease_migrations())
+        .extend(aster_forge_runtime::migrations())
         .extend(aster_forge_tasks::migrations()),
     &options,
 )
 .await?;
+let lease_store = aster_forge_runtime::RuntimeLeaseDbStore::connect(&ready)?;
 let schedule_store = aster_forge_tasks::ScheduledTaskDbStore::connect(&ready)?;
 ```
 
-不跑 migration 的运行时用 `SchemaPreflight::new(&db).require::<ScheduledTaskDbStore>().run().await?`。store 在启动时建一次，clone 进 `LeasedScheduledRuntimeConfig`；没有别的构造函数，entity 不公开。
+不跑 migration 的运行时用 `SchemaPreflight::new(&db).require::<RuntimeLeaseDbStore>().require::<ScheduledTaskDbStore>().run().await?`，再从同一个 `ForgeReady` 分别建两个 store。store 在启动时建一次，clone 进 `LeasedScheduledRuntimeConfig`；没有别的构造函数，entity 不公开。
 
 错误是 `ScheduledTaskStoreError`：`InvalidEntry { field, problem }`（只剩类型表达不了的值：display name 或 owner id 为空、超长，零 TTL，completion 没有推进计划时间；key 由类型保证合法。请求没有触达数据库，原样重试结果相同）、`ClaimExpiryOverflow`、`Database(DbError)`。
 

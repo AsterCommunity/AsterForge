@@ -35,7 +35,7 @@ Forge 配置段可以提供基础校验；产品需要增加规则时使用组�
 
 `aster_forge_config` 提供 Aster 服务的运行时配置公共内核。它负责配置定义注册、结构化值转换、存储字符串验证、默认值 seed 记录生成、定义元数据覆盖、展示脱敏、审计字符串转换、运行时快照 reload diff，以及可选的 Redis reload pub/sub 通知。
 
-它不负责管理 API、前端配置页、翻译文案、业务 normalizer 的具体规则，也不负责把配置变更写入审计。`aster_forge_system_config` 表的共享 SeaORM entity 和 store 放在 `aster_forge_db::system_config`（表由 Forge 的迁移器创建）；产品仓库只需要把自己的配置项注册进 Forge registry，并在产品边界绑定 registry、权限和审计语义。
+它不负责管理 API、前端配置页、翻译文案、业务 normalizer 的具体规则，也不负责把配置变更写入审计。系统配置表 `aster_forge_system_config` 也归这个 crate（feature `store` / `migrations`，见[系统配置表](#系统配置表)）；产品仓库只需要把自己的配置项注册进 Forge registry，并在产品边界绑定 registry、权限和审计语义。
 
 ## 适用场景
 
@@ -51,7 +51,6 @@ Forge 配置段可以提供基础校验；产品需要增加规则时使用组�
 - 产品自己的 category 列表。
 - 产品自己的 i18n key。
 - 产品自己的业务实体、产品专属 migration / repository SQL。
-- `aster_forge_system_config` 的 SeaORM entity 和 store；这些属于 `aster_forge_db::system_config`，表由 Forge 的迁移器创建。
 - 产品自己的审计详情、权限判断和管理 API envelope。
 - 由配置派生出的产品运行时状态，例如邮件模板、审计 action set、Yggdrasil 策略对象。
 
@@ -65,7 +64,11 @@ aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge" }
 可选 feature：
 
 - `openapi`：在 debug + openapi 构建下为公共 API 类型派生 `utoipa::ToSchema`。
-- `sea-orm`：为 `ConfigValueType` 等配置值类型派生 SeaORM active enum（`DeriveActiveEnum`，含 `string_value` 列映射），产品用 SeaORM 实体持久化配置值时直接复用 Forge 类型；它不引入产品实体，也不改变运行时配置行为。
+- `store`：系统配置表 `aster_forge_system_config` 的 `SystemConfigStore`（`ForgeStore`），只做运行时读写的组件只开它。不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次。
+- `migrations`：在 `store` 之上加这张表的 Forge 迁移集合 `migrations()` 和旧表导入 `legacy`，给运行迁移的组件开。
+- `database-container-tests`：仅测试用，在 PostgreSQL / MySQL 容器上跑表测试。
+
+原来的 `sea-orm`、`sea-orm-native-tls` 和 `sea-orm-core` feature 已删除（#172 D7）：配置值枚举上的 `DeriveActiveEnum` 现在只在 `store` 内部使用，产品不再需要也不能用 Forge 的配置枚举去定义自己的 SeaORM 实体。
 - `redis-pubsub`：启用 `RedisConfigChangeNotifier`，并通过 `aster_forge_events` 复用 Redis transport 和可重连 subscription supervisor；它只用于跨进程 reload 通知，不表示配置值存储在 Redis。它不选 Redis TLS 后端：产品在 [`aster_forge_redis`](/crates/aster_forge_redis/) 上选（#166）。
 
 ```toml
@@ -141,7 +144,8 @@ let report = ensure_generated_secrets(
 - `ConfigVisibility`：`private` / `public` / `authenticated` 可见性。
 - `present_config_value()`：API 展示用脱敏和 lossy 读取 helper。
 - `config_value_audit_string()`：审计详情用脱敏和 lossy 字符串 helper。
-- `StoredConfig`：产品数据库行转换后的 Forge 存储模型。
+- `SystemConfigEntry`：一条系统配置记录，`SystemConfigStore` 读写的、runtime 快照缓存的、管理 API 展示（`present()`）的都是它；测试 fixture 直接构造。
+- `SystemConfigStore`（feature `store`）：`aster_forge_system_config` 表的唯一入口，见[系统配置表](#系统配置表)。
 - `AsyncRuntimeConfig` / `AsyncConfigSnapshot`：基于 `tokio::sync::RwLock` 的 async 配置快照和 reload diff。
 - `SyncRuntimeConfig` / `SyncConfigSnapshot`：基于标准库 `RwLock` 的同步热读配置快照。
 - `read_positive_u64` / `read_positive_u32` / `read_bounded_u64` / `read_bounded_u8` / `read_positive_i32` / `read_positive_usize` / `read_non_negative_u64` / `read_finite_f32` / `read_bool`：产品无关的 runtime 配置读取 helper。
@@ -242,16 +246,7 @@ pub const SITE_NAME: ConfigDefinition = ConfigDefinition {
 
 ## 默认值 seed
 
-`ConfigRegistry::default_seed_records()` 会按 registry 顺序生成 `ConfigSeedRecord`，并对每个默认值执行结构验证、normalizer 和 dependency validator。产品 repository 只需要把 seed record 转成本地 ActiveModel：
-
-```rust
-for seed in CONFIG_REGISTRY.default_seed_records()? {
-    let active = build_system_active_model(seed);
-    insert_if_missing(active).await?;
-}
-```
-
-如果已有行存在，repository 可以用 `ConfigRegistry::apply_definition()` 的语义修复 system row 的类型、敏感标记、可见性、category 和 description，同时保留用户已经修改过的 value。
+`ConfigRegistry::default_seed_records()` 会按 registry 顺序生成 `ConfigSeedRecord`，并对每个默认值执行结构验证、normalizer 和 dependency validator。使用 Forge 表的产品直接调用 `SystemConfigStore::ensure_defaults()`：它在一个事务里删除 deprecated key、插入缺失的默认行，并按 registry 修复已有 system row 的类型、敏感标记、可见性、category 和 description，保留已有 value，返回 `SeedReport { inserted, deprecated_deleted }`。
 
 ## 更新流水线
 
@@ -260,7 +255,7 @@ for seed in CONFIG_REGISTRY.default_seed_records()? {
 1. 产品检查权限、key 是否允许直接更新，以及 system key 是否禁止修改 visibility。
 2. 用 `ConfigRegistry::value_to_storage_for_key()` 转换 API 值并完成已注册 key 的完整校验；custom key 的领域规则由产品补充。
 3. 产品按需要把规范化后的明文编码成秘密 storage envelope。`is_sensitive` 仅控制脱敏，不会自动加密。
-4. 在同一个数据库事务中调用 `upsert_prevalidated()` 写入 storage string，并记录产品审计；秘密审计值使用脱敏 helper。
+4. 在同一个数据库事务中调用 `SystemConfigStore::upsert_in()` 写入 storage string，并记录产品审计；秘密审计值使用脱敏 helper。
 5. 提交事务。任何校验、编码、写入、审计或提交失败都不能提前更新快照或发布通知。
 6. 从已提交记录生成本进程 runtime 值，按产品需要解码秘密，再更新 snapshot 和派生状态；尊重 `requires_restart`。
 7. 多进程部署时发布仅含 key 的 reload 通知。
@@ -274,24 +269,27 @@ authorize_config_write(actor, key, visibility)?;
 let lookup = runtime_config.snapshot();
 let normalized = CONFIG_REGISTRY.value_to_storage_for_key(&lookup, key, &value)?;
 let storage = encode_config_storage(key, &normalized)?;
-let definition = CONFIG_REGISTRY.get(key);
-let audit_value = aster_forge_config::config_value_audit_string(
-    definition.map_or(aster_forge_config::ConfigValueType::String, |d| d.value_type),
-    normalized.clone(),
-    definition.is_some_and(|d| d.is_sensitive),
-    |error| tracing::warn!(%error, "invalid config audit value"),
-);
 let saved = aster_forge_db::transaction::with_transaction(
     writer_db,
-    async |txn| -> Result<aster_forge_db::system_config::Model, ProductError> {
-        let saved = SYSTEM_CONFIG_STORE
-            .upsert_prevalidated(txn, aster_forge_db::SystemConfigUpsert {
+    async |txn| -> Result<aster_forge_config::SystemConfigEntry, ProductError> {
+        let saved = system_config_store
+            .upsert_in(txn, aster_forge_config::SystemConfigUpsert {
                 key,
                 value: &storage,
                 visibility,
+                sensitivity: None,
                 updated_by: Some(actor.id),
             })
             .await?;
+        // Redact from the saved row, not from the registry: a custom row that is already
+        // sensitive stays sensitive under `sensitivity: None`, and so does a sensitive custom
+        // row a registry key took over.
+        let audit_value = aster_forge_config::config_value_audit_string(
+            saved.value_type,
+            normalized.clone(),
+            saved.is_sensitive,
+            |error| tracing::warn!(%error, "invalid config audit value"),
+        );
         write_config_audit(txn, actor, &saved, &audit_value).await?;
         Ok(saved)
     },
@@ -301,11 +299,125 @@ runtime_config.apply(decode_runtime_row(saved.clone())?);
 config_sync.publish_reload([saved.key], aster_forge_config::ConfigNotificationSource::Api).await?;
 ```
 
-`upsert_prevalidated` 的 prevalidated 是调用方前置条件，不是由类型系统证明的标记。binding、owned store 和 free function 均原样保存传入字符串，不做结构校验、normalizer 或依赖校验；绑定 registry 只提供记录元数据。需要原子写入与审计时使用 binding/free function 并传入事务，owned store 的写入使用其连接，不包含产品审计事务。
+值已经校验是调用方前置条件，不是由类型系统证明的标记：`upsert_in` / `upsert` 原样保存传入字符串，不做结构校验、normalizer 或依赖校验；registry 只提供记录元数据。需要原子写入与审计时用 `upsert_in` 并传入产品事务；`upsert` 在 store 自己的连接上开一个事务，不包含产品审计。
 
-提交后的解码、派生状态更新或通知失败不能撤销数据库提交。产品应区分“写入已提交但传播失败”与“写入失败”，记录并恢复传播，不能把通知失败当成事务回滚。针对会拒绝旧值的编码规则，提交前也应确认编码后的记录可解码。完整可执行边界测试见 [`system_config_write.rs`](https://github.com/AsterCommunity/AsterForge/blob/master/crates/aster_forge_db/tests/system_config_write.rs)。
+提交后的解码、派生状态更新或通知失败不能撤销数据库提交。产品应区分“写入已提交但传播失败”与“写入失败”，记录并恢复传播，不能把通知失败当成事务回滚。针对会拒绝旧值的编码规则，提交前也应确认编码后的记录可解码。完整可执行边界测试见 [`system_config_table.rs`](https://github.com/AsterCommunity/AsterForge/blob/master/crates/aster_forge_config/tests/system_config_table.rs)（三种数据库）。
 
-API 迁移：原 `ConfigRegistry::validate_value()` 改为 `validate_value_structure()`；三个层级的 `upsert()` 均改为 `upsert_prevalidated()`，其持久化行为不变。更新产品调用点时保留原有校验与秘密编码顺序。
+API 迁移：原 `ConfigRegistry::validate_value()` 改为 `validate_value_structure()`。
+
+## 系统配置表
+
+`aster_forge_system_config` 归这个 crate（RFC 0001 第 3 阶段，#172）：entity 是 crate 私有的，产品只通过 `SystemConfigStore` 读写，记录类型是 `SystemConfigEntry`。
+
+| 列 | 说明 |
+| --- | --- |
+| `id` | 主键 |
+| `key` | 配置 key，唯一，`varchar(128)`，按字节比较（MySQL 上是 `utf8mb4_0900_bin`） |
+| `value` | storage string，列表值是 JSON 文本（MySQL 上是 `TEXT`，最多 65 535 字节） |
+| `value_type` | `string` / `multiline` / `string_array` / `string_enum` / `string_enum_set` / `number` / `boolean` |
+| `requires_restart` | 热更新是否忽略 |
+| `is_sensitive` | API 和审计是否脱敏 |
+| `source` | `system` / `custom` |
+| `visibility` | `private` / `public` / `authenticated` |
+| `namespace` | 产品 namespace，现有服务为空 |
+| `category`、`description` | 产品的分组和说明 |
+| `updated_at`、`updated_by` | 最后一次修改的时间和操作者 |
+
+### 启动
+
+运行迁移的组件开 `migrations`，把 `aster_forge_config::migrations()`（领域 `com.astercosm.forge.config`，条目 `com.astercosm.forge.config/m20261204_000001_system_config`）extend 进 `ForgeMigrations`；只读写的组件开 `store`，用 `SchemaPreflight::new(&db).require::<SystemConfigStore>()` 拿到同样的 `ForgeReady`。store 在启动时构造一次，之后 clone（clone 共享连接池）：
+
+```rust
+use aster_forge_config::{SystemConfigStore, SystemConfigStoreConfig};
+use aster_forge_db::schema::ForgeStore;
+
+let forge = aster_forge_db_migration::ForgeMigrations::new()
+    .extend(aster_forge_config::migrations());
+let ready = aster_forge_db_migration::run_product_migrations::<Migrator>(&db, forge, &lock).await?;
+let system_config_store = SystemConfigStore::connect_with(
+    &ready,
+    SystemConfigStoreConfig::new(&CONFIG_REGISTRY, DEPRECATED_SYSTEM_CONFIG_KEYS),
+)?;
+system_config_store.ensure_defaults().await?;
+```
+
+没有 extend 这个领域时，`connect_with` 在启动时失败，错误写明缺哪张表、该 extend 哪个领域；表或列缺失由 `run_product_migrations` 一次报全。`SystemConfigStore` 没有别的构造方式。
+
+### 操作
+
+| 方法 | 连接 | 语义 |
+| --- | --- | --- |
+| `list_all()` | store 的连接 | 全部行，按 id |
+| `list_page(SystemConfigPageRequest { limit, after_id })` | store 的连接 | 按 id 的游标分页（#172 D4，只有游标，没有 offset），`limit` 夹到 `1..=100`，返回 `aster_forge_api::CursorSlice<SystemConfigEntry>`（`items`、`total`、`has_more`） |
+| `find(key)` | store 的连接 | 一行或 `None` |
+| `list_visible_custom(ConfigAudience)` | store 的连接 | 客户端能看到的 custom 行，按 key：`Public` 只含 `public`，`Authenticated` 再加 `authenticated`（#172 D9，替代 `include_authenticated: bool`） |
+| `lock_key_in(txn, key)` | 产品事务 | 锁住这一行直到事务结束，返回加锁后读到的行（#172 D3，见下） |
+| `upsert_in(txn, SystemConfigUpsert)` | 产品事务 | 原样写入一个 storage string，返回写入后的行 |
+| `upsert(SystemConfigUpsert)` | store 的连接，自带事务 | 同上，不和产品数据一起提交 |
+| `delete_custom_in(txn, key)` | 产品事务 | 删除一条 custom 行；system 行拒绝 |
+| `rewrite_value_in(txn, key, rewrite)` | 产品事务 | 启动时规范化存量格式：`rewrite` 返回新值才写，返回是否写了；`updated_at`、`updated_by` 不变（#172 D5） |
+| `ensure_defaults()` | store 的连接，自带事务 | 删除 deprecated key、插入缺失默认值、修复 system 行元数据，返回 `SeedReport` |
+| `ensure_system_value_if_missing(key, value)` | store 的连接 | 没有这行时以 `value` 插入 system 行，返回 `Seeded::{Inserted, AlreadyPresent}` |
+
+store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出来的 store 读 reader。需要和产品数据一起提交的写入只有 `_in` 形式，类型上要求事务。
+
+**写入**。`SystemConfigUpsert { key, value, visibility, sensitivity, updated_by }`：registry 里的 key 按 registry 的元数据写成 system 行，`visibility` 被忽略；其他 key 是 `string` 类型的 custom 行，`visibility` 为 `None` 时保留原值（新行为 `private`）。`sensitivity`（#172 D6）只对 custom key 有效：对 system key 设置返回 `SensitivityOnSystemKey`；只能加不能去，对已敏感的行传 `NotSensitive` 返回 `SensitivityRemoval`，`None` 保留原值（新行为不敏感）。
+
+**锁**（#172 D3）。配置行就是锁的载体：注册开关、签名密钥、并发上限、登录方式这类决策都依赖某个配置值，在同一个事务里先 `lock_key_in` 再按返回的值决策，第二个持锁者会等第一个提交，然后读到它提交的值。PostgreSQL / MySQL 用 `SELECT … FOR UPDATE`；SQLite 没有行锁，Forge 的写事务以 `BEGIN IMMEDIATE` 开始（`aster_forge_db::transaction`），事务从 `BEGIN` 起就持有数据库写锁，另一个写者（本进程或另一个进程）在自己的 `BEGIN` 上按 `busy_timeout` 等待；`lock_key_in` 另外对这一行做一次无变化的 `UPDATE`，不依赖事务怎样开始。等锁超时返回 `SystemConfigStoreError::Database`，其 `database_error_kind()` 是 `LockTimeout`，可重试。行不存在返回 `KeyNotFound`。不另设命名锁原语。所有 `_in` 方法（`lock_key_in`、`upsert_in`、`delete_custom_in`、`rewrite_value_in`）的事务参数是 `txn: &impl aster_forge_db::transaction::InTransaction`：自己持有的事务传 `&txn`，`with_transaction` 回调里传 `txn`。
+
+依赖已存行的写入（已有 key 的 upsert、删除、改写）都先像 `lock_key_in` 一样锁住这一行，再按锁住的行判断，所以并发写入会等待事务结束，而不是被基于旧读取的决定覆盖：`upsert_in` 的敏感性检查、`delete_custom_in` 的 system 行保护和 `rewrite_value_in` 的改写都基于锁住的行。`ensure_defaults` 插入缺失的默认行，已有的行先锁住再修复元数据；播种从不清除敏感标记：registry 新声明的 key 如果原来是敏感的 custom 行，接管成 system 行后、以及之后每次播种都仍保持敏感，已脱敏的值不会因此开始显示。审计值按写入后返回行的 `is_sensitive` 脱敏，不按 registry 定义。
+
+**key 按字节比较**。每个后端上 key 都按字节比较（MySQL 上 `key` 列是 `utf8mb4_0900_bin`），`SITE_NAME`、`site_name` 和 `site_näme` 是三行，查找、加锁、改写和删除都只命中拼写完全相同的那一行，deprecated key 也只删除列出的拼写。采用旧表时，旧表里按字节比较重复的 key（旧表丢了唯一索引时可能出现）会让导入在修改任何东西之前失败，并列出每个重复的 key（`LegacyImportError::DuplicateKeys`）。
+
+### 错误
+
+`SystemConfigStoreError` 是 `#[non_exhaustive]` 的结构化错误，key 作为数据携带，产品按变体映射，不解析 `to_string()`：
+
+| 变体 | 产生路径 |
+| --- | --- |
+| `KeyNotFound { key }` | `lock_key_in`、`delete_custom_in`；`upsert` 冲突后两次都找不到行 |
+| `SystemKeyDeletionForbidden { key }` | `delete_custom_in` 遇到 system 行 |
+| `UnregisteredSystemKey { key }` | `ensure_system_value_if_missing` 的 key 不在 registry 里（产品接线错误） |
+| `SensitivityOnSystemKey { key }`、`SensitivityRemoval { key }` | `upsert*` 的 `sensitivity` 被拒绝 |
+| `InvalidRegistry(ConfigCoreError)` | `ensure_defaults` 时 registry 的默认值不能通过 normalizer 或依赖校验 |
+| `Database(DbError)` | 数据库失败；驱动错误和重试分类在 `source()` 里，`Display` 不带驱动文本 |
+
+```rust
+fn map_store_error(error: aster_forge_config::SystemConfigStoreError) -> ProductError {
+    use aster_forge_config::SystemConfigStoreError as E;
+    match error {
+        E::KeyNotFound { key } => ProductError::not_found(format!("config key '{key}'")),
+        E::SystemKeyDeletionForbidden { .. } => ProductError::forbidden("cannot delete system configuration"),
+        other => ProductError::internal(other),
+    }
+}
+```
+
+### 采用旧表
+
+用 Forge 导出的 builder 建过旧表 `system_config` 的产品，旧 migration 改用 `aster_forge_config::legacy` 的冻结 builder（`create_system_config_table`、`create_system_config_key_unique_index`），再加一个产品 migration 调 `aster_forge_config::legacy::import().run(manager)`，把行原样搬进 `aster_forge_system_config` 并删掉旧表（见 `aster_forge_db_migration` 文档“采用 Forge 表”）。
+
+### 从 `aster_forge_db::system_config` 迁移
+
+| 旧 | 新 |
+| --- | --- |
+| `aster_forge_db` feature `system-config`、`aster_forge_db_migration` feature `system-config` | `aster_forge_config` feature `store` / `migrations` |
+| `aster_forge_config` feature `sea-orm` / `sea-orm-native-tls` | 删除（D7） |
+| `system_config_migrations()` | `aster_forge_config::migrations()`（条目改名为 `m20261204_000001_system_config`，未发布过） |
+| `LegacyImport::system_config()`、`legacy::create_system_config_*` | `aster_forge_config::legacy::{import, create_system_config_table, create_system_config_key_unique_index}` |
+| `system_config::{Model, Entity, ActiveModel, Column}`、`StoredConfig` | `SystemConfigEntry`（多了 `namespace`、`updated_at`、`updated_by`）；entity 不再公开 |
+| `SystemConfigDbBinding::new(&REGISTRY, DEPRECATED)` / `SystemConfigDbStore::new(db, ..)` / 自由函数 | `SystemConfigStore::connect_with(&ready, SystemConfigStoreConfig::new(&REGISTRY, DEPRECATED))` |
+| `find_all` / `find_by_key` / `find_cursor`（`SystemConfigCursorSlice`） | `list_all` / `find` / `list_page`（`aster_forge_api::CursorSlice<SystemConfigEntry>`） |
+| `find_visible_custom(db, include_authenticated)` | `list_visible_custom(ConfigAudience)` |
+| `lock_by_key(db, key)`，以及产品自己的无变化 `update_many` 锁 | `lock_key_in(txn, key)`，返回加锁后的行 |
+| `upsert_prevalidated(db, request)` | `upsert_in(txn, request)` / `upsert(request)`；`SystemConfigUpsert` 多了 `sensitivity` |
+| `delete_by_key` | `delete_custom_in(txn, key)` |
+| 产品用 `ActiveModel` 改写存量值 | `rewrite_value_in(txn, key, rewrite)` |
+| `ensure_defaults` + `delete_deprecated_keys` | `ensure_defaults()`（一个事务，返回 `SeedReport`） |
+| `ensure_system_value_if_missing` | 同名，返回 `Seeded` |
+| `present_system_config(model, ..)` / `PresentedSystemConfig::from_model` | `entry.present(..)` |
+| `DbError::SystemConfig(SystemConfigError)`、`DbError::system_config_error()` | `SystemConfigStoreError` 的变体 |
+| `SyncRuntimeConfig<system_config::Model>` | `SyncRuntimeConfig<SystemConfigEntry>`（默认类型参数，可写 `SyncRuntimeConfig`） |
 
 ## API 值和展示脱敏
 
@@ -361,7 +473,7 @@ let audit_value = aster_forge_config::config_value_audit_string(
 );
 ```
 
-如果产品使用 Forge DB store，`aster_forge_system_config` 表、entity 和 repository 机械层应该来自 `aster_forge_db::system_config`。产品 repository 只绑定 `CONFIG_REGISTRY`、deprecated keys、产品错误映射和权限语义，不再复制 SeaORM entity 或等价 CRUD。
+使用 Forge 表的产品通过 `SystemConfigStore` 读写，产品 repository 只绑定 `CONFIG_REGISTRY`、deprecated keys、产品错误映射和权限语义，不复制 SeaORM entity 或等价 CRUD。管理 API 展示一条记录用 `SystemConfigEntry::present(on_invalid)`，得到已脱敏的 `PresentedSystemConfig`，产品 DTO 只负责 API schema 和字段裁剪。
 
 ### String Enum 兼容解析
 
@@ -698,6 +810,7 @@ Forge 返回 `ConfigCoreError`。产品侧应该在 service/API 边界映射为�
 - deprecated key 不与 active definition 重叠。
 - default seed 会经过 normalizer。
 - system row metadata repair 不覆盖已有 value。
+- 依赖配置值的决策在同一个事务里先 `lock_key_in`，并按它返回的值决策。
 - API value 到 storage 的类型转换。
 - custom config visibility 可修改，system config visibility 不可修改。
 - 跨字段校验，例如 CORS `*` 与 credentials 的组合。

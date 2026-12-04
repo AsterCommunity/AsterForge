@@ -28,8 +28,8 @@ Forge 负责：
 
 ## Cargo features 与 TLS 后端
 
-默认 features 为空；基础能力包含 bytes body、请求签名入口、observer 和有界响应读取，不隐式启用 HTTPS。
-workspace 的 reqwest 也关闭默认 features；下游 `default-features = false` 不再被 Forge 的依赖声明抵消。
+默认 feature 是 `rustls-aws-lc-rs`（推荐的后端）。基础能力包含 bytes body、请求签名入口、observer 和有界响应读取。
+workspace 的 reqwest 关闭默认 features；下游 `default-features = false` 不会被 Forge 的依赖声明抵消。
 
 | Feature | 能力 |
 | --- | --- |
@@ -38,48 +38,28 @@ workspace 的 reqwest 也关闭默认 features；下游 `default-features = fals
 | `stream` | reqwest streaming body/response API；有界读体自身无需此 feature |
 | `blocking` | `build_blocking()` |
 | `http2` / `charset` / `system-proxy` | HTTP/2、响应 charset 解码、系统代理发现 |
-| `rustls-aws-lc-rs` | rustls + AWS-LC 默认密码提供者，使用平台信任验证 |
-| `rustls-ring` | rustls + ring；产品入口必须先显式安装 ring provider |
-| `rustls` | rustls 无内置 provider；供产品显式安装第三方或自选 provider |
+| `rustls-aws-lc-rs`（默认） | rustls + aws-lc-rs，平台信任验证；同时选定 `aster_forge_tls/aws-lc-rs` |
+| `rustls-ring` | rustls + ring，为兼容保留；同时选定 `aster_forge_tls/ring` |
 | `native-tls` / `native-tls-vendored` | 平台 native TLS；后者在使用 OpenSSL 的平台编译 vendored OpenSSL |
+
+**TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/)，#166）。** `rustls-aws-lc-rs`、`rustls-ring`、`native-tls` 三者最多开一个，开两个是这个 crate 的 `compile_error!`。没有运行时选择：没有 `tls_backend()`，也没有 `TlsBackend`；`build()` / `build_blocking()` 用编译进来的那个后端，并显式告诉 reqwest，reqwest 自己的默认不起作用。不开任何 TLS feature 也合法（只能用明文 HTTP；证书 API 只在编译了 TLS 时存在，关闭 TLS 不等于关闭证书验证）。
+
+- rustls 的加密 provider 是全产品唯一的，由 [`aster_forge_tls`](../aster_forge_tls/) 保证：两个驱动 crate 选了不同 provider 时编译失败。
+- 运行时没有人安装 provider，产品启动时也不用调用任何东西（RFC 0003 规则 5）。`rustls-ring` 下 reqwest 用的是 `rustls-no-provider`：它只读**已安装**的进程默认 provider（reqwest-0.13.5 `client.rs:721`），没有就 panic（`:2499`），不会自己按 feature 推导。所以 `build()` / `build_blocking()` 在 `rustls-ring` 下先调用一次 `rustls::ClientConfig::builder()`，让 rustls 按 feature 推出默认（redis-rs 走的也是这条路径）。rustls 里只有 ring 时，这一步不做任何选择；应用自己先装的 provider 保持不变。`rustls-aws-lc-rs` 下 reqwest 直接用 aws-lc-rs，不需要默认。
+- 不同驱动 crate 可以选不同后端，例如 http 用 rustls、mail 用 native-tls。
+- **中间 crate 不做选择**：`aster_forge_external_auth`、`aster_forge_metrics` 等依赖本 crate 时一律 `default-features = false`，不开任何 TLS feature，由产品选择；`scripts/ci/check-db-tls-selection.py` 在 CI 里检查。
+- `build()` / `build_blocking()` 的错误类型是 `HttpClientBuildError::Transport(reqwest::Error)`。
+- 构造时就知道自己需要 TLS 的组件（例如 `https` 的 OTLP 端点）调用 `aster_forge_http::require_tls(what)`：编译了 TLS 后端时返回 `Ok(())`，否则返回共享错误 `aster_forge_tls::TlsNotCompiled`（写明这个 crate 和应开的 feature），组件用自己的一个变体包装它，让配置在启动时失败而不是每次请求失败。
+- 接收产品 builder 的组件可以用 `settings()`（`HttpClientSettings`：超时、proxy 选择）说明并测试自己改了什么。
 
 ACME 类 JSON/bytes 消费方只需：
 
 ```toml
-aster_forge_http = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["json", "rustls-aws-lc-rs"] }
+aster_forge_http = { git = "https://github.com/AsterCommunity/AsterForge", features = ["json"] }
+# 换后端：default-features = false, features = ["json", "native-tls"]
 ```
 
-这些 feature 拆分在 计划在尚未发布的 `0.1.0-alpha.2` 中交付；使用新版本或本次实现的固定 Git revision，不能把新 feature 名加在旧 alpha.1 依赖上。
-
-ring 的应用启动代码（应用显式依赖 `rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }`）：
-
-```rust
-rustls::crypto::ring::default_provider()
-    .install_default()
-    .map_err(|_| ProductError::conflicting_crypto_provider())?;
-```
-
-Forge 不自动安装全局 provider；provider 冲突由产品入口处理。
-
-**TLS 规则（#166）：rustls 是默认；native-tls 只能由产品显式选择；两个后端同时编译进来时必须显式选择。**
-
-- 只编译一个后端时，builder 不选也会用它（`resolved_tls_backend()` 返回该后端）。
-- rustls 和 native-tls 可以因 Cargo 合并同时编译进来，这是合法状态：reqwest 能按 client 选择后端。此时
-  `build()` / `build_blocking()` 必须先调用 `HttpClient::builder().tls_backend(TlsBackend::Rustls)` 或
-  `TlsBackend::Native`，否则在构造时（也就是产品启动时）返回 `HttpClientBuildError::TlsBackendNotChosen`，
-  错误信息写明两个后端和要调用的方法。Forge 不会退回 reqwest 自己的默认（两者都在时 reqwest 默认选 native-tls）。
-- 这是 http 与 `aster_forge_db`、`aster_forge_redis` 的区别：sqlx 和 redis-rs 没有按连接选择后端的能力，
-  两者都编译时会静默选一个（sqlx 选 native-tls，redis-rs 选 rustls），所以那两个 crate 直接 `compile_error!`；
-  http 能按 client 选择，所以只要求显式选择。
-- `build()` / `build_blocking()` 的错误类型是 `HttpClientBuildError { TlsBackendNotChosen, Transport(reqwest::Error) }`。
-- `TlsBackend` 与 `tls_backend()` 总是存在；未编译任何 TLS feature 时 `TlsBackend` 没有 variant。证书 API 仍只在编译了 TLS 时存在；
-  关闭 TLS feature 不等于关闭证书验证，HTTPS 需要选择一个受验证的后端。
-- 接收产品 builder 的组件可以用 `settings()`（`HttpClientSettings`：显式 TLS 后端、超时、proxy 选择）说明并测试自己改了什么。
-
-外部认证默认保持 rustls/AWS-LC；切换时关闭其默认 feature 后显式选择 provider 和 TLS feature。两个后端都编译时，
-产品通过 `ExternalAuthProviderConfig::outbound_http_client` 传入已选后端的 client，否则 provider 构建返回配置错误。
-metrics 默认的 `rustls-aws-lc-rs` 只在启用 OTLP 时转发，不单独引入 HTTP；OTLP exporter 通过
-`OtlpMetricsConfig::outbound_http` 接收产品的 `HttpClientBuilder`。Mailpit 的本地 HTTP fixture 只请求 JSON。
+外部认证和 metrics 的 OTLP exporter 使用产品在本 crate 上选的后端；产品可分别通过 `ExternalAuthProviderConfig::outbound_http_client` 和 `OtlpMetricsConfig::outbound_http` 注入自己的 client 或 builder。Mailpit 的本地 HTTP fixture 只请求 JSON。
 
 ## 读取有界响应体
 
@@ -237,6 +217,6 @@ blocking transport 与 async 共用 UA/redirect/proxy/TLS/pool 装配规则，�
 运行 `python3 scripts/check-http-construction.py --self-test` 检查新增构造旁路。
 底层 raw reqwest builder 只允许存在于 `aster_forge_http/src/builder.rs` 的 async/blocking 两处。
 
-独立消费检查：`python3 scripts/test-http-crypto-features.py`。fixture 在 workspace 外解析，检查最小依赖、单 feature、组合、禁用 API、AWS-LC/ring/native TLS 隔离；crate 测试验证 TLS trust/hostname、请求保持、取消与有界读取。
+独立消费检查：`python3 scripts/test-http-crypto-features.py`。fixture 在 workspace 外解析，检查最小依赖、单 feature、每个 TLS 后端加全部其他 feature、两个后端编译失败、两个 provider 编译失败、默认构建没有 ring、禁用 API、AWS-LC/ring/native TLS 隔离；crate 测试验证 TLS trust/hostname、请求保持、取消与有界读取。
 
 依赖数量参考（2026-11-11，reqwest 0.13.5，`aarch64-apple-darwin`）：相同 rustls + JSON 消费配置，从 alpha.1 的 115 个普通依赖包降至 91 个。用 workspace 外 fixture 的 `cargo tree --target aarch64-apple-darwin --edges normal --prefix none --format '{p}'` 去重；不计 consumer、dev/build 依赖，不用整个 lockfile 的跨平台条目数冒充实际依赖面。数字受平台和依赖版本影响，不是二进制体积或吞吐量保证。

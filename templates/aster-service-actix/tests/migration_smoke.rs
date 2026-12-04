@@ -52,11 +52,11 @@ async fn forge_tables_come_from_their_own_migration_sets() {
         "the product list never repeats Forge entries: {product:?}"
     );
     for entry in [
-        "com.astercosm.forge.runtime/m20261202_000100_runtime_leases",
+        "com.astercosm.forge.runtime/m20261204_000001_runtime_leases",
         "com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks",
         "com.astercosm.forge.mail/m20261204_000001_mail_outbox",
         "com.astercosm.forge.audit/m20261204_000001_audit_logs",
-        "com.astercosm.forge.config/m20261202_000104_system_config",
+        "com.astercosm.forge.config/m20261204_000001_system_config",
     ] {
         assert!(forge.iter().any(|name| name == entry), "{entry} extended");
     }
