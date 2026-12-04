@@ -28,7 +28,7 @@ use aster_forge_auth::mfa::{
 use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::{AccountId, AuthError, Clock, MFA_DOMAIN, with_auth_transaction};
 use aster_forge_cache::{
-    CacheBackend, CacheMetrics, GcraClock, GcraLimitConfig, GcraLimiter, MemoryCache,
+    CacheBackend, CacheMetrics, GcraClock, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache,
     RedisEvictionPolicy,
 };
 use aster_forge_crypto::MasterKey;
@@ -108,6 +108,7 @@ async fn budget_on(
         )
         .expect("limit"),
         ReverseDns::new(scope),
+        GcraFallback::Local,
     )
 }
 
@@ -180,10 +181,24 @@ const BOB: AccountId = AccountId::new(8);
 
 // --- Transactions ---------------------------------------------------------------------------------
 
-/// Runs one MFA operation in its own `with_auth_transaction` call and commits, whatever the
-/// operation answered, as a product's request would (the product's account lock is omitted:
-/// Forge has no account table). Evaluates to the operation's result.
+/// Runs one MFA operation in its own `with_auth_transaction` call, as a product's request does
+/// (the product's account lock is omitted: Forge has no account table): `Ok` commits, an error
+/// rolls back and is returned unchanged. A begin or commit failure arrives as
+/// `MfaStoreError::Database`.
 macro_rules! in_txn {
+    ($db:expr, $account:expr, |$auth:ident| $body:expr) => {{
+        with_auth_transaction($db, async |auth| {
+            let $auth = auth.account_locked($account).advance::<Mfa>();
+            $body.await
+        })
+        .await
+    }};
+}
+
+/// A probe for "an error writes nothing": runs one MFA operation like [`in_txn!`] but commits
+/// whatever it answered, so anything the store wrote before failing would stay and the caller's
+/// read afterwards would see it. Evaluates to the operation's result.
+macro_rules! committed {
     ($db:expr, $account:expr, |$auth:ident| $body:expr) => {{
         with_auth_transaction($db, async |auth| {
             let $auth = auth.account_locked($account).advance::<Mfa>();
@@ -303,14 +318,16 @@ async fn race(
 }
 
 /// Runs eight racing checks of one code, each on its own connection after a barrier, and
-/// asserts exactly one acceptance: the code is consumed once. On `PostgreSQL` and `MySQL` every
-/// other check is `Rejected`, and this is where the race discriminates: a check that reads the
-/// marker without the row lock and then writes without the conditional update is accepted twice
-/// there. Either the row lock or the conditional update alone keeps one winner, so the race
-/// observes the single consume, not the lock by itself. On `SQLite` the connections really
-/// contend, but its single writer lock already serializes them (a loser waits, or fails as busy
-/// on a stale snapshot), so no implementation could be accepted twice; the run checks that
-/// losers are only `Rejected` or busy.
+/// asserts the outcome: exactly one consumption. It does not show which mechanism provides it.
+/// The store's guarantee is the conditional update: a TOTP code is spent by `UPDATE … WHERE
+/// last_used_step IS NULL OR last_used_step < step`, a recovery code by `UPDATE … WHERE used_at IS NULL`, and only the
+/// update that changed a row is `Accepted`. The MFA row lock orders the checks of one account but
+/// is not what makes the consumption single. On `PostgreSQL` and `MySQL` every other check is
+/// `Rejected`, and this is where the race discriminates: a check that reads the marker and then
+/// writes without the condition is accepted twice there. On `SQLite` the connections really
+/// contend, but its single writer lock already serializes them (a loser waits, or fails as busy on
+/// a stale snapshot), so no implementation could be accepted twice; the run checks that losers
+/// are only `Rejected` or busy.
 async fn exactly_one_winner(database: &TestDatabase, store: &MfaStore, code: &str, recovery: bool) {
     let budget = Arc::new(ample().await);
     let clock = TestClock::at(T0 + 2 * STEP);
@@ -1002,7 +1019,7 @@ async fn a_product_secret_is_adopted(backend: Backend) {
         Some(enabled)
     );
     for length in [15, 65] {
-        let error = in_txn!(db, BOB, |auth| store.adopt_totp_secret_in(
+        let error = committed!(db, BOB, |auth| store.adopt_totp_secret_in(
             &auth,
             &*clock,
             &vec![1_u8; length],
@@ -1086,7 +1103,7 @@ async fn an_adopted_secret_keeps_the_product_replay_state(backend: Backend) {
     );
     let dave = AccountId::new(10);
     let after = TotpStep::new(current.get() + 2).expect("step");
-    let error = in_txn!(db, dave, |auth| store.adopt_totp_secret_in(
+    let error = committed!(db, dave, |auth| store.adopt_totp_secret_in(
         &auth,
         &*clock,
         FIXED,
@@ -1111,8 +1128,9 @@ async fn an_adopted_secret_keeps_the_product_replay_state(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Timestamps stay in the range every backend stores (1000-01-01 to 9999-12-31): an adopted
-/// `enabled_at` at both bounds is stored, one microsecond outside is refused; a clock before the
+/// Timestamps stay in the one range every backend stores, 1000-01-01T00:00:00 to
+/// 9999-12-31T23:59:59.499999 (`MySQL`'s documented `DATETIME` range, the strictest): an adopted
+/// `enabled_at` at both bounds is stored and read back exactly, one microsecond outside is refused; a clock before the
 /// epoch, or so late that an enrolment's expiry would pass 9999-12-31, is `Clock`, with nothing
 /// written.
 async fn timestamps_stay_in_the_stored_range(backend: Backend) {
@@ -1122,7 +1140,7 @@ async fn timestamps_stay_in_the_stored_range(backend: Backend) {
     let clock = TestClock::at(T0);
     let secret = [3_u8; 20];
     let first = chrono::DateTime::from_timestamp_micros(-30_610_224_000_000_000).expect("time");
-    let last = chrono::DateTime::from_timestamp_micros(253_402_300_799_999_999).expect("time");
+    let last = chrono::DateTime::from_timestamp_micros(253_402_300_799_499_999).expect("time");
     for (account, at) in [(ALICE, first), (BOB, last)] {
         in_txn!(db, account, |auth| store
             .adopt_totp_secret_in(&auth, &*clock, &secret, at, None))
@@ -1136,7 +1154,7 @@ async fn timestamps_stay_in_the_stored_range(backend: Backend) {
         first - chrono::Duration::microseconds(1),
         last + chrono::Duration::microseconds(1),
     ] {
-        let error = in_txn!(db, AccountId::new(9), |auth| store
+        let error = committed!(db, AccountId::new(9), |auth| store
             .adopt_totp_secret_in(&auth, &*clock, &secret, at, None))
         .expect_err("outside the stored range");
         assert!(
@@ -1174,7 +1192,7 @@ async fn timestamps_stay_in_the_stored_range(backend: Backend) {
     );
     for too_late_or_early in [latest + 1, last_second + 1, -1] {
         clock.set(too_late_or_early);
-        let error = in_txn!(db, AccountId::new(11), |auth| store
+        let error = committed!(db, AccountId::new(11), |auth| store
             .stage_totp_in(&auth, &*clock, "Aster", "alice"))
         .expect_err("clock out of range");
         assert!(matches!(error, MfaStoreError::Clock), "{error:?}");
@@ -1218,7 +1236,7 @@ async fn invalid_labels_write_nothing(backend: Backend) {
             MfaFieldProblem::TooLong { max_bytes: 255 },
         ),
     ] {
-        let error = in_txn!(db, ALICE, |auth| store
+        let error = committed!(db, ALICE, |auth| store
             .stage_totp_in(&auth, &*clock, issuer, label))
         .expect_err("invalid label");
         assert!(
@@ -1337,7 +1355,7 @@ async fn recovery_code_counts_are_1_to_32(backend: Backend) {
     .expect("codes");
     assert_eq!(all.codes().len(), 32);
     for count in [0, MAX_RECOVERY_CODES + 1] {
-        let error = in_txn!(db, ALICE, |auth| store
+        let error = committed!(db, ALICE, |auth| store
             .replace_recovery_codes_in(&auth, &*clock, count))
         .expect_err("count out of range");
         assert!(
@@ -1655,6 +1673,380 @@ async fn a_full_budget_map_is_not_admitted(backend: Backend) {
     database.cleanup().await;
 }
 
+/// Makes every `event` (`INSERT` or `DELETE`) on `table` fail, the way each backend raises from a
+/// trigger. The fault lands after the store's earlier writes in the same transaction.
+async fn inject_fault(database: &TestDatabase, table: &str, event: &str) {
+    let db = &database.db;
+    let name = format!("forge_fault_{}", event.to_lowercase());
+    match database.backend() {
+        DatabaseBackend::Sqlite => {
+            execute(
+                db,
+                &format!(
+                    "CREATE TRIGGER {name} BEFORE {event} ON {table} \
+                     BEGIN SELECT RAISE(ABORT, 'injected fault'); END"
+                ),
+            )
+            .await;
+        }
+        DatabaseBackend::Postgres => {
+            execute(
+                db,
+                "CREATE OR REPLACE FUNCTION forge_fault() RETURNS trigger LANGUAGE plpgsql \
+                 AS $$ BEGIN RAISE EXCEPTION 'injected fault'; END $$",
+            )
+            .await;
+            execute(
+                db,
+                &format!(
+                    "CREATE TRIGGER {name} BEFORE {event} ON {table} \
+                     FOR EACH STATEMENT EXECUTE FUNCTION forge_fault()"
+                ),
+            )
+            .await;
+        }
+        DatabaseBackend::MySql => {
+            execute(
+                db,
+                &format!(
+                    "CREATE TRIGGER {name} BEFORE {event} ON {table} FOR EACH ROW \
+                     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected fault'"
+                ),
+            )
+            .await;
+        }
+        other => panic!("no fault injection for {other:?}"),
+    }
+}
+
+/// A store error part-way through a write is rolled back with everything before it, when the
+/// caller's transaction returns the error as products do (`in_txn!`): replacing recovery codes
+/// deletes the old ones before its insert fails, and deleting an account removes the TOTP factor
+/// before the recovery-code delete fails. Afterwards the old codes and the factor still work. A
+/// helper that committed on a store error would keep the first write and fail here.
+async fn a_failed_write_rolls_back_its_earlier_writes(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = ready_store(&database).await;
+    let db = &database.db;
+    let budget = ample().await;
+    let clock = TestClock::at(T0);
+    let secret = enrol(db, &store, ALICE, &clock).await;
+    let codes = in_txn!(db, ALICE, |auth| store
+        .replace_recovery_codes_in(&auth, &*clock, 3))
+    .expect("codes");
+
+    inject_fault(&database, RECOVERY_TABLE, "INSERT").await;
+    let error = in_txn!(db, ALICE, |auth| store
+        .replace_recovery_codes_in(&auth, &*clock, 3))
+    .expect_err("the insert fails after the delete");
+    assert!(matches!(error, MfaStoreError::Database(_)), "{error:?}");
+    assert_eq!(
+        use_code(db, &store, ALICE, &budget, &clock, codes.codes()[0]).await,
+        SecondFactorOutcome::Accepted,
+        "the old codes survived the failed replacement"
+    );
+
+    inject_fault(&database, RECOVERY_TABLE, "DELETE").await;
+    let error = in_txn!(db, ALICE, |auth| store.delete_account_in(&auth))
+        .expect_err("the recovery-code delete fails after the factor delete");
+    assert!(matches!(error, MfaStoreError::Database(_)), "{error:?}");
+    clock.set(T0 + 2 * STEP);
+    assert_eq!(
+        verify(
+            db,
+            &store,
+            ALICE,
+            &budget,
+            &clock,
+            &code_at(&secret, clock.now())
+        )
+        .await,
+        SecondFactorOutcome::Accepted,
+        "the factor survived the failed delete"
+    );
+    database.cleanup().await;
+}
+
+/// A cache whose shared store (Redis) is down, deciding as `RedisCache` does during an outage:
+/// `Local` decides with this instance's bucket (here a memory cache), `Refuse` is `Unavailable`.
+struct RedisDown {
+    local: MemoryCache,
+}
+
+#[async_trait::async_trait]
+impl CacheBackend for RedisDown {
+    fn backend_name(&self) -> &'static str {
+        "redis-down"
+    }
+
+    async fn health_check(&self) -> aster_forge_cache::Result<()> {
+        Ok(())
+    }
+
+    async fn get_bytes(&self, _key: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    async fn take_bytes(&self, _key: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    async fn set_bytes(&self, _key: &str, _value: Vec<u8>, _ttl_secs: Option<u64>) {}
+
+    async fn set_bytes_if_absent(
+        &self,
+        _key: &str,
+        _value: Vec<u8>,
+        _ttl_secs: Option<u64>,
+    ) -> bool {
+        false
+    }
+
+    async fn increment(&self, _key: &str, _delta: u64, _ttl_secs: Option<u64>) -> Option<u64> {
+        None
+    }
+
+    async fn check_gcra_support(
+        &self,
+        _eviction: RedisEvictionPolicy,
+    ) -> Result<(), aster_forge_cache::GcraStartupError> {
+        Ok(())
+    }
+
+    async fn gcra_acquire(
+        &self,
+        ready: &aster_forge_cache::GcraReady,
+        key: &str,
+        limit: aster_forge_cache::GcraLimit,
+        clock: &dyn GcraClock,
+        fallback: GcraFallback,
+    ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
+        match fallback {
+            GcraFallback::Local => {
+                let local = self
+                    .local
+                    .gcra_acquire(ready, key, limit, clock, fallback)
+                    .await?;
+                Ok(aster_forge_cache::GcraOutcome::new(
+                    local.decision(),
+                    aster_forge_cache::GcraSource::LocalFallback,
+                ))
+            }
+            GcraFallback::Refuse => Err(aster_forge_cache::GcraError::Unavailable),
+        }
+    }
+
+    async fn delete(&self, _key: &str) {}
+
+    async fn invalidate_prefix(&self, _prefix: &str) {}
+}
+
+/// While Redis is down, the budget applies the fallback the product chose: `Local` keeps checking
+/// against this instance's bucket (codes verify, and the local budget limits), `Refuse` admits
+/// nothing (`Budget(NoDecision(Unavailable))`, the store untouched, so the code still verifies
+/// once Redis is back).
+async fn each_budget_fallback_applies_while_redis_is_down(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = ready_store(&database).await;
+    let db = &database.db;
+    let clock = TestClock::at(T0);
+    let secret = enrol(db, &store, ALICE, &clock).await;
+    let down = |fallback| {
+        let clock = clock.clone();
+        async move {
+            let cache: Arc<dyn CacheBackend> = Arc::new(RedisDown {
+                local: MemoryCache::new(60, CacheMetrics::disabled()),
+            });
+            let limiter = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction)
+                .await
+                .expect("checks pass")
+                .with_clock(clock);
+            SecondFactorBudget::new(
+                limiter,
+                GcraLimitConfig::new(NonZeroU64::new(60).expect("s"), NonZeroU32::MIN)
+                    .expect("limit"),
+                ReverseDns::new("com.example.test.mfa-login"),
+                fallback,
+            )
+        }
+    };
+
+    clock.set(T0 + 2 * STEP);
+    let code = code_at(&secret, clock.now());
+    let refusing = down(GcraFallback::Refuse).await;
+    let error = in_txn!(db, ALICE, |auth| store
+        .verify_totp_in(&auth, &refusing, &*clock, &code))
+    .expect_err("Refuse admits nothing while Redis is down");
+    assert!(
+        matches!(
+            error,
+            MfaStoreError::Budget(SecondFactorBudgetError::NoDecision(
+                aster_forge_cache::GcraError::Unavailable
+            ))
+        ),
+        "{error:?}"
+    );
+
+    let local = down(GcraFallback::Local).await;
+    assert_eq!(
+        verify(db, &store, ALICE, &local, &clock, &code).await,
+        SecondFactorOutcome::Accepted,
+        "Local checks, and the refused attempt spent nothing"
+    );
+    assert!(
+        matches!(
+            verify(db, &store, ALICE, &local, &clock, &code).await,
+            SecondFactorOutcome::Limited { .. }
+        ),
+        "the local bucket (burst 1) limits"
+    );
+    database.cleanup().await;
+}
+
+/// A clock that tells when the budget read it: the confirmation passed the budget and goes on
+/// to lock the MFA row.
+struct AdmittedSignal {
+    clock: Arc<TestClock>,
+    admitted: Arc<tokio::sync::Notify>,
+}
+
+impl GcraClock for AdmittedSignal {
+    fn now(&self) -> SystemTime {
+        self.admitted.notify_one();
+        GcraClock::now(&*self.clock)
+    }
+}
+
+/// D1: `confirm_totp_in` reads the clock after `lock_factor`. A confirmation that waits for the
+/// MFA row lock while the enrolment expires (second 299 → 300 after staging) is `Rejected`;
+/// without a wait, 299 s is `Accepted` (`enrolment_expires_exactly_at_300_seconds`). A store that
+/// read the clock before the lock would see 299 and accept. Each backend waits its own way:
+/// `PostgreSQL` and `MySQL` on the row another transaction holds `FOR UPDATE`, confirmed in their
+/// lock-wait views; `SQLite`, whose locked read is a plain read, on the database lock of another
+/// connection's `BEGIN EXCLUSIVE`, confirmed by a confirmation that passed the budget and has not
+/// finished.
+async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = ready_store(&database).await;
+    let db = &database.db;
+    let clock = TestClock::at(T0);
+    let enrollment = stage(db, &store, ALICE, &clock).await;
+    clock.set(T0 + 299);
+    let code = code_at(enrollment.secret_base32(), clock.now());
+
+    let mut connections = database.independent_connections(2).await;
+    let waiter = connections.pop().expect("waiter");
+    let holder = connections.pop().expect("holder");
+    let holding = hold_the_factor_lock(database.backend(), &holder).await;
+
+    let admitted = Arc::new(tokio::sync::Notify::new());
+    let limiter = GcraLimiter::new(memory(), RedisEvictionPolicy::RequireNoEviction)
+        .await
+        .expect("checks pass")
+        .with_clock(Arc::new(AdmittedSignal {
+            clock: clock.clone(),
+            admitted: admitted.clone(),
+        }));
+    let budget = SecondFactorBudget::new(
+        limiter,
+        GcraLimitConfig::new(NonZeroU64::MIN, NonZeroU32::new(1_000).expect("burst"))
+            .expect("limit"),
+        ReverseDns::new("com.example.test.mfa-wait"),
+        GcraFallback::Local,
+    );
+    let confirmation = tokio::spawn({
+        let (store, clock, waiter) = (store.clone(), clock.clone(), waiter.clone());
+        async move {
+            in_txn!(&waiter, ALICE, |auth| store
+                .confirm_totp_in(&auth, &budget, &*clock, &code))
+        }
+    });
+    admitted.notified().await;
+    wait_until_blocked(&database, &confirmation).await;
+
+    clock.set(T0 + 300);
+    match holding {
+        Some(txn) => aster_forge_db::transaction::commit(txn)
+            .await
+            .expect("release the row"),
+        None => execute(&holder, "COMMIT").await,
+    }
+    assert_eq!(
+        confirmation.await.expect("task").expect("confirm"),
+        SecondFactorOutcome::Rejected,
+        "the clock is read after the lock wait"
+    );
+    holder.close().await.expect("close");
+    waiter.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Holds ALICE's MFA row lock on `holder`: `FOR UPDATE` in an open transaction where the backend
+/// has row locks, else (`SQLite`) the database lock of `BEGIN EXCLUSIVE`, released by `COMMIT`.
+async fn hold_the_factor_lock(
+    backend: DatabaseBackend,
+    holder: &DatabaseConnection,
+) -> Option<sea_orm::DatabaseTransaction> {
+    if backend == DatabaseBackend::Sqlite {
+        execute(holder, "BEGIN EXCLUSIVE").await;
+        return None;
+    }
+    let txn = aster_forge_db::transaction::begin(holder)
+        .await
+        .expect("begin");
+    txn.execute_unprepared(&format!(
+        "SELECT account_id FROM {TOTP_TABLE} WHERE account_id = {ALICE} FOR UPDATE"
+    ))
+    .await
+    .expect("lock the row");
+    Some(txn)
+}
+
+/// Returns once `confirmation`, past its budget, waits for the lock: seen in the server's
+/// lock-wait view on `PostgreSQL` and `MySQL`; on `SQLite`, which has none, it is still running
+/// 300 ms later (it finishes in milliseconds when nothing blocks it).
+async fn wait_until_blocked<T>(database: &TestDatabase, confirmation: &tokio::task::JoinHandle<T>) {
+    let waiting = match database.backend() {
+        DatabaseBackend::Postgres => Some(
+            "SELECT COUNT(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        ),
+        DatabaseBackend::MySql => Some(
+            "SELECT COUNT(*) FROM performance_schema.data_lock_waits w \
+             JOIN performance_schema.data_locks l \
+             ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID \
+             WHERE l.OBJECT_SCHEMA = DATABASE()",
+        ),
+        DatabaseBackend::Sqlite => None,
+        other => panic!("no lock-wait view for {other:?}"),
+    };
+    if let Some(waiting) = waiting {
+        let mut seen = false;
+        for _ in 0..500 {
+            let count: i64 = database
+                .db
+                .query_one_raw(Statement::from_string(database.backend(), waiting))
+                .await
+                .expect("lock-wait view")
+                .expect("one row")
+                .try_get_by_index(0)
+                .expect("count");
+            if count > 0 {
+                seen = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(seen, "the confirmation waits for the row lock");
+    } else {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !confirmation.is_finished(),
+            "the confirmation waits for the database lock"
+        );
+    }
+}
+
 // --- Backends ----------------------------------------------------------------------------------------------
 
 async fn contract(backend: Backend) {
@@ -1680,6 +2072,9 @@ async fn contract(backend: Backend) {
     with_auth_transaction_commits_or_rolls_back(backend).await;
     an_exhausted_budget_never_touches_the_store(backend).await;
     a_full_budget_map_is_not_admitted(backend).await;
+    a_failed_write_rolls_back_its_earlier_writes(backend).await;
+    each_budget_fallback_applies_while_redis_is_down(backend).await;
+    confirmation_reads_the_clock_after_the_lock_wait(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

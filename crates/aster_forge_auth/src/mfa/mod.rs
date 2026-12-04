@@ -27,6 +27,9 @@
 //!     limiter,
 //!     config.rate_limit.second_factor,
 //!     ReverseDns::new("com.example.product.mfa-login"),
+//!     // Recommended: while Redis is down, degrade to per-instance budgets (`Refuse` would stop
+//!     // every second factor until Redis is back).
+//!     GcraFallback::Local,
 //! );
 //!
 //! // Login, second step, in one auth transaction: the product locks the account row and its

@@ -89,12 +89,14 @@ cutover: stop old instances before the new one migrates. (#139)
     a prefixed SHA-256 and consumed by one conditional update, so each is used
     at most once and only by its account.
   - **Budget**: `SecondFactorBudget` is a GCRA tier per account on the
-    cache's `GcraLimiter` (`GcraFallback::Local`). Every check takes an
-    attempt first; an attempt over the budget returns `Limited` without
-    touching the store. The budget is per account on a shared Redis cache and
-    per instance on a memory cache or under the `Local` fallback during a
-    Redis outage (N instances admit up to N × `burst_size`, refilling N
-    attempts per period).
+    cache's `GcraLimiter`. Every check takes an attempt first; an attempt over
+    the budget returns `Limited` without touching the store. The budget is per
+    account on a shared Redis cache and per instance on a memory cache (N
+    instances admit up to N × `burst_size`, refilling N attempts per period).
+    The product passes the `GcraFallback` for a Redis outage to
+    `SecondFactorBudget::new`, with no default: `Local` keeps checking
+    against per-instance buckets, `Refuse` fails every check with
+    `MfaStoreError::Budget` until Redis is back.
   - Every write takes an `AuthTxn` at the `Mfa` stage inside the product's
     `with_auth_transaction` call; an error the callback returns rolls back the
     code or step, never the budget attempt (taken in the cache first). Errors

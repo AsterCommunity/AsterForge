@@ -42,8 +42,10 @@ const SECRET_CONTEXT: SecretContext =
 /// 1000-01-01T00:00:00Z, where `MySQL`'s `datetime(6)` starts.
 const STORED_MIN_MICROS: i64 = -30_610_224_000_000_000;
 /// The latest timestamp every backend stores, in microseconds since the epoch:
-/// 9999-12-31T23:59:59.999999Z, where `MySQL`'s `datetime(6)` ends.
-const STORED_MAX_MICROS: i64 = 253_402_300_799_999_999;
+/// 9999-12-31T23:59:59.499999Z, the end of `MySQL`'s documented `DATETIME` range
+/// (<https://dev.mysql.com/doc/refman/8.4/en/datetime.html>). One bound for every backend, the
+/// strictest documented one: `MySQL` 8.4.13 does read back `.999999`, but nothing documents it.
+const STORED_MAX_MICROS: i64 = 253_402_300_799_499_999;
 
 /// Longest issuer or account label of a provisioning URI, in bytes.
 pub const MAX_TOTP_LABEL_BYTES: usize = 255;
@@ -124,8 +126,8 @@ pub enum MfaFieldProblem {
         /// The maximum length in bytes.
         max_bytes: usize,
     },
-    /// The timestamp lies outside 1000-01-01 to 9999-12-31 (UTC), the range every backend
-    /// stores.
+    /// The timestamp lies outside 1000-01-01T00:00:00 to 9999-12-31T23:59:59.499999 (UTC), the
+    /// range every backend stores.
     OutsideStoredRange,
     /// The TOTP step lies after the latest step a code can be accepted for now (the current
     /// step plus [`super::TOTP_SKEW_STEPS`]).
@@ -146,9 +148,9 @@ impl std::fmt::Display for MfaFieldProblem {
             Self::ContainsColon => formatter.write_str("must not contain a colon"),
             Self::TooLong { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
             Self::OutOfRange { min, max } => write!(formatter, "must be between {min} and {max}"),
-            Self::OutsideStoredRange => {
-                formatter.write_str("must lie between 1000-01-01 and 9999-12-31 (UTC)")
-            }
+            Self::OutsideStoredRange => formatter.write_str(
+                "must lie between 1000-01-01T00:00:00 and 9999-12-31T23:59:59.499999 (UTC)",
+            ),
             Self::AfterTheWindow => {
                 formatter.write_str("must not lie after the current TOTP acceptance window")
             }
@@ -290,7 +292,10 @@ fn aad(account: AccountId, slot: Slot) -> String {
 /// - **TOTP** (RFC 6238: HMAC-SHA1, six digits, 30-second steps, 20-byte secrets): a code of
 ///   the current step or one step either side is accepted, and only if it is later than the last
 ///   accepted step of the account, so a code never verifies twice, nor does any code of the same
-///   or an earlier step after it, even concurrently. A code matching two steps of the window
+///   or an earlier step after it, even concurrently: the step is spent by one conditional update
+///   (no step spent yet, or `last_used_step` below the code's step), and only the update that
+///   changed the row accepts.
+///   A code matching two steps of the window
 ///   spends the later one. Secrets are sealed with the product's
 ///   master key (context `com.astercosm.forge.auth.mfa/totp-secret/v1`) and bound to the account
 ///   and to the active or pending slot.
@@ -717,7 +722,8 @@ impl MfaStore {
     ///
     /// [`MfaStoreError::InvalidEntry`] for a secret outside
     /// [`super::MIN_TOTP_SECRET_BYTES`]`..=`[`super::MAX_TOTP_SECRET_BYTES`], an `enabled_at`
-    /// outside 1000-01-01 to 9999-12-31 (UTC) or a `last_used_step` after the current window
+    /// outside 1000-01-01T00:00:00 to 9999-12-31T23:59:59.499999 (UTC) or a `last_used_step` after
+    /// the current window
     /// ([`MfaFieldProblem::AfterTheWindow`]: it would block every code until then) (nothing
     /// changed), [`MfaStoreError::Clock`], [`MfaStoreError::Sealing`] and
     /// [`MfaStoreError::Database`].
