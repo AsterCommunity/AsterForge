@@ -714,16 +714,21 @@ dependencies = [
 name = "aster_forge_config"
 version = "0.1.0-alpha.5"
 dependencies = [
+ "aster_forge_api",
  "aster_forge_config_macros",
+ "aster_forge_db",
+ "aster_forge_db_migration",
  "aster_forge_events",
  "aster_forge_redis",
  "aster_forge_test",
  "aster_forge_utils",
  "async-trait",
+ "chrono",
  "futures",
  "redis",
  "rustix",
  "sea-orm",
+ "sea-orm-migration",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -766,8 +771,6 @@ name = "aster_forge_db"
 version = "0.1.0-alpha.7"
 dependencies = [
  "aster_forge_api",
- "aster_forge_config",
- "aster_forge_runtime",
  "aster_forge_test",
  "aster_forge_utils",
  "async-trait",
@@ -788,7 +791,6 @@ dependencies = [
 name = "aster_forge_db_migration"
 version = "0.1.0-alpha.4"
 dependencies = [
- "aster_forge_config",
  "aster_forge_db",
  "aster_forge_runtime",
  "aster_forge_test",
@@ -826,6 +828,7 @@ dependencies = [
  "aster_forge_crypto",
  "aster_forge_http",
  "aster_forge_test",
+ "aster_forge_tls",
  "aster_forge_utils",
  "aster_forge_validation",
  "async-trait",
@@ -858,6 +861,7 @@ dependencies = [
 name = "aster_forge_http"
 version = "0.1.0-alpha.4"
 dependencies = [
+ "aster_forge_tls",
  "http 1.5.0",
  "rcgen",
  "reqwest",
@@ -906,6 +910,7 @@ dependencies = [
  "sea-orm",
  "sea-orm-migration",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -924,6 +929,7 @@ dependencies = [
  "aster_forge_db",
  "aster_forge_http",
  "aster_forge_runtime",
+ "aster_forge_tls",
  "aster_forge_utils",
  "hashbrown 0.17.2",
  "opentelemetry",
@@ -1022,10 +1028,15 @@ dependencies = [
 name = "aster_forge_runtime"
 version = "0.1.0-alpha.5"
 dependencies = [
+ "aster_forge_db",
+ "aster_forge_db_migration",
+ "aster_forge_test",
  "aster_forge_utils",
  "async-trait",
  "chrono",
  "futures",
+ "sea-orm",
+ "sea-orm-migration",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1034,6 +1045,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "utoipa",
+ "uuid",
 ]
 
 [[package]]
@@ -1088,6 +1100,14 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+]
+
+[[package]]
+name = "aster_forge_tls"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "rustls",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

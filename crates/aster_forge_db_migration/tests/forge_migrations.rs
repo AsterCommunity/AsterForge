@@ -8,16 +8,17 @@
 
 mod common;
 
-use aster_forge_db::RuntimeLeaseDbStore;
 use aster_forge_db::SchemaGap;
 use aster_forge_db::schema::{ForgeReady, ReverseDns, SchemaCheckError, TableSpec};
+use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
 use aster_forge_db_migration::{
     FORGE_MIGRATION_TABLE, ForgeHistory, ForgeMigrationSet, ForgeMigrations,
     ForgeMigrationsAssemblyError, ForgeMigrationsError, MigrationLockOptions,
-    inspect_forge_history, run_product_migrations, runtime_lease_migrations,
-    verify_forge_migrations_applied,
+    inspect_forge_history, run_product_migrations, verify_forge_migrations_applied,
 };
-use aster_forge_runtime::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseStore};
+use aster_forge_runtime::{
+    RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseDbStore, RuntimeLeaseStore,
+};
 use chrono::Utc;
 use common::TestDatabase;
 use sea_orm_migration::async_trait::async_trait;
@@ -102,10 +103,7 @@ impl MigratorTrait for BrokenProduct {
 
 /// Every set of this build, in one `extend` order.
 fn forge() -> ForgeMigrations {
-    let forge = ForgeMigrations::new().extend(runtime_lease_migrations());
-    #[cfg(feature = "system-config")]
-    let forge = forge.extend(aster_forge_db_migration::system_config_migrations());
-    forge
+    ForgeMigrations::new().extend(aster_forge_runtime::migrations())
 }
 
 /// A test domain with one entry that creates `forge_test_extra`.
@@ -141,14 +139,6 @@ impl MigrationTrait for ExtraTable {
     }
 }
 
-/// The same sets, extended in the reverse order.
-fn forge_reversed() -> ForgeMigrations {
-    let forge = ForgeMigrations::new();
-    #[cfg(feature = "system-config")]
-    let forge = forge.extend(aster_forge_db_migration::system_config_migrations());
-    forge.extend(runtime_lease_migrations())
-}
-
 fn lock() -> MigrationLockOptions {
     MigrationLockOptions::new("aster-forge-db-migration-test")
 }
@@ -167,7 +157,6 @@ async fn reset(db: &DatabaseConnection) {
         "product_items",
         "forge_test_extra",
         "aster_forge_runtime_leases",
-        "aster_forge_system_config",
         FORGE_MIGRATION_TABLE,
         "seaql_migrations",
     ] {
@@ -194,7 +183,13 @@ async fn history(db: &DatabaseConnection, table: &str) -> Vec<String> {
 
 async fn acquire(db: &DatabaseConnection, owner: &str) -> RuntimeLeaseAcquire {
     let now = Utc::now();
-    RuntimeLeaseDbStore::new(db.clone())
+    let ready = SchemaPreflight::new(db)
+        .require::<RuntimeLeaseDbStore>()
+        .run()
+        .await
+        .expect("preflight");
+    RuntimeLeaseDbStore::connect(&ready)
+        .expect("store")
         .try_acquire(RuntimeLeaseClaim {
             lease_id: "forge.migration.test",
             owner_id: owner,
@@ -233,7 +228,7 @@ async fn fresh_database(db: &DatabaseConnection) {
         "{names:?}"
     );
     assert!(
-        names.contains(&"com.astercosm.forge.runtime/m20261202_000100_runtime_leases".to_owned())
+        names.contains(&"com.astercosm.forge.runtime/m20261204_000001_runtime_leases".to_owned())
     );
     let ready = migrate(db, forge()).await;
     let mut expected = names.clone();
@@ -264,13 +259,24 @@ async fn fresh_database(db: &DatabaseConnection) {
 /// The order of `extend` calls changes neither what runs nor what is recorded.
 async fn extend_order_does_not_matter(db: &DatabaseConnection) {
     reset(db).await;
-    let names = forge_names(db, &forge()).await;
-    assert_eq!(forge_names(db, &forge_reversed()).await, names);
-    let ready = migrate(db, forge_reversed()).await;
+    let runtime_first = || {
+        ForgeMigrations::new()
+            .extend(aster_forge_runtime::migrations())
+            .extend(extra_set())
+    };
+    let extra_first = || {
+        ForgeMigrations::new()
+            .extend(extra_set())
+            .extend(aster_forge_runtime::migrations())
+    };
+    let names = forge_names(db, &runtime_first()).await;
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert_eq!(forge_names(db, &extra_first()).await, names);
+    let ready = migrate(db, extra_first()).await;
     let mut expected = names;
     expected.sort();
     assert_eq!(history(db, FORGE_MIGRATION_TABLE).await, expected);
-    assert_eq!(tables(&migrate(db, forge()).await), tables(&ready));
+    assert_eq!(tables(&migrate(db, runtime_first()).await), tables(&ready));
 }
 
 /// No set and an empty set: nothing Forge runs, the ready set is empty, the product still runs.
@@ -281,7 +287,7 @@ async fn empty_sets(db: &DatabaseConnection) {
         .expect("nothing to run");
     assert_eq!(ready.tables(), []);
     let empty = ForgeMigrations::new().extend(ForgeMigrationSet::new(
-        aster_forge_db::schema::runtime_leases::DOMAIN,
+        aster_forge_runtime::DOMAIN,
         Vec::new(),
     ));
     let ready = run_product_migrations::<NoProduct>(db, empty, &lock())
@@ -302,8 +308,8 @@ async fn duplicate_domain(db: &DatabaseConnection) {
     let error = run_product_migrations::<Product>(
         db,
         ForgeMigrations::new()
-            .extend(runtime_lease_migrations())
-            .extend(runtime_lease_migrations()),
+            .extend(aster_forge_runtime::migrations())
+            .extend(aster_forge_runtime::migrations()),
         &lock(),
     )
     .await
@@ -488,7 +494,7 @@ async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnecti
     let lock = lock();
     let (one, two) = tokio::join!(
         run_product_migrations::<Product>(first, forge(), &lock),
-        run_product_migrations::<Product>(second, forge_reversed(), &lock),
+        run_product_migrations::<Product>(second, forge(), &lock),
     );
     let one = one.expect("first starter");
     let two = two.expect("second starter");

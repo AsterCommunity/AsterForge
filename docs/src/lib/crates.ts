@@ -42,6 +42,7 @@ export const crateGroups: ForgeCrateGroup[] = [
 			{ name: 'aster_forge_observability', label: 'Observability', guide: true },
 			{ name: 'aster_forge_external_auth', label: 'External auth', guide: true },
 			{ name: 'aster_forge_http', label: 'HTTP', guide: true },
+			{ name: 'aster_forge_tls', label: 'TLS provider', guide: true },
 			{ name: 'aster_forge_webdav', label: 'WebDAV', guide: true }
 		]
 	},

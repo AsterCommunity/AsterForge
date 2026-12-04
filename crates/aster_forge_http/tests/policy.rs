@@ -2,7 +2,11 @@
 //! TLS trust roots and hostname validation, and blocking-factory identity selection.
 mod support;
 
-#[cfg(any(feature = "rustls", feature = "native-tls"))]
+#[cfg(any(
+    feature = "rustls-aws-lc-rs",
+    feature = "rustls-ring",
+    feature = "native-tls"
+))]
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -24,7 +28,6 @@ async fn origin() -> (std::net::SocketAddr, tokio::task::JoinHandle<String>) {
 }
 #[tokio::test]
 async fn explicit_proxy_and_pinned_dns_have_an_order_independent_boundary() {
-    support::initialize_tls();
     // An HTTP forward proxy receives the absolute target, without needing target DNS.
     let (proxy, task) = origin().await;
     let client = support::builder()
@@ -87,7 +90,6 @@ async fn explicit_proxy_and_pinned_dns_have_an_order_independent_boundary() {
 }
 #[tokio::test]
 async fn idle_read_timer_does_not_become_a_whole_download_deadline() {
-    support::initialize_tls();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move {
@@ -146,7 +148,11 @@ async fn idle_read_timer_does_not_become_a_whole_download_deadline() {
         .unwrap();
 }
 
-#[cfg(any(feature = "rustls", feature = "native-tls"))]
+#[cfg(any(
+    feature = "rustls-aws-lc-rs",
+    feature = "rustls-ring",
+    feature = "native-tls"
+))]
 fn certificate() -> (
     reqwest::Certificate,
     Arc<tokio_rustls::rustls::ServerConfig>,
@@ -158,12 +164,12 @@ fn certificate() -> (
     let cert = rcgen::generate_simple_self_signed(vec!["provider.test".into()]).unwrap();
     let root = reqwest::Certificate::from_der(cert.cert.der()).unwrap();
     let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+    // The server names its provider: nothing installs one, and the test must also pass when a
+    // workspace build compiles both into rustls.
     #[cfg(feature = "rustls-ring")]
     let provider = tokio_rustls::rustls::crypto::ring::default_provider();
     #[cfg(not(feature = "rustls-ring"))]
     let provider = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider();
-    // The test executable, like a product entrypoint, explicitly initializes its provider.
-    let _ = provider.clone().install_default();
     let config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -175,29 +181,20 @@ fn certificate() -> (
         .unwrap();
     (root, Arc::new(config))
 }
-#[cfg(any(feature = "rustls", feature = "native-tls"))]
-fn tls_backends() -> Vec<aster_forge_http::TlsBackend> {
-    vec![
-        #[cfg(feature = "rustls")]
-        aster_forge_http::TlsBackend::Rustls,
-        #[cfg(feature = "native-tls")]
-        aster_forge_http::TlsBackend::Native,
-    ]
-}
-
-#[cfg(any(feature = "rustls", feature = "native-tls"))]
+#[cfg(any(
+    feature = "rustls-aws-lc-rs",
+    feature = "rustls-ring",
+    feature = "native-tls"
+))]
 #[tokio::test]
 async fn added_trust_roots_preserve_certificate_and_hostname_validation() {
-    support::initialize_tls();
     let (root, config) = certificate();
-    for (backend, trusted, host, expected) in tls_backends().into_iter().flat_map(|backend| {
-        [
-            (false, "provider.test", false),
-            (true, "provider.test", true),
-            (true, "wrong.test", false),
-        ]
-        .map(|(trusted, host, expected)| (backend, trusted, host, expected))
-    }) {
+    // Through the crate's one compiled backend.
+    for (trusted, host, expected) in [
+        (false, "provider.test", false),
+        (true, "provider.test", true),
+        (true, "wrong.test", false),
+    ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let acceptor = tokio_rustls::TlsAcceptor::from(config.clone());
@@ -214,9 +211,7 @@ async fn added_trust_roots_preserve_certificate_and_hostname_validation() {
                 tls.shutdown().await.unwrap();
             }
         });
-        let builder = support::builder()
-            .tls_backend(backend)
-            .resolve_to_addrs(host, &[addr]);
+        let builder = support::builder().resolve_to_addrs(host, &[addr]);
         let builder = if trusted {
             builder.add_root_certificate(root.clone())
         } else {
@@ -236,14 +231,20 @@ async fn added_trust_roots_preserve_certificate_and_hostname_validation() {
     }
 }
 
-#[cfg(all(feature = "blocking", any(feature = "rustls", feature = "native-tls")))]
+#[cfg(all(
+    feature = "blocking",
+    any(
+        feature = "rustls-aws-lc-rs",
+        feature = "rustls-ring",
+        feature = "native-tls"
+    )
+))]
 #[test]
 fn blocking_factory_preserves_proxy_dns_tls_root_and_no_redirect_contracts() {
     use std::{
         io::{Read, Write},
         net::TcpListener,
     };
-    support::initialize_tls();
     let (root, _config) = certificate();
     for pin_first in [false, true] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -322,7 +323,6 @@ fn blocking_default_identity_and_invalid_identity_are_explicit() {
         io::{Read, Write},
         net::TcpListener,
     };
-    support::initialize_tls();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let task = std::thread::spawn(move || {
@@ -362,12 +362,18 @@ fn blocking_default_identity_and_invalid_identity_are_explicit() {
     );
 }
 
-#[cfg(all(feature = "blocking", any(feature = "rustls", feature = "native-tls")))]
+#[cfg(all(
+    feature = "blocking",
+    any(
+        feature = "rustls-aws-lc-rs",
+        feature = "rustls-ring",
+        feature = "native-tls"
+    )
+))]
 #[test]
 fn blocking_tls_selection_preserves_trust_and_hostname_validation() {
-    support::initialize_tls();
     let (root, config) = certificate();
-    for backend in tls_backends() {
+    {
         for (trusted, host, expected) in [
             (false, "provider.test", false),
             (true, "provider.test", true),
@@ -395,7 +401,6 @@ fn blocking_tls_selection_preserves_trust_and_hostname_validation() {
             });
             let addr = address.recv_timeout(Duration::from_secs(5)).unwrap();
             let builder = support::builder()
-                .tls_backend(backend)
                 .timeout(Duration::from_secs(5))
                 .resolve_to_addrs(host, &[addr]);
             let builder = if trusted {
@@ -408,11 +413,7 @@ fn blocking_tls_selection_preserves_trust_and_hostname_validation() {
                 .unwrap()
                 .get(format!("https://{host}:{}/", addr.port()))
                 .send();
-            assert_eq!(
-                response.is_ok(),
-                expected,
-                "backend={backend:?} trusted={trusted} host={host}"
-            );
+            assert_eq!(response.is_ok(), expected, "trusted={trusted} host={host}");
             if let Ok(response) = response {
                 assert_eq!(response.text().unwrap(), "ok");
             }

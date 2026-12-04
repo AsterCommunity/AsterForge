@@ -91,7 +91,6 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_initialization_builds_once_and_failure_can_retry() {
-        support::initialize_tls();
         let app = AppState::default();
         let attempts = AtomicUsize::new(0);
         let initialize = || async {
@@ -119,7 +118,6 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_initialization_can_retry() {
-        support::initialize_tls();
         let app = AppState::default();
         let result = tokio::time::timeout(
             Duration::from_millis(10),

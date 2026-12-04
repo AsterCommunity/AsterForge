@@ -44,50 +44,7 @@ pub(super) async fn assert_injected_timeout(client: aster_forge_http::HttpClient
     );
 }
 
-/// The test product's client builder: it names a backend when both are compiled in, as every
-/// product must. rustls with ring needs an application-installed provider, which these tests
-/// don't install, so they name native TLS there.
+/// The test product's client builder.
 pub(crate) fn http_builder() -> aster_forge_http::HttpClientBuilder {
-    let builder = aster_forge_http::HttpClient::builder();
-    #[cfg(all(
-        feature = "rustls-aws-lc-rs",
-        any(feature = "native-tls", feature = "native-tls-vendored")
-    ))]
-    let builder = builder.tls_backend(aster_forge_http::TlsBackend::Rustls);
-    #[cfg(all(
-        not(feature = "rustls-aws-lc-rs"),
-        feature = "rustls-ring",
-        any(feature = "native-tls", feature = "native-tls-vendored")
-    ))]
-    let builder = builder.tls_backend(aster_forge_http::TlsBackend::Native);
-    builder
-}
-
-#[cfg(all(
-    any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
-    any(feature = "native-tls", feature = "native-tls-vendored")
-))]
-#[test]
-fn fallback_clients_with_both_tls_backends_compiled_are_a_config_error_naming_the_fix() {
-    let provider = crate::registry::tests_for_transport_config();
-    let mut errors = Vec::new();
-    #[cfg(feature = "oauth2")]
-    errors.push(super::oauth2::oauth2_http_client(&provider).err().unwrap());
-    #[cfg(feature = "oidc")]
-    errors.push(super::oidc::oidc_http_client(&provider).err().unwrap());
-    for error in errors {
-        assert!(
-            matches!(error, crate::ExternalAuthError::Config(_)),
-            "{error:?}"
-        );
-        let message = error.to_string();
-        for needle in [
-            "rustls",
-            "native-tls",
-            "outbound_http_client",
-            "tls_backend",
-        ] {
-            assert!(message.contains(needle), "{message}");
-        }
-    }
+    aster_forge_http::HttpClient::builder()
 }

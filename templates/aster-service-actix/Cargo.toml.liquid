@@ -148,7 +148,7 @@ aster_forge_audit = { workspace = true, features = ["store"] }
 aster_forge_auth.workspace = true
 aster_forge_cache = { workspace = true, features = ["memory", "redis", "runtime-component"] }
 aster_forge_config = { workspace = true, features = ["redis-pubsub"] }
-aster_forge_db = { workspace = true, features = ["runtime-component"] }
+aster_forge_db.workspace = true
 aster_forge_logging.workspace = true
 aster_forge_mail = { workspace = true, features = ["runtime-component", "store"] }
 aster_forge_metrics = { workspace = true, features = ["cache", "db"] }
@@ -158,7 +158,7 @@ aster_forge_panic.workspace = true
 # Selects the Redis TLS backend for cache and config sync, once (rustls by default; `native-tls`
 # with `default-features = false`). Cache, events and config never select it themselves.
 aster_forge_redis.workspace = true
-aster_forge_runtime.workspace = true
+aster_forge_runtime = { workspace = true, features = ["db"] }
 aster_forge_tasks = { workspace = true, features = ["runtime-component"] }
 aster_forge_utils.workspace = true
 config = { workspace = true, features = ["toml"] }

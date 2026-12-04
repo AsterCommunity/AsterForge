@@ -24,24 +24,14 @@ toolchain = "msrv"
 
 # Both HTTP TLS backends compiled in: fallback clients are a configuration error and injected
 # clients are used as given (#166).
-[[package.metadata.aster-forge.test]]
-name = "tls-both"
-features = ["native-tls", "github", "google", "microsoft", "qq"]
-tests = ["lib"]
-checks = ["test"]
-
 [package.metadata.docs.rs]
-# Default rustls (AWS-LC) backend; the native-tls and ring features are alternatives.
+# No TLS backend: the product chooses one on `aster_forge_http`.
 features = ["github", "google", "microsoft", "qq", "openapi", "sea-orm"]
 
 [features]
-default = ["oidc", "oauth2", "rustls-aws-lc-rs"]
+default = ["oidc", "oauth2"]
 openapi = ["dep:utoipa"]
 sea-orm = ["dep:sea-orm"]
-rustls-aws-lc-rs = ["aster_forge_http?/rustls-aws-lc-rs"]
-rustls-ring = ["aster_forge_http?/rustls-ring"]
-native-tls = ["aster_forge_http?/native-tls"]
-native-tls-vendored = ["aster_forge_http?/native-tls-vendored"]
 oidc = ["dep:aster_forge_http", "dep:openidconnect", "dep:reqwest"]
 oauth2 = ["dep:aster_forge_http", "dep:base64", "dep:rand", "dep:reqwest", "dep:sha2"]
 github = ["oauth2"]
@@ -52,14 +42,15 @@ qq = ["oauth2"]
 [dependencies]
 aster_forge_crypto = { workspace = true, features = ["sha256"] }
 aster_forge_http = { workspace = true, features = ["json"], optional = true }
+# `TlsNotCompiled`, for an https provider endpoint in a build without an HTTP TLS backend.
+aster_forge_tls.workspace = true
 aster_forge_utils = { workspace = true }
 aster_forge_validation = { workspace = true }
 async-trait.workspace = true
 base64 = { workspace = true, optional = true }
 openidconnect = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
-# Deliberately no TLS feature here: the product selects rustls or native-tls
-# through the feature forwarding above.
+# Deliberately no TLS feature here: the product selects the backend on aster_forge_http.
 reqwest = { workspace = true, default-features = false, features = ["json"], optional = true }
 sea-orm = { workspace = true, optional = true }
 serde.workspace = true

@@ -76,15 +76,16 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | `aster_forge_alloc` | 分配器统计 | — | 不变 | — |
 | `aster_forge_crypto` | 密码哈希、摘要、密文信封 | — | 不变 | — |
 | `aster_forge_validation` | 输入校验与规范化 | — | 不变 | — |
-| `aster_forge_http` | 出站 HTTP 客户端机制 | — | 不变 | — |
+| `aster_forge_http` | 出站 HTTP 客户端机制；编译期选自己的 TLS 后端（RFC 0003） | `tls?` | 不变 | `tls` |
 | `aster_forge_xml` | 有界 XML 解析 | `utils` | 不变 | `utils` |
 | `aster_forge_process` | 有界子进程执行 | — | 不变 | — |
 | `aster_forge_panic` | panic 报告 | — | 不变 | — |
 | `aster_forge_storage_core` | 与驱动无关的存储工具 | — | 不变 | — |
 | `aster_forge_file_classification` | 扩展名与文件分类 | — | 不变 | — |
 | `aster_forge_cloud_files_core` | 云文件 portable 核心 | — | 不变 | — |
-| `aster_forge_db` | 连接、重试、分页、搜索、排序、事务原语、行锁、`ForgeStore` 机制与 `ForgeReady`、pause point | `api`、`config?`、`mail?`、`runtime?`、`tasks?`、`utils` | 只依赖 `api`、`utils`；**不再有任何表**；数据库句柄的运行时组件移入 `runtime`（#180） | `api`、`utils` |
+| `aster_forge_db` | 连接、重试、分页、搜索、排序、事务原语、行锁、`ForgeStore` 机制与 `ForgeReady`、pause point | `api`、`utils` | 只依赖 `api`、`utils`；**不再有任何表**；数据库句柄的运行时组件移入 `runtime`（#180） | `api`、`utils` |
 | `aster_forge_db_migration` | 迁移执行器、独立历史表、迁移锁、DDL 辅助、导入机制 | `db` | 只依赖 `db`；**不再有任何表或表级 feature** | `db` |
+| `aster_forge_tls` | 全产品唯一的 rustls 加密 provider（`aws-lc-rs` \| `ring`，互斥）和共享错误 `TlsNotCompiled`（RFC 0003） | （新建） | 无内部依赖 | — |
 | `aster_forge_redis` | Redis 客户端构造：URL 与凭证、连接管理、超时；**Redis 的 TLS 只在这里选择**（#166 后续） | （新建） | 只依赖 `utils`；`cache`、`events`、`config` 都通过它连接 Redis，自己不再选 TLS | `utils` |
 
 ### L1 基础设施
@@ -131,10 +132,10 @@ L2 已登记的同层依赖：`external_auth → auth`（`default-features = fal
 
 | 违规 | 修法 |
 | --- | --- |
-| `db`（L0）依赖 `mail?`、`tasks?`、`config?`，以及 `runtime?` 的 `runtime-lease` 部分（L1/L2） | 这些依赖只为 db 里的表 store 服务。表搬到拥有它的 crate 之后，这些依赖一并删除。 |
-| `db`（L0）通过 `runtime-component` feature 依赖 `runtime`（L1）；总开关 feature `all` 会把 L1/L2 的 crate 一起拉进来 | `runtime-component` 是数据库句柄的生命周期适配器，不是表的 store，搬表之后它仍然在。改为放到 `aster_forge_runtime` 中、由一个依赖 `db` 的 feature 开启；`all` 不再引入更高层的 crate（#180）。 |
+| ~~`db`（L0）依赖 `mail?`、`tasks?`、`config?`，以及 `runtime?` 的 `runtime-lease` 部分（L1/L2）~~ **已解决（#216、#222、runtime 搬表、#172）** | 这些依赖只为 db 里的表 store 服务。表搬到拥有它的 crate 之后，这些依赖一并删除。做法：每张表连同 store 搬进拥有它的 crate；config 搬表删掉了最后一条 `db → config`，`db` 只依赖 `api` 和 `utils`。 |
+| ~~`db`（L0）通过 `runtime-component` feature 依赖 `runtime`（L1）；总开关 feature `all` 会把 L1/L2 的 crate 一起拉进来~~ **已解决（#180）** | `runtime-component` 是数据库句柄的生命周期适配器，不是表的 store，搬表之后它仍然在。改为放到 `aster_forge_runtime` 中、由一个依赖 `db` 的 feature 开启；`all` 不再引入更高层的 crate（#180）。做法：数据库组件和健康检查放到 `aster_forge_runtime` 的 `db` feature 下，名字不变；`aster_forge_db` 删掉 `runtime-component` 和 `all`。 |
 | ~~`db`（L0）依赖 `metrics`（L1）~~ **已解决（#187）** | 依赖倒置：查询指标的 trait 和 `DbQueryKind` 移进 `db`，由 `metrics` 在 `db` feature 下实现，或者由产品在启动时接入。`metrics → db` 是 L1 依赖 L0，方向正确。#187 的做法：db 自己定义 `DbMetricsRecorder`，`metrics` 在 `db` feature 下提供 `DbClientMetrics::new(&provider)`；supertrait 直接删掉；打开数据库的 API 统一为 `Database::connect(&cfg).metrics(..).open()`。 |
-| `db_migration` 认识所有 Forge 表 | 迁移条目搬到拥有表的 crate；`db_migration` 只保留执行器、历史表、锁、DDL 辅助和导入机制。 |
+| ~~`db_migration` 认识所有 Forge 表~~ **已解决（#172）** | 迁移条目搬到拥有表的 crate；`db_migration` 只保留执行器、历史表、锁、DDL 辅助和导入机制。做法：每张表的条目、schema 名字和旧 builder 随表搬走；`db_migration` 不再有表 feature 和逐表的集合函数。 |
 | ~~`audit`（L2）依赖 `mail`（L2），没有登记~~ **已解决（#202）** | 它只用到一个组件名常量 `MAIL_OUTBOX_COMPONENT`，用来声明关机顺序。改成由产品显式传入组件依赖，删掉这条依赖：每个 audit 构造函数都接收 `shutdown_dependencies`。 |
 
 依赖方向上，除上表外，现有依赖都符合分层规则。上面 L1 表中登记的同层依赖都是机制之间的正常依赖，予以保留。
@@ -202,7 +203,7 @@ let mail = MailOutboxStore::connect(&ready)?;
 - **fail-fast**：历史表中有本次构建不认识的条目时（例如去掉了某个领域），启动失败，沿用 #170 的 `UnknownHistory`。
 - **`ForgeReady` 只有一个构造入口**：`aster_forge_db::schema` 中的校验函数，查完数据库、没有缺失项才返回它。它包含**校验时使用的连接**和**已校验的表清单**。store 从它取得默认连接，因此 store 使用的一定是被校验过的那个连接，不会出现"校验 A 库、使用 B 库"。
 - **`S::connect(&ready)` 是同步的，不查数据库**：只核对 `S::tables()` 的每一张表、每一列是否都在 `ready` 的清单里。缺失时在启动时报错，写明 store、领域、表和列，并提示 extend 哪个领域的迁移，例如 `store AuditLogStore (domain \`com.astercosm.forge.audit\`) requires table aster_forge_audit_logs, which was not verified — extend \`com.astercosm.forge.audit\`'s migrations`。领域 crate 只需提供 `const DOMAIN: ReverseDns`、`type Config`、`tables()` 和 `assemble()`，`connect` 和 `connect_with` 由 `ForgeStore` trait 统一实现：没有配置的 store（`Config = ()`）用 `S::connect(&ready)`，有必需输入的 store 用 `S::connect_with(&ready, config)`（例如验证令牌 store 的 `CodeHashKey`、system config 的 registry）。必需输入属于构造本身，store 才不会以“配置了一半”的状态存在。领域 crate 只定义一次领域常量（`ReverseDns::new` 在编译期检查格式），store 和迁移集合都引用它，因此两边不会对不上。
-- **连接归属（原 #172 D2）**：store 持有 `ForgeReady` 中的连接，作为默认连接。需要和产品数据在同一事务中提交的写入，提供接收 `&DatabaseTransaction` 的 `_in` 变体。读写分离时（例如读副本），读操作可以另外提供显式传入连接的变体，具体在第 3 阶段随 `config` 的搬迁确定。
+- **连接归属（原 #172 D2）**：store 持有 `ForgeReady` 中的连接，作为默认连接。需要和产品数据在同一事务中提交的写入，提供接收 `txn: &impl aster_forge_db::transaction::InTransaction` 的 `_in` 变体（sealed：只有事务本身和只借出语句能力的 `TransactionRef`，连接池编译不过）。读写分离时（例如读副本），读操作可以另外提供显式传入连接的变体，具体在第 3 阶段随 `config` 的搬迁确定。
 - **只跑运行时的消费方**（不开 `migrations` feature）用 `SchemaPreflight::new(&db).require::<S>()…run().await?` 得到 `ForgeReady`，调用的是同一个校验函数。同一个 store 被 require 两次时报错。
 - **不使用按元组长度生成 impl 的宏**：所有"收集多个"的 API 都用链式调用，builder 内部只保存普通数据（同 `aster_forge_runtime` 的 `register_bundle`）。
 - 领域 crate 的 `migrations` feature 依赖 `store` feature，因为迁移集合要携带本领域的表信息。
@@ -232,7 +233,7 @@ let mail = MailOutboxStore::connect(&ready)?;
 | --- | --- | --- |
 | `aster_forge_runtime_leases` | `db` + `db_migration` | `aster_forge_runtime`（L1） |
 | `aster_forge_scheduled_tasks` | `db` + `db_migration` | `aster_forge_tasks`（L1） |
-| `aster_forge_system_config` | `db` + `db_migration` | `aster_forge_config`（L1），与 #172 合并处理 |
+| `aster_forge_system_config` | `aster_forge_config`（#172 已完成） | `aster_forge_config`（L1） |
 | `aster_forge_mail_outbox` | `db` + `db_migration` | `aster_forge_mail`（L2） |
 | `aster_forge_audit_logs` | `aster_forge_audit`（#202 已完成） | `aster_forge_audit`（L2） |
 | 验证 token、冷却、MFA | 尚未合并（auth 重做） | `aster_forge_auth`（P4、P6、P7） |
@@ -273,7 +274,7 @@ let mail = MailOutboxStore::connect(&ready)?;
    - **其他 TLS 后端（2026-12-03，#166）**：同一套原则扩展到 Redis、出站 HTTP 和 SMTP。
      - **默认一律 rustls**：任何 crate 的默认 feature 要么选 rustls，要么不选 TLS，不能有任何路径默认走到 native-tls；native-tls 只能由产品显式选择。守卫检查每个 crate 的默认 feature 解析后不含 native-tls。
      - **Redis 由 `aster_forge_redis` 唯一负责**，和数据库由 `aster_forge_db` 负责一样。`cache`、`events`、`config` 依赖它时一律 `default-features = false`。原因：Cargo 会把各 crate 的 feature 合并到同一个 `redis` crate 上，每个 crate 只检查自己的 feature，拦不住跨 crate 的混用。
-     - **同时编译两种后端时**：底层库在一个进程里只能用一种的（sqlx、redis），`aster_forge_db`、`aster_forge_redis` 直接编译失败；底层库能按 client 选择的（reqwest、lettre），`aster_forge_http`、`aster_forge_mail` 允许同时编译，但构造 client 或 transport 时必须显式选择，不选就返回带类型的错误。实测两种都开时这些库会各自悄悄选不同的后端：sqlx 选 native-tls，redis 选 rustls，reqwest 默认 native-tls。
+     - **同时编译两种后端时**：底层库在一个进程里只能用一种的（sqlx、redis），`aster_forge_db`、`aster_forge_redis` 直接编译失败；底层库能按 client 选择的（reqwest、lettre），`aster_forge_http`、`aster_forge_mail` 允许同时编译，但构造 client 或 transport 时必须显式选择，不选就返回带类型的错误。（已被 RFC 0003 取代：包括 http、mail 在内，每个驱动 crate 都在编译期只选一个后端，rustls 的 provider 全产品唯一。）实测两种都开时这些库会各自悄悄选不同的后端：sqlx 选 native-tls，redis 选 rustls，reqwest 默认 native-tls。
      - **一种都不选**：允许。配置要求 TLS（`sslmode=require`、`rediss://`、STARTTLS）时在构造时报错，并写明要开启哪个 feature。
 2. ~~**auth 相关表归属哪个 crate**~~ **已解决（2026-12-03）**：分给两个现有的 L2 crate。`aster_forge_auth` 拥有验证 token、冷却和 MFA，并提供 `AccountId` 和按类型强制加锁顺序的 `AuthTxn<Stage>`（账号 → 流程 → MFA → 冷却 → token → 身份）；`aster_forge_external_auth` 拥有外部身份和流程，新增同层依赖 `external_auth → auth`。不建拥有表的 L3 crate，因为 L3 只做组合。决定和理由见 #150、#148、#142。
 3. ~~**`metrics` 实现 `db` 的指标 trait**，还是由产品接入~~ **已解决（#187）**：`metrics` 在 `db` feature 下提供 `DbClientMetrics::new(&provider)`，实现 db 的 `DbMetricsRecorder`；产品也可以自己实现这个 trait。`MetricsRecorder` 不再要求实现数据库 trait。

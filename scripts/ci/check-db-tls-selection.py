@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Only the owner crates select the database and Redis TLS backends.
+"""Only the owner crates select the database, Redis and HTTP TLS backends and the rustls provider.
+
+RFC 0003: driver crates (http, mail, db, redis) choose their backend at compile time; intermediate
+crates never do, and depend on driver crates with `default-features = false` (a driver crate's
+default selects `rustls-aws-lc-rs`). The rustls crypto provider (`aster_forge_tls/aws-lc-rs` or
+`/ring`, or `rustls/aws_lc_rs` or `/ring`) is selected only by driver crates and aster_forge_tls.
+
 
 RFC 0001 (open question 1, extended by #166): a product picks each TLS backend once, on its owner
 crate, and Cargo's feature unification carries the choice to the driver:
@@ -20,8 +26,12 @@ This guard reads `cargo metadata` and fails on:
   features.
 
 An owner may select only its own family. Dev-dependencies are exempt (tests pick a backend as a
-product would), and so is test support (`layer = "test"`). It compares metadata only and parses
-no source.
+product would), and so is test support (`layer = "test"`). The selection check compares metadata
+only and parses no source.
+
+It also lists every `FIXME(TLS)` comment in the tracked `.rs` and `.toml` files (informational,
+so workarounds for upstream TLS gaps stay visible) and fails one without a "remove when" clause:
+`FIXME(TLS): <what we bypass and why>; remove when <upstream condition> (<link or issue>)`.
 
     check-db-tls-selection.py [--manifest-path Cargo.toml]
 """
@@ -30,27 +40,48 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 import subprocess
 import sys
 from typing import NamedTuple
 
 
 class Family(NamedTuple):
-    """One TLS backend choice: the crates that own it and the drivers whose features select it."""
+    """One TLS choice: the crates allowed to make it (owners), the owners' features that make it,
+    and the drivers whose features make it."""
 
     name: str
     owners: frozenset[str]
     drivers: frozenset[str]
     driver_runtime_prefix: str | None
+    owner_features: frozenset[str] = frozenset({"rustls", "native-tls", "default"})
+    driver_features: frozenset[str] | None = None
+    # Whether an owner's default features make the choice (a driver crate's default is a backend).
+    default_selects: bool = True
+    # Drivers whose own default features make the choice (reqwest's `default-tls`, rustls's
+    # `aws_lc_rs`), so depending on them with defaults, or forwarding `<driver>/default`, selects.
+    driver_defaults: frozenset[str] = frozenset()
 
     def selects(self, dependency: str, feature: str) -> bool:
-        if dependency in self.owners:
-            # `default` turns on `rustls`.
-            return feature in {"rustls", "native-tls", "default"}
+        # A driver first: aster_forge_tls both selects the provider (an owner) and is selected.
         if dependency in self.drivers:
+            if feature == "default" and dependency in self.driver_defaults:
+                return True
+            if self.driver_features is not None:
+                return feature in self.driver_features
             prefix = self.driver_runtime_prefix
             return "tls" in feature or (prefix is not None and feature.startswith(prefix))
+        if dependency in self.owners:
+            return feature in self.owner_features
         return False
+
+
+# RFC 0003: a driver crate's backend features (its default selects `rustls-aws-lc-rs`).
+DRIVER_TLS_FEATURES = frozenset(
+    {"rustls-aws-lc-rs", "rustls-ring", "native-tls", "native-tls-vendored", "default"}
+)
+# The crates that choose a TLS backend (RFC 0003): only they may select the rustls provider.
+DRIVER_CRATES = frozenset({"aster_forge_http", "aster_forge_mail", "aster_forge_db", "aster_forge_redis"})
 
 
 FAMILIES = (
@@ -61,15 +92,33 @@ FAMILIES = (
         "runtime-",
     ),
     Family("Redis", frozenset({"aster_forge_redis"}), frozenset({"redis"}), None),
+    Family(
+        "HTTP",
+        frozenset({"aster_forge_http"}),
+        frozenset({"reqwest"}),
+        None,
+        owner_features=DRIVER_TLS_FEATURES,
+        driver_defaults=frozenset({"reqwest"}),
+    ),
+    # The product-wide rustls crypto provider: driver crates select it through aster_forge_tls,
+    # which alone puts it into rustls.
+    Family(
+        "rustls provider",
+        DRIVER_CRATES | {"aster_forge_tls"},
+        frozenset({"aster_forge_tls", "rustls"}),
+        None,
+        owner_features=frozenset(),
+        driver_features=frozenset({"aws-lc-rs", "aws_lc_rs", "ring"}),
+        default_selects=False,
+        driver_defaults=frozenset({"rustls"}),
+    ),
 )
 # Kept for callers that name the database owners.
 OWNERS = FAMILIES[0].owners
 # Current violations that a tracked change removes. Each must still match a violation: a stale
 # entry fails the check, so this list only shrinks.
 # Keyed by crate and family: an exception excuses only that family's selections.
-EXCEPTIONS = {
-    ("aster_forge_config", "database"): "TODO(RFC-0001 phase 3, #172 D7): the config move drops the sea-orm features",
-}
+EXCEPTIONS: dict = {}
 
 
 def family_of(dependency: str, feature: str) -> Family | None:
@@ -128,8 +177,11 @@ def dependency_violations(package: dict) -> list[tuple[Family, str]]:
             tls = sorted(feature for feature in dependency.get("features", []) if family.selects(name, feature))
             if tls:
                 found.append((family, f"dependency `{name}` is declared with {tls}"))
-            elif name in family.owners and dependency.get("uses_default_features"):
-                found.append((family, f"dependency `{name}` uses its default features (which select `rustls`)"))
+            elif dependency.get("uses_default_features") and (
+                (family.default_selects and name in family.owners and name not in family.drivers)
+                or name in family.driver_defaults
+            ):
+                found.append((family, f"dependency `{name}` uses its default features (which select a TLS backend)"))
     return found
 
 
@@ -170,6 +222,88 @@ def tls_errors(packages: list[dict], exceptions: dict = EXCEPTIONS) -> list[str]
     return errors
 
 
+FIXME_TAG = "FIXME(TLS)"
+FIXME_SUFFIXES = (".rs", ".toml")
+
+
+class Fixme(NamedTuple):
+    """A `FIXME(TLS)` comment: where it is and its text, continuation lines joined."""
+
+    path: str
+    line: int
+    text: str
+
+
+def comment_text(line: str, markers: tuple[str, ...]) -> str | None:
+    """The text of a comment line opened by one of `markers`, or None for any other line."""
+    stripped = line.strip()
+    for marker in markers:
+        if stripped.startswith(marker):
+            return stripped[len(marker):].strip()
+    return None
+
+
+def fixmes_in(path: str, source: str) -> list[Fixme]:
+    """Every `FIXME(TLS)` comment in `source`, with the comment lines that continue it."""
+    # Rust comments, or TOML's `#` (in Rust, `#` opens an attribute).
+    markers = ("#",) if path.endswith(".toml") else ("//!", "///", "//")
+    lines = source.splitlines()
+    found = []
+    for index, line in enumerate(lines):
+        start = line.find(FIXME_TAG)
+        if start < 0:
+            continue
+        first = line[start:].strip()
+        if "/*" in line[:start] and not path.endswith(".toml"):
+            # A Rust block comment: it continues, with optional leading `*`, up to `*/`.
+            parts = [first.split("*/")[0].strip()]
+            if "*/" not in first:
+                for following in lines[index + 1:]:
+                    text = following.strip()
+                    closed = "*/" in text
+                    text = text.split("*/")[0].strip().removeprefix("*").strip()
+                    if FIXME_TAG in text:
+                        break
+                    if text:
+                        parts.append(text)
+                    if closed:
+                        break
+        else:
+            parts = [first]
+            for following in lines[index + 1:]:
+                text = comment_text(following, markers)
+                if not text or FIXME_TAG in text:
+                    break
+                parts.append(text)
+        found.append(Fixme(path, index + 1, " ".join(parts)))
+    return found
+
+
+def fixme_errors(fixmes: list[Fixme]) -> list[str]:
+    """Each `FIXME(TLS)` must say when it goes: `<what we bypass and why>; remove when <condition>
+    (<upstream link or tracking issue>)`."""
+    return [
+        f"{fixme.path}:{fixme.line}: {FIXME_TAG} without a \"remove when\" clause; write "
+        f"`{FIXME_TAG}: <what we bypass and why>; remove when <upstream condition> (<link or issue>)`"
+        for fixme in fixmes
+        if "remove when" not in fixme.text
+    ]
+
+
+def tracked_fixmes(root: Path) -> list[Fixme]:
+    """`FIXME(TLS)` comments in the repository's tracked Rust sources and manifests."""
+    files = subprocess.run(
+        ["git", "ls-files", "-z", *(f"*{suffix}" for suffix in FIXME_SUFFIXES)],
+        cwd=root, check=True, capture_output=True, text=True,
+    ).stdout.split("\0")
+    found: list[Fixme] = []
+    for name in sorted(filter(None, files)):
+        text = (root / name).read_text(encoding="utf-8", errors="replace")
+        if FIXME_TAG in text:
+            found += fixmes_in(name, text)
+    return found
+
+
 def workspace_packages(manifest_path: str | None) -> list[dict]:
     command = ["cargo", "metadata", "--format-version", "1", "--no-deps"]
     if manifest_path:
@@ -185,14 +319,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     packages = workspace_packages(args.manifest_path)
     errors = tls_errors(packages)
+    # Workarounds for upstream TLS gaps stay visible in every run (informational), and each one
+    # must say when it goes.
+    root = Path(args.manifest_path).resolve().parent if args.manifest_path else Path.cwd()
+    fixmes = tracked_fixmes(root)
+    for fixme in fixmes:
+        print(f"{FIXME_TAG} {fixme.path}:{fixme.line}: {fixme.text.removeprefix(FIXME_TAG).lstrip(': ')}")
+    errors += fixme_errors(fixmes)
     for error in errors:
         print(f"error: {error}", file=sys.stderr)
     if errors:
-        print(f"{len(errors)} TLS selection(s) outside aster_forge_db / aster_forge_redis", file=sys.stderr)
+        print(f"{len(errors)} TLS selection or {FIXME_TAG} problem(s)", file=sys.stderr)
         return 1
     print(
-        f"database and Redis TLS: {len(packages)} crates leave the choice to aster_forge_db and "
-        f"aster_forge_redis ({len(EXCEPTIONS)} TODO exceptions left)"
+        f"TLS selection: {len(packages)} crates leave the database, Redis and HTTP backends to their "
+        f"driver crates and the rustls provider to driver crates ({len(EXCEPTIONS)} TODO exceptions "
+        "left)"
     )
     return 0
 

@@ -1,0 +1,56 @@
+[package]
+name = "aster_forge_tls"
+version = "0.1.0-alpha.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "The rustls crypto provider choice and the shared TLS errors of Aster services"
+readme = "README.md"
+keywords = ["tls", "rustls", "crypto-provider"]
+categories = ["network-programming"]
+publish = true
+
+[package.metadata.aster-forge]
+layer = "L0"
+same-layer-deps = []
+# One rustls crypto provider per product (#166): both together are a compile error.
+exclusive-features = [["aws-lc-rs", "ring"]]
+
+# CI test sets (RFC 0002): each provider alone and none build and pass; both fail to compile.
+[[package.metadata.aster-forge.test]]
+name = "provider-aws-lc-rs"
+features = ["aws-lc-rs"]
+checks = ["test", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "provider-ring"
+features = ["ring"]
+checks = ["test", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "providers-both-rejected"
+features = ["aws-lc-rs", "ring"]
+expect = "compile-error"
+
+[package.metadata.docs.rs]
+features = ["aws-lc-rs"]
+
+[features]
+# No provider by default: only a crate's `rustls-<provider>` feature, chosen by the product,
+# enables one.
+default = []
+# rustls with the aws-lc-rs crypto provider.
+aws-lc-rs = ["dep:rustls", "rustls/aws_lc_rs"]
+# rustls with the ring crypto provider.
+ring = ["dep:rustls", "rustls/ring"]
+
+[dependencies]
+# To put the chosen provider into rustls itself, so rustls derives its process default from it.
+# Without default features (the workspace declaration), so this crate adds no provider of its own.
+rustls = { workspace = true, optional = true }
+thiserror.workspace = true
+
+[lints]
+workspace = true
