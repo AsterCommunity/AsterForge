@@ -8,4 +8,4 @@ mod loader;
 mod schema;
 
 pub use loader::{CONFIG_ENV_VAR, DEFAULT_CONFIG_PATH, load};
-pub use schema::{AppConfig, DatabaseConfig};
+pub use schema::{AppConfig, DEFAULT_DATABASE_URL};

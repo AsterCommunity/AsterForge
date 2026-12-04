@@ -707,16 +707,21 @@ dependencies = [
 name = "aster_forge_config"
 version = "0.1.0-alpha.5"
 dependencies = [
+ "aster_forge_api",
  "aster_forge_config_macros",
+ "aster_forge_db",
+ "aster_forge_db_migration",
  "aster_forge_events",
  "aster_forge_redis",
  "aster_forge_test",
  "aster_forge_utils",
  "async-trait",
+ "chrono",
  "futures",
  "redis",
  "rustix",
  "sea-orm",
+ "sea-orm-migration",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -759,7 +764,6 @@ name = "aster_forge_db"
 version = "0.1.0-alpha.7"
 dependencies = [
  "aster_forge_api",
- "aster_forge_config",
  "aster_forge_test",
  "aster_forge_utils",
  "async-trait",
@@ -780,7 +784,6 @@ dependencies = [
 name = "aster_forge_db_migration"
 version = "0.1.0-alpha.4"
 dependencies = [
- "aster_forge_config",
  "aster_forge_db",
  "aster_forge_runtime",
  "aster_forge_test",

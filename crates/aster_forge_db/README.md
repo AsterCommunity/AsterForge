@@ -21,9 +21,9 @@ aster_forge_db = "=0.1.0-alpha.7"
 
 ## Features
 
-Default features: none.
+Default features: `rustls` (the database TLS backend). `rustls` and `native-tls` exclude each other: to select `native-tls`, or no TLS backend, set `default-features = false`.
 
-Available features: `database-container-tests`, `system-config`, `test-support`. Select features according to the integration documentation.
+Available features: `database-container-tests`, `native-tls`, `rustls`, `test-support`. Select features according to the integration documentation.
 
 ## Race tests with pause points
 
