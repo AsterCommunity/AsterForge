@@ -19,7 +19,7 @@ same-layer-deps = ["aster_forge_db"]
 exclusive-features = [["rustls-aws-lc-rs", "rustls-ring", "native-tls"]]
 
 # CI test sets (RFC 0002). Every test that starts PostgreSQL or MySQL sits behind the test-only
-# `database-container-tests`: the Forge entries and history, the adoption imports, the
+# `database-container-tests`: the Forge entries and history, the import's derived columns, the
 # schema-equals-entity check, migration-lock coordination and `test_support`'s own container
 # cases. The default-feature run keeps the SQLite-only lib and legacy tests.
 # The schema check's own suite on SQLite (no services): test_support's unit tests and the
@@ -42,7 +42,14 @@ checks = ["test", "doctest"]
 name = "containers"
 features = ["database-container-tests"]
 services = ["postgres", "mysql"]
-tests = ["lib", "forge_migrations", "coordination_containers", "schema_cases", "add_columns"]
+tests = [
+    "lib",
+    "forge_migrations",
+    "coordination_containers",
+    "schema_cases",
+    "add_columns",
+    "legacy_derived_columns",
+]
 checks = ["test"]
 
 # The native-tls forward builds (#166).
@@ -108,6 +115,11 @@ required-features = ["database-container-tests"]
 [[test]]
 name = "coordination_containers"
 path = "tests/coordination_containers.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "legacy_derived_columns"
+path = "tests/legacy_derived_columns.rs"
 required-features = ["database-container-tests"]
 
 [lints]
