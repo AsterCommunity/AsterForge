@@ -10,9 +10,17 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aster_forge_tls::TlsNotCompiled;
 use async_trait::async_trait;
 use lettre::message::{Mailbox, MultiPart, SinglePart, header::ContentType};
+use lettre::transport::smtp::AsyncSmtpTransportBuilder;
 use lettre::transport::smtp::authentication::Credentials;
+#[cfg(any(
+    feature = "rustls-aws-lc-rs",
+    feature = "rustls-ring",
+    feature = "native-tls"
+))]
+use lettre::transport::smtp::client::{Tls, TlsParameters, TlsParametersBuilder};
 use lettre::{Address, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use tokio::time::timeout;
 
@@ -34,6 +42,9 @@ pub enum MailDeliveryError {
     Delivery(String),
     /// Local sender state failed.
     Internal(String),
+    /// The settings require TLS (`encryption_enabled`), but this crate was built without an SMTP
+    /// TLS backend; the source names the feature to enable. Nothing was sent.
+    Tls(TlsNotCompiled),
 }
 
 impl fmt::Display for MailDeliveryError {
@@ -44,11 +55,21 @@ impl fmt::Display for MailDeliveryError {
             | Self::Config(message)
             | Self::Delivery(message)
             | Self::Internal(message) => formatter.write_str(message),
+            Self::Tls(_) => {
+                formatter.write_str("the SMTP settings require TLS, which this build lacks")
+            }
         }
     }
 }
 
-impl Error for MailDeliveryError {}
+impl Error for MailDeliveryError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Tls(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 /// Result type returned by shared mail senders.
 pub type MailSendResult<T> = std::result::Result<T, MailDeliveryError>;
@@ -296,20 +317,14 @@ fn build_transport(
         auth_enabled = smtp_auth_enabled(settings),
         "mail: building SMTP transport"
     );
-    let mut transport = if settings.encryption_enabled {
-        if settings.smtp_port == 465 {
-            AsyncSmtpTransport::<Tokio1Executor>::relay(&settings.smtp_host)
-                .map_err(|error| MailDeliveryError::Config(error.to_string()))?
-                .port(settings.smtp_port)
-        } else {
-            AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&settings.smtp_host)
-                .map_err(|error| MailDeliveryError::Config(error.to_string()))?
-                .port(settings.smtp_port)
-        }
-    } else {
+    // Never lettre's `relay` / `starttls_relay`: they let lettre pick among the backends it was
+    // built with. The crate's one backend builds the TLS parameters explicitly.
+    let mut transport =
         AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&settings.smtp_host)
-            .port(settings.smtp_port)
-    };
+            .port(settings.smtp_port);
+    if settings.encryption_enabled {
+        transport = with_tls(transport, settings)?;
+    }
 
     if smtp_auth_enabled(settings) {
         transport = transport.credentials(Credentials::new(
@@ -319,6 +334,71 @@ fn build_transport(
     }
 
     Ok(transport.build())
+}
+
+/// Implicit TLS on port 465, STARTTLS (required, never optional) on any other port.
+#[cfg(any(
+    feature = "rustls-aws-lc-rs",
+    feature = "rustls-ring",
+    feature = "native-tls"
+))]
+fn with_tls(
+    transport: AsyncSmtpTransportBuilder,
+    settings: &MailRuntimeSettings,
+) -> MailSendResult<AsyncSmtpTransportBuilder> {
+    let parameters = tls_parameters(&settings.smtp_host)
+        .map_err(|error| MailDeliveryError::Config(error.to_string()))?;
+    Ok(transport.tls(if settings.smtp_port == 465 {
+        Tls::Wrapper(parameters)
+    } else {
+        Tls::Required(parameters)
+    }))
+}
+
+/// Settings that require TLS in a build without a backend fail before any connection.
+#[cfg(not(any(
+    feature = "rustls-aws-lc-rs",
+    feature = "rustls-ring",
+    feature = "native-tls"
+)))]
+fn with_tls(
+    _transport: AsyncSmtpTransportBuilder,
+    _settings: &MailRuntimeSettings,
+) -> MailSendResult<AsyncSmtpTransportBuilder> {
+    Err(MailDeliveryError::Tls(TlsNotCompiled {
+        krate: "aster_forge_mail",
+        what: "SMTP encryption (`encryption_enabled`)",
+    }))
+}
+
+/// The TLS parameters of every encrypted connection, before they are built: certificate and
+/// hostname verification on, and under rustls the webpki root store by name, the store lettre's
+/// `rustls-tls` used before (#166). Naming it needs lettre's `webpki-roots`, and another crate's
+/// lettre root feature (`rustls-native-certs`) can't switch it.
+#[cfg(any(
+    feature = "rustls-aws-lc-rs",
+    feature = "rustls-ring",
+    feature = "native-tls"
+))]
+fn tls_parameters_builder(host: &str) -> TlsParametersBuilder {
+    let builder = TlsParameters::builder(host.to_owned());
+    #[cfg(any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"))]
+    let builder =
+        builder.certificate_store(lettre::transport::smtp::client::CertificateStore::WebpkiRoots);
+    builder
+}
+
+/// The crate's one compiled backend, named explicitly. lettre's rustls uses the provider its
+/// feature selected (`aws-lc-rs` or `ring`), or an application-installed default; Forge
+/// installs none.
+#[cfg(any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"))]
+fn tls_parameters(host: &str) -> Result<TlsParameters, lettre::transport::smtp::Error> {
+    tls_parameters_builder(host).build_rustls()
+}
+
+#[cfg(feature = "native-tls")]
+fn tls_parameters(host: &str) -> Result<TlsParameters, lettre::transport::smtp::Error> {
+    tls_parameters_builder(host).build_native()
 }
 
 fn build_lettre_message(message: MailMessage) -> MailSendResult<Message> {
@@ -352,6 +432,14 @@ fn mailbox(recipient: MailRecipient) -> MailSendResult<Mailbox> {
 #[cfg(test)]
 mod tests {
     mod security_regressions;
+    #[cfg(any(
+        feature = "rustls-aws-lc-rs",
+        feature = "rustls-ring",
+        feature = "native-tls"
+    ))]
+    mod starttls_injection;
+    #[cfg(any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"))]
+    mod tls_handshake;
     use super::{MailDeliveryError, MemoryMailSender, SmtpMailSender, send_rendered_with};
     use crate::{
         DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailMessage, MailRecipient,

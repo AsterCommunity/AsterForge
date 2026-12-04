@@ -80,7 +80,7 @@ Cargo 的 feature 合并会把这些测试钩子带进发布产物，所以 `ast
 核心类型：
 
 - `Database`（入口）和它返回的 builder `DatabaseOpen`
-- `DatabaseConfig`、`DatabaseUrl`
+- `DatabaseConfig`、`DatabaseConfigInput`、`DatabaseUrl`
 - `DbHandles`
 - `DbMetricsRecorder`、`SharedDbMetricsRecorder`
 - `DbQueryMetric`（`DbMetricBackend`、`DbQueryKind`）和 `DbPoolMetric`
@@ -133,6 +133,26 @@ let config = aster_forge_db::DatabaseConfig::with_credentials(
     Some(raw_password),
 );
 ```
+
+### 作为产品配置段
+
+产品静态配置的 `[database]` 段直接用 Forge 的 `DatabaseConfigInput`（`serde`），产品不再复制一份 `DatabaseConfig` 再写转换函数（#197）：
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `url` | `None` | `Option<DatabaseUrl>`；默认值属于产品（各自的 SQLite 路径） |
+| `pool_size` | `DEFAULT_POOL_SIZE`（10） | 非 SQLite 连接池和 SQLite reader 池的上限 |
+| `retry_count` | `DEFAULT_RETRY_COUNT`（3） | 启动时连接的重试次数 |
+
+整个段或其中任意字段都可以省略。`input.resolve(PRODUCT_DEFAULT_DATABASE_URL)?` 用段里的 URL，没有时用产品默认值，校验后返回连接用的 `DatabaseConfig`；`DatabaseConfig::url` 始终是 `DatabaseUrl`，不是 `Option`，所以 `Database::connect` 和其余消费方不处理“没有 URL”。`DatabaseConfig::new`、`with_credentials` 和输入的默认值共用同一组默认（`pool_size` 10，`retry_count` 3）。
+
+```rust
+// config.database: aster_forge_db::DatabaseConfigInput, validated by load_config
+let database = config.database.clone().resolve(PRODUCT_DEFAULT_DATABASE_URL)?;
+let mut db = aster_forge_db::Database::connect(&database).open().await?;
+```
+
+`aster_forge_config` 的 `db` feature 给 `DatabaseConfigInput` 实现 `ValidatableConfig`（调用 `DatabaseConfigInput::validate()`）：段里写了的东西在加载时就校验（给出的 URL 不能为空、凭据要能与 base URL 合并、`pool_size` 至少为 1），坏配置在任何连接之前失败。没写 URL 在这一步合法，`resolve` 补上默认值后再整体校验。默认 SQLite 路径如果要相对配置文件目录解析，产品在 loader 里先把默认值填进 `url` 再解析路径，`resolve` 就用这个值。
 
 `DatabaseUrl::Url` 与 `DatabaseUrl::Credentials` 是互斥模式；完整 URL 不会再次编码。
 `DatabaseUrl` 支持 untagged serde，因此产品配置可以继续使用字符串 URL，或使用包含

@@ -13,9 +13,10 @@
 //! or `rust-crypto`; each backend enables `jwt`. A consumer that needs only `password`,
 //! `login-backoff` or `credentials` disables default features and compiles no JWT code and no
 //! `jsonwebtoken`.
-//! The product entrypoint must call `initialize_jwt_crypto_provider` before any JWT use,
-//! including direct `jsonwebtoken` calls. This installs a process-wide provider, not an
-//! instance-specific backend. Signing algorithms remain a runtime `JwtPolicy` choice.
+//! Nothing is installed at startup: jsonwebtoken picks its process-wide crypto provider from the
+//! one backend compiled in. A second jsonwebtoken backend enabled anywhere in the dependency graph
+//! fails the build (find it with `cargo tree -e features -i jsonwebtoken`). Signing algorithms
+//! remain a runtime `JwtPolicy` choice.
 //!
 //! ```
 //! # #[cfg(feature = "jwt")]
@@ -23,7 +24,6 @@
 //! use aster_forge_auth::{AuthTokenType, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
 //!     AccountPublicId, Restriction, SessionId, SessionVersion};
 //!
-//! aster_forge_auth::initialize_jwt_crypto_provider()?;
 //! let key = JwtKey::hmac([42; 32])?; // Product loads a dedicated random signing key.
 //! let policy = JwtPolicy::new("product", "local-web", 900, 604_800)?;
 //! let signer = JwtSigner::with_system_clock(key.clone(), policy.clone());
@@ -92,8 +92,6 @@ pub use jwt::{
     AuthTokenPair, AuthTokenType, JwtAlgorithm, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
     Restriction, SessionVersion, TokenClaims, VerifiedToken,
 };
-#[cfg(feature = "jwt")]
-pub use provider::initialize_jwt_crypto_provider;
 #[cfg(feature = "jwt")]
 pub use refresh::{
     ClientContext, RefreshDecision, RefreshError, RefreshOutcome, RefreshPolicy, RefreshRejection,
