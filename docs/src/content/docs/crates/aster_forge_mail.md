@@ -4,7 +4,7 @@ title: "aster_forge_mail"
 
 > API 参考：[docs.rs/aster_forge_mail](https://docs.rs/aster_forge_mail)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-SMTP 默认使用 rustls。产品可在关闭默认 features 后选择 `native-tls`；两条路径都由 lettre 显式启用，Forge 不在运行时切换 TLS。
+SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/)，#166、#163），见下文 Cargo 一节。
 
 `aster_forge_mail` 提供产品无关的邮件基础机械层。它拥有 Aster 产品共享的邮件状态、模板 code 的格式规则和投递控制流，但不拥有具体有哪些模板 code、SMTP 配置 key、产品模板 payload、用户上下文、审计记录或数据库实体。
 
@@ -104,6 +104,20 @@ aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
 默认 feature 提供 sender、template、config normalizer 和产品无关 outbox dispatch 控制流。
+
+**SMTP TLS 后端在编译期选定**，最多开一个，开两个是这个 crate 的 `compile_error!`：
+
+| feature | 含义 |
+| --- | --- |
+| `rustls-aws-lc-rs`（默认） | lettre 的 `tokio1-rustls` + `aws-lc-rs`，webpki 根证书；同时选定 `aster_forge_tls/aws-lc-rs` |
+| `rustls-ring` | 同上，provider 用 ring，为兼容保留；同时选定 `aster_forge_tls/ring` |
+| `native-tls` | 平台 native TLS（lettre 的 `tokio1-native-tls`），系统根证书 |
+
+- 不用 lettre 的 `tokio1-rustls-tls`：它总会带上 ring。rustls 下的根证书固定为 webpki 根（`CertificateStore::WebpkiRoots`，和以前 `rustls-tls` 带的一样），别的 crate 打开 lettre 的 `rustls-native-certs` 也不会改变它。
+- 不开任何 TLS feature 也能编译（#163），只能明文投递。`encryption_enabled` 的设置在连接之前就失败，错误是 `MailDeliveryError::Tls`（显示文本固定，`source()` 是写明应开哪个 feature 的 `aster_forge_tls::TlsNotCompiled`）。
+- 端口 465 用隐式 TLS，其他端口用必需的 STARTTLS（从不退回明文）。TLS 参数由编译进来的那个后端显式构造，不经过 lettre 的 `relay` / `starttls_relay`。
+- Forge 和产品都不安装 rustls provider：lettre 直接用它的 feature 选定的那个。
+- 不同驱动 crate 可以选不同后端（例如 http 用 rustls、mail 用 native-tls）；rustls provider 是全产品唯一的，http 用 ring、mail 用 aws-lc-rs 会在 `aster_forge_tls` 编译失败。
 
 共享的 `aster_forge_mail_outbox` 表属于这个 crate（RFC 0001），两个 feature：
 
@@ -236,6 +250,8 @@ fn map_mail_delivery_error(error: aster_forge_mail::MailDeliveryError) -> AsterE
             AsterError::mail_delivery_failed(message)
         }
         aster_forge_mail::MailDeliveryError::Internal(message) => AsterError::internal_error(message),
+        // A build without an SMTP TLS backend, with encryption enabled in the settings.
+        error @ aster_forge_mail::MailDeliveryError::Tls(_) => AsterError::config_error(error.to_string()),
     }
 }
 ```
@@ -602,6 +618,8 @@ Forge 测试覆盖：
 - 产品自己的 code（不在原来 8 个之内、恰好 64 字节）在 SQLite、PostgreSQL 和 MySQL 上经过入队、claim、投递原样读回，导入的旧行按原字符串读回，表外写入的非法 code 让列出以 `Database` 错误失败；
 - `create_in` 的返回值和 `deliver` 拿到的 claim 后的行都等于重新读取的行（SQLite、PostgreSQL、MySQL，含 1970、2000 年前和 `datetime(6)` 范围两端的亚微秒时间）；请求里落在闰秒内的时间（闰秒的第一和最后一纳秒）以 `LeapSecond` 拒绝且不写入，闰秒前一纳秒正常存为 `23:59:59.999999`，闰秒内的时钟读数停在 `23:59:59.999999`，claim 后的行等于重新读取的行，下一秒到期的行不会被提前 claim；insert 之后的失败不会让 `create_in` 报错（暂停在 `mail_outbox_create.after_insert`，在同一事务里删掉刚写入的行，回读就会失败），返回值等于 insert 写入的行；
 - 幂等入队（#232，三个后端）：同一请求两次是一行（发送并清空 payload 之后仍是 `AlreadyPresent`），用其他 `next_attempt_at`/`now`（早或晚 1 微秒、几分钟）重建的请求是 `AlreadyPresent`，保留第一次的调度时间；同键不同内容逐字段是 `IdempotencyConflict`，行不变；`Key`/`key`/`KEY` 是三行；暂停在 insert 之后取消 `create_in`、产品事务照常提交（响应丢失）再重试得到 `AlreadyPresent`，恰好一行；8 个连接各在自己的事务里并发提交同一请求恰好一个 `Created`（SQLite 上它们在 `BEGIN IMMEDIATE` 处排队）；`with_transaction` 里直接传事务和经 `TransactionRef` 借出各写一行，回滚没有行、提交两行、再次提交都是 `AlreadyPresent`；导入的旧行键为 `legacy:<id>`、摘要与同内容请求一致，产品已占用的 `legacy:<id>` 让导入在任何写入之前以 `Conflicts` 拒绝，旧表不加列；摘要编码由独立计算的值钉住；
+- SMTP TLS（`tests/smtp_tls.rs` 和 `sender::tests::tls_handshake`，在 `rustls-aws-lc-rs`、`rustls-ring`、`native-tls` 和不开后端四种构建下各跑一遍）：明文设置在每种构建下都能投递；不开后端时，要求 TLS 的设置（STARTTLS 和 465）在连接之前以 `Tls(TlsNotCompiled)` 失败；有后端时 STARTTLS 设置从不退回明文，服务器不提供 STARTTLS 就不发信；rustls 下不受信任的证书让握手失败，用 crate 自己的 TLS 参数加上测试根证书能完成握手并投递，全程没有人安装 provider；
+- `scripts/test-http-crypto-features.py aster_forge_mail`：每个后端单独、以及不开后端都能编译，各自只带自己的 TLS 栈（rustls 下 lettre 带 `webpki-roots`、不带 `rustls-tls`），混用后端（http rustls + mail native-tls）能编译，混用 provider 编译失败，默认构建没有 ring；
 - 模板 registry 的变量组生成；
 - placeholder 渲染、HTML escape 和 text fallback。
 
