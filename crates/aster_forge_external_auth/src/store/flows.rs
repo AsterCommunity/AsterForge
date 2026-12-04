@@ -455,7 +455,10 @@ impl ExternalAuthFlowStore {
     /// batches of at most 256 rows each committed on its own, and returns how many it deleted.
     /// Maintenance, outside any auth transaction (as `VerificationTokenStore::delete_expired`):
     /// each batch locks only rows no live step can take (already expired), and only of the flow
-    /// stage, so it cannot invert the lock order.
+    /// stage, so it cannot invert the lock order. The plain `expires_at <= now` re-check needs no
+    /// fence: rows are insert-once under a fresh 256-bit key (a taken key fails, never upserts)
+    /// and later writes only set `consumed_at` or the offer columns, never `expires_at`, so a row
+    /// selected as expired cannot be live again by the delete.
     /// Run it periodically: the tables are bounded only by the sign-ins started within the
     /// lifetimes plus what this has not removed yet.
     ///
