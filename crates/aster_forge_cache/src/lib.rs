@@ -37,9 +37,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 pub use gcra::{
-    DEFAULT_GCRA_BUCKET_CAPACITY, GcraClock, GcraDecision, GcraError, GcraFallback, GcraLimit,
-    GcraLimitError, GcraOutcome, GcraRefusal, GcraSource, MAX_GCRA_KEY_BYTES, MAX_GCRA_SPAN,
-    SystemGcraClock,
+    DEFAULT_GCRA_BUCKET_CAPACITY, GcraDecision, GcraError, GcraFallback, GcraLimit, GcraLimitError,
+    GcraOutcome, GcraRefusal, GcraSource, MAX_GCRA_KEY_BYTES, MAX_GCRA_SPAN,
 };
 #[cfg(feature = "runtime-component")]
 pub use health::{
@@ -388,7 +387,9 @@ pub trait CacheBackend: Send + Sync {
     /// - **Time.** Redis decides with the Redis server's clock (`TIME`, read inside the script),
     ///   so every instance shares one clock; a step of that clock refills early by at most the
     ///   step, or limits more. The memory backend and the Redis fallback read `clock` after
-    ///   taking their lock, so a time is never stale.
+    ///   taking their lock, so a time is never stale; the read happens under that lock, so the
+    ///   clock must not call into, or wait on, a GCRA acquisition of the same cache. A backward
+    ///   step limits more, and [`GcraDecision::Limited`]'s `retry_after` stays at most one period.
     /// - **Bounded state.** A bucket is dropped once the bucket would be full again. The memory
     ///   backend keeps at most its capacity of live buckets (default
     ///   [`DEFAULT_GCRA_BUCKET_CAPACITY`]) and never evicts a live one (that would hand out a
@@ -415,7 +416,7 @@ pub trait CacheBackend: Send + Sync {
         ready: &GcraReady,
         key: &str,
         limit: GcraLimit,
-        clock: &dyn GcraClock,
+        clock: &dyn aster_forge_utils::time::Clock,
         fallback: GcraFallback,
     ) -> std::result::Result<GcraOutcome, GcraError>;
     /// Removes a key from the cache.

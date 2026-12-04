@@ -2,8 +2,9 @@
 //!
 //! This crate holds small, dependency-light helpers that do not belong to a single domain module:
 //! boolean-like string parsing, HTTP range/validator handling, checked numeric conversions, path
-//! rendering helpers, loopback host detection, UUID/token helpers, and RAII cleanup guards. The
-//! shared error type is intentionally simple so callers can map it into richer product errors.
+//! rendering helpers, loopback host detection, UUID/token helpers, RAII cleanup guards, and the one
+//! wall clock ([`time::Clock`]). The shared error type is intentionally simple so callers can map
+//! it into richer product errors.
 #![cfg_attr(
     not(test),
     deny(
@@ -33,6 +34,7 @@ pub mod reverse_dns;
 #[cfg(unix)]
 pub mod state_directory;
 pub mod text;
+pub mod time;
 pub mod url;
 
 /// Result type returned by utility helpers.

@@ -178,6 +178,7 @@ aster_forge_cache = { workspace = true, optional = true }
 aster_forge_crypto = { workspace = true, optional = true }
 # Never a TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
 aster_forge_db = { workspace = true, optional = true }
+aster_forge_utils.workspace = true
 aster_forge_validation = { workspace = true, optional = true }
 async-trait = { workspace = true, optional = true }
 jsonwebtoken = { workspace = true, optional = true }
@@ -191,6 +192,8 @@ uuid.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+aster_forge_utils = { workspace = true, features = ["test-support"] }
+chrono.workspace = true
 aster_forge_cache = { workspace = true, features = ["memory"] }
 # Tests pick the rustls backend, as a product would.
 aster_forge_db = { workspace = true, features = ["rustls"] }

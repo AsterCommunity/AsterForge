@@ -12,7 +12,12 @@
 //! numbers are doubles) computes exactly what the memory backend computes.
 
 use std::num::{NonZeroU32, NonZeroUsize};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
+
+#[cfg(feature = "memory")]
+use aster_forge_utils::time::Clock;
+#[cfg(feature = "memory")]
+use chrono::{DateTime, Utc};
 
 /// [`MAX_GCRA_SPAN`] in microseconds.
 const MAX_GCRA_SPAN_MICROS: u64 = 100 * 365 * 24 * 60 * 60 * 1_000_000;
@@ -38,27 +43,6 @@ pub(crate) const MAX_GCRA_NOW_MICROS: u64 = 1 << 52;
 #[cfg(feature = "memory")]
 /// Largest stored TAT accepted: the largest integer a double represents exactly (2^53 − 1).
 pub(crate) const MAX_GCRA_TAT_MICROS: u64 = (1 << 53) - 1;
-
-/// The time source of memory buckets and of the Redis fallback's local buckets. The Redis
-/// backend itself uses the Redis server clock, shared by every instance.
-pub trait GcraClock: Send + Sync {
-    /// The current time.
-    ///
-    /// Backends call this while holding their bucket map's lock, so the sample is taken after
-    /// any wait for the lock. It must return promptly and must not call into, or wait on, a GCRA
-    /// acquisition of the same cache: that acquisition would wait for the lock this call holds.
-    fn now(&self) -> SystemTime;
-}
-
-/// [`GcraClock`] reading the system clock.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemGcraClock;
-
-impl GcraClock for SystemGcraClock {
-    fn now(&self) -> SystemTime {
-        SystemTime::now()
-    }
-}
 
 /// A validated GCRA limit: a burst of `burst` attempts, then one every `period`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +151,8 @@ pub enum GcraDecision {
     /// Rate-limited; nothing was recorded, so a limited attempt costs no budget.
     Limited {
         /// Time until the next attempt is admitted; never zero, rounded up to a whole
-        /// microsecond.
+        /// microsecond, and at most one period. A wall clock that stepped back makes the bucket
+        /// refuse for longer than this hint says; the hint is clamped, not the refusal.
         retry_after: Duration,
     },
     /// Not admitted for another reason; nothing was recorded.
@@ -266,11 +251,10 @@ pub(crate) const fn check_key(key: &str) -> Result<(), GcraError> {
 }
 
 #[cfg(feature = "memory")]
-/// `now` in whole microseconds since the Unix epoch (rounded down), or `None` before the epoch or
-/// after [`MAX_GCRA_NOW_MICROS`].
-pub(crate) fn now_micros(now: SystemTime) -> Option<u64> {
-    let micros = now.duration_since(std::time::UNIX_EPOCH).ok()?.as_micros();
-    u64::try_from(micros)
+/// `now` in whole microseconds since the Unix epoch (a [`Clock`] reading is already whole
+/// microseconds), or `None` before the epoch or after [`MAX_GCRA_NOW_MICROS`].
+pub(crate) fn now_micros(now: DateTime<Utc>) -> Option<u64> {
+    u64::try_from(now.timestamp_micros())
         .ok()
         .filter(|micros| *micros <= MAX_GCRA_NOW_MICROS)
 }
@@ -304,9 +288,12 @@ pub(crate) fn step(stored_tat: Option<u64>, now: u64, limit: GcraLimit) -> Optio
     // Bounded by MAX_GCRA_SPAN when the limit was built, so this cannot overflow.
     let tolerance = period * u64::from(limit.burst.get() - 1);
     if ahead > tolerance {
+        // At most one period in a steady state. A wall clock that stepped back (or a stored TAT
+        // from a clock that ran ahead) puts the bucket further ahead; the bucket still refuses,
+        // but the hint stays at one period instead of growing by the step.
         return Some(GcraStep {
             decision: GcraDecision::Limited {
-                retry_after: Duration::from_micros(ahead - tolerance),
+                retry_after: Duration::from_micros((ahead - tolerance).min(period)),
             },
             new_tat: None,
         });
@@ -334,8 +321,8 @@ mod store {
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
     use super::{
-        GcraClock, GcraDecision, GcraError, GcraLimit, GcraRefusal, GcraSource, check_key,
-        now_micros, step,
+        Clock, GcraDecision, GcraError, GcraLimit, GcraRefusal, GcraSource, check_key, now_micros,
+        step,
     };
     use crate::metrics::{CacheMetrics, GcraEvent};
 
@@ -413,7 +400,7 @@ mod store {
             &self,
             key: &str,
             limit: GcraLimit,
-            clock: &dyn GcraClock,
+            clock: &dyn Clock,
         ) -> Result<GcraDecision, GcraError> {
             check_key(key)?;
             let mut buckets = self.lock();

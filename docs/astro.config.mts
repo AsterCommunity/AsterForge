@@ -100,7 +100,8 @@ const sidebar = assertUniqueSidebarLinks([
 				translations: { en: 'Integration Principles' },
 				link: '/guide/integration-principles/'
 			},
-			{ label: '参考项目', translations: { en: 'Reference Projects' }, link: '/guide/reference-projects/' }
+			{ label: '参考项目', translations: { en: 'Reference Projects' }, link: '/guide/reference-projects/' },
+			{ label: '部署时钟', translations: { en: 'Deployment Clock' }, link: '/guide/deployment-clock/' }
 		]
 	},
 	{

@@ -144,7 +144,7 @@ const fn template_code_rule(problem: MailOutboxFieldProblem) -> &'static str {
             "a mail template code may contain only a-z, 0-9 and '_'"
         }
         // A timestamp rule: `validate_template_code` never returns it.
-        MailOutboxFieldProblem::LeapSecond => "a mail template code is invalid",
+        MailOutboxFieldProblem::Timestamp(_) => "a mail template code is invalid",
     }
 }
 
@@ -188,10 +188,10 @@ pub enum MailOutboxFieldProblem {
     /// The value contains a byte other than a lowercase ASCII letter, a digit or `_` (template
     /// codes).
     InvalidCharacter,
-    /// The timestamp falls inside a leap second (chrono's `23:59:60`), which the backends store
-    /// differently: `SQLite` keeps it, `PostgreSQL` stores the next second and `MySQL` refuses it
-    /// (request timestamps).
-    LeapSecond,
+    /// The timestamp is one no backend stores the same way, per the shared check
+    /// ([`aster_forge_utils::time::storable`]): inside a leap second, or outside the years
+    /// 1000 to 9999 (request timestamps).
+    Timestamp(aster_forge_utils::time::TimestampProblem),
 }
 
 impl fmt::Display for MailOutboxFieldProblem {
@@ -201,7 +201,7 @@ impl fmt::Display for MailOutboxFieldProblem {
             Self::TooLong { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
             Self::InvalidStart => formatter.write_str("must start with a lowercase ASCII letter"),
             Self::InvalidCharacter => formatter.write_str("may contain only a-z, 0-9 and '_'"),
-            Self::LeapSecond => formatter.write_str("must not fall inside a leap second"),
+            Self::Timestamp(problem) => fmt::Display::fmt(problem, formatter),
         }
     }
 }

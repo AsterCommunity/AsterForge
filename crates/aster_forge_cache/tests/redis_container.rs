@@ -355,14 +355,8 @@ fn gcra_limit(period: std::time::Duration, burst: u32) -> aster_forge_cache::Gcr
 }
 
 /// A caller clock far from real time: Redis must ignore it and use its own.
-fn wrong_clock() -> impl aster_forge_cache::GcraClock {
-    struct Epoch;
-    impl aster_forge_cache::GcraClock for Epoch {
-        fn now(&self) -> std::time::SystemTime {
-            std::time::UNIX_EPOCH
-        }
-    }
-    Epoch
+fn wrong_clock() -> aster_forge_utils::time::ManualClock {
+    aster_forge_utils::time::ManualClock::new(chrono::DateTime::UNIX_EPOCH)
 }
 
 /// A GCRA limiter on `cache` after the startup checks (the shared test container does not

@@ -205,7 +205,7 @@ mod tests {
             _ready: &crate::GcraReady,
             _key: &str,
             _limit: crate::GcraLimit,
-            _clock: &dyn crate::GcraClock,
+            _clock: &dyn aster_forge_utils::time::Clock,
             _fallback: crate::GcraFallback,
         ) -> Result<crate::GcraOutcome, crate::GcraError> {
             Err(crate::GcraError::Unsupported)

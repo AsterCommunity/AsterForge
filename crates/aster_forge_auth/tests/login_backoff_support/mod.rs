@@ -6,40 +6,28 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use aster_forge_auth::{
-    Clock, LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
+    LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
     MAX_LOGIN_BACKOFF_SECONDS,
 };
 use aster_forge_cache::CacheBackend;
+use aster_forge_utils::time::{Clock, ManualClock};
+use chrono::{DateTime, TimeDelta, Utc};
 
 const WINDOW: i64 = 15 * 60;
 /// Not aligned to a window, so scenarios do not start on an epoch boundary by accident.
 const START: i64 = 1_800_000_123;
 
-/// Clock the test moves by hand; clones share the time.
-#[derive(Clone)]
-pub struct ManualClock(Arc<AtomicI64>);
-
-impl ManualClock {
-    pub fn at(seconds: i64) -> Self {
-        Self(Arc::new(AtomicI64::new(seconds)))
-    }
-
-    pub fn advance(&self, seconds: i64) {
-        self.0.fetch_add(seconds, Ordering::SeqCst);
-    }
-
-    pub fn set(&self, seconds: i64) {
-        self.0.store(seconds, Ordering::SeqCst);
-    }
+/// A manual clock reading `seconds` since the Unix epoch.
+pub fn clock_at(seconds: i64) -> ManualClock {
+    ManualClock::new(at(seconds))
 }
 
-impl Clock for ManualClock {
-    fn now_unix_seconds(&self) -> aster_forge_auth::Result<i64> {
-        Ok(self.0.load(Ordering::SeqCst))
-    }
+/// `seconds` since the Unix epoch.
+fn at(seconds: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(seconds, 0).expect("in range")
 }
 
 fn ip(value: &str) -> IpAddr {
@@ -66,16 +54,12 @@ const fn backoff(retry_after_seconds: u64) -> LoginBackoffDecision {
 
 use LoginBackoffDecision::Allowed;
 
-fn backoff_at(
-    cache: &Arc<dyn CacheBackend>,
-    namespace: &str,
-    clock: &ManualClock,
-) -> LoginBackoff<ManualClock> {
+fn backoff_at(cache: &Arc<dyn CacheBackend>, namespace: &str, clock: &ManualClock) -> LoginBackoff {
     LoginBackoff::with_clock(
         Arc::clone(cache),
         namespace,
         LoginBackoffPolicy::default(),
-        clock.clone(),
+        Arc::new(clock.clone()),
     )
 }
 
@@ -158,7 +142,7 @@ impl CacheBackend for CountingCache {
         ready: &aster_forge_cache::GcraReady,
         key: &str,
         limit: aster_forge_cache::GcraLimit,
-        clock: &dyn aster_forge_cache::GcraClock,
+        clock: &dyn aster_forge_utils::time::Clock,
         fallback: aster_forge_cache::GcraFallback,
     ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
         self.inner
@@ -202,7 +186,7 @@ pub async fn no_failures_are_allowed_and_checks_are_one_read(
     namespace: &str,
 ) {
     let (cache, counts) = counting(cache);
-    let clock = ManualClock::at(START);
+    let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
     let alice = key("alice", "198.51.100.7");
     for _ in 0..3 {
@@ -230,7 +214,7 @@ pub async fn no_failures_are_allowed_and_checks_are_one_read(
 /// Two failures are allowed, the third starts 2 s, every further failure (each made once the
 /// previous backoff ended) doubles it exactly, and the cap holds from the eighth on.
 pub async fn threshold_schedule_and_cap(cache: Arc<dyn CacheBackend>, namespace: &str) {
-    let clock = ManualClock::at(START);
+    let clock = clock_at(START);
     let backoff_guard = backoff_at(&cache, namespace, &clock);
     let alice = key("alice", "198.51.100.7");
 
@@ -246,13 +230,13 @@ pub async fn threshold_schedule_and_cap(cache: Arc<dyn CacheBackend>, namespace:
             backoff(expected)
         );
         assert_eq!(backoff_guard.check(&alice).await, backoff(expected));
-        clock.advance(i64::try_from(expected).unwrap() - 1);
+        clock.advance(TimeDelta::seconds(i64::try_from(expected).unwrap() - 1));
         assert_eq!(
             backoff_guard.check(&alice).await,
             backoff(1),
             "one second before a {expected}s backoff ends"
         );
-        clock.advance(1);
+        clock.advance(TimeDelta::seconds(1));
         assert_eq!(
             backoff_guard.check(&alice).await,
             Allowed,
@@ -264,7 +248,7 @@ pub async fn threshold_schedule_and_cap(cache: Arc<dyn CacheBackend>, namespace:
 /// Deadline boundaries: one second before the deadline `retry_after` is 1, exactly at it and one
 /// second after the attempt is allowed; `retry_after` is never 0 while blocked.
 pub async fn deadline_boundaries_are_exact(cache: Arc<dyn CacheBackend>, namespace: &str) {
-    let clock = ManualClock::at(START);
+    let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
     let alice = key("alice", "198.51.100.7");
     for _ in 0..7 {
@@ -273,11 +257,13 @@ pub async fn deadline_boundaries_are_exact(cache: Arc<dyn CacheBackend>, namespa
             retry_after_seconds,
         } = guard.check(&alice).await
         {
-            clock.advance(i64::try_from(retry_after_seconds).unwrap());
+            clock.advance(TimeDelta::seconds(
+                i64::try_from(retry_after_seconds).unwrap(),
+            ));
         }
     }
     // Seventh failure: 32 s. Walk every second of it.
-    let deadline = clock.0.load(Ordering::SeqCst);
+    let deadline = clock.now().timestamp();
     assert_eq!(
         guard.check(&alice).await,
         Allowed,
@@ -290,22 +276,22 @@ pub async fn deadline_boundaries_are_exact(cache: Arc<dyn CacheBackend>, namespa
     );
     let deadline = deadline + 60;
     for second in 0..60 {
-        let now = clock.0.load(Ordering::SeqCst);
+        let now = clock.now().timestamp();
         let decision = guard.check(&alice).await;
         assert_eq!(
             decision,
             backoff(u64::try_from(deadline - now).unwrap()),
             "{second}"
         );
-        clock.advance(1);
+        clock.advance(TimeDelta::seconds(1));
     }
-    assert_eq!(clock.0.load(Ordering::SeqCst), deadline);
+    assert_eq!(clock.now().timestamp(), deadline);
     assert_eq!(
         guard.check(&alice).await,
         Allowed,
         "exactly at the deadline"
     );
-    clock.advance(1);
+    clock.advance(TimeDelta::seconds(1));
     assert_eq!(
         guard.check(&alice).await,
         Allowed,
@@ -324,7 +310,7 @@ pub async fn blocked_attempts_neither_count_nor_extend(
     cache: Arc<dyn CacheBackend>,
     namespace: &str,
 ) {
-    let clock = ManualClock::at(START);
+    let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
     let alice = key("alice", "198.51.100.7");
     for _ in 0..2 {
@@ -334,11 +320,11 @@ pub async fn blocked_attempts_neither_count_nor_extend(
     for _ in 0..50 {
         assert_eq!(guard.check(&alice).await, backoff(2));
     }
-    clock.advance(1);
+    clock.advance(TimeDelta::seconds(1));
     for _ in 0..50 {
         assert_eq!(guard.check(&alice).await, backoff(1));
     }
-    clock.advance(1);
+    clock.advance(TimeDelta::seconds(1));
     assert_eq!(guard.check(&alice).await, Allowed);
     assert_eq!(guard.record_failure(&alice).await, backoff(4));
 }
@@ -348,7 +334,7 @@ pub async fn blocked_attempts_neither_count_nor_extend(
 /// second of an epoch it counts for `2 × window − 1` seconds and has expired at `2 × window`.
 pub async fn failures_count_for_one_to_two_windows(cache: Arc<dyn CacheBackend>, namespace: &str) {
     let boundary = boundary_after(START);
-    let clock = ManualClock::at(START);
+    let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
 
     for (identifier, failed_at, third_at, expected) in [
@@ -363,10 +349,10 @@ pub async fn failures_count_for_one_to_two_windows(cache: Arc<dyn CacheBackend>,
         ("early-expired", boundary, boundary + 2 * WINDOW, Allowed),
     ] {
         let bucket = key(identifier, "198.51.100.7");
-        clock.set(failed_at);
+        clock.set(at(failed_at));
         assert_eq!(guard.record_failure(&bucket).await, Allowed);
         assert_eq!(guard.record_failure(&bucket).await, Allowed);
-        clock.set(third_at);
+        clock.set(at(third_at));
         assert_eq!(
             guard.record_failure(&bucket).await,
             expected,
@@ -376,12 +362,12 @@ pub async fn failures_count_for_one_to_two_windows(cache: Arc<dyn CacheBackend>,
 
     // Window expiry resets the count: after two quiet windows a source starts from zero.
     let reset = key("reset", "198.51.100.7");
-    clock.set(boundary);
+    clock.set(at(boundary));
     for _ in 0..8 {
         guard.record_failure(&reset).await;
     }
     assert_eq!(guard.check(&reset).await, backoff(60));
-    clock.set(boundary + 2 * WINDOW);
+    clock.set(at(boundary + 2 * WINDOW));
     assert_eq!(guard.check(&reset).await, Allowed);
     assert_eq!(guard.record_failure(&reset).await, Allowed);
     assert_eq!(guard.record_failure(&reset).await, Allowed);
@@ -395,25 +381,25 @@ pub async fn a_window_ending_mid_backoff_keeps_the_deadline_and_the_count(
     namespace: &str,
 ) {
     let boundary = boundary_after(START);
-    let clock = ManualClock::at(boundary - 100);
+    let clock = clock_at(boundary - 100);
     let guard = backoff_at(&cache, namespace, &clock);
     let alice = key("alice", "198.51.100.7");
     for _ in 0..6 {
         guard.record_failure(&alice).await;
     }
-    clock.set(boundary - 10);
+    clock.set(at(boundary - 10));
     assert_eq!(
         guard.record_failure(&alice).await,
         backoff(32),
         "seventh failure"
     );
-    clock.set(boundary);
+    clock.set(at(boundary));
     assert_eq!(
         guard.check(&alice).await,
         backoff(22),
         "the new epoch keeps the deadline"
     );
-    clock.set(boundary + 22);
+    clock.set(at(boundary + 22));
     assert_eq!(guard.check(&alice).await, Allowed);
     assert_eq!(
         guard.record_failure(&alice).await,
@@ -424,7 +410,7 @@ pub async fn a_window_ending_mid_backoff_keeps_the_deadline_and_the_count(
 
 /// A success resets that identifier and source only: other sources keep their count and backoff.
 pub async fn success_resets_only_its_own_source(cache: Arc<dyn CacheBackend>, namespace: &str) {
-    let clock = ManualClock::at(START);
+    let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
     let owner = key("alice", "198.51.100.7");
     let attacker = key("alice", "203.0.113.9");
@@ -445,7 +431,7 @@ pub async fn success_resets_only_its_own_source(cache: Arc<dyn CacheBackend>, na
     assert_eq!(guard.record_failure(&owner).await, backoff(2));
 
     assert_eq!(guard.check(&attacker).await, backoff(2));
-    clock.advance(2);
+    clock.advance(TimeDelta::seconds(2));
     assert_eq!(
         guard.record_failure(&attacker).await,
         backoff(4),
@@ -462,7 +448,7 @@ pub async fn success_resets_only_its_own_source(cache: Arc<dyn CacheBackend>, na
 /// A source in backoff delays neither the same identifier from another source nor another
 /// identifier from the same source.
 pub async fn sources_and_identifiers_are_isolated(cache: Arc<dyn CacheBackend>, namespace: &str) {
-    let clock = ManualClock::at(START);
+    let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
     let attacker = key("alice", "203.0.113.9");
     for _ in 0..8 {
@@ -484,7 +470,7 @@ pub async fn sources_and_identifiers_are_isolated(cache: Arc<dyn CacheBackend>, 
 /// Addresses in one IPv6 /64 share a bucket, another /64 does not, and an IPv4-mapped IPv6 address
 /// shares the IPv4 address's bucket.
 pub async fn ipv6_prefix_and_mapped_ipv4_buckets(cache: Arc<dyn CacheBackend>, namespace: &str) {
-    let clock = ManualClock::at(START);
+    let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
 
     guard.record_failure(&key("alice", "2001:db8:1:2::1")).await;
@@ -522,7 +508,7 @@ pub async fn ipv6_prefix_and_mapped_ipv4_buckets(cache: Arc<dyn CacheBackend>, n
 /// Case and whitespace variants of one username are one identifier (#157): failures under
 /// different spellings count in one bucket, and a success under any spelling clears it.
 pub async fn case_variants_share_one_bucket(cache: Arc<dyn CacheBackend>, namespace: &str) {
-    let clock = ManualClock::at(START);
+    let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
     guard.record_failure(&key("Alice", "198.51.100.7")).await;
     guard.record_failure(&key("ALICE", "198.51.100.7")).await;
@@ -546,7 +532,7 @@ pub async fn case_variants_share_one_bucket(cache: Arc<dyn CacheBackend>, namesp
 /// count, so exactly one starts the longest backoff; the deadline left is one of the racers'
 /// (the last written), and the next failure escalates from the exact total.
 pub async fn concurrent_failures_are_all_counted(cache: Arc<dyn CacheBackend>, namespace: &str) {
-    let clock = ManualClock::at(START);
+    let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
     let policy = LoginBackoffPolicy::default();
     for failures in [2_u32, 3, 4, 5, 8, 12, 24] {
@@ -590,13 +576,13 @@ pub async fn concurrent_failures_are_all_counted(cache: Arc<dyn CacheBackend>, n
                 started.contains(&left),
                 "{failures} concurrent: {left:?} is one of the racers' backoffs"
             );
-            clock.advance(60);
+            clock.advance(TimeDelta::seconds(60));
             assert_eq!(
                 guard.record_failure(&bucket).await,
                 policy.delay_for(failures + 1).map_or(Allowed, backoff),
                 "{failures} concurrent, then one more"
             );
-            clock.advance(60);
+            clock.advance(TimeDelta::seconds(60));
         }
     }
 }
@@ -608,7 +594,7 @@ pub async fn concurrent_success_and_failure_stay_consistent(
     cache: Arc<dyn CacheBackend>,
     namespace: &str,
 ) {
-    let clock = ManualClock::at(START);
+    let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
     for round in 0..20 {
         let bucket = key(&format!("race-{round}"), "198.51.100.7");
@@ -649,7 +635,7 @@ pub async fn concurrent_success_and_failure_stay_consistent(
             ),
             "{round}: {left:?}"
         );
-        clock.advance(2);
+        clock.advance(TimeDelta::seconds(2));
         assert_eq!(guard.check(&bucket).await, Allowed, "{round}");
         assert_eq!(
             guard.record_failure(&bucket).await,
@@ -665,8 +651,8 @@ pub async fn retry_after_is_clamped_to_the_maximum_delay(
     cache: Arc<dyn CacheBackend>,
     namespace: &str,
 ) {
-    let ahead = ManualClock::at(START + 100);
-    let behind = ManualClock::at(START);
+    let ahead = clock_at(START + 100);
+    let behind = clock_at(START);
     let fast = backoff_at(&cache, namespace, &ahead);
     let slow = backoff_at(&cache, namespace, &behind);
     let alice = key("alice", "198.51.100.7");
@@ -691,7 +677,7 @@ pub async fn instances_sharing_a_cache_share_buckets(
     cache: Arc<dyn CacheBackend>,
     namespace: &str,
 ) {
-    let clock = ManualClock::at(START);
+    let clock = clock_at(START);
     let first = backoff_at(&cache, namespace, &clock);
     let second = backoff_at(&cache, namespace, &clock);
     let alice = key("alice", "198.51.100.7");
@@ -715,33 +701,38 @@ pub async fn instances_sharing_a_cache_share_buckets(
 pub async fn custom_policy(cache: Arc<dyn CacheBackend>, namespace: &str) {
     let window = 10;
     let epoch_start = (START / window + 1) * window;
-    let clock = ManualClock::at(epoch_start);
+    let clock = clock_at(epoch_start);
     let policy = LoginBackoffPolicy::new(1, 10, 1, 4).unwrap();
-    let guard = LoginBackoff::with_clock(Arc::clone(&cache), namespace, policy, clock.clone());
+    let guard = LoginBackoff::with_clock(
+        Arc::clone(&cache),
+        namespace,
+        policy,
+        Arc::new(clock.clone()),
+    );
     let alice = key("alice", "198.51.100.7");
     for expected in [1, 2, 4, 4] {
         assert_eq!(guard.record_failure(&alice).await, backoff(expected));
-        clock.advance(i64::try_from(expected).unwrap());
+        clock.advance(TimeDelta::seconds(i64::try_from(expected).unwrap()));
         assert_eq!(guard.check(&alice).await, Allowed);
     }
     // Two epochs later every earlier failure has expired.
-    clock.set(epoch_start + 3 * window);
+    clock.set(at(epoch_start + 3 * window));
     assert_eq!(guard.record_failure(&alice).await, backoff(1));
 }
 
 /// A clock that steps backwards keeps counting in its epoch, and a clock before the Unix epoch
 /// fails open without touching the cache at all.
 pub async fn clock_edge_cases(cache: Arc<dyn CacheBackend>, namespace: &str) {
-    let clock = ManualClock::at(START + 100);
+    let clock = clock_at(START + 100);
     let guard = backoff_at(&cache, namespace, &clock);
     let alice = key("alice", "198.51.100.7");
     guard.record_failure(&alice).await;
     guard.record_failure(&alice).await;
-    clock.set(START + 90);
+    clock.set(at(START + 90));
     assert_eq!(guard.record_failure(&alice).await, backoff(2));
 
     let (counted, counts) = counting(Arc::clone(&cache));
-    let before_epoch = ManualClock::at(-5);
+    let before_epoch = clock_at(-5);
     let broken = backoff_at(&counted, namespace, &before_epoch);
     let bob = key("bobby", "198.51.100.7");
     for _ in 0..5 {
@@ -812,7 +803,7 @@ impl CacheBackend for ParkFirstBackoffWrite {
         ready: &aster_forge_cache::GcraReady,
         key: &str,
         limit: aster_forge_cache::GcraLimit,
-        clock: &dyn aster_forge_cache::GcraClock,
+        clock: &dyn aster_forge_utils::time::Clock,
         fallback: aster_forge_cache::GcraFallback,
     ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
         self.inner
@@ -842,12 +833,12 @@ pub async fn a_late_deadline_write_never_loses_the_count(
         release: tokio::sync::Semaphore::new(0),
         first: AtomicBool::new(true),
     });
-    let clock = ManualClock::at(START);
+    let clock = clock_at(START);
     let guard = LoginBackoff::with_clock(
         Arc::clone(&proxy) as Arc<dyn CacheBackend>,
         namespace,
         LoginBackoffPolicy::default(),
-        clock.clone(),
+        Arc::new(clock.clone()),
     );
     let alice = key("alice", "198.51.100.7");
     guard.record_failure(&alice).await;
@@ -868,7 +859,7 @@ pub async fn a_late_deadline_write_never_loses_the_count(
         backoff(2),
         "the last write is left"
     );
-    clock.advance(2);
+    clock.advance(TimeDelta::seconds(2));
     assert_eq!(
         guard.record_failure(&alice).await,
         backoff(8),
@@ -881,8 +872,8 @@ pub async fn a_late_deadline_write_never_loses_the_count(
 /// reset clears them.
 pub async fn clock_skew_across_an_epoch_boundary(cache: Arc<dyn CacheBackend>, namespace: &str) {
     let boundary = (START / WINDOW + 1) * WINDOW;
-    let fast_clock = ManualClock::at(boundary + 10);
-    let slow_clock = ManualClock::at(boundary - 5);
+    let fast_clock = clock_at(boundary + 10);
+    let slow_clock = clock_at(boundary - 5);
     let fast = backoff_at(&cache, namespace, &fast_clock);
     let slow = backoff_at(&cache, namespace, &slow_clock);
     let alice = key("alice", "198.51.100.7");
@@ -905,12 +896,12 @@ pub async fn clock_skew_across_an_epoch_boundary(cache: Arc<dyn CacheBackend>, n
     );
 
     // A single clock stepping back across the boundary behaves the same.
-    let stepping = ManualClock::at(boundary + 3);
+    let stepping = clock_at(boundary + 3);
     let guard = backoff_at(&cache, namespace, &stepping);
     let bob = key("bobby", "198.51.100.7");
     guard.record_failure(&bob).await;
     guard.record_failure(&bob).await;
-    stepping.set(boundary - 3);
+    stepping.set(at(boundary - 3));
     assert_eq!(guard.record_failure(&bob).await, backoff(2));
 }
 
@@ -930,7 +921,7 @@ pub async fn cancelled_failure_counts_without_a_backoff(
         Arc::clone(&proxy) as Arc<dyn CacheBackend>,
         namespace,
         LoginBackoffPolicy::default(),
-        ManualClock::at(START),
+        Arc::new(clock_at(START)),
     );
     let alice = key("alice", "198.51.100.7");
     guard.record_failure(&alice).await;
@@ -964,9 +955,14 @@ pub async fn source_failing_at_the_cap_stays_at_the_cap(
 ) {
     let window = 10;
     let epoch_start = (START / window + 1) * window;
-    let clock = ManualClock::at(epoch_start);
+    let clock = clock_at(epoch_start);
     let policy = LoginBackoffPolicy::new(3, 10, 1, 1).unwrap();
-    let guard = LoginBackoff::with_clock(Arc::clone(&cache), namespace, policy, clock.clone());
+    let guard = LoginBackoff::with_clock(
+        Arc::clone(&cache),
+        namespace,
+        policy,
+        Arc::new(clock.clone()),
+    );
     let alice = key("alice", "198.51.100.7");
 
     assert_eq!(guard.record_failure(&alice).await, Allowed);
@@ -974,19 +970,19 @@ pub async fn source_failing_at_the_cap_stays_at_the_cap(
     assert_eq!(guard.record_failure(&alice).await, backoff(1));
     // One failure per second as each 1 s backoff ends, all in the same (full) epoch.
     for second in 1..window {
-        clock.set(epoch_start + second);
+        clock.set(at(epoch_start + second));
         assert_eq!(guard.check(&alice).await, Allowed);
         assert_eq!(guard.record_failure(&alice).await, backoff(1), "{second}");
     }
     // Next epoch: the three failures at second 0 have left the window, seconds 1..=9 have not.
-    clock.set(epoch_start + window);
+    clock.set(at(epoch_start + window));
     assert_eq!(
         guard.record_failure(&alice).await,
         backoff(1),
         "recent failures from the full epoch still count"
     );
     // A full window after the last of them, the source starts over.
-    clock.set(epoch_start + 2 * window + 1);
+    clock.set(at(epoch_start + 2 * window + 1));
     assert_eq!(guard.record_failure(&alice).await, Allowed);
 }
 
@@ -999,14 +995,19 @@ pub async fn longest_accepted_durations_still_back_off(
     let longest = aster_forge_auth::MAX_LOGIN_BACKOFF_SECONDS;
     let initial = longest.div_ceil(1 << aster_forge_auth::MAX_LOGIN_BACKOFF_DOUBLINGS);
     let policy = LoginBackoffPolicy::new(3, longest, initial, longest).unwrap();
-    let clock = ManualClock::at(START);
-    let guard = LoginBackoff::with_clock(Arc::clone(&cache), namespace, policy, clock.clone());
+    let clock = clock_at(START);
+    let guard = LoginBackoff::with_clock(
+        Arc::clone(&cache),
+        namespace,
+        policy,
+        Arc::new(clock.clone()),
+    );
     let alice = key("alice", "198.51.100.7");
     guard.record_failure(&alice).await;
     guard.record_failure(&alice).await;
     assert_eq!(guard.record_failure(&alice).await, backoff(initial));
     assert_eq!(guard.check(&alice).await, backoff(initial));
-    clock.advance(i64::try_from(initial).unwrap());
+    clock.advance(TimeDelta::seconds(i64::try_from(initial).unwrap()));
     assert_eq!(guard.record_failure(&alice).await, backoff(initial * 2));
     assert_eq!(guard.check(&alice).await, backoff(initial * 2));
 }
@@ -1018,26 +1019,26 @@ pub async fn default_policy_holds_a_persistent_source_at_the_cap(
     cache: Arc<dyn CacheBackend>,
     namespace: &str,
 ) {
-    let clock = ManualClock::at(START);
+    let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
     let alice = key("alice", "198.51.100.7");
     guard.record_failure(&alice).await;
     guard.record_failure(&alice).await;
     let mut delay = 0;
     for expected in [2, 4, 8, 16, 32, 60] {
-        clock.advance(delay);
+        clock.advance(TimeDelta::seconds(delay));
         assert_eq!(guard.record_failure(&alice).await, backoff(expected));
         delay = i64::try_from(expected).unwrap();
     }
-    let end = clock.0.load(Ordering::SeqCst) + 3 * WINDOW;
-    while clock.0.load(Ordering::SeqCst) < end {
-        clock.advance(60);
+    let end = clock.now().timestamp() + 3 * WINDOW;
+    while clock.now().timestamp() < end {
+        clock.advance(TimeDelta::seconds(60));
         assert_eq!(guard.check(&alice).await, Allowed);
         assert_eq!(
             guard.record_failure(&alice).await,
             backoff(60),
             "{} s after the start",
-            clock.0.load(Ordering::SeqCst) - START
+            clock.now().timestamp() - START
         );
     }
 }

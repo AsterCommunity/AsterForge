@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use aster_forge_auth::{LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy};
 use aster_forge_cache::{CacheBackend, MemoryCache};
-use login_backoff_support::ManualClock;
+use login_backoff_support::clock_at;
 
 fn memory_cache() -> Arc<dyn CacheBackend> {
     Arc::new(MemoryCache::new(
@@ -90,7 +90,7 @@ impl CacheBackend for NoopCache {
         _ready: &aster_forge_cache::GcraReady,
         _key: &str,
         _limit: aster_forge_cache::GcraLimit,
-        _clock: &dyn aster_forge_cache::GcraClock,
+        _clock: &dyn aster_forge_utils::time::Clock,
         _fallback: aster_forge_cache::GcraFallback,
     ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
         Err(aster_forge_cache::GcraError::Unsupported)
@@ -108,7 +108,7 @@ async fn noop_cache_always_allows() {
             Arc::new(NoopCache { claims }),
             "ns",
             LoginBackoffPolicy::default(),
-            ManualClock::at(1_800_000_000),
+            Arc::new(clock_at(1_800_000_000)),
         );
         let alice = LoginBackoffKey::new(
             &login_backoff_support::support_id("alice"),

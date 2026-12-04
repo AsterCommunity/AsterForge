@@ -1,12 +1,13 @@
 //! Executable product-port fixture for issuance, authentication, refresh, replay and shutdown.
 //! This in-memory store demonstrates atomic results, not a production persistence schema.
 use aster_forge_auth::{
-    AccountPublicId, AuthError, AuthTokenType, ClientContext, Clock, JwtKey, JwtPolicy, JwtSigner,
+    AccountPublicId, AuthError, AuthTokenType, ClientContext, JwtKey, JwtPolicy, JwtSigner,
     JwtVerifier, RandomIdSource, RefreshCoordinator, RefreshDecision, RefreshOutcome,
     RefreshPolicy, RefreshRejection, RefreshRotationRequest, RefreshSession, RefreshSessionStore,
     RefreshStoreOutcome, RefreshTokenService, Restriction, Result, SessionId, SessionVersion,
-    SystemClock, classify_refresh,
+    classify_refresh,
 };
+use aster_forge_utils::time::{Clock, SystemClock};
 use async_trait::async_trait;
 use std::{
     error::Error,
@@ -90,7 +91,7 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
                 session_id: sid,
                 current_refresh_jti: pair.refresh_jti.clone(),
                 previous_refresh_jti: None,
-                last_seen_at: clock.now_unix_seconds()?,
+                last_seen_at: clock.now().timestamp(),
                 refresh_expires_at: pair.refresh_expires_at,
                 revoked: false,
                 client: ClientContext::default(),
