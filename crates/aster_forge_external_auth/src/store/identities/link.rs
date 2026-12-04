@@ -174,7 +174,7 @@ impl ExternalIdentityStore {
     }
 
     /// Signs in through `found` (from [`ExternalIdentityStore::find`]) for the callback of
-    /// `provider`: locks the identity's row, checks it is still linked as found and that
+    /// `provider`: locks the identity's row by its id, checks it is still there and that
     /// `provider` is the one it was linked through (the provider fence), reads the clock and
     /// records the sign-in and the snapshots `profile` has (absent ones stay).
     ///
@@ -209,11 +209,10 @@ impl ExternalIdentityStore {
             .await
             .map_err(database)?;
         aster_forge_db::pause_point!("external_auth_identities.sign_in.locked");
-        let Some(row) = row.filter(|row| {
-            row.account_id == found.account.get()
-                && row.identity_namespace == found.namespace.as_str()
-                && row.subject == found.subject.as_str()
-        }) else {
+        // Ids are never reused (sequences, `AUTOINCREMENT`; the legacy import moves the sequence
+        // past the ids it keeps) and no write changes a row's account or key: the row with the
+        // found id is the identity as found, or it is gone.
+        let Some(row) = row else {
             return Ok(SignIn::NotLinked);
         };
         if row.provider_id != provider.get() {
