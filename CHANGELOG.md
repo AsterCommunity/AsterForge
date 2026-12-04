@@ -1002,6 +1002,25 @@ cutover: stop old instances before the new one migrates. (#139)
   constants) instead of the enum. A single `MailTemplateDefinition` passed as
   `register(&DEFINITION)` must be a `static`, since the code's `Cow` keeps a `const` from being
   promoted to `&'static`; definitions in a `const` slice are unchanged.
+
+- **`aster_forge_mail` chooses its SMTP TLS backend at compile time and builds without one
+  (breaking, RFC 0003, #166, #163)** — exactly one of `rustls-aws-lc-rs` (the new **default**),
+  `rustls-ring` or `native-tls`; two are a `compile_error!`. The rustls features map to lettre's
+  `tokio1-rustls` with its `aws-lc-rs` or `ring` provider and `webpki-roots`, never
+  `tokio1-rustls-tls`, which always brought ring into the product; each also chooses the
+  product-wide provider in `aster_forge_tls`, so http on ring and mail on aws-lc-rs fail to
+  compile. The rustls root store is `CertificateStore::WebpkiRoots` by name, the store the old
+  `rustls` feature used. TLS parameters are built explicitly with the compiled backend instead of
+  lettre's `relay` / `starttls_relay`: implicit TLS on port 465, required STARTTLS elsewhere, as
+  before. With no backend the crate now compiles (#163, it failed before) and delivers in
+  plaintext. Settings with `encryption_enabled` then fail before connecting with the new
+  `MailDeliveryError::Tls(TlsNotCompiled)`, whose fixed `Display` hides the hint and whose
+  `source()` names the features. `MailDeliveryError` now implements `source()`. Nothing installs
+  a rustls provider: lettre uses the one its feature selected. Migration: rename the `rustls`
+  feature to `rustls-aws-lc-rs` (or `rustls-ring`); a product that set `default-features = false`
+  must name a backend, or SMTP is plaintext only; add an arm for `MailDeliveryError::Tls` (a
+  configuration error) to the product's error mapping.
+
 - **No JWT provider installation: jsonwebtoken's backend is checked at compile time (breaking,
   RFC 0003 rule 5)** — `aster_forge_auth::initialize_jwt_crypto_provider()`,
   `AuthError::CryptoProviderNotInitialized` and `AuthError::CryptoProviderAlreadyInstalled` are

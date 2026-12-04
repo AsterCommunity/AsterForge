@@ -188,7 +188,7 @@ class RepositoryScriptTests(unittest.TestCase):
         self.assertEqual(owners["scripts/test-auth-features.sh"], {"aster_forge_auth"})
         self.assertEqual(owners["scripts/test-http-crypto-features.py"], {
             "aster_forge_http", "aster_forge_crypto", "aster_forge_external_auth",
-            "aster_forge_metrics", "aster_forge_db",
+            "aster_forge_metrics", "aster_forge_db", "aster_forge_mail",
         })
         self.assertEqual(owners["scripts/test-cloud-files-miri.sh"], {
             "aster_forge_cloud_files_core", "aster_forge_cloud_files_linux",
