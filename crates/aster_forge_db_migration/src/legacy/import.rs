@@ -656,10 +656,12 @@ impl LegacyImport {
 
     /// The legacy columns [`DerivedValue::Column`]s read and no plain column copies.
     fn derived_sources(&self) -> impl Iterator<Item = &'static str> {
-        self.derived.iter().filter_map(|derived| match derived.value {
-            DerivedValue::Column { from } => Some(from),
-            DerivedValue::PrefixedText { .. } | DerivedValue::ComputedBytes { .. } => None,
-        })
+        self.derived
+            .iter()
+            .filter_map(|derived| match derived.value {
+                DerivedValue::Column { from } => Some(from),
+                DerivedValue::PrefixedText { .. } | DerivedValue::ComputedBytes { .. } => None,
+            })
     }
 
     /// The value of a unique-key `column` for the source row `s`: derived from it for a
@@ -693,7 +695,8 @@ impl LegacyImport {
             .derived
             .iter()
             .find(|derived| derived.column == column)?;
-        let (DerivedValue::Column { .. } | DerivedValue::PrefixedText { .. }) = derived.value else {
+        let (DerivedValue::Column { .. } | DerivedValue::PrefixedText { .. }) = derived.value
+        else {
             return None;
         };
         Some(equal_to(
