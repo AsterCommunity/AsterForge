@@ -14,12 +14,24 @@ own migrations. Its entries (see the crate docs for the table shapes):
   (`aster_forge_tasks::migrations()`, feature `migrations`) — `aster_forge_scheduled_tasks`.
 - `com.astercosm.forge.mail/m20261204_000001_mail_outbox`
   (`aster_forge_mail::migrations()`, feature `migrations`) —
-  `aster_forge_mail_outbox`, including the claim fence column `state_version` (#204).
+  `aster_forge_mail_outbox`, including the claim fence column `state_version` (#204), the
+  unique byte-wise `idempotency_key` and the `request_digest` (#232).
 - `com.astercosm.forge.audit/m20261204_000001_audit_logs`
   (`aster_forge_audit::migrations()`, feature `migrations` of `aster_forge_audit`)
   — `aster_forge_audit_logs`.
+- `com.astercosm.forge.auth.mfa/m20261203_000001_totp_factors` and
+  `com.astercosm.forge.auth.mfa/m20261203_000002_recovery_codes`
+  (`aster_forge_auth::mfa::migrations()`, features `mfa` and `migrations` of
+  `aster_forge_auth`) — `aster_forge_auth_totp_factors`,
+  `aster_forge_auth_recovery_codes`. Only products that use MFA extend them.
 - `com.astercosm.forge.config/m20261204_000001_system_config`
   (`aster_forge_config::migrations()`, feature `migrations`) — `aster_forge_system_config`.
+- `com.astercosm.forge.auth/m20261203_000001_verification_tokens`
+  (`aster_forge_auth::verification::migrations()`, features `verification` and
+  `migrations` of `aster_forge_auth`) — `aster_forge_auth_verification_tokens`.
+  Products' `contact_verification_tokens` (and Drive's `mfa_email_codes`) are
+  discarded at adoption, not imported: outstanding links and codes stop working
+  and users request new ones.
 
 Products adopting it add one import migration per legacy table (see
 **Forge-owned tables in their own history**). The adoption release needs a hard
@@ -155,9 +167,12 @@ cutover: stop old instances before the new one migrates. (#139)
   leaving rustls without a process default (which panics redis-rs and reqwest's provider-less
   rustls). The feature also enables that provider in `rustls` itself. **Nothing is installed at
   run time** (RFC 0003 rule 5): rustls derives its process default from its features when
-  exactly one provider is compiled in; a product must not enable a second one on rustls directly
-  (check with `cargo tree -e features -i rustls`). rustls's `custom-provider` feature is not
-  supported.
+  exactly one provider is compiled in. A compile-time probe in this crate also fails the build
+  (`error[E0659]: `ring` is ambiguous`, or `aws_lc_rs`) when anything else in the dependency graph,
+  a third-party crate or the product, enables the other provider on rustls directly; the error
+  site explains how to find the edge (`cargo tree -e features -i rustls`). It relies on rustls's
+  module names `crypto::aws_lc_rs` / `crypto::ring`, which a test pins. rustls's
+  `custom-provider` feature is not supported.
   `TlsNotCompiled { krate, what }` is the one error for a configuration that requires TLS in a
   build without a backend.
 
@@ -196,8 +211,84 @@ cutover: stop old instances before the new one migrates. (#139)
   reordered, and once every entry is released a schema change needs a new entry
   (`AddForgeColumns`, `CreateForgeTable`). Before the first release nothing is stamped, and
   `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1` regenerates the snapshots (never a released schema).
-  `aster_forge_db_migration`, `aster_forge_audit`, `aster_forge_mail` and `aster_forge_tasks`
-  commit theirs. (#169)
+  `aster_forge_db_migration`, `aster_forge_audit`, `aster_forge_auth` (MFA and verification
+  tokens, checked together in `tests/verification.rs` with `mfa` on), `aster_forge_mail` and
+  `aster_forge_tasks` commit theirs. (#169)
+- **One-time verification tokens in `aster_forge_auth` (feature `verification`)** —
+  links and codes in `aster_forge_auth_verification_tokens`, domain
+  `com.astercosm.forge.auth` (`DOMAIN`, `verification::migrations()`), with
+  `VerificationTokenStore` (built with a `CodeHashKey`) as their store.
+  - One row per purpose (`VerificationPurpose`, reverse DNS) and subject
+    (`VerificationSubject`: `account:<id>` built only from an `AuthTxn` holding
+    the account, `flow:<hex>`, or `<rdns>#<id>` for a product flow); issuing
+    again supersedes. Every issue gets a new `IssueId` fence (on `IssuedLink`,
+    `IssuedCode`, `VerificationRecord`), for mail idempotency keys.
+  - Links are 256-bit secrets stored as SHA-256; codes (6 to 10 digits, 1 to 20
+    attempts) are stored as HMAC-SHA-256 under `CodeHashKey` (derived from the
+    master key with label `aster-forge/verification-code-hash/v1`, or given),
+    bound to purpose and subject. Wrong and malformed codes spend an attempt,
+    which holds once the caller commits.
+  - Unknown, expired, used, superseded, fenced and exhausted tokens are one
+    answer (`None` / `CodeVerdict::Rejected`). `find_link` reads without a lock
+    so the product learns the account to lock; `consume_link_in` consumes only
+    the issue it found.
+  - Writes take `&AuthTxn<'_, Token, H>` (generic over the holder, so anonymous
+    `flow:` subjects work) and a per-call `&dyn Clock`, read after the row lock;
+    an account subject in a transaction that does not hold that account is
+    `AccountNotHeld`. Issuing locks with ensure-and-lock (no shared-to-exclusive
+    upgrade). `Lifetime::not_after` caps an expiry at `min(now + ttl, cap)`.
+  - `revoke_in`, `revoke_subject_in` (account deletion, instead of a foreign
+    key), `find_pending` and the bounded `delete_expired`. Errors are
+    `VerificationStoreError` with fixed `Display` texts.
+  - `AuthTxn` stores generic over the holder bound `stage::Holder` (sealed).
+    The MFA and verification tests share `tests/database_support`, and the
+    schema snapshots of both domains are checked by one test. (#150)
+- **Second factors in `aster_forge_auth` (feature `mfa`)** — TOTP and
+  recovery codes in Forge-owned tables, domain `com.astercosm.forge.auth.mfa`
+  (`MFA_DOMAIN`, `mfa::migrations()`), with `MfaStore` as their store.
+  - **TOTP**: RFC 6238 (HMAC-SHA1, six digits, 30-second steps, 20-byte
+    secrets), accepting the current step and one step either side. A
+    monotonic `last_used_step` (RFC 6238 §5.2) means a code, or any code of
+    the same or an earlier step, never verifies twice, even concurrently; a
+    code matching two steps of the window spends the later one. Digits shared
+    with a step that was outside the window when they were accepted are a
+    guess-equivalent collision, documented as accepted residual risk and
+    bounded by the budget. Enrolment is staged next to the active secret and
+    expires after `TOTP_ENROLLMENT_TTL` (300 s); the confirming step is spent,
+    so the confirming code cannot be replayed. Secrets are sealed with the
+    product's `MasterKey` under context
+    `com.astercosm.forge.auth.mfa/totp-secret/v1`, bound to account and slot,
+    and resealed on acceptance during a key rotation.
+  - **Recovery codes**: 10 by default (1 to 32), 80 random bits each, stored as
+    a prefixed SHA-256 and consumed by one conditional update, so each is used
+    at most once and only by its account.
+  - The compared columns (`code_hash`, unique per account, and the
+    confirmation's `pending_envelope` fence) are `ddl::binary_key`: byte for
+    byte on every backend (`utf8mb4_0900_bin` on MySQL), so values differing
+    only in case or a trailing space never match.
+  - **Budget**: `SecondFactorBudget` is a GCRA tier per account on the
+    cache's `GcraLimiter`. Every check takes an attempt first; an attempt over
+    the budget returns `Limited` without touching the store. The budget is per
+    account on a shared Redis cache and per instance on a memory cache (N
+    instances admit up to N × `burst_size`, refilling N attempts per period).
+    The product passes the `GcraFallback` for a Redis outage to
+    `SecondFactorBudget::new`, with no default: `Local` keeps checking
+    against per-instance buckets, `Refuse` fails every check with
+    `MfaStoreError::Budget` until Redis is back.
+  - Every write takes an `AuthTxn` at the `Mfa` stage inside the product's
+    `with_auth_transaction` call; an error the callback returns rolls back the
+    code or step, never the budget attempt (taken in the cache first). Errors
+    are structured (`MfaStoreError`), with no secret, code or driver text in
+    `Display`.
+  - `adopt_totp_secret_in` lets a product's one-off import migration move a
+    secret it decrypted with its own key into Forge's table, with the latest
+    step the product accepted (`Option<TotpStep>`) as the replay marker;
+    `None` needs the product's TOTP verification stopped first, until its
+    last accepted step has left Forge's window (90 s when it accepts at most
+    one step ahead and the clocks agree). The mark rejects steps up to it;
+    it covers every accepted code only if the product recorded the later of
+    two same-digit steps, as Forge spends.
+    (#142)
 - **`AccountId` and the auth lock-order witness** — `aster_forge_auth::AccountId(i64)`
   is the product's account id. With feature `store` (no database TLS backend),
   `AuthTxn<'t, Stage>` witnesses the global lock order of auth writes: (open →)
@@ -859,6 +950,48 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_http` with default features while another selects `native-tls` now fails to
   compile: set `default-features = false` there.
 
+- **Mail outbox creates are idempotent: one `create_in` with a required key (breaking, #232)**
+  — a lost response to the outbox `INSERT` (a dropped connection after the server committed)
+  left the caller unable to tell whether the mail was queued, and a retry queued, and sent, it
+  twice. `MailOutboxCreate` now requires `idempotency_key: IdempotencyKey`
+  (`aster_forge_utils::idempotency_key`), stored in a unique byte-wise column, and the row stores
+  `request_digest`, a SHA-256 over the mail's content only (template code, recipient address and
+  name, payload; no time), fixed at insert. The create is one
+  `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING` (`ON DUPLICATE KEY UPDATE id = id` on
+  MySQL, never `INSERT IGNORE`) and returns `MailOutboxCreateOutcome`: `Created(entry)` (built
+  without a read-back, as before), or, when the key is taken, the stored row read with a locking
+  read: `AlreadyPresent(entry)` when its digest equals the request's (whatever the row's state,
+  sent and cleared included), the new `MailOutboxStoreError::IdempotencyConflict` when it
+  differs. Retrying the same request with the same key is now safe. `MailOutboxEntry` gains
+  `idempotency_key`. **One entry point:** `MailOutboxStore::create(request)` is removed;
+  `create_in(txn: &impl InTransaction, request)` (#255) is the only way to enqueue, so a mail is
+  always queued in a transaction. Every production enqueue in AsterDrive (9 call sites) and
+  AsterYggdrasil already passes the product's transaction, because each mail belongs to a
+  business write (token issue, email change, invitation); a standalone `create` would only invite
+  splitting the mail from its write into two transactions. Audit is different: ordinary
+  audit entries go through the best-effort `AuditWriter`, which never joins a business
+  transaction, and atomic audit uses `create_in` (#272); mail has no best-effort path, because
+  every enqueue belongs to a business write. The columns are in the
+  unreleased create entry `m20261204_000001_mail_outbox`. `legacy::import()` derives both for
+  legacy rows without altering the legacy table, through the new `LegacyImport::derived_columns`
+  of `aster_forge_db_migration` (`DerivedColumn`, `DerivedValue::PrefixedText` computed by the
+  database, `DerivedValue::ComputedBytes` computed by Forge inside the copy transaction): the key
+  `legacy:<id>`, checked before any write, so a `legacy:<id>` a product row already took is
+  refused with `LegacyImportError::Conflicts` and nothing changes; and the digest of the row's
+  content as stored (Forge computes it since SQLite has no SHA-256). Migration: replace
+  `store.create(request)` with `store.create_in(txn, request)` in the product's existing
+  transaction, or wrap the call in one
+  (`transaction::with_transaction(&db, async |txn| store.create_in(txn, request).await)`), and
+  match the outcome (or call `.into_entry()`); set `idempotency_key` to a value derived from what makes the mail unique (for
+  example `password_reset:<request id>`), not a fresh random value per attempt; a retry may
+  rebuild the request at a later time: with the same key and content it returns `AlreadyPresent`
+  and the stored row keeps the first create's `next_attempt_at`; don't use the `legacy:` key
+  prefix; handle `IdempotencyConflict` as a product bug (one key for two mails). Tests on SQLite, PostgreSQL and MySQL: the same request
+  twice (before and after sending), a request rebuilt with other times (`AlreadyPresent`, first
+  schedule kept), a different content per field, case-distinct keys, a retry
+  after a create cancelled right after its insert in a transaction that then commits, eight
+  concurrent creates of one request each in its own transaction, the transaction callback (passed
+  as is and lent through `TransactionRef`), and the legacy key derivation and collision.
 - **Products supply their own mail template codes (breaking, #181)** — `aster_forge_mail` no
   longer enumerates product account flows: the closed `MailTemplateCode` enum (eight account
   mails) becomes a validated newtype over the product's code, used by `MailOutboxCreate`,
@@ -912,6 +1045,47 @@ cutover: stop old instances before the new one migrates. (#139)
   or truncated tag instead of a boolean. `hmac_sha256_hex` stays. Migration: rename the
   `hmac-sha256` feature to `hmac` (AsterDrive: `Cargo.toml:294`); `CryptoError` gains the
   `MacMismatch` variant.
+
+- **`aster_forge_db` and `aster_forge_redis` choose their TLS backend at compile time; ring
+  leaves the default database build (breaking, RFC 0003, closes #166)** — each takes exactly one
+  of `rustls-aws-lc-rs` (the **default**), `rustls-ring` or `native-tls` (two are a
+  `compile_error!` naming the edge to find with `cargo tree -e features -i <crate>`), or none.
+  Each rustls feature also chooses the product-wide provider in `aster_forge_tls`.
+  - `aster_forge_db`: the `rustls` feature is replaced by `rustls-aws-lc-rs` / `rustls-ring`
+    (`aster_forge_db_migration` forwards all three). sea-orm 2.0.4's `runtime-tokio-rustls`
+    always maps to sqlx's ring, so the crate enables sea-orm's TLS-free `runtime-tokio` in every
+    build (a build without a backend now connects in plaintext; before it had no runtime) and the
+    rustls features select sqlx's `tls-rustls-aws-lc-rs` / `tls-rustls-ring-webpki` directly
+    (webpki roots, as before); the default build no longer contains ring. Without a backend, a database URL that
+    requires TLS (`sslmode=require`, `verify-ca`, `verify-full` on PostgreSQL;
+    `ssl-mode=REQUIRED`, `VERIFY_CA`, `VERIFY_IDENTITY` on MySQL) fails in `Database::open`
+    before any connection with the new `DbError::Tls(TlsNotCompiled)` (not retryable) instead of a
+    driver error on every retry.
+  - `aster_forge_redis`: `rustls` becomes `rustls-aws-lc-rs` / `rustls-ring`. Removed:
+    `RedisTlsBackend`, `tls_backend()` and `RedisClientError::TlsBackendNotCompiled`; a
+    `rediss://` / `valkeys://` endpoint without a backend is now `RedisClientError::Tls`, whose
+    fixed `Display` hides the hint and whose source, `TlsNotCompiled`, names the features.
+    Nothing installs a rustls provider: redis-rs builds its config with
+    `rustls::ClientConfig::builder()`, which uses the default rustls derives from its single
+    provider, so `rediss://` no longer panics when the product has one provider (a new test
+    completes a `rediss://` handshake with no provider installed). `aster_forge_config`'s Redis
+    notifier errors name the missing feature (only that shared error is appended, never driver
+    details that may quote URL values).
+  - Intermediate and test crates: `aster_forge_config`'s `store` and `migrations` choose no
+    database TLS backend and no runtime; `aster_forge_test`'s `postgres-native-tls` /
+    `mysql-native-tls` are removed and `postgres` / `mysql` use sea-orm's TLS-free runtime (the
+    containers speak plaintext); the
+    workspace declares `sqlx` without default features and `testcontainers` without its default
+    `ring` (bollard's provider-less rustls then uses the test build's single provider); the
+    domain crates' tests connect in plaintext and choose no database TLS backend.
+  - Migration: rename `rustls` to `rustls-aws-lc-rs` (or `rustls-ring`) on `aster_forge_db`,
+    `aster_forge_db_migration` and `aster_forge_redis`; a product that depends on
+    `aster_forge_db` with `default-features = false` (AsterYggdrasil) must now name a backend, or
+    its database connections are plaintext only; if a product depends on sea-orm directly, use
+    `runtime-tokio` there, never `runtime-tokio-rustls` (which
+    brings ring and now fails the provider probe); replace matches on
+    `RedisClientError::TlsBackendNotCompiled` with `RedisClientError::Tls` and add an arm for
+    `DbError::Tls`; delete calls to `aster_forge_redis::tls_backend()`.
 - **One shared idempotency key: `aster_forge_utils::idempotency_key::IdempotencyKey` replaces
   `TaskDedupeKey` (breaking, #232)** — the caller-supplied identity of one logical create now has
   a single type for every store that dedupes inserts (task enqueueing today; the mail outbox
@@ -1395,6 +1569,12 @@ cutover: stop old instances before the new one migrates. (#139)
   values (mutation-checked), distinct keys
   as distinct rows, the longest key filling the id column, and every import refusal leaving the
   legacy rows unchanged.
+- **The shared MySQL test container drops databases left by exited test processes (breaking for
+  `aster_forge_test`)** — `MysqlTestContainer::start` now drops the per-test databases that
+  processes of earlier runs registered and never dropped (never a live process's, never a
+  suite-scoped fixture), then forgets them, as the PostgreSQL container already did. They used to
+  stay registered and on the server; `MysqlTestContainer::stale_resources()` is removed, since
+  nothing is left for a product to clean up.
 
 - **Runtime lease owner ids compare byte for byte on MySQL** — `aster_forge_runtime_leases.owner_id`
   was a plain `varchar(191)`, so under MySQL's default case-insensitive collation the takeover's
@@ -1460,10 +1640,12 @@ cutover: stop old instances before the new one migrates. (#139)
   MailOutboxField::NextAttemptAt | Now, problem: MailOutboxFieldProblem::LeapSecond }` and writes
   nothing, and a `dispatch_due` clock reading inside one is held at `23:59:59.999999` (the system
   clock never returns one). A lost response to the insert itself still leaves the outcome unknown
-  (#232 makes creates idempotent). Migration: none at call sites; code that compared a returned
-  entry or delivered row with a sub-microsecond input now sees the truncated value. A test pauses the create after its insert while readers are locked out,
-  on SQLite, PostgreSQL and MySQL, and checks returned and claimed rows against a fresh read;
-  another checks leap-second requests and clock readings on all three.
+  (#232 makes a retry with the same idempotency key safe). Migration: none at call sites; code
+  that compared a returned entry or delivered row with a sub-microsecond input now sees the
+  truncated value. A test pauses the create after its insert and deletes the row in the same
+  transaction, so a read-back would fail, on SQLite, PostgreSQL and MySQL, and returned and
+  claimed rows are checked against a fresh read; another checks leap-second requests and clock
+  readings on all three.
 
 - **Mail outbox completion is fenced on the claim, and dispatch delivers the claimed row
   (breaking, #204)** — `MailOutboxStore::dispatch_due` claimed a listed row by `id` and then

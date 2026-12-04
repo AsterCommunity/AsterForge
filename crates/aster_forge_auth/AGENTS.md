@@ -2,13 +2,17 @@
 
 本 crate 只负责产品无关的本地会话机制：JWT 签发与校验、typed claims、refresh 单次轮换协调和产品存储 port。
 
-可选 `login-backoff` feature 提供按「标识符 + 来源 IP」计数的登录失败退避（`LoginBackoff`），只在该 feature 下依赖 `aster_forge_cache`。来源以 `IpAddr` 传入，客户端 IP 提取与可信代理仍归 `aster_forge_middleware::client_ip`；本 crate 只做来源归组（IPv6 /64、IPv4-mapped → IPv4）。什么算失败、调用顺序、429 渲染和开关由产品决定。
+可选 `login-backoff` feature 提供按「标识符 + 来源 IP」计数的登录失败退避（`LoginBackoff`）。`aster_forge_cache` 只在两个 feature 下依赖：`login-backoff` 用于登录失败退避，`mfa` 用于二次验证预算（`SecondFactorBudget`）。来源以 `IpAddr` 传入，客户端 IP 提取与可信代理仍归 `aster_forge_middleware::client_ip`；本 crate 只做来源归组（IPv6 /64、IPv4-mapped → IPv4）。什么算失败、调用顺序、429 渲染和开关由产品决定。
 
 可选 `credentials` feature 提供 `CredentialVerifier`：所有本地密码路径的唯一入口，按「解析标识符 → 退避检查 → 产品 lookup → 一个哈希许可内的密码验证（无账号或 hash 不可用时验 dummy）→ 交还账号」的固定顺序执行，拒绝是不透明的 `CredentialRejection`。不要为某个产品路径绕开它、增加读取账号状态的回调、让任何路径排队两次，或用 `#[error(transparent)]` 把驱动消息转进 `Display`。
 
 `AccountId` 是产品的账号 id，只在服务端使用；`AccountPublicId`（UUID v4，存在产品的列里）是账号的公开身份，也是唯一的 JWT subject。不要给 JWT subject 加字符串或整数构造入口、`AccountId` 与 `AccountPublicId` 之间的转换，或接受非规范形式的解析。`AuthTxn<'t, Stage>`（`store`）见证全局锁序 account → flow → mfa → cooldown → token → identity。见证只由 `with_auth_transaction`（建在 `aster_forge_db::transaction::with_transaction` 上）产生，借用回调的事务，构造函数 crate 私有；`transaction()` 只借出 `&aster_forge_db::transaction::TransactionRef`（`ConnectionTrait` + `InTransaction`，可传给其他领域的 `_in` 方法）。不要加公开构造入口、接收产品事务（包括 savepoint）的入口、`Clone`/`Copy`、回退的阶段转换、交出原始 `DatabaseTransaction` 或事务控制（begin/commit/rollback）的方法，也不要为见证另写一个事务边界。见证只约束 Forge 的 store，产品经 `transaction()` 的自有 SQL 自己守锁序。新的 store 方法要求自己那一阶段的 `AuthTxn`（需要账号的还要 `AccountHeld`），只往后 `advance`。
 
-产品负责账号状态、权限、Cookie/Authorization transport、产品自己的数据库实体与事务边界、会话与 token 缓存、审计、密钥加载/轮换和 API 错误映射。不要在这里引入 Actix、`aster_forge_middleware`、产品实体或业务权限。SeaORM 只在 `store` 后面使用，范围限于锁序见证 `AuthTxn` 和之后 Forge 自有的 auth 表（实体 crate-private，经 `ForgeStore` 暴露）；JWT、密码、退避和 credentials 的代码不得依赖它。
+可选 `mfa` feature 拥有 `aster_forge_auth_totp_factors` 和 `aster_forge_auth_recovery_codes`（domain `com.astercosm.forge.auth.mfa`，`mfa::migrations()` 需要 `migrations`）。迁移条目一经发布即冻结，schema 变化是 entity 变化加一个新条目。验证一律先扣 `SecondFactorBudget`，再加锁、再读时钟、再用一条条件更新消费（步数单调且绑定锁下读到的 secret、两步同码记较晚一步、恢复码 `used_at IS NULL`、确认绑定读到的待确认 secret）。加锁后读取因子（secret、待确认 secret）来校验码是正常流程；禁止的是读出消费状态后做无条件写入，消费只能是那一条带条件的更新。不要在扣预算前碰 store、不要让 `Display` 带 secret 或码，也不要为窗口外的同码碰撞加"往后延伸"之类的逻辑（已接受的残余风险）。secret 封装 context 和恢复码哈希前缀是持久化契约，改了就读不了已有数据。
+
+可选 `verification` feature 拥有 `aster_forge_auth_verification_tokens`（domain `com.astercosm.forge.auth`，`verification::migrations()` 需要 `migrations`）。每个（用途, 主体）一行，再次签发即覆盖；只存 secret 的哈希（链接 SHA-256、验证码带 key 的 HMAC）；每次签发换 `IssueId` 围栏。写入先 ensure-and-lock / 锁行，再读按调用传入的时钟；未知、过期、已用、被覆盖、被围栏、次数用尽一律 `None` / `Rejected`，不要加区分它们的返回值。账号主体只从持有账号的见证构造，方法里还要核对见证持有的账号。暂停点 `verification_tokens.locked` 和 `verification_cleanup.expired_selected`（共用的 `delete_fenced`，按 select 读到的 fence 删除，不按时间）被 `tests/verification.rs` 的交错测试使用，改名要一起改。release schema 快照由 `tests/verification.rs`（同时启用 `mfa`）对本 crate 所有集合一起检查，新领域的集合要加进去。
+
+产品负责账号状态、权限、Cookie/Authorization transport、产品自己的数据库实体与事务边界、会话与 token 缓存、审计、密钥加载/轮换和 API 错误映射。不要在这里引入 Actix、`aster_forge_middleware`、产品实体或业务权限。SeaORM 只在 `store` / `migrations` 后面使用，范围限于锁序见证 `AuthTxn` 和 Forge 自有的 auth 表（实体 crate-private，经 `ForgeStore` 暴露）；JWT、密码、退避和 credentials 的代码不得依赖它。
 
 ## 验证
 
@@ -25,6 +29,9 @@ cargo clippy -p aster_forge_auth --features password,login-backoff --all-targets
 cargo test -p aster_forge_auth --no-default-features --features password,login-backoff,credentials --all-targets
 cargo test -p aster_forge_auth --no-default-features --features store --lib --test account
 cargo test -p aster_forge_auth --no-default-features --features store --doc
+cargo test -p aster_forge_auth --no-default-features --features mfa,migrations --lib --test mfa
+cargo test -p aster_forge_auth --no-default-features --features mfa,verification,migrations --lib --test verification
+cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test mfa --test verification
 bash scripts/test-auth-features.sh
 ```
 

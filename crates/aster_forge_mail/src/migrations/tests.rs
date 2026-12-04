@@ -125,13 +125,16 @@ fn legacy_builders_render_exactly_the_shipped_sql() {
     assert_eq!(legacy::import().source(), legacy::MAIL_OUTBOX_TABLE);
 }
 
-/// The table as the entity describes it, plus the indexes the entry creates.
+/// The table as the entity describes it, plus the indexes the entry creates and the byte-wise
+/// idempotency key.
 fn mail_outbox_table() -> EntityTable {
     use names::{
-        CREATED_AT, DUE_INDEX, NEXT_ATTEMPT_AT, PROCESSING_INDEX, PROCESSING_STARTED_AT, SENT_AT,
-        SENT_AT_INDEX, STATUS,
+        CREATED_AT, DUE_INDEX, IDEMPOTENCY_KEY, IDEMPOTENCY_KEY_INDEX, NEXT_ATTEMPT_AT,
+        PROCESSING_INDEX, PROCESSING_STARTED_AT, SENT_AT, SENT_AT_INDEX, STATUS,
     };
     EntityTable::of::<entity::Entity>()
+        .unique_index(IDEMPOTENCY_KEY_INDEX, &[IDEMPOTENCY_KEY])
+        .binary_key(IDEMPOTENCY_KEY)
         .index(DUE_INDEX, &[STATUS, NEXT_ATTEMPT_AT, CREATED_AT])
         .index(
             PROCESSING_INDEX,

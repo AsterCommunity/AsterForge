@@ -3438,28 +3438,28 @@ mod tests {
     }
 
     /// The TLS backend is the product's choice on `aster_forge_redis`; without one, a `rediss://`
-    /// cache fails at construction, before any connection, with the typed error.
+    /// cache fails at construction, before any connection, with the shared error.
     #[tokio::test]
     async fn a_tls_endpoint_needs_the_products_redis_tls_backend() {
-        if aster_forge_redis::tls_backend().is_some() {
+        let endpoint = "rediss://cache.example:6380";
+        let missing = match aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(
+            endpoint.into(),
+        )) {
             // With a backend this would try to connect; aster_forge_redis covers that case.
-            return;
-        }
-        let Err(error) = super::RedisCache::new(
-            "rediss://cache.example:6380",
-            60,
-            crate::CacheMetrics::disabled(),
-        )
-        .await
+            Ok(_) => return,
+            Err(aster_forge_redis::RedisClientError::Tls(missing)) => missing,
+            Err(other) => panic!("{other:?}"),
+        };
+        let Err(error) =
+            super::RedisCache::new(endpoint, 60, crate::CacheMetrics::disabled()).await
         else {
             panic!("rediss:// without a TLS backend must be refused");
         };
         assert!(
             matches!(
-                error,
-                crate::CacheError::RedisClient(
-                    aster_forge_redis::RedisClientError::TlsBackendNotCompiled { scheme: "rediss" }
-                )
+                &error,
+                crate::CacheError::RedisClient(aster_forge_redis::RedisClientError::Tls(found))
+                    if *found == missing
             ),
             "{error:?}"
         );

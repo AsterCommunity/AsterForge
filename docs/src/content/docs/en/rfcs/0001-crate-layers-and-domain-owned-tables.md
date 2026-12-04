@@ -91,10 +91,10 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | `aster_forge_storage_core` | Driver-independent storage helpers | — | unchanged | — |
 | `aster_forge_file_classification` | Extensions and file categories | — | unchanged | — |
 | `aster_forge_cloud_files_core` | Portable cloud-files core | — | unchanged | — |
-| `aster_forge_db` | Connections, retry, pagination, search, sorting, transaction primitives, row locks, the `ForgeStore` mechanism and `ForgeReady`, pause points | `api`, `utils` | depends only on `api`, `utils`; **owns no tables**; the DB-handle runtime component moves to `runtime` (#180) | `api`, `utils` |
+| `aster_forge_db` | Connections, retry, pagination, search, sorting, transaction primitives, row locks, the `ForgeStore` mechanism and `ForgeReady`, pause points | `api`, `utils` | depends only on `api`, `tls`, `utils`; **owns no tables**; the DB-handle runtime component moves to `runtime` (#180); chooses its own TLS backend at compile time (RFC 0003) | `api`, `tls`, `utils` |
 | `aster_forge_db_migration` | Migration runner, separate history table, migration lock, DDL helpers, import mechanics | `db` | depends only on `db`; **no tables or per-table features** | `db` |
 | `aster_forge_tls` | The product-wide rustls crypto provider (`aws-lc-rs` \| `ring`, exclusive) and the shared `TlsNotCompiled` error (RFC 0003) | (new) | no internal dependencies | — |
-| `aster_forge_redis` | Redis client construction: URL and credentials, connection management, timeouts; **the only place that selects Redis TLS** (#166 follow-up) | (new) | depends only on `utils`; `cache`, `events` and `config` connect to Redis through it and select no TLS themselves | `utils` |
+| `aster_forge_redis` | Redis client construction: URL and credentials, connection management, timeouts; **the only place that selects Redis TLS** (#166 follow-up) | (new) | depends only on `tls`, `utils`; `cache`, `events` and `config` connect to Redis through it and select no TLS themselves; chooses its TLS backend at compile time (RFC 0003) | `tls`, `utils` |
 
 ### L1 infrastructure
 
@@ -117,7 +117,7 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | --- | --- | --- | --- |
 | `aster_forge_audit` | Audit writing and export | `db?`, `db_migration?`, `runtime` (after phase 2) | `aster_forge_audit_logs` |
 | `aster_forge_mail` | Mail sending, outbox dispatch | `runtime?`, `tasks?`, `utils`, `validation` | `aster_forge_mail_outbox` |
-| `aster_forge_auth` | Sessions, JWT, passwords, login backoff, MFA; the contact-verification and account-recovery flow kernel (#153) | `cache?`, `crypto?`, `validation?` | domain `com.astercosm.forge.auth`: verification tokens, cooldowns (P6, P7); domain `com.astercosm.forge.auth.mfa`: TOTP factors, recovery codes (P4, feature `mfa`) |
+| `aster_forge_auth` | Sessions, JWT, passwords, login backoff, MFA; the contact-verification and account-recovery flow kernel (#153) | `cache?`, `crypto?`, `validation?` | domain `com.astercosm.forge.auth`: verification tokens, cooldowns (P6, P7, feature `verification`); domain `com.astercosm.forge.auth.mfa`: TOTP factors, recovery codes (P4, feature `mfa`) |
 | `aster_forge_external_auth` | External auth provider drivers; the external sign-in flow kernel (#148) | `crypto`, `http?`, `utils`, `validation`; planned: `auth` (same layer, P11) | external identities, login flows, pending flows (P11) |
 | `aster_forge_webdav` | WebDAV protocol engine | `utils`, `xml` | — |
 

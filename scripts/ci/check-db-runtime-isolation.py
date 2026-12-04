@@ -17,24 +17,26 @@ import os
 import subprocess
 import sys
 
-# Domain crates that own tables (RFC 0001), checked with `--features store` plus the
-# capabilities whose tables they own and the non-database backend features the crate needs to
-# build (empty: none).
+# Domain crates that own tables (RFC 0001), checked with `--features store` plus each set of
+# capabilities whose tables they own (every set is its own build: `""` is `store` alone) and the
+# non-database backend features the crate needs to build (empty: none).
 DOMAIN_CRATES = {
-    "aster_forge_audit": {"capabilities": "", "backend": ""},
-    "aster_forge_config": {"capabilities": "", "backend": ""},
-    # `store` is the lock-order witness for now; capabilities with tables join it here.
-    "aster_forge_auth": {"capabilities": "", "backend": ""},
+    "aster_forge_audit": {"capabilities": [""], "backend": ""},
+    "aster_forge_config": {"capabilities": [""], "backend": ""},
+    # The lock-order witness alone, with the MFA tables of the `mfa` capability, and with the
+    # verification token table of the `verification` capability.
+    "aster_forge_auth": {"capabilities": ["", "mfa", "verification"], "backend": ""},
     # Builds without an SMTP TLS backend (#163), so its store alone reaches no TLS at all.
-    "aster_forge_mail": {"capabilities": "", "backend": ""},
-    "aster_forge_runtime": {"capabilities": "", "backend": ""},
-    "aster_forge_tasks": {"capabilities": "", "backend": ""},
+    "aster_forge_mail": {"capabilities": [""], "backend": ""},
+    "aster_forge_runtime": {"capabilities": [""], "backend": ""},
+    "aster_forge_tasks": {"capabilities": [""], "backend": ""},
 }
 # Dependencies through which a crate could select a database TLS backend.
 DATABASE_CRATES = ["aster_forge_db", "aster_forge_db_migration", "sea-orm", "sea-orm-migration"]
 FORBIDDEN = ["aster_forge_db_migration", "sea-orm-migration", "aster_forge_metrics"]
 TLS = ["rustls", "native-tls"]
-BACKEND = "rustls"
+# The default database TLS backend (RFC 0003).
+BACKEND = "rustls-aws-lc-rs"
 
 
 def cargo(*args):
@@ -75,12 +77,15 @@ def database_tls_in_manifest(packages, package):
     ]
 
 
-def check_domain(packages, package, capabilities, backend):
-    features = ",".join(filter(None, ["store", capabilities, backend]))
+def check_domain(packages, package, capability_sets, backend):
+    builds = [
+        ",".join(filter(None, ["store", capabilities, backend]))
+        for capabilities in capability_sets
+    ]
     if not backend:
-        return [check(package, features, FORBIDDEN + TLS)]
+        return [check(package, features, FORBIDDEN + TLS) for features in builds]
     return [
-        check(package, features, FORBIDDEN),
+        *(check(package, features, FORBIDDEN) for features in builds),
         *(
             f"{leak}: selects a database TLS backend (default features or a TLS feature)"
             for leak in database_tls_in_manifest(packages, package)

@@ -13,7 +13,9 @@ feature-depth = 1
 # 不表示漏洞已经修复。上游发版后立即移除对应条目并刷新 Cargo.lock。
 ignore = [
     # rsa Marvin Attack（时序侧信道，medium 5.9）(RUSTSEC-2023-0071)
-    # 通过 openidconnect 4.x 引入，OIDC 只用于 JWKS 公钥验签；
+    # 通过 openidconnect 4.x 引入（rsa 0.9），OIDC 只用于 JWKS 公钥验签；
+    # 另经 aster_forge_test 的 `mysql` feature → sqlx `mysql-rsa` 引入（rsa 0.10），仅测试用（dev-dependency），
+    # 只在明文连接的 caching_sha2_password 交换中用服务端公钥加密密码；
     # Marvin Attack 需要攻击者可探测的 RSA 私钥解密/签名预言机，
     # 本项目任何代码路径都不持有 RSA 私钥，不存在解密预言机，不可利用。
     # rsa 0.10 已有新发布线，但 openidconnect 4.1 的 rsa ^0.9 无法解析到 0.10；

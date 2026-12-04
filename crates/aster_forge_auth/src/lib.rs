@@ -81,6 +81,16 @@ pub use refresh::{
 };
 pub use time::{Clock, FixedClock, SystemClock};
 
+#[cfg(feature = "mfa")]
+pub mod mfa;
+#[cfg(feature = "mfa")]
+pub use mfa::MFA_DOMAIN;
+
+#[cfg(feature = "verification")]
+pub mod verification;
+#[cfg(feature = "verification")]
+pub use verification::DOMAIN;
+
 #[cfg(feature = "login-backoff")]
 mod login_backoff;
 #[cfg(feature = "login-backoff")]

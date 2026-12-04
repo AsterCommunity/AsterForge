@@ -116,6 +116,18 @@ mod redis_transport {
     use super::{ConfigChangeNotifier, ConfigNotification, ConfigReloadMessage};
     use crate::{ConfigCoreError, Result};
 
+    /// The notification error for a Redis endpoint that could not be opened. A missing TLS
+    /// backend adds the shared error, which names the feature to enable and holds no
+    /// configuration value; other driver details may quote the URL, so they stay out.
+    fn open_error(error: &aster_forge_events::RedisEventBusError) -> ConfigCoreError {
+        match error {
+            aster_forge_events::RedisEventBusError::Open(
+                aster_forge_redis::RedisClientError::Tls(missing),
+            ) => ConfigCoreError::notification(format!("{error}: {missing}")),
+            other => ConfigCoreError::notification(other.to_string()),
+        }
+    }
+
     /// Redis pub/sub publisher for configuration reload messages.
     #[derive(Clone)]
     pub struct RedisConfigChangeNotifier {
@@ -137,7 +149,7 @@ mod redis_transport {
         /// Returns [`ConfigCoreError`] when the Redis endpoint, credentials, or notifier connection is invalid.
         pub fn from_url(url: &str, channel: impl Into<String>) -> Result<Self> {
             let bus = aster_forge_events::RedisEventBus::from_url(url, channel)
-                .map_err(|error| ConfigCoreError::notification(error.to_string()))?;
+                .map_err(|error| open_error(&error))?;
             Ok(Self { bus })
         }
 
@@ -155,7 +167,7 @@ mod redis_transport {
             let bus = aster_forge_events::RedisEventBus::from_credentials(
                 base_url, username, password, channel,
             )
-            .map_err(|error| ConfigCoreError::notification(error.to_string()))?;
+            .map_err(|error| open_error(&error))?;
             Ok(Self { bus })
         }
     }
