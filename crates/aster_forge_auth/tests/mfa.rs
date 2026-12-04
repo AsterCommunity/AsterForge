@@ -1721,18 +1721,45 @@ async fn a_full_budget_map_is_not_admitted(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Makes every `event` (`INSERT` or `DELETE`) on `table` fail, the way each backend raises from a
-/// trigger. The fault lands after the store's earlier writes in the same transaction.
-async fn inject_fault(database: &TestDatabase, table: &str, event: &str) {
+/// A fault injected with a trigger that fires only once the operation's earlier write has
+/// happened, so a test that sees the fault knows that write came first; if the earlier write had
+/// not happened, nothing fails and the test's `expect_err` reports it.
+#[derive(Clone, Copy)]
+enum Fault {
+    /// Inserting a recovery code fails once none of the account's old codes is left (the
+    /// replacement's delete ran).
+    CodeInsertAfterOldCodesDeleted,
+    /// Deleting a recovery code fails once the account's TOTP factor row is gone (the account
+    /// delete's first statement ran).
+    CodeDeleteAfterFactorDeleted,
+}
+
+/// Installs `fault` the way each backend raises from a trigger.
+async fn inject_fault(database: &TestDatabase, fault: Fault) {
+    let (name, event, row, precondition) = match fault {
+        Fault::CodeInsertAfterOldCodesDeleted => (
+            "forge_fault_code_insert",
+            "INSERT",
+            "NEW",
+            format!(
+                "(SELECT COUNT(*) FROM {RECOVERY_TABLE} WHERE account_id = NEW.account_id) = 0"
+            ),
+        ),
+        Fault::CodeDeleteAfterFactorDeleted => (
+            "forge_fault_code_delete",
+            "DELETE",
+            "OLD",
+            format!("(SELECT COUNT(*) FROM {TOTP_TABLE} WHERE account_id = OLD.account_id) = 0"),
+        ),
+    };
     let db = &database.db;
-    let name = format!("forge_fault_{}", event.to_lowercase());
     match database.backend() {
         DatabaseBackend::Sqlite => {
             execute(
                 db,
                 &format!(
-                    "CREATE TRIGGER {name} BEFORE {event} ON {table} \
-                     BEGIN SELECT RAISE(ABORT, 'injected fault'); END"
+                    "CREATE TRIGGER {name} BEFORE {event} ON {RECOVERY_TABLE} \
+                     WHEN {precondition} BEGIN SELECT RAISE(ABORT, 'injected fault'); END"
                 ),
             )
             .await;
@@ -1740,15 +1767,18 @@ async fn inject_fault(database: &TestDatabase, table: &str, event: &str) {
         DatabaseBackend::Postgres => {
             execute(
                 db,
-                "CREATE OR REPLACE FUNCTION forge_fault() RETURNS trigger LANGUAGE plpgsql \
-                 AS $$ BEGIN RAISE EXCEPTION 'injected fault'; END $$",
+                &format!(
+                    "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+                     IF {precondition} THEN RAISE EXCEPTION 'injected fault'; END IF; \
+                     RETURN {row}; END $$"
+                ),
             )
             .await;
             execute(
                 db,
                 &format!(
-                    "CREATE TRIGGER {name} BEFORE {event} ON {table} \
-                     FOR EACH STATEMENT EXECUTE FUNCTION forge_fault()"
+                    "CREATE TRIGGER {name} BEFORE {event} ON {RECOVERY_TABLE} \
+                     FOR EACH ROW EXECUTE FUNCTION {name}()"
                 ),
             )
             .await;
@@ -1757,8 +1787,9 @@ async fn inject_fault(database: &TestDatabase, table: &str, event: &str) {
             execute(
                 db,
                 &format!(
-                    "CREATE TRIGGER {name} BEFORE {event} ON {table} FOR EACH ROW \
-                     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected fault'"
+                    "CREATE TRIGGER {name} BEFORE {event} ON {RECOVERY_TABLE} FOR EACH ROW \
+                     BEGIN IF {precondition} THEN \
+                     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected fault'; END IF; END"
                 ),
             )
             .await;
@@ -1770,8 +1801,9 @@ async fn inject_fault(database: &TestDatabase, table: &str, event: &str) {
 /// A store error part-way through a write is rolled back with everything before it, when the
 /// caller's transaction returns the error as products do (`in_txn!`): replacing recovery codes
 /// deletes the old ones before its insert fails, and deleting an account removes the TOTP factor
-/// before the recovery-code delete fails. Afterwards the old codes and the factor still work. A
-/// helper that committed on a store error would keep the first write and fail here.
+/// before the recovery-code delete fails. Each fault fires only after that first write (`Fault`),
+/// so the first write did happen. Afterwards the old codes and the factor still work. A helper
+/// that committed on a store error would keep the first write and fail here.
 async fn a_failed_write_rolls_back_its_earlier_writes(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = ready_store(&database).await;
@@ -1783,7 +1815,7 @@ async fn a_failed_write_rolls_back_its_earlier_writes(backend: Backend) {
         .replace_recovery_codes_in(&auth, &*clock, 3))
     .expect("codes");
 
-    inject_fault(&database, RECOVERY_TABLE, "INSERT").await;
+    inject_fault(&database, Fault::CodeInsertAfterOldCodesDeleted).await;
     let error = in_txn!(db, ALICE, |auth| store
         .replace_recovery_codes_in(&auth, &*clock, 3))
     .expect_err("the insert fails after the delete");
@@ -1794,7 +1826,7 @@ async fn a_failed_write_rolls_back_its_earlier_writes(backend: Backend) {
         "the old codes survived the failed replacement"
     );
 
-    inject_fault(&database, RECOVERY_TABLE, "DELETE").await;
+    inject_fault(&database, Fault::CodeDeleteAfterFactorDeleted).await;
     let error = in_txn!(db, ALICE, |auth| store.delete_account_in(&auth))
         .expect_err("the recovery-code delete fails after the factor delete");
     assert!(matches!(error, MfaStoreError::Database(_)), "{error:?}");
