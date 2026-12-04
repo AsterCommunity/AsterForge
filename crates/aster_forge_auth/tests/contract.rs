@@ -461,9 +461,17 @@ fn compact_jws_rejects_noncanonical_encoding_and_unsupported_headers() {
             Err(AuthError::InvalidToken)
         );
     }
+}
 
-    // The header holds exactly `typ` and `alg`: Forge is the only issuer, so a missing `typ`, any
-    // other `typ`, and any other field (`crit`, `b64`, `kid`, an extension) are refused.
+/// The header holds exactly `typ` and `alg`: Forge is the only issuer, so a missing `typ`, any
+/// other `typ`, and any other field (`crit`, `b64`, `kid`, an extension) are refused. A known
+/// algorithm other than the configured one is `AlgorithmMismatch`, anything else `InvalidToken`.
+#[test]
+fn the_header_is_exactly_the_one_forge_issues() {
+    let algorithm = JwtAlgorithm::Hs256;
+    let token = signed(&claims());
+    let (input, _) = token.rsplit_once('.').unwrap();
+    let (_, payload) = input.split_once('.').unwrap();
     for (raw_header, expected) in [
         ("{}", AuthError::InvalidToken),
         (r#"["JWT","HS256"]"#, AuthError::InvalidToken),
@@ -679,7 +687,7 @@ fn signed_payloads_must_be_one_object_without_duplicate_claims() {
         claims()
             .to_string()
             .replacen('{', r#"{"sub":"5f0c3b1e-8a2d-4c7e-9b1f-2d3e4f5a6b7c","#, 1);
-    assert!(duplicated.matches(r#""sub":"#).count() == 2);
+    assert_eq!(duplicated.matches(r#""sub":"#).count(), 2);
     for payload in [positional.to_string(), duplicated] {
         let token = sign_input(
             &format!("{header}.{}", URL_SAFE_NO_PAD.encode(&payload)),
