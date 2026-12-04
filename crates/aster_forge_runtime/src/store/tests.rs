@@ -10,10 +10,7 @@ use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
-use super::{
-    Entity, RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError,
-    check_runtime_lease_fence,
-};
+use super::{Entity, RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError};
 use crate::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseFence, RuntimeLeaseStore};
 
 const LEASE: &str = "aster.test";
@@ -93,7 +90,7 @@ async fn guarded_write(
     id: i64,
 ) -> Result<(), RuntimeLeaseFenceError> {
     with_transaction(&store.db, async |txn| {
-        check_runtime_lease_fence(txn, fence).await?;
+        store.check_fence_in(txn, fence).await?;
         txn.execute_unprepared(&format!("INSERT INTO guarded_writes (id) VALUES ({id})"))
             .await
             .map_err(aster_forge_db::DbError::from)?;
@@ -480,6 +477,31 @@ async fn fence_check_on_a_missing_or_expired_but_untaken_lease() {
     guarded_write(&store, &fence("node-a", 1), 2)
         .await
         .expect("an untaken expired lease still fences correctly");
+}
+
+/// The fence is owner and generation together: another owner's fence carrying the current
+/// generation does not pass, and neither does the holder's own id with another generation.
+#[tokio::test]
+async fn fence_check_requires_the_owner_and_the_generation() {
+    let store = sqlite_store().await;
+    acquire(&store, "node-a", Utc::now(), 30).await;
+    for (stale, current) in [(fence("node-b", 1), 1), (fence("node-a", 2), 1)] {
+        let error = guarded_write(&store, &stale, 1)
+            .await
+            .expect_err("a fence that does not match the stored row");
+        assert!(
+            matches!(
+                error,
+                RuntimeLeaseFenceError::Superseded { held, current: Some(stored) }
+                    if held == stale.generation && stored == current
+            ),
+            "{stale:?}: {error:?}"
+        );
+    }
+    guarded_write(&store, &fence("node-a", 1), 2)
+        .await
+        .expect("the holder's fence passes");
+    assert_eq!(guarded_rows(&store).await, vec![2]);
 }
 
 /// Database failures keep Forge's classification as the source, and the display text names the

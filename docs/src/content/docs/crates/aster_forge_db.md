@@ -407,7 +407,7 @@ let file = transaction::with_transaction_retry(
 模块：`transaction`（`InTransaction`、`TransactionRef`）
 
 所有在调用方事务里执行的方法（各领域 store 的 `_in` 变体，例如 `AuditLogStore::create_in`、
-`MailOutboxStore::create_in`，以及 `aster_forge_runtime::check_runtime_lease_fence`）都用同一种参数：`txn: &impl InTransaction`。
+`MailOutboxStore::create_in`，以及 `aster_forge_runtime::RuntimeLeaseDbStore::check_fence_in`）都用同一种参数：`txn: &impl InTransaction`。
 
 ```rust
 use aster_forge_db::transaction::InTransaction;

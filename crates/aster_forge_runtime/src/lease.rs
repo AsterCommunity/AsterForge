@@ -8,7 +8,7 @@
 //! group.
 //!
 //! The storage backend is abstracted by [`RuntimeLeaseStore`]. Database-backed
-//! services can use the store provided by `aster_forge_db`; tests and other
+//! services use `RuntimeLeaseDbStore` (feature `store`); tests and other
 //! deployments can provide their own implementation. The supervisor remains
 //! conservative: if renewal fails or ownership is lost, it cancels the leased
 //! workload before trying to acquire the lease again.
@@ -35,7 +35,7 @@
 //! - **Fencing token.** Every acquisition increments the lease generation;
 //!   renewal never does. The workload receives a [`RuntimeLeaseFence`] for its
 //!   acquisition. A side-effecting write that checks the fence in the same
-//!   transaction (see `check_runtime_lease_fence`, feature `store`)
+//!   transaction (see `RuntimeLeaseDbStore::check_fence_in`, feature `store`)
 //!   is rejected once another acquisition has happened, which closes the
 //!   window for guarded writes. Unguarded writes have no such protection.
 
@@ -231,11 +231,16 @@ pub struct RuntimeLeaseFence {
     pub generation: i64,
 }
 
-/// Current owner observed when a lease is held by another process.
+/// The holder of a lease as stored: who holds it, under which acquisition, until when.
+///
+/// Reported by a standby acquisition (the process that holds the lease instead of the caller)
+/// and by `RuntimeLeaseDbStore::current_holder` (feature `store`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeLeaseOwner {
     /// Owner identifier stored by the active process.
     pub owner_id: String,
+    /// Generation of that owner's acquisition (its fence's generation).
+    pub generation: i64,
     /// Current expiry timestamp for that owner.
     pub expires_at: DateTime<Utc>,
 }
@@ -763,6 +768,7 @@ mod tests {
                     Ok(RuntimeLeaseAcquire::Standby {
                         owner: Some(RuntimeLeaseOwner {
                             owner_id: row.owner_id,
+                            generation: row.generation,
                             expires_at: row.expires_at,
                         }),
                     })

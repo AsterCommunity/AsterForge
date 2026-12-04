@@ -5,14 +5,16 @@
 //! deliberately small and records the current owner of a lease key and the timestamp at which
 //! another process may take over. Its entity is crate-private, its migration entries are
 //! `crate::migrations()` (feature `migrations`), and products reach it only through
-//! [`RuntimeLeaseDbStore`] and [`check_runtime_lease_fence`]. The store keeps the `Db` suffix
-//! because [`RuntimeLeaseStore`] is the backend-neutral contract; this is its database
-//! implementation. Product crates still decide which worker groups are singleton.
+//! [`RuntimeLeaseDbStore`]. The store keeps the `Db` suffix because [`RuntimeLeaseStore`] is the
+//! backend-neutral contract; this is its database implementation, and the methods that only a
+//! database can offer ([`RuntimeLeaseDbStore::check_fence_in`], which takes the product's
+//! transaction, and [`RuntimeLeaseDbStore::current_holder`]) are its own. Product crates still
+//! decide which worker groups are singleton.
 //!
 //! Every acquisition increments the row's `generation`; renewal never does and release keeps it.
-//! [`check_runtime_lease_fence`] locks the lease row inside a product transaction and rejects the
-//! transaction when its [`RuntimeLeaseFence`] has been superseded, which is how destructive leased
-//! tasks guard their writes against a stalled former leader.
+//! [`RuntimeLeaseDbStore::check_fence_in`] locks the lease row inside a product transaction and
+//! rejects the transaction when its [`RuntimeLeaseFence`] has been superseded, which is how
+//! destructive leased tasks guard their writes against a stalled former leader.
 
 use aster_forge_db::lock::LockingSelect;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
@@ -106,6 +108,93 @@ impl ForgeStore for RuntimeLeaseDbStore {
         Self {
             db: proof.into_connection(),
         }
+    }
+}
+
+impl RuntimeLeaseDbStore {
+    /// Checks a lease fence inside a write transaction and holds the lease row
+    /// until that transaction ends.
+    ///
+    /// Returns [`RuntimeLeaseFenceError::Superseded`] when the stored owner or
+    /// generation no longer matches `fence`, or the row is missing; the caller
+    /// should return the error so the transaction rolls back without its side
+    /// effects. On `PostgreSQL` and `MySQL` the check takes
+    /// `SELECT ... FOR UPDATE` on the lease row, so a takeover (which updates
+    /// that row) waits until this transaction ends: the guarded writes either
+    /// commit before the takeover or are rejected after it. On `SQLite` a Forge
+    /// write transaction holds the database's writer lock from BEGIN (see
+    /// [`aster_forge_db::lock`]), so a takeover, from this process or another,
+    /// waits until this transaction ends just the same.
+    ///
+    /// The lock also blocks this leader's own renewal, so keep guarded
+    /// transactions short. Expiry is deliberately not checked: an expired lease
+    /// that nobody has taken over yet is still safe to write under, and the
+    /// check does not depend on any host's clock.
+    ///
+    /// `txn` is the product's transaction (the method runs nothing on the
+    /// store's own pool); its database must be the one this store was verified
+    /// on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeLeaseFenceError::Superseded`] for a stale fence and
+    /// [`RuntimeLeaseFenceError::Database`] when the lease row cannot be read.
+    pub async fn check_fence_in(
+        &self,
+        txn: &impl InTransaction,
+        fence: &RuntimeLeaseFence,
+    ) -> Result<(), RuntimeLeaseFenceError> {
+        let current = Entity::find_by_id(fence.lease_id.clone())
+            .one_for_update(txn)
+            .await
+            .map_err(DbError::from)?;
+        match current {
+            Some(row) if row.owner_id == fence.owner_id && row.generation == fence.generation => {
+                Ok(())
+            }
+            current => Err(RuntimeLeaseFenceError::Superseded {
+                held: fence.generation,
+                current: current.map(|row| row.generation),
+            }),
+        }
+    }
+
+    /// Who holds the lease `lease_id` at `now`: its owner, the generation of
+    /// that owner's acquisition and the stored expiry.
+    ///
+    /// - `None` when no row exists (the lease was never acquired).
+    /// - `None` when the lease has expired at `now` (`expires_at <= now`,
+    ///   compared at the stored microsecond precision), including a released
+    ///   lease (its expiry is the Unix epoch): it is the same boundary at which another owner's acquisition
+    ///   takes the lease over, so this returns `Some` exactly when
+    ///   [`try_acquire`](RuntimeLeaseStore::try_acquire) by another owner at
+    ///   `now` would stay standby. An expired lease that nobody has taken over
+    ///   is not held, even though its owner's fence still passes
+    ///   [`check_fence_in`](Self::check_fence_in) until a takeover.
+    /// - Otherwise the stored owner, generation and expiry.
+    ///
+    /// This is a plain read on the store's pool: it takes no lock, does not
+    /// wait for a guarded transaction that holds the lease row, and is not a
+    /// fence. Its answer can be stale as soon as it returns (a takeover or
+    /// release may land right after), so it serves discovery (which instance to
+    /// route to) and never guards a write; guarded writes call
+    /// [`check_fence_in`](Self::check_fence_in) with their own fence. `now` is
+    /// the caller's clock, like the other store methods'.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeLeaseStoreError::Database`] when the row cannot be read.
+    pub async fn current_holder(
+        &self,
+        lease_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<RuntimeLeaseOwner>, RuntimeLeaseStoreError> {
+        let now = stored_timestamp(now);
+        let row = Entity::find_by_id(lease_id.to_owned())
+            .one(&self.db)
+            .await
+            .map_err(DbError::from)?;
+        Ok(row.filter(|row| row.expires_at > now).map(owner_from_model))
     }
 }
 
@@ -343,54 +432,17 @@ impl RuntimeLeaseFenceError {
     }
 }
 
-/// Checks a lease fence inside a write transaction and holds the lease row
-/// until that transaction ends.
-///
-/// Returns [`RuntimeLeaseFenceError::Superseded`] when the stored owner or
-/// generation no longer matches `fence`; the caller should return the error so
-/// the transaction rolls back without its side effects. On `PostgreSQL` and
-/// `MySQL` the check takes `SELECT ... FOR UPDATE` on the lease row, so a
-/// takeover (which updates that row) waits until this transaction ends: the
-/// guarded writes either commit before the takeover or are rejected after it.
-/// On `SQLite` a Forge write transaction holds the database's writer lock from
-/// BEGIN (see [`aster_forge_db::lock`]), so a takeover, from this process or
-/// another, waits until this transaction ends just the same.
-///
-/// The lock also blocks this leader's own renewal, so keep guarded
-/// transactions short. Expiry is deliberately not checked: an expired lease
-/// that nobody has taken over yet is still safe to write under.
-///
-/// This is the one public function over `aster_forge_runtime_leases` that is not a store method.
-/// It takes the product's transaction, and the transaction's database must be the one the
-/// [`RuntimeLeaseDbStore`] was verified on. Whether it becomes a store method is open (#172 D10b).
-///
-/// # Errors
-///
-/// Returns [`RuntimeLeaseFenceError::Superseded`] for a stale fence and
-/// [`RuntimeLeaseFenceError::Database`] when the lease row cannot be read.
-pub async fn check_runtime_lease_fence(
-    txn: &impl InTransaction,
-    fence: &RuntimeLeaseFence,
-) -> Result<(), RuntimeLeaseFenceError> {
-    let current = Entity::find_by_id(fence.lease_id.clone())
-        .one_for_update(txn)
-        .await
-        .map_err(DbError::from)?;
-    match current {
-        Some(row) if row.owner_id == fence.owner_id && row.generation == fence.generation => Ok(()),
-        current => Err(RuntimeLeaseFenceError::Superseded {
-            held: fence.generation,
-            current: current.map(|row| row.generation),
-        }),
+fn standby_from_model(model: Model) -> RuntimeLeaseAcquire {
+    RuntimeLeaseAcquire::Standby {
+        owner: Some(owner_from_model(model)),
     }
 }
 
-fn standby_from_model(model: Model) -> RuntimeLeaseAcquire {
-    RuntimeLeaseAcquire::Standby {
-        owner: Some(RuntimeLeaseOwner {
-            owner_id: model.owner_id,
-            expires_at: model.expires_at,
-        }),
+fn owner_from_model(model: Model) -> RuntimeLeaseOwner {
+    RuntimeLeaseOwner {
+        owner_id: model.owner_id,
+        generation: model.generation,
+        expires_at: model.expires_at,
     }
 }
 
