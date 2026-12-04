@@ -23,7 +23,7 @@ mod names;
 /// ```ignore
 /// let forge = ForgeMigrations::new().extend(aster_forge_mail::migrations());
 /// let ready = run_product_migrations::<Migrator>(&db, forge, &options).await?;
-/// let outbox = MailOutboxStore::connect(&ready)?;
+/// let outbox = MailOutboxStore::connect_with(&ready, instance)?;
 /// ```
 #[must_use]
 pub fn migrations() -> ForgeMigrationSet {

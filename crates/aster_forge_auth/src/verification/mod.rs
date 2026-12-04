@@ -1,0 +1,157 @@
+//! One-time verification tokens and the cooldowns between sends (feature `verification`), in
+//! Forge-owned tables, for account activation, password reset, email change and email codes.
+//!
+//! - [`VerificationTokenStore`] owns `aster_forge_auth_verification_tokens` (domain
+//!   [`DOMAIN`], `com.astercosm.forge.auth`). It issues a link or a code per
+//!   [`VerificationPurpose`] and [`VerificationSubject`] (issuing again supersedes), finds a
+//!   link without a lock so the product learns whom it is for, and consumes links and codes
+//!   once. Secrets are stored only as hashes.
+//! - [`CooldownStore`] owns `aster_forge_auth_verification_cooldowns` (same domain): how often
+//!   something is sent per purpose and [`CooldownSubject`] (an address, an account or a flow).
+//!   A start is all or nothing, never extends a running cooldown, and commits or rolls back
+//!   with the send's transaction. Subjects are stored only as keyed digests ([`CooldownKey`]).
+//! - The clock is passed to each call (`&dyn Clock`) and read after the row lock.
+//! - Every write runs in the product's transaction through an [`AuthTxn`](crate::AuthTxn) at
+//!   the [`Cooldown`](crate::stage::Cooldown) or [`Token`](crate::stage::Token) stage of the
+//!   lock order, inside one
+//!   [`with_auth_transaction`](crate::with_auth_transaction) call, so the product's own writes
+//!   and the token's commit or roll back together. An account subject is built only from a
+//!   transaction that holds the account ([`VerificationSubject::account_of`]).
+//! - `migrations()` (with feature `migrations`) is the auth domain's migration set (both
+//!   tables); connecting a store without it fails at startup naming the table.
+//!
+//! The product keeps what the token means (which purposes exist, what confirming one changes),
+//! which subjects cool down and for how long, the mail, the URL and its error answers (a
+//! cooling-down request may answer exactly as a sent one).
+//!
+//! ```no_run
+//! # use aster_forge_auth::stage::{Cooldown, Token};
+//! # use aster_forge_auth::verification::{
+//! #     CodeHashKey, CooldownDecision, CooldownKey, CooldownPeriod, CooldownStore,
+//! #     CooldownStoreError, CooldownSubject, IssueId, Lifetime, LinkSecret, VerificationPurpose,
+//! #     VerificationStoreError, VerificationSubject, VerificationTokenStore,
+//! # };
+//! # use aster_forge_auth::{AccountId, SystemClock, with_auth_transaction};
+//! # use aster_forge_crypto::MasterKey;
+//! # use aster_forge_db::DbError;
+//! # use aster_forge_db::schema::{ForgeReady, ForgeStore as _, ReverseDns};
+//! # use aster_forge_validation::email::NormalizedEmail;
+//! # use sea_orm::{ConnectionTrait, DatabaseConnection};
+//! /// The product's error. Both stores' errors (and the database's, for begin and commit)
+//! /// convert into it, so one `?` serves the cooldown and the token in one callback.
+//! #[derive(Debug)]
+//! enum AppError {
+//!     Database(DbError),
+//!     Tokens(VerificationStoreError),
+//!     Cooldowns(CooldownStoreError),
+//!     Rejected,
+//! }
+//! impl From<DbError> for AppError {
+//!     fn from(error: DbError) -> Self { Self::Database(error) }
+//! }
+//! impl From<VerificationStoreError> for AppError {
+//!     fn from(error: VerificationStoreError) -> Self { Self::Tokens(error) }
+//! }
+//! impl From<CooldownStoreError> for AppError {
+//!     fn from(error: CooldownStoreError) -> Self { Self::Cooldowns(error) }
+//! }
+//! impl std::fmt::Display for AppError {
+//!     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+//!         formatter.write_str("the request failed")
+//!     }
+//! }
+//! impl std::error::Error for AppError {}
+//! # async fn lock_account_row(_: &impl ConnectionTrait, _: AccountId) -> Result<(), AppError> { Ok(()) }
+//! # async fn set_password(_: &impl ConnectionTrait, _: AccountId, _: &str) -> Result<(), AppError> { Ok(()) }
+//! # async fn send_reset_mail(_: &str, _: &IssueId) {}
+//! # async fn example(
+//! #     db: DatabaseConnection, ready: ForgeReady, master_key: MasterKey,
+//! #     reset_cooldown: CooldownPeriod, account: AccountId, email: NormalizedEmail,
+//! #     link: &str, new_password_hash: &str,
+//! # ) -> Result<(), Box<dyn std::error::Error>> {
+//! const RESET: VerificationPurpose =
+//!     VerificationPurpose::new(ReverseDns::new("com.example.product.password-reset"));
+//!
+//! // Startup: `ready` is what `run_product_migrations` returned with `verification::migrations()`
+//! // extended; `reset_cooldown` is a `CooldownPeriod` from the configuration (checked at load).
+//! let tokens = VerificationTokenStore::connect_with(&ready, CodeHashKey::derive(&master_key))?;
+//! let cooldowns = CooldownStore::connect_with(&ready, CooldownKey::derive(&master_key))?;
+//!
+//! // Request: lock the account, start the address's cooldown, then issue (superseding an
+//! // earlier link). While the address cools down nothing is issued or sent.
+//! let issued = with_auth_transaction(&db, async |auth| -> Result<_, AppError> {
+//!     lock_account_row(auth.transaction(), account).await?;
+//!     let account = auth.account_locked(account);
+//!     let subject = VerificationSubject::account_of(&account)?;
+//!     let cooling = account.advance::<Cooldown>();
+//!     let address = [CooldownSubject::Address(&email)];
+//!     let decision = cooldowns
+//!         .try_start_in(&cooling, &SystemClock, &RESET, &address, reset_cooldown)
+//!         .await?;
+//!     if let CooldownDecision::CoolingDown { .. } = decision {
+//!         return Ok(None);
+//!     }
+//!     let token = cooling.advance::<Token>();
+//!     let lifetime = Lifetime::from_secs(3600)?;
+//!     Ok(Some(tokens.issue_link_in(&token, &SystemClock, &RESET, &subject, None, lifetime).await?))
+//! })
+//! .await?;
+//! if let Some(issued) = issued {
+//!     send_reset_mail(issued.secret().expose(), issued.issue_id()).await;
+//! }
+//!
+//! // Confirmation: find the link, lock its account, consume it.
+//! let secret = LinkSecret::parse(link).ok_or(AppError::Rejected)?;
+//! let found = tokens.find_link(&SystemClock, &RESET, &secret).await?.ok_or(AppError::Rejected)?;
+//! let account = found.subject().account().ok_or(AppError::Rejected)?;
+//! // Consume the link and change the password in one transaction: a failed change rolls the
+//! // consumption back, so the user can retry.
+//! with_auth_transaction(&db, async |auth| -> Result<(), AppError> {
+//!     lock_account_row(auth.transaction(), account).await?;
+//!     let token = auth.account_locked(account).advance::<Token>();
+//!     let Some(_record) = tokens.consume_link_in(&token, &SystemClock, found).await? else {
+//!         return Err(AppError::Rejected); // used, superseded or expired meanwhile: one answer
+//!     };
+//!     set_password(token.transaction(), account, new_password_hash).await?;
+//!     Ok(())
+//! })
+//! .await?;
+//! # Ok(())
+//! # }
+//! ```
+
+mod cleanup;
+mod cooldown;
+mod error;
+#[cfg(feature = "migrations")]
+mod migrations;
+mod policy;
+mod secret;
+pub(crate) mod store;
+mod subject;
+
+pub use cooldown::{
+    COOLDOWN_KEY_LABEL, CooldownDecision, CooldownField, CooldownKey, CooldownPeriod,
+    CooldownStore, CooldownStoreError, CooldownSubject, MAX_COOLDOWN_SECS,
+};
+pub use error::{VerificationField, VerificationFieldProblem, VerificationStoreError};
+#[cfg(feature = "migrations")]
+pub use migrations::migrations;
+pub use policy::{
+    CodePolicy, Lifetime, MAX_CODE_ATTEMPTS, MAX_CODE_DIGITS, MAX_LIFETIME_SECS, MIN_CODE_DIGITS,
+};
+pub use secret::{
+    CODE_HASH_KEY_LABEL, CodeHashKey, IssueId, LINK_SECRET_CHARS, LinkSecret,
+    MAX_CODE_HASH_KEY_BYTES, MIN_CODE_HASH_KEY_BYTES,
+};
+pub use store::{
+    CodeVerdict, DOMAIN, FoundLink, IssuedCode, IssuedLink, PendingVerification, VerificationKind,
+    VerificationRecord, VerificationTokenStore,
+};
+pub use subject::{
+    MAX_SUBJECT_BYTES, MAX_TARGET_BYTES, VerificationPurpose, VerificationSubject,
+    VerificationTarget,
+};
+
+#[cfg(test)]
+mod tests;

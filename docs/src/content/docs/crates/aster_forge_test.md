@@ -52,7 +52,7 @@ db.close().await?;
 
 - `containers`：启用共享容器状态机（fs2 文件锁、PID 登记、租约清理）。
 - `process`：启用真实子进程 guard 和 loopback 临时端口分配。
-- `redis` / `postgres` / `mysql`：启用对应数据服务的容器 helper，各自隐含 `containers`。
+- `redis` / `postgres` / `mysql`：启用对应数据服务的容器 helper，各自隐含 `containers`。`postgres` / `mysql` 只开启 sea-orm 不带 TLS 的 `runtime-tokio`（容器走明文），被测 crate 的数据库 TLS 后端经 `aster_forge_db` 选；原来的 `postgres-native-tls` / `mysql-native-tls` 已删除。
 - `smtp`：启用 Mailpit 容器、SMTP endpoint、消息清理和消息计数 API，隐含 `containers`。
 - `logs`：启用局部日志捕获，并显式启用所需的 `tracing/std`；独立消费时不依赖其他 crate 的 feature 合并。
 

@@ -117,6 +117,7 @@ bytes = "1"
 chrono = { version = "0.4.45", default-features = false, features = ["serde"] }
 time = { version = "0.3.55", default-features = false, features = ["std", "formatting", "macros"] }
 cookie = { version = "0.18", features = ["percent-encode"] }
+data-encoding = "2.11"
 criterion = { version = "0.8", features = ["async_tokio"] }
 fs2 = "0.4"
 fuser = "0.19.0"
@@ -132,7 +133,6 @@ http-body-util = "0.1"
 httpdate = "1"
 idna = { version = "1.1.0" }
 ipnet = "2.12.3"
-jsonwebtoken = { version = "12", default-features = false }
 lettre = { version = "0.11.24", default-features = false, features = ["builder", "smtp-transport"] }
 md-5 = "0.11"
 moka = { version = "0.12.16", features = ["future"] }
@@ -151,14 +151,22 @@ rcgen = "0.14"
 reqwest = { version = "0.13", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 sea-orm = { version = "2.0.4", default-features = false, features = ["sqlx-mysql", "sqlx-postgres", "sqlx-sqlite", "macros", "with-chrono"] }
+# Only `aster_forge_db` selects sqlx's TLS backend, because sea-orm has no aws-lc-rs runtime feature.
+sqlx = { version = "0.9.1", default-features = false }
 sea-orm-migration = { version = "2.0.4", default-features = false, features = ["sqlx-mysql", "sqlx-postgres", "sqlx-sqlite"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha1 = "0.11"
 sha2 = "0.11"
 prometheus = { version = "0.14", default-features = false }
 subtle = "2"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
-testcontainers = { version = "0.28", features = ["reusable-containers"] }
+# FIXME(TLS): testcontainers defaults to `ring` (bollard's `ssl`) and its `aws-lc-rs` feature
+# chooses the other provider, so either one would put a provider into rustls next to the one the
+# crate under test chose; without both, bollard's provider-less rustls uses the process default
+# the test build's single provider decides (Docker is reached over a Unix socket anyway); remove
+# when testcontainers stops choosing a rustls provider by default (tracked in #249).
+testcontainers = { version = "0.28", default-features = false, features = ["reusable-containers"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12"] }

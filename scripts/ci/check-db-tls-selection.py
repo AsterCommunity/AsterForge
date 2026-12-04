@@ -10,13 +10,13 @@ default selects `rustls-aws-lc-rs`). The rustls crypto provider (`aster_forge_tl
 RFC 0001 (open question 1, extended by #166): a product picks each TLS backend once, on its owner
 crate, and Cargo's feature unification carries the choice to the driver:
 
-- the database runtime and TLS backend on `aster_forge_db` (`rustls` or `native-tls`), which
-  `aster_forge_db_migration` forwards; the driver is sqlx (through sea-orm and
-  sea-orm-migration);
-- the Redis TLS backend on `aster_forge_redis` (`rustls` or `native-tls`); the driver is redis-rs.
+- the database runtime and TLS backend on `aster_forge_db` (`rustls-aws-lc-rs`, `rustls-ring` or
+  `native-tls`), which `aster_forge_db_migration` forwards; the driver is sqlx (directly for
+  rustls, through sea-orm and sea-orm-migration otherwise);
+- the Redis TLS backend on `aster_forge_redis` (same features); the driver is redis-rs.
 
-Any other workspace crate that selects one (a `runtime-tokio-*` or TLS feature of a driver, an
-owner's `rustls` / `native-tls`, or an owner's default features) can put a second TLS stack into
+Any other workspace crate that selects one (a `runtime-*` or TLS feature of a driver, an owner's
+backend feature, or an owner's default features) can put a second TLS stack into
 a product, and a per-crate check cannot see a mix across crates once Cargo unifies them (#166).
 This guard reads `cargo metadata` and fails on:
 
@@ -54,7 +54,7 @@ class Family(NamedTuple):
     owners: frozenset[str]
     drivers: frozenset[str]
     driver_runtime_prefix: str | None
-    owner_features: frozenset[str] = frozenset({"rustls", "native-tls", "default"})
+    owner_features: frozenset[str] = frozenset()
     driver_features: frozenset[str] | None = None
     # Whether an owner's default features make the choice (a driver crate's default is a backend).
     default_selects: bool = True
@@ -90,8 +90,15 @@ FAMILIES = (
         frozenset({"aster_forge_db", "aster_forge_db_migration"}),
         frozenset({"sea-orm", "sea-orm-migration", "sqlx", "sqlx-core"}),
         "runtime-",
+        owner_features=DRIVER_TLS_FEATURES,
     ),
-    Family("Redis", frozenset({"aster_forge_redis"}), frozenset({"redis"}), None),
+    Family(
+        "Redis",
+        frozenset({"aster_forge_redis"}),
+        frozenset({"redis"}),
+        None,
+        owner_features=DRIVER_TLS_FEATURES,
+    ),
     Family(
         "HTTP",
         frozenset({"aster_forge_http"}),
@@ -118,9 +125,7 @@ OWNERS = FAMILIES[0].owners
 # Current violations that a tracked change removes. Each must still match a violation: a stale
 # entry fails the check, so this list only shrinks.
 # Keyed by crate and family: an exception excuses only that family's selections.
-EXCEPTIONS = {
-    ("aster_forge_config", "database"): "TODO(RFC-0001 phase 3, #172 D7): the config move drops the sea-orm features",
-}
+EXCEPTIONS: dict = {}
 
 
 def family_of(dependency: str, feature: str) -> Family | None:

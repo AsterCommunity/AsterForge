@@ -11,8 +11,18 @@ use crate::errors::Result;
 pub async fn prepare_state(config: crate::config::AppConfig) -> Result<crate::runtime::AppState> {
     let metrics = crate::runtime::metrics::create_metrics_recorder(&config.observability)?;
     let metrics_auth = crate::runtime::metrics::create_metrics_auth(&config.observability)?;
-    let database =
-        crate::db::runtime::prepare_database_handles(&config.database, metrics.clone()).await?;
+    // This process's runtime id, generated once: the mail outbox records it as `claimed_by`, and
+    // config sync filters its own notifications with it.
+    let instance = aster_forge_utils::id::RuntimeId::generate();
+    let database = crate::db::runtime::prepare_database_handles(
+        &config
+            .database
+            .clone()
+            .resolve(crate::config::DEFAULT_DATABASE_URL)?,
+        metrics.clone(),
+        instance.clone(),
+    )
+    .await?;
     // Cache degradations are counted when the shared recorder has a provider (the `metrics`
     // feature with Prometheus enabled); otherwise the cache reports none.
     let cache_metrics = match metrics.provider() {
@@ -28,8 +38,11 @@ pub async fn prepare_state(config: crate::config::AppConfig) -> Result<crate::ru
         cache_metrics,
     )
     .await?;
-    let config_sync =
-        aster_forge_config::build_config_sync_runtime(&config.config_sync, env!("CARGO_PKG_NAME"))?;
+    let config_sync = aster_forge_config::build_config_sync_runtime_with_runtime_id(
+        &config.config_sync,
+        env!("CARGO_PKG_NAME"),
+        instance.to_string(),
+    )?;
     let mail_sender = aster_forge_mail::memory_sender();
 
     Ok(crate::runtime::AppState::new(

@@ -1,17 +1,11 @@
-//! Legacy (pre-`aster_forge_`) Forge table shapes and the helpers that move products off them.
+//! The mechanics that move products off the legacy (pre-`aster_forge_`) Forge tables.
 //!
-//! **Frozen.** Before Forge owned its tables in its own migration sets
-//! ([`crate::ForgeMigrations`]), products created them under unprefixed names (`runtime_leases`,
-//! `scheduled_tasks`, `mail_outbox`, `audit_logs`, `system_config`) in their own migrations, with
-//! builders Forge exported. This module keeps those builders and names byte for byte (a test pins
-//! their SQL on every backend) for exactly two uses (a domain crate that owns its table keeps its
-//! legacy shapes and import itself, as `aster_forge_audit::legacy` does for `audit_logs`):
-//!
-//! - products' **already shipped** migrations, which keep producing the legacy tables they always
-//!   produced (only their import path changed, from `aster_forge_db::` to this module); and
-//! - the source shapes of the import helpers ([`LegacyImport`]).
-//!
-//! Never change anything here, and never use it in new migrations.
+//! Before Forge owned its tables in its own migration sets ([`crate::ForgeMigrations`]), products
+//! created them under unprefixed names (`runtime_leases`, `scheduled_tasks`, `mail_outbox`,
+//! `audit_logs`, `system_config`) in their own migrations, with builders Forge exported. Each
+//! domain crate keeps its table's frozen builders and its import (`aster_forge_audit::legacy`,
+//! `aster_forge_config::legacy`, …); this module holds the import mechanics they share
+//! ([`LegacyImport`]).
 //!
 //! **Adoption.** A product adopts the `aster_forge_*` tables with one ordinary product migration
 //! per legacy table, appended to its own list (it runs after the Forge migrations, which
@@ -26,15 +20,7 @@
 //! refers to the legacy shapes and nothing needs importing.
 
 mod import;
-mod system_config;
 
-pub use import::{LegacyImport, LegacyImportError, LegacyImportOutcome};
-pub use system_config::{
-    SYSTEM_CONFIG_CATEGORY_COLUMN, SYSTEM_CONFIG_DESCRIPTION_COLUMN, SYSTEM_CONFIG_ID_COLUMN,
-    SYSTEM_CONFIG_IS_SENSITIVE_COLUMN, SYSTEM_CONFIG_KEY_COLUMN, SYSTEM_CONFIG_KEY_UNIQUE_INDEX,
-    SYSTEM_CONFIG_NAMESPACE_COLUMN, SYSTEM_CONFIG_REQUIRES_RESTART_COLUMN,
-    SYSTEM_CONFIG_SOURCE_COLUMN, SYSTEM_CONFIG_TABLE, SYSTEM_CONFIG_UPDATED_AT_COLUMN,
-    SYSTEM_CONFIG_UPDATED_BY_COLUMN, SYSTEM_CONFIG_VALUE_COLUMN, SYSTEM_CONFIG_VALUE_TYPE_COLUMN,
-    SYSTEM_CONFIG_VISIBILITY_COLUMN, create_system_config_key_unique_index,
-    create_system_config_table, drop_system_config_table,
+pub use import::{
+    DerivedColumn, DerivedValue, LegacyImport, LegacyImportError, LegacyImportOutcome,
 };

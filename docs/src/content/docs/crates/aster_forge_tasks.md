@@ -361,7 +361,8 @@ claim 的 consumer/lane/sequence 可与真实 caller/transaction ID、begin/call
 ```rust
 aster_forge_tasks::run_leased_background_tasks(
     lease_store.clone(),
-    aster_forge_runtime::RuntimeLeaseConfig::new("aster_product.background_tasks", owner_id),
+    // `instance`：进程启动时 `RuntimeId::generate()` 生成一次的 runtime id。
+    aster_forge_runtime::RuntimeLeaseConfig::new("aster_product.background_tasks", instance),
     shutdown_token,
     move |leased_shutdown_token, fence| {
         spawn_singleton_runtime_background_tasks(state.clone(), leased_shutdown_token, fence)
@@ -488,7 +489,7 @@ let outcome = aster_forge_tasks::ensure_active_task(
 
 - process-level runtime lease；
 - lease-scoped `BackgroundTasks` group；
-- process-unique owner id；
+- 以进程的 runtime id（`aster_forge_utils::id::RuntimeId`，产品在启动时 `RuntimeId::generate()` 生成一次，同一个值也交给 mail outbox）持有 lease 和每个 scheduled task claim；
 - scheduled task catalog store；
 - scheduled task claim TTL；
 - task panic 映射；
@@ -505,6 +506,7 @@ const BACKGROUND_TASKS_LEASE: ReverseDns =
 let config = aster_forge_tasks::LeasedScheduledRuntimeConfig::new(
     NAMESPACE,
     BACKGROUND_TASKS_LEASE,
+    instance.clone(),
     lease_store.clone(),
     schedule_store.clone(),
     state,
@@ -630,7 +632,7 @@ let schedule_store = aster_forge_tasks::ScheduledTaskDbStore::connect(&ready)?;
 
 不跑 migration 的运行时用 `SchemaPreflight::new(&db).require::<RuntimeLeaseDbStore>().require::<ScheduledTaskDbStore>().run().await?`，再从同一个 `ForgeReady` 分别建两个 store。store 在启动时建一次，clone 进 `LeasedScheduledRuntimeConfig`；没有别的构造函数，entity 不公开。
 
-错误是 `ScheduledTaskStoreError`：`InvalidEntry { field, problem }`（只剩类型表达不了的值：display name 或 owner id 为空、超长，零 TTL，completion 没有推进计划时间；key 由类型保证合法。请求没有触达数据库，原样重试结果相同）、`ClaimExpiryOverflow`、`Database(DbError)`。
+错误是 `ScheduledTaskStoreError`：`InvalidEntry { field, problem }`（只剩类型表达不了的值：display name 为空、超长，零 TTL；owner id 是 `RuntimeId`，由类型保证合法，completion 没有推进计划时间；key 由类型保证合法。请求没有触达数据库，原样重试结果相同）、`ClaimExpiryOverflow`、`Database(DbError)`。
 
 claim 语义：
 

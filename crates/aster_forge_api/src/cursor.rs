@@ -257,7 +257,7 @@ pub fn parse_enabled_priority_id_cursor(
 }
 
 /// Repository page slice returned after fetching one extra row to detect a next page.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CursorSlice<T> {
     /// Items to expose to the caller after overfetch trimming.
     pub items: Vec<T>,
@@ -278,26 +278,24 @@ impl<T> CursorSlice<T> {
         }
     }
 
-    /// Builds a cursor slice from a repository result that fetched `limit + 1` rows.
+    /// Builds a cursor slice from a repository result that fetched up to `limit + 1` rows: more
+    /// than `limit` items means another page exists, and the items are cut to `limit`.
     ///
-    /// # Errors
-    ///
-    /// Returns an error when the item count or truncation limit cannot be represented by the
-    /// required integer type on the current platform.
-    pub fn from_overfetch(mut items: Vec<T>, total: u64, limit: u64) -> Result<Self> {
-        let item_count = u64::try_from(items.len())
-            .map_err(|_| ApiError::new("cursor slice item count is too large"))?;
+    /// Total by type: the conversions saturate. An item count beyond `u64::MAX` compares as
+    /// `u64::MAX`, and a `limit` beyond `usize::MAX` can never be below the item count, so
+    /// nothing is cut.
+    #[must_use]
+    pub fn from_overfetch(mut items: Vec<T>, total: u64, limit: u64) -> Self {
+        let item_count = u64::try_from(items.len()).unwrap_or(u64::MAX);
         let has_more = item_count > limit;
         if has_more {
-            let limit =
-                usize::try_from(limit).map_err(|_| ApiError::new("cursor limit is too large"))?;
-            items.truncate(limit);
+            items.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         }
-        Ok(Self {
+        Self {
             items,
             total,
             has_more,
-        })
+        }
     }
 }
 
@@ -371,7 +369,7 @@ mod tests {
             (vec![1, 2], 1, vec![1], true),
             (vec![1, 2], u64::MAX, vec![1, 2], false),
         ] {
-            let slice = CursorSlice::from_overfetch(items, u64::MAX, limit).unwrap();
+            let slice = CursorSlice::from_overfetch(items, u64::MAX, limit);
             assert_eq!(
                 (slice.items, slice.total, slice.has_more),
                 (expected, u64::MAX, has_more)
@@ -520,12 +518,12 @@ mod tests {
 
     #[test]
     fn cursor_slice_trims_overfetch_and_reports_has_more() {
-        let slice = CursorSlice::from_overfetch(vec![1, 2, 3], 10, 2).unwrap();
+        let slice = CursorSlice::from_overfetch(vec![1, 2, 3], 10, 2);
         assert_eq!(slice.items, vec![1, 2]);
         assert_eq!(slice.total, 10);
         assert!(slice.has_more);
 
-        let slice = CursorSlice::from_overfetch(vec![1, 2], 2, 2).unwrap();
+        let slice = CursorSlice::from_overfetch(vec![1, 2], 2, 2);
         assert_eq!(slice.items, vec![1, 2]);
         assert_eq!(slice.total, 2);
         assert!(!slice.has_more);

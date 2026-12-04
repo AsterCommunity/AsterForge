@@ -3,6 +3,9 @@
 //! Values in this module are loaded before the runtime component graph starts. These conservative
 //! defaults keep the generated service runnable; `config.toml` can override any subset of them.
 
+/// The service's database when the configuration names none.
+pub const DEFAULT_DATABASE_URL: &str = "sqlite://{{project-name}}.db?mode=rwc";
+
 /// Static service configuration used by the generated skeleton.
 #[derive(
     Debug, Clone, serde::Deserialize, serde::Serialize, aster_forge_config::ValidateConfig,
@@ -11,8 +14,11 @@
 pub struct AppConfig {
     /// HTTP server settings.
     pub server: ServerConfig,
-    /// Database settings.
-    pub database: DatabaseConfig,
+    /// Database settings: Forge's section, validated by `aster_forge_config`'s `db` feature. A
+    /// section without `url` gets [`DEFAULT_DATABASE_URL`] in the loader (resolved against the
+    /// config directory, like an explicit `SQLite` path); startup resolves it into the
+    /// `aster_forge_db::DatabaseConfig` it connects with.
+    pub database: aster_forge_db::DatabaseConfigInput,
     /// Cache backend settings.
     pub cache: aster_forge_cache::CacheConfig,
     /// Cross-process runtime configuration reload settings.
@@ -33,7 +39,10 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             server: ServerConfig::default(),
-            database: DatabaseConfig::default(),
+            database: aster_forge_db::DatabaseConfigInput {
+                url: Some(DEFAULT_DATABASE_URL.into()),
+                ..aster_forge_db::DatabaseConfigInput::default()
+            },
             cache: aster_forge_cache::CacheConfig {
                 backend: "memory".to_string(),
                 endpoint: aster_forge_cache::CacheEndpoint::default(),
@@ -90,39 +99,6 @@ impl Default for ServerConfig {
             port: {{server_port}},
             workers: 0,
             temp_dir: ".tmp".to_string(),
-        }
-    }
-}
-
-/// Database connection settings.
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
-#[serde(default)]
-pub struct DatabaseConfig {
-    /// Complete SeaORM URL or a credential-free base URL plus raw credentials.
-    pub url: aster_forge_db::DatabaseUrl,
-    /// Maximum pool size for non-SQLite pools and SQLite reader pools.
-    pub pool_size: u32,
-    /// Connection retry count.
-    pub retry_count: u32,
-}
-
-impl aster_forge_config::ValidatableConfig for DatabaseConfig {
-    fn validate(&self) -> aster_forge_config::Result<()> {
-        if self.pool_size == 0 {
-            return Err(aster_forge_config::ConfigCoreError::invalid_value(
-                "database pool size must be positive",
-            ));
-        }
-        Ok(())
-    }
-}
-
-impl Default for DatabaseConfig {
-    fn default() -> Self {
-        Self {
-            url: "sqlite://{{project-name}}.db?mode=rwc".into(),
-            pool_size: 10,
-            retry_count: 3,
         }
     }
 }

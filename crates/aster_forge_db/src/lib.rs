@@ -2,7 +2,8 @@
 //!
 //! This crate contains framework-neutral `SeaORM` helpers: connection setup, retry policy, offset
 //! pagination, full-text search query helpers, whitelisted sorting, transaction wrappers with
-//! outcome-aware side effects and read snapshots, and backend-aware row locking.
+//! outcome-aware side effects and read snapshots, backend-aware row locking, and the per-backend
+//! bind-parameter limit that batch statements are split by.
 //! Product migrations, entities, and repository-specific query logic intentionally remain outside
 //! this crate.
 #![cfg_attr(
@@ -17,15 +18,20 @@
     )
 )]
 
-// sqlx (through sea-orm) silently prefers native-tls when both runtimes are compiled in, so
-// "both" would leave the backend to whichever dependency edge enabled the second one (#166).
-#[cfg(all(feature = "rustls", feature = "native-tls"))]
+// One TLS backend per crate (#166): sqlx silently prefers native-tls when both are compiled in,
+// and ring over aws-lc-rs, so a second one would leave the choice to a dependency edge.
+#[cfg(any(
+    all(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
+    all(feature = "rustls-aws-lc-rs", feature = "native-tls"),
+    all(feature = "rustls-ring", feature = "native-tls"),
+))]
 compile_error!(
-    "aster_forge_db: features `rustls` and `native-tls` select the database TLS backend and are \
-     mutually exclusive; enable exactly one (`native-tls` needs `default-features = false`), and \
-     find the edge that enabled the other with `cargo tree -e features -i aster_forge_db`"
+    "aster_forge_db: features `rustls-aws-lc-rs`, `rustls-ring` and `native-tls` choose the \
+     database TLS backend and are mutually exclusive; enable exactly one (or none), and find the \
+     edge that enabled another with `cargo tree -e features -i aster_forge_db`"
 );
 
+pub mod bind_limit;
 pub mod connection;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -39,12 +45,11 @@ pub mod retry;
 pub mod schema;
 pub mod search_query;
 pub mod sort;
-#[cfg(feature = "system-config")]
-pub mod system_config;
 pub mod transaction;
 
 pub use connection::{
-    Database, DatabaseConfig, DatabaseOpen, DatabaseUrl, DbHandles, ping_database,
+    DEFAULT_POOL_SIZE, DEFAULT_RETRY_COUNT, Database, DatabaseConfig, DatabaseConfigInput,
+    DatabaseOpen, DatabaseUrl, DbHandles, ping_database,
 };
 pub use metrics::{
     DbMetricBackend, DbMetricsRecorder, DbPoolMetric, DbQueryKind, DbQueryMetric,
@@ -53,11 +58,6 @@ pub use metrics::{
 pub use schema::{
     ForgeReady, ForgeStore, SchemaCheckError, SchemaGap, SchemaOutdated, SchemaPreflight,
     SchemaPreflightError, StoreNotReady, TableSpec, Verified,
-};
-#[cfg(feature = "system-config")]
-pub use system_config::{
-    PresentedSystemConfig, SystemConfigCursorSlice, SystemConfigDbBinding, SystemConfigDbStore,
-    SystemConfigUpsert, present_system_config,
 };
 
 /// Result type returned by database helpers.
@@ -88,66 +88,6 @@ impl DatabaseErrorKind {
             self,
             Self::Deadlock | Self::SerializationFailure | Self::LockTimeout
         )
-    }
-}
-
-/// Structured `system_config` store failures that products map to their own API errors.
-///
-/// Carried by [`DbError::SystemConfig`] and read through [`DbError::system_config_error`], so
-/// products can distinguish a missing key from a forbidden deletion and read the affected key
-/// as data instead of parsing the display text. The display text is for logs only. Forge does
-/// not choose status codes; products decide, for example, that [`Self::KeyNotFound`] means
-/// "not found" and [`Self::SystemKeyDeletionForbidden`] means "forbidden".
-///
-/// New failure classes may be added, so products should keep a fallback arm.
-#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
-#[non_exhaustive]
-pub enum SystemConfigError {
-    /// No `system_config` row exists for the requested key.
-    #[error("config key '{key}' not found")]
-    KeyNotFound {
-        /// Requested key, exactly as the caller supplied it.
-        key: String,
-    },
-    /// The row is `system`-sourced; only `custom` rows can be deleted.
-    #[error("cannot delete system configuration '{key}'")]
-    SystemKeyDeletionForbidden {
-        /// Requested key, exactly as the caller supplied it.
-        key: String,
-    },
-    /// The product registry has no system definition for the key.
-    ///
-    /// This is a product wiring error rather than missing data: the caller asked Forge to seed a
-    /// key that its own registry does not declare.
-    #[error("config key '{key}' is not a registered system configuration")]
-    UnregisteredSystemKey {
-        /// Requested key, exactly as the caller supplied it.
-        key: String,
-    },
-    /// The database matched the key to a row whose stored spelling differs, which happens under
-    /// case- or accent-insensitive collations. Forge refuses to write through the alias.
-    #[error(
-        "config key spelling conflicts with an existing database key \
-         (requested {key:?}, stored {existing_key:?})"
-    )]
-    KeySpellingConflict {
-        /// Requested key, exactly as the caller supplied it.
-        key: String,
-        /// Spelling stored in the conflicting database row.
-        existing_key: String,
-    },
-}
-
-impl SystemConfigError {
-    /// Returns the requested key the failure refers to.
-    #[must_use]
-    pub fn key(&self) -> &str {
-        match self {
-            Self::KeyNotFound { key }
-            | Self::SystemKeyDeletionForbidden { key }
-            | Self::UnregisteredSystemKey { key }
-            | Self::KeySpellingConflict { key, .. } => key,
-        }
     }
 }
 
@@ -256,12 +196,27 @@ pub enum DbError {
     /// Operation failed with an error that should not be retried.
     #[error("non-retryable error: {0}")]
     NonRetryable(String),
-    /// A `system_config` store operation failed with a structured, non-retryable domain error.
-    ///
-    /// The display text keeps the `non-retryable error:` prefix of [`Self::NonRetryable`], which
-    /// these failures used before they were structured.
-    #[error("non-retryable error: {0}")]
-    SystemConfig(SystemConfigError),
+    /// The database URL requires TLS (`sslmode=require` and stricter on `PostgreSQL`,
+    /// `ssl-mode=REQUIRED` and stricter on `MySQL`), but this crate was built without a TLS
+    /// backend; the source names the feature to enable. Not retryable: nothing connected.
+    #[error("the database URL requires TLS, which this build lacks")]
+    Tls(#[source] aster_forge_tls::TlsNotCompiled),
+    /// The database URL names no supported backend. Forge connects to `sqlite`,
+    /// `postgres`/`postgresql` and `mysql` URLs only (`MariaDB` is not supported, #174). Returned
+    /// by configuration validation, before any connection; not retryable.
+    #[error(
+        "unsupported database URL scheme {}: use a `sqlite:`, `postgres://`, `postgresql://` or `mysql://` URL",
+        describe_scheme(.scheme.as_deref())
+    )]
+    UnsupportedUrlScheme {
+        /// The URL's scheme, or `None` when the URL has no `scheme://` prefix (the text before
+        /// a bare `:` may be a username, so it is not echoed).
+        scheme: Option<String>,
+    },
+}
+
+fn describe_scheme(scheme: Option<&str>) -> String {
+    scheme.map_or_else(|| "(none)".to_string(), |scheme| format!("`{scheme}`"))
 }
 
 impl DbError {
@@ -307,17 +262,6 @@ impl DbError {
         }
     }
 
-    /// Returns the structured `system_config` failure, when this error is one.
-    ///
-    /// Products map these to their own API errors instead of inspecting the display text.
-    #[must_use]
-    pub fn system_config_error(&self) -> Option<&SystemConfigError> {
-        match self {
-            Self::SystemConfig(error) => Some(error),
-            _ => None,
-        }
-    }
-
     /// Returns whether this error came from a commit with an unknown final outcome.
     #[must_use]
     pub fn commit_outcome_is_unknown(&self) -> bool {
@@ -345,12 +289,6 @@ impl DbError {
     }
 }
 
-impl From<SystemConfigError> for DbError {
-    fn from(value: SystemConfigError) -> Self {
-        Self::SystemConfig(value)
-    }
-}
-
 impl From<sea_orm::DbErr> for DbError {
     fn from(value: sea_orm::DbErr) -> Self {
         match database_error_kind(&value) {
@@ -362,7 +300,7 @@ impl From<sea_orm::DbErr> for DbError {
 
 #[cfg(test)]
 mod tests {
-    use super::{DatabaseErrorKind, DbError, SystemConfigError, database_error_kind_from_signals};
+    use super::{DatabaseErrorKind, DbError, database_error_kind_from_signals};
     use sea_orm::sqlx::error::ErrorKind;
 
     #[test]
@@ -504,65 +442,5 @@ mod tests {
 
         assert!(matches!(error, DbError::DatabaseOperation(_)));
         assert!(error.to_string().contains("custom failure"));
-    }
-
-    #[test]
-    fn system_config_errors_carry_the_key_as_data_and_keep_log_text() {
-        let key = "it's 键 🔑";
-        let cases = [
-            (
-                SystemConfigError::KeyNotFound {
-                    key: key.to_string(),
-                },
-                format!("config key '{key}' not found"),
-            ),
-            (
-                SystemConfigError::SystemKeyDeletionForbidden {
-                    key: key.to_string(),
-                },
-                format!("cannot delete system configuration '{key}'"),
-            ),
-            (
-                SystemConfigError::UnregisteredSystemKey {
-                    key: key.to_string(),
-                },
-                format!("config key '{key}' is not a registered system configuration"),
-            ),
-            (
-                SystemConfigError::KeySpellingConflict {
-                    key: key.to_string(),
-                    existing_key: "IT'S 键 🔑".to_string(),
-                },
-                "config key spelling conflicts with an existing database key \
-                 (requested \"it's 键 🔑\", stored \"IT'S 键 🔑\")"
-                    .to_string(),
-            ),
-        ];
-        for (system_config_error, message) in cases {
-            assert_eq!(system_config_error.key(), key);
-            assert_eq!(system_config_error.to_string(), message);
-            let error = DbError::from(system_config_error.clone());
-            assert_eq!(error.system_config_error(), Some(&system_config_error));
-            assert_eq!(error.to_string(), format!("non-retryable error: {message}"));
-            assert!(!error.is_retryable());
-            assert_eq!(error.database_error_kind(), None);
-            assert!(!error.commit_outcome_is_unknown());
-            assert!(std::error::Error::source(&error).is_none());
-        }
-    }
-
-    #[test]
-    fn other_db_errors_are_not_system_config_errors() {
-        let errors = [
-            DbError::database_connection("offline"),
-            DbError::database_operation("config key 'x' not found"),
-            DbError::database_operation_classified("conflict", DatabaseErrorKind::UniqueConstraint),
-            DbError::commit_outcome_unknown("lost", None),
-            DbError::RetryExhausted,
-            DbError::non_retryable("cannot delete system configuration"),
-        ];
-        for error in errors {
-            assert_eq!(error.system_config_error(), None, "{error}");
-        }
     }
 }

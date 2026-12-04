@@ -9,17 +9,26 @@
 //! contains the table (`run_product_migrations` with `aster_forge_audit::migrations()` extended, or a
 //! `SchemaPreflight` requiring the store). The entity is crate-private: products use the store.
 
-use aster_forge_db::DbError;
+use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
+
+use aster_forge_api::CursorSlice;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::transaction::InTransaction;
+use aster_forge_db::{DatabaseErrorKind, DbError};
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, SubsecRound, Utc};
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
-    ExprTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, sea_query::Expr,
+    ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait,
+    ExprTrait, Iterable, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    TryInsertResult, sea_query::Expr,
 };
 
+pub(crate) mod digest;
 pub(crate) mod entity;
 
-use entity::{ActiveModel, Column, Entity, Model};
+use digest::{REQUEST_DIGEST_BYTES, RequestFields, request_digest};
+use entity::{ActiveModel, Column, Entity, KeyColumn, Model};
 
 /// The audit domain: the name of its migration set, the prefix of its migration entries
 /// (`com.astercosm.forge.audit/<entry>`) and [`AuditLogStore`]'s `ForgeStore::DOMAIN`.
@@ -117,8 +126,9 @@ impl std::fmt::Display for AuditLogFieldProblem {
 
 /// Errors returned by [`AuditLogStore`] and the [`crate::AuditWriter`] built on it.
 ///
-/// `Display` never shows record values or driver text: [`Self::InvalidEntry`] names the field and
-/// the rule, and [`Self::Database`] keeps the driver error as its `source()`.
+/// `Display` never shows record values, keys or driver text: [`Self::InvalidEntry`] names the
+/// field and the rule, [`Self::IdempotencyConflict`] names no key, and [`Self::Database`] keeps
+/// the driver error as its `source()`.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum AuditLogStoreError {
@@ -131,6 +141,17 @@ pub enum AuditLogStoreError {
         /// Why it was refused.
         problem: AuditLogFieldProblem,
     },
+    /// An idempotency key is already taken by a row created from a different request: another
+    /// entry, or the same action with different content. In a batch, two requests sharing a key
+    /// with different content are the same error. A single create, and a batch refused for a key
+    /// repeated inside it, wrote nothing. A conflict in a chunk of
+    /// [`AuditLogStore::create_many`] undoes only that chunk: the chunks committed before it stay,
+    /// and [`AuditLogBatchError::unconfirmed`] names what is left. A conflict with a stored row in
+    /// [`AuditLogStore::create_many_in`] may leave the batch's other rows in the product's
+    /// transaction, which the product rolls back. Retrying the same request fails
+    /// the same way; the caller reused a key for two entries, a product bug.
+    #[error("the audit log idempotency key is already used by a different request")]
+    IdempotencyConflict,
     /// A database operation failed. The `DbError` (its `source()`) carries Forge's
     /// classification: retryable or not, commit outcome unknown, driver error kind.
     #[error("the audit log database operation failed")]
@@ -150,6 +171,8 @@ type Result<T> = std::result::Result<T, AuditLogStoreError>;
 pub struct AuditLogEntry {
     /// Stable row id.
     pub id: i64,
+    /// The idempotency key the row was created with (`legacy:<id>` for an imported legacy row).
+    pub idempotency_key: IdempotencyKey,
     /// Actor user id. System events use `0`.
     pub user_id: i64,
     /// Stable action wire value.
@@ -174,6 +197,7 @@ impl From<Model> for AuditLogEntry {
     fn from(model: Model) -> Self {
         Self {
             id: model.id,
+            idempotency_key: model.idempotency_key.0,
             user_id: model.user_id,
             action: model.action,
             entity_type: model.entity_type,
@@ -187,9 +211,124 @@ impl From<Model> for AuditLogEntry {
     }
 }
 
+/// What [`AuditLogStore::create_in`] did with a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "an outcome tells whether this call recorded the entry"]
+pub enum AuditLogCreateOutcome {
+    /// The request stored a new row; the entry is that row.
+    Created(AuditLogEntry),
+    /// A row with the request's idempotency key was already stored, created from the same
+    /// request: an earlier attempt recorded it (its response may have been lost). Nothing was
+    /// written. The entry is the stored row, with the first attempt's `created_at`.
+    AlreadyPresent(AuditLogEntry),
+}
+
+impl AuditLogCreateOutcome {
+    /// The row, created now or earlier.
+    #[must_use]
+    pub fn entry(&self) -> &AuditLogEntry {
+        match self {
+            Self::Created(entry) | Self::AlreadyPresent(entry) => entry,
+        }
+    }
+
+    /// The row, created now or earlier.
+    #[must_use]
+    pub fn into_entry(self) -> AuditLogEntry {
+        match self {
+            Self::Created(entry) | Self::AlreadyPresent(entry) => entry,
+        }
+    }
+}
+
+/// What [`AuditLogStore::create_many`] and [`AuditLogStore::create_many_in`] stored.
+///
+/// It does not split the entries into created now and stored earlier: one multi-row insert
+/// cannot report that on `MySQL`, whose driver counts a skipped duplicate like an inserted row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AuditLogBatchOutcome {
+    /// The distinct entries of the batch (requests repeating a key with the same content count
+    /// once), every one of them now stored: created by this call or by an earlier one.
+    pub entries: u64,
+}
+
+/// Why [`AuditLogStore::create_many`] stopped, and the requests it did not confirm.
+///
+/// The batch is stored in chunks of at most the backend's bind-parameter limit, each in its own
+/// transaction: every chunk committed before the failure stays stored. `unconfirmed` holds every
+/// request of the batch whose entry is not among them, in request order (all of them when the
+/// batch was refused before any write, for an invalid request or a key repeated with different
+/// content). It may include entries of the failed chunk that are stored after all, when the
+/// failure left the commit outcome unknown: writing the unconfirmed requests again is safe, since
+/// each carries its idempotency key.
+///
+/// `Display` and `Debug` show no record values, keys or driver text: `Display` the error's fixed
+/// text and how many requests are unconfirmed, `Debug` the error's variant and classification
+/// and the same count. The driver error stays reachable through `error`.
+#[derive(thiserror::Error)]
+#[error("an audit log batch stopped with {} requests unconfirmed", .unconfirmed.len())]
+pub struct AuditLogBatchError {
+    /// What stopped the batch.
+    #[source]
+    pub error: AuditLogStoreError,
+    /// The requests whose entries are not confirmed stored, in request order.
+    pub unconfirmed: Vec<AuditLogCreate>,
+}
+
+/// The same contract as `Display`: the error's variant and classification, never a record
+/// value, a key or driver text (a driver error can quote the values of a row).
+impl std::fmt::Debug for AuditLogBatchError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AuditLogBatchError")
+            .field("error", &ErrorClass(&self.error))
+            .field("unconfirmed", &self.unconfirmed.len())
+            .finish()
+    }
+}
+
+/// An [`AuditLogStoreError`] shown without driver text.
+struct ErrorClass<'a>(&'a AuditLogStoreError);
+
+impl std::fmt::Debug for ErrorClass<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            AuditLogStoreError::InvalidEntry { field, problem } => formatter
+                .debug_struct("InvalidEntry")
+                .field("field", field)
+                .field("problem", problem)
+                .finish(),
+            AuditLogStoreError::IdempotencyConflict => formatter.write_str("IdempotencyConflict"),
+            AuditLogStoreError::Database(error) => formatter
+                .debug_struct("Database")
+                .field("kind", &error.database_error_kind())
+                .field("retryable", &error.is_retryable())
+                .field("commit_outcome_unknown", &error.commit_outcome_is_unknown())
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
 /// Product-neutral request to insert one audit log row.
+///
+/// A retry of a create is the same entry when it carries the same key and content. The store
+/// compares a retry with the stored row through a digest of the content only: every field except
+/// `created_at`. A retry rebuilt later, with a fresh `created_at`, returns
+/// [`AuditLogCreateOutcome::AlreadyPresent`] with the stored row, which keeps the first attempt's
+/// timestamp. A different content under the same key fails with
+/// [`AuditLogStoreError::IdempotencyConflict`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditLogCreate {
+    /// Identifies this entry across retries: a create whose key is already stored returns that
+    /// row instead of recording the action again. Mint it once per audited event, before the
+    /// first attempt, and reuse it for every retry of that event: an id the product already
+    /// keeps for the event, or a UUID generated with the event and kept with it. Never a fresh
+    /// value per attempt. `<action>:<request id>` is a valid key only when the request records
+    /// at most one entry per action, and it covers only retries inside that request (a client's
+    /// retry is a new request with a new id). Keys starting with `legacy:` are taken by imported
+    /// legacy rows.
+    pub idempotency_key: IdempotencyKey,
     /// Actor user id. System events use `0`.
     pub user_id: i64,
     /// Stable action wire value.
@@ -235,20 +374,39 @@ impl AuditLogCreate {
         self.created_at = self
             .created_at
             .trunc_subsecs(AUDIT_LOG_CREATED_AT_SUBSEC_DIGITS);
-        Ok(StoredAuditLog(self))
+        Ok(StoredAuditLog::new(self))
     }
 }
 
 /// An [`AuditLogCreate`] that passed validation and holds the values the row will hold, so the
-/// entry built from it equals a later read of the row on every backend.
+/// entry built from it equals a later read of the row on every backend, and its request digest.
 #[derive(Clone)]
-struct StoredAuditLog(AuditLogCreate);
+struct StoredAuditLog {
+    request: AuditLogCreate,
+    digest: [u8; REQUEST_DIGEST_BYTES],
+}
 
 impl StoredAuditLog {
+    fn new(request: AuditLogCreate) -> Self {
+        let digest = request_digest(&RequestFields {
+            user_id: request.user_id,
+            action: &request.action,
+            entity_type: &request.entity_type,
+            entity_id: request.entity_id,
+            entity_name: request.entity_name.as_deref(),
+            details: request.details.as_deref(),
+            ip_address: request.ip_address.as_deref(),
+            user_agent: request.user_agent.as_deref(),
+        });
+        Self { request, digest }
+    }
+
     fn into_active_model(self) -> ActiveModel {
-        let Self(request) = self;
+        let Self { request, digest } = self;
         ActiveModel {
             id: sea_orm::ActiveValue::NotSet,
+            idempotency_key: Set(KeyColumn(request.idempotency_key)),
+            request_digest: Set(digest.to_vec()),
             user_id: Set(request.user_id),
             action: Set(request.action),
             entity_type: Set(request.entity_type),
@@ -263,9 +421,10 @@ impl StoredAuditLog {
 
     /// The row this request became under the id the insert reported.
     fn into_entry(self, id: i64) -> AuditLogEntry {
-        let Self(request) = self;
+        let Self { request, .. } = self;
         AuditLogEntry {
             id,
+            idempotency_key: request.idempotency_key,
             user_id: request.user_id,
             action: request.action,
             entity_type: request.entity_type,
@@ -300,38 +459,23 @@ pub struct AuditLogQuery<'a> {
     pub cursor: Option<(DateTime<Utc>, i64)>,
 }
 
-/// Result of an audit log cursor query.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuditLogCursorSlice {
-    /// Current page items.
-    pub items: Vec<AuditLogEntry>,
-    /// Total rows matching the filters before cursor slicing.
-    pub total: u64,
-    /// Whether another page exists after this slice.
-    pub has_more: bool,
-}
-
-impl AuditLogCursorSlice {
-    /// `limit` is the clamped page size (at most 200); the query fetched up to `limit + 1` rows.
-    fn from_overfetch(items: Vec<Model>, total: u64, limit: u64) -> Self {
-        let mut items: Vec<AuditLogEntry> = items.into_iter().map(AuditLogEntry::from).collect();
-        // Both conversions are lossless for a clamped limit; saturating keeps them total.
-        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-        let has_more = items.len() > limit;
-        items.truncate(limit);
-        Self {
-            items,
-            total,
-            has_more,
-        }
-    }
-}
-
 /// The audit log store, over the connection of the `ForgeReady` it was connected from. Build it
 /// once at startup with `AuditLogStore::connect(&ready)` and clone it (clones share the pool).
 ///
-/// Writes that must commit atomically with product data use the `_in` variants, which take the
-/// product's transaction. Everything else runs on the store's connection.
+/// Products record audit with one of two semantics (#272), each with one entry point (see the
+/// crate docs' "which entry point"): best-effort through [`crate::AuditWriter`], the default,
+/// which never rolls back the business; and atomic through [`Self::create_in`] /
+/// [`Self::create_many_in`] in the product's transaction (`&impl InTransaction`), where an audit
+/// failure rolls the business back. [`Self::create_many`] replays the writer's unconfirmed
+/// records; it and the reads run on the store's connection. There is no third mode that writes
+/// on the caller's connection and swallows the error, and no single create outside a
+/// transaction:
+///
+/// ```compile_fail,E0599
+/// async fn standalone(store: &aster_forge_audit::AuditLogStore, request: aster_forge_audit::AuditLogCreate) {
+///     let _ = store.create(request).await;
+/// }
+/// ```
 ///
 /// The entity and its row types stay inside this crate; products cannot name them:
 ///
@@ -388,59 +532,119 @@ impl AuditLogStore {
         &self.db
     }
 
-    /// Inserts one audit log row and returns it.
+    /// Records one audit entry in the product's transaction, once per idempotency key, so it
+    /// commits or rolls back with the product's own writes: **atomic audit only** (#272), for
+    /// changes that must not happen without their entry (a role or permission change, a forced
+    /// purge). Any error, an [`AuditLogStoreError::IdempotencyConflict`] included, is meant to
+    /// roll the product's transaction back: the operation must not count without its entry.
+    /// Ordinary operations (logins, downloads) record best-effort through [`crate::AuditWriter`]
+    /// after their own commit, which never rolls the business back; don't call this and swallow
+    /// the error.
     ///
-    /// The insert is the only statement: the entry is built from the request and the id the
-    /// insert reported (`RETURNING id` where the backend supports it, as `PostgreSQL` does, the
-    /// driver's last insert id on `MySQL`), never read back, so no failure after the write can
-    /// report a stored row as failed. A retryable error (lock timeout, deadlock) comes from the
-    /// insert itself, which then wrote nothing. A lost response to the insert (a dropped
-    /// connection) leaves the outcome unknown, as for any write; it is not classified retryable,
-    /// and a caller that retries it anyway must check the table first. The entry equals what a
-    /// later read returns, on every backend (`created_at` at microsecond precision).
+    /// One `INSERT` that does nothing when the key is taken (`ON CONFLICT DO NOTHING` on
+    /// `PostgreSQL` and `SQLite`, `ON DUPLICATE KEY UPDATE id = id` on `MySQL`, never
+    /// `INSERT IGNORE`, which would hide other errors):
+    ///
+    /// - **Inserted:** [`AuditLogCreateOutcome::Created`], built from the request and the id the
+    ///   insert reported (`RETURNING id` where the backend supports it, the driver's last insert
+    ///   id on `MySQL`), never read back.
+    /// - **Key taken:** the stored row is read (a locking read, so the transaction sees the latest
+    ///   committed row) and its request digest compared with this request's. Equal is
+    ///   [`AuditLogCreateOutcome::AlreadyPresent`] with the stored row; different is
+    ///   [`AuditLogStoreError::IdempotencyConflict`]. Nothing is written either way.
+    ///
+    /// A retryable error comes from one of two statements, and the create wrote nothing: the
+    /// insert itself (lock timeout, deadlock), or, only after the insert found the key taken, the
+    /// read of the stored row (a lock timeout, or a serialization failure when the row was deleted
+    /// between the insert and the read, for example by [`Self::delete_before`] purging it
+    /// concurrently). A create whose insert stored the row never reads it back. Retrying after a
+    /// failed statement belongs to the product's transaction retry, since the failure may have
+    /// ended the transaction. When the product's commit response is lost, rerunning its
+    /// transaction with the same key and request is safe: it returns the row the lost commit
+    /// stored, or records the entry if that commit stored nothing. The returned entry equals
+    /// what a later read returns, on every backend (`created_at` at microsecond precision).
+    ///
+    /// Inside a product transaction whose snapshot predates the row holding the key, the
+    /// backends differ: `MySQL`'s repeatable read finds the row through the locking read, while
+    /// `PostgreSQL` at repeatable read or serializable refuses the insert itself with a
+    /// retryable serialization failure, and the product reruns its transaction.
     ///
     /// # Errors
     ///
-    /// Returns an error when the request is invalid or the insert fails.
-    pub async fn create(&self, request: AuditLogCreate) -> Result<AuditLogEntry> {
-        create_row(&self.db, request).await
-    }
-
-    /// Inserts one audit log row in the product's transaction, so it commits or rolls back with
-    /// the product's own writes. Like [`Self::create`], one statement and no read-back.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the request is invalid or the insert fails.
+    /// [`AuditLogStoreError::InvalidEntry`] when the request is invalid,
+    /// [`AuditLogStoreError::IdempotencyConflict`] when its key belongs to a different request,
+    /// and [`AuditLogStoreError::Database`] when the insert or the read after a conflict fails.
+    /// A row whose key the insert found taken but the read then could not find (deleted in
+    /// between) is a retryable `Database` error classified as a serialization failure.
     pub async fn create_in(
         &self,
-        txn: &DatabaseTransaction,
+        txn: &impl InTransaction,
         request: AuditLogCreate,
-    ) -> Result<AuditLogEntry> {
+    ) -> Result<AuditLogCreateOutcome> {
         create_row(txn, request).await
     }
 
-    /// Validates every request, then inserts them in one statement. Nothing is inserted when one
-    /// is invalid; an empty batch does nothing.
+    /// Records a batch of audit entries on the store's connection, once per idempotency key, in
+    /// chunks that each commit on their own: the call to replay records with, such as the
+    /// writer's [`crate::AuditWriter::unconfirmed`] ones.
+    ///
+    /// Every request is validated and its digest computed before the database is touched. Two
+    /// requests sharing a key are one entry when their content is the same (the first one's
+    /// `created_at` is stored) and [`AuditLogStoreError::IdempotencyConflict`] when it differs;
+    /// either refusal writes nothing. The entries are then split into chunks within the
+    /// backend's bind-parameter limit ([`aster_forge_db::bind_limit`]), in request order. Each
+    /// chunk is one transaction: one multi-row `INSERT` skips every key already taken (the same
+    /// conflict clause as [`Self::create_in`]), and one locking read fetches the digest stored under
+    /// every key of the chunk. Each must equal its request's, or the chunk rolls back with
+    /// [`AuditLogStoreError::IdempotencyConflict`]: a conflict found in the table undoes only the
+    /// failing chunk, unlike a key repeated inside the batch, which is refused before any write.
+    /// A failed chunk stops the batch; the chunks before it stay committed, and the caller learns
+    /// what is left from [`AuditLogBatchError::unconfirmed`]. An empty batch does nothing.
+    ///
+    /// A retry of a batch, or of its unconfirmed requests, after a failure or a lost response is
+    /// safe: entries already stored are found, and only missing ones are created, as long as
+    /// their rows still exist (an entry whose row retention removed is created again). Concurrent
+    /// batches sharing keys can deadlock on `MySQL` (`InnoDB`'s duplicate-key locks); the error is
+    /// a retryable `Database` error, and retrying is safe for the same reason.
     ///
     /// # Errors
     ///
-    /// Returns an error when a request is invalid or the database operation fails.
-    pub async fn create_many(&self, requests: Vec<AuditLogCreate>) -> Result<()> {
-        create_rows(&self.db, requests).await
+    /// [`AuditLogBatchError`], whose `error` is [`AuditLogStoreError::InvalidEntry`] for the
+    /// first invalid request, [`AuditLogStoreError::IdempotencyConflict`] as above, or
+    /// [`AuditLogStoreError::Database`] when a statement or a commit fails (a key that
+    /// disappeared between a chunk's insert and its read is a retryable serialization failure),
+    /// and whose `unconfirmed` holds the requests to write again.
+    pub async fn create_many(
+        &self,
+        requests: Vec<AuditLogCreate>,
+    ) -> std::result::Result<AuditLogBatchOutcome, AuditLogBatchError> {
+        create_rows_in_chunks(&self.db, requests).await
     }
 
-    /// [`Self::create_many`] in the product's transaction.
+    /// Records a batch in the product's transaction, so it commits or rolls back with the
+    /// product's writes: the same checks and chunked statements as [`Self::create_many`], run
+    /// directly in `txn`. **Atomic audit only** (#272), as [`Self::create_in`]: an audit failure
+    /// rolls the business back; best-effort callers use [`crate::AuditWriter`].
+    ///
+    /// `txn` is any [`InTransaction`]: `&txn` for a transaction the product owns, `txn` itself in a
+    /// `with_transaction` callback, or a lent [`aster_forge_db::transaction::TransactionRef`].
+    /// A lent transaction can't begin a savepoint, so the batch runs without one: an error may
+    /// leave some of the batch's rows in the product's transaction. Only an
+    /// [`AuditLogStoreError::InvalidEntry`], and an [`AuditLogStoreError::IdempotencyConflict`]
+    /// for a key repeated inside the batch, are refused before any write. On any other error,
+    /// a conflict with a stored row included, roll the product's transaction back (a key reused
+    /// for two entries is a product bug, and a `Database` error may have ended the transaction
+    /// already, as a `MySQL` deadlock does), and rerun it if the error was retryable.
     ///
     /// # Errors
     ///
-    /// Returns an error when a request is invalid or the database operation fails.
+    /// [`AuditLogStoreError`] as in [`Self::create_many`].
     pub async fn create_many_in(
         &self,
-        txn: &DatabaseTransaction,
+        txn: &impl InTransaction,
         requests: Vec<AuditLogCreate>,
-    ) -> Result<()> {
-        create_rows(txn, requests).await
+    ) -> Result<AuditLogBatchOutcome> {
+        create_rows_in(txn, &requests).await
     }
 
     /// Counts rows created in `[start, end)`.
@@ -544,7 +748,7 @@ impl AuditLogStore {
     pub async fn find_with_filters_cursor(
         &self,
         query: AuditLogQuery<'_>,
-    ) -> Result<AuditLogCursorSlice> {
+    ) -> Result<CursorSlice<AuditLogEntry>> {
         let mut statement = Entity::find();
         let limit = query.limit.clamp(1, 200);
 
@@ -585,50 +789,269 @@ impl AuditLogStore {
             let total = count.count(snapshot).await.map_err(database)?;
             // Test hook: a write committed here must not reach the page read below.
             aster_forge_db::pause_point!("audit_log_cursor.after_count");
-            let items = page.all(snapshot).await.map_err(database)?;
-            Ok(AuditLogCursorSlice::from_overfetch(items, total, limit))
+            let items = page
+                .all(snapshot)
+                .await
+                .map_err(database)?
+                .into_iter()
+                .map(AuditLogEntry::from)
+                .collect();
+            Ok(CursorSlice::from_overfetch(items, total, limit))
         })
         .await
     }
 }
 
-/// One `INSERT`, and the entry built from what it stored. `ActiveModel::insert` would read the
-/// row back on backends without `RETURNING` (`MySQL`, and `SQLite` unless sea-orm's
+/// One `INSERT ... ON CONFLICT DO NOTHING`, and the entry built from what it stored or, when the
+/// key was taken, the stored row if it came from the same request. `ActiveModel::insert` would
+/// read the row back on backends without `RETURNING` (`MySQL`, and `SQLite` unless sea-orm's
 /// `sqlite-use-returning-for-3_35` happens to be unified in): a failure of that read after an
 /// autocommitted insert reported a stored row as a retryable error, and the retry stored it twice.
-async fn create_row<C>(db: &C, request: AuditLogCreate) -> Result<AuditLogEntry>
+async fn create_row<C>(db: &C, request: AuditLogCreate) -> Result<AuditLogCreateOutcome>
 where
     C: ConnectionTrait,
 {
     let stored = request.into_stored()?;
-    let id = Entity::insert(stored.clone().into_active_model())
-        .exec(db)
-        .await
-        .map_err(database)?
-        .last_insert_id;
-    // Test hook: the row is written (committed, outside a transaction). Nothing after this point
-    // may touch the database, or its failure would report a stored row as failed.
-    aster_forge_db::pause_point!("audit_log_create.after_insert");
-    Ok(stored.into_entry(id))
-}
-
-/// Validates and inserts `requests` on `db`; the writer calls it in its own transaction on the
-/// store's connection.
-pub(crate) async fn create_rows<C>(db: &C, requests: Vec<AuditLogCreate>) -> Result<()>
-where
-    C: ConnectionTrait,
-{
-    if requests.is_empty() {
-        return Ok(());
-    }
-    let models = requests
-        .into_iter()
-        .map(|request| request.into_stored().map(StoredAuditLog::into_active_model))
-        .collect::<Result<Vec<_>>>()?;
-    Entity::insert_many(models)
+    // On `MySQL` sea-orm renders `ON DUPLICATE KEY UPDATE id = id` (the primary key, a no-op
+    // update) and reports the no-op as a conflict: `last_insert_id` is 0 when no row was inserted.
+    let inserted = Entity::insert(stored.clone().into_active_model())
+        .on_conflict_do_nothing_on([Column::IdempotencyKey])
         .exec(db)
         .await
         .map_err(database)?;
+    match inserted {
+        TryInsertResult::Inserted(result) => {
+            // Test hook: the row is written (committed, outside a transaction). Nothing after
+            // this point may touch the database, or its failure would report a stored row as
+            // failed.
+            aster_forge_db::pause_point!("audit_log_create.after_insert");
+            Ok(AuditLogCreateOutcome::Created(
+                stored.into_entry(result.last_insert_id),
+            ))
+        }
+        // `Empty` means no statement ran, which a single row never produces; reading by the key
+        // is correct for it too.
+        TryInsertResult::Conflicted | TryInsertResult::Empty => already_present(db, stored).await,
+    }
+}
+
+/// The stored row holding `stored`'s key, if it was created from the same request. Runs only
+/// after an insert that wrote nothing, so any failure here leaves nothing written.
+async fn already_present<C>(db: &C, stored: StoredAuditLog) -> Result<AuditLogCreateOutcome>
+where
+    C: ConnectionTrait,
+{
+    // A locking read: inside a `MySQL` repeatable-read transaction a plain read would use the
+    // transaction's snapshot, which may predate the row that took the key. (`SQLite` has one
+    // writer and no row locks; sea-query renders no lock clause there.)
+    let existing = Entity::find()
+        .filter(Column::IdempotencyKey.eq(stored.request.idempotency_key.as_str()))
+        .lock_shared()
+        .one(db)
+        .await
+        .map_err(database)?
+        .ok_or_else(key_disappeared)?;
+    if existing.request_digest.as_slice() != stored.digest.as_slice() {
+        return Err(AuditLogStoreError::IdempotencyConflict);
+    }
+    Ok(AuditLogCreateOutcome::AlreadyPresent(AuditLogEntry::from(
+        existing,
+    )))
+}
+
+/// The key was taken when the insert ran and is free now: the row was deleted in between. A
+/// retry inserts it.
+fn key_disappeared() -> AuditLogStoreError {
+    AuditLogStoreError::Database(DbError::database_operation_classified(
+        "the audit log row holding the idempotency key disappeared",
+        DatabaseErrorKind::SerializationFailure,
+    ))
+}
+
+/// A validated batch: one entry per distinct key, in the order of each key's first request.
+struct StoredBatch {
+    entries: Vec<StoredAuditLog>,
+}
+
+impl StoredBatch {
+    /// Validates every request and folds requests repeating a key: the same content is one
+    /// entry, a different content is a conflict. Nothing touches the database.
+    fn new(requests: &[AuditLogCreate]) -> Result<Self> {
+        let mut entries: Vec<StoredAuditLog> = Vec::with_capacity(requests.len());
+        let mut digests = HashMap::with_capacity(requests.len());
+        for request in requests {
+            let stored = request.clone().into_stored()?;
+            match digests.get(stored.request.idempotency_key.as_str()) {
+                Some(digest) if digest == &stored.digest => {}
+                Some(_) => return Err(AuditLogStoreError::IdempotencyConflict),
+                None => {
+                    digests.insert(
+                        stored.request.idempotency_key.as_str().to_owned(),
+                        stored.digest,
+                    );
+                    entries.push(stored);
+                }
+            }
+        }
+        Ok(Self { entries })
+    }
+
+    fn outcome(&self) -> AuditLogBatchOutcome {
+        AuditLogBatchOutcome {
+            // A `usize` always fits a `u64` on the platforms Forge supports; saturate regardless.
+            entries: u64::try_from(self.entries.len()).unwrap_or(u64::MAX),
+        }
+    }
+
+    /// The entries split into statements `backend` accepts: each chunk's multi-row insert binds
+    /// one value per column and row, and its read-back one value per key, both within
+    /// [`aster_forge_db::bind_limit`].
+    fn into_chunks(self, backend: DatabaseBackend) -> Vec<Vec<StoredAuditLog>> {
+        // Every column but `id` is bound per row; counting them all stays on the safe side.
+        let columns = NonZeroUsize::new(Column::iter().count()).unwrap_or(NonZeroUsize::MIN);
+        let rows = aster_forge_db::bind_limit::items_per_statement(backend, columns).get();
+        let mut chunks = Vec::with_capacity(self.entries.len().div_ceil(rows));
+        let mut chunk = Vec::with_capacity(rows.min(self.entries.len()));
+        for entry in self.entries {
+            if chunk.len() == rows {
+                chunks.push(std::mem::take(&mut chunk));
+            }
+            chunk.push(entry);
+        }
+        if !chunk.is_empty() {
+            chunks.push(chunk);
+        }
+        chunks
+    }
+}
+
+/// Validates `requests`, then inserts and checks them in one transaction on the store's
+/// connection, in as many statements as the backend's bind-parameter limit needs: all of them or
+/// none. The writer stores each of its chunks this way.
+pub(crate) async fn create_rows(
+    db: &DatabaseConnection,
+    requests: &[AuditLogCreate],
+) -> Result<AuditLogBatchOutcome> {
+    let batch = StoredBatch::new(requests)?;
+    let outcome = batch.outcome();
+    if batch.entries.is_empty() {
+        return Ok(outcome);
+    }
+    aster_forge_db::transaction::with_transaction(db, async move |txn| {
+        store_chunks(txn, batch).await
+    })
+    .await?;
+    Ok(outcome)
+}
+
+/// [`create_rows`] in the product's transaction: the chunks run directly in it, since a lent
+/// transaction can't begin a savepoint.
+async fn create_rows_in(
+    txn: &impl InTransaction,
+    requests: &[AuditLogCreate],
+) -> Result<AuditLogBatchOutcome> {
+    let batch = StoredBatch::new(requests)?;
+    let outcome = batch.outcome();
+    store_chunks(txn, batch).await?;
+    Ok(outcome)
+}
+
+/// Every chunk of `batch` within the backend's bind-parameter limit, on `txn`.
+async fn store_chunks<C>(txn: &C, batch: StoredBatch) -> Result<()>
+where
+    C: ConnectionTrait,
+{
+    for chunk in batch.into_chunks(txn.get_database_backend()) {
+        store_chunk(txn, chunk).await?;
+    }
+    Ok(())
+}
+
+/// Validates `requests`, then stores them chunk by chunk, each chunk in its own transaction on
+/// `db`, so a failure keeps every chunk committed before it.
+async fn create_rows_in_chunks(
+    db: &DatabaseConnection,
+    requests: Vec<AuditLogCreate>,
+) -> std::result::Result<AuditLogBatchOutcome, AuditLogBatchError> {
+    let batch = match StoredBatch::new(&requests) {
+        Ok(batch) => batch,
+        Err(error) => {
+            return Err(AuditLogBatchError {
+                error,
+                unconfirmed: requests,
+            });
+        }
+    };
+    let outcome = batch.outcome();
+    let mut confirmed = HashSet::new();
+    for chunk in batch.into_chunks(db.get_database_backend()) {
+        let keys: Vec<String> = chunk
+            .iter()
+            .map(|entry| entry.request.idempotency_key.as_str().to_owned())
+            .collect();
+        let stored = aster_forge_db::transaction::with_transaction(db, async move |txn| {
+            store_chunk(txn, chunk).await
+        })
+        .await;
+        if let Err(error) = stored {
+            let unconfirmed = requests
+                .into_iter()
+                .filter(|request| !confirmed.contains(request.idempotency_key.as_str()))
+                .collect();
+            return Err(AuditLogBatchError { error, unconfirmed });
+        }
+        confirmed.extend(keys);
+    }
+    Ok(outcome)
+}
+
+/// One multi-row `INSERT ... ON CONFLICT DO NOTHING`, then one locking read of the digest stored
+/// under every key of the chunk, each compared with its request's.
+async fn store_chunk<C>(txn: &C, chunk: Vec<StoredAuditLog>) -> Result<()>
+where
+    C: ConnectionTrait,
+{
+    let mut digests = HashMap::with_capacity(chunk.len());
+    let mut models = Vec::with_capacity(chunk.len());
+    for entry in chunk {
+        digests.insert(
+            entry.request.idempotency_key.as_str().to_owned(),
+            entry.digest,
+        );
+        models.push(entry.into_active_model());
+    }
+    // How many rows the insert wrote is not used: `MySQL`'s driver counts a skipped duplicate
+    // as an affected row. The read below is what proves every key holds its request.
+    Entity::insert_many(models)
+        .on_conflict_do_nothing_on([Column::IdempotencyKey])
+        .exec_without_returning(txn)
+        .await
+        .map_err(database)?;
+    // A locking read, as in `already_present`: the latest committed rows, not a snapshot.
+    let stored: Vec<(String, Vec<u8>)> = Entity::find()
+        .select_only()
+        .column(Column::IdempotencyKey)
+        .column(Column::RequestDigest)
+        .filter(Column::IdempotencyKey.is_in(digests.keys().map(String::as_str)))
+        .lock_shared()
+        .into_tuple()
+        .all(txn)
+        .await
+        .map_err(database)?;
+    let mut found = 0_usize;
+    for (key, digest) in stored {
+        // The key column is unique, so each key comes back at most once.
+        let Some(expected) = digests.get(&key) else {
+            continue;
+        };
+        if digest.as_slice() != expected.as_slice() {
+            return Err(AuditLogStoreError::IdempotencyConflict);
+        }
+        found += 1;
+    }
+    if found != digests.len() {
+        return Err(key_disappeared());
+    }
     Ok(())
 }
 

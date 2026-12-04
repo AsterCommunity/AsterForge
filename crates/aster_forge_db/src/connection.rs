@@ -106,7 +106,15 @@ impl From<&str> for DatabaseUrl {
     }
 }
 
-/// Database connection configuration.
+/// The default [`DatabaseConfig::pool_size`] and [`DatabaseConfigInput::pool_size`].
+pub const DEFAULT_POOL_SIZE: u32 = 10;
+
+/// The default [`DatabaseConfig::retry_count`] and [`DatabaseConfigInput::retry_count`].
+pub const DEFAULT_RETRY_COUNT: u32 = 3;
+
+/// Database connection configuration: what [`Database::connect`] opens. The URL is always set;
+/// a product's `[database]` section is a [`DatabaseConfigInput`] that
+/// [`DatabaseConfigInput::resolve`] turns into this.
 #[derive(Clone, Debug)]
 pub struct DatabaseConfig {
     /// Database URL understood by SeaORM/sqlx.
@@ -118,12 +126,12 @@ pub struct DatabaseConfig {
 }
 
 impl DatabaseConfig {
-    /// Creates a config with conservative default pool and retry settings.
+    /// A config for `url` with [`DEFAULT_POOL_SIZE`] and [`DEFAULT_RETRY_COUNT`].
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: DatabaseUrl::Url(url.into()),
-            pool_size: 5,
-            retry_count: 3,
+            pool_size: DEFAULT_POOL_SIZE,
+            retry_count: DEFAULT_RETRY_COUNT,
         }
     }
 
@@ -133,22 +141,16 @@ impl DatabaseConfig {
     /// # Errors
     ///
     /// Returns a non-retryable error when the URL is empty or its credentials cannot be
-    /// combined with the base URL, or when `pool_size` is zero.
+    /// combined with the base URL, or when `pool_size` is zero, and
+    /// [`DbError::UnsupportedUrlScheme`] when the URL is not a `sqlite:`, `postgres://`,
+    /// `postgresql://` or `mysql://` URL.
     pub fn validate(&self) -> Result<()> {
-        if self.url.resolve()?.trim().is_empty() {
-            return Err(DbError::non_retryable(
-                "invalid database connection configuration: the database URL is empty",
-            ));
-        }
-        if self.pool_size == 0 {
-            return Err(DbError::non_retryable(
-                "invalid database connection configuration: pool_size must be at least 1",
-            ));
-        }
-        Ok(())
+        validate_url(&self.url)?;
+        validate_pool_size(self.pool_size)
     }
 
-    /// Creates a config from a base URL and raw credentials.
+    /// A config from a base URL and raw credentials, with [`DEFAULT_POOL_SIZE`] and
+    /// [`DEFAULT_RETRY_COUNT`].
     pub fn with_credentials(
         base_url: impl Into<String>,
         username: Option<String>,
@@ -156,10 +158,132 @@ impl DatabaseConfig {
     ) -> Self {
         Self {
             url: DatabaseUrl::credentials(base_url, username, password),
-            pool_size: 5,
-            retry_count: 3,
+            pool_size: DEFAULT_POOL_SIZE,
+            retry_count: DEFAULT_RETRY_COUNT,
         }
     }
+}
+
+/// A product's `[database]` configuration section as it deserializes: every field may be
+/// omitted, and the URL's default belongs to the product (each has its own `SQLite` path), so a
+/// section without `url` leaves it `None`. [`Self::resolve`] supplies the product's default and
+/// returns the [`DatabaseConfig`] to connect with; nothing else consumes the input.
+///
+/// ```
+/// let input: aster_forge_db::DatabaseConfigInput = serde_json::from_str(r#"{"pool_size": 20}"#)?;
+/// let config = input.resolve("sqlite://data/product.db?mode=rwc")?;
+/// assert_eq!(config.url.as_url(), Some("sqlite://data/product.db?mode=rwc"));
+/// assert_eq!(config.pool_size, 20);
+/// assert_eq!(config.retry_count, aster_forge_db::DEFAULT_RETRY_COUNT);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct DatabaseConfigInput {
+    /// The database URL; `None` takes the product's default in [`Self::resolve`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<DatabaseUrl>,
+    /// Maximum pool size for non-SQLite connections and `SQLite` reader pools.
+    pub pool_size: u32,
+    /// Number of retries for connection establishment.
+    pub retry_count: u32,
+}
+
+impl Default for DatabaseConfigInput {
+    /// No URL, [`DEFAULT_POOL_SIZE`] and [`DEFAULT_RETRY_COUNT`].
+    fn default() -> Self {
+        Self {
+            url: None,
+            pool_size: DEFAULT_POOL_SIZE,
+            retry_count: DEFAULT_RETRY_COUNT,
+        }
+    }
+}
+
+impl DatabaseConfigInput {
+    /// Checks what the section states: a URL, when given, is not empty, has a supported scheme
+    /// and its credentials combine with the base URL; `pool_size` is at least 1. A missing URL is valid here:
+    /// [`Self::resolve`] supplies the product's default. `aster_forge_config`'s `db` feature runs
+    /// this when the configuration loads.
+    ///
+    /// # Errors
+    ///
+    /// The non-retryable error [`DatabaseConfig::validate`] returns for the same problem.
+    pub fn validate(&self) -> Result<()> {
+        if let Some(url) = &self.url {
+            validate_url(url)?;
+        }
+        validate_pool_size(self.pool_size)
+    }
+
+    /// The [`DatabaseConfig`] to connect with: the section's URL, or `default_url` when it has
+    /// none, validated ([`DatabaseConfig::validate`]), so a bad default fails here too.
+    ///
+    /// # Errors
+    ///
+    /// The non-retryable error of [`DatabaseConfig::validate`].
+    pub fn resolve(self, default_url: impl Into<DatabaseUrl>) -> Result<DatabaseConfig> {
+        let config = DatabaseConfig {
+            url: self.url.unwrap_or_else(|| default_url.into()),
+            pool_size: self.pool_size,
+            retry_count: self.retry_count,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+}
+
+fn validate_url(url: &DatabaseUrl) -> Result<()> {
+    let url = url.resolve()?;
+    if url.trim().is_empty() {
+        return Err(DbError::non_retryable(
+            "invalid database connection configuration: the database URL is empty",
+        ));
+    }
+    require_supported_scheme(&url)
+}
+
+/// The schemes Forge connects to. `SQLite` URLs may omit the `//` (`sqlite::memory:`,
+/// `sqlite:data.db`); like the URL parser, the comparison ignores ASCII case.
+const SUPPORTED_SCHEMES: [&str; 4] = ["sqlite", "postgres", "postgresql", "mysql"];
+
+/// Rejects a URL whose scheme names no supported backend, such as `mariadb://` (#174, #278),
+/// before any connection: `SeaORM` has no driver for them and would fail on every connection retry.
+fn require_supported_scheme(url: &str) -> Result<()> {
+    let url = url.trim_start();
+    let supported = url.split_once(':').is_some_and(|(scheme, _)| {
+        SUPPORTED_SCHEMES
+            .iter()
+            .any(|supported| scheme.eq_ignore_ascii_case(supported))
+    });
+    if supported {
+        return Ok(());
+    }
+    // Only a `scheme://` prefix is echoed: before a bare `:` there may be a username.
+    let scheme = url
+        .split_once("://")
+        .map(|(scheme, _)| scheme)
+        .filter(|scheme| is_url_scheme(scheme))
+        .map(str::to_string);
+    Err(DbError::UnsupportedUrlScheme { scheme })
+}
+
+/// RFC 3986 scheme syntax: `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`.
+fn is_url_scheme(scheme: &str) -> bool {
+    let mut chars = scheme.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+fn validate_pool_size(pool_size: u32) -> Result<()> {
+    if pool_size == 0 {
+        return Err(DbError::non_retryable(
+            "invalid database connection configuration: pool_size must be at least 1",
+        ));
+    }
+    Ok(())
 }
 
 /// Entry point for opening database handles.
@@ -223,6 +347,7 @@ impl DatabaseOpen {
     pub async fn open(self) -> Result<DbHandles> {
         self.config.validate()?;
         let url = self.config.url.resolve()?;
+        require_tls_backend(&url)?;
         let retry_config = retry::RetryConfig {
             max_retries: self.config.retry_count,
             ..retry::RetryConfig::connection()
@@ -482,6 +607,45 @@ fn percent_decode_userinfo(value: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// Whether the URL makes TLS mandatory: `require`, `verify-ca` or `verify-full` on `PostgreSQL`,
+/// `REQUIRED`, `VERIFY_CA` or `VERIFY_IDENTITY` on `MySQL`. Like sqlx, both backends read the mode
+/// from `sslmode` or `ssl-mode` (values case-insensitive), and the last one in the query wins.
+/// `prefer`/`PREFERRED` fall back to plaintext, so they don't.
+fn url_requires_tls(database_url: &str) -> bool {
+    let Ok(url) = url::Url::parse(database_url) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "postgres" | "postgresql" | "mysql") {
+        return false;
+    }
+    url.query_pairs()
+        .filter(|(name, _)| name == "sslmode" || name == "ssl-mode")
+        .last()
+        .is_some_and(|(_, mode)| {
+            matches!(
+                mode.to_ascii_lowercase().replace('_', "-").as_str(),
+                "require" | "required" | "verify-ca" | "verify-full" | "verify-identity"
+            )
+        })
+}
+
+/// A URL that requires TLS fails before any connection in a build without a TLS backend, naming
+/// the feature to enable (RFC 0003 rule 4), instead of a driver error on every retry.
+fn require_tls_backend(database_url: &str) -> Result<()> {
+    if cfg!(any(
+        feature = "rustls-aws-lc-rs",
+        feature = "rustls-ring",
+        feature = "native-tls"
+    )) || !url_requires_tls(database_url)
+    {
+        return Ok(());
+    }
+    Err(DbError::Tls(aster_forge_tls::TlsNotCompiled {
+        krate: "aster_forge_db",
+        what: "a database URL with `sslmode=require` or `ssl-mode=REQUIRED` (or stricter)",
+    }))
+}
+
 async fn connect_once(
     cfg: &DatabaseConfig,
     database_url: &str,
@@ -578,17 +742,29 @@ async fn connect_sqlite_reader_once(
     Ok(db)
 }
 
+/// Spells the URL the way the `SQLite` checks below and in [`connect_once`] expect: without
+/// leading whitespace and with a lowercase `sqlite:` scheme, which validation accepts in any case
+/// ([`require_supported_scheme`]); a file URL without a query gets `mode=rwc`.
 fn normalize_database_url(database_url: &str) -> String {
+    let database_url = database_url.trim_start();
+    let database_url = match database_url.split_at_checked(SQLITE_SCHEME.len()) {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case(SQLITE_SCHEME) => {
+            format!("{SQLITE_SCHEME}{rest}")
+        }
+        _ => database_url.to_string(),
+    };
     if database_url == "sqlite::memory:" {
-        return database_url.to_string();
+        return database_url;
     }
 
     if database_url.starts_with("sqlite://") && !database_url.contains('?') {
         return format!("{database_url}?mode=rwc");
     }
 
-    database_url.to_string()
+    database_url
 }
+
+const SQLITE_SCHEME: &str = "sqlite:";
 
 fn sqlite_reader_pool_enabled(normalized_url: &str) -> bool {
     normalized_url.starts_with("sqlite:") && !is_sqlite_memory_url(normalized_url)
@@ -681,10 +857,67 @@ fn db_query_metric_from_sea_orm(info: &sea_orm::metric::Info<'_>) -> DbQueryMetr
 #[cfg(test)]
 mod tests {
     use super::{first_close_error, normalize_database_url};
-    use crate::connection::{DatabaseConfig, DatabaseUrl};
+    use crate::connection::{DatabaseConfig, DatabaseConfigInput, DatabaseUrl};
     use crate::metrics::DbQueryKind;
     use aster_forge_test::temp::SqliteTestDatabase;
     use sea_orm::{ConnectionTrait, DbErr, TransactionTrait};
+
+    /// The TLS modes that make TLS mandatory, on both sides of the line, case-insensitively.
+    #[test]
+    fn urls_that_require_tls_are_recognized() {
+        for url in [
+            "postgres://db.example/app?sslmode=require",
+            "postgresql://db.example/app?application_name=x&sslmode=verify-full",
+            "postgres://db.example/app?sslmode=VERIFY-CA",
+            "mysql://db.example/app?ssl-mode=REQUIRED",
+            "mysql://db.example/app?ssl-mode=verify_identity",
+            // sqlx reads both names on both backends, and the last mode wins.
+            "postgres://db.example/app?ssl-mode=require",
+            "mysql://db.example/app?sslmode=REQUIRED",
+            "postgres://db.example/app?sslmode=disable&sslmode=require",
+        ] {
+            assert!(super::url_requires_tls(url), "{url}");
+        }
+        for url in [
+            "postgres://db.example/app",
+            "postgres://db.example/app?sslmode=prefer",
+            "postgres://db.example/app?sslmode=disable",
+            "mysql://db.example/app?ssl-mode=PREFERRED",
+            "postgres://db.example/app?sslmode=require&sslmode=disable",
+            "mysql://db.example/app?ssl-mode=REQUIRED&sslmode=PREFERRED",
+            "sqlite://data.db?sslmode=require",
+            "not a url",
+        ] {
+            assert!(!super::url_requires_tls(url), "{url}");
+        }
+    }
+
+    /// Without a backend, a URL that requires TLS fails before any connection with the shared
+    /// error; with one, the check passes it to the driver.
+    #[test]
+    fn a_url_requiring_tls_needs_a_backend() {
+        let result = super::require_tls_backend("postgres://db.example/app?sslmode=require");
+        if cfg!(any(
+            feature = "rustls-aws-lc-rs",
+            feature = "rustls-ring",
+            feature = "native-tls"
+        )) {
+            assert!(result.is_ok());
+        } else {
+            let error = result.expect_err("no TLS backend");
+            assert_eq!(
+                error.to_string(),
+                "the database URL requires TLS, which this build lacks"
+            );
+            let source = std::error::Error::source(&error)
+                .expect("the shared error")
+                .to_string();
+            assert!(source.contains("aster_forge_db"), "{source}");
+            assert!(source.contains("`rustls-aws-lc-rs`"), "{source}");
+            assert!(!error.is_retryable());
+        }
+        assert!(super::require_tls_backend("postgres://db.example/app").is_ok());
+    }
 
     #[test]
     fn connection_diagnostics_redact_individual_userinfo_fields() {
@@ -733,6 +966,209 @@ mod tests {
         assert_eq!(
             super::redacted_connection_error(&message, "").to_string(),
             crate::DbError::database_connection(message).to_string()
+        );
+    }
+
+    /// Every constructor and the input's `serde` default share one pool and retry default
+    /// (#197: the pool default is 10, as in the products).
+    #[test]
+    fn defaults_are_shared() {
+        let configs = [
+            DatabaseConfig::new("sqlite::memory:"),
+            DatabaseConfig::with_credentials("postgres://db.example/app", None, None),
+            DatabaseConfigInput::default()
+                .resolve("sqlite::memory:")
+                .unwrap(),
+            serde_json::from_str::<DatabaseConfigInput>("{}")
+                .unwrap()
+                .resolve("sqlite::memory:")
+                .unwrap(),
+        ];
+        for config in &configs {
+            assert_eq!(
+                (config.pool_size, config.retry_count),
+                (10, 3),
+                "{config:?}"
+            );
+        }
+        assert_eq!(DatabaseConfigInput::default().url, None);
+    }
+
+    /// A section's URL wins over the product default; without one the default is taken. A
+    /// partial section keeps the other defaults, and credentials are never serialized.
+    #[test]
+    fn resolve_takes_the_section_url_or_the_default() {
+        let input: DatabaseConfigInput = serde_json::from_str(
+            r#"{"url": {"base_url": "postgres://db.example/app", "username": "u", "password": "p"},
+                "pool_size": 20}"#,
+        )
+        .unwrap();
+        let written = serde_json::to_string(&input).unwrap();
+        assert!(
+            !written.contains("\"p\""),
+            "credentials are never written: {written}"
+        );
+        let config = input.resolve("sqlite::memory:").unwrap();
+        assert_eq!(
+            config.url,
+            DatabaseUrl::credentials(
+                "postgres://db.example/app",
+                Some("u".to_owned()),
+                Some("p".to_owned()),
+            )
+        );
+        assert_eq!((config.pool_size, config.retry_count), (20, 3));
+        let defaulted = serde_json::from_str::<DatabaseConfigInput>(r#"{"retry_count": 0}"#)
+            .unwrap()
+            .resolve("sqlite://data/product.db?mode=rwc")
+            .unwrap();
+        assert_eq!(
+            defaulted.url.as_url(),
+            Some("sqlite://data/product.db?mode=rwc")
+        );
+        assert_eq!(defaulted.retry_count, 0);
+    }
+
+    /// The input allows a missing URL; an empty one, an empty default and a zero pool fail both
+    /// the input's and the resolved config's validation.
+    #[test]
+    fn validation_of_the_input_and_the_resolved_config() {
+        DatabaseConfigInput::default().validate().unwrap();
+        let empty = DatabaseConfigInput {
+            url: Some(DatabaseUrl::Url(" ".to_owned())),
+            ..DatabaseConfigInput::default()
+        };
+        assert!(
+            empty
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("the database URL is empty")
+        );
+        assert!(
+            !empty
+                .clone()
+                .resolve("sqlite::memory:")
+                .unwrap_err()
+                .is_retryable()
+        );
+        let empty_default = DatabaseConfigInput::default().resolve("").unwrap_err();
+        assert!(
+            empty_default
+                .to_string()
+                .contains("the database URL is empty"),
+            "{empty_default}"
+        );
+        let zero_pool = DatabaseConfigInput {
+            pool_size: 0,
+            ..DatabaseConfigInput::default()
+        };
+        assert!(
+            zero_pool
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("pool_size")
+        );
+        assert!(
+            zero_pool
+                .resolve("sqlite::memory:")
+                .unwrap_err()
+                .to_string()
+                .contains("pool_size")
+        );
+    }
+
+    /// Supported schemes pass in any ASCII case, `SQLite` with or without `//`.
+    #[test]
+    fn supported_schemes_pass_validation() {
+        for url in [
+            "sqlite::memory:",
+            "sqlite:data.db",
+            "sqlite://data/product.db?mode=rwc",
+            "SQLite://data.db",
+            "postgres://db.example/app",
+            "postgresql://db.example/app",
+            "mysql://db.example/app",
+            "MySQL://db.example/app",
+            " mysql://db.example/app",
+        ] {
+            DatabaseConfig::new(url).validate().unwrap_or_else(|error| {
+                panic!("{url}: {error}");
+            });
+        }
+    }
+
+    /// `mariadb://` and any other unsupported scheme fail validation with the structured error,
+    /// at config load (the input), at resolve and at open, before any connection and without a
+    /// retry; the scheme is echoed only from a `scheme://` prefix, never a possible username.
+    #[tokio::test]
+    async fn unsupported_schemes_are_rejected_before_connecting() {
+        for (url, scheme) in [
+            DatabaseUrl::from("mariadb://user:secret@db.example/app"),
+            DatabaseUrl::from("MariaDB://db.example/app"),
+            DatabaseUrl::credentials(
+                "mariadb://db.example/app",
+                Some("user".to_owned()),
+                Some("secret".to_owned()),
+            ),
+            DatabaseUrl::from("mssql://db.example/app"),
+            DatabaseUrl::from("data.db"),
+            DatabaseUrl::from("user:secret@db.example/app"),
+            DatabaseUrl::from("user:secret@db.example/app?next=https://example.com"),
+        ]
+        .into_iter()
+        .zip([
+            Some("mariadb"),
+            Some("MariaDB"),
+            Some("mariadb"),
+            Some("mssql"),
+            None,
+            None,
+            None,
+        ]) {
+            let expected = |error: &crate::DbError| {
+                matches!(
+                    error,
+                    crate::DbError::UnsupportedUrlScheme { scheme: got }
+                        if got.as_deref() == scheme
+                )
+            };
+            let input = DatabaseConfigInput {
+                url: Some(url.clone()),
+                ..DatabaseConfigInput::default()
+            };
+            let error = input.validate().unwrap_err();
+            assert!(expected(&error), "{url:?}: {error:?}");
+            let error = input.resolve("sqlite::memory:").unwrap_err();
+            assert!(expected(&error), "{url:?}: {error:?}");
+            let config = DatabaseConfig {
+                url: url.clone(),
+                pool_size: 1,
+                retry_count: 10,
+            };
+            let started = std::time::Instant::now();
+            let error = super::Database::connect(&config).open().await.unwrap_err();
+            assert!(started.elapsed() < std::time::Duration::from_secs(1));
+            assert!(expected(&error), "{url:?}: {error:?}");
+            assert!(!error.is_retryable());
+            let message = error.to_string();
+            assert!(!message.contains("secret"), "{message}");
+            assert!(!message.contains("user"), "{message}");
+            assert!(message.contains("`mysql://`"), "{message}");
+        }
+        assert_eq!(
+            crate::DbError::UnsupportedUrlScheme {
+                scheme: Some("mariadb".to_owned())
+            }
+            .to_string(),
+            "unsupported database URL scheme `mariadb`: use a `sqlite:`, `postgres://`, \
+             `postgresql://` or `mysql://` URL"
+        );
+        assert_eq!(
+            crate::DbError::UnsupportedUrlScheme { scheme: None }.to_string(),
+            "unsupported database URL scheme (none): use a `sqlite:`, `postgres://`, \
+             `postgresql://` or `mysql://` URL"
         );
     }
 
@@ -910,6 +1346,31 @@ mod tests {
         assert_eq!(
             normalize_database_url("sqlite://data/asterdrive.db"),
             "sqlite://data/asterdrive.db?mode=rwc"
+        );
+    }
+
+    /// Validation accepts the scheme in any case and after leading whitespace, so the `SQLite`
+    /// connection settings must see those URLs as `SQLite` too.
+    #[test]
+    fn sqlite_scheme_case_and_leading_whitespace_are_normalized() {
+        assert_eq!(
+            normalize_database_url("SQLite://data/asterdrive.db"),
+            "sqlite://data/asterdrive.db?mode=rwc"
+        );
+        assert_eq!(
+            normalize_database_url(" SQLITE::memory:"),
+            "sqlite::memory:"
+        );
+        assert_eq!(
+            normalize_database_url("Sqlite:data.db?mode=ro"),
+            "sqlite:data.db?mode=ro"
+        );
+        assert!(super::sqlite_reader_pool_enabled(&normalize_database_url(
+            "SQLite://data.db"
+        )));
+        assert_eq!(
+            normalize_database_url(" postgres://db.example/app"),
+            "postgres://db.example/app"
         );
     }
 

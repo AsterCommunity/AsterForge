@@ -12,11 +12,14 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 aster_forge_audit = { workspace = true, features = ["migrations"] }
-aster_forge_db_migration = { workspace = true, features = ["system-config"] }
+aster_forge_config = { workspace = true, features = ["migrations"] }
+aster_forge_db_migration.workspace = true
 aster_forge_mail = { workspace = true, features = ["migrations"] }
 aster_forge_runtime = { workspace = true, features = ["migrations"] }
 aster_forge_tasks = { workspace = true, features = ["migrations"] }
-sea-orm-migration = { workspace = true, features = ["cli", "sqlx-mysql", "sqlx-postgres", "sqlx-sqlite", "runtime-tokio-rustls"] }
+# sea-orm-migration's tokio runtime without TLS: `aster_forge_db_migration` brings the
+# database TLS backend chosen on `aster_forge_db`.
+sea-orm-migration = { workspace = true, features = ["cli", "sqlx-mysql", "sqlx-postgres", "sqlx-sqlite", "runtime-tokio"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lib]

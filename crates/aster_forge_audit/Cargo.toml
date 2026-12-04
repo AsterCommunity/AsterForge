@@ -64,7 +64,19 @@ features = ["store", "migrations"]
 default = []
 # The `aster_forge_audit_logs` table: `AuditLogStore` (a `ForgeStore`) and the
 # buffered `AuditWriter` over it. Runtime-only consumers enable this alone.
-store = ["dep:aster_forge_db", "dep:chrono", "dep:sea-orm", "dep:serde", "dep:serde_json", "dep:rustix", "dep:thiserror", "dep:uuid"]
+store = [
+    "dep:aster_forge_api",
+    "dep:aster_forge_db",
+    "dep:aster_forge_utils",
+    "dep:chrono",
+    "dep:sea-orm",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:rustix",
+    "dep:sha2",
+    "dep:thiserror",
+    "dep:uuid",
+]
 # The table's Forge migration set (`migrations()`) and its legacy import, for the
 # component that runs the migrations.
 migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
@@ -72,23 +84,30 @@ migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
 database-container-tests = ["migrations"]
 
 [dependencies]
+# The cursor page `find_with_filters_cursor` returns.
+aster_forge_api = { workspace = true, optional = true }
 # Never a TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
 aster_forge_runtime = { workspace = true }
+# The idempotency key of an audit entry (#232).
+aster_forge_utils = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
 sea-orm-migration = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+# The request digest of an audit entry (#232).
+sha2 = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["sync", "time"] }
 uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
-# Tests pick the rustls backend, as a product would; `test-support` arms pause points.
-aster_forge_db = { workspace = true, features = ["rustls", "test-support"] }
-aster_forge_db_migration = { workspace = true, features = ["rustls", "test-support"] }
+# Tests connect in plaintext (SQLite and the test containers), so no database TLS backend;
+# `test-support` arms pause points.
+aster_forge_db = { workspace = true, features = ["test-support"] }
+aster_forge_db_migration = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 chrono = { workspace = true, features = ["clock"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

@@ -317,7 +317,7 @@ label 低基数。
 - `MetricsBasicAuthError::InvalidRealm`：realm 为空或无法不经转义放进 HTTP quoted-string。
 - `MAX_AUTHORIZATION_HEADER_LEN`（8192）、`MAX_USERNAME_LEN`（256）、`MAX_PASSWORD_LEN`（4096），均按字节计，等于上限时接受。
 
-`metrics-auth` 依赖 `aster_forge_auth` 的 `password` feature，但不替产品选择 JWT backend：产品依赖图里必须已经为 `aster_forge_auth` 选定 `aws-lc-rs`（默认）或 `rust-crypto` 之一。
+`metrics-auth` 只启用 `aster_forge_auth` 的 `password` feature。产品按自身会话需求启用 `jwt`。
 
 ```toml
 aster_forge_middleware = { git = "https://github.com/AsterCommunity/AsterForge", features = ["metrics-auth"] }

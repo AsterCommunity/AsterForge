@@ -19,6 +19,10 @@
 //!
 //! Neither feature selects a database TLS backend: the product selects it once on
 //! `aster_forge_db`.
+//!
+//! The SMTP TLS backend is chosen at compile time (RFC 0003, #166): exactly one of
+//! `rustls-aws-lc-rs` (the default), `rustls-ring` or `native-tls`, or none, in which case
+//! settings that require TLS fail with [`sender::MailDeliveryError::Tls`] before connecting.
 #![cfg_attr(
     not(test),
     deny(
@@ -30,6 +34,18 @@
         clippy::todo
     )
 )]
+
+// One SMTP TLS backend per crate (#166): lettre would otherwise pick between them silently.
+#[cfg(any(
+    all(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
+    all(feature = "rustls-aws-lc-rs", feature = "native-tls"),
+    all(feature = "rustls-ring", feature = "native-tls"),
+))]
+compile_error!(
+    "aster_forge_mail: features `rustls-aws-lc-rs`, `rustls-ring` and `native-tls` choose this \
+     crate's SMTP TLS backend and are mutually exclusive; enable exactly one (or none), and find \
+     the edge that enabled another with `cargo tree -e features -i aster_forge_mail`"
+);
 
 #[cfg(feature = "runtime-component")]
 mod component;
@@ -60,21 +76,22 @@ pub use message::{MailMessage, MailRecipient};
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
 pub use outbox::{
-    DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats, MailOutboxClaim,
+    DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats,
+    MAIL_OUTBOX_TAKEOVER_MARGIN, MailOutboxClaim, MailOutboxDelivery,
     MailOutboxDeliveryFailureDecision, MailOutboxDispatchConfig, MailOutboxDispatchContext,
     MailOutboxDispatchRow, MailOutboxFieldProblem, MailOutboxMark, MailOutboxRetryPolicy,
     MailOutboxStatus, MailTemplateCode, StoredMailPayload, dispatch_mail_outbox, drain_mail_outbox,
     retry_mark_sent, truncate_error,
 };
 pub use sender::{
-    DEFAULT_SMTP_SEND_TIMEOUT_SECS, MailDeliveryError, MailSendResult, MailSender,
+    MailDeliveryError, MailSendResult, MailSendTimeout, MailSendTimeoutError, MailSender,
     MemoryMailSender, SmtpMailSender, memory_sender, memory_sender_ref, send_rendered_with,
     smtp_sender,
 };
 #[cfg(feature = "store")]
 pub use store::{
-    DOMAIN, MailOutboxClock, MailOutboxCreate, MailOutboxEntry, MailOutboxField, MailOutboxStore,
-    MailOutboxStoreError, SystemMailOutboxClock,
+    DOMAIN, MailOutboxClock, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry,
+    MailOutboxField, MailOutboxStore, MailOutboxStoreError, SystemMailOutboxClock,
 };
 pub use template::{
     MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateDefinition, MailTemplateRegistrar,

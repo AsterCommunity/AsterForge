@@ -650,6 +650,8 @@ mod tests {
         ));
     }
 
+    // Only the HTTP drivers (`oauth2`, `oidc`) check TLS for https endpoints.
+    #[cfg(any(feature = "oauth2", feature = "oidc"))]
     #[test]
     fn registry_driver_for_provider_returns_validated_driver() {
         let mut registry = ExternalAuthProviderRegistry {
@@ -680,6 +682,7 @@ mod tests {
 
     /// An https endpoint needs an HTTP TLS backend, checked at the config boundary before any
     /// request; http (loopback) endpoints need none. Which branch runs depends on the build.
+    #[cfg(any(feature = "oauth2", feature = "oidc"))]
     #[test]
     fn registry_validate_provider_config_requires_tls_for_https_endpoints() {
         let mut registry = ExternalAuthProviderRegistry {

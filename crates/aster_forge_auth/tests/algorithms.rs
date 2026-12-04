@@ -1,10 +1,8 @@
-//! Fixed HMAC wire vectors shared by both backend test runs, independently checked with Python's
-//! stdlib hmac/hashlib. They also pin the JWT format (jsonwebtoken 11.1.0), with the public id as `sub` (#227).
+//! Fixed wire vectors from the previous JWT codec, independently checked with Python's
+//! stdlib hmac/hashlib. They pin access and refresh compatibility for all three algorithms.
 
 use aster_forge_auth::*;
 use std::sync::Arc;
-
-mod support;
 
 const NOW: i64 = 1_700_000_000;
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -19,7 +17,6 @@ impl IdSource for FixedIds {
 }
 
 fn policy(algorithm: JwtAlgorithm) -> JwtPolicy {
-    support::initialize_provider();
     JwtPolicy::new("issuer", "local-web", 60, 600)
         .unwrap()
         .with_algorithm(algorithm)

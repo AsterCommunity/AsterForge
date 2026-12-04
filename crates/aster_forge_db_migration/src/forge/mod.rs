@@ -12,8 +12,7 @@
 //! migrations may rely on the Forge tables existing (through Forge's facades and the
 //! [`crate::legacy`] import helpers only, never by writing to them directly). Each domain crate
 //! defines its own set (`aster_forge_audit::migrations()`, `aster_forge_runtime::migrations()`,
-//! RFC 0001); until RFC 0001 phase 3 moves the remaining table, this crate still provides its set
-//! (`system_config_migrations`).
+//! `aster_forge_config::migrations()`, RFC 0001); this crate owns no table.
 //!
 //! The Forge history is classified before anything runs (see [`inspect_forge_history`]):
 //!
@@ -65,8 +64,6 @@ use crate::coordination::{MigrationLockOptions, with_migration_lock};
 
 mod add_columns;
 pub mod ddl;
-#[cfg(feature = "system-config")]
-mod m20261202_000104_system_config;
 
 pub use add_columns::{AddForgeColumns, AddedColumn, AddedIndex};
 
@@ -511,6 +508,10 @@ where
             plan.up(reborrow(&executor), None).await?;
             tracing::info!(applied = pending, "forge migrations applied");
             reached.store(STEP_PRODUCT_MIGRATIONS, Ordering::Relaxed);
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the product migration step of the entry point that the lint redirects to"
+            )]
             M::up(reborrow(&executor), None).await?;
             tracing::info!("product migrations applied");
             reached.store(STEP_FINISH, Ordering::Relaxed);
@@ -585,18 +586,6 @@ where
             not_applied,
         }))
     }
-}
-
-/// The Forge migration set of `aster_forge_system_config`.
-/// TODO(RFC-0001): moves to `aster_forge_config`.
-#[cfg(feature = "system-config")]
-#[must_use]
-pub fn system_config_migrations() -> ForgeMigrationSet {
-    ForgeMigrationSet::new(
-        aster_forge_db::schema::system_config::DOMAIN,
-        vec![TableSpec::of::<aster_forge_db::system_config::Entity>()],
-    )
-    .entry(m20261202_000104_system_config::ENTRY)
 }
 
 /// A Forge entry that creates one table and its named indexes, idempotently at each step, from
@@ -705,14 +694,6 @@ mod tests {
 
     use super::*;
 
-    /// Every set of this build, extended in reverse domain order.
-    fn every_set() -> ForgeMigrations {
-        let forge = ForgeMigrations::new();
-        #[cfg(feature = "system-config")]
-        let forge = forge.extend(system_config_migrations());
-        forge
-    }
-
     fn names(forge: &ForgeMigrations) -> Vec<String> {
         forge
             .plan()
@@ -722,24 +703,9 @@ mod tests {
             .collect()
     }
 
-    /// The names are recorded in every product database's Forge history: changing, removing or
-    /// reordering one breaks deployed products once released. They run in domain order whatever
-    /// the order of `extend` calls.
+    /// The Forge history table's name is a persistent contract.
     #[test]
-    fn entry_names_and_order_are_a_stable_contract() {
-        let mut expected = Vec::new();
-        if cfg!(feature = "system-config") {
-            expected.push("com.astercosm.forge.config/m20261202_000104_system_config");
-        }
-        assert_eq!(names(&every_set()), expected);
-        let tables: Vec<&str> = every_set()
-            .plan()
-            .expect("assembled")
-            .tables
-            .iter()
-            .map(TableSpec::table)
-            .collect();
-        assert_eq!(tables.len(), expected.len(), "one table per set");
+    fn the_history_table_name_is_stable() {
         assert_eq!(
             ForgePlan {
                 entries: Vec::new(),
@@ -748,21 +714,6 @@ mod tests {
             .migration_table_name()
             .to_string(),
             FORGE_MIGRATION_TABLE
-        );
-    }
-
-    /// The domain constants the sets use are the ones the stores will share, all under
-    /// `com.astercosm.forge`.
-    #[test]
-    fn every_set_is_named_by_its_tables_domain() {
-        let forge = ReverseDns::new("com.astercosm.forge");
-        for set in every_set().sets {
-            assert!(set.domain().is_within(&forge), "{}", set.domain());
-        }
-        #[cfg(feature = "system-config")]
-        assert_eq!(
-            system_config_migrations().domain(),
-            &aster_forge_db::schema::system_config::DOMAIN
         );
     }
 
@@ -908,18 +859,6 @@ mod tests {
         assert!(
             postgres.contains("\"lease_id\" varchar(191) NOT NULL PRIMARY KEY"),
             "{postgres}"
-        );
-    }
-
-    /// The identifiers of the system config entry, the one table still held here, fit
-    /// `PostgreSQL`'s 63-byte limit with the Forge prefixes. Each crate that owns a table checks its
-    /// own entries this way (see [`crate::test_support::assert_forge_identifiers`]); this crate has
-    /// no table list of its own.
-    #[cfg(feature = "system-config")]
-    #[test]
-    fn the_system_config_identifiers_fit_the_postgres_limit() {
-        crate::test_support::assert_forge_identifiers(
-            &super::m20261202_000104_system_config::ENTRY,
         );
     }
 }

@@ -19,7 +19,7 @@ pub async fn setup_with_config(
     SqliteTestDatabase,
 ) {
     let database = SqliteTestDatabase::new("service-state");
-    config.database.url = database.url().into();
+    config.database.url = Some(database.url().into());
     config.cache = CacheConfig::default();
     config.logging.file = String::new();
 

@@ -13,7 +13,11 @@ fn default_config_uses_generated_data_paths() {
 
     assert_eq!(config.server.temp_dir, ".tmp");
     assert_eq!(
-        config.database.url.as_url(),
+        config
+            .database
+            .url
+            .as_ref()
+            .and_then(aster_forge_db::DatabaseUrl::as_url),
         Some("sqlite://{{project-name}}.db?mode=rwc")
     );
     assert!(config.logging.file.is_empty());
@@ -42,7 +46,11 @@ fn default_config_file_is_created_under_data_dir() {
         runtime_relative_path(dir.join("data").join("{{project-name}}.db"))
     );
     assert_eq!(
-        loaded.database.url.as_url(),
+        loaded
+            .database
+            .url
+            .as_ref()
+            .and_then(aster_forge_db::DatabaseUrl::as_url),
         Some(expected_database_url.as_str())
     );
     assert!(config_path.exists());
@@ -94,7 +102,11 @@ file = "service.log"
         runtime_relative_path(dir.join("data").join("custom.db"))
     );
     assert_eq!(
-        loaded.database.url.as_url(),
+        loaded
+            .database
+            .url
+            .as_ref()
+            .and_then(aster_forge_db::DatabaseUrl::as_url),
         Some(expected_database_url.as_str())
     );
     assert_eq!(

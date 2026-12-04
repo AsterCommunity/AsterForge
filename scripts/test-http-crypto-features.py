@@ -15,7 +15,7 @@ ENV = dict(os.environ, CARGO_TARGET_DIR=os.environ.get("CARGO_TARGET_DIR", str(R
 HTTP_TLS = ["rustls-aws-lc-rs", "rustls-ring", "native-tls", "native-tls-vendored"]
 HTTP_NON_TLS = ["json", "form", "query", "multipart", "stream", "blocking", "http2", "charset", "system-proxy"]
 HTTP = HTTP_NON_TLS + HTTP_TLS
-CRYPTO = ["password", "sha256", "hmac-sha256", "master-key", "secret-envelope"]
+CRYPTO = ["password", "sha256", "hmac", "master-key", "secret-envelope"]
 
 
 def cargo(path, args, features=(), failure=None):
@@ -174,7 +174,10 @@ edition = "2024"
 def mixed_provider_consumer(base):
     """Two rustls crypto providers in one product fail to compile in aster_forge_tls (#166).
 
-    Through Forge's own features the two meet in `aster_forge_tls`'s `compile_error!`.
+    Through Forge's own features the two meet in `aster_forge_tls`'s `compile_error!`. Through a
+    third-party dependency that enables the other provider on rustls directly, its compile-time
+    probe fails with E0659 (RFC 0003 rule 5): rustls would derive no process default, and
+    redis-rs and reqwest would panic at run time.
     """
     http = json.dumps(str(ROOT / "crates/aster_forge_http"))
     tls = json.dumps(str(ROOT / "crates/aster_forge_tls"))
@@ -182,6 +185,13 @@ def mixed_provider_consumer(base):
         ("forge-features", f'''aster_forge_http = {{ path = {http}, default-features = false, features = ["rustls-ring"] }}
 aster_forge_tls = {{ path = {tls}, features = ["aws-lc-rs"] }}
 ''', "are both enabled"),
+        # A third-party crate enabling the other provider, modeled by a direct rustls dependency.
+        ("ring-plus-third-party-aws-lc-rs", f'''aster_forge_http = {{ path = {http}, default-features = false, features = ["rustls-ring"] }}
+rustls = {{ version = "0.23", default-features = false, features = ["aws_lc_rs"] }}
+''', "`aws_lc_rs` is ambiguous"),
+        ("aws-lc-rs-plus-third-party-ring", f'''aster_forge_http = {{ path = {http} }}
+rustls = {{ version = "0.23", default-features = false, features = ["ring"] }}
+''', "`ring` is ambiguous"),
     ]:
         mixed = base / f"mixed-provider-{name}"
         mixed.mkdir()
@@ -198,6 +208,69 @@ edition = "2024"
         print(f"PASS mixed rustls providers are a compile error: {name}", flush=True)
 
 
+def mail_consumers(base):
+    """Mail's SMTP TLS backend (#166, #163): each alone and none build, the dependency tree carries
+    only the chosen provider and lettre's webpki roots, backends may differ across driver crates,
+    providers may not, and the default build has no ring."""
+    mail = base / "mail"
+    mail.mkdir()
+    (mail / "src").mkdir()
+    (mail / "src/main.rs").write_text("fn main() {}\n")
+    (mail / "Cargo.toml").write_text(f'''[workspace]
+[package]
+name = "mail-feature-consumer"
+version = "0.0.0"
+edition = "2024"
+[features]
+rustls-aws-lc-rs = ["aster_forge_mail/rustls-aws-lc-rs"]
+rustls-ring = ["aster_forge_mail/rustls-ring"]
+native-tls = ["aster_forge_mail/native-tls"]
+[dependencies]
+aster_forge_mail = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_mail"))}, default-features = false }}
+''')
+    for selected in [[], ["rustls-aws-lc-rs"], ["rustls-ring"], ["native-tls"]]:
+        cargo(mail, ["check"], selected)
+        print(f"PASS mail: {','.join(selected) or 'none'}", flush=True)
+    cargo(mail, ["check"], ["rustls-aws-lc-rs", "native-tls"], failure="mutually exclusive")
+    print("PASS mail: two TLS backends are a compile error", flush=True)
+    for provider, rustls_feature, other in [("rustls-aws-lc-rs", "aws_lc_rs", "ring"), ("rustls-ring", "ring", "aws_lc_rs")]:
+        deps = resolved(mail, [provider])
+        # Never lettre's `rustls-tls` (which forces ring), and the webpki roots it bundled.
+        assert "rustls-tls" not in deps["lettre"] and "webpki-roots" in deps["lettre"], deps["lettre"]
+        assert rustls_feature in deps["rustls"] and other not in deps["rustls"], deps["rustls"]
+    native = resolved(mail, ["native-tls"])
+    assert not {"rustls", "aws-lc-rs", "aws-lc-sys", "ring"} & native.keys(), native.keys()
+    none = resolved(mail, [])
+    assert not {"rustls", "native-tls", "aws-lc-rs", "ring"} & none.keys(), none.keys()
+    print("PASS mail: each backend reaches only its own TLS stack, and none reaches none", flush=True)
+    http = json.dumps(str(ROOT / "crates/aster_forge_http"))
+    mail_path = json.dumps(str(ROOT / "crates/aster_forge_mail"))
+    for name, dependencies, failure in [
+        # Backends are per driver crate: http on rustls, mail on native TLS.
+        ("mixed-backend", f'''aster_forge_http = {{ path = {http} }}
+aster_forge_mail = {{ path = {mail_path}, default-features = false, features = ["native-tls"] }}
+''', None),
+        # The rustls provider is product-wide.
+        ("mixed-provider", f'''aster_forge_http = {{ path = {http}, default-features = false, features = ["rustls-ring"] }}
+aster_forge_mail = {{ path = {mail_path} }}
+''', "are both enabled"),
+    ]:
+        mixed = base / f"mail-{name}"
+        mixed.mkdir()
+        (mixed / "src").mkdir()
+        (mixed / "src/main.rs").write_text("fn main() {}\n")
+        (mixed / "Cargo.toml").write_text(f'''[workspace]
+[package]
+name = "mail-{name}-consumer"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+{dependencies}''')
+        cargo(mixed, ["check"], failure=failure)
+        print(f"PASS mail: {name} {'fails to compile' if failure else 'builds'}", flush=True)
+    default_has_no_ring(base, "mail")
+
+
 def crypto_consumers(base):
     """Every crypto feature combination, dependency isolation and disabled APIs."""
     crypto = base / "crypto"
@@ -209,10 +282,10 @@ def crypto_consumers(base):
         selected = [feature for index, feature in enumerate(CRYPTO) if mask & (1 << index)]
         cargo(crypto, ["run"], selected)
     print(f"PASS crypto: all {1 << len(CRYPTO)} feature combinations", flush=True)
-    for feature, absent in [("password", {"aes-gcm", "hkdf", "hmac", "sha2"}), ("sha256", {"argon2", "aes-gcm", "hkdf", "hmac"}), ("hmac-sha256", {"argon2", "aes-gcm", "hkdf"}), ("master-key", {"argon2", "aes-gcm", "base64"}), ("secret-envelope", {"argon2"})]:
+    for feature, absent in [("password", {"aes-gcm", "hkdf", "hmac", "sha2"}), ("sha256", {"argon2", "aes-gcm", "hkdf", "hmac"}), ("hmac", {"argon2", "aes-gcm", "hkdf"}), ("master-key", {"argon2", "aes-gcm", "base64"}), ("secret-envelope", {"argon2"})]:
         deps = resolved(crypto, [feature])
         assert not absent & deps.keys(), (feature, absent & deps.keys())
-    for function, args in [("sha256_hex", 'b"test"'), ("hash_password", '"test"'), ("hmac_sha256_hex", 'b"key", b"test"'), ("encrypt_secret", 'b"key", b"context", b"aad", b"test"')]:
+    for function, args in [("sha256_hex", 'b"test"'), ("hash_password", '"test"'), ("hmac_sha256_hex", 'b"key", b"test"'), ("hmac_sign", 'aster_forge_crypto::HmacAlgorithm::Sha256, b"key", b"test"'), ("encrypt_secret", 'b"key", b"context", b"aad", b"test"')]:
         negative(crypto, crypto_source, f"let _ = aster_forge_crypto::{function}({args})", f"cannot find function `{function}`")
     negative(crypto, crypto_source, "let _ = aster_forge_crypto::MasterKey::generate()", "MasterKey")
     negative(crypto, crypto_source, 'let _ = aster_forge_crypto::SecretContext::new("c")', "SecretContext")
@@ -271,7 +344,8 @@ def metrics_consumer(base):
 
 
 def database_consumer(base):
-    """system-config enum mappings keep the native-tls and rustls DB backends independent."""
+    """A domain store (config's `store`) keeps the consumer's native-tls or rustls DB backend, and
+    the default build (sqlx's rustls with aws-lc-rs, RFC 0003) has no ring."""
     database = base / "database-system-config"
     database.mkdir()
     (database / "src").mkdir()
@@ -282,17 +356,13 @@ version = "0.0.0"
 edition = "2024"
 [features]
 native = ["aster_forge_db/native-tls"]
-rustls = ["aster_forge_db/rustls"]
+rustls = ["aster_forge_db/rustls-aws-lc-rs"]
 [dependencies]
-aster_forge_db = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_db"))}, default-features = false, features = ["system-config"] }}
-aster_forge_config = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_config"))} }}
-sea-orm = {{ version = "2.0.4", default-features = false }}
+aster_forge_db = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_db"))}, default-features = false }}
+aster_forge_config = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_config"))}, features = ["store"] }}
 ''')
     (database / "src/main.rs").write_text('''fn main() {
-    fn mapped<T: sea_orm::ActiveEnum>() {}
-    mapped::<aster_forge_config::ConfigValueType>();
-    mapped::<aster_forge_config::ConfigVisibility>();
-    mapped::<aster_forge_config::ConfigSource>();
+    let _ = std::any::type_name::<aster_forge_config::SystemConfigStore>();
 }
 ''')
     for features, expected, forbidden in [
@@ -302,7 +372,13 @@ sea-orm = {{ version = "2.0.4", default-features = false }}
         cargo(database, ["check"], features)
         deps = resolved(database, features)
         assert expected in deps and forbidden not in deps, (features, deps.keys())
-    print("PASS system-config enum mappings preserve independent native/rustls DB backends", flush=True)
+    print("PASS the system config store preserves independent native/rustls DB backends", flush=True)
+    default_has_no_ring(base, "db")
+
+
+def redis_consumer(base):
+    """The Redis default build (redis-rs's rustls with aws-lc-rs, RFC 0003) has no ring."""
+    default_has_no_ring(base, "redis")
 
 
 # Each crate test plan (RFC 0002) that names this script runs its own section.
@@ -311,7 +387,10 @@ SECTIONS = {
     "aster_forge_crypto": crypto_consumers,
     "aster_forge_external_auth": external_auth_consumer,
     "aster_forge_metrics": metrics_consumer,
+    "aster_forge_mail": mail_consumers,
     "aster_forge_db": database_consumer,
+    "aster_forge_redis": redis_consumer,
+    "aster_forge_tls": mixed_provider_consumer,
 }
 
 
@@ -320,7 +399,10 @@ def main():
     selected = sys.argv[1:] or list(SECTIONS)
     with tempfile.TemporaryDirectory(prefix="forge-feature-consumers-") as directory:
         for package in selected:
-            SECTIONS[package](Path(directory))
+            # Each section in its own directory: several share helpers that name their consumers.
+            section = Path(directory) / package
+            section.mkdir()
+            SECTIONS[package](section)
     print("PASS isolated dependency trees, downstream external auth and disabled APIs", flush=True)
 
 

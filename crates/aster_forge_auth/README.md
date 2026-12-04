@@ -8,18 +8,15 @@ session tables, cookies, permissions, audit events, and error presentation. Pers
 accessed through `RefreshSessionStore`, so this crate does not depend on `SeaORM` or a product
 schema.
 
-JWT support is the `jwt` feature and needs exactly one backend feature: `aws-lc-rs` (default)
-or `rust-crypto`, each of which enables `jwt`. Consumers that need only `password`,
-`login-backoff` or `credentials` disable default features and compile no JWT code and no `jsonwebtoken`.
-The product entrypoint must call `initialize_jwt_crypto_provider` before any JWT use,
-including direct `jsonwebtoken` calls. This installs a process-wide provider, not an
-instance-specific backend. Signing algorithms remain a runtime `JwtPolicy` choice.
+The default `jwt` feature uses Forge HMAC for compact JWT signing and verification.
+`JwtPolicy` selects HS256, HS384, or HS512 at runtime. Consumers that only need password,
+login backoff, or credential verification can disable default features. If you previously
+selected `aws-lc-rs` or `rust-crypto` explicitly, switch the dependency to `jwt`.
 
 ```
 use aster_forge_auth::{AuthTokenType, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
 AccountPublicId, Restriction, SessionId, SessionVersion};
 
-aster_forge_auth::initialize_jwt_crypto_provider()?;
 let key = JwtKey::hmac([42; 32])?; // Product loads a dedicated random signing key.
 let policy = JwtPolicy::new("product", "local-web", 900, 604_800)?;
 let signer = JwtSigner::with_system_clock(key.clone(), policy.clone());
@@ -46,9 +43,9 @@ aster_forge_auth = "=0.1.0-alpha.3"
 
 ## Features
 
-Default features: `aws-lc-rs`.
+Default feature: `jwt`.
 
-Available features: `account-flows`, `aws-lc-rs`, `credentials`, `jwt`, `login-backoff`, `password`, `rust-crypto`, `store`; test-only: `database-container-tests`, `login-backoff-redis-tests`, `test-support`. Select features according to the integration documentation.
+Available features: `account-flows`, `jwt`, `credentials`, `login-backoff`, `login-backoff-redis-tests`, `password`, `store`; test-only: `database-container-tests`, `test-support`.
 
 ## Documentation
 

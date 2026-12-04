@@ -14,12 +14,13 @@ publish = true
 
 [package.metadata.aster-forge]
 layer = "L0"
-same-layer-deps = ["aster_forge_api", "aster_forge_utils"]
-# Two TLS backends together are rejected (#166); the generic all-features run keeps the first.
-exclusive-features = [["rustls", "native-tls"]]
+same-layer-deps = ["aster_forge_api", "aster_forge_tls", "aster_forge_utils"]
+# One TLS backend per crate (#166); the generic all-features run keeps the first.
+exclusive-features = [["rustls-aws-lc-rs", "rustls-ring", "native-tls"]]
 
 # CI test sets (RFC 0002).
-# Each table feature alone builds without the migration crate, sea-orm-migration or aster_forge_metrics.
+# db alone, and each domain crate's `store`, builds without the migration crate, sea-orm-migration or
+# aster_forge_metrics.
 [[package.metadata.aster-forge.test]]
 name = "runtime-isolation"
 script = "scripts/ci/check-db-runtime-isolation.py"
@@ -32,54 +33,86 @@ tests = ["release_guard"]
 test-args = ["--ignored"]
 checks = ["test"]
 
-# An isolated consumer with system-config keeps the native-tls and rustls backends independent.
+# An isolated consumer of a domain store keeps the native-tls and rustls backends independent,
+# and the default build (rustls with aws-lc-rs) has no ring (RFC 0003).
 [[package.metadata.aster-forge.test]]
 name = "feature-consumers"
 script = "scripts/test-http-crypto-features.py"
 toolchain = "msrv"
 
-# TLS backend selection (#166): both together are a compile error; native-tls with every table
-# feature builds; no backend builds (RFC 0001 OQ1: the product may leave the db TLS choice off).
+# TLS backend selection (#166): both together are a compile error; native-tls builds; no backend
+# builds (RFC 0001 OQ1: the product may leave the db TLS choice off).
 [[package.metadata.aster-forge.test]]
-name = "tls-both-rejected"
+name = "tls-two-rejected"
 no-default-features = true
-features = ["rustls", "native-tls"]
+features = ["rustls-aws-lc-rs", "native-tls"]
 expect = "compile-error"
+
+[[package.metadata.aster-forge.test]]
+name = "tls-rustls-ring"
+no-default-features = true
+features = ["rustls-ring", "test-support"]
+checks = ["test", "clippy"]
 
 [[package.metadata.aster-forge.test]]
 name = "tls-native"
 no-default-features = true
-features = ["native-tls", "system-config", "test-support"]
+features = ["native-tls", "test-support"]
 checks = ["clippy"]
 
 [[package.metadata.aster-forge.test]]
 name = "tls-none"
 no-default-features = true
-features = ["system-config"]
-checks = ["clippy"]
+checks = ["test", "clippy"]
+
+# The bind-parameter limits against real servers: exactly the limit binds, one value more is
+# refused (`bind_limit`).
+[[package.metadata.aster-forge.test]]
+name = "bind-limits"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["bind_limit"]
+checks = ["test"]
 
 [package.metadata.docs.rs]
-# Default rustls backend; `test-support` and `database-container-tests` are test-only.
-features = ["system-config"]
+# The default backend (rustls with aws-lc-rs); `test-support` and `database-container-tests` are
+# test-only.
+features = []
 
 [dependencies]
 aster_forge_api = { workspace = true }
-aster_forge_config = { workspace = true, features = ["sea-orm-core"], optional = true }
 aster_forge_utils = { workspace = true }
 async-trait.workspace = true
 chrono = { workspace = true, features = ["clock"] }
-sea-orm.workspace = true
+# sea-orm's tokio runtime without TLS in every build, so a build without a TLS backend still
+# connects in plaintext (RFC 0003 rule 4); the TLS backend comes from the features below.
+sea-orm = { workspace = true, features = ["runtime-tokio"] }
 serde.workspace = true
+# Only for its TLS backend features (see `rustls-aws-lc-rs`).
+sqlx = { workspace = true, optional = true }
+# `TlsNotCompiled` in every build; a provider only through the rustls features.
+aster_forge_tls.workspace = true
+url.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
 [features]
-default = ["rustls"]
-rustls = ["sea-orm/runtime-tokio-rustls"]
+# rustls with aws-lc-rs, the recommended backend.
+default = ["rustls-aws-lc-rs"]
+# The crate's database TLS backend: exactly one of the three, or none (#166). A product chooses it
+# once here; every other crate depends on this one with `default-features = false`. Each rustls
+# feature also chooses the product-wide crypto provider in `aster_forge_tls`. With webpki roots,
+# as sea-orm's `runtime-tokio-rustls` had (not the `-native-roots` variants, which would win under
+# feature unification).
+# FIXME(TLS): sea-orm 2.0.4 has no aws-lc-rs runtime feature (`runtime-tokio-rustls` maps to
+# sqlx's ring), so the TLS backend is selected on sqlx directly next to sea-orm's TLS-free
+# `runtime-tokio`; remove when sea-orm offers provider-specific rustls runtime features (tracked
+# in #249).
+rustls-aws-lc-rs = ["dep:sqlx", "sqlx/tls-rustls-aws-lc-rs", "aster_forge_tls/aws-lc-rs"]
+rustls-ring = ["dep:sqlx", "sqlx/tls-rustls-ring-webpki", "aster_forge_tls/ring"]
 native-tls = ["sea-orm/runtime-tokio-native-tls"]
-system-config = ["dep:aster_forge_config"]
 database-container-tests = ["test-support"]
 # Product test support: commit failure injection (`transaction::test_support`)
 # and live `pause_point!`s with the `interleave` scenario API. Without it,
@@ -92,7 +125,6 @@ aster_forge_test = { workspace = true, features = ["mysql", "postgres", "logs"] 
 futures.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["sync"] }
-url.workspace = true
 uuid.workspace = true
 
 [[test]]

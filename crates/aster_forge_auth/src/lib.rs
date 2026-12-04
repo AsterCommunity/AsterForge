@@ -11,13 +11,9 @@
 //! `account-flows` adds `AccountPort`, the product's account table as the account flows use it;
 //! feature `test-support` (test-only) adds its conformance suite, `test_support::account_port`.
 //!
-//! JWT support is the `jwt` feature and needs exactly one backend feature: `aws-lc-rs` (default)
-//! or `rust-crypto`; each backend enables `jwt`. A consumer that needs only `password`,
-//! `login-backoff` or `credentials` disables default features and compiles no JWT code and no
-//! `jsonwebtoken`.
-//! The product entrypoint must call `initialize_jwt_crypto_provider` before any JWT use,
-//! including direct `jsonwebtoken` calls. This installs a process-wide provider, not an
-//! instance-specific backend. Signing algorithms remain a runtime `JwtPolicy` choice.
+//! The default `jwt` feature signs and verifies compact JWTs with Forge HMAC. The runtime
+//! `JwtPolicy` selects HS256, HS384, or HS512. Password, login backoff, and credentials can be
+//! used separately with default features disabled.
 //!
 //! ```
 //! # #[cfg(feature = "jwt")]
@@ -25,7 +21,6 @@
 //! use aster_forge_auth::{AuthTokenType, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
 //!     AccountPublicId, Restriction, SessionId, SessionVersion};
 //!
-//! aster_forge_auth::initialize_jwt_crypto_provider()?;
 //! let key = JwtKey::hmac([42; 32])?; // Product loads a dedicated random signing key.
 //! let policy = JwtPolicy::new("product", "local-web", 900, 604_800)?;
 //! let signer = JwtSigner::with_system_clock(key.clone(), policy.clone());
@@ -55,18 +50,6 @@
     )
 )]
 
-#[cfg(all(feature = "aws-lc-rs", feature = "rust-crypto"))]
-compile_error!(
-    "aster_forge_auth: features `aws-lc-rs` and `rust-crypto` are mutually exclusive; disable default features to select `rust-crypto`"
-);
-#[cfg(all(
-    feature = "jwt",
-    not(any(feature = "aws-lc-rs", feature = "rust-crypto"))
-))]
-compile_error!(
-    "aster_forge_auth: feature `jwt` needs exactly one JWT backend feature: `aws-lc-rs` or `rust-crypto`"
-);
-
 mod account;
 #[cfg(feature = "jwt")]
 mod coordinator;
@@ -75,8 +58,6 @@ mod error;
 mod ids;
 #[cfg(feature = "jwt")]
 mod jwt;
-#[cfg(feature = "jwt")]
-mod provider;
 #[cfg(feature = "jwt")]
 mod refresh;
 #[cfg(feature = "test-support")]
@@ -102,14 +83,22 @@ pub use jwt::{
     Restriction, TokenClaims, VerifiedToken,
 };
 #[cfg(feature = "jwt")]
-pub use provider::initialize_jwt_crypto_provider;
-#[cfg(feature = "jwt")]
 pub use refresh::{
     ClientContext, RefreshDecision, RefreshError, RefreshOutcome, RefreshPolicy, RefreshRejection,
     RefreshRotationRequest, RefreshSession, RefreshSessionStore, RefreshStoreOutcome,
     RefreshTokenService, classify_refresh,
 };
 pub use time::{Clock, FixedClock, SystemClock};
+
+#[cfg(feature = "mfa")]
+pub mod mfa;
+#[cfg(feature = "mfa")]
+pub use mfa::MFA_DOMAIN;
+
+#[cfg(feature = "verification")]
+pub mod verification;
+#[cfg(feature = "verification")]
+pub use verification::DOMAIN;
 
 #[cfg(feature = "login-backoff")]
 mod login_backoff;

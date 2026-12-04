@@ -4,9 +4,9 @@ title: "aster_forge_db"
 
 > API 参考：[docs.rs/aster_forge_db](https://docs.rs/aster_forge_db)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-`aster_forge_db` 提供 SeaORM 相关的共享基础设施：数据库连接、连接关闭、查询重试、分页构造、搜索 query 处理、排序 helper、事务封装和 system config store（runtime lease、scheduled task、mail outbox、audit log 的表和 store 在各自的领域 crate：`aster_forge_runtime`、`aster_forge_tasks`、`aster_forge_mail`、`aster_forge_audit`）。Migration 执行协调和 migration-only schema helper 由 `aster_forge_db_migration` 提供。
+`aster_forge_db` 提供 SeaORM 相关的共享基础设施：数据库连接、连接关闭、查询重试、分页构造、搜索 query 处理、排序 helper、事务封装，以及 Forge 自有表共用的 `ForgeStore` / `ForgeReady` 机制。这个 crate 不拥有任何表：runtime lease、scheduled task、mail outbox、audit log 和 system config 的表和 store 在各自的领域 crate（`aster_forge_runtime`、`aster_forge_tasks`、`aster_forge_mail`、`aster_forge_audit`、`aster_forge_config`）。Migration 执行协调和 migration-only schema helper 由 `aster_forge_db_migration` 提供。
 
-只用表功能的程序只依赖 `aster_forge_db`：表 feature（`system-config`）不会把 `aster_forge_db_migration` 或 `sea-orm-migration` 拉进依赖树（CI 用 `scripts/ci/check-db-runtime-isolation.py` 检查）。建表由拥有 schema 的组件运行 `aster_forge_db_migration::run_product_migrations` 完成，可以是另一个二进制或迁移 CLI。表、列、索引名的唯一来源是 `aster_forge_db::schema`（供 migration crate 使用）；这个 crate 不含 DDL，也不知道 migration 条目名。
+只用表功能的程序依赖 `aster_forge_db` 和领域 crate 的 `store` feature：两者都不会把 `aster_forge_db_migration` 或 `sea-orm-migration` 拉进依赖树（CI 用 `scripts/ci/check-db-runtime-isolation.py` 检查）。建表由拥有 schema 的组件运行 `aster_forge_db_migration::run_product_migrations` 完成，可以是另一个二进制或迁移 CLI。这个 crate 不含 DDL，也不知道 migration 条目名。
 
 ## 适用场景
 
@@ -17,10 +17,7 @@ title: "aster_forge_db"
 - transient 数据库错误重试。
 - SeaORM 查询分页、排序、全文搜索条件复用。
 - 事务 helper：提交副作用（`with_effects`）、读快照（`with_read_snapshot`）、与后端无关的加锁读取（`lock::LockingSelect`）。
-- 多实例 runtime lease 的默认数据库表和 store。
-- 多实例 scheduled task catalog 的默认数据库表和 store。
-- system config 的默认数据库表、唯一索引、实体和 store。
-- mail outbox 的默认数据库表、索引和 dispatch store。
+- Forge 自有表的 store 构造机制（`ForgeStore`、`ForgeReady`、`SchemaPreflight`）。
 
 不适合放在这里的内容：
 
@@ -31,137 +28,7 @@ title: "aster_forge_db"
 
 ## System Config
 
-模块：`system_config`
-
-`SystemConfigDbBinding` / `SystemConfigDbStore` 提供 Aster 产品通用的 `aster_forge_system_config` 表结构、唯一索引、SeaORM entity、默认值 seed/repair、`upsert_prevalidated`、delete、lock、cursor 查询和可见 custom config 查询。配置定义、normalizer、dependency validator、runtime snapshot 和 reload diff 仍然归 `aster_forge_config`；这个 crate 只负责数据库持久化边界。
-
-binding、owned store 和 `system_config::upsert_prevalidated()` 都原样保存传入的 storage string，不执行结构校验、normalizer 或 dependency validator。注册表只用于记录元数据；调用方必须先完成逻辑值校验，然后执行必要的产品秘密编码。`SystemConfigUpsert::value` 可以是与明文逻辑类型不同的加密 envelope，不能在 DB 层再次执行明文 normalizer。`is_sensitive` 只控制展示和审计脱敏，不自动加密。`ensure_system_value_if_missing()` 接收原始 storage string，遵守同样的前置条件；`ensure_defaults()` 则从 registry 获取已经完整规范化的默认 seed。
-
-表结构由 Forge 维护：
-
-```text
-aster_forge_system_config
-  id                 primary key
-  key                stable config key, unique, varchar(128)
-  value              storage string, list values are JSON text
-  value_type         string/multiline/string_array/string_enum/string_enum_set/number/boolean
-  requires_restart   whether hot reload can apply the value
-  is_sensitive       whether API and audit output must redact the value
-  source             system/custom
-  visibility         private/public/authenticated
-  namespace          optional product namespace
-  category           product UI grouping category
-  description        product-facing backend description
-  updated_at
-  updated_by         optional actor user id
-```
-
-这张表（`aster_forge_system_config`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `system-config` feature 并 extend `system_config_migrations()`，条目 `com.astercosm.forge.config/m20261202_000104_system_config` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `system_config` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
-
-运行时接入：
-
-```rust
-static SYSTEM_CONFIG_STORE: aster_forge_db::SystemConfigDbBinding =
-    aster_forge_db::SystemConfigDbBinding::new(
-    &CONFIG_REGISTRY,
-    DEPRECATED_SYSTEM_CONFIG_KEYS,
-);
-
-SYSTEM_CONFIG_STORE.ensure_defaults(writer_db).await?;
-authorize_config_write(actor, key, visibility)?;
-let lookup = runtime_config.snapshot();
-let normalized = CONFIG_REGISTRY.value_to_storage_for_key(&lookup, key, &value)?;
-let storage = encode_config_storage(key, &normalized)?; // 产品按需编码秘密。
-let row = aster_forge_db::transaction::with_transaction(
-    writer_db,
-    async |txn| -> Result<aster_forge_db::system_config::Model, ProductError> {
-        let row = SYSTEM_CONFIG_STORE
-            .upsert_prevalidated(txn, aster_forge_db::SystemConfigUpsert {
-                key,
-                value: &storage,
-                visibility,
-                updated_by,
-            })
-            .await?;
-        write_config_audit_redacted(txn, actor, &row).await?;
-        Ok(row)
-    },
-).await?;
-runtime_config.apply(decode_runtime_row(row.clone())?);
-config_sync.publish_reload([row.key], aster_forge_config::ConfigNotificationSource::Api).await?;
-```
-
-示例中的权限、秘密编码/解码、审计和 `ProductError` 都由产品实现。写入和审计在事务内，快照和通知仅在成功提交后更新；`requires_restart` 配置保持旧运行值直到重启。提交后传播失败不能回滚数据库，产品需单独恢复传播。并发跨字段规则需要产品提供一致的 lookup 和锁定策略。完整校验链及示例见 [配置更新流水线](/crates/aster_forge_config/#更新流水线)。
-
-旧 `upsert()` 调用点应改为 `upsert_prevalidated()`；这是明确前置条件的 API 改名，不改变存储行为。
-
-如果产品确实需要把一个 owned `DatabaseConnection` 和 registry 绑成值对象，也可以使用 `SystemConfigDbStore::new(...)`。新产品通常优先用 `SystemConfigDbBinding`，因为 repository function 已经能从 runtime state 里拿到 reader/writer connection。
-
-产品侧只保留有业务语义的边界：
-
-- config key 常量、默认值函数和 `ConfigRegistry`。
-- normalizer / dependency validator。
-- 管理 API DTO、权限和 audit action/detail。
-- 产品错误映射，例如把 `SystemKeyDeletionForbidden` 映射成 forbidden，把 `KeyNotFound` 映射成 not found。
-
-API 展示可以用 Forge 的中间 presentation row，产品 DTO 只负责 API schema 和字段裁剪：
-
-```rust
-let presented = aster_forge_db::present_system_config(row, |error| {
-    tracing::warn!(%error, "invalid stored config value");
-});
-```
-
-运行时快照可以直接使用 Forge model，不需要产品再定义一份等价 entity：
-
-```rust
-let runtime_config = aster_forge_config::SyncRuntimeConfig::<
-    aster_forge_db::system_config::Model,
->::new();
-```
-
-如果旧项目已经发布历史 migration，不要回改历史文件的行为；它们改用 `aster_forge_db_migration::legacy` 的冻结 builder，数据由导入 migration 搬到 `aster_forge_system_config`。
-
-### System config 错误边界
-
-需要产品区分的 store 失败以 `DbError::SystemConfig(SystemConfigError)` 返回，key 作为数据携带，
-产品通过 `DbError::system_config_error()` 读取，不要解析 `to_string()` 的文本：
-
-| 变体 | 产生路径 | 含义 |
-| --- | --- | --- |
-| `KeyNotFound { key }` | `lock_by_key`、`delete_by_key`；`upsert_prevalidated` 在冲突后或写后回读时 row 不存在（并发删除） | 没有该 key 的 row |
-| `SystemKeyDeletionForbidden { key }` | `delete_by_key` | row 的 `source` 是 `system`，只能删除 `custom` row |
-| `UnregisteredSystemKey { key }` | `ensure_system_value_if_missing` | 产品 registry 没有声明该 system key，属于产品接线错误，不是数据缺失 |
-| `KeySpellingConflict { key, existing_key }` | `upsert_prevalidated`、`ensure_defaults` | 大小写或重音不敏感的 collation 把 key 匹配到拼写不同的已有 row，Forge 拒绝通过别名写入 |
-
-`key` 始终是调用方传入的原样字符串（包括引号、空白和 Unicode），`SystemConfigError::key()` 对所有变体返回它。
-这些错误都不可重试，`database_error_kind()` 为 `None`。`Display` 保留旧的
-`non-retryable error: config key '…' not found` / `cannot delete system configuration '…'` 文本，只用于日志。
-`SystemConfigError` 是 `#[non_exhaustive]`，产品匹配时保留兜底分支；真实数据库失败仍是
-`DatabaseOperation` / `DatabaseOperationClassified`，`system_config_error()` 返回 `None`。
-`find_by_key` 对缺失 key 返回 `Ok(None)`，不产生错误；分页参数溢出和 registry seed 生成失败仍是
-`NonRetryable`，属于产品配置或调用错误。
-
-产品 repository adapter 只保留状态码和产品文本的映射：
-
-```rust
-fn map_store_error(error: aster_forge_db::DbError) -> ProductError {
-    use aster_forge_db::SystemConfigError;
-
-    match error.system_config_error() {
-        Some(SystemConfigError::KeyNotFound { key }) => {
-            ProductError::not_found(format!("config key '{key}'"))
-        }
-        Some(SystemConfigError::SystemKeyDeletionForbidden { .. }) => {
-            ProductError::forbidden("cannot delete system configuration")
-        }
-        _ => ProductError::from(error),
-    }
-}
-```
-
-产品对 `DbError` 的穷尽 `match`（例如 `From<DbError>`）需要为 `DbError::SystemConfig(_)` 增加一个分支，
-通常按 `to_string()` 记录为内部错误；面向 API 的映射放在上面的 repository adapter 里。
+system config 表 `aster_forge_system_config` 归 `aster_forge_config` 所有（RFC 0001 第 3 阶段，#172）：entity、`SystemConfigStore`、迁移条目和旧表导入都在那个 crate 的 `store` / `migrations` feature 下，见 [aster_forge_config](/crates/aster_forge_config/#系统配置表)。这个 crate 不再有 `system-config` feature、`system_config` 模块、`SystemConfigError` 和 `DbError::SystemConfig`。
 
 ## Audit Logs
 
@@ -177,16 +44,23 @@ audit log 表 `aster_forge_audit_logs` 归 `aster_forge_audit` 所有（RFC 0001
 aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
-默认 feature 只提供连接、retry、pagination、search、sort、transaction 和 `ForgeStore` 机制这类基础数据库工具，外加默认的 `rustls` 数据库 TLS 后端（产品在这里选一次 `rustls` 或 `native-tls`）。Forge 自有表在它们的领域 crate 里（`aster_forge_runtime`、`aster_forge_tasks`、`aster_forge_mail`、`aster_forge_audit` 的 `store` / `migrations` feature）；这里只剩尚未迁走的 `system-config`。原来的 `all`、`runtime-component`、`runtime-lease`、`scheduled-task`、`mail-outbox*` feature 已删除。
+默认 feature 只提供连接、retry、pagination、search、sort、transaction 和 `ForgeStore` 机制这类基础数据库工具，外加默认的 `rustls-aws-lc-rs` 数据库 TLS 后端（产品在这里选一次，见下文[数据库 TLS 后端](#数据库-tls-后端)）。Forge 自有表都在它们的领域 crate 里（`aster_forge_runtime`、`aster_forge_tasks`、`aster_forge_mail`、`aster_forge_audit`、`aster_forge_config` 的 `store` / `migrations` feature）。原来的 `all`、`runtime-component`、`runtime-lease`、`scheduled-task`、`mail-outbox*`、`system-config` feature 已删除。
 
 ### 数据库 TLS 后端
 
-**TLS 规则（#166）：rustls 是默认；native-tls 只能由产品显式选择；两个后端同时编译进来时必须显式选择。**
+**TLS 规则（[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/)，#166）：编译期三选一，默认 `rustls-aws-lc-rs`；运行时不做任何选择。**
 
-- 默认 feature `rustls` 选择 rustls。需要平台 TLS 时关闭默认 features 并开启 `native-tls`。
-- 两者都不开也能编译（RFC 0001 OQ1）：TLS 后端由产品在 `aster_forge_db` 上选一次，其他 Forge crate 不替产品选。
-- sqlx 无法按连接选择后端，两者都编译时会静默使用 native-tls，所以同时开启 `rustls` 和 `native-tls` 是编译错误。错误信息
-  说明要关闭默认 features，并给出用 `cargo tree -e features -i aster_forge_db` 找到另一条依赖边的方法。
+| Feature | 含义 |
+| --- | --- |
+| `rustls-aws-lc-rs`（默认，推荐） | sqlx 的 rustls，provider 是 aws-lc-rs（`sqlx/tls-rustls-aws-lc-rs`，同时开启 `aster_forge_tls/aws-lc-rs`） |
+| `rustls-ring` | sqlx 的 rustls，provider 是 ring（`sqlx/tls-rustls-ring-webpki`，开启 `aster_forge_tls/ring`）；为兼容保留 |
+| `native-tls` | 平台 native TLS（sea-orm 的 `runtime-tokio-native-tls`） |
+| 任意两个同时开 | 编译错误：sqlx 无法按连接选择后端，两者都编译时会静默优先 native-tls（rustls 中优先 ring）。错误信息说明要关闭默认 features，并给出用 `cargo tree -e features -i aster_forge_db` 找到另一条依赖边的方法 |
+| 都不开 | 允许（RFC 0001 OQ1）：只能明文连接（MySQL 8 默认的 `caching_sha2_password` 在明文连接上还需要 sqlx 的 `mysql-rsa`，由产品自己开启）。URL 要求 TLS（PostgreSQL 的 `sslmode=require`、`verify-ca`、`verify-full`；MySQL 的 `ssl-mode=REQUIRED`、`VERIFY_CA`、`VERIFY_IDENTITY`）时，`Database::open` 在连接前返回 `DbError::Tls`，source 是共享的 `aster_forge_tls::TlsNotCompiled`，写明要开启的 feature；不重试 |
+
+- rustls 两个 feature 不经过 sea-orm 的 `runtime-tokio-rustls`：sea-orm 2.0.4 没有 aws-lc-rs 的 runtime feature，`runtime-tokio-rustls` 固定映射到 sqlx 的 ring。所以这个 crate 在所有构建里都开启 sea-orm 不带 TLS 的 `runtime-tokio`（没有 TLS 后端时照样能明文连接），rustls 两个 feature 再直接在 sqlx 上选 TLS（`Cargo.toml` 里的 `FIXME(TLS)` 写明了移除条件）。默认构建的普通依赖树里因此没有 ring。
+- TLS 后端由产品在 `aster_forge_db` 上选一次（`aster_forge_db_migration` 转发同名 feature），其他 Forge crate 一律 `default-features = false`，不替产品选。产品直接依赖 sea-orm 时只开 `runtime-tokio`，不要开 `runtime-tokio-rustls`：它会带进 ring，`aster_forge_tls` 的编译期检查会拒绝。
+- 依赖 `aster_forge_db` 时写了 `default-features = false` 的产品必须自己点名一个后端，否则数据库连接只能明文。
 
 ### 测试专用 feature 与 release 构建
 
@@ -213,7 +87,7 @@ Cargo 的 feature 合并会把这些测试钩子带进发布产物，所以 `ast
 核心类型：
 
 - `Database`（入口）和它返回的 builder `DatabaseOpen`
-- `DatabaseConfig`、`DatabaseUrl`
+- `DatabaseConfig`、`DatabaseConfigInput`、`DatabaseUrl`
 - `DbHandles`
 - `DbMetricsRecorder`、`SharedDbMetricsRecorder`
 - `DbQueryMetric`（`DbMetricBackend`、`DbQueryKind`）和 `DbPoolMetric`
@@ -232,7 +106,9 @@ db.record_pool_metrics("main");
 ```
 
 - `open()` 先执行 `DatabaseConfig::validate()`（空 URL、无法合并的凭据、`pool_size` 为 0 都直接返回
-  non-retryable 错误，不进入重试），再按 `retry_count` 连接 writer。
+  non-retryable 错误，不进入重试），再按 `retry_count` 连接 writer。URL 只接受 `sqlite:`、`postgres://`、
+  `postgresql://` 和 `mysql://`（scheme 不区分大小写）；其他 scheme，包括 `mariadb://`（不支持 MariaDB，
+  #174），在连接前返回 `DbError::UnsupportedUrlScheme { scheme }`，错误信息列出支持的 scheme。
 - 打开后 reader 就是 writer。产品跑完 migration 后调用 `attach_reader()`：文件型 SQLite 打开独立的
   `query_only` reader 池（最多 `pool_size` 个连接，writer 仍是单连接）；其他后端和内存 SQLite 继续经
   writer 读。reader 必须在 migration 之后接上，因为全新安装时只读 reader 无法在数据库文件和 schema
@@ -266,6 +142,26 @@ let config = aster_forge_db::DatabaseConfig::with_credentials(
     Some(raw_password),
 );
 ```
+
+### 作为产品配置段
+
+产品静态配置的 `[database]` 段直接用 Forge 的 `DatabaseConfigInput`（`serde`），产品不再复制一份 `DatabaseConfig` 再写转换函数（#197）：
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `url` | `None` | `Option<DatabaseUrl>`；默认值属于产品（各自的 SQLite 路径） |
+| `pool_size` | `DEFAULT_POOL_SIZE`（10） | 非 SQLite 连接池和 SQLite reader 池的上限 |
+| `retry_count` | `DEFAULT_RETRY_COUNT`（3） | 启动时连接的重试次数 |
+
+整个段或其中任意字段都可以省略。`input.resolve(PRODUCT_DEFAULT_DATABASE_URL)?` 用段里的 URL，没有时用产品默认值，校验后返回连接用的 `DatabaseConfig`；`DatabaseConfig::url` 始终是 `DatabaseUrl`，不是 `Option`，所以 `Database::connect` 和其余消费方不处理“没有 URL”。`DatabaseConfig::new`、`with_credentials` 和输入的默认值共用同一组默认（`pool_size` 10，`retry_count` 3）。
+
+```rust
+// config.database: aster_forge_db::DatabaseConfigInput, validated by load_config
+let database = config.database.clone().resolve(PRODUCT_DEFAULT_DATABASE_URL)?;
+let mut db = aster_forge_db::Database::connect(&database).open().await?;
+```
+
+`aster_forge_config` 的 `db` feature 给 `DatabaseConfigInput` 实现 `ValidatableConfig`（调用 `DatabaseConfigInput::validate()`）：段里写了的东西在加载时就校验（给出的 URL 不能为空、scheme 必须受支持、凭据要能与 base URL 合并、`pool_size` 至少为 1），坏配置在任何连接之前失败。没写 URL 在这一步合法，`resolve` 补上默认值后再整体校验。默认 SQLite 路径如果要相对配置文件目录解析，产品在 loader 里先把默认值填进 `url` 再解析路径，`resolve` 就用这个值。
 
 `DatabaseUrl::Url` 与 `DatabaseUrl::Credentials` 是互斥模式；完整 URL 不会再次编码。
 `DatabaseUrl` 支持 untagged serde，因此产品配置可以继续使用字符串 URL，或使用包含
@@ -396,6 +292,20 @@ pub async fn list_users(db: &DatabaseConnection) -> ProductResult<(Vec<User>, u6
 }
 ```
 
+## 绑定参数上限
+
+一条语句能绑定的值有上限，超过时整条语句在执行前失败：SQLite 32,766（3.32.0 起 `SQLITE_MAX_VARIABLE_NUMBER` 的默认值，构建可能调高，Forge 不依赖），PostgreSQL 65,535（扩展查询协议的 16 位参数个数），MySQL 65,535（prepared statement 的占位符上限）。`aster_forge_db::bind_limit::max_bind_parameters(backend)` 返回它，`items_per_statement(backend, parameters_per_item)` 给出每项绑定 `parameters_per_item` 个值时一条语句能放几项（至少一项）。批量多行 `INSERT` 或从不定长批次构造的 `IN (..)` 按它分块；Forge 内批量写入的 store（目前是 `aster_forge_audit` 的 `create_many`）都用这一个 helper，不要另写上限。`tests/bind_limit.rs` 在三个后端上验证恰好上限能执行、多一个值被拒绝。
+
+```rust
+use std::num::NonZeroUsize;
+
+let columns = NonZeroUsize::new(12).expect("non-zero");
+let rows = aster_forge_db::bind_limit::items_per_statement(db.get_database_backend(), columns);
+for chunk in models.chunks(rows.get()) {
+    // 一条多行 INSERT
+}
+```
+
 ## 事务
 
 模块：`transaction`
@@ -439,6 +349,19 @@ let user = transaction::with_transaction(
 .await?;
 ```
 
+SQLite 上 `begin`、`with_transaction`、`with_transaction_retry`、`with_effects` 都以 `BEGIN IMMEDIATE` 开启
+事务：写事务在 BEGIN 时就拿到数据库写锁，一直持有到事务结束。
+
+- 不会出现「先读、后写」时写锁升级失败。deferred 事务先读再写，若期间另一个连接（同一文件上的另一个写池或另一个
+  进程）提交了写入，升级会直接失败为 `SQLITE_BUSY_SNAPSHOT`，不走 busy 等待，整个事务作废。现在第二个写者在自己的
+  BEGIN 处等待（最长为连接的 busy timeout，Forge 设为 15 秒），超时以 `DatabaseErrorKind::LockTimeout` 失败；
+  事务里读到的就是写入所基于的状态。
+- 代价：只读的 `with_transaction` 也占着写锁直到结束。纯读取放进 `with_read_snapshot`（不取写锁）。在 SQLite 的
+  只读 reader 句柄上开写事务会在 BEGIN 处失败，回调不会运行。
+- 同一进程内 Forge 的 SQLite 写池只有一个连接，写者本来就在拿连接时排队；行为变化体现在多个写池或多进程共享
+  一个数据库文件时。
+- PostgreSQL/MySQL 忽略这个选项，行为不变。在已有事务上调用时仍是 savepoint，模式只作用于顶层 BEGIN。
+
 错误边界规则：
 
 - begin、commit、rollback 失败是 Forge DB 边界错误，来源类型是 `DbError`。
@@ -478,6 +401,41 @@ let file = transaction::with_transaction_retry(
 所有提交入口（`commit`、`with_transaction`、`with_transaction_retry`、`with_effects`）对提交
 失败使用同一分类：只有驱动错误能证明服务端已经回滚（死锁、序列化失败）时返回带分类的普通
 数据库错误，其余一律返回 `DbError::CommitOutcomeUnknown`。
+
+### 事务内的参数：`InTransaction`
+
+模块：`transaction`（`InTransaction`、`TransactionRef`）
+
+所有在调用方事务里执行的方法（各领域 store 的 `_in` 变体，例如 `AuditLogStore::create_in`、
+`MailOutboxStore::create_in`，以及 `aster_forge_runtime::check_runtime_lease_fence`）都用同一种参数：`txn: &impl InTransaction`。
+
+```rust
+use aster_forge_db::transaction::InTransaction;
+
+pub async fn create_in(&self, txn: &impl InTransaction, request: Request) -> Result<Entry> {
+    create_row(txn, request).await
+}
+```
+
+- `_in` 的意义是「和调用方的写入一起提交或回滚」，有的还要在事务里锁行（`FOR UPDATE`）。传连接池时每条语句
+  各自提交，行锁随语句结束，两者都不成立。`ConnectionTrait` 接受连接池，表达不了这一点；`&DatabaseTransaction`
+  能表达，却排除了「借出但不交出控制权」的事务。
+- `InTransaction` 是 sealed trait，只为 `sea_orm::DatabaseTransaction`（事务或其中的 savepoint）和
+  `TransactionRef` 实现。连接池、`DatabaseConnection` 和产品自定义的连接类型都不实现，传入编译失败（有
+  compile-fail 文档测试）。
+- `TransactionRef<'t>` 借用一个 `DatabaseTransaction`，只能执行语句和查询：实现 `ConnectionTrait` 和
+  `InTransaction`，不实现 `TransactionTrait`/`TransactionSession`，所以开不了 savepoint，也不能 commit 或
+  rollback，拿不到里面的原始事务。`TransactionRef::new(&txn)` 只会收窄能力。`aster_forge_auth` 的
+  `AuthTxn::transaction()` 借出的就是它，所以 `with_auth_transaction` 里也能调用其他领域的 `_in` 方法，
+  让审计行或待发邮件和 auth 写入一起提交。
+- `ConnectionTrait` 的实现是能力本身，不是转发 API：SeaORM 的查询都接受 `&impl ConnectionTrait`。每个方法
+  原样返回内部事务的 future，不再装箱一层。
+- 读快照（`with_read_snapshot`）也是 `DatabaseTransaction`，类型上同样满足 `InTransaction`；在里面写入会失败
+  （PostgreSQL/MySQL 的 `READ ONLY`）或在快照结束时被撤销（SQLite）。写入放在写事务里。
+- 传参：自己持有的事务传 `&txn`；`with_transaction` / `with_effects` 回调里的 `txn` 已经是 `&DatabaseTransaction`，
+  直接传 `txn`；`with_auth_transaction` 里传 `auth.transaction()`。回调里写 `&txn` 是 `&&DatabaseTransaction`，
+  旧的具体参数类型靠解引用强制转换接受它，泛型参数不会（引用本身不是 `ConnectionTrait`，孤儿规则也不允许补上）。
+- 新增 `_in` 方法用 `txn: &impl InTransaction`，不要用 `&DatabaseTransaction` 或泛型 `C: ConnectionTrait`。
 
 ### 提交副作用
 
@@ -711,8 +669,10 @@ let rows = item::Entity::find().filter(item::Column::OwnerId.eq(owner)).all_for_
 ```
 
 - PostgreSQL/MySQL 生成 `SELECT ... FOR UPDATE`。SQLite 没有行锁，查询保持原样：Forge 的 SQLite
-  写池是单连接，写事务本身已与其他写者串行化。
-- 只在写事务上调用。SQLite 下它本身不加锁，串行化来自写事务；在只读句柄上加锁读取什么也保护不了。
+  写事务从 BEGIN 起持有数据库写锁（`BEGIN IMMEDIATE`，见[事务](#事务)），与同一文件上的所有其他写者互斥，
+  包括其他写池和其他进程。
+- 只在写事务上调用。SQLite 下它本身不加锁，互斥来自写事务在 BEGIN 时拿到的写锁；在只读句柄或读快照里加锁读取
+  什么也保护不了。
 - 锁等待超时和死锁以驱动错误返回，由 `database_error_kind` 分类。需要自己组装查询时用
   `for_update_on(backend)`。
 
@@ -800,9 +760,9 @@ let others = OtherDbStore::connect(&ready)?;
   `DuplicateStore`。`SchemaOutdated::gaps()` 是 `SchemaGap` 列表；`Catalog` 的文案不带驱动错误文本（驱动错误在
   `source()` 里）。
 - store 在启动时构造一次，之后复用或 clone（clone 共享连接池），不要每个请求构造。
-- audit log store（`aster_forge_audit::AuditLogStore`）已接入，是领域 crate 的模板；runtime lease、scheduled
-  task、system config 和 mail outbox store 还没有接入，随 RFC 0001 第 3 阶段的表迁移一起改；`aster_forge_db_migration` 的 `forge_schema` 测试要求每张 Forge 表要么被某个 `ForgeStore`
-  检查，要么在 `TODO(RFC-0001)` 例外名单上。
+- 每张 Forge 自有表的 store 都是 `ForgeStore`：`aster_forge_audit::AuditLogStore`（领域 crate 的模板）、
+  `aster_forge_mail::MailOutboxStore`、`aster_forge_tasks::ScheduledTaskDbStore`、
+  `aster_forge_runtime::RuntimeLeaseDbStore` 和 `aster_forge_config::SystemConfigStore`。
 
 ## 错误边界
 
@@ -814,8 +774,7 @@ let others = OtherDbStore::connect(&ready)?;
 - service 使用产品错误类型组合 repository、事务、audit 和外部副作用。
 - API handler 把产品错误映射为稳定响应码、状态码、审计字段和本地化文案。
 - Yggdrasil/Authlib-injector 这类协议端点可以使用协议错误类型，但仍然应该在协议边界接收 `DbError`，不要让 Forge 错误文案泄漏到协议响应。
-- 需要区分的领域失败用结构化数据表达，例如 `DbError::database_error_kind()` 和
-  `DbError::system_config_error()`（见 [System config 错误边界](#system-config-错误边界)）；产品不要匹配 `to_string()` 文本。
+- 需要区分的领域失败用结构化数据表达，例如 `DbError::database_error_kind()` 和领域 store 自己的错误枚举（如 `aster_forge_config::SystemConfigStoreError`）；产品不要匹配 `to_string()` 文本。
 
 ## 测试要求
 
@@ -842,7 +801,5 @@ let others = OtherDbStore::connect(&ready)?;
 - AsterYggdrasil：较轻服务启动/关闭链路和任务 repository token fence。
 
 ## 配置身份与连接诊断
-
-`upsert_prevalidated` 更新已存在的行时，以实际 row 的身份保护 system visibility；数据库 collation 把不同拼写视为相等时，拒绝非原始拼写的更新，不写值或元数据。`ensure_defaults` 同样在修复该行元数据前拒绝与 registry 拼写冲突的历史 key，并返回不可重试错误；产品需显式迁移这些历史别名。不会自动修改历史 key 或数据库 collation。
 
 `AuditLogCreate::validate()` 可在入队前复用共享字段约束，无模型复制和数据库 I/O。连接层在构造错误前移除完整数据库 URL 及原始/编码后的 userinfo，重试日志与返回错误均使用脱敏结果；`DatabaseUrl::Debug` 的既有脱敏保持有效。

@@ -13,7 +13,7 @@ authenticated secret envelope。
 - 密码校验。
 - 密码哈希工作因子、验证资源上限和渐进重哈希判断。
 - SHA-256 digest 和 hex 编码。
-- HMAC-SHA-256 keyed digest。
+- HMAC-SHA-256/384/512 签名和验签。
 - 创建可流式更新的 SHA-256 hasher。
 - 使用 AES-256-GCM 与 HKDF-SHA256 持久化产品 secret。
 
@@ -29,7 +29,7 @@ authenticated secret envelope。
 
 ```toml
 [dependencies]
-aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", features = ["password", "sha256", "hmac-sha256", "secret-envelope"] }
+aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", features = ["password", "sha256", "hmac", "secret-envelope"] }
 ```
 
 默认 features 为空，`bytes_to_hex` 和错误分类始终可用。按需选择：
@@ -38,7 +38,7 @@ aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", fea
 | --- | --- |
 | `password` | Argon2id、PHC 校验和密码策略；只引入 Argon2 |
 | `sha256` | SHA-256 digest、hex 和增量 hasher |
-| `hmac-sha256` | HMAC-SHA-256；同时启用 `sha256` |
+| `hmac` | HMAC-SHA-256/384/512 的统一类型化 API（`HmacAlgorithm`、`hmac_sign`、`hmac_verify`）和 `hmac_sha256_hex`，同时启用 `sha256` |
 | `master-key` | 校验型 `MasterKey`、生成与 HKDF-SHA256 子密钥（`derive_subkey`）；同时启用 `sha256`，不引入 AEAD |
 | `secret-envelope` | 现有 v1 AES-256-GCM/HKDF-SHA256 envelope 与绑定用途的 `SecretSealer`；同时启用 `master-key` |
 
@@ -129,6 +129,8 @@ use aster_forge_crypto::hmac_sha256_hex;
 
 let cache_component = hmac_sha256_hex(cache_key_secret, credential.as_bytes())?;
 ```
+
+原始 tag 用一个类型化 API：`hmac_sign(HmacAlgorithm::Sha256 | Sha384 | Sha512, key, data)` 返回 `HmacTag`（`as_bytes()` 取字节），`hmac_verify(algorithm, key, data, tag)` 以常数时间校验完整 tag，不匹配（包括被截断或长度不对的 tag）返回 `CryptoError::MacMismatch`，所以 `?` 直接拒绝，没有 `Ok(false)` 这种可以被忽略的结果。
 
 产品负责提供高熵、用途隔离的 key，并负责 key 的加载、轮换和持久化策略。HMAC-SHA-256 不替代人类密码的 Argon2id。
 
@@ -230,7 +232,7 @@ Forge 只保证同一套哈希实现被多个项目复用。
 - 超过验证上限的 `m`、`t`、`p` 和输出长度在计算前被拒绝。
 - 不支持的算法、版本和损坏 PHC 返回错误，而不是伪装成密码不匹配。
 - SHA-256 输出与固定向量一致。
-- HMAC-SHA-256 输出与 RFC 4231 固定向量一致。
+- 三种 HMAC 算法的输出与 RFC 4231 固定向量一致。
 - 产品侧密码策略测试不要搬到 Forge。
 - secret envelope 覆盖空、binary、较大 plaintext、wrong key/context/AAD、篡改、截断、
   非法 nonce、未知版本和固定兼容 fixture。

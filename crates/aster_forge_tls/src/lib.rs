@@ -19,8 +19,9 @@
 //! `rustls-ring` because `aster_forge_http` takes that same rustls path before building its client
 //! (reqwest itself only reads an installed default). Forge never chooses or installs a provider at
 //! run time, and products call nothing at startup. Two providers through Forge's own features fail
-//! to compile here; a product must not enable a second one on rustls directly either. rustls's
-//! `custom-provider` feature turns the derivation off and is not supported.
+//! to compile here, and so does a second provider that any other dependency (or the product)
+//! enables on rustls directly: a compile-time probe checks that rustls itself has exactly the
+//! chosen one. rustls's `custom-provider` feature turns the derivation off and is not supported.
 //!
 //! No backend at all stays allowed. A configuration that requires TLS then fails at construction
 //! with [`TlsNotCompiled`], which each crate wraps in one variant.
@@ -45,9 +46,71 @@ compile_error!(
      `cargo tree -e features -i aster_forge_tls`"
 );
 
-// Enabled for its provider feature: it puts the chosen provider into rustls itself.
-#[cfg(any(feature = "aws-lc-rs", feature = "ring"))]
-use rustls as _;
+/// Fails the build when anything in the dependency graph compiled a second provider into rustls.
+///
+/// rustls's modules `crypto::aws_lc_rs` and `crypto::ring` exist only when their features are on,
+/// and features unify over the whole graph, so they see every crate's choice, not only Forge's.
+/// The chosen provider's module exists by construction; the other one must not. `fallback`
+/// defines a module of that other name, so the name always resolves: once (fallback only) when
+/// rustls lacks it, which builds, or twice through the two glob imports when rustls has it too,
+/// which is `error[E0659]: `ring` is ambiguous` (or `aws_lc_rs`).
+///
+/// **If the build fails here:** a dependency enabled the other rustls provider, so rustls cannot
+/// derive its process default and redis-rs and reqwest would panic at run time. Find the edge with
+/// `cargo tree -e features -i rustls` and switch that dependency to the product's provider (or
+/// disable its default features). A test pins the module names this relies on.
+///
+/// FIXME(TLS): rustls exposes no compile-time way to ask which providers are compiled in, so the
+/// probe relies on its public module names `crypto::aws_lc_rs` and `crypto::ring` (pinned by the
+/// `rustls_names_*` tests); remove when rustls offers such a check (tracked in #249).
+#[cfg(all(feature = "aws-lc-rs", not(feature = "ring")))]
+mod single_provider {
+    mod fallback {
+        pub mod ring {}
+    }
+    // Clippy skips this lint in test builds.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::wildcard_imports,
+            reason = "the probe needs two globs to collide"
+        )
+    )]
+    use fallback::*;
+    #[expect(
+        unused_imports,
+        reason = "only resolves `ring` if rustls has it, to collide"
+    )]
+    use rustls::crypto::*;
+    // E0659 here: another rustls provider is compiled in. See this module's documentation.
+    #[expect(unused_imports, reason = "the probe only resolves the name")]
+    use ring as _;
+}
+
+/// See the `aws-lc-rs` probe above; this is the same check for `ring`.
+#[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
+mod single_provider {
+    mod fallback {
+        pub mod aws_lc_rs {}
+    }
+    // Clippy skips this lint in test builds.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::wildcard_imports,
+            reason = "the probe needs two globs to collide"
+        )
+    )]
+    use fallback::*;
+    #[expect(
+        unused_imports,
+        reason = "only resolves `aws_lc_rs` if rustls has it, to collide"
+    )]
+    use rustls::crypto::*;
+    // E0659 here: another rustls provider is compiled in. See this module's documentation.
+    #[expect(unused_imports, reason = "the probe only resolves the name")]
+    use aws_lc_rs as _;
+}
 
 /// A configuration requires TLS (a `rediss://` endpoint, an SMTP TLS mode, a database
 /// `sslmode=require`), but the crate that would provide it was built without a TLS backend. Each
