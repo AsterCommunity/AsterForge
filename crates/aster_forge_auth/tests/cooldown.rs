@@ -813,8 +813,9 @@ async fn overlapping_starts_in_opposite_orders_queue(backend: Backend) {
 /// lock-wait view. The clock reads `t0 + 30` (still cooling) while the lock is held and
 /// `t0 + 67` once it is released (`LockAwareClock`): the start succeeds and its cooldown ends
 /// 60 seconds after `t0 + 67`, and no read happened while the lock was held. `SQLite` has no row
-/// lock to wait on: its write transactions serialize on the database lock, so the clock read
-/// after the store's first write is structurally after every other writer.
+/// lock to wait on: its write transactions begin `IMMEDIATE` (#255), so a transaction holds the
+/// writer lock before any read and the clock read after the locks is structurally after every
+/// other writer.
 #[cfg(feature = "database-container-tests")]
 async fn the_clock_is_read_after_the_lock(backend: Backend) {
     let database = TestDatabase::new(backend).await;

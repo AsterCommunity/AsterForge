@@ -161,8 +161,8 @@ fn rows(purpose: &VerificationPurpose, digests: &[String]) -> Condition {
 
 /// Ensure-and-lock for one row: inserts a placeholder whose cooldown ended at the epoch when
 /// there is none, or else changes nothing, either way holding the row's exclusive lock
-/// (`PostgreSQL`, `MySQL`) or the database write lock (`SQLite`, whose first statement in the
-/// transaction is then a write). No shared lock is ever upgraded.
+/// (`PostgreSQL`, `MySQL`; on `SQLite` the transaction holds the writer lock from
+/// `BEGIN IMMEDIATE`, #255). No shared lock is ever upgraded.
 async fn ensure_locked(
     db: &impl ConnectionTrait,
     purpose: &VerificationPurpose,
