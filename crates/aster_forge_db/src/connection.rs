@@ -742,17 +742,29 @@ async fn connect_sqlite_reader_once(
     Ok(db)
 }
 
+/// Spells the URL the way the `SQLite` checks below and in [`connect_once`] expect: without
+/// leading whitespace and with a lowercase `sqlite:` scheme, which validation accepts in any case
+/// ([`require_supported_scheme`]); a file URL without a query gets `mode=rwc`.
 fn normalize_database_url(database_url: &str) -> String {
+    let database_url = database_url.trim_start();
+    let database_url = match database_url.split_at_checked(SQLITE_SCHEME.len()) {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case(SQLITE_SCHEME) => {
+            format!("{SQLITE_SCHEME}{rest}")
+        }
+        _ => database_url.to_string(),
+    };
     if database_url == "sqlite::memory:" {
-        return database_url.to_string();
+        return database_url;
     }
 
     if database_url.starts_with("sqlite://") && !database_url.contains('?') {
         return format!("{database_url}?mode=rwc");
     }
 
-    database_url.to_string()
+    database_url
 }
+
+const SQLITE_SCHEME: &str = "sqlite:";
 
 fn sqlite_reader_pool_enabled(normalized_url: &str) -> bool {
     normalized_url.starts_with("sqlite:") && !is_sqlite_memory_url(normalized_url)
@@ -1334,6 +1346,31 @@ mod tests {
         assert_eq!(
             normalize_database_url("sqlite://data/asterdrive.db"),
             "sqlite://data/asterdrive.db?mode=rwc"
+        );
+    }
+
+    /// Validation accepts the scheme in any case and after leading whitespace, so the `SQLite`
+    /// connection settings must see those URLs as `SQLite` too.
+    #[test]
+    fn sqlite_scheme_case_and_leading_whitespace_are_normalized() {
+        assert_eq!(
+            normalize_database_url("SQLite://data/asterdrive.db"),
+            "sqlite://data/asterdrive.db?mode=rwc"
+        );
+        assert_eq!(
+            normalize_database_url(" SQLITE::memory:"),
+            "sqlite::memory:"
+        );
+        assert_eq!(
+            normalize_database_url("Sqlite:data.db?mode=ro"),
+            "sqlite:data.db?mode=ro"
+        );
+        assert!(super::sqlite_reader_pool_enabled(&normalize_database_url(
+            "SQLite://data.db"
+        )));
+        assert_eq!(
+            normalize_database_url(" postgres://db.example/app"),
+            "postgres://db.example/app"
         );
     }
 
