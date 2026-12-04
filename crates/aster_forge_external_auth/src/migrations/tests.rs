@@ -518,6 +518,10 @@ async fn imported(db: &DatabaseConnection) -> Vec<(i64, i64, i64, String, String
 async fn adoption_moves_identities(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
     PreAdoption::up(db, None).await.expect("legacy schema");
     seed_legacy(db).await;
     let ready =
@@ -596,6 +600,10 @@ async fn adoption_moves_identities(backend: Backend) {
 async fn adoption_refuses_conflicts_and_resumes(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
     PreAdoption::up(db, None).await.expect("legacy schema");
     seed_legacy(db).await;
     run_product_migrations::<PreAdoption>(db, ForgeMigrations::new().extend(migrations()), &lock())
@@ -687,6 +695,10 @@ async fn adoption_refuses_conflicts_and_resumes(backend: Backend) {
 async fn adoption_refuses_duplicates_on_a_derived_key(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
     PreAdoption::up(db, None).await.expect("legacy schema");
     seed_legacy(db).await;
     // `MySQL` keeps an index for the `user_id` foreign key; give it a plain one first.
