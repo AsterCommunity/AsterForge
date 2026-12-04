@@ -115,7 +115,7 @@ aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", featu
 ```
 
 - `store`：`MailOutboxStore`（`ForgeStore`）、`MailOutboxEntry`、`MailOutboxCreate`、`MailOutboxCreateOutcome`、`DOMAIN`。`MailTemplateCode`、`MailOutboxStatus`、`StoredMailPayload` 的 SeaORM 映射只在这个 feature 下存在，供 crate 私有 entity 使用。读出的 `template_code` 也按 `MailTemplateCode` 的规则校验：表外写入的非法值让列出失败（`Database` 错误），不会以未校验的 code 进入投递。
-- `migrations`（隐含 `store`）：`migrations()` 和 `legacy`（冻结的旧 `mail_outbox` builder 与 `legacy::import()`，返回 `MailLegacyImport`）。只开 `store` 的运行时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
+- `migrations`（隐含 `store`）：`migrations()` 和 `legacy`（冻结的旧 `mail_outbox` builder 与 `legacy::import()`，返回 `aster_forge_db_migration::legacy::LegacyImport`）。只开 `store` 的运行时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 - 两个 feature 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次（`rustls` 或 `native-tls`）。旧的 `persistence` feature 已删除。
 
 如果产品要接入 `mail_outbox_component(...)`，开启：
@@ -151,7 +151,7 @@ aster_forge_mail_outbox
   updated_at
 ```
 
-建表和索引由这个 crate 的 migration 集合交付：产品 extend `aster_forge_mail::migrations()`，条目 `com.astercosm.forge.mail/m20261204_000001_mail_outbox` 建出最终形状和全部索引，包括 claim fence 列 `state_version`（`NOT NULL DEFAULT 0`，导入的旧行从 0 开始）、幂等键 `idempotency_key`（`ddl::binary_key`，MySQL 上 `utf8mb4_0900_bin`，唯一索引 `idx_aster_forge_mail_outbox_idempotency_key`）和请求摘要 `request_digest`（`binary(32)`）。发布之后的列变更只以新的条目交付。采用之前建过旧表 `mail_outbox` 的产品：旧 migration 改用 `aster_forge_mail::legacy` 的冻结 builder，再追加一条产品 migration 调 `aster_forge_mail::legacy::import().run(manager)`。旧行没有幂等键：导入先给旧表补上可空的 `idempotency_key` 和 `request_digest` 两列，按 500 行一批（每批一个事务）填成 `legacy:<id>` 和该行导入时内容的摘要（SQLite 没有 SHA-256 函数，所以摘要由 Forge 计算；已发送的行 payload 早已清空，摘要覆盖的就是清空后的 payload），再走通用的 `LegacyImport` 拷贝。`legacy:` 前缀因此被导入行占用，产品不要用它作键；若产品已经用某个 `legacy:<id>` 建过行，导入在改动 Forge 表之前以 `LegacyImportError::Conflicts` 拒绝。与通用拷贝的检查不同，补列这一步在拷贝可能被拒绝之前就改了旧表；补的列可空，旧版本产品照样能写这张表。
+建表和索引由这个 crate 的 migration 集合交付：产品 extend `aster_forge_mail::migrations()`，条目 `com.astercosm.forge.mail/m20261204_000001_mail_outbox` 建出最终形状和全部索引，包括 claim fence 列 `state_version`（`NOT NULL DEFAULT 0`，导入的旧行从 0 开始）、幂等键 `idempotency_key`（`ddl::binary_key`，MySQL 上 `utf8mb4_0900_bin`，唯一索引 `idx_aster_forge_mail_outbox_idempotency_key`）和请求摘要 `request_digest`（`binary(32)`）。发布之后的列变更只以新的条目交付。采用之前建过旧表 `mail_outbox` 的产品：旧 migration 改用 `aster_forge_mail::legacy` 的冻结 builder，再追加一条产品 migration 调 `aster_forge_mail::legacy::import().run(manager)`。旧行没有幂等键和请求摘要，导入**不修改旧表**，在拷贝中用 `LegacyImport` 的派生列补上：键 `legacy:<id>` 由数据库计算（`DerivedValue::PrefixedText`），所以若产品已经用某个 `legacy:<id>` 建过行，导入在任何写入之前以 `LegacyImportError::Conflicts` 拒绝；摘要覆盖该行导入时的内容（模板代码、收件人、payload），由 Forge 计算（`DerivedValue::ComputedBytes`，SQLite 没有 SHA-256 函数），在拷贝事务里写入。已发送的行 payload 早已清空，摘要覆盖的就是清空后的 payload。`legacy:` 前缀因此被导入行占用，产品不要用它作键。
 
 `template_code` 按 64 字节建列，正好是 `MailTemplateCode::MAX_BYTES`。历史上建成 32 字节的产品库应在导入之前用已有的产品迁移放宽到 64（AsterDrive 和 AsterYggdrasil 已完成）。
 
@@ -598,7 +598,7 @@ Forge 测试覆盖：
 - `MailTemplateCode` 的边界：64 字节通过、65 字节 `TooLong`，空值、开头字符和字符集各自的问题，长度先于字符检查，serde 往返和非法输入；
 - 产品自己的 code（不在原来 8 个之内、恰好 64 字节）在 SQLite、PostgreSQL 和 MySQL 上经过入队、claim、投递原样读回，导入的旧行按原字符串读回，表外写入的非法 code 让列出以 `Database` 错误失败；
 - `create_in` 的返回值和 `deliver` 拿到的 claim 后的行都等于重新读取的行（SQLite、PostgreSQL、MySQL，含 1970、2000 年前和 `datetime(6)` 范围两端的亚微秒时间）；insert 之后的失败不会让 `create_in` 报错（暂停点 `mail_outbox_create.after_insert` 加锁超时），表里恰好一行；
-- 幂等入队（#232，三个后端）：同一请求两次是一行（发送并清空 payload 之后仍是 `AlreadyPresent`），用其他 `next_attempt_at`/`now`（早或晚 1 微秒、几分钟）重建的请求是 `AlreadyPresent`，保留第一次的调度时间；同键不同内容逐字段是 `IdempotencyConflict`，行不变；`Key`/`key`/`KEY` 是三行；暂停在 insert 之后取消 create（响应丢失）再重试得到 `AlreadyPresent`，恰好一行；8 个连接并发提交同一请求恰好一个 `Created`；`with_transaction` 里回滚没有行、提交一行、再次提交 `AlreadyPresent`；导入的旧行键为 `legacy:<id>`、摘要与同内容请求一致，产品已占用的 `legacy:<id>` 让导入以 `Conflicts` 拒绝；摘要编码由独立计算的值钉住；
+- 幂等入队（#232，三个后端）：同一请求两次是一行（发送并清空 payload 之后仍是 `AlreadyPresent`），用其他 `next_attempt_at`/`now`（早或晚 1 微秒、几分钟）重建的请求是 `AlreadyPresent`，保留第一次的调度时间；同键不同内容逐字段是 `IdempotencyConflict`，行不变；`Key`/`key`/`KEY` 是三行；暂停在 insert 之后取消 create（响应丢失）再重试得到 `AlreadyPresent`，恰好一行；8 个连接并发提交同一请求恰好一个 `Created`；`with_transaction` 里回滚没有行、提交一行、再次提交 `AlreadyPresent`；导入的旧行键为 `legacy:<id>`、摘要与同内容请求一致，产品已占用的 `legacy:<id>` 让导入在任何写入之前以 `Conflicts` 拒绝，旧表不加列；摘要编码由独立计算的值钉住；
 - 模板 registry 的变量组生成；
 - placeholder 渲染、HTML escape 和 text fallback。
 

@@ -1791,7 +1791,8 @@ async fn adoption_moves_rows_and_ids(backend: Backend) {
 }
 
 /// A legacy row whose derived key `legacy:<id>` is already taken by a row the store created is
-/// refused before anything is copied: the legacy table stays, the Forge row is unchanged.
+/// refused before anything is written: the legacy table stays as it was (no column added), the
+/// Forge row is unchanged.
 async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
@@ -1860,6 +1861,16 @@ async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
         "{error:?}"
     );
     assert!(has_table(db, "mail_outbox").await, "the legacy table stays");
+    let manager = SchemaManager::new(db);
+    for column in ["idempotency_key", "request_digest"] {
+        assert!(
+            !manager
+                .has_column("mail_outbox", column)
+                .await
+                .expect("column check"),
+            "the legacy table is never altered: {column}"
+        );
+    }
     assert_eq!(count_rows(db, TABLE).await, 1);
     assert_eq!(fresh_entry(db, taken.id).await, taken);
     database.cleanup().await;

@@ -766,11 +766,13 @@ cutover: stop old instances before the new one migrates. (#139)
   `idempotency_key`. **One entry point:** `MailOutboxStore::create(request)` is removed and
   `create_in` takes any `C: ConnectionTrait` (the product's connection, its transaction, or a
   connection a lock-order witness lends) instead of `&DatabaseTransaction`. The columns are in the
-  unreleased create entry `m20261204_000001_mail_outbox`. `legacy::import()` now returns
-  `MailLegacyImport` (`run`, `from_table`, `source`, `target`), which first adds the two columns to
-  the legacy table and fills them per row (key `legacy:<id>`, digest of the row as stored;
-  Forge computes it since SQLite has no SHA-256), then runs the usual `LegacyImport` copy, which
-  refuses a `legacy:<id>` a product row already took. Migration: replace
+  unreleased create entry `m20261204_000001_mail_outbox`. `legacy::import()` derives both for
+  legacy rows without altering the legacy table, through the new `LegacyImport::derived_columns`
+  of `aster_forge_db_migration` (`DerivedColumn`, `DerivedValue::PrefixedText` computed by the
+  database, `DerivedValue::ComputedBytes` computed by Forge inside the copy transaction): the key
+  `legacy:<id>`, checked before any write, so a `legacy:<id>` a product row already took is
+  refused with `LegacyImportError::Conflicts` and nothing changes; and the digest of the row's
+  content as stored (Forge computes it since SQLite has no SHA-256). Migration: replace
   `store.create(request)` with `store.create_in(&db, request)` and match the outcome (or call
   `.into_entry()`); set `idempotency_key` to a value derived from what makes the mail unique (for
   example `password_reset:<request id>`), not a fresh random value per attempt; a retry may
