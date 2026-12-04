@@ -26,7 +26,6 @@ toolchain = "msrv"
 checks = ["test"]
 
 [package.metadata.docs.rs]
-# rustls variants; the `*-native-tls` features are alternative backends.
 features = ["logs", "mysql", "postgres", "process", "redis", "smtp"]
 
 [features]
@@ -38,10 +37,12 @@ smtp = ["dep:aster_forge_http", "aster_forge_http/json", "containers"]
 # through aster_forge_redis (#166).
 redis = ["containers", "dep:redis"]
 database-core = ["containers", "dep:sea-orm"]
-postgres = ["database-core", "sea-orm/runtime-tokio-rustls"]
-mysql = ["database-core", "sea-orm/runtime-tokio-rustls"]
-postgres-native-tls = ["database-core", "sea-orm/runtime-tokio-native-tls"]
-mysql-native-tls = ["database-core", "sea-orm/runtime-tokio-native-tls"]
+# The containers speak plaintext: only sea-orm's TLS-free tokio runtime. The crate under test
+# brings its database TLS backend through `aster_forge_db` (#166).
+postgres = ["database-core", "sea-orm/runtime-tokio"]
+# MySQL 8's `caching_sha2_password` needs TLS or sqlx's RSA key exchange on a plaintext
+# connection whose credentials the server hasn't cached yet; the test containers speak plaintext.
+mysql = ["database-core", "sea-orm/runtime-tokio", "dep:sqlx", "sqlx/mysql-rsa"]
 logs = ["dep:tracing-subscriber", "dep:tracing"]
 
 [dependencies]
@@ -54,6 +55,7 @@ testcontainers = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 redis = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, features = ["fmt"], optional = true }
 tracing = { workspace = true, features = ["std"], optional = true }
 

@@ -1,17 +1,19 @@
-use super::{RedisClientError, RedisEndpoint, client, tls_backend, tls_scheme};
+use super::{RedisClientError, RedisEndpoint, TLS_COMPILED, client, tls_scheme};
 
 fn url(value: &str) -> RedisEndpoint {
     RedisEndpoint::Url(value.to_owned())
 }
 
 #[test]
-fn the_compiled_backend_is_the_one_feature_enabled() {
-    #[cfg(feature = "rustls")]
-    assert_eq!(tls_backend(), Some(super::RedisTlsBackend::Rustls));
-    #[cfg(feature = "native-tls")]
-    assert_eq!(tls_backend(), Some(super::RedisTlsBackend::NativeTls));
-    #[cfg(not(any(feature = "rustls", feature = "native-tls")))]
-    assert_eq!(tls_backend(), None);
+fn tls_is_compiled_exactly_with_a_backend_feature() {
+    assert_eq!(
+        TLS_COMPILED,
+        cfg!(any(
+            feature = "rustls-aws-lc-rs",
+            feature = "rustls-ring",
+            feature = "native-tls"
+        ))
+    );
 }
 
 #[test]
@@ -37,22 +39,46 @@ fn plaintext_endpoints_build_with_or_without_a_tls_backend() {
     client(&password_only).expect("password only");
 }
 
-#[cfg(not(any(feature = "rustls", feature = "native-tls")))]
+#[cfg(not(any(
+    feature = "rustls-aws-lc-rs",
+    feature = "rustls-ring",
+    feature = "native-tls"
+)))]
 #[test]
-fn a_tls_endpoint_without_a_backend_is_a_typed_error_naming_the_features() {
-    for (value, expected) in [
-        ("rediss://cache.example:6380", "rediss"),
-        ("REDISS://cache.example:6380", "rediss"),
-        ("valkeys://cache.example", "valkeys"),
+fn a_tls_endpoint_without_a_backend_is_the_shared_error_naming_the_features() {
+    use std::error::Error as _;
+    for (value, what) in [
+        (
+            "rediss://cache.example:6380",
+            "a `rediss://` Redis endpoint",
+        ),
+        (
+            "REDISS://cache.example:6380",
+            "a `rediss://` Redis endpoint",
+        ),
+        ("valkeys://cache.example", "a `valkeys://` Redis endpoint"),
     ] {
         let error = client(&url(value)).expect_err(value);
         assert!(
-            matches!(error, RedisClientError::TlsBackendNotCompiled { scheme } if scheme == expected),
+            matches!(
+                &error,
+                RedisClientError::Tls(missing)
+                    if missing.krate == "aster_forge_redis" && missing.what == what
+            ),
             "{error:?}"
         );
-        let message = error.to_string();
-        for needle in ["rustls", "native-tls", "aster_forge_redis"] {
-            assert!(message.contains(needle), "{message}");
+        assert_eq!(
+            error.to_string(),
+            "the Redis endpoint requires TLS, which this build lacks"
+        );
+        let source = error.source().expect("the shared error").to_string();
+        for needle in [
+            "`rustls-aws-lc-rs`",
+            "`rustls-ring`",
+            "`native-tls`",
+            "aster_forge_redis",
+        ] {
+            assert!(source.contains(needle), "{source}");
         }
     }
     let credentials = RedisEndpoint::Credentials {
@@ -61,14 +87,15 @@ fn a_tls_endpoint_without_a_backend_is_a_typed_error_naming_the_features() {
         password: Some("secret".into()),
     };
     let error = client(&credentials).expect_err("credentials over TLS");
-    assert!(matches!(
-        error,
-        RedisClientError::TlsBackendNotCompiled { scheme: "rediss" }
-    ));
-    assert!(!error.to_string().contains("secret"));
+    assert!(matches!(error, RedisClientError::Tls(_)), "{error:?}");
+    assert!(!format!("{error} {error:?}").contains("secret"));
 }
 
-#[cfg(any(feature = "rustls", feature = "native-tls"))]
+#[cfg(any(
+    feature = "rustls-aws-lc-rs",
+    feature = "rustls-ring",
+    feature = "native-tls"
+))]
 #[test]
 fn a_tls_endpoint_builds_with_a_backend() {
     client(&url("rediss://cache.example:6380")).expect("rediss");
@@ -93,10 +120,14 @@ fn raw_credentials_reach_the_client_unchanged() {
 
 #[test]
 fn tls_schemes_are_recognized_exactly() {
-    assert_eq!(tls_scheme("rediss://h"), Some("rediss"));
-    assert_eq!(tls_scheme("Valkeys://h"), Some("valkeys"));
+    let rediss = Some("a `rediss://` Redis endpoint");
+    assert_eq!(tls_scheme("rediss://h"), rediss);
+    assert_eq!(
+        tls_scheme("Valkeys://h"),
+        Some("a `valkeys://` Redis endpoint")
+    );
     // The URL parser strips leading C0 controls and spaces, so detection must too.
-    assert_eq!(tls_scheme(" \n\trediss://h"), Some("rediss"));
+    assert_eq!(tls_scheme(" \n\trediss://h"), rediss);
     for plain in [
         "redis://h",
         "redis+unix:///tmp/r.sock",
