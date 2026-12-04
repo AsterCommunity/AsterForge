@@ -22,7 +22,8 @@ use sea_orm::{
 
 use crate::{
     DispatchStats, MailOutboxClaim, MailOutboxDispatchConfig, MailOutboxDispatchContext,
-    MailOutboxDispatchRow, MailOutboxMark, MailOutboxStatus, MailTemplateCode, StoredMailPayload,
+    MailOutboxDispatchRow, MailOutboxFieldProblem, MailOutboxMark, MailOutboxStatus,
+    MailTemplateCode, StoredMailPayload,
 };
 
 pub(crate) mod entity;
@@ -33,7 +34,6 @@ use entity::{ActiveModel, Column, Entity, Model};
 /// (`com.astercosm.forge.mail/<entry>`) and [`MailOutboxStore`]'s `ForgeStore::DOMAIN`.
 pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.mail");
 
-const MAIL_TEMPLATE_CODE_MAX_BYTES: usize = 64;
 const MAIL_OUTBOX_TO_ADDRESS_MAX_LEN: usize = 255;
 const MAIL_OUTBOX_TO_NAME_MAX_LEN: usize = 255;
 
@@ -45,8 +45,6 @@ pub enum MailOutboxField {
     RecipientAddress,
     /// The optional recipient display name.
     RecipientName,
-    /// The template code's stored wire value.
-    TemplateCode,
 }
 
 impl std::fmt::Display for MailOutboxField {
@@ -54,30 +52,7 @@ impl std::fmt::Display for MailOutboxField {
         formatter.write_str(match self {
             Self::RecipientAddress => "mail outbox recipient address",
             Self::RecipientName => "mail outbox recipient name",
-            Self::TemplateCode => "mail outbox template code",
         })
-    }
-}
-
-/// Why a [`MailOutboxField`] was refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum MailOutboxFieldProblem {
-    /// The value is empty or only whitespace.
-    Empty,
-    /// The value is longer than the column holds.
-    TooLong {
-        /// The maximum length in bytes.
-        max_bytes: usize,
-    },
-}
-
-impl std::fmt::Display for MailOutboxFieldProblem {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Empty => formatter.write_str("must not be empty"),
-            Self::TooLong { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
-        }
     }
 }
 
@@ -132,7 +107,7 @@ fn database(error: sea_orm::DbErr) -> MailOutboxStoreError {
 pub struct MailOutboxEntry {
     /// Stable row id.
     pub id: i64,
-    /// Shared Aster mail template code.
+    /// The product's template code.
     pub template_code: MailTemplateCode,
     /// Recipient email address.
     pub to_address: String,
@@ -263,7 +238,7 @@ impl MailOutboxDispatchRow for MailOutboxEntry {
 /// Product request to enqueue one mail outbox row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailOutboxCreate {
-    /// Shared Aster mail template code.
+    /// The product's template code.
     pub template_code: MailTemplateCode,
     /// Recipient email address.
     pub to_address: String,
@@ -659,11 +634,8 @@ fn validate_create(request: &MailOutboxCreate) -> Result<()> {
             MAIL_OUTBOX_TO_NAME_MAX_LEN,
         )?;
     }
-    validate_max_len(
-        MailOutboxField::TemplateCode,
-        request.template_code.as_str(),
-        MAIL_TEMPLATE_CODE_MAX_BYTES,
-    )
+    // The template code is valid by construction (`MailTemplateCode`).
+    Ok(())
 }
 
 fn validate_non_empty(field: MailOutboxField, value: &str) -> Result<()> {

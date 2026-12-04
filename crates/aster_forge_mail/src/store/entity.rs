@@ -12,7 +12,7 @@ pub(crate) struct Model {
     /// Stable row id.
     #[sea_orm(primary_key)]
     pub(crate) id: i64,
-    /// Shared Aster mail template code.
+    /// The product's template code.
     #[sea_orm(column_type = "String(StringLen::N(64))")]
     pub(crate) template_code: MailTemplateCode,
     /// Recipient email address.
