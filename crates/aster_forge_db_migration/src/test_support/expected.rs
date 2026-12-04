@@ -130,8 +130,13 @@ impl EntityTable {
         let name = column.get_column_name();
         let mut kind = column.get_column_type().cloned();
         if backend == DatabaseBackend::MySql {
-            // An entity `DateTimeUtc` is `timestamp` on MySQL; migrations create `datetime(6)`
-            // (microseconds, no 2038 limit), and a migrated plain `timestamp` must fail.
+            // The one accepted type pair. sea-query renders an entity `DateTimeUtc` on MySQL as
+            // `timestamp` without precision (whole seconds, ends in 2038), and an entity attribute
+            // has one column type for every backend, so the entity cannot say `datetime(6)`
+            // without breaking PostgreSQL and SQLite. The migrations create `datetime(6)`
+            // (microseconds, no 2038 limit), so the expected side expects exactly that, and a
+            // migrated plain `timestamp` or `datetime` still fails. The same gap is why entities
+            // never create tables: a table built from an entity would be wrong on MySQL.
             if matches!(
                 kind,
                 Some(ColumnType::Timestamp | ColumnType::TimestampWithTimeZone)
@@ -159,6 +164,14 @@ impl EntityTable {
     }
 }
 
+/// The entity's own create statement: the expected side of the comparison, executed only on the
+/// scratch `expected` database of [`super::assert_schema_equals_entities`]. Real tables, in tests
+/// too, come only from their migration entries (#177).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the schema-equals-entity check compares entity DDL with the migrated schema by \
+              design; it creates the expected table on a scratch database, never a real one"
+)]
 fn create_from_entity<E: EntityTrait>(backend: DatabaseBackend) -> TableCreateStatement {
     Schema::new(backend).create_table_from_entity(E::default())
 }
