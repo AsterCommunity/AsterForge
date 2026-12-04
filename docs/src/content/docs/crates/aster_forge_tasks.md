@@ -634,6 +634,8 @@ let schedule_store = aster_forge_tasks::ScheduledTaskDbStore::connect(&ready)?;
 
 错误是 `ScheduledTaskStoreError`：`InvalidEntry { field, problem }`（只剩类型表达不了的值：display name 为空、超长，零 TTL；owner id 是 `RuntimeId`，由类型保证合法，completion 没有推进计划时间；key 由类型保证合法。请求没有触达数据库，原样重试结果相同）、`ClaimExpiryOverflow`、`Database(DbError)`。
 
+ensure 语义：task 还不在 catalog 时是一条 `INSERT`，之后不再读回 row，所以插入已经提交之后不会再有失败把它报告成错误（#211）；插入失败时读已有 row，display name 变了才更新（计划时间不变），更新之后也不读回；没有 row 时返回插入的错误。
+
 claim 语义：
 
 - row 不存在：由 runner 先 ensure catalog row。

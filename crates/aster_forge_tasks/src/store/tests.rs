@@ -1,6 +1,6 @@
 //! Store tests on `SQLite`, over the table the domain's migrations create, through the inherent
-//! methods (which return the row). The startup contract and the facade run on every backend in
-//! `tests/scheduled_task_table.rs`.
+//! methods (the stored row is read through the crate-private entity). The startup contract and
+//! the facade run on every backend in `tests/scheduled_task_table.rs`.
 
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use sea_orm::{ConnectOptions, Database, DatabaseConnection, EntityTrait};
@@ -10,7 +10,7 @@ use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_produc
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
 use super::{
-    Entity, ScheduledTaskDbStore, ScheduledTaskField, ScheduledTaskFieldProblem,
+    Entity, Model, ScheduledTaskDbStore, ScheduledTaskField, ScheduledTaskFieldProblem,
     ScheduledTaskStoreError,
 };
 use crate::{
@@ -55,6 +55,15 @@ async fn store_on(db: &DatabaseConnection) -> ScheduledTaskDbStore {
     ScheduledTaskDbStore::connect(&ready).expect("the store connects")
 }
 
+/// The stored catalog row of [`KEY`].
+async fn stored_task(store: &ScheduledTaskDbStore) -> Model {
+    Entity::find_by_id(KEY.id())
+        .one(&store.db)
+        .await
+        .expect("the task row should load")
+        .expect("the task row should exist")
+}
+
 fn entry(first_run_at: chrono::DateTime<Utc>) -> ScheduledTaskCatalogEntry<'static> {
     ScheduledTaskCatalogEntry {
         key: &KEY,
@@ -68,12 +77,15 @@ async fn the_migrated_table_takes_the_first_entry() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
 
-    let inserted = store
+    store
         .ensure_task(entry(now))
         .await
         .expect("scheduled task should insert into the migrated table");
 
-    assert_eq!(inserted.task_id, "com.astercosm.yggdrasil:audit-cleanup");
+    assert_eq!(
+        stored_task(&store).await.task_id,
+        "com.astercosm.yggdrasil:audit-cleanup"
+    );
 }
 
 /// The key is valid by construction; the display name is the one catalog value the store checks.
@@ -129,14 +141,15 @@ async fn ensure_task_inserts_and_refreshes_display_name_without_resetting_schedu
     let store = sqlite_store().await;
     let first_run_at = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
 
-    let inserted = store
+    store
         .ensure_task(entry(first_run_at))
         .await
         .expect("scheduled task should insert");
+    let inserted = stored_task(&store).await;
     assert_eq!(inserted.task_id, "com.astercosm.yggdrasil:audit-cleanup");
     assert_eq!(inserted.next_run_at, first_run_at);
 
-    let refreshed = store
+    store
         .ensure_task(ScheduledTaskCatalogEntry {
             display_name: "Audit cleanup v2",
             first_run_at: first_run_at + ChronoDuration::hours(1),
@@ -144,6 +157,7 @@ async fn ensure_task_inserts_and_refreshes_display_name_without_resetting_schedu
         })
         .await
         .expect("scheduled task should refresh");
+    let refreshed = stored_task(&store).await;
     assert_eq!(refreshed.display_name, "Audit cleanup v2");
     assert_eq!(refreshed.next_run_at, first_run_at);
 }
