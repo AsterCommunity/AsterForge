@@ -1,5 +1,5 @@
-//! The schema names of the verification token table the frozen entries use. The entity carries
-//! the same names as literals; a test pins them to these.
+//! The schema names of the verification token and cooldown tables the frozen entries use. The
+//! entities carry the same names as literals; a test pins them to these.
 
 /// Verification token table.
 pub(crate) const TABLE: &str = "aster_forge_auth_verification_tokens";
@@ -46,3 +46,19 @@ pub(crate) const PRIMARY_KEY: &str = "pk-aster_forge_auth_verification_tokens";
 pub(crate) const TOKEN_HASH_INDEX: &str = "idx_aster_forge_auth_verification_tokens_token_hash";
 /// Cleanup of expired tokens.
 pub(crate) const EXPIRES_AT_INDEX: &str = "idx_aster_forge_auth_verification_tokens_expires_at";
+
+/// Verification cooldown table.
+pub(crate) const COOLDOWN_TABLE: &str = "aster_forge_auth_verification_cooldowns";
+/// The keyed digest of the cooldown's subject (primary key part 2).
+pub(crate) const SUBJECT_DIGEST: &str = "subject_digest";
+/// When the next start is allowed.
+pub(crate) const AVAILABLE_AT: &str = "available_at";
+/// Every cooldown column, in table order.
+#[cfg(test)]
+pub(crate) const COOLDOWN_COLUMNS: &[&str] = &[PURPOSE, SUBJECT_DIGEST, AVAILABLE_AT];
+/// The cooldown primary key (`purpose`, `subject_digest`), named as `SeaORM` names an entity's
+/// composite key.
+pub(crate) const COOLDOWN_PRIMARY_KEY: &str = "pk-aster_forge_auth_verification_cooldowns";
+/// Cleanup of cooldowns that ended.
+pub(crate) const AVAILABLE_AT_INDEX: &str =
+    "idx_aster_forge_auth_verification_cooldowns_available_at";
