@@ -20,6 +20,7 @@ use aster_forge_db::lock::LockingSelect;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
+use aster_forge_utils::id::RuntimeId;
 use chrono::{DateTime, SubsecRound, Utc};
 use sea_orm::{
     ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, Set, sea_query::Expr,
@@ -149,7 +150,10 @@ impl RuntimeLeaseDbStore {
             .await
             .map_err(DbError::from)?;
         match current {
-            Some(row) if row.owner_id == fence.owner_id && row.generation == fence.generation => {
+            Some(row)
+                if row.owner_id == fence.owner_id.as_str()
+                    && row.generation == fence.generation =>
+            {
                 Ok(())
             }
             current => Err(RuntimeLeaseFenceError::Superseded {
@@ -246,7 +250,7 @@ async fn try_insert_lease(
     let expires_at = stored_timestamp(claim.expires_at);
     let inserted = Entity::insert(ActiveModel {
         lease_id: Set(claim.lease_id.to_owned()),
-        owner_id: Set(claim.owner_id.to_owned()),
+        owner_id: Set(claim.owner_id.as_str().to_owned()),
         expires_at: Set(expires_at),
         last_renewed_at: Set(now),
         created_at: Set(now),
@@ -278,7 +282,7 @@ async fn try_insert_lease(
 async fn acquire_existing_lease(
     db: &DatabaseConnection,
     lease_id: &str,
-    owner_id: &str,
+    owner_id: &RuntimeId,
     now: DateTime<Utc>,
     expires_at: DateTime<Utc>,
     duplicate_key: DbError,
@@ -295,7 +299,7 @@ async fn acquire_existing_lease(
     // Test hook: the row is read, the compare-and-set below has not run.
     aster_forge_db::pause_point!("runtime_lease_acquire.after_read");
 
-    if existing.owner_id != owner_id && existing.expires_at > now {
+    if existing.owner_id != owner_id.as_str() && existing.expires_at > now {
         return Ok(standby_from_model(existing));
     }
 
@@ -307,10 +311,10 @@ async fn acquire_existing_lease(
         return Err(RuntimeLeaseStoreError::GenerationExhausted);
     };
     let owner_or_expired = Condition::any()
-        .add(Column::OwnerId.eq(owner_id))
+        .add(Column::OwnerId.eq(owner_id.as_str()))
         .add(Column::ExpiresAt.lte(now));
     let update = Entity::update_many()
-        .col_expr(Column::OwnerId, Expr::value(owner_id.to_owned()))
+        .col_expr(Column::OwnerId, Expr::value(owner_id.as_str()))
         .col_expr(Column::ExpiresAt, Expr::value(expires_at))
         .col_expr(Column::LastRenewedAt, Expr::value(now))
         .col_expr(Column::UpdatedAt, Expr::value(now))

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aster_forge_tls::TlsNotCompiled;
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 use async_trait::async_trait;
 use lettre::message::{Mailbox, MultiPart, SinglePart, header::ContentType};
 use lettre::transport::smtp::AsyncSmtpTransportBuilder;
@@ -26,8 +27,59 @@ use tokio::time::timeout;
 
 use crate::{MailMessage, MailRecipient, MailRuntimeSettings, RenderedMail};
 
-/// Default timeout applied to one SMTP send attempt.
-pub const DEFAULT_SMTP_SEND_TIMEOUT_SECS: u64 = 15;
+/// The longest one delivery through a [`MailSender`] may run ([`MailSender::send_timeout`]).
+///
+/// Validated at construction: greater than zero and at most [`Self::MAX`]. Build it once at
+/// startup, so a refused value stops the startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MailSendTimeout(Duration);
+
+impl MailSendTimeout {
+    /// The longest send timeout [`Self::new`] accepts: one hour.
+    pub const MAX: Self = Self(Duration::from_hours(1));
+
+    /// The default send timeout: 15 seconds.
+    pub const DEFAULT: Self = Self(Duration::from_secs(15));
+
+    /// Validates a send timeout.
+    ///
+    /// # Errors
+    ///
+    /// [`MailSendTimeoutError::Zero`] when `timeout` is zero, and
+    /// [`MailSendTimeoutError::TooLong`] when it is longer than [`Self::MAX`].
+    pub const fn new(timeout: Duration) -> Result<Self, MailSendTimeoutError> {
+        if timeout.is_zero() {
+            return Err(MailSendTimeoutError::Zero);
+        }
+        if timeout.as_nanos() > Self::MAX.0.as_nanos() {
+            return Err(MailSendTimeoutError::TooLong {
+                max_secs: Self::MAX.0.as_secs(),
+            });
+        }
+        Ok(Self(timeout))
+    }
+
+    /// The timeout.
+    #[must_use]
+    pub const fn get(self) -> Duration {
+        self.0
+    }
+}
+
+/// Why [`MailSendTimeout::new`] refused a send timeout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum MailSendTimeoutError {
+    /// The send timeout is zero: every delivery would be abandoned.
+    #[error("the mail send timeout must be greater than zero")]
+    Zero,
+    /// The send timeout is longer than [`MailSendTimeout::MAX`].
+    #[error("the mail send timeout must be at most {max_secs} seconds")]
+    TooLong {
+        /// The maximum in seconds.
+        max_secs: u64,
+    },
+}
 
 /// Error returned by shared mail senders.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +97,10 @@ pub enum MailDeliveryError {
     /// The settings require TLS (`encryption_enabled`), but this crate was built without an SMTP
     /// TLS backend; the source names the feature to enable. Nothing was sent.
     Tls(TlsNotCompiled),
+    /// An outbox delivery was sent after the dispatcher ended its claim (its `deliver` had
+    /// returned or run past the send timeout). Nothing was sent: the row is handled by its next
+    /// claim.
+    ClaimEnded,
 }
 
 impl fmt::Display for MailDeliveryError {
@@ -57,6 +113,9 @@ impl fmt::Display for MailDeliveryError {
             | Self::Internal(message) => formatter.write_str(message),
             Self::Tls(_) => {
                 formatter.write_str("the SMTP settings require TLS, which this build lacks")
+            }
+            Self::ClaimEnded => {
+                formatter.write_str("the mail outbox claim ended before the send started")
             }
         }
     }
@@ -80,6 +139,11 @@ pub trait MailSender: Send + Sync {
     /// Sends a fully rendered message.
     async fn send(&self, message: MailMessage) -> MailSendResult<()>;
 
+    /// The longest one delivery through this sender may run; the outbox dispatcher abandons a
+    /// delivery after it and derives its takeover window from it
+    /// ([`crate::MailOutboxDispatchConfig::processing_stale`]).
+    fn send_timeout(&self) -> MailSendTimeout;
+
     /// Exposes concrete sender type for test downcasting.
     fn as_any(&self) -> &dyn Any;
 }
@@ -95,15 +159,16 @@ pub fn memory_sender_ref(sender: &Arc<dyn MailSender>) -> Option<&MemoryMailSend
     sender.as_ref().as_any().downcast_ref::<MemoryMailSender>()
 }
 
-/// Creates an SMTP sender backed by a runtime settings provider.
-pub fn smtp_sender<F>(settings_provider: F) -> Arc<dyn MailSender>
+/// Creates an SMTP sender backed by a runtime settings provider, whose sends are abandoned after
+/// `timeout`.
+pub fn smtp_sender<F>(settings_provider: F, timeout: MailSendTimeout) -> Arc<dyn MailSender>
 where
     F: Fn() -> MailRuntimeSettings + Send + Sync + 'static,
 {
-    Arc::new(SmtpMailSender::new(settings_provider))
+    Arc::new(SmtpMailSender::new(settings_provider, timeout))
 }
 
-/// In-memory sender that stores sent messages.
+/// In-memory sender that stores sent messages. Its send timeout is [`MailSendTimeout::DEFAULT`].
 #[derive(Default)]
 pub struct MemoryMailSender {
     outbox: Mutex<Vec<MailMessage>>,
@@ -145,6 +210,10 @@ impl MailSender for MemoryMailSender {
         Ok(())
     }
 
+    fn send_timeout(&self) -> MailSendTimeout {
+        MailSendTimeout::DEFAULT
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -156,23 +225,16 @@ where
     F: Fn() -> MailRuntimeSettings + Send + Sync + 'static,
 {
     settings_provider: F,
-    timeout: Duration,
+    timeout: MailSendTimeout,
 }
 
 impl<F> SmtpMailSender<F>
 where
     F: Fn() -> MailRuntimeSettings + Send + Sync + 'static,
 {
-    /// Creates an SMTP sender using the default send timeout.
-    pub fn new(settings_provider: F) -> Self {
-        Self {
-            settings_provider,
-            timeout: Duration::from_secs(DEFAULT_SMTP_SEND_TIMEOUT_SECS),
-        }
-    }
-
-    /// Creates an SMTP sender with a custom send timeout.
-    pub fn with_timeout(settings_provider: F, timeout: Duration) -> Self {
+    /// Creates an SMTP sender whose sends are abandoned after `timeout`
+    /// ([`MailSendTimeout::DEFAULT`] unless the product configures one).
+    pub const fn new(settings_provider: F, timeout: MailSendTimeout) -> Self {
         Self {
             settings_provider,
             timeout,
@@ -197,20 +259,20 @@ where
             encryption_enabled = settings.encryption_enabled,
             to = ?to_address,
             subject = ?subject,
-            timeout_secs = self.timeout.as_secs(),
+            timeout_secs = self.timeout.get().as_secs(),
             "mail: preparing runtime SMTP delivery"
         );
 
         let email = build_lettre_message(message)?;
         let mailer = build_transport(&settings)?;
-        match timeout(self.timeout, mailer.send(email)).await {
+        match timeout(self.timeout.get(), mailer.send(email)).await {
             Ok(Ok(_)) => {
                 tracing::debug!(
                     smtp_host = %settings.smtp_host,
                     smtp_port = settings.smtp_port,
                     to = ?to_address,
                     subject = ?subject,
-                    timeout_secs = self.timeout.as_secs(),
+                    timeout_secs = self.timeout.get().as_secs(),
                     "mail: SMTP delivery completed"
                 );
                 Ok(())
@@ -222,7 +284,7 @@ where
                     to = ?to_address,
                     subject = ?subject,
                     error = %error,
-                    timeout_secs = self.timeout.as_secs(),
+                    timeout_secs = self.timeout.get().as_secs(),
                     "mail: SMTP delivery failed"
                 );
                 Err(MailDeliveryError::Delivery(error.to_string()))
@@ -233,15 +295,19 @@ where
                     smtp_port = settings.smtp_port,
                     to = ?to_address,
                     subject = ?subject,
-                    timeout_secs = self.timeout.as_secs(),
+                    timeout_secs = self.timeout.get().as_secs(),
                     "mail: SMTP delivery timed out"
                 );
                 Err(MailDeliveryError::Delivery(format!(
                     "mail delivery timed out after {} seconds",
-                    self.timeout.as_secs()
+                    self.timeout.get().as_secs()
                 )))
             }
         }
+    }
+
+    fn send_timeout(&self) -> MailSendTimeout {
+        self.timeout
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -249,8 +315,9 @@ where
     }
 }
 
-/// Sends a rendered message through a sender using the provided runtime settings for the sender
-/// envelope.
+/// Sends a rendered message directly through a sender, using the provided runtime settings for
+/// the sender envelope. The message carries no idempotency key and therefore no `Message-ID` of
+/// its own; an outbox delivery sends through [`crate::MailOutboxDelivery::send`] instead.
 ///
 /// # Errors
 ///
@@ -260,6 +327,18 @@ pub async fn send_rendered_with(
     settings: &MailRuntimeSettings,
     to: MailRecipient,
     rendered: RenderedMail,
+) -> MailSendResult<()> {
+    send_rendered(mail_sender, settings, to, rendered, None).await
+}
+
+/// Builds the message from `settings`' sender identity and `rendered`, and sends it: the one
+/// place both a direct send (no key) and an outbox delivery (the row's key) assemble a message.
+pub(crate) async fn send_rendered(
+    mail_sender: &Arc<dyn MailSender>,
+    settings: &MailRuntimeSettings,
+    to: MailRecipient,
+    rendered: RenderedMail,
+    idempotency_key: Option<IdempotencyKey>,
 ) -> MailSendResult<()> {
     let from = MailRecipient {
         address: settings.from_address.clone(),
@@ -279,6 +358,7 @@ pub async fn send_rendered_with(
             subject: rendered.subject,
             text_body: rendered.text_body,
             html_body: rendered.html_body,
+            idempotency_key,
         })
         .await
 }
@@ -402,12 +482,17 @@ fn tls_parameters(host: &str) -> Result<TlsParameters, lettre::transport::smtp::
 }
 
 fn build_lettre_message(message: MailMessage) -> MailSendResult<Message> {
+    let message_id = message.message_id();
     let from = mailbox(message.from)?;
     let to = mailbox(message.to)?;
 
-    Message::builder()
-        .from(from)
-        .to(to)
+    let builder = Message::builder().from(from).to(to);
+    // Without a key no `Message-ID` is set and the relay adds its own, as before.
+    let builder = match message_id {
+        Some(id) => builder.message_id(Some(id)),
+        None => builder,
+    };
+    builder
         .subject(message.subject)
         .multipart(
             MultiPart::alternative()
@@ -431,7 +516,9 @@ fn mailbox(recipient: MailRecipient) -> MailSendResult<Mailbox> {
 
 #[cfg(test)]
 mod tests {
+    mod message_id;
     mod security_regressions;
+    mod send_timeout;
     #[cfg(any(
         feature = "rustls-aws-lc-rs",
         feature = "rustls-ring",
@@ -440,7 +527,9 @@ mod tests {
     mod starttls_injection;
     #[cfg(any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"))]
     mod tls_handshake;
-    use super::{MailDeliveryError, MemoryMailSender, SmtpMailSender, send_rendered_with};
+    use super::{
+        MailDeliveryError, MailSendTimeout, MemoryMailSender, SmtpMailSender, send_rendered_with,
+    };
     use crate::{
         DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailMessage, MailRecipient,
         MailRuntimeSettings, MailSender, RenderedMail,
@@ -474,6 +563,7 @@ mod tests {
                 subject: "Hello".to_string(),
                 text_body: "Hello".to_string(),
                 html_body: "<p>Hello</p>".to_string(),
+                idempotency_key: None,
             })
             .await
             .unwrap();
@@ -504,6 +594,10 @@ mod tests {
         let message = crate::memory_sender_ref(&sender)
             .and_then(MemoryMailSender::last_message)
             .unwrap();
+        assert_eq!(
+            message.idempotency_key, None,
+            "a direct send carries no outbox key"
+        );
         assert_eq!(message.from.address, "ops@example.com");
         assert_eq!(message.from.display_name.as_deref(), Some("Aster Ops"));
         assert_eq!(message.to.display_name.as_deref(), Some("User"));
@@ -527,15 +621,18 @@ mod tests {
 
     #[tokio::test]
     async fn smtp_sender_rejects_incomplete_settings_before_transport() {
-        let sender = SmtpMailSender::new(|| MailRuntimeSettings {
-            smtp_host: String::new(),
-            smtp_port: DEFAULT_MAIL_SMTP_PORT,
-            smtp_username: String::new(),
-            smtp_password: String::new(),
-            from_address: "ops@example.com".to_string(),
-            from_name: String::new(),
-            encryption_enabled: DEFAULT_MAIL_SECURITY,
-        });
+        let sender = SmtpMailSender::new(
+            || MailRuntimeSettings {
+                smtp_host: String::new(),
+                smtp_port: DEFAULT_MAIL_SMTP_PORT,
+                smtp_username: String::new(),
+                smtp_password: String::new(),
+                from_address: "ops@example.com".to_string(),
+                from_name: String::new(),
+                encryption_enabled: DEFAULT_MAIL_SECURITY,
+            },
+            MailSendTimeout::DEFAULT,
+        );
 
         let err = sender
             .send(MailMessage {
@@ -550,6 +647,7 @@ mod tests {
                 subject: "Subject".to_string(),
                 text_body: "Text".to_string(),
                 html_body: "<p>Text</p>".to_string(),
+                idempotency_key: None,
             })
             .await
             .unwrap_err();
@@ -602,7 +700,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_recipient_and_subject_cannot_create_extra_log_records() {
         let logs = aster_forge_test::logs::CapturedLogs::default();
-        let sender = SmtpMailSender::new(settings);
+        let sender = SmtpMailSender::new(settings, MailSendTimeout::DEFAULT);
         let result = logs
             .capture_future(sender.send(MailMessage {
                 from: MailRecipient {
@@ -616,6 +714,7 @@ mod tests {
                 subject: "subject\nFORGED_SUBJECT".into(),
                 text_body: "text".into(),
                 html_body: "html".into(),
+                idempotency_key: None,
             }))
             .await;
         assert!(result.is_err());

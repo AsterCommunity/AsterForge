@@ -98,6 +98,7 @@ async fn a_trusted_certificate_completes_the_handshake_and_delivers() {
         subject: "Subject".to_owned(),
         text_body: "Text".to_owned(),
         html_body: "<p>Text</p>".to_owned(),
+        idempotency_key: None,
     })
     .expect("message");
     transport.send(message).await.expect("delivery over TLS");

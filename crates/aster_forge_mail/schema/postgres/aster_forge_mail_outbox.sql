@@ -4,6 +4,8 @@
 -- entry com.astercosm.forge.mail/m20261204_000001_mail_outbox
 -- current schema
 column attempt_count integer NOT NULL DEFAULT 0
+column claim_stale_at timestamp with time zone
+column claimed_by character varying(40)
 column created_at timestamp with time zone NOT NULL
 column id bigint NOT NULL IDENTITY d
 column idempotency_key character varying(191) NOT NULL
@@ -21,7 +23,7 @@ column to_name character varying(255)
 column updated_at timestamp with time zone NOT NULL
 constraint aster_forge_mail_outbox_pkey PRIMARY KEY (id)
 index CREATE INDEX idx_aster_forge_mail_outbox_due ON public.aster_forge_mail_outbox USING btree (status, next_attempt_at, created_at)
-index CREATE INDEX idx_aster_forge_mail_outbox_processing ON public.aster_forge_mail_outbox USING btree (status, processing_started_at, created_at)
+index CREATE INDEX idx_aster_forge_mail_outbox_processing ON public.aster_forge_mail_outbox USING btree (status, claim_stale_at, created_at)
 index CREATE INDEX idx_aster_forge_mail_outbox_sent_at ON public.aster_forge_mail_outbox USING btree (sent_at)
 index CREATE UNIQUE INDEX idx_aster_forge_mail_outbox_idempotency_key ON public.aster_forge_mail_outbox USING btree (idempotency_key)
 sequence id bigint start 1 increment 1 min 1 max 9223372036854775807 cache 1

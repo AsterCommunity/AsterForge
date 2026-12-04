@@ -7,7 +7,8 @@
 //!   twice is refused before any database access; history entries the build does not know are
 //!   refused as unknown.
 //! - **Facade**: the `ScheduledTaskStore` round trip (ensure, claim, renew, release, complete) with
-//!   its ownership fences at their boundaries, and the catalog at its field limits.
+//!   its ownership fences at their boundaries, the catalog at its field limits, and the ensure's
+//!   insert: no read after it, and a failure after it cannot fail the ensure (#211).
 //! - **Adoption**: the legacy `scheduled_tasks` table imported by `legacy::import()`.
 
 mod common;
@@ -52,7 +53,10 @@ fn entry(first_run_at: DateTime<Utc>) -> ScheduledTaskCatalogEntry<'static> {
     }
 }
 
-fn request(owner_id: &str, now: DateTime<Utc>) -> ScheduledTaskClaimRequest<'_> {
+fn request(
+    owner_id: &aster_forge_utils::id::RuntimeId,
+    now: DateTime<Utc>,
+) -> ScheduledTaskClaimRequest<'_> {
     ScheduledTaskClaimRequest {
         key: &KEY,
         owner_id,
@@ -301,16 +305,16 @@ async fn the_store_round_trip(backend: Backend) {
     );
 
     let claim = store
-        .claim_scheduled_task(request("runtime-a", now))
+        .claim_scheduled_task(request(&owner("runtime-a"), now))
         .await
         .expect("claim")
         .expect("due");
     assert_eq!(claim.key, KEY);
-    assert_eq!(claim.owner_id, "runtime-a");
+    assert_eq!(claim.owner_id, owner("runtime-a"));
     assert_eq!(claim.claimed_at, now);
     assert!(
         store
-            .claim_scheduled_task(request("runtime-b", now))
+            .claim_scheduled_task(request(&owner("runtime-b"), now))
             .await
             .expect("claim")
             .is_none(),
@@ -328,7 +332,7 @@ async fn the_store_round_trip(backend: Backend) {
     );
     assert!(
         store
-            .claim_scheduled_task(request("runtime-b", now))
+            .claim_scheduled_task(request(&owner("runtime-b"), now))
             .await
             .expect("claim")
             .is_none(),
@@ -341,7 +345,10 @@ async fn the_store_round_trip(backend: Backend) {
             .expect("release")
     );
     let taken = store
-        .claim_scheduled_task(request("runtime-b", now + chrono::Duration::seconds(1)))
+        .claim_scheduled_task(request(
+            &owner("runtime-b"),
+            now + chrono::Duration::seconds(1),
+        ))
         .await
         .expect("claim")
         .expect("released firing is claimable at once");
@@ -366,7 +373,7 @@ async fn renew_only_the_current_claim(
     now: DateTime<Utc>,
 ) -> ScheduledTaskClaim {
     let mut wrong_owner = claim.clone();
-    "runtime-b".clone_into(&mut wrong_owner.owner_id);
+    wrong_owner.owner_id = owner("runtime-b");
     let mut wrong_time = claim.clone();
     wrong_time.claimed_at += chrono::Duration::microseconds(1);
     for stale in [&wrong_owner, &wrong_time] {
@@ -440,7 +447,10 @@ async fn complete_only_the_current_claim(
     );
     assert!(
         store
-            .claim_scheduled_task(request("runtime-a", now + chrono::Duration::minutes(30)))
+            .claim_scheduled_task(request(
+                &owner("runtime-a"),
+                now + chrono::Duration::minutes(30)
+            ))
             .await
             .expect("claim")
             .is_none(),
@@ -448,7 +458,10 @@ async fn complete_only_the_current_claim(
     );
     assert!(
         store
-            .claim_scheduled_task(request("runtime-a", now + chrono::Duration::hours(1)))
+            .claim_scheduled_task(request(
+                &owner("runtime-a"),
+                now + chrono::Duration::hours(1)
+            ))
             .await
             .expect("claim")
             .is_some(),
@@ -464,7 +477,7 @@ async fn claim_expiry_is_the_exact_takeover_boundary(backend: Backend) {
     let now = at(0, 250_000);
     store.ensure_scheduled_task(entry(now)).await.expect("row");
     let claim = store
-        .claim_scheduled_task(request("runtime-a", now))
+        .claim_scheduled_task(request(&owner("runtime-a"), now))
         .await
         .expect("claim")
         .expect("due");
@@ -473,7 +486,7 @@ async fn claim_expiry_is_the_exact_takeover_boundary(backend: Backend) {
     assert!(
         store
             .claim_scheduled_task(request(
-                "runtime-b",
+                &owner("runtime-b"),
                 expiry - chrono::Duration::microseconds(1)
             ))
             .await
@@ -481,11 +494,11 @@ async fn claim_expiry_is_the_exact_takeover_boundary(backend: Backend) {
             .is_none()
     );
     let taken: ScheduledTaskClaim = store
-        .claim_scheduled_task(request("runtime-b", expiry))
+        .claim_scheduled_task(request(&owner("runtime-b"), expiry))
         .await
         .expect("claim")
         .expect("expired claim is reclaimable");
-    assert_eq!(taken.owner_id, "runtime-b");
+    assert_eq!(taken.owner_id, owner("runtime-b"));
     database.cleanup().await;
 }
 
@@ -538,7 +551,7 @@ async fn catalog_limits_and_distinct_keys(backend: Backend) {
         let claim = store
             .claim_scheduled_task(ScheduledTaskClaimRequest {
                 key,
-                owner_id: "runtime-a",
+                owner_id: &owner("runtime-a"),
                 now: at(61, 0),
                 claim_ttl: CLAIM_TTL,
             })
@@ -710,7 +723,7 @@ async fn adoption_keeps_the_next_run(backend: Backend) {
     assert!(
         store
             .claim_scheduled_task(request(
-                "runtime-a",
+                &owner("runtime-a"),
                 next_run - chrono::Duration::microseconds(1)
             ))
             .await
@@ -718,7 +731,7 @@ async fn adoption_keeps_the_next_run(backend: Backend) {
             .is_none()
     );
     let claim = store
-        .claim_scheduled_task(request("runtime-a", next_run))
+        .claim_scheduled_task(request(&owner("runtime-a"), next_run))
         .await
         .expect("claim")
         .expect("due at the imported next run");
@@ -933,6 +946,237 @@ async fn adoption_resumes_after_the_rename(backend: Backend) {
     database.cleanup().await;
 }
 
+// --- The insert (#211) --------------------------------------------------------------------------
+
+/// A store over `db`, verified by the preflight a runtime-only consumer runs.
+async fn preflight_store(db: &DatabaseConnection) -> ScheduledTaskDbStore {
+    ScheduledTaskDbStore::connect(
+        &SchemaPreflight::new(db)
+            .require::<ScheduledTaskDbStore>()
+            .run()
+            .await
+            .expect("preflight"),
+    )
+    .expect("store")
+}
+
+/// The catalog row of [`KEY`], read the way `ActiveModel::insert` read it back after its insert.
+async fn read_task_row(db: &DatabaseConnection) -> Result<Option<sea_orm::QueryResult>, DbErr> {
+    db.query_one_raw(Statement::from_sql_and_values(
+        db.get_database_backend(),
+        match db.get_database_backend() {
+            DatabaseBackend::Postgres => {
+                "SELECT display_name, next_run_at FROM aster_forge_scheduled_tasks \
+                 WHERE task_id = $1"
+            }
+            _ => {
+                "SELECT display_name, next_run_at FROM aster_forge_scheduled_tasks \
+                 WHERE task_id = ?"
+            }
+        },
+        [KEY.id().into()],
+    ))
+    .await
+}
+
+/// Records the kind of every query a connection runs.
+#[derive(Default)]
+struct QueryLog(std::sync::Mutex<Vec<aster_forge_db::DbQueryKind>>);
+
+impl QueryLog {
+    fn take(&self) -> Vec<aster_forge_db::DbQueryKind> {
+        std::mem::take(&mut *self.0.lock().expect("query log"))
+    }
+}
+
+impl aster_forge_db::DbMetricsRecorder for QueryLog {
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn record_db_query(&self, metric: &aster_forge_db::DbQueryMetric) {
+        self.0.lock().expect("query log").push(metric.kind);
+    }
+}
+
+/// The first ensure of a task is exactly one `INSERT` on the store's connection: nothing is read
+/// after it (#211), where `ActiveModel::insert` read the row back on `MySQL`. The pause-point test
+/// below shows that a statement after the insert could fail while the row is already stored; this
+/// shows none is issued. Ensuring an existing task is the insert, then one read, and an update
+/// only when the display name changed; nothing reads the row back after that update either.
+async fn the_first_ensure_is_exactly_one_insert(backend: Backend) {
+    use aster_forge_db::DbQueryKind;
+
+    let database = TestDatabase::new(backend).await;
+    migrate_tasks(&database.db).await.expect("migrate");
+    let log = std::sync::Arc::new(QueryLog::default());
+    let handles = database.recorded_connection(log.clone()).await;
+    let store = preflight_store(handles.writer()).await;
+    log.take();
+    store
+        .ensure_scheduled_task(entry(at(0, 0)))
+        .await
+        .expect("ensure");
+    assert_eq!(log.take(), [DbQueryKind::Insert], "the first ensure");
+    store
+        .ensure_scheduled_task(entry(at(60, 0)))
+        .await
+        .expect("ensure again");
+    assert_eq!(
+        log.take(),
+        [DbQueryKind::Insert, DbQueryKind::Select],
+        "an unchanged task"
+    );
+    store
+        .ensure_scheduled_task(ScheduledTaskCatalogEntry {
+            display_name: "Cleanup v2",
+            ..entry(at(60, 0))
+        })
+        .await
+        .expect("refresh");
+    assert_eq!(
+        log.take(),
+        [
+            DbQueryKind::Insert,
+            DbQueryKind::Select,
+            DbQueryKind::Update
+        ],
+        "a renamed task"
+    );
+    assert_eq!(
+        column(handles.writer(), &KEY.id(), "display_name")
+            .await
+            .as_deref(),
+        Some("Cleanup v2")
+    );
+    handles.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The session setting that ends lock waits quickly.
+fn short_lock_waits(backend: Backend) -> &'static str {
+    match backend {
+        Backend::Sqlite => "PRAGMA busy_timeout = 50",
+        #[cfg(feature = "database-container-tests")]
+        Backend::Postgres => "SET lock_timeout = '50ms'",
+        #[cfg(feature = "database-container-tests")]
+        Backend::MySql => "SET SESSION lock_wait_timeout = 1",
+    }
+}
+
+/// Statements that lock every reader out of the catalog table on one connection, and the one
+/// that lets them back in.
+fn reader_lock(backend: Backend) -> (&'static [&'static str], &'static str) {
+    match backend {
+        // In the default rollback journal an exclusive lock keeps every reader out.
+        Backend::Sqlite => (&["BEGIN EXCLUSIVE"], "ROLLBACK"),
+        #[cfg(feature = "database-container-tests")]
+        Backend::Postgres => (
+            &[
+                "BEGIN",
+                "LOCK TABLE aster_forge_scheduled_tasks IN ACCESS EXCLUSIVE MODE",
+            ],
+            "ROLLBACK",
+        ),
+        #[cfg(feature = "database-container-tests")]
+        Backend::MySql => (
+            &["LOCK TABLES aster_forge_scheduled_tasks WRITE"],
+            "UNLOCK TABLES",
+        ),
+    }
+}
+
+/// A failure after the insert cannot fail the ensure (#211). The ensure is paused right after its
+/// insert (`scheduled_task_ensure.after_insert`) while another connection locks every reader out
+/// of the table: from then on any statement on the store's connection fails with a retryable lock
+/// timeout, the failure `ActiveModel::insert`'s read-back (on `MySQL`) reported as a failed ensure
+/// although the row was stored. The ensure still succeeds, exactly one row exists, and it holds
+/// what the ensure was given.
+async fn a_failure_after_the_insert_cannot_fail_the_ensure(backend: Backend) {
+    use aster_forge_db::interleave::Scenario;
+    use aster_forge_db::{DatabaseErrorKind, DbError};
+
+    let database = TestDatabase::new(backend).await;
+    migrate_tasks(&database.db).await.expect("migrate");
+    // The store gets one connection whose lock waits end quickly, the locker another.
+    let store_db = database.second_connection().await;
+    store_db
+        .execute_unprepared(short_lock_waits(backend))
+        .await
+        .expect("short lock waits");
+    let store = preflight_store(&store_db).await;
+    let locker = database.second_connection().await;
+
+    let scenario = Scenario::new();
+    let after_insert = scenario
+        .arm("scheduled_task_ensure.after_insert")
+        .expect("arm");
+    let writer = store.clone();
+    let ensure = scenario.spawn("ensure", async move {
+        writer.ensure_scheduled_task(entry(at(0, 0))).await
+    });
+    let paused = after_insert
+        .reached()
+        .await
+        .expect("paused after the insert");
+    let (lock, unlock) = reader_lock(backend);
+    for statement in lock {
+        locker
+            .execute_unprepared(statement)
+            .await
+            .expect("lock readers out");
+    }
+    paused.release();
+    let ensured = ensure.join().await.expect("ensure task");
+
+    // The lock is real for the read-back path: the read `ActiveModel::insert` issued after its
+    // insert now fails on the store's connection with a retryable lock timeout.
+    let read_back = read_task_row(&store_db)
+        .await
+        .expect_err("readers are locked out");
+    assert_eq!(
+        DbError::from(read_back).database_error_kind(),
+        Some(DatabaseErrorKind::LockTimeout)
+    );
+    // An ensure fails with the same error.
+    let blocked = store
+        .ensure_scheduled_task(entry(at(0, 0)))
+        .await
+        .expect_err("readers are locked out");
+    let ScheduledTaskStoreError::Database(blocked) = blocked else {
+        panic!("expected a database error, got {blocked:?}");
+    };
+    assert_eq!(
+        blocked.database_error_kind(),
+        Some(DatabaseErrorKind::LockTimeout)
+    );
+    assert!(blocked.is_retryable());
+    locker.execute_unprepared(unlock).await.expect("unlock");
+
+    ensured.unwrap_or_else(|error| {
+        panic!("the catalogued task was reported as failed: {error:?}");
+    });
+    assert_eq!(count_rows(&database.db, TABLE).await, 1, "exactly one row");
+    let row = read_task_row(&database.db)
+        .await
+        .expect("the read works again")
+        .expect("the inserted row is there");
+    assert_eq!(
+        row.try_get::<String>("", "display_name")
+            .expect("display_name"),
+        "Cleanup"
+    );
+    assert_eq!(
+        row.try_get::<DateTime<Utc>>("", "next_run_at")
+            .expect("next_run_at"),
+        at(0, 0),
+        "the row the ensure was given"
+    );
+    locker.close().await.expect("close");
+    store_db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 // --- Backends -----------------------------------------------------------------------------------
 
 async fn contract(backend: Backend) {
@@ -944,6 +1188,8 @@ async fn contract(backend: Backend) {
     the_store_round_trip(backend).await;
     claim_expiry_is_the_exact_takeover_boundary(backend).await;
     catalog_limits_and_distinct_keys(backend).await;
+    the_first_ensure_is_exactly_one_insert(backend).await;
+    a_failure_after_the_insert_cannot_fail_the_ensure(backend).await;
     adoption_on_a_fresh_install(backend).await;
     adoption_keeps_the_next_run(backend).await;
     adoption_refuses_unplaceable_rows(backend).await;
@@ -1007,4 +1253,17 @@ async fn postgres_schema_snapshot() {
 #[tokio::test]
 async fn mysql_schema_snapshot() {
     schema_snapshot(Backend::MySql).await;
+}
+
+/// The runtime id of test owner `name`: `runtime-`, the hex of `name`'s bytes, zero-padded to 32
+/// digits (names up to 16 bytes), so distinct names are distinct ids.
+fn owner(name: &str) -> aster_forge_utils::id::RuntimeId {
+    let hex: String = name
+        .bytes()
+        .flat_map(|byte| [byte >> 4, byte & 0x0f])
+        .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
+        .collect();
+    assert!(hex.len() <= 32, "test owner name too long: {name}");
+    aster_forge_utils::id::RuntimeId::parse(&format!("runtime-{hex:0<32}"))
+        .expect("a valid runtime id")
 }

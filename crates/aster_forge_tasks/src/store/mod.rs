@@ -14,8 +14,7 @@ use std::time::Duration;
 use aster_forge_db::DbError;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, Set,
-    sea_query::Expr,
+    ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, Set, sea_query::Expr,
 };
 
 use crate::{
@@ -34,7 +33,6 @@ pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.tasks");
 // The key's limits (namespace, name, id) are the key types' own; only these two values reach the
 // store unvalidated.
 const SCHEDULED_TASK_DISPLAY_NAME_MAX_LEN: usize = 191;
-const SCHEDULED_TASK_OWNER_ID_MAX_LEN: usize = 191;
 
 /// The value of a scheduled task request that [`ScheduledTaskStoreError::InvalidEntry`] refers to.
 ///
@@ -45,8 +43,6 @@ const SCHEDULED_TASK_OWNER_ID_MAX_LEN: usize = 191;
 pub enum ScheduledTaskField {
     /// The operator-facing display name.
     DisplayName,
-    /// The runtime owner id of a claim.
-    OwnerId,
     /// The claim TTL.
     ClaimTtl,
     /// The next due timestamp of a completion.
@@ -57,7 +53,6 @@ impl std::fmt::Display for ScheduledTaskField {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::DisplayName => "scheduled task display name",
-            Self::OwnerId => "scheduled task owner id",
             Self::ClaimTtl => "scheduled task claim TTL",
             Self::NextRunAt => "scheduled task next run",
         })
@@ -179,7 +174,7 @@ impl ScheduledTaskStore for ScheduledTaskDbStore {
         &self,
         entry: ScheduledTaskCatalogEntry<'_>,
     ) -> std::result::Result<(), Self::Error> {
-        self.ensure_task(entry).await.map(|_| ())
+        self.ensure_task(entry).await
     }
 
     async fn claim_scheduled_task(
@@ -213,8 +208,8 @@ impl ScheduledTaskStore for ScheduledTaskDbStore {
 }
 
 impl ScheduledTaskDbStore {
-    /// Ensures one product scheduled task is present in the catalog and returns its row.
-    async fn ensure_task(&self, entry: ScheduledTaskCatalogEntry<'_>) -> Result<Model> {
+    /// Ensures one product scheduled task is present in the catalog.
+    async fn ensure_task(&self, entry: ScheduledTaskCatalogEntry<'_>) -> Result<()> {
         ensure_task(&self.db, entry).await
     }
 
@@ -251,13 +246,18 @@ impl ScheduledTaskDbStore {
     }
 }
 
-async fn ensure_task(
-    db: &DatabaseConnection,
-    entry: ScheduledTaskCatalogEntry<'_>,
-) -> Result<Model> {
+/// One `INSERT` for a task the catalog does not hold yet; when the insert fails, the existing
+/// row's display-name refresh.
+///
+/// `ActiveModel::insert` would read the row back on backends without `RETURNING` (`MySQL`, and
+/// `SQLite` unless sea-orm's `sqlite-use-returning-for-3_35` happens to be unified in). A failure
+/// of that read after the autocommitted insert reported a catalogued task as failed (#211), and
+/// the scheduled runtime skipped that tick. Nothing reads the row back now: no caller needs the
+/// row (`ensure_scheduled_task` returns `()`), so nothing after the insert touches the database.
+async fn ensure_task(db: &DatabaseConnection, entry: ScheduledTaskCatalogEntry<'_>) -> Result<()> {
     validate_catalog_entry(entry)?;
     let task_id = entry.key.id();
-    let insert_result = ActiveModel {
+    let inserted = Entity::insert(ActiveModel {
         task_id: Set(task_id.clone()),
         namespace: Set(entry.key.namespace().as_str().to_owned()),
         task_name: Set(entry.key.name().as_str().to_owned()),
@@ -269,22 +269,29 @@ async fn ensure_task(
         last_finished_at: Set(None),
         created_at: Set(entry.first_run_at),
         updated_at: Set(entry.first_run_at),
-    }
-    .insert(db)
+    })
+    .exec_without_returning(db)
     .await;
 
-    match insert_result {
-        Ok(model) => Ok(model),
+    match inserted {
+        Ok(_) => {
+            // Test hook: the row is written (autocommitted). Nothing after this point may touch
+            // the database, or its failure would report a catalogued task as failed.
+            aster_forge_db::pause_point!("scheduled_task_ensure.after_insert");
+            Ok(())
+        }
         Err(insert_error) => refresh_existing_task(db, task_id, entry, insert_error).await,
     }
 }
 
+/// The existing row of a task whose insert failed: its display name is refreshed when it changed,
+/// and its schedule is kept. Without a row, the insert's error is returned.
 async fn refresh_existing_task(
     db: &DatabaseConnection,
     task_id: String,
     entry: ScheduledTaskCatalogEntry<'_>,
     insert_error: sea_orm::DbErr,
-) -> Result<Model> {
+) -> Result<()> {
     let existing = Entity::find_by_id(task_id.clone())
         .one(db)
         .await
@@ -293,7 +300,7 @@ async fn refresh_existing_task(
         return Err(DbError::from(insert_error).into());
     };
     if existing.display_name == entry.display_name {
-        return Ok(existing);
+        return Ok(());
     }
 
     Entity::update_many()
@@ -302,16 +309,11 @@ async fn refresh_existing_task(
             Expr::value(entry.display_name.to_string()),
         )
         .col_expr(Column::UpdatedAt, Expr::value(entry.first_run_at))
-        .filter(Column::TaskId.eq(task_id.clone()))
+        .filter(Column::TaskId.eq(task_id))
         .exec(db)
         .await
         .map_err(DbError::from)?;
-
-    Ok(Entity::find_by_id(task_id)
-        .one(db)
-        .await
-        .map_err(DbError::from)?
-        .ok_or_else(|| DbError::database_operation("scheduled task disappeared after update"))?)
+    Ok(())
 }
 
 async fn claim_due(
@@ -343,7 +345,7 @@ async fn claim_due(
     let update = Entity::update_many()
         .col_expr(
             Column::ClaimOwnerId,
-            Expr::value(Some(request.owner_id.to_string())),
+            Expr::value(Some(request.owner_id.as_str())),
         )
         .col_expr(Column::ClaimExpiresAt, Expr::value(Some(claim_expires_at)))
         .col_expr(Column::LastClaimedAt, Expr::value(Some(request.now)))
@@ -362,7 +364,7 @@ async fn claim_due(
 
     Ok(Some(ScheduledTaskClaim {
         key: request.key.clone(),
-        owner_id: request.owner_id.to_string(),
+        owner_id: request.owner_id.clone(),
         scheduled_at: existing.next_run_at,
         claimed_at: request.now,
         claim_expires_at,
@@ -381,7 +383,7 @@ async fn renew_claim(
         .col_expr(Column::ClaimExpiresAt, Expr::value(Some(claim_expires_at)))
         .col_expr(Column::UpdatedAt, Expr::value(renewal.now))
         .filter(Column::TaskId.eq(renewal.claim.key.id()))
-        .filter(Column::ClaimOwnerId.eq(renewal.claim.owner_id.clone()))
+        .filter(Column::ClaimOwnerId.eq(renewal.claim.owner_id.as_str()))
         .filter(Column::LastClaimedAt.eq(renewal.claim.claimed_at))
         .exec(db)
         .await
@@ -403,7 +405,7 @@ async fn release_claim(
         )
         .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(Column::TaskId.eq(claim.key.id()))
-        .filter(Column::ClaimOwnerId.eq(claim.owner_id.clone()))
+        .filter(Column::ClaimOwnerId.eq(claim.owner_id.as_str()))
         .filter(Column::LastClaimedAt.eq(claim.claimed_at))
         .exec(db)
         .await
@@ -430,7 +432,7 @@ async fn complete_claim(
         )
         .col_expr(Column::UpdatedAt, Expr::value(completion.finished_at))
         .filter(Column::TaskId.eq(completion.claim.key.id()))
-        .filter(Column::ClaimOwnerId.eq(completion.claim.owner_id))
+        .filter(Column::ClaimOwnerId.eq(completion.claim.owner_id.as_str()))
         .filter(Column::LastClaimedAt.eq(completion.claim.claimed_at))
         .exec(db)
         .await
@@ -467,13 +469,8 @@ fn validate_catalog_entry(entry: ScheduledTaskCatalogEntry<'_>) -> Result<()> {
     )
 }
 
+/// The owner id is a `RuntimeId`, valid by construction and shorter than the column.
 fn validate_claim_request(request: ScheduledTaskClaimRequest<'_>) -> Result<()> {
-    validate_non_empty(ScheduledTaskField::OwnerId, request.owner_id)?;
-    validate_max_len(
-        ScheduledTaskField::OwnerId,
-        request.owner_id,
-        SCHEDULED_TASK_OWNER_ID_MAX_LEN,
-    )?;
     validate_non_zero_ttl(request.claim_ttl)
 }
 
@@ -488,12 +485,6 @@ fn validate_completion(completion: &ScheduledTaskCompletion) -> Result<()> {
 }
 
 fn validate_renewal(renewal: &ScheduledTaskClaimRenewal<'_>) -> Result<()> {
-    validate_non_empty(ScheduledTaskField::OwnerId, &renewal.claim.owner_id)?;
-    validate_max_len(
-        ScheduledTaskField::OwnerId,
-        &renewal.claim.owner_id,
-        SCHEDULED_TASK_OWNER_ID_MAX_LEN,
-    )?;
     validate_non_zero_ttl(renewal.claim_ttl)
 }
 

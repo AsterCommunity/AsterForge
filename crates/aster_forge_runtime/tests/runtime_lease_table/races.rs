@@ -507,7 +507,7 @@ pub(super) async fn assert_a_takeover_that_read_first_waits_for_the_guarded_tran
             .await
             .expect("current_holder reads"),
         Some(RuntimeLeaseOwner {
-            owner_id: "node-b".to_owned(),
+            owner_id: owner("node-b").to_string(),
             generation: 2,
             expires_at: later + chrono::Duration::seconds(30),
         })
@@ -553,7 +553,7 @@ pub(super) async fn assert_current_holder_does_not_wait_for_the_fence_lock(
         read.expect("current_holder does not wait for the fence's row lock")
             .expect("current_holder reads"),
         Some(RuntimeLeaseOwner {
-            owner_id: "node-a".to_owned(),
+            owner_id: owner("node-a").to_string(),
             generation: 1,
             expires_at: start + chrono::Duration::seconds(30),
         })

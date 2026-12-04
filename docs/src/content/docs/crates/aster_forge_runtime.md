@@ -47,9 +47,11 @@ task dedupe key       -> 同一个计划触发点只能创建一条任务
 典型 singleton group 包括 background task dispatcher、mail outbox dispatch、system health refresh，以及 session、token、audit、task artifact cleanup 等周期维护任务。每个实例都可以启动 supervisor，但只有拿到 lease 的实例会启动 worker group；其他实例 standby 并按间隔重试。TTL 过大导致过期时间超出 `DateTime` 可表示范围时饱和到 `DateTime::<Utc>::MAX_UTC`（等价于永不过期），不会因 chrono 加法溢出 panic。
 
 ```rust
+// 进程启动时生成一次的 runtime id，同一个值也交给 mail outbox 等记录实例的 store。
+let instance = aster_forge_utils::id::RuntimeId::generate();
 let lease_config = aster_forge_runtime::RuntimeLeaseConfig::new(
     "aster_yggdrasil.background_tasks",
-    aster_forge_runtime::new_runtime_lease_owner_id(),
+    instance.clone(),
 )
 .ttl(std::time::Duration::from_secs(30))
 .renew_interval(std::time::Duration::from_secs(10))
@@ -133,7 +135,7 @@ acquire 语义：
 - row 已过期，或 row 属于同 owner：按读到的 generation 做 compare-and-set，更新 owner/expiry，`generation + 1`，并获得 lease。读取到同一 generation 的并发获得只有一个胜出；同一 owner 的请求若读取到更新后的 generation，仍可以再次获得（得到下一个 generation），不会有两个获得拿到同一 generation。
 - row 属于其他未过期 owner：返回 standby owner（`RuntimeLeaseOwner`：owner、它的 generation、expiry），generation 不变。
 
-`lease_id` 和 `owner_id` 都按字节比较（MySQL 上是 `utf8mb4_0900_bin`），只差大小写的两个 owner id 是两个 owner。
+owner id 是 `aster_forge_utils::id::RuntimeId`（`RuntimeLeaseConfig`、`RuntimeLeaseClaim`、`RuntimeLeaseFence` 都只收它），由进程启动时 `RuntimeId::generate()` 生成一次；`RuntimeLeaseOwner::owner_id` 报告表里存的原文（从旧表导入的行可能是别的格式），所以仍是 `String`。`lease_id` 和 `owner_id` 都按字节比较（MySQL 上是 `utf8mb4_0900_bin`），只差大小写的两个 owner id 是两个 owner。
 
 store 写入和比较的所有时间（acquire、renew、release 的 `now` 与 `expires_at`）都截断到微秒，这是三种数据库都能存的最细精度，所以三种后端存下、比较和读回的值相同（`SQLite` 原本会保留纳秒）。
 

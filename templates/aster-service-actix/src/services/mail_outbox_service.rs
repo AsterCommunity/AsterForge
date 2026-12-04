@@ -8,7 +8,6 @@ use crate::errors::Result;
 const MAIL_OUTBOX_DISPATCH_CONFIG: aster_forge_mail::MailOutboxDispatchConfig =
     aster_forge_mail::MailOutboxDispatchConfig::new(
         20,
-        60,
         32,
         aster_forge_mail::MailOutboxRetryPolicy::new(6, aster_forge_mail::DEFAULT_ERROR_MAX_LEN),
     );
@@ -22,7 +21,8 @@ pub async fn dispatch_due_with(
         .dispatch_due(
             &aster_forge_mail::SystemMailOutboxClock,
             &MAIL_OUTBOX_DISPATCH_CONFIG,
-            |row| async move { deliver_one(mail_sender, &row).await },
+            mail_sender,
+            deliver_one,
             |context, attempt_count, subject| async move {
                 tracing::info!(
                     mail_outbox_id = context.id,
@@ -44,27 +44,28 @@ pub async fn dispatch_due_with(
 }
 
 async fn deliver_one(
-    mail_sender: &std::sync::Arc<dyn aster_forge_mail::MailSender>,
-    row: &aster_forge_mail::MailOutboxEntry,
-) -> Result<String> {
-    // Replace this placeholder with product template rendering.
-    let subject = format!("{} notification", row.template_code.as_str());
-    mail_sender
-        .send(aster_forge_mail::MailMessage {
-            from: aster_forge_mail::MailRecipient {
-                address: "noreply@example.invalid".to_string(),
-                display_name: Some(env!("CARGO_PKG_NAME").to_string()),
-            },
-            to: aster_forge_mail::MailRecipient {
-                address: row.to_address.clone(),
-                display_name: row.to_name.clone(),
-            },
-            subject: subject.clone(),
-            text_body: row.payload_json.as_ref().to_string(),
-            html_body: format!("<pre>{}</pre>", row.payload_json.as_ref()),
-        })
-        .await?;
-    Ok(subject)
+    delivery: aster_forge_mail::MailOutboxDelivery<aster_forge_mail::MailOutboxEntry>,
+) -> Result<()> {
+    // Replace this placeholder with product template rendering and runtime mail settings.
+    let row = delivery.row();
+    let rendered = aster_forge_mail::RenderedMail {
+        subject: format!("{} notification", row.template_code.as_str()),
+        text_body: row.payload_json.as_ref().to_string(),
+        html_body: format!("<pre>{}</pre>", row.payload_json.as_ref()),
+    };
+    let settings = aster_forge_mail::MailRuntimeSettings {
+        smtp_host: String::new(),
+        smtp_port: aster_forge_mail::DEFAULT_MAIL_SMTP_PORT,
+        smtp_username: String::new(),
+        smtp_password: String::new(),
+        from_address: "noreply@example.invalid".to_string(),
+        from_name: env!("CARGO_PKG_NAME").to_string(),
+        encryption_enabled: aster_forge_mail::DEFAULT_MAIL_SECURITY,
+    };
+    // The delivery sends to the row's recipient with the row's idempotency key, so every
+    // redelivery carries the same Message-ID; only this send marks the row sent.
+    delivery.send(&settings, rendered).await?;
+    Ok(())
 }
 
 pub mod runtime {

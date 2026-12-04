@@ -63,6 +63,8 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         )
         .col(timestamp(backend, names::NEXT_ATTEMPT_AT).not_null())
         .col(timestamp(backend, names::PROCESSING_STARTED_AT).null())
+        // Each claim's own deadline, from the claimant's takeover window (#239).
+        .col(timestamp(backend, names::CLAIM_STALE_AT).null())
         .col(timestamp(backend, names::SENT_AT).null())
         .col(ColumnDef::new(Alias::new(names::LAST_ERROR)).text().null())
         .col(timestamp(backend, names::CREATED_AT).not_null())
@@ -73,6 +75,8 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .not_null()
                 .default(0),
         )
+        // `aster_forge_utils::id::RuntimeId::BYTES`; operators only, never a fence (#239).
+        .col(binary_key(backend, names::CLAIMED_BY, 40).null())
         .to_owned()
 }
 
@@ -101,11 +105,7 @@ fn indexes() -> Vec<(&'static str, IndexCreateStatement)> {
             index(
                 names::PROCESSING_INDEX,
                 names::TABLE,
-                &[
-                    names::STATUS,
-                    names::PROCESSING_STARTED_AT,
-                    names::CREATED_AT,
-                ],
+                &[names::STATUS, names::CLAIM_STALE_AT, names::CREATED_AT],
             ),
         ),
         (
