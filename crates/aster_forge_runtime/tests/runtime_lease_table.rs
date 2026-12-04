@@ -897,6 +897,10 @@ async fn seed_legacy_lease(db: &DatabaseConnection, now: DateTime<Utc>) {
 async fn adoption_discards_the_legacy_leases(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
     PreAdoption::up(db, None).await.expect("legacy schema");
     let now = utc("2026-06-01T12:00:00Z");
     seed_legacy_lease(db, now).await;
@@ -927,6 +931,10 @@ async fn adoption_discards_the_legacy_leases(backend: Backend) {
 async fn adoption_can_import_a_lease_without_generation(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
     PreAdoption::up(db, None).await.expect("legacy schema");
     let now = utc("2026-06-01T12:00:00Z");
     seed_legacy_lease(db, now).await;

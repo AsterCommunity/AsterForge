@@ -277,6 +277,10 @@ where
     M: MigratorTrait + 'static,
 {
     with_migration_lock(database, options, |connection| {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the locked single-migrator primitive for callers that coordinate Forge migrations themselves"
+        )]
         Box::pin(M::up(connection, steps))
     })
     .await

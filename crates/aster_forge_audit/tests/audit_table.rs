@@ -1573,6 +1573,10 @@ async fn adoption_on_a_fresh_install(backend: Backend) {
 async fn adoption_moves_rows_and_ids(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
     PreAdoption::up(db, None).await.expect("legacy schema");
     seed_legacy(db, &[3, 40]).await;
     let before = rows(db, "audit_logs").await;
@@ -1703,6 +1707,10 @@ async fn ids_below_one_restart_the_sequence(backend: Backend) {
     for seeded in [&[-1_i64][..], &[-5, 0][..]] {
         let database = TestDatabase::new(backend).await;
         let db = &database.db;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+        )]
         PreAdoption::up(db, None).await.expect("legacy schema");
         seed_legacy(db, seeded).await;
         assert_eq!(ids(db, "audit_logs").await, seeded, "{seeded:?} seeded");
@@ -1731,6 +1739,10 @@ async fn ids_below_one_restart_the_sequence(backend: Backend) {
 async fn an_unexpected_legacy_column_is_refused(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
     PreAdoption::up(db, None).await.expect("legacy schema");
     seed_legacy(db, &[3, 40]).await;
     let mut extra = vec!["extra_note"];
@@ -1783,6 +1795,10 @@ fn backend_is_postgres(db: &DatabaseConnection) -> bool {
 async fn an_interrupted_import_resumes(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
     PreAdoption::up(db, None).await.expect("legacy schema");
     seed_legacy(db, &[3, 40]).await;
     run_product_migrations::<PreAdoption>(db, ForgeMigrations::new().extend(migrations()), &lock())

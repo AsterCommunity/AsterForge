@@ -388,6 +388,10 @@ async fn fresh_install(db: &DatabaseConnection) {
 /// unchanged and drops the legacy table. A rerun changes nothing.
 async fn upgrade_then_rerun(db: &DatabaseConnection) {
     reset(db).await;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
     PreAdoption::up(db, None)
         .await
         .expect("pre-adoption schema");
@@ -417,6 +421,10 @@ async fn upgrade_then_rerun(db: &DatabaseConnection) {
 /// in `aster_forge_audit`.)
 async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     reset(db).await;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
     PreAdoption::up(db, None)
         .await
         .expect("pre-adoption schema");
@@ -470,6 +478,10 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
 /// the Forge key is byte-exact and unique. Keys differing only in case are not duplicates.
 async fn byte_duplicate_keys_are_refused(db: &DatabaseConnection) {
     reset(db).await;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
     PreAdoption::up(db, None)
         .await
         .expect("pre-adoption schema");
@@ -603,6 +615,10 @@ async fn nocase_legacy_keys_import_as_distinct_rows(db: &DatabaseConnection) {
 /// interrupted-copy and same-table cases on the audit table in `aster_forge_audit`.)
 async fn import_outcomes(db: &DatabaseConnection) {
     reset(db).await;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
     PreAdoption::up(db, None)
         .await
         .expect("pre-adoption schema");
@@ -689,6 +705,10 @@ async fn concurrent_starts(
     impatient: &DatabaseConnection,
 ) {
     reset(first).await;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
     PreAdoption::up(first, None)
         .await
         .expect("pre-adoption schema");

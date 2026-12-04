@@ -86,7 +86,7 @@ jobs:
       # members must not enable a test-only feature such as
       # aster_forge_db/test-support in a normal dependency.
       - name: Reject test-only features in the generated service
-        uses: AsterCommunity/aster-automation@244534c754f38bf8b58b5d88493d39ef720af9cd # v0.1.0 candidate
+        uses: AsterCommunity/aster-automation@v0.1
         with:
           mode: check-test-only-features
           manifest-path: ${{ env.GENERATED_PROJECT }}/Cargo.toml
