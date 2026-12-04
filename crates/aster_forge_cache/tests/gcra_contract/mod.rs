@@ -7,40 +7,24 @@
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+
+use aster_forge_utils::time::{Clock, ManualClock};
+use chrono::{DateTime, Utc};
 
 use aster_forge_cache::{
-    CacheBackend, GcraClock, GcraDecision, GcraError, GcraFallback, GcraLimit, GcraLimiter,
-    GcraSource, MAX_GCRA_KEY_BYTES, MAX_GCRA_SPAN, RedisEvictionPolicy,
+    CacheBackend, GcraDecision, GcraError, GcraFallback, GcraLimit, GcraLimiter, GcraSource,
+    MAX_GCRA_KEY_BYTES, MAX_GCRA_SPAN, RedisEvictionPolicy,
 };
 
-/// A clock tests set by hand, in microseconds since the epoch.
-pub struct ManualClock(AtomicU64);
-
-impl ManualClock {
-    pub const fn at(micros: u64) -> Self {
-        Self(AtomicU64::new(micros))
-    }
-
-    pub fn set(&self, micros: u64) {
-        self.0.store(micros, Ordering::SeqCst);
-    }
+/// A manual clock reading `micros` since the Unix epoch.
+pub fn manual_clock(micros: u64) -> ManualClock {
+    ManualClock::new(at_micros(micros))
 }
 
-impl GcraClock for ManualClock {
-    fn now(&self) -> SystemTime {
-        UNIX_EPOCH + Duration::from_micros(self.0.load(Ordering::SeqCst))
-    }
-}
-
-/// The time a [`ManualClock`] read when the attempt was made.
-struct At(SystemTime);
-
-impl GcraClock for At {
-    fn now(&self) -> SystemTime {
-        self.0
-    }
+/// `micros` since the Unix epoch.
+pub fn at_micros(micros: u64) -> DateTime<Utc> {
+    DateTime::from_timestamp_micros(i64::try_from(micros).unwrap()).unwrap()
 }
 
 /// A limiter on `cache` reading `clock` as it is now.
@@ -48,7 +32,7 @@ async fn limiter(cache: &Arc<dyn CacheBackend>, clock: &ManualClock) -> GcraLimi
     GcraLimiter::new(Arc::clone(cache), RedisEvictionPolicy::RequireNoEviction)
         .await
         .expect("the backend passes the GCRA startup checks")
-        .with_clock(Arc::new(At(clock.now())))
+        .with_clock(Arc::new(ManualClock::new(clock.now())))
 }
 
 const T0: u64 = 1_800_000_000_000_000;
@@ -97,7 +81,7 @@ pub async fn burst_then_one_per_period(cache: Arc<dyn CacheBackend>, prefix: &st
     let key = format!("{prefix}:bucket");
     let period = Duration::from_secs(10);
     let limit = limit(period, 3);
-    let clock = ManualClock::at(T0);
+    let clock = manual_clock(T0);
     for remaining in [2, 1, 0] {
         assert_eq!(
             acquire(&cache, &key, limit, &clock).await,
@@ -106,21 +90,21 @@ pub async fn burst_then_one_per_period(cache: Arc<dyn CacheBackend>, prefix: &st
     }
     assert_eq!(acquire(&cache, &key, limit, &clock).await, limited(period));
     // A nanosecond before the period reads as the microsecond before it.
-    clock.set(T0 + 10 * SECOND - 1);
+    clock.set(at_micros(T0 + 10 * SECOND - 1));
     assert_eq!(
         acquire(&cache, &key, limit, &clock).await,
         limited(Duration::from_micros(1))
     );
-    clock.set(T0 + 10 * SECOND);
+    clock.set(at_micros(T0 + 10 * SECOND));
     assert_eq!(acquire(&cache, &key, limit, &clock).await, allowed(0));
     assert_eq!(acquire(&cache, &key, limit, &clock).await, limited(period));
-    clock.set(T0 + 15 * SECOND);
+    clock.set(at_micros(T0 + 15 * SECOND));
     assert_eq!(
         acquire(&cache, &key, limit, &clock).await,
         limited(period / 2)
     );
     // Idle for longer than the span: full again.
-    clock.set(T0 + 100 * SECOND);
+    clock.set(at_micros(T0 + 100 * SECOND));
     assert_eq!(acquire(&cache, &key, limit, &clock).await, allowed(2));
     // Another key is independent.
     assert_eq!(
@@ -133,16 +117,16 @@ pub async fn burst_then_one_per_period(cache: Arc<dyn CacheBackend>, prefix: &st
 pub async fn burst_of_one(cache: Arc<dyn CacheBackend>, prefix: &str) {
     let key = format!("{prefix}:single");
     let limit = limit(Duration::from_millis(1_500), 1);
-    let clock = ManualClock::at(T0);
+    let clock = manual_clock(T0);
     assert_eq!(acquire(&cache, &key, limit, &clock).await, allowed(0));
     for offset in [0, 1, 750_000, 1_499_999] {
-        clock.set(T0 + offset);
+        clock.set(at_micros(T0 + offset));
         assert_eq!(
             acquire(&cache, &key, limit, &clock).await,
             limited(Duration::from_micros(1_500_000 - offset))
         );
     }
-    clock.set(T0 + 1_500_000);
+    clock.set(at_micros(T0 + 1_500_000));
     assert_eq!(acquire(&cache, &key, limit, &clock).await, allowed(0));
 }
 
@@ -151,7 +135,7 @@ pub async fn burst_of_one(cache: Arc<dyn CacheBackend>, prefix: &str) {
 pub async fn limited_attempts_cost_no_budget(cache: Arc<dyn CacheBackend>, prefix: &str) {
     let key = format!("{prefix}:spent");
     let limit = limit(Duration::from_secs(1), 2);
-    let clock = ManualClock::at(T0);
+    let clock = manual_clock(T0);
     for _ in 0..2 {
         assert!(matches!(
             acquire(&cache, &key, limit, &clock).await,
@@ -160,19 +144,20 @@ pub async fn limited_attempts_cost_no_budget(cache: Arc<dyn CacheBackend>, prefi
     }
     for step in 0..100_u64 {
         let offset = step * 9_999;
-        clock.set(T0 + offset);
+        clock.set(at_micros(T0 + offset));
         assert_eq!(
             acquire(&cache, &key, limit, &clock).await,
             limited(Duration::from_micros(SECOND - offset)),
             "{step}"
         );
     }
-    clock.set(T0 + SECOND);
+    clock.set(at_micros(T0 + SECOND));
     assert_eq!(acquire(&cache, &key, limit, &clock).await, allowed(0));
 }
 
 /// A clock that steps back is measured against the stored TAT: limited more, never admitted
-/// early.
+/// early, and the `retry_after` hint stays at most one period however far the clock stepped
+/// (#219).
 pub async fn a_clock_stepping_back_is_never_admitted_early(
     cache: Arc<dyn CacheBackend>,
     prefix: &str,
@@ -180,25 +165,29 @@ pub async fn a_clock_stepping_back_is_never_admitted_early(
     let key = format!("{prefix}:step-back");
     let period = Duration::from_secs(10);
     let limit = limit(period, 2);
-    let clock = ManualClock::at(T0 + 100 * SECOND);
+    let clock = manual_clock(T0 + 100 * SECOND);
     assert_eq!(acquire(&cache, &key, limit, &clock).await, allowed(1));
-    clock.set(T0);
+    clock.set(at_micros(T0));
+    for _ in 0..2 {
+        assert_eq!(acquire(&cache, &key, limit, &clock).await, limited(period));
+    }
+    clock.set(at_micros(T0 + 100 * SECOND - 1));
     assert_eq!(
         acquire(&cache, &key, limit, &clock).await,
-        limited(Duration::from_secs(100))
+        limited(Duration::from_micros(1))
     );
-    clock.set(T0 + 100 * SECOND);
+    clock.set(at_micros(T0 + 100 * SECOND));
     assert_eq!(acquire(&cache, &key, limit, &clock).await, allowed(0));
 }
 
 /// The largest span and burst decide exactly; keys and clocks out of range are structured
 /// errors that change nothing.
 pub async fn extremes_and_invalid_input(cache: Arc<dyn CacheBackend>, prefix: &str) {
-    let clock = ManualClock::at(T0);
+    let clock = manual_clock(T0);
     let widest = limit(MAX_GCRA_SPAN, 1);
     let key = format!("{prefix}:huge");
     assert_eq!(acquire(&cache, &key, widest, &clock).await, allowed(0));
-    clock.set(T0 + SECOND);
+    clock.set(at_micros(T0 + SECOND));
     assert_eq!(
         acquire(&cache, &key, widest, &clock).await,
         limited(MAX_GCRA_SPAN.saturating_sub(Duration::from_secs(1)))
@@ -229,7 +218,7 @@ pub async fn extremes_and_invalid_input(cache: Arc<dyn CacheBackend>, prefix: &s
     // 2^53 µs (about the year 2255) is twice the accepted range yet representable as a
     // `SystemTime` on every platform (Windows counts 100 ns units in an i64, about 29,000 years).
     for micros in [(1_u64 << 52) + 1, 1_u64 << 53] {
-        clock.set(micros);
+        clock.set(at_micros(micros));
         assert_eq!(
             acquire(&cache, &range, small, &clock).await,
             Err(GcraError::ClockOutOfRange)
@@ -237,7 +226,7 @@ pub async fn extremes_and_invalid_input(cache: Arc<dyn CacheBackend>, prefix: &s
     }
     // The epoch itself and the last representable microsecond decide.
     for micros in [0, 1_u64 << 52] {
-        clock.set(micros);
+        clock.set(at_micros(micros));
         assert_eq!(
             acquire(&cache, &format!("{prefix}:edge-{micros}"), small, &clock).await,
             allowed(0)
@@ -248,7 +237,7 @@ pub async fn extremes_and_invalid_input(cache: Arc<dyn CacheBackend>, prefix: &s
 /// The first acquisition on an empty bucket of one is admitted by the backend itself, and the
 /// outcome's accessors agree with its decision.
 pub async fn first_acquisition_and_accessors(cache: Arc<dyn CacheBackend>, prefix: &str) {
-    let clock = ManualClock::at(T0);
+    let clock = manual_clock(T0);
     let outcome = limiter(&cache, &clock)
         .await
         .acquire(
@@ -270,7 +259,7 @@ pub async fn a_concurrent_burst_admits_exactly_the_burst(
     prefix: &str,
 ) {
     const ATTEMPTS: usize = 48;
-    let clock = Arc::new(ManualClock::at(T0));
+    let clock = Arc::new(manual_clock(T0));
     for burst in [1_u32, 5, 47] {
         let key = format!("{prefix}:burst-{burst}");
         let limit = limit(Duration::from_mins(1), burst);
@@ -308,7 +297,7 @@ pub async fn a_concurrent_burst_admits_exactly_the_burst(
 pub async fn the_byte_api_cannot_reach_buckets(cache: Arc<dyn CacheBackend>, prefix: &str) {
     let key = format!("{prefix}:isolated");
     let limit = limit(Duration::from_mins(1), 1);
-    let clock = ManualClock::at(T0);
+    let clock = manual_clock(T0);
     assert_eq!(acquire(&cache, &key, limit, &clock).await, allowed(0));
     assert_eq!(cache.get_bytes(&key).await, None);
     cache.set_bytes(&key, b"0".to_vec(), Some(60)).await;

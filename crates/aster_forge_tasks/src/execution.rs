@@ -390,8 +390,7 @@ where
                 retry_class.should_auto_retry() && attempt_count < task.max_attempts();
 
             if should_auto_retry {
-                let retry_at =
-                    Utc::now() + chrono::Duration::seconds(retry_delay_secs(attempt_count));
+                let retry_at = retry_at(Utc::now(), retry_delay_secs(attempt_count));
                 let retried = store
                     .mark_task_retry(
                         task,
@@ -496,6 +495,16 @@ where
     })
 }
 
+/// `now + delay_secs`, the time an automatic retry is due. The delay comes from the product's
+/// function, so it is not trusted: a negative delay retries at once (never before `now`), and a
+/// delay past chrono's range saturates to [`DateTime::<Utc>::MAX_UTC`] like a lease expiry,
+/// instead of panicking inside chrono's `+`.
+fn retry_at(now: DateTime<Utc>, delay_secs: i64) -> DateTime<Utc> {
+    chrono::TimeDelta::try_seconds(delay_secs.max(0))
+        .and_then(|delay| now.checked_add_signed(delay))
+        .unwrap_or(DateTime::<Utc>::MAX_UTC)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -507,13 +516,29 @@ mod tests {
 
     use super::{
         ClaimedTaskExecutionConfig, ClaimedTaskExecutionStore, ExecutableTaskRecord,
-        TaskPermanentFailure, TaskRetryUpdate, process_claimed_task,
+        TaskPermanentFailure, TaskRetryUpdate, process_claimed_task, retry_at,
         run_claimed_task_batch_with_store,
     };
     use crate::{
         DispatchStats, TaskCoreError, TaskExecutionContext, TaskHeartbeatStore, TaskLease,
         TaskRecord, TaskRetryClass, default_task_retry_delay_secs, task_lease_expires_at,
     };
+
+    /// A product's retry delay is not trusted: negative retries now, out of range saturates,
+    /// and nothing panics inside chrono's operators (#219).
+    #[test]
+    fn retry_at_never_panics_and_never_schedules_before_now() {
+        let now = DateTime::<Utc>::from_timestamp(1_800_000_000, 0).unwrap();
+        assert_eq!(retry_at(now, 5), now + chrono::TimeDelta::seconds(5));
+        assert_eq!(retry_at(now, 0), now);
+        assert_eq!(retry_at(now, -30), now);
+        assert_eq!(retry_at(now, i64::MIN), now);
+        assert_eq!(retry_at(now, i64::MAX), DateTime::<Utc>::MAX_UTC);
+        assert_eq!(
+            retry_at(DateTime::<Utc>::MAX_UTC, 1),
+            DateTime::<Utc>::MAX_UTC
+        );
+    }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum TestKind {

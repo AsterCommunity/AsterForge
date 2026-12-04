@@ -1,9 +1,10 @@
 //! Refresh state-machine decisions and a transaction-aware persistence port.
 
 use crate::{
-    AccountPublicId, AuthError, AuthTokenPair, AuthTokenType, Clock, JwtSigner, JwtVerifier,
+    AccountPublicId, AuthError, AuthTokenPair, AuthTokenType, JwtSigner, JwtVerifier,
     RefreshCoordinator, RefreshJti, Restriction, SessionId, SessionVersion,
 };
+use aster_forge_utils::time::Clock;
 use async_trait::async_trait;
 use std::{fmt, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -317,7 +318,7 @@ impl<S: RefreshSessionStore + ?Sized> RefreshTokenService<S> {
         let _guard = self.coordinator.acquire(current.clone(), cancel).await?;
         // Queued credentials may expire while awaiting the previous request's transaction.
         self.verifier.verify(token, AuthTokenType::Refresh)?;
-        let now = self.clock.now_unix_seconds()?;
+        let now = crate::time::unix_seconds(&*self.clock)?;
         let candidate = self.signer.issue(
             claims.sub,
             claims.sid.clone(),

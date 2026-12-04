@@ -93,7 +93,7 @@ fn example(signing_key_bytes: &[u8]) -> aster_forge_auth::Result<()> {
 cargo run -p aster_forge_auth --example session_flow
 ```
 
-JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；refresh 还必需非空 JTI，access 不允许携带 JTI。`nbf` 可选。验证要求明确的预期 token 用途，算法、issuer 和 audience 不可由客户端 header 选择；不提供禁用 namespace/session 校验的兼容开关。默认最大 token 16 KiB，在解析 header 前检查。时间和 ID 来源可注入，时间转换/溢出和标识符约束均显式检查。
+JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；refresh 还必需非空 JTI，access 不允许携带 JTI。`nbf` 可选。验证要求明确的预期 token 用途，算法、issuer 和 audience 不可由客户端 header 选择；不提供禁用 namespace/session 校验的兼容开关。默认最大 token 16 KiB，在解析 header 前检查。时间和 ID 来源可注入，时间转换/溢出和标识符约束均显式检查。时间来源是 Forge 唯一的墙钟 `Arc<dyn aster_forge_utils::time::Clock>`（`with_system_clock` 传 `SystemClock`，测试传 utils `test-support` 的 `ManualClock`），在 auth 边界向下取整为整秒；时钟早于 Unix epoch 时签发和验证返回 `InvalidPolicy`。
 
 `sub` 只能是 `AccountPublicId`（#227）：签发只接受它，验证后的 `TokenClaims::sub` 也是它。它的文本形式只有一种，即小写、带连字符的规范 UUID v4（RFC 9562 变体）；`sub` 是整数 id、大写/无连字符/带花括号/URN 形式的 UUID、或别的版本的 UUID 时，token 一律返回 `InvalidToken`。升级前签发的 token（`sub` 是整数 id）因此全部失效，用户重新登录，没有兼容路径。
 
@@ -153,7 +153,7 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 
 - 桶 = 产品解析出的 `LoginIdentifier` 的规范形式（`Username` 或 `NormalizedEmail`，见 `aster_forge_validation`）+ 来源。key 只对规范形式做哈希，自己不去空白、不转小写（#157）；能解析成同一个标识符的拼写共用一个桶，解析失败的输入拿不到 key。IPv4 用完整地址；IPv4-mapped IPv6（`::ffff:a.b.c.d`）按 IPv4 处理；其他 IPv6 按 /64 归组（`login_backoff_source`）。缓存键是二者的 SHA-256，明文标识符和地址不进入缓存。
 - 默认策略：15 分钟窗口内第 3 次失败起退避 2s，之后每次失败翻倍（4/8/16/32），上限 60s。`LoginBackoffPolicy::new(threshold, window, initial, max)` 可调，非法组合返回 `AuthError::InvalidPolicy`；窗口和最大延迟不超过 `MAX_LOGIN_BACKOFF_SECONDS`（30 天），保证作为缓存 TTL 时任何后端都能表示，不会因溢出立即过期而让退避静默失效。
-- **计数窗口**：失败按注入 `Clock` 的窗口长度 epoch（`now / window`）计数，在自己所在的 epoch 和下一个 epoch 内有效，即 1 到 2 个窗口：持续失败的来源跨窗口保持上限，两个窗口内不再失败的来源从零开始。
+- **计数窗口**：失败按注入的 `Arc<dyn aster_forge_utils::time::Clock>`（`LoginBackoff::with_clock`，整秒）的窗口长度 epoch（`now / window`）计数，在自己所在的 epoch 和下一个 epoch 内有效，即 1 到 2 个窗口：持续失败的来源跨窗口保持上限，两个窗口内不再失败的来源从零开始。
 - `check` 报告退避时产品不得再记录这次尝试：被拦截的尝试不计数，也不延长退避。恰好到截止时间的尝试放行；`retry_after_seconds` 至少为 1，且不超过策略最大延迟（即使截止时间由时钟偏快的实例写入）。
 - 什么算失败由产品决定：未知标识符必须与密码错误同样记录，否则退避会暴露账号是否存在；密码正确就 `record_success`，即使随后账号策略拒绝登录，账号主人也不会被推入退避。用户名与邮箱是不同的桶，原语不合并标识符（合并会泄露邮箱与用户名的对应关系）。
 - `record_success` 只清除这个标识符 + 来源的桶，同一标识符的其他来源保持不变：它们不会延迟账号主人所在的来源，而清除它们等于在主人每次登录时给攻击者重置预算。

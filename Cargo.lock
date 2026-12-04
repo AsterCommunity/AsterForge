@@ -613,8 +613,10 @@ dependencies = [
  "aster_forge_crypto",
  "aster_forge_db",
  "aster_forge_test",
+ "aster_forge_utils",
  "aster_forge_validation",
  "async-trait",
+ "chrono",
  "jsonwebtoken",
  "sea-orm",
  "serde",
@@ -634,8 +636,10 @@ dependencies = [
  "aster_forge_redis",
  "aster_forge_runtime",
  "aster_forge_test",
+ "aster_forge_utils",
  "async-trait",
  "bloomfilter",
+ "chrono",
  "criterion",
  "futures",
  "moka",
@@ -958,6 +962,7 @@ dependencies = [
  "aster_forge_utils",
  "axum",
  "base64 0.23.1",
+ "chrono",
  "cookie 0.18.3",
  "futures",
  "governor",
@@ -1113,6 +1118,7 @@ dependencies = [
 name = "aster_forge_utils"
 version = "0.1.0-alpha.4"
 dependencies = [
+ "chrono",
  "headers",
  "http 1.5.0",
  "httpdate",

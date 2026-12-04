@@ -1,10 +1,11 @@
 //! Deterministic refresh concurrency, transaction, rejection and cancellation contracts.
 use aster_forge_auth::*;
+use aster_forge_utils::time::ManualClock;
 use async_trait::async_trait;
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -13,11 +14,9 @@ use tokio_util::sync::CancellationToken;
 
 const NOW: i64 = 1_700_000_000;
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef";
-struct TestClock(AtomicI64);
-impl Clock for TestClock {
-    fn now_unix_seconds(&self) -> Result<i64> {
-        Ok(self.0.load(Ordering::SeqCst))
-    }
+/// `seconds` since the Unix epoch.
+fn at(seconds: i64) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp(seconds, 0).expect("in range")
 }
 struct Sequence(AtomicU64);
 impl IdSource for Sequence {
@@ -152,7 +151,7 @@ struct Fixture {
     store: Arc<Store>,
     signer: JwtSigner,
     verifier: JwtVerifier,
-    clock: Arc<TestClock>,
+    clock: Arc<ManualClock>,
     pair: AuthTokenPair,
 }
 impl Fixture {
@@ -161,7 +160,7 @@ impl Fixture {
         gate: Option<Arc<Gate>>,
         barrier: Option<Arc<Barrier>>,
     ) -> Self {
-        let clock = Arc::new(TestClock(AtomicI64::new(NOW)));
+        let clock = Arc::new(ManualClock::new(at(NOW)));
         let policy = JwtPolicy::new("issuer", "web", 60, 600).unwrap();
         let signer = JwtSigner::new(
             JwtKey::hmac(KEY).unwrap(),
@@ -717,7 +716,7 @@ async fn queued_token_is_revalidated_when_expired_during_the_first_transaction()
     gate.entered.notified().await;
     let second = spawn(service, f.pair.refresh_token.clone());
     wait_requests(&coordinator, 2).await;
-    f.clock.0.store(NOW + 600, Ordering::SeqCst);
+    f.clock.set(at(NOW + 600));
     gate.release.notify_one();
     first.await.unwrap().unwrap();
     assert!(matches!(

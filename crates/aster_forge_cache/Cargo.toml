@@ -40,10 +40,12 @@ runtime-component = ["dep:aster_forge_runtime"]
 
 [dependencies]
 aster_forge_config.workspace = true
+aster_forge_utils.workspace = true
 aster_forge_runtime = { workspace = true, optional = true }
 aster_forge_redis = { workspace = true, optional = true }
 async-trait.workspace = true
 bloomfilter = { workspace = true, optional = true }
+chrono.workspace = true
 moka.workspace = true
 parking_lot = { workspace = true, optional = true }
 redis = { workspace = true, optional = true }
@@ -54,6 +56,7 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+aster_forge_utils = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["logs", "redis"] }
 criterion.workspace = true
 futures.workspace = true

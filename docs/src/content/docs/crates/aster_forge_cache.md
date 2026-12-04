@@ -197,7 +197,7 @@ second_factor = { seconds_per_request = 60, burst_size = 5 }
   - `accept_eviction_risk`：用于同时充当通用缓存、需要淘汰的 Redis。总是启动；读到的设置会淘汰（或读不出，包括 `INFO memory` 被拒绝）时，启动时记一次 warn，带上读到的 `maxmemory` 和 `maxmemory_policy`，并接受上面的最坏情况。设置不淘汰时不记日志。
   - 保护凭据的限流应保持默认，必要时给它一个独立的、不淘汰的 Redis。缓存本身不受这个设置影响：会淘汰的 Redis 照样可以做通用缓存。
 - **构造即保证**：`CacheBackend::gcra_acquire` 要一个 `&GcraReady` 证明，它只能由 `GcraLimiter::new` 在检查通过后构造，且不是 `Clone`/`Copy`，包装器只能转发、不能留存。所以产品没法绕过启动检查直接调 backend。`check_gcra_support` 和 `gcra_acquire` 都没有默认实现，包装器必须转发两者，否则装饰器会悄悄跳过内层 backend 的检查。
-- **时钟**：`GcraLimiter` 默认读系统时钟，`with_clock(Arc<dyn GcraClock>)` 注入测试时钟；它只用于 memory backend 和 Redis 的本地 fallback，Redis 本身总用服务端 `TIME`。
+- **时钟**：`GcraLimiter` 默认读系统时钟（`aster_forge_utils::time::SystemClock`），`with_clock(Arc<dyn aster_forge_utils::time::Clock>)` 注入测试时钟（如 utils `test-support` 的 `ManualClock`）；它只用于 memory backend 和 Redis 的本地 fallback，Redis 本身总用服务端 `TIME`。
 
 - **保证**：桶允许一次突发 `B`（`limit.burst()`），之后每个周期 `T`（`limit.period()`）再放行一次。**任意**长度为 `t` 的区间内至多放行 `B + t/T` 次，不存在窗口边界上的例外（固定窗口计数器在边界附近会放行两倍）。
 - **独立的命名空间（结构保证）**：GCRA 桶不是字节 API 的 key。任何 `get_bytes`、`set_bytes`、`delete`、`take_bytes`、`invalidate_prefix` 调用都读不到、写不了、也重置不了桶，两种 backend 都一样。
@@ -207,7 +207,8 @@ second_factor = { seconds_per_request = 60, burst_size = 5 }
 - **原子**：读取、判定、写回对单个桶原子，`M` 个并发尝试打在满桶 `B` 上恰好放行 `min(M, B)`。被限流（`Limited`）或被拒绝（`Refused`）的尝试不写任何东西，不消耗配额；`retry_after` 不为零，向上取整到整微秒。
 - **时间**：
   - Redis 在脚本里用服务端 `TIME` 判定，所有实例共用一个时钟，实例间的时钟偏差因此不存在。服务端时钟向前跳会让桶提前回填，最多提前跳变的量；向后跳只会限得更严。因此要求 Redis ≥ 5.0（脚本先读 `TIME` 再写入需要 effects replication），`GcraLimiter::new` 已校验。
-  - memory backend 和 Redis 的本地 fallback 拿到锁之后才读注入的 `GcraClock`，读到的时间不会过期。
+  - memory backend 和 Redis 的本地 fallback 拿到锁之后才读注入的 `Clock`，读到的时间不会过期；读时钟发生在锁内，时钟实现不能回调同一个 cache 的 GCRA。
+  - 时钟回拨（任一时间源）只会限得更严，`GcraDecision::Limited` 的 `retry_after` 提示最多一个周期（memory 与 Lua 同样钳制）：桶照样拒绝，只是 Retry-After 不会随回拨量放大。
   - 所有数值都保持在 2^53 以下，Redis Lua（double）与 Rust 的计算逐位一致：`GcraLimit::new` 要求周期至少 1 微秒且为整微秒、`burst × period` 不超过 `MAX_GCRA_SPAN`（100 年）；时钟早于 epoch 或晚于约 2112 年时返回 `GcraError::ClockOutOfRange`。
 - **有界的状态**：
   - 桶在重新装满时失效：Redis key 用绝对时间 `PEXPIREAT ceil(TAT / 1000) + 1` 毫秒过期，与写入的执行时刻无关，不会早于 TAT，最多晚 2 毫秒（`SET` 同时带一个相对 `PX`，即使 `PEXPIREAT` 被拒绝，已写入的桶也会过期）；memory 上 `TAT ≤ now` 即视为空桶。
@@ -328,7 +329,7 @@ registry.register_bundle(aster_forge_cache::cache_health_component(
 - Redis 错误分类：WRONGTYPE 等命令错误不触发 fallback circuit。
 - `increment` 契约（`tests/increment_contract`，memory 与真实 Redis 跑同一套）：创建与累加、零 delta、大值与 `i64::MAX` 溢出、非整数值、零 TTL、TTL 只在创建时设置且过期后重新计数、默认 TTL、8 任务 × 50 次并发无丢失且返回值唯一、与 delete/take/invalidate_prefix/delete_many 的交互、300 轮 set_if_absent 与 increment 竞争的线性一致性；Redis 专项：服务端 TTL 不被刷新、已存在无过期 key 保持无过期、WRONGTYPE 不降级；fake driver 单元测试覆盖 circuit 打开、IO 故障、命令错误回退、拒绝值不回退、超限 delta 不访问 Redis。
 - `gcra_acquire`：
-  - 契约（`tests/gcra_contract`，memory 与转发包装器，经 `GcraLimiter` 调用，注入的手动时钟）：恰好放行 `B`、第 `B+1` 次被限流且 `retry_after` 恰为一个周期、恰好在 `T` 时放行而 `T − 1ns` 时不放行、被限流的尝试不消耗配额、`burst = 1`、时钟回拨不提前放行、最大跨度与 `u32::MAX` 突发、key 512/513 字节、时钟超出范围、首次获取与访问器、48 个并发尝试对 `B = 1/5/47` 恰好放行 `B`、字节 API 碰不到桶。
+  - 契约（`tests/gcra_contract`，memory 与转发包装器，经 `GcraLimiter` 调用，注入的手动时钟）：恰好放行 `B`、第 `B+1` 次被限流且 `retry_after` 恰为一个周期、恰好在 `T` 时放行而 `T − 1ns` 时不放行、被限流的尝试不消耗配额、`burst = 1`、时钟回拨不提前放行且 `retry_after` 不超过一个周期、最大跨度与 `u32::MAX` 突发、key 512/513 字节、时钟超出范围、首次获取与访问器、48 个并发尝试对 `B = 1/5/47` 恰好放行 `B`、字节 API 碰不到桶。
   - 桶表单元测试：恰好在 TAT 过期（TAT−1 仍存活、TAT 已空出）、恰好在容量时放行、容量 + 1 时拒绝（warn 不含 key，并计数）、按过期顺序只清理已过期的桶、表与索引大小一致、时钟在拿到锁之后读取、48 个线程恰好放行 `B`。
   - Redis：
     - 差分测试：用同一段算术脚本（时间换成固定参数），在真实 Redis 上跑 1800 个边界组合，与 Rust 的 `gcra::step` 逐一对比返回值和存储值（存储值在同一次脚本执行里读出，短 TTL 不会让它消失）。

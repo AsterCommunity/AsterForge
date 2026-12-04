@@ -27,6 +27,35 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **One wall clock for Forge (breaking, #219)** — `aster_forge_utils::time` holds the one
+  `Clock` trait (`fn now(&self) -> chrono::DateTime<Utc>`), `SystemClock` and, behind the new
+  test-only feature `test-support`, `ManualClock` (`new`/`set`/`advance`; a negative `advance`
+  steps the clock back). Every reading is truncated to microseconds and never falls inside a leap
+  second (held at `23:59:59.999999`); `SystemClock` saturates instead of panicking on a system
+  time chrono cannot hold. `aster_forge_auth::Clock`, `SystemClock` and `FixedClock`,
+  `aster_forge_cache::GcraClock` and `SystemGcraClock`, and `aster_forge_mail::MailOutboxClock`
+  and `SystemMailOutboxClock` are deleted, with no aliases. Migration:
+  - auth: `JwtSigner::new`, `JwtVerifier::new`, `RefreshTokenService::new` and
+    `LoginBackoff::with_clock` take `Arc<dyn aster_forge_utils::time::Clock>`; `LoginBackoff` and
+    `CredentialVerifier` lose their clock type parameter. Auth truncates readings to whole
+    seconds at its edge; a clock before the Unix epoch is still `AuthError::InvalidPolicy` for
+    JWTs and fails open for the login backoff. Tests replace `FixedClock::new(s)` with
+    `ManualClock::new(DateTime::from_timestamp(s, 0)?)`.
+  - cache: `GcraLimiter::with_clock` and `CacheBackend::gcra_acquire` take the utils `Clock`
+    (`Arc<dyn Clock>` and `&dyn Clock`); forwarding wrappers change the parameter type.
+  - mail: `MailOutboxStore::dispatch_due` takes `&dyn Clock`; pass
+    `&aster_forge_utils::time::SystemClock`.
+- **One check for stored timestamps (breaking, #219)** — `aster_forge_utils::time::storable`
+  truncates a timestamp to microseconds and refuses one inside a leap second or outside
+  `1000-01-01` to `9999-12-31T23:59:59.999999Z` (`TimestampProblem`). Mail's request check uses
+  it: `MailOutboxFieldProblem::LeapSecond` becomes `MailOutboxFieldProblem::Timestamp(TimestampProblem)`,
+  and a request time outside the years 1000 to 9999 is now refused before the write instead of
+  failing in the database. `dispatch_due` no longer clamps leap-second readings itself (the
+  `Clock` guarantees it); a reading no backend stores fails the step with the new
+  `MailOutboxStoreError::Clock` and writes nothing.
+- **Deployment clock guide (#219)** — `guide/deployment-clock` (Chinese and English): NTP with
+  leap smearing, instance skew far below the shortest TTL, and how Forge treats a clock stepping
+  backwards.
 - **Products embed Forge's database section (breaking defaults, #197, RFC 0001 OQ4)** —
   `aster_forge_db::DatabaseConfigInput` is the `[database]` section a product's static config
   deserializes (`serde`, every field optional): `url: Option<DatabaseUrl>`, `pool_size`,
@@ -793,6 +822,13 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **GCRA `retry_after` is at most one period (#219)** — a wall clock that stepped back (or a
+  stored TAT from a clock that ran ahead) still limits the bucket, but
+  `GcraDecision::Limited::retry_after` is clamped to the period, in the memory backend and the
+  Redis script alike, instead of growing by the step.
+- **Task retries never panic on the product's delay (#219)** — the automatic retry time is
+  `now + retry_delay_secs` computed with checked arithmetic: a negative delay retries at once and
+  a delay past chrono's range saturates, instead of panicking inside chrono's `+`.
 - **`SQLite` write transactions begin `IMMEDIATE` (behaviour change)** —
   `aster_forge_db::transaction::begin`, and so `with_transaction`, `with_transaction_retry`,
   `with_effects` and `with_effects_retry`, start every top-level `SQLite` transaction with

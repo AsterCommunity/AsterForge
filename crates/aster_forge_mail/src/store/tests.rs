@@ -547,7 +547,7 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
 
     let stats = store
         .dispatch_due(
-            &crate::SystemMailOutboxClock,
+            &aster_forge_utils::time::SystemClock,
             &config,
             move |row| {
                 let delivered_payload_len = delivered_payload_len_for_deliver.clone();
@@ -612,7 +612,7 @@ async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
 
     let stats = store
         .dispatch_due(
-            &crate::SystemMailOutboxClock,
+            &aster_forge_utils::time::SystemClock,
             &config,
             |_row| async {
                 Err::<String, DispatchError>(DbError::non_retryable("smtp down").into())

@@ -10,10 +10,22 @@ use aster_forge_crypto::{
 };
 
 use super::*;
-use crate::{FixedClock, LoginBackoffPolicy};
+use aster_forge_utils::time::ManualClock;
+
+use crate::LoginBackoffPolicy;
 
 const NOW: i64 = 1_800_000_000;
 const SOURCE: &str = "198.51.100.7";
+
+/// `seconds` since the Unix epoch.
+fn at(seconds: i64) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp(seconds, 0).expect("in range")
+}
+
+/// A manual clock at `seconds` since the Unix epoch.
+fn fixed(seconds: i64) -> ManualClock {
+    ManualClock::new(at(seconds))
+}
 
 fn policy(memory_kib: u32) -> PasswordHashPolicy {
     PasswordHashPolicy::new(
@@ -42,7 +54,7 @@ impl CredentialAccount for Account {
 }
 
 struct Fixture {
-    verifier: CredentialVerifier<FixedClock>,
+    verifier: CredentialVerifier,
     accounts: Vec<(&'static str, Account)>,
     lookups: Arc<AtomicUsize>,
 }
@@ -56,7 +68,7 @@ async fn fixture(threshold: u32, concurrency: usize) -> Fixture {
         cache,
         "test:login",
         LoginBackoffPolicy::new(threshold, 900, 2, 60).unwrap(),
-        FixedClock::new(NOW),
+        Arc::new(fixed(NOW)),
     );
     let hasher = PasswordHashRuntime::with_policy(concurrency, policy(8)).unwrap();
     let hash = hash_password_with_policy("right horse", &policy(8)).unwrap();
@@ -468,7 +480,7 @@ async fn outdated_hashes_ask_for_a_rehash_after_acceptance() {
             cache,
             "ns",
             LoginBackoffPolicy::default(),
-            FixedClock::new(NOW),
+            Arc::new(fixed(NOW)),
         ),
         UsernamePolicy::ASCII_4_TO_16,
     )
@@ -576,7 +588,7 @@ impl CacheBackend for SignallingCache {
         ready: &aster_forge_cache::GcraReady,
         key: &str,
         limit: aster_forge_cache::GcraLimit,
-        clock: &dyn aster_forge_cache::GcraClock,
+        clock: &dyn aster_forge_utils::time::Clock,
         fallback: aster_forge_cache::GcraFallback,
     ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
         self.inner
@@ -608,7 +620,7 @@ async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_ba
             cache,
             "test:login",
             LoginBackoffPolicy::new(3, 900, 2, 60).unwrap(),
-            FixedClock::new(NOW),
+            Arc::new(fixed(NOW)),
         );
         let hasher = PasswordHashRuntime::with_policy(1, policy(8)).unwrap();
         let mut fixture = fixture(3, 1).await;
@@ -755,8 +767,8 @@ async fn an_account_stored_under_another_spelling_is_unknown() {
 
 /// Verifies `password` for `alice` stored with `hash` and returns the outcome
 /// and how many hash permits it took.
-async fn verify_stored<C: Clock>(
-    verifier: &CredentialVerifier<C>,
+async fn verify_stored(
+    verifier: &CredentialVerifier,
     hash: &str,
     password: &str,
 ) -> (CredentialOutcome<Account>, usize) {
@@ -868,28 +880,12 @@ async fn legacy_parameter_hashes_cost_their_own_parameters_an_accepted_residual_
     assert_eq!(permits, 1);
 }
 
-/// A clock tests move by hand.
-#[derive(Clone)]
-struct SteppingClock(Arc<std::sync::atomic::AtomicI64>);
-
-impl SteppingClock {
-    fn set(&self, seconds: i64) {
-        self.0.store(seconds, Ordering::SeqCst);
-    }
-}
-
-impl Clock for SteppingClock {
-    fn now_unix_seconds(&self) -> crate::Result<i64> {
-        Ok(self.0.load(Ordering::SeqCst))
-    }
-}
-
 /// At the threshold the bucket backs off; an attempt exactly at the deadline
 /// is admitted, and its success clears the bucket completely: the count starts
 /// over, so the next run of failures backs off at the initial delay again.
 #[tokio::test]
 async fn a_success_exactly_at_the_backoff_deadline_clears_the_bucket() {
-    let clock = SteppingClock(Arc::new(std::sync::atomic::AtomicI64::new(NOW)));
+    let clock = fixed(NOW);
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(
         3_600,
         aster_forge_cache::CacheMetrics::disabled(),
@@ -900,7 +896,7 @@ async fn a_success_exactly_at_the_backoff_deadline_clears_the_bucket() {
             cache,
             "test:login",
             LoginBackoffPolicy::new(3, 900, 2, 60).unwrap(),
-            clock.clone(),
+            Arc::new(clock.clone()),
         ),
         UsernamePolicy::ASCII_4_TO_16,
     )
@@ -948,14 +944,14 @@ async fn a_success_exactly_at_the_backoff_deadline_clears_the_bucket() {
     };
 
     failures_until_backoff().await;
-    clock.set(NOW + 1);
+    clock.set(at(NOW + 1));
     assert!(matches!(
         verify("right horse").await,
         CredentialOutcome::Backoff {
             retry_after_seconds: 1
         }
     ));
-    clock.set(NOW + 2);
+    clock.set(at(NOW + 2));
     assert!(matches!(
         verify("right horse").await,
         CredentialOutcome::Accepted(_)
@@ -985,7 +981,7 @@ async fn an_unparsable_identifier_touches_no_bucket() {
             cache,
             "test:login",
             LoginBackoffPolicy::new(1, 900, 2, 60).unwrap(),
-            FixedClock::new(NOW),
+            Arc::new(fixed(NOW)),
         ),
         UsernamePolicy::ASCII_4_TO_16,
     )

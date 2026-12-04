@@ -106,11 +106,13 @@ metrics-auth = ["actix", "dep:aster_forge_metrics", "dep:aster_forge_auth"]
 [dev-dependencies]
 # The parity test runs the same limit on the cache's memory GCRA.
 aster_forge_cache = { workspace = true, features = ["memory"] }
+aster_forge_utils = { workspace = true, features = ["test-support"] }
 aster_forge_auth = { workspace = true, features = ["password"] }
 aster_forge_crypto = { workspace = true, features = ["password"] }
 aster_forge_http.workspace = true
 aster_forge_config.workspace = true
 aster_forge_metrics = { workspace = true, features = ["backend-prometheus", "basic-auth"] }
+chrono.workspace = true
 aster_forge_observability = { workspace = true, features = ["actix", "prometheus"] }
 sea-orm.workspace = true
 serde_json.workspace = true

@@ -29,6 +29,7 @@ credentials = ["aster_forge_auth/credentials"]
 merge = ["dep:jsonwebtoken", "jsonwebtoken/aws_lc_rs", "jsonwebtoken/rust_crypto"]
 [dependencies]
 aster_forge_auth = { path = "$repo_root/crates/aster_forge_auth", default-features = false }
+aster_forge_utils = { path = "$repo_root/crates/aster_forge_utils" }
 jsonwebtoken = { version = "$jwt_requirement", default-features = false, optional = true }
 EOF
 

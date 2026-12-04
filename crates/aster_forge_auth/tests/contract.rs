@@ -1,10 +1,16 @@
 //! Signed-wire, resource, namespace, time and redaction contracts; no wall-clock sleeps.
 use aster_forge_auth::*;
+use aster_forge_utils::time::ManualClock;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 const NOW: i64 = 1_700_000_000;
+
+/// A clock fixed at `seconds` since the Unix epoch.
+fn fixed(seconds: i64) -> ManualClock {
+    ManualClock::new(chrono::DateTime::from_timestamp(seconds, 0).expect("in range"))
+}
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 struct TestIds;
 impl IdSource for TestIds {
@@ -19,16 +25,12 @@ fn signer(at: i64) -> JwtSigner {
     JwtSigner::new(
         JwtKey::hmac(KEY).unwrap(),
         policy(),
-        Arc::new(FixedClock::new(at)),
+        Arc::new(fixed(at)),
         Arc::new(TestIds),
     )
 }
 fn verifier(at: i64) -> JwtVerifier {
-    JwtVerifier::new(
-        JwtKey::hmac(KEY).unwrap(),
-        policy(),
-        Arc::new(FixedClock::new(at)),
-    )
+    JwtVerifier::new(JwtKey::hmac(KEY).unwrap(), policy(), Arc::new(fixed(at)))
 }
 fn pair() -> AuthTokenPair {
     signer(NOW)
@@ -236,7 +238,7 @@ fn key_and_algorithm_are_checked_even_for_validly_signed_tokens() {
     let wrong = JwtVerifier::new(
         JwtKey::hmac([b'z'; 64]).unwrap(),
         policy(),
-        Arc::new(FixedClock::new(NOW)),
+        Arc::new(fixed(NOW)),
     );
     assert_eq!(
         wrong.verify(&token, AuthTokenType::Refresh),
@@ -256,7 +258,7 @@ fn key_and_algorithm_are_checked_even_for_validly_signed_tokens() {
         let validator = JwtVerifier::new(
             JwtKey::hmac(KEY).unwrap(),
             policy().with_algorithm(algorithm),
-            Arc::new(FixedClock::new(NOW)),
+            Arc::new(fixed(NOW)),
         );
         assert!(validator.verify(&token, AuthTokenType::Refresh).is_ok());
         if upstream != Algorithm::HS256 {
@@ -294,7 +296,7 @@ fn exclusive_expiry_inclusive_not_before_and_future_issuance_boundaries() {
     let skew = JwtVerifier::new(
         JwtKey::hmac(KEY).unwrap(),
         policy().with_leeway(5).unwrap(),
-        Arc::new(FixedClock::new(NOW + 64)),
+        Arc::new(fixed(NOW + 64)),
     );
     assert!(
         skew.verify(&pair.access_token, AuthTokenType::Access)
@@ -303,7 +305,7 @@ fn exclusive_expiry_inclusive_not_before_and_future_issuance_boundaries() {
     let skew_end = JwtVerifier::new(
         JwtKey::hmac(KEY).unwrap(),
         policy().with_leeway(5).unwrap(),
-        Arc::new(FixedClock::new(NOW + 65)),
+        Arc::new(fixed(NOW + 65)),
     );
     assert_eq!(
         skew_end.verify(&pair.access_token, AuthTokenType::Access),
@@ -346,24 +348,34 @@ fn negative_inconsistent_and_overflowing_times_fail_without_panics() {
         ),
         Err(AuthError::InvalidPolicy)
     );
-    assert_eq!(
-        signer(i64::MAX - 10).issue(
-            "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
-                .parse::<AccountPublicId>()
-                .unwrap(),
-            SessionId::new("s").unwrap(),
-            SessionVersion::new(1),
-            Restriction::None
-        ),
-        Err(AuthError::InvalidPolicy)
-    );
+    // The latest reading a clock can return still issues: whole seconds of chrono's range are
+    // far inside `i64`, so `now + ttl` cannot overflow.
+    let latest = chrono::DateTime::<chrono::Utc>::MAX_UTC;
+    let issued = JwtSigner::new(
+        JwtKey::hmac(KEY).unwrap(),
+        policy(),
+        Arc::new(ManualClock::new(latest)),
+        Arc::new(TestIds),
+    )
+    .issue(
+        "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+            .parse::<AccountPublicId>()
+            .unwrap(),
+        SessionId::new("s").unwrap(),
+        SessionVersion::new(1),
+        Restriction::None,
+    )
+    .unwrap();
+    assert_eq!(issued.refresh_expires_at, latest.timestamp() + 600);
     let mut value = claims();
-    value["iat"] = json!(i64::MAX - 100);
+    // The latest clock reading there is, and an expiry at `i64::MAX`: `exp + leeway` must not wrap.
+    let latest = chrono::DateTime::<chrono::Utc>::MAX_UTC;
+    value["iat"] = json!(latest.timestamp() - 100);
     value["exp"] = json!(i64::MAX);
     let edge = JwtVerifier::new(
         JwtKey::hmac(KEY).unwrap(),
         policy().with_leeway(10).unwrap(),
-        Arc::new(FixedClock::new(i64::MAX)),
+        Arc::new(ManualClock::new(latest)),
     );
     assert!(edge.verify(&signed(&value), AuthTokenType::Refresh).is_ok());
 }
@@ -389,7 +401,7 @@ fn malformed_and_oversized_tokens_fail_before_unbounded_parsing() {
     let exact = JwtVerifier::new(
         JwtKey::hmac(KEY).unwrap(),
         policy().with_max_token_bytes(boundary).unwrap(),
-        Arc::new(FixedClock::new(NOW)),
+        Arc::new(fixed(NOW)),
     );
     assert!(
         exact
@@ -399,7 +411,7 @@ fn malformed_and_oversized_tokens_fail_before_unbounded_parsing() {
     let too_small = JwtVerifier::new(
         JwtKey::hmac(KEY).unwrap(),
         policy().with_max_token_bytes(boundary - 1).unwrap(),
-        Arc::new(FixedClock::new(NOW)),
+        Arc::new(fixed(NOW)),
     );
     assert_eq!(
         too_small.verify(&pair.refresh_token, AuthTokenType::Refresh),
@@ -420,7 +432,7 @@ fn policy_key_budget_and_version_limits_are_checked() {
     let short = JwtVerifier::new(
         JwtKey::hmac([0; 32]).unwrap(),
         policy().with_algorithm(JwtAlgorithm::Hs512),
-        Arc::new(FixedClock::new(NOW)),
+        Arc::new(fixed(NOW)),
     );
     assert_eq!(
         short.verify(&signed(&claims()), AuthTokenType::Refresh),
@@ -447,7 +459,7 @@ fn access_cannot_carry_a_refresh_identity_and_generation_failures_do_not_leak_pa
     let failed = JwtSigner::new(
         JwtKey::hmac(KEY).unwrap(),
         policy(),
-        Arc::new(FixedClock::new(NOW)),
+        Arc::new(fixed(NOW)),
         Arc::new(FailedIds),
     );
     assert_eq!(

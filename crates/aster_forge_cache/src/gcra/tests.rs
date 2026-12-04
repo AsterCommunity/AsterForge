@@ -1,7 +1,9 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use aster_forge_utils::time::ManualClock;
 
 use super::*;
 
@@ -55,23 +57,18 @@ fn limits_are_validated_at_both_sides_of_every_boundary() {
 
 #[test]
 fn now_is_whole_microseconds_within_range() {
-    assert_eq!(now_micros(UNIX_EPOCH), Some(0));
+    let epoch = DateTime::UNIX_EPOCH;
+    assert_eq!(now_micros(epoch), Some(0));
     assert_eq!(
-        now_micros(UNIX_EPOCH + Duration::from_nanos(1_999)),
+        now_micros(epoch + chrono::TimeDelta::nanoseconds(1_999)),
         Some(1)
     );
+    assert_eq!(now_micros(epoch - chrono::TimeDelta::microseconds(1)), None);
     assert_eq!(
-        now_micros(UNIX_EPOCH.checked_sub(Duration::from_micros(1)).unwrap()),
-        None
-    );
-    assert_eq!(
-        now_micros(UNIX_EPOCH + Duration::from_micros(MAX_GCRA_NOW_MICROS)),
+        now_micros(at_micros(MAX_GCRA_NOW_MICROS)),
         Some(MAX_GCRA_NOW_MICROS)
     );
-    assert_eq!(
-        now_micros(UNIX_EPOCH + Duration::from_micros(MAX_GCRA_NOW_MICROS + 1)),
-        None
-    );
+    assert_eq!(now_micros(at_micros(MAX_GCRA_NOW_MICROS + 1)), None);
 }
 
 #[test]
@@ -191,11 +188,12 @@ fn early_times_and_the_top_of_the_range_are_exact() {
     assert_eq!(first.decision, GcraDecision::Allowed { remaining: 4 });
     assert_eq!(first.new_tat, Some(1_000));
     // The largest stored TAT is limited, never refused: a limited attempt computes no new TAT.
+    // The hint is clamped to one period, however far ahead the stored TAT is.
     assert_eq!(
         step(Some(MAX_GCRA_TAT_MICROS), 0, limit),
         Some(GcraStep {
             decision: GcraDecision::Limited {
-                retry_after: Duration::from_micros(MAX_GCRA_TAT_MICROS - 4_000)
+                retry_after: Duration::from_millis(1)
             },
             new_tat: None
         })
@@ -223,24 +221,51 @@ fn a_limited_attempt_at_the_top_of_the_range_is_limited() {
     assert_eq!(second.new_tat, None);
 }
 
-/// A clock tests set by hand.
-#[derive(Default)]
-pub(crate) struct ManualClock(AtomicU64);
-
-impl ManualClock {
-    pub(crate) fn at(micros: u64) -> Self {
-        Self(AtomicU64::new(micros))
+/// The wall clock steps back an hour after a burst (#219): the bucket keeps refusing, nothing is
+/// recorded, the hint stays one period, and admission resumes once the clock is back past the TAT.
+#[test]
+fn a_clock_stepping_backwards_limits_with_a_hint_of_at_most_one_period() {
+    let (store, _) = store(4);
+    let limit = limit(1_000_000, 2);
+    let clock = manual_clock(T0);
+    for remaining in [1, 0] {
+        assert_eq!(
+            store.acquire("k", limit, &clock),
+            Ok(GcraDecision::Allowed { remaining })
+        );
     }
-
-    pub(crate) fn set(&self, micros: u64) {
-        self.0.store(micros, Ordering::SeqCst);
+    clock.advance(chrono::TimeDelta::hours(-1));
+    for _ in 0..3 {
+        assert_eq!(
+            store.acquire("k", limit, &clock),
+            Ok(GcraDecision::Limited {
+                retry_after: Duration::from_secs(1)
+            })
+        );
     }
+    // The TAT is T0 + 2 s and the tolerance one period, so the next attempt is due at T0 + 1 s.
+    clock.set(at_micros(T0 + 1_000_000 - 1));
+    assert_eq!(
+        store.acquire("k", limit, &clock),
+        Ok(GcraDecision::Limited {
+            retry_after: Duration::from_micros(1)
+        })
+    );
+    clock.set(at_micros(T0 + 1_000_000));
+    assert_eq!(
+        store.acquire("k", limit, &clock),
+        Ok(GcraDecision::Allowed { remaining: 0 })
+    );
 }
 
-impl GcraClock for ManualClock {
-    fn now(&self) -> SystemTime {
-        UNIX_EPOCH + Duration::from_micros(self.0.load(Ordering::SeqCst))
-    }
+/// A manual clock reading `micros` since the Unix epoch.
+pub(crate) fn manual_clock(micros: u64) -> ManualClock {
+    ManualClock::new(at_micros(micros))
+}
+
+/// `micros` since the Unix epoch.
+pub(crate) fn at_micros(micros: u64) -> DateTime<Utc> {
+    DateTime::from_timestamp_micros(i64::try_from(micros).unwrap()).unwrap()
 }
 
 /// Counts events per kind.
@@ -278,14 +303,14 @@ fn store(capacity: usize) -> (GcraStore, Arc<CountingRecorder>) {
 #[test]
 fn a_bucket_expires_exactly_at_its_tat() {
     let (store, _) = store(1);
-    let clock = ManualClock::at(T0);
+    let clock = manual_clock(T0);
     let limit = limit(1_000, 1);
     assert_eq!(
         store.acquire("a", limit, &clock),
         Ok(GcraDecision::Allowed { remaining: 0 })
     );
     // TAT = T0 + 1000. One before: still live, so the full map refuses a new key.
-    clock.set(T0 + 999);
+    clock.set(at_micros(T0 + 999));
     assert_eq!(
         store.acquire("b", limit, &clock),
         Ok(GcraDecision::Refused {
@@ -293,14 +318,14 @@ fn a_bucket_expires_exactly_at_its_tat() {
         })
     );
     // Exactly at the TAT: expired, its slot is free.
-    clock.set(T0 + 1_000);
+    clock.set(at_micros(T0 + 1_000));
     assert_eq!(
         store.acquire("b", limit, &clock),
         Ok(GcraDecision::Allowed { remaining: 0 })
     );
     assert_eq!(store.len_for_tests(), (1, 1));
     // And `a`, now gone, starts fresh only when there is room again.
-    clock.set(T0 + 2_001);
+    clock.set(at_micros(T0 + 2_001));
     assert_eq!(
         store.acquire("a", limit, &clock),
         Ok(GcraDecision::Allowed { remaining: 0 })
@@ -310,7 +335,7 @@ fn a_bucket_expires_exactly_at_its_tat() {
 #[test]
 fn the_map_holds_exactly_its_capacity() {
     let (store, recorder) = store(3);
-    let clock = ManualClock::at(T0);
+    let clock = manual_clock(T0);
     let limit = limit(60_000_000, 1);
     for key in ["a", "b", "c"] {
         assert!(matches!(
@@ -348,7 +373,7 @@ fn the_map_holds_exactly_its_capacity() {
 #[test]
 fn a_full_map_frees_exactly_the_expired_slots_in_expiry_order() {
     let (store, _) = store(3);
-    let clock = ManualClock::at(T0);
+    let clock = manual_clock(T0);
     // Expiries at T0+100, T0+200, T0+300.
     for (key, period) in [("a", 100), ("b", 200), ("c", 300)] {
         assert!(matches!(
@@ -357,7 +382,7 @@ fn a_full_map_frees_exactly_the_expired_slots_in_expiry_order() {
         ));
     }
     let long = limit(1_000_000, 1);
-    clock.set(T0 + 200);
+    clock.set(at_micros(T0 + 200));
     // `a` and `b` have expired; two new buckets fit, a third does not.
     assert!(matches!(
         store.acquire("d", long, &clock),
@@ -385,13 +410,13 @@ fn a_full_map_frees_exactly_the_expired_slots_in_expiry_order() {
 fn over_long_keys_and_out_of_range_clocks_change_nothing() {
     let (store, _) = store(4);
     let limit = limit(1_000, 1);
-    let clock = ManualClock::at(T0);
+    let clock = manual_clock(T0);
     assert!(store.acquire(&"k".repeat(512), limit, &clock).is_ok());
     assert_eq!(
         store.acquire(&"k".repeat(513), limit, &clock),
         Err(GcraError::InvalidKey { len: 513, max: 512 })
     );
-    let late = ManualClock::at(MAX_GCRA_NOW_MICROS + 1);
+    let late = manual_clock(MAX_GCRA_NOW_MICROS + 1);
     assert_eq!(
         store.acquire("x", limit, &late),
         Err(GcraError::ClockOutOfRange)
@@ -406,8 +431,8 @@ fn the_clock_is_read_after_the_lock_is_taken() {
         store: std::sync::OnceLock<Arc<GcraStore>>,
         read_under_lock: AtomicUsize,
     }
-    impl GcraClock for ProbingClock {
-        fn now(&self) -> SystemTime {
+    impl Clock for ProbingClock {
+        fn now(&self) -> DateTime<Utc> {
             if self
                 .store
                 .get()
@@ -415,7 +440,7 @@ fn the_clock_is_read_after_the_lock_is_taken() {
             {
                 self.read_under_lock.fetch_add(1, Ordering::SeqCst);
             }
-            UNIX_EPOCH + Duration::from_micros(T0)
+            at_micros(T0)
         }
     }
     let (store, _) = store(4);
@@ -436,7 +461,7 @@ fn concurrent_acquisitions_admit_exactly_the_burst() {
     for burst in [1_u32, 5, 47] {
         let (store, _) = store(8);
         let store = Arc::new(store);
-        let clock = Arc::new(ManualClock::at(T0));
+        let clock = Arc::new(manual_clock(T0));
         let barrier = Arc::new(std::sync::Barrier::new(48));
         let limit = limit(60_000_000, burst);
         let threads: Vec<_> = (0..48)

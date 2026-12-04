@@ -41,8 +41,7 @@ use aster_forge_validation::username::UsernamePolicy;
 
 use crate::password::StoredHashCheck;
 use crate::{
-    Clock, LoginBackoff, LoginBackoffDecision, LoginBackoffKey, PasswordHashRuntime,
-    PasswordWorkError, SystemClock,
+    LoginBackoff, LoginBackoffDecision, LoginBackoffKey, PasswordHashRuntime, PasswordWorkError,
 };
 
 /// Default longest identifier accepted, in bytes.
@@ -260,15 +259,15 @@ pub enum CredentialError<E> {
 /// Verifies local passwords in the one safe order. Construct one per process
 /// with [`new`](Self::new) and share clones.
 #[derive(Clone)]
-pub struct CredentialVerifier<C = SystemClock> {
+pub struct CredentialVerifier {
     hasher: PasswordHashRuntime,
-    backoff: LoginBackoff<C>,
+    backoff: LoginBackoff,
     dummy_hash: Arc<str>,
     limits: CredentialLimits,
     usernames: UsernamePolicy,
 }
 
-impl<C> std::fmt::Debug for CredentialVerifier<C> {
+impl std::fmt::Debug for CredentialVerifier {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("CredentialVerifier")
@@ -279,7 +278,7 @@ impl<C> std::fmt::Debug for CredentialVerifier<C> {
     }
 }
 
-impl<C: Clock> CredentialVerifier<C> {
+impl CredentialVerifier {
     /// A verifier over the product's password-hash runtime, login backoff
     /// (use [`LoginBackoff::disabled`] when rate limiting is off) and username
     /// policy: the product's one policy, the same it registers and derives
@@ -294,7 +293,7 @@ impl<C: Clock> CredentialVerifier<C> {
     /// Returns the [`PasswordWorkError`] when the dummy cannot be hashed.
     pub async fn new(
         hasher: PasswordHashRuntime,
-        backoff: LoginBackoff<C>,
+        backoff: LoginBackoff,
         usernames: UsernamePolicy,
     ) -> Result<Self, PasswordWorkError> {
         let dummy_hash = hasher
@@ -324,7 +323,7 @@ impl<C: Clock> CredentialVerifier<C> {
 
     /// The login backoff in use, for paths that share its buckets.
     #[must_use]
-    pub const fn backoff(&self) -> &LoginBackoff<C> {
+    pub const fn backoff(&self) -> &LoginBackoff {
         &self.backoff
     }
 
