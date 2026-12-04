@@ -471,6 +471,17 @@ fn a_claim_deadline_is_stored_precision_and_capped() {
         latest,
         "a deadline past year 9999"
     );
+    // A clock reading held at the end of a leap-second day: its deadline is stored like any
+    // reading, never inside the leap second.
+    let held = Utc.with_ymd_and_hms(2016, 12, 31, 23, 59, 59).unwrap()
+        + ChronoDuration::microseconds(999_999);
+    let deadline = super::claim_deadline(held, std::time::Duration::from_micros(1));
+    assert_eq!(
+        deadline,
+        Utc.with_ymd_and_hms(2017, 1, 1, 0, 0, 0).unwrap(),
+        "the next stored microsecond"
+    );
+    assert!(deadline.timestamp_subsec_nanos() < 1_000_000_000);
 }
 
 /// After a takeover, every mark of the first claim writes nothing and reports the lost claim;

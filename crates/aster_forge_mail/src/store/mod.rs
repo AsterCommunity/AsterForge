@@ -17,7 +17,7 @@ use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
-use chrono::{DateTime, Duration, SubsecRound, Utc};
+use chrono::{DateTime, Duration, SubsecRound, Timelike, Utc};
 use sea_orm::{
     ActiveEnum, ColumnTrait, Condition, DatabaseConnection, EntityTrait, PaginatorTrait,
     QueryFilter, QueryOrder, QuerySelect, Set, TryInsertResult, sea_query::Expr,
@@ -43,6 +43,11 @@ pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.mail");
 /// `PostgreSQL`'s `timestamptz`). `SQLite` would keep nanoseconds, so the store truncates every
 /// timestamp it writes to this, and all three backends hold, and return, the same value.
 const MAIL_OUTBOX_TIMESTAMP_SUBSEC_DIGITS: u16 = 6;
+/// chrono's sub-second nanoseconds start here inside a leap second (`23:59:60`).
+const LEAP_SECOND_NANOS: u32 = 1_000_000_000;
+/// The last microsecond of a second, in nanoseconds: where a clock reading inside a leap second
+/// is held.
+const LAST_MICROSECOND_NANOS: u32 = 999_999_000;
 const MAIL_OUTBOX_TO_ADDRESS_MAX_LEN: usize = 255;
 const MAIL_OUTBOX_TO_NAME_MAX_LEN: usize = 255;
 
@@ -54,6 +59,10 @@ pub enum MailOutboxField {
     RecipientAddress,
     /// The optional recipient display name.
     RecipientName,
+    /// The initial next attempt time.
+    NextAttemptAt,
+    /// The request's `now`: the row's creation and update time.
+    Now,
 }
 
 impl std::fmt::Display for MailOutboxField {
@@ -61,6 +70,8 @@ impl std::fmt::Display for MailOutboxField {
         formatter.write_str(match self {
             Self::RecipientAddress => "mail outbox recipient address",
             Self::RecipientName => "mail outbox recipient name",
+            Self::NextAttemptAt => "mail outbox next attempt time",
+            Self::Now => "mail outbox creation time",
         })
     }
 }
@@ -331,9 +342,11 @@ pub struct MailOutboxCreate {
     /// Stored template payload JSON.
     pub payload_json: StoredMailPayload,
     /// Initial next attempt timestamp. Stored at microsecond precision, the finest every backend
-    /// keeps; finer digits are truncated, the same way on every backend.
+    /// keeps; finer digits are truncated, the same way on every backend. A time inside a leap
+    /// second is refused ([`MailOutboxFieldProblem::LeapSecond`]).
     pub next_attempt_at: DateTime<Utc>,
-    /// Row creation/update timestamp, stored at microsecond precision like `next_attempt_at`.
+    /// Row creation/update timestamp, stored at microsecond precision and refused inside a leap
+    /// second like `next_attempt_at`.
     pub now: DateTime<Utc>,
 }
 
@@ -342,12 +355,43 @@ impl MailOutboxCreate {
     /// to microseconds.
     fn into_stored(mut self) -> Result<StoredMailOutbox> {
         validate_create(&self)?;
-        self.next_attempt_at = self
-            .next_attempt_at
-            .trunc_subsecs(MAIL_OUTBOX_TIMESTAMP_SUBSEC_DIGITS);
-        self.now = self.now.trunc_subsecs(MAIL_OUTBOX_TIMESTAMP_SUBSEC_DIGITS);
+        self.next_attempt_at =
+            stored_request_time(MailOutboxField::NextAttemptAt, self.next_attempt_at)?;
+        self.now = stored_request_time(MailOutboxField::Now, self.now)?;
         Ok(StoredMailOutbox::new(self))
     }
+}
+
+/// `instant` as every backend stores it, truncated to microseconds; `None` inside a leap second
+/// (chrono's `23:59:60`, sub-second nanoseconds of a billion or more), which the backends store
+/// differently: `SQLite` keeps `23:59:60`, `PostgreSQL` stores the next second and `MySQL`
+/// refuses the value. No backend-independent value equals all three, so the store never writes
+/// one.
+fn stored_instant(instant: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    (instant.nanosecond() < LEAP_SECOND_NANOS)
+        .then(|| instant.trunc_subsecs(MAIL_OUTBOX_TIMESTAMP_SUBSEC_DIGITS))
+}
+
+/// A request timestamp as stored, or [`MailOutboxFieldProblem::LeapSecond`] for `field`.
+fn stored_request_time(field: MailOutboxField, instant: DateTime<Utc>) -> Result<DateTime<Utc>> {
+    stored_instant(instant).ok_or(MailOutboxStoreError::InvalidEntry {
+        field,
+        problem: MailOutboxFieldProblem::LeapSecond,
+    })
+}
+
+/// A [`MailOutboxClock`] reading as `dispatch_due` uses and writes it: truncated to microseconds,
+/// and a reading inside a leap second held at the last microsecond before it (`23:59:59.999999`).
+/// Held, not refused: the clock is the store's own time source, and failing every pass for a
+/// second would stall delivery. Held back, not rolled forward, so the pass never runs ahead of
+/// the clock and claims a row before it is due.
+fn stored_clock_reading(reading: DateTime<Utc>) -> DateTime<Utc> {
+    stored_instant(reading).unwrap_or_else(|| {
+        // chrono subtracts from a leap second as if it were the only one: `23:59:60.3` minus
+        // 0.5 s is `23:59:59.8`. Taking off everything past `LAST_MICROSECOND_NANOS` therefore
+        // lands on `23:59:59.999999`, a time outside the leap second.
+        reading - Duration::nanoseconds(i64::from(reading.nanosecond() - LAST_MICROSECOND_NANOS))
+    })
 }
 
 /// A [`MailOutboxCreate`] that passed validation and holds the values the row will hold, so the
@@ -504,7 +548,8 @@ impl MailOutboxStore {
     /// the transaction.
     ///
     /// The returned entry equals what a later read returns, on every backend (timestamps at
-    /// microsecond precision).
+    /// microsecond precision; a timestamp inside a leap second is refused, since the backends
+    /// store it differently).
     ///
     /// # Errors
     ///
@@ -552,9 +597,10 @@ impl MailOutboxStore {
     /// the window of the claiming dispatcher's own sender (`sender.send_timeout()`), and a
     /// processing row can be taken over when `claim_stale_at <= now`: the claimant's window
     /// decides, so a dispatcher with a shorter send timeout never takes over a claim whose
-    /// longer-running delivery may still be sending. Production passes [`SystemMailOutboxClock`]. Each reading
-    /// is truncated to microseconds, the precision every backend stores, so the claimed row that
-    /// `deliver` receives equals a fresh read of it.
+    /// longer-running delivery may still be sending. Production passes [`SystemMailOutboxClock`].
+    /// Each reading is truncated to microseconds, the precision every backend stores, and a
+    /// reading inside a leap second (`23:59:60`, which the backends store differently) is held at
+    /// `23:59:59.999999`, so the claimed row that `deliver` receives equals a fresh read of it.
     ///
     /// Claims and marks are fenced on the row's state version, which every claim and mark moves
     /// on in the same conditional `UPDATE`:
@@ -589,13 +635,10 @@ impl MailOutboxStore {
         OnFailed: FnMut(MailOutboxDispatchContext, i32, String) -> OnFailedFut,
         OnFailedFut: Future<Output = ()>,
     {
-        // Every timestamp the store writes is at microsecond precision, so the claimed row that
-        // delivery receives equals the stored row on every backend.
-        let clock_now = || {
-            clock
-                .now()
-                .trunc_subsecs(MAIL_OUTBOX_TIMESTAMP_SUBSEC_DIGITS)
-        };
+        // Every timestamp the store writes is at microsecond precision and outside a leap
+        // second, so the claimed row that delivery receives equals the stored row on every
+        // backend.
+        let clock_now = || stored_clock_reading(clock.now());
         crate::dispatch_mail_outbox(
             config,
             sender,
@@ -875,17 +918,19 @@ async fn already_present(
 }
 
 /// The deadline of a claim made at `now` by a dispatcher whose takeover window is
-/// `processing_stale`, at microsecond precision like every stored time. A window reaching past
-/// the latest time every backend stores (`MySQL`'s `datetime` ends with year 9999) is capped
-/// there, which leaves the row claimed.
+/// `processing_stale`, stored like a clock reading ([`stored_clock_reading`]): at microsecond
+/// precision and never inside a leap second. A window reaching past the latest time every backend
+/// stores (`MySQL`'s `datetime` ends with year 9999) is capped there, which leaves the row
+/// claimed.
 fn claim_deadline(now: DateTime<Utc>, processing_stale: std::time::Duration) -> DateTime<Utc> {
     let latest = DateTime::<Utc>::from_timestamp(LATEST_STORED_SECS, 999_999_000)
         .unwrap_or(DateTime::<Utc>::MAX_UTC);
     Duration::from_std(processing_stale)
         .ok()
         .and_then(|window| now.checked_add_signed(window))
-        .map_or(latest, |deadline| deadline.min(latest))
-        .trunc_subsecs(MAIL_OUTBOX_TIMESTAMP_SUBSEC_DIGITS)
+        .map_or(latest, |deadline| {
+            stored_clock_reading(deadline.min(latest))
+        })
 }
 
 /// `9999-12-31T23:59:59Z`, the last second `MySQL`'s `datetime(6)` holds.

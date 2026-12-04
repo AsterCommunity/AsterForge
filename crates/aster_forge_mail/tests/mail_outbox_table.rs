@@ -24,7 +24,9 @@
 //!   it cannot recall a delivery that claim already started.) Interleavings are driven by the
 //!   injected clock and `Notify` hand-offs between two dispatch passes, never by sleeps.
 //! - **Returned rows** (#211): what a create returns, and the claimed row delivery receives, is
-//!   the stored row, and a failure after the insert cannot report a queued mail as failed.
+//!   the stored row, and a failure after the insert cannot report a queued mail as failed. A
+//!   timestamp inside a leap second is refused in a request and held at the second before it in
+//!   a clock reading.
 //! - **Adoption**: the legacy `mail_outbox` table imported by `legacy::import()`.
 
 mod common;
@@ -1909,6 +1911,156 @@ async fn returned_rows_equal_a_fresh_read(backend: Backend) {
     database.cleanup().await;
 }
 
+/// `2016-12-31T23:59:60` plus `nanos` nanoseconds: inside the leap second at the end of 2016,
+/// in chrono's representation (sub-second nanoseconds of a billion or more).
+fn leap_second(nanos: u32) -> DateTime<Utc> {
+    chrono::NaiveDate::from_ymd_opt(2016, 12, 31)
+        .and_then(|date| date.and_hms_nano_opt(23, 59, 59, 1_000_000_000 + nanos))
+        .expect("leap second")
+        .and_utc()
+}
+
+/// Requests with `next_attempt_at` or `now` inside a leap second (its first and last nanosecond
+/// and one between) are refused with `LeapSecond` for that field, through `create_in` in a
+/// transaction of its own (`enqueue`) and in one the test owns.
+async fn leap_second_requests_are_refused(
+    store: &MailOutboxStore,
+    db: &DatabaseConnection,
+    before: DateTime<Utc>,
+) {
+    let refused = |error: MailOutboxStoreError, field: MailOutboxField| {
+        assert!(
+            matches!(
+                error,
+                MailOutboxStoreError::InvalidEntry { field: f, problem: MailOutboxFieldProblem::LeapSecond }
+                    if f == field
+            ),
+            "{error:?}"
+        );
+    };
+    for leap in [
+        leap_second(0),
+        leap_second(123_456_000),
+        leap_second(999_999_999),
+    ] {
+        let error = enqueue(
+            store,
+            db,
+            MailOutboxCreate {
+                next_attempt_at: leap,
+                ..request("leap@example.com", before)
+            },
+        )
+        .await
+        .expect_err("a leap-second next attempt");
+        refused(error, MailOutboxField::NextAttemptAt);
+        let error = enqueue(
+            store,
+            db,
+            MailOutboxCreate {
+                next_attempt_at: before,
+                ..request("leap@example.com", leap)
+            },
+        )
+        .await
+        .expect_err("a leap-second now");
+        refused(error, MailOutboxField::Now);
+        let txn = transaction::begin(db).await.expect("begin");
+        let error = store
+            .create_in(&txn, request("leap@example.com", leap))
+            .await
+            .expect_err("a leap-second create_in");
+        refused(error, MailOutboxField::NextAttemptAt);
+        transaction::commit(txn).await.expect("commit");
+    }
+}
+
+/// No timestamp inside a leap second is written, on every backend: they store it differently
+/// (`SQLite` keeps `23:59:60`, `PostgreSQL` stores the next second, `MySQL` refuses it), so no
+/// returned value could equal a later read everywhere. A request carrying one, as
+/// `next_attempt_at` or `now`, at the leap second's first and last nanosecond, is refused with
+/// `LeapSecond` before anything is written, through `create_in` in a transaction of its own
+/// (`enqueue`) and in one the test owns; the nanosecond before it is stored as
+/// `23:59:59.999999`. A `dispatch_due` clock reading inside it is held at
+/// `23:59:59.999999`: the claim and the sent mark write that, the claim deadline counts from it,
+/// the claimed row equals a fresh read, and a row due at the next second is not claimed early.
+async fn leap_seconds_are_refused_or_held(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
+    let before = utc("2016-12-31T23:59:59.999999Z");
+    let next_second = utc("2017-01-01T00:00:00Z");
+    leap_second_requests_are_refused(&store, &database.db, before).await;
+    assert_eq!(count_rows(&database.db, TABLE).await, 0);
+
+    // The nanosecond before the leap second is an ordinary time.
+    let last_nano = utc("2016-12-31T23:59:59.999999999Z");
+    let due = enqueue(&store, &database.db, request("due@example.com", last_nano))
+        .await
+        .expect("create")
+        .created();
+    assert_eq!(due.next_attempt_at, before);
+    let early = enqueue(
+        &store,
+        &database.db,
+        MailOutboxCreate {
+            next_attempt_at: next_second,
+            ..request("early@example.com", before)
+        },
+    )
+    .await
+    .expect("create")
+    .created();
+    let reader = database.second_connection().await;
+    assert_eq!(fresh_entry(&reader, due.id).await, due);
+    assert_eq!(fresh_entry(&reader, early.id).await, early);
+
+    let compared = std::sync::Mutex::new(Vec::new());
+    let stats = store
+        .dispatch_due(
+            &At(leap_second(123_456_789)),
+            &threshold_config(),
+            &memory_sender(),
+            |delivery| {
+                let reader = &reader;
+                let compared = &compared;
+                async move {
+                    let row = delivery.row().clone();
+                    let fresh = fresh_entry(reader, row.id).await;
+                    compared.lock().expect("compared").push((row, fresh));
+                    send(delivery).await
+                }
+            },
+            |_context, _attempt, _subject| async {},
+            |_context, _attempt, _error| async {},
+        )
+        .await
+        .expect("dispatch");
+    assert_eq!((stats.claimed, stats.sent), (1, 1), "{stats:?}");
+    let compared = compared.into_inner().expect("compared");
+    assert_eq!(compared.len(), 1);
+    for (claimed, fresh) in compared {
+        assert_eq!(claimed.id, due.id);
+        assert_eq!(claimed.processing_started_at, Some(before));
+        assert_eq!(
+            claimed.claim_stale_at,
+            Some(before + takeover_window()),
+            "the claim deadline counts from the held reading"
+        );
+        assert_eq!(claimed, fresh, "the claimed row is the stored row");
+    }
+    let sent = fresh_entry(&reader, due.id).await;
+    assert_eq!(sent.status, MailOutboxStatus::Sent);
+    assert_eq!(sent.sent_at, Some(before));
+    assert_eq!(sent.updated_at, before);
+    assert_eq!(fresh_entry(&reader, early.id).await, early, "not due yet");
+    reader.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// A failure after the insert cannot fail the create, because nothing after the insert touches
 /// the database (#211): a read-back failure used to report a queued mail as failed. The create
 /// is paused right after its insert (`mail_outbox_create.after_insert`), and the test, in the
@@ -2377,6 +2529,7 @@ async fn contract(backend: Backend) {
     a_takeover_records_the_new_claimant(backend).await;
     a_retry_after_the_listing_does_not_lose_an_attempt(backend).await;
     returned_rows_equal_a_fresh_read(backend).await;
+    leap_seconds_are_refused_or_held(backend).await;
     a_failure_after_the_insert_cannot_fail_the_create(backend).await;
     adoption_on_a_fresh_install(backend).await;
     adoption_moves_rows_and_ids(backend).await;

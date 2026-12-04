@@ -180,6 +180,7 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
   - 请求摘要是 SHA-256，只覆盖邮件内容：template code、收件地址、收件人名和 payload 字节，不含任何时间。它在插入时写入，此后不变，所以行被 retry 推迟 `next_attempt_at` 或发送后清空 payload 都不影响比较。编码带版本标签、字段长度前缀，由测试钉住。
   - 因此事务提交的响应丢失（连接断开，`DbError::CommitOutcomeUnknown`）后用同一个键重试是安全的：要么拿到丢失那次存下的行，要么那次什么都没写、这次入队。重试可以在之后重建请求：键和内容相同，就算 `next_attempt_at`、`now` 不同，也得到 `AlreadyPresent`，存下的行保留第一次的调度时间。重试属于产品的事务重试，因为失败的语句可能已经结束了事务。
 - 时间精度：store 写入的每个时间（`next_attempt_at`、`now`，以及 `dispatch_due` 每次读时钟写入的 claim/sent/retry/failed 时间）都先向下截断到微秒，这是三个后端都能保存的最细精度。`create_in` 的返回值、`deliver` 拿到的 claim 后的行和之后的读取结果都是截断后的值。
+- 闰秒：chrono 能表示闰秒（`23:59:60`），三个后端存法各不相同：SQLite 原样保留，PostgreSQL 存成下一秒，MySQL 直接拒绝写入，没有哪个值能在三个后端上都等于之后的读取结果，所以 store 从不写入闰秒。请求里的 `next_attempt_at` 或 `now` 落在闰秒内时，以 `InvalidEntry { field: NextAttemptAt / Now, problem: LeapSecond }` 拒绝，不写入任何行；`dispatch_due` 读到落在闰秒内的时钟值时不报错，而是停在闰秒前的最后一微秒（`23:59:59.999999`）：时钟是 store 自己的时间源，拒绝会让这一秒内的每轮 dispatch 都失败；往回停而不是进到下一秒，dispatch 就不会跑在时钟前面、提前 claim 还没到期的行。`SystemMailOutboxClock` 读系统时钟，本来就不会返回闰秒，只有注入的时钟可能。
 - `count_active()`：统计 pending/retry row。
 - `dispatch_due(clock, config, sender, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
   - `sender: &Arc<dyn MailSender>` 是这轮所有投递使用的 sender，它的 `send_timeout()` 限定每次投递并决定接管窗口。
@@ -216,7 +217,7 @@ store
     .await
 ```
 
-错误是 `MailOutboxStoreError`：`InvalidEntry { field, problem }`（`MailOutboxField`（收件地址、收件人名称）× `MailOutboxFieldProblem`：空值、超长；模板 code 由类型保证，不会在这里出错；请求没有触达数据库，原样重试结果相同）和 `Database(DbError)`（驱动错误连同重试分类作为 source，与 `AuditLogStoreError` 同形）。`dispatch_due` 要求产品错误类型实现 `From<MailOutboxStoreError>`。只有当产品不使用这张表时，才需要直接接入 `dispatch_mail_outbox(...)`。
+错误是 `MailOutboxStoreError`：`InvalidEntry { field, problem }`（`MailOutboxField`（收件地址、收件人名称、`next_attempt_at`、`now`）× `MailOutboxFieldProblem`：空值、超长、落在闰秒内；模板 code 由类型保证，不会在这里出错；请求没有触达数据库，原样重试结果相同）和 `Database(DbError)`（驱动错误连同重试分类作为 source，与 `AuditLogStoreError` 同形）。`dispatch_due` 要求产品错误类型实现 `From<MailOutboxStoreError>`。只有当产品不使用这张表时，才需要直接接入 `dispatch_mail_outbox(...)`。
 
 ## Sender
 
@@ -636,7 +637,7 @@ Forge 测试覆盖：
 - 在 SQLite、PostgreSQL 和 MySQL 上用注入时钟和两轮 dispatch 之间的 `Notify` 交接（不用 sleep）构造确定性交错：被接管的 claim 无法把行标记为 sent/retry/failed，接管者的结果保留；列出之后被别的 dispatcher 重试过的行不会从旧列表 claim，投递次数不超过 `max_attempts`；
 - `MailTemplateCode` 的边界：64 字节通过、65 字节 `TooLong`，空值、开头字符和字符集各自的问题，长度先于字符检查，serde 往返和非法输入；
 - 产品自己的 code（不在原来 8 个之内、恰好 64 字节）在 SQLite、PostgreSQL 和 MySQL 上经过入队、claim、投递原样读回，导入的旧行按原字符串读回，表外写入的非法 code 让列出以 `Database` 错误失败；
-- `create_in` 的返回值和 `deliver` 拿到的 claim 后的行都等于重新读取的行（SQLite、PostgreSQL、MySQL，含 1970、2000 年前和 `datetime(6)` 范围两端的亚微秒时间）；insert 之后的失败不会让 `create_in` 报错（暂停在 `mail_outbox_create.after_insert`，在同一事务里删掉刚写入的行，回读就会失败），返回值等于 insert 写入的行；
+- `create_in` 的返回值和 `deliver` 拿到的 claim 后的行都等于重新读取的行（SQLite、PostgreSQL、MySQL，含 1970、2000 年前和 `datetime(6)` 范围两端的亚微秒时间）；请求里落在闰秒内的时间（闰秒的第一和最后一纳秒）以 `LeapSecond` 拒绝且不写入，闰秒前一纳秒正常存为 `23:59:59.999999`，闰秒内的时钟读数停在 `23:59:59.999999`，claim 后的行等于重新读取的行，下一秒到期的行不会被提前 claim；insert 之后的失败不会让 `create_in` 报错（暂停在 `mail_outbox_create.after_insert`，在同一事务里删掉刚写入的行，回读就会失败），返回值等于 insert 写入的行；
 - 幂等入队（#232，三个后端）：同一请求两次是一行（发送并清空 payload 之后仍是 `AlreadyPresent`），用其他 `next_attempt_at`/`now`（早或晚 1 微秒、几分钟）重建的请求是 `AlreadyPresent`，保留第一次的调度时间；同键不同内容逐字段是 `IdempotencyConflict`，行不变；`Key`/`key`/`KEY` 是三行；暂停在 insert 之后取消 `create_in`、产品事务照常提交（响应丢失）再重试得到 `AlreadyPresent`，恰好一行；8 个连接各在自己的事务里并发提交同一请求恰好一个 `Created`（SQLite 上它们在 `BEGIN IMMEDIATE` 处排队）；`with_transaction` 里直接传事务和经 `TransactionRef` 借出各写一行，回滚没有行、提交两行、再次提交都是 `AlreadyPresent`；导入的旧行键为 `legacy:<id>`、摘要与同内容请求一致，产品已占用的 `legacy:<id>` 让导入在任何写入之前以 `Conflicts` 拒绝，旧表不加列；摘要编码由独立计算的值钉住；
 - 模板 registry 的变量组生成；
 - placeholder 渲染、HTML escape 和 text fallback。
