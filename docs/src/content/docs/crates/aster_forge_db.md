@@ -453,6 +453,19 @@ let user = transaction::with_transaction(
 .await?;
 ```
 
+SQLite 上 `begin`、`with_transaction`、`with_transaction_retry`、`with_effects` 都以 `BEGIN IMMEDIATE` 开启
+事务：写事务在 BEGIN 时就拿到数据库写锁，一直持有到事务结束。
+
+- 不会出现「先读、后写」时写锁升级失败。deferred 事务先读再写，若期间另一个连接（同一文件上的另一个写池或另一个
+  进程）提交了写入，升级会直接失败为 `SQLITE_BUSY_SNAPSHOT`，不走 busy 等待，整个事务作废。现在第二个写者在自己的
+  BEGIN 处等待（最长为连接的 busy timeout，Forge 设为 15 秒），超时以 `DatabaseErrorKind::LockTimeout` 失败；
+  事务里读到的就是写入所基于的状态。
+- 代价：只读的 `with_transaction` 也占着写锁直到结束。纯读取放进 `with_read_snapshot`（不取写锁）。在 SQLite 的
+  只读 reader 句柄上开写事务会在 BEGIN 处失败，回调不会运行。
+- 同一进程内 Forge 的 SQLite 写池只有一个连接，写者本来就在拿连接时排队；行为变化体现在多个写池或多进程共享
+  一个数据库文件时。
+- PostgreSQL/MySQL 忽略这个选项，行为不变。在已有事务上调用时仍是 savepoint，模式只作用于顶层 BEGIN。
+
 错误边界规则：
 
 - begin、commit、rollback 失败是 Forge DB 边界错误，来源类型是 `DbError`。
@@ -492,6 +505,41 @@ let file = transaction::with_transaction_retry(
 所有提交入口（`commit`、`with_transaction`、`with_transaction_retry`、`with_effects`）对提交
 失败使用同一分类：只有驱动错误能证明服务端已经回滚（死锁、序列化失败）时返回带分类的普通
 数据库错误，其余一律返回 `DbError::CommitOutcomeUnknown`。
+
+### 事务内的参数：`InTransaction`
+
+模块：`transaction`（`InTransaction`、`TransactionRef`）
+
+所有在调用方事务里执行的方法（各领域 store 的 `_in` 变体，例如 `AuditLogStore::create_in`、
+`MailOutboxStore::create_in`，以及 `aster_forge_runtime::check_runtime_lease_fence`）都用同一种参数：`txn: &impl InTransaction`。
+
+```rust
+use aster_forge_db::transaction::InTransaction;
+
+pub async fn create_in(&self, txn: &impl InTransaction, request: Request) -> Result<Entry> {
+    create_row(txn, request).await
+}
+```
+
+- `_in` 的意义是「和调用方的写入一起提交或回滚」，有的还要在事务里锁行（`FOR UPDATE`）。传连接池时每条语句
+  各自提交，行锁随语句结束，两者都不成立。`ConnectionTrait` 接受连接池，表达不了这一点；`&DatabaseTransaction`
+  能表达，却排除了「借出但不交出控制权」的事务。
+- `InTransaction` 是 sealed trait，只为 `sea_orm::DatabaseTransaction`（事务或其中的 savepoint）和
+  `TransactionRef` 实现。连接池、`DatabaseConnection` 和产品自定义的连接类型都不实现，传入编译失败（有
+  compile-fail 文档测试）。
+- `TransactionRef<'t>` 借用一个 `DatabaseTransaction`，只能执行语句和查询：实现 `ConnectionTrait` 和
+  `InTransaction`，不实现 `TransactionTrait`/`TransactionSession`，所以开不了 savepoint，也不能 commit 或
+  rollback，拿不到里面的原始事务。`TransactionRef::new(&txn)` 只会收窄能力。`aster_forge_auth` 的
+  `AuthTxn::transaction()` 借出的就是它，所以 `with_auth_transaction` 里也能调用其他领域的 `_in` 方法，
+  让审计行或待发邮件和 auth 写入一起提交。
+- `ConnectionTrait` 的实现是能力本身，不是转发 API：SeaORM 的查询都接受 `&impl ConnectionTrait`。每个方法
+  原样返回内部事务的 future，不再装箱一层。
+- 读快照（`with_read_snapshot`）也是 `DatabaseTransaction`，类型上同样满足 `InTransaction`；在里面写入会失败
+  （PostgreSQL/MySQL 的 `READ ONLY`）或在快照结束时被撤销（SQLite）。写入放在写事务里。
+- 传参：自己持有的事务传 `&txn`；`with_transaction` / `with_effects` 回调里的 `txn` 已经是 `&DatabaseTransaction`，
+  直接传 `txn`；`with_auth_transaction` 里传 `auth.transaction()`。回调里写 `&txn` 是 `&&DatabaseTransaction`，
+  旧的具体参数类型靠解引用强制转换接受它，泛型参数不会（引用本身不是 `ConnectionTrait`，孤儿规则也不允许补上）。
+- 新增 `_in` 方法用 `txn: &impl InTransaction`，不要用 `&DatabaseTransaction` 或泛型 `C: ConnectionTrait`。
 
 ### 提交副作用
 
@@ -725,8 +773,10 @@ let rows = item::Entity::find().filter(item::Column::OwnerId.eq(owner)).all_for_
 ```
 
 - PostgreSQL/MySQL 生成 `SELECT ... FOR UPDATE`。SQLite 没有行锁，查询保持原样：Forge 的 SQLite
-  写池是单连接，写事务本身已与其他写者串行化。
-- 只在写事务上调用。SQLite 下它本身不加锁，串行化来自写事务；在只读句柄上加锁读取什么也保护不了。
+  写事务从 BEGIN 起持有数据库写锁（`BEGIN IMMEDIATE`，见[事务](#事务)），与同一文件上的所有其他写者互斥，
+  包括其他写池和其他进程。
+- 只在写事务上调用。SQLite 下它本身不加锁，互斥来自写事务在 BEGIN 时拿到的写锁；在只读句柄或读快照里加锁读取
+  什么也保护不了。
 - 锁等待超时和死锁以驱动错误返回，由 `database_error_kind` 分类。需要自己组装查询时用
   `for_update_on(backend)`。
 

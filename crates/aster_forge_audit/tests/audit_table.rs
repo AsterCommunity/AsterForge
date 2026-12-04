@@ -587,7 +587,9 @@ async fn invalid_requests_write_nothing(backend: Backend) {
     database.cleanup().await;
 }
 
-/// The `_in` variants commit and roll back with the product's transaction.
+/// The `_in` variants commit and roll back with the product's transaction, taken as the
+/// transaction itself or lent through a `TransactionRef` (as `aster_forge_auth`'s witness lends
+/// it).
 async fn writes_follow_the_product_transaction(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
@@ -599,7 +601,10 @@ async fn writes_follow_the_product_transaction(backend: Backend) {
         .expect("write")
         .created();
     store
-        .create_many_in(&txn, vec![request("rolled_back", Utc::now())])
+        .create_many_in(
+            &transaction::TransactionRef::new(&txn),
+            vec![request("rolled_back", Utc::now())],
+        )
         .await
         .expect("write many");
     transaction::rollback(txn).await.expect("rollback");
@@ -613,7 +618,7 @@ async fn writes_follow_the_product_transaction(backend: Backend) {
         .created();
     store
         .create_many_in(
-            &txn,
+            &transaction::TransactionRef::new(&txn),
             vec![
                 request("committed", Utc::now()),
                 request("committed", Utc::now()),
@@ -829,8 +834,8 @@ async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend) {
 ///   for one entry, the stored batch for a batch.
 /// - `PostgreSQL` (repeatable read set explicitly): `INSERT ... ON CONFLICT DO NOTHING` against a
 ///   row the snapshot cannot see is a retryable serialization failure, for one entry and for a
-///   batch (whose savepoint rolls back, leaving the transaction usable). The product reruns its
-///   transaction, and the retry in a fresh snapshot finds the rows.
+///   batch, and aborts the transaction. The product rolls back and reruns its transaction, and
+///   the retry in a fresh snapshot finds the rows.
 #[cfg(feature = "database-container-tests")]
 async fn a_retry_in_an_older_snapshot(backend: Backend) {
     let database = TestDatabase::new(backend).await;
@@ -859,9 +864,12 @@ async fn a_retry_in_an_older_snapshot(backend: Backend) {
             ..request("snapshot", at(0, 0))
         },
     ];
+    // One transaction for the single retry, one for the batch: the first read starts each
+    // transaction's snapshot, before the rows exist.
     let txn = repeatable_read(&database.db).await;
-    // The first read starts the transaction's snapshot, before the rows exist.
     assert_eq!(count_rows(&txn, TABLE).await, 0);
+    let batch_txn = repeatable_read(&database.db).await;
+    assert_eq!(count_rows(&batch_txn, TABLE).await, 0);
     let created = other_store
         .create(entry.clone())
         .await
@@ -871,19 +879,24 @@ async fn a_retry_in_an_older_snapshot(backend: Backend) {
         .create_many(entries.clone())
         .await
         .expect("batch elsewhere");
-    assert_eq!(
-        count_rows(&txn, TABLE).await,
-        0,
-        "the snapshot predates the rows"
-    );
+    for snapshot in [&txn, &batch_txn] {
+        assert_eq!(
+            count_rows(snapshot, TABLE).await,
+            0,
+            "the snapshot predates the rows"
+        );
+    }
     match database.backend() {
         DatabaseBackend::MySql => {
             let outcome = store.create_in(&txn, entry).await.expect("the retry");
+            // Committed first: its locks would hold the batch's lock waits otherwise. The
+            // batch's snapshot is still the old one.
+            transaction::commit(txn).await.expect("commit");
             let stored = store
-                .create_many_in(&txn, entries)
+                .create_many_in(&batch_txn, entries)
                 .await
                 .expect("the batch retry");
-            transaction::commit(txn).await.expect("commit");
+            transaction::commit(batch_txn).await.expect("commit");
             assert_eq!(outcome, AuditLogCreateOutcome::AlreadyPresent(created));
             assert_eq!(batch_entries(stored), 2);
         }
@@ -900,20 +913,20 @@ async fn a_retry_in_an_older_snapshot(backend: Backend) {
             };
             serialization_failure(
                 store
-                    .create_many_in(&txn, entries.clone())
-                    .await
-                    .expect_err("the batch in the old snapshot"),
-            );
-            // The batch's savepoint rolled back: the transaction still works.
-            assert_eq!(count_rows(&txn, TABLE).await, 0);
-            serialization_failure(
-                store
                     .create_in(&txn, entry.clone())
                     .await
                     .map(AuditLogCreateOutcome::into_entry)
                     .expect_err("the retry in the old snapshot"),
             );
+            serialization_failure(
+                store
+                    .create_many_in(&batch_txn, entries.clone())
+                    .await
+                    .expect_err("the batch in the old snapshot"),
+            );
+            // Each failed statement aborted its transaction: the product rolls back.
             transaction::rollback(txn).await.expect("rollback");
+            transaction::rollback(batch_txn).await.expect("rollback");
             // The product reruns its transaction: a fresh snapshot finds the rows.
             let txn = repeatable_read(&database.db).await;
             let outcome = store.create_in(&txn, entry).await.expect("the rerun");
@@ -929,85 +942,6 @@ async fn a_retry_in_an_older_snapshot(backend: Backend) {
     }
     assert_eq!(count_rows(&database.db, TABLE).await, 3);
     other.close().await.expect("close");
-    database.cleanup().await;
-}
-
-/// A savepoint rollback that fails is what `create_many_in` reports, not the batch's own error:
-/// the batch conflicts with a stored row, and while it is paused before rolling back its
-/// savepoint (`audit_log_batch.before_savepoint_rollback`), another connection terminates the
-/// product transaction's connection. The caller gets the rollback's `Database` error, never an
-/// `IdempotencyConflict` that would claim the product's transaction is still usable. (`SQLite`
-/// has no way to end another connection's session.)
-#[cfg(feature = "database-container-tests")]
-async fn a_failed_savepoint_rollback_is_the_error(backend: Backend) {
-    use aster_forge_db::interleave::Scenario;
-
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
-    let stored = AuditLogCreate {
-        idempotency_key: key("savepoint:1"),
-        ..request("savepoint", at(0, 0))
-    };
-    store
-        .create(stored.clone())
-        .await
-        .expect("the stored row")
-        .created();
-    let conflicting = vec![
-        request("savepoint", at(1, 0)),
-        AuditLogCreate {
-            details: Some("a different entry".to_owned()),
-            ..stored
-        },
-    ];
-    let product = database.second_connection().await;
-    let txn = transaction::begin(&product).await.expect("begin");
-    let session = match database.backend() {
-        DatabaseBackend::Postgres => "SELECT CAST(pg_backend_pid() AS BIGINT)",
-        DatabaseBackend::MySql => "SELECT CAST(CONNECTION_ID() AS SIGNED)",
-        other => panic!("no session to end on {other:?}"),
-    };
-    let session: i64 = txn
-        .query_one_raw(Statement::from_string(database.backend(), session))
-        .await
-        .expect("session id")
-        .expect("row")
-        .try_get_by_index(0)
-        .expect("id");
-
-    let scenario = Scenario::new();
-    let before_rollback = scenario
-        .arm("audit_log_batch.before_savepoint_rollback")
-        .expect("arm");
-    let writer = store.clone();
-    let batch = scenario.spawn("batch", async move {
-        writer.create_many_in(&txn, conflicting).await
-    });
-    let paused = before_rollback
-        .reached()
-        .await
-        .expect("paused before the savepoint rollback");
-    database
-        .db
-        .execute_unprepared(&match database.backend() {
-            DatabaseBackend::Postgres => format!("SELECT pg_terminate_backend({session})"),
-            _ => format!("KILL {session}"),
-        })
-        .await
-        .expect("end the product's session");
-    paused.release();
-    let error = batch
-        .join()
-        .await
-        .expect("batch task")
-        .expect_err("the batch conflicted");
-    assert!(
-        matches!(error, AuditLogStoreError::Database(_)),
-        "a failed savepoint rollback must be the error, got {error:?}"
-    );
-    assert_eq!(count_rows(&database.db, TABLE).await, 1, "nothing written");
-    product.close().await.ok();
     database.cleanup().await;
 }
 
@@ -1163,9 +1097,11 @@ async fn a_retried_batch_creates_nothing_new(backend: Backend) {
     database.cleanup().await;
 }
 
-/// A batch that conflicts, with a stored row or inside itself, writes nothing of the batch: on
-/// the store's connection its transaction rolls back, and in a product transaction its
-/// savepoint does, so the product's own writes stay and commit.
+/// A batch that conflicts, with a stored row or inside itself, writes nothing of the batch on
+/// the store's connection: its chunk's transaction rolls back. In a product transaction (here a
+/// lent `TransactionRef`) a conflict with a stored row may leave rows of the batch behind, so the
+/// product rolls back; a key repeated inside the batch is refused before any write, so the
+/// product's own entry may still commit.
 async fn a_conflicting_batch_writes_nothing(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
@@ -1219,6 +1155,7 @@ async fn a_conflicting_batch_writes_nothing(backend: Backend) {
         );
         assert_eq!(stored_entries(&store).await, expected, "batch {index}");
 
+        // In a product transaction, lent as a `TransactionRef` (no savepoint possible).
         let txn = transaction::begin(&database.db).await.expect("begin");
         let product = store
             .create_in(&txn, request("product.write", at(5, 0)))
@@ -1226,19 +1163,30 @@ async fn a_conflicting_batch_writes_nothing(backend: Backend) {
             .expect("the product's own entry")
             .created();
         let error = store
-            .create_many_in(&txn, requests)
+            .create_many_in(&transaction::TransactionRef::new(&txn), requests)
             .await
             .expect_err("a conflict in the product transaction");
         assert!(
             matches!(error, AuditLogStoreError::IdempotencyConflict),
             "batch {index}: {error:?}"
         );
-        transaction::commit(txn).await.expect("the product commits");
-        expected.push(product);
+        if index == 0 {
+            // A conflict with a stored row may leave the batch's rows in the transaction: the
+            // product rolls back.
+            transaction::rollback(txn)
+                .await
+                .expect("the product rolls back");
+        } else {
+            // A key repeated inside the batch is refused before any write: the transaction
+            // holds only the product's entry and may commit.
+            assert_eq!(count_rows(&txn, TABLE).await, 2, "batch {index}");
+            transaction::commit(txn).await.expect("the product commits");
+            expected.push(product);
+        }
         assert_eq!(
             stored_entries(&store).await,
             expected,
-            "batch {index}: only the product's entry committed"
+            "batch {index}: nothing of the batch committed"
         );
     }
     database.cleanup().await;
@@ -1261,7 +1209,7 @@ fn above_every_bind_limit(prefix: &str) -> Vec<AuditLogCreate> {
 }
 
 /// A batch above every backend's bind-parameter limit is stored whole, on the store's
-/// connection (in chunks) and in a product transaction (in one savepoint), and a replay of it
+/// connection (in chunks) and in a product transaction, and a replay of it
 /// creates nothing new.
 async fn a_batch_above_the_bind_parameter_limit_is_stored(backend: Backend) {
     let database = TestDatabase::new(backend).await;
@@ -2356,7 +2304,6 @@ async fn contract(backend: Backend) {
     #[cfg(feature = "database-container-tests")]
     if !matches!(backend, Backend::Sqlite) {
         a_retry_in_an_older_snapshot(backend).await;
-        a_failed_savepoint_rollback_is_the_error(backend).await;
     }
     concurrent_creates_of_one_request_store_one_row(backend).await;
     a_retried_batch_creates_nothing_new(backend).await;

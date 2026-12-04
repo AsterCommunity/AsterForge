@@ -67,6 +67,17 @@ impl Created for MailOutboxCreateOutcome {
     }
 }
 
+/// Enqueues `request` in a transaction of its own (`create_in` takes only a transaction).
+async fn enqueue(
+    store: &MailOutboxStore,
+    request: MailOutboxCreate,
+) -> Result<MailOutboxCreateOutcome, MailOutboxStoreError> {
+    aster_forge_db::transaction::with_transaction(&store.db, async |txn| {
+        store.create_in(txn, request).await
+    })
+    .await
+}
+
 /// A request with a fresh idempotency key, so every call queues its own row.
 fn create_request(now: chrono::DateTime<Utc>) -> MailOutboxCreate {
     MailOutboxCreate {
@@ -86,8 +97,7 @@ async fn mail_outbox_store_creates_and_counts_active_rows() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
 
-    let row = store
-        .create_in(&store.db, create_request(now))
+    let row = enqueue(&store, create_request(now))
         .await
         .expect("mail outbox row should insert")
         .created();
@@ -102,16 +112,15 @@ async fn mail_outbox_store_rejects_invalid_create_values() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
 
-    let error = store
-        .create_in(
-            &store.db,
-            MailOutboxCreate {
-                to_address: " ".to_string(),
-                ..create_request(now)
-            },
-        )
-        .await
-        .expect_err("blank recipient should be rejected");
+    let error = enqueue(
+        &store,
+        MailOutboxCreate {
+            to_address: " ".to_string(),
+            ..create_request(now)
+        },
+    )
+    .await
+    .expect_err("blank recipient should be rejected");
     assert!(matches!(
         error,
         MailOutboxStoreError::InvalidEntry {
@@ -159,10 +168,7 @@ async fn mail_outbox_store_reports_each_invalid_field_exactly() {
         ),
     ];
     for (request, field, problem) in cases {
-        let error = store
-            .create_in(&store.db, request)
-            .await
-            .expect_err("invalid");
+        let error = enqueue(&store, request).await.expect_err("invalid");
         assert!(
             matches!(
                 error,
@@ -190,8 +196,7 @@ async fn mail_outbox_store_reports_each_invalid_field_exactly() {
             ..create_request(now)
         },
     ] {
-        store
-            .create_in(&store.db, request)
+        enqueue(&store, request)
             .await
             .expect("at the limit")
             .created();
@@ -292,8 +297,7 @@ fn instant() -> DateTime<Utc> {
 async fn a_claim_returns_the_row_as_claimed_once() {
     let store = sqlite_store().await;
     let now = instant();
-    let row = store
-        .create_in(&store.db, create_request(now))
+    let row = enqueue(&store, create_request(now))
         .await
         .expect("mail outbox row should insert")
         .created();
@@ -346,8 +350,7 @@ async fn a_claim_returns_the_row_as_claimed_once() {
 async fn a_row_changed_since_listing_is_not_claimed_from_that_listing() {
     let store = sqlite_store().await;
     let now = instant();
-    let row = store
-        .create_in(&store.db, create_request(now))
+    let row = enqueue(&store, create_request(now))
         .await
         .expect("mail outbox row should insert")
         .created();
@@ -386,8 +389,7 @@ async fn a_row_changed_since_listing_is_not_claimed_from_that_listing() {
 async fn a_processing_row_is_listed_again_once_stale() {
     let store = sqlite_store().await;
     let now = instant();
-    store
-        .create_in(&store.db, create_request(now))
+    enqueue(&store, create_request(now))
         .await
         .expect("mail outbox row should insert")
         .created();
@@ -416,8 +418,7 @@ async fn a_processing_row_is_listed_again_once_stale() {
 async fn a_taken_over_claim_cannot_mark_the_row() {
     let store = sqlite_store().await;
     let now = instant();
-    let row = store
-        .create_in(&store.db, create_request(now))
+    let row = enqueue(&store, create_request(now))
         .await
         .expect("mail outbox row should insert")
         .created();
@@ -481,8 +482,7 @@ async fn a_taken_over_claim_cannot_mark_the_row() {
 async fn each_mark_writes_its_state_and_ends_the_claim() {
     let store = sqlite_store().await;
     let now = instant();
-    let row = store
-        .create_in(&store.db, create_request(now))
+    let row = enqueue(&store, create_request(now))
         .await
         .expect("mail outbox row should insert")
         .created();
@@ -540,8 +540,7 @@ async fn the_state_version_wraps_at_its_maximum() {
 
     let store = sqlite_store().await;
     let now = instant();
-    let row = store
-        .create_in(&store.db, create_request(now))
+    let row = enqueue(&store, create_request(now))
         .await
         .expect("mail outbox row should insert")
         .created();
@@ -567,8 +566,7 @@ async fn the_state_version_wraps_at_its_maximum() {
 async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
     let store = sqlite_store().await;
     let now = Utc::now();
-    let row = store
-        .create_in(&store.db, create_request(now - ChronoDuration::seconds(5)))
+    let row = enqueue(&store, create_request(now - ChronoDuration::seconds(5)))
         .await
         .expect("mail outbox row should insert")
         .created();
@@ -637,8 +635,7 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
 async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
     let store = sqlite_store().await;
     let now = Utc::now();
-    let row = store
-        .create_in(&store.db, create_request(now - ChronoDuration::seconds(5)))
+    let row = enqueue(&store, create_request(now - ChronoDuration::seconds(5)))
         .await
         .expect("mail outbox row should insert")
         .created();

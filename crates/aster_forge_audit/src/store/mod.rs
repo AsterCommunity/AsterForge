@@ -14,13 +14,14 @@ use std::num::NonZeroUsize;
 
 use aster_forge_api::CursorSlice;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, SubsecRound, Utc};
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DatabaseConnection,
-    DatabaseTransaction, EntityTrait, ExprTrait, Iterable, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, Set, TryInsertResult, sea_query::Expr,
+    ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait,
+    ExprTrait, Iterable, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    TryInsertResult, sea_query::Expr,
 };
 
 pub(crate) mod digest;
@@ -145,7 +146,9 @@ pub enum AuditLogStoreError {
     /// with different content are the same error. A single create, and a batch refused for a key
     /// repeated inside it, wrote nothing. A conflict in a chunk of
     /// [`AuditLogStore::create_many`] undoes only that chunk: the chunks committed before it stay,
-    /// and [`AuditLogBatchError::unconfirmed`] names what is left. Retrying the same request fails
+    /// and [`AuditLogBatchError::unconfirmed`] names what is left. A conflict with a stored row in
+    /// [`AuditLogStore::create_many_in`] may leave the batch's other rows in the product's
+    /// transaction, which the product rolls back. Retrying the same request fails
     /// the same way; the caller reused a key for two entries, a product bug.
     #[error("the audit log idempotency key is already used by a different request")]
     IdempotencyConflict,
@@ -460,7 +463,10 @@ pub struct AuditLogQuery<'a> {
 /// once at startup with `AuditLogStore::connect(&ready)` and clone it (clones share the pool).
 ///
 /// Writes that must commit atomically with product data use the `_in` variants, which take the
-/// product's transaction. Everything else runs on the store's connection.
+/// product's transaction (`&impl InTransaction`). Everything else runs on the store's
+/// connection. Unlike mail, audit keeps both `create`/`create_in` and
+/// `create_many`/`create_many_in` on purpose: a standalone audit entry, such as a failed login,
+/// has no business transaction to join.
 ///
 /// The entity and its row types stay inside this crate; products cannot name them:
 ///
@@ -569,7 +575,7 @@ impl AuditLogStore {
     /// As [`Self::create`].
     pub async fn create_in(
         &self,
-        txn: &DatabaseTransaction,
+        txn: &impl InTransaction,
         request: AuditLogCreate,
     ) -> Result<AuditLogCreateOutcome> {
         create_row(txn, request).await
@@ -612,28 +618,29 @@ impl AuditLogStore {
         create_rows_in_chunks(&self.db, requests).await
     }
 
-    /// Records a batch in the product's transaction, all of it or none: the same checks and
-    /// chunked statements as [`Self::create_many`], inside one savepoint, so the batch commits
-    /// with the product's writes.
+    /// Records a batch in the product's transaction, so it commits or rolls back with the
+    /// product's writes: the same checks and chunked statements as [`Self::create_many`], run
+    /// directly in `txn`.
     ///
-    /// An [`AuditLogStoreError::IdempotencyConflict`] means the product's transaction is usable:
-    /// a key repeated inside the batch is refused before the savepoint exists, and a key taken in
-    /// the table is returned only after the savepoint rolled back. When that rollback fails, its
-    /// error is returned instead of the conflict, as a [`AuditLogStoreError::Database`]. Any
-    /// `Database` error may have ended the product's transaction (a `MySQL` deadlock rolls back
-    /// the whole transaction, a failed savepoint rollback leaves it unusable): retrying then means
-    /// running the whole product transaction again.
+    /// `txn` is any [`InTransaction`]: `&txn` for a transaction the product owns, `txn` itself in a
+    /// `with_transaction` callback, or a lent [`aster_forge_db::transaction::TransactionRef`].
+    /// A lent transaction can't begin a savepoint, so the batch runs without one: an error may
+    /// leave some of the batch's rows in the product's transaction. Only an
+    /// [`AuditLogStoreError::InvalidEntry`], and an [`AuditLogStoreError::IdempotencyConflict`]
+    /// for a key repeated inside the batch, are refused before any write. On any other error,
+    /// a conflict with a stored row included, roll the product's transaction back (a key reused
+    /// for two entries is a product bug, and a `Database` error may have ended the transaction
+    /// already, as a `MySQL` deadlock does), and rerun it if the error was retryable.
     ///
     /// # Errors
     ///
-    /// [`AuditLogStoreError`] as in [`Self::create_many`], or the savepoint rollback's
-    /// `Database` error; nothing of the batch is written.
+    /// [`AuditLogStoreError`] as in [`Self::create_many`].
     pub async fn create_many_in(
         &self,
-        txn: &DatabaseTransaction,
+        txn: &impl InTransaction,
         requests: Vec<AuditLogCreate>,
     ) -> Result<AuditLogBatchOutcome> {
-        create_rows_in_savepoint(txn, &requests).await
+        create_rows_in(txn, &requests).await
     }
 
     /// Counts rows created in `[start, end)`.
@@ -933,32 +940,16 @@ pub(crate) async fn create_rows(
     Ok(outcome)
 }
 
-/// [`create_rows`] in the product's transaction, inside one savepoint. The savepoint's rollback
-/// is not left to a wrapper that would hide its failure: a failed rollback is the error the
-/// caller sees, since the product's transaction is then unusable whatever the batch's own error
-/// was.
-async fn create_rows_in_savepoint(
-    txn: &DatabaseTransaction,
+/// [`create_rows`] in the product's transaction: the chunks run directly in it, since a lent
+/// transaction can't begin a savepoint.
+async fn create_rows_in(
+    txn: &impl InTransaction,
     requests: &[AuditLogCreate],
 ) -> Result<AuditLogBatchOutcome> {
     let batch = StoredBatch::new(requests)?;
     let outcome = batch.outcome();
-    if batch.entries.is_empty() {
-        return Ok(outcome);
-    }
-    let savepoint = aster_forge_db::transaction::begin(txn).await?;
-    match store_chunks(&savepoint, batch).await {
-        Ok(()) => {
-            aster_forge_db::transaction::commit(savepoint).await?;
-            Ok(outcome)
-        }
-        Err(error) => {
-            // Test hook: the batch failed and its savepoint is not rolled back yet.
-            aster_forge_db::pause_point!("audit_log_batch.before_savepoint_rollback");
-            aster_forge_db::transaction::rollback(savepoint).await?;
-            Err(error)
-        }
-    }
+    store_chunks(txn, batch).await?;
+    Ok(outcome)
 }
 
 /// Every chunk of `batch` within the backend's bind-parameter limit, on `txn`.
