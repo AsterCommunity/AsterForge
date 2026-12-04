@@ -276,23 +276,31 @@ impl MysqlTestContainer {
     }
 
     /// Drops the databases of exited processes of earlier runs, forgetting each once it is gone.
+    ///
+    /// A drop that fails never stops `start`: the name stays registered (to this process, which
+    /// `start` made its owner), so the next run retries it, and the failure is reported on
+    /// stderr. A transient failure is cleaned up on a later run; a name `MySQL` can never drop
+    /// costs one failed `DROP` per run and nothing more.
     async fn cleanup_databases(&self, names: &[String]) {
         if names.is_empty() {
             return;
         }
         let root = connect_with_retry(&self.root_url, "MySQL").await;
         for name in names {
-            // Any name a product registered: quoted, never validated (a panic here would stop
-            // every later run).
-            root.execute_unprepared(&format!(
-                "DROP DATABASE IF EXISTS {}",
-                quote_identifier(name)
-            ))
-            .await
-            .unwrap_or_else(|error| {
-                panic!("failed to drop stale MySQL test database {name}: {error}")
-            });
-            self.forget_resource(name);
+            // Any name a product registered: quoted, never validated.
+            match root
+                .execute_unprepared(&format!(
+                    "DROP DATABASE IF EXISTS {}",
+                    quote_identifier(name)
+                ))
+                .await
+            {
+                Ok(_) => self.forget_resource(name),
+                Err(error) => eprintln!(
+                    "aster_forge_test: could not drop stale MySQL test database {name:?} \
+                     (kept registered, retried next run): {error}"
+                ),
+            }
         }
         root.close()
             .await

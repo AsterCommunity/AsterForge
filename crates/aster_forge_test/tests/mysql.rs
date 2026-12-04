@@ -150,13 +150,16 @@ async fn mysql_schema_fixture_reuses_rebuilds_and_recovers_missing_database() {
 }
 
 /// Starting the container drops the databases a process of an earlier run registered and then
-/// exited without dropping, and forgets them; a live process's database stays.
+/// exited without dropping, and forgets them; a live process's database stays. A name `MySQL`
+/// cannot drop (longer than 64 characters) does not stop the start: it stays registered for the
+/// next run, and the other names are still handled.
 #[tokio::test]
 async fn start_drops_databases_left_by_exited_processes_and_keeps_live_ones() {
     use aster_forge_test::state::ContainerStateLock;
     let suite = TestContainerSuite::new("forge-test-mysql-stale");
     let container = MysqlTestContainer::start(&suite).await;
     let stale = unique_database_name("stale");
+    let undroppable = "x".repeat(65);
     let live = unique_database_name("live");
     let root = Database::connect(container.root_url())
         .await
@@ -171,6 +174,7 @@ async fn start_drops_databases_left_by_exited_processes_and_keeps_live_ones() {
         // A process that no longer exists (no pid reaches u32::MAX) registered `stale`.
         let lock = ContainerStateLock::acquire(&suite, "mysql");
         let mut registry = lock.load();
+        registry.remember_resource(u32::MAX, &undroppable);
         registry.remember_resource(u32::MAX, &stale);
         lock.save(&registry);
     }
@@ -208,10 +212,15 @@ async fn start_drops_databases_left_by_exited_processes_and_keeps_live_ones() {
         "and forgotten"
     );
     assert!(registry.live_resources().contains(&live.as_str()));
+    assert!(
+        registry.live_resources().contains(&undroppable.as_str()),
+        "a failed drop stays registered for the next run"
+    );
 
     root.execute_unprepared(&format!("DROP DATABASE `{live}`"))
         .await
         .expect("drop the live database");
     restarted.forget_resource(&live);
+    restarted.forget_resource(&undroppable);
     root.close().await.expect("close root");
 }
