@@ -1346,11 +1346,17 @@ cutover: stop old instances before the new one migrates. (#139)
   truncated to microseconds before they are written, and so is every clock reading
   `dispatch_due` writes, so all three backends store and return the same value and the claimed
   row `deliver` receives equals a fresh read (SQLite used to keep nanoseconds; MySQL rounds and
-  PostgreSQL's driver truncates toward 2000-01-01). A lost response to the insert itself still
-  leaves the outcome unknown (#232 makes creates idempotent). Migration: none at call sites; code
-  that compared a returned entry or delivered row with a sub-microsecond input now sees the
-  truncated value. A test pauses the create after its insert while readers are locked out, on
-  SQLite, PostgreSQL and MySQL, and checks returned and claimed rows against a fresh read.
+  PostgreSQL's driver truncates toward 2000-01-01). A timestamp inside a leap second (chrono's
+  `23:59:60`) is never written, because the backends store it differently (SQLite keeps it,
+  PostgreSQL stores the next second, MySQL refuses it): a request whose `next_attempt_at` or
+  `now` falls inside one is refused with the new `InvalidEntry { field:
+  MailOutboxField::NextAttemptAt | Now, problem: MailOutboxFieldProblem::LeapSecond }` and writes
+  nothing, and a `dispatch_due` clock reading inside one is held at `23:59:59.999999` (the system
+  clock never returns one). A lost response to the insert itself still leaves the outcome unknown
+  (#232 makes creates idempotent). Migration: none at call sites; code that compared a returned
+  entry or delivered row with a sub-microsecond input now sees the truncated value. A test pauses the create after its insert while readers are locked out,
+  on SQLite, PostgreSQL and MySQL, and checks returned and claimed rows against a fresh read;
+  another checks leap-second requests and clock readings on all three.
 
 - **Mail outbox completion is fenced on the claim, and dispatch delivers the claimed row
   (breaking, #204)** — `MailOutboxStore::dispatch_due` claimed a listed row by `id` and then
