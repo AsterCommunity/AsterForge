@@ -23,8 +23,9 @@ import sys
 DOMAIN_CRATES = {
     "aster_forge_audit": {"capabilities": [""], "backend": ""},
     "aster_forge_config": {"capabilities": [""], "backend": ""},
-    # The lock-order witness alone, and with the MFA tables of the `mfa` capability.
-    "aster_forge_auth": {"capabilities": ["", "mfa"], "backend": ""},
+    # The lock-order witness alone, with the MFA tables of the `mfa` capability, and with the
+    # verification token table of the `verification` capability.
+    "aster_forge_auth": {"capabilities": ["", "mfa", "verification"], "backend": ""},
     # Builds without an SMTP TLS backend (#163), so its store alone reaches no TLS at all.
     "aster_forge_mail": {"capabilities": [""], "backend": ""},
     "aster_forge_runtime": {"capabilities": [""], "backend": ""},

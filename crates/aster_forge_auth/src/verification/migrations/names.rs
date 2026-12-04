@@ -1,0 +1,48 @@
+//! The schema names of the verification token table the frozen entries use. The entity carries
+//! the same names as literals; a test pins them to these.
+
+/// Verification token table.
+pub(crate) const TABLE: &str = "aster_forge_auth_verification_tokens";
+/// The encoded subject (primary key part 1).
+pub(crate) const SUBJECT: &str = "subject";
+/// The purpose (primary key part 2).
+pub(crate) const PURPOSE: &str = "purpose";
+/// `link` or `code`.
+pub(crate) const KIND: &str = "kind";
+/// The secret's hash.
+pub(crate) const TOKEN_HASH: &str = "token_hash";
+/// What the token carries.
+pub(crate) const TARGET: &str = "target";
+/// What the issuer re-checks.
+pub(crate) const BINDING: &str = "binding";
+/// Attempts left.
+pub(crate) const ATTEMPTS_LEFT: &str = "attempts_left";
+/// The issue's fence.
+pub(crate) const ISSUE_ID: &str = "issue_id";
+/// When it was issued.
+pub(crate) const ISSUED_AT: &str = "issued_at";
+/// When it expires.
+pub(crate) const EXPIRES_AT: &str = "expires_at";
+/// When it was consumed.
+pub(crate) const CONSUMED_AT: &str = "consumed_at";
+/// Every column, in table order.
+#[cfg(test)]
+pub(crate) const COLUMNS: &[&str] = &[
+    SUBJECT,
+    PURPOSE,
+    KIND,
+    TOKEN_HASH,
+    TARGET,
+    BINDING,
+    ATTEMPTS_LEFT,
+    ISSUE_ID,
+    ISSUED_AT,
+    EXPIRES_AT,
+    CONSUMED_AT,
+];
+/// The primary key (`subject`, `purpose`), named as `SeaORM` names an entity's composite key.
+pub(crate) const PRIMARY_KEY: &str = "pk-aster_forge_auth_verification_tokens";
+/// Resolves a link's hash to at most one token.
+pub(crate) const TOKEN_HASH_INDEX: &str = "idx_aster_forge_auth_verification_tokens_token_hash";
+/// Cleanup of expired tokens.
+pub(crate) const EXPIRES_AT_INDEX: &str = "idx_aster_forge_auth_verification_tokens_expires_at";
