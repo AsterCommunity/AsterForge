@@ -2105,7 +2105,8 @@ async fn wait_until_blocked(database: &TestDatabase, clock: &LockAwareClock) {
 /// The columns MFA compares are byte-exact on every backend (`ddl::binary_key`, which on `MySQL`
 /// is `utf8mb4_0900_bin` instead of the case-folding default): recovery-code hashes that differ
 /// only in case or a trailing space are distinct rows under the unique index, and the
-/// confirmation's `pending_envelope` fence matches only the exact envelope.
+/// verification's `secret_envelope` and the confirmation's `pending_envelope` fences match only
+/// the exact envelope.
 async fn compared_columns_are_byte_exact(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let _store = ready_store(&database).await;
@@ -2130,21 +2131,96 @@ async fn compared_columns_are_byte_exact(backend: Backend) {
     execute(
         db,
         &format!(
-            "INSERT INTO {TOTP_TABLE} (account_id, pending_envelope, updated_at) \
-             VALUES ({BOB}, 'Envelope', {at})"
+            "INSERT INTO {TOTP_TABLE} (account_id, secret_envelope, pending_envelope, updated_at) \
+             VALUES ({BOB}, 'Envelope', 'Envelope', {at})"
         ),
     )
     .await;
-    for near in ["envelope", "Envelope "] {
-        let fenced = db
-            .execute_unprepared(&format!(
-                "UPDATE {TOTP_TABLE} SET last_used_step = 1 \
-                 WHERE account_id = {BOB} AND pending_envelope = '{near}'"
-            ))
-            .await
-            .expect("fenced update");
-        assert_eq!(fenced.rows_affected(), 0, "{near:?} is another envelope");
+    for column in ["secret_envelope", "pending_envelope"] {
+        for near in ["envelope", "Envelope "] {
+            let fenced = db
+                .execute_unprepared(&format!(
+                    "UPDATE {TOTP_TABLE} SET last_used_step = 1 \
+                     WHERE account_id = {BOB} AND {column} = '{near}'"
+                ))
+                .await
+                .expect("fenced update");
+            assert_eq!(
+                fenced.rows_affected(),
+                0,
+                "{column}: {near:?} is another envelope"
+            );
+        }
     }
+    database.cleanup().await;
+}
+
+/// A clock that, the one time the verification reads it (after the active secret was read under
+/// the MFA lock, before the conditional update), replaces that secret in the same transaction,
+/// as a re-enrolment slipping in between the read and the update would.
+struct ReplaceSecretOnRead<'t> {
+    txn: &'t aster_forge_db::transaction::TransactionRef<'t>,
+    at: i64,
+    replaced: std::sync::atomic::AtomicBool,
+}
+
+impl Clock for ReplaceSecretOnRead<'_> {
+    fn now_unix_seconds(&self) -> Result<i64, AuthError> {
+        if !self.replaced.swap(true, Ordering::SeqCst) {
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(self.txn.execute_unprepared(&format!(
+                    "UPDATE {TOTP_TABLE} SET secret_envelope = 'replaced' \
+                     WHERE account_id = {ALICE}"
+                )))
+            })
+            .expect("replace the secret");
+        }
+        Ok(self.at)
+    }
+}
+
+/// The verification spends a step only of the secret it checked the code against: its
+/// conditional update is bound to the envelope read under the lock. A code that matched the old
+/// secret, when that secret was replaced between the read and the update, is `Rejected` and
+/// spends nothing (an update bound only to the account and step would accept it). Runs on every
+/// backend: the replacement happens inside the verification's own transaction, at the clock read
+/// between the two statements.
+async fn the_spent_step_is_bound_to_the_secret_read(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = ready_store(&database).await;
+    let db = &database.db;
+    let budget = ample().await;
+    let clock = TestClock::at(T0);
+    adopt_fixed(db, &store, ALICE, &clock).await;
+    let at = T0 + 2 * STEP;
+    let code = raw_code_at(FIXED, at);
+    let outcome = with_auth_transaction(db, async |auth| {
+        let auth = auth.account_locked(ALICE).advance::<Mfa>();
+        let clock = ReplaceSecretOnRead {
+            txn: auth.transaction(),
+            at,
+            replaced: std::sync::atomic::AtomicBool::new(false),
+        };
+        store.verify_totp_in(&auth, &budget, &clock, &code).await
+    })
+    .await
+    .expect("verify");
+    assert_eq!(
+        outcome,
+        SecondFactorOutcome::Rejected,
+        "a code of the replaced secret"
+    );
+    let spent: Option<i64> = db
+        .query_one_raw(Statement::from_string(
+            database.backend(),
+            format!("SELECT last_used_step FROM {TOTP_TABLE} WHERE account_id = {ALICE}"),
+        ))
+        .await
+        .expect("read")
+        .expect("one row")
+        .try_get_by_index(0)
+        .expect("step");
+    assert_eq!(spent, None, "no step of the new secret was spent");
     database.cleanup().await;
 }
 
@@ -2178,6 +2254,7 @@ async fn contract(backend: Backend) {
     // D1, the clock read after the lock wait, runs on PostgreSQL and MySQL only (see
     // `confirmation_reads_the_clock_after_the_lock_wait`): on SQLite the order is structural.
     compared_columns_are_byte_exact(backend).await;
+    the_spent_step_is_bound_to_the_secret_read(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -23,11 +23,8 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .not_null()
                 .primary_key(),
         )
-        .col(
-            ColumnDef::new(Alias::new(names::SECRET_ENVELOPE))
-                .string_len(512)
-                .null(),
-        )
+        // The verification's fence (`WHERE secret_envelope = ?`): compared byte for byte.
+        .col(binary_key(backend, names::SECRET_ENVELOPE, 512).null())
         .col(timestamp(backend, names::ENABLED_AT).null())
         .col(
             ColumnDef::new(Alias::new(names::LAST_USED_STEP))

@@ -64,7 +64,9 @@ fn every_identifier_fits_the_postgres_limit() {
 
 fn mfa_tables() -> [EntityTable; 2] {
     [
-        EntityTable::of::<totp_factor::Entity>().binary_key(names::PENDING_ENVELOPE),
+        EntityTable::of::<totp_factor::Entity>()
+            .binary_key(names::SECRET_ENVELOPE)
+            .binary_key(names::PENDING_ENVELOPE),
         EntityTable::of::<recovery_code::Entity>()
             .unique_index(
                 names::RECOVERY_ACCOUNT_HASH_INDEX,
