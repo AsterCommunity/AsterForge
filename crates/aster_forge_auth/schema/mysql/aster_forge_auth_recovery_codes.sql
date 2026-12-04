@@ -7,7 +7,7 @@
 item PRIMARY KEY (`id`)
 item UNIQUE KEY `idx_aster_forge_auth_recovery_codes_account_hash` (`account_id`,`code_hash`)
 item `account_id` bigint NOT NULL
-item `code_hash` varchar(64) NOT NULL
+item `code_hash` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
 item `created_at` datetime(6) NOT NULL
 item `id` bigint NOT NULL AUTO_INCREMENT
 item `used_at` datetime(6) DEFAULT NULL

@@ -88,6 +88,10 @@ cutover: stop old instances before the new one migrates. (#139)
   - **Recovery codes**: 10 by default (1 to 32), 80 random bits each, stored as
     a prefixed SHA-256 and consumed by one conditional update, so each is used
     at most once and only by its account.
+  - The compared columns (`code_hash`, unique per account, and the
+    confirmation's `pending_envelope` fence) are `ddl::binary_key`: byte for
+    byte on every backend (`utf8mb4_0900_bin` on MySQL), so values differing
+    only in case or a trailing space never match.
   - **Budget**: `SecondFactorBudget` is a GCRA tier per account on the
     cache's `GcraLimiter`. Every check takes an attempt first; an attempt over
     the budget returns `Limited` without touching the store. The budget is per

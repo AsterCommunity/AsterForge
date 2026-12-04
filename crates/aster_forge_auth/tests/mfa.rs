@@ -2047,6 +2047,58 @@ async fn wait_until_blocked<T>(database: &TestDatabase, confirmation: &tokio::ta
     }
 }
 
+/// The columns MFA compares are byte-exact on every backend (`ddl::binary_key`, which on `MySQL`
+/// is `utf8mb4_0900_bin` instead of the case-folding default): recovery-code hashes that differ
+/// only in case or a trailing space are distinct rows under the unique index, and the
+/// confirmation's `pending_envelope` fence matches only the exact envelope.
+async fn compared_columns_are_byte_exact(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let _store = ready_store(&database).await;
+    let db = &database.db;
+    let at = "'2026-01-01 00:00:00'";
+    for hash in ["abc", "ABC", "abc "] {
+        execute(
+            db,
+            &format!(
+                "INSERT INTO {RECOVERY_TABLE} (account_id, code_hash, used_at, created_at) \
+                 VALUES ({ALICE}, '{hash}', NULL, {at})"
+            ),
+        )
+        .await;
+    }
+    let count: i64 = db
+        .query_one_raw(Statement::from_string(
+            database.backend(),
+            format!("SELECT COUNT(*) FROM {RECOVERY_TABLE} WHERE account_id = {ALICE}"),
+        ))
+        .await
+        .expect("count")
+        .expect("one row")
+        .try_get_by_index(0)
+        .expect("count");
+    assert_eq!(count, 3, "case and trailing space make distinct hashes");
+
+    execute(
+        db,
+        &format!(
+            "INSERT INTO {TOTP_TABLE} (account_id, pending_envelope, updated_at) \
+             VALUES ({BOB}, 'Envelope', {at})"
+        ),
+    )
+    .await;
+    for near in ["envelope", "Envelope "] {
+        let fenced = db
+            .execute_unprepared(&format!(
+                "UPDATE {TOTP_TABLE} SET last_used_step = 1 \
+                 WHERE account_id = {BOB} AND pending_envelope = '{near}'"
+            ))
+            .await
+            .expect("fenced update");
+        assert_eq!(fenced.rows_affected(), 0, "{near:?} is another envelope");
+    }
+    database.cleanup().await;
+}
+
 // --- Backends ----------------------------------------------------------------------------------------------
 
 async fn contract(backend: Backend) {
@@ -2075,6 +2127,7 @@ async fn contract(backend: Backend) {
     a_failed_write_rolls_back_its_earlier_writes(backend).await;
     each_budget_fallback_applies_while_redis_is_down(backend).await;
     confirmation_reads_the_clock_after_the_lock_wait(backend).await;
+    compared_columns_are_byte_exact(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

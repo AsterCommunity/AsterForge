@@ -2,7 +2,7 @@
 //! new entry.
 
 use aster_forge_db_migration::CreateForgeTable;
-use aster_forge_db_migration::ddl::timestamp;
+use aster_forge_db_migration::ddl::{binary_key, timestamp};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
@@ -30,11 +30,8 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .big_integer()
                 .not_null(),
         )
-        .col(
-            ColumnDef::new(Alias::new(names::CODE_HASH))
-                .string_len(64)
-                .not_null(),
-        )
+        // Unique per account and looked up by equality: compared byte for byte.
+        .col(binary_key(backend, names::CODE_HASH, 64).not_null())
         .col(timestamp(backend, names::USED_AT).null())
         .col(timestamp(backend, names::CREATED_AT).not_null())
         .to_owned()

@@ -1,7 +1,7 @@
 //! Frozen: creates `aster_forge_auth_totp_factors`. A later change is a new entry.
 
 use aster_forge_db_migration::CreateForgeTable;
-use aster_forge_db_migration::ddl::timestamp;
+use aster_forge_db_migration::ddl::{binary_key, timestamp};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
@@ -34,11 +34,8 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .big_integer()
                 .null(),
         )
-        .col(
-            ColumnDef::new(Alias::new(names::PENDING_ENVELOPE))
-                .string_len(512)
-                .null(),
-        )
+        // The confirmation's fence (`WHERE pending_envelope = ?`): compared byte for byte.
+        .col(binary_key(backend, names::PENDING_ENVELOPE, 512).null())
         .col(timestamp(backend, names::PENDING_EXPIRES_AT).null())
         .col(timestamp(backend, names::UPDATED_AT).not_null())
         .to_owned()

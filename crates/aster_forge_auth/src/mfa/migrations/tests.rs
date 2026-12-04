@@ -64,11 +64,13 @@ fn every_identifier_fits_the_postgres_limit() {
 
 fn mfa_tables() -> [EntityTable; 2] {
     [
-        EntityTable::of::<totp_factor::Entity>(),
-        EntityTable::of::<recovery_code::Entity>().unique_index(
-            names::RECOVERY_ACCOUNT_HASH_INDEX,
-            &[names::ACCOUNT_ID, names::CODE_HASH],
-        ),
+        EntityTable::of::<totp_factor::Entity>().binary_key(names::PENDING_ENVELOPE),
+        EntityTable::of::<recovery_code::Entity>()
+            .unique_index(
+                names::RECOVERY_ACCOUNT_HASH_INDEX,
+                &[names::ACCOUNT_ID, names::CODE_HASH],
+            )
+            .binary_key(names::CODE_HASH),
     ]
 }
 
