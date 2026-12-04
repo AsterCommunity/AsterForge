@@ -17,6 +17,8 @@
 )]
 
 pub mod hash;
+#[cfg(feature = "hmac")]
+mod hmac;
 #[cfg(feature = "master-key")]
 mod master_key;
 #[cfg(feature = "secret-envelope")]
@@ -25,8 +27,6 @@ mod sealer;
 pub mod secret_envelope;
 
 pub use hash::bytes_to_hex;
-#[cfg(feature = "hmac-sha256")]
-pub use hash::hmac_sha256_hex;
 #[cfg(feature = "password")]
 pub use hash::{
     PasswordHashPolicy, PasswordHashVerification, PasswordHashVerificationLimits,
@@ -35,6 +35,8 @@ pub use hash::{
 };
 #[cfg(feature = "sha256")]
 pub use hash::{new_sha256, sha256_digest_to_hex, sha256_hex};
+#[cfg(feature = "hmac")]
+pub use hmac::{HmacAlgorithm, HmacTag, hmac_sha256_hex, hmac_sign, hmac_verify};
 #[cfg(feature = "master-key")]
 pub use master_key::{
     MAX_MASTER_KEY_BYTES, MIN_MASTER_KEY_BYTES, MIN_MASTER_KEY_DISTINCT_BYTES, MasterKey,
@@ -73,6 +75,10 @@ pub enum CryptoError {
     /// Keyed message authentication initialization failed.
     #[error("message authentication error: {0}")]
     MessageAuthentication(String),
+
+    /// A message authentication tag does not match the data and key.
+    #[error("message authentication tag mismatch")]
+    MacMismatch,
 
     /// The caller supplied an invalid product-owned secret-envelope context or policy value.
     #[error("invalid secret envelope policy")]

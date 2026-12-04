@@ -1125,7 +1125,6 @@ cutover: stop old instances before the new one migrates. (#139)
   constants) instead of the enum. A single `MailTemplateDefinition` passed as
   `register(&DEFINITION)` must be a `static`, since the code's `Cow` keeps a `const` from being
   promoted to `&'static`; definitions in a `const` slice are unchanged.
-
 - **`aster_forge_mail` chooses its SMTP TLS backend at compile time and builds without one
   (breaking, RFC 0003, #166, #163)** — exactly one of `rustls-aws-lc-rs` (the new **default**),
   `rustls-ring` or `native-tls`; two are a `compile_error!`. The rustls features map to lettre's
@@ -1143,6 +1142,20 @@ cutover: stop old instances before the new one migrates. (#139)
   feature to `rustls-aws-lc-rs` (or `rustls-ring`); a product that set `default-features = false`
   must name a backend, or SMTP is plaintext only; add an arm for `MailDeliveryError::Tls` (a
   configuration error) to the product's error mapping.
+- **Forge-owned HMAC JWTs (breaking, #269)** — `aster_forge_auth` replaces `jsonwebtoken` with
+  `aster_forge_crypto` HMAC. HS256, HS384, HS512, and existing sessions remain compatible: the
+  issued bytes are unchanged. The protected header must be exactly `{"typ":"JWT","alg":…}`, as
+  Forge always issued it; a header with any other field (`crit`, `b64`, `kid`, an extension), a
+  missing or other `typ`, or a header or payload that is not a JSON object is `InvalidToken`.
+  `jwt` is now the default feature; the `aws-lc-rs` and `rust-crypto` features are removed. Replace explicit `aws-lc-rs` or `rust-crypto` auth features
+  with `jwt` and remove any calls to `initialize_jwt_crypto_provider()` or matches on its two
+  provider error variants.
+  `aster_forge_crypto` gains one typed HMAC API behind a single feature `hmac`, which replaces
+  `hmac-sha256`: `HmacAlgorithm::{Sha256, Sha384, Sha512}`, `hmac_sign` returning an `HmacTag`
+  (`as_bytes()`), and `hmac_verify`, which returns the new `CryptoError::MacMismatch` for a wrong
+  or truncated tag instead of a boolean. `hmac_sha256_hex` stays. Migration: rename the
+  `hmac-sha256` feature to `hmac` (AsterDrive: `Cargo.toml:294`); `CryptoError` gains the
+  `MacMismatch` variant.
 
 - **`aster_forge_db` and `aster_forge_redis` choose their TLS backend at compile time; ring
   leaves the default database build (breaking, RFC 0003, closes #166)** — each takes exactly one
@@ -1184,18 +1197,6 @@ cutover: stop old instances before the new one migrates. (#139)
     brings ring and now fails the provider probe); replace matches on
     `RedisClientError::TlsBackendNotCompiled` with `RedisClientError::Tls` and add an arm for
     `DbError::Tls`; delete calls to `aster_forge_redis::tls_backend()`.
-
-- **No JWT provider installation: jsonwebtoken's backend is checked at compile time (breaking,
-  RFC 0003 rule 5)** — `aster_forge_auth::initialize_jwt_crypto_provider()`,
-  `AuthError::CryptoProviderNotInitialized` and `AuthError::CryptoProviderAlreadyInstalled` are
-  removed without replacement, and signing and verification no longer check an initialization
-  flag. jsonwebtoken chooses its process-wide provider from the one backend compiled in
-  (`aws-lc-rs` or `rust-crypto`) on first use. A second jsonwebtoken backend enabled anywhere in
-  the dependency graph, which would defeat that choice and panic on the first token, now fails the
-  build with E0659 (an ambiguous `rust_crypto` or `aws_lc`); the error site names
-  `cargo tree -e features -i jsonwebtoken` to find the dependency. Migration: delete the startup
-  call and any match arms on the two removed variants. A product that installs the same backend
-  through jsonwebtoken itself still works.
 - **One shared idempotency key: `aster_forge_utils::idempotency_key::IdempotencyKey` replaces
   `TaskDedupeKey` (breaking, #232)** — the caller-supplied identity of one logical create now has
   a single type for every store that dedupes inserts (task enqueueing today; the mail outbox

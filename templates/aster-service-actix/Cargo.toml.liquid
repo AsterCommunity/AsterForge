@@ -25,7 +25,6 @@ aster_forge_alloc = { git = "https://github.com/AsterCommunity/AsterForge", pack
 aster_forge_api = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_api" }
 aster_forge_api_docs_macros = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_api_docs_macros" }
 aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_audit" }
-aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_auth" }
 aster_forge_cache = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_cache" }
 aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_config" }
 aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_crypto" }
@@ -145,9 +144,6 @@ aster_forge_alloc.workspace = true
 aster_forge_api.workspace = true
 aster_forge_api_docs_macros.workspace = true
 aster_forge_audit = { workspace = true, features = ["store"] }
-# Selects the JWT crypto backend (`aws-lc-rs` by default) that the scrape checker's password
-# runtime is compiled with; the template issues no tokens itself.
-aster_forge_auth.workspace = true
 aster_forge_cache = { workspace = true, features = ["memory", "redis", "runtime-component"] }
 aster_forge_config = { workspace = true, features = ["db", "redis-pubsub"] }
 aster_forge_db.workspace = true
