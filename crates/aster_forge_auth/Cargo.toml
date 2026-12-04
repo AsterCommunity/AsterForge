@@ -130,6 +130,36 @@ os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
 
+# The account port contract (`test_support::account_port`) against the reference port, a
+# fixture product table, on SQLite; with no JWT, and with the doctests of the port types.
+[[package.metadata.aster-forge.test]]
+name = "account-port"
+no-default-features = true
+features = ["test-support"]
+tests = ["account_port"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test", "doctest", "clippy", "doc"]
+
+# `account-flows` alone in a consumer outside the workspace, so feature unification can't hide a
+# missing feature dependency.
+[[package.metadata.aster-forge.test]]
+name = "account-flows-isolated"
+no-default-features = true
+features = ["account-flows"]
+isolated = true
+toolchain = "msrv"
+
+# The same contract on PostgreSQL and MySQL, plus the lock-wait checks only they can observe.
+[[package.metadata.aster-forge.test]]
+name = "account-port-containers"
+no-default-features = true
+features = ["database-container-tests"]
+tests = ["account_port"]
+services = ["postgres", "mysql"]
+toolchain = "msrv"
+checks = ["test"]
+
 # `store` builds without the migration crate, sea-orm-migration or a database TLS backend (the
 # script checks every domain crate's store; it runs here so auth changes trigger it).
 [[package.metadata.aster-forge.test]]
@@ -147,7 +177,7 @@ toolchain = "msrv"
 [package.metadata.docs.rs]
 # JWT backends are mutually exclusive; document the default AWS-LC backend.
 no-default-features = true
-features = ["aws-lc-rs", "password", "login-backoff", "credentials", "store"]
+features = ["aws-lc-rs", "password", "login-backoff", "credentials", "store", "account-flows"]
 
 [features]
 default = ["aws-lc-rs"]
@@ -172,6 +202,15 @@ login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 # `AccountId` stores: the `AuthTxn` lock-order witness over a transaction
 # `with_auth_transaction` begins. Never selects a database TLS backend.
 store = ["dep:aster_forge_db", "dep:sea-orm"]
+# The account port (`AccountPort`) and the account types the account flows (#153) use: the
+# product's account table, shaped like the planned Forge account store. Its login lookup feeds
+# `CredentialVerifier`, hence `credentials`.
+account-flows = ["store", "credentials", "dep:chrono"]
+# Test-only: the account port conformance suite (`test_support::account_port`), which products
+# run against their own `AccountPort` on every backend they support.
+test-support = ["account-flows", "tokio/macros", "tokio/time"]
+# Test-only: the account port suite on PostgreSQL and MySQL containers (needs Docker).
+database-container-tests = ["test-support"]
 
 [dependencies]
 aster_forge_cache = { workspace = true, optional = true }
@@ -180,6 +219,7 @@ aster_forge_crypto = { workspace = true, optional = true }
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_validation = { workspace = true, optional = true }
 async-trait = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
 jsonwebtoken = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
@@ -194,7 +234,9 @@ async-trait.workspace = true
 aster_forge_cache = { workspace = true, features = ["memory"] }
 # Tests pick the rustls backend, as a product would.
 aster_forge_db = { workspace = true, features = ["rustls"] }
-aster_forge_test = { workspace = true, features = ["redis"] }
+aster_forge_db_migration = { workspace = true, features = ["rustls"] }
+aster_forge_test = { workspace = true, features = ["mysql", "postgres", "redis"] }
+sea-orm-migration.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
@@ -232,6 +274,11 @@ required-features = ["login-backoff"]
 name = "account"
 path = "tests/account.rs"
 required-features = ["store"]
+
+[[test]]
+name = "account_port"
+path = "tests/account_port.rs"
+required-features = ["test-support"]
 
 [[test]]
 name = "login_backoff_redis"

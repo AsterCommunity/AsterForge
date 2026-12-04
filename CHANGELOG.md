@@ -112,6 +112,29 @@ cutover: stop old instances before the new one migrates. (#139)
   `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1` regenerates the snapshots (never a released schema).
   `aster_forge_db_migration`, `aster_forge_audit`, `aster_forge_mail` and `aster_forge_tasks`
   commit theirs. (#169)
+- **The account port: the product's account table as Forge's account flows use it (#153)** —
+  `aster_forge_auth`'s new feature `account-flows` (implies `store` and `credentials`; no JWT,
+  no database TLS backend) adds `AccountPort`, which the product implements over its own
+  account table, shaped exactly like the planned Forge account store (in #230 phase 2 Forge
+  provides these signatures and the product's implementation goes away): `lock` (to `stage::Account`, or `NotFound` with the witness
+  back at `Open`), `create` (`Created`, or `UsernameTaken` / `EmailTaken` with nothing written
+  and the transaction usable), `find_in` and `find_login_in` by one `AccountKey`
+  (`Id`, `PublicId`, `Username`, `Email`, the confirmed address only), and the writes of the
+  locked account `set_password` (`PasswordChange::{Chosen, Temporary, Rehash}`), `set_email`
+  (`EmailChange::{Changed, Unchanged, Taken}`), `set_email_verification`, `set_pending_email`,
+  `set_status`, `bump_session_version` and `delete` (consumes the witness). The trait
+  documents the contract: one session-version rule, the clock read once after the lock, no
+  write without a change, byte-exact keys, and fail-closed reads of non-canonical stored
+  values into `Account` (typed `Username`, `NormalizedEmail`, `AccountPublicId`,
+  `AccountStatus`, `SessionVersion`). `LoginAccount` carries the stored hash to
+  `CredentialVerifier` only. Test-only `test-support` adds the executable contract,
+  `test_support::account_port::check_account_port`, which products run against their port on
+  every backend (`AccountPortFixture`); on PostgreSQL and MySQL it also checks lock waits
+  through the servers' lock-wait views. Forge runs it against a reference port over a fixture
+  product table on SQLite, PostgreSQL and MySQL (`database-container-tests`, test-only).
+  **Breaking:** `PasswordHashRuntime::hash_password` returns `PasswordHash` (only it makes one;
+  `as_str()` for the product's column; `Debug` redacted) instead of `String`, and
+  `SessionVersion` no longer needs the `jwt` feature (same path, `aster_forge_auth::SessionVersion`).
 - **`AccountId` and the auth lock-order witness** — `aster_forge_auth::AccountId(i64)`
   is the product's account id. With feature `store` (no database TLS backend),
   `AuthTxn<'t, Stage>` witnesses the global lock order of auth writes: (open →)

@@ -128,7 +128,6 @@ Registered L2 same-layer edge: `external_auth → auth` (`default-features = fal
 | Crate | Role | Current dependencies |
 | --- | --- | --- |
 | `aster_forge_middleware` | HTTP middleware and Actix/Axum adapters | `auth?`, `cache` (no backend, only `GcraLimitConfig`, #209), `metrics?`, `utils` |
-| Account-flow kernel (planned) | Activation, reset, email change, external sign-in flows | decided by the auth redo |
 
 ### Test support
 

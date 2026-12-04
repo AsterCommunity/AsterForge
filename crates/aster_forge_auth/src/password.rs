@@ -31,6 +31,27 @@ pub enum PasswordWorkError {
 }
 type Result<T> = std::result::Result<T, PasswordWorkError>;
 
+/// A password hash [`PasswordHashRuntime::hash_password`] made: the only way to get one, so a
+/// value of this type is always a hash, never a password or arbitrary text. The product stores
+/// it ([`Self::as_str`]); a stored hash read back is plain text again (it may predate the current
+/// policy or be corrupt), and only the hash checks read it. `Debug` hides it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PasswordHash(String);
+
+impl PasswordHash {
+    /// The hash in PHC string form, for the product's column.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for PasswordHash {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("PasswordHash(..)")
+    }
+}
+
 /// Default number of concurrent memory-hard password jobs.
 pub const DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY: usize = 2;
 
@@ -101,7 +122,7 @@ impl PasswordHashRuntime {
     ///
     /// # Errors
     /// Returns an error when the worker is closed, fails, or cannot hash the input.
-    pub async fn hash_password(&self, password: &str) -> Result<String> {
+    pub async fn hash_password(&self, password: &str) -> Result<PasswordHash> {
         let permit = self.acquire().await?;
         let password = password.to_owned();
         let policy = self.policy;
@@ -112,6 +133,7 @@ impl PasswordHashRuntime {
         })
         .await
         .map_err(|_| PasswordWorkError::Worker)?
+        .map(PasswordHash)
         .map_err(PasswordWorkError::from)
     }
 
@@ -385,7 +407,12 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        assert!(hash.starts_with("$argon2id$v=19$m=8,t=1,p=1$"));
+        assert!(hash.as_str().starts_with("$argon2id$v=19$m=8,t=1,p=1$"));
+        assert_eq!(
+            format!("{hash:?}"),
+            "PasswordHash(..)",
+            "Debug hides the hash"
+        );
     }
 
     #[tokio::test]
@@ -422,7 +449,7 @@ mod tests {
         let hash = runtime.hash_password("next-password").await.unwrap();
         assert!(
             runtime
-                .verify_password("next-password", &hash)
+                .verify_password("next-password", hash.as_str())
                 .await
                 .unwrap()
                 .is_valid

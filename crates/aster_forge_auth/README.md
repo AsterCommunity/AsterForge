@@ -48,7 +48,7 @@ aster_forge_auth = "=0.1.0-alpha.3"
 
 Default features: `aws-lc-rs`.
 
-Available features: `aws-lc-rs`, `credentials`, `jwt`, `login-backoff`, `login-backoff-redis-tests`, `password`, `rust-crypto`. Select features according to the integration documentation.
+Available features: `account-flows`, `aws-lc-rs`, `credentials`, `jwt`, `login-backoff`, `password`, `rust-crypto`, `store`; test-only: `database-container-tests`, `login-backoff-redis-tests`, `test-support`. Select features according to the integration documentation.
 
 ## Documentation
 
