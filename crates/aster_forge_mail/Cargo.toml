@@ -102,7 +102,7 @@ default = ["rustls-aws-lc-rs"]
 # FIXME(TLS): lettre bundles a root store only in `rustls-tls`, which also forces ring, so the
 # rustls features enable `webpki-roots` (the store `rustls-tls` bundled) themselves, and
 # `src/sender.rs` names it (lettre 0.11.24 refuses to compile rustls without a store); remove
-# when lettre offers a provider-neutral rustls bundle (tracked in #248).
+# when lettre offers a provider-neutral rustls bundle (tracked in #249).
 rustls-aws-lc-rs = [
     "lettre/tokio1-rustls",
     "lettre/aws-lc-rs",
