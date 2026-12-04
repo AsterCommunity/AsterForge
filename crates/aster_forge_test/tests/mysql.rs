@@ -148,3 +148,70 @@ async fn mysql_schema_fixture_reuses_rebuilds_and_recovers_missing_database() {
     container.drop_shared_database(&resource).await;
     SuiteFixtureLock::acquire(&suite, spec.fixture).clear();
 }
+
+/// Starting the container drops the databases a process of an earlier run registered and then
+/// exited without dropping, and forgets them; a live process's database stays.
+#[tokio::test]
+async fn start_drops_databases_left_by_exited_processes_and_keeps_live_ones() {
+    use aster_forge_test::state::ContainerStateLock;
+    let suite = TestContainerSuite::new("forge-test-mysql-stale");
+    let container = MysqlTestContainer::start(&suite).await;
+    let stale = unique_database_name("stale");
+    let live = unique_database_name("live");
+    let root = Database::connect(container.root_url())
+        .await
+        .expect("MySQL root connection should open");
+    for name in [&stale, &live] {
+        root.execute_unprepared(&format!("CREATE DATABASE `{name}`"))
+            .await
+            .expect("test database should be created");
+    }
+    container.remember_resource(&live);
+    {
+        // A process that no longer exists (no pid reaches u32::MAX) registered `stale`.
+        let lock = ContainerStateLock::acquire(&suite, "mysql");
+        let mut registry = lock.load();
+        registry.remember_resource(u32::MAX, &stale);
+        lock.save(&registry);
+    }
+
+    let restarted = MysqlTestContainer::start(&suite).await;
+
+    let existing = |name: String| {
+        let root = &root;
+        async move {
+            root.query_one_raw(Statement::from_sql_and_values(
+                DbBackend::MySql,
+                "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = ?",
+                [name.into()],
+            ))
+            .await
+            .expect("schemata should be readable")
+            .expect("one row")
+            .try_get_by_index::<i64>(0)
+            .expect("count")
+        }
+    };
+    assert_eq!(
+        existing(stale.clone()).await,
+        0,
+        "the stale database is dropped"
+    );
+    assert_eq!(
+        existing(live.clone()).await,
+        1,
+        "a live process's database stays"
+    );
+    let registry = ContainerStateLock::acquire(&suite, "mysql").load();
+    assert!(
+        !registry.live_resources().contains(&stale.as_str()),
+        "and forgotten"
+    );
+    assert!(registry.live_resources().contains(&live.as_str()));
+
+    root.execute_unprepared(&format!("DROP DATABASE `{live}`"))
+        .await
+        .expect("drop the live database");
+    restarted.forget_resource(&live);
+    root.close().await.expect("close root");
+}

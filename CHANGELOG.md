@@ -1172,7 +1172,12 @@ cutover: stop old instances before the new one migrates. (#139)
   values (mutation-checked), distinct keys
   as distinct rows, the longest key filling the id column, and every import refusal leaving the
   legacy rows unchanged.
-
+- **The shared MySQL test container drops databases left by exited test processes (breaking for
+  `aster_forge_test`)** — `MysqlTestContainer::start` now drops the per-test databases that
+  processes of earlier runs registered and never dropped (never a live process's, never a
+  suite-scoped fixture), then forgets them, as the PostgreSQL container already did. They used to
+  stay registered and on the server; `MysqlTestContainer::stale_resources()` is removed, since
+  nothing is left for a product to clean up.
 - **An audit create can no longer report a stored row as failed (#211; `created_at` precision
   changes)** — `AuditLogStore::create` and `create_in` used `ActiveModel::insert`, which on
   backends without `RETURNING` (MySQL, and SQLite unless sea-orm's `sqlite-use-returning-for-3_35`
