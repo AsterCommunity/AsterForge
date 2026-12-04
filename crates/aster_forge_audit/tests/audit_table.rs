@@ -64,6 +64,16 @@ impl Created for AuditLogCreateOutcome {
     }
 }
 
+/// Atomic audit as a product records it (#272): `create_in` in the product's transaction, here
+/// one of its own on `db`, committed when the create succeeds.
+async fn create(
+    store: &AuditLogStore,
+    db: &DatabaseConnection,
+    request: AuditLogCreate,
+) -> Result<AuditLogCreateOutcome, AuditLogStoreError> {
+    transaction::with_transaction(db, async |txn| store.create_in(txn, request).await).await
+}
+
 fn request(action: &str, created_at: DateTime<Utc>) -> AuditLogCreate {
     AuditLogCreate {
         idempotency_key: fresh_key(),
@@ -141,8 +151,7 @@ async fn the_audit_set_makes_the_store_ready(backend: Backend) {
         [TABLE]
     );
     let store = AuditLogStore::connect(&ready).expect("store");
-    store
-        .create(request("server_start", Utc::now()))
+    create(&store, &database.db, request("server_start", Utc::now()))
         .await
         .expect("write")
         .created();
@@ -331,9 +340,8 @@ async fn facade_round_trip(backend: Backend) {
         created_at: at(0, 1),
     };
     let mut written = Vec::new();
-    for create in [full.clone(), sparse.clone()] {
-        let entry = store
-            .create(create.clone())
+    for requested in [full.clone(), sparse.clone()] {
+        let entry = create(&store, &database.db, requested.clone())
             .await
             .expect("create")
             .created();
@@ -350,7 +358,7 @@ async fn facade_round_trip(backend: Backend) {
                 user_agent: entry.user_agent.clone(),
                 created_at: entry.created_at,
             },
-            create
+            requested
         );
         written.push(entry);
     }
@@ -543,13 +551,16 @@ async fn invalid_requests_write_nothing(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
         .expect("store");
-    let error = store
-        .create(AuditLogCreate {
+    let error = create(
+        &store,
+        &database.db,
+        AuditLogCreate {
             action: String::new(),
             ..request("x", Utc::now())
-        })
-        .await
-        .expect_err("empty action");
+        },
+    )
+    .await
+    .expect_err("empty action");
     assert!(
         matches!(
             error,
@@ -661,7 +672,10 @@ async fn the_same_request_twice_is_one_row(backend: Backend) {
         idempotency_key: key("user.login:request-42"),
         ..request("user.login", at(10, 5))
     };
-    let created = store.create(first.clone()).await.expect("create").created();
+    let created = create(&store, &database.db, first.clone())
+        .await
+        .expect("create")
+        .created();
     assert_eq!(created.idempotency_key, key("user.login:request-42"));
     for created_at in [
         at(10, 5),
@@ -674,7 +688,9 @@ async fn the_same_request_twice_is_one_row(backend: Backend) {
             ..first.clone()
         };
         assert_eq!(
-            store.create(retry.clone()).await.expect("retry"),
+            create(&store, &database.db, retry.clone())
+                .await
+                .expect("retry"),
             AuditLogCreateOutcome::AlreadyPresent(created.clone()),
             "a retry at {created_at} is the same entry"
         );
@@ -703,7 +719,10 @@ async fn a_different_request_under_a_taken_key_conflicts(backend: Backend) {
         idempotency_key: key("team.invite:7"),
         ..request("team.invite", at(0, 0))
     };
-    let created = store.create(first.clone()).await.expect("create").created();
+    let created = create(&store, &database.db, first.clone())
+        .await
+        .expect("create")
+        .created();
     let changes: [fn(&mut AuditLogCreate); 12] = [
         |r| r.user_id = 43,
         |r| "team.invite.resent".clone_into(&mut r.action),
@@ -721,8 +740,7 @@ async fn a_different_request_under_a_taken_key_conflicts(backend: Backend) {
     for (index, change) in changes.into_iter().enumerate() {
         let mut different = first.clone();
         change(&mut different);
-        let error = store
-            .create(different.clone())
+        let error = create(&store, &database.db, different.clone())
             .await
             .map(AuditLogCreateOutcome::into_entry)
             .expect_err("a conflict");
@@ -759,14 +777,17 @@ async fn keys_differing_in_case_are_distinct(backend: Backend) {
     let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
         .expect("store");
     for value in ["Key", "key", "KEY"] {
-        store
-            .create(AuditLogCreate {
+        create(
+            &store,
+            &database.db,
+            AuditLogCreate {
                 idempotency_key: key(value),
                 ..request("case", at(0, 0))
-            })
-            .await
-            .expect("create")
-            .created();
+            },
+        )
+        .await
+        .expect("create")
+        .created();
     }
     let outcome = store
         .create_many(
@@ -784,10 +805,11 @@ async fn keys_differing_in_case_are_distinct(backend: Backend) {
     database.cleanup().await;
 }
 
-/// The response to a create is lost after its insert ran: the create is cancelled at the pause
-/// point right after the insert, so the caller never learns the outcome. Retrying the same
-/// request returns the row the lost attempt stored, and there is exactly one.
-async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend) {
+/// An atomic create cancelled right after its insert (the pause point
+/// `audit_log_create.after_insert`), before the product's transaction commits: the transaction
+/// rolls back with it, so nothing is stored and a retry records exactly one entry. A retry after
+/// a commit whose response was lost finds the row instead (`the_same_request_twice_is_one_row`).
+async fn a_cancelled_create_stores_nothing_and_a_retry_one_row(backend: Backend) {
     use aster_forge_db::interleave::{InterleaveError, Scenario};
 
     let database = TestDatabase::new(backend).await;
@@ -799,28 +821,36 @@ async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend) {
     };
     let scenario = Scenario::new();
     let after_insert = scenario.arm("audit_log_create.after_insert").expect("arm");
-    let (writer, lost) = (store.clone(), entry.clone());
-    let create = scenario.spawn("create", async move { writer.create(lost).await });
+    let (writer, writer_db, lost) = (store.clone(), database.db.clone(), entry.clone());
+    let cancelled = scenario.spawn(
+        "create",
+        async move { create(&writer, &writer_db, lost).await },
+    );
     let paused = after_insert
         .reached()
         .await
         .expect("paused after the insert");
-    create.abort();
+    cancelled.abort();
     drop(paused);
     assert!(matches!(
-        create.join().await,
+        cancelled.join().await,
         Err(InterleaveError::TaskCancelled { .. })
     ));
     after_insert.disarm();
+    assert_eq!(count_rows(&database.db, TABLE).await, 0, "rolled back");
 
-    let AuditLogCreateOutcome::AlreadyPresent(found) =
-        store.create(entry).await.expect("the retry")
-    else {
-        panic!("the retry recorded the entry a second time");
-    };
-    assert_eq!(count_rows(&database.db, TABLE).await, 1, "exactly one row");
-    assert_eq!(stored_entries(&store).await, std::slice::from_ref(&found));
-    assert_eq!(found.action, "file.delete");
+    let recorded = create(&store, &database.db, entry.clone())
+        .await
+        .expect("the retry")
+        .created();
+    assert_eq!(
+        create(&store, &database.db, entry).await.expect("again"),
+        AuditLogCreateOutcome::AlreadyPresent(recorded.clone())
+    );
+    assert_eq!(
+        stored_entries(&store).await,
+        std::slice::from_ref(&recorded)
+    );
     database.cleanup().await;
 }
 
@@ -870,8 +900,7 @@ async fn a_retry_in_an_older_snapshot(backend: Backend) {
     assert_eq!(count_rows(&txn, TABLE).await, 0);
     let batch_txn = repeatable_read(&database.db).await;
     assert_eq!(count_rows(&batch_txn, TABLE).await, 0);
-    let created = other_store
-        .create(entry.clone())
+    let created = create(&other_store, &other, entry.clone())
         .await
         .expect("create elsewhere")
         .created();
@@ -1002,11 +1031,16 @@ async fn concurrent_creates_of_one_request_store_one_row(backend: Backend) {
     }
     let start = std::sync::Arc::new(tokio::sync::Barrier::new(WRITERS));
     let mut writers = Vec::new();
-    for (_, store) in &connections {
-        let (store, entry, start) = (store.clone(), entry.clone(), start.clone());
+    for (connection, store) in &connections {
+        let (store, connection, entry, start) = (
+            store.clone(),
+            connection.clone(),
+            entry.clone(),
+            start.clone(),
+        );
         writers.push(tokio::spawn(async move {
             start.wait().await;
-            store.create(entry).await
+            create(&store, &connection, entry).await
         }));
     }
     let mut created = Vec::new();
@@ -1113,8 +1147,7 @@ async fn a_conflicting_batch_writes_nothing(backend: Backend) {
         idempotency_key: key("payment.refund:1"),
         ..request("payment.refund", at(0, 0))
     };
-    let first = store
-        .create(stored.clone())
+    let first = create(&store, &database.db, stored.clone())
         .await
         .expect("create")
         .created();
@@ -1249,14 +1282,17 @@ async fn a_failed_chunk_keeps_the_chunks_before_it(backend: Backend) {
         .expect("store");
     let requests = above_every_bind_limit("progress");
     let last = requests.last().expect("a request").clone();
-    store
-        .create(AuditLogCreate {
+    create(
+        &store,
+        &database.db,
+        AuditLogCreate {
             details: Some("a different entry".to_owned()),
             ..last.clone()
-        })
-        .await
-        .expect("the key the last request needs")
-        .created();
+        },
+    )
+    .await
+    .expect("the key the last request needs")
+    .created();
     let failure = store
         .create_many(requests.clone())
         .await
@@ -1522,8 +1558,7 @@ async fn adoption_on_a_fresh_install(backend: Backend) {
     assert!(!has_table(&database.db, "audit_logs").await);
     let store = AuditLogStore::connect(&ready).expect("store");
     assert_eq!(
-        store
-            .create(request("first", Utc::now()))
+        create(&store, &database.db, request("first", Utc::now()))
             .await
             .expect("write")
             .created()
@@ -1544,9 +1579,8 @@ async fn adoption_moves_rows_and_ids(backend: Backend) {
     let store = AuditLogStore::connect(&adopt(db).await.expect("adopt")).expect("store");
     assert_eq!(rows(db, TABLE).await, before, "every row moved unchanged");
     assert!(!has_table(db, "audit_logs").await);
-    imported_rows_keep_their_requests(&store).await;
-    let next = store
-        .create(request("after.import", Utc::now()))
+    imported_rows_keep_their_requests(&store, db).await;
+    let next = create(&store, &database.db, request("after.import", Utc::now()))
         .await
         .expect("new row")
         .created()
@@ -1561,7 +1595,7 @@ async fn adoption_moves_rows_and_ids(backend: Backend) {
 /// Imported rows carry the key `legacy:<id>` and the digest of the row's content as imported:
 /// the same request under that key finds the row, whatever its `created_at`, and any other
 /// request conflicts.
-async fn imported_rows_keep_their_requests(store: &AuditLogStore) {
+async fn imported_rows_keep_their_requests(store: &AuditLogStore, db: &DatabaseConnection) {
     let imported = stored_entries(store).await;
     assert_eq!(
         imported
@@ -1584,19 +1618,21 @@ async fn imported_rows_keep_their_requests(store: &AuditLogStore) {
         created_at: Utc::now(),
     };
     assert_eq!(
-        store
-            .create(legacy_request.clone())
+        create(store, db, legacy_request.clone())
             .await
             .expect("the imported request"),
         AuditLogCreateOutcome::AlreadyPresent(imported[0].clone())
     );
     assert!(matches!(
-        store
-            .create(AuditLogCreate {
+        create(
+            store,
+            db,
+            AuditLogCreate {
                 entity_name: Some("someone else".to_owned()),
                 ..legacy_request
-            })
-            .await,
+            }
+        )
+        .await,
         Err(AuditLogStoreError::IdempotencyConflict)
     ));
     assert_eq!(stored_entries(store).await, imported, "nothing written");
@@ -1619,14 +1655,17 @@ async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
         .expect("pre-adoption"),
     )
     .expect("store");
-    let taken = store
-        .create(AuditLogCreate {
+    let taken = create(
+        &store,
+        &database.db,
+        AuditLogCreate {
             idempotency_key: key("legacy:7"),
             ..request("product", at(0, 0))
-        })
-        .await
-        .expect("a product row under the legacy key")
-        .created();
+        },
+    )
+    .await
+    .expect("a product row under the legacy key")
+    .created();
     seed_legacy(db, &[7]).await;
     let before = rows(db, "audit_logs").await;
     // The import a product's adoption migration runs, called directly to see its typed error.
@@ -1673,8 +1712,7 @@ async fn ids_below_one_restart_the_sequence(backend: Backend) {
             seeded,
             "{seeded:?} imported unchanged"
         );
-        let next = store
-            .create(request("after.import", Utc::now()))
+        let next = create(&store, &database.db, request("after.import", Utc::now()))
             .await
             .expect("new row")
             .created()
@@ -1826,14 +1864,17 @@ async fn details_are_limited_on_every_backend(backend: Backend) {
             .unwrap_or_default();
         assert!(mode.contains("STRICT_TRANS_TABLES"), "{mode}");
     }
-    let at_limit = store
-        .create(AuditLogCreate {
+    let at_limit = create(
+        &store,
+        &database.db,
+        AuditLogCreate {
             details: Some("d".repeat(65_535)),
             ..request("details.limit", Utc::now())
-        })
-        .await
-        .expect("exactly 65,535 bytes")
-        .created();
+        },
+    )
+    .await
+    .expect("exactly 65,535 bytes")
+    .created();
     let read = store
         .find_with_filters_cursor(AuditLogQuery {
             action: Some("details.limit"),
@@ -1844,14 +1885,17 @@ async fn details_are_limited_on_every_backend(backend: Backend) {
     assert_eq!(read.items, std::slice::from_ref(&at_limit));
     assert_eq!(at_limit.details.map(|details| details.len()), Some(65_535));
 
-    let error = store
-        .create(AuditLogCreate {
+    let error = create(
+        &store,
+        &database.db,
+        AuditLogCreate {
             details: Some("d".repeat(65_536)),
             ..request("details.over", Utc::now())
-        })
-        .await
-        .map(AuditLogCreateOutcome::into_entry)
-        .expect_err("one byte over is refused, never stored");
+        },
+    )
+    .await
+    .map(AuditLogCreateOutcome::into_entry)
+    .expect_err("one byte over is refused, never stored");
     assert!(
         matches!(
             error,
@@ -1888,8 +1932,7 @@ async fn a_nul_in_any_string_is_refused_on_every_backend(backend: Backend) {
         for value in ["\0ab", "a\0b", "ab\0"] {
             let mut record = request("nul", Utc::now());
             set(&mut record, value.to_owned());
-            let error = store
-                .create(record.clone())
+            let error = create(&store, &database.db, record.clone())
                 .await
                 .map(AuditLogCreateOutcome::into_entry)
                 .expect_err("a NUL is refused");
@@ -1929,8 +1972,7 @@ async fn created_at_is_limited_on_every_backend(backend: Backend) {
     let min = utc("1000-01-01T00:00:00Z");
     let max = utc("9999-12-31T23:59:59.999999Z");
     for created_at in [min, max] {
-        let entry = store
-            .create(request("range.edge", created_at))
+        let entry = create(&store, &database.db, request("range.edge", created_at))
             .await
             .expect("an edge of the range is stored")
             .created();
@@ -1948,8 +1990,7 @@ async fn created_at_is_limited_on_every_backend(backend: Backend) {
 
     let one = Duration::microseconds(1);
     for created_at in [min - one, max + one] {
-        let error = store
-            .create(request("range.out", created_at))
+        let error = create(&store, &database.db, request("range.out", created_at))
             .await
             .map(AuditLogCreateOutcome::into_entry)
             .expect_err("outside the range");
@@ -2004,8 +2045,7 @@ async fn returned_entries_equal_a_fresh_read(backend: Backend) {
     ];
     let mut returned = Vec::new();
     for (created_at, stored) in cases {
-        let entry = store
-            .create(request("returned", created_at))
+        let entry = create(&store, &database.db, request("returned", created_at))
             .await
             .expect("create")
             .created();
@@ -2069,108 +2109,6 @@ async fn returned_entries_equal_a_fresh_read(backend: Backend) {
     database.cleanup().await;
 }
 
-/// A failure after the insert cannot fail `create`, so a retry cannot store the row twice (#211).
-/// The create is paused right after its insert (`audit_log_create.after_insert`) while another
-/// connection locks every reader out of the table: from then on, any statement on the store's
-/// connection fails with a retryable lock timeout, the failure that `ActiveModel::insert`'s
-/// read-back on `MySQL` turned a stored row into. The create still returns its entry, exactly one
-/// row exists, and a fresh read equals the entry.
-async fn a_failure_after_the_insert_cannot_fail_the_create(backend: Backend) {
-    use aster_forge_db::interleave::Scenario;
-
-    let database = TestDatabase::new(backend).await;
-    migrate_audit(&database.db).await.expect("migrate");
-    // The store gets one connection whose lock waits end quickly, the locker another.
-    let store_db = database.second_connection().await;
-    store_db
-        .execute_unprepared(match backend {
-            Backend::Sqlite => "PRAGMA busy_timeout = 50",
-            #[cfg(feature = "database-container-tests")]
-            Backend::Postgres => "SET lock_timeout = '50ms'",
-            #[cfg(feature = "database-container-tests")]
-            Backend::MySql => "SET SESSION lock_wait_timeout = 1",
-        })
-        .await
-        .expect("short lock waits");
-    let store = AuditLogStore::connect(
-        &SchemaPreflight::new(&store_db)
-            .require::<AuditLogStore>()
-            .run()
-            .await
-            .expect("preflight"),
-    )
-    .expect("store");
-    let locker = database.second_connection().await;
-
-    let scenario = Scenario::new();
-    let after_insert = scenario.arm("audit_log_create.after_insert").expect("arm");
-    let writer = store.clone();
-    let create = scenario.spawn("create", async move {
-        writer.create(request("once", at(30, 0))).await
-    });
-    let paused = after_insert
-        .reached()
-        .await
-        .expect("paused after the insert");
-    let (lock, unlock): (&[&str], &str) = match backend {
-        // In the default rollback journal an exclusive lock keeps every reader out.
-        Backend::Sqlite => (&["BEGIN EXCLUSIVE"], "ROLLBACK"),
-        #[cfg(feature = "database-container-tests")]
-        Backend::Postgres => (
-            &[
-                "BEGIN",
-                "LOCK TABLE aster_forge_audit_logs IN ACCESS EXCLUSIVE MODE",
-            ],
-            "ROLLBACK",
-        ),
-        #[cfg(feature = "database-container-tests")]
-        Backend::MySql => (
-            &["LOCK TABLES aster_forge_audit_logs WRITE"],
-            "UNLOCK TABLES",
-        ),
-    };
-    for statement in lock {
-        locker
-            .execute_unprepared(statement)
-            .await
-            .expect("lock readers out");
-    }
-    paused.release();
-    let created = create.join().await.expect("create task");
-
-    // The lock is real: a statement on the store's connection now fails with the retryable
-    // error a read-back would have surfaced.
-    let blocked = store
-        .count_created_between(at(0, 0), at(60, 0))
-        .await
-        .expect_err("readers are locked out");
-    let AuditLogStoreError::Database(blocked) = blocked else {
-        panic!("expected a database error, got {blocked:?}");
-    };
-    assert_eq!(
-        blocked.database_error_kind(),
-        Some(DatabaseErrorKind::LockTimeout)
-    );
-    assert!(blocked.is_retryable());
-    locker.execute_unprepared(unlock).await.expect("unlock");
-
-    let entry = created
-        .unwrap_or_else(|error| {
-            panic!("the stored row was reported as failed: {error:?}");
-        })
-        .created();
-    assert_eq!(count_rows(&database.db, TABLE).await, 1, "exactly one row");
-    let fresh = store
-        .find_with_filters_cursor(query(10))
-        .await
-        .expect("read")
-        .items;
-    assert_eq!(fresh, [entry], "the entry is the stored row");
-    locker.close().await.expect("close locker");
-    store_db.close().await.expect("close store connection");
-    database.cleanup().await;
-}
-
 // --- Snapshot ---------------------------------------------------------------------------------
 
 /// The total and the page come from one snapshot. The cursor query is paused between its count
@@ -2208,18 +2146,18 @@ async fn the_total_and_the_page_share_one_snapshot(backend: Backend) {
     let paused = after_count.reached().await.expect("paused after the count");
 
     let writer = database.second_connection().await;
-    let concurrent = AuditLogStore::connect(
+    let second = AuditLogStore::connect(
         &SchemaPreflight::new(&writer)
             .require::<AuditLogStore>()
             .run()
             .await
             .expect("preflight"),
     )
-    .expect("second store")
-    .create(request("snap", at(100, 0)))
-    .await
-    .expect("concurrent insert commits")
-    .created();
+    .expect("second store");
+    let concurrent = create(&second, &writer, request("snap", at(100, 0)))
+        .await
+        .expect("concurrent insert commits")
+        .created();
     paused.release();
     let slice = page.join().await.expect("page task").expect("page");
 
@@ -2271,7 +2209,7 @@ async fn driver_errors_keep_their_classification(backend: Backend) {
     ))
     .await
     .expect("explicit id");
-    let result = store.create(request("next", Utc::now())).await;
+    let result = create(&store, &database.db, request("next", Utc::now())).await;
     if backend_is_postgres(db) {
         let error = result.expect_err("the sequence still hands out 1");
         let AuditLogStoreError::Database(error) = error else {
@@ -2303,7 +2241,7 @@ async fn contract(backend: Backend) {
     the_same_request_twice_is_one_row(backend).await;
     a_different_request_under_a_taken_key_conflicts(backend).await;
     keys_differing_in_case_are_distinct(backend).await;
-    a_retry_after_a_lost_response_finds_the_row(backend).await;
+    a_cancelled_create_stores_nothing_and_a_retry_one_row(backend).await;
     #[cfg(feature = "database-container-tests")]
     if !matches!(backend, Backend::Sqlite) {
         a_retry_in_an_older_snapshot(backend).await;
@@ -2326,7 +2264,6 @@ async fn contract(backend: Backend) {
     a_nul_in_any_string_is_refused_on_every_backend(backend).await;
     created_at_is_limited_on_every_backend(backend).await;
     returned_entries_equal_a_fresh_read(backend).await;
-    a_failure_after_the_insert_cannot_fail_the_create(backend).await;
 }
 
 #[tokio::test]

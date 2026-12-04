@@ -867,9 +867,9 @@ cutover: stop old instances before the new one migrates. (#139)
   retry wrote a second audit entry for one action. `AuditLogCreate` now requires
   `idempotency_key: IdempotencyKey` (`aster_forge_utils::idempotency_key`), stored in a unique
   byte-wise column, and the row stores `request_digest`, a SHA-256 over a versioned tag and every
-  content field (no `created_at`), fixed at insert. `create` and `create_in` run one
+  content field (no `created_at`), fixed at insert. `create_in` runs one
   `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING` (`ON DUPLICATE KEY UPDATE id = id` on
-  MySQL, never `INSERT IGNORE`) and return `AuditLogCreateOutcome`: `Created(entry)` (built
+  MySQL, never `INSERT IGNORE`) and returns `AuditLogCreateOutcome`: `Created(entry)` (built
   without a read-back, as before), or, when the key is taken, the stored row read with a locking
   read: `AlreadyPresent(entry)` when its digest equals the request's (the stored row keeps the
   first `created_at`), the new `AuditLogStoreError::IdempotencyConflict` when it differs.
@@ -895,7 +895,9 @@ cutover: stop old instances before the new one migrates. (#139)
   that must not happen without their entry), where any audit failure, an `IdempotencyConflict`
   included, rolls the business back by design. There is no third mode that writes on the
   caller's connection and swallows the error; the crate docs open with a "which entry point"
-  table. Both batch calls return
+  table. **`AuditLogStore::create` is removed** (#272, one entry point per semantics): a single
+  entry on the store's own connection was neither best-effort (no queue, no replay) nor atomic
+  (no business transaction). Both batch calls return
   `AuditLogBatchOutcome { entries }` instead of `()`. Inside a PostgreSQL repeatable-read
   transaction whose snapshot predates the row, a retry is a retryable serialization failure
   (MySQL's repeatable read finds the row through the locking read).
@@ -918,8 +920,10 @@ cutover: stop old instances before the new one migrates. (#139)
   `<action>:<request id>` is valid only when a request records at most one entry per action,
   and covers only retries inside that request; don't use the `legacy:` key prefix; record
   ordinary operations through `AuditWriter` and use `create_in` / `create_many_in` only for
-  atomic audit, rolling the business transaction back on their errors (#272); match the
-  outcome of `create`/`create_in` (or call `.into_entry()`) and of `create_many`, and on
+  atomic audit, rolling the business transaction back on their errors (#272); replace
+  `store.create(request)` with `AuditWriter::record(request)` for best-effort audit, or with
+  `store.create_in(txn, request)` inside the product's transaction for atomic audit; match the
+  outcome of `create_in` (or call `.into_entry()`) and of `create_many`, and on
   `AuditLogBatchError` write `unconfirmed` again; handle `IdempotencyConflict` as a product bug (one key
   for two entries); match `CursorSlice<AuditLogEntry>` instead of `AuditLogCursorSlice`; drop the
   `?` after `CursorSlice::from_overfetch`. Tests on SQLite, PostgreSQL and MySQL: the same

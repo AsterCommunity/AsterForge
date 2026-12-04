@@ -211,7 +211,7 @@ impl From<Model> for AuditLogEntry {
     }
 }
 
-/// What [`AuditLogStore::create`] and [`AuditLogStore::create_in`] did with a request.
+/// What [`AuditLogStore::create_in`] did with a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use = "an outcome tells whether this call recorded the entry"]
 pub enum AuditLogCreateOutcome {
@@ -467,8 +467,15 @@ pub struct AuditLogQuery<'a> {
 /// which never rolls back the business; and atomic through [`Self::create_in`] /
 /// [`Self::create_many_in`] in the product's transaction (`&impl InTransaction`), where an audit
 /// failure rolls the business back. [`Self::create_many`] replays the writer's unconfirmed
-/// records; [`Self::create`] and the reads run on the store's connection. There is no third
-/// mode that writes on the caller's connection and swallows the error.
+/// records; it and the reads run on the store's connection. There is no third mode that writes
+/// on the caller's connection and swallows the error, and no single create outside a
+/// transaction:
+///
+/// ```compile_fail,E0599
+/// async fn standalone(store: &aster_forge_audit::AuditLogStore, request: aster_forge_audit::AuditLogCreate) {
+///     let _ = store.create(request).await;
+/// }
+/// ```
 ///
 /// The entity and its row types stay inside this crate; products cannot name them:
 ///
@@ -525,7 +532,14 @@ impl AuditLogStore {
         &self.db
     }
 
-    /// Records one audit entry on the store's connection, once per idempotency key.
+    /// Records one audit entry in the product's transaction, once per idempotency key, so it
+    /// commits or rolls back with the product's own writes: **atomic audit only** (#272), for
+    /// changes that must not happen without their entry (a role or permission change, a forced
+    /// purge). Any error, an [`AuditLogStoreError::IdempotencyConflict`] included, is meant to
+    /// roll the product's transaction back: the operation must not count without its entry.
+    /// Ordinary operations (logins, downloads) record best-effort through [`crate::AuditWriter`]
+    /// after their own commit, which never rolls the business back; don't call this and swallow
+    /// the error.
     ///
     /// One `INSERT` that does nothing when the key is taken (`ON CONFLICT DO NOTHING` on
     /// `PostgreSQL` and `SQLite`, `ON DUPLICATE KEY UPDATE id = id` on `MySQL`, never
@@ -533,24 +547,22 @@ impl AuditLogStore {
     ///
     /// - **Inserted:** [`AuditLogCreateOutcome::Created`], built from the request and the id the
     ///   insert reported (`RETURNING id` where the backend supports it, the driver's last insert
-    ///   id on `MySQL`), never read back, so no failure after the write can report a stored row
-    ///   as failed.
-    /// - **Key taken:** the stored row is read (a locking read, so a transaction sees the latest
+    ///   id on `MySQL`), never read back.
+    /// - **Key taken:** the stored row is read (a locking read, so the transaction sees the latest
     ///   committed row) and its request digest compared with this request's. Equal is
     ///   [`AuditLogCreateOutcome::AlreadyPresent`] with the stored row; different is
     ///   [`AuditLogStoreError::IdempotencyConflict`]. Nothing is written either way.
     ///
-    /// A retryable error comes from one of two statements, and nothing was written either way:
-    /// the insert itself (lock timeout, deadlock), or, only after the insert found the key taken,
-    /// the read of the stored row (a lock timeout, or a serialization failure when the row was
-    /// deleted between the insert and the read, for example by
-    /// [`Self::delete_before`] purging it concurrently). A create whose insert stored the row
-    /// never reads it back, so it never fails after the write. A lost response to the insert (a
-    /// dropped connection) leaves its outcome unknown, as for any write, and the error is not
-    /// classified retryable. Retrying the same request with the same key is safe all the same:
-    /// it returns the row the lost attempt stored, or records the entry if that attempt stored
-    /// nothing. The returned entry equals what a later read returns, on every backend
-    /// (`created_at` at microsecond precision).
+    /// A retryable error comes from one of two statements, and the create wrote nothing: the
+    /// insert itself (lock timeout, deadlock), or, only after the insert found the key taken, the
+    /// read of the stored row (a lock timeout, or a serialization failure when the row was deleted
+    /// between the insert and the read, for example by [`Self::delete_before`] purging it
+    /// concurrently). A create whose insert stored the row never reads it back. Retrying after a
+    /// failed statement belongs to the product's transaction retry, since the failure may have
+    /// ended the transaction. When the product's commit response is lost, rerunning its
+    /// transaction with the same key and request is safe: it returns the row the lost commit
+    /// stored, or records the entry if that commit stored nothing. The returned entry equals
+    /// what a later read returns, on every backend (`created_at` at microsecond precision).
     ///
     /// Inside a product transaction whose snapshot predates the row holding the key, the
     /// backends differ: `MySQL`'s repeatable read finds the row through the locking read, while
@@ -564,23 +576,6 @@ impl AuditLogStore {
     /// and [`AuditLogStoreError::Database`] when the insert or the read after a conflict fails.
     /// A row whose key the insert found taken but the read then could not find (deleted in
     /// between) is a retryable `Database` error classified as a serialization failure.
-    pub async fn create(&self, request: AuditLogCreate) -> Result<AuditLogCreateOutcome> {
-        create_row(&self.db, request).await
-    }
-
-    /// [`Self::create`] in the product's transaction, so the entry commits or rolls back with the
-    /// product's own writes: **atomic audit only** (#272), for changes that must not happen
-    /// without their entry (a role or permission change, a forced purge). Any error, an
-    /// [`AuditLogStoreError::IdempotencyConflict`] included, is meant to roll the product's
-    /// transaction back: the operation must not count without its entry. Ordinary operations
-    /// (logins, downloads) record best-effort through [`crate::AuditWriter`] after their own
-    /// commit, which never rolls the business back; don't call this and swallow the error.
-    /// Retrying after a failed statement belongs to the product's transaction retry, since the
-    /// failure may have ended the transaction.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::create`].
     pub async fn create_in(
         &self,
         txn: &impl InTransaction,
@@ -599,7 +594,7 @@ impl AuditLogStore {
     /// either refusal writes nothing. The entries are then split into chunks within the
     /// backend's bind-parameter limit ([`aster_forge_db::bind_limit`]), in request order. Each
     /// chunk is one transaction: one multi-row `INSERT` skips every key already taken (the same
-    /// conflict clause as [`Self::create`]), and one locking read fetches the digest stored under
+    /// conflict clause as [`Self::create_in`]), and one locking read fetches the digest stored under
     /// every key of the chunk. Each must equal its request's, or the chunk rolls back with
     /// [`AuditLogStoreError::IdempotencyConflict`]: a conflict found in the table undoes only the
     /// failing chunk, unlike a key repeated inside the batch, which is refused before any write.
