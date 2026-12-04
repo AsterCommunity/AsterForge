@@ -20,10 +20,7 @@ pub mod suite;
 #[cfg(feature = "containers")]
 pub mod wait;
 
-#[cfg(any(
-    any(feature = "mysql", feature = "mysql-native-tls"),
-    any(feature = "postgres", feature = "postgres-native-tls")
-))]
+#[cfg(any(feature = "mysql", feature = "postgres"))]
 mod database;
 
 #[cfg(feature = "process")]
@@ -32,9 +29,9 @@ pub mod process;
 #[cfg(feature = "smtp")]
 pub mod smtp;
 
-#[cfg(any(feature = "mysql", feature = "mysql-native-tls"))]
+#[cfg(feature = "mysql")]
 pub mod mysql;
-#[cfg(any(feature = "postgres", feature = "postgres-native-tls"))]
+#[cfg(feature = "postgres")]
 pub mod postgres;
 #[cfg(feature = "redis")]
 pub mod redis;

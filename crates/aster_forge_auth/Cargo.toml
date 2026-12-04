@@ -192,8 +192,9 @@ uuid.workspace = true
 [dev-dependencies]
 async-trait.workspace = true
 aster_forge_cache = { workspace = true, features = ["memory"] }
-# Tests pick the rustls backend, as a product would.
-aster_forge_db = { workspace = true, features = ["rustls"] }
+# Tests connect in plaintext (SQLite and the test containers): no database TLS backend, so the
+# crate's own TLS sets keep a single rustls provider.
+aster_forge_db.workspace = true
 aster_forge_test = { workspace = true, features = ["redis"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

@@ -81,7 +81,7 @@ openapi = ["dep:utoipa"]
 generated-secrets = ["dep:toml_edit"]
 # Redis Pub/Sub config sync through aster_forge_events. It selects no TLS backend: the product
 # selects one on aster_forge_redis (#166).
-redis-pubsub = ["dep:redis", "aster_forge_events/redis"]
+redis-pubsub = ["dep:redis", "dep:aster_forge_redis", "aster_forge_events/redis"]
 # `ValidatableConfig` for `aster_forge_db::DatabaseConfigInput`, so a product's root config embeds it
 # directly (#197). It selects no database TLS backend.
 db = ["dep:aster_forge_db"]
@@ -102,6 +102,8 @@ aster_forge_api = { workspace = true, optional = true }
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
 aster_forge_events = { workspace = true }
+# Only to recognize a missing Redis TLS backend in notifier errors; no TLS feature (#166).
+aster_forge_redis = { workspace = true, optional = true }
 aster_forge_utils = { workspace = true }
 chrono.workspace = true
 futures.workspace = true
@@ -118,10 +120,10 @@ tracing.workspace = true
 utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
-# No Redis TLS backend: the tests check what a product without one gets. The database tests pick
-# the rustls backend, as a product would; `test-support` arms pause points.
-aster_forge_db = { workspace = true, features = ["rustls", "test-support"] }
-aster_forge_db_migration = { workspace = true, features = ["rustls", "test-support"] }
+# No Redis or database TLS backend: the tests check what a product without one gets, and the
+# database tests connect to their containers in plaintext; `test-support` arms pause points.
+aster_forge_db = { workspace = true, features = ["test-support"] }
+aster_forge_db_migration = { workspace = true, features = ["test-support"] }
 aster_forge_redis.workspace = true
 aster_forge_test = { workspace = true, features = ["logs", "mysql", "postgres", "redis"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

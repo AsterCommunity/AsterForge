@@ -16,8 +16,7 @@ use sea_orm::DatabaseBackend;
 
 use super::common::{Backend, TestDatabase};
 use super::{
-    COORDINATION_TIMEOUT, Contender, LOCKED_KEY, SEED_CONFIG, blocked_or_finished, lock_waits_sql,
-    migrated, upsert,
+    COORDINATION_TIMEOUT, LOCKED_KEY, SEED_CONFIG, expect_blocked, migrated, session_id, upsert,
 };
 
 /// Row-lock interleavings, run on `PostgreSQL` and `MySQL` only. `SQLite` has no row locks:
@@ -46,12 +45,14 @@ fn promoting_config() -> SystemConfigStoreConfig {
 }
 
 /// Runs the future `operation` makes in a scenario task and pauses it at `point`, after it locked
-/// [`LOCKED_KEY`]; then runs `concurrent` on another connection. The concurrent write must wait
-/// for the paused operation (the server shows it waiting): before the fix it read without a lock,
-/// so `concurrent` committed first and the operation then decided on its older read. Returns the
-/// operation's and the concurrent write's results, both finished.
+/// [`LOCKED_KEY`]; then runs `concurrent` on `contender`, a connection of its own. The concurrent
+/// write must wait for the paused operation (the server shows `contender`'s session waiting):
+/// before the fix it read without a lock, so `concurrent` committed first and the operation then
+/// decided on its older read. Returns the operation's and the concurrent write's results, both
+/// finished.
 async fn interleave<A, AF, B, BF>(
     database: &TestDatabase,
+    contender: &sea_orm::DatabaseConnection,
     point: &'static str,
     operation: A,
     concurrent: B,
@@ -65,17 +66,23 @@ where
     BF::Output: Send + std::fmt::Debug + 'static,
 {
     use aster_forge_db::interleave::Scenario;
-    let sql = lock_waits_sql(database_backend(database)).expect("a server lock view");
+    let backend = database_backend(database);
+    let session = session_id(backend, contender)
+        .await
+        .expect("a server session to observe");
     let scenario = Scenario::new();
     let after_lock = scenario.arm(point).expect("arm");
     let task = scenario.spawn("operation", operation());
     let paused = after_lock.reached().await.expect("the operation locked");
     let mut concurrent = tokio::spawn(concurrent());
-    let state = blocked_or_finished(&database.db, sql, &mut concurrent).await;
-    assert!(
-        matches!(state, Contender::Blocked),
-        "the concurrent write did not wait for the locked row: {state:?}"
-    );
+    expect_blocked(
+        &database.db,
+        backend,
+        session,
+        &mut concurrent,
+        "the concurrent write did not wait for the locked row",
+    )
+    .await;
     paused.release();
     let operation = task.join().await.expect("the operation finished");
     let concurrent = tokio::time::timeout(COORDINATION_TIMEOUT, concurrent)
@@ -111,6 +118,7 @@ async fn an_upsert_decides_on_the_locked_row(backend: Backend) {
     let db = database.db.clone();
     let (cleared, sensitive) = interleave(
         &database,
+        &second.clone(),
         "system_config_upsert.after_lock",
         move || async move {
             with_transaction(&db, async |txn| {
@@ -163,8 +171,9 @@ async fn a_delete_decides_on_the_locked_row(backend: Backend) {
         .upsert(upsert(LOCKED_KEY, "custom"))
         .await
         .expect("row");
+    let seeding_db = database.second_connection().await;
     let seeding = SystemConfigStore::connect_with(
-        &SchemaPreflight::new(&database.second_connection().await)
+        &SchemaPreflight::new(&seeding_db)
             .require::<SystemConfigStore>()
             .run()
             .await
@@ -176,6 +185,7 @@ async fn a_delete_decides_on_the_locked_row(backend: Backend) {
     let db = database.db.clone();
     let (deleted, seeded) = interleave(
         &database,
+        &seeding_db,
         "system_config_delete.after_lock",
         move || async move {
             with_transaction(&db, async |txn| {
@@ -214,6 +224,7 @@ async fn a_rewrite_decides_on_the_locked_row(backend: Backend) {
     let db = database.db.clone();
     let (rewritten, written) = interleave(
         &database,
+        &second.clone(),
         "system_config_rewrite.after_lock",
         move || async move {
             with_transaction(&db, async |txn| {

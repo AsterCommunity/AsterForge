@@ -16,7 +16,7 @@ publish = true
 layer = "L0"
 same-layer-deps = ["aster_forge_db"]
 # Forwarded TLS backends exclude each other (#166); the generic all-features run keeps the first.
-exclusive-features = [["rustls", "native-tls"]]
+exclusive-features = [["rustls-aws-lc-rs", "rustls-ring", "native-tls"]]
 
 # CI test sets (RFC 0002). Every test that starts PostgreSQL or MySQL sits behind the test-only
 # `database-container-tests`: the Forge entries and history, the import's derived columns, the
@@ -60,14 +60,16 @@ features = ["native-tls"]
 checks = ["clippy"]
 
 [package.metadata.docs.rs]
-# Default rustls backend; the `*-native-tls` features are alternative backends.
+# The default backend (rustls with aws-lc-rs); `rustls-ring` and `native-tls` are alternatives.
 # `test-support` and `database-container-tests` are test-only.
 features = []
 
 [features]
-default = ["rustls"]
-rustls = ["sea-orm-migration/runtime-tokio-rustls", "aster_forge_db/rustls"]
-native-tls = ["sea-orm-migration/runtime-tokio-native-tls", "aster_forge_db/native-tls"]
+default = ["rustls-aws-lc-rs"]
+# Forwarded to `aster_forge_db`, which selects sqlx's TLS backend for both crates.
+rustls-aws-lc-rs = ["aster_forge_db/rustls-aws-lc-rs"]
+rustls-ring = ["aster_forge_db/rustls-ring"]
+native-tls = ["aster_forge_db/native-tls"]
 # Test support for crates that own Forge tables (`test_support`): the identifier
 # and schema-equals-entity checks. Dev-dependencies only.
 test-support = []
@@ -77,7 +79,9 @@ database-container-tests = ["test-support"]
 [dependencies]
 # The schema mechanism (`ForgeStore`, `ForgeReady`) the runner verifies and returns.
 aster_forge_db = { workspace = true }
-sea-orm-migration.workspace = true
+# Its tokio runtime without TLS in every build, as `aster_forge_db` has it; the TLS backend comes
+# from `aster_forge_db` through the features below.
+sea-orm-migration = { workspace = true, features = ["runtime-tokio"] }
 thiserror.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["time"] }
