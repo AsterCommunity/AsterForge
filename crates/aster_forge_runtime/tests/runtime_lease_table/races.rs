@@ -43,7 +43,7 @@ pub(super) async fn assert_generations_and_stale_writes(db: &DatabaseConnection)
             .await
             .expect("renew")
     );
-    guarded_write(db, &fence("node-a", 1), 1)
+    guarded_write(&store, db, &fence("node-a", 1), 1)
         .await
         .expect("current leader writes");
 
@@ -52,7 +52,7 @@ pub(super) async fn assert_generations_and_stale_writes(db: &DatabaseConnection)
         acquire(&store, "node-b", later, 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 2 }
     );
-    let stale = guarded_write(db, &fence("node-a", 1), 2)
+    let stale = guarded_write(&store, db, &fence("node-a", 1), 2)
         .await
         .expect_err("superseded fence");
     assert!(matches!(
@@ -69,7 +69,7 @@ pub(super) async fn assert_generations_and_stale_writes(db: &DatabaseConnection)
             .expect("renew"),
         "a stale generation cannot renew"
     );
-    guarded_write(db, &fence("node-b", 2), 3)
+    guarded_write(&store, db, &fence("node-b", 2), 3)
         .await
         .expect("new leader writes");
 
@@ -95,7 +95,7 @@ pub(super) async fn assert_generations_and_stale_writes(db: &DatabaseConnection)
         acquire(&store, "node-c", later - chrono::Duration::seconds(10), 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 3 }
     );
-    guarded_write(db, &fence("node-c", 3), 4)
+    guarded_write(&store, db, &fence("node-c", 3), 4)
         .await
         .expect("no false rejection after a clean handoff");
     assert_eq!(guarded_rows(db).await, vec![1, 3, 4]);
@@ -185,7 +185,8 @@ pub(super) async fn assert_same_owner_contenders_reading_one_generation_have_one
 
     let holder = with_transaction(db, async |txn| {
         // The row lock a guarded transaction holds, taken through the public fence check.
-        check_runtime_lease_fence(txn, &fence("node-a", 1))
+        store
+            .check_fence_in(txn, &fence("node-a", 1))
             .await
             .map_err(|error| DbError::database_operation(error.to_string()))?;
         locked.notify_one();
@@ -316,6 +317,27 @@ pub(super) struct LockWaitProbe {
     pub(super) blocked_by_holder_sql: &'static str,
 }
 
+/// `PostgreSQL`: the sessions whose blockers include the holder.
+pub(super) const POSTGRES_LOCK_WAITS: LockWaitProbe = LockWaitProbe {
+    holder_id_sql: "SELECT pg_backend_pid()::bigint",
+    blocked_by_holder_sql: "SELECT COUNT(*)::bigint FROM pg_stat_activity \
+                            WHERE {holder} = ANY(pg_blocking_pids(pid))",
+};
+
+/// `MySQL`: the lock waits whose blocking thread is the holder's session, read from
+/// `performance_schema.data_lock_waits`, which the lock system fills live. Never
+/// `information_schema.innodb_trx` or `sys.innodb_lock_waits` (which joins it): `InnoDB` serves
+/// that table from a cache refreshed only when its last read is more than 100 ms old, so these
+/// 20 ms polls keep the first poll's snapshot and miss a wait that starts after it (#270).
+pub(super) const MYSQL_LOCK_WAITS: LockWaitProbe = LockWaitProbe {
+    holder_id_sql: "SELECT CAST(CONNECTION_ID() AS SIGNED)",
+    blocked_by_holder_sql: "SELECT CAST(COUNT(*) AS SIGNED) \
+                            FROM performance_schema.data_lock_waits w \
+                            JOIN performance_schema.threads t \
+                            ON t.THREAD_ID = w.BLOCKING_THREAD_ID \
+                            WHERE t.PROCESSLIST_ID = {holder}",
+};
+
 async fn scalar<C: ConnectionTrait>(db: &C, sql: &str) -> i64 {
     db.query_one_raw(Statement::from_string(db.get_database_backend(), sql))
         .await
@@ -343,7 +365,7 @@ pub(super) async fn assert_takeover_waits_for_open_guarded_transaction(
     let release_holder = Notify::new();
 
     let holder = with_transaction(db, async |txn| {
-        check_runtime_lease_fence(txn, &leader_a).await?;
+        store.check_fence_in(txn, &leader_a).await?;
         *holder_id.lock().expect("holder id") = Some(scalar(txn, probe.holder_id_sql).await);
         locked.notify_one();
         release_holder.notified().await;
@@ -385,10 +407,156 @@ pub(super) async fn assert_takeover_waits_for_open_guarded_transaction(
     assert_eq!(takeover, RuntimeLeaseAcquire::Acquired { generation: 2 });
     assert_eq!(guarded_rows(db).await, vec![1]);
     assert!(
-        guarded_write(db, &leader_a, 2)
+        guarded_write(&store, db, &leader_a, 2)
             .await
             .expect_err("after the takeover the old fence is stale")
             .is_superseded()
+    );
+}
+
+/// The deterministic version of the stale-read race (#280): a takeover reads the expired row
+/// (generation 1) and pauses before its compare-and-set (`runtime_lease_acquire.after_read`);
+/// only then does the old leader open its guarded transaction, whose fence check still passes.
+/// Released, the takeover's compare-and-set waits for that transaction's row lock (seen blocked
+/// by the holder's own session, and not finished), so the guarded write commits first; then the
+/// takeover lands on generation 2, the old fence is refused and the new owner is the current
+/// holder. Without the lock in `check_fence_in` the takeover finishes while the guarded
+/// transaction is open, and this fails.
+pub(super) async fn assert_a_takeover_that_read_first_waits_for_the_guarded_transaction(
+    db: &DatabaseConnection,
+    probe: &LockWaitProbe,
+) {
+    use aster_forge_db::interleave::Scenario;
+
+    reset(db).await;
+    let store = races_store(db).await;
+    let start = utc("2026-06-01T12:00:00Z");
+    assert_eq!(
+        acquire(&store, "node-a", start, 1).await,
+        RuntimeLeaseAcquire::Acquired { generation: 1 }
+    );
+    let later = start + chrono::Duration::seconds(5);
+    let leader_a = fence("node-a", 1);
+
+    let scenario = Scenario::new();
+    let after_read = scenario
+        .arm("runtime_lease_acquire.after_read")
+        .expect("arm");
+    let claimant = store.clone();
+    let takeover = scenario.spawn("takeover", async move {
+        acquire(&claimant, "node-b", later, 30).await
+    });
+    let paused = after_read.reached().await.expect("the takeover has read");
+
+    let holder_id = std::sync::Mutex::new(None);
+    let locked = Notify::new();
+    let release_holder = Notify::new();
+    let guarded = with_transaction(db, async |txn| {
+        store.check_fence_in(txn, &leader_a).await?;
+        *holder_id.lock().expect("holder id") = Some(scalar(txn, probe.holder_id_sql).await);
+        locked.notify_one();
+        release_holder.notified().await;
+        txn.execute_unprepared("INSERT INTO guarded_writes (id) VALUES (1)")
+            .await
+            .map_err(DbError::from)?;
+        Ok::<_, RuntimeLeaseFenceError>(())
+    });
+    let contender = async {
+        locked.notified().await;
+        let holder = holder_id.lock().expect("holder id").expect("holder id set");
+        let blocked_sql = probe
+            .blocked_by_holder_sql
+            .replace("{holder}", &holder.to_string());
+        paused.release();
+        loop {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert!(
+                !takeover.is_finished(),
+                "the takeover finished while the guarded transaction was open"
+            );
+            if scalar(db, &blocked_sql).await > 0 {
+                break;
+            }
+        }
+        release_holder.notify_one();
+    };
+    let (guarded, ()) = tokio::time::timeout(COORDINATION_TIMEOUT, async {
+        tokio::join!(guarded, contender)
+    })
+    .await
+    .expect("coordinated takeover should finish");
+
+    guarded.expect("the guarded write commits before the takeover");
+    assert_eq!(
+        takeover.join().await.expect("takeover task"),
+        RuntimeLeaseAcquire::Acquired { generation: 2 }
+    );
+    assert_eq!(guarded_rows(db).await, vec![1]);
+    assert!(matches!(
+        guarded_write(&store, db, &leader_a, 2)
+            .await
+            .expect_err("after the takeover the old fence is stale"),
+        RuntimeLeaseFenceError::Superseded {
+            held: 1,
+            current: Some(2)
+        }
+    ));
+    assert_eq!(
+        store
+            .current_holder(LEASE, later)
+            .await
+            .expect("current_holder reads"),
+        Some(RuntimeLeaseOwner {
+            owner_id: owner("node-b").to_string(),
+            generation: 2,
+            expires_at: later + chrono::Duration::seconds(30),
+        })
+    );
+}
+
+/// `current_holder` is a plain read: while a guarded transaction holds the lease row
+/// (`check_fence_in`, `FOR UPDATE`), it answers on another connection without waiting for that
+/// lock. The holder releases its transaction only after the read returned (or timed out), so a
+/// locking read could never finish in time.
+pub(super) async fn assert_current_holder_does_not_wait_for_the_fence_lock(
+    db: &DatabaseConnection,
+) {
+    reset(db).await;
+    let store = races_store(db).await;
+    let start = utc("2026-06-01T12:00:00Z");
+    assert_eq!(
+        acquire(&store, "node-a", start, 30).await,
+        RuntimeLeaseAcquire::Acquired { generation: 1 }
+    );
+    let locked = Notify::new();
+    let release_holder = Notify::new();
+    let guarded = with_transaction(db, async |txn| {
+        store.check_fence_in(txn, &fence("node-a", 1)).await?;
+        locked.notify_one();
+        release_holder.notified().await;
+        Ok::<_, RuntimeLeaseFenceError>(())
+    });
+    let reader = async {
+        locked.notified().await;
+        let read =
+            tokio::time::timeout(Duration::from_secs(5), store.current_holder(LEASE, start)).await;
+        release_holder.notify_one();
+        read
+    };
+    let (guarded, read) = tokio::time::timeout(COORDINATION_TIMEOUT, async {
+        tokio::join!(guarded, reader)
+    })
+    .await
+    .expect("coordinated read should finish");
+    guarded.expect("the guarded transaction commits");
+    assert_eq!(
+        read.expect("current_holder does not wait for the fence's row lock")
+            .expect("current_holder reads"),
+        Some(RuntimeLeaseOwner {
+            owner_id: owner("node-a").to_string(),
+            generation: 1,
+            expires_at: start + chrono::Duration::seconds(30),
+        })
     );
 }
 

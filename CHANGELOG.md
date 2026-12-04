@@ -132,8 +132,8 @@ cutover: stop old instances before the new one migrates. (#139)
     to its replacement.
 - **The runtime lease table and the database runtime component move into `aster_forge_runtime`
   (breaking, RFC 0001 phase 3, #180)** — `aster_forge_runtime_leases` is now owned by
-  `aster_forge_runtime`: the crate-private entity, `RuntimeLeaseDbStore` and
-  `check_runtime_lease_fence` behind feature `store`, the migration set
+  `aster_forge_runtime`: the crate-private entity and `RuntimeLeaseDbStore` (with its fence
+  check, see **Changed**) behind feature `store`, the migration set
   `aster_forge_runtime::migrations()` (domain `com.astercosm.forge.runtime`, entry renamed to
   `com.astercosm.forge.runtime/m20261204_000001_runtime_leases`; unreleased, so no compatibility
   name) and `aster_forge_runtime::legacy` (the frozen `runtime_leases` builders and `import()`)
@@ -144,8 +144,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `RuntimeLeaseStoreError::Database` and `RuntimeLeaseFenceError::Database` keep the driver
   failure, with its retry classification, as their source instead of passing its text through
   `Display` (the shape of `AuditLogStoreError` and `ScheduledTaskStoreError`). Renew, release and
-  fence semantics are unchanged (acquire: see **Fixed**); `check_runtime_lease_fence` keeps its
-  free-function signature (whether it becomes a store method is #172 D10b). The store keeps the
+  fence semantics are unchanged (acquire: see **Fixed**). The store keeps the
   `Db` suffix because `RuntimeLeaseStore` is the backend-neutral trait it implements. The
   `database` runtime component moves from `aster_forge_db`'s `runtime-component` feature to
   `aster_forge_runtime`'s `db` feature (`database_component`, `database_component_after`,
@@ -161,9 +160,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_runtime::migrations()`; runtime-only components enable just `store`; a product
   that registers the database component enables `aster_forge_runtime/db` and drops
   `aster_forge_db/runtime-component`. Build `RuntimeLeaseDbStore::connect(&ready)` once and reuse
-  it (Drive's tunnel owner builds one per call today); import the component,
-  `check_runtime_lease_fence`, the legacy builders and `legacy::import()` from
-  `aster_forge_runtime`. (#172, #180)
+  it (Drive's tunnel owner builds one per call today); import the component, the legacy builders
+  and `legacy::import()` from `aster_forge_runtime`. (#172, #180)
 
 - **`aster_forge_tls`: the product-wide rustls crypto provider (RFC 0003, #166)** — a new L0
   crate with the features `aws-lc-rs` (recommended) and `ring` (supported for compatibility);
@@ -907,7 +905,7 @@ cutover: stop old instances before the new one migrates. (#139)
     never does and release keeps it. Workloads receive a `RuntimeLeaseFence`
     (`ScheduledRuntimeTaskGroup::lease_fence()`, and as the second argument of
     the `run_runtime_lease_supervisor` / `run_leased_background_tasks` start
-    closure). `aster_forge_db::check_runtime_lease_fence(txn, &fence)` locks the
+    closure). `RuntimeLeaseDbStore::check_fence_in(txn, &fence)` locks the
     lease row inside the caller's transaction and returns
     `RuntimeLeaseFenceError::Superseded` once another acquisition has
     happened, so destructive tasks such as blob cleanup roll back instead of
@@ -929,6 +927,24 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **The runtime lease fence check is a store method; `current_holder` added (breaking, #280)** —
+  `aster_forge_runtime::check_runtime_lease_fence(txn, &fence)` is removed, with no alias, in
+  favour of `RuntimeLeaseDbStore::check_fence_in(&self, txn: &impl InTransaction, &fence)`; it
+  was the last public free function over `aster_forge_runtime_leases` (#172 D10b). Semantics are
+  unchanged: `SELECT ... FOR UPDATE` on the lease row in the caller's transaction (the writer
+  lock from `BEGIN IMMEDIATE` on `SQLite`), owner and generation must both match, expiry is not
+  checked, `RuntimeLeaseFenceError::Superseded { held, current }` otherwise. It is an inherent
+  method, not part of the backend-neutral `RuntimeLeaseStore` trait, because the transaction type
+  belongs to `aster_forge_db`. New: `RuntimeLeaseDbStore::current_holder(lease_id, now)` returns
+  who holds the lease at `now` as `Option<RuntimeLeaseOwner>`: `None` without a row, and `None`
+  once `expires_at <= now` (the takeover boundary, so also for a released lease), otherwise the
+  stored owner, generation and expiry. It is a plain read on the store's pool: no lock, no wait
+  for a guarded transaction, not a fence. `RuntimeLeaseOwner` gains `generation` (the
+  acquisition's generation), which standby results now carry too. Migration: call
+  `lease_store.check_fence_in(txn, &fence)` on the store built at startup; custom
+  `RuntimeLeaseStore` implementations set `generation` when they report a standby owner; products
+  that read the lease table to find the holder (AsterDrive's tunnel owner directory,
+  AsterDrive#817) call `current_holder` instead.
 - **`aster_forge_db_migration::run_migrator_with_lock` is removed (breaking)** — it ran one
   migrator under the migration lock without the Forge migrations and without returning the
   `ForgeReady` proof, a near-duplicate of `run_product_migrations` that let a product skip both.
@@ -957,7 +973,7 @@ cutover: stop old instances before the new one migrates. (#139)
   (read through `with_read_snapshot`, which is unchanged and takes no writer lock), and a write
   transaction on the read-only `SQLite` reader handle fails at BEGIN. `PostgreSQL` and `MySQL`
   ignore the mode; nested calls are still savepoints. On `SQLite`,
-  `aster_forge_runtime::check_runtime_lease_fence` now holds off a takeover from another process until the guarded
+  `RuntimeLeaseDbStore::check_fence_in` now holds off a takeover from another process until the guarded
   transaction ends, as `FOR UPDATE` does on the other backends.
 - **`InTransaction`: one parameter type for every `_in` method (breaking)** —
   `aster_forge_db::transaction::InTransaction` is a sealed `ConnectionTrait` implemented for
@@ -965,7 +981,7 @@ cutover: stop old instances before the new one migrates. (#139)
   statements only (no savepoint, commit, rollback or access to the raw transaction). A pool or
   `DatabaseConnection` does not implement it, so an `_in` call outside a transaction does not
   compile. `AuditLogStore::create_in` / `create_many_in`, `MailOutboxStore::create_in` and
-  `aster_forge_runtime::check_runtime_lease_fence` take `txn: &impl InTransaction` instead of `&DatabaseTransaction`,
+  `aster_forge_runtime::RuntimeLeaseDbStore::check_fence_in` take `txn: &impl InTransaction` instead of `&DatabaseTransaction`,
   and `aster_forge_auth`'s `AuthTxn::transaction()` returns `&TransactionRef<'t>` instead of an
   opaque `&impl ConnectionTrait`, so other domains' `_in` methods run inside
   `with_auth_transaction`. Migration: pass `&txn` for a transaction you own (`let txn =
