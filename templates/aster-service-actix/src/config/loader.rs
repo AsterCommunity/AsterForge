@@ -98,7 +98,11 @@ fn normalize_paths(config: &mut super::AppConfig, config_path: &Path) -> Result<
         )
         .map_err(|error| AppError::Config(error.to_string()))?
     };
-    if let Some(database_url) = config.database.url.as_url_mut() {
+    let database_url = config
+        .database
+        .url
+        .get_or_insert_with(|| super::DEFAULT_DATABASE_URL.into());
+    if let Some(database_url) = database_url.as_url_mut() {
         *database_url = aster_forge_utils::paths::resolve_config_relative_sqlite_url(
             &base_dir,
             &config_dir,
@@ -124,6 +128,57 @@ mod tests {
 
         assert!(generated.contains(r#"temp_dir = ".tmp""#));
         assert!(generated.contains(r#"url = "sqlite://{{project-name}}.db?mode=rwc""#));
+    }
+
+    /// A `[database]` section without `url` (here only a pool size) gets the service's default
+    /// URL, resolved against the config directory like an explicit one.
+    #[test]
+    fn a_database_section_without_url_gets_the_default_url() {
+        let directory = aster_forge_test::temp::TestTempDir::new_in(
+            std::env::current_dir()
+                .expect("resolve current dir")
+                .join("target")
+                .join("config-loader-tests"),
+            "loader-default-url",
+        );
+        let path = directory.join("config.toml");
+        std::fs::write(&path, "[database]\npool_size = 20\n").expect("write config");
+
+        let mut loaded = ::config::Config::builder()
+            .add_source(::config::File::from(path.as_path()))
+            .build()
+            .expect("build config")
+            .try_deserialize::<crate::config::AppConfig>()
+            .expect("deserialize config");
+        assert_eq!(loaded.database.url, None);
+        normalize_paths(&mut loaded, &path).expect("normalize config");
+
+        assert_eq!(loaded.database.pool_size, 20);
+        assert_eq!(
+            loaded.database.retry_count,
+            aster_forge_db::DEFAULT_RETRY_COUNT
+        );
+        let url = loaded
+            .database
+            .url
+            .as_ref()
+            .and_then(aster_forge_db::DatabaseUrl::as_url)
+            .expect("the default URL")
+            .to_owned();
+        assert!(
+            url.starts_with("sqlite://") && url.ends_with("{{project-name}}.db?mode=rwc"),
+            "{url}"
+        );
+        aster_forge_config::ValidatableConfig::validate(&loaded.database).expect("valid");
+        let resolved = loaded
+            .database
+            .resolve(crate::config::DEFAULT_DATABASE_URL)
+            .expect("resolved");
+        assert_eq!(
+            resolved.url.as_url(),
+            Some(url.as_str()),
+            "the loader's default is kept"
+        );
     }
 
     #[test]
@@ -155,11 +210,11 @@ url = { base_url = "postgres://db.example:5432/app", username = "raw-user@exampl
 
         assert_eq!(
             loaded.database.url,
-            aster_forge_db::DatabaseUrl::credentials(
+            Some(aster_forge_db::DatabaseUrl::credentials(
                 "postgres://db.example:5432/app",
                 Some("raw-user@example.com".to_string()),
                 Some("raw#[]{}secret".to_string()),
-            )
+            ))
         );
 
         let serialized = toml::to_string(&loaded).expect("serialize loaded config");

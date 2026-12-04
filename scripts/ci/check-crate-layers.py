@@ -31,9 +31,7 @@ RFC = "RFC 0001"
 # dependency edge, as Cargo's cycle check is: every feature enabling one dependency shares its
 # entry, which names the phase or issue removing each part. Each must still match a violation:
 # a stale entry fails the check, so this list only shrinks.
-EXCEPTIONS = {
-    ("aster_forge_db", "aster_forge_config"): "TODO(RFC-0001 phase 3): the system config table moves to config",
-}
+EXCEPTIONS: dict[tuple[str, str], str] = {}
 
 
 def declared(package: dict) -> dict:

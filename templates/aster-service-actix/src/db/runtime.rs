@@ -33,16 +33,11 @@ pub struct PreparedDatabase {
 /// DB metrics are recorded when the shared recorder has a provider (the `metrics` feature with
 /// Prometheus enabled); otherwise the handles record none.
 pub async fn prepare_database_handles(
-    database: &crate::config::DatabaseConfig,
+    database: &aster_forge_db::DatabaseConfig,
     metrics: aster_forge_metrics::SharedMetricsRecorder,
     instance: aster_forge_utils::id::RuntimeId,
 ) -> Result<PreparedDatabase> {
-    let config = aster_forge_db::DatabaseConfig {
-        url: database.url.clone(),
-        pool_size: database.pool_size,
-        retry_count: database.retry_count,
-    };
-    let mut open = aster_forge_db::Database::connect(&config);
+    let mut open = aster_forge_db::Database::connect(database);
     if let Some(provider) = metrics.provider() {
         let db_metrics = aster_forge_metrics::DbClientMetrics::new(&provider)
             .map_err(|error| crate::errors::AppError::Config(error.to_string()))?;

@@ -1,13 +1,13 @@
 //! Frozen: creates `aster_forge_system_config` and its indexes. A later change is a new entry.
 
-use aster_forge_db::schema::system_config as names;
+use aster_forge_db_migration::CreateForgeTable;
+use aster_forge_db_migration::ddl::{binary_key, index, timestamp};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
-use super::CreateForgeTable;
-use super::ddl::{index, timestamp};
+use super::names;
 
-pub(super) const NAME: &str = "m20261202_000104_system_config";
+pub(super) const NAME: &str = "m20261204_000001_system_config";
 
 pub(super) const ENTRY: CreateForgeTable =
     CreateForgeTable::new(NAME, names::TABLE, create, indexes);
@@ -29,7 +29,7 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .auto_increment()
                 .primary_key(),
         )
-        .col(string(names::KEY, 128))
+        .col(binary_key(backend, names::KEY, 128).not_null())
         .col(ColumnDef::new(Alias::new(names::VALUE)).text().not_null())
         .col(string(names::VALUE_TYPE, 32).default("string").to_owned())
         .col(

@@ -10,7 +10,7 @@ use std::hash::BuildHasher;
 
 use crate::{
     ConfigCoreError, ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility, Result,
-    StoredConfig, validate_storage_value,
+    SystemConfigEntry, validate_storage_value,
 };
 
 fn empty_default_value() -> String {
@@ -317,7 +317,7 @@ impl ConfigRegistry {
 
     /// Applies definition metadata to a system-owned stored row.
     #[must_use]
-    pub fn apply_definition(&self, mut config: StoredConfig) -> StoredConfig {
+    pub fn apply_definition(&self, mut config: SystemConfigEntry) -> SystemConfigEntry {
         if config.source != ConfigSource::System {
             return config;
         }
@@ -380,7 +380,7 @@ mod tests {
     use super::{
         ConfigDefinition, ConfigRegistry, ConfigSeedRecord, ConfigValueLookup, ConfigValueType,
     };
-    use crate::{ConfigSource, ConfigValue, ConfigVisibility, StoredConfig};
+    use crate::{ConfigSource, ConfigValue, ConfigVisibility, SystemConfigEntry};
 
     fn default_value() -> String {
         "default".to_string()
@@ -688,7 +688,7 @@ mod tests {
     #[test]
     fn registry_applies_definition_metadata_to_system_rows() {
         let registry = ConfigRegistry::new(&[DEPENDENT]);
-        let row = StoredConfig {
+        let row = SystemConfigEntry {
             id: 7,
             key: "dependent".to_string(),
             value: "value".to_string(),
@@ -699,6 +699,9 @@ mod tests {
             visibility: ConfigVisibility::Private,
             category: String::new(),
             description: String::new(),
+            namespace: String::new(),
+            updated_at: chrono::DateTime::UNIX_EPOCH,
+            updated_by: None,
         };
 
         let applied = registry.apply_definition(row);

@@ -15,7 +15,10 @@ pub async fn prepare_state(config: crate::config::AppConfig) -> Result<crate::ru
     // config sync filters its own notifications with it.
     let instance = aster_forge_utils::id::RuntimeId::generate();
     let database = crate::db::runtime::prepare_database_handles(
-        &config.database,
+        &config
+            .database
+            .clone()
+            .resolve(crate::config::DEFAULT_DATABASE_URL)?,
         metrics.clone(),
         instance.clone(),
     )

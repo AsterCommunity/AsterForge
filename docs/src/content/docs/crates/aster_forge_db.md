@@ -4,9 +4,9 @@ title: "aster_forge_db"
 
 > API 参考：[docs.rs/aster_forge_db](https://docs.rs/aster_forge_db)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-`aster_forge_db` 提供 SeaORM 相关的共享基础设施：数据库连接、连接关闭、查询重试、分页构造、搜索 query 处理、排序 helper、事务封装和 system config store（runtime lease、scheduled task、mail outbox、audit log 的表和 store 在各自的领域 crate：`aster_forge_runtime`、`aster_forge_tasks`、`aster_forge_mail`、`aster_forge_audit`）。Migration 执行协调和 migration-only schema helper 由 `aster_forge_db_migration` 提供。
+`aster_forge_db` 提供 SeaORM 相关的共享基础设施：数据库连接、连接关闭、查询重试、分页构造、搜索 query 处理、排序 helper、事务封装，以及 Forge 自有表共用的 `ForgeStore` / `ForgeReady` 机制。这个 crate 不拥有任何表：runtime lease、scheduled task、mail outbox、audit log 和 system config 的表和 store 在各自的领域 crate（`aster_forge_runtime`、`aster_forge_tasks`、`aster_forge_mail`、`aster_forge_audit`、`aster_forge_config`）。Migration 执行协调和 migration-only schema helper 由 `aster_forge_db_migration` 提供。
 
-只用表功能的程序只依赖 `aster_forge_db`：表 feature（`system-config`）不会把 `aster_forge_db_migration` 或 `sea-orm-migration` 拉进依赖树（CI 用 `scripts/ci/check-db-runtime-isolation.py` 检查）。建表由拥有 schema 的组件运行 `aster_forge_db_migration::run_product_migrations` 完成，可以是另一个二进制或迁移 CLI。表、列、索引名的唯一来源是 `aster_forge_db::schema`（供 migration crate 使用）；这个 crate 不含 DDL，也不知道 migration 条目名。
+只用表功能的程序依赖 `aster_forge_db` 和领域 crate 的 `store` feature：两者都不会把 `aster_forge_db_migration` 或 `sea-orm-migration` 拉进依赖树（CI 用 `scripts/ci/check-db-runtime-isolation.py` 检查）。建表由拥有 schema 的组件运行 `aster_forge_db_migration::run_product_migrations` 完成，可以是另一个二进制或迁移 CLI。这个 crate 不含 DDL，也不知道 migration 条目名。
 
 ## 适用场景
 
@@ -17,10 +17,7 @@ title: "aster_forge_db"
 - transient 数据库错误重试。
 - SeaORM 查询分页、排序、全文搜索条件复用。
 - 事务 helper：提交副作用（`with_effects`）、读快照（`with_read_snapshot`）、与后端无关的加锁读取（`lock::LockingSelect`）。
-- 多实例 runtime lease 的默认数据库表和 store。
-- 多实例 scheduled task catalog 的默认数据库表和 store。
-- system config 的默认数据库表、唯一索引、实体和 store。
-- mail outbox 的默认数据库表、索引和 dispatch store。
+- Forge 自有表的 store 构造机制（`ForgeStore`、`ForgeReady`、`SchemaPreflight`）。
 
 不适合放在这里的内容：
 
@@ -31,137 +28,7 @@ title: "aster_forge_db"
 
 ## System Config
 
-模块：`system_config`
-
-`SystemConfigDbBinding` / `SystemConfigDbStore` 提供 Aster 产品通用的 `aster_forge_system_config` 表结构、唯一索引、SeaORM entity、默认值 seed/repair、`upsert_prevalidated`、delete、lock、cursor 查询和可见 custom config 查询。配置定义、normalizer、dependency validator、runtime snapshot 和 reload diff 仍然归 `aster_forge_config`；这个 crate 只负责数据库持久化边界。
-
-binding、owned store 和 `system_config::upsert_prevalidated()` 都原样保存传入的 storage string，不执行结构校验、normalizer 或 dependency validator。注册表只用于记录元数据；调用方必须先完成逻辑值校验，然后执行必要的产品秘密编码。`SystemConfigUpsert::value` 可以是与明文逻辑类型不同的加密 envelope，不能在 DB 层再次执行明文 normalizer。`is_sensitive` 只控制展示和审计脱敏，不自动加密。`ensure_system_value_if_missing()` 接收原始 storage string，遵守同样的前置条件；`ensure_defaults()` 则从 registry 获取已经完整规范化的默认 seed。
-
-表结构由 Forge 维护：
-
-```text
-aster_forge_system_config
-  id                 primary key
-  key                stable config key, unique, varchar(128)
-  value              storage string, list values are JSON text
-  value_type         string/multiline/string_array/string_enum/string_enum_set/number/boolean
-  requires_restart   whether hot reload can apply the value
-  is_sensitive       whether API and audit output must redact the value
-  source             system/custom
-  visibility         private/public/authenticated
-  namespace          optional product namespace
-  category           product UI grouping category
-  description        product-facing backend description
-  updated_at
-  updated_by         optional actor user id
-```
-
-这张表（`aster_forge_system_config`）的建表和索引由 Forge 交付：产品启用 `aster_forge_db_migration` 的 `system-config` feature 并 extend `system_config_migrations()`，条目 `com.astercosm.forge.config/m20261202_000104_system_config` 建出最终形状和全部索引（见 `aster_forge_db_migration` 文档“Forge 自有表的 migration”）。产品 migration 不复制列定义，也不调用建表 builder；之后的列变更只以新的 Forge 条目交付。采用之前建过旧表 `system_config` 的产品用 `aster_forge_db_migration::legacy::LegacyImport` 导入，旧 migration 改用 `legacy` 的冻结 builder。
-
-运行时接入：
-
-```rust
-static SYSTEM_CONFIG_STORE: aster_forge_db::SystemConfigDbBinding =
-    aster_forge_db::SystemConfigDbBinding::new(
-    &CONFIG_REGISTRY,
-    DEPRECATED_SYSTEM_CONFIG_KEYS,
-);
-
-SYSTEM_CONFIG_STORE.ensure_defaults(writer_db).await?;
-authorize_config_write(actor, key, visibility)?;
-let lookup = runtime_config.snapshot();
-let normalized = CONFIG_REGISTRY.value_to_storage_for_key(&lookup, key, &value)?;
-let storage = encode_config_storage(key, &normalized)?; // 产品按需编码秘密。
-let row = aster_forge_db::transaction::with_transaction(
-    writer_db,
-    async |txn| -> Result<aster_forge_db::system_config::Model, ProductError> {
-        let row = SYSTEM_CONFIG_STORE
-            .upsert_prevalidated(txn, aster_forge_db::SystemConfigUpsert {
-                key,
-                value: &storage,
-                visibility,
-                updated_by,
-            })
-            .await?;
-        write_config_audit_redacted(txn, actor, &row).await?;
-        Ok(row)
-    },
-).await?;
-runtime_config.apply(decode_runtime_row(row.clone())?);
-config_sync.publish_reload([row.key], aster_forge_config::ConfigNotificationSource::Api).await?;
-```
-
-示例中的权限、秘密编码/解码、审计和 `ProductError` 都由产品实现。写入和审计在事务内，快照和通知仅在成功提交后更新；`requires_restart` 配置保持旧运行值直到重启。提交后传播失败不能回滚数据库，产品需单独恢复传播。并发跨字段规则需要产品提供一致的 lookup 和锁定策略。完整校验链及示例见 [配置更新流水线](/crates/aster_forge_config/#更新流水线)。
-
-旧 `upsert()` 调用点应改为 `upsert_prevalidated()`；这是明确前置条件的 API 改名，不改变存储行为。
-
-如果产品确实需要把一个 owned `DatabaseConnection` 和 registry 绑成值对象，也可以使用 `SystemConfigDbStore::new(...)`。新产品通常优先用 `SystemConfigDbBinding`，因为 repository function 已经能从 runtime state 里拿到 reader/writer connection。
-
-产品侧只保留有业务语义的边界：
-
-- config key 常量、默认值函数和 `ConfigRegistry`。
-- normalizer / dependency validator。
-- 管理 API DTO、权限和 audit action/detail。
-- 产品错误映射，例如把 `SystemKeyDeletionForbidden` 映射成 forbidden，把 `KeyNotFound` 映射成 not found。
-
-API 展示可以用 Forge 的中间 presentation row，产品 DTO 只负责 API schema 和字段裁剪：
-
-```rust
-let presented = aster_forge_db::present_system_config(row, |error| {
-    tracing::warn!(%error, "invalid stored config value");
-});
-```
-
-运行时快照可以直接使用 Forge model，不需要产品再定义一份等价 entity：
-
-```rust
-let runtime_config = aster_forge_config::SyncRuntimeConfig::<
-    aster_forge_db::system_config::Model,
->::new();
-```
-
-如果旧项目已经发布历史 migration，不要回改历史文件的行为；它们改用 `aster_forge_db_migration::legacy` 的冻结 builder，数据由导入 migration 搬到 `aster_forge_system_config`。
-
-### System config 错误边界
-
-需要产品区分的 store 失败以 `DbError::SystemConfig(SystemConfigError)` 返回，key 作为数据携带，
-产品通过 `DbError::system_config_error()` 读取，不要解析 `to_string()` 的文本：
-
-| 变体 | 产生路径 | 含义 |
-| --- | --- | --- |
-| `KeyNotFound { key }` | `lock_by_key`、`delete_by_key`；`upsert_prevalidated` 在冲突后或写后回读时 row 不存在（并发删除） | 没有该 key 的 row |
-| `SystemKeyDeletionForbidden { key }` | `delete_by_key` | row 的 `source` 是 `system`，只能删除 `custom` row |
-| `UnregisteredSystemKey { key }` | `ensure_system_value_if_missing` | 产品 registry 没有声明该 system key，属于产品接线错误，不是数据缺失 |
-| `KeySpellingConflict { key, existing_key }` | `upsert_prevalidated`、`ensure_defaults` | 大小写或重音不敏感的 collation 把 key 匹配到拼写不同的已有 row，Forge 拒绝通过别名写入 |
-
-`key` 始终是调用方传入的原样字符串（包括引号、空白和 Unicode），`SystemConfigError::key()` 对所有变体返回它。
-这些错误都不可重试，`database_error_kind()` 为 `None`。`Display` 保留旧的
-`non-retryable error: config key '…' not found` / `cannot delete system configuration '…'` 文本，只用于日志。
-`SystemConfigError` 是 `#[non_exhaustive]`，产品匹配时保留兜底分支；真实数据库失败仍是
-`DatabaseOperation` / `DatabaseOperationClassified`，`system_config_error()` 返回 `None`。
-`find_by_key` 对缺失 key 返回 `Ok(None)`，不产生错误；分页参数溢出和 registry seed 生成失败仍是
-`NonRetryable`，属于产品配置或调用错误。
-
-产品 repository adapter 只保留状态码和产品文本的映射：
-
-```rust
-fn map_store_error(error: aster_forge_db::DbError) -> ProductError {
-    use aster_forge_db::SystemConfigError;
-
-    match error.system_config_error() {
-        Some(SystemConfigError::KeyNotFound { key }) => {
-            ProductError::not_found(format!("config key '{key}'"))
-        }
-        Some(SystemConfigError::SystemKeyDeletionForbidden { .. }) => {
-            ProductError::forbidden("cannot delete system configuration")
-        }
-        _ => ProductError::from(error),
-    }
-}
-```
-
-产品对 `DbError` 的穷尽 `match`（例如 `From<DbError>`）需要为 `DbError::SystemConfig(_)` 增加一个分支，
-通常按 `to_string()` 记录为内部错误；面向 API 的映射放在上面的 repository adapter 里。
+system config 表 `aster_forge_system_config` 归 `aster_forge_config` 所有（RFC 0001 第 3 阶段，#172）：entity、`SystemConfigStore`、迁移条目和旧表导入都在那个 crate 的 `store` / `migrations` feature 下，见 [aster_forge_config](/crates/aster_forge_config/#系统配置表)。这个 crate 不再有 `system-config` feature、`system_config` 模块、`SystemConfigError` 和 `DbError::SystemConfig`。
 
 ## Audit Logs
 
@@ -177,7 +44,7 @@ audit log 表 `aster_forge_audit_logs` 归 `aster_forge_audit` 所有（RFC 0001
 aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
-默认 feature 只提供连接、retry、pagination、search、sort、transaction 和 `ForgeStore` 机制这类基础数据库工具，外加默认的 `rustls` 数据库 TLS 后端（产品在这里选一次 `rustls` 或 `native-tls`）。Forge 自有表在它们的领域 crate 里（`aster_forge_runtime`、`aster_forge_tasks`、`aster_forge_mail`、`aster_forge_audit` 的 `store` / `migrations` feature）；这里只剩尚未迁走的 `system-config`。原来的 `all`、`runtime-component`、`runtime-lease`、`scheduled-task`、`mail-outbox*` feature 已删除。
+默认 feature 只提供连接、retry、pagination、search、sort、transaction 和 `ForgeStore` 机制这类基础数据库工具，外加默认的 `rustls` 数据库 TLS 后端（产品在这里选一次 `rustls` 或 `native-tls`）。Forge 自有表都在它们的领域 crate 里（`aster_forge_runtime`、`aster_forge_tasks`、`aster_forge_mail`、`aster_forge_audit`、`aster_forge_config` 的 `store` / `migrations` feature）。原来的 `all`、`runtime-component`、`runtime-lease`、`scheduled-task`、`mail-outbox*`、`system-config` feature 已删除。
 
 ### 数据库 TLS 后端
 
@@ -213,7 +80,7 @@ Cargo 的 feature 合并会把这些测试钩子带进发布产物，所以 `ast
 核心类型：
 
 - `Database`（入口）和它返回的 builder `DatabaseOpen`
-- `DatabaseConfig`、`DatabaseUrl`
+- `DatabaseConfig`、`DatabaseConfigInput`、`DatabaseUrl`
 - `DbHandles`
 - `DbMetricsRecorder`、`SharedDbMetricsRecorder`
 - `DbQueryMetric`（`DbMetricBackend`、`DbQueryKind`）和 `DbPoolMetric`
@@ -266,6 +133,26 @@ let config = aster_forge_db::DatabaseConfig::with_credentials(
     Some(raw_password),
 );
 ```
+
+### 作为产品配置段
+
+产品静态配置的 `[database]` 段直接用 Forge 的 `DatabaseConfigInput`（`serde`），产品不再复制一份 `DatabaseConfig` 再写转换函数（#197）：
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `url` | `None` | `Option<DatabaseUrl>`；默认值属于产品（各自的 SQLite 路径） |
+| `pool_size` | `DEFAULT_POOL_SIZE`（10） | 非 SQLite 连接池和 SQLite reader 池的上限 |
+| `retry_count` | `DEFAULT_RETRY_COUNT`（3） | 启动时连接的重试次数 |
+
+整个段或其中任意字段都可以省略。`input.resolve(PRODUCT_DEFAULT_DATABASE_URL)?` 用段里的 URL，没有时用产品默认值，校验后返回连接用的 `DatabaseConfig`；`DatabaseConfig::url` 始终是 `DatabaseUrl`，不是 `Option`，所以 `Database::connect` 和其余消费方不处理“没有 URL”。`DatabaseConfig::new`、`with_credentials` 和输入的默认值共用同一组默认（`pool_size` 10，`retry_count` 3）。
+
+```rust
+// config.database: aster_forge_db::DatabaseConfigInput, validated by load_config
+let database = config.database.clone().resolve(PRODUCT_DEFAULT_DATABASE_URL)?;
+let mut db = aster_forge_db::Database::connect(&database).open().await?;
+```
+
+`aster_forge_config` 的 `db` feature 给 `DatabaseConfigInput` 实现 `ValidatableConfig`（调用 `DatabaseConfigInput::validate()`）：段里写了的东西在加载时就校验（给出的 URL 不能为空、凭据要能与 base URL 合并、`pool_size` 至少为 1），坏配置在任何连接之前失败。没写 URL 在这一步合法，`resolve` 补上默认值后再整体校验。默认 SQLite 路径如果要相对配置文件目录解析，产品在 loader 里先把默认值填进 `url` 再解析路径，`resolve` 就用这个值。
 
 `DatabaseUrl::Url` 与 `DatabaseUrl::Credentials` 是互斥模式；完整 URL 不会再次编码。
 `DatabaseUrl` 支持 untagged serde，因此产品配置可以继续使用字符串 URL，或使用包含
@@ -850,9 +737,9 @@ let others = OtherDbStore::connect(&ready)?;
   `DuplicateStore`。`SchemaOutdated::gaps()` 是 `SchemaGap` 列表；`Catalog` 的文案不带驱动错误文本（驱动错误在
   `source()` 里）。
 - store 在启动时构造一次，之后复用或 clone（clone 共享连接池），不要每个请求构造。
-- audit log store（`aster_forge_audit::AuditLogStore`）已接入，是领域 crate 的模板；runtime lease、scheduled
-  task、system config 和 mail outbox store 还没有接入，随 RFC 0001 第 3 阶段的表迁移一起改；`aster_forge_db_migration` 的 `forge_schema` 测试要求每张 Forge 表要么被某个 `ForgeStore`
-  检查，要么在 `TODO(RFC-0001)` 例外名单上。
+- 每张 Forge 自有表的 store 都是 `ForgeStore`：`aster_forge_audit::AuditLogStore`（领域 crate 的模板）、
+  `aster_forge_mail::MailOutboxStore`、`aster_forge_tasks::ScheduledTaskDbStore`、
+  `aster_forge_runtime::RuntimeLeaseDbStore` 和 `aster_forge_config::SystemConfigStore`。
 
 ## 错误边界
 
@@ -864,8 +751,7 @@ let others = OtherDbStore::connect(&ready)?;
 - service 使用产品错误类型组合 repository、事务、audit 和外部副作用。
 - API handler 把产品错误映射为稳定响应码、状态码、审计字段和本地化文案。
 - Yggdrasil/Authlib-injector 这类协议端点可以使用协议错误类型，但仍然应该在协议边界接收 `DbError`，不要让 Forge 错误文案泄漏到协议响应。
-- 需要区分的领域失败用结构化数据表达，例如 `DbError::database_error_kind()` 和
-  `DbError::system_config_error()`（见 [System config 错误边界](#system-config-错误边界)）；产品不要匹配 `to_string()` 文本。
+- 需要区分的领域失败用结构化数据表达，例如 `DbError::database_error_kind()` 和领域 store 自己的错误枚举（如 `aster_forge_config::SystemConfigStoreError`）；产品不要匹配 `to_string()` 文本。
 
 ## 测试要求
 
@@ -892,7 +778,5 @@ let others = OtherDbStore::connect(&ready)?;
 - AsterYggdrasil：较轻服务启动/关闭链路和任务 repository token fence。
 
 ## 配置身份与连接诊断
-
-`upsert_prevalidated` 更新已存在的行时，以实际 row 的身份保护 system visibility；数据库 collation 把不同拼写视为相等时，拒绝非原始拼写的更新，不写值或元数据。`ensure_defaults` 同样在修复该行元数据前拒绝与 registry 拼写冲突的历史 key，并返回不可重试错误；产品需显式迁移这些历史别名。不会自动修改历史 key 或数据库 collation。
 
 `AuditLogCreate::validate()` 可在入队前复用共享字段约束，无模型复制和数据库 I/O。连接层在构造错误前移除完整数据库 URL 及原始/编码后的 userinfo，重试日志与返回错误均使用脱敏结果；`DatabaseUrl::Debug` 的既有脱敏保持有效。

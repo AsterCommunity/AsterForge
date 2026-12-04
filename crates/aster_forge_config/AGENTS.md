@@ -4,13 +4,13 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Before Making Changes
 
-- Read `Cargo.toml`, `src/lib.rs`, and the relevant modules. For notification changes, also read `aster_forge_events`; for persistence-boundary changes, read the `aster_forge_db::system_config` documentation and code.
+- Read `Cargo.toml`, `src/lib.rs`, and the relevant modules. For notification changes, also read `aster_forge_events`; for persistence-boundary changes, read `src/store/`, `src/migrations/`, `tests/system_config_table.rs` and the `ForgeStore` section of the `aster_forge_db` documentation.
 - Keep four layers explicit: product definitions and normalizers, Forge registry and values, the DB store, and product-derived runtime state. Do not stir them into configuration soup.
 
 ## Ownership Boundaries
 
 - This crate owns typed definitions and registries, structured storage-value conversion, synchronous and asynchronous runtime snapshots, diff and restart decisions, cross-process reload-notification mechanics, and (feature `generated-secrets`) the startup write-back of generated secrets to the product's static `config.toml`.
-- The `aster_forge_system_config` entity, schema, and store belong to `aster_forge_db`; the table comes from the Forge migrator.
+- The `aster_forge_system_config` table belongs to this crate (RFC 0001 phase 3, #172): the crate-private entity and `SystemConfigStore` (a `ForgeStore`) behind `store`, the frozen migration entries and the legacy import behind `migrations`. Products reach the table only through `SystemConfigStore`; its record type is `SystemConfigEntry`. Writes that commit with product data take the product's transaction (`_in`); `lock_key_in` locks on every backend (a no-op `UPDATE` first on SQLite).
 - Products own keys, categories, i18n, defaults, business normalizers and dependencies, administration APIs, permissions, audit, and derived runtime state.
 
 ## Change Constraints
@@ -21,7 +21,8 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Preserve namespace and origin filtering, self-message suppression, reconnect behavior, cancellation, and observer-failure isolation.
 - Configuration marked `requires_restart` must not be represented as hot-reloaded.
 - `generated_secrets` never writes a secret supplied through its environment override, never puts a value in a log or an error, and refuses to replace a link, a read-only file or a non-regular file. Windows hard links are a documented, accepted gap (no stable std link count, no unsafe FFI). Every write goes through `persist` (private temp file set to exactly `0600`, fsync, rename, directory fsync); a failed directory sync after writing is an error (`DirectorySync`), while a reader's sync before using another start's file only warns. Do not add a second write path.
-- The `openapi`, `sea-orm`, and `redis-pubsub` features must compile independently. The default core must not pull in a backend implicitly.
+- The `openapi`, `redis-pubsub`, `store` and `migrations` features must compile independently. The default core must not pull in a backend implicitly, and no feature selects a database or Redis TLS backend.
+- A schema change is an entity change plus a new entry in `migrations()`, in the same PR; the schema snapshots (`schema/<backend>/aster_forge_system_config.sql`) fail when a released entry changes. Container tests create the table only through `migrations()`.
 
 ## Validation
 
@@ -30,6 +31,8 @@ cargo test -p aster_forge_config
 cargo check -p aster_forge_config --no-default-features
 cargo test -p aster_forge_config --all-features
 cargo clippy -p aster_forge_config --all-targets --all-features -- -D warnings
+cargo test -p aster_forge_config --features migrations --test system_config_table
+DOCKER_HOST=... cargo test -p aster_forge_config --features database-container-tests --test system_config_table
 ```
 
 Redis notification changes must run `tests/redis_config_sync.rs` and cover malformed payloads, self and namespace suppression, reconnects, cancellation, observer failures, and changed-key diffs.

@@ -118,9 +118,7 @@ OWNERS = FAMILIES[0].owners
 # Current violations that a tracked change removes. Each must still match a violation: a stale
 # entry fails the check, so this list only shrinks.
 # Keyed by crate and family: an exception excuses only that family's selections.
-EXCEPTIONS = {
-    ("aster_forge_config", "database"): "TODO(RFC-0001 phase 3, #172 D7): the config move drops the sea-orm features",
-}
+EXCEPTIONS: dict = {}
 
 
 def family_of(dependency: str, feature: str) -> Family | None:

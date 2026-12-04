@@ -173,7 +173,7 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
 产品可用的操作：
 
 - `create_in(txn, request)`：唯一的入队入口，每个幂等键只入队一次（#232）。`txn` 是任何 `InTransaction`（#255）：自己持有的事务传 `&txn`，`with_transaction` 回调里直接传 `txn`，在 `with_auth_transaction` 里直接传 `auth.transaction()`（它已经是 `&TransactionRef`，不要再取引用）；连接池不能编译。邮件随产品的写入一起提交，事务回滚则这行不存在。
-  - 没有单独的 `create`：AsterDrive（9 处）和 AsterYggdrasil 的每一处生产入队都已经传入产品事务，因为每封邮件都属于一次业务写入（签发 token、修改邮箱、邀请）；独立的 `create` 只会诱导把邮件和它的写入拆进两个事务。确实没有业务写入的邮件，自己开一个 `with_transaction` 再调用 `create_in`。审计保留 `create` / `create_in` 两个入口是有意的：独立的审计条目（例如一次失败的登录）没有业务事务。
+  - 没有单独的 `create`：AsterDrive（9 处）和 AsterYggdrasil 的每一处生产入队都已经传入产品事务，因为每封邮件都属于一次业务写入（签发 token、修改邮箱、邀请）；独立的 `create` 只会诱导把邮件和它的写入拆进两个事务。确实没有业务写入的邮件，自己开一个 `with_transaction` 再调用 `create_in`。审计不同：普通审计条目走尽力而为的 `AuditWriter`，它从不加入业务事务；原子审计用 `create_in`（#272）。邮件没有尽力而为的路径，因为每一次入队都属于一次业务写入。
   - `MailOutboxCreate::idempotency_key`（`aster_forge_utils::idempotency_key::IdempotencyKey`，必填）标识这封邮件，应由产品里使这封邮件唯一的东西派生（例如 `password_reset:<request id>`），不能每次尝试随机生成。
   - 只有一条 `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING`（MySQL 上是 sea-orm 生成的 `ON DUPLICATE KEY UPDATE id = id`，不是会吞掉其他错误的 `INSERT IGNORE`）。插入成功返回 `MailOutboxCreateOutcome::Created(entry)`：由请求和 insert 报告的 id 构造，不回读（#211），与之后读到的行在三个后端上完全相同；行写入之后不再执行任何语句。
   - 键已被占用时，用加锁读（MySQL 可重复读事务里普通读会用旧快照）读出那一行，比较请求摘要：相同返回 `AlreadyPresent(entry)`（行的当前状态，可能已 claim、已发送、payload 已清空）；不同返回 `MailOutboxStoreError::IdempotencyConflict`（`Display` 不含任何值）。两种情况都没有写入。插入时键被占、读时行已不在（中间被删除）是可重试的 `Database` 错误（归为 serialization failure），同样没有写入。
