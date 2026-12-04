@@ -11,8 +11,14 @@ use crate::errors::Result;
 pub async fn prepare_state(config: crate::config::AppConfig) -> Result<crate::runtime::AppState> {
     let metrics = crate::runtime::metrics::create_metrics_recorder(&config.observability)?;
     let metrics_auth = crate::runtime::metrics::create_metrics_auth(&config.observability)?;
-    let database =
-        crate::db::runtime::prepare_database_handles(&config.database, metrics.clone()).await?;
+    let database = crate::db::runtime::prepare_database_handles(
+        &config
+            .database
+            .clone()
+            .resolve(crate::config::DEFAULT_DATABASE_URL)?,
+        metrics.clone(),
+    )
+    .await?;
     // Cache degradations are counted when the shared recorder has a provider (the `metrics`
     // feature with Prometheus enabled); otherwise the cache reports none.
     let cache_metrics = match metrics.provider() {
