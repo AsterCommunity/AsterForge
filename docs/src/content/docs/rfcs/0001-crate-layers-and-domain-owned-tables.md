@@ -83,7 +83,7 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | `aster_forge_storage_core` | 与驱动无关的存储工具 | — | 不变 | — |
 | `aster_forge_file_classification` | 扩展名与文件分类 | — | 不变 | — |
 | `aster_forge_cloud_files_core` | 云文件 portable 核心 | — | 不变 | — |
-| `aster_forge_db` | 连接、重试、分页、搜索、排序、事务原语、行锁、`ForgeStore` 机制与 `ForgeReady`、pause point | `api`、`config?`、`utils` | 只依赖 `api`、`tls`、`utils`；**不再有任何表**；数据库句柄的运行时组件移入 `runtime`（#180）；编译期选自己的 TLS 后端（RFC 0003） | `api`、`tls`、`utils` |
+| `aster_forge_db` | 连接、重试、分页、搜索、排序、事务原语、行锁、`ForgeStore` 机制与 `ForgeReady`、pause point | `api`、`utils` | 只依赖 `api`、`tls`、`utils`；**不再有任何表**；数据库句柄的运行时组件移入 `runtime`（#180）；编译期选自己的 TLS 后端（RFC 0003） | `api`、`tls`、`utils` |
 | `aster_forge_db_migration` | 迁移执行器、独立历史表、迁移锁、DDL 辅助、导入机制 | `db` | 只依赖 `db`；**不再有任何表或表级 feature** | `db` |
 | `aster_forge_tls` | 全产品唯一的 rustls 加密 provider（`aws-lc-rs` \| `ring`，互斥）和共享错误 `TlsNotCompiled`（RFC 0003） | （新建） | 无内部依赖 | — |
 | `aster_forge_redis` | Redis 客户端构造：URL 与凭证、连接管理、超时；**Redis 的 TLS 只在这里选择**（#166 后续） | （新建） | 只依赖 `tls`、`utils`；`cache`、`events`、`config` 都通过它连接 Redis，自己不再选 TLS；编译期选自己的 TLS 后端（RFC 0003） | `tls`、`utils` |
@@ -132,10 +132,10 @@ L2 已登记的同层依赖：`external_auth → auth`（`default-features = fal
 
 | 违规 | 修法 |
 | --- | --- |
-| `db`（L0）依赖 `config?`（L1）；`mail?`、`tasks?`、`runtime?` 已解决（#216、#222 和 runtime 搬表） | 这些依赖只为 db 里的表 store 服务。表搬到拥有它的 crate 之后，这些依赖一并删除。 |
+| ~~`db`（L0）依赖 `mail?`、`tasks?`、`config?`，以及 `runtime?` 的 `runtime-lease` 部分（L1/L2）~~ **已解决（#216、#222、runtime 搬表、#172）** | 这些依赖只为 db 里的表 store 服务。表搬到拥有它的 crate 之后，这些依赖一并删除。做法：每张表连同 store 搬进拥有它的 crate；config 搬表删掉了最后一条 `db → config`，`db` 只依赖 `api` 和 `utils`。 |
 | ~~`db`（L0）通过 `runtime-component` feature 依赖 `runtime`（L1）；总开关 feature `all` 会把 L1/L2 的 crate 一起拉进来~~ **已解决（#180）** | `runtime-component` 是数据库句柄的生命周期适配器，不是表的 store，搬表之后它仍然在。改为放到 `aster_forge_runtime` 中、由一个依赖 `db` 的 feature 开启；`all` 不再引入更高层的 crate（#180）。做法：数据库组件和健康检查放到 `aster_forge_runtime` 的 `db` feature 下，名字不变；`aster_forge_db` 删掉 `runtime-component` 和 `all`。 |
 | ~~`db`（L0）依赖 `metrics`（L1）~~ **已解决（#187）** | 依赖倒置：查询指标的 trait 和 `DbQueryKind` 移进 `db`，由 `metrics` 在 `db` feature 下实现，或者由产品在启动时接入。`metrics → db` 是 L1 依赖 L0，方向正确。#187 的做法：db 自己定义 `DbMetricsRecorder`，`metrics` 在 `db` feature 下提供 `DbClientMetrics::new(&provider)`；supertrait 直接删掉；打开数据库的 API 统一为 `Database::connect(&cfg).metrics(..).open()`。 |
-| `db_migration` 认识所有 Forge 表 | 迁移条目搬到拥有表的 crate；`db_migration` 只保留执行器、历史表、锁、DDL 辅助和导入机制。 |
+| ~~`db_migration` 认识所有 Forge 表~~ **已解决（#172）** | 迁移条目搬到拥有表的 crate；`db_migration` 只保留执行器、历史表、锁、DDL 辅助和导入机制。做法：每张表的条目、schema 名字和旧 builder 随表搬走；`db_migration` 不再有表 feature 和逐表的集合函数。 |
 | ~~`audit`（L2）依赖 `mail`（L2），没有登记~~ **已解决（#202）** | 它只用到一个组件名常量 `MAIL_OUTBOX_COMPONENT`，用来声明关机顺序。改成由产品显式传入组件依赖，删掉这条依赖：每个 audit 构造函数都接收 `shutdown_dependencies`。 |
 
 依赖方向上，除上表外，现有依赖都符合分层规则。上面 L1 表中登记的同层依赖都是机制之间的正常依赖，予以保留。
@@ -233,7 +233,7 @@ let mail = MailOutboxStore::connect(&ready)?;
 | --- | --- | --- |
 | `aster_forge_runtime_leases` | `db` + `db_migration` | `aster_forge_runtime`（L1） |
 | `aster_forge_scheduled_tasks` | `db` + `db_migration` | `aster_forge_tasks`（L1） |
-| `aster_forge_system_config` | `db` + `db_migration` | `aster_forge_config`（L1），与 #172 合并处理 |
+| `aster_forge_system_config` | `aster_forge_config`（#172 已完成） | `aster_forge_config`（L1） |
 | `aster_forge_mail_outbox` | `db` + `db_migration` | `aster_forge_mail`（L2） |
 | `aster_forge_audit_logs` | `aster_forge_audit`（#202 已完成） | `aster_forge_audit`（L2） |
 | 验证 token、冷却、MFA | 尚未合并（auth 重做） | `aster_forge_auth`（P4、P6、P7） |

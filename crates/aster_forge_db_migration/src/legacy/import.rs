@@ -9,8 +9,7 @@ use sea_orm_migration::sea_orm::{
 
 /// How the rows of one legacy table map into its `aster_forge_*` table.
 ///
-/// Products take one from the crate that owns the table (`aster_forge_audit::legacy::import()`,
-/// or the constructor here for the table this crate still holds, [`Self::system_config`]),
+/// Products take one from the crate that owns the table (`aster_forge_audit::legacy::import()`),
 /// optionally point it
 /// at another source table name with [`Self::from_table`], and call [`Self::run`] (or
 /// [`Self::discard`]) from a product migration:
@@ -87,6 +86,18 @@ pub enum LegacyImportError {
         missing: Vec<String>,
         /// Columns it has that the import would drop.
         unexpected: Vec<String>,
+    },
+    /// Legacy rows share a unique key once compared byte for byte (the Forge key columns are
+    /// byte-exact; a legacy table without its unique index, or with a collation that is not, can
+    /// hold them). Every duplicated key is listed; nothing changed.
+    #[error("{legacy_table} holds duplicate {key:?} values compared byte for byte: {values:?}")]
+    DuplicateKeys {
+        /// The legacy table.
+        legacy_table: String,
+        /// The unique key's columns.
+        key: Vec<String>,
+        /// Every duplicated key value, column by column, as text.
+        values: Vec<Vec<String>>,
     },
     /// Legacy rows collide on a unique key with different rows already in the Forge table.
     #[error("{rows} rows of {legacy_table} collide with existing rows of {target} on {key:?}")]
@@ -182,35 +193,6 @@ impl LegacyImport {
         self
     }
 
-    /// `system_config` into `aster_forge_system_config` (ids kept).
-    #[cfg(feature = "system-config")]
-    #[must_use]
-    pub fn system_config() -> Self {
-        Self {
-            legacy_table: super::SYSTEM_CONFIG_TABLE.to_owned(),
-            target: aster_forge_db::schema::system_config::TABLE,
-            columns: &[
-                super::SYSTEM_CONFIG_ID_COLUMN,
-                super::SYSTEM_CONFIG_KEY_COLUMN,
-                super::SYSTEM_CONFIG_VALUE_COLUMN,
-                super::SYSTEM_CONFIG_VALUE_TYPE_COLUMN,
-                super::SYSTEM_CONFIG_REQUIRES_RESTART_COLUMN,
-                super::SYSTEM_CONFIG_IS_SENSITIVE_COLUMN,
-                super::SYSTEM_CONFIG_SOURCE_COLUMN,
-                super::SYSTEM_CONFIG_VISIBILITY_COLUMN,
-                super::SYSTEM_CONFIG_NAMESPACE_COLUMN,
-                super::SYSTEM_CONFIG_CATEGORY_COLUMN,
-                super::SYSTEM_CONFIG_DESCRIPTION_COLUMN,
-                super::SYSTEM_CONFIG_UPDATED_AT_COLUMN,
-                super::SYSTEM_CONFIG_UPDATED_BY_COLUMN,
-            ],
-            optional_columns: &[],
-            key: &[super::SYSTEM_CONFIG_ID_COLUMN],
-            unique: &[&[super::SYSTEM_CONFIG_KEY_COLUMN]],
-            serial: Some(super::SYSTEM_CONFIG_ID_COLUMN),
-        }
-    }
-
     /// Reads the legacy rows from `table` instead of the default legacy name.
     #[must_use]
     pub fn from_table(mut self, table: impl Into<String>) -> Self {
@@ -233,8 +215,8 @@ impl LegacyImport {
     /// Copies the legacy rows into the Forge table, then drops the legacy table.
     ///
     /// 1. Checks before changing anything: the Forge table exists, the legacy table has exactly
-    ///    the mapped columns, and no legacy row collides on a unique key with a different row
-    ///    already in the Forge table.
+    ///    the mapped columns, no two legacy rows share a unique key compared byte for byte, and no
+    ///    legacy row collides on a unique key with a different row already in the Forge table.
     /// 2. In one transaction, server-side (`INSERT ... SELECT`, no row passes through the
     ///    application): inserts every legacy row whose primary key is not in the Forge table yet,
     ///    checks that exactly those rows were inserted and that every legacy row is now present,
@@ -270,6 +252,7 @@ impl LegacyImport {
         let db = manager.get_connection();
         let backend = manager.get_database_backend();
         let columns = self.mapped_columns(db, backend).await?;
+        self.check_duplicate_keys(db, backend).await?;
         self.check_conflicts(db, backend, &columns).await?;
 
         let transaction = db.begin().await?;
@@ -442,6 +425,76 @@ impl LegacyImport {
             )
             .copied()
             .collect())
+    }
+
+    /// Refuses legacy rows that share a unique key compared byte for byte, listing every such key:
+    /// the byte-exact Forge key would refuse them halfway through the copy. Rows with a `NULL` in
+    /// the key never collide.
+    async fn check_duplicate_keys<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        backend: DatabaseBackend,
+    ) -> Result<(), LegacyImportError> {
+        for unique in self.unique {
+            let exact = |column: &str| {
+                let column = quote(backend, column);
+                match backend {
+                    DatabaseBackend::MySql => format!("CAST(s.{column} AS BINARY)"),
+                    // A legacy column may declare `NOCASE`; `GROUP BY` would follow it.
+                    DatabaseBackend::Sqlite => format!("s.{column} COLLATE BINARY"),
+                    _ => format!("s.{column}"),
+                }
+            };
+            let as_text = |column: &str| {
+                let column = quote(backend, column);
+                match backend {
+                    DatabaseBackend::MySql => {
+                        format!(
+                            "CAST(MIN(CAST(s.{column} AS BINARY)) AS CHAR CHARACTER SET utf8mb4)"
+                        )
+                    }
+                    _ => format!("CAST(MIN(s.{column}) AS TEXT)"),
+                }
+            };
+            let grouped = unique
+                .iter()
+                .map(|column| exact(column))
+                .collect::<Vec<_>>();
+            let not_null = unique
+                .iter()
+                .map(|column| format!("s.{} IS NOT NULL", quote(backend, column)))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            let sql = format!(
+                "SELECT {select} FROM {source} s WHERE {not_null} GROUP BY {group} \
+                 HAVING COUNT(*) > 1 ORDER BY {group}",
+                select = unique
+                    .iter()
+                    .map(|column| as_text(column))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                source = quote(backend, &self.legacy_table),
+                group = grouped.join(", "),
+            );
+            let values = db
+                .query_all_raw(crate::forge::statement(backend, &sql, Vec::new()))
+                .await?
+                .iter()
+                .map(|row| {
+                    (0..unique.len())
+                        .map(|index| row.try_get_by_index::<String>(index))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if !values.is_empty() {
+                return Err(LegacyImportError::DuplicateKeys {
+                    legacy_table: self.legacy_table.clone(),
+                    key: unique.iter().map(|column| (*column).to_owned()).collect(),
+                    values,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Refuses legacy rows that would collide with different target rows: on a unique key with

@@ -38,32 +38,24 @@ features = ["test-support"]
 tests = ["add_columns"]
 checks = ["test", "doctest"]
 
-# The release schema snapshots of this crate's sets on SQLite (no services); `containers` runs
-# them on PostgreSQL and MySQL.
-[[package.metadata.aster-forge.test]]
-name = "schema-snapshots"
-features = ["test-support", "system-config"]
-tests = ["schema_snapshots"]
-checks = ["test"]
-
 [[package.metadata.aster-forge.test]]
 name = "containers"
-features = ["database-container-tests", "system-config"]
+features = ["database-container-tests"]
 services = ["postgres", "mysql"]
-tests = ["lib", "forge_tables", "forge_migrations", "forge_schema", "coordination_containers", "schema_cases", "add_columns", "schema_snapshots"]
+tests = ["lib", "forge_migrations", "coordination_containers", "schema_cases", "add_columns"]
 checks = ["test"]
 
-# The native-tls forward builds with every table feature (#166).
+# The native-tls forward builds (#166).
 [[package.metadata.aster-forge.test]]
 name = "tls-native"
 no-default-features = true
-features = ["native-tls", "system-config"]
+features = ["native-tls"]
 checks = ["clippy"]
 
 [package.metadata.docs.rs]
 # The default backend (rustls with aws-lc-rs); `rustls-ring` and `native-tls` are alternatives.
 # `test-support` and `database-container-tests` are test-only.
-features = ["system-config"]
+features = []
 
 [features]
 default = ["rustls-aws-lc-rs"]
@@ -71,11 +63,6 @@ default = ["rustls-aws-lc-rs"]
 rustls-aws-lc-rs = ["aster_forge_db/rustls-aws-lc-rs"]
 rustls-ring = ["aster_forge_db/rustls-ring"]
 native-tls = ["aster_forge_db/native-tls"]
-# Forge-owned tables this crate still holds, one feature
-# per table, each adding that table's migration set. TODO(RFC-0001 phase 3): they
-# move to their domain crates, which own their sets (`aster_forge_audit` already
-# does).
-system-config = ["aster_forge_db/system-config"]
 # Test support for crates that own Forge tables (`test_support`): the identifier
 # and schema-equals-entity checks. Dev-dependencies only.
 test-support = []
@@ -83,8 +70,7 @@ test-support = []
 database-container-tests = ["test-support"]
 
 [dependencies]
-# Forge-owned infrastructure tables: names, create builders and the entity the
-# Forge migrations bring products up to.
+# The schema mechanism (`ForgeStore`, `ForgeReady`) the runner verifies and returns.
 aster_forge_db = { workspace = true }
 # Its tokio runtime without TLS in every build, as `aster_forge_db` has it; the TLS backend comes
 # from `aster_forge_db` through the features below.
@@ -94,7 +80,6 @@ tracing.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
-aster_forge_config.workspace = true
 # The runtime domain's set exercises the runner with a real Forge table.
 aster_forge_runtime = { workspace = true, features = ["migrations"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
@@ -111,11 +96,6 @@ path = "tests/add_columns.rs"
 required-features = ["test-support"]
 
 [[test]]
-name = "schema_snapshots"
-path = "tests/schema_snapshots.rs"
-required-features = ["test-support", "system-config"]
-
-[[test]]
 name = "schema_cases"
 path = "tests/schema_cases.rs"
 required-features = ["test-support"]
@@ -124,16 +104,6 @@ required-features = ["test-support"]
 name = "forge_migrations"
 path = "tests/forge_migrations.rs"
 required-features = ["database-container-tests"]
-
-[[test]]
-name = "forge_tables"
-path = "tests/forge_tables.rs"
-required-features = ["database-container-tests", "system-config"]
-
-[[test]]
-name = "forge_schema"
-path = "tests/forge_schema.rs"
-required-features = ["database-container-tests", "system-config"]
 
 [[test]]
 name = "coordination_containers"

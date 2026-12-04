@@ -32,8 +32,39 @@ tests = ["lib"]
 test-args = ["generated_secrets"]
 checks = ["test"]
 
+# `store` alone builds without the migration crate, sea-orm-migration or a database TLS backend
+# (the script checks every domain crate's `store`; it runs here so config changes trigger it).
+[[package.metadata.aster-forge.test]]
+name = "runtime-isolation"
+script = "scripts/ci/check-db-runtime-isolation.py"
+toolchain = "msrv"
+
+# The table and its migrations sit behind `store` and `migrations`, which the default-feature
+# run leaves off.
+[[package.metadata.aster-forge.test]]
+name = "migrations"
+features = ["migrations"]
+tests = ["lib", "system_config_table"]
+checks = ["test", "doctest"]
+
+# What a runtime-only consumer builds: `store` alone, linted and documented.
+[[package.metadata.aster-forge.test]]
+name = "store"
+features = ["store"]
+checks = ["clippy", "doc"]
+
+# The same contract on PostgreSQL and MySQL.
+[[package.metadata.aster-forge.test]]
+name = "containers"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["lib", "system_config_table"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
-features = ["generated-secrets", "openapi", "redis-pubsub", "sea-orm"]
+# No database TLS backend: the product selects it once on `aster_forge_db`.
+# `database-container-tests` is test-only.
+features = ["generated-secrets", "openapi", "redis-pubsub", "store", "migrations"]
 
 [features]
 default = []
@@ -43,21 +74,31 @@ generated-secrets = ["dep:toml_edit"]
 # Redis Pub/Sub config sync through aster_forge_events. It selects no TLS backend: the product
 # selects one on aster_forge_redis (#166).
 redis-pubsub = ["dep:redis", "dep:aster_forge_redis", "aster_forge_events/redis"]
-sea-orm-core = ["dep:sea-orm"]
-# sea-orm's tokio runtime without TLS: the product selects the database TLS backend on
-# `aster_forge_db` (#166).
-sea-orm = ["sea-orm-core", "sea-orm/runtime-tokio"]
+# The `aster_forge_system_config` table: `SystemConfigStore` (a `ForgeStore`). Runtime-only
+# consumers enable this alone.
+store = ["dep:aster_forge_api", "dep:aster_forge_db", "dep:sea-orm"]
+# The table's Forge migration set (`migrations()`) and its legacy import, for the component that
+# runs the migrations.
+migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
+# Test-only: PostgreSQL and MySQL container tests.
+database-container-tests = ["migrations"]
 
 [dependencies]
 async-trait.workspace = true
 aster_forge_config_macros.workspace = true
+# Never a database TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
+aster_forge_api = { workspace = true, optional = true }
+aster_forge_db = { workspace = true, optional = true }
+aster_forge_db_migration = { workspace = true, optional = true }
 aster_forge_events = { workspace = true }
 # Only to recognize a missing Redis TLS backend in notifier errors; no TLS feature (#166).
 aster_forge_redis = { workspace = true, optional = true }
 aster_forge_utils = { workspace = true }
+chrono.workspace = true
 futures.workspace = true
 redis = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
+sea-orm-migration = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -68,15 +109,23 @@ tracing.workspace = true
 utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
-# No TLS backend: the tests check what a product without one gets.
+# No Redis or database TLS backend: the tests check what a product without one gets, and the
+# database tests connect to their containers in plaintext; `test-support` arms pause points.
+aster_forge_db = { workspace = true, features = ["test-support"] }
+aster_forge_db_migration = { workspace = true, features = ["test-support"] }
 aster_forge_redis.workspace = true
-aster_forge_test = { workspace = true, features = ["logs", "redis"] }
-tokio = { workspace = true, features = ["test-util"] }
+aster_forge_test = { workspace = true, features = ["logs", "mysql", "postgres", "redis"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 uuid.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 # Sets the process umask in the generated-secrets permission test's child process.
 rustix.workspace = true
+
+[[test]]
+name = "system_config_table"
+path = "tests/system_config_table.rs"
+required-features = ["migrations"]
 
 [[test]]
 name = "redis_config_sync"

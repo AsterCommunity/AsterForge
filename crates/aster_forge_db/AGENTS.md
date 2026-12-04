@@ -1,27 +1,24 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_db`. Treat [`../../docs/src/content/docs/crates/aster_forge_db.md`](../../docs/src/content/docs/crates/aster_forge_db.md) as authoritative for connections, retries, transactions, query helpers, and shared schemas and stores.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_db`. Treat [`../../docs/src/content/docs/crates/aster_forge_db.md`](../../docs/src/content/docs/crates/aster_forge_db.md) as authoritative for connections, retries, transactions, query helpers and the `ForgeStore` mechanism.
 
 ## Before Making Changes
 
 1. Read `Cargo.toml`, `src/lib.rs`, the target module, `tests/sqlite.rs`, and the corresponding crate documentation.
-2. For shared tables, also read the crate that owns the higher-level mechanics: runtime leases in `aster_forge_runtime`, scheduled tasks in `aster_forge_tasks`, and likewise for mail and configuration. Audit logs already live in `aster_forge_audit` (RFC 0001 phase 2), the template for moving the rest.
+2. Forge-owned tables live in their domain crates (`aster_forge_audit`, the template, `aster_forge_mail`, `aster_forge_tasks`, `aster_forge_runtime`, `aster_forge_config`); read the owning crate for a table change.
 3. Write down `old schema/store -> Forge API -> product-owned responsibility -> required behavior tests`. Historical product migrations remain product-owned; do not pull them back into Forge.
 
 ## Ownership Boundaries
 
-- This crate owns SeaORM connections and handles, retry classification, transactions, pagination, sorting, search, and schemas, indexes, entities, and stores for product-neutral infrastructure tables.
-- Until RFC 0001 phase 3 it still holds the persistence mechanics for system configuration; it moves to `aster_forge_config` the way the audit log, mail outbox, scheduled task and runtime lease tables moved to `aster_forge_audit`, `aster_forge_mail`, `aster_forge_tasks` and `aster_forge_runtime`. The database runtime component lives in `aster_forge_runtime` (feature `db`); this crate keeps only `ping_database`. Add no new table here.
+- This crate owns SeaORM connections and handles, retry classification, transactions, pagination, sorting, search, and the `ForgeStore` / `ForgeReady` mechanism every domain store uses. It owns no table (RFC 0001): every Forge table lives in its domain crate. The database runtime component lives in `aster_forge_runtime` (feature `db`); this crate keeps only `ping_database`. Add no table here.
 - It does not own product entities, historical migrations, business repositories, permission filtering, API DTOs or text, or product statistical definitions.
 
 ## Change Constraints
 
-- Keep features split by shared table or runtime capability. The default build must not implicitly create infrastructure tables.
-- Schema constants, builders, entities, and store predicates must remain aligned. Treat field-width and index-name changes as compatibility changes. Forge-owned tables are `aster_forge_*` (indexes `idx_aster_forge_*`, every identifier within 63 bytes).
-- This crate has no DDL and knows no migration names. Every table, column and index name is a constant in `schema` (`schema::<table>::*`, plus `COLUMNS`), the single source the migration entries in `aster_forge_db_migration` use. Entities keep their literal names; each table's unit test pins the entity's table and columns to `schema`.
-- A schema change is an entity change here plus a new migration entry in `aster_forge_db_migration`, in the same PR. The `forge_schema` test checks that a fresh database migrated by every entry equals the entities, so an entity change without migration DDL (or the reverse) fails; it cannot tell a new entry from an edit of a shipped one. The schema snapshots of `aster_forge_db_migration` (`schema/<backend>/<table>.sql`) can: once a release stamps an entry `(released)`, a change to the schema it shipped fails, so a shipped entry never changes and a change is a new entry.
-- Runtime-only consumers depend on this crate alone: no table feature may pull in `aster_forge_db_migration` or `sea-orm-migration` (`scripts/ci/check-db-runtime-isolation.py`). Store schema checks report missing tables and columns by name (`SchemaGap`), never a migration entry.
-- New stores of Forge-owned tables implement `schema::ForgeStore` (RFC 0001): `DOMAIN` is the reverse-DNS name (`aster_forge_utils::reverse_dns::ReverseDns`) of the domain that owns the tables, defined once in the domain crate and shared by its store and migration set (the prefix of its migration entries), `tables()` lists `TableSpec::of::<Entity>()` for each table (columns come from the entity, never a hand-written list), and `assemble` takes a `Verified<Self>` that only `schema` can create. Stores are built only by the provided `S::connect(&ready)` (`Config = ()`) or `S::connect_with(&ready, config)`, from a `ForgeReady` that only `schema::verify` creates (through `run_product_migrations` or `SchemaPreflight`); `connect` checks in memory that the store's tables are in the verified set and never queries the database. Keep store fields private; write no per-store connect, check, "verified" flag or schema error type, and never check the schema inside a store method. Inputs a store cannot work without are its `type Config`, passed to `connect_with`, so a store never exists half-configured; optional extras may be builder methods. Components take the store, not a connection. No tuple-arity impls or macros: collecting APIs chain calls over plain data.
+- Features are runtime capabilities (`rustls`, `native-tls`, test support), never tables: this crate creates and owns no infrastructure table.
+- This crate has no DDL and knows no migration names or table names. A domain crate's table, column and index names live in its `migrations` module; a schema change there is an entity change plus a new entry in that crate's set, checked by its schema-equals-entity test and its release schema snapshots (`schema/<backend>/<table>.sql`).
+- Runtime-only consumers depend on this crate and a domain crate's `store`: neither may pull in `aster_forge_db_migration` or `sea-orm-migration` (`scripts/ci/check-db-runtime-isolation.py`). Schema checks report missing tables and columns by name (`SchemaGap`), never a migration entry.
+- Stores of Forge-owned tables implement `schema::ForgeStore` (RFC 0001): `DOMAIN` is the reverse-DNS name (`aster_forge_utils::reverse_dns::ReverseDns`) of the domain that owns the tables, defined once in the domain crate and shared by its store and migration set (the prefix of its migration entries), `tables()` lists `TableSpec::of::<Entity>()` for each table (columns come from the entity, never a hand-written list), and `assemble` takes a `Verified<Self>` that only `schema` can create. Stores are built only by the provided `S::connect(&ready)` (`Config = ()`) or `S::connect_with(&ready, config)`, from a `ForgeReady` that only `schema::verify` creates (through `run_product_migrations` or `SchemaPreflight`); `connect` checks in memory that the store's tables are in the verified set and never queries the database. Keep store fields private; write no per-store connect, check, "verified" flag or schema error type, and never check the schema inside a store method. Inputs a store cannot work without are its `type Config`, passed to `connect_with`, so a store never exists half-configured; optional extras may be builder methods. Components take the store, not a connection. No tuple-arity impls or macros: collecting APIs chain calls over plain data.
 
   ```rust
   /// Defined once; the store and the migration set both use it.
@@ -38,7 +35,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
       }
   }
   ```
-- The pre-prefix shapes live frozen in `aster_forge_db_migration::legacy`, never here.
+- The pre-prefix shapes live frozen in each domain crate's `legacy` module, never here.
 - Claim, renew, complete, lease takeover, and mail try-claim writes need owner, token, or timestamp fences. Never create a race with a read-then-write sequence.
 - Retry only errors backed by driver evidence and safe replay semantics. Do not blindly replay non-idempotent writes or work that already produced external side effects.
 - Transaction diagnostics capture the real caller before entering async execution, preserve operation ancestry, and report phase/outcome/timing without raw callback errors or SQL. A dropped future has unknown durable outcome; observability must not alter transaction or retry control flow.
@@ -64,9 +61,12 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ```bash
 cargo test -p aster_forge_db
 cargo check -p aster_forge_db --no-default-features
-cargo test -p aster_forge_db --all-features
-cargo clippy -p aster_forge_db --all-targets --all-features -- -D warnings
+# `rustls` and `native-tls` exclude each other: never `--all-features`; check each backend.
+cargo clippy -p aster_forge_db --all-targets --features test-support -- -D warnings
+cargo clippy -p aster_forge_db --all-targets --no-default-features --features native-tls,test-support -- -D warnings
 cargo test -p aster_forge_db --test release_guard -- --ignored   # after touching build.rs
+# PostgreSQL and MySQL containers (needs Docker, e.g. DOCKER_HOST for OrbStack):
+cargo test -p aster_forge_db --features database-container-tests --test forge_store_backends
 ```
 
-Schema or store changes also require PostgreSQL/MySQL migration smoke tests or consumer tests through a local patch. Concurrent-claim tests must prove one winner, no update on fence mismatch, expired takeover, and completion postconditions.
+`ForgeStore` or schema-check changes also require the PostgreSQL/MySQL container tests (`forge_store_backends`, the last command above) or consumer tests through a local patch. Concurrent-claim tests must prove one winner, no update on fence mismatch, expired takeover, and completion postconditions.

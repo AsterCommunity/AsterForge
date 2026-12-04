@@ -90,7 +90,7 @@ class DbTlsSelectionTests(unittest.TestCase):
             self.assert_one_error(errors(pkg("domain", {"store": [value]})), "domain", f"`{value}`")
 
     def test_other_features_of_the_owners_pass(self):
-        self.assertEqual(errors(pkg("domain", {"store": ["dep:aster_forge_db", "aster_forge_db/system-config"]})), [])
+        self.assertEqual(errors(pkg("domain", {"store": ["dep:aster_forge_db", "aster_forge_db/test-support"]})), [])
 
     def test_smtp_tls_is_out_of_scope(self):
         self.assertEqual(errors(pkg("mail", {"rustls": ["lettre/tokio1-rustls-tls"]})), [])

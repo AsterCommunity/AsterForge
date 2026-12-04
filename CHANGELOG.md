@@ -18,8 +18,8 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.audit/m20261204_000001_audit_logs`
   (`aster_forge_audit::migrations()`, feature `migrations` of `aster_forge_audit`)
   — `aster_forge_audit_logs`.
-- `com.astercosm.forge.config/m20261202_000104_system_config`
-  (`system_config_migrations()`, `system-config`) — `aster_forge_system_config`.
+- `com.astercosm.forge.config/m20261204_000001_system_config`
+  (`aster_forge_config::migrations()`, feature `migrations`) — `aster_forge_system_config`.
 
 Products adopting it add one import migration per legacy table (see
 **Forge-owned tables in their own history**). The adoption release needs a hard
@@ -27,6 +27,73 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **The system config table moves into `aster_forge_config` (breaking, RFC 0001 phase 3, #172)** —
+  `aster_forge_system_config` is now owned by `aster_forge_config`: the crate-private entity and
+  `SystemConfigStore` (a `ForgeStore`) behind the new feature `store`, the migration set
+  `aster_forge_config::migrations()` (domain `com.astercosm.forge.config`, entry renamed to
+  `com.astercosm.forge.config/m20261204_000001_system_config`; unreleased, so no compatibility
+  name) and `aster_forge_config::legacy` (the frozen `system_config` builders and `import()`)
+  behind feature `migrations`. `aster_forge_db` no longer depends on `aster_forge_config` and owns
+  no table; `aster_forge_db_migration` has no table features left.
+  - **Record type.** `SystemConfigEntry` replaces `aster_forge_config::StoredConfig` and the
+    public entity `aster_forge_db::system_config::Model` (no alias), with the added fields
+    `namespace`, `updated_at` and `updated_by`. The store returns it, `SyncRuntimeConfig` caches it
+    (its default type parameter) and products build it in test fixtures.
+    `entry.present(on_invalid)` replaces `present_system_config` and
+    `PresentedSystemConfig::from_model`.
+  - **Store.** Built once with `SystemConfigStore::connect_with(&ready,
+    SystemConfigStoreConfig::new(&REGISTRY, DEPRECATED_KEYS))`. It replaces
+    `SystemConfigDbBinding`, `SystemConfigDbStore` and the free functions. Reads use the store's
+    connection: `list_all`, `find`, `list_page` (cursor only, #172 D4, returning
+    `aster_forge_api::CursorSlice<SystemConfigEntry>`) and
+    `list_visible_custom(ConfigAudience)`, which replaces `include_authenticated: bool` (D9).
+    Writes that commit with product data take the product's transaction: `upsert_in`,
+    `delete_custom_in`, `rewrite_value_in` and `lock_key_in`. `upsert`, `ensure_defaults` and
+    `ensure_system_value_if_missing` use the store's connection. `ensure_defaults` now also
+    deletes the deprecated keys, all in one transaction, and returns a `SeedReport`;
+    `ensure_system_value_if_missing` returns `Seeded`.
+  - **Locks (D3).** `lock_key_in(txn, key)` locks on every backend and returns the row as read
+    under the lock. PostgreSQL and MySQL use `SELECT … FOR UPDATE`. On SQLite the transaction
+    already holds the writer lock from its `BEGIN IMMEDIATE` (#255), so a second writer waits at
+    its `BEGIN`; the lock also runs a no-op `UPDATE` of the row. A waiter reads what the previous
+    holder committed. Every `_in` method (`lock_key_in`, `upsert_in`, `delete_custom_in`,
+    `rewrite_value_in`) takes `txn: &impl aster_forge_db::transaction::InTransaction`. It replaces `lock_by_key` and
+    the products' own no-op `update_many` locks. Every write that depends on the stored row (an
+    upsert of an existing key, `delete_custom_in`, `rewrite_value_in`, the metadata repair in
+    `ensure_defaults`) locks the row the same way and decides on the locked row, so a concurrent
+    write waits instead of being lost to a decision made on an older read. Seeding never clears
+    sensitivity: a sensitive custom row that a registry key takes over stays sensitive on every
+    later seeding too.
+  - **Keys compare byte for byte.** The `key` column is `utf8mb4_0900_bin` on MySQL (the
+    unreleased entry is edited in place), as it already compared on PostgreSQL and SQLite: keys
+    differing only in case or accent are distinct rows on every backend. The legacy import
+    refuses, before changing anything, a legacy table whose keys collide once compared byte for
+    byte, listing every such key (`LegacyImportError::DuplicateKeys`). On MySQL, product code that
+    looked a key up under another case or accent must use the stored spelling.
+  - **Runtime caches.** `SyncRuntimeConfig` and `AsyncRuntimeConfig` report `Upserted` only when a
+    row changes in more than `updated_at`/`updated_by` (`RuntimeConfigRecord::same_config_as`, a
+    new required method), so a rewrite that only moved the bookkeeping notifies nothing.
+  - **Writes.** `SystemConfigUpsert` gains `sensitivity: Option<ConfigSensitivity>` (D6). It
+    applies to custom keys only (`SensitivityOnSystemKey` otherwise) and can only be added
+    (`SensitivityRemoval`). `rewrite_value_in` keeps `updated_at` and `updated_by` (D5).
+  - **Errors.** `SystemConfigStoreError` replaces `DbError::SystemConfig`, `SystemConfigError` and
+    `DbError::system_config_error()`, none of which shipped. Its variants are `KeyNotFound`,
+    `SystemKeyDeletionForbidden`, `UnregisteredSystemKey`,
+    `SensitivityOnSystemKey`, `SensitivityRemoval`, `InvalidRegistry` and `Database(DbError)`,
+    which keeps the driver failure as its source.
+  - **Features (D7).** `aster_forge_config`'s `sea-orm`, `sea-orm-native-tls` and `sea-orm-core`
+    are removed. The `DeriveActiveEnum` on the config enums is internal to `store`, which selects
+    no database TLS backend. Also removed: the `system-config` features of `aster_forge_db` and
+    `aster_forge_db_migration`, `system_config_migrations()`, `LegacyImport::system_config()` and
+    the `system_config` builders in `aster_forge_db_migration::legacy`.
+  - **Migration.** The component that runs the migrations enables `aster_forge_config/migrations`
+    and extends `aster_forge_config::migrations()`. Runtime-only components enable `store`.
+    Shipped product migrations import the builders from `aster_forge_config::legacy`, and the
+    adoption migration calls `aster_forge_config::legacy::import()`. Replace
+    `SyncRuntimeConfig<system_config::Model>` with `SyncRuntimeConfig<SystemConfigEntry>`, and
+    match `SystemConfigStoreError` variants instead of calling `DbError::system_config_error()`.
+    The `aster_forge_config` docs ("从 `aster_forge_db::system_config` 迁移") map every old API
+    to its replacement.
 - **The runtime lease table and the database runtime component move into `aster_forge_runtime`
   (breaking, RFC 0001 phase 3, #180)** — `aster_forge_runtime_leases` is now owned by
   `aster_forge_runtime`: the crate-private entity, `RuntimeLeaseDbStore` and
@@ -501,7 +568,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - `LegacyImport::{runtime_leases, scheduled_tasks, mail_outbox, audit_logs,
     system_config}()` with `.run(manager)` checks before changing anything and
     returns a typed `LegacyImportError` (`TargetMissing`, `ShapeMismatch`,
-    `Conflicts`). It copies server-side with `INSERT … SELECT` in one
+    `DuplicateKeys`, `Conflicts`; `DuplicateKeys` lists every unique key the
+    legacy table holds twice compared byte for byte). It copies server-side with `INSERT … SELECT` in one
     transaction, verifies the counts (else rolls back: `CountMismatch`,
     `Incomplete`), moves the PostgreSQL sequence past the copied ids (never
     below 1, so tables with only ids below 1 or none import too), keeps stored
@@ -531,18 +599,6 @@ cutover: stop old instances before the new one migrates. (#139)
   longer be all digits, and SQLite FTS names may not start with a digit
   (MySQL full-text names still may). (#146)
 
-- **Structured system config errors (breaking)** — `system_config` store
-  failures that products map to API errors are now `DbError::SystemConfig`
-  carrying a `SystemConfigError` (`KeyNotFound`, `SystemKeyDeletionForbidden`,
-  `UnregisteredSystemKey`, `KeySpellingConflict`) with the requested key as
-  data, read through `DbError::system_config_error()` and
-  `SystemConfigError::key()`. They were `DbError::NonRetryable(String)`, so
-  products parsed the key out of `config key '{key}' not found`, which broke on
-  keys containing quotes. The display text keeps the `non-retryable error:`
-  prefix and the `config key '…'` / `cannot delete system configuration`
-  phrases for logs (the deletion message now names the key); the errors stay
-  non-retryable. Products that match `DbError` exhaustively need
-  one more arm.
 - **Atomic cache counter (breaking for `CacheBackend` implementors)** —
   `CacheBackend::increment(key, delta, ttl_secs) -> Option<u64>` atomically
   adds to a counter and returns the new value. The TTL applies only when the
@@ -853,23 +909,33 @@ cutover: stop old instances before the new one migrates. (#139)
     completes a `rediss://` handshake with no provider installed). `aster_forge_config`'s Redis
     notifier errors name the missing feature (only that shared error is appended, never driver
     details that may quote URL values).
-  - Intermediate and test crates: `aster_forge_config`'s `sea-orm` feature enables sea-orm's
-    TLS-free `runtime-tokio`, and `sea-orm-native-tls` is removed without an alias;
-    `aster_forge_test`'s `postgres-native-tls` / `mysql-native-tls` are removed and
-    `postgres` / `mysql` use sea-orm's TLS-free runtime (the containers speak plaintext); the
+  - Intermediate and test crates: `aster_forge_config`'s `store` and `migrations` choose no
+    database TLS backend and no runtime; `aster_forge_test`'s `postgres-native-tls` /
+    `mysql-native-tls` are removed and `postgres` / `mysql` use sea-orm's TLS-free runtime (the
+    containers speak plaintext); the
     workspace declares `sqlx` without default features and `testcontainers` without its default
     `ring` (bollard's provider-less rustls then uses the test build's single provider); the
     domain crates' tests connect in plaintext and choose no database TLS backend.
   - Migration: rename `rustls` to `rustls-aws-lc-rs` (or `rustls-ring`) on `aster_forge_db`,
     `aster_forge_db_migration` and `aster_forge_redis`; a product that depends on
     `aster_forge_db` with `default-features = false` (AsterYggdrasil) must now name a backend, or
-    its database connections are plaintext only; replace `sea-orm-native-tls` of
-    `aster_forge_config` with `sea-orm` plus `native-tls` on `aster_forge_db`; if a product
-    depends on sea-orm directly, use `runtime-tokio` there, never `runtime-tokio-rustls` (which
+    its database connections are plaintext only; if a product depends on sea-orm directly, use
+    `runtime-tokio` there, never `runtime-tokio-rustls` (which
     brings ring and now fails the provider probe); replace matches on
     `RedisClientError::TlsBackendNotCompiled` with `RedisClientError::Tls` and add an arm for
     `DbError::Tls`; delete calls to `aster_forge_redis::tls_backend()`.
 
+- **No JWT provider installation: jsonwebtoken's backend is checked at compile time (breaking,
+  RFC 0003 rule 5)** — `aster_forge_auth::initialize_jwt_crypto_provider()`,
+  `AuthError::CryptoProviderNotInitialized` and `AuthError::CryptoProviderAlreadyInstalled` are
+  removed without replacement, and signing and verification no longer check an initialization
+  flag. jsonwebtoken chooses its process-wide provider from the one backend compiled in
+  (`aws-lc-rs` or `rust-crypto`) on first use. A second jsonwebtoken backend enabled anywhere in
+  the dependency graph, which would defeat that choice and panic on the first token, now fails the
+  build with E0659 (an ambiguous `rust_crypto` or `aws_lc`); the error site names
+  `cargo tree -e features -i jsonwebtoken` to find the dependency. Migration: delete the startup
+  call and any match arms on the two removed variants. A product that installs the same backend
+  through jsonwebtoken itself still works.
 - **One shared idempotency key: `aster_forge_utils::idempotency_key::IdempotencyKey` replaces
   `TaskDedupeKey` (breaking, #232)** — the caller-supplied identity of one logical create now has
   a single type for every store that dedupes inserts (task enqueueing today; the mail outbox
@@ -976,8 +1042,8 @@ cutover: stop old instances before the new one migrates. (#139)
   that enabled `sea-orm-native-tls` switches to `sea-orm` and selects `native-tls` on
   `aster_forge_db`. A new Rust CI guard, `scripts/ci/check-db-tls-selection.py`, fails when any
   crate other than `aster_forge_db` and `aster_forge_db_migration` selects a sea-orm, sqlx or
-  `aster_forge_db` runtime or TLS feature (RFC 0001 open question 1); `aster_forge_config` (#172)
-  is its temporary exception (`aster_forge_audit`'s went with #202). (#182)
+  `aster_forge_db` runtime or TLS feature (RFC 0001 open question 1); its temporary exceptions,
+  `aster_forge_audit` and `aster_forge_config`, went with #202 and #172. (#182)
 
 - **`aster_forge_audit` owns the audit log table (breaking, RFC 0001 phase 2)** —
   the `aster_forge_audit_logs` entity, store, Forge migrations and legacy import
@@ -1290,8 +1356,9 @@ cutover: stop old instances before the new one migrates. (#139)
   sync the workspace pin and `Cargo.lock`. No other in-workspace crate depends
   on either.
 - **DB crate release intent (alpha.7)** — Advance `aster_forge_db` from
-  `0.1.0-alpha.6` to `0.1.0-alpha.7` for the structured system config errors
-  and for pause points with the interleaving scenario API,
+  `0.1.0-alpha.6` to `0.1.0-alpha.7` for the removal of the system config
+  store (moved to `aster_forge_config`) and for pause points with the
+  interleaving scenario API,
   and `aster_forge_audit` from `0.1.0-alpha.6` to `0.1.0-alpha.7` because it
   pins the database crate exactly, so products never mix two `aster_forge_db`
   versions. Pins and `Cargo.lock` are synced with `forge-release sync`.
@@ -1430,7 +1497,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `redis/tokio-native-tls-comp` next to a crate feature named `redis`, so Cargo enabled that rustls
   feature too and redis-rs used rustls; those features are now gone, replaced by the choice on
   `aster_forge_redis`. `aster_forge_config`'s `sea-orm-native-tls` did the same with its `sea-orm`
-  feature, which compiled both sqlx stacks; it now forwards with `dep?/feature`.
+  feature, which compiled both sqlx stacks; both features are removed with the system config
+  table move (#172).
 
 - **Email policy domains match Unicode domains** —
   `normalized_email_and_domain` returns the domain in its ASCII (punycode)

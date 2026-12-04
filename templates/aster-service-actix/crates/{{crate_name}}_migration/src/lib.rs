@@ -36,7 +36,7 @@ pub fn forge_migrations() -> aster_forge_db_migration::ForgeMigrations {
     aster_forge_db_migration::ForgeMigrations::new()
         .extend(aster_forge_runtime::migrations())
         .extend(aster_forge_tasks::migrations())
-        .extend(aster_forge_db_migration::system_config_migrations())
+        .extend(aster_forge_config::migrations())
         .extend(aster_forge_mail::migrations())
         .extend(aster_forge_audit::migrations())
 }
