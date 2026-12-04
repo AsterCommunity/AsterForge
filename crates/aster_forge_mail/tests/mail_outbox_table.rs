@@ -319,7 +319,8 @@ async fn invalid_requests_write_nothing(backend: Backend) {
     database.cleanup().await;
 }
 
-/// `create_in` commits and rolls back with the product's transaction.
+/// `create_in` commits and rolls back with the product's transaction, taken as the transaction
+/// itself or lent through a `TransactionRef` (as `aster_forge_auth`'s witness lends it).
 async fn create_in_follows_the_product_transaction(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
@@ -329,6 +330,13 @@ async fn create_in_follows_the_product_transaction(backend: Backend) {
         .create_in(&txn, request("rolled-back@example.com", Utc::now()))
         .await
         .expect("write");
+    store
+        .create_in(
+            &transaction::TransactionRef::new(&txn),
+            request("lent-rolled-back@example.com", Utc::now()),
+        )
+        .await
+        .expect("write through the lent transaction");
     transaction::rollback(txn).await.expect("rollback");
     assert_eq!(count_rows(&database.db, TABLE).await, 0);
 
@@ -337,9 +345,17 @@ async fn create_in_follows_the_product_transaction(backend: Backend) {
         .create_in(&txn, request("committed@example.com", Utc::now()))
         .await
         .expect("write");
+    let lent = store
+        .create_in(
+            &transaction::TransactionRef::new(&txn),
+            request("lent-committed@example.com", Utc::now()),
+        )
+        .await
+        .expect("write through the lent transaction");
     transaction::commit(txn).await.expect("commit");
-    assert_eq!(count_rows(&database.db, TABLE).await, 1);
+    assert_eq!(count_rows(&database.db, TABLE).await, 2);
     assert_eq!(entry.to_address, "committed@example.com");
+    assert_eq!(lent.to_address, "lent-committed@example.com");
     database.cleanup().await;
 }
 

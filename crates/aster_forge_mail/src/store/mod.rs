@@ -13,11 +13,11 @@ use std::future::Future;
 
 use aster_forge_db::DbError;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::{
     ActiveEnum, ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection,
-    DatabaseTransaction, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
-    sea_query::Expr,
+    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, sea_query::Expr,
 };
 
 use crate::{
@@ -323,7 +323,7 @@ impl MailOutboxStore {
     /// Returns an error when the request is invalid or the database operation fails.
     pub async fn create_in(
         &self,
-        txn: &DatabaseTransaction,
+        txn: &impl InTransaction,
         request: MailOutboxCreate,
     ) -> Result<MailOutboxEntry> {
         create_row(txn, request).await
