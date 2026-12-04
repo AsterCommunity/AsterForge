@@ -9,7 +9,7 @@ title: "RFC 0001：Crate 分层与领域自有表"
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |
 | 相关 | #110、#165、#170、#172、#174、#175、#177、#180–#184 |
-| 修订 | 2026-12-03：采纳越界审查结论（#180–#183）；确定启动 API（`ForgeReady`）；确定连接归属（原 #172 D2）；领域名使用反向域名（#184）；L0 补上同层依赖一列，`db → metrics` 已经由 #187 解决；确定 TLS 后端的选择方式（未决问题 1）；第 1 阶段完成（#185、#186）；未决问题 4 已解决（#197，排在 #172 之后）；第 3 阶段先搬 mail，这是 Cargo 的硬约束；#181 改到 mail 机械搬迁之后；补充迁移条目和 store 的命名规则；store 的领域错误用带类型的错误；登记 `metrics → cache` 同层依赖（#205）；未决问题 2 已解决：auth 的表归 `auth` 和 `external_auth`，不建拥有表的 L3 crate，登记 `external_auth → auth` 同层依赖；一个 crate 可以拥有多个领域（auth 的 MFA，#142）；middleware 依赖 `cache`（#209）；2026-12-04：补充改表结构时各情况用哪种迁移条目（`AddForgeColumns`，#207；发版快照，#169）；新增 L0 `aster_forge_redis`，Redis 的 TLS 只由它选择；TLS 规则扩展到 Redis、HTTP、SMTP：默认 rustls，native-tls 只能显式选择，同时编译两种时 db 和 redis 编译失败、http 和 mail 构造时必须显式选择（#166） |
+| 修订 | 2026-12-03：采纳越界审查结论（#180–#183）；确定启动 API（`ForgeReady`）；确定连接归属（原 #172 D2）；领域名使用反向域名（#184）；L0 补上同层依赖一列，`db → metrics` 已经由 #187 解决；确定 TLS 后端的选择方式（未决问题 1）；第 1 阶段完成（#185、#186）；未决问题 4 已解决（#197，排在 #172 之后）；第 3 阶段先搬 mail，这是 Cargo 的硬约束；#181 改到 mail 机械搬迁之后；补充迁移条目和 store 的命名规则；store 的领域错误用带类型的错误；登记 `metrics → cache` 同层依赖（#205）；未决问题 2 已解决：auth 的表归 `auth` 和 `external_auth`，不建拥有表的 L3 crate，登记 `external_auth → auth` 同层依赖；一个 crate 可以拥有多个领域（auth 的 MFA，#142）；middleware 依赖 `cache`（#209）；2026-12-04：补充改表结构时各情况用哪种迁移条目（`AddForgeColumns`，#207；发版快照，#169）；新增 L0 `aster_forge_redis`，Redis 的 TLS 只由它选择；TLS 规则扩展到 Redis、HTTP、SMTP：默认 rustls，native-tls 只能显式选择，同时编译两种时 db 和 redis 编译失败、http 和 mail 构造时必须显式选择（#166）；2026-12-05：第 3 阶段完成后的状态更新：所有 Forge 表都已在拥有它的 crate 中（#216、#222、#243、#251），所有 `_in` 方法都接收 `InTransaction`（#255），分层例外已清空；fence 检查放在哪里和 `current_holder` 移到 #280；第 4 阶段 auth 的表已合并（#226、#259、#260）；按 master 更新“现在的依赖”和表的归属 |
 
 ## 摘要
 
@@ -76,29 +76,29 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | `aster_forge_alloc` | 分配器统计 | — | 不变 | — |
 | `aster_forge_crypto` | 密码哈希、摘要、密文信封 | — | 不变 | — |
 | `aster_forge_validation` | 输入校验与规范化 | — | 不变 | — |
-| `aster_forge_http` | 出站 HTTP 客户端机制；编译期选自己的 TLS 后端（RFC 0003） | `tls?` | 不变 | `tls` |
+| `aster_forge_http` | 出站 HTTP 客户端机制；编译期选自己的 TLS 后端（RFC 0003） | `tls` | 不变 | `tls` |
 | `aster_forge_xml` | 有界 XML 解析 | `utils` | 不变 | `utils` |
 | `aster_forge_process` | 有界子进程执行 | — | 不变 | — |
 | `aster_forge_panic` | panic 报告 | — | 不变 | — |
 | `aster_forge_storage_core` | 与驱动无关的存储工具 | — | 不变 | — |
 | `aster_forge_file_classification` | 扩展名与文件分类 | — | 不变 | — |
 | `aster_forge_cloud_files_core` | 云文件 portable 核心 | — | 不变 | — |
-| `aster_forge_db` | 连接、重试、分页、搜索、排序、事务原语、行锁、`ForgeStore` 机制与 `ForgeReady`、pause point | `api`、`utils` | 只依赖 `api`、`tls`、`utils`；**不再有任何表**；数据库句柄的运行时组件移入 `runtime`（#180）；编译期选自己的 TLS 后端（RFC 0003） | `api`、`tls`、`utils` |
+| `aster_forge_db` | 连接、重试、分页、搜索、排序、事务原语、行锁、`ForgeStore` 机制与 `ForgeReady`、pause point | `api`、`tls`、`utils` | 只依赖 `api`、`tls`、`utils`；**不再有任何表**；数据库句柄的运行时组件移入 `runtime`（#180）；编译期选自己的 TLS 后端（RFC 0003） | `api`、`tls`、`utils` |
 | `aster_forge_db_migration` | 迁移执行器、独立历史表、迁移锁、DDL 辅助、导入机制 | `db` | 只依赖 `db`；**不再有任何表或表级 feature** | `db` |
-| `aster_forge_tls` | 全产品唯一的 rustls 加密 provider（`aws-lc-rs` \| `ring`，互斥）和共享错误 `TlsNotCompiled`（RFC 0003） | （新建） | 无内部依赖 | — |
-| `aster_forge_redis` | Redis 客户端构造：URL 与凭证、连接管理、超时；**Redis 的 TLS 只在这里选择**（#166 后续） | （新建） | 只依赖 `tls`、`utils`；`cache`、`events`、`config` 都通过它连接 Redis，自己不再选 TLS；编译期选自己的 TLS 后端（RFC 0003） | `tls`、`utils` |
+| `aster_forge_tls` | 全产品唯一的 rustls 加密 provider（`aws-lc-rs` \| `ring`，互斥）和共享错误 `TlsNotCompiled`（RFC 0003） | — | 无内部依赖 | — |
+| `aster_forge_redis` | Redis 客户端构造：URL 与凭证、连接管理、超时；**Redis 的 TLS 只在这里选择**（#166 后续） | `tls`、`utils` | 只依赖 `tls`、`utils`；`cache`、`events`、`config` 都通过它连接 Redis，自己不再选 TLS；编译期选自己的 TLS 后端（RFC 0003） | `tls`、`utils` |
 
 ### L1 基础设施
 
 | Crate | 职责 | 现在的依赖 | 拥有的表 | 已登记的同层依赖 |
 | --- | --- | --- | --- | --- |
-| `aster_forge_events` | 瞬时事件传输 | `utils` | — | — |
+| `aster_forge_events` | 瞬时事件传输 | `redis?`、`utils` | — | — |
 | `aster_forge_config_macros` | 配置 section 校验 derive。展开的代码要用到 `aster_forge_config`，所以属于 L1 | — | — | — |
-| `aster_forge_config` | 运行时配置机制 | `config_macros`、`events`、`utils` | `aster_forge_system_config` | `config_macros`、`events` |
-| `aster_forge_runtime` | 进程/运行时原语、组件、租约 | `utils` | `aster_forge_runtime_leases` | — |
-| `aster_forge_tasks` | 后台任务机制 | `config?`、`runtime?`、`utils` | `aster_forge_scheduled_tasks` | `config`、`runtime` |
-| `aster_forge_cache` | 缓存抽象与后端 | `config`、`runtime?`、`utils?` | — | `config`、`runtime` |
-| `aster_forge_metrics` | 指标 recorder 与注册；`DbClientMetrics`（feature `db`）；缓存降级指标（feature `cache`，#205） | `alloc?`、`cache?`、`config`、`crypto?`、`db?`、`http?`、`runtime?`、`utils` | — | `cache`（#205）、`config`、`runtime` |
+| `aster_forge_config` | 运行时配置机制 | `api?`、`config_macros`、`db?`、`db_migration?`、`events`、`redis?`、`utils` | `aster_forge_system_config` | `config_macros`、`events` |
+| `aster_forge_runtime` | 进程/运行时原语、组件、租约 | `db?`、`db_migration?`、`utils` | `aster_forge_runtime_leases` | — |
+| `aster_forge_tasks` | 后台任务机制 | `config?`、`db?`、`db_migration?`、`runtime?`、`utils` | `aster_forge_scheduled_tasks` | `config`、`runtime` |
+| `aster_forge_cache` | 缓存抽象与后端 | `config`、`redis?`、`runtime?` | — | `config`、`runtime` |
+| `aster_forge_metrics` | 指标 recorder 与注册；`DbClientMetrics`（feature `db`）；缓存降级指标（feature `cache`，#205） | `alloc?`、`cache?`、`config`、`crypto?`、`db?`、`http?`、`runtime?`、`tls`、`utils` | — | `cache`（#205）、`config`、`runtime` |
 | `aster_forge_observability` | HTTP 可观测端点 | `metrics?` | — | `metrics` |
 | `aster_forge_logging` | tracing 初始化 | `config` | — | `config` |
 | `aster_forge_cloud_files_linux` / `_windows` / `_macos_bridge` | 云文件平台适配：只是 core 的平台适配，没有领域语义 | `cloud_files_core` | — | — |
@@ -107,10 +107,10 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 
 | Crate | 职责 | 现在的依赖 | 拥有的表 |
 | --- | --- | --- | --- |
-| `aster_forge_audit` | 审计写入、导出 | `db?`、`db_migration?`、`runtime`（第 2 阶段之后） | `aster_forge_audit_logs` |
-| `aster_forge_mail` | 邮件发送、outbox 派发 | `runtime?`、`tasks?`、`utils`、`validation` | `aster_forge_mail_outbox` |
-| `aster_forge_auth` | 会话、JWT、密码、登录退避、MFA；联系方式验证与账号找回的流程 kernel（#153） | `cache?`、`crypto?`、`validation?` | 领域 `com.astercosm.forge.auth`：验证 token、冷却（P6、P7，feature `verification`）；领域 `com.astercosm.forge.auth.mfa`：TOTP 因子、恢复码（P4，feature `mfa`） |
-| `aster_forge_external_auth` | 外部认证 provider 驱动；外部登录流程 kernel（#148） | `crypto`、`http?`、`utils`、`validation`；计划中：`auth`（同层，P11） | 外部身份、登录流程、待关联流程（P11） |
+| `aster_forge_audit` | 审计写入、导出 | `api?`、`db?`、`db_migration?`、`runtime`、`utils?` | `aster_forge_audit_logs` |
+| `aster_forge_mail` | 邮件发送、outbox 派发 | `db?`、`db_migration?`、`runtime?`、`tasks?`、`tls`、`utils`、`validation` | `aster_forge_mail_outbox` |
+| `aster_forge_auth` | 会话、JWT、密码、登录退避、MFA；联系方式验证与账号找回的流程 kernel（#153） | `cache?`、`crypto?`、`db?`、`db_migration?`、`validation?` | 领域 `com.astercosm.forge.auth`：验证 token、冷却（P6、P7，feature `verification`）；领域 `com.astercosm.forge.auth.mfa`：TOTP 因子、恢复码（P4，feature `mfa`） |
+| `aster_forge_external_auth` | 外部认证 provider 驱动；外部登录流程 kernel（#148） | `crypto`、`http?`、`tls`、`utils`、`validation`；计划中：`auth`（同层，P11） | 外部身份、登录流程、待关联流程（P11） |
 | `aster_forge_webdav` | WebDAV 协议引擎 | `utils`、`xml` | — |
 
 L2 已登记的同层依赖：`external_auth → auth`（`default-features = false`，P11 加入），外部身份按 `AccountId` 存储并遵守 auth 的全局加锁顺序。没有反向依赖，`auth` 也不依赖 `external_auth`，所以不会成环。
@@ -132,7 +132,7 @@ L2 已登记的同层依赖：`external_auth → auth`（`default-features = fal
 
 | 违规 | 修法 |
 | --- | --- |
-| ~~`db`（L0）依赖 `mail?`、`tasks?`、`config?`，以及 `runtime?` 的 `runtime-lease` 部分（L1/L2）~~ **已解决（#216、#222、runtime 搬表、#172）** | 这些依赖只为 db 里的表 store 服务。表搬到拥有它的 crate 之后，这些依赖一并删除。做法：每张表连同 store 搬进拥有它的 crate；config 搬表删掉了最后一条 `db → config`，`db` 只依赖 `api` 和 `utils`。 |
+| ~~`db`（L0）依赖 `mail?`、`tasks?`、`config?`，以及 `runtime?` 的 `runtime-lease` 部分（L1/L2）~~ **已解决（#216、#222、#243、#172）** | 这些依赖只为 db 里的表 store 服务。表搬到拥有它的 crate 之后，这些依赖一并删除。做法：每张表连同 store 搬进拥有它的 crate；config 搬表删掉了最后一条 `db → config`，`db` 只依赖 L0 的 `api`、`tls` 和 `utils`。 |
 | ~~`db`（L0）通过 `runtime-component` feature 依赖 `runtime`（L1）；总开关 feature `all` 会把 L1/L2 的 crate 一起拉进来~~ **已解决（#180）** | `runtime-component` 是数据库句柄的生命周期适配器，不是表的 store，搬表之后它仍然在。改为放到 `aster_forge_runtime` 中、由一个依赖 `db` 的 feature 开启；`all` 不再引入更高层的 crate（#180）。做法：数据库组件和健康检查放到 `aster_forge_runtime` 的 `db` feature 下，名字不变；`aster_forge_db` 删掉 `runtime-component` 和 `all`。 |
 | ~~`db`（L0）依赖 `metrics`（L1）~~ **已解决（#187）** | 依赖倒置：查询指标的 trait 和 `DbQueryKind` 移进 `db`，由 `metrics` 在 `db` feature 下实现，或者由产品在启动时接入。`metrics → db` 是 L1 依赖 L0，方向正确。#187 的做法：db 自己定义 `DbMetricsRecorder`，`metrics` 在 `db` feature 下提供 `DbClientMetrics::new(&provider)`；supertrait 直接删掉；打开数据库的 API 统一为 `Database::connect(&cfg).metrics(..).open()`。 |
 | ~~`db_migration` 认识所有 Forge 表~~ **已解决（#172）** | 迁移条目搬到拥有表的 crate；`db_migration` 只保留执行器、历史表、锁、DDL 辅助和导入机制。做法：每张表的条目、schema 名字和旧 builder 随表搬走；`db_migration` 不再有表 feature 和逐表的集合函数。 |
@@ -231,19 +231,19 @@ let mail = MailOutboxStore::connect(&ready)?;
 
 | 表 | 现在 | 目标 |
 | --- | --- | --- |
-| `aster_forge_runtime_leases` | `db` + `db_migration` | `aster_forge_runtime`（L1） |
-| `aster_forge_scheduled_tasks` | `db` + `db_migration` | `aster_forge_tasks`（L1） |
-| `aster_forge_system_config` | `aster_forge_config`（#172 已完成） | `aster_forge_config`（L1） |
-| `aster_forge_mail_outbox` | `db` + `db_migration` | `aster_forge_mail`（L2） |
-| `aster_forge_audit_logs` | `aster_forge_audit`（#202 已完成） | `aster_forge_audit`（L2） |
-| 验证 token、冷却、MFA | 尚未合并（auth 重做） | `aster_forge_auth`（P4、P6、P7） |
-| 外部身份、登录流程、待关联流程 | 尚未合并（auth 重做） | `aster_forge_external_auth`（P11） |
+| `aster_forge_runtime_leases` | `aster_forge_runtime`（#243 已完成） | `aster_forge_runtime`（L1） |
+| `aster_forge_scheduled_tasks` | `aster_forge_tasks`（#222 已完成） | `aster_forge_tasks`（L1） |
+| `aster_forge_system_config` | `aster_forge_config`（#251、#172 已完成） | `aster_forge_config`（L1） |
+| `aster_forge_mail_outbox` | `aster_forge_mail`（#216 已完成） | `aster_forge_mail`（L2） |
+| `aster_forge_audit_logs` | `aster_forge_audit`（#213、#202 已完成） | `aster_forge_audit`（L2） |
+| 验证 token、冷却、MFA（`aster_forge_auth_verification_tokens`、`aster_forge_auth_verification_cooldowns`、`aster_forge_auth_totp_factors`、`aster_forge_auth_recovery_codes`） | `aster_forge_auth`（MFA #226、验证 token #259、冷却 #260） | `aster_forge_auth`（P4、P6、P7） |
+| 外部身份、登录流程、待关联流程 | 尚未合并（PR #258 仍在进行） | `aster_forge_external_auth`（P11） |
 
 ## 实施步骤
 
 **时间窗口**：#170 之后的迁移条目还没有发版（release PR #168 尚未合并），现在改名、改归属不需要任何兼容处理。全部阶段在下一次 Forge 发版之前完成。
 
-0. **本 RFC 与分层表定稿**（#178）。
+0. ✅ **本 RFC 与分层表定稿**（#178）。
 1. **机制，不搬表**：
    - ✅ 给每个 crate 加上层的元数据和 `check-crate-layers.py`。当前违规先作为带 `TODO(RFC-0001)` 的例外登记，后续阶段逐项删除（#179）；
    - ✅ `ReverseDns`（#184）；
@@ -251,8 +251,19 @@ let mail = MailOutboxStore::connect(&ready)?;
    - ✅ `ForgeStore` 机制与 `ForgeReady`（#185）；
    - ✅ `db_migration` 接收显式的、带领域前缀的条目集合，`run_product_migrations` 返回 `ForgeReady`（#186）。
 2. ✅ **试点 audit**（#202）：表、store、迁移条目、旧表导入和测试全部搬进 `aster_forge_audit`，`audit → mail` 改为显式传入。它定下其余领域照搬的结构：feature 只叫 `store` 和 `migrations`（后者依赖前者）；一个 `pub const DOMAIN`，store 和迁移集合共用；`pub fn migrations()` 用 `ForgeMigrationSet::new(DOMAIN, Store::tables())` 声明表；建表条目用 `db_migration` 的 `CreateForgeTable` 和冻结的 `ddl` helper，条目序号在领域内从 `000001` 起算；旧表导入用 `LegacyImport::new(..)`；schema 等于 entity 的检查用 `db_migration` 的 `test-support` 提供的 `test_support`。
-3. **其余领域**：`mail`、`tasks`、`runtime`（同时处理 #180）、`config`（合并 #172），都是机械搬迁；#181 在 mail 搬完之后处理。**必须先搬 `mail`，这是 Cargo 的硬约束**：只要 `runtime` 或 `tasks` 拥有自己的表，就会依赖 `db`，而 `db → mail → runtime/tasks` 还在，就成了环（Cargo 判环时 optional 依赖也算），所以 `db → mail` 必须先删掉。删除 `db` 和 `db_migration` 中的表级 feature 与相关依赖，删除对应的例外登记。#182、#183 可以在任意阶段独立完成。
+3. ✅ **其余领域**：`mail`、`tasks`、`runtime`（同时处理 #180）、`config`（合并 #172），都是机械搬迁；#181 在 mail 搬完之后处理。**必须先搬 `mail`，这是 Cargo 的硬约束**：只要 `runtime` 或 `tasks` 拥有自己的表，就会依赖 `db`，而 `db → mail → runtime/tasks` 还在，就成了环（Cargo 判环时 optional 依赖也算），所以 `db → mail` 必须先删掉。删除 `db` 和 `db_migration` 中的表级 feature 与相关依赖，删除对应的例外登记。#182、#183 可以在任意阶段独立完成。
+   - ✅ `mail` 拥有 outbox 表（#216）；#181 已完成；
+   - ✅ `tasks` 拥有 scheduled task 表（#222）；
+   - ✅ `runtime` 拥有租约表和数据库组件（#243，#180）；
+   - ✅ `config` 拥有 system config 表（#251，#172）；
+   - ✅ 所有 `_in` 方法都接收 `&impl InTransaction`，SQLite 写事务以 `IMMEDIATE` 开始（#255）；
+   - ✅ 分层例外已清空：`scripts/ci/check-crate-layers.py` 中 `EXCEPTIONS = {}`；
+   - 移出第 3 阶段：租约 fence 检查放在哪里（#172 D10b）和 `current_holder` 改由 #280 跟踪；fence 检查改为 store 方法 `check_fence_in`；
+   - #182 已完成；#183 仍未完成。
 4. **auth 重做**从 P6 开始，表直接写在拥有它的 crate 中。#177 的容器测试直接落进各领域 crate。
+   - ✅ `aster_forge_auth`：TOTP 因子和恢复码（#226）、验证 token（#259）、验证冷却（#260）；
+   - `aster_forge_external_auth`：外部身份、登录流程、待关联流程仍在 PR #258 中，尚未合并；
+   - #177 进行中。
 
 每个阶段一个或几个可以独立 review 的 PR，表的搬迁按机械搬迁处理（不改行为），以便 review。
 
@@ -260,7 +271,7 @@ let mail = MailOutboxStore::connect(&ready)?;
 
 - **#165（mail/audit）**：已关闭并按 issue 拆分。#163、#100 在 RFC 完成后单独提交；#158、#149、#143 等 mail/audit 表搬迁完成后，直接在领域 crate 中编写。`ForgeStore` 机制已拆出，作为第 1 阶段的一部分。
 - **#175 / #171 / #177**：#175 已关闭，RFC 完成后按 #171 中"由构造保证覆盖"的设计重做，容器测试直接落进各领域 crate。#177 随第 3、4 阶段解决，此后禁止用 `create_table_from_entity` 建 Forge 表。
-- **#172（store 统一）**：并入第 3 阶段，与 `config`、`tasks`、`runtime` 的搬迁一起做。
+- **#172（store 统一）**：并入第 3 阶段，与 `config`、`tasks`、`runtime` 的搬迁一起做。已由 #222、#243、#251 完成，runtime 剩下的两点移到 #280。
 - **auth 重做**：P1（#176）和 P2 不受影响；P6、P11 等新增表的 PR 等第 1 阶段完成后，直接按新边界编写。
 
 ## 未决问题
