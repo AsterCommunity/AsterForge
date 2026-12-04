@@ -28,7 +28,9 @@
 mod import;
 mod system_config;
 
-pub use import::{LegacyImport, LegacyImportError, LegacyImportOutcome};
+pub use import::{
+    DerivedColumn, DerivedValue, LegacyImport, LegacyImportError, LegacyImportOutcome,
+};
 pub use system_config::{
     SYSTEM_CONFIG_CATEGORY_COLUMN, SYSTEM_CONFIG_DESCRIPTION_COLUMN, SYSTEM_CONFIG_ID_COLUMN,
     SYSTEM_CONFIG_IS_SENSITIVE_COLUMN, SYSTEM_CONFIG_KEY_COLUMN, SYSTEM_CONFIG_KEY_UNIQUE_INDEX,

@@ -14,7 +14,8 @@ publish = true
 
 [package.metadata.aster-forge]
 layer = "L2"
-same-layer-deps = []
+# `AccountId` and the `AuthTxn` lock-order witness (`store`), with `default-features = false`.
+same-layer-deps = ["aster_forge_auth"]
 
 # An isolated downstream consumer keeps reqwest and aster_forge_crypto to the features it needs.
 [[package.metadata.aster-forge.test]]
@@ -22,11 +23,45 @@ name = "feature-consumers"
 script = "scripts/test-http-crypto-features.py"
 toolchain = "msrv"
 
+# The identity and flow tables, their migrations and the legacy import on SQLite. No provider
+# driver: the store builds without `oidc` and `oauth2`.
+[[package.metadata.aster-forge.test]]
+name = "store-migrations"
+no-default-features = true
+features = ["migrations"]
+tests = ["lib"]
+checks = ["test", "doctest", "clippy", "doc"]
+
+# What a runtime-only consumer builds: `store` alone, linted and documented (rustdoc with
+# `-D warnings` catches links to items that exist only with `migrations`).
+[[package.metadata.aster-forge.test]]
+name = "store"
+no-default-features = true
+features = ["store"]
+checks = ["clippy", "doc"]
+
+# `store` builds without the migration crate, sea-orm-migration or a database TLS backend (the
+# script checks every domain crate's `store`; it runs here so external-auth changes trigger it).
+[[package.metadata.aster-forge.test]]
+name = "runtime-isolation"
+script = "scripts/ci/check-db-runtime-isolation.py"
+toolchain = "msrv"
+
+# The same contract, the lock waits and the legacy import on PostgreSQL and MySQL.
+[[package.metadata.aster-forge.test]]
+name = "containers"
+no-default-features = true
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["lib"]
+checks = ["test"]
+
 # Both HTTP TLS backends compiled in: fallback clients are a configuration error and injected
 # clients are used as given (#166).
 [package.metadata.docs.rs]
-# No TLS backend: the product chooses one on `aster_forge_http`.
-features = ["github", "google", "microsoft", "qq", "openapi", "sea-orm"]
+# No TLS backend: the product chooses one on `aster_forge_http` and `aster_forge_db`.
+# `database-container-tests` is test-only.
+features = ["github", "google", "microsoft", "qq", "openapi", "sea-orm", "store", "migrations"]
 
 [features]
 default = ["oidc", "oauth2"]
@@ -38,9 +73,30 @@ github = ["oauth2"]
 google = ["oidc"]
 microsoft = ["oidc"]
 qq = ["oauth2"]
+# The `aster_forge_external_auth_*` tables (domain `com.astercosm.forge.external_auth`): the public
+# `ExternalIdentityStore` (reads and deletes) and the crate-private link, sign-in and flow stores
+# the sign-in kernel uses, all on auth's `AuthTxn` lock-order witness. Runtime-only consumers
+# enable this alone; it selects no database TLS backend.
+store = [
+    "dep:aster_forge_auth",
+    "aster_forge_auth/store",
+    "dep:aster_forge_db",
+    "dep:chrono",
+    "dep:sea-orm",
+]
+# The domain's Forge migration set (`migrations()`) and the legacy imports, for the component
+# that runs the migrations.
+migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
+# Test-only: the store tests on PostgreSQL and MySQL containers (needs Docker).
+database-container-tests = ["migrations"]
 
 [dependencies]
+# Same layer (RFC 0001): `AccountId` and `AuthTxn`, never auth's JWT backend.
+aster_forge_auth = { workspace = true, optional = true }
 aster_forge_crypto = { workspace = true, features = ["sha256"] }
+# Never a TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
+aster_forge_db = { workspace = true, optional = true }
+aster_forge_db_migration = { workspace = true, optional = true }
 aster_forge_http = { workspace = true, features = ["json"], optional = true }
 # `TlsNotCompiled`, for an https provider endpoint in a build without an HTTP TLS backend.
 aster_forge_tls.workspace = true
@@ -48,11 +104,13 @@ aster_forge_utils = { workspace = true }
 aster_forge_validation = { workspace = true }
 async-trait.workspace = true
 base64 = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
 openidconnect = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
 # Deliberately no TLS feature here: the product selects the backend on aster_forge_http.
 reqwest = { workspace = true, default-features = false, features = ["json"], optional = true }
 sea-orm = { workspace = true, optional = true }
+sea-orm-migration = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = { workspace = true, optional = true }
@@ -63,8 +121,12 @@ url.workspace = true
 
 [dev-dependencies]
 actix-web.workspace = true
-aster_forge_test = { workspace = true, features = ["logs"] }
+# Tests pick the rustls backend, as a product would; `test-support` arms pause points.
+aster_forge_db = { workspace = true, features = ["rustls", "test-support"] }
+aster_forge_db_migration = { workspace = true, features = ["rustls", "test-support"] }
+aster_forge_test = { workspace = true, features = ["logs", "mysql", "postgres"] }
 tokio.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

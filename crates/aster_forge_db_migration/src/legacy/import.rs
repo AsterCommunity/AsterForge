@@ -22,7 +22,8 @@ use sea_orm_migration::sea_orm::{
 /// }
 /// ```
 ///
-/// A domain crate describes the mapping of its table with [`Self::new`] and the builder methods.
+/// A domain crate describes the mapping of its table with [`Self::new`] and the builder methods;
+/// columns the Forge table has and legacy rows lack are [`DerivedColumn`]s.
 #[derive(Clone, Debug)]
 pub struct LegacyImport {
     legacy_table: String,
@@ -37,6 +38,31 @@ pub struct LegacyImport {
     unique: &'static [&'static [&'static str]],
     /// An auto-increment key whose `PostgreSQL` sequence must move past the imported values.
     serial: Option<&'static str>,
+    /// Target columns legacy rows lack, filled from each source row.
+    derived: &'static [DerivedColumn],
+}
+
+/// A column of the Forge table that legacy rows don't have, and how the import fills it from each
+/// legacy row. The legacy table is never altered: every value is computed during the copy.
+#[derive(Clone, Copy, Debug)]
+pub struct DerivedColumn {
+    /// The Forge table's column.
+    pub column: &'static str,
+    /// How its value follows from the legacy row.
+    pub value: DerivedValue,
+}
+
+/// How a [`DerivedColumn`] gets its value.
+#[derive(Clone, Copy, Debug)]
+pub enum DerivedValue {
+    /// The value of the legacy column `from`, unchanged: a column the Forge table names
+    /// differently (`user_id` becomes `account_id`). The legacy table must have `from`, which is
+    /// copied only into this column. It may be part of a unique key: the conflict checks compare
+    /// it before anything is written, and an already imported row must carry it.
+    Column {
+        /// The legacy column whose value the Forge column takes.
+        from: &'static str,
+    },
 }
 
 /// What [`LegacyImport::run`] or [`LegacyImport::discard`] did.
@@ -156,6 +182,7 @@ impl LegacyImport {
             key,
             unique: &[],
             serial: None,
+            derived: &[],
         }
     }
 
@@ -179,6 +206,14 @@ impl LegacyImport {
     #[must_use]
     pub const fn serial(mut self, column: &'static str) -> Self {
         self.serial = Some(column);
+        self
+    }
+
+    /// Target columns legacy rows lack, each filled from the legacy row as [`DerivedValue`]
+    /// says. The legacy table must not have them.
+    #[must_use]
+    pub const fn derived_columns(mut self, columns: &'static [DerivedColumn]) -> Self {
+        self.derived = columns;
         self
     }
 
@@ -208,6 +243,7 @@ impl LegacyImport {
             key: &[super::SYSTEM_CONFIG_ID_COLUMN],
             unique: &[&[super::SYSTEM_CONFIG_KEY_COLUMN]],
             serial: Some(super::SYSTEM_CONFIG_ID_COLUMN),
+            derived: &[],
         }
     }
 
@@ -233,8 +269,9 @@ impl LegacyImport {
     /// Copies the legacy rows into the Forge table, then drops the legacy table.
     ///
     /// 1. Checks before changing anything: the Forge table exists, the legacy table has exactly
-    ///    the mapped columns, and no legacy row collides on a unique key with a different row
-    ///    already in the Forge table.
+    ///    the mapped columns (and the legacy columns [`DerivedValue::Column`] reads), and no legacy
+    ///    row collides on a unique key (derived columns included) with a different row already in
+    ///    the Forge table.
     /// 2. In one transaction, server-side (`INSERT ... SELECT`, no row passes through the
     ///    application): inserts every legacy row whose primary key is not in the Forge table yet,
     ///    checks that exactly those rows were inserted and that every legacy row is now present,
@@ -280,34 +317,7 @@ impl LegacyImport {
             .count(&transaction, backend, &self.source_rows(backend, true))
             .await?;
         let expected = total - already_present;
-        let column_list = columns
-            .iter()
-            .map(|column| quote(backend, column))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let source_columns = columns
-            .iter()
-            .map(|column| format!("s.{}", quote(backend, column)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let hint = if backend == DatabaseBackend::MySql {
-            keep_zero_ids_hint(&transaction).await?
-        } else {
-            String::new()
-        };
-        let inserted = execute(
-            &transaction,
-            backend,
-            &format!(
-                "INSERT {hint}INTO {target} ({column_list}) SELECT {source_columns} FROM {source} s \
-                 WHERE NOT EXISTS (SELECT 1 FROM {target} t WHERE {key_match})",
-                target = quote(backend, self.target),
-                source = quote(backend, &self.legacy_table),
-                key_match = self.key_match(backend),
-            ),
-        )
-        .await?
-        .rows_affected();
+        let inserted = self.copy_missing(&transaction, backend, &columns).await?;
         if inserted != expected {
             transaction.rollback().await?;
             return Err(LegacyImportError::CountMismatch {
@@ -413,11 +423,14 @@ impl LegacyImport {
             .iter()
             .chain(self.optional_columns)
             .copied()
+            .chain(self.derived_sources())
             .collect();
         let missing: Vec<String> = self
             .columns
             .iter()
-            .filter(|column| !present.contains(**column))
+            .copied()
+            .chain(self.derived_sources())
+            .filter(|column| !present.contains(*column))
             .map(|column| (*column).to_owned())
             .collect();
         let unexpected: Vec<String> = present
@@ -456,6 +469,11 @@ impl LegacyImport {
         let same_content = columns
             .iter()
             .map(|column| equal(backend, column, true))
+            .chain(
+                self.derived
+                    .iter()
+                    .filter_map(|derived| self.derived_match(backend, derived.column, true)),
+            )
             .collect::<Vec<_>>()
             .join(" AND ");
         let mut checks: Vec<(Vec<String>, String)> = self
@@ -464,7 +482,10 @@ impl LegacyImport {
             .map(|unique| {
                 let same_unique = unique
                     .iter()
-                    .map(|column| equal(backend, column, false))
+                    .map(|column| {
+                        self.derived_match(backend, column, false)
+                            .unwrap_or_else(|| equal(backend, column, false))
+                    })
                     .collect::<Vec<_>>()
                     .join(" AND ");
                 (
@@ -499,6 +520,75 @@ impl LegacyImport {
             }
         }
         Ok(())
+    }
+
+    /// Inserts every source row whose primary key is not in the target, server-side, with the
+    /// derived columns. Returns the rows inserted.
+    async fn copy_missing<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        backend: DatabaseBackend,
+        columns: &[&'static str],
+    ) -> Result<u64, DbErr> {
+        let mut target_columns: Vec<String> = columns
+            .iter()
+            .map(|column| quote(backend, column))
+            .collect();
+        let mut source_values: Vec<String> = columns
+            .iter()
+            .map(|column| format!("s.{}", quote(backend, column)))
+            .collect();
+        for derived in self.derived {
+            target_columns.push(quote(backend, derived.column));
+            source_values.push(derived_value(backend, derived.value));
+        }
+        let hint = if backend == DatabaseBackend::MySql {
+            keep_zero_ids_hint(db).await?
+        } else {
+            String::new()
+        };
+        Ok(execute(
+            db,
+            backend,
+            &format!(
+                "INSERT {hint}INTO {target} ({column_list}) SELECT {source_values} FROM {source} s \
+                 WHERE NOT EXISTS (SELECT 1 FROM {target} t WHERE {key_match})",
+                target = quote(backend, self.target),
+                column_list = target_columns.join(", "),
+                source_values = source_values.join(", "),
+                source = quote(backend, &self.legacy_table),
+                key_match = self.key_match(backend),
+            ),
+        )
+        .await?
+        .rows_affected())
+    }
+
+    /// The legacy columns derived columns read and no plain column copies.
+    fn derived_sources(&self) -> impl Iterator<Item = &'static str> {
+        self.derived.iter().map(|derived| match derived.value {
+            DerivedValue::Column { from } => from,
+        })
+    }
+
+    /// `t.<column>` equals its value derived from `s`, when `column` is a derived column (`None`
+    /// otherwise).
+    fn derived_match(
+        &self,
+        backend: DatabaseBackend,
+        column: &str,
+        null_safe: bool,
+    ) -> Option<String> {
+        let derived = self
+            .derived
+            .iter()
+            .find(|derived| derived.column == column)?;
+        Some(equal_to(
+            backend,
+            &format!("t.{}", quote(backend, column)),
+            &derived_value(backend, derived.value),
+            null_safe,
+        ))
     }
 
     /// `t.<key> = s.<key>` for every primary key column.
@@ -541,6 +631,13 @@ impl LegacyImport {
         let count: i64 = row.try_get_by_index(0)?;
         <u64 as TryFrom<i64>>::try_from(count)
             .map_err(|_| DbErr::Custom(format!("negative row count {count}")))
+    }
+}
+
+/// The SQL value of a derived column over the source row `s`.
+fn derived_value(backend: DatabaseBackend, value: DerivedValue) -> String {
+    match value {
+        DerivedValue::Column { from } => format!("s.{}", quote(backend, from)),
     }
 }
 
@@ -606,21 +703,31 @@ async fn table_columns<C: ConnectionTrait>(
         .collect()
 }
 
-/// `t.<column>` equals `s.<column>`, optionally treating two `NULL`s as equal. On `MySQL` both
-/// sides are compared as bytes: the Forge key columns are binary-collated while legacy tables use
-/// the server default, and comparing two columns of different collations is an error there.
+/// `t.<column>` equals `s.<column>`, optionally treating two `NULL`s as equal.
 fn equal(backend: DatabaseBackend, column: &str, null_safe: bool) -> String {
     let column = quote(backend, column);
+    equal_to(
+        backend,
+        &format!("t.{column}"),
+        &format!("s.{column}"),
+        null_safe,
+    )
+}
+
+/// `left` equals `right`, optionally treating two `NULL`s as equal. On `MySQL` both sides are
+/// compared as bytes: the Forge key columns are binary-collated while legacy tables use the server
+/// default, and comparing two columns of different collations is an error there.
+fn equal_to(backend: DatabaseBackend, left: &str, right: &str, null_safe: bool) -> String {
     match (backend, null_safe) {
         (DatabaseBackend::MySql, true) => {
-            format!("CAST(t.{column} AS BINARY) <=> CAST(s.{column} AS BINARY)")
+            format!("CAST({left} AS BINARY) <=> CAST({right} AS BINARY)")
         }
         (DatabaseBackend::MySql, false) => {
-            format!("CAST(t.{column} AS BINARY) = CAST(s.{column} AS BINARY)")
+            format!("CAST({left} AS BINARY) = CAST({right} AS BINARY)")
         }
-        (DatabaseBackend::Postgres, true) => format!("t.{column} IS NOT DISTINCT FROM s.{column}"),
-        (_, true) => format!("t.{column} IS s.{column}"),
-        (_, false) => format!("t.{column} = s.{column}"),
+        (DatabaseBackend::Postgres, true) => format!("{left} IS NOT DISTINCT FROM {right}"),
+        (_, true) => format!("{left} IS {right}"),
+        (_, false) => format!("{left} = {right}"),
     }
 }
 
