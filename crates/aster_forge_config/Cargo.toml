@@ -47,6 +47,14 @@ features = ["migrations"]
 tests = ["lib", "system_config_table"]
 checks = ["test", "doctest"]
 
+# `ValidatableConfig` for `aster_forge_db::DatabaseConfigInput`. The default run checks the other side:
+# without `db` a root config embedding it does not compile (a compile_fail doctest).
+[[package.metadata.aster-forge.test]]
+name = "db"
+features = ["db"]
+tests = ["lib"]
+checks = ["test", "doctest", "clippy"]
+
 # What a runtime-only consumer builds: `store` alone, linted and documented.
 [[package.metadata.aster-forge.test]]
 name = "store"
@@ -64,7 +72,7 @@ checks = ["test"]
 [package.metadata.docs.rs]
 # No database TLS backend: the product selects it once on `aster_forge_db`.
 # `database-container-tests` is test-only.
-features = ["generated-secrets", "openapi", "redis-pubsub", "store", "migrations"]
+features = ["db", "generated-secrets", "openapi", "redis-pubsub", "store", "migrations"]
 
 [features]
 default = []
@@ -74,6 +82,9 @@ generated-secrets = ["dep:toml_edit"]
 # Redis Pub/Sub config sync through aster_forge_events. It selects no TLS backend: the product
 # selects one on aster_forge_redis (#166).
 redis-pubsub = ["dep:redis", "dep:aster_forge_redis", "aster_forge_events/redis"]
+# `ValidatableConfig` for `aster_forge_db::DatabaseConfigInput`, so a product's root config embeds it
+# directly (#197). It selects no database TLS backend.
+db = ["dep:aster_forge_db"]
 # The `aster_forge_system_config` table: `SystemConfigStore` (a `ForgeStore`). Runtime-only
 # consumers enable this alone.
 store = ["dep:aster_forge_api", "dep:aster_forge_db", "dep:sea-orm"]

@@ -149,7 +149,7 @@ aster_forge_audit = { workspace = true, features = ["store"] }
 # runtime is compiled with; the template issues no tokens itself.
 aster_forge_auth.workspace = true
 aster_forge_cache = { workspace = true, features = ["memory", "redis", "runtime-component"] }
-aster_forge_config = { workspace = true, features = ["redis-pubsub"] }
+aster_forge_config = { workspace = true, features = ["db", "redis-pubsub"] }
 aster_forge_db.workspace = true
 aster_forge_logging.workspace = true
 aster_forge_mail = { workspace = true, features = ["runtime-component", "store"] }

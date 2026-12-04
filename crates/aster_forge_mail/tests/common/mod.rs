@@ -100,6 +100,22 @@ impl TestDatabase {
         }
     }
 
+    /// A second, independent connection to the same database: a pool of exactly one
+    /// connection, so session state (`SET`, `PRAGMA`, `LOCK TABLES`, an open `BEGIN`) applies to
+    /// every later statement on it.
+    pub async fn second_connection(&self) -> DatabaseConnection {
+        let url = match &self.owner {
+            Owner::Sqlite(directory) => sqlite_database_url(directory.join("mail.db")),
+            #[cfg(feature = "database-container-tests")]
+            Owner::Postgres(_, database) => database.url().to_owned(),
+            #[cfg(feature = "database-container-tests")]
+            Owner::MySql(container, name) => container.database_url(name),
+        };
+        let mut options = ConnectOptions::new(url);
+        options.max_connections(1).min_connections(1);
+        Database::connect(options).await.expect("second connection")
+    }
+
     pub fn backend(&self) -> DatabaseBackend {
         sea_orm::ConnectionTrait::get_database_backend(&self.db)
     }

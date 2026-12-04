@@ -106,7 +106,15 @@ impl From<&str> for DatabaseUrl {
     }
 }
 
-/// Database connection configuration.
+/// The default [`DatabaseConfig::pool_size`] and [`DatabaseConfigInput::pool_size`].
+pub const DEFAULT_POOL_SIZE: u32 = 10;
+
+/// The default [`DatabaseConfig::retry_count`] and [`DatabaseConfigInput::retry_count`].
+pub const DEFAULT_RETRY_COUNT: u32 = 3;
+
+/// Database connection configuration: what [`Database::connect`] opens. The URL is always set;
+/// a product's `[database]` section is a [`DatabaseConfigInput`] that
+/// [`DatabaseConfigInput::resolve`] turns into this.
 #[derive(Clone, Debug)]
 pub struct DatabaseConfig {
     /// Database URL understood by SeaORM/sqlx.
@@ -118,12 +126,12 @@ pub struct DatabaseConfig {
 }
 
 impl DatabaseConfig {
-    /// Creates a config with conservative default pool and retry settings.
+    /// A config for `url` with [`DEFAULT_POOL_SIZE`] and [`DEFAULT_RETRY_COUNT`].
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: DatabaseUrl::Url(url.into()),
-            pool_size: 5,
-            retry_count: 3,
+            pool_size: DEFAULT_POOL_SIZE,
+            retry_count: DEFAULT_RETRY_COUNT,
         }
     }
 
@@ -135,20 +143,12 @@ impl DatabaseConfig {
     /// Returns a non-retryable error when the URL is empty or its credentials cannot be
     /// combined with the base URL, or when `pool_size` is zero.
     pub fn validate(&self) -> Result<()> {
-        if self.url.resolve()?.trim().is_empty() {
-            return Err(DbError::non_retryable(
-                "invalid database connection configuration: the database URL is empty",
-            ));
-        }
-        if self.pool_size == 0 {
-            return Err(DbError::non_retryable(
-                "invalid database connection configuration: pool_size must be at least 1",
-            ));
-        }
-        Ok(())
+        validate_url(&self.url)?;
+        validate_pool_size(self.pool_size)
     }
 
-    /// Creates a config from a base URL and raw credentials.
+    /// A config from a base URL and raw credentials, with [`DEFAULT_POOL_SIZE`] and
+    /// [`DEFAULT_RETRY_COUNT`].
     pub fn with_credentials(
         base_url: impl Into<String>,
         username: Option<String>,
@@ -156,10 +156,97 @@ impl DatabaseConfig {
     ) -> Self {
         Self {
             url: DatabaseUrl::credentials(base_url, username, password),
-            pool_size: 5,
-            retry_count: 3,
+            pool_size: DEFAULT_POOL_SIZE,
+            retry_count: DEFAULT_RETRY_COUNT,
         }
     }
+}
+
+/// A product's `[database]` configuration section as it deserializes: every field may be
+/// omitted, and the URL's default belongs to the product (each has its own `SQLite` path), so a
+/// section without `url` leaves it `None`. [`Self::resolve`] supplies the product's default and
+/// returns the [`DatabaseConfig`] to connect with; nothing else consumes the input.
+///
+/// ```
+/// let input: aster_forge_db::DatabaseConfigInput = serde_json::from_str(r#"{"pool_size": 20}"#)?;
+/// let config = input.resolve("sqlite://data/product.db?mode=rwc")?;
+/// assert_eq!(config.url.as_url(), Some("sqlite://data/product.db?mode=rwc"));
+/// assert_eq!(config.pool_size, 20);
+/// assert_eq!(config.retry_count, aster_forge_db::DEFAULT_RETRY_COUNT);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct DatabaseConfigInput {
+    /// The database URL; `None` takes the product's default in [`Self::resolve`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<DatabaseUrl>,
+    /// Maximum pool size for non-SQLite connections and `SQLite` reader pools.
+    pub pool_size: u32,
+    /// Number of retries for connection establishment.
+    pub retry_count: u32,
+}
+
+impl Default for DatabaseConfigInput {
+    /// No URL, [`DEFAULT_POOL_SIZE`] and [`DEFAULT_RETRY_COUNT`].
+    fn default() -> Self {
+        Self {
+            url: None,
+            pool_size: DEFAULT_POOL_SIZE,
+            retry_count: DEFAULT_RETRY_COUNT,
+        }
+    }
+}
+
+impl DatabaseConfigInput {
+    /// Checks what the section states: a URL, when given, is not empty and its credentials
+    /// combine with the base URL; `pool_size` is at least 1. A missing URL is valid here:
+    /// [`Self::resolve`] supplies the product's default. `aster_forge_config`'s `db` feature runs
+    /// this when the configuration loads.
+    ///
+    /// # Errors
+    ///
+    /// The non-retryable error [`DatabaseConfig::validate`] returns for the same problem.
+    pub fn validate(&self) -> Result<()> {
+        if let Some(url) = &self.url {
+            validate_url(url)?;
+        }
+        validate_pool_size(self.pool_size)
+    }
+
+    /// The [`DatabaseConfig`] to connect with: the section's URL, or `default_url` when it has
+    /// none, validated ([`DatabaseConfig::validate`]), so a bad default fails here too.
+    ///
+    /// # Errors
+    ///
+    /// The non-retryable error of [`DatabaseConfig::validate`].
+    pub fn resolve(self, default_url: impl Into<DatabaseUrl>) -> Result<DatabaseConfig> {
+        let config = DatabaseConfig {
+            url: self.url.unwrap_or_else(|| default_url.into()),
+            pool_size: self.pool_size,
+            retry_count: self.retry_count,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+}
+
+fn validate_url(url: &DatabaseUrl) -> Result<()> {
+    if url.resolve()?.trim().is_empty() {
+        return Err(DbError::non_retryable(
+            "invalid database connection configuration: the database URL is empty",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_pool_size(pool_size: u32) -> Result<()> {
+    if pool_size == 0 {
+        return Err(DbError::non_retryable(
+            "invalid database connection configuration: pool_size must be at least 1",
+        ));
+    }
+    Ok(())
 }
 
 /// Entry point for opening database handles.
@@ -724,7 +811,7 @@ fn db_query_metric_from_sea_orm(info: &sea_orm::metric::Info<'_>) -> DbQueryMetr
 #[cfg(test)]
 mod tests {
     use super::{first_close_error, normalize_database_url};
-    use crate::connection::{DatabaseConfig, DatabaseUrl};
+    use crate::connection::{DatabaseConfig, DatabaseConfigInput, DatabaseUrl};
     use crate::metrics::DbQueryKind;
     use aster_forge_test::temp::SqliteTestDatabase;
     use sea_orm::{ConnectionTrait, DbErr, TransactionTrait};
@@ -834,6 +921,116 @@ mod tests {
         assert_eq!(
             super::redacted_connection_error(&message, "").to_string(),
             crate::DbError::database_connection(message).to_string()
+        );
+    }
+
+    /// Every constructor and the input's `serde` default share one pool and retry default
+    /// (#197: the pool default is 10, as in the products).
+    #[test]
+    fn defaults_are_shared() {
+        let configs = [
+            DatabaseConfig::new("sqlite::memory:"),
+            DatabaseConfig::with_credentials("postgres://db.example/app", None, None),
+            DatabaseConfigInput::default()
+                .resolve("sqlite::memory:")
+                .unwrap(),
+            serde_json::from_str::<DatabaseConfigInput>("{}")
+                .unwrap()
+                .resolve("sqlite::memory:")
+                .unwrap(),
+        ];
+        for config in &configs {
+            assert_eq!(
+                (config.pool_size, config.retry_count),
+                (10, 3),
+                "{config:?}"
+            );
+        }
+        assert_eq!(DatabaseConfigInput::default().url, None);
+    }
+
+    /// A section's URL wins over the product default; without one the default is taken. A
+    /// partial section keeps the other defaults, and credentials are never serialized.
+    #[test]
+    fn resolve_takes_the_section_url_or_the_default() {
+        let input: DatabaseConfigInput = serde_json::from_str(
+            r#"{"url": {"base_url": "postgres://db.example/app", "username": "u", "password": "p"},
+                "pool_size": 20}"#,
+        )
+        .unwrap();
+        let written = serde_json::to_string(&input).unwrap();
+        assert!(
+            !written.contains("\"p\""),
+            "credentials are never written: {written}"
+        );
+        let config = input.resolve("sqlite::memory:").unwrap();
+        assert_eq!(
+            config.url,
+            DatabaseUrl::credentials(
+                "postgres://db.example/app",
+                Some("u".to_owned()),
+                Some("p".to_owned()),
+            )
+        );
+        assert_eq!((config.pool_size, config.retry_count), (20, 3));
+        let defaulted = serde_json::from_str::<DatabaseConfigInput>(r#"{"retry_count": 0}"#)
+            .unwrap()
+            .resolve("sqlite://data/product.db?mode=rwc")
+            .unwrap();
+        assert_eq!(
+            defaulted.url.as_url(),
+            Some("sqlite://data/product.db?mode=rwc")
+        );
+        assert_eq!(defaulted.retry_count, 0);
+    }
+
+    /// The input allows a missing URL; an empty one, an empty default and a zero pool fail both
+    /// the input's and the resolved config's validation.
+    #[test]
+    fn validation_of_the_input_and_the_resolved_config() {
+        DatabaseConfigInput::default().validate().unwrap();
+        let empty = DatabaseConfigInput {
+            url: Some(DatabaseUrl::Url(" ".to_owned())),
+            ..DatabaseConfigInput::default()
+        };
+        assert!(
+            empty
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("the database URL is empty")
+        );
+        assert!(
+            !empty
+                .clone()
+                .resolve("sqlite::memory:")
+                .unwrap_err()
+                .is_retryable()
+        );
+        let empty_default = DatabaseConfigInput::default().resolve("").unwrap_err();
+        assert!(
+            empty_default
+                .to_string()
+                .contains("the database URL is empty"),
+            "{empty_default}"
+        );
+        let zero_pool = DatabaseConfigInput {
+            pool_size: 0,
+            ..DatabaseConfigInput::default()
+        };
+        assert!(
+            zero_pool
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("pool_size")
+        );
+        assert!(
+            zero_pool
+                .resolve("sqlite::memory:")
+                .unwrap_err()
+                .to_string()
+                .contains("pool_size")
         );
     }
 

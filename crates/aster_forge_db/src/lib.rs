@@ -46,7 +46,8 @@ pub mod sort;
 pub mod transaction;
 
 pub use connection::{
-    Database, DatabaseConfig, DatabaseOpen, DatabaseUrl, DbHandles, ping_database,
+    DEFAULT_POOL_SIZE, DEFAULT_RETRY_COUNT, Database, DatabaseConfig, DatabaseConfigInput,
+    DatabaseOpen, DatabaseUrl, DbHandles, ping_database,
 };
 pub use metrics::{
     DbMetricBackend, DbMetricsRecorder, DbPoolMetric, DbQueryKind, DbQueryMetric,
