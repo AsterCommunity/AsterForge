@@ -901,16 +901,6 @@ async fn a_retry_in_an_older_snapshot(backend: Backend) {
             assert_eq!(batch_entries(stored), 2);
         }
         DatabaseBackend::Postgres => {
-            let serialization_failure = |error: AuditLogStoreError| {
-                let AuditLogStoreError::Database(error) = error else {
-                    panic!("expected a database error, got {error:?}");
-                };
-                assert_eq!(
-                    error.database_error_kind(),
-                    Some(DatabaseErrorKind::SerializationFailure)
-                );
-                assert!(error.is_retryable());
-            };
             serialization_failure(
                 store
                     .create_in(&txn, entry.clone())
@@ -943,6 +933,19 @@ async fn a_retry_in_an_older_snapshot(backend: Backend) {
     assert_eq!(count_rows(&database.db, TABLE).await, 3);
     other.close().await.expect("close");
     database.cleanup().await;
+}
+
+/// A retryable serialization failure, what `PostgreSQL` reports for a retry in an old snapshot.
+#[cfg(feature = "database-container-tests")]
+fn serialization_failure(error: AuditLogStoreError) {
+    let AuditLogStoreError::Database(error) = error else {
+        panic!("expected a database error, got {error:?}");
+    };
+    assert_eq!(
+        error.database_error_kind(),
+        Some(DatabaseErrorKind::SerializationFailure)
+    );
+    assert!(error.is_retryable());
 }
 
 /// A transaction at repeatable read: set explicitly on `PostgreSQL` (whose default is read
