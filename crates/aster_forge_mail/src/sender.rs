@@ -97,6 +97,10 @@ pub enum MailDeliveryError {
     /// The settings require TLS (`encryption_enabled`), but this crate was built without an SMTP
     /// TLS backend; the source names the feature to enable. Nothing was sent.
     Tls(TlsNotCompiled),
+    /// An outbox delivery was sent after the dispatcher ended its claim (its `deliver` had
+    /// returned or run past the send timeout). Nothing was sent: the row is handled by its next
+    /// claim.
+    ClaimEnded,
 }
 
 impl fmt::Display for MailDeliveryError {
@@ -109,6 +113,9 @@ impl fmt::Display for MailDeliveryError {
             | Self::Internal(message) => formatter.write_str(message),
             Self::Tls(_) => {
                 formatter.write_str("the SMTP settings require TLS, which this build lacks")
+            }
+            Self::ClaimEnded => {
+                formatter.write_str("the mail outbox claim ended before the send started")
             }
         }
     }

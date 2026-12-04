@@ -1,5 +1,6 @@
 //! Only the current claim's own send record makes its row sent: a `deliver` that returns `Ok(())`
-//! without sending, or sends another claim's delivery, is a failed attempt (#239).
+//! without sending, or sends another claim's delivery, is a failed attempt, and a delivery kept
+//! past its claim sends nothing (#239).
 
 use std::sync::Mutex;
 
@@ -29,9 +30,13 @@ async fn a_delivery_that_returns_ok_without_sending_is_retried() {
             let listed = rows.lock().expect("rows").take().unwrap_or_default();
             async { Ok::<_, String>(listed) }
         },
-        |listed: NonCloneDispatchRow, _window| async move {
+        |listed: NonCloneDispatchRow, window| async move {
             let fence = listed.id;
-            Ok::<_, String>(Some(MailOutboxClaim { row: listed, fence }))
+            Ok::<_, String>(Some(MailOutboxClaim {
+                row: listed,
+                fence,
+                window_left: window,
+            }))
         },
         |delivery: MailOutboxDelivery<NonCloneDispatchRow>| async move {
             if delivery.row().id == 7 {
@@ -84,8 +89,8 @@ async fn a_delivery_that_returns_ok_without_sending_is_retried() {
 }
 
 /// A `deliver` that stashes the first row's delivery unsent and sends it while delivering the
-/// second row: the stashed row's own mail goes out under its own key and fills its own claim's
-/// slot, so neither row is marked sent (the first claim had already ended unsent).
+/// second row: the first claim had already ended, so the stashed delivery is refused with
+/// `ClaimEnded` and sends nothing, and neither row is marked sent.
 #[tokio::test]
 async fn a_stashed_delivery_sent_for_another_row_marks_neither_sent() {
     let second = NonCloneDispatchRow {
@@ -106,9 +111,13 @@ async fn a_stashed_delivery_sent_for_another_row_marks_neither_sent() {
             let listed = rows.lock().expect("rows").take().unwrap_or_default();
             async { Ok::<_, String>(listed) }
         },
-        |listed: NonCloneDispatchRow, _window| async move {
+        |listed: NonCloneDispatchRow, window| async move {
             let fence = listed.id;
-            Ok::<_, String>(Some(MailOutboxClaim { row: listed, fence }))
+            Ok::<_, String>(Some(MailOutboxClaim {
+                row: listed,
+                fence,
+                window_left: window,
+            }))
         },
         |delivery: MailOutboxDelivery<NonCloneDispatchRow>| async move {
             if delivery.row().id == 7 {
@@ -135,22 +144,18 @@ async fn a_stashed_delivery_sent_for_another_row_marks_neither_sent() {
         (2, 0, 2),
         "{stats:?}"
     );
-    let unsent = "mail outbox delivery returned without sending the mail".to_owned();
     assert_eq!(
         *retried.lock().expect("retried"),
-        [(7, unsent.clone()), (8, unsent)]
+        [
+            (
+                7,
+                "mail outbox delivery returned without sending the mail".to_owned()
+            ),
+            (8, crate::MailDeliveryError::ClaimEnded.to_string()),
+        ]
     );
     let messages = crate::memory_sender_ref(&sender)
         .map(crate::MemoryMailSender::messages)
         .expect("a memory sender");
-    assert_eq!(messages.len(), 1, "the stashed row's mail went out once");
-    assert_eq!(
-        messages[0]
-            .idempotency_key
-            .as_ref()
-            .map(IdempotencyKey::as_str),
-        Some("login:7"),
-        "under the stashed row's own key"
-    );
-    assert_eq!(messages[0].to.address, "operator@example.com");
+    assert!(messages.is_empty(), "the stashed delivery sent nothing");
 }

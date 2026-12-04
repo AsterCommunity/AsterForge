@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::future::Future;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use aster_forge_utils::idempotency_key::IdempotencyKey;
@@ -335,6 +335,12 @@ pub struct MailOutboxClaim<R, F> {
     pub row: R,
     /// What identifies this claim: a mark applies only while the row still carries it.
     pub fence: F,
+    /// How much of the claim's takeover window is left, read from the clock after the claim
+    /// took effect: the claim's deadline minus that reading, zero once it passed. The dispatcher
+    /// starts `deliver` only when this covers the whole send timeout; otherwise it releases the
+    /// claim without sending (a retry mark due at once, with the attempt count unchanged), since
+    /// another dispatcher could take the row over while this one still sends.
+    pub window_left: Duration,
 }
 
 /// What a fenced sent, retry or failed mark did.
@@ -422,10 +428,15 @@ pub trait MailOutboxDispatchRow {
 /// dispatcher creates a fresh slot for every claim and keeps the only other handle to it, so the
 /// slot is the claim's identity; nothing outside the crate can name, copy or fill it except this
 /// delivery's `send`. That record is the only thing that makes the attempt a success: the
-/// dispatcher reads its own slot after `deliver` ends, however `deliver` ends. Nothing a
-/// `deliver` returns or keeps can stand in for it: a
-/// delivery stashed from an earlier claim and sent later sends that earlier row's mail under its
-/// own key and fills that claim's slot, never the current one. A `deliver` that returns `Ok(())` without sending this delivery is a
+/// dispatcher reads its own slot after `deliver` ends, however `deliver` ends, and in the same
+/// step closes it (a pass cancelled while `deliver` runs closes it too). Nothing a `deliver` returns or keeps can stand in for it. Once the slot is
+/// closed, the delivery can no longer start a send: a delivery kept past its claim (stashed for
+/// a later row, or moved into a spawned task that outlives the send timeout) is refused with
+/// [`MailDeliveryError::ClaimEnded`] and sends nothing, so it can neither duplicate a row that
+/// is already due again nor fill another claim's slot. A send that started before the claim
+/// ended cannot be recalled: when it completes after the dispatcher gave up, its mail went out
+/// although the attempt was counted as failed, and the retry sends it again (delivery stays at
+/// least once). A `deliver` that returns `Ok(())` without sending this delivery is a
 /// failed attempt, so no row is marked sent unless its own mail went out, and every message of an
 /// outbox row has the row's `Message-ID` ([`crate::MailMessage::message_id`], stable while the
 /// sender address is unchanged). Once the send succeeded, the attempt counts as sent even when
@@ -459,15 +470,85 @@ pub struct MailOutboxDelivery<R> {
     idempotency_key: IdempotencyKey,
     sender: Arc<dyn MailSender>,
     /// This claim's slot, filled with the subject by a successful [`Self::send`]: the one record
-    /// that this row's mail went out. The dispatcher holds the only other handle and reads it
+    /// that this row's mail went out. The dispatcher holds the only other handle and closes it
     /// after `deliver` ends, however it ends (the future may be dropped at the timeout).
-    sent: Arc<OnceLock<String>>,
+    slot: ClaimSlot,
+}
+
+/// One claim's record of its send, shared by the dispatcher and the claim's delivery.
+#[derive(Clone, Debug, Default)]
+struct ClaimSlot(Arc<Mutex<SlotState>>);
+
+#[derive(Debug, Default)]
+enum SlotState {
+    /// The claim is in progress and its mail has not been sent.
+    #[default]
+    Open,
+    /// The claim's mail went out with this subject.
+    Sent(String),
+    /// The dispatcher ended the claim: no send may start any more.
+    Closed,
+}
+
+impl ClaimSlot {
+    fn state(&self) -> std::sync::MutexGuard<'_, SlotState> {
+        // Nothing panics while the lock is held, so a poisoned state is still consistent.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether a send may start: only while the claim is open.
+    fn ensure_open(&self) -> Result<(), MailDeliveryError> {
+        match *self.state() {
+            SlotState::Closed => Err(MailDeliveryError::ClaimEnded),
+            SlotState::Open | SlotState::Sent(_) => Ok(()),
+        }
+    }
+
+    /// Records a completed send. A send that completes after the claim was closed is no longer
+    /// this claim's outcome: the dispatcher already decided it.
+    fn record_sent(&self, subject: String) -> bool {
+        let mut state = self.state();
+        match *state {
+            SlotState::Open => {
+                *state = SlotState::Sent(subject);
+                true
+            }
+            SlotState::Sent(_) | SlotState::Closed => false,
+        }
+    }
+
+    /// Closes the slot and returns the subject of the claim's send, if it went out.
+    fn close(&self) -> Option<String> {
+        match std::mem::replace(&mut *self.state(), SlotState::Closed) {
+            SlotState::Sent(subject) => Some(subject),
+            SlotState::Open | SlotState::Closed => None,
+        }
+    }
+}
+
+/// The dispatcher's handle on a claim's slot. The claim ends when the dispatcher reads it
+/// ([`Self::end`]), and also when the handle is dropped unread: a dispatch pass cancelled (or
+/// unwinding) while `deliver` runs still closes the slot, so a delivery `deliver` moved elsewhere
+/// cannot send after the pass is gone.
+struct ClaimEnd(ClaimSlot);
+
+impl ClaimEnd {
+    /// Ends the claim: closes the slot and returns the subject of its send, if it went out.
+    fn end(&self) -> Option<String> {
+        self.0.close()
+    }
+}
+
+impl Drop for ClaimEnd {
+    fn drop(&mut self) {
+        self.0.close();
+    }
 }
 
 impl<R: MailOutboxDispatchRow> MailOutboxDelivery<R> {
-    /// The delivery of `row` through `sender`, reporting a successful send into `sent`, the
+    /// The delivery of `row` through `sender`, reporting a successful send into `slot`, the
     /// claim's fresh slot.
-    fn new(row: R, sender: Arc<dyn MailSender>, sent: Arc<OnceLock<String>>) -> Self {
+    fn new(row: R, sender: Arc<dyn MailSender>, slot: ClaimSlot) -> Self {
         let to = MailRecipient {
             address: row.to_address().to_owned(),
             display_name: row.to_name().map(str::to_owned),
@@ -478,7 +559,7 @@ impl<R: MailOutboxDispatchRow> MailOutboxDelivery<R> {
             to,
             idempotency_key,
             sender,
-            sent,
+            slot,
         }
     }
 }
@@ -499,7 +580,7 @@ impl<R> MailOutboxDelivery<R> {
             to: self.to,
             idempotency_key: self.idempotency_key,
             sender: self.sender,
-            sent: self.sent,
+            slot: self.slot,
         }
     }
 
@@ -510,13 +591,15 @@ impl<R> MailOutboxDelivery<R> {
     ///
     /// # Errors
     ///
-    /// The sender's [`MailDeliveryError`] when settings are incomplete, the message is invalid,
-    /// or delivery fails.
+    /// [`MailDeliveryError::ClaimEnded`], without sending, when the dispatcher already ended
+    /// this delivery's claim; otherwise the sender's [`MailDeliveryError`] when settings are
+    /// incomplete, the message is invalid, or delivery fails.
     pub async fn send(
         self,
         settings: &MailRuntimeSettings,
         rendered: RenderedMail,
     ) -> Result<(), MailDeliveryError> {
+        self.slot.ensure_open()?;
         let subject = rendered.subject.clone();
         crate::sender::send_rendered(
             &self.sender,
@@ -526,8 +609,12 @@ impl<R> MailOutboxDelivery<R> {
             Some(self.idempotency_key),
         )
         .await?;
-        // `send` consumes the delivery, so the slot is still empty here.
-        self.sent.get_or_init(|| subject);
+        if !self.slot.record_sent(subject) {
+            tracing::warn!(
+                "mail outbox send completed after its claim ended; the mail went out, and the \
+                 attempt stays counted as failed, so a retry may send it again"
+            );
+        }
         Ok(())
     }
 }
@@ -824,7 +911,11 @@ where
 
     for listed in rows {
         let listed_id = listed.id();
-        let Some(MailOutboxClaim { row, fence }) = try_claim(listed, processing_stale).await?
+        let Some(MailOutboxClaim {
+            row,
+            fence,
+            window_left,
+        }) = try_claim(listed, processing_stale).await?
         else {
             tracing::debug!(
                 mail_outbox_id = listed_id,
@@ -842,14 +933,40 @@ where
             "claimed mail outbox row"
         );
 
+        if window_left < send_timeout.get() {
+            // Another dispatcher may take the row over before a send started now could end.
+            let attempt_count = context.attempt_count;
+            let error_message = config.retry_policy.truncate_error(&format!(
+                "mail outbox claim released unsent: {} ms of its takeover window were left, \
+                 less than the {} ms send timeout",
+                window_left.as_millis(),
+                send_timeout.get().as_millis()
+            ));
+            tracing::warn!(
+                mail_outbox_id = context.id,
+                template_code = ?context.template_code,
+                window_left_ms = window_left.as_millis(),
+                send_timeout_ms = send_timeout.get().as_millis(),
+                "mail outbox claim released unsent: its takeover window cannot cover the send timeout"
+            );
+            match mark_retry(fence, attempt_count, 0, error_message).await? {
+                MailOutboxMark::Applied => stats.retried += 1,
+                MailOutboxMark::ClaimLost => stats.claims_lost += 1,
+            }
+            continue;
+        }
+
         // A fresh slot for this claim; the delivery holds the only other handle.
-        let sent = Arc::new(OnceLock::new());
-        let delivery = MailOutboxDelivery::new(row, Arc::clone(sender), Arc::clone(&sent));
+        let slot = ClaimSlot::default();
+        let claim_end = ClaimEnd(slot.clone());
+        let delivery = MailOutboxDelivery::new(row, Arc::clone(sender), slot);
         let outcome = tokio::time::timeout(send_timeout.get(), deliver(delivery)).await;
-        // This claim's own send record decides: what `deliver` returned cannot make a row sent
-        // whose mail did not go out, or a retry of one whose mail did.
-        let delivery = match (sent.get().map(String::as_str), outcome) {
-            (Some(subject), Ok(Ok(()))) => Ok(subject.to_owned()),
+        // This claim's own send record decides, and closing it ends the claim for every handle
+        // of the delivery: what `deliver` returned cannot make a row sent whose mail did not go
+        // out, or a retry of one whose mail did, and a delivery kept past this point sends
+        // nothing.
+        let delivery = match (claim_end.end(), outcome) {
+            (Some(subject), Ok(Ok(()))) => Ok(subject),
             (Some(subject), failed) => {
                 tracing::warn!(
                     mail_outbox_id = context.id,
@@ -857,7 +974,7 @@ where
                     timed_out = failed.is_err(),
                     "mail outbox delivery failed after its send succeeded; counting it as sent"
                 );
-                Ok(subject.to_owned())
+                Ok(subject)
             }
             (None, Ok(Ok(()))) => Err(UNSENT_DELIVERY_ERROR.to_owned()),
             (None, Ok(Err(error))) => Err(error.to_string()),
@@ -1409,8 +1526,12 @@ mod tests {
                     payload_json: "x".repeat(4096),
                 }])
             },
-            |row: NonCloneDispatchRow, _window| async move {
-                Ok::<_, String>((row.id == 7).then_some(MailOutboxClaim { row, fence: () }))
+            |row: NonCloneDispatchRow, window| async move {
+                Ok::<_, String>((row.id == 7).then_some(MailOutboxClaim {
+                    row,
+                    fence: (),
+                    window_left: window,
+                }))
             },
             move |delivery: MailOutboxDelivery<NonCloneDispatchRow>| {
                 let delivered_payload_len = delivered_payload_len_for_deliver.clone();
@@ -1499,11 +1620,12 @@ mod tests {
             &config,
             &crate::memory_sender(),
             |_batch_size| async { Ok::<_, String>(vec![row(0)]) },
-            |listed: NonCloneDispatchRow, _window| async move {
+            |listed: NonCloneDispatchRow, window| async move {
                 assert_eq!(listed.attempt_count, 0, "the claim receives the listed row");
                 Ok::<_, String>(Some(MailOutboxClaim {
                     row: row(claimed_attempts),
                     fence: 70_u32,
+                    window_left: window,
                 }))
             },
             |claimed: MailOutboxDelivery<NonCloneDispatchRow>| async move {

@@ -18,6 +18,9 @@
 //!   request queue exactly one row.
 //! - **Injected clock**: a row is due exactly at `next_attempt_at` and a processing row can be
 //!   taken over exactly the takeover window (`processing_stale`) after its claim, each a tick either side.
+//! - **Claim time** (#239): a claim delayed by a lock wait records its claim time and deadline
+//!   from after the lock, and a claim whose window left cannot cover the send timeout is
+//!   released unsent; both driven by pause points in the claim.
 //! - **Claim fencing** (#204): a claimant whose row was taken over cannot mark it sent, retry or
 //!   failed, and a row retried after a dispatcher listed it is not claimed from that listing,
 //!   which would deliver it with a stale attempt count. (Fencing rejects a stale claim's outcome;
@@ -1400,6 +1403,223 @@ async fn a_takeover_waits_for_the_claimants_own_deadline(backend: Backend) {
     database.cleanup().await;
 }
 
+// --- Claim time --------------------------------------------------------------------------------
+
+/// A clock the test moves while a dispatch pass is paused.
+struct Moving(std::sync::Mutex<DateTime<Utc>>);
+
+impl Moving {
+    fn new(at: DateTime<Utc>) -> Arc<Self> {
+        Arc::new(Self(std::sync::Mutex::new(at)))
+    }
+
+    fn set(&self, at: DateTime<Utc>) {
+        *self.0.lock().expect("clock") = at;
+    }
+}
+
+impl MailOutboxClock for Moving {
+    fn now(&self) -> DateTime<Utc> {
+        *self.0.lock().expect("clock")
+    }
+}
+
+/// What a paused pass's `deliver` saw: the claim time and deadline stored for its row when it
+/// started, or `None` when `deliver` never ran.
+type Delivered = Arc<std::sync::Mutex<Option<(Option<DateTime<Utc>>, Option<DateTime<Utc>>)>>>;
+
+/// Spawns one pass of `store` at `clock` through `sender` in `scenario`. Its `deliver` records
+/// in `delivered` what is stored for the claimed row, then sends.
+fn spawn_pass(
+    scenario: &aster_forge_db::interleave::Scenario,
+    store: &MailOutboxStore,
+    db: &DatabaseConnection,
+    clock: &Arc<Moving>,
+    sender: &Arc<dyn MailSender>,
+    delivered: &Delivered,
+) -> aster_forge_db::interleave::ScenarioTask<Result<DispatchStats, TestDispatchError>> {
+    let (store, db, clock, sender, delivered) = (
+        store.clone(),
+        db.clone(),
+        clock.clone(),
+        sender.clone(),
+        delivered.clone(),
+    );
+    scenario.spawn("dispatch", async move {
+        store
+            .dispatch_due(
+                clock.as_ref(),
+                &threshold_config(),
+                &sender,
+                |delivery| {
+                    let (db, delivered) = (db.clone(), delivered.clone());
+                    async move {
+                        let claimed = fresh_entry(&db, delivery.row().id).await;
+                        *delivered.lock().expect("delivered") =
+                            Some((claimed.processing_started_at, claimed.claim_stale_at));
+                        send(delivery).await
+                    }
+                },
+                |_context, _attempt, _subject| async {},
+                |_context, _attempt, _error| async {},
+            )
+            .await
+    })
+}
+
+/// A claim delayed before it takes effect records its claim time and deadline from when it took
+/// effect, never from before the delay (#239). Another connection holds the row's write lock
+/// while the pass lists the row and starts its claim, so the claim waits for it; the pass then
+/// pauses right after it got the lock (`mail_outbox_claim.locked`), standing for the rest of
+/// any wait, while the clock moves on ten minutes. The claim records the later time and the
+/// full window from it. (A claim that read the clock before the lock would record a deadline
+/// ten minutes early, and another dispatcher could take the row over while this one still
+/// sends.)
+async fn a_delayed_claim_takes_its_deadline_from_after_the_lock(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
+    let listed_at = instant();
+    let row = enqueue(
+        &store,
+        &database.db,
+        request("delayed@example.com", listed_at - Duration::seconds(1)),
+    )
+    .await
+    .expect("row")
+    .created();
+    let clock = Moving::new(listed_at);
+    let other = database.second_connection().await;
+    // `BEGIN IMMEDIATE` holds the writer lock on SQLite; the row lock elsewhere.
+    let holder = transaction::begin(&other).await.expect("begin");
+    if !matches!(backend, Backend::Sqlite) {
+        holder
+            .execute_unprepared(&format!(
+                "SELECT id FROM {TABLE} WHERE id = {} FOR UPDATE",
+                row.id
+            ))
+            .await
+            .expect("lock the row");
+    }
+
+    let scenario = aster_forge_db::interleave::Scenario::new();
+    let locked = scenario.arm("mail_outbox_claim.locked").expect("arm");
+    let delivered = Delivered::default();
+    let pass = spawn_pass(
+        &scenario,
+        &store,
+        &database.db,
+        &clock,
+        &memory_sender(),
+        &delivered,
+    );
+    transaction::rollback(holder)
+        .await
+        .expect("release the lock");
+    let paused = locked.reached().await.expect("the claim got the lock");
+    let effective = listed_at + Duration::minutes(10);
+    clock.set(effective);
+    paused.release();
+    let stats = pass.join().await.expect("pass task").expect("dispatch");
+    locked.disarm();
+    assert_eq!((stats.claimed, stats.sent), (1, 1), "{stats:?}");
+    assert_eq!(
+        delivered.lock().expect("delivered").take(),
+        Some((Some(effective), Some(effective + takeover_window()))),
+        "the claim time and deadline are from after the lock"
+    );
+    other.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The window left after a claim must cover the whole send timeout before `deliver` starts
+/// (#239). The pass pauses right after its claim committed (`mail_outbox_claim.committed`) and
+/// the clock moves on: to one tick short of the send timeout before the deadline, the claim is
+/// released unsent (due again at once, attempt count unchanged, the reason as its error); to
+/// exactly the send timeout before it, the next pass delivers.
+async fn a_claim_without_a_send_timeout_left_is_released_unsent(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
+    let first = instant();
+    let row = enqueue(
+        &store,
+        &database.db,
+        request("late@example.com", first - Duration::seconds(1)),
+    )
+    .await
+    .expect("row")
+    .created();
+    let sender = memory_sender();
+    let send_timeout = Duration::from_std(sender.send_timeout().get()).expect("a timeout");
+    let clock = Moving::new(first);
+    let scenario = aster_forge_db::interleave::Scenario::new();
+    let committed = scenario.arm("mail_outbox_claim.committed").expect("arm");
+
+    // One tick short: released unsent.
+    let delivered = Delivered::default();
+    let pass = spawn_pass(&scenario, &store, &database.db, &clock, &sender, &delivered);
+    let paused = committed.reached().await.expect("the claim committed");
+    let released_at = first + takeover_window() - send_timeout + TICK;
+    clock.set(released_at);
+    paused.release();
+    let stats = pass.join().await.expect("pass task").expect("dispatch");
+    assert_eq!(
+        (stats.claimed, stats.sent, stats.retried),
+        (1, 0, 1),
+        "{stats:?}"
+    );
+    assert_eq!(
+        *delivered.lock().expect("delivered"),
+        None,
+        "never delivered"
+    );
+    assert!(captured(&sender).is_empty(), "nothing sent");
+    let released = fresh_entry(&database.db, row.id).await;
+    assert_eq!(
+        (
+            released.status,
+            released.attempt_count,
+            released.next_attempt_at,
+            released.claim_stale_at,
+        ),
+        (MailOutboxStatus::Retry, 0, released_at, None),
+        "due again at once, the attempt not counted"
+    );
+    assert!(
+        released
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.starts_with("mail outbox claim released unsent")),
+        "{:?}",
+        released.last_error
+    );
+
+    // Exactly the send timeout left: delivered.
+    let second = released_at;
+    clock.set(second);
+    let pass = spawn_pass(&scenario, &store, &database.db, &clock, &sender, &delivered);
+    let paused = committed.reached().await.expect("the claim committed");
+    clock.set(second + takeover_window() - send_timeout);
+    paused.release();
+    let stats = pass.join().await.expect("pass task").expect("dispatch");
+    committed.disarm();
+    assert_eq!((stats.claimed, stats.sent), (1, 1), "{stats:?}");
+    assert_eq!(
+        *delivered.lock().expect("delivered"),
+        Some((Some(second), Some(second + takeover_window()))),
+        "delivered from the second claim"
+    );
+    assert_eq!(captured(&sender).len(), 1, "sent once");
+    database.cleanup().await;
+}
+
 // --- Claim fencing ----------------------------------------------------------------------------
 
 /// What the first claimant's delivery does once the takeover is delivering.
@@ -1457,7 +1677,9 @@ async fn a_takeover_records_the_new_claimant(backend: Backend) {
     let takeover_at = claimed + takeover_window();
     let (first_delivering, takeover_delivering, release_takeover) =
         (&Notify::new(), &Notify::new(), &Notify::new());
-    let first = async {
+    // Two dispatch passes run at once, as two instances would; the first lives on the heap so
+    // the test's own future stays small.
+    let first = Box::pin(async {
         first_store
             .dispatch_due(
                 &At(claimed),
@@ -1479,7 +1701,7 @@ async fn a_takeover_records_the_new_claimant(backend: Backend) {
             )
             .await
             .expect("first dispatch")
-    };
+    });
     let takeover = async {
         first_delivering.notified().await;
         let stats = second_store
@@ -2519,6 +2741,8 @@ async fn contract(backend: Backend) {
     a_row_is_due_exactly_at_its_next_attempt(backend).await;
     a_processing_row_is_taken_over_exactly_when_stale(backend).await;
     a_takeover_waits_for_the_claimants_own_deadline(backend).await;
+    a_delayed_claim_takes_its_deadline_from_after_the_lock(backend).await;
+    a_claim_without_a_send_timeout_left_is_released_unsent(backend).await;
     for outcome in [
         FirstOutcome::Sent,
         FirstOutcome::Retry,

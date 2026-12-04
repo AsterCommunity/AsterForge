@@ -58,7 +58,13 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
                         to_name: None,
                     }])
                 },
-                |row, _| async { Ok::<_, String>(Some(MailOutboxClaim { row, fence: () })) },
+                |row, window| async move {
+                    Ok::<_, String>(Some(MailOutboxClaim {
+                        row,
+                        fence: (),
+                        window_left: window,
+                    }))
+                },
                 |_| async { Err::<(), _>("transport\nforged\u{1b}[31m".to_string()) },
                 |(), _| async { Ok::<_, String>(MailOutboxMark::Applied) },
                 |(), _, _, _| async { Ok::<_, String>(MailOutboxMark::Applied) },

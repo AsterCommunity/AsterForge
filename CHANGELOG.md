@@ -1033,14 +1033,30 @@ cutover: stop old instances before the new one migrates. (#139)
   itself. The dispatcher creates a fresh slot per claim and keeps the only other handle; the
   delivery's successful `send` fills it, and that slot is the only basis of success, so no value
   a `deliver` returns or keeps can forge it: a `deliver` that returns `Ok(())` without sending is
-  a failed attempt (`mail outbox delivery returned without sending the mail`), and a delivery
-  stashed from an earlier claim and sent later sends that row's own mail under its own key and
-  fills that claim's slot, never the current one. No row is marked sent unless its own mail,
+  a failed attempt (`mail outbox delivery returned without sending the mail`). When the attempt
+  ends (however `deliver` ended), the dispatcher closes the slot in the same step it reads it
+  (and when the pass is cancelled or unwinds while `deliver` runs, its handle closes it on drop),
+  and a delivery whose claim ended can no longer start a send: one stashed for a later row, or
+  moved into a spawned task that sends after the send timeout, gets the new
+  `MailDeliveryError::ClaimEnded` and sends nothing, so it neither duplicates a row already due
+  again nor fills another claim's slot. A send that already started cannot be recalled: if it
+  completes after the dispatcher gave up, the mail went out while the attempt counts as failed,
+  and the retry sends it again. No row is marked sent unless its own mail,
   with its `Message-ID`, went out; and once `send` succeeded
   the attempt counts as sent even if `deliver` then fails or runs past the timeout, so work
   after the send never schedules a retry that sends the mail again. The sent subject reaches
   `on_sent`. `MailOutboxDispatchRow` gains the required
-  `fn idempotency_key(&self) -> &IdempotencyKey`.
+  `fn idempotency_key(&self) -> &IdempotencyKey`. A claim takes its time after the row lock: `try_claim` (on the
+  store) locks the listed row in a transaction (`FOR UPDATE` on PostgreSQL and MySQL; `BEGIN
+  IMMEDIATE` on SQLite) and reads the clock only then, so a claim delayed by a lock wait or a
+  wait for a pooled connection records `processing_started_at` and `claim_stale_at` from when it
+  took effect, not from before the wait, which ended the window early and let another
+  dispatcher take over a row still being sent. `MailOutboxClaim` gains the required
+  `window_left: Duration`, the claim's deadline minus a clock reading after the claim took
+  effect (zero once passed); when it cannot cover the whole send timeout, the dispatcher does
+  not start `deliver` and releases the claim unsent (a retry mark due at once with the attempt
+  count unchanged, counted in `retried`; its reason is stored through the retry policy's
+  error cap).
   The outbox records `claimed_by`, the `RuntimeId` of the last claimant, for operators
   (`MailOutboxEntry::claimed_by`); it is never part of a fence. `MailOutboxStore` is built with
   `connect_with(&ready, instance)` (`ForgeStore::Config = RuntimeId`). Migration: replace
@@ -1057,15 +1073,27 @@ cutover: stop old instances before the new one migrates. (#139)
   `send_rendered_with(sender, settings, to, rendered)` keeps its four parameters for direct
   sends; implement `idempotency_key` for a custom `MailOutboxDispatchRow`; a custom
   `dispatch_mail_outbox` integration takes `list_claimable(batch_size)` and
-  `try_claim(row, window)` and stores the claim's deadline; set `idempotency_key` in
+  `try_claim(row, window)`, stores the claim's deadline from a clock reading taken after the row
+  lock, and returns `window_left` (the deadline minus a clock reading after the claim took
+  effect); add an arm for `MailDeliveryError::ClaimEnded`; set `idempotency_key` in
   `MailMessage` literals; build the store with `MailOutboxStore::connect_with(&ready, instance)`
   where `instance` is the process's `RuntimeId::generate()`, the same value the runtime lease
   uses. Tests: the send-timeout bounds, the window boundaries and saturation, a delivery
   abandoned exactly at the sender's timeout on paused time, a delivery that sent and then failed
   or ran past the timeout counted as sent (fails when the dispatcher ignores the slot), a
   `deliver` returning `Ok(())` without sending retried, never sent (fails when that counts as
-  sent), a stashed delivery sent while delivering another row marking neither row sent while
-  the stashed row's mail goes out under its own key, the pinned `Message-ID` and its header, and on SQLite, PostgreSQL and MySQL: a row
+  sent), a stashed delivery sent while delivering another row refused with `ClaimEnded`,
+  sending nothing and marking neither row sent, a delivery moved into a spawned task that sends
+  after the timeout refused and the row retried, never sent (fails when the slot is not closed),
+  a delivery spawned by a pass that is then cancelled refused (fails when only a completed pass
+  closes the slot),
+  a claim whose window left covers the send timeout exactly delivered and one a nanosecond short
+  released unsent, the pinned `Message-ID` and its header, and on SQLite, PostgreSQL and MySQL: a
+  claim paused after its row lock, behind another connection's lock, while the clock moves on,
+  recording its claim time and deadline from after the lock (fails when the clock is read
+  before the lock); a claim whose window left falls a tick short of the send timeout after it
+  committed released unsent with the attempt count unchanged, and delivered by the next pass at
+  exactly the send timeout (fails without the guard); a row
   whose `deliver` did not send left for a retry with its payload; a delivery and its
   redelivery after a send the server accepted but the client saw fail carrying the row's key and
   one `Message-ID` (fails when `send` drops the key); a one-second dispatcher that cannot take

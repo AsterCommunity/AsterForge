@@ -315,10 +315,24 @@ async fn listed(store: &MailOutboxStore, now: DateTime<Utc>) -> Model {
 /// How long the claims of these tests hold.
 const CLAIM_WINDOW: ChronoDuration = ChronoDuration::minutes(5);
 
+/// A clock fixed at one instant.
+struct At(DateTime<Utc>);
+
+impl crate::MailOutboxClock for At {
+    fn now(&self) -> DateTime<Utc> {
+        self.0
+    }
+}
+
+/// [`CLAIM_WINDOW`] as the window a claim takes.
+fn claim_window() -> std::time::Duration {
+    CLAIM_WINDOW.to_std().expect("a positive window")
+}
+
 /// Claims `row` at `now` for [`CLAIM_WINDOW`], expecting the claim to succeed.
 async fn claim(store: &MailOutboxStore, row: Model, now: DateTime<Utc>) -> (Model, ClaimFence) {
-    let MailOutboxClaim { row, fence } = store
-        .try_claim(row, now, now + CLAIM_WINDOW)
+    let MailOutboxClaim { row, fence, .. } = store
+        .try_claim(row, &At(now), claim_window())
         .await
         .expect("claim should query")
         .expect("the row should be claimed");
@@ -363,7 +377,7 @@ async fn a_claim_returns_the_row_as_claimed_once() {
 
     assert!(
         store
-            .try_claim(snapshot, now, now + CLAIM_WINDOW)
+            .try_claim(snapshot, &At(now), claim_window())
             .await
             .expect("duplicate claim should query")
             .is_none(),
@@ -409,7 +423,7 @@ async fn a_row_changed_since_listing_is_not_claimed_from_that_listing() {
 
     assert!(
         store
-            .try_claim(stale_listing, now, now + CLAIM_WINDOW)
+            .try_claim(stale_listing, &At(now), claim_window())
             .await
             .expect("claim should query")
             .is_none(),
