@@ -1677,9 +1677,7 @@ async fn a_takeover_records_the_new_claimant(backend: Backend) {
     let takeover_at = claimed + takeover_window();
     let (first_delivering, takeover_delivering, release_takeover) =
         (&Notify::new(), &Notify::new(), &Notify::new());
-    // Two dispatch passes run at once, as two instances would; the first lives on the heap so
-    // the test's own future stays small.
-    let first = Box::pin(async {
+    let first = async {
         first_store
             .dispatch_due(
                 &At(claimed),
@@ -1701,7 +1699,7 @@ async fn a_takeover_records_the_new_claimant(backend: Backend) {
             )
             .await
             .expect("first dispatch")
-    });
+    };
     let takeover = async {
         first_delivering.notified().await;
         let stats = second_store
@@ -2750,7 +2748,6 @@ async fn contract(backend: Backend) {
     ] {
         a_taken_over_claim_cannot_overwrite_the_takeover(backend, outcome).await;
     }
-    a_takeover_records_the_new_claimant(backend).await;
     a_retry_after_the_listing_does_not_lose_an_attempt(backend).await;
     returned_rows_equal_a_fresh_read(backend).await;
     leap_seconds_are_refused_or_held(backend).await;
@@ -2763,18 +2760,33 @@ async fn contract(backend: Backend) {
 #[tokio::test]
 async fn sqlite_mail_outbox_table() {
     contract(Backend::Sqlite).await;
+    #[expect(
+        clippy::large_futures,
+        reason = "the test joins two whole dispatch passes on purpose, two instances racing for one row, so its future holds two dispatch futures at once"
+    )]
+    a_takeover_records_the_new_claimant(Backend::Sqlite).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn postgres_mail_outbox_table() {
     contract(Backend::Postgres).await;
+    #[expect(
+        clippy::large_futures,
+        reason = "the test joins two whole dispatch passes on purpose, two instances racing for one row, so its future holds two dispatch futures at once"
+    )]
+    a_takeover_records_the_new_claimant(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn mysql_mail_outbox_table() {
     contract(Backend::MySql).await;
+    #[expect(
+        clippy::large_futures,
+        reason = "the test joins two whole dispatch passes on purpose, two instances racing for one row, so its future holds two dispatch futures at once"
+    )]
+    a_takeover_records_the_new_claimant(Backend::MySql).await;
 }
 
 /// The store's domain is the set's: the one constant.
