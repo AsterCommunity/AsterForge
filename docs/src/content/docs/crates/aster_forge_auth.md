@@ -59,18 +59,11 @@ let key = JwtKey::hmac(product_hs512_key_bytes)?; // 独立高熵且至少 64 �
 
 HS256/384/512 的 HMAC key 至少分别为 32/48/64 字节；`JwtAlgorithm::minimum_key_bytes()` 是公开的 `const fn`，产品可在加载最终配置后复用它做启动校验。长度检查不等于熵检查。`JwtKey::hmac` 对不足 32 字节的输入返回 `AuthError::KeyTooShort`；签发/验证时若不满足所选算法的长度下限，也返回同一错误，而其他非法 policy 仍返回 `InvalidPolicy`。错误不包含密钥内容，具体配置字段、实际/期望字节数和最终 HTTP 映射由产品补充。产品加载高熵签名 key，负责轮换和用途隔离，不复用 AEAD master key。相同算法、key 和 claims 在两个后端生成相同 token；只切换后端无需重新登录，也不会放宽算法/旧 key 的接受范围。JWT 内容是签名而非加密，不应放入秘密。
 
-## 启动初始化
+## JWT 加密实现（无需初始化）
 
-产品组合入口必须在启动 worker、签发/验证 JWT 或直接调用 `jsonwebtoken` 之前，调用一次 `initialize_jwt_crypto_provider()?`。现有 Drive 接入保留默认 AWS-LC，但升级时也要补上这次显式初始化；不可在请求路径或每次构建 signer 时调用。
+产品启动时不调用任何 JWT 初始化函数（RFC 0003 规则 5）。jsonwebtoken 在第一次签发或验证时，从编译进来的唯一后端（`aws-lc-rs` 或 `rust-crypto`）自动选出进程级加密实现（jsonwebtoken 12 `crypto/mod.rs:116`）。
 
-上游 provider 是进程级且不可替换，没有 signer/verifier 实例隔离。Forge 根据唯一编译 feature 显式安装对应 provider；其他依赖直接启用第二个 `jsonwebtoken` 后端时，Forge features 仍满足二选一，显式初始化仍然确定选择 Forge 配置的实现，不依赖上游自动选择。
-
-- 未完成 Forge 初始化：签发/验证返回 `AuthError::CryptoProviderNotInitialized`，不会进入上游 provider 自动选择路径。
-- Forge 已成功初始化后再次调用：返回 `CryptoProviderAlreadyInstalled`，已有 JWT 操作仍可用。
-- 其他依赖先显式安装或通过 JWT 调用触发自动初始化：Forge 初始化返回 `CryptoProviderAlreadyInstalled`，不覆盖、不接受现存 provider，Forge JWT 保持不可用。产品应在启动时失败。
-- 并发初始化只允许一名调用者成功。产品必须在单一组合入口初始化并完成后再提供服务，不能把初始化竞态当选择机制。
-
-上游未提供公开 provider 查询接口，无法可靠区分“其他依赖装了相同后端”和其他冲突，因此统一拒绝。本轮不支持自定义 provider。
+只有依赖图里同时编译了两个后端时，这个自动选择才会失效（之后第一次签发或验证会 panic）。Forge 在编译期排除这种情况：jsonwebtoken 的 `crypto::aws_lc` / `crypto::rust_crypto` 模块只在各自的 feature 下存在，`aster_forge_auth` 用一个 glob 导入探针检查“另一个后端”的模块；任何依赖给 jsonwebtoken 打开了第二个后端，构建就以 E0659（名称有歧义）失败，报错处的注释给出排查命令 `cargo tree -e features -i jsonwebtoken`。能编译通过，就说明只有一个后端，自动选择一定成功。产品自己先用 jsonwebtoken、或自己安装同一个后端，都不影响 Forge。
 
 ## 最小接入
 
@@ -79,7 +72,6 @@ use aster_forge_auth::{AuthTokenType, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
     AccountPublicId, Restriction, SessionId, SessionVersion};
 
 fn example(signing_key_bytes: &[u8]) -> aster_forge_auth::Result<()> {
-    aster_forge_auth::initialize_jwt_crypto_provider()?; // 产品启动入口，只执行一次
     let key = JwtKey::hmac(signing_key_bytes)?;
     let policy = JwtPolicy::new("aster-drive", "aster-drive-web", 900, 604_800)?;
     let signer = JwtSigner::with_system_clock(key.clone(), policy.clone());

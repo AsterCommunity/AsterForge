@@ -39,7 +39,7 @@ bash scripts/test-auth-features.sh
 
 登录退避的计数依赖 `CacheBackend::increment` 的原子性（每个窗口 epoch 一个计数器 + 一个截止时间 key），不要退回 set-if-absent 槽位或令牌之类的模拟。登录退避测试用注入时钟（不 sleep），memory 与 Redis 跑同一套场景（`tests/login_backoff_support`）；并发测试用 barrier，顺序敏感的竞态用可控的缓存包装强制交错，不靠调度运气。
 
-JWT 相关模块（jwt、ids、provider、refresh、coordinator）都在 `jwt` feature 下；`aws-lc-rs`（默认）和 `rust-crypto` 都启用 `jwt`。启用 `jwt` 时必须恰好选择一个后端，`jwt` 无后端或双后端编译失败，不使用 `--all-features`；不启用 `jwt` 的组合（`password`、`login-backoff`）合法且不引入 `jsonwebtoken`。新增的非 JWT 功能不能依赖 `jwt` 下的模块。产品组合入口先调用一次 `initialize_jwt_crypto_provider()`；不得在请求路径隐式安装/覆盖上游进程 provider。算法由运行时 policy 显式选择，保持 HS256/384/512 和 key 长度绑定。进程级初始化测试使用独立子进程。
+JWT 相关模块（jwt、ids、provider、refresh、coordinator）都在 `jwt` feature 下；`aws-lc-rs`（默认）和 `rust-crypto` 都启用 `jwt`。启用 `jwt` 时必须恰好选择一个后端，`jwt` 无后端或双后端编译失败，不使用 `--all-features`；不启用 `jwt` 的组合（`password`、`login-backoff`）合法且不引入 `jsonwebtoken`。新增的非 JWT 功能不能依赖 `jwt` 下的模块。JWT 加密实现不在运行时安装：jsonwebtoken 按编译进来的唯一后端自动选择，`provider.rs` 的 glob 导入探针在第二个后端被编进依赖图时让构建失败（E0659）。不要加回任何运行时安装、初始化标志或 `CryptoProvider*` 错误；探针依赖 jsonwebtoken 的 `crypto::aws_lc` / `crypto::rust_crypto` 模块名，升级 jsonwebtoken 时它们改名会在这里编译失败。算法由运行时 policy 显式选择，保持 HS256/384/512 和 key 长度绑定。进程级 provider 测试使用独立子进程。
 
 refresh store 必须证明 CAS 是跨实例事实源；`RefreshCoordinator` 由产品实例持有，包含有界请求预算、取消和回收，不能每次请求重建，也不能替代数据库 CAS。
 
