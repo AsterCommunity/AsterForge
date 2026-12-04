@@ -1103,6 +1103,7 @@ mod tests {
             DatabaseUrl::from("mssql://db.example/app"),
             DatabaseUrl::from("data.db"),
             DatabaseUrl::from("user:secret@db.example/app"),
+            DatabaseUrl::from("user:secret@db.example/app?next=https://example.com"),
         ]
         .into_iter()
         .zip([
@@ -1110,6 +1111,7 @@ mod tests {
             Some("MariaDB"),
             Some("mariadb"),
             Some("mssql"),
+            None,
             None,
             None,
         ]) {
