@@ -6,13 +6,16 @@
 index CREATE INDEX "idx_aster_forge_mail_outbox_due" ON "aster_forge_mail_outbox" ( "status" , "next_attempt_at" , "created_at" )
 index CREATE INDEX "idx_aster_forge_mail_outbox_processing" ON "aster_forge_mail_outbox" ( "status" , "processing_started_at" , "created_at" )
 index CREATE INDEX "idx_aster_forge_mail_outbox_sent_at" ON "aster_forge_mail_outbox" ( "sent_at" )
+index CREATE UNIQUE INDEX "idx_aster_forge_mail_outbox_idempotency_key" ON "aster_forge_mail_outbox" ( "idempotency_key" )
 table def "attempt_count" "integer" NOT NULL DEFAULT 0
 table def "created_at" "timestamp_with_timezone_text" NOT NULL
 table def "id" "integer" NOT NULL PRIMARY KEY AUTOINCREMENT
+table def "idempotency_key" "varchar" ( 191 ) NOT NULL
 table def "last_error" "text"
 table def "next_attempt_at" "timestamp_with_timezone_text" NOT NULL
 table def "payload_json" "text" NOT NULL
 table def "processing_started_at" "timestamp_with_timezone_text"
+table def "request_digest" "blob" ( 32 ) NOT NULL
 table def "sent_at" "timestamp_with_timezone_text"
 table def "state_version" "integer" NOT NULL DEFAULT 0
 table def "status" "varchar" ( 16 ) NOT NULL

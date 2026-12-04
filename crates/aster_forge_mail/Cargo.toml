@@ -119,7 +119,7 @@ native-tls = ["lettre/tokio1-native-tls"]
 openapi = ["dep:utoipa"]
 # The `aster_forge_mail_outbox` table: `MailOutboxStore` (a `ForgeStore`). It never
 # selects a database TLS backend. Runtime-only consumers enable this alone.
-store = ["dep:aster_forge_db", "dep:chrono", "dep:sea-orm", "dep:thiserror"]
+store = ["dep:aster_forge_db", "dep:chrono", "dep:sea-orm", "dep:sha2", "dep:thiserror"]
 # The table's Forge migration set (`migrations()`) and its legacy import, for the
 # component that runs the migrations.
 migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
@@ -148,6 +148,8 @@ lettre = { workspace = true, features = ["tokio1"] }
 sea-orm = { workspace = true, optional = true }
 sea-orm-migration = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
+# The request digest of an outbox row (#232).
+sha2 = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
