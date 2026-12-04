@@ -263,7 +263,7 @@ let mail = MailOutboxStore::connect(&ready)?;
    - #182 已完成；#183 仍未完成。
 4. **auth 重做**从 P6 开始，表直接写在拥有它的 crate 中。#177 的容器测试直接落进各领域 crate。
    - ✅ `aster_forge_auth`：TOTP 因子和恢复码（#226）、验证 token（#259）、验证冷却（#260）；
-   - `aster_forge_external_auth`：外部身份、登录流程、待关联流程仍在 PR #258 中，尚未合并；
+   - ✅ `aster_forge_external_auth`：外部身份、登录流程、待关联流程（#258）；
    - #177 进行中。
 
 每个阶段一个或几个可以独立 review 的 PR，表的搬迁按机械搬迁处理（不改行为），以便 review。

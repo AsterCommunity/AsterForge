@@ -271,7 +271,7 @@ It never repairs tables, never creates or alters tables outside migration entrie
    - #182 is done; #183 is still open.
 4. **Auth redo** from P6 on writes its tables directly in their owning crates. The container tests of #177 land in their domain crates.
    - ✅ `aster_forge_auth`: TOTP factors and recovery codes (#226), verification tokens (#259), verification cooldowns (#260).
-   - `aster_forge_external_auth`: identities, login flows and pending flows are still open in PR #258.
+   - ✅ `aster_forge_external_auth`: identities, login flows and pending flows (#258).
    - #177 is in progress.
 
 Each phase is one or a few independently reviewable PRs. Table moves are mechanical (no behaviour change) to keep them reviewable.
