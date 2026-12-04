@@ -723,6 +723,41 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`SQLite` write transactions begin `IMMEDIATE` (behaviour change)** —
+  `aster_forge_db::transaction::begin`, and so `with_transaction`, `with_transaction_retry`,
+  `with_effects` and `with_effects_retry`, start every top-level `SQLite` transaction with
+  `BEGIN IMMEDIATE`: it takes the database's writer lock at BEGIN and holds it to the end. A
+  deferred transaction that read and then wrote after another writer (a second pool or process on
+  the same file) had committed failed with `SQLITE_BUSY_SNAPSHOT`, without a busy wait; now the
+  second writer waits at its own BEGIN for up to the busy timeout (15 s on Forge connections) and
+  fails there as `DatabaseErrorKind::LockTimeout` if the lock stays held. Within one process
+  nothing changes in practice, since Forge's `SQLite` writer pool already has one connection.
+  Behaviour change: a `with_transaction` that only reads now holds the writer lock until it ends
+  (read through `with_read_snapshot`, which is unchanged and takes no writer lock), and a write
+  transaction on the read-only `SQLite` reader handle fails at BEGIN. `PostgreSQL` and `MySQL`
+  ignore the mode; nested calls are still savepoints. On `SQLite`,
+  `aster_forge_runtime::check_runtime_lease_fence` now holds off a takeover from another process until the guarded
+  transaction ends, as `FOR UPDATE` does on the other backends.
+- **`InTransaction`: one parameter type for every `_in` method (breaking)** —
+  `aster_forge_db::transaction::InTransaction` is a sealed `ConnectionTrait` implemented for
+  `sea_orm::DatabaseTransaction` and the new `TransactionRef<'t>`, which lends a transaction for
+  statements only (no savepoint, commit, rollback or access to the raw transaction). A pool or
+  `DatabaseConnection` does not implement it, so an `_in` call outside a transaction does not
+  compile. `AuditLogStore::create_in` / `create_many_in`, `MailOutboxStore::create_in` and
+  `aster_forge_runtime::check_runtime_lease_fence` take `txn: &impl InTransaction` instead of `&DatabaseTransaction`,
+  and `aster_forge_auth`'s `AuthTxn::transaction()` returns `&TransactionRef<'t>` instead of an
+  opaque `&impl ConnectionTrait`, so other domains' `_in` methods run inside
+  `with_auth_transaction`. Migration: pass `&txn` for a transaction you own (`let txn =
+  transaction::begin(..)`), and `txn` itself inside a `with_transaction` / `with_effects`
+  callback, where it is already `&DatabaseTransaction`: `&txn` there is `&&DatabaseTransaction`,
+  which the old concrete parameter accepted by deref coercion but `&impl InTransaction` does not
+  (a reference to an `InTransaction` cannot be one, since sea-orm has no `ConnectionTrait` for
+  references and the orphan rule forbids adding it). Inside `with_auth_transaction` pass
+  `auth.transaction()` as is. A product
+  helper that should accept both takes `&impl InTransaction`; a function pointer cannot use
+  `impl Trait`, so one that named `&DatabaseTransaction` keeps that concrete type and the generic
+  method is instantiated for it by inference.
+
 - **`aster_forge_http` chooses its TLS backend at compile time (breaking, RFC 0003, #166)** —
   exactly one of `rustls-aws-lc-rs` (now the **default**), `rustls-ring` or `native-tls`
   (`native-tls-vendored` implies `native-tls`); two are a `compile_error!`, none means plaintext
@@ -869,9 +904,14 @@ cutover: stop old instances before the new one migrates. (#139)
   read: `AlreadyPresent(entry)` when its digest equals the request's (whatever the row's state,
   sent and cleared included), the new `MailOutboxStoreError::IdempotencyConflict` when it
   differs. Retrying the same request with the same key is now safe. `MailOutboxEntry` gains
-  `idempotency_key`. **One entry point:** `MailOutboxStore::create(request)` is removed and
-  `create_in` takes any `C: ConnectionTrait` (the product's connection, its transaction, or a
-  connection a lock-order witness lends) instead of `&DatabaseTransaction`. The columns are in the
+  `idempotency_key`. **One entry point:** `MailOutboxStore::create(request)` is removed;
+  `create_in(txn: &impl InTransaction, request)` (#255) is the only way to enqueue, so a mail is
+  always queued in a transaction. Every production enqueue in AsterDrive (9 call sites) and
+  AsterYggdrasil already passes the product's transaction, because each mail belongs to a
+  business write (token issue, email change, invitation); a standalone `create` would only invite
+  splitting the mail from its write into two transactions. (`AuditLogStore` keeps its
+  `create`/`create_in` pair on purpose: a standalone audit entry, such as a failed login, has no
+  business transaction.) The columns are in the
   unreleased create entry `m20261204_000001_mail_outbox`. `legacy::import()` derives both for
   legacy rows without altering the legacy table, through the new `LegacyImport::derived_columns`
   of `aster_forge_db_migration` (`DerivedColumn`, `DerivedValue::PrefixedText` computed by the
@@ -879,16 +919,19 @@ cutover: stop old instances before the new one migrates. (#139)
   `legacy:<id>`, checked before any write, so a `legacy:<id>` a product row already took is
   refused with `LegacyImportError::Conflicts` and nothing changes; and the digest of the row's
   content as stored (Forge computes it since SQLite has no SHA-256). Migration: replace
-  `store.create(request)` with `store.create_in(&db, request)` and match the outcome (or call
-  `.into_entry()`); set `idempotency_key` to a value derived from what makes the mail unique (for
+  `store.create(request)` with `store.create_in(txn, request)` in the product's existing
+  transaction, or wrap the call in one
+  (`transaction::with_transaction(&db, async |txn| store.create_in(txn, request).await)`), and
+  match the outcome (or call `.into_entry()`); set `idempotency_key` to a value derived from what makes the mail unique (for
   example `password_reset:<request id>`), not a fresh random value per attempt; a retry may
   rebuild the request at a later time: with the same key and content it returns `AlreadyPresent`
   and the stored row keeps the first create's `next_attempt_at`; don't use the `legacy:` key
   prefix; handle `IdempotencyConflict` as a product bug (one key for two mails). Tests on SQLite, PostgreSQL and MySQL: the same request
   twice (before and after sending), a request rebuilt with other times (`AlreadyPresent`, first
   schedule kept), a different content per field, case-distinct keys, a retry
-  after a create cancelled right after its insert, eight concurrent creates of one request, the
-  transaction callback, and the legacy key derivation and collision.
+  after a create cancelled right after its insert in a transaction that then commits, eight
+  concurrent creates of one request each in its own transaction, the transaction callback (passed
+  as is and lent through `TransactionRef`), and the legacy key derivation and collision.
 - **Products supply their own mail template codes (breaking, #181)** — `aster_forge_mail` no
   longer enumerates product account flows: the closed `MailTemplateCode` enum (eight account
   mails) becomes a validated newtype over the product's code, used by `MailOutboxCreate`,
@@ -930,6 +973,24 @@ cutover: stop old instances before the new one migrates. (#139)
   `scheduled_task_dedupe_key` builds from ASCII names without spaces are unchanged. A product
   `dedupe_key` column under a case-insensitive MySQL collation should move to
   `ddl::binary_key` (`utf8mb4_0900_bin`).
+- **The JWT subject is the account's public id, `AccountPublicId` (breaking, #227)** —
+  `aster_forge_auth::AccountPublicId` is a random UUID v4 the product keeps in its own account
+  column (`AccountPublicId::generate()`, unique, never changed) and resolves to its internal
+  `AccountId`; nothing converts between the two. It is the only JWT subject:
+  `JwtSigner::issue`, `TokenClaims::sub`, `RefreshSession::subject` and
+  `RefreshRotationRequest::subject` take it. `Subject` is removed without replacement, so an
+  integer or any other string can no longer be a subject. Its only text form is the canonical
+  lowercase hyphenated one (`FromStr`; `TryFrom<Uuid>` for a UUID column), and both accept only
+  version 4 of the RFC 9562 variant (`AccountPublicIdError::{NotCanonical, NotVersion4}`). A token
+  whose `sub` is anything else fails verification with `InvalidToken`. **Every session ends at
+  upgrade:** tokens issued before carry the integer id as `sub`, are rejected, and the user signs
+  in again; there is no compatibility path. The upgrade must also delete (or revoke) every stored
+  refresh session, since all were issued with the integer subject, and build
+  `RefreshSession::subject` from the public-id column instead of the internal id; rejecting the
+  tokens alone leaves those sessions listed until they expire. Adoption: AsterDrive adds the column
+  (AsterCommunity/AsterDrive#749) and AsterYggdrasil uses its existing `public_uuid`, both
+  server-generated v4, canonical lowercase, unique and immutable; both stop writing the integer id
+  into `sub`. `uuid` is now a required dependency of `aster_forge_auth`.
 - **`aster_forge_redis`: the one place that selects Redis TLS (breaking, #166 follow-up)** — a
   new L0 crate owns Redis client construction (`RedisEndpoint`, `client()`,
   `connection_manager()` with an explicit `RedisConnectionPolicy`, the typed `RedisClientError`)
@@ -1436,8 +1497,9 @@ cutover: stop old instances before the new one migrates. (#139)
   PostgreSQL's driver truncates toward 2000-01-01). A lost response to the insert itself still
   leaves the outcome unknown (#232 makes a retry with the same idempotency key safe). Migration: none at call sites; code
   that compared a returned entry or delivered row with a sub-microsecond input now sees the
-  truncated value. A test pauses the create after its insert while readers are locked out, on
-  SQLite, PostgreSQL and MySQL, and checks returned and claimed rows against a fresh read.
+  truncated value. A test pauses the create after its insert and deletes the row in the same
+  transaction, so a read-back would fail, on SQLite, PostgreSQL and MySQL, and returned and
+  claimed rows are checked against a fresh read.
 
 - **Mail outbox completion is fenced on the claim, and dispatch delivers the claimed row
   (breaking, #204)** — `MailOutboxStore::dispatch_due` claimed a listed row by `id` and then

@@ -172,11 +172,13 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
 
 产品可用的操作：
 
-- `create_in(&conn, request)`：唯一的入队入口，每个幂等键只入队一次（#232）。`conn` 是任意 `ConnectionTrait`：单独入队传产品的 `DatabaseConnection`，要随产品写入一起提交时传产品事务（包括 lock-order witness 借出的 `&impl ConnectionTrait`），事务回滚则这行不存在。`MailOutboxCreate::idempotency_key`（`aster_forge_utils::idempotency_key::IdempotencyKey`，必填）标识这封邮件，应由产品里使这封邮件唯一的东西派生（例如 `password_reset:<request id>`），不能每次尝试随机生成。
-  - 只有一条 `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING`（MySQL 上是 sea-orm 生成的 `ON DUPLICATE KEY UPDATE id = id`，不是会吞掉其他错误的 `INSERT IGNORE`）。插入成功返回 `MailOutboxCreateOutcome::Created(entry)`：由请求和 insert 报告的 id 构造，不回读（#211），与之后读到的行在三个后端上完全相同；行写入之后不再有任何可能失败的步骤。
+- `create_in(txn, request)`：唯一的入队入口，每个幂等键只入队一次（#232）。`txn` 是任何 `InTransaction`（#255）：自己持有的事务传 `&txn`，`with_transaction` 回调里直接传 `txn`，在 `with_auth_transaction` 里直接传 `auth.transaction()`（它已经是 `&TransactionRef`，不要再取引用）；连接池不能编译。邮件随产品的写入一起提交，事务回滚则这行不存在。
+  - 没有单独的 `create`：AsterDrive（9 处）和 AsterYggdrasil 的每一处生产入队都已经传入产品事务，因为每封邮件都属于一次业务写入（签发 token、修改邮箱、邀请）；独立的 `create` 只会诱导把邮件和它的写入拆进两个事务。确实没有业务写入的邮件，自己开一个 `with_transaction` 再调用 `create_in`。审计保留 `create` / `create_in` 两个入口是有意的：独立的审计条目（例如一次失败的登录）没有业务事务。
+  - `MailOutboxCreate::idempotency_key`（`aster_forge_utils::idempotency_key::IdempotencyKey`，必填）标识这封邮件，应由产品里使这封邮件唯一的东西派生（例如 `password_reset:<request id>`），不能每次尝试随机生成。
+  - 只有一条 `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING`（MySQL 上是 sea-orm 生成的 `ON DUPLICATE KEY UPDATE id = id`，不是会吞掉其他错误的 `INSERT IGNORE`）。插入成功返回 `MailOutboxCreateOutcome::Created(entry)`：由请求和 insert 报告的 id 构造，不回读（#211），与之后读到的行在三个后端上完全相同；行写入之后不再执行任何语句。
   - 键已被占用时，用加锁读（MySQL 可重复读事务里普通读会用旧快照）读出那一行，比较请求摘要：相同返回 `AlreadyPresent(entry)`（行的当前状态，可能已 claim、已发送、payload 已清空）；不同返回 `MailOutboxStoreError::IdempotencyConflict`（`Display` 不含任何值）。两种情况都没有写入。插入时键被占、读时行已不在（中间被删除）是可重试的 `Database` 错误（归为 serialization failure），同样没有写入。
   - 请求摘要是 SHA-256，只覆盖邮件内容：template code、收件地址、收件人名和 payload 字节，不含任何时间。它在插入时写入，此后不变，所以行被 retry 推迟 `next_attempt_at` 或发送后清空 payload 都不影响比较。编码带版本标签、字段长度前缀，由测试钉住。
-  - 因此 insert 响应丢失（连接断开）后用同一个键重试是安全的：要么拿到丢失那次存下的行，要么那次什么都没写、这次入队。重试可以在之后重建请求：键和内容相同，就算 `next_attempt_at`、`now` 不同，也得到 `AlreadyPresent`，存下的行保留第一次的调度时间。在产品事务里，重试属于产品的事务重试，因为失败的语句可能已经结束了事务。
+  - 因此事务提交的响应丢失（连接断开，`DbError::CommitOutcomeUnknown`）后用同一个键重试是安全的：要么拿到丢失那次存下的行，要么那次什么都没写、这次入队。重试可以在之后重建请求：键和内容相同，就算 `next_attempt_at`、`now` 不同，也得到 `AlreadyPresent`，存下的行保留第一次的调度时间。重试属于产品的事务重试，因为失败的语句可能已经结束了事务。
 - 时间精度：store 写入的每个时间（`next_attempt_at`、`now`，以及 `dispatch_due` 每次读时钟写入的 claim/sent/retry/failed 时间）都先向下截断到微秒，这是三个后端都能保存的最细精度。`create_in` 的返回值、`deliver` 拿到的 claim 后的行和之后的读取结果都是截断后的值。
 - `count_active()`：统计 pending/retry row。
 - `dispatch_due(clock, config, sender, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
@@ -634,8 +636,8 @@ Forge 测试覆盖：
 - 在 SQLite、PostgreSQL 和 MySQL 上用注入时钟和两轮 dispatch 之间的 `Notify` 交接（不用 sleep）构造确定性交错：被接管的 claim 无法把行标记为 sent/retry/failed，接管者的结果保留；列出之后被别的 dispatcher 重试过的行不会从旧列表 claim，投递次数不超过 `max_attempts`；
 - `MailTemplateCode` 的边界：64 字节通过、65 字节 `TooLong`，空值、开头字符和字符集各自的问题，长度先于字符检查，serde 往返和非法输入；
 - 产品自己的 code（不在原来 8 个之内、恰好 64 字节）在 SQLite、PostgreSQL 和 MySQL 上经过入队、claim、投递原样读回，导入的旧行按原字符串读回，表外写入的非法 code 让列出以 `Database` 错误失败；
-- `create_in` 的返回值和 `deliver` 拿到的 claim 后的行都等于重新读取的行（SQLite、PostgreSQL、MySQL，含 1970、2000 年前和 `datetime(6)` 范围两端的亚微秒时间）；insert 之后的失败不会让 `create_in` 报错（暂停点 `mail_outbox_create.after_insert` 加锁超时），表里恰好一行；
-- 幂等入队（#232，三个后端）：同一请求两次是一行（发送并清空 payload 之后仍是 `AlreadyPresent`），用其他 `next_attempt_at`/`now`（早或晚 1 微秒、几分钟）重建的请求是 `AlreadyPresent`，保留第一次的调度时间；同键不同内容逐字段是 `IdempotencyConflict`，行不变；`Key`/`key`/`KEY` 是三行；暂停在 insert 之后取消 create（响应丢失）再重试得到 `AlreadyPresent`，恰好一行；8 个连接并发提交同一请求恰好一个 `Created`；`with_transaction` 里回滚没有行、提交一行、再次提交 `AlreadyPresent`；导入的旧行键为 `legacy:<id>`、摘要与同内容请求一致，产品已占用的 `legacy:<id>` 让导入在任何写入之前以 `Conflicts` 拒绝，旧表不加列；摘要编码由独立计算的值钉住；
+- `create_in` 的返回值和 `deliver` 拿到的 claim 后的行都等于重新读取的行（SQLite、PostgreSQL、MySQL，含 1970、2000 年前和 `datetime(6)` 范围两端的亚微秒时间）；insert 之后的失败不会让 `create_in` 报错（暂停在 `mail_outbox_create.after_insert`，在同一事务里删掉刚写入的行，回读就会失败），返回值等于 insert 写入的行；
+- 幂等入队（#232，三个后端）：同一请求两次是一行（发送并清空 payload 之后仍是 `AlreadyPresent`），用其他 `next_attempt_at`/`now`（早或晚 1 微秒、几分钟）重建的请求是 `AlreadyPresent`，保留第一次的调度时间；同键不同内容逐字段是 `IdempotencyConflict`，行不变；`Key`/`key`/`KEY` 是三行；暂停在 insert 之后取消 `create_in`、产品事务照常提交（响应丢失）再重试得到 `AlreadyPresent`，恰好一行；8 个连接各在自己的事务里并发提交同一请求恰好一个 `Created`（SQLite 上它们在 `BEGIN IMMEDIATE` 处排队）；`with_transaction` 里直接传事务和经 `TransactionRef` 借出各写一行，回滚没有行、提交两行、再次提交都是 `AlreadyPresent`；导入的旧行键为 `legacy:<id>`、摘要与同内容请求一致，产品已占用的 `legacy:<id>` 让导入在任何写入之前以 `Conflicts` 拒绝，旧表不加列；摘要编码由独立计算的值钉住；
 - 模板 registry 的变量组生成；
 - placeholder 渲染、HTML escape 和 text fallback。
 

@@ -16,12 +16,12 @@
 
 use aster_forge_db::lock::LockingSelect;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::id::RuntimeId;
 use chrono::{DateTime, SubsecRound, Utc};
 use sea_orm::{
-    ColumnTrait, Condition, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter, Set,
-    sea_query::Expr,
+    ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, Set, sea_query::Expr,
 };
 
 use crate::{
@@ -353,9 +353,9 @@ impl RuntimeLeaseFenceError {
 /// `MySQL` the check takes `SELECT ... FOR UPDATE` on the lease row, so a
 /// takeover (which updates that row) waits until this transaction ends: the
 /// guarded writes either commit before the takeover or are rejected after it.
-/// On `SQLite` the transaction is serialized by the single writer connection
-/// within a process; a takeover from another process makes a later write in
-/// this transaction fail with `SQLITE_BUSY` instead (see [`aster_forge_db::lock`]).
+/// On `SQLite` a Forge write transaction holds the database's writer lock from
+/// BEGIN (see [`aster_forge_db::lock`]), so a takeover, from this process or
+/// another, waits until this transaction ends just the same.
 ///
 /// The lock also blocks this leader's own renewal, so keep guarded
 /// transactions short. Expiry is deliberately not checked: an expired lease
@@ -370,7 +370,7 @@ impl RuntimeLeaseFenceError {
 /// Returns [`RuntimeLeaseFenceError::Superseded`] for a stale fence and
 /// [`RuntimeLeaseFenceError::Database`] when the lease row cannot be read.
 pub async fn check_runtime_lease_fence(
-    txn: &DatabaseTransaction,
+    txn: &impl InTransaction,
     fence: &RuntimeLeaseFence,
 ) -> Result<(), RuntimeLeaseFenceError> {
     let current = Entity::find_by_id(fence.lease_id.clone())

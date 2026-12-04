@@ -13,13 +13,14 @@ use std::future::Future;
 use std::sync::Arc;
 
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use sea_orm::{
-    ActiveEnum, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait,
-    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, TryInsertResult, sea_query::Expr,
+    ActiveEnum, ColumnTrait, Condition, DatabaseConnection, EntityTrait, PaginatorTrait,
+    QueryFilter, QueryOrder, QuerySelect, Set, TryInsertResult, sea_query::Expr,
 };
 
 use crate::{
@@ -419,11 +420,10 @@ impl StoredMailOutbox {
 /// The mail outbox store over `aster_forge_mail_outbox`.
 ///
 /// Built once at startup with [`ForgeStore::connect_with`] (the process's runtime id, recorded
-/// in `claimed_by`) and cloned where mail is enqueued or
-/// dispatched (clones share the pool). Products enqueue with [`Self::create_in`] (on their
-/// connection, or inside their own transaction), dispatch with [`Self::dispatch_due`], and read
-/// the backlog with [`Self::count_active`]; claiming and marking rows stay inside
-/// [`Self::dispatch_due`].
+/// in `claimed_by`) and cloned where mail is enqueued or dispatched (clones share the pool).
+/// Products enqueue with [`Self::create_in`] (in a transaction: their own, or one opened for the
+/// mail alone), dispatch with [`Self::dispatch_due`], and read the backlog with
+/// [`Self::count_active`]; claiming and marking rows stay inside [`Self::dispatch_due`].
 ///
 /// The entity is crate-private and there is no other constructor:
 ///
@@ -477,30 +477,31 @@ impl ForgeStore for MailOutboxStore {
 }
 
 impl MailOutboxStore {
-    /// Enqueues one pending mail outbox row on `conn`, once per idempotency key.
+    /// Enqueues one pending mail outbox row in `txn`, once per idempotency key.
     ///
-    /// `conn` is the product's connection for a mail queued on its own, or the product's
-    /// transaction (any `ConnectionTrait`, such as a transaction a lock-order witness lends) for a
-    /// mail that must be queued only when the product's writes commit. It must reach the database
-    /// the store was connected to.
+    /// `txn` is any [`InTransaction`]: the product's transaction (`&txn` for one it owns, `txn`
+    /// itself inside a `with_transaction` callback, `auth.transaction()` inside
+    /// `with_auth_transaction`), so the mail is queued only when the product's writes commit. A
+    /// mail queued on its own runs in a `with_transaction` of its own. A pool does not compile.
+    /// It must reach the database the store was connected to.
     ///
     /// One `INSERT` that does nothing when the key is taken (`ON CONFLICT DO NOTHING` on
     /// `PostgreSQL` and `SQLite`, `ON DUPLICATE KEY UPDATE id = id` on `MySQL`, never
     /// `INSERT IGNORE`, which would hide other errors):
     ///
     /// - **Inserted:** [`MailOutboxCreateOutcome::Created`], built from the request and the id the
-    ///   insert reported, never read back (#211), so no failure after the write can report a
-    ///   queued mail as failed.
+    ///   insert reported, never read back (#211): no statement runs after the write.
     /// - **Key taken:** the stored row is read (a locking read, so a transaction sees the latest
     ///   committed row) and its request digest compared with this request's. Equal is
     ///   [`MailOutboxCreateOutcome::AlreadyPresent`] with the row as it is now; different is
     ///   [`MailOutboxStoreError::IdempotencyConflict`]. Nothing is written either way.
     ///
-    /// A lost response to the insert (a dropped connection) leaves its outcome unknown, as for
-    /// any write, and the error is not classified retryable. Retrying the same request with the
-    /// same key is safe all the same: it returns the row the lost attempt stored, or queues the
-    /// mail if that attempt stored nothing. Inside a product transaction the retry belongs to the
-    /// product's transaction retry, since a failed statement may have ended the transaction.
+    /// A lost response to the commit of `txn` leaves its outcome unknown
+    /// (`DbError::CommitOutcomeUnknown`), as for any write, and the error is not classified
+    /// retryable. Retrying the same request with the same key is safe all the same: it returns
+    /// the row the lost attempt stored, or queues the mail if that attempt stored nothing. The
+    /// retry belongs to the product's transaction retry, since a failed statement may have ended
+    /// the transaction.
     ///
     /// The returned entry equals what a later read returns, on every backend (timestamps at
     /// microsecond precision).
@@ -512,15 +513,12 @@ impl MailOutboxStore {
     /// and [`MailOutboxStoreError::Database`] when a statement fails. A row whose key the insert
     /// found taken but the read then could not find (deleted in between) is a retryable
     /// `Database` error classified as a serialization failure: nothing was written.
-    pub async fn create_in<C>(
+    pub async fn create_in(
         &self,
-        conn: &C,
+        txn: &impl InTransaction,
         request: MailOutboxCreate,
-    ) -> Result<MailOutboxCreateOutcome>
-    where
-        C: ConnectionTrait,
-    {
-        create_row(conn, request).await
+    ) -> Result<MailOutboxCreateOutcome> {
+        create_row(txn, request).await
     }
 
     /// Counts pending or retry rows.
@@ -816,23 +814,22 @@ impl MailOutboxStore {
 /// `sqlite-use-returning-for-3_35` happens to be unified in): a failure of that read after an
 /// autocommitted insert reported a queued mail as a retryable error, and the retry queued it, and
 /// sent it, twice (#211).
-async fn create_row<C>(db: &C, request: MailOutboxCreate) -> Result<MailOutboxCreateOutcome>
-where
-    C: ConnectionTrait,
-{
+async fn create_row(
+    txn: &impl InTransaction,
+    request: MailOutboxCreate,
+) -> Result<MailOutboxCreateOutcome> {
     let stored = request.into_stored()?;
     // On `MySQL` sea-orm renders `ON DUPLICATE KEY UPDATE id = id` (the primary key, a no-op
     // update) and reports the no-op as a conflict: `last_insert_id` is 0 when no row was inserted.
     let inserted = Entity::insert(stored.clone().into_active_model())
         .on_conflict_do_nothing_on([Column::IdempotencyKey])
-        .exec(db)
+        .exec(txn)
         .await
         .map_err(database)?;
     match inserted {
         TryInsertResult::Inserted(result) => {
-            // Test hook: the row is written (committed, outside a transaction). Nothing after
-            // this point may touch the database, or its failure would report a queued mail as
-            // failed.
+            // Test hook: the row is written in `txn`. Nothing after this point touches the
+            // database (#211): the entry is built from the request and the reported id.
             aster_forge_db::pause_point!("mail_outbox_create.after_insert");
             Ok(MailOutboxCreateOutcome::Created(
                 stored.into_entry(result.last_insert_id),
@@ -840,23 +837,23 @@ where
         }
         // `Empty` means no statement ran, which a single row never produces; reading by the key
         // is correct for it too.
-        TryInsertResult::Conflicted | TryInsertResult::Empty => already_present(db, stored).await,
+        TryInsertResult::Conflicted | TryInsertResult::Empty => already_present(txn, stored).await,
     }
 }
 
 /// The stored row holding `stored`'s key, if it was created from the same request. Runs only
 /// after an insert that wrote nothing, so any failure here leaves nothing written.
-async fn already_present<C>(db: &C, stored: StoredMailOutbox) -> Result<MailOutboxCreateOutcome>
-where
-    C: ConnectionTrait,
-{
+async fn already_present(
+    txn: &impl InTransaction,
+    stored: StoredMailOutbox,
+) -> Result<MailOutboxCreateOutcome> {
     // A locking read: inside a `MySQL` repeatable-read transaction a plain read would use the
     // transaction's snapshot, which may predate the row that took the key. (`SQLite` has one
     // writer and no row locks; sea-query renders no lock clause there.)
     let existing = Entity::find()
         .filter(Column::IdempotencyKey.eq(stored.request.idempotency_key.as_str()))
         .lock_shared()
-        .one(db)
+        .one(txn)
         .await
         .map_err(database)?;
     let Some(existing) = existing else {
