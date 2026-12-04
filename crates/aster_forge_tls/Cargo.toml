@@ -34,6 +34,12 @@ name = "providers-both-rejected"
 features = ["aws-lc-rs", "ring"]
 expect = "compile-error"
 
+# Isolated consumers: two providers fail to compile, through Forge's features (`compile_error!`)
+# and through a third-party dependency enabling the other one on rustls directly (the probe).
+[[package.metadata.aster-forge.test]]
+name = "mixed-provider-consumers"
+script = "scripts/test-http-crypto-features.py"
+
 [package.metadata.docs.rs]
 features = ["aws-lc-rs"]
 
@@ -47,8 +53,9 @@ aws-lc-rs = ["dep:rustls", "rustls/aws_lc_rs"]
 ring = ["dep:rustls", "rustls/ring"]
 
 [dependencies]
-# To put the chosen provider into rustls itself, so rustls derives its process default from it.
-# Without default features (the workspace declaration), so this crate adds no provider of its own.
+# To put the chosen provider into rustls itself and to check that rustls has no other (the
+# compile-time probe in `src/lib.rs`). Without default features (the workspace declaration), so
+# this crate adds no provider of its own.
 rustls = { workspace = true, optional = true }
 thiserror.workspace = true
 

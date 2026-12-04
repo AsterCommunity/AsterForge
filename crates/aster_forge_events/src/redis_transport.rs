@@ -16,7 +16,7 @@ use crate::{
 pub enum RedisEventBusError {
     /// The Redis client could not be created from the configured endpoint: an invalid URL or
     /// credentials, or a TLS endpoint without a Redis TLS backend
-    /// ([`aster_forge_redis::RedisClientError::TlsBackendNotCompiled`]).
+    /// ([`aster_forge_redis::RedisClientError::Tls`]).
     #[error("open Redis event endpoint: {0}")]
     Open(#[source] aster_forge_redis::RedisClientError),
     /// A configured event topic is empty.
@@ -260,27 +260,32 @@ mod tests {
     use super::{RedisEventBus, RedisEventBusError};
 
     /// The TLS backend is the product's choice on `aster_forge_redis`; without one, a `rediss://`
-    /// bus fails at construction with the typed error naming the features.
+    /// bus fails at construction with the shared error naming the features. Which branch runs
+    /// depends on the build (no backend in this crate's own sets, one in workspace builds).
     #[test]
     fn a_tls_endpoint_needs_the_products_redis_tls_backend() {
-        let result = RedisEventBus::from_url("rediss://cache.example:6380", "aster.events");
-        if aster_forge_redis::tls_backend().is_some() {
-            result.expect("a TLS backend is compiled in");
-            return;
+        let endpoint = "rediss://cache.example:6380";
+        let result = RedisEventBus::from_url(endpoint, "aster.events");
+        match aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(endpoint.into())) {
+            Ok(_) => {
+                result.expect("a TLS backend is compiled in");
+            }
+            Err(aster_forge_redis::RedisClientError::Tls(missing)) => {
+                let Err(error) = result else {
+                    panic!("rediss:// without a TLS backend must be refused");
+                };
+                assert!(
+                    matches!(
+                        &error,
+                        RedisEventBusError::Open(aster_forge_redis::RedisClientError::Tls(found))
+                            if *found == missing
+                    ),
+                    "{error:?}"
+                );
+                assert_eq!(missing.krate, "aster_forge_redis");
+            }
+            Err(other) => panic!("{other:?}"),
         }
-        let Err(error) = result else {
-            panic!("rediss:// without a TLS backend must be refused");
-        };
-        assert!(
-            matches!(
-                error,
-                RedisEventBusError::Open(
-                    aster_forge_redis::RedisClientError::TlsBackendNotCompiled { scheme: "rediss" }
-                )
-            ),
-            "{error:?}"
-        );
-        assert!(error.to_string().contains("aster_forge_redis"), "{error}");
     }
 
     #[test]

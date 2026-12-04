@@ -35,7 +35,8 @@ DOMAIN_CRATES = {
 DATABASE_CRATES = ["aster_forge_db", "aster_forge_db_migration", "sea-orm", "sea-orm-migration"]
 FORBIDDEN = ["aster_forge_db_migration", "sea-orm-migration", "aster_forge_metrics"]
 TLS = ["rustls", "native-tls"]
-BACKEND = "rustls"
+# The default database TLS backend (RFC 0003).
+BACKEND = "rustls-aws-lc-rs"
 
 
 def cargo(*args):
