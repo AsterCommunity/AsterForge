@@ -79,7 +79,7 @@ rustls-aws-lc-rs = ["reqwest/rustls", "aster_forge_tls/aws-lc-rs"]
 # `src/builder.rs`).
 # FIXME(TLS): reqwest has no ring provider feature, so ring goes through `rustls-no-provider` plus
 # rustls's feature-derived default; remove when reqwest offers a ring provider feature (tracked in
-# #248).
+# #249).
 rustls-ring = ["reqwest/rustls-no-provider", "dep:rustls", "aster_forge_tls/ring"]
 # `tokio-rustls/aws_lc_rs` is a dev-dependency feature, so it affects only this crate's own tests:
 # their TLS test server is rustls and, under native TLS, rustls has no provider otherwise. Under the

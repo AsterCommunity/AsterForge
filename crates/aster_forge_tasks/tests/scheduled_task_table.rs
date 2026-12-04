@@ -688,6 +688,10 @@ async fn legacy_ids(db: &DatabaseConnection) -> Vec<String> {
 async fn adoption_keeps_the_next_run(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
     PreAdoption::up(db, None).await.expect("legacy schema");
     let next_run = at(100, 5);
     seed_legacy(

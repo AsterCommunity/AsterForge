@@ -165,7 +165,7 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # chooses the other provider, so either one would put a provider into rustls next to the one the
 # crate under test chose; without both, bollard's provider-less rustls uses the process default
 # the test build's single provider decides (Docker is reached over a Unix socket anyway); remove
-# when testcontainers stops choosing a rustls provider by default (tracked in #248).
+# when testcontainers stops choosing a rustls provider by default (tracked in #249).
 testcontainers = { version = "0.28", default-features = false, features = ["reusable-containers"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

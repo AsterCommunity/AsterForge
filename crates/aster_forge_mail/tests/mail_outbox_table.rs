@@ -1858,6 +1858,10 @@ async fn imported_rows_keep_their_requests(store: &MailOutboxStore, db: &Databas
 async fn adoption_moves_rows_and_ids(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
     PreAdoption::up(db, None).await.expect("legacy schema");
     for (id, status) in [(3, "pending"), (40, "sent")] {
         let mut insert = Query::insert();

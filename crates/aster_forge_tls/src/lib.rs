@@ -62,7 +62,7 @@ compile_error!(
 ///
 /// FIXME(TLS): rustls exposes no compile-time way to ask which providers are compiled in, so the
 /// probe relies on its public module names `crypto::aws_lc_rs` and `crypto::ring` (pinned by the
-/// `rustls_names_*` tests); remove when rustls offers such a check (tracked in #248).
+/// `rustls_names_*` tests); remove when rustls offers such a check (tracked in #249).
 #[cfg(all(feature = "aws-lc-rs", not(feature = "ring")))]
 mod single_provider {
     mod fallback {

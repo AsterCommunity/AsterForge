@@ -141,7 +141,9 @@ impl DatabaseConfig {
     /// # Errors
     ///
     /// Returns a non-retryable error when the URL is empty or its credentials cannot be
-    /// combined with the base URL, or when `pool_size` is zero.
+    /// combined with the base URL, or when `pool_size` is zero, and
+    /// [`DbError::UnsupportedUrlScheme`] when the URL is not a `sqlite:`, `postgres://`,
+    /// `postgresql://` or `mysql://` URL.
     pub fn validate(&self) -> Result<()> {
         validate_url(&self.url)?;
         validate_pool_size(self.pool_size)
@@ -199,8 +201,8 @@ impl Default for DatabaseConfigInput {
 }
 
 impl DatabaseConfigInput {
-    /// Checks what the section states: a URL, when given, is not empty and its credentials
-    /// combine with the base URL; `pool_size` is at least 1. A missing URL is valid here:
+    /// Checks what the section states: a URL, when given, is not empty, has a supported scheme
+    /// and its credentials combine with the base URL; `pool_size` is at least 1. A missing URL is valid here:
     /// [`Self::resolve`] supplies the product's default. `aster_forge_config`'s `db` feature runs
     /// this when the configuration loads.
     ///
@@ -232,12 +234,47 @@ impl DatabaseConfigInput {
 }
 
 fn validate_url(url: &DatabaseUrl) -> Result<()> {
-    if url.resolve()?.trim().is_empty() {
+    let url = url.resolve()?;
+    if url.trim().is_empty() {
         return Err(DbError::non_retryable(
             "invalid database connection configuration: the database URL is empty",
         ));
     }
-    Ok(())
+    require_supported_scheme(&url)
+}
+
+/// The schemes Forge connects to. `SQLite` URLs may omit the `//` (`sqlite::memory:`,
+/// `sqlite:data.db`); like the URL parser, the comparison ignores ASCII case.
+const SUPPORTED_SCHEMES: [&str; 4] = ["sqlite", "postgres", "postgresql", "mysql"];
+
+/// Rejects a URL whose scheme names no supported backend, such as `mariadb://` (#174, #278),
+/// before any connection: `SeaORM` has no driver for them and would fail on every connection retry.
+fn require_supported_scheme(url: &str) -> Result<()> {
+    let url = url.trim_start();
+    let supported = url.split_once(':').is_some_and(|(scheme, _)| {
+        SUPPORTED_SCHEMES
+            .iter()
+            .any(|supported| scheme.eq_ignore_ascii_case(supported))
+    });
+    if supported {
+        return Ok(());
+    }
+    // Only a `scheme://` prefix is echoed: before a bare `:` there may be a username.
+    let scheme = url
+        .split_once("://")
+        .map(|(scheme, _)| scheme)
+        .filter(|scheme| is_url_scheme(scheme))
+        .map(str::to_string);
+    Err(DbError::UnsupportedUrlScheme { scheme })
+}
+
+/// RFC 3986 scheme syntax: `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`.
+fn is_url_scheme(scheme: &str) -> bool {
+    let mut chars = scheme.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 fn validate_pool_size(pool_size: u32) -> Result<()> {
@@ -578,10 +615,7 @@ fn url_requires_tls(database_url: &str) -> bool {
     let Ok(url) = url::Url::parse(database_url) else {
         return false;
     };
-    if !matches!(
-        url.scheme(),
-        "postgres" | "postgresql" | "mysql" | "mariadb"
-    ) {
+    if !matches!(url.scheme(), "postgres" | "postgresql" | "mysql") {
         return false;
     }
     url.query_pairs()
@@ -708,17 +742,29 @@ async fn connect_sqlite_reader_once(
     Ok(db)
 }
 
+/// Spells the URL the way the `SQLite` checks below and in [`connect_once`] expect: without
+/// leading whitespace and with a lowercase `sqlite:` scheme, which validation accepts in any case
+/// ([`require_supported_scheme`]); a file URL without a query gets `mode=rwc`.
 fn normalize_database_url(database_url: &str) -> String {
+    let database_url = database_url.trim_start();
+    let database_url = match database_url.split_at_checked(SQLITE_SCHEME.len()) {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case(SQLITE_SCHEME) => {
+            format!("{SQLITE_SCHEME}{rest}")
+        }
+        _ => database_url.to_string(),
+    };
     if database_url == "sqlite::memory:" {
-        return database_url.to_string();
+        return database_url;
     }
 
     if database_url.starts_with("sqlite://") && !database_url.contains('?') {
         return format!("{database_url}?mode=rwc");
     }
 
-    database_url.to_string()
+    database_url
 }
+
+const SQLITE_SCHEME: &str = "sqlite:";
 
 fn sqlite_reader_pool_enabled(normalized_url: &str) -> bool {
     normalized_url.starts_with("sqlite:") && !is_sqlite_memory_url(normalized_url)
@@ -825,7 +871,6 @@ mod tests {
             "postgres://db.example/app?sslmode=VERIFY-CA",
             "mysql://db.example/app?ssl-mode=REQUIRED",
             "mysql://db.example/app?ssl-mode=verify_identity",
-            "mariadb://db.example/app?ssl-mode=VERIFY_CA",
             // sqlx reads both names on both backends, and the last mode wins.
             "postgres://db.example/app?ssl-mode=require",
             "mysql://db.example/app?sslmode=REQUIRED",
@@ -1034,6 +1079,99 @@ mod tests {
         );
     }
 
+    /// Supported schemes pass in any ASCII case, `SQLite` with or without `//`.
+    #[test]
+    fn supported_schemes_pass_validation() {
+        for url in [
+            "sqlite::memory:",
+            "sqlite:data.db",
+            "sqlite://data/product.db?mode=rwc",
+            "SQLite://data.db",
+            "postgres://db.example/app",
+            "postgresql://db.example/app",
+            "mysql://db.example/app",
+            "MySQL://db.example/app",
+            " mysql://db.example/app",
+        ] {
+            DatabaseConfig::new(url).validate().unwrap_or_else(|error| {
+                panic!("{url}: {error}");
+            });
+        }
+    }
+
+    /// `mariadb://` and any other unsupported scheme fail validation with the structured error,
+    /// at config load (the input), at resolve and at open, before any connection and without a
+    /// retry; the scheme is echoed only from a `scheme://` prefix, never a possible username.
+    #[tokio::test]
+    async fn unsupported_schemes_are_rejected_before_connecting() {
+        for (url, scheme) in [
+            DatabaseUrl::from("mariadb://user:secret@db.example/app"),
+            DatabaseUrl::from("MariaDB://db.example/app"),
+            DatabaseUrl::credentials(
+                "mariadb://db.example/app",
+                Some("user".to_owned()),
+                Some("secret".to_owned()),
+            ),
+            DatabaseUrl::from("mssql://db.example/app"),
+            DatabaseUrl::from("data.db"),
+            DatabaseUrl::from("user:secret@db.example/app"),
+            DatabaseUrl::from("user:secret@db.example/app?next=https://example.com"),
+        ]
+        .into_iter()
+        .zip([
+            Some("mariadb"),
+            Some("MariaDB"),
+            Some("mariadb"),
+            Some("mssql"),
+            None,
+            None,
+            None,
+        ]) {
+            let expected = |error: &crate::DbError| {
+                matches!(
+                    error,
+                    crate::DbError::UnsupportedUrlScheme { scheme: got }
+                        if got.as_deref() == scheme
+                )
+            };
+            let input = DatabaseConfigInput {
+                url: Some(url.clone()),
+                ..DatabaseConfigInput::default()
+            };
+            let error = input.validate().unwrap_err();
+            assert!(expected(&error), "{url:?}: {error:?}");
+            let error = input.resolve("sqlite::memory:").unwrap_err();
+            assert!(expected(&error), "{url:?}: {error:?}");
+            let config = DatabaseConfig {
+                url: url.clone(),
+                pool_size: 1,
+                retry_count: 10,
+            };
+            let started = std::time::Instant::now();
+            let error = super::Database::connect(&config).open().await.unwrap_err();
+            assert!(started.elapsed() < std::time::Duration::from_secs(1));
+            assert!(expected(&error), "{url:?}: {error:?}");
+            assert!(!error.is_retryable());
+            let message = error.to_string();
+            assert!(!message.contains("secret"), "{message}");
+            assert!(!message.contains("user"), "{message}");
+            assert!(message.contains("`mysql://`"), "{message}");
+        }
+        assert_eq!(
+            crate::DbError::UnsupportedUrlScheme {
+                scheme: Some("mariadb".to_owned())
+            }
+            .to_string(),
+            "unsupported database URL scheme `mariadb`: use a `sqlite:`, `postgres://`, \
+             `postgresql://` or `mysql://` URL"
+        );
+        assert_eq!(
+            crate::DbError::UnsupportedUrlScheme { scheme: None }.to_string(),
+            "unsupported database URL scheme (none): use a `sqlite:`, `postgres://`, \
+             `postgresql://` or `mysql://` URL"
+        );
+    }
+
     #[test]
     fn credentialed_database_url_is_resolved_and_debug_is_redacted() {
         let raw_password = "db#[]{}^+=*@:/?%\u{5bc6}\u{7801}";
@@ -1208,6 +1346,31 @@ mod tests {
         assert_eq!(
             normalize_database_url("sqlite://data/asterdrive.db"),
             "sqlite://data/asterdrive.db?mode=rwc"
+        );
+    }
+
+    /// Validation accepts the scheme in any case and after leading whitespace, so the `SQLite`
+    /// connection settings must see those URLs as `SQLite` too.
+    #[test]
+    fn sqlite_scheme_case_and_leading_whitespace_are_normalized() {
+        assert_eq!(
+            normalize_database_url("SQLite://data/asterdrive.db"),
+            "sqlite://data/asterdrive.db?mode=rwc"
+        );
+        assert_eq!(
+            normalize_database_url(" SQLITE::memory:"),
+            "sqlite::memory:"
+        );
+        assert_eq!(
+            normalize_database_url("Sqlite:data.db?mode=ro"),
+            "sqlite:data.db?mode=ro"
+        );
+        assert!(super::sqlite_reader_pool_enabled(&normalize_database_url(
+            "SQLite://data.db"
+        )));
+        assert_eq!(
+            normalize_database_url(" postgres://db.example/app"),
+            "postgres://db.example/app"
         );
     }
 
