@@ -462,11 +462,13 @@ pub struct AuditLogQuery<'a> {
 /// The audit log store, over the connection of the `ForgeReady` it was connected from. Build it
 /// once at startup with `AuditLogStore::connect(&ready)` and clone it (clones share the pool).
 ///
-/// Writes that must commit atomically with product data use the `_in` variants, which take the
-/// product's transaction (`&impl InTransaction`). Everything else runs on the store's
-/// connection. Unlike mail, audit keeps both `create`/`create_in` and
-/// `create_many`/`create_many_in` on purpose: a standalone audit entry, such as a failed login,
-/// has no business transaction to join.
+/// Products record audit with one of two semantics (#272), each with one entry point (see the
+/// crate docs' "which entry point"): best-effort through [`crate::AuditWriter`], the default,
+/// which never rolls back the business; and atomic through [`Self::create_in`] /
+/// [`Self::create_many_in`] in the product's transaction (`&impl InTransaction`), where an audit
+/// failure rolls the business back. [`Self::create_many`] replays the writer's unconfirmed
+/// records; [`Self::create`] and the reads run on the store's connection. There is no third
+/// mode that writes on the caller's connection and swallows the error.
 ///
 /// The entity and its row types stay inside this crate; products cannot name them:
 ///
@@ -567,8 +569,14 @@ impl AuditLogStore {
     }
 
     /// [`Self::create`] in the product's transaction, so the entry commits or rolls back with the
-    /// product's own writes. Inside a transaction, retrying after a failed statement belongs to
-    /// the product's transaction retry, since the failure may have ended the transaction.
+    /// product's own writes: **atomic audit only** (#272), for changes that must not happen
+    /// without their entry (a role or permission change, a forced purge). Any error, an
+    /// [`AuditLogStoreError::IdempotencyConflict`] included, is meant to roll the product's
+    /// transaction back: the operation must not count without its entry. Ordinary operations
+    /// (logins, downloads) record best-effort through [`crate::AuditWriter`] after their own
+    /// commit, which never rolls the business back; don't call this and swallow the error.
+    /// Retrying after a failed statement belongs to the product's transaction retry, since the
+    /// failure may have ended the transaction.
     ///
     /// # Errors
     ///
@@ -620,7 +628,8 @@ impl AuditLogStore {
 
     /// Records a batch in the product's transaction, so it commits or rolls back with the
     /// product's writes: the same checks and chunked statements as [`Self::create_many`], run
-    /// directly in `txn`.
+    /// directly in `txn`. **Atomic audit only** (#272), as [`Self::create_in`]: an audit failure
+    /// rolls the business back; best-effort callers use [`crate::AuditWriter`].
     ///
     /// `txn` is any [`InTransaction`]: `&txn` for a transaction the product owns, `txn` itself in a
     /// `with_transaction` callback, or a lent [`aster_forge_db::transaction::TransactionRef`].

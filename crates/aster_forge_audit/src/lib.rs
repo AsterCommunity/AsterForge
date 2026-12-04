@@ -6,6 +6,23 @@
 //! writer before database handles close. Products pass the components the shutdown record waits
 //! for (for example `aster_forge_mail::MAIL_OUTBOX_COMPONENT`) to every constructor explicitly.
 //!
+//! # Which entry point
+//!
+//! Audit has two write semantics, each with exactly one entry point (#272):
+//!
+//! | | Best-effort (the default) | Atomic (the exception) |
+//! | --- | --- | --- |
+//! | Entry | [`AuditWriter`]: a background queue, with a recovery file and replay for failed writes | [`AuditLogStore::create_in`] / [`AuditLogStore::create_many_in`] with the product's `&impl InTransaction` |
+//! | Business transaction | None: the product records after its own commit | The same transaction |
+//! | On audit failure | Logged and swallowed; failed writes are retained and replayed. The business is never rolled back | The error propagates and the business rolls back, by design: the operation must not count without its entry |
+//! | Use for | Logins, downloads, ordinary operations: almost everything | Changes that must not happen without an entry: role or permission changes, storage policy promotion, forced purge |
+//! | Accepted loss | An entry still queued when the process crashes after the business commit | None |
+//!
+//! "Audit must not roll back the business" is guaranteed by choosing the best-effort entry, not by
+//! catching errors inside the business transaction: there is no third mode that writes on the
+//! caller's connection and swallows the error. [`AuditLogStore::create_many`] replays the
+//! writer's unconfirmed records.
+//!
 //! Features:
 //!
 //! - `store`: the `aster_forge_audit_logs` table, owned by this crate (RFC 0001):

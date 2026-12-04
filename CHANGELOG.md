@@ -813,9 +813,14 @@ cutover: stop old instances before the new one migrates. (#139)
   chunk). `create_many_in` takes `&impl InTransaction` and runs the chunks directly in it, with
   no savepoint (a lent `TransactionRef` can't begin one): after any error but an invalid request
   or a key repeated inside the batch, rows of the batch may be in the product's transaction,
-  which the product rolls back. Audit keeps `create`/`create_in` and
-  `create_many`/`create_many_in` on purpose: a standalone entry, such as a failed login, has no
-  business transaction. Both return
+  which the product rolls back. That follows the two audit semantics decided in #272: products
+  record **best-effort** through `AuditWriter` (the default; outside the business transaction,
+  failures logged, retained and replayed with `create_many`, never rolling the business back),
+  or **atomic** through `create_in` / `create_many_in` in the business transaction (for changes
+  that must not happen without their entry), where any audit failure, an `IdempotencyConflict`
+  included, rolls the business back by design. There is no third mode that writes on the
+  caller's connection and swallows the error; the crate docs open with a "which entry point"
+  table. Both batch calls return
   `AuditLogBatchOutcome { entries }` instead of `()`. Inside a PostgreSQL repeatable-read
   transaction whose snapshot predates the row, a retry is a retryable serialization failure
   (MySQL's repeatable read finds the row through the locking read).
@@ -824,7 +829,7 @@ cutover: stop old instances before the new one migrates. (#139)
   is a `Permanent` write failure (`WriteFailureCause::Persistence` keeps the original
   `AuditLogStoreError`; only its `Database` variant holds a `DbError`), and the recovery file of
   `preserve_unconfirmed` is `version: 2` with each record's `idempotency_key`. `AuditLogEntry`
-  gains `idempotency_key`. The two `_in` methods keep taking `&DatabaseTransaction`. The columns
+  gains `idempotency_key`. The two `_in` methods take `&impl InTransaction` (#255). The columns
   are in the unreleased create entry `m20261204_000001_audit_logs`; `legacy::import()` derives
   the key `legacy:<id>` (checked before any write, so a `legacy:<id>` a product row already took
   is refused with `LegacyImportError::Conflicts`) and the digest through
@@ -836,7 +841,9 @@ cutover: stop old instances before the new one migrates. (#139)
   before the first attempt, and reuse it for every retry of that event (an id the product keeps
   for the event, or a UUID generated with it), never a fresh value per attempt;
   `<action>:<request id>` is valid only when a request records at most one entry per action,
-  and covers only retries inside that request; don't use the `legacy:` key prefix; match the
+  and covers only retries inside that request; don't use the `legacy:` key prefix; record
+  ordinary operations through `AuditWriter` and use `create_in` / `create_many_in` only for
+  atomic audit, rolling the business transaction back on their errors (#272); match the
   outcome of `create`/`create_in` (or call `.into_entry()`) and of `create_many`, and on
   `AuditLogBatchError` write `unconfirmed` again; handle `IdempotencyConflict` as a product bug (one key
   for two entries); match `CursorSlice<AuditLogEntry>` instead of `AuditLogCursorSlice`; drop the
