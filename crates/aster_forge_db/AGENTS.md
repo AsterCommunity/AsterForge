@@ -59,9 +59,12 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ```bash
 cargo test -p aster_forge_db
 cargo check -p aster_forge_db --no-default-features
-cargo test -p aster_forge_db --all-features
-cargo clippy -p aster_forge_db --all-targets --all-features -- -D warnings
+# `rustls` and `native-tls` exclude each other: never `--all-features`; check each backend.
+cargo clippy -p aster_forge_db --all-targets --features test-support -- -D warnings
+cargo clippy -p aster_forge_db --all-targets --no-default-features --features native-tls,test-support -- -D warnings
 cargo test -p aster_forge_db --test release_guard -- --ignored   # after touching build.rs
+# PostgreSQL and MySQL containers (needs Docker, e.g. DOCKER_HOST for OrbStack):
+cargo test -p aster_forge_db --features database-container-tests --test forge_store_backends
 ```
 
-`ForgeStore` or schema-check changes also require the PostgreSQL/MySQL container tests (`forge_store_backends`) or consumer tests through a local patch. Concurrent-claim tests must prove one winner, no update on fence mismatch, expired takeover, and completion postconditions.
+`ForgeStore` or schema-check changes also require the PostgreSQL/MySQL container tests (`forge_store_backends`, the last command above) or consumer tests through a local patch. Concurrent-claim tests must prove one winner, no update on fence mismatch, expired takeover, and completion postconditions.

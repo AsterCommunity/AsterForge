@@ -32,6 +32,11 @@ pub trait RuntimeConfigRecord: Clone + PartialEq {
 
     /// Returns whether hot updates should be ignored after first load.
     fn config_requires_restart(&self) -> bool;
+
+    /// Whether `self` says the same as `previous` to a reader: every field except bookkeeping
+    /// that a write moves without changing the configuration (when and by whom it was last
+    /// written). The caches report an `Upserted` change only when this is `false`.
+    fn same_config_as(&self, previous: &Self) -> bool;
 }
 
 impl RuntimeConfigRecord for SystemConfigEntry {
@@ -45,6 +50,15 @@ impl RuntimeConfigRecord for SystemConfigEntry {
 
     fn config_requires_restart(&self) -> bool {
         self.requires_restart
+    }
+
+    /// Everything but `updated_at` and `updated_by`.
+    fn same_config_as(&self, previous: &Self) -> bool {
+        Self {
+            updated_at: previous.updated_at,
+            updated_by: previous.updated_by,
+            ..self.clone()
+        } == *previous
     }
 }
 
@@ -244,7 +258,8 @@ impl ConfigValueLookup for AsyncConfigSnapshot {
 /// Description of one change applied to a runtime snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeConfigChange<T = SystemConfigEntry> {
-    /// Key was inserted or changed.
+    /// Key was inserted or changed. A row where only bookkeeping moved (`updated_at`,
+    /// `updated_by`; see [`RuntimeConfigRecord::same_config_as`]) is stored without a change.
     Upserted(T),
     /// Key was removed.
     Removed(String),
@@ -349,7 +364,7 @@ where
             return None;
         }
 
-        let changed = guard.values.get(&key) != Some(&config);
+        let changed = config_changed(guard.values.get(&key), &config);
         guard.values.insert(key, config.clone());
         changed.then_some(RuntimeConfigChange::Upserted(config))
     }
@@ -454,7 +469,7 @@ impl AsyncRuntimeConfig {
             return None;
         }
 
-        let changed = guard.values.get(&config.key) != Some(&config);
+        let changed = config_changed(guard.values.get(&config.key), &config);
         guard.values.insert(config.key.clone(), config.clone());
         changed.then_some(RuntimeConfigChange::Upserted(config))
     }
@@ -489,6 +504,12 @@ where
     }
 }
 
+/// Whether storing `next` changes what readers see: a new key, or a row that differs in more
+/// than bookkeeping ([`RuntimeConfigRecord::same_config_as`]).
+fn config_changed<T: RuntimeConfigRecord>(previous: Option<&T>, next: &T) -> bool {
+    previous.is_none_or(|previous| !next.same_config_as(previous))
+}
+
 fn diff_snapshots(
     previous: &AsyncConfigSnapshot,
     next: &AsyncConfigSnapshot,
@@ -500,7 +521,7 @@ fn diff_snapshots(
     let mut changes = Vec::new();
     for key in keys {
         match (previous.values.get(key), next.values.get(key)) {
-            (Some(old), Some(new)) if old == new => {}
+            (Some(old), Some(new)) if !config_changed(Some(old), new) => {}
             (_, Some(new)) => changes.push(RuntimeConfigChange::Upserted(new.clone())),
             (Some(_), None) => changes.push(RuntimeConfigChange::Removed(key.to_string())),
             (None, None) => {}
@@ -523,7 +544,7 @@ where
     let mut changes = Vec::new();
     for key in keys {
         match (previous.values.get(key), next.values.get(key)) {
-            (Some(old), Some(new)) if old == new => {}
+            (Some(old), Some(new)) if !config_changed(Some(old), new) => {}
             (_, Some(new)) => changes.push(RuntimeConfigChange::Upserted(new.clone())),
             (Some(_), None) => changes.push(RuntimeConfigChange::Removed(key.to_string())),
             (None, None) => {}

@@ -11,7 +11,8 @@ use std::task::Poll;
 
 use aster_forge_config::{
     AsyncConfigSnapshot, AsyncConfigStore, AsyncRuntimeConfig, ConfigCoreError, ConfigSource,
-    ConfigValueType, ConfigVisibility, Result, RuntimeConfigChange, SystemConfigEntry,
+    ConfigValueType, ConfigVisibility, Result, RuntimeConfigChange, SyncRuntimeConfig,
+    SystemConfigEntry,
 };
 use async_trait::async_trait;
 use futures::poll;
@@ -627,5 +628,53 @@ async fn cancelled_waiters_neither_load_nor_mutate_and_do_not_block_the_survivor
     assert_eq!(
         runtime.snapshot().await,
         AsyncConfigSnapshot::from_configs(vec![loaded, survived])
+    );
+}
+
+/// A row whose value stays the same while only its bookkeeping moves (`updated_at`,
+/// `updated_by`) is stored without a change: `apply` and `reload` of the async cache, and `apply`
+/// and `replace` of the sync cache, report nothing for it, and a real value change is still
+/// reported. (Other metadata, such as sensitivity or visibility, stays a change:
+/// `reload_reports_sorted_full_record_diffs_and_retained_snapshots_stay_unchanged`.)
+#[tokio::test]
+async fn metadata_only_updates_are_not_changes() {
+    let first = row("limit", "5", false);
+    let touched = SystemConfigEntry {
+        updated_at: chrono::DateTime::UNIX_EPOCH + chrono::Duration::seconds(60),
+        updated_by: Some(7),
+        ..first.clone()
+    };
+    let changed = SystemConfigEntry {
+        value: "6".to_owned(),
+        ..touched.clone()
+    };
+
+    let runtime = AsyncRuntimeConfig::new();
+    assert!(runtime.apply(first.clone()).await.is_some(), "a new key");
+    assert_eq!(runtime.apply(touched.clone()).await, None);
+    assert_eq!(
+        runtime.get_model("limit").await,
+        Some(touched.clone()),
+        "stored"
+    );
+    assert_eq!(
+        runtime
+            .reload(&StaticStore(vec![first.clone()]))
+            .await
+            .expect("reload"),
+        Vec::new()
+    );
+    assert_eq!(
+        runtime.apply(changed.clone()).await,
+        Some(RuntimeConfigChange::Upserted(changed.clone()))
+    );
+
+    let sync = SyncRuntimeConfig::new();
+    assert_eq!(sync.replace(vec![first.clone()]).len(), 1);
+    assert_eq!(sync.apply(touched.clone()), None);
+    assert_eq!(sync.replace(vec![first.clone()]), Vec::new());
+    assert_eq!(
+        sync.replace(vec![changed.clone()]),
+        vec![RuntimeConfigChange::Upserted(changed)]
     );
 }

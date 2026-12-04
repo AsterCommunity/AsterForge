@@ -657,10 +657,10 @@ async fn ensure_defaults_in(
                 }
                 InsertOrLock::Locked(existing) => existing,
             };
-        // Only the registry's metadata changes; the stored value stays. A custom row the registry
-        // takes over keeps its sensitivity: its value was redacted and stays redacted.
-        let is_sensitive = definition.is_sensitive
-            || (existing.source == ConfigSource::Custom && existing.is_sensitive);
+        // Only the registry's metadata changes; the stored value stays. Sensitivity is only ever
+        // added: a sensitive row (a custom row the registry took over, on this run or an earlier
+        // one) stays sensitive, so a redacted value never starts showing.
+        let is_sensitive = definition.is_sensitive || existing.is_sensitive;
         let mut active: ActiveModel = existing.into();
         active.source = Set(ConfigSource::System);
         active.value_type = Set(definition.value_type);
