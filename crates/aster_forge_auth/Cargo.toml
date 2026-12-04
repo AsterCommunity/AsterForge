@@ -288,9 +288,10 @@ zeroize = { workspace = true, optional = true }
 [dev-dependencies]
 async-trait.workspace = true
 aster_forge_cache = { workspace = true, features = ["memory"] }
-# Tests pick the rustls backend, as a product would, and arm pause points.
-aster_forge_db = { workspace = true, features = ["rustls", "test-support"] }
-aster_forge_db_migration = { workspace = true, features = ["rustls", "test-support"] }
+# Tests connect in plaintext (SQLite and the test containers): no database TLS backend, so the
+# crate's own TLS sets keep a single rustls provider. They arm pause points.
+aster_forge_db = { workspace = true, features = ["test-support"] }
+aster_forge_db_migration = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres", "redis"] }
 chrono = { workspace = true, features = ["clock"] }
 uuid.workspace = true

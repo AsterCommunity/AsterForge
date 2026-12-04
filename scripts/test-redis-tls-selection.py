@@ -5,10 +5,11 @@ Builds an isolated consumer (outside the workspace, so workspace feature unifica
 leak) that enables every Redis feature of aster_forge_cache, aster_forge_events and
 aster_forge_config, and checks, for each choice on aster_forge_redis:
 
-- `rustls`: redis-rs resolves to tokio-rustls-comp only;
-- `native-tls`: tokio-native-tls-comp only;
+- `rustls-aws-lc-rs` / `rustls-ring`: redis-rs resolves to tokio-rustls-comp only, and rustls to
+  that provider only;
+- `native-tls`: tokio-native-tls-comp only, and no rustls;
 - none: no TLS integration at all;
-- both: the build fails with aster_forge_redis's compile error.
+- two: the build fails with aster_forge_redis's compile error.
 
     test-redis-tls-selection.py [<package>]   (the package argument from the crate test plan is ignored)
 """
@@ -23,7 +24,13 @@ ROOT = Path(__file__).resolve().parent.parent
 ENV = dict(os.environ, CARGO_TARGET_DIR=os.environ.get("CARGO_TARGET_DIR", str(ROOT / "target")))
 RUSTLS = "tokio-rustls-comp"
 NATIVE = "tokio-native-tls-comp"
-CHOICES = {"rustls": ["rustls"], "native-tls": ["native-tls"], "none": [], "both": ["rustls", "native-tls"]}
+CHOICES = {
+    "rustls-aws-lc-rs": ["rustls-aws-lc-rs"],
+    "rustls-ring": ["rustls-ring"],
+    "native-tls": ["native-tls"],
+    "none": [],
+    "two": ["rustls-aws-lc-rs", "native-tls"],
+}
 
 
 def consumer(directory: Path) -> Path:
@@ -40,11 +47,13 @@ edition = "2024"
 {features}
 [dependencies]
 aster_forge_cache = {{ path = {crate("aster_forge_cache")}, default-features = false, features = ["redis", "runtime-component"] }}
-aster_forge_events = {{ path = {crate("aster_forge_events")}, features = ["redis"] }}
-aster_forge_config = {{ path = {crate("aster_forge_config")}, features = ["redis-pubsub"] }}
+aster_forge_events = {{ path = {crate("aster_forge_events")}, default-features = false, features = ["redis"] }}
+aster_forge_config = {{ path = {crate("aster_forge_config")}, default-features = false, features = ["redis-pubsub"] }}
 aster_forge_redis = {{ path = {crate("aster_forge_redis")}, default-features = false }}
 ''')
-    (path / "src/main.rs").write_text("fn main() {\n    let _ = aster_forge_redis::tls_backend();\n}\n")
+    (path / "src/main.rs").write_text(
+        "fn main() {\n    let _ = aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(String::new()));\n}\n"
+    )
     return path
 
 
@@ -55,31 +64,43 @@ def cargo(path: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(command, env=ENV, text=True, capture_output=True)
 
 
-def redis_features(path: Path, choice: str) -> set[str]:
+def resolved(path: Path, choice: str) -> dict[str, set[str]]:
+    """The features each package resolves to under `choice`."""
     result = cargo(path, "metadata", "--format-version", "1", "--features", choice)
     if result.returncode:
         raise SystemExit(result.stderr)
     metadata = json.loads(result.stdout)
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
-    (redis,) = [p for p in metadata["packages"] if p["name"] == "redis"]
-    return set(nodes[redis["id"]]["features"])
+    return {package["name"]: set(nodes[package["id"]]["features"]) for package in metadata["packages"] if package["id"] in nodes}
 
 
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="forge-redis-tls-") as directory:
         path = consumer(Path(directory))
-        expected = {"rustls": {RUSTLS}, "native-tls": {NATIVE}, "none": set(), "both": {RUSTLS, NATIVE}}
-        for choice, want in expected.items():
-            got = redis_features(path, choice) & {RUSTLS, NATIVE}
+        expected = {
+            "rustls-aws-lc-rs": ({RUSTLS}, {"aws_lc_rs"}),
+            "rustls-ring": ({RUSTLS}, {"ring"}),
+            "native-tls": ({NATIVE}, None),
+            "none": (set(), None),
+            "two": ({RUSTLS, NATIVE}, {"aws_lc_rs"}),
+        }
+        for choice, (want, provider) in expected.items():
+            features = resolved(path, choice)
+            got = features["redis"] & {RUSTLS, NATIVE}
             assert got == want, f"{choice}: redis resolves {sorted(got)}, expected {sorted(want)}"
+            if provider is None:
+                assert "rustls" not in features, f"{choice}: rustls is in the graph"
+            else:
+                providers = features["rustls"] & {"aws_lc_rs", "ring"}
+                assert providers == provider, f"{choice}: rustls resolves {sorted(providers)}, expected {sorted(provider)}"
             print(f"PASS redis TLS resolves to {sorted(got) or 'none'} with aster_forge_redis/{choice}", flush=True)
-        for choice in ("native-tls", "none"):
+        for choice in ("rustls-ring", "native-tls", "none"):
             result = cargo(path, "check", "--features", choice)
             assert result.returncode == 0, result.stderr
             print(f"PASS consumer builds with aster_forge_redis/{choice}", flush=True)
-        result = cargo(path, "check", "--features", "both")
-        assert result.returncode and "aster_forge_redis: features `rustls` and `native-tls`" in result.stderr, result.stderr
-        print("PASS both backends fail with aster_forge_redis's compile error", flush=True)
+        result = cargo(path, "check", "--features", "two")
+        assert result.returncode and "aster_forge_redis: features `rustls-aws-lc-rs`, `rustls-ring` and `native-tls`" in result.stderr, result.stderr
+        print("PASS two backends fail with aster_forge_redis's compile error", flush=True)
     return 0
 
 

@@ -83,10 +83,10 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | `aster_forge_storage_core` | 与驱动无关的存储工具 | — | 不变 | — |
 | `aster_forge_file_classification` | 扩展名与文件分类 | — | 不变 | — |
 | `aster_forge_cloud_files_core` | 云文件 portable 核心 | — | 不变 | — |
-| `aster_forge_db` | 连接、重试、分页、搜索、排序、事务原语、行锁、`ForgeStore` 机制与 `ForgeReady`、pause point | `api`、`utils` | 只依赖 `api`、`utils`；**不再有任何表**；数据库句柄的运行时组件移入 `runtime`（#180） | `api`、`utils` |
+| `aster_forge_db` | 连接、重试、分页、搜索、排序、事务原语、行锁、`ForgeStore` 机制与 `ForgeReady`、pause point | `api`、`utils` | 只依赖 `api`、`tls`、`utils`；**不再有任何表**；数据库句柄的运行时组件移入 `runtime`（#180）；编译期选自己的 TLS 后端（RFC 0003） | `api`、`tls`、`utils` |
 | `aster_forge_db_migration` | 迁移执行器、独立历史表、迁移锁、DDL 辅助、导入机制 | `db` | 只依赖 `db`；**不再有任何表或表级 feature** | `db` |
 | `aster_forge_tls` | 全产品唯一的 rustls 加密 provider（`aws-lc-rs` \| `ring`，互斥）和共享错误 `TlsNotCompiled`（RFC 0003） | （新建） | 无内部依赖 | — |
-| `aster_forge_redis` | Redis 客户端构造：URL 与凭证、连接管理、超时；**Redis 的 TLS 只在这里选择**（#166 后续） | （新建） | 只依赖 `utils`；`cache`、`events`、`config` 都通过它连接 Redis，自己不再选 TLS | `utils` |
+| `aster_forge_redis` | Redis 客户端构造：URL 与凭证、连接管理、超时；**Redis 的 TLS 只在这里选择**（#166 后续） | （新建） | 只依赖 `tls`、`utils`；`cache`、`events`、`config` 都通过它连接 Redis，自己不再选 TLS；编译期选自己的 TLS 后端（RFC 0003） | `tls`、`utils` |
 
 ### L1 基础设施
 

@@ -55,7 +55,7 @@ class DbTlsSelectionTests(unittest.TestCase):
     def test_owners_may_select_the_backend(self):
         self.assertEqual(
             errors(
-                pkg("aster_forge_db", {"rustls": ["sea-orm/runtime-tokio-rustls"]}),
+                pkg("aster_forge_db", {"rustls-aws-lc-rs": ["sea-orm/runtime-tokio", "sqlx/tls-rustls-aws-lc-rs"]}),
                 pkg(
                     "aster_forge_db_migration",
                     {"native-tls": ["aster_forge_db/native-tls", "sea-orm-migration/runtime-tokio-native-tls"]},
@@ -70,6 +70,8 @@ class DbTlsSelectionTests(unittest.TestCase):
             "sea-orm/runtime-tokio-rustls",
             "sea-orm?/runtime-tokio-native-tls",
             "sqlx/tls-rustls",
+            "sqlx/tls-rustls-aws-lc-rs",
+            "sea-orm/runtime-tokio",
             "sea-orm-migration/runtime-tokio-rustls",
         ]:
             self.assert_one_error(
@@ -79,7 +81,12 @@ class DbTlsSelectionTests(unittest.TestCase):
             )
 
     def test_a_feature_selecting_the_db_backend_fails(self):
-        for value in ["aster_forge_db/rustls", "aster_forge_db?/native-tls", "aster_forge_db_migration/rustls"]:
+        for value in [
+            "aster_forge_db/rustls-aws-lc-rs",
+            "aster_forge_db/rustls-ring",
+            "aster_forge_db?/native-tls",
+            "aster_forge_db_migration/rustls-aws-lc-rs",
+        ]:
             self.assert_one_error(errors(pkg("domain", {"store": [value]})), "domain", f"`{value}`")
 
     def test_other_features_of_the_owners_pass(self):
@@ -93,13 +100,13 @@ class DbTlsSelectionTests(unittest.TestCase):
             errors(
                 pkg(
                     "aster_forge_redis",
-                    {"rustls": ["redis/tokio-rustls-comp"], "native-tls": ["redis/tokio-native-tls-comp"]},
+                    {"rustls-aws-lc-rs": ["redis/tokio-rustls-comp"], "native-tls": ["redis/tokio-native-tls-comp"]},
                     [("redis", None, ["tokio-comp"], False)],
                 )
             ),
             [],
         )
-        for value in ["redis/tokio-rustls-comp", "redis?/tokio-native-tls-comp", "redis/tls-rustls", "aster_forge_redis/native-tls"]:
+        for value in ["redis/tokio-rustls-comp", "redis?/tokio-native-tls-comp", "redis/tls-rustls", "aster_forge_redis/native-tls", "aster_forge_redis/rustls-ring"]:
             self.assert_one_error(
                 errors(pkg("cache", {"redis": ["dep:redis", value]})),
                 "cache",
@@ -109,7 +116,7 @@ class DbTlsSelectionTests(unittest.TestCase):
         # Redis features that select no TLS pass.
         self.assertEqual(errors(pkg("cache", {"redis": ["dep:redis", "redis/script", "dep:aster_forge_redis"]})), [])
 
-    def test_aster_forge_redis_with_default_features_selects_rustls(self):
+    def test_aster_forge_redis_with_default_features_selects_a_backend(self):
         self.assert_one_error(
             errors(pkg("events", deps=[("aster_forge_redis", None, [], True)])),
             "dependency `aster_forge_redis` uses its default features",
@@ -212,7 +219,7 @@ class DbTlsSelectionTests(unittest.TestCase):
     def test_dev_dependencies_and_test_support_are_exempt(self):
         self.assertEqual(
             errors(
-                pkg("domain", deps=[("aster_forge_db", "dev", ["rustls"], True)]),
+                pkg("domain", deps=[("aster_forge_db", "dev", ["rustls-aws-lc-rs"], True)]),
                 pkg("aster_forge_test", {"postgres": ["sea-orm/runtime-tokio-rustls"]}, layer="test"),
             ),
             [],
@@ -247,7 +254,7 @@ class DbTlsSelectionTests(unittest.TestCase):
         )
 
     def test_exceptions_excuse_a_listed_crate_and_go_stale(self):
-        offender = pkg("audit", {"db-writer": ["aster_forge_db/rustls"]})
+        offender = pkg("audit", {"db-writer": ["aster_forge_db/rustls-aws-lc-rs"]})
         self.assertEqual(errors(offender, exceptions={("audit", "database"): "moves"}), [])
         self.assert_one_error(errors(pkg("audit"), exceptions={("audit", "database"): "moves"}), "no longer needed")
 
