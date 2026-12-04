@@ -396,6 +396,20 @@ pub async fn list_users(db: &DatabaseConnection) -> ProductResult<(Vec<User>, u6
 }
 ```
 
+## 绑定参数上限
+
+一条语句能绑定的值有上限，超过时整条语句在执行前失败：SQLite 32,766（3.32.0 起 `SQLITE_MAX_VARIABLE_NUMBER` 的默认值，构建可能调高，Forge 不依赖），PostgreSQL 65,535（扩展查询协议的 16 位参数个数），MySQL 65,535（prepared statement 的占位符上限）。`aster_forge_db::bind_limit::max_bind_parameters(backend)` 返回它，`items_per_statement(backend, parameters_per_item)` 给出每项绑定 `parameters_per_item` 个值时一条语句能放几项（至少一项）。批量多行 `INSERT` 或从不定长批次构造的 `IN (..)` 按它分块；Forge 内批量写入的 store（目前是 `aster_forge_audit` 的 `create_many`）都用这一个 helper，不要另写上限。`tests/bind_limit.rs` 在三个后端上验证恰好上限能执行、多一个值被拒绝。
+
+```rust
+use std::num::NonZeroUsize;
+
+let columns = NonZeroUsize::new(12).expect("non-zero");
+let rows = aster_forge_db::bind_limit::items_per_statement(db.get_database_backend(), columns);
+for chunk in models.chunks(rows.get()) {
+    // 一条多行 INSERT
+}
+```
+
 ## 事务
 
 模块：`transaction`

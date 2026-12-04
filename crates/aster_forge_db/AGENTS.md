@@ -11,6 +11,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Ownership Boundaries
 
 - This crate owns SeaORM connections and handles, retry classification, transactions, pagination, sorting, search, and schemas, indexes, entities, and stores for product-neutral infrastructure tables.
+- `bind_limit` is the one source of each backend's bind-parameter limit (`max_bind_parameters`, `items_per_statement`). Every batch statement (multi-row `INSERT`, `IN (..)` from an unbounded list) in Forge is split by it; never hard-code a limit in a store. `tests/bind_limit.rs` (set `bind-limits`) proves the limits on all three backends.
 - Until RFC 0001 phase 3 it still holds the persistence mechanics for system configuration; it moves to `aster_forge_config` the way the audit log, mail outbox, scheduled task and runtime lease tables moved to `aster_forge_audit`, `aster_forge_mail`, `aster_forge_tasks` and `aster_forge_runtime`. The database runtime component lives in `aster_forge_runtime` (feature `db`); this crate keeps only `ping_database`. Add no new table here.
 - It does not own product entities, historical migrations, business repositories, permission filtering, API DTOs or text, or product statistical definitions.
 

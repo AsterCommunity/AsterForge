@@ -12,8 +12,13 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 
+/// A request with a fresh idempotency key: every call is its own entry.
 fn request(id: i64) -> AuditLogCreate {
     AuditLogCreate {
+        idempotency_key: aster_forge_utils::idempotency_key::IdempotencyKey::parse(
+            &uuid::Uuid::new_v4().to_string(),
+        )
+        .unwrap(),
         user_id: 42,
         action: "test_action".into(),
         entity_type: "test_entity".into(),
@@ -153,6 +158,75 @@ async fn full_queue_direct_write_does_not_flush_or_acknowledge_queued_records() 
     assert_eq!(writer.unconfirmed()[0].entity_id, Some(1));
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 2);
     assert_eq!(count(&db).await, 2);
+    db.close().await.unwrap();
+}
+
+/// Records written again with their keys (a product replaying unconfirmed records after an
+/// unknown commit) store each entry once, whether they meet the stored rows in a later batch or
+/// in the same one; a key reused for a different entry fails its batch as a permanent
+/// `IdempotencyConflict` and writes nothing of it.
+#[tokio::test]
+async fn records_written_again_are_stored_once() {
+    let db = sqlite().await;
+    let writer = writer(&db, 8, 4, Duration::from_secs(30)).await;
+    writer.start().await.unwrap();
+    let records = [request(1), request(2)];
+    for record in &records {
+        writer.record(record.clone()).await.unwrap();
+    }
+    writer.flush(deadline()).await.unwrap();
+    assert_eq!(count(&db).await, 2);
+    // The replay, rebuilt later, plus a new record and a repeat inside the same batch.
+    for record in &records {
+        let mut replay = record.clone();
+        replay.created_at = Utc::now();
+        writer.record(replay).await.unwrap();
+    }
+    let new = request(3);
+    writer.record(new.clone()).await.unwrap();
+    writer.record(new).await.unwrap();
+    writer.flush(deadline()).await.unwrap();
+    assert_eq!(count(&db).await, 3, "only the new record was stored");
+    assert_eq!(writer.unconfirmed(), []);
+
+    let mut reused = request(4);
+    reused.idempotency_key = records[0].idempotency_key.clone();
+    writer.record(request(5)).await.unwrap();
+    writer.record(reused).await.unwrap();
+    let Err(BufferFlushError::Write(failure)) = writer.flush(deadline()).await else {
+        panic!("a key reused for another entry must fail its batch");
+    };
+    assert_eq!(failure.class, WriteFailureClass::Permanent);
+    let WriteFailureCause::Persistence(error) = failure.cause else {
+        panic!("lost the store error")
+    };
+    assert!(
+        matches!(&*error, AuditLogStoreError::IdempotencyConflict),
+        "{error:?}"
+    );
+    assert_eq!(
+        count(&db).await,
+        3,
+        "nothing of the failed batch was written"
+    );
+    assert_eq!(writer.stop(deadline()).await.snapshot.queued, 2);
+    db.close().await.unwrap();
+}
+
+/// A writer chunk wider than one statement can bind (6,000 records, past `SQLite`'s 32,766
+/// values) is stored in several statements of one transaction.
+#[tokio::test]
+async fn a_chunk_above_the_bind_parameter_limit_is_stored() {
+    let db = sqlite().await;
+    let writer = writer(&db, 6_000, 6_000, Duration::from_secs(30)).await;
+    writer.start().await.unwrap();
+    for id in 0..6_000 {
+        writer.record(request(id)).await.unwrap();
+    }
+    writer.flush(deadline()).await.unwrap();
+    assert_eq!(count(&db).await, 6_000);
+    assert_eq!(writer.unconfirmed(), []);
+    writer.stop(deadline()).await;
     db.close().await.unwrap();
 }
 
@@ -825,13 +899,19 @@ async fn recovery_file_preserves_unconfirmed_records_without_replay() {
         .expect("unconfirmed record should be preserved");
     let envelope: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&recovery_path).unwrap()).unwrap();
-    assert_eq!(envelope["version"], 1);
+    assert_eq!(envelope["version"], 2);
     assert_eq!(envelope["requires_database_reconciliation"], true);
     assert_eq!(envelope["queued"], 1);
     assert_eq!(envelope["batch_failure_class"], "Permanent");
     assert!(envelope["direct_failure_class"].is_null());
     assert!(!envelope.to_string().contains("no such table"));
     assert_eq!(envelope["records"][0]["entity_id"], 991);
+    // The key lets the operator write the record again without duplicating an entry an unknown
+    // commit stored.
+    assert_eq!(
+        envelope["records"][0]["idempotency_key"],
+        writer.unconfirmed()[0].idempotency_key.as_str()
+    );
     assert_eq!(writer.unconfirmed().len(), 1);
     #[cfg(unix)]
     {

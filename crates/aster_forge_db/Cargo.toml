@@ -58,6 +58,15 @@ no-default-features = true
 features = ["system-config"]
 checks = ["clippy"]
 
+# The bind-parameter limits against real servers: exactly the limit binds, one value more is
+# refused (`bind_limit`).
+[[package.metadata.aster-forge.test]]
+name = "bind-limits"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["bind_limit"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
 # Default rustls backend; `test-support` and `database-container-tests` are test-only.
 features = ["system-config"]

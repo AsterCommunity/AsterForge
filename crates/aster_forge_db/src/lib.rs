@@ -2,7 +2,8 @@
 //!
 //! This crate contains framework-neutral `SeaORM` helpers: connection setup, retry policy, offset
 //! pagination, full-text search query helpers, whitelisted sorting, transaction wrappers with
-//! outcome-aware side effects and read snapshots, and backend-aware row locking.
+//! outcome-aware side effects and read snapshots, backend-aware row locking, and the per-backend
+//! bind-parameter limit that batch statements are split by.
 //! Product migrations, entities, and repository-specific query logic intentionally remain outside
 //! this crate.
 #![cfg_attr(
@@ -26,6 +27,7 @@ compile_error!(
      find the edge that enabled the other with `cargo tree -e features -i aster_forge_db`"
 );
 
+pub mod bind_limit;
 pub mod connection;
 
 #[cfg(any(test, feature = "test-support"))]

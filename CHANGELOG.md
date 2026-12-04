@@ -18,7 +18,8 @@ own migrations. Its entries (see the crate docs for the table shapes):
   unique byte-wise `idempotency_key` and the `request_digest` (#232).
 - `com.astercosm.forge.audit/m20261204_000001_audit_logs`
   (`aster_forge_audit::migrations()`, feature `migrations` of `aster_forge_audit`)
-  — `aster_forge_audit_logs`.
+  — `aster_forge_audit_logs`, including the unique byte-wise `idempotency_key` and the
+  `request_digest` (#232).
 - `com.astercosm.forge.config/m20261202_000104_system_config`
   (`system_config_migrations()`, `system-config`) — `aster_forge_system_config`.
 
@@ -750,6 +751,67 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_http` with default features while another selects `native-tls` now fails to
   compile: set `default-features = false` there.
 
+- **Audit creates are idempotent with a required key; `CursorSlice::from_overfetch` is
+  infallible (breaking, #232)** — a lost response to the audit `INSERT` (a dropped connection
+  after the server committed) left the caller unable to tell whether the entry was stored, and a
+  retry wrote a second audit entry for one action. `AuditLogCreate` now requires
+  `idempotency_key: IdempotencyKey` (`aster_forge_utils::idempotency_key`), stored in a unique
+  byte-wise column, and the row stores `request_digest`, a SHA-256 over a versioned tag and every
+  content field (no `created_at`), fixed at insert. `create` and `create_in` run one
+  `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING` (`ON DUPLICATE KEY UPDATE id = id` on
+  MySQL, never `INSERT IGNORE`) and return `AuditLogCreateOutcome`: `Created(entry)` (built
+  without a read-back, as before), or, when the key is taken, the stored row read with a locking
+  read: `AlreadyPresent(entry)` when its digest equals the request's (the stored row keeps the
+  first `created_at`), the new `AuditLogStoreError::IdempotencyConflict` when it differs.
+  `create_many` and `create_many_in` are idempotent too: repeated keys inside the batch fold into
+  one entry (or conflict when their content differs) before any write, then the entries are
+  split by the new `aster_forge_db::bind_limit` (each backend's bind-parameter limit: SQLite
+  32,766, PostgreSQL and MySQL 65,535; `max_bind_parameters`, `items_per_statement`) into chunks
+  of one multi-row insert with the same conflict clause and one locking read of every key's
+  digest, so a replay of a writer's full recovery queue (up to 4,096 records, about 45,000
+  values) no longer fails on SQLite. `create_many` commits each chunk on its own: a failed chunk
+  stops the batch (a conflict undoes only the failing chunk), the chunks before it stay stored,
+  and the new `AuditLogBatchError { error, unconfirmed }` lists the requests left to write
+  again; its `Debug`, like its `Display`, shows no values, keys or driver text. A key repeated
+  with different content inside one batch refuses the whole batch before any write: separate
+  such requests before a replay. `create_many_in` (one savepoint in the product's transaction)
+  and the writer (one transaction per writer chunk) stay all-or-none; an `IdempotencyConflict`
+  from `create_many_in` means the product's transaction is usable, since a failed savepoint
+  rollback is returned instead, and any `Database` error may have ended it. Both return
+  `AuditLogBatchOutcome { entries }` instead of `()`. Inside a PostgreSQL repeatable-read
+  transaction whose snapshot predates the row, a retry is a retryable serialization failure
+  (MySQL's repeatable read finds the row through the locking read).
+  Records written again with their keys are stored once while their original row exists; a
+  record whose row retention (`delete_before`) purged is created again. `IdempotencyConflict`
+  is a `Permanent` write failure (`WriteFailureCause::Persistence` keeps the original
+  `AuditLogStoreError`; only its `Database` variant holds a `DbError`), and the recovery file of
+  `preserve_unconfirmed` is `version: 2` with each record's `idempotency_key`. `AuditLogEntry`
+  gains `idempotency_key`. The two `_in` methods keep taking `&DatabaseTransaction`. The columns
+  are in the unreleased create entry `m20261204_000001_audit_logs`; `legacy::import()` derives
+  the key `legacy:<id>` (checked before any write, so a `legacy:<id>` a product row already took
+  is refused with `LegacyImportError::Conflicts`) and the digest through
+  `LegacyImport::derived_columns`, never altering the legacy table. **Cursor slice:**
+  `AuditLogCursorSlice` is replaced by `aster_forge_api::CursorSlice<AuditLogEntry>` (same
+  fields), and `CursorSlice::from_overfetch(items, total, limit)` no longer returns a `Result`:
+  its conversions saturate, so the error it could return was impossible (`CursorSlice` also
+  derives `PartialEq` and `Eq` now). Migration: mint `idempotency_key` once per audited event,
+  before the first attempt, and reuse it for every retry of that event (an id the product keeps
+  for the event, or a UUID generated with it), never a fresh value per attempt;
+  `<action>:<request id>` is valid only when a request records at most one entry per action,
+  and covers only retries inside that request; don't use the `legacy:` key prefix; match the
+  outcome of `create`/`create_in` (or call `.into_entry()`) and of `create_many`, and on
+  `AuditLogBatchError` write `unconfirmed` again; handle `IdempotencyConflict` as a product bug (one key
+  for two entries); match `CursorSlice<AuditLogEntry>` instead of `AuditLogCursorSlice`; drop the
+  `?` after `CursorSlice::from_overfetch`. Tests on SQLite, PostgreSQL and MySQL: the same
+  request twice (also rebuilt with other `created_at` values and inside a transaction), a
+  different content per field (alone and in a batch), case-distinct keys, a retry after a create
+  cancelled right after its insert, a retry in an older snapshot, eight concurrent creates of one
+  request, retried, overlapping and in-batch repeated batches, conflicting batches rolled back
+  (and only the savepoint inside a product transaction), concurrent batches, a 6,000-request
+  batch above every backend's limit (chunked, in a transaction, replayed), a failed chunk
+  keeping the chunks before it with exactly the rest unconfirmed, the writer storing replayed
+  records once and a 6,000-record chunk, the legacy key derivation and collision, and
+  `bind_limit` binding exactly each limit and refusing one value more on all three backends.
 - **Mail outbox creates are idempotent: one `create_in` with a required key (breaking, #232)**
   — a lost response to the outbox `INSERT` (a dropped connection after the server committed)
   left the caller unable to tell whether the mail was queued, and a retry queued, and sent, it

@@ -10,7 +10,9 @@ column entity_id bigint
 column entity_name character varying(255)
 column entity_type character varying(64) NOT NULL
 column id bigint NOT NULL IDENTITY d
+column idempotency_key character varying(191) NOT NULL
 column ip_address character varying(128)
+column request_digest bytea NOT NULL
 column user_agent character varying(512)
 column user_id bigint NOT NULL DEFAULT 0
 constraint aster_forge_audit_logs_pkey PRIMARY KEY (id)
@@ -22,5 +24,6 @@ index CREATE INDEX idx_aster_forge_audit_logs_created_id ON public.aster_forge_a
 index CREATE INDEX idx_aster_forge_audit_logs_entity_type_created_id ON public.aster_forge_audit_logs USING btree (entity_type, created_at, id)
 index CREATE INDEX idx_aster_forge_audit_logs_user_created_id ON public.aster_forge_audit_logs USING btree (user_id, created_at, id)
 index CREATE INDEX idx_aster_forge_audit_logs_user_id ON public.aster_forge_audit_logs USING btree (user_id)
+index CREATE UNIQUE INDEX idx_aster_forge_audit_logs_idempotency_key ON public.aster_forge_audit_logs USING btree (idempotency_key)
 sequence id bigint start 1 increment 1 min 1 max 9223372036854775807 cache 1
 table r p 
