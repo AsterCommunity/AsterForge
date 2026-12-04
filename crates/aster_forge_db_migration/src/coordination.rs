@@ -2,7 +2,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use sea_orm_migration::MigratorTrait;
 use sea_orm_migration::sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseExecutor, DatabaseTransaction, DbBackend, DbErr,
     RuntimeErr, SqliteTransactionMode, Statement, TransactionOptions, TransactionTrait,
@@ -98,6 +97,11 @@ impl MigrationLockOptions {
 }
 
 /// Runs a product migration callback while holding the backend's process-wide migration lock.
+///
+/// Products migrate through [`crate::run_product_migrations`], which runs the Forge migrations
+/// and the product migrator inside this lock and returns the `ForgeReady` proof. Call this
+/// directly only to coordinate the migrations yourself; the callback must then run the Forge
+/// migrations first.
 ///
 /// `PostgreSQL` acquires a session advisory lock without opening a waiting transaction;
 /// the callback is transactional unless explicitly disabled in the options. `MySQL`
@@ -261,29 +265,6 @@ async fn create_mysql_migration_connection(
         .await
         .map_err(|error| DbErr::Conn(RuntimeErr::SqlxError(Arc::new(error))))?;
     Ok(dedicated_pool.into())
-}
-
-/// Runs a standard `SeaORM` migrator while holding the backend migration lock.
-///
-/// # Errors
-///
-/// Returns any migration coordination, transaction, lock, or [`MigratorTrait::up`] failure.
-pub async fn run_migrator_with_lock<M>(
-    database: &DatabaseConnection,
-    options: &MigrationLockOptions,
-    steps: Option<u32>,
-) -> Result<(), DbErr>
-where
-    M: MigratorTrait + 'static,
-{
-    with_migration_lock(database, options, |connection| {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the locked single-migrator primitive for callers that coordinate Forge migrations themselves"
-        )]
-        Box::pin(M::up(connection, steps))
-    })
-    .await
 }
 
 async fn acquire_mysql_lock(

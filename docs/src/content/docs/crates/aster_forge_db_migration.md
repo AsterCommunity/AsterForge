@@ -237,7 +237,7 @@ let ready = aster_forge_db_migration::run_product_migrations::<migration::Migrat
 .await?;
 ```
 
-`run_migrator_with_lock` 只在锁内跑单个 migrator，不跑 Forge 的 migration，只用于自行协调 Forge 迁移的高级场景。需要自行检查历史 migration 的产品，保留本地策略并传入 callback（callback 里同样要先运行 Forge 的迁移；优先改用 `run_product_migrations`）：
+自行协调迁移的高级场景用 `with_migration_lock`：它只持有同一把锁并运行传入的 callback，不跑 Forge 的 migration，也不返回 `ForgeReady`。需要自行检查历史 migration 的产品，保留本地策略并传入 callback（callback 里必须先运行 Forge 的迁移；产品仍应优先使用 `run_product_migrations`）：
 
 ```rust
 aster_forge_db_migration::with_migration_lock(writer_db, &options, |connection| {

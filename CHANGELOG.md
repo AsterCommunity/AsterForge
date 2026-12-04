@@ -915,6 +915,11 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_db_migration::run_migrator_with_lock` is removed (breaking)** — it ran one
+  migrator under the migration lock without the Forge migrations and without returning the
+  `ForgeReady` proof, a near-duplicate of `run_product_migrations` that let a product skip both.
+  Products migrate through `run_product_migrations`. The advanced path that coordinates its own
+  migrations calls `with_migration_lock` with a callback that runs the Forge migrations first.
 - **`SQLite` write transactions begin `IMMEDIATE` (behaviour change)** —
   `aster_forge_db::transaction::begin`, and so `with_transaction`, `with_transaction_retry`,
   `with_effects` and `with_effects_retry`, start every top-level `SQLite` transaction with
