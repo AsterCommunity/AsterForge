@@ -254,7 +254,7 @@ fn key_and_algorithm_are_checked_even_for_validly_signed_tokens() {
         (JwtAlgorithm::Hs384, "HS384"),
         (JwtAlgorithm::Hs512, "HS512"),
     ] {
-        let header = URL_SAFE_NO_PAD.encode(json!({"alg": name}).to_string());
+        let header = URL_SAFE_NO_PAD.encode(json!({"typ": "JWT", "alg": name}).to_string());
         let payload = URL_SAFE_NO_PAD.encode(claims().to_string());
         let token = sign_input(&format!("{header}.{payload}"), algorithm);
         let validator = JwtVerifier::new(
@@ -461,22 +461,65 @@ fn compact_jws_rejects_noncanonical_encoding_and_unsupported_headers() {
         );
     }
 
+    // The header holds exactly `typ` and `alg`: Forge is the only issuer, so a missing `typ`, any
+    // other `typ`, and any other field (`crit`, `b64`, `kid`, an extension) are refused.
     for (raw_header, expected) in [
         ("{}", AuthError::InvalidToken),
-        (r#"["HS256"]"#, AuthError::InvalidToken),
-        (r#"{"alg":null}"#, AuthError::InvalidToken),
-        (r#"{"alg":"HS256","alg":"HS256"}"#, AuthError::InvalidToken),
-        (r#"{"alg":"none"}"#, AuthError::InvalidToken),
-        (r#"{"alg":"hs256"}"#, AuthError::InvalidToken),
-        (r#"{"alg":"HS384"}"#, AuthError::AlgorithmMismatch),
+        (r#"["JWT","HS256"]"#, AuthError::InvalidToken),
+        (r#"{"alg":"HS256"}"#, AuthError::InvalidToken),
+        (r#"{"typ":"jwt","alg":"HS256"}"#, AuthError::InvalidToken),
+        (r#"{"typ":null,"alg":"HS256"}"#, AuthError::InvalidToken),
+        (r#"{"typ":"JWT","alg":null}"#, AuthError::InvalidToken),
         (
-            r#"{"alg":"HS256","crit":["custom"],"custom":true}"#,
+            r#"{"typ":"JWT","alg":"HS256","alg":"HS256"}"#,
             AuthError::InvalidToken,
         ),
-        (r#"{"alg":"HS256","crit":[]}"#, AuthError::InvalidToken),
-        (r#"{"alg":"HS256","crit":null}"#, AuthError::InvalidToken),
-        (r#"{"alg":"HS256","b64":false}"#, AuthError::InvalidToken),
-        (r#"{"alg":"HS256","b64":null}"#, AuthError::InvalidToken),
+        (r#"{"typ":"JWT","alg":"none"}"#, AuthError::InvalidToken),
+        (r#"{"typ":"JWT","alg":"hs256"}"#, AuthError::InvalidToken),
+        (
+            r#"{"typ":"JWT","alg":"HS384"}"#,
+            AuthError::AlgorithmMismatch,
+        ),
+        (
+            r#"{"typ":"JWT","alg":"RS256"}"#,
+            AuthError::AlgorithmMismatch,
+        ),
+        (
+            r#"{"typ":"JWT","alg":"EdDSA"}"#,
+            AuthError::AlgorithmMismatch,
+        ),
+        (
+            r#"{"typ":"JWT","alg":"HS256","crit":["custom"],"custom":true}"#,
+            AuthError::InvalidToken,
+        ),
+        (
+            r#"{"typ":"JWT","alg":"HS256","crit":[]}"#,
+            AuthError::InvalidToken,
+        ),
+        (
+            r#"{"typ":"JWT","alg":"HS256","crit":null}"#,
+            AuthError::InvalidToken,
+        ),
+        (
+            r#"{"typ":"JWT","alg":"HS256","b64":false}"#,
+            AuthError::InvalidToken,
+        ),
+        (
+            r#"{"typ":"JWT","alg":"HS256","b64":null}"#,
+            AuthError::InvalidToken,
+        ),
+        (
+            r#"{"typ":"JWT","alg":"HS256","b64":true}"#,
+            AuthError::InvalidToken,
+        ),
+        (
+            r#"{"typ":"JWT","alg":"HS256","kid":"k1"}"#,
+            AuthError::InvalidToken,
+        ),
+        (
+            r#"{"typ":"JWT","alg":"HS256","b64":true,"custom":42}"#,
+            AuthError::InvalidToken,
+        ),
     ] {
         let header = URL_SAFE_NO_PAD.encode(raw_header);
         let token = sign_input(&format!("{header}.{payload}"), algorithm);
@@ -487,8 +530,7 @@ fn compact_jws_rejects_noncanonical_encoding_and_unsupported_headers() {
         );
     }
 
-    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","b64":true,"custom":42}"#);
-    let token = sign_input(&format!("{header}.{payload}"), algorithm);
+    let token = signed(&claims());
     assert!(verifier(NOW).verify(&token, AuthTokenType::Refresh).is_ok());
     for limit in [token.len() - 1, token.len(), token.len() + 1] {
         let verifier = JwtVerifier::new(
@@ -581,4 +623,71 @@ fn all_secret_bearing_debug_and_error_paths_are_redacted() {
         assert!(!debug.contains(secret));
     }
     assert!(!format!("{}", RefreshError::Store("sensitive db input")).contains("sensitive"));
+}
+
+/// The MAC is checked before any claim is read: a token with a bad signature is
+/// `InvalidToken` whatever its claims say, never `IssuerMismatch` or `AudienceMismatch`, so an
+/// unauthenticated caller learns nothing about the expected issuer or audience.
+#[test]
+fn a_bad_signature_is_invalid_before_any_claim_is_read() {
+    for (field, value) in [("iss", "other-issuer"), ("aud", "other-audience")] {
+        let mut value_claims = claims();
+        value_claims[field] = json!(value);
+        let token = signed(&value_claims);
+        assert_eq!(
+            verify(&value_claims),
+            Err(if field == "iss" {
+                AuthError::IssuerMismatch
+            } else {
+                AuthError::AudienceMismatch
+            }),
+            "a correctly signed {field} is classified"
+        );
+        let (input, tag) = token.rsplit_once('.').unwrap();
+        let first = if tag.starts_with('A') { 'B' } else { 'A' };
+        let forged = format!("{input}.{first}{}", &tag[1..]);
+        assert_eq!(
+            verifier(NOW).verify(&forged, AuthTokenType::Refresh),
+            Err(AuthError::InvalidToken),
+            "a bad signature with a wrong {field}"
+        );
+    }
+}
+
+/// A correctly signed payload that is not one JSON object of distinct claims is refused: a JSON
+/// array (which serde would otherwise read positionally into the claims) and a duplicated claim.
+#[test]
+fn signed_payloads_must_be_one_object_without_duplicate_claims() {
+    let header = URL_SAFE_NO_PAD.encode(br#"{"typ":"JWT","alg":"HS256"}"#);
+    // In `TokenClaims`' field order, so only the object requirement refuses it.
+    let c = claims();
+    let positional = json!([
+        c["sub"],
+        c["sid"],
+        c["session_version"],
+        c["token_type"],
+        c["jti"],
+        c["restriction"],
+        c["iat"],
+        c["exp"],
+        null,
+        c["iss"],
+        c["aud"]
+    ]);
+    let duplicated =
+        claims()
+            .to_string()
+            .replacen('{', r#"{"sub":"5f0c3b1e-8a2d-4c7e-9b1f-2d3e4f5a6b7c","#, 1);
+    assert!(duplicated.matches(r#""sub":"#).count() == 2);
+    for payload in [positional.to_string(), duplicated] {
+        let token = sign_input(
+            &format!("{header}.{}", URL_SAFE_NO_PAD.encode(&payload)),
+            JwtAlgorithm::Hs256,
+        );
+        assert_eq!(
+            verifier(NOW).verify(&token, AuthTokenType::Refresh),
+            Err(AuthError::InvalidToken),
+            "{payload}"
+        );
+    }
 }

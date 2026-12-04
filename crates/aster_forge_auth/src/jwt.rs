@@ -118,13 +118,6 @@ pub enum JwtAlgorithm {
     Hs512,
 }
 impl JwtAlgorithm {
-    const fn jose_name(self) -> &'static str {
-        match self {
-            Self::Hs256 => "HS256",
-            Self::Hs384 => "HS384",
-            Self::Hs512 => "HS512",
-        }
-    }
     /// Minimum HMAC key length in bytes. Length alone does not establish entropy.
     #[must_use]
     pub const fn minimum_key_bytes(self) -> usize {
@@ -459,8 +452,74 @@ impl JwtVerifier {
     }
 }
 
+/// The JOSE protected header of every token, one type for signing and verifying. Forge is the
+/// only issuer, so it holds exactly the two fields Forge writes, in the order it writes them (the
+/// issued bytes match the previous codec's fixtures), and any other field (`crit`, `b64`, `kid`,
+/// an extension) is refused structurally.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JoseHeader {
+    typ: JwtType,
+    alg: JwsAlgorithm,
+}
+
+/// The `typ` Forge writes, and the only one it reads.
+#[derive(Serialize, Deserialize)]
+enum JwtType {
+    #[serde(rename = "JWT")]
+    Jwt,
+}
+
+/// The JWA `alg` names (RFC 7518) on the wire. Known names that are not the configured algorithm
+/// are an [`AuthError::AlgorithmMismatch`]; anything else, `none` and wrong case included, is
+/// `Unknown` and an [`AuthError::InvalidToken`]. Forge only writes the HMAC names, through
+/// [`From<JwtAlgorithm>`].
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum JwsAlgorithm {
+    #[serde(rename = "HS256")]
+    Hs256,
+    #[serde(rename = "HS384")]
+    Hs384,
+    #[serde(rename = "HS512")]
+    Hs512,
+    #[serde(rename = "RS256")]
+    Rs256,
+    #[serde(rename = "RS384")]
+    Rs384,
+    #[serde(rename = "RS512")]
+    Rs512,
+    #[serde(rename = "PS256")]
+    Ps256,
+    #[serde(rename = "PS384")]
+    Ps384,
+    #[serde(rename = "PS512")]
+    Ps512,
+    #[serde(rename = "ES256")]
+    Es256,
+    #[serde(rename = "ES384")]
+    Es384,
+    #[serde(rename = "EdDSA")]
+    EdDsa,
+    #[serde(other)]
+    Unknown,
+}
+
+impl From<JwtAlgorithm> for JwsAlgorithm {
+    fn from(algorithm: JwtAlgorithm) -> Self {
+        match algorithm {
+            JwtAlgorithm::Hs256 => Self::Hs256,
+            JwtAlgorithm::Hs384 => Self::Hs384,
+            JwtAlgorithm::Hs512 => Self::Hs512,
+        }
+    }
+}
+
 fn encode_token(claims: &TokenClaims, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<String> {
-    let header = format!(r#"{{"typ":"JWT","alg":"{}"}}"#, algorithm.jose_name());
+    let header = serde_json::to_vec(&JoseHeader {
+        typ: JwtType::Jwt,
+        alg: algorithm.into(),
+    })
+    .map_err(|_| AuthError::Encoding)?;
     let payload = serde_json::to_vec(claims).map_err(|_| AuthError::Encoding)?;
     let mut token = format!(
         "{}.{}",
@@ -482,35 +541,6 @@ fn encode_token(claims: &TokenClaims, key: &JwtKey, algorithm: JwtAlgorithm) -> 
     token.push('.');
     token.push_str(&tag);
     Ok(token)
-}
-
-#[derive(Deserialize)]
-struct ProtectedHeader {
-    alg: String,
-    #[serde(rename = "typ")]
-    _typ: Option<String>,
-    #[serde(rename = "crit", default, deserialize_with = "reject_critical")]
-    _crit: (),
-    #[serde(rename = "b64", default, deserialize_with = "require_encoded_payload")]
-    _b64: (),
-}
-
-fn reject_critical<'de, D: serde::Deserializer<'de>>(_: D) -> std::result::Result<(), D::Error> {
-    Err(serde::de::Error::custom(
-        "critical JWS extensions are unsupported",
-    ))
-}
-
-fn require_encoded_payload<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<(), D::Error> {
-    if bool::deserialize(deserializer)? {
-        Ok(())
-    } else {
-        Err(serde::de::Error::custom(
-            "JWT payload must be base64url encoded",
-        ))
-    }
 }
 
 fn parse_json_object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
@@ -538,14 +568,12 @@ fn verify_compact(token: &str, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<
     let header = URL_SAFE_NO_PAD
         .decode(header)
         .map_err(|_| AuthError::InvalidToken)?;
-    let header: ProtectedHeader = parse_json_object(&header)?;
-    if header.alg != algorithm.jose_name() {
-        return Err(match header.alg.as_str() {
-            // Preserve the legacy classification for known algorithms without accepting them.
-            "HS256" | "HS384" | "HS512" | "ES256" | "ES384" | "RS256" | "RS384" | "RS512"
-            | "PS256" | "PS384" | "PS512" | "EdDSA" => AuthError::AlgorithmMismatch,
-            _ => AuthError::InvalidToken,
-        });
+    let header: JoseHeader = parse_json_object(&header)?;
+    match header.alg {
+        alg if alg == JwsAlgorithm::from(algorithm) => {}
+        JwsAlgorithm::Unknown => return Err(AuthError::InvalidToken),
+        // A known algorithm, but not the configured one: refused without being tried.
+        _ => return Err(AuthError::AlgorithmMismatch),
     }
     let tag = URL_SAFE_NO_PAD
         .decode(tag)
@@ -566,28 +594,4 @@ fn verify_compact(token: &str, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn verifies_rfc_7515_appendix_a1() {
-        let key = URL_SAFE_NO_PAD
-            .decode(concat!(
-                "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75a",
-                "KtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
-            ))
-            .unwrap();
-        let key = JwtKey::hmac(key).unwrap();
-        let compact = concat!(
-            "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.",
-            "eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9l",
-            "eGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.",
-            "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
-        );
-        let payload = verify_compact(compact, &key, JwtAlgorithm::Hs256).unwrap();
-        assert_eq!(
-            payload,
-            b"{\"iss\":\"joe\",\r\n \"exp\":1300819380,\r\n \"http://example.com/is_root\":true}"
-        );
-    }
-}
+mod tests;
