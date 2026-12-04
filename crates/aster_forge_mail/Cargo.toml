@@ -157,9 +157,10 @@ utoipa = { workspace = true, optional = true }
 workspace = true
 
 [dev-dependencies]
-# Tests pick the rustls backend, as a product would.
-aster_forge_db = { workspace = true, features = ["rustls"] }
-aster_forge_db_migration = { workspace = true, features = ["rustls", "test-support"] }
+# Tests connect in plaintext (SQLite and the test containers): no database TLS backend, so the
+# crate's own TLS sets keep a single rustls provider.
+aster_forge_db.workspace = true
+aster_forge_db_migration = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["logs", "mysql", "postgres"] }
 rcgen.workspace = true
 serde_json.workspace = true

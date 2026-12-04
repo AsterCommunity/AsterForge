@@ -17,13 +17,17 @@
     )
 )]
 
-// sqlx (through sea-orm) silently prefers native-tls when both runtimes are compiled in, so
-// "both" would leave the backend to whichever dependency edge enabled the second one (#166).
-#[cfg(all(feature = "rustls", feature = "native-tls"))]
+// One TLS backend per crate (#166): sqlx silently prefers native-tls when both are compiled in,
+// and ring over aws-lc-rs, so a second one would leave the choice to a dependency edge.
+#[cfg(any(
+    all(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
+    all(feature = "rustls-aws-lc-rs", feature = "native-tls"),
+    all(feature = "rustls-ring", feature = "native-tls"),
+))]
 compile_error!(
-    "aster_forge_db: features `rustls` and `native-tls` select the database TLS backend and are \
-     mutually exclusive; enable exactly one (`native-tls` needs `default-features = false`), and \
-     find the edge that enabled the other with `cargo tree -e features -i aster_forge_db`"
+    "aster_forge_db: features `rustls-aws-lc-rs`, `rustls-ring` and `native-tls` choose the \
+     database TLS backend and are mutually exclusive; enable exactly one (or none), and find the \
+     edge that enabled another with `cargo tree -e features -i aster_forge_db`"
 );
 
 pub mod connection;
@@ -262,6 +266,11 @@ pub enum DbError {
     /// these failures used before they were structured.
     #[error("non-retryable error: {0}")]
     SystemConfig(SystemConfigError),
+    /// The database URL requires TLS (`sslmode=require` and stricter on `PostgreSQL`,
+    /// `ssl-mode=REQUIRED` and stricter on `MySQL`), but this crate was built without a TLS
+    /// backend; the source names the feature to enable. Not retryable: nothing connected.
+    #[error("the database URL requires TLS, which this build lacks")]
+    Tls(#[source] aster_forge_tls::TlsNotCompiled),
 }
 
 impl DbError {

@@ -174,7 +174,10 @@ edition = "2024"
 def mixed_provider_consumer(base):
     """Two rustls crypto providers in one product fail to compile in aster_forge_tls (#166).
 
-    Through Forge's own features the two meet in `aster_forge_tls`'s `compile_error!`.
+    Through Forge's own features the two meet in `aster_forge_tls`'s `compile_error!`. Through a
+    third-party dependency that enables the other provider on rustls directly, its compile-time
+    probe fails with E0659 (RFC 0003 rule 5): rustls would derive no process default, and
+    redis-rs and reqwest would panic at run time.
     """
     http = json.dumps(str(ROOT / "crates/aster_forge_http"))
     tls = json.dumps(str(ROOT / "crates/aster_forge_tls"))
@@ -182,6 +185,13 @@ def mixed_provider_consumer(base):
         ("forge-features", f'''aster_forge_http = {{ path = {http}, default-features = false, features = ["rustls-ring"] }}
 aster_forge_tls = {{ path = {tls}, features = ["aws-lc-rs"] }}
 ''', "are both enabled"),
+        # A third-party crate enabling the other provider, modeled by a direct rustls dependency.
+        ("ring-plus-third-party-aws-lc-rs", f'''aster_forge_http = {{ path = {http}, default-features = false, features = ["rustls-ring"] }}
+rustls = {{ version = "0.23", default-features = false, features = ["aws_lc_rs"] }}
+''', "`aws_lc_rs` is ambiguous"),
+        ("aws-lc-rs-plus-third-party-ring", f'''aster_forge_http = {{ path = {http} }}
+rustls = {{ version = "0.23", default-features = false, features = ["ring"] }}
+''', "`ring` is ambiguous"),
     ]:
         mixed = base / f"mixed-provider-{name}"
         mixed.mkdir()
@@ -334,7 +344,8 @@ def metrics_consumer(base):
 
 
 def database_consumer(base):
-    """system-config enum mappings keep the native-tls and rustls DB backends independent."""
+    """system-config enum mappings keep the native-tls and rustls DB backends independent, and the
+    default build (sqlx's rustls with aws-lc-rs, RFC 0003) has no ring."""
     database = base / "database-system-config"
     database.mkdir()
     (database / "src").mkdir()
@@ -345,7 +356,7 @@ version = "0.0.0"
 edition = "2024"
 [features]
 native = ["aster_forge_db/native-tls"]
-rustls = ["aster_forge_db/rustls"]
+rustls = ["aster_forge_db/rustls-aws-lc-rs"]
 [dependencies]
 aster_forge_db = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_db"))}, default-features = false, features = ["system-config"] }}
 aster_forge_config = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_config"))} }}
@@ -366,6 +377,12 @@ sea-orm = {{ version = "2.0.4", default-features = false }}
         deps = resolved(database, features)
         assert expected in deps and forbidden not in deps, (features, deps.keys())
     print("PASS system-config enum mappings preserve independent native/rustls DB backends", flush=True)
+    default_has_no_ring(base, "db")
+
+
+def redis_consumer(base):
+    """The Redis default build (redis-rs's rustls with aws-lc-rs, RFC 0003) has no ring."""
+    default_has_no_ring(base, "redis")
 
 
 # Each crate test plan (RFC 0002) that names this script runs its own section.
@@ -376,6 +393,8 @@ SECTIONS = {
     "aster_forge_metrics": metrics_consumer,
     "aster_forge_mail": mail_consumers,
     "aster_forge_db": database_consumer,
+    "aster_forge_redis": redis_consumer,
+    "aster_forge_tls": mixed_provider_consumer,
 }
 
 
@@ -384,7 +403,10 @@ def main():
     selected = sys.argv[1:] or list(SECTIONS)
     with tempfile.TemporaryDirectory(prefix="forge-feature-consumers-") as directory:
         for package in selected:
-            SECTIONS[package](Path(directory))
+            # Each section in its own directory: several share helpers that name their consumers.
+            section = Path(directory) / package
+            section.mkdir()
+            SECTIONS[package](section)
     print("PASS isolated dependency trees, downstream external auth and disabled APIs", flush=True)
 
 

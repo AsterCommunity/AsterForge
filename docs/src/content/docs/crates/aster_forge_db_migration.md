@@ -85,7 +85,7 @@ fn indexes() -> Vec<AddedIndex> {
 - 给已有的表加列用 `AddForgeColumns`，它**只能表达扩张**，由类型保证：列只能是 `AddedColumn::nullable(名, 类型)` 或 `AddedColumn::with_default(名, 类型, 常量)`（`NOT NULL DEFAULT 常量`，旧版本写入时不带这一列也会落到默认值）；索引只能是非唯一的 `AddedIndex::new(名, 列)`；没有删除、改名、改类型的写法，也没有唯一、主键、自增。按后端不同的类型用 `ddl::timestamp_type(backend)`、`ddl::binary_key_type(backend, 长度)`。每一列都先查 `has_column`、每个索引先查 `has_index`，中途中断后重跑会补完（MySQL 没有 `ADD COLUMN IF NOT EXISTS`，DDL 也不在事务里）。`SQLite` 只接受常量、非 NULL 的默认值；MySQL 的 `TEXT`、`BLOB` 不能有字面默认值，带默认值的列用 `varchar`。收缩类的步骤（删列、收紧约束）以后需要时另立条目类型。
 - 其他 DDL 的条目直接实现 `MigrationTrait`。
 - 条目名只能是 `[a-z][a-z0-9_]*`、最长 126 字节（不含 `/`，所以 `<领域>/<条目名>` 只有一种拆法），同一个集合里不能重名。序号在领域内从 `000001` 起算。
-- 领域 crate 依赖 `aster_forge_db`、`aster_forge_db_migration` 时一律 `default-features = false`，不选 TLS 后端。
+- 领域 crate 依赖 `aster_forge_db`、`aster_forge_db_migration` 时一律 `default-features = false`，不选 TLS 后端。数据库 TLS 后端由产品在 `aster_forge_db_migration`（或 `aster_forge_db`）上选：`rustls-aws-lc-rs`（默认）、`rustls-ring` 或 `native-tls`，原样转发给 `aster_forge_db`，见 [aster_forge_db 的数据库 TLS 后端](/crates/aster_forge_db/#数据库-tls-后端)。
 - feature `test-support`（只用于 dev-dependencies）提供每个领域都要跑的检查：`test_support::assert_forge_identifiers(&ENTRY)`（前缀与 63 字节上限，建表和加列两种条目都适用）、`test_support::assert_expand_only(&ENTRY)`（加列条目渲染出的 DDL 在每个后端上都只是扩张：可空或非 NULL 常量默认值，没有唯一、主键、自增、生成列、外键、检查约束，索引不唯一；用来兜住借 `ColumnType::custom` 夹带约束的写法）和 `test_support::assert_schema_equals_entities(&migrated, &expected, [EntityTable::of::<Entity>().index(..).binary_key(..)])`（schema 等于 entity），以及它所基于的 `test_support::capture_schema`（单张表的 `SchemaCapture`）。entity 是 crate 私有的，所以后者写成领域 crate 的单元测试，在三个后端上跑。
 
 ### 结构：migration 是历史，entity 是当前状态

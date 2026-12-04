@@ -15,8 +15,6 @@ publish = true
 [package.metadata.aster-forge]
 layer = "L1"
 same-layer-deps = ["aster_forge_config_macros", "aster_forge_events"]
-# Forwarded TLS backends exclude each other (#166); the generic all-features run keeps the first.
-exclusive-features = [["sea-orm", "sea-orm-native-tls"]]
 
 # CI test sets (RFC 0002). Redis config synchronization runs against a Redis container.
 [[package.metadata.aster-forge.test]]
@@ -34,14 +32,7 @@ tests = ["lib"]
 test-args = ["generated_secrets"]
 checks = ["test"]
 
-# The native-tls forwards build together with the other optional features (#166).
-[[package.metadata.aster-forge.test]]
-name = "tls-native"
-features = ["openapi", "generated-secrets", "redis-pubsub", "sea-orm-native-tls"]
-checks = ["clippy"]
-
 [package.metadata.docs.rs]
-# rustls variants; the `*-native-tls` features are alternative backends.
 features = ["generated-secrets", "openapi", "redis-pubsub", "sea-orm"]
 
 [features]
@@ -51,15 +42,18 @@ openapi = ["dep:utoipa"]
 generated-secrets = ["dep:toml_edit"]
 # Redis Pub/Sub config sync through aster_forge_events. It selects no TLS backend: the product
 # selects one on aster_forge_redis (#166).
-redis-pubsub = ["dep:redis", "aster_forge_events/redis"]
+redis-pubsub = ["dep:redis", "dep:aster_forge_redis", "aster_forge_events/redis"]
 sea-orm-core = ["dep:sea-orm"]
-sea-orm = ["sea-orm-core", "sea-orm/runtime-tokio-rustls"]
-sea-orm-native-tls = ["sea-orm-core", "sea-orm?/runtime-tokio-native-tls"]
+# sea-orm's tokio runtime without TLS: the product selects the database TLS backend on
+# `aster_forge_db` (#166).
+sea-orm = ["sea-orm-core", "sea-orm/runtime-tokio"]
 
 [dependencies]
 async-trait.workspace = true
 aster_forge_config_macros.workspace = true
 aster_forge_events = { workspace = true }
+# Only to recognize a missing Redis TLS backend in notifier errors; no TLS feature (#166).
+aster_forge_redis = { workspace = true, optional = true }
 aster_forge_utils = { workspace = true }
 futures.workspace = true
 redis = { workspace = true, optional = true }
