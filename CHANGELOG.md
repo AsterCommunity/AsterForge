@@ -44,7 +44,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - **Store.** Built once with `SystemConfigStore::connect_with(&ready,
     SystemConfigStoreConfig::new(&REGISTRY, DEPRECATED_KEYS))`. It replaces
     `SystemConfigDbBinding`, `SystemConfigDbStore` and the free functions. Reads use the store's
-    connection: `list_all`, `find`, `list_page` (cursor only, #172 D4) and
+    connection: `list_all`, `find`, `list_page` (cursor only, #172 D4, returning
+    `aster_forge_api::CursorSlice<SystemConfigEntry>`) and
     `list_visible_custom(ConfigAudience)`, which replaces `include_authenticated: bool` (D9).
     Writes that commit with product data take the product's transaction: `upsert_in`,
     `delete_custom_in`, `rewrite_value_in` and `lock_key_in`. `upsert`, `ensure_defaults` and

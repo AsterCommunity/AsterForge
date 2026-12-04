@@ -76,7 +76,7 @@ generated-secrets = ["dep:toml_edit"]
 redis-pubsub = ["dep:redis", "aster_forge_events/redis"]
 # The `aster_forge_system_config` table: `SystemConfigStore` (a `ForgeStore`). Runtime-only
 # consumers enable this alone.
-store = ["dep:aster_forge_db", "dep:sea-orm"]
+store = ["dep:aster_forge_api", "dep:aster_forge_db", "dep:sea-orm"]
 # The table's Forge migration set (`migrations()`) and its legacy import, for the component that
 # runs the migrations.
 migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
@@ -87,6 +87,7 @@ database-container-tests = ["migrations"]
 async-trait.workspace = true
 aster_forge_config_macros.workspace = true
 # Never a database TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
+aster_forge_api = { workspace = true, optional = true }
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
 aster_forge_events = { workspace = true }

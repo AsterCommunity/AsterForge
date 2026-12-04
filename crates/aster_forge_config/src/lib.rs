@@ -127,8 +127,8 @@ pub use runtime::{
 #[cfg(feature = "store")]
 pub use store::{
     ConfigAudience, ConfigSensitivity, DOMAIN, SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport, Seeded,
-    SystemConfigPage, SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig,
-    SystemConfigStoreError, SystemConfigUpsert,
+    SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError,
+    SystemConfigUpsert,
 };
 pub use system_config::{PresentedSystemConfig, SystemConfigEntry};
 pub use value::{
