@@ -121,9 +121,10 @@ url.workspace = true
 
 [dev-dependencies]
 actix-web.workspace = true
-# Tests pick the rustls backend, as a product would; `test-support` arms pause points.
-aster_forge_db = { workspace = true, features = ["rustls", "test-support"] }
-aster_forge_db_migration = { workspace = true, features = ["rustls", "test-support"] }
+# Tests connect in plaintext (SQLite and the test containers): no database TLS backend.
+# `test-support` arms pause points.
+aster_forge_db = { workspace = true, features = ["test-support"] }
+aster_forge_db_migration = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["logs", "mysql", "postgres"] }
 tokio.workspace = true
 uuid.workspace = true
