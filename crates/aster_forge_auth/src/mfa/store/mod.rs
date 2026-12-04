@@ -608,9 +608,11 @@ impl MfaStore {
                 Expr::value(Some(resealed)),
             );
         }
+        // Bound to the secret read under the lock: a code of a replaced secret never spends a step
+        // of the new one, even if the row changed between the read and this update.
         let updated = update
             .filter(totp_factor::Column::AccountId.eq(account.get()))
-            .filter(totp_factor::Column::SecretEnvelope.is_not_null())
+            .filter(totp_factor::Column::SecretEnvelope.eq(envelope))
             .filter(
                 Condition::any()
                     .add(totp_factor::Column::LastUsedStep.is_null())
