@@ -14,11 +14,12 @@ use aster_forge_auth::stage::Flow;
 use aster_forge_auth::{AccountId, AuthTxn, Clock};
 use aster_forge_db::lock::LockingSelect as _;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ColumnTrait as _, Condition, ConnectionTrait, DatabaseBackend, DatabaseConnection,
-    EntityTrait as _, QueryFilter as _, QueryOrder as _, QuerySelect as _, Set,
+    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait as _, QueryFilter as _,
+    QueryOrder as _, QuerySelect as _, Set,
 };
 
 use super::identities::link::SNAPSHOT_MAX_BYTES;
@@ -122,7 +123,8 @@ pub(crate) struct PendingFlow {
 ///   provider, browser binding and return path it copies, and is consumed once.
 ///
 /// Every write takes an [`AuthTxn`] at the `Flow` stage, with or without an account (sign-ins
-/// are anonymous until linked), locks its row first and reads the clock after the lock. Expired
+/// are anonymous until linked), locks its row first and reads the clock after the lock. On
+/// `SQLite` the lock is the writer lock its transaction took at `BEGIN IMMEDIATE`. Expired
 /// and consumed rows stay until [`Self::delete_expired`] removes them.
 #[derive(Clone)]
 pub(crate) struct ExternalAuthFlowStore {
@@ -169,28 +171,6 @@ fn expiry(now: DateTime<Utc>, lifetime: FlowLifetime) -> Result<DateTime<Utc>> {
 
 fn check_optional(field: ExternalAuthField, value: Option<&str>, max_bytes: usize) -> Result<()> {
     value.map_or(Ok(()), |value| check_text(field, value, max_bytes, false))
-}
-
-/// On `SQLite`, a no-op update of the matching rows first, so the transaction holds the write lock
-/// before it reads (a second writer then waits instead of reading a stale snapshot).
-async fn sqlite_write_first<E, C>(
-    db: &impl ConnectionTrait,
-    column: C,
-    filter: Condition,
-) -> Result<()>
-where
-    E: sea_orm::EntityTrait<Column = C>,
-    C: sea_orm::ColumnTrait,
-{
-    if db.get_database_backend() == DatabaseBackend::Sqlite {
-        E::update_many()
-            .col_expr(column, Expr::col(column))
-            .filter(filter)
-            .exec(db)
-            .await
-            .map_err(database)?;
-    }
-    Ok(())
 }
 
 impl ExternalAuthFlowStore {
@@ -269,8 +249,6 @@ impl ExternalAuthFlowStore {
         let key = Condition::all()
             .add(login_flow::Column::StateHash.eq(state.as_str()))
             .add(login_flow::Column::BrowserBindingHash.eq(binding.as_str()));
-        sqlite_write_first::<login_flow::Entity, _>(db, login_flow::Column::StateHash, key.clone())
-            .await?;
         let row = login_flow::Entity::find()
             .filter(key.clone())
             .one_for_update(db)
@@ -530,7 +508,7 @@ impl ExternalAuthFlowStore {
 /// Locks the pending flow `flow` of the browser `binding`, reads the clock, and returns the row
 /// and the reading if it is neither consumed nor expired.
 async fn lock_live_pending(
-    db: &impl ConnectionTrait,
+    db: &impl InTransaction,
     clock: &dyn Clock,
     flow: &FlowHash,
     binding: &BrowserBinding,
@@ -538,8 +516,6 @@ async fn lock_live_pending(
     let key = Condition::all()
         .add(pending_flow::Column::FlowHash.eq(flow.as_str()))
         .add(pending_flow::Column::BrowserBindingHash.eq(binding.as_str()));
-    sqlite_write_first::<pending_flow::Entity, _>(db, pending_flow::Column::FlowHash, key.clone())
-        .await?;
     let row = pending_flow::Entity::find()
         .filter(key)
         .one_for_update(db)

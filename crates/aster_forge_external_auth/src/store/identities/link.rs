@@ -11,13 +11,11 @@
 use aster_forge_auth::stage::Identity;
 use aster_forge_auth::{AuthTxn, Clock};
 use aster_forge_db::lock::LockingSelect as _;
+use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use chrono::DateTime;
 use sea_orm::sea_query::{Expr, OnConflict};
-use sea_orm::{
-    ColumnTrait as _, ConnectionTrait, DatabaseBackend, EntityTrait as _, NotSet, QueryFilter as _,
-    Set, TryInsertResult,
-};
+use sea_orm::{ColumnTrait as _, EntityTrait as _, NotSet, QueryFilter as _, Set, TryInsertResult};
 
 use super::super::types::{IdentityNamespace, IdentitySubject, ProviderId};
 use super::super::{
@@ -194,15 +192,7 @@ impl ExternalIdentityStore {
         profile.check()?;
         let db = txn.transaction();
         let by_id = identity::Column::Id.eq(found.id.get());
-        if db.get_database_backend() == DatabaseBackend::Sqlite {
-            // Write first, so the transaction holds `SQLite`'s write lock before it reads.
-            identity::Entity::update_many()
-                .col_expr(identity::Column::Id, Expr::col(identity::Column::Id))
-                .filter(by_id.clone())
-                .exec(db)
-                .await
-                .map_err(database)?;
-        }
+        // `SQLite` has no row lock: the transaction took the writer lock at `BEGIN IMMEDIATE`.
         let row = identity::Entity::find()
             .filter(by_id.clone())
             .one_for_update(db)
@@ -240,11 +230,7 @@ impl ExternalIdentityStore {
 
 /// After an insert that wrote nothing: which key was taken, read back with a lock. Identity keys
 /// first (namespace and subject, then provider and subject), then the account's provider slot.
-async fn taken(
-    db: &impl ConnectionTrait,
-    account: i64,
-    new: NewIdentity<'_>,
-) -> Result<LinkOutcome> {
+async fn taken(db: &impl InTransaction, account: i64, new: NewIdentity<'_>) -> Result<LinkOutcome> {
     let by_identity = identity::Entity::find()
         .filter(identity::Column::IdentityNamespace.eq(new.namespace.as_str()))
         .filter(identity::Column::Subject.eq(new.subject.as_str()))
