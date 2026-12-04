@@ -1,6 +1,7 @@
 //! The `SeaORM` entity of `aster_forge_mail_outbox`: current state, crate-private. Products use
 //! [`super::MailOutboxStore`]; the migration entries carry the frozen DDL.
 
+use aster_forge_utils::id::{RuntimeId, RuntimeIdError};
 use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
 use sea_orm::entity::prelude::*;
 
@@ -41,6 +42,9 @@ pub(crate) struct Model {
     pub(crate) next_attempt_at: DateTimeUtc,
     /// Processing claim timestamp.
     pub(crate) processing_started_at: Option<DateTimeUtc>,
+    /// The current claim's deadline, written by the claim from the claimant's own takeover
+    /// window (#239): a processing row may be taken over once it has passed.
+    pub(crate) claim_stale_at: Option<DateTimeUtc>,
     /// Sent timestamp.
     pub(crate) sent_at: Option<DateTimeUtc>,
     /// Last delivery error.
@@ -54,6 +58,9 @@ pub(crate) struct Model {
     /// and each one writes only while the row still carries the value it read.
     #[sea_orm(default_value = 0)]
     pub(crate) state_version: i64,
+    /// The runtime instance that claimed the row last, for operators. Never part of a fence.
+    #[sea_orm(column_type = "String(StringLen::N(40))")]
+    pub(crate) claimed_by: Option<ClaimantColumn>,
 }
 
 /// An [`IdempotencyKey`] as the column stores it. Rows are read through the key's rules, so a
@@ -70,6 +77,26 @@ pub(crate) struct KeyColumn(pub(crate) IdempotencyKey);
 impl KeyColumn {
     fn parse(value: &str) -> Result<Self, IdempotencyKeyError> {
         IdempotencyKey::parse(value).map(Self)
+    }
+
+    fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+/// A [`RuntimeId`] as the `claimed_by` column stores it, read through the id's rules.
+#[derive(Clone, Debug, PartialEq, Eq, DeriveValueType)]
+#[sea_orm(
+    value_type = "String",
+    from_str = "ClaimantColumn::parse",
+    to_str = "ClaimantColumn::as_str",
+    column_type = "String(sea_orm::sea_query::StringLen::N(40))"
+)]
+pub(crate) struct ClaimantColumn(pub(crate) RuntimeId);
+
+impl ClaimantColumn {
+    fn parse(value: &str) -> Result<Self, RuntimeIdError> {
+        RuntimeId::parse(value).map(Self)
     }
 
     fn as_str(&self) -> &str {

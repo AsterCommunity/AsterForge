@@ -799,6 +799,7 @@ dependencies = [
  "aster_forge_db",
  "aster_forge_runtime",
  "aster_forge_test",
+ "aster_forge_utils",
  "chrono",
  "sea-orm",
  "sea-orm-migration",

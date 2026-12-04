@@ -28,13 +28,14 @@ pub struct PreparedDatabase {
 }
 
 /// Connects the writer, runs the migrations on it, builds the Forge stores from the verified
-/// result, then attaches the reader.
+/// result, then attaches the reader. `instance` is the process's runtime id.
 ///
 /// DB metrics are recorded when the shared recorder has a provider (the `metrics` feature with
 /// Prometheus enabled); otherwise the handles record none.
 pub async fn prepare_database_handles(
     database: &aster_forge_db::DatabaseConfig,
     metrics: aster_forge_metrics::SharedMetricsRecorder,
+    instance: aster_forge_utils::id::RuntimeId,
 ) -> Result<PreparedDatabase> {
     let mut open = aster_forge_db::Database::connect(database);
     if let Some(provider) = metrics.provider() {
@@ -51,8 +52,10 @@ pub async fn prepare_database_handles(
     let audit = <aster_forge_audit::AuditLogStore as aster_forge_db::ForgeStore>::connect(&ready)
         .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
     let mail_outbox =
-        <aster_forge_mail::MailOutboxStore as aster_forge_db::ForgeStore>::connect(&ready)
-            .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
+        <aster_forge_mail::MailOutboxStore as aster_forge_db::ForgeStore>::connect_with(
+            &ready, instance,
+        )
+        .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
 
     db_handles.attach_reader().await?;
     Ok(PreparedDatabase {

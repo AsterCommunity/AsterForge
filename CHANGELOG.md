@@ -15,7 +15,8 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.mail/m20261204_000001_mail_outbox`
   (`aster_forge_mail::migrations()`, feature `migrations`) —
   `aster_forge_mail_outbox`, including the claim fence column `state_version` (#204), the
-  unique byte-wise `idempotency_key` and the `request_digest` (#232).
+  unique byte-wise `idempotency_key` and the `request_digest` (#232), and the operators' column
+  `claimed_by` (#239).
 - `com.astercosm.forge.audit/m20261204_000001_audit_logs`
   (`aster_forge_audit::migrations()`, feature `migrations` of `aster_forge_audit`)
   — `aster_forge_audit_logs`, including the unique byte-wise `idempotency_key` and the
@@ -179,6 +180,12 @@ cutover: stop old instances before the new one migrates. (#139)
   `custom-provider` feature is not supported.
   `TlsNotCompiled { krate, what }` is the one error for a configuration that requires TLS in a
   build without a backend.
+
+- **`aster_forge_utils::id::RuntimeId` (#239)** — the runtime instance id (`runtime-` and 32
+  lowercase hex digits, `RuntimeId::BYTES` = 40): `RuntimeId::generate()`, the one generator a
+  process calls once at startup, and `RuntimeId::parse` for outside input, with `RuntimeIdError`,
+  which never repeats the input. The runtime lease, the leased scheduled task runtime and the
+  mail outbox's `claimed_by` all take it (see **One runtime id per process**).
 
 - **The scheduled task table moves into `aster_forge_tasks` (breaking, RFC 0001 phase 3)** —
   `aster_forge_scheduled_tasks` is now owned by `aster_forge_tasks`: the crate-private entity and
@@ -999,6 +1006,133 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_http` with default features while another selects `native-tls` now fails to
   compile: set `default-features = false` there.
 
+- **Mail outbox: no takeover while the claimant may still be sending; a stable `Message-ID`
+  (breaking, #239)** — the takeover window (`processing_stale_secs`) and the SMTP send timeout
+  were configured independently, so with a slow relay a second dispatcher could take over a row
+  the first was still sending and both delivered it. Now the send timeout exists once and the
+  sender owns it: the new validated `MailSendTimeout` (`MailSendTimeout::new(Duration)` refuses
+  zero and anything past `MailSendTimeout::MAX`, one hour, with
+  `MailSendTimeoutError::{Zero, TooLong}`; `MailSendTimeout::DEFAULT` is 15 s), and `MailSender`
+  gains the required `fn send_timeout(&self) -> MailSendTimeout`. `SmtpMailSender::new(provider,
+  timeout)` is its only constructor and `smtp_sender(provider, timeout)` takes it too;
+  `MemoryMailSender` reports the default. The dispatcher takes the sender
+  (`dispatch_mail_outbox(config, sender, ...)`,
+  `MailOutboxStore::dispatch_due(clock, config, sender, deliver, on_sent, on_failed)`) and
+  abandons a `deliver` that outlives the sender's timeout (a failed attempt,
+  `mail delivery timed out after <n> ms`). `processing_stale(send_timeout)` derives the window:
+  send timeout + the `mark_sent` retry delays + `MAIL_OUTBOX_TAKEOVER_MARGIN` (60 s). Each claim
+  records its own deadline in the new column `claim_stale_at` (claim time + the claiming
+  dispatcher's window; `MailOutboxEntry::claim_stale_at`), and a processing row is claimable
+  only once that deadline has passed, so the claimant's window decides: a dispatcher with a
+  one-second send timeout no longer takes over, after about a minute, a row another dispatcher
+  with a one-hour timeout is still sending. A processing row imported from the legacy table has
+  no deadline and is claimable at once (its dispatcher stopped before the hard cutover). The
+  generic dispatcher's callbacks change with it: `list_claimable(batch_size)` and
+  `try_claim(row, window)`, which records the deadline. `MailOutboxDispatchConfig` keeps no time
+  value: `MailOutboxDispatchConfig::new(batch_size, drain_max_rounds, retry_policy)` is an
+  infallible `const fn` again. Delivery stays at least once, and duplicates need no crash: the
+  SMTP server may accept a message whose local send then fails or times out (RFC 5321
+  §4.5.3.2.6), and the retry sends it again; a crash or a lost `mark_sent` after the acceptance
+  lets a takeover send it again. Every message of an outbox row carries a stable `Message-ID`:
+  `MailMessage` gains `idempotency_key: Option<IdempotencyKey>`, `MailMessage::message_id()`
+  derives `<sha256(tag, from address, key)@from-domain>`, and `SmtpMailSender` sets it, so every
+  redelivery of a row carries one id **while the from address is unchanged** (settings are read
+  per send; a changed from address gives a different id); direct sends without a key set none,
+  as before. Clients that collapse duplicates by `Message-ID` may show one message; that does not
+  make a duplicate harmless. The id differs per full from address, so two products that send
+  as the same mailbox need keys that can never coincide (a per-product key prefix). Sending
+  goes through the row's delivery: `deliver` receives a `MailOutboxDelivery<R>` (`row()` to
+  render from, and `send(&settings, rendered)`, which sends to the row's recipient with the
+  row's key, from the settings' address and name; only the dispatcher creates one, it is not
+  `Clone`, and `send` consumes it) and returns `Result<(), E>`, whose `Ok` means nothing by
+  itself. The dispatcher creates a fresh slot per claim and keeps the only other handle; the
+  delivery's successful `send` fills it, and that slot is the only basis of success, so no value
+  a `deliver` returns or keeps can forge it: a `deliver` that returns `Ok(())` without sending is
+  a failed attempt (`mail outbox delivery returned without sending the mail`). When the attempt
+  ends (however `deliver` ended), the dispatcher closes the slot in the same step it reads it
+  (and when the pass is cancelled or unwinds while `deliver` runs, its handle closes it on drop),
+  and a delivery whose claim ended can no longer start a send: one stashed for a later row, or
+  moved into a spawned task that sends after the send timeout, gets the new
+  `MailDeliveryError::ClaimEnded` and sends nothing, so it neither duplicates a row already due
+  again nor fills another claim's slot. A send that already started cannot be recalled: if it
+  completes after the dispatcher gave up, the mail went out while the attempt counts as failed,
+  and the retry sends it again. No row is marked sent unless its own mail,
+  with its `Message-ID`, went out; and once `send` succeeded
+  the attempt counts as sent even if `deliver` then fails or runs past the timeout, so work
+  after the send never schedules a retry that sends the mail again. The sent subject reaches
+  `on_sent`. `MailOutboxDispatchRow` gains the required
+  `fn idempotency_key(&self) -> &IdempotencyKey`. A claim takes its time after the row lock: `try_claim` (on the
+  store) locks the listed row in a transaction (`FOR UPDATE` on PostgreSQL and MySQL; `BEGIN
+  IMMEDIATE` on SQLite) and reads the clock only then, so a claim delayed by a lock wait or a
+  wait for a pooled connection records `processing_started_at` and `claim_stale_at` from when it
+  took effect, not from before the wait, which ended the window early and let another
+  dispatcher take over a row still being sent. `MailOutboxClaim` gains the required
+  `window_left: Duration`, the claim's deadline minus a clock reading after the claim took
+  effect (zero once passed); when it cannot cover the whole send timeout, the dispatcher does
+  not start `deliver` and releases the claim unsent (a retry mark due at once with the attempt
+  count unchanged, counted in `retried`; its reason is stored through the retry policy's
+  error cap).
+  The outbox records `claimed_by`, the `RuntimeId` of the last claimant, for operators
+  (`MailOutboxEntry::claimed_by`); it is never part of a fence. `MailOutboxStore` is built with
+  `connect_with(&ready, instance)` (`ForgeStore::Config = RuntimeId`). Migration: replace
+  `MailOutboxDispatchConfig::new(batch, stale_secs, rounds, policy)` with
+  `MailOutboxDispatchConfig::new(batch, rounds, policy)` and read
+  `config.processing_stale(sender.send_timeout())` instead of the field; build the SMTP sender
+  with `smtp_sender(provider, MailSendTimeout::DEFAULT)` (or `SmtpMailSender::new(provider,
+  timeout)` with your own validated `MailSendTimeout`; `SmtpMailSender::with_timeout` and
+  `DEFAULT_SMTP_SEND_TIMEOUT_SECS` are removed); implement `send_timeout` on your own
+  `MailSender` types; pass the sender as `dispatch_due`'s third argument
+  (`dispatch_due(clock, config, sender, deliver, ...)`); in `deliver`, render from
+  `delivery.row()`, call `delivery.send(&settings, rendered).await?` and return `Ok(())`
+  instead of calling `send_rendered_with` and returning the subject;
+  `send_rendered_with(sender, settings, to, rendered)` keeps its four parameters for direct
+  sends; implement `idempotency_key` for a custom `MailOutboxDispatchRow`; a custom
+  `dispatch_mail_outbox` integration takes `list_claimable(batch_size)` and
+  `try_claim(row, window)`, stores the claim's deadline from a clock reading taken after the row
+  lock, and returns `window_left` (the deadline minus a clock reading after the claim took
+  effect); add an arm for `MailDeliveryError::ClaimEnded`; set `idempotency_key` in
+  `MailMessage` literals; build the store with `MailOutboxStore::connect_with(&ready, instance)`
+  where `instance` is the process's `RuntimeId::generate()`, the same value the runtime lease
+  uses. Tests: the send-timeout bounds, the window boundaries and saturation, a delivery
+  abandoned exactly at the sender's timeout on paused time, a delivery that sent and then failed
+  or ran past the timeout counted as sent (fails when the dispatcher ignores the slot), a
+  `deliver` returning `Ok(())` without sending retried, never sent (fails when that counts as
+  sent), a stashed delivery sent while delivering another row refused with `ClaimEnded`,
+  sending nothing and marking neither row sent, a delivery moved into a spawned task that sends
+  after the timeout refused and the row retried, never sent (fails when the slot is not closed),
+  a delivery spawned by a pass that is then cancelled refused (fails when only a completed pass
+  closes the slot),
+  a claim whose window left covers the send timeout exactly delivered and one a nanosecond short
+  released unsent, the pinned `Message-ID` and its header, and on SQLite, PostgreSQL and MySQL: a
+  claim paused after its row lock, behind another connection's lock, while the clock moves on,
+  recording its claim time and deadline from after the lock (fails when the clock is read
+  before the lock); a claim whose window left falls a tick short of the send timeout after it
+  committed released unsent with the attempt count unchanged, and delivered by the next pass at
+  exactly the send timeout (fails without the guard); a row
+  whose `deliver` did not send left for a retry with its payload; a delivery and its
+  redelivery after a send the server accepted but the client saw fail carrying the row's key and
+  one `Message-ID` (fails when `send` drops the key); a one-second dispatcher that cannot take
+  over a one-hour claimant's row at its own window or a tick before the claimant's deadline, and
+  can at it (fails when the claim records another window); a row due again exactly at its claim
+  deadline; an imported processing row claimed at once; and a takeover by another instance
+  overwriting `claimed_by` while the version fence alone refuses the first claim.
+- **One runtime id per process (breaking, #239)** — a process had separate generated ids for
+  its lease owner (`aster_forge_runtime::new_runtime_lease_owner_id()`), the leased scheduled
+  task runtime (which generated its own internally) and the mail outbox's `claimed_by`. Now
+  `RuntimeId::generate()` is the one generator; `aster_forge_utils::id::new_runtime_id()` and
+  `aster_forge_runtime::new_runtime_lease_owner_id()` are removed. `RuntimeLeaseConfig::new(lease_id,
+  owner_id: RuntimeId)`, `RuntimeLeaseClaim::owner_id: &RuntimeId` and
+  `RuntimeLeaseFence::owner_id: RuntimeId` (`RuntimeLeaseOwner::owner_id` stays the stored text,
+  which a row imported from the legacy table may carry in another format);
+  `ScheduledTaskClaimRequest::owner_id: &RuntimeId`, `ScheduledTaskClaim::owner_id: RuntimeId`
+  and `ScheduledPeriodicTask::owner_id: RuntimeId`, so `ScheduledTaskField::OwnerId` (an empty
+  or too long owner id) is gone; `LeasedScheduledRuntimeConfig::new(namespace, lease_id,
+  owner_id, lease_store, ...)` takes the process's id instead of generating one. Stored columns
+  are unchanged. Migration: call `let instance = RuntimeId::generate();` once at startup and
+  pass it (cloned) to `RuntimeLeaseConfig::new`, `LeasedScheduledRuntimeConfig::new`,
+  `MailOutboxStore::connect_with` and, as text, to
+  `build_config_sync_runtime_with_runtime_id`; replace `RuntimeId::parse(&owner_id)?` with that
+  value; drop arms for `ScheduledTaskField::OwnerId`.
 - **Audit creates are idempotent with a required key; `CursorSlice::from_overfetch` is
   infallible (breaking, #232)** — a lost response to the audit `INSERT` (a dropped connection
   after the server committed) left the caller unable to tell whether the entry was stored, and a

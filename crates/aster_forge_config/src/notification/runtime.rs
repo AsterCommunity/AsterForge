@@ -40,7 +40,10 @@ impl ConfigSyncRuntime {
 
     /// Creates a disabled runtime with a generated runtime ID.
     pub fn disabled(namespace: impl Into<String>) -> Self {
-        Self::disabled_with_runtime_id(namespace, aster_forge_utils::id::new_runtime_id())
+        Self::disabled_with_runtime_id(
+            namespace,
+            aster_forge_utils::id::RuntimeId::generate().to_string(),
+        )
     }
 
     /// Creates a disabled runtime with an explicit runtime ID.

@@ -116,8 +116,11 @@ Spotlight/Finder 或文件监听器在删除过程中短暂写入目录的情况
 - `new_short_token()`
 - `UniqueUuidAttempt<T>`
 - `UNIQUE_UUID_MAX_ATTEMPTS`
+- `RuntimeId`（`RuntimeId::generate()`）、`RuntimeIdError`
 
 唯一 UUID 生成流程通过 `UniqueUuidAttempt` 把“候选冲突”和“成功结果”表达出来。产品侧决定冲突如何查询数据库。
+
+`RuntimeId` 是进程级的 runtime 实例 id（`runtime-` 加 32 位小写十六进制）。`RuntimeId::generate()` 是唯一的生成器：进程启动时调用一次，把同一个值交给所有记录“哪个实例做了这件事”的地方：runtime lease 的 owner（`RuntimeLeaseConfig`）、`LeasedScheduledRuntimeConfig` 的 lease 和 scheduled task claim、邮件 outbox 的 `claimed_by`（`MailOutboxStore::connect_with(&ready, instance)`）。config sync 的通知 runtime id 仍是字符串（`build_config_sync_runtime_with_runtime_id(.., instance.to_string())` 可以用同一个值）。`RuntimeId::parse` 校验外部输入的格式（恰好 `RuntimeId::BYTES` = 40 字节），错误 `RuntimeIdError` 不回显输入。
 
 ### idempotency_key
 

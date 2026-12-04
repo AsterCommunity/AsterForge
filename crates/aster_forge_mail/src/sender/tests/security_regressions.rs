@@ -73,6 +73,7 @@ fn message_headers_and_envelope_do_not_redirect_quoted_addresses() {
         subject: "subject".into(),
         text_body: "body\n.\r\nQUIT\r\n".into(),
         html_body: "<p>body</p>".into(),
+        idempotency_key: None,
     })
     .unwrap();
     assert_eq!(message.envelope().to()[0].to_string(), address);
