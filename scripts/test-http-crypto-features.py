@@ -199,6 +199,69 @@ edition = "2024"
         print(f"PASS mixed rustls providers are a compile error: {name}", flush=True)
 
 
+def mail_consumers(base):
+    """Mail's SMTP TLS backend (#166, #163): each alone and none build, the dependency tree carries
+    only the chosen provider and lettre's webpki roots, backends may differ across driver crates,
+    providers may not, and the default build has no ring."""
+    mail = base / "mail"
+    mail.mkdir()
+    (mail / "src").mkdir()
+    (mail / "src/main.rs").write_text("fn main() {}\n")
+    (mail / "Cargo.toml").write_text(f'''[workspace]
+[package]
+name = "mail-feature-consumer"
+version = "0.0.0"
+edition = "2024"
+[features]
+rustls-aws-lc-rs = ["aster_forge_mail/rustls-aws-lc-rs"]
+rustls-ring = ["aster_forge_mail/rustls-ring"]
+native-tls = ["aster_forge_mail/native-tls"]
+[dependencies]
+aster_forge_mail = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_mail"))}, default-features = false }}
+''')
+    for selected in [[], ["rustls-aws-lc-rs"], ["rustls-ring"], ["native-tls"]]:
+        cargo(mail, ["check"], selected)
+        print(f"PASS mail: {','.join(selected) or 'none'}", flush=True)
+    cargo(mail, ["check"], ["rustls-aws-lc-rs", "native-tls"], failure="mutually exclusive")
+    print("PASS mail: two TLS backends are a compile error", flush=True)
+    for provider, rustls_feature, other in [("rustls-aws-lc-rs", "aws_lc_rs", "ring"), ("rustls-ring", "ring", "aws_lc_rs")]:
+        deps = resolved(mail, [provider])
+        # Never lettre's `rustls-tls` (which forces ring), and the webpki roots it bundled.
+        assert "rustls-tls" not in deps["lettre"] and "webpki-roots" in deps["lettre"], deps["lettre"]
+        assert rustls_feature in deps["rustls"] and other not in deps["rustls"], deps["rustls"]
+    native = resolved(mail, ["native-tls"])
+    assert not {"rustls", "aws-lc-rs", "aws-lc-sys", "ring"} & native.keys(), native.keys()
+    none = resolved(mail, [])
+    assert not {"rustls", "native-tls", "aws-lc-rs", "ring"} & none.keys(), none.keys()
+    print("PASS mail: each backend reaches only its own TLS stack, and none reaches none", flush=True)
+    http = json.dumps(str(ROOT / "crates/aster_forge_http"))
+    mail_path = json.dumps(str(ROOT / "crates/aster_forge_mail"))
+    for name, dependencies, failure in [
+        # Backends are per driver crate: http on rustls, mail on native TLS.
+        ("mixed-backend", f'''aster_forge_http = {{ path = {http} }}
+aster_forge_mail = {{ path = {mail_path}, default-features = false, features = ["native-tls"] }}
+''', None),
+        # The rustls provider is product-wide.
+        ("mixed-provider", f'''aster_forge_http = {{ path = {http}, default-features = false, features = ["rustls-ring"] }}
+aster_forge_mail = {{ path = {mail_path} }}
+''', "are both enabled"),
+    ]:
+        mixed = base / f"mail-{name}"
+        mixed.mkdir()
+        (mixed / "src").mkdir()
+        (mixed / "src/main.rs").write_text("fn main() {}\n")
+        (mixed / "Cargo.toml").write_text(f'''[workspace]
+[package]
+name = "mail-{name}-consumer"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+{dependencies}''')
+        cargo(mixed, ["check"], failure=failure)
+        print(f"PASS mail: {name} {'fails to compile' if failure else 'builds'}", flush=True)
+    default_has_no_ring(base, "mail")
+
+
 def crypto_consumers(base):
     """Baseline combinations, additional HMAC features and dependency isolation."""
     crypto = base / "crypto"
@@ -319,6 +382,7 @@ SECTIONS = {
     "aster_forge_crypto": crypto_consumers,
     "aster_forge_external_auth": external_auth_consumer,
     "aster_forge_metrics": metrics_consumer,
+    "aster_forge_mail": mail_consumers,
     "aster_forge_db": database_consumer,
 }
 

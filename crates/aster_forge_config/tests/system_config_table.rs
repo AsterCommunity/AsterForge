@@ -722,9 +722,13 @@ fn lock_waits_sql(backend: Backend) -> Option<&'static str> {
              WHERE datname = current_database() AND wait_event_type = 'Lock'",
         ),
         #[cfg(feature = "database-container-tests")]
+        // InnoDB's own transaction list, not `sys.innodb_lock_waits` (a `performance_schema`
+        // view that missed a 50-second wait in CI): a transaction in `LOCK WAIT` whose
+        // session uses this test's database.
         Backend::MySql => Some(
-            "SELECT CAST(COUNT(*) AS SIGNED) FROM sys.innodb_lock_waits \
-             WHERE locked_table_schema = DATABASE()",
+            "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.innodb_trx t \
+             JOIN information_schema.processlist p ON p.id = t.trx_mysql_thread_id \
+             WHERE t.trx_state = 'LOCK WAIT' AND p.db = DATABASE()",
         ),
     }
 }

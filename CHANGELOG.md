@@ -27,6 +27,25 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Products embed Forge's database section (breaking defaults, #197, RFC 0001 OQ4)** —
+  `aster_forge_db::DatabaseConfigInput` is the `[database]` section a product's static config
+  deserializes (`serde`, every field optional): `url: Option<DatabaseUrl>`, `pool_size`,
+  `retry_count`. `input.resolve(product_default_url)` takes the section's URL or the product's
+  default, validates the result and returns the `DatabaseConfig` to connect with, whose `url`
+  stays a plain `DatabaseUrl`. `aster_forge_config`'s new `db` feature implements
+  `ValidatableConfig` for the input, calling `DatabaseConfigInput::validate()`, so an empty URL,
+  credentials that do not combine with the base URL or `pool_size = 0` fail at load; the rules
+  stay in `aster_forge_db`. `ValidatableConfig` carries `#[diagnostic::on_unimplemented]`: a root
+  config embedding the input without the `db` feature fails to compile with a note naming
+  `aster_forge_config/db`. **Behaviour change:** Forge's default `pool_size` is 10 (was 5) in
+  `DatabaseConfig::new`, `with_credentials` and the input's default, matching AsterDrive and
+  AsterYggdrasil; `retry_count` stays 3 (`DEFAULT_POOL_SIZE`, `DEFAULT_RETRY_COUNT`). Migration:
+  products delete their own `DatabaseConfig` copy and `forge_database_config` conversion
+  (AsterDrive `src/config/schema.rs:205`, `src/db/connection.rs:8`; AsterYggdrasil
+  `src/config/schema.rs:157`, `src/db/connection.rs:8`), enable `aster_forge_config/db`, embed
+  `DatabaseConfigInput`, and call `resolve(DEFAULT_CONFIG_SQLITE_DATABASE_URL)` where they
+  connect (or fill the default in the loader before resolving relative SQLite paths). Their
+  startup validation becomes stricter: an empty URL or `pool_size = 0` now refuses to start.
 - **The system config table moves into `aster_forge_config` (breaking, RFC 0001 phase 3, #172)** —
   `aster_forge_system_config` is now owned by `aster_forge_config`: the crate-private entity and
   `SystemConfigStore` (a `ForgeStore`) behind the new feature `store`, the migration set
@@ -862,6 +881,23 @@ cutover: stop old instances before the new one migrates. (#139)
   constants) instead of the enum. A single `MailTemplateDefinition` passed as
   `register(&DEFINITION)` must be a `static`, since the code's `Cow` keeps a `const` from being
   promoted to `&'static`; definitions in a `const` slice are unchanged.
+- **`aster_forge_mail` chooses its SMTP TLS backend at compile time and builds without one
+  (breaking, RFC 0003, #166, #163)** — exactly one of `rustls-aws-lc-rs` (the new **default**),
+  `rustls-ring` or `native-tls`; two are a `compile_error!`. The rustls features map to lettre's
+  `tokio1-rustls` with its `aws-lc-rs` or `ring` provider and `webpki-roots`, never
+  `tokio1-rustls-tls`, which always brought ring into the product; each also chooses the
+  product-wide provider in `aster_forge_tls`, so http on ring and mail on aws-lc-rs fail to
+  compile. The rustls root store is `CertificateStore::WebpkiRoots` by name, the store the old
+  `rustls` feature used. TLS parameters are built explicitly with the compiled backend instead of
+  lettre's `relay` / `starttls_relay`: implicit TLS on port 465, required STARTTLS elsewhere, as
+  before. With no backend the crate now compiles (#163, it failed before) and delivers in
+  plaintext. Settings with `encryption_enabled` then fail before connecting with the new
+  `MailDeliveryError::Tls(TlsNotCompiled)`, whose fixed `Display` hides the hint and whose
+  `source()` names the features. `MailDeliveryError` now implements `source()`. Nothing installs
+  a rustls provider: lettre uses the one its feature selected. Migration: rename the `rustls`
+  feature to `rustls-aws-lc-rs` (or `rustls-ring`); a product that set `default-features = false`
+  must name a backend, or SMTP is plaintext only; add an arm for `MailDeliveryError::Tls` (a
+  configuration error) to the product's error mapping.
 - **Forge-owned HMAC JWTs (#269)** — `aster_forge_auth` replaces `jsonwebtoken` with
   `aster_forge_crypto` HMAC. HS256, HS384, HS512, and existing sessions remain compatible.
   `jwt` is now the default feature. Replace explicit `aws-lc-rs` or `rust-crypto` auth features
@@ -1398,6 +1434,29 @@ cutover: stop old instances before the new one migrates. (#139)
   take and set racing an increment end in one of the two sequential orders. Each value is built
   under the key lock, so a write that waited for it keeps its full TTL, and the stored bytes are
   shared, so moka's clone of the value on each write and read no longer copies the payload.
+- **A mail outbox create can no longer report a queued mail as failed (#211; timestamp
+  precision changes)** — `MailOutboxStore::create` and `create_in` used `ActiveModel::insert`,
+  which on backends without `RETURNING` (MySQL, and SQLite unless sea-orm's
+  `sqlite-use-returning-for-3_35` was unified in) inserts and then reads the row back. When the
+  insert had committed and the read-back failed (lock timeout, dropped connection), the caller got
+  a retryable `Database(..)`, and a retry queued the same mail again, so it was sent twice. The
+  create is now one `INSERT`; the returned `MailOutboxEntry` is built from the request and the id
+  the insert reported, and nothing after the insert can fail. `next_attempt_at` and `now` are now
+  truncated to microseconds before they are written, and so is every clock reading
+  `dispatch_due` writes, so all three backends store and return the same value and the claimed
+  row `deliver` receives equals a fresh read (SQLite used to keep nanoseconds; MySQL rounds and
+  PostgreSQL's driver truncates toward 2000-01-01). A timestamp inside a leap second (chrono's
+  `23:59:60`) is never written, because the backends store it differently (SQLite keeps it,
+  PostgreSQL stores the next second, MySQL refuses it): a request whose `next_attempt_at` or
+  `now` falls inside one is refused with the new `InvalidEntry { field:
+  MailOutboxField::NextAttemptAt | Now, problem: MailOutboxFieldProblem::LeapSecond }` and writes
+  nothing, and a `dispatch_due` clock reading inside one is held at `23:59:59.999999` (the system
+  clock never returns one). A lost response to the insert itself still leaves the outcome unknown
+  (#232 makes creates idempotent). Migration: none at call sites; code that compared a returned
+  entry or delivered row with a sub-microsecond input now sees the truncated value. A test pauses the create after its insert while readers are locked out,
+  on SQLite, PostgreSQL and MySQL, and checks returned and claimed rows against a fresh read;
+  another checks leap-second requests and clock readings on all three.
+
 - **Mail outbox completion is fenced on the claim, and dispatch delivers the claimed row
   (breaking, #204)** — `MailOutboxStore::dispatch_due` claimed a listed row by `id` and then
   delivered the listed snapshot, so a row retried by another dispatcher in between was delivered
