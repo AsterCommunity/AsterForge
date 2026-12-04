@@ -51,15 +51,10 @@ pub enum MetricError {
     /// The meter provider or exporter failed to initialize.
     #[error("metrics initialization failed")]
     Initialization,
-    /// Both TLS backends are compiled into the OTLP exporter's HTTP client and the product chose
-    /// neither. Forge never falls back to native TLS.
-    #[error(
-        "both TLS backends are compiled in (rustls and native-tls) and none was chosen for the \
-         OTLP exporter; set OtlpMetricsConfig::outbound_http to \
-         HttpClient::builder().tls_backend(TlsBackend::Rustls) or \
-         HttpClient::builder().tls_backend(TlsBackend::Native)"
-    )]
-    TlsBackendNotChosen,
+    /// The configuration requires TLS (an `https` OTLP endpoint), but `aster_forge_http` was built
+    /// without a TLS backend; the source names the feature to enable.
+    #[error("the metrics configuration requires TLS, which this build lacks")]
+    Tls(#[source] aster_forge_tls::TlsNotCompiled),
     /// No exporter is attached for the requested operation.
     #[error("metrics exporter is unavailable")]
     Unavailable,

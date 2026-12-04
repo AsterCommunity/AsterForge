@@ -84,7 +84,7 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | `aster_forge_alloc` | Allocator statistics | — | unchanged | — |
 | `aster_forge_crypto` | Password hashing, digests, secret envelopes | — | unchanged | — |
 | `aster_forge_validation` | Input validation and normalization | — | unchanged | — |
-| `aster_forge_http` | Outbound HTTP client mechanics | — | unchanged | — |
+| `aster_forge_http` | Outbound HTTP client mechanics; chooses its own TLS backend at compile time (RFC 0003) | `tls?` | unchanged | `tls` |
 | `aster_forge_xml` | Bounded XML parsing | `utils` | unchanged | `utils` |
 | `aster_forge_process` | Bounded child processes | — | unchanged | — |
 | `aster_forge_panic` | Panic reporting | — | unchanged | — |
@@ -93,6 +93,7 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | `aster_forge_cloud_files_core` | Portable cloud-files core | — | unchanged | — |
 | `aster_forge_db` | Connections, retry, pagination, search, sorting, transaction primitives, row locks, the `ForgeStore` mechanism and `ForgeReady`, pause points | `api`, `config?`, `utils` | depends only on `api`, `utils`; **owns no tables**; the DB-handle runtime component moves to `runtime` (#180) | `api`, `utils` |
 | `aster_forge_db_migration` | Migration runner, separate history table, migration lock, DDL helpers, import mechanics | `db` | depends only on `db`; **no tables or per-table features** | `db` |
+| `aster_forge_tls` | The product-wide rustls crypto provider (`aws-lc-rs` \| `ring`, exclusive) and the shared `TlsNotCompiled` error (RFC 0003) | (new) | no internal dependencies | — |
 | `aster_forge_redis` | Redis client construction: URL and credentials, connection management, timeouts; **the only place that selects Redis TLS** (#166 follow-up) | (new) | depends only on `utils`; `cache`, `events` and `config` connect to Redis through it and select no TLS themselves | `utils` |
 
 ### L1 infrastructure
@@ -281,7 +282,7 @@ Each phase is one or a few independently reviewable PRs. Table moves are mechani
    - **Other TLS backends (2026-12-03, #166):** the same principle extends to Redis, outbound HTTP and SMTP.
      - **Rustls by default.** Every crate's default features select rustls or no TLS at all; no path defaults to native-tls, which only an explicit product choice reaches. A guard checks that no crate's resolved default features include native-tls.
      - **`aster_forge_redis` alone owns Redis**, as `aster_forge_db` owns the database. `cache`, `events` and `config` depend on it with `default-features = false`. The reason: Cargo unifies every crate's features onto the one `redis` crate, and a per-crate check can't see a mix across crates.
-     - **Both backends compiled.** Where the library can use only one per process (sqlx, redis), `aster_forge_db` and `aster_forge_redis` fail to compile. Where it can choose per client (reqwest, lettre), `aster_forge_http` and `aster_forge_mail` allow both, but building a client or transport requires an explicit choice and returns a typed error otherwise. Measured with both enabled, the libraries silently pick different backends: sqlx native-tls, redis rustls, reqwest native-tls by default.
+     - **Both backends compiled.** Where the library can use only one per process (sqlx, redis), `aster_forge_db` and `aster_forge_redis` fail to compile. Where it can choose per client (reqwest, lettre), `aster_forge_http` and `aster_forge_mail` allow both, but building a client or transport requires an explicit choice and returns a typed error otherwise. (Superseded by RFC 0003: every driver crate, http and mail included, chooses exactly one backend at compile time, and the rustls provider is product-wide.) Measured with both enabled, the libraries silently pick different backends: sqlx native-tls, redis rustls, reqwest native-tls by default.
      - **None selected** is allowed. A configuration that requires TLS (`sslmode=require`, `rediss://`, STARTTLS) fails at construction with an error naming the feature to enable.
 2. ~~**Which crate owns the auth tables.**~~ **Resolved (2026-12-03):** the two existing L2 crates. `aster_forge_auth` owns verification tokens, cooldowns and MFA, and provides `AccountId` and the lock-order witness `AuthTxn<Stage>` (account → flow → mfa → cooldown → token → identity). `aster_forge_external_auth` owns identities and flows, with the new same-layer edge `external_auth → auth`. No L3 crate owns tables, since L3 only composes. Decisions and reasons: #150, #148, #142.
 3. ~~**Whether `metrics` implements `db`'s metrics trait or products wire it.**~~ **Resolved (#187):** `metrics` provides `DbClientMetrics::new(&provider)` behind feature `db`, implementing db's `DbMetricsRecorder`. Products may also implement the trait themselves, and `MetricsRecorder` no longer requires it.

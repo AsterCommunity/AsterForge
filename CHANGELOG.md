@@ -62,6 +62,19 @@ cutover: stop old instances before the new one migrates. (#139)
   `check_runtime_lease_fence`, the legacy builders and `legacy::import()` from
   `aster_forge_runtime`. (#172, #180)
 
+- **`aster_forge_tls`: the product-wide rustls crypto provider (RFC 0003, #166)** — a new L0
+  crate with the features `aws-lc-rs` (recommended) and `ring` (supported for compatibility);
+  both together are a `compile_error!`. Each driver crate's `rustls-aws-lc-rs` / `rustls-ring`
+  enables the matching one, so two crates with different providers fail to compile instead of
+  leaving rustls without a process default (which panics redis-rs and reqwest's provider-less
+  rustls). The feature also enables that provider in `rustls` itself. **Nothing is installed at
+  run time** (RFC 0003 rule 5): rustls derives its process default from its features when
+  exactly one provider is compiled in; a product must not enable a second one on rustls directly
+  (check with `cargo tree -e features -i rustls`). rustls's `custom-provider` feature is not
+  supported.
+  `TlsNotCompiled { krate, what }` is the one error for a configuration that requires TLS in a
+  build without a backend.
+
 - **The scheduled task table moves into `aster_forge_tasks` (breaking, RFC 0001 phase 3)** —
   `aster_forge_scheduled_tasks` is now owned by `aster_forge_tasks`: the crate-private entity and
   `ScheduledTaskDbStore` behind feature `store`, the migration set `aster_forge_tasks::migrations()`
@@ -701,6 +714,40 @@ cutover: stop old instances before the new one migrates. (#139)
     being reissued.
 
 ### Changed
+
+- **`aster_forge_http` chooses its TLS backend at compile time (breaking, RFC 0003, #166)** —
+  exactly one of `rustls-aws-lc-rs` (now the **default**), `rustls-ring` or `native-tls`
+  (`native-tls-vendored` implies `native-tls`); two are a `compile_error!`, none means plaintext
+  only. Removed: `TlsBackend`, `HttpClientBuilder::tls_backend`, `resolved_tls_backend`,
+  `HttpClientSettings::tls_backend`, `HttpClientBuildError::TlsBackendNotChosen` and the
+  provider-less `rustls` feature. `build()` names the compiled backend to reqwest. Products
+  install no provider: under `rustls-ring`, reqwest's `rustls-no-provider` reads only an
+  installed default and panics without one, so `build()` / `build_blocking()` first call
+  `rustls::ClientConfig::builder()`, which makes rustls derive its default from its features (the
+  path redis-rs takes).
+  **Intermediate crates choose nothing:** `aster_forge_external_auth` and `aster_forge_metrics`
+  lose their `rustls-aws-lc-rs`, `rustls-ring`, `native-tls` and `native-tls-vendored` features
+  (and the default one), `MetricError::TlsBackendNotChosen` and external_auth's "both backends"
+  configuration error are removed, and the workspace declares `aster_forge_http` with
+  `default-features = false`. New `aster_forge_http::require_tls(what)` tells a component at
+  construction whether `https` is possible in this build (`TlsNotCompiled` otherwise);
+  `OtlpMetricsConfig::validate` uses it, so an `https` endpoint without a TLS backend fails at
+  startup with the new `MetricError::Tls(TlsNotCompiled)` instead of at every export, and
+  `ExternalAuthProviderRegistry::validate_provider_config` uses it, so a provider with an `https`
+  endpoint fails there with the new `ExternalAuthError::Tls(TlsNotCompiled)` instead of at its
+  first request. `check-db-tls-selection.py` now also fails an intermediate crate
+  that enables an HTTP backend (directly, by forwarding, or through http's default features) or a
+  rustls provider. Migration: delete every `.tls_backend(TlsBackend::…)` call (AsterACME:
+  `crates/aster_acme/src/http_client.rs:21`, `crates/aster_acme_dns_http/src/lib.rs:81`); choose
+  the backend on `aster_forge_http` only (`aster_forge_http = { …, features = [...] }` keeps
+  `rustls-aws-lc-rs`; `default-features = false, features = ["native-tls"]` for native TLS);
+  remove `rustls-*` / `native-tls*` from `aster_forge_external_auth` and `aster_forge_metrics`
+  dependencies (enable them on `aster_forge_http` instead); match
+  `HttpClientBuildError::Transport` only; add arms for `MetricError::Tls` and `ExternalAuthError::Tls`; drop any application
+  provider installation (keeping it is harmless: an installed provider wins over the derived
+  one). A crate of the product that depends on
+  `aster_forge_http` with default features while another selects `native-tls` now fails to
+  compile: set `default-features = false` there.
 
 - **One shared idempotency key: `aster_forge_utils::idempotency_key::IdempotencyKey` replaces
   `TaskDedupeKey` (breaking, #232)** — the caller-supplied identity of one logical create now has

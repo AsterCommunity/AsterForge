@@ -125,7 +125,6 @@ mod tests {
                     .expect("test server should write body");
             }
         });
-        crate::test_support::initialize_tls();
         let response = crate::test_support::builder()
             .no_proxy()
             .build()

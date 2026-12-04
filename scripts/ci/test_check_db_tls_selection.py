@@ -150,6 +150,65 @@ class DbTlsSelectionTests(unittest.TestCase):
         # Default features of other crates are not the database choice.
         self.assertEqual(errors(pkg("domain", deps=[("serde", None, [], True)])), [])
 
+    def test_intermediate_crates_never_choose_the_http_backend(self):
+        # RFC 0003: a backend feature, a forward of one, or http's default (rustls-aws-lc-rs).
+        self.assert_one_error(
+            errors(pkg("metrics", deps=[("aster_forge_http", None, ["blocking", "rustls-ring"], False)])),
+            "HTTP TLS",
+        )
+        self.assert_one_error(
+            errors(pkg("auth", {"tls": ["aster_forge_http?/native-tls"]}, [dep("aster_forge_http")])),
+            "`aster_forge_http?/native-tls`",
+        )
+        self.assert_one_error(
+            errors(pkg("metrics", deps=[("aster_forge_http", None, ["blocking"], True)])),
+            "default features",
+        )
+        self.assert_one_error(
+            errors(pkg("metrics", {"tls": ["reqwest/rustls"]}, [dep("reqwest")])),
+            "`reqwest/rustls`",
+        )
+        # Without defaults and backend features, an intermediate crate passes.
+        self.assertEqual(
+            errors(pkg("metrics", deps=[("aster_forge_http", None, ["blocking", "json"], False)])), []
+        )
+
+    def test_only_driver_crates_select_the_rustls_provider(self):
+        self.assertEqual(
+            errors(
+                pkg(
+                    "aster_forge_http",
+                    {"rustls-ring": ["reqwest/rustls-no-provider", "aster_forge_tls/ring"]},
+                    [dep("aster_forge_tls"), dep("reqwest")],
+                ),
+                pkg("aster_forge_tls", {"ring": ["dep:rustls", "rustls/ring"]}, [dep("rustls")], layer="L0"),
+            ),
+            [],
+        )
+        self.assert_one_error(
+            errors(pkg("cache", {"fast": ["aster_forge_tls/aws-lc-rs"]}, [dep("aster_forge_tls")])),
+            "rustls provider",
+        )
+        self.assert_one_error(
+            errors(pkg("cache", deps=[("rustls", None, ["std", "ring"], False)])),
+            "rustls provider",
+        )
+        # aster_forge_tls has no default provider: depending on it with defaults chooses nothing.
+        self.assertEqual(errors(pkg("cache", deps=[("aster_forge_tls", None, [], True)])), [])
+
+    def test_driver_libraries_with_their_defaults_select(self):
+        # reqwest's default is default-tls, rustls's default is aws-lc-rs.
+        self.assert_one_error(errors(pkg("cache", deps=[("reqwest", None, [], True)])), "HTTP TLS")
+        self.assert_one_error(errors(pkg("cache", deps=[("rustls", None, [], True)])), "rustls provider")
+        self.assert_one_error(
+            errors(pkg("cache", {"net": ["reqwest/default"]}, [dep("reqwest")])), "`reqwest/default`"
+        )
+        self.assert_one_error(
+            errors(pkg("cache", {"net": ["rustls?/default"]}, [dep("rustls")])), "`rustls?/default`"
+        )
+        # Without defaults they choose nothing.
+        self.assertEqual(errors(pkg("cache", deps=[("reqwest", None, ["json"], False)])), [])
+
     def test_dev_dependencies_and_test_support_are_exempt(self):
         self.assertEqual(
             errors(
@@ -199,6 +258,52 @@ class DbTlsSelectionTests(unittest.TestCase):
             "`redis/tokio-native-tls-comp`",
             "Redis",
         )
+
+
+
+class FixmeTests(unittest.TestCase):
+    def test_a_fixme_continues_over_its_comment_lines(self):
+        source = (
+            "fn a() {}\n"
+            "/// FIXME(TLS): we bypass x because y;\n"
+            "/// remove when upstream ships z (#1).\n"
+            "#[cfg(feature = \"x\")]\n"
+            "fn b() {}\n"
+        )
+        found = guard.fixmes_in("lib.rs", source)
+        self.assertEqual([(f.line, f.text) for f in found], [
+            (2, "FIXME(TLS): we bypass x because y; remove when upstream ships z (#1)."),
+        ])
+        found = guard.fixmes_in("Cargo.toml", "# FIXME(TLS): a manifest workaround;\n# remove when w (#2)\nx = 1\n")
+        self.assertEqual(found[0].text, "FIXME(TLS): a manifest workaround; remove when w (#2)")
+        self.assertEqual(guard.fixme_errors(found), [])
+
+    def test_a_fixme_without_remove_when_fails(self):
+        found = guard.fixmes_in("Cargo.toml", "# FIXME(TLS): bypass x\n# because y\nname = 1\n")
+        self.assertEqual(found[0].text, "FIXME(TLS): bypass x because y")
+        (error,) = guard.fixme_errors(found)
+        self.assertIn("Cargo.toml:1", error)
+        self.assertIn('without a "remove when" clause', error)
+
+    def test_the_next_fixme_ends_the_previous_one(self):
+        found = guard.fixmes_in("a.rs", "// FIXME(TLS): first\n// FIXME(TLS): second; remove when x (#3)\n")
+        self.assertEqual([f.text for f in found], ["FIXME(TLS): first", "FIXME(TLS): second; remove when x (#3)"])
+        self.assertEqual(len(guard.fixme_errors(found)), 1)
+
+    def test_a_block_comment_fixme_continues_to_its_end(self):
+        source = (
+            "/* FIXME(TLS): workaround;\n"
+            " * remove when upstream fixes this (#166)\n"
+            " */\n"
+            "fn a() {}\n"
+            "/* FIXME(TLS): one line; remove when x (#1) */ fn b() {}\n"
+        )
+        found = guard.fixmes_in("lib.rs", source)
+        self.assertEqual([f.text for f in found], [
+            "FIXME(TLS): workaround; remove when upstream fixes this (#166)",
+            "FIXME(TLS): one line; remove when x (#1)",
+        ])
+        self.assertEqual(guard.fixme_errors(found), [])
 
 
 if __name__ == "__main__":

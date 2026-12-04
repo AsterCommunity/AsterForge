@@ -815,6 +815,7 @@ dependencies = [
  "aster_forge_crypto",
  "aster_forge_http",
  "aster_forge_test",
+ "aster_forge_tls",
  "aster_forge_utils",
  "aster_forge_validation",
  "async-trait",
@@ -847,6 +848,7 @@ dependencies = [
 name = "aster_forge_http"
 version = "0.1.0-alpha.4"
 dependencies = [
+ "aster_forge_tls",
  "http 1.5.0",
  "rcgen",
  "reqwest",
@@ -913,6 +915,7 @@ dependencies = [
  "aster_forge_db",
  "aster_forge_http",
  "aster_forge_runtime",
+ "aster_forge_tls",
  "aster_forge_utils",
  "hashbrown 0.17.2",
  "opentelemetry",
@@ -1083,6 +1086,14 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+]
+
+[[package]]
+name = "aster_forge_tls"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "rustls",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -32,6 +32,7 @@ members = [
     "crates/aster_forge_storage_core",
     "crates/aster_forge_tasks",
     "crates/aster_forge_test",
+    "crates/aster_forge_tls",
     "crates/aster_forge_redis",
     "crates/aster_forge_utils",
     "crates/aster_forge_validation",
@@ -79,12 +80,14 @@ aster_forge_crypto = { path = "crates/aster_forge_crypto", version = "=0.1.0-alp
 aster_forge_db = { path = "crates/aster_forge_db", version = "=0.1.0-alpha.7", default-features = false }
 aster_forge_db_migration = { path = "crates/aster_forge_db_migration", version = "=0.1.0-alpha.4", default-features = false }
 aster_forge_events = { path = "crates/aster_forge_events", version = "=0.1.0-alpha.4" }
-aster_forge_http = { path = "crates/aster_forge_http", version = "=0.1.0-alpha.4" }
+# No TLS through the workspace: only a product (or a test that acts as one) chooses a backend.
+aster_forge_http = { path = "crates/aster_forge_http", version = "=0.1.0-alpha.4", default-features = false }
 aster_forge_metrics = { path = "crates/aster_forge_metrics", version = "=0.1.0-alpha.6", default-features = false }
 aster_forge_observability = { path = "crates/aster_forge_observability", version = "=0.1.0-alpha.6", default-features = false }
 aster_forge_runtime = { path = "crates/aster_forge_runtime", version = "=0.1.0-alpha.5" }
 aster_forge_tasks = { path = "crates/aster_forge_tasks", version = "=0.1.0-alpha.5", default-features = false }
 aster_forge_test = { path = "crates/aster_forge_test", version = "=0.1.0-alpha.5" }
+aster_forge_tls = { path = "crates/aster_forge_tls", version = "=0.1.0-alpha.1", default-features = false }
 aster_forge_redis = { path = "crates/aster_forge_redis", version = "=0.1.0-alpha.1", default-features = false }
 aster_forge_utils = { path = "crates/aster_forge_utils", version = "=0.1.0-alpha.4" }
 aster_forge_validation = { path = "crates/aster_forge_validation", version = "=0.1.0-alpha.2" }
@@ -158,7 +161,7 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 testcontainers = { version = "0.28", features = ["reusable-containers"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
-tokio-rustls = "0.26"
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12"] }
 tokio-util = "0.7"
 tower = "0.5"
 tracing = { version = "0.1.44", default-features = false }
