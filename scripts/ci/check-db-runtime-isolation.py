@@ -25,7 +25,7 @@ DOMAIN_CRATES = {
     "aster_forge_audit": {"capabilities": [""], "backend": ""},
     "aster_forge_config": {"capabilities": [""], "backend": ""},
     # The lock-order witness alone, with the MFA tables of the `mfa` capability, and with the
-    # verification token table of the `verification` capability.
+    # verification token and cooldown tables of the `verification` capability.
     "aster_forge_auth": {"capabilities": ["", "mfa", "verification"], "backend": ""},
     # The SMTP transport needs a TLS backend to build; choosing it stays as it is until #166.
     "aster_forge_mail": {"capabilities": [""], "backend": "rustls"},
