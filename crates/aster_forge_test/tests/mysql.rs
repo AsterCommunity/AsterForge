@@ -159,7 +159,10 @@ async fn start_drops_databases_left_by_exited_processes_and_keeps_live_ones() {
     let suite = TestContainerSuite::new("forge-test-mysql-stale");
     let container = MysqlTestContainer::start(&suite).await;
     let stale = unique_database_name("stale");
-    let undroppable = "x".repeat(65);
+    // Unique to this process, so concurrent runs never share the registration, and 65
+    // characters, one over MySQL's identifier limit.
+    let undroppable = format!("{:x<65}", unique_database_name("undroppable"));
+    assert_eq!(undroppable.len(), 65);
     let live = unique_database_name("live");
     let root = Database::connect(container.root_url())
         .await
