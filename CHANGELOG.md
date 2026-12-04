@@ -52,11 +52,12 @@ cutover: stop old instances before the new one migrates. (#139)
     `ensure_system_value_if_missing` use the store's connection. `ensure_defaults` now also
     deletes the deprecated keys, all in one transaction, and returns a `SeedReport`;
     `ensure_system_value_if_missing` returns `Seeded`.
-  - **Locks (D3).** `lock_key_in(&txn, key)` locks on every backend and returns the row as read
-    under the lock. PostgreSQL and MySQL use `SELECT … FOR UPDATE`. On SQLite it runs a no-op
-    `UPDATE` first, so a second process on the same file waits on `busy_timeout` instead of
-    failing with `SQLITE_BUSY` when it upgrades a read; call it before the transaction reads
-    anything. A waiter reads what the previous holder committed. It replaces `lock_by_key` and
+  - **Locks (D3).** `lock_key_in(txn, key)` locks on every backend and returns the row as read
+    under the lock. PostgreSQL and MySQL use `SELECT … FOR UPDATE`. On SQLite the transaction
+    already holds the writer lock from its `BEGIN IMMEDIATE` (#255), so a second writer waits at
+    its `BEGIN`; the lock also runs a no-op `UPDATE` of the row. A waiter reads what the previous
+    holder committed. Every `_in` method (`lock_key_in`, `upsert_in`, `delete_custom_in`,
+    `rewrite_value_in`) takes `txn: &impl aster_forge_db::transaction::InTransaction`. It replaces `lock_by_key` and
     the products' own no-op `update_many` locks. Every write that depends on the stored row (an
     upsert of an existing key, `delete_custom_in`, `rewrite_value_in`, the metadata repair in
     `ensure_defaults`) locks the row the same way and decides on the locked row, so a concurrent

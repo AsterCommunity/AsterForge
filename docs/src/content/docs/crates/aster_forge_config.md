@@ -363,7 +363,7 @@ store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出�
 
 **写入**。`SystemConfigUpsert { key, value, visibility, sensitivity, updated_by }`：registry 里的 key 按 registry 的元数据写成 system 行，`visibility` 被忽略；其他 key 是 `string` 类型的 custom 行，`visibility` 为 `None` 时保留原值（新行为 `private`）。`sensitivity`（#172 D6）只对 custom key 有效：对 system key 设置返回 `SensitivityOnSystemKey`；只能加不能去，对已敏感的行传 `NotSensitive` 返回 `SensitivityRemoval`，`None` 保留原值（新行为不敏感）。
 
-**锁**（#172 D3）。配置行就是锁的载体：注册开关、签名密钥、并发上限、登录方式这类决策都依赖某个配置值，在同一个事务里先 `lock_key_in` 再按返回的值决策，第二个持锁者会等第一个提交，然后读到它提交的值。PostgreSQL / MySQL 用 `SELECT … FOR UPDATE`；SQLite 没有行锁，`lock_key_in` 先对这一行做一次无变化的 `UPDATE` 拿到数据库写锁，所以另一个进程打开同一个文件时会在 `busy_timeout` 上等待，而不是先读到快照、升级写锁时报 `SQLITE_BUSY`。等锁超时返回 `SystemConfigStoreError::Database`，其 `database_error_kind()` 是 `LockTimeout`，可重试。行不存在返回 `KeyNotFound`。不另设命名锁原语。SQLite 上要在事务读任何东西之前调用 `lock_key_in`：已经读过的事务持有读快照，如果其他连接在此之后提交过，拿写锁会立即返回 `SQLITE_BUSY`，不会等待；这时要重启整个事务，只重试这条语句没有用。
+**锁**（#172 D3）。配置行就是锁的载体：注册开关、签名密钥、并发上限、登录方式这类决策都依赖某个配置值，在同一个事务里先 `lock_key_in` 再按返回的值决策，第二个持锁者会等第一个提交，然后读到它提交的值。PostgreSQL / MySQL 用 `SELECT … FOR UPDATE`；SQLite 没有行锁，Forge 的写事务以 `BEGIN IMMEDIATE` 开始（`aster_forge_db::transaction`），事务从 `BEGIN` 起就持有数据库写锁，另一个写者（本进程或另一个进程）在自己的 `BEGIN` 上按 `busy_timeout` 等待；`lock_key_in` 另外对这一行做一次无变化的 `UPDATE`，不依赖事务怎样开始。等锁超时返回 `SystemConfigStoreError::Database`，其 `database_error_kind()` 是 `LockTimeout`，可重试。行不存在返回 `KeyNotFound`。不另设命名锁原语。所有 `_in` 方法（`lock_key_in`、`upsert_in`、`delete_custom_in`、`rewrite_value_in`）的事务参数是 `txn: &impl aster_forge_db::transaction::InTransaction`：自己持有的事务传 `&txn`，`with_transaction` 回调里传 `txn`。
 
 依赖已存行的写入（已有 key 的 upsert、删除、改写）都先像 `lock_key_in` 一样锁住这一行，再按锁住的行判断，所以并发写入会等待事务结束，而不是被基于旧读取的决定覆盖：`upsert_in` 的敏感性检查、`delete_custom_in` 的 system 行保护和 `rewrite_value_in` 的改写都基于锁住的行。`ensure_defaults` 插入缺失的默认行，已有的行先锁住再修复元数据；播种从不清除敏感标记：registry 新声明的 key 如果原来是敏感的 custom 行，接管成 system 行后、以及之后每次播种都仍保持敏感，已脱敏的值不会因此开始显示。审计值按写入后返回行的 `is_sensitive` 脱敏，不按 registry 定义。
 
@@ -409,10 +409,10 @@ fn map_store_error(error: aster_forge_config::SystemConfigStoreError) -> Product
 | `SystemConfigDbBinding::new(&REGISTRY, DEPRECATED)` / `SystemConfigDbStore::new(db, ..)` / 自由函数 | `SystemConfigStore::connect_with(&ready, SystemConfigStoreConfig::new(&REGISTRY, DEPRECATED))` |
 | `find_all` / `find_by_key` / `find_cursor`（`SystemConfigCursorSlice`） | `list_all` / `find` / `list_page`（`aster_forge_api::CursorSlice<SystemConfigEntry>`） |
 | `find_visible_custom(db, include_authenticated)` | `list_visible_custom(ConfigAudience)` |
-| `lock_by_key(db, key)`，以及产品自己的无变化 `update_many` 锁 | `lock_key_in(&txn, key)`，返回加锁后的行 |
-| `upsert_prevalidated(db, request)` | `upsert_in(&txn, request)` / `upsert(request)`；`SystemConfigUpsert` 多了 `sensitivity` |
-| `delete_by_key` | `delete_custom_in(&txn, key)` |
-| 产品用 `ActiveModel` 改写存量值 | `rewrite_value_in(&txn, key, rewrite)` |
+| `lock_by_key(db, key)`，以及产品自己的无变化 `update_many` 锁 | `lock_key_in(txn, key)`，返回加锁后的行 |
+| `upsert_prevalidated(db, request)` | `upsert_in(txn, request)` / `upsert(request)`；`SystemConfigUpsert` 多了 `sensitivity` |
+| `delete_by_key` | `delete_custom_in(txn, key)` |
+| 产品用 `ActiveModel` 改写存量值 | `rewrite_value_in(txn, key, rewrite)` |
 | `ensure_defaults` + `delete_deprecated_keys` | `ensure_defaults()`（一个事务，返回 `SeedReport`） |
 | `ensure_system_value_if_missing` | 同名，返回 `Seeded` |
 | `present_system_config(model, ..)` / `PresentedSystemConfig::from_model` | `entry.present(..)` |
