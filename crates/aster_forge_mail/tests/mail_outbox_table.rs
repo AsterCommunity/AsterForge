@@ -43,7 +43,7 @@ const TABLE: &str = "aster_forge_mail_outbox";
 
 fn request(to_address: &str, now: DateTime<Utc>) -> MailOutboxCreate {
     MailOutboxCreate {
-        template_code: MailTemplateCode::LoginEmailCode,
+        template_code: MailTemplateCode::new("login_email_code"),
         to_address: to_address.to_owned(),
         to_name: Some("Operator".to_owned()),
         payload_json: StoredMailPayload::from(r#"{"code":"123456"}"#.to_owned()),
@@ -244,8 +244,10 @@ async fn facade_round_trip(backend: Backend) {
     let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
         .expect("store");
     let address = format!("{}@example.com", long("a", 255 - "@example.com".len()));
+    // A product's own code at the column's width.
+    let code = format!("share_notice_{}", long("x", 64 - "share_notice_".len()));
     let full = MailOutboxCreate {
-        template_code: MailTemplateCode::ExternalAuthEmailVerification,
+        template_code: MailTemplateCode::parse(&code).expect("64-byte code"),
         to_address: address.clone(),
         to_name: Some(long("Name ", 255)),
         payload_json: StoredMailPayload::from(format!("{{\"text\":\"{}\"}}", long("p", 60_000))),
@@ -254,6 +256,7 @@ async fn facade_round_trip(backend: Backend) {
     };
     let entry = store.create(full.clone()).await.expect("create");
     assert_eq!(entry.template_code, full.template_code);
+    assert_eq!(entry.template_code.as_str().len(), 64);
     assert_eq!(entry.to_address, address);
     assert_eq!(entry.to_address.len(), 255);
     assert_eq!(entry.to_name, full.to_name);
@@ -316,7 +319,8 @@ async fn invalid_requests_write_nothing(backend: Backend) {
     database.cleanup().await;
 }
 
-/// `create_in` commits and rolls back with the product's transaction.
+/// `create_in` commits and rolls back with the product's transaction, taken as the transaction
+/// itself or lent through a `TransactionRef` (as `aster_forge_auth`'s witness lends it).
 async fn create_in_follows_the_product_transaction(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
@@ -326,6 +330,13 @@ async fn create_in_follows_the_product_transaction(backend: Backend) {
         .create_in(&txn, request("rolled-back@example.com", Utc::now()))
         .await
         .expect("write");
+    store
+        .create_in(
+            &transaction::TransactionRef::new(&txn),
+            request("lent-rolled-back@example.com", Utc::now()),
+        )
+        .await
+        .expect("write through the lent transaction");
     transaction::rollback(txn).await.expect("rollback");
     assert_eq!(count_rows(&database.db, TABLE).await, 0);
 
@@ -334,9 +345,17 @@ async fn create_in_follows_the_product_transaction(backend: Backend) {
         .create_in(&txn, request("committed@example.com", Utc::now()))
         .await
         .expect("write");
+    let lent = store
+        .create_in(
+            &transaction::TransactionRef::new(&txn),
+            request("lent-committed@example.com", Utc::now()),
+        )
+        .await
+        .expect("write through the lent transaction");
     transaction::commit(txn).await.expect("commit");
-    assert_eq!(count_rows(&database.db, TABLE).await, 1);
+    assert_eq!(count_rows(&database.db, TABLE).await, 2);
     assert_eq!(entry.to_address, "committed@example.com");
+    assert_eq!(lent.to_address, "lent-committed@example.com");
     database.cleanup().await;
 }
 
@@ -395,6 +414,102 @@ async fn dispatch_marks_sent_and_retry(backend: Backend) {
         .expect("text");
     assert_eq!(payload, StoredMailPayload::CLEARED_JSON);
     database.cleanup().await;
+}
+
+/// A product code outside the codes Forge used to enumerate goes through enqueue, claim and
+/// delivery unchanged, and is stored as written.
+async fn a_product_template_code_round_trips(backend: Backend) {
+    const QUOTA_WARNING: MailTemplateCode = MailTemplateCode::new("quota_warning_90");
+    let database = TestDatabase::new(backend).await;
+    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
+        .expect("store");
+    let row = store
+        .create(MailOutboxCreate {
+            template_code: QUOTA_WARNING,
+            ..request("quota@example.com", Utc::now() - Duration::seconds(1))
+        })
+        .await
+        .expect("row");
+    assert_eq!(
+        stored_template_code(&database, row.id).await,
+        "quota_warning_90"
+    );
+    let delivered = std::sync::Mutex::new(Vec::new());
+    let sent = std::sync::Mutex::new(Vec::new());
+    let stats = store
+        .dispatch_due(
+            &aster_forge_mail::SystemMailOutboxClock,
+            &threshold_config(),
+            |row| async {
+                delivered.lock().expect("delivered").push(row.template_code);
+                Ok::<_, TestDispatchError>("Subject".to_owned())
+            },
+            |context, _attempt, _subject| async {
+                sent.lock().expect("sent").push(context.template_code);
+            },
+            |_context, _attempt, _error| async {},
+        )
+        .await
+        .expect("dispatch");
+    assert_eq!((stats.claimed, stats.sent), (1, 1));
+    assert_eq!(*delivered.lock().expect("delivered"), [QUOTA_WARNING]);
+    assert_eq!(*sent.lock().expect("sent"), ["quota_warning_90"]);
+    database.cleanup().await;
+}
+
+/// A row whose stored code breaks the rules (written outside the store) fails the listing with
+/// a database error instead of reaching delivery as an unchecked code.
+async fn a_stored_code_breaking_the_rules_fails_the_listing(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = MailOutboxStore::connect(&migrate_mail(&database.db).await.expect("migrate"))
+        .expect("store");
+    let row = store
+        .create(request(
+            "tampered@example.com",
+            Utc::now() - Duration::seconds(1),
+        ))
+        .await
+        .expect("row");
+    database
+        .db
+        .execute_unprepared(&format!(
+            "UPDATE {TABLE} SET template_code = 'Login-Code' WHERE id = {}",
+            row.id
+        ))
+        .await
+        .expect("tamper");
+    let error = store
+        .dispatch_due(
+            &aster_forge_mail::SystemMailOutboxClock,
+            &threshold_config(),
+            |_row| async { Ok::<_, TestDispatchError>("Subject".to_owned()) },
+            |_context, _attempt, _subject| async {},
+            |_context, _attempt, _error| async {},
+        )
+        .await
+        .expect_err("an invalid stored code");
+    assert!(
+        matches!(
+            error,
+            TestDispatchError::Store(MailOutboxStoreError::Database(_))
+        ),
+        "{error:?}"
+    );
+    database.cleanup().await;
+}
+
+async fn stored_template_code(database: &TestDatabase, id: i64) -> String {
+    database
+        .db
+        .query_one_raw(Statement::from_string(
+            database.backend(),
+            format!("SELECT template_code FROM {TABLE} WHERE id = {id}"),
+        ))
+        .await
+        .expect("code query")
+        .expect("row")
+        .try_get_by_index(0)
+        .expect("text")
 }
 
 /// A clock fixed at one instant: the tests' injected time.
@@ -949,13 +1064,18 @@ async fn adoption_moves_rows_and_ids(backend: Backend) {
         "the pending row"
     );
     // Imported rows start at state version 0, and the first claim fences them like any other.
+    // The imported row's code, written by a product's enum, reads back and delivers unchanged.
+    let delivered = std::sync::Mutex::new(Vec::new());
     let stats = store
         .dispatch_due(
             &aster_forge_mail::SystemMailOutboxClock,
             &threshold_config(),
-            |row| async move {
-                assert_eq!(row.id, 3, "the imported pending row");
-                Ok::<_, TestDispatchError>("Subject".to_owned())
+            |row| {
+                delivered
+                    .lock()
+                    .expect("delivered")
+                    .push((row.id, row.template_code));
+                async { Ok::<_, TestDispatchError>("Subject".to_owned()) }
             },
             |_context, _attempt, _subject| async {},
             |_context, _attempt, _error| async {},
@@ -963,6 +1083,10 @@ async fn adoption_moves_rows_and_ids(backend: Backend) {
         .await
         .expect("dispatch the imported row");
     assert_eq!((stats.claimed, stats.sent), (1, 1));
+    assert_eq!(
+        *delivered.lock().expect("delivered"),
+        [(3, MailTemplateCode::new("login_email_code"))]
+    );
     let next = store
         .create(request("after@example.com", Utc::now()))
         .await
@@ -984,6 +1108,8 @@ async fn contract(backend: Backend) {
     invalid_requests_write_nothing(backend).await;
     create_in_follows_the_product_transaction(backend).await;
     dispatch_marks_sent_and_retry(backend).await;
+    a_product_template_code_round_trips(backend).await;
+    a_stored_code_breaking_the_rules_fails_the_listing(backend).await;
     a_row_is_due_exactly_at_its_next_attempt(backend).await;
     a_processing_row_is_taken_over_exactly_when_stale(backend).await;
     for outcome in [

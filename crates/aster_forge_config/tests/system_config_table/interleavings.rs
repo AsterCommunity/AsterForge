@@ -1,4 +1,5 @@
-//! Every write that depends on the stored row decides on the locked row (`PostgreSQL`, `MySQL`):
+//! Every write that depends on the stored row decides on the locked row (`PostgreSQL`, `MySQL`;
+//! `SQLite` serializes writers at `BEGIN IMMEDIATE`, see [`interleavings`]):
 //! an operation paused right after its lock (a pause point) holds back a concurrent write, which
 //! the server shows waiting. Before the fix each operation read without a lock, the concurrent
 //! write committed first, and the operation then decided on its older read.
@@ -19,9 +20,11 @@ use super::{
     migrated, upsert,
 };
 
-/// The interleavings need the server's lock-wait view (`PostgreSQL`, `MySQL`); on `SQLite` every
-/// writer holds the database write lock, which `a_second_holder_waits_and_reads_the_committed_value`
-/// covers.
+/// Row-lock interleavings, run on `PostgreSQL` and `MySQL` only. `SQLite` has no row locks:
+/// Forge's write transactions begin `IMMEDIATE`, so an operation holds the database writer lock
+/// from its `BEGIN` and a concurrent writer cannot even begin until it commits; there is no
+/// window between an operation's lock and its write for another writer to enter.
+/// `a_second_holder_waits_and_reads_the_committed_value` checks that `SQLite` wait at `BEGIN`.
 pub(super) async fn interleavings(backend: Backend) {
     an_upsert_decides_on_the_locked_row(backend).await;
     a_delete_decides_on_the_locked_row(backend).await;

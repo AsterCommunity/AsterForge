@@ -62,9 +62,9 @@ pub use migrations::{legacy, migrations};
 pub use outbox::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats, MailOutboxClaim,
     MailOutboxDeliveryFailureDecision, MailOutboxDispatchConfig, MailOutboxDispatchContext,
-    MailOutboxDispatchRow, MailOutboxMark, MailOutboxRetryPolicy, MailOutboxStatus,
-    MailTemplateCode, StoredMailPayload, dispatch_mail_outbox, drain_mail_outbox, retry_mark_sent,
-    truncate_error,
+    MailOutboxDispatchRow, MailOutboxFieldProblem, MailOutboxMark, MailOutboxRetryPolicy,
+    MailOutboxStatus, MailTemplateCode, StoredMailPayload, dispatch_mail_outbox, drain_mail_outbox,
+    retry_mark_sent, truncate_error,
 };
 pub use sender::{
     DEFAULT_SMTP_SEND_TIMEOUT_SECS, MailDeliveryError, MailSendResult, MailSender,
@@ -73,8 +73,8 @@ pub use sender::{
 };
 #[cfg(feature = "store")]
 pub use store::{
-    DOMAIN, MailOutboxClock, MailOutboxCreate, MailOutboxEntry, MailOutboxField,
-    MailOutboxFieldProblem, MailOutboxStore, MailOutboxStoreError, SystemMailOutboxClock,
+    DOMAIN, MailOutboxClock, MailOutboxCreate, MailOutboxEntry, MailOutboxField, MailOutboxStore,
+    MailOutboxStoreError, SystemMailOutboxClock,
 };
 pub use template::{
     MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateDefinition, MailTemplateRegistrar,

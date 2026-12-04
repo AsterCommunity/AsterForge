@@ -21,15 +21,15 @@
 //! made on an older read.
 
 use aster_forge_api::CursorSlice;
+use aster_forge_db::DbError;
 use aster_forge_db::lock::LockingSelect;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
-use aster_forge_db::{DbError, transaction};
+use aster_forge_db::transaction::{self, InTransaction};
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DatabaseConnection,
-    DatabaseTransaction, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
-    TryInsertResult,
+    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, TryInsertResult,
 };
 
 use crate::registry::ConfigSeedRecord;
@@ -320,14 +320,11 @@ impl SystemConfigStore {
     /// Config rows are the lock carrier for decisions that depend on their value (registration,
     /// a signature key, a concurrency limit): the returned row is the value to decide on, current
     /// as of the lock (a waiter sees what the previous holder committed). `PostgreSQL` and
-    /// `MySQL` take `SELECT … FOR UPDATE`. `SQLite` has no row locks: the lock is a no-op
-    /// `UPDATE` of the row, which takes the database write lock, so a second process on the same
-    /// file waits on `busy_timeout`.
-    ///
-    /// On `SQLite`, call it before the transaction reads anything: a transaction that already
-    /// read holds a read snapshot, and if another connection committed since, the write lock
-    /// fails at once with `SQLITE_BUSY` instead of waiting. Restart the whole transaction then;
-    /// retrying the statement alone cannot succeed.
+    /// `MySQL` take `SELECT … FOR UPDATE`. `SQLite` has no row locks: Forge's write transactions
+    /// begin `IMMEDIATE` (`aster_forge_db::transaction`), so the transaction holds the database
+    /// writer lock from its `BEGIN` and a second writer, in this process or another, waits at its
+    /// own `BEGIN` on `busy_timeout`. The lock also runs a no-op `UPDATE` of the row, so it holds
+    /// whatever way the transaction began.
     ///
     /// # Errors
     ///
@@ -335,7 +332,7 @@ impl SystemConfigStore {
     /// [`SystemConfigStoreError::Database`] when the lock fails (a lock wait timeout included).
     pub async fn lock_key_in(
         &self,
-        txn: &DatabaseTransaction,
+        txn: &impl InTransaction,
         key: &str,
     ) -> Result<SystemConfigEntry> {
         lock_row(txn, key)
@@ -358,7 +355,7 @@ impl SystemConfigStore {
     /// attempt and the lock; [`SystemConfigStoreError::Database`] when a statement fails.
     pub async fn upsert_in(
         &self,
-        txn: &DatabaseTransaction,
+        txn: &impl InTransaction,
         request: SystemConfigUpsert<'_>,
     ) -> Result<SystemConfigEntry> {
         upsert_row(txn, self.config.registry, request).await
@@ -384,7 +381,7 @@ impl SystemConfigStore {
     /// [`SystemConfigStoreError::KeyNotFound`] when no row has the key,
     /// [`SystemConfigStoreError::SystemKeyDeletionForbidden`] for a system row, and
     /// [`SystemConfigStoreError::Database`] when a statement fails.
-    pub async fn delete_custom_in(&self, txn: &DatabaseTransaction, key: &str) -> Result<()> {
+    pub async fn delete_custom_in(&self, txn: &impl InTransaction, key: &str) -> Result<()> {
         let existing = lock_row(txn, key)
             .await?
             .ok_or_else(|| key_not_found(key))?;
@@ -415,7 +412,7 @@ impl SystemConfigStore {
     /// error: nothing is rewritten.
     pub async fn rewrite_value_in(
         &self,
-        txn: &DatabaseTransaction,
+        txn: &impl InTransaction,
         key: &str,
         rewrite: impl FnOnce(&str) -> Option<String>,
     ) -> Result<bool> {
@@ -505,7 +502,7 @@ async fn find_model<C: ConnectionTrait>(db: &C, key: &str) -> Result<Option<Mode
 
 /// Locks the row with `key` until `txn` ends and returns it as read under the lock (see
 /// [`SystemConfigStore::lock_key_in`]); `None` when no row has the key.
-async fn lock_row(txn: &DatabaseTransaction, key: &str) -> Result<Option<Model>> {
+async fn lock_row(txn: &impl InTransaction, key: &str) -> Result<Option<Model>> {
     if txn.get_database_backend() == DatabaseBackend::Sqlite {
         let updated = Entity::update_many()
             .col_expr(Column::Key, Expr::col(Column::Key))
@@ -539,7 +536,7 @@ enum InsertOrLock {
 /// between the insert attempt and the lock (a concurrent delete that held it) gets one more
 /// insert attempt.
 async fn insert_or_lock(
-    txn: &DatabaseTransaction,
+    txn: &impl InTransaction,
     row: impl Fn() -> ActiveModel,
     key: &str,
 ) -> Result<InsertOrLock> {
@@ -555,7 +552,7 @@ async fn insert_or_lock(
 }
 
 async fn upsert_row(
-    txn: &DatabaseTransaction,
+    txn: &impl InTransaction,
     registry: &'static ConfigRegistry,
     request: SystemConfigUpsert<'_>,
 ) -> Result<SystemConfigEntry> {
@@ -626,7 +623,7 @@ async fn upsert_row(
 }
 
 async fn ensure_defaults_in(
-    txn: &DatabaseTransaction,
+    txn: &impl InTransaction,
     config: SystemConfigStoreConfig,
     seeds: Vec<ConfigSeedRecord>,
 ) -> Result<SeedReport> {

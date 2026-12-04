@@ -19,8 +19,8 @@ fn main() {
 #[cfg(any(feature = "aws-lc-rs", feature = "rust-crypto"))]
 mod jwt {
     use aster_forge_auth::{
-        AuthError, AuthTokenType, FixedClock, JwtAlgorithm, JwtKey, JwtPolicy, JwtSigner,
-        JwtVerifier, RandomIdSource, Restriction, SessionId, SessionVersion, Subject,
+        AccountPublicId, AuthError, AuthTokenType, FixedClock, JwtAlgorithm, JwtKey, JwtPolicy,
+        JwtSigner, JwtVerifier, RandomIdSource, Restriction, SessionId, SessionVersion,
         initialize_jwt_crypto_provider,
     };
     use std::sync::Arc;
@@ -75,7 +75,7 @@ mod jwt {
             );
             let verifier = JwtVerifier::new(key, policy, clock);
             let result = signer.issue(
-                Subject::new("42").unwrap(),
+                AccountPublicId::generate(),
                 SessionId::new("s").unwrap(),
                 SessionVersion::new(7),
                 Restriction::None,

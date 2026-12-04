@@ -22,11 +22,11 @@ aster_forge_metrics = { git = "https://github.com/AsterCommunity/AsterForge" }
 
 ## Features
 
-Default features: `rustls-aws-lc-rs`, forwarded only when OTLP activates HTTP.
+Default features: none.
 
-Available features: `allocator-metrics`, `backend-prometheus`, `otlp`, `runtime-health`, `rustls-aws-lc-rs`, `rustls-ring`, `native-tls`. Select features according to the integration documentation.
+Available features: `allocator-metrics`, `backend-prometheus`, `basic-auth`, `cache`, `db`, `otlp`, `runtime-health`. Select features according to the integration documentation.
 
-For a different OTLP TLS backend, disable default features and select it explicitly; ring provider initialization belongs to the product entrypoint. These backend controls were introduced in the published `0.1.0-alpha.2`; this candidate retains that feature contract.
+This crate chooses no TLS backend: the OTLP exporter uses the one the product compiles into `aster_forge_http` (RFC 0003). Without one, an `https` endpoint fails validation at startup with `MetricError::Tls`.
 
 ## Documentation
 

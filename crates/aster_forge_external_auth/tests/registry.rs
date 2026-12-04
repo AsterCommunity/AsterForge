@@ -388,7 +388,13 @@ fn empty_registry_allows_external_driver_and_validates_provider_configs() {
         .add(StaticProviderDriver::oidc())
         .expect("external OIDC driver should register");
 
-    let provider = provider_config(ExternalAuthProviderKind::Oidc, ExternalAuthProtocol::Oidc);
+    let mut provider = provider_config(ExternalAuthProviderKind::Oidc, ExternalAuthProtocol::Oidc);
+    // Loopback http endpoints: this checks the registry, not the TLS backend (an https endpoint
+    // also needs one in aster_forge_http, which this crate's own builds don't compile).
+    provider.issuer_url = Some("http://127.0.0.1:8080".to_string());
+    provider.authorization_url = Some("http://127.0.0.1:8080/authorize".to_string());
+    provider.token_url = Some("http://127.0.0.1:8080/token".to_string());
+    provider.userinfo_url = Some("http://127.0.0.1:8080/userinfo".to_string());
     let descriptor = registry
         .validate_provider_config(&provider)
         .expect("matching provider config should validate");

@@ -9,6 +9,8 @@ use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
 
+use crate::MailTemplateCode;
+
 /// Rendered mail bodies produced from a template and placeholder values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedMail {
@@ -76,8 +78,8 @@ impl TemplateVariableSpec {
 /// Registered metadata for one product mail template.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailTemplateDefinition {
-    /// Stable product template code.
-    pub code: &'static str,
+    /// The product's template code, the one its outbox rows store.
+    pub code: MailTemplateCode,
     /// Product-owned configuration category.
     pub category: &'static str,
     /// Product-owned i18n group label key.
@@ -90,7 +92,7 @@ impl MailTemplateDefinition {
     /// Creates a registered template definition.
     #[must_use]
     pub const fn new(
-        code: &'static str,
+        code: MailTemplateCode,
         category: &'static str,
         label_i18n_key: &'static str,
         variables: &'static [TemplateVariableSpec],
@@ -155,7 +157,7 @@ impl MailTemplateRegistry {
     pub fn get(&self, code: &str) -> Option<&'static MailTemplateDefinition> {
         self.definitions
             .iter()
-            .find(|definition| definition.code == code)
+            .find(|definition| definition.code.as_str() == code)
     }
 
     /// Validates that this static registry has unique template codes and variable keys.
@@ -224,7 +226,7 @@ impl MailTemplateCatalog {
         self.definitions
             .iter()
             .copied()
-            .find(|definition| definition.code == code)
+            .find(|definition| definition.code.as_str() == code)
     }
 }
 
@@ -269,22 +271,20 @@ impl MailTemplateCatalogBuilder {
 /// Validation error returned when a template registry has ambiguous registrations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MailTemplateRegistryError {
-    /// A template code is empty.
-    EmptyTemplateCode,
     /// The same template code was registered more than once.
     DuplicateTemplateCode {
         /// Duplicated template code.
-        code: &'static str,
+        code: MailTemplateCode,
     },
     /// A variable key is empty for a template.
     EmptyVariableKey {
         /// Template code containing the empty variable key.
-        template_code: &'static str,
+        template_code: MailTemplateCode,
     },
     /// The same variable key was registered more than once for one template.
     DuplicateVariableKey {
         /// Template code containing the duplicated variable key.
-        template_code: &'static str,
+        template_code: MailTemplateCode,
         /// Duplicated variable key.
         key: &'static str,
     },
@@ -293,7 +293,6 @@ pub enum MailTemplateRegistryError {
 impl fmt::Display for MailTemplateRegistryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyTemplateCode => formatter.write_str("mail template code must not be empty"),
             Self::DuplicateTemplateCode { code } => {
                 write!(
                     formatter,
@@ -321,12 +320,9 @@ where
     let mut template_codes = HashSet::new();
 
     for definition in definitions {
-        if definition.code.is_empty() {
-            return Err(MailTemplateRegistryError::EmptyTemplateCode);
-        }
-        if !template_codes.insert(definition.code) {
+        if !template_codes.insert(&definition.code) {
             return Err(MailTemplateRegistryError::DuplicateTemplateCode {
-                code: definition.code,
+                code: definition.code.clone(),
             });
         }
 
@@ -334,12 +330,12 @@ where
         for variable in definition.variables {
             if variable.key.is_empty() {
                 return Err(MailTemplateRegistryError::EmptyVariableKey {
-                    template_code: definition.code,
+                    template_code: definition.code.clone(),
                 });
             }
             if !variable_keys.insert(variable.key) {
                 return Err(MailTemplateRegistryError::DuplicateVariableKey {
-                    template_code: definition.code,
+                    template_code: definition.code.clone(),
                     key: variable.key,
                 });
             }
@@ -621,26 +617,32 @@ mod tests {
         MailTemplateRegistry, MailTemplateRegistryError, TemplatePlaceholderSet,
         TemplateVariableSpec, escape_html, html_to_text, render_placeholders, render_template,
     };
+    use crate::MailTemplateCode;
+
+    const WELCOME: MailTemplateCode = MailTemplateCode::new("welcome");
+    const PASSWORD_RESET: MailTemplateCode = MailTemplateCode::new("password_reset");
 
     const VARIABLES: &[TemplateVariableSpec] = &[
         TemplateVariableSpec::new("username", "username_label", "username_desc"),
         TemplateVariableSpec::new("site_name", "site_name_label", "site_name_desc"),
     ];
     const DEFINITIONS: &[MailTemplateDefinition] = &[MailTemplateDefinition::new(
-        "welcome",
+        WELCOME,
         "mail_template",
         "welcome_label",
         VARIABLES,
     )];
-    const SECOND_DEFINITION: MailTemplateDefinition = MailTemplateDefinition::new(
-        "password_reset",
+    // A single definition is a `static`: the code's `Cow` keeps a `const` from being promoted to
+    // `&'static` at `register(&...)`.
+    static SECOND_DEFINITION: MailTemplateDefinition = MailTemplateDefinition::new(
+        PASSWORD_RESET,
         "mail_template",
         "password_reset_label",
         VARIABLES,
     );
     const DUPLICATE_CODE_DEFINITIONS: &[MailTemplateDefinition] = &[
-        MailTemplateDefinition::new("welcome", "mail_template", "welcome_label", VARIABLES),
-        MailTemplateDefinition::new("welcome", "mail_template", "welcome_label", VARIABLES),
+        MailTemplateDefinition::new(WELCOME, "mail_template", "welcome_label", VARIABLES),
+        MailTemplateDefinition::new(WELCOME, "mail_template", "welcome_label", VARIABLES),
     ];
     const DUPLICATE_VARIABLES: &[TemplateVariableSpec] = &[
         TemplateVariableSpec::new("username", "username_label", "username_desc"),
@@ -648,7 +650,7 @@ mod tests {
     ];
     const DUPLICATE_VARIABLE_DEFINITIONS: &[MailTemplateDefinition] =
         &[MailTemplateDefinition::new(
-            "welcome",
+            WELCOME,
             "mail_template",
             "welcome_label",
             DUPLICATE_VARIABLES,
@@ -666,8 +668,8 @@ mod tests {
         assert_eq!(groups[0].label_i18n_key, "welcome_label");
         assert_eq!(groups[0].variables[0].token, "{{username}}");
         assert_eq!(
-            registry.get("welcome").map(|definition| definition.code),
-            Some("welcome")
+            registry.get("welcome").map(|definition| &definition.code),
+            Some(&WELCOME)
         );
         assert!(registry.get("missing").is_none());
         registry.validate().unwrap();
@@ -683,7 +685,7 @@ mod tests {
         let codes = catalog
             .definitions()
             .iter()
-            .map(|definition| definition.code)
+            .map(|definition| definition.code.as_str())
             .collect::<Vec<_>>();
 
         assert_eq!(codes, vec!["welcome", "password_reset"]);
@@ -698,8 +700,8 @@ mod tests {
         assert_eq!(
             catalog
                 .get("password_reset")
-                .map(|definition| definition.code),
-            Some("password_reset")
+                .map(|definition| &definition.code),
+            Some(&PASSWORD_RESET)
         );
     }
 
@@ -721,7 +723,7 @@ mod tests {
             catalog
                 .definitions()
                 .iter()
-                .map(|definition| definition.code)
+                .map(|definition| definition.code.as_str())
                 .collect::<Vec<_>>(),
             vec!["welcome", "password_reset"]
         );
@@ -733,7 +735,7 @@ mod tests {
 
         assert_eq!(
             registry.validate(),
-            Err(MailTemplateRegistryError::DuplicateTemplateCode { code: "welcome" })
+            Err(MailTemplateRegistryError::DuplicateTemplateCode { code: WELCOME })
         );
     }
 
@@ -746,7 +748,7 @@ mod tests {
         assert_eq!(
             error,
             MailTemplateRegistryError::DuplicateVariableKey {
-                template_code: "welcome",
+                template_code: WELCOME,
                 key: "username",
             }
         );

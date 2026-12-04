@@ -71,11 +71,12 @@ cutover: stop old instances before the new one migrates. (#139)
     `ensure_system_value_if_missing` use the store's connection. `ensure_defaults` now also
     deletes the deprecated keys, all in one transaction, and returns a `SeedReport`;
     `ensure_system_value_if_missing` returns `Seeded`.
-  - **Locks (D3).** `lock_key_in(&txn, key)` locks on every backend and returns the row as read
-    under the lock. PostgreSQL and MySQL use `SELECT … FOR UPDATE`. On SQLite it runs a no-op
-    `UPDATE` first, so a second process on the same file waits on `busy_timeout` instead of
-    failing with `SQLITE_BUSY` when it upgrades a read; call it before the transaction reads
-    anything. A waiter reads what the previous holder committed. It replaces `lock_by_key` and
+  - **Locks (D3).** `lock_key_in(txn, key)` locks on every backend and returns the row as read
+    under the lock. PostgreSQL and MySQL use `SELECT … FOR UPDATE`. On SQLite the transaction
+    already holds the writer lock from its `BEGIN IMMEDIATE` (#255), so a second writer waits at
+    its `BEGIN`; the lock also runs a no-op `UPDATE` of the row. A waiter reads what the previous
+    holder committed. Every `_in` method (`lock_key_in`, `upsert_in`, `delete_custom_in`,
+    `rewrite_value_in`) takes `txn: &impl aster_forge_db::transaction::InTransaction`. It replaces `lock_by_key` and
     the products' own no-op `update_many` locks. Every write that depends on the stored row (an
     upsert of an existing key, `delete_custom_in`, `rewrite_value_in`, the metadata repair in
     `ensure_defaults`) locks the row the same way and decides on the locked row, so a concurrent
@@ -146,6 +147,19 @@ cutover: stop old instances before the new one migrates. (#139)
   it (Drive's tunnel owner builds one per call today); import the component,
   `check_runtime_lease_fence`, the legacy builders and `legacy::import()` from
   `aster_forge_runtime`. (#172, #180)
+
+- **`aster_forge_tls`: the product-wide rustls crypto provider (RFC 0003, #166)** — a new L0
+  crate with the features `aws-lc-rs` (recommended) and `ring` (supported for compatibility);
+  both together are a `compile_error!`. Each driver crate's `rustls-aws-lc-rs` / `rustls-ring`
+  enables the matching one, so two crates with different providers fail to compile instead of
+  leaving rustls without a process default (which panics redis-rs and reqwest's provider-less
+  rustls). The feature also enables that provider in `rustls` itself. **Nothing is installed at
+  run time** (RFC 0003 rule 5): rustls derives its process default from its features when
+  exactly one provider is compiled in; a product must not enable a second one on rustls directly
+  (check with `cargo tree -e features -i rustls`). rustls's `custom-provider` feature is not
+  supported.
+  `TlsNotCompiled { krate, what }` is the one error for a configuration that requires TLS in a
+  build without a backend.
 
 - **The scheduled task table moves into `aster_forge_tasks` (breaking, RFC 0001 phase 3)** —
   `aster_forge_scheduled_tasks` is now owned by `aster_forge_tasks`: the crate-private entity and
@@ -776,6 +790,97 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`SQLite` write transactions begin `IMMEDIATE` (behaviour change)** —
+  `aster_forge_db::transaction::begin`, and so `with_transaction`, `with_transaction_retry`,
+  `with_effects` and `with_effects_retry`, start every top-level `SQLite` transaction with
+  `BEGIN IMMEDIATE`: it takes the database's writer lock at BEGIN and holds it to the end. A
+  deferred transaction that read and then wrote after another writer (a second pool or process on
+  the same file) had committed failed with `SQLITE_BUSY_SNAPSHOT`, without a busy wait; now the
+  second writer waits at its own BEGIN for up to the busy timeout (15 s on Forge connections) and
+  fails there as `DatabaseErrorKind::LockTimeout` if the lock stays held. Within one process
+  nothing changes in practice, since Forge's `SQLite` writer pool already has one connection.
+  Behaviour change: a `with_transaction` that only reads now holds the writer lock until it ends
+  (read through `with_read_snapshot`, which is unchanged and takes no writer lock), and a write
+  transaction on the read-only `SQLite` reader handle fails at BEGIN. `PostgreSQL` and `MySQL`
+  ignore the mode; nested calls are still savepoints. On `SQLite`,
+  `aster_forge_runtime::check_runtime_lease_fence` now holds off a takeover from another process until the guarded
+  transaction ends, as `FOR UPDATE` does on the other backends.
+- **`InTransaction`: one parameter type for every `_in` method (breaking)** —
+  `aster_forge_db::transaction::InTransaction` is a sealed `ConnectionTrait` implemented for
+  `sea_orm::DatabaseTransaction` and the new `TransactionRef<'t>`, which lends a transaction for
+  statements only (no savepoint, commit, rollback or access to the raw transaction). A pool or
+  `DatabaseConnection` does not implement it, so an `_in` call outside a transaction does not
+  compile. `AuditLogStore::create_in` / `create_many_in`, `MailOutboxStore::create_in` and
+  `aster_forge_runtime::check_runtime_lease_fence` take `txn: &impl InTransaction` instead of `&DatabaseTransaction`,
+  and `aster_forge_auth`'s `AuthTxn::transaction()` returns `&TransactionRef<'t>` instead of an
+  opaque `&impl ConnectionTrait`, so other domains' `_in` methods run inside
+  `with_auth_transaction`. Migration: pass `&txn` for a transaction you own (`let txn =
+  transaction::begin(..)`), and `txn` itself inside a `with_transaction` / `with_effects`
+  callback, where it is already `&DatabaseTransaction`: `&txn` there is `&&DatabaseTransaction`,
+  which the old concrete parameter accepted by deref coercion but `&impl InTransaction` does not
+  (a reference to an `InTransaction` cannot be one, since sea-orm has no `ConnectionTrait` for
+  references and the orphan rule forbids adding it). Inside `with_auth_transaction` pass
+  `auth.transaction()` as is. A product
+  helper that should accept both takes `&impl InTransaction`; a function pointer cannot use
+  `impl Trait`, so one that named `&DatabaseTransaction` keeps that concrete type and the generic
+  method is instantiated for it by inference.
+
+- **`aster_forge_http` chooses its TLS backend at compile time (breaking, RFC 0003, #166)** —
+  exactly one of `rustls-aws-lc-rs` (now the **default**), `rustls-ring` or `native-tls`
+  (`native-tls-vendored` implies `native-tls`); two are a `compile_error!`, none means plaintext
+  only. Removed: `TlsBackend`, `HttpClientBuilder::tls_backend`, `resolved_tls_backend`,
+  `HttpClientSettings::tls_backend`, `HttpClientBuildError::TlsBackendNotChosen` and the
+  provider-less `rustls` feature. `build()` names the compiled backend to reqwest. Products
+  install no provider: under `rustls-ring`, reqwest's `rustls-no-provider` reads only an
+  installed default and panics without one, so `build()` / `build_blocking()` first call
+  `rustls::ClientConfig::builder()`, which makes rustls derive its default from its features (the
+  path redis-rs takes).
+  **Intermediate crates choose nothing:** `aster_forge_external_auth` and `aster_forge_metrics`
+  lose their `rustls-aws-lc-rs`, `rustls-ring`, `native-tls` and `native-tls-vendored` features
+  (and the default one), `MetricError::TlsBackendNotChosen` and external_auth's "both backends"
+  configuration error are removed, and the workspace declares `aster_forge_http` with
+  `default-features = false`. New `aster_forge_http::require_tls(what)` tells a component at
+  construction whether `https` is possible in this build (`TlsNotCompiled` otherwise);
+  `OtlpMetricsConfig::validate` uses it, so an `https` endpoint without a TLS backend fails at
+  startup with the new `MetricError::Tls(TlsNotCompiled)` instead of at every export, and
+  `ExternalAuthProviderRegistry::validate_provider_config` uses it, so a provider with an `https`
+  endpoint fails there with the new `ExternalAuthError::Tls(TlsNotCompiled)` instead of at its
+  first request. `check-db-tls-selection.py` now also fails an intermediate crate
+  that enables an HTTP backend (directly, by forwarding, or through http's default features) or a
+  rustls provider. Migration: delete every `.tls_backend(TlsBackend::…)` call (AsterACME:
+  `crates/aster_acme/src/http_client.rs:21`, `crates/aster_acme_dns_http/src/lib.rs:81`); choose
+  the backend on `aster_forge_http` only (`aster_forge_http = { …, features = [...] }` keeps
+  `rustls-aws-lc-rs`; `default-features = false, features = ["native-tls"]` for native TLS);
+  remove `rustls-*` / `native-tls*` from `aster_forge_external_auth` and `aster_forge_metrics`
+  dependencies (enable them on `aster_forge_http` instead); match
+  `HttpClientBuildError::Transport` only; add arms for `MetricError::Tls` and `ExternalAuthError::Tls`; drop any application
+  provider installation (keeping it is harmless: an installed provider wins over the derived
+  one). A crate of the product that depends on
+  `aster_forge_http` with default features while another selects `native-tls` now fails to
+  compile: set `default-features = false` there.
+
+- **Products supply their own mail template codes (breaking, #181)** — `aster_forge_mail` no
+  longer enumerates product account flows: the closed `MailTemplateCode` enum (eight account
+  mails) becomes a validated newtype over the product's code, used by `MailOutboxCreate`,
+  `MailOutboxEntry`, the outbox column and `MailTemplateDefinition::code`, so the outbox carries
+  any mail a product registers. A code is 1 to 64 bytes (`MailTemplateCode::MAX_BYTES`, the column
+  width), a lowercase ASCII letter followed by `[a-z0-9_]`: ASCII keeps the byte limit exact on
+  `varchar(64)`, lowercase keeps codes distinct under MySQL's case-insensitive collation, and the
+  stored value stays readable and safe as a log field or metric label. `MailTemplateCode::new`
+  validates a literal at compile time; `MailTemplateCode::parse` validates runtime input and
+  returns a `MailOutboxFieldProblem` (`Empty`, `TooLong`, and the new `InvalidStart` and
+  `InvalidCharacter`), which now lives in `outbox` and is available without `store`. Stored rows
+  are read through the same rules, so a value written outside the store fails the listing with a
+  `Database` error. Removed: the enum variants, `MailOutboxField::TemplateCode` and
+  `MailTemplateRegistryError::EmptyTemplateCode` (both unreachable now); the registry errors carry
+  the `MailTemplateCode`. Migration: no data migration, every code Drive and Yggdrasil store today
+  is valid. Products define their codes as `const` items
+  (`const PASSWORD_RESET: MailTemplateCode = MailTemplateCode::new("password_reset");`) or map
+  their own enum to them, pass them in `MailOutboxCreate::template_code` and
+  `MailTemplateDefinition::new`, and match on `entry.template_code.as_str()` (or compare with their
+  constants) instead of the enum. A single `MailTemplateDefinition` passed as
+  `register(&DEFINITION)` must be a `static`, since the code's `Cow` keeps a `const` from being
+  promoted to `&'static`; definitions in a `const` slice are unchanged.
 - **One shared idempotency key: `aster_forge_utils::idempotency_key::IdempotencyKey` replaces
   `TaskDedupeKey` (breaking, #232)** — the caller-supplied identity of one logical create now has
   a single type for every store that dedupes inserts (task enqueueing today; the mail outbox
@@ -795,6 +900,24 @@ cutover: stop old instances before the new one migrates. (#139)
   `scheduled_task_dedupe_key` builds from ASCII names without spaces are unchanged. A product
   `dedupe_key` column under a case-insensitive MySQL collation should move to
   `ddl::binary_key` (`utf8mb4_0900_bin`).
+- **The JWT subject is the account's public id, `AccountPublicId` (breaking, #227)** —
+  `aster_forge_auth::AccountPublicId` is a random UUID v4 the product keeps in its own account
+  column (`AccountPublicId::generate()`, unique, never changed) and resolves to its internal
+  `AccountId`; nothing converts between the two. It is the only JWT subject:
+  `JwtSigner::issue`, `TokenClaims::sub`, `RefreshSession::subject` and
+  `RefreshRotationRequest::subject` take it. `Subject` is removed without replacement, so an
+  integer or any other string can no longer be a subject. Its only text form is the canonical
+  lowercase hyphenated one (`FromStr`; `TryFrom<Uuid>` for a UUID column), and both accept only
+  version 4 of the RFC 9562 variant (`AccountPublicIdError::{NotCanonical, NotVersion4}`). A token
+  whose `sub` is anything else fails verification with `InvalidToken`. **Every session ends at
+  upgrade:** tokens issued before carry the integer id as `sub`, are rejected, and the user signs
+  in again; there is no compatibility path. The upgrade must also delete (or revoke) every stored
+  refresh session, since all were issued with the integer subject, and build
+  `RefreshSession::subject` from the public-id column instead of the internal id; rejecting the
+  tokens alone leaves those sessions listed until they expire. Adoption: AsterDrive adds the column
+  (AsterCommunity/AsterDrive#749) and AsterYggdrasil uses its existing `public_uuid`, both
+  server-generated v4, canonical lowercase, unique and immutable; both stop writing the integer id
+  into `sub`. `uuid` is now a required dependency of `aster_forge_auth`.
 - **`aster_forge_redis`: the one place that selects Redis TLS (breaking, #166 follow-up)** — a
   new L0 crate owns Redis client construction (`RedisEndpoint`, `client()`,
   `connection_manager()` with an explicit `RedisConnectionPolicy`, the typed `RedisClientError`)

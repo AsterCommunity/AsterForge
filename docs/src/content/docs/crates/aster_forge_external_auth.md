@@ -253,9 +253,6 @@ observer 优先于 fallback UA。OAuth2 token/userinfo、GitHub/QQ 扩展请求�
 
 ## HTTP 编译能力与 TLS 后端
 
-alpha.1 之后，连接器显式请求 HTTP 的 `json` 和 crypto 的 `sha256`，不再引入 Argon2 或 secret-envelope 算法。默认保留 `oidc`、`oauth2`、`rustls-aws-lc-rs`。关闭默认 features 后分别选择 provider 和 `rustls-aws-lc-rs`、`rustls-ring` 或 `native-tls`；ring 需要产品入口显式安装 provider。TLS 只在 HTTP 连接器存在时转发；产品注入的客户端仍拥有运行时策略。
+alpha.1 之后，连接器显式请求 HTTP 的 `json` 和 crypto 的 `sha256`，不再引入 Argon2 或 secret-envelope 算法。默认 feature 是 `oidc`、`oauth2`。
 
-需要系统 TLS 或 vendored OpenSSL 时分别使用 `native-tls` 或 `native-tls-vendored`；两者都不是默认路径。
-rustls 与 native-tls 都编译进来时，没有 `outbound_http_client` 的 provider 在构建 HTTP client 时返回
-`ExternalAuthError::Config`，信息写明两个后端和修复方法：传入用 `HttpClientBuilder::tls_backend(..)` 选定后端的 client。
-Forge 不替产品选 native-tls（#166）。`reqwest` 的 `default-features = false` 是刻意的，TLS 后端由产品 feature 统一选择。
+这个 crate 是中间 crate，不选 TLS（RFC 0003，#166）：没有 TLS feature，依赖 `aster_forge_http` 时 `default-features = false`。连接器（以及没有注入 `outbound_http_client` 时的 fallback client）使用产品在 `aster_forge_http` 上编译期选定的后端，例如产品直接依赖 `aster_forge_http`（默认 `rustls-aws-lc-rs`），或 `default-features = false, features = ["native-tls"]`。没有运行时选择，也没有「两个后端都编译」的配置错误。`aster_forge_http` 没有 TLS 后端时，配置了 `https` 端点（issuer、authorization、token、userinfo）的 provider 在 `validate_provider_config`（以及 `driver_for_provider`）就以 `ExternalAuthError::Tls` 失败，`source()` 是写明应开哪个 feature 的 `TlsNotCompiled`，不会等到第一次请求。`reqwest` 的 `default-features = false` 是刻意的。

@@ -4,20 +4,25 @@
 //! transaction, otherwise a concurrent writer can change it between the read
 //! and the write. `PostgreSQL` and `MySQL` take a row lock with
 //! `SELECT ... FOR UPDATE`. `SQLite` has no row locks (`FOR UPDATE` is a syntax
-//! error). Forge's `SQLite` writer pool holds a single connection, so write
-//! transactions that go through that pool are serialized against each other.
-//! The guarantee is per pool: a second writer pool or process on the same
-//! file is not serialized by it and instead fails with `SQLITE_BUSY` when it
-//! writes after reading a stale snapshot. Open one writer pool per database
-//! file.
+//! error); instead every Forge write transaction
+//! ([`crate::transaction::begin`], `with_transaction` and the helpers built on
+//! them) starts with `BEGIN IMMEDIATE` and holds the database's writer lock from
+//! BEGIN to its end, so it excludes every other writer, in this pool or in
+//! another pool or process on the same file. A second writer waits at its own
+//! BEGIN, for up to its busy timeout, and fails there with
+//! [`crate::DatabaseErrorKind::LockTimeout`] if the lock stays held; it never
+//! fails halfway, after reading a snapshot another writer has since changed.
+//! Forge's `SQLite` writer pool also holds a single connection, so writers in
+//! one process queue for that connection before they reach BEGIN.
 //!
 //! [`LockingSelect`] chooses the right form from the connection's backend, so
 //! repository code expresses the intent once instead of matching on the
 //! backend at every call site.
 //!
 //! Call these methods only on a write transaction. On `SQLite` they lock
-//! nothing by themselves; the serialization comes from the writer
-//! transaction, so a locked read on a read-only handle protects nothing.
+//! nothing by themselves; the exclusion comes from the writer lock the
+//! transaction took at BEGIN, so a locked read on a read-only handle or in a
+//! read snapshot protects nothing.
 
 use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, EntityTrait, QuerySelect, Select};
 use std::future::Future;

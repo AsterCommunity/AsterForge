@@ -623,9 +623,9 @@ async fn import_outcomes(db: &DatabaseConnection) {
 /// Waits until a second session is observed waiting for the migration lock that the first
 /// starter holds: on `PostgreSQL` a session that ran `pg_try_advisory_lock` after `since` (a
 /// server timestamp) without holding an advisory lock; on `MySQL` a pending `GET_LOCK` on the
-/// namespace. `SQLite` has no observable lock wait (the second starter blocks in
-/// `BEGIN IMMEDIATE`), so there it only checks that the second starter has not finished after a
-/// bounded window; the gate count below still fails if the lock lets it through.
+/// namespace. `SQLite` has no observable lock wait (a second starter waits in its
+/// `BEGIN IMMEDIATE`); [`concurrent_starts`] proves that wait with a short-timeout starter
+/// instead, so nothing is checked here.
 async fn wait_until_contending(
     db: &DatabaseConnection,
     lock: &MigrationLockOptions,
@@ -653,14 +653,7 @@ async fn wait_until_contending(
              AND lock_status = 'PENDING'",
             [lock.namespace().into()],
         ),
-        _ => {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            assert!(
-                !second.is_finished(),
-                "the second starter finished while the first held the lock"
-            );
-            return;
-        }
+        _ => return,
     };
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_mins(1);
     loop {
@@ -687,9 +680,14 @@ async fn wait_until_contending(
 
 /// Two instances start on an upgraded database while one of them holds the migration lock:
 /// the first stops inside the lock (in [`GateMigration`]), the second starts and is observed
-/// waiting for the lock, then the first is released. Both succeed, the gate runs once (the
+/// waiting for the lock (on `SQLite`, a short-timeout starter times out at `BEGIN IMMEDIATE`
+/// first), then the first is released. Both succeed, the gate runs once (the
 /// second starter found it applied), and every row is imported exactly once.
-async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnection) {
+async fn concurrent_starts(
+    first: &DatabaseConnection,
+    second: &DatabaseConnection,
+    impatient: &DatabaseConnection,
+) {
     reset(first).await;
     PreAdoption::up(first, None)
         .await
@@ -725,6 +723,23 @@ async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnecti
     } else {
         String::new()
     };
+    if first.get_database_backend() == DatabaseBackend::Sqlite {
+        // SQLite serializes writers at `BEGIN IMMEDIATE`: a starter whose busy timeout is short
+        // gives up at that `BEGIN` with a retryable lock timeout while the first holds the
+        // lock, before anything of its own runs (the gate count stays at one).
+        let error = run_product_migrations::<Gated>(impatient, config_set(), &lock)
+            .await
+            .expect_err("the first starter holds the SQLite writer lock");
+        let ForgeMigrationsError::Lock(error) = &error else {
+            panic!("expected the lock to time out, got {error:?}");
+        };
+        assert_eq!(
+            aster_forge_db::database_error_kind(error),
+            Some(aster_forge_db::DatabaseErrorKind::LockTimeout),
+            "{error:?}"
+        );
+        assert_eq!(gate.entered.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
     let two = start(second);
     wait_until_contending(first, &lock, &since, &two).await;
     assert_eq!(gate.entered.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -765,7 +780,15 @@ pub(super) async fn adoption(database: &TestDatabase) {
     byte_duplicate_keys_are_refused(db).await;
     nocase_legacy_keys_import_as_distinct_rows(db).await;
     let second = database.second_connection().await;
-    concurrent_starts(db, &second).await;
+    let impatient = database.second_connection().await;
+    if database.backend() == DatabaseBackend::Sqlite {
+        impatient
+            .execute_unprepared("PRAGMA busy_timeout = 50")
+            .await
+            .expect("short busy timeout");
+    }
+    concurrent_starts(db, &second, &impatient).await;
+    impatient.close().await.expect("close");
     second.close().await.expect("close");
     reset(db).await;
 }

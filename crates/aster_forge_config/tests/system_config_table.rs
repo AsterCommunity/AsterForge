@@ -776,12 +776,17 @@ where
 }
 
 /// Asserts that a connection with short lock waits cannot lock [`LOCKED_KEY`] now: the attempt
-/// fails with a retryable lock timeout. On `SQLite` this is how a test sees the database write
-/// lock held.
-async fn assert_locked_out(probe: &DatabaseConnection, store: &SystemConfigStore) {
-    let error = with_transaction(probe, async |txn| store.lock_key_in(txn, LOCKED_KEY).await)
-        .await
-        .expect_err("the key is locked");
+/// fails with a retryable lock timeout. Returns whether the attempt's transaction began: on
+/// `SQLite` it does not (the wait is at `BEGIN IMMEDIATE`), on `PostgreSQL` and `MySQL` it does
+/// (the wait is at the row lock).
+async fn assert_locked_out(probe: &DatabaseConnection, store: &SystemConfigStore) -> bool {
+    let began = std::sync::atomic::AtomicBool::new(false);
+    let error = with_transaction(probe, async |txn| {
+        began.store(true, std::sync::atomic::Ordering::SeqCst);
+        store.lock_key_in(txn, LOCKED_KEY).await
+    })
+    .await
+    .expect_err("the key is locked");
     let SystemConfigStoreError::Database(database_error) = &error else {
         panic!("expected a database error, got {error:?}");
     };
@@ -791,6 +796,7 @@ async fn assert_locked_out(probe: &DatabaseConnection, store: &SystemConfigStore
         "{database_error:?}"
     );
     assert!(database_error.is_retryable());
+    began.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Locks `LOCKED_KEY` in a transaction on `db`, in a task of its own (another process, in
@@ -818,11 +824,16 @@ fn spawn_holder(
 }
 
 /// A holder locks the key and, before it commits, writes the value its decision produced. A
-/// contender on another connection locks the same key: it waits (`PostgreSQL` and `MySQL` show
-/// it waiting; on `SQLite` a short-timeout attempt on the contender's connection fails with a
-/// lock timeout first), and once the holder commits its lock returns the committed value, never
-/// the one the holder replaced. A short lock wait fails with a retryable lock timeout on every
-/// backend, and the holder is unaffected.
+/// contender on another connection that locks the same key gets the committed value once the
+/// holder commits, never the one the holder replaced, and a contender with short lock waits
+/// fails with a retryable lock timeout while the holder is open.
+///
+/// Where the contender waits differs. `PostgreSQL` and `MySQL` wait at the row lock
+/// (`FOR UPDATE`): the contender's transaction begins, and the server shows it waiting until the
+/// holder commits. `SQLite` has no row locks and serializes writers at `BEGIN IMMEDIATE`: the
+/// short-timeout contender gives up before its transaction begins, which is the deterministic
+/// signal; the waiting contender's busy wait is not observable, so there the test only checks
+/// what it reads after the commit.
 async fn a_second_holder_waits_and_reads_the_committed_value(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = migrated(&database, SEED_CONFIG).await;
@@ -847,7 +858,12 @@ async fn a_second_holder_waits_and_reads_the_committed_value(backend: Backend) {
     );
     let contender = tokio::time::timeout(COORDINATION_TIMEOUT, async {
         locked.await.expect("the holder locked");
-        assert_locked_out(&impatient, &store).await;
+        let began = assert_locked_out(&impatient, &store).await;
+        assert_eq!(
+            began,
+            lock_waits_sql(backend).is_some(),
+            "SQLite waits at BEGIN, the other backends at the row lock"
+        );
         let attempt = with_transaction(&second, async |txn| {
             store.lock_key_in(txn, LOCKED_KEY).await
         });

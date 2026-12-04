@@ -175,14 +175,18 @@ impl Fixture {
         let verifier = JwtVerifier::new(JwtKey::hmac(KEY).unwrap(), policy, clock.clone());
         let pair = signer
             .issue(
-                Subject::new("42").unwrap(),
+                "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+                    .parse::<AccountPublicId>()
+                    .unwrap(),
                 SessionId::new("session-1").unwrap(),
                 SessionVersion::new(7),
                 Restriction::None,
             )
             .unwrap();
         let snapshot = RefreshSession {
-            subject: Subject::new("42").unwrap(),
+            subject: "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+                .parse::<AccountPublicId>()
+                .unwrap(),
             session_id: SessionId::new("session-1").unwrap(),
             current_refresh_jti: pair.refresh_jti.clone(),
             previous_refresh_jti: None,
@@ -731,7 +735,7 @@ async fn pure_classifier_checks_window_owner_session_previous_jti_and_spoofable_
     let f = Fixture::new(None, None, None);
     let mut session = f.store.state.lock().await.session.clone().unwrap();
     let request = RefreshRotationRequest {
-        subject: session.subject.clone(),
+        subject: session.subject,
         session_id: session.session_id.clone(),
         session_version: SessionVersion::new(7),
         restriction: Restriction::None,
@@ -761,7 +765,9 @@ async fn pure_classifier_checks_window_owner_session_previous_jti_and_spoofable_
         );
     }
     let foreign = RefreshRotationRequest {
-        subject: Subject::new("other").unwrap(),
+        subject: "5f0c3b1e-8a2d-4c7e-9b1f-2d3e4f5a6b7c"
+            .parse::<AccountPublicId>()
+            .unwrap(),
         ..request.clone()
     };
     assert_eq!(
@@ -821,7 +827,7 @@ async fn database_lock_wait_cannot_extend_presented_credential_validity() {
     let session = f.store.state.lock().await.session.clone().unwrap();
     // Persistence can live longer than this credential (for example after another rotation).
     let request = RefreshRotationRequest {
-        subject: session.subject.clone(),
+        subject: session.subject,
         session_id: session.session_id.clone(),
         session_version: SessionVersion::new(7),
         restriction: Restriction::None,

@@ -1,5 +1,7 @@
 //! Product-neutral mail outbox dispatch helpers.
 
+use std::borrow::Cow;
+use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 
@@ -19,69 +21,185 @@ pub const DEFAULT_ERROR_MAX_LEN: usize = 1024;
 /// message.
 pub const DEFAULT_MARK_SENT_RETRY_DELAYS_MS: &[u64] = &[0, 100, 500, 2_000, 5_000];
 
-/// Built-in Aster mail template code.
+/// A product's mail template code: what an outbox row stores in `template_code`, what a
+/// [`crate::MailTemplateDefinition`] registers, and what dispatch passes to logs and hooks.
 ///
-/// These are the shared account/auth mail templates used by current Aster
-/// services. Products may still maintain their own template payload enum and
-/// renderer; this type only standardizes the persisted template code for the
-/// common catalog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "store", derive(EnumIter, DeriveActiveEnum))]
-#[cfg_attr(all(debug_assertions, feature = "openapi"), derive(ToSchema))]
+/// Products own their codes (an enum or constants converted to this type); Forge only checks
+/// that a code can be stored and read back unchanged on every backend:
+///
+/// - 1 to [`Self::MAX_BYTES`] (64) bytes, the width of the `template_code` column;
+/// - a lowercase ASCII letter, then lowercase ASCII letters, digits and `_` (snake case, like
+///   `password_reset`).
+///
+/// ASCII makes the byte limit exact on `PostgreSQL` and `MySQL`, whose `varchar(64)` counts
+/// characters. Lowercase only means no two codes compare equal under `MySQL`'s case-insensitive
+/// default collation. No whitespace, punctuation or control characters, so the stored value stays
+/// readable and is safe as a log field or metric label.
+///
+/// Codes are static product constants: [`Self::new`] validates a literal at compile time, and
+/// [`Self::parse`] validates runtime input (configuration, a stored row). Don't build codes from
+/// user input or other unbounded values; they are a metric label.
+///
+/// An invalid literal in a `const` item does not compile:
+///
+/// ```compile_fail,E0080
+/// use aster_forge_mail::MailTemplateCode;
+///
+/// const BAD: MailTemplateCode = MailTemplateCode::new("Password-Reset");
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "store", derive(DeriveValueType))]
 #[cfg_attr(
     feature = "store",
-    sea_orm(rs_type = "String", db_type = "String(StringLen::N(64))")
+    sea_orm(
+        value_type = "String",
+        from_str = "MailTemplateCode::parse",
+        column_type = "String(sea_orm::sea_query::StringLen::N(64))"
+    )
 )]
-#[serde(rename_all = "snake_case")]
-pub enum MailTemplateCode {
-    /// Account registration activation message.
-    #[cfg_attr(feature = "store", sea_orm(string_value = "register_activation"))]
-    RegisterActivation,
-    /// Confirmation message for changing a contact address.
-    #[cfg_attr(
-        feature = "store",
-        sea_orm(string_value = "contact_change_confirmation")
-    )]
-    ContactChangeConfirmation,
-    /// Password reset message.
-    #[cfg_attr(feature = "store", sea_orm(string_value = "password_reset"))]
-    PasswordReset,
-    /// Password reset notice message.
-    #[cfg_attr(feature = "store", sea_orm(string_value = "password_reset_notice"))]
-    PasswordResetNotice,
-    /// Contact change notice message.
-    #[cfg_attr(feature = "store", sea_orm(string_value = "contact_change_notice"))]
-    ContactChangeNotice,
-    /// External auth email verification message.
-    #[cfg_attr(
-        feature = "store",
-        sea_orm(string_value = "external_auth_email_verification")
-    )]
-    ExternalAuthEmailVerification,
-    /// Login email code message.
-    #[cfg_attr(feature = "store", sea_orm(string_value = "login_email_code"))]
-    LoginEmailCode,
-    /// User invitation message.
-    #[cfg_attr(feature = "store", sea_orm(string_value = "user_invitation"))]
-    UserInvitation,
-}
+#[cfg_attr(
+    all(debug_assertions, feature = "openapi"),
+    derive(ToSchema),
+    schema(value_type = String, example = "password_reset")
+)]
+pub struct MailTemplateCode(Cow<'static, str>);
 
 impl MailTemplateCode {
-    /// Returns the stable persisted template code.
+    /// The longest code in bytes: the width of the outbox `template_code` column.
+    pub const MAX_BYTES: usize = 64;
+
+    /// Validates a literal. Meant for `const` items, where an invalid code fails compilation:
+    ///
+    /// ```
+    /// use aster_forge_mail::MailTemplateCode;
+    ///
+    /// const PASSWORD_RESET: MailTemplateCode = MailTemplateCode::new("password_reset");
+    /// assert_eq!(PASSWORD_RESET.as_str(), "password_reset");
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when `code` breaks a rule; in a `const` item that is a compile error. Use
+    /// [`Self::parse`] for values that are not literals.
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::RegisterActivation => "register_activation",
-            Self::ContactChangeConfirmation => "contact_change_confirmation",
-            Self::PasswordReset => "password_reset",
-            Self::PasswordResetNotice => "password_reset_notice",
-            Self::ContactChangeNotice => "contact_change_notice",
-            Self::ExternalAuthEmailVerification => "external_auth_email_verification",
-            Self::LoginEmailCode => "login_email_code",
-            Self::UserInvitation => "user_invitation",
+    #[expect(
+        clippy::panic,
+        reason = "an invalid literal must fail const evaluation; runtime values use `parse`"
+    )]
+    pub const fn new(code: &'static str) -> Self {
+        match validate_template_code(code.as_bytes()) {
+            Ok(()) => Self(Cow::Borrowed(code)),
+            Err(problem) => panic!("{}", template_code_rule(problem)),
+        }
+    }
+
+    /// Validates a runtime value.
+    ///
+    /// # Errors
+    ///
+    /// The [`MailOutboxFieldProblem`] naming the first rule `code` breaks: `Empty`,
+    /// `TooLong`, `InvalidStart` or `InvalidCharacter`. It never contains `code`.
+    pub fn parse(code: &str) -> Result<Self, MailOutboxFieldProblem> {
+        validate_template_code(code.as_bytes())?;
+        Ok(Self(Cow::Owned(code.to_owned())))
+    }
+
+    /// The code as stored.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for MailTemplateCode {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl Serialize for MailTemplateCode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for MailTemplateCode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let code = <Cow<'de, str>>::deserialize(deserializer)?;
+        Self::parse(&code).map_err(|problem| {
+            serde::de::Error::custom(format_args!("mail template code {problem}"))
+        })
+    }
+}
+
+/// The rule a template code broke, for const evaluation.
+const fn template_code_rule(problem: MailOutboxFieldProblem) -> &'static str {
+    match problem {
+        MailOutboxFieldProblem::Empty => "a mail template code must not be empty",
+        MailOutboxFieldProblem::TooLong { .. } => "a mail template code must be at most 64 bytes",
+        MailOutboxFieldProblem::InvalidStart => {
+            "a mail template code must start with a lowercase ASCII letter"
+        }
+        MailOutboxFieldProblem::InvalidCharacter => {
+            "a mail template code may contain only a-z, 0-9 and '_'"
         }
     }
 }
+
+/// Checks every template code rule, the length first so no work depends on an unbounded input.
+const fn validate_template_code(bytes: &[u8]) -> Result<(), MailOutboxFieldProblem> {
+    if bytes.is_empty() {
+        return Err(MailOutboxFieldProblem::Empty);
+    }
+    if bytes.len() > MailTemplateCode::MAX_BYTES {
+        return Err(MailOutboxFieldProblem::TooLong {
+            max_bytes: MailTemplateCode::MAX_BYTES,
+        });
+    }
+    if !bytes[0].is_ascii_lowercase() {
+        return Err(MailOutboxFieldProblem::InvalidStart);
+    }
+    let mut index = 1;
+    while index < bytes.len() {
+        if !matches!(bytes[index], b'a'..=b'z' | b'0'..=b'9' | b'_') {
+            return Err(MailOutboxFieldProblem::InvalidCharacter);
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+/// Why a mail outbox value was refused: a [`MailTemplateCode`] that [`MailTemplateCode::parse`]
+/// rejects, or a request field of `MailOutboxStore` (`MailOutboxStoreError::InvalidEntry`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum MailOutboxFieldProblem {
+    /// The value is empty or only whitespace.
+    Empty,
+    /// The value is longer than the column holds.
+    TooLong {
+        /// The maximum length in bytes.
+        max_bytes: usize,
+    },
+    /// The value does not start with a lowercase ASCII letter (template codes).
+    InvalidStart,
+    /// The value contains a byte other than a lowercase ASCII letter, a digit or `_` (template
+    /// codes).
+    InvalidCharacter,
+}
+
+impl fmt::Display for MailOutboxFieldProblem {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => formatter.write_str("must not be empty"),
+            Self::TooLong { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
+            Self::InvalidStart => formatter.write_str("must start with a lowercase ASCII letter"),
+            Self::InvalidCharacter => formatter.write_str("may contain only a-z, 0-9 and '_'"),
+        }
+    }
+}
+
+impl std::error::Error for MailOutboxFieldProblem {}
 
 /// Raw JSON payload stored in `mail_outbox.payload_json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -742,9 +860,9 @@ where
 mod tests {
     use super::{
         DEFAULT_ERROR_MAX_LEN, DispatchStats, MailOutboxClaim, MailOutboxDispatchConfig,
-        MailOutboxDispatchContext, MailOutboxDispatchRow, MailOutboxMark, MailOutboxRetryPolicy,
-        MailOutboxStatus, MailTemplateCode, StoredMailPayload, dispatch_mail_outbox,
-        retry_delay_secs, retry_mark_sent, truncate_error,
+        MailOutboxDispatchContext, MailOutboxDispatchRow, MailOutboxFieldProblem, MailOutboxMark,
+        MailOutboxRetryPolicy, MailOutboxStatus, MailTemplateCode, StoredMailPayload,
+        dispatch_mail_outbox, retry_delay_secs, retry_mark_sent, truncate_error,
     };
     use std::sync::{
         Arc, Mutex,
@@ -831,56 +949,119 @@ mod tests {
         assert_eq!(truncate_error(&value, 3), "界界界");
     }
 
+    /// The codes Aster products store today, read back exactly as stored.
+    const PRODUCT_CODES: [&str; 8] = [
+        "register_activation",
+        "contact_change_confirmation",
+        "password_reset",
+        "password_reset_notice",
+        "contact_change_notice",
+        "external_auth_email_verification",
+        "login_email_code",
+        "user_invitation",
+    ];
+
     #[test]
-    fn mail_template_code_exposes_stable_storage_names() {
+    fn mail_template_code_keeps_stored_strings() {
+        const PASSWORD_RESET: MailTemplateCode = MailTemplateCode::new("password_reset");
+        assert_eq!(PASSWORD_RESET.as_str(), "password_reset");
+        assert_eq!(PASSWORD_RESET.to_string(), "password_reset");
+        for code in PRODUCT_CODES {
+            let parsed = MailTemplateCode::parse(code).expect("a stored code");
+            assert_eq!(parsed.as_str(), code);
+        }
+        let product_only = MailTemplateCode::parse("quota_warning_2").expect("a product code");
+        assert_eq!(product_only.as_str(), "quota_warning_2");
         assert_eq!(
-            MailTemplateCode::RegisterActivation.as_str(),
-            "register_activation"
+            MailTemplateCode::parse("a").expect("one letter").as_str(),
+            "a"
         );
-        assert_eq!(
-            MailTemplateCode::ContactChangeConfirmation.as_str(),
-            "contact_change_confirmation"
-        );
-        assert_eq!(MailTemplateCode::PasswordReset.as_str(), "password_reset");
-        assert_eq!(
-            MailTemplateCode::PasswordResetNotice.as_str(),
-            "password_reset_notice"
-        );
-        assert_eq!(
-            MailTemplateCode::ContactChangeNotice.as_str(),
-            "contact_change_notice"
-        );
-        assert_eq!(
-            MailTemplateCode::ExternalAuthEmailVerification.as_str(),
-            "external_auth_email_verification"
-        );
-        assert_eq!(
-            MailTemplateCode::LoginEmailCode.as_str(),
-            "login_email_code"
-        );
-        assert_eq!(MailTemplateCode::UserInvitation.as_str(), "user_invitation");
     }
 
     #[test]
-    fn mail_template_code_storage_names_fit_shared_schema() {
-        let codes = [
-            MailTemplateCode::RegisterActivation,
-            MailTemplateCode::ContactChangeConfirmation,
-            MailTemplateCode::PasswordReset,
-            MailTemplateCode::PasswordResetNotice,
-            MailTemplateCode::ContactChangeNotice,
-            MailTemplateCode::ExternalAuthEmailVerification,
-            MailTemplateCode::LoginEmailCode,
-            MailTemplateCode::UserInvitation,
-        ];
+    fn mail_template_code_length_boundaries() {
+        let at_limit = format!("a{}", "_".repeat(MailTemplateCode::MAX_BYTES - 1));
+        assert_eq!(at_limit.len(), 64);
+        assert_eq!(
+            MailTemplateCode::parse(&at_limit)
+                .expect("64 bytes")
+                .as_str(),
+            at_limit
+        );
+        let over = format!("{at_limit}a");
+        assert_eq!(
+            MailTemplateCode::parse(&over),
+            Err(MailOutboxFieldProblem::TooLong { max_bytes: 64 })
+        );
+        assert_eq!(
+            MailTemplateCode::parse(""),
+            Err(MailOutboxFieldProblem::Empty)
+        );
+        // The length is checked before the characters.
+        assert_eq!(
+            MailTemplateCode::parse(&"-".repeat(65)),
+            Err(MailOutboxFieldProblem::TooLong { max_bytes: 64 })
+        );
+    }
 
-        for code in codes {
-            assert!(
-                code.as_str().len() <= 64,
-                "mail template code `{}` exceeds shared schema length",
-                code.as_str()
+    #[test]
+    fn mail_template_code_charset() {
+        for start in ["1st_notice", "_notice", "Notice", " notice", "é_notice"] {
+            assert_eq!(
+                MailTemplateCode::parse(start),
+                Err(MailOutboxFieldProblem::InvalidStart),
+                "{start:?}"
             );
         }
+        for invalid in [
+            "password-reset",
+            "password.reset",
+            "password reset",
+            "passwordReset",
+            "password_reset\n",
+            "password_reset\0",
+            "password_résumé",
+            "com/password",
+        ] {
+            assert_eq!(
+                MailTemplateCode::parse(invalid),
+                Err(MailOutboxFieldProblem::InvalidCharacter),
+                "{invalid:?}"
+            );
+        }
+        assert_eq!(
+            MailOutboxFieldProblem::InvalidStart.to_string(),
+            "must start with a lowercase ASCII letter"
+        );
+        assert_eq!(
+            MailOutboxFieldProblem::InvalidCharacter.to_string(),
+            "may contain only a-z, 0-9 and '_'"
+        );
+        assert_eq!(
+            MailOutboxFieldProblem::TooLong { max_bytes: 64 }.to_string(),
+            "must be at most 64 bytes"
+        );
+    }
+
+    #[test]
+    fn mail_template_code_serializes_as_its_string_and_validates_input() {
+        let code = MailTemplateCode::new("user_invitation");
+        assert_eq!(
+            serde_json::to_string(&code).expect("serialize"),
+            r#""user_invitation""#
+        );
+        assert_eq!(
+            serde_json::from_str::<MailTemplateCode>(r#""user_invitation""#).expect("deserialize"),
+            code
+        );
+        let error = serde_json::from_str::<MailTemplateCode>(r#""User-Invitation""#)
+            .expect_err("invalid code");
+        assert!(
+            error
+                .to_string()
+                .starts_with("mail template code must start with a lowercase ASCII letter"),
+            "{error}"
+        );
     }
 
     #[test]

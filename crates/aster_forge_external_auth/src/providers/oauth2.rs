@@ -703,11 +703,6 @@ mod tests {
         );
     }
 
-    // The fallback client exists only with one TLS backend compiled in.
-    #[cfg(not(all(
-        any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
-        any(feature = "native-tls", feature = "native-tls-vendored")
-    )))]
     #[actix_web::test]
     async fn oauth2_http_client_uses_default_crate_user_agent_when_app_value_is_missing() {
         let user_agent = observed_user_agent(None).await;
@@ -715,11 +710,6 @@ mod tests {
         assert_eq!(user_agent.as_deref(), Some(crate::OUTBOUND_HTTP_USER_AGENT));
     }
 
-    // The fallback client exists only with one TLS backend compiled in.
-    #[cfg(not(all(
-        any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
-        any(feature = "native-tls", feature = "native-tls-vendored")
-    )))]
     #[actix_web::test]
     async fn oauth2_http_client_uses_application_user_agent() {
         let user_agent = observed_user_agent(Some("AsterYggdrasil/0.1.0-beta.1")).await;
@@ -727,11 +717,6 @@ mod tests {
         assert_eq!(user_agent.as_deref(), Some("AsterYggdrasil/0.1.0-beta.1"));
     }
 
-    // The fallback client exists only with one TLS backend compiled in.
-    #[cfg(not(all(
-        any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
-        any(feature = "native-tls", feature = "native-tls-vendored")
-    )))]
     #[actix_web::test]
     async fn oauth2_http_client_falls_back_for_blank_application_user_agent() {
         let user_agent = observed_user_agent(Some(" \t\n ")).await;
@@ -739,10 +724,6 @@ mod tests {
         assert_eq!(user_agent.as_deref(), Some(crate::OUTBOUND_HTTP_USER_AGENT));
     }
 
-    #[cfg(not(all(
-        any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
-        any(feature = "native-tls", feature = "native-tls-vendored")
-    )))]
     async fn observed_user_agent(configured_user_agent: Option<&str>) -> Option<String> {
         use actix_web::{App, HttpRequest, HttpResponse, HttpServer, web};
 
