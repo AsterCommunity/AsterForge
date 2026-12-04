@@ -194,10 +194,21 @@ impl CooldownStore {
     /// `now < available_at`: started at `t0`, it refuses through `t0 + period - 1` and starts
     /// again at `t0 + period`.
     ///
-    /// It locks the rows in digest order (so starts of overlapping subject sets, in any order,
-    /// queue instead of deadlocking), then reads `clock`. A subject listed twice counts once.
-    /// Call it before issuing what it guards, in the same transaction: returning an error from
-    /// the callback afterwards rolls the start back.
+    /// It locks this call's rows in digest order, so concurrent calls over overlapping subject
+    /// sets, listed in any order, queue instead of deadlocking; then it reads `clock`. A subject
+    /// listed twice counts once. Call it before issuing what it guards, in the same transaction:
+    /// returning an error from the callback afterwards rolls the start back.
+    ///
+    /// **The order covers one call.** Rows stay locked until the transaction ends, so a second
+    /// call in the same transaction locks its rows after the first call's. Pass every subject of
+    /// one decision in one call. When a flow needs separate decisions (an email change refuses
+    /// while the account cools down but only skips the mail while the new address does), make the
+    /// calls in the same order in every transaction, the account's then the address's. Two
+    /// transactions that start overlapping rows in opposite orders across calls can deadlock:
+    /// `PostgreSQL` and `MySQL` then abort one, whose call fails with
+    /// [`CooldownStoreError::Database`], a retryable deadlock (`DbError::is_retryable`); retry the
+    /// whole `with_auth_transaction` call. `SQLite` serializes write transactions and does not
+    /// deadlock here.
     ///
     /// # Errors
     ///

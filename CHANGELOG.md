@@ -260,9 +260,12 @@ cutover: stop old instances before the new one migrates. (#139)
     refuses through `t0 + period - 1` and starts again at `t0 + period`.
   - The start is a write of the caller's transaction: a rolled-back send
     leaves no cooldown, and instances agree exactly (no cache, no fallback).
-    Rows are locked in digest order with ensure-and-lock, so starts of
-    overlapping subjects in any order queue instead of deadlocking, and the
-    clock is read after the locks.
+    Rows are locked in digest order with ensure-and-lock, so concurrent calls
+    over overlapping subjects in any order queue instead of deadlocking, and
+    the clock is read after the locks. The order covers one call: pass every
+    subject of one decision in one call, and make separate calls in one
+    transaction in the same order everywhere (opposite orders across calls can
+    deadlock, a retryable `DbError`).
   - Subjects are `CooldownSubject::Subject` (a `VerificationSubject`: an
     account held by the transaction, else `AccountNotHeld`; a flow; a product
     flow) or `CooldownSubject::Address` (a `NormalizedEmail`, registered or

@@ -30,6 +30,8 @@ use aster_forge_auth::verification::{
 };
 use aster_forge_auth::{AccountId, AuthError, Clock, DOMAIN, with_auth_transaction};
 use aster_forge_crypto::MasterKey;
+#[cfg(feature = "database-container-tests")]
+use aster_forge_db::DatabaseErrorKind;
 use aster_forge_db::interleave::Scenario;
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap};
 use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
@@ -808,6 +810,125 @@ async fn overlapping_starts_in_opposite_orders_queue(backend: Backend) {
     database.cleanup().await;
 }
 
+/// Two separate starts in one transaction on `db`: flow `first`'s cooldown, then flow `second`'s.
+/// The digest order covers one call only, so these lock in call order.
+async fn start_in_two_calls(
+    db: DatabaseConnection,
+    store: CooldownStore,
+    clock: Arc<ManualClock>,
+    first: u16,
+    second: u16,
+) -> Outcome<[CooldownDecision; 2]> {
+    let (first, second) = (flow(first), flow(second));
+    let decided = with_auth_transaction(&db, async |auth| {
+        let cooling = auth.advance::<Cooldown>();
+        let mut decisions = [CooldownDecision::Started; 2];
+        for (decision, subject) in decisions.iter_mut().zip([&first, &second]) {
+            *decision = store
+                .try_start_in(
+                    &cooling,
+                    &*clock,
+                    &RESET,
+                    &[CooldownSubject::Subject(subject)],
+                    period(60),
+                )
+                .await?;
+        }
+        Ok(decisions)
+    })
+    .await;
+    db.close().await.expect("close");
+    decided
+}
+
+/// The documented rule for separate starts in one transaction: when every transaction makes them
+/// in the same order, they queue. The first transaction pauses holding flow 1's row (its first
+/// call); the second, also starting with flow 1, waits for it (seen in the lock-wait view on
+/// `PostgreSQL` and `MySQL`); both finish, and the second finds both cooldowns running.
+async fn separate_starts_in_one_order_queue(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = ready_store(&database).await;
+    let clock = ManualClock::at(T0);
+    let mut connections = database.independent_connections(2).await;
+    let scenario = Scenario::new();
+    let locked = scenario.arm("verification_cooldowns.locked").expect("arm");
+    let first = scenario.spawn(
+        "first",
+        start_in_two_calls(connections.remove(0), store.clone(), clock.clone(), 1, 2),
+    );
+    let first_holds = locked.reached().await.expect("the first holds flow 1");
+    // The first's flow 2 and both of the second's rows go through.
+    locked.pass(3);
+    let second = scenario.spawn(
+        "second",
+        start_in_two_calls(connections.remove(0), store.clone(), clock.clone(), 1, 2),
+    );
+    #[cfg(feature = "database-container-tests")]
+    wait_for_lock(&database, &|| second.is_finished()).await;
+    first_holds.release();
+    assert_eq!(
+        first.join().await.expect("first").expect("no deadlock"),
+        [CooldownDecision::Started; 2]
+    );
+    assert_eq!(
+        second.join().await.expect("second").expect("no deadlock"),
+        [cooling(60), cooling(60)]
+    );
+    database.cleanup().await;
+}
+
+/// The documented limit (`PostgreSQL` and `MySQL`): the digest order covers one call, so two
+/// transactions that make separate starts over the same rows in opposite orders can deadlock.
+/// The first holds flow 1 (paused), the second locks flow 2 and then waits for flow 1; released,
+/// the first waits for flow 2. The database aborts exactly one: its start fails with
+/// `CooldownStoreError::Database`, a retryable `Deadlock`, and the other finishes. `SQLite`
+/// serializes write transactions (`BEGIN IMMEDIATE`) and cannot deadlock here.
+#[cfg(feature = "database-container-tests")]
+async fn separate_starts_in_opposite_orders_can_deadlock(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = ready_store(&database).await;
+    let clock = ManualClock::at(T0);
+    let mut connections = database.independent_connections(2).await;
+    let scenario = Scenario::new();
+    let locked = scenario.arm("verification_cooldowns.locked").expect("arm");
+    let first = scenario.spawn(
+        "first",
+        start_in_two_calls(connections.remove(0), store.clone(), clock.clone(), 1, 2),
+    );
+    let first_holds = locked.reached().await.expect("the first holds flow 1");
+    // The second's flow 2, and the survivor's last row, go through.
+    locked.pass(3);
+    let second = scenario.spawn(
+        "second",
+        start_in_two_calls(connections.remove(0), store.clone(), clock.clone(), 2, 1),
+    );
+    wait_for_lock(&database, &|| second.is_finished()).await;
+    first_holds.release();
+    let outcomes = [
+        first.join().await.expect("first"),
+        second.join().await.expect("second"),
+    ];
+    let deadlocked = outcomes
+        .iter()
+        .filter(|outcome| {
+            matches!(outcome, Err(CooldownStoreError::Database(error))
+                if error.database_error_kind() == Some(DatabaseErrorKind::Deadlock)
+                    && error.is_retryable())
+        })
+        .count();
+    assert_eq!(
+        deadlocked, 1,
+        "exactly one aborted as a deadlock: {outcomes:?}"
+    );
+    assert!(
+        outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, Ok(decisions) if *decisions == [CooldownDecision::Started; 2])),
+        "the other finished: {outcomes:?}"
+    );
+    database.cleanup().await;
+}
+
 /// D1 (`PostgreSQL` and `MySQL`): a start that waited for the row lock decides at the time after
 /// the wait. Another transaction holds the row `FOR UPDATE`; the start waits for it, seen in the
 /// lock-wait view. The clock reads `t0 + 30` (still cooling) while the lock is held and
@@ -1101,6 +1222,7 @@ async fn contract(backend: Backend) {
     the_clock_stays_within_what_backends_store(backend).await;
     concurrent_starts_have_one_winner(backend).await;
     overlapping_starts_in_opposite_orders_queue(backend).await;
+    separate_starts_in_one_order_queue(backend).await;
     // D1, the clock read after the lock wait, runs on PostgreSQL and MySQL only (see
     // `the_clock_is_read_after_the_lock`): on SQLite the order is structural.
     delete_expired_honours_the_limit(backend).await;
@@ -1118,6 +1240,7 @@ async fn sqlite_cooldowns() {
 async fn postgres_cooldowns() {
     contract(Backend::Postgres).await;
     the_clock_is_read_after_the_lock(Backend::Postgres).await;
+    separate_starts_in_opposite_orders_can_deadlock(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -1125,4 +1248,5 @@ async fn postgres_cooldowns() {
 async fn mysql_cooldowns() {
     contract(Backend::MySql).await;
     the_clock_is_read_after_the_lock(Backend::MySql).await;
+    separate_starts_in_opposite_orders_can_deadlock(Backend::MySql).await;
 }
