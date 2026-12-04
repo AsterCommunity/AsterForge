@@ -14,18 +14,25 @@ publish = true
 
 [package.metadata.aster-forge]
 layer = "L0"
-same-layer-deps = ["aster_forge_utils"]
-# Two TLS backends together are rejected (#166); the generic all-features run keeps the first.
-exclusive-features = [["rustls", "native-tls"]]
+same-layer-deps = ["aster_forge_tls", "aster_forge_utils"]
+# One TLS backend per crate (#166); the generic all-features run keeps the first.
+exclusive-features = [["rustls-aws-lc-rs", "rustls-ring", "native-tls"]]
 
-# CI test sets (RFC 0002).
-# Redis TLS backend selection (#166): both together are a compile error; each backend alone and
-# no backend build and pass their tests (without one, a `rediss://` endpoint is a typed error).
+# CI test sets (RFC 0002, RFC 0003).
+# Redis TLS backend selection (#166): two together are a compile error; each backend alone and no
+# backend build and pass their tests (without one, a `rediss://` endpoint is the shared
+# `TlsNotCompiled`). Each rustls set runs the `rediss://` handshake test, which installs no provider.
 [[package.metadata.aster-forge.test]]
-name = "tls-both-rejected"
+name = "tls-two-rejected"
 no-default-features = true
-features = ["rustls", "native-tls"]
+features = ["rustls-aws-lc-rs", "native-tls"]
 expect = "compile-error"
+
+[[package.metadata.aster-forge.test]]
+name = "tls-rustls-ring"
+no-default-features = true
+features = ["rustls-ring"]
+checks = ["test", "clippy"]
 
 [[package.metadata.aster-forge.test]]
 name = "tls-native"
@@ -44,23 +51,46 @@ checks = ["test", "clippy"]
 name = "tls-selection"
 script = "scripts/test-redis-tls-selection.py"
 
+# An isolated consumer: the default build (rustls with aws-lc-rs) has no ring (RFC 0003).
+[[package.metadata.aster-forge.test]]
+name = "feature-consumers"
+script = "scripts/test-http-crypto-features.py"
+
 [package.metadata.docs.rs]
-# The default rustls backend; `native-tls` is the alternative.
-features = ["rustls"]
+# The default backend (rustls with aws-lc-rs); `rustls-ring` and `native-tls` are alternatives.
+features = ["rustls-aws-lc-rs"]
 
 [features]
-default = ["rustls"]
-# The Redis TLS backend. Select exactly one, once, here; cache, events and config never do.
-rustls = ["redis/tokio-rustls-comp"]
+# rustls with aws-lc-rs, the recommended backend.
+default = ["rustls-aws-lc-rs"]
+# The Redis TLS backend: exactly one of the three, or none (#166). A product chooses it once here;
+# cache, events and config never do. Each rustls feature also chooses the product-wide crypto
+# provider in `aster_forge_tls`; redis-rs adds none of its own.
+# FIXME(TLS): redis-rs builds its rustls config with `ClientConfig::builder()`, which uses the
+# process default that rustls derives from its single compiled-in provider, so these features
+# rely on that default instead of passing the provider; remove when redis-rs accepts a
+# caller-built rustls config (https://github.com/redis-rs/redis-rs/issues/2601, tracked in #249).
+rustls-aws-lc-rs = ["redis/tokio-rustls-comp", "aster_forge_tls/aws-lc-rs"]
+rustls-ring = ["redis/tokio-rustls-comp", "aster_forge_tls/ring"]
 native-tls = ["redis/tokio-native-tls-comp"]
 
 [dependencies]
+# `TlsNotCompiled` in every build; a provider only through the rustls features.
+aster_forge_tls.workspace = true
 aster_forge_utils.workspace = true
 redis.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+rcgen.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
+# The `rediss://` test server, under the rustls features only. No provider of its own: it names
+# the build's.
+tokio-rustls.workspace = true
+
+[[test]]
+name = "rediss_handshake"
+path = "tests/rediss_handshake.rs"
 
 [lints]
 workspace = true
