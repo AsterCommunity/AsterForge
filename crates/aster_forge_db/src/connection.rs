@@ -310,6 +310,7 @@ impl DatabaseOpen {
     pub async fn open(self) -> Result<DbHandles> {
         self.config.validate()?;
         let url = self.config.url.resolve()?;
+        require_tls_backend(&url)?;
         let retry_config = retry::RetryConfig {
             max_retries: self.config.retry_count,
             ..retry::RetryConfig::connection()
@@ -569,6 +570,48 @@ fn percent_decode_userinfo(value: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// Whether the URL makes TLS mandatory: `require`, `verify-ca` or `verify-full` on `PostgreSQL`,
+/// `REQUIRED`, `VERIFY_CA` or `VERIFY_IDENTITY` on `MySQL`. Like sqlx, both backends read the mode
+/// from `sslmode` or `ssl-mode` (values case-insensitive), and the last one in the query wins.
+/// `prefer`/`PREFERRED` fall back to plaintext, so they don't.
+fn url_requires_tls(database_url: &str) -> bool {
+    let Ok(url) = url::Url::parse(database_url) else {
+        return false;
+    };
+    if !matches!(
+        url.scheme(),
+        "postgres" | "postgresql" | "mysql" | "mariadb"
+    ) {
+        return false;
+    }
+    url.query_pairs()
+        .filter(|(name, _)| name == "sslmode" || name == "ssl-mode")
+        .last()
+        .is_some_and(|(_, mode)| {
+            matches!(
+                mode.to_ascii_lowercase().replace('_', "-").as_str(),
+                "require" | "required" | "verify-ca" | "verify-full" | "verify-identity"
+            )
+        })
+}
+
+/// A URL that requires TLS fails before any connection in a build without a TLS backend, naming
+/// the feature to enable (RFC 0003 rule 4), instead of a driver error on every retry.
+fn require_tls_backend(database_url: &str) -> Result<()> {
+    if cfg!(any(
+        feature = "rustls-aws-lc-rs",
+        feature = "rustls-ring",
+        feature = "native-tls"
+    )) || !url_requires_tls(database_url)
+    {
+        return Ok(());
+    }
+    Err(DbError::Tls(aster_forge_tls::TlsNotCompiled {
+        krate: "aster_forge_db",
+        what: "a database URL with `sslmode=require` or `ssl-mode=REQUIRED` (or stricter)",
+    }))
+}
+
 async fn connect_once(
     cfg: &DatabaseConfig,
     database_url: &str,
@@ -772,6 +815,64 @@ mod tests {
     use crate::metrics::DbQueryKind;
     use aster_forge_test::temp::SqliteTestDatabase;
     use sea_orm::{ConnectionTrait, DbErr, TransactionTrait};
+
+    /// The TLS modes that make TLS mandatory, on both sides of the line, case-insensitively.
+    #[test]
+    fn urls_that_require_tls_are_recognized() {
+        for url in [
+            "postgres://db.example/app?sslmode=require",
+            "postgresql://db.example/app?application_name=x&sslmode=verify-full",
+            "postgres://db.example/app?sslmode=VERIFY-CA",
+            "mysql://db.example/app?ssl-mode=REQUIRED",
+            "mysql://db.example/app?ssl-mode=verify_identity",
+            "mariadb://db.example/app?ssl-mode=VERIFY_CA",
+            // sqlx reads both names on both backends, and the last mode wins.
+            "postgres://db.example/app?ssl-mode=require",
+            "mysql://db.example/app?sslmode=REQUIRED",
+            "postgres://db.example/app?sslmode=disable&sslmode=require",
+        ] {
+            assert!(super::url_requires_tls(url), "{url}");
+        }
+        for url in [
+            "postgres://db.example/app",
+            "postgres://db.example/app?sslmode=prefer",
+            "postgres://db.example/app?sslmode=disable",
+            "mysql://db.example/app?ssl-mode=PREFERRED",
+            "postgres://db.example/app?sslmode=require&sslmode=disable",
+            "mysql://db.example/app?ssl-mode=REQUIRED&sslmode=PREFERRED",
+            "sqlite://data.db?sslmode=require",
+            "not a url",
+        ] {
+            assert!(!super::url_requires_tls(url), "{url}");
+        }
+    }
+
+    /// Without a backend, a URL that requires TLS fails before any connection with the shared
+    /// error; with one, the check passes it to the driver.
+    #[test]
+    fn a_url_requiring_tls_needs_a_backend() {
+        let result = super::require_tls_backend("postgres://db.example/app?sslmode=require");
+        if cfg!(any(
+            feature = "rustls-aws-lc-rs",
+            feature = "rustls-ring",
+            feature = "native-tls"
+        )) {
+            assert!(result.is_ok());
+        } else {
+            let error = result.expect_err("no TLS backend");
+            assert_eq!(
+                error.to_string(),
+                "the database URL requires TLS, which this build lacks"
+            );
+            let source = std::error::Error::source(&error)
+                .expect("the shared error")
+                .to_string();
+            assert!(source.contains("aster_forge_db"), "{source}");
+            assert!(source.contains("`rustls-aws-lc-rs`"), "{source}");
+            assert!(!error.is_retryable());
+        }
+        assert!(super::require_tls_backend("postgres://db.example/app").is_ok());
+    }
 
     #[test]
     fn connection_diagnostics_redact_individual_userinfo_fields() {

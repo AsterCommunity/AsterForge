@@ -5,8 +5,8 @@ title: "aster_forge_cache"
 > API 参考：[docs.rs/aster_forge_cache](https://docs.rs/aster_forge_cache)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
 默认 features（`memory`）不编译 Redis，也不编译 TLS。`redis` feature 启用 Redis backend，但**不选 TLS 后端**：Redis TLS 由产品在
-[`aster_forge_redis`](/crates/aster_forge_redis/) 上选一次（`rustls` 默认，或 `native-tls`），cache、events、config 共用这一个选择（#166）。
-产品没有编译 TLS 后端时，`rediss://` endpoint 在构造时返回 `CacheError::RedisClient(RedisClientError::TlsBackendNotCompiled { .. })`，信息写明要开启的 feature。
+[`aster_forge_redis`](/crates/aster_forge_redis/) 上选一次（`rustls-aws-lc-rs` 默认，或 `rustls-ring`、`native-tls`），cache、events、config 共用这一个选择（#166）。
+产品没有编译 TLS 后端时，`rediss://` endpoint 在构造时返回 `CacheError::RedisClient(RedisClientError::Tls(TlsNotCompiled))`，信息写明要开启的 feature。
 
 `aster_forge_cache` 提供共享缓存抽象和内存/Redis 后端构造。公共 API 是 byte-oriented 的 object-safe trait，并通过扩展 trait 提供 JSON 便利方法。
 
