@@ -606,7 +606,7 @@ class WorkspaceTests(unittest.TestCase):
                 oses.setdefault((job["package"], name), set()).add(job["os"])
         for key in [("aster_forge_panic", "platform"), ("aster_forge_utils", "platform"), ("aster_forge_tasks", "platform"),
                     ("aster_forge_test", "fixture-platform"), ("aster_forge_audit", "writer-platform"),
-                    ("aster_forge_process", "platform"), ("aster_forge_auth", "rust-crypto-credentials"),
+                    ("aster_forge_process", "platform"), ("aster_forge_auth", "jwt-credentials"),
                     ("aster_forge_auth", "no-jwt")]:
             with self.subTest(key=key):
                 self.assertEqual(oses[key], {"linux", "macos", "windows"})

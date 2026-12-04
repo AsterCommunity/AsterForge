@@ -21,14 +21,11 @@ title: "aster_forge_auth"
 ```toml
 [dependencies]
 aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge" }
-
-# 或在另一种产品配置中选择 RustCrypto（必须关闭默认 AWS-LC）
-aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["rust-crypto"] }
 ```
 
-上面两项是互斥的配置示例，只保留一项。JWT、会话与 refresh 轮换都在 `jwt` feature 下；两个后端 feature 都会启用 `jwt`，启用 `jwt` 时后端必须恰好开启一个：只开 `jwt` 不选后端，或同时开启 `aws-lc-rs` / `rust-crypto`，都会由 `compile_error!` 拒绝，包括多个依赖合并 Forge features 的情况。默认 feature 是 `aws-lc-rs`（即带 JWT），已有用户不受影响；不能对 auth 使用 `--all-features`。workspace 根的 `jsonwebtoken` 关闭默认 features，不再强制后端，也不启用当前 HMAC API 不需要的 PEM/ASN.1 功能。
+`jwt` 是默认 feature，提供 JWT、会话和 refresh 轮换，使用 `aster_forge_crypto` 的 RustCrypto HMAC。原来显式启用 `aws-lc-rs` 或 `rust-crypto` 的消费者改用 `jwt`。
 
-只需要 `password`、`login-backoff` 的消费者关闭默认 features，不编译任何 JWT 代码，依赖树里也没有 `jsonwebtoken`，因此不必选择或转发后端：
+只需要 `password`、`login-backoff` 或 `credentials` 的消费者可关闭默认 features，只编译所需能力：
 
 ```toml
 aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["password"] }
@@ -36,20 +33,15 @@ aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", defau
 
 `aster_forge_middleware` 的 `metrics-auth` 就是这样只依赖 `password`。
 
-| Cargo 后端 | HS256 | HS384 | HS512 | 非对称算法 |
-| --- | --- | --- | --- | --- |
-| `aws-lc-rs`（默认） | 支持 | 支持 | 支持 | Forge 未暴露 |
-| `rust-crypto` | 支持 | 支持 | 支持 | Forge 未暴露 |
-
 可选 `password` feature 提供实例级 `PasswordHashRuntime`：同步密码学原语仍在 crypto，blocking 执行和 semaphore 成本控制由 auth 提供；产品选择并发上限、凭据来源和错误映射。取消请求不会提前释放仍在执行的 blocking job 额度。
 
 `verify_password` 是等待语义，账号敏感验证的默认选择：已知账号与未知标识符的虚拟验证（dummy burn）共用同一排队行为，响应时间不泄露账号是否存在。`try_verify_password` 在池满时立即返回 `Busy`，只适用于响应时间不泄露账号信息的固定凭据检查（例如 metrics Basic auth 共享密码）；把它用于登录或 dummy burn 路径会让攻击者用并发请求制造饱和并凭响应时间探测账号存在性（AsterYggdrasil PR #14 的实际教训）。
 
 可选 `login-backoff` feature 引入 `aster_forge_cache`（产品自己选择 memory/Redis 后端）、`aster_forge_crypto/sha256` 和 `tracing`，不用的产品不会拉入这些依赖；它不依赖 HTTP 框架或 `aster_forge_middleware`。
 
-默认内核不引入 HTTP 框架、SeaORM、Redis、OpenAPI 或产品实体。JWT 签发/验签由 `jsonwebtoken` 完成。RustCrypto 的上游 feature 也会引入 RSA/EC/EdDSA 依赖，但 Forge 当前只暴露三种 HMAC，不支持把 HMAC key 当非对称密钥使用。RustCrypto JWT 依赖路径没有 AWS-LC，不代表产品其他 TLS/HTTP 依赖没有 AWS-LC；纯 Rust 不等于默认更安全，AWS-LC feature 也不等于 FIPS 合规。
+默认内核不引入 HTTP 框架、SeaORM、Redis、OpenAPI 或产品实体。
 
-**Cargo 后端和产品 token 算法是两个独立选择。** `JwtPolicy::new` 默认 HS256；产品在组合入口用 `with_algorithm` 显式选择唯一算法，Forge 不读取 token header 来选择 policy，不提供逐算法 Cargo feature：
+`JwtPolicy::new` 默认 HS256。产品可用 `with_algorithm` 选择唯一接受的 HMAC 算法：
 
 ```rust
 let policy = JwtPolicy::new("aster-gate", "aster-gate-web", 900, 604_800)?
@@ -57,13 +49,11 @@ let policy = JwtPolicy::new("aster-gate", "aster-gate-web", 900, 604_800)?
 let key = JwtKey::hmac(product_hs512_key_bytes)?; // 独立高熵且至少 64 字节
 ```
 
-HS256/384/512 的 HMAC key 至少分别为 32/48/64 字节；`JwtAlgorithm::minimum_key_bytes()` 是公开的 `const fn`，产品可在加载最终配置后复用它做启动校验。长度检查不等于熵检查。`JwtKey::hmac` 对不足 32 字节的输入返回 `AuthError::KeyTooShort`；签发/验证时若不满足所选算法的长度下限，也返回同一错误，而其他非法 policy 仍返回 `InvalidPolicy`。错误不包含密钥内容，具体配置字段、实际/期望字节数和最终 HTTP 映射由产品补充。产品加载高熵签名 key，负责轮换和用途隔离，不复用 AEAD master key。相同算法、key 和 claims 在两个后端生成相同 token；只切换后端无需重新登录，也不会放宽算法/旧 key 的接受范围。JWT 内容是签名而非加密，不应放入秘密。
+HS256/384/512 的 HMAC key 至少分别为 32/48/64 字节；`JwtAlgorithm::minimum_key_bytes()` 是公开的 `const fn`，产品可在加载最终配置后复用它做启动校验。长度检查不等于熵检查。`JwtKey::hmac` 对不足 32 字节的输入返回 `AuthError::KeyTooShort`；签发/验证时若不满足所选算法的长度下限，也返回同一错误，而其他非法 policy 仍返回 `InvalidPolicy`。错误不包含密钥内容，具体配置字段、实际/期望字节数和最终 HTTP 映射由产品补充。产品加载高熵签名 key，负责轮换和用途隔离，不复用 AEAD master key。相同算法、密钥和 claims 继续生成相同的 token，升级时沿用密钥和策略即可保留现有会话。JWT 内容是签名而非加密，不应放入秘密。
 
-## JWT 加密实现（无需初始化）
+## JWT 线格式
 
-产品启动时不调用任何 JWT 初始化函数（RFC 0003 规则 5）。jsonwebtoken 在第一次签发或验证时，从编译进来的唯一后端（`aws-lc-rs` 或 `rust-crypto`）自动选出进程级加密实现（jsonwebtoken 12 `crypto/mod.rs:116`）。
-
-只有依赖图里同时编译了两个后端时，这个自动选择才会失效（之后第一次签发或验证会 panic）。Forge 在编译期排除这种情况：jsonwebtoken 的 `crypto::aws_lc` / `crypto::rust_crypto` 模块只在各自的 feature 下存在，`aster_forge_auth` 用一个 glob 导入探针检查“另一个后端”的模块；任何依赖给 jsonwebtoken 打开了第二个后端，构建就以 E0659（名称有歧义）失败，报错处的注释给出排查命令 `cargo tree -e features -i jsonwebtoken`。能编译通过，就说明只有一个后端，自动选择一定成功。产品自己先用 jsonwebtoken、或自己安装同一个后端，都不影响 Forge。
+JWT 使用三段式 compact JWS。验签在解码前检查长度上限，要求规范的无填充 Base64URL，并以策略指定的算法校验原始签名输入。`crit` 和 `b64: false` 会被拒绝。MAC 验证成功后才读取 claims，时间检查使用注入的 `Clock` 和既有 leeway 规则。
 
 ## 最小接入
 
@@ -124,7 +114,7 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 
 单会话立即撤销要求 `sid + 权威 session 状态检查`；只携带 sid 不足以兑现承诺。Drive 当前明确保留单会话撤销后的短期 access 到期窗口，同时账号级 generation/禁用/权限检查读取 writer，不依赖可能迟到的缓存。Gate 接入时必须保留其立即撤销和高危实时权限要求。
 
-`AuthError` 只描述机制失败，产品选择状态码、文案和审计 action。provider 初始化错误是启动配置失败，不能映射成用户凭据失效或在请求里重试初始化。token、key 和 JTI 不出现在 Debug/Display。产品审计使用稳定 session/actor 标识，不能记录 refresh 凭据或 JTI。
+`AuthError` 只描述机制失败，产品选择状态码、文案和审计 action。token、key 和 JTI 不出现在 Debug/Display。产品审计使用稳定 session/actor 标识，不能记录 refresh 凭据或 JTI。
 
 ## 登录失败退避（`login-backoff`）
 
@@ -251,7 +241,7 @@ Forge 的 store（都要求阶段见证）因此在事务里不可能先锁较�
 
 - JWT 的必需字段、类型、空/超长/非法 ID、错 key/算法/用途/issuer/audience、未来/过期/nbf/时间溢出、畸形/超大 token、密钥长度和 redaction。
 - 两个后端分别执行同一套 JWT/refresh 测试，三种运行时算法验证固定签发向量、旧 token 互验、最小 key 长度和跨算法/算法族拒绝。
-- provider 状态测试用独立进程验证未初始化、重复/冲突、上游先初始化和并发初始化。独立消费项目验证 `jwt` 无后端与双后端编译失败、无 JWT 组合（无 feature、`password`、`login-backoff`）可编译运行且依赖树中没有 `jsonwebtoken`、上游直接合并 features、RustCrypto JWT 依赖隔离。
+- 固定向量覆盖三种算法的旧 access/refresh token 和 RFC 7515 A.1，独立消费端检查 JWT 和非 JWT 组合的依赖边界。
 - 同实例真实等待、不同实例 CAS、重启后多轮历史 replay；旧 token 没有第二个成功响应。
 - 显式 stale/reuse 策略、窗口边界、伪造/缺失指纹、跨账号/会话、撤销/过期/禁用/version/restriction。
 - begin/CAS/revoke/audit/commit/重读失败，未提交状态回滚、无 token 泄漏，post-commit 事实不回滚。
@@ -264,11 +254,9 @@ Forge 的 store（都要求阶段见证）因此在事务里不可能先锁较�
 ```bash
 cargo test -p aster_forge_auth --all-targets
 cargo test -p aster_forge_auth --doc
-cargo test -p aster_forge_auth --no-default-features --features aws-lc-rs,password --all-targets
-cargo test -p aster_forge_auth --no-default-features --features rust-crypto,password --all-targets
-cargo test -p aster_forge_auth --no-default-features --features rust-crypto --doc
+cargo test -p aster_forge_auth --no-default-features --features jwt,credentials --all-targets
 cargo clippy -p aster_forge_auth --features password --all-targets -- -D warnings
-cargo clippy -p aster_forge_auth --no-default-features --features rust-crypto,password --all-targets -- -D warnings
+cargo clippy -p aster_forge_auth --no-default-features --features jwt,credentials --all-targets -- -D warnings
 cargo test -p aster_forge_auth --features login-backoff --all-targets
 cargo test -p aster_forge_auth --features login-backoff-redis-tests --test login_backoff_redis   # 需要 Docker
 cargo clippy -p aster_forge_auth --features password,login-backoff --all-targets -- -D warnings

@@ -1,12 +1,14 @@
-//! Strict local-session JWT issuance and verification, backed by `jsonwebtoken`.
+//! Strict local-session JWT issuance and verification over compact HMAC JWS.
 
 use crate::{
     AccountPublicId, AuthError, Clock, IdSource, RandomIdSource, RefreshJti, Result, SessionId,
     SystemClock,
 };
-use jsonwebtoken::{
-    Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, decode_header, encode,
+use aster_forge_crypto::{
+    hmac_sha256, hmac_sha384, hmac_sha512, verify_hmac_sha256, verify_hmac_sha384,
+    verify_hmac_sha512,
 };
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use std::{fmt, sync::Arc};
 
@@ -116,11 +118,11 @@ pub enum JwtAlgorithm {
     Hs512,
 }
 impl JwtAlgorithm {
-    const fn upstream(self) -> Algorithm {
+    const fn jose_name(self) -> &'static str {
         match self {
-            Self::Hs256 => Algorithm::HS256,
-            Self::Hs384 => Algorithm::HS384,
-            Self::Hs512 => Algorithm::HS512,
+            Self::Hs256 => "HS256",
+            Self::Hs384 => "HS384",
+            Self::Hs512 => "HS512",
         }
     }
     /// Minimum HMAC key length in bytes. Length alone does not establish entropy.
@@ -358,13 +360,11 @@ impl JwtSigner {
             iss: self.policy.issuer.clone(),
             aud: self.policy.audience.clone(),
         };
-        let header = Header::new(self.policy.algorithm.upstream());
-        let key = EncodingKey::from_secret(&self.key.0).map_err(|_| AuthError::Encoding)?;
-        let access_token = encode(&header, &claims, &key).map_err(|_| AuthError::Encoding)?;
+        let access_token = encode_token(&claims, &self.key, self.policy.algorithm)?;
         claims.token_type = AuthTokenType::Refresh;
         claims.jti = Some(refresh_jti.clone());
         claims.exp = refresh_expires_at;
-        let refresh_token = encode(&header, &claims, &key).map_err(|_| AuthError::Encoding)?;
+        let refresh_token = encode_token(&claims, &self.key, self.policy.algorithm)?;
         if access_token.len() > self.policy.max_token_bytes
             || refresh_token.len() > self.policy.max_token_bytes
         {
@@ -418,20 +418,8 @@ impl JwtVerifier {
         if token.len() > self.policy.max_token_bytes {
             return Err(AuthError::TokenTooLarge);
         }
-        let header = decode_header(token).map_err(|_| AuthError::InvalidToken)?;
-        if header.alg != self.policy.algorithm.upstream() {
-            return Err(AuthError::AlgorithmMismatch);
-        }
-        let mut validation = Validation::new(self.policy.algorithm.upstream());
-        // Upstream verifies signatures; these checks use an injected clock and stable classifications.
-        validation.validate_exp = false;
-        validation.validate_nbf = false;
-        validation.validate_aud = false;
-        let decoding_key =
-            DecodingKey::from_secret(&self.key.0).map_err(|_| AuthError::InvalidToken)?;
-        let claims = decode::<TokenClaims>(token, &decoding_key, &validation)
-            .map_err(|_| AuthError::InvalidToken)?
-            .claims;
+        let payload = verify_compact(token, &self.key, self.policy.algorithm)?;
+        let claims: TokenClaims = parse_json_object(&payload)?;
         if claims.iss != self.policy.issuer {
             return Err(AuthError::IssuerMismatch);
         }
@@ -468,5 +456,138 @@ impl JwtVerifier {
             return Err(AuthError::Expired);
         }
         Ok(VerifiedToken(claims))
+    }
+}
+
+fn encode_token(claims: &TokenClaims, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<String> {
+    let header = format!(r#"{{"typ":"JWT","alg":"{}"}}"#, algorithm.jose_name());
+    let payload = serde_json::to_vec(claims).map_err(|_| AuthError::Encoding)?;
+    let mut token = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header),
+        URL_SAFE_NO_PAD.encode(payload),
+    );
+    let tag = match algorithm {
+        JwtAlgorithm::Hs256 => {
+            hmac_sha256(&key.0, token.as_bytes()).map(|tag| URL_SAFE_NO_PAD.encode(tag))
+        }
+        JwtAlgorithm::Hs384 => {
+            hmac_sha384(&key.0, token.as_bytes()).map(|tag| URL_SAFE_NO_PAD.encode(tag))
+        }
+        JwtAlgorithm::Hs512 => {
+            hmac_sha512(&key.0, token.as_bytes()).map(|tag| URL_SAFE_NO_PAD.encode(tag))
+        }
+    }
+    .map_err(|_| AuthError::Encoding)?;
+    token.push('.');
+    token.push_str(&tag);
+    Ok(token)
+}
+
+#[derive(Deserialize)]
+struct ProtectedHeader {
+    alg: String,
+    #[serde(rename = "typ")]
+    _typ: Option<String>,
+    #[serde(rename = "crit", default, deserialize_with = "reject_critical")]
+    _crit: (),
+    #[serde(rename = "b64", default, deserialize_with = "require_encoded_payload")]
+    _b64: (),
+}
+
+fn reject_critical<'de, D: serde::Deserializer<'de>>(_: D) -> std::result::Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "critical JWS extensions are unsupported",
+    ))
+}
+
+fn require_encoded_payload<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<(), D::Error> {
+    if bool::deserialize(deserializer)? {
+        Ok(())
+    } else {
+        Err(serde::de::Error::custom(
+            "JWT payload must be base64url encoded",
+        ))
+    }
+}
+
+fn parse_json_object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    // Serde structs also accept positional arrays, but both JOSE headers and JWT claims are objects.
+    if bytes
+        .iter()
+        .copied()
+        .find(|byte| !byte.is_ascii_whitespace())
+        != Some(b'{')
+    {
+        return Err(AuthError::InvalidToken);
+    }
+    serde_json::from_slice(bytes).map_err(|_| AuthError::InvalidToken)
+}
+
+// The caller enforces the size budget and the configured algorithm's key length first.
+fn verify_compact(token: &str, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<Vec<u8>> {
+    let (signing_input, tag) = token.rsplit_once('.').ok_or(AuthError::InvalidToken)?;
+    let (header, payload) = signing_input
+        .split_once('.')
+        .ok_or(AuthError::InvalidToken)?;
+    if header.is_empty() || payload.is_empty() || tag.is_empty() || payload.contains('.') {
+        return Err(AuthError::InvalidToken);
+    }
+    let header = URL_SAFE_NO_PAD
+        .decode(header)
+        .map_err(|_| AuthError::InvalidToken)?;
+    let header: ProtectedHeader = parse_json_object(&header)?;
+    if header.alg != algorithm.jose_name() {
+        return Err(match header.alg.as_str() {
+            // Preserve the legacy classification for known algorithms without accepting them.
+            "HS256" | "HS384" | "HS512" | "ES256" | "ES384" | "RS256" | "RS384" | "RS512"
+            | "PS256" | "PS384" | "PS512" | "EdDSA" => AuthError::AlgorithmMismatch,
+            _ => AuthError::InvalidToken,
+        });
+    }
+    let tag = URL_SAFE_NO_PAD
+        .decode(tag)
+        .map_err(|_| AuthError::InvalidToken)?;
+    let input = signing_input.as_bytes();
+    let valid = match algorithm {
+        JwtAlgorithm::Hs256 => verify_hmac_sha256(&key.0, input, &tag),
+        JwtAlgorithm::Hs384 => verify_hmac_sha384(&key.0, input, &tag),
+        JwtAlgorithm::Hs512 => verify_hmac_sha512(&key.0, input, &tag),
+    }
+    .map_err(|_| AuthError::InvalidToken)?;
+    if !valid {
+        return Err(AuthError::InvalidToken);
+    }
+    URL_SAFE_NO_PAD
+        .decode(payload)
+        .map_err(|_| AuthError::InvalidToken)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verifies_rfc_7515_appendix_a1() {
+        let key = URL_SAFE_NO_PAD
+            .decode(concat!(
+                "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75a",
+                "KtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+            ))
+            .unwrap();
+        let key = JwtKey::hmac(key).unwrap();
+        let compact = concat!(
+            "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.",
+            "eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9l",
+            "eGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.",
+            "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+        );
+        let payload = verify_compact(compact, &key, JwtAlgorithm::Hs256).unwrap();
+        assert_eq!(
+            payload,
+            b"{\"iss\":\"joe\",\r\n \"exp\":1300819380,\r\n \"http://example.com/is_root\":true}"
+        );
     }
 }

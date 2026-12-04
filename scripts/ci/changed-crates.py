@@ -38,7 +38,7 @@ RUST_WORKFLOWS = {
 SCRIPT_PACKAGES = {
     "scripts/test-api-response-sdk.sh": {"aster_forge_api"},
     "scripts/fixtures/api-response-sdk.ts": {"aster_forge_api"},
-    "scripts/fixtures/auth-backend-consumer.rs": {"aster_forge_auth"},
+    "scripts/fixtures/auth-feature-consumer.rs": {"aster_forge_auth"},
     "scripts/fixtures/crypto-feature-consumer.rs": {"aster_forge_crypto"},
     "scripts/fixtures/http-feature-consumer.rs": {"aster_forge_http"},
 }

@@ -37,6 +37,8 @@ default = []
 password = ["dep:argon2"]
 sha256 = ["dep:sha2"]
 hmac-sha256 = ["sha256", "dep:hmac"]
+hmac-sha384 = ["dep:sha2", "dep:hmac"]
+hmac-sha512 = ["dep:sha2", "dep:hmac"]
 # MasterKey: validation, generation and HKDF-SHA256 subkeys; no AEAD.
 master-key = ["dep:hkdf", "dep:rand", "dep:subtle", "dep:zeroize", "sha256"]
 # AES-GCM envelopes and SecretSealer on top of MasterKey.

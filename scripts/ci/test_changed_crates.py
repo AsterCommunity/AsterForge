@@ -87,7 +87,7 @@ class SelectionTests(unittest.TestCase):
         }
         scenarios = {
             "scripts/test-api-response-sdk.sh": {"aster_forge_api"},
-            "scripts/fixtures/auth-backend-consumer.rs": {"aster_forge_auth"},
+            "scripts/fixtures/auth-feature-consumer.rs": {"aster_forge_auth"},
             "scripts/fixtures/crypto-feature-consumer.rs": {"aster_forge_crypto"},
         }
         for path, expected in scenarios.items():

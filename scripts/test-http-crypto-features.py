@@ -16,6 +16,7 @@ HTTP_TLS = ["rustls-aws-lc-rs", "rustls-ring", "native-tls", "native-tls-vendore
 HTTP_NON_TLS = ["json", "form", "query", "multipart", "stream", "blocking", "http2", "charset", "system-proxy"]
 HTTP = HTTP_NON_TLS + HTTP_TLS
 CRYPTO = ["password", "sha256", "hmac-sha256", "master-key", "secret-envelope"]
+EXTRA_HMAC = ["hmac-sha384", "hmac-sha512"]
 
 
 def cargo(path, args, features=(), failure=None):
@@ -199,12 +200,13 @@ edition = "2024"
 
 
 def crypto_consumers(base):
-    """Every crypto feature combination, dependency isolation and disabled APIs."""
+    """Baseline combinations, additional HMAC features and dependency isolation."""
     crypto = base / "crypto"
-    crypto_source = fixture(crypto, "crypto", CRYPTO)
-    for selected in [[], *[[f] for f in CRYPTO], CRYPTO]:
+    all_features = CRYPTO + EXTRA_HMAC
+    crypto_source = fixture(crypto, "crypto", all_features)
+    for selected in [[feature] for feature in EXTRA_HMAC] + [EXTRA_HMAC, all_features]:
         cargo(crypto, ["run"], selected)
-        print(f"PASS crypto: {','.join(selected) or 'none'}", flush=True)
+        print(f"PASS crypto: {','.join(selected)}", flush=True)
     for mask in range(1 << len(CRYPTO)):
         selected = [feature for index, feature in enumerate(CRYPTO) if mask & (1 << index)]
         cargo(crypto, ["run"], selected)
@@ -214,6 +216,16 @@ def crypto_consumers(base):
         assert not absent & deps.keys(), (feature, absent & deps.keys())
     for function, args in [("sha256_hex", 'b"test"'), ("hash_password", '"test"'), ("hmac_sha256_hex", 'b"key", b"test"'), ("encrypt_secret", 'b"key", b"context", b"aad", b"test"')]:
         negative(crypto, crypto_source, f"let _ = aster_forge_crypto::{function}({args})", f"cannot find function `{function}`")
+    for feature in EXTRA_HMAC:
+        deps = resolved(crypto, [feature])
+        assert {"hmac", "sha2"} <= deps.keys(), (feature, deps.keys())
+        assert not {"argon2", "aes-gcm", "hkdf"} & deps.keys(), (feature, deps.keys())
+    for bits in (256, 384, 512):
+        for function, args in [
+            (f"hmac_sha{bits}", 'b"key", b"test"'),
+            (f"verify_hmac_sha{bits}", 'b"key", b"test", b"tag"'),
+        ]:
+            negative(crypto, crypto_source, f"let _ = aster_forge_crypto::{function}({args})", f"cannot find function `{function}`")
     negative(crypto, crypto_source, "let _ = aster_forge_crypto::MasterKey::generate()", "MasterKey")
     negative(crypto, crypto_source, 'let _ = aster_forge_crypto::SecretContext::new("c")', "SecretContext")
 

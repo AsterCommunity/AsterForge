@@ -22,7 +22,8 @@ No algorithms are enabled by default; lowercase `bytes_to_hex` and error classif
 
 - `password`: Argon2id hashing, bounded verification and password policy.
 - `sha256`: SHA-256 digest and incremental hasher.
-- `hmac-sha256`: HMAC-SHA-256, including `sha256`.
+- `hmac-sha256`: raw HMAC-SHA-256 signing and verification, plus the hex helper and `sha256`.
+- `hmac-sha384`, `hmac-sha512`: raw HMAC signing and verification for the corresponding hash.
 - `master-key`: the validated `MasterKey`, its generation and HKDF-SHA256 subkeys (`derive_subkey`), including `sha256`; no AEAD.
 - `secret-envelope`: existing v1 AES-256-GCM/HKDF-SHA256 envelope and the purpose-bound `SecretSealer`, including `master-key`.
 

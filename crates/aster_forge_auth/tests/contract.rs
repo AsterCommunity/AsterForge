@@ -1,6 +1,7 @@
 //! Signed-wire, resource, namespace, time and redaction contracts; no wall-clock sleeps.
 use aster_forge_auth::*;
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use aster_forge_crypto::{hmac_sha256, hmac_sha384, hmac_sha512};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -45,13 +46,19 @@ fn pair() -> AuthTokenPair {
 fn claims() -> Value {
     json!({"sub":"dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741","sid":"session-1","session_version":7,"token_type":"refresh","jti":"refresh-jti-secret","restriction":"none","iat":NOW,"exp":NOW+600,"iss":"issuer","aud":"local-web"})
 }
+fn sign_input(input: &str, algorithm: JwtAlgorithm) -> String {
+    let tag = match algorithm {
+        JwtAlgorithm::Hs256 => URL_SAFE_NO_PAD.encode(hmac_sha256(KEY, input.as_bytes()).unwrap()),
+        JwtAlgorithm::Hs384 => URL_SAFE_NO_PAD.encode(hmac_sha384(KEY, input.as_bytes()).unwrap()),
+        JwtAlgorithm::Hs512 => URL_SAFE_NO_PAD.encode(hmac_sha512(KEY, input.as_bytes()).unwrap()),
+    };
+    format!("{input}.{tag}")
+}
+
 fn signed(value: &Value) -> String {
-    encode(
-        &Header::new(Algorithm::HS256),
-        value,
-        &EncodingKey::from_secret(KEY).unwrap(),
-    )
-    .unwrap()
+    let header = URL_SAFE_NO_PAD.encode(br#"{"typ":"JWT","alg":"HS256"}"#);
+    let payload = URL_SAFE_NO_PAD.encode(value.to_string());
+    sign_input(&format!("{header}.{payload}"), JwtAlgorithm::Hs256)
 }
 fn verify(value: &Value) -> Result<VerifiedToken> {
     verifier(NOW).verify(&signed(value), AuthTokenType::Refresh)
@@ -242,24 +249,21 @@ fn key_and_algorithm_are_checked_even_for_validly_signed_tokens() {
         wrong.verify(&token, AuthTokenType::Refresh),
         Err(AuthError::InvalidToken)
     );
-    for (algorithm, upstream) in [
-        (JwtAlgorithm::Hs256, Algorithm::HS256),
-        (JwtAlgorithm::Hs384, Algorithm::HS384),
-        (JwtAlgorithm::Hs512, Algorithm::HS512),
+    for (algorithm, name) in [
+        (JwtAlgorithm::Hs256, "HS256"),
+        (JwtAlgorithm::Hs384, "HS384"),
+        (JwtAlgorithm::Hs512, "HS512"),
     ] {
-        let token = encode(
-            &Header::new(upstream),
-            &claims(),
-            &EncodingKey::from_secret(KEY).unwrap(),
-        )
-        .unwrap();
+        let header = URL_SAFE_NO_PAD.encode(json!({"alg": name}).to_string());
+        let payload = URL_SAFE_NO_PAD.encode(claims().to_string());
+        let token = sign_input(&format!("{header}.{payload}"), algorithm);
         let validator = JwtVerifier::new(
             JwtKey::hmac(KEY).unwrap(),
             policy().with_algorithm(algorithm),
             Arc::new(FixedClock::new(NOW)),
         );
         assert!(validator.verify(&token, AuthTokenType::Refresh).is_ok());
-        if upstream != Algorithm::HS256 {
+        if algorithm != JwtAlgorithm::Hs256 {
             assert_eq!(
                 verifier(NOW).verify(&token, AuthTokenType::Refresh),
                 Err(AuthError::AlgorithmMismatch)
@@ -405,6 +409,100 @@ fn malformed_and_oversized_tokens_fail_before_unbounded_parsing() {
         too_small.verify(&pair.refresh_token, AuthTokenType::Refresh),
         Err(AuthError::TokenTooLarge)
     );
+}
+
+#[test]
+fn compact_jws_rejects_noncanonical_encoding_and_unsupported_headers() {
+    let algorithm = JwtAlgorithm::Hs256;
+    let token = signed(&claims());
+    let (input, tag) = token.rsplit_once('.').unwrap();
+    let (header, payload) = input.split_once('.').unwrap();
+    let noncanonical = |segment: &str| {
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut changed = segment.as_bytes().to_vec();
+        let last = changed.last_mut().unwrap();
+        let index = alphabet.iter().position(|byte| byte == last).unwrap();
+        *last = alphabet[index + 1]; // Change an unused bit in the final sextet.
+        String::from_utf8(changed).unwrap()
+    };
+    let mut header_json = URL_SAFE_NO_PAD.decode(header).unwrap();
+    let mut payload_json = URL_SAFE_NO_PAD.decode(payload).unwrap();
+    for json in [&mut header_json, &mut payload_json] {
+        while json.len() % 3 != 1 {
+            json.push(b' ');
+        }
+    }
+    let hdr_with_tail = URL_SAFE_NO_PAD.encode(header_json);
+    let payload_with_tail = URL_SAFE_NO_PAD.encode(payload_json);
+
+    for token in [
+        format!(".{payload}.{tag}"),
+        format!("{header}..{tag}"),
+        format!("{input}."),
+        format!("{token}.extra"),
+        sign_input(&format!("{header}=.{payload}"), algorithm),
+        sign_input(&format!("{header}.{payload}="), algorithm),
+        sign_input(
+            &format!("{}.{payload}", noncanonical(&hdr_with_tail)),
+            algorithm,
+        ),
+        sign_input(
+            &format!("{header}.{}", noncanonical(&payload_with_tail)),
+            algorithm,
+        ),
+        sign_input(&format!("{header}.e30+"), algorithm),
+        format!("{token}="),
+        format!("{input}.{}", noncanonical(tag)),
+        format!("{input}.{}", &tag[..tag.len() - 4]),
+    ] {
+        assert_eq!(
+            verifier(NOW).verify(&token, AuthTokenType::Refresh),
+            Err(AuthError::InvalidToken)
+        );
+    }
+
+    for (raw_header, expected) in [
+        ("{}", AuthError::InvalidToken),
+        (r#"["HS256"]"#, AuthError::InvalidToken),
+        (r#"{"alg":null}"#, AuthError::InvalidToken),
+        (r#"{"alg":"HS256","alg":"HS256"}"#, AuthError::InvalidToken),
+        (r#"{"alg":"none"}"#, AuthError::InvalidToken),
+        (r#"{"alg":"hs256"}"#, AuthError::InvalidToken),
+        (r#"{"alg":"HS384"}"#, AuthError::AlgorithmMismatch),
+        (
+            r#"{"alg":"HS256","crit":["custom"],"custom":true}"#,
+            AuthError::InvalidToken,
+        ),
+        (r#"{"alg":"HS256","crit":[]}"#, AuthError::InvalidToken),
+        (r#"{"alg":"HS256","crit":null}"#, AuthError::InvalidToken),
+        (r#"{"alg":"HS256","b64":false}"#, AuthError::InvalidToken),
+        (r#"{"alg":"HS256","b64":null}"#, AuthError::InvalidToken),
+    ] {
+        let header = URL_SAFE_NO_PAD.encode(raw_header);
+        let token = sign_input(&format!("{header}.{payload}"), algorithm);
+        assert_eq!(
+            verifier(NOW).verify(&token, AuthTokenType::Refresh),
+            Err(expected),
+            "{raw_header}"
+        );
+    }
+
+    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","b64":true,"custom":42}"#);
+    let token = sign_input(&format!("{header}.{payload}"), algorithm);
+    assert!(verifier(NOW).verify(&token, AuthTokenType::Refresh).is_ok());
+    for limit in [token.len() - 1, token.len(), token.len() + 1] {
+        let verifier = JwtVerifier::new(
+            JwtKey::hmac(KEY).unwrap(),
+            policy().with_max_token_bytes(limit).unwrap(),
+            Arc::new(FixedClock::new(NOW)),
+        );
+        let result = verifier.verify(&token, AuthTokenType::Refresh);
+        if limit < token.len() {
+            assert_eq!(result, Err(AuthError::TokenTooLarge));
+        } else {
+            assert!(result.is_ok());
+        }
+    }
 }
 
 #[test]

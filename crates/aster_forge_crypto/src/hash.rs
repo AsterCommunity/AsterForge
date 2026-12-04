@@ -10,13 +10,71 @@ pub use password::{
     verify_password, verify_password_with_policy,
 };
 
-#[cfg(feature = "hmac-sha256")]
+#[cfg(any(
+    feature = "hmac-sha256",
+    feature = "hmac-sha384",
+    feature = "hmac-sha512"
+))]
 use crate::{CryptoError, Result};
-#[cfg(feature = "hmac-sha256")]
+#[cfg(any(
+    feature = "hmac-sha256",
+    feature = "hmac-sha384",
+    feature = "hmac-sha512"
+))]
 use hmac::{Hmac, KeyInit, Mac};
 #[cfg(feature = "sha256")]
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
+
+#[cfg(any(
+    feature = "hmac-sha256",
+    feature = "hmac-sha384",
+    feature = "hmac-sha512"
+))]
+macro_rules! hmac_functions {
+    ($sign:ident, $verify:ident, $hash:ty, $size:literal, $algorithm:literal) => {
+        #[doc = concat!("Computes ", $algorithm, " over `data` with a caller-managed key.")]
+        ///
+        /// # Errors
+        /// Returns an error if HMAC initialization rejects the key.
+        pub fn $sign(key: &[u8], data: &[u8]) -> Result<[u8; $size]> {
+            let mut mac = <Hmac<$hash> as KeyInit>::new_from_slice(key)
+                .map_err(CryptoError::message_authentication)?;
+            mac.update(data);
+            Ok(mac.finalize().into_bytes().into())
+        }
+
+        #[doc = concat!("Verifies a full-length ", $algorithm, " tag using constant-time comparison.")]
+        ///
+        /// # Errors
+        /// Returns an error if HMAC initialization rejects the key.
+        pub fn $verify(key: &[u8], data: &[u8], tag: &[u8]) -> Result<bool> {
+            let mut mac = <Hmac<$hash> as KeyInit>::new_from_slice(key)
+                .map_err(CryptoError::message_authentication)?;
+            mac.update(data);
+            Ok(mac.verify_slice(tag).is_ok())
+        }
+    };
+}
+
+#[cfg(feature = "hmac-sha256")]
+hmac_functions!(hmac_sha256, verify_hmac_sha256, Sha256, 32, "HMAC-SHA-256");
+#[cfg(feature = "hmac-sha384")]
+hmac_functions!(
+    hmac_sha384,
+    verify_hmac_sha384,
+    sha2::Sha384,
+    48,
+    "HMAC-SHA-384"
+);
+#[cfg(feature = "hmac-sha512")]
+hmac_functions!(
+    hmac_sha512,
+    verify_hmac_sha512,
+    sha2::Sha512,
+    64,
+    "HMAC-SHA-512"
+);
 
 /// Computes HMAC-SHA-256 over `data` and returns lowercase hex.
 ///
@@ -29,10 +87,7 @@ use std::fmt::Write;
 /// Returns an error when the HMAC implementation rejects the supplied key.
 #[cfg(feature = "hmac-sha256")]
 pub fn hmac_sha256_hex(key: &[u8], data: &[u8]) -> Result<String> {
-    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key)
-        .map_err(CryptoError::message_authentication)?;
-    mac.update(data);
-    Ok(bytes_to_hex(&mac.finalize().into_bytes()))
+    Ok(bytes_to_hex(&hmac_sha256(key, data)?))
 }
 
 /// Computes the SHA-256 digest of `data` and returns lowercase hex.
@@ -109,6 +164,42 @@ mod tests {
             hmac_sha256_hex(b"", b"").unwrap(),
             "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"
         );
+    }
+
+    #[cfg(feature = "hmac-sha384")]
+    #[test]
+    fn hmac_sha384_matches_rfc_4231_case_one() {
+        let key = [0x0b; 20];
+        let data = b"Hi There";
+        let tag = hmac_sha384(&key, data).unwrap();
+        assert_eq!(
+            bytes_to_hex(&tag),
+            concat!(
+                "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59c",
+                "faea9ea9076ede7f4af152e8b2fa9cb6"
+            )
+        );
+        assert!(verify_hmac_sha384(&key, data, &tag).unwrap());
+        assert!(!verify_hmac_sha384(&key, b"wrong data", &tag).unwrap());
+        assert!(!verify_hmac_sha384(&key, data, &tag[..tag.len() - 1]).unwrap());
+    }
+
+    #[cfg(feature = "hmac-sha512")]
+    #[test]
+    fn hmac_sha512_matches_rfc_4231_case_one() {
+        let key = [0x0b; 20];
+        let data = b"Hi There";
+        let tag = hmac_sha512(&key, data).unwrap();
+        assert_eq!(
+            bytes_to_hex(&tag),
+            concat!(
+                "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cde",
+                "daa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"
+            )
+        );
+        assert!(verify_hmac_sha512(&key, data, &tag).unwrap());
+        assert!(!verify_hmac_sha512(&key, b"wrong data", &tag).unwrap());
+        assert!(!verify_hmac_sha512(&key, data, &tag[..tag.len() - 1]).unwrap());
     }
 
     #[test]

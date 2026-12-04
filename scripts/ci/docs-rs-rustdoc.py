@@ -77,13 +77,13 @@ def self_test() -> None:
     listed = {
         "name": "aster_forge_middleware",
         "metadata": {
-            "docs": {"rs": {"no-default-features": True, "features": ["axum", "aster_forge_auth/aws-lc-rs"]}}
+            "docs": {"rs": {"no-default-features": True, "features": ["axum", "aster_forge_auth/jwt"]}}
         },
     }
     assert rustdoc_command(listed)[-3:] == [
         "--no-default-features",
         "--features",
-        "aster_forge_middleware/axum,aster_forge_auth/aws-lc-rs",
+        "aster_forge_middleware/axum,aster_forge_auth/jwt",
     ]
     targeted = {"name": "w", "metadata": {"docs": {"rs": {"default-target": "x86_64-pc-windows-msvc"}}}}
     assert rustdoc_command(targeted)[-2:] == ["--target", "x86_64-pc-windows-msvc"]

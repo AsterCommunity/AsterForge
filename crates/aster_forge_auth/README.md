@@ -8,13 +8,10 @@ session tables, cookies, permissions, audit events, and error presentation. Pers
 accessed through `RefreshSessionStore`, so this crate does not depend on `SeaORM` or a product
 schema.
 
-JWT support is the `jwt` feature and needs exactly one backend feature: `aws-lc-rs` (default)
-or `rust-crypto`, each of which enables `jwt`. Consumers that need only `password`,
-`login-backoff` or `credentials` disable default features and compile no JWT code and no `jsonwebtoken`.
-Nothing is installed at startup: jsonwebtoken picks its process-wide crypto provider from the
-one backend compiled in. A second jsonwebtoken backend enabled anywhere in the dependency graph
-fails the build (find it with `cargo tree -e features -i jsonwebtoken`). Signing algorithms
-remain a runtime `JwtPolicy` choice.
+The default `jwt` feature uses Forge HMAC for compact JWT signing and verification.
+`JwtPolicy` selects HS256, HS384, or HS512 at runtime. Consumers that only need password,
+login backoff, or credential verification can disable default features. If you previously
+selected `aws-lc-rs` or `rust-crypto` explicitly, switch the dependency to `jwt`.
 
 ```
 use aster_forge_auth::{AuthTokenType, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
@@ -46,9 +43,9 @@ aster_forge_auth = "=0.1.0-alpha.3"
 
 ## Features
 
-Default features: `aws-lc-rs`.
+Default feature: `jwt`.
 
-Available features: `aws-lc-rs`, `credentials`, `jwt`, `login-backoff`, `login-backoff-redis-tests`, `password`, `rust-crypto`. Select features according to the integration documentation.
+Available features: `jwt`, `credentials`, `login-backoff`, `login-backoff-redis-tests`, `password`, `store`.
 
 ## Documentation
 
