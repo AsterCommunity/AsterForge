@@ -878,9 +878,10 @@ cutover: stop old instances before the new one migrates. (#139)
   always queued in a transaction. Every production enqueue in AsterDrive (9 call sites) and
   AsterYggdrasil already passes the product's transaction, because each mail belongs to a
   business write (token issue, email change, invitation); a standalone `create` would only invite
-  splitting the mail from its write into two transactions. (`AuditLogStore` keeps its
-  `create`/`create_in` pair on purpose: a standalone audit entry, such as a failed login, has no
-  business transaction.) The columns are in the
+  splitting the mail from its write into two transactions. Audit is different: ordinary
+  audit entries go through the best-effort `AuditWriter`, which never joins a business
+  transaction, and atomic audit uses `create_in` (#272); mail has no best-effort path, because
+  every enqueue belongs to a business write. The columns are in the
   unreleased create entry `m20261204_000001_mail_outbox`. `legacy::import()` derives both for
   legacy rows without altering the legacy table, through the new `LegacyImport::derived_columns`
   of `aster_forge_db_migration` (`DerivedColumn`, `DerivedValue::PrefixedText` computed by the
