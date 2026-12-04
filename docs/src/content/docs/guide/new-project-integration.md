@@ -99,7 +99,7 @@ aster_forge_xml = { git = "https://github.com/AsterCommunity/AsterForge", packag
 
 按需开启 feature：
 
-- 本地 JWT：`aster_forge_auth` 默认 `aws-lc-rs`；改用 RustCrypto 时设置 `default-features = false, features = ["rust-crypto"]`。两个后端 feature 必须二选一，零选/双选编译失败；产品启动入口调用一次 `initialize_jwt_crypto_provider()`，算法仍由运行时 `JwtPolicy::with_algorithm` 选择。见 [auth 后端与初始化边界](/crates/aster_forge_auth/#cargo-与-features)。
+- 本地 JWT：`aster_forge_auth` 默认 `aws-lc-rs`；改用 RustCrypto 时设置 `default-features = false, features = ["rust-crypto"]`。两个后端 feature 必须二选一，零选/双选编译失败；启动时不调用任何 JWT 初始化（jsonwebtoken 按唯一后端自动选择，第二个后端被编进依赖图时构建失败），算法仍由运行时 `JwtPolicy::with_algorithm` 选择。见 [auth 后端与 JWT 加密实现](/crates/aster_forge_auth/#cargo-与-features)。
 - cache 后端：`aster_forge_cache` 默认只启用 `memory`；需要 Redis 时显式启用 `redis`，需要 runtime health 组件时显式启用 `runtime-component`。
 - config 同步：`aster_forge_config` 的 `redis-pubsub`。
 - task runtime：只用 retry、dedupe、steps、spec 时不需要 feature；需要 worker、scheduled task 或 runtime component 时启用 `aster_forge_tasks` 的 `runtime-component`。
@@ -117,8 +117,8 @@ Feature 边界要保持显式。默认 feature 只应该带最小可用内核，
 | `aster_forge_observability` | `actix` | `prometheus`、`axum` | 显式注入的 exposition resource/Router；未编译 Prometheus 时无端点 API。 |
 | `aster_forge_audit` | 无 | `store`, `migrations` | lifecycle 默认不依赖 DB；`store` 是 audit log 表的 store 和 buffered writer，`migrations` 是它的迁移集合（给跑迁移的 crate）。`audit_logs -> mail_outbox` 这类 shutdown 顺序由构造函数参数显式传入。 |
 | `aster_forge_cache` | `memory` | `redis`, `runtime-component` | Redis 后端显式启用；runtime health component 单独启用。 |
-| `aster_forge_config` | 无 | `redis-pubsub`, `sea-orm`, `openapi` | 配置 reload 通知后端和数据库转换能力分开启用。 |
-| `aster_forge_db` | `rustls`（数据库 TLS） | `native-tls`, `system-config` | 连接、transaction、pagination 等基础能力默认可用；产品在这里选一次数据库 TLS 后端。其余 Forge 表在它们的领域 crate。 |
+| `aster_forge_config` | 无 | `redis-pubsub`, `store`, `migrations`, `openapi` | 配置 reload 通知后端单独启用；`store` 是 `aster_forge_system_config` 表和 `SystemConfigStore`，`migrations` 加上它的 migration 集合。 |
+| `aster_forge_db` | `rustls`（数据库 TLS） | `native-tls` | 连接、transaction、pagination 等基础能力默认可用；产品在这里选一次数据库 TLS 后端。Forge 表都在它们的领域 crate。 |
 | `aster_forge_db_migration` | 无 | 无 | Migration 并发协调、跨数据库 index/search helper、主键和 UTC/JSON column builder；产品保留 migration list 和历史兼容策略。 |
 | `aster_forge_mail` | `rustls`（SMTP） | `store`, `migrations`, `runtime-component`, `openapi` | sender/template 默认可用；`store` 是 `aster_forge_mail_outbox` 表和 `MailOutboxStore`，`migrations` 加上它的 migration 集合，runtime drain component 单独启用。 |
 | `aster_forge_metrics` | `rustls-aws-lc-rs`（仅 OTLP 启用后转发） | `backend-prometheus`, `otlp`, `runtime-health`, `allocator-metrics` | 产品显式创建 provider 并添加 reader；pull/push 可同时开启。 |
@@ -136,7 +136,6 @@ panic hook 只在可执行入口显式安装；CLI 按产品输出合同选择 `
 ```rust
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    aster_forge_auth::initialize_jwt_crypto_provider().map_err(to_io_error)?;
     aster_forge_panic::install_panic_hook(aster_forge_panic::PanicHookConfig::new(
         env!("CARGO_PKG_NAME"),
         env!("CARGO_PKG_VERSION"),
@@ -197,11 +196,11 @@ startup 阶段可以用 `aster_forge_runtime::StartupCoordinator` 记录必需/�
 
 ## 数据库和 migration
 
-新项目不要复制 Forge 已经拥有的基础表结构，也不要自己建这些表。Forge 自有表（`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`）的建表、索引和之后的每次变更都由各领域的 Forge 迁移集合交付，条目以 `<领域>/<条目名>` 记录在独立的历史表 `aster_forge_migrations`；产品按需启用表 feature 并显式 extend 用到的领域（`ForgeMigrations::new().extend(aster_forge_runtime::migrations()).extend(aster_forge_audit::migrations())…`；已经搬到领域 crate 的表由那个 crate 的 `migrations` feature 提供），自己的 Migrator 只列产品 migration：
+新项目不要复制 Forge 已经拥有的基础表结构，也不要自己建这些表。Forge 自有表（`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`）的建表、索引和之后的每次变更都由各领域的 Forge 迁移集合交付，条目以 `<领域>/<条目名>` 记录在独立的历史表 `aster_forge_migrations`；产品启用用到的领域 crate 的 `migrations` feature 并显式 extend 这些领域（`ForgeMigrations::new().extend(aster_forge_runtime::migrations()).extend(aster_forge_config::migrations()).extend(aster_forge_audit::migrations())…`），自己的 Migrator 只列产品 migration：
 
 ```toml
 aster_forge_audit = { workspace = true, features = ["migrations"] }
-aster_forge_db_migration = { workspace = true, features = ["system-config"] }
+aster_forge_config = { workspace = true, features = ["migrations"] }
 aster_forge_mail = { workspace = true, features = ["migrations"] }
 aster_forge_runtime = { workspace = true, features = ["migrations"] }
 aster_forge_tasks = { workspace = true, features = ["migrations"] }
@@ -341,14 +340,19 @@ aster_forge_config::define_config_registry! {
     ];
 }
 
-static SYSTEM_CONFIG_STORE: aster_forge_db::SystemConfigDbBinding =
-    aster_forge_db::SystemConfigDbBinding::new(
+use aster_forge_db::schema::ForgeStore;
+
+// `ready` comes from run_product_migrations with aster_forge_config::migrations() extended.
+let system_config_store = aster_forge_config::SystemConfigStore::connect_with(
+    &ready,
+    aster_forge_config::SystemConfigStoreConfig::new(
         &CONFIG_REGISTRY,
         DEPRECATED_SYSTEM_CONFIG_KEYS,
-    );
-
-SYSTEM_CONFIG_STORE.ensure_defaults(writer_db).await?;
-let row = SYSTEM_CONFIG_STORE.find_by_key(reader_db, key).await?;
+    ),
+)?;
+system_config_store.ensure_defaults().await?;
+// None: the key has no row; the product decides (not found, or the registry default).
+let entry = system_config_store.find(key).await?;
 ```
 
 静态 registry 宏会在编译期拒绝重复或空 key；如果 registry 由运行时数据构造，
@@ -357,10 +361,9 @@ let row = SYSTEM_CONFIG_STORE.find_by_key(reader_db, key).await?;
 产品 API DTO 可以继续留在产品仓库，但 stored row 到展示 row 的字段搬运和 value 脱敏不要再手写：
 
 ```rust
-let presented = aster_forge_db::present_system_config(
-    row,
-    |error| tracing::warn!(%error, "invalid stored config value"),
-);
+let presented = entry.map(|entry| {
+    entry.present(|error| tracing::warn!(%error, "invalid stored config value"))
+});
 ```
 
 新项目的 config sync 配置结构应该表达“notification backend / pubsub backend”，具体 Redis、RabbitMQ 或其他实现通过 feature 和 backend adapter 接入。
@@ -374,7 +377,7 @@ let config_sync = aster_forge_config::build_config_sync_runtime(
 )?;
 ```
 
-配置更新先通过 registry 完成逻辑值校验，再按需要编码秘密；使用 `SystemConfigDbBinding::upsert_prevalidated()` 在同一事务内写入配置和产品审计。成功提交后更新本进程 runtime snapshot，再发 reload 信号。绑定 registry 不会自动校验写入值，完整顺序见[配置更新流水线](/crates/aster_forge_config/#更新流水线)：
+配置更新先通过 registry 完成逻辑值校验，再按需要编码秘密；使用 `SystemConfigStore::upsert_in()` 在同一事务内写入配置和产品审计。成功提交后更新本进程 runtime snapshot，再发 reload 信号。store 不会自动校验写入值，完整顺序见[配置更新流水线](/crates/aster_forge_config/#更新流水线)：
 
 ```rust
 config_sync

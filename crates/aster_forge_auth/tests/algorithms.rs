@@ -4,8 +4,6 @@
 use aster_forge_auth::*;
 use std::sync::Arc;
 
-mod support;
-
 const NOW: i64 = 1_700_000_000;
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const ACCESS: &str = "eyJzdWIiOiJkYmY5YTVhYy1hMzZhLTRiZmItOGQ2NS00ZTlhODk1NGI3NDEiLCJzaWQiOiJzZXNzaW9uLTEiLCJzZXNzaW9uX3ZlcnNpb24iOjcsInRva2VuX3R5cGUiOiJhY2Nlc3MiLCJyZXN0cmljdGlvbiI6Im5vbmUiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6MTcwMDAwMDA2MCwiaXNzIjoiaXNzdWVyIiwiYXVkIjoibG9jYWwtd2ViIn0";
@@ -19,7 +17,6 @@ impl IdSource for FixedIds {
 }
 
 fn policy(algorithm: JwtAlgorithm) -> JwtPolicy {
-    support::initialize_provider();
     JwtPolicy::new("issuer", "local-web", 60, 600)
         .unwrap()
         .with_algorithm(algorithm)
