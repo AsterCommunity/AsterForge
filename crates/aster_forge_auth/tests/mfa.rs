@@ -1925,11 +1925,13 @@ async fn each_budget_fallback_applies_while_redis_is_down(backend: Backend) {
 
 /// A clock that tells when the budget read it: the confirmation passed the budget and goes on
 /// to lock the MFA row.
+#[cfg(feature = "database-container-tests")]
 struct AdmittedSignal {
     clock: Arc<TestClock>,
     admitted: Arc<tokio::sync::Notify>,
 }
 
+#[cfg(feature = "database-container-tests")]
 impl GcraClock for AdmittedSignal {
     fn now(&self) -> SystemTime {
         self.admitted.notify_one();
@@ -1941,13 +1943,14 @@ impl GcraClock for AdmittedSignal {
 /// transaction still holds the MFA lock, and 300 s once that transaction has let go, so the time
 /// a confirmation sees shows which side of the lock it read the clock on. It also counts reads
 /// made while the lock was held: a correct store makes none.
+#[cfg(feature = "database-container-tests")]
 struct LockAwareClock {
     staged: i64,
     held: std::sync::atomic::AtomicBool,
     reads_while_held: std::sync::atomic::AtomicUsize,
-    read: tokio::sync::Notify,
 }
 
+#[cfg(feature = "database-container-tests")]
 impl LockAwareClock {
     fn release(&self) {
         self.held.store(false, Ordering::SeqCst);
@@ -1958,12 +1961,12 @@ impl LockAwareClock {
     }
 }
 
+#[cfg(feature = "database-container-tests")]
 impl Clock for LockAwareClock {
     fn now_unix_seconds(&self) -> Result<i64, AuthError> {
         let held = self.held.load(Ordering::SeqCst);
         if held {
             self.reads_while_held.fetch_add(1, Ordering::SeqCst);
-            self.read.notify_one();
         }
         Ok(self.staged + if held { 299 } else { 300 })
     }
@@ -1973,12 +1976,13 @@ impl Clock for LockAwareClock {
 /// MFA row lock while the enrolment expires (second 299 → 300 after staging) is `Rejected`;
 /// without a wait, 299 s is `Accepted` (`enrolment_expires_exactly_at_300_seconds`). The clock
 /// itself tells the two sides of the lock apart (`LockAwareClock`), so a store that read it
-/// before the lock reads 299 while the lock is held: it is counted and would accept. Each backend
-/// waits its own way: `PostgreSQL` and `MySQL` on the row another transaction holds `FOR UPDATE`,
-/// seen in their lock-wait views before the lock is released; `SQLite`, whose locked read is a
-/// plain read, on the database lock of another connection's `BEGIN EXCLUSIVE`, held for a second
-/// after the confirmation passed its budget (a store reading the clock before the lock does so
-/// within that second, which the count catches).
+/// before the lock reads 299 while the lock is held: it is counted and would accept. It runs on
+/// `PostgreSQL` and `MySQL`, where the confirmation waits on the row another transaction holds
+/// `FOR UPDATE`, seen in their lock-wait views before the lock is released. Not on `SQLite`: there
+/// the order is structural, since every write transaction takes the database's writer lock at
+/// `BEGIN IMMEDIATE` (`aster_forge_db::transaction::begin`), before the budget, the MFA lock or
+/// the clock read can run, and `SQLite` exposes no lock wait a test could observe.
+#[cfg(feature = "database-container-tests")]
 async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = ready_store(&database).await;
@@ -1990,12 +1994,11 @@ async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
     let mut connections = database.independent_connections(2).await;
     let waiter = connections.pop().expect("waiter");
     let holder = connections.pop().expect("holder");
-    let holding = hold_the_factor_lock(database.backend(), &holder).await;
+    let holding = hold_the_factor_lock(&holder).await;
     let clock = Arc::new(LockAwareClock {
         staged: T0,
         held: std::sync::atomic::AtomicBool::new(true),
         reads_while_held: std::sync::atomic::AtomicUsize::new(0),
-        read: tokio::sync::Notify::new(),
     });
 
     let admitted = Arc::new(tokio::sync::Notify::new());
@@ -2025,15 +2028,12 @@ async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
         finished = &mut confirmation => panic!("the confirmation ended before its budget: {finished:?}"),
         () = tokio::time::sleep(Duration::from_secs(30)) => panic!("the confirmation never reached its budget"),
     }
-    wait_until_blocked(&database, &clock, &confirmation).await;
+    wait_until_blocked(&database, &clock).await;
 
     clock.release();
-    match holding {
-        Some(txn) => aster_forge_db::transaction::commit(txn)
-            .await
-            .expect("release the row"),
-        None => execute(&holder, "COMMIT").await,
-    }
+    aster_forge_db::transaction::commit(holding)
+        .await
+        .expect("release the row");
     let outcome = confirmation.await.expect("task").expect("confirm");
     assert_eq!(
         clock.reads_while_held(),
@@ -2050,16 +2050,9 @@ async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Holds ALICE's MFA row lock on `holder`: `FOR UPDATE` in an open transaction where the backend
-/// has row locks, else (`SQLite`) the database lock of `BEGIN EXCLUSIVE`, released by `COMMIT`.
-async fn hold_the_factor_lock(
-    backend: DatabaseBackend,
-    holder: &DatabaseConnection,
-) -> Option<sea_orm::DatabaseTransaction> {
-    if backend == DatabaseBackend::Sqlite {
-        execute(holder, "BEGIN EXCLUSIVE").await;
-        return None;
-    }
+/// Holds ALICE's MFA row lock on `holder`: `FOR UPDATE` in an open transaction.
+#[cfg(feature = "database-container-tests")]
+async fn hold_the_factor_lock(holder: &DatabaseConnection) -> sea_orm::DatabaseTransaction {
     let txn = aster_forge_db::transaction::begin(holder)
         .await
         .expect("begin");
@@ -2068,42 +2061,26 @@ async fn hold_the_factor_lock(
     ))
     .await
     .expect("lock the row");
-    Some(txn)
+    txn
 }
 
-/// Returns once `confirmation`, past its budget, is waiting for the lock, or has read `clock`
-/// while the lock is held (a store reading the clock before the lock, which the caller then
-/// reports). `PostgreSQL` and `MySQL` show the wait in their lock-wait views. `SQLite` has none:
-/// the lock is held for a second, ample for a store that reads the clock first to do so.
-async fn wait_until_blocked<T>(
-    database: &TestDatabase,
-    clock: &LockAwareClock,
-    confirmation: &tokio::task::JoinHandle<T>,
-) {
+/// Returns once the confirmation, past its budget, is waiting for the row lock, as the server's
+/// lock-wait view shows, or has read `clock` while the lock is held (a store reading the clock
+/// before the lock, which the caller then reports).
+#[cfg(feature = "database-container-tests")]
+async fn wait_until_blocked(database: &TestDatabase, clock: &LockAwareClock) {
     let waiting = match database.backend() {
-        DatabaseBackend::Postgres => Some(
+        DatabaseBackend::Postgres => {
             "SELECT COUNT(*) FROM pg_stat_activity \
-             WHERE datname = current_database() AND wait_event_type = 'Lock'",
-        ),
-        DatabaseBackend::MySql => Some(
+             WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        }
+        DatabaseBackend::MySql => {
             "SELECT COUNT(*) FROM performance_schema.data_lock_waits w \
              JOIN performance_schema.data_locks l \
              ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID \
-             WHERE l.OBJECT_SCHEMA = DATABASE()",
-        ),
-        DatabaseBackend::Sqlite => None,
-        other => panic!("no lock-wait view for {other:?}"),
-    };
-    let Some(waiting) = waiting else {
-        tokio::select! {
-            () = clock.read.notified() => {}
-            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+             WHERE l.OBJECT_SCHEMA = DATABASE()"
         }
-        assert!(
-            !confirmation.is_finished() || clock.reads_while_held() > 0,
-            "the confirmation waits for the database lock"
-        );
-        return;
+        other => panic!("no lock-wait view for {other:?}"),
     };
     for _ in 0..3_000 {
         if clock.reads_while_held() > 0 {
@@ -2198,7 +2175,8 @@ async fn contract(backend: Backend) {
     a_full_budget_map_is_not_admitted(backend).await;
     a_failed_write_rolls_back_its_earlier_writes(backend).await;
     each_budget_fallback_applies_while_redis_is_down(backend).await;
-    confirmation_reads_the_clock_after_the_lock_wait(backend).await;
+    // D1, the clock read after the lock wait, runs on PostgreSQL and MySQL only (see
+    // `confirmation_reads_the_clock_after_the_lock_wait`): on SQLite the order is structural.
     compared_columns_are_byte_exact(backend).await;
 }
 
@@ -2211,12 +2189,14 @@ async fn sqlite_mfa() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_mfa() {
     contract(Backend::Postgres).await;
+    confirmation_reads_the_clock_after_the_lock_wait(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_mfa() {
     contract(Backend::MySql).await;
+    confirmation_reads_the_clock_after_the_lock_wait(Backend::MySql).await;
 }
 
 /// The release schema snapshots of the MFA tables (`schema/<backend>/aster_forge_auth_*.sql`,
