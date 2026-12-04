@@ -1,6 +1,6 @@
 //! Signed-wire, resource, namespace, time and redaction contracts; no wall-clock sleeps.
 use aster_forge_auth::*;
-use aster_forge_crypto::{hmac_sha256, hmac_sha384, hmac_sha512};
+use aster_forge_crypto::{HmacAlgorithm, hmac_sign};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -47,11 +47,12 @@ fn claims() -> Value {
     json!({"sub":"dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741","sid":"session-1","session_version":7,"token_type":"refresh","jti":"refresh-jti-secret","restriction":"none","iat":NOW,"exp":NOW+600,"iss":"issuer","aud":"local-web"})
 }
 fn sign_input(input: &str, algorithm: JwtAlgorithm) -> String {
-    let tag = match algorithm {
-        JwtAlgorithm::Hs256 => URL_SAFE_NO_PAD.encode(hmac_sha256(KEY, input.as_bytes()).unwrap()),
-        JwtAlgorithm::Hs384 => URL_SAFE_NO_PAD.encode(hmac_sha384(KEY, input.as_bytes()).unwrap()),
-        JwtAlgorithm::Hs512 => URL_SAFE_NO_PAD.encode(hmac_sha512(KEY, input.as_bytes()).unwrap()),
+    let hmac = match algorithm {
+        JwtAlgorithm::Hs256 => HmacAlgorithm::Sha256,
+        JwtAlgorithm::Hs384 => HmacAlgorithm::Sha384,
+        JwtAlgorithm::Hs512 => HmacAlgorithm::Sha512,
     };
+    let tag = URL_SAFE_NO_PAD.encode(hmac_sign(hmac, KEY, input.as_bytes()).unwrap().as_bytes());
     format!("{input}.{tag}")
 }
 
@@ -689,5 +690,24 @@ fn signed_payloads_must_be_one_object_without_duplicate_claims() {
             Err(AuthError::InvalidToken),
             "{payload}"
         );
+    }
+}
+
+/// Forge writes exactly the `TokenClaims` fields, so a correctly signed token with any other
+/// claim is refused, while every claim Forge issues (including the optional `nbf`) verifies.
+#[test]
+fn a_claim_forge_never_issues_is_refused() {
+    let mut value = claims();
+    value["nbf"] = json!(NOW);
+    assert!(verify(&value).is_ok(), "every claim Forge issues");
+    for (name, extra) in [
+        ("role", json!("admin")),
+        ("user_id", json!(42)),
+        ("custom", json!({"nested": true})),
+        ("NBF", json!(NOW)),
+    ] {
+        let mut value = claims();
+        value[name] = extra;
+        assert_eq!(verify(&value), Err(AuthError::InvalidToken), "{name}");
     }
 }

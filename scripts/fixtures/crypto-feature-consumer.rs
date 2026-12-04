@@ -18,22 +18,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let hash = aster_forge_crypto::hash_password_with_policy("test", &policy)?;
         assert!(aster_forge_crypto::verify_password_with_policy("test", &hash, &policy)?.is_valid);
     }
-    #[cfg(feature = "hmac-sha256")]
-    assert_eq!(
-        aster_forge_crypto::hmac_sha256_hex(&[0x0b; 20], b"Hi There")?,
-        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
-    );
-    #[cfg(feature = "hmac-sha384")]
+    #[cfg(feature = "hmac")]
     {
-        use aster_forge_crypto::{hmac_sha384, verify_hmac_sha384};
-        let tag = hmac_sha384(b"key", b"fixture")?;
-        assert!(verify_hmac_sha384(b"key", b"fixture", &tag)?);
-    }
-    #[cfg(feature = "hmac-sha512")]
-    {
-        use aster_forge_crypto::{hmac_sha512, verify_hmac_sha512};
-        let tag = hmac_sha512(b"key", b"fixture")?;
-        assert!(verify_hmac_sha512(b"key", b"fixture", &tag)?);
+        use aster_forge_crypto::{CryptoError, HmacAlgorithm, hmac_sign, hmac_verify};
+        assert_eq!(
+            aster_forge_crypto::hmac_sha256_hex(&[0x0b; 20], b"Hi There")?,
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        );
+        for algorithm in [
+            HmacAlgorithm::Sha256,
+            HmacAlgorithm::Sha384,
+            HmacAlgorithm::Sha512,
+        ] {
+            let tag = hmac_sign(algorithm, b"key", b"fixture")?;
+            hmac_verify(algorithm, b"key", b"fixture", tag.as_bytes())?;
+            assert!(matches!(
+                hmac_verify(algorithm, b"key", b"other", tag.as_bytes()),
+                Err(CryptoError::MacMismatch)
+            ));
+        }
     }
     #[cfg(feature = "master-key")]
     {

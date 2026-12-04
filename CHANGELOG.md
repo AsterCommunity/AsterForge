@@ -905,8 +905,13 @@ cutover: stop old instances before the new one migrates. (#139)
   missing or other `typ`, or a header or payload that is not a JSON object is `InvalidToken`.
   `jwt` is now the default feature; the `aws-lc-rs` and `rust-crypto` features are removed. Replace explicit `aws-lc-rs` or `rust-crypto` auth features
   with `jwt` and remove any calls to `initialize_jwt_crypto_provider()` or matches on its two
-  provider error variants. Crypto adds raw HMAC sign/verify helpers behind `hmac-sha256`,
-  `hmac-sha384`, and `hmac-sha512`.
+  provider error variants.
+  `aster_forge_crypto` gains one typed HMAC API behind a single feature `hmac`, which replaces
+  `hmac-sha256`: `HmacAlgorithm::{Sha256, Sha384, Sha512}`, `hmac_sign` returning an `HmacTag`
+  (`as_bytes()`), and `hmac_verify`, which returns the new `CryptoError::MacMismatch` for a wrong
+  or truncated tag instead of a boolean. `hmac_sha256_hex` stays. Migration: rename the
+  `hmac-sha256` feature to `hmac` (AsterDrive: `Cargo.toml:294`); `CryptoError` gains the
+  `MacMismatch` variant.
 - **One shared idempotency key: `aster_forge_utils::idempotency_key::IdempotencyKey` replaces
   `TaskDedupeKey` (breaking, #232)** — the caller-supplied identity of one logical create now has
   a single type for every store that dedupes inserts (task enqueueing today; the mail outbox

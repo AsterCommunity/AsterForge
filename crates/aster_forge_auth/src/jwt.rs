@@ -4,10 +4,7 @@ use crate::{
     AccountPublicId, AuthError, Clock, IdSource, RandomIdSource, RefreshJti, Result, SessionId,
     SystemClock,
 };
-use aster_forge_crypto::{
-    hmac_sha256, hmac_sha384, hmac_sha512, verify_hmac_sha256, verify_hmac_sha384,
-    verify_hmac_sha512,
-};
+use aster_forge_crypto::{HmacAlgorithm, hmac_sign, hmac_verify};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use std::{fmt, sync::Arc};
@@ -60,8 +57,10 @@ impl SessionVersion {
 }
 
 /// Required local web-session claims. No product entities or permissions are embedded. Claims are
-/// signed, not encrypted, and must never carry secrets.
+/// signed, not encrypted, and must never carry secrets. Forge is the only issuer and writes
+/// exactly these claims, so a token carrying any other claim is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TokenClaims {
     /// The account's public id; never the internal [`AccountId`](crate::AccountId). A token whose
     /// `sub` is not a canonical UUID v4 (an integer id, say) fails verification.
@@ -504,6 +503,16 @@ enum JwsAlgorithm {
     Unknown,
 }
 
+impl From<JwtAlgorithm> for HmacAlgorithm {
+    fn from(algorithm: JwtAlgorithm) -> Self {
+        match algorithm {
+            JwtAlgorithm::Hs256 => Self::Sha256,
+            JwtAlgorithm::Hs384 => Self::Sha384,
+            JwtAlgorithm::Hs512 => Self::Sha512,
+        }
+    }
+}
+
 impl From<JwtAlgorithm> for JwsAlgorithm {
     fn from(algorithm: JwtAlgorithm) -> Self {
         match algorithm {
@@ -526,20 +535,10 @@ fn encode_token(claims: &TokenClaims, key: &JwtKey, algorithm: JwtAlgorithm) -> 
         URL_SAFE_NO_PAD.encode(header),
         URL_SAFE_NO_PAD.encode(payload),
     );
-    let tag = match algorithm {
-        JwtAlgorithm::Hs256 => {
-            hmac_sha256(&key.0, token.as_bytes()).map(|tag| URL_SAFE_NO_PAD.encode(tag))
-        }
-        JwtAlgorithm::Hs384 => {
-            hmac_sha384(&key.0, token.as_bytes()).map(|tag| URL_SAFE_NO_PAD.encode(tag))
-        }
-        JwtAlgorithm::Hs512 => {
-            hmac_sha512(&key.0, token.as_bytes()).map(|tag| URL_SAFE_NO_PAD.encode(tag))
-        }
-    }
-    .map_err(|_| AuthError::Encoding)?;
+    let tag =
+        hmac_sign(algorithm.into(), &key.0, token.as_bytes()).map_err(|_| AuthError::Encoding)?;
     token.push('.');
-    token.push_str(&tag);
+    token.push_str(&URL_SAFE_NO_PAD.encode(tag.as_bytes()));
     Ok(token)
 }
 
@@ -604,16 +603,8 @@ fn verify_compact(token: &str, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<
     let tag = URL_SAFE_NO_PAD
         .decode(tag)
         .map_err(|_| AuthError::InvalidToken)?;
-    let input = signing_input.as_bytes();
-    let valid = match algorithm {
-        JwtAlgorithm::Hs256 => verify_hmac_sha256(&key.0, input, &tag),
-        JwtAlgorithm::Hs384 => verify_hmac_sha384(&key.0, input, &tag),
-        JwtAlgorithm::Hs512 => verify_hmac_sha512(&key.0, input, &tag),
-    }
-    .map_err(|_| AuthError::InvalidToken)?;
-    if !valid {
-        return Err(AuthError::InvalidToken);
-    }
+    hmac_verify(algorithm.into(), &key.0, signing_input.as_bytes(), &tag)
+        .map_err(|_| AuthError::InvalidToken)?;
     URL_SAFE_NO_PAD
         .decode(payload)
         .map_err(|_| AuthError::InvalidToken)

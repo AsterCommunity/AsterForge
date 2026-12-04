@@ -13,7 +13,7 @@ Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-
 
 ```toml
 [dependencies]
-aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", features = ["password", "sha256", "hmac-sha256", "secret-envelope"] }
+aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", features = ["password", "sha256", "hmac", "secret-envelope"] }
 ```
 
 ## Features
@@ -22,8 +22,7 @@ No algorithms are enabled by default; lowercase `bytes_to_hex` and error classif
 
 - `password`: Argon2id hashing, bounded verification and password policy.
 - `sha256`: SHA-256 digest and incremental hasher.
-- `hmac-sha256`: raw HMAC-SHA-256 signing and verification, plus the hex helper and `sha256`.
-- `hmac-sha384`, `hmac-sha512`: raw HMAC signing and verification for the corresponding hash.
+- `hmac`: HMAC-SHA-256, -384 and -512 through one typed API (`HmacAlgorithm`, `hmac_sign` returning an `HmacTag`, `hmac_verify` returning `CryptoError::MacMismatch` for a wrong tag), the `hmac_sha256_hex` helper, and `sha256`.
 - `master-key`: the validated `MasterKey`, its generation and HKDF-SHA256 subkeys (`derive_subkey`), including `sha256`; no AEAD.
 - `secret-envelope`: existing v1 AES-256-GCM/HKDF-SHA256 envelope and the purpose-bound `SecretSealer`, including `master-key`.
 

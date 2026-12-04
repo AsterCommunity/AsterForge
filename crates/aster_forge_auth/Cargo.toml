@@ -85,9 +85,7 @@ default = ["jwt"]
 # JWT token contracts, sessions and refresh rotation.
 jwt = [
     "dep:aster_forge_crypto",
-    "aster_forge_crypto/hmac-sha256",
-    "aster_forge_crypto/hmac-sha384",
-    "aster_forge_crypto/hmac-sha512",
+    "aster_forge_crypto/hmac",
     "dep:async-trait",
     "dep:base64",
     "dep:serde",

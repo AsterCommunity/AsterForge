@@ -15,8 +15,7 @@ ENV = dict(os.environ, CARGO_TARGET_DIR=os.environ.get("CARGO_TARGET_DIR", str(R
 HTTP_TLS = ["rustls-aws-lc-rs", "rustls-ring", "native-tls", "native-tls-vendored"]
 HTTP_NON_TLS = ["json", "form", "query", "multipart", "stream", "blocking", "http2", "charset", "system-proxy"]
 HTTP = HTTP_NON_TLS + HTTP_TLS
-CRYPTO = ["password", "sha256", "hmac-sha256", "master-key", "secret-envelope"]
-EXTRA_HMAC = ["hmac-sha384", "hmac-sha512"]
+CRYPTO = ["password", "sha256", "hmac", "master-key", "secret-envelope"]
 
 
 def cargo(path, args, features=(), failure=None):
@@ -263,32 +262,21 @@ edition = "2024"
 
 
 def crypto_consumers(base):
-    """Baseline combinations, additional HMAC features and dependency isolation."""
+    """Every crypto feature combination, dependency isolation and disabled APIs."""
     crypto = base / "crypto"
-    all_features = CRYPTO + EXTRA_HMAC
-    crypto_source = fixture(crypto, "crypto", all_features)
-    for selected in [[feature] for feature in EXTRA_HMAC] + [EXTRA_HMAC, all_features]:
+    crypto_source = fixture(crypto, "crypto", CRYPTO)
+    for selected in [[], *[[f] for f in CRYPTO], CRYPTO]:
         cargo(crypto, ["run"], selected)
-        print(f"PASS crypto: {','.join(selected)}", flush=True)
+        print(f"PASS crypto: {','.join(selected) or 'none'}", flush=True)
     for mask in range(1 << len(CRYPTO)):
         selected = [feature for index, feature in enumerate(CRYPTO) if mask & (1 << index)]
         cargo(crypto, ["run"], selected)
     print(f"PASS crypto: all {1 << len(CRYPTO)} feature combinations", flush=True)
-    for feature, absent in [("password", {"aes-gcm", "hkdf", "hmac", "sha2"}), ("sha256", {"argon2", "aes-gcm", "hkdf", "hmac"}), ("hmac-sha256", {"argon2", "aes-gcm", "hkdf"}), ("master-key", {"argon2", "aes-gcm", "base64"}), ("secret-envelope", {"argon2"})]:
+    for feature, absent in [("password", {"aes-gcm", "hkdf", "hmac", "sha2"}), ("sha256", {"argon2", "aes-gcm", "hkdf", "hmac"}), ("hmac", {"argon2", "aes-gcm", "hkdf"}), ("master-key", {"argon2", "aes-gcm", "base64"}), ("secret-envelope", {"argon2"})]:
         deps = resolved(crypto, [feature])
         assert not absent & deps.keys(), (feature, absent & deps.keys())
-    for function, args in [("sha256_hex", 'b"test"'), ("hash_password", '"test"'), ("hmac_sha256_hex", 'b"key", b"test"'), ("encrypt_secret", 'b"key", b"context", b"aad", b"test"')]:
+    for function, args in [("sha256_hex", 'b"test"'), ("hash_password", '"test"'), ("hmac_sha256_hex", 'b"key", b"test"'), ("hmac_sign", 'aster_forge_crypto::HmacAlgorithm::Sha256, b"key", b"test"'), ("encrypt_secret", 'b"key", b"context", b"aad", b"test"')]:
         negative(crypto, crypto_source, f"let _ = aster_forge_crypto::{function}({args})", f"cannot find function `{function}`")
-    for feature in EXTRA_HMAC:
-        deps = resolved(crypto, [feature])
-        assert {"hmac", "sha2"} <= deps.keys(), (feature, deps.keys())
-        assert not {"argon2", "aes-gcm", "hkdf"} & deps.keys(), (feature, deps.keys())
-    for bits in (256, 384, 512):
-        for function, args in [
-            (f"hmac_sha{bits}", 'b"key", b"test"'),
-            (f"verify_hmac_sha{bits}", 'b"key", b"test", b"tag"'),
-        ]:
-            negative(crypto, crypto_source, f"let _ = aster_forge_crypto::{function}({args})", f"cannot find function `{function}`")
     negative(crypto, crypto_source, "let _ = aster_forge_crypto::MasterKey::generate()", "MasterKey")
     negative(crypto, crypto_source, 'let _ = aster_forge_crypto::SecretContext::new("c")', "SecretContext")
 
