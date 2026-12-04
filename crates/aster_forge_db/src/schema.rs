@@ -1,65 +1,9 @@
-//! The names of the Forge-owned tables: tables, columns, indexes and constraints.
+//! The schema mechanism of Forge-owned tables: verified store construction (`ForgeStore`,
+//! `ForgeReady`, `SchemaPreflight`) and the schema gaps a check reports.
 //!
-//! The single source of every schema name Forge uses. The entities and stores of this crate use
-//! them; `aster_forge_db_migration` uses them in its migration entries, so a renamed constant
-//! fails to compile there instead of drifting. The DDL itself (types, lengths, defaults, index
-//! columns) lives only in the migration entries; this module has names, nothing else. Products
-//! never use it: they use the stores.
-
-/// `aster_forge_system_config`.
-#[cfg(feature = "system-config")]
-pub mod system_config {
-    /// The domain that owns this table: the name of its migration set and the prefix of its
-    /// migration entries. TODO(RFC-0001): moves to `aster_forge_config` with the table.
-    pub const DOMAIN: aster_forge_utils::reverse_dns::ReverseDns =
-        aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.config");
-    /// Shared system configuration table name.
-    pub const TABLE: &str = "aster_forge_system_config";
-    /// Stable row id column.
-    pub const ID: &str = "id";
-    /// Stable configuration key column.
-    pub const KEY: &str = "key";
-    /// Storage value column.
-    pub const VALUE: &str = "value";
-    /// Storage value type column.
-    pub const VALUE_TYPE: &str = "value_type";
-    /// Restart-required marker column.
-    pub const REQUIRES_RESTART: &str = "requires_restart";
-    /// Sensitive-value marker column.
-    pub const IS_SENSITIVE: &str = "is_sensitive";
-    /// System/custom source column.
-    pub const SOURCE: &str = "source";
-    /// Consumer visibility column.
-    pub const VISIBILITY: &str = "visibility";
-    /// Optional product namespace column.
-    pub const NAMESPACE: &str = "namespace";
-    /// Product category column.
-    pub const CATEGORY: &str = "category";
-    /// Product description column.
-    pub const DESCRIPTION: &str = "description";
-    /// Last update timestamp column.
-    pub const UPDATED_AT: &str = "updated_at";
-    /// Optional actor user id column.
-    pub const UPDATED_BY: &str = "updated_by";
-    /// Unique index name for configuration keys.
-    pub const KEY_UNIQUE_INDEX: &str = "idx_aster_forge_system_config_key_unique";
-    /// Every column, in table order.
-    pub const COLUMNS: &[&str] = &[
-        ID,
-        KEY,
-        VALUE,
-        VALUE_TYPE,
-        REQUIRES_RESTART,
-        IS_SENSITIVE,
-        SOURCE,
-        VISIBILITY,
-        NAMESPACE,
-        CATEGORY,
-        DESCRIPTION,
-        UPDATED_AT,
-        UPDATED_BY,
-    ];
-}
+//! `aster_forge_db` owns no table (RFC 0001): each table, with its entity, names and migration
+//! entries, lives in the domain crate that owns it. Products never use the tables directly: they
+//! use the stores.
 
 /// What part of a Forge-owned table's schema is missing, by name (from this module). A store
 /// that checks its schema reports this; the migration entry that would provide it is known only
@@ -698,51 +642,6 @@ async fn table_kind<C: sea_orm::ConnectionTrait>(
         Some(0) => TableKind::NotATable,
         Some(_) => TableKind::Table,
     })
-}
-
-/// Test support: a table created from its entity, plus the named indexes a test relies on. The
-/// real DDL is the migration entry's; a store test only needs a table the entity can use.
-#[cfg(all(test, feature = "system-config"))]
-pub(crate) async fn create_test_table<E>(
-    db: &sea_orm::DatabaseConnection,
-    entity: E,
-    indexes: &[(&str, &[&str], bool)],
-) where
-    E: sea_orm::EntityTrait,
-{
-    use sea_orm::ConnectionTrait;
-    use sea_orm::sea_query::{Alias, Index};
-    db.execute(&sea_orm::Schema::new(db.get_database_backend()).create_table_from_entity(entity))
-        .await
-        .expect("table from the entity");
-    for (name, columns, unique) in indexes {
-        let mut index = Index::create();
-        index.name(*name).table(entity);
-        for column in *columns {
-            index.col(Alias::new(*column));
-        }
-        if *unique {
-            index.unique();
-        }
-        db.execute(&index).await.expect("test index");
-    }
-}
-
-/// Test support: the entity's table and columns are exactly the names of `schema`. `SeaORM` takes
-/// the table name as a literal and the column names from the fields, so this closes the gap
-/// between the entity and the constants the migrations use.
-#[cfg(all(test, feature = "system-config"))]
-pub(crate) fn assert_entity_names<E>(entity: E, table: &str, columns: &[&str])
-where
-    E: sea_orm::EntityTrait,
-{
-    use sea_orm::{IdenStatic, Iterable};
-    assert_eq!(entity.table_name(), table, "entity table name");
-    let mut from_entity: Vec<&str> = E::Column::iter().map(|column| column.as_str()).collect();
-    let mut from_schema = columns.to_vec();
-    from_entity.sort_unstable();
-    from_schema.sort_unstable();
-    assert_eq!(from_entity, from_schema, "entity columns of {table}");
 }
 
 #[cfg(test)]
