@@ -739,9 +739,11 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_runtime::check_runtime_lease_fence` take `txn: &impl InTransaction` instead of `&DatabaseTransaction`,
   and `aster_forge_auth`'s `AuthTxn::transaction()` returns `&TransactionRef<'t>` instead of an
   opaque `&impl ConnectionTrait`, so other domains' `_in` methods run inside
-  `with_auth_transaction`. Migration: calls passing `&txn` compile unchanged; code that named the
-  old parameter type (function pointers, trait impls) uses `&impl InTransaction`, and a product
-  helper that takes the witness's transaction takes `&impl InTransaction` (or `&TransactionRef`).
+  `with_auth_transaction`. Migration: calls passing `&txn` compile unchanged, and inside
+  `with_auth_transaction` pass `auth.transaction()` as is (it is already a reference). A product
+  helper that should accept both takes `&impl InTransaction`; a function pointer cannot use
+  `impl Trait`, so one that named `&DatabaseTransaction` keeps that concrete type and the generic
+  method is instantiated for it by inference.
 
 - **`aster_forge_http` chooses its TLS backend at compile time (breaking, RFC 0003, #166)** —
   exactly one of `rustls-aws-lc-rs` (now the **default**), `rustls-ring` or `native-tls`
