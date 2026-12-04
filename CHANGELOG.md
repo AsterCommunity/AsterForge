@@ -739,8 +739,13 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_runtime::check_runtime_lease_fence` take `txn: &impl InTransaction` instead of `&DatabaseTransaction`,
   and `aster_forge_auth`'s `AuthTxn::transaction()` returns `&TransactionRef<'t>` instead of an
   opaque `&impl ConnectionTrait`, so other domains' `_in` methods run inside
-  `with_auth_transaction`. Migration: calls passing `&txn` compile unchanged, and inside
-  `with_auth_transaction` pass `auth.transaction()` as is (it is already a reference). A product
+  `with_auth_transaction`. Migration: pass `&txn` for a transaction you own (`let txn =
+  transaction::begin(..)`), and `txn` itself inside a `with_transaction` / `with_effects`
+  callback, where it is already `&DatabaseTransaction`: `&txn` there is `&&DatabaseTransaction`,
+  which the old concrete parameter accepted by deref coercion but `&impl InTransaction` does not
+  (a reference to an `InTransaction` cannot be one, since sea-orm has no `ConnectionTrait` for
+  references and the orphan rule forbids adding it). Inside `with_auth_transaction` pass
+  `auth.transaction()` as is. A product
   helper that should accept both takes `&impl InTransaction`; a function pointer cannot use
   `impl Trait`, so one that named `&DatabaseTransaction` keeps that concrete type and the generic
   method is instantiated for it by inference.

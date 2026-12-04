@@ -169,7 +169,7 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready)?;
 
 产品可用的操作：
 
-- `create(request)` / `create_in(&txn, request)`：插入 pending row 并做长度/空值校验；`_in` 变体随产品事务提交或回滚，`txn` 是任何 `InTransaction`：自己的事务传 `&txn`；在 `with_auth_transaction` 里直接传 `auth.transaction()`（它已经是 `&TransactionRef`，不要再取引用）。
+- `create(request)` / `create_in(&txn, request)`：插入 pending row 并做长度/空值校验；`_in` 变体随产品事务提交或回滚，`txn` 是任何 `InTransaction`：自己持有的事务传 `&txn`，`with_transaction` 回调里直接传 `txn`；在 `with_auth_transaction` 里直接传 `auth.transaction()`（它已经是 `&TransactionRef`，不要再取引用）。
 - `count_active()`：统计 pending/retry row。
 - `dispatch_due(clock, config, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
   - `clock: &impl MailOutboxClock` 是这轮 dispatch 的唯一时间来源，生产传 `SystemMailOutboxClock`。

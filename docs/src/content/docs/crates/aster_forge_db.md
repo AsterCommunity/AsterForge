@@ -522,6 +522,9 @@ pub async fn create_in(&self, txn: &impl InTransaction, request: Request) -> Res
   原样返回内部事务的 future，不再装箱一层。
 - 读快照（`with_read_snapshot`）也是 `DatabaseTransaction`，类型上同样满足 `InTransaction`；在里面写入会失败
   （PostgreSQL/MySQL 的 `READ ONLY`）或在快照结束时被撤销（SQLite）。写入放在写事务里。
+- 传参：自己持有的事务传 `&txn`；`with_transaction` / `with_effects` 回调里的 `txn` 已经是 `&DatabaseTransaction`，
+  直接传 `txn`；`with_auth_transaction` 里传 `auth.transaction()`。回调里写 `&txn` 是 `&&DatabaseTransaction`，
+  旧的具体参数类型靠解引用强制转换接受它，泛型参数不会（引用本身不是 `ConnectionTrait`，孤儿规则也不允许补上）。
 - 新增 `_in` 方法用 `txn: &impl InTransaction`，不要用 `&DatabaseTransaction` 或泛型 `C: ConnectionTrait`。
 
 ### 提交副作用

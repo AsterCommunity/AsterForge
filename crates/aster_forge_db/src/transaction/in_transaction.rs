@@ -58,14 +58,34 @@ use std::{future::Future, pin::Pin};
 /// impl aster_forge_db::transaction::InTransaction for Pool {}
 /// ```
 ///
-/// A transaction and a lent transaction are both accepted:
+/// A transaction and a lent transaction are both accepted. Pass `&txn` for a transaction you
+/// own, and `txn` itself where you already hold a reference (a `with_transaction` callback):
 ///
 /// ```
-/// use aster_forge_db::transaction::{InTransaction, TransactionRef};
+/// use aster_forge_db::transaction::{self, InTransaction, TransactionRef};
 /// async fn create_in(_txn: &impl InTransaction) {}
-/// async fn inside(txn: &sea_orm::DatabaseTransaction) {
-///     create_in(txn).await;
-///     create_in(&TransactionRef::new(txn)).await;
+/// async fn owned(db: &sea_orm::DatabaseConnection) -> aster_forge_db::Result<()> {
+///     let txn = transaction::begin(db).await?;
+///     create_in(&txn).await;
+///     transaction::commit(txn).await
+/// }
+/// async fn callback(db: &sea_orm::DatabaseConnection) -> aster_forge_db::Result<()> {
+///     transaction::with_transaction(db, async |txn| {
+///         create_in(txn).await;
+///         create_in(&TransactionRef::new(txn)).await;
+///         Ok(())
+///     })
+///     .await
+/// }
+/// ```
+///
+/// A reference to a reference is not one (a reference cannot implement `ConnectionTrait` here):
+///
+/// ```compile_fail,E0277
+/// use aster_forge_db::transaction::InTransaction;
+/// async fn create_in(_txn: &impl InTransaction) {}
+/// async fn callback(txn: &sea_orm::DatabaseTransaction) {
+///     create_in(&txn).await;
 /// }
 /// ```
 pub trait InTransaction: ConnectionTrait + sealed::Sealed {}
