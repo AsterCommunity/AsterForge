@@ -174,7 +174,7 @@ let entry: aster_forge_audit::AuditLogEntry = audit
 | 方法 | 说明 |
 | --- | --- |
 | `create` / `create_in(txn, ..)` | 写一行，返回 `AuditLogEntry`；`_in` 在产品事务里写，随产品数据一起提交或回滚。只有一条 `INSERT`，不回读：返回值由请求和 insert 报告的 id 构造，与之后读到的行在三个后端上完全相同。行写入之后不再有任何可能失败的步骤，不会把已写入的行报成失败。可重试的错误（锁超时、死锁）只会来自 insert 本身，此时没有写入；insert 自身的响应丢失（连接断开）时结果未知，和任何写操作一样，这类错误不归为可重试，调用方若仍要重试，须先核对表里是否已有这一行。 |
-| `create_many` / `create_many_in(txn, ..)` | 先校验全部请求，再一条语句写入；有一条非法则什么都不写，空批次直接返回。 |
+| `create_many` / `create_many_in(txn, ..)` | 先校验全部请求，再一条语句写入；有一条非法则什么都不写，空批次直接返回。`_in` 的 `txn` 是任何 `InTransaction`：事务本身，或 `with_auth_transaction` 里 `auth.transaction()` 借出的 `TransactionRef`。 |
 | `count_created_between(start, end)` | 统计 `[start, end)` 内的行。 |
 | `count_created_between_with_actions` | 同上，限定 action；action 列表为空返回 0。 |
 | `count_distinct_users_created_between_with_actions` | 统计正数 user id 的去重数（系统事件 `0` 不计）。 |

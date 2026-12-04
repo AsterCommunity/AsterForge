@@ -715,6 +715,34 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`SQLite` write transactions begin `IMMEDIATE` (behaviour change)** —
+  `aster_forge_db::transaction::begin`, and so `with_transaction`, `with_transaction_retry`,
+  `with_effects` and `with_effects_retry`, start every top-level `SQLite` transaction with
+  `BEGIN IMMEDIATE`: it takes the database's writer lock at BEGIN and holds it to the end. A
+  deferred transaction that read and then wrote after another writer (a second pool or process on
+  the same file) had committed failed with `SQLITE_BUSY_SNAPSHOT`, without a busy wait; now the
+  second writer waits at its own BEGIN for up to the busy timeout (15 s on Forge connections) and
+  fails there as `DatabaseErrorKind::LockTimeout` if the lock stays held. Within one process
+  nothing changes in practice, since Forge's `SQLite` writer pool already has one connection.
+  Behaviour change: a `with_transaction` that only reads now holds the writer lock until it ends
+  (read through `with_read_snapshot`, which is unchanged and takes no writer lock), and a write
+  transaction on the read-only `SQLite` reader handle fails at BEGIN. `PostgreSQL` and `MySQL`
+  ignore the mode; nested calls are still savepoints. On `SQLite`,
+  `aster_forge_runtime::check_runtime_lease_fence` now holds off a takeover from another process until the guarded
+  transaction ends, as `FOR UPDATE` does on the other backends.
+- **`InTransaction`: one parameter type for every `_in` method (breaking)** —
+  `aster_forge_db::transaction::InTransaction` is a sealed `ConnectionTrait` implemented for
+  `sea_orm::DatabaseTransaction` and the new `TransactionRef<'t>`, which lends a transaction for
+  statements only (no savepoint, commit, rollback or access to the raw transaction). A pool or
+  `DatabaseConnection` does not implement it, so an `_in` call outside a transaction does not
+  compile. `AuditLogStore::create_in` / `create_many_in`, `MailOutboxStore::create_in` and
+  `aster_forge_runtime::check_runtime_lease_fence` take `txn: &impl InTransaction` instead of `&DatabaseTransaction`,
+  and `aster_forge_auth`'s `AuthTxn::transaction()` returns `&TransactionRef<'t>` instead of an
+  opaque `&impl ConnectionTrait`, so other domains' `_in` methods run inside
+  `with_auth_transaction`. Migration: calls passing `&txn` compile unchanged; code that named the
+  old parameter type (function pointers, trait impls) uses `&impl InTransaction`, and a product
+  helper that takes the witness's transaction takes `&impl InTransaction` (or `&TransactionRef`).
+
 - **`aster_forge_http` chooses its TLS backend at compile time (breaking, RFC 0003, #166)** —
   exactly one of `rustls-aws-lc-rs` (now the **default**), `rustls-ring` or `native-tls`
   (`native-tls-vendored` implies `native-tls`); two are a `compile_error!`, none means plaintext
