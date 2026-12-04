@@ -2,11 +2,13 @@
 //! subscriber registration and callsite-interest rebuilds cannot affect capture.
 use aster_forge_mail::{
     DEFAULT_ERROR_MAX_LEN, MailOutboxClaim, MailOutboxDispatchConfig, MailOutboxDispatchRow,
-    MailOutboxMark, MailOutboxRetryPolicy, dispatch_mail_outbox,
+    MailOutboxMark, MailOutboxRetryPolicy, dispatch_mail_outbox, memory_sender,
 };
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 
 struct StoredRow {
     id: i64,
+    idempotency_key: IdempotencyKey,
     attempt_count: i32,
     template_code: String,
     to_address: String,
@@ -29,6 +31,9 @@ impl MailOutboxDispatchRow for StoredRow {
     fn to_name(&self) -> Option<&str> {
         self.to_name.as_deref()
     }
+    fn idempotency_key(&self) -> &IdempotencyKey {
+        &self.idempotency_key
+    }
 }
 
 #[tokio::test]
@@ -39,22 +44,22 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
             .capture_future(dispatch_mail_outbox(
                 &MailOutboxDispatchConfig::new(
                     20,
-                    std::time::Duration::from_mins(1),
                     1,
                     MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN),
-                )
-                .expect("a valid dispatch config"),
-                move |_, _| async move {
+                ),
+                &memory_sender(),
+                move |_| async move {
                     Ok::<_, String>(vec![StoredRow {
                         id: 7,
+                        idempotency_key: IdempotencyKey::parse("login:7").expect("a key"),
                         attempt_count,
                         template_code: "template\nforged".to_string(),
                         to_address: "a\r\nforged@example.com".to_string(),
                         to_name: None,
                     }])
                 },
-                |row| async { Ok::<_, String>(Some(MailOutboxClaim { row, fence: () })) },
-                |_| async { Err::<String, _>("transport\nforged\u{1b}[31m".to_string()) },
+                |row, _| async { Ok::<_, String>(Some(MailOutboxClaim { row, fence: () })) },
+                |_| async { Err::<(), _>("transport\nforged\u{1b}[31m".to_string()) },
                 |(), _| async { Ok::<_, String>(MailOutboxMark::Applied) },
                 |(), _, _, _| async { Ok::<_, String>(MailOutboxMark::Applied) },
                 |(), _, _| async { Ok::<_, String>(MailOutboxMark::Applied) },

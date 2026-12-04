@@ -10,6 +10,7 @@
 //! `SchemaPreflight` requiring the store). The entity is crate-private: products use the store.
 
 use std::future::Future;
+use std::sync::Arc;
 
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::{DatabaseErrorKind, DbError};
@@ -22,9 +23,9 @@ use sea_orm::{
 };
 
 use crate::{
-    DispatchStats, MailOutboxClaim, MailOutboxDispatchConfig, MailOutboxDispatchContext,
-    MailOutboxDispatchRow, MailOutboxFieldProblem, MailOutboxMark, MailOutboxStatus,
-    MailTemplateCode, StoredMailPayload,
+    DispatchStats, MailOutboxClaim, MailOutboxDelivery, MailOutboxDispatchConfig,
+    MailOutboxDispatchContext, MailOutboxDispatchRow, MailOutboxFieldProblem, MailOutboxMark,
+    MailOutboxStatus, MailSender, MailTemplateCode, StoredMailPayload,
 };
 
 pub(crate) mod digest;
@@ -138,6 +139,12 @@ pub struct MailOutboxEntry {
     pub next_attempt_at: DateTime<Utc>,
     /// Processing claim timestamp.
     pub processing_started_at: Option<DateTime<Utc>>,
+    /// The current claim's deadline: the claim time plus the claimant's own takeover window
+    /// (`MailOutboxDispatchConfig::processing_stale` for its sender's send timeout). Another
+    /// dispatcher may take the processing row over once it has passed. `None` unless the row is
+    /// processing, and for a processing row imported from the legacy table, which has no
+    /// claimant left after the adoption's hard cutover and is claimable at once.
+    pub claim_stale_at: Option<DateTime<Utc>>,
     /// Sent timestamp.
     pub sent_at: Option<DateTime<Utc>>,
     /// Last delivery error.
@@ -166,6 +173,7 @@ impl From<Model> for MailOutboxEntry {
             attempt_count: model.attempt_count,
             next_attempt_at: model.next_attempt_at,
             processing_started_at: model.processing_started_at,
+            claim_stale_at: model.claim_stale_at,
             sent_at: model.sent_at,
             last_error: model.last_error,
             created_at: model.created_at,
@@ -178,6 +186,10 @@ impl From<Model> for MailOutboxEntry {
 /// The listed and claimed rows `dispatch_due` works with: the model, so the claim can match the
 /// `state_version` the listing read. Delivery receives it as a [`MailOutboxEntry`].
 impl MailOutboxDispatchRow for Model {
+    fn idempotency_key(&self) -> &IdempotencyKey {
+        &self.idempotency_key.0
+    }
+
     fn id(&self) -> i64 {
         self.id
     }
@@ -236,6 +248,10 @@ fn mark(rows_affected: u64) -> MailOutboxMark {
 }
 
 impl MailOutboxDispatchRow for MailOutboxEntry {
+    fn idempotency_key(&self) -> &IdempotencyKey {
+        &self.idempotency_key
+    }
+
     fn id(&self) -> i64 {
         self.id
     }
@@ -366,6 +382,7 @@ impl StoredMailOutbox {
             attempt_count: Set(0),
             next_attempt_at: Set(request.next_attempt_at),
             processing_started_at: Set(None),
+            claim_stale_at: Set(None),
             sent_at: Set(None),
             last_error: Set(None),
             created_at: Set(request.now),
@@ -389,6 +406,7 @@ impl StoredMailOutbox {
             attempt_count: 0,
             next_attempt_at: request.next_attempt_at,
             processing_started_at: None,
+            claim_stale_at: None,
             sent_at: None,
             last_error: None,
             created_at: request.now,
@@ -440,8 +458,8 @@ pub struct MailOutboxStore {
 }
 
 /// Built with `MailOutboxStore::connect_with(&ready, instance)`: `instance` is the process's
-/// runtime id (the value `aster_forge_runtime::new_runtime_lease_owner_id` returns, parsed with
-/// `RuntimeId::parse`), which every claim records in `claimed_by` for operators.
+/// runtime id, generated once at startup with `RuntimeId::generate` and shared with the runtime
+/// lease, which every claim records in `claimed_by` for operators.
 impl ForgeStore for MailOutboxStore {
     const DOMAIN: ReverseDns = DOMAIN;
     type Config = RuntimeId;
@@ -524,11 +542,20 @@ impl MailOutboxStore {
     /// Products only provide rendering/delivery and audit hooks, which keeps every Aster service on
     /// the same state machine without copying payload-heavy rows across persistence callbacks.
     ///
+    /// `deliver` receives each claimed row as a [`MailOutboxDelivery`], renders it and sends it
+    /// with [`MailOutboxDelivery::send`] through `sender`, whose send timeout bounds the delivery
+    /// and sets the takeover window ([`crate::dispatch_mail_outbox`]). Only a successful `send`
+    /// of the row's own delivery marks it sent (a `deliver` returning `Ok(())` without sending is
+    /// a failed attempt), and the sent subject reaches `on_sent`.
+    ///
     /// Every step reads `clock` when it runs, after the step before it finished: the listing,
-    /// each claim (a row is due when `next_attempt_at <= now`, and a processing row can be taken
-    /// over when `processing_started_at <= now - config.processing_stale()`), and each
-    /// sent/retry/failed mark. Production passes [`SystemMailOutboxClock`]. Each reading is
-    /// truncated to microseconds, the precision every backend stores, so the claimed row that
+    /// each claim and each sent/retry/failed mark. A row is due when `next_attempt_at <= now`. A
+    /// claim records its deadline, `claim_stale_at = now + config.processing_stale(window)` with
+    /// the window of the claiming dispatcher's own sender (`sender.send_timeout()`), and a
+    /// processing row can be taken over when `claim_stale_at <= now`: the claimant's window
+    /// decides, so a dispatcher with a shorter send timeout never takes over a claim whose
+    /// longer-running delivery may still be sending. Production passes [`SystemMailOutboxClock`]. Each reading
+    /// is truncated to microseconds, the precision every backend stores, so the claimed row that
     /// `deliver` receives equals a fresh read of it.
     ///
     /// Claims and marks are fenced on the row's state version, which every claim and mark moves
@@ -549,6 +576,7 @@ impl MailOutboxStore {
         &self,
         clock: &C,
         config: &MailOutboxDispatchConfig,
+        sender: &Arc<dyn MailSender>,
         mut deliver: Deliver,
         on_sent: OnSent,
         on_failed: OnFailed,
@@ -556,8 +584,8 @@ impl MailOutboxStore {
     where
         C: MailOutboxClock + ?Sized,
         E: From<MailOutboxStoreError> + std::fmt::Display,
-        Deliver: FnMut(MailOutboxEntry) -> DeliverFut,
-        DeliverFut: Future<Output = std::result::Result<String, E>>,
+        Deliver: FnMut(MailOutboxDelivery<MailOutboxEntry>) -> DeliverFut,
+        DeliverFut: Future<Output = std::result::Result<(), E>>,
         OnSent: FnMut(MailOutboxDispatchContext, i32, String) -> OnSentFut,
         OnSentFut: Future<Output = ()>,
         OnFailed: FnMut(MailOutboxDispatchContext, i32, String) -> OnFailedFut,
@@ -570,24 +598,21 @@ impl MailOutboxStore {
                 .now()
                 .trunc_subsecs(MAIL_OUTBOX_TIMESTAMP_SUBSEC_DIGITS)
         };
-        let processing_stale = config.processing_stale();
         crate::dispatch_mail_outbox(
             config,
-            |batch_size, processing_stale| async move {
-                let now = clock_now();
-                let stale_before = stale_before(now, processing_stale);
-                self.list_claimable(now, stale_before, batch_size)
+            sender,
+            |batch_size| async move {
+                self.list_claimable(clock_now(), batch_size)
                     .await
                     .map_err(E::from)
             },
-            |listed| async move {
+            |listed, processing_stale| async move {
                 let now = clock_now();
-                let stale_before = stale_before(now, processing_stale);
-                self.try_claim(listed, now, stale_before)
+                self.try_claim(listed, now, claim_deadline(now, processing_stale))
                     .await
                     .map_err(E::from)
             },
-            |row| deliver(MailOutboxEntry::from(row)),
+            |delivery| deliver(delivery.map(MailOutboxEntry::from)),
             |fence, _attempt| async move {
                 self.mark_sent(fence, clock_now()).await.map_err(E::from)
             },
@@ -609,15 +634,14 @@ impl MailOutboxStore {
         .await
     }
 
-    /// Lists rows that are due or stale enough to be reclaimed.
+    /// Lists rows that are due, or processing past their claim deadline, at `now`.
     pub(crate) async fn list_claimable(
         &self,
         now: DateTime<Utc>,
-        stale_before: DateTime<Utc>,
         limit: u64,
     ) -> Result<Vec<Model>> {
         Entity::find()
-            .filter(claimable_condition(now, stale_before))
+            .filter(claimable_condition(now))
             .order_by_asc(Column::CreatedAt)
             .limit(limit)
             .all(&self.db)
@@ -625,14 +649,15 @@ impl MailOutboxStore {
             .map_err(database)
     }
 
-    /// Claims `listed` for processing if it is still claimable at `now` and still carries the
-    /// state version it was listed with. Returns the row as claimed and the claim's fence, or
-    /// `None` when another dispatcher claimed or changed the row since it was listed.
+    /// Claims `listed` for processing until `claim_stale_at` if it is still claimable at `now`
+    /// and still carries the state version it was listed with. Returns the row as claimed and the
+    /// claim's fence, or `None` when another dispatcher claimed or changed the row since it was
+    /// listed.
     pub(crate) async fn try_claim(
         &self,
         listed: Model,
         now: DateTime<Utc>,
-        stale_before: DateTime<Utc>,
+        claim_stale_at: DateTime<Utc>,
     ) -> Result<Option<MailOutboxClaim<Model, ClaimFence>>> {
         let state_version = next_state_version(listed.state_version);
         let result = Entity::update_many()
@@ -641,6 +666,7 @@ impl MailOutboxStore {
                 Expr::value(MailOutboxStatus::Processing.to_value()),
             )
             .col_expr(Column::ProcessingStartedAt, Expr::value(Some(now)))
+            .col_expr(Column::ClaimStaleAt, Expr::value(Some(claim_stale_at)))
             .col_expr(Column::UpdatedAt, Expr::value(now))
             .col_expr(Column::StateVersion, Expr::value(state_version))
             // For operators only: the fence is the version alone, so a takeover by this same
@@ -651,7 +677,7 @@ impl MailOutboxStore {
             )
             .filter(Column::Id.eq(listed.id))
             .filter(Column::StateVersion.eq(listed.state_version))
-            .filter(claimable_condition(now, stale_before))
+            .filter(claimable_condition(now))
             .exec(&self.db)
             .await
             .map_err(database)?;
@@ -667,6 +693,7 @@ impl MailOutboxStore {
             row: Model {
                 status: MailOutboxStatus::Processing,
                 processing_started_at: Some(now),
+                claim_stale_at: Some(claim_stale_at),
                 updated_at: now,
                 state_version,
                 claimed_by: Some(ClaimantColumn(self.instance.clone())),
@@ -690,6 +717,10 @@ impl MailOutboxStore {
             .col_expr(Column::SentAt, Expr::value(Some(sent_at)))
             .col_expr(
                 Column::ProcessingStartedAt,
+                Expr::value(Option::<DateTime<Utc>>::None),
+            )
+            .col_expr(
+                Column::ClaimStaleAt,
                 Expr::value(Option::<DateTime<Utc>>::None),
             )
             .col_expr(Column::LastError, Expr::value(Option::<String>::None))
@@ -726,6 +757,10 @@ impl MailOutboxStore {
                 Column::ProcessingStartedAt,
                 Expr::value(Option::<DateTime<Utc>>::None),
             )
+            .col_expr(
+                Column::ClaimStaleAt,
+                Expr::value(Option::<DateTime<Utc>>::None),
+            )
             .col_expr(Column::LastError, Expr::value(Some(last_error)))
             .col_expr(Column::UpdatedAt, Expr::value(now))
             .col_expr(Column::StateVersion, Expr::value(fence.released()))
@@ -754,6 +789,10 @@ impl MailOutboxStore {
             .col_expr(Column::NextAttemptAt, Expr::value(failed_at))
             .col_expr(
                 Column::ProcessingStartedAt,
+                Expr::value(Option::<DateTime<Utc>>::None),
+            )
+            .col_expr(
+                Column::ClaimStaleAt,
                 Expr::value(Option::<DateTime<Utc>>::None),
             )
             .col_expr(Column::LastError, Expr::value(Some(last_error)))
@@ -838,16 +877,27 @@ where
     ))
 }
 
-/// The claim time at or before which a processing row may be taken over at `now`. A window
-/// reaching before the earliest representable time leaves every processing row claimed.
-fn stale_before(now: DateTime<Utc>, processing_stale: std::time::Duration) -> DateTime<Utc> {
+/// The deadline of a claim made at `now` by a dispatcher whose takeover window is
+/// `processing_stale`, at microsecond precision like every stored time. A window reaching past
+/// the latest time every backend stores (`MySQL`'s `datetime` ends with year 9999) is capped
+/// there, which leaves the row claimed.
+fn claim_deadline(now: DateTime<Utc>, processing_stale: std::time::Duration) -> DateTime<Utc> {
+    let latest = DateTime::<Utc>::from_timestamp(LATEST_STORED_SECS, 999_999_000)
+        .unwrap_or(DateTime::<Utc>::MAX_UTC);
     Duration::from_std(processing_stale)
         .ok()
-        .and_then(|window| now.checked_sub_signed(window))
-        .unwrap_or(DateTime::<Utc>::MIN_UTC)
+        .and_then(|window| now.checked_add_signed(window))
+        .map_or(latest, |deadline| deadline.min(latest))
+        .trunc_subsecs(MAIL_OUTBOX_TIMESTAMP_SUBSEC_DIGITS)
 }
 
-fn claimable_condition(now: DateTime<Utc>, stale_before: DateTime<Utc>) -> Condition {
+/// `9999-12-31T23:59:59Z`, the last second `MySQL`'s `datetime(6)` holds.
+const LATEST_STORED_SECS: i64 = 253_402_300_799;
+
+/// The rows a dispatcher may claim at `now`: due pending and retry rows, and processing rows
+/// whose claim deadline has passed. A processing row without a deadline is an imported legacy
+/// claim, whose dispatcher stopped before the adoption's hard cutover: claimable at once.
+fn claimable_condition(now: DateTime<Utc>) -> Condition {
     Condition::any()
         .add(
             Condition::all()
@@ -857,7 +907,11 @@ fn claimable_condition(now: DateTime<Utc>, stale_before: DateTime<Utc>) -> Condi
         .add(
             Condition::all()
                 .add(Column::Status.eq(MailOutboxStatus::Processing))
-                .add(Column::ProcessingStartedAt.lte(stale_before)),
+                .add(
+                    Condition::any()
+                        .add(Column::ClaimStaleAt.lte(now))
+                        .add(Column::ClaimStaleAt.is_null()),
+                ),
         )
 }
 

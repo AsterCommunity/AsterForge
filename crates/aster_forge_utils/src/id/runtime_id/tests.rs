@@ -4,10 +4,10 @@ use super::{RuntimeId, RuntimeIdError};
 #[test]
 fn generated_ids_parse() {
     for _ in 0..100 {
-        let generated = crate::id::new_runtime_id();
-        let parsed = RuntimeId::parse(&generated).expect("a generated id");
-        assert_eq!(parsed.as_str(), generated);
-        assert_eq!(parsed.to_string(), generated);
+        let generated = RuntimeId::generate();
+        let parsed = RuntimeId::parse(generated.as_str()).expect("a generated id");
+        assert_eq!(parsed, generated);
+        assert_eq!(parsed.to_string(), generated.as_str());
         assert_eq!(parsed.as_str().len(), RuntimeId::BYTES);
     }
     assert_eq!(RuntimeId::BYTES, 40);

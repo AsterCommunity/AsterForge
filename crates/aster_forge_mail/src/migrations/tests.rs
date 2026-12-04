@@ -135,18 +135,15 @@ fn legacy_builders_render_exactly_the_shipped_sql() {
 /// idempotency key.
 fn mail_outbox_table() -> EntityTable {
     use names::{
-        CREATED_AT, DUE_INDEX, IDEMPOTENCY_KEY, IDEMPOTENCY_KEY_INDEX, NEXT_ATTEMPT_AT,
-        PROCESSING_INDEX, PROCESSING_STARTED_AT, SENT_AT, SENT_AT_INDEX, STATUS,
+        CLAIM_STALE_AT, CREATED_AT, DUE_INDEX, IDEMPOTENCY_KEY, IDEMPOTENCY_KEY_INDEX,
+        NEXT_ATTEMPT_AT, PROCESSING_INDEX, SENT_AT, SENT_AT_INDEX, STATUS,
     };
     EntityTable::of::<entity::Entity>()
         .unique_index(IDEMPOTENCY_KEY_INDEX, &[IDEMPOTENCY_KEY])
         .binary_key(IDEMPOTENCY_KEY)
         .binary_key(names::CLAIMED_BY)
         .index(DUE_INDEX, &[STATUS, NEXT_ATTEMPT_AT, CREATED_AT])
-        .index(
-            PROCESSING_INDEX,
-            &[STATUS, PROCESSING_STARTED_AT, CREATED_AT],
-        )
+        .index(PROCESSING_INDEX, &[STATUS, CLAIM_STALE_AT, CREATED_AT])
         .index(SENT_AT_INDEX, &[SENT_AT])
 }
 

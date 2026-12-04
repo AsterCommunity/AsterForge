@@ -109,16 +109,6 @@ pub fn new_short_token() -> String {
     Uuid::new_v4().simple().to_string()
 }
 
-/// Generates an ephemeral runtime instance identifier.
-///
-/// Runtime IDs are process-level identifiers for ownership and notification
-/// echo filtering. They are intentionally not stable business IDs or
-/// deployment node names. [`RuntimeId::parse`] validates one.
-#[must_use]
-pub fn new_runtime_id() -> String {
-    format!("runtime-{}", new_short_token())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,9 +287,10 @@ mod tests {
     }
 
     #[test]
-    fn new_runtime_id_uses_runtime_prefix_and_uuid_entropy() {
-        let runtime_id = new_runtime_id();
+    fn a_generated_runtime_id_uses_runtime_prefix_and_uuid_entropy() {
+        let runtime_id = RuntimeId::generate();
         let token = runtime_id
+            .as_str()
             .strip_prefix("runtime-")
             .expect("runtime id should use runtime prefix");
 

@@ -277,7 +277,16 @@ pub async fn dispatch_due_with(
         .dispatch_due(
             &aster_forge_mail::SystemMailOutboxClock,
             &MAIL_OUTBOX_DISPATCH_CONFIG,
-            |row| async move { deliver_one(runtime_config, mail_sender, &row).await },
+            mail_sender,
+            |delivery| async move {
+                // 渲染 delivery.row()，经 delivery.send 发送：邮件自动带上这一行的幂等键
+                // 和稳定的 Message-ID；只有这次发送成功，这一行才会被标记为已发送。
+                let rendered = render_outbox_mail(runtime_config, delivery.row())?;
+                delivery
+                    .send(&runtime_mail_settings(runtime_config), rendered)
+                    .await?;
+                Ok(())
+            },
             |context, attempt_count, subject| async move {
                 record_mail_sent_audit(db, runtime_config, context, attempt_count, subject).await;
             },
@@ -306,6 +315,10 @@ pub async fn dispatch_due_with(
 
 第一个参数是时钟（`MailOutboxClock`），生产传 `SystemMailOutboxClock`；测试可以传固定时钟，
 精确控制“到期”和“可接管”的时刻。
+
+第三个参数是投递用的 sender。发送超时只在 sender 上配置一次（`smtp_sender(provider,
+MailSendTimeout::DEFAULT)` 或自己校验的 `MailSendTimeout`）：dispatch 用它限定每次投递，并从它派生
+接管窗口，`MailOutboxDispatchConfig::new(batch_size, drain_max_rounds, retry_policy)` 没有时间参数。
 
 ## Task 接入
 

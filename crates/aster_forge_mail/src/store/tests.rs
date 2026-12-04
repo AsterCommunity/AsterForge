@@ -20,8 +20,10 @@ use super::{
     MailOutboxField, MailOutboxFieldProblem, MailOutboxStore, MailOutboxStoreError, Model,
 };
 use crate::{
-    DEFAULT_ERROR_MAX_LEN, MailOutboxClaim, MailOutboxDispatchConfig, MailOutboxDispatchContext,
-    MailOutboxMark, MailOutboxRetryPolicy, MailOutboxStatus, MailTemplateCode, StoredMailPayload,
+    DEFAULT_ERROR_MAX_LEN, DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailOutboxClaim,
+    MailOutboxDispatchConfig, MailOutboxDispatchContext, MailOutboxMark, MailOutboxRetryPolicy,
+    MailOutboxStatus, MailRuntimeSettings, MailTemplateCode, MemoryMailSender, RenderedMail,
+    StoredMailPayload,
 };
 
 /// A product without migrations of its own.
@@ -33,10 +35,9 @@ impl MigratorTrait for NoProduct {
     }
 }
 
-/// A runtime instance id, as a product passes the one its process generated.
+/// A runtime instance id, as a product generates its process's id once at startup.
 fn instance() -> aster_forge_utils::id::RuntimeId {
-    aster_forge_utils::id::RuntimeId::parse(&aster_forge_utils::id::new_runtime_id())
-        .expect("a generated runtime id")
+    aster_forge_utils::id::RuntimeId::generate()
 }
 
 /// One in-memory `SQLite` database (a single connection, so every handle sees it) migrated by
@@ -235,6 +236,7 @@ fn database_errors_are_sources_not_display_text() {
 enum DispatchError {
     Store(MailOutboxStoreError),
     Delivery(DbError),
+    Send(crate::MailDeliveryError),
 }
 
 impl From<MailOutboxStoreError> for DispatchError {
@@ -254,8 +256,36 @@ impl std::fmt::Display for DispatchError {
         match self {
             Self::Store(error) => error.fmt(formatter),
             Self::Delivery(error) => error.fmt(formatter),
+            Self::Send(error) => error.fmt(formatter),
         }
     }
+}
+
+fn dispatch_config() -> MailOutboxDispatchConfig {
+    MailOutboxDispatchConfig::new(20, 1, MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN))
+}
+
+/// Sends `delivery` with a fixed rendering (subject `Sent subject`) through the pass's sender.
+async fn send(delivery: crate::MailOutboxDelivery<MailOutboxEntry>) -> Result<(), DispatchError> {
+    delivery
+        .send(
+            &MailRuntimeSettings {
+                smtp_host: "smtp.example.com".to_owned(),
+                smtp_port: DEFAULT_MAIL_SMTP_PORT,
+                smtp_username: String::new(),
+                smtp_password: String::new(),
+                from_address: "ops@example.com".to_owned(),
+                from_name: String::new(),
+                encryption_enabled: DEFAULT_MAIL_SECURITY,
+            },
+            RenderedMail {
+                subject: "Sent subject".to_owned(),
+                text_body: "Text".to_owned(),
+                html_body: "<p>Text</p>".to_owned(),
+            },
+        )
+        .await
+        .map_err(DispatchError::Send)
 }
 
 /// The stored row.
@@ -267,20 +297,23 @@ async fn stored(store: &MailOutboxStore, id: i64) -> Model {
         .expect("the row should exist")
 }
 
-/// The one claimable row at `now`, with processing rows stale after five minutes.
+/// The one claimable row at `now`.
 async fn listed(store: &MailOutboxStore, now: DateTime<Utc>) -> Model {
     let mut rows = store
-        .list_claimable(now, now - ChronoDuration::minutes(5), 10)
+        .list_claimable(now, 10)
         .await
         .expect("claimable rows should query");
     assert_eq!(rows.len(), 1, "exactly one claimable row");
     rows.remove(0)
 }
 
-/// Claims `row` at `now`, expecting the claim to succeed.
+/// How long the claims of these tests hold.
+const CLAIM_WINDOW: ChronoDuration = ChronoDuration::minutes(5);
+
+/// Claims `row` at `now` for [`CLAIM_WINDOW`], expecting the claim to succeed.
 async fn claim(store: &MailOutboxStore, row: Model, now: DateTime<Utc>) -> (Model, ClaimFence) {
     let MailOutboxClaim { row, fence } = store
-        .try_claim(row, now, now - ChronoDuration::minutes(5))
+        .try_claim(row, now, now + CLAIM_WINDOW)
         .await
         .expect("claim should query")
         .expect("the row should be claimed");
@@ -314,6 +347,7 @@ async fn a_claim_returns_the_row_as_claimed_once() {
     );
     assert_eq!(claimed.status, MailOutboxStatus::Processing);
     assert_eq!(claimed.processing_started_at, Some(now));
+    assert_eq!(claimed.claim_stale_at, Some(now + CLAIM_WINDOW));
     assert_eq!(claimed.state_version, 1);
     assert_eq!(
         fence,
@@ -325,7 +359,7 @@ async fn a_claim_returns_the_row_as_claimed_once() {
 
     assert!(
         store
-            .try_claim(snapshot, now, now - ChronoDuration::minutes(5))
+            .try_claim(snapshot, now, now + CLAIM_WINDOW)
             .await
             .expect("duplicate claim should query")
             .is_none(),
@@ -333,11 +367,7 @@ async fn a_claim_returns_the_row_as_claimed_once() {
     );
     assert!(
         store
-            .list_claimable(
-                now + ChronoDuration::seconds(1),
-                now - ChronoDuration::minutes(5),
-                10
-            )
+            .list_claimable(now + ChronoDuration::seconds(1), 10)
             .await
             .expect("claimable rows should query")
             .is_empty(),
@@ -376,7 +406,7 @@ async fn a_row_changed_since_listing_is_not_claimed_from_that_listing() {
 
     assert!(
         store
-            .try_claim(stale_listing, now, now - ChronoDuration::minutes(5))
+            .try_claim(stale_listing, now, now + CLAIM_WINDOW)
             .await
             .expect("claim should query")
             .is_none(),
@@ -387,9 +417,9 @@ async fn a_row_changed_since_listing_is_not_claimed_from_that_listing() {
     assert_eq!(claimed.attempt_count, 1, "the current listing claims");
 }
 
-/// A processing row is listed again only once its claim is stale.
+/// A processing row is listed again exactly at its claim's deadline, not a microsecond before.
 #[tokio::test]
-async fn a_processing_row_is_listed_again_once_stale() {
+async fn a_processing_row_is_listed_again_at_its_claim_deadline() {
     let store = sqlite_store().await;
     let now = instant();
     store
@@ -399,19 +429,45 @@ async fn a_processing_row_is_listed_again_once_stale() {
         .created();
     claim(&store, listed(&store, now).await, now).await;
 
-    let stale_before = now + ChronoDuration::minutes(1);
-    let reclaimed = store
-        .list_claimable(now + ChronoDuration::minutes(10), stale_before, 10)
-        .await
-        .expect("stale processing rows should query");
-    assert_eq!(reclaimed.len(), 1);
-    assert_eq!(
+    let deadline = now + CLAIM_WINDOW;
+    let store = &store;
+    let listed_at = |at| async move {
         store
-            .list_claimable(now, now - ChronoDuration::minutes(5), 10)
+            .list_claimable(at, 10)
             .await
-            .expect("claimable rows should query"),
-        Vec::<Model>::new(),
-        "not before the claim is stale"
+            .expect("claimable rows should query")
+            .len()
+    };
+    assert_eq!(listed_at(now).await, 0, "a fresh claim");
+    assert_eq!(
+        listed_at(deadline - ChronoDuration::microseconds(1)).await,
+        0,
+        "a microsecond before the deadline"
+    );
+    assert_eq!(listed_at(deadline).await, 1, "exactly at the deadline");
+}
+
+/// The deadline is the claim time plus the window at microsecond precision, and a window past
+/// what every backend stores is capped at the end of year 9999 instead of failing the claim.
+#[test]
+fn a_claim_deadline_is_stored_precision_and_capped() {
+    let now = instant();
+    assert_eq!(
+        super::claim_deadline(now, std::time::Duration::from_nanos(1_500)),
+        now + ChronoDuration::microseconds(1),
+        "truncated to microseconds"
+    );
+    let latest = Utc.with_ymd_and_hms(9999, 12, 31, 23, 59, 59).unwrap()
+        + ChronoDuration::microseconds(999_999);
+    assert_eq!(
+        super::claim_deadline(now, std::time::Duration::MAX),
+        latest,
+        "a window chrono cannot represent"
+    );
+    assert_eq!(
+        super::claim_deadline(now, std::time::Duration::from_hours(400 * 365 * 24 * 25)),
+        latest,
+        "a deadline past year 9999"
     );
 }
 
@@ -578,35 +634,33 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
         .await
         .expect("mail outbox row should insert")
         .created();
-    let config = MailOutboxDispatchConfig::new(
-        20,
-        std::time::Duration::from_mins(1),
-        1,
-        MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN),
-    )
-    .expect("a valid dispatch config");
+    let config = dispatch_config();
+    let sender = crate::memory_sender();
     let delivered_payload_len = Arc::new(AtomicUsize::new(0));
     let delivered_payload_len_for_deliver = delivered_payload_len.clone();
-    let sent_context = Arc::new(Mutex::new(None::<MailOutboxDispatchContext>));
+    let sent_context = Arc::new(Mutex::new(None::<(MailOutboxDispatchContext, String)>));
     let sent_context_for_hook = sent_context.clone();
 
     let stats = store
         .dispatch_due(
             &crate::SystemMailOutboxClock,
             &config,
-            move |row| {
+            &sender,
+            move |delivery| {
                 let delivered_payload_len = delivered_payload_len_for_deliver.clone();
                 async move {
-                    delivered_payload_len.store(row.payload_json.as_ref().len(), Ordering::SeqCst);
-                    Ok::<_, DispatchError>("Sent subject".to_string())
+                    delivered_payload_len
+                        .store(delivery.row().payload_json.as_ref().len(), Ordering::SeqCst);
+                    send(delivery).await
                 }
             },
-            move |context, _attempt_count, _subject| {
+            move |context, _attempt_count, subject| {
                 let sent_context = sent_context_for_hook.clone();
                 async move {
                     *sent_context
                         .lock()
-                        .expect("sent context mutex should not be poisoned") = Some(context);
+                        .expect("sent context mutex should not be poisoned") =
+                        Some((context, subject));
                 }
             },
             |_context, _attempt_count, _error_message| async {},
@@ -620,13 +674,19 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
         delivered_payload_len.load(Ordering::SeqCst),
         "{\"code\":\"123456\"}".len()
     );
-    let context = sent_context
+    let (context, subject) = sent_context
         .lock()
         .expect("sent context mutex should not be poisoned")
         .clone()
         .expect("sent hook should receive context");
     assert_eq!(context.id, row.id);
     assert_eq!(context.to_name.as_deref(), Some("Operator"));
+    assert_eq!(subject, "Sent subject", "on_sent receives the sent subject");
+    let message = crate::memory_sender_ref(&sender)
+        .and_then(MemoryMailSender::last_message)
+        .expect("the delivery sent a message");
+    assert_eq!(message.to.address, row.to_address);
+    assert_eq!(message.to.display_name.as_deref(), Some("Operator"));
 
     let stored = Entity::find_by_id(row.id)
         .one(&store.db)
@@ -649,20 +709,15 @@ async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
         .await
         .expect("mail outbox row should insert")
         .created();
-    let config = MailOutboxDispatchConfig::new(
-        20,
-        std::time::Duration::from_mins(1),
-        1,
-        MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN),
-    )
-    .expect("a valid dispatch config");
+    let config = dispatch_config();
 
     let stats = store
         .dispatch_due(
             &crate::SystemMailOutboxClock,
             &config,
-            |_row| async {
-                Err::<String, DispatchError>(DbError::non_retryable("smtp down").into())
+            &crate::memory_sender(),
+            |_delivery| async {
+                Err::<(), DispatchError>(DbError::non_retryable("smtp down").into())
             },
             |_context, _attempt_count, _subject| async {},
             |_context, _attempt_count, _error_message| async {},

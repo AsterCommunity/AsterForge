@@ -193,7 +193,7 @@ async fn history(db: &DatabaseConnection, table: &str) -> Vec<String> {
     names
 }
 
-async fn acquire(db: &DatabaseConnection, owner: &str) -> RuntimeLeaseAcquire {
+async fn acquire(db: &DatabaseConnection) -> RuntimeLeaseAcquire {
     let now = Utc::now();
     let ready = SchemaPreflight::new(db)
         .require::<RuntimeLeaseDbStore>()
@@ -204,7 +204,7 @@ async fn acquire(db: &DatabaseConnection, owner: &str) -> RuntimeLeaseAcquire {
         .expect("store")
         .try_acquire(RuntimeLeaseClaim {
             lease_id: "forge.migration.test",
-            owner_id: owner,
+            owner_id: &aster_forge_utils::id::RuntimeId::generate(),
             now,
             expires_at: now + chrono::Duration::seconds(30),
         })
@@ -259,7 +259,7 @@ async fn fresh_database(db: &DatabaseConnection) {
         }
     );
     assert_eq!(
-        acquire(db, "node-a").await,
+        acquire(db).await,
         RuntimeLeaseAcquire::Acquired { generation: 1 },
         "the lease table has its final shape"
     );

@@ -25,6 +25,8 @@ pub(crate) const ATTEMPT_COUNT: &str = "attempt_count";
 pub(crate) const NEXT_ATTEMPT_AT: &str = "next_attempt_at";
 /// Processing claim timestamp column.
 pub(crate) const PROCESSING_STARTED_AT: &str = "processing_started_at";
+/// The current claim's deadline column (#239): the claimant's own takeover window.
+pub(crate) const CLAIM_STALE_AT: &str = "claim_stale_at";
 /// Sent timestamp column.
 pub(crate) const SENT_AT: &str = "sent_at";
 /// Last delivery error column.
@@ -41,7 +43,7 @@ pub(crate) const IDEMPOTENCY_KEY_INDEX: &str = "idx_aster_forge_mail_outbox_idem
 pub(crate) const CLAIMED_BY: &str = "claimed_by";
 /// Index name for due-row dispatch scans.
 pub(crate) const DUE_INDEX: &str = "idx_aster_forge_mail_outbox_due";
-/// Index name for stale-processing recovery scans.
+/// Index name for takeover scans of processing rows past their claim deadline.
 pub(crate) const PROCESSING_INDEX: &str = "idx_aster_forge_mail_outbox_processing";
 /// Index name for sent-row retention scans.
 pub(crate) const SENT_AT_INDEX: &str = "idx_aster_forge_mail_outbox_sent_at";
@@ -59,6 +61,7 @@ pub(crate) const COLUMNS: &[&str] = &[
     ATTEMPT_COUNT,
     NEXT_ATTEMPT_AT,
     PROCESSING_STARTED_AT,
+    CLAIM_STALE_AT,
     SENT_AT,
     LAST_ERROR,
     CREATED_AT,

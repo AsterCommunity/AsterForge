@@ -31,7 +31,8 @@ pub struct MailMessage {
     pub html_body: String,
     /// The idempotency key of the outbox row this message delivers (`MailOutboxEntry`'s), or
     /// `None` for a message sent directly. With a key the message carries a stable `Message-ID`
-    /// ([`Self::message_id`]), the same on every redelivery of the row.
+    /// ([`Self::message_id`]), the same on every redelivery of the row while the sender address
+    /// stays the same.
     pub idempotency_key: Option<IdempotencyKey>,
 }
 
@@ -42,9 +43,15 @@ impl MailMessage {
     /// The `Message-ID` of an outbox message: `<h@domain>`, where `domain` is the domain of the
     /// sender address and `h` the lowercase hex SHA-256 of a tag, the sender address and the
     /// idempotency key (each length-prefixed). Every redelivery of one outbox row therefore
-    /// carries the same id, and mail clients and servers that collapse duplicates by
-    /// `Message-ID` show the copies as one message. The sender address is part of the hash so
-    /// that two products sharing a domain, whose keys may coincide, still get distinct ids.
+    /// carries the same id **as long as the sender address is unchanged**: the runtime settings
+    /// are read for every send, so a redelivery after the from address changed carries a
+    /// different id. Mail clients and servers that collapse duplicates by `Message-ID` may show
+    /// the copies as one message; that is not a guarantee that a duplicate is harmless (other
+    /// clients show both). The sender address is part of the hash, so senders with different
+    /// full from addresses get distinct ids even on a shared domain. Senders that share one full
+    /// from address (two products sending as the same mailbox) get the same id for the same key:
+    /// give each a distinct from address, or keys that can never coincide (a per-product key
+    /// prefix).
     ///
     /// `None` without an idempotency key, or when the sender address has no `@`.
     #[must_use]

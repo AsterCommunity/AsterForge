@@ -42,6 +42,9 @@ pub(crate) struct Model {
     pub(crate) next_attempt_at: DateTimeUtc,
     /// Processing claim timestamp.
     pub(crate) processing_started_at: Option<DateTimeUtc>,
+    /// The current claim's deadline, written by the claim from the claimant's own takeover
+    /// window (#239): a processing row may be taken over once it has passed.
+    pub(crate) claim_stale_at: Option<DateTimeUtc>,
     /// Sent timestamp.
     pub(crate) sent_at: Option<DateTimeUtc>,
     /// Last delivery error.

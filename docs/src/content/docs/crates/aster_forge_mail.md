@@ -145,13 +145,14 @@ aster_forge_mail_outbox
   attempt_count
   next_attempt_at
   processing_started_at
+  claim_stale_at         the current claim's deadline (#239)
   sent_at
   last_error
   created_at
   updated_at
 ```
 
-建表和索引由这个 crate 的 migration 集合交付：产品 extend `aster_forge_mail::migrations()`，条目 `com.astercosm.forge.mail/m20261204_000001_mail_outbox` 建出最终形状和全部索引，包括 claim fence 列 `state_version`（`NOT NULL DEFAULT 0`，导入的旧行从 0 开始）、幂等键 `idempotency_key`（`ddl::binary_key`，MySQL 上 `utf8mb4_0900_bin`，唯一索引 `idx_aster_forge_mail_outbox_idempotency_key`）、请求摘要 `request_digest`（`binary(32)`）和最近一次 claim 的实例 `claimed_by`（`ddl::binary_key`，40 字节，可空）。发布之后的列变更只以新的条目交付。采用之前建过旧表 `mail_outbox` 的产品：旧 migration 改用 `aster_forge_mail::legacy` 的冻结 builder，再追加一条产品 migration 调 `aster_forge_mail::legacy::import().run(manager)`。旧行没有幂等键和请求摘要，导入**不修改旧表**，在拷贝中用 `LegacyImport` 的派生列补上：键 `legacy:<id>` 由数据库计算（`DerivedValue::PrefixedText`），所以若产品已经用某个 `legacy:<id>` 建过行，导入在任何写入之前以 `LegacyImportError::Conflicts` 拒绝；摘要覆盖该行导入时的内容（模板代码、收件人、payload），由 Forge 计算（`DerivedValue::ComputedBytes`，SQLite 没有 SHA-256 函数），在拷贝事务里写入。已发送的行 payload 早已清空，摘要覆盖的就是清空后的 payload。`legacy:` 前缀因此被导入行占用，产品不要用它作键。
+建表和索引由这个 crate 的 migration 集合交付：产品 extend `aster_forge_mail::migrations()`，条目 `com.astercosm.forge.mail/m20261204_000001_mail_outbox` 建出最终形状和全部索引，包括 claim fence 列 `state_version`（`NOT NULL DEFAULT 0`，导入的旧行从 0 开始）、幂等键 `idempotency_key`（`ddl::binary_key`，MySQL 上 `utf8mb4_0900_bin`，唯一索引 `idx_aster_forge_mail_outbox_idempotency_key`）、请求摘要 `request_digest`（`binary(32)`）、最近一次 claim 的实例 `claimed_by`（`ddl::binary_key`，40 字节，可空）和当前 claim 的截止时间 `claim_stale_at`（可空，接管扫描的索引 `idx_aster_forge_mail_outbox_processing` 是 `(status, claim_stale_at, created_at)`）。发布之后的列变更只以新的条目交付。采用之前建过旧表 `mail_outbox` 的产品：旧 migration 改用 `aster_forge_mail::legacy` 的冻结 builder，再追加一条产品 migration 调 `aster_forge_mail::legacy::import().run(manager)`。旧行没有幂等键和请求摘要，导入**不修改旧表**，在拷贝中用 `LegacyImport` 的派生列补上：键 `legacy:<id>` 由数据库计算（`DerivedValue::PrefixedText`），所以若产品已经用某个 `legacy:<id>` 建过行，导入在任何写入之前以 `LegacyImportError::Conflicts` 拒绝；摘要覆盖该行导入时的内容（模板代码、收件人、payload），由 Forge 计算（`DerivedValue::ComputedBytes`，SQLite 没有 SHA-256 函数），在拷贝事务里写入。已发送的行 payload 早已清空，摘要覆盖的就是清空后的 payload。`legacy:` 前缀因此被导入行占用，产品不要用它作键。
 
 `template_code` 按 64 字节建列，正好是 `MailTemplateCode::MAX_BYTES`。历史上建成 32 字节的产品库应在导入之前用已有的产品迁移放宽到 64（AsterDrive 和 AsterYggdrasil 已完成）。
 
@@ -178,20 +179,40 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
   - 因此 insert 响应丢失（连接断开）后用同一个键重试是安全的：要么拿到丢失那次存下的行，要么那次什么都没写、这次入队。重试可以在之后重建请求：键和内容相同，就算 `next_attempt_at`、`now` 不同，也得到 `AlreadyPresent`，存下的行保留第一次的调度时间。在产品事务里，重试属于产品的事务重试，因为失败的语句可能已经结束了事务。
 - 时间精度：store 写入的每个时间（`next_attempt_at`、`now`，以及 `dispatch_due` 每次读时钟写入的 claim/sent/retry/failed 时间）都先向下截断到微秒，这是三个后端都能保存的最细精度。`create_in` 的返回值、`deliver` 拿到的 claim 后的行和之后的读取结果都是截断后的值。
 - `count_active()`：统计 pending/retry row。
-- `dispatch_due(clock, config, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
+- `dispatch_due(clock, config, sender, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
+  - `sender: &Arc<dyn MailSender>` 是这轮所有投递使用的 sender，它的 `send_timeout()` 限定每次投递并决定接管窗口。
   - `clock: &impl MailOutboxClock` 是这轮 dispatch 的唯一时间来源，生产传 `SystemMailOutboxClock`。
   - 列出、每次 claim、每次 sent/retry/failed 标记都在执行时读取它，也就是等上一步完成之后才读。
-  - 到期条件是 `next_attempt_at <= now`；processing 行在 `processing_started_at <= now - config.processing_stale()` 时可被接管；retry 时间从同一时钟算起。
+  - 到期条件是 `next_attempt_at <= now`；claim 写入截止时间 `claim_stale_at = now + config.processing_stale(sender.send_timeout())`（认领这一行的 dispatcher 自己的窗口），processing 行在 `claim_stale_at <= now` 时可被接管；retry 时间从同一时钟算起。
   - 测试传固定时钟即可在“恰好到期”和“恰好可接管”处做确定性断言。
 - claim 和标记以行上的 `state_version` 为 fence（#204）。每次 claim 和每次 sent/retry/failed 标记都在同一条条件 `UPDATE` 里把版本推进一格，并且只在行仍是自己读到的版本时才写：
   - claim 只在行仍可 claim、且自列出以来没被改过时成功，所以 `deliver` 和 hook 拿到的是 claim 之后的行（`Processing`、当前的 `attempt_count`），不是列出时的快照。列出之后被别的 dispatcher 处理过的行，这一轮直接跳过。
   - 标记（包括 `mark_sent` 的每次重试）只在行仍带着本次 claim 的版本时才写。claim 过期后被别的 dispatcher 接管时，旧 claim 的标记一行都不写，接管者的结果保留；这一轮把它计入 `DispatchStats::claims_lost`，不调用 `on_sent` / `on_failed`。
   - 选版本号而不是 `processing_started_at` 做 fence：整数比较在三种数据库上都精确，不依赖时钟单调或时间精度；同一个版本号还证明了 claim 到的行就是列出的那一行。
-- **接管窗口由发送超时派生（#239）**：只配置一个时间值 `MailOutboxDispatchConfig::new(batch_size, send_timeout, drain_max_rounds, retry_policy)`。`dispatch_mail_outbox` 给每次 `deliver`（渲染加 SMTP 发送）套上 `send_timeout`，超时即放弃（future 被 drop），按一次失败的投递处理，错误为 `mail delivery timed out after <n> ms`。接管窗口 `processing_stale()` = `send_timeout` + `mark_sent_retry_delays_ms` 之和 + `MAIL_OUTBOX_TAKEOVER_MARGIN`（60 秒，覆盖 claim/标记语句本身的耗时和 dispatcher 节点之间的时钟偏差）。到窗口结束时，第一个 dispatcher 要么已经标记了这一行，要么已经放弃投递，所以慢 SMTP 不会再造成接管时的重复投递。`send_timeout` 为零或超过 `MAIL_OUTBOX_MAX_SEND_TIMEOUT`（1 小时）时 `new` 返回 `MailOutboxDispatchConfigError`，启动时构造一次，非法值让启动失败。`SmtpMailSender` 自己的超时（`DEFAULT_SMTP_SEND_TIMEOUT_SECS`）仍用于直接发送；在 outbox 里两者取先到的那个，窗口的保证只依赖 dispatch 的 `send_timeout`。
-- **至少一次的剩余窗口**：SMTP 没有幂等，邮件流只能在“至少一次”和“至多一次”之间选；验证码和重置密码邮件不能丢，所以是至少一次。剩下的重复只有一种：SMTP 服务器已经接受邮件，而 dispatcher 在写下 `sent` 之前崩溃（或 `mark_sent` 的重试全部失败），接管者会再投递一次。这无法避免，只能让它无害：每封 outbox 邮件带稳定的 `Message-ID`（见 Sender），按 `Message-ID` 去重的服务器和客户端把副本显示成同一封邮件。
-- **`claimed_by`（#239）**：每次 claim 在同一条 `UPDATE` 里写入当前进程的 runtime id，只给运维看（`MailOutboxEntry::claimed_by`，管理界面用来找出投递或失败的实例）。它从不参与 fence，也不出现在任何 `WHERE` 里：同一实例两次 claim（自己接管自己过期的 claim）靠版本号区分。sent/retry/failed 标记保留它，记录最后处理这一行的实例。runtime id 由产品在构造 store 时传入：`MailOutboxStore::connect_with(&ready, instance)`，`instance` 是 `aster_forge_utils::id::RuntimeId::parse(&owner_id)?`，`owner_id` 就是进程启动时 `aster_forge_runtime::new_runtime_lease_owner_id()` 生成的那个值（格式 `runtime-` 加 32 位小写十六进制）。
+- **接管窗口由 sender 的发送超时派生（#239）**：发送超时只有一个，归 sender 所有：`MailSender::send_timeout()` 返回 `MailSendTimeout`（`SmtpMailSender::new(settings_provider, timeout)` 构造时给定，`MemoryMailSender` 是 `MailSendTimeout::DEFAULT`）。`MailOutboxDispatchConfig::new(batch_size, drain_max_rounds, retry_policy)` 不再有时间参数，是不会失败的 `const fn`。`dispatch_mail_outbox` 给每次 `deliver`（渲染加 SMTP 发送）套上 sender 的发送超时，超时即放弃（future 被 drop），按一次失败的投递处理，错误为 `mail delivery timed out after <n> ms`。接管窗口 `processing_stale(send_timeout)` = 发送超时 + `mark_sent_retry_delays_ms` 之和 + `MAIL_OUTBOX_TAKEOVER_MARGIN`（60 秒，覆盖 claim/标记语句本身的耗时和 dispatcher 节点之间的时钟偏差）。到窗口结束时，第一个 dispatcher 要么已经标记了这一行，要么已经放弃投递，所以慢 SMTP 不会再造成接管时的重复投递。每次 claim 把自己的截止时间写进 `claim_stale_at`（claim 时间 + 认领者自己 sender 的接管窗口），processing 行在 `claim_stale_at <= now` 后才能被接管：决定窗口的是认领者，不是接管者，发送超时更短的实例不会抢走超时更长的实例还在发送的行。从旧表导入、仍是 processing 的行没有截止时间（它的 dispatcher 在硬切换前已停止），第一次 dispatch 立即可以 claim。dispatch 用的 sender 就是投递用的 sender（`MailOutboxDelivery::send` 只能经它发送），所以限定投递的超时和窗口用的超时是同一个值。`MailOutboxDelivery::send` 成功后，这次尝试就算已发送：之后 `deliver` 返回错误或超时，dispatcher 仍走 `mark_sent`，不会安排一次再发一遍的重试。
+- **至少一次投递**：SMTP 没有幂等，邮件流只能在“至少一次”和“至多一次”之间选；验证码和重置密码邮件不能丢，所以是至少一次，重复投递不需要崩溃也会发生：SMTP 服务器可能已经接受了邮件，而本地发送失败或超时（RFC 5321 §4.5.3.2.6），重试会再发一次；dispatcher 在写下 `sent` 之前崩溃（或 `mark_sent` 的重试全部失败）时，接管者也会再投递一次。每封 outbox 邮件带稳定的 `Message-ID`（见 Sender），按 `Message-ID` 去重的服务器和客户端可以把副本显示成同一封邮件；这不保证重复无害，不去重的客户端仍会显示两封。
+- **`claimed_by`（#239）**：每次 claim 在同一条 `UPDATE` 里写入当前进程的 runtime id，只给运维看（`MailOutboxEntry::claimed_by`，管理界面用来找出投递或失败的实例）。它从不参与 fence，也不出现在任何 `WHERE` 里：同一实例两次 claim（自己接管自己过期的 claim）靠版本号区分。sent/retry/failed 标记保留它，记录最后处理这一行的实例。runtime id 由产品在构造 store 时传入：`MailOutboxStore::connect_with(&ready, instance)`，`instance` 是进程启动时 `aster_forge_utils::id::RuntimeId::generate()` 生成一次的值，与 runtime lease 和 `LeasedScheduledRuntimeConfig` 用的是同一个（格式 `runtime-` 加 32 位小写十六进制）。
 
-`deliver` 收到 `MailOutboxEntry`（普通 DTO，实现 `MailOutboxDispatchRow`），`on_sent` / `on_failed` 收到轻量的 `MailOutboxDispatchContext`。
+`deliver` 收到 `MailOutboxDelivery<MailOutboxEntry>`：`delivery.row()` 是 claim 之后的 `MailOutboxEntry`（普通 DTO，实现 `MailOutboxDispatchRow`），产品据此渲染，再调用 `delivery.send(&settings, rendered)` 发给这一行的收件人。`deliver` 返回 `Result<(), E>`，`Ok` 本身不代表成功；成功与否只看这一次 claim 自己的发送记录：dispatcher 为每次 claim 新建一个记录槽，自己持有一份句柄，另一份只在这次 claim 的 `MailOutboxDelivery` 里，只有它的 `send` 成功后会写入（`MailOutboxDelivery` 只有 dispatcher 能创建，不能 clone，`send` 消费它）。dispatcher 在 `deliver` 结束后（正常返回、返回错误或超时）读自己的槽：有记录就是已发送；没有记录而 `deliver` 返回 `Ok(())` 是一次失败的投递；没有记录且出错或超时走原来的失败路径。产品存下的任何值都替代不了它：把上一行的 delivery 留下来、在投递下一行时再 `send`，发出去的是上一行自己的邮件（带上一行的键），写入的是上一行那次 claim 的槽，当前行仍不算已发送。所以 `deliver` 没有发送就返回 `Ok(())` 是一次失败的投递，错误为 `mail outbox delivery returned without sending the mail`，这一行不会被标记为已发送；每封 outbox 邮件都带这一行的幂等键和稳定的 `Message-ID`，产品无法漏传。发送的主题交给 `on_sent`。`on_sent` / `on_failed` 收到轻量的 `MailOutboxDispatchContext`。
+
+```rust
+store
+    .dispatch_due(
+        &aster_forge_mail::SystemMailOutboxClock,
+        &MAIL_OUTBOX_DISPATCH_CONFIG,
+        &mail_sender,
+        |delivery| async move {
+            let rendered = render_outbox_mail(runtime_config, delivery.row())?;
+            delivery
+                .send(&runtime_mail_settings(runtime_config), rendered)
+                .await?;
+            Ok(())
+        },
+        |context, attempt_count, subject| async move { /* 审计 */ },
+        |context, attempt_count, error_message| async move { /* 审计 */ },
+    )
+    .await
+```
 
 错误是 `MailOutboxStoreError`：`InvalidEntry { field, problem }`（`MailOutboxField`（收件地址、收件人名称）× `MailOutboxFieldProblem`：空值、超长；模板 code 由类型保证，不会在这里出错；请求没有触达数据库，原样重试结果相同）和 `Database(DbError)`（驱动错误连同重试分类作为 source，与 `AuditLogStoreError` 同形）。`dispatch_due` 要求产品错误类型实现 `From<MailOutboxStoreError>`。只有当产品不使用这张表时，才需要直接接入 `dispatch_mail_outbox(...)`。
 
@@ -202,27 +223,32 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
 主要类型和函数：
 
 - `MailSender`
+- `MailSendTimeout`、`MailSendTimeoutError`
 - `MailDeliveryError`
 - `MailSendResult<T>`
 - `SmtpMailSender`
 - `MemoryMailSender`
-- `smtp_sender(settings_provider)`
+- `smtp_sender(settings_provider, timeout)`
 - `memory_sender()`
 - `memory_sender_ref(sender)`
-- `send_rendered_with(sender, settings, to, rendered, idempotency_key)`
-- `DEFAULT_SMTP_SEND_TIMEOUT_SECS`
+- `send_rendered_with(sender, settings, to, rendered)`
 
-`SmtpMailSender` 在每次投递前调用 `settings_provider`，因此产品侧可以继续从自己的 runtime config 快照读取最新 SMTP 设置：
+`MailSender` 除了 `send` 还要求 `send_timeout()`：经这个 sender 的一次投递最长可以运行多久。outbox dispatcher 超过它就放弃投递，并从它派生接管窗口（#239）。`MailSendTimeout::new(duration)` 在构造时校验：为零返回 `MailSendTimeoutError::Zero`，超过 `MailSendTimeout::MAX`（1 小时）返回 `MailSendTimeoutError::TooLong { max_secs }`；启动时构造一次，非法值让启动失败。`MailSendTimeout::DEFAULT` 是 15 秒。
+
+`SmtpMailSender::new(settings_provider, timeout)` 是唯一的构造函数，在每次投递前调用 `settings_provider`，因此产品侧可以继续从自己的 runtime config 快照读取最新 SMTP 设置：
 
 ```rust
 pub fn runtime_sender(runtime_config: Arc<RuntimeConfig>) -> Arc<dyn aster_forge_mail::MailSender> {
-    aster_forge_mail::smtp_sender(move || runtime_mail_settings(&runtime_config))
+    aster_forge_mail::smtp_sender(
+        move || runtime_mail_settings(&runtime_config),
+        aster_forge_mail::MailSendTimeout::DEFAULT,
+    )
 }
 ```
 
-`send_rendered_with` 只负责把 `RenderedMail` 和 `MailRuntimeSettings` 中的 sender identity 组装成 `MailMessage`，再交给传入的 sender。投递 outbox 行时传 `Some(entry.idempotency_key)`，直接发送传 `None`。
+`send_rendered_with` 用于直接发送（不经 outbox，例如测试邮件）：把 `RenderedMail` 和 `MailRuntimeSettings` 中的 sender identity 组装成 `MailMessage`（不带幂等键），再交给传入的 sender。投递 outbox 行不用它，而是用 `MailOutboxDelivery::send`，组装方式相同，只是带上这一行的幂等键。
 
-**稳定的 `Message-ID`（#239）**：`MailMessage::idempotency_key` 有值时，`MailMessage::message_id()` 返回 `<h@domain>`，`domain` 是发件地址的域名，`h` 是标签、发件地址和幂等键（各带长度前缀）的 SHA-256 小写十六进制。同一 outbox 行的每次投递得到同一个 id；发件地址参与哈希，所以共用域名、键可能相同的两个产品得到不同的 id。`SmtpMailSender` 把它写进 `Message-ID` 头；没有键（直接发送）时不设置，由中继补上自己的，和以前一样。自己实现 `MailSender` 的产品应同样使用 `message_id()`。产品侧仍然负责把 `MailDeliveryError` 映射成自己的错误类型：
+**稳定的 `Message-ID`（#239）**：`MailMessage::idempotency_key` 有值时，`MailMessage::message_id()` 返回 `<h@domain>`，`domain` 是发件地址的域名，`h` 是标签、发件地址和幂等键（各带长度前缀）的 SHA-256 小写十六进制。同一 outbox 行的每次投递得到同一个 id，前提是发件地址不变：运行时设置在每次发送时读取，发件地址改了之后的重投会得到不同的 id。发件地址参与哈希，所以完整发件地址不同的发件方即使共用域名也得到不同的 id；但两个产品用同一个完整发件地址发信时，相同的键会得到相同的 id：给每个产品不同的完整发件地址，或者让各产品的键不可能重合（例如按产品加键前缀）。`SmtpMailSender` 把它写进 `Message-ID` 头；没有键（直接发送）时不设置，由中继补上自己的，和以前一样。outbox 投递经 `MailOutboxDelivery::send` 发送，键由类型保证一定带上。自己实现 `MailSender` 的产品应同样使用 `message_id()`。产品侧仍然负责把 `MailDeliveryError` 映射成自己的错误类型：
 
 ```rust
 fn map_mail_delivery_error(error: aster_forge_mail::MailDeliveryError) -> AsterError {
@@ -256,9 +282,10 @@ fn map_mail_delivery_error(error: aster_forge_mail::MailDeliveryError) -> AsterE
 - `StoredMailPayload`
 - `MailOutboxDispatchConfig`
 - `MailOutboxDispatchRow`
+- `MailOutboxDelivery<R>`
 - `MailOutboxRetryPolicy`
 - `MailOutboxDeliveryFailureDecision`
-- `dispatch_mail_outbox(config, callbacks...)`
+- `dispatch_mail_outbox(config, sender, callbacks...)`
 - `drain_mail_outbox(config, dispatch)`
 - `DEFAULT_ERROR_MAX_LEN`
 - `DEFAULT_MARK_SENT_RETRY_DELAYS_MS`
@@ -340,9 +367,9 @@ Forge 只决定“永久失败还是重试”和“错误字符串如何截断�
 
 `dispatch_mail_outbox` 把 outbox 的控制流收进 Forge：
 
-- 拉取可 claim 的 rows；
-- 把列出的 row 交给 claim callback：它只在 row 仍可 claim、且自列出以来没变时成功，返回 `MailOutboxClaim { row, fence }`（claim 之后的 row 和本次 claim 的 fence），否则返回 `None`；
-- 把 claim 到的 row move 给产品传入的 deliver，`MailOutboxDispatchContext` 也从它构造；
+- 拉取可 claim 的 rows（`list_claimable(batch_size)`：到期的 row，以及 claim 截止时间已过的 processing row）；
+- 把列出的 row 和本 dispatcher 的接管窗口交给 claim callback（`try_claim(row, window)`）：它只在 row 仍可 claim、且自列出以来没变时成功，并记下本次 claim 的截止时间（claim 时间 + window），返回 `MailOutboxClaim { row, fence }`（claim 之后的 row 和本次 claim 的 fence），否则返回 `None`；
+- 把 claim 到的 row 包成 `MailOutboxDelivery` move 给产品传入的 deliver（`MailOutboxDispatchContext` 也从它构造），deliver 渲染后调用 `delivery.send(...)`，只有这一行的 delivery 发送成功才算投递成功（`deliver` 没发送就返回 `Ok(())` 按失败处理）；每次 deliver 受 sender 的 `send_timeout()` 限制；
 - deliver 成功后用 `retry_mark_sent` 尽力标记 sent，每次重试都带同一个 fence；
 - deliver 失败后按 `MailOutboxRetryPolicy` 决定 retry / failed，并带 fence 标记状态；
 - 标记返回 `MailOutboxMark`：`Applied` 才计入 `sent` / `retried` / `failed`，其中 sent 标记成功后调用 `on_sent`，failed 标记成功后调用 `on_failed`，retry 标记成功只计数、不调用 callback；`ClaimLost`（row 已不带这个 fence）计入 `claims_lost`，不调用 callback；
@@ -364,8 +391,11 @@ impl aster_forge_mail::MailOutboxDispatchRow for mail_outbox::Model {
     fn template_code(&self) -> &str { self.template_code.as_str() }
     fn to_address(&self) -> &str { &self.to_address }
     fn to_name(&self) -> Option<&str> { self.to_name.as_deref() }
+    fn idempotency_key(&self) -> &IdempotencyKey { &self.idempotency_key }
 }
 ```
+
+`idempotency_key()` 是必需的：`MailOutboxDelivery::send` 把它放进每封邮件，所以发件地址不变时，这一行的每次投递都有同一个 `Message-ID`。
 
 `drain_mail_outbox` 负责多轮调用产品提供的 dispatch 函数，直到没有 row 被 claim，或者达到 `drain_max_rounds`。
 

@@ -1,14 +1,16 @@
-//! [`RuntimeId`]: a validated runtime instance id, as [`super::new_runtime_id`] formats it.
+//! [`RuntimeId`]: a runtime instance id, generated once per process or validated.
 
 use std::fmt;
 
-/// A runtime instance id in the format [`super::new_runtime_id`] generates: `runtime-` followed
-/// by 32 lowercase hex digits (40 bytes).
+/// A runtime instance id: `runtime-` followed by 32 lowercase hex digits (40 bytes).
 ///
-/// The id a process generates once at startup (`aster_forge_runtime::new_runtime_lease_owner_id`
-/// returns the same value) and hands to the stores that record which instance did something, for
-/// operators. Constructed only by validation ([`Self::parse`]), so a stored id always has this
-/// shape and fits a column of [`Self::BYTES`].
+/// It identifies one running process, not a configured deployment node: a process generates it
+/// once at startup ([`Self::generate`]) and hands the same value to everything that records which
+/// instance did something: the runtime lease owner (`aster_forge_runtime::RuntimeLeaseConfig`),
+/// the leased scheduled task runtime and the mail outbox's `claimed_by`. A fresh value on every
+/// start keeps an old stuck process and its restarted successor apart. Constructed only by
+/// [`Self::generate`] or by validation ([`Self::parse`]), so a stored id always has this shape and
+/// fits a column of [`Self::BYTES`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RuntimeId(String);
 
@@ -21,6 +23,12 @@ const HEX_DIGITS: usize = 32;
 impl RuntimeId {
     /// The length of every runtime id in bytes.
     pub const BYTES: usize = PREFIX.len() + HEX_DIGITS;
+
+    /// Generates a fresh runtime id from 128 random bits (a UUID v4).
+    #[must_use]
+    pub fn generate() -> Self {
+        Self(format!("{PREFIX}{}", super::new_short_token()))
+    }
 
     /// Validates a runtime id.
     ///
