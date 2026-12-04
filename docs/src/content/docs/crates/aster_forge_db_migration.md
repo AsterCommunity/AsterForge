@@ -25,7 +25,7 @@ use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_produc
 
 // 领域列表只写一次；extend 的先后不影响结果，同一个领域 extend 两次会报错。
 let forge = ForgeMigrations::new()
-    .extend(aster_forge_db_migration::runtime_lease_migrations())
+    .extend(aster_forge_runtime::migrations())
     .extend(aster_forge_audit::migrations())
     .extend(aster_forge_mail::migrations());
 
@@ -38,11 +38,10 @@ let ready = run_product_migrations::<Migrator>(
 .await?;
 ```
 
-拥有表的领域 crate 自己提供迁移集合：`aster_forge_audit::migrations()`（feature `migrations`，领域 `com.astercosm.forge.audit`）是第一个，也是其余领域照搬的模板；`aster_forge_mail::migrations()`（领域 `com.astercosm.forge.mail`）和 `aster_forge_tasks::migrations()`（领域 `com.astercosm.forge.tasks`）已经照搬。过渡期（RFC 0001 第 3 阶段把剩下的表搬到各自领域 crate 之前），其余每张表由本 crate 的一个函数提供迁移集合，挂在原来的表 feature 后面，并标注 `TODO(RFC-0001)`：
+拥有表的领域 crate 自己提供迁移集合：`aster_forge_audit::migrations()`（feature `migrations`，领域 `com.astercosm.forge.audit`）是第一个，也是其余领域照搬的模板；`aster_forge_mail::migrations()`（领域 `com.astercosm.forge.mail`）、`aster_forge_tasks::migrations()`（领域 `com.astercosm.forge.tasks`）和 `aster_forge_runtime::migrations()`（领域 `com.astercosm.forge.runtime`）已经照搬。过渡期（RFC 0001 第 3 阶段把剩下的表搬到各自领域 crate 之前），其余每张表由本 crate 的一个函数提供迁移集合，挂在原来的表 feature 后面，并标注 `TODO(RFC-0001)`：
 
 | 函数 | Feature | 领域 | 之后搬到 |
 | --- | --- | --- | --- |
-| `runtime_lease_migrations()` | （默认） | `com.astercosm.forge.runtime` | `aster_forge_runtime` |
 | `system_config_migrations()` | `system-config` | `com.astercosm.forge.config` | `aster_forge_config` |
 
 过渡期集合的领域常量暂时定义在 `aster_forge_db::schema::<table>::DOMAIN`。领域 crate 的结构（以 `aster_forge_audit` 为准）：
@@ -157,7 +156,7 @@ let ready = run_product_migrations::<Migrator>(
 
 ### 表的选择
 
-产品只扩展自己用到的领域。过渡期的集合函数挂在表 feature 后面（见上表），`runtime_lease_migrations()` 总是可用；领域 crate 的集合挂在它的 `migrations` feature 后面，不选数据库 TLS 后端。
+产品只扩展自己用到的领域。过渡期的集合函数挂在表 feature 后面（见上表）；领域 crate 的集合挂在它的 `migrations` feature 后面，不选数据库 TLS 后端。
 
 ### 当前列表
 
@@ -165,10 +164,10 @@ let ready = run_product_migrations::<Migrator>(
 
 | 名称 | Feature | 创建 |
 | --- | --- | --- |
-| `com.astercosm.forge.runtime/m20261202_000100_runtime_leases` | 默认 | `aster_forge_runtime_leases`（含 `generation` fencing 列） |
 | `com.astercosm.forge.audit/m20261204_000001_audit_logs` | `aster_forge_audit` 的 `migrations` | `aster_forge_audit_logs`；`idx_aster_forge_audit_logs_created_at`、`_action`、`_user_id`、`_action_created_user`、`_created_id`、`_user_created_id`、`_action_created_id`、`_entity_type_created_id` |
 | `com.astercosm.forge.mail/m20261204_000001_mail_outbox` | `aster_forge_mail` 的 `migrations` | `aster_forge_mail_outbox`；`idx_aster_forge_mail_outbox_due`、`_processing`、`_sent_at` |
 | `com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks` | `aster_forge_tasks` 的 `migrations` | `aster_forge_scheduled_tasks`；`idx_aster_forge_scheduled_tasks_namespace_name`（唯一）、`idx_aster_forge_scheduled_tasks_next_run` |
+| `com.astercosm.forge.runtime/m20261204_000001_runtime_leases` | `aster_forge_runtime` 的 `migrations` | `aster_forge_runtime_leases`（含 `generation` fencing 列） |
 | `com.astercosm.forge.config/m20261202_000104_system_config` | `system-config` | `aster_forge_system_config`；`idx_aster_forge_system_config_key_unique`（唯一） |
 
 条目规则：
@@ -177,7 +176,7 @@ let ready = run_product_migrations::<Migrator>(
 - 只做扩张（expand-only），按滚动部署安全的标准编写：只会新增表、nullable 或带默认值的列和索引。删除、改名、收窄类型、无默认值的 `NOT NULL` 走 expand/contract，跨两个版本完成。**滚动部署的支持范围**：Forge 发布 1.0 正式版之后，才保证 Forge 条目可以滚动部署；产品则从它自己的首个正式版开始保证。在此之前，某次发版可能要求所有实例一起升级（采用 `aster_forge_` 表的这次就是），会在 release notes 里写明。
 - 每个后端行为一致。Forge 创建的每个标识符（表、列、索引、约束、PostgreSQL 自动生成的 `<表>_pkey` 和 `<表>_id_seq`）都不超过 PostgreSQL 的 63 字节，也就满足 MySQL 的 64；由单元测试检查，名称按长度选定，不依赖截断（`test_support::assert_forge_identifiers`）。
 - 每个追加条目的 Forge 发版都会在 CHANGELOG 的 **Migrations** 中写明。Forge 在 1.0 把自己的列表压成一个 baseline，规则与产品相同：更早的历史按 unknown 拒绝。
-- 目前只有 runtime lease store 在第一次操作时检查 schema：它检查自己读写的每一列，缺失时返回按名称（来自 `aster_forge_db::schema`）指出缺失表或列的 `RuntimeLeaseStoreError::SchemaOutdated(SchemaGap)`，从不降级到别的 schema，也不提 migration 条目名。audit、mail 和 scheduled-task store 是 `ForgeStore`，由启动时的 `ForgeReady` 证明表和列存在；system-config store 还没有检查，靠启动时的历史和表校验保证。
+- schema 检查是启动预检：`run_product_migrations`（或只读写的组件用 `SchemaPreflight`）校验每个已 extend 领域的表和列，一次报全缺口，返回 `ForgeReady`；store 再用 `S::connect(&ready)` 构造（runtime lease 是 `RuntimeLeaseDbStore::connect(&ready)`），领域没有被校验时在构造这一步失败。表或列缺失因此在启动时暴露，store 的方法里不再检查 schema，也没有 `SchemaOutdated` 这类首次操作时才返回的错误。audit、mail、scheduled-task 和 runtime lease 的 store 都是这样；system-config store 还不是 `ForgeStore`，靠启动时的历史和表校验保证。
 
 ### 采用：从旧的无前缀表导入（`legacy`）
 
@@ -194,7 +193,7 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 }
 ```
 
-`aster_forge_audit::legacy::import()`、`aster_forge_mail::legacy::import()`、`aster_forge_tasks::legacy::import()` 和过渡期的 `LegacyImport::{runtime_leases, system_config}()` 给出每张表的列映射（`from_table(...)` 可改源表名）。领域 crate 用 `LegacyImport::new(legacy_table, target, columns, key)` 加 `.optional_columns(..)`、`.unique_keys(..)`、`.serial(..)` 描述自己的映射。`run(manager)` 的步骤：
+`aster_forge_audit::legacy::import()`、`aster_forge_mail::legacy::import()`、`aster_forge_tasks::legacy::import()`、`aster_forge_runtime::legacy::import()` 和过渡期的 `LegacyImport::system_config()` 给出每张表的列映射（`from_table(...)` 可改源表名）。领域 crate 用 `LegacyImport::new(legacy_table, target, columns, key)` 加 `.optional_columns(..)`、`.unique_keys(..)`、`.serial(..)` 描述自己的映射。`run(manager)` 的步骤：
 
 1. **先检查，再修改**，失败时返回类型化的 `LegacyImportError`：
    - `TargetMissing`：Forge 没有先运行；

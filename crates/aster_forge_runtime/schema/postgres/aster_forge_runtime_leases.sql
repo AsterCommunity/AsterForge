@@ -1,7 +1,7 @@
 -- Schema of aster_forge_runtime_leases as test_support::capture_schema reports it, after the entries below.
 -- Generated: ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1. Entries marked (released) shipped; the release workflow marks them
 -- and records the released schema, which never changes.
--- entry com.astercosm.forge.runtime/m20261202_000100_runtime_leases
+-- entry com.astercosm.forge.runtime/m20261204_000001_runtime_leases
 -- current schema
 column created_at timestamp with time zone NOT NULL
 column expires_at timestamp with time zone NOT NULL

@@ -79,29 +79,18 @@ fn legacy_tables() -> Vec<Box<dyn MigrationTrait>> {
     ) -> Statement {
         manager.get_database_backend().build(statement)
     }
-    vec![
-        Box::new(LegacyTable {
-            name: "m20260101_000001_runtime_leases",
-            create: |manager| {
-                vec![build(
+    vec![Box::new(LegacyTable {
+        name: "m20260101_000005_system_config",
+        create: |manager| {
+            vec![
+                build(
                     manager,
-                    &legacy::create_runtime_leases_table(manager.get_database_backend()),
-                )]
-            },
-        }),
-        Box::new(LegacyTable {
-            name: "m20260101_000005_system_config",
-            create: |manager| {
-                vec![
-                    build(
-                        manager,
-                        &legacy::create_system_config_table(manager.get_database_backend()),
-                    ),
-                    build(manager, &legacy::create_system_config_key_unique_index()),
-                ]
-            },
-        }),
-    ]
+                    &legacy::create_system_config_table(manager.get_database_backend()),
+                ),
+                build(manager, &legacy::create_system_config_key_unique_index()),
+            ]
+        },
+    })]
 }
 
 /// The product before it adopted the Forge tables.
@@ -208,18 +197,11 @@ struct Adopted;
 impl MigratorTrait for Adopted {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
         let mut migrations = legacy_tables();
-        migrations.extend([
-            Box::new(Adopt {
-                name: "m20261202_000001_discard_runtime_leases",
-                import: LegacyImport::runtime_leases,
-                discard: true,
-            }) as Box<dyn MigrationTrait>,
-            Box::new(Adopt {
-                name: "m20261202_000005_import_system_config",
-                import: LegacyImport::system_config,
-                discard: false,
-            }),
-        ]);
+        migrations.extend([Box::new(Adopt {
+            name: "m20261202_000005_import_system_config",
+            import: LegacyImport::system_config,
+            discard: false,
+        }) as Box<dyn MigrationTrait>]);
         migrations
     }
 }
@@ -230,9 +212,7 @@ fn lock() -> MigrationLockOptions {
 
 async fn reset(db: &DatabaseConnection) {
     for table in [
-        "runtime_leases",
         "system_config",
-        "aster_forge_runtime_leases",
         "aster_forge_system_config",
         FORGE_MIGRATION_TABLE,
         "seaql_migrations",
@@ -280,18 +260,14 @@ async fn history(db: &DatabaseConnection, table: &str) -> Vec<String> {
 /// Every Forge migration set (the test runs with every table feature).
 fn every_forge_set() -> aster_forge_db_migration::ForgeMigrations {
     aster_forge_db_migration::ForgeMigrations::new()
-        .extend(aster_forge_db_migration::runtime_lease_migrations())
         .extend(aster_forge_db_migration::system_config_migrations())
 }
 
 /// The recorded names of every Forge entry, sorted.
 fn forge_entry_names() -> Vec<String> {
-    let mut names: Vec<String> = [
-        "com.astercosm.forge.runtime/m20261202_000100_runtime_leases",
-        "com.astercosm.forge.config/m20261202_000104_system_config",
-    ]
-    .map(str::to_owned)
-    .into();
+    let mut names: Vec<String> = ["com.astercosm.forge.config/m20261202_000104_system_config"]
+        .map(str::to_owned)
+        .into();
     names.sort();
     names
 }
@@ -363,32 +339,9 @@ fn insert(
 /// Seeds every legacy table with rows covering nulls, defaults and explicit ids.
 async fn seed_legacy(db: &DatabaseConnection) {
     let backend = db.get_database_backend();
-    for statement in [seed_runtime_leases(backend), seed_system_config(backend)] {
+    for statement in [seed_system_config(backend)] {
         db.execute_raw(statement).await.expect("seed legacy row");
     }
-}
-
-fn seed_runtime_leases(backend: DatabaseBackend) -> Statement {
-    insert(
-        backend,
-        "runtime_leases",
-        &[
-            "lease_id",
-            "owner_id",
-            "expires_at",
-            "last_renewed_at",
-            "created_at",
-            "updated_at",
-        ],
-        vec![vec![
-            "lease.a".into(),
-            "node-a".into(),
-            at(60).into(),
-            at(0).into(),
-            at(0).into(),
-            at(0).into(),
-        ]],
-    )
 }
 
 fn seed_system_config(backend: DatabaseBackend) -> Statement {
@@ -458,8 +411,6 @@ async fn fresh_install(db: &DatabaseConnection) {
         assert!(!has_table(db, moved.legacy).await, "{}", moved.legacy);
         assert!(has_table(db, moved.forge).await, "{}", moved.forge);
     }
-    assert!(!has_table(db, "runtime_leases").await);
-    assert!(has_table(db, "aster_forge_runtime_leases").await);
     assert_eq!(
         history(db, FORGE_MIGRATION_TABLE).await,
         forge_entry_names()
@@ -487,8 +438,6 @@ async fn upgrade_then_rerun(db: &DatabaseConnection) {
     for moved in &MOVED {
         assert!(!has_table(db, moved.legacy).await, "{}", moved.legacy);
     }
-    assert!(!has_table(db, "runtime_leases").await, "leases discarded");
-    assert_eq!(count(db, "aster_forge_runtime_leases").await, 0);
 
     let after = forge_snapshot(db).await;
     run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
@@ -499,10 +448,10 @@ async fn upgrade_then_rerun(db: &DatabaseConnection) {
 }
 
 /// A check that fails before the failing import changes anything: a legacy row colliding on a
-/// unique key with a different Forge row. The failing import keeps its source table and rows;
-/// imports that finished before it stay done where the backend committed them (`MySQL`, whose
-/// DDL is not transactional) and are rolled back with the run elsewhere. Fixing the cause and
-/// rerunning adopts. (The unexpected-column checks run on the audit table in
+/// unique key with a different Forge row. The failing import keeps its source table and rows.
+/// Fixing the cause and rerunning adopts. (Imports of other tables that finished before a
+/// failing one stay done only where the backend committed them; that ordering is covered by the
+/// domain crates' adoption tests.) (The unexpected-column checks run on the audit table in
 /// `aster_forge_audit`.)
 async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     reset(db).await;
@@ -542,15 +491,7 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
         rows(db, "system_config", MOVED[0].columns, "id").await,
         config_before
     );
-    let leases_discarded = history(db, "seaql_migrations")
-        .await
-        .contains(&"m20261202_000001_discard_runtime_leases".to_owned());
-    assert_eq!(
-        leases_discarded,
-        db.get_database_backend() == DatabaseBackend::MySql,
-        "the earlier runtime lease discard stays done only where it was committed"
-    );
-    assert_eq!(has_table(db, "runtime_leases").await, !leases_discarded);
+    assert!(has_table(db, "system_config").await, "the source is kept");
     assert_eq!(count(db, "aster_forge_system_config").await, 1);
     db.execute_unprepared("DELETE FROM aster_forge_system_config WHERE id = 900")
         .await
@@ -558,13 +499,13 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
         .await
         .expect("adopt after fixing the causes");
-    assert!(!has_table(db, "runtime_leases").await);
+    assert!(!has_table(db, "system_config").await);
     assert_eq!(count(db, "aster_forge_system_config").await, 2);
 }
 
-/// The import outcomes, called directly: a discard drops the legacy table once, and an import
-/// pointed at another source table that does not exist finds nothing. (The interrupted-copy and
-/// same-table cases run on the audit table in `aster_forge_audit`.)
+/// The import outcomes, called directly: an import pointed at another source table that does not
+/// exist finds nothing. (Discarding runs on the runtime lease table in `aster_forge_runtime`; the
+/// interrupted-copy and same-table cases on the audit table in `aster_forge_audit`.)
 async fn import_outcomes(db: &DatabaseConnection) {
     reset(db).await;
     PreAdoption::up(db, None)
@@ -575,20 +516,6 @@ async fn import_outcomes(db: &DatabaseConnection) {
         .await
         .expect("forge tables");
     let manager = SchemaManager::new(db);
-    assert_eq!(
-        LegacyImport::runtime_leases()
-            .discard(&manager)
-            .await
-            .expect("discard"),
-        LegacyImportOutcome::Discarded
-    );
-    assert_eq!(
-        LegacyImport::runtime_leases()
-            .discard(&manager)
-            .await
-            .expect("discard again"),
-        LegacyImportOutcome::NoLegacyTable
-    );
     let renamed = LegacyImport::system_config().from_table("product_settings");
     assert_eq!(renamed.source(), "product_settings");
     assert_eq!(renamed.target(), "aster_forge_system_config");

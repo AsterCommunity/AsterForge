@@ -6,41 +6,6 @@
 //! columns) lives only in the migration entries; this module has names, nothing else. Products
 //! never use it: they use the stores.
 
-/// `aster_forge_runtime_leases`.
-#[cfg(feature = "runtime-lease")]
-pub mod runtime_leases {
-    /// The domain that owns this table: the name of its migration set and the prefix of its
-    /// migration entries. TODO(RFC-0001): moves to `aster_forge_runtime` with the table.
-    pub const DOMAIN: aster_forge_utils::reverse_dns::ReverseDns =
-        aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.runtime");
-    /// Runtime lease table name.
-    pub const TABLE: &str = "aster_forge_runtime_leases";
-    /// Runtime lease identifier column name.
-    pub const ID: &str = "lease_id";
-    /// Runtime lease owner column name.
-    pub const OWNER_ID: &str = "owner_id";
-    /// Runtime lease expiry column name.
-    pub const EXPIRES_AT: &str = "expires_at";
-    /// Runtime lease last-renewed column name.
-    pub const LAST_RENEWED_AT: &str = "last_renewed_at";
-    /// Runtime lease created-at column name.
-    pub const CREATED_AT: &str = "created_at";
-    /// Runtime lease updated-at column name.
-    pub const UPDATED_AT: &str = "updated_at";
-    /// Runtime lease generation (fencing token) column name.
-    pub const GENERATION: &str = "generation";
-    /// Every column, in table order.
-    pub const COLUMNS: &[&str] = &[
-        ID,
-        OWNER_ID,
-        EXPIRES_AT,
-        LAST_RENEWED_AT,
-        CREATED_AT,
-        UPDATED_AT,
-        GENERATION,
-    ];
-}
-
 /// `aster_forge_system_config`.
 #[cfg(feature = "system-config")]
 pub mod system_config {
@@ -766,7 +731,7 @@ pub(crate) async fn create_test_table<E>(
 /// Test support: the entity's table and columns are exactly the names of `schema`. `SeaORM` takes
 /// the table name as a literal and the column names from the fields, so this closes the gap
 /// between the entity and the constants the migrations use.
-#[cfg(all(test, any(feature = "runtime-lease", feature = "system-config",)))]
+#[cfg(all(test, feature = "system-config"))]
 pub(crate) fn assert_entity_names<E>(entity: E, table: &str, columns: &[&str])
 where
     E: sea_orm::EntityTrait,

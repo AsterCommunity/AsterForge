@@ -24,7 +24,7 @@ aster_forge_runtime = "=0.1.0-alpha.5"
 
 Default features: none.
 
-Available features: `openapi`. Select features according to the integration documentation.
+Available features: `database-container-tests`, `db`, `migrations`, `openapi`, `store`. Select features according to the integration documentation.
 
 ## Documentation
 

@@ -69,7 +69,7 @@ features = ["system-config"]
 default = ["rustls"]
 rustls = ["sea-orm-migration/runtime-tokio-rustls", "aster_forge_db/rustls"]
 native-tls = ["sea-orm-migration/runtime-tokio-native-tls", "aster_forge_db/native-tls"]
-# Forge-owned tables this crate still holds beyond `runtime_leases`, one feature
+# Forge-owned tables this crate still holds, one feature
 # per table, each adding that table's migration set. TODO(RFC-0001 phase 3): they
 # move to their domain crates, which own their sets (`aster_forge_audit` already
 # does).
@@ -83,7 +83,7 @@ database-container-tests = ["test-support"]
 [dependencies]
 # Forge-owned infrastructure tables: names, create builders and the entity the
 # Forge migrations bring products up to.
-aster_forge_db = { workspace = true, features = ["runtime-lease"] }
+aster_forge_db = { workspace = true }
 sea-orm-migration.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
@@ -91,7 +91,8 @@ tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
 aster_forge_config.workspace = true
-aster_forge_runtime.workspace = true
+# The runtime domain's set exercises the runner with a real Forge table.
+aster_forge_runtime = { workspace = true, features = ["migrations"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 chrono = { workspace = true, features = ["clock"] }
 # The entity derives of `test_support`'s own tests expand to `sea_orm::` paths.

@@ -10,8 +10,8 @@ use sea_orm_migration::sea_orm::{
 /// How the rows of one legacy table map into its `aster_forge_*` table.
 ///
 /// Products take one from the crate that owns the table (`aster_forge_audit::legacy::import()`,
-/// or the constructors here for the tables this crate still holds: [`Self::runtime_leases`],
-/// [`Self::system_config`]), optionally point it
+/// or the constructor here for the table this crate still holds, [`Self::system_config`]),
+/// optionally point it
 /// at another source table name with [`Self::from_table`], and call [`Self::run`] (or
 /// [`Self::discard`]) from a product migration:
 ///
@@ -180,28 +180,6 @@ impl LegacyImport {
     pub const fn serial(mut self, column: &'static str) -> Self {
         self.serial = Some(column);
         self
-    }
-
-    /// `runtime_leases` into `aster_forge_runtime_leases`. Leases are short-lived: prefer
-    /// [`Self::discard`] (the adoption release stops every old instance, so no holder survives).
-    #[must_use]
-    pub fn runtime_leases() -> Self {
-        Self {
-            legacy_table: super::RUNTIME_LEASES_TABLE.to_owned(),
-            target: aster_forge_db::schema::runtime_leases::TABLE,
-            columns: &[
-                super::RUNTIME_LEASE_ID_COLUMN,
-                super::RUNTIME_LEASE_OWNER_ID_COLUMN,
-                super::RUNTIME_LEASE_EXPIRES_AT_COLUMN,
-                super::RUNTIME_LEASE_LAST_RENEWED_AT_COLUMN,
-                super::RUNTIME_LEASE_CREATED_AT_COLUMN,
-                super::RUNTIME_LEASE_UPDATED_AT_COLUMN,
-            ],
-            optional_columns: &[super::RUNTIME_LEASE_GENERATION_COLUMN],
-            key: &[super::RUNTIME_LEASE_ID_COLUMN],
-            unique: &[],
-            serial: None,
-        }
     }
 
     /// `system_config` into `aster_forge_system_config` (ids kept).

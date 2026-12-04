@@ -47,19 +47,6 @@ macro_rules! statement {
     };
 }
 
-fn runtime_leases(out: &mut String) {
-    table!(
-        out,
-        "create_runtime_leases_table",
-        legacy::create_runtime_leases_table
-    );
-    statement!(
-        out,
-        "drop_runtime_leases_table",
-        legacy::drop_runtime_leases_table()
-    );
-}
-
 fn system_config(out: &mut String) {
     table!(
         out,
@@ -81,7 +68,6 @@ fn system_config(out: &mut String) {
 #[test]
 fn legacy_builders_render_exactly_the_shipped_sql() {
     let mut rendered = String::new();
-    runtime_leases(&mut rendered);
     system_config(&mut rendered);
     assert_eq!(rendered, GOLDEN);
 }
@@ -89,7 +75,6 @@ fn legacy_builders_render_exactly_the_shipped_sql() {
 #[test]
 fn grouped_builders_and_names_are_the_shipped_ones() {
     for (constant, expected) in [
-        (legacy::RUNTIME_LEASES_TABLE, "runtime_leases"),
         (legacy::SYSTEM_CONFIG_TABLE, "system_config"),
         (
             legacy::SYSTEM_CONFIG_KEY_UNIQUE_INDEX,

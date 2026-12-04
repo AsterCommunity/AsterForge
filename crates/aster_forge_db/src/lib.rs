@@ -26,8 +26,6 @@ compile_error!(
      find the edge that enabled the other with `cargo tree -e features -i aster_forge_db`"
 );
 
-#[cfg(feature = "runtime-component")]
-mod component;
 pub mod connection;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -37,8 +35,6 @@ pub mod metrics;
 pub mod pagination;
 mod pause_point;
 pub mod retry;
-#[cfg(feature = "runtime-lease")]
-pub mod runtime_lease;
 #[doc(hidden)]
 pub mod schema;
 pub mod search_query;
@@ -47,21 +43,12 @@ pub mod sort;
 pub mod system_config;
 pub mod transaction;
 
-#[cfg(feature = "runtime-component")]
-pub use component::{
-    DATABASE_COMPONENT, DATABASE_CONNECTIONS_SHUTDOWN_PHASE, DATABASE_HEALTH_CHECK,
-    DATABASE_HEALTH_CHECK_TIMEOUT, DatabaseHealthComponent, DatabaseRuntimeComponent,
-    check_database_component, database_component, database_component_after,
-    database_health_component, database_health_options, ping_database,
+pub use connection::{
+    Database, DatabaseConfig, DatabaseOpen, DatabaseUrl, DbHandles, ping_database,
 };
-pub use connection::{Database, DatabaseConfig, DatabaseOpen, DatabaseUrl, DbHandles};
 pub use metrics::{
     DbMetricBackend, DbMetricsRecorder, DbPoolMetric, DbQueryKind, DbQueryMetric,
     SharedDbMetricsRecorder,
-};
-#[cfg(feature = "runtime-lease")]
-pub use runtime_lease::{
-    RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError, check_runtime_lease_fence,
 };
 pub use schema::{
     ForgeReady, ForgeStore, SchemaCheckError, SchemaGap, SchemaOutdated, SchemaPreflight,

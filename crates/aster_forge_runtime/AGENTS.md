@@ -11,8 +11,10 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Ownership Boundaries
 
 - This crate owns `AsterRuntime`, component, bundle, and registry graphs, health aggregation, startup and shutdown coordination, signal handling, the runtime-lease supervisor, and the generic buffered batch writer.
+- It owns the `aster_forge_runtime_leases` table (RFC 0001): the crate-private entity, `RuntimeLeaseDbStore` and `check_runtime_lease_fence` behind `store`, the frozen migration entries, their names (`src/migrations/names.rs`) and the legacy import behind `migrations`. A schema change is an entity change plus a new entry in `src/migrations/`, in the same change; released entries never change. Container tests run with `database-container-tests` and create tables only through `migrations()`.
+- Feature `db` holds the `database` runtime component over `aster_forge_db` handles (#180). None of `store`, `migrations` or `db` selects a database TLS backend.
 - Products own resource creation, `AppState`, business startup, concrete health checks, audit/mail/task/DB adapters, and user-facing health or API representations.
-- This crate defines lifecycle mechanics without depending on Actix, SeaORM, or product entities.
+- Without `store`, `migrations` and `db`, this crate defines lifecycle mechanics without depending on Actix, SeaORM, or product entities.
 
 ## Change Constraints
 
@@ -21,6 +23,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Required startup failure stops later startup work. Optional failure continues but must appear in the report.
 - Health checks need scope, requirement, timeout, and panic/error isolation. Details and metrics labels remain low-cardinality.
 - Lease acquisition, renewal, loss, and cancellation require owner and fence semantics. Losing the lease stops the corresponding worker group.
+- Store writes never read the row back after the write (#211): the first acquisition is one `INSERT` (only a duplicate key takes the takeover path), and nothing after it touches the database. Timestamps are truncated to microseconds before they are written or compared, so all three backends agree.
 - Buffered writers must not lose records, double-schedule flushes, or await while holding locks across batch, delay, overflow, and shutdown paths.
 - Signal handlers, task cancellation, and resource shutdown must tolerate idempotent calls.
 
