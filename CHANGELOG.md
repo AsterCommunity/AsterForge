@@ -18,6 +18,11 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.audit/m20261204_000001_audit_logs`
   (`aster_forge_audit::migrations()`, feature `migrations` of `aster_forge_audit`)
   — `aster_forge_audit_logs`.
+- `com.astercosm.forge.auth.mfa/m20261203_000001_totp_factors` and
+  `com.astercosm.forge.auth.mfa/m20261203_000002_recovery_codes`
+  (`aster_forge_auth::mfa::migrations()`, features `mfa` and `migrations` of
+  `aster_forge_auth`) — `aster_forge_auth_totp_factors`,
+  `aster_forge_auth_recovery_codes`. Only products that use MFA extend them.
 - `com.astercosm.forge.config/m20261204_000001_system_config`
   (`aster_forge_config::migrations()`, feature `migrations`) — `aster_forge_system_config`.
 
@@ -199,8 +204,54 @@ cutover: stop old instances before the new one migrates. (#139)
   reordered, and once every entry is released a schema change needs a new entry
   (`AddForgeColumns`, `CreateForgeTable`). Before the first release nothing is stamped, and
   `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1` regenerates the snapshots (never a released schema).
-  `aster_forge_db_migration`, `aster_forge_audit`, `aster_forge_mail` and `aster_forge_tasks`
-  commit theirs. (#169)
+  `aster_forge_db_migration`, `aster_forge_audit`, `aster_forge_auth` (MFA), `aster_forge_mail`
+  and `aster_forge_tasks` commit theirs. (#169)
+- **Second factors in `aster_forge_auth` (feature `mfa`)** — TOTP and
+  recovery codes in Forge-owned tables, domain `com.astercosm.forge.auth.mfa`
+  (`MFA_DOMAIN`, `mfa::migrations()`), with `MfaStore` as their store.
+  - **TOTP**: RFC 6238 (HMAC-SHA1, six digits, 30-second steps, 20-byte
+    secrets), accepting the current step and one step either side. A
+    monotonic `last_used_step` (RFC 6238 §5.2) means a code, or any code of
+    the same or an earlier step, never verifies twice, even concurrently; a
+    code matching two steps of the window spends the later one. Digits shared
+    with a step that was outside the window when they were accepted are a
+    guess-equivalent collision, documented as accepted residual risk and
+    bounded by the budget. Enrolment is staged next to the active secret and
+    expires after `TOTP_ENROLLMENT_TTL` (300 s); the confirming step is spent,
+    so the confirming code cannot be replayed. Secrets are sealed with the
+    product's `MasterKey` under context
+    `com.astercosm.forge.auth.mfa/totp-secret/v1`, bound to account and slot,
+    and resealed on acceptance during a key rotation.
+  - **Recovery codes**: 10 by default (1 to 32), 80 random bits each, stored as
+    a prefixed SHA-256 and consumed by one conditional update, so each is used
+    at most once and only by its account.
+  - The compared columns (`code_hash`, unique per account, and the
+    confirmation's `pending_envelope` fence) are `ddl::binary_key`: byte for
+    byte on every backend (`utf8mb4_0900_bin` on MySQL), so values differing
+    only in case or a trailing space never match.
+  - **Budget**: `SecondFactorBudget` is a GCRA tier per account on the
+    cache's `GcraLimiter`. Every check takes an attempt first; an attempt over
+    the budget returns `Limited` without touching the store. The budget is per
+    account on a shared Redis cache and per instance on a memory cache (N
+    instances admit up to N × `burst_size`, refilling N attempts per period).
+    The product passes the `GcraFallback` for a Redis outage to
+    `SecondFactorBudget::new`, with no default: `Local` keeps checking
+    against per-instance buckets, `Refuse` fails every check with
+    `MfaStoreError::Budget` until Redis is back.
+  - Every write takes an `AuthTxn` at the `Mfa` stage inside the product's
+    `with_auth_transaction` call; an error the callback returns rolls back the
+    code or step, never the budget attempt (taken in the cache first). Errors
+    are structured (`MfaStoreError`), with no secret, code or driver text in
+    `Display`.
+  - `adopt_totp_secret_in` lets a product's one-off import migration move a
+    secret it decrypted with its own key into Forge's table, with the latest
+    step the product accepted (`Option<TotpStep>`) as the replay marker;
+    `None` needs the product's TOTP verification stopped first, until its
+    last accepted step has left Forge's window (90 s when it accepts at most
+    one step ahead and the clocks agree). The mark rejects steps up to it;
+    it covers every accepted code only if the product recorded the later of
+    two same-digit steps, as Forge spends.
+    (#142)
 - **`AccountId` and the auth lock-order witness** — `aster_forge_auth::AccountId(i64)`
   is the product's account id. With feature `store` (no database TLS backend),
   `AuthTxn<'t, Stage>` witnesses the global lock order of auth writes: (open →)
@@ -1438,6 +1489,12 @@ cutover: stop old instances before the new one migrates. (#139)
   values (mutation-checked), distinct keys
   as distinct rows, the longest key filling the id column, and every import refusal leaving the
   legacy rows unchanged.
+- **The shared MySQL test container drops databases left by exited test processes (breaking for
+  `aster_forge_test`)** — `MysqlTestContainer::start` now drops the per-test databases that
+  processes of earlier runs registered and never dropped (never a live process's, never a
+  suite-scoped fixture), then forgets them, as the PostgreSQL container already did. They used to
+  stay registered and on the server; `MysqlTestContainer::stale_resources()` is removed, since
+  nothing is left for a product to clean up.
 
 - **Runtime lease owner ids compare byte for byte on MySQL** — `aster_forge_runtime_leases.owner_id`
   was a plain `varchar(191)`, so under MySQL's default case-insensitive collation the takeover's
