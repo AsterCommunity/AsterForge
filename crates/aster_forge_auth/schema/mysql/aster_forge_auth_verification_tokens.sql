@@ -2,6 +2,7 @@
 -- Generated: ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1. Entries marked (released) shipped; the release workflow marks them
 -- and records the released schema, which never changes.
 -- entry com.astercosm.forge.auth/m20261203_000001_verification_tokens
+-- entry com.astercosm.forge.auth/m20261203_000002_verification_cooldowns
 -- current schema
 item KEY `idx_aster_forge_auth_verification_tokens_expires_at` (`expires_at`)
 item PRIMARY KEY (`subject`,`purpose`)

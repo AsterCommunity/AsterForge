@@ -37,7 +37,7 @@ pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.auth");
 
 /// The latest second every backend stores: 9999-12-31T23:59:59Z, where `MySQL`'s `datetime(6)`
 /// ends.
-const STORED_MAX_SECS: i64 = 253_402_300_799;
+pub(super) const STORED_MAX_SECS: i64 = 253_402_300_799;
 
 const LINK: &str = "link";
 const CODE: &str = "code";
@@ -398,15 +398,19 @@ async fn lock_existing(
     Ok(row)
 }
 
-/// One clock reading in whole seconds, within what every backend stores.
-fn read_clock(clock: &dyn Clock) -> Result<DateTime<Utc>> {
-    let unix = clock
-        .now_unix_seconds()
-        .map_err(|_| VerificationStoreError::Clock)?;
+/// One clock reading in whole seconds, if the clock works and reads within what every backend
+/// stores (the epoch to [`STORED_MAX_SECS`]).
+pub(super) fn stored_now(clock: &dyn Clock) -> Option<DateTime<Utc>> {
+    let unix = clock.now_unix_seconds().ok()?;
     if !(0..=STORED_MAX_SECS).contains(&unix) {
-        return Err(VerificationStoreError::Clock);
+        return None;
     }
-    DateTime::from_timestamp(unix, 0).ok_or(VerificationStoreError::Clock)
+    DateTime::from_timestamp(unix, 0)
+}
+
+/// [`stored_now`], or [`VerificationStoreError::Clock`].
+fn read_clock(clock: &dyn Clock) -> Result<DateTime<Utc>> {
+    stored_now(clock).ok_or(VerificationStoreError::Clock)
 }
 
 impl VerificationTokenStore {

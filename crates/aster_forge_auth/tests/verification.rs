@@ -329,7 +329,7 @@ async fn the_set_makes_the_store_ready(backend: Backend) {
             .iter()
             .map(aster_forge_db::schema::TableSpec::table)
             .collect::<Vec<_>>(),
-        [TABLE]
+        [TABLE, "aster_forge_auth_verification_cooldowns"]
     );
     assert_eq!(<VerificationTokenStore as ForgeStore>::DOMAIN, DOMAIN);
     let store = VerificationTokenStore::connect_with(&ready, key()).expect("store");

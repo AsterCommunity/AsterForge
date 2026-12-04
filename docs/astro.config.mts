@@ -8,7 +8,7 @@ import starlightCopyButton from 'starlight-copy-button'
 import starlightLinksValidator from 'starlight-links-validator'
 import starlightLlmsTxt from 'starlight-llms-txt'
 import starlightScrollToTop from 'starlight-scroll-to-top'
-import { allCrates, crateGroups, guideLink } from './src/lib/crates'
+import { allCrates, crateLayers, guideLink } from './src/lib/crates'
 
 const SITE_URL = 'https://forge.docs.astercosm.com'
 const ZH_SITE_DESCRIPTION =
@@ -144,11 +144,13 @@ const sidebar = assertUniqueSidebarLinks([
 		collapsed: false,
 		items: [
 			{ label: 'Crate 总览与 API 参考', translations: { en: 'Overview and API Reference' }, link: '/crates/' },
-			...crateGroups.map((group) => ({
-				label: group.label,
-				translations: group.translations,
+			// The sidebar stops at layers; domain groups are shown on the crate index page instead.
+			...crateLayers.map((layer) => ({
+				label: layer.label,
+				translations: layer.translations,
 				collapsed: true,
-				items: group.crates
+				items: layer.groups
+					.flatMap((group) => group.crates)
 					.filter((crate) => crate.guide)
 					.map((crate) => ({ label: crate.label, link: guideLink(crate.name) }))
 			}))

@@ -15,93 +15,26 @@ publish = true
 [package.metadata.aster-forge]
 layer = "L2"
 same-layer-deps = []
-# The JWT backends are exclusive: Clippy with all features keeps aws-lc-rs and drops rust-crypto.
-exclusive-features = [["aws-lc-rs", "rust-crypto"]]
 
-# CI test sets (RFC 0002). Each JWT backend, and no JWT, on Linux, macOS and Windows with Rust 1.95.0.
+# CI test sets (RFC 0002) on Linux, macOS and Windows at the workspace MSRV.
 [[package.metadata.aster-forge.test]]
-name = "aws-lc-rs"
+name = "jwt"
 no-default-features = true
-features = ["aws-lc-rs"]
+features = ["jwt"]
 examples = ["session_flow"]
-os = ["linux", "macos", "windows"]
-toolchain = "msrv"
-checks = ["test"]
-
-[[package.metadata.aster-forge.test]]
-name = "aws-lc-rs-password"
-no-default-features = true
-features = ["aws-lc-rs", "password"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy"]
 
 [[package.metadata.aster-forge.test]]
-name = "aws-lc-rs-login-backoff"
+name = "jwt-credentials"
 no-default-features = true
-features = ["aws-lc-rs", "login-backoff"]
-os = ["linux", "macos", "windows"]
-toolchain = "msrv"
-checks = ["test"]
-
-[[package.metadata.aster-forge.test]]
-name = "aws-lc-rs-password-login-backoff"
-no-default-features = true
-features = ["aws-lc-rs", "password", "login-backoff"]
-os = ["linux", "macos", "windows"]
-toolchain = "msrv"
-checks = ["clippy"]
-
-[[package.metadata.aster-forge.test]]
-name = "aws-lc-rs-credentials"
-no-default-features = true
-features = ["aws-lc-rs", "credentials"]
+features = ["jwt", "credentials"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "clippy", "doc"]
 
-[[package.metadata.aster-forge.test]]
-name = "rust-crypto"
-no-default-features = true
-features = ["rust-crypto"]
-examples = ["session_flow"]
-os = ["linux", "macos", "windows"]
-toolchain = "msrv"
-checks = ["test"]
-
-[[package.metadata.aster-forge.test]]
-name = "rust-crypto-password"
-no-default-features = true
-features = ["rust-crypto", "password"]
-os = ["linux", "macos", "windows"]
-toolchain = "msrv"
-checks = ["test", "doctest", "clippy"]
-
-[[package.metadata.aster-forge.test]]
-name = "rust-crypto-login-backoff"
-no-default-features = true
-features = ["rust-crypto", "login-backoff"]
-os = ["linux", "macos", "windows"]
-toolchain = "msrv"
-checks = ["test"]
-
-[[package.metadata.aster-forge.test]]
-name = "rust-crypto-password-login-backoff"
-no-default-features = true
-features = ["rust-crypto", "password", "login-backoff"]
-os = ["linux", "macos", "windows"]
-toolchain = "msrv"
-checks = ["clippy"]
-
-[[package.metadata.aster-forge.test]]
-name = "rust-crypto-credentials"
-no-default-features = true
-features = ["rust-crypto", "credentials"]
-os = ["linux", "macos", "windows"]
-toolchain = "msrv"
-checks = ["test", "clippy", "doc"]
-
-# Password, login backoff and credentials without a backend: no JWT code and no jsonwebtoken.
+# Password, login backoff and credentials with JWT disabled.
 [[package.metadata.aster-forge.test]]
 name = "no-jwt"
 no-default-features = true
@@ -150,18 +83,19 @@ features = ["mfa"]
 toolchain = "msrv"
 checks = ["clippy", "doc"]
 
-# One-time verification tokens: the store and its migrations on SQLite, with no JWT; with
-# `mfa` too, so the schema snapshot check sees every set of the crate.
+# One-time verification tokens and cooldowns: the stores and their migrations on SQLite, with
+# no JWT; with `mfa` too, so the schema snapshot check sees every set of the crate.
 [[package.metadata.aster-forge.test]]
 name = "verification"
 no-default-features = true
 features = ["mfa", "verification", "migrations"]
-tests = ["lib", "verification"]
+tests = ["lib", "verification", "cooldown"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
 
-# A runtime-only consumer of the tokens: `verification` (with `store`) and no migrations.
+# A runtime-only consumer of the tokens and cooldowns: `verification` (with `store`) and no
+# migrations.
 [[package.metadata.aster-forge.test]]
 name = "verification-store"
 no-default-features = true
@@ -169,12 +103,13 @@ features = ["verification"]
 toolchain = "msrv"
 checks = ["clippy", "doc"]
 
-# The MFA and verification tables and the schema snapshots on PostgreSQL and MySQL.
+# The MFA, verification token and cooldown tables and the schema snapshots on PostgreSQL and
+# MySQL.
 [[package.metadata.aster-forge.test]]
 name = "containers"
 no-default-features = true
 features = ["database-container-tests"]
-tests = ["lib", "mfa", "verification"]
+tests = ["lib", "mfa", "verification", "cooldown"]
 services = ["postgres", "mysql"]
 toolchain = "msrv"
 checks = ["test"]
@@ -186,25 +121,28 @@ name = "runtime-isolation"
 script = "scripts/ci/check-db-runtime-isolation.py"
 toolchain = "msrv"
 
-# Isolated consumers: invalid backend combinations fail with their diagnostics, initialization
-# selects the configured provider, and jsonwebtoken stays out of the tree without a backend.
+# Isolated consumers check JWT and non-JWT capabilities and their dependency boundaries.
 [[package.metadata.aster-forge.test]]
 name = "feature-consumers"
 script = "scripts/test-auth-features.sh"
 toolchain = "msrv"
 
 [package.metadata.docs.rs]
-# JWT backends are mutually exclusive; document the default AWS-LC backend.
 no-default-features = true
-features = ["aws-lc-rs", "password", "login-backoff", "credentials", "store", "mfa", "verification", "migrations"]
+features = ["jwt", "credentials", "store", "mfa", "verification", "migrations"]
 
 [features]
-default = ["aws-lc-rs"]
-# JWT token contracts, sessions and refresh rotation. Needs exactly one
-# backend; enabling a backend enables `jwt`.
-jwt = ["dep:jsonwebtoken", "dep:serde", "dep:async-trait", "dep:tokio-util"]
-aws-lc-rs = ["jwt", "jsonwebtoken/aws_lc_rs"]
-rust-crypto = ["jwt", "jsonwebtoken/rust_crypto"]
+default = ["jwt"]
+# JWT token contracts, sessions and refresh rotation.
+jwt = [
+    "dep:aster_forge_crypto",
+    "aster_forge_crypto/hmac",
+    "dep:async-trait",
+    "dep:base64",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:tokio-util",
+]
 password = ["dep:aster_forge_crypto", "aster_forge_crypto/password"]
 login-backoff = [
     "dep:aster_forge_cache",
@@ -242,21 +180,24 @@ mfa = [
     "dep:tracing",
     "dep:zeroize",
 ]
-# One-time verification tokens (links and codes) in a Forge-owned table (domain
-# `com.astercosm.forge.auth`, `verification::migrations()` with `migrations`).
+# One-time verification tokens (links and codes) and the cooldowns between sends, in
+# Forge-owned tables (domain `com.astercosm.forge.auth`, `verification::migrations()` with
+# `migrations`).
 verification = [
     "store",
     "dep:aster_forge_crypto",
     "aster_forge_crypto/master-key",
+    "dep:aster_forge_validation",
     "dep:chrono",
     "dep:data-encoding",
     "dep:hmac",
     "dep:rand",
+    "dep:serde",
     "dep:sha2",
     "dep:zeroize",
 ]
-# Test-only: the MFA and verification tables on PostgreSQL and MySQL containers
-# (needs Docker).
+# Test-only: the MFA, verification token and cooldown tables on PostgreSQL and MySQL
+# containers (needs Docker).
 database-container-tests = ["mfa", "verification", "migrations"]
 
 [dependencies]
@@ -267,10 +208,10 @@ aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
 aster_forge_validation = { workspace = true, optional = true }
 async-trait = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 data-encoding = { workspace = true, optional = true }
 hmac = { workspace = true, optional = true }
-jsonwebtoken = { workspace = true, optional = true }
 percent-encoding = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
@@ -278,6 +219,7 @@ sea-orm-migration = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }
 tokio-util = { workspace = true, optional = true }
@@ -295,7 +237,6 @@ aster_forge_db_migration = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres", "redis"] }
 chrono = { workspace = true, features = ["clock"] }
 uuid.workspace = true
-serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [[test]]
@@ -306,11 +247,6 @@ required-features = ["jwt"]
 [[test]]
 name = "contract"
 path = "tests/contract.rs"
-required-features = ["jwt"]
-
-[[test]]
-name = "provider"
-path = "tests/provider.rs"
 required-features = ["jwt"]
 
 [[test]]
@@ -341,6 +277,11 @@ required-features = ["mfa", "migrations"]
 [[test]]
 name = "verification"
 path = "tests/verification.rs"
+required-features = ["verification", "migrations"]
+
+[[test]]
+name = "cooldown"
+path = "tests/cooldown.rs"
 required-features = ["verification", "migrations"]
 
 [[test]]

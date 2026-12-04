@@ -21,14 +21,11 @@ title: "aster_forge_auth"
 ```toml
 [dependencies]
 aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge" }
-
-# 或在另一种产品配置中选择 RustCrypto（必须关闭默认 AWS-LC）
-aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["rust-crypto"] }
 ```
 
-上面两项是互斥的配置示例，只保留一项。JWT、会话与 refresh 轮换都在 `jwt` feature 下；两个后端 feature 都会启用 `jwt`，启用 `jwt` 时后端必须恰好开启一个：只开 `jwt` 不选后端，或同时开启 `aws-lc-rs` / `rust-crypto`，都会由 `compile_error!` 拒绝，包括多个依赖合并 Forge features 的情况。默认 feature 是 `aws-lc-rs`（即带 JWT），已有用户不受影响；不能对 auth 使用 `--all-features`。workspace 根的 `jsonwebtoken` 关闭默认 features，不再强制后端，也不启用当前 HMAC API 不需要的 PEM/ASN.1 功能。
+`jwt` 是默认 feature，提供 JWT、会话和 refresh 轮换，使用 `aster_forge_crypto` 的 HMAC（`hmac` feature）。原来显式启用 `aws-lc-rs` 或 `rust-crypto` 的消费者改用 `jwt`。
 
-只需要 `password`、`login-backoff` 的消费者关闭默认 features，不编译任何 JWT 代码，依赖树里也没有 `jsonwebtoken`，因此不必选择或转发后端：
+只需要 `password`、`login-backoff` 或 `credentials` 的消费者可关闭默认 features，只编译所需能力：
 
 ```toml
 aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["password"] }
@@ -36,20 +33,15 @@ aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", defau
 
 `aster_forge_middleware` 的 `metrics-auth` 就是这样只依赖 `password`。
 
-| Cargo 后端 | HS256 | HS384 | HS512 | 非对称算法 |
-| --- | --- | --- | --- | --- |
-| `aws-lc-rs`（默认） | 支持 | 支持 | 支持 | Forge 未暴露 |
-| `rust-crypto` | 支持 | 支持 | 支持 | Forge 未暴露 |
-
 可选 `password` feature 提供实例级 `PasswordHashRuntime`：同步密码学原语仍在 crypto，blocking 执行和 semaphore 成本控制由 auth 提供；产品选择并发上限、凭据来源和错误映射。取消请求不会提前释放仍在执行的 blocking job 额度。
 
 `verify_password` 是等待语义，账号敏感验证的默认选择：已知账号与未知标识符的虚拟验证（dummy burn）共用同一排队行为，响应时间不泄露账号是否存在。`try_verify_password` 在池满时立即返回 `Busy`，只适用于响应时间不泄露账号信息的固定凭据检查（例如 metrics Basic auth 共享密码）；把它用于登录或 dummy burn 路径会让攻击者用并发请求制造饱和并凭响应时间探测账号存在性（AsterYggdrasil PR #14 的实际教训）。
 
 可选 `login-backoff` feature 引入 `aster_forge_cache`（产品自己选择 memory/Redis 后端）、`aster_forge_crypto/sha256` 和 `tracing`，不用的产品不会拉入这些依赖；它不依赖 HTTP 框架或 `aster_forge_middleware`。
 
-默认内核不引入 HTTP 框架、SeaORM、Redis、OpenAPI 或产品实体。JWT 签发/验签由 `jsonwebtoken` 完成。RustCrypto 的上游 feature 也会引入 RSA/EC/EdDSA 依赖，但 Forge 当前只暴露三种 HMAC，不支持把 HMAC key 当非对称密钥使用。RustCrypto JWT 依赖路径没有 AWS-LC，不代表产品其他 TLS/HTTP 依赖没有 AWS-LC；纯 Rust 不等于默认更安全，AWS-LC feature 也不等于 FIPS 合规。
+默认内核不引入 HTTP 框架、SeaORM、Redis、OpenAPI 或产品实体。
 
-**Cargo 后端和产品 token 算法是两个独立选择。** `JwtPolicy::new` 默认 HS256；产品在组合入口用 `with_algorithm` 显式选择唯一算法，Forge 不读取 token header 来选择 policy，不提供逐算法 Cargo feature：
+`JwtPolicy::new` 默认 HS256。产品可用 `with_algorithm` 选择唯一接受的 HMAC 算法：
 
 ```rust
 let policy = JwtPolicy::new("aster-gate", "aster-gate-web", 900, 604_800)?
@@ -57,13 +49,11 @@ let policy = JwtPolicy::new("aster-gate", "aster-gate-web", 900, 604_800)?
 let key = JwtKey::hmac(product_hs512_key_bytes)?; // 独立高熵且至少 64 字节
 ```
 
-HS256/384/512 的 HMAC key 至少分别为 32/48/64 字节；`JwtAlgorithm::minimum_key_bytes()` 是公开的 `const fn`，产品可在加载最终配置后复用它做启动校验。长度检查不等于熵检查。`JwtKey::hmac` 对不足 32 字节的输入返回 `AuthError::KeyTooShort`；签发/验证时若不满足所选算法的长度下限，也返回同一错误，而其他非法 policy 仍返回 `InvalidPolicy`。错误不包含密钥内容，具体配置字段、实际/期望字节数和最终 HTTP 映射由产品补充。产品加载高熵签名 key，负责轮换和用途隔离，不复用 AEAD master key。相同算法、key 和 claims 在两个后端生成相同 token；只切换后端无需重新登录，也不会放宽算法/旧 key 的接受范围。JWT 内容是签名而非加密，不应放入秘密。
+HS256/384/512 的 HMAC key 至少分别为 32/48/64 字节；`JwtAlgorithm::minimum_key_bytes()` 是公开的 `const fn`，产品可在加载最终配置后复用它做启动校验。长度检查不等于熵检查。`JwtKey::hmac` 对不足 32 字节的输入返回 `AuthError::KeyTooShort`；签发/验证时若不满足所选算法的长度下限，也返回同一错误，而其他非法 policy 仍返回 `InvalidPolicy`。错误不包含密钥内容，具体配置字段、实际/期望字节数和最终 HTTP 映射由产品补充。产品加载高熵签名 key，负责轮换和用途隔离，不复用 AEAD master key。相同算法、密钥和 claims 继续生成相同的 token，升级时沿用密钥和策略即可保留现有会话。JWT 内容是签名而非加密，不应放入秘密。
 
-## JWT 加密实现（无需初始化）
+## JWT 线格式
 
-产品启动时不调用任何 JWT 初始化函数（RFC 0003 规则 5）。jsonwebtoken 在第一次签发或验证时，从编译进来的唯一后端（`aws-lc-rs` 或 `rust-crypto`）自动选出进程级加密实现（jsonwebtoken 12 `crypto/mod.rs:116`）。
-
-只有依赖图里同时编译了两个后端时，这个自动选择才会失效（之后第一次签发或验证会 panic）。Forge 在编译期排除这种情况：jsonwebtoken 的 `crypto::aws_lc` / `crypto::rust_crypto` 模块只在各自的 feature 下存在，`aster_forge_auth` 用一个 glob 导入探针检查“另一个后端”的模块；任何依赖给 jsonwebtoken 打开了第二个后端，构建就以 E0659（名称有歧义）失败，报错处的注释给出排查命令 `cargo tree -e features -i jsonwebtoken`。能编译通过，就说明只有一个后端，自动选择一定成功。产品自己先用 jsonwebtoken、或自己安装同一个后端，都不影响 Forge。
+JWT 使用三段式 compact JWS。验签在解码前检查长度上限，要求规范的无填充 Base64URL，并以策略指定的算法校验原始签名输入。`crit` 和 `b64: false` 会被拒绝。MAC 验证成功后才读取 claims，时间检查使用注入的 `Clock` 和既有 leeway 规则。
 
 ## 最小接入
 
@@ -124,7 +114,7 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 
 单会话立即撤销要求 `sid + 权威 session 状态检查`；只携带 sid 不足以兑现承诺。Drive 当前明确保留单会话撤销后的短期 access 到期窗口，同时账号级 generation/禁用/权限检查读取 writer，不依赖可能迟到的缓存。Gate 接入时必须保留其立即撤销和高危实时权限要求。
 
-`AuthError` 只描述机制失败，产品选择状态码、文案和审计 action。provider 初始化错误是启动配置失败，不能映射成用户凭据失效或在请求里重试初始化。token、key 和 JTI 不出现在 Debug/Display。产品审计使用稳定 session/actor 标识，不能记录 refresh 凭据或 JTI。
+`AuthError` 只描述机制失败，产品选择状态码、文案和审计 action。token、key 和 JTI 不出现在 Debug/Display。产品审计使用稳定 session/actor 标识，不能记录 refresh 凭据或 JTI。
 
 ## 登录失败退避（`login-backoff`）
 
@@ -387,11 +377,58 @@ with_auth_transaction(&db, async |auth| {
 - **错误**：`VerificationStoreError::{InvalidEntry { field, problem }, AccountNotHeld, Clock, Database}`，`Display` 固定，不带 secret、码、目标或驱动文本，`Database` 的 `source()` 是 `DbError`。
 - **旧数据**：产品现有的 `contact_verification_tokens`（以及 Drive 的 `mfa_email_codes`）在接入时丢弃，不导入：有效期短，hash 和 secret 格式也不同；release notes 写明未用的链接需要重新申请。
 
+## 发送冷却（`verification`）
+
+同一个 `verification` feature 还提供发送冷却：表 `aster_forge_auth_verification_cooldowns`，同一个 domain（`com.astercosm.forge.auth`），是 `verification::migrations()` 的第二个条目 `com.astercosm.forge.auth/m20261203_000002_verification_cooldowns`。它决定"这个用途对这个主体现在能不能再发一次"，在签发 token 之前、同一个事务里调用；按地址的冷却不需要账号，也不需要 token。冷却多长、哪些主体参与、冷却中怎么回答（匿名请求和已发送时回答一样）都归产品。
+
+```rust
+use aster_forge_auth::stage::{Cooldown, Token};
+use aster_forge_auth::verification::{
+    CooldownDecision, CooldownKey, CooldownPeriod, CooldownStore, CooldownSubject, VerificationSubject,
+};
+
+// 启动时：与 token store 来自同一个 ForgeReady；周期在加载配置时校验（0 或超过一天直接拒绝启动）
+let cooldowns = CooldownStore::connect_with(&ready, CooldownKey::derive(&master_key))?;
+let reset_cooldown: CooldownPeriod = config.password_reset_cooldown;
+
+// 申请：锁账号 → 冷却 → 签发，同一个事务。回调的错误类型是产品自己的 `AppError`：它要能从
+// `CooldownStoreError`、`VerificationStoreError` 和 `DbError` 转换，一个 `?` 才能同时用于两个 store
+// （完整的可编译示例见 `aster_forge_auth::verification` 的模块文档）。
+let issued = with_auth_transaction(&db, async |auth| -> Result<_, AppError> {
+    lock_account_row(auth.transaction(), account).await?;
+    let held = auth.account_locked(account);
+    let subject = VerificationSubject::account_of(&held)?;
+    let cooling = held.advance::<Cooldown>();
+    let decision = cooldowns
+        .try_start_in(&cooling, &SystemClock, &RESET, &[CooldownSubject::Address(&email)], reset_cooldown)
+        .await?;
+    if let CooldownDecision::CoolingDown { .. } = decision {
+        return Ok(None); // 什么都不签发、不发送；匿名请求照常回答"已发送"
+    }
+    let token = cooling.advance::<Token>();
+    let lifetime = Lifetime::from_secs(3600)?;
+    Ok(Some(tokens.issue_link_in(&token, &SystemClock, &RESET, &subject, None, lifetime).await?))
+})
+.await?;
+```
+
+- **表**：主键 `(purpose, subject_digest)`，另有 `available_at` 索引用于清理；两个键列都是 `binary_key`。每个（用途, 主体）一行。
+- **主体**：`CooldownSubject::Subject(&VerificationSubject)` 复用 token 的主体（账号只能从持有该账号的见证构造，事务没持有那个账号时返回 `AccountNotHeld`、什么都不写；`flow:`；产品 flow），`CooldownSubject::Address(&NormalizedEmail)` 是任何规范化地址（注册与否都行），编码为 `address:<地址>`。反向 DNS 名里没有 `:`，几种编码不会撞。
+- **不存主体**：表里只有编码后主体的 HMAC-SHA-256，key 是 `CooldownKey::derive(&MasterKey)`（HKDF 标签 `aster-forge/verification-cooldown/v1`）。没注册的地址不会以明文或可被字典反查的无 key 哈希出现在表里。换主密钥只会让正在进行的冷却提前结束。`CooldownKey` 的 `Debug` 隐藏 key。
+- **判定**：`try_start_in(&AuthTxn<'_, Cooldown, H>, &dyn Clock, &purpose, &[subjects], period)`。所有主体都不在冷却时，每个都开始冷却到 `now + period`，返回 `Started`；任何一个还在冷却时什么都不改，返回 `CoolingDown { retry_after }`（各主体里最长的等待，1 秒到 `period`）。在 `t0` 开始的冷却在 `t0 + period - 1` 拒绝（还剩 1 秒），在 `t0 + period` 重新开始。拒绝从不延长冷却。同一主体列两次只算一次；空列表返回 `InvalidEntry { Subjects, Empty }`。周期调短后 `retry_after` 封顶为新周期，但已存的结束时间不变。
+- **事务**：开始冷却是调用方事务里的写入：回调返回 `Err` 回滚时冷却也没开始（发送失败不留冷却），实例之间精确一致（没有缓存、没有降级）。没有用 GCRA：它无法随签发事务回滚，`Fallback::Local` 也会破坏多实例精确性。
+- **加锁与时钟**：先按 digest 排序，逐行 ensure-and-lock（`INSERT … ON CONFLICT DO UPDATE` 插入一个 `available_at` 为 epoch 的占位行或什么都不改，拿到排他锁；SQLite 的写事务以 `BEGIN IMMEDIATE` 开始，一开始就持有写锁），再一次 `SELECT … FOR UPDATE` 读出所有行，之后才读时钟（按调用传入的 `&dyn Clock`，整秒）。所以并发的两次调用即使主体集合重叠、列出顺序相反，也会排队而不是死锁，等过锁的那次按等待之后的时间判定。**这个顺序只覆盖一次调用**：行锁一直持有到事务结束，同一事务里的第二次调用在第一次之后加锁。一个决定的所有主体放进一次调用；流程需要分开的决定时（邮箱变更：账号还在冷却就拒绝，新地址还在冷却只是不发邮件），每个事务都按同一顺序调用（先账号、后地址）。两个事务跨调用以相反顺序锁住重叠的行会死锁：PostgreSQL 和 MySQL 会中止其中一个，它的调用返回 `CooldownStoreError::Database`，`DbError` 是可重试的死锁，重试整个 `with_auth_transaction` 调用即可；SQLite 串行化写事务，不会在这里死锁。锁序阶段是 `Cooldown`（account → flow → mfa → **cooldown** → token → identity）；匿名请求在 `NoAccount` 下用，方法对 holder 泛型。
+- **周期**：`CooldownPeriod::from_secs(1..=86400)`，serde 按秒数读写，0、超过一天和非整数在加载配置时被拒绝（fail fast）。
+- **清理与上限**：`delete_expired(&clock, limit)` 删除冷却已结束的行（包括被拒绝的多主体请求留下的占位行），每批最多 256 行，总数不超过 `limit`，最旧的先删，不删期间重新开始的行：删除时按选中时读到的 `available_at` 匹配，即使重新开始冷却的实例时钟比清理慢了超过一个周期也一样。表的行数上限是不同的（用途, 主体）对数，结束的行直到 `delete_expired` 才删。
+- **同一个数据库与取消**：和 token 一样，`try_start_in` 拿到的 `AuthTxn` 必须来自 store 验证过的那个数据库上的事务，否则冷却写到 `delete_expired` 看不到的地方且不报错。出错时把错误从回调返回让事务回滚；只取消回调里 `try_start_in` 的 future（外面套 `timeout`）不会结束事务，可能留下占位行，或开始了一个调用方没看到的冷却，所以超时必须作为错误从回调返回。
+- **错误**：`CooldownStoreError::{InvalidEntry { field, problem }, AccountNotHeld, Clock, Database}`，`Display` 固定，不带主体、digest 或驱动文本，`Database` 的 `source()` 是 `DbError`。时钟早于 epoch，或冷却结束时间会超过 9999-12-31，返回 `Clock`。
+- **旧数据**：产品以前从最新 token 的 `created_at` 推算冷却，不导入；token 在接入时丢弃，冷却也从空开始。
+
 ## 测试要求
 
 - JWT 的必需字段、类型、空/超长/非法 ID、错 key/算法/用途/issuer/audience、未来/过期/nbf/时间溢出、畸形/超大 token、密钥长度和 redaction。
-- 两个后端分别执行同一套 JWT/refresh 测试，三种运行时算法验证固定签发向量、旧 token 互验、最小 key 长度和跨算法/算法族拒绝。
-- provider 状态测试用独立进程验证未初始化、重复/冲突、上游先初始化和并发初始化。独立消费项目验证 `jwt` 无后端与双后端编译失败、无 JWT 组合（无 feature、`password`、`login-backoff`）可编译运行且依赖树中没有 `jsonwebtoken`、上游直接合并 features、RustCrypto JWT 依赖隔离。
+- JWT/refresh 测试在 Forge HMAC 上执行，三种运行时算法验证固定签发向量（与之前 `jsonwebtoken` 签发的字节一致）、旧 token 互验、最小 key 长度和跨算法/算法族拒绝；受保护头必须恰好是 Forge 签发的 `typ`、`alg`，claims 只接受 Forge 签发的字段，header 和 payload 都必须是 JSON 对象，签名在读取任何 claim 之前校验。
+- 固定向量覆盖三种算法的旧 access/refresh token 和 RFC 7515 A.1，独立消费端检查 JWT 和非 JWT 组合的依赖边界。
 - 同实例真实等待、不同实例 CAS、重启后多轮历史 replay；旧 token 没有第二个成功响应。
 - 显式 stale/reuse 策略、窗口边界、伪造/缺失指纹、跨账号/会话、撤销/过期/禁用/version/restriction。
 - begin/CAS/revoke/audit/commit/重读失败，未提交状态回滚、无 token 泄漏，post-commit 事实不回滚。
@@ -401,16 +438,15 @@ with_auth_transaction(&db, async |auth| {
 - 锁序见证（`tests/account.rs`，SQLite）：`with_auth_transaction` 在 `Ok` 时提交回调写入的内容，在 `Err` 时回滚并原样返回错误，语句失败时整个回调回滚，各阶段都带着锁住的账号；compile-fail 文档测试覆盖构造见证、往回走、在后面的阶段 `account_locked`、复制、借出事务开 savepoint、拿原始事务、读私有字段和把见证带出回调。
 - 第二因子（`tests/mfa.rs`，SQLite、PostgreSQL、MySQL 跑同一套，注入时钟、无 sleep）：MFA set 让 store 就绪；不 extend 时 connect 精确列出两张表和 domain，且不建表；auth 与 MFA 两个 domain 一起 extend 时各自以自己的前缀记录、重复运行无变化，去掉任何一个都以 `UnknownHistory` 精确列出该 domain 的条目；TOTP 前后一步接受、两步拒绝，同一步和更早的步重放拒绝，两步同码时记较晚一步、窗口后移后同一串数字被拒，导入时带入产品已用的最大步、导入前已接受的码导入后被拒，确认码不能在登录时重放；注册在 299 秒可确认、300 秒与 301 秒过期；重新注册在确认前保留旧 secret；信封绑定账号与槽位；密钥轮换时重新封装；同一个码 8 个各自独立连接上的并发事务恰好一个通过（PostgreSQL 和 MySQL 上其余都是 `Rejected`，这里能抓住无锁的先读后写；SQLite 上连接真实竞争，但单写锁本身已串行化写入，失败者只会是 `Rejected` 或 busy）；采用 AsterDrive v1 fixture 解密出的 secret；标签与数量边界不写入任何东西；恢复码只能用一次、只属于自己的账号、整组替换、数量 1 到 32、8 个独立连接并发恰好一个成功；回滚的事务不消耗码（预算尝试仍计数）；删除只影响该账号；预算耗尽时返回 `Limited`，回填后同一个码仍然可用，scope 彼此隔离，删掉两张表后被限的尝试仍然照常回答（证明不查询）；bucket 表满返回 `Budget(CapacityExhausted)`。单元测试覆盖 RFC 6238 向量、窗口在步边界的逐秒变化、epoch 前后、输入形态表、错误 secret、secret 长度、URI 与 AsterDrive 一致、最长标签下 URI 不重新分配、恢复码生成与规范化、哈希固定值和脱敏；迁移测试覆盖名称、标识符长度和三种后端的 schema 与 entity 一致。
 - 一次性验证 token（`tests/verification.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪、重复运行无变化，不 extend 时 connect 精确列出表和 domain 且不建表；任何列里都没有链接 secret，验证码存的不是它的普通 SHA-256；链接和验证码只能用一次；再次签发立即让旧链接和旧码失效，签发前找到的链接不会消费新签发，链接与验证码互相覆盖；消费后可以再签发；用途和主体绑定（别的主体或用途的尝试不扣本主体的次数）；账号主体在别的账号或匿名事务里被拒，`flow:` 主体可以匿名签发和消费；`expires_at - 1` 有效、`expires_at` 失效，找到时有效、消费时已过期也拒绝；封顶生效、封顶已过时拒绝且回滚；`max - 1` 次错后正确码通过，`max` 次错后拒绝，格式不对也扣次数，回滚还原次数；8 个独立连接并发消费同一链接、同一验证码恰好一个成功且没有失败者，8 个并发签发全部完成、只剩一个有效链接；等锁的签发读到等待之后的时钟（D1，只在 PostgreSQL 和 MySQL 上跑，用锁等待视图确认确实在等；SQLite 的写事务以 IMMEDIATE 开始，结构上没有行锁等待）；暂停点强制的交错（PostgreSQL 和 MySQL 上用锁等待视图确认对方在等锁）：持锁的消费者让重新签发等待并消费自己找到的那次、持锁的重新签发让等待的消费者什么都不消费；撤销、删账号与 `delete_expired` 的上限（跨批），以及暂停点 `verification_cleanup.expired_selected` 强制的交错：select 之后由时钟落后的实例重新签发，新签发不被删除；删表后的错误 `Display` 不带驱动文本。单元测试覆盖主体编码表、`LinkSecret` 解析（42/43/44 字符、填充、空白、标准 base64 字符、非规范尾位）、验证码输入、目标与绑定的 319/320/321 字节和 NUL、策略边界、HMAC 等价与绑定、派生 key 的固定向量、过期计算和错误文本。`tests/verification.rs` 在同时启用 `mfa` 时一次检查本 crate 所有集合的 release schema 快照。
+- 发送冷却（`tests/cooldown.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪且声明两张表、重复运行保留数据，不 extend 时 connect 精确列出表和 domain 且不建表；`t0 + 1`、`t0 + period - 1`（剩 1 秒）拒绝，`t0 + period` 重新开始，拒绝不延长；周期调短后 `retry_after` 封顶为新周期；回滚不留冷却；用途、地址、账号和 flow 互相独立；匿名事务里按地址冷却，不同写法的同一地址共用一个冷却，表里没有地址字节、也不是无 key 的 SHA-256；账号主体在别的账号或匿名事务里返回 `AccountNotHeld` 且不写入；多主体全有或全无（返回最长等待，拒绝只留下已结束的占位行）、重复主体、空列表；时钟早于 epoch、冷却结束恰好在最后可存的一秒与超出一秒；8 个独立连接并发开始同一冷却恰好一个 `Started`、其余 `CoolingDown` 且没有失败者；暂停点强制的交错：顺序相反的两组主体排队而不是死锁（PostgreSQL 和 MySQL 上用锁等待视图确认对方在等锁）；同一事务里分两次调用时，按同一顺序的两个事务排队，按相反顺序的两个事务在 PostgreSQL 和 MySQL 上恰好一个以可重试的死锁中止、另一个完成；等锁的冷却读到等待之后的时钟（D1，只在 PostgreSQL 和 MySQL 上跑）；`delete_expired` 的上限（跨批）；删表后的错误 `Display` 不带驱动文本。单元测试覆盖主体编码表、派生 key 下 digest 的固定向量（Rust 之外交叉核对）、周期边界与 serde、错误文本。去掉排序、先读时钟、拒绝时延长、非全有或全无、去掉持有账号检查、`>=` 边界和去掉封顶这几处变异都会让这套测试失败。
 - Drive 的真实 router + SQLite 回归、CAS/audit 触发器与延迟外键 commit 故障注入、缓存删除失败和旧缓存回填；PG/MySQL 接入使用产品测试的 `ASTER_TEST_DATABASE_BACKEND`。SQLite 专用故障注入只在 SQLite 执行，其余适用用例验证三种后端。
 
 ```bash
 cargo test -p aster_forge_auth --all-targets
 cargo test -p aster_forge_auth --doc
-cargo test -p aster_forge_auth --no-default-features --features aws-lc-rs,password --all-targets
-cargo test -p aster_forge_auth --no-default-features --features rust-crypto,password --all-targets
-cargo test -p aster_forge_auth --no-default-features --features rust-crypto --doc
+cargo test -p aster_forge_auth --no-default-features --features jwt,credentials --all-targets
 cargo clippy -p aster_forge_auth --features password --all-targets -- -D warnings
-cargo clippy -p aster_forge_auth --no-default-features --features rust-crypto,password --all-targets -- -D warnings
+cargo clippy -p aster_forge_auth --no-default-features --features jwt,credentials --all-targets -- -D warnings
 cargo test -p aster_forge_auth --features login-backoff --all-targets
 cargo test -p aster_forge_auth --features login-backoff-redis-tests --test login_backoff_redis   # 需要 Docker
 cargo clippy -p aster_forge_auth --features password,login-backoff --all-targets -- -D warnings
@@ -418,14 +454,14 @@ cargo test -p aster_forge_auth --no-default-features --features password,login-b
 cargo test -p aster_forge_auth --no-default-features --features store --lib --test account
 cargo test -p aster_forge_auth --no-default-features --features store --doc
 cargo test -p aster_forge_auth --no-default-features --features mfa,migrations --lib --test mfa
-cargo test -p aster_forge_auth --no-default-features --features mfa,verification,migrations --lib --test verification
-cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test mfa --test verification   # 需要 Docker
+cargo test -p aster_forge_auth --no-default-features --features mfa,verification,migrations --lib --test verification --test cooldown
+cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test mfa --test verification --test cooldown   # 需要 Docker
 bash scripts/test-auth-features.sh
 cargo check --workspace
 cargo test --workspace
 ```
 
-CI 在 Rust 1.95.0 的 Linux/macOS/Windows 分别执行两个后端的 tests、doctests、example、Clippy 和 rustdoc，并在不启用 JWT 的情况下测试和 Clippy `password` + `login-backoff`。workspace 的全 feature 检查排除 auth，再按上述合法组合单独检查；docs.rs 使用 AWS-LC + `password` + `login-backoff` + `credentials` + `store` + `mfa` + `verification` + `migrations`（见 `[package.metadata.docs.rs]`），RustCrypto rustdoc 由 CI 单独编译。
+CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Windows 执行：`jwt`（tests、doctests、example、Clippy）、`jwt` + `credentials`（tests、Clippy、rustdoc）、不启用 JWT 的 `password` + `login-backoff` + `credentials`（tests、Clippy）、`store`、`mfa` 和 `mfa` + `verification` + `migrations`（tests、doctests、Clippy、rustdoc）；`mfa`、`verification` 各自不带 `migrations` 的 runtime-only 组合做 Clippy 和 rustdoc，`containers` 在 PostgreSQL 和 MySQL 上跑 MFA 与 verification 的表和 schema 快照；隔离的 feature consumer 脚本再分别单独构建每个 capability 并检查依赖树。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `jwt` + `credentials` + `store` + `mfa` + `verification` + `migrations`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
 
 ## 参考项目
 
@@ -443,4 +479,4 @@ Drive 账号 generation 使用同事务的原子递增，改密、账号级撤�
 
 AsterGate 后续同样以 `AccountPublicId` 为 subject，使用独立 issuer/audience/key，保留自己的实体、即时撤销、system permissions、step-up 和 audit；不能照搬 Drive 的 access 到期窗口。
 
-`password` 在 alpha.2 feature 拆分中仅启用 `aster_forge_crypto/password`，不再隐式编译 SHA-256/HMAC/secret-envelope；JWT 的 AWS-LC/RustCrypto 后端仍按本页规则独立选择。
+`password` 在 alpha.2 feature 拆分中仅启用 `aster_forge_crypto/password`，不再隐式编译 SHA-256/HMAC/secret-envelope；HMAC 只由 `jwt` 通过 `aster_forge_crypto/hmac` 引入。

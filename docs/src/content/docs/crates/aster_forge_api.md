@@ -139,9 +139,13 @@ let document = ApiDoc::openapi();
 
 ```rust
 let limit = query.limit();
-let rows = repo::list(limit + 1).await?;
-let page = aster_forge_api::CursorSlice::from_overfetched(rows, limit);
+// 同一过滤条件下的总数，单独 count（最好和这一页在同一个读快照里），不是 `rows.len()`。
+let total = repo::count(&filters).await?;
+let rows = repo::list(&filters, limit + 1).await?;
+let page = aster_forge_api::CursorSlice::from_overfetch(rows, total, limit);
 ```
+
+`CursorSlice::from_overfetch(items, total, limit)` 不会失败：多于 `limit` 条时 `has_more` 为真并截到 `limit` 条，长度和 `limit` 的整数转换都是饱和的。
 
 产品侧仍然负责：
 

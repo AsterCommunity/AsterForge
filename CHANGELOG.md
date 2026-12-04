@@ -19,7 +19,8 @@ own migrations. Its entries (see the crate docs for the table shapes):
   `claimed_by` (#239).
 - `com.astercosm.forge.audit/m20261204_000001_audit_logs`
   (`aster_forge_audit::migrations()`, feature `migrations` of `aster_forge_audit`)
-  — `aster_forge_audit_logs`.
+  — `aster_forge_audit_logs`, including the unique byte-wise `idempotency_key` and the
+  `request_digest` (#232).
 - `com.astercosm.forge.auth.mfa/m20261203_000001_totp_factors` and
   `com.astercosm.forge.auth.mfa/m20261203_000002_recovery_codes`
   (`aster_forge_auth::mfa::migrations()`, features `mfa` and `migrations` of
@@ -33,6 +34,9 @@ own migrations. Its entries (see the crate docs for the table shapes):
   Products' `contact_verification_tokens` (and Drive's `mfa_email_codes`) are
   discarded at adoption, not imported: outstanding links and codes stop working
   and users request new ones.
+- `com.astercosm.forge.auth/m20261203_000002_verification_cooldowns` (same set)
+  — `aster_forge_auth_verification_cooldowns`. Nothing is imported: products
+  derived their cooldowns from token timestamps, and those tokens are discarded.
 
 Products adopting it add one import migration per legacy table (see
 **Forge-owned tables in their own history**). The adoption release needs a hard
@@ -218,8 +222,9 @@ cutover: stop old instances before the new one migrates. (#139)
   reordered, and once every entry is released a schema change needs a new entry
   (`AddForgeColumns`, `CreateForgeTable`). Before the first release nothing is stamped, and
   `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1` regenerates the snapshots (never a released schema).
-  `aster_forge_db_migration`, `aster_forge_audit`, `aster_forge_auth` (MFA and verification
-  tokens, checked together in `tests/verification.rs` with `mfa` on), `aster_forge_mail` and
+  `aster_forge_db_migration`, `aster_forge_audit`, `aster_forge_auth` (MFA, verification
+  tokens and cooldowns, checked together in `tests/verification.rs` with `mfa` on),
+  `aster_forge_mail` and
   `aster_forge_tasks` commit theirs. (#169)
 - **One-time verification tokens in `aster_forge_auth` (feature `verification`)** —
   links and codes in `aster_forge_auth_verification_tokens`, domain
@@ -250,6 +255,35 @@ cutover: stop old instances before the new one migrates. (#139)
   - `AuthTxn` stores generic over the holder bound `stage::Holder` (sealed).
     The MFA and verification tests share `tests/database_support`, and the
     schema snapshots of both domains are checked by one test. (#150)
+- **Verification cooldowns in `aster_forge_auth` (feature `verification`)** —
+  how often something is sent per purpose and subject, in
+  `aster_forge_auth_verification_cooldowns` (domain `com.astercosm.forge.auth`,
+  the second entry of `verification::migrations()`), with `CooldownStore`
+  (built with a `CooldownKey`) as its store. It closes #150 with the tokens.
+  - `try_start_in(&AuthTxn<'_, Cooldown, H>, &dyn Clock, &VerificationPurpose,
+    &[CooldownSubject], CooldownPeriod)` starts the cooldowns of all its
+    subjects or none: `CooldownDecision::Started`, or `CoolingDown {
+    retry_after }` (the longest wait, 1 second to the period) with nothing
+    changed. A refusal never extends a cooldown; started at `t0`, a subject
+    refuses through `t0 + period - 1` and starts again at `t0 + period`.
+  - The start is a write of the caller's transaction: a rolled-back send
+    leaves no cooldown, and instances agree exactly (no cache, no fallback).
+    Rows are locked in digest order with ensure-and-lock, so concurrent calls
+    over overlapping subjects in any order queue instead of deadlocking, and
+    the clock is read after the locks. The order covers one call: pass every
+    subject of one decision in one call, and make separate calls in one
+    transaction in the same order everywhere (opposite orders across calls can
+    deadlock, a retryable `DbError`).
+  - Subjects are `CooldownSubject::Subject` (a `VerificationSubject`: an
+    account held by the transaction, else `AccountNotHeld`; a flow; a product
+    flow) or `CooldownSubject::Address` (a `NormalizedEmail`, registered or
+    not, as `address:<email>`). Only the HMAC-SHA-256 of the encoded subject is
+    stored, under `CooldownKey::derive(&MasterKey)` (label
+    `aster-forge/verification-cooldown/v1`); rotating the master key ends
+    running cooldowns early.
+  - `CooldownPeriod` (1 second to 1 day) deserializes from seconds and refuses
+    0 and larger values while configuration loads. Bounded `delete_expired`;
+    errors are `CooldownStoreError` with fixed `Display` texts. (#150)
 - **Second factors in `aster_forge_auth` (feature `mfa`)** — TOTP and
   recovery codes in Forge-owned tables, domain `com.astercosm.forge.auth.mfa`
   (`MFA_DOMAIN`, `mfa::migrations()`), with `MfaStore` as their store.
@@ -1056,6 +1090,83 @@ cutover: stop old instances before the new one migrates. (#139)
   `MailOutboxStore::connect_with` and, as text, to
   `build_config_sync_runtime_with_runtime_id`; replace `RuntimeId::parse(&owner_id)?` with that
   value; drop arms for `ScheduledTaskField::OwnerId`.
+- **Audit creates are idempotent with a required key; `CursorSlice::from_overfetch` is
+  infallible (breaking, #232)** — a lost response to the audit `INSERT` (a dropped connection
+  after the server committed) left the caller unable to tell whether the entry was stored, and a
+  retry wrote a second audit entry for one action. `AuditLogCreate` now requires
+  `idempotency_key: IdempotencyKey` (`aster_forge_utils::idempotency_key`), stored in a unique
+  byte-wise column, and the row stores `request_digest`, a SHA-256 over a versioned tag and every
+  content field (no `created_at`), fixed at insert. `create_in` runs one
+  `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING` (`ON DUPLICATE KEY UPDATE id = id` on
+  MySQL, never `INSERT IGNORE`) and returns `AuditLogCreateOutcome`: `Created(entry)` (built
+  without a read-back, as before), or, when the key is taken, the stored row read with a locking
+  read: `AlreadyPresent(entry)` when its digest equals the request's (the stored row keeps the
+  first `created_at`), the new `AuditLogStoreError::IdempotencyConflict` when it differs.
+  `create_many` and `create_many_in` are idempotent too: repeated keys inside the batch fold into
+  one entry (or conflict when their content differs) before any write, then the entries are
+  split by the new `aster_forge_db::bind_limit` (each backend's bind-parameter limit: SQLite
+  32,766, PostgreSQL and MySQL 65,535; `max_bind_parameters`, `items_per_statement`) into chunks
+  of one multi-row insert with the same conflict clause and one locking read of every key's
+  digest, so a replay of a writer's full recovery queue (up to 4,096 records, about 45,000
+  values) no longer fails on SQLite. `create_many` commits each chunk on its own: a failed chunk
+  stops the batch (a conflict undoes only the failing chunk), the chunks before it stay stored,
+  and the new `AuditLogBatchError { error, unconfirmed }` lists the requests left to write
+  again; its `Debug`, like its `Display`, shows no values, keys or driver text. A key repeated
+  with different content inside one batch refuses the whole batch before any write: separate
+  such requests before a replay. The writer stays all-or-none (one transaction per writer
+  chunk). `create_many_in` takes `&impl InTransaction` and runs the chunks directly in it, with
+  no savepoint (a lent `TransactionRef` can't begin one): after any error but an invalid request
+  or a key repeated inside the batch, rows of the batch may be in the product's transaction,
+  which the product rolls back. That follows the two audit semantics decided in #272: products
+  record **best-effort** through `AuditWriter` (the default; outside the business transaction,
+  failures logged, retained and replayed with `create_many`, never rolling the business back),
+  or **atomic** through `create_in` / `create_many_in` in the business transaction (for changes
+  that must not happen without their entry), where any audit failure, an `IdempotencyConflict`
+  included, rolls the business back by design. There is no third mode that writes on the
+  caller's connection and swallows the error; the crate docs open with a "which entry point"
+  table. **`AuditLogStore::create` is removed** (#272, one entry point per semantics): a single
+  entry on the store's own connection was neither best-effort (no queue, no replay) nor atomic
+  (no business transaction). Both batch calls return
+  `AuditLogBatchOutcome { entries }` instead of `()`. Inside a PostgreSQL repeatable-read
+  transaction whose snapshot predates the row, a retry is a retryable serialization failure
+  (MySQL's repeatable read finds the row through the locking read).
+  Records written again with their keys are stored once while their original row exists; a
+  record whose row retention (`delete_before`) purged is created again. `IdempotencyConflict`
+  is a `Permanent` write failure (`WriteFailureCause::Persistence` keeps the original
+  `AuditLogStoreError`; only its `Database` variant holds a `DbError`), and the recovery file of
+  `preserve_unconfirmed` is `version: 2` with each record's `idempotency_key`. `AuditLogEntry`
+  gains `idempotency_key`. The two `_in` methods take `&impl InTransaction` (#255). The columns
+  are in the unreleased create entry `m20261204_000001_audit_logs`; `legacy::import()` derives
+  the key `legacy:<id>` (checked before any write, so a `legacy:<id>` a product row already took
+  is refused with `LegacyImportError::Conflicts`) and the digest through
+  `LegacyImport::derived_columns`, never altering the legacy table. **Cursor slice:**
+  `AuditLogCursorSlice` is replaced by `aster_forge_api::CursorSlice<AuditLogEntry>` (same
+  fields), and `CursorSlice::from_overfetch(items, total, limit)` no longer returns a `Result`:
+  its conversions saturate, so the error it could return was impossible (`CursorSlice` also
+  derives `PartialEq` and `Eq` now). Migration: mint `idempotency_key` once per audited event,
+  before the first attempt, and reuse it for every retry of that event (an id the product keeps
+  for the event, or a UUID generated with it), never a fresh value per attempt;
+  `<action>:<request id>` is valid only when a request records at most one entry per action,
+  and covers only retries inside that request; don't use the `legacy:` key prefix; record
+  ordinary operations through `AuditWriter` and use `create_in` / `create_many_in` only for
+  atomic audit, rolling the business transaction back on their errors (#272); replace
+  `store.create(request)` with `AuditWriter::record(request)` for best-effort audit, or with
+  `store.create_in(txn, request)` inside the product's transaction for atomic audit; match the
+  outcome of `create_in` (or call `.into_entry()`) and of `create_many`, and on
+  `AuditLogBatchError` write `unconfirmed` again; handle `IdempotencyConflict` as a product bug (one key
+  for two entries); match `CursorSlice<AuditLogEntry>` instead of `AuditLogCursorSlice`; drop the
+  `?` after `CursorSlice::from_overfetch`; `aster_forge_config`'s
+  `SystemConfigStoreError::Page`, which only wrapped that impossible error, is removed. Tests on SQLite, PostgreSQL and MySQL: the same
+  request twice (also rebuilt with other `created_at` values and inside a transaction), a
+  different content per field (alone and in a batch), case-distinct keys, a retry after a create
+  cancelled right after its insert, a retry in an older snapshot, eight concurrent creates of one
+  request, retried, overlapping and in-batch repeated batches, conflicting batches rolled back
+  (in a product transaction lent as a `TransactionRef`, the product rolls back), concurrent
+  batches, a 6,000-request
+  batch above every backend's limit (chunked, in a transaction, replayed), a failed chunk
+  keeping the chunks before it with exactly the rest unconfirmed, the writer storing replayed
+  records once and a 6,000-record chunk, the legacy key derivation and collision, and
+  `bind_limit` binding exactly each limit and refusing one value more on all three backends.
 - **Mail outbox creates are idempotent: one `create_in` with a required key (breaking, #232)**
   — a lost response to the outbox `INSERT` (a dropped connection after the server committed)
   left the caller unable to tell whether the mail was queued, and a retry queued, and sent, it
@@ -1120,7 +1231,6 @@ cutover: stop old instances before the new one migrates. (#139)
   constants) instead of the enum. A single `MailTemplateDefinition` passed as
   `register(&DEFINITION)` must be a `static`, since the code's `Cow` keeps a `const` from being
   promoted to `&'static`; definitions in a `const` slice are unchanged.
-
 - **`aster_forge_mail` chooses its SMTP TLS backend at compile time and builds without one
   (breaking, RFC 0003, #166, #163)** — exactly one of `rustls-aws-lc-rs` (the new **default**),
   `rustls-ring` or `native-tls`; two are a `compile_error!`. The rustls features map to lettre's
@@ -1138,6 +1248,20 @@ cutover: stop old instances before the new one migrates. (#139)
   feature to `rustls-aws-lc-rs` (or `rustls-ring`); a product that set `default-features = false`
   must name a backend, or SMTP is plaintext only; add an arm for `MailDeliveryError::Tls` (a
   configuration error) to the product's error mapping.
+- **Forge-owned HMAC JWTs (breaking, #269)** — `aster_forge_auth` replaces `jsonwebtoken` with
+  `aster_forge_crypto` HMAC. HS256, HS384, HS512, and existing sessions remain compatible: the
+  issued bytes are unchanged. The protected header must be exactly `{"typ":"JWT","alg":…}`, as
+  Forge always issued it; a header with any other field (`crit`, `b64`, `kid`, an extension), a
+  missing or other `typ`, or a header or payload that is not a JSON object is `InvalidToken`.
+  `jwt` is now the default feature; the `aws-lc-rs` and `rust-crypto` features are removed. Replace explicit `aws-lc-rs` or `rust-crypto` auth features
+  with `jwt` and remove any calls to `initialize_jwt_crypto_provider()` or matches on its two
+  provider error variants.
+  `aster_forge_crypto` gains one typed HMAC API behind a single feature `hmac`, which replaces
+  `hmac-sha256`: `HmacAlgorithm::{Sha256, Sha384, Sha512}`, `hmac_sign` returning an `HmacTag`
+  (`as_bytes()`), and `hmac_verify`, which returns the new `CryptoError::MacMismatch` for a wrong
+  or truncated tag instead of a boolean. `hmac_sha256_hex` stays. Migration: rename the
+  `hmac-sha256` feature to `hmac` (AsterDrive: `Cargo.toml:294`); `CryptoError` gains the
+  `MacMismatch` variant.
 
 - **`aster_forge_db` and `aster_forge_redis` choose their TLS backend at compile time; ring
   leaves the default database build (breaking, RFC 0003, closes #166)** — each takes exactly one
@@ -1179,18 +1303,6 @@ cutover: stop old instances before the new one migrates. (#139)
     brings ring and now fails the provider probe); replace matches on
     `RedisClientError::TlsBackendNotCompiled` with `RedisClientError::Tls` and add an arm for
     `DbError::Tls`; delete calls to `aster_forge_redis::tls_backend()`.
-
-- **No JWT provider installation: jsonwebtoken's backend is checked at compile time (breaking,
-  RFC 0003 rule 5)** — `aster_forge_auth::initialize_jwt_crypto_provider()`,
-  `AuthError::CryptoProviderNotInitialized` and `AuthError::CryptoProviderAlreadyInstalled` are
-  removed without replacement, and signing and verification no longer check an initialization
-  flag. jsonwebtoken chooses its process-wide provider from the one backend compiled in
-  (`aws-lc-rs` or `rust-crypto`) on first use. A second jsonwebtoken backend enabled anywhere in
-  the dependency graph, which would defeat that choice and panic on the first token, now fails the
-  build with E0659 (an ambiguous `rust_crypto` or `aws_lc`); the error site names
-  `cargo tree -e features -i jsonwebtoken` to find the dependency. Migration: delete the startup
-  call and any match arms on the two removed variants. A product that installs the same backend
-  through jsonwebtoken itself still works.
 - **One shared idempotency key: `aster_forge_utils::idempotency_key::IdempotencyKey` replaces
   `TaskDedupeKey` (breaking, #232)** — the caller-supplied identity of one logical create now has
   a single type for every store that dedupes inserts (task enqueueing today; the mail outbox

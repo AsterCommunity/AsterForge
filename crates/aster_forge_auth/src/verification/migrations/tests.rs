@@ -1,7 +1,7 @@
-//! The migration set agrees with the entity: names, identifiers, and the migrated schema on
-//! every backend (schema equals entity). These need the crate-private entity, so they live here;
-//! the store and the startup contract are tested through the public API in
-//! `tests/verification.rs`.
+//! The migration set agrees with the entities: names, identifiers, and the migrated schema on
+//! every backend (schema equals entity). These need the crate-private entities, so they live
+//! here; the stores and the startup contract are tested through the public API in
+//! `tests/verification.rs` and `tests/cooldown.rs`.
 
 use aster_forge_db::schema::{ForgeStore, TableSpec};
 use aster_forge_db_migration::test_support::{
@@ -11,22 +11,29 @@ use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_produc
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{Database, DatabaseConnection};
 
-use super::{m20261203_000001_verification_tokens, migrations, names};
-use crate::verification::VerificationTokenStore;
+use super::{
+    m20261203_000001_verification_tokens, m20261203_000002_verification_cooldowns, migrations,
+    names,
+};
+use crate::verification::cooldown::entity as cooldown;
 use crate::verification::store::entity;
+use crate::verification::{CooldownStore, VerificationTokenStore};
 
-/// The entity carries its names as literals; the frozen entry uses [`names`]. They agree.
+/// The entities carry their names as literals; the frozen entries use [`names`]. They agree.
 #[test]
-fn the_entity_uses_the_migration_names() {
+fn the_entities_use_the_migration_names() {
     let table = TableSpec::of::<entity::Entity>();
     assert_eq!(table.table(), names::TABLE);
     assert_eq!(table.columns(), names::COLUMNS, "in table order");
+    let table = TableSpec::of::<cooldown::Entity>();
+    assert_eq!(table.table(), names::COOLDOWN_TABLE);
+    assert_eq!(table.columns(), names::COOLDOWN_COLUMNS, "in table order");
 }
 
-/// The set is the auth domain's, declares exactly the store's table, and its entry name is a
-/// persistent contract.
+/// The set is the auth domain's, both stores belong to it, and its entry names are a persistent
+/// contract.
 #[test]
-fn the_set_is_the_auth_domain_with_its_entry() {
+fn the_set_is_the_auth_domain_with_its_entries() {
     let set = migrations();
     assert_eq!(set.domain(), &crate::DOMAIN);
     assert_eq!(set.domain().to_string(), "com.astercosm.forge.auth");
@@ -34,6 +41,7 @@ fn the_set_is_the_auth_domain_with_its_entry() {
         <VerificationTokenStore as ForgeStore>::DOMAIN,
         crate::DOMAIN
     );
+    assert_eq!(<CooldownStore as ForgeStore>::DOMAIN, crate::DOMAIN);
     assert_eq!(
         m20261203_000001_verification_tokens::ENTRY.name(),
         "m20261203_000001_verification_tokens"
@@ -42,22 +50,37 @@ fn the_set_is_the_auth_domain_with_its_entry() {
         m20261203_000001_verification_tokens::ENTRY.table(),
         names::TABLE
     );
+    assert_eq!(
+        m20261203_000002_verification_cooldowns::ENTRY.name(),
+        "m20261203_000002_verification_cooldowns"
+    );
+    assert_eq!(
+        m20261203_000002_verification_cooldowns::ENTRY.table(),
+        names::COOLDOWN_TABLE
+    );
 }
 
 #[test]
 fn every_identifier_fits_the_postgres_limit() {
     assert_forge_identifiers(&m20261203_000001_verification_tokens::ENTRY);
+    assert_forge_identifiers(&m20261203_000002_verification_cooldowns::ENTRY);
 }
 
-fn tables() -> [EntityTable; 1] {
-    [EntityTable::of::<entity::Entity>()
-        .unique_index(names::TOKEN_HASH_INDEX, &[names::TOKEN_HASH])
-        .index(names::EXPIRES_AT_INDEX, &[names::EXPIRES_AT])
-        .binary_key(names::SUBJECT)
-        .binary_key(names::PURPOSE)
-        .binary_key(names::KIND)
-        .binary_key(names::TOKEN_HASH)
-        .binary_key(names::ISSUE_ID)]
+fn tables() -> [EntityTable; 2] {
+    [
+        EntityTable::of::<entity::Entity>()
+            .unique_index(names::TOKEN_HASH_INDEX, &[names::TOKEN_HASH])
+            .index(names::EXPIRES_AT_INDEX, &[names::EXPIRES_AT])
+            .binary_key(names::SUBJECT)
+            .binary_key(names::PURPOSE)
+            .binary_key(names::KIND)
+            .binary_key(names::TOKEN_HASH)
+            .binary_key(names::ISSUE_ID),
+        EntityTable::of::<cooldown::Entity>()
+            .index(names::AVAILABLE_AT_INDEX, &[names::AVAILABLE_AT])
+            .binary_key(names::PURPOSE)
+            .binary_key(names::SUBJECT_DIGEST),
+    ]
 }
 
 /// A product without migrations of its own.

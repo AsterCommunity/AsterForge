@@ -1,5 +1,5 @@
 ---
-import { crateGroups, docsRsUrl, guideLink } from '../lib/crates'
+import { crateLayers, docsRsUrl, guideLink } from '../lib/crates'
 
 interface Props {
 	locale?: 'zh' | 'en'
@@ -14,31 +14,39 @@ const text = isEn
 ---
 
 {
-	crateGroups.map((group) => (
-		<section class="forge-crate-group">
-			<h3>{isEn ? group.translations.en : group.label}</h3>
-			<table>
-				<thead>
-					<tr>
-						<th>{text.crate}</th>
-						<th>{text.guide}</th>
-						<th>{text.api}</th>
-					</tr>
-				</thead>
-				<tbody>
-					{group.crates.map((crate) => (
-						<tr>
-							<td>
-								<code>{crate.name}</code>
-							</td>
-							<td>{crate.guide ? <a href={`${prefix}${guideLink(crate.name)}`}>{text.guideLabel}</a> : text.none}</td>
-							<td>
-								<a href={docsRsUrl(crate.name)}>docs.rs</a>
-							</td>
-						</tr>
-					))}
-				</tbody>
-			</table>
+	crateLayers.map((layer) => (
+		<section class="forge-crate-layer">
+			<h2>{isEn ? layer.translations.en : layer.label}</h2>
+			<p>{isEn ? layer.descriptionTranslations.en : layer.description}</p>
+			{layer.groups.map((group) => (
+				<section class="forge-crate-group">
+					<h3>{isEn ? group.translations.en : group.label}</h3>
+					<table>
+						<thead>
+							<tr>
+								<th>{text.crate}</th>
+								<th>{text.guide}</th>
+								<th>{text.api}</th>
+							</tr>
+						</thead>
+						<tbody>
+							{group.crates.map((crate) => (
+								<tr>
+									<td>
+										<code>{crate.name}</code>
+									</td>
+									<td>
+										{crate.guide ? <a href={`${prefix}${guideLink(crate.name)}`}>{text.guideLabel}</a> : text.none}
+									</td>
+									<td>
+										<a href={docsRsUrl(crate.name)}>docs.rs</a>
+									</td>
+								</tr>
+							))}
+						</tbody>
+					</table>
+				</section>
+			))}
 		</section>
 	))
 }
