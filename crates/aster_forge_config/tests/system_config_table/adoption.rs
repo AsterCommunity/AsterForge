@@ -1,53 +1,42 @@
-//! Adopting the Forge tables, on every backend: a product whose shipped migrations created the
-//! legacy unprefixed tables (the shapes `AsterDrive` and `AsterYggdrasil` ship) adds import
-//! migrations, and [`run_product_migrations`] runs Forge first, then the product. Covered: a
-//! fresh install, an upgrade with seeded rows (data equality), a rerun, pre-check failures that
-//! change nothing, the import outcomes, and two starters at once. The audit table's adoption is
-//! tested in `aster_forge_audit`, which owns it. `SQLite` always runs;
-//! `PostgreSQL` and `MySQL` use the shared test services (`MySQL` runs in CI).
+//! Adopting the Forge table: a product whose shipped migrations created the legacy unprefixed
+//! `system_config` table (the shape `AsterDrive` and `AsterYggdrasil` ship) adds an import
+//! migration, and `run_product_migrations` runs Forge first, then the product. Covered: a fresh
+//! install, an upgrade with seeded rows (data equality), a rerun, pre-check failures that change
+//! nothing, a legacy table whose keys collide byte for byte, the import outcomes, and two starters
+//! at once.
 
-mod common;
-
-use aster_forge_db_migration::legacy::{self, LegacyImport, LegacyImportOutcome};
+use aster_forge_config::legacy;
+use aster_forge_db_migration::legacy::{LegacyImport, LegacyImportError, LegacyImportOutcome};
 use aster_forge_db_migration::{
     FORGE_MIGRATION_TABLE, ForgeMigrationsError, MigrationLockOptions, run_product_migrations,
 };
 use chrono::{DateTime, TimeZone, Utc};
-use common::TestDatabase;
 use sea_orm_migration::async_trait::async_trait;
 use sea_orm_migration::prelude::*;
-use sea_orm_migration::sea_orm::{
-    ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement,
-};
+use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 
-/// A legacy table, its Forge table, and the columns compared after an import.
-struct Moved {
-    legacy: &'static str,
-    forge: &'static str,
-    columns: &'static [&'static str],
-    key: &'static str,
-}
+use super::common::{TestDatabase, lock};
+use super::{TABLE, has_table};
 
-const MOVED: [Moved; 1] = [Moved {
-    legacy: "system_config",
-    forge: "aster_forge_system_config",
-    columns: &[
-        "id",
-        "key",
-        "value",
-        "value_type",
-        "requires_restart",
-        "is_sensitive",
-        "source",
-        "visibility",
-        "namespace",
-        "category",
-        "description",
-        "updated_at",
-        "updated_by",
-    ],
-    key: "id",
-}];
+/// The legacy table the products' shipped migrations created.
+const LEGACY: &str = "system_config";
+
+/// The columns compared after an import, in both tables.
+const COLUMNS: &[&str] = &[
+    "id",
+    "key",
+    "value",
+    "value_type",
+    "requires_restart",
+    "is_sensitive",
+    "source",
+    "visibility",
+    "namespace",
+    "category",
+    "description",
+    "updated_at",
+    "updated_by",
+];
 
 /// One shipped product migration: a legacy table created with the frozen builders, the way
 /// the products' own migrations create it.
@@ -93,7 +82,16 @@ fn legacy_tables() -> Vec<Box<dyn MigrationTrait>> {
     })]
 }
 
-/// The product before it adopted the Forge tables.
+/// A product without migrations, for creating only the Forge table.
+struct NoLegacy;
+
+impl MigratorTrait for NoLegacy {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        Vec::new()
+    }
+}
+
+/// The product before it adopted the Forge table.
 struct PreAdoption;
 
 impl MigratorTrait for PreAdoption {
@@ -199,15 +197,11 @@ impl MigratorTrait for Adopted {
         let mut migrations = legacy_tables();
         migrations.extend([Box::new(Adopt {
             name: "m20261202_000005_import_system_config",
-            import: LegacyImport::system_config,
+            import: legacy::import,
             discard: false,
         }) as Box<dyn MigrationTrait>]);
         migrations
     }
-}
-
-fn lock() -> MigrationLockOptions {
-    MigrationLockOptions::new("aster-forge-db-migration-adoption-test")
 }
 
 async fn reset(db: &DatabaseConnection) {
@@ -221,13 +215,6 @@ async fn reset(db: &DatabaseConnection) {
             .await
             .expect("drop table");
     }
-}
-
-async fn has_table(db: &DatabaseConnection, table: &str) -> bool {
-    SchemaManager::new(db)
-        .has_table(table)
-        .await
-        .expect("table check")
 }
 
 async fn count(db: &DatabaseConnection, table: &str) -> i64 {
@@ -257,19 +244,14 @@ async fn history(db: &DatabaseConnection, table: &str) -> Vec<String> {
     names
 }
 
-/// Every Forge migration set (the test runs with every table feature).
-fn every_forge_set() -> aster_forge_db_migration::ForgeMigrations {
-    aster_forge_db_migration::ForgeMigrations::new()
-        .extend(aster_forge_db_migration::system_config_migrations())
+/// The config domain's set, the only Forge set this product extends.
+fn config_set() -> aster_forge_db_migration::ForgeMigrations {
+    aster_forge_db_migration::ForgeMigrations::new().extend(aster_forge_config::migrations())
 }
 
-/// The recorded names of every Forge entry, sorted.
+/// The recorded name of the config entry.
 fn forge_entry_names() -> Vec<String> {
-    let mut names: Vec<String> = ["com.astercosm.forge.config/m20261202_000104_system_config"]
-        .map(str::to_owned)
-        .into();
-    names.sort();
-    names
+    vec!["com.astercosm.forge.config/m20261204_000001_system_config".to_owned()]
 }
 
 fn names<M: MigratorTrait>() -> Vec<String> {
@@ -336,19 +318,12 @@ fn insert(
     backend.build(&statement)
 }
 
-/// Seeds every legacy table with rows covering nulls, defaults and explicit ids.
+/// Seeds the legacy table with rows covering nulls, defaults and explicit ids.
 async fn seed_legacy(db: &DatabaseConnection) {
-    let backend = db.get_database_backend();
-    for statement in [seed_system_config(backend)] {
-        db.execute_raw(statement).await.expect("seed legacy row");
-    }
-}
-
-fn seed_system_config(backend: DatabaseBackend) -> Statement {
-    insert(
-        backend,
-        "system_config",
-        MOVED[0].columns,
+    let statement = insert(
+        db.get_database_backend(),
+        LEGACY,
+        COLUMNS,
         vec![
             vec![
                 5_i64.into(),
@@ -381,36 +356,27 @@ fn seed_system_config(backend: DatabaseBackend) -> Statement {
                 Some(1_i64).into(),
             ],
         ],
-    )
+    );
+    db.execute_raw(statement).await.expect("seed legacy rows");
 }
 
-async fn legacy_snapshot(db: &DatabaseConnection) -> Vec<Vec<Vec<Option<String>>>> {
-    let mut snapshot = Vec::new();
-    for moved in &MOVED {
-        snapshot.push(rows(db, moved.legacy, moved.columns, moved.key).await);
-    }
-    snapshot
+async fn legacy_snapshot(db: &DatabaseConnection) -> Vec<Vec<Option<String>>> {
+    rows(db, LEGACY, COLUMNS, "id").await
 }
 
-async fn forge_snapshot(db: &DatabaseConnection) -> Vec<Vec<Vec<Option<String>>>> {
-    let mut snapshot = Vec::new();
-    for moved in &MOVED {
-        snapshot.push(rows(db, moved.forge, moved.columns, moved.key).await);
-    }
-    snapshot
+async fn forge_snapshot(db: &DatabaseConnection) -> Vec<Vec<Option<String>>> {
+    rows(db, TABLE, COLUMNS, "id").await
 }
 
-/// A new database: the legacy migrations create empty tables, the imports move nothing and
-/// drop them, and only the Forge tables remain.
+/// A new database: the legacy migration creates an empty table, the import moves nothing and
+/// drops it, and only the Forge table remains.
 async fn fresh_install(db: &DatabaseConnection) {
     reset(db).await;
-    run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
+    run_product_migrations::<Adopted>(db, config_set(), &lock())
         .await
         .expect("fresh install");
-    for moved in &MOVED {
-        assert!(!has_table(db, moved.legacy).await, "{}", moved.legacy);
-        assert!(has_table(db, moved.forge).await, "{}", moved.forge);
-    }
+    assert!(!has_table(db, LEGACY).await);
+    assert!(has_table(db, TABLE).await);
     assert_eq!(
         history(db, FORGE_MIGRATION_TABLE).await,
         forge_entry_names()
@@ -419,7 +385,7 @@ async fn fresh_install(db: &DatabaseConnection) {
 }
 
 /// A database at the product's pre-adoption migrations, with rows: the import moves every row
-/// unchanged, drops the legacy tables, and the stores carry on. A rerun changes nothing.
+/// unchanged and drops the legacy table. A rerun changes nothing.
 async fn upgrade_then_rerun(db: &DatabaseConnection) {
     reset(db).await;
     PreAdoption::up(db, None)
@@ -427,7 +393,7 @@ async fn upgrade_then_rerun(db: &DatabaseConnection) {
         .expect("pre-adoption schema");
     seed_legacy(db).await;
     let before = legacy_snapshot(db).await;
-    run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
+    run_product_migrations::<Adopted>(db, config_set(), &lock())
         .await
         .expect("adopt");
     assert_eq!(
@@ -435,12 +401,10 @@ async fn upgrade_then_rerun(db: &DatabaseConnection) {
         before,
         "every row moved unchanged"
     );
-    for moved in &MOVED {
-        assert!(!has_table(db, moved.legacy).await, "{}", moved.legacy);
-    }
+    assert!(!has_table(db, LEGACY).await);
 
     let after = forge_snapshot(db).await;
-    run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
+    run_product_migrations::<Adopted>(db, config_set(), &lock())
         .await
         .expect("rerun");
     assert_eq!(forge_snapshot(db).await, after, "a rerun changes nothing");
@@ -449,10 +413,8 @@ async fn upgrade_then_rerun(db: &DatabaseConnection) {
 
 /// A check that fails before the failing import changes anything: a legacy row colliding on a
 /// unique key with a different Forge row. The failing import keeps its source table and rows.
-/// Fixing the cause and rerunning adopts. (Imports of other tables that finished before a
-/// failing one stay done only where the backend committed them; that ordering is covered by the
-/// domain crates' adoption tests.) (The unexpected-column checks run on the audit table in
-/// `aster_forge_audit`.)
+/// Fixing the cause and rerunning adopts. (The unexpected-column checks run on the audit table
+/// in `aster_forge_audit`.)
 async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     reset(db).await;
     PreAdoption::up(db, None)
@@ -461,7 +423,7 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     seed_legacy(db).await;
     // A different Forge row already holds a legacy row's unique key.
     if !has_table(db, "aster_forge_system_config").await {
-        run_product_migrations::<PreAdoption>(db, every_forge_set(), &lock())
+        run_product_migrations::<PreAdoption>(db, config_set(), &lock())
             .await
             .expect("forge tables");
     }
@@ -482,13 +444,13 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     )
     .await
     .expect("conflicting Forge row");
-    let config_before = rows(db, "system_config", MOVED[0].columns, "id").await;
-    let error = run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
+    let config_before = rows(db, "system_config", COLUMNS, "id").await;
+    let error = run_product_migrations::<Adopted>(db, config_set(), &lock())
         .await
         .expect_err("unique conflict");
     assert!(error.to_string().contains("collide"), "{error}");
     assert_eq!(
-        rows(db, "system_config", MOVED[0].columns, "id").await,
+        rows(db, "system_config", COLUMNS, "id").await,
         config_before
     );
     assert!(has_table(db, "system_config").await, "the source is kept");
@@ -496,11 +458,144 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     db.execute_unprepared("DELETE FROM aster_forge_system_config WHERE id = 900")
         .await
         .expect("remove conflict");
-    run_product_migrations::<Adopted>(db, every_forge_set(), &lock())
+    run_product_migrations::<Adopted>(db, config_set(), &lock())
         .await
         .expect("adopt after fixing the causes");
     assert!(!has_table(db, "system_config").await);
     assert_eq!(count(db, "aster_forge_system_config").await, 2);
+}
+
+/// A legacy table whose keys collide once compared byte for byte (here it lost its unique index,
+/// so two rows share a key) is refused before anything changes, listing every duplicated key:
+/// the Forge key is byte-exact and unique. Keys differing only in case are not duplicates.
+async fn byte_duplicate_keys_are_refused(db: &DatabaseConnection) {
+    reset(db).await;
+    PreAdoption::up(db, None)
+        .await
+        .expect("pre-adoption schema");
+    run_product_migrations::<PreAdoption>(db, config_set(), &lock())
+        .await
+        .expect("forge tables");
+    let backend = db.get_database_backend();
+    let index = legacy::SYSTEM_CONFIG_KEY_UNIQUE_INDEX;
+    db.execute_unprepared(&if backend == DatabaseBackend::MySql {
+        format!("DROP INDEX {index} ON {LEGACY}")
+    } else {
+        format!("DROP INDEX {index}")
+    })
+    .await
+    .expect("drop the legacy unique index");
+    let row = |id: i64, key: &str| -> Vec<SimpleExpr> {
+        vec![
+            id.into(),
+            key.into(),
+            "value".into(),
+            "string".into(),
+            false.into(),
+            false.into(),
+            "custom".into(),
+            "private".into(),
+            "".into(),
+            "".into(),
+            "".into(),
+            at(0).into(),
+            Option::<i64>::None.into(),
+        ]
+    };
+    db.execute_raw(insert(
+        backend,
+        LEGACY,
+        COLUMNS,
+        vec![
+            row(1, "twice"),
+            row(2, "twice"),
+            row(3, "Dup"),
+            row(4, "dup"),
+            row(5, "dup"),
+            row(6, "single"),
+        ],
+    ))
+    .await
+    .expect("legacy rows");
+    let before = legacy_snapshot(db).await;
+    let error = legacy::import()
+        .run(&SchemaManager::new(db))
+        .await
+        .expect_err("duplicate keys");
+    let LegacyImportError::DuplicateKeys {
+        legacy_table,
+        key,
+        values,
+    } = &error
+    else {
+        panic!("expected duplicate keys, got {error:?}");
+    };
+    assert_eq!(legacy_table, LEGACY);
+    assert_eq!(key, &["key"]);
+    assert_eq!(values, &[vec!["dup".to_owned()], vec!["twice".to_owned()]]);
+    assert_eq!(legacy_snapshot(db).await, before, "nothing changed");
+    assert_eq!(count(db, TABLE).await, 0);
+}
+
+/// On `SQLite` a legacy key column may declare `COLLATE NOCASE`: keys differing only in case are
+/// still distinct byte for byte, so they import as two rows instead of being refused as
+/// duplicates (the duplicate check groups with `COLLATE BINARY`).
+async fn nocase_legacy_keys_import_as_distinct_rows(db: &DatabaseConnection) {
+    if db.get_database_backend() != DatabaseBackend::Sqlite {
+        return;
+    }
+    reset(db).await;
+    run_product_migrations::<NoLegacy>(db, config_set(), &lock())
+        .await
+        .expect("forge tables");
+    let create = db
+        .get_database_backend()
+        .build(&legacy::create_system_config_table(DatabaseBackend::Sqlite))
+        .to_string()
+        .replace(
+            "\"key\" varchar(128)",
+            "\"key\" varchar(128) COLLATE NOCASE",
+        );
+    assert!(create.contains("COLLATE NOCASE"), "{create}");
+    db.execute_unprepared(&create)
+        .await
+        .expect("nocase legacy table");
+    let row = |id: i64, key: &str| -> Vec<SimpleExpr> {
+        vec![
+            id.into(),
+            key.into(),
+            key.into(),
+            "string".into(),
+            false.into(),
+            false.into(),
+            "custom".into(),
+            "private".into(),
+            "".into(),
+            "".into(),
+            "".into(),
+            at(0).into(),
+            Option::<i64>::None.into(),
+        ]
+    };
+    db.execute_raw(insert(
+        DatabaseBackend::Sqlite,
+        LEGACY,
+        COLUMNS,
+        vec![row(1, "SITE_NAME"), row(2, "site_name")],
+    ))
+    .await
+    .expect("legacy rows");
+    assert_eq!(
+        legacy::import()
+            .run(&SchemaManager::new(db))
+            .await
+            .expect("distinct keys import"),
+        LegacyImportOutcome::Imported {
+            inserted: 2,
+            already_present: 0,
+        }
+    );
+    assert_eq!(count(db, TABLE).await, 2);
 }
 
 /// The import outcomes, called directly: an import pointed at another source table that does not
@@ -512,11 +607,11 @@ async fn import_outcomes(db: &DatabaseConnection) {
         .await
         .expect("pre-adoption schema");
     seed_legacy(db).await;
-    run_product_migrations::<PreAdoption>(db, every_forge_set(), &lock())
+    run_product_migrations::<PreAdoption>(db, config_set(), &lock())
         .await
         .expect("forge tables");
     let manager = SchemaManager::new(db);
-    let renamed = LegacyImport::system_config().from_table("product_settings");
+    let renamed = legacy::import().from_table("product_settings");
     assert_eq!(renamed.source(), "product_settings");
     assert_eq!(renamed.target(), "aster_forge_system_config");
     assert_eq!(
@@ -528,9 +623,9 @@ async fn import_outcomes(db: &DatabaseConnection) {
 /// Waits until a second session is observed waiting for the migration lock that the first
 /// starter holds: on `PostgreSQL` a session that ran `pg_try_advisory_lock` after `since` (a
 /// server timestamp) without holding an advisory lock; on `MySQL` a pending `GET_LOCK` on the
-/// namespace. `SQLite` has no observable lock wait (the second starter blocks in
-/// `BEGIN IMMEDIATE`), so there it only checks that the second starter has not finished after a
-/// bounded window; the gate count below still fails if the lock lets it through.
+/// namespace. `SQLite` has no observable lock wait (a second starter waits in its
+/// `BEGIN IMMEDIATE`); [`concurrent_starts`] proves that wait with a short-timeout starter
+/// instead, so nothing is checked here.
 async fn wait_until_contending(
     db: &DatabaseConnection,
     lock: &MigrationLockOptions,
@@ -558,14 +653,7 @@ async fn wait_until_contending(
              AND lock_status = 'PENDING'",
             [lock.namespace().into()],
         ),
-        _ => {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            assert!(
-                !second.is_finished(),
-                "the second starter finished while the first held the lock"
-            );
-            return;
-        }
+        _ => return,
     };
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_mins(1);
     loop {
@@ -592,9 +680,14 @@ async fn wait_until_contending(
 
 /// Two instances start on an upgraded database while one of them holds the migration lock:
 /// the first stops inside the lock (in [`GateMigration`]), the second starts and is observed
-/// waiting for the lock, then the first is released. Both succeed, the gate runs once (the
+/// waiting for the lock (on `SQLite`, a short-timeout starter times out at `BEGIN IMMEDIATE`
+/// first), then the first is released. Both succeed, the gate runs once (the
 /// second starter found it applied), and every row is imported exactly once.
-async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnection) {
+async fn concurrent_starts(
+    first: &DatabaseConnection,
+    second: &DatabaseConnection,
+    impatient: &DatabaseConnection,
+) {
     reset(first).await;
     PreAdoption::up(first, None)
         .await
@@ -610,9 +703,7 @@ async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnecti
     let start = |db: &DatabaseConnection| {
         let db = db.clone();
         let lock = lock.clone();
-        tokio::spawn(
-            async move { run_product_migrations::<Gated>(&db, every_forge_set(), &lock).await },
-        )
+        tokio::spawn(async move { run_product_migrations::<Gated>(&db, config_set(), &lock).await })
     };
     let bound = std::time::Duration::from_mins(2);
     let one = start(first);
@@ -632,6 +723,23 @@ async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnecti
     } else {
         String::new()
     };
+    if first.get_database_backend() == DatabaseBackend::Sqlite {
+        // SQLite serializes writers at `BEGIN IMMEDIATE`: a starter whose busy timeout is short
+        // gives up at that `BEGIN` with a retryable lock timeout while the first holds the
+        // lock, before anything of its own runs (the gate count stays at one).
+        let error = run_product_migrations::<Gated>(impatient, config_set(), &lock)
+            .await
+            .expect_err("the first starter holds the SQLite writer lock");
+        let ForgeMigrationsError::Lock(error) = &error else {
+            panic!("expected the lock to time out, got {error:?}");
+        };
+        assert_eq!(
+            aster_forge_db::database_error_kind(error),
+            Some(aster_forge_db::DatabaseErrorKind::LockTimeout),
+            "{error:?}"
+        );
+        assert_eq!(gate.entered.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
     let two = start(second);
     wait_until_contending(first, &lock, &since, &two).await;
     assert_eq!(gate.entered.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -662,42 +770,25 @@ async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnecti
     assert_eq!(history(first, "seaql_migrations").await, names::<Gated>());
 }
 
-async fn run_all(db: &DatabaseConnection) {
+/// Every adoption scenario on `database`, then two starters at once on two connections.
+pub(super) async fn adoption(database: &TestDatabase) {
+    let db = &database.db;
     fresh_install(db).await;
     upgrade_then_rerun(db).await;
     precheck_failures_change_nothing(db).await;
     import_outcomes(db).await;
+    byte_duplicate_keys_are_refused(db).await;
+    nocase_legacy_keys_import_as_distinct_rows(db).await;
+    let second = database.second_connection().await;
+    let impatient = database.second_connection().await;
+    if database.backend() == DatabaseBackend::Sqlite {
+        impatient
+            .execute_unprepared("PRAGMA busy_timeout = 50")
+            .await
+            .expect("short busy timeout");
+    }
+    concurrent_starts(db, &second, &impatient).await;
+    impatient.close().await.expect("close");
+    second.close().await.expect("close");
     reset(db).await;
-}
-
-#[tokio::test]
-async fn sqlite_adoption() {
-    let directory = aster_forge_test::temp::TestTempDir::new("forge-adoption");
-    let options = common::sqlite_options(&directory, "adoption.db");
-    let db = Database::connect(options.clone()).await.expect("sqlite");
-    run_all(&db).await;
-    let second = Database::connect(options).await.expect("sqlite");
-    concurrent_starts(&db, &second).await;
-    second.close().await.expect("close");
-    db.close().await.expect("close");
-}
-
-async fn container_adoption(database: TestDatabase) {
-    let db = database.connect().await;
-    run_all(&db).await;
-    let second = database.connect().await;
-    concurrent_starts(&db, &second).await;
-    second.close().await.expect("close");
-    db.close().await.expect("close");
-    database.cleanup().await;
-}
-
-#[tokio::test]
-async fn postgres_adoption() {
-    container_adoption(TestDatabase::postgres("forge_adoption").await).await;
-}
-
-#[tokio::test]
-async fn mysql_adoption() {
-    container_adoption(TestDatabase::mysql("forge_adoption").await).await;
 }

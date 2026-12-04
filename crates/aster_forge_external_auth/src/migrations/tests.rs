@@ -681,11 +681,80 @@ async fn adoption_refuses_conflicts_and_resumes(backend: Backend) {
     database.cleanup().await;
 }
 
+/// Legacy rows that share a unique key are refused before anything changes, also on a key with
+/// a derived column: (`account_id`, `provider_id`) is checked on its legacy source `user_id`.
+/// (A product's own unique index rules this out; the check guards a table that lost it.)
+async fn adoption_refuses_duplicates_on_a_derived_key(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let db = &database.db;
+    PreAdoption::up(db, None).await.expect("legacy schema");
+    seed_legacy(db).await;
+    // `MySQL` keeps an index for the `user_id` foreign key; give it a plain one first.
+    SchemaManager::new(db)
+        .create_index(
+            Index::create()
+                .name("idx_test_external_auth_identities_user")
+                .table(Alias::new(legacy::IDENTITIES_TABLE))
+                .col(Alias::new("user_id"))
+                .to_owned(),
+        )
+        .await
+        .expect("plain user index");
+    SchemaManager::new(db)
+        .drop_index(
+            Index::drop()
+                .name("idx_external_auth_identities_user_provider")
+                .table(Alias::new(legacy::IDENTITIES_TABLE))
+                .to_owned(),
+        )
+        .await
+        .expect("drop the legacy unique index");
+    // Legacy row 3 holds (user 1, provider 1); this one repeats it under another identity.
+    insert(
+        db,
+        legacy::IDENTITIES_TABLE,
+        &IDENTITY_COLUMNS,
+        vec![
+            50_i64.into(),
+            1_i64.into(),
+            1_i64.into(),
+            "https://third.example.com".into(),
+            "dup".into(),
+            Option::<String>::None.into(),
+            Option::<String>::None.into(),
+            time("2026-05-06T10:00:00Z").into(),
+            time("2026-05-06T10:00:00Z").into(),
+            Option::<chrono::DateTime<chrono::Utc>>::None.into(),
+        ],
+    )
+    .await;
+    run_product_migrations::<PreAdoption>(db, ForgeMigrations::new().extend(migrations()), &lock())
+        .await
+        .expect("forge tables");
+    let error = legacy::identities()
+        .run(&SchemaManager::new(db))
+        .await
+        .expect_err("duplicate account and provider");
+    assert!(
+        matches!(
+            &error,
+            LegacyImportError::DuplicateKeys { key, values, .. }
+                if key == &vec!["account_id".to_owned(), "provider_id".to_owned()]
+                    && values == &vec![vec!["1".to_owned(), "1".to_owned()]]
+        ),
+        "{error}"
+    );
+    assert!(imported(db).await.is_empty(), "nothing copied");
+    assert!(has_table(db, legacy::IDENTITIES_TABLE).await);
+    database.cleanup().await;
+}
+
 async fn contract(backend: Backend) {
     schema_equals_entity(backend).await;
     schema_snapshot(backend).await;
     adoption_moves_identities(backend).await;
     adoption_refuses_conflicts_and_resumes(backend).await;
+    adoption_refuses_duplicates_on_a_derived_key(backend).await;
 }
 
 #[tokio::test]
