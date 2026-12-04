@@ -64,7 +64,7 @@ async fn start(
     store: &ExternalAuthFlowStore,
     clock: &dyn Clock,
     flow: NewLoginFlow<'_>,
-) -> Outcome<LoginFlow> {
+) -> Outcome<chrono::DateTime<chrono::Utc>> {
     with_auth_transaction(db, async |auth| {
         let flow_stage = auth.advance::<Flow>();
         store
@@ -206,10 +206,10 @@ async fn login_flows_are_bound_and_single_use(backend: Backend) {
     let (_, store) = stores(db).await;
     let clock = ManualClock::at(T0);
     let (state, binding) = (StateHash::of("state-1"), browser());
-    let started = start(db, &store, &*clock, new_login(&state, &binding))
+    let expires_at = start(db, &store, &*clock, new_login(&state, &binding))
         .await
         .expect("start");
-    assert_eq!(started.expires_at, at(T0 + i64::from(LOGIN_TTL)));
+    assert_eq!(expires_at, at(T0 + i64::from(LOGIN_TTL)));
     assert_eq!(
         consume_login(db, &store, &*clock, &state, &other_browser())
             .await
@@ -227,7 +227,19 @@ async fn login_flows_are_bound_and_single_use(backend: Backend) {
         .await
         .expect("consume")
         .expect("live one second before expiry");
-    assert_eq!(consumed, started);
+    assert_eq!(
+        consumed,
+        LoginFlow {
+            binding: binding.clone(),
+            provider: GITHUB,
+            nonce: Some("nonce-1".to_owned()),
+            pkce_verifier: Some("verifier-1".to_owned()),
+            redirect_uri: "https://drive.example.com/api/auth/external/callback".to_owned(),
+            return_path: "/files".to_owned(),
+            created_at: at(T0),
+            expires_at,
+        }
+    );
     assert_eq!(consumed.nonce.as_deref(), Some("nonce-1"));
     assert_eq!(consumed.pkce_verifier.as_deref(), Some("verifier-1"));
     assert_eq!(consumed.return_path, "/files");

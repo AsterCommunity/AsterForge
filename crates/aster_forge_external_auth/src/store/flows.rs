@@ -57,7 +57,8 @@ pub(crate) struct NewLoginFlow<'a> {
     pub(crate) return_path: &'a str,
 }
 
-/// A login flow its callback consumed.
+/// A login flow its callback consumed (only [`ExternalAuthFlowStore::consume_login_in`] makes
+/// one).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LoginFlow {
     pub(crate) binding: BrowserBinding,
@@ -192,7 +193,9 @@ where
 }
 
 impl ExternalAuthFlowStore {
-    /// Starts a login flow that expires `lifetime` after now.
+    /// Starts a login flow that expires `lifetime` after now, and returns that expiry. Only its
+    /// callback gets the flow back ([`Self::consume_login_in`]), so a pending flow is always made
+    /// from a consumed one.
     ///
     /// # Errors
     ///
@@ -205,7 +208,7 @@ impl ExternalAuthFlowStore {
         clock: &dyn Clock,
         flow: NewLoginFlow<'_>,
         lifetime: FlowLifetime,
-    ) -> Result<LoginFlow> {
+    ) -> Result<DateTime<Utc>> {
         check_optional(ExternalAuthField::Nonce, flow.nonce, NONCE_MAX_BYTES)?;
         check_optional(
             ExternalAuthField::PkceVerifier,
@@ -242,16 +245,7 @@ impl ExternalAuthFlowStore {
         .exec_without_returning(txn.transaction())
         .await
         .map_err(database)?;
-        Ok(LoginFlow {
-            binding: flow.binding.clone(),
-            provider: flow.provider,
-            nonce: flow.nonce.map(str::to_owned),
-            pkce_verifier: flow.pkce_verifier.map(str::to_owned),
-            redirect_uri: flow.redirect_uri.to_owned(),
-            return_path: flow.return_path.to_owned(),
-            created_at: now,
-            expires_at,
-        })
+        Ok(expires_at)
     }
 
     /// Consumes the login flow of `state` for its callback: locks the row by its key and the
