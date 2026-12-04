@@ -319,7 +319,11 @@ fn aad(account: AccountId, slot: Slot) -> String {
 /// and one reading is used for the step and every timestamp of the operation.
 ///
 /// It is a `ForgeStore` of the MFA domain: built only from a `ForgeReady` whose verified set
-/// contains both tables (`mfa::migrations()` extended).
+/// contains both tables (`mfa::migrations()` extended). Every `*_in` call must get an
+/// [`AuthTxn`] from a transaction on that same database (any connection or pool to it): the
+/// writes go to the transaction's database while [`MfaStore::status`] reads the verified one, so
+/// a transaction on another database, even one migrated the same way, writes where `status`
+/// never looks, and nothing reports it.
 #[derive(Clone)]
 pub struct MfaStore {
     db: DatabaseConnection,
@@ -623,8 +627,10 @@ impl MfaStore {
     ///
     /// The old codes are deleted before the new ones are inserted, in the auth transaction. On
     /// an error, return it from the `with_auth_transaction` callback so the transaction rolls
-    /// back (a cancelled call rolls back too): committing could keep the deletion without the
-    /// new codes. Show the codes only after `with_auth_transaction` returned `Ok` (committed),
+    /// back: committing could keep the deletion without the new codes. Cancelling the whole
+    /// `with_auth_transaction` call rolls back too, but cancelling only this method's future
+    /// inside the callback (a `timeout` around it, say) does not end the transaction: return that
+    /// timeout from the callback as an error, never swallow it and return `Ok`. Show the codes only after `with_auth_transaction` returned `Ok` (committed),
     /// so the user never writes down codes that were not stored.
     ///
     /// # Errors
@@ -713,11 +719,20 @@ impl MfaStore {
     /// and context and replaces any active secret and staged enrolment of the account.
     ///
     /// `last_used_step` carries the product's replay state over: the latest step it accepted a
-    /// code for (its own used-step records, at their maximum). Codes of that step and earlier
-    /// are then rejected, so a code the product accepted before the import cannot be accepted
-    /// again after it. `None` starts the replay marker empty, which is safe only when no code
-    /// the product accepted can still be in the window: **stop the product's TOTP verification
-    /// at least 90 seconds (three steps) before importing with `None`**.
+    /// code for (its own used-step records, at their maximum). The guarantee is about steps:
+    /// steps up to and including the mark are rejected after the import. That covers every code
+    /// the product accepted only if the product recorded the step Forge would spend, the later
+    /// one when two steps of the window share six digits; a product that recorded the earlier
+    /// one can see those digits accepted once more for the later step. A product that cannot
+    /// rule this out stops its TOTP verification until its last window has passed before the
+    /// import, as for `None`.
+    ///
+    /// `None` starts the replay marker empty, which is safe only when no step the product
+    /// accepted can still be in Forge's window: **stop the product's TOTP verification before
+    /// importing with `None`, for as long as its last accepted step can stay inside Forge's
+    /// window**. That is 90 seconds (three steps) when the product accepts at most one step
+    /// ahead, as Forge does, and its clock agrees with Forge's; add one step for each further step
+    /// it accepts ahead and the clock difference between the two.
     ///
     /// # Errors
     ///
@@ -784,9 +799,12 @@ impl MfaStore {
     /// decides who may do either.
     ///
     /// Two statements run in the auth transaction (the TOTP row, then the recovery codes). On an
-    /// error, return it from the `with_auth_transaction` callback so the transaction rolls back
-    /// (a cancelled call rolls back too): committing after the first statement could remove the
-    /// TOTP secret and keep the recovery codes. Report the reset only after
+    /// error, return it from the `with_auth_transaction` callback so the transaction rolls back:
+    /// committing after the first statement could remove the TOTP secret and keep the recovery
+    /// codes. Cancelling the whole `with_auth_transaction` call rolls back too, but cancelling only
+    /// this method's future inside the callback (a `timeout` around it, say) does not end the
+    /// transaction: return that timeout from the callback as an error, never swallow it and return
+    /// `Ok`. Report the reset only after
     /// `with_auth_transaction` returned `Ok` (committed).
     ///
     /// # Errors

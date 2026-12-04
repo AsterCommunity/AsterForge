@@ -109,7 +109,11 @@ cutover: stop old instances before the new one migrates. (#139)
   - `adopt_totp_secret_in` lets a product's one-off import migration move a
     secret it decrypted with its own key into Forge's table, with the latest
     step the product accepted (`Option<TotpStep>`) as the replay marker;
-    `None` needs the product's TOTP verification stopped for 90 s first.
+    `None` needs the product's TOTP verification stopped first, until its
+    last accepted step has left Forge's window (90 s when it accepts at most
+    one step ahead and the clocks agree). The mark rejects steps up to it;
+    it covers every accepted code only if the product recorded the later of
+    two same-digit steps, as Forge spends.
     (#142)
 - **`AccountId` and the auth lock-order witness** — `aster_forge_auth::AccountId(i64)`
   is the product's account id. With feature `store` (no database TLS backend),
