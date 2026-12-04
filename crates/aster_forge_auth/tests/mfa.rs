@@ -421,6 +421,26 @@ async fn envelope_of(db: &DatabaseConnection, account: AccountId) -> String {
     .expect("a factor row")
 }
 
+/// `account`'s recovery-code rows as (hash, used), in hash order.
+async fn recovery_rows(db: &DatabaseConnection, account: AccountId) -> Vec<(String, bool)> {
+    db.query_all_raw(Statement::from_string(
+        db.get_database_backend(),
+        format!(
+            "SELECT code_hash, CASE WHEN used_at IS NULL THEN 0 ELSE 1 END \
+             FROM {RECOVERY_TABLE} WHERE account_id = {account} ORDER BY code_hash"
+        ),
+    ))
+    .await
+    .expect("rows")
+    .into_iter()
+    .map(|row| {
+        let hash: String = row.try_get_by_index(0).expect("hash");
+        let used: i32 = row.try_get_by_index(1).expect("used");
+        (hash, used != 0)
+    })
+    .collect()
+}
+
 /// The rows `table` holds for `account`.
 async fn count_rows(db: &DatabaseConnection, table: &str, account: AccountId) -> i64 {
     db.query_one_raw(Statement::from_string(
@@ -1361,7 +1381,8 @@ async fn recovery_codes_are_single_use_and_per_account(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Counts are 1 to 32; a refused count changes nothing.
+/// Counts are 1 to 32; a refused count changes nothing: after each refused request the
+/// account's code rows (hash and whether used) are exactly the ones before it.
 async fn recovery_code_counts_are_1_to_32(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = ready_store(&database).await;
@@ -1374,6 +1395,8 @@ async fn recovery_code_counts_are_1_to_32(backend: Backend) {
     ))
     .expect("codes");
     assert_eq!(all.codes().len(), 32);
+    let before = recovery_rows(db, ALICE).await;
+    assert_eq!(before.len(), 32);
     for count in [0, MAX_RECOVERY_CODES + 1] {
         let error = committed!(db, ALICE, |auth| store
             .replace_recovery_codes_in(&auth, &*clock, count))
@@ -1387,6 +1410,11 @@ async fn recovery_code_counts_are_1_to_32(backend: Backend) {
                 }
             ),
             "{error:?}"
+        );
+        assert_eq!(
+            recovery_rows(db, ALICE).await,
+            before,
+            "count {count}: the codes are unchanged"
         );
     }
     assert_eq!(
