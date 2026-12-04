@@ -150,18 +150,19 @@ features = ["mfa"]
 toolchain = "msrv"
 checks = ["clippy", "doc"]
 
-# One-time verification tokens: the store and its migrations on SQLite, with no JWT; with
-# `mfa` too, so the schema snapshot check sees every set of the crate.
+# One-time verification tokens and cooldowns: the stores and their migrations on SQLite, with
+# no JWT; with `mfa` too, so the schema snapshot check sees every set of the crate.
 [[package.metadata.aster-forge.test]]
 name = "verification"
 no-default-features = true
 features = ["mfa", "verification", "migrations"]
-tests = ["lib", "verification"]
+tests = ["lib", "verification", "cooldown"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
 
-# A runtime-only consumer of the tokens: `verification` (with `store`) and no migrations.
+# A runtime-only consumer of the tokens and cooldowns: `verification` (with `store`) and no
+# migrations.
 [[package.metadata.aster-forge.test]]
 name = "verification-store"
 no-default-features = true
@@ -169,12 +170,13 @@ features = ["verification"]
 toolchain = "msrv"
 checks = ["clippy", "doc"]
 
-# The MFA and verification tables and the schema snapshots on PostgreSQL and MySQL.
+# The MFA, verification token and cooldown tables and the schema snapshots on PostgreSQL and
+# MySQL.
 [[package.metadata.aster-forge.test]]
 name = "containers"
 no-default-features = true
 features = ["database-container-tests"]
-tests = ["lib", "mfa", "verification"]
+tests = ["lib", "mfa", "verification", "cooldown"]
 services = ["postgres", "mysql"]
 toolchain = "msrv"
 checks = ["test"]
@@ -242,21 +244,24 @@ mfa = [
     "dep:tracing",
     "dep:zeroize",
 ]
-# One-time verification tokens (links and codes) in a Forge-owned table (domain
-# `com.astercosm.forge.auth`, `verification::migrations()` with `migrations`).
+# One-time verification tokens (links and codes) and the cooldowns between sends, in
+# Forge-owned tables (domain `com.astercosm.forge.auth`, `verification::migrations()` with
+# `migrations`).
 verification = [
     "store",
     "dep:aster_forge_crypto",
     "aster_forge_crypto/master-key",
+    "dep:aster_forge_validation",
     "dep:chrono",
     "dep:data-encoding",
     "dep:hmac",
     "dep:rand",
+    "dep:serde",
     "dep:sha2",
     "dep:zeroize",
 ]
-# Test-only: the MFA and verification tables on PostgreSQL and MySQL containers
-# (needs Docker).
+# Test-only: the MFA, verification token and cooldown tables on PostgreSQL and MySQL
+# containers (needs Docker).
 database-container-tests = ["mfa", "verification", "migrations"]
 
 [dependencies]
@@ -340,6 +345,11 @@ required-features = ["mfa", "migrations"]
 [[test]]
 name = "verification"
 path = "tests/verification.rs"
+required-features = ["verification", "migrations"]
+
+[[test]]
+name = "cooldown"
+path = "tests/cooldown.rs"
 required-features = ["verification", "migrations"]
 
 [[test]]

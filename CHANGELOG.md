@@ -31,6 +31,9 @@ own migrations. Its entries (see the crate docs for the table shapes):
   Products' `contact_verification_tokens` (and Drive's `mfa_email_codes`) are
   discarded at adoption, not imported: outstanding links and codes stop working
   and users request new ones.
+- `com.astercosm.forge.auth/m20261203_000002_verification_cooldowns` (same set)
+  — `aster_forge_auth_verification_cooldowns`. Nothing is imported: products
+  derived their cooldowns from token timestamps, and those tokens are discarded.
 
 Products adopting it add one import migration per legacy table (see
 **Forge-owned tables in their own history**). The adoption release needs a hard
@@ -73,8 +76,9 @@ cutover: stop old instances before the new one migrates. (#139)
   reordered, and once every entry is released a schema change needs a new entry
   (`AddForgeColumns`, `CreateForgeTable`). Before the first release nothing is stamped, and
   `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1` regenerates the snapshots (never a released schema).
-  `aster_forge_db_migration`, `aster_forge_audit`, `aster_forge_auth` (MFA and verification
-  tokens, checked together in `tests/verification.rs` with `mfa` on), `aster_forge_mail` and
+  `aster_forge_db_migration`, `aster_forge_audit`, `aster_forge_auth` (MFA, verification
+  tokens and cooldowns, checked together in `tests/verification.rs` with `mfa` on),
+  `aster_forge_mail` and
   `aster_forge_tasks` commit theirs. (#169)
 - **One-time verification tokens in `aster_forge_auth` (feature `verification`)** —
   links and codes in `aster_forge_auth_verification_tokens`, domain
@@ -105,6 +109,32 @@ cutover: stop old instances before the new one migrates. (#139)
   - `AuthTxn` stores generic over the holder bound `stage::Holder` (sealed).
     The MFA and verification tests share `tests/database_support`, and the
     schema snapshots of both domains are checked by one test. (#150)
+- **Verification cooldowns in `aster_forge_auth` (feature `verification`)** —
+  how often something is sent per purpose and subject, in
+  `aster_forge_auth_verification_cooldowns` (domain `com.astercosm.forge.auth`,
+  the second entry of `verification::migrations()`), with `CooldownStore`
+  (built with a `CooldownKey`) as its store. It closes #150 with the tokens.
+  - `try_start_in(&AuthTxn<'_, Cooldown, H>, &dyn Clock, &VerificationPurpose,
+    &[CooldownSubject], CooldownPeriod)` starts the cooldowns of all its
+    subjects or none: `CooldownDecision::Started`, or `CoolingDown {
+    retry_after }` (the longest wait, 1 second to the period) with nothing
+    changed. A refusal never extends a cooldown; started at `t0`, a subject
+    refuses through `t0 + period - 1` and starts again at `t0 + period`.
+  - The start is a write of the caller's transaction: a rolled-back send
+    leaves no cooldown, and instances agree exactly (no cache, no fallback).
+    Rows are locked in digest order with ensure-and-lock, so starts of
+    overlapping subjects in any order queue instead of deadlocking, and the
+    clock is read after the locks.
+  - Subjects are `CooldownSubject::Subject` (a `VerificationSubject`: an
+    account held by the transaction, else `AccountNotHeld`; a flow; a product
+    flow) or `CooldownSubject::Address` (a `NormalizedEmail`, registered or
+    not, as `address:<email>`). Only the HMAC-SHA-256 of the encoded subject is
+    stored, under `CooldownKey::derive(&MasterKey)` (label
+    `aster-forge/verification-cooldown/v1`); rotating the master key ends
+    running cooldowns early.
+  - `CooldownPeriod` (1 second to 1 day) deserializes from seconds and refuses
+    0 and larger values while configuration loads. Bounded `delete_expired`;
+    errors are `CooldownStoreError` with fixed `Display` texts. (#150)
 - **Second factors in `aster_forge_auth` (feature `mfa`)** — TOTP and
   recovery codes in Forge-owned tables, domain `com.astercosm.forge.auth.mfa`
   (`MFA_DOMAIN`, `mfa::migrations()`), with `MfaStore` as their store.
