@@ -20,6 +20,7 @@
 //! row. A concurrent writer waits for the transaction instead of being overwritten by a decision
 //! made on an older read.
 
+use aster_forge_api::CursorSlice;
 use aster_forge_db::lock::LockingSelect;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::{DbError, transaction};
@@ -83,6 +84,11 @@ pub enum SystemConfigStoreError {
         /// The sensitive key.
         key: String,
     },
+    /// The page could not be built from the fetched rows (`CursorSlice::from_overfetch`; only a
+    /// limit beyond the platform's `usize`, which the clamp to
+    /// [`SYSTEM_CONFIG_PAGE_MAX_LIMIT`] rules out).
+    #[error("the system config page could not be built")]
+    Page(#[source] aster_forge_api::ApiError),
     /// The registry's defaults are invalid (a normalizer or dependency validator rejected one).
     #[error("the config registry's defaults are invalid")]
     InvalidRegistry(#[source] ConfigCoreError),
@@ -140,17 +146,6 @@ pub struct SystemConfigPageRequest {
     pub limit: u64,
     /// The last id of the previous page; `None` for the first page.
     pub after_id: Option<i64>,
-}
-
-/// One page of [`SystemConfigStore::list_page`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SystemConfigPage {
-    /// The rows, by ascending id.
-    pub items: Vec<SystemConfigEntry>,
-    /// Rows in the table.
-    pub total: u64,
-    /// Whether more rows follow the last one.
-    pub has_more: bool,
 }
 
 /// What [`SystemConfigStore::ensure_defaults`] did.
@@ -257,19 +252,23 @@ impl SystemConfigStore {
             .collect())
     }
 
-    /// One page by ascending id, after `request.after_id`.
+    /// One page by ascending id, after `request.after_id`: an `aster_forge_api` cursor slice
+    /// (`items`, `total`, `has_more`), built from one overfetched row.
     ///
     /// # Errors
     ///
     /// [`SystemConfigStoreError::Database`] when a query fails.
-    pub async fn list_page(&self, request: SystemConfigPageRequest) -> Result<SystemConfigPage> {
+    pub async fn list_page(
+        &self,
+        request: SystemConfigPageRequest,
+    ) -> Result<CursorSlice<SystemConfigEntry>> {
         let limit = request.limit.clamp(1, SYSTEM_CONFIG_PAGE_MAX_LIMIT);
         let total = Entity::find().count(&self.db).await.map_err(database)?;
         let mut query = Entity::find();
         if let Some(after_id) = request.after_id {
             query = query.filter(Column::Id.gt(after_id));
         }
-        let mut items: Vec<SystemConfigEntry> = query
+        let items = query
             .order_by_asc(Column::Id)
             .limit(limit + 1)
             .all(&self.db)
@@ -278,14 +277,7 @@ impl SystemConfigStore {
             .into_iter()
             .map(Model::into_entry)
             .collect();
-        // At most 101 rows: the conversion cannot fail.
-        let has_more = items.len() > usize::try_from(limit).unwrap_or(usize::MAX);
-        items.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        Ok(SystemConfigPage {
-            items,
-            total,
-            has_more,
-        })
+        CursorSlice::from_overfetch(items, total, limit).map_err(SystemConfigStoreError::Page)
     }
 
     /// The row with `key`.

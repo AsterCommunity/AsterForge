@@ -704,6 +704,7 @@ dependencies = [
 name = "aster_forge_config"
 version = "0.1.0-alpha.5"
 dependencies = [
+ "aster_forge_api",
  "aster_forge_config_macros",
  "aster_forge_db",
  "aster_forge_db_migration",
