@@ -79,7 +79,7 @@ fn indexes() -> Vec<AddedIndex> {
 - 给已有的表加列用 `AddForgeColumns`，它**只能表达扩张**，由类型保证：列只能是 `AddedColumn::nullable(名, 类型)` 或 `AddedColumn::with_default(名, 类型, 常量)`（`NOT NULL DEFAULT 常量`，旧版本写入时不带这一列也会落到默认值）；索引只能是非唯一的 `AddedIndex::new(名, 列)`；没有删除、改名、改类型的写法，也没有唯一、主键、自增。按后端不同的类型用 `ddl::timestamp_type(backend)`、`ddl::binary_key_type(backend, 长度)`。每一列都先查 `has_column`、每个索引先查 `has_index`，中途中断后重跑会补完（MySQL 没有 `ADD COLUMN IF NOT EXISTS`，DDL 也不在事务里）。`SQLite` 只接受常量、非 NULL 的默认值；MySQL 的 `TEXT`、`BLOB` 不能有字面默认值，带默认值的列用 `varchar`。收缩类的步骤（删列、收紧约束）以后需要时另立条目类型。
 - 其他 DDL 的条目直接实现 `MigrationTrait`。
 - 条目名只能是 `[a-z][a-z0-9_]*`、最长 126 字节（不含 `/`，所以 `<领域>/<条目名>` 只有一种拆法），同一个集合里不能重名。序号在领域内从 `000001` 起算。
-- 领域 crate 依赖 `aster_forge_db`、`aster_forge_db_migration` 时一律 `default-features = false`，不选 TLS 后端。
+- 领域 crate 依赖 `aster_forge_db`、`aster_forge_db_migration` 时一律 `default-features = false`，不选 TLS 后端。数据库 TLS 后端由产品在 `aster_forge_db_migration`（或 `aster_forge_db`）上选：`rustls-aws-lc-rs`（默认）、`rustls-ring` 或 `native-tls`，原样转发给 `aster_forge_db`，见 [aster_forge_db 的数据库 TLS 后端](/crates/aster_forge_db/#数据库-tls-后端)。
 - feature `test-support`（只用于 dev-dependencies）提供每个领域都要跑的检查：`test_support::assert_forge_identifiers(&ENTRY)`（前缀与 63 字节上限，建表和加列两种条目都适用）、`test_support::assert_expand_only(&ENTRY)`（加列条目渲染出的 DDL 在每个后端上都只是扩张：可空或非 NULL 常量默认值，没有唯一、主键、自增、生成列、外键、检查约束，索引不唯一；用来兜住借 `ColumnType::custom` 夹带约束的写法）和 `test_support::assert_schema_equals_entities(&migrated, &expected, [EntityTable::of::<Entity>().index(..).binary_key(..)])`（schema 等于 entity），以及它所基于的 `test_support::capture_schema`（单张表的 `SchemaCapture`）。entity 是 crate 私有的，所以后者写成领域 crate 的单元测试，在三个后端上跑。
 
 ### 结构：migration 是历史，entity 是当前状态
@@ -187,14 +187,21 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 }
 ```
 
-`aster_forge_audit::legacy::import()`、`aster_forge_mail::legacy::import()`、`aster_forge_tasks::legacy::import()`、`aster_forge_runtime::legacy::import()` 和 `aster_forge_config::legacy::import()` 给出每张表的列映射（`from_table(...)` 可改源表名）。领域 crate 用 `LegacyImport::new(legacy_table, target, columns, key)` 加 `.optional_columns(..)`、`.unique_keys(..)`、`.serial(..)` 描述自己的映射。`run(manager)` 的步骤：
+`aster_forge_audit::legacy::import()`、`aster_forge_mail::legacy::import()`、`aster_forge_tasks::legacy::import()`、`aster_forge_runtime::legacy::import()` 和 `aster_forge_config::legacy::import()` 给出每张表的列映射（`from_table(...)` 可改源表名）。领域 crate 用 `LegacyImport::new(legacy_table, target, columns, key)` 加 `.optional_columns(..)`、`.unique_keys(..)`、`.serial(..)`、`.derived_columns(..)` 描述自己的映射。
+
+Forge 表有、旧行没有的列用 `DerivedColumn { column, value }` 描述，导入在拷贝中从旧行算出它们，**从不修改旧表**：
+
+- `DerivedValue::PrefixedText { prefix, from }`：`prefix` 加旧列 `from` 的文本（例如幂等键 `legacy:<id>`），由数据库在 `INSERT … SELECT` 里计算。它可以是唯一键的一部分：冲突检查在任何写入之前就比较它，已导入的行也必须带着同一个值。
+- `DerivedValue::ComputedBytes { from, compute }`：数据库不能在所有后端上算出的值（SQLite 没有 SHA-256），由 `compute(&QueryResult)` 从旧行的 `from` 列算出。在拷贝事务里、插入之前对要插入的每一行算好（算失败就在任何写入之前拒绝），插入之后在同一事务里写入，所以没有已提交的行缺这个值。它不能是键，也不对中断后已导入的行做比较（它们在那次事务里已经写好）。需要单列整数主键。
+
+`run(manager)` 的步骤：
 
 1. **先检查，再修改**，失败时返回类型化的 `LegacyImportError`：
    - `TargetMissing`：Forge 没有先运行；
    - `ShapeMismatch { missing, unexpected }`：源表缺少映射的列，或有导入会丢掉的列；
-   - `DuplicateKeys { key, values }`：旧表里有按字节比较重复的唯一键（Forge 的 key 列按字节比较；旧表丢了唯一索引或用了不按字节比较的 collation 时可能出现），列出每个重复的值；
-   - `Conflicts { key, rows }`：旧行在唯一键上与 Forge 表中另一行冲突。
-2. **一个事务内、服务端** `INSERT … SELECT`（行不经过应用）：插入主键还不在 Forge 表里的旧行。同一事务内核对插入数 = 应缺数、且每条旧行都已存在，否则回滚（`CountMismatch` / `Incomplete`）。PostgreSQL 上把主键序列推到导入的 id 之后。
+   - `DuplicateKeys { key, values }`：旧表里有按字节比较重复的唯一键（Forge 的 key 列按字节比较；旧表丢了唯一索引或用了不按字节比较的 collation 时可能出现；`PrefixedText` 派生列按派生出的值比较），列出每个重复的值；
+   - `Conflicts { key, rows }`：旧行在唯一键上（包括 `PrefixedText` 派生列）与 Forge 表中另一行冲突，或主键相同而内容（含派生的文本）不同。
+2. **一个事务内、服务端** `INSERT … SELECT`（行不经过应用；只有 `ComputedBytes` 要读的列经过）：先算好 `ComputedBytes` 的值，插入主键还不在 Forge 表里的旧行，再写入算好的值。同一事务内核对插入数 = 应缺数、且每条旧行都已存在，否则回滚（`CountMismatch` / `Incomplete`）。PostgreSQL 上把主键序列推到导入的 id 之后。
 3. **最后才删除旧表**。MySQL 上这是非事务 DDL，所以只在全部核对通过之后执行。
 4. **幂等**：
    - 完成后重跑，发现没有旧表（`NoLegacyTable`）；
@@ -230,7 +237,7 @@ let ready = aster_forge_db_migration::run_product_migrations::<migration::Migrat
 .await?;
 ```
 
-`run_migrator_with_lock` 只在锁内跑单个 migrator，不跑 Forge 的 migration，只用于自行协调 Forge 迁移的高级场景。需要自行检查历史 migration 的产品，保留本地策略并传入 callback（callback 里同样要先运行 Forge 的迁移；优先改用 `run_product_migrations`）：
+自行协调迁移的高级场景用 `with_migration_lock`：它只持有同一把锁并运行传入的 callback，不跑 Forge 的 migration，也不返回 `ForgeReady`。需要自行检查历史 migration 的产品，保留本地策略并传入 callback（callback 里必须先运行 Forge 的迁移；产品仍应优先使用 `run_product_migrations`）：
 
 ```rust
 aster_forge_db_migration::with_migration_lock(writer_db, &options, |connection| {

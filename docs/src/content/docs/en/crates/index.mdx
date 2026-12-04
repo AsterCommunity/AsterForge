@@ -9,4 +9,6 @@ The crate pages on this site are **integration guides**: ownership boundaries, f
 
 docs.rs enables only default features unless told otherwise. Crates whose API sits behind features declare the features to document in `[package.metadata.docs.rs]` in their `Cargo.toml`: `all-features = true` where the features are compatible, and exactly one choice for mutually exclusive backends such as TLS or JWT (for example AWS-LC for `aster_forge_auth` and rustls for `aster_forge_mail`). Test-only features stay out of the docs.
 
+The crates below are organized by the layers of [RFC 0001](/en/rfcs/0001-crate-layers-and-domain-owned-tables/): dependencies only point downward, and the business domains (L2) are grouped by domain. Domain crates own their tables, and products use those tables through the crate's intent APIs.
+
 <CrateIndex locale="en" />

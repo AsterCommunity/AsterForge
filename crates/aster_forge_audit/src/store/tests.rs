@@ -1,17 +1,25 @@
-//! Store logic that needs no database: page slicing and request validation. The store's
-//! queries run against real databases in `tests/audit_table.rs`.
+//! Store logic that needs no database: entries, request validation and batch folding. The
+//! store's queries run against real databases in `tests/audit_table.rs`.
 
-use chrono::{TimeZone, Utc};
+use chrono::{SubsecRound, TimeZone, Utc};
 
-use super::entity::Model;
+use aster_forge_utils::idempotency_key::IdempotencyKey;
+
+use super::entity::{KeyColumn, Model};
 use super::{
-    AuditLogCreate, AuditLogCursorSlice, AuditLogEntry, AuditLogField, AuditLogFieldProblem,
-    AuditLogStoreError,
+    AuditLogCreate, AuditLogEntry, AuditLogField, AuditLogFieldProblem, AuditLogStoreError,
+    StoredBatch,
 };
+
+fn key(value: &str) -> IdempotencyKey {
+    IdempotencyKey::parse(value).expect("a valid key")
+}
 
 fn model(id: i64) -> Model {
     Model {
         id,
+        idempotency_key: KeyColumn(key(&format!("entry:{id}"))),
+        request_digest: vec![0; 32],
         user_id: 1,
         action: "a".to_owned(),
         entity_type: "t".to_owned(),
@@ -21,34 +29,6 @@ fn model(id: i64) -> Model {
         ip_address: None,
         user_agent: None,
         created_at: Utc.timestamp_opt(1_780_000_000, 0).single().expect("time"),
-    }
-}
-
-fn models(count: i64) -> Vec<Model> {
-    (1..=count).map(model).collect()
-}
-
-/// The query over-fetches one row: exactly `limit` rows is the last page, `limit + 1` rows is
-/// cut to `limit` with another page after it.
-#[test]
-fn over_fetch_slices_at_the_limit() {
-    for (fetched, limit, kept, has_more) in [
-        (0, 1, 0, false),
-        (1, 1, 1, false),
-        (2, 1, 1, true),
-        (199, 200, 199, false),
-        (200, 200, 200, false),
-        (201, 200, 200, true),
-    ] {
-        let slice = AuditLogCursorSlice::from_overfetch(models(fetched), 7, limit);
-        assert_eq!(slice.items.len(), kept, "{fetched} rows, limit {limit}");
-        assert_eq!(slice.has_more, has_more, "{fetched} rows, limit {limit}");
-        assert_eq!(slice.total, 7);
-        let ids: Vec<i64> = slice.items.iter().map(|item| item.id).collect();
-        assert_eq!(
-            ids,
-            (1..=i64::try_from(kept).expect("small")).collect::<Vec<_>>()
-        );
     }
 }
 
@@ -65,6 +45,7 @@ fn entries_carry_every_column_of_the_row() {
         entry,
         AuditLogEntry {
             id: 9,
+            idempotency_key: key("entry:9"),
             user_id: row.user_id,
             action: row.action,
             entity_type: row.entity_type,
@@ -80,6 +61,7 @@ fn entries_carry_every_column_of_the_row() {
 
 fn request() -> AuditLogCreate {
     AuditLogCreate {
+        idempotency_key: key("limits"),
         user_id: 0,
         action: "a".repeat(64),
         entity_type: "t".repeat(64),
@@ -303,4 +285,192 @@ fn error_texts_are_fixed() {
             .to_string()
             .contains("alice")
     );
+}
+
+/// A batch folds requests repeating a key with the same content into one entry, whatever their
+/// `created_at`, and refuses a key repeated with any other content before the database is
+/// touched; distinct keys stay distinct, in request order.
+#[test]
+fn a_batch_folds_repeated_keys_and_refuses_different_content() {
+    let first = AuditLogCreate {
+        details: Some("{}".to_owned()),
+        ..request()
+    };
+    let base = || first.clone();
+    let later = AuditLogCreate {
+        created_at: base().created_at + chrono::Duration::seconds(5),
+        ..base()
+    };
+    let other = AuditLogCreate {
+        idempotency_key: key("other"),
+        ..base()
+    };
+    let batch =
+        StoredBatch::new(&[base(), later, other.clone(), base()]).expect("one entry per key");
+    assert_eq!(batch.outcome().entries, 2);
+    let keys: Vec<&str> = batch
+        .entries
+        .iter()
+        .map(|entry| entry.request.idempotency_key.as_str())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            base().idempotency_key.as_str(),
+            other.idempotency_key.as_str()
+        ]
+    );
+    assert_eq!(
+        batch.entries[0].request.created_at,
+        base().created_at.trunc_subsecs(6),
+        "the first request of the key is stored"
+    );
+
+    let changes: [fn(&mut AuditLogCreate); 8] = [
+        |r| r.user_id += 1,
+        |r| {
+            r.action.pop();
+        },
+        |r| {
+            r.entity_type.pop();
+        },
+        |r| r.entity_id = Some(1),
+        |r| r.entity_name = None,
+        |r| r.details = Some("[]".to_owned()),
+        |r| r.ip_address = None,
+        |r| r.user_agent = None,
+    ];
+    for (index, change) in changes.into_iter().enumerate() {
+        let mut different = base();
+        change(&mut different);
+        let error = StoredBatch::new(&[base(), different])
+            .err()
+            .unwrap_or_else(|| panic!("change {index} was folded into the first request"));
+        assert!(
+            matches!(error, AuditLogStoreError::IdempotencyConflict),
+            "change {index}: {error:?}"
+        );
+    }
+    assert_eq!(
+        StoredBatch::new(&[]).expect("empty").outcome().entries,
+        0,
+        "an empty batch has no entries"
+    );
+}
+
+/// The conflict names no key and no value.
+#[test]
+fn the_conflict_text_is_fixed() {
+    assert_eq!(
+        AuditLogStoreError::IdempotencyConflict.to_string(),
+        "the audit log idempotency key is already used by a different request"
+    );
+}
+
+/// Chunks never pass the backend's bind-parameter limit: every column of a row counts, every
+/// entry lands in exactly one chunk, in order, and only the last chunk is short.
+#[test]
+fn chunks_stay_within_the_bind_parameter_limit() {
+    use sea_orm::{DatabaseBackend, Iterable};
+
+    let columns = super::entity::Column::iter().count();
+    for backend in [
+        DatabaseBackend::Sqlite,
+        DatabaseBackend::Postgres,
+        DatabaseBackend::MySql,
+    ] {
+        let limit = aster_forge_db::bind_limit::max_bind_parameters(backend);
+        let rows = limit / columns;
+        for count in [0, 1, rows - 1, rows, rows + 1, 2 * rows + 1] {
+            let requests: Vec<AuditLogCreate> = (0..count)
+                .map(|index| AuditLogCreate {
+                    idempotency_key: key(&format!("chunk:{index}")),
+                    entity_name: None,
+                    details: None,
+                    user_agent: None,
+                    ..request()
+                })
+                .collect();
+            let chunks = StoredBatch::new(&requests)
+                .expect("valid")
+                .into_chunks(backend);
+            assert_eq!(chunks.len(), count.div_ceil(rows), "{backend:?} {count}");
+            for (index, chunk) in chunks.iter().enumerate() {
+                assert!(chunk.len() * columns <= limit, "{backend:?} {count}");
+                if index + 1 < chunks.len() {
+                    assert_eq!(chunk.len(), rows, "{backend:?} {count}: a full chunk");
+                }
+            }
+            let keys: Vec<&str> = chunks
+                .iter()
+                .flatten()
+                .map(|entry| entry.request.idempotency_key.as_str())
+                .collect();
+            let expected: Vec<&str> = requests
+                .iter()
+                .map(|request| request.idempotency_key.as_str())
+                .collect();
+            assert_eq!(
+                keys, expected,
+                "{backend:?} {count}: every entry once, in order"
+            );
+        }
+    }
+}
+
+/// `AuditLogBatchError` shows no record value, key or driver text in `Debug` or `Display`, for
+/// every variant of its error; the driver error stays reachable through `error`.
+#[test]
+fn batch_errors_show_no_values_or_driver_text() {
+    use super::AuditLogBatchError;
+
+    let record = AuditLogCreate {
+        idempotency_key: key("secret-key"),
+        entity_name: Some("alice-secret".to_owned()),
+        details: Some(r#"{"token":"s3cr3t"}"#.to_owned()),
+        ..request()
+    };
+    let errors = [
+        AuditLogStoreError::Database(aster_forge_db::DbError::database_operation_classified(
+            "duplicate key value (entity_name)=(alice-secret) secret-key",
+            aster_forge_db::DatabaseErrorKind::UniqueConstraint,
+        )),
+        AuditLogStoreError::IdempotencyConflict,
+        AuditLogStoreError::InvalidEntry {
+            field: AuditLogField::Details,
+            problem: AuditLogFieldProblem::ContainsNul,
+        },
+    ];
+    let expected = [
+        "AuditLogBatchError { error: Database { kind: Some(UniqueConstraint), retryable: false, \
+         commit_outcome_unknown: false, .. }, unconfirmed: 2 }",
+        "AuditLogBatchError { error: IdempotencyConflict, unconfirmed: 2 }",
+        "AuditLogBatchError { error: InvalidEntry { field: Details, problem: ContainsNul }, \
+         unconfirmed: 2 }",
+    ];
+    for (error, expected) in errors.into_iter().zip(expected) {
+        let failure = AuditLogBatchError {
+            error,
+            unconfirmed: vec![record.clone(), record.clone()],
+        };
+        let shown = format!("{failure:?}");
+        assert_eq!(shown, expected);
+        let displayed = failure.to_string();
+        assert_eq!(
+            displayed,
+            "an audit log batch stopped with 2 requests unconfirmed"
+        );
+        for secret in ["alice-secret", "secret-key", "s3cr3t"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+    }
+    let failure = AuditLogBatchError {
+        error: AuditLogStoreError::Database(aster_forge_db::DbError::database_operation(
+            "driver text (alice-secret)",
+        )),
+        unconfirmed: Vec::new(),
+    };
+    let source = std::error::Error::source(&failure).expect("the store error");
+    let driver = std::error::Error::source(source).expect("the driver error");
+    assert!(driver.to_string().contains("alice-secret"));
 }

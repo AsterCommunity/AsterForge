@@ -2,7 +2,8 @@
 //!
 //! This crate contains framework-neutral `SeaORM` helpers: connection setup, retry policy, offset
 //! pagination, full-text search query helpers, whitelisted sorting, transaction wrappers with
-//! outcome-aware side effects and read snapshots, and backend-aware row locking.
+//! outcome-aware side effects and read snapshots, backend-aware row locking, and the per-backend
+//! bind-parameter limit that batch statements are split by.
 //! Product migrations, entities, and repository-specific query logic intentionally remain outside
 //! this crate.
 #![cfg_attr(
@@ -17,15 +18,20 @@
     )
 )]
 
-// sqlx (through sea-orm) silently prefers native-tls when both runtimes are compiled in, so
-// "both" would leave the backend to whichever dependency edge enabled the second one (#166).
-#[cfg(all(feature = "rustls", feature = "native-tls"))]
+// One TLS backend per crate (#166): sqlx silently prefers native-tls when both are compiled in,
+// and ring over aws-lc-rs, so a second one would leave the choice to a dependency edge.
+#[cfg(any(
+    all(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
+    all(feature = "rustls-aws-lc-rs", feature = "native-tls"),
+    all(feature = "rustls-ring", feature = "native-tls"),
+))]
 compile_error!(
-    "aster_forge_db: features `rustls` and `native-tls` select the database TLS backend and are \
-     mutually exclusive; enable exactly one (`native-tls` needs `default-features = false`), and \
-     find the edge that enabled the other with `cargo tree -e features -i aster_forge_db`"
+    "aster_forge_db: features `rustls-aws-lc-rs`, `rustls-ring` and `native-tls` choose the \
+     database TLS backend and are mutually exclusive; enable exactly one (or none), and find the \
+     edge that enabled another with `cargo tree -e features -i aster_forge_db`"
 );
 
+pub mod bind_limit;
 pub mod connection;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -190,6 +196,27 @@ pub enum DbError {
     /// Operation failed with an error that should not be retried.
     #[error("non-retryable error: {0}")]
     NonRetryable(String),
+    /// The database URL requires TLS (`sslmode=require` and stricter on `PostgreSQL`,
+    /// `ssl-mode=REQUIRED` and stricter on `MySQL`), but this crate was built without a TLS
+    /// backend; the source names the feature to enable. Not retryable: nothing connected.
+    #[error("the database URL requires TLS, which this build lacks")]
+    Tls(#[source] aster_forge_tls::TlsNotCompiled),
+    /// The database URL names no supported backend. Forge connects to `sqlite`,
+    /// `postgres`/`postgresql` and `mysql` URLs only (`MariaDB` is not supported, #174). Returned
+    /// by configuration validation, before any connection; not retryable.
+    #[error(
+        "unsupported database URL scheme {}: use a `sqlite:`, `postgres://`, `postgresql://` or `mysql://` URL",
+        describe_scheme(.scheme.as_deref())
+    )]
+    UnsupportedUrlScheme {
+        /// The URL's scheme, or `None` when the URL has no `scheme://` prefix (the text before
+        /// a bare `:` may be a username, so it is not echoed).
+        scheme: Option<String>,
+    },
+}
+
+fn describe_scheme(scheme: Option<&str>) -> String {
+    scheme.map_or_else(|| "(none)".to_string(), |scheme| format!("`{scheme}`"))
 }
 
 impl DbError {

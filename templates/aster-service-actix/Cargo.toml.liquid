@@ -25,7 +25,6 @@ aster_forge_alloc = { git = "https://github.com/AsterCommunity/AsterForge", pack
 aster_forge_api = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_api" }
 aster_forge_api_docs_macros = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_api_docs_macros" }
 aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_audit" }
-aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_auth" }
 aster_forge_cache = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_cache" }
 aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_config" }
 aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_crypto" }
@@ -49,7 +48,9 @@ sea-orm = { version = "2.0.4", default-features = false }
 sea-orm-migration = { version = "2.0.4", default-features = false }
 serde = "1.0.229"
 serde_json = "1.0.154"
-testcontainers = "0.28"
+# Without its default `ring` feature, which would put a second rustls provider into the
+# product; bollard's provider-less rustls then uses the product's provider.
+testcontainers = { version = "0.28", default-features = false }
 thiserror = "2"
 tikv-jemallocator = "0.7"
 tokio = "1"
@@ -143,9 +144,6 @@ aster_forge_alloc.workspace = true
 aster_forge_api.workspace = true
 aster_forge_api_docs_macros.workspace = true
 aster_forge_audit = { workspace = true, features = ["store"] }
-# Selects the JWT crypto backend (`aws-lc-rs` by default) that the scrape checker's password
-# runtime is compiled with; the template issues no tokens itself.
-aster_forge_auth.workspace = true
 aster_forge_cache = { workspace = true, features = ["memory", "redis", "runtime-component"] }
 aster_forge_config = { workspace = true, features = ["db", "redis-pubsub"] }
 aster_forge_db.workspace = true
@@ -155,7 +153,7 @@ aster_forge_metrics = { workspace = true, features = ["cache", "db"] }
 aster_forge_middleware = { workspace = true, features = ["metrics", "metrics-auth"] }
 aster_forge_observability.workspace = true
 aster_forge_panic.workspace = true
-# Selects the Redis TLS backend for cache and config sync, once (rustls by default; `native-tls`
+# Selects the Redis TLS backend for cache and config sync, once (`rustls-aws-lc-rs` by default; `native-tls`
 # with `default-features = false`). Cache, events and config never select it themselves.
 aster_forge_redis.workspace = true
 aster_forge_runtime = { workspace = true, features = ["db"] }
@@ -163,7 +161,10 @@ aster_forge_tasks = { workspace = true, features = ["runtime-component"] }
 aster_forge_utils.workspace = true
 config = { workspace = true, features = ["toml"] }
 rust-embed = { workspace = true, features = ["interpolate-folder-path"] }
-sea-orm = { workspace = true, features = ["sqlx-sqlite", "runtime-tokio-rustls", "macros"] }
+# sea-orm's tokio runtime without TLS: the database TLS backend is chosen once, on
+# `aster_forge_db` (its default `rustls-aws-lc-rs`). `runtime-tokio-rustls` would bring in
+# sqlx's ring provider next to aws-lc-rs, which `aster_forge_tls` refuses at compile time.
+sea-orm = { workspace = true, features = ["sqlx-sqlite", "runtime-tokio", "macros"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
@@ -180,7 +181,7 @@ utoipa-swagger-ui = { workspace = true, features = ["actix-web", "vendored"], op
 aster_forge_crypto = { workspace = true, features = ["password"] }
 aster_forge_db_migration.workspace = true
 aster_forge_test.workspace = true
-sea-orm-migration = { workspace = true, features = ["sqlx-mysql", "sqlx-postgres", "sqlx-sqlite", "runtime-tokio-rustls"] }
+sea-orm-migration = { workspace = true, features = ["sqlx-mysql", "sqlx-postgres", "sqlx-sqlite", "runtime-tokio"] }
 testcontainers = { workspace = true, features = ["reusable-containers"] }
 
 [build-dependencies]

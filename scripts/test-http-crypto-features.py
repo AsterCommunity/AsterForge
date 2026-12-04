@@ -15,7 +15,7 @@ ENV = dict(os.environ, CARGO_TARGET_DIR=os.environ.get("CARGO_TARGET_DIR", str(R
 HTTP_TLS = ["rustls-aws-lc-rs", "rustls-ring", "native-tls", "native-tls-vendored"]
 HTTP_NON_TLS = ["json", "form", "query", "multipart", "stream", "blocking", "http2", "charset", "system-proxy"]
 HTTP = HTTP_NON_TLS + HTTP_TLS
-CRYPTO = ["password", "sha256", "hmac-sha256", "master-key", "secret-envelope"]
+CRYPTO = ["password", "sha256", "hmac", "master-key", "secret-envelope"]
 
 
 def cargo(path, args, features=(), failure=None):
@@ -174,7 +174,10 @@ edition = "2024"
 def mixed_provider_consumer(base):
     """Two rustls crypto providers in one product fail to compile in aster_forge_tls (#166).
 
-    Through Forge's own features the two meet in `aster_forge_tls`'s `compile_error!`.
+    Through Forge's own features the two meet in `aster_forge_tls`'s `compile_error!`. Through a
+    third-party dependency that enables the other provider on rustls directly, its compile-time
+    probe fails with E0659 (RFC 0003 rule 5): rustls would derive no process default, and
+    redis-rs and reqwest would panic at run time.
     """
     http = json.dumps(str(ROOT / "crates/aster_forge_http"))
     tls = json.dumps(str(ROOT / "crates/aster_forge_tls"))
@@ -182,6 +185,13 @@ def mixed_provider_consumer(base):
         ("forge-features", f'''aster_forge_http = {{ path = {http}, default-features = false, features = ["rustls-ring"] }}
 aster_forge_tls = {{ path = {tls}, features = ["aws-lc-rs"] }}
 ''', "are both enabled"),
+        # A third-party crate enabling the other provider, modeled by a direct rustls dependency.
+        ("ring-plus-third-party-aws-lc-rs", f'''aster_forge_http = {{ path = {http}, default-features = false, features = ["rustls-ring"] }}
+rustls = {{ version = "0.23", default-features = false, features = ["aws_lc_rs"] }}
+''', "`aws_lc_rs` is ambiguous"),
+        ("aws-lc-rs-plus-third-party-ring", f'''aster_forge_http = {{ path = {http} }}
+rustls = {{ version = "0.23", default-features = false, features = ["ring"] }}
+''', "`ring` is ambiguous"),
     ]:
         mixed = base / f"mixed-provider-{name}"
         mixed.mkdir()
@@ -272,10 +282,10 @@ def crypto_consumers(base):
         selected = [feature for index, feature in enumerate(CRYPTO) if mask & (1 << index)]
         cargo(crypto, ["run"], selected)
     print(f"PASS crypto: all {1 << len(CRYPTO)} feature combinations", flush=True)
-    for feature, absent in [("password", {"aes-gcm", "hkdf", "hmac", "sha2"}), ("sha256", {"argon2", "aes-gcm", "hkdf", "hmac"}), ("hmac-sha256", {"argon2", "aes-gcm", "hkdf"}), ("master-key", {"argon2", "aes-gcm", "base64"}), ("secret-envelope", {"argon2"})]:
+    for feature, absent in [("password", {"aes-gcm", "hkdf", "hmac", "sha2"}), ("sha256", {"argon2", "aes-gcm", "hkdf", "hmac"}), ("hmac", {"argon2", "aes-gcm", "hkdf"}), ("master-key", {"argon2", "aes-gcm", "base64"}), ("secret-envelope", {"argon2"})]:
         deps = resolved(crypto, [feature])
         assert not absent & deps.keys(), (feature, absent & deps.keys())
-    for function, args in [("sha256_hex", 'b"test"'), ("hash_password", '"test"'), ("hmac_sha256_hex", 'b"key", b"test"'), ("encrypt_secret", 'b"key", b"context", b"aad", b"test"')]:
+    for function, args in [("sha256_hex", 'b"test"'), ("hash_password", '"test"'), ("hmac_sha256_hex", 'b"key", b"test"'), ("hmac_sign", 'aster_forge_crypto::HmacAlgorithm::Sha256, b"key", b"test"'), ("encrypt_secret", 'b"key", b"context", b"aad", b"test"')]:
         negative(crypto, crypto_source, f"let _ = aster_forge_crypto::{function}({args})", f"cannot find function `{function}`")
     negative(crypto, crypto_source, "let _ = aster_forge_crypto::MasterKey::generate()", "MasterKey")
     negative(crypto, crypto_source, 'let _ = aster_forge_crypto::SecretContext::new("c")', "SecretContext")
@@ -334,7 +344,8 @@ def metrics_consumer(base):
 
 
 def database_consumer(base):
-    """A domain store (config's `store`) keeps the consumer's native-tls or rustls DB backend."""
+    """A domain store (config's `store`) keeps the consumer's native-tls or rustls DB backend, and
+    the default build (sqlx's rustls with aws-lc-rs, RFC 0003) has no ring."""
     database = base / "database-system-config"
     database.mkdir()
     (database / "src").mkdir()
@@ -345,7 +356,7 @@ version = "0.0.0"
 edition = "2024"
 [features]
 native = ["aster_forge_db/native-tls"]
-rustls = ["aster_forge_db/rustls"]
+rustls = ["aster_forge_db/rustls-aws-lc-rs"]
 [dependencies]
 aster_forge_db = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_db"))}, default-features = false }}
 aster_forge_config = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_config"))}, features = ["store"] }}
@@ -362,6 +373,12 @@ aster_forge_config = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_config
         deps = resolved(database, features)
         assert expected in deps and forbidden not in deps, (features, deps.keys())
     print("PASS the system config store preserves independent native/rustls DB backends", flush=True)
+    default_has_no_ring(base, "db")
+
+
+def redis_consumer(base):
+    """The Redis default build (redis-rs's rustls with aws-lc-rs, RFC 0003) has no ring."""
+    default_has_no_ring(base, "redis")
 
 
 # Each crate test plan (RFC 0002) that names this script runs its own section.
@@ -372,6 +389,8 @@ SECTIONS = {
     "aster_forge_metrics": metrics_consumer,
     "aster_forge_mail": mail_consumers,
     "aster_forge_db": database_consumer,
+    "aster_forge_redis": redis_consumer,
+    "aster_forge_tls": mixed_provider_consumer,
 }
 
 
@@ -380,7 +399,10 @@ def main():
     selected = sys.argv[1:] or list(SECTIONS)
     with tempfile.TemporaryDirectory(prefix="forge-feature-consumers-") as directory:
         for package in selected:
-            SECTIONS[package](Path(directory))
+            # Each section in its own directory: several share helpers that name their consumers.
+            section = Path(directory) / package
+            section.mkdir()
+            SECTIONS[package](section)
     print("PASS isolated dependency trees, downstream external auth and disabled APIs", flush=True)
 
 

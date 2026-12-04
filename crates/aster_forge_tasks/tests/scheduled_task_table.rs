@@ -52,7 +52,10 @@ fn entry(first_run_at: DateTime<Utc>) -> ScheduledTaskCatalogEntry<'static> {
     }
 }
 
-fn request(owner_id: &str, now: DateTime<Utc>) -> ScheduledTaskClaimRequest<'_> {
+fn request(
+    owner_id: &aster_forge_utils::id::RuntimeId,
+    now: DateTime<Utc>,
+) -> ScheduledTaskClaimRequest<'_> {
     ScheduledTaskClaimRequest {
         key: &KEY,
         owner_id,
@@ -301,16 +304,16 @@ async fn the_store_round_trip(backend: Backend) {
     );
 
     let claim = store
-        .claim_scheduled_task(request("runtime-a", now))
+        .claim_scheduled_task(request(&owner("runtime-a"), now))
         .await
         .expect("claim")
         .expect("due");
     assert_eq!(claim.key, KEY);
-    assert_eq!(claim.owner_id, "runtime-a");
+    assert_eq!(claim.owner_id, owner("runtime-a"));
     assert_eq!(claim.claimed_at, now);
     assert!(
         store
-            .claim_scheduled_task(request("runtime-b", now))
+            .claim_scheduled_task(request(&owner("runtime-b"), now))
             .await
             .expect("claim")
             .is_none(),
@@ -328,7 +331,7 @@ async fn the_store_round_trip(backend: Backend) {
     );
     assert!(
         store
-            .claim_scheduled_task(request("runtime-b", now))
+            .claim_scheduled_task(request(&owner("runtime-b"), now))
             .await
             .expect("claim")
             .is_none(),
@@ -341,7 +344,10 @@ async fn the_store_round_trip(backend: Backend) {
             .expect("release")
     );
     let taken = store
-        .claim_scheduled_task(request("runtime-b", now + chrono::Duration::seconds(1)))
+        .claim_scheduled_task(request(
+            &owner("runtime-b"),
+            now + chrono::Duration::seconds(1),
+        ))
         .await
         .expect("claim")
         .expect("released firing is claimable at once");
@@ -366,7 +372,7 @@ async fn renew_only_the_current_claim(
     now: DateTime<Utc>,
 ) -> ScheduledTaskClaim {
     let mut wrong_owner = claim.clone();
-    "runtime-b".clone_into(&mut wrong_owner.owner_id);
+    wrong_owner.owner_id = owner("runtime-b");
     let mut wrong_time = claim.clone();
     wrong_time.claimed_at += chrono::Duration::microseconds(1);
     for stale in [&wrong_owner, &wrong_time] {
@@ -440,7 +446,10 @@ async fn complete_only_the_current_claim(
     );
     assert!(
         store
-            .claim_scheduled_task(request("runtime-a", now + chrono::Duration::minutes(30)))
+            .claim_scheduled_task(request(
+                &owner("runtime-a"),
+                now + chrono::Duration::minutes(30)
+            ))
             .await
             .expect("claim")
             .is_none(),
@@ -448,7 +457,10 @@ async fn complete_only_the_current_claim(
     );
     assert!(
         store
-            .claim_scheduled_task(request("runtime-a", now + chrono::Duration::hours(1)))
+            .claim_scheduled_task(request(
+                &owner("runtime-a"),
+                now + chrono::Duration::hours(1)
+            ))
             .await
             .expect("claim")
             .is_some(),
@@ -464,7 +476,7 @@ async fn claim_expiry_is_the_exact_takeover_boundary(backend: Backend) {
     let now = at(0, 250_000);
     store.ensure_scheduled_task(entry(now)).await.expect("row");
     let claim = store
-        .claim_scheduled_task(request("runtime-a", now))
+        .claim_scheduled_task(request(&owner("runtime-a"), now))
         .await
         .expect("claim")
         .expect("due");
@@ -473,7 +485,7 @@ async fn claim_expiry_is_the_exact_takeover_boundary(backend: Backend) {
     assert!(
         store
             .claim_scheduled_task(request(
-                "runtime-b",
+                &owner("runtime-b"),
                 expiry - chrono::Duration::microseconds(1)
             ))
             .await
@@ -481,11 +493,11 @@ async fn claim_expiry_is_the_exact_takeover_boundary(backend: Backend) {
             .is_none()
     );
     let taken: ScheduledTaskClaim = store
-        .claim_scheduled_task(request("runtime-b", expiry))
+        .claim_scheduled_task(request(&owner("runtime-b"), expiry))
         .await
         .expect("claim")
         .expect("expired claim is reclaimable");
-    assert_eq!(taken.owner_id, "runtime-b");
+    assert_eq!(taken.owner_id, owner("runtime-b"));
     database.cleanup().await;
 }
 
@@ -538,7 +550,7 @@ async fn catalog_limits_and_distinct_keys(backend: Backend) {
         let claim = store
             .claim_scheduled_task(ScheduledTaskClaimRequest {
                 key,
-                owner_id: "runtime-a",
+                owner_id: &owner("runtime-a"),
                 now: at(61, 0),
                 claim_ttl: CLAIM_TTL,
             })
@@ -688,6 +700,10 @@ async fn legacy_ids(db: &DatabaseConnection) -> Vec<String> {
 async fn adoption_keeps_the_next_run(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
     PreAdoption::up(db, None).await.expect("legacy schema");
     let next_run = at(100, 5);
     seed_legacy(
@@ -706,7 +722,7 @@ async fn adoption_keeps_the_next_run(backend: Backend) {
     assert!(
         store
             .claim_scheduled_task(request(
-                "runtime-a",
+                &owner("runtime-a"),
                 next_run - chrono::Duration::microseconds(1)
             ))
             .await
@@ -714,7 +730,7 @@ async fn adoption_keeps_the_next_run(backend: Backend) {
             .is_none()
     );
     let claim = store
-        .claim_scheduled_task(request("runtime-a", next_run))
+        .claim_scheduled_task(request(&owner("runtime-a"), next_run))
         .await
         .expect("claim")
         .expect("due at the imported next run");
@@ -1003,4 +1019,17 @@ async fn postgres_schema_snapshot() {
 #[tokio::test]
 async fn mysql_schema_snapshot() {
     schema_snapshot(Backend::MySql).await;
+}
+
+/// The runtime id of test owner `name`: `runtime-`, the hex of `name`'s bytes, zero-padded to 32
+/// digits (names up to 16 bytes), so distinct names are distinct ids.
+fn owner(name: &str) -> aster_forge_utils::id::RuntimeId {
+    let hex: String = name
+        .bytes()
+        .flat_map(|byte| [byte >> 4, byte & 0x0f])
+        .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
+        .collect();
+    assert!(hex.len() <= 32, "test owner name too long: {name}");
+    aster_forge_utils::id::RuntimeId::parse(&format!("runtime-{hex:0<32}"))
+        .expect("a valid runtime id")
 }

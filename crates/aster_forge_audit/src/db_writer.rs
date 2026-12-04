@@ -28,8 +28,10 @@ use crate::{
 ///
 /// `Debug` and `Display` show only the failure class of [`Self::DirectFailed`]: database error
 /// text can echo row values (a unique-constraint violation quotes the duplicate key). The original
-/// failure stays reachable through the variant. [`Self::Invalid`] names the field and the rule,
-/// never the value.
+/// failure stays reachable through the variant: `WriteFailureCause::Persistence` holds the
+/// original [`AuditLogStoreError`], any of its variants (an [`AuditLogStoreError::IdempotencyConflict`]
+/// included); only [`AuditLogStoreError::Database`] carries a `DbError`. [`Self::Invalid`] names
+/// the field and the rule, never the value.
 #[non_exhaustive]
 pub enum AuditRecordError {
     /// The record failed validation and was never admitted.
@@ -44,7 +46,10 @@ pub enum AuditRecordError {
     /// The queue and the direct-write lane are full.
     Full,
     /// The record was accepted for a direct write, which failed. The writer keeps it
-    /// unconfirmed and may persist it later; do not write it again.
+    /// unconfirmed and may persist it later; writing the same request (same key) another way is
+    /// safe while its stored row exists. The failure keeps the original [`AuditLogStoreError`]
+    /// (`WriteFailureCause::Persistence`), which is a `DbError` only for
+    /// [`AuditLogStoreError::Database`].
     DirectFailed(WriteFailure<AuditLogStoreError>),
 }
 
@@ -59,7 +64,8 @@ impl AuditRecordError {
             // The batch writer validates nothing itself (`record` validates before admission), so
             // a database error here can only describe a failed write.
             RecordError::Invalid {
-                error: error @ AuditLogStoreError::Database(_),
+                error:
+                    error @ (AuditLogStoreError::Database(_) | AuditLogStoreError::IdempotencyConflict),
                 ..
             } => Self::DirectFailed(classify_failure(error)),
             RecordError::NotRunning(_) => Self::NotRunning,
@@ -160,8 +166,20 @@ impl Default for AuditLogBufferConfig {
 /// Queued admission acknowledges memory only. Mandatory audit should use
 /// [`AuditLogStore::create_in`] in the business transaction, or explicitly await `flush` and map
 /// failures at the product boundary.
-/// A failed or interrupted write remains available through `unconfirmed`; never replay an unknown
-/// commit without reconciling it first. Stop/join this writer before closing the database.
+/// A failed or interrupted write remains available through `unconfirmed`. The writer never replays
+/// an unknown commit itself; a product reconciles by writing the unconfirmed records again
+/// through [`AuditLogStore::create_many`] (in chunks within the backend's bind-parameter limit,
+/// keeping the chunks written before a failure), which is safe because each carries its
+/// idempotency key: entries the unknown commit stored are found, not written twice, as long as
+/// their rows still exist (see [`Self::unconfirmed`]). Stop/join this writer before closing the
+/// database.
+///
+/// Two unconfirmed records with one key and different content make the replay an
+/// [`AuditLogStoreError::IdempotencyConflict`] that refuses the whole batch before any write,
+/// the other records included. Before a replay the product separates such requests, keeps them
+/// for manual review and replays the rest; a conflict-free replay is written in chunks and keeps
+/// the chunks written before a failure. Nothing is lost meanwhile: the records stay in the writer
+/// and in the [`crate::preserve_unconfirmed`] file.
 pub struct AuditWriter {
     writer: ManagedBatchWriter<AuditLogCreate, AuditLogStoreError>,
 }
@@ -198,25 +216,14 @@ impl AuditWriter {
             move |requests: Vec<AuditLogCreate>| {
                 let store = store.clone();
                 async move {
-                    // A single transaction per chunk makes failure atomic and exposes uncertain
-                    // commit outcomes. Disable internal retries: the owner decides whether to retry.
-                    let retry = aster_forge_db::retry::RetryConfig {
-                        max_retries: 0,
-                        ..aster_forge_db::retry::RetryConfig::deadlock()
-                    };
-                    aster_forge_db::transaction::with_transaction_retry(
-                        store.connection(),
-                        &retry,
-                        move |txn| {
-                            let requests = requests.clone();
-                            Box::pin(async move { crate::store::create_rows(txn, requests).await })
-                        },
-                        |error: &AuditLogStoreError| {
-                            matches!(error, AuditLogStoreError::Database(error) if error.is_retryable())
-                        },
-                    )
-                    .await
-                    .map_err(classify_failure)
+                    // One transaction per chunk makes failure atomic and exposes uncertain commit
+                    // outcomes; a chunk wider than the backend's bind-parameter limit runs as
+                    // several statements inside it. No internal retries: the owner decides
+                    // whether to retry, and a retry of the same records is idempotent.
+                    crate::store::create_rows(store.connection(), &requests)
+                        .await
+                        .map(|_| ())
+                        .map_err(classify_failure)
                 }
             },
         );
@@ -233,10 +240,11 @@ impl AuditWriter {
     /// Admits an audit record. `Queued` acknowledges memory only; `DirectPersisted` acknowledges
     /// just this overflow record. A cancelled direct waiter does not revoke accepted admission.
     ///
-    /// A rejected record is dropped: the error never carries (or prints) its contents. Do not
-    /// retry it or write it another way. After [`AuditRecordError::DirectFailed`] the writer still
-    /// owns the record and may persist it later, so a second write risks a duplicate. Callers that
-    /// truly need a retry clone the request before calling.
+    /// A rejected record is dropped: the error never carries (or prints) its contents. After
+    /// [`AuditRecordError::DirectFailed`] the writer still owns the record and may persist it
+    /// later; writing the same request (same key) another way is safe while its stored row exists,
+    /// since the store finds the entry instead of storing it twice. Callers that need such a retry
+    /// clone the request before calling.
     ///
     /// # Errors
     /// [`AuditRecordError`] when the record is invalid, the writer is not running or full, or an
@@ -290,6 +298,17 @@ impl AuditWriter {
     }
     /// Copies unacknowledged records for product-controlled reconciliation. Stop the writer
     /// first for a stable recovery snapshot; these records must not be assumed absent from DB.
+    ///
+    /// Writing them again through [`AuditLogStore::create_many`] stores each entry once only
+    /// while the row an earlier, unconfirmed attempt stored still exists: the key is checked
+    /// against the table, not remembered elsewhere. A record whose row retention
+    /// ([`AuditLogStore::delete_before`]) already purged is created again by the replay, and
+    /// retention removes it again on its next pass.
+    ///
+    /// Two records with one key and different content make the whole replay batch an
+    /// [`AuditLogStoreError::IdempotencyConflict`] before any write, the other records
+    /// included: separate those requests first, keep them for manual review (they stay in the
+    /// [`crate::preserve_unconfirmed`] file), and replay the rest.
     #[must_use]
     pub fn unconfirmed(&self) -> Vec<AuditLogCreate> {
         self.writer.unconfirmed()
@@ -310,6 +329,7 @@ struct AuditRecoveryEnvelope {
 
 #[derive(Serialize)]
 struct AuditRecoveryRecord {
+    idempotency_key: String,
     user_id: i64,
     action: String,
     entity_type: String,
@@ -324,6 +344,7 @@ struct AuditRecoveryRecord {
 impl From<AuditLogCreate> for AuditRecoveryRecord {
     fn from(record: AuditLogCreate) -> Self {
         Self {
+            idempotency_key: record.idempotency_key.into_string(),
             user_id: record.user_id,
             action: record.action,
             entity_type: record.entity_type,
@@ -348,6 +369,11 @@ fn failure_classification<E>(failure: Option<&WriteFailure<E>>) -> Option<&'stat
 /// Persists unconfirmed audit records after a drain attempt. The output is for operator
 /// reconciliation only and is never replayed by Forge.
 ///
+/// The file (`version: 2`) carries each record's idempotency key, so writing the records again
+/// through [`AuditLogStore::create_many`] does not duplicate an entry whose row exists. It does
+/// re-create an entry whose row retention ([`AuditLogStore::delete_before`]) has purged since,
+/// which retention then removes again.
+///
 /// # Errors
 /// Returns filesystem, privacy validation, or serialization errors. No file is written when the
 /// writer has no unconfirmed records.
@@ -364,7 +390,8 @@ pub fn preserve_unconfirmed(writer: &AuditWriter, directory: &Path) -> io::Resul
         return Ok(None);
     }
     let envelope = AuditRecoveryEnvelope {
-        version: 1,
+        // Version 2 added each record's idempotency key (#232).
+        version: 2,
         requires_database_reconciliation: true,
         queued: snapshot.queued,
         direct_pending: snapshot.direct_pending,
@@ -423,9 +450,10 @@ fn classify_failure(error: AuditLogStoreError) -> WriteFailure<AuditLogStoreErro
             WriteFailureClass::UnknownCommit
         }
         AuditLogStoreError::Database(error) if error.is_retryable() => WriteFailureClass::Retryable,
-        AuditLogStoreError::Database(_) | AuditLogStoreError::InvalidEntry { .. } => {
-            WriteFailureClass::Permanent
-        }
+        // A conflict is a product bug (one key for two entries): retrying cannot fix it.
+        AuditLogStoreError::Database(_)
+        | AuditLogStoreError::InvalidEntry { .. }
+        | AuditLogStoreError::IdempotencyConflict => WriteFailureClass::Permanent,
     };
     WriteFailure::new(class, error)
 }
@@ -532,6 +560,11 @@ mod tests {
     use super::*;
     use aster_forge_db::{DatabaseErrorKind, DbError};
     use aster_forge_runtime::WriteFailureCause;
+    use aster_forge_utils::idempotency_key::IdempotencyKey;
+
+    fn key(value: &str) -> IdempotencyKey {
+        IdempotencyKey::parse(value).expect("a valid key")
+    }
 
     /// The record error stays small (Clippy's default 128-byte `result_large_err` threshold)
     /// and carries no record.
@@ -576,6 +609,7 @@ mod tests {
     #[test]
     fn invalid_record_errors_name_the_field_and_never_echo_values() {
         let mut record = crate::AuditLogCreate {
+            idempotency_key: key("invalid-record"),
             user_id: 1,
             action: format!("secret-{}", "x".repeat(80)),
             entity_type: "user".to_owned(),
@@ -619,6 +653,7 @@ mod tests {
     #[test]
     fn record_error_mapping_drops_the_record() {
         let record = crate::AuditLogCreate {
+            idempotency_key: key("dropped-record"),
             user_id: 1,
             action: "secret_action".to_owned(),
             entity_type: "user".to_owned(),
@@ -693,6 +728,11 @@ mod tests {
                 problem: AuditLogFieldProblem::Negative,
             })
             .class,
+            WriteFailureClass::Permanent
+        );
+        // One key for two entries is a product bug: retrying cannot resolve it.
+        assert_eq!(
+            classify_failure(AuditLogStoreError::IdempotencyConflict).class,
             WriteFailureClass::Permanent
         );
     }

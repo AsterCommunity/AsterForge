@@ -9,7 +9,7 @@ title: "RFC 0003：TLS 后端与 rustls 加密实现"
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#248](https://github.com/AsterCommunity/AsterForge/issues/248) |
 | 相关 | RFC 0001（#178）、RFC 0002（#195）、#166、#163、#215、#218 |
-| 修订 | 2026-12-03：规则 5 更正，依赖进程默认值的不只 redis，还有 `rustls-ring` 下的 reqwest；改为由 `aster_forge_tls::install_default_provider()` 统一安装；同日：规则 5 改为只由 feature 决定，Forge 在编译期检查 rustls（和 jsonwebtoken）中只编进一个加密实现，运行时不安装任何东西，JWT 也一样 |
+| 修订 | 2026-12-03：规则 5 更正，依赖进程默认值的不只 redis，还有 `rustls-ring` 下的 reqwest；改为由 `aster_forge_tls::install_default_provider()` 统一安装；同日：规则 5 改为只由 feature 决定，Forge 在编译期检查 rustls中只编进一个加密实现，运行时不安装任何东西；2026-12-04：#269 将 JWT 迁移到 Forge HMAC |
 
 ## 摘要
 
@@ -68,7 +68,7 @@ Forge 的很多 crate 各自都提供一对 TLS feature（db 的 `rustls`/`nativ
 
 **默认、并且推荐使用 aws-lc-rs。** 理由：
 - ring 有过供应链断档：RUSTSEC-2025-0007（2025-02-20，“ring is unmaintained”）在维护权转移后撤回；RUSTSEC-2025-0010 宣布 0.17 之前的版本不再维护。aws-lc-rs 由 AWS 维护。
-- aws-lc-rs 提供 FIPS 构建，jsonwebtoken、russh 和 reqwest 默认已经使用它，整个组织统一用一种加密实现，可以减少审计范围。
+- aws-lc-rs 提供 FIPS 构建，russh 和 reqwest 默认已经使用它，整个组织统一用一种加密实现，可以减少审计范围。
 
 ring 作为兼容选项保留，给不能使用 aws-lc-rs 的其他 Forge 使用者（例如缺少 C 工具链的构建环境）。AsterCommunity 自己的产品和 Forge 内部代码一律使用 aws-lc-rs。
 
@@ -82,7 +82,7 @@ ring 作为兼容选项保留，给不能使用 aws-lc-rs 的其他 Forge 使用
 
 ### 5. 进程默认值：只由 feature 决定，运行时不安装任何东西
 
-rustls 和 jsonwebtoken 都会在**恰好编进一个**加密实现时，根据 crate feature 自动确定进程默认值（rustls `crypto/mod.rs:245-267`，jsonwebtoken `crypto/mod.rs:116`）。依赖进程默认值的路径（redis-rs，以及 `rustls-ring` 下的 reqwest）因此不需要任何人在运行时安装。唯一的风险是产品或第三方依赖给 rustls 开了另一个加密实现，使自动选择失效（redis-rs 随后 panic）。Forge 在**编译期**排除这种情况：
+rustls 在**恰好编进一个**加密实现时，根据 crate feature 自动确定进程默认值（`crypto/mod.rs:245-267`）。依赖进程默认值的路径（redis-rs，以及 `rustls-ring` 下的 reqwest）因此不需要任何人在运行时安装。唯一的风险是产品或第三方依赖给 rustls 开了另一个加密实现，使自动选择失效（redis-rs 随后 panic）。Forge 在**编译期**排除这种情况：
 
 ```rust
 // aster_forge_tls，选定 aws-lc-rs 时（ring 时对称）
@@ -99,7 +99,7 @@ use ring as _;              // 两个 `ring` 同时存在 → E0659（名称歧�
 - rustls 的 `custom-provider` feature 会关闭自动选择，不支持。
 - 依赖 rustls 公开的模块名；有测试固定住这一点，升级 rustls 时如果模块名变化，测试会失败。
 
-`aster_forge_auth` 的 JWT 加密实现采用同样的方式：对 jsonwebtoken 的 `crypto::aws_lc` / `crypto::rust_crypto` 模块做同样的检查，删除 `initialize_jwt_crypto_provider()`、`CryptoProviderNotInitialized` 和 `CryptoProviderAlreadyInstalled`，产品启动时不再需要调用任何函数。
+`aster_forge_auth` 的 JWT 签名和验签由 `aster_forge_crypto` 的 HMAC 提供。这里的规则只约束 rustls。
 
 等 redis-rs 可以接收调用方构造的 rustls 配置以后（redis-rs#2601，跟踪 #249），再评估是否还需要依赖进程默认值。
 

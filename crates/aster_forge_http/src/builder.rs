@@ -301,7 +301,7 @@ impl HttpClientBuilder {
 /// FIXME(TLS): bypasses reqwest's missing ring feature (`rustls-no-provider` reads only an
 /// installed default, reqwest-0.13.5 `src/async_impl/client.rs:721`, panics at `:2499`) by
 /// triggering rustls's feature-derived default; remove when reqwest offers a ring provider feature
-/// or derives the default itself (tracked in #248).
+/// or derives the default itself (tracked in #249).
 #[cfg(feature = "rustls-ring")]
 fn derive_rustls_default() {
     drop(rustls::ClientConfig::builder());

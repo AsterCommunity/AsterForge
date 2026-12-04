@@ -2,8 +2,9 @@
 //!
 //! The container provides a root connection to the default `mysql` system database. Creating
 //! per-test databases and granting product users stays with the product test harness, which can
-//! register database names via [`crate::state::SharedContainerState::remember_resource`] so stale
-//! databases are pruned on later runs.
+//! register database names via [`crate::state::SharedContainerState::remember_resource`]: the
+//! databases a process of an earlier run left behind are dropped when a later run starts the
+//! container.
 
 use crate::database::connect_with_retry;
 use crate::state::{ContainerLease, ContainerStateLock, SharedContainerEndpoint};
@@ -24,13 +25,14 @@ pub const MYSQL_TEST_MAX_CONNECTIONS: u64 = 1_024;
 pub struct MysqlTestContainer {
     root_url: String,
     suite: TestContainerSuite,
-    stale_resources: Vec<String>,
     _container: Option<ContainerAsync<GenericImage>>,
     _lease: ContainerLease,
 }
 
 impl MysqlTestContainer {
-    /// Starts (or reuses) the shared `MySQL` container with `root`/`rootpass` credentials.
+    /// Starts (or reuses) the shared `MySQL` container with `root`/`rootpass` credentials, then
+    /// drops the databases registered by processes of earlier runs that no longer exist (never a
+    /// live process's, never a suite-scoped fixture) and forgets them.
     ///
     /// # Panics
     ///
@@ -60,13 +62,14 @@ impl MysqlTestContainer {
             {
                 lock.save(&state);
                 drop(lock);
-                return Self {
+                let fixture = Self {
                     root_url,
                     suite: suite.clone(),
-                    stale_resources,
                     _container: None,
                     _lease: ContainerLease::new(suite.clone(), "mysql"),
                 };
+                fixture.cleanup_databases(&stale_resources).await;
+                return fixture;
             }
             state.clear_endpoint();
         }
@@ -102,13 +105,14 @@ impl MysqlTestContainer {
         lock.save(&state);
         drop(lock);
 
-        Self {
+        let fixture = Self {
             root_url,
             suite: suite.clone(),
-            stale_resources,
             _container: Some(container),
             _lease: ContainerLease::new(suite.clone(), "mysql"),
-        }
+        };
+        fixture.cleanup_databases(&stale_resources).await;
+        fixture
     }
 
     /// Returns the root URL pointing at the `mysql` system database.
@@ -175,12 +179,6 @@ impl MysqlTestContainer {
             || self.root_url.clone(),
             |(base, _)| format!("{base}/{database}"),
         )
-    }
-
-    /// Returns resources left by test processes that no longer exist.
-    #[must_use]
-    pub fn stale_resources(&self) -> &[String] {
-        &self.stale_resources
     }
 
     /// Registers a product-owned resource, such as a per-test database name.
@@ -275,6 +273,38 @@ impl MysqlTestContainer {
             panic!("failed to close MySQL shared database admin connection: {error}")
         });
         self.forget_shared_resource(name);
+    }
+
+    /// Drops the databases of exited processes of earlier runs, forgetting each once it is gone.
+    ///
+    /// A drop that fails never stops `start`: the name stays registered (to this process, which
+    /// `start` made its owner), so the next run retries it, and the failure is reported on
+    /// stderr. A transient failure is cleaned up on a later run; a name `MySQL` can never drop
+    /// costs one failed `DROP` per run and nothing more.
+    async fn cleanup_databases(&self, names: &[String]) {
+        if names.is_empty() {
+            return;
+        }
+        let root = connect_with_retry(&self.root_url, "MySQL").await;
+        for name in names {
+            // Any name a product registered: quoted, never validated.
+            match root
+                .execute_unprepared(&format!(
+                    "DROP DATABASE IF EXISTS {}",
+                    quote_identifier(name)
+                ))
+                .await
+            {
+                Ok(_) => self.forget_resource(name),
+                Err(error) => eprintln!(
+                    "aster_forge_test: could not drop stale MySQL test database {name:?} \
+                     (kept registered, retried next run): {error}"
+                ),
+            }
+        }
+        root.close()
+            .await
+            .unwrap_or_else(|error| panic!("failed to close MySQL admin connection: {error}"));
     }
 }
 

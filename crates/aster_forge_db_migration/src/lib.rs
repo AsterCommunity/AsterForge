@@ -33,9 +33,7 @@ pub mod test_support;
 /// The proof [`run_product_migrations`] returns, re-exported for products that build their
 /// stores from it.
 pub use aster_forge_db::schema::ForgeReady;
-pub use coordination::{
-    MigrationFuture, MigrationLockOptions, run_migrator_with_lock, with_migration_lock,
-};
+pub use coordination::{MigrationFuture, MigrationLockOptions, with_migration_lock};
 pub use forge::ddl;
 pub use forge::{
     AddForgeColumns, AddedColumn, AddedIndex, CreateForgeTable, FORGE_ENTRY_NAME_MAX_LEN,

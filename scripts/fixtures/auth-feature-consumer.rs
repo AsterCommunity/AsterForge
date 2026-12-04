@@ -1,9 +1,8 @@
 //! Standalone consumer: its workspace and dependency resolution are independent of Forge's.
-//! The JWT part compiles only with a backend; the rest checks that the non-JWT features work
-//! on their own.
+//! Exercises each capability without relying on features unified by the Forge workspace.
 
 fn main() {
-    #[cfg(any(feature = "aws-lc-rs", feature = "rust-crypto"))]
+    #[cfg(feature = "jwt")]
     jwt::run();
     #[cfg(feature = "password")]
     assert!(aster_forge_auth::PasswordHashRuntime::new(1).is_ok());
@@ -16,7 +15,7 @@ fn main() {
     );
 }
 
-#[cfg(any(feature = "aws-lc-rs", feature = "rust-crypto"))]
+#[cfg(feature = "jwt")]
 mod jwt {
     use aster_forge_auth::{
         AccountPublicId, AuthTokenType, FixedClock, JwtAlgorithm, JwtKey, JwtPolicy, JwtSigner,
@@ -24,7 +23,6 @@ mod jwt {
     };
     use std::sync::Arc;
 
-    /// Signs and verifies with no provider installed: jsonwebtoken picks the one backend compiled.
     pub fn run() {
         for algorithm in [
             JwtAlgorithm::Hs256,

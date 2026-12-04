@@ -34,7 +34,6 @@ pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.tasks");
 // The key's limits (namespace, name, id) are the key types' own; only these two values reach the
 // store unvalidated.
 const SCHEDULED_TASK_DISPLAY_NAME_MAX_LEN: usize = 191;
-const SCHEDULED_TASK_OWNER_ID_MAX_LEN: usize = 191;
 
 /// The value of a scheduled task request that [`ScheduledTaskStoreError::InvalidEntry`] refers to.
 ///
@@ -45,8 +44,6 @@ const SCHEDULED_TASK_OWNER_ID_MAX_LEN: usize = 191;
 pub enum ScheduledTaskField {
     /// The operator-facing display name.
     DisplayName,
-    /// The runtime owner id of a claim.
-    OwnerId,
     /// The claim TTL.
     ClaimTtl,
     /// The next due timestamp of a completion.
@@ -57,7 +54,6 @@ impl std::fmt::Display for ScheduledTaskField {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::DisplayName => "scheduled task display name",
-            Self::OwnerId => "scheduled task owner id",
             Self::ClaimTtl => "scheduled task claim TTL",
             Self::NextRunAt => "scheduled task next run",
         })
@@ -343,7 +339,7 @@ async fn claim_due(
     let update = Entity::update_many()
         .col_expr(
             Column::ClaimOwnerId,
-            Expr::value(Some(request.owner_id.to_string())),
+            Expr::value(Some(request.owner_id.as_str())),
         )
         .col_expr(Column::ClaimExpiresAt, Expr::value(Some(claim_expires_at)))
         .col_expr(Column::LastClaimedAt, Expr::value(Some(request.now)))
@@ -362,7 +358,7 @@ async fn claim_due(
 
     Ok(Some(ScheduledTaskClaim {
         key: request.key.clone(),
-        owner_id: request.owner_id.to_string(),
+        owner_id: request.owner_id.clone(),
         scheduled_at: existing.next_run_at,
         claimed_at: request.now,
         claim_expires_at,
@@ -381,7 +377,7 @@ async fn renew_claim(
         .col_expr(Column::ClaimExpiresAt, Expr::value(Some(claim_expires_at)))
         .col_expr(Column::UpdatedAt, Expr::value(renewal.now))
         .filter(Column::TaskId.eq(renewal.claim.key.id()))
-        .filter(Column::ClaimOwnerId.eq(renewal.claim.owner_id.clone()))
+        .filter(Column::ClaimOwnerId.eq(renewal.claim.owner_id.as_str()))
         .filter(Column::LastClaimedAt.eq(renewal.claim.claimed_at))
         .exec(db)
         .await
@@ -403,7 +399,7 @@ async fn release_claim(
         )
         .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(Column::TaskId.eq(claim.key.id()))
-        .filter(Column::ClaimOwnerId.eq(claim.owner_id.clone()))
+        .filter(Column::ClaimOwnerId.eq(claim.owner_id.as_str()))
         .filter(Column::LastClaimedAt.eq(claim.claimed_at))
         .exec(db)
         .await
@@ -430,7 +426,7 @@ async fn complete_claim(
         )
         .col_expr(Column::UpdatedAt, Expr::value(completion.finished_at))
         .filter(Column::TaskId.eq(completion.claim.key.id()))
-        .filter(Column::ClaimOwnerId.eq(completion.claim.owner_id))
+        .filter(Column::ClaimOwnerId.eq(completion.claim.owner_id.as_str()))
         .filter(Column::LastClaimedAt.eq(completion.claim.claimed_at))
         .exec(db)
         .await
@@ -467,13 +463,8 @@ fn validate_catalog_entry(entry: ScheduledTaskCatalogEntry<'_>) -> Result<()> {
     )
 }
 
+/// The owner id is a `RuntimeId`, valid by construction and shorter than the column.
 fn validate_claim_request(request: ScheduledTaskClaimRequest<'_>) -> Result<()> {
-    validate_non_empty(ScheduledTaskField::OwnerId, request.owner_id)?;
-    validate_max_len(
-        ScheduledTaskField::OwnerId,
-        request.owner_id,
-        SCHEDULED_TASK_OWNER_ID_MAX_LEN,
-    )?;
     validate_non_zero_ttl(request.claim_ttl)
 }
 
@@ -488,12 +479,6 @@ fn validate_completion(completion: &ScheduledTaskCompletion) -> Result<()> {
 }
 
 fn validate_renewal(renewal: &ScheduledTaskClaimRenewal<'_>) -> Result<()> {
-    validate_non_empty(ScheduledTaskField::OwnerId, &renewal.claim.owner_id)?;
-    validate_max_len(
-        ScheduledTaskField::OwnerId,
-        &renewal.claim.owner_id,
-        SCHEDULED_TASK_OWNER_ID_MAX_LEN,
-    )?;
     validate_non_zero_ttl(renewal.claim_ttl)
 }
 

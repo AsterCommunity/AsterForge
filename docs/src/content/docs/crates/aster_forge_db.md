@@ -44,16 +44,23 @@ audit log 表 `aster_forge_audit_logs` 归 `aster_forge_audit` 所有（RFC 0001
 aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
-默认 feature 只提供连接、retry、pagination、search、sort、transaction 和 `ForgeStore` 机制这类基础数据库工具，外加默认的 `rustls` 数据库 TLS 后端（产品在这里选一次 `rustls` 或 `native-tls`）。Forge 自有表都在它们的领域 crate 里（`aster_forge_runtime`、`aster_forge_tasks`、`aster_forge_mail`、`aster_forge_audit`、`aster_forge_config` 的 `store` / `migrations` feature）。原来的 `all`、`runtime-component`、`runtime-lease`、`scheduled-task`、`mail-outbox*`、`system-config` feature 已删除。
+默认 feature 只提供连接、retry、pagination、search、sort、transaction 和 `ForgeStore` 机制这类基础数据库工具，外加默认的 `rustls-aws-lc-rs` 数据库 TLS 后端（产品在这里选一次，见下文[数据库 TLS 后端](#数据库-tls-后端)）。Forge 自有表都在它们的领域 crate 里（`aster_forge_runtime`、`aster_forge_tasks`、`aster_forge_mail`、`aster_forge_audit`、`aster_forge_config` 的 `store` / `migrations` feature）。原来的 `all`、`runtime-component`、`runtime-lease`、`scheduled-task`、`mail-outbox*`、`system-config` feature 已删除。
 
 ### 数据库 TLS 后端
 
-**TLS 规则（#166）：rustls 是默认；native-tls 只能由产品显式选择；两个后端同时编译进来时必须显式选择。**
+**TLS 规则（[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/)，#166）：编译期三选一，默认 `rustls-aws-lc-rs`；运行时不做任何选择。**
 
-- 默认 feature `rustls` 选择 rustls。需要平台 TLS 时关闭默认 features 并开启 `native-tls`。
-- 两者都不开也能编译（RFC 0001 OQ1）：TLS 后端由产品在 `aster_forge_db` 上选一次，其他 Forge crate 不替产品选。
-- sqlx 无法按连接选择后端，两者都编译时会静默使用 native-tls，所以同时开启 `rustls` 和 `native-tls` 是编译错误。错误信息
-  说明要关闭默认 features，并给出用 `cargo tree -e features -i aster_forge_db` 找到另一条依赖边的方法。
+| Feature | 含义 |
+| --- | --- |
+| `rustls-aws-lc-rs`（默认，推荐） | sqlx 的 rustls，provider 是 aws-lc-rs（`sqlx/tls-rustls-aws-lc-rs`，同时开启 `aster_forge_tls/aws-lc-rs`） |
+| `rustls-ring` | sqlx 的 rustls，provider 是 ring（`sqlx/tls-rustls-ring-webpki`，开启 `aster_forge_tls/ring`）；为兼容保留 |
+| `native-tls` | 平台 native TLS（sea-orm 的 `runtime-tokio-native-tls`） |
+| 任意两个同时开 | 编译错误：sqlx 无法按连接选择后端，两者都编译时会静默优先 native-tls（rustls 中优先 ring）。错误信息说明要关闭默认 features，并给出用 `cargo tree -e features -i aster_forge_db` 找到另一条依赖边的方法 |
+| 都不开 | 允许（RFC 0001 OQ1）：只能明文连接（MySQL 8 默认的 `caching_sha2_password` 在明文连接上还需要 sqlx 的 `mysql-rsa`，由产品自己开启）。URL 要求 TLS（PostgreSQL 的 `sslmode=require`、`verify-ca`、`verify-full`；MySQL 的 `ssl-mode=REQUIRED`、`VERIFY_CA`、`VERIFY_IDENTITY`）时，`Database::open` 在连接前返回 `DbError::Tls`，source 是共享的 `aster_forge_tls::TlsNotCompiled`，写明要开启的 feature；不重试 |
+
+- rustls 两个 feature 不经过 sea-orm 的 `runtime-tokio-rustls`：sea-orm 2.0.4 没有 aws-lc-rs 的 runtime feature，`runtime-tokio-rustls` 固定映射到 sqlx 的 ring。所以这个 crate 在所有构建里都开启 sea-orm 不带 TLS 的 `runtime-tokio`（没有 TLS 后端时照样能明文连接），rustls 两个 feature 再直接在 sqlx 上选 TLS（`Cargo.toml` 里的 `FIXME(TLS)` 写明了移除条件）。默认构建的普通依赖树里因此没有 ring。
+- TLS 后端由产品在 `aster_forge_db` 上选一次（`aster_forge_db_migration` 转发同名 feature），其他 Forge crate 一律 `default-features = false`，不替产品选。产品直接依赖 sea-orm 时只开 `runtime-tokio`，不要开 `runtime-tokio-rustls`：它会带进 ring，`aster_forge_tls` 的编译期检查会拒绝。
+- 依赖 `aster_forge_db` 时写了 `default-features = false` 的产品必须自己点名一个后端，否则数据库连接只能明文。
 
 ### 测试专用 feature 与 release 构建
 
@@ -99,7 +106,9 @@ db.record_pool_metrics("main");
 ```
 
 - `open()` 先执行 `DatabaseConfig::validate()`（空 URL、无法合并的凭据、`pool_size` 为 0 都直接返回
-  non-retryable 错误，不进入重试），再按 `retry_count` 连接 writer。
+  non-retryable 错误，不进入重试），再按 `retry_count` 连接 writer。URL 只接受 `sqlite:`、`postgres://`、
+  `postgresql://` 和 `mysql://`（scheme 不区分大小写）；其他 scheme，包括 `mariadb://`（不支持 MariaDB，
+  #174），在连接前返回 `DbError::UnsupportedUrlScheme { scheme }`，错误信息列出支持的 scheme。
 - 打开后 reader 就是 writer。产品跑完 migration 后调用 `attach_reader()`：文件型 SQLite 打开独立的
   `query_only` reader 池（最多 `pool_size` 个连接，writer 仍是单连接）；其他后端和内存 SQLite 继续经
   writer 读。reader 必须在 migration 之后接上，因为全新安装时只读 reader 无法在数据库文件和 schema
@@ -152,7 +161,7 @@ let database = config.database.clone().resolve(PRODUCT_DEFAULT_DATABASE_URL)?;
 let mut db = aster_forge_db::Database::connect(&database).open().await?;
 ```
 
-`aster_forge_config` 的 `db` feature 给 `DatabaseConfigInput` 实现 `ValidatableConfig`（调用 `DatabaseConfigInput::validate()`）：段里写了的东西在加载时就校验（给出的 URL 不能为空、凭据要能与 base URL 合并、`pool_size` 至少为 1），坏配置在任何连接之前失败。没写 URL 在这一步合法，`resolve` 补上默认值后再整体校验。默认 SQLite 路径如果要相对配置文件目录解析，产品在 loader 里先把默认值填进 `url` 再解析路径，`resolve` 就用这个值。
+`aster_forge_config` 的 `db` feature 给 `DatabaseConfigInput` 实现 `ValidatableConfig`（调用 `DatabaseConfigInput::validate()`）：段里写了的东西在加载时就校验（给出的 URL 不能为空、scheme 必须受支持、凭据要能与 base URL 合并、`pool_size` 至少为 1），坏配置在任何连接之前失败。没写 URL 在这一步合法，`resolve` 补上默认值后再整体校验。默认 SQLite 路径如果要相对配置文件目录解析，产品在 loader 里先把默认值填进 `url` 再解析路径，`resolve` 就用这个值。
 
 `DatabaseUrl::Url` 与 `DatabaseUrl::Credentials` 是互斥模式；完整 URL 不会再次编码。
 `DatabaseUrl` 支持 untagged serde，因此产品配置可以继续使用字符串 URL，或使用包含
@@ -280,6 +289,20 @@ let query = order_by_column_with_id(query, UserColumn::CreatedAt, order, UserCol
 ```rust
 pub async fn list_users(db: &DatabaseConnection) -> ProductResult<(Vec<User>, u64)> {
     fetch_offset_page(db, UserEntity::find(), 50, 0).await
+}
+```
+
+## 绑定参数上限
+
+一条语句能绑定的值有上限，超过时整条语句在执行前失败：SQLite 32,766（3.32.0 起 `SQLITE_MAX_VARIABLE_NUMBER` 的默认值，构建可能调高，Forge 不依赖），PostgreSQL 65,535（扩展查询协议的 16 位参数个数），MySQL 65,535（prepared statement 的占位符上限）。`aster_forge_db::bind_limit::max_bind_parameters(backend)` 返回它，`items_per_statement(backend, parameters_per_item)` 给出每项绑定 `parameters_per_item` 个值时一条语句能放几项（至少一项）。批量多行 `INSERT` 或从不定长批次构造的 `IN (..)` 按它分块；Forge 内批量写入的 store（目前是 `aster_forge_audit` 的 `create_many`）都用这一个 helper，不要另写上限。`tests/bind_limit.rs` 在三个后端上验证恰好上限能执行、多一个值被拒绝。
+
+```rust
+use std::num::NonZeroUsize;
+
+let columns = NonZeroUsize::new(12).expect("non-zero");
+let rows = aster_forge_db::bind_limit::items_per_statement(db.get_database_backend(), columns);
+for chunk in models.chunks(rows.get()) {
+    // 一条多行 INSERT
 }
 ```
 

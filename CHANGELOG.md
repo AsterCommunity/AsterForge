@@ -14,12 +14,29 @@ own migrations. Its entries (see the crate docs for the table shapes):
   (`aster_forge_tasks::migrations()`, feature `migrations`) — `aster_forge_scheduled_tasks`.
 - `com.astercosm.forge.mail/m20261204_000001_mail_outbox`
   (`aster_forge_mail::migrations()`, feature `migrations`) —
-  `aster_forge_mail_outbox`, including the claim fence column `state_version` (#204).
+  `aster_forge_mail_outbox`, including the claim fence column `state_version` (#204), the
+  unique byte-wise `idempotency_key` and the `request_digest` (#232), and the operators' column
+  `claimed_by` (#239).
 - `com.astercosm.forge.audit/m20261204_000001_audit_logs`
   (`aster_forge_audit::migrations()`, feature `migrations` of `aster_forge_audit`)
-  — `aster_forge_audit_logs`.
+  — `aster_forge_audit_logs`, including the unique byte-wise `idempotency_key` and the
+  `request_digest` (#232).
+- `com.astercosm.forge.auth.mfa/m20261203_000001_totp_factors` and
+  `com.astercosm.forge.auth.mfa/m20261203_000002_recovery_codes`
+  (`aster_forge_auth::mfa::migrations()`, features `mfa` and `migrations` of
+  `aster_forge_auth`) — `aster_forge_auth_totp_factors`,
+  `aster_forge_auth_recovery_codes`. Only products that use MFA extend them.
 - `com.astercosm.forge.config/m20261204_000001_system_config`
   (`aster_forge_config::migrations()`, feature `migrations`) — `aster_forge_system_config`.
+- `com.astercosm.forge.auth/m20261203_000001_verification_tokens`
+  (`aster_forge_auth::verification::migrations()`, features `verification` and
+  `migrations` of `aster_forge_auth`) — `aster_forge_auth_verification_tokens`.
+  Products' `contact_verification_tokens` (and Drive's `mfa_email_codes`) are
+  discarded at adoption, not imported: outstanding links and codes stop working
+  and users request new ones.
+- `com.astercosm.forge.auth/m20261203_000002_verification_cooldowns` (same set)
+  — `aster_forge_auth_verification_cooldowns`. Nothing is imported: products
+  derived their cooldowns from token timestamps, and those tokens are discarded.
 - `com.astercosm.forge.external_auth/m20261203_000001_external_auth_identities`,
   `…/m20261203_000002_external_auth_login_flows` and
   `…/m20261203_000003_external_auth_pending_flows`
@@ -69,10 +86,10 @@ cutover: stop old instances before the new one migrates. (#139)
   `external_auth_identities` (ids kept, `user_id` into `account_id`); `login_flows()` and
   `pending_flows()` discard the short-lived flow tables, so sign-ins in progress at the upgrade
   start over.
-- **`LegacyImport::derived_columns` (`aster_forge_db_migration`)** — a Forge column legacy rows
-  don't have, filled during the copy: `DerivedValue::Column { from }` copies a legacy column the
-  Forge table names differently (`user_id` into `account_id`), checked by the shape and
-  conflict checks like any mapped column. The legacy table is never altered.
+- **`DerivedValue::Column` for `LegacyImport::derived_columns` (`aster_forge_db_migration`)** —
+  `DerivedValue::Column { from }` fills a Forge column from a legacy column the Forge table names
+  differently (`user_id` into `account_id`), checked by the shape and conflict checks like any
+  mapped column. The legacy table is never altered.
 - **The system config table moves into `aster_forge_config` (breaking, RFC 0001 phase 3, #172)** —
   `aster_forge_system_config` is now owned by `aster_forge_config`: the crate-private entity and
   `SystemConfigStore` (a `ForgeStore`) behind the new feature `store`, the migration set
@@ -182,11 +199,20 @@ cutover: stop old instances before the new one migrates. (#139)
   leaving rustls without a process default (which panics redis-rs and reqwest's provider-less
   rustls). The feature also enables that provider in `rustls` itself. **Nothing is installed at
   run time** (RFC 0003 rule 5): rustls derives its process default from its features when
-  exactly one provider is compiled in; a product must not enable a second one on rustls directly
-  (check with `cargo tree -e features -i rustls`). rustls's `custom-provider` feature is not
-  supported.
+  exactly one provider is compiled in. A compile-time probe in this crate also fails the build
+  (`error[E0659]: `ring` is ambiguous`, or `aws_lc_rs`) when anything else in the dependency graph,
+  a third-party crate or the product, enables the other provider on rustls directly; the error
+  site explains how to find the edge (`cargo tree -e features -i rustls`). It relies on rustls's
+  module names `crypto::aws_lc_rs` / `crypto::ring`, which a test pins. rustls's
+  `custom-provider` feature is not supported.
   `TlsNotCompiled { krate, what }` is the one error for a configuration that requires TLS in a
   build without a backend.
+
+- **`aster_forge_utils::id::RuntimeId` (#239)** — the runtime instance id (`runtime-` and 32
+  lowercase hex digits, `RuntimeId::BYTES` = 40): `RuntimeId::generate()`, the one generator a
+  process calls once at startup, and `RuntimeId::parse` for outside input, with `RuntimeIdError`,
+  which never repeats the input. The runtime lease, the leased scheduled task runtime and the
+  mail outbox's `claimed_by` all take it (see **One runtime id per process**).
 
 - **The scheduled task table moves into `aster_forge_tasks` (breaking, RFC 0001 phase 3)** —
   `aster_forge_scheduled_tasks` is now owned by `aster_forge_tasks`: the crate-private entity and
@@ -223,8 +249,114 @@ cutover: stop old instances before the new one migrates. (#139)
   reordered, and once every entry is released a schema change needs a new entry
   (`AddForgeColumns`, `CreateForgeTable`). Before the first release nothing is stamped, and
   `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1` regenerates the snapshots (never a released schema).
-  `aster_forge_db_migration`, `aster_forge_audit`, `aster_forge_mail` and `aster_forge_tasks`
-  commit theirs. (#169)
+  `aster_forge_db_migration`, `aster_forge_audit`, `aster_forge_auth` (MFA, verification
+  tokens and cooldowns, checked together in `tests/verification.rs` with `mfa` on),
+  `aster_forge_mail` and
+  `aster_forge_tasks` commit theirs. (#169)
+- **One-time verification tokens in `aster_forge_auth` (feature `verification`)** —
+  links and codes in `aster_forge_auth_verification_tokens`, domain
+  `com.astercosm.forge.auth` (`DOMAIN`, `verification::migrations()`), with
+  `VerificationTokenStore` (built with a `CodeHashKey`) as their store.
+  - One row per purpose (`VerificationPurpose`, reverse DNS) and subject
+    (`VerificationSubject`: `account:<id>` built only from an `AuthTxn` holding
+    the account, `flow:<hex>`, or `<rdns>#<id>` for a product flow); issuing
+    again supersedes. Every issue gets a new `IssueId` fence (on `IssuedLink`,
+    `IssuedCode`, `VerificationRecord`), for mail idempotency keys.
+  - Links are 256-bit secrets stored as SHA-256; codes (6 to 10 digits, 1 to 20
+    attempts) are stored as HMAC-SHA-256 under `CodeHashKey` (derived from the
+    master key with label `aster-forge/verification-code-hash/v1`, or given),
+    bound to purpose and subject. Wrong and malformed codes spend an attempt,
+    which holds once the caller commits.
+  - Unknown, expired, used, superseded, fenced and exhausted tokens are one
+    answer (`None` / `CodeVerdict::Rejected`). `find_link` reads without a lock
+    so the product learns the account to lock; `consume_link_in` consumes only
+    the issue it found.
+  - Writes take `&AuthTxn<'_, Token, H>` (generic over the holder, so anonymous
+    `flow:` subjects work) and a per-call `&dyn Clock`, read after the row lock;
+    an account subject in a transaction that does not hold that account is
+    `AccountNotHeld`. Issuing locks with ensure-and-lock (no shared-to-exclusive
+    upgrade). `Lifetime::not_after` caps an expiry at `min(now + ttl, cap)`.
+  - `revoke_in`, `revoke_subject_in` (account deletion, instead of a foreign
+    key), `find_pending` and the bounded `delete_expired`. Errors are
+    `VerificationStoreError` with fixed `Display` texts.
+  - `AuthTxn` stores generic over the holder bound `stage::Holder` (sealed).
+    The MFA and verification tests share `tests/database_support`, and the
+    schema snapshots of both domains are checked by one test. (#150)
+- **Verification cooldowns in `aster_forge_auth` (feature `verification`)** —
+  how often something is sent per purpose and subject, in
+  `aster_forge_auth_verification_cooldowns` (domain `com.astercosm.forge.auth`,
+  the second entry of `verification::migrations()`), with `CooldownStore`
+  (built with a `CooldownKey`) as its store. It closes #150 with the tokens.
+  - `try_start_in(&AuthTxn<'_, Cooldown, H>, &dyn Clock, &VerificationPurpose,
+    &[CooldownSubject], CooldownPeriod)` starts the cooldowns of all its
+    subjects or none: `CooldownDecision::Started`, or `CoolingDown {
+    retry_after }` (the longest wait, 1 second to the period) with nothing
+    changed. A refusal never extends a cooldown; started at `t0`, a subject
+    refuses through `t0 + period - 1` and starts again at `t0 + period`.
+  - The start is a write of the caller's transaction: a rolled-back send
+    leaves no cooldown, and instances agree exactly (no cache, no fallback).
+    Rows are locked in digest order with ensure-and-lock, so concurrent calls
+    over overlapping subjects in any order queue instead of deadlocking, and
+    the clock is read after the locks. The order covers one call: pass every
+    subject of one decision in one call, and make separate calls in one
+    transaction in the same order everywhere (opposite orders across calls can
+    deadlock, a retryable `DbError`).
+  - Subjects are `CooldownSubject::Subject` (a `VerificationSubject`: an
+    account held by the transaction, else `AccountNotHeld`; a flow; a product
+    flow) or `CooldownSubject::Address` (a `NormalizedEmail`, registered or
+    not, as `address:<email>`). Only the HMAC-SHA-256 of the encoded subject is
+    stored, under `CooldownKey::derive(&MasterKey)` (label
+    `aster-forge/verification-cooldown/v1`); rotating the master key ends
+    running cooldowns early.
+  - `CooldownPeriod` (1 second to 1 day) deserializes from seconds and refuses
+    0 and larger values while configuration loads. Bounded `delete_expired`;
+    errors are `CooldownStoreError` with fixed `Display` texts. (#150)
+- **Second factors in `aster_forge_auth` (feature `mfa`)** — TOTP and
+  recovery codes in Forge-owned tables, domain `com.astercosm.forge.auth.mfa`
+  (`MFA_DOMAIN`, `mfa::migrations()`), with `MfaStore` as their store.
+  - **TOTP**: RFC 6238 (HMAC-SHA1, six digits, 30-second steps, 20-byte
+    secrets), accepting the current step and one step either side. A
+    monotonic `last_used_step` (RFC 6238 §5.2) means a code, or any code of
+    the same or an earlier step, never verifies twice, even concurrently; a
+    code matching two steps of the window spends the later one. Digits shared
+    with a step that was outside the window when they were accepted are a
+    guess-equivalent collision, documented as accepted residual risk and
+    bounded by the budget. Enrolment is staged next to the active secret and
+    expires after `TOTP_ENROLLMENT_TTL` (300 s); the confirming step is spent,
+    so the confirming code cannot be replayed. Secrets are sealed with the
+    product's `MasterKey` under context
+    `com.astercosm.forge.auth.mfa/totp-secret/v1`, bound to account and slot,
+    and resealed on acceptance during a key rotation.
+  - **Recovery codes**: 10 by default (1 to 32), 80 random bits each, stored as
+    a prefixed SHA-256 and consumed by one conditional update, so each is used
+    at most once and only by its account.
+  - The compared columns (`code_hash`, unique per account, and the
+    confirmation's `pending_envelope` fence) are `ddl::binary_key`: byte for
+    byte on every backend (`utf8mb4_0900_bin` on MySQL), so values differing
+    only in case or a trailing space never match.
+  - **Budget**: `SecondFactorBudget` is a GCRA tier per account on the
+    cache's `GcraLimiter`. Every check takes an attempt first; an attempt over
+    the budget returns `Limited` without touching the store. The budget is per
+    account on a shared Redis cache and per instance on a memory cache (N
+    instances admit up to N × `burst_size`, refilling N attempts per period).
+    The product passes the `GcraFallback` for a Redis outage to
+    `SecondFactorBudget::new`, with no default: `Local` keeps checking
+    against per-instance buckets, `Refuse` fails every check with
+    `MfaStoreError::Budget` until Redis is back.
+  - Every write takes an `AuthTxn` at the `Mfa` stage inside the product's
+    `with_auth_transaction` call; an error the callback returns rolls back the
+    code or step, never the budget attempt (taken in the cache first). Errors
+    are structured (`MfaStoreError`), with no secret, code or driver text in
+    `Display`.
+  - `adopt_totp_secret_in` lets a product's one-off import migration move a
+    secret it decrypted with its own key into Forge's table, with the latest
+    step the product accepted (`Option<TotpStep>`) as the replay marker;
+    `None` needs the product's TOTP verification stopped first, until its
+    last accepted step has left Forge's window (90 s when it accepts at most
+    one step ahead and the clocks agree). The mark rejects steps up to it;
+    it covers every accepted code only if the product recorded the later of
+    two same-digit steps, as Forge spends.
+    (#142)
 - **`AccountId` and the auth lock-order witness** — `aster_forge_auth::AccountId(i64)`
   is the product's account id. With feature `store` (no database TLS backend),
   `AuthTxn<'t, Stage>` witnesses the global lock order of auth writes: (open →)
@@ -817,6 +949,21 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_db_migration::run_migrator_with_lock` is removed (breaking)** — it ran one
+  migrator under the migration lock without the Forge migrations and without returning the
+  `ForgeReady` proof, a near-duplicate of `run_product_migrations` that let a product skip both.
+  Products migrate through `run_product_migrations`. The advanced path that coordinates its own
+  migrations calls `with_migration_lock` with a callback that runs the Forge migrations first.
+- **`aster_forge_db` rejects unsupported database URL schemes at validation (breaking, #278)** —
+  `DatabaseConfig::validate`, `DatabaseConfigInput::validate` (so `aster_forge_config`'s
+  configuration load) and `resolve`, and therefore `Database::open`, accept only `sqlite:`,
+  `postgres://`, `postgresql://` and `mysql://` URLs (scheme case-insensitive). Anything else,
+  including `mariadb://` (MariaDB is not supported, #174), fails before any connection with the
+  new non-retryable `DbError::UnsupportedUrlScheme { scheme }`, whose message names the supported
+  schemes; `scheme` is `None` when the URL has no `scheme://` prefix. Such URLs previously reached
+  SeaORM, which has no driver for them, and failed as a retryable connection error on every
+  attempt. `mariadb://` no longer counts as a URL that requires TLS. Migration: use a `mysql://`
+  URL.
 - **`SQLite` write transactions begin `IMMEDIATE` (behaviour change)** —
   `aster_forge_db::transaction::begin`, and so `with_transaction`, `with_transaction_retry`,
   `with_effects` and `with_effects_retry`, start every top-level `SQLite` transaction with
@@ -886,6 +1033,252 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_http` with default features while another selects `native-tls` now fails to
   compile: set `default-features = false` there.
 
+- **Mail outbox: no takeover while the claimant may still be sending; a stable `Message-ID`
+  (breaking, #239)** — the takeover window (`processing_stale_secs`) and the SMTP send timeout
+  were configured independently, so with a slow relay a second dispatcher could take over a row
+  the first was still sending and both delivered it. Now the send timeout exists once and the
+  sender owns it: the new validated `MailSendTimeout` (`MailSendTimeout::new(Duration)` refuses
+  zero and anything past `MailSendTimeout::MAX`, one hour, with
+  `MailSendTimeoutError::{Zero, TooLong}`; `MailSendTimeout::DEFAULT` is 15 s), and `MailSender`
+  gains the required `fn send_timeout(&self) -> MailSendTimeout`. `SmtpMailSender::new(provider,
+  timeout)` is its only constructor and `smtp_sender(provider, timeout)` takes it too;
+  `MemoryMailSender` reports the default. The dispatcher takes the sender
+  (`dispatch_mail_outbox(config, sender, ...)`,
+  `MailOutboxStore::dispatch_due(clock, config, sender, deliver, on_sent, on_failed)`) and
+  abandons a `deliver` that outlives the sender's timeout (a failed attempt,
+  `mail delivery timed out after <n> ms`). `processing_stale(send_timeout)` derives the window:
+  send timeout + the `mark_sent` retry delays + `MAIL_OUTBOX_TAKEOVER_MARGIN` (60 s). Each claim
+  records its own deadline in the new column `claim_stale_at` (claim time + the claiming
+  dispatcher's window; `MailOutboxEntry::claim_stale_at`), and a processing row is claimable
+  only once that deadline has passed, so the claimant's window decides: a dispatcher with a
+  one-second send timeout no longer takes over, after about a minute, a row another dispatcher
+  with a one-hour timeout is still sending. A processing row imported from the legacy table has
+  no deadline and is claimable at once (its dispatcher stopped before the hard cutover). The
+  generic dispatcher's callbacks change with it: `list_claimable(batch_size)` and
+  `try_claim(row, window)`, which records the deadline. `MailOutboxDispatchConfig` keeps no time
+  value: `MailOutboxDispatchConfig::new(batch_size, drain_max_rounds, retry_policy)` is an
+  infallible `const fn` again. Delivery stays at least once, and duplicates need no crash: the
+  SMTP server may accept a message whose local send then fails or times out (RFC 5321
+  §4.5.3.2.6), and the retry sends it again; a crash or a lost `mark_sent` after the acceptance
+  lets a takeover send it again. Every message of an outbox row carries a stable `Message-ID`:
+  `MailMessage` gains `idempotency_key: Option<IdempotencyKey>`, `MailMessage::message_id()`
+  derives `<sha256(tag, from address, key)@from-domain>`, and `SmtpMailSender` sets it, so every
+  redelivery of a row carries one id **while the from address is unchanged** (settings are read
+  per send; a changed from address gives a different id); direct sends without a key set none,
+  as before. Clients that collapse duplicates by `Message-ID` may show one message; that does not
+  make a duplicate harmless. The id differs per full from address, so two products that send
+  as the same mailbox need keys that can never coincide (a per-product key prefix). Sending
+  goes through the row's delivery: `deliver` receives a `MailOutboxDelivery<R>` (`row()` to
+  render from, and `send(&settings, rendered)`, which sends to the row's recipient with the
+  row's key, from the settings' address and name; only the dispatcher creates one, it is not
+  `Clone`, and `send` consumes it) and returns `Result<(), E>`, whose `Ok` means nothing by
+  itself. The dispatcher creates a fresh slot per claim and keeps the only other handle; the
+  delivery's successful `send` fills it, and that slot is the only basis of success, so no value
+  a `deliver` returns or keeps can forge it: a `deliver` that returns `Ok(())` without sending is
+  a failed attempt (`mail outbox delivery returned without sending the mail`). When the attempt
+  ends (however `deliver` ended), the dispatcher closes the slot in the same step it reads it
+  (and when the pass is cancelled or unwinds while `deliver` runs, its handle closes it on drop),
+  and a delivery whose claim ended can no longer start a send: one stashed for a later row, or
+  moved into a spawned task that sends after the send timeout, gets the new
+  `MailDeliveryError::ClaimEnded` and sends nothing, so it neither duplicates a row already due
+  again nor fills another claim's slot. A send that already started cannot be recalled: if it
+  completes after the dispatcher gave up, the mail went out while the attempt counts as failed,
+  and the retry sends it again. No row is marked sent unless its own mail,
+  with its `Message-ID`, went out; and once `send` succeeded
+  the attempt counts as sent even if `deliver` then fails or runs past the timeout, so work
+  after the send never schedules a retry that sends the mail again. The sent subject reaches
+  `on_sent`. `MailOutboxDispatchRow` gains the required
+  `fn idempotency_key(&self) -> &IdempotencyKey`. A claim takes its time after the row lock: `try_claim` (on the
+  store) locks the listed row in a transaction (`FOR UPDATE` on PostgreSQL and MySQL; `BEGIN
+  IMMEDIATE` on SQLite) and reads the clock only then, so a claim delayed by a lock wait or a
+  wait for a pooled connection records `processing_started_at` and `claim_stale_at` from when it
+  took effect, not from before the wait, which ended the window early and let another
+  dispatcher take over a row still being sent. `MailOutboxClaim` gains the required
+  `window_left: Duration`, the claim's deadline minus a clock reading after the claim took
+  effect (zero once passed); when it cannot cover the whole send timeout, the dispatcher does
+  not start `deliver` and releases the claim unsent (a retry mark due at once with the attempt
+  count unchanged, counted in `retried`; its reason is stored through the retry policy's
+  error cap).
+  The outbox records `claimed_by`, the `RuntimeId` of the last claimant, for operators
+  (`MailOutboxEntry::claimed_by`); it is never part of a fence. `MailOutboxStore` is built with
+  `connect_with(&ready, instance)` (`ForgeStore::Config = RuntimeId`). Migration: replace
+  `MailOutboxDispatchConfig::new(batch, stale_secs, rounds, policy)` with
+  `MailOutboxDispatchConfig::new(batch, rounds, policy)` and read
+  `config.processing_stale(sender.send_timeout())` instead of the field; build the SMTP sender
+  with `smtp_sender(provider, MailSendTimeout::DEFAULT)` (or `SmtpMailSender::new(provider,
+  timeout)` with your own validated `MailSendTimeout`; `SmtpMailSender::with_timeout` and
+  `DEFAULT_SMTP_SEND_TIMEOUT_SECS` are removed); implement `send_timeout` on your own
+  `MailSender` types; pass the sender as `dispatch_due`'s third argument
+  (`dispatch_due(clock, config, sender, deliver, ...)`); in `deliver`, render from
+  `delivery.row()`, call `delivery.send(&settings, rendered).await?` and return `Ok(())`
+  instead of calling `send_rendered_with` and returning the subject;
+  `send_rendered_with(sender, settings, to, rendered)` keeps its four parameters for direct
+  sends; implement `idempotency_key` for a custom `MailOutboxDispatchRow`; a custom
+  `dispatch_mail_outbox` integration takes `list_claimable(batch_size)` and
+  `try_claim(row, window)`, stores the claim's deadline from a clock reading taken after the row
+  lock, and returns `window_left` (the deadline minus a clock reading after the claim took
+  effect); add an arm for `MailDeliveryError::ClaimEnded`; set `idempotency_key` in
+  `MailMessage` literals; build the store with `MailOutboxStore::connect_with(&ready, instance)`
+  where `instance` is the process's `RuntimeId::generate()`, the same value the runtime lease
+  uses. Tests: the send-timeout bounds, the window boundaries and saturation, a delivery
+  abandoned exactly at the sender's timeout on paused time, a delivery that sent and then failed
+  or ran past the timeout counted as sent (fails when the dispatcher ignores the slot), a
+  `deliver` returning `Ok(())` without sending retried, never sent (fails when that counts as
+  sent), a stashed delivery sent while delivering another row refused with `ClaimEnded`,
+  sending nothing and marking neither row sent, a delivery moved into a spawned task that sends
+  after the timeout refused and the row retried, never sent (fails when the slot is not closed),
+  a delivery spawned by a pass that is then cancelled refused (fails when only a completed pass
+  closes the slot),
+  a claim whose window left covers the send timeout exactly delivered and one a nanosecond short
+  released unsent, the pinned `Message-ID` and its header, and on SQLite, PostgreSQL and MySQL: a
+  claim paused after its row lock, behind another connection's lock, while the clock moves on,
+  recording its claim time and deadline from after the lock (fails when the clock is read
+  before the lock); a claim whose window left falls a tick short of the send timeout after it
+  committed released unsent with the attempt count unchanged, and delivered by the next pass at
+  exactly the send timeout (fails without the guard); a row
+  whose `deliver` did not send left for a retry with its payload; a delivery and its
+  redelivery after a send the server accepted but the client saw fail carrying the row's key and
+  one `Message-ID` (fails when `send` drops the key); a one-second dispatcher that cannot take
+  over a one-hour claimant's row at its own window or a tick before the claimant's deadline, and
+  can at it (fails when the claim records another window); a row due again exactly at its claim
+  deadline; an imported processing row claimed at once; and a takeover by another instance
+  overwriting `claimed_by` while the version fence alone refuses the first claim.
+- **One runtime id per process (breaking, #239)** — a process had separate generated ids for
+  its lease owner (`aster_forge_runtime::new_runtime_lease_owner_id()`), the leased scheduled
+  task runtime (which generated its own internally) and the mail outbox's `claimed_by`. Now
+  `RuntimeId::generate()` is the one generator; `aster_forge_utils::id::new_runtime_id()` and
+  `aster_forge_runtime::new_runtime_lease_owner_id()` are removed. `RuntimeLeaseConfig::new(lease_id,
+  owner_id: RuntimeId)`, `RuntimeLeaseClaim::owner_id: &RuntimeId` and
+  `RuntimeLeaseFence::owner_id: RuntimeId` (`RuntimeLeaseOwner::owner_id` stays the stored text,
+  which a row imported from the legacy table may carry in another format);
+  `ScheduledTaskClaimRequest::owner_id: &RuntimeId`, `ScheduledTaskClaim::owner_id: RuntimeId`
+  and `ScheduledPeriodicTask::owner_id: RuntimeId`, so `ScheduledTaskField::OwnerId` (an empty
+  or too long owner id) is gone; `LeasedScheduledRuntimeConfig::new(namespace, lease_id,
+  owner_id, lease_store, ...)` takes the process's id instead of generating one. Stored columns
+  are unchanged. Migration: call `let instance = RuntimeId::generate();` once at startup and
+  pass it (cloned) to `RuntimeLeaseConfig::new`, `LeasedScheduledRuntimeConfig::new`,
+  `MailOutboxStore::connect_with` and, as text, to
+  `build_config_sync_runtime_with_runtime_id`; replace `RuntimeId::parse(&owner_id)?` with that
+  value; drop arms for `ScheduledTaskField::OwnerId`.
+- **Audit creates are idempotent with a required key; `CursorSlice::from_overfetch` is
+  infallible (breaking, #232)** — a lost response to the audit `INSERT` (a dropped connection
+  after the server committed) left the caller unable to tell whether the entry was stored, and a
+  retry wrote a second audit entry for one action. `AuditLogCreate` now requires
+  `idempotency_key: IdempotencyKey` (`aster_forge_utils::idempotency_key`), stored in a unique
+  byte-wise column, and the row stores `request_digest`, a SHA-256 over a versioned tag and every
+  content field (no `created_at`), fixed at insert. `create_in` runs one
+  `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING` (`ON DUPLICATE KEY UPDATE id = id` on
+  MySQL, never `INSERT IGNORE`) and returns `AuditLogCreateOutcome`: `Created(entry)` (built
+  without a read-back, as before), or, when the key is taken, the stored row read with a locking
+  read: `AlreadyPresent(entry)` when its digest equals the request's (the stored row keeps the
+  first `created_at`), the new `AuditLogStoreError::IdempotencyConflict` when it differs.
+  `create_many` and `create_many_in` are idempotent too: repeated keys inside the batch fold into
+  one entry (or conflict when their content differs) before any write, then the entries are
+  split by the new `aster_forge_db::bind_limit` (each backend's bind-parameter limit: SQLite
+  32,766, PostgreSQL and MySQL 65,535; `max_bind_parameters`, `items_per_statement`) into chunks
+  of one multi-row insert with the same conflict clause and one locking read of every key's
+  digest, so a replay of a writer's full recovery queue (up to 4,096 records, about 45,000
+  values) no longer fails on SQLite. `create_many` commits each chunk on its own: a failed chunk
+  stops the batch (a conflict undoes only the failing chunk), the chunks before it stay stored,
+  and the new `AuditLogBatchError { error, unconfirmed }` lists the requests left to write
+  again; its `Debug`, like its `Display`, shows no values, keys or driver text. A key repeated
+  with different content inside one batch refuses the whole batch before any write: separate
+  such requests before a replay. The writer stays all-or-none (one transaction per writer
+  chunk). `create_many_in` takes `&impl InTransaction` and runs the chunks directly in it, with
+  no savepoint (a lent `TransactionRef` can't begin one): after any error but an invalid request
+  or a key repeated inside the batch, rows of the batch may be in the product's transaction,
+  which the product rolls back. That follows the two audit semantics decided in #272: products
+  record **best-effort** through `AuditWriter` (the default; outside the business transaction,
+  failures logged, retained and replayed with `create_many`, never rolling the business back),
+  or **atomic** through `create_in` / `create_many_in` in the business transaction (for changes
+  that must not happen without their entry), where any audit failure, an `IdempotencyConflict`
+  included, rolls the business back by design. There is no third mode that writes on the
+  caller's connection and swallows the error; the crate docs open with a "which entry point"
+  table. **`AuditLogStore::create` is removed** (#272, one entry point per semantics): a single
+  entry on the store's own connection was neither best-effort (no queue, no replay) nor atomic
+  (no business transaction). Both batch calls return
+  `AuditLogBatchOutcome { entries }` instead of `()`. Inside a PostgreSQL repeatable-read
+  transaction whose snapshot predates the row, a retry is a retryable serialization failure
+  (MySQL's repeatable read finds the row through the locking read).
+  Records written again with their keys are stored once while their original row exists; a
+  record whose row retention (`delete_before`) purged is created again. `IdempotencyConflict`
+  is a `Permanent` write failure (`WriteFailureCause::Persistence` keeps the original
+  `AuditLogStoreError`; only its `Database` variant holds a `DbError`), and the recovery file of
+  `preserve_unconfirmed` is `version: 2` with each record's `idempotency_key`. `AuditLogEntry`
+  gains `idempotency_key`. The two `_in` methods take `&impl InTransaction` (#255). The columns
+  are in the unreleased create entry `m20261204_000001_audit_logs`; `legacy::import()` derives
+  the key `legacy:<id>` (checked before any write, so a `legacy:<id>` a product row already took
+  is refused with `LegacyImportError::Conflicts`) and the digest through
+  `LegacyImport::derived_columns`, never altering the legacy table. **Cursor slice:**
+  `AuditLogCursorSlice` is replaced by `aster_forge_api::CursorSlice<AuditLogEntry>` (same
+  fields), and `CursorSlice::from_overfetch(items, total, limit)` no longer returns a `Result`:
+  its conversions saturate, so the error it could return was impossible (`CursorSlice` also
+  derives `PartialEq` and `Eq` now). Migration: mint `idempotency_key` once per audited event,
+  before the first attempt, and reuse it for every retry of that event (an id the product keeps
+  for the event, or a UUID generated with it), never a fresh value per attempt;
+  `<action>:<request id>` is valid only when a request records at most one entry per action,
+  and covers only retries inside that request; don't use the `legacy:` key prefix; record
+  ordinary operations through `AuditWriter` and use `create_in` / `create_many_in` only for
+  atomic audit, rolling the business transaction back on their errors (#272); replace
+  `store.create(request)` with `AuditWriter::record(request)` for best-effort audit, or with
+  `store.create_in(txn, request)` inside the product's transaction for atomic audit; match the
+  outcome of `create_in` (or call `.into_entry()`) and of `create_many`, and on
+  `AuditLogBatchError` write `unconfirmed` again; handle `IdempotencyConflict` as a product bug (one key
+  for two entries); match `CursorSlice<AuditLogEntry>` instead of `AuditLogCursorSlice`; drop the
+  `?` after `CursorSlice::from_overfetch`; `aster_forge_config`'s
+  `SystemConfigStoreError::Page`, which only wrapped that impossible error, is removed. Tests on SQLite, PostgreSQL and MySQL: the same
+  request twice (also rebuilt with other `created_at` values and inside a transaction), a
+  different content per field (alone and in a batch), case-distinct keys, a retry after a create
+  cancelled right after its insert, a retry in an older snapshot, eight concurrent creates of one
+  request, retried, overlapping and in-batch repeated batches, conflicting batches rolled back
+  (in a product transaction lent as a `TransactionRef`, the product rolls back), concurrent
+  batches, a 6,000-request
+  batch above every backend's limit (chunked, in a transaction, replayed), a failed chunk
+  keeping the chunks before it with exactly the rest unconfirmed, the writer storing replayed
+  records once and a 6,000-record chunk, the legacy key derivation and collision, and
+  `bind_limit` binding exactly each limit and refusing one value more on all three backends.
+- **Mail outbox creates are idempotent: one `create_in` with a required key (breaking, #232)**
+  — a lost response to the outbox `INSERT` (a dropped connection after the server committed)
+  left the caller unable to tell whether the mail was queued, and a retry queued, and sent, it
+  twice. `MailOutboxCreate` now requires `idempotency_key: IdempotencyKey`
+  (`aster_forge_utils::idempotency_key`), stored in a unique byte-wise column, and the row stores
+  `request_digest`, a SHA-256 over the mail's content only (template code, recipient address and
+  name, payload; no time), fixed at insert. The create is one
+  `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING` (`ON DUPLICATE KEY UPDATE id = id` on
+  MySQL, never `INSERT IGNORE`) and returns `MailOutboxCreateOutcome`: `Created(entry)` (built
+  without a read-back, as before), or, when the key is taken, the stored row read with a locking
+  read: `AlreadyPresent(entry)` when its digest equals the request's (whatever the row's state,
+  sent and cleared included), the new `MailOutboxStoreError::IdempotencyConflict` when it
+  differs. Retrying the same request with the same key is now safe. `MailOutboxEntry` gains
+  `idempotency_key`. **One entry point:** `MailOutboxStore::create(request)` is removed;
+  `create_in(txn: &impl InTransaction, request)` (#255) is the only way to enqueue, so a mail is
+  always queued in a transaction. Every production enqueue in AsterDrive (9 call sites) and
+  AsterYggdrasil already passes the product's transaction, because each mail belongs to a
+  business write (token issue, email change, invitation); a standalone `create` would only invite
+  splitting the mail from its write into two transactions. Audit is different: ordinary
+  audit entries go through the best-effort `AuditWriter`, which never joins a business
+  transaction, and atomic audit uses `create_in` (#272); mail has no best-effort path, because
+  every enqueue belongs to a business write. The columns are in the
+  unreleased create entry `m20261204_000001_mail_outbox`. `legacy::import()` derives both for
+  legacy rows without altering the legacy table, through the new `LegacyImport::derived_columns`
+  of `aster_forge_db_migration` (`DerivedColumn`, `DerivedValue::PrefixedText` computed by the
+  database, `DerivedValue::ComputedBytes` computed by Forge inside the copy transaction): the key
+  `legacy:<id>`, checked before any write, so a `legacy:<id>` a product row already took is
+  refused with `LegacyImportError::Conflicts` and nothing changes; and the digest of the row's
+  content as stored (Forge computes it since SQLite has no SHA-256). Migration: replace
+  `store.create(request)` with `store.create_in(txn, request)` in the product's existing
+  transaction, or wrap the call in one
+  (`transaction::with_transaction(&db, async |txn| store.create_in(txn, request).await)`), and
+  match the outcome (or call `.into_entry()`); set `idempotency_key` to a value derived from what makes the mail unique (for
+  example `password_reset:<request id>`), not a fresh random value per attempt; a retry may
+  rebuild the request at a later time: with the same key and content it returns `AlreadyPresent`
+  and the stored row keeps the first create's `next_attempt_at`; don't use the `legacy:` key
+  prefix; handle `IdempotencyConflict` as a product bug (one key for two mails). Tests on SQLite, PostgreSQL and MySQL: the same request
+  twice (before and after sending), a request rebuilt with other times (`AlreadyPresent`, first
+  schedule kept), a different content per field, case-distinct keys, a retry
+  after a create cancelled right after its insert in a transaction that then commits, eight
+  concurrent creates of one request each in its own transaction, the transaction callback (passed
+  as is and lent through `TransactionRef`), and the legacy key derivation and collision.
 - **Products supply their own mail template codes (breaking, #181)** — `aster_forge_mail` no
   longer enumerates product account flows: the closed `MailTemplateCode` enum (eight account
   mails) becomes a validated newtype over the product's code, used by `MailOutboxCreate`,
@@ -908,7 +1301,6 @@ cutover: stop old instances before the new one migrates. (#139)
   constants) instead of the enum. A single `MailTemplateDefinition` passed as
   `register(&DEFINITION)` must be a `static`, since the code's `Cow` keeps a `const` from being
   promoted to `&'static`; definitions in a `const` slice are unchanged.
-
 - **`aster_forge_mail` chooses its SMTP TLS backend at compile time and builds without one
   (breaking, RFC 0003, #166, #163)** — exactly one of `rustls-aws-lc-rs` (the new **default**),
   `rustls-ring` or `native-tls`; two are a `compile_error!`. The rustls features map to lettre's
@@ -926,18 +1318,61 @@ cutover: stop old instances before the new one migrates. (#139)
   feature to `rustls-aws-lc-rs` (or `rustls-ring`); a product that set `default-features = false`
   must name a backend, or SMTP is plaintext only; add an arm for `MailDeliveryError::Tls` (a
   configuration error) to the product's error mapping.
+- **Forge-owned HMAC JWTs (breaking, #269)** — `aster_forge_auth` replaces `jsonwebtoken` with
+  `aster_forge_crypto` HMAC. HS256, HS384, HS512, and existing sessions remain compatible: the
+  issued bytes are unchanged. The protected header must be exactly `{"typ":"JWT","alg":…}`, as
+  Forge always issued it; a header with any other field (`crit`, `b64`, `kid`, an extension), a
+  missing or other `typ`, or a header or payload that is not a JSON object is `InvalidToken`.
+  `jwt` is now the default feature; the `aws-lc-rs` and `rust-crypto` features are removed. Replace explicit `aws-lc-rs` or `rust-crypto` auth features
+  with `jwt` and remove any calls to `initialize_jwt_crypto_provider()` or matches on its two
+  provider error variants.
+  `aster_forge_crypto` gains one typed HMAC API behind a single feature `hmac`, which replaces
+  `hmac-sha256`: `HmacAlgorithm::{Sha256, Sha384, Sha512}`, `hmac_sign` returning an `HmacTag`
+  (`as_bytes()`), and `hmac_verify`, which returns the new `CryptoError::MacMismatch` for a wrong
+  or truncated tag instead of a boolean. `hmac_sha256_hex` stays. Migration: rename the
+  `hmac-sha256` feature to `hmac` (AsterDrive: `Cargo.toml:294`); `CryptoError` gains the
+  `MacMismatch` variant.
 
-- **No JWT provider installation: jsonwebtoken's backend is checked at compile time (breaking,
-  RFC 0003 rule 5)** — `aster_forge_auth::initialize_jwt_crypto_provider()`,
-  `AuthError::CryptoProviderNotInitialized` and `AuthError::CryptoProviderAlreadyInstalled` are
-  removed without replacement, and signing and verification no longer check an initialization
-  flag. jsonwebtoken chooses its process-wide provider from the one backend compiled in
-  (`aws-lc-rs` or `rust-crypto`) on first use. A second jsonwebtoken backend enabled anywhere in
-  the dependency graph, which would defeat that choice and panic on the first token, now fails the
-  build with E0659 (an ambiguous `rust_crypto` or `aws_lc`); the error site names
-  `cargo tree -e features -i jsonwebtoken` to find the dependency. Migration: delete the startup
-  call and any match arms on the two removed variants. A product that installs the same backend
-  through jsonwebtoken itself still works.
+- **`aster_forge_db` and `aster_forge_redis` choose their TLS backend at compile time; ring
+  leaves the default database build (breaking, RFC 0003, closes #166)** — each takes exactly one
+  of `rustls-aws-lc-rs` (the **default**), `rustls-ring` or `native-tls` (two are a
+  `compile_error!` naming the edge to find with `cargo tree -e features -i <crate>`), or none.
+  Each rustls feature also chooses the product-wide provider in `aster_forge_tls`.
+  - `aster_forge_db`: the `rustls` feature is replaced by `rustls-aws-lc-rs` / `rustls-ring`
+    (`aster_forge_db_migration` forwards all three). sea-orm 2.0.4's `runtime-tokio-rustls`
+    always maps to sqlx's ring, so the crate enables sea-orm's TLS-free `runtime-tokio` in every
+    build (a build without a backend now connects in plaintext; before it had no runtime) and the
+    rustls features select sqlx's `tls-rustls-aws-lc-rs` / `tls-rustls-ring-webpki` directly
+    (webpki roots, as before); the default build no longer contains ring. Without a backend, a database URL that
+    requires TLS (`sslmode=require`, `verify-ca`, `verify-full` on PostgreSQL;
+    `ssl-mode=REQUIRED`, `VERIFY_CA`, `VERIFY_IDENTITY` on MySQL) fails in `Database::open`
+    before any connection with the new `DbError::Tls(TlsNotCompiled)` (not retryable) instead of a
+    driver error on every retry.
+  - `aster_forge_redis`: `rustls` becomes `rustls-aws-lc-rs` / `rustls-ring`. Removed:
+    `RedisTlsBackend`, `tls_backend()` and `RedisClientError::TlsBackendNotCompiled`; a
+    `rediss://` / `valkeys://` endpoint without a backend is now `RedisClientError::Tls`, whose
+    fixed `Display` hides the hint and whose source, `TlsNotCompiled`, names the features.
+    Nothing installs a rustls provider: redis-rs builds its config with
+    `rustls::ClientConfig::builder()`, which uses the default rustls derives from its single
+    provider, so `rediss://` no longer panics when the product has one provider (a new test
+    completes a `rediss://` handshake with no provider installed). `aster_forge_config`'s Redis
+    notifier errors name the missing feature (only that shared error is appended, never driver
+    details that may quote URL values).
+  - Intermediate and test crates: `aster_forge_config`'s `store` and `migrations` choose no
+    database TLS backend and no runtime; `aster_forge_test`'s `postgres-native-tls` /
+    `mysql-native-tls` are removed and `postgres` / `mysql` use sea-orm's TLS-free runtime (the
+    containers speak plaintext); the
+    workspace declares `sqlx` without default features and `testcontainers` without its default
+    `ring` (bollard's provider-less rustls then uses the test build's single provider); the
+    domain crates' tests connect in plaintext and choose no database TLS backend.
+  - Migration: rename `rustls` to `rustls-aws-lc-rs` (or `rustls-ring`) on `aster_forge_db`,
+    `aster_forge_db_migration` and `aster_forge_redis`; a product that depends on
+    `aster_forge_db` with `default-features = false` (AsterYggdrasil) must now name a backend, or
+    its database connections are plaintext only; if a product depends on sea-orm directly, use
+    `runtime-tokio` there, never `runtime-tokio-rustls` (which
+    brings ring and now fails the provider probe); replace matches on
+    `RedisClientError::TlsBackendNotCompiled` with `RedisClientError::Tls` and add an arm for
+    `DbError::Tls`; delete calls to `aster_forge_redis::tls_backend()`.
 - **One shared idempotency key: `aster_forge_utils::idempotency_key::IdempotencyKey` replaces
   `TaskDedupeKey` (breaking, #232)** — the caller-supplied identity of one logical create now has
   a single type for every store that dedupes inserts (task enqueueing today; the mail outbox
@@ -1421,6 +1856,12 @@ cutover: stop old instances before the new one migrates. (#139)
   values (mutation-checked), distinct keys
   as distinct rows, the longest key filling the id column, and every import refusal leaving the
   legacy rows unchanged.
+- **The shared MySQL test container drops databases left by exited test processes (breaking for
+  `aster_forge_test`)** — `MysqlTestContainer::start` now drops the per-test databases that
+  processes of earlier runs registered and never dropped (never a live process's, never a
+  suite-scoped fixture), then forgets them, as the PostgreSQL container already did. They used to
+  stay registered and on the server; `MysqlTestContainer::stale_resources()` is removed, since
+  nothing is left for a product to clean up.
 
 - **Runtime lease owner ids compare byte for byte on MySQL** — `aster_forge_runtime_leases.owner_id`
   was a plain `varchar(191)`, so under MySQL's default case-insensitive collation the takeover's
@@ -1486,10 +1927,12 @@ cutover: stop old instances before the new one migrates. (#139)
   MailOutboxField::NextAttemptAt | Now, problem: MailOutboxFieldProblem::LeapSecond }` and writes
   nothing, and a `dispatch_due` clock reading inside one is held at `23:59:59.999999` (the system
   clock never returns one). A lost response to the insert itself still leaves the outcome unknown
-  (#232 makes creates idempotent). Migration: none at call sites; code that compared a returned
-  entry or delivered row with a sub-microsecond input now sees the truncated value. A test pauses the create after its insert while readers are locked out,
-  on SQLite, PostgreSQL and MySQL, and checks returned and claimed rows against a fresh read;
-  another checks leap-second requests and clock readings on all three.
+  (#232 makes a retry with the same idempotency key safe). Migration: none at call sites; code
+  that compared a returned entry or delivered row with a sub-microsecond input now sees the
+  truncated value. A test pauses the create after its insert and deletes the row in the same
+  transaction, so a read-back would fail, on SQLite, PostgreSQL and MySQL, and returned and
+  claimed rows are checked against a fresh read; another checks leap-second requests and clock
+  readings on all three.
 
 - **Mail outbox completion is fenced on the claim, and dispatch delivers the claimed row
   (breaking, #204)** — `MailOutboxStore::dispatch_due` claimed a listed row by `id` and then

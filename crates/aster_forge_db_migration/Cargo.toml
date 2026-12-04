@@ -16,10 +16,10 @@ publish = true
 layer = "L0"
 same-layer-deps = ["aster_forge_db"]
 # Forwarded TLS backends exclude each other (#166); the generic all-features run keeps the first.
-exclusive-features = [["rustls", "native-tls"]]
+exclusive-features = [["rustls-aws-lc-rs", "rustls-ring", "native-tls"]]
 
 # CI test sets (RFC 0002). Every test that starts PostgreSQL or MySQL sits behind the test-only
-# `database-container-tests`: the Forge entries and history, the adoption imports, the
+# `database-container-tests`: the Forge entries and history, the import's derived columns, the
 # schema-equals-entity check, migration-lock coordination and `test_support`'s own container
 # cases. The default-feature run keeps the SQLite-only lib and legacy tests.
 # The schema check's own suite on SQLite (no services): test_support's unit tests and the
@@ -42,7 +42,14 @@ checks = ["test", "doctest"]
 name = "containers"
 features = ["database-container-tests"]
 services = ["postgres", "mysql"]
-tests = ["lib", "forge_migrations", "coordination_containers", "schema_cases", "add_columns"]
+tests = [
+    "lib",
+    "forge_migrations",
+    "coordination_containers",
+    "schema_cases",
+    "add_columns",
+    "legacy_derived_columns",
+]
 checks = ["test"]
 
 # The native-tls forward builds (#166).
@@ -53,14 +60,16 @@ features = ["native-tls"]
 checks = ["clippy"]
 
 [package.metadata.docs.rs]
-# Default rustls backend; the `*-native-tls` features are alternative backends.
+# The default backend (rustls with aws-lc-rs); `rustls-ring` and `native-tls` are alternatives.
 # `test-support` and `database-container-tests` are test-only.
 features = []
 
 [features]
-default = ["rustls"]
-rustls = ["sea-orm-migration/runtime-tokio-rustls", "aster_forge_db/rustls"]
-native-tls = ["sea-orm-migration/runtime-tokio-native-tls", "aster_forge_db/native-tls"]
+default = ["rustls-aws-lc-rs"]
+# Forwarded to `aster_forge_db`, which selects sqlx's TLS backend for both crates.
+rustls-aws-lc-rs = ["aster_forge_db/rustls-aws-lc-rs"]
+rustls-ring = ["aster_forge_db/rustls-ring"]
+native-tls = ["aster_forge_db/native-tls"]
 # Test support for crates that own Forge tables (`test_support`): the identifier
 # and schema-equals-entity checks. Dev-dependencies only.
 test-support = []
@@ -70,7 +79,9 @@ database-container-tests = ["test-support"]
 [dependencies]
 # The schema mechanism (`ForgeStore`, `ForgeReady`) the runner verifies and returns.
 aster_forge_db = { workspace = true }
-sea-orm-migration.workspace = true
+# Its tokio runtime without TLS in every build, as `aster_forge_db` has it; the TLS backend comes
+# from `aster_forge_db` through the features below.
+sea-orm-migration = { workspace = true, features = ["runtime-tokio"] }
 thiserror.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["time"] }
@@ -79,6 +90,8 @@ tokio = { workspace = true, features = ["time"] }
 # The runtime domain's set exercises the runner with a real Forge table.
 aster_forge_runtime = { workspace = true, features = ["migrations"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
+# The runtime id a lease claim takes.
+aster_forge_utils.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 # The entity derives of `test_support`'s own tests expand to `sea_orm::` paths.
 sea-orm.workspace = true
@@ -104,6 +117,11 @@ required-features = ["database-container-tests"]
 [[test]]
 name = "coordination_containers"
 path = "tests/coordination_containers.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "legacy_derived_columns"
+path = "tests/legacy_derived_columns.rs"
 required-features = ["database-container-tests"]
 
 [lints]

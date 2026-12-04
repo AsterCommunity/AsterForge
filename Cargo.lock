@@ -590,16 +590,19 @@ dependencies = [
 name = "aster_forge_audit"
 version = "0.1.0-alpha.7"
 dependencies = [
+ "aster_forge_api",
  "aster_forge_db",
  "aster_forge_db_migration",
  "aster_forge_runtime",
  "aster_forge_test",
+ "aster_forge_utils",
  "chrono",
  "rustix",
  "sea-orm",
  "sea-orm-migration",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "tokio",
  "uuid",
@@ -612,18 +615,28 @@ dependencies = [
  "aster_forge_cache",
  "aster_forge_crypto",
  "aster_forge_db",
+ "aster_forge_db_migration",
  "aster_forge_test",
  "aster_forge_validation",
  "async-trait",
- "jsonwebtoken",
+ "base64 0.23.1",
+ "chrono",
+ "data-encoding",
+ "hmac 0.13.0",
+ "percent-encoding",
+ "rand 0.10.4",
  "sea-orm",
+ "sea-orm-migration",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tracing",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -762,6 +775,7 @@ version = "0.1.0-alpha.7"
 dependencies = [
  "aster_forge_api",
  "aster_forge_test",
+ "aster_forge_tls",
  "aster_forge_utils",
  "async-trait",
  "chrono",
@@ -769,6 +783,7 @@ dependencies = [
  "sea-orm",
  "serde",
  "serde_json",
+ "sqlx",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -784,6 +799,7 @@ dependencies = [
  "aster_forge_db",
  "aster_forge_runtime",
  "aster_forge_test",
+ "aster_forge_utils",
  "chrono",
  "sea-orm",
  "sea-orm-migration",
@@ -909,6 +925,7 @@ dependencies = [
  "sea-orm-migration",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
@@ -1017,10 +1034,13 @@ dependencies = [
 name = "aster_forge_redis"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "aster_forge_tls",
  "aster_forge_utils",
+ "rcgen",
  "redis",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -1094,6 +1114,7 @@ dependencies = [
  "sea-orm",
  "serde",
  "serde_json",
+ "sqlx",
  "testcontainers",
  "tokio",
  "tracing",
@@ -1273,7 +1294,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "048006790404103c488e6c5616b3e7e702a71292aadda08e8f7698a9e0d2eb53"
 dependencies = [
  "aws-lc-sys",
- "untrusted 0.7.1",
  "zeroize",
 ]
 
@@ -3556,28 +3576,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jsonwebtoken"
-version = "12.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f347a975eb5fa8f5c4eadce6c1152c11c326cf32cf839fb64ff12d5cb8f4ce8b"
-dependencies = [
- "aws-lc-rs",
- "base64 0.23.1",
- "ed25519-dalek",
- "getrandom 0.4.3",
- "hmac 0.13.0",
- "js-sys",
- "p256",
- "p384",
- "rsa 0.10.0",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "signature 3.0.0",
- "zeroize",
-]
-
-[[package]]
 name = "language-tags"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5250,7 +5248,7 @@ dependencies = [
  "cfg-if",
  "getrandom 0.2.17",
  "libc",
- "untrusted 0.9.0",
+ "untrusted",
  "windows-sys 0.52.0",
 ]
 
@@ -5432,7 +5430,7 @@ dependencies = [
  "aws-lc-rs",
  "ring",
  "rustls-pki-types",
- "untrusted 0.9.0",
+ "untrusted",
 ]
 
 [[package]]
@@ -6159,6 +6157,8 @@ dependencies = [
  "generic-array",
  "log",
  "percent-encoding",
+ "rand 0.10.4",
+ "rsa 0.10.0",
  "rust_decimal",
  "serde",
  "sha1 0.11.0",
@@ -6943,12 +6943,6 @@ dependencies = [
 
 [[package]]
 name = "untrusted"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a"
-
-[[package]]
-name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
@@ -7597,20 +7591,6 @@ name = "zeroize"
 version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
-dependencies = [
- "zeroize_derive",
-]
-
-[[package]]
-name = "zeroize_derive"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
 
 [[package]]
 name = "zerotrie"

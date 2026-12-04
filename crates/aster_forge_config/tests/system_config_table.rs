@@ -50,6 +50,7 @@ use common::{Backend, NoProduct, TestDatabase, lock, migrate_config};
 use futures::FutureExt;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::SchemaManager;
+use std::future::Future;
 use tokio::sync::oneshot;
 
 const TABLE: &str = "aster_forge_system_config";
@@ -711,26 +712,154 @@ async fn keys_compare_byte_for_byte(backend: Backend) {
 
 const LOCKED_KEY: &str = "custom.limit";
 
-/// The statement counting the sessions of this test's database that wait for a row lock, on
-/// `PostgreSQL` and `MySQL`. `SQLite` has no such view: a writer waits in its busy handler.
-fn lock_waits_sql(backend: Backend) -> Option<&'static str> {
-    match backend {
+/// The server session id of `connection`, a pool of one connection (see
+/// `TestDatabase::second_connection`): `pg_backend_pid()` on `PostgreSQL`, `CONNECTION_ID()` on
+/// `MySQL`. `SQLite` has no sessions to observe: a writer waits in its busy handler.
+async fn session_id(backend: Backend, connection: &DatabaseConnection) -> Option<i64> {
+    let sql = match backend {
+        Backend::Sqlite => None,
+        #[cfg(feature = "database-container-tests")]
+        Backend::Postgres => Some("SELECT pg_backend_pid()::bigint"),
+        #[cfg(feature = "database-container-tests")]
+        Backend::MySql => Some("SELECT CAST(CONNECTION_ID() AS SIGNED)"),
+    }?;
+    Some(scalar(connection, sql).await)
+}
+
+/// Whether the session `session` waits for a lock right now, keyed by the contender's own
+/// session.
+///
+/// On `MySQL` this reads `performance_schema.data_lock_waits`, which the lock system fills
+/// live. It must not read `information_schema.innodb_trx`, nor `sys.innodb_lock_waits`, which
+/// joins it: `InnoDB` serves that table from a cache it refreshes only when the cache's last
+/// read is more than 100 ms old, so [`expect_blocked`]'s 20 ms polls keep serving the snapshot
+/// of the first poll. A contender that starts waiting after that poll is never seen; in CI
+/// (Full Validation on 35d4e22e) the cache still showed the previous interleaving's
+/// transactions 30 s later, while `SHOW ENGINE INNODB STATUS` showed this session waiting
+/// (#270).
+async fn session_waits(db: &DatabaseConnection, backend: Backend, session: i64) -> bool {
+    let sql: Option<&str> = match backend {
         Backend::Sqlite => None,
         #[cfg(feature = "database-container-tests")]
         Backend::Postgres => Some(
             "SELECT COUNT(*)::bigint FROM pg_stat_activity \
-             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+             WHERE pid = $1 AND wait_event_type = 'Lock'",
         ),
         #[cfg(feature = "database-container-tests")]
-        // InnoDB's own transaction list, not `sys.innodb_lock_waits` (a `performance_schema`
-        // view that missed a 50-second wait in CI): a transaction in `LOCK WAIT` whose
-        // session uses this test's database.
         Backend::MySql => Some(
-            "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.innodb_trx t \
-             JOIN information_schema.processlist p ON p.id = t.trx_mysql_thread_id \
-             WHERE t.trx_state = 'LOCK WAIT' AND p.db = DATABASE()",
+            "SELECT CAST(COUNT(*) AS SIGNED) FROM performance_schema.data_lock_waits w \
+             JOIN performance_schema.threads t ON t.THREAD_ID = w.REQUESTING_THREAD_ID \
+             WHERE t.PROCESSLIST_ID = ?",
         ),
+    };
+    let Some(sql) = sql else {
+        return false;
+    };
+    db.query_one_raw(Statement::from_sql_and_values(
+        db.get_database_backend(),
+        sql,
+        [session.into()],
+    ))
+    .await
+    .expect("lock wait query")
+    .expect("lock wait row")
+    .try_get_by_index::<i64>(0)
+    .expect("lock wait count")
+        > 0
+}
+
+/// What the server shows about locks and sessions right now, for a failure message: the
+/// observer's own database and session, every lock wait with its holder and every session
+/// (unfiltered, read live from `performance_schema` and the processlist, see [`session_waits`])
+/// and the transactions section of `SHOW ENGINE INNODB STATUS` on `MySQL`; every session of the
+/// database and the sessions blocking it on `PostgreSQL`. Every column is read as text. A failure
+/// in CI then carries its own evidence.
+async fn lock_evidence(db: &DatabaseConnection, backend: Backend, session: i64) -> String {
+    let queries: &[&str] = match backend {
+        Backend::Sqlite => &[],
+        #[cfg(feature = "database-container-tests")]
+        Backend::Postgres => &[
+            "SELECT concat_ws(' | ', current_database(), pg_backend_pid())",
+            "SELECT concat_ws(' | ', pid, state, wait_event_type, wait_event, \
+             pg_blocking_pids(pid)::text, left(query, 200)) \
+             FROM pg_stat_activity WHERE datname = current_database()",
+        ],
+        #[cfg(feature = "database-container-tests")]
+        Backend::MySql => &[
+            "SELECT CONCAT_WS(' | ', DATABASE(), CONNECTION_ID())",
+            "SELECT CONCAT_WS(' | ', waiter.PROCESSLIST_ID, 'waits for', holder.PROCESSLIST_ID, \
+             l.OBJECT_SCHEMA, l.OBJECT_NAME, IFNULL(l.INDEX_NAME, '-'), l.LOCK_MODE, \
+             IFNULL(l.LOCK_DATA, '-')) \
+             FROM performance_schema.data_lock_waits w \
+             JOIN performance_schema.threads waiter ON waiter.THREAD_ID = w.REQUESTING_THREAD_ID \
+             JOIN performance_schema.threads holder ON holder.THREAD_ID = w.BLOCKING_THREAD_ID \
+             JOIN performance_schema.data_locks l \
+             ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID",
+            "SELECT CONCAT_WS(' | ', id, user, IFNULL(db, '-'), command, time, \
+             IFNULL(state, '-'), IFNULL(LEFT(info, 200), '-')) FROM information_schema.processlist",
+        ],
+    };
+    if queries.is_empty() {
+        return String::new();
     }
+    let mut evidence = format!("contender session {session}");
+    for sql in queries {
+        let _ = write!(evidence, "\n-- {sql}");
+        match db
+            .query_all_raw(Statement::from_string(db.get_database_backend(), *sql))
+            .await
+        {
+            Ok(rows) => {
+                for row in rows {
+                    let text = row
+                        .try_get_by_index::<Option<String>>(0)
+                        .map_or_else(|error| format!("<{error}>"), Option::unwrap_or_default);
+                    let _ = write!(evidence, "\n  {text}");
+                }
+            }
+            Err(error) => {
+                let _ = write!(evidence, "\n  error: {error}");
+            }
+        }
+    }
+    #[cfg(feature = "database-container-tests")]
+    if matches!(backend, Backend::MySql) {
+        let status = db
+            .query_one_raw(Statement::from_string(
+                db.get_database_backend(),
+                "SHOW ENGINE INNODB STATUS",
+            ))
+            .await
+            .map(|row| row.and_then(|row| row.try_get::<String>("", "Status").ok()));
+        let transactions = match status {
+            Ok(Some(status)) => status.split_once("TRANSACTIONS\n------------").map_or(
+                status.clone(),
+                |(_, rest)| {
+                    rest.split_once("--------\nFILE I/O")
+                        .map_or(rest, |(section, _)| section)
+                        .to_owned()
+                },
+            ),
+            Ok(None) => "<no status>".to_owned(),
+            Err(error) => format!("error: {error}"),
+        };
+        let _ = write!(
+            evidence,
+            "\n-- SHOW ENGINE INNODB STATUS (TRANSACTIONS){transactions}"
+        );
+    }
+    evidence
+}
+
+/// How a concurrent writer stood while a lock holder was paused.
+#[derive(Debug)]
+enum Contender<T> {
+    /// The server showed it waiting for a lock.
+    Blocked,
+    /// It finished first (the holder held no lock it needed).
+    Finished(T),
+    /// It neither waited visibly nor finished within [`VISIBLE_WAIT_TIMEOUT`].
+    TimedOut,
 }
 
 /// The session setting that ends lock waits quickly.
@@ -744,39 +873,55 @@ fn short_lock_waits(backend: Backend) -> &'static str {
     }
 }
 
-/// How a concurrent writer stood while a lock holder was paused.
-#[derive(Debug)]
-enum Contender<T> {
-    /// The server showed it waiting for a row lock.
-    Blocked,
-    /// It finished first (the holder held no lock it needed).
-    Finished(T),
-}
+/// How long a contender may stay invisible before [`expect_blocked`] records a snapshot of the
+/// server's locks while it is still pending.
+const SNAPSHOT_AFTER: Duration = Duration::from_secs(5);
 
-/// Polls `contender` until it finishes or `sql` counts a lock wait in the database. Bounded by
-/// [`COORDINATION_TIMEOUT`].
-async fn blocked_or_finished<F>(
+/// How long [`expect_blocked`] waits to see the contender's lock wait: shorter than `MySQL`'s
+/// 50-second `innodb_lock_wait_timeout`, so the evidence is taken while the contender still
+/// waits, and than [`COORDINATION_TIMEOUT`], which callers wrap around the whole interleaving.
+const VISIBLE_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Polls `contender` until it finishes or the server shows the session `session` waiting for a
+/// lock, and panics with the server's lock evidence (see [`lock_evidence`]) unless it waits:
+/// one snapshot taken [`SNAPSHOT_AFTER`] into a still-pending, still-invisible wait, and one at
+/// the failure. `what` names the expectation. Bounded by [`VISIBLE_WAIT_TIMEOUT`].
+async fn expect_blocked<F>(
     db: &DatabaseConnection,
-    sql: &str,
+    backend: Backend,
+    session: i64,
     contender: &mut F,
-) -> Contender<F::Output>
-where
+    what: &str,
+) where
     F: Future + Unpin,
+    F::Output: std::fmt::Debug,
 {
-    tokio::time::timeout(COORDINATION_TIMEOUT, async {
+    let started = tokio::time::Instant::now();
+    let mut pending_snapshot = None;
+    let state = tokio::time::timeout(VISIBLE_WAIT_TIMEOUT, async {
         loop {
             let blocked = async {
                 tokio::time::sleep(Duration::from_millis(20)).await;
-                scalar(db, sql).await > 0
+                session_waits(db, backend, session).await
             };
             tokio::select! {
                 result = &mut *contender => return Contender::Finished(result),
                 blocked = blocked => if blocked { return Contender::Blocked; }
             }
+            if pending_snapshot.is_none() && started.elapsed() >= SNAPSHOT_AFTER {
+                pending_snapshot = Some(lock_evidence(db, backend, session).await);
+            }
         }
     })
     .await
-    .expect("the contender neither waited nor finished")
+    .unwrap_or(Contender::TimedOut);
+    if !matches!(state, Contender::Blocked) {
+        let at_failure = lock_evidence(db, backend, session).await;
+        let pending = pending_snapshot.unwrap_or_else(|| "<none>".to_owned());
+        panic!(
+            "{what}: {state:?}\n== while pending, {SNAPSHOT_AFTER:?} in ==\n{pending}\n== at the failure ==\n{at_failure}"
+        );
+    }
 }
 
 /// Asserts that a connection with short lock waits cannot lock [`LOCKED_KEY`] now: the attempt
@@ -863,21 +1008,25 @@ async fn a_second_holder_waits_and_reads_the_committed_value(backend: Backend) {
     let contender = tokio::time::timeout(COORDINATION_TIMEOUT, async {
         locked.await.expect("the holder locked");
         let began = assert_locked_out(&impatient, &store).await;
+        let session = session_id(backend, &second).await;
         assert_eq!(
             began,
-            lock_waits_sql(backend).is_some(),
+            session.is_some(),
             "SQLite waits at BEGIN, the other backends at the row lock"
         );
         let attempt = with_transaction(&second, async |txn| {
             store.lock_key_in(txn, LOCKED_KEY).await
         });
         tokio::pin!(attempt);
-        if let Some(sql) = lock_waits_sql(backend) {
-            let state = blocked_or_finished(&database.db, sql, &mut attempt).await;
-            assert!(
-                matches!(state, Contender::Blocked),
-                "the contender locked while the holder held the lock: {state:?}"
-            );
+        if let Some(session) = session {
+            expect_blocked(
+                &database.db,
+                backend,
+                session,
+                &mut attempt,
+                "the contender locked while the holder held the lock",
+            )
+            .await;
         }
         release.send(()).expect("the holder waits");
         attempt.await

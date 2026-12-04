@@ -508,6 +508,10 @@ where
             plan.up(reborrow(&executor), None).await?;
             tracing::info!(applied = pending, "forge migrations applied");
             reached.store(STEP_PRODUCT_MIGRATIONS, Ordering::Relaxed);
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the product migration step of the entry point that the lint redirects to"
+            )]
             M::up(reborrow(&executor), None).await?;
             tracing::info!("product migrations applied");
             reached.store(STEP_FINISH, Ordering::Relaxed);
