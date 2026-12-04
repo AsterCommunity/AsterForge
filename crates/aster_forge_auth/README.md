@@ -45,7 +45,7 @@ aster_forge_auth = "=0.1.0-alpha.3"
 
 Default feature: `jwt`.
 
-Available features: `jwt`, `credentials`, `login-backoff`, `login-backoff-redis-tests`, `password`, `store`.
+Available features: `account-flows`, `jwt`, `credentials`, `login-backoff`, `login-backoff-redis-tests`, `password`, `store`; test-only: `database-container-tests`, `test-support`.
 
 ## Documentation
 

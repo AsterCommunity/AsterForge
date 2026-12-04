@@ -114,6 +114,36 @@ services = ["postgres", "mysql"]
 toolchain = "msrv"
 checks = ["test"]
 
+# The account port contract (`test_support::account_port`) against the reference port, a
+# fixture product table, on SQLite; with no JWT, and with the doctests of the port types.
+[[package.metadata.aster-forge.test]]
+name = "account-port"
+no-default-features = true
+features = ["test-support"]
+tests = ["account_port"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test", "doctest", "clippy", "doc"]
+
+# `account-flows` alone in a consumer outside the workspace, so feature unification can't hide a
+# missing feature dependency.
+[[package.metadata.aster-forge.test]]
+name = "account-flows-isolated"
+no-default-features = true
+features = ["account-flows"]
+isolated = true
+toolchain = "msrv"
+
+# The same contract on PostgreSQL and MySQL, plus the lock-wait checks only they can observe.
+[[package.metadata.aster-forge.test]]
+name = "account-port-containers"
+no-default-features = true
+features = ["database-container-tests"]
+tests = ["account_port"]
+services = ["postgres", "mysql"]
+toolchain = "msrv"
+checks = ["test"]
+
 # `store` with `mfa` and `verification` builds without the migration crate, sea-orm-migration or a database TLS
 # backend (the script checks every domain crate's store; it runs here so auth changes trigger it).
 [[package.metadata.aster-forge.test]]
@@ -129,7 +159,7 @@ toolchain = "msrv"
 
 [package.metadata.docs.rs]
 no-default-features = true
-features = ["jwt", "credentials", "store", "mfa", "verification", "migrations"]
+features = ["jwt", "credentials", "store", "account-flows", "mfa", "verification", "migrations"]
 
 [features]
 default = ["jwt"]
@@ -196,9 +226,16 @@ verification = [
     "dep:sha2",
     "dep:zeroize",
 ]
-# Test-only: the MFA, verification token and cooldown tables on PostgreSQL and MySQL
-# containers (needs Docker).
-database-container-tests = ["mfa", "verification", "migrations"]
+# The account port (`AccountPort`) and the account types the account flows (#153) use: the
+# product's account table, shaped like the planned Forge account store. Its login lookup feeds
+# `CredentialVerifier`, hence `credentials`.
+account-flows = ["store", "credentials", "dep:chrono"]
+# Test-only: the account port conformance suite (`test_support::account_port`), which products
+# run against their own `AccountPort` on every backend they support.
+test-support = ["account-flows", "tokio/macros", "tokio/time"]
+# Test-only: the MFA, verification token and cooldown tables and the account port suite on
+# PostgreSQL and MySQL containers (needs Docker).
+database-container-tests = ["mfa", "verification", "migrations", "test-support"]
 
 [dependencies]
 aster_forge_cache = { workspace = true, optional = true }
@@ -236,6 +273,8 @@ aster_forge_db = { workspace = true, features = ["test-support"] }
 aster_forge_db_migration = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres", "redis"] }
 chrono = { workspace = true, features = ["clock"] }
+sea-orm-migration.workspace = true
+serde_json.workspace = true
 uuid.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
@@ -283,6 +322,11 @@ required-features = ["verification", "migrations"]
 name = "cooldown"
 path = "tests/cooldown.rs"
 required-features = ["verification", "migrations"]
+
+[[test]]
+name = "account_port"
+path = "tests/account_port.rs"
+required-features = ["test-support"]
 
 [[test]]
 name = "login_backoff_redis"

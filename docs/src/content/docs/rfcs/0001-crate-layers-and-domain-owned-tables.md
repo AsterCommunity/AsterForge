@@ -120,7 +120,6 @@ L2 已登记的同层依赖：`external_auth → auth`（`default-features = fal
 | Crate | 职责 | 现在的依赖 |
 | --- | --- | --- |
 | `aster_forge_middleware` | HTTP 中间件与 Actix/Axum 适配 | `auth?`、`cache`（不开后端，只用 `GcraLimitConfig`，#209）、`metrics?`、`utils` |
-| ~~账号流程 kernel（计划中）~~ | 不再单独建 crate（未决问题 2）：流程 kernel 放在拥有表的 L2 crate 里，联系方式验证和账号找回在 `auth`（#153），外部登录在 `external_auth`（#148） | — |
 
 ### 测试支持
 

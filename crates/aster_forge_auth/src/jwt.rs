@@ -2,7 +2,7 @@
 
 use crate::{
     AccountPublicId, AuthError, Clock, IdSource, RandomIdSource, RefreshJti, Result, SessionId,
-    SystemClock,
+    SessionVersion, SystemClock,
 };
 use aster_forge_crypto::{HmacAlgorithm, hmac_sign, hmac_verify};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -27,33 +27,6 @@ pub enum Restriction {
     None,
     /// Only product-approved password-change operations are permitted.
     MustChangePassword,
-}
-
-/// Account-wide generation; revocation must fail on overflow rather than reuse a version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct SessionVersion(u64);
-impl SessionVersion {
-    /// Wraps a nonnegative product generation value.
-    #[must_use]
-    pub const fn new(value: u64) -> Self {
-        Self(value)
-    }
-    /// Returns the generation for product persistence.
-    #[must_use]
-    pub const fn value(self) -> u64 {
-        self.0
-    }
-    /// Advances without saturating or wrapping.
-    ///
-    /// # Errors
-    /// Returns `InvalidPolicy` when the generation is exhausted.
-    pub fn next(self) -> Result<Self> {
-        self.0
-            .checked_add(1)
-            .map(Self)
-            .ok_or(AuthError::InvalidPolicy)
-    }
 }
 
 /// Required local web-session claims. No product entities or permissions are embedded. Claims are

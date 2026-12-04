@@ -237,6 +237,44 @@ Forge 的 store（都要求阶段见证）因此在事务里不可能先锁较�
 
 两次 `with_auth_transaction` 调用是两个连接上的两个事务：锁序只在各自内部成立，一个请求里嵌套调用并锁同一行会等自己。一个请求的 auth 写入放在一次调用里。
 
+## 账号 port（`account-flows`）
+
+账号表这一版仍在产品里（#230 第 1 阶段）。Forge 的账号流程 kernel（激活、重置密码、换邮箱、外部登录，#153、#148）只通过产品实现的 `AccountPort` 访问它。port 的方法就是之后 Forge 账号 store 的意图：锁定、创建、按 id / 公开 id / 用户名 / 邮箱查找、登录查找、改密码、改状态、验证或更换邮箱、递增会话版本、删除。Forge 接管账号表时（第 2 阶段）提供签名完全相同的方法，产品删掉自己的实现，调用处参数不变。
+
+```toml
+[dependencies]
+aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["account-flows"] }
+
+[dev-dependencies]
+aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["test-support"] }
+```
+
+`account-flows` 隐含 `store` 和 `credentials`（登录查找返回的 `LoginAccount` 实现 `CredentialAccount`，交给 `CredentialVerifier`），不启用 JWT，也不选数据库 TLS 后端。
+
+| 类型 | 作用 |
+| --- | --- |
+| `Account` | 一行账号，字段全部是规范值：`Username`、`NormalizedEmail`、`AccountPublicId`、`AccountStatus`、`SessionVersion`。`email` 是唯一的邮箱归属事实，`pending_email` 只用于展示、不占用地址；「等待激活」不是状态，而是 `email_verified_at` 为 `None` |
+| `AccountKey` | 唯一的查找键：`Id`、`PublicId`、`Username`、`Email`（只匹配已确认地址）；`From<&LoginIdentifier>` |
+| `Locked<'t>` / `Created<'t>` | `lock` 与 `create` 的结果。找到或创建成功时见证进入 `stage::Account`；未找到、用户名或邮箱已占用时见证原样回到 `stage::Open`，匿名流程和同一事务里的下一次尝试接着用 |
+| `NewAccount`、`PasswordChange`、`EmailVerification`、`EmailChange` | `create` 的输入与各写入意图 |
+| `LoginAccount` | 登录查找的结果：账号加存储的 hash（`Debug` 隐藏），只经 `CredentialAccount` 交出 hash |
+| `PasswordHash` | 只有 `PasswordHashRuntime::hash_password` 能产生（它现在返回 `PasswordHash`），`as_str()` 写入产品的列，`Debug` 隐藏 |
+| `SessionVersion` | 不再属于 `jwt`，`account-flows` 不启用 JWT 也能返回它 |
+
+契约（`AccountPort` 的文档是唯一事实来源，这里只列要点）：
+
+- **锁**：`lock` 用 `LockingSelect`（`SELECT … FOR UPDATE`，SQLite 靠写事务串行）锁行，之后才调 `AuthTxn::account_locked`。Forge 看不到锁的是不是那一行（D5，已知限制），所以它只应由 port 调用（只是文档约束，由一致性套件检查 port）；第 2 阶段它变成 crate 私有。
+- **写入**只接受锁住账号的见证（`&AuthTxn<'_, stage::Account>`），只写这一行，并按锁住后的当前行计算（用加锁读；MySQL 上普通读取可能返回锁之前的快照）；每次最多读一次 `clock`，此时行锁已持有，读数一定在锁之后（D1）。没有变化的写入什么也不写，`updated_at` 不变。
+- **会话版本规则**（只在一处）：`set_password(Chosen | Temporary)`、状态真正改变的 `set_status`、把已验证改成未验证的 `set_email_verification`、`bump_session_version` 在同一次写入里递增并返回新值；其余写入都不递增。超过 `i64::MAX` 是 port 的错误，不回绕。`Chosen` 清除、`Temporary` 设置 `must_change_password`，`Rehash` 只换 hash。
+- **create**：插入时用 `ON CONFLICT DO NOTHING`（不指定冲突目标，覆盖所有唯一键）/ `ON DUPLICATE KEY UPDATE id = id`，再用加锁读判定是谁占用（先用户名后邮箱）。冲突不写任何东西，PostgreSQL 事务仍可用。
+- **set_email**：其他账号持有该地址时返回 `Taken`，不写、事务仍可用；本事务还看不到的并发占用由唯一索引拒绝，是 port 的错误，绝不返回 `Changed`。`Changed` 清除 `pending_email`，不递增会话版本。
+- **键逐字节比较**：用户名、地址和公开 id 在所有后端按字节比较（MySQL 用 `aster_forge_db_migration::ddl::binary_key`），`jose@…`、`josé@…`、`josÉ@…` 是三个账号。
+- **失败即拒绝**：存储值不是规范形式（策略产出之外的用户名、未规范化的地址、不是小写 v4 的公开 id、负的会话版本）时，所有读取都返回 port 的错误，绝不构造 `Account`。产品接入前先跑用户名规范化和 `NormalizedEmail` 扫描。
+- **delete** 消耗见证，事务里之后不能再有 Forge 调用，产品的依赖行先删。
+- **事务与授权**：port 从不 begin、commit 或 rollback，事务边界只在 `with_auth_transaction`；port 出错时回调应返回 `Err` 整体回滚，中途被取消的 future 同样不会提交。持有账号锁不等于有权操作它，授权由产品（或流程 kernel）在写入前决定。
+
+产品在 dev-dependency 里启用 `test-support`（测试专用，不要进发布构建），实现 `test_support::account_port::AccountPortFixture`（port、迁移好的数据库、用户名策略、再开一个连接池、绕过 port 写入原始值），在支持的每个后端上调用 `check_account_port(&fixture)`。它覆盖上面的每一条；PostgreSQL 和 MySQL 上还通过服务器的锁等待视图验证：按每种键 `lock` 都会等待持锁事务、等待之后的写入在锁后读时钟、与未提交 create 冲突的 create 等待后报 `UsernameTaken` 且事务仍可用、未提交换邮箱占用的地址不会再对第二个账号 `Changed`、事务在锁之前读过旧快照时写入仍按锁住的当前行计算（MySQL 可重复读下普通读取会拿到旧快照）。套件只用自己随机生成的账号，可以和其他数据共用数据库，但锁等待检查读的是整个数据库的锁等待视图，运行期间不能有别的锁等待。Forge 自己用一个 fixture 产品表上的参考实现（`tests/account_port_support/reference.rs`）在三种后端上跑同一套件，产品可以照它写自己的实现。
+
 ## 第二因子（`mfa`）
 
 `mfa` feature（隐含 `store`）提供 TOTP 和恢复码，表归 Forge，所在 domain 是 `MFA_DOMAIN`（`com.astercosm.forge.auth.mfa`），独立于 token 与 cooldown 的 `com.astercosm.forge.auth`。只用到 MFA 的产品才 extend 它：
@@ -436,6 +474,7 @@ let issued = with_auth_transaction(&db, async |auth| -> Result<_, AppError> {
 - 本地密码验证入口：每种拒绝的公开形态相同、输入上限含边界、已知/未知账号各排队恰好一个哈希许可（含不可用的存储 hash：空、bcrypt、过长、超出上限）、被退避的尝试不做事也不记录、并发失败精确计数（阈值 −1 与阈值）、突发中排队的尝试在退避后拿不到结果、dummy 跟随运行时策略、无法解析的标识符不碰任何桶、恰好在退避截止时刻的成功清空桶、旧参数 hash 的耗时差异（已接受风险）、过时 hash 接受后要求重新哈希、错误 `Display` 不含来源消息。
 - 登录失败退避（memory 与真实 Redis 跑同一套场景，注入时钟、无 sleep）：无失败放行且 `check` 只读一次、单次调用的读写次数、阈值边界与每级精确延迟、上限前后（cap−1/cap/cap+1）、截止时间前一秒/恰好/后一秒、`retry_after` 不为 0 且被限制在最大延迟内、被拦截尝试不计数、计数窗口 1 到 2 个 epoch 的四个边界与两个窗口后重置、窗口在退避中途结束、成功只重置本来源且清除全部 key、来源/标识符隔离、IPv6 /64 与 IPv4-mapped、标识符规范化、2 到 24 个并发失败全部精确计数、成功与失败并发后状态一致、较晚的截止时间写入不丢计数、取消的失败仍计数、多实例共享、跨 epoch 时钟偏差、持续失败跨三个窗口保持上限、自定义策略、最长合法时长、时钟回拨与早于 epoch（不读写缓存）、disabled/no-op 缓存、外来值。单元测试覆盖延迟公式的全范围属性循环与策略校验的全部边界。可信代理解析的伪造头测试归 `aster_forge_middleware::client_ip`。
 - 锁序见证（`tests/account.rs`，SQLite）：`with_auth_transaction` 在 `Ok` 时提交回调写入的内容，在 `Err` 时回滚并原样返回错误，语句失败时整个回调回滚，各阶段都带着锁住的账号；compile-fail 文档测试覆盖构造见证、往回走、在后面的阶段 `account_locked`、复制、借出事务开 savepoint、拿原始事务、读私有字段和把见证带出回调。
+- 账号 port（`tests/account_port.rs`）：`test_support::account_port` 套件对参考实现在 SQLite 上运行，`database-container-tests` 下也在 PostgreSQL 和 MySQL 上运行（含锁等待检查）。套件对参考实现做过变异检查：不加 `FOR UPDATE`、按邮箱匹配到 pending、`Rehash` 递增、无变化也写、MySQL 邮箱列不是二进制排序、接受非规范用户名、冲突目标只写用户名、`set_email` 不预查、会话版本回绕、换邮箱不清 pending、先判邮箱再判用户名、写入不限定行、写入不用传入的时钟、取消验证不递增，都会让套件失败。
 - 第二因子（`tests/mfa.rs`，SQLite、PostgreSQL、MySQL 跑同一套，注入时钟、无 sleep）：MFA set 让 store 就绪；不 extend 时 connect 精确列出两张表和 domain，且不建表；auth 与 MFA 两个 domain 一起 extend 时各自以自己的前缀记录、重复运行无变化，去掉任何一个都以 `UnknownHistory` 精确列出该 domain 的条目；TOTP 前后一步接受、两步拒绝，同一步和更早的步重放拒绝，两步同码时记较晚一步、窗口后移后同一串数字被拒，导入时带入产品已用的最大步、导入前已接受的码导入后被拒，确认码不能在登录时重放；注册在 299 秒可确认、300 秒与 301 秒过期；重新注册在确认前保留旧 secret；信封绑定账号与槽位；密钥轮换时重新封装；同一个码 8 个各自独立连接上的并发事务恰好一个通过（PostgreSQL 和 MySQL 上其余都是 `Rejected`，这里能抓住无锁的先读后写；SQLite 上连接真实竞争，但单写锁本身已串行化写入，失败者只会是 `Rejected` 或 busy）；采用 AsterDrive v1 fixture 解密出的 secret；标签与数量边界不写入任何东西；恢复码只能用一次、只属于自己的账号、整组替换、数量 1 到 32、8 个独立连接并发恰好一个成功；回滚的事务不消耗码（预算尝试仍计数）；删除只影响该账号；预算耗尽时返回 `Limited`，回填后同一个码仍然可用，scope 彼此隔离，删掉两张表后被限的尝试仍然照常回答（证明不查询）；bucket 表满返回 `Budget(CapacityExhausted)`。单元测试覆盖 RFC 6238 向量、窗口在步边界的逐秒变化、epoch 前后、输入形态表、错误 secret、secret 长度、URI 与 AsterDrive 一致、最长标签下 URI 不重新分配、恢复码生成与规范化、哈希固定值和脱敏；迁移测试覆盖名称、标识符长度和三种后端的 schema 与 entity 一致。
 - 一次性验证 token（`tests/verification.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪、重复运行无变化，不 extend 时 connect 精确列出表和 domain 且不建表；任何列里都没有链接 secret，验证码存的不是它的普通 SHA-256；链接和验证码只能用一次；再次签发立即让旧链接和旧码失效，签发前找到的链接不会消费新签发，链接与验证码互相覆盖；消费后可以再签发；用途和主体绑定（别的主体或用途的尝试不扣本主体的次数）；账号主体在别的账号或匿名事务里被拒，`flow:` 主体可以匿名签发和消费；`expires_at - 1` 有效、`expires_at` 失效，找到时有效、消费时已过期也拒绝；封顶生效、封顶已过时拒绝且回滚；`max - 1` 次错后正确码通过，`max` 次错后拒绝，格式不对也扣次数，回滚还原次数；8 个独立连接并发消费同一链接、同一验证码恰好一个成功且没有失败者，8 个并发签发全部完成、只剩一个有效链接；等锁的签发读到等待之后的时钟（D1，只在 PostgreSQL 和 MySQL 上跑，用锁等待视图确认确实在等；SQLite 的写事务以 IMMEDIATE 开始，结构上没有行锁等待）；暂停点强制的交错（PostgreSQL 和 MySQL 上用锁等待视图确认对方在等锁）：持锁的消费者让重新签发等待并消费自己找到的那次、持锁的重新签发让等待的消费者什么都不消费；撤销、删账号与 `delete_expired` 的上限（跨批），以及暂停点 `verification_cleanup.expired_selected` 强制的交错：select 之后由时钟落后的实例重新签发，新签发不被删除；删表后的错误 `Display` 不带驱动文本。单元测试覆盖主体编码表、`LinkSecret` 解析（42/43/44 字符、填充、空白、标准 base64 字符、非规范尾位）、验证码输入、目标与绑定的 319/320/321 字节和 NUL、策略边界、HMAC 等价与绑定、派生 key 的固定向量、过期计算和错误文本。`tests/verification.rs` 在同时启用 `mfa` 时一次检查本 crate 所有集合的 release schema 快照。
 - 发送冷却（`tests/cooldown.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪且声明两张表、重复运行保留数据，不 extend 时 connect 精确列出表和 domain 且不建表；`t0 + 1`、`t0 + period - 1`（剩 1 秒）拒绝，`t0 + period` 重新开始，拒绝不延长；周期调短后 `retry_after` 封顶为新周期；回滚不留冷却；用途、地址、账号和 flow 互相独立；匿名事务里按地址冷却，不同写法的同一地址共用一个冷却，表里没有地址字节、也不是无 key 的 SHA-256；账号主体在别的账号或匿名事务里返回 `AccountNotHeld` 且不写入；多主体全有或全无（返回最长等待，拒绝只留下已结束的占位行）、重复主体、空列表；时钟早于 epoch、冷却结束恰好在最后可存的一秒与超出一秒；8 个独立连接并发开始同一冷却恰好一个 `Started`、其余 `CoolingDown` 且没有失败者；暂停点强制的交错：顺序相反的两组主体排队而不是死锁（PostgreSQL 和 MySQL 上用锁等待视图确认对方在等锁）；同一事务里分两次调用时，按同一顺序的两个事务排队，按相反顺序的两个事务在 PostgreSQL 和 MySQL 上恰好一个以可重试的死锁中止、另一个完成；等锁的冷却读到等待之后的时钟（D1，只在 PostgreSQL 和 MySQL 上跑）；`delete_expired` 的上限（跨批）；删表后的错误 `Display` 不带驱动文本。单元测试覆盖主体编码表、派生 key 下 digest 的固定向量（Rust 之外交叉核对）、周期边界与 serde、错误文本。去掉排序、先读时钟、拒绝时延长、非全有或全无、去掉持有账号检查、`>=` 边界和去掉封顶这几处变异都会让这套测试失败。
@@ -453,6 +492,8 @@ cargo clippy -p aster_forge_auth --features password,login-backoff --all-targets
 cargo test -p aster_forge_auth --no-default-features --features password,login-backoff,credentials --all-targets
 cargo test -p aster_forge_auth --no-default-features --features store --lib --test account
 cargo test -p aster_forge_auth --no-default-features --features store --doc
+cargo test -p aster_forge_auth --no-default-features --features test-support --test account_port
+cargo test -p aster_forge_auth --no-default-features --features database-container-tests --test account_port   # 需要 Docker
 cargo test -p aster_forge_auth --no-default-features --features mfa,migrations --lib --test mfa
 cargo test -p aster_forge_auth --no-default-features --features mfa,verification,migrations --lib --test verification --test cooldown
 cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test mfa --test verification --test cooldown   # 需要 Docker
@@ -461,7 +502,7 @@ cargo check --workspace
 cargo test --workspace
 ```
 
-CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Windows 执行：`jwt`（tests、doctests、example、Clippy）、`jwt` + `credentials`（tests、Clippy、rustdoc）、不启用 JWT 的 `password` + `login-backoff` + `credentials`（tests、Clippy）、`store`、`mfa` 和 `mfa` + `verification` + `migrations`（tests、doctests、Clippy、rustdoc）；`mfa`、`verification` 各自不带 `migrations` 的 runtime-only 组合做 Clippy 和 rustdoc，`containers` 在 PostgreSQL 和 MySQL 上跑 MFA 与 verification 的表和 schema 快照；隔离的 feature consumer 脚本再分别单独构建每个 capability 并检查依赖树。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `jwt` + `credentials` + `store` + `mfa` + `verification` + `migrations`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
+CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Windows 执行：`jwt`（tests、doctests、example、Clippy）、`jwt` + `credentials`（tests、Clippy、rustdoc）、不启用 JWT 的 `password` + `login-backoff` + `credentials`（tests、Clippy）、`store`、`mfa` 和 `mfa` + `verification` + `migrations`（tests、doctests、Clippy、rustdoc）；`mfa`、`verification` 各自不带 `migrations` 的 runtime-only 组合做 Clippy 和 rustdoc，`containers` 在 PostgreSQL 和 MySQL 上跑 MFA 与 verification 的表和 schema 快照；`account-port` 在 SQLite、`account-port-containers` 在 PostgreSQL 和 MySQL 上跑账号 port 套件，`account-flows-isolated` 在 workspace 外单独构建 `account-flows`；隔离的 feature consumer 脚本再分别单独构建每个 capability 并检查依赖树。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `jwt` + `credentials` + `store` + `account-flows` + `mfa` + `verification` + `migrations`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
 
 ## 参考项目
 

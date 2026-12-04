@@ -303,7 +303,7 @@ impl<C: Clock> CredentialVerifier<C> {
         Ok(Self {
             hasher,
             backoff,
-            dummy_hash: Arc::from(dummy_hash),
+            dummy_hash: Arc::from(dummy_hash.as_str()),
             limits: CredentialLimits::default(),
             usernames,
         })

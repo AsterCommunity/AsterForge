@@ -128,7 +128,6 @@ Registered L2 same-layer edge: `external_auth → auth` (`default-features = fal
 | Crate | Role | Current dependencies |
 | --- | --- | --- |
 | `aster_forge_middleware` | HTTP middleware and Actix/Axum adapters | `auth?`, `cache` (no backend, only `GcraLimitConfig`, #209), `metrics?`, `utils` |
-| ~~Account-flow kernel (planned)~~ | No separate crate (open question 2): the flow kernels live in the L2 crates that own the tables, contact verification and account recovery in `auth` (#153), external sign-in in `external_auth` (#148) | — |
 
 ### Test support
 

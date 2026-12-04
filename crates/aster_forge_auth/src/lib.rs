@@ -7,7 +7,9 @@
 //! permissions, audit events, and error presentation. Refresh sessions are accessed through
 //! `RefreshSessionStore`, so the JWT, password, backoff and credentials code does not depend on
 //! `SeaORM` or a product schema. Feature `store` adds [`AccountId`] stores: the lock-order witness
-//! of auth writes (`AuthTxn`, `with_auth_transaction`) over a `SeaORM` transaction.
+//! of auth writes (`AuthTxn`, `with_auth_transaction`) over a `SeaORM` transaction. Feature
+//! `account-flows` adds `AccountPort`, the product's account table as the account flows use it;
+//! feature `test-support` (test-only) adds its conformance suite, `test_support::account_port`.
 //!
 //! The default `jwt` feature signs and verifies compact JWTs with Forge HMAC. The runtime
 //! `JwtPolicy` selects HS256, HS384, or HS512. Password, login backoff, and credentials can be
@@ -58,9 +60,16 @@ mod ids;
 mod jwt;
 #[cfg(feature = "jwt")]
 mod refresh;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 mod time;
 
-pub use account::{AccountId, AccountPublicId, AccountPublicIdError};
+#[cfg(feature = "account-flows")]
+pub use account::{
+    Account, AccountKey, AccountPort, AccountStatus, Created, EmailChange, EmailVerification,
+    Locked, LoginAccount, NewAccount, PasswordChange,
+};
+pub use account::{AccountId, AccountPublicId, AccountPublicIdError, SessionVersion};
 #[cfg(feature = "store")]
 pub use account::{AuthTxn, Precedes, stage, with_auth_transaction};
 #[cfg(feature = "jwt")]
@@ -71,7 +80,7 @@ pub use ids::{IdSource, RandomIdSource, RefreshJti, SessionId};
 #[cfg(feature = "jwt")]
 pub use jwt::{
     AuthTokenPair, AuthTokenType, JwtAlgorithm, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
-    Restriction, SessionVersion, TokenClaims, VerifiedToken,
+    Restriction, TokenClaims, VerifiedToken,
 };
 #[cfg(feature = "jwt")]
 pub use refresh::{
@@ -103,7 +112,9 @@ pub use login_backoff::{
 #[cfg(feature = "password")]
 mod password;
 #[cfg(feature = "password")]
-pub use password::{DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY, PasswordHashRuntime, PasswordWorkError};
+pub use password::{
+    DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY, PasswordHash, PasswordHashRuntime, PasswordWorkError,
+};
 
 #[cfg(feature = "credentials")]
 mod credentials;

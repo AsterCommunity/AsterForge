@@ -14,6 +14,8 @@
 
 同一 feature 还拥有 `aster_forge_auth_verification_cooldowns`（同一 domain 的第二个条目）。`CooldownStore::try_start_in` 是唯一的开始入口，多主体全有或全无：先按 digest 排序逐行 ensure-and-lock，再一次加锁读，最后才读时钟；拒绝不写任何冷却（不延长、不部分开始）。表里只存编码后主体在 `CooldownKey`（标签 `aster-forge/verification-cooldown/v1`）下的 HMAC，不存地址或无 key 哈希；编码（`address:`、token 主体原样）和标签是持久化契约，改了会让正在进行的冷却全部失效。不要为冷却加 GCRA/缓存路径、单主体的第二个入口或区分"为什么在冷却"的返回值。digest 排序只覆盖一次调用：文档和注释不要声称跨调用也不会死锁，也不要把 `try_start_in` 改成消耗见证、一个事务只能调一次（wave-3 的邮箱变更 E1 要在同一事务里先对账号、再对新地址做两次不同回答的决定）；跨调用的规则是每个事务按同一顺序调用，`tests/cooldown.rs` 钉住了同序排队和反序死锁两种情况。`delete_expired` 也走共用的 `delete_fenced`，fence 是选中时读到的 `available_at`，不要另写清理循环，也不要退回只用 `available_at <= now` 过滤（时钟偏差超过周期时会删掉刚重新开始的冷却）。暂停点 `verification_cooldowns.locked`（每锁一行触发一次）和 `verification_cleanup.expired_selected` 被 `tests/cooldown.rs` 的交错测试使用，改名要一起改。
 
+`AccountPort`（`account-flows`）是账号流程 kernel 访问产品账号表的唯一入口，形状严格等于之后 Forge 账号 store 的意图（#230 第 2 阶段由 Forge 提供同样的签名，产品的实现删掉；trait 本身留不留是未决的 Q-W3-2）：不要加不在那份意图里的方法、按字符串查账号的入口或绕过见证的写入；写入只接受 `&AuthTxn<'_, stage::Account>`（是否放宽到任意阶段是未决的 Q-W3-3）。契约写在 trait 文档里，`test_support::account_port`（`test-support`，测试专用）是它的可执行版本：改契约时同一变更里改套件和参考实现（`tests/account_port_support/reference.rs`），并对参考实现做变异检查。`PasswordHash` 只由 `PasswordHashRuntime::hash_password` 产生；`SessionVersion` 不属于 `jwt`。
+
 产品负责账号状态、权限、Cookie/Authorization transport、产品自己的数据库实体与事务边界、会话与 token 缓存、审计、密钥加载/轮换和 API 错误映射。不要在这里引入 Actix、`aster_forge_middleware`、产品实体或业务权限。SeaORM 只在 `store` / `migrations` 后面使用，范围限于锁序见证 `AuthTxn` 和 Forge 自有的 auth 表（实体 crate-private，经 `ForgeStore` 暴露）；JWT、密码、退避和 credentials 的代码不得依赖它。
 
 ## 验证
@@ -34,6 +36,8 @@ cargo test -p aster_forge_auth --no-default-features --features store --doc
 cargo test -p aster_forge_auth --no-default-features --features mfa,migrations --lib --test mfa
 cargo test -p aster_forge_auth --no-default-features --features mfa,verification,migrations --lib --test verification --test cooldown
 cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test mfa --test verification --test cooldown
+cargo test -p aster_forge_auth --no-default-features --features test-support --test account_port
+cargo test -p aster_forge_auth --no-default-features --features database-container-tests --test account_port
 bash scripts/test-auth-features.sh
 ```
 
