@@ -353,23 +353,50 @@ fn redis_config_sync_backend_requires_feature() {
 }
 
 /// The Redis TLS backend is the product's choice on `aster_forge_redis`; without one, a
-/// `rediss://` config sync endpoint fails at construction naming the features to enable.
+/// `rediss://` config sync endpoint fails at construction naming the features to enable. Which
+/// branch runs depends on the build (no backend in this crate's own sets, one in workspace
+/// builds).
 #[cfg(feature = "redis-pubsub")]
 #[test]
 fn a_tls_redis_endpoint_needs_the_products_redis_tls_backend() {
-    let result =
-        crate::RedisConfigChangeNotifier::from_url("rediss://cache.example:6380", "aster:config");
-    if aster_forge_redis::tls_backend().is_some() {
-        result.expect("a TLS backend is compiled in");
-        return;
+    let endpoint = "rediss://cache.example:6380";
+    let result = crate::RedisConfigChangeNotifier::from_url(endpoint, "aster:config");
+    match aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(endpoint.into())) {
+        Ok(_) => {
+            result.expect("a TLS backend is compiled in");
+        }
+        Err(aster_forge_redis::RedisClientError::Tls(_)) => {
+            let Err(error) = result else {
+                panic!("rediss:// without a TLS backend must be refused");
+            };
+            let message = error.to_string();
+            for needle in [
+                "requires TLS",
+                "`rediss://`",
+                "`rustls-aws-lc-rs`",
+                "`native-tls`",
+                "aster_forge_redis",
+            ] {
+                assert!(message.contains(needle), "{message}");
+            }
+        }
+        Err(other) => panic!("{other:?}"),
     }
-    let Err(error) = result else {
-        panic!("rediss:// without a TLS backend must be refused");
+}
+
+/// A rejected Redis URL never reaches the error text: only the missing-TLS hint is appended
+/// from the source chain, and redis-rs quotes configuration values in its details.
+#[cfg(feature = "redis-pubsub")]
+#[test]
+fn a_rejected_redis_url_stays_out_of_the_error() {
+    let Err(error) = crate::RedisConfigChangeNotifier::from_url(
+        "redis://cache.example/?protocol=leaked-value",
+        "aster:config",
+    ) else {
+        panic!("an invalid protocol must be refused");
     };
-    let message = error.to_string();
-    for needle in ["rediss://", "rustls", "native-tls", "aster_forge_redis"] {
-        assert!(message.contains(needle), "{message}");
-    }
+    let text = format!("{error} {error:?}");
+    assert!(!text.contains("leaked-value"), "{text}");
 }
 
 #[tokio::test]

@@ -157,9 +157,12 @@ cutover: stop old instances before the new one migrates. (#139)
   leaving rustls without a process default (which panics redis-rs and reqwest's provider-less
   rustls). The feature also enables that provider in `rustls` itself. **Nothing is installed at
   run time** (RFC 0003 rule 5): rustls derives its process default from its features when
-  exactly one provider is compiled in; a product must not enable a second one on rustls directly
-  (check with `cargo tree -e features -i rustls`). rustls's `custom-provider` feature is not
-  supported.
+  exactly one provider is compiled in. A compile-time probe in this crate also fails the build
+  (`error[E0659]: `ring` is ambiguous`, or `aws_lc_rs`) when anything else in the dependency graph,
+  a third-party crate or the product, enables the other provider on rustls directly; the error
+  site explains how to find the edge (`cargo tree -e features -i rustls`). It relies on rustls's
+  module names `crypto::aws_lc_rs` / `crypto::ring`, which a test pins. rustls's
+  `custom-provider` feature is not supported.
   `TlsNotCompiled { krate, what }` is the one error for a configuration that requires TLS in a
   build without a backend.
 
@@ -1020,6 +1023,47 @@ cutover: stop old instances before the new one migrates. (#139)
   feature to `rustls-aws-lc-rs` (or `rustls-ring`); a product that set `default-features = false`
   must name a backend, or SMTP is plaintext only; add an arm for `MailDeliveryError::Tls` (a
   configuration error) to the product's error mapping.
+
+- **`aster_forge_db` and `aster_forge_redis` choose their TLS backend at compile time; ring
+  leaves the default database build (breaking, RFC 0003, closes #166)** — each takes exactly one
+  of `rustls-aws-lc-rs` (the **default**), `rustls-ring` or `native-tls` (two are a
+  `compile_error!` naming the edge to find with `cargo tree -e features -i <crate>`), or none.
+  Each rustls feature also chooses the product-wide provider in `aster_forge_tls`.
+  - `aster_forge_db`: the `rustls` feature is replaced by `rustls-aws-lc-rs` / `rustls-ring`
+    (`aster_forge_db_migration` forwards all three). sea-orm 2.0.4's `runtime-tokio-rustls`
+    always maps to sqlx's ring, so the crate enables sea-orm's TLS-free `runtime-tokio` in every
+    build (a build without a backend now connects in plaintext; before it had no runtime) and the
+    rustls features select sqlx's `tls-rustls-aws-lc-rs` / `tls-rustls-ring-webpki` directly
+    (webpki roots, as before); the default build no longer contains ring. Without a backend, a database URL that
+    requires TLS (`sslmode=require`, `verify-ca`, `verify-full` on PostgreSQL;
+    `ssl-mode=REQUIRED`, `VERIFY_CA`, `VERIFY_IDENTITY` on MySQL) fails in `Database::open`
+    before any connection with the new `DbError::Tls(TlsNotCompiled)` (not retryable) instead of a
+    driver error on every retry.
+  - `aster_forge_redis`: `rustls` becomes `rustls-aws-lc-rs` / `rustls-ring`. Removed:
+    `RedisTlsBackend`, `tls_backend()` and `RedisClientError::TlsBackendNotCompiled`; a
+    `rediss://` / `valkeys://` endpoint without a backend is now `RedisClientError::Tls`, whose
+    fixed `Display` hides the hint and whose source, `TlsNotCompiled`, names the features.
+    Nothing installs a rustls provider: redis-rs builds its config with
+    `rustls::ClientConfig::builder()`, which uses the default rustls derives from its single
+    provider, so `rediss://` no longer panics when the product has one provider (a new test
+    completes a `rediss://` handshake with no provider installed). `aster_forge_config`'s Redis
+    notifier errors name the missing feature (only that shared error is appended, never driver
+    details that may quote URL values).
+  - Intermediate and test crates: `aster_forge_config`'s `store` and `migrations` choose no
+    database TLS backend and no runtime; `aster_forge_test`'s `postgres-native-tls` /
+    `mysql-native-tls` are removed and `postgres` / `mysql` use sea-orm's TLS-free runtime (the
+    containers speak plaintext); the
+    workspace declares `sqlx` without default features and `testcontainers` without its default
+    `ring` (bollard's provider-less rustls then uses the test build's single provider); the
+    domain crates' tests connect in plaintext and choose no database TLS backend.
+  - Migration: rename `rustls` to `rustls-aws-lc-rs` (or `rustls-ring`) on `aster_forge_db`,
+    `aster_forge_db_migration` and `aster_forge_redis`; a product that depends on
+    `aster_forge_db` with `default-features = false` (AsterYggdrasil) must now name a backend, or
+    its database connections are plaintext only; if a product depends on sea-orm directly, use
+    `runtime-tokio` there, never `runtime-tokio-rustls` (which
+    brings ring and now fails the provider probe); replace matches on
+    `RedisClientError::TlsBackendNotCompiled` with `RedisClientError::Tls` and add an arm for
+    `DbError::Tls`; delete calls to `aster_forge_redis::tls_backend()`.
 
 - **No JWT provider installation: jsonwebtoken's backend is checked at compile time (breaking,
   RFC 0003 rule 5)** — `aster_forge_auth::initialize_jwt_crypto_provider()`,
