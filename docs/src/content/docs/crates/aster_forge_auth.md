@@ -23,7 +23,7 @@ title: "aster_forge_auth"
 aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
-`jwt` 是默认 feature，提供 JWT、会话和 refresh 轮换，使用 `aster_forge_crypto` 的 RustCrypto HMAC。原来显式启用 `aws-lc-rs` 或 `rust-crypto` 的消费者改用 `jwt`。
+`jwt` 是默认 feature，提供 JWT、会话和 refresh 轮换，使用 `aster_forge_crypto` 的 HMAC（`hmac` feature）。原来显式启用 `aws-lc-rs` 或 `rust-crypto` 的消费者改用 `jwt`。
 
 只需要 `password`、`login-backoff` 或 `credentials` 的消费者可关闭默认 features，只编译所需能力：
 
@@ -240,7 +240,7 @@ Forge 的 store（都要求阶段见证）因此在事务里不可能先锁较�
 ## 测试要求
 
 - JWT 的必需字段、类型、空/超长/非法 ID、错 key/算法/用途/issuer/audience、未来/过期/nbf/时间溢出、畸形/超大 token、密钥长度和 redaction。
-- 两个后端分别执行同一套 JWT/refresh 测试，三种运行时算法验证固定签发向量、旧 token 互验、最小 key 长度和跨算法/算法族拒绝。
+- JWT/refresh 测试在 Forge HMAC 上执行，三种运行时算法验证固定签发向量（与之前 `jsonwebtoken` 签发的字节一致）、旧 token 互验、最小 key 长度和跨算法/算法族拒绝；受保护头必须恰好是 Forge 签发的 `typ`、`alg`，claims 只接受 Forge 签发的字段，header 和 payload 都必须是 JSON 对象，签名在读取任何 claim 之前校验。
 - 固定向量覆盖三种算法的旧 access/refresh token 和 RFC 7515 A.1，独立消费端检查 JWT 和非 JWT 组合的依赖边界。
 - 同实例真实等待、不同实例 CAS、重启后多轮历史 replay；旧 token 没有第二个成功响应。
 - 显式 stale/reuse 策略、窗口边界、伪造/缺失指纹、跨账号/会话、撤销/过期/禁用/version/restriction。
@@ -268,7 +268,7 @@ cargo check --workspace
 cargo test --workspace
 ```
 
-CI 在 Rust 1.95.0 的 Linux/macOS/Windows 分别执行两个后端的 tests、doctests、example、Clippy 和 rustdoc，并在不启用 JWT 的情况下测试和 Clippy `password` + `login-backoff`。workspace 的全 feature 检查排除 auth，再按上述合法组合单独检查；docs.rs 使用 AWS-LC + `password` + `login-backoff` + `credentials` + `store`（见 `[package.metadata.docs.rs]`），RustCrypto rustdoc 由 CI 单独编译。
+CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Windows 执行：`jwt`（tests、doctests、example、Clippy）、`jwt` + `credentials`（tests、Clippy、rustdoc）、不启用 JWT 的 `password` + `login-backoff` + `credentials`（tests、Clippy）和 `store`；隔离的 feature consumer 脚本再分别单独构建每个 capability 并检查依赖树。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `jwt` + `credentials` + `store`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
 
 ## 参考项目
 
@@ -286,4 +286,4 @@ Drive 账号 generation 使用同事务的原子递增，改密、账号级撤�
 
 AsterGate 后续同样以 `AccountPublicId` 为 subject，使用独立 issuer/audience/key，保留自己的实体、即时撤销、system permissions、step-up 和 audit；不能照搬 Drive 的 access 到期窗口。
 
-`password` 在 alpha.2 feature 拆分中仅启用 `aster_forge_crypto/password`，不再隐式编译 SHA-256/HMAC/secret-envelope；JWT 的 AWS-LC/RustCrypto 后端仍按本页规则独立选择。
+`password` 在 alpha.2 feature 拆分中仅启用 `aster_forge_crypto/password`，不再隐式编译 SHA-256/HMAC/secret-envelope；HMAC 只由 `jwt` 通过 `aster_forge_crypto/hmac` 引入。
