@@ -401,8 +401,10 @@ use aster_forge_auth::verification::{
 let cooldowns = CooldownStore::connect_with(&ready, CooldownKey::derive(&master_key))?;
 let reset_cooldown: CooldownPeriod = config.password_reset_cooldown;
 
-// 申请：锁账号 → 冷却 → 签发，同一个事务
-let issued = with_auth_transaction(&db, async |auth| {
+// 申请：锁账号 → 冷却 → 签发，同一个事务。回调的错误类型是产品自己的 `AppError`：它要能从
+// `CooldownStoreError`、`VerificationStoreError` 和 `DbError` 转换，一个 `?` 才能同时用于两个 store
+// （完整的可编译示例见 `aster_forge_auth::verification` 的模块文档）。
+let issued = with_auth_transaction(&db, async |auth| -> Result<_, AppError> {
     lock_account_row(auth.transaction(), account).await?;
     let held = auth.account_locked(account);
     let subject = VerificationSubject::account_of(&held)?;
@@ -414,7 +416,8 @@ let issued = with_auth_transaction(&db, async |auth| {
         return Ok(None); // 什么都不签发、不发送；匿名请求照常回答"已发送"
     }
     let token = cooling.advance::<Token>();
-    tokens.issue_link_in(&token, &SystemClock, &RESET, &subject, None, Lifetime::from_secs(3600)?).await.map(Some)
+    let lifetime = Lifetime::from_secs(3600)?;
+    Ok(Some(tokens.issue_link_in(&token, &SystemClock, &RESET, &subject, None, lifetime).await?))
 })
 .await?;
 ```
