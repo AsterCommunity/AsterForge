@@ -22,6 +22,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Scheduled claims renew throughout execution. An ownership mismatch stops renewal without bluntly cancelling the business future; completion performs the final fence check.
 - Retry, permanent, manual, timeout, and shutdown classifications come from explicit contracts, never error-string matching.
 - Dedupe-key length, namespace, and wire stability are cross-process persistence contracts.
+- Store writes never read the row back after the write (#211): the first ensure of a catalog task is one `INSERT` (any insert error takes the existing-row refresh), and nothing after it touches the database.
 - Runtime/task registries must keep enums, wire values, presentation codes, and actually scheduled definitions consistent in both directions.
 - Consumer wakeups use per-runner subscriptions to `TaskWakeup`; enqueue notifications must reach every subscribed lane and survive in-flight claims. Never restore a shared competing `Notify::notify_one` adapter. Diagnostics preserve consumer/claim/task ancestry, use bounded safe fields, and keep idle polls at TRACE.
 - With `runtime`, `runtime-component`, `store` and `migrations` disabled, the spec, retry, and step core remains lightweight (no SeaORM).

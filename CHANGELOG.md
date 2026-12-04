@@ -1772,6 +1772,17 @@ cutover: stop old instances before the new one migrates. (#139)
   transaction, so a read-back would fail, on SQLite, PostgreSQL and MySQL, and returned and
   claimed rows are checked against a fresh read; another checks leap-second requests and clock
   readings on all three.
+- **A scheduled task ensure can no longer report a catalogued task as failed (#211)** —
+  `ScheduledTaskDbStore::ensure_scheduled_task` inserted a new catalog row with
+  `ActiveModel::insert`, which on backends without `RETURNING` (MySQL, and SQLite unless sea-orm's
+  `sqlite-use-returning-for-3_35` was unified in) inserts and then reads the row back. When the
+  insert had committed and the read-back failed (lock timeout, dropped connection), the ensure
+  returned `Database(..)` and the scheduled runtime skipped that tick with a warning. The first
+  ensure is now one `INSERT` with nothing after it touching the database; an existing task is
+  still read once and updated only when its display name changed (its schedule is kept), and that
+  update is no longer read back either. Nothing returned the row: the trait method returns `()`.
+  Tests pause the ensure after its insert while readers are locked out and record that the first
+  ensure is exactly one `INSERT`, on SQLite, PostgreSQL and MySQL.
 
 - **Mail outbox completion is fenced on the claim, and dispatch delivers the claimed row
   (breaking, #204)** — `MailOutboxStore::dispatch_due` claimed a listed row by `id` and then
