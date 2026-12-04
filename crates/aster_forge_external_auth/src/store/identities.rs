@@ -115,6 +115,28 @@ pub struct IdentityPage {
 /// set contains its table (`aster_forge_external_auth::migrations()` extended). Every `*_in` call
 /// must get an [`AuthTxn`] from a transaction on that same database: the writes go to the
 /// transaction's database while the reads use the verified one.
+///
+/// Its writes take the `Identity` stage of the lock order, the last one, so nothing locks after
+/// them; earlier stages don't compile:
+///
+/// ```compile_fail,E0308
+/// # use aster_forge_auth::{AuthTxn, stage::Flow};
+/// # use aster_forge_external_auth::{ExternalIdentityStore, IdentityId};
+/// # async fn wrong_stage(store: &ExternalIdentityStore, flow: AuthTxn<'_, Flow>) {
+/// let _ = store.unlink_in(&flow, IdentityId::new(1)).await;
+/// # }
+/// ```
+///
+/// An unlink or an account deletion needs the account held, so it is the account the
+/// product locked:
+///
+/// ```compile_fail,E0308
+/// # use aster_forge_auth::{AuthTxn, stage::{Identity, NoAccount}};
+/// # use aster_forge_external_auth::ExternalIdentityStore;
+/// # async fn anonymous(store: &ExternalIdentityStore, identity: AuthTxn<'_, Identity, NoAccount>) {
+/// let _ = store.delete_account_in(&identity).await;
+/// # }
+/// ```
 #[derive(Clone)]
 pub struct ExternalIdentityStore {
     db: DatabaseConnection,
