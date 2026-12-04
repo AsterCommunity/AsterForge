@@ -290,18 +290,19 @@ fn aad(account: AccountId, slot: Slot) -> String {
 /// `mfa` and `store`).
 ///
 /// - **TOTP** (RFC 6238: HMAC-SHA1, six digits, 30-second steps, 20-byte secrets): a code of
-///   the current step or one step either side is accepted, and only if it is later than the last
-///   accepted step of the account, so a code never verifies twice, nor does any code of the same
-///   or an earlier step after it, even concurrently: the step is spent by one conditional update
-///   (no step spent yet, or `last_used_step` below the code's step), and only the update that
-///   changed the row accepts.
-///   A code matching two steps of the window
-///   spends the later one. Secrets are sealed with the product's
-///   master key (context `com.astercosm.forge.auth.mfa/totp-secret/v1`) and bound to the account
-///   and to the active or pending slot.
+///   the current step or one step either side is accepted, and only if its step is later than the
+///   last accepted step of the account. An accepted code spends its step: that step and every
+///   earlier one never verify again, even concurrently. The step is spent by one conditional
+///   update (no step spent yet, or `last_used_step` below the code's step), and only the update
+///   that changed the row accepts. The guarantee is about spent steps, not digits: the same six
+///   digits may still be accepted for a later step that enters the window afterwards (see
+///   [`MfaStore::verify_totp_in`]). A code matching two steps of the window spends the later one.
+///   Secrets are sealed with the product's master key (context
+///   `com.astercosm.forge.auth.mfa/totp-secret/v1`) and bound to the account and to the active or
+///   pending slot.
 /// - **Enrolment** stages a secret next to the active one, confirmable for
-///   [`TOTP_ENROLLMENT_TTL`]; the confirming code becomes the last accepted step, so it cannot be
-///   replayed at login. Re-enrolling leaves the active secret working until the new one is
+///   [`TOTP_ENROLLMENT_TTL`]; the confirming step becomes the last accepted step, so that step and
+///   earlier ones cannot pass at login. Re-enrolling leaves the active secret working until the new one is
 ///   confirmed.
 /// - **Recovery codes** (80 random bits each) are stored as hashes and consumed by one
 ///   conditional update: a code is used at most once, even concurrently, and never for another

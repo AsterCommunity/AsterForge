@@ -322,9 +322,11 @@ async fn race(
 /// The store's guarantee is the conditional update: a TOTP code is spent by `UPDATE … WHERE
 /// last_used_step IS NULL OR last_used_step < step`, a recovery code by `UPDATE … WHERE used_at IS NULL`, and only the
 /// update that changed a row is `Accepted`. The MFA row lock orders the checks of one account but
-/// is not what makes the consumption single. On `PostgreSQL` and `MySQL` every other check is
-/// `Rejected`, and this is where the race discriminates: a check that reads the marker and then
-/// writes without the condition is accepted twice there. On `SQLite` the connections really
+/// is not what makes the consumption single. This race does not prove the conditional update
+/// either: the barrier only lines up the starts, and the row lock serializes the checks, so a
+/// store that read the marker under the lock and then wrote unconditionally could also have one
+/// winner here. On `PostgreSQL` and `MySQL` every other check is `Rejected`. On `SQLite` the
+/// connections really
 /// contend, but its single writer lock already serializes them (a loser waits, or fails as busy on
 /// a stale snapshot), so no implementation could be accepted twice; the run checks that losers
 /// are only `Rejected` or busy.
@@ -417,6 +419,19 @@ async fn envelope_of(db: &DatabaseConnection, account: AccountId) -> String {
     )
     .await
     .expect("a factor row")
+}
+
+/// The rows `table` holds for `account`.
+async fn count_rows(db: &DatabaseConnection, table: &str, account: AccountId) -> i64 {
+    db.query_one_raw(Statement::from_string(
+        db.get_database_backend(),
+        format!("SELECT COUNT(*) FROM {table} WHERE account_id = {account}"),
+    ))
+    .await
+    .expect("count")
+    .expect("one row")
+    .try_get_by_index(0)
+    .expect("count")
 }
 
 async fn execute(db: &DatabaseConnection, sql: &str) {
@@ -1251,6 +1266,11 @@ async fn invalid_labels_write_nothing(backend: Backend) {
             .expect("status")
             .totp_enrollment_staged
     );
+    assert_eq!(
+        count_rows(db, TOTP_TABLE, ALICE).await,
+        0,
+        "no factor row a later enrolment could reuse"
+    );
     in_txn!(db, ALICE, |auth| store.stage_totp_in(
         &auth,
         &*clock,
@@ -1917,34 +1937,73 @@ impl GcraClock for AdmittedSignal {
     }
 }
 
+/// The store's clock in the lock-wait test. It reads 299 s after staging while another
+/// transaction still holds the MFA lock, and 300 s once that transaction has let go, so the time
+/// a confirmation sees shows which side of the lock it read the clock on. It also counts reads
+/// made while the lock was held: a correct store makes none.
+struct LockAwareClock {
+    staged: i64,
+    held: std::sync::atomic::AtomicBool,
+    reads_while_held: std::sync::atomic::AtomicUsize,
+    read: tokio::sync::Notify,
+}
+
+impl LockAwareClock {
+    fn release(&self) {
+        self.held.store(false, Ordering::SeqCst);
+    }
+
+    fn reads_while_held(&self) -> usize {
+        self.reads_while_held.load(Ordering::SeqCst)
+    }
+}
+
+impl Clock for LockAwareClock {
+    fn now_unix_seconds(&self) -> Result<i64, AuthError> {
+        let held = self.held.load(Ordering::SeqCst);
+        if held {
+            self.reads_while_held.fetch_add(1, Ordering::SeqCst);
+            self.read.notify_one();
+        }
+        Ok(self.staged + if held { 299 } else { 300 })
+    }
+}
+
 /// D1: `confirm_totp_in` reads the clock after `lock_factor`. A confirmation that waits for the
 /// MFA row lock while the enrolment expires (second 299 → 300 after staging) is `Rejected`;
-/// without a wait, 299 s is `Accepted` (`enrolment_expires_exactly_at_300_seconds`). A store that
-/// read the clock before the lock would see 299 and accept. Each backend waits its own way:
-/// `PostgreSQL` and `MySQL` on the row another transaction holds `FOR UPDATE`, confirmed in their
-/// lock-wait views; `SQLite`, whose locked read is a plain read, on the database lock of another
-/// connection's `BEGIN EXCLUSIVE`, confirmed by a confirmation that passed the budget and has not
-/// finished.
+/// without a wait, 299 s is `Accepted` (`enrolment_expires_exactly_at_300_seconds`). The clock
+/// itself tells the two sides of the lock apart (`LockAwareClock`), so a store that read it
+/// before the lock reads 299 while the lock is held: it is counted and would accept. Each backend
+/// waits its own way: `PostgreSQL` and `MySQL` on the row another transaction holds `FOR UPDATE`,
+/// seen in their lock-wait views before the lock is released; `SQLite`, whose locked read is a
+/// plain read, on the database lock of another connection's `BEGIN EXCLUSIVE`, held for a second
+/// after the confirmation passed its budget (a store reading the clock before the lock does so
+/// within that second, which the count catches).
 async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = ready_store(&database).await;
     let db = &database.db;
-    let clock = TestClock::at(T0);
-    let enrollment = stage(db, &store, ALICE, &clock).await;
-    clock.set(T0 + 299);
-    let code = code_at(enrollment.secret_base32(), clock.now());
+    let staging = TestClock::at(T0);
+    let enrollment = stage(db, &store, ALICE, &staging).await;
+    let code = code_at(enrollment.secret_base32(), T0 + 299);
 
     let mut connections = database.independent_connections(2).await;
     let waiter = connections.pop().expect("waiter");
     let holder = connections.pop().expect("holder");
     let holding = hold_the_factor_lock(database.backend(), &holder).await;
+    let clock = Arc::new(LockAwareClock {
+        staged: T0,
+        held: std::sync::atomic::AtomicBool::new(true),
+        reads_while_held: std::sync::atomic::AtomicUsize::new(0),
+        read: tokio::sync::Notify::new(),
+    });
 
     let admitted = Arc::new(tokio::sync::Notify::new());
     let limiter = GcraLimiter::new(memory(), RedisEvictionPolicy::RequireNoEviction)
         .await
         .expect("checks pass")
         .with_clock(Arc::new(AdmittedSignal {
-            clock: clock.clone(),
+            clock: staging,
             admitted: admitted.clone(),
         }));
     let budget = SecondFactorBudget::new(
@@ -1954,25 +2013,35 @@ async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
         ReverseDns::new("com.example.test.mfa-wait"),
         GcraFallback::Local,
     );
-    let confirmation = tokio::spawn({
+    let mut confirmation = tokio::spawn({
         let (store, clock, waiter) = (store.clone(), clock.clone(), waiter.clone());
         async move {
             in_txn!(&waiter, ALICE, |auth| store
                 .confirm_totp_in(&auth, &budget, &*clock, &code))
         }
     });
-    admitted.notified().await;
-    wait_until_blocked(&database, &confirmation).await;
+    tokio::select! {
+        () = admitted.notified() => {}
+        finished = &mut confirmation => panic!("the confirmation ended before its budget: {finished:?}"),
+        () = tokio::time::sleep(Duration::from_secs(30)) => panic!("the confirmation never reached its budget"),
+    }
+    wait_until_blocked(&database, &clock, &confirmation).await;
 
-    clock.set(T0 + 300);
+    clock.release();
     match holding {
         Some(txn) => aster_forge_db::transaction::commit(txn)
             .await
             .expect("release the row"),
         None => execute(&holder, "COMMIT").await,
     }
+    let outcome = confirmation.await.expect("task").expect("confirm");
     assert_eq!(
-        confirmation.await.expect("task").expect("confirm"),
+        clock.reads_while_held(),
+        0,
+        "the clock is not read while the lock is held"
+    );
+    assert_eq!(
+        outcome,
         SecondFactorOutcome::Rejected,
         "the clock is read after the lock wait"
     );
@@ -2002,10 +2071,15 @@ async fn hold_the_factor_lock(
     Some(txn)
 }
 
-/// Returns once `confirmation`, past its budget, waits for the lock: seen in the server's
-/// lock-wait view on `PostgreSQL` and `MySQL`; on `SQLite`, which has none, it is still running
-/// 300 ms later (it finishes in milliseconds when nothing blocks it).
-async fn wait_until_blocked<T>(database: &TestDatabase, confirmation: &tokio::task::JoinHandle<T>) {
+/// Returns once `confirmation`, past its budget, is waiting for the lock, or has read `clock`
+/// while the lock is held (a store reading the clock before the lock, which the caller then
+/// reports). `PostgreSQL` and `MySQL` show the wait in their lock-wait views. `SQLite` has none:
+/// the lock is held for a second, ample for a store that reads the clock first to do so.
+async fn wait_until_blocked<T>(
+    database: &TestDatabase,
+    clock: &LockAwareClock,
+    confirmation: &tokio::task::JoinHandle<T>,
+) {
     let waiting = match database.backend() {
         DatabaseBackend::Postgres => Some(
             "SELECT COUNT(*) FROM pg_stat_activity \
@@ -2020,31 +2094,35 @@ async fn wait_until_blocked<T>(database: &TestDatabase, confirmation: &tokio::ta
         DatabaseBackend::Sqlite => None,
         other => panic!("no lock-wait view for {other:?}"),
     };
-    if let Some(waiting) = waiting {
-        let mut seen = false;
-        for _ in 0..500 {
-            let count: i64 = database
-                .db
-                .query_one_raw(Statement::from_string(database.backend(), waiting))
-                .await
-                .expect("lock-wait view")
-                .expect("one row")
-                .try_get_by_index(0)
-                .expect("count");
-            if count > 0 {
-                seen = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    let Some(waiting) = waiting else {
+        tokio::select! {
+            () = clock.read.notified() => {}
+            () = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
-        assert!(seen, "the confirmation waits for the row lock");
-    } else {
-        tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(
-            !confirmation.is_finished(),
+            !confirmation.is_finished() || clock.reads_while_held() > 0,
             "the confirmation waits for the database lock"
         );
+        return;
+    };
+    for _ in 0..3_000 {
+        if clock.reads_while_held() > 0 {
+            return;
+        }
+        let count: i64 = database
+            .db
+            .query_one_raw(Statement::from_string(database.backend(), waiting))
+            .await
+            .expect("lock-wait view")
+            .expect("one row")
+            .try_get_by_index(0)
+            .expect("count");
+        if count > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    panic!("the confirmation never waited for the row lock");
 }
 
 /// The columns MFA compares are byte-exact on every backend (`ddl::binary_key`, which on `MySQL`
@@ -2066,17 +2144,11 @@ async fn compared_columns_are_byte_exact(backend: Backend) {
         )
         .await;
     }
-    let count: i64 = db
-        .query_one_raw(Statement::from_string(
-            database.backend(),
-            format!("SELECT COUNT(*) FROM {RECOVERY_TABLE} WHERE account_id = {ALICE}"),
-        ))
-        .await
-        .expect("count")
-        .expect("one row")
-        .try_get_by_index(0)
-        .expect("count");
-    assert_eq!(count, 3, "case and trailing space make distinct hashes");
+    assert_eq!(
+        count_rows(db, RECOVERY_TABLE, ALICE).await,
+        3,
+        "case and trailing space make distinct hashes"
+    );
 
     execute(
         db,
