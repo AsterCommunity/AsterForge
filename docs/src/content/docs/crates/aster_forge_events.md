@@ -11,8 +11,8 @@ title: "aster_forge_events"
 默认不启用 transport，也不编译 TLS。
 
 - `redis`：启用 `RedisEventBus`。客户端经 [`aster_forge_redis`](/crates/aster_forge_redis/) 构造，**不选 TLS 后端**：Redis TLS 由产品在
-  `aster_forge_redis` 上选一次（`rustls` 默认，或 `native-tls`），cache、events、config 共用这一个选择（#166）。没有 TLS 后端时，
-  `rediss://` 在构造时返回 `RedisEventBusError::Open(RedisClientError::TlsBackendNotCompiled { .. })`。
+  `aster_forge_redis` 上选一次（`rustls-aws-lc-rs` 默认，或 `rustls-ring`、`native-tls`），cache、events、config 共用这一个选择（#166）。没有 TLS 后端时，
+  `rediss://` 在构造时返回 `RedisEventBusError::Open(RedisClientError::Tls(TlsNotCompiled))`。
 
 
 ```toml

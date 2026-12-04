@@ -72,7 +72,7 @@ pub enum CacheError {
     },
     /// The Redis endpoint could not be turned into a connection: an invalid URL or credentials,
     /// a TLS endpoint without a Redis TLS backend
-    /// ([`RedisClientError::TlsBackendNotCompiled`](aster_forge_redis::RedisClientError::TlsBackendNotCompiled)),
+    /// ([`RedisClientError::Tls`](aster_forge_redis::RedisClientError::Tls)),
     /// or a failed first connection.
     #[cfg(feature = "redis")]
     #[error("redis cache endpoint: {0}")]
