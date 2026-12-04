@@ -27,6 +27,25 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Products embed Forge's database section (breaking defaults, #197, RFC 0001 OQ4)** —
+  `aster_forge_db::DatabaseConfigInput` is the `[database]` section a product's static config
+  deserializes (`serde`, every field optional): `url: Option<DatabaseUrl>`, `pool_size`,
+  `retry_count`. `input.resolve(product_default_url)` takes the section's URL or the product's
+  default, validates the result and returns the `DatabaseConfig` to connect with, whose `url`
+  stays a plain `DatabaseUrl`. `aster_forge_config`'s new `db` feature implements
+  `ValidatableConfig` for the input, calling `DatabaseConfigInput::validate()`, so an empty URL,
+  credentials that do not combine with the base URL or `pool_size = 0` fail at load; the rules
+  stay in `aster_forge_db`. `ValidatableConfig` carries `#[diagnostic::on_unimplemented]`: a root
+  config embedding the input without the `db` feature fails to compile with a note naming
+  `aster_forge_config/db`. **Behaviour change:** Forge's default `pool_size` is 10 (was 5) in
+  `DatabaseConfig::new`, `with_credentials` and the input's default, matching AsterDrive and
+  AsterYggdrasil; `retry_count` stays 3 (`DEFAULT_POOL_SIZE`, `DEFAULT_RETRY_COUNT`). Migration:
+  products delete their own `DatabaseConfig` copy and `forge_database_config` conversion
+  (AsterDrive `src/config/schema.rs:205`, `src/db/connection.rs:8`; AsterYggdrasil
+  `src/config/schema.rs:157`, `src/db/connection.rs:8`), enable `aster_forge_config/db`, embed
+  `DatabaseConfigInput`, and call `resolve(DEFAULT_CONFIG_SQLITE_DATABASE_URL)` where they
+  connect (or fill the default in the loader before resolving relative SQLite paths). Their
+  startup validation becomes stricter: an empty URL or `pool_size = 0` now refuses to start.
 - **The system config table moves into `aster_forge_config` (breaking, RFC 0001 phase 3, #172)** —
   `aster_forge_system_config` is now owned by `aster_forge_config`: the crate-private entity and
   `SystemConfigStore` (a `ForgeStore`) behind the new feature `store`, the migration set
