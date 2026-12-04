@@ -60,14 +60,18 @@ cutover: stop old instances before the new one migrates. (#139)
     the products' own no-op `update_many` locks. Every write that depends on the stored row (an
     upsert of an existing key, `delete_custom_in`, `rewrite_value_in`, the metadata repair in
     `ensure_defaults`) locks the row the same way and decides on the locked row, so a concurrent
-    write waits instead of being lost to a decision made on an older read. A sensitive custom row
-    that a registry key takes over stays sensitive.
+    write waits instead of being lost to a decision made on an older read. Seeding never clears
+    sensitivity: a sensitive custom row that a registry key takes over stays sensitive on every
+    later seeding too.
   - **Keys compare byte for byte.** The `key` column is `utf8mb4_0900_bin` on MySQL (the
     unreleased entry is edited in place), as it already compared on PostgreSQL and SQLite: keys
     differing only in case or accent are distinct rows on every backend. The legacy import
     refuses, before changing anything, a legacy table whose keys collide once compared byte for
     byte, listing every such key (`LegacyImportError::DuplicateKeys`). On MySQL, product code that
     looked a key up under another case or accent must use the stored spelling.
+  - **Runtime caches.** `SyncRuntimeConfig` and `AsyncRuntimeConfig` report `Upserted` only when a
+    row changes in more than `updated_at`/`updated_by` (`RuntimeConfigRecord::same_config_as`, a
+    new required method), so a rewrite that only moved the bookkeeping notifies nothing.
   - **Writes.** `SystemConfigUpsert` gains `sensitivity: Option<ConfigSensitivity>` (D6). It
     applies to custom keys only (`SensitivityOnSystemKey` otherwise) and can only be added
     (`SensitivityRemoval`). `rewrite_value_in` keeps `updated_at` and `updated_by` (D5).

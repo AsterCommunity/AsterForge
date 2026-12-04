@@ -27,6 +27,7 @@ mod interleavings;
 use std::fmt::Write as _;
 use std::time::Duration;
 
+use aster_forge_config::config_value_audit_string;
 use aster_forge_config::{
     ConfigAudience, ConfigChangeEvent, ConfigChangeNotifier, ConfigCoreError, ConfigDefinition,
     ConfigNotification, ConfigNotificationSource, ConfigRegistry, ConfigReloadMessage,
@@ -483,19 +484,30 @@ async fn seeding_pages_and_audiences(backend: Backend) {
 
     let all = store.list_all().await.expect("list");
     assert_eq!(all.len(), 5);
+    // Five rows in pages of two: three pages, the last one ending the listing, each cursor
+    // strictly after the previous one.
     let mut after_id = None;
     let mut paged = Vec::new();
-    loop {
+    for (index, (expected_len, expected_more)) in
+        [(2, true), (2, true), (1, false)].into_iter().enumerate()
+    {
         let page = store
             .list_page(SystemConfigPageRequest { limit: 2, after_id })
             .await
             .expect("page");
         assert_eq!(page.total, 5);
-        after_id = page.items.last().map(|entry| entry.id);
+        assert_eq!(
+            (page.items.len(), page.has_more),
+            (expected_len, expected_more),
+            "page {index}"
+        );
+        let next = page.items.last().map(|entry| entry.id);
+        assert!(
+            next.is_some() && next > after_id,
+            "page {index}: the cursor moves forward ({after_id:?} -> {next:?})"
+        );
+        after_id = next;
         paged.extend(page.items);
-        if !page.has_more {
-            break;
-        }
     }
     assert_eq!(paged, all, "the pages cover every row once, by id");
     database.cleanup().await;
@@ -991,7 +1003,8 @@ impl<'a> WriteFixture<'a> {
     }
 
     async fn audit_values(&self) -> Vec<String> {
-        self.db()
+        let mut values = self
+            .db()
             .query_all_raw(Statement::from_string(
                 self.db.get_database_backend(),
                 "SELECT value FROM product_audit",
@@ -1000,7 +1013,10 @@ impl<'a> WriteFixture<'a> {
             .expect("audit rows")
             .iter()
             .map(|row| row.try_get_by_index::<String>(0).expect("value"))
-            .collect()
+            .collect::<Vec<_>>();
+        // The table has no order of its own.
+        values.sort();
+        values
     }
 
     /// A test-only product service: Forge never owns encoding or audit policy. Validate, encode,
@@ -1036,6 +1052,13 @@ impl<'a> WriteFixture<'a> {
                 before,
                 "uncommitted writes must not reach the runtime"
             );
+            // Redacted by the saved row, which knows a sensitivity the registry may not.
+            let audit_value = config_value_audit_string(
+                saved.value_type,
+                normalized.clone(),
+                saved.is_sensitive,
+                |_| {},
+            );
             txn.execute_raw(Statement::from_sql_and_values(
                 backend,
                 placeholders(
@@ -1051,7 +1074,7 @@ impl<'a> WriteFixture<'a> {
                         "config.write"
                     })
                     .into(),
-                    ConfigValue::REDACTED.into(),
+                    audit_value.into(),
                     (if failure == Failure::Commit {
                         Some(999_i64)
                     } else {
@@ -1212,6 +1235,73 @@ async fn failures_stay_inside_the_transaction(db: &DatabaseConnection, store: &S
         .await;
 }
 
+/// The audit redacts by the saved row's sensitivity: an overwrite of a sensitive custom row with
+/// `sensitivity: None` (the row stays sensitive), and a write to a sensitive custom row that a
+/// registry key declaring it not sensitive took over, are both redacted; a plain custom row is
+/// audited as written.
+async fn audit_redaction_follows_the_saved_row(db: &DatabaseConnection, store: &SystemConfigStore) {
+    fn label_default() -> String {
+        "default label".to_owned()
+    }
+    static TAKEOVER: ConfigRegistry = ConfigRegistry::new(&[ConfigDefinition {
+        key: "custom.label",
+        default_fn: label_default,
+        ..ConfigDefinition::private_system()
+    }]);
+    let fixture = WriteFixture::new(db, store).await;
+    let notifier = InMemoryConfigNotifier::default();
+    store
+        .upsert(SystemConfigUpsert {
+            sensitivity: Some(ConfigSensitivity::Sensitive),
+            ..upsert("custom.token", "old token")
+        })
+        .await
+        .expect("a sensitive custom row");
+    store
+        .upsert(SystemConfigUpsert {
+            sensitivity: Some(ConfigSensitivity::Sensitive),
+            ..upsert("custom.label", "old label")
+        })
+        .await
+        .expect("a sensitive custom row a registry will take over");
+    let seeding = SystemConfigStore::connect_with(
+        &SchemaPreflight::new(db)
+            .require::<SystemConfigStore>()
+            .run()
+            .await
+            .expect("preflight"),
+        SystemConfigStoreConfig::new(&TAKEOVER, &[]),
+    )
+    .expect("store");
+    seeding.ensure_defaults().await.expect("take over");
+    let taken = store
+        .find("custom.label")
+        .await
+        .expect("find")
+        .expect("row");
+    assert_eq!(
+        (taken.source, taken.is_sensitive),
+        (ConfigSource::System, true)
+    );
+
+    for (key, value) in [
+        ("custom.token", "new token"),
+        ("custom.label", "new label"),
+        ("custom.plain", "plain value"),
+    ] {
+        let saved = fixture
+            .save(&notifier, key, &ConfigValue::from(value), Failure::None)
+            .await
+            .expect("save");
+        assert_eq!(saved.is_sensitive, key != "custom.plain", "{key}");
+    }
+    assert_eq!(
+        fixture.audit_values().await,
+        [ConfigValue::REDACTED, ConfigValue::REDACTED, "plain value"],
+        "sorted"
+    );
+}
+
 /// A notifier that checks, when the reload is published, that the commit and the snapshot
 /// update already happened.
 struct ObservingNotifier<'a> {
@@ -1311,12 +1401,19 @@ async fn committed_writes_update_the_snapshot_then_publish(
         Some(saved)
     );
     assert_eq!(fixture.runtime.get("restart_ttl").as_deref(), Some("5"));
-    assert!(
+    assert_eq!(
         subscription
             .recv()
             .now_or_never()
             .expect("published")
-            .is_ok()
+            .expect("event"),
+        ConfigChangeEvent::Reload(ConfigReloadMessage::new(
+            "test-product",
+            "writer",
+            ["restart_ttl"],
+            ConfigNotificationSource::Api
+        )),
+        "the reload names the restart-only key"
     );
 
     assert!(matches!(
@@ -1369,6 +1466,7 @@ async fn write_boundary(backend: Backend) {
     writes_are_verbatim(&database.db, &store).await;
     validation_failures_change_nothing(&database.db, &store).await;
     failures_stay_inside_the_transaction(&database.db, &store).await;
+    audit_redaction_follows_the_saved_row(&database.db, &store).await;
     committed_writes_update_the_snapshot_then_publish(&database.db, &store).await;
     database.cleanup().await;
 }

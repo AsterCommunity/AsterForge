@@ -269,13 +269,6 @@ authorize_config_write(actor, key, visibility)?;
 let lookup = runtime_config.snapshot();
 let normalized = CONFIG_REGISTRY.value_to_storage_for_key(&lookup, key, &value)?;
 let storage = encode_config_storage(key, &normalized)?;
-let definition = CONFIG_REGISTRY.get(key);
-let audit_value = aster_forge_config::config_value_audit_string(
-    definition.map_or(aster_forge_config::ConfigValueType::String, |d| d.value_type),
-    normalized.clone(),
-    definition.is_some_and(|d| d.is_sensitive),
-    |error| tracing::warn!(%error, "invalid config audit value"),
-);
 let saved = aster_forge_db::transaction::with_transaction(
     writer_db,
     async |txn| -> Result<aster_forge_config::SystemConfigEntry, ProductError> {
@@ -288,6 +281,15 @@ let saved = aster_forge_db::transaction::with_transaction(
                 updated_by: Some(actor.id),
             })
             .await?;
+        // Redact from the saved row, not from the registry: a custom row that is already
+        // sensitive stays sensitive under `sensitivity: None`, and so does a sensitive custom
+        // row a registry key took over.
+        let audit_value = aster_forge_config::config_value_audit_string(
+            saved.value_type,
+            normalized.clone(),
+            saved.is_sensitive,
+            |error| tracing::warn!(%error, "invalid config audit value"),
+        );
         write_config_audit(txn, actor, &saved, &audit_value).await?;
         Ok(saved)
     },
@@ -363,7 +365,7 @@ store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出�
 
 **锁**（#172 D3）。配置行就是锁的载体：注册开关、签名密钥、并发上限、登录方式这类决策都依赖某个配置值，在同一个事务里先 `lock_key_in` 再按返回的值决策，第二个持锁者会等第一个提交，然后读到它提交的值。PostgreSQL / MySQL 用 `SELECT … FOR UPDATE`；SQLite 没有行锁，`lock_key_in` 先对这一行做一次无变化的 `UPDATE` 拿到数据库写锁，所以另一个进程打开同一个文件时会在 `busy_timeout` 上等待，而不是先读到快照、升级写锁时报 `SQLITE_BUSY`。等锁超时返回 `SystemConfigStoreError::Database`，其 `database_error_kind()` 是 `LockTimeout`，可重试。行不存在返回 `KeyNotFound`。不另设命名锁原语。SQLite 上要在事务读任何东西之前调用 `lock_key_in`：已经读过的事务持有读快照，如果其他连接在此之后提交过，拿写锁会立即返回 `SQLITE_BUSY`，不会等待；这时要重启整个事务，只重试这条语句没有用。
 
-依赖已存行的写入（已有 key 的 upsert、删除、改写）都先像 `lock_key_in` 一样锁住这一行，再按锁住的行判断，所以并发写入会等待事务结束，而不是被基于旧读取的决定覆盖：`upsert_in` 的敏感性检查、`delete_custom_in` 的 system 行保护和 `rewrite_value_in` 的改写都基于锁住的行。`ensure_defaults` 插入缺失的默认行，已有的行先锁住再修复元数据；registry 新声明的 key 如果原来是敏感的 custom 行，接管成 system 行后仍保持敏感，已脱敏的值不会因此开始显示。
+依赖已存行的写入（已有 key 的 upsert、删除、改写）都先像 `lock_key_in` 一样锁住这一行，再按锁住的行判断，所以并发写入会等待事务结束，而不是被基于旧读取的决定覆盖：`upsert_in` 的敏感性检查、`delete_custom_in` 的 system 行保护和 `rewrite_value_in` 的改写都基于锁住的行。`ensure_defaults` 插入缺失的默认行，已有的行先锁住再修复元数据；播种从不清除敏感标记：registry 新声明的 key 如果原来是敏感的 custom 行，接管成 system 行后、以及之后每次播种都仍保持敏感，已脱敏的值不会因此开始显示。审计值按写入后返回行的 `is_sensitive` 脱敏，不按 registry 定义。
 
 **key 按字节比较**。每个后端上 key 都按字节比较（MySQL 上 `key` 列是 `utf8mb4_0900_bin`），`SITE_NAME`、`site_name` 和 `site_näme` 是三行，查找、加锁、改写和删除都只命中拼写完全相同的那一行，deprecated key 也只删除列出的拼写。采用旧表时，旧表里按字节比较重复的 key（旧表丢了唯一索引时可能出现）会让导入在修改任何东西之前失败，并列出每个重复的 key（`LegacyImportError::DuplicateKeys`）。
 

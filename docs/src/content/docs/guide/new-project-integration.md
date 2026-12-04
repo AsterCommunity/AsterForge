@@ -341,6 +341,8 @@ aster_forge_config::define_config_registry! {
     ];
 }
 
+use aster_forge_db::schema::ForgeStore;
+
 // `ready` comes from run_product_migrations with aster_forge_config::migrations() extended.
 let system_config_store = aster_forge_config::SystemConfigStore::connect_with(
     &ready,

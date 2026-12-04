@@ -140,7 +140,10 @@ async fn ensure_defaults_inserts_once_repairs_metadata_and_deletes_deprecated_ke
     assert_eq!(repaired.source, ConfigSource::System);
     assert_eq!(repaired.value_type, ConfigValueType::String);
     assert!(!repaired.requires_restart);
-    assert!(!repaired.is_sensitive);
+    assert!(
+        repaired.is_sensitive,
+        "seeding never clears sensitivity: the value stays redacted"
+    );
     assert_eq!(repaired.visibility, ConfigVisibility::Private);
     assert_eq!(repaired.category, "site.branding");
     assert_eq!(repaired.description, "Primary config");
@@ -151,8 +154,8 @@ async fn ensure_defaults_inserts_once_repairs_metadata_and_deletes_deprecated_ke
 }
 
 /// A sensitive custom row whose key a registry now declares as not sensitive is taken over as a
-/// system row but stays sensitive: its value was redacted and must not start showing. A custom
-/// row that was not sensitive takes the registry's sensitivity.
+/// system row and stays sensitive on every later seeding: its value was redacted and must not
+/// start showing. A custom row that was not sensitive takes the registry's sensitivity.
 #[tokio::test]
 async fn a_taken_over_sensitive_custom_row_stays_sensitive() {
     let store = sqlite_store().await;
@@ -174,11 +177,17 @@ async fn a_taken_over_sensitive_custom_row_stays_sensitive() {
         ))
         .await
         .expect("custom rows from before the registry declared the keys");
-    store.ensure_defaults().await.expect("seed");
+    for run in ["first seeding", "second seeding"] {
+        store.ensure_defaults().await.expect("seed");
+        let taken = store.find(PRIMARY_KEY).await.expect("find").expect("row");
+        assert_eq!(taken.source, ConfigSource::System, "{run}");
+        assert!(
+            taken.is_sensitive,
+            "a redacted value stays redacted ({run})"
+        );
+        assert_eq!(taken.value, "secret", "{run}");
+    }
     let taken = store.find(PRIMARY_KEY).await.expect("find").expect("row");
-    assert_eq!(taken.source, ConfigSource::System);
-    assert!(taken.is_sensitive, "a redacted value stays redacted");
-    assert_eq!(taken.value, "secret");
     assert_eq!(
         taken.clone().present(|_| {}).value,
         ConfigValue::REDACTED.into()
