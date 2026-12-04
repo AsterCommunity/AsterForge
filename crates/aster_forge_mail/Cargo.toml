@@ -15,6 +15,8 @@ publish = true
 [package.metadata.aster-forge]
 layer = "L2"
 same-layer-deps = []
+# One SMTP TLS backend per crate (#166); the generic all-features run keeps the first.
+exclusive-features = [["rustls-aws-lc-rs", "rustls-ring", "native-tls"]]
 
 # CI test sets (RFC 0002).
 # `store` alone builds without the migration crate, sea-orm-migration or a database TLS backend
@@ -47,16 +49,72 @@ services = ["postgres", "mysql"]
 tests = ["lib", "mail_outbox_table"]
 checks = ["test"]
 
+# Isolated consumers: each SMTP TLS backend alone and none, the TLS stack each reaches, a mixed
+# backend across driver crates (builds), a mixed provider (fails) and no ring by default.
+[[package.metadata.aster-forge.test]]
+name = "feature-consumers"
+script = "scripts/test-http-crypto-features.py"
+toolchain = "msrv"
+
+# SMTP TLS backend (#166, #163): exactly one per crate. Each alone, and none, builds and passes
+# the SMTP tests; two fail to compile.
+[[package.metadata.aster-forge.test]]
+name = "tls-rustls-ring"
+no-default-features = true
+features = ["rustls-ring"]
+tests = ["lib", "smtp_tls"]
+checks = ["test", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "tls-native"
+no-default-features = true
+features = ["native-tls"]
+tests = ["lib", "smtp_tls"]
+checks = ["test", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "tls-none"
+no-default-features = true
+tests = ["lib", "smtp_tls"]
+checks = ["test", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "tls-two-rejected"
+no-default-features = true
+features = ["rustls-aws-lc-rs", "native-tls"]
+expect = "compile-error"
+
 [package.metadata.docs.rs]
-# Document exactly one SMTP TLS backend (the default rustls). No database TLS
+# Document exactly one SMTP TLS backend (the default, rustls with aws-lc-rs). No database TLS
 # backend: the product selects it once on `aster_forge_db`. `database-container-tests`
 # is test-only.
 no-default-features = true
-features = ["rustls", "openapi", "store", "migrations", "runtime-component"]
+features = ["rustls-aws-lc-rs", "openapi", "store", "migrations", "runtime-component"]
 
 [features]
-default = ["rustls"]
-rustls = ["lettre/tokio1-rustls-tls"]
+# rustls with aws-lc-rs, the recommended backend. A product that wants another backend, or none,
+# sets `default-features = false`.
+default = ["rustls-aws-lc-rs"]
+# The crate's SMTP TLS backend: exactly one of the three, or none (#166, #163). A product chooses
+# it. Each rustls feature also chooses the product-wide crypto provider in `aster_forge_tls`.
+# Not lettre's `tokio1-rustls-tls`, which always brings ring: `tokio1-rustls` with the provider
+# lettre should use, and webpki roots.
+# FIXME(TLS): lettre bundles a root store only in `rustls-tls`, which also forces ring, so the
+# rustls features enable `webpki-roots` (the store `rustls-tls` bundled) themselves, and
+# `src/sender.rs` names it (lettre 0.11.24 refuses to compile rustls without a store); remove
+# when lettre offers a provider-neutral rustls bundle (tracked in #248).
+rustls-aws-lc-rs = [
+    "lettre/tokio1-rustls",
+    "lettre/aws-lc-rs",
+    "lettre/webpki-roots",
+    "aster_forge_tls/aws-lc-rs",
+]
+rustls-ring = [
+    "lettre/tokio1-rustls",
+    "lettre/ring",
+    "lettre/webpki-roots",
+    "aster_forge_tls/ring",
+]
 native-tls = ["lettre/tokio1-native-tls"]
 openapi = ["dep:utoipa"]
 # The `aster_forge_mail_outbox` table: `MailOutboxStore` (a `ForgeStore`). It never
@@ -79,11 +137,14 @@ aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
 aster_forge_runtime = { workspace = true, optional = true }
 aster_forge_tasks = { workspace = true, optional = true }
+# `TlsNotCompiled` in every build; a provider only through the rustls features.
+aster_forge_tls.workspace = true
 aster_forge_utils = { workspace = true }
 aster_forge_validation = { workspace = true }
 async-trait.workspace = true
 chrono = { workspace = true, features = ["clock"], optional = true }
-lettre.workspace = true
+# The async SMTP transport in every build, with or without TLS (#163).
+lettre = { workspace = true, features = ["tokio1"] }
 sea-orm = { workspace = true, optional = true }
 sea-orm-migration = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
@@ -100,8 +161,12 @@ workspace = true
 aster_forge_db = { workspace = true, features = ["rustls", "test-support"] }
 aster_forge_db_migration = { workspace = true, features = ["rustls", "test-support"] }
 aster_forge_test = { workspace = true, features = ["logs", "mysql", "postgres"] }
+rcgen.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync"] }
+# The TLS test SMTP server, under the rustls features only. No provider of its own: it names the
+# build's.
+tokio-rustls.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 [[test]]
