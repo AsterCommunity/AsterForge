@@ -109,8 +109,10 @@ async fn sqlite_url_preserves_spaces_in_native_temp_paths() {
     db.close().await.expect("SQLite test database should close");
 }
 
+/// An unsupported scheme fails validation before any connection, and the error names the scheme
+/// but no credential.
 #[tokio::test]
-async fn unsupported_driver_never_returns_credentials() {
+async fn unsupported_scheme_never_returns_credentials() {
     for url in [
         aster_forge_db::DatabaseUrl::from(
             "unsupported://secret-user:secret-password@localhost/database".to_owned(),
@@ -126,7 +128,16 @@ async fn unsupported_driver_never_returns_credentials() {
             pool_size: 1,
             retry_count: 0,
         };
-        let error = connect(&config).await.unwrap_err().to_string();
+        let error = connect(&config).await.unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                aster_forge_db::DbError::UnsupportedUrlScheme { scheme: Some(scheme) }
+                    if scheme == "unsupported"
+            ),
+            "{error:?}"
+        );
+        let error = error.to_string();
         assert!(!error.contains("secret-password"), "{error}");
         assert!(!error.contains("secret-user"), "{error}");
     }
@@ -136,8 +147,9 @@ async fn unsupported_driver_never_returns_credentials() {
 async fn retry_diagnostics_redact_separated_credentials() {
     let logs = aster_forge_test::logs::CapturedLogs::default();
     let config = DatabaseConfig {
+        // Nothing listens on port 1, so every attempt fails as a retryable connection error.
         url: aster_forge_db::DatabaseUrl::credentials(
-            "unsupported://localhost/db",
+            "postgres://127.0.0.1:1/db",
             Some("private-user".into()),
             Some("private-password#".into()),
         ),

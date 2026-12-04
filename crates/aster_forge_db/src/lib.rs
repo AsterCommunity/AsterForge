@@ -201,6 +201,22 @@ pub enum DbError {
     /// backend; the source names the feature to enable. Not retryable: nothing connected.
     #[error("the database URL requires TLS, which this build lacks")]
     Tls(#[source] aster_forge_tls::TlsNotCompiled),
+    /// The database URL names no supported backend. Forge connects to `sqlite`,
+    /// `postgres`/`postgresql` and `mysql` URLs only (`MariaDB` is not supported, #174). Returned
+    /// by configuration validation, before any connection; not retryable.
+    #[error(
+        "unsupported database URL scheme {}: use a `sqlite:`, `postgres://`, `postgresql://` or `mysql://` URL",
+        describe_scheme(.scheme.as_deref())
+    )]
+    UnsupportedUrlScheme {
+        /// The URL's scheme, or `None` when the URL has no `scheme://` prefix (the text before
+        /// a bare `:` may be a username, so it is not echoed).
+        scheme: Option<String>,
+    },
+}
+
+fn describe_scheme(scheme: Option<&str>) -> String {
+    scheme.map_or_else(|| "(none)".to_string(), |scheme| format!("`{scheme}`"))
 }
 
 impl DbError {

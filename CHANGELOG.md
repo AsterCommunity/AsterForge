@@ -920,6 +920,16 @@ cutover: stop old instances before the new one migrates. (#139)
   `ForgeReady` proof, a near-duplicate of `run_product_migrations` that let a product skip both.
   Products migrate through `run_product_migrations`. The advanced path that coordinates its own
   migrations calls `with_migration_lock` with a callback that runs the Forge migrations first.
+- **`aster_forge_db` rejects unsupported database URL schemes at validation (breaking, #278)** —
+  `DatabaseConfig::validate`, `DatabaseConfigInput::validate` (so `aster_forge_config`'s
+  configuration load) and `resolve`, and therefore `Database::open`, accept only `sqlite:`,
+  `postgres://`, `postgresql://` and `mysql://` URLs (scheme case-insensitive). Anything else,
+  including `mariadb://` (MariaDB is not supported, #174), fails before any connection with the
+  new non-retryable `DbError::UnsupportedUrlScheme { scheme }`, whose message names the supported
+  schemes; `scheme` is `None` when the URL has no `scheme://` prefix. Such URLs previously reached
+  SeaORM, which has no driver for them, and failed as a retryable connection error on every
+  attempt. `mariadb://` no longer counts as a URL that requires TLS. Migration: use a `mysql://`
+  URL.
 - **`SQLite` write transactions begin `IMMEDIATE` (behaviour change)** —
   `aster_forge_db::transaction::begin`, and so `with_transaction`, `with_transaction_retry`,
   `with_effects` and `with_effects_retry`, start every top-level `SQLite` transaction with
