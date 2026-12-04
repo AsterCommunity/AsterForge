@@ -182,84 +182,18 @@ fn legacy_timestamp(backend: DatabaseBackend, column: &'static str) -> ColumnDef
 #[sea_orm_migration::async_trait::async_trait]
 impl MigrationTrait for LegacyExternalAuth {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        let backend = manager.get_database_backend();
         for parent in ["users", "external_auth_providers"] {
             manager
                 .create_table(
                     Table::create()
                         .table(Alias::new(parent))
-                        .col(
-                            ColumnDef::new(Alias::new("id"))
-                                .big_integer()
-                                .not_null()
-                                .auto_increment()
-                                .primary_key(),
-                        )
+                        .col(legacy_id())
                         .to_owned(),
                 )
                 .await?;
         }
         manager
-            .create_table(
-                Table::create()
-                    .table(Alias::new(legacy::IDENTITIES_TABLE))
-                    .col(
-                        ColumnDef::new(Alias::new("id"))
-                            .big_integer()
-                            .not_null()
-                            .auto_increment()
-                            .primary_key(),
-                    )
-                    .col(
-                        ColumnDef::new(Alias::new("user_id"))
-                            .big_integer()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(Alias::new("provider_id"))
-                            .big_integer()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(Alias::new("identity_namespace"))
-                            .string_len(512)
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(Alias::new("subject"))
-                            .string_len(255)
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(Alias::new("email_snapshot"))
-                            .string_len(255)
-                            .null(),
-                    )
-                    .col(
-                        ColumnDef::new(Alias::new("display_name_snapshot"))
-                            .string_len(255)
-                            .null(),
-                    )
-                    .col(legacy_timestamp(backend, "created_at").not_null())
-                    .col(legacy_timestamp(backend, "updated_at").not_null())
-                    .col(legacy_timestamp(backend, "last_login_at").null())
-                    .foreign_key(
-                        ForeignKey::create()
-                            .from(Alias::new(legacy::IDENTITIES_TABLE), Alias::new("user_id"))
-                            .to(Alias::new("users"), Alias::new("id"))
-                            .on_delete(ForeignKeyAction::Cascade),
-                    )
-                    .foreign_key(
-                        ForeignKey::create()
-                            .from(
-                                Alias::new(legacy::IDENTITIES_TABLE),
-                                Alias::new("provider_id"),
-                            )
-                            .to(Alias::new("external_auth_providers"), Alias::new("id"))
-                            .on_delete(ForeignKeyAction::Cascade),
-                    )
-                    .to_owned(),
-            )
+            .create_table(legacy_identities(manager.get_database_backend()))
             .await?;
         for (name, columns) in [
             (
@@ -283,7 +217,7 @@ impl MigrationTrait for LegacyExternalAuth {
             for column in columns {
                 index.col(Alias::new(column));
             }
-            manager.create_index(index.to_owned()).await?;
+            manager.create_index(index).await?;
         }
         for (table, key) in [
             (legacy::LOGIN_FLOWS_TABLE, "state_hash"),
@@ -293,21 +227,77 @@ impl MigrationTrait for LegacyExternalAuth {
                 .create_table(
                     Table::create()
                         .table(Alias::new(table))
-                        .col(
-                            ColumnDef::new(Alias::new("id"))
-                                .big_integer()
-                                .not_null()
-                                .auto_increment()
-                                .primary_key(),
-                        )
+                        .col(legacy_id())
                         .col(ColumnDef::new(Alias::new(key)).string_len(64).not_null())
-                        .col(legacy_timestamp(backend, "expires_at").not_null())
+                        .col(
+                            legacy_timestamp(manager.get_database_backend(), "expires_at")
+                                .not_null(),
+                        )
                         .to_owned(),
                 )
                 .await?;
         }
         Ok(())
     }
+}
+
+fn legacy_id() -> ColumnDef {
+    ColumnDef::new(Alias::new("id"))
+        .big_integer()
+        .not_null()
+        .auto_increment()
+        .primary_key()
+        .to_owned()
+}
+
+fn legacy_identities(backend: DatabaseBackend) -> TableCreateStatement {
+    let table = Alias::new(legacy::IDENTITIES_TABLE);
+    let reference = |column: &str, parent: &str| {
+        ForeignKey::create()
+            .from(table.clone(), Alias::new(column))
+            .to(Alias::new(parent), Alias::new("id"))
+            .on_delete(ForeignKeyAction::Cascade)
+            .to_owned()
+    };
+    Table::create()
+        .table(table.clone())
+        .col(legacy_id())
+        .col(
+            ColumnDef::new(Alias::new("user_id"))
+                .big_integer()
+                .not_null(),
+        )
+        .col(
+            ColumnDef::new(Alias::new("provider_id"))
+                .big_integer()
+                .not_null(),
+        )
+        .col(
+            ColumnDef::new(Alias::new("identity_namespace"))
+                .string_len(512)
+                .not_null(),
+        )
+        .col(
+            ColumnDef::new(Alias::new("subject"))
+                .string_len(255)
+                .not_null(),
+        )
+        .col(
+            ColumnDef::new(Alias::new("email_snapshot"))
+                .string_len(255)
+                .null(),
+        )
+        .col(
+            ColumnDef::new(Alias::new("display_name_snapshot"))
+                .string_len(255)
+                .null(),
+        )
+        .col(legacy_timestamp(backend, "created_at").not_null())
+        .col(legacy_timestamp(backend, "updated_at").not_null())
+        .col(legacy_timestamp(backend, "last_login_at").null())
+        .foreign_key(&mut reference("user_id", "users"))
+        .foreign_key(&mut reference("provider_id", "external_auth_providers"))
+        .to_owned()
 }
 
 /// The adoption migration: the identities imported, the flows discarded.
@@ -409,9 +399,11 @@ async fn insert_forge(
 }
 
 const ISSUER: &str = "https://accounts.example.com";
+const OTHER_ISSUER: &str = "https://other.example.com";
 
-/// Legacy rows: users 1–3, providers 1–2, identities with ids 3, 40 and 41 (ids kept), two
-/// with case-distinct subjects, one never signed in.
+/// Legacy rows: users 1–3, providers 1–2, identities with ids 3, 40 and 41 (ids kept), one never
+/// signed in. (`MySQL`'s default collation made the legacy keys case-insensitive, so no product
+/// holds two identities differing only in case.)
 async fn seed_legacy(db: &DatabaseConnection) {
     for id in [1_i64, 2, 3] {
         insert(db, "users", &["id"], vec![id.into()]).await;
@@ -419,71 +411,74 @@ async fn seed_legacy(db: &DatabaseConnection) {
     for id in [1_i64, 2] {
         insert(db, "external_auth_providers", &["id"], vec![id.into()]).await;
     }
-    let rows: [(
-        i64,
-        i64,
-        i64,
-        &str,
-        &str,
-        Option<&str>,
-        Option<&str>,
-        &str,
-        Option<&str>,
-    ); 3] = [
-        (
-            3,
-            1,
-            1,
-            ISSUER,
-            "AbC",
-            Some("a@example.com"),
-            Some("Alice"),
-            "2026-05-01T10:00:00Z",
-            Some("2026-05-02T10:00:00Z"),
-        ),
-        (
-            40,
-            2,
-            1,
-            ISSUER,
-            "abc",
-            None,
-            None,
-            "2026-05-03T10:00:00Z",
-            None,
-        ),
-        (
-            41,
-            2,
-            2,
-            "qq:101",
-            "openid-1",
-            Some("b@example.com"),
-            Some("Bob"),
-            "2026-05-04T10:00:00Z",
-            Some("2026-05-05T10:00:00Z"),
-        ),
+    let rows = [
+        LegacyRow {
+            id: 3,
+            user: 1,
+            provider: 1,
+            namespace: ISSUER,
+            subject: "AbC",
+            email: Some("a@example.com"),
+            name: Some("Alice"),
+            created: "2026-05-01T10:00:00Z",
+            last_login: Some("2026-05-02T10:00:00Z"),
+        },
+        LegacyRow {
+            id: 40,
+            user: 3,
+            provider: 2,
+            namespace: OTHER_ISSUER,
+            subject: "abc",
+            email: None,
+            name: None,
+            created: "2026-05-03T10:00:00Z",
+            last_login: None,
+        },
+        LegacyRow {
+            id: 41,
+            user: 2,
+            provider: 2,
+            namespace: "qq:101",
+            subject: "openid-1",
+            email: Some("b@example.com"),
+            name: Some("Bob"),
+            created: "2026-05-04T10:00:00Z",
+            last_login: Some("2026-05-05T10:00:00Z"),
+        },
     ];
-    for (id, user, provider, namespace, subject, email, name, created, last_login) in rows {
+    for row in rows {
         insert(
             db,
             legacy::IDENTITIES_TABLE,
             &IDENTITY_COLUMNS,
             vec![
-                id.into(),
-                user.into(),
-                provider.into(),
-                namespace.into(),
-                subject.into(),
-                email.map(str::to_owned).into(),
-                name.map(str::to_owned).into(),
-                time(created).into(),
-                time(last_login.unwrap_or(created)).into(),
-                last_login.map(time).into(),
+                row.id.into(),
+                row.user.into(),
+                row.provider.into(),
+                row.namespace.into(),
+                row.subject.into(),
+                row.email.map(str::to_owned).into(),
+                row.name.map(str::to_owned).into(),
+                time(row.created).into(),
+                time(row.last_login.unwrap_or(row.created)).into(),
+                row.last_login.map(time).into(),
             ],
         )
         .await;
     }
+}
+
+/// One legacy identity row.
+struct LegacyRow {
+    id: i64,
+    user: i64,
+    provider: i64,
+    namespace: &'static str,
+    subject: &'static str,
+    email: Option<&'static str>,
+    name: Option<&'static str>,
+    created: &'static str,
+    last_login: Option<&'static str>,
 }
 
 async fn has_table(db: &DatabaseConnection, table: &str) -> bool {
@@ -541,7 +536,7 @@ async fn adoption_moves_identities(backend: Backend) {
         imported(db).await,
         vec![
             (3, 1, 1, issuer.clone(), "AbC".to_owned()),
-            (40, 2, 1, issuer.clone(), "abc".to_owned()),
+            (40, 3, 2, OTHER_ISSUER.to_owned(), "abc".to_owned()),
             (41, 2, 2, "qq:101".to_owned(), "openid-1".to_owned()),
         ]
     );

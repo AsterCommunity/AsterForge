@@ -26,6 +26,8 @@ DOMAIN_CRATES = {
     "aster_forge_audit": {"capabilities": "", "backend": ""},
     # `store` is the lock-order witness for now; capabilities with tables join it here.
     "aster_forge_auth": {"capabilities": "", "backend": ""},
+    # The identity and flow tables; no provider driver (they need an HTTP client).
+    "aster_forge_external_auth": {"capabilities": "", "backend": ""},
     # The SMTP transport needs a TLS backend to build; choosing it stays as it is until #166.
     "aster_forge_mail": {"capabilities": "", "backend": "rustls"},
     "aster_forge_runtime": {"capabilities": "", "backend": ""},

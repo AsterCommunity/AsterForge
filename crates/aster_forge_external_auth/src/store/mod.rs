@@ -32,6 +32,7 @@ pub use identities::{
 pub use types::{IdentityId, IdentityNamespace, IdentitySubject, ProviderId};
 
 pub(crate) use entity::{identity, login_flow, pending_flow};
+#[cfg(feature = "migrations")]
 pub(crate) use flows::ExternalAuthFlowStore;
 
 /// The external auth domain: the name of its migration set, the prefix of its migration entries

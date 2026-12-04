@@ -123,6 +123,13 @@ impl TestDatabase {
     /// independent pools, so the transactions really run at once and wait on row locks. On
     /// `SQLite` they share the one-connection writer pool, as the stores' writer does in a
     /// product, so the transactions run one after another.
+    #[cfg_attr(
+        not(feature = "database-container-tests"),
+        expect(
+            clippy::unused_async,
+            reason = "only the container pools are opened asynchronously"
+        )
+    )]
     pub(crate) async fn racing_connections(&self, n: usize) -> Vec<DatabaseConnection> {
         let mut connections = Vec::with_capacity(n);
         for _ in 0..n {

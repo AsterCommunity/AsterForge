@@ -118,7 +118,7 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | `aster_forge_audit` | Audit writing and export | `db?`, `db_migration?`, `runtime` (after phase 2) | `aster_forge_audit_logs` |
 | `aster_forge_mail` | Mail sending, outbox dispatch | `runtime?`, `tasks?`, `utils`, `validation` | `aster_forge_mail_outbox` |
 | `aster_forge_auth` | Sessions, JWT, passwords, login backoff, MFA; the contact-verification and account-recovery flow kernel (#153) | `cache?`, `crypto?`, `validation?` | domain `com.astercosm.forge.auth`: verification tokens, cooldowns (P6, P7); domain `com.astercosm.forge.auth.mfa`: TOTP factors, recovery codes (P4, feature `mfa`) |
-| `aster_forge_external_auth` | External auth provider drivers; the external sign-in flow kernel (#148) | `crypto`, `http?`, `utils`, `validation`; planned: `auth` (same layer, P11) | external identities, login flows, pending flows (P11) |
+| `aster_forge_external_auth` | External auth provider drivers; the external sign-in flow kernel (#148) | `auth?` (same layer), `crypto`, `db?`, `db_migration?`, `http?`, `utils`, `validation` | domain `com.astercosm.forge.external_auth`: external identities, login flows, pending flows (P11, features `store` and `migrations`) |
 | `aster_forge_webdav` | WebDAV protocol engine | `utils`, `xml` | — |
 
 Registered L2 same-layer edge: `external_auth → auth` (`default-features = false`, added in P11). External identities are keyed by `AccountId` and follow auth's global lock order. Nothing points back, and `auth` doesn't depend on `external_auth`, so there is no cycle.
@@ -245,7 +245,7 @@ It never repairs tables, never creates or alters tables outside migration entrie
 | `aster_forge_mail_outbox` | `db` + `db_migration` | `aster_forge_mail` (L2) |
 | `aster_forge_audit_logs` | `aster_forge_audit` (done in #202) | `aster_forge_audit` (L2) |
 | verification tokens, cooldowns, MFA | not merged yet (auth redo) | `aster_forge_auth` (P4, P6, P7) |
-| external identities, login flows, pending flows | not merged yet (auth redo) | `aster_forge_external_auth` (P11) |
+| external identities, login flows, pending flows | `aster_forge_external_auth` (P11) | `aster_forge_external_auth` (L2) |
 
 ## Phases
 

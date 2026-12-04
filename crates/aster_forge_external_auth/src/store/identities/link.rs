@@ -1,7 +1,7 @@
 //! Linking an identity and signing in through one: crate-private, for the sign-in kernel only
 //! (linking never happens outside it).
 #![cfg_attr(
-    not(test),
+    not(all(test, feature = "migrations")),
     expect(
         dead_code,
         reason = "the sign-in kernel calls these from P12/P13 on; TODO(P13): remove"

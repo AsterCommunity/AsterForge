@@ -1,7 +1,7 @@
 //! The login and pending flow tables and their store: crate-private, used only by the sign-in
 //! kernel.
 #![cfg_attr(
-    not(test),
+    not(all(test, feature = "migrations")),
     expect(
         dead_code,
         reason = "the sign-in kernel calls these from P12/P13 on; TODO(P13): remove"
@@ -107,16 +107,6 @@ pub(crate) struct PendingFlow {
     pub(crate) offer: Option<LinkOffer>,
     pub(crate) created_at: DateTime<Utc>,
     pub(crate) expires_at: DateTime<Utc>,
-}
-
-/// What [`ExternalAuthFlowStore::offer_in`] did.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[must_use]
-pub(crate) enum OfferOutcome {
-    /// The flow now carries the offer (replacing an earlier one).
-    Offered(PendingFlow),
-    /// The flow is unknown, of another browser, expired or consumed; nothing was written.
-    FlowClosed,
 }
 
 /// The `aster_forge_external_auth_login_flows` and `aster_forge_external_auth_pending_flows`
@@ -395,8 +385,8 @@ impl ExternalAuthFlowStore {
     }
 
     /// Records `offer` on the live pending flow `flow` of the browser `binding`, replacing an
-    /// earlier offer. [`OfferOutcome::FlowClosed`] for an unknown, consumed or expired flow and for
-    /// another browser's, with nothing written.
+    /// earlier offer, and returns the flow with it. `None` (the flow is closed) for an unknown,
+    /// consumed or expired flow and for another browser's, with nothing written.
     ///
     /// # Errors
     ///
@@ -409,7 +399,7 @@ impl ExternalAuthFlowStore {
         flow: &FlowHash,
         binding: &BrowserBinding,
         offer: LinkOffer,
-    ) -> Result<OfferOutcome> {
+    ) -> Result<Option<PendingFlow>> {
         let (account, basis, email) = match &offer {
             LinkOffer::ConfirmedEmail { account, email } => {
                 check_text(ExternalAuthField::Email, email, SNAPSHOT_MAX_BYTES, false)?;
@@ -419,7 +409,7 @@ impl ExternalAuthFlowStore {
         };
         let db = txn.transaction();
         let Some((mut row, _)) = lock_live_pending(db, clock, flow, binding).await? else {
-            return Ok(OfferOutcome::FlowClosed);
+            return Ok(None);
         };
         pending_flow::Entity::update_many()
             .col_expr(
@@ -435,7 +425,7 @@ impl ExternalAuthFlowStore {
         row.offer_account_id = Some(account.get());
         row.offer_basis = Some(basis.to_owned());
         row.offer_email = email;
-        Ok(OfferOutcome::Offered(pending(row)))
+        Ok(Some(pending(row)))
     }
 
     /// Consumes the live pending flow `flow` of the browser `binding` and returns it as it was

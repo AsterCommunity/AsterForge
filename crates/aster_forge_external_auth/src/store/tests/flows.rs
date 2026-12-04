@@ -12,7 +12,7 @@ use sea_orm::{ConnectionTrait as _, DatabaseConnection};
 
 use super::super::flows::{
     BrowserBinding, ExternalAuthFlowStore, FlowHash, FlowLifetime, LinkOffer, LoginFlow,
-    NewLoginFlow, OfferOutcome, PendingFlow, PendingIdentity, StateHash,
+    NewLoginFlow, PendingFlow, PendingIdentity, StateHash,
 };
 use crate::test_database::{Backend, LockAwareClock, ManualClock, TestDatabase, stores};
 use crate::{
@@ -158,7 +158,7 @@ async fn offer(
     flow: &FlowHash,
     binding: &BrowserBinding,
     offer: LinkOffer,
-) -> Outcome<OfferOutcome> {
+) -> Outcome<Option<PendingFlow>> {
     with_auth_transaction(db, async |auth| {
         let flow_stage = auth.advance::<Flow>();
         store
@@ -412,25 +412,24 @@ async fn pending_flows_follow_their_browser(backend: Backend) {
         )
         .await
         .expect("other browser"),
-        OfferOutcome::FlowClosed
+        None,
+        "another browser's offer finds the flow closed"
     );
-    let OfferOutcome::Offered(offered) = offer(db, &store, &*clock, &flow, &browser(), password)
+    let offered = offer(db, &store, &*clock, &flow, &browser(), password)
         .await
         .expect("offer")
-    else {
-        panic!("a live flow takes an offer");
-    };
+        .expect("a live flow takes an offer");
     assert_eq!(offered.offer, Some(LinkOffer::Password { account: ALICE }));
     let confirmed = LinkOffer::ConfirmedEmail {
         account: AccountId::new(8),
         email: "owner@example.com".to_owned(),
     };
-    assert!(matches!(
+    assert!(
         offer(db, &store, &*clock, &flow, &browser(), confirmed.clone())
             .await
-            .expect("replace"),
-        OfferOutcome::Offered(_)
-    ));
+            .expect("replace")
+            .is_some()
+    );
     assert_eq!(
         consume_pending(db, &store, &*clock, &flow, &other_browser())
             .await
@@ -465,7 +464,8 @@ async fn pending_flows_follow_their_browser(backend: Backend) {
         )
         .await
         .expect("closed"),
-        OfferOutcome::FlowClosed
+        None,
+        "an offer after the consumption finds the flow closed"
     );
     database.cleanup().await;
 }
