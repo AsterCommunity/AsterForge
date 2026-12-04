@@ -8,8 +8,8 @@ use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::{Expr, OnConflict};
 use sea_orm::{
-    ColumnTrait as _, Condition, ConnectionTrait, DatabaseBackend, DatabaseConnection,
-    EntityTrait as _, QueryFilter as _, QueryOrder as _, QuerySelect as _, Set,
+    ColumnTrait as _, Condition, ConnectionTrait, DatabaseConnection, EntityTrait as _,
+    QueryFilter as _, QueryOrder as _, QuerySelect as _, Set,
 };
 use zeroize::Zeroizing;
 
@@ -347,9 +347,9 @@ fn live(row: &token::Model, now: DateTime<Utc>) -> bool {
 }
 
 /// Ensure-and-lock: inserts a dead placeholder row when there is none, or else changes nothing,
-/// either way holding the row's exclusive lock (`PostgreSQL`, `MySQL`) or the database write lock
-/// (`SQLite`, whose first statement in the transaction is then a write). No shared lock is ever
-/// upgraded, so concurrent issuers queue instead of deadlocking.
+/// either way holding the row's exclusive lock (`PostgreSQL`, `MySQL`; on `SQLite` the
+/// transaction holds the writer lock from `BEGIN IMMEDIATE`). No shared lock is ever upgraded, so
+/// concurrent issuers queue instead of deadlocking.
 async fn ensure_locked(
     db: &impl ConnectionTrait,
     purpose: &VerificationPurpose,
@@ -381,22 +381,14 @@ async fn ensure_locked(
     Ok(())
 }
 
-/// Locks the row of `purpose` and `subject` and reads it, if there is one. On `SQLite` it first
-/// writes (a no-op update) so the transaction holds the write lock before it reads and a second
-/// writer waits instead of failing on a stale snapshot.
+/// Locks the row of `purpose` and `subject` and reads it, if there is one (`FOR UPDATE` on
+/// `PostgreSQL` and `MySQL`; on `SQLite` the transaction already holds the writer lock from
+/// `BEGIN IMMEDIATE`, so its read is current and no other writer runs meanwhile).
 async fn lock_existing(
     db: &impl ConnectionTrait,
     purpose: &VerificationPurpose,
     subject: &VerificationSubject,
 ) -> Result<Option<token::Model>> {
-    if db.get_database_backend() == DatabaseBackend::Sqlite {
-        token::Entity::update_many()
-            .col_expr(token::Column::Purpose, Expr::col(token::Column::Purpose))
-            .filter(key(subject, purpose))
-            .exec(db)
-            .await
-            .map_err(database)?;
-    }
     let row = token::Entity::find()
         .filter(key(subject, purpose))
         .one_for_update(db)
