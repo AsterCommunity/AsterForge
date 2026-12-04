@@ -1,11 +1,11 @@
 //! Executable product-port fixture for issuance, authentication, refresh, replay and shutdown.
 //! This in-memory store demonstrates atomic results, not a production persistence schema.
 use aster_forge_auth::{
-    AuthError, AuthTokenType, ClientContext, Clock, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
-    RandomIdSource, RefreshCoordinator, RefreshDecision, RefreshOutcome, RefreshPolicy,
-    RefreshRejection, RefreshRotationRequest, RefreshSession, RefreshSessionStore,
+    AccountPublicId, AuthError, AuthTokenType, ClientContext, Clock, JwtKey, JwtPolicy, JwtSigner,
+    JwtVerifier, RandomIdSource, RefreshCoordinator, RefreshDecision, RefreshOutcome,
+    RefreshPolicy, RefreshRejection, RefreshRotationRequest, RefreshSession, RefreshSessionStore,
     RefreshStoreOutcome, RefreshTokenService, Restriction, Result, SessionId, SessionVersion,
-    Subject, SystemClock, classify_refresh,
+    SystemClock, classify_refresh,
 };
 use async_trait::async_trait;
 use std::{
@@ -78,10 +78,11 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
         Arc::new(RandomIdSource),
     );
     let verifier = JwtVerifier::new(key, policy, clock.clone());
-    let subject = Subject::new("42")?;
+    // The account's public id from the product's column; never its internal id.
+    let subject = AccountPublicId::generate();
     let sid = SessionId::new("session-1")?;
     let version = SessionVersion::new(1);
-    let pair = signer.issue(subject.clone(), sid.clone(), version, Restriction::None)?;
+    let pair = signer.issue(subject, sid.clone(), version, Restriction::None)?;
     let store = Arc::new(Store {
         state: Mutex::new((
             version,

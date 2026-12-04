@@ -790,6 +790,24 @@ cutover: stop old instances before the new one migrates. (#139)
   `scheduled_task_dedupe_key` builds from ASCII names without spaces are unchanged. A product
   `dedupe_key` column under a case-insensitive MySQL collation should move to
   `ddl::binary_key` (`utf8mb4_0900_bin`).
+- **The JWT subject is the account's public id, `AccountPublicId` (breaking, #227)** —
+  `aster_forge_auth::AccountPublicId` is a random UUID v4 the product keeps in its own account
+  column (`AccountPublicId::generate()`, unique, never changed) and resolves to its internal
+  `AccountId`; nothing converts between the two. It is the only JWT subject:
+  `JwtSigner::issue`, `TokenClaims::sub`, `RefreshSession::subject` and
+  `RefreshRotationRequest::subject` take it. `Subject` is removed without replacement, so an
+  integer or any other string can no longer be a subject. Its only text form is the canonical
+  lowercase hyphenated one (`FromStr`; `TryFrom<Uuid>` for a UUID column), and both accept only
+  version 4 of the RFC 9562 variant (`AccountPublicIdError::{NotCanonical, NotVersion4}`). A token
+  whose `sub` is anything else fails verification with `InvalidToken`. **Every session ends at
+  upgrade:** tokens issued before carry the integer id as `sub`, are rejected, and the user signs
+  in again; there is no compatibility path. The upgrade must also delete (or revoke) every stored
+  refresh session, since all were issued with the integer subject, and build
+  `RefreshSession::subject` from the public-id column instead of the internal id; rejecting the
+  tokens alone leaves those sessions listed until they expire. Adoption: AsterDrive adds the column
+  (AsterCommunity/AsterDrive#749) and AsterYggdrasil uses its existing `public_uuid`, both
+  server-generated v4, canonical lowercase, unique and immutable; both stop writing the integer id
+  into `sub`. `uuid` is now a required dependency of `aster_forge_auth`.
 - **`aster_forge_redis`: the one place that selects Redis TLS (breaking, #166 follow-up)** — a
   new L0 crate owns Redis client construction (`RedisEndpoint`, `client()`,
   `connection_manager()` with an explicit `RedisConnectionPolicy`, the typed `RedisClientError`)
