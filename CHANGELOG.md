@@ -926,7 +926,8 @@ cutover: stop old instances before the new one migrates. (#139)
   outcome of `create_in` (or call `.into_entry()`) and of `create_many`, and on
   `AuditLogBatchError` write `unconfirmed` again; handle `IdempotencyConflict` as a product bug (one key
   for two entries); match `CursorSlice<AuditLogEntry>` instead of `AuditLogCursorSlice`; drop the
-  `?` after `CursorSlice::from_overfetch`. Tests on SQLite, PostgreSQL and MySQL: the same
+  `?` after `CursorSlice::from_overfetch`; `aster_forge_config`'s
+  `SystemConfigStoreError::Page`, which only wrapped that impossible error, is removed. Tests on SQLite, PostgreSQL and MySQL: the same
   request twice (also rebuilt with other `created_at` values and inside a transaction), a
   different content per field (alone and in a batch), case-distinct keys, a retry after a create
   cancelled right after its insert, a retry in an older snapshot, eight concurrent creates of one
