@@ -18,8 +18,6 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.audit/m20261204_000001_audit_logs`
   (`aster_forge_audit::migrations()`, feature `migrations` of `aster_forge_audit`)
   — `aster_forge_audit_logs`.
-- `com.astercosm.forge.config/m20261202_000104_system_config`
-  (`system_config_migrations()`, `system-config`) — `aster_forge_system_config`.
 - `com.astercosm.forge.auth.mfa/m20261203_000001_totp_factors` and
   `com.astercosm.forge.auth.mfa/m20261203_000002_recovery_codes`
   (`aster_forge_auth::mfa::migrations()`, features `mfa` and `migrations` of

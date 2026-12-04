@@ -10,6 +10,6 @@ item `enabled_at` datetime(6) DEFAULT NULL
 item `last_used_step` bigint DEFAULT NULL
 item `pending_envelope` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL
 item `pending_expires_at` datetime(6) DEFAULT NULL
-item `secret_envelope` varchar(512) DEFAULT NULL
+item `secret_envelope` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL
 item `updated_at` datetime(6) NOT NULL
 options ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci

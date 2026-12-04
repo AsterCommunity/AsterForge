@@ -338,10 +338,10 @@ async fn race(
 /// either: the barrier only lines up the starts, and the row lock serializes the checks, so a
 /// store that read the marker under the lock and then wrote unconditionally could also have one
 /// winner here. On `PostgreSQL` and `MySQL` every other check is `Rejected`. On `SQLite` the
-/// connections really
-/// contend, but its single writer lock already serializes them (a loser waits, or fails as busy on
-/// a stale snapshot), so no implementation could be accepted twice; the run checks that losers
-/// are only `Rejected` or busy.
+/// connections really contend and the run asserts exactly one `Accepted` while every other check
+/// is `Rejected` or fails as busy (a loser waiting for the writer lock past its timeout, or on a
+/// stale snapshot); the writer lock serializes the checks, which is not the replay guarantee
+/// either.
 async fn exactly_one_winner(database: &TestDatabase, store: &MfaStore, code: &str, recovery: bool) {
     let budget = Arc::new(ample().await);
     let clock = TestClock::at(T0 + 2 * STEP);
@@ -431,6 +431,26 @@ async fn envelope_of(db: &DatabaseConnection, account: AccountId) -> String {
     )
     .await
     .expect("a factor row")
+}
+
+/// `account`'s recovery-code rows as (hash, used), in hash order.
+async fn recovery_rows(db: &DatabaseConnection, account: AccountId) -> Vec<(String, bool)> {
+    db.query_all_raw(Statement::from_string(
+        db.get_database_backend(),
+        format!(
+            "SELECT code_hash, CASE WHEN used_at IS NULL THEN 0 ELSE 1 END \
+             FROM {RECOVERY_TABLE} WHERE account_id = {account} ORDER BY code_hash"
+        ),
+    ))
+    .await
+    .expect("rows")
+    .into_iter()
+    .map(|row| {
+        let hash: String = row.try_get_by_index(0).expect("hash");
+        let used: i32 = row.try_get_by_index(1).expect("used");
+        (hash, used != 0)
+    })
+    .collect()
 }
 
 /// The rows `table` holds for `account`.
@@ -1373,7 +1393,8 @@ async fn recovery_codes_are_single_use_and_per_account(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Counts are 1 to 32; a refused count changes nothing.
+/// Counts are 1 to 32; a refused count changes nothing: after each refused request the
+/// account's code rows (hash and whether used) are exactly the ones before it.
 async fn recovery_code_counts_are_1_to_32(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = ready_store(&database).await;
@@ -1386,6 +1407,8 @@ async fn recovery_code_counts_are_1_to_32(backend: Backend) {
     ))
     .expect("codes");
     assert_eq!(all.codes().len(), 32);
+    let before = recovery_rows(db, ALICE).await;
+    assert_eq!(before.len(), 32);
     for count in [0, MAX_RECOVERY_CODES + 1] {
         let error = committed!(db, ALICE, |auth| store
             .replace_recovery_codes_in(&auth, &*clock, count))
@@ -1399,6 +1422,11 @@ async fn recovery_code_counts_are_1_to_32(backend: Backend) {
                 }
             ),
             "{error:?}"
+        );
+        assert_eq!(
+            recovery_rows(db, ALICE).await,
+            before,
+            "count {count}: the codes are unchanged"
         );
     }
     assert_eq!(
@@ -1705,18 +1733,45 @@ async fn a_full_budget_map_is_not_admitted(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Makes every `event` (`INSERT` or `DELETE`) on `table` fail, the way each backend raises from a
-/// trigger. The fault lands after the store's earlier writes in the same transaction.
-async fn inject_fault(database: &TestDatabase, table: &str, event: &str) {
+/// A fault injected with a trigger that fires only once the operation's earlier write has
+/// happened, so a test that sees the fault knows that write came first; if the earlier write had
+/// not happened, nothing fails and the test's `expect_err` reports it.
+#[derive(Clone, Copy)]
+enum Fault {
+    /// Inserting a recovery code fails once none of the account's old codes is left (the
+    /// replacement's delete ran).
+    CodeInsertAfterOldCodesDeleted,
+    /// Deleting a recovery code fails once the account's TOTP factor row is gone (the account
+    /// delete's first statement ran).
+    CodeDeleteAfterFactorDeleted,
+}
+
+/// Installs `fault` the way each backend raises from a trigger.
+async fn inject_fault(database: &TestDatabase, fault: Fault) {
+    let (name, event, row, precondition) = match fault {
+        Fault::CodeInsertAfterOldCodesDeleted => (
+            "forge_fault_code_insert",
+            "INSERT",
+            "NEW",
+            format!(
+                "(SELECT COUNT(*) FROM {RECOVERY_TABLE} WHERE account_id = NEW.account_id) = 0"
+            ),
+        ),
+        Fault::CodeDeleteAfterFactorDeleted => (
+            "forge_fault_code_delete",
+            "DELETE",
+            "OLD",
+            format!("(SELECT COUNT(*) FROM {TOTP_TABLE} WHERE account_id = OLD.account_id) = 0"),
+        ),
+    };
     let db = &database.db;
-    let name = format!("forge_fault_{}", event.to_lowercase());
     match database.backend() {
         DatabaseBackend::Sqlite => {
             execute(
                 db,
                 &format!(
-                    "CREATE TRIGGER {name} BEFORE {event} ON {table} \
-                     BEGIN SELECT RAISE(ABORT, 'injected fault'); END"
+                    "CREATE TRIGGER {name} BEFORE {event} ON {RECOVERY_TABLE} \
+                     WHEN {precondition} BEGIN SELECT RAISE(ABORT, 'injected fault'); END"
                 ),
             )
             .await;
@@ -1724,15 +1779,18 @@ async fn inject_fault(database: &TestDatabase, table: &str, event: &str) {
         DatabaseBackend::Postgres => {
             execute(
                 db,
-                "CREATE OR REPLACE FUNCTION forge_fault() RETURNS trigger LANGUAGE plpgsql \
-                 AS $$ BEGIN RAISE EXCEPTION 'injected fault'; END $$",
+                &format!(
+                    "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+                     IF {precondition} THEN RAISE EXCEPTION 'injected fault'; END IF; \
+                     RETURN {row}; END $$"
+                ),
             )
             .await;
             execute(
                 db,
                 &format!(
-                    "CREATE TRIGGER {name} BEFORE {event} ON {table} \
-                     FOR EACH STATEMENT EXECUTE FUNCTION forge_fault()"
+                    "CREATE TRIGGER {name} BEFORE {event} ON {RECOVERY_TABLE} \
+                     FOR EACH ROW EXECUTE FUNCTION {name}()"
                 ),
             )
             .await;
@@ -1741,8 +1799,9 @@ async fn inject_fault(database: &TestDatabase, table: &str, event: &str) {
             execute(
                 db,
                 &format!(
-                    "CREATE TRIGGER {name} BEFORE {event} ON {table} FOR EACH ROW \
-                     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected fault'"
+                    "CREATE TRIGGER {name} BEFORE {event} ON {RECOVERY_TABLE} FOR EACH ROW \
+                     BEGIN IF {precondition} THEN \
+                     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected fault'; END IF; END"
                 ),
             )
             .await;
@@ -1754,8 +1813,9 @@ async fn inject_fault(database: &TestDatabase, table: &str, event: &str) {
 /// A store error part-way through a write is rolled back with everything before it, when the
 /// caller's transaction returns the error as products do (`in_txn!`): replacing recovery codes
 /// deletes the old ones before its insert fails, and deleting an account removes the TOTP factor
-/// before the recovery-code delete fails. Afterwards the old codes and the factor still work. A
-/// helper that committed on a store error would keep the first write and fail here.
+/// before the recovery-code delete fails. Each fault fires only after that first write (`Fault`),
+/// so the first write did happen. Afterwards the old codes and the factor still work. A helper
+/// that committed on a store error would keep the first write and fail here.
 async fn a_failed_write_rolls_back_its_earlier_writes(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = ready_store(&database).await;
@@ -1767,7 +1827,7 @@ async fn a_failed_write_rolls_back_its_earlier_writes(backend: Backend) {
         .replace_recovery_codes_in(&auth, &*clock, 3))
     .expect("codes");
 
-    inject_fault(&database, RECOVERY_TABLE, "INSERT").await;
+    inject_fault(&database, Fault::CodeInsertAfterOldCodesDeleted).await;
     let error = in_txn!(db, ALICE, |auth| store
         .replace_recovery_codes_in(&auth, &*clock, 3))
     .expect_err("the insert fails after the delete");
@@ -1778,7 +1838,7 @@ async fn a_failed_write_rolls_back_its_earlier_writes(backend: Backend) {
         "the old codes survived the failed replacement"
     );
 
-    inject_fault(&database, RECOVERY_TABLE, "DELETE").await;
+    inject_fault(&database, Fault::CodeDeleteAfterFactorDeleted).await;
     let error = in_txn!(db, ALICE, |auth| store.delete_account_in(&auth))
         .expect_err("the recovery-code delete fails after the factor delete");
     assert!(matches!(error, MfaStoreError::Database(_)), "{error:?}");
@@ -2060,7 +2120,8 @@ async fn wait_until_blocked(database: &TestDatabase, clock: &LockAwareClock) {
 /// The columns MFA compares are byte-exact on every backend (`ddl::binary_key`, which on `MySQL`
 /// is `utf8mb4_0900_bin` instead of the case-folding default): recovery-code hashes that differ
 /// only in case or a trailing space are distinct rows under the unique index, and the
-/// confirmation's `pending_envelope` fence matches only the exact envelope.
+/// verification's `secret_envelope` and the confirmation's `pending_envelope` fences match only
+/// the exact envelope.
 async fn compared_columns_are_byte_exact(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let _store = ready_store(&database).await;
@@ -2085,21 +2146,96 @@ async fn compared_columns_are_byte_exact(backend: Backend) {
     execute(
         db,
         &format!(
-            "INSERT INTO {TOTP_TABLE} (account_id, pending_envelope, updated_at) \
-             VALUES ({BOB}, 'Envelope', {at})"
+            "INSERT INTO {TOTP_TABLE} (account_id, secret_envelope, pending_envelope, updated_at) \
+             VALUES ({BOB}, 'Envelope', 'Envelope', {at})"
         ),
     )
     .await;
-    for near in ["envelope", "Envelope "] {
-        let fenced = db
-            .execute_unprepared(&format!(
-                "UPDATE {TOTP_TABLE} SET last_used_step = 1 \
-                 WHERE account_id = {BOB} AND pending_envelope = '{near}'"
-            ))
-            .await
-            .expect("fenced update");
-        assert_eq!(fenced.rows_affected(), 0, "{near:?} is another envelope");
+    for column in ["secret_envelope", "pending_envelope"] {
+        for near in ["envelope", "Envelope "] {
+            let fenced = db
+                .execute_unprepared(&format!(
+                    "UPDATE {TOTP_TABLE} SET last_used_step = 1 \
+                     WHERE account_id = {BOB} AND {column} = '{near}'"
+                ))
+                .await
+                .expect("fenced update");
+            assert_eq!(
+                fenced.rows_affected(),
+                0,
+                "{column}: {near:?} is another envelope"
+            );
+        }
     }
+    database.cleanup().await;
+}
+
+/// A clock that, the one time the verification reads it (after the active secret was read under
+/// the MFA lock, before the conditional update), replaces that secret in the same transaction,
+/// as a re-enrolment slipping in between the read and the update would.
+struct ReplaceSecretOnRead<'t> {
+    txn: &'t aster_forge_db::transaction::TransactionRef<'t>,
+    at: i64,
+    replaced: std::sync::atomic::AtomicBool,
+}
+
+impl Clock for ReplaceSecretOnRead<'_> {
+    fn now_unix_seconds(&self) -> Result<i64, AuthError> {
+        if !self.replaced.swap(true, Ordering::SeqCst) {
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(self.txn.execute_unprepared(&format!(
+                    "UPDATE {TOTP_TABLE} SET secret_envelope = 'replaced' \
+                     WHERE account_id = {ALICE}"
+                )))
+            })
+            .expect("replace the secret");
+        }
+        Ok(self.at)
+    }
+}
+
+/// The verification spends a step only of the secret it checked the code against: its
+/// conditional update is bound to the envelope read under the lock. A code that matched the old
+/// secret, when that secret was replaced between the read and the update, is `Rejected` and
+/// spends nothing (an update bound only to the account and step would accept it). Runs on every
+/// backend: the replacement happens inside the verification's own transaction, at the clock read
+/// between the two statements.
+async fn the_spent_step_is_bound_to_the_secret_read(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = ready_store(&database).await;
+    let db = &database.db;
+    let budget = ample().await;
+    let clock = TestClock::at(T0);
+    adopt_fixed(db, &store, ALICE, &clock).await;
+    let at = T0 + 2 * STEP;
+    let code = raw_code_at(FIXED, at);
+    let outcome = with_auth_transaction(db, async |auth| {
+        let auth = auth.account_locked(ALICE).advance::<Mfa>();
+        let clock = ReplaceSecretOnRead {
+            txn: auth.transaction(),
+            at,
+            replaced: std::sync::atomic::AtomicBool::new(false),
+        };
+        store.verify_totp_in(&auth, &budget, &clock, &code).await
+    })
+    .await
+    .expect("verify");
+    assert_eq!(
+        outcome,
+        SecondFactorOutcome::Rejected,
+        "a code of the replaced secret"
+    );
+    let spent: Option<i64> = db
+        .query_one_raw(Statement::from_string(
+            database.backend(),
+            format!("SELECT last_used_step FROM {TOTP_TABLE} WHERE account_id = {ALICE}"),
+        ))
+        .await
+        .expect("read")
+        .expect("one row")
+        .try_get_by_index(0)
+        .expect("step");
+    assert_eq!(spent, None, "no step of the new secret was spent");
     database.cleanup().await;
 }
 
@@ -2133,6 +2269,7 @@ async fn contract(backend: Backend) {
     // D1, the clock read after the lock wait, runs on PostgreSQL and MySQL only (see
     // `confirmation_reads_the_clock_after_the_lock_wait`): on SQLite the order is structural.
     compared_columns_are_byte_exact(backend).await;
+    the_spent_step_is_bound_to_the_secret_read(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
