@@ -224,7 +224,8 @@ fn provisioning_uris_match_asterdrive() {
 
 /// The URI's buffer is reserved at its full length before the secret is written, so it never
 /// grows (a growth would leave an unzeroed copy of the secret in the freed buffer): with the
-/// longest issuer and account labels, each character percent-encoded, length equals capacity.
+/// longest issuer and account labels, each character percent-encoded, writing into the reserved
+/// buffer keeps its allocation (same pointer and capacity) and fills exactly the reserved length.
 #[test]
 fn provisioning_uris_never_reallocate() {
     let label = "ü".repeat(MAX_TOTP_LABEL_BYTES / 2);
@@ -239,8 +240,22 @@ fn provisioning_uris_never_reallocate() {
             rfc(),
             TotpSecret::from_bytes(&[7; MAX_TOTP_SECRET_BYTES]).expect("secret"),
         ] {
-            let uri = provisioning_uri(&secret, issuer, account);
-            assert_eq!(uri.len(), uri.capacity(), "{issuer:?} {account:?}");
+            let reserved = super::totp::provisioning_uri_len(&secret, issuer, account);
+            let mut buffer = String::with_capacity(reserved);
+            let (pointer, capacity) = (buffer.as_ptr(), buffer.capacity());
+            super::totp::write_provisioning_uri(&mut buffer, &secret, issuer, account);
+            assert_eq!(
+                buffer.as_ptr(),
+                pointer,
+                "{issuer:?} {account:?}: reallocated"
+            );
+            assert_eq!(buffer.capacity(), capacity, "{issuer:?} {account:?}: grew");
+            assert_eq!(buffer.len(), reserved, "{issuer:?} {account:?}: length");
+            assert_eq!(
+                provisioning_uri(&secret, issuer, account).as_str(),
+                buffer,
+                "{issuer:?} {account:?}"
+            );
         }
     }
 }

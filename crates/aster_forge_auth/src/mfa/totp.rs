@@ -189,33 +189,50 @@ pub(crate) fn provisioning_uri(
     issuer: &str,
     account: &str,
 ) -> Zeroizing<String> {
+    let mut uri = Zeroizing::new(String::with_capacity(provisioning_uri_len(
+        secret, issuer, account,
+    )));
+    write_provisioning_uri(&mut uri, secret, issuer, account);
+    uri
+}
+
+const URI_PREFIX: &str = "otpauth://totp/";
+const URI_SECRET: &str = "?secret=";
+const URI_ISSUER: &str = "&issuer=";
+
+/// The exact length of [`provisioning_uri`]'s result, reserved before anything is written.
+pub(crate) fn provisioning_uri_len(secret: &TotpSecret, issuer: &str, account: &str) -> usize {
     use percent_encoding::utf8_percent_encode;
-    const PREFIX: &str = "otpauth://totp/";
-    const SECRET: &str = "?secret=";
-    const ISSUER: &str = "&issuer=";
+    let issuer_len: usize = utf8_percent_encode(issuer, LABEL).map(str::len).sum();
+    let account_len: usize = utf8_percent_encode(account, LABEL).map(str::len).sum();
+    URI_PREFIX.len()
+        + issuer_len
+        + 1
+        + account_len
+        + URI_SECRET.len()
+        + data_encoding::BASE32_NOPAD.encode_len(secret.0.len())
+        + URI_ISSUER.len()
+        + issuer_len
+        + URI_PARAMETERS.len()
+}
+
+/// Appends the URI to `uri`, which must already hold [`provisioning_uri_len`] spare bytes so no
+/// write reallocates it.
+pub(crate) fn write_provisioning_uri(
+    uri: &mut String,
+    secret: &TotpSecret,
+    issuer: &str,
+    account: &str,
+) {
+    use percent_encoding::utf8_percent_encode;
     let issuer = utf8_percent_encode(issuer, LABEL);
-    let account = utf8_percent_encode(account, LABEL);
-    let issuer_len: usize = issuer.clone().map(str::len).sum();
-    let account_len: usize = account.clone().map(str::len).sum();
-    let mut uri = Zeroizing::new(String::with_capacity(
-        PREFIX.len()
-            + issuer_len
-            + 1
-            + account_len
-            + SECRET.len()
-            + data_encoding::BASE32_NOPAD.encode_len(secret.0.len())
-            + ISSUER.len()
-            + issuer_len
-            + URI_PARAMETERS.len(),
-    ));
-    uri.push_str(PREFIX);
+    uri.push_str(URI_PREFIX);
     uri.extend(issuer.clone());
     uri.push(':');
-    uri.extend(account);
-    uri.push_str(SECRET);
-    data_encoding::BASE32_NOPAD.encode_append(&secret.0, &mut uri);
-    uri.push_str(ISSUER);
+    uri.extend(utf8_percent_encode(account, LABEL));
+    uri.push_str(URI_SECRET);
+    data_encoding::BASE32_NOPAD.encode_append(&secret.0, uri);
+    uri.push_str(URI_ISSUER);
     uri.extend(issuer);
     uri.push_str(URI_PARAMETERS);
-    uri
 }
