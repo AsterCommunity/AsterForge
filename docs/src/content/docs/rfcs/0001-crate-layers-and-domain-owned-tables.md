@@ -108,7 +108,7 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | --- | --- | --- | --- |
 | `aster_forge_audit` | 审计写入、导出 | `db?`、`db_migration?`、`runtime`（第 2 阶段之后） | `aster_forge_audit_logs` |
 | `aster_forge_mail` | 邮件发送、outbox 派发 | `runtime?`、`tasks?`、`utils`、`validation` | `aster_forge_mail_outbox` |
-| `aster_forge_auth` | 会话、JWT、密码、登录退避、MFA；联系方式验证与账号找回的流程 kernel（#153） | `cache?`、`crypto?`、`validation?` | 领域 `com.astercosm.forge.auth`：验证 token、冷却（P6、P7）；领域 `com.astercosm.forge.auth.mfa`：TOTP 因子、恢复码（P4，feature `mfa`） |
+| `aster_forge_auth` | 会话、JWT、密码、登录退避、MFA；联系方式验证与账号找回的流程 kernel（#153） | `cache?`、`crypto?`、`validation?` | 领域 `com.astercosm.forge.auth`：验证 token、冷却（P6、P7，feature `verification`）；领域 `com.astercosm.forge.auth.mfa`：TOTP 因子、恢复码（P4，feature `mfa`） |
 | `aster_forge_external_auth` | 外部认证 provider 驱动；外部登录流程 kernel（#148） | `crypto`、`http?`、`utils`、`validation`；计划中：`auth`（同层，P11） | 外部身份、登录流程、待关联流程（P11） |
 | `aster_forge_webdav` | WebDAV 协议引擎 | `utils`、`xml` | — |
 

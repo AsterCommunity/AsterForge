@@ -13,7 +13,7 @@
 //! - **Budget**: an exhausted budget answers without touching the store, refills, keeps scopes
 //!   apart, and a full bucket map is "not admitted".
 
-mod mfa_support;
+mod database_support;
 
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
@@ -32,13 +32,15 @@ use aster_forge_cache::{
     RedisEvictionPolicy,
 };
 use aster_forge_crypto::MasterKey;
-use aster_forge_db::schema::{ForgeStore, ReverseDns, SchemaGap, TableSpec};
+use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap, TableSpec};
 use aster_forge_db_migration::{
     CreateForgeTable, ForgeMigrationSet, ForgeMigrations, ForgeMigrationsError,
     run_product_migrations,
 };
+#[cfg(feature = "database-container-tests")]
+use database_support::LockAwareClock;
+use database_support::{Backend, NoProduct, TestDatabase, lock};
 use hmac::{Hmac, KeyInit as _, Mac as _};
-use mfa_support::{Backend, NoProduct, TestDatabase, lock, migrate_mfa};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
 
@@ -178,6 +180,16 @@ fn keys() -> MfaSecretKeys {
 
 const ALICE: AccountId = AccountId::new(7);
 const BOB: AccountId = AccountId::new(8);
+
+/// The product startup with the MFA domain extended.
+async fn migrate_mfa(db: &DatabaseConnection) -> Result<ForgeReady, ForgeMigrationsError> {
+    run_product_migrations::<NoProduct>(
+        db,
+        ForgeMigrations::new().extend(aster_forge_auth::mfa::migrations()),
+        &lock(),
+    )
+    .await
+}
 
 // --- Transactions ---------------------------------------------------------------------------------
 
@@ -1939,39 +1951,6 @@ impl GcraClock for AdmittedSignal {
     }
 }
 
-/// The store's clock in the lock-wait test. It reads 299 s after staging while another
-/// transaction still holds the MFA lock, and 300 s once that transaction has let go, so the time
-/// a confirmation sees shows which side of the lock it read the clock on. It also counts reads
-/// made while the lock was held: a correct store makes none.
-#[cfg(feature = "database-container-tests")]
-struct LockAwareClock {
-    staged: i64,
-    held: std::sync::atomic::AtomicBool,
-    reads_while_held: std::sync::atomic::AtomicUsize,
-}
-
-#[cfg(feature = "database-container-tests")]
-impl LockAwareClock {
-    fn release(&self) {
-        self.held.store(false, Ordering::SeqCst);
-    }
-
-    fn reads_while_held(&self) -> usize {
-        self.reads_while_held.load(Ordering::SeqCst)
-    }
-}
-
-#[cfg(feature = "database-container-tests")]
-impl Clock for LockAwareClock {
-    fn now_unix_seconds(&self) -> Result<i64, AuthError> {
-        let held = self.held.load(Ordering::SeqCst);
-        if held {
-            self.reads_while_held.fetch_add(1, Ordering::SeqCst);
-        }
-        Ok(self.staged + if held { 299 } else { 300 })
-    }
-}
-
 /// D1: `confirm_totp_in` reads the clock after `lock_factor`. A confirmation that waits for the
 /// MFA row lock while the enrolment expires (second 299 → 300 after staging) is `Rejected`;
 /// without a wait, 299 s is `Accepted` (`enrolment_expires_exactly_at_300_seconds`). The clock
@@ -1995,11 +1974,8 @@ async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
     let waiter = connections.pop().expect("waiter");
     let holder = connections.pop().expect("holder");
     let holding = hold_the_factor_lock(&holder).await;
-    let clock = Arc::new(LockAwareClock {
-        staged: T0,
-        held: std::sync::atomic::AtomicBool::new(true),
-        reads_while_held: std::sync::atomic::AtomicUsize::new(0),
-    });
+    // 299 s after staging while the lock is held, 300 s once it is released.
+    let clock = Arc::new(LockAwareClock::new(T0 + 299, T0 + 300));
 
     let admitted = Arc::new(tokio::sync::Notify::new());
     let limiter = GcraLimiter::new(memory(), RedisEvictionPolicy::RequireNoEviction)
@@ -2069,32 +2045,11 @@ async fn hold_the_factor_lock(holder: &DatabaseConnection) -> sea_orm::DatabaseT
 /// before the lock, which the caller then reports).
 #[cfg(feature = "database-container-tests")]
 async fn wait_until_blocked(database: &TestDatabase, clock: &LockAwareClock) {
-    let waiting = match database.backend() {
-        DatabaseBackend::Postgres => {
-            "SELECT COUNT(*) FROM pg_stat_activity \
-             WHERE datname = current_database() AND wait_event_type = 'Lock'"
-        }
-        DatabaseBackend::MySql => {
-            "SELECT COUNT(*) FROM performance_schema.data_lock_waits w \
-             JOIN performance_schema.data_locks l \
-             ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID \
-             WHERE l.OBJECT_SCHEMA = DATABASE()"
-        }
-        other => panic!("no lock-wait view for {other:?}"),
-    };
     for _ in 0..3_000 {
         if clock.reads_while_held() > 0 {
             return;
         }
-        let count: i64 = database
-            .db
-            .query_one_raw(Statement::from_string(database.backend(), waiting))
-            .await
-            .expect("lock-wait view")
-            .expect("one row")
-            .try_get_by_index(0)
-            .expect("count");
-        if count > 0 {
+        if database.lock_waiters().await > 0 {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -2197,38 +2152,4 @@ async fn postgres_mfa() {
 async fn mysql_mfa() {
     contract(Backend::MySql).await;
     confirmation_reads_the_clock_after_the_lock_wait(Backend::MySql).await;
-}
-
-/// The release schema snapshots of the MFA tables (`schema/<backend>/aster_forge_auth_*.sql`,
-/// #169): they match what the MFA set creates, and released entries never change. Regenerate with
-/// `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
-async fn schema_snapshot(backend: Backend) {
-    let current = TestDatabase::new(backend).await;
-    let released = TestDatabase::new(backend).await;
-    aster_forge_db_migration::test_support::assert_schema_snapshot(
-        &current.db,
-        &released.db,
-        [aster_forge_auth::mfa::migrations()],
-        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/schema")),
-    )
-    .await;
-    current.cleanup().await;
-    released.cleanup().await;
-}
-
-#[tokio::test]
-async fn sqlite_schema_snapshot() {
-    schema_snapshot(Backend::Sqlite).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test]
-async fn postgres_schema_snapshot() {
-    schema_snapshot(Backend::Postgres).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test]
-async fn mysql_schema_snapshot() {
-    schema_snapshot(Backend::MySql).await;
 }

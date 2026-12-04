@@ -150,17 +150,36 @@ features = ["mfa"]
 toolchain = "msrv"
 checks = ["clippy", "doc"]
 
-# The MFA tables on PostgreSQL and MySQL.
+# One-time verification tokens: the store and its migrations on SQLite, with no JWT; with
+# `mfa` too, so the schema snapshot check sees every set of the crate.
 [[package.metadata.aster-forge.test]]
-name = "mfa-containers"
+name = "verification"
+no-default-features = true
+features = ["mfa", "verification", "migrations"]
+tests = ["lib", "verification"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test", "doctest", "clippy", "doc"]
+
+# A runtime-only consumer of the tokens: `verification` (with `store`) and no migrations.
+[[package.metadata.aster-forge.test]]
+name = "verification-store"
+no-default-features = true
+features = ["verification"]
+toolchain = "msrv"
+checks = ["clippy", "doc"]
+
+# The MFA and verification tables and the schema snapshots on PostgreSQL and MySQL.
+[[package.metadata.aster-forge.test]]
+name = "containers"
 no-default-features = true
 features = ["database-container-tests"]
-tests = ["lib", "mfa"]
+tests = ["lib", "mfa", "verification"]
 services = ["postgres", "mysql"]
 toolchain = "msrv"
 checks = ["test"]
 
-# `store` with `mfa` builds without the migration crate, sea-orm-migration or a database TLS
+# `store` with `mfa` and `verification` builds without the migration crate, sea-orm-migration or a database TLS
 # backend (the script checks every domain crate's store; it runs here so auth changes trigger it).
 [[package.metadata.aster-forge.test]]
 name = "runtime-isolation"
@@ -177,7 +196,7 @@ toolchain = "msrv"
 [package.metadata.docs.rs]
 # JWT backends are mutually exclusive; document the default AWS-LC backend.
 no-default-features = true
-features = ["aws-lc-rs", "password", "login-backoff", "credentials", "store", "mfa", "migrations"]
+features = ["aws-lc-rs", "password", "login-backoff", "credentials", "store", "mfa", "verification", "migrations"]
 
 [features]
 default = ["aws-lc-rs"]
@@ -223,8 +242,22 @@ mfa = [
     "dep:tracing",
     "dep:zeroize",
 ]
-# Test-only: the MFA tables on PostgreSQL and MySQL containers (needs Docker).
-database-container-tests = ["mfa", "migrations"]
+# One-time verification tokens (links and codes) in a Forge-owned table (domain
+# `com.astercosm.forge.auth`, `verification::migrations()` with `migrations`).
+verification = [
+    "store",
+    "dep:aster_forge_crypto",
+    "aster_forge_crypto/master-key",
+    "dep:chrono",
+    "dep:data-encoding",
+    "dep:hmac",
+    "dep:rand",
+    "dep:sha2",
+    "dep:zeroize",
+]
+# Test-only: the MFA and verification tables on PostgreSQL and MySQL containers
+# (needs Docker).
+database-container-tests = ["mfa", "verification", "migrations"]
 
 [dependencies]
 aster_forge_cache = { workspace = true, optional = true }
@@ -243,6 +276,7 @@ rand = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
 sea-orm-migration = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }
@@ -254,8 +288,8 @@ zeroize = { workspace = true, optional = true }
 [dev-dependencies]
 async-trait.workspace = true
 aster_forge_cache = { workspace = true, features = ["memory"] }
-# Tests pick the rustls backend, as a product would.
-aster_forge_db = { workspace = true, features = ["rustls"] }
+# Tests pick the rustls backend, as a product would, and arm pause points.
+aster_forge_db = { workspace = true, features = ["rustls", "test-support"] }
 aster_forge_db_migration = { workspace = true, features = ["rustls", "test-support"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres", "redis"] }
 chrono = { workspace = true, features = ["clock"] }
@@ -302,6 +336,11 @@ required-features = ["store"]
 name = "mfa"
 path = "tests/mfa.rs"
 required-features = ["mfa", "migrations"]
+
+[[test]]
+name = "verification"
+path = "tests/verification.rs"
+required-features = ["verification", "migrations"]
 
 [[test]]
 name = "login_backoff_redis"

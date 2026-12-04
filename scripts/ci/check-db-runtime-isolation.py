@@ -24,8 +24,8 @@ FEATURES = ["runtime-lease", "system-config"]
 # build (empty: none).
 DOMAIN_CRATES = {
     "aster_forge_audit": {"capabilities": "", "backend": ""},
-    # The MFA tables belong to the `mfa` capability.
-    "aster_forge_auth": {"capabilities": "mfa", "backend": ""},
+    # The MFA tables belong to the `mfa` capability, the token table to `verification`.
+    "aster_forge_auth": {"capabilities": "mfa,verification", "backend": ""},
     # The SMTP transport needs a TLS backend to build; choosing it stays as it is until #166.
     "aster_forge_mail": {"capabilities": "", "backend": "rustls"},
     "aster_forge_tasks": {"capabilities": "", "backend": ""},

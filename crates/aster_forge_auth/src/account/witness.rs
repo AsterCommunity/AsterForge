@@ -36,6 +36,13 @@ pub mod stage {
     /// The product locked this account's row ([`super::AuthTxn::account_locked`]).
     #[derive(Debug)]
     pub struct AccountHeld(pub(super) super::AccountId);
+
+    /// Who holds the account in an [`super::AuthTxn`]: [`NoAccount`] or [`AccountHeld`].
+    /// Store methods that anonymous flows also call are generic over it. Sealed.
+    pub trait Holder: super::sealed::Holder {}
+
+    impl Holder for NoAccount {}
+    impl Holder for AccountHeld {}
 }
 
 use stage::{Account, AccountHeld, Cooldown, Flow, Identity, Mfa, NoAccount, Open, Token};
@@ -46,6 +53,25 @@ use stage::{Account, AccountHeld, Cooldown, Flow, Identity, Mfa, NoAccount, Open
 pub trait Precedes<Next>: sealed::Stage {}
 
 mod sealed {
+    use super::{AccountHeld, AccountId, NoAccount};
+
+    pub trait Holder {
+        /// The account whose row the product locked, if any.
+        fn held(&self) -> Option<AccountId>;
+    }
+
+    impl Holder for NoAccount {
+        fn held(&self) -> Option<AccountId> {
+            None
+        }
+    }
+
+    impl Holder for AccountHeld {
+        fn held(&self) -> Option<AccountId> {
+            Some(self.0)
+        }
+    }
+
     pub trait Stage {}
     impl Stage for super::Open {}
     impl Stage for super::Account {}
@@ -241,6 +267,18 @@ impl<'t, S, H> AuthTxn<'t, S, H> {
     #[must_use]
     pub fn transaction(&self) -> &impl ConnectionTrait {
         self.txn
+    }
+}
+
+impl<S, H: stage::Holder> AuthTxn<'_, S, H> {
+    /// The account whose row the product locked, or `None` without one: for store methods
+    /// that also serve anonymous flows and check an account subject against it.
+    #[cfg_attr(
+        not(feature = "verification"),
+        expect(dead_code, reason = "only the verification store checks the holder")
+    )]
+    pub(crate) fn held_account(&self) -> Option<AccountId> {
+        sealed::Holder::held(&self.holder)
     }
 }
 
