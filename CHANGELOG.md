@@ -898,9 +898,12 @@ cutover: stop old instances before the new one migrates. (#139)
   feature to `rustls-aws-lc-rs` (or `rustls-ring`); a product that set `default-features = false`
   must name a backend, or SMTP is plaintext only; add an arm for `MailDeliveryError::Tls` (a
   configuration error) to the product's error mapping.
-- **Forge-owned HMAC JWTs (#269)** — `aster_forge_auth` replaces `jsonwebtoken` with
-  `aster_forge_crypto` HMAC. HS256, HS384, HS512, and existing sessions remain compatible.
-  `jwt` is now the default feature. Replace explicit `aws-lc-rs` or `rust-crypto` auth features
+- **Forge-owned HMAC JWTs (breaking, #269)** — `aster_forge_auth` replaces `jsonwebtoken` with
+  `aster_forge_crypto` HMAC. HS256, HS384, HS512, and existing sessions remain compatible: the
+  issued bytes are unchanged. The protected header must be exactly `{"typ":"JWT","alg":…}`, as
+  Forge always issued it; a header with any other field (`crit`, `b64`, `kid`, an extension), a
+  missing or other `typ`, or a header or payload that is not a JSON object is `InvalidToken`.
+  `jwt` is now the default feature; the `aws-lc-rs` and `rust-crypto` features are removed. Replace explicit `aws-lc-rs` or `rust-crypto` auth features
   with `jwt` and remove any calls to `initialize_jwt_crypto_provider()` or matches on its two
   provider error variants. Crypto adds raw HMAC sign/verify helpers behind `hmac-sha256`,
   `hmac-sha384`, and `hmac-sha512`.

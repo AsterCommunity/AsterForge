@@ -412,7 +412,7 @@ impl JwtVerifier {
             return Err(AuthError::TokenTooLarge);
         }
         let payload = verify_compact(token, &self.key, self.policy.algorithm)?;
-        let claims: TokenClaims = parse_json_object(&payload)?;
+        let claims: TokenClaims = from_json_object(&payload)?;
         if claims.iss != self.policy.issuer {
             return Err(AuthError::IssuerMismatch);
         }
@@ -543,17 +543,43 @@ fn encode_token(claims: &TokenClaims, key: &JwtKey, algorithm: JwtAlgorithm) -> 
     Ok(token)
 }
 
-fn parse_json_object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    // Serde structs also accept positional arrays, but both JOSE headers and JWT claims are objects.
-    if bytes
-        .iter()
-        .copied()
-        .find(|byte| !byte.is_ascii_whitespace())
-        != Some(b'{')
-    {
-        return Err(AuthError::InvalidToken);
+/// A `T` read only from a JSON object, in one pass. Derived `Deserialize` impls also read a
+/// struct positionally from a JSON array; JOSE headers and JWT claims are objects, so anything but
+/// an object is an invalid type.
+struct ObjectOnly<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for ObjectOnly<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for ObjectVisitor<T> {
+            type Value = T;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> std::result::Result<T, A::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+
+        deserializer
+            .deserialize_map(ObjectVisitor(std::marker::PhantomData))
+            .map(ObjectOnly)
     }
-    serde_json::from_slice(bytes).map_err(|_| AuthError::InvalidToken)
+}
+
+/// Parses `bytes` as one JSON object of type `T`; anything else is [`AuthError::InvalidToken`].
+fn from_json_object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice::<ObjectOnly<T>>(bytes)
+        .map(|ObjectOnly(value)| value)
+        .map_err(|_| AuthError::InvalidToken)
 }
 
 // The caller enforces the size budget and the configured algorithm's key length first.
@@ -568,7 +594,7 @@ fn verify_compact(token: &str, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<
     let header = URL_SAFE_NO_PAD
         .decode(header)
         .map_err(|_| AuthError::InvalidToken)?;
-    let header: JoseHeader = parse_json_object(&header)?;
+    let header: JoseHeader = from_json_object(&header)?;
     match header.alg {
         alg if alg == JwsAlgorithm::from(algorithm) => {}
         JwsAlgorithm::Unknown => return Err(AuthError::InvalidToken),
