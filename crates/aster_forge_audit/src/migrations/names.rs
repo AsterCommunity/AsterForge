@@ -5,6 +5,10 @@
 pub(crate) const TABLE: &str = "aster_forge_audit_logs";
 /// Stable row id column.
 pub(crate) const ID: &str = "id";
+/// The caller's idempotency key column (#232): unique, compared byte for byte.
+pub(crate) const IDEMPOTENCY_KEY: &str = "idempotency_key";
+/// The SHA-256 request digest column (#232): what a retry with the same key must match.
+pub(crate) const REQUEST_DIGEST: &str = "request_digest";
 /// Actor user id column. System events use `0`.
 pub(crate) const USER_ID: &str = "user_id";
 /// Stable action wire value column.
@@ -27,6 +31,8 @@ pub(crate) const CREATED_AT: &str = "created_at";
 #[cfg(test)]
 pub(crate) const COLUMNS: &[&str] = &[
     ID,
+    IDEMPOTENCY_KEY,
+    REQUEST_DIGEST,
     USER_ID,
     ACTION,
     ENTITY_TYPE,
@@ -37,6 +43,8 @@ pub(crate) const COLUMNS: &[&str] = &[
     USER_AGENT,
     CREATED_AT,
 ];
+/// Unique index name for the idempotency key.
+pub(crate) const IDEMPOTENCY_KEY_INDEX: &str = "idx_aster_forge_audit_logs_idempotency_key";
 /// Index name for created-at scans.
 pub(crate) const CREATED_AT_INDEX: &str = "idx_aster_forge_audit_logs_created_at";
 /// Index name for action filtering.

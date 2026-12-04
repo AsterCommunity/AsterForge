@@ -235,6 +235,9 @@ impl MigratorTrait for Migrator {
 state.audit_store.create_in(
     txn,
     aster_forge_audit::AuditLogCreate {
+        // 每个审计事件在第一次尝试前生成一次 key（例如随事件生成并保存的 UUID），
+        // 该事件的每次重试都复用它，不要每次尝试重新生成。
+        idempotency_key: event.audit_key.clone(),
         user_id: ctx.user_id,
         action: action.as_str().to_string(),
         entity_type: entity_type.as_str().to_string(),

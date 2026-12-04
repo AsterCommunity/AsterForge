@@ -15,17 +15,22 @@
 //! its own list (it runs after the Forge migrations, which `run_product_migrations` always runs
 //! first): `import().run(manager)` copies the rows, keeping their ids, and drops the legacy
 //! table; on a fresh install the legacy migration creates an empty table and the import drops
-//! it. See `aster_forge_db_migration::legacy` for the guarantees of the import and the hard
-//! cutover the adoption release needs.
+//! it. Legacy rows have no idempotency key: the copy gives each the key `legacy:<id>` and the
+//! request digest of the row's content, without altering the legacy table ([`import`]). See
+//! `aster_forge_db_migration::legacy` for the guarantees of the import and the hard cutover the
+//! adoption release needs.
 //!
 //! TODO(v1.0.0): delete this module, with `aster_forge_db_migration::legacy`, once the products
 //! have squashed their migration histories.
 
-use aster_forge_db_migration::legacy::LegacyImport;
-use sea_orm_migration::sea_orm::DatabaseBackend;
+use aster_forge_db_migration::legacy::{DerivedColumn, DerivedValue, LegacyImport};
 use sea_orm_migration::sea_orm::sea_query::{
     Alias, ColumnDef, Index, IndexCreateStatement, Table, TableCreateStatement, TableDropStatement,
 };
+use sea_orm_migration::sea_orm::{DatabaseBackend, DbErr, QueryResult};
+
+use super::names;
+use crate::store::digest::{RequestFields, request_digest};
 
 /// Audit log table name.
 pub const AUDIT_LOGS_TABLE: &str = "audit_logs";
@@ -251,11 +256,18 @@ pub fn create_audit_logs_query_indexes() -> [IndexCreateStatement; 5] {
 /// `audit_logs` into `aster_forge_audit_logs`, ids kept (on `PostgreSQL` the id sequence moves
 /// past them). Call [`LegacyImport::run`] from a product migration;
 /// [`LegacyImport::from_table`] reads another legacy table name.
+///
+/// Legacy rows have no idempotency key or request digest, and the legacy table is never altered:
+/// the copy derives both. The key is `legacy:<id>`, computed by the database, so the import's
+/// checks refuse a legacy row whose key a product already used for another row before anything
+/// is written. The digest covers the row's content (every column but `id` and `created_at`), the
+/// same function the store applies to a create, computed by Forge (`SQLite` has no SHA-256) and
+/// stored in the copy transaction.
 #[must_use]
 pub fn import() -> LegacyImport {
     LegacyImport::new(
         AUDIT_LOGS_TABLE,
-        super::names::TABLE,
+        names::TABLE,
         &[
             AUDIT_LOG_ID_COLUMN,
             AUDIT_LOG_USER_ID_COLUMN,
@@ -270,7 +282,59 @@ pub fn import() -> LegacyImport {
         ],
         &[AUDIT_LOG_ID_COLUMN],
     )
+    .unique_keys(&[&[names::IDEMPOTENCY_KEY]])
     .serial(AUDIT_LOG_ID_COLUMN)
+    .derived_columns(&[
+        DerivedColumn {
+            column: names::IDEMPOTENCY_KEY,
+            value: DerivedValue::PrefixedText {
+                prefix: LEGACY_IDEMPOTENCY_KEY_PREFIX,
+                from: AUDIT_LOG_ID_COLUMN,
+            },
+        },
+        DerivedColumn {
+            column: names::REQUEST_DIGEST,
+            value: DerivedValue::ComputedBytes {
+                from: &[
+                    AUDIT_LOG_USER_ID_COLUMN,
+                    AUDIT_LOG_ACTION_COLUMN,
+                    AUDIT_LOG_ENTITY_TYPE_COLUMN,
+                    AUDIT_LOG_ENTITY_ID_COLUMN,
+                    AUDIT_LOG_ENTITY_NAME_COLUMN,
+                    AUDIT_LOG_DETAILS_COLUMN,
+                    AUDIT_LOG_IP_ADDRESS_COLUMN,
+                    AUDIT_LOG_USER_AGENT_COLUMN,
+                ],
+                compute: legacy_request_digest,
+            },
+        },
+    ])
+}
+
+/// The prefix of the idempotency key an imported legacy row gets: `legacy:<id>`.
+pub const LEGACY_IDEMPOTENCY_KEY_PREFIX: &str = "legacy:";
+
+/// The request digest of one legacy row, the same function the store applies to a create.
+fn legacy_request_digest(row: &QueryResult) -> Result<Vec<u8>, DbErr> {
+    let user_id: i64 = row.try_get("", AUDIT_LOG_USER_ID_COLUMN)?;
+    let action: String = row.try_get("", AUDIT_LOG_ACTION_COLUMN)?;
+    let entity_type: String = row.try_get("", AUDIT_LOG_ENTITY_TYPE_COLUMN)?;
+    let entity_id: Option<i64> = row.try_get("", AUDIT_LOG_ENTITY_ID_COLUMN)?;
+    let entity_name: Option<String> = row.try_get("", AUDIT_LOG_ENTITY_NAME_COLUMN)?;
+    let details: Option<String> = row.try_get("", AUDIT_LOG_DETAILS_COLUMN)?;
+    let ip_address: Option<String> = row.try_get("", AUDIT_LOG_IP_ADDRESS_COLUMN)?;
+    let user_agent: Option<String> = row.try_get("", AUDIT_LOG_USER_AGENT_COLUMN)?;
+    Ok(request_digest(&RequestFields {
+        user_id,
+        action: &action,
+        entity_type: &entity_type,
+        entity_id,
+        entity_name: entity_name.as_deref(),
+        details: details.as_deref(),
+        ip_address: ip_address.as_deref(),
+        user_agent: user_agent.as_deref(),
+    })
+    .to_vec())
 }
 
 fn audit_logs_table() -> Alias {
