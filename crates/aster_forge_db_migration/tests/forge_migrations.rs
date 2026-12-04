@@ -103,10 +103,7 @@ impl MigratorTrait for BrokenProduct {
 
 /// Every set of this build, in one `extend` order.
 fn forge() -> ForgeMigrations {
-    let forge = ForgeMigrations::new().extend(aster_forge_runtime::migrations());
-    #[cfg(feature = "system-config")]
-    let forge = forge.extend(aster_forge_db_migration::system_config_migrations());
-    forge
+    ForgeMigrations::new().extend(aster_forge_runtime::migrations())
 }
 
 /// A test domain with one entry that creates `forge_test_extra`.
@@ -142,14 +139,6 @@ impl MigrationTrait for ExtraTable {
     }
 }
 
-/// The same sets, extended in the reverse order.
-fn forge_reversed() -> ForgeMigrations {
-    let forge = ForgeMigrations::new();
-    #[cfg(feature = "system-config")]
-    let forge = forge.extend(aster_forge_db_migration::system_config_migrations());
-    forge.extend(aster_forge_runtime::migrations())
-}
-
 fn lock() -> MigrationLockOptions {
     MigrationLockOptions::new("aster-forge-db-migration-test")
 }
@@ -168,7 +157,6 @@ async fn reset(db: &DatabaseConnection) {
         "product_items",
         "forge_test_extra",
         "aster_forge_runtime_leases",
-        "aster_forge_system_config",
         FORGE_MIGRATION_TABLE,
         "seaql_migrations",
     ] {
@@ -271,13 +259,24 @@ async fn fresh_database(db: &DatabaseConnection) {
 /// The order of `extend` calls changes neither what runs nor what is recorded.
 async fn extend_order_does_not_matter(db: &DatabaseConnection) {
     reset(db).await;
-    let names = forge_names(db, &forge()).await;
-    assert_eq!(forge_names(db, &forge_reversed()).await, names);
-    let ready = migrate(db, forge_reversed()).await;
+    let runtime_first = || {
+        ForgeMigrations::new()
+            .extend(aster_forge_runtime::migrations())
+            .extend(extra_set())
+    };
+    let extra_first = || {
+        ForgeMigrations::new()
+            .extend(extra_set())
+            .extend(aster_forge_runtime::migrations())
+    };
+    let names = forge_names(db, &runtime_first()).await;
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert_eq!(forge_names(db, &extra_first()).await, names);
+    let ready = migrate(db, extra_first()).await;
     let mut expected = names;
     expected.sort();
     assert_eq!(history(db, FORGE_MIGRATION_TABLE).await, expected);
-    assert_eq!(tables(&migrate(db, forge()).await), tables(&ready));
+    assert_eq!(tables(&migrate(db, runtime_first()).await), tables(&ready));
 }
 
 /// No set and an empty set: nothing Forge runs, the ready set is empty, the product still runs.
@@ -495,7 +494,7 @@ async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnecti
     let lock = lock();
     let (one, two) = tokio::join!(
         run_product_migrations::<Product>(first, forge(), &lock),
-        run_product_migrations::<Product>(second, forge_reversed(), &lock),
+        run_product_migrations::<Product>(second, forge(), &lock),
     );
     let one = one.expect("first starter");
     let two = two.expect("second starter");

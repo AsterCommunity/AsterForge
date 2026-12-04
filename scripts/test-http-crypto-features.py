@@ -271,7 +271,7 @@ def metrics_consumer(base):
 
 
 def database_consumer(base):
-    """system-config enum mappings keep the native-tls and rustls DB backends independent."""
+    """A domain store (config's `store`) keeps the consumer's native-tls or rustls DB backend."""
     database = base / "database-system-config"
     database.mkdir()
     (database / "src").mkdir()
@@ -284,15 +284,11 @@ edition = "2024"
 native = ["aster_forge_db/native-tls"]
 rustls = ["aster_forge_db/rustls"]
 [dependencies]
-aster_forge_db = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_db"))}, default-features = false, features = ["system-config"] }}
-aster_forge_config = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_config"))} }}
-sea-orm = {{ version = "2.0.4", default-features = false }}
+aster_forge_db = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_db"))}, default-features = false }}
+aster_forge_config = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_config"))}, features = ["store"] }}
 ''')
     (database / "src/main.rs").write_text('''fn main() {
-    fn mapped<T: sea_orm::ActiveEnum>() {}
-    mapped::<aster_forge_config::ConfigValueType>();
-    mapped::<aster_forge_config::ConfigVisibility>();
-    mapped::<aster_forge_config::ConfigSource>();
+    let _ = std::any::type_name::<aster_forge_config::SystemConfigStore>();
 }
 ''')
     for features, expected, forbidden in [
@@ -302,7 +298,7 @@ sea-orm = {{ version = "2.0.4", default-features = false }}
         cargo(database, ["check"], features)
         deps = resolved(database, features)
         assert expected in deps and forbidden not in deps, (features, deps.keys())
-    print("PASS system-config enum mappings preserve independent native/rustls DB backends", flush=True)
+    print("PASS the system config store preserves independent native/rustls DB backends", flush=True)
 
 
 # Each crate test plan (RFC 0002) that names this script runs its own section.
