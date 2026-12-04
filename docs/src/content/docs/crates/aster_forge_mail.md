@@ -4,7 +4,7 @@ title: "aster_forge_mail"
 
 > API 参考：[docs.rs/aster_forge_mail](https://docs.rs/aster_forge_mail)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-SMTP 默认使用 rustls。产品可在关闭默认 features 后选择 `native-tls`；两条路径都由 lettre 显式启用，Forge 不在运行时切换 TLS。
+SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/)，#166、#163），见下文 Cargo 一节。
 
 `aster_forge_mail` 提供产品无关的邮件基础机械层。它拥有 Aster 产品共享的邮件状态、模板 code 的格式规则和投递控制流，但不拥有具体有哪些模板 code、SMTP 配置 key、产品模板 payload、用户上下文、审计记录或数据库实体。
 
@@ -105,6 +105,20 @@ aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge" }
 
 默认 feature 提供 sender、template、config normalizer 和产品无关 outbox dispatch 控制流。
 
+**SMTP TLS 后端在编译期选定**，最多开一个，开两个是这个 crate 的 `compile_error!`：
+
+| feature | 含义 |
+| --- | --- |
+| `rustls-aws-lc-rs`（默认） | lettre 的 `tokio1-rustls` + `aws-lc-rs`，webpki 根证书；同时选定 `aster_forge_tls/aws-lc-rs` |
+| `rustls-ring` | 同上，provider 用 ring，为兼容保留；同时选定 `aster_forge_tls/ring` |
+| `native-tls` | 平台 native TLS（lettre 的 `tokio1-native-tls`），系统根证书 |
+
+- 不用 lettre 的 `tokio1-rustls-tls`：它总会带上 ring。rustls 下的根证书固定为 webpki 根（`CertificateStore::WebpkiRoots`，和以前 `rustls-tls` 带的一样），别的 crate 打开 lettre 的 `rustls-native-certs` 也不会改变它。
+- 不开任何 TLS feature 也能编译（#163），只能明文投递。`encryption_enabled` 的设置在连接之前就失败，错误是 `MailDeliveryError::Tls`（显示文本固定，`source()` 是写明应开哪个 feature 的 `aster_forge_tls::TlsNotCompiled`）。
+- 端口 465 用隐式 TLS，其他端口用必需的 STARTTLS（从不退回明文）。TLS 参数由编译进来的那个后端显式构造，不经过 lettre 的 `relay` / `starttls_relay`。
+- Forge 和产品都不安装 rustls provider：lettre 直接用它的 feature 选定的那个。
+- 不同驱动 crate 可以选不同后端（例如 http 用 rustls、mail 用 native-tls）；rustls provider 是全产品唯一的，http 用 ring、mail 用 aws-lc-rs 会在 `aster_forge_tls` 编译失败。
+
 共享的 `aster_forge_mail_outbox` 表属于这个 crate（RFC 0001），两个 feature：
 
 ```toml
@@ -169,7 +183,9 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready)?;
 
 产品可用的操作：
 
-- `create(request)` / `create_in(&txn, request)`：插入 pending row 并做长度/空值校验；`_in` 变体随产品事务提交或回滚，`txn` 是任何 `InTransaction`：自己持有的事务传 `&txn`，`with_transaction` 回调里直接传 `txn`；在 `with_auth_transaction` 里直接传 `auth.transaction()`（它已经是 `&TransactionRef`，不要再取引用）。
+- `create(request)` / `create_in(&txn, request)`：插入 pending row 并做长度/空值校验；`_in` 变体随产品事务提交或回滚，`txn` 是任何 `InTransaction`：自己持有的事务传 `&txn`，`with_transaction` 回调里直接传 `txn`；在 `with_auth_transaction` 里直接传 `auth.transaction()`（它已经是 `&TransactionRef`，不要再取引用）。只有一条 `INSERT`，不回读（#211）：返回值由请求和 insert 报告的 id 构造，与之后读到的行在三个后端上完全相同。行写入之后不再有任何可能失败的步骤，不会把已入队的邮件报成失败、让重试再入队一次并重复发送。可重试的错误（锁超时、死锁）只会来自 insert 本身，此时没有写入；insert 自身的响应丢失（连接断开）时结果未知，和任何写操作一样，这类错误不归为可重试，调用方若仍要重试，须先核对表里是否已有这一行。
+- 时间精度：store 写入的每个时间（`next_attempt_at`、`now`，以及 `dispatch_due` 每次读时钟写入的 claim/sent/retry/failed 时间）都先向下截断到微秒，这是三个后端都能保存的最细精度。`create` 的返回值、`deliver` 拿到的 claim 后的行和之后的读取结果都是截断后的值。
+- 闰秒：chrono 能表示闰秒（`23:59:60`），三个后端存法各不相同：SQLite 原样保留，PostgreSQL 存成下一秒，MySQL 直接拒绝写入，没有哪个值能在三个后端上都等于之后的读取结果，所以 store 从不写入闰秒。请求里的 `next_attempt_at` 或 `now` 落在闰秒内时，以 `InvalidEntry { field: NextAttemptAt / Now, problem: LeapSecond }` 拒绝，不写入任何行；`dispatch_due` 读到落在闰秒内的时钟值时不报错，而是停在闰秒前的最后一微秒（`23:59:59.999999`）：时钟是 store 自己的时间源，拒绝会让这一秒内的每轮 dispatch 都失败；往回停而不是进到下一秒，dispatch 就不会跑在时钟前面、提前 claim 还没到期的行。`SystemMailOutboxClock` 读系统时钟，本来就不会返回闰秒，只有注入的时钟可能。
 - `count_active()`：统计 pending/retry row。
 - `dispatch_due(clock, config, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
   - `clock: &impl MailOutboxClock` 是这轮 dispatch 的唯一时间来源，生产传 `SystemMailOutboxClock`。
@@ -183,7 +199,7 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready)?;
 
 `deliver` 收到 `MailOutboxEntry`（普通 DTO，实现 `MailOutboxDispatchRow`），`on_sent` / `on_failed` 收到轻量的 `MailOutboxDispatchContext`。
 
-错误是 `MailOutboxStoreError`：`InvalidEntry { field, problem }`（`MailOutboxField`（收件地址、收件人名称）× `MailOutboxFieldProblem`：空值、超长；模板 code 由类型保证，不会在这里出错；请求没有触达数据库，原样重试结果相同）和 `Database(DbError)`（驱动错误连同重试分类作为 source，与 `AuditLogStoreError` 同形）。`dispatch_due` 要求产品错误类型实现 `From<MailOutboxStoreError>`。只有当产品不使用这张表时，才需要直接接入 `dispatch_mail_outbox(...)`。
+错误是 `MailOutboxStoreError`：`InvalidEntry { field, problem }`（`MailOutboxField`（收件地址、收件人名称、`next_attempt_at`、`now`）× `MailOutboxFieldProblem`：空值、超长、落在闰秒内；模板 code 由类型保证，不会在这里出错；请求没有触达数据库，原样重试结果相同）和 `Database(DbError)`（驱动错误连同重试分类作为 source，与 `AuditLogStoreError` 同形）。`dispatch_due` 要求产品错误类型实现 `From<MailOutboxStoreError>`。只有当产品不使用这张表时，才需要直接接入 `dispatch_mail_outbox(...)`。
 
 ## Sender
 
@@ -226,6 +242,8 @@ fn map_mail_delivery_error(error: aster_forge_mail::MailDeliveryError) -> AsterE
             AsterError::mail_delivery_failed(message)
         }
         aster_forge_mail::MailDeliveryError::Internal(message) => AsterError::internal_error(message),
+        // A build without an SMTP TLS backend, with encryption enabled in the settings.
+        error @ aster_forge_mail::MailDeliveryError::Tls(_) => AsterError::config_error(error.to_string()),
     }
 }
 ```
@@ -590,6 +608,9 @@ Forge 测试覆盖：
 - 在 SQLite、PostgreSQL 和 MySQL 上用注入时钟和两轮 dispatch 之间的 `Notify` 交接（不用 sleep）构造确定性交错：被接管的 claim 无法把行标记为 sent/retry/failed，接管者的结果保留；列出之后被别的 dispatcher 重试过的行不会从旧列表 claim，投递次数不超过 `max_attempts`；
 - `MailTemplateCode` 的边界：64 字节通过、65 字节 `TooLong`，空值、开头字符和字符集各自的问题，长度先于字符检查，serde 往返和非法输入；
 - 产品自己的 code（不在原来 8 个之内、恰好 64 字节）在 SQLite、PostgreSQL 和 MySQL 上经过入队、claim、投递原样读回，导入的旧行按原字符串读回，表外写入的非法 code 让列出以 `Database` 错误失败；
+- `create` / `create_in` 的返回值和 `deliver` 拿到的 claim 后的行都等于重新读取的行（SQLite、PostgreSQL、MySQL，含 1970、2000 年前和 `datetime(6)` 范围两端的亚微秒时间）；请求里落在闰秒内的时间（闰秒的第一和最后一纳秒，`create` 与 `create_in`）以 `LeapSecond` 拒绝且不写入，闰秒前一纳秒正常存为 `23:59:59.999999`，闰秒内的时钟读数停在 `23:59:59.999999`，claim 后的行等于重新读取的行，下一秒到期的行不会被提前 claim；insert 之后的失败不会让 `create` 报错（暂停点 `mail_outbox_create.after_insert` 加锁超时），表里恰好一行；
+- SMTP TLS（`tests/smtp_tls.rs` 和 `sender::tests::tls_handshake`，在 `rustls-aws-lc-rs`、`rustls-ring`、`native-tls` 和不开后端四种构建下各跑一遍）：明文设置在每种构建下都能投递；不开后端时，要求 TLS 的设置（STARTTLS 和 465）在连接之前以 `Tls(TlsNotCompiled)` 失败；有后端时 STARTTLS 设置从不退回明文，服务器不提供 STARTTLS 就不发信；rustls 下不受信任的证书让握手失败，用 crate 自己的 TLS 参数加上测试根证书能完成握手并投递，全程没有人安装 provider；
+- `scripts/test-http-crypto-features.py aster_forge_mail`：每个后端单独、以及不开后端都能编译，各自只带自己的 TLS 栈（rustls 下 lettre 带 `webpki-roots`、不带 `rustls-tls`），混用后端（http rustls + mail native-tls）能编译，混用 provider 编译失败，默认构建没有 ring；
 - 模板 registry 的变量组生成；
 - placeholder 渲染、HTML escape 和 text fallback。
 

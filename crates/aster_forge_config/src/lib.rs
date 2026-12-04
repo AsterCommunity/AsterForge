@@ -31,6 +31,17 @@
 extern crate self as aster_forge_config;
 
 /// Configuration section validation contract.
+///
+/// A Forge config type gets its implementation from the `aster_forge_config` feature named after
+/// its crate: `aster_forge_db::DatabaseConfigInput` needs `db`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a validated configuration section",
+    label = "this field's type does not implement `ValidatableConfig`",
+    note = "a Forge config type is validated through the matching `aster_forge_config` feature: \
+            `aster_forge_db::DatabaseConfigInput` needs `aster_forge_config/db`",
+    note = "a product's own section implements `aster_forge_config::ValidatableConfig` itself, \
+            returning `Ok(())` when it has no rules"
+)]
 pub trait ValidatableConfig {
     /// Validates invariants owned by this configuration value.
     ///
@@ -70,14 +81,37 @@ where
 
 /// Generates unconditional field validation; every field must implement the contract.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// struct UnvalidatedSection;
 /// #[derive(aster_forge_config::ValidateConfig)]
 /// struct Root { section: UnvalidatedSection }
 /// ```
+#[cfg_attr(
+    not(feature = "db"),
+    doc = "Without the `db` feature, `aster_forge_db::DatabaseConfigInput` is not a section \\
+           either; the error's note names the feature. With `db` the same root compiles (the \\
+           paired doctest under that feature), so the feature is the only difference:",
+    doc = "",
+    doc = "```compile_fail,E0277",
+    doc = "#[derive(aster_forge_config::ValidateConfig)]",
+    doc = "struct Root { database: aster_forge_db::DatabaseConfigInput }",
+    doc = "```"
+)]
+#[cfg_attr(
+    feature = "db",
+    doc = "With the `db` feature, `aster_forge_db::DatabaseConfigInput` is a section (without it \\
+           the same root does not compile; the paired `compile_fail` doctest):",
+    doc = "",
+    doc = "```",
+    doc = "#[derive(aster_forge_config::ValidateConfig)]",
+    doc = "struct Root { database: aster_forge_db::DatabaseConfigInput }",
+    doc = "```"
+)]
 pub use aster_forge_config_macros::ValidateConfig;
 
 pub mod avatar;
+#[cfg(feature = "db")]
+mod database;
 mod error;
 #[cfg(feature = "generated-secrets")]
 pub mod generated_secrets;
