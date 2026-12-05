@@ -791,6 +791,45 @@ async fn pages_are_stable(backend: Backend) {
     database.cleanup().await;
 }
 
+/// An oversized page request returns exactly [`MAX_IDENTITY_PAGE`] identities and a cursor, and
+/// the next page the rest: 103 identities of one account, all linked in the same second (so the
+/// order is by id).
+async fn an_oversized_page_is_clamped(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let db = &database.db;
+    let (store, _) = stores(db).await;
+    let clock = ManualClock::at(T0);
+    let mut expected = Vec::new();
+    for index in 0..103_i64 {
+        expected.push(
+            linked(
+                db,
+                &store,
+                &*clock,
+                CAROL,
+                ProviderId::new(1_000 + index),
+                (ISSUER, &format!("c{index}")),
+            )
+            .await,
+        );
+    }
+    let first = store
+        .list_for_account(CAROL, None, NonZeroU32::MAX)
+        .await
+        .expect("first");
+    assert_eq!(first.items.len(), 100);
+    assert_eq!(first.items, expected[..100]);
+    let cursor = first.next.expect("a cursor past the clamp");
+    assert_eq!(cursor, expected[99].cursor());
+    let rest = store
+        .list_for_account(CAROL, Some(cursor), NonZeroU32::MAX)
+        .await
+        .expect("rest");
+    assert_eq!(rest.items, expected[100..]);
+    assert_eq!(rest.next, None);
+    database.cleanup().await;
+}
+
 /// Account deletion removes the held account's identities only; provider deletion, in a
 /// transaction holding no account, removes the provider's identities of every account.
 async fn deletes_replace_the_cascades(backend: Backend) {
@@ -861,6 +900,7 @@ async fn contract(backend: Backend) {
     a_waiting_link_reads_the_winner(backend).await;
     a_link_rolls_back_with_the_transaction(backend).await;
     pages_are_stable(backend).await;
+    an_oversized_page_is_clamped(backend).await;
     deletes_replace_the_cascades(backend).await;
     database_errors_hide_driver_text(backend).await;
 }
