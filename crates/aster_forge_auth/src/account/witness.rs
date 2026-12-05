@@ -324,7 +324,7 @@ impl<S> AuthTxn<'_, S, AccountHeld> {
 /// let outcome = with_auth_transaction(&db, async |auth| {
 ///     lock_account_row(auth.transaction(), account).await?;
 ///     let mfa = auth.account_locked(account).advance::<Mfa>();
-///     store.verify_totp_in(&mfa, &budget, &SystemClock, &code).await
+///     store.verify_totp_in(&mfa, &budget, &aster_forge_utils::time::SystemClock, &code).await
 /// })
 /// .await?;
 /// ```

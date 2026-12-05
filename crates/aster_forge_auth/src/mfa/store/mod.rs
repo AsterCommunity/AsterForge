@@ -6,6 +6,7 @@ use aster_forge_crypto::{CryptoError, MasterKey, SecretContext, SecretSealer};
 use aster_forge_db::DbError;
 use aster_forge_db::lock::LockingSelect as _;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_utils::time::{Clock, TimestampProblem, storable, stored_now};
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Asterisk, Expr, Func, Query};
 use sea_orm::{
@@ -18,7 +19,7 @@ use super::budget::{Admission, SecondFactorBudget, SecondFactorBudgetError};
 use super::recovery::{MAX_RECOVERY_CODES, RecoveryCodeHash, RecoveryCodes};
 use super::totp::{TotpSecret, TotpStep, matching_step, parse_code, provisioning_uri};
 use crate::account::stage::Mfa;
-use crate::{AccountId, AuthTxn, Clock};
+use crate::{AccountId, AuthTxn};
 
 pub(crate) mod entity;
 
@@ -37,15 +38,6 @@ pub const TOTP_ENROLLMENT_TTL: Duration = Duration::from_mins(5);
 /// The sealing purpose of TOTP secrets; a persistence contract.
 const SECRET_CONTEXT: SecretContext =
     SecretContext::new("com.astercosm.forge.auth.mfa/totp-secret/v1");
-
-/// The earliest timestamp every backend stores, in microseconds since the epoch:
-/// 1000-01-01T00:00:00Z, where `MySQL`'s `datetime(6)` starts.
-const STORED_MIN_MICROS: i64 = -30_610_224_000_000_000;
-/// The latest timestamp every backend stores, in microseconds since the epoch:
-/// 9999-12-31T23:59:59.499999Z, the end of `MySQL`'s documented `DATETIME` range
-/// (<https://dev.mysql.com/doc/refman/8.4/en/datetime.html>). One bound for every backend, the
-/// strictest documented one: `MySQL` 8.4.13 does read back `.999999`, but nothing documents it.
-const STORED_MAX_MICROS: i64 = 253_402_300_799_499_999;
 
 /// Longest issuer or account label of a provisioning URI, in bytes.
 pub const MAX_TOTP_LABEL_BYTES: usize = 255;
@@ -126,9 +118,11 @@ pub enum MfaFieldProblem {
         /// The maximum length in bytes.
         max_bytes: usize,
     },
-    /// The timestamp lies outside 1000-01-01T00:00:00 to 9999-12-31T23:59:59.499999 (UTC), the
-    /// range every backend stores.
-    OutsideStoredRange,
+    /// The timestamp is one no backend stores the same way, per the shared check
+    /// ([`aster_forge_utils::time::storable`]): inside a leap second, or outside
+    /// 1000-01-01T00:00:00Z to
+    /// [`LATEST_STORABLE`](aster_forge_utils::time::LATEST_STORABLE) (9999-12-31T23:59:59.499999Z).
+    Timestamp(TimestampProblem),
     /// The TOTP step lies after the latest step a code can be accepted for now (the current
     /// step plus [`super::TOTP_SKEW_STEPS`]).
     AfterTheWindow,
@@ -148,9 +142,7 @@ impl std::fmt::Display for MfaFieldProblem {
             Self::ContainsColon => formatter.write_str("must not contain a colon"),
             Self::TooLong { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
             Self::OutOfRange { min, max } => write!(formatter, "must be between {min} and {max}"),
-            Self::OutsideStoredRange => formatter.write_str(
-                "must lie between 1000-01-01T00:00:00 and 9999-12-31T23:59:59.499999 (UTC)",
-            ),
+            Self::Timestamp(problem) => std::fmt::Display::fmt(problem, formatter),
             Self::AfterTheWindow => {
                 formatter.write_str("must not lie after the current TOTP acceptance window")
             }
@@ -178,8 +170,9 @@ pub enum MfaStoreError {
     /// Sealing a new TOTP secret failed.
     #[error("a TOTP secret could not be sealed")]
     Sealing(#[source] CryptoError),
-    /// The clock failed or reads before the epoch or after 9999-12-31, the last time every
-    /// backend stores; or a timestamp derived from it (an enrolment's expiry) would pass that.
+    /// The clock reads a time the store cannot use ([`aster_forge_utils::time::stored_now`]:
+    /// before the epoch, after [`LATEST_STORABLE`](aster_forge_utils::time::LATEST_STORABLE), or breaking the `Clock` contract); or a
+    /// timestamp derived from it (an enrolment's expiry) would pass [`LATEST_STORABLE`](aster_forge_utils::time::LATEST_STORABLE).
     #[error("the clock is outside the range MFA can use")]
     Clock,
     /// The second-factor budget gave no decision; nothing was verified.
@@ -355,30 +348,31 @@ impl ForgeStore for MfaStore {
     }
 }
 
-/// One clock reading: unix seconds and the same instant as a timestamp.
+/// One clock reading: the instant (microseconds, as stored) and its whole Unix seconds, which
+/// the TOTP step counts.
 #[derive(Clone, Copy)]
 struct Now {
     unix: i64,
     at: DateTime<Utc>,
 }
 
+/// One reading through the shared check ([`stored_now`]), or [`MfaStoreError::Clock`].
 fn read_clock(clock: &dyn Clock) -> Result<Now> {
-    let unix = clock.now_unix_seconds().map_err(|_| MfaStoreError::Clock)?;
-    if !(0..=STORED_MAX_MICROS / 1_000_000).contains(&unix) {
-        return Err(MfaStoreError::Clock);
-    }
-    let at = DateTime::from_timestamp(unix, 0).ok_or(MfaStoreError::Clock)?;
-    Ok(Now { unix, at })
+    let at = stored_now(clock).map_err(|_| MfaStoreError::Clock)?;
+    Ok(Now {
+        unix: at.timestamp(),
+        at,
+    })
 }
 
-/// `at` if every backend stores it, else [`MfaStoreError::Clock`]: a timestamp derived from the
-/// clock (an enrolment's expiry) past 9999-12-31.
-fn storable(at: DateTime<Utc>) -> Result<DateTime<Utc>> {
-    if at.timestamp_micros() <= STORED_MAX_MICROS {
-        Ok(at)
-    } else {
-        Err(MfaStoreError::Clock)
-    }
+/// A timestamp derived from a reading (an enrolment's expiry) as stored, or
+/// [`MfaStoreError::Clock`] past [`LATEST_STORABLE`](aster_forge_utils::time::LATEST_STORABLE).
+fn stored_after(now: DateTime<Utc>, lifetime: Duration) -> Result<DateTime<Utc>> {
+    chrono::TimeDelta::from_std(lifetime)
+        .ok()
+        .and_then(|lifetime| now.checked_add_signed(lifetime))
+        .and_then(|at| storable(at).ok())
+        .ok_or(MfaStoreError::Clock)
 }
 
 fn check_label(field: MfaField, label: &str) -> Result<()> {
@@ -455,7 +449,7 @@ impl MfaStore {
         let now = read_clock(clock)?;
         let secret = TotpSecret::generate();
         let envelope = self.seal(account, Slot::Pending, &secret)?;
-        let expires_at = storable(now.at + TOTP_ENROLLMENT_TTL)?;
+        let expires_at = stored_after(now.at, TOTP_ENROLLMENT_TTL)?;
         match row {
             Some(row) => {
                 let mut active: totp_factor::ActiveModel = row.into();
@@ -740,8 +734,9 @@ impl MfaStore {
     ///
     /// [`MfaStoreError::InvalidEntry`] for a secret outside
     /// [`super::MIN_TOTP_SECRET_BYTES`]`..=`[`super::MAX_TOTP_SECRET_BYTES`], an `enabled_at`
-    /// outside 1000-01-01T00:00:00 to 9999-12-31T23:59:59.499999 (UTC) or a `last_used_step` after
-    /// the current window
+    /// the shared check refuses ([`MfaFieldProblem::Timestamp`]: a leap second, or outside
+    /// 1000-01-01T00:00:00Z to [`LATEST_STORABLE`](aster_forge_utils::time::LATEST_STORABLE); finer digits than microseconds are
+    /// truncated) or a `last_used_step` after the current window
     /// ([`MfaFieldProblem::AfterTheWindow`]: it would block every code until then) (nothing
     /// changed), [`MfaStoreError::Clock`], [`MfaStoreError::Sealing`] and
     /// [`MfaStoreError::Database`].
@@ -760,12 +755,10 @@ impl MfaStore {
                 max: super::totp::MAX_TOTP_SECRET_BYTES,
             },
         })?;
-        if !(STORED_MIN_MICROS..=STORED_MAX_MICROS).contains(&enabled_at.timestamp_micros()) {
-            return Err(MfaStoreError::InvalidEntry {
-                field: MfaField::AdoptedEnabledAt,
-                problem: MfaFieldProblem::OutsideStoredRange,
-            });
-        }
+        let enabled_at = storable(enabled_at).map_err(|problem| MfaStoreError::InvalidEntry {
+            field: MfaField::AdoptedEnabledAt,
+            problem: MfaFieldProblem::Timestamp(problem),
+        })?;
         let account = txn.account();
         let db = txn.transaction();
         let row = lock_factor(db, account).await?;

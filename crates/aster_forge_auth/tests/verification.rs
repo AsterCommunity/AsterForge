@@ -18,7 +18,6 @@ mod database_support;
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
 #[cfg(feature = "database-container-tests")]
 use std::time::Duration;
 
@@ -28,10 +27,11 @@ use aster_forge_auth::verification::{
     VerificationField, VerificationFieldProblem, VerificationKind, VerificationPurpose,
     VerificationStoreError, VerificationSubject, VerificationTarget, VerificationTokenStore,
 };
-use aster_forge_auth::{AccountId, AuthError, Clock, DOMAIN, with_auth_transaction};
+use aster_forge_auth::{AccountId, DOMAIN, with_auth_transaction};
 use aster_forge_db::interleave::Scenario;
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap};
 use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
+use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
 #[cfg(feature = "database-container-tests")]
 use database_support::LockAwareClock;
@@ -57,26 +57,32 @@ const EMAIL_CODE: VerificationPurpose =
 
 // --- Clock, store, transactions -----------------------------------------------------------------
 
-/// A clock set by hand, in unix seconds.
-struct ManualClock(AtomicI64);
+/// A clock set by hand in whole Unix seconds, over utils' `ManualClock` (#219): the tests count
+/// seconds, the store reads microseconds.
+struct ManualClock(aster_forge_utils::time::ManualClock);
 
 impl ManualClock {
     fn at(seconds: i64) -> Arc<Self> {
-        Arc::new(Self(AtomicI64::new(seconds)))
+        Arc::new(Self(aster_forge_utils::time::ManualClock::new(at(seconds))))
     }
 
     fn set(&self, seconds: i64) {
-        self.0.store(seconds, Ordering::SeqCst);
+        self.0.set(at(seconds));
     }
 
     fn advance(&self, seconds: i64) {
-        self.0.fetch_add(seconds, Ordering::SeqCst);
+        self.0.advance(chrono::TimeDelta::seconds(seconds));
+    }
+
+    /// Moves the clock by `micros` microseconds, backwards for a negative value.
+    fn advance_micros(&self, micros: i64) {
+        self.0.advance(chrono::TimeDelta::microseconds(micros));
     }
 }
 
 impl Clock for ManualClock {
-    fn now_unix_seconds(&self) -> Result<i64, AuthError> {
-        Ok(self.0.load(Ordering::SeqCst))
+    fn now(&self) -> DateTime<Utc> {
+        self.0.now()
     }
 }
 
@@ -732,6 +738,49 @@ async fn tokens_expire_exactly_at_expires_at(backend: Backend) {
         consume_code(db, &store, &clock, ALICE, code.code()).await,
         CodeVerdict::Accepted(_)
     ));
+    database.cleanup().await;
+}
+
+/// Readings carry microseconds (#219): a token issued at `t0 + 0.25 s` expires exactly 600 s
+/// later, live one microsecond before and dead at it. The clock stepping back an hour after the
+/// issue only keeps it live longer (until the clock reaches `expires_at` again), never panics.
+async fn tokens_expire_at_the_microsecond_and_survive_a_backward_step(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = ready_store(&database).await;
+    let db = &database.db;
+    let clock = ManualClock::at(T0);
+    clock.advance_micros(250_000);
+    let link = issue_link(db, &store, &clock, ALICE, &RESET, None).await;
+    let expires_at = at(T0 + 600) + chrono::TimeDelta::microseconds(250_000);
+    assert_eq!(link.expires_at(), expires_at);
+    clock.advance(-3_600);
+    assert!(
+        store
+            .find_link(&*clock, &RESET, link.secret())
+            .await
+            .expect("find")
+            .is_some(),
+        "an hour behind: still live"
+    );
+    clock.set(T0 + 600);
+    clock.advance_micros(249_999);
+    assert!(
+        store
+            .find_link(&*clock, &RESET, link.secret())
+            .await
+            .expect("find")
+            .is_some(),
+        "one microsecond before expires_at"
+    );
+    clock.advance_micros(1);
+    assert!(
+        store
+            .find_link(&*clock, &RESET, link.secret())
+            .await
+            .expect("find")
+            .is_none(),
+        "dead exactly at expires_at"
+    );
     database.cleanup().await;
 }
 
@@ -1490,6 +1539,7 @@ async fn contract(backend: Backend) {
     purpose_and_subject_bind_tokens(backend).await;
     account_subjects_need_their_account_held(backend).await;
     tokens_expire_exactly_at_expires_at(backend).await;
+    tokens_expire_at_the_microsecond_and_survive_a_backward_step(backend).await;
     the_lifetime_cap_bounds_the_expiry(backend).await;
     codes_count_attempts(backend).await;
     concurrent_consumers_have_one_winner(backend).await;

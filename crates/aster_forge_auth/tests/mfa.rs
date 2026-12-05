@@ -17,8 +17,8 @@ mod database_support;
 
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use aster_forge_auth::mfa::{
     MAX_RECOVERY_CODES, MfaField, MfaFieldProblem, MfaRemoval, MfaSecretKeys, MfaStatus, MfaStore,
@@ -26,9 +26,9 @@ use aster_forge_auth::mfa::{
     TOTP_ENROLLMENT_TTL, TotpEnrollment, TotpStep,
 };
 use aster_forge_auth::stage::Mfa;
-use aster_forge_auth::{AccountId, AuthError, Clock, MFA_DOMAIN, with_auth_transaction};
+use aster_forge_auth::{AccountId, MFA_DOMAIN, with_auth_transaction};
 use aster_forge_cache::{
-    CacheBackend, CacheMetrics, GcraClock, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache,
+    CacheBackend, CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache,
     RedisEvictionPolicy,
 };
 use aster_forge_crypto::MasterKey;
@@ -37,6 +37,8 @@ use aster_forge_db_migration::{
     CreateForgeTable, ForgeMigrationSet, ForgeMigrations, ForgeMigrationsError,
     run_product_migrations,
 };
+use aster_forge_utils::time::{Clock, LATEST_STORABLE, ManualClock, TimestampProblem};
+use chrono::{DateTime, Utc};
 #[cfg(feature = "database-container-tests")]
 use database_support::LockAwareClock;
 use database_support::{Backend, NoProduct, TestDatabase, lock};
@@ -52,41 +54,37 @@ const STEP: i64 = 30;
 
 // --- Clocks, budgets, codes -----------------------------------------------------------------------
 
-/// A clock set by hand, in unix seconds: the auth `Clock` and the budget's `GcraClock`.
-#[derive(Default)]
-struct TestClock(AtomicI64);
+/// A clock set by hand in whole Unix seconds, over utils' `ManualClock` (#219): the one `Clock`
+/// the MFA store and the budget's limiter both read. The tests count TOTP steps in seconds.
+struct TestClock(ManualClock);
 
 impl TestClock {
     fn at(seconds: i64) -> Arc<Self> {
-        Arc::new(Self(AtomicI64::new(seconds)))
+        Arc::new(Self(ManualClock::new(unix(seconds))))
     }
 
     fn set(&self, seconds: i64) {
-        self.0.store(seconds, Ordering::SeqCst);
+        self.0.set(unix(seconds));
     }
 
     fn advance(&self, seconds: i64) {
-        self.0.fetch_add(seconds, Ordering::SeqCst);
+        self.0.advance(chrono::TimeDelta::seconds(seconds));
     }
 
+    /// The reading in whole Unix seconds.
     fn now(&self) -> i64 {
-        self.0.load(Ordering::SeqCst)
+        Clock::now(&self.0).timestamp()
     }
 }
 
 impl Clock for TestClock {
-    fn now_unix_seconds(&self) -> Result<i64, AuthError> {
-        Ok(self.now())
+    fn now(&self) -> DateTime<Utc> {
+        Clock::now(&self.0)
     }
 }
 
-impl GcraClock for TestClock {
-    fn now(&self) -> SystemTime {
-        {
-            let seconds: u64 = TestClock::now(self).try_into().expect("after 1970");
-            UNIX_EPOCH + Duration::from_secs(seconds)
-        }
-    }
+fn unix(seconds: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(seconds, 0).expect("time")
 }
 
 /// A budget of `burst` attempts, then one every `seconds`, on a memory cache whose limiter reads
@@ -1175,11 +1173,12 @@ async fn an_adopted_secret_keeps_the_product_replay_state(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Timestamps stay in the one range every backend stores, 1000-01-01T00:00:00 to
-/// 9999-12-31T23:59:59.499999 (`MySQL`'s documented `DATETIME` range, the strictest): an adopted
-/// `enabled_at` at both bounds is stored and read back exactly, one microsecond outside is refused; a clock before the
-/// epoch, or so late that an enrolment's expiry would pass 9999-12-31, is `Clock`, with nothing
-/// written.
+/// Timestamps stay in the one range every backend stores, the shared check's 1000-01-01T00:00:00
+/// to `LATEST_STORABLE` (9999-12-31T23:59:59.499999, `MySQL`'s documented `DATETIME` range, the
+/// strictest): an adopted `enabled_at` at both bounds is stored and read back exactly, one
+/// microsecond outside is refused, and so is one inside a leap second; a clock before the epoch,
+/// or so late that an enrolment's expiry would pass `LATEST_STORABLE` (by one microsecond), is
+/// `Clock`, with nothing written.
 async fn timestamps_stay_in_the_stored_range(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = ready_store(&database).await;
@@ -1209,13 +1208,43 @@ async fn timestamps_stay_in_the_stored_range(backend: Backend) {
                 error,
                 MfaStoreError::InvalidEntry {
                     field: MfaField::AdoptedEnabledAt,
-                    problem: MfaFieldProblem::OutsideStoredRange
+                    problem: MfaFieldProblem::Timestamp(
+                        TimestampProblem::BeforeYear1000 | TimestampProblem::AfterYear9999
+                    )
                 }
             ),
             "{error:?}"
         );
     }
-    // The latest time to stage: its enrolment expiry is exactly 9999-12-31T23:59:59Z.
+    let leap = chrono::NaiveDate::from_ymd_opt(2016, 12, 31)
+        .and_then(|date| date.and_hms_nano_opt(23, 59, 59, 1_000_000_000))
+        .expect("leap second")
+        .and_utc();
+    let error = committed!(db, AccountId::new(9), |auth| store
+        .adopt_totp_secret_in(&auth, &*clock, &secret, leap, None))
+    .expect_err("inside a leap second");
+    assert!(
+        matches!(
+            error,
+            MfaStoreError::InvalidEntry {
+                field: MfaField::AdoptedEnabledAt,
+                problem: MfaFieldProblem::Timestamp(TimestampProblem::LeapSecond)
+            }
+        ),
+        "{error:?}"
+    );
+    // The latest microsecond to stage: its enrolment expiry is exactly `LATEST_STORABLE`; one
+    // microsecond later is `Clock`.
+    let enrolment = chrono::TimeDelta::from_std(TOTP_ENROLLMENT_TTL).expect("ttl");
+    clock.0.set(LATEST_STORABLE - enrolment);
+    let enrollment = stage(db, &store, AccountId::new(12), &clock).await;
+    assert_eq!(enrollment.expires_at(), LATEST_STORABLE);
+    clock.0.advance(chrono::TimeDelta::microseconds(1));
+    let error = committed!(db, AccountId::new(13), |auth| store
+        .stage_totp_in(&auth, &*clock, "Aster", "alice"))
+    .expect_err("one microsecond too late");
+    assert!(matches!(error, MfaStoreError::Clock), "{error:?}");
+    // A whole-second clock: the latest second to stage expires at 9999-12-31T23:59:59Z.
     let last_second = 253_402_300_799;
     let latest = last_second - 300;
     clock.set(latest);
@@ -1910,7 +1939,7 @@ impl CacheBackend for RedisDown {
         ready: &aster_forge_cache::GcraReady,
         key: &str,
         limit: aster_forge_cache::GcraLimit,
-        clock: &dyn GcraClock,
+        clock: &dyn Clock,
         fallback: GcraFallback,
     ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
         match fallback {
@@ -2004,10 +2033,10 @@ struct AdmittedSignal {
 }
 
 #[cfg(feature = "database-container-tests")]
-impl GcraClock for AdmittedSignal {
-    fn now(&self) -> SystemTime {
+impl Clock for AdmittedSignal {
+    fn now(&self) -> DateTime<Utc> {
         self.admitted.notify_one();
-        GcraClock::now(&*self.clock)
+        Clock::now(&*self.clock)
     }
 }
 
@@ -2180,7 +2209,7 @@ struct ReplaceSecretOnRead<'t> {
 }
 
 impl Clock for ReplaceSecretOnRead<'_> {
-    fn now_unix_seconds(&self) -> Result<i64, AuthError> {
+    fn now(&self) -> DateTime<Utc> {
         if !self.replaced.swap(true, Ordering::SeqCst) {
             tokio::task::block_in_place(|| {
                 tokio::runtime::Handle::current().block_on(self.txn.execute_unprepared(&format!(
@@ -2190,7 +2219,7 @@ impl Clock for ReplaceSecretOnRead<'_> {
             })
             .expect("replace the secret");
         }
-        Ok(self.at)
+        unix(self.at)
     }
 }
 

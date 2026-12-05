@@ -69,6 +69,9 @@ pub enum VerificationFieldProblem {
     },
     /// The time is not after the store's current time: the token would be born expired.
     NotInTheFuture,
+    /// The time is one no backend stores the same way, per the shared check
+    /// ([`aster_forge_utils::time::storable`]): a time inside a leap second.
+    Timestamp(aster_forge_utils::time::TimestampProblem),
 }
 
 impl std::fmt::Display for VerificationFieldProblem {
@@ -80,6 +83,7 @@ impl std::fmt::Display for VerificationFieldProblem {
             Self::NotPositive => formatter.write_str("must be positive"),
             Self::OutOfRange { min, max } => write!(formatter, "must be between {min} and {max}"),
             Self::NotInTheFuture => formatter.write_str("must lie after the current time"),
+            Self::Timestamp(problem) => std::fmt::Display::fmt(problem, formatter),
         }
     }
 }
@@ -104,8 +108,9 @@ pub enum VerificationStoreError {
     /// (another account, or none): the product must lock the account first.
     #[error("the verification subject's account is not the one the transaction locked")]
     AccountNotHeld,
-    /// The clock failed or reads before the epoch or after 9999-12-31, the last time every
-    /// backend stores; or a token's expiry derived from it would pass that.
+    /// The clock reads a time the store cannot use ([`aster_forge_utils::time::stored_now`]:
+    /// before the epoch, after [`aster_forge_utils::time::LATEST_STORABLE`], or breaking the
+    /// `Clock` contract); or a token's expiry derived from it would pass that.
     #[error("the clock is outside the range verification tokens can use")]
     Clock,
     /// A database operation failed. The [`DbError`] (its `source()`) carries Forge's

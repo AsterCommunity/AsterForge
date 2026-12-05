@@ -14,6 +14,8 @@
 //!
 //! [`storable`] checks a timestamp that did not come from a [`Clock`] (one a product supplied, or
 //! one derived from a reading) before a store writes it: one validator for every store.
+//! [`stored_now`] reads a [`Clock`] the way every store uses a reading: [`storable`], and not
+//! before the Unix epoch.
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
 
@@ -110,9 +112,13 @@ pub enum TimestampProblem {
     /// The time is before `1000-01-01T00:00:00Z`, the earliest `MySQL` `datetime(6)` stores.
     #[error("must not be before the year 1000")]
     BeforeYear1000,
-    /// The time is after `9999-12-31T23:59:59.999999Z`, the latest every backend stores.
-    #[error("must not be after the year 9999")]
+    /// The time is after `9999-12-31T23:59:59.499999Z` ([`LATEST_STORABLE`]), the end of
+    /// `MySQL`'s documented `DATETIME` range.
+    #[error("must not be after 9999-12-31T23:59:59.499999Z")]
     AfterYear9999,
+    /// A clock reading is before the Unix epoch ([`stored_now`] only).
+    #[error("must not be before the Unix epoch")]
+    BeforeUnixEpoch,
 }
 
 /// The earliest storable time, `1000-01-01T00:00:00Z`.
@@ -121,14 +127,21 @@ const STORABLE_MIN: NaiveDateTime = match NaiveDate::from_ymd_opt(1000, 1, 1) {
     None => NaiveDateTime::MIN,
 };
 
-/// The latest storable time, `9999-12-31T23:59:59.999999Z`.
+/// The latest storable time, `9999-12-31T23:59:59.499999Z`.
 const STORABLE_MAX: NaiveDateTime = match (
     NaiveDate::from_ymd_opt(9999, 12, 31),
-    NaiveTime::from_hms_micro_opt(23, 59, 59, 999_999),
+    NaiveTime::from_hms_micro_opt(23, 59, 59, 499_999),
 ) {
     (Some(date), Some(time)) => NaiveDateTime::new(date, time),
     _ => NaiveDateTime::MAX,
 };
+
+/// The latest time [`storable`] accepts, `9999-12-31T23:59:59.499999Z`: the end of `MySQL`'s
+/// documented `DATETIME` range (<https://dev.mysql.com/doc/refman/8.4/en/datetime.html>), the
+/// strictest documented bound of the three backends. `MySQL` 8.4 does read back `.999999`, but
+/// nothing documents it. A store that caps a derived time (a deadline far in the future) caps it
+/// here.
+pub const LATEST_STORABLE: DateTime<Utc> = STORABLE_MAX.and_utc();
 
 /// `at` exactly as every backend stores it, or why no backend can.
 ///
@@ -140,8 +153,8 @@ const STORABLE_MAX: NaiveDateTime = match (
 /// - Sub-microsecond digits are truncated, the same way on every backend.
 /// - A time inside a leap second is refused ([`TimestampProblem::LeapSecond`]): it is not Forge's
 ///   own reading, so the store cannot tell which neighbouring second the caller meant.
-/// - The range is `1000-01-01T00:00:00Z` to `9999-12-31T23:59:59.999999Z`, what `MySQL`'s
-///   `datetime(6)` stores and what sorts correctly as `SQLite` text.
+/// - The range is `1000-01-01T00:00:00Z` to [`LATEST_STORABLE`] (`9999-12-31T23:59:59.499999Z`),
+///   `MySQL`'s documented `DATETIME` range, which also sorts correctly as `SQLite` text.
 ///
 /// # Errors
 ///
@@ -158,6 +171,28 @@ pub fn storable(at: DateTime<Utc>) -> Result<DateTime<Utc>, TimestampProblem> {
         return Err(TimestampProblem::AfterYear9999);
     }
     Ok(at)
+}
+
+/// A reading of `clock` as every store writes and compares it: [`storable`], and not before the
+/// Unix epoch.
+///
+/// The one check of a reading, for every store that reads a [`Clock`]. A [`Clock`] already reads
+/// whole microseconds outside any leap second, so this refuses only a reading outside the stored
+/// range (a host clock beyond the year 9999, or a [`Clock`] that breaks its contract) and one
+/// before 1970: Forge stores mark rows that were never used or are already expired with the epoch,
+/// and convert readings to Unix seconds (TOTP steps), so a host clock before it is misconfigured.
+/// Stores wrap the problem in their own clock error.
+///
+/// # Errors
+///
+/// The [`TimestampProblem`] of the reading: [`storable`]'s, then
+/// [`TimestampProblem::BeforeUnixEpoch`].
+pub fn stored_now(clock: &dyn Clock) -> Result<DateTime<Utc>, TimestampProblem> {
+    let now = storable(clock.now())?;
+    if now < DateTime::UNIX_EPOCH {
+        return Err(TimestampProblem::BeforeUnixEpoch);
+    }
+    Ok(now)
 }
 
 #[cfg(test)]

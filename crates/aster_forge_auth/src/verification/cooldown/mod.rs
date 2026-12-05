@@ -7,6 +7,7 @@ use std::time::Duration;
 use aster_forge_db::DbError;
 use aster_forge_db::lock::LockingSelect as _;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_utils::time::{Clock, storable, stored_now};
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::{Expr, OnConflict};
@@ -16,10 +17,9 @@ use sea_orm::{
 };
 
 use super::cleanup::delete_fenced;
-use super::store::{STORED_MAX_SECS, stored_now};
 use super::{DOMAIN, VerificationFieldProblem, VerificationPurpose, VerificationSubject};
+use crate::AuthTxn;
 use crate::account::stage::{Cooldown, Holder};
-use crate::{AuthTxn, Clock};
 
 pub(crate) mod entity;
 mod error;
@@ -78,8 +78,9 @@ pub enum CooldownDecision {
     /// from the store's clock reading. Send what it guards.
     Started,
     /// A subject is still cooling down: nothing was started and no cooldown was extended. Send
-    /// nothing. `retry_after` is the longest wait among the subjects, whole seconds from 1 to
-    /// the period. Whether the requester learns it is the product's choice: an anonymous
+    /// nothing. `retry_after` is the longest wait among the subjects, rounded up to whole
+    /// seconds, from 1 to the period (a clock that stepped back waits no longer than the
+    /// period). Whether the requester learns it is the product's choice: an anonymous
     /// request answers the same as when it sent.
     CoolingDown {
         /// How long until a start can succeed.
@@ -103,7 +104,8 @@ pub enum CooldownDecision {
 /// mfa → **cooldown** → token → identity) inside the product's
 /// [`with_auth_transaction`](crate::with_auth_transaction) call; anonymous requests use it
 /// without an account. It locks its rows first, in digest order, and reads the clock after the
-/// locks, so a start that waited decides at the time it ran. Times are whole seconds.
+/// locks, so a start that waited decides at the time it ran. Times have microsecond precision
+/// (the shared [`aster_forge_utils::time`] check).
 ///
 /// It is a `ForgeStore` of the auth domain: built only from a `ForgeReady` whose verified set
 /// contains its table (`verification::migrations()` extended). The table holds at most one row
@@ -145,6 +147,18 @@ impl ForgeStore for CooldownStore {
             db: proof.into_connection(),
             key,
         }
+    }
+}
+
+/// A positive wait in whole seconds, rounded up so a wait of a fraction of a second still asks
+/// for one; `None` past `u64` seconds.
+fn wait_secs(wait: TimeDelta) -> Option<u64> {
+    let whole = u64::try_from(wait.num_seconds()).ok()?;
+    let fraction = wait - TimeDelta::seconds(wait.num_seconds());
+    if fraction > TimeDelta::zero() {
+        whole.checked_add(1)
+    } else {
+        Some(whole)
     }
 }
 
@@ -258,24 +272,24 @@ impl CooldownStore {
             .all_for_update(db)
             .await
             .map_err(database)?;
-        let now = stored_now(clock).ok_or(CooldownStoreError::Clock)?;
+        let now = stored_now(clock).map_err(|_| CooldownStoreError::Clock)?;
 
+        // Stored ends minus a reading: negative once a cooldown ended, and longer than the
+        // period after the clock stepped back, so the wait is clamped to `1..=period`.
         let wait = current
             .iter()
-            .map(|row| (row.available_at - now).num_seconds())
+            .map(|row| row.available_at - now)
             .max()
-            .unwrap_or(0);
-        if wait > 0 {
+            .unwrap_or(TimeDelta::zero());
+        if wait > TimeDelta::zero() {
             let most = u64::from(period.as_secs());
-            let secs = u64::try_from(wait).map_or(most, |wait| wait.min(most));
+            let secs = wait_secs(wait).map_or(most, |secs| secs.min(most));
             return Ok(CooldownDecision::CoolingDown {
                 retry_after: Duration::from_secs(secs),
             });
         }
-        let available_at = now + TimeDelta::seconds(i64::from(period.as_secs()));
-        if available_at.timestamp() > STORED_MAX_SECS {
-            return Err(CooldownStoreError::Clock);
-        }
+        let available_at = storable(now + TimeDelta::seconds(i64::from(period.as_secs())))
+            .map_err(|_| CooldownStoreError::Clock)?;
         cooldown::Entity::update_many()
             .col_expr(cooldown::Column::AvailableAt, Expr::value(available_at))
             .filter(rows(purpose, &digests))
@@ -297,7 +311,7 @@ impl CooldownStore {
     /// [`CooldownStoreError::Clock`] and [`CooldownStoreError::Database`]; batches deleted
     /// before an error stay deleted.
     pub async fn delete_expired(&self, clock: &dyn Clock, limit: NonZeroU32) -> Result<u64> {
-        let now = stored_now(clock).ok_or(CooldownStoreError::Clock)?;
+        let now = stored_now(clock).map_err(|_| CooldownStoreError::Clock)?;
         delete_fenced::<cooldown::Entity, (String, String, DateTime<Utc>)>(
             &self.db,
             limit,

@@ -23,7 +23,7 @@ pub(crate) struct Model {
         column_type = "String(StringLen::N(64))"
     )]
     pub(crate) subject_digest: String,
-    /// When the next start is allowed (whole seconds); the epoch for a row no start has used.
+    /// When the next start is allowed (microseconds); the epoch for a row no start has used.
     pub(crate) available_at: DateTimeUtc,
 }
 

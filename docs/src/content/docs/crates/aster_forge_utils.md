@@ -246,7 +246,7 @@ Unicode segmentation 策略。
 
 ### time
 
-Forge 唯一的墙钟（#219）。每个持久化或比较墙钟时间的 Forge 机制都接收 `&dyn Clock`（每次调用传入）或 `Arc<dyn Clock>`（长期持有），不直接调 `Utc::now()`，测试和产品因此都能注入时间。auth（JWT、refresh、登录退避）、cache（GCRA）和 mail（`dispatch_due`）都用它；各 crate 原来的 `aster_forge_auth::Clock`、`GcraClock`、`MailOutboxClock` 已删除，没有别名。
+Forge 唯一的墙钟（#219）。每个持久化或比较墙钟时间的 Forge 机制都接收 `&dyn Clock`（每次调用传入）或 `Arc<dyn Clock>`（长期持有），不直接调 `Utc::now()`，测试和产品因此都能注入时间。auth（JWT、refresh、登录退避、MFA、验证 token、冷却）、cache（GCRA）、mail（`dispatch_due`）和 external_auth（身份与登录流程表）都用它；各 crate 原来的 `aster_forge_auth::Clock`、`GcraClock`、`MailOutboxClock` 已删除，没有别名。
 
 主要 API：
 
@@ -254,6 +254,8 @@ Forge 唯一的墙钟（#219）。每个持久化或比较墙钟时间的 Forge 
 - `SystemClock`：读系统时钟，生产传它。系统时间超出 chrono 范围时饱和到 `MIN_UTC`/`MAX_UTC`；早于 1970 的时间照实返回，不会像 `Utc::now()` 那样 panic。
 - `ManualClock`（`test-support`）：测试手动设置和移动的时钟，clone 之间共享时间。`new(at)`、`set(at)`、`advance(TimeDelta)`；`advance` 接受负值，用来模拟时钟往回跳。
 - `storable(at) -> Result<DateTime<Utc>, TimestampProblem>`：store 写入不是直接来自 `Clock` 的时间（产品传入的时间，或由读数推出的时间如 `now + ttl`）之前的唯一校验，所有 store 共用。
+- `stored_now(clock) -> Result<DateTime<Utc>, TimestampProblem>`：store 读时钟的唯一入口，等于对读数做 `storable`，再拒绝早于 Unix epoch 的读数（`BeforeUnixEpoch`：store 用 epoch 标记从未用过或已过期的行，TOTP 按 Unix 秒计步）。store 把问题映射成自己的 `Clock` 错误。
+- `LATEST_STORABLE`：`storable` 接受的最晚时间 `9999-12-31T23:59:59.499999Z`；由读数推出、可以封顶的时间（mail 的 claim 截止时间、retry 时间）封顶在这里。
 
 **`Clock` 的保证**（写在 trait 上，`SystemClock` 和 `ManualClock` 都遵守，产品自己的实现也必须遵守）：
 
@@ -262,9 +264,9 @@ Forge 唯一的墙钟（#219）。每个持久化或比较墙钟时间的 Forge 
 - 读数**不单调**：墙钟可能往回走。它只用于要记录、要和已记录值比较的时间戳；度量耗时、超时、间隔、退避一律用单调时钟（`std::time::Instant` 或 `tokio::time`）。已存储时间戳与读数的差可能为负，必须饱和或钳制，不能交给遇到负值会 panic 或回绕的代码（`Duration::from_*`、`rand` 区间、无符号转换）。
 - store 拿到锁之后再读时钟，`now` 必须立即返回，不能等待它所服务的那次操作。
 
-`storable` 的规则：截断到微秒；闰秒拒绝（`TimestampProblem::LeapSecond`：它不是 Forge 自己的读数，store 判断不了调用方指的是哪一秒）；范围 `1000-01-01T00:00:00Z` 到 `9999-12-31T23:59:59.999999Z`，即 MySQL `datetime(6)` 能存、SQLite 文本排序正确的范围（`BeforeYear1000` / `AfterYear9999`）。store 把问题包进自己的错误（请求字段是 `InvalidEntry { field, problem }`），写入返回值。
+`storable` 的规则：截断到微秒；闰秒拒绝（`TimestampProblem::LeapSecond`：它不是 Forge 自己的读数，store 判断不了调用方指的是哪一秒）；范围 `1000-01-01T00:00:00Z` 到 `LATEST_STORABLE`（`9999-12-31T23:59:59.499999Z`），即 [MySQL 文档写明的 `DATETIME` 范围](https://dev.mysql.com/doc/refman/8.4/en/datetime.html)（三个后端中最严格的；MySQL 8.4 实际能读回 `.999999`，但文档没有保证），也是 SQLite 文本排序正确的范围（`BeforeYear1000` / `AfterYear9999`）。store 把问题包进自己的错误（请求字段是 `InvalidEntry { field, problem }`），写入返回值。
 
-秒级的 crate 在自己的边界转换并写明：auth 的 JWT 和登录退避向下取整为整秒，时钟早于 Unix epoch 时 JWT 返回 `InvalidPolicy`、登录退避放行；GCRA 以整微秒计算，读数早于 epoch 或晚于约 2112 年时返回 `GcraError::ClockOutOfRange`。
+秒级的 crate 在自己的边界转换并写明：auth 的 JWT 和登录退避向下取整为整秒，MFA 的 TOTP 步数按读数的整秒计（存的时间仍是微秒），冷却的 `retry_after` 向上取整为整秒，时钟早于 Unix epoch 时 JWT 返回 `InvalidPolicy`、登录退避放行；GCRA 以整微秒计算，读数早于 epoch 或晚于约 2112 年时返回 `GcraError::ClockOutOfRange`。
 
 部署要求（NTP、闰秒抹平、实例间偏差远小于最短 TTL）见[部署时钟](/guide/deployment-clock/)。
 

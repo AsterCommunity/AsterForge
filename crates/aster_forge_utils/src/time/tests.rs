@@ -3,7 +3,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, NaiveDate, TimeDelta, Timelike, Utc};
 
-use super::{Clock, ManualClock, SystemClock, TimestampProblem, from_system_time, storable};
+use super::{
+    Clock, LATEST_STORABLE, ManualClock, SystemClock, TimestampProblem, from_system_time, storable,
+    stored_now,
+};
 
 fn at(rfc3339: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(rfc3339)
@@ -95,13 +98,14 @@ fn storable_refuses_a_leap_second() {
 }
 
 #[test]
-fn storable_accepts_exactly_the_datetime6_range() {
+fn storable_accepts_exactly_the_documented_datetime_range() {
     let first = at("1000-01-01T00:00:00Z");
-    let last = at("9999-12-31T23:59:59.999999Z");
+    let last = at("9999-12-31T23:59:59.499999Z");
+    assert_eq!(LATEST_STORABLE, last);
     assert_eq!(storable(first), Ok(first));
     assert_eq!(storable(last), Ok(last));
     // Sub-microsecond digits past the last microsecond truncate into range.
-    assert_eq!(storable(at("9999-12-31T23:59:59.999999999Z")), Ok(last));
+    assert_eq!(storable(at("9999-12-31T23:59:59.499999999Z")), Ok(last));
     assert_eq!(
         storable(first - TimeDelta::microseconds(1)),
         Err(TimestampProblem::BeforeYear1000)
@@ -125,4 +129,33 @@ fn every_clock_reading_in_range_is_storable_unchanged() {
     let clock = ManualClock::new(leap_second());
     assert_eq!(storable(clock.now()), Ok(clock.now()));
     assert_eq!(storable(SystemClock.now()).map(|_| ()), Ok(()));
+}
+
+#[test]
+fn stored_now_is_a_storable_reading_from_the_epoch_on() {
+    let clock = ManualClock::new(at("2026-01-02T03:04:05.123456789Z"));
+    assert_eq!(stored_now(&clock), Ok(at("2026-01-02T03:04:05.123456Z")));
+
+    clock.set(DateTime::UNIX_EPOCH);
+    assert_eq!(stored_now(&clock), Ok(DateTime::UNIX_EPOCH));
+    clock.advance(TimeDelta::microseconds(-1));
+    assert_eq!(stored_now(&clock), Err(TimestampProblem::BeforeUnixEpoch));
+    clock.set(at("0999-12-31T23:59:59Z"));
+    assert_eq!(stored_now(&clock), Err(TimestampProblem::BeforeYear1000));
+
+    clock.set(LATEST_STORABLE);
+    assert_eq!(stored_now(&clock), Ok(LATEST_STORABLE));
+    clock.advance(TimeDelta::microseconds(1));
+    assert_eq!(stored_now(&clock), Err(TimestampProblem::AfterYear9999));
+}
+
+#[test]
+fn stored_now_refuses_a_clock_that_returns_a_leap_second() {
+    struct Broken;
+    impl Clock for Broken {
+        fn now(&self) -> DateTime<Utc> {
+            leap_second()
+        }
+    }
+    assert_eq!(stored_now(&Broken), Err(TimestampProblem::LeapSecond));
 }

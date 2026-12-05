@@ -8,11 +8,12 @@
     )
 )]
 
+use aster_forge_auth::AuthTxn;
 use aster_forge_auth::stage::Identity;
-use aster_forge_auth::{AuthTxn, Clock};
 use aster_forge_db::lock::LockingSelect as _;
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
+use aster_forge_utils::time::Clock;
 use chrono::DateTime;
 use sea_orm::sea_query::{Expr, OnConflict};
 use sea_orm::{ColumnTrait as _, EntityTrait as _, NotSet, QueryFilter as _, Set, TryInsertResult};
