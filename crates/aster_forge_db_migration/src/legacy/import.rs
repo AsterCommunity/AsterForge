@@ -423,39 +423,30 @@ impl LegacyImport {
         db: &C,
         backend: DatabaseBackend,
     ) -> Result<Vec<&'static str>, LegacyImportError> {
-        // `PostgreSQL` keeps quoted names case-sensitive: `"ACTION"` next to `action` is another
-        // column, which must count as unexpected. `MySQL` and `SQLite` compare names without case.
+        // The legacy table's names and the configured ones are compared in one form
+        // (`column_name`); `missing` keeps the configured spelling, `unexpected` the compared one.
         let present: BTreeSet<String> = table_columns(db, backend, &self.legacy_table)
             .await?
-            .into_iter()
-            .map(|column| {
-                if backend == DatabaseBackend::Postgres {
-                    column
-                } else {
-                    column.to_ascii_lowercase()
-                }
-            })
+            .iter()
+            .map(|column| column_name(backend, column))
             .collect();
-        let known: BTreeSet<&str> = self
+        let known: BTreeSet<String> = self
             .columns
             .iter()
             .chain(self.optional_columns)
             .copied()
             .chain(self.derived_sources())
+            .map(|column| column_name(backend, column))
             .collect();
         let missing: Vec<String> = self
             .columns
             .iter()
             .copied()
             .chain(self.derived_sources())
-            .filter(|column| !present.contains(*column))
-            .map(|column| (*column).to_owned())
+            .filter(|column| !present.contains(&column_name(backend, column)))
+            .map(str::to_owned)
             .collect();
-        let unexpected: Vec<String> = present
-            .iter()
-            .filter(|column| !known.contains(column.as_str()))
-            .cloned()
-            .collect();
+        let unexpected: Vec<String> = present.difference(&known).cloned().collect();
         if !missing.is_empty() || !unexpected.is_empty() {
             return Err(LegacyImportError::ShapeMismatch {
                 legacy_table: self.legacy_table.clone(),
@@ -469,7 +460,7 @@ impl LegacyImport {
             .chain(
                 self.optional_columns
                     .iter()
-                    .filter(|column| present.contains(**column)),
+                    .filter(|column| present.contains(&column_name(backend, column))),
             )
             .copied()
             .collect())
@@ -948,6 +939,18 @@ async fn table_columns<C: ConnectionTrait>(
         .iter()
         .map(|row| row.try_get_by_index::<String>(0))
         .collect()
+}
+
+/// A column name as the backend compares it. `PostgreSQL` keeps quoted names case-sensitive:
+/// `"ACTION"` next to `action` is another column, which must count as unexpected. `MySQL` and
+/// `SQLite` compare column names without ASCII case, so a configured `USER_ID` names the legacy
+/// `user_id`.
+fn column_name(backend: DatabaseBackend, column: &str) -> String {
+    if backend == DatabaseBackend::Postgres {
+        column.to_owned()
+    } else {
+        column.to_ascii_lowercase()
+    }
 }
 
 /// `t.<column>` equals `s.<column>`, optionally treating two `NULL`s as equal.
