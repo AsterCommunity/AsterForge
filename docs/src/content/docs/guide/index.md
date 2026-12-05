@@ -18,7 +18,7 @@ AsterForge 是 Aster 产品共用的运行时地基和基础设施内核。它�
 
 1. 先定 `main.rs`：使用 `AsterRuntime::builder().component(...).run().await?`，入口只负责资源初始化和 component 注册。
 2. 再定基础设施 component：logging、metrics、panic hook、database、cache、config、task、mail、audit、HTTP server。
-3. 然后定数据库边界：Forge 自有表（`aster_forge_*`）由拥有它的领域 crate 交付迁移集合（`aster_forge_audit::migrations()` 等），产品启动时用 `ForgeMigrations::new().extend(...)` 列出用到的领域，交给 `aster_forge_db_migration::run_product_migrations` 先于产品 Migrator 执行和校验，拿到 `ForgeReady` 后构造各领域的 store；产品只经这些 store 使用 Forge 表，不建表、不写 SQL（[RFC 0001](/rfcs/0001-crate-layers-and-domain-owned-tables/)）。产品实体、产品 migration 列表和历史 migration ownership 留在产品仓库。
+3. 然后定数据库边界：Forge 自有表（`aster_forge_*`）由拥有它的领域 crate 交付迁移集合（`aster_forge_audit::migrations()` 等），产品启动时用 `ForgeMigrations::new().extend(...)` 列出用到的领域，交给 `aster_forge_db_migration::run_product_migrations`：它在迁移锁内先跑这些 Forge 条目、再跑产品 Migrator、然后校验 Forge 历史，提交并释放锁后校验每个领域的表和列，最后返回 `ForgeReady`，各领域的 store 从它构造；产品只经这些 store 使用 Forge 表，不建表、不写 SQL（[RFC 0001](/rfcs/0001-crate-layers-and-domain-owned-tables/)）。产品实体、产品 migration 列表和历史 migration ownership 留在产品仓库。
 4. 最后替换零散 helper：validation、API helper、URL/path/id/number 工具、storage key、external auth connector 等。
 
 旧项目接入时可以分批推进，但每一批都要先问清楚：这是单个函数复用，还是应该把 component、表和迁移集合、store、runner、registry、query 机械层一起收进 Forge。先看[新项目接入指南](/guide/new-project-integration/)，把 `main.rs`、runtime component、migration、audit、mail、task 和 config/cache 的目标形态定住，再逐个 crate 落地。
