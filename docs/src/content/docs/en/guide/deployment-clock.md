@@ -27,9 +27,13 @@ An NTP step, a VM migration, a manual correction or an unsmeared leap second mov
 
 - The wall clock is only for timestamps that are recorded and compared with recorded ones. Elapsed time, timeouts, intervals and backoff use a monotonic clock (`Instant`, `tokio::time`).
 - Every difference between a stored timestamp and a reading may be negative, and is saturated to zero or clamped to a range: nothing panics or wraps.
-- A backward step only makes decisions more conservative: GCRA limits more (its `retry_after` hint stays at most one period), a mail retry is not claimed early, a processing row is not taken over early, and the login backoff keeps counting in its epoch.
+- For these mechanisms a backward step only makes decisions more conservative: GCRA limits more (its `retry_after` hint stays at most one period), a mail retry is not claimed early, a processing row is not taken over early, and a verification cooldown's `retry_after` stays at most the period. They never admit anything early; they delay due work by the size of the step.
 
-For these mechanisms a backward step never admits anything early; it delays due work by the size of the step. **JWT expiry is the exception:** `JwtVerifier` compares `exp` with the current reading and keeps no high-water mark, so after a backward step an expired token verifies again until the clock passes its `exp` once more; a step of `Δ` extends every token's validity by up to `Δ`. Both are why the clock should slew rather than step while running.
+**Exception one: expiry.** Every mechanism that compares a stored (or signed) expiry with the current reading and keeps no high-water mark accepts an expired credential again after a backward step, until the clock passes its expiry once more: JWT `exp` (`JwtVerifier`), and verification links and codes, staged TOTP enrolments, and external sign-in login and pending flows that `delete_expired` has not removed yet. A step of `Δ` extends each of them by up to `Δ`.
+
+**Exception two: the login backoff.** It counts failures per window-long epoch and reads only the current and neighbouring epochs. A step back within one window still counts in a neighbouring epoch; a step back of more than about two windows (15 minutes each by default) puts later failures in an earlier epoch, so the earlier failures no longer count and the backoff starts later.
+
+All of these are why the clock should slew rather than step while running.
 
 ## Leap seconds
 

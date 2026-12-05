@@ -1235,8 +1235,8 @@ async fn timestamps_stay_in_the_stored_range(backend: Backend) {
     );
     // The latest microsecond to stage: its enrolment expiry is exactly `LATEST_STORABLE`; one
     // microsecond later is `Clock`.
-    let enrolment = chrono::TimeDelta::from_std(TOTP_ENROLLMENT_TTL).expect("ttl");
-    clock.0.set(LATEST_STORABLE - enrolment);
+    let ttl = chrono::TimeDelta::from_std(TOTP_ENROLLMENT_TTL).expect("ttl");
+    clock.0.set(LATEST_STORABLE - ttl);
     let enrollment = stage(db, &store, AccountId::new(12), &clock).await;
     assert_eq!(enrollment.expires_at(), LATEST_STORABLE);
     clock.0.advance(chrono::TimeDelta::microseconds(1));

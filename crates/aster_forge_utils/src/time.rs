@@ -178,7 +178,8 @@ pub fn storable(at: DateTime<Utc>) -> Result<DateTime<Utc>, TimestampProblem> {
 ///
 /// The one check of a reading, for every store that reads a [`Clock`]. A [`Clock`] already reads
 /// whole microseconds outside any leap second, so this refuses only a reading outside the stored
-/// range (a host clock beyond the year 9999, or a [`Clock`] that breaks its contract) and one
+/// range (a host clock beyond the year 9999), one inside a leap second (a [`Clock`] that breaks
+/// its contract; sub-microsecond digits are only truncated) and one
 /// before 1970: Forge stores mark rows that were never used or are already expired with the epoch,
 /// and convert readings to Unix seconds (TOTP steps), so a host clock before it is misconfigured.
 /// Stores wrap the problem in their own clock error.

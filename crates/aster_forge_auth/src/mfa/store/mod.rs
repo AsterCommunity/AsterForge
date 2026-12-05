@@ -171,8 +171,8 @@ pub enum MfaStoreError {
     #[error("a TOTP secret could not be sealed")]
     Sealing(#[source] CryptoError),
     /// The clock reads a time the store cannot use ([`aster_forge_utils::time::stored_now`]:
-    /// before the epoch, after [`LATEST_STORABLE`](aster_forge_utils::time::LATEST_STORABLE), or breaking the `Clock` contract); or a
-    /// timestamp derived from it (an enrolment's expiry) would pass [`LATEST_STORABLE`](aster_forge_utils::time::LATEST_STORABLE).
+    /// before the epoch, after [`aster_forge_utils::time::LATEST_STORABLE`], or inside a leap
+    /// second); or a timestamp derived from it (an enrolment's expiry) would pass that.
     #[error("the clock is outside the range MFA can use")]
     Clock,
     /// The second-factor budget gave no decision; nothing was verified.

@@ -131,7 +131,7 @@ pub enum ExternalAuthStoreError {
     },
     /// The clock reads a time the stores cannot use ([`aster_forge_utils::time::stored_now`]:
     /// before the epoch, after [`aster_forge_utils::time::LATEST_STORABLE`] (the last time every
-    /// backend stores), or breaking the `Clock` contract), or reads so late that a new sign-in
+    /// backend stores), or inside a leap second), or reads so late that a new sign-in
     /// flow's expiry would fall after that time (a
     /// flow lifetime is at most `u32::MAX` seconds, about 136 years, so only a clock past the year
     /// 9863 gets there). A flow insert reads the clock

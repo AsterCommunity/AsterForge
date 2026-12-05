@@ -109,8 +109,8 @@ pub enum VerificationStoreError {
     #[error("the verification subject's account is not the one the transaction locked")]
     AccountNotHeld,
     /// The clock reads a time the store cannot use ([`aster_forge_utils::time::stored_now`]:
-    /// before the epoch, after [`aster_forge_utils::time::LATEST_STORABLE`], or breaking the
-    /// `Clock` contract); or a token's expiry derived from it would pass that.
+    /// before the epoch, after [`aster_forge_utils::time::LATEST_STORABLE`], or inside a leap
+    /// second); or a token's expiry derived from it would pass that.
     #[error("the clock is outside the range verification tokens can use")]
     Clock,
     /// A database operation failed. The [`DbError`] (its `source()`) carries Forge's

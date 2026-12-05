@@ -43,8 +43,8 @@ pub enum CooldownStoreError {
     #[error("the cooldown subject's account is not the one the transaction locked")]
     AccountNotHeld,
     /// The clock reads a time the store cannot use ([`aster_forge_utils::time::stored_now`]:
-    /// before the epoch, after [`aster_forge_utils::time::LATEST_STORABLE`], or breaking the
-    /// `Clock` contract); or the end of a cooldown started now would pass that.
+    /// before the epoch, after [`aster_forge_utils::time::LATEST_STORABLE`], or inside a leap
+    /// second); or the end of a cooldown started now would pass that.
     #[error("the clock is outside the range cooldowns can use")]
     Clock,
     /// A database operation failed. The [`DbError`] (its `source()`) carries Forge's
