@@ -519,12 +519,22 @@ impl ExternalAuthFlowStore {
     /// batches of at most 256 rows, and returns how many it deleted. Each delete commits on its
     /// own, and a batch deletes its login flows before it reads the pending flows that fill the
     /// rest of it.
-    /// Maintenance, outside any auth transaction (as `VerificationTokenStore::delete_expired`):
-    /// each batch locks only rows no live step can take (already expired), and only of the flow
-    /// stage, so it cannot invert the lock order. The plain `expires_at <= now` re-check needs no
-    /// fence: rows are insert-once under a fresh 256-bit key (a taken key fails, never upserts)
-    /// and later writes only set `consumed_at` or the offer columns, never `expires_at`, so a row
-    /// selected as expired cannot be live again by the delete.
+    /// Maintenance, outside any auth transaction (as `VerificationTokenStore::delete_expired`).
+    /// A delete can still wait for an auth transaction: a callback may lock a flow just before it
+    /// expires and hold it past that, and a step that finds an expired flow locks it before it
+    /// reads the clock. A delete of that row then waits for that transaction, for at most its
+    /// duration (on `SQLite`, every write transaction holds the writer lock, so any of them can
+    /// hold up a delete for its duration, within the busy timeout). It cannot deadlock with it or
+    /// invert the lock order: every statement here runs on its own and commits at once, and a
+    /// batch's login delete has committed before it reads the pending table, so cleanup never
+    /// holds a lock on one flow table while it waits for the other.
+    /// The delete repeats `expires_at <= now`: the select and the delete are separate statements
+    /// with no shared snapshot, and the delete may run after such a wait, so it removes only rows
+    /// the condition holds for when it runs, instead of trusting the keys an earlier statement
+    /// returned. It needs no fence beyond that: rows are insert-once under a fresh 256-bit key (a
+    /// taken key fails, never upserts) and later writes only set `consumed_at` or the offer
+    /// columns, never `expires_at`, so a row selected as expired cannot be live again by the
+    /// delete.
     /// Run it periodically: the tables are bounded only by the sign-ins started within the
     /// lifetimes plus what this has not removed yet.
     ///
