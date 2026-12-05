@@ -31,7 +31,8 @@
 //! #     CooldownStoreError, CooldownSubject, IssueId, Lifetime, LinkSecret, VerificationPurpose,
 //! #     VerificationStoreError, VerificationSubject, VerificationTokenStore,
 //! # };
-//! # use aster_forge_auth::{AccountId, SystemClock, with_auth_transaction};
+//! # use aster_forge_auth::{AccountId, with_auth_transaction};
+//! # use aster_forge_utils::time::SystemClock;
 //! # use aster_forge_crypto::MasterKey;
 //! # use aster_forge_db::DbError;
 //! # use aster_forge_db::schema::{ForgeReady, ForgeStore as _, ReverseDns};
