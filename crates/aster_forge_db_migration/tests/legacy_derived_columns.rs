@@ -179,10 +179,10 @@ async fn column_names(db: &DatabaseConnection, table: &str) -> Vec<String> {
     names
 }
 
-async fn digests(db: &DatabaseConnection) -> Vec<(i64, Vec<u8>)> {
+async fn digests(db: &DatabaseConnection, table: &str) -> Vec<(i64, Vec<u8>)> {
     db.query_all_raw(Statement::from_string(
         db.get_database_backend(),
-        format!("SELECT id, digest FROM {FORGE_THINGS} ORDER BY id"),
+        format!("SELECT id, digest FROM {table} ORDER BY id"),
     ))
     .await
     .expect("digests")
@@ -252,7 +252,7 @@ async fn imports_across_compute_batches(db: &DatabaseConnection) {
     imported.sort_by_key(|row| row[0].as_deref().and_then(|id| id.parse::<i64>().ok()));
     assert_eq!(imported, expected);
     assert_eq!(
-        digests(db).await,
+        digests(db, FORGE_THINGS).await,
         expected
             .iter()
             .map(|row| {
@@ -373,11 +373,8 @@ async fn insert_forge_renamed(db: &DatabaseConnection, id: i64, name: &str) {
     .expect("forge row");
 }
 
-/// A primary key copied from a renamed legacy column: the key comparisons (rows already
-/// imported, conflicting rows, the computed values' rows) read the legacy column. A Forge row
-/// with a legacy row's key but other content is a conflict; an interrupted run's row is found
-/// present and the rest is imported with its computed bytes.
-async fn mapped_primary_key(db: &DatabaseConnection) {
+/// The legacy table keyed by `old_id` with three rows, and its empty Forge table keyed by `id`.
+async fn create_renamed(db: &DatabaseConnection) {
     let manager = SchemaManager::new(db);
     for table in [RENAMED, FORGE_RENAMED] {
         db.execute_unprepared(&format!("DROP TABLE IF EXISTS {table}"))
@@ -427,6 +424,15 @@ async fn mapped_primary_key(db: &DatabaseConnection) {
         legacy.values_panic([id.into(), name.into()]);
     }
     db.execute(&legacy).await.expect("seed legacy");
+}
+
+/// A primary key copied from a renamed legacy column: the key comparisons (rows already
+/// imported, conflicting rows, the computed values' rows) read the legacy column. A Forge row
+/// with a legacy row's key but other content is a conflict; an interrupted run's row is found
+/// present and the rest is imported with its computed bytes.
+async fn mapped_primary_key(db: &DatabaseConnection) {
+    let manager = SchemaManager::new(db);
+    create_renamed(db).await;
     // A Forge row with legacy row 2's key and other content.
     insert_forge_renamed(db, 2, "product").await;
     let error = renamed_import()
@@ -459,23 +465,8 @@ async fn mapped_primary_key(db: &DatabaseConnection) {
         [(1, "one"), (2, "two"), (3, "three")]
             .map(|(id, name)| vec![Some(id.to_string()), Some(name.to_owned())])
     );
-    let digests: Vec<(i64, Vec<u8>)> = db
-        .query_all_raw(Statement::from_string(
-            db.get_database_backend(),
-            format!("SELECT id, digest FROM {FORGE_RENAMED} ORDER BY id"),
-        ))
-        .await
-        .expect("digests")
-        .iter()
-        .map(|row| {
-            (
-                row.try_get_by_index::<i64>(0).expect("id"),
-                row.try_get_by_index::<Vec<u8>>(1).expect("digest"),
-            )
-        })
-        .collect();
     assert_eq!(
-        digests,
+        digests(db, FORGE_RENAMED).await,
         [(1, "one"), (2, "two"), (3, "three")].map(|(id, name)| (id, padded(name)))
     );
     db.execute_unprepared(&format!("DROP TABLE {FORGE_RENAMED}"))
