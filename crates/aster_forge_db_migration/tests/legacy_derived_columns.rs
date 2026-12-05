@@ -373,7 +373,8 @@ async fn insert_forge_renamed(db: &DatabaseConnection, id: i64, name: &str) {
     .expect("forge row");
 }
 
-/// The legacy table keyed by `old_id` with three rows, and its empty Forge table keyed by `id`.
+/// The legacy table keyed by `old_id` with four rows (one keyed `i64::MIN`), and its empty Forge
+/// table keyed by `id`.
 async fn create_renamed(db: &DatabaseConnection) {
     let manager = SchemaManager::new(db);
     for table in [RENAMED, FORGE_RENAMED] {
@@ -420,7 +421,7 @@ async fn create_renamed(db: &DatabaseConnection) {
     legacy
         .into_table(Alias::new(RENAMED))
         .columns([Alias::new("old_id"), Alias::new("name")]);
-    for (id, name) in [(1_i64, "one"), (2, "two"), (3, "three")] {
+    for (id, name) in [(i64::MIN, "min"), (1, "one"), (2, "two"), (3, "three")] {
         legacy.values_panic([id.into(), name.into()]);
     }
     db.execute(&legacy).await.expect("seed legacy");
@@ -446,7 +447,7 @@ async fn mapped_primary_key(db: &DatabaseConnection) {
         ),
         "{error:?}"
     );
-    assert_eq!(count(db, RENAMED).await, 3);
+    assert_eq!(count(db, RENAMED).await, 4);
     db.execute_unprepared(&format!("DELETE FROM {FORGE_RENAMED}"))
         .await
         .expect("remove it");
@@ -455,19 +456,23 @@ async fn mapped_primary_key(db: &DatabaseConnection) {
     assert_eq!(
         renamed_import().run(&manager).await.expect("import"),
         LegacyImportOutcome::Imported {
-            inserted: 2,
+            inserted: 3,
             already_present: 1
         }
     );
     assert!(!has_table(db, RENAMED).await);
+    // `rows` orders by the text form on PostgreSQL; compare in id order.
+    let mut imported = rows(db, FORGE_RENAMED, &["id", "name"], "id").await;
+    imported.sort_by_key(|row| row[0].as_deref().and_then(|id| id.parse::<i64>().ok()));
     assert_eq!(
-        rows(db, FORGE_RENAMED, &["id", "name"], "id").await,
-        [(1, "one"), (2, "two"), (3, "three")]
+        imported,
+        [(i64::MIN, "min"), (1, "one"), (2, "two"), (3, "three")]
             .map(|(id, name)| vec![Some(id.to_string()), Some(name.to_owned())])
     );
     assert_eq!(
         digests(db, FORGE_RENAMED).await,
-        [(1, "one"), (2, "two"), (3, "three")].map(|(id, name)| (id, padded(name)))
+        [(i64::MIN, "min"), (1, "one"), (2, "two"), (3, "three")]
+            .map(|(id, name)| (id, padded(name)))
     );
     db.execute_unprepared(&format!("DROP TABLE {FORGE_RENAMED}"))
         .await

@@ -745,13 +745,13 @@ impl LegacyImport {
             .chain([format!("{key_value} AS {}", quote(backend, key))])
             .collect::<Vec<_>>()
             .join(", ");
-        let after = match backend {
+        let from = match backend {
             DatabaseBackend::Postgres => "$1",
             _ => "?",
         };
         let sql = format!(
             "SELECT {select} FROM {source} s \
-             WHERE {key_value} > {after} \
+             WHERE {key_value} >= {from} \
              AND NOT EXISTS (SELECT 1 FROM {target} t WHERE {key_match}) \
              ORDER BY {key_value} LIMIT {COMPUTE_BATCH_ROWS}",
             source = quote(backend, &self.legacy_table),
@@ -760,12 +760,15 @@ impl LegacyImport {
         );
         // In key order, a batch at a time: only the computed values stay in memory, never the
         // legacy rows (mail payloads can be large).
+        // The first batch starts at `i64::MIN` inclusive (a row keyed `i64::MIN` is read too); each
+        // later one just after the last key read.
         let mut computed_rows = Vec::new();
-        let mut last = i64::MIN;
+        let mut from = i64::MIN;
         loop {
             let rows = db
-                .query_all_raw(crate::forge::statement(backend, &sql, vec![last.into()]))
+                .query_all_raw(crate::forge::statement(backend, &sql, vec![from.into()]))
                 .await?;
+            let mut last = None;
             for row in &rows {
                 let id: i64 = row.try_get("", key)?;
                 let values = computed
@@ -773,10 +776,11 @@ impl LegacyImport {
                     .map(|(column, _, compute)| Ok((*column, compute(row)?)))
                     .collect::<Result<Vec<_>, DbErr>>()?;
                 computed_rows.push(ComputedRow { id, values });
-                last = id;
+                last = Some(id);
             }
-            if rows.len() < COMPUTE_BATCH_ROWS {
-                return Ok(computed_rows);
+            match last.and_then(|last| last.checked_add(1)) {
+                Some(next) if rows.len() == COMPUTE_BATCH_ROWS => from = next,
+                _ => return Ok(computed_rows),
             }
         }
     }
