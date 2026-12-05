@@ -30,9 +30,9 @@ pub(crate) struct Model {
     /// Where the browser returns after the sign-in.
     #[sea_orm(column_type = "String(StringLen::N(2048))")]
     pub(crate) return_path: String,
-    /// When it started (whole seconds).
+    /// When it started (microsecond precision).
     pub(crate) created_at: DateTimeUtc,
-    /// When it stops being accepted (whole seconds).
+    /// When it stops being accepted (microsecond precision).
     pub(crate) expires_at: DateTimeUtc,
     /// When its callback consumed it.
     pub(crate) consumed_at: Option<DateTimeUtc>,

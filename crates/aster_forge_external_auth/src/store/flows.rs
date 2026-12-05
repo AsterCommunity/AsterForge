@@ -16,17 +16,17 @@ use aster_forge_db::lock::LockingSelect as _;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, TimeDelta, Utc};
-use sea_orm::sea_query::Expr;
+use sea_orm::sea_query::{Expr, SimpleExpr};
 use sea_orm::{
-    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait as _, QueryFilter as _,
+    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait, QueryFilter as _,
     QueryOrder as _, QuerySelect as _, Set,
 };
 
 use super::identities::link::SNAPSHOT_MAX_BYTES;
 use super::types::{IdentityNamespace, IdentitySubject, ProviderId};
 use super::{
-    DOMAIN, ExternalAuthField, ExternalAuthFieldProblem, Result, STORED_MAX_SECS, check_text,
-    database, invalid, login_flow, pending_flow, read_clock,
+    DOMAIN, ExternalAuthField, ExternalAuthFieldProblem, Result, check_text, database, invalid,
+    login_flow, pending_flow, read_clock, stored_after,
 };
 
 mod values;
@@ -58,18 +58,54 @@ pub(crate) struct NewLoginFlow<'a> {
     pub(crate) return_path: &'a str,
 }
 
-/// A login flow its callback consumed (only [`ExternalAuthFlowStore::consume_login_in`] makes
-/// one).
+/// A login flow its callback consumed. Only [`ExternalAuthFlowStore::consume_login_in`] makes
+/// one: the fields are private to this module, so the rest of the crate reads them through the
+/// accessors and cannot build the `origin` [`ExternalAuthFlowStore::insert_pending_in`] takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LoginFlow {
-    pub(crate) binding: BrowserBinding,
-    pub(crate) provider: ProviderId,
-    pub(crate) nonce: Option<String>,
-    pub(crate) pkce_verifier: Option<String>,
-    pub(crate) redirect_uri: String,
-    pub(crate) return_path: String,
-    pub(crate) created_at: DateTime<Utc>,
-    pub(crate) expires_at: DateTime<Utc>,
+    binding: BrowserBinding,
+    provider: ProviderId,
+    nonce: Option<String>,
+    pkce_verifier: Option<String>,
+    redirect_uri: String,
+    return_path: String,
+    created_at: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+}
+
+impl LoginFlow {
+    /// The browser that started the sign-in.
+    pub(crate) const fn binding(&self) -> &BrowserBinding {
+        &self.binding
+    }
+
+    pub(crate) const fn provider(&self) -> ProviderId {
+        self.provider
+    }
+
+    pub(crate) fn nonce(&self) -> Option<&str> {
+        self.nonce.as_deref()
+    }
+
+    pub(crate) fn pkce_verifier(&self) -> Option<&str> {
+        self.pkce_verifier.as_deref()
+    }
+
+    pub(crate) fn redirect_uri(&self) -> &str {
+        &self.redirect_uri
+    }
+
+    pub(crate) fn return_path(&self) -> &str {
+        &self.return_path
+    }
+
+    pub(crate) const fn created_at(&self) -> DateTime<Utc> {
+        self.created_at
+    }
+
+    pub(crate) const fn expires_at(&self) -> DateTime<Utc> {
+        self.expires_at
+    }
 }
 
 /// The identity a callback reported, kept by a pending flow until it is linked.
@@ -123,9 +159,11 @@ pub(crate) struct PendingFlow {
 ///   provider, browser binding and return path it copies, and is consumed once.
 ///
 /// Every write takes an [`AuthTxn`] at the `Flow` stage, with or without an account (sign-ins
-/// are anonymous until linked), locks its row first and reads the clock after the lock. On
-/// `SQLite` the lock is the writer lock its transaction took at `BEGIN IMMEDIATE`. Expired
-/// and consumed rows stay until [`Self::delete_expired`] removes them.
+/// are anonymous until linked), locks its row first and reads the clock after the lock: an
+/// insert writes the row first (taking its key's lock, and waiting for any lock that blocks the
+/// insert), then reads the clock and sets the row's times. On `SQLite` the lock is the writer
+/// lock its transaction took at `BEGIN IMMEDIATE`. Expired and consumed rows stay until
+/// [`Self::delete_expired`] removes them.
 #[derive(Clone)]
 pub(crate) struct ExternalAuthFlowStore {
     db: DatabaseConnection,
@@ -157,16 +195,41 @@ impl ForgeStore for ExternalAuthFlowStore {
     }
 }
 
+/// The times a new row holds until [`stamp_inserted`] sets them: the epoch, so a row whose
+/// transaction commits without them is already expired.
+const UNSTAMPED: DateTime<Utc> = DateTime::UNIX_EPOCH;
+
 /// `now + lifetime`, if every backend stores it.
 fn expiry(now: DateTime<Utc>, lifetime: FlowLifetime) -> Result<DateTime<Utc>> {
-    let expires_at = now + TimeDelta::seconds(i64::from(lifetime.as_secs()));
-    if expires_at.timestamp() > STORED_MAX_SECS {
-        return Err(invalid(
-            ExternalAuthField::Lifetime,
-            ExternalAuthFieldProblem::OutsideStoredRange,
-        ));
-    }
-    Ok(expires_at)
+    stored_after(now, TimeDelta::seconds(i64::from(lifetime.as_secs()))).ok_or(invalid(
+        ExternalAuthField::Lifetime,
+        ExternalAuthFieldProblem::OutsideStoredRange,
+    ))
+}
+
+/// The clock-after-the-lock step of both inserts (D1). The row `key` names was just inserted in
+/// this transaction with [`UNSTAMPED`] times: the insert took its key's lock and waited for any
+/// lock in its way, so the clock is read only now, and the row's `created_at` and `expires_at`
+/// are set from that reading. A failed clock read or update returns the error, and the caller's
+/// transaction rolls back with the row (committed anyway, the row is expired from the start).
+async fn stamp_inserted<E: EntityTrait>(
+    db: &impl InTransaction,
+    clock: &dyn Clock,
+    key: SimpleExpr,
+    [created_at, expires_at]: [E::Column; 2],
+    lifetime: FlowLifetime,
+) -> Result<(DateTime<Utc>, DateTime<Utc>)> {
+    aster_forge_db::pause_point!("external_auth_flows.inserted");
+    let now = read_clock(clock)?;
+    let expires = expiry(now, lifetime)?;
+    E::update_many()
+        .col_expr(created_at, Expr::value(now))
+        .col_expr(expires_at, Expr::value(expires))
+        .filter(key)
+        .exec(db)
+        .await
+        .map_err(database)?;
+    Ok((now, expires))
 }
 
 fn check_optional(field: ExternalAuthField, value: Option<&str>, max_bytes: usize) -> Result<()> {
@@ -174,9 +237,9 @@ fn check_optional(field: ExternalAuthField, value: Option<&str>, max_bytes: usiz
 }
 
 impl ExternalAuthFlowStore {
-    /// Starts a login flow that expires `lifetime` after now, and returns that expiry. Only its
-    /// callback gets the flow back ([`Self::consume_login_in`]), so a pending flow is always made
-    /// from a consumed one.
+    /// Starts a login flow that expires `lifetime` after the insert, and returns that expiry.
+    /// Only its callback gets the flow back ([`Self::consume_login_in`]), so a pending flow is
+    /// always made from a consumed one.
     ///
     /// # Errors
     ///
@@ -208,9 +271,7 @@ impl ExternalAuthFlowStore {
             URI_MAX_BYTES,
             false,
         )?;
-        // A new key: nothing to lock before the insert, which is the first write of the row.
-        let now = read_clock(clock)?;
-        let expires_at = expiry(now, lifetime)?;
+        let db = txn.transaction();
         login_flow::Entity::insert(login_flow::ActiveModel {
             state_hash: Set(flow.state.as_str().to_owned()),
             browser_binding_hash: Set(flow.binding.as_str().to_owned()),
@@ -219,13 +280,21 @@ impl ExternalAuthFlowStore {
             pkce_verifier: Set(flow.pkce_verifier.map(str::to_owned)),
             redirect_uri: Set(flow.redirect_uri.to_owned()),
             return_path: Set(flow.return_path.to_owned()),
-            created_at: Set(now),
-            expires_at: Set(expires_at),
+            created_at: Set(UNSTAMPED),
+            expires_at: Set(UNSTAMPED),
             consumed_at: Set(None),
         })
-        .exec_without_returning(txn.transaction())
+        .exec_without_returning(db)
         .await
         .map_err(database)?;
+        let (_, expires_at) = stamp_inserted::<login_flow::Entity>(
+            db,
+            clock,
+            login_flow::Column::StateHash.eq(flow.state.as_str()),
+            [login_flow::Column::CreatedAt, login_flow::Column::ExpiresAt],
+            lifetime,
+        )
+        .await?;
         Ok(expires_at)
     }
 
@@ -281,7 +350,7 @@ impl ExternalAuthFlowStore {
     /// Creates the pending flow `flow` for the identity a callback reported, from the login flow
     /// `origin` that callback consumed: it copies the provider, the browser binding and the
     /// return path, so the flow continues only in the browser that started the sign-in. It
-    /// expires `lifetime` after now.
+    /// expires `lifetime` after the insert.
     ///
     /// # Errors
     ///
@@ -312,9 +381,7 @@ impl ExternalAuthFlowStore {
             identity.preferred_username,
             SNAPSHOT_MAX_BYTES,
         )?;
-        let now = read_clock(clock)?;
-        let expires_at = expiry(now, lifetime)?;
-        let row = pending_flow::Model {
+        let mut row = pending_flow::Model {
             flow_hash: flow.as_str().to_owned(),
             browser_binding_hash: origin.binding.as_str().to_owned(),
             provider_id: origin.provider.get(),
@@ -327,14 +394,26 @@ impl ExternalAuthFlowStore {
             offer_account_id: None,
             offer_basis: None,
             offer_email: None,
-            created_at: now,
-            expires_at,
+            created_at: UNSTAMPED,
+            expires_at: UNSTAMPED,
             consumed_at: None,
         };
+        let db = txn.transaction();
         pending_flow::Entity::insert(pending_flow::ActiveModel::from(row.clone()))
-            .exec_without_returning(txn.transaction())
+            .exec_without_returning(db)
             .await
             .map_err(database)?;
+        (row.created_at, row.expires_at) = stamp_inserted::<pending_flow::Entity>(
+            db,
+            clock,
+            pending_flow::Column::FlowHash.eq(flow.as_str()),
+            [
+                pending_flow::Column::CreatedAt,
+                pending_flow::Column::ExpiresAt,
+            ],
+            lifetime,
+        )
+        .await?;
         Ok(pending(row))
     }
 
@@ -430,7 +509,9 @@ impl ExternalAuthFlowStore {
     }
 
     /// Deletes up to `limit` login and pending flows that expired by now, login flows first, in
-    /// batches of at most 256 rows each committed on its own, and returns how many it deleted.
+    /// batches of at most 256 rows, and returns how many it deleted. Each delete commits on its
+    /// own, and a batch deletes its login flows before it reads the pending flows that fill the
+    /// rest of it.
     /// Maintenance, outside any auth transaction (as `VerificationTokenStore::delete_expired`):
     /// each batch locks only rows no live step can take (already expired), and only of the flow
     /// stage, so it cannot invert the lock order. The plain `expires_at <= now` re-check needs no
@@ -442,14 +523,16 @@ impl ExternalAuthFlowStore {
     ///
     /// # Errors
     ///
-    /// [`super::ExternalAuthStoreError::Clock`] and [`super::ExternalAuthStoreError::Database`]; batches
-    /// deleted before an error stay deleted.
+    /// [`super::ExternalAuthStoreError::Clock`] and [`super::ExternalAuthStoreError::Database`];
+    /// rows deleted before an error (a failed pending read included) stay deleted.
     pub(crate) async fn delete_expired(&self, clock: &dyn Clock, limit: NonZeroU32) -> Result<u64> {
         let now = read_clock(clock)?;
         let mut remaining = limit.get();
         let mut deleted = 0;
         while remaining > 0 {
             let batch = remaining.min(DELETE_BATCH);
+            // Login flows first, deleted (and committed) before the pending table is read: a
+            // failure there returns the error but keeps the login flows already removed.
             let keys: Vec<String> = login_flow::Entity::find()
                 .select_only()
                 .column(login_flow::Column::StateHash)
@@ -460,24 +543,7 @@ impl ExternalAuthFlowStore {
                 .all(&self.db)
                 .await
                 .map_err(database)?;
-            let pending_keys: Vec<String> = if keys.len() < batch as usize {
-                pending_flow::Entity::find()
-                    .select_only()
-                    .column(pending_flow::Column::FlowHash)
-                    .filter(pending_flow::Column::ExpiresAt.lte(now))
-                    .order_by_asc(pending_flow::Column::ExpiresAt)
-                    .limit(u64::from(batch) - keys.len() as u64)
-                    .into_tuple()
-                    .all(&self.db)
-                    .await
-                    .map_err(database)?
-            } else {
-                Vec::new()
-            };
-            let found = keys.len() + pending_keys.len();
-            if found == 0 {
-                break;
-            }
+            let mut found = keys.len();
             if !keys.is_empty() {
                 let removed = login_flow::Entity::delete_many()
                     .filter(login_flow::Column::StateHash.is_in(keys))
@@ -487,14 +553,28 @@ impl ExternalAuthFlowStore {
                     .map_err(database)?;
                 deleted += removed.rows_affected;
             }
-            if !pending_keys.is_empty() {
-                let removed = pending_flow::Entity::delete_many()
-                    .filter(pending_flow::Column::FlowHash.is_in(pending_keys))
+            if found < batch as usize {
+                // The rest of the batch's budget goes to pending flows.
+                let pending_keys: Vec<String> = pending_flow::Entity::find()
+                    .select_only()
+                    .column(pending_flow::Column::FlowHash)
                     .filter(pending_flow::Column::ExpiresAt.lte(now))
-                    .exec(&self.db)
+                    .order_by_asc(pending_flow::Column::ExpiresAt)
+                    .limit(u64::from(batch) - found as u64)
+                    .into_tuple()
+                    .all(&self.db)
                     .await
                     .map_err(database)?;
-                deleted += removed.rows_affected;
+                found += pending_keys.len();
+                if !pending_keys.is_empty() {
+                    let removed = pending_flow::Entity::delete_many()
+                        .filter(pending_flow::Column::FlowHash.is_in(pending_keys))
+                        .filter(pending_flow::Column::ExpiresAt.lte(now))
+                        .exec(&self.db)
+                        .await
+                        .map_err(database)?;
+                    deleted += removed.rows_affected;
+                }
             }
             if found < batch as usize {
                 break;

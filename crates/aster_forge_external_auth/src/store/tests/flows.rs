@@ -1,19 +1,26 @@
-//! The login and pending flow tables on every backend: single consumption, browser binding,
-//! exact expiry, the clock read after the lock, offers and their fail-closed decoding, rollback,
-//! bounded expiry cleanup and refused values.
+//! The login and pending flow tables on every backend: single consumption (also across
+//! independent pools), browser binding, exact expiry at microsecond precision, the clock read
+//! after the lock (consumptions and inserts), offers and their fail-closed decoding, rollback,
+//! bounded expiry cleanup that keeps what it deleted, and refused values.
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::time::Duration;
 
 use aster_forge_auth::stage::Flow;
 use aster_forge_auth::{AccountId, Clock, with_auth_transaction};
-use chrono::DateTime;
-use sea_orm::{ConnectionTrait as _, DatabaseConnection};
+use aster_forge_db::interleave::Scenario;
+use chrono::{DateTime, TimeDelta, Utc};
+use sea_orm::sea_query::Expr;
+use sea_orm::{
+    ColumnTrait as _, ConnectionTrait as _, DatabaseConnection, EntityTrait as _, QueryFilter as _,
+};
 
 use super::super::flows::{
     BrowserBinding, ExternalAuthFlowStore, FlowHash, FlowLifetime, LinkOffer, LoginFlow,
     NewLoginFlow, PendingFlow, PendingIdentity, StateHash,
 };
+use super::super::{login_flow, pending_flow};
 use crate::test_database::{Backend, LockAwareClock, ManualClock, TestDatabase, stores};
 use crate::{
     ExternalAuthField, ExternalAuthFieldProblem, ExternalAuthStoreError, IdentityNamespace,
@@ -31,9 +38,11 @@ const ALICE: AccountId = AccountId::new(7);
 
 type Outcome<T> = Result<T, ExternalAuthStoreError>;
 
-fn at(seconds: i64) -> chrono::DateTime<chrono::Utc> {
+fn at(seconds: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(seconds, 0).expect("time")
 }
+
+const MICROSECOND: TimeDelta = TimeDelta::microseconds(1);
 
 fn ttl(seconds: u32) -> FlowLifetime {
     FlowLifetime::from_secs(seconds).expect("lifetime")
@@ -90,35 +99,46 @@ async fn consume_login(
     .await
 }
 
-/// A login flow started and consumed at `T0`, and a pending flow created from it.
-async fn pending_flow(
+/// A login flow started and consumed by its callback: the origin of a pending flow.
+async fn consumed_origin(
     db: &DatabaseConnection,
     store: &ExternalAuthFlowStore,
     clock: &dyn Clock,
     token: &str,
-) -> (FlowHash, PendingFlow) {
+) -> LoginFlow {
     let state = StateHash::of(&format!("state-for-{token}"));
     let binding = browser();
     start(db, store, clock, new_login(&state, &binding))
         .await
         .expect("start");
-    let origin = consume_login(db, store, clock, &state, &binding)
+    consume_login(db, store, clock, &state, &binding)
         .await
         .expect("consume")
-        .expect("live");
-    let flow = FlowHash::of(token);
+        .expect("live")
+}
+
+/// Creates the pending flow `flow` from `origin`; with `roll_back`, the transaction then rolls
+/// back (returning [`ExternalAuthStoreError::Clock`]).
+async fn insert_pending(
+    db: &DatabaseConnection,
+    store: &ExternalAuthFlowStore,
+    clock: &dyn Clock,
+    origin: &LoginFlow,
+    flow: &FlowHash,
+    roll_back: bool,
+) -> Outcome<PendingFlow> {
     let (namespace, subject) = (
         IdentityNamespace::new("https://github.com").expect("namespace"),
         IdentitySubject::new("12345").expect("subject"),
     );
-    let pending: Outcome<PendingFlow> = with_auth_transaction(db, async |auth| {
+    with_auth_transaction(db, async |auth| {
         let flow_stage = auth.advance::<Flow>();
-        store
+        let created = store
             .insert_pending_in(
                 &flow_stage,
                 clock,
-                &origin,
-                &flow,
+                origin,
+                flow,
                 PendingIdentity {
                     namespace: &namespace,
                     subject: &subject,
@@ -128,10 +148,61 @@ async fn pending_flow(
                 },
                 ttl(PENDING_TTL),
             )
-            .await
+            .await?;
+        if roll_back {
+            return Err(ExternalAuthStoreError::Clock);
+        }
+        Ok(created)
     })
-    .await;
+    .await
+}
+
+/// A login flow started and consumed at the clock's time, and a pending flow created from it.
+async fn pending_flow(
+    db: &DatabaseConnection,
+    store: &ExternalAuthFlowStore,
+    clock: &dyn Clock,
+    token: &str,
+) -> (FlowHash, PendingFlow) {
+    let origin = consumed_origin(db, store, clock, token).await;
+    let flow = FlowHash::of(token);
+    let pending = insert_pending(db, store, clock, &origin, &flow, false).await;
     (flow, pending.expect("pending flow"))
+}
+
+/// Starts a login flow in a transaction that then rolls back.
+async fn start_rolled_back(
+    db: &DatabaseConnection,
+    store: &ExternalAuthFlowStore,
+    clock: &dyn Clock,
+    flow: NewLoginFlow<'_>,
+) -> Outcome<()> {
+    with_auth_transaction(db, async |auth| {
+        let flow_stage = auth.advance::<Flow>();
+        store
+            .insert_login_in(&flow_stage, clock, flow, ttl(LOGIN_TTL))
+            .await?;
+        Err(ExternalAuthStoreError::Clock)
+    })
+    .await
+}
+
+async fn set_login_expiry(db: &DatabaseConnection, state: &StateHash, expires_at: DateTime<Utc>) {
+    login_flow::Entity::update_many()
+        .col_expr(login_flow::Column::ExpiresAt, Expr::value(expires_at))
+        .filter(login_flow::Column::StateHash.eq(state.as_str()))
+        .exec(db)
+        .await
+        .expect("set the expiry");
+}
+
+async fn set_pending_expiry(db: &DatabaseConnection, flow: &FlowHash, expires_at: DateTime<Utc>) {
+    pending_flow::Entity::update_many()
+        .col_expr(pending_flow::Column::ExpiresAt, Expr::value(expires_at))
+        .filter(pending_flow::Column::FlowHash.eq(flow.as_str()))
+        .exec(db)
+        .await
+        .expect("set the expiry");
 }
 
 async fn lock_pending(
@@ -227,22 +298,17 @@ async fn login_flows_are_bound_and_single_use(backend: Backend) {
         .await
         .expect("consume")
         .expect("live one second before expiry");
+    assert_eq!(consumed.binding(), &binding);
+    assert_eq!(consumed.provider(), GITHUB);
+    assert_eq!(consumed.nonce(), Some("nonce-1"));
+    assert_eq!(consumed.pkce_verifier(), Some("verifier-1"));
     assert_eq!(
-        consumed,
-        LoginFlow {
-            binding: binding.clone(),
-            provider: GITHUB,
-            nonce: Some("nonce-1".to_owned()),
-            pkce_verifier: Some("verifier-1".to_owned()),
-            redirect_uri: "https://drive.example.com/api/auth/external/callback".to_owned(),
-            return_path: "/files".to_owned(),
-            created_at: at(T0),
-            expires_at,
-        }
+        consumed.redirect_uri(),
+        "https://drive.example.com/api/auth/external/callback"
     );
-    assert_eq!(consumed.nonce.as_deref(), Some("nonce-1"));
-    assert_eq!(consumed.pkce_verifier.as_deref(), Some("verifier-1"));
-    assert_eq!(consumed.return_path, "/files");
+    assert_eq!(consumed.return_path(), "/files");
+    assert_eq!(consumed.created_at(), at(T0));
+    assert_eq!(consumed.expires_at(), expires_at);
     assert_eq!(
         consume_login(db, &store, &*clock, &state, &binding)
             .await
@@ -385,6 +451,195 @@ async fn a_consumption_rolls_back_with_the_transaction(backend: Backend) {
             .expect("consume")
             .is_some()
     );
+    database.cleanup().await;
+}
+
+/// Expiry is compared at microsecond precision on every backend: a flow whose stored expiry is
+/// one microsecond after the reading is live and reads back with that expiry, and one whose
+/// expiry is one microsecond before it is dead.
+async fn login_expiry_has_microsecond_precision(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let db = &database.db;
+    let (_, store) = stores(db).await;
+    let clock = ManualClock::at(T0);
+    let (live, dead, binding) = (
+        StateHash::of("micro-live"),
+        StateHash::of("micro-dead"),
+        browser(),
+    );
+    for state in [&live, &dead] {
+        start(db, &store, &*clock, new_login(state, &binding))
+            .await
+            .expect("start");
+    }
+    let reading = T0 + 60;
+    set_login_expiry(db, &live, at(reading) + MICROSECOND).await;
+    set_login_expiry(db, &dead, at(reading) - MICROSECOND).await;
+    clock.set(reading);
+    let consumed = consume_login(db, &store, &*clock, &live, &binding)
+        .await
+        .expect("consume")
+        .expect("live one microsecond before its expiry");
+    assert_eq!(consumed.expires_at(), at(reading) + MICROSECOND);
+    assert_eq!(
+        consume_login(db, &store, &*clock, &dead, &binding)
+            .await
+            .expect("consume"),
+        None,
+        "dead one microsecond after its expiry"
+    );
+    database.cleanup().await;
+}
+
+/// D1 for inserts (`PostgreSQL` and `MySQL`): a login flow whose insert waited for a lock is
+/// dated after the wait and lives its whole lifetime from then. Another transaction inserted the
+/// same key and pauses after its insert, holding the key; the second insert waits for it (seen in
+/// the lock-wait view) while the clock reads `T0`. The clock then moves to `T0 + 60` and the
+/// first rolls back; the second, paused right after its insert, has read no clock yet, and its
+/// flow is created at `T0 + 60`.
+async fn a_login_insert_reads_the_clock_after_the_insert(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let (_, store) = stores(&database.db).await;
+    let (state, binding) = (StateHash::of("contended"), browser());
+    let mut connections = database.racing_connections(2).await;
+    let (waiter_db, holder_db) = (
+        connections.pop().expect("one"),
+        connections.pop().expect("two"),
+    );
+    let scenario = Scenario::new();
+    let inserted = scenario.arm("external_auth_flows.inserted").expect("arm");
+    let holder = scenario.spawn("holder", {
+        let (store, state, binding) = (store.clone(), state.clone(), binding.clone());
+        async move {
+            let clock = ManualClock::at(T0);
+            start_rolled_back(&holder_db, &store, &*clock, new_login(&state, &binding)).await
+        }
+    });
+    let holder_paused = inserted.reached().await.expect("the holder inserted");
+    let clock = LockAwareClock::new(T0, T0 + 60);
+    let waiter = scenario.spawn("waiter", {
+        let (store, clock, state, binding) =
+            (store.clone(), clock.clone(), state.clone(), binding.clone());
+        async move { start(&waiter_db, &store, &*clock, new_login(&state, &binding)).await }
+    });
+    database.wait_for_lock_waiter(|| waiter.is_finished()).await;
+    clock.release();
+    holder_paused.release();
+    assert!(matches!(
+        holder.join().await.expect("holder"),
+        Err(ExternalAuthStoreError::Clock)
+    ));
+    let waiter_paused = inserted.reached().await.expect("the waiter inserted");
+    assert_eq!(
+        clock.reads_while_held(),
+        0,
+        "no clock read before the insert"
+    );
+    waiter_paused.release();
+    let expires_at = waiter.join().await.expect("waiter").expect("start");
+    assert_eq!(expires_at, at(T0 + 60 + i64::from(LOGIN_TTL)));
+    assert_eq!(clock.reads_while_held(), 0);
+    let consumed = consume_login(
+        &database.db,
+        &store,
+        &*ManualClock::at(T0 + 60 + i64::from(LOGIN_TTL) - 1),
+        &state,
+        &binding,
+    )
+    .await
+    .expect("consume")
+    .expect("live for its whole lifetime after the wait");
+    assert_eq!(consumed.created_at(), at(T0 + 60));
+    database.cleanup().await;
+}
+
+/// Which flow [`consume_on`] consumes.
+#[derive(Clone)]
+enum Consumed {
+    Login(StateHash),
+    Pending(FlowHash),
+}
+
+/// Consumes `target` for `binding` on its own pool, then closes the pool; whether it got the flow.
+async fn consume_on(
+    db: DatabaseConnection,
+    store: ExternalAuthFlowStore,
+    clock: Arc<ManualClock>,
+    target: Consumed,
+    binding: BrowserBinding,
+) -> Outcome<bool> {
+    let consumed = match &target {
+        Consumed::Login(state) => consume_login(&db, &store, &*clock, state, &binding)
+            .await
+            .map(|flow| flow.is_some()),
+        Consumed::Pending(flow) => consume_pending(&db, &store, &*clock, flow, &binding)
+            .await
+            .map(|flow| flow.is_some()),
+    };
+    db.close().await.expect("close");
+    consumed
+}
+
+/// Single consumption across independent pools (on `SQLite`, two writer pools on the same file,
+/// as two product processes open it): the first consumer pauses holding the flow (on `SQLite`,
+/// the writer lock its `BEGIN IMMEDIATE` took), the second connects and waits on the database
+/// (seen in the lock-wait view on `PostgreSQL` and `MySQL`; on `SQLite`, still unfinished after a
+/// grace period, since `SQLite` has no lock-wait view). Once the first commits, the second gets
+/// `None`: no busy error and no second payload. Login flows, then pending flows.
+async fn independent_pools_consume_once(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let (_, store) = stores(&database.db).await;
+    let clock = ManualClock::at(T0);
+    let (state, binding) = (StateHash::of("two-pools"), browser());
+    start(&database.db, &store, &*clock, new_login(&state, &binding))
+        .await
+        .expect("start");
+    let (flow, _) = pending_flow(&database.db, &store, &*clock, "two-pools").await;
+    for point in [
+        "external_auth_login_flows.consume.locked",
+        "external_auth_pending_flows.locked",
+    ] {
+        let mut pools = database.independent_connections(2).await;
+        let (second_db, first_db) = (pools.pop().expect("one"), pools.pop().expect("two"));
+        let target = if point == "external_auth_pending_flows.locked" {
+            Consumed::Pending(flow.clone())
+        } else {
+            Consumed::Login(state.clone())
+        };
+        let consume = |db: DatabaseConnection| {
+            consume_on(db, store.clone(), clock.clone(), target.clone(), browser())
+        };
+        let scenario = Scenario::new();
+        let locked = scenario.arm(point).expect("arm");
+        let first = scenario.spawn("first", consume(first_db));
+        let first_holds = locked.reached().await.expect("the first holds the flow");
+        let (connected, reached) = tokio::sync::oneshot::channel();
+        let second_consumption = consume(second_db.clone());
+        let second = tokio::spawn(async move {
+            second_db.ping().await.expect("the second pool connects");
+            connected.send(()).expect("signal");
+            second_consumption.await
+        });
+        reached.await.expect("the second connected");
+        if backend == Backend::Sqlite {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(
+                !second.is_finished(),
+                "{point}: the second waits for the writer lock"
+            );
+        } else {
+            database.wait_for_lock_waiter(|| second.is_finished()).await;
+        }
+        first_holds.release();
+        assert!(
+            first.join().await.expect("first").expect("first consumes"),
+            "{point}"
+        );
+        assert!(
+            !second.await.expect("second").expect("no busy error"),
+            "{point}: no second payload"
+        );
+    }
     database.cleanup().await;
 }
 
@@ -534,6 +789,94 @@ async fn pending_flows_expire_and_are_consumed_once(backend: Backend) {
     database.cleanup().await;
 }
 
+/// Pending flows also compare their expiry at microsecond precision on every backend.
+async fn pending_expiry_has_microsecond_precision(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let db = &database.db;
+    let (_, store) = stores(db).await;
+    let clock = ManualClock::at(T0);
+    let (live, _) = pending_flow(db, &store, &*clock, "micro-live").await;
+    let (dead, _) = pending_flow(db, &store, &*clock, "micro-dead").await;
+    let reading = T0 + 60;
+    set_pending_expiry(db, &live, at(reading) + MICROSECOND).await;
+    set_pending_expiry(db, &dead, at(reading) - MICROSECOND).await;
+    clock.set(reading);
+    assert_eq!(
+        lock_pending(db, &store, &*clock, &live, &browser())
+            .await
+            .expect("live one microsecond before its expiry")
+            .expires_at,
+        at(reading) + MICROSECOND
+    );
+    assert_eq!(
+        lock_pending(db, &store, &*clock, &dead, &browser()).await,
+        None,
+        "dead one microsecond after its expiry"
+    );
+    database.cleanup().await;
+}
+
+/// D1 for the pending insert (`PostgreSQL` and `MySQL`), as for login flows: a pending flow whose
+/// insert waited for another transaction's insert of the same key is dated after the wait.
+async fn a_pending_insert_reads_the_clock_after_the_insert(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let (_, store) = stores(&database.db).await;
+    let origin = consumed_origin(&database.db, &store, &*ManualClock::at(T0), "origin").await;
+    let flow = FlowHash::of("contended-pending");
+    let mut connections = database.racing_connections(2).await;
+    let (waiter_db, holder_db) = (
+        connections.pop().expect("one"),
+        connections.pop().expect("two"),
+    );
+    let scenario = Scenario::new();
+    let inserted = scenario.arm("external_auth_flows.inserted").expect("arm");
+    let holder = scenario.spawn("holder", {
+        let (store, origin, flow) = (store.clone(), origin.clone(), flow.clone());
+        async move {
+            let clock = ManualClock::at(T0);
+            insert_pending(&holder_db, &store, &*clock, &origin, &flow, true).await
+        }
+    });
+    let holder_paused = inserted.reached().await.expect("the holder inserted");
+    let clock = LockAwareClock::new(T0, T0 + 60);
+    let waiter = scenario.spawn("waiter", {
+        let (store, clock, origin, flow) =
+            (store.clone(), clock.clone(), origin.clone(), flow.clone());
+        async move { insert_pending(&waiter_db, &store, &*clock, &origin, &flow, false).await }
+    });
+    database.wait_for_lock_waiter(|| waiter.is_finished()).await;
+    clock.release();
+    holder_paused.release();
+    assert!(matches!(
+        holder.join().await.expect("holder"),
+        Err(ExternalAuthStoreError::Clock)
+    ));
+    let waiter_paused = inserted.reached().await.expect("the waiter inserted");
+    assert_eq!(
+        clock.reads_while_held(),
+        0,
+        "no clock read before the insert"
+    );
+    waiter_paused.release();
+    let created = waiter.join().await.expect("waiter").expect("insert");
+    assert_eq!(created.created_at, at(T0 + 60));
+    assert_eq!(created.expires_at, at(T0 + 60 + i64::from(PENDING_TTL)));
+    assert_eq!(clock.reads_while_held(), 0);
+    assert_eq!(
+        lock_pending(
+            &database.db,
+            &store,
+            &*ManualClock::at(T0 + 60 + i64::from(PENDING_TTL) - 1),
+            &flow,
+            &browser(),
+        )
+        .await,
+        Some(created),
+        "stored as returned, live for its whole lifetime after the wait"
+    );
+    database.cleanup().await;
+}
+
 /// An offer of a shape this store does not write (an unknown basis, a confirmed-email offer
 /// without an email or with an empty one, a password offer with an email) reads as no offer:
 /// fail closed.
@@ -617,6 +960,31 @@ async fn delete_expired_honours_the_limit(backend: Backend) {
     database.cleanup().await;
 }
 
+/// A failure reading the pending table keeps the login flows the same call already deleted: the
+/// pending table is gone, the call fails, and the expired login flows are deleted anyway.
+async fn a_failed_pending_read_keeps_the_login_cleanup(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let db = &database.db;
+    let (_, store) = stores(db).await;
+    let clock = ManualClock::at(T0);
+    for index in 0..2 {
+        let (state, binding) = (StateHash::of(&format!("stale-{index}")), browser());
+        start(db, &store, &*clock, new_login(&state, &binding))
+            .await
+            .expect("start");
+    }
+    db.execute_unprepared(&format!("DROP TABLE {PENDING_TABLE}"))
+        .await
+        .expect("the pending table becomes unreadable");
+    clock.set(T0 + i64::from(LOGIN_TTL));
+    assert!(matches!(
+        store.delete_expired(&*clock, NonZeroU32::MAX).await,
+        Err(ExternalAuthStoreError::Database(_))
+    ));
+    assert_eq!(count(db, LOGIN_TABLE).await, 0, "the login cleanup stays");
+    database.cleanup().await;
+}
+
 /// Values a column cannot hold are refused before any write; a zero lifetime and one leading past
 /// 9999-12-31 are refused.
 async fn values_are_refused_before_writing(backend: Backend) {
@@ -666,7 +1034,16 @@ async fn values_are_refused_before_writing(backend: Backend) {
             problem: ExternalAuthFieldProblem::NotPositive
         })
     ));
-    clock.set(253_402_300_799 - 10);
+    // The last storable second as the expiry is accepted; one past it is refused.
+    let edge = StateHash::of("edge");
+    clock.set(253_402_300_799 - i64::from(LOGIN_TTL));
+    assert_eq!(
+        start(db, &store, &*clock, new_login(&edge, &binding))
+            .await
+            .expect("expires at the last storable second"),
+        at(253_402_300_799)
+    );
+    clock.set(253_402_300_799 - i64::from(LOGIN_TTL) + 1);
     let error = start(db, &store, &*clock, new_login(&state, &binding))
         .await
         .expect_err("past the stored range");
@@ -682,8 +1059,32 @@ async fn values_are_refused_before_writing(backend: Backend) {
         start(db, &store, &*clock, new_login(&state, &binding)).await,
         Err(ExternalAuthStoreError::Clock)
     ));
-    assert_eq!(count(db, LOGIN_TABLE).await, 0);
+    assert_eq!(
+        count(db, LOGIN_TABLE).await,
+        1,
+        "only the edge flow was written"
+    );
     database.cleanup().await;
+}
+
+/// Stored times are truncated to microseconds and kept between the epoch and
+/// 9999-12-31T23:59:59.999999Z.
+#[test]
+fn stored_times_are_microseconds() {
+    let stored = |seconds, nanos| {
+        super::super::stored_timestamp(DateTime::from_timestamp(seconds, nanos).expect("time"))
+    };
+    assert_eq!(
+        stored(T0, 123_456_789),
+        DateTime::from_timestamp(T0, 123_456_000)
+    );
+    assert_eq!(stored(0, 0), Some(DateTime::UNIX_EPOCH));
+    assert_eq!(stored(-1, 999_999_999), None, "before the epoch");
+    assert_eq!(
+        stored(253_402_300_799, 999_999_999),
+        DateTime::from_timestamp(253_402_300_799, 999_999_000)
+    );
+    assert_eq!(stored(253_402_300_800, 0), None, "after 9999-12-31");
 }
 
 /// The hashes are SHA-256 in lowercase hex, never the secret itself.
@@ -709,15 +1110,21 @@ fn flow_keys_are_hashes() {
 
 async fn contract(backend: Backend) {
     login_flows_are_bound_and_single_use(backend).await;
+    login_expiry_has_microsecond_precision(backend).await;
     concurrent_callbacks_have_one_winner(backend).await;
+    independent_pools_consume_once(backend).await;
     if backend != Backend::Sqlite {
         a_callback_reads_the_clock_after_the_lock(backend).await;
+        a_login_insert_reads_the_clock_after_the_insert(backend).await;
+        a_pending_insert_reads_the_clock_after_the_insert(backend).await;
     }
     a_consumption_rolls_back_with_the_transaction(backend).await;
     pending_flows_follow_their_browser(backend).await;
+    pending_expiry_has_microsecond_precision(backend).await;
     pending_flows_expire_and_are_consumed_once(backend).await;
     stored_offers_fail_closed(backend).await;
     delete_expired_honours_the_limit(backend).await;
+    a_failed_pending_read_keeps_the_login_cleanup(backend).await;
     values_are_refused_before_writing(backend).await;
 }
 

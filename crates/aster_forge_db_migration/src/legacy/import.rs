@@ -664,9 +664,9 @@ impl LegacyImport {
             })
     }
 
-    /// The value of a key `column` (primary or unique) for the source row `s`: derived from it for a
-    /// [`DerivedValue::Column`] or [`DerivedValue::PrefixedText`] column, which the legacy table
-    /// lacks, read from it otherwise.
+    /// The value of a key `column` (primary or unique) for the source row `s`: derived from it
+    /// for a [`DerivedValue::Column`] or [`DerivedValue::PrefixedText`] column, which the legacy
+    /// table lacks, read from it otherwise.
     fn source_value(&self, backend: DatabaseBackend, column: &str) -> String {
         self.derived
             .iter()

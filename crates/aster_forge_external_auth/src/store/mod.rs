@@ -10,13 +10,15 @@
 //! Every write takes auth's [`AuthTxn`](aster_forge_auth::AuthTxn) witness at its stage of the
 //! global lock order (account → **flow** → mfa → cooldown → token → **identity**), locks its row
 //! first and reads the clock after the lock, so a write that waited records the time it ran at.
-//! Stored times are whole seconds. There are no foreign keys to the product's accounts or
-//! providers (RFC 0001): the product calls the deletes its foreign-key cascades did before.
+//! Stored times have microsecond precision, as in the other Forge tables: every time the stores
+//! write or compare is truncated to microseconds, so all three backends hold and compare the same
+//! values. There are no foreign keys to the product's accounts or providers (RFC 0001): the
+//! product calls the deletes its foreign-key cascades did before.
 
 use aster_forge_auth::Clock;
 use aster_forge_db::DbError;
 use aster_forge_db::schema::ReverseDns;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound as _, TimeDelta, Utc};
 
 mod entity;
 mod flows;
@@ -39,9 +41,15 @@ pub(crate) use flows::ExternalAuthFlowStore;
 /// (`com.astercosm.forge.external_auth/<entry>`) and the stores' `ForgeStore::DOMAIN`.
 pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.external_auth");
 
-/// The latest second every backend stores: 9999-12-31T23:59:59Z, where `MySQL`'s `datetime(6)`
-/// ends.
-const STORED_MAX_SECS: i64 = 253_402_300_799;
+/// The finest timestamp precision every backend stores: microseconds (`MySQL`'s `datetime(6)`,
+/// `PostgreSQL`'s `timestamptz`). `SQLite` would keep nanoseconds, so the stores truncate every
+/// time they write or compare to this, as the runtime, mail and audit stores do (#275 unifies
+/// the helper).
+const STORED_SUBSEC_DIGITS: u16 = 6;
+
+/// The last instant every backend stores, in microseconds since the epoch:
+/// 9999-12-31T23:59:59.999999Z, where `MySQL`'s `datetime(6)` ends.
+const STORED_MAX_MICROS: i64 = 253_402_300_799_999_999;
 
 /// The value an [`ExternalAuthStoreError::InvalidEntry`] refers to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -181,13 +189,28 @@ fn check_text(
     Ok(())
 }
 
-/// One clock reading in whole seconds, within what every backend stores.
+/// `at` as every backend stores it (truncated to microseconds), if it lies between the epoch and
+/// 9999-12-31T23:59:59.999999Z.
+fn stored_timestamp(at: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let at = at.trunc_subsecs(STORED_SUBSEC_DIGITS);
+    (0..=STORED_MAX_MICROS)
+        .contains(&at.timestamp_micros())
+        .then_some(at)
+}
+
+/// One clock reading as the stores keep it, within what every backend stores. Auth's `Clock`
+/// reads whole seconds until #219 gives it microseconds; the stores already keep and compare
+/// microseconds, so a finer clock needs no change here.
 fn read_clock(clock: &dyn Clock) -> Result<DateTime<Utc>> {
     let unix = clock
         .now_unix_seconds()
         .map_err(|_| ExternalAuthStoreError::Clock)?;
-    if !(0..=STORED_MAX_SECS).contains(&unix) {
-        return Err(ExternalAuthStoreError::Clock);
-    }
-    DateTime::from_timestamp(unix, 0).ok_or(ExternalAuthStoreError::Clock)
+    DateTime::from_timestamp(unix, 0)
+        .and_then(stored_timestamp)
+        .ok_or(ExternalAuthStoreError::Clock)
+}
+
+/// `now + lifetime` as stored, `None` past what every backend stores.
+fn stored_after(now: DateTime<Utc>, lifetime: TimeDelta) -> Option<DateTime<Utc>> {
+    now.checked_add_signed(lifetime).and_then(stored_timestamp)
 }

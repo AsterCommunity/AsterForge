@@ -45,9 +45,9 @@ pub(crate) struct Model {
     /// The confirmed email an offer rests on.
     #[sea_orm(column_type = "String(StringLen::N(255))")]
     pub(crate) offer_email: Option<String>,
-    /// When it was created (whole seconds).
+    /// When it was created (microsecond precision).
     pub(crate) created_at: DateTimeUtc,
-    /// When it stops being accepted (whole seconds).
+    /// When it stops being accepted (microsecond precision).
     pub(crate) expires_at: DateTimeUtc,
     /// When it was consumed.
     pub(crate) consumed_at: Option<DateTimeUtc>,

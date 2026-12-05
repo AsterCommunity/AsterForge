@@ -142,6 +142,27 @@ impl TestDatabase {
         connections
     }
 
+    /// `n` independent pools on this database: on `SQLite` each is its own one-connection writer
+    /// pool on the same file, as two product processes would open it; on `PostgreSQL` and
+    /// `MySQL` the same as [`Self::racing_connections`].
+    pub(crate) async fn independent_connections(&self, n: usize) -> Vec<DatabaseConnection> {
+        match &self.owner {
+            Owner::Sqlite(directory) => {
+                let mut connections = Vec::with_capacity(n);
+                for _ in 0..n {
+                    connections.push(
+                        Database::connect(sqlite_options(directory))
+                            .await
+                            .expect("another sqlite pool"),
+                    );
+                }
+                connections
+            }
+            #[cfg(feature = "database-container-tests")]
+            _ => self.racing_connections(n).await,
+        }
+    }
+
     /// The sessions of this database waiting for a row lock right now (`pg_stat_activity` on
     /// `PostgreSQL`, `performance_schema.data_lock_waits` on `MySQL`). `SQLite` has no row locks.
     pub(crate) async fn lock_waiters(&self) -> i64 {
