@@ -9,7 +9,7 @@ AsterForge 是 Aster 产品共用的运行时地基和基础设施内核。它�
 接入时先判断代码属于哪一层：
 
 - **产品语义**：用户、团队、权限、业务状态机、数据库实体、配置存储方式，留在产品仓库。
-- **共享机制**：runtime component、health/startup/shutdown、分页、缓存、数据库连接、基础设施 schema/store、指标接口、任务租约、mail outbox、audit log 查询、重试分类、路径和 URL 规范化，放在 Forge。
+- **共享机制**：runtime component、health/startup/shutdown、分页、缓存、数据库连接、Forge 自有表和它们的 store、指标接口、任务租约、mail outbox、audit log 查询、重试分类、路径和 URL 规范化，放在 Forge。
 - **适配边界**：把 Forge 的通用错误、trait、配置结构映射到产品错误、产品指标和产品 repository。
 
 ## 推荐接入顺序
@@ -18,10 +18,10 @@ AsterForge 是 Aster 产品共用的运行时地基和基础设施内核。它�
 
 1. 先定 `main.rs`：使用 `AsterRuntime::builder().component(...).run().await?`，入口只负责资源初始化和 component 注册。
 2. 再定基础设施 component：logging、metrics、panic hook、database、cache、config、task、mail、audit、HTTP server。
-3. 然后定数据库边界：产品 migration 调用 Forge schema/index builder，产品实体和历史 migration ownership 留在产品仓库。
+3. 然后定数据库边界：Forge 自有表（`aster_forge_*`）由拥有它的领域 crate 交付迁移集合（`aster_forge_audit::migrations()` 等），产品启动时用 `ForgeMigrations::new().extend(...)` 列出用到的领域，交给 `aster_forge_db_migration::run_product_migrations`：它在迁移锁内先跑这些 Forge 条目、再跑产品 Migrator、然后校验 Forge 历史，提交并释放锁后校验每个领域的表和列，最后返回 `ForgeReady`，各领域的 store 从它构造；产品只经这些 store 使用 Forge 表，不建表、不写 SQL（[RFC 0001](/rfcs/0001-crate-layers-and-domain-owned-tables/)）。产品实体、产品 migration 列表和历史 migration ownership 留在产品仓库。
 4. 最后替换零散 helper：validation、API helper、URL/path/id/number 工具、storage key、external auth connector 等。
 
-旧项目接入时可以分批推进，但每一批都要先问清楚：这是单个函数复用，还是应该把 component、schema builder、store、runner、registry、query 机械层一起收进 Forge。先看[新项目接入指南](/guide/new-project-integration/)，把 `main.rs`、runtime component、migration、audit、mail、task 和 config/cache 的目标形态定住，再逐个 crate 落地。
+旧项目接入时可以分批推进，但每一批都要先问清楚：这是单个函数复用，还是应该把 component、表和迁移集合、store、runner、registry、query 机械层一起收进 Forge。先看[新项目接入指南](/guide/new-project-integration/)，把 `main.rs`、runtime component、migration、audit、mail、task 和 config/cache 的目标形态定住，再逐个 crate 落地。
 
 ## 文档结构
 
@@ -44,7 +44,7 @@ Forge 默认不做下面这些事：
 - 不替产品仓库决定用户可见错误文案。
 - 不隐藏需要调用方显式处理的外部系统失败。
 
-如果一个功能看起来“可以抽”，但抽出来以后会让产品仓库无法表达自己的业务边界，那就先别抽。反过来，如果它已经是多个产品共享的 runtime/component/schema/store/runner/query 机械层，就不要只抽一个小函数糊弄过去，要把公共内核收完整。
+如果一个功能看起来“可以抽”，但抽出来以后会让产品仓库无法表达自己的业务边界，那就先别抽。反过来，如果它已经是多个产品共享的 runtime/component/表与 store/runner/query 机械层，就不要只抽一个小函数糊弄过去，要把公共内核收完整。
 
 ## 协议枚举代码生成
 

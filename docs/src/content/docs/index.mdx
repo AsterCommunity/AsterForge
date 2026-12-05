@@ -52,7 +52,7 @@ aster_forge_runtime::AsterRuntime::builder()
     .await?;
 ```
 
-产品仓库仍然拥有 `AppState`、API route、业务 service、权限、产品实体、migration、audit action/detail 和 task payload/result。Forge 拥有可复用的生命周期、schema builder、store、runner、registry、hook 和跨进程协调机制。
+产品仓库仍然拥有 `AppState`、API route、业务 service、权限、产品实体、migration、audit action/detail 和 task payload/result。Forge 拥有可复用的生命周期、Forge 自有表（各领域 crate 交付自己的迁移集合）、store、runner、registry、hook 和跨进程协调机制。
 
 完整 crate 清单、每个 crate 的接入指南和 docs.rs API 参考见 [Crate 总览](/crates/)。
 
