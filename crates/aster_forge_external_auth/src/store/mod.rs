@@ -109,8 +109,6 @@ pub enum ExternalAuthFieldProblem {
     ContainsControl,
     /// The number is zero.
     NotPositive,
-    /// The time the value leads to lies after 9999-12-31, the last time every backend stores.
-    OutsideStoredRange,
 }
 
 impl std::fmt::Display for ExternalAuthFieldProblem {
@@ -120,7 +118,6 @@ impl std::fmt::Display for ExternalAuthFieldProblem {
             Self::TooLong { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
             Self::ContainsControl => formatter.write_str("must not contain control characters"),
             Self::NotPositive => formatter.write_str("must be positive"),
-            Self::OutsideStoredRange => formatter.write_str("must not lead past 9999-12-31 (UTC)"),
         }
     }
 }
@@ -142,8 +139,13 @@ pub enum ExternalAuthStoreError {
         /// Why it was refused.
         problem: ExternalAuthFieldProblem,
     },
-    /// The clock failed or reads before the epoch or after 9999-12-31, the last time every
-    /// backend stores.
+    /// The clock failed, reads before the epoch or after 9999-12-31 (the last time every backend
+    /// stores), or reads so late that a new sign-in flow's expiry would fall after that time (a
+    /// flow lifetime is at most `u32::MAX` seconds, about 136 years, so only a clock past the year
+    /// 9863 gets there). A flow insert reads the clock
+    /// after its row is written, so this error, like [`Self::Database`], can come after a write:
+    /// the caller's transaction must roll back (`with_auth_transaction` does on `Err`), and a row
+    /// committed anyway still carries its placeholder times (the epoch), so it is already expired.
     #[error("the clock is outside the range the external auth stores can use")]
     Clock,
     /// A database operation failed. The [`DbError`] (its `source()`) carries Forge's

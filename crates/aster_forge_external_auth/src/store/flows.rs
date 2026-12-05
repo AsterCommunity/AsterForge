@@ -25,8 +25,8 @@ use sea_orm::{
 use super::identities::link::SNAPSHOT_MAX_BYTES;
 use super::types::{IdentityNamespace, IdentitySubject, ProviderId};
 use super::{
-    DOMAIN, ExternalAuthField, ExternalAuthFieldProblem, Result, check_text, database, invalid,
-    login_flow, pending_flow, read_clock, stored_after,
+    DOMAIN, ExternalAuthField, ExternalAuthStoreError, Result, check_text, database, login_flow,
+    pending_flow, read_clock, stored_after,
 };
 
 mod values;
@@ -199,12 +199,11 @@ impl ForgeStore for ExternalAuthFlowStore {
 /// transaction commits without them is already expired.
 const UNSTAMPED: DateTime<Utc> = DateTime::UNIX_EPOCH;
 
-/// `now + lifetime`, if every backend stores it.
+/// `now + lifetime`, if every backend stores it. Only called after a row is inserted in
+/// `stamp_inserted`, so an overflow maps to `Clock` (the row is already expired at the epoch).
 fn expiry(now: DateTime<Utc>, lifetime: FlowLifetime) -> Result<DateTime<Utc>> {
-    stored_after(now, TimeDelta::seconds(i64::from(lifetime.as_secs()))).ok_or(invalid(
-        ExternalAuthField::Lifetime,
-        ExternalAuthFieldProblem::OutsideStoredRange,
-    ))
+    stored_after(now, TimeDelta::seconds(i64::from(lifetime.as_secs())))
+        .ok_or(ExternalAuthStoreError::Clock)
 }
 
 /// The clock-after-the-lock step of both inserts (D1). The row `key` names was just inserted in
@@ -243,9 +242,13 @@ impl ExternalAuthFlowStore {
     ///
     /// # Errors
     ///
-    /// [`super::ExternalAuthStoreError::InvalidEntry`] for a value its column cannot hold;
-    /// [`super::ExternalAuthStoreError::Clock`]; [`super::ExternalAuthStoreError::Database`], also for a `state`
-    /// whose hash is taken (a 256-bit `state` never repeats).
+    /// [`super::ExternalAuthStoreError::InvalidEntry`] for a value its column cannot hold (and
+    /// nothing is written then); [`super::ExternalAuthStoreError::Clock`] and
+    /// [`super::ExternalAuthStoreError::Database`], which are read after the row is inserted, so
+    /// they can come after a write: the caller's transaction must roll back
+    /// (`with_auth_transaction` does on `Err`), and a row committed anyway keeps its placeholder
+    /// epoch times, so it is already expired. A `Database` error is also taken for a `state` whose
+    /// hash is taken (a 256-bit `state` never repeats).
     pub(crate) async fn insert_login_in<H>(
         &self,
         txn: &AuthTxn<'_, Flow, H>,
@@ -354,9 +357,13 @@ impl ExternalAuthFlowStore {
     ///
     /// # Errors
     ///
-    /// [`super::ExternalAuthStoreError::InvalidEntry`] for a value its column cannot hold;
-    /// [`super::ExternalAuthStoreError::Clock`]; [`super::ExternalAuthStoreError::Database`], also for a taken
-    /// flow hash (a 256-bit flow token never repeats).
+    /// [`super::ExternalAuthStoreError::InvalidEntry`] for a value its column cannot hold (and
+    /// nothing is written then); [`super::ExternalAuthStoreError::Clock`] and
+    /// [`super::ExternalAuthStoreError::Database`], which are read after the row is inserted, so
+    /// they can come after a write: the caller's transaction must roll back
+    /// (`with_auth_transaction` does on `Err`), and a row committed anyway keeps its placeholder
+    /// epoch times, so it is already expired. A `Database` error is also taken for a flow hash
+    /// (a 256-bit flow token never repeats).
     pub(crate) async fn insert_pending_in<H>(
         &self,
         txn: &AuthTxn<'_, Flow, H>,

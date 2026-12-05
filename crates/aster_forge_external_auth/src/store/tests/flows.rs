@@ -985,8 +985,8 @@ async fn a_failed_pending_read_keeps_the_login_cleanup(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Values a column cannot hold are refused before any write; a zero lifetime and one leading past
-/// 9999-12-31 are refused.
+/// Values a column cannot hold are refused before any write, and a zero lifetime is refused; an
+/// expiry at the last storable second is accepted, and a clock before the epoch fails.
 async fn values_are_refused_before_writing(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
@@ -1034,7 +1034,7 @@ async fn values_are_refused_before_writing(backend: Backend) {
             problem: ExternalAuthFieldProblem::NotPositive
         })
     ));
-    // The last storable second as the expiry is accepted; one past it is refused.
+    // The last storable second as the expiry is accepted.
     let edge = StateHash::of("edge");
     clock.set(253_402_300_799 - i64::from(LOGIN_TTL));
     assert_eq!(
@@ -1043,17 +1043,6 @@ async fn values_are_refused_before_writing(backend: Backend) {
             .expect("expires at the last storable second"),
         at(253_402_300_799)
     );
-    clock.set(253_402_300_799 - i64::from(LOGIN_TTL) + 1);
-    let error = start(db, &store, &*clock, new_login(&state, &binding))
-        .await
-        .expect_err("past the stored range");
-    assert!(matches!(
-        error,
-        ExternalAuthStoreError::InvalidEntry {
-            field: ExternalAuthField::Lifetime,
-            problem: ExternalAuthFieldProblem::OutsideStoredRange
-        }
-    ));
     clock.set(-1);
     assert!(matches!(
         start(db, &store, &*clock, new_login(&state, &binding)).await,
@@ -1063,6 +1052,83 @@ async fn values_are_refused_before_writing(backend: Backend) {
         count(db, LOGIN_TABLE).await,
         1,
         "only the edge flow was written"
+    );
+    database.cleanup().await;
+}
+
+/// An expiry past 9999-12-31 is found only after the insert (the clock is read after it), so it
+/// is [`ExternalAuthStoreError::Clock`], never `InvalidEntry` (which promises nothing was
+/// written). Through `with_auth_transaction` the insert rolls back, for login and pending flows
+/// alike; a caller that swallows the error and commits keeps a row dated at the epoch, which no
+/// step takes and the cleanup removes.
+async fn an_expiry_past_the_stored_range_fails_after_the_insert(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let db = &database.db;
+    let (_, store) = stores(db).await;
+    let clock = ManualClock::at(T0);
+    let binding = browser();
+    let origin = consumed_origin(db, &store, &*clock, "late-origin").await;
+    let (logins, pendings) = (count(db, LOGIN_TABLE).await, count(db, PENDING_TABLE).await);
+    // One second past the last start whose expiry is storable: the clock reading itself is
+    // storable, `now + lifetime` is not.
+    clock.set(253_402_300_799 - i64::from(LOGIN_TTL) + 1);
+    let late = StateHash::of("late");
+    let error = start(db, &store, &*clock, new_login(&late, &binding))
+        .await
+        .expect_err("login expiry past the stored range");
+    assert!(matches!(error, ExternalAuthStoreError::Clock), "{error}");
+    clock.set(253_402_300_799 - i64::from(PENDING_TTL) + 1);
+    let error = insert_pending(db, &store, &*clock, &origin, &FlowHash::of("late"), false)
+        .await
+        .expect_err("pending expiry past the stored range");
+    assert!(matches!(error, ExternalAuthStoreError::Clock), "{error}");
+    assert_eq!(
+        count(db, LOGIN_TABLE).await,
+        logins,
+        "the login insert rolled back"
+    );
+    assert_eq!(
+        count(db, PENDING_TABLE).await,
+        pendings,
+        "the pending insert rolled back"
+    );
+    // A caller that ignores the error and commits anyway.
+    clock.set(253_402_300_799 - i64::from(LOGIN_TTL) + 1);
+    let swallowed: Outcome<()> = with_auth_transaction(db, async |auth| {
+        let flow_stage = auth.advance::<Flow>();
+        let inserted = store
+            .insert_login_in(
+                &flow_stage,
+                &*clock,
+                new_login(&late, &binding),
+                ttl(LOGIN_TTL),
+            )
+            .await;
+        assert!(
+            matches!(inserted, Err(ExternalAuthStoreError::Clock)),
+            "{inserted:?}"
+        );
+        Ok(())
+    })
+    .await;
+    swallowed.expect("committed anyway");
+    let row = login_flow::Entity::find_by_id(late.as_str().to_owned())
+        .one(db)
+        .await
+        .expect("read")
+        .expect("the committed row");
+    assert_eq!(
+        (row.created_at, row.expires_at),
+        (DateTime::UNIX_EPOCH, DateTime::UNIX_EPOCH),
+        "unstamped"
+    );
+    clock.set(T0);
+    assert!(
+        consume_login(db, &store, &*clock, &late, &binding)
+            .await
+            .expect("consume")
+            .is_none(),
+        "already expired"
     );
     database.cleanup().await;
 }
@@ -1126,6 +1192,7 @@ async fn contract(backend: Backend) {
     delete_expired_honours_the_limit(backend).await;
     a_failed_pending_read_keeps_the_login_cleanup(backend).await;
     values_are_refused_before_writing(backend).await;
+    an_expiry_past_the_stored_range_fails_after_the_insert(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

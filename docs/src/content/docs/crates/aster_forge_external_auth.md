@@ -64,7 +64,7 @@ aster_forge_external_auth = {
 
 - 身份按 (namespace, subject) 唯一，也按 (provider, subject) 唯一，每个账号每个 provider 最多一个身份。三个键在 MySQL 上都按字节比较（`utf8mb4_0900_bin`），大小写和尾部空格都区分。
 - provider 栅栏：身份只能经由关联它的 provider 登录。同 issuer 的第二个 provider 配置不能冒用它。
-- 所有写操作都接收 `aster_forge_auth` 的 `AuthTxn` 加锁顺序见证（流程在 `Flow` 阶段，身份在 `Identity` 阶段），先锁行再读时钟。新建流程时先插入行（拿到键上的锁，等完挡住插入的锁），再读时钟写入创建与到期时间，等锁不会吃掉流程的有效期。存储的时间精确到微秒，与 Forge 其他表一致（`aster_forge_auth` 的 `Clock` 在 #219 之前仍只给整秒）。
+- 所有写操作都接收 `aster_forge_auth` 的 `AuthTxn` 加锁顺序见证（流程在 `Flow` 阶段，身份在 `Identity` 阶段），先锁行再读时钟。新建流程时先插入行（拿到键上的锁，等完挡住插入的锁），再读时钟写入创建与到期时间，等锁不会吃掉流程的有效期。因此插入之后的 `Clock`（含到期时间超出 9999-12-31）和 `Database` 错误可能发生在写入之后：调用方的事务必须回滚（`with_auth_transaction` 遇到 `Err` 会回滚）；若仍被提交，这行的时间停在 epoch，已经过期。只有 `InvalidEntry` 保证什么都没写。存储的时间精确到微秒，与 Forge 其他表一致（`aster_forge_auth` 的 `Clock` 在 #219 之前仍只给整秒）。
 - `delete_expired` 先删过期的登录流程并提交，再用这一批剩下的额度读待关联流程；读待关联表失败时返回错误，但已删除的登录流程不会恢复。
 - 没有指向产品账号表和 provider 表的外键。产品删除账号时在同一个事务里调用 `delete_account_in`，删除 provider 时调用 `delete_for_provider_in`，替代原来的外键级联。被删 provider 的登录流程和待关联流程留到过期，kernel 拒绝其后的每一步。
 - 产品通过 `list_for_account`（按关联时间和 id 的游标分页）、`find` 和 `unlink_in` 实现"已关联账号"页面。至少保留一种登录方式由产品自己判断。
