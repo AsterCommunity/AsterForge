@@ -26,6 +26,8 @@ DOMAIN_CRATES = {
     # The lock-order witness alone, with the MFA tables of the `mfa` capability, and with the
     # verification token and cooldown tables of the `verification` capability.
     "aster_forge_auth": {"capabilities": ["", "mfa", "verification"], "backend": ""},
+    # The identity and flow tables; no provider driver (they need an HTTP client).
+    "aster_forge_external_auth": {"capabilities": [""], "backend": ""},
     # Builds without an SMTP TLS backend (#163), so its store alone reaches no TLS at all.
     "aster_forge_mail": {"capabilities": [""], "backend": ""},
     "aster_forge_runtime": {"capabilities": [""], "backend": ""},

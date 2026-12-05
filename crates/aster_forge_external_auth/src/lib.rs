@@ -8,6 +8,20 @@
 //! features so each backend can compile only the providers it supports. The default feature set
 //! enables `oidc` and generic `oauth2`; dedicated connectors such as `github`, `google`,
 //! `microsoft`, and `qq` must be enabled explicitly.
+//!
+//! Features for the external auth tables (RFC 0001), owned by this crate under the domain
+//! `com.astercosm.forge.external_auth`:
+//!
+//! - `store`: [`ExternalIdentityStore`] over `aster_forge_external_auth_identities` (which
+//!   product account each external identity is linked to; reads and deletes), plus the
+//!   crate-private login and pending flow tables of the sign-in kernel. Writes take
+//!   `aster_forge_auth`'s `AuthTxn` lock-order witness. Runtime-only consumers enable this
+//!   alone.
+//! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and the
+//!   legacy-table imports (`legacy`), for the component that runs the migrations.
+//!
+//! Neither feature selects a database TLS backend: the product selects it once on
+//! `aster_forge_db`.
 #![cfg_attr(
     not(test),
     deny(
@@ -22,9 +36,15 @@
 
 pub mod driver;
 mod error;
+#[cfg(feature = "migrations")]
+mod migrations;
 pub mod normalize;
 pub mod providers;
 pub mod registry;
+#[cfg(feature = "store")]
+mod store;
+#[cfg(all(test, feature = "migrations"))]
+mod test_database;
 pub mod types;
 
 pub use driver::{
@@ -33,7 +53,15 @@ pub use driver::{
     ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
 };
 pub use error::{ExternalAuthError, MapExternalAuthErr, Result};
+#[cfg(feature = "migrations")]
+pub use migrations::{legacy, migrations};
 pub use registry::{ExternalAuthProviderRegistry, default_registry};
+#[cfg(feature = "store")]
+pub use store::{
+    DOMAIN, ExternalAuthField, ExternalAuthFieldProblem, ExternalAuthStoreError, ExternalIdentity,
+    ExternalIdentityStore, IdentityCursor, IdentityId, IdentityNamespace, IdentityPage,
+    IdentitySubject, MAX_IDENTITY_PAGE, ProviderId,
+};
 pub use types::{
     EXTERNAL_AUTH_TYPE_STORAGE_LEN, ExternalAuthProtocol, ExternalAuthProviderKind,
     ExternalAuthProviderOptions, MicrosoftExternalAuthProviderOptions,

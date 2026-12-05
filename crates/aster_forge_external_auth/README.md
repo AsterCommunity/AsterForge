@@ -26,7 +26,7 @@ aster_forge_external_auth = { git = "https://github.com/AsterCommunity/AsterForg
 
 Default features: `oidc`, `oauth2`.
 
-Available features: `github`, `google`, `microsoft`, `oauth2`, `oidc`, `openapi`, `qq`, `sea-orm`. Select features according to the integration documentation.
+Available features: `github`, `google`, `microsoft`, `migrations`, `oauth2`, `oidc`, `openapi`, `qq`, `sea-orm`, `store`. `store` and `migrations` add the external identity and sign-in flow tables this crate owns. Select features according to the integration documentation.
 
 HTTP encodings are explicit; the crypto dependency selects only SHA-256. This crate chooses no TLS backend: connectors use the one the product compiles into `aster_forge_http` (RFC 0003).
 

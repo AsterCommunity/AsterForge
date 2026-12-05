@@ -1,8 +1,10 @@
 //! The derived columns of [`LegacyImport`], on every backend: a Forge table with a key derived
 //! from the legacy row in SQL ([`DerivedValue::PrefixedText`]) and bytes computed by Forge
-//! ([`DerivedValue::ComputedBytes`]). Every check runs before any write and the legacy table is
-//! never altered. `SQLite` always runs (in this container test target); `PostgreSQL` and `MySQL`
-//! use the shared test services.
+//! ([`DerivedValue::ComputedBytes`]), one whose primary key is a renamed legacy column
+//! ([`DerivedValue::Column`]), and configured names compared as the backend compares column
+//! names. Every check runs before any write and the legacy table is never altered. `SQLite`
+//! always runs (in this container test target); `PostgreSQL` and `MySQL` use the shared test
+//! services.
 
 mod common;
 
@@ -178,10 +180,10 @@ async fn column_names(db: &DatabaseConnection, table: &str) -> Vec<String> {
     names
 }
 
-async fn digests(db: &DatabaseConnection) -> Vec<(i64, Vec<u8>)> {
+async fn digests(db: &DatabaseConnection, table: &str) -> Vec<(i64, Vec<u8>)> {
     db.query_all_raw(Statement::from_string(
         db.get_database_backend(),
-        format!("SELECT id, digest FROM {FORGE_THINGS} ORDER BY id"),
+        format!("SELECT id, digest FROM {table} ORDER BY id"),
     ))
     .await
     .expect("digests")
@@ -251,7 +253,7 @@ async fn imports_across_compute_batches(db: &DatabaseConnection) {
     imported.sort_by_key(|row| row[0].as_deref().and_then(|id| id.parse::<i64>().ok()));
     assert_eq!(imported, expected);
     assert_eq!(
-        digests(db).await,
+        digests(db, FORGE_THINGS).await,
         expected
             .iter()
             .map(|row| {
@@ -341,6 +343,247 @@ async fn derived_columns(db: &DatabaseConnection) {
         .expect("drop");
 }
 
+/// A legacy table whose primary key the Forge table renames (`old_id` becomes `id`).
+const RENAMED: &str = "legacy_renamed";
+const FORGE_RENAMED: &str = "aster_forge_renamed";
+
+fn renamed_import() -> LegacyImport {
+    LegacyImport::new(RENAMED, FORGE_RENAMED, &["name"], &["id"]).derived_columns(&[
+        DerivedColumn {
+            column: "id",
+            value: DerivedValue::Column { from: "old_id" },
+        },
+        DerivedColumn {
+            column: "digest",
+            value: DerivedValue::ComputedBytes {
+                from: &["name"],
+                compute: name_digest,
+            },
+        },
+    ])
+}
+
+async fn insert_forge_renamed(db: &DatabaseConnection, id: i64, name: &str) {
+    db.execute(
+        Query::insert()
+            .into_table(Alias::new(FORGE_RENAMED))
+            .columns(["id", "name", "digest"].map(Alias::new))
+            .values_panic([id.into(), name.into(), padded(name).into()]),
+    )
+    .await
+    .expect("forge row");
+}
+
+/// The legacy table keyed by `old_id` with four rows (one keyed `i64::MIN`), and its empty Forge
+/// table keyed by `id`.
+async fn create_renamed(db: &DatabaseConnection) {
+    let manager = SchemaManager::new(db);
+    for table in [RENAMED, FORGE_RENAMED] {
+        db.execute_unprepared(&format!("DROP TABLE IF EXISTS {table}"))
+            .await
+            .expect("drop");
+    }
+    manager
+        .create_table(
+            Table::create()
+                .table(Alias::new(RENAMED))
+                .col(
+                    ColumnDef::new(Alias::new("old_id"))
+                        .big_integer()
+                        .not_null()
+                        .primary_key(),
+                )
+                .col(ColumnDef::new(Alias::new("name")).string_len(64).not_null())
+                .to_owned(),
+        )
+        .await
+        .expect("legacy renamed");
+    manager
+        .create_table(
+            Table::create()
+                .table(Alias::new(FORGE_RENAMED))
+                .col(
+                    ColumnDef::new(Alias::new("id"))
+                        .big_integer()
+                        .not_null()
+                        .primary_key(),
+                )
+                .col(ColumnDef::new(Alias::new("name")).string_len(64).not_null())
+                .col(
+                    ColumnDef::new(Alias::new("digest"))
+                        .binary_len(32)
+                        .not_null(),
+                )
+                .to_owned(),
+        )
+        .await
+        .expect("forge renamed");
+    let mut legacy = Query::insert();
+    legacy
+        .into_table(Alias::new(RENAMED))
+        .columns([Alias::new("old_id"), Alias::new("name")]);
+    for (id, name) in [(i64::MIN, "min"), (1, "one"), (2, "two"), (3, "three")] {
+        legacy.values_panic([id.into(), name.into()]);
+    }
+    db.execute(&legacy).await.expect("seed legacy");
+}
+
+/// A primary key copied from a renamed legacy column: the key comparisons (rows already
+/// imported, conflicting rows, the computed values' rows) read the legacy column. A Forge row
+/// with a legacy row's key but other content is a conflict; an interrupted run's row is found
+/// present and the rest is imported with its computed bytes.
+async fn mapped_primary_key(db: &DatabaseConnection) {
+    let manager = SchemaManager::new(db);
+    create_renamed(db).await;
+    // A Forge row with legacy row 2's key and other content.
+    insert_forge_renamed(db, 2, "product").await;
+    let error = renamed_import()
+        .run(&manager)
+        .await
+        .expect_err("same key, other content");
+    assert!(
+        matches!(
+            &error,
+            LegacyImportError::Conflicts { key, rows: 1, .. } if key == &["id".to_owned()]
+        ),
+        "{error:?}"
+    );
+    assert_eq!(count(db, RENAMED).await, 4);
+    db.execute_unprepared(&format!("DELETE FROM {FORGE_RENAMED}"))
+        .await
+        .expect("remove it");
+    // An interrupted earlier run copied row 2.
+    insert_forge_renamed(db, 2, "two").await;
+    assert_eq!(
+        renamed_import().run(&manager).await.expect("import"),
+        LegacyImportOutcome::Imported {
+            inserted: 3,
+            already_present: 1
+        }
+    );
+    assert!(!has_table(db, RENAMED).await);
+    // `rows` orders by the text form on PostgreSQL; compare in id order.
+    let mut imported = rows(db, FORGE_RENAMED, &["id", "name"], "id").await;
+    imported.sort_by_key(|row| row[0].as_deref().and_then(|id| id.parse::<i64>().ok()));
+    assert_eq!(
+        imported,
+        [(i64::MIN, "min"), (1, "one"), (2, "two"), (3, "three")]
+            .map(|(id, name)| vec![Some(id.to_string()), Some(name.to_owned())])
+    );
+    assert_eq!(
+        digests(db, FORGE_RENAMED).await,
+        [(i64::MIN, "min"), (1, "one"), (2, "two"), (3, "three")]
+            .map(|(id, name)| (id, padded(name)))
+    );
+    db.execute_unprepared(&format!("DROP TABLE {FORGE_RENAMED}"))
+        .await
+        .expect("drop");
+}
+
+/// A legacy table whose columns the import names in upper case.
+const CASED: &str = "legacy_cased";
+const FORGE_CASED: &str = "aster_forge_cased";
+
+/// Every configured name in upper case: a copied column, an optional one and a renamed key's
+/// legacy source.
+fn cased_import() -> LegacyImport {
+    LegacyImport::new(CASED, FORGE_CASED, &["NAME"], &["id"])
+        .optional_columns(&["NOTE"])
+        .derived_columns(&[DerivedColumn {
+            column: "id",
+            value: DerivedValue::Column { from: "OLD_ID" },
+        }])
+}
+
+/// The legacy table (`old_id`, `name`, `note`, all lower case) with two rows, and its empty Forge
+/// table.
+async fn create_cased(db: &DatabaseConnection) {
+    let manager = SchemaManager::new(db);
+    for table in [CASED, FORGE_CASED] {
+        db.execute_unprepared(&format!("DROP TABLE IF EXISTS {table}"))
+            .await
+            .expect("drop");
+    }
+    for (table, key) in [(CASED, "old_id"), (FORGE_CASED, "id")] {
+        manager
+            .create_table(
+                Table::create()
+                    .table(Alias::new(table))
+                    .col(
+                        ColumnDef::new(Alias::new(key))
+                            .big_integer()
+                            .not_null()
+                            .primary_key(),
+                    )
+                    .col(ColumnDef::new(Alias::new("name")).string_len(64).not_null())
+                    .col(ColumnDef::new(Alias::new("note")).string_len(64).null())
+                    .to_owned(),
+            )
+            .await
+            .expect("cased table");
+    }
+    db.execute(
+        Query::insert()
+            .into_table(Alias::new(CASED))
+            .columns(["old_id", "name", "note"].map(Alias::new))
+            .values_panic([1_i64.into(), "one".into(), "first".into()])
+            .values_panic([2_i64.into(), "two".into(), Option::<String>::None.into()]),
+    )
+    .await
+    .expect("seed legacy");
+}
+
+/// Configured names are compared as the backend compares column names. On `SQLite` and `MySQL`
+/// (no case) the upper-case names match the legacy columns: the import copies every row, the
+/// optional column included. On `PostgreSQL` quoted names keep their case, so the same import is
+/// refused with the configured spelling missing and the legacy spelling unexpected.
+async fn configured_names_follow_the_backend_case_rules(db: &DatabaseConnection) {
+    let manager = SchemaManager::new(db);
+    create_cased(db).await;
+    if db.get_database_backend() == DatabaseBackend::Postgres {
+        let error = cased_import()
+            .run(&manager)
+            .await
+            .expect_err("case-sensitive names");
+        assert!(
+            matches!(
+                &error,
+                LegacyImportError::ShapeMismatch { missing, unexpected, .. }
+                    if missing == &["NAME".to_owned(), "OLD_ID".to_owned()]
+                        && unexpected == &["name".to_owned(), "note".to_owned(), "old_id".to_owned()]
+            ),
+            "{error:?}"
+        );
+        assert_eq!(count(db, CASED).await, 2, "the legacy table is kept");
+        assert_eq!(count(db, FORGE_CASED).await, 0);
+    } else {
+        assert_eq!(
+            cased_import().run(&manager).await.expect("import"),
+            LegacyImportOutcome::Imported {
+                inserted: 2,
+                already_present: 0
+            }
+        );
+        assert!(!has_table(db, CASED).await);
+        assert_eq!(
+            rows(db, FORGE_CASED, &["id", "name", "note"], "id").await,
+            [
+                vec![
+                    Some("1".to_owned()),
+                    Some("one".to_owned()),
+                    Some("first".to_owned())
+                ],
+                vec![Some("2".to_owned()), Some("two".to_owned()), None],
+            ]
+        );
+    }
+    for table in [CASED, FORGE_CASED] {
+        db.execute_unprepared(&format!("DROP TABLE IF EXISTS {table}"))
+            .await
+            .expect("drop");
+    }
+}
+
 #[tokio::test]
 async fn sqlite_derived_columns() {
     let directory = aster_forge_test::temp::TestTempDir::new("forge-derived-columns");
@@ -348,12 +591,16 @@ async fn sqlite_derived_columns() {
         .await
         .expect("sqlite");
     derived_columns(&db).await;
+    mapped_primary_key(&db).await;
+    configured_names_follow_the_backend_case_rules(&db).await;
     db.close().await.expect("close");
 }
 
 async fn container_derived_columns(database: TestDatabase) {
     let db = database.connect().await;
     derived_columns(&db).await;
+    mapped_primary_key(&db).await;
+    configured_names_follow_the_backend_case_rules(&db).await;
     db.close().await.expect("close");
     database.cleanup().await;
 }

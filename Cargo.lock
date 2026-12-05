@@ -831,7 +831,10 @@ name = "aster_forge_external_auth"
 version = "0.1.0-alpha.5"
 dependencies = [
  "actix-web",
+ "aster_forge_auth",
  "aster_forge_crypto",
+ "aster_forge_db",
+ "aster_forge_db_migration",
  "aster_forge_http",
  "aster_forge_test",
  "aster_forge_tls",
@@ -839,10 +842,12 @@ dependencies = [
  "aster_forge_validation",
  "async-trait",
  "base64 0.23.1",
+ "chrono",
  "openidconnect",
  "rand 0.10.4",
  "reqwest",
  "sea-orm",
+ "sea-orm-migration",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -851,6 +856,7 @@ dependencies = [
  "tracing",
  "url",
  "utoipa",
+ "uuid",
 ]
 
 [[package]]

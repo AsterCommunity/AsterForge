@@ -118,7 +118,7 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | `aster_forge_audit` | Audit writing and export | `api?`, `db?`, `db_migration?`, `runtime`, `utils?` | `aster_forge_audit_logs` |
 | `aster_forge_mail` | Mail sending, outbox dispatch | `db?`, `db_migration?`, `runtime?`, `tasks?`, `tls`, `utils`, `validation` | `aster_forge_mail_outbox` |
 | `aster_forge_auth` | Sessions, JWT, passwords, login backoff, MFA; the contact-verification and account-recovery flow kernel (#153) | `cache?`, `crypto?`, `db?`, `db_migration?`, `validation?` | domain `com.astercosm.forge.auth`: verification tokens, cooldowns (P6, P7, feature `verification`); domain `com.astercosm.forge.auth.mfa`: TOTP factors, recovery codes (P4, feature `mfa`) |
-| `aster_forge_external_auth` | External auth provider drivers; the external sign-in flow kernel (#148) | `crypto`, `http?`, `tls`, `utils`, `validation`; planned: `auth` (same layer, P11) | external identities, login flows, pending flows (P11) |
+| `aster_forge_external_auth` | External auth provider drivers; the external sign-in flow kernel (#148) | `auth?` (same layer), `crypto`, `db?`, `db_migration?`, `http?`, `tls`, `utils`, `validation` | domain `com.astercosm.forge.external_auth`: external identities, login flows, pending flows (P11, features `store` and `migrations`) |
 | `aster_forge_webdav` | WebDAV protocol engine | `utils`, `xml` | — |
 
 Registered L2 same-layer edge: `external_auth → auth` (`default-features = false`, added in P11). External identities are keyed by `AccountId` and follow auth's global lock order. Nothing points back, and `auth` doesn't depend on `external_auth`, so there is no cycle.
@@ -246,7 +246,7 @@ It never repairs tables, never creates or alters tables outside migration entrie
 | `aster_forge_mail_outbox` | `aster_forge_mail` (done in #216) | `aster_forge_mail` (L2) |
 | `aster_forge_audit_logs` | `aster_forge_audit` (done in #213, #202) | `aster_forge_audit` (L2) |
 | verification tokens, cooldowns, MFA (`aster_forge_auth_verification_tokens`, `aster_forge_auth_verification_cooldowns`, `aster_forge_auth_totp_factors`, `aster_forge_auth_recovery_codes`) | `aster_forge_auth` (MFA #226, verification tokens #259, cooldowns #260) | `aster_forge_auth` (P4, P6, P7) |
-| external identities, login flows, pending flows | not merged yet (PR #258 open) | `aster_forge_external_auth` (P11) |
+| external identities, login flows, pending flows | `aster_forge_external_auth` (P11) | `aster_forge_external_auth` (L2) |
 
 ## Phases
 
@@ -271,7 +271,7 @@ It never repairs tables, never creates or alters tables outside migration entrie
    - #182 is done; #183 is still open.
 4. **Auth redo** from P6 on writes its tables directly in their owning crates. The container tests of #177 land in their domain crates.
    - ✅ `aster_forge_auth`: TOTP factors and recovery codes (#226), verification tokens (#259), verification cooldowns (#260).
-   - `aster_forge_external_auth`: identities, login flows and pending flows are still open in PR #258.
+   - ✅ `aster_forge_external_auth`: identities, login flows and pending flows (#258).
    - #177 is in progress.
 
 Each phase is one or a few independently reviewable PRs. Table moves are mechanical (no behaviour change) to keep them reviewable.

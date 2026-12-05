@@ -110,7 +110,7 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | `aster_forge_audit` | 审计写入、导出 | `api?`、`db?`、`db_migration?`、`runtime`、`utils?` | `aster_forge_audit_logs` |
 | `aster_forge_mail` | 邮件发送、outbox 派发 | `db?`、`db_migration?`、`runtime?`、`tasks?`、`tls`、`utils`、`validation` | `aster_forge_mail_outbox` |
 | `aster_forge_auth` | 会话、JWT、密码、登录退避、MFA；联系方式验证与账号找回的流程 kernel（#153） | `cache?`、`crypto?`、`db?`、`db_migration?`、`validation?` | 领域 `com.astercosm.forge.auth`：验证 token、冷却（P6、P7，feature `verification`）；领域 `com.astercosm.forge.auth.mfa`：TOTP 因子、恢复码（P4，feature `mfa`） |
-| `aster_forge_external_auth` | 外部认证 provider 驱动；外部登录流程 kernel（#148） | `crypto`、`http?`、`tls`、`utils`、`validation`；计划中：`auth`（同层，P11） | 外部身份、登录流程、待关联流程（P11） |
+| `aster_forge_external_auth` | 外部认证 provider 驱动；外部登录流程 kernel（#148） | `auth?`（同层）、`crypto`、`db?`、`db_migration?`、`http?`、`tls`、`utils`、`validation` | 领域 `com.astercosm.forge.external_auth`：外部身份、登录流程、待关联流程（P11，feature `store` 和 `migrations`） |
 | `aster_forge_webdav` | WebDAV 协议引擎 | `utils`、`xml` | — |
 
 L2 已登记的同层依赖：`external_auth → auth`（`default-features = false`，P11 加入），外部身份按 `AccountId` 存储并遵守 auth 的全局加锁顺序。没有反向依赖，`auth` 也不依赖 `external_auth`，所以不会成环。
@@ -238,7 +238,7 @@ let mail = MailOutboxStore::connect(&ready)?;
 | `aster_forge_mail_outbox` | `aster_forge_mail`（#216 已完成） | `aster_forge_mail`（L2） |
 | `aster_forge_audit_logs` | `aster_forge_audit`（#213、#202 已完成） | `aster_forge_audit`（L2） |
 | 验证 token、冷却、MFA（`aster_forge_auth_verification_tokens`、`aster_forge_auth_verification_cooldowns`、`aster_forge_auth_totp_factors`、`aster_forge_auth_recovery_codes`） | `aster_forge_auth`（MFA #226、验证 token #259、冷却 #260） | `aster_forge_auth`（P4、P6、P7） |
-| 外部身份、登录流程、待关联流程 | 尚未合并（PR #258 仍在进行） | `aster_forge_external_auth`（P11） |
+| 外部身份、登录流程、待关联流程 | `aster_forge_external_auth`（P11） | `aster_forge_external_auth`（L2） |
 
 ## 实施步骤
 
@@ -263,7 +263,7 @@ let mail = MailOutboxStore::connect(&ready)?;
    - #182 已完成；#183 仍未完成。
 4. **auth 重做**从 P6 开始，表直接写在拥有它的 crate 中。#177 的容器测试直接落进各领域 crate。
    - ✅ `aster_forge_auth`：TOTP 因子和恢复码（#226）、验证 token（#259）、验证冷却（#260）；
-   - `aster_forge_external_auth`：外部身份、登录流程、待关联流程仍在 PR #258 中，尚未合并；
+   - ✅ `aster_forge_external_auth`：外部身份、登录流程、待关联流程（#258）；
    - #177 进行中。
 
 每个阶段一个或几个可以独立 review 的 PR，表的搬迁按机械搬迁处理（不改行为），以便 review。

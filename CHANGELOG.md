@@ -37,6 +37,11 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.auth/m20261203_000002_verification_cooldowns` (same set)
   — `aster_forge_auth_verification_cooldowns`. Nothing is imported: products
   derived their cooldowns from token timestamps, and those tokens are discarded.
+- `com.astercosm.forge.external_auth/m20261203_000001_external_auth_identities`,
+  `…/m20261203_000002_external_auth_login_flows` and
+  `…/m20261203_000003_external_auth_pending_flows`
+  (`aster_forge_external_auth::migrations()`, feature `migrations`) — the external identity,
+  login flow and pending flow tables (#148).
 
 Products adopting it add one import migration per legacy table (see
 **Forge-owned tables in their own history**). The adoption release needs a hard
@@ -63,6 +68,33 @@ cutover: stop old instances before the new one migrates. (#139)
   `DatabaseConfigInput`, and call `resolve(DEFAULT_CONFIG_SQLITE_DATABASE_URL)` where they
   connect (or fill the default in the loader before resolving relative SQLite paths). Their
   startup validation becomes stricter: an empty URL or `pool_size = 0` now refuses to start.
+- **`aster_forge_external_auth` owns the external identity and sign-in flow tables (#148, P11)**
+  — features `store` and `migrations` (domain `com.astercosm.forge.external_auth`), with the
+  listed same-layer dependency on `aster_forge_auth` (`default-features = false`; RFC 0001).
+  `aster_forge_external_auth_identities` keeps the products' shape and their three unique keys
+  ((namespace, subject), (provider, subject), (account, provider)), compared byte for byte on
+  `MySQL`, with `account_id` instead of `user_id` and no foreign keys. `ExternalIdentityStore`
+  (a `ForgeStore`) is public for reads and deletes only: `find`, `list_for_account` (cursor
+  pages), `unlink_in`, `delete_account_in` and `delete_for_provider_in`, which replace the
+  products' foreign-key cascades. Linking (one `INSERT … ON CONFLICT DO NOTHING`, the owner of a
+  taken key read back with a lock) and signing in (the identity's row locked, the provider fence
+  checked, the clock read after the lock) are crate-private, for the sign-in kernel, as are the
+  login and pending flow tables (browser-bound, consumed once, exact expiry; a new flow is
+  inserted first and dated after the insert, so a wait for a lock never shortens its lifetime;
+  bounded `delete_expired`, which commits the login flows it deleted before it reads the pending
+  table). Every write takes `aster_forge_auth`'s `AuthTxn` witness at its stage. Stored times
+  have microsecond precision, as in the other Forge tables (`aster_forge_auth`'s `Clock` still
+  reads whole seconds until #219).
+  **Behaviour change at adoption:** an identity signs in only through the provider it was linked
+  through. `aster_forge_external_auth::legacy::identities()` imports the products'
+  `external_auth_identities` (ids kept, `user_id` into `account_id`); `login_flows()` and
+  `pending_flows()` discard the short-lived flow tables, so sign-ins in progress at the upgrade
+  start over.
+- **`DerivedValue::Column` for `LegacyImport::derived_columns` (`aster_forge_db_migration`)** —
+  `DerivedValue::Column { from }` fills a Forge column from a legacy column the Forge table names
+  differently (`user_id` into `account_id`), checked by the shape and conflict checks like any
+  mapped column, the primary key included (a renamed key compares with its legacy column). The
+  legacy table is never altered.
 - **The system config table moves into `aster_forge_config` (breaking, RFC 0001 phase 3, #172)** —
   `aster_forge_system_config` is now owned by `aster_forge_config`: the crate-private entity and
   `SystemConfigStore` (a `ForgeStore`) behind the new feature `store`, the migration set
