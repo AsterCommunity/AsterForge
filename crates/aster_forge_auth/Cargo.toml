@@ -236,6 +236,7 @@ aster_forge_db = { workspace = true, features = ["test-support"] }
 aster_forge_db_migration = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres", "redis"] }
 chrono = { workspace = true, features = ["clock"] }
+serde_json.workspace = true
 uuid.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 

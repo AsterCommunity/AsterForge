@@ -7,7 +7,7 @@ use sea_orm::{
 use std::{future::Future, pin::Pin};
 
 /// A connection that is inside an open transaction: the parameter type of every `_in` method
-/// (`create_in`, `check_runtime_lease_fence`, …), written `txn: &impl InTransaction`.
+/// (`create_in`, `check_fence_in`, …), written `txn: &impl InTransaction`.
 ///
 /// An `_in` method writes in the caller's transaction so its rows commit or roll back with the
 /// caller's own writes, and some lock rows for the rest of that transaction

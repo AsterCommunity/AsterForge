@@ -87,7 +87,7 @@ lease 本身只是建议性的：续约卡住（数据库慢或被锁、进程�
    - safety margin 应覆盖主机间时钟偏差和 workload 停止开始新工作所需时间。零值取 TTL 的 1/5；margin 上限为 `(TTL − effective renew interval) / 2`（例如 TTL 30 秒、续约 10 秒时，配置 15 秒或 19.9 秒都取 10 秒），保证**按计划发出**的续约从发出到它要赶上的 deadline 之间至少有这段时间完成；上一次续约迟到导致这一次晚发时，只剩到旧 deadline 为止的实际时间。显式 renew interval 超过 TTL 的 3/4 时按 TTL 的一半处理，给 margin、续约往返和定时器精度留出空间。续约请求和调度仍必须在 deadline 之前完成，否则 workload 会被停止并重新获取。renew interval 推导值的 1 秒下限不会超过 TTL 的一半，所以短 TTL 也会在 deadline 前续约；TTL 仍应明显大于 1 毫秒的定时器精度。
    - deadline 取消 token 并停止 workload，但只有**在开始每项新工作前检查 token** 的 workload 才会因此不再开始新工作；不检查 token 的通用 workload 在 `stop_workload` 返回前仍可能开始下一项操作（`BackgroundTasks` 在 shutdown grace 后 abort）。Forge 的 scheduled runner 在 claim 前后都检查 token。已经发出的写入无法被 deadline 撤回，由下面的 fence 独立保护。
    - tokio 定时器精度为 1 毫秒。
-2. **fencing token（关闭受保护写入的窗口）**。workload 收到本次获得的 `RuntimeLeaseFence { lease_id, owner_id, generation }`。有破坏性副作用的写入在同一事务里调用 `aster_forge_runtime::check_runtime_lease_fence(txn, &fence)`，并在写入之前检查、用 `.await?`（或等效方式）传播错误让事务回滚：只要另一次获得已经发生，检查就返回 `Superseded`。函数本身不回滚事务，忽略这个错误继续写入就失去保护。只有经过 fence 检查的写入受保护；没有检查的写入、事务外的副作用（对象存储删除、发邮件、外部 HTTP 调用）不受保护。
+2. **fencing token（关闭受保护写入的窗口）**。workload 收到本次获得的 `RuntimeLeaseFence { lease_id, owner_id, generation }`。有破坏性副作用的写入在同一事务里调用 `lease_store.check_fence_in(txn, &fence)`（`RuntimeLeaseDbStore` 的方法），并在写入之前检查、用 `.await?`（或等效方式）传播错误让事务回滚：只要另一次获得已经发生，检查就返回 `Superseded`。方法本身不回滚事务，忽略这个错误继续写入就失去保护。只有经过 fence 检查的写入受保护；没有检查的写入、事务外的副作用（对象存储删除、发邮件、外部 HTTP 调用）不受保护。
 
 lease **不**保证：任意时刻至多一个进程在执行代码；未经 fence 检查的写入只发生一次；滚动升级期间与旧版本实例之间的 fencing（旧版本不递增 generation，release 时还会删除 row 让 generation 归零，见下文“Runtime lease 表”的启用条件）。
 
@@ -95,7 +95,7 @@ lease **不**保证：任意时刻至多一个进程在执行代码；未经 fen
 
 模块：`aster_forge_runtime::store`（feature `store`），migration：`aster_forge_runtime::migrations()`（feature `migrations`）
 
-`RuntimeLeaseDbStore` 是 `RuntimeLeaseStore` 的数据库实现，用来协调多实例服务里的 process-level singleton worker group。名字保留 `Db` 后缀，因为 `RuntimeLeaseStore` 是与后端无关的契约 trait。表、crate 私有 entity、store、`check_runtime_lease_fence`、migration 条目和旧表导入都在这个 crate；它只管理 `aster_forge_runtime_leases` 表，不管理产品任务表。两个 feature 都不选数据库 TLS 后端；只开 `store` 时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
+`RuntimeLeaseDbStore` 是 `RuntimeLeaseStore` 的数据库实现，用来协调多实例服务里的 process-level singleton worker group。名字保留 `Db` 后缀，因为 `RuntimeLeaseStore` 是与后端无关的契约 trait。表、crate 私有 entity、store（包括 fence 检查 `check_fence_in` 和 `current_holder`）、migration 条目和旧表导入都在这个 crate；它只管理 `aster_forge_runtime_leases` 表，不管理产品任务表。两个 feature 都不选数据库 TLS 后端；只开 `store` 时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 
 表结构：
 
@@ -133,7 +133,7 @@ acquire 语义：
 
 - 没有 row：一条 `INSERT` 获得 lease，`generation = 1`。插入之后不再读回 row，所以插入已经提交之后不会再有失败把它变成错误或跳过 generation（#211）；只有主键冲突才走下面的接管路径，其他插入错误原样返回（响应丢失时结果未知，同一 owner 下一次尝试会以更大的 generation 拿回自己的 row）。
 - row 已过期，或 row 属于同 owner：按读到的 generation 做 compare-and-set，更新 owner/expiry，`generation + 1`，并获得 lease。读取到同一 generation 的并发获得只有一个胜出；同一 owner 的请求若读取到更新后的 generation，仍可以再次获得（得到下一个 generation），不会有两个获得拿到同一 generation。
-- row 属于其他未过期 owner：返回 standby owner，generation 不变。
+- row 属于其他未过期 owner：返回 standby owner（`RuntimeLeaseOwner`：owner、它的 generation、expiry），generation 不变。
 
 owner id 是 `aster_forge_utils::id::RuntimeId`（`RuntimeLeaseConfig`、`RuntimeLeaseClaim`、`RuntimeLeaseFence` 都只收它），由进程启动时 `RuntimeId::generate()` 生成一次；`RuntimeLeaseOwner::owner_id` 报告表里存的原文（从旧表导入的行可能是别的格式），所以仍是 `String`。`lease_id` 和 `owner_id` 都按字节比较（MySQL 上是 `utf8mb4_0900_bin`），只差大小写的两个 owner id 是两个 owner。
 
@@ -146,10 +146,10 @@ renew 和 release 都要求 `lease_id + owner_id + generation` 匹配，renew �
 lease 的完整保证见上文“保证与边界”。破坏性的 leased 任务（例如 blob 清理）应把副作用的提交放进一个先检查 fence 的事务：
 
 ```rust
-use aster_forge_runtime::{RuntimeLeaseFenceError, check_runtime_lease_fence};
+use aster_forge_runtime::RuntimeLeaseFenceError;
 
 with_transaction(&writer_db, async |txn| {
-    check_runtime_lease_fence(txn, &fence).await?;
+    lease_store.check_fence_in(txn, &fence).await?;
     // 在同一事务里删除/标记 blob row，提交后再做幂等的物理清理。
     delete_orphan_blob_rows(txn, batch).await?;
     Ok::<_, ProductError>(())
@@ -164,7 +164,22 @@ with_transaction(&writer_db, async |txn| {
 - 行锁也会阻塞本 leader 自己的续约，受保护事务要短；长时间批处理应分成多个小事务，每个事务各自检查 fence。
 - fence 只保护事务内的数据库写入。事务外的副作用（对象存储删除、外部调用）应由已提交的数据库状态驱动并保持幂等，例如先在受保护事务里删除 blob row，再删除物理对象。
 
-`check_runtime_lease_fence` 是这张表唯一不挂在 store 上的公开函数：它接收产品的事务，事务所在的数据库必须是 store 校验过的那个。它是否改成 store 方法尚未决定（#172 D10b）。
+`check_fence_in` 是 `RuntimeLeaseDbStore` 自己的方法，不在 `RuntimeLeaseStore` trait 上：它接收产品的事务（`InTransaction` 属于 `aster_forge_db`，与后端无关的 trait 不依赖它），只在这个事务上执行，不用 store 自己的连接池；事务所在的数据库必须是 store 校验过的那个（#280）。
+
+#### 查询当前持有者
+
+`lease_store.current_holder(lease_id, now)` 返回 `Option<RuntimeLeaseOwner>`，`RuntimeLeaseOwner { owner_id, generation, expires_at }` 与 standby 返回的是同一个类型：
+
+| 存储状态 | 返回 |
+| --- | --- |
+| 没有 row（从未获得过） | `None` |
+| `expires_at > now` | `Some`：持有者、它这次获得的 generation、存储的 expiry |
+| `expires_at <= now`（自然过期但尚未被接管，或已释放） | `None` |
+
+- 过期边界与 acquire 的接管边界相同：`expires_at == now` 已经没有持有者，另一个 owner 在同一个 `now` 可以接管。所以 `current_holder` 返回 `Some` 当且仅当另一个 owner 在 `now` 的 acquire 会 standby；`now` 先截断到微秒再比较，与 store 的其他时间一致。
+- 自然过期但尚未被接管的 lease 返回 `None`，尽管原 owner 的 fence 在接管之前仍能通过 `check_fence_in`：前者回答“现在谁持有”，后者回答“这次写入是否仍然安全”。
+- 已释放的 lease（`expires_at` 为 Unix epoch）对 epoch 之后的任何 `now` 都返回 `None`，调用方时钟落后也一样。
+- 这是 store 连接池上的普通读，不加锁、不等待持有 lease row 的受保护事务，也不是 fence：结果返回时可能已经过时（接管或释放随时可能发生）。它用于发现（例如把请求路由到持有者所在的实例），不用来保护写入；写入用自己的 fence 调 `check_fence_in`。`now` 由调用方给出，与 acquire、renew、release 相同。
 
 ## 数据库组件
 

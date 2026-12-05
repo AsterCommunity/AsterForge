@@ -64,7 +64,7 @@ openapi = ["dep:utoipa"]
 # The `database` runtime component and health check over `aster_forge_db` handles.
 db = ["dep:aster_forge_db", "dep:sea-orm"]
 # The `aster_forge_runtime_leases` table: `RuntimeLeaseDbStore` (a `ForgeStore`, the
-# database `RuntimeLeaseStore`) and `check_runtime_lease_fence`. Runtime-only
+# database `RuntimeLeaseStore`, with its fence check and current holder). Runtime-only
 # consumers enable this alone.
 store = ["dep:aster_forge_db", "dep:sea-orm"]
 # The table's Forge migration set (`migrations()`) and its legacy import, for the
