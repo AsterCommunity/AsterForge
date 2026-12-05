@@ -79,8 +79,12 @@ cutover: stop old instances before the new one migrates. (#139)
   products' foreign-key cascades. Linking (one `INSERT … ON CONFLICT DO NOTHING`, the owner of a
   taken key read back with a lock) and signing in (the identity's row locked, the provider fence
   checked, the clock read after the lock) are crate-private, for the sign-in kernel, as are the
-  login and pending flow tables (browser-bound, consumed once, exact expiry, bounded
-  `delete_expired`). Every write takes `aster_forge_auth`'s `AuthTxn` witness at its stage.
+  login and pending flow tables (browser-bound, consumed once, exact expiry; a new flow is
+  inserted first and dated after the insert, so a wait for a lock never shortens its lifetime;
+  bounded `delete_expired`, which commits the login flows it deleted before it reads the pending
+  table). Every write takes `aster_forge_auth`'s `AuthTxn` witness at its stage. Stored times
+  have microsecond precision, as in the other Forge tables (`aster_forge_auth`'s `Clock` still
+  reads whole seconds until #219).
   **Behaviour change at adoption:** an identity signs in only through the provider it was linked
   through. `aster_forge_external_auth::legacy::identities()` imports the products'
   `external_auth_identities` (ids kept, `user_id` into `account_id`); `login_flows()` and
@@ -89,7 +93,8 @@ cutover: stop old instances before the new one migrates. (#139)
 - **`DerivedValue::Column` for `LegacyImport::derived_columns` (`aster_forge_db_migration`)** —
   `DerivedValue::Column { from }` fills a Forge column from a legacy column the Forge table names
   differently (`user_id` into `account_id`), checked by the shape and conflict checks like any
-  mapped column. The legacy table is never altered.
+  mapped column, the primary key included (a renamed key compares with its legacy column). The
+  legacy table is never altered.
 - **The system config table moves into `aster_forge_config` (breaking, RFC 0001 phase 3, #172)** —
   `aster_forge_system_config` is now owned by `aster_forge_config`: the crate-private entity and
   `SystemConfigStore` (a `ForgeStore`) behind the new feature `store`, the migration set
