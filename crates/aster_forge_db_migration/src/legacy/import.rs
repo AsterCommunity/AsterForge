@@ -664,7 +664,7 @@ impl LegacyImport {
             })
     }
 
-    /// The value of a unique-key `column` for the source row `s`: derived from it for a
+    /// The value of a key `column` (primary or unique) for the source row `s`: derived from it for a
     /// [`DerivedValue::Column`] or [`DerivedValue::PrefixedText`] column, which the legacy table
     /// lacks, read from it otherwise.
     fn source_value(&self, backend: DatabaseBackend, column: &str) -> String {
@@ -733,14 +733,16 @@ impl LegacyImport {
                 self.target
             )));
         };
-        let mut read: BTreeSet<&str> = computed
+        let read: BTreeSet<&str> = computed
             .iter()
             .flat_map(|(_, from, _)| from.iter().copied())
             .collect();
-        read.insert(key);
+        // The key is read as the target names it, from its legacy column when it is derived.
+        let key_value = self.source_value(backend, key);
         let select = read
             .iter()
             .map(|column| format!("s.{}", quote(backend, column)))
+            .chain([format!("{key_value} AS {}", quote(backend, key))])
             .collect::<Vec<_>>()
             .join(", ");
         let after = match backend {
@@ -749,12 +751,11 @@ impl LegacyImport {
         };
         let sql = format!(
             "SELECT {select} FROM {source} s \
-             WHERE s.{key_column} > {after} \
+             WHERE {key_value} > {after} \
              AND NOT EXISTS (SELECT 1 FROM {target} t WHERE {key_match}) \
-             ORDER BY s.{key_column} LIMIT {COMPUTE_BATCH_ROWS}",
+             ORDER BY {key_value} LIMIT {COMPUTE_BATCH_ROWS}",
             source = quote(backend, &self.legacy_table),
             target = quote(backend, self.target),
-            key_column = quote(backend, key),
             key_match = self.key_match(backend),
         );
         // In key order, a batch at a time: only the computed values stay in memory, never the
@@ -805,11 +806,16 @@ impl LegacyImport {
         Ok(unfilled)
     }
 
-    /// `t.<key> = s.<key>` for every primary key column.
+    /// `t.<key>` equals its source value for every primary key column: `s.<key>`, or the value
+    /// derived from `s` for a derived key column (a [`DerivedValue::Column`] key compares with
+    /// the legacy column it is copied from).
     fn key_match(&self, backend: DatabaseBackend) -> String {
         self.key
             .iter()
-            .map(|column| equal(backend, column, false))
+            .map(|column| {
+                self.derived_match(backend, column, false)
+                    .unwrap_or_else(|| equal(backend, column, false))
+            })
             .collect::<Vec<_>>()
             .join(" AND ")
     }

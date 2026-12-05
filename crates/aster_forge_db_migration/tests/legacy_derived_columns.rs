@@ -1,6 +1,7 @@
 //! The derived columns of [`LegacyImport`], on every backend: a Forge table with a key derived
 //! from the legacy row in SQL ([`DerivedValue::PrefixedText`]) and bytes computed by Forge
-//! ([`DerivedValue::ComputedBytes`]). Every check runs before any write and the legacy table is
+//! ([`DerivedValue::ComputedBytes`]), and one whose primary key is a renamed legacy column
+//! ([`DerivedValue::Column`]). Every check runs before any write and the legacy table is
 //! never altered. `SQLite` always runs (in this container test target); `PostgreSQL` and `MySQL`
 //! use the shared test services.
 
@@ -341,6 +342,147 @@ async fn derived_columns(db: &DatabaseConnection) {
         .expect("drop");
 }
 
+/// A legacy table whose primary key the Forge table renames (`old_id` becomes `id`).
+const RENAMED: &str = "legacy_renamed";
+const FORGE_RENAMED: &str = "aster_forge_renamed";
+
+fn renamed_import() -> LegacyImport {
+    LegacyImport::new(RENAMED, FORGE_RENAMED, &["name"], &["id"]).derived_columns(&[
+        DerivedColumn {
+            column: "id",
+            value: DerivedValue::Column { from: "old_id" },
+        },
+        DerivedColumn {
+            column: "digest",
+            value: DerivedValue::ComputedBytes {
+                from: &["name"],
+                compute: name_digest,
+            },
+        },
+    ])
+}
+
+async fn insert_forge_renamed(db: &DatabaseConnection, id: i64, name: &str) {
+    db.execute(
+        Query::insert()
+            .into_table(Alias::new(FORGE_RENAMED))
+            .columns(["id", "name", "digest"].map(Alias::new))
+            .values_panic([id.into(), name.into(), padded(name).into()]),
+    )
+    .await
+    .expect("forge row");
+}
+
+/// A primary key copied from a renamed legacy column: the key comparisons (rows already
+/// imported, conflicting rows, the computed values' rows) read the legacy column. A Forge row
+/// with a legacy row's key but other content is a conflict; an interrupted run's row is found
+/// present and the rest is imported with its computed bytes.
+async fn mapped_primary_key(db: &DatabaseConnection) {
+    let manager = SchemaManager::new(db);
+    for table in [RENAMED, FORGE_RENAMED] {
+        db.execute_unprepared(&format!("DROP TABLE IF EXISTS {table}"))
+            .await
+            .expect("drop");
+    }
+    manager
+        .create_table(
+            Table::create()
+                .table(Alias::new(RENAMED))
+                .col(
+                    ColumnDef::new(Alias::new("old_id"))
+                        .big_integer()
+                        .not_null()
+                        .primary_key(),
+                )
+                .col(ColumnDef::new(Alias::new("name")).string_len(64).not_null())
+                .to_owned(),
+        )
+        .await
+        .expect("legacy renamed");
+    manager
+        .create_table(
+            Table::create()
+                .table(Alias::new(FORGE_RENAMED))
+                .col(
+                    ColumnDef::new(Alias::new("id"))
+                        .big_integer()
+                        .not_null()
+                        .primary_key(),
+                )
+                .col(ColumnDef::new(Alias::new("name")).string_len(64).not_null())
+                .col(
+                    ColumnDef::new(Alias::new("digest"))
+                        .binary_len(32)
+                        .not_null(),
+                )
+                .to_owned(),
+        )
+        .await
+        .expect("forge renamed");
+    let mut legacy = Query::insert();
+    legacy
+        .into_table(Alias::new(RENAMED))
+        .columns([Alias::new("old_id"), Alias::new("name")]);
+    for (id, name) in [(1_i64, "one"), (2, "two"), (3, "three")] {
+        legacy.values_panic([id.into(), name.into()]);
+    }
+    db.execute(&legacy).await.expect("seed legacy");
+    // A Forge row with legacy row 2's key and other content.
+    insert_forge_renamed(db, 2, "product").await;
+    let error = renamed_import()
+        .run(&manager)
+        .await
+        .expect_err("same key, other content");
+    assert!(
+        matches!(
+            &error,
+            LegacyImportError::Conflicts { key, rows: 1, .. } if key == &["id".to_owned()]
+        ),
+        "{error:?}"
+    );
+    assert_eq!(count(db, RENAMED).await, 3);
+    db.execute_unprepared(&format!("DELETE FROM {FORGE_RENAMED}"))
+        .await
+        .expect("remove it");
+    // An interrupted earlier run copied row 2.
+    insert_forge_renamed(db, 2, "two").await;
+    assert_eq!(
+        renamed_import().run(&manager).await.expect("import"),
+        LegacyImportOutcome::Imported {
+            inserted: 2,
+            already_present: 1
+        }
+    );
+    assert!(!has_table(db, RENAMED).await);
+    assert_eq!(
+        rows(db, FORGE_RENAMED, &["id", "name"], "id").await,
+        [(1, "one"), (2, "two"), (3, "three")]
+            .map(|(id, name)| vec![Some(id.to_string()), Some(name.to_owned())])
+    );
+    let digests: Vec<(i64, Vec<u8>)> = db
+        .query_all_raw(Statement::from_string(
+            db.get_database_backend(),
+            format!("SELECT id, digest FROM {FORGE_RENAMED} ORDER BY id"),
+        ))
+        .await
+        .expect("digests")
+        .iter()
+        .map(|row| {
+            (
+                row.try_get_by_index::<i64>(0).expect("id"),
+                row.try_get_by_index::<Vec<u8>>(1).expect("digest"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        digests,
+        [(1, "one"), (2, "two"), (3, "three")].map(|(id, name)| (id, padded(name)))
+    );
+    db.execute_unprepared(&format!("DROP TABLE {FORGE_RENAMED}"))
+        .await
+        .expect("drop");
+}
+
 #[tokio::test]
 async fn sqlite_derived_columns() {
     let directory = aster_forge_test::temp::TestTempDir::new("forge-derived-columns");
@@ -348,12 +490,14 @@ async fn sqlite_derived_columns() {
         .await
         .expect("sqlite");
     derived_columns(&db).await;
+    mapped_primary_key(&db).await;
     db.close().await.expect("close");
 }
 
 async fn container_derived_columns(database: TestDatabase) {
     let db = database.connect().await;
     derived_columns(&db).await;
+    mapped_primary_key(&db).await;
     db.close().await.expect("close");
     database.cleanup().await;
 }
