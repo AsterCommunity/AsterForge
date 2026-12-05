@@ -156,7 +156,7 @@ fn intent() -> ContentUploadIntent {
     );
     ContentUploadIntent::new(
         OperationId::new("operation").expect("operation fixture should be valid"),
-        IdempotencyKey::new("idempotency").expect("idempotency fixture should be valid"),
+        RemoteIdempotencyKey::new("idempotency").expect("idempotency fixture should be valid"),
         ContentCacheKey::new(
             item_key,
             ContentRevision::from_slice(b"content-v1")

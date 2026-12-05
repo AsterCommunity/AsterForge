@@ -152,7 +152,7 @@ staged bytes + LocalContentSnapshot
 -> product worker calls core ContentUploadRunner::resume
 ```
 
-`ContentUploadIntent` 所需的 base revision 来自 `LinuxWriteOpenRequest::base_revision()`，source snapshot 来自 `LinuxWriteCommit::snapshot()`，执行 generation 来自当前 `LinuxWritableEngine::session_generation()`。`OperationId`、`IdempotencyKey` 和 `ContentLeaseId` 由产品 durable store 分配；Linux adapter 不推导这些值。
+`ContentUploadIntent` 所需的 base revision 来自 `LinuxWriteOpenRequest::base_revision()`，source snapshot 来自 `LinuxWriteCommit::snapshot()`，执行 generation 来自当前 `LinuxWritableEngine::session_generation()`。`OperationId`、`RemoteIdempotencyKey` 和 `ContentLeaseId` 由产品 durable store 分配；Linux adapter 不推导这些值。
 
 worker 使用 core 的 `LocalContentSnapshotReader` 读取 exact immutable generation，使用 `CloudContentUploadBackend` 映射产品 resumable transport，并把同一个 active generation 传给每次 `ContentUploadStore` transition。runner 返回：
 

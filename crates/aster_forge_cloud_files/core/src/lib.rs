@@ -75,10 +75,10 @@ pub use identity::{CloudItemId, CloudItemKey, CloudNamespaceId, CloudRootId, Clo
 pub use item::{CloudContentMetadata, CloudItem, CloudItemKind, CloudItemPage};
 pub use local_content::{LocalContentGeneration, LocalContentReference, LocalContentSnapshot};
 pub use mutation::{
-    CloudMutationBackend, DesiredMutation, IdempotencyKey, MutationIntent, MutationOrigin,
-    MutationPreconditions, MutationRecord, MutationRecordTransition, MutationRemoteOutcome,
-    MutationRetryMetadata, MutationRunError, MutationRunOutcome, MutationRunResult, MutationRunner,
-    MutationState, OperationId, PlatformRequestCorrelation, RemoteReconciliationKey,
+    CloudMutationBackend, DesiredMutation, MutationIntent, MutationOrigin, MutationPreconditions,
+    MutationRecord, MutationRecordTransition, MutationRemoteOutcome, MutationRetryMetadata,
+    MutationRunError, MutationRunOutcome, MutationRunResult, MutationRunner, MutationState,
+    OperationId, PlatformRequestCorrelation, RemoteIdempotencyKey, RemoteReconciliationKey,
     SessionGeneration, SessionState,
 };
 pub use revision::{ContentDigest, ContentDigestAlgorithm, ContentRevision, MetadataRevision};

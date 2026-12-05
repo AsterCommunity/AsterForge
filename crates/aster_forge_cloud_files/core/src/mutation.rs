@@ -58,9 +58,9 @@ opaque_string!(
     "Stable identity of one durable mutation journal operation."
 );
 opaque_string!(
-    IdempotencyKey,
-    "idempotency key",
-    "Opaque backend reconciliation key used to detect an already committed mutation."
+    RemoteIdempotencyKey,
+    "remote idempotency key",
+    "Opaque remote-backend key that detects an already committed mutation (not a Forge table key)."
 );
 opaque_string!(
     PlatformRequestCorrelation,
@@ -333,7 +333,7 @@ impl Default for MutationRetryMetadata {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MutationIntent {
     operation_id: OperationId,
-    idempotency_key: IdempotencyKey,
+    remote_idempotency_key: RemoteIdempotencyKey,
     origin: MutationOrigin,
     session_generation: SessionGeneration,
     desired: DesiredMutation,
@@ -349,7 +349,7 @@ impl MutationIntent {
     #[must_use]
     pub const fn new(
         operation_id: OperationId,
-        idempotency_key: IdempotencyKey,
+        remote_idempotency_key: RemoteIdempotencyKey,
         origin: MutationOrigin,
         session_generation: SessionGeneration,
         desired: DesiredMutation,
@@ -357,7 +357,7 @@ impl MutationIntent {
     ) -> Self {
         Self {
             operation_id,
-            idempotency_key,
+            remote_idempotency_key,
             origin,
             session_generation,
             desired,
@@ -437,10 +437,10 @@ impl MutationIntent {
         &self.operation_id
     }
 
-    /// Returns the backend idempotency key.
+    /// Returns the remote idempotency key the backend uses to detect an already committed mutation.
     #[must_use]
-    pub const fn idempotency_key(&self) -> &IdempotencyKey {
-        &self.idempotency_key
+    pub const fn remote_idempotency_key(&self) -> &RemoteIdempotencyKey {
+        &self.remote_idempotency_key
     }
 
     /// Returns how the mutation entered the shared mechanism.
@@ -1042,7 +1042,7 @@ mod tests {
         );
         MutationIntent::new(
             OperationId::new("operation").expect("operation fixture should be valid"),
-            IdempotencyKey::new("idempotency").expect("idempotency fixture should be valid"),
+            RemoteIdempotencyKey::new("idempotency").expect("idempotency fixture should be valid"),
             MutationOrigin::PlatformCommand,
             SessionGeneration::new(1).expect("generation fixture should be valid"),
             DesiredMutation::delete(key),

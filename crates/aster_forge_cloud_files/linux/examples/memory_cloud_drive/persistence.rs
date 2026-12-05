@@ -5,7 +5,7 @@ impl MemoryWritebackStore {
         intent: MutationIntent,
     ) -> ExampleResult<()> {
         let operation_id = intent.operation_id().clone();
-        let idempotency_key = intent.idempotency_key().clone();
+        let remote_idempotency_key = intent.remote_idempotency_key().clone();
         if let Some(existing) = intents.get(&operation_id) {
             if existing == &intent {
                 return Ok(());
@@ -17,15 +17,15 @@ impl MemoryWritebackStore {
             .into());
         }
         if state
-            .idempotency_keys
-            .get(&idempotency_key)
+            .remote_idempotency_keys
+            .get(&remote_idempotency_key)
             .is_some_and(|existing| existing != &operation_id)
         {
             return Err("synthetic namespace reused a mutation idempotency key".into());
         }
         state
-            .idempotency_keys
-            .insert(idempotency_key, operation_id.clone());
+            .remote_idempotency_keys
+            .insert(remote_idempotency_key, operation_id.clone());
         intents.insert(operation_id, intent);
         Ok(())
     }
@@ -92,7 +92,7 @@ impl MemoryWritebackStore {
                 let generation = SessionGeneration::new(persisted.accepted_generation)?;
                 let intent = MutationIntent::new(
                     OperationId::new(persisted.operation_id.clone())?,
-                    IdempotencyKey::new(persisted.idempotency_key.clone())?,
+                    RemoteIdempotencyKey::new(persisted.remote_idempotency_key.clone())?,
                     MutationOrigin::PlatformCommand,
                     generation,
                     DesiredMutation::create(
@@ -299,7 +299,7 @@ impl MemoryWritebackStore {
             for persisted in document.uploads {
                 let record = persisted.into_record(&scope)?;
                 let operation_id = record.intent().operation_id().clone();
-                let idempotency_key = record.intent().idempotency_key().clone();
+                let remote_idempotency_key = record.intent().remote_idempotency_key().clone();
                 let snapshot = record.intent().snapshot();
                 let immutable = state
                     .immutable_snapshots
@@ -311,8 +311,8 @@ impl MemoryWritebackStore {
                     return Err("synthetic upload snapshot metadata drifted".into());
                 }
                 if state
-                    .upload_idempotency_keys
-                    .insert(idempotency_key, operation_id.clone())
+                    .upload_remote_idempotency_keys
+                    .insert(remote_idempotency_key, operation_id.clone())
                     .is_some()
                     || state.uploads.insert(operation_id, record).is_some()
                 {
@@ -344,14 +344,14 @@ impl MemoryWritebackStore {
                 let suffix = format!("{}-{}", key.item_id().as_str(), snapshot.generation().get());
                 let intent = ContentUploadIntent::new(
                     OperationId::new(format!("legacy-upload-op-{suffix}"))?,
-                    IdempotencyKey::new(format!("legacy-upload-key-{suffix}"))?,
+                    RemoteIdempotencyKey::new(format!("legacy-upload-key-{suffix}"))?,
                     ContentCacheKey::new(key, base_revision),
                     snapshot,
                     ContentLeaseId::new(format!("legacy-upload-lease-{suffix}"))?,
                     accepted_generation,
                 )?;
-                state.upload_idempotency_keys.insert(
-                    intent.idempotency_key().clone(),
+                state.upload_remote_idempotency_keys.insert(
+                    intent.remote_idempotency_key().clone(),
                     intent.operation_id().clone(),
                 );
                 state.uploads.insert(
@@ -456,9 +456,9 @@ impl MemoryWritebackStore {
                     inode: created.inode_record().inode().get(),
                     inode_generation: created.inode_record().generation().get(),
                     operation_id: created.mutation_intent().operation_id().as_str().to_owned(),
-                    idempotency_key: created
+                    remote_idempotency_key: created
                         .mutation_intent()
-                        .idempotency_key()
+                        .remote_idempotency_key()
                         .as_str()
                         .to_owned(),
                     accepted_generation: created.mutation_intent().session_generation().get(),
@@ -613,8 +613,8 @@ impl MemoryWritebackStore {
         for operation_id in completed_mutations.into_iter().take(remove_mutations) {
             if let Some(record) = state.mutations.remove(&operation_id) {
                 state
-                    .idempotency_keys
-                    .remove(record.intent().idempotency_key());
+                    .remote_idempotency_keys
+                    .remove(record.intent().remote_idempotency_key());
             }
         }
 
@@ -633,8 +633,8 @@ impl MemoryWritebackStore {
                 continue;
             };
             state
-                .upload_idempotency_keys
-                .remove(record.intent().idempotency_key());
+                .upload_remote_idempotency_keys
+                .remove(record.intent().remote_idempotency_key());
             let snapshot_key = (
                 record.intent().snapshot().item_key().clone(),
                 record.intent().snapshot().generation(),
@@ -730,18 +730,17 @@ impl MemoryWritebackStore {
                     error.to_string(),
                 )
             })?;
-        let idempotency_key =
-            IdempotencyKey::new(format!("content-upload-key-{:020}", generation.get())).map_err(
-                |error| {
+        let remote_idempotency_key =
+            RemoteIdempotencyKey::new(format!("content-upload-key-{:020}", generation.get()))
+                .map_err(|error| {
                     store_error(
                         CloudFilesStoreErrorKind::InvalidTransition,
                         error.to_string(),
                     )
-                },
-            )?;
+                })?;
         let intent = ContentUploadIntent::new(
             operation_id.clone(),
-            idempotency_key.clone(),
+            remote_idempotency_key.clone(),
             ContentCacheKey::new(key.clone(), base_revision.clone()),
             snapshot.clone(),
             ContentLeaseId::new(format!("content-upload-lease-{:020}", generation.get())).map_err(
@@ -761,7 +760,7 @@ impl MemoryWritebackStore {
             )
         })?;
         if state.uploads.contains_key(&operation_id)
-            || state.upload_idempotency_keys.contains_key(&idempotency_key)
+            || state.upload_remote_idempotency_keys.contains_key(&remote_idempotency_key)
         {
             return Err(store_error(
                 CloudFilesStoreErrorKind::Conflict,
@@ -790,8 +789,8 @@ impl MemoryWritebackStore {
             .immutable_snapshots
             .insert((key.clone(), generation), immutable);
         state
-            .upload_idempotency_keys
-            .insert(idempotency_key.clone(), operation_id.clone());
+            .upload_remote_idempotency_keys
+            .insert(remote_idempotency_key.clone(), operation_id.clone());
         state
             .uploads
             .insert(operation_id.clone(), ContentUploadRecord::persist(intent));
@@ -799,7 +798,7 @@ impl MemoryWritebackStore {
             state.next_generation = old_generation;
             state.files.insert(key.clone(), old_file);
             state.immutable_snapshots.remove(&(key, generation));
-            state.upload_idempotency_keys.remove(&idempotency_key);
+            state.upload_remote_idempotency_keys.remove(&remote_idempotency_key);
             state.uploads.remove(&operation_id);
             return Err(error);
         }

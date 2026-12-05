@@ -6,9 +6,9 @@ use std::collections::{HashMap, HashSet};
 
 use aster_forge_cloud_files_core::{
     CloudFilesStoreErrorKind, CloudItemId, CloudItemKey, CloudNamespaceId, CloudRootId, CloudScope,
-    DesiredMutation, IdempotencyKey, LocalContentGeneration, LocalContentReference,
-    LocalContentSnapshot, MutationIntent, MutationJournalStore, MutationOrigin,
-    MutationPreconditions, MutationRemoteOutcome, MutationState, OperationId, SessionGeneration,
+    DesiredMutation, LocalContentGeneration, LocalContentReference, LocalContentSnapshot,
+    MutationIntent, MutationJournalStore, MutationOrigin, MutationPreconditions,
+    MutationRemoteOutcome, MutationState, OperationId, RemoteIdempotencyKey, SessionGeneration,
     SessionState, StoreWriteStatus,
 };
 
@@ -16,12 +16,12 @@ use support::{SyntheticBackend, failure_injection::FailurePoint, store::MemoryCl
 
 #[derive(Default)]
 struct SyntheticMutationRemote {
-    committed: HashSet<IdempotencyKey>,
-    attempts: HashMap<IdempotencyKey, usize>,
+    committed: HashSet<RemoteIdempotencyKey>,
+    attempts: HashMap<RemoteIdempotencyKey, usize>,
 }
 
 impl SyntheticMutationRemote {
-    fn apply(&mut self, key: &IdempotencyKey) -> MutationRemoteOutcome {
+    fn apply(&mut self, key: &RemoteIdempotencyKey) -> MutationRemoteOutcome {
         *self.attempts.entry(key.clone()).or_default() += 1;
         if self.committed.insert(key.clone()) {
             MutationRemoteOutcome::Committed { item: None }
@@ -30,13 +30,13 @@ impl SyntheticMutationRemote {
         }
     }
 
-    fn reconcile(&self, key: &IdempotencyKey) -> Option<MutationRemoteOutcome> {
+    fn reconcile(&self, key: &RemoteIdempotencyKey) -> Option<MutationRemoteOutcome> {
         self.committed
             .contains(key)
             .then_some(MutationRemoteOutcome::AlreadyCommitted { item: None })
     }
 
-    fn attempts(&self, key: &IdempotencyKey) -> usize {
+    fn attempts(&self, key: &RemoteIdempotencyKey) -> usize {
         self.attempts.get(key).copied().unwrap_or_default()
     }
 }
@@ -45,8 +45,8 @@ fn operation_id(value: &str) -> OperationId {
     OperationId::new(value).expect("operation id fixture should be valid")
 }
 
-fn idempotency_key(value: &str) -> IdempotencyKey {
-    IdempotencyKey::new(value).expect("idempotency key fixture should be valid")
+fn remote_idempotency_key(value: &str) -> RemoteIdempotencyKey {
+    RemoteIdempotencyKey::new(value).expect("idempotency key fixture should be valid")
 }
 
 fn generation(value: u64) -> SessionGeneration {
@@ -62,7 +62,7 @@ fn delete_intent(
 ) -> MutationIntent {
     MutationIntent::new(
         operation_id(operation),
-        idempotency_key(idempotency),
+        remote_idempotency_key(idempotency),
         origin,
         generation,
         DesiredMutation::delete(backend.deleted_file().key().clone()),
@@ -85,7 +85,7 @@ fn scoped_delete_intent(
 ) -> MutationIntent {
     MutationIntent::new(
         operation_id(operation),
-        idempotency_key(idempotency),
+        remote_idempotency_key(idempotency),
         MutationOrigin::PlatformCommand,
         generation,
         DesiredMutation::delete(CloudItemKey::new(
@@ -101,7 +101,7 @@ fn content_mutation_requires_an_owned_immutable_local_content_snapshot() {
     let backend = SyntheticBackend::full();
     let intent = MutationIntent::new(
         operation_id("modify-content"),
-        idempotency_key("modify-content-key"),
+        remote_idempotency_key("modify-content-key"),
         MutationOrigin::PlatformObserved,
         generation(1),
         DesiredMutation::modify_content(backend.moved_file().key().clone()),
@@ -234,7 +234,7 @@ async fn remote_commit_before_outcome_marker_recovers_as_already_committed() {
         MutationOrigin::PlatformCommand,
     );
     let operation = intent.operation_id().clone();
-    let idempotency = intent.idempotency_key().clone();
+    let idempotency = intent.remote_idempotency_key().clone();
     store
         .persist_mutation_intent(intent)
         .await
@@ -477,7 +477,7 @@ async fn completed_mutation_replay_does_not_repeat_remote_effect() {
         MutationOrigin::PlatformCommand,
     );
     let operation = intent.operation_id().clone();
-    let idempotency = intent.idempotency_key().clone();
+    let idempotency = intent.remote_idempotency_key().clone();
     store
         .persist_mutation_intent(intent)
         .await
