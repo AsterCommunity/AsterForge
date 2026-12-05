@@ -252,7 +252,7 @@ PlatformObserved  -> platform effect already happened; journal + reconcile
 
 `MutationIntent` 至少携带：
 
-- `OperationId` 与 `IdempotencyKey`；
+- `OperationId` 与 `RemoteIdempotencyKey`；
 - `MutationOrigin` 与 `SessionGeneration`；
 - `DesiredMutation`；
 - 分离的 metadata/content revision precondition；
@@ -309,7 +309,7 @@ durable MutationIntent
 -> completion
 ```
 
-产品实现 `CloudMutationBackend`，负责 endpoint、认证、DTO、revision precondition、idempotency/status query 和 stable/provisional item identity 映射。`apply_mutation()` 必须使用 intent 已有的 `IdempotencyKey`；transport 已发出请求但无法证明是否提交时，返回 `RemoteOutcomeUnknown`，而不是把它降成普通 backend error。后续 invocation 只在 durable state 已经是 unknown 时调用 `reconcile_mutation()`。
+产品实现 `CloudMutationBackend`，负责 endpoint、认证、DTO、revision precondition、idempotency/status query 和 stable/provisional item identity 映射。`apply_mutation()` 必须使用 intent 已有的 `RemoteIdempotencyKey`；transport 已发出请求但无法证明是否提交时，返回 `RemoteOutcomeUnknown`，而不是把它降成普通 backend error。后续 invocation 只在 durable state 已经是 unknown 时调用 `reconcile_mutation()`。
 
 ```rust
 use aster_forge_cloud_files_core::{
@@ -723,7 +723,7 @@ LocalContentReference
 `ContentUploadIntent` 同时绑定：
 
 - mutation `OperationId`；
-- backend `IdempotencyKey`；
+- backend `RemoteIdempotencyKey`；
 - exact base `ContentCacheKey`，其中包含 conditional base `ContentRevision`；
 - immutable local snapshot；
 - operation-owned `Upload` lease；

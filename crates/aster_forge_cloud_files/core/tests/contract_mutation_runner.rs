@@ -13,11 +13,11 @@ use std::{
 use aster_forge_cloud_files_core::{
     BackendResult, CloudBackendError, CloudBackendErrorKind, CloudContentMetadata,
     CloudFilesCoreError, CloudItem, CloudItemId, CloudItemKey, CloudItemKind, CloudMutationBackend,
-    CloudNamespaceId, CloudRootId, CloudScope, ContentRevision, DesiredMutation, IdempotencyKey,
+    CloudNamespaceId, CloudRootId, CloudScope, ContentRevision, DesiredMutation,
     LocalContentGeneration, LocalContentReference, LocalContentSnapshot, MetadataRevision,
     MutationIntent, MutationJournalStore, MutationOrigin, MutationPreconditions,
     MutationRemoteOutcome, MutationRunError, MutationRunOutcome, MutationRunner, MutationState,
-    OperationId, SessionGeneration,
+    OperationId, RemoteIdempotencyKey, SessionGeneration,
 };
 use async_trait::async_trait;
 use futures::channel::oneshot;
@@ -32,8 +32,8 @@ fn operation(value: &str) -> OperationId {
     OperationId::new(value).expect("operation fixture should be valid")
 }
 
-fn idempotency(value: &str) -> IdempotencyKey {
-    IdempotencyKey::new(value).expect("idempotency fixture should be valid")
+fn idempotency(value: &str) -> RemoteIdempotencyKey {
+    RemoteIdempotencyKey::new(value).expect("idempotency fixture should be valid")
 }
 
 fn metadata_revision(value: &str) -> MetadataRevision {

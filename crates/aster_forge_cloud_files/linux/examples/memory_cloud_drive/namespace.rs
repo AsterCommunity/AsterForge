@@ -132,7 +132,7 @@ impl MemoryWritebackStore {
                     "synthetic namespace operation id was invalid",
                 )
             })?,
-            IdempotencyKey::new(format!("namespace-key-{sequence:020}")).map_err(|_| {
+            RemoteIdempotencyKey::new(format!("namespace-key-{sequence:020}")).map_err(|_| {
                 namespace_store_error(
                     LinuxNamespaceMutationStoreErrorKind::Conflict,
                     "synthetic namespace idempotency key was invalid",
@@ -158,9 +158,9 @@ impl MemoryWritebackStore {
         let operation_id = record.intent().operation_id().clone();
         if state.mutations.contains_key(&operation_id)
             || state
-                .idempotency_keys
+                .remote_idempotency_keys
                 .insert(
-                    record.intent().idempotency_key().clone(),
+                    record.intent().remote_idempotency_key().clone(),
                     operation_id.clone(),
                 )
                 .is_some()
@@ -326,7 +326,7 @@ impl LinuxNamespaceMutationStore for MemoryWritebackStore {
                     "synthetic operation identity was invalid",
                 )
             })?,
-            IdempotencyKey::new(format!("local-create-key-{}", next.next_item)).map_err(|_| {
+            RemoteIdempotencyKey::new(format!("local-create-key-{}", next.next_item)).map_err(|_| {
                 namespace_store_error(
                     LinuxNamespaceMutationStoreErrorKind::Conflict,
                     "synthetic idempotency key was invalid",
@@ -364,9 +364,9 @@ impl LinuxNamespaceMutationStore for MemoryWritebackStore {
             ));
         }
         if next
-            .idempotency_keys
+            .remote_idempotency_keys
             .insert(
-                mutation.intent().idempotency_key().clone(),
+                mutation.intent().remote_idempotency_key().clone(),
                 mutation.intent().operation_id().clone(),
             )
             .is_some()

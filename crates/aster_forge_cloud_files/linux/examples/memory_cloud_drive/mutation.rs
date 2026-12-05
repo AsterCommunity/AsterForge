@@ -103,7 +103,7 @@ impl MutationJournalStore for MemoryWritebackStore {
             )
         })?;
         let operation_id = record.intent().operation_id().clone();
-        let idempotency_key = record.intent().idempotency_key().clone();
+        let remote_idempotency_key = record.intent().remote_idempotency_key().clone();
         let generation = record.intent().session_generation();
         let mut state = lock(&self.state);
         if !self.active_for_generation(&state, record.intent().desired().scope(), generation)?
@@ -122,8 +122,8 @@ impl MutationJournalStore for MemoryWritebackStore {
             };
         }
         if state
-            .idempotency_keys
-            .get(&idempotency_key)
+            .remote_idempotency_keys
+            .get(&remote_idempotency_key)
             .is_some_and(|existing| existing != &operation_id)
         {
             return Err(store_error(
@@ -132,8 +132,8 @@ impl MutationJournalStore for MemoryWritebackStore {
             ));
         }
         let mut next = state.clone();
-        next.idempotency_keys
-            .insert(idempotency_key, operation_id.clone());
+        next.remote_idempotency_keys
+            .insert(remote_idempotency_key, operation_id.clone());
         next.mutations.insert(operation_id, record);
         self.persist(&next)?;
         *state = next;

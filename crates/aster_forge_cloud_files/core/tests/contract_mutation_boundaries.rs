@@ -4,12 +4,12 @@ use std::time::{Duration, SystemTime};
 
 use aster_forge_cloud_files_core::{
     CloudContentMetadata, CloudFilesCoreError, CloudItem, CloudItemId, CloudItemKey, CloudItemKind,
-    CloudNamespaceId, CloudRootId, CloudScope, ContentRevision, DesiredMutation, IdempotencyKey,
+    CloudNamespaceId, CloudRootId, CloudScope, ContentRevision, DesiredMutation,
     LocalContentGeneration, LocalContentReference, LocalContentSnapshot, MetadataRevision,
     MutationIntent, MutationOrigin, MutationPreconditions, MutationRecord,
     MutationRecordTransition, MutationRemoteOutcome, MutationRetryMetadata, MutationState,
-    OperationId, PlatformRequestCorrelation, RemoteReconciliationKey, SessionGeneration,
-    SessionState,
+    OperationId, PlatformRequestCorrelation, RemoteIdempotencyKey, RemoteReconciliationKey,
+    SessionGeneration, SessionState,
 };
 
 fn scope() -> CloudScope {
@@ -48,7 +48,7 @@ fn snapshot(item: &str, generation: u64) -> LocalContentSnapshot {
 fn intent(operation: &str, item: &str) -> MutationIntent {
     MutationIntent::new(
         OperationId::new(operation).expect("operation fixture should be valid"),
-        IdempotencyKey::new(format!("idem-{operation}"))
+        RemoteIdempotencyKey::new(format!("idem-{operation}"))
             .expect("idempotency fixture should be valid"),
         MutationOrigin::PlatformObserved,
         SessionGeneration::new(1).expect("session fixture should be valid"),
@@ -78,9 +78,9 @@ fn mutation_opaque_values_preserve_all_access_paths_and_empty_classification() {
         })
     );
     assert_eq!(
-        IdempotencyKey::new(""),
+        RemoteIdempotencyKey::new(""),
         Err(CloudFilesCoreError::EmptyValue {
-            field: "idempotency key",
+            field: "remote idempotency key",
         })
     );
     assert_eq!(
@@ -98,7 +98,7 @@ fn mutation_opaque_values_preserve_all_access_paths_and_empty_classification() {
 
     let operation = OperationId::new(" operation ").expect("operation fixture should be valid");
     let idempotency =
-        IdempotencyKey::new(" idempotency ").expect("idempotency fixture should be valid");
+        RemoteIdempotencyKey::new(" idempotency ").expect("idempotency fixture should be valid");
     let platform = PlatformRequestCorrelation::new(" platform ")
         .expect("platform correlation fixture should be valid");
     let remote = RemoteReconciliationKey::new(" remote ")
@@ -110,7 +110,7 @@ fn mutation_opaque_values_preserve_all_access_paths_and_empty_classification() {
     assert_eq!(format!("{operation:?}"), "OperationId { byte_len: 11 }");
     assert_eq!(
         format!("{idempotency:?}"),
-        "IdempotencyKey { byte_len: 13 }"
+        "RemoteIdempotencyKey { byte_len: 13 }"
     );
     assert_eq!(
         format!("{platform:?}"),
@@ -234,7 +234,7 @@ fn mutation_intent_exposes_every_owned_boundary_value() {
     let local = snapshot("item", 2);
     let intent = MutationIntent::new(
         OperationId::new("operation").expect("operation fixture should be valid"),
-        IdempotencyKey::new("idempotency").expect("idempotency fixture should be valid"),
+        RemoteIdempotencyKey::new("idempotency").expect("idempotency fixture should be valid"),
         MutationOrigin::PlatformPreflight,
         SessionGeneration::new(9).expect("session fixture should be valid"),
         DesiredMutation::modify_content(key("item")),
@@ -253,7 +253,7 @@ fn mutation_intent_exposes_every_owned_boundary_value() {
         .validate_for_persistence()
         .expect("complete intent should validate");
     assert_eq!(intent.operation_id().as_str(), "operation");
-    assert_eq!(intent.idempotency_key().as_str(), "idempotency");
+    assert_eq!(intent.remote_idempotency_key().as_str(), "idempotency");
     assert_eq!(intent.origin(), MutationOrigin::PlatformPreflight);
     assert_eq!(intent.session_generation().get(), 9);
     assert!(matches!(
@@ -294,7 +294,7 @@ fn mutation_intent_exposes_every_owned_boundary_value() {
 fn content_intent_rejects_missing_or_mismatched_local_snapshot() {
     let missing = MutationIntent::new(
         OperationId::new("missing").expect("operation fixture should be valid"),
-        IdempotencyKey::new("missing").expect("idempotency fixture should be valid"),
+        RemoteIdempotencyKey::new("missing").expect("idempotency fixture should be valid"),
         MutationOrigin::PlatformCommand,
         SessionGeneration::new(1).expect("session fixture should be valid"),
         DesiredMutation::modify_content(key("item")),
@@ -334,7 +334,7 @@ fn non_content_mutations_reject_local_content_snapshots() {
         let intent = MutationIntent::new(
             OperationId::new(format!("operation-{index}"))
                 .expect("operation fixture should be valid"),
-            IdempotencyKey::new(format!("idempotency-{index}"))
+            RemoteIdempotencyKey::new(format!("idempotency-{index}"))
                 .expect("idempotency fixture should be valid"),
             MutationOrigin::PlatformObserved,
             SessionGeneration::new(1).expect("session fixture should be valid"),

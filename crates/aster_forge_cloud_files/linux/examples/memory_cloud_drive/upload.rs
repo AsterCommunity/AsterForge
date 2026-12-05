@@ -108,7 +108,7 @@ impl ContentUploadStore for MemoryWritebackStore {
             ));
         }
         let operation_id = intent.operation_id().clone();
-        let idempotency_key = intent.idempotency_key().clone();
+        let remote_idempotency_key = intent.remote_idempotency_key().clone();
         let record = ContentUploadRecord::persist(intent);
         if let Some(existing) = state.uploads.get(&operation_id) {
             return if existing == &record {
@@ -121,8 +121,8 @@ impl ContentUploadStore for MemoryWritebackStore {
             };
         }
         if state
-            .upload_idempotency_keys
-            .get(&idempotency_key)
+            .upload_remote_idempotency_keys
+            .get(&remote_idempotency_key)
             .is_some_and(|existing| existing != &operation_id)
         {
             return Err(store_error(
@@ -131,8 +131,8 @@ impl ContentUploadStore for MemoryWritebackStore {
             ));
         }
         let mut next = state.clone();
-        next.upload_idempotency_keys
-            .insert(idempotency_key, operation_id.clone());
+        next.upload_remote_idempotency_keys
+            .insert(remote_idempotency_key, operation_id.clone());
         next.uploads.insert(operation_id, record);
         self.persist(&next)?;
         *state = next;

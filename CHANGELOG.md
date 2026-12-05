@@ -927,6 +927,19 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Cloud files: `IdempotencyKey` is renamed `RemoteIdempotencyKey` (breaking, #281)** —
+  `aster_forge_cloud_files_core::IdempotencyKey` is removed, with no alias, in favour of
+  `RemoteIdempotencyKey`, next to `RemoteReconciliationKey`. Its rules are unchanged: any
+  non-empty string, kept exactly as given, in the remote backend's format; it is never stored in a
+  Forge-owned table. The rename separates it from `aster_forge_utils::idempotency_key::IdempotencyKey`
+  (#236), the key of Forge-owned tables, so a product that uses cloud files and the mail outbox or
+  audit no longer has two types of the same name. The accessors follow:
+  `MutationIntent::remote_idempotency_key()` and `ContentUploadIntent::remote_idempotency_key()`
+  replace `idempotency_key()`, and the constructors' parameter is `remote_idempotency_key`. The
+  empty-value error names the field `"remote idempotency key"`. The Linux example memory cloud
+  drive writes the key as `remote_idempotency_key` in its `writeback.json` and `remote.json`, so
+  its state directories from earlier builds don't load. Migration: rename the type and the
+  accessor calls; backends that read the key are unchanged otherwise.
 - **The runtime lease fence check is a store method; `current_holder` added (breaking, #280)** —
   `aster_forge_runtime::check_runtime_lease_fence(txn, &fence)` is removed, with no alias, in
   favour of `RuntimeLeaseDbStore::check_fence_in(&self, txn: &impl InTransaction, &fence)`; it

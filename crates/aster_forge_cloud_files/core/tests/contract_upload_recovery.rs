@@ -9,9 +9,9 @@ use aster_forge_cloud_files_core::{
     ContentEvictionOperationId, ContentEvictionTarget, ContentLeaseId, ContentRevision,
     ContentStorageEntry, ContentStorageMode, ContentStorageStore, ContentUploadChunk,
     ContentUploadChunkAck, ContentUploadIntent, ContentUploadSession, ContentUploadSessionId,
-    ContentUploadState, ContentUploadStore, IdempotencyKey, LocalContentGeneration,
-    LocalContentReference, LocalContentSnapshot, MetadataRevision, MutationRemoteOutcome,
-    OperationId, SessionGeneration, StoreWriteStatus,
+    ContentUploadState, ContentUploadStore, LocalContentGeneration, LocalContentReference,
+    LocalContentSnapshot, MetadataRevision, MutationRemoteOutcome, OperationId,
+    RemoteIdempotencyKey, SessionGeneration, StoreWriteStatus,
 };
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -36,8 +36,8 @@ fn operation_id(value: &str) -> OperationId {
     OperationId::new(value).expect("operation fixture should be valid")
 }
 
-fn idempotency_key(value: &str) -> IdempotencyKey {
-    IdempotencyKey::new(value).expect("idempotency fixture should be valid")
+fn remote_idempotency_key(value: &str) -> RemoteIdempotencyKey {
+    RemoteIdempotencyKey::new(value).expect("idempotency fixture should be valid")
 }
 
 fn upload_session(value: &str, accepted_offset: u64) -> ContentUploadSession {
@@ -101,7 +101,7 @@ fn upload_intent(
 ) -> ContentUploadIntent {
     ContentUploadIntent::new(
         operation_id(operation),
-        idempotency_key(&format!("idempotency-{operation}")),
+        remote_idempotency_key(&format!("idempotency-{operation}")),
         key,
         snapshot,
         ContentLeaseId::new(format!("lease-{operation}"))
@@ -120,7 +120,7 @@ fn upload_intent_with_ids(
 ) -> ContentUploadIntent {
     ContentUploadIntent::new(
         operation_id(operation),
-        idempotency_key(idempotency),
+        remote_idempotency_key(idempotency),
         key,
         snapshot,
         ContentLeaseId::new(lease).expect("upload lease fixture should be valid"),

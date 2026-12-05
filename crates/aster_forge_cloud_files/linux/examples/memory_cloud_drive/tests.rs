@@ -66,7 +66,7 @@ mod tests {
     ) -> Option<Bytes> {
         lock(&backend.state)
             .uploads
-            .get(intent.idempotency_key())
+            .get(intent.remote_idempotency_key())
             .and_then(|upload| upload.committed.as_ref())
             .map(|(_, bytes)| bytes.clone())
     }
@@ -230,7 +230,7 @@ mod tests {
 
         let state = lock(&store.state);
         assert_eq!(state.uploads.len(), TERMINAL_RECORD_LIMIT);
-        assert_eq!(state.upload_idempotency_keys.len(), TERMINAL_RECORD_LIMIT);
+        assert_eq!(state.upload_remote_idempotency_keys.len(), TERMINAL_RECORD_LIMIT);
         assert_eq!(state.immutable_snapshots.len(), TERMINAL_RECORD_LIMIT);
         assert!(
             state

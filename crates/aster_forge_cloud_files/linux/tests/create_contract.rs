@@ -15,9 +15,9 @@ use aster_forge_cloud_files_core::{
     CloudFilesStoreError, CloudFilesStoreErrorKind, CloudItem, CloudItemId, CloudItemKey,
     CloudItemPage, CloudMetadataBackend, CloudNamespaceId, CloudRootId, CloudScope,
     ContentReadRange, ContentReadRequest, ContentReadResponse, ContentRevision, DesiredMutation,
-    IdempotencyKey, LocalContentGeneration, LocalContentReference, LocalContentSnapshot,
-    MetadataRevision, MutationIntent, MutationOrigin, MutationPreconditions, OperationId,
-    PageCursor, SessionGeneration, StoreResult,
+    LocalContentGeneration, LocalContentReference, LocalContentSnapshot, MetadataRevision,
+    MutationIntent, MutationOrigin, MutationPreconditions, OperationId, PageCursor,
+    RemoteIdempotencyKey, SessionGeneration, StoreResult,
 };
 use aster_forge_cloud_files_linux::{
     LINUX_ROOT_INODE, LinuxAttributePolicy, LinuxCloudFilesError, LinuxCreateFileAcceptance,
@@ -462,7 +462,7 @@ impl LinuxNamespaceMutationStore for MemoryCreateStore {
                     "operation id was invalid",
                 )
             })?,
-            IdempotencyKey::new(format!("create-idempotency-{}", state.next_item)).map_err(
+            RemoteIdempotencyKey::new(format!("create-idempotency-{}", state.next_item)).map_err(
                 |_| {
                     namespace_error(
                         LinuxNamespaceMutationStoreErrorKind::Conflict,
@@ -574,7 +574,7 @@ impl LinuxNamespaceMutationStore for MemoryCreateStore {
             Some(AcceptanceFault::FutureIntentGeneration) => {
                 let wrong_intent = MutationIntent::new(
                     returned.mutation_intent().operation_id().clone(),
-                    returned.mutation_intent().idempotency_key().clone(),
+                    returned.mutation_intent().remote_idempotency_key().clone(),
                     MutationOrigin::PlatformCommand,
                     SessionGeneration::new(request.session_generation().get() + 1)
                         .expect("fault generation should be valid"),

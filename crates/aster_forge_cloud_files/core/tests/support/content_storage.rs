@@ -282,7 +282,7 @@ impl ContentUploadStore for MemoryContentStorageStore {
             };
         }
         if state.uploads.values().any(|record| {
-            record.intent().idempotency_key() == intent.idempotency_key()
+            record.intent().remote_idempotency_key() == intent.remote_idempotency_key()
                 || record.intent().upload_lease_id() == intent.upload_lease_id()
         }) {
             return Err(Self::store_error(
