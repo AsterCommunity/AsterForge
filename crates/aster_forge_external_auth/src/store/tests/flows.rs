@@ -5,7 +5,6 @@
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::time::Duration;
 
 use aster_forge_auth::stage::Flow;
 use aster_forge_auth::{AccountId, Clock, with_auth_transaction};
@@ -564,7 +563,7 @@ enum Consumed {
 async fn consume_on(
     db: DatabaseConnection,
     store: ExternalAuthFlowStore,
-    clock: Arc<ManualClock>,
+    clock: Arc<dyn Clock>,
     target: Consumed,
     binding: BrowserBinding,
 ) -> Outcome<bool> {
@@ -580,12 +579,15 @@ async fn consume_on(
     consumed
 }
 
-/// Single consumption across independent pools (on `SQLite`, two writer pools on the same file,
-/// as two product processes open it): the first consumer pauses holding the flow (on `SQLite`,
-/// the writer lock its `BEGIN IMMEDIATE` took), the second connects and waits on the database
-/// (seen in the lock-wait view on `PostgreSQL` and `MySQL`; on `SQLite`, still unfinished after a
-/// grace period, since `SQLite` has no lock-wait view). Once the first commits, the second gets
-/// `None`: no busy error and no second payload. Login flows, then pending flows.
+/// Single consumption across independent pools (on `SQLite`, writer pools on the same file, as
+/// product processes open it): the first consumer pauses holding the flow (on `SQLite`, the
+/// writer lock its `BEGIN IMMEDIATE` took). On `PostgreSQL` and `MySQL` the second is seen waiting
+/// in the lock-wait view. `SQLite` has no lock-wait view, so a consumer on a pool with a 100 ms
+/// busy timeout shows where it contends: it fails with a lock timeout at its BEGIN, having never
+/// read the clock (a deferred BEGIN would read the unconsumed row and the clock first, and fail
+/// only at its write). Then, on every backend, a consumer with the normal busy timeout started
+/// while the first holds the flow gets `None` once the first commits: no busy error and no second
+/// payload. Login flows, then pending flows.
 async fn independent_pools_consume_once(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let (_, store) = stores(&database.db).await;
@@ -606,28 +608,47 @@ async fn independent_pools_consume_once(backend: Backend) {
         } else {
             Consumed::Login(state.clone())
         };
-        let consume = |db: DatabaseConnection| {
-            consume_on(db, store.clone(), clock.clone(), target.clone(), browser())
+        let consume = |db: DatabaseConnection, clock: Arc<dyn Clock>| {
+            consume_on(db, store.clone(), clock, target.clone(), browser())
         };
         let scenario = Scenario::new();
         let locked = scenario.arm(point).expect("arm");
-        let first = scenario.spawn("first", consume(first_db));
+        let first = scenario.spawn("first", consume(first_db, clock.clone()));
         let first_holds = locked.reached().await.expect("the first holds the flow");
+        if backend == Backend::Sqlite {
+            // The clock counts every read while the first holds the writer lock (never released
+            // here), and the impatient pool gives up after its busy timeout: no sleep, no race.
+            let impatient_clock = LockAwareClock::new(T0, T0);
+            let impatient = consume(
+                database.impatient_sqlite_pool().await,
+                impatient_clock.clone(),
+            )
+            .await
+            .expect_err("the writer lock is held");
+            assert!(
+                matches!(
+                    &impatient,
+                    ExternalAuthStoreError::Database(error)
+                        if error.database_error_kind()
+                            == Some(aster_forge_db::DatabaseErrorKind::LockTimeout)
+                ),
+                "{point}: a lock timeout, not {impatient:?}"
+            );
+            assert_eq!(
+                impatient_clock.reads_while_held(),
+                0,
+                "{point}: it contended at BEGIN, before reading the flow or the clock"
+            );
+        }
         let (connected, reached) = tokio::sync::oneshot::channel();
-        let second_consumption = consume(second_db.clone());
+        let second_consumption = consume(second_db.clone(), clock.clone());
         let second = tokio::spawn(async move {
             second_db.ping().await.expect("the second pool connects");
             connected.send(()).expect("signal");
             second_consumption.await
         });
         reached.await.expect("the second connected");
-        if backend == Backend::Sqlite {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            assert!(
-                !second.is_finished(),
-                "{point}: the second waits for the writer lock"
-            );
-        } else {
+        if backend != Backend::Sqlite {
             database.wait_for_lock_waiter(|| second.is_finished()).await;
         }
         first_holds.release();

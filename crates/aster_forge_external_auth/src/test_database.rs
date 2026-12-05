@@ -68,6 +68,9 @@ fn sqlite_options(directory: &TestTempDir) -> ConnectOptions {
     options
 }
 
+/// How long a writer of [`TestDatabase::impatient_sqlite_pool`] waits for `SQLite`'s writer lock.
+pub(crate) const IMPATIENT_BUSY_TIMEOUT: Duration = Duration::from_millis(100);
+
 impl TestDatabase {
     pub(crate) async fn new(backend: Backend) -> Self {
         match backend {
@@ -161,6 +164,21 @@ impl TestDatabase {
             #[cfg(feature = "database-container-tests")]
             _ => self.racing_connections(n).await,
         }
+    }
+
+    /// Another one-connection writer pool on this `SQLite` file, like
+    /// [`Self::independent_connections`], whose busy timeout is [`IMPATIENT_BUSY_TIMEOUT`]: a
+    /// transaction that meets a held writer lock fails with a lock timeout soon instead of waiting,
+    /// so a test sees where it contends without a sleep. Only on `SQLite`.
+    pub(crate) async fn impatient_sqlite_pool(&self) -> DatabaseConnection {
+        let Owner::Sqlite(directory) = &self.owner else {
+            panic!("an impatient writer pool exists only on SQLite");
+        };
+        let mut options = sqlite_options(directory);
+        options.map_sqlx_sqlite_opts(|options| options.busy_timeout(IMPATIENT_BUSY_TIMEOUT));
+        Database::connect(options)
+            .await
+            .expect("an impatient sqlite pool")
     }
 
     /// The sessions of this database waiting for a row lock right now (`pg_stat_activity` on
