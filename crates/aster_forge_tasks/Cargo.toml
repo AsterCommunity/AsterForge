@@ -99,8 +99,8 @@ workspace = true
 
 [dev-dependencies]
 # Tests connect in plaintext (SQLite and the test containers): no database TLS backend, so the
-# crate's own TLS sets keep a single rustls provider.
-aster_forge_db.workspace = true
+# crate's own TLS sets keep a single rustls provider. `test-support` arms pause points.
+aster_forge_db = { workspace = true, features = ["test-support"] }
 aster_forge_db_migration = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["logs", "mysql", "postgres"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

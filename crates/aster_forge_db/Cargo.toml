@@ -65,6 +65,15 @@ name = "tls-none"
 no-default-features = true
 checks = ["test", "clippy"]
 
+# The bind-parameter limits against real servers: exactly the limit binds, one value more is
+# refused (`bind_limit`).
+[[package.metadata.aster-forge.test]]
+name = "bind-limits"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["bind_limit"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
 # The default backend (rustls with aws-lc-rs); `test-support` and `database-container-tests` are
 # test-only.
@@ -100,7 +109,7 @@ default = ["rustls-aws-lc-rs"]
 # FIXME(TLS): sea-orm 2.0.4 has no aws-lc-rs runtime feature (`runtime-tokio-rustls` maps to
 # sqlx's ring), so the TLS backend is selected on sqlx directly next to sea-orm's TLS-free
 # `runtime-tokio`; remove when sea-orm offers provider-specific rustls runtime features (tracked
-# in #248).
+# in #249).
 rustls-aws-lc-rs = ["dep:sqlx", "sqlx/tls-rustls-aws-lc-rs", "aster_forge_tls/aws-lc-rs"]
 rustls-ring = ["dep:sqlx", "sqlx/tls-rustls-ring-webpki", "aster_forge_tls/ring"]
 native-tls = ["sea-orm/runtime-tokio-native-tls"]

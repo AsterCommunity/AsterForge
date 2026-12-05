@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{
-    ConnectionTrait, DatabaseBackend, ExecResult, Statement, TransactionTrait, Value,
+    ConnectionTrait, DatabaseBackend, ExecResult, QueryResult, Statement, TransactionTrait, Value,
 };
 
 /// How the rows of one legacy table map into its `aster_forge_*` table.
@@ -21,7 +21,8 @@ use sea_orm_migration::sea_orm::{
 /// }
 /// ```
 ///
-/// A domain crate describes the mapping of its table with [`Self::new`] and the builder methods.
+/// A domain crate describes the mapping of its table with [`Self::new`] and the builder methods;
+/// columns the Forge table has and legacy rows lack are [`DerivedColumn`]s.
 #[derive(Clone, Debug)]
 pub struct LegacyImport {
     legacy_table: String,
@@ -36,6 +37,53 @@ pub struct LegacyImport {
     unique: &'static [&'static [&'static str]],
     /// An auto-increment key whose `PostgreSQL` sequence must move past the imported values.
     serial: Option<&'static str>,
+    /// Target columns legacy rows lack, filled from each source row.
+    derived: &'static [DerivedColumn],
+}
+
+/// A column of the Forge table that legacy rows don't have, and how the import fills it from each
+/// legacy row. The legacy table is never altered: every value is computed during the copy.
+#[derive(Clone, Copy, Debug)]
+pub struct DerivedColumn {
+    /// The Forge table's column.
+    pub column: &'static str,
+    /// How its value follows from the legacy row.
+    pub value: DerivedValue,
+}
+
+/// How a [`DerivedColumn`] gets its value.
+#[derive(Clone, Copy, Debug)]
+pub enum DerivedValue {
+    /// The value of the legacy column `from`, unchanged: a column the Forge table names
+    /// differently (`user_id` becomes `account_id`). The legacy table must have `from`, which is
+    /// copied only into this column. It may be part of a unique key: the conflict checks compare
+    /// it before anything is written, and an already imported row must carry it.
+    Column {
+        /// The legacy column whose value the Forge column takes.
+        from: &'static str,
+    },
+    /// `prefix` followed by the text of the legacy column `from` (for example `legacy:<id>`),
+    /// computed by the database in the copy itself. It may be part of a unique key: the conflict
+    /// checks compare it before anything is written, and an already imported row must carry it.
+    /// `prefix` is a constant without quotes or backslashes.
+    PrefixedText {
+        /// The constant text before the value.
+        prefix: &'static str,
+        /// The legacy column whose value follows the prefix.
+        from: &'static str,
+    },
+    /// Bytes computed by `compute` from the legacy row (its `from` columns, read by name), for
+    /// values the database can't compute on every backend (`SQLite` has no SHA-256). Computed for
+    /// every row the copy inserts before anything is written, and stored inside the copy
+    /// transaction right after the insert, so no committed row lacks it. Never part of a key, and
+    /// not compared for rows an interrupted run already imported (they got it in that run's
+    /// transaction). Needs a primary key of one integer column.
+    ComputedBytes {
+        /// The legacy columns `compute` reads.
+        from: &'static [&'static str],
+        /// The value for one legacy row; an error refuses the import before any write.
+        compute: fn(&QueryResult) -> Result<Vec<u8>, DbErr>,
+    },
 }
 
 /// What [`LegacyImport::run`] or [`LegacyImport::discard`] did.
@@ -167,6 +215,7 @@ impl LegacyImport {
             key,
             unique: &[],
             serial: None,
+            derived: &[],
         }
     }
 
@@ -193,6 +242,14 @@ impl LegacyImport {
         self
     }
 
+    /// Target columns legacy rows lack, each filled from the legacy row as [`DerivedValue`]
+    /// says. The legacy table must not have them.
+    #[must_use]
+    pub const fn derived_columns(mut self, columns: &'static [DerivedColumn]) -> Self {
+        self.derived = columns;
+        self
+    }
+
     /// Reads the legacy rows from `table` instead of the default legacy name.
     #[must_use]
     pub fn from_table(mut self, table: impl Into<String>) -> Self {
@@ -215,12 +272,17 @@ impl LegacyImport {
     /// Copies the legacy rows into the Forge table, then drops the legacy table.
     ///
     /// 1. Checks before changing anything: the Forge table exists, the legacy table has exactly
-    ///    the mapped columns, no two legacy rows share a unique key compared byte for byte, and no
-    ///    legacy row collides on a unique key with a different row already in the Forge table.
+    ///    the mapped columns (and the legacy columns [`DerivedValue::Column`] reads), no two legacy
+    ///    rows share a unique key compared byte for byte, and no legacy row collides on a unique
+    ///    key (derived [`DerivedValue::Column`] and [`DerivedValue::PrefixedText`] columns
+    ///    included) with a different row already in the Forge table.
     /// 2. In one transaction, server-side (`INSERT ... SELECT`, no row passes through the
-    ///    application): inserts every legacy row whose primary key is not in the Forge table yet,
-    ///    checks that exactly those rows were inserted and that every legacy row is now present,
-    ///    and rolls back otherwise. On `PostgreSQL` the key sequence moves past the copied ids.
+    ///    application): computes the [`DerivedValue::ComputedBytes`] values of the rows to insert
+    ///    (reading them is the only thing that passes through the application, and a failure
+    ///    refuses before any write), inserts every legacy row whose primary key is not in the Forge
+    ///    table yet, stores those values, checks that exactly those rows were inserted and that
+    ///    every legacy row is now present, and rolls back otherwise. On `PostgreSQL` the key
+    ///    sequence moves past the copied ids.
     /// 3. Drops the legacy table last (on `MySQL` that is non-transactional DDL, so it happens
     ///    only after everything verified).
     ///
@@ -263,40 +325,23 @@ impl LegacyImport {
             .count(&transaction, backend, &self.source_rows(backend, true))
             .await?;
         let expected = total - already_present;
-        let column_list = columns
-            .iter()
-            .map(|column| quote(backend, column))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let source_columns = columns
-            .iter()
-            .map(|column| format!("s.{}", quote(backend, column)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let hint = if backend == DatabaseBackend::MySql {
-            keep_zero_ids_hint(&transaction).await?
-        } else {
-            String::new()
-        };
-        let inserted = execute(
-            &transaction,
-            backend,
-            &format!(
-                "INSERT {hint}INTO {target} ({column_list}) SELECT {source_columns} FROM {source} s \
-                 WHERE NOT EXISTS (SELECT 1 FROM {target} t WHERE {key_match})",
-                target = quote(backend, self.target),
-                source = quote(backend, &self.legacy_table),
-                key_match = self.key_match(backend),
-            ),
-        )
-        .await?
-        .rows_affected();
+        let computed = self.compute_values(&transaction, backend).await?;
+        let inserted = self.copy_missing(&transaction, backend, &columns).await?;
         if inserted != expected {
             transaction.rollback().await?;
             return Err(LegacyImportError::CountMismatch {
                 legacy_table: self.legacy_table.clone(),
                 expected,
                 inserted,
+            });
+        }
+        let unfilled = self.store_computed(&transaction, computed).await?;
+        if unfilled != 0 {
+            transaction.rollback().await?;
+            return Err(LegacyImportError::Incomplete {
+                legacy_table: self.legacy_table.clone(),
+                target: self.target,
+                missing: unfilled,
             });
         }
         let missing = total
@@ -378,36 +423,30 @@ impl LegacyImport {
         db: &C,
         backend: DatabaseBackend,
     ) -> Result<Vec<&'static str>, LegacyImportError> {
-        // `PostgreSQL` keeps quoted names case-sensitive: `"ACTION"` next to `action` is another
-        // column, which must count as unexpected. `MySQL` and `SQLite` compare names without case.
+        // The legacy table's names and the configured ones are compared in one form
+        // (`column_name`); `missing` keeps the configured spelling, `unexpected` the compared one.
         let present: BTreeSet<String> = table_columns(db, backend, &self.legacy_table)
             .await?
-            .into_iter()
-            .map(|column| {
-                if backend == DatabaseBackend::Postgres {
-                    column
-                } else {
-                    column.to_ascii_lowercase()
-                }
-            })
+            .iter()
+            .map(|column| column_name(backend, column))
             .collect();
-        let known: BTreeSet<&str> = self
+        let known: BTreeSet<String> = self
             .columns
             .iter()
             .chain(self.optional_columns)
             .copied()
+            .chain(self.derived_sources())
+            .map(|column| column_name(backend, column))
             .collect();
         let missing: Vec<String> = self
             .columns
             .iter()
-            .filter(|column| !present.contains(**column))
-            .map(|column| (*column).to_owned())
+            .copied()
+            .chain(self.derived_sources())
+            .filter(|column| !present.contains(&column_name(backend, column)))
+            .map(str::to_owned)
             .collect();
-        let unexpected: Vec<String> = present
-            .iter()
-            .filter(|column| !known.contains(column.as_str()))
-            .cloned()
-            .collect();
+        let unexpected: Vec<String> = present.difference(&known).cloned().collect();
         if !missing.is_empty() || !unexpected.is_empty() {
             return Err(LegacyImportError::ShapeMismatch {
                 legacy_table: self.legacy_table.clone(),
@@ -421,39 +460,41 @@ impl LegacyImport {
             .chain(
                 self.optional_columns
                     .iter()
-                    .filter(|column| present.contains(**column)),
+                    .filter(|column| present.contains(&column_name(backend, column))),
             )
             .copied()
             .collect())
     }
 
     /// Refuses legacy rows that share a unique key compared byte for byte, listing every such key:
-    /// the byte-exact Forge key would refuse them halfway through the copy. Rows with a `NULL` in
-    /// the key never collide.
+    /// the byte-exact Forge key would refuse them halfway through the copy. A derived
+    /// [`DerivedValue::Column`] or [`DerivedValue::PrefixedText`] key column is compared as
+    /// derived. Rows with a `NULL` in the key never collide.
     async fn check_duplicate_keys<C: ConnectionTrait>(
         &self,
         db: &C,
         backend: DatabaseBackend,
     ) -> Result<(), LegacyImportError> {
         for unique in self.unique {
+            // A derived key column is read from its legacy source column.
             let exact = |column: &str| {
-                let column = quote(backend, column);
+                let value = self.source_value(backend, column);
                 match backend {
-                    DatabaseBackend::MySql => format!("CAST(s.{column} AS BINARY)"),
+                    DatabaseBackend::MySql => format!("CAST(({value}) AS BINARY)"),
                     // A legacy column may declare `NOCASE`; `GROUP BY` would follow it.
-                    DatabaseBackend::Sqlite => format!("s.{column} COLLATE BINARY"),
-                    _ => format!("s.{column}"),
+                    DatabaseBackend::Sqlite => format!("({value}) COLLATE BINARY"),
+                    _ => format!("({value})"),
                 }
             };
             let as_text = |column: &str| {
-                let column = quote(backend, column);
+                let value = self.source_value(backend, column);
                 match backend {
                     DatabaseBackend::MySql => {
                         format!(
-                            "CAST(MIN(CAST(s.{column} AS BINARY)) AS CHAR CHARACTER SET utf8mb4)"
+                            "CAST(MIN(CAST(({value}) AS BINARY)) AS CHAR CHARACTER SET utf8mb4)"
                         )
                     }
-                    _ => format!("CAST(MIN(s.{column}) AS TEXT)"),
+                    _ => format!("CAST(MIN({value}) AS TEXT)"),
                 }
             };
             let grouped = unique
@@ -462,7 +503,7 @@ impl LegacyImport {
                 .collect::<Vec<_>>();
             let not_null = unique
                 .iter()
-                .map(|column| format!("s.{} IS NOT NULL", quote(backend, column)))
+                .map(|column| format!("({}) IS NOT NULL", self.source_value(backend, column)))
                 .collect::<Vec<_>>()
                 .join(" AND ");
             let sql = format!(
@@ -509,6 +550,11 @@ impl LegacyImport {
         let same_content = columns
             .iter()
             .map(|column| equal(backend, column, true))
+            .chain(
+                self.derived
+                    .iter()
+                    .filter_map(|derived| self.derived_match(backend, derived.column, true)),
+            )
             .collect::<Vec<_>>()
             .join(" AND ");
         let mut checks: Vec<(Vec<String>, String)> = self
@@ -517,7 +563,10 @@ impl LegacyImport {
             .map(|unique| {
                 let same_unique = unique
                     .iter()
-                    .map(|column| equal(backend, column, false))
+                    .map(|column| {
+                        self.derived_match(backend, column, false)
+                            .unwrap_or_else(|| equal(backend, column, false))
+                    })
                     .collect::<Vec<_>>()
                     .join(" AND ");
                 (
@@ -554,11 +603,214 @@ impl LegacyImport {
         Ok(())
     }
 
-    /// `t.<key> = s.<key>` for every primary key column.
+    /// Inserts every source row whose primary key is not in the target, server-side, with the
+    /// derived columns (computed ones as placeholders). Returns the rows inserted.
+    async fn copy_missing<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        backend: DatabaseBackend,
+        columns: &[&'static str],
+    ) -> Result<u64, DbErr> {
+        let mut target_columns: Vec<String> = columns
+            .iter()
+            .map(|column| quote(backend, column))
+            .collect();
+        let mut source_values: Vec<String> = columns
+            .iter()
+            .map(|column| format!("s.{}", quote(backend, column)))
+            .collect();
+        for derived in self.derived {
+            target_columns.push(quote(backend, derived.column));
+            source_values.push(derived_value(backend, derived.value));
+        }
+        let hint = if backend == DatabaseBackend::MySql {
+            keep_zero_ids_hint(db).await?
+        } else {
+            String::new()
+        };
+        Ok(execute(
+            db,
+            backend,
+            &format!(
+                "INSERT {hint}INTO {target} ({column_list}) SELECT {source_values} FROM {source} s \
+                 WHERE NOT EXISTS (SELECT 1 FROM {target} t WHERE {key_match})",
+                target = quote(backend, self.target),
+                column_list = target_columns.join(", "),
+                source_values = source_values.join(", "),
+                source = quote(backend, &self.legacy_table),
+                key_match = self.key_match(backend),
+            ),
+        )
+        .await?
+        .rows_affected())
+    }
+
+    /// The legacy columns [`DerivedValue::Column`]s read and no plain column copies.
+    fn derived_sources(&self) -> impl Iterator<Item = &'static str> {
+        self.derived
+            .iter()
+            .filter_map(|derived| match derived.value {
+                DerivedValue::Column { from } => Some(from),
+                DerivedValue::PrefixedText { .. } | DerivedValue::ComputedBytes { .. } => None,
+            })
+    }
+
+    /// The value of a key `column` (primary or unique) for the source row `s`: derived from it
+    /// for a [`DerivedValue::Column`] or [`DerivedValue::PrefixedText`] column, which the legacy
+    /// table lacks, read from it otherwise.
+    fn source_value(&self, backend: DatabaseBackend, column: &str) -> String {
+        self.derived
+            .iter()
+            .find(|derived| {
+                derived.column == column
+                    && matches!(
+                        derived.value,
+                        DerivedValue::Column { .. } | DerivedValue::PrefixedText { .. }
+                    )
+            })
+            .map_or_else(
+                || format!("s.{}", quote(backend, column)),
+                |derived| derived_value(backend, derived.value),
+            )
+    }
+
+    /// `t.<column>` equals its value derived from `s`, when `column` is a [`DerivedValue::Column`]
+    /// or [`DerivedValue::PrefixedText`] column (`None` otherwise: a plain or computed column).
+    fn derived_match(
+        &self,
+        backend: DatabaseBackend,
+        column: &str,
+        null_safe: bool,
+    ) -> Option<String> {
+        let derived = self
+            .derived
+            .iter()
+            .find(|derived| derived.column == column)?;
+        let (DerivedValue::Column { .. } | DerivedValue::PrefixedText { .. }) = derived.value
+        else {
+            return None;
+        };
+        Some(equal_to(
+            backend,
+            &format!("t.{}", quote(backend, column)),
+            &derived_value(backend, derived.value),
+            null_safe,
+        ))
+    }
+
+    /// The [`DerivedValue::ComputedBytes`] values of every legacy row not yet in the target, by
+    /// primary key, computed before anything is written.
+    async fn compute_values<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        backend: DatabaseBackend,
+    ) -> Result<Vec<ComputedRow>, DbErr> {
+        let computed: Vec<(&'static str, &'static [&'static str], ComputeBytes)> = self
+            .derived
+            .iter()
+            .filter_map(|derived| match derived.value {
+                DerivedValue::ComputedBytes { from, compute } => {
+                    Some((derived.column, from, compute))
+                }
+                DerivedValue::Column { .. } | DerivedValue::PrefixedText { .. } => None,
+            })
+            .collect();
+        if computed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let [key] = self.key else {
+            return Err(DbErr::Custom(format!(
+                "importing {}: computed columns need a primary key of one integer column",
+                self.target
+            )));
+        };
+        let read: BTreeSet<&str> = computed
+            .iter()
+            .flat_map(|(_, from, _)| from.iter().copied())
+            .collect();
+        // The key is read as the target names it, from its legacy column when it is derived.
+        let key_value = self.source_value(backend, key);
+        let select = read
+            .iter()
+            .map(|column| format!("s.{}", quote(backend, column)))
+            .chain([format!("{key_value} AS {}", quote(backend, key))])
+            .collect::<Vec<_>>()
+            .join(", ");
+        let from = match backend {
+            DatabaseBackend::Postgres => "$1",
+            _ => "?",
+        };
+        let sql = format!(
+            "SELECT {select} FROM {source} s \
+             WHERE {key_value} >= {from} \
+             AND NOT EXISTS (SELECT 1 FROM {target} t WHERE {key_match}) \
+             ORDER BY {key_value} LIMIT {COMPUTE_BATCH_ROWS}",
+            source = quote(backend, &self.legacy_table),
+            target = quote(backend, self.target),
+            key_match = self.key_match(backend),
+        );
+        // In key order, a batch at a time: only the computed values stay in memory, never the
+        // legacy rows (mail payloads can be large).
+        // The first batch starts at `i64::MIN` inclusive (a row keyed `i64::MIN` is read too); each
+        // later one just after the last key read.
+        let mut computed_rows = Vec::new();
+        let mut from = i64::MIN;
+        loop {
+            let rows = db
+                .query_all_raw(crate::forge::statement(backend, &sql, vec![from.into()]))
+                .await?;
+            let mut last = None;
+            for row in &rows {
+                let id: i64 = row.try_get("", key)?;
+                let values = computed
+                    .iter()
+                    .map(|(column, _, compute)| Ok((*column, compute(row)?)))
+                    .collect::<Result<Vec<_>, DbErr>>()?;
+                computed_rows.push(ComputedRow { id, values });
+                last = Some(id);
+            }
+            match last.and_then(|last| last.checked_add(1)) {
+                Some(next) if rows.len() == COMPUTE_BATCH_ROWS => from = next,
+                _ => return Ok(computed_rows),
+            }
+        }
+    }
+
+    /// Stores the values [`Self::compute_values`] computed into the rows just inserted. Returns
+    /// how many rows didn't take them (`0` on success).
+    async fn store_computed<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        computed: Vec<ComputedRow>,
+    ) -> Result<u64, DbErr> {
+        let [key] = self.key else {
+            return Ok(0);
+        };
+        let mut unfilled = 0;
+        for ComputedRow { id, values } in computed {
+            let mut update = Query::update();
+            update.table(Alias::new(self.target));
+            for (column, bytes) in values {
+                update.value(Alias::new(column), bytes);
+            }
+            update.and_where(Expr::col(Alias::new(*key)).eq(id));
+            if db.execute(&update).await?.rows_affected() != 1 {
+                unfilled += 1;
+            }
+        }
+        Ok(unfilled)
+    }
+
+    /// `t.<key>` equals its source value for every primary key column: `s.<key>`, or the value
+    /// derived from `s` for a derived key column (a [`DerivedValue::Column`] key compares with
+    /// the legacy column it is copied from).
     fn key_match(&self, backend: DatabaseBackend) -> String {
         self.key
             .iter()
-            .map(|column| equal(backend, column, false))
+            .map(|column| {
+                self.derived_match(backend, column, false)
+                    .unwrap_or_else(|| equal(backend, column, false))
+            })
             .collect::<Vec<_>>()
             .join(" AND ")
     }
@@ -594,6 +846,36 @@ impl LegacyImport {
         let count: i64 = row.try_get_by_index(0)?;
         <u64 as TryFrom<i64>>::try_from(count)
             .map_err(|_| DbErr::Custom(format!("negative row count {count}")))
+    }
+}
+
+/// Legacy rows read per statement while computing [`DerivedValue::ComputedBytes`] values.
+const COMPUTE_BATCH_ROWS: usize = 500;
+
+/// A [`DerivedValue::ComputedBytes`] function.
+type ComputeBytes = fn(&QueryResult) -> Result<Vec<u8>, DbErr>;
+
+/// The [`DerivedValue::ComputedBytes`] values of one row to insert.
+struct ComputedRow {
+    /// The row's primary key.
+    id: i64,
+    /// Each computed column and its value.
+    values: Vec<(&'static str, Vec<u8>)>,
+}
+
+/// The SQL value of a derived column over the source row `s`. A computed column gets empty bytes
+/// in the insert, replaced inside the same transaction.
+fn derived_value(backend: DatabaseBackend, value: DerivedValue) -> String {
+    match (value, backend) {
+        (DerivedValue::Column { from }, _) => format!("s.{}", quote(backend, from)),
+        (DerivedValue::PrefixedText { prefix, from }, DatabaseBackend::MySql) => {
+            format!("CONCAT('{prefix}', s.{})", quote(backend, from))
+        }
+        (DerivedValue::PrefixedText { prefix, from }, _) => {
+            format!("'{prefix}' || CAST(s.{} AS TEXT)", quote(backend, from))
+        }
+        (DerivedValue::ComputedBytes { .. }, DatabaseBackend::Postgres) => "''::bytea".to_owned(),
+        (DerivedValue::ComputedBytes { .. }, _) => "X''".to_owned(),
     }
 }
 
@@ -659,21 +941,43 @@ async fn table_columns<C: ConnectionTrait>(
         .collect()
 }
 
-/// `t.<column>` equals `s.<column>`, optionally treating two `NULL`s as equal. On `MySQL` both
-/// sides are compared as bytes: the Forge key columns are binary-collated while legacy tables use
-/// the server default, and comparing two columns of different collations is an error there.
+/// A column name as the backend compares it. `PostgreSQL` keeps quoted names case-sensitive:
+/// `"ACTION"` next to `action` is another column, which must count as unexpected. `MySQL` and
+/// `SQLite` compare column names without ASCII case, so a configured `USER_ID` names the legacy
+/// `user_id`.
+fn column_name(backend: DatabaseBackend, column: &str) -> String {
+    if backend == DatabaseBackend::Postgres {
+        column.to_owned()
+    } else {
+        column.to_ascii_lowercase()
+    }
+}
+
+/// `t.<column>` equals `s.<column>`, optionally treating two `NULL`s as equal.
 fn equal(backend: DatabaseBackend, column: &str, null_safe: bool) -> String {
     let column = quote(backend, column);
+    equal_to(
+        backend,
+        &format!("t.{column}"),
+        &format!("s.{column}"),
+        null_safe,
+    )
+}
+
+/// `left` equals `right`, optionally treating two `NULL`s as equal. On `MySQL` both sides are
+/// compared as bytes: the Forge key columns are binary-collated while legacy tables use the server
+/// default, and comparing two columns of different collations is an error there.
+fn equal_to(backend: DatabaseBackend, left: &str, right: &str, null_safe: bool) -> String {
     match (backend, null_safe) {
         (DatabaseBackend::MySql, true) => {
-            format!("CAST(t.{column} AS BINARY) <=> CAST(s.{column} AS BINARY)")
+            format!("CAST({left} AS BINARY) <=> CAST({right} AS BINARY)")
         }
         (DatabaseBackend::MySql, false) => {
-            format!("CAST(t.{column} AS BINARY) = CAST(s.{column} AS BINARY)")
+            format!("CAST({left} AS BINARY) = CAST({right} AS BINARY)")
         }
-        (DatabaseBackend::Postgres, true) => format!("t.{column} IS NOT DISTINCT FROM s.{column}"),
-        (_, true) => format!("t.{column} IS s.{column}"),
-        (_, false) => format!("t.{column} = s.{column}"),
+        (DatabaseBackend::Postgres, true) => format!("{left} IS NOT DISTINCT FROM {right}"),
+        (_, true) => format!("{left} IS {right}"),
+        (_, false) => format!("{left} = {right}"),
     }
 }
 

@@ -9,14 +9,9 @@
 //! `SeaORM` or a product schema. Feature `store` adds [`AccountId`] stores: the lock-order witness
 //! of auth writes (`AuthTxn`, `with_auth_transaction`) over a `SeaORM` transaction.
 //!
-//! JWT support is the `jwt` feature and needs exactly one backend feature: `aws-lc-rs` (default)
-//! or `rust-crypto`; each backend enables `jwt`. A consumer that needs only `password`,
-//! `login-backoff` or `credentials` disables default features and compiles no JWT code and no
-//! `jsonwebtoken`.
-//! Nothing is installed at startup: jsonwebtoken picks its process-wide crypto provider from the
-//! one backend compiled in. A second jsonwebtoken backend enabled anywhere in the dependency graph
-//! fails the build (find it with `cargo tree -e features -i jsonwebtoken`). Signing algorithms
-//! remain a runtime `JwtPolicy` choice.
+//! The default `jwt` feature signs and verifies compact JWTs with Forge HMAC. The runtime
+//! `JwtPolicy` selects HS256, HS384, or HS512. Password, login backoff, and credentials can be
+//! used separately with default features disabled.
 //!
 //! ```
 //! # #[cfg(feature = "jwt")]
@@ -53,18 +48,6 @@
     )
 )]
 
-#[cfg(all(feature = "aws-lc-rs", feature = "rust-crypto"))]
-compile_error!(
-    "aster_forge_auth: features `aws-lc-rs` and `rust-crypto` are mutually exclusive; disable default features to select `rust-crypto`"
-);
-#[cfg(all(
-    feature = "jwt",
-    not(any(feature = "aws-lc-rs", feature = "rust-crypto"))
-))]
-compile_error!(
-    "aster_forge_auth: feature `jwt` needs exactly one JWT backend feature: `aws-lc-rs` or `rust-crypto`"
-);
-
 mod account;
 #[cfg(feature = "jwt")]
 mod coordinator;
@@ -73,8 +56,6 @@ mod error;
 mod ids;
 #[cfg(feature = "jwt")]
 mod jwt;
-#[cfg(feature = "jwt")]
-mod provider;
 #[cfg(feature = "jwt")]
 mod refresh;
 #[cfg(feature = "jwt")]
@@ -99,6 +80,16 @@ pub use refresh::{
     RefreshRotationRequest, RefreshSession, RefreshSessionStore, RefreshStoreOutcome,
     RefreshTokenService, classify_refresh,
 };
+
+#[cfg(feature = "mfa")]
+pub mod mfa;
+#[cfg(feature = "mfa")]
+pub use mfa::MFA_DOMAIN;
+
+#[cfg(feature = "verification")]
+pub mod verification;
+#[cfg(feature = "verification")]
+pub use verification::DOMAIN;
 
 #[cfg(feature = "login-backoff")]
 mod login_backoff;

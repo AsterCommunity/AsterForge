@@ -1,7 +1,7 @@
 //! Frozen: creates `aster_forge_audit_logs` and its indexes. A later change is a new entry.
 
 use aster_forge_db_migration::CreateForgeTable;
-use aster_forge_db_migration::ddl::{index, timestamp};
+use aster_forge_db_migration::ddl::{binary_key, index, timestamp};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
@@ -23,6 +23,13 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .not_null()
                 .auto_increment()
                 .primary_key(),
+        )
+        // A retry with the same key finds the row instead of creating a second one (#232).
+        .col(binary_key(backend, names::IDEMPOTENCY_KEY, 191).not_null())
+        .col(
+            ColumnDef::new(Alias::new(names::REQUEST_DIGEST))
+                .binary_len(32)
+                .not_null(),
         )
         .col(
             ColumnDef::new(Alias::new(names::USER_ID))
@@ -68,6 +75,16 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
 fn indexes() -> Vec<(&'static str, IndexCreateStatement)> {
     let table = names::TABLE;
     vec![
+        (
+            names::IDEMPOTENCY_KEY_INDEX,
+            index(
+                names::IDEMPOTENCY_KEY_INDEX,
+                table,
+                &[names::IDEMPOTENCY_KEY],
+            )
+            .unique()
+            .to_owned(),
+        ),
         (
             names::CREATED_AT_INDEX,
             index(names::CREATED_AT_INDEX, table, &[names::CREATED_AT]),

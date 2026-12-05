@@ -84,11 +84,6 @@ pub enum SystemConfigStoreError {
         /// The sensitive key.
         key: String,
     },
-    /// The page could not be built from the fetched rows (`CursorSlice::from_overfetch`; only a
-    /// limit beyond the platform's `usize`, which the clamp to
-    /// [`SYSTEM_CONFIG_PAGE_MAX_LIMIT`] rules out).
-    #[error("the system config page could not be built")]
-    Page(#[source] aster_forge_api::ApiError),
     /// The registry's defaults are invalid (a normalizer or dependency validator rejected one).
     #[error("the config registry's defaults are invalid")]
     InvalidRegistry(#[source] ConfigCoreError),
@@ -277,7 +272,7 @@ impl SystemConfigStore {
             .into_iter()
             .map(Model::into_entry)
             .collect();
-        CursorSlice::from_overfetch(items, total, limit).map_err(SystemConfigStoreError::Page)
+        Ok(CursorSlice::from_overfetch(items, total, limit))
     }
 
     /// The row with `key`.

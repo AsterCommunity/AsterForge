@@ -726,10 +726,17 @@ async fn session_id(backend: Backend, connection: &DatabaseConnection) -> Option
     Some(scalar(connection, sql).await)
 }
 
-/// Whether the session `session` waits for a lock right now. Keyed by the contender's own
-/// session, not by "any session of this database": the earlier probes filtered by `DATABASE()`
-/// through `sys.innodb_lock_waits` and then `information_schema.processlist`, and both missed a
-/// real 50-second `MySQL` row-lock wait in CI (#270).
+/// Whether the session `session` waits for a lock right now, keyed by the contender's own
+/// session.
+///
+/// On `MySQL` this reads `performance_schema.data_lock_waits`, which the lock system fills
+/// live. It must not read `information_schema.innodb_trx`, nor `sys.innodb_lock_waits`, which
+/// joins it: `InnoDB` serves that table from a cache it refreshes only when the cache's last
+/// read is more than 100 ms old, so [`expect_blocked`]'s 20 ms polls keep serving the snapshot
+/// of the first poll. A contender that starts waiting after that poll is never seen; in CI
+/// (Full Validation on 35d4e22e) the cache still showed the previous interleaving's
+/// transactions 30 s later, while `SHOW ENGINE INNODB STATUS` showed this session waiting
+/// (#270).
 async fn session_waits(db: &DatabaseConnection, backend: Backend, session: i64) -> bool {
     let sql: Option<&str> = match backend {
         Backend::Sqlite => None,
@@ -740,8 +747,9 @@ async fn session_waits(db: &DatabaseConnection, backend: Backend, session: i64) 
         ),
         #[cfg(feature = "database-container-tests")]
         Backend::MySql => Some(
-            "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.innodb_trx \
-             WHERE trx_mysql_thread_id = ? AND trx_state = 'LOCK WAIT'",
+            "SELECT CAST(COUNT(*) AS SIGNED) FROM performance_schema.data_lock_waits w \
+             JOIN performance_schema.threads t ON t.THREAD_ID = w.REQUESTING_THREAD_ID \
+             WHERE t.PROCESSLIST_ID = ?",
         ),
     };
     let Some(sql) = sql else {
@@ -761,8 +769,9 @@ async fn session_waits(db: &DatabaseConnection, backend: Backend, session: i64) 
 }
 
 /// What the server shows about locks and sessions right now, for a failure message: the
-/// observer's own database and session, every `InnoDB` transaction and session (unfiltered) and
-/// the transactions section of `SHOW ENGINE INNODB STATUS` on `MySQL`; every session of the
+/// observer's own database and session, every lock wait with its holder and every session
+/// (unfiltered, read live from `performance_schema` and the processlist, see [`session_waits`])
+/// and the transactions section of `SHOW ENGINE INNODB STATUS` on `MySQL`; every session of the
 /// database and the sessions blocking it on `PostgreSQL`. Every column is read as text. A failure
 /// in CI then carries its own evidence.
 async fn lock_evidence(db: &DatabaseConnection, backend: Backend, session: i64) -> String {
@@ -778,9 +787,14 @@ async fn lock_evidence(db: &DatabaseConnection, backend: Backend, session: i64) 
         #[cfg(feature = "database-container-tests")]
         Backend::MySql => &[
             "SELECT CONCAT_WS(' | ', DATABASE(), CONNECTION_ID())",
-            "SELECT CONCAT_WS(' | ', trx_id, trx_state, trx_mysql_thread_id, trx_started, \
-             IFNULL(trx_wait_started, '-'), IFNULL(LEFT(trx_query, 200), '-')) \
-             FROM information_schema.innodb_trx",
+            "SELECT CONCAT_WS(' | ', waiter.PROCESSLIST_ID, 'waits for', holder.PROCESSLIST_ID, \
+             l.OBJECT_SCHEMA, l.OBJECT_NAME, IFNULL(l.INDEX_NAME, '-'), l.LOCK_MODE, \
+             IFNULL(l.LOCK_DATA, '-')) \
+             FROM performance_schema.data_lock_waits w \
+             JOIN performance_schema.threads waiter ON waiter.THREAD_ID = w.REQUESTING_THREAD_ID \
+             JOIN performance_schema.threads holder ON holder.THREAD_ID = w.BLOCKING_THREAD_ID \
+             JOIN performance_schema.data_locks l \
+             ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID",
             "SELECT CONCAT_WS(' | ', id, user, IFNULL(db, '-'), command, time, \
              IFNULL(state, '-'), IFNULL(LEFT(info, 200), '-')) FROM information_schema.processlist",
         ],

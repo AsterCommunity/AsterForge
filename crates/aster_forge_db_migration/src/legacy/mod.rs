@@ -21,4 +21,6 @@
 
 mod import;
 
-pub use import::{LegacyImport, LegacyImportError, LegacyImportOutcome};
+pub use import::{
+    DerivedColumn, DerivedValue, LegacyImport, LegacyImportError, LegacyImportOutcome,
+};

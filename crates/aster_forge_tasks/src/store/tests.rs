@@ -1,6 +1,6 @@
 //! Store tests on `SQLite`, over the table the domain's migrations create, through the inherent
-//! methods (which return the row). The startup contract and the facade run on every backend in
-//! `tests/scheduled_task_table.rs`.
+//! methods (the stored row is read through the crate-private entity). The startup contract and
+//! the facade run on every backend in `tests/scheduled_task_table.rs`.
 
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use sea_orm::{ConnectOptions, Database, DatabaseConnection, EntityTrait};
@@ -10,7 +10,7 @@ use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_produc
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
 use super::{
-    Entity, ScheduledTaskDbStore, ScheduledTaskField, ScheduledTaskFieldProblem,
+    Entity, Model, ScheduledTaskDbStore, ScheduledTaskField, ScheduledTaskFieldProblem,
     ScheduledTaskStoreError,
 };
 use crate::{
@@ -55,6 +55,15 @@ async fn store_on(db: &DatabaseConnection) -> ScheduledTaskDbStore {
     ScheduledTaskDbStore::connect(&ready).expect("the store connects")
 }
 
+/// The stored catalog row of [`KEY`].
+async fn stored_task(store: &ScheduledTaskDbStore) -> Model {
+    Entity::find_by_id(KEY.id())
+        .one(&store.db)
+        .await
+        .expect("the task row should load")
+        .expect("the task row should exist")
+}
+
 fn entry(first_run_at: chrono::DateTime<Utc>) -> ScheduledTaskCatalogEntry<'static> {
     ScheduledTaskCatalogEntry {
         key: &KEY,
@@ -68,12 +77,15 @@ async fn the_migrated_table_takes_the_first_entry() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
 
-    let inserted = store
+    store
         .ensure_task(entry(now))
         .await
         .expect("scheduled task should insert into the migrated table");
 
-    assert_eq!(inserted.task_id, "com.astercosm.yggdrasil:audit-cleanup");
+    assert_eq!(
+        stored_task(&store).await.task_id,
+        "com.astercosm.yggdrasil:audit-cleanup"
+    );
 }
 
 /// The key is valid by construction; the display name is the one catalog value the store checks.
@@ -129,14 +141,15 @@ async fn ensure_task_inserts_and_refreshes_display_name_without_resetting_schedu
     let store = sqlite_store().await;
     let first_run_at = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
 
-    let inserted = store
+    store
         .ensure_task(entry(first_run_at))
         .await
         .expect("scheduled task should insert");
+    let inserted = stored_task(&store).await;
     assert_eq!(inserted.task_id, "com.astercosm.yggdrasil:audit-cleanup");
     assert_eq!(inserted.next_run_at, first_run_at);
 
-    let refreshed = store
+    store
         .ensure_task(ScheduledTaskCatalogEntry {
             display_name: "Audit cleanup v2",
             first_run_at: first_run_at + ChronoDuration::hours(1),
@@ -144,6 +157,7 @@ async fn ensure_task_inserts_and_refreshes_display_name_without_resetting_schedu
         })
         .await
         .expect("scheduled task should refresh");
+    let refreshed = stored_task(&store).await;
     assert_eq!(refreshed.display_name, "Audit cleanup v2");
     assert_eq!(refreshed.next_run_at, first_run_at);
 }
@@ -160,7 +174,7 @@ async fn claim_due_claims_once_until_completion_or_expiry() {
     let claim = store
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
-            owner_id: "runtime-a",
+            owner_id: &owner("runtime-a"),
             now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
@@ -172,7 +186,7 @@ async fn claim_due_claims_once_until_completion_or_expiry() {
     let blocked = store
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
-            owner_id: "runtime-b",
+            owner_id: &owner("runtime-b"),
             now: now + ChronoDuration::seconds(1),
             claim_ttl: std::time::Duration::from_secs(30),
         })
@@ -183,14 +197,14 @@ async fn claim_due_claims_once_until_completion_or_expiry() {
     let reclaimed = store
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
-            owner_id: "runtime-b",
+            owner_id: &owner("runtime-b"),
             now: now + ChronoDuration::seconds(31),
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
         .expect("expired claim should be reclaimable")
         .expect("task should still be due");
-    assert_eq!(reclaimed.owner_id, "runtime-b");
+    assert_eq!(reclaimed.owner_id, owner("runtime-b"));
 }
 
 #[tokio::test]
@@ -205,19 +219,19 @@ async fn claim_due_blocks_duplicate_fresh_claim_from_same_owner() {
     let first = store
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
-            owner_id: "runtime-a",
+            owner_id: &owner("runtime-a"),
             now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
         .expect("first claim should query")
         .expect("task should be due");
-    assert_eq!(first.owner_id, "runtime-a");
+    assert_eq!(first.owner_id, owner("runtime-a"));
 
     let duplicate = store
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
-            owner_id: "runtime-a",
+            owner_id: &owner("runtime-a"),
             now: now + ChronoDuration::seconds(1),
             claim_ttl: std::time::Duration::from_secs(30),
         })
@@ -238,7 +252,7 @@ async fn claim_due_skips_not_due_and_rejects_zero_ttl() {
     let not_due = store
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
-            owner_id: "runtime-a",
+            owner_id: &owner("runtime-a"),
             now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
@@ -249,7 +263,7 @@ async fn claim_due_skips_not_due_and_rejects_zero_ttl() {
     let zero_ttl = store
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
-            owner_id: "runtime-a",
+            owner_id: &owner("runtime-a"),
             now,
             claim_ttl: std::time::Duration::ZERO,
         })
@@ -279,7 +293,7 @@ async fn completing_claim_advances_next_run_and_clears_claim() {
     let claim = store
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
-            owner_id: "runtime-a",
+            owner_id: &owner("runtime-a"),
             now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
@@ -302,7 +316,7 @@ async fn completing_claim_advances_next_run_and_clears_claim() {
     let second = store
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
-            owner_id: "runtime-a",
+            owner_id: &owner("runtime-a"),
             now: now + ChronoDuration::minutes(30),
             claim_ttl: std::time::Duration::from_secs(30),
         })
@@ -322,7 +336,7 @@ async fn complete_claim_requires_matching_owner_and_claim_timestamp() {
     let claim = store
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
-            owner_id: "runtime-a",
+            owner_id: &owner("runtime-a"),
             now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
@@ -331,7 +345,7 @@ async fn complete_claim_requires_matching_owner_and_claim_timestamp() {
         .expect("task should be due");
 
     let mut wrong_owner = claim.clone();
-    wrong_owner.owner_id = "runtime-b".to_string();
+    wrong_owner.owner_id = owner("runtime-b");
     assert!(
         !store
             .complete_claim(ScheduledTaskCompletion {
@@ -368,7 +382,7 @@ async fn complete_claim_rejects_next_run_that_does_not_advance_schedule() {
     let claim = store
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
-            owner_id: "runtime-a",
+            owner_id: &owner("runtime-a"),
             now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
@@ -409,7 +423,7 @@ async fn renew_claim_extends_expiry_and_blocks_reclaim_while_fresh() {
     let claim = store
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
-            owner_id: "runtime-a",
+            owner_id: &owner("runtime-a"),
             now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
@@ -433,7 +447,7 @@ async fn renew_claim_extends_expiry_and_blocks_reclaim_while_fresh() {
     let blocked = store
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
-            owner_id: "runtime-b",
+            owner_id: &owner("runtime-b"),
             now: now + ChronoDuration::seconds(40),
             claim_ttl: std::time::Duration::from_secs(30),
         })
@@ -445,14 +459,14 @@ async fn renew_claim_extends_expiry_and_blocks_reclaim_while_fresh() {
     let reclaimed = store
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
-            owner_id: "runtime-b",
+            owner_id: &owner("runtime-b"),
             now: now + ChronoDuration::seconds(56),
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
         .expect("expired claim should be reclaimable")
         .expect("task should still be due");
-    assert_eq!(reclaimed.owner_id, "runtime-b");
+    assert_eq!(reclaimed.owner_id, owner("runtime-b"));
 }
 
 #[tokio::test]
@@ -463,6 +477,7 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
         .ensure_task(entry(now))
         .await
         .expect("scheduled task should insert");
+    let (runtime_a, runtime_b) = (owner("runtime-a"), owner("runtime-b"));
     let request = |owner_id, now| ScheduledTaskClaimRequest {
         key: &KEY,
         owner_id,
@@ -470,13 +485,13 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
         claim_ttl: std::time::Duration::from_secs(30),
     };
     let claim = store
-        .claim_due(request("runtime-a", now))
+        .claim_due(request(&runtime_a, now))
         .await
         .expect("claim should succeed")
         .expect("task should be due");
 
     let mut wrong_owner = claim.clone();
-    wrong_owner.owner_id = "runtime-b".to_string();
+    wrong_owner.owner_id = owner("runtime-b");
     let mut wrong_claim_time = claim.clone();
     wrong_claim_time.claimed_at += ChronoDuration::seconds(1);
     for stale in [&wrong_owner, &wrong_claim_time] {
@@ -484,7 +499,7 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
     }
     assert!(
         store
-            .claim_due(request("runtime-b", now))
+            .claim_due(request(&runtime_b, now))
             .await
             .expect("claim")
             .is_none(),
@@ -502,7 +517,7 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
     // Another runtime claims the same firing at once, long before the old
     // claim's 30s TTL would have expired.
     let taken = store
-        .claim_due(request("runtime-b", now + ChronoDuration::seconds(1)))
+        .claim_due(request(&runtime_b, now + ChronoDuration::seconds(1)))
         .await
         .expect("claim")
         .expect("released firing is claimable");
@@ -575,13 +590,13 @@ async fn a_firing_claimed_just_before_shutdown_is_picked_up_by_the_next_runner()
     let runs: Arc<std::sync::Mutex<Vec<&'static str>>> = Arc::default();
 
     let task =
-        |owner: &'static str, shutdown: CancellationToken, store, completed: Arc<AtomicUsize>| {
+        |name: &'static str, shutdown: CancellationToken, store, completed: Arc<AtomicUsize>| {
             let runs = runs.clone();
             ScheduledPeriodicTask {
                 name: "audit-cleanup",
                 key: KEY.clone(),
                 display_name: "Audit cleanup",
-                owner_id: owner.to_string(),
+                owner_id: owner(name),
                 claim_ttl: std::time::Duration::from_secs(30),
                 interval_fn: |(): &()| std::time::Duration::from_mins(1),
                 jitter_cap: None,
@@ -592,7 +607,7 @@ async fn a_firing_claimed_just_before_shutdown_is_picked_up_by_the_next_runner()
                     move |()| {
                         let runs = runs.clone();
                         async move {
-                            runs.lock().expect("runs").push(owner);
+                            runs.lock().expect("runs").push(name);
                             "ok"
                         }
                     },
@@ -661,7 +676,7 @@ async fn renew_claim_requires_matching_owner_and_claim_timestamp() {
     let claim = store
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
-            owner_id: "runtime-a",
+            owner_id: &owner("runtime-a"),
             now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
@@ -670,7 +685,7 @@ async fn renew_claim_requires_matching_owner_and_claim_timestamp() {
         .expect("task should be due");
 
     let mut wrong_owner = claim.clone();
-    wrong_owner.owner_id = "runtime-b".to_string();
+    wrong_owner.owner_id = owner("runtime-b");
     assert!(
         !store
             .renew_claim(ScheduledTaskClaimRenewal {
@@ -707,7 +722,7 @@ async fn renew_claim_after_expiry_without_contestation_revives_claim() {
     let claim = store
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
-            owner_id: "runtime-a",
+            owner_id: &owner("runtime-a"),
             now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
@@ -741,7 +756,7 @@ async fn renew_claim_rejects_zero_ttl() {
     let claim = store
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
-            owner_id: "runtime-a",
+            owner_id: &owner("runtime-a"),
             now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
@@ -789,4 +804,17 @@ fn database_errors_are_sources_not_display_text() {
             .source()
             .is_none()
     );
+}
+
+/// The runtime id of test owner `name`: `runtime-`, the hex of `name`'s bytes, zero-padded to 32
+/// digits (names up to 16 bytes), so distinct names are distinct ids.
+fn owner(name: &str) -> aster_forge_utils::id::RuntimeId {
+    let hex: String = name
+        .bytes()
+        .flat_map(|byte| [byte >> 4, byte & 0x0f])
+        .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
+        .collect();
+    assert!(hex.len() <= 32, "test owner name too long: {name}");
+    aster_forge_utils::id::RuntimeId::parse(&format!("runtime-{hex:0<32}"))
+        .expect("a valid runtime id")
 }

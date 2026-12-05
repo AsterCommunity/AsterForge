@@ -7,6 +7,7 @@ use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use aster_forge_db::DbError;
 use aster_forge_db::schema::ForgeStore;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 use sea_orm::{ColumnTrait, ConnectOptions, Database, EntityTrait, QueryFilter, sea_query::Expr};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 use std::sync::{
@@ -15,12 +16,14 @@ use std::sync::{
 };
 
 use super::{
-    ClaimFence, Column, Entity, MailOutboxCreate, MailOutboxField, MailOutboxFieldProblem,
-    MailOutboxStore, MailOutboxStoreError, Model,
+    ClaimFence, Column, Entity, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry,
+    MailOutboxField, MailOutboxFieldProblem, MailOutboxStore, MailOutboxStoreError, Model,
 };
 use crate::{
-    DEFAULT_ERROR_MAX_LEN, MailOutboxClaim, MailOutboxDispatchConfig, MailOutboxDispatchContext,
-    MailOutboxMark, MailOutboxRetryPolicy, MailOutboxStatus, MailTemplateCode, StoredMailPayload,
+    DEFAULT_ERROR_MAX_LEN, DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailOutboxClaim,
+    MailOutboxDispatchConfig, MailOutboxDispatchContext, MailOutboxMark, MailOutboxRetryPolicy,
+    MailOutboxStatus, MailRuntimeSettings, MailTemplateCode, MemoryMailSender, RenderedMail,
+    StoredMailPayload,
 };
 
 /// A product without migrations of its own.
@@ -30,6 +33,11 @@ impl MigratorTrait for NoProduct {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
         Vec::new()
     }
+}
+
+/// A runtime instance id, as a product generates its process's id once at startup.
+fn instance() -> aster_forge_utils::id::RuntimeId {
+    aster_forge_utils::id::RuntimeId::generate()
 }
 
 /// One in-memory `SQLite` database (a single connection, so every handle sees it) migrated by
@@ -47,11 +55,41 @@ async fn sqlite_store() -> MailOutboxStore {
     )
     .await
     .expect("the mail migrations run");
-    MailOutboxStore::connect(&ready).expect("the store connects")
+    MailOutboxStore::connect_with(&ready, instance()).expect("the store connects")
 }
 
+/// Unwraps the entry of an outcome that must have queued a new row.
+trait Created {
+    fn created(self) -> MailOutboxEntry;
+}
+
+impl Created for MailOutboxCreateOutcome {
+    fn created(self) -> MailOutboxEntry {
+        match self {
+            MailOutboxCreateOutcome::Created(entry) => entry,
+            MailOutboxCreateOutcome::AlreadyPresent(entry) => {
+                panic!("expected a new row, the key was taken by row {}", entry.id)
+            }
+        }
+    }
+}
+
+/// Enqueues `request` in a transaction of its own (`create_in` takes only a transaction).
+async fn enqueue(
+    store: &MailOutboxStore,
+    request: MailOutboxCreate,
+) -> Result<MailOutboxCreateOutcome, MailOutboxStoreError> {
+    aster_forge_db::transaction::with_transaction(&store.db, async |txn| {
+        store.create_in(txn, request).await
+    })
+    .await
+}
+
+/// A request with a fresh idempotency key, so every call queues its own row.
 fn create_request(now: chrono::DateTime<Utc>) -> MailOutboxCreate {
     MailOutboxCreate {
+        idempotency_key: IdempotencyKey::parse(&uuid::Uuid::new_v4().to_string())
+            .expect("a UUID is a valid key"),
         template_code: MailTemplateCode::new("login_email_code"),
         to_address: "operator@example.com".to_string(),
         to_name: Some("Operator".to_string()),
@@ -66,10 +104,10 @@ async fn mail_outbox_store_creates_and_counts_active_rows() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
 
-    let row = store
-        .create(create_request(now))
+    let row = enqueue(&store, create_request(now))
         .await
-        .expect("mail outbox row should insert");
+        .expect("mail outbox row should insert")
+        .created();
 
     assert_eq!(row.template_code.as_str(), "login_email_code");
     assert_eq!(row.status, MailOutboxStatus::Pending);
@@ -81,13 +119,15 @@ async fn mail_outbox_store_rejects_invalid_create_values() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
 
-    let error = store
-        .create(MailOutboxCreate {
+    let error = enqueue(
+        &store,
+        MailOutboxCreate {
             to_address: " ".to_string(),
             ..create_request(now)
-        })
-        .await
-        .expect_err("blank recipient should be rejected");
+        },
+    )
+    .await
+    .expect_err("blank recipient should be rejected");
     assert!(matches!(
         error,
         MailOutboxStoreError::InvalidEntry {
@@ -135,7 +175,7 @@ async fn mail_outbox_store_reports_each_invalid_field_exactly() {
         ),
     ];
     for (request, field, problem) in cases {
-        let error = store.create(request).await.expect_err("invalid");
+        let error = enqueue(&store, request).await.expect_err("invalid");
         assert!(
             matches!(
                 error,
@@ -163,7 +203,10 @@ async fn mail_outbox_store_reports_each_invalid_field_exactly() {
             ..create_request(now)
         },
     ] {
-        store.create(request).await.expect("at the limit");
+        enqueue(&store, request)
+            .await
+            .expect("at the limit")
+            .created();
     }
     assert_eq!(
         MailOutboxStoreError::InvalidEntry {
@@ -198,6 +241,7 @@ fn database_errors_are_sources_not_display_text() {
 enum DispatchError {
     Store(MailOutboxStoreError),
     Delivery(DbError),
+    Send(crate::MailDeliveryError),
 }
 
 impl From<MailOutboxStoreError> for DispatchError {
@@ -217,8 +261,36 @@ impl std::fmt::Display for DispatchError {
         match self {
             Self::Store(error) => error.fmt(formatter),
             Self::Delivery(error) => error.fmt(formatter),
+            Self::Send(error) => error.fmt(formatter),
         }
     }
+}
+
+fn dispatch_config() -> MailOutboxDispatchConfig {
+    MailOutboxDispatchConfig::new(20, 1, MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN))
+}
+
+/// Sends `delivery` with a fixed rendering (subject `Sent subject`) through the pass's sender.
+async fn send(delivery: crate::MailOutboxDelivery<MailOutboxEntry>) -> Result<(), DispatchError> {
+    delivery
+        .send(
+            &MailRuntimeSettings {
+                smtp_host: "smtp.example.com".to_owned(),
+                smtp_port: DEFAULT_MAIL_SMTP_PORT,
+                smtp_username: String::new(),
+                smtp_password: String::new(),
+                from_address: "ops@example.com".to_owned(),
+                from_name: String::new(),
+                encryption_enabled: DEFAULT_MAIL_SECURITY,
+            },
+            RenderedMail {
+                subject: "Sent subject".to_owned(),
+                text_body: "Text".to_owned(),
+                html_body: "<p>Text</p>".to_owned(),
+            },
+        )
+        .await
+        .map_err(DispatchError::Send)
 }
 
 /// The stored row.
@@ -230,20 +302,37 @@ async fn stored(store: &MailOutboxStore, id: i64) -> Model {
         .expect("the row should exist")
 }
 
-/// The one claimable row at `now`, with processing rows stale after five minutes.
+/// The one claimable row at `now`.
 async fn listed(store: &MailOutboxStore, now: DateTime<Utc>) -> Model {
     let mut rows = store
-        .list_claimable(now, now - ChronoDuration::minutes(5), 10)
+        .list_claimable(now, 10)
         .await
         .expect("claimable rows should query");
     assert_eq!(rows.len(), 1, "exactly one claimable row");
     rows.remove(0)
 }
 
-/// Claims `row` at `now`, expecting the claim to succeed.
+/// How long the claims of these tests hold.
+const CLAIM_WINDOW: ChronoDuration = ChronoDuration::minutes(5);
+
+/// A clock fixed at one instant.
+struct At(DateTime<Utc>);
+
+impl crate::MailOutboxClock for At {
+    fn now(&self) -> DateTime<Utc> {
+        self.0
+    }
+}
+
+/// [`CLAIM_WINDOW`] as the window a claim takes.
+fn claim_window() -> std::time::Duration {
+    CLAIM_WINDOW.to_std().expect("a positive window")
+}
+
+/// Claims `row` at `now` for [`CLAIM_WINDOW`], expecting the claim to succeed.
 async fn claim(store: &MailOutboxStore, row: Model, now: DateTime<Utc>) -> (Model, ClaimFence) {
-    let MailOutboxClaim { row, fence } = store
-        .try_claim(row, now, now - ChronoDuration::minutes(5))
+    let MailOutboxClaim { row, fence, .. } = store
+        .try_claim(row, &At(now), claim_window())
         .await
         .expect("claim should query")
         .expect("the row should be claimed");
@@ -261,10 +350,10 @@ fn instant() -> DateTime<Utc> {
 async fn a_claim_returns_the_row_as_claimed_once() {
     let store = sqlite_store().await;
     let now = instant();
-    let row = store
-        .create(create_request(now))
+    let row = enqueue(&store, create_request(now))
         .await
-        .expect("mail outbox row should insert");
+        .expect("mail outbox row should insert")
+        .created();
     let snapshot = listed(&store, now).await;
     assert_eq!(snapshot.state_version, 0, "a new row");
 
@@ -276,6 +365,7 @@ async fn a_claim_returns_the_row_as_claimed_once() {
     );
     assert_eq!(claimed.status, MailOutboxStatus::Processing);
     assert_eq!(claimed.processing_started_at, Some(now));
+    assert_eq!(claimed.claim_stale_at, Some(now + CLAIM_WINDOW));
     assert_eq!(claimed.state_version, 1);
     assert_eq!(
         fence,
@@ -287,7 +377,7 @@ async fn a_claim_returns_the_row_as_claimed_once() {
 
     assert!(
         store
-            .try_claim(snapshot, now, now - ChronoDuration::minutes(5))
+            .try_claim(snapshot, &At(now), claim_window())
             .await
             .expect("duplicate claim should query")
             .is_none(),
@@ -295,11 +385,7 @@ async fn a_claim_returns_the_row_as_claimed_once() {
     );
     assert!(
         store
-            .list_claimable(
-                now + ChronoDuration::seconds(1),
-                now - ChronoDuration::minutes(5),
-                10
-            )
+            .list_claimable(now + ChronoDuration::seconds(1), 10)
             .await
             .expect("claimable rows should query")
             .is_empty(),
@@ -314,10 +400,10 @@ async fn a_claim_returns_the_row_as_claimed_once() {
 async fn a_row_changed_since_listing_is_not_claimed_from_that_listing() {
     let store = sqlite_store().await;
     let now = instant();
-    let row = store
-        .create(create_request(now))
+    let row = enqueue(&store, create_request(now))
         .await
-        .expect("mail outbox row should insert");
+        .expect("mail outbox row should insert")
+        .created();
     let stale_listing = listed(&store, now).await;
 
     let (_, other) = claim(&store, stale_listing.clone(), now).await;
@@ -337,7 +423,7 @@ async fn a_row_changed_since_listing_is_not_claimed_from_that_listing() {
 
     assert!(
         store
-            .try_claim(stale_listing, now, now - ChronoDuration::minutes(5))
+            .try_claim(stale_listing, &At(now), claim_window())
             .await
             .expect("claim should query")
             .is_none(),
@@ -348,31 +434,68 @@ async fn a_row_changed_since_listing_is_not_claimed_from_that_listing() {
     assert_eq!(claimed.attempt_count, 1, "the current listing claims");
 }
 
-/// A processing row is listed again only once its claim is stale.
+/// A processing row is listed again exactly at its claim's deadline, not a microsecond before.
 #[tokio::test]
-async fn a_processing_row_is_listed_again_once_stale() {
+async fn a_processing_row_is_listed_again_at_its_claim_deadline() {
     let store = sqlite_store().await;
     let now = instant();
-    store
-        .create(create_request(now))
+    enqueue(&store, create_request(now))
         .await
-        .expect("mail outbox row should insert");
+        .expect("mail outbox row should insert")
+        .created();
     claim(&store, listed(&store, now).await, now).await;
 
-    let stale_before = now + ChronoDuration::minutes(1);
-    let reclaimed = store
-        .list_claimable(now + ChronoDuration::minutes(10), stale_before, 10)
-        .await
-        .expect("stale processing rows should query");
-    assert_eq!(reclaimed.len(), 1);
-    assert_eq!(
+    let deadline = now + CLAIM_WINDOW;
+    let store = &store;
+    let listed_at = |at| async move {
         store
-            .list_claimable(now, now - ChronoDuration::minutes(5), 10)
+            .list_claimable(at, 10)
             .await
-            .expect("claimable rows should query"),
-        Vec::<Model>::new(),
-        "not before the claim is stale"
+            .expect("claimable rows should query")
+            .len()
+    };
+    assert_eq!(listed_at(now).await, 0, "a fresh claim");
+    assert_eq!(
+        listed_at(deadline - ChronoDuration::microseconds(1)).await,
+        0,
+        "a microsecond before the deadline"
     );
+    assert_eq!(listed_at(deadline).await, 1, "exactly at the deadline");
+}
+
+/// The deadline is the claim time plus the window at microsecond precision, and a window past
+/// what every backend stores is capped at the end of year 9999 instead of failing the claim.
+#[test]
+fn a_claim_deadline_is_stored_precision_and_capped() {
+    let now = instant();
+    assert_eq!(
+        super::claim_deadline(now, std::time::Duration::from_nanos(1_500)),
+        now + ChronoDuration::microseconds(1),
+        "truncated to microseconds"
+    );
+    let latest = Utc.with_ymd_and_hms(9999, 12, 31, 23, 59, 59).unwrap()
+        + ChronoDuration::microseconds(999_999);
+    assert_eq!(
+        super::claim_deadline(now, std::time::Duration::MAX),
+        latest,
+        "a window chrono cannot represent"
+    );
+    assert_eq!(
+        super::claim_deadline(now, std::time::Duration::from_hours(400 * 365 * 24 * 25)),
+        latest,
+        "a deadline past year 9999"
+    );
+    // A clock reading held at the end of a leap-second day: its deadline is stored like any
+    // reading, never inside the leap second.
+    let held = Utc.with_ymd_and_hms(2016, 12, 31, 23, 59, 59).unwrap()
+        + ChronoDuration::microseconds(999_999);
+    let deadline = super::claim_deadline(held, std::time::Duration::from_micros(1));
+    assert_eq!(
+        deadline,
+        Utc.with_ymd_and_hms(2017, 1, 1, 0, 0, 0).unwrap(),
+        "the next stored microsecond"
+    );
+    assert!(deadline.timestamp_subsec_nanos() < 1_000_000_000);
 }
 
 /// After a takeover, every mark of the first claim writes nothing and reports the lost claim;
@@ -382,10 +505,10 @@ async fn a_processing_row_is_listed_again_once_stale() {
 async fn a_taken_over_claim_cannot_mark_the_row() {
     let store = sqlite_store().await;
     let now = instant();
-    let row = store
-        .create(create_request(now))
+    let row = enqueue(&store, create_request(now))
         .await
-        .expect("mail outbox row should insert");
+        .expect("mail outbox row should insert")
+        .created();
     let (_, first) = claim(&store, listed(&store, now).await, now).await;
 
     let later = now + ChronoDuration::minutes(10);
@@ -446,10 +569,10 @@ async fn a_taken_over_claim_cannot_mark_the_row() {
 async fn each_mark_writes_its_state_and_ends_the_claim() {
     let store = sqlite_store().await;
     let now = instant();
-    let row = store
-        .create(create_request(now))
+    let row = enqueue(&store, create_request(now))
         .await
-        .expect("mail outbox row should insert");
+        .expect("mail outbox row should insert")
+        .created();
 
     let (_, fence) = claim(&store, listed(&store, now).await, now).await;
     let retry_at = now + ChronoDuration::seconds(5);
@@ -504,10 +627,10 @@ async fn the_state_version_wraps_at_its_maximum() {
 
     let store = sqlite_store().await;
     let now = instant();
-    let row = store
-        .create(create_request(now))
+    let row = enqueue(&store, create_request(now))
         .await
-        .expect("mail outbox row should insert");
+        .expect("mail outbox row should insert")
+        .created();
     Entity::update_many()
         .col_expr(Column::StateVersion, Expr::value(i64::MAX))
         .filter(Column::Id.eq(row.id))
@@ -530,38 +653,37 @@ async fn the_state_version_wraps_at_its_maximum() {
 async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
     let store = sqlite_store().await;
     let now = Utc::now();
-    let row = store
-        .create(create_request(now - ChronoDuration::seconds(5)))
+    let row = enqueue(&store, create_request(now - ChronoDuration::seconds(5)))
         .await
-        .expect("mail outbox row should insert");
-    let config = MailOutboxDispatchConfig::new(
-        20,
-        60,
-        1,
-        MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN),
-    );
+        .expect("mail outbox row should insert")
+        .created();
+    let config = dispatch_config();
+    let sender = crate::memory_sender();
     let delivered_payload_len = Arc::new(AtomicUsize::new(0));
     let delivered_payload_len_for_deliver = delivered_payload_len.clone();
-    let sent_context = Arc::new(Mutex::new(None::<MailOutboxDispatchContext>));
+    let sent_context = Arc::new(Mutex::new(None::<(MailOutboxDispatchContext, String)>));
     let sent_context_for_hook = sent_context.clone();
 
     let stats = store
         .dispatch_due(
             &aster_forge_utils::time::SystemClock,
             &config,
-            move |row| {
+            &sender,
+            move |delivery| {
                 let delivered_payload_len = delivered_payload_len_for_deliver.clone();
                 async move {
-                    delivered_payload_len.store(row.payload_json.as_ref().len(), Ordering::SeqCst);
-                    Ok::<_, DispatchError>("Sent subject".to_string())
+                    delivered_payload_len
+                        .store(delivery.row().payload_json.as_ref().len(), Ordering::SeqCst);
+                    send(delivery).await
                 }
             },
-            move |context, _attempt_count, _subject| {
+            move |context, _attempt_count, subject| {
                 let sent_context = sent_context_for_hook.clone();
                 async move {
                     *sent_context
                         .lock()
-                        .expect("sent context mutex should not be poisoned") = Some(context);
+                        .expect("sent context mutex should not be poisoned") =
+                        Some((context, subject));
                 }
             },
             |_context, _attempt_count, _error_message| async {},
@@ -575,13 +697,19 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
         delivered_payload_len.load(Ordering::SeqCst),
         "{\"code\":\"123456\"}".len()
     );
-    let context = sent_context
+    let (context, subject) = sent_context
         .lock()
         .expect("sent context mutex should not be poisoned")
         .clone()
         .expect("sent hook should receive context");
     assert_eq!(context.id, row.id);
     assert_eq!(context.to_name.as_deref(), Some("Operator"));
+    assert_eq!(subject, "Sent subject", "on_sent receives the sent subject");
+    let message = crate::memory_sender_ref(&sender)
+        .and_then(MemoryMailSender::last_message)
+        .expect("the delivery sent a message");
+    assert_eq!(message.to.address, row.to_address);
+    assert_eq!(message.to.display_name.as_deref(), Some("Operator"));
 
     let stored = Entity::find_by_id(row.id)
         .one(&store.db)
@@ -599,23 +727,19 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
 async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
     let store = sqlite_store().await;
     let now = Utc::now();
-    let row = store
-        .create(create_request(now - ChronoDuration::seconds(5)))
+    let row = enqueue(&store, create_request(now - ChronoDuration::seconds(5)))
         .await
-        .expect("mail outbox row should insert");
-    let config = MailOutboxDispatchConfig::new(
-        20,
-        60,
-        1,
-        MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN),
-    );
+        .expect("mail outbox row should insert")
+        .created();
+    let config = dispatch_config();
 
     let stats = store
         .dispatch_due(
             &aster_forge_utils::time::SystemClock,
             &config,
-            |_row| async {
-                Err::<String, DispatchError>(DbError::non_retryable("smtp down").into())
+            &crate::memory_sender(),
+            |_delivery| async {
+                Err::<(), DispatchError>(DbError::non_retryable("smtp down").into())
             },
             |_context, _attempt_count, _subject| async {},
             |_context, _attempt_count, _error_message| async {},

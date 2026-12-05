@@ -106,7 +106,9 @@ db.record_pool_metrics("main");
 ```
 
 - `open()` 先执行 `DatabaseConfig::validate()`（空 URL、无法合并的凭据、`pool_size` 为 0 都直接返回
-  non-retryable 错误，不进入重试），再按 `retry_count` 连接 writer。
+  non-retryable 错误，不进入重试），再按 `retry_count` 连接 writer。URL 只接受 `sqlite:`、`postgres://`、
+  `postgresql://` 和 `mysql://`（scheme 不区分大小写）；其他 scheme，包括 `mariadb://`（不支持 MariaDB，
+  #174），在连接前返回 `DbError::UnsupportedUrlScheme { scheme }`，错误信息列出支持的 scheme。
 - 打开后 reader 就是 writer。产品跑完 migration 后调用 `attach_reader()`：文件型 SQLite 打开独立的
   `query_only` reader 池（最多 `pool_size` 个连接，writer 仍是单连接）；其他后端和内存 SQLite 继续经
   writer 读。reader 必须在 migration 之后接上，因为全新安装时只读 reader 无法在数据库文件和 schema
@@ -159,7 +161,7 @@ let database = config.database.clone().resolve(PRODUCT_DEFAULT_DATABASE_URL)?;
 let mut db = aster_forge_db::Database::connect(&database).open().await?;
 ```
 
-`aster_forge_config` 的 `db` feature 给 `DatabaseConfigInput` 实现 `ValidatableConfig`（调用 `DatabaseConfigInput::validate()`）：段里写了的东西在加载时就校验（给出的 URL 不能为空、凭据要能与 base URL 合并、`pool_size` 至少为 1），坏配置在任何连接之前失败。没写 URL 在这一步合法，`resolve` 补上默认值后再整体校验。默认 SQLite 路径如果要相对配置文件目录解析，产品在 loader 里先把默认值填进 `url` 再解析路径，`resolve` 就用这个值。
+`aster_forge_config` 的 `db` feature 给 `DatabaseConfigInput` 实现 `ValidatableConfig`（调用 `DatabaseConfigInput::validate()`）：段里写了的东西在加载时就校验（给出的 URL 不能为空、scheme 必须受支持、凭据要能与 base URL 合并、`pool_size` 至少为 1），坏配置在任何连接之前失败。没写 URL 在这一步合法，`resolve` 补上默认值后再整体校验。默认 SQLite 路径如果要相对配置文件目录解析，产品在 loader 里先把默认值填进 `url` 再解析路径，`resolve` 就用这个值。
 
 `DatabaseUrl::Url` 与 `DatabaseUrl::Credentials` 是互斥模式；完整 URL 不会再次编码。
 `DatabaseUrl` 支持 untagged serde，因此产品配置可以继续使用字符串 URL，或使用包含
@@ -290,6 +292,20 @@ pub async fn list_users(db: &DatabaseConnection) -> ProductResult<(Vec<User>, u6
 }
 ```
 
+## 绑定参数上限
+
+一条语句能绑定的值有上限，超过时整条语句在执行前失败：SQLite 32,766（3.32.0 起 `SQLITE_MAX_VARIABLE_NUMBER` 的默认值，构建可能调高，Forge 不依赖），PostgreSQL 65,535（扩展查询协议的 16 位参数个数），MySQL 65,535（prepared statement 的占位符上限）。`aster_forge_db::bind_limit::max_bind_parameters(backend)` 返回它，`items_per_statement(backend, parameters_per_item)` 给出每项绑定 `parameters_per_item` 个值时一条语句能放几项（至少一项）。批量多行 `INSERT` 或从不定长批次构造的 `IN (..)` 按它分块；Forge 内批量写入的 store（目前是 `aster_forge_audit` 的 `create_many`）都用这一个 helper，不要另写上限。`tests/bind_limit.rs` 在三个后端上验证恰好上限能执行、多一个值被拒绝。
+
+```rust
+use std::num::NonZeroUsize;
+
+let columns = NonZeroUsize::new(12).expect("non-zero");
+let rows = aster_forge_db::bind_limit::items_per_statement(db.get_database_backend(), columns);
+for chunk in models.chunks(rows.get()) {
+    // 一条多行 INSERT
+}
+```
+
 ## 事务
 
 模块：`transaction`
@@ -391,7 +407,7 @@ let file = transaction::with_transaction_retry(
 模块：`transaction`（`InTransaction`、`TransactionRef`）
 
 所有在调用方事务里执行的方法（各领域 store 的 `_in` 变体，例如 `AuditLogStore::create_in`、
-`MailOutboxStore::create_in`，以及 `aster_forge_runtime::check_runtime_lease_fence`）都用同一种参数：`txn: &impl InTransaction`。
+`MailOutboxStore::create_in`，以及 `aster_forge_runtime::RuntimeLeaseDbStore::check_fence_in`）都用同一种参数：`txn: &impl InTransaction`。
 
 ```rust
 use aster_forge_db::transaction::InTransaction;

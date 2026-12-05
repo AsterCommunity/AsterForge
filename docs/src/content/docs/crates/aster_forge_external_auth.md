@@ -38,6 +38,8 @@ title: "aster_forge_external_auth"
 - `qq`
 - `openapi`
 - `sea-orm`
+- `store`：本 crate 拥有的外部身份表和登录流程表（见下文），依赖 `aster_forge_auth` 的 `store`（同层依赖，`default-features = false`），不选数据库 TLS 后端。
+- `migrations`（包含 `store`）：领域迁移集 `migrations()` 和旧表导入 `legacy`，给运行迁移的组件用。
 
 示例：
 
@@ -49,6 +51,45 @@ aster_forge_external_auth = {
 ```
 
 专用 provider 被放在 feature 后面，目的是让产品按需启用，避免默认二进制带上不需要的连接器。
+
+## 外部身份表和登录流程表（`store`、`migrations`）
+
+本 crate 按 RFC 0001 拥有三张表，领域是 `com.astercosm.forge.external_auth`：
+
+| 表 | 内容 | 可见性 |
+| --- | --- | --- |
+| `aster_forge_external_auth_identities` | 外部身份（namespace + subject）关联到哪个产品账号（`account_id`）、经由哪个 provider（`provider_id`） | `ExternalIdentityStore`：读和删除公开，关联和登录只在 crate 内 |
+| `aster_forge_external_auth_login_flows` | 已开始的登录：`state` 的哈希、浏览器绑定、PKCE、nonce、回跳地址 | crate 内（登录 kernel 专用） |
+| `aster_forge_external_auth_pending_flows` | 回调后还需要一步（邮箱验证、密码、第二因素）的身份，以及关联提议 | crate 内（登录 kernel 专用） |
+
+- 身份按 (namespace, subject) 唯一，也按 (provider, subject) 唯一，每个账号每个 provider 最多一个身份。三个键在 MySQL 上都按字节比较（`utf8mb4_0900_bin`），大小写和尾部空格都区分。
+- provider 栅栏：身份只能经由关联它的 provider 登录。同 issuer 的第二个 provider 配置不能冒用它。
+- 所有写操作都接收 `aster_forge_auth` 的 `AuthTxn` 加锁顺序见证（流程在 `Flow` 阶段，身份在 `Identity` 阶段），先锁行再读时钟。新建流程时先插入行（拿到键上的锁，等完挡住插入的锁），再读时钟写入创建与到期时间，等锁不会吃掉流程的有效期。因此插入之后的 `Clock`（含到期时间超出 9999-12-31）和 `Database` 错误可能发生在写入之后：调用方的事务必须回滚（`with_auth_transaction` 遇到 `Err` 会回滚）；若仍被提交，这行的时间停在 epoch，已经过期。只有 `InvalidEntry` 保证什么都没写。存储的时间精确到微秒，与 Forge 其他表一致（`aster_forge_auth` 的 `Clock` 在 #219 之前仍只给整秒）。
+- `delete_expired` 先删过期的登录流程并提交，再用这一批剩下的额度读待关联流程；读待关联表失败时返回错误，但已删除的登录流程不会恢复。
+- 没有指向产品账号表和 provider 表的外键。产品删除账号时在同一个事务里调用 `delete_account_in`，删除 provider 时调用 `delete_for_provider_in`，替代原来的外键级联。被删 provider 的登录流程和待关联流程留到过期，kernel 拒绝其后的每一步。
+- 产品通过 `list_for_account`（按关联时间和 id 的游标分页）、`find` 和 `unlink_in` 实现"已关联账号"页面。至少保留一种登录方式由产品自己判断。
+
+接入：
+
+```rust
+let forge = ForgeMigrations::new().extend(aster_forge_external_auth::migrations());
+let ready = run_product_migrations::<Migrator>(&db, forge, &options).await?;
+let identities = ExternalIdentityStore::connect(&ready)?;
+
+// 删除账号：在锁住账号行的同一个 auth 事务里删除它的外部身份。
+with_auth_transaction(&db, async |auth| {
+    lock_user_row(auth.transaction(), user_id).await?;
+    let identity = auth.account_locked(AccountId::new(user_id)).advance::<Identity>();
+    identities.delete_account_in(&identity).await?;
+    delete_user_row(identity.transaction(), user_id).await
+})
+.await?;
+```
+
+旧表迁移（产品追加一个普通迁移，排在 Forge 迁移之后）：
+
+- `legacy::identities().run(manager)` 把 `external_auth_identities` 的行带 id 复制过来（`user_id` 变成 `account_id`，PostgreSQL 的序列跟着前移），然后删除旧表。目标表里已有不同的行占用了同一个唯一键时，在任何修改之前拒绝。
+- `legacy::login_flows().discard(manager)` 和 `legacy::pending_flows().discard(manager)` 直接删除短期流程表，升级时进行中的登录需要重新开始。
 
 ## 核心类型
 

@@ -194,7 +194,7 @@ pub fn build_config_sync_runtime(
     build_config_sync_runtime_with_runtime_id(
         config,
         namespace,
-        aster_forge_utils::id::new_runtime_id(),
+        aster_forge_utils::id::RuntimeId::generate().to_string(),
     )
 }
 

@@ -14,6 +14,7 @@ use futures::FutureExt;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
+use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
 
 use crate::runtime::panic_payload_message;
@@ -38,8 +39,8 @@ pub struct ScheduledTaskCatalogEntry<'a> {
 pub struct ScheduledTaskClaimRequest<'a> {
     /// The task to claim.
     pub key: &'a ScheduledTaskKey,
-    /// Process-unique runtime owner id.
-    pub owner_id: &'a str,
+    /// The claiming process's runtime id.
+    pub owner_id: &'a RuntimeId,
     /// Current timestamp.
     pub now: DateTime<Utc>,
     /// Claim TTL. Another runtime may reclaim after this duration.
@@ -51,8 +52,8 @@ pub struct ScheduledTaskClaimRequest<'a> {
 pub struct ScheduledTaskClaim {
     /// The claimed task.
     pub key: ScheduledTaskKey,
-    /// Runtime owner id that owns this claim.
-    pub owner_id: String,
+    /// The runtime id of the process that owns this claim.
+    pub owner_id: RuntimeId,
     /// Due timestamp that was claimed.
     pub scheduled_at: DateTime<Utc>,
     /// Claim acquisition timestamp.
@@ -142,8 +143,8 @@ pub struct ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn
     pub key: ScheduledTaskKey,
     /// Operator-facing display name.
     pub display_name: &'static str,
-    /// Process-unique runtime owner id.
-    pub owner_id: String,
+    /// This process's runtime id.
+    pub owner_id: RuntimeId,
     /// Claim TTL used to recover from crashed workers.
     pub claim_ttl: Duration,
     /// Reads the latest product-configured interval.
@@ -163,7 +164,7 @@ pub struct ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn
 /// Configuration for a leased group of scheduled runtime tasks.
 ///
 /// This is the high-level entrypoint for multi-instance Aster services. Forge
-/// generates the process owner id, supervises the runtime lease, creates the
+/// supervises the runtime lease under the process's runtime id, creates the
 /// lease-scoped [`BackgroundTasks`] group, and wires every declared scheduled
 /// task into the shared catalog store. Product code only declares singleton
 /// workers and scheduled task bodies through [`ScheduledRuntimeTaskGroup`].
@@ -180,6 +181,7 @@ pub struct LeasedScheduledRuntimeConfig<
     status: Option<crate::TaskRuntimeStatus>,
     namespace: ReverseDns,
     lease_id: ReverseDns,
+    owner_id: RuntimeId,
     lease_store: LeaseStore,
     schedule_store: ScheduleStore,
     claim_ttl: Duration,
@@ -203,10 +205,17 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
     /// every [`ScheduledTaskKey`] the group registers), and `lease_id` names the runtime lease
     /// that elects the group's leader. Both are reverse-DNS constants, for example
     /// `com.astercosm.drive` and `com.astercosm.drive.background-tasks`, so a malformed value
-    /// fails to compile.
+    /// fails to compile. `owner_id` is the process's runtime id, generated once at startup
+    /// ([`RuntimeId::generate`]) and shared with every store that records the instance (the mail
+    /// outbox's `claimed_by`): it owns the lease and every scheduled task claim.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "every argument is required: the group's identity, its stores and its product callbacks"
+    )]
     pub fn new<RecordFut>(
         namespace: ReverseDns,
         lease_id: ReverseDns,
+        owner_id: RuntimeId,
         lease_store: LeaseStore,
         schedule_store: ScheduleStore,
         state: State,
@@ -223,6 +232,7 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
             status: None,
             namespace,
             lease_id,
+            owner_id,
             lease_store,
             schedule_store,
             claim_ttl: Duration::from_mins(2),
@@ -318,7 +328,7 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
     fn into_parts(
         self,
     ) -> LeasedScheduledRuntimeParts<State, LeaseStore, ScheduleStore, PanicFn, RecordFn> {
-        let owner_id = aster_forge_runtime::new_runtime_lease_owner_id();
+        let owner_id = self.owner_id;
         let lease_config =
             aster_forge_runtime::RuntimeLeaseConfig::new(self.lease_id.as_str(), owner_id.clone())
                 .ttl(self.lease_ttl)
@@ -341,7 +351,7 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
 
 struct LeasedScheduledRuntimeParts<State, LeaseStore, ScheduleStore, PanicFn, RecordFn> {
     namespace: ReverseDns,
-    owner_id: String,
+    owner_id: RuntimeId,
     lease_store: LeaseStore,
     schedule_store: ScheduleStore,
     claim_ttl: Duration,
@@ -361,7 +371,7 @@ struct LeasedScheduledRuntimeParts<State, LeaseStore, ScheduleStore, PanicFn, Re
 pub struct ScheduledRuntimeTaskGroup<'a, Name, State, Store, PanicFn, RecordFn, Outcome> {
     tasks: &'a mut BackgroundTasks,
     namespace: ReverseDns,
-    owner_id: String,
+    owner_id: RuntimeId,
     lease_fence: aster_forge_runtime::RuntimeLeaseFence,
     claim_ttl: Duration,
     shutdown_token: CancellationToken,
@@ -399,7 +409,7 @@ where
     /// Returns the fence of the lease acquisition this group runs under.
     ///
     /// Capture it in task closures with destructive side effects and pass it
-    /// to `aster_forge_runtime::check_runtime_lease_fence` inside the
+    /// to `aster_forge_runtime::RuntimeLeaseDbStore::check_fence_in` inside the
     /// transaction that commits them; a stale former leader's transaction is
     /// then rejected. The group is rebuilt on every acquisition, so the fence
     /// captured here always belongs to the workers it is handed to.
@@ -926,6 +936,19 @@ mod tests {
     };
     use aster_forge_utils::reverse_dns::ReverseDns;
 
+    /// The runtime id of test owner `name`: `runtime-`, the hex of `name`'s bytes, zero-padded to 32
+    /// digits (names up to 16 bytes), so distinct names are distinct ids.
+    pub(super) fn owner(name: &str) -> aster_forge_utils::id::RuntimeId {
+        let hex: String = name
+            .bytes()
+            .flat_map(|byte| [byte >> 4, byte & 0x0f])
+            .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
+            .collect();
+        assert!(hex.len() <= 32, "test owner name too long: {name}");
+        aster_forge_utils::id::RuntimeId::parse(&format!("runtime-{hex:0<32}"))
+            .expect("a valid runtime id")
+    }
+
     fn test_key() -> ScheduledTaskKey {
         ScheduledTaskKey::new(
             ReverseDns::new("com.astercosm.test"),
@@ -1060,7 +1083,7 @@ mod tests {
             }
             Ok(Some(ScheduledTaskClaim {
                 key: request.key.clone(),
-                owner_id: request.owner_id.to_string(),
+                owner_id: request.owner_id.clone(),
                 scheduled_at: request.now,
                 claimed_at: request.now,
                 claim_expires_at: request.now,
@@ -1133,7 +1156,7 @@ mod tests {
             name: "cleanup",
             key: test_key(),
             display_name: "Cleanup",
-            owner_id: "runtime-a".to_string(),
+            owner_id: owner("runtime-a"),
             claim_ttl: std::time::Duration::from_secs(30),
             interval_fn: test_interval,
             jitter_cap: None,
@@ -1182,7 +1205,7 @@ mod tests {
             name: "cleanup",
             key: test_key(),
             display_name: "Cleanup",
-            owner_id: "runtime-a".to_string(),
+            owner_id: owner("runtime-a"),
             claim_ttl: std::time::Duration::from_secs(30),
             interval_fn: test_interval,
             jitter_cap: None,
@@ -1222,7 +1245,7 @@ mod tests {
         );
         let released = released.lock().expect("released claims should lock");
         assert_eq!(released.len(), 1, "the unstarted claim is released");
-        assert_eq!(released[0].owner_id, "runtime-a");
+        assert_eq!(released[0].owner_id, owner("runtime-a"));
     }
 
     #[tokio::test]
@@ -1240,7 +1263,7 @@ mod tests {
             name: "cleanup",
             key: test_key(),
             display_name: "Cleanup",
-            owner_id: "runtime-a".to_string(),
+            owner_id: owner("runtime-a"),
             claim_ttl: std::time::Duration::from_secs(30),
             interval_fn: test_interval,
             jitter_cap: None,
@@ -1293,7 +1316,7 @@ mod tests {
             name: "cleanup",
             key: test_key(),
             display_name: "Cleanup",
-            owner_id: "runtime-a".to_string(),
+            owner_id: owner("runtime-a"),
             claim_ttl: std::time::Duration::from_secs(30),
             interval_fn: test_interval,
             jitter_cap: None,
@@ -1345,7 +1368,7 @@ mod tests {
             name: "cleanup",
             key: test_key(),
             display_name: "Cleanup",
-            owner_id: "runtime-a".to_string(),
+            owner_id: owner("runtime-a"),
             claim_ttl: std::time::Duration::from_secs(30),
             interval_fn: test_interval,
             jitter_cap: None,
@@ -1383,9 +1406,11 @@ mod tests {
         let recorded_runs = Arc::new(AtomicUsize::new(0));
         let shutdown = CancellationToken::new();
         let status = crate::TaskRuntimeStatus::default();
+        let instance = owner("instance");
         let config = LeasedScheduledRuntimeConfig::new(
             ReverseDns::new("com.astercosm.test"),
             ReverseDns::new("com.astercosm.test.background"),
+            instance.clone(),
             lease_store,
             schedule_store,
             (),
@@ -1457,7 +1482,10 @@ mod tests {
         assert_eq!(fences.len(), 1);
         assert_eq!(fences[0].lease_id, "com.astercosm.test.background");
         assert_eq!(fences[0].generation, 1);
-        assert!(fences[0].owner_id.starts_with("runtime-"));
+        assert_eq!(
+            fences[0].owner_id, instance,
+            "the lease is held under the given id"
+        );
         assert_eq!(worker_runs.load(Ordering::SeqCst), 1);
         assert_eq!(scheduled_runs.load(Ordering::SeqCst), 1);
         assert_eq!(recorded_runs.load(Ordering::SeqCst), 1);
@@ -1477,7 +1505,7 @@ mod tests {
         let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
         ScheduledTaskClaim {
             key: test_key(),
-            owner_id: "runtime-a".to_string(),
+            owner_id: owner("runtime-a"),
             scheduled_at: now,
             claimed_at: now,
             claim_expires_at: now,
@@ -1590,7 +1618,7 @@ mod tests {
             name: "cleanup",
             key: test_key(),
             display_name: "Cleanup",
-            owner_id: "runtime-a".to_string(),
+            owner_id: owner("runtime-a"),
             // 30ms TTL derives a 10ms renewal interval, so a body that waits for
             // two renewals provably outlives the original claim window.
             claim_ttl: std::time::Duration::from_millis(30),
@@ -1710,7 +1738,7 @@ mod status_tests {
         let now = Utc::now();
         let claim = RuntimeLeaseClaim {
             lease_id: "scheduler",
-            owner_id: "standby",
+            owner_id: &super::tests::owner("standby"),
             now,
             expires_at: now + chrono::Duration::seconds(30),
         };
@@ -1724,7 +1752,7 @@ mod status_tests {
         assert!(status.ready());
         let fence = aster_forge_runtime::RuntimeLeaseFence {
             lease_id: "scheduler".to_string(),
-            owner_id: "standby".to_string(),
+            owner_id: super::tests::owner("standby"),
             generation: 1,
         };
         assert!(!store.renew(&fence, now, now).await.unwrap());

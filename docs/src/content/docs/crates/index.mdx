@@ -7,6 +7,8 @@ import CrateIndex from '../../../components/CrateIndex.astro'
 
 本站的 crate 页是**接入指南**：所有权边界、feature 选择、最小接入示例、错误边界和测试要求。Rust API 参考由 [docs.rs](https://docs.rs) 托管，按 crates.io 上的已发布版本生成，能对上产品实际依赖的版本；本站不再自建 rustdoc。
 
-docs.rs 默认只开默认 feature。API 藏在 feature 后的 crate 在自己的 `Cargo.toml` 里用 `[package.metadata.docs.rs]` 声明文档构建要开的 feature：互相兼容的直接 `all-features = true`；TLS / JWT 后端这类互斥 feature 只选一个（例如 `aster_forge_auth` 固定 AWS-LC，`aster_forge_mail` 固定 rustls），测试专用 feature 不进文档。
+docs.rs 默认只开默认 feature。API 藏在 feature 后的 crate 在自己的 `Cargo.toml` 里用 `[package.metadata.docs.rs]` 声明文档构建要开的 feature：互相兼容的直接 `all-features = true`；互斥的 TLS 后端只选一个（例如 `aster_forge_mail` 固定 rustls），测试专用 feature 不进文档。
+
+下面按 [RFC 0001](/rfcs/0001-crate-layers-and-domain-owned-tables/) 的层组织：依赖只指向更低的层，业务领域（L2）再按领域分组；领域 crate 拥有自己的表，产品通过它的意图 API 使用这些表。
 
 <CrateIndex locale="zh" />

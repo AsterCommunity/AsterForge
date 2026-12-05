@@ -6,6 +6,20 @@ title: "aster_forge_audit"
 
 `aster_forge_audit` 提供 Aster 产品共享的 audit runtime component，并拥有 audit log 表 `aster_forge_audit_logs`：表的 entity、store、Forge 迁移条目、旧表导入和缓冲写入器都在这个 crate 里（RFC 0001 领域自有表，audit 是第一个试点）。它不定义产品审计动作，也不接管 audit presentation；它把 Aster 服务里重复的 shutdown 生命周期、batch/delayed flush、queue overflow 和显式 writer ownership 收敛到统一实现。
 
+## 选择入口
+
+审计有两种写入语义，每种只有一个入口（[#272](https://github.com/AsterCommunity/AsterForge/issues/272)）：
+
+| | **尽力而为**（默认） | **原子**（例外） |
+| --- | --- | --- |
+| 入口 | `AuditWriter`：后台队列，失败的写入有恢复文件并可重放 | `AuditLogStore::create_in(&impl InTransaction)` / `create_many_in` |
+| 和业务事务的关系 | 无。产品在自己的事务提交之后再记录 | 同一个事务 |
+| 审计失败时 | 记日志后吞掉；失败的写入保留并重放。**业务操作永远不会因此回滚** | 错误向上传播，业务事务回滚。**这是有意的**：没有审计记录的操作不能算数 |
+| 用于 | 登录、下载、普通操作：几乎所有场景 | “没有审计就不能发生”的变更，例如角色或权限变更、存储策略提升、强制清除 |
+| 可接受的丢失 | 业务提交之后、写入之前进程崩溃时还在队列里的记录。对尽力而为可以接受 | 无 |
+
+“审计不能回滚业务”靠**选择尽力而为的入口**来保证，而不是在业务事务里捕获错误。没有第三种模式（“在调用方的连接上写，但吞掉错误”）：它夹在两种语义之间，是近似重复的入口，Forge 不提供，产品里已有的这类写法要删掉。`create_in` / `create_many_in` 里的任何错误，包括 `IdempotencyConflict`，都要让产品回滚业务事务：同一个 key 不同内容是产品 bug，对原子审计来说回滚是对的。`create_many` 用来重放 `AuditWriter` 未确认的记录。
+
 ## 适用场景
 
 - 产品有 audit log manager，需要在 shutdown 时 flush buffer。
@@ -149,43 +163,65 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 }
 ```
 
-导入保留 id（PostgreSQL 的序列会移到导入值之后），先检查再改动，校验行数后提交，最后删旧表，可重复执行；详细保证见 `aster_forge_db_migration` 文档的旧表导入一节。
+导入保留 id（PostgreSQL 的序列会移到导入值之后），先检查再改动，校验行数后提交，最后删旧表，可重复执行；详细保证见 `aster_forge_db_migration` 文档的旧表导入一节。旧行没有幂等 key 和请求摘要，导入通过 `LegacyImport::derived_columns` 补齐，旧表本身从不修改：key 是 `legacy:<id>`，由数据库在复制语句里算出，并参与写入前的冲突检查，产品行已经占用某个 `legacy:<id>` 时整次导入以 `LegacyImportError::Conflicts` 拒绝，什么都不写；摘要由 Forge 在复制事务里按行内容计算（SQLite 没有 SHA-256），与 store 对新请求用的是同一个函数。
 
 ### Store
 
 entity 和行类型是 crate 私有的，产品只能通过 `AuditLogStore` 读写（`compile_fail` doctest 保证外部无法引用 `Entity`、`Model`、`ActiveModel`、`Column`）：
 
+原子审计（#272）在产品的业务事务里写，审计失败时整个事务回滚：
+
 ```rust
-let entry: aster_forge_audit::AuditLogEntry = audit
-    .create(aster_forge_audit::AuditLogCreate {
-        user_id: ctx.user_id,
-        action: action.as_str().to_string(),
-        entity_type: entity_type.as_str().to_string(),
-        entity_id,
-        entity_name: entity_name.map(ToOwned::to_owned),
-        details: details.map(|value| value.to_string()),
-        ip_address: ctx.ip_address.clone(),
-        user_agent: ctx.user_agent.clone(),
-        created_at: chrono::Utc::now(),
-    })
-    .await?;
+aster_forge_db::transaction::with_transaction(&db, async |txn| {
+    product_repo::change_role(txn, user_id, role).await?;
+    let entry: aster_forge_audit::AuditLogEntry = audit
+        .create_in(
+            txn,
+            aster_forge_audit::AuditLogCreate {
+                // 每个审计事件在第一次尝试前生成一次 key（例如随事件生成并保存的 UUID），
+                // 该事件的每次重试都复用它。
+                idempotency_key: event.audit_key.clone(),
+                user_id: ctx.user_id,
+                action: action.as_str().to_string(),
+                entity_type: entity_type.as_str().to_string(),
+                entity_id,
+                entity_name: entity_name.map(ToOwned::to_owned),
+                details: details.map(|value| value.to_string()),
+                ip_address: ctx.ip_address.clone(),
+                user_agent: ctx.user_agent.clone(),
+                created_at: chrono::Utc::now(),
+            },
+        )
+        .await?
+        .into_entry();
+    Ok::<_, ProductError>(entry)
+})
+.await?;
 ```
+
+尽力而为的审计（登录、下载等）在业务提交之后交给 `AuditWriter::record`，见下文“Buffered writer”。
+
+`_in` 方法收 `&impl InTransaction`（`DatabaseTransaction` 或借来的 `TransactionRef`），只用于原子审计（见上文“选择入口”）；尽力而为的审计走 `AuditWriter`。`create_many` 在 store 自己的连接上写，用来重放 writer 未确认的记录。
 
 | 方法 | 说明 |
 | --- | --- |
-| `create` / `create_in(txn, ..)` | 写一行，返回 `AuditLogEntry`；`_in` 在产品事务里写，随产品数据一起提交或回滚。只有一条 `INSERT`，不回读：返回值由请求和 insert 报告的 id 构造，与之后读到的行在三个后端上完全相同。行写入之后不再有任何可能失败的步骤，不会把已写入的行报成失败。可重试的错误（锁超时、死锁）只会来自 insert 本身，此时没有写入；insert 自身的响应丢失（连接断开）时结果未知，和任何写操作一样，这类错误不归为可重试，调用方若仍要重试，须先核对表里是否已有这一行。 |
-| `create_many` / `create_many_in(txn, ..)` | 先校验全部请求，再一条语句写入；有一条非法则什么都不写，空批次直接返回。`_in` 的 `txn` 是任何 `InTransaction`：自己持有的事务传 `&txn`，`with_transaction` 回调里直接传 `txn`；在 `with_auth_transaction` 里直接传 `auth.transaction()`（已经是 `&TransactionRef`，不要再取引用）。 |
+| `create_in(txn, ..)` | 按幂等 key 在产品事务里写一行，返回 `AuditLogCreateOutcome`，随产品数据一起提交或回滚，只用于原子审计：任何错误都让产品回滚业务事务（#272）。只有一条 `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING`（MySQL 上是 `ON DUPLICATE KEY UPDATE id = id`，不用会吞掉其他错误的 `INSERT IGNORE`）。插入成功是 `Created(entry)`：不回读，返回值由请求和 insert 报告的 id 构造，与之后读到的行在三个后端上完全相同，行写入之后不再有任何可能失败的步骤。key 已被占用时用加锁读取已存的行并比较请求摘要：相同是 `AlreadyPresent(entry)`（已存的行，保留第一次的 `created_at`），不同是 `IdempotencyConflict`；两种情况都不写入。可重试的错误来自两条语句之一，都没有写入：insert 本身（锁超时、死锁），或者只在 insert 发现 key 已被占用之后才执行的那次读取（锁超时；该行在 insert 和读取之间被删掉，例如 `delete_before` 并发清理了它，则是可重试的 serialization failure）。insert 写入成功的创建从不回读，写入之后不会失败。insert 自身的响应丢失（连接断开）时结果未知、不归为可重试，但用同一个 key 和同一个请求重试是安全的：上次已写入就返回那一行，没写入就这次写入。 |
+| `create_many` | 重放用的批量写入（例如 writer 的 `unconfirmed()`）。先校验全部请求并计算摘要：批内重复的 key 内容相同算一条（存第一条的 `created_at`），内容不同是 `IdempotencyConflict`，都在碰数据库之前，这两种拒绝（非法请求、批内同 key 不同内容）什么都不写。然后按后端的绑定参数上限（`aster_forge_db::bind_limit`）按请求顺序分块，每块一个事务：一条多行 `INSERT` 跳过已占用的 key（冲突子句同 `create`），再用一次加锁读取取回这一块所有 key 的摘要逐个比较，不同就只回滚这一块、返回 `IdempotencyConflict`（之前已提交的块保留，不会被撤销）。某一块失败就停下，之前的块保持已提交；错误是 `AuditLogBatchError { error, unconfirmed }`，`unconfirmed` 按请求顺序列出所有未确认的请求（可能含提交结果未知、其实已写入的那一块），再写一遍是安全的。返回 `AuditLogBatchOutcome { entries }`：批内不同条目的数量，都已存好（本次或之前写入）；不区分本次新建和之前已有，因为 MySQL 驱动把跳过的重复行也计入影响行数，一条多行语句报告不了。`unconfirmed` 里若有同一个 key、内容不同的两条记录，整批在写入前就以 `IdempotencyConflict` 拒绝，其他记录也不会写入：恢复前先把冲突的请求挑出来留给人工核对，再重放其余的。重试只补写缺的条目，前提是原来的行还在：保留期清理（`delete_before`）删掉的条目会被重新写入。共享 key 的并发批次在 MySQL 上可能因 InnoDB 的重复键锁而死锁，这个错误可重试，重试同样安全。空批次直接返回。 |
+| `create_many_in(txn, ..)` | 原子审计的批量入口（#272）：在产品事务里写一批，随产品数据一起提交或回滚：检查和分块语句同 `create_many`，直接在 `txn` 里执行。`txn` 是任何 `InTransaction`：自己持有的事务传 `&txn`，`with_transaction` 回调里直接传 `txn`；在 `with_auth_transaction` 里直接传 `auth.transaction()`（已经是 `&TransactionRef`，不要再取引用）。借来的 `TransactionRef` 不能开 savepoint，所以这批写入没有 savepoint：出错时这批的部分行可能已经在产品事务里。只有非法请求和批内重复 key 的 `IdempotencyConflict` 在写入前就被拒绝；其他错误（包括与表里已有行的冲突）都要回滚产品事务（一个 key 用在两条审计上是产品 bug；`Database` 错误可能已经结束了事务，例如 MySQL 死锁），可重试的错误再重跑整个产品事务。错误是 `AuditLogStoreError`。 |
 | `count_created_between(start, end)` | 统计 `[start, end)` 内的行。 |
 | `count_created_between_with_actions` | 同上，限定 action；action 列表为空返回 0。 |
 | `count_distinct_users_created_between_with_actions` | 统计正数 user id 的去重数（系统事件 `0` 不计）。 |
 | `delete_before(cutoff)` | 删除 `created_at < cutoff` 的行，返回删除数。 |
-| `find_with_filters_cursor(AuditLogQuery)` | 按 `(created_at, id)` 倒序 cursor 分页，`limit` 限制在 `1..=200`。 |
+| `find_with_filters_cursor(AuditLogQuery)` | 按 `(created_at, id)` 倒序 cursor 分页，`limit` 限制在 `1..=200`，返回 `aster_forge_api::CursorSlice<AuditLogEntry>`。 |
+
+幂等 key（`aster_forge_utils::idempotency_key::IdempotencyKey`，必填）标识一次审计事件：在第一次尝试前为这个事件生成一次（产品已有的事件 id，或随事件生成并保存的 UUID），该事件的每次重试都复用它，不要每次尝试重新生成。`<action>:<request id>` 只在一个请求对每个 action 至多记一条审计时才可用，而且只覆盖同一请求内的重试（客户端重试是新请求、新的 request id）；`legacy:` 前缀留给导入的旧行。key 按字节比较（`ddl::binary_key`），大小写不同就是不同的 key。请求摘要（`request_digest`）是 SHA-256，输入是带版本的标签 `com.astercosm.forge.audit/log-request/v1` 和除 `created_at` 以外的全部内容字段（字符串带长度前缀，可选值带存在字节），所以晚些时候重建的重试（新的 `created_at`）仍是同一条；编码由测试固定，改它需要新的版本标签和存量摘要的迁移。
 
 错误类型是 `AuditLogStoreError`：
 
+- `IdempotencyConflict`：key 已被另一个内容不同的请求占用（或同一批里同一个 key 内容不同）。单条创建和批内重复 key 的拒绝什么都没写；`create_many_in` 里与表里已有行的冲突可能让这批的部分行留在产品事务里，产品要回滚；`create_many` 在某一块里发现的冲突只撤销这一块，之前已提交的块保留，剩下的请求在 `AuditLogBatchError::unconfirmed` 里。原样重试会同样失败，这是产品的 bug（一个 key 用在了两条审计上）；`Display` 不带 key 和任何值。
 - `InvalidEntry { field: AuditLogField, problem: AuditLogFieldProblem }`：写入前的校验失败，不碰数据库，原样重试会同样失败。`problem` 是 `Empty`、`TooLong { max_bytes }`、`Negative`（`user_id < 0`）、`ContainsNul`（字符串里有 NUL 字符：PostgreSQL 的文本列存不了，所以三个后端一律在写入前拒绝）或 `OutOfRange`（`created_at` 不在 1000-01-01 到 9999-12-31 UTC 之间，即 MySQL `datetime(6)` 的范围）。按变体匹配，不要解析文案。
 
-`created_at` 按微秒存储：这是三个后端都能保存的最细精度，更细的部分在写入前统一截断（向下取整），`create` 的返回值、`create_many` 写入的行和之后的读取结果都是截断后的值。
+`created_at` 按微秒存储：这是三个后端都能保存的最细精度，更细的部分在写入前统一截断（向下取整），`create_in` 的返回值、`create_many` 写入的行和之后的读取结果都是截断后的值。
 
 字段上限（字节）：`action`、`entity_type` 64，`entity_name` 255，`ip_address` 128，`user_agent` 512，`details` 65,535。`details` 列在 MySQL 上是 `TEXT`，最多 65,535 字节；这个上限在 Rust 里对三个后端统一校验，所以三个后端接受的记录相同，MySQL 也不会在非严格 `sql_mode` 下悄悄截断。
 - `Database(DbError)`：数据库操作失败。`Display` 固定为 “the audit log database operation failed”，不带驱动文本（驱动错误可能带出行里的值）；`DbError` 在变体里，也是 `source()`，保留驱动分类（可重试、提交结果未知、唯一约束、锁超时等）。
@@ -239,7 +275,7 @@ shutdown phase 名继续保留。`AsterRuntime::run()` 会在所有 shutdown pha
 - `DirectPersisted`：仅本次 overflow 记录已提交，不代表 queued batch 提交。
 - 错误为 `AuditRecordError`（`Invalid { field, problem }` / `NotRunning` / `Full` / `DirectFailed(WriteFailure<AuditLogStoreError>)`）。它**不携带记录内容**：被拒绝的记录直接丢弃，`Debug` / `Display` 打日志不会泄露 action、实体名或 details。
 - `NotRunning` / `Full`：未接受记录。不要重试或改走另一条写入路径；确实需要重试的产品在调用前自行 clone。
-- `DirectFailed(failure)`：已接受的 direct record 仍保留在 writer，之后可能被持久化，再写一次会产生重复；错误保留原始 `DbError`。
+- `DirectFailed(failure)`：已接受的 direct record 仍保留在 writer，之后可能被持久化；用同一个请求（同一个 key）从别的路径再写一次是安全的（前提是已存的行还在），store 会找到已存的行而不是写第二行。`WriteFailureCause::Persistence` 保留原始的 `AuditLogStoreError`（任意变体，包括 `IdempotencyConflict`），只有它的 `Database` 变体里才有 `DbError`。
 
 需要自定义容量、延迟、拒绝 overflow 或有界观测事件时，使用
 `AuditWriter::with_config(store, config, OverflowPolicy, events)`。
@@ -250,7 +286,7 @@ direct slot 仅允许一个未确认记录，两条 lane 由同一 worker 公平
 标为 Retryable，参数/约束失败标为 Permanent，提交结果不确定标为 UnknownCommit。
 `WriteFailureCause::Persistence` 保留原始错误及其 driver classification；sink panic 或
 在途取消均保守标记为 UnknownCommit。失败 chunk 不从内存删除，也不计入 persisted。
-`retry_failed()` 只显式恢复 Retryable，未知提交必须由产品核对数据库后决定恢复方式。
+`retry_failed()` 只显式恢复 Retryable，writer 自己不重放未知提交；由于每条记录带幂等 key，产品把 `unconfirmed()` 的记录再交给 `AuditLogStore::create_many` 就是核对：已提交的条目被找到，不会写第二遍；`create_many` 按绑定参数上限分块，中途失败时之前的块已确认，错误里的 `unconfirmed` 是剩下要再写的。去重只在原来的行还存在时成立：保留期清理（`delete_before`）已经删掉的记录，重放时会被重新写入，下次清理再删掉。key 被另一个条目占用（`IdempotencyConflict`）标为 Permanent。
 `snapshot().batch_failure_records` 标识队首受失败影响的记录数，后续记录尚未尝试。
 `unconfirmed()` 返回原始请求，stop 后快照稳定。
 
@@ -272,8 +308,9 @@ stop 停止 admission，等待已接受写入直到 deadline 或不可继续的�
 
 启用 `store` 后，可使用
 `preserve_unconfirmed(writer, directory)` 将残留记录写入私有的
-`audit-<uuid>.json`。文件包含 `version: 1`、队列/失败分类和完整记录，并使用临时文件加
-rename 原子发布；Forge 永远不会自动重放这些记录，产品或运维必须先核对数据库提交结果。
+`audit-<uuid>.json`。文件包含 `version: 2`、队列/失败分类和完整记录（版本 2 起每条记录带
+`idempotency_key`），并使用临时文件加 rename 原子发布；Forge 永远不会自动重放这些记录，产品或
+运维用记录里的 key 经 `create_many` 重新写入即可核对，已提交且行还在的条目不会重复；保留期清理已删掉行的记录会被重新写入，下次清理再删掉。
 `finish_audit(result, writer, directory, timeout)` 在返回前完成 stop 和保全；残留记录会返回包含原始服务错误及恢复路径的错误。目录路径必须不含符号链接，已有恢复目录须属于当前用户且权限为 `0700`；macOS 还拒绝扩展 ACL，其他非 Unix 平台保守返回 Unsupported。祖先目录由产品/OS 信任，不防御相同 UID 的恶意进程。
 
 `flush(deadline)` 在 future 首次 poll 时固定已接收范围，batch 和 direct 必须分别确认。
@@ -330,6 +367,19 @@ startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 
 | feature `db-writer` / `db-writer-native-tls` | `store`（不再选 TLS 后端） |
 | feature `mail-outbox-dependency` 和按它补默认依赖的构造函数 | 每个构造函数显式传 `shutdown_dependencies`；原来的 `*_after` 变体改名为不带后缀的名字 |
 
+### 迁移：幂等写入（#232）
+
+| 旧形态 | 新接入方式 |
+| --- | --- |
+| `AuditLogCreate` 没有 key；insert 响应丢失后重试会写出第二条审计 | 必填 `idempotency_key: IdempotencyKey`，每个审计事件在第一次尝试前生成一次并在重试中复用，不要每次尝试重新生成，不要用 `legacy:` 前缀（`<action>:<request id>` 只在一个请求每个 action 至多一条时可用） |
+| `AuditLogStore::create`（在 store 自己的连接上写单条） | 删除（#272）：尽力而为的审计走 `AuditWriter`，原子审计在产品事务里用 `create_in` |
+| `create` / `create_in` 返回 `AuditLogEntry` | 返回 `AuditLogCreateOutcome`（`Created` / `AlreadyPresent`），用 `match` 或 `.into_entry()` |
+| `create_many` / `create_many_in` 返回 `()` | 返回 `AuditLogBatchOutcome { entries }`；`create_many` 按绑定参数上限分块、每块一个事务，错误是 `AuditLogBatchError { error, unconfirmed }`；`create_many_in` 直接在产品事务里执行（不开 savepoint）、错误是 `AuditLogStoreError` |
+| 新错误变体 | `AuditLogStoreError::IdempotencyConflict`：按产品 bug 处理（一个 key 用在两条审计上） |
+| `AuditLogCursorSlice` | `aster_forge_api::CursorSlice<AuditLogEntry>`（字段相同：`items`、`total`、`has_more`） |
+| `AuditLogEntry` | 新增 `idempotency_key` 字段 |
+| 恢复文件 `version: 1` | `version: 2`，每条记录带 `idempotency_key` |
+
 ## 产品边界
 
 产品侧通常保留：
@@ -348,7 +398,7 @@ Forge 侧承接：
 - `aster_forge_audit_logs` 表：entity、`AuditLogStore`、迁移条目、旧表导入。
 - 通用 cursor query、count、distinct user count、delete 和写入。
 
-测试覆盖：表由本 crate 的迁移经 `run_product_migrations` 建出（不用 `create_table_from_entity`），在 SQLite、PostgreSQL、MySQL 上验证启动契约（extend 后可 connect、未 extend 时缺表、删列后缺列、重复 extend、未知历史）、schema 与 entity 一致、facade 往返和各操作的边界、`create` 的返回值等于重新读取的行（含 1970、2000 年前和范围两端的亚微秒时间）、insert 之后的失败不会让 `create` 报错（暂停点 `audit_log_create.after_insert` 加锁超时）、旧表导入；writer 侧覆盖构造无后台工作、startup 边界、threshold/delayed/manual flush、overflow 和在途容量、批次原子失败、原始错误、未知提交不重放、取消、drain timeout、并发 producer/stop、observer 隔离及数据库关闭顺序。
+测试覆盖：表由本 crate 的迁移经 `run_product_migrations` 建出（不用 `create_table_from_entity`），在 SQLite、PostgreSQL、MySQL 上验证启动契约（extend 后可 connect、未 extend 时缺表、删列后缺列、重复 extend、未知历史）、schema 与 entity 一致、facade 往返和各操作的边界、`create_in` 的返回值等于重新读取的行（含 1970、2000 年前和范围两端的亚微秒时间）、幂等写入（同一请求两次只有一行且重建的 `created_at` 不影响、逐字段的不同内容冲突且不写入、大小写不同的 key 各自成行、在 insert 之后被取消的原子创建（暂停点 `audit_log_create.after_insert`）随事务回滚、重试只写一行、更早快照里的事务内重试、八个并发创建只有一个 `Created`、批次重试不新增行、部分重叠只补缺的条目、批内重复 key、冲突批次整批回滚（在借来的 `TransactionRef` 产品事务里由产品回滚，批内重复 key 不写入）、并发批次各条只存一次、超过所有后端绑定参数上限的 6,000 条批次在 store 连接上分块写入、在产品事务里写入且重放不新增、中途失败的块之前的块保持已提交且 `unconfirmed` 正好是剩下的请求）、旧表导入（派生的 `legacy:<id>` key 和摘要、key 已被产品行占用时拒绝且旧表不加列）；writer 侧覆盖用 key 重新写入的记录只存一次、超过 SQLite 绑定参数上限的 6,000 条 chunk 在一个事务里分多条语句写入、key 被占用的批次以 Permanent 冲突失败、构造无后台工作、startup 边界、threshold/delayed/manual flush、overflow 和在途容量、批次原子失败、原始错误、未知提交不重放、取消、drain timeout、并发 producer/stop、observer 隔离及数据库关闭顺序。
 
 运行 `cargo test -p aster_forge_audit`、`cargo test -p aster_forge_audit --features migrations`（SQLite）、
 `cargo test -p aster_forge_audit --all-features`（含 Docker PostgreSQL / MySQL 测试与 doctest）、

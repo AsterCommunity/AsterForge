@@ -56,14 +56,17 @@ fn every_identifier_fits_the_postgres_limit() {
     assert_forge_identifiers(&m20261204_000001_audit_logs::ENTRY);
 }
 
-/// The table as the entity describes it, plus the indexes the entry creates.
+/// The table as the entity describes it, plus the indexes the entry creates and the byte-wise
+/// idempotency key.
 fn audit_table() -> EntityTable {
     use names::{
         ACTION, ACTION_CREATED_ID_INDEX, ACTION_CREATED_USER_INDEX, ACTION_INDEX, CREATED_AT,
         CREATED_AT_INDEX, CREATED_ID_INDEX, ENTITY_TYPE, ENTITY_TYPE_CREATED_ID_INDEX, ID,
-        USER_CREATED_ID_INDEX, USER_ID, USER_ID_INDEX,
+        IDEMPOTENCY_KEY, IDEMPOTENCY_KEY_INDEX, USER_CREATED_ID_INDEX, USER_ID, USER_ID_INDEX,
     };
     EntityTable::of::<entity::Entity>()
+        .unique_index(IDEMPOTENCY_KEY_INDEX, &[IDEMPOTENCY_KEY])
+        .binary_key(IDEMPOTENCY_KEY)
         .index(CREATED_AT_INDEX, &[CREATED_AT])
         .index(ACTION_INDEX, &[ACTION])
         .index(USER_ID_INDEX, &[USER_ID])

@@ -8,7 +8,7 @@
 //! group.
 //!
 //! The storage backend is abstracted by [`RuntimeLeaseStore`]. Database-backed
-//! services can use the store provided by `aster_forge_db`; tests and other
+//! services use `RuntimeLeaseDbStore` (feature `store`); tests and other
 //! deployments can provide their own implementation. The supervisor remains
 //! conservative: if renewal fails or ownership is lost, it cancels the leased
 //! workload before trying to acquire the lease again.
@@ -35,7 +35,7 @@
 //! - **Fencing token.** Every acquisition increments the lease generation;
 //!   renewal never does. The workload receives a [`RuntimeLeaseFence`] for its
 //!   acquisition. A side-effecting write that checks the fence in the same
-//!   transaction (see `check_runtime_lease_fence`, feature `store`)
+//!   transaction (see `RuntimeLeaseDbStore::check_fence_in`, feature `store`)
 //!   is rejected once another acquisition has happened, which closes the
 //!   window for guarded writes. Unguarded writes have no such protection.
 
@@ -43,6 +43,7 @@ use std::fmt::Display;
 use std::future::Future;
 use std::time::Duration;
 
+use aster_forge_utils::id::RuntimeId;
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
@@ -53,24 +54,14 @@ pub const DEFAULT_RUNTIME_LEASE_RETRY_INTERVAL: Duration = Duration::from_secs(5
 /// Divisor of the TTL used as the default local-deadline safety margin (one fifth).
 const DEFAULT_SAFETY_MARGIN_DIVISOR: u32 = 5;
 
-/// Generates a process-unique runtime lease owner ID.
-///
-/// The owner ID identifies this running process instance, not a configured
-/// deployment node. A fresh value on every process start prevents an old stuck
-/// process and a newly restarted process from being treated as the same lease
-/// owner.
-#[must_use]
-pub fn new_runtime_lease_owner_id() -> String {
-    aster_forge_utils::id::new_runtime_id()
-}
-
 /// Runtime lease settings for one singleton worker group.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeLeaseConfig {
     /// Stable lease key shared by all service instances.
     pub lease_id: String,
-    /// Process-unique identifier for the current runtime owner.
-    pub owner_id: String,
+    /// This process's runtime id ([`RuntimeId::generate`], once at startup): a fresh value on
+    /// every start keeps an old stuck process and its restarted successor apart.
+    pub owner_id: RuntimeId,
     /// Time after which another owner may take over if renewals stop.
     pub ttl: Duration,
     /// Interval used by the current owner to renew the lease.
@@ -86,10 +77,10 @@ pub struct RuntimeLeaseConfig {
 
 impl RuntimeLeaseConfig {
     /// Creates runtime lease settings with conservative default intervals.
-    pub fn new(lease_id: impl Into<String>, owner_id: impl Into<String>) -> Self {
+    pub fn new(lease_id: impl Into<String>, owner_id: RuntimeId) -> Self {
         Self {
             lease_id: lease_id.into(),
-            owner_id: owner_id.into(),
+            owner_id,
             ttl: DEFAULT_RUNTIME_LEASE_TTL,
             renew_interval: Duration::from_secs(10),
             standby_retry_interval: DEFAULT_RUNTIME_LEASE_RETRY_INTERVAL,
@@ -206,8 +197,8 @@ impl RuntimeLeaseConfig {
 pub struct RuntimeLeaseClaim<'a> {
     /// Stable lease key shared by all service instances.
     pub lease_id: &'a str,
-    /// Process-unique identifier for the current runtime owner.
-    pub owner_id: &'a str,
+    /// The claiming process's runtime id.
+    pub owner_id: &'a RuntimeId,
     /// Current timestamp chosen by the caller.
     pub now: DateTime<Utc>,
     /// Expiry timestamp to persist when acquisition succeeds.
@@ -225,17 +216,23 @@ pub struct RuntimeLeaseClaim<'a> {
 pub struct RuntimeLeaseFence {
     /// Stable lease key shared by all service instances.
     pub lease_id: String,
-    /// Process-unique identifier of the owner that acquired the lease.
-    pub owner_id: String,
+    /// The runtime id of the process that acquired the lease.
+    pub owner_id: RuntimeId,
     /// Lease generation assigned to this acquisition (starts at 1).
     pub generation: i64,
 }
 
-/// Current owner observed when a lease is held by another process.
+/// The holder of a lease as stored: who holds it, under which acquisition, until when.
+///
+/// Reported by a standby acquisition (the process that holds the lease instead of the caller)
+/// and by `RuntimeLeaseDbStore::current_holder` (feature `store`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeLeaseOwner {
-    /// Owner identifier stored by the active process.
+    /// The owner id the active process stored, as stored: a runtime id when a process of this
+    /// version stored it, any text a row imported from the legacy table carried.
     pub owner_id: String,
+    /// Generation of that owner's acquisition (its fence's generation).
+    pub generation: i64,
     /// Current expiry timestamp for that owner.
     pub expires_at: DateTime<Utc>,
 }
@@ -597,34 +594,40 @@ mod tests {
 
     use super::{
         RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence,
-        RuntimeLeaseOwner, RuntimeLeaseStore, new_runtime_lease_owner_id,
-        run_runtime_lease_supervisor,
+        RuntimeLeaseOwner, RuntimeLeaseStore, run_runtime_lease_supervisor,
     };
+    use aster_forge_utils::id::RuntimeId;
+
+    /// The runtime id of test node `digit` (`runtime-` and 32 copies of the hex digit).
+    fn node(digit: char) -> RuntimeId {
+        RuntimeId::parse(&format!("runtime-{}", digit.to_string().repeat(32)))
+            .expect("a valid runtime id")
+    }
 
     #[test]
     fn expires_at_saturates_instead_of_panicking_on_absurd_ttl() {
         let now = Utc::now();
 
         // Beyond chrono::Duration's range: from_std fails and Duration::MAX is used.
-        let config =
-            RuntimeLeaseConfig::new("test.background", "node-a").ttl(Duration::from_secs(u64::MAX));
+        let config = RuntimeLeaseConfig::new("test.background", node('a'))
+            .ttl(Duration::from_secs(u64::MAX));
         assert_eq!(config.expires_at(now), DateTime::<Utc>::MAX_UTC);
 
         // Inside chrono::Duration's range but beyond DateTime's representable range:
         // must saturate, not panic inside chrono's Add impl.
-        let config = RuntimeLeaseConfig::new("test.background", "node-a")
+        let config = RuntimeLeaseConfig::new("test.background", node('a'))
             .ttl(Duration::from_secs(10_u64.pow(15)));
         assert_eq!(config.expires_at(now), DateTime::<Utc>::MAX_UTC);
 
         // Normal TTLs still add exactly.
         let config =
-            RuntimeLeaseConfig::new("test.background", "node-a").ttl(Duration::from_mins(1));
+            RuntimeLeaseConfig::new("test.background", node('a')).ttl(Duration::from_mins(1));
         assert_eq!(config.expires_at(now), now + chrono::Duration::seconds(60));
     }
 
     #[test]
     fn safety_margin_defaults_to_a_fifth_of_the_ttl_and_stays_behind_the_renewal_tick() {
-        let base = RuntimeLeaseConfig::new("test.background", "node-a")
+        let base = RuntimeLeaseConfig::new("test.background", node('a'))
             .ttl(Duration::from_secs(30))
             .renew_interval(Duration::from_secs(10));
         assert_eq!(base.effective_safety_margin(), Duration::from_secs(6));
@@ -666,7 +669,7 @@ mod tests {
         );
         // Zero TTL falls back to the 30s default before the margin is derived.
         assert_eq!(
-            RuntimeLeaseConfig::new("test.background", "node-a")
+            RuntimeLeaseConfig::new("test.background", node('a'))
                 .ttl(Duration::ZERO)
                 .effective_safety_margin(),
             Duration::from_secs(6)
@@ -675,8 +678,8 @@ mod tests {
 
     #[test]
     fn local_deadline_saturates_instead_of_panicking_on_absurd_ttl() {
-        let config =
-            RuntimeLeaseConfig::new("test.background", "node-a").ttl(Duration::from_secs(u64::MAX));
+        let config = RuntimeLeaseConfig::new("test.background", node('a'))
+            .ttl(Duration::from_secs(u64::MAX));
         assert_eq!(config.local_deadline(Instant::now()), None);
     }
 
@@ -690,7 +693,7 @@ mod tests {
 
     #[derive(Debug, Clone)]
     struct TestLeaseRow {
-        owner_id: String,
+        owner_id: RuntimeId,
         expires_at: DateTime<Utc>,
         generation: i64,
         /// Set by release; renewals of a released row fail, like the DB marker.
@@ -723,11 +726,11 @@ mod tests {
     }
 
     impl TestLeaseStore {
-        async fn hold(&self, lease_id: &str, owner_id: &str, expires_at: DateTime<Utc>) {
+        async fn hold(&self, lease_id: &str, owner_id: &RuntimeId, expires_at: DateTime<Utc>) {
             self.rows.lock().await.insert(
                 lease_id.to_string(),
                 TestLeaseRow {
-                    owner_id: owner_id.to_string(),
+                    owner_id: owner_id.clone(),
                     expires_at,
                     generation: 1,
                     released: false,
@@ -756,13 +759,14 @@ mod tests {
             let previous = rows.get(claim.lease_id).cloned();
             match previous {
                 Some(row)
-                    if row.owner_id != claim.owner_id
+                    if row.owner_id != *claim.owner_id
                         && !row.released
                         && row.expires_at > claim.now =>
                 {
                     Ok(RuntimeLeaseAcquire::Standby {
                         owner: Some(RuntimeLeaseOwner {
-                            owner_id: row.owner_id,
+                            owner_id: row.owner_id.to_string(),
+                            generation: row.generation,
                             expires_at: row.expires_at,
                         }),
                     })
@@ -772,7 +776,7 @@ mod tests {
                     rows.insert(
                         claim.lease_id.to_string(),
                         TestLeaseRow {
-                            owner_id: claim.owner_id.to_string(),
+                            owner_id: claim.owner_id.clone(),
                             expires_at: claim.expires_at,
                             generation,
                             released: false,
@@ -888,7 +892,7 @@ mod tests {
 
     /// TTL 30s, renewal every 10s, default margin 6s: local deadline 24s after each send.
     fn deadline_config() -> RuntimeLeaseConfig {
-        RuntimeLeaseConfig::new("test.background", "node-a")
+        RuntimeLeaseConfig::new("test.background", node('a'))
             .ttl(Duration::from_secs(30))
             .renew_interval(Duration::from_secs(10))
             .standby_retry_interval(Duration::from_hours(1))
@@ -902,13 +906,6 @@ mod tests {
         for _ in 0..16 {
             tokio::task::yield_now().await;
         }
-    }
-
-    #[tokio::test]
-    async fn runtime_lease_owner_id_is_process_unique_shape() {
-        let owner_id = new_runtime_lease_owner_id();
-        assert!(owner_id.starts_with("runtime-"));
-        assert_eq!(owner_id.len(), "runtime-".len() + 32);
     }
 
     #[tokio::test(start_paused = true)]
@@ -943,7 +940,7 @@ mod tests {
         store
             .hold(
                 "test.background",
-                "node-b",
+                &node('b'),
                 Utc::now() + chrono::Duration::seconds(60),
             )
             .await;
@@ -1083,7 +1080,7 @@ mod tests {
     /// Renew interval at or above the TTL is clamped to TTL/2 (5s for a 10s
     /// TTL) and the default margin is TTL/5 (2s), so the deadline is 8s.
     fn clamped_config() -> RuntimeLeaseConfig {
-        RuntimeLeaseConfig::new("test.background", "node-a")
+        RuntimeLeaseConfig::new("test.background", node('a'))
             .ttl(Duration::from_secs(10))
             .renew_interval(Duration::from_secs(20))
             .standby_retry_interval(Duration::from_hours(1))
@@ -1276,7 +1273,7 @@ mod tests {
     #[tokio::test]
     async fn a_renewal_resolving_after_the_deadline_does_not_extend_it() {
         // TTL 2s: renew every 1s, margin 400ms, deadline 1.6s after each send.
-        let config = RuntimeLeaseConfig::new("test.background", "node-a")
+        let config = RuntimeLeaseConfig::new("test.background", node('a'))
             .ttl(Duration::from_secs(2))
             .standby_retry_interval(Duration::from_hours(1));
         let store = Arc::new(TestLeaseStore::default());
@@ -1348,7 +1345,7 @@ mod tests {
     async fn sub_second_ttl_renews_before_its_deadline() {
         // TTL 500ms with the default 10s interval: renew every 250ms, margin
         // 100ms, deadline 400ms after each send.
-        let config = RuntimeLeaseConfig::new("test.background", "node-a")
+        let config = RuntimeLeaseConfig::new("test.background", node('a'))
             .ttl(Duration::from_millis(500))
             .standby_retry_interval(Duration::from_hours(1));
         assert_eq!(
@@ -1377,7 +1374,7 @@ mod tests {
     #[test]
     fn explicit_renew_interval_near_the_ttl_is_replaced_by_half_the_ttl() {
         let base =
-            RuntimeLeaseConfig::new("test.background", "node-a").ttl(Duration::from_secs(30));
+            RuntimeLeaseConfig::new("test.background", node('a')).ttl(Duration::from_secs(30));
         let tick = Duration::from_nanos(1);
         let three_quarters = Duration::from_millis(22_500);
         assert_eq!(
@@ -1449,29 +1446,32 @@ mod tests {
 
     #[tokio::test]
     async fn test_store_hands_over_a_released_lease_whatever_the_claimant_clock() {
+        fn claim(owner: &RuntimeId, now: DateTime<Utc>) -> RuntimeLeaseClaim<'_> {
+            RuntimeLeaseClaim {
+                lease_id: "test.background",
+                owner_id: owner,
+                now,
+                expires_at: now + chrono::Duration::seconds(30),
+            }
+        }
         let store = Arc::new(TestLeaseStore::default());
         let now = Utc::now();
-        let claim = |owner: &'static str, now: DateTime<Utc>| RuntimeLeaseClaim {
-            lease_id: "test.background",
-            owner_id: owner,
-            now,
-            expires_at: now + chrono::Duration::seconds(30),
-        };
+        let (node_a, node_b) = (node('a'), node('b'));
         let acquired = store
-            .try_acquire(claim("node-a", now))
+            .try_acquire(claim(&node_a, now))
             .await
             .expect("acquire");
         assert_eq!(acquired, RuntimeLeaseAcquire::Acquired { generation: 1 });
         let fence_a = RuntimeLeaseFence {
             lease_id: "test.background".to_string(),
-            owner_id: "node-a".to_string(),
+            owner_id: node_a.clone(),
             generation: 1,
         };
         store.release(&fence_a, now).await.expect("release");
         // B's clock is 1s behind A's: the released lease is still free for B.
         assert_eq!(
             store
-                .try_acquire(claim("node-b", now - chrono::Duration::seconds(1)))
+                .try_acquire(claim(&node_b, now - chrono::Duration::seconds(1)))
                 .await
                 .expect("acquire"),
             RuntimeLeaseAcquire::Acquired { generation: 2 }
@@ -1589,7 +1589,7 @@ mod tests {
         let shutdown_b = CancellationToken::new();
         let handle_b = spawn_supervisor(
             store.clone(),
-            RuntimeLeaseConfig::new("test.background", "node-b"),
+            RuntimeLeaseConfig::new("test.background", node('b')),
             shutdown_b.clone(),
             follower.clone(),
         );

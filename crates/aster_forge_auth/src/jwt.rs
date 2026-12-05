@@ -1,11 +1,10 @@
-//! Strict local-session JWT issuance and verification, backed by `jsonwebtoken`.
+//! Strict local-session JWT issuance and verification over compact HMAC JWS.
 
 use crate::time::unix_seconds;
 use crate::{AccountPublicId, AuthError, IdSource, RandomIdSource, RefreshJti, Result, SessionId};
+use aster_forge_crypto::{HmacAlgorithm, hmac_sign, hmac_verify};
 use aster_forge_utils::time::{Clock, SystemClock};
-use jsonwebtoken::{
-    Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, decode_header, encode,
-};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use std::{fmt, sync::Arc};
 
@@ -57,8 +56,10 @@ impl SessionVersion {
 }
 
 /// Required local web-session claims. No product entities or permissions are embedded. Claims are
-/// signed, not encrypted, and must never carry secrets.
+/// signed, not encrypted, and must never carry secrets. Forge is the only issuer and writes
+/// exactly these claims, so a token carrying any other claim is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TokenClaims {
     /// The account's public id; never the internal [`AccountId`](crate::AccountId). A token whose
     /// `sub` is not a canonical UUID v4 (an integer id, say) fails verification.
@@ -115,13 +116,6 @@ pub enum JwtAlgorithm {
     Hs512,
 }
 impl JwtAlgorithm {
-    const fn upstream(self) -> Algorithm {
-        match self {
-            Self::Hs256 => Algorithm::HS256,
-            Self::Hs384 => Algorithm::HS384,
-            Self::Hs512 => Algorithm::HS512,
-        }
-    }
     /// Minimum HMAC key length in bytes. Length alone does not establish entropy.
     #[must_use]
     pub const fn minimum_key_bytes(self) -> usize {
@@ -354,13 +348,11 @@ impl JwtSigner {
             iss: self.policy.issuer.clone(),
             aud: self.policy.audience.clone(),
         };
-        let header = Header::new(self.policy.algorithm.upstream());
-        let key = EncodingKey::from_secret(&self.key.0).map_err(|_| AuthError::Encoding)?;
-        let access_token = encode(&header, &claims, &key).map_err(|_| AuthError::Encoding)?;
+        let access_token = encode_token(&claims, &self.key, self.policy.algorithm)?;
         claims.token_type = AuthTokenType::Refresh;
         claims.jti = Some(refresh_jti.clone());
         claims.exp = refresh_expires_at;
-        let refresh_token = encode(&header, &claims, &key).map_err(|_| AuthError::Encoding)?;
+        let refresh_token = encode_token(&claims, &self.key, self.policy.algorithm)?;
         if access_token.len() > self.policy.max_token_bytes
             || refresh_token.len() > self.policy.max_token_bytes
         {
@@ -414,20 +406,8 @@ impl JwtVerifier {
         if token.len() > self.policy.max_token_bytes {
             return Err(AuthError::TokenTooLarge);
         }
-        let header = decode_header(token).map_err(|_| AuthError::InvalidToken)?;
-        if header.alg != self.policy.algorithm.upstream() {
-            return Err(AuthError::AlgorithmMismatch);
-        }
-        let mut validation = Validation::new(self.policy.algorithm.upstream());
-        // Upstream verifies signatures; these checks use an injected clock and stable classifications.
-        validation.validate_exp = false;
-        validation.validate_nbf = false;
-        validation.validate_aud = false;
-        let decoding_key =
-            DecodingKey::from_secret(&self.key.0).map_err(|_| AuthError::InvalidToken)?;
-        let claims = decode::<TokenClaims>(token, &decoding_key, &validation)
-            .map_err(|_| AuthError::InvalidToken)?
-            .claims;
+        let payload = verify_compact(token, &self.key, self.policy.algorithm)?;
+        let claims: TokenClaims = from_json_object(&payload)?;
         if claims.iss != self.policy.issuer {
             return Err(AuthError::IssuerMismatch);
         }
@@ -463,3 +443,165 @@ impl JwtVerifier {
         Ok(VerifiedToken(claims))
     }
 }
+
+/// The JOSE protected header of every token, one type for signing and verifying. Forge is the
+/// only issuer, so it holds exactly the two fields Forge writes, in the order it writes them (the
+/// issued bytes match the previous codec's fixtures), and any other field (`crit`, `b64`, `kid`,
+/// an extension) is refused structurally.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JoseHeader {
+    typ: JwtType,
+    alg: JwsAlgorithm,
+}
+
+/// The `typ` Forge writes, and the only one it reads.
+#[derive(Serialize, Deserialize)]
+enum JwtType {
+    #[serde(rename = "JWT")]
+    Jwt,
+}
+
+/// The JWA `alg` names (RFC 7518) on the wire. Known names that are not the configured algorithm
+/// are an [`AuthError::AlgorithmMismatch`]; anything else, `none` and wrong case included, is
+/// `Unknown` and an [`AuthError::InvalidToken`]. Forge only writes the HMAC names, through
+/// [`From<JwtAlgorithm>`].
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum JwsAlgorithm {
+    #[serde(rename = "HS256")]
+    Hs256,
+    #[serde(rename = "HS384")]
+    Hs384,
+    #[serde(rename = "HS512")]
+    Hs512,
+    #[serde(rename = "RS256")]
+    Rs256,
+    #[serde(rename = "RS384")]
+    Rs384,
+    #[serde(rename = "RS512")]
+    Rs512,
+    #[serde(rename = "PS256")]
+    Ps256,
+    #[serde(rename = "PS384")]
+    Ps384,
+    #[serde(rename = "PS512")]
+    Ps512,
+    #[serde(rename = "ES256")]
+    Es256,
+    #[serde(rename = "ES384")]
+    Es384,
+    #[serde(rename = "EdDSA")]
+    EdDsa,
+    #[serde(other)]
+    Unknown,
+}
+
+impl From<JwtAlgorithm> for HmacAlgorithm {
+    fn from(algorithm: JwtAlgorithm) -> Self {
+        match algorithm {
+            JwtAlgorithm::Hs256 => Self::Sha256,
+            JwtAlgorithm::Hs384 => Self::Sha384,
+            JwtAlgorithm::Hs512 => Self::Sha512,
+        }
+    }
+}
+
+impl From<JwtAlgorithm> for JwsAlgorithm {
+    fn from(algorithm: JwtAlgorithm) -> Self {
+        match algorithm {
+            JwtAlgorithm::Hs256 => Self::Hs256,
+            JwtAlgorithm::Hs384 => Self::Hs384,
+            JwtAlgorithm::Hs512 => Self::Hs512,
+        }
+    }
+}
+
+fn encode_token(claims: &TokenClaims, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<String> {
+    let header = serde_json::to_vec(&JoseHeader {
+        typ: JwtType::Jwt,
+        alg: algorithm.into(),
+    })
+    .map_err(|_| AuthError::Encoding)?;
+    let payload = serde_json::to_vec(claims).map_err(|_| AuthError::Encoding)?;
+    let mut token = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header),
+        URL_SAFE_NO_PAD.encode(payload),
+    );
+    let tag =
+        hmac_sign(algorithm.into(), &key.0, token.as_bytes()).map_err(|_| AuthError::Encoding)?;
+    token.push('.');
+    token.push_str(&URL_SAFE_NO_PAD.encode(tag.as_bytes()));
+    Ok(token)
+}
+
+/// A `T` read only from a JSON object, in one pass. Derived `Deserialize` impls also read a
+/// struct positionally from a JSON array; JOSE headers and JWT claims are objects, so anything but
+/// an object is an invalid type.
+struct ObjectOnly<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for ObjectOnly<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for ObjectVisitor<T> {
+            type Value = T;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> std::result::Result<T, A::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+
+        deserializer
+            .deserialize_map(ObjectVisitor(std::marker::PhantomData))
+            .map(ObjectOnly)
+    }
+}
+
+/// Parses `bytes` as one JSON object of type `T`; anything else is [`AuthError::InvalidToken`].
+fn from_json_object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice::<ObjectOnly<T>>(bytes)
+        .map(|ObjectOnly(value)| value)
+        .map_err(|_| AuthError::InvalidToken)
+}
+
+// The caller enforces the size budget and the configured algorithm's key length first.
+fn verify_compact(token: &str, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<Vec<u8>> {
+    let (signing_input, tag) = token.rsplit_once('.').ok_or(AuthError::InvalidToken)?;
+    let (header, payload) = signing_input
+        .split_once('.')
+        .ok_or(AuthError::InvalidToken)?;
+    if header.is_empty() || payload.is_empty() || tag.is_empty() || payload.contains('.') {
+        return Err(AuthError::InvalidToken);
+    }
+    let header = URL_SAFE_NO_PAD
+        .decode(header)
+        .map_err(|_| AuthError::InvalidToken)?;
+    let header: JoseHeader = from_json_object(&header)?;
+    match header.alg {
+        alg if alg == JwsAlgorithm::from(algorithm) => {}
+        JwsAlgorithm::Unknown => return Err(AuthError::InvalidToken),
+        // A known algorithm, but not the configured one: refused without being tried.
+        _ => return Err(AuthError::AlgorithmMismatch),
+    }
+    let tag = URL_SAFE_NO_PAD
+        .decode(tag)
+        .map_err(|_| AuthError::InvalidToken)?;
+    hmac_verify(algorithm.into(), &key.0, signing_input.as_bytes(), &tag)
+        .map_err(|_| AuthError::InvalidToken)?;
+    URL_SAFE_NO_PAD
+        .decode(payload)
+        .map_err(|_| AuthError::InvalidToken)
+}
+
+#[cfg(test)]
+mod tests;

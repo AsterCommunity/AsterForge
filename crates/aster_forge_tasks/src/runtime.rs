@@ -581,6 +581,20 @@ fn u128_to_u64_saturating(value: u128) -> u64 {
 
 #[cfg(test)]
 mod tests {
+
+    /// The runtime id of test owner `name`: `runtime-`, the hex of `name`'s bytes, zero-padded to 32
+    /// digits (names up to 16 bytes), so distinct names are distinct ids.
+    fn owner(name: &str) -> aster_forge_utils::id::RuntimeId {
+        let hex: String = name
+            .bytes()
+            .flat_map(|byte| [byte >> 4, byte & 0x0f])
+            .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
+            .collect();
+        assert!(hex.len() <= 32, "test owner name too long: {name}");
+        aster_forge_utils::id::RuntimeId::parse(&format!("runtime-{hex:0<32}"))
+            .expect("a valid runtime id")
+    }
+
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -767,7 +781,7 @@ mod tests {
         let stopped_tx = Arc::new(std::sync::Mutex::new(Some(stopped_tx)));
         let handle = tokio::spawn(run_leased_background_tasks(
             AlwaysAcquireLeaseStore,
-            RuntimeLeaseConfig::new("test.background", "runtime-a")
+            RuntimeLeaseConfig::new("test.background", owner("runtime-a"))
                 .ttl(Duration::from_millis(100))
                 .renew_interval(Duration::from_millis(10)),
             shutdown_token.clone(),
@@ -776,7 +790,7 @@ mod tests {
                     fence.generation, 7,
                     "the store's generation reaches the workers"
                 );
-                assert_eq!(fence.owner_id, "runtime-a");
+                assert_eq!(fence.owner_id, owner("runtime-a"));
                 let mut tasks = BackgroundTasks::with_shutdown_token(leased_shutdown_token.clone());
                 let started_tx = started_tx.clone();
                 let stopped_tx = stopped_tx.clone();

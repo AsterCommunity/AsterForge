@@ -10,11 +10,9 @@ use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
-use super::{
-    Entity, RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError,
-    check_runtime_lease_fence,
-};
+use super::{Entity, RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError};
 use crate::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseFence, RuntimeLeaseStore};
+use aster_forge_utils::id::RuntimeId;
 
 const LEASE: &str = "aster.test";
 
@@ -48,7 +46,19 @@ async fn sqlite_store() -> RuntimeLeaseDbStore {
     RuntimeLeaseDbStore::connect(&ready).expect("the store connects")
 }
 
-fn claim(owner_id: &str, now: DateTime<Utc>, ttl_secs: i64) -> RuntimeLeaseClaim<'_> {
+/// The runtime id of test owner `name`: `runtime-`, the hex of `name`'s bytes, zero-padded to 32
+/// digits (names up to 16 bytes), so distinct names are distinct ids.
+fn owner(name: &str) -> RuntimeId {
+    let hex: String = name
+        .bytes()
+        .flat_map(|byte| [byte >> 4, byte & 0x0f])
+        .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
+        .collect();
+    assert!(hex.len() <= 32, "test owner name too long: {name}");
+    RuntimeId::parse(&format!("runtime-{hex:0<32}")).expect("a valid runtime id")
+}
+
+fn claim(owner_id: &RuntimeId, now: DateTime<Utc>, ttl_secs: i64) -> RuntimeLeaseClaim<'_> {
     RuntimeLeaseClaim {
         lease_id: LEASE,
         owner_id,
@@ -60,7 +70,7 @@ fn claim(owner_id: &str, now: DateTime<Utc>, ttl_secs: i64) -> RuntimeLeaseClaim
 fn fence(owner_id: &str, generation: i64) -> RuntimeLeaseFence {
     RuntimeLeaseFence {
         lease_id: LEASE.to_string(),
-        owner_id: owner_id.to_string(),
+        owner_id: owner(owner_id),
         generation,
     }
 }
@@ -72,7 +82,7 @@ async fn acquire(
     ttl_secs: i64,
 ) -> RuntimeLeaseAcquire {
     store
-        .try_acquire(claim(owner_id, now, ttl_secs))
+        .try_acquire(claim(&owner(owner_id), now, ttl_secs))
         .await
         .expect("acquire should query")
 }
@@ -93,7 +103,7 @@ async fn guarded_write(
     id: i64,
 ) -> Result<(), RuntimeLeaseFenceError> {
     with_transaction(&store.db, async |txn| {
-        check_runtime_lease_fence(txn, fence).await?;
+        store.check_fence_in(txn, fence).await?;
         txn.execute_unprepared(&format!("INSERT INTO guarded_writes (id) VALUES ({id})"))
             .await
             .map_err(aster_forge_db::DbError::from)?;
@@ -134,7 +144,7 @@ async fn held_unexpired_lease_returns_standby_owner_without_moving_the_generatio
 
     match acquire(&store, "node-b", now, 30).await {
         RuntimeLeaseAcquire::Standby { owner: Some(owner) } => {
-            assert_eq!(owner.owner_id, "node-a");
+            assert_eq!(owner.owner_id, self::owner("node-a").as_str());
         }
         other => panic!("expected standby owner, got {other:?}"),
     }
@@ -233,7 +243,8 @@ async fn concurrent_reacquisitions_by_the_same_owner_have_exactly_one_winner() {
         let store = sqlite_store().await;
         let now = Utc::now();
         acquire(&store, "node-a", now, 30).await;
-        let contenders = (0..8).map(|_| store.try_acquire(claim("node-a", now, 30)));
+        let node_a = owner("node-a");
+        let contenders = (0..8).map(|_| store.try_acquire(claim(&node_a, now, 30)));
         let results = futures::future::join_all(contenders).await;
         let winners: Vec<i64> = results
             .into_iter()
@@ -264,9 +275,9 @@ async fn an_exhausted_generation_is_refused_instead_of_reissued() {
         ))
         .await
         .expect("exhaust");
-    for owner in ["node-a", "node-b"] {
+    for name in ["node-a", "node-b"] {
         let error = store
-            .try_acquire(claim(owner, now, 30))
+            .try_acquire(claim(&owner(name), now, 30))
             .await
             .expect_err("no generation left");
         assert!(matches!(error, RuntimeLeaseStoreError::GenerationExhausted));
@@ -277,7 +288,11 @@ async fn an_exhausted_generation_is_refused_instead_of_reissued() {
         .await
         .expect("row")
         .expect("row exists");
-    assert_eq!(row.owner_id, "node-a", "the row is left untouched");
+    assert_eq!(
+        row.owner_id,
+        owner("node-a").as_str(),
+        "the row is left untouched"
+    );
 }
 
 #[tokio::test]
@@ -480,6 +495,31 @@ async fn fence_check_on_a_missing_or_expired_but_untaken_lease() {
     guarded_write(&store, &fence("node-a", 1), 2)
         .await
         .expect("an untaken expired lease still fences correctly");
+}
+
+/// The fence is owner and generation together: another owner's fence carrying the current
+/// generation does not pass, and neither does the holder's own id with another generation.
+#[tokio::test]
+async fn fence_check_requires_the_owner_and_the_generation() {
+    let store = sqlite_store().await;
+    acquire(&store, "node-a", Utc::now(), 30).await;
+    for (stale, current) in [(fence("node-b", 1), 1), (fence("node-a", 2), 1)] {
+        let error = guarded_write(&store, &stale, 1)
+            .await
+            .expect_err("a fence that does not match the stored row");
+        assert!(
+            matches!(
+                error,
+                RuntimeLeaseFenceError::Superseded { held, current: Some(stored) }
+                    if held == stale.generation && stored == current
+            ),
+            "{stale:?}: {error:?}"
+        );
+    }
+    guarded_write(&store, &fence("node-a", 1), 2)
+        .await
+        .expect("the holder's fence passes");
+    assert_eq!(guarded_rows(&store).await, vec![2]);
 }
 
 /// Database failures keep Forge's classification as the source, and the display text names the

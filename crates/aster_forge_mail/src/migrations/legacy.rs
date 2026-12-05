@@ -15,17 +15,22 @@
 //! its own list (it runs after the Forge migrations, which `run_product_migrations` always runs
 //! first): `import().run(manager)` copies pending and sent mail, keeping their ids, and drops the
 //! legacy table; on a fresh install the legacy migration creates an empty table and the import
-//! drops it. See `aster_forge_db_migration::legacy` for the guarantees of the import and the hard
-//! cutover the adoption release needs.
+//! drops it. Legacy rows have no idempotency key: the copy gives each the key `legacy:<id>` and
+//! the request digest of the row's content, without altering the legacy table ([`import`]). See
+//! `aster_forge_db_migration::legacy` for the guarantees of the copy and the hard cutover the
+//! adoption release needs.
 //!
 //! TODO(v1.0.0): delete this module, with `aster_forge_db_migration::legacy`, once the products
 //! have squashed their migration histories.
 
-use aster_forge_db_migration::legacy::LegacyImport;
-use sea_orm_migration::sea_orm::DatabaseBackend;
+use aster_forge_db_migration::legacy::{DerivedColumn, DerivedValue, LegacyImport};
 use sea_orm_migration::sea_orm::sea_query::{
     Alias, ColumnDef, Index, IndexCreateStatement, Table, TableCreateStatement, TableDropStatement,
 };
+use sea_orm_migration::sea_orm::{DatabaseBackend, DbErr, QueryResult};
+
+use super::names;
+use crate::store::digest::{RequestFields, request_digest};
 
 /// Mail outbox table name.
 pub const MAIL_OUTBOX_TABLE: &str = "mail_outbox";
@@ -156,13 +161,21 @@ pub fn create_mail_outbox_sent_at_index() -> IndexCreateStatement {
 }
 
 /// `mail_outbox` into `aster_forge_mail_outbox`: pending and sent mail, ids kept (on `PostgreSQL`
-/// the id sequence moves past them). Call [`LegacyImport::run`] from a product migration;
-/// [`LegacyImport::from_table`] reads another legacy table name.
+/// the id sequence moves past them). Call `run` from a product migration; `from_table` reads
+/// another legacy table name.
+///
+/// Legacy rows have no idempotency key or request digest, and the legacy table is never altered:
+/// the copy derives both. The key is `legacy:<id>`, computed by the database, so the import's
+/// checks refuse a legacy row whose key a product already used for another row before anything
+/// is written. The digest covers the row's content (template code, recipient, payload) as stored
+/// at import, computed by Forge (`SQLite` has no SHA-256) and stored in the copy transaction. A
+/// sent row's payload was already cleared, so its digest covers the cleared payload: no product
+/// can replay a legacy request, the digest only keeps the column's invariant.
 #[must_use]
 pub fn import() -> LegacyImport {
     LegacyImport::new(
         MAIL_OUTBOX_TABLE,
-        super::names::TABLE,
+        names::TABLE,
         &[
             MAIL_OUTBOX_ID_COLUMN,
             MAIL_OUTBOX_TEMPLATE_CODE_COLUMN,
@@ -180,7 +193,47 @@ pub fn import() -> LegacyImport {
         ],
         &[MAIL_OUTBOX_ID_COLUMN],
     )
+    .unique_keys(&[&[names::IDEMPOTENCY_KEY]])
     .serial(MAIL_OUTBOX_ID_COLUMN)
+    .derived_columns(&[
+        DerivedColumn {
+            column: names::IDEMPOTENCY_KEY,
+            value: DerivedValue::PrefixedText {
+                prefix: LEGACY_IDEMPOTENCY_KEY_PREFIX,
+                from: MAIL_OUTBOX_ID_COLUMN,
+            },
+        },
+        DerivedColumn {
+            column: names::REQUEST_DIGEST,
+            value: DerivedValue::ComputedBytes {
+                from: &[
+                    MAIL_OUTBOX_TEMPLATE_CODE_COLUMN,
+                    MAIL_OUTBOX_TO_ADDRESS_COLUMN,
+                    MAIL_OUTBOX_TO_NAME_COLUMN,
+                    MAIL_OUTBOX_PAYLOAD_JSON_COLUMN,
+                ],
+                compute: legacy_request_digest,
+            },
+        },
+    ])
+}
+
+/// The prefix of the idempotency key an imported legacy row gets: `legacy:<id>`.
+pub const LEGACY_IDEMPOTENCY_KEY_PREFIX: &str = "legacy:";
+
+/// The request digest of one legacy row, the same function the store applies to a create.
+fn legacy_request_digest(row: &QueryResult) -> Result<Vec<u8>, DbErr> {
+    let template_code: String = row.try_get("", MAIL_OUTBOX_TEMPLATE_CODE_COLUMN)?;
+    let to_address: String = row.try_get("", MAIL_OUTBOX_TO_ADDRESS_COLUMN)?;
+    let to_name: Option<String> = row.try_get("", MAIL_OUTBOX_TO_NAME_COLUMN)?;
+    let payload_json: String = row.try_get("", MAIL_OUTBOX_PAYLOAD_JSON_COLUMN)?;
+    Ok(request_digest(&RequestFields {
+        template_code: &template_code,
+        to_address: &to_address,
+        to_name: to_name.as_deref(),
+        payload_json: &payload_json,
+    })
+    .to_vec())
 }
 
 fn mail_outbox_table() -> Alias {

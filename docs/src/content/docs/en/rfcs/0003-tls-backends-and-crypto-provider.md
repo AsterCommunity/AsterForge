@@ -9,7 +9,7 @@ title: "RFC 0003: TLS backends and the rustls crypto provider"
 | Date | 2026-12-03 |
 | Tracking issue | [#248](https://github.com/AsterCommunity/AsterForge/issues/248) |
 | Related | RFC 0001 (#178), RFC 0002 (#195), #166, #163, #215, #218 |
-| Revision | 2026-12-03: rule 5 corrected, because reqwest under `rustls-ring` relies on the process default as well as redis; both now install it through `aster_forge_tls::install_default_provider()`; same day: rule 5 changed to features alone, with Forge checking at compile time that rustls (and jsonwebtoken) have exactly one provider compiled in; nothing is installed at runtime, and JWT works the same way |
+| Revision | 2026-12-03: rule 5 corrected, because reqwest under `rustls-ring` relies on the process default as well as redis; both now install it through `aster_forge_tls::install_default_provider()`; same day: rule 5 changed to features alone, with Forge checking at compile time that rustls has exactly one provider compiled in; nothing is installed at runtime. On 2026-12-04, #269 moved JWT to Forge HMAC |
 
 ## Summary
 
@@ -68,7 +68,7 @@ The new L0 crate `aster_forge_tls` holds only the provider: features `aws-lc-rs`
 
 **aws-lc-rs is the default and the recommendation**, because:
 - ring had a supply-chain gap: RUSTSEC-2025-0007 (2025-02-20, "ring is unmaintained") was withdrawn after maintenance moved, and RUSTSEC-2025-0010 declares versions before 0.17 unmaintained. aws-lc-rs is maintained by AWS.
-- aws-lc-rs offers FIPS builds, and jsonwebtoken, russh and reqwest already default to it. One provider across the organization keeps the audit surface small.
+- aws-lc-rs offers FIPS builds, and russh and reqwest already default to it. One provider across the organization keeps the audit surface small.
 
 ring remains as a compatibility option for other Forge users who can't use aws-lc-rs (for example build environments without a C toolchain). AsterCommunity products and Forge's own code use aws-lc-rs.
 
@@ -82,7 +82,7 @@ Building with no backend is allowed (#163); the driver crate then connects in pl
 
 ### 5. The process default: decided by features alone, nothing installed at runtime
 
-rustls and jsonwebtoken both derive the process default from crate features when **exactly one** provider is compiled in (rustls `crypto/mod.rs:245-267`, jsonwebtoken `crypto/mod.rs:116`). The paths that rely on the process default (redis-rs, and reqwest under `rustls-ring`) therefore need nobody to install anything at runtime. The only risk is the product or a third-party dependency enabling a second rustls provider, which defeats the automatic choice (and redis-rs then panics). Forge rules that out **at compile time**:
+rustls derives the process default from crate features when **exactly one** provider is compiled in (`crypto/mod.rs:245-267`). The paths that rely on the process default (redis-rs, and reqwest under `rustls-ring`) therefore need nobody to install anything at runtime. The only risk is the product or a third-party dependency enabling a second rustls provider, which defeats the automatic choice (and redis-rs then panics). Forge rules that out **at compile time**:
 
 ```rust
 // aster_forge_tls with aws-lc-rs chosen (symmetric for ring)
@@ -99,7 +99,7 @@ use ring as _;              // two `ring`s → E0659 (ambiguous name), compile e
 - rustls's `custom-provider` feature disables the automatic choice and is not supported.
 - This relies on rustls's public module names; a test pins them, so a rustls upgrade that renames them fails the test.
 
-`aster_forge_auth`'s JWT provider works the same way: the same check on jsonwebtoken's `crypto::aws_lc` / `crypto::rust_crypto` modules. `initialize_jwt_crypto_provider()`, `CryptoProviderNotInitialized` and `CryptoProviderAlreadyInstalled` are removed, and products call nothing at startup.
+`aster_forge_auth` signs and verifies JWTs with the HMAC primitives in `aster_forge_crypto`. These rules apply to rustls.
 
 Once redis-rs accepts a caller-built rustls config (redis-rs#2601, tracked in #249), revisit whether the process default is needed at all.
 
