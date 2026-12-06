@@ -311,16 +311,23 @@ async fn mysql_a_server_shutdown_is_a_lost_connection() {
     let url = format!("mysql://root:rootpass@127.0.0.1:{port}/mysql");
     let root = one_connection(&url).await;
     let victim = one_connection(&url).await;
+    let sentinel = one_connection(&url).await;
     let txn = begin(&victim).await.expect("begin");
     txn.execute_unprepared("SELECT 1").await.expect("alive");
+    let watch = begin(&sentinel).await.expect("begin");
 
     root.execute_unprepared("SHUTDOWN").await.expect("shutdown");
-    // `SHUTDOWN` answers before the server closes its sessions: wait until it has stopped, without
-    // touching the victim, whose next read is the error under test.
-    let deadline = Instant::now() + Duration::from_mins(1);
-    while container.is_running().await.expect("container state") {
-        assert!(Instant::now() < deadline, "the server never stopped");
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    // `SHUTDOWN` answers before the server closes its sessions, and once the server has exited the
+    // port proxy resets the socket, discarding the error the server sent. So the victim reads
+    // right after another session idle in a transaction, the sentinel, has been closed: the server
+    // closes all its sessions in one pass.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while watch.execute_unprepared("SELECT 1").await.is_ok() {
+        assert!(
+            Instant::now() < deadline,
+            "the server never closed its sessions"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let lost = txn
         .execute_unprepared("SELECT 1")
