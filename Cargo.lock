@@ -840,6 +840,7 @@ dependencies = [
  "aster_forge_db",
  "aster_forge_db_migration",
  "aster_forge_http",
+ "aster_forge_logging",
  "aster_forge_test",
  "aster_forge_tls",
  "aster_forge_utils",

@@ -98,6 +98,10 @@ impl<C: ConnectionTrait + ?Sized> ExecuteSql for C {
         let metrics = metrics.filter(|metrics| metrics.enabled());
         let started = Instant::now();
         // The only call of `SeaORM`'s method in Forge (#191).
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the one SQL-text entry point for what the prepared protocol refuses; it records the metric itself"
+        )]
         let result = self.execute_unprepared(sql).await;
         if let Some(metrics) = metrics {
             metrics.record_db_query(&DbQueryMetric::new(

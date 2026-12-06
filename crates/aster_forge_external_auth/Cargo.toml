@@ -98,6 +98,8 @@ aster_forge_crypto = { workspace = true, features = ["sha256"] }
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
 aster_forge_http = { workspace = true, features = ["json"], optional = true }
+# Decision events at DEBUG (#294); no output selected.
+aster_forge_logging.workspace = true
 # `TlsNotCompiled`, for an https provider endpoint in a build without an HTTP TLS backend.
 aster_forge_tls.workspace = true
 aster_forge_utils = { workspace = true }
@@ -127,6 +129,8 @@ aster_forge_db = { workspace = true, features = ["test-support"] }
 aster_forge_db_migration = { workspace = true, features = ["test-support", "sqlite", "postgres", "mysql"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }
+# `CapturedLogs`, for the decision events.
+aster_forge_logging = { workspace = true, features = ["test-support"] }
 tokio.workspace = true
 uuid.workspace = true
 

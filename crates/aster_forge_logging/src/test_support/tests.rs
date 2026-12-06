@@ -173,3 +173,17 @@ fn an_error_field_renders_its_sources() {
     );
     assert_eq!(events[1].field("error"), Some("refused"));
 }
+
+fn shared_callsite() {
+    crate::info!("shared callsite");
+}
+
+/// A callsite first hit on a thread that captures nothing, while this capture is the only one,
+/// is still captured afterwards: its interest is not cached as "never".
+#[test]
+fn a_callsite_first_hit_outside_every_capture_is_captured_later() {
+    let logs = CapturedLogs::new();
+    std::thread::spawn(shared_callsite).join().unwrap();
+    logs.capture(shared_callsite);
+    assert_eq!(logs.events().len(), 1);
+}

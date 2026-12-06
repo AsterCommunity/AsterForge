@@ -198,6 +198,10 @@ impl ConnectionTrait for TransactionRef<'_> {
         'life1: 'async_trait,
         Self: 'async_trait,
     {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "TransactionRef forwards ConnectionTrait to the transaction it lends"
+        )]
         self.0.execute_unprepared(sql)
     }
 

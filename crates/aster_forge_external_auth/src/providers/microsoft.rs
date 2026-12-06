@@ -209,49 +209,55 @@ async fn exchange_microsoft_callback(
     provider: &ExternalAuthProviderConfig,
     callback: ExternalAuthCallback,
 ) -> Result<ExternalAuthProfile> {
-    let (nonce, pkce_verifier) = stored_nonce_and_verifier(&callback)?;
-    // The stored redirect URI is checked as stored state before it builds the client.
-    let redirect_uri = stored_redirect_uri(&callback.redirect_uri)?;
-    let metadata = discover_microsoft_provider(provider).await?;
-    let client = build_client_from_metadata(provider, &callback.redirect_uri, metadata.clone())?;
-    let http_client = oidc_http_client(provider)?;
-    let token_request = client
-        .exchange_code(openidconnect::AuthorizationCode::new(callback.code))
-        .map_err(no_token_endpoint)?;
-    let token_response = token_request
-        .set_pkce_verifier(openidconnect::PkceCodeVerifier::new(pkce_verifier))
-        .set_redirect_uri(std::borrow::Cow::Owned(redirect_uri))
-        .request_async(&http_client)
-        .await
-        .map_err(token_exchange_failed)?;
+    let result = async {
+        let (nonce, pkce_verifier) = stored_nonce_and_verifier(&callback)?;
+        // The stored redirect URI is checked as stored state before it builds the client.
+        let redirect_uri = stored_redirect_uri(&callback.redirect_uri)?;
+        let metadata = discover_microsoft_provider(provider).await?;
+        let client =
+            build_client_from_metadata(provider, &callback.redirect_uri, metadata.clone())?;
+        let http_client = oidc_http_client(provider)?;
+        let token_request = client
+            .exchange_code(openidconnect::AuthorizationCode::new(callback.code))
+            .map_err(no_token_endpoint)?;
+        let token_response = token_request
+            .set_pkce_verifier(openidconnect::PkceCodeVerifier::new(pkce_verifier))
+            .set_redirect_uri(std::borrow::Cow::Owned(redirect_uri))
+            .request_async(&http_client)
+            .await
+            .map_err(token_exchange_failed)?;
 
-    let id_token = token_response
-        .extra_fields()
-        .id_token()
-        .ok_or(ExternalAuthError::provider(
-            ProviderStep::TokenExchange,
-            ProviderProblem::MissingField { field: "id_token" },
-        ))?;
-    let verifier = CoreIdTokenVerifier::new_public_client(
-        ClientId::new(provider.client_id.clone()),
-        IssuerUrl::new(provider.require_issuer_url()?.to_string()).map_err(|error| {
-            ExternalAuthError::invalid("issuer_url", ExternalAuthFieldProblem::NotUrl(error))
-        })?,
-        metadata.jwks().clone(),
-    )
-    .require_issuer_match(false);
-    let nonce = Nonce::new(nonce);
-    let claims = id_token
-        .claims(&verifier, &nonce)
-        .map_err(id_token_rejected)?;
-    let mut profile = profile_from_id_token(claims)?;
-    apply_microsoft_profile_overrides(&mut profile);
-    validate_microsoft_token_issuer(
-        provider.require_issuer_url()?,
-        &profile.identity_namespace,
-        ProviderStep::IdToken,
-    )?;
-    Ok(profile)
+        let id_token =
+            token_response
+                .extra_fields()
+                .id_token()
+                .ok_or(ExternalAuthError::provider(
+                    ProviderStep::TokenExchange,
+                    ProviderProblem::MissingField { field: "id_token" },
+                ))?;
+        let verifier = CoreIdTokenVerifier::new_public_client(
+            ClientId::new(provider.client_id.clone()),
+            IssuerUrl::new(provider.require_issuer_url()?.to_string()).map_err(|error| {
+                ExternalAuthError::invalid("issuer_url", ExternalAuthFieldProblem::NotUrl(error))
+            })?,
+            metadata.jwks().clone(),
+        )
+        .require_issuer_match(false);
+        let nonce = Nonce::new(nonce);
+        let claims = id_token
+            .claims(&verifier, &nonce)
+            .map_err(id_token_rejected)?;
+        let mut profile = profile_from_id_token(claims)?;
+        apply_microsoft_profile_overrides(&mut profile);
+        validate_microsoft_token_issuer(
+            provider.require_issuer_url()?,
+            &profile.identity_namespace,
+            ProviderStep::IdToken,
+        )?;
+        Ok(profile)
+    }
+    .await;
+    super::logged_step(provider.provider_kind, ProviderStep::TokenExchange, result)
 }
 
 /// Applies Microsoft-specific trust overrides to the extracted profile.
@@ -333,50 +339,54 @@ fn build_client_from_metadata(
 async fn discover_microsoft_provider(
     provider: &ExternalAuthProviderConfig,
 ) -> Result<CoreProviderMetadata> {
-    let configured_issuer = provider.require_issuer_url()?;
-    let discovery_url = microsoft_discovery_url(configured_issuer)?;
-    let http_client = oidc_http_client(provider)?;
-    let response = http_client
-        .http()
-        .get(discovery_url.as_str())
-        .send()
-        .await
-        .map_err(|error| {
+    let result = async {
+        let configured_issuer = provider.require_issuer_url()?;
+        let discovery_url = microsoft_discovery_url(configured_issuer)?;
+        let http_client = oidc_http_client(provider)?;
+        let response = http_client
+            .http()
+            .get(discovery_url.as_str())
+            .send()
+            .await
+            .map_err(|error| {
+                ExternalAuthError::from(
+                    ProviderFailure::new(ProviderStep::Discovery, ProviderProblem::Request)
+                        .with_raw(error),
+                )
+            })?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(ExternalAuthError::provider(
+                ProviderStep::Discovery,
+                ProviderProblem::Status {
+                    status: status.as_u16(),
+                    error_code: None,
+                },
+            ));
+        }
+        let body = aster_forge_http::read_reqwest_body_limited(response, OIDC_RESPONSE_MAX_BYTES)
+            .await
+            .map_err(|error| {
+                let error = aster_forge_http::BufferedHttpError::from(error);
+                ExternalAuthError::from(
+                    ProviderFailure::new(ProviderStep::Discovery, transport_problem(&error))
+                        .with_raw(error),
+                )
+            })?;
+        let metadata: CoreProviderMetadata = serde_json::from_slice(&body).map_err(|error| {
             ExternalAuthError::from(
-                ProviderFailure::new(ProviderStep::Discovery, ProviderProblem::Request)
+                ProviderFailure::new(ProviderStep::Discovery, ProviderProblem::InvalidResponse)
                     .with_raw(error),
             )
         })?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(ExternalAuthError::provider(
-            ProviderStep::Discovery,
-            ProviderProblem::Status {
-                status: status.as_u16(),
-                error_code: None,
-            },
-        ));
+        validate_microsoft_discovery_issuer(configured_issuer, metadata.issuer().as_str())?;
+        let jwks = CoreJsonWebKeySet::fetch_async(metadata.jwks_uri(), &http_client)
+            .await
+            .map_err(|error| discovery_failed(ProviderStep::Jwks, error))?;
+        Ok(metadata.set_jwks(jwks))
     }
-    let body = aster_forge_http::read_reqwest_body_limited(response, OIDC_RESPONSE_MAX_BYTES)
-        .await
-        .map_err(|error| {
-            let error = aster_forge_http::BufferedHttpError::from(error);
-            ExternalAuthError::from(
-                ProviderFailure::new(ProviderStep::Discovery, transport_problem(&error))
-                    .with_raw(error),
-            )
-        })?;
-    let metadata: CoreProviderMetadata = serde_json::from_slice(&body).map_err(|error| {
-        ExternalAuthError::from(
-            ProviderFailure::new(ProviderStep::Discovery, ProviderProblem::InvalidResponse)
-                .with_raw(error),
-        )
-    })?;
-    validate_microsoft_discovery_issuer(configured_issuer, metadata.issuer().as_str())?;
-    let jwks = CoreJsonWebKeySet::fetch_async(metadata.jwks_uri(), &http_client)
-        .await
-        .map_err(|error| discovery_failed(ProviderStep::Jwks, error))?;
-    Ok(metadata.set_jwks(jwks))
+    .await;
+    super::logged_step(provider.provider_kind, ProviderStep::Discovery, result)
 }
 
 /// [`discover_microsoft_provider`] for the shared transport tests in `oidc`.

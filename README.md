@@ -5,18 +5,19 @@
 <h1 align="center">AsterForge</h1>
 
 <p align="center">
-  Shared runtime foundation and infrastructure kernel for Aster services.
+  AsterCommunity's shared Rust service kernel.
   <br />
-  Product-neutral components, schemas, stores, and lifecycle mechanics for AsterDrive, AsterYggdrasil, and future Aster projects.
+  Product-neutral mechanisms for storage, auth, mail, background tasks, runtime lifecycle and transport, used by AsterDrive, AsterYggdrasil and other Aster services.
 </p>
 
 <p align="center">
   <a href="https://forge.docs.astercosm.com/"><img alt="Documentation Site" src="https://img.shields.io/badge/docs-Starlight-0F766E?logo=astro&logoColor=white"></a>
   <a href="https://codecov.io/github/AsterCommunity/AsterForge"><img alt="Coverage" src="https://codecov.io/github/AsterCommunity/AsterForge/graph/badge.svg?token=IefDQVj2y6"></a>
-  <a href="https://forge.docs.astercosm.com/guide/"><img alt="Chinese Guide" src="https://img.shields.io/badge/guide-中文-E11D48"></a>
   <a href="https://forge.docs.astercosm.com/en/"><img alt="English Overview" src="https://img.shields.io/badge/overview-English-2563EB"></a>
+  <a href="https://forge.docs.astercosm.com/guide/"><img alt="Chinese Guide" src="https://img.shields.io/badge/guide-中文-E11D48"></a>
   <a href="https://forge.docs.astercosm.com/crates/"><img alt="Crate Docs" src="https://img.shields.io/badge/crates-reference-059669"></a>
-  <img alt="Rust 1.95+" src="https://img.shields.io/badge/rust-1.95%2B-B7410E?logo=rust&logoColor=white">
+  <img alt="Status pre-1.0" src="https://img.shields.io/badge/status-pre--1.0-F59E0B">
+  <img alt="MSRV 1.95" src="https://img.shields.io/badge/MSRV-1.95-B7410E?logo=rust&logoColor=white">
   <img alt="License MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-0F172A">
 </p>
 
@@ -26,141 +27,180 @@
 
 ## What is AsterForge?
 
-AsterForge is the shared runtime foundation for Aster products. What started as a home for duplicated helper functions is now the product-neutral infrastructure kernel that Aster services plug into. Forge covers lifecycle management, component registration, health reporting, shutdown ordering, configuration reload, cache backends, database-owned infrastructure tables, mail outbox dispatch, audit log mechanics, scheduled tasks, runtime leases, logging, metrics, panic handling, API helpers, Actix middleware, external-auth connectors, storage key helpers, and validation.
+AsterForge is a workspace of Rust crates that holds the infrastructure every Aster service needs and that is easy to get subtly wrong: database correctness, authentication primitives, the mail outbox, background tasks and leases, and the runtime lifecycle that starts and stops them in order. Products such as AsterDrive and AsterYggdrasil build on it instead of keeping their own copies.
 
-Forge is not a product business framework. Product-specific code — permissions, user-facing API semantics, product entities, task payloads/results, audit action enums, presentation rules, and business repositories — stays in the owning application repositories. Forge only owns what multiple Aster services need in common: product-neutral runtime mechanics, shared database schemas/stores, component graph contracts, retry/claim/lease rules, and cross-process coordination.
+Forge holds mechanisms, not product semantics. Permissions, user-facing API behaviour, product entities, task payloads, audit action enums and business repositories stay in the product repositories. Forge provides the parts several products need in the same form: shared tables and their stores, retry, claim and lease rules, and cross-process coordination.
 
-Each Forge table belongs to the crate whose domain it is: the mail crate owns the outbox, the audit crate the audit log, the auth crate its MFA and verification tables. Products reach those tables only through intent APIs such as the outbox's `create_in` or `AuditWriter`, never through the entities, which stay crate-private. TLS backends are chosen at compile time through Cargo features, once per driver crate, with one crypto provider for the whole product ([RFC 0003](https://forge.docs.astercosm.com/en/rfcs/0003-tls-backends-and-crypto-provider/)).
+## What it provides
 
-The target shape for a new product is a thin entrypoint:
-
-```rust
-aster_forge_runtime::AsterRuntime::builder()
-    .component(http_component(...))
-    .component(database_component(...))
-    .component(background_task_component(...))
-    .component(mail_outbox_component(...))
-    .component(audit_component(...))
-    .run()
-    .await?;
-```
-
-Product code still owns resource creation and business semantics; Forge owns the reusable lifecycle and persistence mechanics behind those components.
-
-All crate names use the `aster_forge_*` prefix. The workspace targets Rust `1.95.0+` and edition 2024, and is dual-licensed under `MIT OR Apache-2.0`.
+- **Storage correctness.** Write transactions that lock what they read (`SELECT ... FOR UPDATE`, `BEGIN IMMEDIATE` on SQLite), lock witnesses that a store clock requires before it reads the time, and transactional `_in` methods that accept a transaction but not a pool.
+- **Migrations with domain-owned tables.** Each Forge table belongs to the crate whose domain it is, together with its entity, store and migration entries. Products extend the domains they use; Forge's entries run in their own history table, before the product's own migrations, and the schema is verified before any store can be built.
+- **Auth primitives.** JWT sessions with refresh rotation, password hashing, login backoff, MFA (TOTP and recovery codes), one-time verification tokens with send cooldowns, and OIDC/OAuth2 provider drivers with an external sign-in flow.
+- **Mail outbox.** Templates, an idempotent transactional outbox that commits with the business write, dispatch with retries, and SMTP.
+- **Audit log.** A buffered best-effort writer, atomic writes inside the business transaction, queries and retention.
+- **Background tasks and leases.** Task steps, retry classification, workers with heartbeats, scheduled tasks with due-run claims, and runtime leases with fencing.
+- **Runtime lifecycle.** `AsterRuntime` and its component graph: startup phases, health reports, signal handling and dependency-ordered shutdown.
+- **Configuration, logging and observability.** Typed runtime configuration with reload and cross-process notification, a logging facade with configurable outputs, metrics (Prometheus pull and OTLP push) and panic reporting.
+- **Cache and rate limiting.** Memory and Redis cache backends, GCRA rate limiting, and HTTP middleware for CORS, CSRF, security headers and rate limits with Actix and Axum adapters.
+- **HTTP and TLS.** An outbound HTTP client, Redis client construction, and compile-time TLS backend selection with one rustls crypto provider per product.
+- **File protocols.** A WebDAV protocol engine, and a cloud-files core with Windows Cloud Files, Linux FUSE and Apple File Provider layers.
 
 ## Crates
 
-Crates are organized by the layers of [RFC 0001](https://forge.docs.astercosm.com/en/rfcs/0001-crate-layers-and-domain-owned-tables/): dependencies only point downward, each domain crate owns its tables, and products use those tables through the crate's intent APIs rather than its entities.
+Crate names use the `aster_forge_` prefix and match their crates.io names. They are organized in the layers of [RFC 0001](https://forge.docs.astercosm.com/en/rfcs/0001-crate-layers-and-domain-owned-tables/): a crate depends only on lower layers (plus listed same-layer edges), and CI checks this from `cargo metadata`. The Tables column lists the tables a crate owns; L0 crates own none.
 
-### Business domains (L2)
+### L0: primitives
 
-| Domain | Crates | What it covers | Tables |
-| --- | --- | --- | --- |
-| Identity and authentication | [`aster_forge_auth`](https://forge.docs.astercosm.com/crates/aster_forge_auth/), [`aster_forge_external_auth`](https://forge.docs.astercosm.com/crates/aster_forge_external_auth/) | `auth`: sessions and JWT (access/refresh token pairs and refresh rotation on `jsonwebtoken`, one backend chosen at compile time), password hashing, login backoff, MFA (TOTP and recovery codes), one-time verification tokens. `external_auth`: OIDC and OAuth2 provider drivers, including GitHub, Google, Microsoft and QQ. | `aster_forge_auth_totp_factors`, `aster_forge_auth_recovery_codes`, `aster_forge_auth_verification_tokens` |
-| Mail | [`aster_forge_mail`](https://forge.docs.astercosm.com/crates/aster_forge_mail/) | Template registry and rendering, the transactional outbox with idempotent `create_in`, outbox dispatch, SMTP with a compile-time TLS backend | `aster_forge_mail_outbox` |
-| Audit | [`aster_forge_audit`](https://forge.docs.astercosm.com/crates/aster_forge_audit/) | Best-effort buffered `AuditWriter`, atomic `create_in` in the business transaction, filtered queries and retention | `aster_forge_audit_logs` |
-| File protocols | [`aster_forge_webdav`](https://forge.docs.astercosm.com/crates/aster_forge_webdav/) | WebDAV protocol engine: request parsing, preconditions, locks, multistatus responses and backend ports, with Actix and Axum adapters | — |
-
-### Infrastructure (L1)
-
-Runtime mechanisms that products register as components. `runtime`, `tasks` and `config` own the `aster_forge_runtime_leases`, `aster_forge_scheduled_tasks` and `aster_forge_system_config` tables.
-
-| Group | Crates |
+| Crate | Role |
 | --- | --- |
-| Runtime and configuration | [`aster_forge_runtime`](https://forge.docs.astercosm.com/crates/aster_forge_runtime/), [`aster_forge_config`](https://forge.docs.astercosm.com/crates/aster_forge_config/), [`aster_forge_config_macros`](https://docs.rs/aster_forge_config_macros), [`aster_forge_tasks`](https://forge.docs.astercosm.com/crates/aster_forge_tasks/) |
-| Cache and events | [`aster_forge_cache`](https://forge.docs.astercosm.com/crates/aster_forge_cache/), [`aster_forge_events`](https://forge.docs.astercosm.com/crates/aster_forge_events/) |
-| Telemetry | [`aster_forge_metrics`](https://forge.docs.astercosm.com/crates/aster_forge_metrics/), [`aster_forge_observability`](https://forge.docs.astercosm.com/crates/aster_forge_observability/), [`aster_forge_logging`](https://forge.docs.astercosm.com/crates/aster_forge_logging/) |
-| Cloud files platform adapters | [`aster_forge_cloud_files_linux`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_linux/), [`aster_forge_cloud_files_windows`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_windows/), [`aster_forge_cloud_files_macos_bridge`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_macos_bridge/) |
+| [`aster_forge_db`](https://forge.docs.astercosm.com/crates/aster_forge_db/) | Connections, transactions, row locks and lock witnesses, store clocks, pagination, `ForgeStore` and `ForgeReady`; owns no tables |
+| [`aster_forge_db_migration`](https://forge.docs.astercosm.com/crates/aster_forge_db_migration/) | Migration runner with its own history table, migration lock, DDL and import helpers; owns no tables |
+| [`aster_forge_logging`](https://forge.docs.astercosm.com/crates/aster_forge_logging/) | Logging facade, `LoggingConfig` and outputs; every Forge crate logs through it |
+| [`aster_forge_tls`](https://forge.docs.astercosm.com/crates/aster_forge_tls/) | The product-wide rustls crypto provider (aws-lc-rs or ring) and the shared `TlsNotCompiled` error |
+| [`aster_forge_http`](https://forge.docs.astercosm.com/crates/aster_forge_http/) | Outbound HTTP client mechanics |
+| [`aster_forge_redis`](https://forge.docs.astercosm.com/crates/aster_forge_redis/) | Redis client construction; the only crate that selects Redis TLS |
+| [`aster_forge_crypto`](https://forge.docs.astercosm.com/crates/aster_forge_crypto/) | Password hashing, digests, HMAC and secret envelopes |
+| [`aster_forge_utils`](https://forge.docs.astercosm.com/crates/aster_forge_utils/) | Small shared helpers, including clocks and reverse-DNS identifiers |
+| [`aster_forge_api`](https://forge.docs.astercosm.com/crates/aster_forge_api/) | API response and pagination types |
+| [`aster_forge_api_docs_macros`](https://forge.docs.astercosm.com/crates/aster_forge_api_docs_macros/) | OpenAPI attribute macros |
+| [`aster_forge_macros`](https://forge.docs.astercosm.com/crates/aster_forge_macros/) | Macros for lossless string protocol enums |
+| [`aster_forge_validation`](https://forge.docs.astercosm.com/crates/aster_forge_validation/) | Input validation and normalization |
+| [`aster_forge_xml`](https://forge.docs.astercosm.com/crates/aster_forge_xml/) | Bounded XML parsing |
+| [`aster_forge_process`](https://forge.docs.astercosm.com/crates/aster_forge_process/) | Bounded child processes |
+| [`aster_forge_panic`](https://forge.docs.astercosm.com/crates/aster_forge_panic/) | Panic hook and private crash reports |
+| [`aster_forge_alloc`](https://forge.docs.astercosm.com/crates/aster_forge_alloc/) | Allocator statistics |
+| [`aster_forge_storage_core`](https://forge.docs.astercosm.com/crates/aster_forge_storage_core/) | Driver-independent storage helpers |
+| [`aster_forge_file_classification`](https://forge.docs.astercosm.com/crates/aster_forge_file_classification/) | File extensions and categories |
+| [`aster_forge_cloud_files_core`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_core/) | Portable cloud-files contracts shared by the platform layers |
 
-### Primitives (L0)
+### L1: infrastructure
 
-Building blocks that know no other Forge infrastructure. `db` and `db_migration` provide mechanisms only and own no tables.
+| Crate | Role | Tables |
+| --- | --- | --- |
+| [`aster_forge_runtime`](https://forge.docs.astercosm.com/crates/aster_forge_runtime/) | `AsterRuntime`, components, health, startup and shutdown phases, runtime leases | `aster_forge_runtime_leases` |
+| [`aster_forge_tasks`](https://forge.docs.astercosm.com/crates/aster_forge_tasks/) | Background task mechanics, workers and scheduled tasks | `aster_forge_scheduled_tasks` |
+| [`aster_forge_config`](https://forge.docs.astercosm.com/crates/aster_forge_config/) | Typed runtime configuration, snapshots and reload notification | `aster_forge_system_config` |
+| [`aster_forge_config_macros`](https://docs.rs/aster_forge_config_macros) | Derives for configuration validation | — |
+| [`aster_forge_cache`](https://forge.docs.astercosm.com/crates/aster_forge_cache/) | Memory and Redis cache backends, GCRA rate limiting | — |
+| [`aster_forge_events`](https://forge.docs.astercosm.com/crates/aster_forge_events/) | Transient cross-process event transport | — |
+| [`aster_forge_metrics`](https://forge.docs.astercosm.com/crates/aster_forge_metrics/) | Metrics recorders and registration; Prometheus and OTLP | — |
+| [`aster_forge_observability`](https://forge.docs.astercosm.com/crates/aster_forge_observability/) | HTTP observability endpoints | — |
+| [`aster_forge_cloud_files_windows`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_windows/) | Windows Cloud Files layer | — |
+| [`aster_forge_cloud_files_linux`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_linux/) | Linux FUSE layer | — |
+| [`aster_forge_cloud_files_macos_bridge`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_macos_bridge/) | Bridge contracts for Apple File Provider extensions | — |
 
-| Group | Crates |
+### L2: domains
+
+| Crate | Role | Tables |
+| --- | --- | --- |
+| [`aster_forge_auth`](https://forge.docs.astercosm.com/crates/aster_forge_auth/) | Sessions and JWT, passwords, login backoff, MFA, one-time verification tokens and send cooldowns | `aster_forge_auth_totp_factors`, `aster_forge_auth_recovery_codes`, `aster_forge_auth_verification_tokens`, `aster_forge_auth_verification_cooldowns` |
+| [`aster_forge_external_auth`](https://forge.docs.astercosm.com/crates/aster_forge_external_auth/) | OIDC and OAuth2 provider drivers (GitHub, Google, Microsoft, QQ) and the external sign-in flow | external identities, login flows, pending flows |
+| [`aster_forge_mail`](https://forge.docs.astercosm.com/crates/aster_forge_mail/) | Templates, SMTP, the transactional outbox and its dispatch | `aster_forge_mail_outbox` |
+| [`aster_forge_audit`](https://forge.docs.astercosm.com/crates/aster_forge_audit/) | Buffered and transactional audit writes, filtered queries and retention | `aster_forge_audit_logs` |
+| [`aster_forge_webdav`](https://forge.docs.astercosm.com/crates/aster_forge_webdav/) | WebDAV protocol engine with Actix and Axum adapters | — |
+
+### L3: compositions, and test support
+
+| Crate | Role |
 | --- | --- |
-| Data | [`aster_forge_db`](https://forge.docs.astercosm.com/crates/aster_forge_db/), [`aster_forge_db_migration`](https://forge.docs.astercosm.com/crates/aster_forge_db_migration/) |
-| Transport and crypto | [`aster_forge_http`](https://forge.docs.astercosm.com/crates/aster_forge_http/), [`aster_forge_tls`](https://forge.docs.astercosm.com/crates/aster_forge_tls/), [`aster_forge_redis`](https://forge.docs.astercosm.com/crates/aster_forge_redis/), [`aster_forge_crypto`](https://forge.docs.astercosm.com/crates/aster_forge_crypto/) |
-| General | [`aster_forge_utils`](https://forge.docs.astercosm.com/crates/aster_forge_utils/), [`aster_forge_api`](https://forge.docs.astercosm.com/crates/aster_forge_api/), [`aster_forge_api_docs_macros`](https://forge.docs.astercosm.com/crates/aster_forge_api_docs_macros/), [`aster_forge_macros`](https://forge.docs.astercosm.com/crates/aster_forge_macros/), [`aster_forge_validation`](https://forge.docs.astercosm.com/crates/aster_forge_validation/), [`aster_forge_xml`](https://forge.docs.astercosm.com/crates/aster_forge_xml/), [`aster_forge_process`](https://forge.docs.astercosm.com/crates/aster_forge_process/), [`aster_forge_panic`](https://forge.docs.astercosm.com/crates/aster_forge_panic/), [`aster_forge_alloc`](https://forge.docs.astercosm.com/crates/aster_forge_alloc/), [`aster_forge_storage_core`](https://forge.docs.astercosm.com/crates/aster_forge_storage_core/), [`aster_forge_file_classification`](https://forge.docs.astercosm.com/crates/aster_forge_file_classification/), [`aster_forge_cloud_files_core`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_core/) |
+| [`aster_forge_middleware`](https://forge.docs.astercosm.com/crates/aster_forge_middleware/) | HTTP middleware (CORS, CSRF, security headers, rate limits) for Actix and Axum |
+| [`aster_forge_test`](https://forge.docs.astercosm.com/crates/aster_forge_test/) | Test containers and fixtures; outside the layers, for dev-dependencies only |
 
-### Compositions (L3) and test support
+## Getting started
 
-| Group | Crates |
-| --- | --- |
-| Compositions (L3) | [`aster_forge_middleware`](https://forge.docs.astercosm.com/crates/aster_forge_middleware/) |
-| Test support (outside the layers, dev-dependency only) | [`aster_forge_test`](https://forge.docs.astercosm.com/crates/aster_forge_test/) |
+### Add the crates
 
-Panic reporting supports private report writers and separate human, silent or product-defined CLI diagnostics; see the [panic contract](https://forge.docs.astercosm.com/crates/aster_forge_panic/).
+Depend on the crates you use from crates.io. Two choices are made **once, by the product**, on the crates that own them ([RFC 0003](https://forge.docs.astercosm.com/en/rfcs/0003-tls-backends-and-crypto-provider/)):
 
-## Integration rules
+- **Database backends** (`sqlite`, `postgres`, `mysql`) and the **database TLS backend** are features of `aster_forge_db_migration`, which forwards them to `aster_forge_db`. A product without migrations selects them on `aster_forge_db`. Both crates enable all three backends and `rustls-aws-lc-rs` by default.
+- **TLS for HTTP, mail and Redis** is a feature of `aster_forge_http`, `aster_forge_mail` and `aster_forge_redis`: exactly one of `rustls-aws-lc-rs` (the default), `rustls-ring` or `native-tls`. All rustls users in a build must agree on one crypto provider; a second one fails to compile.
 
-- Keep product permissions, user-facing errors, business repositories, API semantics, task payloads/results, audit actions/details, and presentation rules in the product repository.
-- Run each domain's Forge migration set at startup, and reach Forge tables only through the owning crate's store; the entities are crate-private ([`aster_forge_db_migration`](https://forge.docs.astercosm.com/crates/aster_forge_db_migration/)).
-- Writes that must commit with product data use the `_in` methods, which take `&impl InTransaction`: a transaction, never a pool. SQLite write transactions begin `IMMEDIATE` ([`aster_forge_db`](https://forge.docs.astercosm.com/crates/aster_forge_db/)).
-- Enqueue mail only through the outbox's `create_in`, in the transaction of the business write it belongs to; each idempotency key is enqueued once ([`aster_forge_mail`](https://forge.docs.astercosm.com/crates/aster_forge_mail/)).
-- Audit has two semantics: `AuditWriter` for best-effort entries, and `create_in` for entries that must commit atomically with the business write ([`aster_forge_audit`](https://forge.docs.astercosm.com/crates/aster_forge_audit/)).
-- Choose the TLS backend once per driver crate (`http`, `mail`, `db`, `redis`); no other Forge crate chooses one. A dependency graph has one rustls crypto provider (aws-lc-rs by default) and one `jsonwebtoken` backend, and a second one fails to compile ([RFC 0003](https://forge.docs.astercosm.com/en/rfcs/0003-tls-backends-and-crypto-provider/)).
-- Register runtime subsystems through Forge components instead of hand-writing shutdown order in product entrypoints.
-- Map Forge errors at the product service boundary, and write explicit product-side adapters for metrics, runtime config, permission, audit presentation, and policy decisions.
-- Use AsterDrive and AsterYggdrasil as references, not as reasons to move business logic into Forge.
+Other Forge crates never select a backend. A domain crate's tables come with its `store` feature, and `migrations` adds its migration entries.
 
-See [`New Project Integration`](https://forge.docs.astercosm.com/guide/new-project-integration/) for the target new-product shape and [`Integration Principles`](https://forge.docs.astercosm.com/guide/integration-principles/) for the detailed boundary rules.
+```toml
+[dependencies]
+# Backends and database TLS, selected once, on the migration crate.
+aster_forge_db_migration = { version = "0.1.0-beta.1", default-features = false, features = ["sqlite", "postgres", "rustls-aws-lc-rs"] }
+# No features here: a backend enabled only on aster_forge_db fails the build.
+aster_forge_db = { version = "0.1.0-beta.1", default-features = false }
+aster_forge_runtime = { version = "0.1.0-beta.1", features = ["migrations"] }
+aster_forge_audit = { version = "0.1.0-beta.1", features = ["migrations"] }
+aster_forge_logging = "0.1.0-beta.1"
+# The product's own Migrator; no driver or TLS features.
+sea-orm-migration = { version = "2.0.4", default-features = false, features = ["runtime-tokio"] }
+```
 
-## Service template
+### Run migrations and build stores
 
-Start a new Aster service from the bundled `cargo generate` template:
+`run_product_migrations` takes a cross-process lock, runs the pending Forge entries of the domains you extend, then your own `Migrator`, and verifies every Forge table and column. It returns `ForgeReady` only when that check passes, and stores are built from it without a database query:
+
+```rust
+use aster_forge_audit::AuditLogStore;
+use aster_forge_db::{Database, ForgeStore};
+use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
+
+let db = Database::connect(&config.database).open().await?;
+
+let forge = ForgeMigrations::new()
+    .extend(aster_forge_runtime::migrations())
+    .extend(aster_forge_audit::migrations());
+
+let ready = run_product_migrations::<Migrator>(
+    db.writer(),
+    forge,
+    &MigrationLockOptions::new("my_product:database_migrations"),
+)
+.await?;
+
+let audit = AuditLogStore::connect(&ready)?;
+```
+
+A store whose domain was not extended fails at `connect` with an error naming the migrations to add. Stores that need inputs, such as the mail outbox, use `connect_with(&ready, config)`.
+
+### Start from the service template
+
+[`templates/aster-service-actix`](templates/aster-service-actix) is a `cargo generate` template for a new Actix service. It wires the runtime, database, migrations, background tasks, mail outbox and audit components, with a frontend panel and CI.
 
 ```bash
 cargo generate --git https://github.com/AsterCommunity/AsterForge.git \
   templates/aster-service-actix \
-  --name aster_product_service \
-  --define server_port=3000
+  --no-workspace \
+  --name aster_product_service
 ```
 
-The template wires a thin product entrypoint to Forge runtime components. Generation prompts are limited to the package description and HTTP port. Forge dependencies point at the official AsterForge Git repository, with conservative defaults for the server, database, cache, config sync, and logging. The database URL and config sync topic derive from the project name, and file logging stays disabled by default. A migration crate for Forge-owned infrastructure tables is included, and Cargo metadata such as `env!("CARGO_PKG_NAME")` provides the process, health, panic, and placeholder mail display names.
+The [new project integration guide](https://forge.docs.astercosm.com/guide/new-project-integration/) (in Chinese) covers the full startup order, features per crate, and how audit, mail, tasks, config and cache plug in. [Integration principles](https://forge.docs.astercosm.com/guide/integration-principles/) describes what belongs in Forge and what stays in the product.
 
-Build and CI follow the AsterDrive model: a pinned toolchain with a split dev profile, isolated debug/test frontend fallbacks, release-time frontend enforcement, tracked OpenAPI/TypeScript artifacts with drift checks, coverage summaries, dependency-triggered audits, and PostgreSQL/MySQL migration smoke jobs. Product repositories still own their business routes, product migrations, config registry, audit enums/details, task payloads/results, and mail template rendering.
+## Status
+
+AsterForge is pre-1.0. Breaking changes are expected between releases and are listed in [CHANGELOG.md](CHANGELOG.md), with migration notes for products. Crates are versioned and published individually.
+
+The minimum supported Rust version is **1.95** (`rust-version = "1.95.0"`, edition 2024).
 
 ## Documentation
 
-- [Documentation site](https://forge.docs.astercosm.com/)
-- [Chinese guide](https://forge.docs.astercosm.com/guide/)
-- [New project integration guide](https://forge.docs.astercosm.com/guide/new-project-integration/)
-- [English overview](https://forge.docs.astercosm.com/en/)
-- [Crate overview](https://forge.docs.astercosm.com/crates/): every crate with its integration guide and its API reference on [docs.rs](https://docs.rs)
-- [Reference projects](https://forge.docs.astercosm.com/guide/reference-projects/)
+- [Documentation site](https://forge.docs.astercosm.com/) and [English overview](https://forge.docs.astercosm.com/en/)
+- [Crate overview](https://forge.docs.astercosm.com/crates/): an integration page per crate, with the API reference on [docs.rs](https://docs.rs)
+- [RFCs](https://forge.docs.astercosm.com/en/rfcs/): crate layers and domain-owned tables (0001), crate test plans (0002), TLS backends and the crypto provider (0003)
+- [Reference projects](https://forge.docs.astercosm.com/en/guide/reference-projects/)
 
-For now, the Chinese crate pages are the authoritative integration reference, and the Rust API reference lives on docs.rs for each published version; the English pages serve as entry points while the crate-by-crate documentation is being mirrored.
+The per-crate integration pages are written in Chinese; the English site has the overview, the guide index and the RFCs.
 
-## Development
+## Contributing
+
+Issues and pull requests are welcome. Read [AGENTS.md](AGENTS.md) first: it describes the boundary between Forge and products, the code conventions and the validation each change needs.
 
 ```bash
 cargo check --workspace
 cargo test --workspace
 cargo fmt --all
+
+# Documentation site (Bun, Node.js from docs/.nvmrc)
+cd docs && bun install && bun run docs:build
 ```
 
-Documentation site (Astro Starlight, Node.js from `docs/.nvmrc`):
+## Security
 
-```bash
-cd docs
-bun install
-bun run docs:dev      # local dev server
-bun run docs:build    # build, validate links and check routes
-bun run docs:preview  # serve the built site
-```
-
-The Rust API reference is published by docs.rs from crates.io releases; each crate's `[package.metadata.docs.rs]` selects the features it documents.
-
-## Project structure
-
-```text
-crates/                 Rust workspace crates
-docs/                   Astro Starlight documentation site and crate integration guides
-scripts/                Repository maintenance scripts
-tools/                  Standalone repository tools, including the Forge release planner
-templates/              cargo-generate templates for new Aster services
-```
+Do not report vulnerabilities in public issues or pull requests. Email `report@esaps.net` with a subject starting with `[AsterForge Security]`.
 
 ## License
 
@@ -169,4 +209,4 @@ Licensed under either of:
 - Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 - MIT license ([LICENSE-MIT](LICENSE-MIT))
 
-at your option, as declared in the workspace package metadata.
+at your option.
