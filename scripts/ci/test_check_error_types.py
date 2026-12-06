@@ -4,7 +4,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
-from error_types.model import RULES, Finding
+from error_types.model import ERROR_SUFFIXES, MESSAGE_FIELDS, OPERATOR_DETAIL_CALLERS, TYPE_IDENTIFIER_FIELDS, Finding
 from error_types.repository import check, repository_findings
 from error_types.rules import file_findings
 from rust_syntax import UnparsableSource
@@ -229,6 +229,28 @@ def test_r3_generic_error_types_and_where_clauses():
     assert summary(source) == [("R3", "StepError::Step"), ("R3", "WrapError")]
 
 
+def test_r3_type_identifier_fields_pass_only_on_their_type():
+    source = """
+        #[derive(Debug, thiserror::Error)]
+        pub enum {name} {
+            #[error("redis {found} is too old, policy {policy}")]
+            RedisVersionUnsupported { found: String, policy: String },
+        }
+    """
+    assert summary(source.replace("{name}", "GcraStartupError")) == []
+    assert summary(source.replace("{name}", "OtherStartupError")) == [
+        ("R3", "OtherStartupError::RedisVersionUnsupported")
+    ]
+    source = """
+        #[derive(Debug, thiserror::Error)]
+        pub enum ForgeMigrationsAssemblyError {
+            #[error("entry {entry} of {domain}: {reason}")]
+            InvalidEntryName { domain: ReverseDns, entry: String, reason: String },
+        }
+    """
+    assert summary(source) == [("R3", "ForgeMigrationsAssemblyError::InvalidEntryName")]
+
+
 # ---------------------------------------------------------------------------
 # R4
 
@@ -378,6 +400,67 @@ def test_r4_test_only_fields_and_variants_are_skipped():
         }
     """
     assert summary(source) == []
+
+
+def test_r4_operator_detail_outside_the_startup_paths_fails_and_names_the_function():
+    found = findings(
+        """
+        impl Handler {
+            fn respond(&self, error: &ForgeMigrationsError) -> String {
+                format!("{}", error.operator_detail())
+            }
+        }
+        fn log_it(error: &ConfigCoreError) {
+            eprintln!("{}", error
+                . operator_detail ());
+        }
+        fn direct(error: &ConfigCoreError) -> String {
+            error.operator_detail().to_string()
+        }
+        """
+    )
+    assert [(f.rule, f.item, f.line) for f in found] == [
+        ("R4", "Handler::respond", 4),
+        ("R4", "log_it", 9),
+        ("R4", "direct", 12),
+    ]
+    assert "operator_detail" in found[0].detail
+
+
+def test_r4_operator_detail_accessors_definitions_paths_test_code_and_startup_files_pass():
+    source = """
+        impl AppError {
+            pub fn operator_detail(&self) -> String {
+                match self { Self::Config(error) => error.operator_detail().to_string(), _ => String::new() }
+            }
+        }
+        impl ForgeMigrationsError {
+            pub fn operator_detail(&self) -> OperatorDetail<'_> {
+                crate::operator_detail::operator_detail(self)
+            }
+        }
+        // error.operator_detail() in a comment, and in a string:
+        const DOC: &str = "error.operator_detail()";
+        fn field_only(error: &Report) -> &str { error.operator_detail }
+        #[cfg(test)]
+        mod tests {
+            fn detail(error: &ForgeMigrationsError) -> String { error.operator_detail().to_string() }
+        }
+    """
+    assert findings(source) == []
+    startup = 'fn run() { eprintln!("{}", error.operator_detail()); }\n'
+    for path in sorted(OPERATOR_DETAIL_CALLERS):
+        assert findings(startup, path) == []
+    assert summary(startup, "templates/aster-service-actix/src/api/mod.rs") == [("R4", "run")]
+
+
+def test_templates_get_only_the_operator_detail_rule():
+    source = """
+        fn k() { tracing::warn!(error = %error); eprintln!("{}", error.operator_detail()); }
+        #[derive(Debug, thiserror::Error)]
+        pub enum AppError { #[error("{0}")] Database(String) }
+    """
+    assert summary(source, "templates/s/src/api.rs") == [("R4", "k")]
 
 
 # ---------------------------------------------------------------------------
@@ -575,14 +658,29 @@ FILES = {
     "crates/a/src/helpers/nested.rs": "fn i() { tracing::warn!(error = %error); }\n",
     "crates/t/Cargo.toml": '[package]\nname = "t"\n[package.metadata.aster-forge]\nlayer = "test"\n',
     "crates/t/src/lib.rs": "fn j() { tracing::warn!(error = %error); }\n",
+    "templates/s/src/api.rs": """
+        fn k() { eprintln!("{}", error.operator_detail()); }
+        #[derive(Debug, thiserror::Error)]
+        pub enum AppError { #[error("{0}")] Database(String) }
+    """,
+    "templates/s/src/runtime/entrypoint.rs": "fn l() { tracing::warn!(error = %error); }\n",
+    "templates/s/tests/startup.rs": 'fn m() { eprintln!("{}", error.operator_detail()); }\n',
+    "templates/s/src/lib.rs": "mod api;\n#[cfg(test)]\nmod helpers;\n",
+    "templates/s/src/helpers.rs": 'fn n() { eprintln!("{}", error.operator_detail()); }\n',
 }
 
 
 def test_scans_tracked_library_files_and_skips_test_modules_and_test_crates(tmp_path):
     git_repository(tmp_path, FILES)
     found, scanned = repository_findings(tmp_path)
-    assert sorted(f.key for f in found) == ["crates/a/src/lib.rs:f:R6", "crates/a/src/store.rs:g:R6"]
-    assert scanned == 2
+    # The template is scanned for `operator_detail` reads only: its errors are the product's.
+    assert sorted(f.key for f in found) == [
+        "crates/a/src/lib.rs:f:R6",
+        "crates/a/src/store.rs:g:R6",
+        "templates/s/src/api.rs:k:R4",
+    ]
+    # A test-only module the template declares is skipped like a crate's.
+    assert scanned == 5
 
 
 def test_test_only_modules_inside_inline_modules_resolve_under_their_parents(tmp_path):
@@ -609,18 +707,27 @@ def test_test_only_modules_inside_inline_modules_resolve_under_their_parents(tmp
     assert scanned == 2
 
 
-def test_main_reports_file_line_and_rule_and_counts_exceptions(tmp_path, monkeypatch, capsys):
+def test_main_reports_every_finding_with_file_line_and_rule(tmp_path, capsys):
     git_repository(tmp_path, FILES)
-    monkeypatch.setattr(guard, "EXCEPTIONS", {"crates/a/src/store.rs:g:R6": 1})
     assert guard.main(["--root", str(tmp_path)]) == 1
     stderr = capsys.readouterr().err
     assert "crates/a/src/lib.rs:5: R6 f: `%error`" in stderr
     assert "AGENTS.md" in stderr
-    assert "store.rs" not in stderr
+    assert "crates/a/src/store.rs:1: R6 g" in stderr
+    assert "templates/s/src/api.rs:2: R4 k: `.operator_detail()`" in stderr
+    assert "3 error-type convention problem(s)" in stderr
 
-    monkeypatch.setattr(guard, "EXCEPTIONS", {"crates/a/src/store.rs:g:R6": 1, "crates/a/src/lib.rs:f:R6": 1})
+
+def test_main_passes_a_clean_repository(tmp_path, capsys):
+    clean = {
+        name: text
+        for name, text in FILES.items()
+        if name.startswith("crates/a/") and name.endswith((".toml", "helpers.rs"))
+    }
+    clean["crates/a/src/lib.rs"] = "#[cfg(test)]\nmod helpers;\n"
+    git_repository(tmp_path, clean)
     assert guard.main(["--root", str(tmp_path)]) == 0
-    assert "(2 TODO exceptions left: R6 2)" in capsys.readouterr().out
+    assert "error types: 1 files follow" in capsys.readouterr().out
 
 
 def test_main_fails_on_a_file_the_grammar_does_not_parse(tmp_path, capsys):
@@ -630,45 +737,30 @@ def test_main_fails_on_a_file_the_grammar_does_not_parse(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------
-# Exceptions
-
-SITE = Finding("crates/a/src/lib.rs", 3, "R6", "f", "`%error` in a log macro")
+# Check
 
 
-def test_new_violation_fails():
-    errors = check([SITE], {})
-    assert len(errors) == 1
-    assert "crates/a/src/lib.rs:3: R6 f" in errors[0]
-
-
-def test_excepted_violation_passes():
-    assert check([SITE], {"crates/a/src/lib.rs:f:R6": 1}) == []
-
-
-def test_a_new_site_beyond_the_excepted_count_fails():
-    errors = check([SITE, SITE._replace(line=9)], {"crates/a/src/lib.rs:f:R6": 1})
+def test_every_finding_is_an_error():
+    site = Finding("crates/a/src/lib.rs", 3, "R6", "f", "`%error` in a log macro")
+    errors = check([site._replace(line=9), site])
     assert len(errors) == 2
-    assert "2 sites, 1 excepted" in errors[1]
+    assert errors[0].startswith("crates/a/src/lib.rs:3: R6 f: `%error` in a log macro; ")
+    assert check([]) == []
 
 
-def test_exceptions_only_shrink():
-    errors = check([SITE], {"crates/a/src/lib.rs:f:R6": 2, "crates/a/src/lib.rs:gone:R3": 1})
-    assert len(errors) == 2
-    assert "crates/a/src/lib.rs:f:R6: exception covers 2 site(s) but 1 remain; lower it to 1" in errors[0]
-    assert "crates/a/src/lib.rs:gone:R3: exception covers 1 site(s) but 0 remain; delete it" in errors[1]
+@pytest.mark.parametrize(("name", "fields"), sorted(TYPE_IDENTIFIER_FIELDS.items()))
+def test_the_type_allowances_name_error_types(name, fields):
+    assert name.endswith(ERROR_SUFFIXES)
+    assert fields
+    assert not fields & MESSAGE_FIELDS
 
 
-@pytest.mark.parametrize(("key", "count"), sorted(guard.EXCEPTIONS.items()))
-def test_every_exception_is_a_well_formed_key_for_a_tracked_file(key, count):
-    path, rest = key.split(":", 1)
-    item, rule = rest.rsplit(":", 1)
-    assert rule in RULES
-    assert item == "-" or item.replace("::", "").replace("_", "a").isalnum()
+@pytest.mark.parametrize("path", sorted(OPERATOR_DETAIL_CALLERS))
+def test_every_operator_detail_caller_is_a_tracked_file(path):
     assert (ROOT / path).is_file(), path
-    assert count > 0
 
 
 def test_real_repository_passes():
     found, scanned = repository_findings(ROOT)
     assert scanned > 100
-    assert check(found, guard.EXCEPTIONS) == []
+    assert check(found) == []

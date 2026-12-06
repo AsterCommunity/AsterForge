@@ -59,10 +59,10 @@ impl MemoryWritebackStore {
                 "synthetic mutation operation disappeared",
             )
         })?;
-        let status = transition(record).map_err(|error| {
+        let status = transition(record).map_err(|_| {
             store_error(
                 CloudFilesStoreErrorKind::InvalidTransition,
-                error.to_string(),
+                "synthetic mutation transition was invalid",
             )
         })?;
         let write_status = match status {

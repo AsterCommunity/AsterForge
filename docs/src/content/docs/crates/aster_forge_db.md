@@ -632,8 +632,8 @@ async fn refresh(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, user: i6
   `disarm()` 或 drop `PausePoint` 后，新命中直接通过、未认领的命中被放行，已认领的仍等它的 `Paused`；
   之后可以重新 `arm`，命中编号从 1 开始。drop `ScenarioTask` 会 abort 任务，不会留下停住的任务。
 - **失败**：`abort()` 或 drop `ScenarioTask` 立即把任务标为已取消，它的命中不再被 `reached()` 认领（Tokio 要到
-  下一次 poll 才真正 drop future）；`join()` 返回 `TaskCancelled`。panic 的任务返回 `TaskPanicked` 并带 panic
-  消息，其他停住的任务继续等待测试放行，不会死锁。`reached()` 只说明「没有任务还能到达」（`Unreachable`），
+  下一次 poll 才真正 drop future）；`join()` 返回 `TaskCancelled`。panic 的任务返回 `TaskPanicked { task }`
+  （panic 消息和位置已由 panic hook 打印到测试输出，错误不复制 payload），其他停住的任务继续等待测试放行，不会死锁。`reached()` 只说明「没有任务还能到达」（`Unreachable`），
   要区分正常结束、取消和 panic，检查 `join()` 的结果。错误都是结构化变体，不要按消息文本判断。
 - **`select!`**：暂停只挡住到达暂停点的那个 future。暂停点在 `select!` 的某个分支里、而另一个分支先完成时，
   该分支被 drop，任务继续执行，即使测试还持有 `Paused`。要求任务在放行前不能前进时，把暂停点放在操作的顺序路径上。

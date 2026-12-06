@@ -887,7 +887,7 @@ flush 边界还覆盖独立确认进度、多个等待范围、后续 admission/
 - `StartupPhaseStatus`
 - `StartupPhaseFailurePolicy`
 - `PhaseError`、`PhasePanicked`（`aster_forge_runtime::phase`，startup 和 shutdown 共用）
-- `RuntimeTempDirError`
+- `RuntimeTempDirError`（`InvalidScope { problem: RuntimeTempScopeProblem }`、`Io`）
 - `ensure_runtime_temp_dir()`
 - `create_runtime_temp_dir_guard()`
 
@@ -901,7 +901,7 @@ flush 边界还覆盖独立确认进度、多个等待范围、后续 admission/
 - storage driver registry。
 - 最终 `AppState`。
 
-Forge 会记录 phase 名称、耗时和日志，但保留产品错误类型，不把错误强行转换成 Forge 自己的错误。
+Forge 会记录 phase 名称、耗时和日志。phase 的错误类型只需要能转换成 `PhaseError`（产品或 Forge 的错误类型，或 `PhaseError` 本身），和 `run_optional_startup_phase()` 一样；失败时返回 `PhaseError`，产品用 `downcast_ref` / `downcast` 取回自己的错误类型。
 
 ```rust
 use aster_forge_runtime::run_required_startup_phase;

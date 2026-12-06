@@ -17,10 +17,10 @@ impl MemoryWritebackStore {
     fn fixture_namespace_item(
         key: &CloudItemKey,
     ) -> LinuxNamespaceStoreResult<Option<(CloudItem, LinuxInodeRecord)>> {
-        let (cloud, records) = MemoryCloud::fixture().map_err(|error| {
+        let (cloud, records) = MemoryCloud::fixture().map_err(|_| {
             namespace_store_error(
                 LinuxNamespaceMutationStoreErrorKind::Conflict,
-                format!("load synthetic fixture namespace: {error}"),
+                "load synthetic fixture namespace",
             )
         })?;
         let Some(item) = cloud.items.get(key).cloned() else {
@@ -72,10 +72,10 @@ impl MemoryWritebackStore {
         if let Some(key) = state.created_names.get(&name_key) {
             return Ok(Some(key.clone()));
         }
-        let (cloud, _) = MemoryCloud::fixture().map_err(|error| {
+        let (cloud, _) = MemoryCloud::fixture().map_err(|_| {
             namespace_store_error(
                 LinuxNamespaceMutationStoreErrorKind::Conflict,
-                format!("load synthetic fixture namespace: {error}"),
+                "load synthetic fixture namespace",
             )
         })?;
         Ok(cloud
@@ -89,10 +89,10 @@ impl MemoryWritebackStore {
         state: &MemoryWritebackState,
         key: &CloudItemKey,
     ) -> LinuxNamespaceStoreResult<bool> {
-        let (cloud, _) = MemoryCloud::fixture().map_err(|error| {
+        let (cloud, _) = MemoryCloud::fixture().map_err(|_| {
             namespace_store_error(
                 LinuxNamespaceMutationStoreErrorKind::Conflict,
-                format!("load synthetic fixture namespace: {error}"),
+                "load synthetic fixture namespace",
             )
         })?;
         let fixture_has_child = cloud.items.values().any(|item| {
@@ -149,10 +149,10 @@ impl MemoryWritebackStore {
         state: &mut MemoryWritebackState,
         intent: MutationIntent,
     ) -> LinuxNamespaceStoreResult<()> {
-        let record = MutationRecord::persist(intent).map_err(|error| {
+        let record = MutationRecord::persist(intent).map_err(|_| {
             namespace_store_error(
                 LinuxNamespaceMutationStoreErrorKind::Conflict,
-                format!("synthetic namespace mutation was invalid: {error}"),
+                "synthetic namespace mutation was invalid",
             )
         })?;
         let operation_id = record.intent().operation_id().clone();
@@ -348,10 +348,10 @@ impl LinuxNamespaceMutationStore for MemoryWritebackStore {
             })?,
             MutationPreconditions::default(),
         );
-        let mutation = MutationRecord::persist(intent.clone()).map_err(|error| {
+        let mutation = MutationRecord::persist(intent.clone()).map_err(|_| {
             namespace_store_error(
                 LinuxNamespaceMutationStoreErrorKind::Conflict,
-                format!("synthetic create mutation was not persistable: {error}"),
+                "synthetic create mutation was not persistable",
             )
         })?;
         if next
