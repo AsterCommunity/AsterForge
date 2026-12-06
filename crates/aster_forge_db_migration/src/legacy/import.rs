@@ -7,7 +7,7 @@ use sea_orm_migration::sea_orm::{
     ConnectionTrait, DatabaseBackend, ExecResult, QueryResult, Statement, TransactionTrait, Value,
 };
 
-use super::name::{ColumnName, TableName};
+use super::name::ColumnName;
 
 #[cfg(test)]
 mod tests;
@@ -112,11 +112,14 @@ pub enum LegacyImportOutcome {
 /// changed: the checks run before the copy, and the copy rolls back unless it verifies.
 #[derive(Debug, thiserror::Error)]
 pub enum LegacyImportError {
-    /// The legacy table is the Forge table itself (a `from_table` naming the target): refused
-    /// before anything changes, since dropping the source would drop the Forge table.
-    #[error("legacy table {table} is the Forge table itself")]
-    SameTable {
-        /// The table named as both source and target.
+    /// The legacy table is a Forge table: its name starts with `aster_forge_` (compared without
+    /// ASCII case, on every backend). Every Forge table has that prefix and no product legacy
+    /// table does, so this is a `from_table` naming a Forge table, this import's target or
+    /// another. Refused by [`LegacyImport::run`] and [`LegacyImport::discard`] before anything
+    /// changes, since dropping the source after the import would drop a Forge table.
+    #[error("legacy table {table} is a Forge table (it starts with aster_forge_)")]
+    ForgeTable {
+        /// The legacy table named.
         table: String,
     },
     /// The Forge table does not exist: the Forge migrations did not run first.
@@ -307,8 +310,7 @@ impl LegacyImport {
         &self,
         manager: &SchemaManager<'_>,
     ) -> Result<LegacyImportOutcome, LegacyImportError> {
-        let backend = manager.get_database_backend();
-        self.refuse_same_table(backend)?;
+        self.refuse_forge_table()?;
         if !manager.has_table(&self.legacy_table).await? {
             return Ok(LegacyImportOutcome::NoLegacyTable);
         }
@@ -318,6 +320,7 @@ impl LegacyImport {
             });
         }
         let db = manager.get_connection();
+        let backend = manager.get_database_backend();
         let columns = self.mapped_columns(db, backend).await?;
         self.check_duplicate_keys(db, backend).await?;
         self.check_conflicts(db, backend, &columns).await?;
@@ -393,7 +396,7 @@ impl LegacyImport {
         &self,
         manager: &SchemaManager<'_>,
     ) -> Result<LegacyImportOutcome, LegacyImportError> {
-        self.refuse_same_table(manager.get_database_backend())?;
+        self.refuse_forge_table()?;
         if !manager.has_table(&self.legacy_table).await? {
             return Ok(LegacyImportOutcome::NoLegacyTable);
         }
@@ -401,12 +404,19 @@ impl LegacyImport {
         Ok(LegacyImportOutcome::Discarded)
     }
 
-    /// Refuses a legacy table the backend resolves to the Forge table (see [`TableName`]).
-    fn refuse_same_table(&self, backend: DatabaseBackend) -> Result<(), LegacyImportError> {
-        let source = TableName::compared(backend, &self.legacy_table);
-        if source == TableName::compared(backend, self.target) {
-            return Err(LegacyImportError::SameTable {
-                table: source.as_str().to_owned(),
+    /// Refuses a legacy table named as a Forge table ([`LegacyImportError::ForgeTable`]). The
+    /// prefix is compared without ASCII case on every backend: some servers resolve a case
+    /// variant to the Forge table, and no product legacy table starts with it in any case.
+    fn refuse_forge_table(&self) -> Result<(), LegacyImportError> {
+        let prefix = FORGE_TABLE_PREFIX.as_bytes();
+        if self
+            .legacy_table
+            .as_bytes()
+            .get(..prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        {
+            return Err(LegacyImportError::ForgeTable {
+                table: self.legacy_table.clone(),
             });
         }
         Ok(())
@@ -860,6 +870,9 @@ impl LegacyImport {
             .map_err(|_| DbErr::Custom(format!("negative row count {count}")))
     }
 }
+
+/// The prefix of every Forge table's name.
+const FORGE_TABLE_PREFIX: &str = "aster_forge_";
 
 /// Legacy rows read per statement while computing [`DerivedValue::ComputedBytes`] values.
 const COMPUTE_BATCH_ROWS: usize = 500;

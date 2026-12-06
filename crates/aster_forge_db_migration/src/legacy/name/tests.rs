@@ -3,7 +3,7 @@ use std::hash::{BuildHasher, RandomState};
 
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
-use super::{ColumnName, TableName};
+use super::ColumnName;
 
 const CASE_INSENSITIVE: [DatabaseBackend; 2] = [DatabaseBackend::Sqlite, DatabaseBackend::MySql];
 
@@ -92,24 +92,5 @@ fn names_built_for_different_rules_are_never_equal() {
     assert_eq!(
         ColumnName::compared(DatabaseBackend::Sqlite, "Action"),
         ColumnName::compared(DatabaseBackend::MySql, "action")
-    );
-}
-
-#[test]
-fn table_names_follow_the_same_rules() {
-    for backend in CASE_INSENSITIVE {
-        assert_eq!(
-            TableName::compared(backend, "ASTER_FORGE_AUDIT_LOGS"),
-            TableName::compared(backend, "aster_forge_audit_logs"),
-            "{backend:?}"
-        );
-    }
-    assert_ne!(
-        TableName::compared(DatabaseBackend::Postgres, "ASTER_FORGE_AUDIT_LOGS"),
-        TableName::compared(DatabaseBackend::Postgres, "aster_forge_audit_logs")
-    );
-    assert_eq!(
-        TableName::compared(DatabaseBackend::Postgres, "Audit").as_str(),
-        "Audit"
     );
 }

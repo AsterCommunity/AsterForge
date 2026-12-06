@@ -1,11 +1,10 @@
-//! Column and table names compared as the backend compares identifiers.
+//! Column names compared as the backend compares column names.
 //!
 //! The import quotes every name it writes into SQL, so a configured name refers to whatever the
 //! backend resolves a quoted identifier to: on `PostgreSQL` only the exact spelling (`"ACTION"` and
 //! `action` are two columns), on `SQLite` and `MySQL` any ASCII case variant of a column name.
-//! Every comparison of a configured name with another name (one read from the catalog, the
-//! target's, a derived column's) goes through [`ColumnName`] or [`TableName`], so no comparison
-//! site picks its own form.
+//! Every comparison of a configured column name with another (one read from the catalog, a
+//! derived column's) goes through [`ColumnName`], so no comparison site picks its own form.
 
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
@@ -22,29 +21,6 @@ pub(crate) struct ColumnName<'a>(ComparedName<'a>);
 
 impl<'a> ColumnName<'a> {
     /// `raw` compared as `backend` compares column names.
-    pub(crate) const fn compared(backend: DatabaseBackend, raw: &'a str) -> Self {
-        Self(ComparedName::new(NameRule::of(backend), raw))
-    }
-
-    /// The spelling this name was built from.
-    pub(crate) const fn as_str(&self) -> &'a str {
-        self.0.spelling
-    }
-}
-
-/// A table name as the backend compares table names. It keeps the spelling it was built from,
-/// for error text and generated SQL.
-///
-/// On `MySQL` whether table names ignore case depends on the server (`lower_case_table_names`,
-/// usually on by default on Windows and macOS, off on Linux); without asking the server, names
-/// that differ only in ASCII case count as the same table there. The only comparison is the
-/// same-table refusal, where that errs on the safe side: it refuses a source the server might
-/// resolve to the Forge table.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) struct TableName<'a>(ComparedName<'a>);
-
-impl<'a> TableName<'a> {
-    /// `raw` compared as `backend` compares table names.
     pub(crate) const fn compared(backend: DatabaseBackend, raw: &'a str) -> Self {
         Self(ComparedName::new(NameRule::of(backend), raw))
     }

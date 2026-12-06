@@ -218,12 +218,12 @@ Forge 表有、旧行没有的列用 `DerivedColumn { column, value }` 描述，
 - `DerivedValue::PrefixedText { prefix, from }`：`prefix` 加旧列 `from` 的文本（例如幂等键 `legacy:<id>`），由数据库在 `INSERT … SELECT` 里计算。它可以是唯一键的一部分：冲突检查在任何写入之前就比较它，已导入的行也必须带着同一个值。
 - `DerivedValue::ComputedBytes { from, compute }`：数据库不能在所有后端上算出的值（SQLite 没有 SHA-256），由 `compute(&QueryResult)` 从旧行的 `from` 列算出。在拷贝事务里、插入之前对要插入的每一行算好（算失败就在任何写入之前拒绝），插入之后在同一事务里写入，所以没有已提交的行缺这个值。它不能是键，也不对中断后已导入的行做比较（它们在那次事务里已经写好）。需要单列整数主键。
 
-列名和表名按后端比较带引号标识符的规则比较，所有检查（旧表的列、派生列的查找、`SameTable`）用同一个规则：PostgreSQL 逐字节比较（`"ACTION"` 和 `action` 是两列，旧表多出的大小写变体算作导入会丢掉的列）；SQLite 和 MySQL 忽略 ASCII 大小写（配置的 `USER_ID` 对应旧表的 `user_id`）。MySQL 的表名是否区分大小写取决于服务器的 `lower_case_table_names`，导入不查询服务器，按忽略大小写处理：与 Forge 表只差大小写的源表名一律拒绝，宁可多拒绝也不删掉 Forge 表。
+列名按后端比较带引号标识符的规则比较，所有检查（旧表的列、派生列的查找）用同一个规则：PostgreSQL 逐字节比较（`"ACTION"` 和 `action` 是两列，旧表多出的大小写变体算作导入会丢掉的列）；SQLite 和 MySQL 忽略 ASCII 大小写（配置的 `USER_ID` 对应旧表的 `user_id`）。
 
 `run(manager)` 的步骤：
 
 1. **先检查，再修改**，失败时返回类型化的 `LegacyImportError`：
-   - `SameTable`：源表就是 Forge 表本身（`from_table` 指向了目标表），`run` 和 `discard` 都拒绝，否则删源表就删掉了 Forge 表；
+   - `ForgeTable`：源表名以 `aster_forge_` 开头（任何后端上都忽略 ASCII 大小写比较），也就是 `from_table` 指向了某张 Forge 表（本导入的目标或别的领域的表）。所有 Forge 表都带这个前缀，产品的旧表都不带，所以 `run` 和 `discard` 都在任何修改之前拒绝，否则导入后删源表就删掉了一张 Forge 表；
    - `TargetMissing`：Forge 没有先运行；
    - `ShapeMismatch { missing, unexpected }`：源表缺少映射的列，或有导入会丢掉的列（`missing` 用配置的拼写，`unexpected` 用旧表自己的拼写）；
    - `DuplicateKeys { key, values }`：旧表里有按字节比较重复的唯一键（Forge 的 key 列按字节比较；旧表丢了唯一索引或用了不按字节比较的 collation 时可能出现；`PrefixedText` 派生列按派生出的值比较），列出每个重复的值；

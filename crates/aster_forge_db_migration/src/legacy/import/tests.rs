@@ -23,35 +23,35 @@ fn import() -> LegacyImport {
 }
 
 #[test]
-fn a_source_differing_from_the_target_only_in_case_is_the_same_table_without_case() {
-    for backend in CASE_INSENSITIVE {
+fn forge_tables_are_refused_as_sources() {
+    for table in [
+        "aster_forge_things",
+        "aster_forge_audit_logs",
+        "ASTER_FORGE_x",
+        "Aster_Forge_Things",
+        "aster_forge_",
+    ] {
         let error = import()
-            .from_table("ASTER_FORGE_Things")
-            .refuse_same_table(backend)
-            .expect_err("same table without case");
+            .from_table(table)
+            .refuse_forge_table()
+            .expect_err("a Forge table");
         assert!(
-            matches!(&error, LegacyImportError::SameTable { table } if table == "ASTER_FORGE_Things"),
-            "{backend:?}: {error:?}"
+            matches!(&error, LegacyImportError::ForgeTable { table: named } if named == table),
+            "{table}: {error:?}"
         );
-        assert!(
-            import()
-                .from_table("aster_forge_things")
-                .refuse_same_table(backend)
-                .is_err(),
-            "{backend:?}"
-        );
-        import().refuse_same_table(backend).expect("another table");
     }
-    import()
-        .from_table("ASTER_FORGE_Things")
-        .refuse_same_table(DatabaseBackend::Postgres)
-        .expect("another table on PostgreSQL");
-    assert!(
+    for table in [
+        "legacy_things",
+        "audit_logs",
+        "aster_forge",
+        "my_aster_forge_things",
+        "",
+    ] {
         import()
-            .from_table("aster_forge_things")
-            .refuse_same_table(DatabaseBackend::Postgres)
-            .is_err()
-    );
+            .from_table(table)
+            .refuse_forge_table()
+            .expect("a legacy table");
+    }
 }
 
 #[test]

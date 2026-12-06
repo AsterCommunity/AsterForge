@@ -802,14 +802,16 @@ cutover: stop old instances before the new one migrates. (#139)
     below 1, so tables with only ids below 1 or none import too), keeps stored
     `AUTO_INCREMENT` ids of 0 on MySQL (a statement-scoped
     `NO_AUTO_VALUE_ON_ZERO`), drops the legacy table last, and is idempotent
-    (`NoLegacyTable`, `Imported { inserted, already_present }`). Column and
-    table names are compared as the backend compares quoted identifiers, in
-    every check (the legacy table's columns, derived-column lookups, the
-    `SameTable` refusal): exactly on PostgreSQL, so a quoted case variant of
-    an expected column is refused as unexpected rather than dropped with the
-    table, and without ASCII case on SQLite and MySQL, so an upper-case
-    configured name maps its lower-case column and a source named as the
-    Forge table in another case is refused (#287).
+    (`NoLegacyTable`, `Imported { inserted, already_present }`). Column names
+    are compared as the backend compares quoted identifiers, in every check
+    (the legacy table's columns, derived-column lookups): exactly on
+    PostgreSQL, so a quoted case variant of an expected column is refused as
+    unexpected rather than dropped with the table, and without ASCII case on
+    SQLite and MySQL, so an upper-case configured name maps its lower-case
+    column. A source whose name starts with `aster_forge_` (in any case, on
+    every backend) is a Forge table and refused with `ForgeTable` by `run`
+    and `discard` before anything changes, since dropping it would drop a
+    Forge table (#287).
   - `.discard(manager)` drops short-lived state (leases, login flows, pending
     tokens) without importing it.
   The module is marked `TODO(v1.0.0)`: it is deleted once AsterDrive (0.9.0
