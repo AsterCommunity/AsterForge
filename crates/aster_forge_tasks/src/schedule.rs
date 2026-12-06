@@ -18,11 +18,11 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aster_forge_logging::Instrument;
 use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
 use futures::FutureExt;
 use tokio_util::sync::CancellationToken;
-use tracing::Instrument;
 
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -100,7 +100,7 @@ pub struct ScheduledTaskClaimRenewal<'a> {
 #[async_trait::async_trait]
 pub trait ScheduledTaskStore: Clone + Send + Sync + 'static {
     /// Store error type.
-    type Error: std::fmt::Display + Send + Sync + 'static;
+    type Error: std::error::Error + Send + Sync + 'static;
 
     /// Ensures one scheduled task is present in the catalog. A task the catalog does not hold
     /// yet is due at once: its first due time is the store's reading.
@@ -638,9 +638,10 @@ pub async fn run_scheduled_periodic_task<
     }
 
     run_scheduled_periodic_iteration(&task)
-        .instrument(tracing::info_span!(
+        .instrument(aster_forge_logging::span!(
+            INFO,
             "bg_task",
-            task.name = task.key.name().as_str()
+            task = task.key.name().as_str()
         ))
         .await;
 
@@ -658,9 +659,10 @@ pub async fn run_scheduled_periodic_task<
         }
 
         run_scheduled_periodic_iteration(&task)
-            .instrument(tracing::info_span!(
+            .instrument(aster_forge_logging::span!(
+                INFO,
                 "bg_task",
-                task.name = task.key.name().as_str()
+                task = task.key.name().as_str()
             ))
             .await;
     }
@@ -711,16 +713,16 @@ pub async fn run_scheduled_claim_renewal_loop<Store>(
                 match result {
                     Ok(true) => {}
                     Ok(false) => {
-                        tracing::warn!(
-                            task.name = claim.key.name().as_str(),
+                        aster_forge_logging::warn!(
+                            task = claim.key.name().as_str(),
                             "scheduled task claim lost; stopping claim renewal"
                         );
                         return;
                     }
                     Err(error) => {
-                        tracing::warn!(
-                            task.name = claim.key.name().as_str(),
-                            error = %error,
+                        aster_forge_logging::warn!(
+                            task = claim.key.name().as_str(),
+                            error = &error as &dyn std::error::Error,
                             "scheduled task claim renewal failed; retrying next tick"
                         );
                     }
@@ -770,9 +772,9 @@ async fn run_scheduled_periodic_iteration<
         })
         .await
     {
-        tracing::warn!(
-            task.name = task.key.name().as_str(),
-            error = %error,
+        aster_forge_logging::warn!(
+            task = task.key.name().as_str(),
+            error = &error as &dyn std::error::Error,
             "failed to ensure scheduled task catalog row"
         );
         return;
@@ -796,9 +798,9 @@ async fn run_scheduled_periodic_iteration<
         Ok(Some(claim)) => claim,
         Ok(None) => return,
         Err(error) => {
-            tracing::warn!(
-                task.name = task.key.name().as_str(),
-                error = %error,
+            aster_forge_logging::warn!(
+                task = task.key.name().as_str(),
+                error = &error as &dyn std::error::Error,
                 "failed to claim scheduled task"
             );
             return;
@@ -811,17 +813,17 @@ async fn run_scheduled_periodic_iteration<
     // claim to expire.
     if task.shutdown_token.is_cancelled() {
         match task.store.release_scheduled_task_claim(&claim).await {
-            Ok(true) => tracing::info!(
-                task.name = task.key.name().as_str(),
+            Ok(true) => aster_forge_logging::info!(
+                task = task.key.name().as_str(),
                 "scheduled task claimed after its runtime was cancelled; claim released"
             ),
-            Ok(false) => tracing::warn!(
-                task.name = task.key.name().as_str(),
+            Ok(false) => aster_forge_logging::warn!(
+                task = task.key.name().as_str(),
                 "scheduled task claim was not released because ownership changed"
             ),
-            Err(error) => tracing::warn!(
-                task.name = task.key.name().as_str(),
-                error = %error,
+            Err(error) => aster_forge_logging::warn!(
+                task = task.key.name().as_str(),
+                error = &error as &dyn std::error::Error,
                 "failed to release a scheduled task claim; it expires after its TTL"
             ),
         }
@@ -845,9 +847,10 @@ async fn run_scheduled_periodic_iteration<
         Ok(outcome) => outcome,
         Err(panic) => {
             let panic_message = panic_payload_message(&panic);
-            tracing::error!(
-                task.name = task.key.name().as_str(),
-                "scheduled task panicked: {panic_message}"
+            aster_forge_logging::error!(
+                task = task.key.name().as_str(),
+                panic_message = %panic_message,
+                "scheduled task panicked"
             );
             (task.hooks.panic_outcome)(panic_message)
         }
@@ -856,9 +859,9 @@ async fn run_scheduled_periodic_iteration<
 
     renewal_stop.cancel();
     if let Err(error) = renewal_handle.await {
-        tracing::warn!(
-            task.name = task.key.name().as_str(),
-            error = %error,
+        aster_forge_logging::warn!(
+            task = task.key.name().as_str(),
+            error = &error as &dyn std::error::Error,
             "scheduled task claim renewal worker stopped unexpectedly"
         );
     }
@@ -875,17 +878,18 @@ async fn run_scheduled_periodic_iteration<
     .await;
     if let Err(panic) = record_result {
         let panic_message = panic_payload_message(&panic);
-        tracing::error!(
-            task.name = task.key.name().as_str(),
-            "scheduled task outcome recorder panicked: {panic_message}"
+        aster_forge_logging::error!(
+            task = task.key.name().as_str(),
+            panic_message = %panic_message,
+            "scheduled task outcome recorder panicked"
         );
         return;
     }
 
     let Some(next_run_at) = next_scheduled_run_at(finished_at, (task.interval_fn)(&task.state))
     else {
-        tracing::warn!(
-            task.name = task.key.name().as_str(),
+        aster_forge_logging::warn!(
+            task = task.key.name().as_str(),
             "scheduled task interval overflowed while computing next run"
         );
         return;
@@ -902,15 +906,15 @@ async fn run_scheduled_periodic_iteration<
     {
         Ok(true) => {}
         Ok(false) => {
-            tracing::warn!(
-                task.name = task.key.name().as_str(),
+            aster_forge_logging::warn!(
+                task = task.key.name().as_str(),
                 "scheduled task claim was not completed because ownership changed"
             );
         }
         Err(error) => {
-            tracing::warn!(
-                task.name = task.key.name().as_str(),
-                error = %error,
+            aster_forge_logging::warn!(
+                task = task.key.name().as_str(),
+                error = &error as &dyn std::error::Error,
                 "failed to complete scheduled task claim"
             );
         }

@@ -33,7 +33,7 @@ services = ["postgres", "mysql", "redis"]
 checks = ["test"]
 
 [package.metadata.docs.rs]
-features = ["logs", "mysql", "postgres", "process", "redis", "smtp"]
+features = ["mysql", "postgres", "process", "redis", "smtp"]
 
 [features]
 default = []
@@ -50,7 +50,6 @@ postgres = ["database-core", "sea-orm/runtime-tokio"]
 # MySQL 8's `caching_sha2_password` needs TLS or sqlx's RSA key exchange on a plaintext
 # connection whose credentials the server hasn't cached yet; the test containers speak plaintext.
 mysql = ["database-core", "sea-orm/runtime-tokio", "dep:sqlx", "sqlx/mysql-rsa"]
-logs = ["dep:tracing-subscriber", "dep:tracing"]
 
 [dependencies]
 aster_forge_http = { workspace = true, optional = true }
@@ -63,8 +62,6 @@ tokio = { workspace = true, optional = true }
 redis = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }
-tracing-subscriber = { workspace = true, features = ["fmt"], optional = true }
-tracing = { workspace = true, features = ["std"], optional = true }
 
 [dev-dependencies]
 # The container tests connect to PostgreSQL and MySQL: like every crate's tests, they select the

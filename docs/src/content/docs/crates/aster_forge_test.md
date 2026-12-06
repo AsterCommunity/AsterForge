@@ -54,7 +54,6 @@ db.close().await?;
 - `process`：启用真实子进程 guard 和 loopback 临时端口分配。
 - `redis` / `postgres` / `mysql`：启用对应数据服务的容器 helper，各自隐含 `containers`。`postgres` / `mysql` 只开启 sea-orm 不带 TLS 的 `runtime-tokio`（容器走明文），被测 crate 的数据库 TLS 后端经 `aster_forge_db` 选；原来的 `postgres-native-tls` / `mysql-native-tls` 已删除。
 - `smtp`：启用 Mailpit 容器、SMTP endpoint、消息清理和消息计数 API，隐含 `containers`。
-- `logs`：启用局部日志捕获，并显式启用所需的 `tracing/std`；独立消费时不依赖其他 crate 的 feature 合并。
 
 ```toml
 [dev-dependencies]
@@ -218,4 +217,4 @@ process.assert_running();
 
 Unix 容器状态目录包含 effective UID，并验证目录所有者与其他用户写权限。锁文件通过目录句柄相对打开，不跟随符号链接、不截断；状态以唯一 `0600` 临时文件原子替换，读取有 16 MiB 上限。拒绝 unsafe 目录/文件，不自动 chmod、删除或迁移旧状态；旧共享测试容器数据由测试所有者按保留策略处理。
 
-`logs` feature 提供 `logs::CapturedLogs`：`capture` 捕获同步调用，`capture_future` 为异步 future 的每次 poll 安装局部 subscriber，`text` 读取结果，不设置全局 subscriber。用于真实日志的脱敏、控制字符与记录边界回归测试。
+日志捕获不在这里：`aster_forge_logging` 的 `test-support` feature 提供 `test_support::CapturedLogs`（结构化的 `events()` 和逐行的 `text()`），原来的 `logs` feature 和 `logs::CapturedLogs` 已删除（#295），见 [aster_forge_logging](/crates/aster_forge_logging/#测试)。

@@ -64,16 +64,20 @@ fn layer(format: LogFormat, writer: NonBlocking, ansi: bool) -> BoxedLayer {
         .with_writer(writer)
         .with_ansi(ansi);
     // Debug builds point at the call site; release builds keep lines short.
-    #[cfg(debug_assertions)]
-    let layer = layer.with_file(true).with_line_number(true);
+    let location = cfg!(debug_assertions);
     match format {
-        LogFormat::Text => Box::new(layer),
-        LogFormat::Json => Box::new(layer.json()),
+        LogFormat::Text => Box::new(layer.with_file(location).with_line_number(location)),
+        LogFormat::Json => Box::new(
+            layer
+                .fmt_fields(tracing_subscriber::fmt::format::JsonFields::new())
+                .event_format(json::JsonLines::new(location)),
+        ),
     }
 }
 
 mod cleanup;
 mod file_names;
+pub(crate) mod json;
 mod rotating;
 
 #[cfg(test)]

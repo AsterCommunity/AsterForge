@@ -448,7 +448,7 @@ impl RuntimeComponentRegistry {
         let mut reports = Vec::with_capacity(self.shutdown.len());
         for index in self.shutdown_order() {
             let registered = &mut self.shutdown[index];
-            tracing::info!(phase = registered.phase_name, "starting shutdown phase");
+            aster_forge_logging::info!(phase = registered.phase_name, "starting shutdown phase");
             let started_at = std::time::Instant::now();
             let status = run_shutdown_phase(registered.timeout, &mut registered.phase).await;
             let duration = started_at.elapsed();
@@ -506,7 +506,7 @@ impl RuntimeComponentRegistry {
             return;
         }
         if !visiting.insert(component_name) {
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 component = component_name,
                 "runtime component dependency cycle detected during shutdown ordering"
             );
@@ -658,7 +658,7 @@ impl RuntimeComponentBuilder<'_> {
         if self.registry.shutdown.iter().any(|registered| {
             registered.component_name == component_name && registered.phase_name == phase_name
         }) {
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 component = component_name,
                 phase = phase_name,
                 "duplicate shutdown phase registration"
@@ -1038,33 +1038,13 @@ mod tests {
         );
     }
 
-    #[derive(Clone)]
-    struct SharedLogBuffer(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for SharedLogBuffer {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     #[tokio::test]
     async fn duplicate_shutdown_phase_registration_warns_and_still_runs_both() {
         let order = Arc::new(Mutex::new(Vec::new()));
-        let buffer = SharedLogBuffer(Arc::new(Mutex::new(Vec::new())));
-        let writer = buffer.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .without_time()
-            .finish();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
 
         let mut registry = RuntimeComponentRegistry::new();
-        tracing::subscriber::with_default(subscriber, || {
+        logs.capture(|| {
             let mut component = registry.component("audit");
             for run in [1_u8, 2] {
                 component.shutdown("audit_flush", None, {
@@ -1080,8 +1060,7 @@ mod tests {
             }
         });
 
-        let logs = String::from_utf8(buffer.0.lock().unwrap().clone())
-            .expect("log output should be valid UTF-8");
+        let logs = logs.text();
         assert!(
             logs.contains("duplicate shutdown phase registration"),
             "expected duplicate registration warning, got: {logs}"

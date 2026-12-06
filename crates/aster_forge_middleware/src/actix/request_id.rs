@@ -2,16 +2,18 @@
 //!
 //! The middleware assigns a UUID v4 to every request, stores it in request
 //! extensions, adds it to the `X-Request-ID` response header, and instruments
-//! the downstream service call with a tracing span containing request metadata.
+//! the downstream service call with a `request` span: the request id, the method and the matched
+//! route pattern (`route`, `"unmatched"` when no resource matches), never the raw path, which can
+//! carry tokens and identifiers.
 
 use actix_web::{
     Error, HttpMessage,
     dev::{Service, ServiceRequest, ServiceResponse, Transform, forward_ready},
     http::header::{HeaderName, HeaderValue},
 };
+use aster_forge_logging::Instrument;
 use futures::future::{LocalBoxFuture, Ready, ok};
 use std::rc::Rc;
-use tracing::Instrument;
 
 /// Request id value stored in Actix request extensions.
 #[derive(Clone, Debug)]
@@ -58,16 +60,17 @@ where
         let svc = self.service.clone();
         let request_id = uuid::Uuid::new_v4().to_string();
         let method = req.method().to_string();
-        let path = req.path().to_string();
+        let route = req.match_pattern();
 
         req.extensions_mut().insert(RequestId(request_id.clone()));
 
-        let span = tracing::info_span!(
+        let span = aster_forge_logging::span!(
+            INFO,
             "request",
             request_id = %request_id,
             method = %method,
-            path = %path,
-            user_id = tracing::field::Empty,
+            route = route.as_deref().unwrap_or("unmatched"),
+            user_id = _,
         );
 
         Box::pin(

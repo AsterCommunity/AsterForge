@@ -620,7 +620,7 @@ async fn connect_split_reader(handles: &DbHandles) -> Result<Option<DatabaseConn
 ///
 /// Returns an error when the database operation fails.
 pub async fn ping_database(db: &DatabaseConnection) -> Result<()> {
-    tracing::debug!("pinging database health check");
+    aster_forge_logging::debug!("pinging database health check");
     db.ping().await.map_err(DbError::from)
 }
 
@@ -760,10 +760,10 @@ async fn connect_once(
     let db = db.map_err(|error| redacted_connection_error(&error, &url))?;
 
     let backend = db.get_database_backend();
-    tracing::info!(backend = ?backend, "database connected");
+    aster_forge_logging::info!(backend = ?backend, "database connected");
 
     if is_sqlite {
-        tracing::info!(max_connections, "applying SQLite PRAGMA optimizations");
+        aster_forge_logging::info!(max_connections, "applying SQLite PRAGMA optimizations");
         // PRAGMA failures classify through DbError::from: transient lock contention
         // (SQLITE_BUSY while another process initializes the file) stays retryable,
         // persistent failures (permissions, corrupt file) fail fast.

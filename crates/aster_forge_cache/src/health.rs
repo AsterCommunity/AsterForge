@@ -83,7 +83,7 @@ pub async fn check_cache_component(
 ) -> HealthComponentReport {
     let configured_backend = config.normalized_backend();
     if configured_backend != cache.backend_name() {
-        tracing::debug!(
+        aster_forge_logging::debug!(
             configured_backend = %configured_backend,
             active_backend = cache.backend_name(),
             "cache backend is using fallback"
@@ -102,7 +102,7 @@ pub async fn check_cache_component(
 
     match cache.health_check().await {
         Ok(()) => {
-            tracing::debug!(
+            aster_forge_logging::debug!(
                 backend = cache.backend_name(),
                 "cache health check succeeded"
             );
@@ -110,7 +110,11 @@ pub async fn check_cache_component(
                 .with_detail("active_backend", cache.backend_name())
         }
         Err(error) => {
-            tracing::debug!(backend = cache.backend_name(), error = %error, "cache health check failed");
+            aster_forge_logging::debug!(
+                backend = cache.backend_name(),
+                error = &error as &dyn std::error::Error,
+                "cache health check failed"
+            );
             HealthComponentReport::unhealthy(
                 CACHE_HEALTH_CHECK,
                 format!(

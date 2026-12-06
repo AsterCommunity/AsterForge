@@ -186,14 +186,14 @@ pub async fn run_required_startup_phase<F, Fut, T, E>(
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<T, E>>,
-    E: std::fmt::Display,
+    E: std::error::Error + 'static,
 {
-    tracing::info!(phase = name, "starting startup phase");
+    aster_forge_logging::info!(phase = name, "starting startup phase");
     let started_at = Instant::now();
     match phase().await {
         Ok(value) => {
             let duration = started_at.elapsed();
-            tracing::info!(phase = name, ?duration, "startup phase completed");
+            aster_forge_logging::info!(phase = name, ?duration, "startup phase completed");
             Ok(StartupPhaseOutcome {
                 value,
                 report: StartupPhaseReport {
@@ -206,7 +206,12 @@ where
         }
         Err(error) => {
             let duration = started_at.elapsed();
-            tracing::error!(phase = name, ?duration, %error, "startup phase failed");
+            aster_forge_logging::error!(
+                phase = name,
+                ?duration,
+                error = &error as &dyn std::error::Error,
+                "startup phase failed"
+            );
             Err(error)
         }
     }
@@ -226,7 +231,7 @@ where
     Fut: Future<Output = Result<(), E>>,
     E: Into<PhaseError>,
 {
-    tracing::info!(phase = name, "starting startup phase");
+    aster_forge_logging::info!(phase = name, "starting startup phase");
     let started_at = Instant::now();
     let status = match phase().await {
         Ok(()) => StartupPhaseStatus::Succeeded,
@@ -246,10 +251,10 @@ where
 fn log_startup_phase_status(name: &'static str, duration: Duration, status: &StartupPhaseStatus) {
     match status {
         StartupPhaseStatus::Succeeded => {
-            tracing::info!(phase = name, ?duration, "startup phase completed");
+            aster_forge_logging::info!(phase = name, ?duration, "startup phase completed");
         }
         StartupPhaseStatus::SkippedAfterFailure(error) => {
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 phase = name,
                 ?duration,
                 error = error.as_ref() as &dyn Error,
@@ -257,7 +262,7 @@ fn log_startup_phase_status(name: &'static str, duration: Duration, status: &Sta
             );
         }
         StartupPhaseStatus::Failed(error) => {
-            tracing::error!(
+            aster_forge_logging::error!(
                 phase = name,
                 ?duration,
                 error = error.as_ref() as &dyn Error,
@@ -369,7 +374,7 @@ impl StartupCoordinator {
         let mut reports = Vec::with_capacity(self.phases.len());
 
         for phase in &mut self.phases {
-            tracing::info!(phase = phase.name, "starting startup phase");
+            aster_forge_logging::info!(phase = phase.name, "starting startup phase");
             let started_at = Instant::now();
             let result = AssertUnwindSafe(async { (phase.phase)().await })
                 .catch_unwind()
@@ -584,10 +589,11 @@ mod tests {
 
     #[tokio::test]
     async fn run_required_startup_phase_returns_product_value() {
-        let outcome =
-            run_required_startup_phase("build_state", || async { Ok::<_, String>("state") })
-                .await
-                .expect("phase should succeed");
+        let outcome = run_required_startup_phase("build_state", || async {
+            Ok::<_, std::io::Error>("state")
+        })
+        .await
+        .expect("phase should succeed");
 
         assert_eq!(outcome.value, "state");
         assert_eq!(outcome.report.name, "build_state");
@@ -601,12 +607,12 @@ mod tests {
     #[tokio::test]
     async fn run_required_startup_phase_preserves_product_error() {
         let error = run_required_startup_phase("build_state", || async {
-            Err::<(), _>("database unavailable")
+            Err::<(), _>(std::io::Error::other("database unavailable"))
         })
         .await
         .expect_err("phase should return product error");
 
-        assert_eq!(error, "database unavailable");
+        assert_eq!(error.to_string(), "database unavailable");
     }
 
     #[tokio::test]

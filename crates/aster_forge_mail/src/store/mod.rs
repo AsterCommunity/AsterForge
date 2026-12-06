@@ -593,7 +593,7 @@ impl MailOutboxStore {
         on_failed: OnFailed,
     ) -> std::result::Result<DispatchStats, E>
     where
-        E: From<MailOutboxStoreError> + std::fmt::Display,
+        E: From<MailOutboxStoreError> + std::error::Error + 'static,
         Deliver: FnMut(MailOutboxDelivery<MailOutboxEntry>) -> DeliverFut,
         DeliverFut: Future<Output = std::result::Result<(), E>>,
         OnSent: FnMut(MailOutboxDispatchContext, i32, String) -> OnSentFut,

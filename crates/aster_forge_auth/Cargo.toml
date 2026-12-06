@@ -149,7 +149,7 @@ login-backoff = [
     "dep:aster_forge_crypto",
     "aster_forge_crypto/sha256",
     "dep:aster_forge_validation",
-    "dep:tracing",
+    "dep:aster_forge_logging",
 ]
 # The one local-password entry point: identifier parsing, backoff check,
 # lookup, one hash (dummy for unknown accounts), then the account. No JWT.
@@ -177,7 +177,7 @@ mfa = [
     "dep:percent-encoding",
     "dep:rand",
     "dep:sha1",
-    "dep:tracing",
+    "dep:aster_forge_logging",
     "dep:zeroize",
 ]
 # One-time verification tokens (links and codes) and the cooldowns between sends, in
@@ -206,6 +206,7 @@ aster_forge_crypto = { workspace = true, optional = true }
 # Never a TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
+aster_forge_logging = { workspace = true, optional = true }
 aster_forge_utils.workspace = true
 aster_forge_validation = { workspace = true, optional = true }
 async-trait = { workspace = true, optional = true }
@@ -224,7 +225,6 @@ serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }
 tokio-util = { workspace = true, optional = true }
-tracing = { workspace = true, optional = true }
 uuid.workspace = true
 zeroize = { workspace = true, optional = true }
 

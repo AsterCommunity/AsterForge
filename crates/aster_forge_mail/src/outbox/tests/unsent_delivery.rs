@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 
-use super::{NonCloneDispatchRow, config, row, send};
+use super::{NonCloneDispatchRow, ProductError, config, row, send};
 use crate::{MailOutboxClaim, MailOutboxDelivery, MailOutboxMark, dispatch_mail_outbox};
 
 /// Two rows; `deliver` sends the first and returns `Ok(())` for the second without sending it.
@@ -28,11 +28,11 @@ async fn a_delivery_that_returns_ok_without_sending_is_retried() {
         &sender,
         |_batch_size| {
             let listed = rows.lock().expect("rows").take().unwrap_or_default();
-            async { Ok::<_, String>(listed) }
+            async { Ok::<_, ProductError>(listed) }
         },
         |listed: NonCloneDispatchRow, window| async move {
             let fence = listed.id;
-            Ok::<_, String>(Some(MailOutboxClaim {
+            Ok::<_, ProductError>(Some(MailOutboxClaim {
                 row: listed,
                 fence,
                 window_left: window,
@@ -47,13 +47,13 @@ async fn a_delivery_that_returns_ok_without_sending_is_retried() {
         },
         |fence, _attempt| {
             marked_sent.lock().expect("sent").push(fence);
-            async { Ok::<_, String>(MailOutboxMark::Applied) }
+            async { Ok::<_, ProductError>(MailOutboxMark::Applied) }
         },
         |fence, _attempt_count, _delay, error| {
             retried.lock().expect("retried").push((fence, error));
-            async { Ok::<_, String>(MailOutboxMark::Applied) }
+            async { Ok::<_, ProductError>(MailOutboxMark::Applied) }
         },
-        |_fence, _attempt_count, _error| async { Ok::<_, String>(MailOutboxMark::Applied) },
+        |_fence, _attempt_count, _error| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
         |context, _attempt_count, subject| {
             on_sent.lock().expect("on_sent").push((context.id, subject));
             async {}
@@ -109,11 +109,11 @@ async fn a_stashed_delivery_sent_for_another_row_marks_neither_sent() {
         &sender,
         |_batch_size| {
             let listed = rows.lock().expect("rows").take().unwrap_or_default();
-            async { Ok::<_, String>(listed) }
+            async { Ok::<_, ProductError>(listed) }
         },
         |listed: NonCloneDispatchRow, window| async move {
             let fence = listed.id;
-            Ok::<_, String>(Some(MailOutboxClaim {
+            Ok::<_, ProductError>(Some(MailOutboxClaim {
                 row: listed,
                 fence,
                 window_left: window,
@@ -128,12 +128,12 @@ async fn a_stashed_delivery_sent_for_another_row_marks_neither_sent() {
             drop(delivery);
             send(stashed).await
         },
-        |_fence, _attempt| async { Ok::<_, String>(MailOutboxMark::Applied) },
+        |_fence, _attempt| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
         |fence, _attempt_count, _delay, error| {
             retried.lock().expect("retried").push((fence, error));
-            async { Ok::<_, String>(MailOutboxMark::Applied) }
+            async { Ok::<_, ProductError>(MailOutboxMark::Applied) }
         },
-        |_fence, _attempt_count, _error| async { Ok::<_, String>(MailOutboxMark::Applied) },
+        |_fence, _attempt_count, _error| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
         |_context, _attempt_count, _subject| async { panic!("no row was sent") },
         |_context, _attempt_count, _error| async {},
     )

@@ -8,7 +8,10 @@ pub(super) async fn api_not_found() -> HttpResponse {
     match ErrorResponse::endpoint_not_found() {
         Ok(error) => HttpResponse::NotFound().json(error),
         Err(error) => {
-            tracing::error!(%error, "invalid product response code classification");
+            aster_forge_logging::error!(
+                error = &error as &dyn std::error::Error,
+                "invalid product response code classification"
+            );
             HttpResponse::InternalServerError().finish()
         }
     }

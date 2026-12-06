@@ -841,7 +841,7 @@ async fn the_redis_eviction_setting_is_checked_against_a_real_redis() {
         Ok(_) => panic!("the default must refuse an evicting Redis"),
     }
 
-    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let accepted = logs
         .capture_future(GcraLimiter::new(
             std::sync::Arc::clone(&cache),
@@ -880,7 +880,7 @@ async fn an_acl_denying_info_memory_stops_only_require_no_eviction() {
             .expect("Redis cache should connect"),
     );
 
-    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let accepted = logs
         .capture_future(GcraLimiter::new(
             std::sync::Arc::clone(&cache),

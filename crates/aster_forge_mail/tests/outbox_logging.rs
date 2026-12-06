@@ -6,6 +6,11 @@ use aster_forge_mail::{
 };
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 
+/// The product's error: only its text, which these rows try to forge log records with.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct ProductError(String);
+
 struct StoredRow {
     id: i64,
     idempotency_key: IdempotencyKey,
@@ -39,7 +44,7 @@ impl MailOutboxDispatchRow for StoredRow {
 #[tokio::test]
 async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() {
     for attempt_count in [0, 2] {
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         let stats = logs
             .capture_future(dispatch_mail_outbox(
                 &MailOutboxDispatchConfig::new(
@@ -49,7 +54,7 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
                 ),
                 &memory_sender(),
                 move |_| async move {
-                    Ok::<_, String>(vec![StoredRow {
+                    Ok::<_, ProductError>(vec![StoredRow {
                         id: 7,
                         idempotency_key: IdempotencyKey::parse("login:7").expect("a key"),
                         attempt_count,
@@ -59,16 +64,16 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
                     }])
                 },
                 |row, window| async move {
-                    Ok::<_, String>(Some(MailOutboxClaim {
+                    Ok::<_, ProductError>(Some(MailOutboxClaim {
                         row,
                         fence: (),
                         window_left: window,
                     }))
                 },
-                |_| async { Err::<(), _>("transport\nforged\u{1b}[31m".to_string()) },
-                |(), _| async { Ok::<_, String>(MailOutboxMark::Applied) },
-                |(), _, _, _| async { Ok::<_, String>(MailOutboxMark::Applied) },
-                |(), _, _| async { Ok::<_, String>(MailOutboxMark::Applied) },
+                |_| async { Err::<(), _>(ProductError("transport\nforged\u{1b}[31m".to_owned())) },
+                |(), _| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
+                |(), _, _, _| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
+                |(), _, _| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
                 |_, _, _| async {},
                 |_, _, _| async {},
             ))
@@ -82,7 +87,7 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
         assert_eq!(text.lines().count(), 5, "{text}");
         assert_eq!(
             text.lines()
-                .filter(|line| line.starts_with(" WARN "))
+                .filter(|line| line.starts_with("WARN "))
                 .count(),
             1,
             "{text}"
