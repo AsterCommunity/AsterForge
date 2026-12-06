@@ -1008,6 +1008,26 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **An invalid `trusted_proxies` entry refuses startup (breaking, #296)** — an entry that was
+  neither an IP address nor a CIDR network used to be skipped after a warning, and the service
+  started without that proxy in its trusted set, so every client behind it resolved to the
+  proxy's address (one rate-limit bucket, one audit IP). `aster_forge_utils::net` now holds the
+  validated list `TrustedProxies`: `TrustedProxies::parse(&entries)` refuses the whole list at
+  the first empty or invalid entry with the new `TrustedProxyError`
+  (`Empty`, `InvalidNetwork`, `InvalidAddress`, each with the entry's position from 1 and its
+  text), and with the `serde` feature it deserializes from a list of strings, so a product whose
+  configuration field is `TrustedProxies` fails at configuration load. `contains(ip)` replaces
+  `is_trusted_proxy`; `parse_trusted_proxies` and `is_trusted_proxy` are removed, and
+  `real_ip_from_forwarded_for` takes `&TrustedProxies`. In `aster_forge_middleware` every
+  trusted-proxy entry point takes the parsed list and the raw-string variants are gone: Actix
+  `TrustedProxyIpKeyExtractor::new(TrustedProxies)` (`from_trusted` removed),
+  `build_ip_rate_limit_config{,_with_rejection_response}(limit, TrustedProxies, ..)`,
+  `client_ip::real_ip_from_headers(headers, peer, &TrustedProxies)` (`real_ip_from_trusted_headers`
+  removed, in both Actix and Axum), Axum `client_ip(request, &TrustedProxies)` and
+  `IpRateLimitConfig::{new, with_clock}(.., TrustedProxies, ..)`. Migration: declare the
+  configuration field as `TrustedProxies` (enable `aster_forge_utils/serde`), or call
+  `TrustedProxies::parse` once at startup and fail on its error; pass the list where the
+  `&[String]` or `Vec<IpNet>` went.
 - **Store clocks read only after a lock: lock witnesses and `StoreClock` (breaking, #286, #256)**
   — a store method that locks a row and then checks time (an expiry, a cooldown, a claim
   deadline) must read the clock after the lock ("D1"), or a wait for the lock is missing from the
