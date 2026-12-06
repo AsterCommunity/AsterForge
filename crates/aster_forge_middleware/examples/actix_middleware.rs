@@ -4,17 +4,24 @@ use actix_web::{
     dev::{Service, ServiceRequest},
     web,
 };
+use aster_forge_cache::{
+    CacheConfig, CacheMetrics, GcraFallback, GcraLimiter, RedisEvictionPolicy, create_cache,
+};
 use aster_forge_middleware::actix::{
     cors::{
         CorsAllowedOrigins, CorsMiddlewareError, CorsMiddlewareErrorKind, RuntimeCors,
         RuntimeCorsConfig, RuntimeCorsPolicy,
     },
     csrf::{self, CsrfTokenNames, RequestSourceMode},
-    rate_limit::{GcraLimitConfig, RateLimit, build_ip_rate_limit_config_with_rejection_response},
+    rate_limit::{
+        GcraLimitConfig, RateLimit, RateLimitTier,
+        build_ip_rate_limit_config_with_rejection_response,
+    },
     request_id::RequestIdMiddleware,
     security_headers::default_headers,
 };
-use aster_forge_utils::net::TrustedProxies;
+use aster_forge_middleware::shared::rate_limit::RateLimitMetrics;
+use aster_forge_utils::{net::TrustedProxies, reverse_dns::ReverseDns};
 use futures::{
     FutureExt,
     future::{Either, ready},
@@ -96,13 +103,26 @@ async fn main() -> io::Result<()> {
             .map_err(io::Error::other)?,
         public_origins: vec!["http://localhost:5173".into()],
     });
-    let governor = build_ip_rate_limit_config_with_rejection_response(
-        // A product deserializes this from its `[rate_limit]` tiers.
-        GcraLimitConfig::new(
-            NonZeroU64::new(1).ok_or_else(|| io::Error::other("invalid period"))?,
-            NonZeroU32::new(20).ok_or_else(|| io::Error::other("invalid burst"))?,
-        )
-        .map_err(io::Error::other)?,
+    // The product's cache and its one GCRA limiter, built once at startup. A memory cache keeps
+    // each tier in process; a Redis cache makes every tier one limit across the deployment.
+    let cache = create_cache(&CacheConfig::default(), CacheMetrics::disabled()).await;
+    let limiter = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction)
+        .await
+        .map_err(io::Error::other)?;
+    let api_limit = build_ip_rate_limit_config_with_rejection_response(
+        &limiter,
+        RateLimitTier::new(
+            ReverseDns::new("com.example.service.rate-limit.api"),
+            // A product deserializes this from its `[rate_limit]` tiers.
+            GcraLimitConfig::new(
+                NonZeroU64::new(1).ok_or_else(|| io::Error::other("invalid period"))?,
+                NonZeroU32::new(20).ok_or_else(|| io::Error::other("invalid burst"))?,
+            )
+            .map_err(io::Error::other)?,
+            // Abuse protection: degrade to this instance's bucket while Redis is unavailable.
+            GcraFallback::Local,
+            RateLimitMetrics::disabled(),
+        ),
         // A product deserializes this from its configuration; an invalid entry refuses startup.
         TrustedProxies::default(),
         |wait, mut response| {
@@ -138,7 +158,7 @@ async fn main() -> io::Result<()> {
                 "/health",
                 web::get().to(|| async { HttpResponse::Ok().body("healthy") }),
             )
-            .wrap(RateLimit::new(&governor))
+            .wrap(RateLimit::new(&api_limit))
             .wrap(runtime_cors())
             .wrap(default_headers())
             .wrap(RequestIdMiddleware);

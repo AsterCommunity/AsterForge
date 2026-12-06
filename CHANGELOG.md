@@ -49,6 +49,52 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Deployment-wide rate limiting on a shared cache (breaking, #190)** — every
+  `aster_forge_middleware` rate limiter is now one `RateLimitTier` (an id, its
+  `GcraLimitConfig`, its `GcraFallback` and its `RateLimitMetrics`) built on the
+  product's one `aster_forge_cache::GcraLimiter`, and the mode follows the cache
+  actually constructed: on a memory cache (including a Redis configuration that
+  fell back to memory at startup) it is `governor`'s in-process limiter exactly
+  as before; on Redis every request takes exactly one cache GCRA acquisition,
+  with no local pre-check, so a tier enforces one limit across every instance.
+  Each tier logs its mode once at INFO (`rate limit tier ready` with
+  `rate_limit_tier`, `backend`, `scope`, `fallback`).
+  - **Cache scope.** `aster_forge_cache` adds `CacheScope::{Process, Shared}` and
+    `CacheBackend::scope()` (memory `Process`, Redis `Shared`), with no default
+    implementation, and `GcraLimiter::{scope, backend_name}`.
+  - **Outage.** While Redis is unavailable each tier applies its explicit
+    `GcraFallback`: `Local` (abuse protection) decides with this instance's
+    bucket, `Refuse` (credential guards) answers 429 with one period as
+    `Retry-After`. A command error refuses on both. One WARN per tier and
+    outage, repeats at DEBUG, one INFO when the shared store decides again.
+    `RateLimitRejection::reason()` tells `QuotaExhausted` from `NoDecision`
+    (`RateLimitRejectionReason`), so an Axum rejection mapper or a keyed
+    caller can answer a missing decision with its own 5xx.
+  - **Keys.** On a shared cache a key is stored as
+    `{tier id}/{SHA-256 of RateLimitKey::identity()}`, never in clear text.
+  - **Metrics.** Each decision is a `RateLimitEvent { tier, outcome, source }`
+    (`admitted` / `limited` / `refused`; `process` / `shared` /
+    `local_fallback`) sent to the tier's `RateLimitMetricsRecorder`;
+    `RateLimitClientMetrics` (feature `metrics`) counts them under
+    `aster.http.rate_limit.decisions`.
+
+  Migration:
+  - `CacheBackend` implementors and wrappers add `scope()`: forward it, or
+    return the backend's own scope.
+  - Build one `GcraLimiter::new(cache, cfg.rate_limit.redis_eviction).await?`
+    at startup (it runs the Redis checks and refuses to start when they fail)
+    and one `RateLimitTier::new(id, limit, fallback, metrics)` per tier, with a
+    reverse-DNS id of its own.
+  - `RateLimiterConfig::{new, with_clock}(&limiter, tier, extractor[, clock])`
+    replace `(quota, extractor[, clock])`;
+    `build_ip_rate_limit_config{,_with_rejection_response}(&limiter, tier,
+    trusted[, response])`, the Axum `IpRateLimitConfig::{new,
+    with_clock}(enabled, &limiter, tier, trusted, rejection[, clock])` and
+    `NormalizedStringRateLimiter::{new, with_clock}(enabled, &limiter, tier[,
+    clock])` take the limiter and the tier where they took a limit.
+  - `NormalizedStringRateLimiter::check` is `async`: `check(key).await`.
+  - `RateLimitKeyExtractor::Key` is bounded by `RateLimitKey` (implemented for
+    `IpAddr` and `String`); a custom key type implements `identity()`.
 - **SQL text reaches the database query metrics: `aster_forge_db::ExecuteSql` (#191)** — SeaORM's
   `ConnectionTrait::execute_unprepared` skips the metric callback that
   `Database::connect(..).metrics(..)` installs, and SeaORM keeps that callback private, so every

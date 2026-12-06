@@ -2,13 +2,15 @@
 //!
 //! This module keeps product-neutral rate-limit mechanics in Forge while leaving
 //! product response envelopes and protocol-specific error bodies in application
-//! crates. It wraps the [`governor`] crate's keyed rate limiter directly and
+//! crates. Each config is one [`RateLimitTier`] on the product's [`GcraLimiter`]:
+//! the [`governor`] crate's keyed rate limiter in process on a memory cache, or
+//! the cache's GCRA once across the deployment on a shared cache (Redis). It
 //! provides:
 //!
 //! - [`RateLimitKeyExtractor`], the key-extraction and rejection-response
 //!   contract used by the middleware;
 //! - [`RateLimiterConfig`], a cloneable configuration that shares one quota
-//!   state across Actix workers and sweeps its own expired buckets;
+//!   state across Actix workers (and, on a shared cache, across instances);
 //! - [`RateLimit`], the Actix middleware installed via [`actix_web::dev::Transform`];
 //! - a trusted-proxy-aware IP key extractor ([`TrustedProxyIpKeyExtractor`]);
 //! - small helpers for building IP configs from non-zero
@@ -17,7 +19,6 @@
 //!   emails, or other normalized business keys (see [`NormalizedStringRateLimiter`]).
 
 use std::fmt;
-use std::hash::Hash;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
@@ -25,15 +26,16 @@ use actix_web::body::EitherBody;
 use actix_web::dev::{Service, ServiceRequest, ServiceResponse, Transform, forward_ready};
 use actix_web::http::header::ContentType;
 use actix_web::{Error, HttpResponse, HttpResponseBuilder};
+use aster_forge_cache::GcraLimiter;
 use aster_forge_utils::net::TrustedProxies;
 use futures::future::{LocalBoxFuture, Ready, err, ok};
-use governor::Quota;
 use governor::clock::{Clock, DefaultClock};
 
 pub use crate::shared::rate_limit::{
-    GcraLimitConfig, NormalizedStringRateLimiter, RateLimitRejection, retry_after_seconds,
+    GcraLimitConfig, NormalizedStringRateLimiter, RateLimitKey, RateLimitRejection,
+    RateLimitRejectionReason, RateLimitTier, retry_after_seconds,
 };
-use crate::shared::rate_limit::{RateLimitRefusal, SweepingKeyedLimiter};
+use crate::shared::rate_limit::{RateLimitRefusal, TierLimiter};
 
 /// Product-neutral contract for deriving a rate-limit key from a request and
 /// rendering the rejection response when a key exceeds its quota.
@@ -43,8 +45,9 @@ use crate::shared::rate_limit::{RateLimitRefusal, SweepingKeyedLimiter};
 /// can always derive a key (e.g. [`TrustedProxyIpKeyExtractor`], which falls
 /// back to the peer address or loopback) simply never return `Err`.
 pub trait RateLimitKeyExtractor: Send + Sync + 'static {
-    /// The bucket key. Distinct keys never share quota state.
-    type Key: Hash + Eq + Clone + Send + Sync + 'static;
+    /// The bucket key. Distinct keys never share quota state; on a shared cache a key is its
+    /// [`RateLimitKey::identity`], hashed before it reaches the cache.
+    type Key: RateLimitKey;
 
     /// Derives the bucket key for a request.
     ///
@@ -66,15 +69,16 @@ pub trait RateLimitKeyExtractor: Send + Sync + 'static {
     ) -> HttpResponse;
 }
 
-/// Cloneable rate-limit configuration holding one shared quota state.
+/// Cloneable rate-limit configuration holding one tier's quota state.
 ///
 /// Clones share the same limiter, so counters survive Actix worker forks; wrap
-/// the config in [`RateLimit::new`] per worker app. Expired key buckets are
-/// swept automatically on the request path once per
+/// the config in [`RateLimit::new`] per worker app. On a memory cache the
+/// in-process buckets are swept automatically on the request path once per
 /// [`crate::shared::rate_limit::sweep_interval`], so attacker-controlled keys
-/// cannot grow memory without bound and no maintenance task is needed.
+/// cannot grow memory without bound and no maintenance task is needed; on a
+/// shared cache every instance shares the tier's buckets.
 pub struct RateLimiterConfig<K: RateLimitKeyExtractor, C: Clock = DefaultClock> {
-    limiter: Arc<SweepingKeyedLimiter<K::Key, C>>,
+    limiter: Arc<TierLimiter<K::Key, C>>,
     extractor: Arc<K>,
 }
 
@@ -88,30 +92,28 @@ impl<K: RateLimitKeyExtractor, C: Clock> Clone for RateLimiterConfig<K, C> {
 }
 
 impl<K: RateLimitKeyExtractor> RateLimiterConfig<K, DefaultClock> {
-    /// Builds a config from a [`Quota`] and a key extractor.
-    ///
-    /// Use [`crate::shared::rate_limit::rate_limit_quota`] to build a quota from
-    /// the non-zero `(seconds_per_request, burst_size)` pairs used by product
-    /// config models.
+    /// Builds the config of `tier` on the product's GCRA `limiter`, in the mode its cache
+    /// selects (see [`RateLimitTier`]), with a key extractor.
     #[must_use]
-    pub fn new(quota: Quota, extractor: K) -> Self {
-        Self::with_clock(quota, extractor, DefaultClock::default())
+    pub fn new(limiter: &GcraLimiter, tier: RateLimitTier, extractor: K) -> Self {
+        Self::with_clock(limiter, tier, extractor, DefaultClock::default())
     }
 }
 
 impl<K: RateLimitKeyExtractor, C: Clock> RateLimiterConfig<K, C> {
-    /// Builds a config using an explicitly supplied clock.
+    /// Builds a config whose in-process mode uses an explicitly supplied clock.
     ///
     /// This supports deterministic tests and products with a deliberate custom clock source.
     #[must_use]
-    pub fn with_clock(quota: Quota, extractor: K, clock: C) -> Self {
+    pub fn with_clock(limiter: &GcraLimiter, tier: RateLimitTier, extractor: K, clock: C) -> Self {
         Self {
-            limiter: Arc::new(SweepingKeyedLimiter::new(quota, clock)),
+            limiter: Arc::new(TierLimiter::new(limiter, tier, clock)),
             extractor: Arc::new(extractor),
         }
     }
 
-    /// Removes expired key buckets immediately.
+    /// Removes expired in-process key buckets immediately (nothing on a shared cache, which
+    /// expires its buckets itself).
     ///
     /// Products do not need to call this: request checks already sweep expired
     /// buckets once per [`crate::shared::rate_limit::sweep_interval`]. It
@@ -125,7 +127,8 @@ impl<K: RateLimitKeyExtractor, C: Clock> RateLimiterConfig<K, C> {
 /// Actix middleware that rate-limits requests by [`RateLimitKeyExtractor`] keys.
 ///
 /// Clone one [`RateLimiterConfig`], then install one [`RateLimit::new`] per
-/// worker app; all installed wrappers consume the same quota state.
+/// worker app; all installed wrappers consume the same quota state. Every
+/// request takes exactly one attempt (on a shared cache, one cache round trip).
 pub struct RateLimit<K: RateLimitKeyExtractor, C: Clock = DefaultClock> {
     config: RateLimiterConfig<K, C>,
 }
@@ -195,18 +198,16 @@ where
             }
         };
 
-        if let Err(rejection) = self.config.limiter.check(&key) {
-            let retry_after = rejection.retry_after_seconds();
-            let mut response = HttpResponse::TooManyRequests();
-            response.insert_header(("Retry-After", retry_after.to_string()));
-            let response = extractor.exceed_rate_limit_response(retry_after, response);
-            let (http_req, _) = req.into_parts();
-            return Box::pin(ok(
-                ServiceResponse::new(http_req, response).map_into_right_body()
-            ));
-        }
-
+        let limiter = Arc::clone(&self.config.limiter);
         Box::pin(async move {
+            if let Err(rejection) = limiter.check(&key).await {
+                let retry_after = rejection.retry_after_seconds();
+                let mut response = HttpResponse::TooManyRequests();
+                response.insert_header(("Retry-After", retry_after.to_string()));
+                let response = extractor.exceed_rate_limit_response(retry_after, response);
+                let (http_req, _) = req.into_parts();
+                return Ok(ServiceResponse::new(http_req, response).map_into_right_body());
+            }
             service
                 .call(req)
                 .await
@@ -317,25 +318,25 @@ impl RateLimitKeyExtractor for TrustedProxyIpKeyExtractor {
     }
 }
 
-/// Builds a rate-limit config using the trusted-proxy-aware IP extractor.
+/// Builds the rate-limit config of `tier` on the product's GCRA `limiter`, using the
+/// trusted-proxy-aware IP extractor.
 ///
-/// `limit` and `trusted` are validated when the configuration loads, so the construction is
-/// infallible.
+/// The tier's limit and `trusted` are validated when the configuration loads, and `limiter`
+/// passed its startup checks when it was built, so the construction is infallible.
 #[must_use]
 pub fn build_ip_rate_limit_config(
-    limit: GcraLimitConfig,
+    limiter: &GcraLimiter,
+    tier: RateLimitTier,
     trusted: TrustedProxies,
 ) -> RateLimiterConfig<TrustedProxyIpKeyExtractor> {
-    RateLimiterConfig::new(
-        crate::shared::rate_limit::rate_limit_quota(limit),
-        TrustedProxyIpKeyExtractor::new(trusted),
-    )
+    RateLimiterConfig::new(limiter, tier, TrustedProxyIpKeyExtractor::new(trusted))
 }
 
-/// Builds a rate-limit config with a product-provided rejection response.
+/// Builds the rate-limit config of `tier` with a product-provided rejection response.
 #[must_use]
 pub fn build_ip_rate_limit_config_with_rejection_response<F>(
-    limit: GcraLimitConfig,
+    limiter: &GcraLimiter,
+    tier: RateLimitTier,
     trusted: TrustedProxies,
     rejection_response: F,
 ) -> RateLimiterConfig<TrustedProxyIpKeyExtractor>
@@ -343,7 +344,8 @@ where
     F: Fn(u64, HttpResponseBuilder) -> HttpResponse + Send + Sync + 'static,
 {
     RateLimiterConfig::new(
-        crate::shared::rate_limit::rate_limit_quota(limit),
+        limiter,
+        tier,
         TrustedProxyIpKeyExtractor::new(trusted).with_rejection_response(rejection_response),
     )
 }

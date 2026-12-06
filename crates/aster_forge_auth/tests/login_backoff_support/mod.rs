@@ -100,6 +100,9 @@ impl CacheBackend for CountingCache {
     fn backend_name(&self) -> &'static str {
         "counting"
     }
+    fn scope(&self) -> aster_forge_cache::CacheScope {
+        self.inner.scope()
+    }
 
     async fn health_check(&self) -> aster_forge_cache::Result<()> {
         self.inner.health_check().await

@@ -127,6 +127,7 @@ default_ttl = 3600
 
 核心 trait：
 
+- `backend_name` / `scope`
 - `get_bytes`
 - `take_bytes`
 - `set_bytes`
@@ -137,6 +138,8 @@ default_ttl = 3600
 - `delete_many`
 - `invalidate_prefix`
 - `health_check`
+
+`scope() -> CacheScope` 回答 backend 的状态由谁看到：memory 是 `CacheScope::Process`（每个实例各一份），Redis 是 `CacheScope::Shared`（连到同一个 Redis 的所有实例共享，Redis 暂时不可用、走本地 fallback 时也仍是 `Shared`）。它是构造出来的 backend 的性质，不是配置：Redis 配置启动时按 `FallbackToMemory` 回落成 memory，`scope()` 就是 `Process`。需要按"进程内还是全部署"区别行为的使用方（例如中间件的限流档位，#190）问构造出来的 backend 或 `GcraLimiter::scope()`，不要比较 `backend_name()` 或配置字符串。`scope` 没有默认实现，包装器必须转发，否则装饰器会把共享 backend 悄悄变成进程内的（或反过来）。`as_str()` 给出 `process` / `shared`，用于 `scope` 日志字段。
 
 `CacheExt` 提供 JSON 方法：
 
@@ -204,6 +207,7 @@ second_factor = { seconds_per_request = 60, burst_size = 5 }
   - `accept_eviction_risk`：用于同时充当通用缓存、需要淘汰的 Redis。总是启动；读到的设置会淘汰（或读不出，包括 `INFO memory` 被拒绝）时，启动时记一次 warn，带上读到的 `maxmemory` 和 `maxmemory_policy`，并接受上面的最坏情况。设置不淘汰时不记日志。
   - 保护凭据的限流应保持默认，必要时给它一个独立的、不淘汰的 Redis。缓存本身不受这个设置影响：会淘汰的 Redis 照样可以做通用缓存。
 - **构造即保证**：`CacheBackend::gcra_acquire` 要一个 `&GcraReady` 证明，它只能由 `GcraLimiter::new` 在检查通过后构造，且不是 `Clone`/`Copy`，包装器只能转发、不能留存。所以产品没法绕过启动检查直接调 backend。`check_gcra_support` 和 `gcra_acquire` 都没有默认实现，包装器必须转发两者，否则装饰器会悄悄跳过内层 backend 的检查。
+- **范围**：`GcraLimiter::scope()` 和 `GcraLimiter::backend_name()` 转发它所在 cache 的 `scope()` 和 `backend_name()`；中间件的限流档位据此在进程内（governor）和全部署（本 GCRA）之间选择，产品只需建一个 `GcraLimiter`。
 - **时钟**：`GcraLimiter` 默认读系统时钟（`aster_forge_utils::time::SystemClock`），`with_clock(Arc<dyn aster_forge_utils::time::Clock>)` 注入测试时钟（如 utils `test-support` 的 `ManualClock`）；它只用于 memory backend 和 Redis 的本地 fallback，Redis 本身总用服务端 `TIME`。
 
 - **保证**：桶允许一次突发 `B`（`limit.burst()`），之后每个周期 `T`（`limit.period()`）再放行一次。**任意**长度为 `t` 的区间内至多放行 `B + t/T` 次，不存在窗口边界上的例外（固定窗口计数器在边界附近会放行两倍）。

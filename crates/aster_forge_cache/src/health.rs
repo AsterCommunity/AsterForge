@@ -171,6 +171,10 @@ mod tests {
             self.backend_name
         }
 
+        fn scope(&self) -> crate::CacheScope {
+            crate::CacheScope::Process
+        }
+
         async fn health_check(&self) -> crate::Result<()> {
             if self.healthy {
                 Ok(())

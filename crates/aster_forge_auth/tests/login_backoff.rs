@@ -50,6 +50,9 @@ impl CacheBackend for NoopCache {
     fn backend_name(&self) -> &'static str {
         "noop"
     }
+    fn scope(&self) -> aster_forge_cache::CacheScope {
+        aster_forge_cache::CacheScope::Process
+    }
 
     async fn health_check(&self) -> aster_forge_cache::Result<()> {
         Ok(())

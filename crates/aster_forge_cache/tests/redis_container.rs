@@ -371,6 +371,17 @@ async fn limiter_on(cache: &std::sync::Arc<dyn CacheBackend>) -> aster_forge_cac
     .with_clock(std::sync::Arc::new(wrong_clock()))
 }
 
+/// Redis is shared by every instance, and so is a limiter built on it.
+#[tokio::test]
+async fn redis_is_shared_scope_and_so_is_its_limiter() {
+    let (_container, cache) = redis_cache().await;
+    let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(cache);
+    assert_eq!(cache.scope(), aster_forge_cache::CacheScope::Shared);
+    let limiter = limiter_on(&cache).await;
+    assert_eq!(limiter.scope(), aster_forge_cache::CacheScope::Shared);
+    assert_eq!(limiter.backend_name(), "redis");
+}
+
 /// A URL for a database of its own, so `invalidate_prefix("")` cannot touch other tests' keys.
 fn own_database(url: &str, database: u8) -> String {
     let base = url.rsplit_once('/').map_or(url, |(base, _)| base);

@@ -657,6 +657,10 @@ impl CacheBackend for RedisCache {
         "redis"
     }
 
+    fn scope(&self) -> crate::CacheScope {
+        crate::CacheScope::Shared
+    }
+
     async fn health_check(&self) -> Result<()> {
         self.inner.health_check().await
     }
