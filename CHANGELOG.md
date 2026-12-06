@@ -1113,6 +1113,19 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_webdav`: PROPFIND `propname` loads only what property names depend on (#351)**
+  — no API changes; the response bodies are unchanged. RFC 4918 §9.1 returns property names
+  only, so `live_property_requirements` for `DavPropfindRequest::PropName` now selects just the
+  groups that decide whether a name is defined: `metadata` (a content or validator name exists
+  only with its value), `dead_properties` (dead names come from the store), `quota` when a quota
+  property is in the target's catalog (RFC 4331 §2 omits `quota-available-bytes` for an infinite
+  limit) and `extension_values` when a catalog property exists only with product XML. It no
+  longer selects `locks`, `current_principal`, `sync_token` or `add_member`, whose names the
+  capability snapshot decides; a class-1 product stops loading lock records for every
+  `propname` request, and a target whose catalog has no property that needs product XML (only
+  quota, sync, current-principal, add-member or SEARCH properties) stops fetching extension
+  values.
+
 - **`aster_forge_logging`: a level policy, a field vocabulary the macros enforce, and a longer
   denylist (breaking, #294)** — the crate docs now carry the level policy every Forge crate follows
   (return or log, never both; WARN edge-triggered when the cause can repeat; INFO O(1) per process

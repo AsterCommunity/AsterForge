@@ -17,10 +17,15 @@ use super::elements::{
 use super::{
     DavLivePropertyError, DavLivePropertyEvaluationError, DavLivePropertyMetadata,
     DavLivePropertyProvider, DavLivePropertyRequirements, DavLivePropertyValueSnapshot,
-    DavPropertyMaterializationLimits, format_creation_date, propstat_groups,
+    DavPropertyMaterializationLimits, DavQuotaSnapshot, format_creation_date, propstat_groups,
 };
 
 /// Computes the value groups required by one PROPFIND selection without allocating.
+///
+/// `propname` lists names without values (RFC 4918 §9.1), so it selects only the groups that
+/// decide whether a name is defined: `metadata`, `dead_properties`, and `quota` or
+/// `extension_values` when a catalog property's existence depends on them. It never selects
+/// `locks`, `current_principal`, `sync_token` or `add_member`.
 #[must_use]
 pub fn live_property_requirements(
     snapshot: &DavCapabilitySnapshot,
@@ -38,17 +43,22 @@ pub fn live_property_requirements(
                 add_requirement(snapshot, property, &mut requirements);
             }
         }
+        // RFC 4918 §9.1: propname requests "a list of names of all the properties defined on the
+        // resource", and §14.21 "only a list of property names", so no value is rendered. Fetch
+        // only the groups that decide whether a name is defined: the dead-property store lists
+        // dead names, and each catalog property's `NameSource` says which group, if any, decides
+        // its own name. Lock records, the principal, the sync token and the add-member href are
+        // never read: those names are decided by the capability snapshot.
         DavPropfindRequest::PropName => {
-            requirements.metadata = true;
-            requirements.locks = snapshot.declaration().compliance.class1;
             requirements.dead_properties = true;
-            requirements.quota = snapshot.supports_extension(DavExtensionPackage::Quota);
-            requirements.current_principal =
-                snapshot.supports_extension(DavExtensionPackage::CurrentPrincipal);
-            requirements.sync_token =
-                snapshot.supports_extension(DavExtensionPackage::CollectionSync);
-            requirements.add_member = snapshot.supports_extension(DavExtensionPackage::AddMember);
-            requirements.extension_values = !snapshot.extensions().is_empty();
+            for property in catalog_properties(snapshot) {
+                match name_source(snapshot, property) {
+                    NameSource::Snapshot(_) => {}
+                    NameSource::Metadata(_) => requirements.metadata = true,
+                    NameSource::Quota(_) => requirements.quota = true,
+                    NameSource::ExtensionValue => requirements.extension_values = true,
+                }
+            }
         }
         DavPropfindRequest::Prop(properties) => {
             for property in properties {
@@ -99,7 +109,7 @@ pub fn build_live_propfind_item<V: DavLivePropertyValueSnapshot>(
     let groups = match request {
         DavPropfindRequest::AllProp { include } => {
             let mut ok = Vec::new();
-            for_each_catalog_property(snapshot, |property| {
+            for property in catalog_properties(snapshot) {
                 if property_in_allprop(property)
                     && let Some(element) = resolve_live_property(
                         snapshot,
@@ -112,8 +122,7 @@ pub fn build_live_propfind_item<V: DavLivePropertyValueSnapshot>(
                 {
                     push_property(&mut budget, &mut ok, element)?;
                 }
-                Ok(())
-            })?;
+            }
             append_all_dead_properties(values.dead_properties(), &mut ok, &mut budget)?;
 
             let mut missing = Vec::new();
@@ -175,7 +184,7 @@ fn property_names<V: DavLivePropertyValueSnapshot>(
     budget: &mut PropertyBudget,
 ) -> Result<Vec<DavPropStat>, DavLivePropertyError> {
     let mut names = Vec::new();
-    for_each_catalog_property(snapshot, |property| {
+    for property in catalog_properties(snapshot) {
         if property_is_defined(snapshot, values, metadata, property) {
             push_property(
                 budget,
@@ -183,8 +192,7 @@ fn property_names<V: DavLivePropertyValueSnapshot>(
                 dav_property_name_element(&canonical_property(property)),
             )?;
         }
-        Ok(())
-    })?;
+    }
     for dead in values.dead_properties() {
         push_property(
             budget,
@@ -271,24 +279,19 @@ fn add_requirement(
     }
 }
 
-/// Visits the live properties of this target: the base RFC 4918 properties, then each extension
+/// Yields the live properties of this target: the base RFC 4918 properties, then each extension
 /// property the snapshot allows. A package's descriptor lists every property it can define; the
 /// snapshot drops those the target's state excludes (RFC 3253 §3.1.4: only supported properties).
-pub(super) fn for_each_catalog_property(
+pub(super) fn catalog_properties(
     snapshot: &DavCapabilitySnapshot,
-    mut visit: impl FnMut(DavLiveProperty) -> Result<(), DavLivePropertyError>,
-) -> Result<(), DavLivePropertyError> {
-    for property in BASE_LIVE_PROPERTIES {
-        visit(property)?;
-    }
-    for package in snapshot.extensions().iter() {
-        for property in package.descriptor().live_properties {
-            if snapshot.supports_live_property(*property) {
-                visit(*property)?;
-            }
-        }
-    }
-    Ok(())
+) -> impl Iterator<Item = DavLiveProperty> + '_ {
+    BASE_LIVE_PROPERTIES.into_iter().chain(
+        snapshot
+            .extensions()
+            .iter()
+            .flat_map(|package| package.descriptor().live_properties.iter().copied())
+            .filter(|property| snapshot.supports_live_property(*property)),
+    )
 }
 
 fn property_in_allprop(property: DavLiveProperty) -> bool {
@@ -351,47 +354,91 @@ fn property_is_protected(property: DavLiveProperty) -> bool {
     )
 }
 
+/// What decides whether a catalog property is defined on the target, and so whether `propname`
+/// lists its name (RFC 4918 §9.1). A variant that reads product values carries the only reader
+/// of that value group, so `live_property_requirements` derives the `propname` fetch from the
+/// variant alone and a name can never read a group the fetch skipped.
+#[derive(Clone, Copy)]
+enum NameSource {
+    /// The capability snapshot alone decides the name; `propname` fetches no value for it.
+    Snapshot(bool),
+    /// Keeps `metadata`: a content or validator property is defined only when the product has
+    /// its value, so `getcontentlanguage` is absent for a resource without a language.
+    Metadata(fn(&DavLivePropertyMetadata<'_>) -> bool),
+    /// Keeps `quota`: RFC 4331 §2 omits a quota name "in the case of infinite limits", so
+    /// `quota-available-bytes` is listed only when the quota snapshot has a finite limit.
+    Quota(fn(Option<DavQuotaSnapshot>) -> bool),
+    /// Keeps `extension_values`: an ACL, `DeltaV`, ordering, redirect or binding property is
+    /// defined only when the product supplies its XML, so `checked-in` is absent on a resource
+    /// that is not checked in.
+    ExtensionValue,
+}
+
+fn name_source(snapshot: &DavCapabilitySnapshot, property: DavLiveProperty) -> NameSource {
+    match property {
+        DavLiveProperty::CreationDate => {
+            NameSource::Metadata(|metadata| metadata.creation_date.is_some())
+        }
+        DavLiveProperty::DisplayName => {
+            NameSource::Metadata(|metadata| metadata.display_name.is_some())
+        }
+        DavLiveProperty::GetContentLanguage => {
+            NameSource::Metadata(|metadata| metadata.content_language.is_some())
+        }
+        DavLiveProperty::GetContentLength => {
+            NameSource::Metadata(|metadata| metadata.content_length.is_some())
+        }
+        DavLiveProperty::GetContentType => {
+            NameSource::Metadata(|metadata| metadata.content_type.is_some())
+        }
+        DavLiveProperty::GetEtag => NameSource::Metadata(|metadata| metadata.etag.is_some()),
+        DavLiveProperty::GetLastModified => {
+            NameSource::Metadata(|metadata| metadata.last_modified.is_some())
+        }
+        // RFC 4918 §15.8: with no locks "the property will be present but contain zero
+        // 'activelock' elements", so lock records never decide the `lockdiscovery` name.
+        DavLiveProperty::LockDiscovery | DavLiveProperty::SupportedLock => {
+            NameSource::Snapshot(snapshot.declaration().compliance.class1)
+        }
+        DavLiveProperty::ResourceType => {
+            NameSource::Snapshot(snapshot.declaration().resource != DavResourceState::Unmapped)
+        }
+        DavLiveProperty::QuotaAvailableBytes => {
+            NameSource::Quota(|quota| quota.and_then(|quota| quota.available_bytes).is_some())
+        }
+        DavLiveProperty::QuotaUsedBytes => NameSource::Quota(|quota| quota.is_some()),
+        DavLiveProperty::SyncToken => {
+            NameSource::Snapshot(snapshot.supports_extension(DavExtensionPackage::CollectionSync))
+        }
+        DavLiveProperty::CurrentUserPrincipal => {
+            NameSource::Snapshot(snapshot.supports_extension(DavExtensionPackage::CurrentPrincipal))
+        }
+        DavLiveProperty::AddMember => {
+            NameSource::Snapshot(snapshot.supports_extension(DavExtensionPackage::AddMember))
+        }
+        DavLiveProperty::SupportedMethodSet
+        | DavLiveProperty::SupportedLivePropertySet
+        | DavLiveProperty::SupportedReportSet => {
+            NameSource::Snapshot(snapshot.supports_extension(DavExtensionPackage::VersionControl))
+        }
+        DavLiveProperty::SupportedQueryGrammarSet => {
+            NameSource::Snapshot(snapshot.supports_extension(DavExtensionPackage::Search))
+        }
+        _ => NameSource::ExtensionValue,
+    }
+}
+
 fn property_is_defined<V: DavLivePropertyValueSnapshot>(
     snapshot: &DavCapabilitySnapshot,
     values: &V,
     metadata: DavLivePropertyMetadata<'_>,
     property: DavLiveProperty,
 ) -> bool {
-    match property {
-        DavLiveProperty::CreationDate => metadata.creation_date.is_some(),
-        DavLiveProperty::DisplayName => metadata.display_name.is_some(),
-        DavLiveProperty::GetContentLanguage => metadata.content_language.is_some(),
-        DavLiveProperty::GetContentLength => metadata.content_length.is_some(),
-        DavLiveProperty::GetContentType => metadata.content_type.is_some(),
-        DavLiveProperty::GetEtag => metadata.etag.is_some(),
-        DavLiveProperty::GetLastModified => metadata.last_modified.is_some(),
-        DavLiveProperty::LockDiscovery | DavLiveProperty::SupportedLock => {
-            snapshot.declaration().compliance.class1
-        }
-        DavLiveProperty::ResourceType => {
-            snapshot.declaration().resource != DavResourceState::Unmapped
-        }
-        DavLiveProperty::QuotaAvailableBytes => values
-            .quota()
-            .and_then(|quota| quota.available_bytes)
-            .is_some(),
-        DavLiveProperty::QuotaUsedBytes => values.quota().is_some(),
-        DavLiveProperty::SyncToken => {
-            snapshot.supports_extension(DavExtensionPackage::CollectionSync)
-        }
-        DavLiveProperty::CurrentUserPrincipal => {
-            snapshot.supports_extension(DavExtensionPackage::CurrentPrincipal)
-        }
-        DavLiveProperty::AddMember => snapshot.supports_extension(DavExtensionPackage::AddMember),
-        DavLiveProperty::SupportedMethodSet
-        | DavLiveProperty::SupportedLivePropertySet
-        | DavLiveProperty::SupportedReportSet => {
-            snapshot.supports_extension(DavExtensionPackage::VersionControl)
-        }
-        DavLiveProperty::SupportedQueryGrammarSet => {
-            snapshot.supports_extension(DavExtensionPackage::Search)
-        }
-        _ => values.extension_value(property).is_some(),
+    match name_source(snapshot, property) {
+        NameSource::Snapshot(defined) => defined,
+        NameSource::Metadata(defined) => defined(&metadata),
+        NameSource::Quota(defined) => defined(values.quota()),
+        NameSource::ExtensionValue => values.extension_value(property).is_some(),
     }
 }
 
@@ -523,7 +570,7 @@ fn resolve_live_property<V: DavLivePropertyValueSnapshot>(
         )),
         DavLiveProperty::SupportedMethodSet => Some(supported_method_set(snapshot, requested)),
         DavLiveProperty::SupportedLivePropertySet => {
-            Some(supported_live_property_set(snapshot, requested)?)
+            Some(supported_live_property_set(snapshot, requested))
         }
         DavLiveProperty::SupportedReportSet => Some(supported_report_set(snapshot, requested)),
         DavLiveProperty::SupportedQueryGrammarSet => {

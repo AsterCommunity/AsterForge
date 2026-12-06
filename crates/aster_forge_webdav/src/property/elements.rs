@@ -7,7 +7,7 @@ use crate::{
 };
 use aster_forge_utils::url::parse_url;
 
-use super::resolve::for_each_catalog_property;
+use super::resolve::catalog_properties;
 use super::{DavCurrentPrincipal, DavLivePropertyError};
 
 pub(super) fn supported_method_set(
@@ -28,18 +28,17 @@ pub(super) fn supported_method_set(
 pub(super) fn supported_live_property_set(
     snapshot: &DavCapabilitySnapshot,
     requested: &DavRequestedProperty,
-) -> Result<DavXmlElement, DavLivePropertyError> {
+) -> DavXmlElement {
     let mut root = dav_property_name_element(requested);
-    for_each_catalog_property(snapshot, |property| {
+    for property in catalog_properties(snapshot) {
         let mut supported = dav_element("supported-live-property");
         let mut prop = dav_element("prop");
         prop.children
             .push(DavXmlNode::Element(dav_element(property.local_name())));
         supported.children.push(DavXmlNode::Element(prop));
         root.children.push(DavXmlNode::Element(supported));
-        Ok(())
-    })?;
-    Ok(root)
+    }
+    root
 }
 
 pub(super) fn supported_report_set(

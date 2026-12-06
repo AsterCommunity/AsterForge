@@ -190,6 +190,17 @@ quota、principal、sync token、add-member 和扩展值。`DavLivePropertyProvi
 batch snapshot，再由 `build_live_propfind_item_with_provider` 生成 propstat；不会按属性触发异步
 N+1，也不会为 catalog 建立请求期集合。
 
+`propname` 只返回属性名、不返回值（RFC 4918 §9.1），因此只取决定“名字是否存在”的值组：
+
+| 值组 | `propname` 是否取 | 原因 |
+| --- | --- | --- |
+| `metadata` | 取 | content/validator 属性只在产品有值时才存在，例如无语言的资源没有 `getcontentlanguage` |
+| `dead_properties` | 取 | dead property 的名字来自产品存储 |
+| `quota` | catalog 含 quota 属性时取 | 无限额度省略 `quota-available-bytes`（RFC 4331 §2） |
+| `extension_values` | catalog 含依赖产品 XML 的扩展属性时取 | ACL、DeltaV 等属性只在产品提供 XML 时存在 |
+| `locks` | 不取 | 支持锁时 `lockdiscovery` 名字总存在，零锁也一样（RFC 4918 §15.8） |
+| `current_principal`、`sync_token`、`add_member` | 不取 | 名字由 capability snapshot 决定 |
+
 RFC 4331 quota 语义固定为：
 
 - `quota-used-bytes` 与 `quota-available-bytes` 默认不进入 `allprop`，显式 `include` 或 `prop` 才取值；
