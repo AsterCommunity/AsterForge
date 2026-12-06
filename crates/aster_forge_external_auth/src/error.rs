@@ -101,6 +101,22 @@ pub enum ExternalAuthError {
 }
 
 impl ExternalAuthError {
+    /// The variant as a static `snake_case` name, for DEBUG events.
+    #[cfg(any(feature = "oauth2", feature = "oidc"))]
+    pub(crate) const fn kind_str(&self) -> &'static str {
+        match self {
+            Self::InvalidInput { .. } => "invalid_input",
+            Self::DriverNotRegistered { .. } => "driver_not_registered",
+            Self::DriverAlreadyRegistered { .. } => "driver_already_registered",
+            Self::DriverDescriptorMismatch { .. } => "driver_descriptor_mismatch",
+            Self::ProtocolMismatch { .. } => "protocol_mismatch",
+            Self::Provider(_) => "provider",
+            Self::InvalidStored { .. } => "invalid_stored",
+            Self::HttpClient(_) => "http_client",
+            Self::Tls(_) => "tls",
+        }
+    }
+
     /// A refused setting or submitted value.
     pub(crate) const fn invalid(field: &'static str, problem: ExternalAuthFieldProblem) -> Self {
         Self::InvalidInput { field, problem }

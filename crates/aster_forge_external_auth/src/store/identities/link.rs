@@ -81,6 +81,18 @@ pub(crate) enum LinkOutcome {
     ProviderSlotTaken,
 }
 
+impl LinkOutcome {
+    /// A stable `snake_case` name for the DEBUG event.
+    pub(crate) const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Linked(_) => "linked",
+            Self::AlreadyThisAccount(_) => "already_this_account",
+            Self::IdentityTaken => "identity_taken",
+            Self::ProviderSlotTaken => "provider_slot_taken",
+        }
+    }
+}
+
 /// What [`ExternalIdentityStore::sign_in_in`] found under its lock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
@@ -94,6 +106,17 @@ pub(crate) enum SignIn {
     /// It is no longer linked as it was found (unlinked, or unlinked and linked again).
     /// Nothing was written.
     NotLinked,
+}
+
+impl SignIn {
+    /// A stable `snake_case` name for the DEBUG event.
+    pub(crate) const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Recorded(_) => "recorded",
+            Self::ProviderMismatch => "provider_mismatch",
+            Self::NotLinked => "not_linked",
+        }
+    }
 }
 
 impl ExternalIdentityStore {
@@ -119,52 +142,65 @@ impl ExternalIdentityStore {
         txn: &AuthTxn<'_, Identity>,
         new: NewIdentity<'_>,
     ) -> Result<LinkOutcome> {
-        new.profile.check()?;
-        let account = txn.account().get();
-        let db = txn.transaction();
-        // Placeholder times, replaced after the clock is read below the row lock (D1).
-        let row = identity::ActiveModel {
-            id: NotSet,
-            account_id: Set(account),
-            provider_id: Set(new.provider.get()),
-            identity_namespace: Set(new.namespace.as_str().to_owned()),
-            subject: Set(new.subject.as_str().to_owned()),
-            email_snapshot: Set(new.profile.email.map(str::to_owned)),
-            display_name_snapshot: Set(new.profile.display_name.map(str::to_owned)),
-            created_at: Set(DateTime::UNIX_EPOCH),
-            updated_at: Set(DateTime::UNIX_EPOCH),
-            last_login_at: Set(None),
-        };
-        // No conflict target: a taken key of any of the three unique indexes inserts nothing.
-        let inserted = insert_locked(db, row).await.map_err(database)?;
-        aster_forge_db::pause_point!("external_auth_identities.link.inserted");
-        let Some(inserted) = inserted else {
-            return taken(db, account, new).await;
-        };
-        let id = *inserted.key();
-        let [now, _, _] = inserted
-            .stamp(
-                &self.clock,
-                [
-                    (identity::Column::CreatedAt, TimeDelta::zero()),
-                    (identity::Column::UpdatedAt, TimeDelta::zero()),
-                    (identity::Column::LastLoginAt, TimeDelta::zero()),
-                ],
-            )
-            .await
-            .map_err(ExternalAuthStoreError::AfterInsert)?;
-        Ok(LinkOutcome::Linked(ExternalIdentity {
-            id: super::IdentityId::new(id),
-            account: txn.account(),
-            provider: new.provider,
-            namespace: new.namespace.clone(),
-            subject: new.subject.clone(),
-            email_snapshot: new.profile.email.map(str::to_owned),
-            display_name_snapshot: new.profile.display_name.map(str::to_owned),
-            created_at: now,
-            updated_at: now,
-            last_login_at: Some(now),
-        }))
+        let (provider, account_id) = (new.provider, txn.account().get());
+        let outcome = async {
+            new.profile.check()?;
+            let account = txn.account().get();
+            let db = txn.transaction();
+            // Placeholder times, replaced after the clock is read below the row lock (D1).
+            let row = identity::ActiveModel {
+                id: NotSet,
+                account_id: Set(account),
+                provider_id: Set(new.provider.get()),
+                identity_namespace: Set(new.namespace.as_str().to_owned()),
+                subject: Set(new.subject.as_str().to_owned()),
+                email_snapshot: Set(new.profile.email.map(str::to_owned)),
+                display_name_snapshot: Set(new.profile.display_name.map(str::to_owned)),
+                created_at: Set(DateTime::UNIX_EPOCH),
+                updated_at: Set(DateTime::UNIX_EPOCH),
+                last_login_at: Set(None),
+            };
+            // No conflict target: a taken key of any of the three unique indexes inserts nothing.
+            let inserted = insert_locked(db, row).await.map_err(database)?;
+            aster_forge_db::pause_point!("external_auth_identities.link.inserted");
+            let Some(inserted) = inserted else {
+                return taken(db, account, new).await;
+            };
+            let id = *inserted.key();
+            let [now, _, _] = inserted
+                .stamp(
+                    &self.clock,
+                    [
+                        (identity::Column::CreatedAt, TimeDelta::zero()),
+                        (identity::Column::UpdatedAt, TimeDelta::zero()),
+                        (identity::Column::LastLoginAt, TimeDelta::zero()),
+                    ],
+                )
+                .await
+                .map_err(ExternalAuthStoreError::AfterInsert)?;
+            Ok(LinkOutcome::Linked(ExternalIdentity {
+                id: super::IdentityId::new(id),
+                account: txn.account(),
+                provider: new.provider,
+                namespace: new.namespace.clone(),
+                subject: new.subject.clone(),
+                email_snapshot: new.profile.email.map(str::to_owned),
+                display_name_snapshot: new.profile.display_name.map(str::to_owned),
+                created_at: now,
+                updated_at: now,
+                last_login_at: Some(now),
+            }))
+        }
+        .await;
+        if let Ok(outcome) = &outcome {
+            aster_forge_logging::debug!(
+                provider_id = provider.get(),
+                account_id,
+                outcome = outcome.as_str(),
+                "external identity link decided"
+            );
+        }
+        outcome
     }
 
     /// Signs in through `found` (from [`ExternalIdentityStore::find`]) for the callback of
@@ -184,46 +220,58 @@ impl ExternalIdentityStore {
         provider: ProviderId,
         profile: ProfileSnapshot<'_>,
     ) -> Result<SignIn> {
-        profile.check()?;
-        let db = txn.transaction();
-        let by_id = identity::Column::Id.eq(found.id.get());
-        // `SQLite` has no row lock: the transaction took the writer lock at `BEGIN IMMEDIATE`.
-        let row = identity::Entity::find()
-            .filter(by_id.clone())
-            .one_for_update(db)
-            .await
-            .map_err(database)?;
-        aster_forge_db::pause_point!("external_auth_identities.sign_in.locked");
-        // Ids are never reused (sequences, `AUTOINCREMENT`; the legacy import moves the sequence
-        // past the ids it keeps) and no write changes a row's account or key: the row with the
-        // found id is the identity as found, or it is gone.
-        let LockedOne::Found(row) = row else {
-            return Ok(SignIn::NotLinked);
-        };
-        if row.row().provider_id != provider.get() {
-            return Ok(SignIn::ProviderMismatch);
+        let outcome = async {
+            profile.check()?;
+            let db = txn.transaction();
+            let by_id = identity::Column::Id.eq(found.id.get());
+            // `SQLite` has no row lock: the transaction took the writer lock at `BEGIN IMMEDIATE`.
+            let row = identity::Entity::find()
+                .filter(by_id.clone())
+                .one_for_update(db)
+                .await
+                .map_err(database)?;
+            aster_forge_db::pause_point!("external_auth_identities.sign_in.locked");
+            // Ids are never reused (sequences, `AUTOINCREMENT`; the legacy import moves the sequence
+            // past the ids it keeps) and no write changes a row's account or key: the row with the
+            // found id is the identity as found, or it is gone.
+            let LockedOne::Found(row) = row else {
+                return Ok(SignIn::NotLinked);
+            };
+            if row.row().provider_id != provider.get() {
+                return Ok(SignIn::ProviderMismatch);
+            }
+            let now = self
+                .clock
+                .now(&row)
+                .map_err(|_| ExternalAuthStoreError::Clock)?;
+            let row = row.into_row();
+            let mut update = identity::Entity::update_many()
+                .col_expr(identity::Column::LastLoginAt, Expr::value(Some(now)))
+                .col_expr(identity::Column::UpdatedAt, Expr::value(now));
+            let mut identity = ExternalIdentity::from(row);
+            if let Some(email) = profile.email {
+                update = update.col_expr(identity::Column::EmailSnapshot, Expr::value(email));
+                identity.email_snapshot = Some(email.to_owned());
+            }
+            if let Some(name) = profile.display_name {
+                update = update.col_expr(identity::Column::DisplayNameSnapshot, Expr::value(name));
+                identity.display_name_snapshot = Some(name.to_owned());
+            }
+            update.filter(by_id).exec(db).await.map_err(database)?;
+            identity.updated_at = now;
+            identity.last_login_at = Some(now);
+            Ok(SignIn::Recorded(identity))
         }
-        let now = self
-            .clock
-            .now(&row)
-            .map_err(|_| ExternalAuthStoreError::Clock)?;
-        let row = row.into_row();
-        let mut update = identity::Entity::update_many()
-            .col_expr(identity::Column::LastLoginAt, Expr::value(Some(now)))
-            .col_expr(identity::Column::UpdatedAt, Expr::value(now));
-        let mut identity = ExternalIdentity::from(row);
-        if let Some(email) = profile.email {
-            update = update.col_expr(identity::Column::EmailSnapshot, Expr::value(email));
-            identity.email_snapshot = Some(email.to_owned());
+        .await;
+        if let Ok(outcome) = &outcome {
+            aster_forge_logging::debug!(
+                provider_id = provider.get(),
+                account_id = found.account.get(),
+                outcome = outcome.as_str(),
+                "external identity sign-in decided"
+            );
         }
-        if let Some(name) = profile.display_name {
-            update = update.col_expr(identity::Column::DisplayNameSnapshot, Expr::value(name));
-            identity.display_name_snapshot = Some(name.to_owned());
-        }
-        update.filter(by_id).exec(db).await.map_err(database)?;
-        identity.updated_at = now;
-        identity.last_login_at = Some(now);
-        Ok(SignIn::Recorded(identity))
+        outcome
     }
 }
 

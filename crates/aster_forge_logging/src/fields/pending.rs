@@ -8,7 +8,6 @@
 //! same change; never add one. The PR that deletes the last entry also deletes this module and
 //! `PENDING`'s use in `__private`, which leaves the checks unconditional.
 pub(crate) const PENDING: &[(&str, &str)] = &[
-    ("aster_forge_auth", "backoff_seconds"),
     ("aster_forge_cache", "active_backend"),
     ("aster_forge_cache", "configured_backend"),
     ("aster_forge_cache", "cooldown_secs"),
@@ -25,7 +24,6 @@ pub(crate) const PENDING: &[(&str, &str)] = &[
     ("aster_forge_mail", "smtp_host"),
     ("aster_forge_mail", "stale_secs"),
     ("aster_forge_mail", "timeout_secs"),
-    ("aster_forge_middleware", "user_id"),
     ("aster_forge_runtime", "duration"),
     ("aster_forge_tasks", "attempt_count"),
     ("aster_forge_tasks", "elapsed_seconds"),

@@ -22,7 +22,10 @@ pub(crate) mod link;
 pub const MAX_IDENTITY_PAGE: u32 = 100;
 
 /// A linked external identity.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// `Debug` shows whether the snapshots are present, not their values: they are personal data,
+/// as is the subject (whose own `Debug` hides it).
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ExternalIdentity {
     /// Its id, for [`ExternalIdentityStore::unlink_in`].
@@ -45,6 +48,28 @@ pub struct ExternalIdentity {
     pub updated_at: DateTime<Utc>,
     /// The last sign-in through it.
     pub last_login_at: Option<DateTime<Utc>>,
+}
+
+impl std::fmt::Debug for ExternalIdentity {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let presence = |value: &Option<String>| value.as_ref().map(|_| "<redacted>");
+        formatter
+            .debug_struct("ExternalIdentity")
+            .field("id", &self.id)
+            .field("account", &self.account)
+            .field("provider", &self.provider)
+            .field("namespace", &self.namespace)
+            .field("subject", &self.subject)
+            .field("email_snapshot", &presence(&self.email_snapshot))
+            .field(
+                "display_name_snapshot",
+                &presence(&self.display_name_snapshot),
+            )
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .field("last_login_at", &self.last_login_at)
+            .finish()
+    }
 }
 
 impl ExternalIdentity {
@@ -254,7 +279,14 @@ impl ExternalIdentityStore {
             .await
             .map_err(database)?;
         aster_forge_db::pause_point!("external_auth_identities.unlink.deleted");
-        Ok(removed.rows_affected == 1)
+        let unlinked = removed.rows_affected == 1;
+        aster_forge_logging::debug!(
+            identity_id = identity.get(),
+            account_id = txn.account().get(),
+            outcome = if unlinked { "unlinked" } else { "not_linked" },
+            "external identity unlink decided"
+        );
+        Ok(unlinked)
     }
 
     /// Deletes every identity of the account the transaction holds, for the product's account

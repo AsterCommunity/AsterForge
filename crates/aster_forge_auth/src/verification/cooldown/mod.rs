@@ -90,6 +90,17 @@ pub enum CooldownDecision {
     },
 }
 
+impl CooldownDecision {
+    /// A stable `snake_case` name for logs and metrics labels.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Started => "started",
+            Self::CoolingDown { .. } => "cooling_down",
+        }
+    }
+}
+
 /// The `aster_forge_auth_verification_cooldowns` table (features `verification` and `store`):
 /// how often something is sent per purpose and subject (an address, an account or a flow).
 ///
@@ -293,9 +304,16 @@ impl CooldownStore {
         if wait > TimeDelta::zero() {
             let most = u64::from(period.as_secs());
             let secs = wait_secs(wait).map_or(most, |secs| secs.min(most));
-            return Ok(CooldownDecision::CoolingDown {
+            let decision = CooldownDecision::CoolingDown {
                 retry_after: Duration::from_secs(secs),
-            });
+            };
+            aster_forge_logging::debug!(
+                purpose = purpose.as_str(),
+                decision = decision.as_str(),
+                retry_after_ms = secs.saturating_mul(1000),
+                "verification cooldown decided"
+            );
+            return Ok(decision);
         }
         let available_at = storable(now + TimeDelta::seconds(i64::from(period.as_secs())))
             .map_err(|_| CooldownStoreError::Clock)?;
@@ -305,6 +323,11 @@ impl CooldownStore {
             .exec(db)
             .await
             .map_err(database)?;
+        aster_forge_logging::debug!(
+            purpose = purpose.as_str(),
+            decision = CooldownDecision::Started.as_str(),
+            "verification cooldown decided"
+        );
         Ok(CooldownDecision::Started)
     }
 
@@ -326,7 +349,7 @@ impl CooldownStore {
                 "a cooldown start that locked a cooldown before it ended",
             ))
             .map_err(|_| CooldownStoreError::Clock)?;
-        delete_fenced::<cooldown::Entity, (String, String, DateTime<Utc>)>(
+        let deleted = delete_fenced::<cooldown::Entity, (String, String, DateTime<Utc>)>(
             &self.db,
             limit,
             || {
@@ -348,7 +371,14 @@ impl CooldownStore {
             },
         )
         .await
-        .map_err(database)
+        .map_err(database)?;
+        aster_forge_logging::debug!(
+            table = "aster_forge_auth_verification_cooldowns",
+            deleted,
+            limit = limit.get(),
+            "expired verification rows deleted"
+        );
+        Ok(deleted)
     }
 }
 
