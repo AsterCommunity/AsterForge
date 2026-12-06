@@ -2757,6 +2757,21 @@ cutover: stop old instances before the new one migrates. (#139)
   and the scrape Basic auth feature; no other in-workspace crate depends on it
   at runtime.
 
+### Security
+
+- **Dependency upgrades before 0.1.0-beta.1: cookie 0.16 and h2 0.3 leave Forge's graph** —
+  the workspace `actix-web` dependency (now `4.21.0`) enables no default features, and each crate
+  names what it uses. `aster_forge_middleware`'s `actix` feature reads the CSRF cookie through
+  actix-web's `cookies-0_18` (cookie `0.18.3`, RUSTSEC-2026-0594 / GHSA-8wcq-xq25-7fhm) instead
+  of the default `cookies` (cookie 0.16); the cookie is still percent-decoded and the check is
+  unchanged. Forge no longer compiles actix-web's `cookies`, `http2` (h2 0.3, RUSTSEC-2026-0258),
+  `compress-*`, `compat` or `ws` for a product: a product that uses them enables them on its own
+  `actix-web` dependency, as the service template now does (without `cookies`, `compat` and `ws`).
+  The `RUSTSEC-2026-0594` and `RUSTSEC-2026-0258` cargo-deny exceptions are removed. The
+  `RUSTSEC-2023-0071` (rsa Marvin attack) exception stays, scoped to rsa 0.9 through
+  openidconnect 4.1, which Forge uses only to verify ID token signatures with public keys;
+  `tools/forge-release` now requires ureq 3.6, whose `rustls` uses aws-lc-rs (RFC 0003).
+
 ### Fixed
 
 - **`aster_forge_mail` keeps the SMTP password and mail content out of `Debug` output (#307)** —

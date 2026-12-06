@@ -119,7 +119,8 @@ utoipa = { workspace = true, optional = true }
 url.workspace = true
 
 [dev-dependencies]
-actix-web.workspace = true
+# `#[actix_web::test]` and the route macros; the library uses no actix-web macro.
+actix-web = { workspace = true, features = ["macros"] }
 # Tests connect in plaintext (SQLite and the test containers): no database TLS backend.
 # `test-support` arms pause points.
 aster_forge_db = { workspace = true, features = ["test-support"] }

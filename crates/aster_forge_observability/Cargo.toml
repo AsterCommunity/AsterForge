@@ -76,5 +76,7 @@ aster_forge_metrics = { workspace = true, optional = true }
 workspace = true
 
 [dev-dependencies]
+# `#[actix_web::test]` and the route macros; the library uses no actix-web macro.
+actix-web = { workspace = true, features = ["macros"] }
 tower = { workspace = true, features = ["util"] }
 tokio.workspace = true

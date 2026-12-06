@@ -116,7 +116,10 @@ opentelemetry_sdk = { version = "0.33.1", default-features = false, features = [
 opentelemetry-prometheus = { version = "0.33.1", default-features = false }
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "metrics"] }
 prost = "0.14"
-actix-web = "4.20.0"
+# No default features through the workspace: each Forge crate names what it uses, so Forge never
+# compiles actix-web's `cookies` (cookie 0.16, RUSTSEC-2026-0594) or `http2` (h2 0.3,
+# RUSTSEC-2026-0258) for a product; the product chooses those on its own actix-web dependency.
+actix-web = { version = "4.21.0", default-features = false }
 axum = "0.8.9"
 aes-gcm = "0.11"
 async-trait = "0.1"
@@ -126,7 +129,7 @@ bloomfilter = "3.0.2"
 bytes = "1"
 chrono = { version = "0.4.45", default-features = false, features = ["serde"] }
 time = { version = "0.3.55", default-features = false, features = ["std", "formatting", "macros"] }
-cookie = { version = "0.18", features = ["percent-encode"] }
+cookie = { version = "0.18.3", features = ["percent-encode"] }
 data-encoding = "2.11"
 criterion = { version = "0.8", features = ["async_tokio"] }
 fs2 = "0.4"

@@ -74,7 +74,8 @@ script = "scripts/test-middleware-features.sh"
 features = ["actix", "axum", "metrics", "metrics-auth"]
 
 [dependencies]
-actix-web = { workspace = true, optional = true }
+# cookie 0.18 (`cookies-0_18`), not actix-web's default cookie 0.16 (RUSTSEC-2026-0594).
+actix-web = { workspace = true, optional = true, features = ["cookies-0_18"] }
 axum = { workspace = true, optional = true }
 cookie = { workspace = true, optional = true }
 aster_forge_logging.workspace = true
@@ -103,6 +104,8 @@ metrics = ["dep:aster_forge_metrics"]
 metrics-auth = ["actix", "dep:aster_forge_metrics", "dep:aster_forge_auth"]
 
 [dev-dependencies]
+# `#[actix_web::test]` and the route macros; the library uses no actix-web macro.
+actix-web = { workspace = true, features = ["macros"] }
 # The parity test runs the same limit on the cache's memory GCRA.
 aster_forge_cache = { workspace = true, features = ["memory"] }
 aster_forge_logging = { workspace = true, features = ["test-support"] }

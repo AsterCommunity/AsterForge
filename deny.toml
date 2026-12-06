@@ -12,28 +12,16 @@ feature-depth = 1
 # 仅列当前依赖树真实命中的上游例外；包含无兼容修复的残留风险，
 # 不表示漏洞已经修复。上游发版后立即移除对应条目并刷新 Cargo.lock。
 ignore = [
-    # rsa Marvin Attack（时序侧信道，medium 5.9）(RUSTSEC-2023-0071)
-    # 通过 openidconnect 4.x 引入（rsa 0.9），OIDC 只用于 JWKS 公钥验签；
-    # 另经 aster_forge_test 的 `mysql` feature → sqlx `mysql-rsa` 引入（rsa 0.10），仅测试用（dev-dependency），
-    # 只在明文连接的 caching_sha2_password 交换中用服务端公钥加密密码；
-    # Marvin Attack 需要攻击者可探测的 RSA 私钥解密/签名预言机，
-    # 本项目任何代码路径都不持有 RSA 私钥，不存在解密预言机，不可利用。
-    # rsa 0.10 已有新发布线，但 openidconnect 4.1 的 rsa ^0.9 无法解析到 0.10；
-    # 待 OIDC 上游迁移后升级并移除，不能用 lockfile 越过版本约束。
+    # rsa Marvin Attack, RUSTSEC-2023-0071 (medium 5.9; patched in rsa >= 0.10.0).
+    # Hit: rsa 0.9.10, only through openidconnect 4.1.0 (`rsa ^0.9.2`, the latest release), which
+    # aster_forge_external_auth compiles behind its `oidc` feature (default; also `google` and
+    # `microsoft`). Forge only verifies ID token signatures (RS256/PS256) with the provider's JWKS
+    # public keys and authenticates the client with a client secret; it holds no RSA private key
+    # and never decrypts or signs with RSA, so there is no timing oracle to probe.
+    # rsa 0.10.0 (sqlx-mysql's `mysql-rsa`, through aster_forge_db's `mysql`) is already patched.
+    # Upstream moved to rsa 0.10 on main (https://github.com/ramosbugs/openidconnect-rs/pull/259,
+    # unreleased); remove when a release with it reaches crates.io and Cargo.lock takes it.
     "RUSTSEC-2023-0071",
-
-    # h2 0.3.x unbounded empty DATA frames (RUSTSEC-2026-0258)
-    # actix-http 3.22.0 仍依赖 h2 ^0.3；当前 Actix adapter 没有可直接替换的
-    # h2 版本，h2 0.4 不满足该依赖的 semver 约束。
-    # 待 actix-http 发布切换到 h2 >= 0.4.16 后立即删除本项并刷新 Cargo.lock。
-    "RUSTSEC-2026-0258",
-
-    # cookie 0.16.x PrivateJar nonce reuse after fork (RUSTSEC-2026-0594)
-    # Forge 从不调用 PrivateJar，actix 单进程 runtime 不 fork；
-    # 受影响的加密代码不参与编译（默认/all-features 只启用 percent-encode）。
-    # actix-web 4.x requires cookie ^0.16，0.18.3 不是兼容升级。
-    # Actix 升级 cookie 后移除本项；启用 private/secure 前重新评估。
-    "RUSTSEC-2026-0594",
 
     # chrono unmaintained (RUSTSEC-2026-0543)
     # 公共时间 API、数据库编码及 OIDC/SeaORM 等上游仍使用 chrono；

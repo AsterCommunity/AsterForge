@@ -87,9 +87,9 @@ pub fn ensure_double_submit_token_with_names(
     req: &HttpRequest,
     names: &CsrfTokenNames,
 ) -> Result<()> {
-    let cookie = req.cookie(names.cookie_name());
+    let cookie = req.cookie_0_18(names.cookie_name());
     crate::shared::csrf::ensure_token_values(
-        cookie.as_ref().map(actix_web::cookie::Cookie::value),
+        cookie.as_ref().map(actix_web::cookie_0_18::Cookie::value),
         req.headers()
             .get(names.header_name_str())
             .and_then(|value| value.to_str().ok()),
@@ -181,7 +181,7 @@ fn header_value(req: &HttpRequest, name: header::HeaderName) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use actix_web::cookie::Cookie;
+    use actix_web::cookie_0_18::Cookie;
 
     use super::{
         CSRF_COOKIE, CSRF_HEADER, CsrfErrorKind, CsrfTokenNames, RequestSourceMode,
@@ -198,7 +198,7 @@ mod tests {
     fn configured_header_name_remains_usable_with_actix_header_apis() {
         let names = CsrfTokenNames::new("custom_csrf", "X-Custom-CSRF").unwrap();
         let req = actix_web::test::TestRequest::post()
-            .cookie(Cookie::new("custom_csrf", "token"))
+            .cookie_0_18(Cookie::new("custom_csrf", "token"))
             .insert_header((names.header_name(), "token"))
             .to_http_request();
         assert!(ensure_double_submit_token_with_names(&req, &names).is_ok());
@@ -358,7 +358,7 @@ mod tests {
         let req = actix_web::test::TestRequest::patch()
             .uri("/api/v1/auth/profile")
             .insert_header(("Origin", "http://localhost"))
-            .cookie(Cookie::new(CSRF_COOKIE, "token-a"))
+            .cookie_0_18(Cookie::new(CSRF_COOKIE, "token-a"))
             .insert_header((CSRF_HEADER, "token-a"))
             .to_http_request();
         assert!(ensure_double_submit_token(&req).is_ok());
@@ -366,7 +366,7 @@ mod tests {
         let missing_header = actix_web::test::TestRequest::patch()
             .uri("/api/v1/auth/profile")
             .insert_header(("Origin", "http://localhost"))
-            .cookie(Cookie::new(CSRF_COOKIE, "token-a"))
+            .cookie_0_18(Cookie::new(CSRF_COOKIE, "token-a"))
             .to_http_request();
         let err = ensure_double_submit_token(&missing_header).unwrap_err();
         assert_eq!(err.kind(), CsrfErrorKind::HeaderMissing);
@@ -374,7 +374,7 @@ mod tests {
         let mismatch = actix_web::test::TestRequest::patch()
             .uri("/api/v1/auth/profile")
             .insert_header(("Origin", "http://localhost"))
-            .cookie(Cookie::new(CSRF_COOKIE, "token-a"))
+            .cookie_0_18(Cookie::new(CSRF_COOKIE, "token-a"))
             .insert_header((CSRF_HEADER, "token-b"))
             .to_http_request();
         let err = ensure_double_submit_token(&mismatch).unwrap_err();
@@ -385,7 +385,7 @@ mod tests {
     fn csrf_token_check_rejects_tokens_of_different_lengths() {
         let req = actix_web::test::TestRequest::patch()
             .uri("/api/v1/auth/profile")
-            .cookie(Cookie::new(CSRF_COOKIE, "token-a"))
+            .cookie_0_18(Cookie::new(CSRF_COOKIE, "token-a"))
             .insert_header((CSRF_HEADER, "token-a-with-a-longer-value"))
             .to_http_request();
         let err = ensure_double_submit_token(&req).unwrap_err();
@@ -400,13 +400,13 @@ mod tests {
         assert_eq!(names.header_name_str(), "x-yggdrasil-csrf-token");
 
         let req = actix_web::test::TestRequest::patch()
-            .cookie(Cookie::new("aster_yggdrasil_csrf", "token-a"))
+            .cookie_0_18(Cookie::new("aster_yggdrasil_csrf", "token-a"))
             .insert_header(("X-Yggdrasil-CSRF-Token", "token-a"))
             .to_http_request();
         assert!(ensure_double_submit_token_with_names(&req, &names).is_ok());
 
         let default_req = actix_web::test::TestRequest::patch()
-            .cookie(Cookie::new(CSRF_COOKIE, "token-a"))
+            .cookie_0_18(Cookie::new(CSRF_COOKIE, "token-a"))
             .insert_header((CSRF_HEADER, "token-a"))
             .to_http_request();
         let err = ensure_double_submit_token_with_names(&default_req, &names).unwrap_err();

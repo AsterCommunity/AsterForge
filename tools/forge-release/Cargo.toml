@@ -18,4 +18,5 @@ tar = "0.4.46"
 tempfile = "3.27.0"
 toml = "1.2"
 toml_edit = "0.25.21"
-ureq = { version = "3.5.2", default-features = false, features = ["json", "rustls"] }
+# ureq >= 3.6 backs `rustls` with aws-lc-rs, the organization's provider (RFC 0003); 3.5 used ring.
+ureq = { version = "3.6.0", default-features = false, features = ["json", "rustls"] }
