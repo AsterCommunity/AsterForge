@@ -14,7 +14,7 @@ publish = true
 
 [package.metadata.aster-forge]
 layer = "L0"
-same-layer-deps = ["aster_forge_db"]
+same-layer-deps = ["aster_forge_db", "aster_forge_utils"]
 # Forwarded TLS backends exclude each other (#166); the generic all-features run keeps the first.
 exclusive-features = [["rustls-aws-lc-rs", "rustls-ring", "native-tls"]]
 
@@ -154,13 +154,13 @@ thiserror.workspace = true
 # `std` logs errors as `&dyn std::error::Error` (#307 R6).
 tracing = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["time"] }
+# `error::OperatorDetail`, which the startup errors' `operator_detail()` returns.
+aster_forge_utils.workspace = true
 
 [dev-dependencies]
 # The runtime domain's set exercises the runner with a real Forge table.
 aster_forge_runtime = { workspace = true, features = ["migrations"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
-# The runtime id a lease claim takes.
-aster_forge_utils.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 # The entity derives of `test_support`'s own tests expand to `sea_orm::` paths.
 sea-orm.workspace = true

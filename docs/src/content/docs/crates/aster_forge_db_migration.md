@@ -157,7 +157,7 @@ let ready = run_product_migrations::<Migrator>(
 | current | 记录的条目都属于扩展进来的集合 | 运行缺失的条目 |
 | unknown | 记录了扩展进来的集合里没有的条目（更新的 Forge、另一条发布线，或这次没有扩展的领域；也包括改用领域前缀之前的旧条目名，它们未发布，不做迁移） | 什么都不运行，返回 `ForgeMigrationsError::UnknownHistory`，提示从受支持的发布线升级、扩展缺失的领域或恢复备份 |
 
-`run_product_migrations` 的错误都是 `ForgeMigrationsError`，每个变体对应一个步骤。`Display` 只写步骤，原因是类型化的 `source()`（#305）；驱动失败是 `aster_forge_db::DriverError`，只打印阶段、错误码和分类，不带驱动文本。迁移自己的错误文本（失败语句的驱动消息、产品 migration 的 `DbErr`、被拒绝的旧表导入，例如键冲突）由 `ForgeMigrationsError::operator_detail()`（`MigrationLockError` 也有）给出：返回 `OperatorDetail<'_>`，通过 `Display` 输出整条错误链和驱动原文。它**只给启动时的运维人员看（控制台或启动日志），绝不能返回给客户端、HTTP 响应、API 错误体或任何面向用户的地方**，里面可能有 SQL 片段、值和连接信息。启动迁移失败时，把它打到 stderr 或启动日志，再以非零状态退出（模板 `aster-service-actix` 的 `report_migration_failure` 就是这样做的）。各步骤：
+`run_product_migrations` 的错误都是 `ForgeMigrationsError`，每个变体对应一个步骤。`Display` 只写步骤，原因是类型化的 `source()`（#305）；驱动失败是 `aster_forge_db::DriverError`，只打印阶段、错误码和分类，不带驱动文本。迁移自己的错误文本（失败语句的驱动消息、产品 migration 的 `DbErr`、被拒绝的旧表导入，例如键冲突）由 `ForgeMigrationsError::operator_detail()`（`MigrationLockError` 也有）给出：返回 `aster_forge_utils::error::OperatorDetail<'_>`，通过 `Display` 输出整条错误链和驱动原文。它**只给启动时的运维人员看（控制台或启动日志），绝不能返回给客户端、HTTP 响应、API 错误体或任何面向用户的地方**，里面可能有 SQL 片段、值和连接信息。启动迁移失败时，把它打到 stderr 或启动日志，再以非零状态退出（模板 `aster-service-actix` 的 `report_migration_failure` 就是这样做的）。各步骤：
 
 - `Assembly(ForgeMigrationsAssemblyError)`：集合组装错误（`DuplicateDomain`、`InvalidEntryName`、`DuplicateEntry`），在访问数据库之前返回。
 - `UnknownHistory(UnknownForgeMigrations { unknown })`：见上表。

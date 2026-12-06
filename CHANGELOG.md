@@ -1220,7 +1220,9 @@ cutover: stop old instances before the new one migrates. (#139)
   (`ForgeMigrationsError::Lock(MigrationLockError::Timeout)`). The migration's own message (a
   failed statement's error, a product migration's `DbErr`, a refused legacy import) is in neither
   error's `Display` or `Debug`; `ForgeMigrationsError::operator_detail()` and
-  `MigrationLockError::operator_detail()` return an `OperatorDetail<'_>` whose `Display` renders
+  `MigrationLockError::operator_detail()` return the new shared
+  `aster_forge_utils::error::OperatorDetail<'_>` (one type for every startup error that has an
+  operator view; `OperatorDetail::new(&error).revealing(reveal)` builds it), whose `Display` renders
   the whole chain with it, for the operator at startup only (console or startup log, never a
   client response). The template prints it to stderr when its startup migrations fail and exits
   non-zero. `LegacyImportError::Database`

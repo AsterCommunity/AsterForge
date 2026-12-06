@@ -61,8 +61,8 @@ use sea_orm_migration::sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseExecutor, DynIden, Statement,
 };
 
-use crate::OperatorDetail;
 use crate::coordination::{MigrationLockError, MigrationLockOptions, with_migration_lock};
+use aster_forge_utils::error::OperatorDetail;
 
 mod add_columns;
 pub mod ddl;
@@ -378,7 +378,7 @@ impl ForgeMigrationsError {
     /// fragments, values and connection details.**
     #[must_use]
     pub fn operator_detail(&self) -> OperatorDetail<'_> {
-        OperatorDetail::new(self)
+        crate::operator_detail::operator_detail(self)
     }
 }
 

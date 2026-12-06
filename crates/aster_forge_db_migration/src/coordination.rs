@@ -69,8 +69,8 @@ impl MigrationLockError {
     /// client, an HTTP response, an API error body or any user-facing surface: it may contain SQL
     /// fragments, values and connection details.**
     #[must_use]
-    pub fn operator_detail(&self) -> crate::OperatorDetail<'_> {
-        crate::OperatorDetail::new(self)
+    pub fn operator_detail(&self) -> aster_forge_utils::error::OperatorDetail<'_> {
+        crate::operator_detail::operator_detail(self)
     }
 }
 
