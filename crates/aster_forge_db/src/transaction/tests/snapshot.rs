@@ -202,8 +202,5 @@ async fn diagnostics_record_the_caller_and_release() {
         text.contains(&format!("caller_line={caller_line}")),
         "{text}"
     );
-    assert!(
-        text.contains("outcome=\"read_snapshot_released\""),
-        "{text}"
-    );
+    assert!(text.contains("outcome=read_snapshot_released"), "{text}");
 }

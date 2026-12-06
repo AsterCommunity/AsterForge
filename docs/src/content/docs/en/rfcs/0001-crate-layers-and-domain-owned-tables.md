@@ -103,13 +103,13 @@ Registered L0 same-layer edges to `logging` (#295 L2), one for each L0 crate tha
 
 | Crate | Role | Current dependencies | Owns table | Listed same-layer deps |
 | --- | --- | --- | --- | --- |
-| `aster_forge_events` | Transient event transport | `redis?`, `utils` | — | — |
+| `aster_forge_events` | Transient event transport | `logging`, `redis?`, `utils` | — | — |
 | `aster_forge_config_macros` | Config section validation derives. The expanded code uses `aster_forge_config`, so it belongs to L1 | — | — | — |
 | `aster_forge_config` | Runtime configuration mechanics | `api?`, `config_macros`, `db?`, `db_migration?`, `events`, `logging`, `redis?`, `utils` | `aster_forge_system_config` | `config_macros`, `events` |
-| `aster_forge_runtime` | Process/runtime primitives, components, leases | `db?`, `db_migration?`, `utils` | `aster_forge_runtime_leases` | — |
-| `aster_forge_tasks` | Background task mechanics | `config?`, `db?`, `db_migration?`, `runtime?`, `utils` | `aster_forge_scheduled_tasks` | `config`, `runtime` |
-| `aster_forge_cache` | Cache abstractions and backends | `config`, `redis?`, `runtime?` | — | `config`, `runtime` |
-| `aster_forge_metrics` | Metrics recorders and registration; `DbClientMetrics` (feature `db`); cache degradation metrics (feature `cache`, #205) | `alloc?`, `cache?`, `config`, `crypto?`, `db?`, `http?`, `runtime?`, `tls`, `utils` | — | `cache` (#205), `config`, `runtime` |
+| `aster_forge_runtime` | Process/runtime primitives, components, leases | `db?`, `db_migration?`, `logging`, `utils` | `aster_forge_runtime_leases` | — |
+| `aster_forge_tasks` | Background task mechanics | `config?`, `db?`, `db_migration?`, `logging`, `runtime?`, `utils` | `aster_forge_scheduled_tasks` | `config`, `runtime` |
+| `aster_forge_cache` | Cache abstractions and backends | `config`, `logging`, `redis?`, `runtime?` | — | `config`, `runtime` |
+| `aster_forge_metrics` | Metrics recorders and registration; `DbClientMetrics` (feature `db`); cache degradation metrics (feature `cache`, #205) | `alloc?`, `cache?`, `config`, `crypto?`, `db?`, `http?`, `logging`, `runtime?`, `tls`, `utils` | — | `cache` (#205), `config`, `runtime` |
 | `aster_forge_observability` | HTTP observability endpoints | `metrics?` | — | `metrics` |
 | `aster_forge_cloud_files_linux` / `_windows` / `_macos_bridge` | Cloud-files platform adapters of the core, with no domain semantics | `cloud_files_core` | — | — |
 
@@ -118,9 +118,9 @@ Registered L0 same-layer edges to `logging` (#295 L2), one for each L0 crate tha
 | Crate | Role | Current dependencies | Owns table |
 | --- | --- | --- | --- |
 | `aster_forge_audit` | Audit writing and export | `api?`, `db?`, `db_migration?`, `runtime`, `utils?` | `aster_forge_audit_logs` |
-| `aster_forge_mail` | Mail sending, outbox dispatch | `db?`, `db_migration?`, `runtime?`, `tasks?`, `tls`, `utils`, `validation` | `aster_forge_mail_outbox` |
-| `aster_forge_auth` | Sessions, JWT, passwords, login backoff, MFA; the contact-verification and account-recovery flow kernel (#153) | `cache?`, `crypto?`, `db?`, `db_migration?`, `validation?` | domain `com.astercosm.forge.auth`: verification tokens, cooldowns (P6, P7, feature `verification`); domain `com.astercosm.forge.auth.mfa`: TOTP factors, recovery codes (P4, feature `mfa`) |
-| `aster_forge_external_auth` | External auth provider drivers; the external sign-in flow kernel (#148) | `auth?` (same layer), `crypto`, `db?`, `db_migration?`, `http?`, `tls`, `utils`, `validation` | domain `com.astercosm.forge.external_auth`: external identities, login flows, pending flows (P11, features `store` and `migrations`) |
+| `aster_forge_mail` | Mail sending, outbox dispatch | `db?`, `db_migration?`, `logging`, `runtime?`, `tasks?`, `tls`, `utils`, `validation` | `aster_forge_mail_outbox` |
+| `aster_forge_auth` | Sessions, JWT, passwords, login backoff, MFA; the contact-verification and account-recovery flow kernel (#153) | `cache?`, `crypto?`, `db?`, `db_migration?`, `logging?`, `validation?` | domain `com.astercosm.forge.auth`: verification tokens, cooldowns (P6, P7, feature `verification`); domain `com.astercosm.forge.auth.mfa`: TOTP factors, recovery codes (P4, feature `mfa`) |
+| `aster_forge_external_auth` | External auth provider drivers; the external sign-in flow kernel (#148) | `auth?` (same layer), `crypto`, `db?`, `db_migration?`, `http?`, `logging`, `tls`, `utils`, `validation` | domain `com.astercosm.forge.external_auth`: external identities, login flows, pending flows (P11, features `store` and `migrations`) |
 | `aster_forge_webdav` | WebDAV protocol engine | `utils`, `xml` | — |
 
 Registered L2 same-layer edge: `external_auth → auth` (`default-features = false`, added in P11). External identities are keyed by `AccountId` and follow auth's global lock order. Nothing points back, and `auth` doesn't depend on `external_auth`, so there is no cycle.
@@ -129,7 +129,7 @@ Registered L2 same-layer edge: `external_auth → auth` (`default-features = fal
 
 | Crate | Role | Current dependencies |
 | --- | --- | --- |
-| `aster_forge_middleware` | HTTP middleware and Actix/Axum adapters | `auth?`, `cache` (no backend, only `GcraLimitConfig`, #209), `metrics?`, `utils` |
+| `aster_forge_middleware` | HTTP middleware and Actix/Axum adapters | `auth?`, `cache` (no backend, only `GcraLimitConfig`, #209), `logging`, `metrics?`, `utils` |
 | ~~Account-flow kernel (planned)~~ | No separate crate (open question 2): the flow kernels live in the L2 crates that own the tables, contact verification and account recovery in `auth` (#153), external sign-in in `external_auth` (#148) | — |
 
 ### Test support

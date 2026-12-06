@@ -365,7 +365,7 @@ async fn diagnostics_record_the_caller_and_outcome() {
         "{text}"
     );
     assert!(text.contains("db_transaction"), "{text}");
-    assert!(text.contains("outcome=\"committed\""), "{text}");
+    assert!(text.contains("outcome=committed"), "{text}");
 }
 
 #[test]

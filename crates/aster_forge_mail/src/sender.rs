@@ -624,8 +624,9 @@ mod tests {
             "{text}"
         );
         assert_eq!(text.lines().count(), 1, "{text}");
+        // The sender, recipient and subject are personal data and are not logged at all (#295).
         for marker in ["FORGED_SENDER", "FORGED_RECIPIENT", "FORGED_SUBJECT"] {
-            assert!(text.contains(&format!("\\n{marker}")), "{text}");
+            assert!(!text.contains(marker), "{text}");
         }
         let message = crate::memory_sender_ref(&sender)
             .and_then(MemoryMailSender::last_message)
@@ -659,7 +660,8 @@ mod tests {
         let text = logs.text();
         assert!(text.contains("mail: preparing"), "{text}");
         assert_eq!(text.lines().count(), 1, "{text}");
-        assert!(text.contains("\\nFORGED_RECIPIENT"));
-        assert!(text.contains("\\nFORGED_SUBJECT"));
+        // The recipient and subject are not logged at all (#295).
+        assert!(!text.contains("FORGED_RECIPIENT"), "{text}");
+        assert!(!text.contains("FORGED_SUBJECT"), "{text}");
     }
 }

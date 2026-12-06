@@ -81,14 +81,14 @@ async fn spawned_claims_keep_identity_trigger_timing_and_safe_error_classificati
     assert_eq!(report.unwrap().claim_errors, 1);
     let text = logs.text();
     for field in [
-        "consumer=\"fallback\"",
+        "consumer=fallback",
         "consumer_id=",
         "wakeup_id=",
         "task consumer claim started",
         "claim_sequence=1",
-        "trigger=\"startup\"",
+        "trigger=startup",
         "elapsed_seconds=",
-        "error_kind=\"database_unavailable\"",
+        "error_kind=database_unavailable",
     ] {
         assert!(text.contains(field), "missing {field}: {text}");
     }

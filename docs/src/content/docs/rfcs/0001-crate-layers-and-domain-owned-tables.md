@@ -95,13 +95,13 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 
 | Crate | 职责 | 现在的依赖 | 拥有的表 | 已登记的同层依赖 |
 | --- | --- | --- | --- | --- |
-| `aster_forge_events` | 瞬时事件传输 | `redis?`、`utils` | — | — |
+| `aster_forge_events` | 瞬时事件传输 | `logging`、`redis?`、`utils` | — | — |
 | `aster_forge_config_macros` | 配置 section 校验 derive。展开的代码要用到 `aster_forge_config`，所以属于 L1 | — | — | — |
 | `aster_forge_config` | 运行时配置机制 | `api?`、`config_macros`、`db?`、`db_migration?`、`events`、`logging`、`redis?`、`utils` | `aster_forge_system_config` | `config_macros`、`events` |
-| `aster_forge_runtime` | 进程/运行时原语、组件、租约 | `db?`、`db_migration?`、`utils` | `aster_forge_runtime_leases` | — |
-| `aster_forge_tasks` | 后台任务机制 | `config?`、`db?`、`db_migration?`、`runtime?`、`utils` | `aster_forge_scheduled_tasks` | `config`、`runtime` |
-| `aster_forge_cache` | 缓存抽象与后端 | `config`、`redis?`、`runtime?` | — | `config`、`runtime` |
-| `aster_forge_metrics` | 指标 recorder 与注册；`DbClientMetrics`（feature `db`）；缓存降级指标（feature `cache`，#205） | `alloc?`、`cache?`、`config`、`crypto?`、`db?`、`http?`、`runtime?`、`tls`、`utils` | — | `cache`（#205）、`config`、`runtime` |
+| `aster_forge_runtime` | 进程/运行时原语、组件、租约 | `db?`、`db_migration?`、`logging`、`utils` | `aster_forge_runtime_leases` | — |
+| `aster_forge_tasks` | 后台任务机制 | `config?`、`db?`、`db_migration?`、`logging`、`runtime?`、`utils` | `aster_forge_scheduled_tasks` | `config`、`runtime` |
+| `aster_forge_cache` | 缓存抽象与后端 | `config`、`logging`、`redis?`、`runtime?` | — | `config`、`runtime` |
+| `aster_forge_metrics` | 指标 recorder 与注册；`DbClientMetrics`（feature `db`）；缓存降级指标（feature `cache`，#205） | `alloc?`、`cache?`、`config`、`crypto?`、`db?`、`http?`、`logging`、`runtime?`、`tls`、`utils` | — | `cache`（#205）、`config`、`runtime` |
 | `aster_forge_observability` | HTTP 可观测端点 | `metrics?` | — | `metrics` |
 | `aster_forge_cloud_files_linux` / `_windows` / `_macos_bridge` | 云文件平台适配：只是 core 的平台适配，没有领域语义 | `cloud_files_core` | — | — |
 
@@ -110,9 +110,9 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | Crate | 职责 | 现在的依赖 | 拥有的表 |
 | --- | --- | --- | --- |
 | `aster_forge_audit` | 审计写入、导出 | `api?`、`db?`、`db_migration?`、`runtime`、`utils?` | `aster_forge_audit_logs` |
-| `aster_forge_mail` | 邮件发送、outbox 派发 | `db?`、`db_migration?`、`runtime?`、`tasks?`、`tls`、`utils`、`validation` | `aster_forge_mail_outbox` |
-| `aster_forge_auth` | 会话、JWT、密码、登录退避、MFA；联系方式验证与账号找回的流程 kernel（#153） | `cache?`、`crypto?`、`db?`、`db_migration?`、`validation?` | 领域 `com.astercosm.forge.auth`：验证 token、冷却（P6、P7，feature `verification`）；领域 `com.astercosm.forge.auth.mfa`：TOTP 因子、恢复码（P4，feature `mfa`） |
-| `aster_forge_external_auth` | 外部认证 provider 驱动；外部登录流程 kernel（#148） | `auth?`（同层）、`crypto`、`db?`、`db_migration?`、`http?`、`tls`、`utils`、`validation` | 领域 `com.astercosm.forge.external_auth`：外部身份、登录流程、待关联流程（P11，feature `store` 和 `migrations`） |
+| `aster_forge_mail` | 邮件发送、outbox 派发 | `db?`、`db_migration?`、`logging`、`runtime?`、`tasks?`、`tls`、`utils`、`validation` | `aster_forge_mail_outbox` |
+| `aster_forge_auth` | 会话、JWT、密码、登录退避、MFA；联系方式验证与账号找回的流程 kernel（#153） | `cache?`、`crypto?`、`db?`、`db_migration?`、`logging?`、`validation?` | 领域 `com.astercosm.forge.auth`：验证 token、冷却（P6、P7，feature `verification`）；领域 `com.astercosm.forge.auth.mfa`：TOTP 因子、恢复码（P4，feature `mfa`） |
+| `aster_forge_external_auth` | 外部认证 provider 驱动；外部登录流程 kernel（#148） | `auth?`（同层）、`crypto`、`db?`、`db_migration?`、`http?`、`logging`、`tls`、`utils`、`validation` | 领域 `com.astercosm.forge.external_auth`：外部身份、登录流程、待关联流程（P11，feature `store` 和 `migrations`） |
 | `aster_forge_webdav` | WebDAV 协议引擎 | `utils`、`xml` | — |
 
 L2 已登记的同层依赖：`external_auth → auth`（`default-features = false`，P11 加入），外部身份按 `AccountId` 存储并遵守 auth 的全局加锁顺序。没有反向依赖，`auth` 也不依赖 `external_auth`，所以不会成环。
@@ -121,7 +121,7 @@ L2 已登记的同层依赖：`external_auth → auth`（`default-features = fal
 
 | Crate | 职责 | 现在的依赖 |
 | --- | --- | --- |
-| `aster_forge_middleware` | HTTP 中间件与 Actix/Axum 适配 | `auth?`、`cache`（不开后端，只用 `GcraLimitConfig`，#209）、`metrics?`、`utils` |
+| `aster_forge_middleware` | HTTP 中间件与 Actix/Axum 适配 | `auth?`、`cache`（不开后端，只用 `GcraLimitConfig`，#209）、`logging`、`metrics?`、`utils` |
 | ~~账号流程 kernel（计划中）~~ | 不再单独建 crate（未决问题 2）：流程 kernel 放在拥有表的 L2 crate 里，联系方式验证和账号找回在 `auth`（#153），外部登录在 `external_auth`（#148） | — |
 
 ### 测试支持

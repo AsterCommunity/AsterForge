@@ -190,13 +190,13 @@ async fn outcomes_control_stop_drop_and_sensitive_error_redaction() {
     for field in [
         "task_id=7",
         "processing_token=2",
-        "outcome=\"succeeded\"",
-        "outcome=\"retry\"",
-        "outcome=\"failed\"",
-        "outcome=\"canceled\"",
-        "reason=\"lease_lost\"",
-        "reason=\"renewal_timeout\"",
-        "reason=\"shutdown\"",
+        "outcome=succeeded",
+        "outcome=retry",
+        "outcome=failed",
+        "outcome=canceled",
+        "reason=lease_lost",
+        "reason=renewal_timeout",
+        "reason=shutdown",
         "durable outcome unknown",
     ] {
         assert!(text.contains(field), "missing {field}: {text}");

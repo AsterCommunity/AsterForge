@@ -833,12 +833,12 @@ mod tests {
         assert!(text.contains(&expected), "{text}");
         for field in [
             "transaction_id=",
-            "operation=\"quota_claim\"",
-            "phase=\"begin\"",
-            "phase=\"callback\"",
-            "phase=\"commit\"",
-            "outcome=\"committed\"",
-            "outcome=\"callback_error_rolled_back\"",
+            "operation=quota_claim",
+            "phase=begin",
+            "phase=callback",
+            "phase=commit",
+            "outcome=committed",
+            "outcome=callback_error_rolled_back",
             "elapsed_seconds=",
         ] {
             assert!(text.contains(field), "missing {field}: {text}");
