@@ -6,10 +6,10 @@
 //!   the store refuses to connect naming the table.
 //! - **Decisions**: `t0 + period - 1` refuses with one second left and `t0 + period` starts; a
 //!   refusal never extends a cooldown; `retry_after` stays within the period; the end at
-//!   microsecond precision; a clock stepping back an hour waits at most the period; a rollback leaves
-//!   no cooldown; purposes and subjects are independent; addresses cool down without an account
-//!   and are never stored; account subjects need their account held; several subjects start all
-//!   or nothing; the clock's range.
+//!   microsecond precision; a clock stepping back an hour waits at most the period; a rollback
+//!   leaves no cooldown; purposes and subjects are independent; addresses cool down without an
+//!   account and are never stored; account subjects need their account held; several subjects
+//!   start all or nothing; the clock's range.
 //! - **Concurrency**: one winner among concurrent starts; starts of the same subjects in
 //!   opposite orders queue instead of deadlocking (a pause point between the row locks); the
 //!   clock read after a lock wait (D1, `PostgreSQL` and `MySQL`, the wait seen in the lock-wait

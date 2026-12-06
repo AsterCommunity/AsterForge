@@ -735,8 +735,8 @@ impl MfaStore {
     /// [`MfaStoreError::InvalidEntry`] for a secret outside
     /// [`super::MIN_TOTP_SECRET_BYTES`]`..=`[`super::MAX_TOTP_SECRET_BYTES`], an `enabled_at`
     /// the shared check refuses ([`MfaFieldProblem::Timestamp`]: a leap second, or outside
-    /// 1000-01-01T00:00:00Z to [`LATEST_STORABLE`](aster_forge_utils::time::LATEST_STORABLE); finer digits than microseconds are
-    /// truncated) or a `last_used_step` after the current window
+    /// 1000-01-01T00:00:00Z to [`LATEST_STORABLE`](aster_forge_utils::time::LATEST_STORABLE);
+    /// finer digits than microseconds are truncated) or a `last_used_step` after the current window
     /// ([`MfaFieldProblem::AfterTheWindow`]: it would block every code until then) (nothing
     /// changed), [`MfaStoreError::Clock`], [`MfaStoreError::Sealing`] and
     /// [`MfaStoreError::Database`].

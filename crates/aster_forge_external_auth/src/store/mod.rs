@@ -12,8 +12,9 @@
 //! first and reads the clock after the lock, so a write that waited records the time it ran at.
 //! Stored times have microsecond precision, as in the other Forge tables: every reading and every
 //! time derived from one goes through the shared check of [`aster_forge_utils::time`], so all
-//! three backends hold and compare the same values. There are no foreign keys to the product's accounts or providers (RFC 0001): the
-//! product calls the deletes its foreign-key cascades did before.
+//! three backends hold and compare the same values. There are no foreign keys to the product's
+//! accounts or providers (RFC 0001): the product calls the deletes its foreign-key cascades did
+//! before.
 
 use aster_forge_db::DbError;
 use aster_forge_db::schema::ReverseDns;
@@ -131,10 +132,9 @@ pub enum ExternalAuthStoreError {
     },
     /// The clock reads a time the stores cannot use ([`aster_forge_utils::time::stored_now`]:
     /// before the epoch, after [`aster_forge_utils::time::LATEST_STORABLE`] (the last time every
-    /// backend stores), or inside a leap second), or reads so late that a new sign-in
-    /// flow's expiry would fall after that time (a
-    /// flow lifetime is at most `u32::MAX` seconds, about 136 years, so only a clock past the year
-    /// 9863 gets there). A flow insert reads the clock
+    /// backend stores), or inside a leap second), or reads so late that a new sign-in flow's
+    /// expiry would fall after that time (a flow lifetime is at most `u32::MAX` seconds, about
+    /// 136 years, so only a clock past the year 9863 gets there). A flow insert reads the clock
     /// after its row is written, so this error, like [`Self::Database`], can come after a write:
     /// the caller's transaction must roll back (`with_auth_transaction` does on `Err`), and a row
     /// committed anyway still carries its placeholder times (the epoch), so it is already expired.

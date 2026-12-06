@@ -1095,11 +1095,11 @@ async fn values_are_refused_before_writing(backend: Backend) {
     database.cleanup().await;
 }
 
-/// An expiry past `LATEST_STORABLE` is found only after the insert (the clock is read after it), so it
-/// is [`ExternalAuthStoreError::Clock`], never `InvalidEntry` (which promises nothing was
-/// written). Through `with_auth_transaction` the insert rolls back, for login and pending flows
-/// alike; a caller that swallows the error and commits keeps a row dated at the epoch, which no
-/// step takes and the cleanup removes.
+/// An expiry past `LATEST_STORABLE` is found only after the insert (the clock is read after
+/// it), so it is [`ExternalAuthStoreError::Clock`], never `InvalidEntry` (which promises nothing
+/// was written). Through `with_auth_transaction` the insert rolls back, for login and pending
+/// flows alike; a caller that swallows the error and commits keeps a row dated at the epoch,
+/// which no step takes and the cleanup removes.
 async fn an_expiry_past_the_stored_range_fails_after_the_insert(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;

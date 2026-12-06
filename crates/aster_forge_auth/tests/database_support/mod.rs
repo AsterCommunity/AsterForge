@@ -199,9 +199,10 @@ pub fn lock() -> MigrationLockOptions {
 }
 
 /// A store clock for lock-wait tests, on the one `Clock` trait (#219): it reads `while_held`
-/// until [`Self::release`] and `after` (whole Unix seconds) from then on, so the time a store records shows which side of the lock it read the clock on.
-/// It counts reads made before the release (a store that reads after its lock makes none while
-/// another transaction holds the lock).
+/// until [`Self::release`] and `after` (whole Unix seconds) from then on, so the time a store
+/// records shows which side of the lock it read the clock on. It counts reads made before the
+/// release (a store that reads after its lock makes none while another transaction holds the
+/// lock).
 #[cfg(feature = "database-container-tests")]
 pub struct LockAwareClock {
     while_held: i64,

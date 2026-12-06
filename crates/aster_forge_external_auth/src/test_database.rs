@@ -315,8 +315,8 @@ impl Clock for SecondsClock {
 }
 
 /// A clock for lock-wait tests, on the one `Clock` trait (#219): it reads `while_held` until
-/// [`Self::release`] and `after` (whole Unix seconds) from then on, so a stored time shows which side of the lock it was read on, and it counts reads made
-/// before the release.
+/// [`Self::release`] and `after` (whole Unix seconds) from then on, so a stored time shows which
+/// side of the lock it was read on, and it counts reads made before the release.
 pub(crate) struct LockAwareClock {
     while_held: i64,
     after: i64,
