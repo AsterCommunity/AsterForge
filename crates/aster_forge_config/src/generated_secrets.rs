@@ -131,10 +131,9 @@ impl std::fmt::Debug for GeneratedSecretsReport {
 /// Why [`ensure_generated_secrets`] failed. Never contains secret values or
 /// file content.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum GeneratedSecretsError {
     /// Reading, locking or writing a file failed.
-    #[error("failed to {operation} {}: {source}", path.display())]
+    #[error("failed to {operation} {}", path.display())]
     Io {
         /// What was being done.
         operation: &'static str,
@@ -144,13 +143,14 @@ pub enum GeneratedSecretsError {
         #[source]
         source: std::io::Error,
     },
-    /// The configuration is not valid TOML.
-    #[error("{} is not valid TOML (at {position}; values redacted)", path.display())]
+    /// The configuration is not valid TOML. The parser's message quotes the file, which holds
+    /// secrets, so only the position is kept.
+    #[error("{} is not valid TOML ({}; values redacted)", path.display(), TomlPosition(span.as_ref()))]
     InvalidToml {
         /// The configuration file.
         path: PathBuf,
         /// Byte range of the problem, when known.
-        position: String,
+        span: Option<std::ops::Range<usize>>,
     },
     /// A table on a secret's path exists but is not a table.
     #[error("`{name}` in {} must be a table", path.display())]
@@ -179,7 +179,7 @@ pub enum GeneratedSecretsError {
     /// sync.
     #[error(
         "the configuration in {} was replaced with generated secrets, but syncing the directory \
-         failed, so they may not survive a crash: {source}",
+         failed, so they may not survive a crash",
         directory.display()
     )]
     DirectorySync {
@@ -189,6 +189,18 @@ pub enum GeneratedSecretsError {
         #[source]
         source: std::io::Error,
     },
+}
+
+/// Renders [`GeneratedSecretsError::InvalidToml`]'s byte range.
+struct TomlPosition<'a>(Option<&'a std::ops::Range<usize>>);
+
+impl std::fmt::Display for TomlPosition<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(span) => write!(formatter, "at bytes {}..{}", span.start, span.end),
+            None => formatter.write_str("position unavailable"),
+        }
+    }
 }
 
 /// Fills in every missing secret of `secrets` in the configuration at `path`
@@ -449,10 +461,7 @@ fn parse(path: &Path, content: &str) -> Result<DocumentMut, GeneratedSecretsErro
         .parse::<DocumentMut>()
         .map_err(|error| GeneratedSecretsError::InvalidToml {
             path: path.to_path_buf(),
-            position: error.span().map_or_else(
-                || "position unavailable".to_string(),
-                |span| format!("bytes {}..{}", span.start, span.end),
-            ),
+            span: error.span(),
         })
 }
 

@@ -70,13 +70,18 @@ fn normalize_ttl(
     normalize_bounded_u64_config_value(key, value, 1, 60)
 }
 
+/// The dependency validator's own refusal.
+#[derive(Debug, thiserror::Error)]
+#[error("requires enabled=true")]
+struct RequiresEnabled;
+
 fn require_enabled(
     lookup: &dyn ConfigValueLookup,
-    _: &str,
+    key: &str,
     _: &str,
 ) -> aster_forge_config::Result<()> {
     if lookup.get_config_value("enabled").as_deref() != Some("true") {
-        return Err(ConfigCoreError::invalid_value("requires enabled=true"));
+        return Err(ConfigCoreError::rejected_value(key, RequiresEnabled));
     }
     Ok(())
 }
@@ -1126,7 +1131,7 @@ async fn validation_failures_change_nothing(db: &DatabaseConnection, store: &Sys
         fixture
             .save(&notifier, "ttl", &ConfigValue::from("5"), Failure::None)
             .await,
-        Err(WriteError::Core(ConfigCoreError::InvalidValue(_)))
+        Err(WriteError::Core(ConfigCoreError::RejectedValue { .. }))
     ));
     fixture
         .assert_unchanged(&rows, &snapshot, &mut subscription)

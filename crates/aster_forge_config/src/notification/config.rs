@@ -2,13 +2,32 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "redis-pubsub")]
 use std::sync::Arc;
 
-use crate::{ConfigCoreError, Result};
+use crate::{ConfigCoreError, ConfigSettingProblem, Result};
 
 #[cfg(feature = "redis-pubsub")]
 use super::notifier::RedisConfigChangeNotifier;
 #[cfg(feature = "redis-pubsub")]
 use super::notifier::SharedConfigChangeNotifier;
 use super::runtime::ConfigSyncRuntime;
+
+const fn invalid(field: &'static str, problem: ConfigSettingProblem) -> ConfigCoreError {
+    ConfigCoreError::InvalidSetting { field, problem }
+}
+
+/// An endpoint the Redis backend needs is missing.
+#[cfg(feature = "redis-pubsub")]
+const ENDPOINT_REQUIRED: ConfigSettingProblem = ConfigSettingProblem::RequiredForBackend {
+    backend: CONFIG_SYNC_BACKEND_REDIS,
+};
+
+/// `config_sync.backend = "redis"` in a build without the `redis-pubsub` feature.
+#[cfg(not(feature = "redis-pubsub"))]
+const REDIS_NOT_COMPILED: ConfigCoreError = invalid(
+    "config_sync.backend",
+    ConfigSettingProblem::FeatureNotCompiled {
+        feature: "redis-pubsub",
+    },
+);
 
 /// Disabled config-sync backend name.
 pub const CONFIG_SYNC_BACKEND_DISABLED: &str = "disabled";
@@ -145,29 +164,24 @@ impl crate::ValidatableConfig for ConfigSyncConfig {
             "" | "disabled" | "none" => Ok(()),
             CONFIG_SYNC_BACKEND_REDIS => {
                 #[cfg(not(feature = "redis-pubsub"))]
-                return Err(ConfigCoreError::invalid_value(
-                    "config_sync.backend 'redis' requires the redis-pubsub feature",
-                ));
+                return Err(REDIS_NOT_COMPILED);
                 #[cfg(feature = "redis-pubsub")]
                 match &self.endpoint {
                     ConfigSyncEndpoint::Url(endpoint) if endpoint.trim().is_empty() => {
-                        Err(ConfigCoreError::invalid_value(
-                            "config_sync.endpoint is required when config_sync.backend is redis",
-                        ))
+                        Err(invalid("config_sync.endpoint", ENDPOINT_REQUIRED))
                     }
                     ConfigSyncEndpoint::Credentials { base_url, .. }
                         if base_url.trim().is_empty() =>
                     {
-                        Err(ConfigCoreError::invalid_value(
-                            "config_sync.endpoint base_url is required when config_sync.backend is redis",
-                        ))
+                        Err(invalid("config_sync.endpoint.base_url", ENDPOINT_REQUIRED))
                     }
                     _ => Ok(()),
                 }
             }
-            backend => Err(ConfigCoreError::invalid_value(format!(
-                "unsupported config_sync.backend '{backend}'"
-            ))),
+            _ => Err(invalid(
+                "config_sync.backend",
+                ConfigSettingProblem::Unsupported,
+            )),
         }
     }
 }
@@ -221,9 +235,10 @@ pub fn build_config_sync_runtime_with_runtime_id(
         CONFIG_SYNC_BACKEND_REDIS => {
             build_redis_config_sync_runtime(config, namespace, runtime_id, &topic)
         }
-        backend => Err(ConfigCoreError::invalid_value(format!(
-            "unsupported config_sync.backend '{backend}'"
-        ))),
+        _ => Err(invalid(
+            "config_sync.backend",
+            ConfigSettingProblem::Unsupported,
+        )),
     }
 }
 fn config_sync_topic(config: &ConfigSyncConfig, namespace: &str) -> String {
@@ -246,9 +261,7 @@ fn build_redis_config_sync_runtime(
     let notifier = match &config.endpoint {
         ConfigSyncEndpoint::Url(endpoint) => {
             if endpoint.trim().is_empty() {
-                return Err(ConfigCoreError::invalid_value(
-                    "config_sync.endpoint is required when config_sync.backend is redis",
-                ));
+                return Err(invalid("config_sync.endpoint", ENDPOINT_REQUIRED));
             }
             RedisConfigChangeNotifier::from_url(endpoint.trim(), channel)?
         }
@@ -258,9 +271,7 @@ fn build_redis_config_sync_runtime(
             password,
         } => {
             if base_url.trim().is_empty() {
-                return Err(ConfigCoreError::invalid_value(
-                    "config_sync.endpoint base_url is required when config_sync.backend is redis",
-                ));
+                return Err(invalid("config_sync.endpoint.base_url", ENDPOINT_REQUIRED));
             }
             RedisConfigChangeNotifier::from_credentials(
                 base_url.trim(),
@@ -284,9 +295,7 @@ fn build_redis_config_sync_runtime(
     _runtime_id: String,
     _topic: &str,
 ) -> Result<ConfigSyncRuntime> {
-    Err(ConfigCoreError::invalid_value(
-        "config_sync.backend 'redis' requires the redis-pubsub feature",
-    ))
+    Err(REDIS_NOT_COMPILED)
 }
 
 #[cfg(any(feature = "redis-pubsub", test))]

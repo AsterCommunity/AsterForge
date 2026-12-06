@@ -727,6 +727,12 @@ Forge 类型，也不要保留同签名转发 helper。
 
 Forge 使用 `TaskCoreError` 表达 lease lost、renewal timeout、shutdown requested、cancellation requested 等共享控制错误。产品应在 service 边界映射为自己的错误类型，并提供判断函数给 `ClaimedTaskExecutionStore`。
 
+`TaskCoreError` 遵守 #307 的错误约定，没有携带消息文本的变体：`Codec { step, kind, task_id, source }` 的 source 是
+serde_json 错误（它的原文可能引用存储的 JSON，按产品的脱敏策略处理），`Io { operation, source }` 的 source 是
+`std::io::Error`；claim 契约违约是 `ProcessingTokenOverflow`、`ClaimOverCapacity`、`InvalidClaim`，解码时 kind 不符是
+`KindMismatch`，未知 step 是 `UnknownStep { key }`，消费者停机预算超限是 `ShutdownBudgetTooLong`。因为带类型化 source，
+它不再实现 `Clone`、`PartialEq`、`Eq`，测试用 `matches!` 比较。
+
 不要保留无意义薄封装，例如只把 `TaskExecutionContext` 包一层但不增加产品语义。直接用 Forge 类型。
 
 ## 测试要求

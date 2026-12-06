@@ -29,6 +29,12 @@ impl aster_forge_config::ValidatableConfig for AppConfig {
 let config: AppConfig = aster_forge_config::load_config(|| toml::from_str(input))?;
 ```
 
+loader 的错误必须是类型化错误（`std::error::Error + Send + Sync + 'static`），失败时成为
+`ConfigCoreError::Load` 的 source；`Display` 固定为 "the configuration could not be loaded"，解析器的原文
+（可能引用配置内容）只在 source 链里。Forge 配置段（`database`、`logging` 等）自身拒绝时返回
+`ConfigCoreError::InvalidSection { section, source }`，source 是那个 crate 自己的错误类型，产品可以
+`downcast_ref` 取回。
+
 Forge 配置段可以提供基础校验；产品需要增加规则时使用组合类型实现自己的
 `ValidatableConfig`，先调用 Forge 段校验，再执行产品规则。产品不能替换或跳过 Forge
 基础边界。
@@ -215,18 +221,21 @@ aster_forge_config::define_config_registry! {
 产品 normalizer 仍然放在产品仓库，因为这些规则通常包含业务语义。区别是 normalizer 应该挂在对应 `ConfigDefinition` 上，而不是集中写一个不断膨胀的大 `match`。
 
 ```rust
-use aster_forge_config::{ConfigValueLookup, Result};
+use aster_forge_config::{ConfigCoreError, ConfigValueLookup, Result};
+
+/// The product's own refusal; the product downcasts it back when mapping the error.
+#[derive(Debug, thiserror::Error)]
+#[error("site_name must be at most 80 characters")]
+struct SiteNameTooLong;
 
 fn normalize_site_name(
     _lookup: &dyn ConfigValueLookup,
-    _key: &str,
+    key: &str,
     value: &str,
 ) -> Result<String> {
     let normalized = value.trim().to_string();
     if normalized.len() > 80 {
-        return Err(aster_forge_config::ConfigCoreError::invalid_value(
-            "site_name must be at most 80 characters",
-        ));
+        return Err(ConfigCoreError::rejected_value(key, SiteNameTooLong));
     }
     Ok(normalized)
 }
@@ -380,7 +389,7 @@ store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出�
 
 ### 错误
 
-`SystemConfigStoreError` 是 `#[non_exhaustive]` 的结构化错误，key 作为数据携带，产品按变体映射，不解析 `to_string()`：
+`SystemConfigStoreError` 是结构化错误（不是 `#[non_exhaustive]`，新增变体是 breaking change），key 作为数据携带，产品按变体映射，不解析 `to_string()`：
 
 | 变体 | 产生路径 |
 | --- | --- |
@@ -801,12 +810,17 @@ runtime
 
 ## 错误边界
 
-Forge 返回 `ConfigCoreError`。产品侧应该在 service/API 边界映射为自己的错误类型和错误码：
+Forge 返回 `ConfigCoreError`。它遵守 #307 的错误约定：`Display` 是固定文本，只含配置 key、设置名和违反的规则，
+从不含配置值；被包装的原因是类型化的 `source()`，没有携带消息文本的变体。产品侧应该在 service/API 边界按变体映射为自己的错误类型和错误码：
 
-- `InvalidValue` 通常映射为 400 validation error。
-- `UnknownKey` 可以映射为 404 或 400，取决于产品 API 语义。
-- `Store` 和 `Notification` 通常是内部错误或服务不可用。`Notification(ConfigNotificationError)` 的 `Display` 固定为 "config notification failed"，source 是原样透传的传输层错误（#307）：`Channel(RecvError)`（内存 notifier 的 broadcast 通道关闭或订阅者落后），或 `Redis(RedisEventBusError)`（feature `redis-pubsub`），后者里的 `RedisDriverError` 用 `is_unavailable()` 判断 Redis 是否不可达。整条链都不含 URL、密码或 Redis 回复。测试里伪造通知失败用 `ConfigNotificationError::Channel(RecvError::Closed).into()`。
-- `Json` 通常是 validation error，除非发生在内部序列化路径。
+- `InvalidValue { key, problem: ConfigValueProblem }`：运行时配置值违反 Forge 的值规则（正整数、范围、布尔、JSON 字符串数组、枚举选择等），通常映射为 400 validation error。`problem` 是可匹配的枚举，可用于本地化文案。
+- `InvalidStorageValue { value_type, problem }`：在不知道 key 的层级（`validate_storage_value`、`ConfigValue::to_storage_for_type`）按声明类型拒绝；经 registry 时同样的拒绝会带上 key 报成 `InvalidValue`。
+- `RejectedValue { key, source }`：产品 normalizer 或依赖校验器拒绝了值，source 是产品自己的错误（用 `ConfigCoreError::rejected_value(key, error)` 构造），映射时 `downcast_ref` 取回产品错误和它的文案。
+- `UnknownKey { key }` 可以映射为 404 或 400，取决于产品 API 语义；key 来自请求，只在字段里，不进 `Display`。
+- `InvalidDefinition { key, problem }`：registry 定义本身有问题（空 key、重复 key、未允许的 category），是产品接线错误。
+- `InvalidSetting { field, problem: ConfigSettingProblem }`：Forge 自有的静态配置设置被拒绝（例如 `config_sync.endpoint`、`cache.backend`、`observability.*`）；`InvalidSection { section, source }`：一个配置段用它自己的错误类型拒绝（`database` 的 `DbError`、`logging` 的 `LoggingConfigError`、`task consumer` 的 `TaskCoreError`，或产品段用 `ConfigCoreError::invalid_section` 包装自己的错误）；`Load(source)`：`load_config` 的 loader 失败。这三种都应在启动时让服务拒绝启动，并把 source 链打印给运维。
+- `Store(source)` 和 `Notification` 通常是内部错误或服务不可用。`Store` 由产品的 reload/store 回调用 `ConfigCoreError::store(error)` 构造，source 是产品错误。`Notification(ConfigNotificationError)` 的 `Display` 固定为 "config notification failed"，source 是原样透传的传输层错误（#307）：`Channel(RecvError)`（内存 notifier 的 broadcast 通道关闭或订阅者落后），或 `Redis(RedisEventBusError)`（feature `redis-pubsub`），后者里的 `RedisDriverError` 用 `is_unavailable()` 判断 Redis 是否不可达。整条链都不含 URL、密码或 Redis 回复。测试里伪造通知失败用 `ConfigNotificationError::Channel(RecvError::Closed).into()`。
+- `Json` 通常是 validation error，除非发生在内部序列化路径；serde_json 的原文可能引用输入，只在 source 里。
 
 不要把 Forge 的错误类型直接暴露成产品公开 API contract。
 

@@ -21,7 +21,6 @@ use crate::driver::{
 };
 use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{ExternalAuthError, MapExternalAuthErr, Result};
-use aster_forge_utils::url::parse_url;
 
 const OAUTH2_DEFAULT_SCOPES: &str = "openid email profile";
 const OAUTH2_NAMESPACE_MAX_LEN: usize = 512;
@@ -259,8 +258,8 @@ pub(super) fn validate_url(
     field: &str,
     error_fn: fn(String) -> ExternalAuthError,
 ) -> Result<Url> {
-    let parsed = parse_url(value, &format!("invalid OAuth2 {field}"))
-        .map_err(|error| error_fn(error.to_string()))?;
+    let parsed =
+        Url::parse(value).map_err(|error| error_fn(format!("invalid OAuth2 {field}: {error}")))?;
     if !aster_forge_utils::url::has_http_scheme(&parsed) {
         return Err(error_fn(format!(
             "unsupported URL scheme for OAuth2 {field}, only http/https allowed"

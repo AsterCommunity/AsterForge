@@ -112,7 +112,6 @@ impl fmt::Display for ScheduledTaskName {
 
 /// The rule a scheduled task name broke. The input itself is never included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum ScheduledTaskNameError {
     /// The name is empty.
     #[error("a scheduled task name must not be empty")]

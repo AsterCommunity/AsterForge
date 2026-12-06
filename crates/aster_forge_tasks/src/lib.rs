@@ -84,7 +84,7 @@ pub use dispatch::{
 pub use ensure::{
     EnsuredTask, LifecycleTaskRecord, TaskEnqueueOutcome, TaskLifecycleState, ensure_active_task,
 };
-pub use error::{Result, TaskCoreError};
+pub use error::{Result, TaskCodecStep, TaskCoreError};
 pub use execution::{
     ClaimedTaskExecutionConfig, ClaimedTaskExecutionStore, ExecutableTaskRecord,
     TaskPermanentFailure, TaskRetryUpdate, boxed_task_future, process_claimed_task,

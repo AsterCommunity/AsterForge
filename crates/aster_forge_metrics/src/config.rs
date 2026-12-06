@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use aster_forge_config::{ConfigCoreError, Result as ConfigResult, ValidatableConfig};
+use aster_forge_config::{
+    ConfigCoreError, ConfigSettingProblem, Result as ConfigResult, ValidatableConfig,
+};
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "otlp")]
@@ -148,16 +150,43 @@ pub trait ObservabilityConfigSource {
     }
 }
 
+/// The most bytes of `observability.environment` and each identity field.
+const IDENTITY_MAX_BYTES: usize = 128;
+/// The Prometheus endpoint's basic-auth setting.
+const BASIC_AUTH: &str = "observability.prometheus.basic_auth";
+
+/// A refused configuration as a [`MetricError`], keeping the rule each source states: the
+/// sections' own errors (the reverse-DNS rule, the OTLP transport's) are fixed text without the
+/// configured value, so their chain is safe to keep.
+fn invalid_configuration(error: &ConfigCoreError) -> MetricError {
+    let mut message = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    MetricError::InvalidConfiguration(message)
+}
+
+const fn invalid(field: &'static str, problem: ConfigSettingProblem) -> ConfigCoreError {
+    ConfigCoreError::InvalidSetting { field, problem }
+}
+
 impl ValidatableConfig for ObservabilityConfig {
     fn validate(&self) -> ConfigResult<()> {
         if self.prometheus.enabled && !cfg!(feature = "backend-prometheus") {
-            return Err(ConfigCoreError::invalid_value(
-                "Prometheus metrics require the backend-prometheus feature",
+            return Err(invalid(
+                "observability.prometheus.enabled",
+                ConfigSettingProblem::FeatureNotCompiled {
+                    feature: "backend-prometheus",
+                },
             ));
         }
         if self.otlp_metrics.enabled && !cfg!(feature = "otlp") {
-            return Err(ConfigCoreError::invalid_value(
-                "OTLP metrics require the otlp feature",
+            return Err(invalid(
+                "observability.otlp_metrics.enabled",
+                ConfigSettingProblem::FeatureNotCompiled { feature: "otlp" },
             ));
         }
         let prometheus_enabled = self.prometheus.enabled && cfg!(feature = "backend-prometheus");
@@ -169,19 +198,25 @@ impl ValidatableConfig for ObservabilityConfig {
             .is_some_and(|auth| auth.enabled)
             && !self.prometheus.enabled
         {
-            return Err(ConfigCoreError::invalid_value(
-                "observability.prometheus.basic_auth requires the Prometheus endpoint",
+            return Err(invalid(
+                BASIC_AUTH,
+                ConfigSettingProblem::Requires {
+                    setting: "observability.prometheus.enabled",
+                },
             ));
         }
         if !prometheus_enabled && !otlp_enabled {
             return Ok(());
         }
         if self.environment.trim().is_empty()
-            || self.environment.len() > 128
+            || self.environment.len() > IDENTITY_MAX_BYTES
             || self.environment.chars().any(char::is_control)
         {
-            return Err(ConfigCoreError::invalid_value(
-                "observability.environment is invalid",
+            return Err(invalid(
+                "observability.environment",
+                ConfigSettingProblem::InvalidText {
+                    max_bytes: IDENTITY_MAX_BYTES,
+                },
             ));
         }
         if let Some(auth) = self
@@ -195,17 +230,20 @@ impl ValidatableConfig for ObservabilityConfig {
             #[cfg(not(feature = "basic-auth"))]
             {
                 let _ = auth;
-                return Err(ConfigCoreError::invalid_value(
-                    "observability basic-auth requires the basic-auth feature",
+                return Err(invalid(
+                    BASIC_AUTH,
+                    ConfigSettingProblem::FeatureNotCompiled {
+                        feature: "basic-auth",
+                    },
                 ));
             }
         }
         #[cfg(feature = "otlp")]
         if otlp_enabled {
             let transport = self.otlp_transport();
-            transport
-                .validate()
-                .map_err(|error| ConfigCoreError::invalid_value(error.to_string()))?;
+            transport.validate().map_err(|error| {
+                ConfigCoreError::invalid_section("observability.otlp_metrics", error)
+            })?;
         }
         Ok(())
     }
@@ -230,7 +268,7 @@ impl ObservabilityConfig {
         impl ObservabilityConfigSource for Source<'_> {
             fn validate(&self) -> MetricResult<()> {
                 ValidatableConfig::validate(self.config)
-                    .map_err(|error| MetricError::InvalidConfiguration(error.to_string()))
+                    .map_err(|error| invalid_configuration(&error))
             }
             fn environment(&self) -> &str {
                 &self.config.environment
@@ -281,8 +319,7 @@ impl MetricsProvider {
             prometheus: prometheus.clone().unwrap_or_default(),
             otlp_metrics: otlp.clone().unwrap_or_default(),
         };
-        ValidatableConfig::validate(&shared)
-            .map_err(|error| MetricError::InvalidConfiguration(error.to_string()))?;
+        ValidatableConfig::validate(&shared).map_err(|error| invalid_configuration(&error))?;
         if prometheus
             .as_ref()
             .is_some_and(|settings| settings.enabled && !cfg!(feature = "backend-prometheus"))
@@ -305,8 +342,7 @@ impl MetricsProvider {
             return MetricsProvider::builder().build();
         }
         let identity = source.identity();
-        validate_identity(&identity)
-            .map_err(|error| MetricError::InvalidConfiguration(error.to_string()))?;
+        validate_identity(&identity).map_err(|error| invalid_configuration(&error))?;
         let builder = MetricsProvider::builder().with_resource(MetricsResource {
             service_name: identity.service_name.clone(),
             service_version: identity.service_version.clone(),
@@ -363,11 +399,20 @@ impl MetricsProvider {
 
 fn validate_identity(identity: &MetricsIdentity) -> ConfigResult<()> {
     for (field, value) in [
-        ("service_name", &identity.service_name),
-        ("service_version", &identity.service_version),
-        ("profile_namespace", &identity.profile_namespace),
-        ("role", &identity.role),
-        ("instance_id", &identity.instance_id),
+        (
+            "observability.identity.service_name",
+            &identity.service_name,
+        ),
+        (
+            "observability.identity.service_version",
+            &identity.service_version,
+        ),
+        (
+            "observability.identity.profile_namespace",
+            &identity.profile_namespace,
+        ),
+        ("observability.identity.role", &identity.role),
+        ("observability.identity.instance_id", &identity.instance_id),
     ]
     .into_iter()
     .chain(
@@ -375,20 +420,22 @@ fn validate_identity(identity: &MetricsIdentity) -> ConfigResult<()> {
             .node_mode
             .as_ref()
             .filter(|value| !value.is_empty())
-            .map(|value| ("node_mode", value)),
+            .map(|value| ("observability.identity.node_mode", value)),
     ) {
-        if value.is_empty() || value.len() > 128 || value.chars().any(char::is_control) {
-            return Err(ConfigCoreError::invalid_value(format!(
-                "observability.identity.{field} must be nonempty, at most 128 bytes, and contain no control characters"
-            )));
+        if value.is_empty()
+            || value.len() > IDENTITY_MAX_BYTES
+            || value.chars().any(char::is_control)
+        {
+            return Err(invalid(
+                field,
+                ConfigSettingProblem::InvalidText {
+                    max_bytes: IDENTITY_MAX_BYTES,
+                },
+            ));
         }
     }
     aster_forge_utils::reverse_dns::ReverseDns::parse(&identity.profile_namespace).map_err(
-        |error| {
-            ConfigCoreError::invalid_value(format!(
-                "observability.identity.profile_namespace must be a reverse-DNS namespace: {error}"
-            ))
-        },
+        |error| ConfigCoreError::invalid_section("observability.identity.profile_namespace", error),
     )?;
     Ok(())
 }
@@ -401,13 +448,11 @@ fn validate_basic_auth(config: &MetricsBasicAuthConfig) -> ConfigResult<()> {
         || config.username.len() > 256
         || config.password_hash.len() > 1024
     {
-        return Err(ConfigCoreError::invalid_value(
-            "invalid observability basic-auth",
-        ));
+        return Err(invalid(BASIC_AUTH, ConfigSettingProblem::Invalid));
     }
     aster_forge_crypto::validate_password_hash(
         &config.password_hash,
         aster_forge_crypto::PasswordHashVerificationLimits::default(),
     )
-    .map_err(|_| ConfigCoreError::invalid_value("invalid observability basic-auth"))
+    .map_err(|_| invalid(BASIC_AUTH, ConfigSettingProblem::Invalid))
 }

@@ -128,8 +128,10 @@ pub fn normalize_scopes(value: Option<&str>, protocol: ExternalAuthProtocol) -> 
 }
 
 fn parse_external_auth_url(value: &str, context: &str) -> Result<url::Url> {
-    aster_forge_utils::url::parse_url(value, context)
-        .map_err(|error| ExternalAuthError::validation_error(error.to_string()))
+    // The field label is runtime text here, so the parse goes through `url` directly instead of
+    // `aster_forge_utils::url::parse_url` (which takes a `&'static str` label).
+    url::Url::parse(value)
+        .map_err(|error| ExternalAuthError::validation_error(format!("{context}: {error}")))
 }
 
 fn normalize_optional_url(

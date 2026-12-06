@@ -1237,6 +1237,74 @@ cutover: stop old instances before the new one migrates. (#139)
   Products replace `aster_forge_xml::Error` (and imports such as `Error as XmlError`) with
   `aster_forge_xml::XmlError`. The workspace now denies `clippy::error_impl_error`, so no Forge
   error type is named `Error` again.
+- **Config, utils, api and tasks errors are typed, without message strings (breaking, #307)** —
+  these crates built errors from `format!` text (about 90 sites), echoed refused values (URLs,
+  numbers, origins, trusted proxy entries) into `Display`, printed sources twice, and products
+  had to parse the text. `Display` is now fixed text naming the key, field or label and the rule
+  broken, never the value; a wrapped cause is a typed `source()`. No error or problem enum in
+  these crates is `#[non_exhaustive]` any more (`GeneratedSecretsError`, `SystemConfigStoreError`,
+  `ScheduledTaskImportError`, `ScheduledTaskNameError`, `ScheduledTaskFieldProblem`,
+  `ScheduledTaskStoreError`, `IdempotencyKeyError`, `TimestampProblem`): match them exhaustively.
+  - `ConfigCoreError`: `InvalidValue(String)` → `InvalidValue { key, problem: ConfigValueProblem }`
+    for Forge's value rules (positive integer, range, boolean, finite number, JSON string array
+    with the JSON position or the offending item's index and type, single or set enum
+    selection); new `InvalidStorageValue { value_type, problem }` where no key is known
+    (`validate_storage_value`, `ConfigValue::to_storage_for_type`, `ConfigValue::from_storage`;
+    the registry reports the same refusal as `InvalidValue` with the key); new `RejectedValue {
+    key, source }` for a product normalizer's or dependency validator's own error, built with
+    `ConfigCoreError::rejected_value(key, error)`; `UnknownKey(String)` → `UnknownKey { key }`
+    (not in `Display`: it comes from the request); new `InvalidDefinition { key, problem:
+    ConfigDefinitionProblem }` for registry wiring (`EmptyKey`, `DuplicateKey`,
+    `UnknownCategory`); new `InvalidSetting { field, problem: ConfigSettingProblem }` for Forge's
+    static settings (`config_sync.*`, `cache.*`, `observability.*`); new `InvalidSection {
+    section, source }` for a section refused with its own error, built with
+    `ConfigCoreError::invalid_section(section, error)` — the `database` bridge wraps
+    `aster_forge_db::DbError` and the `logging` bridge `LoggingConfigError` as the source instead
+    of their text, and `TaskConsumerConfig` wraps `TaskCoreError`; new `Load(source)` for the
+    `load_config` loader's error; `Store(String)` → `Store(source)`, built with
+    `ConfigCoreError::store(error)`; `Json` no longer prints its source. The boxed sources are
+    `BoxedError` (`Box<dyn Error + Send + Sync>`), so products `downcast_ref` their own error
+    back. `ConfigCoreError::invalid_value(message)` is removed, and `store(...)` takes a typed
+    error instead of text. `load_config`'s loader error must be `Error + Send + Sync + 'static`
+    (was `Display`). `parse_single_string_enum_selection`'s `allowed_values` and the enum-set
+    helpers' `item_name` are `&'static str`.
+  - `GeneratedSecretsError`: `Io` and `DirectorySync` no longer print their `io::Error` source;
+    `InvalidToml { position: String }` → `InvalidToml { span: Option<Range<usize>> }` (the
+    `Display` still names the byte range).
+  - `UtilsError`: `InvalidValue(String)` and `NumericConversion(String)` → `InvalidUrl { field,
+    problem: UrlProblem }`, `InvalidNumber { field, problem: NumberProblem }`,
+    `PathOutsideBaseDir`, `UniqueUuidExhausted { field, attempts }` and `ReverseDns(#[from]
+    ReverseDnsError)` (a source); `UtilsError::invalid_value` and `numeric_conversion` are
+    removed. The label parameters of the `numbers`, `url` and `id::with_unique_uuid` /
+    `new_best_effort_uuid` helpers are `field: &'static str`. `url::parse_absolute_url` is
+    removed: it duplicated `url::parse_url`. `TrustedProxyError::{InvalidNetwork,
+    InvalidAddress}` drop the `entry` field and no longer echo the entry; the position names it.
+  - `ApiError` is an enum: `ApiError::InvalidCursor { cursor, problem: CursorProblem }`
+    (`Incomplete { components }`, `IdNotPositive`, `Empty { component }`), and the cursor
+    helpers' `value_name` is `cursor: &'static str`; `ApiError::new` and `message()` are removed.
+    `load_offset_page` is generic over the fetch callback's error type and returns it unchanged.
+  - `TaskCoreError` no longer derives `Clone`, `PartialEq` or `Eq`: `Codec(String)` → `Codec {
+    step: TaskCodecStep, kind, task_id, source: serde_json::Error }` (serde_json's text can
+    quote the stored JSON; it is only the source); `Io(String)` → `Io { operation, source:
+    io::Error }`; `InvalidValue(String)` → `KindMismatch { task_id, kind }`,
+    `ProcessingTokenOverflow { task_id }`, `ClaimOverCapacity { claimed, max_claim }`,
+    `InvalidClaim { task_id }`, `UnknownStep { key }` and `ShutdownBudgetTooLong { max_hours }`;
+    `TaskCoreError::codec`, `invalid_value` and `io` are removed.
+    `ScheduledTaskImportError::InvalidTaskName` keeps `task_id` as a field but no longer prints it.
+
+  Product adoption (Drive and Yggdrasil): rewrite the `From<ConfigCoreError>` mapping arms
+  (`InvalidValue { problem, .. }` and `InvalidStorageValue` → validation, `RejectedValue` →
+  downcast the source to the product error, `UnknownKey { key }`, `Store(_)`, plus the new
+  variants) and the `From<TaskCoreError>` arms (`Codec(_) | InvalidValue(_) | Io(_)` → the new
+  variants); replace `ConfigCoreError::invalid_value(error.message())` in normalizers and
+  sections with `rejected_value(key, error)` / `invalid_section(section, error)` (Drive 10
+  sites, Yggdrasil 11) and `ConfigCoreError::store(error.to_string())` with `store(error)`
+  (Drive 5, Yggdrasil 1); Drive's `UtilsError::numeric_conversion(format!(…))` uses
+  `numbers::usize_to_u32`; labels passed through a runtime `&str` (Drive's upload plan
+  `context`, archive scan `value_name`) become `&'static str`; Drive deletes its own
+  `api::pagination::load_offset_page` copy for Forge's generic one; Yggdrasil's task tests build
+  typed `TaskCoreError` variants instead of `InvalidValue`/`Codec`/`Io` text. Wildcard arms over
+  the formerly `#[non_exhaustive]` enums become unreachable and can go.
 - **One convention for Forge error types (#307)** — the root `AGENTS.md` section "Error types"
   defines R1–R8: fixed lowercase `Display` text without input or driver text, typed sources that
   `Display` does not repeat, no message `String` fields, raw driver and provider errors only

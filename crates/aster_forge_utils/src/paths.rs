@@ -93,11 +93,7 @@ pub(crate) fn render_runtime_relative_path(base_dir: &Path, resolved: &Path) -> 
     match normalized_resolved.strip_prefix(&normalized_base_dir) {
         Ok(stripped) if stripped.as_os_str().is_empty() => Ok(".".to_string()),
         Ok(stripped) => Ok(stripped.to_string_lossy().to_string()),
-        Err(_) => Err(UtilsError::invalid_value(format!(
-            "configured relative path resolves outside data base_dir: base_dir='{}', resolved='{}'",
-            normalized_base_dir.display(),
-            normalized_resolved.display()
-        ))),
+        Err(_) => Err(UtilsError::PathOutsideBaseDir),
     }
 }
 
@@ -300,8 +296,8 @@ mod tests {
         let resolved = Path::new("/srv/shared");
 
         let error = render_runtime_relative_path(base_dir, resolved).unwrap_err();
-        assert!(matches!(error, UtilsError::InvalidValue(_)));
-        assert!(error.to_string().contains("outside data base_dir"));
+        assert_eq!(error, UtilsError::PathOutsideBaseDir);
+        assert!(!error.to_string().contains("/srv"), "{error}");
     }
 
     #[test]
@@ -360,7 +356,7 @@ mod tests {
 
         let error = resolve_config_relative_path(&base_dir, &config_dir, "../../shared")
             .expect_err("path outside base_dir should be rejected");
-        assert!(error.to_string().contains("outside data base_dir"));
+        assert_eq!(error, UtilsError::PathOutsideBaseDir);
     }
 
     #[test]
@@ -435,6 +431,6 @@ mod tests {
             "sqlite://../../shared/asterapp.db?mode=rwc",
         )
         .expect_err("sqlite path outside base_dir should be rejected");
-        assert!(error.to_string().contains("outside data base_dir"));
+        assert_eq!(error, UtilsError::PathOutsideBaseDir);
     }
 }

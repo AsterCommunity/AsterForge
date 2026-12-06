@@ -5,7 +5,7 @@ use std::pin::Pin;
 
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{Result, TaskCoreError, TaskRecord, TaskRetryClass, TaskStepSpec};
+use crate::{Result, TaskCodecStep, TaskCoreError, TaskRecord, TaskRetryClass, TaskStepSpec};
 
 /// Boxed future returned by task processors.
 pub type TaskProcessFuture<'a, Error> =
@@ -79,8 +79,11 @@ where
     S: BackgroundTaskSpec<State, Task, Config, Context, Error>,
     Task: TaskRecord<S::Kind>,
 {
-    serde_json::to_string(payload).map_err(|error| {
-        TaskCoreError::codec(format!("serialize {} task payload: {error}", S::KIND))
+    serde_json::to_string(payload).map_err(|source| TaskCoreError::Codec {
+        step: TaskCodecStep::SerializePayload,
+        kind: S::KIND.to_string(),
+        task_id: None,
+        source,
     })
 }
 
@@ -96,8 +99,11 @@ where
     S: BackgroundTaskSpec<State, Task, Config, Context, Error>,
     Task: TaskRecord<S::Kind>,
 {
-    serde_json::to_string(result).map_err(|error| {
-        TaskCoreError::codec(format!("serialize {} task result: {error}", S::KIND))
+    serde_json::to_string(result).map_err(|source| TaskCoreError::Codec {
+        step: TaskCodecStep::SerializeResult,
+        kind: S::KIND.to_string(),
+        task_id: None,
+        source,
     })
 }
 
@@ -112,20 +118,17 @@ where
     Task: TaskRecord<S::Kind>,
 {
     if task.kind() != S::KIND {
-        return Err(TaskCoreError::invalid_value(format!(
-            "task #{} kind mismatch: expected {}, got {}",
-            task.id(),
-            S::KIND,
-            task.kind()
-        )));
+        return Err(TaskCoreError::KindMismatch {
+            task_id: task.id(),
+            kind: S::KIND.to_string(),
+        });
     }
 
-    serde_json::from_str(task.payload_json()).map_err(|error| {
-        TaskCoreError::codec(format!(
-            "parse payload for task #{} ({}): {error}",
-            task.id(),
-            task.kind()
-        ))
+    serde_json::from_str(task.payload_json()).map_err(|source| TaskCoreError::Codec {
+        step: TaskCodecStep::ParsePayload,
+        kind: S::KIND.to_string(),
+        task_id: Some(task.id()),
+        source,
     })
 }
 
@@ -142,25 +145,24 @@ where
     Task: TaskRecord<S::Kind>,
 {
     if task.kind() != S::KIND {
-        return Err(TaskCoreError::invalid_value(format!(
-            "task #{} kind mismatch: expected {}, got {}",
-            task.id(),
-            S::KIND,
-            task.kind()
-        )));
+        return Err(TaskCoreError::KindMismatch {
+            task_id: task.id(),
+            kind: S::KIND.to_string(),
+        });
     }
 
     let Some(raw) = task.result_json() else {
         return Ok(None);
     };
 
-    serde_json::from_str(raw).map(Some).map_err(|error| {
-        TaskCoreError::codec(format!(
-            "parse result for task #{} ({}): {error}",
-            task.id(),
-            task.kind()
-        ))
-    })
+    serde_json::from_str(raw)
+        .map(Some)
+        .map_err(|source| TaskCoreError::Codec {
+            step: TaskCodecStep::ParseResult,
+            kind: S::KIND.to_string(),
+            task_id: Some(task.id()),
+            source,
+        })
 }
 
 /// Object-safe task spec used by registries and dispatchers.

@@ -70,7 +70,6 @@ impl std::fmt::Display for ScheduledTaskField {
 
 /// Why a [`ScheduledTaskField`] was refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
 pub enum ScheduledTaskFieldProblem {
     /// The value is empty or only whitespace.
     Empty,
@@ -100,7 +99,6 @@ impl std::fmt::Display for ScheduledTaskFieldProblem {
 
 /// Errors returned by [`ScheduledTaskDbStore`].
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum ScheduledTaskStoreError {
     /// A request value was refused before the database was touched. Retrying the same request
     /// fails the same way.

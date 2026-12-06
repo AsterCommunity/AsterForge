@@ -41,24 +41,39 @@ pub mod url;
 pub type Result<T> = std::result::Result<T, UtilsError>;
 
 /// Error type used by generic utility helpers.
+///
+/// `Display` names the refused field (a label the caller chose) and the rule it broke. It never
+/// contains the refused value: URLs can carry credentials and numbers can be user input.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum UtilsError {
-    /// A value failed semantic validation.
-    #[error("{0}")]
-    InvalidValue(String),
-    /// A numeric conversion would overflow, underflow, or lose sign information.
-    #[error("{0}")]
-    NumericConversion(String),
-}
-
-impl UtilsError {
-    /// Creates an invalid-value error.
-    pub fn invalid_value(message: impl Into<String>) -> Self {
-        Self::InvalidValue(message.into())
-    }
-
-    /// Creates a numeric-conversion error.
-    pub fn numeric_conversion(message: impl Into<String>) -> Self {
-        Self::NumericConversion(message.into())
-    }
+    /// A URL or an origin was refused.
+    #[error("invalid {field}: {problem}")]
+    InvalidUrl {
+        /// The caller's label for the value, such as `gravatar_base_url`.
+        field: &'static str,
+        /// The rule the value broke.
+        problem: url::UrlProblem,
+    },
+    /// A number could not be converted, or broke a numeric rule.
+    #[error("invalid {field}: {problem}")]
+    InvalidNumber {
+        /// The caller's label for the value, such as `chunk_size`.
+        field: &'static str,
+        /// The rule the value broke.
+        problem: numbers::NumberProblem,
+    },
+    /// A configured relative path resolves outside the data base directory.
+    #[error("a configured relative path resolves outside the data base directory")]
+    PathOutsideBaseDir,
+    /// Every generated UUID candidate collided with an existing value.
+    #[error("no unique {field} UUID was found in {attempts} attempts")]
+    UniqueUuidExhausted {
+        /// The caller's label for the value.
+        field: &'static str,
+        /// How many candidates were tried ([`id::UNIQUE_UUID_MAX_ATTEMPTS`]).
+        attempts: usize,
+    },
+    /// A reverse-DNS identifier was refused.
+    #[error("invalid reverse-DNS identifier")]
+    ReverseDns(#[from] reverse_dns::ReverseDnsError),
 }

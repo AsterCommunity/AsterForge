@@ -44,7 +44,9 @@ impl Store {
             std::future::pending::<()>().await;
         }
         if failed {
-            return Err(ConfigCoreError::store("temporary read failure"));
+            return Err(ConfigCoreError::store(std::io::Error::other(
+                "temporary read failure",
+            )));
         }
         self.snapshot
             .store(self.authoritative.load(Ordering::SeqCst), Ordering::SeqCst);

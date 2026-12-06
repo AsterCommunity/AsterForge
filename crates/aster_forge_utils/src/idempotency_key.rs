@@ -64,7 +64,6 @@ impl fmt::Display for IdempotencyKey {
 
 /// The rule a key broke; the input itself is never included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum IdempotencyKeyError {
     /// The key is empty.
     #[error("an idempotency key must not be empty")]

@@ -60,7 +60,8 @@ impl TrustedProxies {
     }
 }
 
-/// A trusted proxy entry that is not an IP address or CIDR network. Positions count from 1.
+/// A trusted proxy entry that is not an IP address or CIDR network. Positions count from 1; the
+/// entry itself is never included.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TrustedProxyError {
     /// The entry is empty or only whitespace.
@@ -71,25 +72,20 @@ pub enum TrustedProxyError {
     },
     /// The entry contains `/` but is not a CIDR network.
     #[error(
-        "trusted proxy entry {position} ({entry:?}) is not a CIDR network such as 10.0.0.0/8 or \
-         2001:db8::/32"
+        "trusted proxy entry {position} is not a CIDR network such as 10.0.0.0/8 or 2001:db8::/32"
     )]
     InvalidNetwork {
         /// The entry's position in the list, from 1.
         position: usize,
-        /// The entry as configured.
-        entry: String,
     },
     /// The entry has no `/` and is not an IP address.
     #[error(
-        "trusted proxy entry {position} ({entry:?}) is not an IP address such as 192.0.2.1, or a \
-         CIDR network such as 10.0.0.0/8"
+        "trusted proxy entry {position} is not an IP address such as 192.0.2.1, or a CIDR \
+         network such as 10.0.0.0/8"
     )]
     InvalidAddress {
         /// The entry's position in the list, from 1.
         position: usize,
-        /// The entry as configured.
-        entry: String,
     },
 }
 
@@ -100,18 +96,12 @@ fn parse_entry(position: usize, entry: &str) -> Result<IpNet, TrustedProxyError>
     if entry.contains('/') {
         entry
             .parse::<IpNet>()
-            .map_err(|_| TrustedProxyError::InvalidNetwork {
-                position,
-                entry: entry.to_owned(),
-            })
+            .map_err(|_| TrustedProxyError::InvalidNetwork { position })
     } else {
         entry
             .parse::<IpAddr>()
             .map(IpNet::from)
-            .map_err(|_| TrustedProxyError::InvalidAddress {
-                position,
-                entry: entry.to_owned(),
-            })
+            .map_err(|_| TrustedProxyError::InvalidAddress { position })
     }
 }
 

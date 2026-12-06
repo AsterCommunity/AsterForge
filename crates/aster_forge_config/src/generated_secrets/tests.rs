@@ -186,8 +186,19 @@ fn invalid_toml_and_non_table_paths_are_typed_errors_without_values() {
     let generate = fixed("generated");
     std::fs::write(&path, "secret = \"do-not-print\"\n[auth\n").unwrap();
     let error = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap_err();
-    assert!(matches!(error, GeneratedSecretsError::InvalidToml { .. }));
+    assert!(
+        matches!(
+            &error,
+            GeneratedSecretsError::InvalidToml { span: Some(_), .. }
+        ),
+        "{error:?}"
+    );
+    assert!(
+        error.to_string().contains("is not valid TOML (at bytes "),
+        "{error}"
+    );
     assert!(!error.to_string().contains("do-not-print"));
+    assert!(!format!("{error:?}").contains("do-not-print"));
 
     std::fs::write(&path, "auth = \"not a table\"\n").unwrap();
     let error = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap_err();
@@ -942,7 +953,8 @@ fn a_failed_directory_sync_after_writing_is_an_error() {
     };
     assert_eq!(directory, &dir.path().to_path_buf());
     let text = error.to_string();
-    assert!(text.contains("syncing the directory failed"), "{text}");
+    assert!(text.ends_with("so they may not survive a crash"), "{text}");
+    assert!(std::error::Error::source(&error).is_some());
     assert!(!text.contains("generated-value"), "{text}");
     // The rename happened; a restart finds the key and syncs again.
     assert!(

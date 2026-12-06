@@ -5,7 +5,8 @@
 //! output, each compiled in and not duplicated, file paths ending in a file name, retention only
 //! with rotation, module-path targets), so a bad section fails at load, before logging starts.
 //! The level and format are enums, so serde refuses an unknown one while parsing. The rules live
-//! only in `aster_forge_logging`.
+//! only in `aster_forge_logging`. A refusal is [`ConfigCoreError::InvalidSection`] for the
+//! section `logging`, with the logging crate's `LoggingConfigError` as its source.
 //!
 //! ```
 //! #[derive(serde::Deserialize, aster_forge_config::ValidateConfig)]
@@ -29,7 +30,10 @@
 //! let silent = aster_forge_config::load_config(|| {
 //!     serde_json::from_str::<Root>(r#"{"logging": {"outputs": []}}"#)
 //! });
-//! assert!(matches!(silent, Err(aster_forge_config::ConfigCoreError::InvalidValue(_))));
+//! assert!(matches!(
+//!     silent,
+//!     Err(aster_forge_config::ConfigCoreError::InvalidSection { section: "logging", .. })
+//! ));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -40,7 +44,7 @@ use crate::{ConfigCoreError, Result, ValidatableConfig};
 impl ValidatableConfig for LoggingConfig {
     fn validate(&self) -> Result<()> {
         LoggingConfig::validate(self)
-            .map_err(|error| ConfigCoreError::invalid_value(error.to_string()))
+            .map_err(|error| ConfigCoreError::invalid_section("logging", error))
     }
 }
 

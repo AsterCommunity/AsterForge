@@ -164,7 +164,13 @@ let page = aster_forge_api::CursorSlice::from_overfetch(rows, total, limit);
 - `parse_sort_order_name_id_cursor`
 - `parse_enabled_priority_id_cursor`
 
-这些函数只做参数完整性校验。例如传了 `after_id` 却没传配套 timestamp，会返回 `ApiError`。产品侧应在 handler/service 边界把 `ApiError` 映射为自己的 bad request 错误。
+这些函数只做参数完整性校验。例如传了 `after_id` 却没传配套 timestamp，会返回
+`ApiError::InvalidCursor { cursor, problem: CursorProblem }`：`cursor` 是调用方给的 `&'static str` 标签（如 `"audit log"`），
+`problem` 是 `Incomplete { components }`、`IdNotPositive` 或 `Empty { component }`，`Display` 不含 cursor 的值。
+产品侧应在 handler/service 边界把 `ApiError` 映射为自己的 bad request 错误。
+
+`load_offset_page(limit, offset, max_limit, fetch)` 对 `fetch` 的错误类型是泛型的，直接返回调用方自己的错误，
+产品不需要再为分页包一层自己的 `load_offset_page`。
 
 ## 排序
 

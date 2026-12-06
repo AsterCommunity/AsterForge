@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::BuildHasher;
 
 use crate::{
-    ConfigCoreError, ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility, Result,
-    SystemConfigEntry, validate_storage_value,
+    ConfigCoreError, ConfigDefinitionProblem, ConfigSource, ConfigValue, ConfigValueType,
+    ConfigVisibility, Result, SystemConfigEntry, validate_storage_value,
 };
 
 fn empty_default_value() -> String {
@@ -170,8 +170,9 @@ impl ConfigRegistry {
     ///
     /// Returns [`ConfigCoreError`] when the requested configuration key is not registered.
     pub fn require(&self, key: &str) -> Result<&'static ConfigDefinition> {
-        self.get(key)
-            .ok_or_else(|| ConfigCoreError::UnknownKey(key.to_string()))
+        self.get(key).ok_or_else(|| ConfigCoreError::UnknownKey {
+            key: key.to_owned(),
+        })
     }
 
     /// Validates that keys are non-empty and unique.
@@ -182,17 +183,17 @@ impl ConfigRegistry {
     pub fn validate_unique_keys(&self) -> Result<()> {
         let mut seen = BTreeSet::new();
         for definition in self.definitions {
-            if definition.key.trim().is_empty() {
-                return Err(ConfigCoreError::invalid_value(
-                    "config definition key cannot be empty",
-                ));
-            }
-            if !seen.insert(definition.key) {
-                return Err(ConfigCoreError::invalid_value(format!(
-                    "duplicate config definition key '{}'",
-                    definition.key
-                )));
-            }
+            let problem = if definition.key.trim().is_empty() {
+                ConfigDefinitionProblem::EmptyKey
+            } else if seen.insert(definition.key) {
+                continue;
+            } else {
+                ConfigDefinitionProblem::DuplicateKey
+            };
+            return Err(ConfigCoreError::InvalidDefinition {
+                key: definition.key,
+                problem,
+            });
         }
         Ok(())
     }
@@ -205,10 +206,12 @@ impl ConfigRegistry {
     pub fn validate_categories(&self, allowed_categories: &[&str]) -> Result<()> {
         for definition in self.definitions {
             if !allowed_categories.contains(&definition.category) {
-                return Err(ConfigCoreError::invalid_value(format!(
-                    "config key '{}' uses unknown category '{}'",
-                    definition.key, definition.category
-                )));
+                return Err(ConfigCoreError::InvalidDefinition {
+                    key: definition.key,
+                    problem: ConfigDefinitionProblem::UnknownCategory {
+                        category: definition.category,
+                    },
+                });
             }
         }
         Ok(())
@@ -225,7 +228,7 @@ impl ConfigRegistry {
     /// Returns [`ConfigCoreError`] when the key is unknown or the storage shape is invalid.
     pub fn validate_value_structure(&self, key: &str, value: &str) -> Result<()> {
         let definition = self.require(key)?;
-        validate_storage_value(definition.value_type, value)
+        validate_storage_value(definition.value_type, value).map_err(|error| error.for_key(key))
     }
 
     /// Validates and normalizes a logical value for a known key.
@@ -251,13 +254,14 @@ impl ConfigRegistry {
         value: &str,
     ) -> Result<String> {
         let definition = self.require(key)?;
-        validate_storage_value(definition.value_type, value)?;
+        validate_storage_value(definition.value_type, value).map_err(|error| error.for_key(key))?;
 
         let normalized = match definition.normalize_fn {
             Some(normalize) => normalize(lookup, key, value)?,
             None => value.to_string(),
         };
-        validate_storage_value(definition.value_type, &normalized)?;
+        validate_storage_value(definition.value_type, &normalized)
+            .map_err(|error| error.for_key(key))?;
 
         if let Some(validate) = definition.dependency_validator_fn {
             validate(lookup, key, &normalized)?;
@@ -282,7 +286,9 @@ impl ConfigRegistry {
         value: &ConfigValue,
     ) -> Result<String> {
         let definition = self.require(key)?;
-        let storage = value.to_storage_for_type(definition.value_type)?;
+        let storage = value
+            .to_storage_for_type(definition.value_type)
+            .map_err(|error| error.for_key(key))?;
         self.normalize_value(lookup, key, &storage)
     }
 
@@ -308,10 +314,14 @@ impl ConfigRegistry {
     ) -> Result<String> {
         match self.get(key) {
             Some(definition) => {
-                let storage = value.to_storage_for_type(definition.value_type)?;
+                let storage = value
+                    .to_storage_for_type(definition.value_type)
+                    .map_err(|error| error.for_key(key))?;
                 self.normalize_value(lookup, key, &storage)
             }
-            None => value.to_storage_for_type(ConfigValueType::String),
+            None => value
+                .to_storage_for_type(ConfigValueType::String)
+                .map_err(|error| error.for_key(key)),
         }
     }
 
@@ -380,7 +390,15 @@ mod tests {
     use super::{
         ConfigDefinition, ConfigRegistry, ConfigSeedRecord, ConfigValueLookup, ConfigValueType,
     };
-    use crate::{ConfigSource, ConfigValue, ConfigVisibility, SystemConfigEntry};
+    use crate::{
+        ConfigCoreError, ConfigDefinitionProblem, ConfigSource, ConfigValue, ConfigValueProblem,
+        ConfigVisibility, SystemConfigEntry,
+    };
+
+    /// A product's own refusal, carried as the source of [`ConfigCoreError::RejectedValue`].
+    #[derive(Debug, thiserror::Error)]
+    #[error("feature requires enabled=true")]
+    struct RequiresEnabled;
 
     fn default_value() -> String {
         "default".to_string()
@@ -404,17 +422,12 @@ mod tests {
 
     fn require_enabled(
         lookup: &dyn ConfigValueLookup,
-        _key: &str,
+        key: &str,
         _value: &str,
     ) -> crate::Result<()> {
         match lookup.get_config_value("enabled").as_deref() {
             Some("true") => Ok(()),
-            Some(_) => Err(crate::ConfigCoreError::invalid_value(
-                "feature requires enabled=true",
-            )),
-            None => Err(crate::ConfigCoreError::invalid_value(
-                "feature requires enabled to be present",
-            )),
+            _ => Err(ConfigCoreError::rejected_value(key, RequiresEnabled)),
         }
     }
 
@@ -557,11 +570,23 @@ mod tests {
     #[test]
     fn registry_rejects_duplicate_keys_and_unknown_categories() {
         let duplicate_registry = ConfigRegistry::new(&[PRIMARY, DUPLICATE]);
-        assert!(duplicate_registry.validate_unique_keys().is_err());
+        assert!(matches!(
+            duplicate_registry.validate_unique_keys(),
+            Err(ConfigCoreError::InvalidDefinition {
+                key: "primary",
+                problem: ConfigDefinitionProblem::DuplicateKey
+            })
+        ));
 
         let category_registry = ConfigRegistry::new(&[PRIMARY]);
         assert!(category_registry.validate_categories(&["general"]).is_ok());
-        assert!(category_registry.validate_categories(&["other"]).is_err());
+        let error = category_registry
+            .validate_categories(&["other"])
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid config definition \"primary\": category \"general\" is not allowed"
+        );
     }
 
     #[test]
@@ -615,7 +640,24 @@ mod tests {
                 .unwrap(),
             "demo"
         );
-        assert!(registry.normalize_value(&lookup, "enabled", "yes").is_err());
+        let error = registry
+            .normalize_value(&lookup, "enabled", "yes")
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "config enabled must be 'true' or 'false'"
+        );
+        assert!(matches!(
+            error,
+            ConfigCoreError::InvalidValue {
+                problem: ConfigValueProblem::NotBoolean,
+                ..
+            }
+        ));
+        assert!(matches!(
+            registry.normalize_value(&lookup, "missing", "x"),
+            Err(ConfigCoreError::UnknownKey { key }) if key == "missing"
+        ));
     }
 
     #[test]
@@ -623,11 +665,15 @@ mod tests {
         let registry = ConfigRegistry::new(&[ENABLED, DEPENDENT]);
         let failing_lookup = HashMap::from([("enabled".to_string(), "false".to_string())]);
 
-        assert!(
-            registry
-                .normalize_value(&failing_lookup, "dependent", "value")
-                .is_err()
-        );
+        let error = registry
+            .normalize_value(&failing_lookup, "dependent", "value")
+            .unwrap_err();
+        let ConfigCoreError::RejectedValue { key, source } = &error else {
+            panic!("unexpected {error:?}");
+        };
+        assert_eq!(key, "dependent");
+        assert!(source.downcast_ref::<RequiresEnabled>().is_some());
+        assert_eq!(error.to_string(), "config dependent was rejected");
     }
 
     #[test]
@@ -674,15 +720,17 @@ mod tests {
                 .unwrap(),
             "  x  "
         );
-        assert!(
-            registry
-                .value_to_storage_for_key(
-                    &HashMap::new(),
-                    "custom.list",
-                    &ConfigValue::StringArray(vec!["x".to_string()])
-                )
-                .is_err()
-        );
+        assert!(matches!(
+            registry.value_to_storage_for_key(
+                &HashMap::new(),
+                "custom.list",
+                &ConfigValue::StringArray(vec!["x".to_string()])
+            ),
+            Err(ConfigCoreError::InvalidValue {
+                key,
+                problem: ConfigValueProblem::ArrayNotSupported
+            }) if key == "custom.list"
+        ));
     }
 
     #[test]

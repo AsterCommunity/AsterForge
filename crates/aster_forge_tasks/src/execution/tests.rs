@@ -82,7 +82,7 @@ impl ExecutableTaskRecord<TestKind> for TestTask {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 enum TestError {
     #[error("{0}")]
     Core(#[from] TaskCoreError),
@@ -104,7 +104,8 @@ struct StoreState {
     process_gate: Option<Arc<tokio::sync::Notify>>,
     cancellation_gate: Option<Arc<tokio::sync::Notify>>,
     cancellation_checks: usize,
-    success_confirmation: Option<std::result::Result<bool, TestError>>,
+    /// The confirmation result: `Err` holds a business failure message.
+    success_confirmation: Option<std::result::Result<bool, String>>,
     heartbeat_touches: usize,
     failed: usize,
     retried: usize,
@@ -163,7 +164,7 @@ impl ClaimedTaskExecutionStore<TestTask, TestKind> for TestStore {
     ) -> std::result::Result<bool, Self::Error> {
         let state = self.state();
         match &state.success_confirmation {
-            Some(value) => value.clone(),
+            Some(value) => value.clone().map_err(TestError::Business),
             None => Ok(true),
         }
     }
@@ -681,19 +682,19 @@ async fn cancellation_ack_wait_keeps_heartbeats_alive_and_rejects_stale_success(
 #[tokio::test(start_paused = true)]
 async fn success_confirmation_failure_joins_heartbeat_without_reporting_success() {
     let store = TestStore::with_results(vec![Ok(())]);
-    let expected = TestError::Business("confirmation unavailable".to_string());
-    store.state().success_confirmation = Some(Err(expected.clone()));
-    assert_eq!(
-        process_claimed_task(
-            store.clone(),
-            task(7, 0, 3),
-            TaskLease::new(7, 2),
-            CancellationToken::new(),
-            config()
-        )
-        .await
-        .unwrap_err(),
-        expected
+    store.state().success_confirmation = Some(Err("confirmation unavailable".to_string()));
+    let error = process_claimed_task(
+        store.clone(),
+        task(7, 0, 3),
+        TaskLease::new(7, 2),
+        CancellationToken::new(),
+        config(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&error, TestError::Business(message) if message == "confirmation unavailable"),
+        "{error:?}"
     );
     assert_eq!(store.state().transitions, [] as [&str; 0]);
     let touches = store.state().heartbeat_touches;

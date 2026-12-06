@@ -55,7 +55,16 @@ impl From<aster_forge_runtime::AsterRuntimeError> for AppError {
 
 impl From<aster_forge_config::ConfigCoreError> for AppError {
     fn from(error: aster_forge_config::ConfigCoreError) -> Self {
-        Self::Config(error.to_string())
+        // Forge's display text is fixed; the section's or loader's own error is the source
+        // chain, which an operator needs to fix the configuration.
+        let mut message = error.to_string();
+        let mut source = std::error::Error::source(&error);
+        while let Some(cause) = source {
+            message.push_str(": ");
+            message.push_str(&cause.to_string());
+            source = cause.source();
+        }
+        Self::Config(message)
     }
 }
 
