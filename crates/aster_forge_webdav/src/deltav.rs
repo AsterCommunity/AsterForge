@@ -150,8 +150,9 @@ pub enum DavReportPlanError {
     /// Request body failed the bounded XML grammar.
     #[error(transparent)]
     Xml(#[from] DavXmlError),
-    /// Report root element is not a known `DAV:` report type.
-    #[error("unknown WebDAV REPORT type {name:?} in namespace {namespace:?}")]
+    /// Report root element is not a known `DAV:` report type. The client's name and namespace
+    /// are kept for the response policy but never shown in `Display`.
+    #[error("unknown WebDAV REPORT type")]
     UnknownType {
         /// Namespace of the rejected report root.
         namespace: Option<String>,
@@ -680,8 +681,9 @@ pub enum DavExpandPropertyError {
     /// Cancellation checkpoint fired before execution completed.
     #[error("expand-property execution was cancelled")]
     Cancelled,
-    /// Expansion revisited a resource already on the active path.
-    #[error("expand-property cycle detected at {href}")]
+    /// Expansion revisited a resource already on the active path. The `href` is kept for
+    /// diagnosis but never shown in `Display`.
+    #[error("expand-property cycle detected")]
     Cycle {
         /// URI where the expansion cycle closed.
         href: String,

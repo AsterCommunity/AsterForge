@@ -176,6 +176,6 @@ pub enum WindowsCloudFilesError {
     FetchDataWatchdogTimeout,
     /// A native CFAPI operation failed.
     #[cfg(windows)]
-    #[error("CFAPI operation failed: {0}")]
+    #[error("a CFAPI operation failed")]
     Native(#[from] windows::core::Error),
 }

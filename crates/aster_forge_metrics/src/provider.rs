@@ -1,6 +1,8 @@
 //! Explicit instance ownership, atomic schema registration and bounded collection.
 
-use crate::{MetricDescriptor, MetricError, MetricHandle, MetricKind, MetricResult};
+use crate::{
+    MetricConfigProblem, MetricDescriptor, MetricError, MetricHandle, MetricKind, MetricResult,
+};
 use opentelemetry::metrics::{Meter, MeterProvider};
 use opentelemetry_sdk::{Resource, metrics::SdkMeterProvider};
 use parking_lot::Mutex;
@@ -83,8 +85,9 @@ impl MetricsProviderBuilder {
     /// Returns a redacted error for an empty service name or oversized/control-character attributes.
     pub fn with_resource(mut self, resource: MetricsResource) -> MetricResult<Self> {
         if resource.service_name.is_empty() {
-            return Err(MetricError::InvalidConfiguration(
-                "service name is empty".into(),
+            return Err(MetricError::config(
+                "service.name",
+                MetricConfigProblem::Empty,
             ));
         }
         let mut attributes = Vec::new();
@@ -96,10 +99,17 @@ impl MetricsProviderBuilder {
             ("aster.role", resource.role),
             ("service.instance.id", resource.instance_id),
         ] {
-            if value.len() > 128 || value.chars().any(char::is_control) {
-                return Err(MetricError::InvalidConfiguration(format!(
-                    "resource attribute {key} is oversized or contains control characters"
-                )));
+            if value.len() > 128 {
+                return Err(MetricError::config(
+                    key,
+                    MetricConfigProblem::TooLong { max_bytes: 128 },
+                ));
+            }
+            if value.chars().any(char::is_control) {
+                return Err(MetricError::config(
+                    key,
+                    MetricConfigProblem::ContainsControl,
+                ));
             }
             if !value.is_empty() {
                 attributes.push(opentelemetry::KeyValue::new(key, value));
@@ -117,11 +127,21 @@ impl MetricsProviderBuilder {
     /// # Errors
     /// Rejects empty, oversized or control-character profile fields.
     pub fn with_profile(mut self, namespace: &str, version: &str) -> MetricResult<Self> {
-        for (field, value) in [("namespace", namespace), ("version", version)] {
-            if value.trim().is_empty() || value.len() > 128 || value.chars().any(char::is_control) {
-                return Err(MetricError::InvalidConfiguration(format!(
-                    "metrics.profile.{field} must be nonempty, at most 128 bytes, and contain no control characters"
-                )));
+        for (field, value) in [
+            ("metrics.profile.namespace", namespace),
+            ("metrics.profile.version", version),
+        ] {
+            let problem = if value.trim().is_empty() {
+                Some(MetricConfigProblem::Empty)
+            } else if value.len() > 128 {
+                Some(MetricConfigProblem::TooLong { max_bytes: 128 })
+            } else if value.chars().any(char::is_control) {
+                Some(MetricConfigProblem::ContainsControl)
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                return Err(MetricError::config(field, problem));
             }
         }
         self.profile = Some((namespace.to_owned(), version.to_owned()));
@@ -133,8 +153,9 @@ impl MetricsProviderBuilder {
     /// Returns an error if pull export is already configured or its reader cannot be created.
     pub fn with_prometheus(mut self) -> MetricResult<Self> {
         if self.registry.is_some() {
-            return Err(MetricError::InvalidConfiguration(
-                "metrics pull exporter is already configured".into(),
+            return Err(MetricError::config(
+                "prometheus",
+                MetricConfigProblem::AlreadyConfigured,
             ));
         }
         let registry = prometheus::Registry::new();
@@ -165,24 +186,40 @@ impl MetricsProviderBuilder {
     /// Returns an error if the resource limits are invalid.
     pub fn build(self) -> MetricResult<MetricsProvider> {
         for (field, value, maximum) in [
-            ("max_instruments", self.limits.max_instruments, 4096),
             (
-                "max_series_per_instrument",
+                "metrics.limits.max_instruments",
+                self.limits.max_instruments,
+                4096,
+            ),
+            (
+                "metrics.limits.max_series_per_instrument",
                 self.limits.max_series_per_instrument,
                 65536,
             ),
-            ("max_label_bytes", self.limits.max_label_bytes, 4096),
-            ("max_total_series", self.limits.max_total_series, 1_048_576),
             (
-                "max_exposition_bytes",
+                "metrics.limits.max_label_bytes",
+                self.limits.max_label_bytes,
+                4096,
+            ),
+            (
+                "metrics.limits.max_total_series",
+                self.limits.max_total_series,
+                1_048_576,
+            ),
+            (
+                "metrics.limits.max_exposition_bytes",
                 self.limits.max_exposition_bytes,
                 64 * 1024 * 1024,
             ),
         ] {
             if value == 0 || value > maximum {
-                return Err(MetricError::InvalidConfiguration(format!(
-                    "metrics.limits.{field} must be between 1 and {maximum}"
-                )));
+                return Err(MetricError::config(
+                    field,
+                    MetricConfigProblem::OutOfRange {
+                        min: 1,
+                        max: maximum as u64,
+                    },
+                ));
             }
         }
         let limit = self.limits.max_series_per_instrument;
@@ -632,16 +669,16 @@ mod collection_tests {
             }))
             .unwrap();
         for _ in 0..2 {
-            assert_eq!(
+            assert!(matches!(
                 provider.export_prometheus(Duration::from_millis(10)).await,
                 Err(MetricError::Timeout)
-            );
+            ));
         }
         assert_eq!(provider.inner.gather_limit.available_permits(), 0);
-        assert_eq!(
+        assert!(matches!(
             provider.export_prometheus(Duration::from_secs(1)).await,
             Err(MetricError::Busy)
-        );
+        ));
         gate.release();
         tokio::time::timeout(Duration::from_secs(1), async {
             while provider.inner.gather_limit.available_permits() != 2 {
@@ -732,18 +769,18 @@ mod lifecycle_tests {
             .unwrap()
             .remove(0);
         let counter = crate::ProductCounter::from_handle(handle).unwrap();
-        assert_eq!(
+        assert!(matches!(
             provider.force_flush(Duration::from_millis(10)).await,
             Err(MetricError::Timeout)
-        );
-        assert_eq!(
+        ));
+        assert!(matches!(
             provider.force_flush(Duration::from_secs(1)).await,
             Err(MetricError::Busy)
-        );
-        assert_eq!(
+        ));
+        assert!(matches!(
             provider.shutdown(Duration::from_secs(1)).await,
             Err(MetricError::Busy)
-        );
+        ));
         assert!(
             counter.try_inc(&[], 1).is_ok(),
             "busy shutdown must not close the provider"
@@ -756,16 +793,16 @@ mod lifecycle_tests {
         })
         .await
         .unwrap();
-        assert_eq!(
+        assert!(matches!(
             provider.shutdown(Duration::from_millis(10)).await,
             Err(MetricError::Timeout)
-        );
-        assert_eq!(provider.shutdown_result(), None);
-        assert_eq!(counter.try_inc(&[], 1), Err(MetricError::Closed));
-        assert_eq!(
+        ));
+        assert!(provider.shutdown_result().is_none());
+        assert!(matches!(counter.try_inc(&[], 1), Err(MetricError::Closed)));
+        assert!(matches!(
             provider.shutdown(Duration::from_secs(1)).await,
             Err(MetricError::Busy)
-        );
+        ));
         stop.release();
         tokio::time::timeout(Duration::from_secs(1), async {
             while provider.shutdown_result().is_none() {
@@ -774,7 +811,10 @@ mod lifecycle_tests {
         })
         .await
         .unwrap();
-        assert_eq!(provider.shutdown_result(), Some(Ok(())));
-        assert_eq!(provider.shutdown(Duration::from_secs(1)).await, Ok(()));
+        assert!(matches!(provider.shutdown_result(), Some(Ok(()))));
+        assert!(matches!(
+            provider.shutdown(Duration::from_secs(1)).await,
+            Ok(())
+        ));
     }
 }

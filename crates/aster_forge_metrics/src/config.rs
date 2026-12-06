@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "otlp")]
 use crate::OtlpMetricsConfig;
-use crate::{MetricError, MetricResult, MetricsProvider, MetricsResource, SharedMetricsRecorder};
+use crate::{
+    MetricConfigProblem, MetricError, MetricResult, MetricsProvider, MetricsResource,
+    SharedMetricsRecorder,
+};
 
 /// Product identity attached to the metrics resource and profile.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -229,8 +232,7 @@ impl ObservabilityConfig {
         }
         impl ObservabilityConfigSource for Source<'_> {
             fn validate(&self) -> MetricResult<()> {
-                ValidatableConfig::validate(self.config)
-                    .map_err(|error| MetricError::InvalidConfiguration(error.to_string()))
+                ValidatableConfig::validate(self.config).map_err(config_error)
             }
             fn environment(&self) -> &str {
                 &self.config.environment
@@ -281,14 +283,16 @@ impl MetricsProvider {
             prometheus: prometheus.clone().unwrap_or_default(),
             otlp_metrics: otlp.clone().unwrap_or_default(),
         };
-        ValidatableConfig::validate(&shared)
-            .map_err(|error| MetricError::InvalidConfiguration(error.to_string()))?;
+        ValidatableConfig::validate(&shared).map_err(config_error)?;
         if prometheus
             .as_ref()
             .is_some_and(|settings| settings.enabled && !cfg!(feature = "backend-prometheus"))
         {
-            return Err(MetricError::InvalidConfiguration(
-                "observability.prometheus requires the backend-prometheus feature".into(),
+            return Err(MetricError::config(
+                "observability.prometheus",
+                MetricConfigProblem::FeatureNotCompiled {
+                    feature: "backend-prometheus",
+                },
             ));
         }
         let prometheus_enabled = prometheus.as_ref().is_some_and(|settings| settings.enabled);
@@ -296,8 +300,9 @@ impl MetricsProvider {
             .as_ref()
             .is_some_and(|settings| settings.enabled && !cfg!(feature = "otlp"))
         {
-            return Err(MetricError::InvalidConfiguration(
-                "observability.otlp_metrics requires the otlp feature".into(),
+            return Err(MetricError::config(
+                "observability.otlp_metrics",
+                MetricConfigProblem::FeatureNotCompiled { feature: "otlp" },
             ));
         }
         let otlp_enabled = otlp.as_ref().is_some_and(|settings| settings.enabled);
@@ -305,8 +310,7 @@ impl MetricsProvider {
             return MetricsProvider::builder().build();
         }
         let identity = source.identity();
-        validate_identity(&identity)
-            .map_err(|error| MetricError::InvalidConfiguration(error.to_string()))?;
+        validate_identity(&identity).map_err(config_error)?;
         let builder = MetricsProvider::builder().with_resource(MetricsResource {
             service_name: identity.service_name.clone(),
             service_version: identity.service_version.clone(),
@@ -323,9 +327,10 @@ impl MetricsProvider {
         };
         #[cfg(feature = "otlp")]
         let builder = if otlp_enabled {
-            let settings = otlp.ok_or_else(|| {
-                MetricError::InvalidConfiguration("OTLP settings are missing".into())
-            })?;
+            let settings = otlp.ok_or(MetricError::config(
+                "observability.otlp_metrics",
+                MetricConfigProblem::Missing,
+            ))?;
             let transport = OtlpMetricsConfig {
                 endpoint: settings.endpoint,
                 headers: settings.headers,
@@ -359,6 +364,11 @@ impl MetricsProvider {
             Ok((provider, crate::NoopMetrics::arc()))
         }
     }
+}
+
+/// The configuration's own validation refused it; its error is the source.
+fn config_error(error: ConfigCoreError) -> MetricError {
+    MetricError::Config(std::sync::Arc::new(error))
 }
 
 fn validate_identity(identity: &MetricsIdentity) -> ConfigResult<()> {

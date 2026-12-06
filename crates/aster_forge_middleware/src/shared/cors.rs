@@ -70,21 +70,19 @@ pub enum CorsMiddlewareErrorKind {
     InvalidResponse,
 }
 
-/// Product-neutral CORS middleware error.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// Product-neutral CORS middleware error. `Display` is the fixed [`Self::message`], never a
+/// header value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct CorsMiddlewareError {
     kind: CorsMiddlewareErrorKind,
-    message: String,
+    message: &'static str,
 }
 
 impl CorsMiddlewareError {
     #[cfg(any(feature = "actix", feature = "axum"))]
-    pub(crate) fn new(kind: CorsMiddlewareErrorKind, message: impl Into<String>) -> Self {
-        Self {
-            kind,
-            message: message.into(),
-        }
+    pub(crate) const fn new(kind: CorsMiddlewareErrorKind, message: &'static str) -> Self {
+        Self { kind, message }
     }
 
     /// Returns the failure category.
@@ -93,10 +91,10 @@ impl CorsMiddlewareError {
         self.kind
     }
 
-    /// Returns the diagnostic message.
+    /// Returns the fixed diagnostic message.
     #[must_use]
-    pub fn message(&self) -> &str {
-        &self.message
+    pub const fn message(&self) -> &'static str {
+        self.message
     }
 }
 
@@ -145,8 +143,11 @@ mod engine {
             false,
             &config.additional_origin_schemes,
         )
-        .map_err(|error| {
-            CorsMiddlewareError::new(CorsMiddlewareErrorKind::InvalidRequest, error.to_string())
+        .map_err(|_| {
+            CorsMiddlewareError::new(
+                CorsMiddlewareErrorKind::InvalidRequest,
+                "invalid Origin header",
+            )
         })?;
         if request_origin == Some(origin.as_str()) {
             return Ok(CorsDecision::Pass);

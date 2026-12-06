@@ -620,10 +620,10 @@ mod tests {
             .unwrap();
         let provider = builder.build().unwrap();
         let recorder = InfrastructureMetricsRecorder::new(provider.clone()).unwrap();
-        assert_eq!(
+        assert!(matches!(
             provider.force_flush(Duration::from_secs(1)).await,
             Err(crate::MetricError::Export)
-        );
+        ));
         assert_eq!(diagnostics.snapshot().failures, 1);
         recorder.metrics.process_cpu_time.set(&[], f64::NAN);
         for count in 1..=2 {
@@ -643,10 +643,10 @@ mod tests {
             assert!(output.contains(&format!("aster_observability_failures_total{{component=\"metrics\",operation=\"collect\"}} {count}")));
             assert!(!output.contains("127.0.0.1"));
         }
-        assert_eq!(
+        assert!(matches!(
             provider.shutdown(Duration::from_secs(1)).await,
             Err(crate::MetricError::Shutdown)
-        );
+        ));
     }
 
     #[tokio::test]
