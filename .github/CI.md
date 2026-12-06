@@ -239,8 +239,10 @@ Release inputs are what `cargo package` reads for the crates in the plan's
 `Cargo.toml` directory is a released crate's (a subdirectory with its own
 `Cargo.toml`, such as a fuzz crate, is not part of it), a `readme` or
 `license-file` outside that directory, and the root `Cargo.toml` and
-`Cargo.lock`. Package directories come from `cargo metadata --no-deps` at the
-release commit, and a rename counts at both paths. A release PR that changes
+`Cargo.lock`. Released directories come from `cargo metadata --no-deps` at the
+release commit; nested package boundaries are read from both trees, so adding or
+removing a `Cargo.toml` inside a released crate counts. A rename counts at both
+paths. A release PR that changes
 only `release-plan.json` therefore keeps an earlier green run valid; one that
 also syncs pins or the lockfile needs a run on the release commit. A blocked
 release skips publish: dispatch `rust-full.yml` on master, then, once it passes,
