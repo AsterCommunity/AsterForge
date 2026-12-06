@@ -59,6 +59,8 @@ pub mod sender;
 #[cfg(feature = "store")]
 mod store;
 pub mod template;
+#[cfg(test)]
+mod test_smtp;
 
 /// Stable component name used for mail outbox lifecycle handling.
 pub const MAIL_OUTBOX_COMPONENT: &str = "mail_outbox";
@@ -85,9 +87,9 @@ pub use outbox::{
     retry_mark_sent, truncate_error,
 };
 pub use sender::{
-    MailDeliveryError, MailSendResult, MailSendTimeout, MailSendTimeoutError, MailSender,
-    MemoryMailSender, SmtpMailSender, memory_sender, memory_sender_ref, send_rendered_with,
-    smtp_sender,
+    MailAddressRole, MailDeliveryError, MailSendResult, MailSendTimeout, MailSendTimeoutError,
+    MailSender, MailSettingsProblem, MemoryMailSender, SmtpFailure, SmtpFailureKind,
+    SmtpMailSender, memory_sender, memory_sender_ref, send_rendered_with, smtp_sender,
 };
 #[cfg(feature = "store")]
 pub use store::{
