@@ -522,12 +522,13 @@ fn an_invalid_trusted_proxy_entry_refuses_startup_before_a_limiter_exists() {
     else {
         panic!("an invalid trusted proxy entry must refuse the configuration");
     };
+    // The refusal names the position, never the entry (#307 R1).
+    let text = error.to_string();
     assert!(
-        error
-            .to_string()
-            .contains("trusted proxy entry 2 is not a CIDR network"),
-        "{error}"
+        text.contains("trusted proxy entry 2 is not a CIDR network"),
+        "{text}"
     );
+    assert!(!text.contains("10.0.0.0/33"), "{text}");
 }
 
 #[actix_web::test]

@@ -30,10 +30,10 @@ use futures::future::{LocalBoxFuture, Ready, err, ok};
 use governor::Quota;
 use governor::clock::{Clock, DefaultClock};
 
-use crate::shared::rate_limit::SweepingKeyedLimiter;
 pub use crate::shared::rate_limit::{
     GcraLimitConfig, NormalizedStringRateLimiter, RateLimitRejection, retry_after_seconds,
 };
+use crate::shared::rate_limit::{RateLimitRefusal, SweepingKeyedLimiter};
 
 /// Product-neutral contract for deriving a rate-limit key from a request and
 /// rendering the rejection response when a key exceeds its quota.
@@ -186,7 +186,13 @@ where
 
         let key = match extractor.extract_key(&req) {
             Ok(key) => key,
-            Err(error) => return Box::pin(err(error)),
+            Err(error) => {
+                aster_forge_logging::debug!(
+                    reason = RateLimitRefusal::KeyUnavailable.as_str(),
+                    "rate limit refused the request"
+                );
+                return Box::pin(err(error));
+            }
         };
 
         if let Err(rejection) = self.config.limiter.check(&key) {

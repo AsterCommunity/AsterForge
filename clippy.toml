@@ -36,6 +36,7 @@ disallowed-methods = [
   { path = "chrono::Utc::now", reason = "use aster_forge_utils::time::Clock (inject it; SystemClock in production, ManualClock in tests)" },
   { path = "chrono::Local::now", reason = "use aster_forge_utils::time::Clock (inject it; SystemClock in production, ManualClock in tests)" },
   { path = "std::time::SystemTime::now", reason = "use aster_forge_utils::time::Clock (inject it; SystemClock in production, ManualClock in tests); for elapsed time use std::time::Instant" },
+  { path = "sea_orm::ConnectionTrait::execute_unprepared", reason = "skips the SeaORM metric callback, so the statement is missing from db.client.* metrics; use aster_forge_db::ExecuteSql::execute_sql, or execute_unprepared_sql (records into the recorder it is given) for what the prepared-statement protocol refuses" },
   # END aster-automation managed block
 ]
 

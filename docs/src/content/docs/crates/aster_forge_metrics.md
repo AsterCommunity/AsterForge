@@ -170,6 +170,8 @@ proxy、信任根、User-Agent 和连接池设置原样保留。exporter 用的�
 
 `provider.otlp_diagnostics()` 提供本地成功/失败累计值与最后成功时间（`OtlpExportSnapshot` 的 `successes`、`failures`、`last_success_unix_seconds` 字段），不依赖故障 exporter 自报。infrastructure updater 把同一份快照同步到 Prometheus 序列 `aster_telemetry_exports_total{exporter="otlp"}`、`aster_telemetry_export_failures_total{exporter="otlp"}`、`aster_telemetry_export_last_success_seconds{exporter="otlp"}`。endpoint、headers 和远端错误响应不出现在 Debug、错误或这些 labels 中。
 
+导出失败按边沿记录：一次故障的第一次失败记 `WARN`（带 `error`），之后每个周期的重复失败记 `DEBUG`，恢复后的第一次成功记一条 `INFO`（`OTLP metrics export recovered`）。系统指标采样器的初始化失败与采样任务失败同理。
+
 ### OTLP 完整配置示例
 
 `OtlpMetricsConfig` 没有隐式部署默认值；产品明确填写各个字段。以下同时启用 pull 与 push，需要两个 exporter feature：

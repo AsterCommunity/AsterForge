@@ -349,9 +349,9 @@ HttpServer::new(move || {
 契约：
 
 - **进程级预算**：每个 worker clone 的是同一个 `web::Data`，共享一个 `PasswordHashRuntime::default()`（两个并发 Argon2 job）与凭据快照。在 worker 工厂里构造会让预算乘以 worker 数。凭据轮换需要构造新实例。
-- **注入方式**：检查器走 app data 而不是 `wrap(instance)`，产品可以在 server 工厂里按 feature 条件注册，route builder 不需要多一个随 feature 变化的参数。没有注册检查器时 fail-closed：返回同样的空 401（realm 为 `metrics`）并记 `WARN`。
+- **注入方式**：检查器走 app data 而不是 `wrap(instance)`，产品可以在 server 工厂里按 feature 条件注册，route builder 不需要多一个随 feature 变化的参数。没有注册检查器时 fail-closed：返回同样的空 401（realm 为 `metrics`）。这是固定的配置错误，每个 worker 只记一次 `WARN`，之后的请求记 `DEBUG`。
 - **与登录隔离**：运行时归检查器私有，抓取流量与登录流量互不耗尽对方预算。
-- **Busy fail-closed**：使用 `try_verify_password`，预算饱和立即返回 401 并记 `WARN`（登录风暴期间抓取端间歇 401 是容量问题，不是凭据失效），不排队；permit 归 blocking job 所有，HTTP future 被丢弃也不会提前释放。其他验证错误（例如损坏的 hash）同样 401 并记 `WARN`。
+- **Busy fail-closed**：使用 `try_verify_password`，预算饱和立即返回 401 并记 `DEBUG`（`reason = "password_budget_saturated"`；登录风暴期间抓取端间歇 401 是容量问题，不是故障，也不是凭据失效），不排队；permit 归 blocking job 所有，HTTP future 被丢弃也不会提前释放。其他验证错误（例如损坏的 hash）同样 401 并记 `WARN`。
 - **先验密码再比用户名**：用户名错误与密码错误付出同样的 Argon2 成本，用户名用常量时间比较。
 - **解析**：恰好一个 `Authorization` 头（重复头拒绝），scheme 大小写不敏感，与凭据之间是一个或多个空格（RFC 9110 `1*SP`，制表符等其他空白拒绝），规范 Base64（带 padding），UTF-8，第一个 `:` 分隔用户名与密码（后续 `:` 属于密码），任一字段含控制字符即拒绝。所有拒绝都发生在密码工作之前。
 - **响应**：缺失头、格式错误、用户名错误、密码错误、预算饱和都返回同一个空 body 的 401，带 `WWW-Authenticate: Basic realm="<realm>"` 与 `Cache-Control: no-store`，请求不会到达导出 handler。放行的响应保留下游 status、body 与 content-type，`Cache-Control` 强制为 `no-store`。
@@ -544,8 +544,20 @@ app.wrap(RequestIdMiddleware)
 接入注意点：
 
 - 产品侧决定是否把 request id 暴露给前端。
-- 产品侧决定日志字段名，例如 `request_id`、`trace_id`。
+- 中间件为每个请求开一个 INFO 级 `request` span，字段为 `request_id`、`method`、`route`（匹配到的路由模式，没有匹配时为 `"unmatched"`，从不记录原始路径）和待填的 `account_id`。产品认证请求之后用 `aster_forge_logging::record!(Span::current(), account_id = ..)` 填入内部账号 id（以前叫 `user_id`）。span 未启用时 method 与 route 不会被计算，也不分配内存。
+- 产品侧决定自己的其他日志字段名，例如 `trace_id`。
 - 不要在业务 service 里重新生成 request id，否则请求链路会断。
+
+## 决策日志
+
+请求路径上的决策只记 `DEBUG`（客户端 IP 来源记 `TRACE`），字段都是代码选定的静态分类，从不记录 key、IP、Origin、token 或请求头的值：
+
+| 事件 | 级别 | 字段 |
+| --- | --- | --- |
+| `rate limit refused the request` | DEBUG | `reason`（`quota_exhausted` 带 `retry_after_ms`；`key_unavailable` 表示产品取 key 失败） |
+| `CORS refused the request` | DEBUG | `reason`（`CorsRejection::as_str`：`origin_not_allowed`、`method_not_allowed`、`headers_not_allowed`） |
+| `CSRF refused the request` | DEBUG | `reason`（`CsrfErrorKind::as_str`），由 `ensure_token_values` 与 `ensure_headers_allowed` 记录 |
+| `client IP resolved` | TRACE | `source`：`peer`（直连对端不是可信代理）、`forwarded_for`（可信代理的 `X-Forwarded-For` 给出客户端）、`peer_fallback`（可信代理没有给出可用链） |
 
 ## Security headers
 

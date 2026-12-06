@@ -216,52 +216,56 @@ async fn exchange_qq_code_for_token(
     redirect_uri: &str,
     pkce_verifier: &str,
 ) -> Result<String> {
-    let token_url = require_url(provider.token_url.as_deref(), "token_url")?;
-    let mut token_url = validate_url(token_url, "token_url")?;
-    {
-        let mut query = token_url.query_pairs_mut();
-        query.append_pair("grant_type", "authorization_code");
-        query.append_pair("client_id", &provider.client_id);
-        if let Some(client_secret) = provider
-            .client_secret
-            .as_deref()
-            .map(str::trim)
-            .filter(|secret| !secret.is_empty())
+    let result = async {
+        let token_url = require_url(provider.token_url.as_deref(), "token_url")?;
+        let mut token_url = validate_url(token_url, "token_url")?;
         {
-            query.append_pair("client_secret", client_secret);
-        }
-        query.append_pair("code", code);
-        query.append_pair("redirect_uri", redirect_uri);
-        // QQ Connect docs do not list PKCE, but authorization uses the shared
-        // OAuth2 driver which sends a code_challenge, so keep the token request paired.
-        query.append_pair("code_verifier", pkce_verifier);
-        query.append_pair("fmt", "json");
-    }
-    let response = http_client
-        .get(token_url)
-        .header(header::ACCEPT, "application/json")
-        .send()
-        .await
-        .map_err(|error| request_failed(ProviderStep::TokenExchange, error))?;
-    if !response.status().is_success() {
-        return Err(oauth2_endpoint_error(response, ProviderStep::TokenExchange).await);
-    }
-    let token_response = response
-        .json::<QqTokenResponse>()
-        .await
-        .map_err(|error| invalid_response(ProviderStep::TokenExchange, error))?;
-    if token_response.access_token.trim().is_empty() {
-        return Err(qq_missing(
-            ProviderStep::TokenExchange,
-            "access_token",
-            token_response.error.as_deref(),
-            token_response
-                .error_description
+            let mut query = token_url.query_pairs_mut();
+            query.append_pair("grant_type", "authorization_code");
+            query.append_pair("client_id", &provider.client_id);
+            if let Some(client_secret) = provider
+                .client_secret
                 .as_deref()
-                .or(token_response.msg.as_deref()),
-        ));
+                .map(str::trim)
+                .filter(|secret| !secret.is_empty())
+            {
+                query.append_pair("client_secret", client_secret);
+            }
+            query.append_pair("code", code);
+            query.append_pair("redirect_uri", redirect_uri);
+            // QQ Connect docs do not list PKCE, but authorization uses the shared
+            // OAuth2 driver which sends a code_challenge, so keep the token request paired.
+            query.append_pair("code_verifier", pkce_verifier);
+            query.append_pair("fmt", "json");
+        }
+        let response = http_client
+            .get(token_url)
+            .header(header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(|error| request_failed(ProviderStep::TokenExchange, error))?;
+        if !response.status().is_success() {
+            return Err(oauth2_endpoint_error(response, ProviderStep::TokenExchange).await);
+        }
+        let token_response = response
+            .json::<QqTokenResponse>()
+            .await
+            .map_err(|error| invalid_response(ProviderStep::TokenExchange, error))?;
+        if token_response.access_token.trim().is_empty() {
+            return Err(qq_missing(
+                ProviderStep::TokenExchange,
+                "access_token",
+                token_response.error.as_deref(),
+                token_response
+                    .error_description
+                    .as_deref()
+                    .or(token_response.msg.as_deref()),
+            ));
+        }
+        Ok(token_response.access_token)
     }
-    Ok(token_response.access_token)
+    .await;
+    super::logged_step(provider.provider_kind, ProviderStep::TokenExchange, result)
 }
 
 async fn fetch_qq_openid(
@@ -269,40 +273,45 @@ async fn fetch_qq_openid(
     provider: &ExternalAuthProviderConfig,
     access_token: &str,
 ) -> Result<String> {
-    let mut openid_url = qq_openid_url(provider)?;
-    {
-        let mut query = openid_url.query_pairs_mut();
-        query.append_pair("access_token", access_token);
-        query.append_pair("fmt", "json");
+    let result = async {
+        let mut openid_url = qq_openid_url(provider)?;
+        {
+            let mut query = openid_url.query_pairs_mut();
+            query.append_pair("access_token", access_token);
+            query.append_pair("fmt", "json");
+        }
+        let response = http_client
+            .get(openid_url)
+            .header(header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(|error| request_failed(ProviderStep::OpenId, error))?;
+        if !response.status().is_success() {
+            return Err(oauth2_endpoint_error(response, ProviderStep::OpenId).await);
+        }
+        let openid_response = response
+            .json::<QqOpenIdResponse>()
+            .await
+            .map_err(|error| invalid_response(ProviderStep::OpenId, error))?;
+        if !openid_response.client_id.is_empty() && openid_response.client_id != provider.client_id
+        {
+            return Err(ExternalAuthError::provider(
+                ProviderStep::OpenId,
+                ProviderProblem::ClientIdMismatch,
+            ));
+        }
+        if openid_response.openid.trim().is_empty() {
+            return Err(qq_missing(
+                ProviderStep::OpenId,
+                "openid",
+                openid_response.error.as_deref(),
+                openid_response.error_description.as_deref(),
+            ));
+        }
+        Ok(openid_response.openid)
     }
-    let response = http_client
-        .get(openid_url)
-        .header(header::ACCEPT, "application/json")
-        .send()
-        .await
-        .map_err(|error| request_failed(ProviderStep::OpenId, error))?;
-    if !response.status().is_success() {
-        return Err(oauth2_endpoint_error(response, ProviderStep::OpenId).await);
-    }
-    let openid_response = response
-        .json::<QqOpenIdResponse>()
-        .await
-        .map_err(|error| invalid_response(ProviderStep::OpenId, error))?;
-    if !openid_response.client_id.is_empty() && openid_response.client_id != provider.client_id {
-        return Err(ExternalAuthError::provider(
-            ProviderStep::OpenId,
-            ProviderProblem::ClientIdMismatch,
-        ));
-    }
-    if openid_response.openid.trim().is_empty() {
-        return Err(qq_missing(
-            ProviderStep::OpenId,
-            "openid",
-            openid_response.error.as_deref(),
-            openid_response.error_description.as_deref(),
-        ));
-    }
-    Ok(openid_response.openid)
+    .await;
+    super::logged_step(provider.provider_kind, ProviderStep::OpenId, result)
 }
 
 async fn fetch_qq_userinfo(
@@ -311,40 +320,44 @@ async fn fetch_qq_userinfo(
     access_token: &str,
     openid: &str,
 ) -> Result<QqUserInfoResponse> {
-    let userinfo_url = require_url(provider.userinfo_url.as_deref(), "userinfo_url")?;
-    let mut userinfo_url = validate_url(userinfo_url, "userinfo_url")?;
-    {
-        let mut query = userinfo_url.query_pairs_mut();
-        query.append_pair("access_token", access_token);
-        query.append_pair("oauth_consumer_key", &provider.client_id);
-        query.append_pair("openid", openid);
+    let result = async {
+        let userinfo_url = require_url(provider.userinfo_url.as_deref(), "userinfo_url")?;
+        let mut userinfo_url = validate_url(userinfo_url, "userinfo_url")?;
+        {
+            let mut query = userinfo_url.query_pairs_mut();
+            query.append_pair("access_token", access_token);
+            query.append_pair("oauth_consumer_key", &provider.client_id);
+            query.append_pair("openid", openid);
+        }
+        let response = http_client
+            .get(userinfo_url)
+            .header(header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(|error| request_failed(ProviderStep::Userinfo, error))?;
+        if !response.status().is_success() {
+            return Err(oauth2_endpoint_error(response, ProviderStep::Userinfo).await);
+        }
+        let userinfo = response
+            .json::<QqUserInfoResponse>()
+            .await
+            .map_err(|error| invalid_response(ProviderStep::Userinfo, error))?;
+        if userinfo.ret != 0 {
+            return Err(ProviderFailure::new(
+                ProviderStep::Userinfo,
+                ProviderProblem::Refused { error_code: None },
+            )
+            .with_reply(ProviderReply::new(
+                Some(&userinfo.ret.to_string()),
+                userinfo.msg.as_deref(),
+                None,
+            ))
+            .into());
+        }
+        Ok(userinfo)
     }
-    let response = http_client
-        .get(userinfo_url)
-        .header(header::ACCEPT, "application/json")
-        .send()
-        .await
-        .map_err(|error| request_failed(ProviderStep::Userinfo, error))?;
-    if !response.status().is_success() {
-        return Err(oauth2_endpoint_error(response, ProviderStep::Userinfo).await);
-    }
-    let userinfo = response
-        .json::<QqUserInfoResponse>()
-        .await
-        .map_err(|error| invalid_response(ProviderStep::Userinfo, error))?;
-    if userinfo.ret != 0 {
-        return Err(ProviderFailure::new(
-            ProviderStep::Userinfo,
-            ProviderProblem::Refused { error_code: None },
-        )
-        .with_reply(ProviderReply::new(
-            Some(&userinfo.ret.to_string()),
-            userinfo.msg.as_deref(),
-            None,
-        ))
-        .into());
-    }
-    Ok(userinfo)
+    .await;
+    super::logged_step(provider.provider_kind, ProviderStep::Userinfo, result)
 }
 
 fn qq_identity_namespace(provider: &ExternalAuthProviderConfig) -> Result<String> {

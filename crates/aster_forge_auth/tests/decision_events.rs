@@ -1,0 +1,321 @@
+//! The DEBUG decision events of the verification token, cooldown and MFA stores (#294), on
+//! `SQLite`: each decision is one event with its classification fields, and no event carries a
+//! secret, a code, a subject or an address.
+
+#[expect(
+    dead_code,
+    reason = "the shared support module serves the other store targets too"
+)]
+mod database_support;
+
+use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::Arc;
+
+use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, SecondFactorBudget, SecondFactorOutcome};
+use aster_forge_auth::stage::{Cooldown, Mfa, Token};
+use aster_forge_auth::verification::{
+    CodeHashKey, CodePolicy, CodeVerdict, CooldownDecision, CooldownKey, CooldownPeriod,
+    CooldownStore, CooldownSubject, Lifetime, VerificationPurpose, VerificationSubject,
+    VerificationTokenStore,
+};
+use aster_forge_auth::{AccountId, with_auth_transaction};
+use aster_forge_cache::{
+    CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache, RedisEvictionPolicy,
+};
+use aster_forge_crypto::MasterKey;
+use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns};
+use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
+use aster_forge_logging::Level;
+use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
+use aster_forge_utils::time::{Clock, ManualClock};
+use chrono::{DateTime, TimeDelta, Utc};
+use database_support::{Backend, NoProduct, TestDatabase, lock};
+
+/// 2027-01-15T08:00:00Z, the start of a TOTP step.
+const T0: i64 = 1_800_000_000;
+const ALICE: AccountId = AccountId::new(7);
+const RESET: VerificationPurpose =
+    VerificationPurpose::new(ReverseDns::new("com.astercosm.test.password-reset"));
+const EMAIL_CODE: VerificationPurpose =
+    VerificationPurpose::new(ReverseDns::new("com.astercosm.test.email-code"));
+/// RFC 6238's SHA-1 key: a secret whose codes are known.
+const FIXED: &[u8] = b"12345678901234567890";
+
+fn at(seconds: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(seconds, 0).expect("time")
+}
+
+fn master() -> MasterKey {
+    MasterKey::new("k".repeat(16) + &"0123456789abcdef".repeat(2)).expect("master key")
+}
+
+async fn ready(database: &TestDatabase, clock: Arc<dyn Clock>) -> ForgeReady {
+    run_product_migrations::<NoProduct>(
+        &database.db,
+        ForgeMigrations::new()
+            .extend(aster_forge_auth::verification::migrations())
+            .extend(aster_forge_auth::mfa::migrations()),
+        &lock(),
+    )
+    .await
+    .expect("migrate")
+    .with_clock(clock)
+}
+
+/// The events with `message`, in order.
+fn named<'a>(events: &'a [CapturedEvent], message: &str) -> Vec<&'a CapturedEvent> {
+    events
+        .iter()
+        .filter(|event| event.message == message)
+        .collect()
+}
+
+/// Issues a code for [`EMAIL_CODE`] and a link for [`RESET`] to [`ALICE`], in one transaction.
+async fn issue_code_and_link(
+    db: &sea_orm::DatabaseConnection,
+    store: &VerificationTokenStore,
+    policy: CodePolicy,
+) -> (
+    aster_forge_auth::verification::IssuedCode,
+    aster_forge_auth::verification::IssuedLink,
+) {
+    with_auth_transaction(db, async |auth| {
+        let held = auth.account_locked(ALICE);
+        let subject = VerificationSubject::account_of(&held)?;
+        let token = held.advance::<Token>();
+        let code = store
+            .issue_code_in(&token, &EMAIL_CODE, &subject, None, policy)
+            .await?;
+        let link = store
+            .issue_link_in(
+                &token,
+                &RESET,
+                &subject,
+                None,
+                Lifetime::from_secs(60).expect("lifetime"),
+            )
+            .await?;
+        Ok::<_, aster_forge_auth::verification::VerificationStoreError>((code, link))
+    })
+    .await
+    .expect("issue")
+}
+
+#[tokio::test]
+async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
+    let database = TestDatabase::new(Backend::Sqlite).await;
+    let clock = Arc::new(ManualClock::new(at(T0)));
+    let ready = ready(&database, clock.clone()).await;
+    let store =
+        VerificationTokenStore::connect_with(&ready, CodeHashKey::new(&[0x42; 32]).expect("key"))
+            .expect("store");
+    let policy =
+        CodePolicy::new(6, 3, Lifetime::from_secs(600).expect("lifetime")).expect("policy");
+    let logs = CapturedLogs::new();
+
+    let (code, link) = logs
+        .capture_future(async {
+            let issued = issue_code_and_link(&database.db, &store, policy).await;
+            for (input, accepted) in [("000000x", false), (issued.0.code(), true)] {
+                let verdict = with_auth_transaction(&database.db, async |auth| {
+                    let held = auth.account_locked(ALICE);
+                    let subject = VerificationSubject::account_of(&held)?;
+                    store
+                        .consume_code_in(&held.advance::<Token>(), &EMAIL_CODE, &subject, input)
+                        .await
+                })
+                .await
+                .expect("consume code");
+                assert_eq!(matches!(verdict, CodeVerdict::Accepted(_)), accepted);
+            }
+            let found = store
+                .find_link(&RESET, issued.1.secret())
+                .await
+                .expect("find")
+                .expect("live link");
+            with_auth_transaction(&database.db, async |auth| {
+                store
+                    .consume_link_in(&auth.account_locked(ALICE).advance::<Token>(), found)
+                    .await
+            })
+            .await
+            .expect("consume link")
+            .expect("consumed");
+            clock.advance(TimeDelta::seconds(3_600));
+            let deleted = store
+                .delete_expired(NonZeroU32::new(10).expect("limit"))
+                .await
+                .expect("delete");
+            assert_eq!(deleted, 2);
+            (
+                issued.0.code().to_owned(),
+                issued.1.secret().expose().to_owned(),
+            )
+        })
+        .await;
+
+    let events = logs.events();
+    let issued = named(&events, "verification token issued");
+    assert_eq!(issued.len(), 2);
+    assert_eq!(
+        issued[0].field("purpose"),
+        Some("com.astercosm.test.email-code")
+    );
+    assert_eq!(issued[0].field("token_kind"), Some("code"));
+    assert_eq!(issued[1].field("token_kind"), Some("link"));
+    let checked: Vec<_> = named(&events, "verification token checked")
+        .iter()
+        .map(|event| (event.field("token_kind"), event.field("verdict")))
+        .collect();
+    assert_eq!(
+        checked,
+        [
+            (Some("code"), Some(CodeVerdict::Rejected.as_str())),
+            (Some("code"), Some("accepted")),
+            (Some("link"), Some("accepted")),
+        ]
+    );
+    let deleted = named(&events, "expired verification rows deleted");
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].field("deleted"), Some("2"));
+    assert_eq!(deleted[0].field("limit"), Some("10"));
+    assert!(
+        events
+            .iter()
+            .filter(|event| event.target.starts_with("aster_forge_auth"))
+            .all(|event| event.level == Level::Debug)
+    );
+    let text = logs.text();
+    assert!(!text.contains(&code), "{text}");
+    assert!(!text.contains(&link), "{text}");
+    assert!(!text.contains("account:7"), "{text}");
+    database.cleanup().await;
+}
+
+#[tokio::test]
+async fn cooldowns_log_each_decision_with_the_wait() {
+    let database = TestDatabase::new(Backend::Sqlite).await;
+    let ready = ready(&database, Arc::new(ManualClock::new(at(T0)))).await;
+    let store = CooldownStore::connect_with(&ready, CooldownKey::derive(&master())).expect("store");
+    let address = aster_forge_validation::email::NormalizedEmail::parse("canary@example.com")
+        .expect("address");
+    let period = CooldownPeriod::from_secs(60).expect("period");
+    let logs = CapturedLogs::new();
+
+    logs.capture_future(async {
+        for expected in [
+            CooldownDecision::Started,
+            CooldownDecision::CoolingDown {
+                retry_after: std::time::Duration::from_mins(1),
+            },
+        ] {
+            let decision = with_auth_transaction(&database.db, async |auth| {
+                store
+                    .try_start_in(
+                        &auth.advance::<Cooldown>(),
+                        &RESET,
+                        &[CooldownSubject::Address(&address)],
+                        period,
+                    )
+                    .await
+            })
+            .await
+            .expect("start");
+            assert_eq!(decision, expected);
+        }
+    })
+    .await;
+
+    let events = logs.events();
+    let decided = named(&events, "verification cooldown decided");
+    assert_eq!(decided.len(), 2);
+    assert_eq!(decided[0].field("decision"), Some("started"));
+    assert_eq!(decided[0].field("retry_after_ms"), None);
+    assert_eq!(decided[1].field("decision"), Some("cooling_down"));
+    assert_eq!(decided[1].field("retry_after_ms"), Some("60000"));
+    assert!(
+        decided
+            .iter()
+            .all(|event| event.field("purpose") == Some("com.astercosm.test.password-reset"))
+    );
+    assert!(!logs.text().contains("canary"));
+    database.cleanup().await;
+}
+
+#[tokio::test]
+async fn second_factor_checks_log_the_outcome_and_never_the_code() {
+    let database = TestDatabase::new(Backend::Sqlite).await;
+    let clock = Arc::new(ManualClock::new(at(T0)));
+    let ready = ready(&database, clock.clone()).await;
+    let store =
+        MfaStore::connect_with(&ready, MfaSecretKeys::new(MasterKey::generate())).expect("store");
+    let limiter = GcraLimiter::new(
+        Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
+        RedisEvictionPolicy::RequireNoEviction,
+    )
+    .await
+    .expect("limiter")
+    .with_clock(clock.clone());
+    // One attempt, then one every hour: the second check is limited.
+    let budget = SecondFactorBudget::new(
+        limiter,
+        GcraLimitConfig::new(
+            NonZeroU64::new(3_600).expect("seconds"),
+            NonZeroU32::new(1).expect("burst"),
+        )
+        .expect("limit"),
+        ReverseDns::new("com.astercosm.test.mfa-events"),
+        GcraFallback::Local,
+    );
+    let logs = CapturedLogs::new();
+
+    logs.capture_future(async {
+        with_auth_transaction(&database.db, async |auth| {
+            store
+                .adopt_totp_secret_in(
+                    &auth.account_locked(ALICE).advance::<Mfa>(),
+                    FIXED,
+                    at(T0),
+                    None,
+                )
+                .await
+        })
+        .await
+        .expect("adopt");
+        for expected in [SecondFactorOutcome::Rejected.as_str(), "limited"] {
+            let outcome = with_auth_transaction(&database.db, async |auth| {
+                store
+                    .verify_totp_in(
+                        &auth.account_locked(ALICE).advance::<Mfa>(),
+                        &budget,
+                        "canary",
+                    )
+                    .await
+            })
+            .await
+            .expect("verify");
+            assert_eq!(outcome.as_str(), expected);
+        }
+    })
+    .await;
+
+    let events = logs.events();
+    let checked = named(&events, "second factor checked");
+    assert_eq!(checked.len(), 2);
+    assert!(
+        checked
+            .iter()
+            .all(|event| event.field("operation") == Some("verify_totp")
+                && event.field("account_id") == Some("7"))
+    );
+    assert_eq!(checked[0].field("outcome"), Some("rejected"));
+    assert_eq!(checked[1].field("outcome"), Some("limited"));
+    let wait_ms: u64 = checked[1]
+        .field("retry_after_ms")
+        .expect("wait")
+        .parse()
+        .expect("ms");
+    assert!((1..=3_600_000).contains(&wait_ms), "{wait_ms}");
+    assert!(!logs.text().contains("canary"));
+    database.cleanup().await;
+}

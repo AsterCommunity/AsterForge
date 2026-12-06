@@ -11,24 +11,14 @@ use std::net::{IpAddr, SocketAddr};
 /// deserialization), which refuses an invalid entry.
 #[must_use]
 pub fn real_ip_from_headers(headers: &HeaderMap, peer: IpAddr, trusted: &TrustedProxies) -> IpAddr {
-    if !trusted.contains(peer) {
-        return peer;
-    }
-    let mut forwarded = String::new();
-    for value in headers.get_all("x-forwarded-for") {
-        let Ok(value) = value.to_str() else {
-            return peer;
-        };
-        // Do not join malformed empty fields into a seemingly valid proxy chain.
-        if value.trim().is_empty() {
-            return peer;
-        }
-        if !forwarded.is_empty() {
-            forwarded.push(',');
-        }
-        forwarded.push_str(value);
-    }
-    aster_forge_utils::net::real_ip_from_forwarded_for(Some(&forwarded), peer, trusted)
+    crate::shared::client_ip::real_ip(
+        headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .map(|value| value.to_str().ok()),
+        peer,
+        trusted,
+    )
 }
 
 /// Reads the TCP peer populated by `into_make_service_with_connect_info::<SocketAddr>()`.

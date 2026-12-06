@@ -254,6 +254,28 @@ pub enum CodeVerdict {
     Rejected,
 }
 
+impl CodeVerdict {
+    /// A stable `snake_case` name for logs and metrics labels.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Accepted(_) => "accepted",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+
+/// Logs a consume decision at DEBUG: the purpose, the token kind and the verdict, never the
+/// subject or the secret.
+fn log_consumed(purpose: &VerificationPurpose, token_kind: &'static str, verdict: &'static str) {
+    aster_forge_logging::debug!(
+        purpose = purpose.as_str(),
+        token_kind,
+        verdict,
+        "verification token checked"
+    );
+}
+
 /// The `aster_forge_auth_verification_tokens` table (features `verification` and `store`): one-time
 /// links and codes, one per purpose and subject.
 ///
@@ -531,6 +553,11 @@ impl VerificationTokenStore {
             .exec(db)
             .await
             .map_err(database)?;
+        aster_forge_logging::debug!(
+            purpose = issue.purpose.as_str(),
+            token_kind = issue.kind,
+            "verification token issued"
+        );
         Ok((secret, issue_id, expires_at))
     }
 
@@ -581,11 +608,13 @@ impl VerificationTokenStore {
         check_holder(txn, &found.subject)?;
         let db = txn.transaction();
         let LockedOne::Found(row) = lock_existing(db, &found.purpose, &found.subject).await? else {
+            log_consumed(&found.purpose, LINK, "rejected");
             return Ok(None);
         };
         let now = self.clock.now(&row).map_err(clock_error)?;
         let row = row.into_row();
         if !(row.kind == LINK && row.issue_id == found.issue_id.as_str() && live(&row, now)) {
+            log_consumed(&found.purpose, LINK, "rejected");
             return Ok(None);
         }
         token::Entity::update_many()
@@ -595,6 +624,7 @@ impl VerificationTokenStore {
             .exec(db)
             .await
             .map_err(database)?;
+        log_consumed(&found.purpose, LINK, "accepted");
         Ok(Some(record(found.purpose, row)))
     }
 
@@ -624,11 +654,13 @@ impl VerificationTokenStore {
             .hash(purpose, subject, code.unwrap_or(MALFORMED_CODE));
         let db = txn.transaction();
         let LockedOne::Found(row) = lock_existing(db, purpose, subject).await? else {
+            log_consumed(purpose, CODE, CodeVerdict::Rejected.as_str());
             return Ok(CodeVerdict::Rejected);
         };
         let now = self.clock.now(&row).map_err(clock_error)?;
         let row = row.into_row();
         if !(row.kind == CODE && live(&row, now)) {
+            log_consumed(purpose, CODE, CodeVerdict::Rejected.as_str());
             return Ok(CodeVerdict::Rejected);
         }
         let matched = code.is_some() && hashes_match(&hash, &row.token_hash);
@@ -644,11 +676,13 @@ impl VerificationTokenStore {
             .exec(db)
             .await
             .map_err(database)?;
-        Ok(if matched {
+        let verdict = if matched {
             CodeVerdict::Accepted(record(purpose.clone(), row))
         } else {
             CodeVerdict::Rejected
-        })
+        };
+        log_consumed(purpose, CODE, verdict.as_str());
+        Ok(verdict)
     }
 
     /// The live token of `purpose` and `subject`, without its secret, read outside any
@@ -755,7 +789,7 @@ impl VerificationTokenStore {
                 "a token step that locked a token before it expired",
             ))
             .map_err(clock_error)?;
-        delete_fenced::<token::Entity, (String, String, String)>(
+        let deleted = delete_fenced::<token::Entity, (String, String, String)>(
             &self.db,
             limit,
             || {
@@ -777,7 +811,14 @@ impl VerificationTokenStore {
             },
         )
         .await
-        .map_err(database)
+        .map_err(database)?;
+        aster_forge_logging::debug!(
+            table = "aster_forge_auth_verification_tokens",
+            deleted,
+            limit = limit.get(),
+            "expired verification rows deleted"
+        );
+        Ok(deleted)
     }
 }
 
