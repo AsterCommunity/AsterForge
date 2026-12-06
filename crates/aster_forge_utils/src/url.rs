@@ -41,6 +41,65 @@ impl HttpBaseUrlOptions {
     }
 }
 
+/// Why a URL or an origin was refused. The value itself is never included: URLs can carry
+/// credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum UrlProblem {
+    /// The value is empty or only whitespace.
+    #[error("must not be empty")]
+    Empty,
+    /// [`Url::parse`] refused the value. The parse error's kind names the syntax rule and holds
+    /// no part of the value.
+    #[error("must be an absolute URL ({0})")]
+    NotAbsolute(url::ParseError),
+    /// The URL does not use `http` or `https`, or has no host.
+    #[error("must use http or https and include a host")]
+    NotHttp,
+    /// The URL has no authority host to attach credentials to, or cannot be a base.
+    #[error("must include an authority host for credentials")]
+    NoCredentialHost,
+    /// The URL already carries userinfo.
+    #[error("must not include userinfo")]
+    HasUserinfo,
+    /// The URL's scheme cannot carry a username.
+    #[error("does not support a username")]
+    UsernameUnsupported,
+    /// The URL's scheme cannot carry a password.
+    #[error("does not support a password")]
+    PasswordUnsupported,
+    /// The URL has a query or a fragment where neither is allowed.
+    #[error("must not include a query or fragment")]
+    HasQueryOrFragment,
+    /// The origin is not a valid URI.
+    #[error("is not a valid origin")]
+    MalformedOrigin,
+    /// The origin has no scheme.
+    #[error("must include http:// or https://")]
+    MissingScheme,
+    /// The origin's scheme is neither HTTP(S) nor one the caller allowed.
+    #[error("uses an unsupported scheme")]
+    UnsupportedScheme,
+    /// The origin has no host.
+    #[error("must include a host")]
+    MissingHost,
+    /// The origin has a query.
+    #[error("must not include query parameters")]
+    HasQuery,
+    /// The origin has a path other than `/`.
+    #[error("must not include a path")]
+    HasPath,
+    /// The value is the wildcard `*` where only concrete origins are allowed.
+    #[error("must not be a wildcard")]
+    Wildcard,
+    /// The value is not a JSON array of strings.
+    #[error("must be a JSON array of origins")]
+    NotOriginArray,
+}
+
+const fn invalid(field: &'static str, problem: UrlProblem) -> UtilsError {
+    UtilsError::InvalidUrl { field, problem }
+}
+
 /// Returns whether `url` uses `http` or `https`.
 #[must_use]
 pub fn has_http_scheme(url: &Url) -> bool {
@@ -49,15 +108,16 @@ pub fn has_http_scheme(url: &Url) -> bool {
 
 /// Parses a URL and maps parser failures into [`UtilsError`].
 ///
-/// The parser requires an absolute URL. The `context` is included verbatim in the error message so
-/// callers can name the field or operation that supplied the value, then map [`UtilsError`] into
-/// their own validation or configuration error category at the application boundary.
+/// The parser requires an absolute URL. `field` labels the value in the error, so callers can
+/// name the field or operation that supplied it, then map [`UtilsError`] into their own
+/// validation or configuration error category at the application boundary.
 ///
 /// # Errors
 ///
-/// Returns an error when `value` is not an absolute URL accepted by [`Url::parse`].
-pub fn parse_url(value: &str, context: &str) -> Result<Url> {
-    Url::parse(value).map_err(|error| UtilsError::invalid_value(format!("{context}: {error}")))
+/// Returns [`UrlProblem::NotAbsolute`] when `value` is not an absolute URL accepted by
+/// [`Url::parse`].
+pub fn parse_url(value: &str, field: &'static str) -> Result<Url> {
+    Url::parse(value).map_err(|error| invalid(field, UrlProblem::NotAbsolute(error)))
 }
 
 /// Returns whether `url` is HTTPS or an HTTP loopback URL.
@@ -67,17 +127,6 @@ pub fn parse_url(value: &str, context: &str) -> Result<Url> {
 pub fn is_https_or_loopback_http(url: &Url) -> bool {
     url.scheme() == "https"
         || (url.scheme() == "http" && url.host_str().is_some_and(is_loopback_host))
-}
-
-/// Parses an absolute URL and maps parser failures into [`UtilsError`].
-///
-/// # Errors
-///
-/// Returns an error when `value` is not an absolute URL accepted by [`Url::parse`].
-pub fn parse_absolute_url(value: &str, label: &str) -> Result<Url> {
-    Url::parse(value).map_err(|error| {
-        UtilsError::invalid_value(format!("{label} must be an absolute URL: {error}"))
-    })
 }
 
 /// Parses an absolute base URL and injects raw credentials through [`Url`] setters.
@@ -98,7 +147,7 @@ pub fn url_with_credentials(
     base_url: &str,
     username: Option<&str>,
     password: Option<&str>,
-    context: &str,
+    field: &'static str,
 ) -> Result<Url> {
     let has_explicit_userinfo = Cell::new(false);
     let record_syntax_violation = |violation| {
@@ -109,19 +158,13 @@ pub fn url_with_credentials(
     let mut url = Url::options()
         .syntax_violation_callback(Some(&record_syntax_violation))
         .parse(base_url)
-        .map_err(|error| {
-            UtilsError::invalid_value(format!("{context} must be an absolute URL: {error}"))
-        })?;
+        .map_err(|error| invalid(field, UrlProblem::NotAbsolute(error)))?;
     if url.host_str().is_none_or(str::is_empty) || url.cannot_be_a_base() {
-        return Err(UtilsError::invalid_value(format!(
-            "{context} must include an authority host for credentials"
-        )));
+        return Err(invalid(field, UrlProblem::NoCredentialHost));
     }
 
     if has_explicit_userinfo.get() || !url.username().is_empty() || url.password().is_some() {
-        return Err(UtilsError::invalid_value(format!(
-            "{context} must not already include userinfo"
-        )));
+        return Err(invalid(field, UrlProblem::HasUserinfo));
     }
 
     if username.is_none() && password.is_none() {
@@ -133,12 +176,9 @@ pub fn url_with_credentials(
     let username = username.map(|value| value.replace('%', "%25"));
     let password = password.map(|value| value.replace('%', "%25"));
     url.set_username(username.as_deref().unwrap_or_default())
-        .map_err(|()| {
-            UtilsError::invalid_value(format!("{context} does not support username credentials"))
-        })?;
-    url.set_password(password.as_deref()).map_err(|()| {
-        UtilsError::invalid_value(format!("{context} does not support password credentials"))
-    })?;
+        .map_err(|()| invalid(field, UrlProblem::UsernameUnsupported))?;
+    url.set_password(password.as_deref())
+        .map_err(|()| invalid(field, UrlProblem::PasswordUnsupported))?;
     Ok(url)
 }
 
@@ -151,19 +191,15 @@ pub fn url_with_credentials(
 ///
 /// Returns an error when the value is empty, is not an absolute URL, does not use HTTP(S), or has
 /// no host.
-pub fn parse_http_url(value: &str, label: &str) -> Result<Url> {
+pub fn parse_http_url(value: &str, field: &'static str) -> Result<Url> {
     let normalized = value.trim();
     if normalized.is_empty() {
-        return Err(UtilsError::invalid_value(format!(
-            "{label} cannot be empty"
-        )));
+        return Err(invalid(field, UrlProblem::Empty));
     }
 
-    let parsed = parse_absolute_url(normalized, label)?;
+    let parsed = parse_url(normalized, field)?;
     if !has_http_scheme(&parsed) || parsed.host_str().is_none() {
-        return Err(UtilsError::invalid_value(format!(
-            "{label} must use http or https and include a host"
-        )));
+        return Err(invalid(field, UrlProblem::NotHttp));
     }
     Ok(parsed)
 }
@@ -180,7 +216,7 @@ pub fn parse_http_url(value: &str, label: &str) -> Result<Url> {
 /// or query and fragment components are present while forbidden by `options`.
 pub fn normalize_http_base_url(
     value: &str,
-    label: &str,
+    field: &'static str,
     options: HttpBaseUrlOptions,
 ) -> Result<Option<String>> {
     let normalized = value.trim().trim_end_matches('/').to_string();
@@ -188,25 +224,15 @@ pub fn normalize_http_base_url(
         if options.allow_empty {
             return Ok(None);
         }
-        return Err(UtilsError::invalid_value(format!(
-            "{label} cannot be empty"
-        )));
+        return Err(invalid(field, UrlProblem::Empty));
     }
 
-    let parsed = Url::parse(&normalized).map_err(|error| {
-        UtilsError::invalid_value(format!(
-            "{label} must be an absolute http/https URL: {error}"
-        ))
-    })?;
+    let parsed = parse_url(&normalized, field)?;
     if !has_http_scheme(&parsed) || parsed.host_str().is_none() {
-        return Err(UtilsError::invalid_value(format!(
-            "{label} must use http or https and include a host"
-        )));
+        return Err(invalid(field, UrlProblem::NotHttp));
     }
     if options.forbid_query_fragment && (parsed.query().is_some() || parsed.fragment().is_some()) {
-        return Err(UtilsError::invalid_value(format!(
-            "{label} cannot include query or fragment"
-        )));
+        return Err(invalid(field, UrlProblem::HasQueryOrFragment));
     }
 
     Ok(Some(normalized))
@@ -239,9 +265,10 @@ pub fn normalize_origin_with_additional_schemes(
     allow_wildcard: bool,
     additional_schemes: &[&str],
 ) -> Result<String> {
+    const FIELD: &str = "origin";
     let trimmed = origin.trim();
     if trimmed.is_empty() {
-        return Err(UtilsError::invalid_value("origin cannot be empty"));
+        return Err(invalid(FIELD, UrlProblem::Empty));
     }
 
     if allow_wildcard && trimmed == "*" {
@@ -250,41 +277,31 @@ pub fn normalize_origin_with_additional_schemes(
 
     let uri: Uri = trimmed
         .parse()
-        .map_err(|_| UtilsError::invalid_value(format!("invalid origin '{trimmed}'")))?;
+        .map_err(|_| invalid(FIELD, UrlProblem::MalformedOrigin))?;
 
-    let scheme = uri.scheme_str().ok_or_else(|| {
-        UtilsError::invalid_value(format!(
-            "origin must include http:// or https://: '{trimmed}'"
-        ))
-    })?;
+    let scheme = uri
+        .scheme_str()
+        .ok_or(invalid(FIELD, UrlProblem::MissingScheme))?;
 
     if scheme != "http" && scheme != "https" && !additional_schemes.contains(&scheme) {
-        return Err(UtilsError::invalid_value(format!(
-            "origin scheme is not supported: '{trimmed}'"
-        )));
+        return Err(invalid(FIELD, UrlProblem::UnsupportedScheme));
     }
 
-    let authority = uri.authority().ok_or_else(|| {
-        UtilsError::invalid_value(format!("origin must include a host: '{trimmed}'"))
-    })?;
+    let authority = uri
+        .authority()
+        .ok_or(invalid(FIELD, UrlProblem::MissingHost))?;
 
     if authority.as_str().contains('@') {
-        return Err(UtilsError::invalid_value(format!(
-            "origin must not include userinfo: '{trimmed}'"
-        )));
+        return Err(invalid(FIELD, UrlProblem::HasUserinfo));
     }
 
     if uri.path_and_query().and_then(|pq| pq.query()).is_some() {
-        return Err(UtilsError::invalid_value(format!(
-            "origin must not include query parameters: '{trimmed}'"
-        )));
+        return Err(invalid(FIELD, UrlProblem::HasQuery));
     }
 
     let path = uri.path();
     if !path.is_empty() && path != "/" {
-        return Err(UtilsError::invalid_value(format!(
-            "origin must not include a path: '{trimmed}'"
-        )));
+        return Err(invalid(FIELD, UrlProblem::HasPath));
     }
 
     Ok(format!(
@@ -293,6 +310,9 @@ pub fn normalize_origin_with_additional_schemes(
         authority.as_str().to_ascii_lowercase()
     ))
 }
+
+/// The field label of public-site origin errors.
+const PUBLIC_SITE_URL: &str = "public_site_url";
 
 /// Parses a JSON array of public site origins.
 ///
@@ -306,16 +326,12 @@ pub fn normalize_origin_with_additional_schemes(
 pub fn parse_public_site_origin_entries(value: &str) -> Result<Vec<String>> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Err(UtilsError::invalid_value(
-            "public_site_url must be a JSON array of origins",
-        ));
+        return Err(invalid(PUBLIC_SITE_URL, UrlProblem::NotOriginArray));
     }
 
-    let entries = serde_json::from_str::<Vec<String>>(trimmed).map_err(|error| {
-        UtilsError::invalid_value(format!(
-            "public_site_url must be a JSON array of origins: {error}"
-        ))
-    })?;
+    // serde_json's message quotes parts of the value, so only the rule is reported.
+    let entries = serde_json::from_str::<Vec<String>>(trimmed)
+        .map_err(|_| invalid(PUBLIC_SITE_URL, UrlProblem::NotOriginArray))?;
 
     Ok(entries
         .into_iter()
@@ -334,15 +350,12 @@ pub fn parse_public_site_origin_entries(value: &str) -> Result<Vec<String>> {
 /// Returns an error for wildcard input or any origin rejected by [`normalize_origin`].
 pub fn normalize_public_site_origin(origin: &str) -> Result<String> {
     if origin.trim() == "*" {
-        return Err(UtilsError::invalid_value(
-            "public_site_url does not support wildcard origins",
-        ));
+        return Err(invalid(PUBLIC_SITE_URL, UrlProblem::Wildcard));
     }
 
-    normalize_origin(origin, false).map_err(|error| {
-        UtilsError::invalid_value(format!(
-            "invalid public_site_url origin '{origin}': {error}"
-        ))
+    normalize_origin(origin, false).map_err(|error| match error {
+        UtilsError::InvalidUrl { problem, .. } => invalid(PUBLIC_SITE_URL, problem),
+        other => other,
     })
 }
 
@@ -368,15 +381,11 @@ pub fn parse_public_site_origins(value: &str) -> Result<Vec<String>> {
 ///
 /// # Errors
 ///
-/// Returns an error when origin parsing or normalization fails, or when the normalized origin list
-/// cannot be serialized.
+/// Returns an error when origin parsing or normalization fails.
 pub fn normalize_public_site_origins_config_value(value: &str) -> Result<String> {
     let origins = parse_public_site_origins(value)?;
-    serde_json::to_string(&origins).map_err(|error| {
-        UtilsError::invalid_value(format!(
-            "failed to serialize public_site_url origins: {error}"
-        ))
-    })
+    // A JSON array of strings always serializes; `Value`'s `Display` is infallible.
+    Ok(serde_json::Value::from(origins).to_string())
 }
 
 /// Parses runtime public-site origins, ignoring invalid entries individually.
@@ -450,10 +459,11 @@ pub fn join_origin_and_path(base: &str, path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::UrlProblem;
     use super::{
         HttpBaseUrlOptions, has_http_scheme, is_https_or_loopback_http, normalize_http_base_url,
-        normalize_origin, normalize_public_site_origins_config_value, parse_absolute_url,
-        parse_public_site_origins, parse_url, public_site_origin_for_request, url_with_credentials,
+        normalize_origin, normalize_public_site_origins_config_value, parse_public_site_origins,
+        parse_url, public_site_origin_for_request, url_with_credentials,
     };
     use crate::UtilsError;
     use percent_encoding::percent_decode_str;
@@ -546,11 +556,12 @@ mod tests {
                 "Redis base URL",
             )
             .unwrap_err();
-            assert!(matches!(error, UtilsError::InvalidValue(_)));
-            assert!(
-                error
-                    .to_string()
-                    .contains("must not already include userinfo")
+            assert_eq!(
+                error,
+                UtilsError::InvalidUrl {
+                    field: "Redis base URL",
+                    problem: UrlProblem::HasUserinfo
+                }
             );
             assert!(!error.to_string().contains("raw#replacement"));
         }
@@ -566,11 +577,9 @@ mod tests {
             let error =
                 url_with_credentials(base_url, None, Some("raw#secret"), "credential base URL")
                     .unwrap_err();
-            assert!(matches!(error, UtilsError::InvalidValue(_)));
-            assert!(
-                error
-                    .to_string()
-                    .contains("must include an authority host for credentials")
+            assert_eq!(
+                error.to_string(),
+                "invalid credential base URL: must include an authority host for credentials"
             );
             assert!(!error.to_string().contains("raw#secret"));
         }
@@ -582,20 +591,27 @@ mod tests {
             "credential base URL",
         )
         .unwrap_err();
-        assert!(matches!(error, UtilsError::InvalidValue(_)));
+        assert!(matches!(
+            error,
+            UtilsError::InvalidUrl {
+                problem: UrlProblem::NotAbsolute(_),
+                ..
+            }
+        ));
         assert!(!error.to_string().contains("raw#secret"));
     }
 
     #[test]
-    fn parse_url_maps_parser_errors_with_context() {
+    fn parse_url_maps_parser_errors_with_the_field() {
         let parsed = parse_url("https://example.com/callback", "callback URL").unwrap();
         assert_eq!(parsed.scheme(), "https");
         assert_eq!(parsed.host_str(), Some("example.com"));
 
         let error = parse_url("not a url", "callback URL").unwrap_err();
-        assert!(matches!(error, UtilsError::InvalidValue(_)));
-        assert!(error.to_string().contains("callback URL:"));
-        assert!(error.to_string().contains("relative URL without a base"));
+        assert_eq!(
+            error.to_string(),
+            "invalid callback URL: must be an absolute URL (relative URL without a base)"
+        );
     }
 
     #[test]
@@ -676,10 +692,28 @@ mod tests {
 
     #[test]
     fn normalize_origin_rejects_invalid_origin_components() {
-        assert!(normalize_origin("https://app.example.com/path", false).is_err());
-        assert!(normalize_origin("https://app.example.com?x=1", false).is_err());
-        assert!(normalize_origin("https://user@app.example.com", false).is_err());
-        assert!(normalize_origin("ftp://app.example.com", false).is_err());
+        for (origin, expected) in [
+            ("  ", UrlProblem::Empty),
+            ("https://app.example.com/path", UrlProblem::HasPath),
+            ("https://app.example.com?x=1", UrlProblem::HasQuery),
+            ("https://user@app.example.com", UrlProblem::HasUserinfo),
+            ("ftp://app.example.com", UrlProblem::UnsupportedScheme),
+            ("app.example.com", UrlProblem::MissingScheme),
+            ("https://bad host", UrlProblem::MalformedOrigin),
+        ] {
+            let error = normalize_origin(origin, false).unwrap_err();
+            assert_eq!(
+                error,
+                UtilsError::InvalidUrl {
+                    field: "origin",
+                    problem: expected
+                },
+                "{origin}"
+            );
+            if !origin.trim().is_empty() {
+                assert!(!error.to_string().contains(origin.trim()), "{error}");
+            }
+        }
         assert!(normalize_origin("https:///missing-host", false).is_err());
     }
 
@@ -731,17 +765,27 @@ mod tests {
 
     #[test]
     fn public_site_origins_reject_invalid_entries() {
-        assert!(
-            normalize_public_site_origins_config_value(r#"["https://forge.example.com/app"]"#)
-                .is_err()
-        );
-        assert!(
-            normalize_public_site_origins_config_value(r#"["ftp://forge.example.com"]"#).is_err()
-        );
-        assert!(normalize_public_site_origins_config_value(r#"["*"]"#).is_err());
-        assert!(
-            normalize_public_site_origins_config_value(r#""https://forge.example.com""#).is_err()
-        );
+        for (value, expected) in [
+            (r#"["https://forge.example.com/app"]"#, UrlProblem::HasPath),
+            (
+                r#"["ftp://forge.example.com"]"#,
+                UrlProblem::UnsupportedScheme,
+            ),
+            (r#"["*"]"#, UrlProblem::Wildcard),
+            (r#""https://forge.example.com""#, UrlProblem::NotOriginArray),
+            ("", UrlProblem::NotOriginArray),
+        ] {
+            let error = normalize_public_site_origins_config_value(value).unwrap_err();
+            assert_eq!(
+                error,
+                UtilsError::InvalidUrl {
+                    field: "public_site_url",
+                    problem: expected
+                },
+                "{value}"
+            );
+            assert!(!error.to_string().contains("forge.example.com"), "{error}");
+        }
     }
 
     #[test]
@@ -763,10 +807,10 @@ mod tests {
 
     #[test]
     fn url_scheme_predicates_match_http_and_loopback_rules() {
-        let https = parse_absolute_url("https://example.com/callback", "callback").unwrap();
-        let http_loopback = parse_absolute_url("http://127.0.0.1/callback", "callback").unwrap();
-        let http_public = parse_absolute_url("http://example.com/callback", "callback").unwrap();
-        let ftp = parse_absolute_url("ftp://example.com/file", "file").unwrap();
+        let https = parse_url("https://example.com/callback", "callback").unwrap();
+        let http_loopback = parse_url("http://127.0.0.1/callback", "callback").unwrap();
+        let http_public = parse_url("http://example.com/callback", "callback").unwrap();
+        let ftp = parse_url("ftp://example.com/file", "file").unwrap();
 
         assert!(has_http_scheme(&https));
         assert!(has_http_scheme(&http_loopback));

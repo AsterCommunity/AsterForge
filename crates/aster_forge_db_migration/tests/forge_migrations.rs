@@ -475,6 +475,19 @@ async fn a_failed_product_migration_names_its_step(db: &DatabaseConnection) {
             .starts_with("running the product migrations failed"),
         "{error}"
     );
+    // The migration's own message reaches the operator, and only through `operator_detail`.
+    assert!(
+        error
+            .operator_detail()
+            .to_string()
+            .contains("the product migration fails"),
+        "{}",
+        error.operator_detail()
+    );
+    assert!(
+        !format!("{error} {error:?}").contains("the product migration fails"),
+        "{error:?}"
+    );
     if db.get_database_backend() != DatabaseBackend::MySql {
         assert!(
             !SchemaManager::new(db)

@@ -370,7 +370,7 @@ claim 的 consumer/lane/sequence 可与真实 caller/transaction ID、begin/call
 - periodic task 的记录逻辑由产品传入 hook。
 - panic outcome 由产品决定如何持久化。
 - `periodic_sleep_duration` 对零间隔钳到 1 秒下限（与 dispatch worker 的 `effective_dispatch_base_interval` 一致），防止配置事故让 runner 热 spin、scheduled 版打爆数据库；非零的亚秒间隔不干预（快速测试、内存轮询是合法用法）。
-- `BackgroundTasks::shutdown` 会 drain 所有 worker 句柄：panic 退出的 worker 逐条记 `tracing::error!`（panic hook 之外补一层任务组上下文）；被 `abort_all` 取消的 worker 不逐条记日志，但 grace 超时时 shutdown 会记录一次组级 `tracing::warn!`。
+- `BackgroundTasks::shutdown` 会 drain 所有 worker 句柄：panic 退出的 worker 逐条记 `aster_forge_logging::error!`（panic hook 之外补一层任务组上下文）；被 `abort_all` 取消的 worker 不逐条记日志，但 grace 超时时 shutdown 会记录一次组级 `aster_forge_logging::warn!`。
 
 多实例服务如果有一组 process-level singleton worker，优先使用
 `run_leased_background_tasks(...)`，不要在产品侧重复手写
@@ -726,6 +726,13 @@ Forge 类型，也不要保留同签名转发 helper。
 ## 错误边界
 
 Forge 使用 `TaskCoreError` 表达 lease lost、renewal timeout、shutdown requested、cancellation requested 等共享控制错误。产品应在 service 边界映射为自己的错误类型，并提供判断函数给 `ClaimedTaskExecutionStore`。
+
+`TaskCoreError` 遵守 #307 的错误约定，没有携带消息文本的变体：`Codec { step, kind, task_id, source }` 的 source 是
+脱敏的 `aster_forge_utils::json::JsonCodecError`（只显示编码/解码方向、serde_json 的错误类别和行列号，没有 `source()`；
+serde_json 原文会引用 payload 里的值，只能经 `serde_error()` 取，不要记日志），`Io { operation, source }` 的 source 是
+`std::io::Error`；claim 契约违约是 `ProcessingTokenOverflow`、`ClaimOverCapacity`、`InvalidClaim`，解码时 kind 不符是
+`KindMismatch`，未知 step 是 `UnknownStep { key }`，消费者停机预算超限是 `ShutdownBudgetTooLong`。因为带类型化 source，
+它不再实现 `Clone`、`PartialEq`、`Eq`，测试用 `matches!` 比较。
 
 不要保留无意义薄封装，例如只把 `TaskExecutionContext` 包一层但不增加产品语义。直接用 Forge 类型。
 

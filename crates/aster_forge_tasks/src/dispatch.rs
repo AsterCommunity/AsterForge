@@ -1,8 +1,8 @@
 //! Shared dispatcher mechanics and result counters.
 
+use aster_forge_logging::Instrument;
 use std::future::Future;
 use std::time::Duration;
-use tracing::Instrument;
 
 use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
@@ -119,9 +119,10 @@ where
                 index,
                 task_id: task.id(),
                 expected_processing_token: task.processing_token(),
-                next_processing_token: task.processing_token().checked_add(1).ok_or_else(|| {
-                    TaskCoreError::invalid_value("background task processing token overflow")
-                })?,
+                next_processing_token: task
+                    .processing_token()
+                    .checked_add(1)
+                    .ok_or(TaskCoreError::ProcessingTokenOverflow { task_id: task.id() })?,
             })
         })
         .collect()
@@ -147,7 +148,8 @@ where
     Lane: Copy + Eq + std::fmt::Debug + Send + Sync + 'static,
     LaneFn: Fn(Kind) -> Lane,
 {
-    let span = tracing::trace_span!(
+    let span = aster_forge_logging::span!(
+        TRACE,
         "lane_claim",
         lane = ?lane_config.lane,
         local_limit = lane_config.limit,
@@ -156,7 +158,7 @@ where
     async move {
         let max_claim = available_slots.min(lane_config.limit);
         if max_claim == 0 {
-            tracing::trace!(reason = "local_capacity", "lane claim skipped");
+            aster_forge_logging::trace!(reason = "local_capacity", "lane claim skipped");
             return Ok(Vec::new());
         }
         let now = clock.now();
@@ -172,16 +174,16 @@ where
         let started = std::time::Instant::now();
         let claimed = match store.claim(request).await {
             Ok(claimed) => {
-                tracing::trace!(elapsed_seconds = started.elapsed().as_secs_f64(), claimed = claimed.len(), "lane claim store returned");
+                aster_forge_logging::trace!(elapsed_seconds = started.elapsed().as_secs_f64(), claimed = claimed.len(), "lane claim store returned");
                 claimed
             },
             Err(error) => {
-                tracing::warn!(elapsed_seconds = started.elapsed().as_secs_f64(), error_kind = "claim_store_error", "lane claim store failed");
+                aster_forge_logging::warn!(elapsed_seconds = started.elapsed().as_secs_f64(), error_kind = "claim_store_error", "lane claim store failed");
                 return Err(error);
             }
         };
         if claimed.len() > max_claim {
-            return Err(TaskCoreError::invalid_value("store exceeded local claim capacity").into());
+            return Err(TaskCoreError::ClaimOverCapacity { claimed: claimed.len(), max_claim }.into());
         }
         let mut seen = std::collections::HashSet::new();
         for (task, lease) in &claimed {
@@ -191,15 +193,15 @@ where
                 || task.processing_token().checked_add(1) != Some(lease.processing_token)
                 || !seen.insert(task.id())
             {
-                tracing::warn!(reason = "invalid_claim", "lane claim contract rejected");
-                return Err(TaskCoreError::invalid_value(
-                    "store returned an invalid or duplicate claim",
-                )
-                .into());
+                aster_forge_logging::warn!(
+                    reason = "invalid_claim",
+                    "lane claim contract rejected"
+                );
+                return Err(TaskCoreError::InvalidClaim { task_id: task.id() }.into());
             }
         }
         for (task, lease) in &claimed {
-            tracing::debug!(task_id = task.id(), kind = %task.kind(), processing_token = lease.processing_token, "task lease claimed");
+            aster_forge_logging::debug!(task_id = task.id(), kind = %task.kind(), processing_token = lease.processing_token, "task lease claimed");
         }
         Ok(claimed)
     }.instrument(span).await
@@ -348,7 +350,7 @@ where
     CountFut: Future<Output = std::result::Result<u64, Error>>,
 {
     let mut total = DispatchStats::default();
-    tracing::debug!("draining background task dispatcher");
+    aster_forge_logging::debug!("draining background task dispatcher");
 
     for _ in 0..max_rounds {
         let stats = dispatch_due().await?;
@@ -359,14 +361,16 @@ where
         }
 
         if count_processing().await? == 0 {
-            tracing::debug!("background task drain finished because no tasks are processing");
+            aster_forge_logging::debug!(
+                "background task drain finished because no tasks are processing"
+            );
             break;
         }
 
         tokio::time::sleep(processing_poll_interval).await;
     }
 
-    tracing::debug!(
+    aster_forge_logging::debug!(
         claimed = total.claimed,
         succeeded = total.succeeded,
         retried = total.retried,

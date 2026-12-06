@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use aster_forge_db::{DatabaseErrorKind, DriverError, DriverStage};
 use sea_orm_migration::sea_orm::{
     DatabaseConnection, DatabaseExecutor, DatabaseTransaction, DbBackend, DbErr,
     SqliteTransactionMode, TransactionOptions, TransactionTrait,
@@ -18,6 +19,111 @@ const MYSQL_LOCK_NAME_MAX_BYTES: usize = 64;
 
 /// Boxed migration callback future tied to the coordinated database connection.
 pub type MigrationFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, DbErr>> + Send + 'a>>;
+
+/// Why [`with_migration_lock`] failed.
+///
+/// `Display` names the step only; a driver failure is a [`DriverError`] source, which prints only
+/// its stage, codes and kind.
+#[derive(Debug, thiserror::Error)]
+pub enum MigrationLockError {
+    /// The options were refused before any database access.
+    #[error("invalid migration lock options: {0}")]
+    InvalidOptions(MigrationLockOptionsProblem),
+    /// This build has no migration lock for the backend: it does not compile it (features
+    /// `sqlite`, `postgres` and `mysql`), or Forge does not support it.
+    #[error("no migration lock for the {backend:?} backend in this build")]
+    UnsupportedBackend {
+        /// The connection's backend.
+        backend: DbBackend,
+    },
+    /// Another instance held the migration lock for the whole wait: `MySQL`'s `GET_LOCK` for
+    /// [`MigrationLockOptions::mysql_timeout_seconds`], or `SQLite`'s `BEGIN IMMEDIATE` (the
+    /// database write lock is the migration lock there) for the connection's busy timeout.
+    /// Nothing was migrated; starting again after the other instance finished succeeds.
+    #[error("another instance held the migration lock for the whole wait")]
+    Timeout,
+    /// `MySQL`'s `RELEASE_LOCK` found the lock not held by the migration session.
+    #[error("the MySQL migration lock was not held by the migration session at release")]
+    NotHeld,
+    /// A lock query returned no row, `NULL` or a value of an unexpected type.
+    #[error("the migration lock {step} query returned no usable value")]
+    UnexpectedResult {
+        /// The lock step.
+        step: MigrationLockStep,
+    },
+    /// Connecting the lock session, a lock statement, or beginning or committing the migration
+    /// transaction failed.
+    #[error("the migration lock session failed")]
+    Database(#[source] DriverError),
+    /// The migration callback failed. Inside the transactional run (`SQLite`, and `PostgreSQL`
+    /// unless [`MigrationLockOptions::with_postgres_transaction`] disabled it) it was rolled back.
+    #[error("the migration failed")]
+    Migration(#[source] DriverError),
+}
+
+impl MigrationLockError {
+    /// The full diagnostic, with the driver's own message: the failed lock or transaction
+    /// statement, or the callback's `DbErr`. `Display` and `Debug` leave it out.
+    ///
+    /// **For the operator at startup only (the console or the startup log). Never return it to a
+    /// client, an HTTP response, an API error body or any user-facing surface: it may contain SQL
+    /// fragments, values and connection details.**
+    #[must_use]
+    pub fn operator_detail(&self) -> aster_forge_utils::error::OperatorDetail<'_> {
+        crate::operator_detail::operator_detail(self)
+    }
+}
+
+/// Why [`MigrationLockOptions`] were refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MigrationLockOptionsProblem {
+    /// The namespace is empty or longer than `MySQL`'s 64-byte lock names.
+    NamespaceLength,
+    /// The namespace contains a NUL byte.
+    NamespaceContainsNul,
+    /// The `MySQL` lock timeout does not fit a signed 64-bit integer.
+    MysqlTimeoutOutOfRange,
+}
+
+impl std::fmt::Display for MigrationLockOptionsProblem {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NamespaceLength => write!(
+                formatter,
+                "the namespace must contain 1-{MYSQL_LOCK_NAME_MAX_BYTES} bytes"
+            ),
+            Self::NamespaceContainsNul => {
+                formatter.write_str("the namespace must not contain NUL bytes")
+            }
+            Self::MysqlTimeoutOutOfRange => {
+                formatter.write_str("the MySQL lock timeout exceeds the signed 64-bit range")
+            }
+        }
+    }
+}
+
+/// A step of the migration lock, named in [`MigrationLockError::UnexpectedResult`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MigrationLockStep {
+    /// Taking the lock.
+    Acquire,
+    /// Releasing the lock.
+    Release,
+}
+
+impl std::fmt::Display for MigrationLockStep {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Acquire => "acquire",
+            Self::Release => "release",
+        })
+    }
+}
+
+/// A failed lock or transaction statement at `stage`.
+fn lock_session(stage: DriverStage) -> impl FnOnce(DbErr) -> MigrationLockError {
+    move |error| MigrationLockError::Database(DriverError::new(stage, error))
+}
 
 /// Stable cross-process migration lock configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,21 +190,23 @@ impl MigrationLockOptions {
         self.mysql_timeout_seconds
     }
 
-    fn validate(&self) -> Result<(), DbErr> {
-        if self.namespace.is_empty() || self.namespace.len() > MYSQL_LOCK_NAME_MAX_BYTES {
-            return Err(DbErr::Custom(format!(
-                "migration lock namespace must contain 1-{MYSQL_LOCK_NAME_MAX_BYTES} bytes"
-            )));
-        }
-        if self.namespace.contains('\0') {
-            return Err(DbErr::Custom(
-                "migration lock namespace must not contain NUL bytes".to_string(),
-            ));
-        }
-        i64::try_from(self.mysql_timeout_seconds).map_err(|_| {
-            DbErr::Custom("MySQL migration lock timeout exceeds signed 64-bit range".to_string())
-        })?;
-        Ok(())
+    fn validate(&self) -> Result<(), MigrationLockError> {
+        let problem =
+            if self.namespace.is_empty() || self.namespace.len() > MYSQL_LOCK_NAME_MAX_BYTES {
+                MigrationLockOptionsProblem::NamespaceLength
+            } else if self.namespace.contains('\0') {
+                MigrationLockOptionsProblem::NamespaceContainsNul
+            } else if self.mysql_timeout().is_none() {
+                MigrationLockOptionsProblem::MysqlTimeoutOutOfRange
+            } else {
+                return Ok(());
+            };
+        Err(MigrationLockError::InvalidOptions(problem))
+    }
+
+    /// The `MySQL` lock timeout as the `GET_LOCK` argument; `None` beyond `i64::MAX`.
+    fn mysql_timeout(&self) -> Option<i64> {
+        i64::try_from(self.mysql_timeout_seconds).ok()
     }
 }
 
@@ -117,13 +225,15 @@ impl MigrationLockOptions {
 ///
 /// # Errors
 ///
-/// Returns an error when lock options are invalid, the backend is unsupported, connection,
-/// transaction, or lock operations fail, the callback fails, or transactional finalization fails.
+/// [`MigrationLockError::InvalidOptions`] and [`MigrationLockError::UnsupportedBackend`] before
+/// any database access, [`MigrationLockError::Timeout`] when another instance held the lock for
+/// the whole wait, [`MigrationLockError::Migration`] when the callback failed, and the other
+/// variants when the lock session or the migration transaction failed.
 pub async fn with_migration_lock<T, F>(
     database: &DatabaseConnection,
     options: &MigrationLockOptions,
     operation: F,
-) -> Result<T, DbErr>
+) -> Result<T, MigrationLockError>
 where
     F: for<'a> FnOnce(DatabaseExecutor<'a>) -> MigrationFuture<'a, T>,
 {
@@ -134,11 +244,7 @@ where
         DbBackend::Sqlite => run_transactional_migration(database, operation).await,
         #[cfg(feature = "mysql")]
         DbBackend::MySql => mysql::run_migration(database, options, operation).await,
-        backend => Err(DbErr::Custom(format!(
-            "unsupported database backend for migration coordination: {backend:?} (a backend \
-             this build does not compile is unsupported; see aster_forge_db_migration's \
-             `sqlite`, `postgres` and `mysql` features)"
-        ))),
+        backend => Err(MigrationLockError::UnsupportedBackend { backend }),
     }
 }
 
@@ -150,7 +256,7 @@ where
 async fn run_transactional_migration<T, F>(
     database: &DatabaseConnection,
     operation: F,
-) -> Result<T, DbErr>
+) -> Result<T, MigrationLockError>
 where
     F: for<'a> FnOnce(DatabaseExecutor<'a>) -> MigrationFuture<'a, T>,
 {
@@ -161,12 +267,27 @@ where
             sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
             ..TransactionOptions::default()
         })
-        .await?;
+        .await
+        .map_err(|error| {
+            let error = DriverError::new(DriverStage::Begin, error);
+            // On `SQLite` the write lock is the migration lock: busy for the whole busy timeout
+            // means another instance held it.
+            if database.get_database_backend() == DbBackend::Sqlite
+                && error.kind() == Some(DatabaseErrorKind::LockTimeout)
+            {
+                MigrationLockError::Timeout
+            } else {
+                MigrationLockError::Database(error)
+            }
+        })?;
     let operation_result = operation((&transaction).into()).await;
 
     match operation_result {
         Ok(value) => {
-            transaction.commit().await?;
+            transaction
+                .commit()
+                .await
+                .map_err(lock_session(DriverStage::Commit))?;
             Ok(value)
         }
         Err(error) => rollback_preserving_error(transaction, error).await,
@@ -176,11 +297,18 @@ where
 async fn rollback_preserving_error<T>(
     transaction: DatabaseTransaction,
     error: DbErr,
-) -> Result<T, DbErr> {
+) -> Result<T, MigrationLockError> {
     if let Err(rollback_error) = transaction.rollback().await {
-        tracing::warn!(%rollback_error, "failed to rollback migration transaction after callback error");
+        let rollback_error = DriverError::new(DriverStage::Rollback, rollback_error);
+        aster_forge_logging::warn!(
+            rollback_error = &rollback_error as &dyn std::error::Error,
+            "failed to rollback migration transaction after callback error"
+        );
     }
-    Err(error)
+    Err(MigrationLockError::Migration(DriverError::new(
+        DriverStage::Operation,
+        error,
+    )))
 }
 
 fn stable_advisory_key(namespace: &str) -> i64 {
@@ -198,7 +326,10 @@ mod tests {
     use aster_forge_db::ExecuteSql as _;
     use sea_orm_migration::sea_orm::{Database, DbErr};
 
-    use super::{MigrationLockOptions, stable_advisory_key, with_migration_lock};
+    use super::{
+        MigrationLockError, MigrationLockOptions, MigrationLockOptionsProblem, stable_advisory_key,
+        with_migration_lock,
+    };
 
     #[test]
     fn advisory_key_is_stable_and_namespace_sensitive() {
@@ -214,15 +345,49 @@ mod tests {
 
     #[test]
     fn migration_lock_options_validate_namespace_boundaries() {
-        assert!(MigrationLockOptions::new("a").validate().is_ok());
-        assert!(MigrationLockOptions::new("a".repeat(64)).validate().is_ok());
-        assert!(MigrationLockOptions::new("").validate().is_err());
-        assert!(
-            MigrationLockOptions::new("a".repeat(65))
-                .validate()
-                .is_err()
+        let problem = |options: MigrationLockOptions| match options.validate() {
+            Ok(()) => None,
+            Err(MigrationLockError::InvalidOptions(problem)) => Some(problem),
+            Err(error) => panic!("expected an options problem, got {error:?}"),
+        };
+        assert_eq!(problem(MigrationLockOptions::new("a")), None);
+        assert_eq!(problem(MigrationLockOptions::new("a".repeat(64))), None);
+        for namespace in [String::new(), "a".repeat(65)] {
+            assert_eq!(
+                problem(MigrationLockOptions::new(namespace)),
+                Some(MigrationLockOptionsProblem::NamespaceLength)
+            );
+        }
+        assert_eq!(
+            problem(MigrationLockOptions::new("bad\0name")),
+            Some(MigrationLockOptionsProblem::NamespaceContainsNul)
         );
-        assert!(MigrationLockOptions::new("bad\0name").validate().is_err());
+        assert_eq!(
+            problem(MigrationLockOptions::new("a").with_mysql_timeout_seconds(u64::MAX)),
+            Some(MigrationLockOptionsProblem::MysqlTimeoutOutOfRange)
+        );
+        assert_eq!(
+            MigrationLockError::InvalidOptions(MigrationLockOptionsProblem::NamespaceLength)
+                .to_string(),
+            "invalid migration lock options: the namespace must contain 1-64 bytes"
+        );
+    }
+
+    /// Refused options never reach the database.
+    #[tokio::test]
+    async fn invalid_options_fail_before_any_database_access() {
+        let database = Database::connect("sqlite::memory:").await.unwrap();
+        let error = with_migration_lock(
+            &database,
+            &MigrationLockOptions::new(""),
+            |_| -> super::MigrationFuture<'_, ()> { unreachable!("the callback never runs") },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            MigrationLockError::InvalidOptions(MigrationLockOptionsProblem::NamespaceLength)
+        ));
     }
 
     #[tokio::test]
@@ -267,7 +432,14 @@ mod tests {
         .await
         .unwrap_err();
 
-        assert_eq!(error.to_string(), "Custom Error: product migration failed");
+        let MigrationLockError::Migration(driver) = &error else {
+            panic!("expected the callback error, got {error:?}");
+        };
+        assert_eq!(
+            driver.driver().to_string(),
+            "Custom Error: product migration failed"
+        );
+        assert_eq!(error.to_string(), "the migration failed");
         assert!(
             database
                 .execute_sql("INSERT INTO rolled_back (id) VALUES (1)")

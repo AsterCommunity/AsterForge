@@ -4,42 +4,344 @@
 //! the boundary. The core deliberately keeps variants small and transport
 //! neutral so it can be reused by HTTP services, CLI tools, workers, and tests.
 
-use crate::ValidatableConfig;
+use aster_forge_utils::json::JsonCodecError;
+
+use crate::{ConfigValueType, ValidatableConfig};
 
 /// Result type returned by configuration-core operations.
 pub type Result<T> = std::result::Result<T, ConfigCoreError>;
 
+/// Another crate's or a product's own error, carried as the source of a [`ConfigCoreError`].
+/// Products downcast it back to their type to map it (`source.downcast_ref::<AppError>()`).
+pub type BoxedError = Box<dyn std::error::Error + Send + Sync + 'static>;
+
 /// Error returned by configuration-core helpers.
+///
+/// `Display` is fixed text: it names config keys, setting names and the rule a value broke,
+/// never the value itself. A wrapped cause (a section's or a product's own error) is the
+/// `source()`.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigCoreError {
-    /// A value failed semantic validation.
-    #[error("{0}")]
-    InvalidValue(String),
-    /// A requested key was not present in the registry.
-    #[error("unknown config key '{0}'")]
-    UnknownKey(String),
-    /// A storage backend operation failed.
-    #[error("config store operation failed: {0}")]
-    Store(String),
+    /// A runtime config value broke one of Forge's value rules.
+    #[error("config {key} {problem}")]
+    InvalidValue {
+        /// The config key.
+        key: String,
+        /// The rule the value broke.
+        problem: ConfigValueProblem,
+    },
+    /// A value broke the storage rules of its declared type, checked where no key is known
+    /// ([`validate_storage_value`](crate::validate_storage_value),
+    /// [`ConfigValue::to_storage_for_type`](crate::ConfigValue::to_storage_for_type)). The
+    /// registry reports the same refusal as [`Self::InvalidValue`] with the key.
+    #[error("{value_type} config value {problem}")]
+    InvalidStorageValue {
+        /// The declared type.
+        value_type: ConfigValueType,
+        /// The rule the value broke.
+        problem: ConfigValueProblem,
+    },
+    /// A product's normalizer or dependency validator refused a runtime config value. The
+    /// source is the product's error.
+    #[error("config {key} was rejected")]
+    RejectedValue {
+        /// The config key.
+        key: String,
+        /// The product's error.
+        #[source]
+        source: BoxedError,
+    },
+    /// The registry does not declare the requested key. The key is a field, not part of
+    /// `Display`: it comes from the request.
+    #[error("unknown config key")]
+    UnknownKey {
+        /// The requested key.
+        key: String,
+    },
+    /// A registry definition is inconsistent.
+    #[error("invalid config definition {key:?}: {problem}")]
+    InvalidDefinition {
+        /// The definition's key.
+        key: &'static str,
+        /// The rule the definition broke.
+        problem: ConfigDefinitionProblem,
+    },
+    /// A static configuration setting broke one of Forge's rules.
+    #[error("{field} {problem}")]
+    InvalidSetting {
+        /// The setting, such as `config_sync.endpoint`.
+        field: &'static str,
+        /// The rule the setting broke.
+        problem: ConfigSettingProblem,
+    },
+    /// A static configuration section refused itself. The source is the section's own typed
+    /// error (such as `aster_forge_db::DbError` or `aster_forge_logging::LoggingConfigError`).
+    #[error("invalid {section} configuration")]
+    InvalidSection {
+        /// The section, such as `database`.
+        section: &'static str,
+        /// The section's error.
+        #[source]
+        source: BoxedError,
+    },
+    /// The product's loader could not read or deserialize the configuration
+    /// ([`load_config`](crate::load_config)). There is no `source()`: a parse error can quote a
+    /// config line, secrets included. The operator reads it at startup through
+    /// [`ConfigCoreError::operator_detail`].
+    #[error("loading the configuration failed")]
+    Load(LoaderError),
+    /// A product's store or reload callback failed. The source is the product's error.
+    #[error("the config store operation failed")]
+    Store(#[source] BoxedError),
     /// A reload notification could not be published or received. The source says which
     /// transport failed and why.
     #[error("config notification failed")]
     Notification(#[source] ConfigNotificationError),
-    /// JSON serialization or deserialization failed.
-    #[error("config JSON operation failed: {0}")]
-    Json(#[from] serde_json::Error),
+    /// JSON serialization or deserialization failed (a config value, a reload message). The
+    /// source shows only `serde_json`'s category and position: its own text can quote the input
+    /// ([`JsonCodecError::serde_error`] returns it, never to be logged).
+    #[error("config JSON operation failed")]
+    Json(#[source] JsonCodecError),
 }
 
-impl ConfigCoreError {
-    /// Creates an invalid-value error.
-    pub fn invalid_value(message: impl Into<String>) -> Self {
-        Self::InvalidValue(message.into())
+/// The product loader's error inside [`ConfigCoreError::Load`], held so that no `Display`,
+/// `Debug` or `source()` of the error shows its text. `Debug` shows only the error's Rust type;
+/// [`ConfigCoreError::operator_detail`] is the one way to read the text.
+pub struct LoaderError {
+    error_type: &'static str,
+    raw: BoxedError,
+}
+
+impl LoaderError {
+    pub(crate) fn new<E>(error: E) -> Self
+    where
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        Self {
+            error_type: std::any::type_name::<E>(),
+            raw: Box::new(error),
+        }
     }
 
-    /// Creates a storage-backend error.
-    pub fn store(message: impl Into<String>) -> Self {
-        Self::Store(message.into())
+    /// The Rust type of the loader's error, such as `toml::de::Error`.
+    #[must_use]
+    pub const fn error_type(&self) -> &'static str {
+        self.error_type
     }
+}
+
+impl std::fmt::Debug for LoaderError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LoaderError")
+            .field("error_type", &self.error_type)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Opens the loader's error that [`ConfigCoreError::Load`] hides, for
+/// [`ConfigCoreError::operator_detail`]; every other link stays as it renders.
+fn reveal_loader_error<'e>(
+    link: &'e (dyn std::error::Error + 'static),
+) -> Option<&'e (dyn std::error::Error + 'static)> {
+    match link.downcast_ref::<ConfigCoreError>() {
+        Some(ConfigCoreError::Load(loader)) => Some(&*loader.raw),
+        _ => None,
+    }
+}
+
+/// The constructors of the variants with a source take the typed error itself, never text: a
+/// product passes its own error type, which it can downcast back when mapping.
+impl ConfigCoreError {
+    /// The full text of the error and its causes, for the operator at startup only (the
+    /// console or the startup log). Never return it to a client or any user-facing surface: for
+    /// [`Self::Load`] it includes the loader's message (the line, column and parse reason),
+    /// which may quote config values, secrets included. See
+    /// [`OperatorDetail`](aster_forge_utils::error::OperatorDetail).
+    #[must_use]
+    pub fn operator_detail(&self) -> aster_forge_utils::error::OperatorDetail<'_> {
+        aster_forge_utils::error::OperatorDetail::new(self).revealing(reveal_loader_error)
+    }
+
+    /// The value of `key` broke `problem`.
+    pub(crate) fn invalid_value_of(key: &str, problem: ConfigValueProblem) -> Self {
+        Self::InvalidValue {
+            key: key.to_owned(),
+            problem,
+        }
+    }
+
+    /// Names `key` in a storage-type refusal ([`Self::InvalidStorageValue`] becomes
+    /// [`Self::InvalidValue`]); any other error is returned unchanged.
+    pub(crate) fn for_key(self, key: &str) -> Self {
+        match self {
+            Self::InvalidStorageValue { problem, .. } => Self::invalid_value_of(key, problem),
+            other => other,
+        }
+    }
+
+    /// A product's normalizer or dependency validator refused the value of `key`.
+    pub fn rejected_value(
+        key: impl Into<String>,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::RejectedValue {
+            key: key.into(),
+            source: Box::new(source),
+        }
+    }
+
+    /// A static configuration section refused itself with its own error.
+    pub fn invalid_section(
+        section: &'static str,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::InvalidSection {
+            section,
+            source: Box::new(source),
+        }
+    }
+
+    /// A product's store or reload callback failed with its own error.
+    pub fn store(source: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::Store(Box::new(source))
+    }
+}
+
+/// Why a runtime config value was refused. The value itself is never included: config values
+/// such as email allowlists are personal data, and error text reaches logs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ConfigValueProblem {
+    /// Not a positive integer.
+    #[error("must be a positive integer")]
+    NotPositiveInteger,
+    /// Not a non-negative integer.
+    #[error("must be a non-negative integer")]
+    NotNonNegativeInteger,
+    /// Not an integer inside the inclusive range.
+    #[error("must be between {min} and {max}")]
+    OutOfRange {
+        /// The smallest accepted value.
+        min: u64,
+        /// The largest accepted value.
+        max: u64,
+    },
+    /// Not `true` or `false`.
+    #[error("must be 'true' or 'false'")]
+    NotBoolean,
+    /// Not a finite number.
+    #[error("must be a finite number")]
+    NotFiniteNumber,
+    /// Not valid JSON where a JSON array of strings is required.
+    #[error(
+        "must be a JSON array of strings, but is not valid JSON (line {line}, column {column})"
+    )]
+    InvalidJson {
+        /// The line of the syntax error, from 1.
+        line: usize,
+        /// The column of the syntax error, from 1.
+        column: usize,
+    },
+    /// Valid JSON, but not an array of strings.
+    #[error("must be a JSON array of strings, but is a JSON {found}")]
+    NotStringArray {
+        /// The JSON type found, such as `object`.
+        found: &'static str,
+    },
+    /// A JSON array with an item that is not a string.
+    #[error("must be a JSON array of strings, but has a JSON {found} at index {index}")]
+    NonStringItem {
+        /// The item's position, from 0.
+        index: usize,
+        /// The item's JSON type.
+        found: &'static str,
+    },
+    /// A single-select value given as a legacy JSON array without exactly one item.
+    #[error("must select exactly one value")]
+    NotExactlyOne,
+    /// A single-select value that is not one of the allowed values.
+    #[error("must be one of: {allowed}")]
+    NotAllowed {
+        /// The allowed values, as the product lists them.
+        allowed: &'static str,
+    },
+    /// An enum-set item that is not one of the allowed values.
+    #[error("has an unknown {item} at index {index}")]
+    UnknownItem {
+        /// What one item is, such as `audit action`.
+        item: &'static str,
+        /// The item's position, from 0.
+        index: usize,
+    },
+    /// An enum-set item listed twice.
+    #[error("has a duplicate {item} at index {index}")]
+    DuplicateItem {
+        /// What one item is, such as `audit action`.
+        item: &'static str,
+        /// The position of the repeat, from 0.
+        index: usize,
+    },
+    /// A JSON array given for a key whose type is not an array.
+    #[error("must not be an array")]
+    ArrayNotSupported,
+}
+
+/// Why a registry definition is inconsistent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ConfigDefinitionProblem {
+    /// The key is empty or only whitespace.
+    #[error("the key is empty")]
+    EmptyKey,
+    /// Two definitions share the key.
+    #[error("the key is declared twice")]
+    DuplicateKey,
+    /// The category is not among the allowed ones.
+    #[error("category {category:?} is not allowed")]
+    UnknownCategory {
+        /// The definition's category.
+        category: &'static str,
+    },
+}
+
+/// Why a static configuration setting was refused. The setting's value is never included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ConfigSettingProblem {
+    /// Empty or only whitespace.
+    #[error("must not be empty")]
+    Empty,
+    /// Zero where a positive value is needed.
+    #[error("must not be zero")]
+    Zero,
+    /// A value this build does not support, such as an unknown backend name.
+    #[error("is not supported")]
+    Unsupported,
+    /// Missing although the selected backend needs it.
+    #[error("is required when the backend is {backend}")]
+    RequiredForBackend {
+        /// The selected backend.
+        backend: &'static str,
+    },
+    /// Set, but this build lacks the Cargo feature it needs.
+    #[error("requires the {feature} feature")]
+    FeatureNotCompiled {
+        /// The feature to enable.
+        feature: &'static str,
+    },
+    /// Set, but another setting it depends on is off.
+    #[error("requires {setting}")]
+    Requires {
+        /// The setting it depends on.
+        setting: &'static str,
+    },
+    /// Not a non-empty single line of at most `max_bytes` bytes.
+    #[error("must be non-empty, at most {max_bytes} bytes, and contain no control characters")]
+    InvalidText {
+        /// The most bytes allowed.
+        max_bytes: usize,
+    },
+    /// Malformed in a way the setting's documentation describes.
+    #[error("is invalid")]
+    Invalid,
 }
 
 /// Why a reload notification could not be published or received: the transport's own error,

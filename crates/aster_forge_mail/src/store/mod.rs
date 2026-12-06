@@ -593,7 +593,7 @@ impl MailOutboxStore {
         on_failed: OnFailed,
     ) -> std::result::Result<DispatchStats, E>
     where
-        E: From<MailOutboxStoreError> + std::fmt::Display,
+        E: From<MailOutboxStoreError> + std::error::Error + 'static,
         Deliver: FnMut(MailOutboxDelivery<MailOutboxEntry>) -> DeliverFut,
         DeliverFut: Future<Output = std::result::Result<(), E>>,
         OnSent: FnMut(MailOutboxDispatchContext, i32, String) -> OnSentFut,
@@ -916,12 +916,10 @@ async fn already_present(
     let Some(existing) = existing else {
         // The key was taken when the insert ran and is free now: the row was deleted in
         // between. A retry inserts it.
-        return Err(MailOutboxStoreError::Database(
-            DbError::database_operation_classified(
-                "the mail outbox row holding the idempotency key disappeared",
-                DatabaseErrorKind::SerializationFailure,
-            ),
-        ));
+        return Err(MailOutboxStoreError::Database(DbError::Inferred {
+            kind: DatabaseErrorKind::SerializationFailure,
+            what: "the mail outbox row holding the idempotency key disappeared",
+        }));
     };
     if existing.request_digest.as_slice() != stored.digest.as_slice() {
         return Err(MailOutboxStoreError::IdempotencyConflict);

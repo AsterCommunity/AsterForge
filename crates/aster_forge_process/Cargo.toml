@@ -31,6 +31,7 @@ toolchain = "nightly"
 
 [dependencies]
 process-wrap.workspace = true
+thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "process", "sync", "time"] }
 tokio-util.workspace = true
 

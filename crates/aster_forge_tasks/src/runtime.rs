@@ -12,13 +12,13 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aster_forge_logging::Instrument;
 use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
 use futures::FutureExt;
 use rand::RngExt;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
-use tracing::Instrument;
 
 /// Default grace period used when shutting down background workers.
 pub const BACKGROUND_TASK_SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
@@ -212,7 +212,7 @@ impl BackgroundTasks {
         {
             let aborted = handles.len();
             handles.abort_all();
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 aborted,
                 grace_secs = shutdown_grace.as_secs(),
                 "background tasks did not stop before the shutdown grace period; aborting remaining workers"
@@ -232,7 +232,10 @@ async fn drain_task_handles(handles: &mut JoinSet<()>) -> usize {
         match result {
             Err(error) if error.is_panic() => {
                 panicked += 1;
-                tracing::error!(%error, "background task worker panicked");
+                aster_forge_logging::error!(
+                    error = &error as &dyn std::error::Error,
+                    "background task worker panicked"
+                );
             }
             Ok(()) | Err(_) => {}
         }
@@ -376,7 +379,11 @@ pub async fn run_periodic_task<
         &record_outcome,
         &*clock,
     )
-    .instrument(tracing::info_span!("bg_task", task.name = task_name))
+    .instrument(aster_forge_logging::span!(
+        INFO,
+        "bg_task",
+        task = task_name
+    ))
     .await;
 
     loop {
@@ -400,7 +407,11 @@ pub async fn run_periodic_task<
             &record_outcome,
             &*clock,
         )
-        .instrument(tracing::info_span!("bg_task", task.name = task_name))
+        .instrument(aster_forge_logging::span!(
+            INFO,
+            "bg_task",
+            task = task_name
+        ))
         .await;
     }
 }
@@ -443,7 +454,11 @@ pub async fn run_recorded_task_iteration<
         Ok(outcome) => outcome,
         Err(panic) => {
             let panic_message = panic_payload_message(&panic);
-            tracing::error!("background task '{task_name}' panicked: {panic_message}");
+            aster_forge_logging::error!(
+                task = task_name,
+                panic_message = %panic_message,
+                "background task panicked"
+            );
             panic_outcome(panic_message)
         }
     };
@@ -480,7 +495,11 @@ pub async fn run_dispatch_worker<State, BaseFn, MaxFn, WakeFn, WakeFut, Dispatch
         return;
     }
     let iteration = dispatch_iteration(state.clone(), shutdown_token.clone())
-        .instrument(tracing::info_span!("bg_task", task.name = task_name))
+        .instrument(aster_forge_logging::span!(
+            INFO,
+            "bg_task",
+            task = task_name
+        ))
         .await;
     backoff.record_iteration(
         BackgroundTaskDispatchTrigger::Startup,
@@ -504,7 +523,11 @@ pub async fn run_dispatch_worker<State, BaseFn, MaxFn, WakeFn, WakeFut, Dispatch
         }
 
         let iteration = dispatch_iteration(state.clone(), shutdown_token.clone())
-            .instrument(tracing::info_span!("bg_task", task.name = task_name))
+            .instrument(aster_forge_logging::span!(
+                INFO,
+                "bg_task",
+                task = task_name
+            ))
             .await;
         backoff.record_iteration(
             trigger,

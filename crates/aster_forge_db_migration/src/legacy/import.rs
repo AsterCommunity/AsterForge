@@ -9,15 +9,17 @@ use sea_orm_migration::sea_orm::{
 
 use super::name::ColumnName;
 
+mod error;
 #[cfg(test)]
 mod tests;
+
+pub use error::LegacyImportError;
 
 /// How the rows of one legacy table map into its `aster_forge_*` table.
 ///
 /// Products take one from the crate that owns the table (`aster_forge_audit::legacy::import()`),
-/// optionally point it
-/// at another source table name with [`Self::from_table`], and call [`Self::run`] (or
-/// [`Self::discard`]) from a product migration:
+/// optionally point it at another source table name with [`Self::from_table`], and call
+/// [`Self::run`] (or [`Self::discard`]) from a product migration:
 ///
 /// ```ignore
 /// async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
@@ -106,101 +108,6 @@ pub enum LegacyImportOutcome {
     },
     /// The legacy table was dropped without importing (short-lived state).
     Discarded,
-}
-
-/// Why [`LegacyImport::run`] refused or failed. Except for [`Self::Database`], nothing was
-/// changed: the checks run before the copy, and the copy rolls back unless it verifies.
-#[derive(Debug, thiserror::Error)]
-pub enum LegacyImportError {
-    /// The legacy table is a Forge table: its name starts with `aster_forge_` (compared without
-    /// ASCII case, on every backend). Every Forge table has that prefix and no product legacy
-    /// table does, so this is a `from_table` naming a Forge table, this import's target or
-    /// another. Refused by [`LegacyImport::run`] and [`LegacyImport::discard`] before anything
-    /// changes, since dropping the source after the import would drop a Forge table.
-    #[error("legacy table {table} is a Forge table (it starts with aster_forge_)")]
-    ForgeTable {
-        /// The legacy table named.
-        table: String,
-    },
-    /// The Forge table does not exist: the Forge migrations did not run first.
-    #[error(
-        "Forge table {target} does not exist; run the migrations through run_product_migrations"
-    )]
-    TargetMissing {
-        /// The missing `aster_forge_*` table.
-        target: &'static str,
-    },
-    /// The legacy table does not have the shape this import maps.
-    #[error(
-        "legacy table {legacy_table} does not have the expected shape (missing columns: {missing:?}; \
-         columns no Forge column takes: {unexpected:?})"
-    )]
-    ShapeMismatch {
-        /// The legacy table.
-        legacy_table: String,
-        /// Expected columns it lacks.
-        missing: Vec<String>,
-        /// Columns it has that the import would drop.
-        unexpected: Vec<String>,
-    },
-    /// Legacy rows share a unique key once compared byte for byte (the Forge key columns are
-    /// byte-exact; a legacy table without its unique index, or with a collation that is not, can
-    /// hold them). Every duplicated key is listed; nothing changed.
-    #[error("{legacy_table} holds duplicate {key:?} values compared byte for byte: {values:?}")]
-    DuplicateKeys {
-        /// The legacy table.
-        legacy_table: String,
-        /// The unique key's columns.
-        key: Vec<String>,
-        /// Every duplicated key value, column by column, as text.
-        values: Vec<Vec<String>>,
-    },
-    /// Legacy rows collide on a unique key with different rows already in the Forge table.
-    #[error("{rows} rows of {legacy_table} collide with existing rows of {target} on {key:?}")]
-    Conflicts {
-        /// The legacy table.
-        legacy_table: String,
-        /// The Forge table.
-        target: &'static str,
-        /// The colliding unique key.
-        key: Vec<String>,
-        /// How many legacy rows collide.
-        rows: u64,
-    },
-    /// The copy did not insert exactly the missing rows; it was rolled back.
-    #[error("copying {legacy_table} inserted {inserted} rows instead of {expected}; rolled back")]
-    CountMismatch {
-        /// The legacy table.
-        legacy_table: String,
-        /// Rows that should have been inserted.
-        expected: u64,
-        /// Rows actually inserted.
-        inserted: u64,
-    },
-    /// After the copy, legacy rows were still missing from the Forge table; rolled back.
-    #[error(
-        "{missing} rows of {legacy_table} are missing from {target} after the copy; rolled back"
-    )]
-    Incomplete {
-        /// The legacy table.
-        legacy_table: String,
-        /// The Forge table.
-        target: &'static str,
-        /// Rows not found in the target.
-        missing: u64,
-    },
-    /// A statement failed.
-    #[error(transparent)]
-    Database(#[from] DbErr),
-}
-
-impl From<LegacyImportError> for DbErr {
-    fn from(error: LegacyImportError) -> Self {
-        match error {
-            LegacyImportError::Database(error) => error,
-            other => Self::Migration(other.to_string()),
-        }
-    }
 }
 
 impl LegacyImport {

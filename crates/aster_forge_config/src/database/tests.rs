@@ -4,10 +4,17 @@ use aster_forge_db::{DatabaseConfigInput, DatabaseUrl};
 
 use crate::{ConfigCoreError, ValidatableConfig};
 
+/// The database crate's own refusal: the source of the `database` section error.
 fn message(input: &DatabaseConfigInput) -> String {
     match ValidatableConfig::validate(input) {
-        Err(ConfigCoreError::InvalidValue(message)) => message,
-        other => panic!("expected an invalid value, got {other:?}"),
+        Err(ConfigCoreError::InvalidSection {
+            section: "database",
+            source,
+        }) => {
+            assert!(source.downcast_ref::<aster_forge_db::DbError>().is_some());
+            source.to_string()
+        }
+        other => panic!("expected an invalid database section, got {other:?}"),
     }
 }
 
@@ -29,7 +36,7 @@ fn the_database_rules_are_invalid_values() {
             Some("user".to_owned()),
             Some("secret-password".to_owned()),
         )))
-        .contains("invalid database connection configuration")
+        .contains("the database base URL cannot take the credentials")
     );
     let zero_pool = DatabaseConfigInput {
         pool_size: 0,
@@ -47,16 +54,20 @@ fn valid_and_absent_sections_pass() {
     ValidatableConfig::validate(&None::<DatabaseConfigInput>).expect("absent");
 }
 
-/// The message never carries the credentials.
+/// Neither the section error nor its source carries the credentials.
 #[test]
 fn credentials_stay_out_of_the_message() {
-    let text = message(&with_url(DatabaseUrl::credentials(
+    let input = with_url(DatabaseUrl::credentials(
         "not a url",
         Some("private-user".to_owned()),
         Some("private-password".to_owned()),
-    )));
-    assert!(
-        !text.contains("private-user") && !text.contains("private-password"),
-        "{text}"
-    );
+    ));
+    let error = ValidatableConfig::validate(&input).unwrap_err();
+    assert_eq!(error.to_string(), "invalid database configuration");
+    for text in [message(&input), format!("{error:?}")] {
+        assert!(
+            !text.contains("private-user") && !text.contains("private-password"),
+            "{text}"
+        );
+    }
 }

@@ -2,7 +2,7 @@
 
 use std::marker::PhantomData;
 
-use aster_forge_utils::url::parse_absolute_url;
+use aster_forge_utils::url::parse_url;
 use aster_forge_xml::is_valid_xml_local_name;
 use headers::Mime;
 use http::HeaderValue;
@@ -1548,7 +1548,7 @@ fn validate_search_grammars(grammars: &[DavSearchGrammar]) -> Result<(), DavCapa
             || grammar.coded_url.bytes().any(|byte| {
                 byte <= b' ' || byte == b'<' || byte == b'>' || byte == b',' || byte == 0x7f
             })
-            || parse_absolute_url(grammar.coded_url, "SEARCH grammar coded-URL").is_err()
+            || parse_url(grammar.coded_url, "SEARCH grammar coded-URL").is_err()
         {
             return Err(DavCapabilityPlanError::InvalidSearchGrammarCodedUrl {
                 index,
@@ -1563,7 +1563,7 @@ fn validate_search_grammars(grammars: &[DavSearchGrammar]) -> Result<(), DavCapa
         }
         if !grammar.xml_namespace.is_empty()
             && (grammar.xml_namespace.trim() != grammar.xml_namespace
-                || parse_absolute_url(grammar.xml_namespace, "SEARCH grammar namespace").is_err())
+                || parse_url(grammar.xml_namespace, "SEARCH grammar namespace").is_err())
         {
             return Err(DavCapabilityPlanError::InvalidSearchGrammarXmlNamespace {
                 index,

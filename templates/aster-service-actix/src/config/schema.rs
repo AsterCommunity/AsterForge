@@ -79,10 +79,19 @@ pub struct ServerConfig {
 
 impl aster_forge_config::ValidatableConfig for ServerConfig {
     fn validate(&self) -> aster_forge_config::Result<()> {
-        if self.host.trim().is_empty() || self.port == 0 {
-            return Err(aster_forge_config::ConfigCoreError::invalid_value(
-                "invalid server host or port",
-            ));
+        use aster_forge_config::{ConfigCoreError, ConfigSettingProblem};
+
+        if self.host.trim().is_empty() {
+            return Err(ConfigCoreError::InvalidSetting {
+                field: "server.host",
+                problem: ConfigSettingProblem::Empty,
+            });
+        }
+        if self.port == 0 {
+            return Err(ConfigCoreError::InvalidSetting {
+                field: "server.port",
+                problem: ConfigSettingProblem::Zero,
+            });
         }
         Ok(())
     }

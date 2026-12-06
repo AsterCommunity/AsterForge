@@ -106,10 +106,7 @@ fn capture_preserves_partial_output_and_reports_read_failure() {
         ));
         assert_eq!(saved.bytes, &b"partial"[..limit.min(7)]);
         assert_eq!(saved.truncated, limit < 7);
-        assert_eq!(
-            saved.read_error,
-            Some(io::Error::from(io::ErrorKind::ConnectionReset).to_string())
-        );
+        assert_eq!(saved.read_error, Some(io::ErrorKind::ConnectionReset));
     }
 }
 
@@ -238,5 +235,33 @@ fn preflight_cancellation_precedes_zero_deadline_without_spawning() {
         assert_eq!(outcome.stderr, CapturedOutput::default());
         assert!(outcome.stdin_error.is_none());
         assert!(outcome.cleanup_error.is_none());
+    }
+}
+
+#[test]
+fn process_failure_has_fixed_text_and_keeps_the_io_error_as_source() {
+    use std::error::Error as _;
+
+    let spawn = ProcessFailure::Spawn(io::Error::other("canary /secret/path"));
+    assert_eq!(spawn.to_string(), "the process could not be started");
+    assert!(
+        spawn
+            .source()
+            .is_some_and(|source| source.to_string().contains("canary"))
+    );
+    assert_eq!(
+        ProcessFailure::Wait(io::ErrorKind::Other.into()).to_string(),
+        "waiting for the process failed"
+    );
+    for (failure, text) in [
+        (
+            ProcessFailure::CancelledBeforeStart,
+            "the process was cancelled before it started",
+        ),
+        (ProcessFailure::Cancelled, "the process was cancelled"),
+        (ProcessFailure::TimedOut, "the process timed out"),
+    ] {
+        assert_eq!(failure.to_string(), text);
+        assert!(failure.source().is_none());
     }
 }

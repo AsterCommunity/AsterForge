@@ -15,8 +15,8 @@
 //! assert the reported outcome and the effects, not that the writes persisted.
 
 use crate::ExecuteSql as _;
-use crate::{DbError, Result};
-use sea_orm::{ConnectionTrait, DatabaseBackend};
+use crate::{DbError, DriverStage, Result};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr};
 
 const PARENT_TABLE: &str = "forge_commit_failure_parent";
 const CHILD_TABLE: &str = "forge_commit_failure_child";
@@ -62,17 +62,17 @@ pub async fn fail_commit<C: ConnectionTrait>(txn: &C) -> Result<()> {
             format!("SET CONSTRAINTS {CONSTRAINT} DEFERRED"),
             format!("INSERT INTO {CHILD_TABLE} (parent_id) VALUES (-1)"),
         ],
-        backend => {
-            return Err(DbError::database_operation(format!(
-                "commit failure injection is not supported on {backend:?}: \
-                 it has no deferred constraints"
-            )));
+        _ => {
+            return Err(DbError::from(DbErr::BackendNotSupported {
+                db: "MySQL",
+                ctx: "commit failure injection: no deferred constraints",
+            }));
         }
     };
     for statement in statements {
-        txn.execute_sql(statement).await.map_err(|error| {
-            super::database_operation_with_context(&error, "arm commit failure")
-        })?;
+        txn.execute_sql(statement)
+            .await
+            .map_err(|error| super::driver_error(DriverStage::Operation, error))?;
     }
     Ok(())
 }
@@ -84,14 +84,14 @@ async fn ensure_sqlite_foreign_keys<C: ConnectionTrait>(txn: &C) -> Result<()> {
             "PRAGMA foreign_keys",
         ))
         .await
-        .map_err(|error| super::database_operation_with_context(&error, "read foreign_keys"))?
+        .map_err(|error| super::driver_error(DriverStage::Operation, error))?
         .and_then(|row| row.try_get_by_index::<i64>(0).ok())
         == Some(1);
     if enabled {
         Ok(())
     } else {
-        Err(DbError::database_operation(
-            "commit failure injection needs PRAGMA foreign_keys=ON on the connection",
-        ))
+        Err(DbError::from(DbErr::Custom(
+            "commit failure injection needs PRAGMA foreign_keys=ON on the connection".to_owned(),
+        )))
     }
 }

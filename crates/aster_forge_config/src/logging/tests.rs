@@ -4,10 +4,21 @@ use aster_forge_logging::{LevelFilter, LoggingConfig, OutputConfig, Rotation};
 
 use crate::{ConfigCoreError, ValidatableConfig};
 
+/// The logging crate's own refusal: the source of the `logging` section error.
 fn message(config: &LoggingConfig) -> String {
     match ValidatableConfig::validate(config) {
-        Err(ConfigCoreError::InvalidValue(message)) => message,
-        other => panic!("expected an invalid value, got {other:?}"),
+        Err(ConfigCoreError::InvalidSection {
+            section: "logging",
+            source,
+        }) => {
+            assert!(
+                source
+                    .downcast_ref::<aster_forge_logging::LoggingConfigError>()
+                    .is_some()
+            );
+            source.to_string()
+        }
+        other => panic!("expected an invalid logging section, got {other:?}"),
     }
 }
 
@@ -24,7 +35,10 @@ fn the_logging_rules_are_invalid_values() {
     bad_target
         .targets
         .insert("not a target".to_owned(), LevelFilter::Debug);
-    assert!(message(&bad_target).contains("`not a target`"));
+    // The key is named by its position, never echoed (#307 R3).
+    let refused = message(&bad_target);
+    assert!(refused.contains("logging.targets key 1"), "{refused}");
+    assert!(!refused.contains("not a target"), "{refused}");
 
     let kept_without_rotation = LoggingConfig {
         outputs: vec![OutputConfig::File {

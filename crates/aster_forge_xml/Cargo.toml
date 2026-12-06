@@ -25,6 +25,7 @@ toolchain = "nightly"
 [dependencies]
 aster_forge_utils = { workspace = true }
 quick-xml = { workspace = true }
+thiserror.workspace = true
 
 [dev-dependencies]
 criterion = { workspace = true }

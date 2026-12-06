@@ -3,17 +3,20 @@
 
 use std::sync::Arc;
 
+use aster_forge_db::{DriverError, DriverStage};
 use sea_orm_migration::sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseExecutor, DbBackend, DbErr, RuntimeErr, Statement,
 };
 
-use super::{MigrationFuture, MigrationLockOptions};
+use super::{
+    MigrationFuture, MigrationLockError, MigrationLockOptions, MigrationLockStep, lock_session,
+};
 
 pub(super) async fn run_migration<T, F>(
     database: &DatabaseConnection,
     options: &MigrationLockOptions,
     operation: F,
-) -> Result<T, DbErr>
+) -> Result<T, MigrationLockError>
 where
     F: for<'a> FnOnce(DatabaseExecutor<'a>) -> MigrationFuture<'a, T>,
 {
@@ -31,7 +34,8 @@ where
         .after_release(|_, _| Box::pin(async { Ok(true) }))
         .connect_with((*connect_options).clone())
         .await
-        .map_err(|error| DbErr::Conn(RuntimeErr::SqlxError(Arc::new(error))))?;
+        .map_err(|error| DbErr::Conn(RuntimeErr::SqlxError(Arc::new(error))))
+        .map_err(lock_session(DriverStage::Connect))?;
     let dedicated: DatabaseConnection = pool.into();
     // Blocking pg_advisory_lock, even in autocommit, retains a statement
     // snapshot while waiting. CONCURRENTLY may wait for that snapshot, forming
@@ -43,9 +47,17 @@ where
                 "SELECT pg_try_advisory_lock($1)",
                 [options.postgres_advisory_key.into()],
             ))
-            .await?
-            .ok_or_else(|| DbErr::Custom("migration lock query returned no row".into()))?;
-        if row.try_get_by_index::<bool>(0)? {
+            .await
+            .map_err(lock_session(DriverStage::Operation))?
+            .ok_or(MigrationLockError::UnexpectedResult {
+                step: MigrationLockStep::Acquire,
+            })?;
+        let acquired =
+            row.try_get_by_index::<bool>(0)
+                .map_err(|_| MigrationLockError::UnexpectedResult {
+                    step: MigrationLockStep::Acquire,
+                })?;
+        if acquired {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -53,12 +65,18 @@ where
     let result = if options.postgres_transaction {
         super::run_transactional_migration(&dedicated, operation).await
     } else {
-        operation((&dedicated).into()).await
+        operation((&dedicated).into()).await.map_err(|error| {
+            MigrationLockError::Migration(DriverError::new(DriverStage::Operation, error))
+        })
     };
     // Explicit close releases the session lock on success/error. Cancellation
     // drops the private pool as well; this session never returns to the writer pool.
     if let Err(close_error) = dedicated.close().await {
-        tracing::warn!(%close_error, "failed to close dedicated PostgreSQL migration connection");
+        let close_error = DriverError::new(DriverStage::Close, close_error);
+        aster_forge_logging::warn!(
+            close_error = &close_error as &dyn std::error::Error,
+            "failed to close dedicated PostgreSQL migration connection"
+        );
     }
     result
 }

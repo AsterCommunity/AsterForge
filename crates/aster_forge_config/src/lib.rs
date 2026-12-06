@@ -33,14 +33,14 @@ extern crate self as aster_forge_config;
 /// Configuration section validation contract.
 ///
 /// A Forge config type gets its implementation from the `aster_forge_config` feature named after
-/// its crate: `aster_forge_db::DatabaseConfigInput` needs `db`, `aster_forge_logging::LoggingConfig`
-/// needs `logging`.
+/// its crate: `aster_forge_db::DatabaseConfigInput` needs `db`.
+/// `aster_forge_logging::LoggingConfig` has it in every build, as config logs through
+/// `aster_forge_logging` anyway.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a validated configuration section",
     label = "this field's type does not implement `ValidatableConfig`",
     note = "a Forge config type is validated through the matching `aster_forge_config` feature: \
-            `aster_forge_db::DatabaseConfigInput` needs `aster_forge_config/db`, \
-            `aster_forge_logging::LoggingConfig` needs `aster_forge_config/logging`",
+            `aster_forge_db::DatabaseConfigInput` needs `aster_forge_config/db`",
     note = "a product's own section implements `aster_forge_config::ValidatableConfig` itself, \
             returning `Ok(())` when it has no rules"
 )]
@@ -68,14 +68,15 @@ pub trait ConfigSections {
 /// their deserializer instead of duplicating that call sequence.
 ///
 /// # Errors
-/// Returns a parsing error mapped into [`ConfigCoreError`], or a section/root validation error.
+/// Returns [`ConfigCoreError::Load`] holding the loader's error (its text only through
+/// [`ConfigCoreError::operator_detail`]), or a section/root validation error.
 pub fn load_config<T, E, F>(loader: F) -> Result<T>
 where
     T: ConfigSections + ValidatableConfig,
-    E: std::fmt::Display,
+    E: std::error::Error + Send + Sync + 'static,
     F: FnOnce() -> std::result::Result<T, E>,
 {
-    let config = loader().map_err(|error| ConfigCoreError::invalid_value(error.to_string()))?;
+    let config = loader().map_err(|error| ConfigCoreError::Load(LoaderError::new(error)))?;
     config.validate_sections()?;
     config.validate()?;
     Ok(config)
@@ -109,28 +110,13 @@ where
     doc = "struct Root { database: aster_forge_db::DatabaseConfigInput }",
     doc = "```"
 )]
-#[cfg_attr(
-    not(feature = "logging"),
-    doc = "",
-    doc = "Without the `logging` feature, `aster_forge_logging::LoggingConfig` is not a section \\
-           either:",
-    doc = "",
-    doc = "```compile_fail,E0277",
-    doc = "#[derive(aster_forge_config::ValidateConfig)]",
-    doc = "struct Root { logging: aster_forge_logging::LoggingConfig }",
-    doc = "```"
-)]
-#[cfg_attr(
-    feature = "logging",
-    doc = "",
-    doc = "With the `logging` feature, `aster_forge_logging::LoggingConfig` is a section (without \\
-           it the same root does not compile; the paired `compile_fail` doctest):",
-    doc = "",
-    doc = "```",
-    doc = "#[derive(aster_forge_config::ValidateConfig)]",
-    doc = "struct Root { logging: aster_forge_logging::LoggingConfig }",
-    doc = "```"
-)]
+///
+/// `aster_forge_logging::LoggingConfig` is a section in every build:
+///
+/// ```
+/// #[derive(aster_forge_config::ValidateConfig)]
+/// struct Root { logging: aster_forge_logging::LoggingConfig }
+/// ```
 pub use aster_forge_config_macros::ValidateConfig;
 
 #[cfg(feature = "db")]
@@ -138,7 +124,6 @@ mod database;
 mod error;
 #[cfg(feature = "generated-secrets")]
 pub mod generated_secrets;
-#[cfg(feature = "logging")]
 mod logging;
 #[cfg(feature = "migrations")]
 mod migrations;
@@ -150,7 +135,10 @@ mod store;
 mod system_config;
 mod value;
 
-pub use error::{ConfigCoreError, ConfigNotificationError, Result};
+pub use error::{
+    BoxedError, ConfigCoreError, ConfigDefinitionProblem, ConfigNotificationError,
+    ConfigSettingProblem, ConfigValueProblem, LoaderError, Result,
+};
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
 #[cfg(feature = "redis-pubsub")]

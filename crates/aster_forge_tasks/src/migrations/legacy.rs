@@ -210,7 +210,6 @@ pub struct ScheduledTaskImport {
 /// Why [`ScheduledTaskImport::run`] refused or failed. The rename checks every legacy row before
 /// it changes one; see [`ScheduledTaskImport::run`] for what a failure leaves behind.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum ScheduledTaskImportError {
     /// The renames are ambiguous: `legacy` is listed twice, or is also the target of a rename
     /// (so a renamed row could not be told from one still to rename).
@@ -233,9 +232,9 @@ pub enum ScheduledTaskImportError {
         namespaces: Vec<String>,
     },
     /// A legacy task name is not a valid [`ScheduledTaskName`]. Nothing was changed.
-    #[error("legacy scheduled task {task_id} has an invalid name")]
+    #[error("a legacy scheduled task has an invalid name")]
     InvalidTaskName {
-        /// The legacy row's id.
+        /// The legacy row's id, to find the row (not in `Display`).
         task_id: String,
         /// The rule the name breaks.
         #[source]

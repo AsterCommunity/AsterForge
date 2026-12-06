@@ -69,7 +69,11 @@ async fn single_failed_reload_recovers_on_a_healthy_redis_subscription() {
                 },
                 move |_| {
                     worker_reloads.fetch_add(1, Ordering::SeqCst);
-                    async { Err(ConfigCoreError::store("temporary database read failure")) }
+                    async {
+                        Err(ConfigCoreError::store(std::io::Error::other(
+                            "temporary database read failure",
+                        )))
+                    }
                 },
                 None,
                 Some(&connection_observer),

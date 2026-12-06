@@ -177,9 +177,13 @@ fn errors_name_the_rule_and_the_segment() {
     let utils: crate::UtilsError = rejected("com").into();
     assert_eq!(
         utils,
-        crate::UtilsError::InvalidValue(
-            "a reverse-DNS identifier must have at least 2 segments separated by '.'".to_owned()
-        )
+        crate::UtilsError::ReverseDns(ReverseDnsError::TooFewSegments)
+    );
+    assert_eq!(utils.to_string(), "invalid reverse-DNS identifier");
+    let source = std::error::Error::source(&utils).map(ToString::to_string);
+    assert_eq!(
+        source.as_deref(),
+        Some("a reverse-DNS identifier must have at least 2 segments separated by '.'")
     );
 }
 

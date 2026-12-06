@@ -804,7 +804,7 @@ async fn deletes_replace_the_cascades(backend: Backend) {
 }
 
 /// D6: with the table dropped at runtime, a database error's `Display` has no driver text and its
-/// `source()` is the classified `DbError`.
+/// `source()` is the classified `DbError`, whose `Debug` and chain print none either (#261).
 async fn database_errors_hide_driver_text(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let (store, _) = stores(&database.db, SecondsClock::at(T0)).await;
@@ -823,6 +823,8 @@ async fn database_errors_hide_driver_text(backend: Backend) {
     );
     let source = std::error::Error::source(&error).expect("source");
     assert!(source.downcast_ref::<aster_forge_db::DbError>().is_some());
+    let shown = rendered(&error);
+    assert!(!shown.contains(TABLE), "{shown}");
     database.cleanup().await;
 }
 
@@ -864,4 +866,16 @@ async fn postgres_identities() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_identities() {
     contract(Backend::MySql).await;
+}
+
+/// Everything the error prints: its `Debug` and the `Display` of every error in its chain.
+fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut shown = format!("{error:?}");
+    let mut next = Some(error);
+    while let Some(error) = next {
+        shown.push('\n');
+        shown.push_str(&error.to_string());
+        next = error.source();
+    }
+    shown
 }

@@ -16,23 +16,26 @@ async fn noop_state_instruments_skip_values_and_series_but_close_rejects_observa
     let provider = MetricsProvider::builder().build().unwrap();
     let metrics = StateMetrics::register(&provider).unwrap();
     // Disabled recording must not validate/allocate labels or inspect values.
-    assert_eq!(metrics.active.try_add(&[], i64::MIN), Ok(()));
-    assert_eq!(metrics.cumulative.try_set(&[], f64::NAN), Ok(()));
-    assert_eq!(metrics.current.try_set(&[], f64::INFINITY), Ok(()));
+    assert!(matches!(metrics.active.try_add(&[], i64::MIN), Ok(())));
+    assert!(matches!(metrics.cumulative.try_set(&[], f64::NAN), Ok(())));
+    assert!(matches!(
+        metrics.current.try_set(&[], f64::INFINITY),
+        Ok(())
+    ));
     assert_eq!(provider.observation_failures(), 0);
     provider.shutdown(Duration::from_secs(1)).await.unwrap();
-    assert_eq!(
+    assert!(matches!(
         metrics.active.try_add(&["task"], 1),
         Err(MetricError::Closed)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         metrics.cumulative.try_set(&["task"], 1.0),
         Err(MetricError::Closed)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         metrics.current.try_set(&["task"], 1.0),
         Err(MetricError::Closed)
-    );
+    ));
 }
 
 #[test]
@@ -42,18 +45,18 @@ fn state_handle_conversions_reject_other_instrument_kinds() {
         .register_batch(&[MetricDescriptor::counter("test", "events", "Events.", &[])])
         .unwrap()
         .remove(0);
-    assert_eq!(
+    assert!(matches!(
         ProductUpDownCounter::from_handle(handle.clone()).err(),
         Some(MetricError::WrongKind)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         ProductSnapshotCounter::from_handle(handle.clone()).err(),
         Some(MetricError::WrongKind)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         ProductSnapshotUpDownCounter::from_handle(handle).err(),
         Some(MetricError::WrongKind)
-    );
+    ));
 }
 
 #[cfg(feature = "backend-prometheus")]
@@ -85,11 +88,14 @@ async fn invalid_integer_labels_do_not_consume_budget_or_create_snapshot_samples
     let gauge = ProductGauge::from_handle(handles[0].clone()).unwrap();
     let snapshot = ProductSnapshotUpDownCounter::from_handle(handles[1].clone()).unwrap();
     for labels in [["bad"], ["9223372036854775808"]] {
-        assert_eq!(gauge.try_set(&labels, 1.0), Err(MetricError::InvalidLabels));
-        assert_eq!(
+        assert!(matches!(
+            gauge.try_set(&labels, 1.0),
+            Err(MetricError::InvalidLabels)
+        ));
+        assert!(matches!(
             snapshot.try_set(&labels, 1.0),
             Err(MetricError::InvalidLabels)
-        );
+        ));
     }
     gauge.try_set(&["200"], 2.0).unwrap();
     snapshot.try_set(&["206"], 3.0).unwrap();
@@ -119,35 +125,35 @@ async fn state_values_and_recording_failures_preserve_the_last_good_samples() {
     metrics.current.set(&["task"], 3.0);
     metrics.current.set(&["task"], -2.0);
     for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert_eq!(
+        assert!(matches!(
             metrics.cumulative.try_set(&["task"], value),
             Err(MetricError::InvalidValue)
-        );
-        assert_eq!(
+        ));
+        assert!(matches!(
             metrics.current.try_set(&["task"], value),
             Err(MetricError::InvalidValue)
-        );
+        ));
     }
-    assert_eq!(
+    assert!(matches!(
         metrics.cumulative.try_set(&["task"], -1.0),
         Err(MetricError::InvalidValue)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         metrics.cumulative.try_set(&["task"], 3.0),
         Err(MetricError::InvalidValue)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         metrics.active.try_add(&[], 1),
         Err(MetricError::InvalidLabels)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         metrics.cumulative.try_set(&[], 5.0),
         Err(MetricError::InvalidLabels)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         metrics.current.try_set(&[], 5.0),
         Err(MetricError::InvalidLabels)
-    );
+    ));
     assert_eq!(
         provider.observation_failures(),
         0,
@@ -195,10 +201,10 @@ async fn state_series_share_the_instance_budget_and_existing_series_remain_writa
     let metrics = StateMetrics::register(&provider).unwrap();
     metrics.active.try_add(&["task"], 1).unwrap();
     metrics.cumulative.try_set(&["task"], 1.0).unwrap();
-    assert_eq!(
+    assert!(matches!(
         metrics.current.try_set(&["task"], 1.0),
         Err(MetricError::SeriesLimit)
-    );
+    ));
     metrics.active.try_add(&["task"], -1).unwrap();
     metrics.cumulative.try_set(&["task"], 2.0).unwrap();
     provider.shutdown(Duration::from_secs(1)).await.unwrap();

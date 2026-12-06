@@ -51,7 +51,7 @@ struct MemoryScheduleStore {
     calls: Arc<AtomicUsize>,
     completions: Arc<AtomicUsize>,
     renewals: Arc<AtomicUsize>,
-    renewal_script: Arc<Mutex<std::collections::VecDeque<Result<bool, String>>>>,
+    renewal_script: Arc<Mutex<std::collections::VecDeque<Result<bool, std::io::Error>>>>,
     /// Cancelled while a claim is in flight, like a lease deadline passing mid-claim.
     cancel_during_claim: Arc<Mutex<Option<CancellationToken>>>,
     /// Cancelled while the catalog row is being ensured.
@@ -85,7 +85,7 @@ impl AlwaysAcquireLeaseStore {
 
 #[async_trait]
 impl aster_forge_runtime::RuntimeLeaseStore for AlwaysAcquireLeaseStore {
-    type Error = String;
+    type Error = std::io::Error;
 
     async fn try_acquire(
         &self,
@@ -136,7 +136,7 @@ impl RegisteredRuntimeTaskKind for TestRuntimeTask {
 
 #[async_trait]
 impl ScheduledTaskStore for MemoryScheduleStore {
-    type Error = String;
+    type Error = std::io::Error;
 
     async fn ensure_scheduled_task(
         &self,
@@ -677,8 +677,12 @@ async fn claim_renewal_loop_retries_after_transient_errors() {
             .renewal_script
             .lock()
             .expect("renewal script should lock");
-        script.push_back(Err("database temporarily unavailable".to_string()));
-        script.push_back(Err("database temporarily unavailable".to_string()));
+        script.push_back(Err(std::io::Error::other(
+            "database temporarily unavailable",
+        )));
+        script.push_back(Err(std::io::Error::other(
+            "database temporarily unavailable",
+        )));
     }
     let renewals = store.renewals.clone();
     let stop = CancellationToken::new();

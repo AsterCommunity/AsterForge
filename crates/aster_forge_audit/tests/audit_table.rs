@@ -1777,10 +1777,15 @@ async fn an_unexpected_legacy_column_is_refused(backend: Backend) {
         .expect("extra column");
         let before = rows(db, "audit_logs").await;
         let error = adopt(db).await.expect_err("unexpected column");
+        // The import's refusal reaches the operator through `operator_detail` only.
         assert!(
             matches!(&error, ForgeMigrationsError::ProductMigrations(_))
-                && error.to_string().contains(column.trim_matches('"')),
-            "{error}"
+                && error
+                    .operator_detail()
+                    .to_string()
+                    .contains(column.trim_matches('"')),
+            "{}",
+            error.operator_detail()
         );
         assert_eq!(rows(db, "audit_logs").await, before, "the source is kept");
         assert!(

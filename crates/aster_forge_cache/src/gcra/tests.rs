@@ -345,7 +345,7 @@ fn the_map_holds_exactly_its_capacity() {
     }
     assert_eq!(store.len_for_tests(), (3, 3));
     // cap + 1: refused, logged without the key, counted.
-    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let refused = logs.capture(|| store.acquire("secret-key-d", limit, &clock));
     assert_eq!(
         refused,

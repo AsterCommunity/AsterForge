@@ -37,7 +37,7 @@ aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", defau
 
 `verify_password` 是等待语义，账号敏感验证的默认选择：已知账号与未知标识符的虚拟验证（dummy burn）共用同一排队行为，响应时间不泄露账号是否存在。`try_verify_password` 在池满时立即返回 `Busy`，只适用于响应时间不泄露账号信息的固定凭据检查（例如 metrics Basic auth 共享密码）；把它用于登录或 dummy burn 路径会让攻击者用并发请求制造饱和并凭响应时间探测账号存在性（AsterYggdrasil PR #14 的实际教训）。
 
-可选 `login-backoff` feature 引入 `aster_forge_cache`（产品自己选择 memory/Redis 后端）、`aster_forge_crypto/sha256` 和 `tracing`，不用的产品不会拉入这些依赖；它不依赖 HTTP 框架或 `aster_forge_middleware`。
+可选 `login-backoff` feature 引入 `aster_forge_cache`（产品自己选择 memory/Redis 后端）、`aster_forge_crypto/sha256` 和 `aster_forge_logging`，不用的产品不会拉入这些依赖；它不依赖 HTTP 框架或 `aster_forge_middleware`。
 
 默认内核不引入 HTTP 框架、SeaORM、Redis、OpenAPI 或产品实体。
 
@@ -152,9 +152,9 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 
 **存储与并发**：状态经 `aster_forge_cache` 存放，Redis 下多实例共享。每个桶至多 4 个 key、通常 3 个：每个存活 epoch 一个计数器（`CacheBackend::increment` 原子加一，TTL 为两个窗口，只在创建时设置），加一个保存退避截止时间的 key（TTL 为退避时长）。`check` 只读截止时间这一个 key。`record_failure` 做一次 increment、读取前一和下一 epoch 的计数器（下一 epoch 让时钟偏慢的实例或跨边界回拨的时钟也能数到“未来”写入的失败），触发退避时再写一次截止时间。并发失败全部被精确计数（每次 increment 看到不同的值）。截止时间是普通写入：同一来源的并发失败竞争时，留下的是最后写入的那个（可能是较短的退避），但计数是精确的，下一次失败按正确的级别继续升级；这类竞争需要多个尝试都在任何一个被记录前通过 `check`，是检查与记录分离的固有竞争，由产品的令牌桶和 IP 限流兜底。`record_success` 一次 `delete_many` 删除三个计数器和截止时间。策略校验把阈值限制在 `MAX_LOGIN_BACKOFF_THRESHOLD`（16）以内、上限相对初始延迟最多翻倍 `MAX_LOGIN_BACKOFF_DOUBLINGS`（16）次、窗口和最大延迟不超过 30 天。
 
-**关闭**：`LoginBackoff::disabled()` 永远放行且不写缓存；不存储数据的 no-op 缓存同样永远放行。时钟早于 Unix epoch 时放行并记录 `tracing::warn!`。
+**关闭**：`LoginBackoff::disabled()` 永远放行且不写缓存；不存储数据的 no-op 缓存同样永远放行。时钟早于 Unix epoch 时放行并记录 `aster_forge_logging::warn!`。
 
-**失败与取消（fail open）**：缓存后端把读失败报告为未命中、写失败静默丢弃，因此缓存故障时 `check` 放行、`record_failure` 可能少计；需要在故障期间仍有节流的产品应在前面保留 IP 限流等兜底。`record_failure` 先计数再写退避：future 在两步之间被丢弃时，这次失败已计数但退避未写，下一次失败会计入它并写入更长的退避。缓存无法计数（increment 返回 `None`，例如计数 key 被写入了非计数值）时放行并记录 `tracing::warn!`。`check` 无副作用，`check` 与 `record_failure` 的这些边界只会少计、不会多计。`record_success` 尽力而为：它用一次非原子的 `delete_many` 删除，失败或取消后桶可能未清除、部分清除或已清除；残留的失败仍会计数，账号主人之后输错密码可能比完整重置后更早进入退避。
+**失败与取消（fail open）**：缓存后端把读失败报告为未命中、写失败静默丢弃，因此缓存故障时 `check` 放行、`record_failure` 可能少计；需要在故障期间仍有节流的产品应在前面保留 IP 限流等兜底。`record_failure` 先计数再写退避：future 在两步之间被丢弃时，这次失败已计数但退避未写，下一次失败会计入它并写入更长的退避。缓存无法计数（increment 返回 `None`，例如计数 key 被写入了非计数值）时放行并记录 `aster_forge_logging::warn!`。`check` 无副作用，`check` 与 `record_failure` 的这些边界只会少计、不会多计。`record_success` 尽力而为：它用一次非原子的 `delete_many` 删除，失败或取消后桶可能未清除、部分清除或已清除；残留的失败仍会计数，账号主人之后输错密码可能比完整重置后更早进入退避。
 
 ## 本地密码验证入口（`credentials`）
 

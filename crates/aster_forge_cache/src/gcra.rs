@@ -414,7 +414,7 @@ mod store {
             let present = buckets.tats.contains_key(key);
             if !present && !buckets.make_room(now, self.capacity.get()) {
                 drop(buckets);
-                tracing::warn!(
+                aster_forge_logging::warn!(
                     capacity = self.capacity.get(),
                     source = ?self.source,
                     "GCRA bucket map is full of live buckets; refusing to start a new bucket"

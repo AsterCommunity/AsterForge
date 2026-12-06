@@ -1,6 +1,5 @@
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
 
 use actix_web::http::StatusCode;
 use actix_web::{App, HttpResponse, test as actix_test, web};
@@ -438,26 +437,6 @@ fn debug_output_redacts_the_credential() {
     assert!(!debug.contains(PASSWORD));
 }
 
-#[derive(Clone, Default)]
-struct LogBuffer(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for LogBuffer {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl LogBuffer {
-    fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-    }
-}
-
 /// Saturates the checker's default two-permit budget deterministically: the only blocking
 /// thread is parked, so each started verification holds its permit while its Argon2 job waits
 /// in the blocking queue. Dropping the HTTP future does not release the permit.
@@ -468,75 +447,71 @@ fn saturated_budget_fails_closed_with_a_warning_and_checks_the_password_before_t
         .max_blocking_threads(1)
         .build()
         .unwrap();
-    let logs = LogBuffer::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .without_time()
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-    executor.block_on(async {
-        let (entered, wait_entered) = tokio::sync::oneshot::channel();
-        let (release, gate) = std::sync::mpsc::channel::<()>();
-        let blocker = tokio::task::spawn_blocking(move || {
-            entered.send(()).unwrap();
-            gate.recv().unwrap();
-        });
-        wait_entered.await.unwrap();
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
+    logs.capture(|| {
+        executor.block_on(async {
+            let (entered, wait_entered) = tokio::sync::oneshot::channel();
+            let (release, gate) = std::sync::mpsc::channel::<()>();
+            let blocker = tokio::task::spawn_blocking(move || {
+                entered.send(()).unwrap();
+                gate.recv().unwrap();
+            });
+            wait_entered.await.unwrap();
 
-        let auth = web::Data::new(auth());
-        // Wrong usernames still start password work and take both permits: the username is
-        // compared only after verification, so it cannot short-circuit the Argon2 cost.
-        for _ in 0..2 {
-            assert!(
-                auth.authorize(&request_with(Some(&basic("intruder", PASSWORD))))
-                    .now_or_never()
-                    .is_none()
-            );
-        }
-        assert_eq!(logs.text(), "");
-
-        let valid = request_with(Some(&basic(USER, PASSWORD)));
-        // A queued verification would hang here; the timeout turns that into a failure.
-        let saturated =
-            tokio::time::timeout(std::time::Duration::from_secs(5), auth.authorize(&valid)).await;
-        assert_eq!(saturated, Ok(false));
-        assert!(logs.text().contains("password budget is saturated"));
-        assert!(logs.text().contains("WARN"));
-        // Every worker's clone of the registered `Data` shares the saturated budget.
-        assert!(!auth.clone().authorize(&valid).await);
-
-        // The middleware answers the same empty challenge while saturated.
-        let calls = Rc::new(Cell::new(0));
-        let app = scrape_app!(auth.clone(), calls);
-        let response = actix_test::call_service(
-            &app,
-            actix_test::TestRequest::get()
-                .uri("/metrics")
-                .insert_header((header::AUTHORIZATION, basic(USER, PASSWORD)))
-                .to_request(),
-        )
-        .await;
-        assert_challenge(response).await;
-        assert_eq!(calls.get(), 0);
-
-        // Releasing the blocking pool lets the queued jobs finish and return their permits.
-        release.send(()).unwrap();
-        blocker.await.unwrap();
-        let recovered = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            loop {
-                if auth.authorize(&valid).await {
-                    break;
-                }
-                tokio::task::yield_now().await;
+            let auth = web::Data::new(auth());
+            // Wrong usernames still start password work and take both permits: the username is
+            // compared only after verification, so it cannot short-circuit the Argon2 cost.
+            for _ in 0..2 {
+                assert!(
+                    auth.authorize(&request_with(Some(&basic("intruder", PASSWORD))))
+                        .now_or_never()
+                        .is_none()
+                );
             }
-        })
-        .await;
-        assert!(
-            recovered.is_ok(),
-            "budget should recover after the queued jobs finish"
-        );
+            assert_eq!(logs.text(), "");
+
+            let valid = request_with(Some(&basic(USER, PASSWORD)));
+            // A queued verification would hang here; the timeout turns that into a failure.
+            let saturated =
+                tokio::time::timeout(std::time::Duration::from_secs(5), auth.authorize(&valid))
+                    .await;
+            assert_eq!(saturated, Ok(false));
+            assert!(logs.text().contains("password budget is saturated"));
+            assert!(logs.text().contains("WARN"));
+            // Every worker's clone of the registered `Data` shares the saturated budget.
+            assert!(!auth.clone().authorize(&valid).await);
+
+            // The middleware answers the same empty challenge while saturated.
+            let calls = Rc::new(Cell::new(0));
+            let app = scrape_app!(auth.clone(), calls);
+            let response = actix_test::call_service(
+                &app,
+                actix_test::TestRequest::get()
+                    .uri("/metrics")
+                    .insert_header((header::AUTHORIZATION, basic(USER, PASSWORD)))
+                    .to_request(),
+            )
+            .await;
+            assert_challenge(response).await;
+            assert_eq!(calls.get(), 0);
+
+            // Releasing the blocking pool lets the queued jobs finish and return their permits.
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            let recovered = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    if auth.authorize(&valid).await {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            assert!(
+                recovered.is_ok(),
+                "budget should recover after the queued jobs finish"
+            );
+        });
     });
     // Credentials never reach the log stream.
     let text = logs.text();

@@ -2,10 +2,10 @@
 
 use std::num::NonZeroU32;
 
-use super::is_module_path;
+use super::check_module_path;
 use crate::{
-    DEFAULT_RETENTION, LevelFilter, LogFormat, LoggingConfig, LoggingConfigError, OutputConfig,
-    Retention, Rotation,
+    DEFAULT_RETENTION, LevelFilter, LogFormat, LoggingConfig, LoggingConfigError,
+    ModulePathProblem, OutputConfig, Retention, Rotation,
 };
 
 fn parse(json: &str) -> Result<LoggingConfig, serde_json::Error> {
@@ -209,16 +209,23 @@ fn validate_refuses_each_broken_rule() {
         }
     }
 
+    // The refused key is named by its position in sorted order, never echoed.
     let mut config = LoggingConfig::default();
     config
         .targets
-        .insert("aster forge".to_owned(), LevelFilter::Debug);
+        .insert("aster_forge_db".to_owned(), LevelFilter::Debug);
+    config
+        .targets
+        .insert("zz secret-ish key".to_owned(), LevelFilter::Debug);
+    let error = config.validate().expect_err("an invalid key");
     assert_eq!(
-        config.validate(),
-        Err(LoggingConfigError::Target {
-            target: "aster forge".to_owned()
-        })
+        error,
+        LoggingConfigError::InvalidTarget {
+            position: 2,
+            problem: ModulePathProblem::InvalidCharacter,
+        }
     );
+    assert!(!error.to_string().contains("secret-ish"), "{error}");
 }
 
 /// Valid sections pass: one output of each kind, and each file shape on its own.
@@ -286,16 +293,28 @@ fn an_output_not_compiled_in_names_its_feature() {
     assert_eq!(OutputConfig::Log {}.is_compiled(), cfg!(feature = "log"));
 }
 
-/// Module paths: identifier segments joined by `::`.
+/// Module paths: identifier segments joined by `::`; each refusal names its problem.
 #[test]
 fn module_paths() {
     for valid in ["aster_forge_db", "sqlx::query", "_private", "a1::b_2::c3"] {
-        assert!(is_module_path(valid), "{valid}");
+        assert_eq!(check_module_path(valid), Ok(()), "{valid}");
     }
-    for invalid in [
-        "", "::a", "a::", "a:::b", "a::::b", "1crate", "a-b", "a b", "a=debug", "a,b", "a[span]",
-        "a{field}", "ünicode",
+    for (invalid, problem) in [
+        ("", ModulePathProblem::EmptySegment),
+        ("::a", ModulePathProblem::EmptySegment),
+        ("a::", ModulePathProblem::EmptySegment),
+        ("a::::b", ModulePathProblem::EmptySegment),
+        ("1crate", ModulePathProblem::LeadingDigit),
+        ("a::2b", ModulePathProblem::LeadingDigit),
+        ("a:::b", ModulePathProblem::InvalidCharacter),
+        ("a-b", ModulePathProblem::InvalidCharacter),
+        ("a b", ModulePathProblem::InvalidCharacter),
+        ("a=debug", ModulePathProblem::InvalidCharacter),
+        ("a,b", ModulePathProblem::InvalidCharacter),
+        ("a[span]", ModulePathProblem::InvalidCharacter),
+        ("a{field}", ModulePathProblem::InvalidCharacter),
+        ("ünicode", ModulePathProblem::InvalidCharacter),
     ] {
-        assert!(!is_module_path(invalid), "{invalid}");
+        assert_eq!(check_module_path(invalid), Err(problem), "{invalid}");
     }
 }

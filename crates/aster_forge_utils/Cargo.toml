@@ -14,7 +14,7 @@ publish = true
 
 [package.metadata.aster-forge]
 layer = "L0"
-same-layer-deps = []
+same-layer-deps = ["aster_forge_logging"]
 
 # CI test sets (RFC 0002). Filesystem helpers and cleanup on each platform.
 [[package.metadata.aster-forge.test]]
@@ -36,6 +36,7 @@ serde = ["dep:serde"]
 test-support = []
 
 [dependencies]
+aster_forge_logging.workspace = true
 chrono = { workspace = true, features = ["std"] }
 http.workspace = true
 httpdate.workspace = true
@@ -46,7 +47,6 @@ serde = { workspace = true, optional = true }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "time"] }
-tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 rand.workspace = true

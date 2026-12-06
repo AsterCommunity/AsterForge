@@ -960,19 +960,18 @@ async fn a_sub_microsecond_claim_ttl_rounds_up_and_still_excludes() {
 #[test]
 fn database_errors_are_sources_not_display_text() {
     use std::error::Error as _;
-    let error = ScheduledTaskStoreError::from(aster_forge_db::DbError::database_operation(
-        "driver says no",
+    let error = ScheduledTaskStoreError::from(aster_forge_db::DbError::from(
+        sea_orm::DbErr::Custom("driver says no".to_owned()),
     ));
     assert_eq!(
         error.to_string(),
         "the scheduled task database operation failed"
     );
     assert!(matches!(error, ScheduledTaskStoreError::Database(_)));
-    assert!(
-        error
-            .source()
-            .is_some_and(|source| source.to_string().contains("driver says no"))
-    );
+    // The driver text stays inside the `DriverError`: not in `Debug`, nor in any source (#261).
+    assert!(error.source().is_some());
+    let shown = rendered(&error);
+    assert!(!shown.contains("driver says no"), "{shown}");
     assert!(
         ScheduledTaskStoreError::ClaimExpiryOverflow
             .source()
@@ -991,4 +990,16 @@ fn owner(name: &str) -> aster_forge_utils::id::RuntimeId {
     assert!(hex.len() <= 32, "test owner name too long: {name}");
     aster_forge_utils::id::RuntimeId::parse(&format!("runtime-{hex:0<32}"))
         .expect("a valid runtime id")
+}
+
+/// Everything the error prints: its `Debug` and the `Display` of every error in its chain.
+fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut shown = format!("{error:?}");
+    let mut next = Some(error);
+    while let Some(error) = next {
+        shown.push('\n');
+        shown.push_str(&error.to_string());
+        next = error.source();
+    }
+    shown
 }

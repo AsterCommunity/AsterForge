@@ -49,7 +49,7 @@ impl AsyncConfigStore for ControlledStore {
         let (release, wait) = oneshot::channel();
         self.loads.send(release).expect("load observer stays open");
         wait.await
-            .map_err(|_| ConfigCoreError::store("test gate closed"))??;
+            .map_err(|_| ConfigCoreError::store(std::io::Error::other("test gate closed")))??;
         Ok(rows)
     }
 }
@@ -480,11 +480,13 @@ async fn failed_reload_keeps_the_full_snapshot_and_unblocks_queued_reload() {
         assert!(poll!(&mut recovery).is_pending());
         assert_no_load(&mut loads);
         release
-            .send(Err(ConfigCoreError::store("database unavailable")))
+            .send(Err(ConfigCoreError::store(std::io::Error::other(
+                "database unavailable",
+            ))))
             .unwrap();
         assert!(matches!(
             immediately(failed).await,
-            Err(ConfigCoreError::Store(message)) if message == "database unavailable"
+            Err(ConfigCoreError::Store(source)) if source.to_string() == "database unavailable"
         ));
         assert_eq!(immediately(runtime.snapshot()).await, before);
 
@@ -523,7 +525,9 @@ async fn failed_reload_unblocks_already_queued_apply_and_remove() {
     assert!(poll!(&mut remove).is_pending());
 
     release
-        .send(Err(ConfigCoreError::store("database unavailable")))
+        .send(Err(ConfigCoreError::store(std::io::Error::other(
+            "database unavailable",
+        ))))
         .unwrap();
     assert!(immediately(reload).await.is_err());
     assert_eq!(

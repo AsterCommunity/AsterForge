@@ -253,25 +253,24 @@ impl CacheConfig {
 
 impl aster_forge_config::ValidatableConfig for CacheConfig {
     fn validate(&self) -> aster_forge_config::Result<()> {
-        match self.normalized_backend().as_ref() {
-            "memory" => Ok(()),
+        use aster_forge_config::{ConfigCoreError, ConfigSettingProblem};
+
+        const ENDPOINT_REQUIRED: ConfigSettingProblem =
+            ConfigSettingProblem::RequiredForBackend { backend: "redis" };
+        let (field, problem) = match self.normalized_backend().as_ref() {
+            "memory" => return Ok(()),
             "redis" => match &self.endpoint {
                 CacheEndpoint::Url(endpoint) if endpoint.trim().is_empty() => {
-                    Err(aster_forge_config::ConfigCoreError::invalid_value(
-                        "cache.endpoint is required when cache.backend is redis",
-                    ))
+                    ("cache.endpoint", ENDPOINT_REQUIRED)
                 }
                 CacheEndpoint::Credentials { base_url, .. } if base_url.trim().is_empty() => {
-                    Err(aster_forge_config::ConfigCoreError::invalid_value(
-                        "cache.endpoint base_url is required when cache.backend is redis",
-                    ))
+                    ("cache.endpoint.base_url", ENDPOINT_REQUIRED)
                 }
-                _ => Ok(()),
+                _ => return Ok(()),
             },
-            backend => Err(aster_forge_config::ConfigCoreError::invalid_value(format!(
-                "unsupported cache.backend '{backend}'"
-            ))),
-        }
+            _ => ("cache.backend", ConfigSettingProblem::Unsupported),
+        };
+        Err(ConfigCoreError::InvalidSetting { field, problem })
     }
 }
 
@@ -544,14 +543,14 @@ async fn construct_cache(
                 metrics.clone(),
             )
             .await?;
-            tracing::info!(
+            aster_forge_logging::info!(
                 target = %redis_backend_target(&config.endpoint),
                 "cache backend: redis"
             );
             Ok(Arc::new(cache))
         }
         "memory" => {
-            tracing::info!("cache backend: memory (ttl={}s)", config.default_ttl);
+            aster_forge_logging::info!(ttl_secs = config.default_ttl, "cache backend: memory");
             Ok(create_memory_cache(config.default_ttl, metrics.clone()))
         }
         #[cfg(not(feature = "redis"))]
@@ -573,7 +572,7 @@ fn fall_back_to_memory(
     error: &CacheError,
     metrics: CacheMetrics,
 ) -> Arc<dyn CacheBackend> {
-    tracing::warn!(
+    aster_forge_logging::warn!(
         error = error as &dyn std::error::Error,
         "cache backend construction failed; falling back to memory cache"
     );

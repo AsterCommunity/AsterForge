@@ -166,12 +166,6 @@ impl ReverseDnsError {
     }
 }
 
-impl From<ReverseDnsError> for crate::UtilsError {
-    fn from(error: ReverseDnsError) -> Self {
-        Self::invalid_value(error.to_string())
-    }
-}
-
 /// Checks every rule, the total length first so no work depends on an unbounded input.
 const fn validate(bytes: &[u8]) -> Result<(), ReverseDnsError> {
     if bytes.len() > REVERSE_DNS_MAX_LEN {

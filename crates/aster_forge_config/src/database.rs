@@ -6,7 +6,8 @@
 //! the base URL, `pool_size` is at least 1), so a bad section fails at load, before any
 //! connection attempt. A missing URL passes here: the product's default fills it in
 //! [`DatabaseConfigInput::resolve`], which validates the resolved config as a whole. The rules
-//! live only in `aster_forge_db`.
+//! live only in `aster_forge_db`. A refusal is [`ConfigCoreError::InvalidSection`] for the section
+//! `database`, with the database crate's error (`aster_forge_db::DbError`) as its source.
 //!
 //! The input is the side validated at load because it is what the root config holds and what
 //! `load_config` sees; the resolved `DatabaseConfig` exists only after `resolve`, which already
@@ -34,7 +35,10 @@
 //! let zero = aster_forge_config::load_config(|| {
 //!     serde_json::from_str::<Root>(r#"{"database": {"pool_size": 0}}"#)
 //! });
-//! assert!(matches!(zero, Err(aster_forge_config::ConfigCoreError::InvalidValue(_))));
+//! assert!(matches!(
+//!     zero,
+//!     Err(aster_forge_config::ConfigCoreError::InvalidSection { section: "database", .. })
+//! ));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -45,7 +49,7 @@ use crate::{ConfigCoreError, Result, ValidatableConfig};
 impl ValidatableConfig for DatabaseConfigInput {
     fn validate(&self) -> Result<()> {
         DatabaseConfigInput::validate(self)
-            .map_err(|error| ConfigCoreError::invalid_value(error.to_string()))
+            .map_err(|error| ConfigCoreError::invalid_section("database", error))
     }
 }
 

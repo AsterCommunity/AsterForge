@@ -52,7 +52,10 @@ impl RuntimeSignalTask {
         if let Err(error) = (&mut self.0).await
             && error.is_panic()
         {
-            tracing::error!(%error, "runtime signal callback panicked");
+            aster_forge_logging::error!(
+                error = &error as &dyn std::error::Error,
+                "runtime signal callback panicked"
+            );
         }
     }
 }
@@ -561,7 +564,7 @@ where
         self.shutdown_token.cancel();
         self.service_shutdown_token.cancel();
         signal_task.cancel_and_join().await;
-        tracing::info!("service stopped");
+        aster_forge_logging::info!("service stopped");
 
         // The product hook precedes audit drain. Isolate both construction and polling so a
         // panic cannot skip writer join or database close, and retain secondary cleanup errors.
@@ -746,7 +749,7 @@ where
             .await;
         self.shutdown_token.cancel();
         signal_task.cancel_and_join().await;
-        tracing::info!("server stopped");
+        aster_forge_logging::info!("server stopped");
         // Catch construction as well as polling, and retain the primary panic on double failure.
         let cleanup_result = AssertUnwindSafe(async { after_stop().await })
             .catch_unwind()
@@ -755,7 +758,7 @@ where
             (Ok(output), Ok(())) => output,
             (Err(payload), cleanup) => {
                 if cleanup.is_err() {
-                    tracing::error!("service cleanup also panicked");
+                    aster_forge_logging::error!("service cleanup also panicked");
                 }
                 std::panic::resume_unwind(payload)
             }

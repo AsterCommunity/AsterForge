@@ -190,30 +190,27 @@ fn database_error_kind_classifies_driver_io_errors_by_kind() {
     assert_eq!(super::database_error_kind(&connect), None);
 }
 
-/// `DbErr::Conn` and `DbErr::ConnectionAcquire` are connection failures before any statement at
-/// both retry levels: the statement-level classifier and `DbError::is_retryable` agree, and so do
-/// they on every other error class.
+/// `DbErr::Conn` and `DbErr::ConnectionAcquire` are connection failures before any statement:
+/// the connect stage, retryable. No other error class is retryable without a driver kind.
 #[test]
-fn both_retry_levels_agree_on_driver_errors() {
+fn connection_failures_are_the_retryable_connect_stage() {
+    use crate::DriverStage;
     use sea_orm::{ConnAcquireErr, DbErr, RuntimeErr};
 
-    let connect = DbErr::Conn(RuntimeErr::Internal("connection refused".to_owned()));
-    assert!(crate::retry::is_retryable_sea_orm_error(&connect));
-    let error = DbError::from(connect);
-    assert!(matches!(error, DbError::DatabaseConnection(_)), "{error:?}");
-    assert!(error.is_retryable());
-    assert!(error.to_string().contains("connection refused"));
-
-    for acquire in [ConnAcquireErr::Timeout, ConnAcquireErr::ConnectionClosed] {
-        let acquire = DbErr::ConnectionAcquire(acquire);
-        assert!(crate::retry::is_retryable_sea_orm_error(&acquire));
-        let error = DbError::from(acquire);
-        assert!(matches!(error, DbError::DatabaseConnection(_)), "{error:?}");
+    for raw in [
+        DbErr::Conn(RuntimeErr::Internal("connection refused".to_owned())),
+        DbErr::ConnectionAcquire(ConnAcquireErr::Timeout),
+        DbErr::ConnectionAcquire(ConnAcquireErr::ConnectionClosed),
+    ] {
+        let error = DbError::from(raw);
+        assert!(
+            matches!(&error, DbError::Driver(driver) if driver.stage() == DriverStage::Connect),
+            "{error:?}"
+        );
         assert!(error.is_retryable());
     }
 
     let custom = DbErr::Custom("deadlock".to_owned());
-    assert!(!crate::retry::is_retryable_sea_orm_error(&custom));
     assert!(!DbError::from(custom).is_retryable());
 }
 
@@ -230,50 +227,74 @@ fn database_error_kind_ignores_unknown_or_non_driver_signals() {
 }
 
 #[test]
-fn db_error_constructors_preserve_messages() {
+fn db_errors_display_fixed_text() {
     assert_eq!(
-        DbError::database_connection("offline").to_string(),
-        "database connection error: offline"
+        DbError::Inferred {
+            kind: DatabaseErrorKind::SerializationFailure,
+            what: "the row holding the key disappeared",
+        }
+        .to_string(),
+        "the row holding the key disappeared (classified as serialization failure)"
     );
     assert_eq!(
-        DbError::database_operation("bad query").to_string(),
-        "database operation error: bad query"
+        DbError::Timeout {
+            operation: "connect",
+            attempt_timeout: std::time::Duration::from_secs(2),
+        }
+        .to_string(),
+        "database operation connect timed out after 2000 ms"
     );
     assert_eq!(
-        DbError::non_retryable("invalid config").to_string(),
-        "non-retryable error: invalid config"
+        DbError::ReaderAlreadyAttached.to_string(),
+        "the database reader is already attached"
     );
-    assert_eq!(DbError::RetryExhausted.to_string(), "retry exhausted");
+    assert_eq!(
+        DbError::CommitOutcomeUnknown(crate::DriverError::new(
+            crate::DriverStage::Commit,
+            sea_orm::DbErr::Custom("lost".to_owned()),
+        ))
+        .to_string(),
+        "the database commit outcome is unknown"
+    );
 }
 
 #[test]
 fn retryable_classification_matches_error_kind() {
-    assert!(DbError::database_connection("offline").is_retryable());
+    let inferred = |kind| DbError::Inferred {
+        kind,
+        what: "a test conflict",
+    };
     for kind in [
         DatabaseErrorKind::Deadlock,
         DatabaseErrorKind::SerializationFailure,
         DatabaseErrorKind::LockTimeout,
     ] {
         assert!(
-            DbError::database_operation_classified("conflict", kind).is_retryable(),
+            inferred(kind).is_retryable(),
             "{kind:?} should be retryable"
         );
     }
-    // Unclassified operation errors carry no evidence of retry safety.
-    assert!(!DbError::database_operation("locked").is_retryable());
+    // Unclassified driver errors carry no evidence of retry safety.
+    assert!(!DbError::from(sea_orm::DbErr::Custom("locked".to_owned())).is_retryable());
     for kind in [
         DatabaseErrorKind::UniqueConstraint,
         DatabaseErrorKind::ForeignKeyConstraint,
     ] {
         assert!(
-            !DbError::database_operation_classified("constraint", kind).is_retryable(),
+            !inferred(kind).is_retryable(),
             "{kind:?} should not be retryable"
         );
     }
-    assert!(!DbError::RetryExhausted.is_retryable());
-    assert!(!DbError::non_retryable("invalid config").is_retryable());
+    assert!(!DbError::ReaderAlreadyAttached.is_retryable());
+    assert!(
+        !DbError::Timeout {
+            operation: "read",
+            attempt_timeout: std::time::Duration::from_millis(1),
+        }
+        .is_retryable()
+    );
     // A lost connection is classified, but not a transient locking conflict.
-    let lost = DbError::database_operation_classified("eof", DatabaseErrorKind::ConnectionLost);
+    let lost = inferred(DatabaseErrorKind::ConnectionLost);
     assert!(!DatabaseErrorKind::ConnectionLost.is_transient_locking());
     assert!(!lost.is_retryable());
     assert_eq!(
@@ -283,23 +304,22 @@ fn retryable_classification_matches_error_kind() {
 }
 
 #[test]
-fn commit_outcome_unknown_preserves_kind_and_marker() {
-    let error = DbError::commit_outcome_unknown(
-        "connection lost after COMMIT",
-        Some(DatabaseErrorKind::Deadlock),
-    );
+fn commit_outcome_unknown_is_marked_and_not_retryable() {
+    let error = DbError::CommitOutcomeUnknown(crate::DriverError::new(
+        crate::DriverStage::Commit,
+        sea_orm::DbErr::Custom("connection lost after COMMIT".to_owned()),
+    ));
     assert!(error.commit_outcome_is_unknown());
-    assert_eq!(
-        error.database_error_kind(),
-        Some(DatabaseErrorKind::Deadlock)
-    );
+    assert_eq!(error.database_error_kind(), None);
     assert!(!error.is_retryable());
 }
 
 #[test]
-fn sea_orm_errors_are_mapped_to_operation_errors() {
+fn sea_orm_errors_are_driver_errors_at_the_operation_stage() {
     let error = DbError::from(sea_orm::DbErr::Custom("custom failure".to_string()));
 
-    assert!(matches!(error, DbError::DatabaseOperation(_)));
-    assert!(error.to_string().contains("custom failure"));
+    assert!(
+        matches!(&error, DbError::Driver(driver) if driver.stage() == crate::DriverStage::Operation)
+    );
+    assert!(!error.to_string().contains("custom failure"));
 }

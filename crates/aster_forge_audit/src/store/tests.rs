@@ -272,19 +272,17 @@ fn error_texts_are_fixed() {
         format!("{} {}", AuditLogField::Action, AuditLogFieldProblem::Empty),
         "audit log action must not be empty"
     );
-    let database = AuditLogStoreError::Database(aster_forge_db::DbError::database_operation(
-        "duplicate key (entity_name)=(alice)",
+    let database = AuditLogStoreError::Database(aster_forge_db::DbError::from(
+        sea_orm::DbErr::Custom("duplicate key (entity_name)=(alice)".to_owned()),
     ));
     assert_eq!(
         database.to_string(),
         "the audit log database operation failed"
     );
-    assert!(
-        std::error::Error::source(&database)
-            .expect("driver error")
-            .to_string()
-            .contains("alice")
-    );
+    // The driver text stays inside the `DriverError`: not in `Debug`, nor in any source (#261).
+    assert!(std::error::Error::source(&database).is_some());
+    let shown = rendered(&database);
+    assert!(!shown.contains("alice"), "{shown}");
 }
 
 /// A batch folds requests repeating a key with the same content into one entry, whatever their
@@ -431,10 +429,10 @@ fn batch_errors_show_no_values_or_driver_text() {
         ..request()
     };
     let errors = [
-        AuditLogStoreError::Database(aster_forge_db::DbError::database_operation_classified(
-            "duplicate key value (entity_name)=(alice-secret) secret-key",
-            aster_forge_db::DatabaseErrorKind::UniqueConstraint,
-        )),
+        AuditLogStoreError::Database(aster_forge_db::DbError::Inferred {
+            kind: aster_forge_db::DatabaseErrorKind::UniqueConstraint,
+            what: "duplicate key value (entity_name)=(alice-secret) secret-key",
+        }),
         AuditLogStoreError::IdempotencyConflict,
         AuditLogStoreError::InvalidEntry {
             field: AuditLogField::Details,
@@ -465,12 +463,30 @@ fn batch_errors_show_no_values_or_driver_text() {
         }
     }
     let failure = AuditLogBatchError {
-        error: AuditLogStoreError::Database(aster_forge_db::DbError::database_operation(
-            "driver text (alice-secret)",
-        )),
+        error: AuditLogStoreError::Database(aster_forge_db::DbError::from(sea_orm::DbErr::Custom(
+            "driver text (alice-secret)".to_owned(),
+        ))),
         unconfirmed: Vec::new(),
     };
-    let source = std::error::Error::source(&failure).expect("the store error");
-    let driver = std::error::Error::source(source).expect("the driver error");
-    assert!(driver.to_string().contains("alice-secret"));
+    // The driver text stays inside the `DriverError`: no `Debug` or source prints it (#305); only
+    // the never-log accessor returns it.
+    let shown = rendered(&failure);
+    assert!(!shown.contains("alice-secret"), "{shown}");
+    let AuditLogStoreError::Database(aster_forge_db::DbError::Driver(driver)) = &failure.error
+    else {
+        panic!("expected a driver error");
+    };
+    assert!(driver.driver().to_string().contains("alice-secret"));
+}
+
+/// Everything the error prints: its `Debug` and the `Display` of every error in its chain.
+fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut shown = format!("{error:?}");
+    let mut next = Some(error);
+    while let Some(error) = next {
+        shown.push('\n');
+        shown.push_str(&error.to_string());
+        next = error.source();
+    }
+    shown
 }

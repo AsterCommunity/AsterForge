@@ -53,7 +53,6 @@ pub const SYSTEM_CONFIG_PAGE_MAX_LIMIT: u64 = 100;
 
 /// Errors returned by [`SystemConfigStore`]. Match on the variant; the display text is for logs.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum SystemConfigStoreError {
     /// No row has the key.
     #[error("config key '{key}' not found")]
@@ -463,14 +462,14 @@ impl SystemConfigStore {
         .await?;
         // Logged after the commit: a rolled-back seeding changed nothing.
         if report.deprecated_deleted > 0 {
-            tracing::info!(
+            aster_forge_logging::info!(
                 count = report.deprecated_deleted,
                 keys = ?config.deprecated_keys,
                 "deleted deprecated system config keys"
             );
         }
         if report.inserted > 0 {
-            tracing::info!(
+            aster_forge_logging::info!(
                 count = report.inserted,
                 "initialized default configuration items"
             );

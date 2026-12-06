@@ -46,7 +46,7 @@ async fn count<C: ConnectionTrait>(db: &C) -> Result<i64, DbError> {
         ))
         .await
         .map_err(DbError::from)?
-        .ok_or_else(|| DbError::database_operation("count returned no row"))?;
+        .ok_or_else(|| DbError::from(sea_orm::DbErr::Custom("count returned no row".to_owned())))?;
     row.try_get_by_index(0).map_err(DbError::from)
 }
 
@@ -167,13 +167,17 @@ async fn begin_failure_does_not_run_the_callback() {
     .expect_err("begin on a closed pool should fail");
 
     assert!(!ran);
-    assert!(error.to_string().contains("begin read snapshot"), "{error}");
+    // A closed pool hands out no connection: the connect stage, whatever began.
+    assert!(
+        matches!(&error, DbError::Driver(driver) if driver.stage() == crate::DriverStage::Connect),
+        "{error:?}"
+    );
 }
 
 #[tokio::test]
 async fn sqlite_snapshots_pass_no_unsupported_transaction_options() {
     let (_database, handles) = split_handles("read-snapshot-options").await;
-    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
     logs.capture_future(async {
         let txn = begin_read_snapshot(handles.reader())
             .await
@@ -188,7 +192,7 @@ async fn sqlite_snapshots_pass_no_unsupported_transaction_options() {
 #[tokio::test]
 async fn diagnostics_record_the_caller_and_release() {
     let (_database, handles) = split_handles("read-snapshot-diagnostics").await;
-    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let mut caller_line = 0;
     logs.capture_future(async {
         caller_line = line!() + 1;
@@ -203,8 +207,5 @@ async fn diagnostics_record_the_caller_and_release() {
         text.contains(&format!("caller_line={caller_line}")),
         "{text}"
     );
-    assert!(
-        text.contains("outcome=\"read_snapshot_released\""),
-        "{text}"
-    );
+    assert!(text.contains("outcome=read_snapshot_released"), "{text}");
 }

@@ -96,10 +96,8 @@ async fn assert_commit_outcome_unknown(txn: sea_orm::DatabaseTransaction) {
     assert!(
         matches!(
             error,
-            DbError::CommitOutcomeUnknown {
-                kind: Some(DatabaseErrorKind::ConnectionLost),
-                ..
-            }
+            DbError::CommitOutcomeUnknown(ref driver)
+                if driver.kind() == Some(DatabaseErrorKind::ConnectionLost)
         ),
         "{error:?}"
     );

@@ -72,14 +72,47 @@ fn profile_namespace_must_be_a_reverse_dns_identifier() {
     ] {
         let mut invalid = identity();
         invalid.profile_namespace = namespace.into();
-        let error = ValidatableConfig::validate(&invalid)
-            .unwrap_err()
-            .to_string();
+        let error = ValidatableConfig::validate(&invalid).unwrap_err();
+        let aster_forge_config::ConfigCoreError::InvalidSection {
+            section: "observability.identity.profile_namespace",
+            source,
+        } = &error
+        else {
+            panic!("{namespace:?}: {error:?}");
+        };
+        let rule = source
+            .downcast_ref::<aster_forge_utils::reverse_dns::ReverseDnsError>()
+            .unwrap_or_else(|| panic!("{namespace:?}: the rule is the source"));
+        for text in [error.to_string(), rule.to_string(), format!("{error:?}")] {
+            assert!(!text.contains(namespace), "{namespace:?}: {text}");
+        }
+    }
+    // The provider path keeps the rule from the source chain, still without the value.
+    #[cfg(feature = "backend-prometheus")]
+    {
+        let mut config = ObservabilityConfig::default();
+        config.prometheus.enabled = true;
+        let mut invalid = identity();
+        invalid.profile_namespace = "Com.secret".into();
+        let Err(error) = config.create_provider(invalid) else {
+            panic!("an invalid namespace must be refused");
+        };
+        // The typed chain: metrics error → config section error → the reverse-DNS rule.
+        let mut chain = vec![error.to_string()];
+        let mut cause = std::error::Error::source(&error);
+        while let Some(link) = cause {
+            chain.push(link.to_string());
+            cause = link.source();
+        }
         assert!(
-            error.contains("identity.profile_namespace must be a reverse-DNS namespace: "),
-            "{namespace:?}: {error}"
+            chain
+                .iter()
+                .any(|text| text.contains("reverse-DNS identifier")),
+            "{chain:?}"
         );
-        assert!(!error.contains(namespace), "{namespace:?}: {error}");
+        for text in chain.iter().chain([&format!("{error:?}")]) {
+            assert!(!text.contains("secret"), "{text}");
+        }
     }
     let mut valid = identity();
     valid.profile_namespace = "com.astercosm.drive".into();
@@ -120,11 +153,7 @@ fn identity_validation_reports_the_invalid_field() {
         .err()
         .unwrap();
         if cfg!(feature = "backend-prometheus") {
-            assert!(
-                provider_error
-                    .to_string()
-                    .contains(&format!("identity.{field}"))
-            );
+            assert!(error_chain(&provider_error).contains(&format!("identity.{field}")));
         }
         let loader_error = aster_forge_config::load_config(|| {
             Ok::<_, std::convert::Infallible>(IdentityRoot { identity: invalid })
@@ -146,9 +175,8 @@ struct TestSource {
 
 impl ObservabilityConfigSource for TestSource {
     fn validate(&self) -> aster_forge_metrics::MetricResult<()> {
-        ValidatableConfig::validate(&self.config).map_err(|error| {
-            aster_forge_metrics::MetricError::InvalidConfiguration(error.to_string())
-        })
+        ValidatableConfig::validate(&self.config)
+            .map_err(|error| aster_forge_metrics::MetricError::Config(std::sync::Arc::new(error)))
     }
 
     fn environment(&self) -> &str {
@@ -190,11 +218,55 @@ fn provider_preserves_section_diagnostics() {
     };
     let expected = config.validate().unwrap_err().to_string();
     let actual = config.create_provider(identity()).err().unwrap();
-    assert!(actual.to_string().contains(&expected));
     if cfg!(feature = "backend-prometheus") {
+        assert_eq!(actual.to_string(), "the metrics configuration is invalid");
+        assert!(error_chain(&actual).contains(&expected));
         assert!(expected.contains("observability.environment"));
     } else {
-        assert!(expected.contains("backend-prometheus"));
+        // The missing feature is reported as such, before the configuration's own validation.
+        assert!(
+            matches!(
+                actual,
+                aster_forge_metrics::MetricError::InvalidConfiguration {
+                    field: "observability.prometheus",
+                    problem: aster_forge_metrics::MetricConfigProblem::FeatureNotCompiled {
+                        feature: "backend-prometheus"
+                    },
+                }
+            ),
+            "{actual:?}"
+        );
+    }
+}
+
+/// Both public entry points report a missing exporter feature as `FeatureNotCompiled`.
+#[test]
+fn a_missing_exporter_feature_is_reported_as_such() {
+    let mut config = ObservabilityConfig::default();
+    config.otlp_metrics.enabled = true;
+    let from_config = config.create_provider(identity()).err();
+    let from_source = MetricsProvider::create_from_source(&TestSource {
+        config: config.clone(),
+        identity: identity(),
+    })
+    .err();
+    for error in [from_config, from_source] {
+        if cfg!(feature = "otlp") {
+            continue;
+        }
+        let error = error.expect("OTLP without its feature is refused");
+        assert!(
+            matches!(
+                error,
+                aster_forge_metrics::MetricError::InvalidConfiguration {
+                    field: "observability.otlp_metrics",
+                    problem: aster_forge_metrics::MetricConfigProblem::FeatureNotCompiled {
+                        feature: "otlp"
+                    },
+                }
+            ),
+            "{error:?}"
+        );
     }
 }
 
@@ -222,19 +294,11 @@ fn otlp_configuration_retains_field_diagnostics_without_secret_values() {
     let mut config = ObservabilityConfig::default();
     config.otlp_metrics.enabled = true;
     config.otlp_metrics.timeout_seconds = 0;
-    let message = config
-        .create_provider(identity())
-        .err()
-        .unwrap()
-        .to_string();
+    let message = error_chain(&config.create_provider(identity()).err().unwrap());
     assert!(message.contains("otlp_metrics.timeout"));
     config.otlp_metrics.timeout_seconds = 5;
     config.otlp_metrics.endpoint = "https://user:do-not-expose@collector.test/v1/metrics".into();
-    let message = config
-        .create_provider(identity())
-        .err()
-        .unwrap()
-        .to_string();
+    let message = error_chain(&config.create_provider(identity()).err().unwrap());
     assert!(message.contains("otlp_metrics.endpoint"));
     assert!(!message.contains("do-not-expose"));
 }
@@ -253,7 +317,7 @@ fn enabled_basic_auth_requires_the_prometheus_endpoint_whatever_else_is_enabled(
         let error = ValidatableConfig::validate(&config).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "observability.prometheus.basic_auth requires the Prometheus endpoint"
+            "observability.prometheus.basic_auth requires observability.prometheus.enabled"
         );
     }
 
@@ -264,4 +328,16 @@ fn enabled_basic_auth_requires_the_prometheus_endpoint_whatever_else_is_enabled(
         ..auth
     });
     assert!(ValidatableConfig::validate(&config).is_ok());
+}
+
+/// `Display` of an error and each of its sources, as a log line renders the chain.
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(error) = source {
+        text.push_str(": ");
+        text.push_str(&error.to_string());
+        source = error.source();
+    }
+    text
 }

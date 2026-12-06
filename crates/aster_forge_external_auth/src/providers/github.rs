@@ -14,11 +14,12 @@ use crate::driver::{
     ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
 };
 use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
-use crate::{ExternalAuthError, MapExternalAuthErr, Result};
+use crate::{ExternalAuthError, ExternalAuthFieldProblem, ProviderProblem, ProviderStep, Result};
 
 use super::oauth2::{
-    OAuth2ProviderDriver, exchange_code_for_token, fetch_userinfo, oauth2_endpoint_error,
-    oauth2_http_client, profile_from_userinfo, validate_url,
+    OAuth2ProviderDriver, exchange_code_for_token, fetch_userinfo, invalid_response,
+    oauth2_endpoint_error, oauth2_http_client, profile_from_userinfo, request_failed,
+    require_client_id, require_url, validate_url,
 };
 
 const GITHUB_AUTHORIZATION_URL: &str = "https://github.com/login/oauth/authorize";
@@ -88,9 +89,10 @@ impl ExternalAuthProviderDriver for GitHubProviderDriver {
         provider: &ExternalAuthProviderConfig,
         callback: ExternalAuthCallback,
     ) -> Result<ExternalAuthProfile> {
-        let pkce_verifier = callback.pkce_verifier.ok_or_else(|| {
-            ExternalAuthError::database_operation("stored GitHub OAuth2 PKCE verifier is missing")
-        })?;
+        let pkce_verifier = callback.pkce_verifier.ok_or(ExternalAuthError::stored(
+            "pkce_verifier",
+            ExternalAuthFieldProblem::Missing,
+        ))?;
         let provider = github_oauth2_config(provider);
         let http_client = oauth2_http_client(&provider)?;
         let token = exchange_code_for_token(
@@ -112,32 +114,15 @@ impl ExternalAuthProviderDriver for GitHubProviderDriver {
         &self,
         provider: &ExternalAuthProviderConfig,
     ) -> Result<ExternalAuthProviderTestResult> {
-        if provider.client_id.trim().is_empty() {
-            return Err(ExternalAuthError::validation_error("client_id is required"));
-        }
+        require_client_id(provider)?;
         let provider = github_oauth2_config(provider);
-        let authorization_url = provider.authorization_url.as_deref().ok_or_else(|| {
-            ExternalAuthError::validation_error("GitHub authorization URL is missing")
-        })?;
-        let token_url = provider
-            .token_url
-            .as_deref()
-            .ok_or_else(|| ExternalAuthError::validation_error("GitHub token URL is missing"))?;
-        let userinfo_url = provider
-            .userinfo_url
-            .as_deref()
-            .ok_or_else(|| ExternalAuthError::validation_error("GitHub userinfo URL is missing"))?;
-        validate_url(
-            authorization_url,
-            "authorization_url",
-            ExternalAuthError::validation_error,
-        )?;
-        validate_url(token_url, "token_url", ExternalAuthError::validation_error)?;
-        validate_url(
-            userinfo_url,
-            "userinfo_url",
-            ExternalAuthError::validation_error,
-        )?;
+        let authorization_url =
+            require_url(provider.authorization_url.as_deref(), "authorization_url")?;
+        let token_url = require_url(provider.token_url.as_deref(), "token_url")?;
+        let userinfo_url = require_url(provider.userinfo_url.as_deref(), "userinfo_url")?;
+        validate_url(authorization_url, "authorization_url")?;
+        validate_url(token_url, "token_url")?;
+        validate_url(userinfo_url, "userinfo_url")?;
 
         Ok(ExternalAuthProviderTestResult {
             provider: self.descriptor().display_name.to_string(),
@@ -202,21 +187,15 @@ async fn fetch_verified_primary_email(
         .header(header::ACCEPT, "application/json")
         .send()
         .await
-        .map_external_auth_err_ctx(
-            "GitHub user emails request failed",
-            ExternalAuthError::auth_invalid_credentials,
-        )?;
+        .map_err(|error| request_failed(ProviderStep::Emails, error))?;
     if !response.status().is_success() {
-        return Err(oauth2_endpoint_error(response, "GitHub user emails request").await);
+        return Err(oauth2_endpoint_error(response, ProviderStep::Emails).await);
     }
 
     let emails = response
         .json::<Vec<GitHubEmail>>()
         .await
-        .map_external_auth_err_ctx(
-            "GitHub user emails response is invalid",
-            ExternalAuthError::auth_invalid_credentials,
-        )?;
+        .map_err(|error| invalid_response(ProviderStep::Emails, error))?;
     select_verified_primary_email(emails)
 }
 
@@ -226,11 +205,7 @@ fn github_emails_url(provider: &ExternalAuthProviderConfig) -> Result<String> {
         .as_deref()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or(GITHUB_USERINFO_URL);
-    let mut parsed = validate_url(
-        userinfo_url,
-        "userinfo_url",
-        ExternalAuthError::config_error,
-    )?;
+    let mut parsed = validate_url(userinfo_url, "userinfo_url")?;
     let path = parsed.path().trim_end_matches('/');
     parsed.set_path(&format!("{path}/emails"));
     parsed.set_query(None);
@@ -248,7 +223,10 @@ fn select_verified_primary_email(emails: Vec<GitHubEmail>) -> Result<Option<Stri
         return Ok(None);
     };
     aster_forge_validation::email::validate_email(&email).map_err(|_| {
-        ExternalAuthError::auth_invalid_credentials("GitHub primary email is invalid")
+        ExternalAuthError::provider(
+            ProviderStep::Emails,
+            ProviderProblem::InvalidClaim { claim: "email" },
+        )
     })?;
     Ok(Some(email))
 }
@@ -363,10 +341,15 @@ mod tests {
         .expect_err("invalid verified primary email should fail");
 
         assert!(
-            error
-                .to_string()
-                .contains("GitHub primary email is invalid")
+            matches!(
+                &error,
+                ExternalAuthError::Provider(failure)
+                    if failure.step() == ProviderStep::Emails
+                        && failure.problem() == ProviderProblem::InvalidClaim { claim: "email" }
+            ),
+            "{error:?}"
         );
+        assert!(!error.to_string().contains("not-an-email"));
     }
     #[test]
     fn dedicated_provider_never_preserves_untrusted_destinations() {

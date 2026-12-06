@@ -88,10 +88,10 @@ async fn assert_contends_fails_an_attempt_that_succeeds() {
 async fn assert_contends_fails_another_database_error() {
     assert_contends(
         async {
-            Err::<(), _>(DbError::database_operation_classified(
-                "duplicate",
-                DatabaseErrorKind::UniqueConstraint,
-            ))
+            Err::<(), _>(DbError::Inferred {
+                kind: DatabaseErrorKind::UniqueConstraint,
+                what: "duplicate",
+            })
         },
         |error| Some(error),
     )

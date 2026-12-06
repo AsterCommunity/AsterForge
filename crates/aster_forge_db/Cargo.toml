@@ -18,7 +18,7 @@ links = "aster_forge_db"
 
 [package.metadata.aster-forge]
 layer = "L0"
-same-layer-deps = ["aster_forge_api", "aster_forge_tls", "aster_forge_utils"]
+same-layer-deps = ["aster_forge_api", "aster_forge_logging", "aster_forge_tls", "aster_forge_utils"]
 # One TLS backend per crate (#166); the generic all-features run keeps the first.
 exclusive-features = [["rustls-aws-lc-rs", "rustls-ring", "native-tls"]]
 
@@ -173,6 +173,16 @@ services = ["postgres", "mysql"]
 tests = ["connection_lost"]
 checks = ["test"]
 
+# Real driver errors carry SQL, rejected values and the user of a refused login in their text; a
+# `DbError` prints none of it, only the stage, the SQLSTATE or `MySQL` error number and the kind
+# (#305, `driver_error`).
+[[package.metadata.aster-forge.test]]
+name = "driver-error"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["driver_error"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
 # The default backend (rustls with aws-lc-rs); `test-support` and `database-container-tests` are
 # test-only.
@@ -180,6 +190,7 @@ features = []
 
 [dependencies]
 aster_forge_api = { workspace = true }
+aster_forge_logging.workspace = true
 aster_forge_utils = { workspace = true }
 async-trait.workspace = true
 chrono = { workspace = true, features = ["clock"] }
@@ -195,7 +206,6 @@ aster_forge_tls.workspace = true
 url.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tracing.workspace = true
 uuid.workspace = true
 
 [features]
@@ -238,8 +248,9 @@ test-support = ["tokio/sync"]
 
 [dev-dependencies]
 tokio-util.workspace = true
+aster_forge_logging = { workspace = true, features = ["test-support"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }
-aster_forge_test = { workspace = true, features = ["mysql", "postgres", "logs"] }
+aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 futures.workspace = true
 serde_json.workspace = true
 # The throwaway server `tests/connection_lost.rs` shuts down (never a suite's shared one).
@@ -266,6 +277,11 @@ required-features = ["sqlite"]
 [[test]]
 name = "credentialed_databases"
 path = "tests/credentialed_databases.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "driver_error"
+path = "tests/driver_error.rs"
 required-features = ["database-container-tests"]
 
 [[test]]

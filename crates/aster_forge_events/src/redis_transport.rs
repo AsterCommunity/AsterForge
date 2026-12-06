@@ -234,7 +234,10 @@ impl RedisEventSubscription {
             };
             match message.get_payload::<String>() {
                 Ok(payload) => return Ok(payload),
-                Err(error) => tracing::warn!(%error, "failed to decode Redis event payload"),
+                Err(error) => aster_forge_logging::warn!(
+                    error = &error as &dyn std::error::Error,
+                    "failed to decode Redis event payload"
+                ),
             }
         }
     }

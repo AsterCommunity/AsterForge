@@ -92,21 +92,14 @@ impl MemoryCloudFilesStore {
         }
     }
 
-    fn store_error(
-        kind: CloudFilesStoreErrorKind,
-        context: impl Into<String>,
-    ) -> CloudFilesStoreError {
+    fn store_error(kind: CloudFilesStoreErrorKind, context: &'static str) -> CloudFilesStoreError {
         CloudFilesStoreError::new(kind, context)
     }
 
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "this adapter is passed directly to Result::map_err and therefore owns the source error"
-    )]
-    fn transition_error(error: CloudFilesCoreError) -> CloudFilesStoreError {
+    fn transition_error(_error: CloudFilesCoreError) -> CloudFilesStoreError {
         Self::store_error(
             CloudFilesStoreErrorKind::InvalidTransition,
-            error.to_string(),
+            "the core model refused the transition",
         )
     }
 

@@ -5,13 +5,13 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use aster_forge_logging::test_support::CapturedLogs;
 use aster_forge_tasks::{
     ClaimedTaskExecutionConfig, ClaimedTaskExecutionStore, ExecutableTaskRecord, Result,
     TaskCoreError, TaskDispatchOutcome, TaskExecutionContext, TaskHeartbeatOutcome,
     TaskHeartbeatStore, TaskLease, TaskPermanentFailure, TaskRecord, TaskRetryClass,
     TaskRetryUpdate, default_task_retry_delay_secs, process_claimed_task, task_lease_expires_at,
 };
-use aster_forge_test::logs::CapturedLogs;
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
@@ -48,7 +48,8 @@ impl ExecutableTaskRecord<&'static str> for Record {
 
 #[derive(Clone)]
 struct Store {
-    result: Result<()>,
+    /// The one result `process_task` returns (`TaskCoreError` is not `Clone`).
+    result: Arc<Mutex<Option<Result<()>>>>,
     pending: bool,
     processed: Arc<AtomicBool>,
     acknowledge_cancel: Arc<AtomicBool>,
@@ -57,7 +58,7 @@ struct Store {
 impl Store {
     fn new(result: Result<()>) -> Self {
         Self {
-            result,
+            result: Arc::new(Mutex::new(Some(result))),
             pending: false,
             processed: Arc::default(),
             acknowledge_cancel: Arc::default(),
@@ -84,7 +85,7 @@ impl ClaimedTaskExecutionStore<Record, &'static str> for Store {
         if self.pending {
             std::future::pending::<()>().await;
         }
-        self.result.clone()
+        self.result.lock().unwrap().take().unwrap_or(Ok(()))
     }
     async fn confirm_task_succeeded(&self, _: &Record, _: TaskLease) -> Result<bool> {
         Ok(true)
@@ -141,6 +142,14 @@ impl ClaimedTaskExecutionStore<Record, &'static str> for Store {
     fn wake_dispatcher(&self) {}
 }
 
+/// A failure whose source carries a canary that must never reach the logs.
+fn canary() -> TaskCoreError {
+    TaskCoreError::Io {
+        operation: "creating the task temp dir",
+        source: std::io::Error::other("SECRET-payload-canary"),
+    }
+}
+
 async fn execute(store: Store, attempt: i32, canceled: bool) -> Result<TaskDispatchOutcome> {
     process_claimed_task(
         store,
@@ -162,9 +171,9 @@ async fn execute(store: Store, attempt: i32, canceled: bool) -> Result<TaskDispa
 
 #[tokio::test]
 async fn outcomes_control_stop_drop_and_sensitive_error_redaction() {
-    let logs = CapturedLogs::default();
+    let logs = CapturedLogs::new();
     logs.capture_future(async {
-        for (result, attempt) in [(Ok(()), 0), (Err(TaskCoreError::io("SECRET-payload-canary")), 0), (Err(TaskCoreError::io("SECRET-payload-canary")), 2)] {
+        for (result, attempt) in [(Ok(()), 0), (Err(canary()), 0), (Err(canary()), 2)] {
             let outcome = execute(Store::new(result), attempt, false).await.unwrap();
             assert_eq!(outcome.succeeded + outcome.retried + outcome.failed, 1);
         }
@@ -190,13 +199,13 @@ async fn outcomes_control_stop_drop_and_sensitive_error_redaction() {
     for field in [
         "task_id=7",
         "processing_token=2",
-        "outcome=\"succeeded\"",
-        "outcome=\"retry\"",
-        "outcome=\"failed\"",
-        "outcome=\"canceled\"",
-        "reason=\"lease_lost\"",
-        "reason=\"renewal_timeout\"",
-        "reason=\"shutdown\"",
+        "outcome=succeeded",
+        "outcome=retry",
+        "outcome=failed",
+        "outcome=canceled",
+        "reason=lease_lost",
+        "reason=renewal_timeout",
+        "reason=shutdown",
         "durable outcome unknown",
     ] {
         assert!(text.contains(field), "missing {field}: {text}");

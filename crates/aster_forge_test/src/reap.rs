@@ -59,6 +59,10 @@ enum Verdict {
 /// Panics when Docker can't be reached or listed, when a removal fails for another reason, and
 /// when this checkout still has unlabelled containers from an older `aster_forge_test`, which
 /// would block the labelled replacements; each message names the command that fixes it.
+#[expect(
+    clippy::print_stderr,
+    reason = "test support runs without a logging subscriber; the reaper reports what it removed on the test's stderr"
+)]
 pub async fn reap_orphaned_containers(suite: &TestContainerSuite) -> Vec<String> {
     let docker = testcontainers::core::client::docker_client_instance()
         .await

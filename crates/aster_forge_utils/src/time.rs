@@ -107,7 +107,6 @@ pub(crate) fn canonical(at: DateTime<Utc>) -> DateTime<Utc> {
 
 /// Why [`storable`] refused a timestamp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum TimestampProblem {
     /// The time falls inside a leap second (chrono's `23:59:60`), which the backends store
     /// differently or not at all.

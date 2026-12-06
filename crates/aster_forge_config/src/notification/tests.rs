@@ -871,7 +871,9 @@ async fn reload_supervisor_keeps_subscription_after_reconcile_error() {
             let worker_reconcile_attempts = worker_reconcile_attempts.clone();
             async move {
                 worker_reconcile_attempts.fetch_add(1, Ordering::SeqCst);
-                Err(ConfigCoreError::store("temporary reconcile failure"))
+                Err(ConfigCoreError::store(std::io::Error::other(
+                    "temporary reconcile failure",
+                )))
             }
         };
         let mut reload = move |_| {
@@ -1121,7 +1123,9 @@ async fn reload_worker_keeps_listening_after_reload_error() {
                 async move {
                     let attempt = observed.fetch_add(1, Ordering::SeqCst);
                     if attempt == 0 {
-                        Err(ConfigCoreError::store("temporary reload failure"))
+                        Err(ConfigCoreError::store(std::io::Error::other(
+                            "temporary reload failure",
+                        )))
                     } else {
                         Ok(())
                     }
@@ -1203,7 +1207,9 @@ async fn reload_worker_observes_decisions_and_reload_errors() {
                 async move {
                     let attempt = observed_attempts.fetch_add(1, Ordering::SeqCst);
                     if attempt == 0 {
-                        Err(ConfigCoreError::store("temporary reload failure"))
+                        Err(ConfigCoreError::store(std::io::Error::other(
+                            "temporary reload failure",
+                        )))
                     } else {
                         Ok(())
                     }

@@ -50,6 +50,7 @@ features = ["fmt", "log", "test-support"]
 default = ["fmt"]
 # The tracing-subscriber fmt output: text or JSON, to stdout or a (rolling) file, non-blocking.
 fmt = [
+    "dep:serde_json",
     "dep:tracing-appender",
     "tracing-subscriber/ansi",
     "tracing-subscriber/fmt",
@@ -65,6 +66,7 @@ test-support = []
 log.workspace = true
 pin-project-lite.workspace = true
 serde.workspace = true
+serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 tracing = { workspace = true, features = ["std"] }
 tracing-appender = { workspace = true, optional = true }

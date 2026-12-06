@@ -7,7 +7,9 @@ use tracing::field::{Field, Visit};
 /// An event's message and fields, or a span's fields, rendered once.
 ///
 /// Fields `tracing-log` adds to a bridged `log` record (`log.target`, `log.file`, ...) are
-/// skipped; the normalized metadata carries them.
+/// skipped; the normalized metadata carries them. An error value (`error = &e as &dyn Error`)
+/// renders as the text output does: its `Display`, then `<name>.sources=[..]` with the `Display`
+/// of each source when it has any, so the cause chain is in the value.
 #[derive(Debug, Default)]
 pub(crate) struct Fields {
     pub(crate) message: String,
@@ -21,6 +23,25 @@ impl Visit for Fields {
             name if name.starts_with("log.") => {}
             name => self.fields.push((name, value.to_owned())),
         }
+    }
+
+    fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
+        let Some(source) = value.source() else {
+            self.record_debug(field, &format_args!("{value}"));
+            return;
+        };
+        let mut rendered = format!("{value} {}.sources=[", field.name());
+        for (index, source) in
+            std::iter::successors(Some(source), |source| source.source()).enumerate()
+        {
+            if index > 0 {
+                rendered.push_str(", ");
+            }
+            // Writing to a String cannot fail.
+            let _ = write!(rendered, "{source}");
+        }
+        rendered.push(']');
+        self.record_debug(field, &format_args!("{rendered}"));
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {

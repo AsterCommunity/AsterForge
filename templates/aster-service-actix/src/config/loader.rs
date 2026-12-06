@@ -39,7 +39,7 @@ pub fn load() -> Result<super::AppConfig> {
         normalize_paths(&mut config, &path)?;
         Ok(config)
     })?;
-    tracing::info!(path = %path.display(), "loaded configuration file");
+    aster_forge_logging::info!(config_file = %path.display(), "loaded configuration file");
     Ok(loaded)
 }
 

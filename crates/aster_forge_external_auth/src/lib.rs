@@ -52,15 +52,18 @@ pub use driver::{
     ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
     ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
 };
-pub use error::{ExternalAuthError, MapExternalAuthErr, Result};
+pub use error::{
+    ExternalAuthError, ExternalAuthFieldProblem, OAuth2ErrorCode, ProviderFailure, ProviderProblem,
+    ProviderReply, ProviderStep, Result,
+};
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
 pub use registry::{ExternalAuthProviderRegistry, default_registry};
 #[cfg(feature = "store")]
 pub use store::{
-    DOMAIN, ExternalAuthField, ExternalAuthFieldProblem, ExternalAuthStoreError, ExternalIdentity,
-    ExternalIdentityStore, IdentityCursor, IdentityId, IdentityNamespace, IdentityPage,
-    IdentitySubject, MAX_IDENTITY_PAGE, ProviderId,
+    DOMAIN, ExternalAuthField, ExternalAuthStoreError, ExternalIdentity, ExternalIdentityStore,
+    IdentityCursor, IdentityId, IdentityNamespace, IdentityPage, IdentitySubject,
+    MAX_IDENTITY_PAGE, ProviderId,
 };
 pub use types::{
     EXTERNAL_AUTH_TYPE_STORAGE_LEN, ExternalAuthProtocol, ExternalAuthProviderKind,
@@ -88,11 +91,10 @@ pub(crate) fn outbound_http_user_agent(provider: &driver::ExternalAuthProviderCo
 pub(crate) fn default_outbound_http_client(
     provider: &driver::ExternalAuthProviderConfig,
     timeout: std::time::Duration,
-    purpose: &str,
 ) -> error::Result<aster_forge_http::HttpClient> {
     aster_forge_http::HttpClient::builder()
         .timeout(timeout)
         .user_agent(outbound_http_user_agent(provider))
         .build()
-        .map_err(|error| error::ExternalAuthError::internal_error(format!("{purpose}: {error}")))
+        .map_err(error::ExternalAuthError::HttpClient)
 }

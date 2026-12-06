@@ -57,7 +57,7 @@ local / S3-style adapter 做具体对象操作时优先用更明确的 helper：
 - `normalize_object_key()`：用于 get/put/delete/metadata 这类具体对象操作；会拒绝空值和 root-like 输入。
 - `normalize_object_prefix()`：用于 list/prefix scope；空值和 root-like 输入会映射成空 prefix。
 
-产品侧应该把 `StorageCoreError::InvalidObjectKey` 映射为配置错误或 bad request，取决于输入来源。
+产品侧应该把 `StorageCoreError::InvalidObjectKey(ObjectKeyProblem)` 映射为配置错误或 bad request，取决于输入来源。`ObjectKeyProblem` 说明原因（`ParentSegment`、`DrivePrefix`、`NamespaceRoot`），`Display` 不含 key 本身（#307）。
 
 接入注意点：
 
@@ -81,6 +81,7 @@ local / S3-style adapter 做具体对象操作时优先用更明确的 helper：
 - endpoint 必须是 `http://` 或 `https://`，并且必须包含 host。
 - endpoint 会去掉尾部 `/`，并拒绝 query string / fragment。
 - bucket 会 trim，空值返回 `S3ConfigError::MissingBucket`。
+- endpoint 不合法返回 `S3ConfigError::InvalidEndpoint(S3EndpointProblem)`（`HasFragment`、`NotUri`、`MissingScheme`、`NotHttpScheme`、`MissingHost`、`HasQuery`）。`S3ConfigError` 实现 `std::error::Error`，`Display` 不含 endpoint 本身（#307）。
 
 S3 adapter 仍然负责：
 

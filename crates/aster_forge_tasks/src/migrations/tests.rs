@@ -31,6 +31,22 @@ fn the_entity_uses_the_migration_names() {
 
 /// The key columns are exactly as wide as the key's limits, so every valid key fits and the
 /// schema-equals-entity tests tie the entry's widths to the same numbers.
+/// A legacy import's database failure prints no driver text: not in `Display`, `Debug` or any
+/// source (#261).
+#[test]
+fn import_database_errors_print_no_driver_text() {
+    let error = legacy::ScheduledTaskImportError::from(sea_orm::DbErr::Custom(
+        "driver says task secret-task-id".to_owned(),
+    ));
+    let mut shown = format!("{error:?}");
+    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(&error);
+    while let Some(error) = next {
+        shown.push_str(&error.to_string());
+        next = error.source();
+    }
+    assert!(!shown.contains("secret-task-id"), "{shown}");
+}
+
 #[test]
 fn the_key_columns_are_the_key_limits() {
     use sea_orm::{ColumnTrait, ColumnType, sea_query::StringLen};

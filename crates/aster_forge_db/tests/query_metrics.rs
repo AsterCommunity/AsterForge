@@ -206,8 +206,7 @@ async fn attach_on_a_fresh_sqlite_file_after_the_migration_without_metrics() {
 }
 
 fn assert_already_attached(error: &DbError) {
-    assert!(matches!(error, DbError::NonRetryable(_)), "{error}");
-    assert!(error.to_string().contains("already attached"), "{error}");
+    assert!(matches!(error, DbError::ReaderAlreadyAttached), "{error}");
 }
 
 #[tokio::test]
@@ -274,14 +273,17 @@ async fn open_rejects_an_invalid_configuration_before_connecting() {
                 Some("user".into()),
                 None,
             ),
-            "must not already include userinfo",
+            "must not include userinfo",
         ),
     ] {
         assert!(config.validate().is_err());
         let started = std::time::Instant::now();
         let error = Database::connect(&config).open().await.unwrap_err();
-        assert!(matches!(error, DbError::NonRetryable(_)), "{error}");
-        assert!(error.to_string().contains(expected), "{error}");
+        assert!(matches!(error, DbError::Config(_)), "{error}");
+        assert!(!error.is_retryable());
+        let text = std::error::Error::source(&error)
+            .map_or_else(|| error.to_string(), ToString::to_string);
+        assert!(text.contains(expected), "{text}");
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
     // The boundary: one connection is valid.

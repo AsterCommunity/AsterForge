@@ -18,6 +18,11 @@ pub enum AppError {
     /// Runtime configuration or config-sync failure.
     #[error("config error: {0}")]
     Config(String),
+    /// A Forge configuration error. Its text is fixed; the cause (for a failed load, the
+    /// parser's message, which can quote a secret) is read only through
+    /// [`AppError::operator_detail`].
+    #[error("config error: {0}")]
+    ConfigCore(aster_forge_config::ConfigCoreError),
     /// Mail delivery failure.
     #[error("mail delivery error: {0}")]
     Mail(String),
@@ -26,24 +31,36 @@ pub enum AppError {
     Io(String),
 }
 
+/// The error and every source, joined by `: `. Forge's database errors print no driver text
+/// (the raw driver error stays behind `DriverError::driver()`), so the chain is safe to log.
+pub(crate) fn chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(next) = source {
+        text.push_str(": ");
+        text.push_str(&next.to_string());
+        source = next.source();
+    }
+    text
+}
+
 impl From<aster_forge_db::DbError> for AppError {
     fn from(error: aster_forge_db::DbError) -> Self {
-        Self::Database(error.to_string())
+        Self::Database(chain(&error))
     }
 }
 
 impl From<aster_forge_mail::MailOutboxStoreError> for AppError {
     fn from(error: aster_forge_mail::MailOutboxStoreError) -> Self {
-        // The display text names the operation; the driver detail is in the source chain.
-        let detail = std::error::Error::source(&error)
-            .map_or_else(String::new, |source| format!(": {source}"));
-        Self::Database(format!("{error}{detail}"))
+        // The display text names the operation; the classification is in the source chain.
+        Self::Database(chain(&error))
     }
 }
 
 impl From<sea_orm::DbErr> for AppError {
     fn from(error: sea_orm::DbErr) -> Self {
-        Self::Database(error.to_string())
+        // Through `DbError`: the raw driver text (SQL, values) stays out of the message.
+        Self::from(aster_forge_db::DbError::from(error))
     }
 }
 
@@ -55,7 +72,21 @@ impl From<aster_forge_runtime::AsterRuntimeError> for AppError {
 
 impl From<aster_forge_config::ConfigCoreError> for AppError {
     fn from(error: aster_forge_config::ConfigCoreError) -> Self {
-        Self::Config(error.to_string())
+        Self::ConfigCore(error)
+    }
+}
+
+impl AppError {
+    /// The full text for the operator at startup (stderr or the startup log): for a Forge
+    /// configuration error it includes the loader's or the section's own message, with the line
+    /// and column of a parse error. Never return it to a client or put it in a response: it may
+    /// quote config values, secrets included.
+    #[must_use]
+    pub fn operator_detail(&self) -> String {
+        match self {
+            Self::ConfigCore(error) => format!("config error: {}", error.operator_detail()),
+            other => other.to_string(),
+        }
     }
 }
 
