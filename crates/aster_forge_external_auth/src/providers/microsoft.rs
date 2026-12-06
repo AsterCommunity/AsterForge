@@ -16,12 +16,16 @@ use crate::driver::{
     ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
 };
 use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
-use crate::{ExternalAuthError, MapExternalAuthErr, Result};
+use crate::{
+    ExternalAuthError, ExternalAuthFieldProblem, ProviderFailure, ProviderProblem, ProviderStep,
+    Result,
+};
 use aster_forge_utils::net::is_loopback_host;
 
 use super::oidc::{
-    OIDC_RESPONSE_MAX_BYTES, OidcClient, oidc_http_client, profile_from_id_token,
-    start_authorization_with_oidc_client,
+    OIDC_RESPONSE_MAX_BYTES, OidcClient, discovery_failed, id_token_rejected, no_token_endpoint,
+    oidc_http_client, profile_from_id_token, redirect_url, start_authorization_with_oidc_client,
+    stored_nonce_and_verifier, stored_redirect_uri, token_exchange_failed,
 };
 
 const MICROSOFT_DEFAULT_TENANT: &str = "common";
@@ -196,67 +200,57 @@ fn microsoft_effective_issuer_url(provider: &ExternalAuthProviderConfig) -> Resu
     if starts_with_http_url(issuer_url) {
         return normalize_microsoft_issuer_url(issuer_url);
     }
-    normalize_microsoft_tenant_or_issuer_url(Some(issuer_url.to_string()))?
-        .ok_or_else(|| ExternalAuthError::validation_error("Microsoft issuer URL is missing"))
+    normalize_microsoft_tenant_or_issuer_url(Some(issuer_url.to_string()))?.ok_or(
+        ExternalAuthError::invalid("issuer_url", ExternalAuthFieldProblem::Empty),
+    )
 }
 
 async fn exchange_microsoft_callback(
     provider: &ExternalAuthProviderConfig,
     callback: ExternalAuthCallback,
 ) -> Result<ExternalAuthProfile> {
-    let nonce = callback
-        .nonce
-        .ok_or_else(|| ExternalAuthError::database_operation("stored OIDC nonce is missing"))?;
-    let pkce_verifier = callback.pkce_verifier.clone().ok_or_else(|| {
-        ExternalAuthError::database_operation("stored OIDC PKCE verifier is missing")
-    })?;
+    let (nonce, pkce_verifier) = stored_nonce_and_verifier(&callback)?;
     let metadata = discover_microsoft_provider(provider).await?;
     let client = build_client_from_metadata(provider, &callback.redirect_uri, metadata.clone())?;
     let http_client = oidc_http_client(provider)?;
     let token_request = client
         .exchange_code(openidconnect::AuthorizationCode::new(callback.code))
-        .map_external_auth_err_ctx(
-            "OIDC provider metadata missing token endpoint",
-            ExternalAuthError::config_error,
-        )?;
+        .map_err(no_token_endpoint)?;
     let token_response = token_request
         .set_pkce_verifier(openidconnect::PkceCodeVerifier::new(pkce_verifier))
-        .set_redirect_uri(std::borrow::Cow::Owned(
-            openidconnect::RedirectUrl::new(callback.redirect_uri.clone())
-                .map_external_auth_err_ctx(
-                    "invalid stored OIDC redirect URI",
-                    ExternalAuthError::database_operation,
-                )?,
-        ))
+        .set_redirect_uri(std::borrow::Cow::Owned(stored_redirect_uri(
+            &callback.redirect_uri,
+        )?))
         .request_async(&http_client)
         .await
-        .map_external_auth_err_ctx(
-            "OIDC token exchange failed",
-            ExternalAuthError::auth_invalid_credentials,
-        )?;
+        .map_err(token_exchange_failed)?;
 
-    let id_token = token_response.extra_fields().id_token().ok_or_else(|| {
-        ExternalAuthError::auth_invalid_credentials("OIDC token response missing id_token")
-    })?;
+    let id_token = token_response
+        .extra_fields()
+        .id_token()
+        .ok_or(ExternalAuthError::provider(
+            ProviderStep::TokenExchange,
+            ProviderProblem::MissingField { field: "id_token" },
+        ))?;
     let verifier = CoreIdTokenVerifier::new_public_client(
         ClientId::new(provider.client_id.clone()),
-        IssuerUrl::new(provider.require_issuer_url()?.to_string()).map_external_auth_err_ctx(
-            "invalid Microsoft issuer URL",
-            ExternalAuthError::validation_error,
-        )?,
+        IssuerUrl::new(provider.require_issuer_url()?.to_string()).map_err(|error| {
+            ExternalAuthError::invalid("issuer_url", ExternalAuthFieldProblem::NotUrl(error))
+        })?,
         metadata.jwks().clone(),
     )
     .require_issuer_match(false);
     let nonce = Nonce::new(nonce);
     let claims = id_token
         .claims(&verifier, &nonce)
-        .map_external_auth_err_ctx(
-            "OIDC ID token verification failed",
-            ExternalAuthError::auth_invalid_credentials,
-        )?;
+        .map_err(id_token_rejected)?;
     let mut profile = profile_from_id_token(claims)?;
     apply_microsoft_profile_overrides(&mut profile);
-    validate_microsoft_token_issuer(provider.require_issuer_url()?, &profile.identity_namespace)?;
+    validate_microsoft_token_issuer(
+        provider.require_issuer_url()?,
+        &profile.identity_namespace,
+        ProviderStep::IdToken,
+    )?;
     Ok(profile)
 }
 
@@ -276,9 +270,14 @@ async fn test_microsoft_provider(
     provider: &ExternalAuthProviderConfig,
 ) -> Result<ExternalAuthProviderTestResult> {
     let metadata = discover_microsoft_provider(provider).await?;
-    let token_endpoint = metadata.token_endpoint().ok_or_else(|| {
-        ExternalAuthError::validation_error("OIDC discovery metadata missing token_endpoint")
-    })?;
+    let token_endpoint = metadata
+        .token_endpoint()
+        .ok_or(ExternalAuthError::provider(
+            ProviderStep::Discovery,
+            ProviderProblem::MissingField {
+                field: "token_endpoint",
+            },
+        ))?;
     let jwks_key_count = metadata.jwks().keys().len();
     Ok(ExternalAuthProviderTestResult {
         provider: "Microsoft".to_string(),
@@ -322,11 +321,7 @@ fn build_client_from_metadata(
         .clone()
         .filter(|secret| !secret.is_empty())
         .map(openidconnect::ClientSecret::new);
-    let redirect_uri = openidconnect::RedirectUrl::new(redirect_uri.to_string())
-        .map_external_auth_err_ctx(
-            "invalid OIDC redirect URI",
-            ExternalAuthError::validation_error,
-        )?;
+    let redirect_uri = redirect_url(redirect_uri)?;
     Ok(CoreClient::from_provider_metadata(
         metadata,
         ClientId::new(provider.client_id.clone()),
@@ -346,57 +341,60 @@ async fn discover_microsoft_provider(
         .get(discovery_url.as_str())
         .send()
         .await
-        .map_external_auth_err_ctx("OIDC discovery failed", ExternalAuthError::validation_error)?;
+        .map_err(|error| {
+            ExternalAuthError::from(
+                ProviderFailure::new(ProviderStep::Discovery, ProviderProblem::Request)
+                    .with_raw(error),
+            )
+        })?;
     let status = response.status();
     if !status.is_success() {
-        return Err(ExternalAuthError::validation_error(format!(
-            "OIDC discovery failed: HTTP status code {status} at {discovery_url}"
-        )));
+        return Err(ExternalAuthError::provider(
+            ProviderStep::Discovery,
+            ProviderProblem::Status {
+                status: status.as_u16(),
+                error_code: None,
+            },
+        ));
     }
+    // The body reader reports its failure as text, which may quote the transport error: drop it.
     let body = aster_forge_http::read_reqwest_body_limited(
         response,
         "Microsoft OIDC discovery response",
         OIDC_RESPONSE_MAX_BYTES,
-        ExternalAuthError::validation_error,
+        |_| ExternalAuthError::provider(ProviderStep::Discovery, ProviderProblem::InvalidResponse),
     )
     .await?;
-    let metadata: CoreProviderMetadata = serde_json::from_slice(&body).map_external_auth_err_ctx(
-        "OIDC discovery metadata parse failed",
-        ExternalAuthError::validation_error,
-    )?;
+    let metadata: CoreProviderMetadata = serde_json::from_slice(&body).map_err(|error| {
+        ExternalAuthError::from(
+            ProviderFailure::new(ProviderStep::Discovery, ProviderProblem::InvalidResponse)
+                .with_raw(error),
+        )
+    })?;
     validate_microsoft_discovery_issuer(configured_issuer, metadata.issuer().as_str())?;
     let jwks = CoreJsonWebKeySet::fetch_async(metadata.jwks_uri(), &http_client)
         .await
-        .map_external_auth_err_ctx(
-            "OIDC JWKS fetch failed",
-            ExternalAuthError::validation_error,
-        )?;
+        .map_err(|error| discovery_failed(ProviderStep::Jwks, error))?;
     Ok(metadata.set_jwks(jwks))
 }
 
 fn microsoft_discovery_url(configured_issuer: &str) -> Result<reqwest::Url> {
-    let issuer = reqwest::Url::parse(configured_issuer).map_external_auth_err_ctx(
-        "invalid Microsoft issuer URL",
-        ExternalAuthError::validation_error,
-    )?;
+    let issuer = parse_issuer_url(configured_issuer)?;
     if issuer.scheme() == "https" && issuer.host_str() == Some(MICROSOFT_LOGIN_HOST) {
         let tenant = microsoft_tenant_from_issuer_url(&issuer)?;
-        return reqwest::Url::parse(&format!(
+        // A canonical tenant is a known alias or a UUID, so this URL always parses.
+        return parse_issuer_url(&format!(
             "{MICROSOFT_LOGIN_BASE}/{tenant}/v2.0/.well-known/openid-configuration"
-        ))
-        .map_external_auth_err_ctx(
-            "invalid Microsoft discovery URL",
-            ExternalAuthError::validation_error,
-        );
+        ));
     }
     append_well_known_openid_configuration(issuer)
 }
 
 fn append_well_known_openid_configuration(mut issuer: reqwest::Url) -> Result<reqwest::Url> {
     {
-        let mut paths = issuer
-            .path_segments_mut()
-            .map_err(|()| ExternalAuthError::validation_error("invalid Microsoft issuer URL"))?;
+        let mut paths = issuer.path_segments_mut().map_err(|()| {
+            ExternalAuthError::invalid("issuer_url", ExternalAuthFieldProblem::NotHierarchical)
+        })?;
         paths.pop_if_empty();
         paths.push(".well-known");
         paths.push("openid-configuration");
@@ -413,25 +411,16 @@ fn validate_microsoft_discovery_issuer(
     if configured_issuer == discovery_issuer {
         return Ok(());
     }
-    let configured = reqwest::Url::parse(configured_issuer).map_external_auth_err_ctx(
-        "invalid configured Microsoft issuer URL",
-        ExternalAuthError::validation_error,
-    )?;
+    let configured = parse_issuer_url(configured_issuer)?;
     if configured.scheme() == "http" && configured.host_str().is_some_and(is_loopback_host) {
-        return Err(ExternalAuthError::validation_error(
-            "Microsoft discovery issuer does not match configured provider",
-        ));
+        return Err(rejected_discovery_issuer(ProviderProblem::IssuerMismatch));
     }
     if configured.scheme() != "https" || configured.host_str() != Some(MICROSOFT_LOGIN_HOST) {
-        return Err(ExternalAuthError::validation_error(
-            "Microsoft discovery issuer is not trusted",
-        ));
+        return Err(rejected_discovery_issuer(ProviderProblem::UntrustedIssuer));
     }
     let configured_tenant = microsoft_tenant_from_issuer_url(&configured)?;
     if !is_microsoft_multi_tenant_alias(&configured_tenant) {
-        return Err(ExternalAuthError::validation_error(
-            "Microsoft discovery issuer does not match configured provider",
-        ));
+        return Err(rejected_discovery_issuer(ProviderProblem::IssuerMismatch));
     }
     // Microsoft tenant-independent metadata returns a templated issuer instead
     // of the exact configured alias, for example common -> {tenantid}.
@@ -439,10 +428,19 @@ fn validate_microsoft_discovery_issuer(
     if discovery_issuer == expected_template {
         return Ok(());
     }
-    validate_microsoft_token_issuer(configured_issuer, discovery_issuer).map_err(|_| {
-        ExternalAuthError::validation_error(
-            "Microsoft discovery issuer does not match configured provider",
-        )
+    validate_microsoft_token_issuer(configured_issuer, discovery_issuer, ProviderStep::Discovery)
+        .map_err(|_| rejected_discovery_issuer(ProviderProblem::IssuerMismatch))
+}
+
+/// The discovery document's issuer is not the configured one.
+fn rejected_discovery_issuer(problem: ProviderProblem) -> ExternalAuthError {
+    ExternalAuthError::provider(ProviderStep::Discovery, problem)
+}
+
+/// Parses a configured issuer URL (or one derived from it).
+fn parse_issuer_url(value: &str) -> Result<reqwest::Url> {
+    reqwest::Url::parse(value).map_err(|error| {
+        ExternalAuthError::invalid("issuer_url", ExternalAuthFieldProblem::NotUrl(error))
     })
 }
 
@@ -454,21 +452,26 @@ fn microsoft_issuer_url_for_tenant(tenant: &str) -> String {
 /// Normalizes a full Microsoft issuer URL and rejects non-Microsoft hosts.
 fn normalize_microsoft_issuer_url(value: &str) -> Result<String> {
     let normalized = value.trim_end_matches('/');
-    let parsed = reqwest::Url::parse(normalized).map_external_auth_err_ctx(
-        "invalid Microsoft issuer URL",
-        ExternalAuthError::validation_error,
-    )?;
+    let parsed = parse_issuer_url(normalized)?;
     if parsed.scheme() == "http" && parsed.host_str().is_some_and(is_loopback_host) {
         return Ok(normalized.to_string());
     }
     if parsed.scheme() != "https" || parsed.host_str() != Some(MICROSOFT_LOGIN_HOST) {
-        return Err(ExternalAuthError::validation_error(
-            "Microsoft issuer URL must use login.microsoftonline.com",
+        return Err(ExternalAuthError::invalid(
+            "issuer_url",
+            ExternalAuthFieldProblem::NotMicrosoftHost,
         ));
     }
-    if parsed.query().is_some() || parsed.fragment().is_some() {
-        return Err(ExternalAuthError::validation_error(
-            "Microsoft issuer URL must not include query or fragment",
+    if parsed.query().is_some() {
+        return Err(ExternalAuthError::invalid(
+            "issuer_url",
+            ExternalAuthFieldProblem::HasQuery,
+        ));
+    }
+    if parsed.fragment().is_some() {
+        return Err(ExternalAuthError::invalid(
+            "issuer_url",
+            ExternalAuthFieldProblem::HasFragment,
         ));
     }
     let tenant = microsoft_tenant_from_issuer_url(&parsed)?;
@@ -477,24 +480,24 @@ fn normalize_microsoft_issuer_url(value: &str) -> Result<String> {
 
 /// Extracts and validates the tenant segment from a Microsoft issuer URL.
 fn microsoft_tenant_from_issuer_url(parsed: &reqwest::Url) -> Result<String> {
+    let not_issuer_path = || {
+        ExternalAuthError::invalid(
+            "issuer_url",
+            ExternalAuthFieldProblem::NotMicrosoftIssuerPath,
+        )
+    };
     let segments = parsed
         .path_segments()
-        .ok_or_else(|| ExternalAuthError::validation_error("Microsoft issuer URL missing tenant"))?
+        .ok_or_else(not_issuer_path)?
         .collect::<Vec<_>>();
     if segments.len() != 2 || !segments[1].eq_ignore_ascii_case("v2.0") {
-        return Err(ExternalAuthError::validation_error(
-            "Microsoft issuer URL must end with /{tenant}/v2.0",
-        ));
+        return Err(not_issuer_path());
     }
     canonicalize_microsoft_tenant(segments[0])
 }
 
 fn microsoft_tenant_from_issuer_string(value: &str) -> Result<String> {
-    let parsed = reqwest::Url::parse(value).map_external_auth_err_ctx(
-        "invalid Microsoft issuer URL",
-        ExternalAuthError::validation_error,
-    )?;
-    microsoft_tenant_from_issuer_url(&parsed)
+    microsoft_tenant_from_issuer_url(&parse_issuer_url(value)?)
 }
 
 /// Validates the issuer returned by the ID token against Microsoft tenant rules.
@@ -503,40 +506,41 @@ fn microsoft_tenant_from_issuer_string(value: &str) -> Result<String> {
 /// `common`, `organizations`, and `consumers` may receive tokens issued by a
 /// concrete tenant under `login.microsoftonline.com`, constrained by each
 /// alias' account-type semantics.
-fn validate_microsoft_token_issuer(configured_issuer: &str, token_issuer: &str) -> Result<()> {
+fn validate_microsoft_token_issuer(
+    configured_issuer: &str,
+    token_issuer: &str,
+    step: ProviderStep,
+) -> Result<()> {
     if configured_issuer == token_issuer {
         return Ok(());
     }
-    let configured = reqwest::Url::parse(configured_issuer).map_external_auth_err_ctx(
-        "invalid configured Microsoft issuer URL",
-        ExternalAuthError::validation_error,
-    )?;
-    let token = reqwest::Url::parse(token_issuer).map_external_auth_err_ctx(
-        "invalid Microsoft token issuer",
-        ExternalAuthError::auth_invalid_credentials,
-    )?;
+    let configured = parse_issuer_url(configured_issuer)?;
+    let invalid_issuer =
+        || ExternalAuthError::provider(step, ProviderProblem::InvalidClaim { claim: "issuer" });
+    let token = reqwest::Url::parse(token_issuer).map_err(|_| invalid_issuer())?;
     if configured.scheme() == "http" && configured.host_str().is_some_and(is_loopback_host) {
-        return Err(ExternalAuthError::auth_invalid_credentials(
-            "OIDC issuer does not match configured provider",
+        return Err(ExternalAuthError::provider(
+            step,
+            ProviderProblem::IssuerMismatch,
         ));
     }
     if configured.host_str() != Some(MICROSOFT_LOGIN_HOST)
         || token.host_str() != Some(MICROSOFT_LOGIN_HOST)
         || token.scheme() != "https"
     {
-        return Err(ExternalAuthError::auth_invalid_credentials(
-            "Microsoft token issuer is not trusted",
+        return Err(ExternalAuthError::provider(
+            step,
+            ProviderProblem::UntrustedIssuer,
         ));
     }
     let configured_tenant = microsoft_tenant_from_issuer_url(&configured)?;
-    let token_tenant = microsoft_tenant_from_issuer_url(&token).map_err(|_| {
-        ExternalAuthError::auth_invalid_credentials("Microsoft token issuer is invalid")
-    })?;
+    let token_tenant = microsoft_tenant_from_issuer_url(&token).map_err(|_| invalid_issuer())?;
     if is_microsoft_token_tenant_allowed_for_configured_tenant(&configured_tenant, &token_tenant) {
         return Ok(());
     }
-    Err(ExternalAuthError::auth_invalid_credentials(
-        "OIDC issuer does not match configured provider",
+    Err(ExternalAuthError::provider(
+        step,
+        ProviderProblem::IssuerMismatch,
     ))
 }
 
@@ -560,8 +564,9 @@ fn validate_microsoft_tenant(tenant: &str) -> Result<()> {
     if is_microsoft_multi_tenant_alias(tenant) || is_microsoft_tenant_id(tenant) {
         return Ok(());
     }
-    Err(ExternalAuthError::validation_error(
-        "Microsoft tenant must be common, organizations, consumers, or a tenant ID",
+    Err(ExternalAuthError::invalid(
+        "tenant",
+        ExternalAuthFieldProblem::NotMicrosoftTenant,
     ))
 }
 
@@ -813,6 +818,7 @@ mod tests {
             validate_microsoft_token_issuer(
                 &format!("https://login.microsoftonline.com/{configured_tenant}/v2.0"),
                 &format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0"),
+                ProviderStep::IdToken,
             )
             .expect("multi-tenant issuer should accept concrete tenant token issuer");
         }
@@ -820,12 +826,14 @@ mod tests {
             validate_microsoft_token_issuer(
                 &format!("https://login.microsoftonline.com/{configured_tenant}/v2.0"),
                 &format!("https://login.microsoftonline.com/{MICROSOFT_ACCOUNT_TENANT_ID}/v2.0"),
+                ProviderStep::IdToken,
             )
             .expect("Microsoft Account tenant issuer should match consumer-capable aliases");
         }
         validate_microsoft_token_issuer(
             &format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0"),
             &format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0"),
+            ProviderStep::IdToken,
         )
         .expect("specific tenant should accept exact issuer");
     }
@@ -848,11 +856,20 @@ mod tests {
 
     #[test]
     fn microsoft_discovery_validation_rejects_template_for_specific_tenant() {
-        validate_microsoft_discovery_issuer(
+        let error = validate_microsoft_discovery_issuer(
             &format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0"),
             "https://login.microsoftonline.com/{tenantid}/v2.0",
         )
         .expect_err("specific tenant discovery should not accept template issuer");
+        assert!(
+            matches!(
+                &error,
+                ExternalAuthError::Provider(failure)
+                    if failure.step() == ProviderStep::Discovery
+                        && failure.problem() == ProviderProblem::IssuerMismatch
+            ),
+            "{error:?}"
+        );
     }
 
     #[test]
@@ -879,9 +896,19 @@ mod tests {
                 "http://127.0.0.1:4000".to_string(),
             ),
         ] {
+            let error = validate_microsoft_token_issuer(&configured, &token, ProviderStep::IdToken)
+                .expect_err("the issuer is refused");
             assert!(
-                validate_microsoft_token_issuer(&configured, &token).is_err(),
-                "{configured} should reject {token}"
+                matches!(
+                    &error,
+                    ExternalAuthError::Provider(failure)
+                        if failure.step() == ProviderStep::IdToken
+                            && matches!(
+                                failure.problem(),
+                                ProviderProblem::IssuerMismatch | ProviderProblem::UntrustedIssuer
+                            )
+                ),
+                "{configured} should reject {token}: {error:?}"
             );
         }
     }

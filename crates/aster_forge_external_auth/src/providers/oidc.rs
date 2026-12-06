@@ -17,7 +17,10 @@ use openidconnect::{
 use openidconnect::{EndpointMaybeSet, EndpointNotSet, EndpointSet};
 
 use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
-use crate::{ExternalAuthError, MapExternalAuthErr, Result};
+use crate::{
+    ExternalAuthError, ExternalAuthFieldProblem, OAuth2ErrorCode, ProviderFailure, ProviderProblem,
+    ProviderReply, ProviderStep, Result,
+};
 
 use crate::driver::{
     ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile,
@@ -119,50 +122,37 @@ impl ExternalAuthProviderDriver for OidcProviderDriver {
         provider: &ExternalAuthProviderConfig,
         callback: ExternalAuthCallback,
     ) -> Result<ExternalAuthProfile> {
-        let nonce = callback
-            .nonce
-            .ok_or_else(|| ExternalAuthError::database_operation("stored OIDC nonce is missing"))?;
-        let pkce_verifier = callback.pkce_verifier.ok_or_else(|| {
-            ExternalAuthError::database_operation("stored OIDC PKCE verifier is missing")
-        })?;
+        let (nonce, pkce_verifier) = stored_nonce_and_verifier(&callback)?;
         let client = build_client(provider, &callback.redirect_uri).await?;
         let http_client = oidc_http_client(provider)?;
         let token_request = client
             .exchange_code(AuthorizationCode::new(callback.code))
-            .map_external_auth_err_ctx(
-                "OIDC provider metadata missing token endpoint",
-                ExternalAuthError::config_error,
-            )?;
+            .map_err(no_token_endpoint)?;
         let token_response = token_request
             .set_pkce_verifier(PkceCodeVerifier::new(pkce_verifier))
-            .set_redirect_uri(Cow::Owned(
-                RedirectUrl::new(callback.redirect_uri.clone()).map_external_auth_err_ctx(
-                    "invalid stored OIDC redirect URI",
-                    ExternalAuthError::database_operation,
-                )?,
-            ))
+            .set_redirect_uri(Cow::Owned(stored_redirect_uri(&callback.redirect_uri)?))
             .request_async(&http_client)
             .await
-            .map_external_auth_err_ctx(
-                "OIDC token exchange failed",
-                ExternalAuthError::auth_invalid_credentials,
-            )?;
+            .map_err(token_exchange_failed)?;
 
-        let id_token = token_response.extra_fields().id_token().ok_or_else(|| {
-            ExternalAuthError::auth_invalid_credentials("OIDC token response missing id_token")
-        })?;
+        let id_token =
+            token_response
+                .extra_fields()
+                .id_token()
+                .ok_or(ExternalAuthError::provider(
+                    ProviderStep::TokenExchange,
+                    ProviderProblem::MissingField { field: "id_token" },
+                ))?;
         let verifier = client.id_token_verifier();
         let nonce = Nonce::new(nonce);
         let claims = id_token
             .claims(&verifier, &nonce)
-            .map_external_auth_err_ctx(
-                "OIDC ID token verification failed",
-                ExternalAuthError::auth_invalid_credentials,
-            )?;
+            .map_err(id_token_rejected)?;
         let profile = profile_from_id_token(claims)?;
         if profile.identity_namespace != provider.require_issuer_url()? {
-            return Err(ExternalAuthError::auth_invalid_credentials(
-                "OIDC issuer does not match configured provider",
+            return Err(ExternalAuthError::provider(
+                ProviderStep::IdToken,
+                ProviderProblem::IssuerMismatch,
             ));
         }
         Ok(profile)
@@ -173,9 +163,14 @@ impl ExternalAuthProviderDriver for OidcProviderDriver {
         provider: &ExternalAuthProviderConfig,
     ) -> Result<ExternalAuthProviderTestResult> {
         let metadata = discover_provider(provider).await?;
-        let token_endpoint = metadata.token_endpoint().ok_or_else(|| {
-            ExternalAuthError::validation_error("OIDC discovery metadata missing token_endpoint")
-        })?;
+        let token_endpoint = metadata
+            .token_endpoint()
+            .ok_or(ExternalAuthError::provider(
+                ProviderStep::Discovery,
+                ProviderProblem::MissingField {
+                    field: "token_endpoint",
+                },
+            ))?;
         let authorization_endpoint = metadata.authorization_endpoint().as_str().to_string();
         let token_endpoint = token_endpoint.as_str().to_string();
         let jwks_key_count = metadata.jwks().keys().len();
@@ -239,11 +234,7 @@ pub(super) fn oidc_http_client(provider: &ExternalAuthProviderConfig) -> Result<
             client: client.clone(),
         });
     }
-    let client = crate::default_outbound_http_client(
-        provider,
-        std::time::Duration::from_secs(15),
-        "failed to build OIDC HTTP client",
-    )?;
+    let client = crate::default_outbound_http_client(provider, std::time::Duration::from_secs(15))?;
     Ok(OidcHttpClient { client })
 }
 
@@ -251,24 +242,13 @@ pub(super) async fn build_client(
     provider: &ExternalAuthProviderConfig,
     redirect_uri: &str,
 ) -> Result<OidcClient> {
-    let http_client = oidc_http_client(provider)?;
-    let issuer = IssuerUrl::new(provider.require_issuer_url()?.to_string())
-        .map_external_auth_err_ctx(
-            "invalid OIDC issuer URL",
-            ExternalAuthError::validation_error,
-        )?;
-    let metadata = CoreProviderMetadata::discover_async(issuer, &http_client)
-        .await
-        .map_external_auth_err_ctx("OIDC discovery failed", ExternalAuthError::validation_error)?;
+    let metadata = discover_provider(provider).await?;
     let client_secret = provider
         .client_secret
         .clone()
         .filter(|secret| !secret.is_empty())
         .map(ClientSecret::new);
-    let redirect_uri = RedirectUrl::new(redirect_uri.to_string()).map_external_auth_err_ctx(
-        "invalid OIDC redirect URI",
-        ExternalAuthError::validation_error,
-    )?;
+    let redirect_uri = redirect_url(redirect_uri)?;
     Ok(CoreClient::from_provider_metadata(
         metadata,
         ClientId::new(provider.client_id.clone()),
@@ -281,23 +261,145 @@ pub(super) async fn discover_provider(
     provider: &ExternalAuthProviderConfig,
 ) -> Result<CoreProviderMetadata> {
     let http_client = oidc_http_client(provider)?;
-    let issuer = IssuerUrl::new(provider.require_issuer_url()?.to_string())
-        .map_external_auth_err_ctx(
-            "invalid OIDC issuer URL",
-            ExternalAuthError::validation_error,
-        )?;
+    let issuer = IssuerUrl::new(provider.require_issuer_url()?.to_string()).map_err(|error| {
+        ExternalAuthError::invalid("issuer_url", ExternalAuthFieldProblem::NotUrl(error))
+    })?;
     CoreProviderMetadata::discover_async(issuer, &http_client)
         .await
-        .map_external_auth_err_ctx("OIDC discovery failed", ExternalAuthError::validation_error)
+        .map_err(|error| discovery_failed(ProviderStep::Discovery, error))
 }
 
-fn validate_oidc_required_claim(value: &str, field: &str, max_len: usize) -> Result<String> {
+/// The nonce and PKCE verifier the product stored for a callback.
+pub(super) fn stored_nonce_and_verifier(
+    callback: &ExternalAuthCallback,
+) -> Result<(String, String)> {
+    let nonce = callback.nonce.clone().ok_or(ExternalAuthError::stored(
+        "nonce",
+        ExternalAuthFieldProblem::Missing,
+    ))?;
+    let pkce_verifier = callback
+        .pkce_verifier
+        .clone()
+        .ok_or(ExternalAuthError::stored(
+            "pkce_verifier",
+            ExternalAuthFieldProblem::Missing,
+        ))?;
+    Ok((nonce, pkce_verifier))
+}
+
+/// The redirect URI the product stored for a callback.
+pub(super) fn stored_redirect_uri(redirect_uri: &str) -> Result<RedirectUrl> {
+    RedirectUrl::new(redirect_uri.to_string()).map_err(|error| {
+        ExternalAuthError::stored("redirect_uri", ExternalAuthFieldProblem::NotUrl(error))
+    })
+}
+
+/// The redirect URI the product passed to start a sign-in.
+pub(super) fn redirect_url(redirect_uri: &str) -> Result<RedirectUrl> {
+    RedirectUrl::new(redirect_uri.to_string()).map_err(|error| {
+        ExternalAuthError::invalid("redirect_uri", ExternalAuthFieldProblem::NotUrl(error))
+    })
+}
+
+/// The provider metadata has no token endpoint.
+pub(super) fn no_token_endpoint(error: openidconnect::ConfigurationError) -> ExternalAuthError {
+    ProviderFailure::new(
+        ProviderStep::Discovery,
+        ProviderProblem::MissingField {
+            field: "token_endpoint",
+        },
+    )
+    .with_raw(error)
+    .into()
+}
+
+/// A failed discovery or JWKS fetch, classified by `openidconnect`'s variant.
+pub(super) fn discovery_failed<RE>(
+    step: ProviderStep,
+    error: openidconnect::DiscoveryError<RE>,
+) -> ExternalAuthError
+where
+    RE: std::error::Error + Send + Sync + 'static,
+{
+    let problem = match &error {
+        openidconnect::DiscoveryError::Request(_) => ProviderProblem::Request,
+        openidconnect::DiscoveryError::Response(status, _, _) if !status.is_success() => {
+            ProviderProblem::Status {
+                status: status.as_u16(),
+                error_code: None,
+            }
+        }
+        // `openidconnect` reports only an issuer mismatch as a validation error.
+        openidconnect::DiscoveryError::Validation(_) => ProviderProblem::IssuerMismatch,
+        // `Response` with a success status (a wrong content type), `Parse`, `UrlParse`, `Other`
+        // and any variant `openidconnect` adds (the enum is non-exhaustive).
+        _ => ProviderProblem::InvalidResponse,
+    };
+    ProviderFailure::new(step, problem).with_raw(error).into()
+}
+
+/// A failed token exchange: an `OAuth2` error response keeps its code and text.
+pub(super) fn token_exchange_failed<RE>(
+    error: openidconnect::RequestTokenError<
+        RE,
+        openidconnect::StandardErrorResponse<openidconnect::core::CoreErrorResponseType>,
+    >,
+) -> ExternalAuthError
+where
+    RE: std::error::Error + Send + Sync + 'static,
+{
+    let (problem, reply) = match &error {
+        openidconnect::RequestTokenError::ServerResponse(response) => {
+            let code = response.error().as_ref();
+            (
+                ProviderProblem::Refused {
+                    error_code: Some(OAuth2ErrorCode::parse(code)),
+                },
+                Some(ProviderReply::new(
+                    Some(code),
+                    response.error_description().map(String::as_str),
+                    None,
+                )),
+            )
+        }
+        openidconnect::RequestTokenError::Request(_) => (ProviderProblem::Request, None),
+        openidconnect::RequestTokenError::Parse(..)
+        | openidconnect::RequestTokenError::Other(_) => (ProviderProblem::InvalidResponse, None),
+    };
+    let failure = ProviderFailure::new(ProviderStep::TokenExchange, problem);
+    let failure = match reply {
+        Some(reply) => failure.with_reply(reply),
+        None => failure,
+    };
+    failure.with_raw(error).into()
+}
+
+/// The ID token failed `openidconnect`'s signature, audience, expiry or nonce check.
+pub(super) fn id_token_rejected(
+    error: openidconnect::ClaimsVerificationError,
+) -> ExternalAuthError {
+    ProviderFailure::new(ProviderStep::IdToken, ProviderProblem::IdTokenRejected)
+        .with_raw(error)
+        .into()
+}
+
+fn validate_oidc_required_claim(
+    value: &str,
+    claim: &'static str,
+    max_len: usize,
+) -> Result<String> {
     if value.is_empty() || value.len() > max_len || value.chars().any(char::is_control) {
-        return Err(ExternalAuthError::auth_invalid_credentials(format!(
-            "{field} claim is invalid"
-        )));
+        return Err(invalid_claim(claim));
     }
     Ok(value.to_string())
+}
+
+/// An ID token claim the driver cannot use.
+fn invalid_claim(claim: &'static str) -> ExternalAuthError {
+    ExternalAuthError::provider(
+        ProviderStep::IdToken,
+        ProviderProblem::InvalidClaim { claim },
+    )
 }
 
 fn truncate_to_utf8_boundary(value: &str, max_len: usize) -> String {
@@ -343,20 +445,18 @@ pub(super) fn profile_from_id_token(
         .map(|email| email.as_str().trim().to_string())
         .filter(|email| !email.is_empty());
     if let Some(email) = email.as_deref() {
-        aster_forge_validation::email::validate_email(email).map_err(|_| {
-            ExternalAuthError::auth_invalid_credentials("OIDC email claim is invalid")
-        })?;
+        aster_forge_validation::email::validate_email(email).map_err(|_| invalid_claim("email"))?;
     }
 
     Ok(ExternalAuthProfile {
         identity_namespace: validate_oidc_required_claim(
             claims.issuer().as_str(),
-            "OIDC issuer",
+            "issuer",
             OIDC_ISSUER_MAX_LEN,
         )?,
         subject: validate_oidc_required_claim(
             claims.subject().as_str(),
-            "OIDC subject",
+            "subject",
             OIDC_SUBJECT_MAX_LEN,
         )?,
         email,
@@ -451,6 +551,6 @@ mod injected_transport_tests {
                 .unwrap(),
         );
         let client = oidc_http_client(&provider).unwrap();
-        super::super::test_support::assert_injected_timeout(client.client).await;
+        crate::providers::test_support::assert_injected_timeout(client.client).await;
     }
 }

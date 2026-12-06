@@ -115,7 +115,6 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = { workspace = true, optional = true }
 thiserror.workspace = true
-tracing.workspace = true
 utoipa = { workspace = true, optional = true }
 url.workspace = true
 
@@ -126,7 +125,7 @@ actix-web.workspace = true
 aster_forge_db = { workspace = true, features = ["test-support"] }
 # The backends the tests run on, selected as a product does (#293).
 aster_forge_db_migration = { workspace = true, features = ["test-support", "sqlite", "postgres", "mysql"] }
-aster_forge_test = { workspace = true, features = ["logs", "mysql", "postgres"] }
+aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }
 tokio.workspace = true
 uuid.workspace = true
