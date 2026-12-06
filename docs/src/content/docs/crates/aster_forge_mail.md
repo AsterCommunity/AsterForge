@@ -49,7 +49,7 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 
 主要类型和函数：
 
-- `MailConfigError`
+- `MailConfigError { field: MailConfigField, problem: MailConfigProblem }`
 - `MailConfigResult<T>`
 - `MailRuntimeSettings`
 - `parse_smtp_port(value)`
@@ -58,22 +58,25 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 - `normalize_mail_address_config_value(value)`
 - `normalize_mail_name_config_value(value)`
 - `normalize_mail_security_config_value(value)`
-- `normalize_mail_template_subject_config_value(key, value)`
-- `normalize_mail_template_body_config_value(key, value)`
+- `normalize_mail_template_subject_config_value(value)`
+- `normalize_mail_template_body_config_value(value)`
 - `DEFAULT_MAIL_SMTP_PORT`
 - `DEFAULT_MAIL_SECURITY`
 - `MAIL_TEMPLATE_MAX_SUBJECT_LEN`
 - `MAIL_TEMPLATE_MAX_BODY_LEN`
+- `MAIL_FROM_NAME_MAX_LEN`
 
 这些 helper 只处理产品无关的存储值规范化：
 
 - SMTP host 会 trim、转小写，空值表示未配置，非空值不能包含空白字符。
 - SMTP port 必须是 `1..=65535` 的整数。
 - sender address 会 trim、转小写，空值表示未配置，非空值必须符合 Aster 轻量 email 规则。
-- sender name 会 trim，最长 128 字符。
+- sender name 会 trim，最长 128 字节。
 - mail security 接受 `true/false`、`1/0`、`yes/no`、`on/off`，存储为 `true` / `false`。
-- template subject 会 trim，不能为空，不能包含换行，最长 255 字符。
+- template subject 会 trim，不能为空，不能包含换行，最长 255 字节。
 - template body 会把 CRLF/CR 规范化成 LF，不能为空，最长 64 KiB。
+
+拒绝时返回 `MailConfigError { field, problem }`：`field` 是 `MailConfigField`（`SmtpHost`、`SmtpPort`、`FromAddress`、`FromName`、`Security`、`TemplateSubject`、`TemplateBody`，`as_str()` 给出 snake_case 标签），`problem` 是 `MailConfigProblem`（`Empty`、`ContainsWhitespace`、`MultipleLines`、`TooLong { max_bytes }`、`NotAPort`、`NotABoolean`、`InvalidEmail(ValidationErrorKind)`）。`Display` 只写设置名和规则（如 `invalid mail setting smtp_port: must be an integer between 1 and 65535`），从不包含取值，也不包含产品的配置 key：模板 normalizer 不再接收 `key`，产品自己把错误挂到 key 上（例如 `ConfigCoreError::rejected_value(key, error)`）。
 
 `MailRuntimeSettings` 是发送前的产品无关 SMTP 设置快照：
 
@@ -93,9 +96,9 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 示例：
 
 ```rust
-pub fn normalize_mail_security_config_value(value: &str) -> Result<String> {
+fn normalize_mail_security(key: &str, value: &str) -> ConfigCoreResult<String> {
     aster_forge_mail::normalize_mail_security_config_value(value)
-        .map_err(|error| AsterError::validation_error(error.to_string()))
+        .map_err(|error| ConfigCoreError::rejected_value(key, error))
 }
 ```
 

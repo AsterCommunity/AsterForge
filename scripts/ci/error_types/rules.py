@@ -30,10 +30,12 @@ from error_types.model import (
     LOG_MACROS,
     MESSAGE_FIELDS,
     NOT_SECRET_SUFFIX,
+    OPERATOR_DETAIL_CALLERS,
     RAW_DRIVER_TYPES,
     SECRET_NAME,
     SECRET_TYPES,
     STRING_TYPES,
+    TYPE_IDENTIFIER_FIELDS,
     Finding,
     Item,
 )
@@ -99,7 +101,11 @@ def item_findings(path: str, item: Item) -> Iterator[Finding]:
                 and (
                     (field.name.isdigit() and (hand_written or field.name in shown))
                     or field.name in MESSAGE_FIELDS
-                    or (field.name in shown and field.name not in IDENTIFIER_FIELDS)
+                    or (
+                        field.name in shown
+                        and field.name not in IDENTIFIER_FIELDS
+                        and field.name not in TYPE_IDENTIFIER_FIELDS.get(item.name, ())
+                    )
                 )
             ]
             if messages:
@@ -156,15 +162,52 @@ def logged_displays(arguments: Node) -> Iterator[tuple[Node, str]]:
             yield token, f"{text(token)}.to_string()"
 
 
+def operator_detail_sites(nodes: list[Node]) -> Iterator[Node]:
+    """The `.` of each `.operator_detail(..)` call among `nodes` (macro arguments included) outside
+    an `operator_detail` accessor, which may compose another error's detail."""
+    for node in nodes:
+        if node.child_count or text(node) != "operator_detail":
+            continue
+        dot = node.prev_sibling
+        if dot is None or dot.type != ".":
+            continue
+        parent = node.parent
+        if parent is not None and parent.type == "field_expression":
+            call = parent.parent
+            called = (
+                call is not None and call.type == "call_expression" and call.child_by_field_name("function") == parent
+            )
+        else:
+            following = node.next_sibling
+            called = following is not None and following.type == "token_tree" and text(following).startswith("(")
+        if called and enclosing_scopes(node, frozenset({"function_item"}))[-1:] != ["operator_detail"]:
+            yield dot
+
+
 def file_findings(path: str, source: str, test_file: bool = False) -> tuple[list[Finding], list[str]]:
-    """The violations in one file and its test-only `mod x;` declarations. Raises
-    `rust_syntax.UnparsableSource` when the grammar does not parse the file."""
+    """The violations in one file and its test-only `mod x;` declarations. A file under
+    `templates/` is product code (rendered as cargo-generate would first): only R4's
+    `operator_detail` reads apply to it. Raises `rust_syntax.UnparsableSource` when the grammar
+    does not parse the file."""
     tree = parse_checked(path, source)
     modules: list[str] = []
     nodes = list(production_nodes(tree.root_node, modules))
     if test_file or is_test_file(tree):
         return [], modules
     findings: list[Finding] = []
+    if path not in OPERATOR_DETAIL_CALLERS:
+        findings += [
+            Finding(
+                path,
+                line(site),
+                "R4",
+                "::".join(enclosing_scopes(site)) or "-",
+                "`.operator_detail()` outside the startup paths (OPERATOR_DETAIL_CALLERS)",
+            )
+            for site in operator_detail_sites(nodes)
+        ]
+    if path.startswith("templates/"):
+        return findings, modules
     for node in nodes:
         if node.type in ("struct_item", "enum_item"):
             findings += item_findings(path, read_item(node))

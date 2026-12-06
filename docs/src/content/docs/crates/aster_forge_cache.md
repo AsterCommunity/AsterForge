@@ -302,6 +302,8 @@ if filter.contains("short-code") {
 
 同一 filter 只允许一个 active rebuild。重建期间再次调用 `start_rebuild()` 或 `clear()` 会返回 `BloomError::RebuildInProgress`，避免清空并发写入 buffer。
 
+`new()`、`clear()` 和 `start_rebuild()` 在 `false_positive_rate` 不在 (0, 1) 开区间内（含 NaN）时返回 `BloomError::InvalidFalsePositiveRate`，读不到随机种子时返回 `BloomError::SeedUnavailable`。
+
 ## 健康检查
 
 需要 Cargo feature：`runtime-component`。

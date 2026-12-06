@@ -9,7 +9,7 @@ title: "RFC 0002：在 Cargo 元数据中声明 crate 的测试计划"
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#195](https://github.com/AsterCommunity/AsterForge/issues/195) |
 | 相关 | RFC 0001（#178）、#171、#166、#173、#175 |
-| 修订 | 2026-12-03：第 1 阶段实现回写字段改动（`tests` 可以写 `lib`，新增 `test-args`、`examples`，`checks` 增加 `doctest`，`toolchain` 可以钉 nightly 日期，`services` 只能在 Linux 上）；未决问题 2 已解决：一个 job 对应“包 × 系统 × 工具链”，测试集作为其中的步骤；“不靠运行就能通过的一律失败”扩展到没写 `tests` 时按 feature 构建出的每个 target（#200 review）；同日：macOS 的 job 每次运行合并为每个工具链一个批处理 job；2026-12-06：回写第 3 阶段（#266、#267）：隐式的 `feature-builds` 测试集在每个 PR 上检查各 crate 关闭默认 feature、以及每个 feature 单独开启时能否编译；全量验证改由 crate 测试运行这些配置的测试，不再整个 workspace 跑一次 `cargo hack`；覆盖率的 feature 列表取自不需要服务、在 Linux 上运行测试的测试集 |
+| 修订 | 2026-12-03：第 1 阶段实现回写字段改动（`tests` 可以写 `lib`，新增 `test-args`、`examples`，`checks` 增加 `doctest`，`toolchain` 可以钉 nightly 日期，`services` 只能在 Linux 上）；未决问题 2 已解决：一个 job 对应“包 × 系统 × 工具链”，测试集作为其中的步骤；“不靠运行就能通过的一律失败”扩展到没写 `tests` 时按 feature 构建出的每个 target（#200 review）；同日：macOS 的 job 每次运行合并为每个工具链一个批处理 job；2026-12-06：回写第 3 阶段（#266、#267）：隐式的 `feature-builds` 测试集在每个 PR 上检查各 crate 关闭默认 feature、以及每个 feature 单独开启时能否编译；全量验证改由 crate 测试运行这些配置的测试，不再整个 workspace 跑一次 `cargo hack`；覆盖率的 feature 列表取自不需要服务、在 Linux 上运行测试的测试集；2026-12-07：第 2 阶段完成：`aster_forge_db` 最后三个容器测试 target（`credentialed_databases`、`forge_store_backends`、`transaction_backends`）声明为 `services` 测试集，守卫的 `UNCOVERED` 清单清空；所有阶段完成 |
 
 ## 摘要
 
