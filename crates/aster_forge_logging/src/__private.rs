@@ -6,17 +6,21 @@
 //! `tracing` dependency.
 
 pub use tracing::field::{Empty, debug, display};
+pub use tracing::metadata::Kind;
 pub use tracing::{Level, enabled, event, span};
 
 pub use crate::span::{tracing_span, wrap_span};
 
-/// Whether `name` may name a field: it is not in [`DENIED`](crate::fields::DENIED).
+/// Whether `name` may name a field: it is not in [`DENIED`](crate::fields::DENIED). `name` is
+/// what `stringify!` gives, which keeps a raw identifier's `r#`; `r#token` is the identifier
+/// `token`, so the prefix is dropped before comparing.
 #[must_use]
 pub const fn name_is_allowed(name: &str) -> bool {
+    let ([b'r', b'#', name @ ..] | name) = name.as_bytes();
     let denied = crate::fields::DENIED;
     let mut index = 0;
     while index < denied.len() {
-        if bytes_equal(denied[index].as_bytes(), name.as_bytes()) {
+        if bytes_equal(denied[index].as_bytes(), name) {
             return false;
         }
         index += 1;

@@ -22,12 +22,22 @@ macro_rules! __fields {
         );
         $crate::__private::event!($crate::__private::Level::$level, $($fields)* $message)
     }};
-    // A span ends after its last field.
+    // A span ends after its last field. The level is checked before the span is built: with
+    // `tracing/log` on (actix turns it on) and no dispatcher installed yet, `tracing` evaluates a
+    // disabled span's fields to log them through `log`.
     (@span [$level:ident, $name:literal] [$($checks:tt)*] [$($fields:tt)*]) => {{
         $($checks)*
-        $crate::__private::wrap_span(
-            $crate::__private::span!($crate::__private::Level::$level, $name, $($fields)*)
-        )
+        if $crate::__private::enabled!(
+            kind: $crate::__private::Kind::SPAN,
+            target: ::core::module_path!(),
+            $crate::__private::Level::$level
+        ) {
+            $crate::__private::wrap_span(
+                $crate::__private::span!($crate::__private::Level::$level, $name, $($fields)*)
+            )
+        } else {
+            $crate::Span::none()
+        }
     }};
     // `name = _`: a span field recorded later with `record!`.
     (@span $head:tt [$($checks:tt)*] [$($fields:tt)*] $name:ident = _ $(, $($rest:tt)*)?) => {
@@ -81,7 +91,7 @@ macro_rules! __fields {
     };
 }
 
-/// Refuses a field name on the redaction denylist at compile time.
+/// Refuses a field name on the denylist at compile time.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __check_name {
@@ -91,8 +101,8 @@ macro_rules! __check_name {
             ::core::concat!(
                 "field name `",
                 ::core::stringify!($name),
-                "` is on the redaction denylist (aster_forge_logging::fields::DENIED); ",
-                "rename it to say what the value is"
+                "` is on the denylist (aster_forge_logging::fields::DENIED: a secret or personal ",
+                "value, or `message`, which is the event body); rename it to say what the value is"
             )
         );
     };

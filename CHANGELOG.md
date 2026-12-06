@@ -56,9 +56,12 @@ cutover: stop old instances before the new one migrates. (#139)
     `name = value`, `name = %display`, `name = ?debug` or the shorthand `name`, `%name`, `?name`,
     then a required string-literal message), `span!`, `record!`, `enabled!`, `Span`,
     `Instrument` (`instrument`, `in_current_span`, `with_current_dispatch`), the redacting
-    `Sensitive<T>` (no `Display`, not a field value) and the shared field names in `fields`. A
-    field name on `fields::DENIED` and a message with `{` or `}` fail to compile; a disabled level
-    evaluates no field.
+    `Sensitive<T>` (no `Display`, no `Hash`, not a field value) and the shared field names in
+    `fields`. A field name on `fields::DENIED` (raw identifiers included, so `r#token` is refused
+    like `token`; `message` too, as it is the event body) and a message with `{` or `}` fail to
+    compile; a disabled level evaluates no field, and a disabled `span!` returns `Span::none()`
+    without evaluating its fields even before the first dispatcher is installed with
+    `tracing/log` on.
   - `LoggingConfig` changes shape: `level` is a `LevelFilter` enum, per-module levels move to
     `targets`, and `format`, `file`, `enable_rotation` and `max_backups` are replaced by
     `outputs`, a list of `{ kind = "console", format }`, `{ kind = "file", path, format,

@@ -37,8 +37,12 @@
 //! and event payloads, and configuration values. Hold such a value in [`Sensitive`](crate::Sensitive).
 //!
 //! The level macros refuse a field named in [`DENIED`] at compile time. The match is exact, so
-//! `template_code` and `error_kind` pass. There is no escape hatch: rename the field to say what
-//! the opaque value is (`temp_dir`, `route`, `endpoint_host`).
+//! `template_code` and `error_kind` pass; a raw identifier is the same name, so `r#token` is
+//! refused like `token`. There is no escape hatch: rename the field to say what the opaque value
+//! is (`temp_dir`, `route`, `endpoint_host`).
+//!
+//! `message` is refused too: it is the event body, which the string literal gives, and a field of
+//! that name would collide with it.
 //!
 //! # Compile-time checks
 //!
@@ -63,6 +67,18 @@
 //! aster_forge_logging::record!(span, subject = "Welcome");
 //! ```
 //!
+//! ```compile_fail,E0080
+//! aster_forge_logging::info!(r#token = "tok_123", "token rotated");
+//! ```
+//!
+//! ```compile_fail,E0080
+//! aster_forge_logging::info!(message = "ready", "service started");
+//! ```
+//!
+//! ```compile_fail,E0080
+//! let span = aster_forge_logging::span!(INFO, "startup", message = "ready");
+//! ```
+//!
 //! A message is required, and a field name is one identifier:
 //!
 //! ```compile_fail
@@ -73,15 +89,18 @@
 //! aster_forge_logging::info!(task.name = "cleanup", "task started");
 //! ```
 //!
-//! Precise names pass, `_kind` and `_code` suffixes included:
+//! Precise names pass, `_kind` and `_code` suffixes and raw identifiers included:
 //!
 //! ```
 //! let (template_code, error_kind, temp_dir) = ("welcome", "timeout", "/tmp/x");
 //! aster_forge_logging::info!(template_code, error_kind, temp_dir, "mail rendered");
+//! aster_forge_logging::info!(r#template_code = "welcome", "mail rendered");
 //! ```
 
-/// Field names the level, span and record macros refuse, compared exactly.
+/// Field names the level, span and record macros refuse, compared exactly (a raw identifier's
+/// `r#` dropped): secret and personal values, and `message`, the event body.
 pub const DENIED: &[&str] = &[
+    "message",
     "password",
     "passwd",
     "secret",

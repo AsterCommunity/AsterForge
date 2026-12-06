@@ -73,6 +73,9 @@ tracing-subscriber = { workspace = true, features = ["registry", "std"] }
 
 [dev-dependencies]
 serde_json.workspace = true
+# `log` as actix turns it on: before the first dispatcher, tracing logs a disabled span's fields
+# through `log` (tests/span_before_dispatcher.rs).
+tracing = { workspace = true, features = ["log"] }
 
 [lints]
 workspace = true

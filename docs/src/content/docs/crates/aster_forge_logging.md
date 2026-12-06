@@ -54,13 +54,13 @@ record!(span, outcome = "committed");
 
 ### 零开销
 
-宏展开成直接调用 `tracing::event!` / `span!`，外加对字段名和消息的 `const _` 断言。断言在 `cargo check` 时求值，运行时没有代码。级别关闭时不求值任何字段表达式、不分配，`record!` 对关闭的 span 也不求值：`macros/tests.rs` 在只开 WARN 的 subscriber 下调用 1000 次，计数为 0。release 汇编和直接写 `tracing::info!` 逐条相同。
+宏展开成直接调用 `tracing::event!` / `span!`，外加对字段名和消息的 `const _` 断言。断言在 `cargo check` 时求值，运行时没有代码。级别关闭时不求值任何字段表达式、不分配，`record!` 对关闭的 span 也不求值。`span!` 在建 span 之前先检查级别：开了 `tracing/log`（actix 会开）而还没装任何 dispatcher 时，`tracing` 会为了往 `log` 输出而求值关闭的 span 的字段，`tests/span_before_dispatcher.rs` 在单独的测试进程里守住这一点。`macros/tests.rs` 在只开 WARN 的 subscriber 下调用 1000 次，计数为 0。release 汇编和直接写 `tracing::info!` 逐条相同。
 
 ### 编译期检查
 
-- 字段名在 `fields::DENIED` 里（`password`、`token`、`code`、`email`、`to`、`from`、`subject`、`path`、`url`、`value` 等，精确匹配）就编译失败，事件、span、`record!` 和简写形式都一样。`template_code`、`error_kind` 这类精确的名字可以用。没有逃生口：改成说清楚值是什么的名字（`temp_dir`、`route`、`endpoint_host`）。
+- 字段名在 `fields::DENIED` 里（`password`、`token`、`code`、`email`、`to`、`from`、`subject`、`path`、`url`、`value` 等，精确匹配）就编译失败，事件、span、`record!` 和简写形式都一样。`template_code`、`error_kind` 这类精确的名字可以用。原始标识符按去掉 `r#` 后的名字比较，所以 `r#token` 和 `token` 一样被拒。`message` 也被拒：它是事件正文，由字符串字面量给出，同名字段会和正文撞在一起。没有逃生口：改成说清楚值是什么的名字（`temp_dir`、`route`、`endpoint_host`）。
 - 消息带 `{`/`}`、缺消息、用了不支持的语法，都编译失败。
-- `Sensitive<T>`：`Debug` 打印 `<redacted>`，没有 `Display`、没有 `Serialize`、不是字段值，所以 `%secret` 和 `secret = s` 都编译不过，`?secret` 只打印 `<redacted>`。用 `expose()` / `into_inner()` 取值，review 能看到每一处。
+- `Sensitive<T>`：`Debug` 打印 `<redacted>`，没有 `Display`、没有 `Serialize`、没有 `Hash`（否则调用方的 `Hasher` 会拿到原值）、不是字段值，所以 `%secret` 和 `secret = s` 都编译不过，`?secret` 只打印 `<redacted>`。用 `expose()` / `into_inner()` 取值，review 能看到每一处。
 
 `fields` 模块的文档列出共享字段名（`backend`、`table`、`task_id`、`attempt`、`outcome`、`error_kind`、`*_ms` 等）和级别规则：Forge 返回给调用方的失败不再记 WARN/ERROR；INFO 只给运维默认想看的、每个进程或每次故障 O(1) 次的状态变化；新事件默认 DEBUG。
 

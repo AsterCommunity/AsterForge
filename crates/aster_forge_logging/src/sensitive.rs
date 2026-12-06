@@ -7,6 +7,8 @@ use std::fmt;
 /// - `Debug` prints `<redacted>`, so a derived `Debug` on a struct holding one stays safe and
 ///   `?value` in a logging macro prints `<redacted>`.
 /// - There is no `Display`, so `%value` does not compile, and no `Serialize`.
+/// - There is no `Hash`, which would hand the value to the caller's `Hasher`; code that needs a
+///   hash takes the value out with [`expose`](Self::expose) first.
 /// - It is not a field value either, so `name = value` does not compile.
 /// - [`expose`](Self::expose) and [`into_inner`](Self::into_inner) are the only ways to the value,
 ///   which keeps every read visible in review.
@@ -33,7 +35,14 @@ use std::fmt;
 /// let api_key = aster_forge_logging::Sensitive::new(7_u64);
 /// aster_forge_logging::info!(api_key, "key rotated");
 /// ```
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+///
+/// Nor is it hashed without taking the value out:
+///
+/// ```compile_fail,E0277
+/// fn hashed<T: std::hash::Hash>(_: &T) {}
+/// hashed(&aster_forge_logging::Sensitive::new("tok_123"));
+/// ```
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Sensitive<T>(T);
 
 impl<T> Sensitive<T> {

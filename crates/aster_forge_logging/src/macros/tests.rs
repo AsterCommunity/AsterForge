@@ -145,3 +145,39 @@ fn values_are_arbitrary_expressions() {
     assert_eq!(logs.events()[0].field("total"), Some("12"));
     assert_eq!(logs.events()[0].field("first"), Some("1"));
 }
+
+/// The denylist check sees through a raw identifier's `r#` and refuses `message`; precise names
+/// pass in either spelling.
+#[test]
+fn raw_identifiers_and_message_meet_the_denylist() {
+    use crate::__private::name_is_allowed;
+    for denied in ["token", "r#token", "message", "r#message", "path", "r#path"] {
+        assert!(!name_is_allowed(denied), "{denied}");
+    }
+    for allowed in [
+        "template_code",
+        "r#template_code",
+        "r#",
+        "r",
+        "rtoken",
+        "r_token",
+        "messages",
+    ] {
+        assert!(name_is_allowed(allowed), "{allowed}");
+    }
+}
+
+/// An event's string literal is its body, and spans carry their fields as before.
+#[test]
+fn the_message_literal_stays_the_event_body() {
+    let logs = CapturedLogs::new();
+    logs.capture(|| {
+        let span = crate::span!(INFO, "startup", attempt = 1_u32);
+        let _entered = span.enter();
+        crate::info!(attempt = 2_u32, "service started");
+    });
+    let event = &logs.events()[0];
+    assert_eq!(event.message, "service started");
+    assert_eq!(event.fields, [("attempt", "2".to_owned())]);
+    assert_eq!(event.spans[0].fields, [("attempt", "1".to_owned())]);
+}
