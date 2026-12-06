@@ -1,0 +1,140 @@
+//! The writer against `PostgreSQL`: constraint failures, blocked drains and safe retries.
+
+use super::*;
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn postgres_audit_writer_contract() {
+    use aster_forge_test::{postgres::PostgresTestContainer, suite::TestContainerSuite};
+    let container =
+        PostgresTestContainer::start(&TestContainerSuite::new("asterforge-audit-writer")).await;
+    for case in [
+        "persistence",
+        "failure",
+        "runtime",
+        "runtime_failure",
+        "runtime_service_panic",
+        "runtime_cancel_panic",
+        "constraint",
+        "timeout",
+        "retry",
+    ] {
+        let fixture = container
+            .create_database(&format!("audit_{}", uuid::Uuid::new_v4().simple()))
+            .await;
+        let db = fixture.connect().await;
+        schema(&db).await;
+        match case {
+            "persistence" => persistence_contract(&db).await,
+            "failure" => invalid_batch_contract(&db).await,
+            "runtime" => runtime_contract(db.clone(), false).await,
+            "runtime_failure" => runtime_contract(db.clone(), true).await,
+            "runtime_service_panic" => panic_cleanup_contract(db.clone(), "service").await,
+            "runtime_cancel_panic" => cancellation_panic_cleanup_contract(db.clone()).await,
+            "constraint" => postgres_constraint_failure(&db).await,
+            "timeout" => postgres_blocked_drain(&db).await,
+            _ => postgres_safe_retry(fixture.url(), &db).await,
+        }
+        if !case.starts_with("runtime") {
+            db.close().await.unwrap();
+        }
+        fixture.cleanup().await;
+    }
+}
+
+#[cfg(feature = "database-container-tests")]
+async fn postgres_constraint_failure(db: &DatabaseConnection) {
+    use aster_forge_db::DatabaseErrorKind;
+    db.execute_sql("CREATE UNIQUE INDEX audit_entity_unique ON aster_forge_audit_logs (entity_id)")
+        .await
+        .unwrap();
+    let writer = writer(db, 4, 2, Duration::from_secs(30)).await;
+    writer.start().await.unwrap();
+    writer.record(request(1)).await.unwrap();
+    writer.record(request(1)).await.unwrap();
+    let Err(BufferFlushError::Write(failure)) = writer.flush(deadline()).await else {
+        panic!("expected constraint failure")
+    };
+    assert_eq!(failure.class, WriteFailureClass::Permanent);
+    let WriteFailureCause::Persistence(error) = failure.cause else {
+        panic!("lost database error")
+    };
+    let AuditLogStoreError::Database(error) = &*error else {
+        panic!("expected a database error, got {error:?}")
+    };
+    assert_eq!(
+        error.database_error_kind(),
+        Some(DatabaseErrorKind::UniqueConstraint)
+    );
+    assert_eq!(count(db).await, 0);
+    assert_eq!(writer.stop(deadline()).await.snapshot.queued, 2);
+}
+
+#[cfg(feature = "database-container-tests")]
+async fn postgres_blocked_drain(db: &DatabaseConnection) {
+    let lock = aster_forge_db::transaction::begin(db).await.unwrap();
+    lock.execute_sql("LOCK TABLE aster_forge_audit_logs IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let writer = writer(db, 2, 1, Duration::from_secs(30)).await;
+    writer.start().await.unwrap();
+    writer.record(request(1)).await.unwrap();
+    let report = writer
+        .stop(Instant::now() + Duration::from_millis(100))
+        .await;
+    assert!(report.deadline_elapsed);
+    assert_eq!(report.snapshot.state, BufferedWriterState::Stopped);
+    assert_eq!(report.snapshot.queued, 1);
+    assert_eq!(
+        report.snapshot.batch_failure.unwrap().class,
+        WriteFailureClass::UnknownCommit
+    );
+    aster_forge_db::transaction::rollback(lock).await.unwrap();
+    assert_eq!(
+        count(db).await,
+        0,
+        "cancelled worker must not write after dependency close becomes eligible"
+    );
+    writer.retry_failed();
+    assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 0);
+}
+
+#[cfg(feature = "database-container-tests")]
+async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
+    // A dedicated one-connection writer pool makes the session lock timeout deterministic.
+    let mut options = sea_orm::ConnectOptions::new(url);
+    options.max_connections(1);
+    let writer_db = sea_orm::Database::connect(options).await.unwrap();
+    aster_forge_db::lock_wait::short_lock_waits(&writer_db)
+        .await
+        .unwrap();
+    let lock = aster_forge_db::transaction::begin(db).await.unwrap();
+    lock.execute_sql("LOCK TABLE aster_forge_audit_logs IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let writer = writer(&writer_db, 2, 1, Duration::from_secs(30)).await;
+    writer.start().await.unwrap();
+    writer.record(request(1)).await.unwrap();
+    let Err(BufferFlushError::Write(failure)) = writer.flush(deadline()).await else {
+        panic!("expected lock timeout")
+    };
+    assert_eq!(failure.class, WriteFailureClass::Retryable);
+    let WriteFailureCause::Persistence(error) = failure.cause else {
+        panic!("lost database error")
+    };
+    let AuditLogStoreError::Database(error) = &*error else {
+        panic!("expected a database error, got {error:?}")
+    };
+    assert_eq!(
+        error.database_error_kind(),
+        Some(aster_forge_db::DatabaseErrorKind::LockTimeout)
+    );
+    assert_eq!(writer.snapshot().persisted, 0);
+    aster_forge_db::transaction::rollback(lock).await.unwrap();
+    assert_eq!(count(db).await, 0);
+    writer.retry_failed();
+    writer.flush(deadline()).await.unwrap();
+    assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 1);
+    assert_eq!(count(db).await, 1);
+    writer_db.close().await.unwrap();
+}

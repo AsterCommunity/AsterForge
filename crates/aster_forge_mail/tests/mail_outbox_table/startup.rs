@@ -1,0 +1,162 @@
+//! Startup: the mail set makes the store ready, and broken or foreign schemas refuse to start.
+
+use super::*;
+
+/// An empty database plus the mail set gives a `ForgeReady` the store connects from, and the
+/// store works; a runtime that runs no migrations gets the same proof from the preflight.
+pub(super) async fn the_mail_set_makes_the_store_ready(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let ready = migrate_mail(&database.db).await.expect("migrate");
+    assert_eq!(
+        ready
+            .tables()
+            .iter()
+            .map(aster_forge_db::TableSpec::table)
+            .collect::<Vec<_>>(),
+        [TABLE]
+    );
+    let store = MailOutboxStore::connect_with(&ready, instance()).expect("store");
+    enqueue(
+        &store,
+        &database.db,
+        request("operator@example.com", SystemClock.now()),
+    )
+    .await
+    .expect("write")
+    .created();
+    assert_eq!(store.count_active().await.expect("count"), 1);
+    let preflight = SchemaPreflight::new(&database.db)
+        .require::<MailOutboxStore>()
+        .run()
+        .await
+        .expect("preflight");
+    MailOutboxStore::connect_with(&preflight, instance()).expect("store from the preflight");
+    database.cleanup().await;
+}
+
+/// Without the mail set, the store refuses to connect and names exactly the missing table and
+/// the domain to extend; the preflight reports the same table missing on the database.
+pub(super) async fn without_the_mail_set_the_table_is_missing(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let ready = run_product_migrations::<NoProduct>(&database.db, ForgeMigrations::new(), &lock())
+        .await
+        .expect("no domain");
+    let error = MailOutboxStore::connect_with(&ready, instance()).expect_err("mail not extended");
+    assert_eq!(error.domain(), &DOMAIN);
+    assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
+    assert!(
+        error.store().ends_with("MailOutboxStore"),
+        "{}",
+        error.store()
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("extend `com.astercosm.forge.mail`'s migrations"),
+        "{error}"
+    );
+
+    let error = SchemaPreflight::new(&database.db)
+        .require::<MailOutboxStore>()
+        .run()
+        .await
+        .expect_err("no table");
+    let SchemaPreflightError::Check(SchemaCheckError::SchemaOutdated(outdated)) = error else {
+        panic!("expected a schema gap, got {error:?}");
+    };
+    assert_eq!(outdated.gaps(), [SchemaGap::Table(TABLE)]);
+    database.cleanup().await;
+}
+
+/// A column dropped after the migrations ran fails the next startup with exactly that column.
+pub(super) async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    migrate_mail(&database.db).await.expect("migrate");
+    database
+        .db
+        .execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN last_error"))
+        .await
+        .expect("drop column");
+    let error = migrate_mail(&database.db).await.expect_err("column gone");
+    let ForgeMigrationsError::Schema(SchemaCheckError::SchemaOutdated(outdated)) = &error else {
+        panic!("expected a schema gap, got {error:?}");
+    };
+    assert_eq!(
+        outdated.gaps(),
+        [SchemaGap::Columns {
+            table: TABLE,
+            columns: vec!["last_error"],
+        }]
+    );
+    database.cleanup().await;
+}
+
+/// Extending the mail domain twice is an assembly error before any database access.
+pub(super) async fn extending_mail_twice_is_refused(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let error = run_product_migrations::<NoProduct>(
+        &database.db,
+        ForgeMigrations::new()
+            .extend(migrations())
+            .extend(migrations()),
+        &lock(),
+    )
+    .await
+    .expect_err("mail twice");
+    assert!(
+        matches!(
+            &error,
+            ForgeMigrationsError::Assembly(ForgeMigrationsAssemblyError::DuplicateDomain(domain))
+                if domain == &DOMAIN
+        ),
+        "{error:?}"
+    );
+    assert!(
+        !has_table(&database.db, FORGE_MIGRATION_TABLE).await,
+        "nothing touched the database"
+    );
+    assert!(!has_table(&database.db, TABLE).await);
+    database.cleanup().await;
+}
+
+/// History entries this build does not know stop startup before any change: the mail entries
+/// when the domain is no longer extended, and a mail entry from a newer build.
+pub(super) async fn unknown_mail_history_is_refused(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    migrate_mail(&database.db).await.expect("migrate");
+
+    let error = run_product_migrations::<NoProduct>(&database.db, ForgeMigrations::new(), &lock())
+        .await
+        .expect_err("mail dropped from the build");
+    let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
+        panic!("expected unknown history, got {error:?}");
+    };
+    assert_eq!(
+        unknown.unknown,
+        ["com.astercosm.forge.mail/m20261204_000001_mail_outbox"]
+    );
+
+    let future = "com.astercosm.forge.mail/m20991231_000001_future";
+    database
+        .db
+        .execute_raw(Statement::from_sql_and_values(
+            database.backend(),
+            match database.backend() {
+                DatabaseBackend::Postgres => {
+                    "INSERT INTO aster_forge_migrations (version, applied_at) VALUES ($1, 0)"
+                }
+                _ => "INSERT INTO aster_forge_migrations (version, applied_at) VALUES (?, 0)",
+            },
+            [future.into()],
+        ))
+        .await
+        .expect("record a future entry");
+    let error = migrate_mail(&database.db)
+        .await
+        .expect_err("entry from a newer build");
+    let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
+        panic!("expected unknown history, got {error:?}");
+    };
+    assert_eq!(unknown.unknown, [future]);
+    database.cleanup().await;
+}
