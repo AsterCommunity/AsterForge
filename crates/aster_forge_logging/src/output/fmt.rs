@@ -1,17 +1,16 @@
-//! The tracing-subscriber fmt output: text or JSON, to stdout or a (rolling) file, written by a
+//! The tracing-subscriber fmt output: text or JSON, to stdout or a (rotating) file, written by a
 //! non-blocking worker whose guard [`LoggingGuard`](crate::LoggingGuard) keeps.
 
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
-use tracing_appender::rolling;
 
 use super::BoxedLayer;
 use crate::config::DEFAULT_RETENTION;
 use crate::config::file_names::RotatedName;
 use crate::{LogFormat, LoggingConfigError, LoggingInitError, Retention, Rotation};
-use cleanup::RetainedAppender;
+use rotating::RotatingFile;
 
 /// Standard output. Text is coloured only when stdout is a terminal.
 pub(crate) fn console(format: LogFormat) -> (BoxedLayer, WorkerGuard) {
@@ -41,37 +40,20 @@ pub(crate) fn file(
         path: PathBuf::from(path),
         source,
     };
-    let Some(name) = RotatedName::new(file_name, rotation) else {
-        let appender = rolling::Builder::new()
-            .rotation(rolling::Rotation::NEVER)
-            .filename_prefix(file_name)
-            .build(directory)
-            .map_err(|init| error(std::io::Error::other(init)))?;
-        let (writer, guard) = tracing_appender::non_blocking(appender);
-        return Ok((layer(format, writer, false), guard));
-    };
-    // `aster.log` rotates to `aster.<date>.log`; a name without an extension gets
-    // `<name>.<date>`. tracing-appender's own pruning stays off (no `max_log_files`): it would
-    // match neighbouring files, so `cleanup` is the one retention path.
-    let builder = rolling::Builder::new()
-        .rotation(if rotation == Rotation::Hourly {
-            rolling::Rotation::HOURLY
-        } else {
-            rolling::Rotation::DAILY
-        })
-        .filename_prefix(name.stem());
-    let builder = match name.extension() {
-        Some(extension) => builder.filename_suffix(extension),
-        None => builder,
-    };
-    let build = move || builder.build(directory).map_err(std::io::Error::other);
-    let (writer, guard) = match retention.unwrap_or(DEFAULT_RETENTION) {
-        Retention::All => tracing_appender::non_blocking(build().map_err(error)?),
-        Retention::Files(files) => {
-            let keep = usize::try_from(files.get()).unwrap_or(usize::MAX);
-            let retained = RetainedAppender::open(build, directory.to_path_buf(), name, keep)
-                .map_err(error)?;
-            tracing_appender::non_blocking(retained)
+    let (writer, guard) = match RotatedName::new(file_name, rotation) {
+        None => tracing_appender::non_blocking(
+            rotating::open_append(&directory.join(file_name)).map_err(error)?,
+        ),
+        // `aster.log` rotates to `aster.<date>.log`; a name without an extension gets
+        // `<name>.<date>`. `cleanup` is the one retention path.
+        Some(name) => {
+            let keep = match retention.unwrap_or(DEFAULT_RETENTION) {
+                Retention::All => None,
+                Retention::Files(files) => Some(usize::try_from(files.get()).unwrap_or(usize::MAX)),
+            };
+            tracing_appender::non_blocking(
+                RotatingFile::open(directory.to_path_buf(), name, keep).map_err(error)?,
+            )
         }
     };
     Ok((layer(format, writer, false), guard))
@@ -91,6 +73,7 @@ fn layer(format: LogFormat, writer: NonBlocking, ansi: bool) -> BoxedLayer {
 }
 
 mod cleanup;
+mod rotating;
 
 #[cfg(test)]
 pub(crate) mod tests;

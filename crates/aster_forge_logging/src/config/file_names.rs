@@ -83,20 +83,24 @@ impl RotatedName {
     }
 }
 
-/// What the fmt output needs to name and rotate the files.
+/// What the fmt output's rotating file needs to name and rotate its files.
 #[cfg(feature = "fmt")]
 impl RotatedName {
-    /// The stem the appender is given as its prefix.
+    /// The prefix tracing-appender's rolling appender would be given; the naming tests compare
+    /// with it.
+    #[cfg(test)]
     pub(crate) fn stem(&self) -> &str {
         &self.stem
     }
 
-    /// The extension the appender is given as its suffix.
+    /// The suffix tracing-appender's rolling appender would be given.
+    #[cfg(test)]
     pub(crate) fn extension(&self) -> Option<&str> {
         self.extension.as_deref()
     }
 
-    /// The file name the appender gives the file whose date key is `key`.
+    /// The name of the file whose date key is `key`, byte for byte as tracing-appender 0.2.5's
+    /// rolling appender names it.
     pub(crate) fn file_name(&self, key: u64) -> String {
         let (year, month, day, hour) = (
             key / 1_000_000,
@@ -115,12 +119,12 @@ impl RotatedName {
         }
     }
 
-    /// The seconds in one rotation period (UTC, as the appender rotates).
+    /// The seconds in one rotation period (UTC).
     pub(crate) fn period_seconds(&self) -> u64 {
         if self.hourly { 3_600 } else { 86_400 }
     }
 
-    /// The date key of the file the appender opens at `seconds` since the epoch (UTC): the same
+    /// The date key of the file open at `seconds` since the epoch (UTC): the same
     /// value [`date_key`](Self::date_key) reads back from that file's name.
     pub(crate) fn key_at(&self, seconds: u64) -> u64 {
         let days = seconds / 86_400;

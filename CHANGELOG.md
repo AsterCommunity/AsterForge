@@ -80,7 +80,10 @@ cutover: stop old instances before the new one migrates. (#139)
   - File retention deletes only files named exactly `<stem>.<date>.<ext>` with a date valid for
     the rotation, oldest first, and never the file the output has open, even after the clock
     steps back behind newer files; tracing-appender's own pruning, which also matched neighbours
-    such as `aster.backup.log`, is off.
+    such as `aster.backup.log`, is off. Forge rotates the files itself, with the same names
+    tracing-appender's rolling appender gave them: when the next period's file cannot be opened,
+    the output keeps writing the current file, reports it on stderr once per period, retries on
+    later writes and prunes nothing until the rotation succeeds.
   - `validate()` refuses a rotating output whose retention cleanup would delete another file
     output's files in the same directory, or in one it cannot tell apart without the working
     directory (an absolute and a relative path, or a different number of leading `..`)
