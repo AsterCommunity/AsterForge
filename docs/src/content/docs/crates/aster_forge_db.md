@@ -35,6 +35,8 @@ aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge" }
 
 默认 feature 只提供连接、retry、pagination、search、sort、transaction 和 `ForgeStore` 机制这类基础数据库工具，外加默认的 `rustls-aws-lc-rs` 数据库 TLS 后端（产品在这里选一次，见下文[数据库 TLS 后端](#数据库-tls-后端)）。Forge 自有表都在它们的领域 crate 里，由那些 crate 的 `store` / `migrations` feature 提供。原来的 `all`、`runtime-component`、`runtime-lease`、`scheduled-task`、`mail-outbox*`、`system-config` feature 已删除。
 
+SQLite 在所有构建里都走 sea-orm 的 `RETURNING` 路径（#293）：这个 crate 自己开启 sea-orm 的 `sqlite-use-returning-for-3_35`，`Insert::exec` 是一条 `INSERT … RETURNING`，`ActiveModel::update` 是一条 `UPDATE … RETURNING`，连接时拒绝低于 3.35 的 SQLite（内置的 libsqlite3 更新）。带 `aster_forge_db_migration` 的构建原本就经 sea-orm-migration 打开了它，现在不带 migration 的构建（这个 crate 自己的测试、只用领域 `store` 的程序）也走同一条路径。结果不变：冲突的插入仍是 `RecordNotInserted`，不存在的行仍是 `RecordNotUpdated`。
+
 ### 数据库 TLS 后端
 
 **TLS 规则（[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/)，#166）：编译期三选一，默认 `rustls-aws-lc-rs`；运行时不做任何选择。**
