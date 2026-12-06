@@ -395,7 +395,9 @@ def git_repository(root, files):
 
 class RepositoryTests(unittest.TestCase):
     FILES = {
-        "crates/a/Cargo.toml": '[package]\nname = "a"\n[package.metadata.aster-forge]\nlayer = "L0"\n',
+        "Cargo.toml": '[workspace]\nmembers = ["crates/a", "crates/t"]\nexclude = ["tools/release"]\n',
+        "crates/a/Cargo.toml": '[package]\nname = "a"\nversion = "0.1.0"\nedition = "2024"\n'
+        '[package.metadata.aster-forge]\nlayer = "L0"\n',
         "crates/a/src/lib.rs": """
             mod store;
             #[cfg(test)]
@@ -405,7 +407,8 @@ class RepositoryTests(unittest.TestCase):
         "crates/a/src/store.rs": "fn g() { tracing::warn!(error = %error); }\n",
         "crates/a/src/helpers.rs": "fn h() { tracing::warn!(error = %error); }\n",
         "crates/a/src/helpers/nested.rs": "fn i() { tracing::warn!(error = %error); }\n",
-        "crates/t/Cargo.toml": '[package]\nname = "t"\n[package.metadata.aster-forge]\nlayer = "test"\n',
+        "crates/t/Cargo.toml": '[package]\nname = "t"\nversion = "0.1.0"\nedition = "2024"\n'
+        '[package.metadata.aster-forge]\nlayer = "test"\n',
         "crates/t/src/lib.rs": "fn j() { tracing::warn!(error = %error); }\n",
     }
 
@@ -441,6 +444,50 @@ class RepositoryTests(unittest.TestCase):
                 self.assertIn("(2 TODO exceptions left: R6 2)", stdout.getvalue())
             finally:
                 guard.EXCEPTIONS = saved
+
+
+def package(name, *deps):
+    """A cargo-metadata package entry; `deps` holds (name, kind) pairs."""
+    return {
+        "name": name,
+        "manifest_path": f"/repo/crates/{name}/Cargo.toml",
+        "dependencies": [{"name": dep, "kind": kind} for dep, kind in deps],
+    }
+
+
+class DependencyTests(unittest.TestCase):
+    def test_normal_and_build_dependencies_on_anyhow_or_eyre_fail(self):
+        found = guard.dependency_findings(
+            [package("a", ("anyhow", None)), package("b", ("eyre", "build")), package("c", ("thiserror", None))],
+            Path("/repo"),
+        )
+        self.assertEqual(
+            [(f.key, f.detail) for f in found],
+            [
+                ("crates/a/Cargo.toml:a:anyhow", "normal dependency on anyhow"),
+                ("crates/b/Cargo.toml:b:anyhow", "build dependency on eyre"),
+            ],
+        )
+
+    def test_dev_dependencies_pass(self):
+        found = guard.dependency_findings(
+            [package("a", ("anyhow", "dev"), ("eyre", "dev"))], Path("/repo")
+        )
+        self.assertEqual(found, [])
+
+    def test_members_are_checked_and_excluded_tools_are_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = dict(RepositoryTests.FILES)
+            files["crates/a/Cargo.toml"] += '\n[dependencies]\nanyhow = "1"\n[dev-dependencies]\neyre = "0.6"\n'
+            files["tools/release/Cargo.toml"] = (
+                '[package]\nname = "release"\nversion = "0.1.0"\nedition = "2024"\n'
+                '[workspace]\n[dependencies]\nanyhow = "1"\n'
+            )
+            files["tools/release/src/main.rs"] = "fn main() {}\n"
+            git_repository(root, files)
+            found = guard.dependency_findings(guard.workspace_packages(root), root)
+        self.assertEqual([(f.key, f.line) for f in found], [("crates/a/Cargo.toml:a:anyhow", 9)])
 
 
 class ExceptionTests(unittest.TestCase):

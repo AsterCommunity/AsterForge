@@ -18,6 +18,13 @@ Scans the library sources under `crates/` and fails on:
   `tracing` or `log` macro (`trace!` .. `error!`, `event!`).
 - R7: `#[non_exhaustive]` on an enum named `*Error`, `*Problem`, `*Failure` or `*Rejection`.
 
+
+It also checks the manifests (`cargo metadata`): no workspace member has a normal or build
+dependency on `anyhow` or `eyre` (rule `anyhow`), because Forge error types are typed thiserror
+errors. Dev-dependencies are allowed, and crates outside the workspace (`tools/forge-release`,
+the service template) are out of scope. This is a guard rather than clippy's `disallowed-types`
+because clippy reads the root `clippy.toml` for those standalone binaries too.
+
 R1, R5 and R8 are left to review and the compiler (see AGENTS.md).
 
 The scan is lexical, like aster-automation's message-classification guard: comments and the
@@ -53,6 +60,7 @@ from __future__ import annotations
 import argparse
 from bisect import bisect_right
 from collections import Counter
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -72,7 +80,11 @@ RULES = {
     "R6": "logs an error through its Display; use `error = &e as &dyn std::error::Error`",
     "R7": "error or problem enum is #[non_exhaustive]; remove it (a new variant is a breaking "
     "change)",
+    "anyhow": "library crates use typed thiserror errors, not anyhow or eyre (dev-dependencies "
+    "are fine)",
 }
+# Crates whose error type erases the cause's type; Forge crates may use them only in tests.
+ERASED_ERROR_CRATES = frozenset({"anyhow", "eyre"})
 
 ERROR_SUFFIXES = ("Error", "Failure", "Rejection", "Problem")
 MESSAGE_FIELDS = frozenset(
@@ -971,6 +983,37 @@ def repository_findings(root: Path) -> tuple[list[Finding], int]:
     return findings, scanned
 
 
+def workspace_packages(root: Path) -> list[dict]:
+    """The workspace members as `cargo metadata --no-deps` reports them."""
+    command = ["cargo", "metadata", "--format-version", "1", "--no-deps"]
+    command += ["--manifest-path", str(root / "Cargo.toml")]
+    metadata = json.loads(subprocess.run(command, check=True, capture_output=True, text=True).stdout)
+    members = set(metadata["workspace_members"])
+    return [package for package in metadata["packages"] if package["id"] in members]
+
+
+def dependency_findings(packages: list[dict], root: Path) -> list[Finding]:
+    """Normal or build dependencies of workspace members on `anyhow` or `eyre`."""
+    found = []
+    for package in sorted(packages, key=lambda p: p["name"]):
+        manifest = Path(package["manifest_path"])
+        try:
+            path = manifest.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            path = manifest.as_posix()
+        text = manifest.read_text(encoding="utf-8") if manifest.is_file() else ""
+        for dependency in package.get("dependencies", []):
+            name = dependency["name"]
+            if name not in ERASED_ERROR_CRATES or dependency.get("kind") not in (None, "build"):
+                continue
+            pattern = rf'^\s*(?:{re.escape(name)}\b|[\w-]+\s*=.*package\s*=\s*"{re.escape(name)}")'
+            declared = re.search(pattern, text, re.M)
+            line = text.count("\n", 0, declared.start()) + 1 if declared else 1
+            kind = dependency.get("kind") or "normal"
+            found.append(Finding(path, line, "anyhow", package["name"], f"{kind} dependency on {name}"))
+    return found
+
+
 def check(findings: list[Finding], exceptions: dict[str, int]) -> list[str]:
     """Errors for new violations, and for exceptions whose count no longer matches."""
     errors = []
@@ -1003,6 +1046,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list", action="store_true", help="print every finding, excepted ones too")
     args = parser.parse_args(argv)
     findings, scanned = repository_findings(args.root)
+    findings += dependency_findings(workspace_packages(args.root), args.root)
     if args.list:
         for finding in sorted(findings, key=lambda f: (f.rule, f.path, f.line)):
             print(f"{finding.path}:{finding.line}: {finding.rule} {finding.item}: {finding.detail}")
@@ -1018,7 +1062,8 @@ def main(argv: list[str] | None = None) -> int:
         per_rule[key.rsplit(":", 1)[1]] += count
     breakdown = ", ".join(f"{rule} {per_rule[rule]}" for rule in sorted(RULES) if per_rule[rule])
     print(
-        f"error types: {scanned} files follow R2, R3, R4, R6 and R7 "
+        f"error types: {scanned} files follow R2, R3, R4, R6 and R7, and no workspace crate depends "
+        "on anyhow or eyre "
         f"({sum(per_rule.values())} TODO exceptions left{': ' + breakdown if breakdown else ''})"
     )
     return 0
