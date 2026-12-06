@@ -54,7 +54,7 @@ macro_rules! __fields {
     };
     (@$mode:ident $head:tt [$($checks:tt)*] [$($fields:tt)*] $name:ident = ? $value:expr $(, $($rest:tt)*)?) => {
         $crate::__fields!(@$mode $head
-            [$($checks)* $crate::__check_name!($name);]
+            [$($checks)* $crate::__check_name!($name); $crate::__check_debug!($name);]
             [$($fields)* $name = ? $value,]
             $($($rest)*)?)
     };
@@ -72,7 +72,7 @@ macro_rules! __fields {
     };
     (@$mode:ident $head:tt [$($checks:tt)*] [$($fields:tt)*] ? $name:ident $(, $($rest:tt)*)?) => {
         $crate::__fields!(@$mode $head
-            [$($checks)* $crate::__check_name!($name);]
+            [$($checks)* $crate::__check_name!($name); $crate::__check_debug!($name);]
             [$($fields)* ? $name,]
             $($($rest)*)?)
     };
@@ -91,18 +91,55 @@ macro_rules! __fields {
     };
 }
 
-/// Refuses a field name on the denylist at compile time.
+/// Refuses a field name at compile time: a name on the denylist, an alias of a shared name, and a
+/// duration in seconds. The vocabulary checks read the caller's `module_path!()`, which crates
+/// still being migrated are exempted by (`fields::PENDING`).
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __check_name {
     ($name:ident) => {
+        const _: () = {
+            ::core::assert!(
+                $crate::__private::name_is_allowed(::core::stringify!($name)),
+                ::core::concat!(
+                    "field name `",
+                    ::core::stringify!($name),
+                    "` is on the denylist (aster_forge_logging::fields::DENIED: a secret or ",
+                    "personal value, or `message`, which is the event body); rename it to say ",
+                    "what the value is"
+                )
+            );
+            let refusal =
+                $crate::__private::alias_refusal(::core::module_path!(), ::core::stringify!($name));
+            ::core::assert!(refusal.is_empty(), "{}", refusal);
+            ::core::assert!(
+                $crate::__private::duration_unit_is_allowed(
+                    ::core::module_path!(),
+                    ::core::stringify!($name),
+                ),
+                ::core::concat!(
+                    "field `",
+                    ::core::stringify!($name),
+                    "` is a duration in seconds; durations are `<name>_ms`, u64 milliseconds ",
+                    "(aster_forge_logging::fields, Durations)"
+                )
+            );
+        };
+    };
+}
+
+/// Refuses `?` on a classification field at compile time: it takes the enum's `as_str()`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __check_debug {
+    ($name:ident) => {
         const _: () = ::core::assert!(
-            $crate::__private::name_is_allowed(::core::stringify!($name)),
+            $crate::__private::debug_is_allowed(::core::module_path!(), ::core::stringify!($name)),
             ::core::concat!(
-                "field name `",
+                "field `",
                 ::core::stringify!($name),
-                "` is on the denylist (aster_forge_logging::fields::DENIED: a secret or personal ",
-                "value, or `message`, which is the event body); rename it to say what the value is"
+                "` is a classification (aster_forge_logging::fields::CLASSIFICATIONS): record ",
+                "a static string from `as_str()`, not `?`"
             )
         );
     };
@@ -200,7 +237,7 @@ macro_rules! span {
 }
 
 /// Fills a span field declared `name = _`: `record!(span, name = value)`, with `%` and `?` as in
-/// events. The name goes through the same denylist; a disabled span evaluates no value.
+/// events. The name goes through the same compile-time checks; a disabled span evaluates no value.
 ///
 /// ```
 /// let span = aster_forge_logging::span!(TRACE, "db_row_lock", outcome = _);
@@ -214,9 +251,10 @@ macro_rules! record {
     ($span:expr, $name:ident = % $value:expr) => {
         $crate::__record!($span, $name, $crate::__private::display(&$value))
     };
-    ($span:expr, $name:ident = ? $value:expr) => {
+    ($span:expr, $name:ident = ? $value:expr) => {{
+        $crate::__check_debug!($name);
         $crate::__record!($span, $name, $crate::__private::debug(&$value))
-    };
+    }};
     ($span:expr, $name:ident = $value:expr) => {
         $crate::__record!($span, $name, $value)
     };

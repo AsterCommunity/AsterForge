@@ -106,7 +106,7 @@ fn lines_match_tracing_subscriber() {
             delta = -3_i64,
             ratio = 0.5_f64,
             ok = true,
-            kind = "lease",
+            task_kind = "lease",
             "first"
         );
         let outer = span!(INFO, "outer", namespace = "drive", outcome = _);

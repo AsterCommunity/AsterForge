@@ -36,7 +36,7 @@ fn a_disabled_level_evaluates_no_field() {
         for _ in 0..1000 {
             crate::info!(account_id = counted(&evaluated, 7), "account signed in");
             crate::debug!(attempt = %counted(&evaluated, 2), "retry scheduled");
-            crate::trace!(lane = ?counted(&evaluated, 3), "polled");
+            crate::trace!(detail = ?counted(&evaluated, 3), "polled");
             let span = crate::span!(
                 DEBUG,
                 "db_transaction",
@@ -97,17 +97,17 @@ impl std::fmt::Display for Kind {
 #[test]
 fn every_field_form_records_its_value() {
     let logs = CapturedLogs::new();
-    let (attempt, kind, detail) = (3_u32, Kind, Some("x"));
+    let (attempt, task_kind, detail) = (3_u32, Kind, Some("x"));
     logs.capture(|| {
         crate::info!(
             account_id = 7_i64,
             ratio = 0.5_f64,
             ready = true,
             backend = "sqlite",
-            shown = %kind,
-            debugged = ?kind,
+            shown = %task_kind,
+            debugged = ?task_kind,
             attempt,
-            %kind,
+            %task_kind,
             ?detail,
             "every form"
         );
@@ -123,7 +123,7 @@ fn every_field_form_records_its_value() {
             ("shown", "display-kind".to_owned()),
             ("debugged", "Kind".to_owned()),
             ("attempt", "3".to_owned()),
-            ("kind", "display-kind".to_owned()),
+            ("task_kind", "display-kind".to_owned()),
             ("detail", "Some(\"x\")".to_owned()),
         ]
     );
