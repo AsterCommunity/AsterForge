@@ -68,31 +68,27 @@ cutover: stop old instances before the new one migrates. (#139)
   - mail: `MailOutboxStore::dispatch_due` takes `&dyn Clock`; pass
     `&aster_forge_utils::time::SystemClock`.
   - auth's MFA, verification token and cooldown stores and external_auth's identity and flow
-    stores take the same `&dyn Clock` per call. Their stored times now have microsecond
-    precision instead of whole seconds (verification tokens, cooldowns; MFA keeps whole seconds
-    only for the TOTP step count). A cooldown's `retry_after` rounds the wait up to whole
-    seconds and stays clamped to the period, also after the clock stepped back. Tests replace
-    their own second-counting clocks with `ManualClock`.
+    stores take the same `&dyn Clock` per call. Their stored times have microsecond precision,
+    as in the other Forge tables (MFA counts TOTP steps in the reading's whole seconds). A
+    cooldown's `retry_after` rounds the wait up to whole seconds and stays clamped to the period,
+    also after the clock stepped back.
 - **One check for stored timestamps (breaking, #219)** — `aster_forge_utils::time::storable`
   truncates a timestamp to microseconds and refuses one inside a leap second or outside
   `1000-01-01T00:00:00Z` to `LATEST_STORABLE` (`9999-12-31T23:59:59.499999Z`, `MySQL`'s
   documented `DATETIME` range, the strictest of the three backends) with a `TimestampProblem`;
   `stored_now(clock)` is the one way a store reads a `Clock` (`storable`, and not before the
   Unix epoch: `BeforeUnixEpoch`). Every store uses them, replacing their private checks:
-  - mail: `MailOutboxFieldProblem::LeapSecond` becomes
-    `MailOutboxFieldProblem::Timestamp(TimestampProblem)`, and a request time outside the range is
-    now refused before the write instead of failing in the database. `dispatch_due` no longer
-    clamps leap-second readings itself (the `Clock` guarantees it); a reading no backend stores
-    fails the step with the new `MailOutboxStoreError::Clock` and writes nothing. Claim deadlines
-    and retry times past `LATEST_STORABLE` are capped there (the deadline cap was
-    `9999-12-31T23:59:59.999999Z`).
-  - auth MFA: `MfaFieldProblem::OutsideStoredRange` becomes
-    `MfaFieldProblem::Timestamp(TimestampProblem)`; an adopted `enabled_at` inside a leap second is
-    now refused too.
+  - mail: a request time inside a leap second or outside the range is
+    `MailOutboxFieldProblem::Timestamp(TimestampProblem)`, refused before the write instead of
+    failing in the database. `dispatch_due` relies on the `Clock` guarantee for leap seconds; a
+    reading no backend stores fails the step with the new `MailOutboxStoreError::Clock` and writes
+    nothing. Claim deadlines and retry times past `LATEST_STORABLE` are capped there.
+  - auth MFA: an adopted `enabled_at` inside a leap second or outside the range is
+    `MfaFieldProblem::Timestamp(TimestampProblem)`.
   - auth verification: a `not_after` cap inside a leap second is
     `InvalidEntry { NotAfter, Timestamp(LeapSecond) }` (new `VerificationFieldProblem::Timestamp`).
-  - external_auth: the last storable time moves from `.999999` to `LATEST_STORABLE`
-    (`.499999`), the bound the MFA store already used.
+  - external_auth: the last storable time is `LATEST_STORABLE` (`.499999`), like every other
+    store.
 - **Deployment clock guide (#219)** — `guide/deployment-clock` (Chinese and English): NTP with
   leap smearing, instance skew far below the shortest TTL, and how Forge treats a clock stepping
   backwards.
@@ -479,7 +475,11 @@ cutover: stop old instances before the new one migrates. (#139)
   `MailOutboxStoreError`: `InvalidEntry { field: MailOutboxField, problem:
   MailOutboxFieldProblem }` replaces the `DbError::NonRetryable` validation strings, and
   `Database(DbError)` keeps the driver failure (with its retry classification) as its source,
-  the same shape as `AuditLogStoreError`; `dispatch_due` takes an injected `MailOutboxClock` (production passes `SystemMailOutboxClock`; the listing, each claim and each mark read it when they run, so tests control the due and takeover thresholds now that the claim and mark functions are crate-private) and requires `E: From<MailOutboxStoreError>`. The store keeps no `Db` suffix
+  the same shape as `AuditLogStoreError`; `dispatch_due` takes an injected
+  `&dyn aster_forge_utils::time::Clock` (production passes `SystemClock`; the listing, each claim
+  and each mark read it when they run, so tests control the due and takeover thresholds now that
+  the claim and mark functions are crate-private) and requires `E: From<MailOutboxStoreError>`.
+  The store keeps no `Db` suffix
   because the crate has no backend-neutral store trait of that name. Neither feature selects a
   database TLS backend. Removed without replacement: `aster_forge_db::mail_outbox` (entity,
   `MailOutboxDbStore`, `create_mail_outbox_row`), the `mail-outbox`, `mail-outbox-core` and
@@ -493,7 +493,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `mail_outbox_migrations()`; connect `MailOutboxStore` from the `ForgeReady`; replace
   `create_mail_outbox_row(db, ..)` with `store.create_in(&txn, ..)` (or `create`); read
   `MailOutboxEntry` fields where the entity `Model` was used; match `MailOutboxStoreError`
-  (and implement `From<MailOutboxStoreError>` for the dispatch error) instead of `DbError`; pass `&SystemMailOutboxClock` as `dispatch_due`'s first argument;
+  (and implement `From<MailOutboxStoreError>` for the dispatch error) instead of `DbError`; pass
+  `&aster_forge_utils::time::SystemClock` as `dispatch_due`'s first argument;
   import the legacy builders and `legacy::import()` from `aster_forge_mail`. (#172)
 
 - **Explicit, reverse-DNS-named Forge migration sets (breaking)** —
@@ -568,7 +569,8 @@ cutover: stop old instances before the new one migrates. (#139)
     invalidate a bucket, and buckets refill on their own (there is no reset).
   - **Time.** Redis decides atomically in one Lua script using the server's
     `TIME`, so every instance shares one clock. The memory backend and the
-    Redis fallback read the limiter's `GcraClock` after taking their lock. All
+    Redis fallback read the limiter's `aster_forge_utils::time::Clock` after
+    taking their lock. All
     values stay below 2^53, and a differential test checks the script against
     the Rust arithmetic exactly.
   - **Bounded state.** Redis keys expire at an absolute deadline of
@@ -2018,9 +2020,10 @@ cutover: stop old instances before the new one migrates. (#139)
   `23:59:60`) is never written, because the backends store it differently (SQLite keeps it,
   PostgreSQL stores the next second, MySQL refuses it): a request whose `next_attempt_at` or
   `now` falls inside one is refused with the new `InvalidEntry { field:
-  MailOutboxField::NextAttemptAt | Now, problem: MailOutboxFieldProblem::LeapSecond }` and writes
-  nothing, and a `dispatch_due` clock reading inside one is held at `23:59:59.999999` (the system
-  clock never returns one). A lost response to the insert itself still leaves the outcome unknown
+  MailOutboxField::NextAttemptAt | Now, problem: MailOutboxFieldProblem::Timestamp(LeapSecond) }`
+  and writes nothing, and a `dispatch_due` clock reading never falls inside one (the
+  `aster_forge_utils::time::Clock` contract, #219). A lost response to the insert itself still
+  leaves the outcome unknown
   (#232 makes a retry with the same idempotency key safe). Migration: none at call sites; code
   that compared a returned entry or delivered row with a sub-microsecond input now sees the
   truncated value. A test pauses the create after its insert and deletes the row in the same
