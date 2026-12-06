@@ -133,12 +133,35 @@ schema snapshot，账号授权和 seed 选择仍归产品。指纹哈希哪些�
 
 ## 容器复用与隔离
 
-- 容器命名：`aster-test-{suite}-{instance}-{service}`。`instance` 是当前 checkout 路径的 hash，所以同一机器上多个 worktree 各自持有独立容器，互不干扰。
+- 容器命名：`aster-test-{suite}-{instance}-{service}`。`instance` 是当前 checkout 路径（测试进程的工作目录，即 crate 目录）的 hash，所以同一机器上多个 worktree 各自持有独立容器，互不干扰。
+- 容器 label：可复用容器一律经 `TestContainerSuite::reusable_container(image, service)` 创建，它设置容器名、`ReuseDirective::Always`，并写入 `com.astercosm.forge.test.checkout=<checkout 绝对路径>` 和 `com.astercosm.forge.test.suite=<suite>` 两个 label。产品自己的镜像也应走这个方法，而不是手写容器名。
 - `ReuseDirective::Always`：同一 checkout 的多次测试运行复用同一容器。**容器数据在运行之间保留**，测试 key / 数据库名必须带进程唯一前缀（例如 pid + 自增计数）。
 - 容器镜像 tag 固定（redis:7-alpine、postgres:16、mysql:8.4），升级 tag 是有意识的变更。
 - PostgreSQL helper 显式为容器配置 1 GiB `/dev/shm`，避免 GitHub-hosted Docker 的 64 MiB 默认值在长时间并行数据库测试中耗尽 dynamic shared memory。
 - MySQL helper 会在每次启动或复用时配置足够大的 `table_definition_cache`，避免大型测试二进制并行创建隔离 schema 时耗尽 prepared statement 的自动 reprepare 次数。
 - MySQL helper 同时配置 `max_connections`，覆盖 nextest process-per-test 下每个测试进程的 writer/reader pool；这两个值都属于 endpoint identity，配置契约变化会强制重新探测并更新 reusable container。
+
+## 回收已删除 checkout 的容器
+
+删除 checkout 或 worktree 后，它的容器不会自己消失；积累多了会耗尽 Docker VM 内存，MySQL 被 OOM kill 后各 crate 的容器测试随之随机断连（#288、#298）。因此每个共享容器 helper 的 `start()` 先调用 `reap::reap_orphaned_containers(suite)`：
+
+- 一次 Docker list 调用（按 `aster-test-` 名称过滤，包括已停止的容器）。
+- 只删除同时满足以下条件的容器，并带 `-v` 删除其匿名 volume：名称能按其 suite label 解析为 `aster-test-{suite}-{16 位小写 hex}-{service}`；checkout label 是绝对路径；文件系统明确报告该路径不存在。
+- 路径存在、无法判断（权限错误、相对路径）、缺少任一 label、名称不匹配的容器一律保留。**没有 checkout label 的容器永远不会被删除。**
+- 并发安全：多个 suite 同时回收时，"no such container"（404）和 "removal already in progress"（409）都算已删除；其他删除错误会 panic 并给出 `docker rm -f -v <name>`。
+- 回收依赖 checkout 路径与 Docker daemon 在同一台机器上，本 crate 只支持本地 daemon。
+
+### 一次性清理旧容器
+
+升级前由旧版本创建的容器没有 label，回收器不会碰它们，需要手动清理一次。当前 checkout 的旧容器还会和新容器重名：`start()` 发现这种容器时直接 panic，并列出要删除的容器名。停止所有正在运行的容器测试后，执行一次：
+
+```bash
+docker ps -a --filter name=aster-test- \
+  --format '{{.Names}} {{.Label "com.astercosm.forge.test.checkout"}}' \
+  | awk 'NF == 1 { print $1 }' | xargs -r docker rm -f -v
+```
+
+它只删除名称含 `aster-test-` 且没有 checkout label 的容器；下次测试运行会按新格式重建（首次启动 MySQL/PostgreSQL 需要初始化时间）。
 
 ## 状态机与错误边界
 
@@ -182,7 +205,8 @@ process.assert_running();
 
 ## 测试要求
 
-- crate 自身的单元测试覆盖状态机（注册、prune、锁文件 JSON round-trip、lease 清理）和 `wait_until`。
+- crate 自身的单元测试覆盖状态机（注册、prune、锁文件 JSON round-trip、lease 清理）、`wait_until`，以及回收器的判定、label 和容器名解析。
+- `tests/reap.rs` 在真实 Docker 上验证：checkout 已删除的容器连同匿名 volume 被回收，存活 checkout、当前 checkout 和无 label 的容器保留，两个 suite 并发回收都成功。容器测试由 `containers` 测试集（`services = ["postgres", "mysql", "redis"]`）在 Linux CI 上运行。
 - 消费方 crate 负责自己服务语义的集成测试，参考 `aster_forge_cache/tests/redis_container.rs`。
 
 ## 参考项目
