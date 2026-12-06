@@ -14,6 +14,7 @@ use aster_forge_middleware::actix::{
     request_id::RequestIdMiddleware,
     security_headers::default_headers,
 };
+use aster_forge_utils::net::TrustedProxies;
 use futures::{
     FutureExt,
     future::{Either, ready},
@@ -102,7 +103,8 @@ async fn main() -> io::Result<()> {
             NonZeroU32::new(20).ok_or_else(|| io::Error::other("invalid burst"))?,
         )
         .map_err(io::Error::other)?,
-        &[],
+        // A product deserializes this from its configuration; an invalid entry refuses startup.
+        TrustedProxies::default(),
         |wait, mut response| {
             response
                 .insert_header(("retry-after", wait.to_string()))

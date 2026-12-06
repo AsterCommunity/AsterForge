@@ -178,11 +178,18 @@ WOPI 或其他协议所需的状态码和响应体。
 主要 API：
 
 - `is_loopback_host(host)`
-- `parse_trusted_proxies(values)`
-- `is_trusted_proxy(ip, trusted)`
-- `real_ip_from_forwarded_for(...)`
+- `TrustedProxies::parse(entries)` / `TrustedProxies::contains(ip)`
+- `TrustedProxyError`
+- `real_ip_from_forwarded_for(x_forwarded_for, peer, &trusted)`
 
 适合反向代理、真实客户端 IP 和 loopback http 判断。产品侧仍要决定 trusted proxy 配置来源。
+
+`TrustedProxies` 是校验过的可信代理列表，每个条目是 CIDR 网段（`10.0.0.0/8`）或单个 IP
+（`192.0.2.1`），条目不 trim。只能经 `parse` 或反序列化（feature `serde`，从字符串数组）构造，
+默认值不信任任何代理。任何一个条目为空或不是地址都会拒绝整个列表，返回 `TrustedProxyError`
+（`Empty` / `InvalidNetwork` / `InvalidAddress`，带从 1 开始的位置和原文），不会跳过。产品把配置字段
+声明为 `TrustedProxies`，非法条目在加载配置时就让服务拒绝启动；否则一个拼错的 CIDR 会让该代理后面的
+所有客户端都被识别为代理自身地址，共用一个限流桶和审计 IP。序列化时单地址网段写回裸地址。
 
 ### numbers
 
@@ -248,8 +255,10 @@ Unicode segmentation 策略。
 
 Forge 唯一的墙钟（#219）。每个持久化或比较墙钟时间的 Forge 机制都经 `Clock` 读时间，不直接调 `Utc::now()`，测试和产品因此都能注入时间。按拿到时钟的方式分两类：
 
-- **store**（auth 的 MFA、验证 token、冷却，mail 的 `dispatch_due`，external_auth 的身份与登录流程表，config，runtime 租约）：方法不接收时钟参数。产品在 `ForgeReady::with_clock(Arc<dyn Clock>)` 设一次（默认 `SystemClock`），store 构造时经 `Verified::into_parts()` 拿到 `aster_forge_db::clock::StoreClock`，只能凭锁见证读，或无锁读时写明 `WaitBound`（#286）。
-- **其余机制**仍直接接收时钟：auth 的 JWT、refresh、登录退避在构造时持有 `Arc<dyn Clock>`；cache 的 GCRA（`GcraLimiter::with_clock(Arc<dyn Clock>)`，后端的 GCRA 操作每次调用传 `&dyn Clock`）。
+- **store**（auth 的 MFA、验证 token、冷却，mail 的 `dispatch_due`，external_auth 的身份与登录流程表，config，runtime 租约，tasks 的 scheduled task 表）：方法不接收时钟参数，请求里也不带 `now`。产品在 `ForgeReady::with_clock(Arc<dyn Clock>)` 设一次（默认 `SystemClock`），store 构造时经 `Verified::into_parts()` 拿到 `aster_forge_db::clock::StoreClock`，只能凭锁见证读，或无锁读时写明 `WaitBound`（#286）。
+- **其余机制**仍直接接收时钟：auth 的 JWT、refresh、登录退避在构造时持有 `Arc<dyn Clock>`；cache 的 GCRA（`GcraLimiter::with_clock(Arc<dyn Clock>)`，后端的 GCRA 操作每次调用传 `&dyn Clock`）；tasks 的执行、heartbeat、认领请求、周期任务和步骤（#273，见 `aster_forge_tasks` 文档“时钟”）。
+
+**直接读系统时钟由 clippy 拒绝**（#273）：共享 clippy 契约（aster-automation `contracts/clippy-disallowed-methods.json`，门槛 `aster_forge_utils` `0.1.0-beta.1`）禁止 `chrono::Utc::now`、`chrono::Local::now`、`std::time::SystemTime::now`。Forge 里只有 `SystemClock` 的实现（和对照它的测试）带 `#[expect(clippy::disallowed_methods, reason = "...")]`；`aster_forge_panic` 默认的崩溃报告时间戳也保留一个（给人看的文本，产品可用 `PanicHookConfig::with_timestamp` 换掉）。需要唯一名字的地方（临时文件、临时目录、multipart boundary）用随机 UUID，不用时间。产品锁到 `aster_forge_utils >= 0.1.0-beta.1` 后经同步收到同样的条目。
 
 各 crate 原来的 `aster_forge_auth::Clock`、`GcraClock`、`MailOutboxClock` 已删除，没有别名。
 

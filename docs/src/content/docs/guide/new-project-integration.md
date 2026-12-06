@@ -245,7 +245,8 @@ state.audit_store.create_in(
         details: details.map(|value| value.to_string()),
         ip_address: ctx.ip_address.clone(),
         user_agent: ctx.user_agent.clone(),
-        created_at: chrono::Utc::now(),
+        // 产品的 `aster_forge_utils::time::Clock`（生产是 `SystemClock`），不直接调 `Utc::now()`。
+        created_at: state.clock.now(),
     },
 )
 .await?;

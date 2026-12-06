@@ -618,7 +618,7 @@ mod tests {
             details: None,
             ip_address: Some(format!("192.0.2.1-{}", "z".repeat(200))),
             user_agent: Some(format!("agent-{}", "w".repeat(2000))),
-            created_at: chrono::Utc::now(),
+            created_at: chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("time"),
         };
         for (field, max_bytes) in [
             (AuditLogField::Action, 64),
@@ -662,7 +662,7 @@ mod tests {
             details: Some(r#"{"token":"s3cr3t"}"#.to_owned()),
             ip_address: Some("192.0.2.1".to_owned()),
             user_agent: None,
-            created_at: chrono::Utc::now(),
+            created_at: chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("time"),
         };
         let invalid = aster_forge_runtime::RecordError::Invalid {
             item: record.clone(),

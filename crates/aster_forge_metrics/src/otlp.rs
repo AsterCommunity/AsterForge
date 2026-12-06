@@ -17,7 +17,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 /// Credentials and endpoint are deliberately omitted from Debug and errors.
@@ -305,11 +305,11 @@ impl PushMetricExporter for HttpExporter {
                 .inner
                 .successes
                 .fetch_add(1, Ordering::Relaxed);
+            // A diagnostics timestamp for operators, never stored or compared by Forge; a clock
+            // before the Unix epoch reads as zero, like "no success yet".
+            let now = aster_forge_utils::time::Clock::now(&aster_forge_utils::time::SystemClock);
             self.diagnostics.inner.last_success_unix_seconds.store(
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs(),
+                u64::try_from(now.timestamp()).unwrap_or_default(),
                 Ordering::Relaxed,
             );
         } else {

@@ -19,7 +19,6 @@ use aster_forge_db_migration::{
 use aster_forge_runtime::{
     RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseDbStore, RuntimeLeaseStore,
 };
-use chrono::Utc;
 use common::TestDatabase;
 use sea_orm_migration::async_trait::async_trait;
 use sea_orm_migration::prelude::*;
@@ -182,7 +181,6 @@ async fn history(db: &DatabaseConnection, table: &str) -> Vec<String> {
 }
 
 async fn acquire(db: &DatabaseConnection) -> RuntimeLeaseAcquire {
-    let now = Utc::now();
     let ready = SchemaPreflight::new(db)
         .require::<RuntimeLeaseDbStore>()
         .run()
@@ -193,8 +191,7 @@ async fn acquire(db: &DatabaseConnection) -> RuntimeLeaseAcquire {
         .try_acquire(RuntimeLeaseClaim {
             lease_id: "forge.migration.test",
             owner_id: &aster_forge_utils::id::RuntimeId::generate(),
-            now,
-            expires_at: now + chrono::Duration::seconds(30),
+            ttl: std::time::Duration::from_secs(30),
         })
         .await
         .expect("acquire")

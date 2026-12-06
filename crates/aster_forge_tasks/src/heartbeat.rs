@@ -4,6 +4,9 @@
 //! loop: interval scheduling, cooperative stop handling, stale-worker detection, and transient
 //! storage-error handling.
 
+use std::sync::Arc;
+
+use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
@@ -49,13 +52,15 @@ pub trait TaskHeartbeatStore: Send + Sync {
     ) -> std::result::Result<TaskHeartbeatOutcome, Self::Error>;
 }
 
-/// Runs heartbeat updates until stopped, the persisted lease is lost, or renewal times out.
+/// Runs heartbeat updates until stopped, the persisted lease is lost, or renewal times out. Each
+/// heartbeat is dated by `clock` (the product's), read when it is sent.
 pub async fn run_task_heartbeat_loop<Store, LeaseExpiresFn>(
     store: Store,
     lease_guard: TaskLeaseGuard,
     stop_token: CancellationToken,
     interval: std::time::Duration,
     lease_expires_at: LeaseExpiresFn,
+    clock: Arc<dyn Clock>,
 ) where
     Store: TaskHeartbeatStore,
     LeaseExpiresFn: Fn(DateTime<Utc>) -> DateTime<Utc> + Send + Sync,
@@ -68,7 +73,7 @@ pub async fn run_task_heartbeat_loop<Store, LeaseExpiresFn>(
         tokio::select! {
             () = stop_token.cancelled() => return,
             _ = heartbeat.tick() => {
-                let now = Utc::now();
+                let now = clock.now();
                 let result = tokio::select! {
                     () = stop_token.cancelled() => return,
                     result = store.touch_task_heartbeat(
@@ -86,13 +91,14 @@ pub async fn run_task_heartbeat_loop<Store, LeaseExpiresFn>(
     }
 }
 
-/// Spawns a heartbeat worker with the provided interval.
+/// Spawns a heartbeat worker with the provided interval, dated by `clock`.
 pub fn spawn_task_heartbeat_with_interval<Store, LeaseExpiresFn>(
     store: Store,
     lease_guard: TaskLeaseGuard,
     stop_token: CancellationToken,
     interval: std::time::Duration,
     lease_expires_at: LeaseExpiresFn,
+    clock: Arc<dyn Clock>,
 ) -> JoinHandle<()>
 where
     Store: TaskHeartbeatStore + 'static,
@@ -100,8 +106,15 @@ where
 {
     tokio::spawn(
         async move {
-            run_task_heartbeat_loop(store, lease_guard, stop_token, interval, lease_expires_at)
-                .await;
+            run_task_heartbeat_loop(
+                store,
+                lease_guard,
+                stop_token,
+                interval,
+                lease_expires_at,
+                clock,
+            )
+            .await;
         }
         .in_current_span()
         .with_current_subscriber(),
@@ -174,6 +187,16 @@ mod tests {
         run_task_heartbeat_loop, spawn_task_heartbeat_with_interval, stop_task_heartbeat,
     };
     use crate::{TaskCoreError, TaskLease, TaskLeaseGuard, task_lease_expires_at};
+    use aster_forge_utils::time::{Clock, ManualClock};
+
+    /// The time every test heartbeat is sent at.
+    fn test_start() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time")
+    }
+
+    fn test_clock() -> Arc<dyn Clock> {
+        Arc::new(ManualClock::new(test_start()))
+    }
 
     struct TestHeartbeatStore {
         touches: Arc<AtomicUsize>,
@@ -187,9 +210,12 @@ mod tests {
         async fn touch_task_heartbeat(
             &self,
             _lease: TaskLease,
-            _now: DateTime<Utc>,
-            _lease_expires_at: DateTime<Utc>,
+            now: DateTime<Utc>,
+            lease_expires_at: DateTime<Utc>,
         ) -> std::result::Result<TaskHeartbeatOutcome, Self::Error> {
+            // Dated by the injected clock.
+            assert_eq!(now, test_start());
+            assert_eq!(lease_expires_at, task_lease_expires_at(test_start(), 60));
             self.touches.fetch_add(1, Ordering::SeqCst);
             Ok(self.should_match.load(Ordering::SeqCst).into())
         }
@@ -279,6 +305,7 @@ mod tests {
             stop_token.clone(),
             Duration::from_millis(1),
             |now| task_lease_expires_at(now, 60),
+            test_clock(),
         ));
 
         while touches.load(Ordering::SeqCst) == 0 {
@@ -305,6 +332,7 @@ mod tests {
             stop_token.clone(),
             Duration::from_millis(1),
             |now| task_lease_expires_at(now, 60),
+            test_clock(),
         );
 
         while touches.load(Ordering::SeqCst) == 0 {
@@ -330,6 +358,7 @@ mod tests {
             CancellationToken::new(),
             Duration::from_millis(1),
             |now| task_lease_expires_at(now, 60),
+            test_clock(),
         )
         .await;
 

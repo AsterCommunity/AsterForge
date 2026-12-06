@@ -7,30 +7,16 @@
 use std::net::IpAddr;
 
 use actix_web::http::header::HeaderMap;
-use ipnet::IpNet;
+use aster_forge_utils::net::TrustedProxies;
 
-/// Resolves the client IP from Actix headers, a direct peer IP, and raw trusted proxy entries.
+/// Resolves the client IP from Actix headers, a direct peer IP, and the trusted proxy list.
 ///
-/// `X-Forwarded-For` is trusted only when `peer` is covered by the trusted proxy list. Invalid
-/// trusted proxy entries are skipped by `aster_forge_utils::net::parse_trusted_proxies`.
+/// `X-Forwarded-For` is trusted only when `peer` is covered by `trusted`. Parse the list once at
+/// startup ([`TrustedProxies::parse`] or the configuration's deserialization), which refuses an
+/// invalid entry.
 #[must_use]
-pub fn real_ip_from_headers(
-    headers: &HeaderMap,
-    peer: IpAddr,
-    trusted_proxies: &[String],
-) -> IpAddr {
-    let trusted = aster_forge_utils::net::parse_trusted_proxies(trusted_proxies);
-    real_ip_from_trusted_headers(headers, peer, &trusted)
-}
-
-/// Resolves the client IP from Actix headers, a direct peer IP, and parsed trusted proxy entries.
-#[must_use]
-pub fn real_ip_from_trusted_headers(
-    headers: &HeaderMap,
-    peer: IpAddr,
-    trusted: &[IpNet],
-) -> IpAddr {
-    if !aster_forge_utils::net::is_trusted_proxy(peer, trusted) {
+pub fn real_ip_from_headers(headers: &HeaderMap, peer: IpAddr, trusted: &TrustedProxies) -> IpAddr {
+    if !trusted.contains(peer) {
         return peer;
     }
     let mut forwarded = String::new();
@@ -55,22 +41,30 @@ mod tests {
     use std::net::IpAddr;
 
     use actix_web::test as actix_test;
-    use aster_forge_utils::net::{is_trusted_proxy, parse_trusted_proxies};
+    use aster_forge_utils::net::TrustedProxies;
 
-    use super::{real_ip_from_headers, real_ip_from_trusted_headers};
+    use super::real_ip_from_headers;
 
     #[test]
-    fn parses_trusted_proxies_as_cidr_and_single_ip() {
-        let trusted = parse_trusted_proxies(&["10.0.0.0/8".to_string(), "192.168.1.1".to_string()]);
+    fn a_single_address_entry_trusts_only_that_peer() {
+        let trusted = TrustedProxies::parse(&["192.168.1.1"]).unwrap();
+        let req = actix_test::TestRequest::default()
+            .insert_header(("X-Forwarded-For", "203.0.113.10"))
+            .to_srv_request();
 
-        assert!(is_trusted_proxy("10.0.0.5".parse().unwrap(), &trusted));
-        assert!(is_trusted_proxy("192.168.1.1".parse().unwrap(), &trusted));
-        assert!(!is_trusted_proxy("203.0.113.1".parse().unwrap(), &trusted));
+        assert_eq!(
+            real_ip_from_headers(req.headers(), "192.168.1.1".parse().unwrap(), &trusted),
+            "203.0.113.10".parse::<IpAddr>().unwrap()
+        );
+        assert_eq!(
+            real_ip_from_headers(req.headers(), "192.168.1.2".parse().unwrap(), &trusted),
+            "192.168.1.2".parse::<IpAddr>().unwrap()
+        );
     }
 
     #[test]
     fn real_ip_stops_at_first_untrusted_hop_from_trusted_peer() {
-        let trusted = parse_trusted_proxies(&["10.0.0.0/8".to_string()]);
+        let trusted = TrustedProxies::parse(&["10.0.0.0/8"]).unwrap();
         for (peer, forwarded, expected) in [
             ("10.0.0.5", "203.0.113.10, 198.51.100.2", "198.51.100.2"),
             ("10.0.0.5", "203.0.113.10, 10.0.0.9", "203.0.113.10"),
@@ -83,7 +77,7 @@ mod tests {
                 .insert_header(("X-Forwarded-For", forwarded))
                 .to_srv_request();
             assert_eq!(
-                real_ip_from_trusted_headers(req.headers(), peer.parse().unwrap(), &trusted),
+                real_ip_from_headers(req.headers(), peer.parse().unwrap(), &trusted),
                 expected.parse::<IpAddr>().unwrap(),
                 "peer={peer}, forwarded={forwarded}"
             );
@@ -100,7 +94,7 @@ mod tests {
             real_ip_from_headers(
                 req.headers(),
                 "10.0.0.5".parse::<IpAddr>().unwrap(),
-                &["10.0.0.0/8".to_string()],
+                &TrustedProxies::parse(&["10.0.0.0/8"]).unwrap(),
             ),
             "10.0.0.5".parse::<IpAddr>().unwrap()
         );
@@ -108,7 +102,7 @@ mod tests {
 
     #[test]
     fn real_ip_accepts_forwarded_values_with_ports() {
-        let trusted = parse_trusted_proxies(&["10.0.0.0/8".to_string()]);
+        let trusted = TrustedProxies::parse(&["10.0.0.0/8"]).unwrap();
 
         for (forwarded, expected) in [
             ("203.0.113.10:54321, 10.0.0.5", "203.0.113.10"),
@@ -119,7 +113,7 @@ mod tests {
                 .to_srv_request();
 
             assert_eq!(
-                real_ip_from_trusted_headers(
+                real_ip_from_headers(
                     req.headers(),
                     "10.0.0.5".parse::<IpAddr>().unwrap(),
                     &trusted,
@@ -148,13 +142,13 @@ mod repeated_header_regression {
                 .unwrap(),
             "198.51.100.2".parse().unwrap(),
         );
-        let trusted = aster_forge_utils::net::parse_trusted_proxies(&["10.0.0.0/8".into()]);
+        let trusted = TrustedProxies::parse(&["10.0.0.0/8"]).unwrap();
         assert_eq!(
-            real_ip_from_trusted_headers(&headers, "10.0.0.1".parse().unwrap(), &trusted),
+            real_ip_from_headers(&headers, "10.0.0.1".parse().unwrap(), &trusted),
             "198.51.100.2".parse::<IpAddr>().unwrap()
         );
         assert_eq!(
-            real_ip_from_trusted_headers(&headers, "192.0.2.1".parse().unwrap(), &trusted),
+            real_ip_from_headers(&headers, "192.0.2.1".parse().unwrap(), &trusted),
             "192.0.2.1".parse::<IpAddr>().unwrap()
         );
         headers.append(
@@ -164,7 +158,7 @@ mod repeated_header_regression {
             "invalid".parse().unwrap(),
         );
         assert_eq!(
-            real_ip_from_trusted_headers(&headers, "10.0.0.1".parse().unwrap(), &trusted),
+            real_ip_from_headers(&headers, "10.0.0.1".parse().unwrap(), &trusted),
             "10.0.0.1".parse::<IpAddr>().unwrap()
         );
     }

@@ -74,6 +74,12 @@ async fn create(
     transaction::with_transaction(db, async |txn| store.create_in(txn, request).await).await
 }
 
+/// The time the product's clock reads when these tests build a request: fixed, so a test pins the
+/// `created_at` it writes.
+fn product_time() -> DateTime<Utc> {
+    DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time")
+}
+
 fn request(action: &str, created_at: DateTime<Utc>) -> AuditLogCreate {
     AuditLogCreate {
         idempotency_key: fresh_key(),
@@ -151,10 +157,14 @@ async fn the_audit_set_makes_the_store_ready(backend: Backend) {
         [TABLE]
     );
     let store = AuditLogStore::connect(&ready).expect("store");
-    create(&store, &database.db, request("server_start", Utc::now()))
-        .await
-        .expect("write")
-        .created();
+    create(
+        &store,
+        &database.db,
+        request("server_start", product_time()),
+    )
+    .await
+    .expect("write")
+    .created();
     // A runtime that runs no migrations gets the same proof from the preflight.
     let preflight = SchemaPreflight::new(&database.db)
         .require::<AuditLogStore>()
@@ -556,7 +566,7 @@ async fn invalid_requests_write_nothing(backend: Backend) {
         &database.db,
         AuditLogCreate {
             action: String::new(),
-            ..request("x", Utc::now())
+            ..request("x", product_time())
         },
     )
     .await
@@ -574,10 +584,10 @@ async fn invalid_requests_write_nothing(backend: Backend) {
     store.create_many(Vec::new()).await.expect("empty batch");
     let error = store
         .create_many(vec![
-            request("valid", Utc::now()),
+            request("valid", product_time()),
             AuditLogCreate {
                 action: long("a", 65),
-                ..request("x", Utc::now())
+                ..request("x", product_time())
             },
         ])
         .await
@@ -607,14 +617,14 @@ async fn writes_follow_the_product_transaction(backend: Backend) {
         .expect("store");
     let txn = transaction::begin(&database.db).await.expect("begin");
     store
-        .create_in(&txn, request("rolled_back", Utc::now()))
+        .create_in(&txn, request("rolled_back", product_time()))
         .await
         .expect("write")
         .created();
     store
         .create_many_in(
             &transaction::TransactionRef::new(&txn),
-            vec![request("rolled_back", Utc::now())],
+            vec![request("rolled_back", product_time())],
         )
         .await
         .expect("write many");
@@ -623,7 +633,7 @@ async fn writes_follow_the_product_transaction(backend: Backend) {
 
     let txn = transaction::begin(&database.db).await.expect("begin");
     let entry = store
-        .create_in(&txn, request("committed", Utc::now()))
+        .create_in(&txn, request("committed", product_time()))
         .await
         .expect("write")
         .created();
@@ -631,8 +641,8 @@ async fn writes_follow_the_product_transaction(backend: Backend) {
         .create_many_in(
             &transaction::TransactionRef::new(&txn),
             vec![
-                request("committed", Utc::now()),
-                request("committed", Utc::now()),
+                request("committed", product_time()),
+                request("committed", product_time()),
             ],
         )
         .await
@@ -1558,7 +1568,7 @@ async fn adoption_on_a_fresh_install(backend: Backend) {
     assert!(!has_table(&database.db, "audit_logs").await);
     let store = AuditLogStore::connect(&ready).expect("store");
     assert_eq!(
-        create(&store, &database.db, request("first", Utc::now()))
+        create(&store, &database.db, request("first", product_time()))
             .await
             .expect("write")
             .created()
@@ -1584,11 +1594,15 @@ async fn adoption_moves_rows_and_ids(backend: Backend) {
     assert_eq!(rows(db, TABLE).await, before, "every row moved unchanged");
     assert!(!has_table(db, "audit_logs").await);
     imported_rows_keep_their_requests(&store, db).await;
-    let next = create(&store, &database.db, request("after.import", Utc::now()))
-        .await
-        .expect("new row")
-        .created()
-        .id;
+    let next = create(
+        &store,
+        &database.db,
+        request("after.import", product_time()),
+    )
+    .await
+    .expect("new row")
+    .created()
+    .id;
     assert!(next > 40, "{next}");
     let after = rows(db, TABLE).await;
     adopt(db).await.expect("rerun");
@@ -1619,7 +1633,7 @@ async fn imported_rows_keep_their_requests(store: &AuditLogStore, db: &DatabaseC
         details: None,
         ip_address: Some("127.0.0.1".to_owned()),
         user_agent: None,
-        created_at: Utc::now(),
+        created_at: product_time(),
     };
     assert_eq!(
         create(store, db, legacy_request.clone())
@@ -1720,11 +1734,15 @@ async fn ids_below_one_restart_the_sequence(backend: Backend) {
             seeded,
             "{seeded:?} imported unchanged"
         );
-        let next = create(&store, &database.db, request("after.import", Utc::now()))
-            .await
-            .expect("new row")
-            .created()
-            .id;
+        let next = create(
+            &store,
+            &database.db,
+            request("after.import", product_time()),
+        )
+        .await
+        .expect("new row")
+        .created()
+        .id;
         assert!(next >= 1, "{seeded:?}: next id {next}");
         if db.get_database_backend() == DatabaseBackend::Postgres {
             assert_eq!(next, 1, "{seeded:?}");
@@ -1885,7 +1903,7 @@ async fn details_are_limited_on_every_backend(backend: Backend) {
         &database.db,
         AuditLogCreate {
             details: Some("d".repeat(65_535)),
-            ..request("details.limit", Utc::now())
+            ..request("details.limit", product_time())
         },
     )
     .await
@@ -1906,7 +1924,7 @@ async fn details_are_limited_on_every_backend(backend: Backend) {
         &database.db,
         AuditLogCreate {
             details: Some("d".repeat(65_536)),
-            ..request("details.over", Utc::now())
+            ..request("details.over", product_time())
         },
     )
     .await
@@ -1946,7 +1964,7 @@ async fn a_nul_in_any_string_is_refused_on_every_backend(backend: Backend) {
     ];
     for (field, set) in fields {
         for value in ["\0ab", "a\0b", "ab\0"] {
-            let mut record = request("nul", Utc::now());
+            let mut record = request("nul", product_time());
             set(&mut record, value.to_owned());
             let error = create(&store, &database.db, record.clone())
                 .await
@@ -1961,7 +1979,7 @@ async fn a_nul_in_any_string_is_refused_on_every_backend(backend: Backend) {
                 "{field:?} {value:?}: {error:?}"
             );
             let error = store
-                .create_many(vec![request("valid", Utc::now()), record])
+                .create_many(vec![request("valid", product_time()), record])
                 .await
                 .expect_err("one NUL refuses the batch")
                 .error;
@@ -2225,7 +2243,7 @@ async fn driver_errors_keep_their_classification(backend: Backend) {
     ))
     .await
     .expect("explicit id");
-    let result = create(&store, &database.db, request("next", Utc::now())).await;
+    let result = create(&store, &database.db, request("next", product_time())).await;
     if backend_is_postgres(db) {
         let error = result.expect_err("the sequence still hands out 1");
         let AuditLogStoreError::Database(error) = error else {

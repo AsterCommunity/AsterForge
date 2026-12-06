@@ -262,6 +262,13 @@ pub fn install_panic_hook(config: PanicHookConfig) -> InstallOutcome {
 }
 
 /// Produces the default public UTC timestamp with a fixed precision.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the default crash-report timestamp: text for a human reading the report, never \
+              stored or compared; it runs inside the panic hook of this dependency-light L0 crate, \
+              which has no aster_forge_utils Clock, and products inject their own source with \
+              PanicHookConfig::with_timestamp"
+)]
 fn utc_timestamp() -> String {
     let now = std::time::SystemTime::now();
     let nanos = match now.duration_since(std::time::UNIX_EPOCH) {

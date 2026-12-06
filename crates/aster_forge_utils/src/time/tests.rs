@@ -25,6 +25,10 @@ fn leap_second() -> DateTime<Utc> {
 /// Only properties that hold whatever the system clock does between two reads: the wall clock
 /// may step either way, so nothing here orders a reading against another.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "checks SystemClock against the raw system clock it wraps"
+)]
 fn system_clock_reads_whole_microseconds_near_the_system_time() {
     let reading = SystemClock.now();
     assert_eq!(reading.nanosecond() % 1_000, 0);
