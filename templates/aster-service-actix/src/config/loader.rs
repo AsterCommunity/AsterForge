@@ -29,6 +29,13 @@ pub fn load() -> Result<super::AppConfig> {
             )
             .build()?
             .try_deserialize::<super::AppConfig>()?;
+        // The logging section is checked as written: resolving a path against the config
+        // directory would turn `logs/` into a file path the check no longer refuses.
+        // `load_config` checks every section again after normalization.
+        config
+            .logging
+            .validate()
+            .map_err(|error| AppError::Config(error.to_string()))?;
         normalize_paths(&mut config, &path)?;
         Ok(config)
     })?;

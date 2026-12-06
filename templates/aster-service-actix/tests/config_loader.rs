@@ -124,6 +124,41 @@ path = "service.log"
     );
 }
 
+/// A logging file path that names a directory is refused as written, before it is resolved
+/// against the config directory, which would turn it into a file path.
+#[test]
+fn a_logging_file_path_naming_a_directory_is_refused_before_resolution() {
+    let _guard = EnvGuard::capture();
+    let directory = unique_project_temp_dir();
+    let config_path = directory.path().join("data").join("config.toml");
+    fs::create_dir_all(
+        config_path
+            .parent()
+            .expect("config path should have parent"),
+    )
+    .expect("create temp config dir");
+    fs::write(
+        &config_path,
+        r#"
+[[logging.outputs]]
+kind = "file"
+path = "logs/"
+"#,
+    )
+    .expect("write config");
+
+    unsafe {
+        std::env::set_var(service::config::CONFIG_ENV_VAR, &config_path);
+    }
+    let error = service::config::load().expect_err("a directory is not a log file");
+
+    let message = error.to_string();
+    assert!(
+        message.contains("logging file output path `logs/` must end in a UTF-8 file name"),
+        "{message}"
+    );
+}
+
 #[test]
 fn environment_overrides_static_config() {
     let _guard = EnvGuard::capture();
