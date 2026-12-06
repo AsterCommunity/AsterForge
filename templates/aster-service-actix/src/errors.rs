@@ -26,24 +26,36 @@ pub enum AppError {
     Io(String),
 }
 
+/// The error and every source, joined by `: `. Forge's database errors print no driver text
+/// (the raw driver error stays behind `DriverError::driver()`), so the chain is safe to log.
+pub(crate) fn chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(next) = source {
+        text.push_str(": ");
+        text.push_str(&next.to_string());
+        source = next.source();
+    }
+    text
+}
+
 impl From<aster_forge_db::DbError> for AppError {
     fn from(error: aster_forge_db::DbError) -> Self {
-        Self::Database(error.to_string())
+        Self::Database(chain(&error))
     }
 }
 
 impl From<aster_forge_mail::MailOutboxStoreError> for AppError {
     fn from(error: aster_forge_mail::MailOutboxStoreError) -> Self {
-        // The display text names the operation; the driver detail is in the source chain.
-        let detail = std::error::Error::source(&error)
-            .map_or_else(String::new, |source| format!(": {source}"));
-        Self::Database(format!("{error}{detail}"))
+        // The display text names the operation; the classification is in the source chain.
+        Self::Database(chain(&error))
     }
 }
 
 impl From<sea_orm::DbErr> for AppError {
     fn from(error: sea_orm::DbErr) -> Self {
-        Self::Database(error.to_string())
+        // Through `DbError`: the raw driver text (SQL, values) stays out of the message.
+        Self::from(aster_forge_db::DbError::from(error))
     }
 }
 

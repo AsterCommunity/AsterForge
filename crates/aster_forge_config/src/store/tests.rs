@@ -623,7 +623,8 @@ async fn an_upsert_whose_row_vanishes_reports_the_key() {
     }
 }
 
-/// Database failures stay database errors, with the driver text only in the source.
+/// Database failures stay database errors. The driver's text (naming the missing table) is in no
+/// `Display`, `Debug` or source (#261).
 #[tokio::test]
 async fn database_failures_are_database_errors() {
     use std::error::Error as _;
@@ -652,6 +653,8 @@ async fn database_failures_are_database_errors() {
             "the system config database operation failed"
         );
         assert!(error.source().is_some());
+        let shown = rendered(&error);
+        assert!(!shown.contains("aster_forge_system_config"), "{shown}");
     }
 }
 
@@ -701,4 +704,16 @@ fn entries_present_and_redact() {
 fn the_store_is_the_config_domain() {
     assert_eq!(<SystemConfigStore as ForgeStore>::DOMAIN, super::DOMAIN);
     assert_eq!(super::DOMAIN.as_str(), "com.astercosm.forge.config");
+}
+
+/// Everything the error prints: its `Debug` and the `Display` of every error in its chain.
+fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut shown = format!("{error:?}");
+    let mut next = Some(error);
+    while let Some(error) = next {
+        shown.push('\n');
+        shown.push_str(&error.to_string());
+        next = error.source();
+    }
+    shown
 }

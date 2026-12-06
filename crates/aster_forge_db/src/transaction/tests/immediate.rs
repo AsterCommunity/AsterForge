@@ -53,7 +53,11 @@ async fn value<C: ConnectionTrait>(db: &C) -> Result<i64, DbError> {
         ))
         .await
         .map_err(DbError::from)?
-        .ok_or_else(|| DbError::database_operation("the counter row is missing"))?;
+        .ok_or_else(|| {
+            DbError::from(sea_orm::DbErr::Custom(
+                "the counter row is missing".to_owned(),
+            ))
+        })?;
     row.try_get_by_index(0).map_err(DbError::from)
 }
 
@@ -249,11 +253,13 @@ async fn nested_transactions_stay_savepoints() {
             7,
             "the savepoint released into the outer"
         );
-        Err::<(), _>(DbError::database_operation("outer rolls back"))
+        Err::<(), _>(DbError::from(sea_orm::DbErr::Custom(
+            "outer rolls back".to_owned(),
+        )))
     })
     .await
     .expect_err("the outer transaction fails");
-    assert!(matches!(error, DbError::DatabaseOperation(_)), "{error:?}");
+    assert!(matches!(error, DbError::Driver(_)), "{error:?}");
     assert_eq!(value(&holder).await.expect("read"), 0);
 
     with_transaction(&holder, async |outer| {

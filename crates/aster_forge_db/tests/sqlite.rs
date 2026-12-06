@@ -158,10 +158,14 @@ async fn retry_diagnostics_redact_separated_credentials() {
         pool_size: 1,
         retry_count: 1,
     };
-    let result = logs.capture_future(connect(&config)).await;
-    assert!(result.is_err());
-    let text = logs.text();
-    assert!(text.contains("retrying operation"), "{text}");
+    let error = logs.capture_future(connect(&config)).await.unwrap_err();
+    assert!(
+        matches!(&error, aster_forge_db::DbError::Driver(driver)
+            if driver.stage() == aster_forge_db::DriverStage::Connect),
+        "{error:?}"
+    );
+    let text = format!("{}\n{error}\n{error:?}", logs.text());
+    assert!(text.contains("retrying database operation"), "{text}");
     for secret in ["private-user", "private-password", "private-password%23"] {
         assert!(!text.contains(secret), "{text}");
     }

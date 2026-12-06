@@ -403,11 +403,13 @@ async fn retry_finishes_every_attempt_with_its_own_outcome() {
             next_id += 1;
             insert_on(txn, effects, next_id).await?;
             if next_id < 3 {
-                return Err(DbError::database_operation("transient"));
+                return Err(DbError::from(sea_orm::DbErr::Custom(
+                    "transient".to_owned(),
+                )));
             }
             Ok::<_, DbError>(next_id)
         },
-        |error| matches!(error, DbError::DatabaseOperation(_)),
+        |error| matches!(error, DbError::Driver(_)),
     )
     .await
     .expect("the third attempt should commit");
@@ -454,7 +456,9 @@ async fn retry_exhausted_returns_the_last_error_after_finishing_each_attempt() {
         async |txn, effects| {
             attempts += 1;
             insert_on(txn, effects, attempts).await?;
-            Err::<(), _>(DbError::database_operation(format!("attempt {attempts}")))
+            Err::<(), _>(DbError::from(sea_orm::DbErr::Custom(format!(
+                "attempt {attempts}"
+            ))))
         },
         |_| true,
     )
@@ -462,7 +466,10 @@ async fn retry_exhausted_returns_the_last_error_after_finishing_each_attempt() {
     .expect_err("the budget is exhausted");
 
     assert_eq!(attempts, 2);
-    assert!(error.to_string().contains("attempt 2"), "{error}");
+    assert!(
+        matches!(&error, DbError::Driver(driver) if driver.driver().to_string().contains("attempt 2")),
+        "{error:?}"
+    );
     assert_eq!(count_rows(&db).await, 0);
     assert_eq!(
         finished(&sink)
@@ -550,7 +557,7 @@ async fn injected_commit_failure_reports_an_unknown_outcome_and_can_repeat() {
         .expect_err("the injected commit failure must surface");
 
         assert!(
-            matches!(error, DbError::CommitOutcomeUnknown { .. }),
+            matches!(error, DbError::CommitOutcomeUnknown(_)),
             "{error:?}"
         );
         assert_eq!(
@@ -582,6 +589,9 @@ async fn injected_commit_failure_refuses_disabled_sqlite_foreign_keys() {
         .await
         .expect_err("injection would silently commit without foreign keys");
 
-    assert!(error.to_string().contains("foreign_keys"), "{error}");
+    assert!(
+        matches!(&error, DbError::Driver(driver) if driver.driver().to_string().contains("foreign_keys")),
+        "{error:?}"
+    );
     assert!(!error.commit_outcome_is_unknown());
 }

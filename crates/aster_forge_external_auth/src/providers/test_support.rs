@@ -48,3 +48,26 @@ pub(super) async fn assert_injected_timeout(client: aster_forge_http::HttpClient
 pub(crate) fn http_builder() -> aster_forge_http::HttpClientBuilder {
     aster_forge_http::HttpClient::builder()
 }
+
+/// Serves one connection with `response` (written after the request headers arrive) and
+/// returns the server's base URL.
+pub(super) async fn serve_once(response: &'static [u8]) -> String {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut bytes = [0; 4096];
+        let _ = socket.read(&mut bytes).await.unwrap();
+        socket.write_all(response).await.unwrap();
+    });
+    url
+}
+
+/// A discovery response declaring a body far over the driver's read limit.
+pub(super) const OVERSIZED_RESPONSE: &[u8] =
+    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4194304\r\nConnection: close\r\n\r\n{";
+
+/// A discovery response whose body ends before its declared length.
+pub(super) const INTERRUPTED_RESPONSE: &[u8] =
+    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{\"issuer\"";

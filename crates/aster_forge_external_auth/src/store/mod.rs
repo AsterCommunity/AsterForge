@@ -21,6 +21,8 @@ use aster_forge_db::DbError;
 use aster_forge_db::lock::StampError;
 use aster_forge_db::schema::ReverseDns;
 
+use crate::ExternalAuthFieldProblem;
+
 mod entity;
 mod flows;
 mod identities;
@@ -85,34 +87,6 @@ impl std::fmt::Display for ExternalAuthField {
     }
 }
 
-/// Why an [`ExternalAuthField`] was refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum ExternalAuthFieldProblem {
-    /// The value is empty.
-    Empty,
-    /// The value is longer than its column holds.
-    TooLong {
-        /// The maximum length in bytes.
-        max_bytes: usize,
-    },
-    /// The value contains a control character (NUL included, which `PostgreSQL` cannot store).
-    ContainsControl,
-    /// The number is zero.
-    NotPositive,
-}
-
-impl std::fmt::Display for ExternalAuthFieldProblem {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Empty => formatter.write_str("must not be empty"),
-            Self::TooLong { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
-            Self::ContainsControl => formatter.write_str("must not contain control characters"),
-            Self::NotPositive => formatter.write_str("must be positive"),
-        }
-    }
-}
-
 /// Errors of the external auth stores. `Display` never shows identities, secrets or driver text:
 /// [`Self::InvalidEntry`] names the field and the rule, and [`Self::Database`] keeps the driver
 /// error as its `source()`.
@@ -120,7 +94,6 @@ impl std::fmt::Display for ExternalAuthFieldProblem {
 /// A refused flow or identity (unknown, expired, consumed, another browser, another provider) is
 /// never an error: it is an outcome of the method.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum ExternalAuthStoreError {
     /// A request value was refused before the database was touched; nothing was written.
     #[error("{field} {problem}")]

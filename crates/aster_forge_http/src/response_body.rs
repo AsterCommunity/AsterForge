@@ -1,52 +1,60 @@
+/// Why [`read_reqwest_body_limited`] returned no body.
+///
+/// `Display` is fixed text with at most the byte limit; it never shows the body.
+#[derive(Debug, thiserror::Error)]
+pub enum ResponseBodyError {
+    /// The declared or observed body is longer than the limit (or its length overflows `usize`).
+    #[error("the response body exceeds {limit} bytes")]
+    TooLarge {
+        /// The limit in bytes.
+        limit: usize,
+    },
+    /// The response stream failed before the end of the body. The source is reqwest's error with
+    /// the request URL removed (a URL can carry a token).
+    #[error("reading the response body failed")]
+    Read(#[source] reqwest::Error),
+}
+
 /// Reads a reqwest response body while enforcing a strict byte limit.
 ///
 /// A declared `Content-Length` above `max_bytes` is rejected before streaming. The same limit is
-/// enforced while reading so missing or incorrect length headers cannot bypass it. `map_error`
-/// keeps this helper independent from each caller's error boundary.
+/// enforced while reading so missing or incorrect length headers cannot bypass it.
 ///
 /// # Errors
 ///
-/// Returns the caller-provided error when the declared or observed body exceeds `max_bytes`,
-/// when the response stream fails, or when the accumulated size would overflow `usize`.
-pub async fn read_reqwest_body_limited<E>(
+/// Returns [`ResponseBodyError::TooLarge`] when the declared or observed body exceeds
+/// `max_bytes` (or its size would overflow `usize`), and [`ResponseBodyError::Read`] when the
+/// response stream fails.
+pub async fn read_reqwest_body_limited(
     mut response: reqwest::Response,
-    context: &str,
     max_bytes: usize,
-    map_error: impl Fn(String) -> E,
-) -> Result<Vec<u8>, E> {
+) -> Result<Vec<u8>, ResponseBodyError> {
+    let too_large = ResponseBodyError::TooLarge { limit: max_bytes };
     if response.content_length().is_some_and(|content_length| {
         usize::try_from(content_length).map_or(true, |length| length > max_bytes)
     }) {
-        return Err(map_error(format!(
-            "{context} exceeds {max_bytes} bytes limit"
-        )));
+        return Err(too_large);
     }
     let mut body = Vec::with_capacity(max_bytes.min(4096));
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|error| map_error(format!("{context}: {error}")))?
+        .map_err(|error| ResponseBodyError::Read(error.without_url()))?
     {
-        extend_body_limited(&mut body, &chunk, context, max_bytes, &map_error)?;
+        extend_body_limited(&mut body, &chunk, max_bytes)?;
     }
     Ok(body)
 }
 
-fn extend_body_limited<E>(
+fn extend_body_limited(
     body: &mut Vec<u8>,
     chunk: &[u8],
-    context: &str,
     max_bytes: usize,
-    map_error: &impl Fn(String) -> E,
-) -> Result<(), E> {
-    let next_len = body
-        .len()
-        .checked_add(chunk.len())
-        .ok_or_else(|| map_error(format!("{context} size overflow")))?;
+) -> Result<(), ResponseBodyError> {
+    let too_large = ResponseBodyError::TooLarge { limit: max_bytes };
+    let next_len = body.len().checked_add(chunk.len()).ok_or(too_large)?;
     if next_len > max_bytes {
-        return Err(map_error(format!(
-            "{context} exceeds {max_bytes} bytes limit"
-        )));
+        return Err(ResponseBodyError::TooLarge { limit: max_bytes });
     }
     body.extend_from_slice(chunk);
     Ok(())
@@ -54,11 +62,7 @@ fn extend_body_limited<E>(
 
 #[cfg(test)]
 mod tests {
-    use super::{extend_body_limited, read_reqwest_body_limited};
-
-    fn message_error(message: String) -> String {
-        message
-    }
+    use super::{ResponseBodyError, extend_body_limited, read_reqwest_body_limited};
 
     async fn response_with_body(body: &'static [u8], chunked: bool) -> reqwest::Response {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -140,51 +144,35 @@ mod tests {
     #[test]
     fn limited_body_accumulation_accepts_exact_limit_and_rejects_one_byte_over() {
         let mut body = Vec::new();
-        extend_body_limited(&mut body, b"123", "test response body", 4, &message_error)
-            .expect("body below limit should be accepted");
-        extend_body_limited(&mut body, b"4", "test response body", 4, &message_error)
-            .expect("body at exact limit should be accepted");
-        let error = extend_body_limited(&mut body, b"5", "test response body", 4, &message_error)
+        extend_body_limited(&mut body, b"123", 4).expect("body below limit should be accepted");
+        extend_body_limited(&mut body, b"4", 4).expect("body at exact limit should be accepted");
+        let error = extend_body_limited(&mut body, b"5", 4)
             .expect_err("body over limit should be rejected");
 
         assert_eq!(body, b"1234");
-        assert!(error.contains("exceeds 4 bytes limit"));
+        assert!(matches!(error, ResponseBodyError::TooLarge { limit: 4 }));
     }
 
     #[tokio::test]
     async fn reqwest_body_reader_enforces_exact_network_boundary() {
-        let exact = read_reqwest_body_limited(
-            response_with_body(b"1234", false).await,
-            "test network body",
-            4,
-            message_error,
-        )
-        .await
-        .expect("body at exact network limit should be accepted");
+        let exact = read_reqwest_body_limited(response_with_body(b"1234", false).await, 4)
+            .await
+            .expect("body at exact network limit should be accepted");
         assert_eq!(exact, b"1234");
 
-        let error = read_reqwest_body_limited(
-            response_with_body(b"12345", true).await,
-            "test network body",
-            4,
-            message_error,
-        )
-        .await
-        .expect_err("body over network limit should be rejected");
-        assert!(error.contains("exceeds 4 bytes limit"));
+        let error = read_reqwest_body_limited(response_with_body(b"12345", true).await, 4)
+            .await
+            .expect_err("body over network limit should be rejected");
+        assert!(matches!(error, ResponseBodyError::TooLarge { limit: 4 }));
     }
 
     #[tokio::test]
     async fn reqwest_body_reader_rejects_declared_length_over_limit() {
-        let error = read_reqwest_body_limited(
-            response_with_body(b"12345", false).await,
-            "declared-length body",
-            4,
-            message_error,
-        )
-        .await
-        .expect_err("declared content length over the limit should fail");
+        let error = read_reqwest_body_limited(response_with_body(b"12345", false).await, 4)
+            .await
+            .expect_err("declared content length over the limit should fail");
 
-        assert_eq!(error, "declared-length body exceeds 4 bytes limit");
+        assert!(matches!(error, ResponseBodyError::TooLarge { limit: 4 }));
+        assert_eq!(error.to_string(), "the response body exceeds 4 bytes");
     }
 }
