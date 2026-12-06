@@ -196,7 +196,8 @@ fn push_matching_children(
     } else if destination.is_collection {
         work.push(Work::ReplaceWithFile {
             source: source.path.clone(),
-            destination: destination.path.clone(),
+            collection: destination.path.clone(),
+            file: destination_path,
             depth,
             parent: Some(frame),
         });

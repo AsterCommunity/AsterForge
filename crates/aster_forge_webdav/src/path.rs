@@ -182,6 +182,15 @@ impl DavPath {
         parent_relative_path(&self.canonical).map(|canonical| Self { canonical })
     }
 
+    /// Returns the non-collection path of the same member (`/a/b/` becomes `/a/b`); `None` for
+    /// the mount root, which has no such alias.
+    pub(crate) fn member_path(&self) -> Option<Self> {
+        let canonical = self.canonical.strip_suffix('/').unwrap_or(&self.canonical);
+        (!canonical.is_empty()).then(|| Self {
+            canonical: canonical.to_owned(),
+        })
+    }
+
     /// Joins one decoded backend child name without treating literal percent bytes as URI input.
     ///
     /// # Errors

@@ -283,9 +283,12 @@ enum Work {
         depth: usize,
         parent: Option<usize>,
     },
+    /// RFC 4918 §9.8.4 and §9.9.3: `Overwrite: T` deletes the destination `collection`, then
+    /// the source file is transferred to `file`, the same member's non-collection path.
     ReplaceWithFile {
         source: DavPath,
-        destination: DavPath,
+        collection: DavPath,
+        file: DavPath,
         depth: usize,
         parent: Option<usize>,
     },
@@ -302,7 +305,7 @@ enum Work {
     },
     FinalizeFileReplacement {
         source: DavPath,
-        destination: DavPath,
+        file: DavPath,
         depth: usize,
         frame: usize,
     },
