@@ -151,7 +151,7 @@ async fn every_outcome_is_one_debug_event_without_the_credential() {
 }
 
 #[tokio::test]
-async fn a_verified_credential_hides_the_identifier_in_debug() {
+async fn a_verified_credential_hides_the_account_and_identifier_in_debug() {
     let verifier = verifier().await;
     let hash = hash_password_with_policy(PASSWORD, &policy()).unwrap();
     let outcome = verifier
@@ -161,9 +161,15 @@ async fn a_verified_credential_hides_the_identifier_in_debug() {
                 password: PASSWORD,
                 source: "198.51.100.77".parse().unwrap(),
             },
-            |identifier| {
-                let login = identifier.canonical().to_owned();
-                async move { Ok::<_, std::convert::Infallible>(Some(OwnedAccount { login, hash })) }
+            // A derived `Debug` that prints the login and the hash.
+            |_| {
+                let hash = hash.clone();
+                async move {
+                    Ok::<_, std::convert::Infallible>(Some(Account {
+                        login: "canary@example.com",
+                        hash,
+                    }))
+                }
             },
         )
         .await
@@ -172,28 +178,9 @@ async fn a_verified_credential_hides_the_identifier_in_debug() {
         panic!("accepted");
     };
     let debug = format!("{credential:?}");
-    assert!(debug.contains("<redacted>"), "{debug}");
-    assert!(!debug.contains("canary"), "{debug}");
-}
-
-/// An account that owns its login key, for an identifier only known at lookup.
-struct OwnedAccount {
-    login: String,
-    hash: String,
-}
-
-impl std::fmt::Debug for OwnedAccount {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("OwnedAccount")
-    }
-}
-
-impl CredentialAccount for OwnedAccount {
-    fn login_key(&self) -> &str {
-        &self.login
-    }
-
-    fn password_hash(&self) -> Option<&str> {
-        Some(&self.hash)
-    }
+    assert_eq!(
+        debug,
+        "VerifiedCredential { account: \"<redacted>\", identifier: \"<redacted>\", needs_rehash: false }"
+    );
+    assert!(!debug.contains(&hash), "{debug}");
 }

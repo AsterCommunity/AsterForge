@@ -151,18 +151,19 @@ pub enum CredentialOutcome<A> {
     },
 }
 
-/// An account whose password matched. `Debug` hides the login identifier.
+/// An account whose password matched. `Debug` hides the account and the login identifier: the
+/// product's account type may print its login and password hash.
 pub struct VerifiedCredential<A> {
     account: A,
     identifier: LoginIdentifier,
     needs_rehash: bool,
 }
 
-impl<A: std::fmt::Debug> std::fmt::Debug for VerifiedCredential<A> {
+impl<A> std::fmt::Debug for VerifiedCredential<A> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("VerifiedCredential")
-            .field("account", &self.account)
+            .field("account", &"<redacted>")
             .field("identifier", &"<redacted>")
             .field("needs_rehash", &self.needs_rehash)
             .finish()

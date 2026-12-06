@@ -1173,7 +1173,7 @@ cutover: stop old instances before the new one migrates. (#139)
   - `Debug` no longer prints secret or personal values: `ExternalAuthAuthorizationStart` (URL,
     state, nonce, PKCE verifier), `ExternalAuthCallback` (code, nonce, PKCE verifier, redirect
     URI), `ExternalAuthProfile` (subject, email, names), `ExternalIdentity` (snapshots),
-    `IdentitySubject`, `ClientContext` (IP, user agent) and `VerifiedCredential` (login
+    `IdentitySubject`, `ClientContext` (IP, user agent) and `VerifiedCredential` (account and login
     identifier) show only whether a value is present; external_auth's client secret marker is
     `<redacted>` like the rest of Forge.
   - `aster_forge_external_auth` depends on `aster_forge_logging` (`default-features = false`),

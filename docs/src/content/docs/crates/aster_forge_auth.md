@@ -439,7 +439,7 @@ let issued = with_auth_transaction(&db, async |auth| -> Result<_, AppError> {
 | `expired verification rows deleted` | `table`、`deleted`、`limit` |
 | `login identifier and source entered failure backoff` | `failures`、`backoff_ms` |
 
-登录退避唯一保留的 `WARN` 是"时钟早于 Unix epoch"（只记一次）；存储的密码 hash 无法验证时记 `WARN`（数据完整性问题，客户端只会看到普通拒绝）。`ClientContext` 与 `VerifiedCredential` 的 `Debug` 不显示 IP、user agent 和登录标识符。
+登录退避唯一保留的 `WARN` 是"时钟早于 Unix epoch"（只记一次）；存储的密码 hash 无法验证时记 `WARN`（数据完整性问题，客户端只会看到普通拒绝）。`ClientContext` 与 `VerifiedCredential` 的 `Debug` 不显示 IP、user agent、产品账号和登录标识符。
 
 ## 测试要求
 

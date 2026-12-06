@@ -206,7 +206,7 @@ async fn cooldowns_log_each_decision_with_the_wait() {
         for expected in [
             CooldownDecision::Started,
             CooldownDecision::CoolingDown {
-                retry_after: std::time::Duration::from_secs(60),
+                retry_after: std::time::Duration::from_mins(1),
             },
         ] {
             let decision = with_auth_transaction(&database.db, async |auth| {
