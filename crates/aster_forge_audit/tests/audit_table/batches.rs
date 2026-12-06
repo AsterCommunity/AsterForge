@@ -366,4 +366,5 @@ pub(super) async fn a_stored_batch_logs_entries_and_already_present(backend: Bac
     let text = logs.text();
     assert!(!text.contains("logged:"), "{text}");
     assert!(!text.contains("logged-action"), "{text}");
+    database.cleanup().await;
 }

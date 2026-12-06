@@ -427,8 +427,11 @@ mod store {
             };
             let present = buckets.tats.contains_key(key);
             if !present && !buckets.make_room(now, self.capacity.get()) {
+                // The edge moves under the bucket lock, in the order the map changed; the log
+                // and the metrics come after it is released.
+                let starts_run = self.full.failed();
                 drop(buckets);
-                if self.full.failed() {
+                if starts_run {
                     aster_forge_logging::warn!(
                         capacity = self.capacity.get(),
                         source = self.source.as_str(),
@@ -449,8 +452,9 @@ mod store {
                 });
             }
             buckets.insert(key, new_tat);
+            let ends_run = !present && self.full.recovered();
             drop(buckets);
-            if !present && self.full.recovered() {
+            if ends_run {
                 aster_forge_logging::info!(
                     capacity = self.capacity.get(),
                     source = self.source.as_str(),

@@ -510,6 +510,9 @@ where
                 } = claim;
                 stats.claimed += 1;
                 aster_forge_logging::debug!("claimed mail outbox row");
+                // WARN and ERROR events repeat the row id: the DEBUG span is off at the default
+                // INFO level, and an operator must find the row.
+                let mail_outbox_id = context.id;
 
                 if window_left < send_timeout.get() {
                     // Another dispatcher may take the row over before a send started now could
@@ -521,6 +524,7 @@ where
                         send_timeout.get().as_millis()
                     ));
                     aster_forge_logging::warn!(
+                        mail_outbox_id,
                         window_left_ms = duration_to_u64_millis_saturating(window_left),
                         send_timeout_ms = duration_to_u64_millis_saturating(send_timeout.get()),
                         "mail outbox claim released unsent: its takeover window cannot cover the send timeout"
@@ -546,6 +550,7 @@ where
                     (Some(Ok(subject)), Ok(Ok(()))) => Ok(subject),
                     (Some(Ok(subject)), failed) => {
                         aster_forge_logging::warn!(
+                            mail_outbox_id,
                             timed_out = failed.is_err(),
                             "mail outbox delivery failed after its send succeeded; counting it as sent"
                         );
@@ -585,13 +590,19 @@ where
                             Ok(MailOutboxMark::ClaimLost) => {
                                 stats.claims_lost += 1;
                                 aster_forge_logging::warn!(
+                                    mail_outbox_id,
                                     "mail delivered, but the claim was lost before mark_sent; the row's current state stands"
                                 );
                             }
                             Err(error) => {
-                                aster_forge_logging::error!(
-                                    processing_stale_ms,
+                                // The product's error may quote the row: its text only at DEBUG.
+                                aster_forge_logging::debug!(
                                     error = ?EscapedChain::new(&error),
+                                    "mark_sent failed after all retries"
+                                );
+                                aster_forge_logging::error!(
+                                    mail_outbox_id,
+                                    processing_stale_ms,
                                     "mail delivery succeeded but mark_sent failed after all retries; \
                                      row remains Processing and may be re-claimed, causing duplicate delivery"
                                 );
@@ -615,6 +626,7 @@ where
                                     stats.failed += 1;
                                     on_failed(context, attempt_count, error_message).await;
                                     aster_forge_logging::warn!(
+                                        mail_outbox_id,
                                         permanent,
                                         error = &error as &dyn std::error::Error,
                                         "mail outbox delivery permanently failed"
@@ -623,6 +635,7 @@ where
                                 MailOutboxMark::ClaimLost => {
                                     stats.claims_lost += 1;
                                     aster_forge_logging::warn!(
+                                        mail_outbox_id,
                                         permanent,
                                         error = &error as &dyn std::error::Error,
                                         "mail outbox delivery failed, but the claim was lost before mark_failed; the row's current state stands"
@@ -648,6 +661,7 @@ where
                                     // as a permanent failure above.
                                     if attempt_count <= 1 {
                                         aster_forge_logging::warn!(
+                                            mail_outbox_id,
                                             error = &error as &dyn std::error::Error,
                                             "mail outbox delivery failed; scheduled retry"
                                         );
@@ -661,6 +675,7 @@ where
                                 MailOutboxMark::ClaimLost => {
                                     stats.claims_lost += 1;
                                     aster_forge_logging::warn!(
+                                        mail_outbox_id,
                                         permanent,
                                         error = &error as &dyn std::error::Error,
                                         "mail outbox delivery failed, but the claim was lost before mark_retry; the row's current state stands"
