@@ -409,7 +409,7 @@ Forge 只决定“永久失败还是重试”和“存哪段错误描述”。�
 - `window_left` 不够一个完整的发送超时时不投递，用 `mark_retry`（`attempt_count` 不变、延迟 0）释放这次 claim；
 - 把 claim 到的 row 包成 `MailOutboxDelivery` move 给产品传入的 deliver（`MailOutboxDispatchContext` 也从它构造），deliver 渲染后调用 `delivery.send(...)`，只有这一行的 delivery 发送成功才算投递成功（`deliver` 没发送就返回 `Ok(())` 按失败处理）；每次 deliver 受 sender 的 `send_timeout()` 限制；
 - deliver 成功后用 `retry_mark_sent` 尽力标记 sent，每次重试都带同一个 fence；
-- deliver 失败后按 `MailOutboxRetryPolicy` 决定 retry / failed，并带 fence 标记状态。决定依据是这次 claim 自己的发送记录里的类型化错误：`delivery.send(...)` 失败时把 `MailDeliveryError` 记进 claim 的记录槽，dispatcher 读的是它，而不是 `deliver` 返回的产品错误；没有发送就结束是 `NotSent`（产品自己的错误只转义后写进 warn 日志，不存进 `last_error`），超时是 `TimedOut`。`last_error` 和 `on_failed` 收到的都是这段固定描述，不含服务器回复原文和收件地址；
+- deliver 失败后按 `MailOutboxRetryPolicy` 决定 retry / failed，并带 fence 标记状态。决定依据是这次 claim 自己的发送记录里的类型化错误：`delivery.send(...)` 失败时把 `MailDeliveryError` 记进 claim 的记录槽，dispatcher 读的是它，而不是 `deliver` 返回的产品错误；没有发送就结束是 `NotSent`（产品自己的错误可能含个人信息，只转义后写进 debug 日志，不存进 `last_error`），超时是 `TimedOut`。`last_error` 和 `on_failed` 收到的都是这段固定描述，不含服务器回复原文和收件地址；
 - warn / error 级别的日志只记 outbox id、模板 code、尝试次数和错误（`error = &e as &dyn Error`），从不记收件地址（地址是个人信息，与 `ValidationError` 的约定一致）；收件地址和主题只出现在 debug 级别的 sender 日志里；
 - 标记返回 `MailOutboxMark`：`Applied` 才计入 `sent` / `retried` / `failed`，其中 sent 标记成功后调用 `on_sent`，failed 标记成功后调用 `on_failed`，retry 标记成功只计数、不调用 callback；`ClaimLost`（row 已不带这个 fence）计入 `claims_lost`，不调用 callback；
 - 返回统一的 `DispatchStats`。

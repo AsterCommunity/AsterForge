@@ -1027,7 +1027,7 @@ cutover: stop old instances before the new one migrates. (#139)
   backoff and the attempt budget. The dispatcher decides on the claim's own send error, which
   `MailOutboxDelivery::send` records, not on what `deliver` returns; a `deliver` that ends
   without sending, with `Ok(())` or its own error, is `NotSent`, and the product's error is
-  logged (escaped) instead of stored. `last_error` and `on_failed` now receive that fixed
+  logged at debug level (escaped) instead of stored. `last_error` and `on_failed` now receive that fixed
   description (for example `the SMTP server refused the mail permanently (reply 550)` or
   `mail delivery timed out after 15000 ms`) instead of lettre's or the product's text; the column
   type is unchanged. Warn and error outbox logs no longer include the recipient address, and

@@ -84,14 +84,21 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
             text.lines()
                 .filter(|line| line.starts_with(" WARN "))
                 .count(),
-            2,
+            1,
             "{text}"
         );
         assert!(text.contains("dispatching due mail outbox rows"), "{text}");
         assert!(text.contains("claimed mail outbox row"), "{text}");
-        // The product's own error is logged once, escaped, on its own line.
+        // The product's own error is logged once, escaped, at debug level only: its text may
+        // hold personal data.
+        let product_error = text
+            .lines()
+            .filter(|line| line.contains("transport\\nforged"))
+            .collect::<Vec<_>>();
+        assert_eq!(product_error.len(), 1, "{text}");
+        assert!(product_error[0].starts_with("DEBUG "), "{text}");
         assert!(
-            text.contains("mail outbox deliver failed before sending the mail"),
+            product_error[0].contains("mail outbox deliver failed before sending the mail"),
             "{text}"
         );
         let expected_failure = if attempt_count == 0 {

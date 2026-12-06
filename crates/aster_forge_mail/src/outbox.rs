@@ -903,9 +903,10 @@ where
             (Some(Err(error)), _) => Err(error),
             (None, Ok(Ok(()))) => Err(MailDeliveryError::NotSent),
             (None, Ok(Err(error))) => {
-                // The product's own error (rendering, its settings): its text is the product's,
-                // so it is logged here, escaped, and never stored.
-                tracing::warn!(
+                // The product's own error (rendering, its settings): its text is the product's
+                // and may hold personal data, so it is logged only at debug level, escaped, and
+                // never stored. The failure itself is logged below as `NotSent`.
+                tracing::debug!(
                     mail_outbox_id = context.id,
                     template_code = ?context.template_code,
                     error = ?error.to_string(),
