@@ -19,7 +19,7 @@ struct TestResourceError {
     source: std::io::Error,
 }
 
-async fn connect_test_resource() -> Result<(), TestResourceError> {
+fn connect_test_resource() -> Result<(), TestResourceError> {
     Err(TestResourceError {
         source: std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
     })
@@ -45,7 +45,7 @@ fn assert_test_resource_source(error: &AsterRuntimeError) {
     assert!(
         source
             .source()
-            .is_some_and(|inner| inner.is::<std::io::Error>())
+            .is_some_and(<dyn std::error::Error>::is::<std::io::Error>)
     );
 }
 
@@ -174,7 +174,7 @@ async fn aster_runtime_runs_component_shutdown_when_startup_aborts() {
                     "cache_connect",
                     crate::StartupPhaseFailurePolicy::Required,
                     || async {
-                        connect_test_resource().await?;
+                        connect_test_resource()?;
                         Ok(())
                     },
                 );
@@ -313,7 +313,7 @@ fn aster_runtime_rejects_invalid_component_graph() {
     assert!(
         error
             .source()
-            .is_some_and(|source| source.is::<crate::RuntimeComponentGraphError>())
+            .is_some_and(<dyn std::error::Error>::is::<crate::RuntimeComponentGraphError>)
     );
 }
 
@@ -329,7 +329,7 @@ async fn aster_runtime_shutdown_error_names_first_failed_phase_and_keeps_its_sou
                     "cache_close",
                     None,
                     || async {
-                        connect_test_resource().await?;
+                        connect_test_resource()?;
                         Ok(())
                     },
                 );
@@ -372,7 +372,7 @@ async fn aster_runtime_shutdown_timeout_has_no_source() {
                     RuntimeComponentKind::Cache,
                     "cache_close",
                     Some(Duration::from_millis(1)),
-                    || std::future::pending(),
+                    std::future::pending,
                 );
             },
         ))

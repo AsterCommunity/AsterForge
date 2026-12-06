@@ -510,7 +510,7 @@ mod tests {
         source: std::io::Error,
     }
 
-    async fn connect_test_database() -> Result<(), TestDatabaseError> {
+    fn connect_test_database() -> Result<(), TestDatabaseError> {
         Err(TestDatabaseError {
             source: std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
         })
@@ -521,7 +521,7 @@ mod tests {
         let mut coordinator = StartupCoordinator::new();
         coordinator
             .required("database", || async {
-                connect_test_database().await?;
+                connect_test_database()?;
                 Ok(())
             })
             .required("cache", || async { Ok(()) });
@@ -578,7 +578,7 @@ mod tests {
             report.phases[0]
                 .status
                 .error()
-                .is_some_and(|error| error.is::<PhasePanicked>())
+                .is_some_and(<dyn std::error::Error + Send + Sync>::is::<PhasePanicked>)
         );
     }
 
