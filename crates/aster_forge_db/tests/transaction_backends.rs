@@ -127,8 +127,14 @@ async fn assert_snapshot_rejects_writes(db: &DatabaseConnection) {
 
 /// A second locker waits for the first; with a short lock timeout it fails
 /// with a classified lock timeout, and after the first commits it reads the
-/// committed value.
-async fn assert_locked_reads_serialize(db: &DatabaseConnection, set_short_timeout: &str) {
+/// committed value. The contender's wait is short: `set_local` sets it in its
+/// transaction (`PostgreSQL`'s `SET LOCAL`), or `contender` is a one-connection
+/// pool with `short_lock_waits`.
+async fn assert_locked_reads_serialize(
+    db: &DatabaseConnection,
+    contender: &DatabaseConnection,
+    set_local: Option<&str>,
+) {
     let locked = Notify::new();
     let contender_done = Notify::new();
     let phase = Phase::default();
@@ -158,10 +164,12 @@ async fn assert_locked_reads_serialize(db: &DatabaseConnection, set_short_timeou
     let contender = async {
         locked.notified().await;
         phase.enter("contender waiting for the lock");
-        let result = with_transaction(db, async |txn| {
-            txn.execute_unprepared(set_short_timeout)
-                .await
-                .map_err(DbError::from)?;
+        let result = with_transaction(contender, async |txn| {
+            if let Some(set_local) = set_local {
+                txn.execute_unprepared(set_local)
+                    .await
+                    .map_err(DbError::from)?;
+            }
             lock_row::Entity::find_by_id(1)
                 .one_for_update(txn)
                 .await
@@ -216,7 +224,7 @@ async fn postgres_read_snapshot_and_row_locks() {
 
     assert_snapshot_isolation(&db).await;
     assert_snapshot_rejects_writes(&db).await;
-    assert_locked_reads_serialize(&db, "SET LOCAL lock_timeout = '200ms'").await;
+    assert_locked_reads_serialize(&db, &db, Some("SET LOCAL lock_timeout = '200ms'")).await;
     assert_injected_commit_failure_is_unknown(&db).await;
     assert_aborted_transaction_is_not_reported_committed(&db).await;
 
@@ -234,7 +242,18 @@ async fn mysql_read_snapshot_and_row_locks() {
 
     assert_snapshot_isolation(&db).await;
     assert_snapshot_rejects_writes(&db).await;
-    assert_locked_reads_serialize(&db, "SET SESSION innodb_lock_wait_timeout = 1").await;
+    let contender = connect(&DatabaseConfig {
+        url: container.database_url(&name).into(),
+        pool_size: 1,
+        retry_count: 0,
+    })
+    .await
+    .expect("contender");
+    aster_forge_db::lock_wait::short_lock_waits(&contender)
+        .await
+        .expect("short lock waits");
+    assert_locked_reads_serialize(&db, &contender, None).await;
+    contender.close().await.expect("contender should close");
     assert_commit_failure_injection_is_unsupported(&db).await;
 
     db.close().await.expect("pool should close");

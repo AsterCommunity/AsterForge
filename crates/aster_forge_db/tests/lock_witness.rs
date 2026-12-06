@@ -191,15 +191,20 @@ mod containers {
 
     /// What the holder's witness stands for blocks the contender, which fails with a lock timeout
     /// instead of reading or writing through it: an uncommitted insert, an ensured row and a found
-    /// row.
+    /// row. The contender's waits are short: `set_local` sets it in each of its transactions
+    /// (`PostgreSQL`'s `SET LOCAL`), or it is a one-connection pool with `short_lock_waits`.
     async fn witnesses_are_locks(
         db: &DatabaseConnection,
         contender: &DatabaseConnection,
-        short: &str,
+        set_local: Option<&str>,
     ) {
         let contend = async |op: &'static str| {
             let error = with_transaction(contender, async |txn| {
-                txn.execute_unprepared(short).await.map_err(DbError::from)?;
+                if let Some(set_local) = set_local {
+                    txn.execute_unprepared(set_local)
+                        .await
+                        .map_err(DbError::from)?;
+                }
                 match op {
                     "insert" => drop(insert_locked(txn, super::keyed_row("held", "held")).await?),
                     "ensure" => drop(
@@ -277,7 +282,7 @@ mod containers {
         super::create_tables(&db).await;
         super::taken_keys_write_nothing_and_keep_the_transaction(&db).await;
         super::an_ensure_never_rewrites_another_row(&db).await;
-        witnesses_are_locks(&db, &contender, "SET LOCAL lock_timeout = '200ms'").await;
+        witnesses_are_locks(&db, &contender, Some("SET LOCAL lock_timeout = '200ms'")).await;
         contender.close().await.expect("close");
         db.close().await.expect("close");
         database.cleanup().await;
@@ -297,13 +302,16 @@ mod containers {
         let db = sea_orm::Database::connect(container.database_url(&name))
             .await
             .expect("mysql");
-        let contender = sea_orm::Database::connect(container.database_url(&name))
+        let mut contender = sea_orm::ConnectOptions::new(container.database_url(&name));
+        contender.max_connections(1);
+        let contender = sea_orm::Database::connect(contender).await.expect("mysql");
+        aster_forge_db::lock_wait::short_lock_waits(&contender)
             .await
-            .expect("mysql");
+            .expect("short lock waits");
         super::create_tables(&db).await;
         super::taken_keys_write_nothing_and_keep_the_transaction(&db).await;
         super::an_ensure_never_rewrites_another_row(&db).await;
-        witnesses_are_locks(&db, &contender, "SET SESSION innodb_lock_wait_timeout = 1").await;
+        witnesses_are_locks(&db, &contender, None).await;
         contender.close().await.expect("close");
         db.close().await.expect("close");
         root.execute_unprepared(&format!("DROP DATABASE `{name}`"))

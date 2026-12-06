@@ -144,10 +144,12 @@ async fn sqlite_touch_takes_the_writer_lock_in_a_deferred_transaction() {
     let url = aster_forge_test::temp::sqlite_database_url(directory.join("touch.db"));
     let impatient = |url: String| async move {
         let mut options = sea_orm::ConnectOptions::new(url);
-        options.max_connections(1).map_sqlx_sqlite_opts(|options| {
-            options.busy_timeout(std::time::Duration::from_millis(50))
-        });
-        sea_orm::Database::connect(options).await.expect("sqlite")
+        options.max_connections(1);
+        let db = sea_orm::Database::connect(options).await.expect("sqlite");
+        crate::lock_wait::short_lock_waits(&db)
+            .await
+            .expect("short lock waits");
+        db
     };
     let first = impatient(url.clone()).await;
     let second = impatient(url).await;

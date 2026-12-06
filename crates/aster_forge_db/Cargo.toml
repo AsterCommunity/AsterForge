@@ -141,6 +141,28 @@ services = ["postgres", "mysql"]
 tests = ["lock_witness"]
 checks = ["test"]
 
+# The lock-wait probe against real servers (#270): row and table-lock waiters are seen, also one
+# that starts waiting late; a session that is not blocked never is; a contender that finishes
+# first fails with the server's evidence; short lock waits end a row and a table-lock wait with a
+# retryable lock timeout (`lock_wait`).
+[[package.metadata.aster-forge.test]]
+name = "lock-wait"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["lock_wait"]
+checks = ["test"]
+
+# Lost connections against real servers (#288): a session the server ends mid-transaction is
+# `ConnectionLost` on the next statement (`pg_terminate_backend`, `KILL CONNECTION`, `MySQL`'s
+# `wait_timeout` and `SHUTDOWN` of a throwaway server), and the commit after it is unknown on
+# `MySQL`, a known failure on `PostgreSQL` (`connection_lost`).
+[[package.metadata.aster-forge.test]]
+name = "connection-lost"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["connection_lost"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
 # The default backend (rustls with aws-lc-rs); `test-support` and `database-container-tests` are
 # test-only.
@@ -198,8 +220,9 @@ rustls-ring = ["sqlx?/tls-rustls-ring-webpki", "aster_forge_tls/ring"]
 native-tls = ["sqlx?/tls-native-tls"]
 # Test-only: the tests that start PostgreSQL and MySQL containers, with their drivers.
 database-container-tests = ["test-support", "postgres", "mysql"]
-# Product test support: commit failure injection (`transaction::test_support`)
-# and live `pause_point!`s with the `interleave` scenario API. Without it,
+# Product test support: commit failure injection (`transaction::test_support`),
+# live `pause_point!`s with the `interleave` scenario API, the lock-wait probe
+# (`lock_wait`) and `clock::LockAwareClock`. Without it,
 # `pause_point!` expands to nothing.
 test-support = ["tokio/sync"]
 
@@ -209,6 +232,8 @@ aster_forge_utils = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres", "logs"] }
 futures.workspace = true
 serde_json.workspace = true
+# The throwaway server `tests/connection_lost.rs` shuts down (never a suite's shared one).
+testcontainers.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 uuid.workspace = true
 
@@ -241,6 +266,16 @@ required-features = ["database-container-tests"]
 [[test]]
 name = "transaction_backends"
 path = "tests/transaction_backends.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "connection_lost"
+path = "tests/connection_lost.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "lock_wait"
+path = "tests/lock_wait.rs"
 required-features = ["database-container-tests"]
 
 [lints]
