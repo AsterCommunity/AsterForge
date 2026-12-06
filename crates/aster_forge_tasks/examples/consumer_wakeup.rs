@@ -50,7 +50,7 @@ impl TaskConsumer for Queue {
         task: u64,
         _: CancellationToken,
     ) -> Result<TaskDispatchOutcome, Self::Error> {
-        tracing::info!(task_id = task, lane = self.name, "example task completed");
+        aster_forge_logging::info!(task_id = task, lane = self.name, "example task completed");
         self.stop.cancel();
         Ok(TaskDispatchOutcome::succeeded())
     }
@@ -65,11 +65,10 @@ impl TaskConsumer for Queue {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .try_init()?;
+    // Console text at INFO; `RUST_LOG` (`target=level`) replaces the level, as in a product.
+    let _logging =
+        aster_forge_logging::Logging::from_config(&aster_forge_logging::LoggingConfig::default())
+            .init()?;
     let wakeup = TaskWakeup::default();
     let stop = CancellationToken::new();
     let first = Queue {

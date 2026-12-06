@@ -1,22 +1,40 @@
 //! Axum request-id adapter.
-use axum::{extract::Request, middleware::Next, response::Response};
+use aster_forge_logging::Instrument;
+use axum::{
+    extract::{MatchedPath, Request},
+    middleware::Next,
+    response::Response,
+};
 use http::header::{HeaderName, HeaderValue};
-use tracing::Instrument;
 
 #[derive(Clone, Debug)]
 /// Server-generated UUID stored in request extensions.
 pub struct RequestId(pub String);
 
 /// Generates a new UUID v4 per request, ignoring inbound IDs, and returns it in the response.
+///
+/// The `request` span records the request id, the method and the matched route pattern
+/// (`route`, from axum's `MatchedPath`; `"unmatched"` without one), never the raw path, which can
+/// carry tokens and identifiers.
 pub async fn request_id(request: Request, next: Next) -> Response {
     let request_id = uuid::Uuid::new_v4().to_string();
     let method = request.method().to_string();
-    let path = request.uri().path().to_string();
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|route| route.as_str().to_owned());
     let mut request = request;
     request
         .extensions_mut()
         .insert(RequestId(request_id.clone()));
-    let span = tracing::info_span!("request", request_id = %request_id, method = %method, path = %path, user_id = tracing::field::Empty);
+    let span = aster_forge_logging::span!(
+        INFO,
+        "request",
+        request_id = %request_id,
+        method = %method,
+        route = route.as_deref().unwrap_or("unmatched"),
+        user_id = _,
+    );
     let mut response = next.run(request).instrument(span).await;
     if let Ok(value) = HeaderValue::from_str(&request_id) {
         response

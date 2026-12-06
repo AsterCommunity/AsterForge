@@ -24,7 +24,7 @@
 //! | `purpose` | verification purpose | reverse DNS |
 //! | `request_id`, `method`, `route` | request span; `route` is the matched pattern, never the raw path | |
 //! | `outcome`, `reason`, `decision`, `error_kind` | classifications | static `snake_case` `&'static str` |
-//! | `error` | `Display` of an error whose text Forge controls | `%error`; raw driver text at DEBUG only |
+//! | `error` | an error and its source chain, which the outputs write as `error.sources` | `error = &e as &dyn std::error::Error`, never `%e`, `?e` or `e.to_string()` (#307 R6) |
 //! | `*_ms` | durations | `u64` milliseconds, saturating |
 //! | plural nouns (`entries`, `claimed`, `deleted`) | counts | integers |
 //!

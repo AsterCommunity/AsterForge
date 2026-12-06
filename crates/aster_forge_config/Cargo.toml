@@ -55,14 +55,6 @@ features = ["db"]
 tests = ["lib"]
 checks = ["test", "doctest", "clippy"]
 
-# `ValidatableConfig` for `aster_forge_logging::LoggingConfig`. The default run checks the other side: without `logging` a root config
-# embedding it does not compile (a compile_fail doctest).
-[[package.metadata.aster-forge.test]]
-name = "logging"
-features = ["logging"]
-tests = ["lib"]
-checks = ["test", "doctest", "clippy"]
-
 # What a runtime-only consumer builds: `store` alone, linted and documented.
 [[package.metadata.aster-forge.test]]
 name = "store"
@@ -80,7 +72,7 @@ checks = ["test"]
 [package.metadata.docs.rs]
 # No database TLS backend: the product selects it once on `aster_forge_db`.
 # `database-container-tests` is test-only.
-features = ["db", "generated-secrets", "logging", "openapi", "redis-pubsub", "store", "migrations"]
+features = ["db", "generated-secrets", "openapi", "redis-pubsub", "store", "migrations"]
 
 [features]
 default = []
@@ -93,9 +85,6 @@ redis-pubsub = ["dep:redis", "dep:aster_forge_redis", "aster_forge_events/redis"
 # `ValidatableConfig` for `aster_forge_db::DatabaseConfigInput`, so a product's root config embeds it
 # directly (#197). It selects no database TLS backend.
 db = ["dep:aster_forge_db"]
-# `ValidatableConfig` for `aster_forge_logging::LoggingConfig`, so a product's root config embeds it
-# directly (#295). It selects no logging output: the product selects them on aster_forge_logging.
-logging = ["dep:aster_forge_logging"]
 # The `aster_forge_system_config` table: `SystemConfigStore` (a `ForgeStore`). Runtime-only
 # consumers enable this alone.
 store = ["dep:aster_forge_api", "dep:aster_forge_db", "dep:sea-orm"]
@@ -113,8 +102,9 @@ aster_forge_api = { workspace = true, optional = true }
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
 aster_forge_events = { workspace = true }
-# Never a logging output: the product selects them (#295).
-aster_forge_logging = { workspace = true, optional = true }
+# Config logs through it, and `LoggingConfig` is a section (`ValidatableConfig`). Never a logging
+# output: the product selects them (#295).
+aster_forge_logging.workspace = true
 # Only to recognize a missing Redis TLS backend in notifier errors; no TLS feature (#166).
 aster_forge_redis = { workspace = true, optional = true }
 aster_forge_utils = { workspace = true }
@@ -129,7 +119,6 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tokio-util.workspace = true
 toml_edit = { workspace = true, optional = true }
-tracing.workspace = true
 utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -138,10 +127,11 @@ utoipa = { workspace = true, optional = true }
 aster_forge_db = { workspace = true, features = ["test-support"] }
 # The backends the tests run on, selected as a product does (#293).
 aster_forge_db_migration = { workspace = true, features = ["test-support", "sqlite", "postgres", "mysql"] }
-# The console output, as a product would select one, so a default section validates.
-aster_forge_logging = { workspace = true, features = ["fmt"] }
+# The console output, as a product would select one, so a default section validates; the log
+# capture for the tests that assert on events.
+aster_forge_logging = { workspace = true, features = ["fmt", "test-support"] }
 aster_forge_redis.workspace = true
-aster_forge_test = { workspace = true, features = ["logs", "mysql", "postgres", "redis"] }
+aster_forge_test = { workspace = true, features = ["mysql", "postgres", "redis"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 uuid.workspace = true

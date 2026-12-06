@@ -27,6 +27,7 @@ impl fmt::Display for TestLeaseError {
         formatter.write_str("test lease error")
     }
 }
+impl std::error::Error for TestLeaseError {}
 
 #[derive(Debug, Clone)]
 struct TestLeaseRow {

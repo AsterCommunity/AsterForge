@@ -155,14 +155,17 @@ pub enum LoggingConfigError {
     /// `outputs` is empty, so nothing would be logged.
     #[error("logging.outputs is empty; configure at least one output (console, file or log)")]
     NoOutputs,
-    /// A `targets` key that is not a module path.
+    /// A `targets` key that is not a module path. The key itself is not repeated: the position
+    /// names it.
     #[error(
-        "logging.targets key `{target}` is not a module path; use `crate_name` or \
-         `crate_name::module` (ASCII letters, digits and `_`, segments joined by `::`)"
+        "logging.targets key {position} (1-based, in sorted key order) {problem}; use \
+         `crate_name` or `crate_name::module`"
     )]
-    Target {
-        /// The key as written.
-        target: String,
+    InvalidTarget {
+        /// The key's 1-based position among the `targets` keys, sorted as Rust sorts strings.
+        position: usize,
+        /// Why it is not a module path.
+        problem: ModulePathProblem,
     },
     /// An output whose cargo feature this build does not compile.
     #[error(
@@ -216,10 +219,11 @@ impl LoggingConfig {
         if self.outputs.is_empty() {
             return Err(LoggingConfigError::NoOutputs);
         }
-        if let Some(target) = self.targets.keys().find(|target| !is_module_path(target)) {
-            return Err(LoggingConfigError::Target {
-                target: target.clone(),
-            });
+        for (index, target) in self.targets.keys().enumerate() {
+            check_module_path(target).map_err(|problem| LoggingConfigError::InvalidTarget {
+                position: index + 1,
+                problem,
+            })?;
         }
         let mut seen_kinds: Vec<&'static str> = Vec::new();
         for output in &self.outputs {
@@ -270,16 +274,39 @@ fn names_a_file(path: &Path) -> bool {
             .is_some_and(|name| !name.ends_with('.'))
 }
 
-/// Whether `target` is `segment(::segment)*`, each segment ASCII letters, digits and `_`, not
+/// Why a `targets` key or a `RUST_LOG` target is not a module path: `segment(::segment)*`, each
+/// segment ASCII letters, digits and `_`, not starting with a digit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ModulePathProblem {
+    /// It is empty, or a `::` has nothing on one side.
+    #[error("has an empty segment")]
+    EmptySegment,
+    /// A segment starts with a digit.
+    #[error("has a segment starting with a digit")]
+    LeadingDigit,
+    /// A character other than ASCII letters, digits, `_` and the `::` separator.
+    #[error("contains a character other than ASCII letters, digits, `_` and `::`")]
+    InvalidCharacter,
+}
+
+/// Checks that `target` is `segment(::segment)*`, each segment ASCII letters, digits and `_`, not
 /// starting with a digit.
-pub(crate) fn is_module_path(target: &str) -> bool {
-    target.split("::").all(|segment| {
+pub(crate) fn check_module_path(target: &str) -> Result<(), ModulePathProblem> {
+    for segment in target.split("::") {
         let mut bytes = segment.bytes();
-        bytes
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
-            && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    })
+        match bytes.next() {
+            None => return Err(ModulePathProblem::EmptySegment),
+            Some(first) if first.is_ascii_digit() => return Err(ModulePathProblem::LeadingDigit),
+            Some(_) => {}
+        }
+        if !segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            return Err(ModulePathProblem::InvalidCharacter);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -37,10 +37,11 @@ impl Drop for TempFileGuard {
         if let Err(error) = std::fs::remove_file(&self.path)
             && error.kind() != std::io::ErrorKind::NotFound
         {
-            tracing::warn!(
-                path = ?self.path,
+            aster_forge_logging::warn!(
+                temp_path = %self.path.display(),
                 cleanup = self.cleanup_label,
-                "failed to cleanup temp file: {error}"
+                error = &error as &dyn std::error::Error,
+                "failed to cleanup temp file"
             );
         }
     }
@@ -77,10 +78,11 @@ impl Drop for TempDirGuard {
         if let Err(error) = std::fs::remove_dir_all(&self.path)
             && error.kind() != std::io::ErrorKind::NotFound
         {
-            tracing::warn!(
-                path = %self.path.display(),
+            aster_forge_logging::warn!(
+                temp_dir = %self.path.display(),
                 cleanup = self.cleanup_label,
-                "failed to cleanup temp dir: {error}"
+                error = &error as &dyn std::error::Error,
+                "failed to cleanup temp dir"
             );
         }
     }

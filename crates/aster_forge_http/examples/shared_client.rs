@@ -1,6 +1,7 @@
 //! Caller-owned lazy transport for a batch CLI or an embedded service.
 //! Run without arguments for an offline command, or pass URLs for a batch.
 //! HTTPS additionally requires an explicit TLS feature (see the crate README).
+#![expect(clippy::print_stdout, reason = "an example prints its result")]
 use aster_forge_http::HttpClient;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::OnceCell;

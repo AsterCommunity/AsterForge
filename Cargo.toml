@@ -65,9 +65,14 @@ allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
 cast_possible_truncation = "deny"
 cast_sign_loss = "deny"
+# Output goes through aster_forge_logging (#295); a test, example or bench that must print
+# says why with `#[expect]`.
+dbg_macro = "deny"
 # An error type named `Error` collides with `std::error::Error` at every use site (#307).
 error_impl_error = "deny"
 multiple_unsafe_ops_per_block = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
 undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]

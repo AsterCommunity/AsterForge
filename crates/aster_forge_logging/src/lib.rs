@@ -8,7 +8,7 @@
 //!
 //! # let (max_connections, mail_outbox_id, error) = (8_u32, 7_i64, std::io::Error::other("refused"));
 //! debug!(backend = "sqlite", max_connections, "SQLite PRAGMAs applied");
-//! warn!(mail_outbox_id, %error, "mail delivery failed; scheduled retry");
+//! warn!(mail_outbox_id, error = &error as &dyn std::error::Error, "mail delivery failed; scheduled retry");
 //! ```
 //!
 //! - [`error!`], [`warn!`], [`info!`], [`debug!`] and [`trace!`]: fields (`name = value`,
@@ -16,6 +16,8 @@
 //!   string-literal message without `{` or `}`. The target is the calling module.
 //! - [`span!`] builds a [`Span`] for a unit of work; [`Instrument`] attaches it to a future and
 //!   [`Span::enter`] to synchronous code; [`record!`] fills a field declared `name = _`.
+//! - An error is a field of its own, `error = &e as &dyn std::error::Error`, never `%e`: the
+//!   outputs then write its source chain too (`error.sources`), which `Display` alone drops.
 //! - [`enabled!`] guards work done only for logging.
 //! - [`Sensitive`] holds a secret or personal value; it has no `Display` and is not a field value.
 //! - [`fields`] lists the shared field names; the macros refuse a name on its denylist and a
@@ -84,10 +86,10 @@ pub mod test_support;
 mod visit;
 
 pub use config::{
-    DEFAULT_RETENTION, LogFormat, LoggingConfig, LoggingConfigError, OutputConfig, Retention,
-    Rotation,
+    DEFAULT_RETENTION, LogFormat, LoggingConfig, LoggingConfigError, ModulePathProblem,
+    OutputConfig, Retention, Rotation,
 };
-pub use filter::RustLogError;
+pub use filter::{DirectiveProblem, RustLogError};
 pub use init::{Logging, LoggingGuard, LoggingInitError};
 pub use level::{Level, LevelFilter, UnknownLevel};
 #[cfg(feature = "log")]

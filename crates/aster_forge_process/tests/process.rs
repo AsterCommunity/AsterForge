@@ -20,6 +20,10 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+#[expect(
+    clippy::print_stdout,
+    reason = "a harness = false test reports its result on stdout"
+)]
 fn main() {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() == Some("--fixture") {
@@ -33,6 +37,10 @@ fn main() {
 #[expect(
     clippy::zombie_processes,
     reason = "The fixture intentionally leaves descendants for the process-tree contract to clean up."
+)]
+#[expect(
+    clippy::print_stdout,
+    reason = "the fixture's protocol with the parent test is its stdout"
 )]
 fn child(mode: &str) {
     match mode {

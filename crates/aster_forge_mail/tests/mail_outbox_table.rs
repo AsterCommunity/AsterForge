@@ -2503,27 +2503,14 @@ async fn stored_row(database: &TestDatabase, id: i64) -> StoredRow {
 }
 
 /// The product error of the dispatch test: a store failure or a failed delivery.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 enum TestDispatchError {
-    Store(MailOutboxStoreError),
+    #[error(transparent)]
+    Store(#[from] MailOutboxStoreError),
+    #[error("smtp down")]
     Delivery,
+    #[error(transparent)]
     Send(MailDeliveryError),
-}
-
-impl From<MailOutboxStoreError> for TestDispatchError {
-    fn from(error: MailOutboxStoreError) -> Self {
-        Self::Store(error)
-    }
-}
-
-impl std::fmt::Display for TestDispatchError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Store(error) => error.fmt(formatter),
-            Self::Delivery => formatter.write_str("smtp down"),
-            Self::Send(error) => error.fmt(formatter),
-        }
-    }
 }
 
 // --- Adoption of the legacy table -------------------------------------------------------------

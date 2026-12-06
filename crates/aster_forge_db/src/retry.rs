@@ -110,12 +110,12 @@ where
             Ok(value) => return Ok(value),
             Err(error) if attempt < config.max_retries && is_retryable_sea_orm_error(&error) => {
                 let delay = calculate_delay(&config, attempt);
-                tracing::warn!(
+                aster_forge_logging::warn!(
                     operation = operation_name,
                     attempt = attempt + 1,
                     max_attempts = config.max_retries + 1,
                     delay_ms = duration_millis_u64(delay),
-                    error = %error,
+                    error = &error as &dyn std::error::Error,
                     "retrying SeaORM operation"
                 );
                 sleep(delay).await;
@@ -153,12 +153,12 @@ where
                 if attempt < config.max_retries && is_retryable_sea_orm_error(&error) =>
             {
                 let delay = calculate_delay(&config, attempt);
-                tracing::warn!(
+                aster_forge_logging::warn!(
                     operation = operation_name,
                     attempt = attempt + 1,
                     max_attempts = config.max_retries + 1,
                     delay_ms = duration_millis_u64(delay),
-                    error = %error,
+                    error = &error as &dyn std::error::Error,
                     "retrying SeaORM operation"
                 );
                 sleep(delay).await;
@@ -167,7 +167,7 @@ where
             Ok(Err(error)) => return Err(error),
             Err(_) if attempt < config.max_retries => {
                 let delay = calculate_delay(&config, attempt);
-                tracing::warn!(
+                aster_forge_logging::warn!(
                     operation = operation_name,
                     attempt = attempt + 1,
                     max_attempts = config.max_retries + 1,
@@ -207,11 +207,11 @@ where
                     return Err(e);
                 }
                 let delay = calculate_delay(config, attempt);
-                tracing::warn!(
+                aster_forge_logging::warn!(
                     attempt = attempt + 1,
                     max = config.max_retries,
                     delay_ms = duration_millis_u64(delay),
-                    error = %e,
+                    error = &e as &dyn std::error::Error,
                     "retrying operation"
                 );
                 last_err = Some(e);

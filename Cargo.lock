@@ -561,8 +561,8 @@ dependencies = [
 name = "aster_forge_alloc"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "aster_forge_logging",
  "tikv-jemalloc-ctl",
- "tracing",
 ]
 
 [[package]]
@@ -616,6 +616,7 @@ dependencies = [
  "aster_forge_crypto",
  "aster_forge_db",
  "aster_forge_db_migration",
+ "aster_forge_logging",
  "aster_forge_test",
  "aster_forge_utils",
  "aster_forge_validation",
@@ -635,7 +636,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "tracing",
  "uuid",
  "zeroize",
 ]
@@ -645,6 +645,7 @@ name = "aster_forge_cache"
 version = "0.1.0-alpha.5"
 dependencies = [
  "aster_forge_config",
+ "aster_forge_logging",
  "aster_forge_redis",
  "aster_forge_runtime",
  "aster_forge_test",
@@ -662,7 +663,6 @@ dependencies = [
  "testcontainers",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -742,7 +742,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml_edit",
- "tracing",
  "utoipa",
  "uuid",
 ]
@@ -778,6 +777,7 @@ name = "aster_forge_db"
 version = "0.1.0-alpha.7"
 dependencies = [
  "aster_forge_api",
+ "aster_forge_logging",
  "aster_forge_test",
  "aster_forge_tls",
  "aster_forge_utils",
@@ -792,7 +792,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "tracing",
  "url",
  "uuid",
 ]
@@ -802,6 +801,7 @@ name = "aster_forge_db_migration"
 version = "0.1.0-alpha.4"
 dependencies = [
  "aster_forge_db",
+ "aster_forge_logging",
  "aster_forge_runtime",
  "aster_forge_test",
  "aster_forge_utils",
@@ -811,13 +811,13 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml_edit",
- "tracing",
 ]
 
 [[package]]
 name = "aster_forge_events"
 version = "0.1.0-alpha.4"
 dependencies = [
+ "aster_forge_logging",
  "aster_forge_redis",
  "aster_forge_test",
  "aster_forge_utils",
@@ -827,7 +827,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "tracing",
  "uuid",
 ]
 
@@ -841,6 +840,7 @@ dependencies = [
  "aster_forge_db",
  "aster_forge_db_migration",
  "aster_forge_http",
+ "aster_forge_logging",
  "aster_forge_test",
  "aster_forge_tls",
  "aster_forge_utils",
@@ -858,7 +858,6 @@ dependencies = [
  "sha2 0.11.3",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
  "url",
  "utoipa",
  "uuid",
@@ -919,6 +918,7 @@ version = "0.1.0-alpha.5"
 dependencies = [
  "aster_forge_db",
  "aster_forge_db_migration",
+ "aster_forge_logging",
  "aster_forge_runtime",
  "aster_forge_tasks",
  "aster_forge_test",
@@ -937,7 +937,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
- "tracing",
  "utoipa",
  "uuid",
 ]
@@ -952,6 +951,7 @@ dependencies = [
  "aster_forge_crypto",
  "aster_forge_db",
  "aster_forge_http",
+ "aster_forge_logging",
  "aster_forge_runtime",
  "aster_forge_tls",
  "aster_forge_utils",
@@ -969,7 +969,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "tracing",
 ]
 
 [[package]]
@@ -982,6 +981,7 @@ dependencies = [
  "aster_forge_config",
  "aster_forge_crypto",
  "aster_forge_http",
+ "aster_forge_logging",
  "aster_forge_metrics",
  "aster_forge_observability",
  "aster_forge_utils",
@@ -1002,8 +1002,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower",
- "tracing",
- "tracing-subscriber",
  "uuid",
 ]
 
@@ -1059,6 +1057,7 @@ version = "0.1.0-alpha.5"
 dependencies = [
  "aster_forge_db",
  "aster_forge_db_migration",
+ "aster_forge_logging",
  "aster_forge_test",
  "aster_forge_utils",
  "async-trait",
@@ -1071,8 +1070,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "tracing",
- "tracing-subscriber",
  "utoipa",
  "uuid",
 ]
@@ -1092,6 +1089,7 @@ dependencies = [
  "aster_forge_config",
  "aster_forge_db",
  "aster_forge_db_migration",
+ "aster_forge_logging",
  "aster_forge_runtime",
  "aster_forge_test",
  "aster_forge_utils",
@@ -1106,8 +1104,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "tracing",
- "tracing-subscriber",
  "utoipa",
  "uuid",
 ]
@@ -1128,8 +1124,6 @@ dependencies = [
  "sqlx",
  "testcontainers",
  "tokio",
- "tracing",
- "tracing-subscriber",
  "url",
 ]
 
@@ -1145,6 +1139,7 @@ dependencies = [
 name = "aster_forge_utils"
 version = "0.1.0-alpha.4"
 dependencies = [
+ "aster_forge_logging",
  "chrono",
  "headers",
  "http 1.5.0",
@@ -1158,7 +1153,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
  "url",
  "uuid",
 ]
