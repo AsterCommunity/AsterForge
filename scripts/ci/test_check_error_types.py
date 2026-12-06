@@ -516,6 +516,8 @@ class RepositoryTests(unittest.TestCase):
         """,
         "templates/s/src/runtime/entrypoint.rs": "fn l() { tracing::warn!(error = %error); }\n",
         "templates/s/tests/startup.rs": "fn m() { eprintln!(\"{}\", error.operator_detail()); }\n",
+        "templates/s/src/lib.rs": "mod api;\n#[cfg(test)]\nmod helpers;\n",
+        "templates/s/src/helpers.rs": "fn n() { eprintln!(\"{}\", error.operator_detail()); }\n",
     }
 
     def test_scans_tracked_library_files_and_skips_test_modules_and_test_crates(self):
@@ -529,7 +531,8 @@ class RepositoryTests(unittest.TestCase):
             "crates/a/src/store.rs:g:R6",
             "templates/s/src/api.rs:k:R4",
         ])
-        self.assertEqual(scanned, 4)
+        # A test-only module the template declares is skipped like a crate's.
+        self.assertEqual(scanned, 5)
 
     def test_test_only_modules_inside_inline_modules_resolve_under_their_parents(self):
         files = {
@@ -564,7 +567,11 @@ class RepositoryTests(unittest.TestCase):
             self.assertRegex(stderr.getvalue(), r"templates/s/src/api\.rs:2: R4 k: `\.operator_detail\(\)`")
             self.assertIn("3 error-type convention problem(s)", stderr.getvalue())
 
-            clean = {name: text for name, text in self.FILES.items() if name.endswith((".toml", "helpers.rs"))}
+            clean = {
+                name: text
+                for name, text in self.FILES.items()
+                if name.startswith("crates/a/") and name.endswith((".toml", "helpers.rs"))
+            }
             clean["crates/a/src/lib.rs"] = "#[cfg(test)]\nmod helpers;\n"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

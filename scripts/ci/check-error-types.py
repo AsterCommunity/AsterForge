@@ -735,11 +735,14 @@ def enclosing(scope_list: list[tuple[int, int, tuple[str, str]]], offset: int, k
 
 
 def file_findings(path: str, source: str, test_file: bool = False) -> tuple[list[Finding], list[str]]:
-    """The violations in one file and its test-only `mod x;` declarations."""
+    """The violations in one file and its test-only `mod x;` declarations. A file under
+    `templates/` is product code: only R4's `operator_detail` reads apply to it."""
     code = sanitize(source)
     regions, test_modules = test_regions(code)
     if test_file or is_test_path(path) or re.match(r"\s*#!\[cfg\(test\)\]", code):
         return [], test_modules
+    if path.startswith("templates/"):
+        return operator_detail_findings(path, code, regions), test_modules
     lines = line_starts(code)
     findings: list[Finding] = []
 
@@ -858,7 +861,11 @@ def repository_findings(root: Path) -> tuple[list[Finding], int]:
     """Every violation in the tracked library sources under `crates/` (and R4's `operator_detail`
     reads in the service template under `templates/`), and the files scanned."""
     files = subprocess.run(
-        ["git", "ls-files", "-z", "crates/*.rs"], cwd=root, check=True, capture_output=True, text=True
+        ["git", "ls-files", "-z", "crates/*.rs", "templates/*.rs"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.split("\0")
     test_crates = tuple(crate_dirs_with_layer(root, "test"))
     sources = {
@@ -877,17 +884,6 @@ def repository_findings(root: Path) -> tuple[list[Finding], int]:
         test_file = name.startswith(tuple(test_prefixes))
         scanned += not test_file
         findings += file_findings(name, source, test_file)[0]
-    templates = subprocess.run(
-        ["git", "ls-files", "-z", "templates/*.rs"], cwd=root, check=True, capture_output=True, text=True
-    ).stdout.split("\0")
-    for name in sorted(filter(None, templates)):
-        if is_test_path(name):
-            continue
-        code = sanitize((root / name).read_text(encoding="utf-8", errors="replace"))
-        if re.match(r"\s*#!\[cfg\(test\)\]", code):
-            continue
-        scanned += 1
-        findings += operator_detail_findings(name, code, test_regions(code)[0])
     return findings, scanned
 
 
