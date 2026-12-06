@@ -786,7 +786,7 @@ mod tests {
     }
 
     /// `redis` in a build without the feature names the feature, not an unknown backend.
-    #[cfg(not(feature = "redis"))]
+    #[cfg(all(feature = "memory", not(feature = "redis")))]
     #[tokio::test]
     async fn a_redis_backend_without_the_feature_names_the_feature() {
         let Err(error) = super::create_cache_with_policy(
