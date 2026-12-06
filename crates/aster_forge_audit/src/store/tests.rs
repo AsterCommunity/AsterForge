@@ -272,8 +272,8 @@ fn error_texts_are_fixed() {
         format!("{} {}", AuditLogField::Action, AuditLogFieldProblem::Empty),
         "audit log action must not be empty"
     );
-    let database = AuditLogStoreError::Database(aster_forge_db::DbError::database_operation(
-        "duplicate key (entity_name)=(alice)",
+    let database = AuditLogStoreError::Database(aster_forge_db::DbError::from(
+        sea_orm::DbErr::Custom("duplicate key (entity_name)=(alice)".to_owned()),
     ));
     assert_eq!(
         database.to_string(),
@@ -431,10 +431,10 @@ fn batch_errors_show_no_values_or_driver_text() {
         ..request()
     };
     let errors = [
-        AuditLogStoreError::Database(aster_forge_db::DbError::database_operation_classified(
-            "duplicate key value (entity_name)=(alice-secret) secret-key",
-            aster_forge_db::DatabaseErrorKind::UniqueConstraint,
-        )),
+        AuditLogStoreError::Database(aster_forge_db::DbError::Inferred {
+            kind: aster_forge_db::DatabaseErrorKind::UniqueConstraint,
+            what: "duplicate key value (entity_name)=(alice-secret) secret-key",
+        }),
         AuditLogStoreError::IdempotencyConflict,
         AuditLogStoreError::InvalidEntry {
             field: AuditLogField::Details,
@@ -465,9 +465,9 @@ fn batch_errors_show_no_values_or_driver_text() {
         }
     }
     let failure = AuditLogBatchError {
-        error: AuditLogStoreError::Database(aster_forge_db::DbError::database_operation(
-            "driver text (alice-secret)",
-        )),
+        error: AuditLogStoreError::Database(aster_forge_db::DbError::from(sea_orm::DbErr::Custom(
+            "driver text (alice-secret)".to_owned(),
+        ))),
         unconfirmed: Vec::new(),
     };
     let source = std::error::Error::source(&failure).expect("the store error");

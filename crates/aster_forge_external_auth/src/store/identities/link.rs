@@ -266,10 +266,8 @@ async fn taken(db: &impl InTransaction, account: i64, new: NewIdentity<'_>) -> R
     }
     // A key was taken when the insert ran and is free now: its row was deleted in between. The
     // transaction's retry links.
-    Err(ExternalAuthStoreError::Database(
-        DbError::database_operation_classified(
-            "the external identity row holding a unique key disappeared",
-            DatabaseErrorKind::SerializationFailure,
-        ),
-    ))
+    Err(ExternalAuthStoreError::Database(DbError::Inferred {
+        kind: DatabaseErrorKind::SerializationFailure,
+        what: "the external identity row holding a unique key disappeared",
+    }))
 }

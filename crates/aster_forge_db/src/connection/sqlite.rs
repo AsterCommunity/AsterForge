@@ -4,9 +4,7 @@
 
 use sea_orm::{ConnectOptions, DatabaseConnection};
 
-use super::{
-    DatabaseConfig, install_db_metrics, normalize_database_url, redacted_connection_error,
-};
+use super::{DatabaseConfig, connect_error, install_db_metrics, normalize_database_url};
 use crate::metrics::SharedDbMetricsRecorder;
 use crate::{Result, retry};
 
@@ -25,7 +23,7 @@ pub(super) async fn connect_reader(
         max_retries: config.retry_count,
         ..retry::RetryConfig::connection()
     };
-    let reader = retry::with_retry(&retry_config, || {
+    let reader = retry::with_retry("connect reader", &retry_config, None, || {
         connect_reader_once(config, &url, metrics.cloned())
     })
     .await?;
@@ -60,7 +58,7 @@ async fn connect_reader_once(
 
     let mut db = sea_orm::SqlxSqliteConnector::connect(opt)
         .await
-        .map_err(|error| redacted_connection_error(&error, &reader_url))?;
+        .map_err(connect_error)?;
     install_db_metrics(&mut db, metrics);
 
     tracing::info!(

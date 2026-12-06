@@ -8,7 +8,7 @@
 use crate::metrics::{
     DbMetricBackend, DbMetricsRecorder, DbQueryKind, DbQueryMetric, SharedDbMetricsRecorder,
 };
-use crate::{DbError, Result, retry};
+use crate::{DbConfigProblem, DbError, DriverError, DriverStage, Result, retry};
 use sea_orm::{ConnectOptions, ConnectionTrait, DatabaseBackend, DatabaseConnection};
 
 // The split `SQLite` reader pool, which needs the `SQLite` driver.
@@ -79,11 +79,7 @@ impl DatabaseUrl {
                 "database base URL",
             )
             .map(std::convert::Into::into)
-            .map_err(|error| {
-                DbError::non_retryable(format!(
-                    "invalid database connection configuration: {error}"
-                ))
-            }),
+            .map_err(|error| DbError::Config(DbConfigProblem::BaseUrl(error))),
         }
     }
 }
@@ -143,8 +139,8 @@ impl DatabaseConfig {
     ///
     /// # Errors
     ///
-    /// Returns a non-retryable error when the URL is empty or its credentials cannot be
-    /// combined with the base URL, or when `pool_size` is zero,
+    /// Returns [`DbError::Config`] when the URL is empty or its credentials cannot be combined
+    /// with the base URL, or when `pool_size` is zero,
     /// [`DbError::UnsupportedUrlScheme`] when the URL is not a `sqlite:`, `postgres://`,
     /// `postgresql://` or `mysql://` URL, and [`DbError::BackendNotCompiled`] when this build
     /// does not compile the backend the URL names (features `sqlite`, `postgres`, `mysql`).
@@ -212,7 +208,7 @@ impl DatabaseConfigInput {
     ///
     /// # Errors
     ///
-    /// The non-retryable error [`DatabaseConfig::validate`] returns for the same problem.
+    /// The error [`DatabaseConfig::validate`] returns for the same problem.
     pub fn validate(&self) -> Result<()> {
         if let Some(url) = &self.url {
             validate_url(url)?;
@@ -225,7 +221,7 @@ impl DatabaseConfigInput {
     ///
     /// # Errors
     ///
-    /// The non-retryable error of [`DatabaseConfig::validate`].
+    /// The error of [`DatabaseConfig::validate`].
     pub fn resolve(self, default_url: impl Into<DatabaseUrl>) -> Result<DatabaseConfig> {
         let config = DatabaseConfig {
             url: self.url.unwrap_or_else(|| default_url.into()),
@@ -240,9 +236,7 @@ impl DatabaseConfigInput {
 fn validate_url(url: &DatabaseUrl) -> Result<()> {
     let url = url.resolve()?;
     if url.trim().is_empty() {
-        return Err(DbError::non_retryable(
-            "invalid database connection configuration: the database URL is empty",
-        ));
+        return Err(DbError::Config(DbConfigProblem::EmptyUrl));
     }
     require_supported_scheme(&url)
 }
@@ -341,9 +335,7 @@ fn is_url_scheme(scheme: &str) -> bool {
 
 fn validate_pool_size(pool_size: u32) -> Result<()> {
     if pool_size == 0 {
-        return Err(DbError::non_retryable(
-            "invalid database connection configuration: pool_size must be at least 1",
-        ));
+        return Err(DbError::Config(DbConfigProblem::ZeroPoolSize));
     }
     Ok(())
 }
@@ -404,8 +396,9 @@ impl DatabaseOpen {
     ///
     /// # Errors
     ///
-    /// Returns a non-retryable error for an invalid configuration
-    /// ([`DatabaseConfig::validate`]), or the connection error once retries are exhausted.
+    /// Returns the configuration error of [`DatabaseConfig::validate`] (or [`DbError::Tls`] for
+    /// a URL that requires TLS in a build without it), or the connection error once retries are
+    /// exhausted.
     pub async fn open(self) -> Result<DbHandles> {
         self.config.validate()?;
         let url = self.config.url.resolve()?;
@@ -416,7 +409,7 @@ impl DatabaseOpen {
         };
         let metrics = self.metrics;
         let config = self.config;
-        let writer = retry::with_retry(&retry_config, || {
+        let writer = retry::with_retry("connect", &retry_config, None, || {
             Box::pin(connect_once(&config, &url, metrics.clone()))
         })
         .await?;
@@ -471,13 +464,11 @@ impl DbHandles {
     ///
     /// # Errors
     ///
-    /// Returns a non-retryable error when the reader is already attached, or the connection
-    /// error once retries are exhausted.
+    /// Returns [`DbError::ReaderAlreadyAttached`] when the reader is already attached, or the
+    /// connection error once retries are exhausted.
     pub async fn attach_reader(&mut self) -> Result<()> {
         if self.reader_attached {
-            return Err(DbError::non_retryable(
-                "the database reader is already attached",
-            ));
+            return Err(DbError::ReaderAlreadyAttached);
         }
         if let Some(reader) = connect_split_reader(self).await? {
             self.reader = reader;
@@ -629,64 +620,17 @@ fn first_close_error(
     reader: Option<std::result::Result<(), sea_orm::DbErr>>,
     writer: std::result::Result<(), sea_orm::DbErr>,
 ) -> Result<()> {
+    let closed = |error| DbError::Driver(DriverError::new(DriverStage::Close, error));
     if let Some(Err(error)) = reader {
-        return Err(DbError::from(error));
+        return Err(closed(error));
     }
-    writer.map_err(DbError::from)
+    writer.map_err(closed)
 }
 
-fn redacted_connection_error(error: &impl std::fmt::Display, url: &str) -> DbError {
-    let mut message = error.to_string();
-    if !url.is_empty() {
-        message = message.replace(url, "<redacted database URL>");
-    }
-    // Drivers may echo either the full URL or individual raw/percent-encoded userinfo fields.
-    if let Ok(parsed) = aster_forge_utils::url::parse_url(url, "database URL") {
-        let mut secrets = Vec::new();
-        for encoded in [Some(parsed.username()), parsed.password()]
-            .into_iter()
-            .flatten()
-        {
-            if encoded.is_empty() {
-                continue;
-            }
-            secrets.push(encoded.to_owned());
-            let decoded = percent_decode_userinfo(encoded);
-            if !decoded.is_empty() {
-                secrets.push(decoded);
-            }
-        }
-        // A shorter username must not split a longer password before it can be redacted.
-        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-        secrets.dedup();
-        for secret in secrets {
-            message = message.replace(&secret, "<redacted>");
-        }
-    }
-    DbError::database_connection(message)
-}
-
-fn percent_decode_userinfo(value: &str) -> String {
-    // URL parsing canonicalizes percent escapes, so decode only valid hex pairs.
-    let mut bytes = Vec::with_capacity(value.len());
-    let mut remaining = value.as_bytes();
-    while let Some((&first, rest)) = remaining.split_first() {
-        if first == b'%' && rest.len() >= 2 {
-            let hex = |byte: u8| {
-                char::from(byte)
-                    .to_digit(16)
-                    .and_then(|v| u8::try_from(v).ok())
-            };
-            if let (Some(high), Some(low)) = (hex(rest[0]), hex(rest[1])) {
-                bytes.push(high * 16 + low);
-                remaining = &rest[2..];
-                continue;
-            }
-        }
-        bytes.push(first);
-        remaining = rest;
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
+/// A failed connect: the driver error stays inside the [`DriverError`], which never prints it, so
+/// the URL and its credentials never reach `Display`, `Debug` or a log line.
+fn connect_error(error: sea_orm::DbErr) -> DbError {
+    DbError::Driver(DriverError::new(DriverStage::Connect, error))
 }
 
 /// Whether the URL makes TLS mandatory: `require`, `verify-ca` or `verify-full` on `PostgreSQL`,
@@ -757,7 +701,7 @@ async fn connect_once(
     };
     #[cfg(not(feature = "sqlite"))]
     let db = sea_orm::Database::connect(opt).await;
-    let db = db.map_err(|error| redacted_connection_error(&error, &url))?;
+    let db = db.map_err(connect_error)?;
 
     let backend = db.get_database_backend();
     tracing::info!(backend = ?backend, "database connected");
@@ -928,56 +872,6 @@ mod tests {
         assert!(super::require_tls_backend("postgres://db.example/app").is_ok());
     }
 
-    #[test]
-    fn connection_diagnostics_redact_individual_userinfo_fields() {
-        let url = "postgres://private-user:private-password%23@localhost/db";
-        for message in [
-            "authentication failed for private-user with password private-password#",
-            "authentication failed for private-user with password private-password%23",
-        ] {
-            let error = super::redacted_connection_error(&message, url).to_string();
-            assert!(error.contains("authentication failed"), "{error}");
-            assert!(error.contains("<redacted>"), "{error}");
-            for secret in ["private-user", "private-password#", "private-password%23"] {
-                assert!(!error.contains(secret), "{error}");
-            }
-        }
-    }
-
-    #[test]
-    fn overlapping_userinfo_is_redacted_without_leaving_a_password_suffix() {
-        for (url, message) in [
-            ("postgres://admin:admin-secret@localhost/db", "admin-secret"),
-            ("postgres://admin-secret:admin@localhost/db", "admin-secret"),
-            (
-                "postgres://admin%2D:admin-secret@localhost/db",
-                "admin-secret",
-            ),
-            (
-                "postgres://admin:admin-secret%23@localhost/db",
-                "admin-secret#",
-            ),
-            (
-                "postgres://admin:admin-secret%23@localhost/db",
-                "admin-secret%23",
-            ),
-        ] {
-            assert_eq!(
-                super::redacted_connection_error(&message, url).to_string(),
-                crate::DbError::database_connection("<redacted>").to_string()
-            );
-        }
-    }
-
-    #[test]
-    fn empty_connection_url_preserves_the_driver_diagnostic() {
-        let message = "driver rejected an empty database URL";
-        assert_eq!(
-            super::redacted_connection_error(&message, "").to_string(),
-            crate::DbError::database_connection(message).to_string()
-        );
-    }
-
     /// Every constructor and the input's `serde` default share one pool and retry default
     /// (#197: the pool default is 10, as in the products).
     // Resolves a `SQLite` default.
@@ -1048,50 +942,40 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[test]
     fn validation_of_the_input_and_the_resolved_config() {
+        use crate::{DbConfigProblem, DbError};
+
         DatabaseConfigInput::default().validate().unwrap();
         let empty = DatabaseConfigInput {
             url: Some(DatabaseUrl::Url(" ".to_owned())),
             ..DatabaseConfigInput::default()
         };
-        assert!(
-            empty
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("the database URL is empty")
-        );
-        assert!(
-            !empty
-                .clone()
-                .resolve("sqlite::memory:")
-                .unwrap_err()
-                .is_retryable()
-        );
-        let empty_default = DatabaseConfigInput::default().resolve("").unwrap_err();
-        assert!(
-            empty_default
-                .to_string()
-                .contains("the database URL is empty"),
-            "{empty_default}"
-        );
+        let empty_url = |error: DbError| {
+            assert!(
+                matches!(error, DbError::Config(DbConfigProblem::EmptyUrl)),
+                "{error:?}"
+            );
+            assert!(!error.is_retryable());
+        };
+        empty_url(empty.validate().unwrap_err());
+        empty_url(empty.resolve("sqlite::memory:").unwrap_err());
+        empty_url(DatabaseConfigInput::default().resolve("").unwrap_err());
         let zero_pool = DatabaseConfigInput {
             pool_size: 0,
             ..DatabaseConfigInput::default()
         };
-        assert!(
-            zero_pool
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("pool_size")
-        );
-        assert!(
-            zero_pool
-                .resolve("sqlite::memory:")
-                .unwrap_err()
-                .to_string()
-                .contains("pool_size")
-        );
+        for error in [
+            zero_pool.validate().unwrap_err(),
+            zero_pool.resolve("sqlite::memory:").unwrap_err(),
+        ] {
+            assert!(
+                matches!(error, DbError::Config(DbConfigProblem::ZeroPoolSize)),
+                "{error:?}"
+            );
+            assert_eq!(
+                error.to_string(),
+                "invalid database configuration: pool_size must be at least 1"
+            );
+        }
     }
 
     /// The supported schemes in any ASCII case, `SQLite` with or without `//`, with the backend
@@ -1312,7 +1196,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invalid_credentialed_database_url_returns_non_retryable_redacted_error() {
+    async fn invalid_credentialed_database_url_is_a_typed_configuration_error() {
         let raw_password = "raw#database-secret";
         let mut config = DatabaseConfig::with_credentials(
             "postgres://existing@db.example/app",
@@ -1322,13 +1206,25 @@ mod tests {
         config.retry_count = 10;
 
         let error = super::Database::connect(&config).open().await.unwrap_err();
-        assert!(matches!(error, crate::DbError::NonRetryable(_)));
         assert!(
-            error
-                .to_string()
-                .contains("must not already include userinfo")
+            matches!(
+                error,
+                crate::DbError::Config(crate::DbConfigProblem::BaseUrl(_))
+            ),
+            "{error:?}"
         );
-        assert!(!error.to_string().contains(raw_password));
+        assert!(!error.is_retryable());
+        let source = std::error::Error::source(&error).map(ToString::to_string);
+        assert!(
+            source
+                .as_deref()
+                .is_some_and(|source| source.contains("must not already include userinfo")),
+            "{source:?}"
+        );
+        for text in [error.to_string(), format!("{error:?}")] {
+            assert!(!text.contains(raw_password), "{text}");
+            assert!(!text.contains("existing"), "{text}");
+        }
     }
 
     /// Pool name, idle, used and maximum.
@@ -1398,6 +1294,16 @@ mod tests {
         }
     }
 
+    /// The raw text of a close failure, which only the never-log accessor returns.
+    fn closed_driver_text(error: &crate::DbError) -> String {
+        let crate::DbError::Driver(driver) = error else {
+            panic!("expected a driver error, got {error:?}");
+        };
+        assert_eq!(driver.stage(), crate::DriverStage::Close);
+        assert_eq!(error.to_string(), "database close failed (custom error)");
+        driver.driver().to_string()
+    }
+
     #[test]
     fn first_close_error_prefers_the_reader_failure() {
         let error = first_close_error(
@@ -1405,14 +1311,14 @@ mod tests {
             Err(DbErr::Custom("writer blew up".to_string())),
         )
         .expect_err("both pools failing must surface an error");
-        assert!(error.to_string().contains("reader blew up"));
+        assert!(closed_driver_text(&error).contains("reader blew up"));
 
         let error = first_close_error(
             Some(Err(DbErr::Custom("reader blew up".to_string()))),
             Ok(()),
         )
         .expect_err("reader failure must surface even when the writer closes cleanly");
-        assert!(error.to_string().contains("reader blew up"));
+        assert!(closed_driver_text(&error).contains("reader blew up"));
     }
 
     #[test]
@@ -1422,12 +1328,12 @@ mod tests {
             Err(DbErr::Custom("writer blew up".to_string())),
         )
         .expect_err("writer failure must surface when the reader closed cleanly");
-        assert!(error.to_string().contains("writer blew up"));
+        assert!(closed_driver_text(&error).contains("writer blew up"));
 
         // Single-handle configurations close only the writer.
         let error = first_close_error(None, Err(DbErr::Custom("writer blew up".to_string())))
             .expect_err("writer failure must surface without a split reader");
-        assert!(error.to_string().contains("writer blew up"));
+        assert!(closed_driver_text(&error).contains("writer blew up"));
 
         assert!(first_close_error(Some(Ok(())), Ok(())).is_ok());
         assert!(first_close_error(None, Ok(())).is_ok());
@@ -1596,6 +1502,10 @@ mod tests {
             .attach_reader()
             .await
             .expect("sqlite memory handles should connect");
+        assert!(matches!(
+            handles.attach_reader().await,
+            Err(crate::DbError::ReaderAlreadyAttached)
+        ));
 
         assert!(!handles.sqlite_read_write_split());
         assert_eq!(

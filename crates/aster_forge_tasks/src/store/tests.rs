@@ -960,8 +960,8 @@ async fn a_sub_microsecond_claim_ttl_rounds_up_and_still_excludes() {
 #[test]
 fn database_errors_are_sources_not_display_text() {
     use std::error::Error as _;
-    let error = ScheduledTaskStoreError::from(aster_forge_db::DbError::database_operation(
-        "driver says no",
+    let error = ScheduledTaskStoreError::from(aster_forge_db::DbError::from(
+        sea_orm::DbErr::Custom("driver says no".to_owned()),
     ));
     assert_eq!(
         error.to_string(),

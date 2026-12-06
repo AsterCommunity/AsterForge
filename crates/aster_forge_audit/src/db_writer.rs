@@ -626,9 +626,10 @@ mod tests {
         let failure = WriteFailure {
             class: WriteFailureClass::Permanent,
             cause: WriteFailureCause::Persistence(std::sync::Arc::new(
-                AuditLogStoreError::Database(DbError::database_operation(
-                    "duplicate key value violates unique constraint: (entity_name)=(alice-secret)",
-                )),
+                AuditLogStoreError::Database(DbError::from(sea_orm::DbErr::Custom(
+                    "duplicate key value violates unique constraint: (entity_name)=(alice-secret)"
+                        .to_owned(),
+                ))),
             )),
         };
         let error = AuditRecordError::DirectFailed(failure);
@@ -728,7 +729,9 @@ mod tests {
             aster_forge_runtime::RecordError::Full(record.clone()),
             aster_forge_runtime::RecordError::Invalid {
                 item: record.clone(),
-                error: AuditLogStoreError::Database(DbError::database_operation("alice")),
+                error: AuditLogStoreError::Database(DbError::from(sea_orm::DbErr::Custom(
+                    "alice".to_owned(),
+                ))),
             },
         ] {
             let error = AuditRecordError::from_rejection(rejection);
@@ -739,15 +742,25 @@ mod tests {
         }
     }
 
+    /// A `COMMIT` whose connection broke: the outcome is unknown, classified as a lost
+    /// connection.
+    fn lost_commit() -> DbError {
+        DbError::CommitOutcomeUnknown(aster_forge_db::DriverError::new(
+            aster_forge_db::DriverStage::Commit,
+            sea_orm::DbErr::Exec(sea_orm::RuntimeErr::SqlxError(std::sync::Arc::new(
+                sea_orm::sqlx::Error::Io(std::io::ErrorKind::BrokenPipe.into()),
+            ))),
+        ))
+    }
+
     #[test]
     fn retains_native_classification_and_unknown_commit_has_priority() {
-        let retry = classify_failure(AuditLogStoreError::Database(
-            DbError::database_operation_classified("deadlock", DatabaseErrorKind::Deadlock),
-        ));
+        let retry = classify_failure(AuditLogStoreError::Database(DbError::Inferred {
+            kind: DatabaseErrorKind::Deadlock,
+            what: "deadlock",
+        }));
         assert_eq!(retry.class, WriteFailureClass::Retryable);
-        let unknown = classify_failure(AuditLogStoreError::Database(
-            DbError::commit_outcome_unknown("response lost", Some(DatabaseErrorKind::Deadlock)),
-        ));
+        let unknown = classify_failure(AuditLogStoreError::Database(lost_commit()));
         assert_eq!(unknown.class, WriteFailureClass::UnknownCommit);
         let WriteFailureCause::Persistence(error) = unknown.cause else {
             panic!("original error missing")
@@ -758,11 +771,11 @@ mod tests {
         assert!(error.commit_outcome_is_unknown());
         assert_eq!(
             error.database_error_kind(),
-            Some(DatabaseErrorKind::Deadlock)
+            Some(DatabaseErrorKind::ConnectionLost)
         );
         assert_eq!(
-            classify_failure(AuditLogStoreError::Database(DbError::non_retryable(
-                "invalid record"
+            classify_failure(AuditLogStoreError::Database(DbError::from(
+                sea_orm::DbErr::Custom("invalid record".to_owned())
             )))
             .class,
             WriteFailureClass::Permanent
@@ -787,12 +800,11 @@ mod tests {
     /// permanent (#288).
     #[test]
     fn a_lost_connection_is_retryable_but_a_lost_commit_stays_unknown() {
-        let lost = classify_failure(AuditLogStoreError::Database(
-            DbError::database_operation_classified(
-                "expected to read 4 bytes, got 0 bytes at EOF",
-                DatabaseErrorKind::ConnectionLost,
-            ),
-        ));
+        let lost = classify_failure(AuditLogStoreError::Database(DbError::from(
+            sea_orm::DbErr::Query(sea_orm::RuntimeErr::SqlxError(std::sync::Arc::new(
+                sea_orm::sqlx::Error::Io(std::io::ErrorKind::UnexpectedEof.into()),
+            ))),
+        )));
         assert_eq!(lost.class, WriteFailureClass::Retryable);
         let WriteFailureCause::Persistence(error) = lost.cause else {
             panic!("original error missing")
@@ -802,18 +814,12 @@ mod tests {
         };
         assert!(!error.is_retryable(), "the writer opts in, not DbError");
         assert_eq!(
-            classify_failure(AuditLogStoreError::Database(
-                DbError::commit_outcome_unknown(
-                    "commit transaction: broken pipe",
-                    Some(DatabaseErrorKind::ConnectionLost),
-                )
-            ))
-            .class,
+            classify_failure(AuditLogStoreError::Database(lost_commit())).class,
             WriteFailureClass::UnknownCommit
         );
         assert_eq!(
-            classify_failure(AuditLogStoreError::Database(DbError::database_operation(
-                "connection lost"
+            classify_failure(AuditLogStoreError::Database(DbError::from(
+                sea_orm::DbErr::Custom("connection lost".to_owned())
             )))
             .class,
             WriteFailureClass::Permanent,
@@ -824,9 +830,10 @@ mod tests {
             DatabaseErrorKind::ForeignKeyConstraint,
         ] {
             assert_eq!(
-                classify_failure(AuditLogStoreError::Database(
-                    DbError::database_operation_classified("constraint", kind)
-                ))
+                classify_failure(AuditLogStoreError::Database(DbError::Inferred {
+                    kind,
+                    what: "constraint"
+                }))
                 .class,
                 WriteFailureClass::Permanent,
                 "{kind:?}"

@@ -750,13 +750,12 @@ async fn concurrent_starts(
         let error = run_product_migrations::<Gated>(impatient, config_set(), &lock)
             .await
             .expect_err("the first starter holds the SQLite writer lock");
-        let ForgeMigrationsError::Lock(error) = &error else {
-            panic!("expected the lock to time out, got {error:?}");
-        };
-        assert_eq!(
-            aster_forge_db::database_error_kind(error),
-            Some(aster_forge_db::DatabaseErrorKind::LockTimeout),
-            "{error:?}"
+        assert!(
+            matches!(
+                error,
+                ForgeMigrationsError::Lock(aster_forge_db_migration::MigrationLockError::Timeout)
+            ),
+            "expected the lock to time out, got {error:?}"
         );
         assert_eq!(gate.entered.load(std::sync::atomic::Ordering::SeqCst), 1);
     }

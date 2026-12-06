@@ -45,7 +45,7 @@ async fn count<C: ConnectionTrait>(db: &C) -> Result<i64, DbError> {
         ))
         .await
         .map_err(DbError::from)?
-        .ok_or_else(|| DbError::database_operation("count returned no row"))?;
+        .ok_or_else(|| DbError::from(sea_orm::DbErr::Custom("count returned no row".to_owned())))?;
     row.try_get_by_index(0).map_err(DbError::from)
 }
 
@@ -166,7 +166,11 @@ async fn begin_failure_does_not_run_the_callback() {
     .expect_err("begin on a closed pool should fail");
 
     assert!(!ran);
-    assert!(error.to_string().contains("begin read snapshot"), "{error}");
+    // A closed pool hands out no connection: the connect stage, whatever began.
+    assert!(
+        matches!(&error, DbError::Driver(driver) if driver.stage() == crate::DriverStage::Connect),
+        "{error:?}"
+    );
 }
 
 #[tokio::test]

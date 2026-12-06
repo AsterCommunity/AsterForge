@@ -658,8 +658,8 @@ async fn writes_are_dated_by_the_store_clock_and_refuse_an_unstorable_reading() 
 #[test]
 fn database_errors_are_sources_not_display_text() {
     use std::error::Error as _;
-    let store = RuntimeLeaseStoreError::from(aster_forge_db::DbError::database_operation(
-        "driver says no",
+    let store = RuntimeLeaseStoreError::from(aster_forge_db::DbError::from(
+        sea_orm::DbErr::Custom("driver says no".to_owned()),
     ));
     assert_eq!(
         store.to_string(),
@@ -676,8 +676,8 @@ fn database_errors_are_sources_not_display_text() {
             .source()
             .is_none()
     );
-    let fence = RuntimeLeaseFenceError::from(aster_forge_db::DbError::database_operation(
-        "driver says no",
+    let fence = RuntimeLeaseFenceError::from(aster_forge_db::DbError::from(
+        sea_orm::DbErr::Custom("driver says no".to_owned()),
     ));
     assert_eq!(
         fence.to_string(),

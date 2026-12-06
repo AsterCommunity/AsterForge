@@ -251,7 +251,9 @@ async fn mail_outbox_store_reports_each_invalid_field_exactly() {
 #[test]
 fn database_errors_are_sources_not_display_text() {
     use std::error::Error as _;
-    let error = MailOutboxStoreError::from(DbError::database_operation("driver says no"));
+    let error = MailOutboxStoreError::from(DbError::from(sea_orm::DbErr::Custom(
+        "driver says no".to_owned(),
+    )));
     assert_eq!(
         error.to_string(),
         "the mail outbox database operation failed"
@@ -763,7 +765,9 @@ async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
             &config,
             &crate::memory_sender(),
             |_delivery| async {
-                Err::<(), DispatchError>(DbError::non_retryable("smtp down").into())
+                Err::<(), DispatchError>(
+                    DbError::from(sea_orm::DbErr::Custom("smtp down".to_owned())).into(),
+                )
             },
             |_context, _attempt_count, _subject| async {},
             |_context, _attempt_count, _error_message| async {},

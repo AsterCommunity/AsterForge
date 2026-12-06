@@ -26,7 +26,7 @@
 //! .await?;
 //! ```
 
-use crate::{DbError, Result, database_error_kind};
+use crate::{DbError, DriverError, DriverStage, Result};
 use sea_orm::DbErr;
 use std::{future::Future, ops::AsyncFnOnce, panic::Location, pin::Pin, time::Duration};
 use tracing::Instrument;
@@ -217,7 +217,7 @@ pub async fn begin<C: sea_orm::TransactionTrait>(db: &C) -> Result<C::Transactio
         ..sea_orm::TransactionOptions::default()
     })
     .await
-    .map_err(|error| database_operation_with_context(&error, "begin transaction"))
+    .map_err(|error| driver_error(DriverStage::Begin, error))
 }
 
 /// Commits a transaction and maps errors consistently.
@@ -235,7 +235,10 @@ where
     if let Err(error) = ensure_not_aborted(&txn).await {
         // COMMIT was never sent: the transaction is known not to have committed.
         if let Err(rollback_error) = rollback(txn).await {
-            tracing::warn!(%rollback_error, "rollback of an aborted transaction failed");
+            tracing::warn!(
+                error = &rollback_error as &dyn std::error::Error,
+                "rollback of an aborted transaction failed"
+            );
         }
         return Err(error);
     }
@@ -243,7 +246,9 @@ where
         clippy::disallowed_methods,
         reason = "the commit primitive that classifies the outcome for every caller"
     )]
-    txn.commit().await.map_err(|error| commit_error(&error))
+    txn.commit()
+        .await
+        .map_err(|error| commit_error(DriverError::new(DriverStage::Commit, error)))
 }
 
 /// `PostgreSQL` aborts a transaction after any failed statement, and a later
@@ -259,30 +264,21 @@ async fn ensure_not_aborted<T: sea_orm::ConnectionTrait>(txn: &T) -> Result<()> 
     if txn.get_database_backend() != sea_orm::DatabaseBackend::Postgres {
         return Ok(());
     }
-    txn.execute_unprepared("SELECT 1").await.map(|_| ()).map_err(|error| {
-        database_operation_with_context(
-            &error,
-            "commit transaction: an earlier failed statement aborted the transaction; rolled back",
-        )
-    })
-}
-
-fn commit_error(error: &sea_orm::DbErr) -> DbError {
-    commit_error_from_kind(
-        format!("commit transaction: {error}"),
-        database_error_kind(error),
-    )
+    // The probe fails with `25P02` (in_failed_sql_transaction); the transaction rolls back.
+    txn.execute_unprepared("SELECT 1")
+        .await
+        .map(|_| ())
+        .map_err(|error| driver_error(DriverStage::Commit, error))
 }
 
 /// Only a commit failure whose kind proves the server rolled back (deadlock,
-/// serialization failure) is a plain database error; anything else may have
+/// serialization failure) is a plain driver error; anything else may have
 /// committed.
-fn commit_error_from_kind(message: String, kind: Option<crate::DatabaseErrorKind>) -> DbError {
-    match kind {
-        Some(kind) if commit_outcome_known_rolled_back(Some(kind)) => {
-            DbError::database_operation_classified(message, kind)
-        }
-        kind => DbError::commit_outcome_unknown(message, kind),
+fn commit_error(error: DriverError) -> DbError {
+    if commit_outcome_known_rolled_back(error.kind()) {
+        DbError::Driver(error)
+    } else {
+        DbError::CommitOutcomeUnknown(error)
     }
 }
 
@@ -294,16 +290,13 @@ fn commit_error_from_kind(message: String, kind: Option<crate::DatabaseErrorKind
 pub async fn rollback<T: sea_orm::TransactionSession>(txn: T) -> Result<()> {
     txn.rollback()
         .await
-        .map_err(|error| database_operation_with_context(&error, "rollback transaction"))
+        .map_err(|error| driver_error(DriverStage::Rollback, error))
 }
 
-fn database_operation_with_context(error: &DbErr, context: &str) -> DbError {
-    let message = format!("{context}: {error}");
-    match (error, database_error_kind(error)) {
-        (DbErr::Conn(_) | DbErr::ConnectionAcquire(_), _) => DbError::database_connection(message),
-        (_, Some(kind)) => DbError::database_operation_classified(message, kind),
-        (_, None) => DbError::database_operation(message),
-    }
+/// A boundary failure at `stage` ([`DriverError::new`] reports a connection failure as
+/// [`DriverStage::Connect`]).
+fn driver_error(stage: DriverStage, error: DbErr) -> DbError {
+    DbError::Driver(DriverError::new(stage, error))
 }
 
 fn transaction_delay(config: &crate::retry::RetryConfig, attempt: u32) -> Duration {
@@ -593,12 +586,14 @@ mod tests {
             txn.execute_unprepared("INSERT INTO transaction_items (id) VALUES (1);")
                 .await
                 .map_err(DbError::from)?;
-            Err::<(), _>(DbError::database_operation("forced failure"))
+            Err::<(), _>(DbError::from(sea_orm::DbErr::Custom(
+                "forced failure".to_owned(),
+            )))
         })
         .await
         .expect_err("callback error should propagate");
 
-        assert!(matches!(error, DbError::DatabaseOperation(_)));
+        assert!(matches!(error, DbError::Driver(_)));
         assert_eq!(count_rows(&db).await, 0);
     }
 
@@ -650,13 +645,15 @@ mod tests {
                     Box::pin(async move {
                         let attempt = attempts.fetch_add(1, Ordering::SeqCst);
                         if attempt < 2 {
-                            Err(DbError::database_operation("temporary failure"))
+                            Err(DbError::from(sea_orm::DbErr::Custom(
+                                "temporary failure".to_owned(),
+                            )))
                         } else {
                             Ok::<_, DbError>("ok")
                         }
                     })
                 },
-                |error| matches!(error, DbError::DatabaseOperation(_)),
+                |error| matches!(error, DbError::Driver(_)),
             )
             .await
         };
@@ -730,16 +727,18 @@ mod tests {
                     let attempts = attempts.clone();
                     Box::pin(async move {
                         attempts.fetch_add(1, Ordering::SeqCst);
-                        Err::<(), _>(DbError::database_operation("temporary failure"))
+                        Err::<(), _>(DbError::from(sea_orm::DbErr::Custom(
+                            "temporary failure".to_owned(),
+                        )))
                     })
                 },
-                |error| matches!(error, DbError::DatabaseOperation(_)),
+                |error| matches!(error, DbError::Driver(_)),
             )
             .await
             .unwrap_err()
         };
 
-        assert!(matches!(error, DbError::DatabaseOperation(_)));
+        assert!(matches!(error, DbError::Driver(_)));
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
     }
 
@@ -1008,7 +1007,7 @@ mod tests {
                 .await
             })
             .await;
-        assert!(matches!(result, Err(DbError::CommitOutcomeUnknown { .. })));
+        assert!(matches!(result, Err(DbError::CommitOutcomeUnknown(_))));
         assert_eq!(callbacks.load(Ordering::SeqCst), 1);
         let text = logs.text();
         assert!(text.contains("commit_error_outcome_unknown"), "{text}");

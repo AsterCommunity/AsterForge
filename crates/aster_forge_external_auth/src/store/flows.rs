@@ -231,10 +231,10 @@ async fn stamp<E: EntityTrait>(
 /// A flow key the insert found taken: 256-bit keys never repeat, so this is a database fault,
 /// classified as the unique-key conflict it is. Nothing was written.
 fn key_taken() -> ExternalAuthStoreError {
-    ExternalAuthStoreError::Database(DbError::database_operation_classified(
-        "an external sign-in flow key is taken",
-        DatabaseErrorKind::UniqueConstraint,
-    ))
+    ExternalAuthStoreError::Database(DbError::Inferred {
+        kind: DatabaseErrorKind::UniqueConstraint,
+        what: "an external sign-in flow key is taken",
+    })
 }
 
 fn check_optional(field: ExternalAuthField, value: Option<&str>, max_bytes: usize) -> Result<()> {

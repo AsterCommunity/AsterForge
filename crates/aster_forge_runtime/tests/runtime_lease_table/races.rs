@@ -192,7 +192,7 @@ pub(super) async fn assert_same_owner_contenders_reading_one_generation_have_one
             .store
             .check_fence_in(txn, &fence("node-a", 1))
             .await
-            .map_err(|error| DbError::database_operation(error.to_string()))?;
+            .map_err(|error| DbError::from(sea_orm::DbErr::Custom(error.to_string())))?;
         locked.notify_one();
         release_holder.notified().await;
         Ok::<_, DbError>(())

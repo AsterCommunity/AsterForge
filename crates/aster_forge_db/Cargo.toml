@@ -185,7 +185,8 @@ aster_forge_tls.workspace = true
 url.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tracing.workspace = true
+# `std` logs errors as `&dyn std::error::Error` (#307 R6).
+tracing = { workspace = true, features = ["std"] }
 uuid.workspace = true
 
 [features]

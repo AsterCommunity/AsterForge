@@ -50,7 +50,7 @@ where
     )]
     db.begin_with_config(isolation, access)
         .await
-        .map_err(|error| super::database_operation_with_context(&error, "begin read snapshot"))
+        .map_err(|error| super::driver_error(crate::DriverStage::Begin, error))
 }
 
 /// Runs `operation` inside a read snapshot ([`begin_read_snapshot`]) and

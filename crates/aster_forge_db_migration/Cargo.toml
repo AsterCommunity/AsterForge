@@ -151,7 +151,8 @@ aster_forge_db = { workspace = true }
 # from `aster_forge_db` through the features below.
 sea-orm-migration = { workspace = true, features = ["runtime-tokio"] }
 thiserror.workspace = true
-tracing.workspace = true
+# `std` logs errors as `&dyn std::error::Error` (#307 R6).
+tracing = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
