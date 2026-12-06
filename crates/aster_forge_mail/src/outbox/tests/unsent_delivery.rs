@@ -151,7 +151,9 @@ async fn a_stashed_delivery_sent_for_another_row_marks_neither_sent() {
                 7,
                 "mail outbox delivery returned without sending the mail".to_owned()
             ),
-            (8, crate::MailDeliveryError::ClaimEnded.to_string()),
+            // Row 8's own delivery was dropped unsent; sending row 7's stale delivery was
+            // refused (`ClaimEnded`) and recorded nothing for row 8.
+            (8, crate::MailDeliveryError::NotSent.to_string()),
         ]
     );
     let messages = crate::memory_sender_ref(&sender)

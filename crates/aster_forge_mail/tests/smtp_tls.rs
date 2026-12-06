@@ -191,12 +191,15 @@ async fn settings_requiring_tls_fail_before_connecting_without_a_backend() {
             .send(message())
             .await
             .expect_err("TLS without a backend");
-        assert_eq!(
-            error,
-            MailDeliveryError::Tls(aster_forge_tls::TlsNotCompiled {
-                krate: "aster_forge_mail",
-                what: "SMTP encryption (`encryption_enabled`)",
-            })
+        assert!(
+            matches!(
+                error,
+                MailDeliveryError::Tls(aster_forge_tls::TlsNotCompiled {
+                    krate: "aster_forge_mail",
+                    what: "SMTP encryption (`encryption_enabled`)",
+                })
+            ),
+            "{error:?}"
         );
         assert_eq!(
             error.to_string(),
@@ -228,7 +231,10 @@ async fn starttls_settings_never_fall_back_to_plaintext() {
         .send(message())
         .await
         .expect_err("the peer speaks no TLS");
-    assert!(matches!(error, MailDeliveryError::Delivery(_)), "{error:?}");
+    assert!(
+        matches!(error, MailDeliveryError::Smtp(_)) && !error.is_permanent(),
+        "{error:?}"
+    );
     let commands = transcript.await.expect("peer");
     assert_eq!(
         commands.last().map(String::as_str),
@@ -256,7 +262,10 @@ async fn starttls_settings_refuse_a_server_without_starttls() {
         .send(message())
         .await
         .expect_err("no STARTTLS offered");
-    assert!(matches!(error, MailDeliveryError::Delivery(_)), "{error:?}");
+    assert!(
+        matches!(error, MailDeliveryError::Smtp(_)) && !error.is_permanent(),
+        "{error:?}"
+    );
     let commands = transcript.await.expect("peer");
     assert!(
         !commands
@@ -279,7 +288,10 @@ async fn an_untrusted_certificate_fails_the_handshake() {
         .send(message())
         .await
         .expect_err("an untrusted certificate");
-    assert!(matches!(error, MailDeliveryError::Delivery(_)), "{error:?}");
+    assert!(
+        matches!(error, MailDeliveryError::Smtp(_)) && !error.is_permanent(),
+        "{error:?}"
+    );
     let commands = transcript.await.expect("peer");
     assert_eq!(commands.last().map(String::as_str), Some("STARTTLS"));
     assert!(CryptoProvider::get_default().is_none());

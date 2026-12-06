@@ -1098,6 +1098,35 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_mail`: typed delivery errors; permanent SMTP failures are not retried
+  (breaking, #307)** — `MailDeliveryError` no longer carries message strings, and no longer
+  derives `PartialEq`/`Eq` (it stays `Clone`). Its variants are `NotConfigured(MailSettingsProblem)`
+  (`Missing`, `PartialCredentials`), `InvalidAddress { role: MailAddressRole, source:
+  AddressError }`, `Message(Arc<lettre::error::Error>)`, `Smtp(SmtpFailure)`, `TimedOut {
+  timeout: MailSendTimeout }`, `Tls(TlsNotCompiled)`, `ClaimEnded` and `NotSent`; `Config`,
+  `Delivery`, `Internal` and `InvalidMessage` are removed (a poisoned `MemoryMailSender` now
+  recovers instead of failing). `Display` is fixed text with at most an SMTP reply code or the
+  timeout in milliseconds: never server text, an address or a subject. `SmtpFailure` keeps
+  lettre's error inside: `kind()` (`SmtpFailureKind::{Permanent, Transient, Authentication,
+  Timeout, Tls, Protocol, Connection}`, from lettre's reply code and flags, never its text;
+  530/534/535/538 are `Authentication`), `reply_code()`, and `raw()`, documented never to be
+  logged; it has no `source()`. `MailDeliveryError::is_permanent()` is the one classifier: an
+  SMTP 5yz refusal other than authentication, or an unparsable recipient.
+  `MailOutboxRetryPolicy::delivery_failure_decision(attempt_count, &MailDeliveryError)`
+  replaces the `impl AsRef<str>` form and fails a permanent failure at once; others keep the
+  backoff and the attempt budget. The dispatcher decides on the claim's own send error, which
+  `MailOutboxDelivery::send` records, not on what `deliver` returns; a `deliver` that ends
+  without sending, with `Ok(())` or its own error, is `NotSent`, and the product's error is
+  logged at debug level (escaped) instead of stored. `last_error` and `on_failed` now receive that fixed
+  description (for example `the SMTP server refused the mail permanently (reply 550)` or
+  `mail delivery timed out after 15000 ms`) instead of lettre's or the product's text; the column
+  type is unchanged. Warn and error outbox logs no longer include the recipient address, and
+  failures are logged as `error = &e as &dyn std::error::Error`. `StoredMailPayload`'s `Debug`
+  shows only its length. The retry policy moves to `outbox/retry.rs` (same public paths).
+  Migration: match the new variants (or use `to_string()`, now safe to show) in
+  `From<MailDeliveryError>`; pass `&error` to `delivery_failure_decision`; a custom
+  `MailSender` returns `MailDeliveryError::TimedOut` or `Smtp` instead of `Delivery(text)`.
+
 - **`DbErr::Conn` is `DbError::DatabaseConnection` (breaking, #288)** — `DbError::from` mapped
   `sea_orm::DbErr::Conn` (connecting, or a connection the pool could not hand out: no statement
   ran) to the non-retryable `DbError::DatabaseOperation`, while
@@ -1162,7 +1191,7 @@ cutover: stop old instances before the new one migrates. (#139)
   errors logged as `&dyn Error`, no `#[non_exhaustive]` on error enums before 1.0, and boxed
   runtime phase errors. Rust CI's "Format and workspace policies" job runs the new
   `scripts/ci/check-error-types.py` for R2, R3, R4, R6 and R7; its exception list holds the
-  159 current violations, which the follow-up PRs of #307 remove, and only shrinks. `clippy.toml`
+  154 current violations, which the follow-up PRs of #307 remove, and only shrinks. `clippy.toml`
   disallows `anyhow::Error` and `eyre::Report` in Forge crates. No API changes beyond the
   `XmlError` rename; products are not affected by the guard.
 - **Domain helpers move to the crates that own them; cross-crate forwarders removed (breaking,

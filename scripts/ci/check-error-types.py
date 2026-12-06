@@ -140,11 +140,6 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_runtime/src/startup.rs:RuntimeTempDirError::InvalidScope:R3": 1,
     # plan 3 (mail)
     "crates/aster_forge_mail/src/config.rs:MailConfigError:R3": 1,
-    "crates/aster_forge_mail/src/sender.rs:MailDeliveryError::Config:R3": 1,
-    "crates/aster_forge_mail/src/sender.rs:MailDeliveryError::Delivery:R3": 1,
-    "crates/aster_forge_mail/src/sender.rs:MailDeliveryError::Internal:R3": 1,
-    "crates/aster_forge_mail/src/sender.rs:MailDeliveryError::InvalidMessage:R3": 1,
-    "crates/aster_forge_mail/src/sender.rs:MailDeliveryError::NotConfigured:R3": 1,
     # plan 4 (#305)
     "crates/aster_forge_db/src/interleave.rs:InterleaveError::TaskPanicked:R3": 1,
     "crates/aster_forge_db/src/lib.rs:DbError::CommitOutcomeUnknown:R3": 1,
@@ -226,10 +221,10 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_db/src/retry.rs:with_sea_orm_retry_timeout:R6": 1,
     "crates/aster_forge_events/src/redis_transport.rs:RedisEventSubscription::receive:R6": 1,
     "crates/aster_forge_events/src/supervisor.rs:supervise_event_subscription:R6": 2,
-    "crates/aster_forge_mail/src/outbox.rs:dispatch_mail_outbox:R6": 1,
+    # The product's own deliver error is only `Display` (logged at debug, escaped; #315).
+    "crates/aster_forge_mail/src/outbox.rs:dispatch_mail_outbox:R6": 2,
     "crates/aster_forge_mail/src/sender.rs:MemoryMailSender::last_message:R6": 1,
     "crates/aster_forge_mail/src/sender.rs:MemoryMailSender::messages:R6": 1,
-    "crates/aster_forge_mail/src/sender.rs:SmtpMailSender::send:R6": 1,
     "crates/aster_forge_metrics/src/instruments.rs:MetricHandle::diagnose:R6": 1,
     "crates/aster_forge_metrics/src/shared.rs:sample_system_metrics:R6": 1,
     "crates/aster_forge_middleware/src/actix/metrics_auth.rs:MetricsBasicAuth::authorize:R6": 1,
