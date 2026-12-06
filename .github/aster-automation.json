@@ -252,6 +252,8 @@
         "rust-toolchain*",
         "clippy.toml",
         "scripts/**",
+        "pyproject.toml",
+        "uv.lock",
         "tools/forge-release/**",
         "release-plan.json",
         ".github/actions/sync-forge-dependencies/**",
