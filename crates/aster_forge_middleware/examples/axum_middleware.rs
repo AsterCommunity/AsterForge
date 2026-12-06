@@ -1,14 +1,18 @@
 //! Run with --no-default-features --features axum (optionally add metrics).
+use aster_forge_cache::{
+    CacheConfig, CacheMetrics, GcraFallback, GcraLimiter, RedisEvictionPolicy, create_cache,
+};
 use aster_forge_middleware::axum::{
     cors::{
         CorsAllowedOrigins, CorsMiddlewareErrorKind, RuntimeCorsConfig, RuntimeCorsPolicy,
         runtime_cors,
     },
     csrf::{CsrfConfig, CsrfTokenNames, RequestSourceMode, RequestSourcePolicy, csrf},
-    rate_limit::{GcraLimitConfig, IpRateLimitConfig, ip_rate_limit},
+    rate_limit::{GcraLimitConfig, IpRateLimitConfig, RateLimitTier, ip_rate_limit},
     request_id, security_headers,
 };
-use aster_forge_utils::net::TrustedProxies;
+use aster_forge_middleware::shared::rate_limit::RateLimitMetrics;
+use aster_forge_utils::{net::TrustedProxies, reverse_dns::ReverseDns};
 use axum::{Router, middleware, response::IntoResponse, routing::get};
 use http::{HeaderValue, StatusCode};
 use std::{
@@ -59,13 +63,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .allowed_headers(["content-type", "x-example-csrf"])
     .exposed_headers(["x-request-id"])
     .request_origin(|_| Ok(Some("http://127.0.0.1:3000".into())));
+    // The product's cache and its one GCRA limiter, built once at startup. A memory cache keeps
+    // each tier in process; a Redis cache makes every tier one limit across the deployment.
+    let cache = create_cache(&CacheConfig::default(), CacheMetrics::disabled()).await;
+    let limiter = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction).await?;
     let ip_config = IpRateLimitConfig::new(
         true,
-        // A product deserializes this from its `[rate_limit]` tiers.
-        GcraLimitConfig::new(
-            NonZeroU64::new(1).ok_or("invalid quota period")?,
-            NonZeroU32::new(20).ok_or("invalid burst")?,
-        )?,
+        &limiter,
+        RateLimitTier::new(
+            ReverseDns::new("com.example.service.rate-limit.api"),
+            // A product deserializes this from its `[rate_limit]` tiers.
+            GcraLimitConfig::new(
+                NonZeroU64::new(1).ok_or("invalid quota period")?,
+                NonZeroU32::new(20).ok_or("invalid burst")?,
+            )?,
+            // Abuse protection: degrade to this instance's bucket while Redis is unavailable.
+            GcraFallback::Local,
+            RateLimitMetrics::disabled(),
+        ),
         // A product deserializes this from its configuration; an invalid entry refuses startup.
         TrustedProxies::default(),
         |rejection| {

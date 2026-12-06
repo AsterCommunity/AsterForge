@@ -65,6 +65,15 @@ no-default-features = true
 features = ["actix", "axum", "metrics", "metrics-auth"]
 checks = ["test"]
 
+# Shared rate-limit tiers against a Redis container: two instances on one Redis admit one burst,
+# keys reach Redis hashed, and an outage applies each tier's fallback.
+[[package.metadata.aster-forge.test]]
+name = "shared-rate-limit-redis"
+features = ["shared-rate-limit-redis-tests"]
+tests = ["shared_rate_limit_redis"]
+services = ["redis"]
+checks = ["test"]
+
 # Axum-only middleware depends on no Actix crate.
 [[package.metadata.aster-forge.test]]
 name = "dependency-isolation"
@@ -82,9 +91,11 @@ aster_forge_metrics = { workspace = true, optional = true }
 # Only password hashing: no JWT, so no backend to choose or forward.
 aster_forge_auth = { workspace = true, optional = true, features = ["password"] }
 aster_forge_utils = { workspace = true }
-# `GcraLimitConfig`: one rate-limit parameter type for these in-process limits and the cache's
-# shared GCRA limits. No cache backend is enabled.
+# Rate-limit tiers run on the product's `GcraLimiter`: in process on a memory cache, on the
+# cache's shared GCRA on Redis. No cache backend is enabled; the product chooses it.
 aster_forge_cache = { workspace = true }
+# SHA-256 of rate-limit keys before they reach a shared cache.
+aster_forge_crypto = { workspace = true, features = ["sha256"] }
 base64.workspace = true
 futures.workspace = true
 governor.workspace = true
@@ -101,10 +112,15 @@ actix = ["dep:actix-web"]
 axum = ["dep:axum", "dep:cookie", "dep:http-body"]
 metrics = ["dep:aster_forge_metrics"]
 metrics-auth = ["actix", "dep:aster_forge_metrics", "dep:aster_forge_auth"]
+# Runs the shared rate-limit tiers against a real Redis container (needs Docker).
+shared-rate-limit-redis-tests = ["actix", "axum", "aster_forge_cache/redis"]
 
 [dev-dependencies]
-# The parity test runs the same limit on the cache's memory GCRA.
+# Tiers run on the cache's memory GCRA in the unit tests.
 aster_forge_cache = { workspace = true, features = ["memory"] }
+aster_forge_test = { workspace = true, features = ["redis"] }
+async-trait.workspace = true
+redis.workspace = true
 aster_forge_logging = { workspace = true, features = ["test-support"] }
 # `serde`: tests load the trusted proxy list the way a product's configuration does.
 aster_forge_utils = { workspace = true, features = ["serde", "test-support"] }
@@ -118,7 +134,7 @@ aster_forge_observability = { workspace = true, features = ["actix", "prometheus
 sea-orm.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs"] }
 tower = { workspace = true, features = ["util"] }
 
@@ -136,3 +152,7 @@ required-features = ["metrics-auth"]
 [[example]]
 name = "actix_middleware"
 required-features = ["actix"]
+
+[[test]]
+name = "shared_rate_limit_redis"
+required-features = ["shared-rate-limit-redis-tests"]

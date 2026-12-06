@@ -1,11 +1,14 @@
 //! Axum rate limits with explicit peer/key and rejection-response boundaries.
 //!
-//! Both limiters sweep their own expired buckets on the request path once per
-//! [`crate::shared::rate_limit::sweep_interval`]; products do not schedule cleanup.
+//! Each limiter is one [`RateLimitTier`] on the product's [`GcraLimiter`], in the mode the
+//! cache selects: in process on a memory cache, where both limiters sweep their own expired
+//! buckets on the request path once per [`crate::shared::rate_limit::sweep_interval`] (products
+//! do not schedule cleanup), or once across the deployment on a shared cache (Redis).
 pub use crate::shared::rate_limit::{
-    GcraLimitConfig, NormalizedStringRateLimiter, RateLimitRejection,
+    GcraLimitConfig, NormalizedStringRateLimiter, RateLimitRejection, RateLimitTier,
 };
-use crate::shared::rate_limit::{RateLimitRefusal, SweepingKeyedLimiter};
+use crate::shared::rate_limit::{RateLimitRefusal, TierLimiter};
+use aster_forge_cache::GcraLimiter;
 use aster_forge_utils::net::TrustedProxies;
 use axum::{
     extract::{Request, State},
@@ -26,7 +29,7 @@ type KeyResolver = dyn Fn(&Request) -> Result<String, Box<Response>> + Send + Sy
 pub struct IpRateLimitConfig<C: Clock = DefaultClock> {
     enabled: bool,
     trusted: TrustedProxies,
-    limiter: Arc<SweepingKeyedLimiter<IpAddr, C>>,
+    limiter: Arc<TierLimiter<IpAddr, C>>,
     peer: Arc<PeerResolver>,
     rejection: Arc<RejectionMapper>,
 }
@@ -44,29 +47,40 @@ impl<C: Clock> Clone for IpRateLimitConfig<C> {
 }
 
 impl IpRateLimitConfig<DefaultClock> {
-    /// Builds a shared IP limiter; the product supplies its 429 envelope and Retry-After policy.
+    /// Builds the IP limiter of `tier` on the product's GCRA `limiter`, in the mode its cache
+    /// selects (see [`RateLimitTier`]); the product supplies its 429 envelope and Retry-After
+    /// policy.
     ///
     /// `trusted` is validated when it is parsed ([`TrustedProxies::parse`] or the configuration's
     /// deserialization), so an invalid entry refuses startup before any limiter exists.
     pub fn new<F>(
         enabled: bool,
-        limit: GcraLimitConfig,
+        limiter: &GcraLimiter,
+        tier: RateLimitTier,
         trusted: TrustedProxies,
         rejection: F,
     ) -> Self
     where
         F: Fn(RateLimitRejection) -> Response + Send + Sync + 'static,
     {
-        Self::with_clock(enabled, limit, trusted, rejection, DefaultClock::default())
+        Self::with_clock(
+            enabled,
+            limiter,
+            tier,
+            trusted,
+            rejection,
+            DefaultClock::default(),
+        )
     }
 }
 
 impl<C: Clock> IpRateLimitConfig<C> {
-    /// Builds a shared IP limiter on an explicitly supplied clock, for
+    /// Builds the IP limiter with the in-process mode on an explicitly supplied clock, for
     /// deterministic tests or products with a deliberate custom clock source.
     pub fn with_clock<F>(
         enabled: bool,
-        limit: GcraLimitConfig,
+        limiter: &GcraLimiter,
+        tier: RateLimitTier,
         trusted: TrustedProxies,
         rejection: F,
         clock: C,
@@ -77,10 +91,7 @@ impl<C: Clock> IpRateLimitConfig<C> {
         Self {
             enabled,
             trusted,
-            limiter: Arc::new(SweepingKeyedLimiter::new(
-                crate::shared::rate_limit::rate_limit_quota(limit),
-                clock,
-            )),
+            limiter: Arc::new(TierLimiter::new(limiter, tier, clock)),
             peer: Arc::new(super::client_ip::direct_peer),
             rejection: Arc::new(rejection),
         }
@@ -95,7 +106,7 @@ impl<C: Clock> IpRateLimitConfig<C> {
         self.peer = Arc::new(peer);
         self
     }
-    /// Removes expired buckets immediately.
+    /// Removes expired in-process buckets immediately (nothing on a shared cache).
     ///
     /// Products do not need to call this: requests already sweep expired
     /// buckets once per [`crate::shared::rate_limit::sweep_interval`].
@@ -115,7 +126,7 @@ pub async fn ip_rate_limit<C: Clock>(
         let key = (config.peer)(&request).map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |peer| {
             super::client_ip::real_ip_from_headers(request.headers(), peer, &config.trusted)
         });
-        if let Err(rejection) = config.limiter.check(&key) {
+        if let Err(rejection) = config.limiter.check(&key).await {
             return (config.rejection)(rejection);
         }
     }
@@ -170,7 +181,7 @@ pub async fn keyed_rate_limit<C: Clock>(
                 return *response;
             }
         };
-        if let Some(rejection) = config.limiter.check(&key) {
+        if let Some(rejection) = config.limiter.check(&key).await {
             return (config.rejection)(rejection);
         }
     }
@@ -210,11 +221,14 @@ mod tests {
     fn ip_app(enabled: bool, burst: u32, trusted: &[&str]) -> Router {
         let config = IpRateLimitConfig::new(
             enabled,
-            crate::shared::rate_limit::GcraLimitConfig::new(
-                NonZeroU64::new(60).unwrap(),
-                NonZeroU32::new(burst).unwrap(),
-            )
-            .unwrap(),
+            &crate::shared::rate_limit::memory_limiter(),
+            crate::shared::rate_limit::test_tier(
+                crate::shared::rate_limit::GcraLimitConfig::new(
+                    NonZeroU64::new(60).unwrap(),
+                    NonZeroU32::new(burst).unwrap(),
+                )
+                .unwrap(),
+            ),
             TrustedProxies::parse(trusted).unwrap(),
             reject,
         );
@@ -324,11 +338,14 @@ mod tests {
         .unwrap();
         let config = IpRateLimitConfig::new(
             true,
-            crate::shared::rate_limit::GcraLimitConfig::new(
-                NonZeroU64::new(60).unwrap(),
-                NonZeroU32::new(1).unwrap(),
-            )
-            .unwrap(),
+            &crate::shared::rate_limit::memory_limiter(),
+            crate::shared::rate_limit::test_tier(
+                crate::shared::rate_limit::GcraLimitConfig::new(
+                    NonZeroU64::new(60).unwrap(),
+                    NonZeroU32::new(1).unwrap(),
+                )
+                .unwrap(),
+            ),
             loaded.trusted_proxies,
             reject,
         );
@@ -363,11 +380,14 @@ mod tests {
     async fn disabled_ip_limit_never_extracts_the_peer() {
         let config = IpRateLimitConfig::new(
             false,
-            crate::shared::rate_limit::GcraLimitConfig::new(
-                NonZeroU64::new(60).unwrap(),
-                NonZeroU32::new(1).unwrap(),
-            )
-            .unwrap(),
+            &crate::shared::rate_limit::memory_limiter(),
+            crate::shared::rate_limit::test_tier(
+                crate::shared::rate_limit::GcraLimitConfig::new(
+                    NonZeroU64::new(60).unwrap(),
+                    NonZeroU32::new(1).unwrap(),
+                )
+                .unwrap(),
+            ),
             TrustedProxies::default(),
             reject,
         )
@@ -416,11 +436,14 @@ mod tests {
     fn keyed_app(enabled: bool) -> Router {
         let limiter = NormalizedStringRateLimiter::new(
             enabled,
-            crate::shared::rate_limit::GcraLimitConfig::new(
-                NonZeroU64::new(60).unwrap(),
-                NonZeroU32::new(1).unwrap(),
-            )
-            .unwrap(),
+            &crate::shared::rate_limit::memory_limiter(),
+            crate::shared::rate_limit::test_tier(
+                crate::shared::rate_limit::GcraLimitConfig::new(
+                    NonZeroU64::new(60).unwrap(),
+                    NonZeroU32::new(1).unwrap(),
+                )
+                .unwrap(),
+            ),
         );
         let config = KeyedRateLimitConfig::new(
             limiter,
@@ -518,11 +541,14 @@ mod tests {
         let clock = FakeRelativeClock::default();
         let config = IpRateLimitConfig::with_clock(
             true,
-            crate::shared::rate_limit::GcraLimitConfig::new(
-                NonZeroU64::new(seconds_per_request).unwrap(),
-                NonZeroU32::new(burst).unwrap(),
-            )
-            .unwrap(),
+            &crate::shared::rate_limit::memory_limiter(),
+            crate::shared::rate_limit::test_tier(
+                crate::shared::rate_limit::GcraLimitConfig::new(
+                    NonZeroU64::new(seconds_per_request).unwrap(),
+                    NonZeroU32::new(burst).unwrap(),
+                )
+                .unwrap(),
+            ),
             TrustedProxies::default(),
             reject,
             clock.clone(),
@@ -658,11 +684,14 @@ mod tests {
         let clock = FakeRelativeClock::default();
         let limiter = NormalizedStringRateLimiter::with_clock(
             true,
-            crate::shared::rate_limit::GcraLimitConfig::new(
-                NonZeroU64::new(60).unwrap(),
-                NonZeroU32::new(1).unwrap(),
-            )
-            .unwrap(),
+            &crate::shared::rate_limit::memory_limiter(),
+            crate::shared::rate_limit::test_tier(
+                crate::shared::rate_limit::GcraLimitConfig::new(
+                    NonZeroU64::new(60).unwrap(),
+                    NonZeroU32::new(1).unwrap(),
+                )
+                .unwrap(),
+            ),
             clock.clone(),
         );
         let config = KeyedRateLimitConfig::new(

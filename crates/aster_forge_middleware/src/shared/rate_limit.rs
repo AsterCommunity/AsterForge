@@ -1,11 +1,18 @@
-//! Framework-neutral governor quotas and normalized keyed rate limiting.
+//! Framework-neutral rate-limit tiers, governor quotas and normalized keyed rate limiting.
 //!
-//! Every keyed limiter in this crate cleans up after itself: the request path
+//! Every limiter is built from a [`RateLimitTier`] and the product's
+//! [`GcraLimiter`](aster_forge_cache::GcraLimiter), and runs in the mode the constructed cache
+//! selects (see [`RateLimitTier`]'s module): in process with `governor` on a memory cache, or
+//! once across the deployment on the cache's GCRA when the cache is shared (Redis).
+//!
+//! Every in-process keyed limiter cleans up after itself: the request path
 //! runs an amortized sweep of expired buckets at most once per sweep interval
 //! (see [`sweep_interval`](crate::shared::rate_limit::sweep_interval)), so
 //! attacker-controlled keys such as client IPs or usernames cannot grow memory
 //! without bound and products do not need a maintenance task. `retain_recent()` stays available for explicit control.
+//! A shared cache bounds its buckets itself (each expires once it would be full again).
 pub use aster_forge_cache::GcraLimitConfig;
+use aster_forge_cache::GcraLimiter;
 use governor::clock::{Clock, DefaultClock, QuantaInstant, Reference};
 use governor::middleware::NoOpMiddleware;
 use governor::state::keyed::DefaultKeyedStateStore;
@@ -14,6 +21,19 @@ use std::hash::Hash;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+
+mod metrics;
+mod tier;
+
+#[cfg(feature = "metrics")]
+pub use metrics::RateLimitClientMetrics;
+pub use metrics::{
+    RateLimitEvent, RateLimitMetrics, RateLimitMetricsRecorder, RateLimitOutcome, RateLimitSource,
+};
+pub(crate) use tier::TierLimiter;
+#[cfg(test)]
+pub(crate) use tier::tests::{memory_limiter, tier as test_tier};
+pub use tier::{RateLimitKey, RateLimitTier};
 
 /// Lower bound for the automatic sweep interval.
 ///
@@ -83,14 +103,10 @@ impl<K: Hash + Eq + Clone, C: Clock> SweepingKeyedLimiter<K, C> {
     pub(crate) fn check(&self, key: &K) -> Result<(), RateLimitRejection> {
         self.sweep_if_due();
         self.limiter.check_key(key).map_err(|not_until| {
-            let wait = not_until.wait_time_from(self.limiter.clock().now());
-            aster_forge_logging::debug!(
-                reason = RateLimitRefusal::QuotaExhausted.as_str(),
-                retry_after_ms =
-                    aster_forge_utils::numbers::duration_to_u64_millis_saturating(wait),
-                "rate limit refused the request"
-            );
-            RateLimitRejection::new(ceil_retry_after(wait))
+            tier::refuse(
+                RateLimitRefusal::QuotaExhausted,
+                not_until.wait_time_from(self.limiter.clock().now()),
+            )
         })
     }
 
@@ -167,7 +183,7 @@ fn ceil_retry_after(delay: Duration) -> u64 {
 /// swept automatically on the check path.
 pub struct NormalizedStringRateLimiter<C: Clock = DefaultClock> {
     enabled: bool,
-    limiter: Arc<SweepingKeyedLimiter<String, C>>,
+    limiter: Arc<TierLimiter<String, C>>,
 }
 
 impl<C: Clock> Clone for NormalizedStringRateLimiter<C> {
@@ -180,21 +196,22 @@ impl<C: Clock> Clone for NormalizedStringRateLimiter<C> {
 }
 
 impl NormalizedStringRateLimiter<DefaultClock> {
-    /// Builds a limiter from a configured limit and enabled flag.
+    /// Builds the limiter of `tier` on the product's GCRA `limiter`, in the mode its cache
+    /// selects (see [`RateLimitTier`]), with an enabled flag.
     #[must_use]
-    pub fn new(enabled: bool, limit: GcraLimitConfig) -> Self {
-        Self::with_clock(enabled, limit, DefaultClock::default())
+    pub fn new(enabled: bool, limiter: &GcraLimiter, tier: RateLimitTier) -> Self {
+        Self::with_clock(enabled, limiter, tier, DefaultClock::default())
     }
 }
 
 impl<C: Clock> NormalizedStringRateLimiter<C> {
-    /// Builds a limiter on an explicitly supplied clock, for deterministic tests
-    /// or products with a deliberate custom clock source.
+    /// Builds the limiter with the in-process mode on an explicitly supplied clock, for
+    /// deterministic tests or products with a deliberate custom clock source.
     #[must_use]
-    pub fn with_clock(enabled: bool, limit: GcraLimitConfig, clock: C) -> Self {
+    pub fn with_clock(enabled: bool, limiter: &GcraLimiter, tier: RateLimitTier, clock: C) -> Self {
         Self {
             enabled,
-            limiter: Arc::new(SweepingKeyedLimiter::new(rate_limit_quota(limit), clock)),
+            limiter: Arc::new(TierLimiter::new(limiter, tier, clock)),
         }
     }
 
@@ -213,20 +230,20 @@ impl<C: Clock> NormalizedStringRateLimiter<C> {
         self.limiter.retain_recent();
     }
 
-    /// Checks a raw key after trimming whitespace and lowercasing it.
-    #[must_use]
-    pub fn check(&self, raw_key: &str) -> Option<RateLimitRejection> {
+    /// Checks a raw key after trimming whitespace and lowercasing it: `Some` with the retry
+    /// delay when the request must be refused.
+    pub async fn check(&self, raw_key: &str) -> Option<RateLimitRejection> {
         if !self.enabled {
             return None;
         }
 
         let key = raw_key.trim().to_ascii_lowercase();
-        self.limiter.check(&key).err()
+        self.limiter.check(&key).await.err()
     }
 
     #[cfg(test)]
     pub(crate) fn sweeping(&self) -> &SweepingKeyedLimiter<String, C> {
-        &self.limiter
+        self.limiter.process_for_tests()
     }
 }
 
@@ -235,6 +252,8 @@ impl<C: Clock> NormalizedStringRateLimiter<C> {
 pub(crate) enum RateLimitRefusal {
     /// The key's quota is spent until the retry delay passes.
     QuotaExhausted,
+    /// The shared store gave no quota decision (see [`RateLimitOutcome::Refused`]).
+    NoDecision,
     /// The product's key extraction refused the request before any quota check.
     #[cfg(any(feature = "actix", feature = "axum"))]
     KeyUnavailable,
@@ -244,6 +263,7 @@ impl RateLimitRefusal {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::QuotaExhausted => "quota_exhausted",
+            Self::NoDecision => "no_decision",
             #[cfg(any(feature = "actix", feature = "axum"))]
             Self::KeyUnavailable => "key_unavailable",
         }
@@ -375,19 +395,22 @@ mod tests {
         // report 0 and tell the client to retry immediately.
         assert_eq!(retry_after_seconds(&not_until), 1);
     }
-    #[test]
-    fn normalized_string_limiter_can_be_disabled() {
+    #[tokio::test]
+    async fn normalized_string_limiter_can_be_disabled() {
         let limiter = NormalizedStringRateLimiter::new(
             false,
-            crate::shared::rate_limit::GcraLimitConfig::new(
-                NonZeroU64::new(60).unwrap(),
-                NonZeroU32::new(1).unwrap(),
-            )
-            .unwrap(),
+            &memory_limiter(),
+            test_tier(
+                crate::shared::rate_limit::GcraLimitConfig::new(
+                    NonZeroU64::new(60).unwrap(),
+                    NonZeroU32::new(1).unwrap(),
+                )
+                .unwrap(),
+            ),
         );
 
-        assert!(limiter.check("admin@example.com").is_none());
-        assert!(limiter.check("admin@example.com").is_none());
+        assert!(limiter.check("admin@example.com").await.is_none());
+        assert!(limiter.check("admin@example.com").await.is_none());
     }
     fn fake_limiter(
         seconds_per_request: u64,
@@ -664,44 +687,55 @@ mod tests {
         assert_eq!(limiter.sweeps(), u64::from(intervals - 1));
     }
 
-    #[test]
-    fn normalized_limiter_sweeps_expired_keys_on_its_check_path() {
+    #[tokio::test]
+    async fn normalized_limiter_sweeps_expired_keys_on_its_check_path() {
         let clock = FakeRelativeClock::default();
         let limiter = NormalizedStringRateLimiter::with_clock(
             true,
-            crate::shared::rate_limit::GcraLimitConfig::new(
-                NonZeroU64::new(60).unwrap(),
-                NonZeroU32::new(1).unwrap(),
-            )
-            .unwrap(),
+            &memory_limiter(),
+            test_tier(
+                crate::shared::rate_limit::GcraLimitConfig::new(
+                    NonZeroU64::new(60).unwrap(),
+                    NonZeroU32::new(1).unwrap(),
+                )
+                .unwrap(),
+            ),
             clock.clone(),
         );
         for user in 0..100 {
-            assert!(limiter.check(&format!("User{user}@example.com")).is_none());
+            assert!(
+                limiter
+                    .check(&format!("User{user}@example.com"))
+                    .await
+                    .is_none()
+            );
         }
         assert_eq!(limiter.sweeping().tracked_keys(), 100);
         clock.advance(Duration::from_mins(2));
-        assert!(limiter.check(" Fresh@Example.com ").is_none());
+        assert!(limiter.check(" Fresh@Example.com ").await.is_none());
         assert_eq!(limiter.sweeping().sweeps(), 1);
         assert_eq!(limiter.sweeping().tracked_keys(), 1);
-        assert!(limiter.check("fresh@example.com").is_some());
+        assert!(limiter.check("fresh@example.com").await.is_some());
     }
 
-    #[test]
-    fn normalized_limiter_retain_recent_removes_expired_keys_on_demand() {
+    #[tokio::test]
+    async fn normalized_limiter_retain_recent_removes_expired_keys_on_demand() {
         let clock = FakeRelativeClock::default();
         let limiter = NormalizedStringRateLimiter::with_clock(
             true,
-            crate::shared::rate_limit::GcraLimitConfig::new(
-                NonZeroU64::new(60).unwrap(),
-                NonZeroU32::new(1).unwrap(),
-            )
-            .unwrap(),
+            &memory_limiter(),
+            test_tier(
+                crate::shared::rate_limit::GcraLimitConfig::new(
+                    NonZeroU64::new(60).unwrap(),
+                    NonZeroU32::new(1).unwrap(),
+                )
+                .unwrap(),
+            ),
             clock.clone(),
         );
-        assert!(limiter.check("old").is_none());
+        assert!(limiter.check("old").await.is_none());
         clock.advance(Duration::from_secs(90));
-        assert!(limiter.check("live").is_none());
+        assert!(limiter.check("live").await.is_none());
         // 90s is below old's 120s expiry; a product sweep keeps both.
         limiter.retain_recent();
         assert_eq!(limiter.sweeping().tracked_keys(), 2);
@@ -709,40 +743,46 @@ mod tests {
         limiter.retain_recent();
         assert_eq!(limiter.sweeping().tracked_keys(), 1);
         assert!(
-            limiter.check("live").is_some(),
+            limiter.check("live").await.is_some(),
             "the live key keeps its count"
         );
     }
 
-    #[test]
-    fn disabled_normalized_limiter_tracks_nothing() {
+    #[tokio::test]
+    async fn disabled_normalized_limiter_tracks_nothing() {
         let limiter = NormalizedStringRateLimiter::new(
             false,
-            crate::shared::rate_limit::GcraLimitConfig::new(
-                NonZeroU64::new(1).unwrap(),
-                NonZeroU32::new(1).unwrap(),
-            )
-            .unwrap(),
+            &memory_limiter(),
+            test_tier(
+                crate::shared::rate_limit::GcraLimitConfig::new(
+                    NonZeroU64::new(1).unwrap(),
+                    NonZeroU32::new(1).unwrap(),
+                )
+                .unwrap(),
+            ),
         );
         for user in 0..10 {
-            assert!(limiter.check(&format!("user{user}")).is_none());
+            assert!(limiter.check(&format!("user{user}")).await.is_none());
         }
         assert_eq!(limiter.sweeping().tracked_keys(), 0);
     }
 
-    #[test]
-    fn normalized_string_limiter_trims_and_lowercases_keys() {
+    #[tokio::test]
+    async fn normalized_string_limiter_trims_and_lowercases_keys() {
         let limiter = NormalizedStringRateLimiter::new(
             true,
-            crate::shared::rate_limit::GcraLimitConfig::new(
-                NonZeroU64::new(60).unwrap(),
-                NonZeroU32::new(1).unwrap(),
-            )
-            .unwrap(),
+            &memory_limiter(),
+            test_tier(
+                crate::shared::rate_limit::GcraLimitConfig::new(
+                    NonZeroU64::new(60).unwrap(),
+                    NonZeroU32::new(1).unwrap(),
+                )
+                .unwrap(),
+            ),
         );
 
-        assert!(limiter.check("Admin@Example.com").is_none());
-        assert!(limiter.check("other@example.com").is_none());
-        assert!(limiter.check(" admin@example.com ").is_some());
+        assert!(limiter.check("Admin@Example.com").await.is_none());
+        assert!(limiter.check("other@example.com").await.is_none());
+        assert!(limiter.check(" admin@example.com ").await.is_some());
     }
 }

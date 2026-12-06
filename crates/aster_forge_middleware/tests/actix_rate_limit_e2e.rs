@@ -12,6 +12,29 @@ use aster_forge_utils::net::TrustedProxies;
 use governor::clock::FakeRelativeClock;
 use std::num::{NonZeroU32, NonZeroU64};
 
+/// A GCRA limiter on a memory cache: the in-process mode, as a single-instance product runs.
+async fn memory_limiter() -> aster_forge_cache::GcraLimiter {
+    let cache: std::sync::Arc<dyn aster_forge_cache::CacheBackend> = std::sync::Arc::new(
+        aster_forge_cache::MemoryCache::new(60, aster_forge_cache::CacheMetrics::disabled()),
+    );
+    aster_forge_cache::GcraLimiter::new(cache, aster_forge_cache::RedisEvictionPolicy::default())
+        .await
+        .unwrap()
+}
+
+fn tier() -> aster_forge_middleware::shared::rate_limit::RateLimitTier {
+    aster_forge_middleware::shared::rate_limit::RateLimitTier::new(
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.test.e2e"),
+        aster_forge_middleware::shared::rate_limit::GcraLimitConfig::new(
+            NonZeroU64::new(60).unwrap(),
+            NonZeroU32::new(1).unwrap(),
+        )
+        .unwrap(),
+        aster_forge_cache::GcraFallback::Local,
+        aster_forge_middleware::shared::rate_limit::RateLimitMetrics::disabled(),
+    )
+}
+
 #[actix_web::test]
 async fn rate_limit_rejection_keeps_outer_http_middleware_headers() {
     initialize_tls();
@@ -22,13 +45,8 @@ async fn rate_limit_rejection_keeps_outer_http_middleware_headers() {
 
     let clock = FakeRelativeClock::default();
     let limit = RateLimiterConfig::with_clock(
-        aster_forge_middleware::shared::rate_limit::rate_limit_quota(
-            aster_forge_middleware::shared::rate_limit::GcraLimitConfig::new(
-                NonZeroU64::new(60).unwrap(),
-                NonZeroU32::new(1).unwrap(),
-            )
-            .unwrap(),
-        ),
+        &memory_limiter().await,
+        tier(),
         TrustedProxyIpKeyExtractor::new(TrustedProxies::default()).with_rejection_response(
             move |retry_after, mut response| {
                 response
@@ -121,13 +139,8 @@ async fn rate_limit_rejection_keeps_outer_http_middleware_headers() {
 #[actix_web::test]
 async fn rate_limit_wraps_body_transforming_cors_middleware() {
     let limit = RateLimiterConfig::new(
-        aster_forge_middleware::shared::rate_limit::rate_limit_quota(
-            aster_forge_middleware::shared::rate_limit::GcraLimitConfig::new(
-                NonZeroU64::new(60).unwrap(),
-                NonZeroU32::new(1).unwrap(),
-            )
-            .unwrap(),
-        ),
+        &memory_limiter().await,
+        tier(),
         TrustedProxyIpKeyExtractor::new(TrustedProxies::default()),
     );
     let cors = RuntimeCorsConfig::new(
