@@ -275,15 +275,10 @@ impl MetricsProvider {
     pub fn create_from_source<S: ObservabilityConfigSource>(
         source: &S,
     ) -> MetricResult<MetricsProvider> {
-        source.validate()?;
         let prometheus = source.prometheus();
         let otlp = source.otlp_metrics();
-        let shared = ObservabilityConfig {
-            environment: source.environment().to_owned(),
-            prometheus: prometheus.clone().unwrap_or_default(),
-            otlp_metrics: otlp.clone().unwrap_or_default(),
-        };
-        ValidatableConfig::validate(&shared).map_err(config_error)?;
+        // A missing feature is checked first: the configuration's own validation refuses the same
+        // settings with a less specific error.
         if prometheus
             .as_ref()
             .is_some_and(|settings| settings.enabled && !cfg!(feature = "backend-prometheus"))
@@ -305,6 +300,13 @@ impl MetricsProvider {
                 MetricConfigProblem::FeatureNotCompiled { feature: "otlp" },
             ));
         }
+        source.validate()?;
+        let shared = ObservabilityConfig {
+            environment: source.environment().to_owned(),
+            prometheus: prometheus.clone().unwrap_or_default(),
+            otlp_metrics: otlp.clone().unwrap_or_default(),
+        };
+        ValidatableConfig::validate(&shared).map_err(config_error)?;
         let otlp_enabled = otlp.as_ref().is_some_and(|settings| settings.enabled);
         if !prometheus_enabled && !otlp_enabled {
             return MetricsProvider::builder().build();

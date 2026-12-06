@@ -185,12 +185,55 @@ fn provider_preserves_section_diagnostics() {
     };
     let expected = config.validate().unwrap_err().to_string();
     let actual = config.create_provider(identity()).err().unwrap();
-    assert_eq!(actual.to_string(), "the metrics configuration is invalid");
-    assert!(error_chain(&actual).contains(&expected));
     if cfg!(feature = "backend-prometheus") {
+        assert_eq!(actual.to_string(), "the metrics configuration is invalid");
+        assert!(error_chain(&actual).contains(&expected));
         assert!(expected.contains("observability.environment"));
     } else {
-        assert!(expected.contains("backend-prometheus"));
+        // The missing feature is reported as such, before the configuration's own validation.
+        assert!(
+            matches!(
+                actual,
+                aster_forge_metrics::MetricError::InvalidConfiguration {
+                    field: "observability.prometheus",
+                    problem: aster_forge_metrics::MetricConfigProblem::FeatureNotCompiled {
+                        feature: "backend-prometheus"
+                    },
+                }
+            ),
+            "{actual:?}"
+        );
+    }
+}
+
+/// Both public entry points report a missing exporter feature as `FeatureNotCompiled`.
+#[test]
+fn a_missing_exporter_feature_is_reported_as_such() {
+    let mut config = ObservabilityConfig::default();
+    config.otlp_metrics.enabled = true;
+    let from_config = config.create_provider(identity()).err();
+    let from_source = MetricsProvider::create_from_source(&TestSource {
+        config: config.clone(),
+        identity: identity(),
+    })
+    .err();
+    for error in [from_config, from_source] {
+        if cfg!(feature = "otlp") {
+            continue;
+        }
+        let error = error.expect("OTLP without its feature is refused");
+        assert!(
+            matches!(
+                error,
+                aster_forge_metrics::MetricError::InvalidConfiguration {
+                    field: "observability.otlp_metrics",
+                    problem: aster_forge_metrics::MetricConfigProblem::FeatureNotCompiled {
+                        feature: "otlp"
+                    },
+                }
+            ),
+            "{error:?}"
+        );
     }
 }
 
