@@ -32,27 +32,9 @@ def test_lines_are_counted_with_or_without_a_final_newline(text, lines):
 
 
 def test_files_at_the_limit_pass_and_one_line_more_fails():
-    assert guard.errors({"a.rs": LIMIT}, {}) == []
-    (error,) = guard.errors({"a.rs": LIMIT + 1}, {})
+    assert guard.errors({"a.rs": LIMIT, "b.rs": 1}) == []
+    (error,) = guard.errors({"a.rs": LIMIT + 1, "b.rs": LIMIT})
     assert error.startswith(f"a.rs: {LIMIT + 1} lines, over the {LIMIT}-line limit; split it (#303")
-
-
-def test_an_excepted_file_may_stay_or_shrink_but_not_grow():
-    exceptions = {"big.rs": LIMIT + 50}
-    assert guard.errors({"big.rs": LIMIT + 50}, exceptions) == []
-    assert guard.errors({"big.rs": LIMIT + 10}, exceptions) == []
-    (error,) = guard.errors({"big.rs": LIMIT + 51}, exceptions)
-    assert f"big.rs: grew from {LIMIT + 50} to {LIMIT + 51} lines" in error
-
-
-def test_exceptions_only_shrink():
-    exceptions = {"split.rs": LIMIT + 1, "gone.rs": LIMIT + 1, "kept.rs": LIMIT + 1}
-    found = guard.errors({"split.rs": LIMIT, "kept.rs": LIMIT + 1}, exceptions)
-    assert found == [
-        f"gone.rs: excepted ({LIMIT + 1} lines) but no longer tracked; delete it from EXCEPTIONS in {guard.SCRIPT}",
-        f"split.rs: excepted ({LIMIT + 1} lines) but now {LIMIT} lines, within the limit; delete it from "
-        f"EXCEPTIONS in {guard.SCRIPT} (the list only shrinks)",
-    ]
 
 
 def git_repository(root, files):
@@ -78,21 +60,18 @@ def test_every_tracked_rust_file_counts_and_nothing_else(tmp_path):
     assert guard.tracked_lengths(tmp_path) == {"crates/a/src/lib.rs": LIMIT + 1, "templates/t/src/main.rs": 3}
 
 
-def test_main_reports_and_counts_exceptions(tmp_path, monkeypatch, capsys):
-    git_repository(tmp_path, {"a.rs": "x\n" * (LIMIT + 2), "b.rs": "x\n"})
-    monkeypatch.setattr(guard, "EXCEPTIONS", {})
+def test_main_reports_every_file_over_the_limit(tmp_path, capsys):
+    git_repository(tmp_path, {"a.rs": "x\n" * (LIMIT + 2), "b.rs": "x\n", "c.rs": "x\n" * (LIMIT + 1)})
     assert guard.main(["--root", str(tmp_path)]) == 1
-    assert f"a.rs: {LIMIT + 2} lines, over the {LIMIT}-line limit" in capsys.readouterr().err
-    monkeypatch.setattr(guard, "EXCEPTIONS", {"a.rs": LIMIT + 2})
-    assert guard.main(["--root", str(tmp_path)]) == 0
-    assert f"1 of 2 Rust files within {LIMIT} lines (1 TODO exceptions left)" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize(("path", "count"), sorted(guard.EXCEPTIONS.items()))
-def test_every_exception_is_a_tracked_rust_file_over_the_limit_when_recorded(path, count):
-    assert path.endswith(".rs")
-    assert count > LIMIT
+    stderr = capsys.readouterr().err
+    assert f"a.rs: {LIMIT + 2} lines, over the {LIMIT}-line limit" in stderr
+    assert f"c.rs: {LIMIT + 1} lines" in stderr
+    assert "2 file length problem(s)" in stderr
+    clean = tmp_path / "clean"
+    git_repository(clean, {"a.rs": "x\n" * LIMIT})
+    assert guard.main(["--root", str(clean)]) == 0
+    assert f"file length: 1 Rust files within {LIMIT} lines" in capsys.readouterr().out
 
 
 def test_the_repository_passes():
-    assert guard.errors(guard.tracked_lengths(HERE.parents[1]), guard.EXCEPTIONS) == []
+    assert guard.errors(guard.tracked_lengths(HERE.parents[1])) == []

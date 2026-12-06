@@ -1,0 +1,374 @@
+//! Round trips, seeding, pages, transactional writes and byte-wise keys through the facade.
+
+use super::*;
+
+/// A custom row at the column limits round-trips unchanged: a 128-character key of multi-byte
+/// characters, a 65 535-byte value (`MySQL`'s `TEXT` limit) with quotes, newlines and non-ASCII
+/// text, sensitivity, the authenticated audience and the largest actor id. What the upsert
+/// returns equals a fresh read through every read path.
+pub(super) async fn facade_round_trip(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = migrated(&database, SEED_CONFIG).await;
+    let key: String = "键🔑k".repeat(42) + "ab";
+    assert_eq!(key.chars().count(), 128);
+    let mut value = String::from("it's \"quoted\"\nline two\t键 🔑 ");
+    value.push_str(&"v".repeat(65_535 - value.len()));
+    assert_eq!(value.len(), 65_535);
+    let written = store
+        .upsert(SystemConfigUpsert {
+            key: &key,
+            value: &value,
+            visibility: Some(ConfigVisibility::Authenticated),
+            sensitivity: Some(ConfigSensitivity::Sensitive),
+            updated_by: Some(i64::MAX),
+        })
+        .await
+        .expect("upsert at the limits");
+    assert_eq!(written.key, key);
+    assert_eq!(written.value, value);
+    assert_eq!(written.value_type, ConfigValueType::String);
+    assert_eq!(written.source, ConfigSource::Custom);
+    assert_eq!(written.visibility, ConfigVisibility::Authenticated);
+    assert!(written.is_sensitive);
+    assert!(!written.requires_restart);
+    assert_eq!(written.namespace, "");
+    assert_eq!(written.updated_by, Some(i64::MAX));
+
+    let reader = SystemConfigStore::connect_with(
+        &SchemaPreflight::new(&database.second_connection().await)
+            .require::<SystemConfigStore>()
+            .run()
+            .await
+            .expect("preflight"),
+        SEED_CONFIG,
+    )
+    .expect("reader");
+    assert_eq!(
+        reader.find(&key).await.expect("find").as_ref(),
+        Some(&written)
+    );
+    assert_eq!(
+        reader.list_all().await.expect("list"),
+        std::slice::from_ref(&written)
+    );
+    assert_eq!(
+        reader
+            .list_visible_custom(ConfigAudience::Authenticated)
+            .await
+            .expect("authenticated"),
+        std::slice::from_ref(&written)
+    );
+    assert_eq!(
+        reader
+            .list_visible_custom(ConfigAudience::Public)
+            .await
+            .expect("public"),
+        Vec::new()
+    );
+    let locked = with_transaction(&database.db, async |txn| store.lock_key_in(txn, &key).await)
+        .await
+        .expect("lock");
+    assert_eq!(locked, written, "the lock returns the stored row");
+    database.cleanup().await;
+}
+
+/// Custom rows with each visibility, all by actor 7.
+async fn seed_custom_rows(store: &SystemConfigStore) {
+    for (key, visibility) in [
+        ("custom.public", ConfigVisibility::Public),
+        ("custom.signed_in", ConfigVisibility::Authenticated),
+        ("custom.private", ConfigVisibility::Private),
+    ] {
+        store
+            .upsert(SystemConfigUpsert {
+                visibility: Some(visibility),
+                updated_by: Some(7),
+                ..upsert(key, "value")
+            })
+            .await
+            .expect("custom row");
+    }
+}
+
+/// Seeding (with the deprecated-key cleanup), the cursor pages and the audiences.
+pub(super) async fn seeding_pages_and_audiences(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = migrated(&database, SEED_CONFIG).await;
+    store
+        .upsert(upsert("retired_key", "old"))
+        .await
+        .expect("a deprecated row");
+    assert_eq!(
+        store.ensure_defaults().await.expect("seed"),
+        SeedReport {
+            inserted: 2,
+            deprecated_deleted: 1,
+        }
+    );
+    assert_eq!(
+        store
+            .ensure_defaults()
+            .await
+            .expect("seed again changes nothing"),
+        SeedReport {
+            inserted: 0,
+            deprecated_deleted: 0,
+        }
+    );
+    assert_eq!(
+        store
+            .ensure_system_value_if_missing("site_name", "other")
+            .await
+            .expect("present"),
+        Seeded::AlreadyPresent
+    );
+    seed_custom_rows(&store).await;
+    let keys = |entries: Vec<SystemConfigEntry>| {
+        entries
+            .into_iter()
+            .map(|entry| entry.key)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        keys(
+            store
+                .list_visible_custom(ConfigAudience::Public)
+                .await
+                .expect("public")
+        ),
+        ["custom.public"]
+    );
+    assert_eq!(
+        keys(
+            store
+                .list_visible_custom(ConfigAudience::Authenticated)
+                .await
+                .expect("authenticated")
+        ),
+        ["custom.public", "custom.signed_in"]
+    );
+
+    let all = store.list_all().await.expect("list");
+    assert_eq!(all.len(), 5);
+    // Five rows in pages of two: three pages, the last one ending the listing, each cursor
+    // strictly after the previous one.
+    let mut after_id = None;
+    let mut paged = Vec::new();
+    for (index, (expected_len, expected_more)) in
+        [(2, true), (2, true), (1, false)].into_iter().enumerate()
+    {
+        let page = store
+            .list_page(SystemConfigPageRequest { limit: 2, after_id })
+            .await
+            .expect("page");
+        assert_eq!(page.total, 5);
+        assert_eq!(
+            (page.items.len(), page.has_more),
+            (expected_len, expected_more),
+            "page {index}"
+        );
+        let next = page.items.last().map(|entry| entry.id);
+        assert!(
+            next.is_some() && next > after_id,
+            "page {index}: the cursor moves forward ({after_id:?} -> {next:?})"
+        );
+        after_id = next;
+        paged.extend(page.items);
+    }
+    assert_eq!(paged, all, "the pages cover every row once, by id");
+    database.cleanup().await;
+}
+
+/// The page size is clamped to `1..=SYSTEM_CONFIG_PAGE_MAX_LIMIT` (100): with 102 rows, limits
+/// 0, 1, 99, 100, 101 and `u64::MAX` return 1, 1, 99, 100, 100 and 100 rows, and the cursor after
+/// a capped page continues with the rest.
+pub(super) async fn page_limits_at_the_cap(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = migrated(&database, SEED_CONFIG).await;
+    for index in 0..102 {
+        store
+            .upsert(upsert(&format!("custom.page.{index:03}"), "value"))
+            .await
+            .expect("row");
+    }
+    assert_eq!(SYSTEM_CONFIG_PAGE_MAX_LIMIT, 100);
+    for (limit, expected) in [
+        (0, 1),
+        (1, 1),
+        (99, 99),
+        (100, 100),
+        (101, 100),
+        (u64::MAX, 100),
+    ] {
+        let page = store
+            .list_page(SystemConfigPageRequest {
+                limit,
+                after_id: None,
+            })
+            .await
+            .expect("page");
+        assert_eq!(page.items.len(), expected, "limit {limit}");
+        assert_eq!(page.total, 102);
+        assert!(page.has_more, "limit {limit}");
+    }
+    let first = store
+        .list_page(SystemConfigPageRequest {
+            limit: u64::MAX,
+            after_id: None,
+        })
+        .await
+        .expect("first page");
+    let rest = store
+        .list_page(SystemConfigPageRequest {
+            limit: u64::MAX,
+            after_id: first.items.last().map(|entry| entry.id),
+        })
+        .await
+        .expect("rest");
+    assert_eq!(rest.items.len(), 2);
+    assert!(!rest.has_more);
+    let mut all = first.items;
+    all.extend(rest.items);
+    assert_eq!(all, store.list_all().await.expect("list"));
+    database.cleanup().await;
+}
+
+/// A rewrite keeps the last editor, deletes refuse system rows, and every transactional write
+/// rolls back with the product's transaction.
+pub(super) async fn transactional_writes(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = migrated(&database, SEED_CONFIG).await;
+    store.ensure_defaults().await.expect("seed");
+    seed_custom_rows(&store).await;
+
+    let before = store
+        .find("custom.public")
+        .await
+        .expect("find")
+        .expect("row");
+    let rewritten = with_transaction(&database.db, async |txn| {
+        store
+            .rewrite_value_in(txn, "custom.public", |value| Some(value.to_uppercase()))
+            .await
+    })
+    .await
+    .expect("rewrite");
+    assert!(rewritten);
+    let after = store
+        .find("custom.public")
+        .await
+        .expect("find")
+        .expect("row");
+    assert_eq!(after.value, "VALUE");
+    assert_eq!(
+        (after.updated_at, after.updated_by),
+        (before.updated_at, before.updated_by),
+        "a rewrite keeps the last editor"
+    );
+
+    // Every transactional write rolls back with the product's transaction.
+    let snapshot = store.list_all().await.expect("list");
+    let txn = transaction::begin(&database.db).await.expect("begin");
+    store
+        .upsert_in(&txn, upsert("custom.new", "inserted"))
+        .await
+        .expect("insert");
+    store
+        .upsert_in(&txn, upsert("site_name", "updated"))
+        .await
+        .expect("update");
+    store
+        .delete_custom_in(&txn, "custom.private")
+        .await
+        .expect("delete");
+    assert!(
+        store
+            .rewrite_value_in(&txn, "custom.signed_in", |_| Some("rewritten".to_owned()))
+            .await
+            .expect("rewrite")
+    );
+    transaction::rollback(txn).await.expect("rollback");
+    assert_eq!(store.list_all().await.expect("list"), snapshot);
+
+    with_transaction(&database.db, async |txn| {
+        store.delete_custom_in(txn, "custom.private").await
+    })
+    .await
+    .expect("delete");
+    let error = with_transaction(&database.db, async |txn| {
+        store.delete_custom_in(txn, "site_name").await
+    })
+    .await
+    .expect_err("system rows stay");
+    assert!(
+        matches!(&error, SystemConfigStoreError::SystemKeyDeletionForbidden { key } if key == "site_name"),
+        "{error:?}"
+    );
+    assert_eq!(store.find("custom.private").await.expect("find"), None);
+    database.cleanup().await;
+}
+
+/// Keys compare byte for byte on every backend (`utf8mb4_0900_bin` on `MySQL`): keys that differ
+/// only in case or accent are distinct rows, each written, seeded, locked, rewritten and deleted
+/// on its own.
+pub(super) async fn keys_compare_byte_for_byte(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = migrated(&database, SEED_CONFIG).await;
+    let upper = store
+        .upsert(SystemConfigUpsert {
+            visibility: Some(ConfigVisibility::Public),
+            updated_by: Some(42),
+            ..upsert("SITE_NAME", "operator value")
+        })
+        .await
+        .expect("an uppercase custom row");
+    assert_eq!(
+        store.ensure_defaults().await.expect("seed"),
+        SeedReport {
+            inserted: 2,
+            deprecated_deleted: 0,
+        },
+        "the registry key is not the uppercase row"
+    );
+    let seeded = store
+        .find("site_name")
+        .await
+        .expect("find")
+        .expect("seeded");
+    assert_eq!(seeded.value, "Aster");
+    assert_eq!(seeded.source, ConfigSource::System);
+    assert_ne!(seeded.id, upper.id);
+    let mut rows = Vec::new();
+    for key in ["Foo", "foo", "FOO", "föo", "foo "] {
+        rows.push(store.upsert(upsert(key, key)).await.expect("distinct row"));
+    }
+    for row in &rows {
+        assert_eq!(row.value, row.key, "each key wrote its own row");
+        assert_eq!(
+            store.find(&row.key).await.expect("find").as_ref(),
+            Some(row)
+        );
+    }
+    with_transaction(&database.db, async |txn| {
+        assert_eq!(store.lock_key_in(txn, "foo").await?.value, "foo");
+        assert!(
+            store
+                .rewrite_value_in(txn, "Foo", |_| Some("rewritten".to_owned()))
+                .await?
+        );
+        store.delete_custom_in(txn, "FOO").await
+    })
+    .await
+    .expect("one key at a time");
+    let values = |key: &'static str| {
+        let store = store.clone();
+        async move { store.find(key).await.expect("find").map(|row| row.value) }
+    };
+    assert_eq!(values("Foo").await.as_deref(), Some("rewritten"));
+    assert_eq!(values("foo").await.as_deref(), Some("foo"));
+    assert_eq!(values("FOO").await, None);
+    assert_eq!(values("föo").await.as_deref(), Some("föo"));
+    assert_eq!(values("foo ").await.as_deref(), Some("foo "));
+    assert_eq!(store.find("SITE_NAME").await.expect("find"), Some(upper));
+    database.cleanup().await;
+}

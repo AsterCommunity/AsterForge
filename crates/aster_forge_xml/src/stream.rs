@@ -12,7 +12,10 @@ use quick_xml::name::{NamespaceResolver, PrefixDeclaration, ResolveResult};
 use quick_xml::reader::NsReader;
 use quick_xml::writer::Writer;
 
-use crate::syntax::map_quick_xml_error;
+use crate::syntax::{
+    check_declaration_is_first, check_text_outside_root, check_unique_expanded_names,
+    configure_reader, content_outside_root, map_quick_xml_error,
+};
 use crate::{
     ValidatedXml, XmlDataProblem, XmlError, XmlSafetyError, XmlSafetyPolicy, XmlSyntaxError,
     XmlSyntaxProblem,
@@ -372,7 +375,7 @@ impl<R: BufRead> XmlStreamReader<R> {
         let max_input_bytes_u64 =
             usize_to_u64(policy.max_input_bytes, "XML stream byte limit").unwrap_or(u64::MAX);
         let mut reader = NsReader::from_reader(reader.take(read_limit));
-        reader.config_mut().trim_text(false);
+        configure_reader(reader.config_mut());
         reader
             .resolver_mut()
             .set_max_namespace_bindings(policy.max_namespace_bindings);
@@ -469,9 +472,15 @@ impl<R: BufRead> XmlStreamReader<R> {
                 }))
             }
             Event::Text(text) => {
+                if self.state.depth == 0 {
+                    check_text_outside_root(text.as_ref())?;
+                }
                 let value = decode_text(&text)?;
                 count_text(&mut self.state, &value)?;
                 Ok(XmlStreamEvent::Text(StreamText { value }))
+            }
+            Event::CData(_) | Event::GeneralRef(_) if self.state.depth == 0 => {
+                Err(content_outside_root())
             }
             Event::CData(cdata) => {
                 let value = Cow::Owned(cdata.as_ref().to_owned());
@@ -491,9 +500,7 @@ impl<R: BufRead> XmlStreamReader<R> {
                 Ok(XmlStreamEvent::Text(StreamText { value }))
             }
             Event::Decl(_) => {
-                if self.state.root_seen || self.state.depth != 0 || self.state.root_complete {
-                    return Err(XmlSafetyError::Malformed.into());
-                }
+                check_declaration_is_first(self.state.events == 1)?;
                 Ok(XmlStreamEvent::Declaration)
             }
             Event::DocType(_) => {
@@ -711,15 +718,19 @@ fn begin_element<'a, R: BufRead>(
         &reader.resolver().resolve_element(start.name()).0,
         "element namespace",
     )?;
+    let mut expanded_names = Vec::new();
     for (index, attribute) in start.attributes().enumerate() {
         let attribute = attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
         if index >= state.policy.max_attributes_per_element {
             return Err(XmlSafetyError::TooManyAttributes.into());
         }
-        resolve_namespace(
-            &reader.resolver().resolve_attribute(attribute.key).0,
-            "attribute namespace",
-        )?;
+        let (namespace, local_name) = reader.resolver().resolve_attribute(attribute.key);
+        if let Some(namespace) = resolve_namespace(&namespace, "attribute namespace")? {
+            // The resolver keeps the declaration's raw value; compare the normalized one.
+            let namespace = unescape(namespace)
+                .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
+            expanded_names.push((namespace, local_name.into_inner()));
+        }
         let value = attribute
             .normalized_value(XmlVersion::Explicit1_0)
             .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
@@ -727,6 +738,8 @@ fn begin_element<'a, R: BufRead>(
             cached_attribute_values.push(CachedAttributeValue { index, value });
         }
     }
+
+    check_unique_expanded_names(&mut expanded_names)?;
 
     state.root_seen = true;
     if empty {
@@ -747,9 +760,6 @@ fn count_text(state: &mut StreamState, value: &str) -> Result<(), XmlError> {
         return Err(XmlSafetyError::TextTooLarge.into());
     }
     state.text_bytes += value.len();
-    if state.depth == 0 && !value.chars().all(char::is_whitespace) {
-        return Err(XmlSafetyError::Malformed.into());
-    }
     Ok(())
 }
 

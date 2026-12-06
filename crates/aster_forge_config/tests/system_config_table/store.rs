@@ -1,0 +1,160 @@
+//! Startup: the config set makes the store ready, and broken or foreign schemas refuse to start.
+
+use super::*;
+
+/// An empty database plus the config set gives a `ForgeReady` the store connects from, and the
+/// store works; a runtime that runs no migrations gets the same proof from the preflight.
+pub(super) async fn the_config_set_makes_the_store_ready(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let ready = migrate_config(&database.db).await.expect("migrate");
+    assert_eq!(
+        ready
+            .tables()
+            .iter()
+            .map(aster_forge_db::TableSpec::table)
+            .collect::<Vec<_>>(),
+        [TABLE]
+    );
+    let store = SystemConfigStore::connect_with(&ready, SEED_CONFIG).expect("store");
+    assert_eq!(
+        store.ensure_defaults().await.expect("seed"),
+        SeedReport {
+            inserted: 2,
+            deprecated_deleted: 0,
+        }
+    );
+    let preflight = SchemaPreflight::new(&database.db)
+        .require::<SystemConfigStore>()
+        .run()
+        .await
+        .expect("preflight");
+    let reader =
+        SystemConfigStore::connect_with(&preflight, SEED_CONFIG).expect("store from the preflight");
+    assert_eq!(
+        reader.list_all().await.expect("list"),
+        store.list_all().await.expect("list")
+    );
+    database.cleanup().await;
+}
+
+/// Without the config set, the store refuses to connect and names exactly the missing table and
+/// the domain to extend; the preflight reports the same table missing on the database.
+pub(super) async fn without_the_config_set_the_table_is_missing(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let ready = run_product_migrations::<NoProduct>(&database.db, ForgeMigrations::new(), &lock())
+        .await
+        .expect("no domain");
+    let error = SystemConfigStore::connect_with(&ready, SEED_CONFIG).expect_err("not extended");
+    assert_eq!(error.domain(), &DOMAIN);
+    assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
+    assert!(
+        error.store().ends_with("SystemConfigStore"),
+        "{}",
+        error.store()
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("extend `com.astercosm.forge.config`'s migrations"),
+        "{error}"
+    );
+    let error = SchemaPreflight::new(&database.db)
+        .require::<SystemConfigStore>()
+        .run()
+        .await
+        .expect_err("no table");
+    let SchemaPreflightError::Check(SchemaCheckError::SchemaOutdated(outdated)) = error else {
+        panic!("expected a schema gap, got {error:?}");
+    };
+    assert_eq!(outdated.gaps(), [SchemaGap::Table(TABLE)]);
+    database.cleanup().await;
+}
+
+/// A column dropped after the migrations ran fails the next startup with exactly that column.
+pub(super) async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    migrate_config(&database.db).await.expect("migrate");
+    database
+        .db
+        .execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN namespace"))
+        .await
+        .expect("drop column");
+    let error = migrate_config(&database.db).await.expect_err("column gone");
+    let ForgeMigrationsError::Schema(SchemaCheckError::SchemaOutdated(outdated)) = &error else {
+        panic!("expected a schema gap, got {error:?}");
+    };
+    assert_eq!(
+        outdated.gaps(),
+        [SchemaGap::Columns {
+            table: TABLE,
+            columns: vec!["namespace"],
+        }]
+    );
+    database.cleanup().await;
+}
+
+/// Extending the config domain twice is an assembly error before any database access.
+pub(super) async fn extending_config_twice_is_refused(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let error = run_product_migrations::<NoProduct>(
+        &database.db,
+        ForgeMigrations::new()
+            .extend(migrations())
+            .extend(migrations()),
+        &lock(),
+    )
+    .await
+    .expect_err("config twice");
+    assert!(
+        matches!(
+            &error,
+            ForgeMigrationsError::Assembly(ForgeMigrationsAssemblyError::DuplicateDomain(domain))
+                if domain == &DOMAIN
+        ),
+        "{error:?}"
+    );
+    assert!(
+        !has_table(&database.db, FORGE_MIGRATION_TABLE).await,
+        "nothing touched the database"
+    );
+    assert!(!has_table(&database.db, TABLE).await);
+    database.cleanup().await;
+}
+
+/// History entries this build does not know stop startup before any change: the config entries
+/// when the domain is no longer extended, and a config entry from a newer build.
+pub(super) async fn unknown_config_history_is_refused(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    migrate_config(&database.db).await.expect("migrate");
+    let error = run_product_migrations::<NoProduct>(&database.db, ForgeMigrations::new(), &lock())
+        .await
+        .expect_err("config dropped from the build");
+    let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
+        panic!("expected unknown history, got {error:?}");
+    };
+    assert_eq!(
+        unknown.unknown,
+        ["com.astercosm.forge.config/m20261204_000001_system_config"]
+    );
+    let future = "com.astercosm.forge.config/m20991231_000001_future";
+    database
+        .db
+        .execute_raw(Statement::from_sql_and_values(
+            database.backend(),
+            placeholders(
+                database.backend(),
+                "INSERT INTO aster_forge_migrations (version, applied_at) VALUES (?, 0)",
+            ),
+            [future.into()],
+        ))
+        .await
+        .expect("record a future entry");
+    let error = migrate_config(&database.db)
+        .await
+        .expect_err("entry from a newer build");
+    let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
+        panic!("expected unknown history, got {error:?}");
+    };
+    assert_eq!(unknown.unknown, [future]);
+    database.cleanup().await;
+}

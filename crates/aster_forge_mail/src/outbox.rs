@@ -1,9 +1,8 @@
 //! Product-neutral mail outbox dispatch helpers.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use aster_forge_utils::idempotency_key::IdempotencyKey;
@@ -14,18 +13,20 @@ use serde::{Deserialize, Serialize};
 #[cfg(all(debug_assertions, feature = "openapi"))]
 use utoipa::ToSchema;
 
-use crate::{
-    MailDeliveryError, MailRecipient, MailRuntimeSettings, MailSendTimeout, MailSender,
-    RenderedMail,
-};
+use crate::{MailDeliveryError, MailSendTimeout, MailSender};
 
+mod delivery;
 mod escaped;
 mod retry;
+mod template_code;
 
+pub use delivery::MailOutboxDelivery;
+use delivery::{ClaimEnd, ClaimSlot};
 pub use retry::{
     DEFAULT_ERROR_MAX_LEN, MailOutboxDeliveryFailureDecision, MailOutboxRetryPolicy,
     retry_delay_secs, truncate_error,
 };
+pub use template_code::MailTemplateCode;
 
 /// Default retry delays for persisting "sent" after successful delivery.
 ///
@@ -33,156 +34,6 @@ pub use retry::{
 /// window for transient database failures after SMTP has already accepted the
 /// message.
 pub const DEFAULT_MARK_SENT_RETRY_DELAYS_MS: &[u64] = &[0, 100, 500, 2_000, 5_000];
-
-/// A product's mail template code: what an outbox row stores in `template_code`, what a
-/// [`crate::MailTemplateDefinition`] registers, and what dispatch passes to logs and hooks.
-///
-/// Products own their codes (an enum or constants converted to this type); Forge only checks
-/// that a code can be stored and read back unchanged on every backend:
-///
-/// - 1 to [`Self::MAX_BYTES`] (64) bytes, the width of the `template_code` column;
-/// - a lowercase ASCII letter, then lowercase ASCII letters, digits and `_` (snake case, like
-///   `password_reset`).
-///
-/// ASCII makes the byte limit exact on `PostgreSQL` and `MySQL`, whose `varchar(64)` counts
-/// characters. Lowercase only means no two codes compare equal under `MySQL`'s case-insensitive
-/// default collation. No whitespace, punctuation or control characters, so the stored value stays
-/// readable and is safe as a log field or metric label.
-///
-/// Codes are static product constants: [`Self::new`] validates a literal at compile time, and
-/// [`Self::parse`] validates runtime input (configuration, a stored row). Don't build codes from
-/// user input or other unbounded values; they are a metric label.
-///
-/// An invalid literal in a `const` item does not compile:
-///
-/// ```compile_fail,E0080
-/// use aster_forge_mail::MailTemplateCode;
-///
-/// const BAD: MailTemplateCode = MailTemplateCode::new("Password-Reset");
-/// ```
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "store", derive(DeriveValueType))]
-#[cfg_attr(
-    feature = "store",
-    sea_orm(
-        value_type = "String",
-        from_str = "MailTemplateCode::parse",
-        column_type = "String(sea_orm::sea_query::StringLen::N(64))"
-    )
-)]
-#[cfg_attr(
-    all(debug_assertions, feature = "openapi"),
-    derive(ToSchema),
-    schema(value_type = String, example = "password_reset")
-)]
-pub struct MailTemplateCode(Cow<'static, str>);
-
-impl MailTemplateCode {
-    /// The longest code in bytes: the width of the outbox `template_code` column.
-    pub const MAX_BYTES: usize = 64;
-
-    /// Validates a literal. Meant for `const` items, where an invalid code fails compilation:
-    ///
-    /// ```
-    /// use aster_forge_mail::MailTemplateCode;
-    ///
-    /// const PASSWORD_RESET: MailTemplateCode = MailTemplateCode::new("password_reset");
-    /// assert_eq!(PASSWORD_RESET.as_str(), "password_reset");
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// Panics when `code` breaks a rule; in a `const` item that is a compile error. Use
-    /// [`Self::parse`] for values that are not literals.
-    #[must_use]
-    #[expect(
-        clippy::panic,
-        reason = "an invalid literal must fail const evaluation; runtime values use `parse`"
-    )]
-    pub const fn new(code: &'static str) -> Self {
-        match validate_template_code(code.as_bytes()) {
-            Ok(()) => Self(Cow::Borrowed(code)),
-            Err(problem) => panic!("{}", template_code_rule(problem)),
-        }
-    }
-
-    /// Validates a runtime value.
-    ///
-    /// # Errors
-    ///
-    /// The [`MailOutboxFieldProblem`] naming the first rule `code` breaks: `Empty`,
-    /// `TooLong`, `InvalidStart` or `InvalidCharacter`. It never contains `code`.
-    pub fn parse(code: &str) -> Result<Self, MailOutboxFieldProblem> {
-        validate_template_code(code.as_bytes())?;
-        Ok(Self(Cow::Owned(code.to_owned())))
-    }
-
-    /// The code as stored.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for MailTemplateCode {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
-}
-
-impl Serialize for MailTemplateCode {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for MailTemplateCode {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let code = <Cow<'de, str>>::deserialize(deserializer)?;
-        Self::parse(&code).map_err(|problem| {
-            serde::de::Error::custom(format_args!("mail template code {problem}"))
-        })
-    }
-}
-
-/// The rule a template code broke, for const evaluation.
-const fn template_code_rule(problem: MailOutboxFieldProblem) -> &'static str {
-    match problem {
-        MailOutboxFieldProblem::Empty => "a mail template code must not be empty",
-        MailOutboxFieldProblem::TooLong { .. } => "a mail template code must be at most 64 bytes",
-        MailOutboxFieldProblem::InvalidStart => {
-            "a mail template code must start with a lowercase ASCII letter"
-        }
-        MailOutboxFieldProblem::InvalidCharacter => {
-            "a mail template code may contain only a-z, 0-9 and '_'"
-        }
-        // A timestamp rule: `validate_template_code` never returns it.
-        MailOutboxFieldProblem::Timestamp(_) => "a mail template code is invalid",
-    }
-}
-
-/// Checks every template code rule, the length first so no work depends on an unbounded input.
-const fn validate_template_code(bytes: &[u8]) -> Result<(), MailOutboxFieldProblem> {
-    if bytes.is_empty() {
-        return Err(MailOutboxFieldProblem::Empty);
-    }
-    if bytes.len() > MailTemplateCode::MAX_BYTES {
-        return Err(MailOutboxFieldProblem::TooLong {
-            max_bytes: MailTemplateCode::MAX_BYTES,
-        });
-    }
-    if !bytes[0].is_ascii_lowercase() {
-        return Err(MailOutboxFieldProblem::InvalidStart);
-    }
-    let mut index = 1;
-    while index < bytes.len() {
-        if !matches!(bytes[index], b'a'..=b'z' | b'0'..=b'9' | b'_') {
-            return Err(MailOutboxFieldProblem::InvalidCharacter);
-        }
-        index += 1;
-    }
-    Ok(())
-}
 
 /// Why a mail outbox value was refused: a [`MailTemplateCode`] that [`MailTemplateCode::parse`]
 /// rejects, or a request field of `MailOutboxStore` (`MailOutboxStoreError::InvalidEntry`).
@@ -435,227 +286,6 @@ pub trait MailOutboxDispatchRow {
             to_address: self.to_address().to_string(),
             to_name: self.to_name().map(str::to_string),
         }
-    }
-}
-
-/// One claimed row handed to the `deliver` callback of [`dispatch_mail_outbox`] (and
-/// `MailOutboxStore::dispatch_due`): the row, and the only way to send it.
-///
-/// [`Self::send`] sends the rendered mail to the row's recipient through the dispatch's sender,
-/// carrying the row's idempotency key, and records the send in this delivery's slot. The
-/// dispatcher creates a fresh slot for every claim and keeps the only other handle to it, so the
-/// slot is the claim's identity; nothing outside the crate can name, copy or fill it except this
-/// delivery's `send`. That record is the only thing that makes the attempt a success: the
-/// dispatcher reads its own slot after `deliver` ends, however `deliver` ends, and in the same
-/// step closes it (a pass cancelled while `deliver` runs closes it too). Nothing a `deliver` returns or keeps can stand in for it. Once the slot is
-/// closed, the delivery can no longer start a send: a delivery kept past its claim (stashed for
-/// a later row, or moved into a spawned task that outlives the send timeout) is refused with
-/// [`MailDeliveryError::ClaimEnded`] and sends nothing, so it can neither duplicate a row that
-/// is already due again nor fill another claim's slot. A send that started before the claim
-/// ended cannot be recalled: when it completes after the dispatcher gave up, its mail went out
-/// although the attempt was counted as failed, and the retry sends it again (delivery stays at
-/// least once). A `deliver` that returns `Ok(())` without sending this delivery is a
-/// failed attempt, so no row is marked sent unless its own mail went out, and every message of an
-/// outbox row has the row's `Message-ID` ([`crate::MailMessage::message_id`], stable while the
-/// sender address is unchanged). Once the send succeeded, the attempt counts as sent even when
-/// `deliver` then returns an error or runs past the send timeout: work after the send never makes
-/// the dispatcher schedule a retry that sends the mail again.
-///
-/// Only the dispatcher creates a delivery:
-///
-/// ```compile_fail,E0624
-/// fn forge<R: aster_forge_mail::MailOutboxDispatchRow>(
-///     row: R,
-///     sender: std::sync::Arc<dyn aster_forge_mail::MailSender>,
-/// ) -> aster_forge_mail::MailOutboxDelivery<R> {
-///     aster_forge_mail::MailOutboxDelivery::new(row, sender, Default::default())
-/// }
-/// ```
-///
-/// and a delivery cannot be copied, so it is sent at most once:
-///
-/// ```compile_fail,E0599
-/// fn copy<R>(
-///     delivery: aster_forge_mail::MailOutboxDelivery<R>,
-/// ) -> [aster_forge_mail::MailOutboxDelivery<R>; 2] {
-///     let copy = delivery.clone();
-///     [delivery, copy]
-/// }
-/// ```
-pub struct MailOutboxDelivery<R> {
-    row: R,
-    to: MailRecipient,
-    idempotency_key: IdempotencyKey,
-    sender: Arc<dyn MailSender>,
-    /// This claim's slot, filled with the subject by a successful [`Self::send`]: the one record
-    /// that this row's mail went out. The dispatcher holds the only other handle and closes it
-    /// after `deliver` ends, however it ends (the future may be dropped at the timeout).
-    slot: ClaimSlot,
-}
-
-/// One claim's record of its send, shared by the dispatcher and the claim's delivery.
-#[derive(Clone, Debug, Default)]
-struct ClaimSlot(Arc<Mutex<SlotState>>);
-
-#[derive(Debug, Default)]
-enum SlotState {
-    /// The claim is in progress and its mail has not been sent.
-    #[default]
-    Open,
-    /// The claim's mail went out with this subject.
-    Sent(String),
-    /// The claim's send failed with this error.
-    Failed(MailDeliveryError),
-    /// The dispatcher ended the claim: no send may start any more.
-    Closed,
-}
-
-impl ClaimSlot {
-    fn state(&self) -> std::sync::MutexGuard<'_, SlotState> {
-        // Nothing panics while the lock is held, so a poisoned state is still consistent.
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Whether a send may start: only while the claim is open.
-    fn ensure_open(&self) -> Result<(), MailDeliveryError> {
-        match *self.state() {
-            SlotState::Closed => Err(MailDeliveryError::ClaimEnded),
-            SlotState::Open | SlotState::Sent(_) | SlotState::Failed(_) => Ok(()),
-        }
-    }
-
-    /// Records the outcome of a completed send: the subject it sent, or its error. A send that
-    /// completes after the claim was closed is no longer this claim's outcome: the dispatcher
-    /// already decided it.
-    fn record(&self, outcome: Result<String, MailDeliveryError>) -> bool {
-        let mut state = self.state();
-        match *state {
-            SlotState::Open => {
-                *state = match outcome {
-                    Ok(subject) => SlotState::Sent(subject),
-                    Err(error) => SlotState::Failed(error),
-                };
-                true
-            }
-            SlotState::Sent(_) | SlotState::Failed(_) | SlotState::Closed => false,
-        }
-    }
-
-    /// Closes the slot and returns the outcome of the claim's send (its subject or its error),
-    /// or `None` when no send completed.
-    fn close(&self) -> Option<Result<String, MailDeliveryError>> {
-        match std::mem::replace(&mut *self.state(), SlotState::Closed) {
-            SlotState::Sent(subject) => Some(Ok(subject)),
-            SlotState::Failed(error) => Some(Err(error)),
-            SlotState::Open | SlotState::Closed => None,
-        }
-    }
-}
-
-/// The dispatcher's handle on a claim's slot. The claim ends when the dispatcher reads it
-/// ([`Self::end`]), and also when the handle is dropped unread: a dispatch pass cancelled (or
-/// unwinding) while `deliver` runs still closes the slot, so a delivery `deliver` moved elsewhere
-/// cannot send after the pass is gone.
-struct ClaimEnd(ClaimSlot);
-
-impl ClaimEnd {
-    /// Ends the claim: closes the slot and returns the outcome of its send, if one completed.
-    fn end(&self) -> Option<Result<String, MailDeliveryError>> {
-        self.0.close()
-    }
-}
-
-impl Drop for ClaimEnd {
-    fn drop(&mut self) {
-        self.0.close();
-    }
-}
-
-impl<R: MailOutboxDispatchRow> MailOutboxDelivery<R> {
-    /// The delivery of `row` through `sender`, reporting a successful send into `slot`, the
-    /// claim's fresh slot.
-    fn new(row: R, sender: Arc<dyn MailSender>, slot: ClaimSlot) -> Self {
-        let to = MailRecipient {
-            address: row.to_address().to_owned(),
-            display_name: row.to_name().map(str::to_owned),
-        };
-        let idempotency_key = row.idempotency_key().clone();
-        Self {
-            row,
-            to,
-            idempotency_key,
-            sender,
-            slot,
-        }
-    }
-}
-
-impl<R> MailOutboxDelivery<R> {
-    /// The claimed row, to render the mail from.
-    #[must_use]
-    pub const fn row(&self) -> &R {
-        &self.row
-    }
-
-    /// The same delivery over another representation of the row (the store's model as the
-    /// entry `dispatch_due` hands out).
-    #[cfg(feature = "store")]
-    pub(crate) fn map<S>(self, convert: impl FnOnce(R) -> S) -> MailOutboxDelivery<S> {
-        MailOutboxDelivery {
-            row: convert(self.row),
-            to: self.to,
-            idempotency_key: self.idempotency_key,
-            sender: self.sender,
-            slot: self.slot,
-        }
-    }
-
-    /// Sends `rendered` to the row's recipient, from `settings`' sender address and name (as
-    /// [`crate::send_rendered_with`] builds it), with the row's idempotency key, and records the
-    /// outcome for the dispatcher. A success counts the attempt as sent and passes `rendered`'s
-    /// subject to `on_sent`; a failure is what the dispatcher's retry decision reads
-    /// ([`MailOutboxRetryPolicy::delivery_failure_decision`]), whatever error `deliver` then
-    /// returns.
-    ///
-    /// # Errors
-    ///
-    /// [`MailDeliveryError::ClaimEnded`], without sending, when the dispatcher already ended
-    /// this delivery's claim; otherwise the sender's [`MailDeliveryError`] when settings are
-    /// incomplete, the message is invalid, or delivery fails.
-    pub async fn send(
-        self,
-        settings: &MailRuntimeSettings,
-        rendered: RenderedMail,
-    ) -> Result<(), MailDeliveryError> {
-        self.slot.ensure_open()?;
-        let subject = rendered.subject.clone();
-        let outcome = crate::sender::send_rendered(
-            &self.sender,
-            settings,
-            self.to,
-            rendered,
-            Some(self.idempotency_key),
-        )
-        .await;
-        let recorded = self.slot.record(outcome.clone().map(|()| subject));
-        if !recorded && outcome.is_ok() {
-            aster_forge_logging::warn!(
-                "mail outbox send completed after its claim ended; the mail went out, and the \
-                 attempt stays counted as failed, so a retry may send it again"
-            );
-        }
-        outcome
-    }
-}
-
-impl<R: fmt::Debug> fmt::Debug for MailOutboxDelivery<R> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("MailOutboxDelivery")
-            .field("row", &self.row)
-            .field("to", &self.to)
-            .field("idempotency_key", &self.idempotency_key)
-            .finish_non_exhaustive()
     }
 }
 

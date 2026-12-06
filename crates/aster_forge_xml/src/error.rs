@@ -105,7 +105,13 @@ impl XmlSyntaxError {
         let problem = match &error {
             quick_xml::Error::Io(_) => XmlSyntaxProblem::Read,
             quick_xml::Error::Syntax(_) => XmlSyntaxProblem::Syntax,
+            quick_xml::Error::IllFormed(
+                quick_xml::errors::IllFormedError::DoubleHyphenInComment,
+            ) => XmlSyntaxProblem::CommentDoubleHyphen,
             quick_xml::Error::IllFormed(_) => XmlSyntaxProblem::IllFormed,
+            quick_xml::Error::InvalidAttr(
+                quick_xml::events::attributes::AttrError::Duplicated(..),
+            ) => XmlSyntaxProblem::DuplicateAttribute,
             quick_xml::Error::InvalidAttr(_) => XmlSyntaxProblem::Attribute,
             quick_xml::Error::Encoding(_) => XmlSyntaxProblem::Encoding,
             quick_xml::Error::Escape(_) => XmlSyntaxProblem::Reference,
@@ -161,8 +167,19 @@ pub enum XmlSyntaxProblem {
     Syntax,
     /// The elements are not well-formed (a missing or mismatched end tag).
     IllFormed,
-    /// An attribute is malformed or duplicated.
+    /// An attribute is malformed.
     Attribute,
+    /// Two attributes of one element have the same expanded name (XML 1.0 §3.1 Unique Att Spec,
+    /// Namespaces in XML 1.0 §6.3), including two prefixes bound to one namespace name.
+    DuplicateAttribute,
+    /// Text, CDATA or a reference appears before or after the root element, where XML 1.0 §2.1
+    /// allows only comments, processing instructions and whitespace (`Misc`).
+    ContentOutsideRoot,
+    /// An XML declaration is not the first thing in the document, or appears twice (XML 1.0
+    /// §2.8 `prolog`).
+    MisplacedDeclaration,
+    /// A comment contains `--` or ends with `-` (XML 1.0 §2.5 `Comment`).
+    CommentDoubleHyphen,
     /// Text is not valid in the document's encoding.
     Encoding,
     /// A character or entity reference is invalid.
@@ -192,6 +209,14 @@ impl fmt::Display for XmlSyntaxProblem {
             Self::Syntax => f.write_str("the document does not follow the XML grammar"),
             Self::IllFormed => f.write_str("the elements are not well-formed"),
             Self::Attribute => f.write_str("an attribute is malformed"),
+            Self::DuplicateAttribute => f.write_str("two attributes have the same expanded name"),
+            Self::ContentOutsideRoot => {
+                f.write_str("character data appears outside the root element")
+            }
+            Self::MisplacedDeclaration => {
+                f.write_str("the XML declaration is not at the start of the document")
+            }
+            Self::CommentDoubleHyphen => f.write_str("a comment contains `--` or ends with `-`"),
             Self::Encoding => f.write_str("text is not valid in the document encoding"),
             Self::Reference => f.write_str("a character or entity reference is invalid"),
             Self::Namespace => f.write_str("a namespace declaration is invalid"),

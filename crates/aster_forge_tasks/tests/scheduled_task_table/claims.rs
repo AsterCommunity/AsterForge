@@ -1,0 +1,297 @@
+//! Round trips, claim renewal, completion and expiry, and catalog limits.
+
+use super::*;
+
+/// Ensure, claim, renew, release, claim again, complete: each step through the trait, each fence
+/// checked on both sides. Microsecond `now` values exercise the backends' timestamp precision in
+/// the claim-timestamp predicate.
+pub(super) async fn the_store_round_trip(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = store_on(&database).await;
+    let now = at(0, 123_456);
+    store
+        .at(now)
+        .ensure_scheduled_task(entry())
+        .await
+        .expect("catalog row");
+    // Ensuring again, an hour later, keeps the schedule and only refreshes the display name.
+    store
+        .at(now + chrono::Duration::hours(1))
+        .ensure_scheduled_task(ScheduledTaskCatalogEntry {
+            display_name: "Cleanup v2",
+            ..entry()
+        })
+        .await
+        .expect("refresh");
+    let task_id = KEY.id();
+    assert_eq!(task_id, "com.astercosm.forge.test:cleanup");
+    assert_eq!(
+        column(&database.db, &task_id, "display_name")
+            .await
+            .as_deref(),
+        Some("Cleanup v2")
+    );
+
+    let claim = store
+        .at(now)
+        .claim_scheduled_task(request(&owner("runtime-a")))
+        .await
+        .expect("claim")
+        .expect("due");
+    assert_eq!(claim.key, KEY);
+    assert_eq!(claim.owner_id, owner("runtime-a"));
+    assert_eq!(claim.claimed_at, now);
+    assert!(
+        store
+            .at(now)
+            .claim_scheduled_task(request(&owner("runtime-b")))
+            .await
+            .expect("claim")
+            .is_none(),
+        "a fresh claim blocks other runtimes"
+    );
+
+    let wrong_owner = renew_only_the_current_claim(&store, &claim, now).await;
+
+    // Release: a stale release leaves the live claim; the owner's release keeps the firing due.
+    assert!(
+        !store
+            .at(now)
+            .release_scheduled_task_claim(&wrong_owner)
+            .await
+            .expect("release")
+    );
+    assert!(
+        store
+            .at(now)
+            .claim_scheduled_task(request(&owner("runtime-b")))
+            .await
+            .expect("claim")
+            .is_none(),
+        "a stale release leaves the live claim alone"
+    );
+    assert!(
+        store
+            .at(now)
+            .release_scheduled_task_claim(&claim)
+            .await
+            .expect("release")
+    );
+    let taken = store
+        .at(now + chrono::Duration::seconds(1))
+        .claim_scheduled_task(request(&owner("runtime-b")))
+        .await
+        .expect("claim")
+        .expect("released firing is claimable at once");
+    assert_eq!(taken.scheduled_at, claim.scheduled_at, "next_run_at kept");
+    assert!(
+        !store
+            .at(now)
+            .release_scheduled_task_claim(&claim)
+            .await
+            .expect("release"),
+        "the old owner's late release cannot clear the new claim"
+    );
+
+    complete_only_the_current_claim(&store, &claim, taken, now).await;
+    database.cleanup().await;
+}
+
+/// Renewal: a stale owner or claim timestamp matches nothing; the owner renews. Returns the
+/// claim with the wrong owner, for the release checks.
+async fn renew_only_the_current_claim(
+    store: &Tasks,
+    claim: &ScheduledTaskClaim,
+    now: DateTime<Utc>,
+) -> ScheduledTaskClaim {
+    let mut wrong_owner = claim.clone();
+    wrong_owner.owner_id = owner("runtime-b");
+    let mut wrong_time = claim.clone();
+    wrong_time.claimed_at += chrono::Duration::microseconds(1);
+    for stale in [&wrong_owner, &wrong_time] {
+        assert!(
+            !store
+                .at(now + chrono::Duration::seconds(10))
+                .renew_scheduled_task_claim(ScheduledTaskClaimRenewal {
+                    claim: stale,
+                    claim_ttl: CLAIM_TTL,
+                })
+                .await
+                .expect("renew")
+        );
+    }
+    assert!(
+        store
+            .at(now + chrono::Duration::seconds(10))
+            .renew_scheduled_task_claim(ScheduledTaskClaimRenewal {
+                claim,
+                claim_ttl: CLAIM_TTL,
+            })
+            .await
+            .expect("renew")
+    );
+    wrong_owner
+}
+
+/// Completion: only the current claim completes, and only by advancing the schedule; the
+/// firing is due again exactly at the next run.
+async fn complete_only_the_current_claim(
+    store: &Tasks,
+    superseded: &ScheduledTaskClaim,
+    taken: ScheduledTaskClaim,
+    now: DateTime<Utc>,
+) {
+    assert!(
+        !store
+            .complete_scheduled_task(ScheduledTaskCompletion {
+                claim: superseded.clone(),
+                finished_at: now + chrono::Duration::seconds(2),
+                next_run_at: now + chrono::Duration::hours(1),
+            })
+            .await
+            .expect("complete"),
+        "the superseded claim cannot complete"
+    );
+    let not_advancing = store
+        .complete_scheduled_task(ScheduledTaskCompletion {
+            claim: taken.clone(),
+            finished_at: now + chrono::Duration::seconds(2),
+            next_run_at: taken.scheduled_at,
+        })
+        .await
+        .expect_err("next run must advance");
+    assert!(matches!(
+        not_advancing,
+        ScheduledTaskStoreError::InvalidEntry {
+            field: ScheduledTaskField::NextRunAt,
+            problem: ScheduledTaskFieldProblem::NotAfterScheduledAt,
+        }
+    ));
+    assert!(
+        store
+            .complete_scheduled_task(ScheduledTaskCompletion {
+                claim: taken,
+                finished_at: now + chrono::Duration::seconds(2),
+                next_run_at: now + chrono::Duration::hours(1),
+            })
+            .await
+            .expect("complete")
+    );
+    assert!(
+        store
+            .at(now + chrono::Duration::minutes(30))
+            .claim_scheduled_task(request(&owner("runtime-a")))
+            .await
+            .expect("claim")
+            .is_none(),
+        "not due before the next run"
+    );
+    assert!(
+        store
+            .at(now + chrono::Duration::hours(1))
+            .claim_scheduled_task(request(&owner("runtime-a")))
+            .await
+            .expect("claim")
+            .is_some(),
+        "due exactly at the next run"
+    );
+}
+
+/// The claim expiry is the exact takeover boundary: one microsecond before it the claim blocks,
+/// at it another runtime takes over.
+pub(super) async fn claim_expiry_is_the_exact_takeover_boundary(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = store_on(&database).await;
+    let now = at(0, 250_000);
+    store
+        .at(now)
+        .ensure_scheduled_task(entry())
+        .await
+        .expect("row");
+    let claim = store
+        .at(now)
+        .claim_scheduled_task(request(&owner("runtime-a")))
+        .await
+        .expect("claim")
+        .expect("due");
+    let expiry = claim.claim_expires_at;
+    assert_eq!(expiry, now + chrono::Duration::seconds(30));
+    assert!(
+        store
+            .at(expiry - chrono::Duration::microseconds(1))
+            .claim_scheduled_task(request(&owner("runtime-b")))
+            .await
+            .expect("claim")
+            .is_none()
+    );
+    let taken: ScheduledTaskClaim = store
+        .at(expiry)
+        .claim_scheduled_task(request(&owner("runtime-b")))
+        .await
+        .expect("claim")
+        .expect("expired claim is reclaimable");
+    assert_eq!(taken.owner_id, owner("runtime-b"));
+    database.cleanup().await;
+}
+
+/// The longest key fills the id column exactly on every backend, and keys whose parts differ
+/// only in where a segment ends are distinct rows: the id is unambiguous.
+pub(super) async fn catalog_limits_and_distinct_keys(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = store_on(&database).await;
+    let mut namespace = String::from("com.");
+    while namespace.len() + 61 < REVERSE_DNS_MAX_LEN {
+        namespace.push_str(&"n".repeat(60));
+        namespace.push('.');
+    }
+    let namespace = long(&namespace, REVERSE_DNS_MAX_LEN);
+    let longest = ScheduledTaskKey::new(
+        ReverseDns::parse(&namespace).expect("longest namespace"),
+        ScheduledTaskName::parse(&long("t", SCHEDULED_TASK_NAME_MAX_LEN)).expect("longest name"),
+    );
+    assert_eq!(longest.id().len(), SCHEDULED_TASK_ID_MAX_LEN);
+    let split = |namespace: &'static str, name: &'static str| {
+        ScheduledTaskKey::new(ReverseDns::new(namespace), ScheduledTaskName::new(name))
+    };
+    let keys = [
+        longest,
+        split("com.example.a", "b"),
+        split("com.example", "a-b"),
+        split("com.example_a", "b"),
+    ];
+    for key in &keys {
+        store
+            .at(at(60, 999_999))
+            .ensure_scheduled_task(ScheduledTaskCatalogEntry {
+                key,
+                display_name: &long("Display ", 191),
+            })
+            .await
+            .expect("ensure task");
+        assert_eq!(
+            column(&database.db, &key.id(), "namespace")
+                .await
+                .as_deref(),
+            Some(key.namespace().as_str())
+        );
+        assert_eq!(
+            column(&database.db, &key.id(), "task_name")
+                .await
+                .as_deref(),
+            Some(key.name().as_str())
+        );
+        let claim = store
+            .at(at(61, 0))
+            .claim_scheduled_task(ScheduledTaskClaimRequest {
+                key,
+                owner_id: &owner("runtime-a"),
+                claim_ttl: CLAIM_TTL,
+            })
+            .await
+            .expect("claim")
+            .expect("due");
+        assert_eq!(&claim.key, key);
+    }
+    assert_eq!(count_rows(&database.db, TABLE).await, 4);
+    database.cleanup().await;
+}

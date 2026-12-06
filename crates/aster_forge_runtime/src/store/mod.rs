@@ -299,6 +299,11 @@ async fn try_insert_lease(
             // Test hook: the row is written (autocommitted). Nothing after this point may touch
             // the database, or its failure would report a held lease as failed.
             aster_forge_db::pause_point!("runtime_lease_acquire.after_insert");
+            aster_forge_logging::trace!(
+                outcome = "inserted",
+                generation = FIRST_GENERATION,
+                "runtime lease row inserted"
+            );
             Ok(RuntimeLeaseAcquire::Acquired {
                 generation: FIRST_GENERATION,
             })
@@ -332,7 +337,13 @@ async fn acquire_existing_lease(
     // Test hook: the row is read, the compare-and-set below has not run.
     aster_forge_db::pause_point!("runtime_lease_acquire.after_read");
 
-    if existing.owner_id != owner_id.as_str() && existing.expires_at > now {
+    let reacquire = existing.owner_id == owner_id.as_str();
+    if !reacquire && existing.expires_at > now {
+        aster_forge_logging::trace!(
+            outcome = "held",
+            generation = existing.generation,
+            "runtime lease row held by another owner"
+        );
         return Ok(standby_from_model(existing));
     }
 
@@ -360,8 +371,22 @@ async fn acquire_existing_lease(
         .map_err(DbError::from)?;
 
     if update.rows_affected == 1 {
+        aster_forge_logging::trace!(
+            outcome = if reacquire {
+                "reacquired"
+            } else {
+                "taken_over"
+            },
+            generation,
+            "runtime lease row updated"
+        );
         return Ok(RuntimeLeaseAcquire::Acquired { generation });
     }
+    aster_forge_logging::trace!(
+        outcome = "lost_race",
+        generation = existing.generation,
+        "runtime lease row moved before the update"
+    );
 
     Ok(Entity::find_by_id(lease_id.to_owned())
         .one(db)

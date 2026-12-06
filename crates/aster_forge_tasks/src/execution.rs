@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aster_forge_logging::Instrument;
+use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
@@ -21,6 +22,26 @@ use crate::{
     TaskRetryClass, run_claimed_task_batch, spawn_task_heartbeat_with_interval,
     stop_task_heartbeat,
 };
+
+tokio::task_local! {
+    /// How long a claimed task waited between its claim and the start of its execution, in
+    /// milliseconds. Forge's consumer sets it around the product's `execute`, so the
+    /// `task_execution` span that [`process_claimed_task`] opens there can carry it.
+    static QUEUE_DELAY_MS: u64;
+}
+
+/// Runs `future` (a product's execution of one claimed task) with its queue delay, which the
+/// `task_execution` span inside it records as `queue_delay_ms`.
+#[cfg(feature = "runtime")]
+pub(crate) async fn with_queue_delay<F: Future>(queue_delay_ms: u64, future: F) -> F::Output {
+    QUEUE_DELAY_MS.scope(queue_delay_ms, future).await
+}
+
+/// A persisted attempt count as the `u32` the `attempt` and `max_attempts` fields carry; a
+/// negative count (a corrupt row) logs as 0.
+fn attempt_field(count: i32) -> u32 {
+    u32::try_from(count).unwrap_or(0)
+}
 
 struct ExecutionObservation {
     started: std::time::Instant,
@@ -37,7 +58,7 @@ impl ExecutionObservation {
         self.finished = true;
         aster_forge_logging::debug!(
             outcome,
-            elapsed_seconds = self.started.elapsed().as_secs_f64(),
+            elapsed_ms = duration_to_u64_millis_saturating(self.started.elapsed()),
             "task execution finished"
         );
     }
@@ -47,7 +68,7 @@ impl Drop for ExecutionObservation {
         if !self.finished {
             aster_forge_logging::warn!(
                 outcome = "dropped",
-                elapsed_seconds = self.started.elapsed().as_secs_f64(),
+                elapsed_ms = duration_to_u64_millis_saturating(self.started.elapsed()),
                 "task execution dropped; durable outcome unknown"
             );
         }
@@ -281,7 +302,15 @@ where
     LeaseExpiresFn: Fn(DateTime<Utc>) -> DateTime<Utc> + Copy + Send + Sync + 'static,
     RetryDelayFn: Fn(i32) -> i64 + Copy + Send + Sync + 'static,
 {
-    let span = aster_forge_logging::span!(INFO, "task_execution", task_id = task.id(), kind = %task.kind(), processing_token = lease.processing_token);
+    let span = aster_forge_logging::span!(
+        INFO,
+        "task_execution",
+        task_id = task.id(),
+        task_kind = %task.kind(),
+        processing_token = lease.processing_token,
+        attempt = attempt_field(task.attempt_count().saturating_add(1)),
+        queue_delay_ms = QUEUE_DELAY_MS.try_with(|delay| *delay).ok()
+    );
     async move {
         let mut observation = ExecutionObservation::new();
         let context = TaskExecutionContext::new(lease, config.renewal_timeout, shutdown_token);
@@ -300,17 +329,20 @@ where
         // Keep renewal alive through all result/control I/O. Always stop and join it on errors too.
         let result = async {
             if task.cancellation_requested() {
+                aster_forge_logging::debug!(
+                    "task cancellation requested before it started; acknowledging it"
+                );
                 return Ok(cancellation_outcome(&store, &task, lease)
                     .await?
                     .unwrap_or_default());
             }
             let task_result = match context.ensure_active() {
                 Ok(()) => {
-                    aster_forge_logging::debug!("task handler started");
+                    aster_forge_logging::trace!("task handler started");
                     let started = std::time::Instant::now();
                     let result = store.process_task(&task, context).await;
                     aster_forge_logging::debug!(
-                        elapsed_seconds = started.elapsed().as_secs_f64(),
+                        elapsed_ms = duration_to_u64_millis_saturating(started.elapsed()),
                         outcome = if result.is_ok() { "returned" } else { "error" },
                         "task handler finished"
                     );
@@ -388,21 +420,28 @@ where
             {
                 store.wake_dispatcher();
             }
-            let reason = if store.is_worker_shutdown_requested_error(&error) {
-                "shutdown"
+            if store.is_worker_shutdown_requested_error(&error) {
+                aster_forge_logging::debug!(
+                    reason = "shutdown",
+                    "background task worker stopped before completion; skipping stale completion"
+                );
             } else if store.is_cancellation_requested_error(&error) {
-                "cancellation"
-            } else if store.is_lease_renewal_timed_out_error(&error) {
-                "renewal_timeout"
+                aster_forge_logging::debug!(
+                    reason = "cancellation",
+                    "background task worker stopped before completion; skipping stale completion"
+                );
             } else {
-                "lease_lost"
-            };
-            aster_forge_logging::info!(
-                reason,
-                task_id = task.id(),
-                processing_token = lease.processing_token,
-                "background task worker stopped before completion; skipping stale completion"
-            );
+                // The lease may already belong to another worker: the task may run twice.
+                let reason = if store.is_lease_renewal_timed_out_error(&error) {
+                    "renewal_timeout"
+                } else {
+                    "lease_lost"
+                };
+                aster_forge_logging::warn!(
+                    reason,
+                    "background task worker stopped before completion; skipping stale completion"
+                );
+            }
             Ok(cancellation_outcome(store, task, lease)
                 .await?
                 .unwrap_or_default())
@@ -415,9 +454,19 @@ where
             let retry_class = store.retry_class(task, &error);
             let should_auto_retry =
                 retry_class.should_auto_retry() && attempt_count < task.max_attempts();
+            // `attempt` is on the `task_execution` span.
+            let max_attempts = attempt_field(task.max_attempts());
 
             if should_auto_retry {
-                let retry_at = retry_at(clock.now(), retry_delay_secs(attempt_count));
+                let delay_secs = retry_delay_secs(attempt_count);
+                aster_forge_logging::debug!(
+                    decision = "retry",
+                    max_attempts,
+                    retry_class = retry_class.as_str(),
+                    retry_delay_ms = retry_delay_ms(delay_secs),
+                    "background task failure decided"
+                );
+                let retry_at = retry_at(clock.now(), delay_secs);
                 let retried = store
                     .mark_task_retry(
                         task,
@@ -432,20 +481,20 @@ where
                     )
                     .await?;
                 if !retried {
-                    aster_forge_logging::info!(
-                        task_id = task.id(),
-                        processing_token = lease.processing_token,
+                    // A cancellation that committed first refuses the update too; only
+                    // without one did the lease move after the handler ran.
+                    if let Some(canceled) = cancellation_outcome(store, task, lease).await? {
+                        return Ok(canceled);
+                    }
+                    aster_forge_logging::warn!(
                         "background task lease moved before retry state update; ignoring stale worker"
                     );
-                    return Ok(cancellation_outcome(store, task, lease)
-                        .await?
-                        .unwrap_or_default());
+                    return Ok(TaskDispatchOutcome::default());
                 }
 
                 aster_forge_logging::warn!(
-                    task_id = task.id(),
-                    kind = %task.kind(),
-                    attempt_count,
+                    max_attempts,
+                    retry_class = retry_class.as_str(),
                     retry_at = %retry_at,
                     error_kind = "handler_error",
                     "background task failed; scheduled retry"
@@ -454,6 +503,12 @@ where
                 store.record_task_transition(task, "retry");
                 Ok(TaskDispatchOutcome::retried())
             } else {
+                aster_forge_logging::debug!(
+                    decision = "fail",
+                    max_attempts,
+                    retry_class = retry_class.as_str(),
+                    "background task failure decided"
+                );
                 let finished_at = clock.now();
                 let failed = store
                     .mark_task_failed(
@@ -470,20 +525,20 @@ where
                     )
                     .await?;
                 if !failed {
-                    aster_forge_logging::info!(
-                        task_id = task.id(),
-                        processing_token = lease.processing_token,
+                    // A cancellation that committed first refuses the update too; only
+                    // without one did the lease move after the handler ran.
+                    if let Some(canceled) = cancellation_outcome(store, task, lease).await? {
+                        return Ok(canceled);
+                    }
+                    aster_forge_logging::warn!(
                         "background task lease moved before failure state update; ignoring stale worker"
                     );
-                    return Ok(cancellation_outcome(store, task, lease)
-                        .await?
-                        .unwrap_or_default());
+                    return Ok(TaskDispatchOutcome::default());
                 }
 
                 aster_forge_logging::warn!(
-                    task_id = task.id(),
-                    kind = %task.kind(),
-                    attempt_count,
+                    max_attempts,
+                    retry_class = retry_class.as_str(),
                     error_kind = "handler_error",
                     "background task permanently failed"
                 );
@@ -520,6 +575,14 @@ where
         future.await?;
         Ok(())
     })
+}
+
+/// A product retry delay in seconds as the `retry_delay_ms` field: a negative delay logs as 0, a
+/// huge one saturates.
+fn retry_delay_ms(delay_secs: i64) -> u64 {
+    u64::try_from(delay_secs.max(0))
+        .unwrap_or(0)
+        .saturating_mul(1_000)
 }
 
 /// `now + delay_secs`, the time an automatic retry is due. The delay comes from the product's

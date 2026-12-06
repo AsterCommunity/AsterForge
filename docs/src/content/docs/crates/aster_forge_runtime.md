@@ -372,7 +372,9 @@ pub fn database_component(
 
 `RuntimeComponentRegistry::shutdown()` 会按 component dependency graph 执行 shutdown phase，而不是按注册顺序执行。依赖组件会先于依赖它的组件执行；没有 shutdown phase 的依赖只作为 descriptor metadata，不会阻塞低层 registry shutdown。`AsterRuntime::builder().build()` 会先调用 `RuntimeComponentRegistry::validate()`，因此产品入口里的缺失依赖和依赖环会作为 `AsterRuntimeError::ComponentGraph` 失败，而不是带着错误图进入生产。
 
-一个组件可以注册多个 shutdown phase（例如"停止接收 → flush 缓冲 → 关闭写入器"）：组件之间的执行顺序由依赖图决定，同一组件的多个 phase 按注册顺序执行，每个 phase 都有独立的状态和耗时报告。同一组件重复注册同名 phase 几乎一定是 bundle 被注册两次之类的事故，registry 会打 `WARN` 日志提示，但所有已注册 phase 仍会照常执行——注册阶段的异常迹象不应该影响运行时的正常清理。
+一个组件可以注册多个 shutdown phase（例如"停止接收 → flush 缓冲 → 关闭写入器"）：组件之间的执行顺序由依赖图决定，同一组件的多个 phase 按注册顺序执行，每个 phase 都有独立的状态和耗时报告。同一组件重复注册同名 phase 几乎一定是 bundle 被注册两次之类的事故，registry 拒绝第二次注册：`validate()`（因此 `AsterRuntime::builder().build()`）返回 `RuntimeComponentGraphError::DuplicateShutdownPhase`，进程不会启动（fail fast，#294）。
+
+每个 startup phase 在 INFO 级 `startup_phase` span（`phase`、`policy`）里执行，每个 shutdown phase（含 registry 的组件 phase）在 INFO 级 `shutdown_phase` span（`phase`、有超时时的 `timeout_ms`）里执行；phase 自己的日志和 Forge 的“starting phase”（DEBUG）、“phase completed”（INFO，`elapsed_ms`）都由这个 span 承载，事件本身不重复 `phase` 字段。
 
 ```text
 background_tasks
@@ -901,7 +903,7 @@ flush 边界还覆盖独立确认进度、多个等待范围、后续 admission/
 - storage driver registry。
 - 最终 `AppState`。
 
-Forge 会记录 phase 名称、耗时和日志。phase 的错误类型只需要能转换成 `PhaseError`（产品或 Forge 的错误类型，或 `PhaseError` 本身），和 `run_optional_startup_phase()` 一样；失败时返回 `PhaseError`，产品用 `downcast_ref` / `downcast` 取回自己的错误类型。
+Forge 在 `startup_phase` span 里记录 phase 的开始（DEBUG）和完成耗时（INFO `elapsed_ms`）。失败会返回给调用方，Forge 只在 DEBUG 记录（返回或记录，二选一，#294）；只有把失败折叠进报告的 `StartupCoordinator` 记 ERROR。phase 的错误类型只需要能转换成 `PhaseError`（产品或 Forge 的错误类型，或 `PhaseError` 本身），和 `run_optional_startup_phase()` 一样；失败时返回 `PhaseError`，产品用 `downcast_ref` / `downcast` 取回自己的错误类型。
 
 ```rust
 use aster_forge_runtime::run_required_startup_phase;
