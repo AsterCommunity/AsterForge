@@ -1020,9 +1020,9 @@ cutover: stop old instances before the new one migrates. (#139)
   errors logged as `&dyn Error`, no `#[non_exhaustive]` on error enums before 1.0, and boxed
   runtime phase errors. Rust CI's "Format and workspace policies" job runs the new
   `scripts/ci/check-error-types.py` for R2, R3, R4, R6 and R7; its exception list holds the
-  167 current violations, which the follow-up PRs of #307 remove, and only shrinks. The same
-  guard fails a workspace crate with a normal or build dependency on `anyhow` or `eyre`. No API
-  changes beyond the `XmlError` rename; products are not affected by the guard.
+  167 current violations, which the follow-up PRs of #307 remove, and only shrinks. `clippy.toml`
+  disallows `anyhow::Error` and `eyre::Report` in Forge crates. No API changes beyond the
+  `XmlError` rename; products are not affected by the guard.
 - **Domain helpers move to the crates that own them; cross-crate forwarders removed (breaking,
   #183)** — no behaviour change, only paths. Removed, with their replacements:
   - `aster_forge_utils::paths::temp_file_path(temp_dir, name)` →

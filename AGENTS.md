@@ -152,8 +152,8 @@ The documentation site is Astro Starlight under `docs/` (content in `docs/src/co
 
 Every Forge error type follows one convention (#307): `Display` is fixed text, the cause is a typed source, and nothing carries rendered text. The tools that enforce it:
 
-- `thiserror` writes error types. No workspace crate depends on `anyhow` or `eyre` outside `[dev-dependencies]`. Enforced by: guard (manifest check, `cargo metadata`). It is not a clippy `disallowed-types` entry, because clippy also reads the root `clippy.toml` for the standalone `tools/forge-release` binary, which may use `anyhow`. The workspace denies `clippy::error_impl_error`, so no type is named `Error`.
-- Rust CI runs `python3 scripts/ci/check-error-types.py` for R2, R3, R4, R6 and R7 and the manifest check. The source checks are lexical and have known limits (the docstring lists them). `--list` prints every finding with its line.
+- `thiserror` writes error types. `clippy.toml` disallows `anyhow::Error` and `eyre::Report` (Forge-local `disallowed-types`, outside the managed block), and the workspace denies `clippy::error_impl_error`, so no type is named `Error`.
+- Rust CI runs `python3 scripts/ci/check-error-types.py` for R2, R3, R4, R6 and R7. It is lexical and has known limits (its docstring lists them). `--list` prints every finding with its line.
 - The script's `EXCEPTIONS` hold the violations that existed when the rules came in, as `path:item:rule` with a site count. They only shrink: never add an entry, fix the code, and lower or delete the entry in the same change.
 - R1, R5 and R8 are enforced by review and the compiler.
 
