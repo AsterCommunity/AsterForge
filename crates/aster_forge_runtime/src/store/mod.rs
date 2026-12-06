@@ -15,6 +15,14 @@
 //! [`RuntimeLeaseDbStore::check_fence_in`] locks the lease row inside a product transaction and
 //! rejects the transaction when its [`RuntimeLeaseFence`] has been superseded, which is how
 //! destructive leased tasks guard their writes against a stalled former leader.
+//!
+//! The store reads its clock (the one set on the `ForgeReady` it was connected from) once per
+//! write, before its statements. Each statement autocommits and none takes a lock first, so no
+//! lock witness precedes the reading: it is [`StoreClock::now_unlocked`] with
+//! [`WaitBound::RowLocksOf`] a fenced transaction, the only thing that holds a lease row
+//! ([`RuntimeLeaseDbStore::check_fence_in`]). A reading made stale by that wait only errs on the
+//! safe side: a takeover treats the holder's lease as live for longer, and an acquisition or
+//! renewal stores an earlier expiry than it could.
 
 use aster_forge_db::clock::{StoreClock, WaitBound};
 use aster_forge_db::lock::{LockedOne, LockingSelect};
@@ -23,13 +31,14 @@ use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::time::TimestampProblem;
-use chrono::{DateTime, SubsecRound, Utc};
+use chrono::{DateTime, Utc};
 use sea_orm::{
     ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, Set, sea_query::Expr,
 };
 
 use crate::{
-    RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseFence, RuntimeLeaseOwner, RuntimeLeaseStore,
+    RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseFence, RuntimeLeaseOwner,
+    RuntimeLeaseStore, runtime_lease_expires_at,
 };
 
 pub(crate) mod entity;
@@ -49,7 +58,7 @@ pub enum RuntimeLeaseStoreError {
     #[error("runtime lease generation is exhausted")]
     GenerationExhausted,
     /// The store's clock reads a time no backend stores
-    /// ([`aster_forge_utils::time::stored_now`]; [`RuntimeLeaseDbStore::current_holder`] only).
+    /// ([`aster_forge_utils::time::stored_now`]). Nothing was written.
     #[error("the runtime lease store's clock reads an unstorable time")]
     Clock(#[source] TimestampProblem),
     /// A database operation failed. The driver's text stays in the source, with Forge's
@@ -101,7 +110,6 @@ pub enum RuntimeLeaseStoreError {
 #[derive(Clone, Debug)]
 pub struct RuntimeLeaseDbStore {
     db: DatabaseConnection,
-    /// Read by [`Self::current_holder`] only; the lease writes take the supervisor's `now`.
     clock: StoreClock,
 }
 
@@ -217,6 +225,18 @@ impl RuntimeLeaseDbStore {
     }
 }
 
+impl RuntimeLeaseDbStore {
+    /// The reading a lease write is dated with, taken before its statement (see the
+    /// [module documentation](self)).
+    fn write_reading(&self) -> Result<DateTime<Utc>, RuntimeLeaseStoreError> {
+        self.clock
+            .now_unlocked(WaitBound::RowLocksOf(
+                "a transaction that checked this lease's fence (check_fence_in)",
+            ))
+            .map_err(RuntimeLeaseStoreError::Clock)
+    }
+}
+
 #[async_trait::async_trait]
 impl RuntimeLeaseStore for RuntimeLeaseDbStore {
     type Error = RuntimeLeaseStoreError;
@@ -225,24 +245,20 @@ impl RuntimeLeaseStore for RuntimeLeaseDbStore {
         &self,
         claim: RuntimeLeaseClaim<'_>,
     ) -> std::result::Result<RuntimeLeaseAcquire, Self::Error> {
-        try_insert_lease(&self.db, claim).await
+        try_insert_lease(&self.db, claim, self.write_reading()?).await
     }
 
     async fn renew(
         &self,
         fence: &RuntimeLeaseFence,
-        now: DateTime<Utc>,
-        expires_at: DateTime<Utc>,
+        ttl: std::time::Duration,
     ) -> std::result::Result<bool, Self::Error> {
-        Ok(renew_lease(&self.db, fence, now, expires_at).await?)
+        let now = self.write_reading()?;
+        Ok(renew_lease(&self.db, fence, now, runtime_lease_expires_at(now, ttl)).await?)
     }
 
-    async fn release(
-        &self,
-        fence: &RuntimeLeaseFence,
-        now: DateTime<Utc>,
-    ) -> std::result::Result<(), Self::Error> {
-        Ok(release_lease(&self.db, fence, now).await?)
+    async fn release(&self, fence: &RuntimeLeaseFence) -> std::result::Result<(), Self::Error> {
+        Ok(release_lease(&self.db, fence, self.write_reading()?).await?)
     }
 }
 
@@ -257,12 +273,14 @@ impl RuntimeLeaseStore for RuntimeLeaseDbStore {
 /// error is returned as it is (an insert that failed wrote nothing; a lost response leaves the
 /// outcome unknown, and the owner's next attempt reacquires its own row under a higher
 /// generation).
+///
+/// `now` is the store's reading, already at the stored precision.
 async fn try_insert_lease(
     db: &DatabaseConnection,
     claim: RuntimeLeaseClaim<'_>,
+    now: DateTime<Utc>,
 ) -> Result<RuntimeLeaseAcquire, RuntimeLeaseStoreError> {
-    let now = stored_timestamp(claim.now);
-    let expires_at = stored_timestamp(claim.expires_at);
+    let expires_at = runtime_lease_expires_at(now, claim.ttl);
     let inserted = Entity::insert(ActiveModel {
         lease_id: Set(claim.lease_id.to_owned()),
         owner_id: Set(claim.owner_id.as_str().to_owned()),
@@ -361,9 +379,8 @@ async fn renew_lease(
     now: DateTime<Utc>,
     expires_at: DateTime<Utc>,
 ) -> aster_forge_db::Result<bool> {
-    let now = stored_timestamp(now);
     let update = Entity::update_many()
-        .col_expr(Column::ExpiresAt, Expr::value(stored_timestamp(expires_at)))
+        .col_expr(Column::ExpiresAt, Expr::value(expires_at))
         .col_expr(Column::LastRenewedAt, Expr::value(now))
         .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(fence_condition(fence))
@@ -390,7 +407,7 @@ async fn release_lease(
 ) -> aster_forge_db::Result<()> {
     Entity::update_many()
         .col_expr(Column::ExpiresAt, Expr::value(released_expires_at()))
-        .col_expr(Column::UpdatedAt, Expr::value(stored_timestamp(now)))
+        .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(fence_condition(fence))
         .exec(db)
         .await
@@ -408,17 +425,6 @@ fn fence_condition(fence: &RuntimeLeaseFence) -> Condition {
 
 /// Generation stored by the first acquisition of a lease row.
 const FIRST_GENERATION: i64 = 1;
-
-/// The finest timestamp precision every backend stores: microseconds (`MySQL`'s `datetime(6)`,
-/// `PostgreSQL`'s `timestamptz`). `SQLite` would keep nanoseconds, so the store truncates every
-/// timestamp it writes or compares to this, and all three backends hold, compare and return the
-/// same values.
-const STORED_SUBSEC_DIGITS: u16 = 6;
-
-/// `at` as every backend stores it.
-fn stored_timestamp(at: DateTime<Utc>) -> DateTime<Utc> {
-    at.trunc_subsecs(STORED_SUBSEC_DIGITS)
-}
 
 /// `expires_at` written by a cooperative release (the Unix epoch).
 fn released_expires_at() -> DateTime<Utc> {

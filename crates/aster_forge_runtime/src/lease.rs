@@ -38,13 +38,23 @@
 //!   transaction (see `RuntimeLeaseDbStore::check_fence_in`, feature `store`)
 //!   is rejected once another acquisition has happened, which closes the
 //!   window for guarded writes. Unguarded writes have no such protection.
+//!
+//! # Time
+//!
+//! The supervisor reads no wall clock: its deadlines are monotonic. The store reads the
+//! wall-clock time it compares and writes from its own clock when it serves a call
+//! (`RuntimeLeaseDbStore`: the clock set on the `ForgeReady` it was connected from), and dates
+//! an acquisition or renewal to expire at [`runtime_lease_expires_at`] of that reading. That
+//! reading follows the instant the request was sent, so the stored expiry is never earlier than
+//! the local deadline assumes.
 
 use std::fmt::Display;
 use std::future::Future;
 use std::time::Duration;
 
 use aster_forge_utils::id::RuntimeId;
-use chrono::{DateTime, Utc};
+use aster_forge_utils::time::LATEST_STORABLE;
+use chrono::{DateTime, SubsecRound as _, Utc};
 use tokio_util::sync::CancellationToken;
 
 /// Minimum lease TTL used when a caller provides a zero duration.
@@ -180,16 +190,21 @@ impl RuntimeLeaseConfig {
                 .saturating_sub(self.effective_safety_margin()),
         )
     }
+}
 
-    fn expires_at(&self, now: DateTime<Utc>) -> DateTime<Utc> {
-        let ttl = chrono::Duration::from_std(self.effective_ttl()).unwrap_or(chrono::Duration::MAX);
-        // `now + ttl` would panic inside chrono's Add impl when the sum overflows
-        // DateTime's representable range (operator panics bypass clippy::panic).
-        // A lease expiring at the end of time is the correct saturated semantics
-        // for absurd TTLs.
-        now.checked_add_signed(ttl)
-            .unwrap_or(DateTime::<Utc>::MAX_UTC)
-    }
+/// The expiry of a lease acquired or renewed at `now` for `ttl`: `now + ttl`, truncated to
+/// microseconds, and held at [`LATEST_STORABLE`] when the sum would pass it (an absurd TTL is a
+/// lease that never expires in practice, never a panic or an unstorable time).
+///
+/// Every [`RuntimeLeaseStore`] dates an acquisition and a renewal with it, from its own reading
+/// of its clock.
+#[must_use]
+pub fn runtime_lease_expires_at(now: DateTime<Utc>, ttl: Duration) -> DateTime<Utc> {
+    chrono::Duration::from_std(ttl)
+        .ok()
+        .and_then(|ttl| now.checked_add_signed(ttl))
+        .map_or(LATEST_STORABLE, |at| at.min(LATEST_STORABLE))
+        .trunc_subsecs(6)
 }
 
 /// Acquisition request passed to a runtime lease store.
@@ -199,10 +214,9 @@ pub struct RuntimeLeaseClaim<'a> {
     pub lease_id: &'a str,
     /// The claiming process's runtime id.
     pub owner_id: &'a RuntimeId,
-    /// Current timestamp chosen by the caller.
-    pub now: DateTime<Utc>,
-    /// Expiry timestamp to persist when acquisition succeeds.
-    pub expires_at: DateTime<Utc>,
+    /// How long an acquisition lasts: the store stores
+    /// [`runtime_lease_expires_at`]`(now, ttl)` for its own reading `now`.
+    pub ttl: Duration,
 }
 
 /// One acquisition of a runtime lease, handed to the leased workload.
@@ -262,6 +276,9 @@ impl RuntimeLeaseAcquire {
 }
 
 /// Store contract used by runtime lease supervisors.
+///
+/// The store reads the current time from its own clock when it serves a call; callers pass no
+/// time (see the [module documentation](self)).
 #[async_trait::async_trait]
 pub trait RuntimeLeaseStore: Send + Sync + 'static {
     /// Store error type.
@@ -269,7 +286,9 @@ pub trait RuntimeLeaseStore: Send + Sync + 'static {
 
     /// Attempts to acquire the lease for the caller.
     ///
-    /// Every successful acquisition must store and return a generation
+    /// Another owner's lease is taken over only once it has expired at the store's reading
+    /// `now` (`expires_at <= now`); an acquisition stores
+    /// [`runtime_lease_expires_at`]`(now, claim.ttl)`. Every successful acquisition must store and return a generation
     /// strictly greater than the previous one for this lease, including when
     /// the same owner reacquires. Generations must survive release.
     async fn try_acquire(
@@ -277,15 +296,11 @@ pub trait RuntimeLeaseStore: Send + Sync + 'static {
         claim: RuntimeLeaseClaim<'_>,
     ) -> Result<RuntimeLeaseAcquire, Self::Error>;
 
-    /// Renews an owned lease and returns whether ownership was still held.
+    /// Renews an owned lease to expire at [`runtime_lease_expires_at`]`(now, ttl)` for the
+    /// store's reading `now`, and returns whether ownership was still held.
     ///
     /// Matches lease id, owner id and generation, and never changes the generation.
-    async fn renew(
-        &self,
-        fence: &RuntimeLeaseFence,
-        now: DateTime<Utc>,
-        expires_at: DateTime<Utc>,
-    ) -> Result<bool, Self::Error>;
+    async fn renew(&self, fence: &RuntimeLeaseFence, ttl: Duration) -> Result<bool, Self::Error>;
 
     /// Releases an owned lease during cooperative shutdown.
     ///
@@ -297,11 +312,7 @@ pub trait RuntimeLeaseStore: Send + Sync + 'static {
     /// reaches the store after it (dropping a renewal future does not recall
     /// the request). Custom stores must uphold this as `RuntimeLeaseDbStore`
     /// does with its release marker.
-    async fn release(
-        &self,
-        fence: &RuntimeLeaseFence,
-        now: DateTime<Utc>,
-    ) -> Result<(), Self::Error>;
+    async fn release(&self, fence: &RuntimeLeaseFence) -> Result<(), Self::Error>;
 }
 
 /// Runs one singleton worker group behind a runtime lease.
@@ -326,12 +337,10 @@ pub async fn run_runtime_lease_supervisor<Store, StartFn, Workload, StopFn, Stop
 {
     while !shutdown_token.is_cancelled() {
         let sent_at = tokio::time::Instant::now();
-        let now = Utc::now();
         let claim = RuntimeLeaseClaim {
             lease_id: &config.lease_id,
             owner_id: &config.owner_id,
-            now,
-            expires_at: config.expires_at(now),
+            ttl: config.effective_ttl(),
         };
 
         match store.try_acquire(claim).await {
@@ -367,7 +376,7 @@ pub async fn run_runtime_lease_supervisor<Store, StartFn, Workload, StopFn, Stop
                     // then wait like a standby before trying again.
                     match tokio::time::timeout(
                         config.effective_renew_interval(),
-                        store.release(&fence, Utc::now()),
+                        store.release(&fence),
                     )
                     .await
                     {
@@ -479,7 +488,7 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
 }
 
 async fn release_on_shutdown<Store: RuntimeLeaseStore>(store: &Store, fence: &RuntimeLeaseFence) {
-    if let Err(error) = store.release(fence, Utc::now()).await {
+    if let Err(error) = store.release(fence).await {
         tracing::warn!(
             lease_id = %fence.lease_id,
             owner_id = %fence.owner_id,
@@ -515,12 +524,11 @@ async fn renew_until_exit<Store: RuntimeLeaseStore>(
         }
 
         let sent_at = tokio::time::Instant::now();
-        let now = Utc::now();
         let result = tokio::select! {
             biased;
             () = shutdown_token.cancelled() => return OwnedLeaseExit::Shutdown,
             () = sleep_until_or_forever(deadline) => return OwnedLeaseExit::DeadlinePassed,
-            result = store.renew(fence, now, config.expires_at(now)) => result,
+            result = store.renew(fence, config.effective_ttl()) => result,
         };
         match result {
             Ok(true) => {
@@ -595,8 +603,15 @@ mod tests {
     use super::{
         RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence,
         RuntimeLeaseOwner, RuntimeLeaseStore, run_runtime_lease_supervisor,
+        runtime_lease_expires_at,
     };
     use aster_forge_utils::id::RuntimeId;
+    use aster_forge_utils::time::{Clock as _, LATEST_STORABLE, ManualClock};
+
+    /// The wall-clock time every test store starts at.
+    fn start() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time")
+    }
 
     /// The runtime id of test node `digit` (`runtime-` and 32 copies of the hex digit).
     fn node(digit: char) -> RuntimeId {
@@ -605,24 +620,43 @@ mod tests {
     }
 
     #[test]
-    fn expires_at_saturates_instead_of_panicking_on_absurd_ttl() {
-        let now = Utc::now();
+    fn expires_at_is_held_at_the_latest_storable_time_on_absurd_ttl() {
+        let now = start();
 
-        // Beyond chrono::Duration's range: from_std fails and Duration::MAX is used.
-        let config = RuntimeLeaseConfig::new("test.background", node('a'))
-            .ttl(Duration::from_secs(u64::MAX));
-        assert_eq!(config.expires_at(now), DateTime::<Utc>::MAX_UTC);
-
+        // Beyond chrono::Duration's range: from_std fails.
+        assert_eq!(
+            runtime_lease_expires_at(now, Duration::from_secs(u64::MAX)),
+            LATEST_STORABLE
+        );
         // Inside chrono::Duration's range but beyond DateTime's representable range:
-        // must saturate, not panic inside chrono's Add impl.
-        let config = RuntimeLeaseConfig::new("test.background", node('a'))
-            .ttl(Duration::from_secs(10_u64.pow(15)));
-        assert_eq!(config.expires_at(now), DateTime::<Utc>::MAX_UTC);
+        // held, not a panic inside chrono's Add impl.
+        assert_eq!(
+            runtime_lease_expires_at(now, Duration::from_secs(10_u64.pow(15))),
+            LATEST_STORABLE
+        );
+        // Representable but past the latest storable time: held at it.
+        assert_eq!(
+            runtime_lease_expires_at(LATEST_STORABLE, Duration::from_micros(1)),
+            LATEST_STORABLE
+        );
+        // One microsecond before it still adds exactly, to the boundary itself.
+        assert_eq!(
+            runtime_lease_expires_at(
+                LATEST_STORABLE - chrono::Duration::microseconds(1),
+                Duration::from_micros(1)
+            ),
+            LATEST_STORABLE
+        );
 
-        // Normal TTLs still add exactly.
-        let config =
-            RuntimeLeaseConfig::new("test.background", node('a')).ttl(Duration::from_mins(1));
-        assert_eq!(config.expires_at(now), now + chrono::Duration::seconds(60));
+        // Normal TTLs add exactly; sub-microsecond digits are truncated.
+        assert_eq!(
+            runtime_lease_expires_at(now, Duration::from_mins(1)),
+            now + chrono::Duration::seconds(60)
+        );
+        assert_eq!(
+            runtime_lease_expires_at(now, Duration::from_nanos(1_999)),
+            now + chrono::Duration::microseconds(1)
+        );
     }
 
     #[test]
@@ -713,8 +747,9 @@ mod tests {
         BlockThread(Duration),
     }
 
-    #[derive(Default)]
     struct TestLeaseStore {
+        /// The store's own clock, as a `RuntimeLeaseDbStore` has the `ForgeReady`'s.
+        clock: ManualClock,
         rows: Mutex<HashMap<String, TestLeaseRow>>,
         renew_steps: Mutex<VecDeque<RenewStep>>,
         /// Paused-clock delay before each scripted acquisition is applied.
@@ -723,6 +758,20 @@ mod tests {
         /// Renewals that blocked their thread and then succeeded in the store.
         blocked_successes: AtomicUsize,
         releases: Mutex<Vec<RuntimeLeaseFence>>,
+    }
+
+    impl Default for TestLeaseStore {
+        fn default() -> Self {
+            Self {
+                clock: ManualClock::new(start()),
+                rows: Mutex::default(),
+                renew_steps: Mutex::default(),
+                acquire_delays: Mutex::default(),
+                renewals: AtomicUsize::default(),
+                blocked_successes: AtomicUsize::default(),
+                releases: Mutex::default(),
+            }
+        }
     }
 
     impl TestLeaseStore {
@@ -755,13 +804,12 @@ mod tests {
             if let Some(delay) = delay {
                 tokio::time::sleep(delay).await;
             }
+            let now = self.clock.now();
             let mut rows = self.rows.lock().await;
             let previous = rows.get(claim.lease_id).cloned();
             match previous {
                 Some(row)
-                    if row.owner_id != *claim.owner_id
-                        && !row.released
-                        && row.expires_at > claim.now =>
+                    if row.owner_id != *claim.owner_id && !row.released && row.expires_at > now =>
                 {
                     Ok(RuntimeLeaseAcquire::Standby {
                         owner: Some(RuntimeLeaseOwner {
@@ -777,7 +825,7 @@ mod tests {
                         claim.lease_id.to_string(),
                         TestLeaseRow {
                             owner_id: claim.owner_id.clone(),
-                            expires_at: claim.expires_at,
+                            expires_at: runtime_lease_expires_at(now, claim.ttl),
                             generation,
                             released: false,
                         },
@@ -790,8 +838,7 @@ mod tests {
         async fn renew(
             &self,
             fence: &RuntimeLeaseFence,
-            _now: DateTime<Utc>,
-            expires_at: DateTime<Utc>,
+            ttl: Duration,
         ) -> Result<bool, Self::Error> {
             self.renewals.fetch_add(1, Ordering::SeqCst);
             let step = self.renew_steps.lock().await.pop_front();
@@ -811,7 +858,7 @@ mod tests {
                         && row.generation == fence.generation
                         && !row.released =>
                 {
-                    row.expires_at = expires_at;
+                    row.expires_at = runtime_lease_expires_at(self.clock.now(), ttl);
                     if blocked {
                         self.blocked_successes.fetch_add(1, Ordering::SeqCst);
                     }
@@ -821,17 +868,13 @@ mod tests {
             }
         }
 
-        async fn release(
-            &self,
-            fence: &RuntimeLeaseFence,
-            now: DateTime<Utc>,
-        ) -> Result<(), Self::Error> {
+        async fn release(&self, fence: &RuntimeLeaseFence) -> Result<(), Self::Error> {
             let mut rows = self.rows.lock().await;
             if let Some(row) = rows.get_mut(&fence.lease_id)
                 && row.owner_id == fence.owner_id
                 && row.generation == fence.generation
             {
-                row.expires_at = now;
+                row.expires_at = DateTime::UNIX_EPOCH;
                 row.released = true;
                 self.releases.lock().await.push(fence.clone());
             }
@@ -941,7 +984,7 @@ mod tests {
             .hold(
                 "test.background",
                 &node('b'),
-                Utc::now() + chrono::Duration::seconds(60),
+                start() + chrono::Duration::seconds(60),
             )
             .await;
         let log = WorkloadLog::default();
@@ -1446,39 +1489,32 @@ mod tests {
 
     #[tokio::test]
     async fn test_store_hands_over_a_released_lease_whatever_the_claimant_clock() {
-        fn claim(owner: &RuntimeId, now: DateTime<Utc>) -> RuntimeLeaseClaim<'_> {
+        fn claim(owner: &RuntimeId) -> RuntimeLeaseClaim<'_> {
             RuntimeLeaseClaim {
                 lease_id: "test.background",
                 owner_id: owner,
-                now,
-                expires_at: now + chrono::Duration::seconds(30),
+                ttl: Duration::from_secs(30),
             }
         }
         let store = Arc::new(TestLeaseStore::default());
-        let now = Utc::now();
         let (node_a, node_b) = (node('a'), node('b'));
-        let acquired = store
-            .try_acquire(claim(&node_a, now))
-            .await
-            .expect("acquire");
+        let acquired = store.try_acquire(claim(&node_a)).await.expect("acquire");
         assert_eq!(acquired, RuntimeLeaseAcquire::Acquired { generation: 1 });
         let fence_a = RuntimeLeaseFence {
             lease_id: "test.background".to_string(),
             owner_id: node_a.clone(),
             generation: 1,
         };
-        store.release(&fence_a, now).await.expect("release");
-        // B's clock is 1s behind A's: the released lease is still free for B.
+        store.release(&fence_a).await.expect("release");
+        // The clock steps back 1s: the released lease is still free for B.
+        store.clock.advance(chrono::Duration::seconds(-1));
         assert_eq!(
-            store
-                .try_acquire(claim(&node_b, now - chrono::Duration::seconds(1)))
-                .await
-                .expect("acquire"),
+            store.try_acquire(claim(&node_b)).await.expect("acquire"),
             RuntimeLeaseAcquire::Acquired { generation: 2 }
         );
         assert!(
             !store
-                .renew(&fence_a, now, now + chrono::Duration::seconds(30))
+                .renew(&fence_a, Duration::from_secs(30))
                 .await
                 .expect("renew"),
             "A's late renewal cannot revive the lease"
@@ -1584,7 +1620,7 @@ mod tests {
             .await
             .get_mut("test.background")
             .unwrap()
-            .expires_at = Utc::now() - chrono::Duration::seconds(1);
+            .expires_at = start() - chrono::Duration::seconds(1);
         let follower = WorkloadLog::default();
         let shutdown_b = CancellationToken::new();
         let handle_b = spawn_supervisor(
