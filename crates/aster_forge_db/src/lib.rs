@@ -39,6 +39,8 @@ pub mod connection;
 #[cfg(any(test, feature = "test-support"))]
 pub mod interleave;
 pub mod lock;
+#[cfg(any(test, feature = "test-support"))]
+pub mod lock_wait;
 pub mod metrics;
 pub mod pagination;
 mod pause_point;

@@ -1,6 +1,7 @@
 //! Driver races on `PostgreSQL` and `MySQL` (feature `database-container-tests`).
 
 use super::*;
+use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use std::time::Duration;
 use tokio::sync::Notify;
 
@@ -163,23 +164,25 @@ pub(super) async fn assert_one_winner_for_same_owner_reacquire(db: &DatabaseConn
 
 /// Deterministic same-owner race on `PostgreSQL`: a holder locks the lease
 /// row, so both contenders read generation 1 (plain reads are not blocked)
-/// and then queue their compare-and-set `UPDATE` behind the lock. The probe
-/// confirms both are blocked by the holder's own connection before it
-/// commits. Exactly one may win; the other re-evaluates
-/// `generation = 1`, matches nothing and stays standby. The second waiter
-/// queues behind the first one's tuple lock, so the probe counts every
-/// blocked session in this test's private database rather than only those
-/// blocked directly by the holder.
+/// and then queue their compare-and-set `UPDATE` behind the lock. Each
+/// contender has a store on a connection of its own, and the probe sees both
+/// sessions waiting before the holder commits (the second waits on the first
+/// one's tuple lock, a lock wait too). Exactly one may win; the other
+/// re-evaluates `generation = 1`, matches nothing and stays standby.
 ///
 /// `MySQL` cannot be staged this way: its `INSERT` duplicate check takes a
 /// shared lock and blocks before the read, so the contenders would proceed
 /// in arbitrary order after the release.
 pub(super) async fn assert_same_owner_contenders_reading_one_generation_have_one_winner(
-    db: &DatabaseConnection,
+    database: &TestDatabase,
 ) {
+    let db = &database.db;
     reset(db).await;
     let store = races_store(db).await;
     acquire(&store, "node-a", start(), 30).await;
+    let (first_db, first_session) = contender_connection(database).await;
+    let (second_db, second_session) = contender_connection(database).await;
+    let (first_store, second_store) = (races_store(&first_db).await, races_store(&second_db).await);
     let locked = Notify::new();
     let release_holder = Notify::new();
 
@@ -196,26 +199,18 @@ pub(super) async fn assert_same_owner_contenders_reading_one_generation_have_one
     });
     let contenders = async {
         locked.notified().await;
-        let blocked_sql = "SELECT COUNT(*)::bigint FROM pg_stat_activity \
-                           WHERE datname = current_database() \
-                           AND cardinality(pg_blocking_pids(pid)) > 0";
         let now = start();
-        let first = acquire(&store, "node-a", now, 30);
-        let second = acquire(&store, "node-a", now, 30);
+        let first = acquire(&first_store, "node-a", now, 30);
+        let second = acquire(&second_store, "node-a", now, 30);
         let both = async { tokio::join!(first, second) };
         tokio::pin!(both);
-        loop {
-            let blocked = async {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-                scalar(db, blocked_sql).await >= 2
-            };
-            tokio::select! {
-                result = &mut both => {
-                    panic!("a contender finished while the row lock was held: {result:?}")
-                }
-                blocked = blocked => if blocked { break; }
-            }
-        }
+        wait_for_lock_waiter(
+            db,
+            &[first_session, second_session],
+            &mut both,
+            "both contenders wait for the holder's row lock",
+        )
+        .await;
         release_holder.notify_one();
         both.await
     };
@@ -310,64 +305,34 @@ pub(super) async fn assert_takeover_and_renewal_exclude_each_other(db: &Database
     }
 }
 
-/// Backend queries that identify the guarded transaction's connection and
-/// count sessions blocked by exactly that connection.
-pub(super) struct LockWaitProbe {
-    pub(super) holder_id_sql: &'static str,
-    /// `{holder}` is replaced by the holder's connection id.
-    pub(super) blocked_by_holder_sql: &'static str,
-}
-
-/// `PostgreSQL`: the sessions whose blockers include the holder.
-pub(super) const POSTGRES_LOCK_WAITS: LockWaitProbe = LockWaitProbe {
-    holder_id_sql: "SELECT pg_backend_pid()::bigint",
-    blocked_by_holder_sql: "SELECT COUNT(*)::bigint FROM pg_stat_activity \
-                            WHERE {holder} = ANY(pg_blocking_pids(pid))",
-};
-
-/// `MySQL`: the lock waits whose blocking thread is the holder's session, read from
-/// `performance_schema.data_lock_waits`, which the lock system fills live. Never
-/// `information_schema.innodb_trx` or `sys.innodb_lock_waits` (which joins it): `InnoDB` serves
-/// that table from a cache refreshed only when its last read is more than 100 ms old, so these
-/// 20 ms polls keep the first poll's snapshot and miss a wait that starts after it (#270).
-pub(super) const MYSQL_LOCK_WAITS: LockWaitProbe = LockWaitProbe {
-    holder_id_sql: "SELECT CAST(CONNECTION_ID() AS SIGNED)",
-    blocked_by_holder_sql: "SELECT CAST(COUNT(*) AS SIGNED) \
-                            FROM performance_schema.data_lock_waits w \
-                            JOIN performance_schema.threads t \
-                            ON t.THREAD_ID = w.BLOCKING_THREAD_ID \
-                            WHERE t.PROCESSLIST_ID = {holder}",
-};
-
-async fn scalar<C: ConnectionTrait>(db: &C, sql: &str) -> i64 {
-    db.query_one_raw(Statement::from_string(db.get_database_backend(), sql))
+/// A connection of its own for a contender, and its session for the lock-wait probe.
+async fn contender_connection(database: &TestDatabase) -> (DatabaseConnection, Session) {
+    let db = database.second_connection().await;
+    let session = Session::of(&db)
         .await
-        .expect("scalar query")
-        .expect("scalar row")
-        .try_get_by_index::<i64>(0)
-        .expect("scalar value")
+        .expect("session")
+        .expect("a server session");
+    (db, session)
 }
 
 /// A takeover that starts while the old leader's guarded transaction is open
-/// waits for that transaction: the takeover is observed blocked by the
-/// holder's own connection, the guarded write commits first, then the
-/// takeover gets the next generation and the old fence is rejected.
-pub(super) async fn assert_takeover_waits_for_open_guarded_transaction(
-    db: &DatabaseConnection,
-    probe: &LockWaitProbe,
-) {
+/// waits for that transaction: the takeover's session (a store on a connection
+/// of its own) is seen waiting for a lock, the guarded write commits first,
+/// then the takeover gets the next generation and the old fence is rejected.
+pub(super) async fn assert_takeover_waits_for_open_guarded_transaction(database: &TestDatabase) {
+    let db = &database.db;
     reset(db).await;
     let store = races_store(db).await;
+    let (contender_db, session) = contender_connection(database).await;
+    let contender_store = races_store(&contender_db).await;
     let now = start();
     acquire(&store, "node-a", now - chrono::Duration::seconds(60), 1).await;
     let leader_a = fence("node-a", 1);
-    let holder_id = std::sync::Mutex::new(None);
     let locked = Notify::new();
     let release_holder = Notify::new();
 
     let holder = with_transaction(db, async |txn| {
         store.store.check_fence_in(txn, &leader_a).await?;
-        *holder_id.lock().expect("holder id") = Some(scalar(txn, probe.holder_id_sql).await);
         locked.notify_one();
         release_holder.notified().await;
         txn.execute_unprepared("INSERT INTO guarded_writes (id) VALUES (1)")
@@ -377,24 +342,15 @@ pub(super) async fn assert_takeover_waits_for_open_guarded_transaction(
     });
     let contender = async {
         locked.notified().await;
-        let holder = holder_id.lock().expect("holder id").expect("holder id set");
-        let blocked_sql = probe
-            .blocked_by_holder_sql
-            .replace("{holder}", &holder.to_string());
-        let takeover = acquire(&store, "node-b", start(), 30);
+        let takeover = acquire(&contender_store, "node-b", start(), 30);
         tokio::pin!(takeover);
-        loop {
-            let blocked = async {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-                scalar(db, &blocked_sql).await > 0
-            };
-            tokio::select! {
-                result = &mut takeover => {
-                    panic!("the takeover finished while the guarded transaction was open: {result:?}")
-                }
-                blocked = blocked => if blocked { break; }
-            }
-        }
+        wait_for_lock_waiter(
+            db,
+            &[session],
+            &mut takeover,
+            "the takeover waits for the open guarded transaction",
+        )
+        .await;
         release_holder.notify_one();
         takeover.await
     };
@@ -418,19 +374,21 @@ pub(super) async fn assert_takeover_waits_for_open_guarded_transaction(
 /// The deterministic version of the stale-read race (#280): a takeover reads the expired row
 /// (generation 1) and pauses before its compare-and-set (`runtime_lease_acquire.after_read`);
 /// only then does the old leader open its guarded transaction, whose fence check still passes.
-/// Released, the takeover's compare-and-set waits for that transaction's row lock (seen blocked
-/// by the holder's own session, and not finished), so the guarded write commits first; then the
+/// Released, the takeover's compare-and-set waits for that transaction's row lock (its session,
+/// on a connection of its own, seen waiting, and not finished), so the guarded write commits first; then the
 /// takeover lands on generation 2, the old fence is refused and the new owner is the current
 /// holder. Without the lock in `check_fence_in` the takeover finishes while the guarded
 /// transaction is open, and this fails.
 pub(super) async fn assert_a_takeover_that_read_first_waits_for_the_guarded_transaction(
-    db: &DatabaseConnection,
-    probe: &LockWaitProbe,
+    database: &TestDatabase,
 ) {
     use aster_forge_db::interleave::Scenario;
 
+    let db = &database.db;
     reset(db).await;
     let store = races_store(db).await;
+    let (contender_db, session) = contender_connection(database).await;
+    let claimant = races_store(&contender_db).await;
     let start = utc("2026-06-01T12:00:00Z");
     assert_eq!(
         acquire(&store, "node-a", start, 1).await,
@@ -443,18 +401,20 @@ pub(super) async fn assert_a_takeover_that_read_first_waits_for_the_guarded_tran
     let after_read = scenario
         .arm("runtime_lease_acquire.after_read")
         .expect("arm");
-    let claimant = store.clone();
-    let takeover = scenario.spawn("takeover", async move {
-        acquire(&claimant, "node-b", later, 30).await
-    });
+    // Joined in a task of its own, so the probe can poll it as the contender.
+    let mut takeover = tokio::spawn(
+        scenario
+            .spawn("takeover", async move {
+                acquire(&claimant, "node-b", later, 30).await
+            })
+            .join(),
+    );
     let paused = after_read.reached().await.expect("the takeover has read");
 
-    let holder_id = std::sync::Mutex::new(None);
     let locked = Notify::new();
     let release_holder = Notify::new();
     let guarded = with_transaction(db, async |txn| {
         store.store.check_fence_in(txn, &leader_a).await?;
-        *holder_id.lock().expect("holder id") = Some(scalar(txn, probe.holder_id_sql).await);
         locked.notify_one();
         release_holder.notified().await;
         txn.execute_unprepared("INSERT INTO guarded_writes (id) VALUES (1)")
@@ -464,21 +424,14 @@ pub(super) async fn assert_a_takeover_that_read_first_waits_for_the_guarded_tran
     });
     let contender = async {
         locked.notified().await;
-        let holder = holder_id.lock().expect("holder id").expect("holder id set");
-        let blocked_sql = probe
-            .blocked_by_holder_sql
-            .replace("{holder}", &holder.to_string());
         paused.release();
-        loop {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            assert!(
-                !takeover.is_finished(),
-                "the takeover finished while the guarded transaction was open"
-            );
-            if scalar(db, &blocked_sql).await > 0 {
-                break;
-            }
-        }
+        wait_for_lock_waiter(
+            db,
+            &[session],
+            &mut takeover,
+            "the takeover waits for the guarded transaction it read before",
+        )
+        .await;
         release_holder.notify_one();
     };
     let (guarded, ()) = tokio::time::timeout(COORDINATION_TIMEOUT, async {
@@ -489,7 +442,10 @@ pub(super) async fn assert_a_takeover_that_read_first_waits_for_the_guarded_tran
 
     guarded.expect("the guarded write commits before the takeover");
     assert_eq!(
-        takeover.join().await.expect("takeover task"),
+        takeover
+            .await
+            .expect("takeover task")
+            .expect("takeover joins"),
         RuntimeLeaseAcquire::Acquired { generation: 2 }
     );
     assert_eq!(guarded_rows(db).await, vec![1]);

@@ -18,8 +18,6 @@ mod database_support;
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
-#[cfg(feature = "database-container-tests")]
-use std::time::Duration;
 
 use aster_forge_auth::stage::Token;
 use aster_forge_auth::verification::{
@@ -31,14 +29,13 @@ use aster_forge_auth::{AccountId, DOMAIN, with_auth_transaction};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::clock::LockAwareClock;
 use aster_forge_db::interleave::Scenario;
+use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap};
 use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
 use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
 use database_support::{Backend, NoProduct, TestDatabase, lock};
 use hmac::{Hmac, KeyInit as _, Mac as _};
-#[cfg(feature = "database-container-tests")]
-use sea_orm::DatabaseBackend;
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::SchemaManager;
 use sha2::Sha256;
@@ -1028,29 +1025,6 @@ async fn issue_task(db: DatabaseConnection, store: VerificationTokenStore) -> Ou
     issued
 }
 
-/// Returns once `task` waits for a row lock, seen in the backend's lock-wait view; panics if it
-/// finishes instead or never waits. `SQLite` serializes write transactions on its database lock
-/// (structurally: they begin `IMMEDIATE`), so it has no row-lock wait to observe and returns at
-/// once: the interleaving's outcome there is the same whenever the contender runs. Without the
-/// container backends only `SQLite` runs, so the callers skip it.
-#[cfg(feature = "database-container-tests")]
-async fn wait_for_lock(database: &TestDatabase, task: &impl Fn() -> bool) {
-    if database.backend() == DatabaseBackend::Sqlite {
-        return;
-    }
-    for _ in 0..3_000 {
-        if database.lock_waiters().await > 0 {
-            return;
-        }
-        assert!(
-            !task(),
-            "the contender finished without waiting for the lock"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("the contender never waited for the row lock");
-}
-
 /// D1 (`PostgreSQL` and `MySQL`): an issue that waited for the row lock records the time after
 /// the wait. Another transaction holds the row `FOR UPDATE`; the issue waits for it, seen in the
 /// lock-wait view. The clock reads `T0` while the lock is held and `T0 + 7` once it is released
@@ -1079,22 +1053,18 @@ async fn the_clock_is_read_after_the_lock(backend: Backend) {
         ))
         .await
         .expect("lock the row");
-    let issue = tokio::spawn(issue_task(waiter, waiting));
-    // Until the issue waits for the lock, or reads the clock while it is held (reported below);
-    // never either is a failure, before the lock is released.
-    let mut observed = false;
-    for _ in 0..3_000 {
-        if clock.reads_while_held() > 0 || database.lock_waiters().await > 0 {
-            observed = true;
-            break;
-        }
-        assert!(
-            !issue.is_finished(),
-            "the issue finished without waiting for the lock"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(observed, "the issue never waited for the row lock");
+    let session = Session::of(&waiter)
+        .await
+        .expect("session")
+        .expect("a server session");
+    let mut issue = tokio::spawn(issue_task(waiter, waiting));
+    wait_for_lock_waiter(
+        &database.db,
+        &[session],
+        &mut issue,
+        "the issue waits for the row lock",
+    )
+    .await;
     clock.release();
     aster_forge_db::transaction::commit(holding)
         .await
@@ -1150,6 +1120,7 @@ async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend) {
 
     locked.pass(1);
     let issuer_db = connections.remove(0);
+    let issuer_session = Session::of(&issuer_db).await.expect("session");
     let (issuer_store, issuer_target) = (store.clone(), new.clone());
     let issuer = scenario.spawn("issuer", async move {
         let issued = as_account!(&issuer_db, ALICE, |subject, token| issuer_store
@@ -1163,9 +1134,17 @@ async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend) {
         issuer_db.close().await.expect("close");
         issued
     });
-    // The re-issue waits for the consumer's lock.
-    #[cfg(feature = "database-container-tests")]
-    wait_for_lock(&database, &|| issuer.is_finished()).await;
+    // The re-issue waits for the consumer's lock (`SQLite` has no session to observe).
+    let mut issuer = tokio::spawn(issuer.join());
+    if let Some(session) = issuer_session {
+        wait_for_lock_waiter(
+            &database.db,
+            &[session],
+            &mut issuer,
+            "the re-issue waits for the consumer's lock",
+        )
+        .await;
+    }
     consumer_holds.release();
     let record = consumer
         .join()
@@ -1175,7 +1154,11 @@ async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend) {
         .expect("the consumer consumed the issue it found");
     assert_eq!(record.target(), Some(&old));
     assert_eq!(record.issue_id(), first.issue_id());
-    let second = issuer.join().await.expect("issuer").expect("re-issued");
+    let second = issuer
+        .await
+        .expect("task")
+        .expect("issuer")
+        .expect("re-issued");
     let record = confirm_link(
         &database.db,
         &store,
@@ -1209,6 +1192,7 @@ async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
     let issuer_holds = locked.reached().await.expect("the issuer holds the row");
     locked.pass(1);
     let consumer_db = connections.remove(0);
+    let consumer_session = Session::of(&consumer_db).await.expect("session");
     let consumer_store = store.clone();
     let consumer = scenario.spawn("consumer", async move {
         let record = as_account!(&consumer_db, ALICE, |_subject, token| consumer_store
@@ -1216,15 +1200,23 @@ async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
         consumer_db.close().await.expect("close");
         record
     });
-    // The consumer waits for the issuer's lock.
-    #[cfg(feature = "database-container-tests")]
-    wait_for_lock(&database, &|| consumer.is_finished()).await;
+    // The consumer waits for the issuer's lock (`SQLite` has no session to observe).
+    let mut consumer = tokio::spawn(consumer.join());
+    if let Some(session) = consumer_session {
+        wait_for_lock_waiter(
+            &database.db,
+            &[session],
+            &mut consumer,
+            "the consumer waits for the issuer's lock",
+        )
+        .await;
+    }
     issuer_holds.release();
     let second = issuer.join().await.expect("issuer").expect("re-issued");
     assert!(
         consumer
-            .join()
             .await
+            .expect("task")
             .expect("consumer")
             .expect("consume")
             .is_none(),

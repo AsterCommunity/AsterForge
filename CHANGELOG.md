@@ -49,6 +49,21 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **One lock-wait probe for tests: `aster_forge_db::lock_wait` (`test-support`, #270)** —
+  `Session::of` (the session of a pool of exactly one connection; `None` on `SQLite`),
+  `is_waiting`, `wait_for_lock_waiter` (polls every 20 ms for up to 30 s while it drives the
+  contender, and panics with `LockEvidence` if the contender finishes first or never waits),
+  `LockEvidence::capture`, `short_lock_waits` (`SQLite` `busy_timeout` 50 ms, `PostgreSQL`
+  `lock_timeout` 50 ms, `MySQL` both `innodb_lock_wait_timeout` and `lock_wait_timeout` 1 s) and
+  `assert_contends` (a retryable `LockTimeout`; a success fails). On `MySQL` it reads only
+  `performance_schema.data_lock_waits` and pending `metadata_locks` by thread: the hand-written
+  probes it replaces in config, runtime, tasks, auth and external_auth read
+  `information_schema.innodb_trx` or counted waiters per database, and `InnoDB`'s cache behind
+  `innodb_trx` never showed a wait that started after the first 20 ms poll (the CI flake of
+  #270). runtime's and tasks' short waits set only `lock_wait_timeout`, so a row lock waited
+  50 s. `scripts/ci/check-lock-wait-views.py` (in "Format and workspace policies") refuses
+  `innodb_trx`, `innodb_lock_waits` and `data_lock_waits` in any other `.rs` file. New test set
+  `lock-wait`.
 - **One wall clock for Forge (breaking, #219)** — `aster_forge_utils::time` holds the one
   `Clock` trait (`fn now(&self) -> chrono::DateTime<Utc>`), `SystemClock` and, behind the new
   test-only feature `test-support`, `ManualClock` (`new`/`set`/`advance`; a negative `advance`

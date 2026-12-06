@@ -35,6 +35,7 @@ use aster_forge_db::DatabaseErrorKind;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::clock::LockAwareClock;
 use aster_forge_db::interleave::Scenario;
+use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap};
 use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
 use aster_forge_utils::time::Clock;
@@ -805,28 +806,6 @@ async fn concurrent_starts_have_one_winner(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Returns once `task` waits for a row lock, seen in the backend's lock-wait view; panics if it
-/// finishes instead or never waits. `SQLite` serializes write transactions on its database lock,
-/// so it has no row-lock wait to observe and returns at once. Without the container backends only
-/// `SQLite` runs, so the callers skip it.
-#[cfg(feature = "database-container-tests")]
-async fn wait_for_lock(database: &TestDatabase, task: &impl Fn() -> bool) {
-    if database.backend() == DatabaseBackend::Sqlite {
-        return;
-    }
-    for _ in 0..3_000 {
-        if database.lock_waiters().await > 0 {
-            return;
-        }
-        assert!(
-            !task(),
-            "the contender finished without waiting for the lock"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("the contender never waited for the row lock");
-}
-
 /// Two starts of the same two subjects, listed in opposite orders, queue instead of
 /// deadlocking: the first pauses after locking its first row, the second (listed the other way)
 /// then waits for that same row, because both lock in digest order. Without the order the
@@ -863,16 +842,30 @@ async fn overlapping_starts_in_opposite_orders_queue(backend: Backend) {
         .expect("the first holds its first row");
     // The first's second row and both of the second's go through.
     locked.pass(3);
-    let second = spawn("second", connections.remove(0), true);
-    #[cfg(feature = "database-container-tests")]
-    wait_for_lock(&database, &|| second.is_finished()).await;
+    let second_db = connections.remove(0);
+    let session = Session::of(&second_db).await.expect("session");
+    let mut second = tokio::spawn(spawn("second", second_db, true).join());
+    // `SQLite` has no session to observe.
+    if let Some(session) = session {
+        wait_for_lock_waiter(
+            &database.db,
+            &[session],
+            &mut second,
+            "the second waits for the first's row",
+        )
+        .await;
+    }
     first_holds.release();
     assert_eq!(
         first.join().await.expect("first").expect("no deadlock"),
         CooldownDecision::Started
     );
     assert_eq!(
-        second.join().await.expect("second").expect("no deadlock"),
+        second
+            .await
+            .expect("task")
+            .expect("second")
+            .expect("no deadlock"),
         cooling(60)
     );
     database.cleanup().await;
@@ -925,19 +918,34 @@ async fn separate_starts_in_one_order_queue(backend: Backend) {
     let first_holds = locked.reached().await.expect("the first holds flow 1");
     // The first's flow 2 and both of the second's rows go through.
     locked.pass(3);
-    let second = scenario.spawn(
-        "second",
-        start_in_two_calls(connections.remove(0), store.clone(), 1, 2),
+    let second_db = connections.remove(0);
+    let session = Session::of(&second_db).await.expect("session");
+    let mut second = tokio::spawn(
+        scenario
+            .spawn("second", start_in_two_calls(second_db, store.clone(), 1, 2))
+            .join(),
     );
-    #[cfg(feature = "database-container-tests")]
-    wait_for_lock(&database, &|| second.is_finished()).await;
+    // `SQLite` has no session to observe.
+    if let Some(session) = session {
+        wait_for_lock_waiter(
+            &database.db,
+            &[session],
+            &mut second,
+            "the second waits for flow 1",
+        )
+        .await;
+    }
     first_holds.release();
     assert_eq!(
         first.join().await.expect("first").expect("no deadlock"),
         [CooldownDecision::Started; 2]
     );
     assert_eq!(
-        second.join().await.expect("second").expect("no deadlock"),
+        second
+            .await
+            .expect("task")
+            .expect("second")
+            .expect("no deadlock"),
         [cooling(60), cooling(60)]
     );
     database.cleanup().await;
@@ -964,15 +972,27 @@ async fn separate_starts_in_opposite_orders_can_deadlock(backend: Backend) {
     let first_holds = locked.reached().await.expect("the first holds flow 1");
     // The second's flow 2, and the survivor's last row, go through.
     locked.pass(3);
-    let second = scenario.spawn(
-        "second",
-        start_in_two_calls(connections.remove(0), store.clone(), 2, 1),
+    let second_db = connections.remove(0);
+    let session = Session::of(&second_db)
+        .await
+        .expect("session")
+        .expect("a server session");
+    let mut second = tokio::spawn(
+        scenario
+            .spawn("second", start_in_two_calls(second_db, store.clone(), 2, 1))
+            .join(),
     );
-    wait_for_lock(&database, &|| second.is_finished()).await;
+    wait_for_lock_waiter(
+        &database.db,
+        &[session],
+        &mut second,
+        "the second waits for flow 1",
+    )
+    .await;
     first_holds.release();
     let outcomes = [
         first.join().await.expect("first"),
-        second.join().await.expect("second"),
+        second.await.expect("task").expect("second"),
     ];
     let deadlocked = outcomes
         .iter()
@@ -1032,7 +1052,11 @@ async fn the_clock_is_read_after_the_lock(backend: Backend) {
         .expect("lock the row");
     let clock = Arc::new(LockAwareClock::new(T0 + 30, T0 + 67));
     let task_store = ready_store(&database, clock.clone()).await;
-    let starting = tokio::spawn(async move {
+    let session = Session::of(&waiter)
+        .await
+        .expect("session")
+        .expect("a server session");
+    let mut starting = tokio::spawn(async move {
         let alice = address("alice@example.com");
         let decision = start_holding(
             &waiter,
@@ -1046,21 +1070,13 @@ async fn the_clock_is_read_after_the_lock(backend: Backend) {
         waiter.close().await.expect("close");
         decision
     });
-    // Until the start waits for the lock, or reads the clock while it is held (reported below);
-    // never either is a failure, before the lock is released.
-    let mut observed = false;
-    for _ in 0..3_000 {
-        if clock.reads_while_held() > 0 || database.lock_waiters().await > 0 {
-            observed = true;
-            break;
-        }
-        assert!(
-            !starting.is_finished(),
-            "the start finished without waiting for the lock"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(observed, "the start never waited for the row lock");
+    wait_for_lock_waiter(
+        &database.db,
+        &[session],
+        &mut starting,
+        "the start waits for the row lock",
+    )
+    .await;
     clock.release();
     aster_forge_db::transaction::commit(holding)
         .await

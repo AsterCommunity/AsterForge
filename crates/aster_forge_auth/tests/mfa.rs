@@ -33,6 +33,8 @@ use aster_forge_cache::{
 use aster_forge_crypto::MasterKey;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::clock::LockAwareClock;
+#[cfg(feature = "database-container-tests")]
+use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap, TableSpec};
 use aster_forge_db_migration::{
     CreateForgeTable, ForgeMigrationSet, ForgeMigrations, ForgeMigrationsError,
@@ -2004,6 +2006,10 @@ async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
 
     let mut connections = database.independent_connections(2).await;
     let waiter = connections.pop().expect("waiter");
+    let session = Session::of(&waiter)
+        .await
+        .expect("session")
+        .expect("a server session");
     let holder = connections.pop().expect("holder");
     let holding = hold_the_factor_lock(&holder).await;
     // 299 s after staging while the lock is held, 300 s once it is released.
@@ -2037,7 +2043,13 @@ async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
         finished = &mut confirmation => panic!("the confirmation ended before its budget: {finished:?}"),
         () = tokio::time::sleep(Duration::from_secs(30)) => panic!("the confirmation never reached its budget"),
     }
-    wait_until_blocked(&database, &clock).await;
+    wait_for_lock_waiter(
+        &database.db,
+        &[session],
+        &mut confirmation,
+        "the confirmation, past its budget, waits for the factor lock",
+    )
+    .await;
 
     clock.release();
     aster_forge_db::transaction::commit(holding)
@@ -2071,6 +2083,10 @@ async fn a_first_enrolment_reads_the_clock_after_its_insert(backend: Backend) {
     let store = ready_store(&database, clock.clone()).await;
     let mut connections = database.independent_connections(2).await;
     let waiter = connections.pop().expect("waiter");
+    let session = Session::of(&waiter)
+        .await
+        .expect("session")
+        .expect("a server session");
     let holder = connections.pop().expect("holder");
     let holding = aster_forge_db::transaction::begin(&holder)
         .await
@@ -2082,14 +2098,20 @@ async fn a_first_enrolment_reads_the_clock_after_its_insert(backend: Backend) {
         ))
         .await
         .expect("an uncommitted factor row");
-    let staging = tokio::spawn({
+    let mut staging = tokio::spawn({
         let (store, waiter) = (store.clone(), waiter.clone());
         async move {
             in_txn!(&waiter, ALICE, |auth| store
                 .stage_totp_in(&auth, "Aster", "alice"))
         }
     });
-    wait_until_blocked(&database, &clock).await;
+    wait_for_lock_waiter(
+        &database.db,
+        &[session],
+        &mut staging,
+        "the stage waits for the uncommitted factor row",
+    )
+    .await;
     clock.release();
     aster_forge_db::transaction::rollback(holding)
         .await
@@ -2159,23 +2181,6 @@ async fn hold_the_factor_lock(holder: &DatabaseConnection) -> sea_orm::DatabaseT
     .await
     .expect("lock the row");
     txn
-}
-
-/// Returns once the confirmation, past its budget, is waiting for the row lock, as the server's
-/// lock-wait view shows, or has read `clock` while the lock is held (a store reading the clock
-/// before the lock, which the caller then reports).
-#[cfg(feature = "database-container-tests")]
-async fn wait_until_blocked(database: &TestDatabase, clock: &LockAwareClock) {
-    for _ in 0..3_000 {
-        if clock.reads_while_held() > 0 {
-            return;
-        }
-        if database.lock_waiters().await > 0 {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("the confirmation never waited for the row lock");
 }
 
 /// The columns MFA compares are byte-exact on every backend (`ddl::binary_key`, which on `MySQL`

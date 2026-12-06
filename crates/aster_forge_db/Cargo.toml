@@ -141,6 +141,17 @@ services = ["postgres", "mysql"]
 tests = ["lock_witness"]
 checks = ["test"]
 
+# The lock-wait probe against real servers (#270): row and table-lock waiters are seen, also one
+# that starts waiting late; a session that is not blocked never is; a contender that finishes
+# first fails with the server's evidence; short lock waits end a row and a table-lock wait with a
+# retryable lock timeout (`lock_wait`).
+[[package.metadata.aster-forge.test]]
+name = "lock-wait"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["lock_wait"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
 # The default backend (rustls with aws-lc-rs); `test-support` and `database-container-tests` are
 # test-only.
@@ -198,8 +209,9 @@ rustls-ring = ["sqlx?/tls-rustls-ring-webpki", "aster_forge_tls/ring"]
 native-tls = ["sqlx?/tls-native-tls"]
 # Test-only: the tests that start PostgreSQL and MySQL containers, with their drivers.
 database-container-tests = ["test-support", "postgres", "mysql"]
-# Product test support: commit failure injection (`transaction::test_support`)
-# and live `pause_point!`s with the `interleave` scenario API. Without it,
+# Product test support: commit failure injection (`transaction::test_support`),
+# live `pause_point!`s with the `interleave` scenario API, the lock-wait probe
+# (`lock_wait`) and `clock::LockAwareClock`. Without it,
 # `pause_point!` expands to nothing.
 test-support = ["tokio/sync"]
 
@@ -241,6 +253,11 @@ required-features = ["database-container-tests"]
 [[test]]
 name = "transaction_backends"
 path = "tests/transaction_backends.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "lock_wait"
+path = "tests/lock_wait.rs"
 required-features = ["database-container-tests"]
 
 [lints]

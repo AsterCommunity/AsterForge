@@ -709,17 +709,6 @@ async fn assert_later_steps(
     );
 }
 
-/// The session setting that ends lock waits quickly.
-fn short_lock_waits(backend: Backend) -> &'static str {
-    match backend {
-        Backend::Sqlite => "PRAGMA busy_timeout = 50",
-        #[cfg(feature = "database-container-tests")]
-        Backend::Postgres => "SET lock_timeout = '50ms'",
-        #[cfg(feature = "database-container-tests")]
-        Backend::MySql => "SET SESSION lock_wait_timeout = 1",
-    }
-}
-
 /// Statements that lock every reader out of the lease table on one connection, and the one that
 /// lets them back in.
 fn reader_lock(backend: Backend) -> (&'static [&'static str], &'static str) {
@@ -807,8 +796,7 @@ async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backend: Backend
     migrate_runtime(&database.db).await.expect("migrate");
     // The store gets one connection whose lock waits end quickly, the locker another.
     let store_db = database.second_connection().await;
-    store_db
-        .execute_unprepared(short_lock_waits(backend))
+    aster_forge_db::lock_wait::short_lock_waits(&store_db)
         .await
         .expect("short lock waits");
     let store = store_on(&store_db).await;
@@ -1183,12 +1171,11 @@ async fn postgres_runtime_lease_table() {
     assert_generations_and_stale_writes(db).await;
     assert_one_winner_per_takeover(db).await;
     assert_one_winner_for_same_owner_reacquire(db).await;
-    assert_same_owner_contenders_reading_one_generation_have_one_winner(db).await;
+    assert_same_owner_contenders_reading_one_generation_have_one_winner(&database).await;
     assert_takeover_and_renewal_exclude_each_other(db).await;
     assert_schema_check_follows_search_path(db, &database.url().expect("url")).await;
-    assert_takeover_waits_for_open_guarded_transaction(db, &POSTGRES_LOCK_WAITS).await;
-    assert_a_takeover_that_read_first_waits_for_the_guarded_transaction(db, &POSTGRES_LOCK_WAITS)
-        .await;
+    assert_takeover_waits_for_open_guarded_transaction(&database).await;
+    assert_a_takeover_that_read_first_waits_for_the_guarded_transaction(&database).await;
     assert_current_holder_does_not_wait_for_the_fence_lock(db).await;
     database.cleanup().await;
 }
@@ -1204,9 +1191,8 @@ async fn mysql_runtime_lease_table() {
     assert_one_winner_per_takeover(db).await;
     assert_one_winner_for_same_owner_reacquire(db).await;
     assert_takeover_and_renewal_exclude_each_other(db).await;
-    assert_takeover_waits_for_open_guarded_transaction(db, &MYSQL_LOCK_WAITS).await;
-    assert_a_takeover_that_read_first_waits_for_the_guarded_transaction(db, &MYSQL_LOCK_WAITS)
-        .await;
+    assert_takeover_waits_for_open_guarded_transaction(&database).await;
+    assert_a_takeover_that_read_first_waits_for_the_guarded_transaction(&database).await;
     assert_current_holder_does_not_wait_for_the_fence_lock(db).await;
     database.cleanup().await;
 }

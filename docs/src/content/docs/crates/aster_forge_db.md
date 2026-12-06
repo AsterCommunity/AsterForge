@@ -72,8 +72,8 @@ SQLite 在所有构建里都走 sea-orm 的 `RETURNING` 路径（#293）：`sqli
 
 ### 测试专用 feature 与 release 构建
 
-`test-support`（`database-container-tests` 也会隐式开启它）把活的 `pause_point!`、`interleave` 场景 API 和
-`fail_commit` 提交失败注入编进二进制，只能在 `[dev-dependencies]` 里开启。若产品在普通 `[dependencies]` 里开启，
+`test-support`（`database-container-tests` 也会隐式开启它）把活的 `pause_point!`、`interleave` 场景 API、
+`fail_commit` 提交失败注入和锁等待探针 `lock_wait`（见「测试要求」）编进二进制，只能在 `[dev-dependencies]` 里开启。若产品在普通 `[dependencies]` 里开启，
 Cargo 的 feature 合并会把这些测试钩子带进发布产物，所以 `aster_forge_db` 的 `build.rs` 直接拒绝构建：
 
 - **检测条件**：feature 开启（`CARGO_FEATURE_TEST_SUPPORT`）**且** Cargo 的 `PROFILE` 为 `release`。`PROFILE`
@@ -867,6 +867,25 @@ let others = OtherDbStore::connect(&ready)?;
 - 锁见证在三种后端上由 `tests/lock_witness.rs`（集合 `lock-witness`）验证：被占用的主键和次级唯一键都返回 `None` 且事务
   继续，给定主键和生成主键的表都覆盖（MySQL 的 `CLIENT_FOUND_ROWS` 陷阱），未提交的插入、ensure 的行和加锁读到的行都让
   另一个事务等到锁超时。
+- 锁等待测试只用 `lock_wait`（`test-support`，#270），不要自己写探针：
+  - 竞争者用**只有一个连接的连接池**，在竞争开始前取 `Session::of`（`SQLite` 返回 `None`），再用
+    `wait_for_lock_waiter(observer, &[session], &mut contender, what)` 等到服务器显示它在等锁；多个竞争者各用一个
+    连接池、一起等。`Session::of` 和 `short_lock_waits` 拒绝多连接的池。竞争者是 future 本身或它的
+    `JoinHandle`；`Scenario` 任务用 `tokio::spawn(task.join())` 包一层。竞争者先结束、或 30 秒内没等锁时
+    panic，消息带 5 秒时和失败时的 `LockEvidence`（等待关系、锁、会话列表，MySQL 还有 `SHOW ENGINE INNODB
+    STATUS` 的事务段）。
+  - MySQL 上只读 `performance_schema.data_lock_waits`（行锁）和状态为 `PENDING` 的 `metadata_locks`
+    （`LOCK TABLES`、DDL），经 `threads.PROCESSLIST_ID` 关联；不读 `information_schema.innodb_trx` 或
+    `sys.innodb_lock_waits`：它们背后的缓存只有距上次读取超过 100 ms 才刷新，20 ms 一次的轮询会一直看到第一次
+    的快照，错过之后才开始的等待。`scripts/ci/check-lock-wait-views.py` 拒绝在模块之外的 `.rs` 文件里出现这些视图。
+    实测（MySQL 8.4 / PG 16，20 ms 轮询，竞争者在轮询开始后 0/300/600 ms 才开始等）：`data_lock_waits` 第
+    27/326/621 ms 看到，`innodb_trx` 和 `sys.innodb_lock_waits` 一直看不到；`metadata_locks` 看到 `LOCK TABLES`
+    的等待（27/330/609 ms），PostgreSQL `pg_stat_activity` 看到行锁（5/332/615 ms）和表锁（30/330/623 ms）。
+  - 需要竞争者快速失败时用 `short_lock_waits`（SQLite `busy_timeout` 50 ms，PostgreSQL `lock_timeout` 50 ms，
+    MySQL 同时设 `innodb_lock_wait_timeout` 和 `lock_wait_timeout` 为 1 秒，分别管行锁和元数据锁）加
+    `assert_contends`（必须是可重试的 `LockTimeout`，成功也算失败）。SQLite 在 `BEGIN IMMEDIATE` 处竞争，用
+    这一对断言。事务级的 `SET LOCAL` 留在测试里。
+  - `tests/lock_wait.rs`（测试集 `lock-wait`）在 PostgreSQL/MySQL 上验证探针，SQLite 部分在模块单元测试里。
 - 领域 store 的 D1 交错测试用 `clock::LockAwareClock`（`test-support`）：锁被另一个事务持有时读到 `while_held`、释放后读到
   `after`，并统计释放前的读取次数；store 应在锁之后读，所以释放前读取为 0、记录的是 `after`。
 
