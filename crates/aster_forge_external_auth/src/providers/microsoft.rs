@@ -210,6 +210,8 @@ async fn exchange_microsoft_callback(
     callback: ExternalAuthCallback,
 ) -> Result<ExternalAuthProfile> {
     let (nonce, pkce_verifier) = stored_nonce_and_verifier(&callback)?;
+    // The stored redirect URI is checked as stored state before it builds the client.
+    let redirect_uri = stored_redirect_uri(&callback.redirect_uri)?;
     let metadata = discover_microsoft_provider(provider).await?;
     let client = build_client_from_metadata(provider, &callback.redirect_uri, metadata.clone())?;
     let http_client = oidc_http_client(provider)?;
@@ -218,9 +220,7 @@ async fn exchange_microsoft_callback(
         .map_err(no_token_endpoint)?;
     let token_response = token_request
         .set_pkce_verifier(openidconnect::PkceCodeVerifier::new(pkce_verifier))
-        .set_redirect_uri(std::borrow::Cow::Owned(stored_redirect_uri(
-            &callback.redirect_uri,
-        )?))
+        .set_redirect_uri(std::borrow::Cow::Owned(redirect_uri))
         .request_async(&http_client)
         .await
         .map_err(token_exchange_failed)?;

@@ -258,10 +258,10 @@ registry.register(driver)?;
 
 | 变体 | 含义 | 建议映射 |
 | --- | --- | --- |
-| `InvalidInput { field, problem }` | provider 设置或提交值（`return_path`、`flow_token`）被拒绝 | 管理端保存、测试时是校验错误；登录时说明已存的 provider 配置不可用，是配置错误 |
+| `InvalidInput { field, problem }` | provider 设置或提交值（`return_path`、`flow_token`）被拒绝 | 提交值（`return_path`、`flow_token`）被拒绝是请求的校验错误，客户端改正后重新提交；provider 设置被拒绝时，管理端保存、测试中是校验错误，登录中说明已存的 provider 配置不可用，是配置错误 |
 | `DriverNotRegistered`、`DriverAlreadyRegistered`、`DriverDescriptorMismatch` | 产品的 registry 装配问题 | 配置错误 |
 | `ProtocolMismatch` | provider 行的协议与 driver 不符 | 校验错误 |
-| `Provider(ProviderFailure)` | provider 失败、拒绝或返回不可用的数据 | `failure.step().is_discovery()` 为真（discovery、JWKS）是配置问题，其余步骤是登录凭据被拒 |
+| `Provider(ProviderFailure)` | provider 失败、拒绝或返回不可用的数据 | 先看 `problem()`：`Request`（连接、超时、TLS）是 provider 暂时不可达，不是凭据问题。其余问题再看 `step()`：`is_discovery()` 为真（discovery、JWKS）是配置问题，登录步骤是凭据被拒或 provider 返回了不可用的数据 |
 | `InvalidStored { field, problem }` | 产品存的流程状态（`nonce`、`pkce_verifier`、`redirect_uri`）、provider `options` 或 `allowed_domains` 缺失或损坏 | 内部 / 存储错误 |
 | `HttpClient`、`Tls` | fallback HTTP client 构建失败、构建缺 TLS 后端 | 内部 / 配置错误 |
 

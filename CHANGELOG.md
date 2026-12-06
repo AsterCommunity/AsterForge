@@ -1135,8 +1135,10 @@ cutover: stop old instances before the new one migrates. (#139)
     derive `Debug`.
 
   Product adoption: Drive's and Yggdrasil's `From<ExternalAuthError>` match the new variants
-  (`InvalidInput` → validation, or configuration during a sign-in; `Provider` → invalid
-  credentials, or validation when `step().is_discovery()`; `InvalidStored` → their stored-state
+  (`InvalidInput` → validation, or configuration when a stored provider setting is refused
+  during a sign-in; `Provider` → unavailable when `problem()` is `Request`, otherwise validation
+  when `step().is_discovery()` and invalid credentials for the sign-in steps; `InvalidStored` →
+  their stored-state
   error; `Driver*` → configuration), and their tests build typed errors instead of calling the
   removed constructors; Drive's `ProfileDriver` test double returns
   `ProviderFailure::new(..).into()` instead of `auth_invalid_credentials`; Drive's

@@ -123,6 +123,8 @@ impl ExternalAuthProviderDriver for OidcProviderDriver {
         callback: ExternalAuthCallback,
     ) -> Result<ExternalAuthProfile> {
         let (nonce, pkce_verifier) = stored_nonce_and_verifier(&callback)?;
+        // The stored redirect URI is checked as stored state before it builds the client.
+        let redirect_uri = stored_redirect_uri(&callback.redirect_uri)?;
         let client = build_client(provider, &callback.redirect_uri).await?;
         let http_client = oidc_http_client(provider)?;
         let token_request = client
@@ -130,7 +132,7 @@ impl ExternalAuthProviderDriver for OidcProviderDriver {
             .map_err(no_token_endpoint)?;
         let token_response = token_request
             .set_pkce_verifier(PkceCodeVerifier::new(pkce_verifier))
-            .set_redirect_uri(Cow::Owned(stored_redirect_uri(&callback.redirect_uri)?))
+            .set_redirect_uri(Cow::Owned(redirect_uri))
             .request_async(&http_client)
             .await
             .map_err(token_exchange_failed)?;
@@ -469,6 +471,36 @@ pub(super) fn profile_from_id_token(
 #[cfg(test)]
 mod injected_transport_tests {
     use super::*;
+
+    /// A stored callback whose state is missing or malformed fails as stored state before any
+    /// request (the issuer is unreachable, so a discovery attempt would fail differently).
+    #[tokio::test]
+    async fn callback_state_is_checked_as_stored_state_before_discovery() {
+        let mut provider = crate::registry::tests_for_transport_config();
+        provider.issuer_url = Some("http://127.0.0.1:1".to_string());
+        let callback = |nonce: Option<&str>, redirect_uri: &str| ExternalAuthCallback {
+            code: "code".to_string(),
+            nonce: nonce.map(str::to_string),
+            pkce_verifier: Some("verifier".to_string()),
+            redirect_uri: redirect_uri.to_string(),
+        };
+        for (callback, field) in [
+            (callback(Some("nonce"), "not a url"), "redirect_uri"),
+            (callback(None, "http://localhost/callback"), "nonce"),
+        ] {
+            let error = OidcProviderDriver::new()
+                .exchange_callback(&provider, callback)
+                .await
+                .expect_err("the stored state is refused");
+            assert!(
+                matches!(
+                    error,
+                    ExternalAuthError::InvalidStored { field: found, .. } if found == field
+                ),
+                "{error:?}"
+            );
+        }
+    }
     #[test]
     fn invalid_fallback_ua_is_an_initialization_error_and_debug_redacts_credentials() {
         let mut provider = crate::registry::tests_for_transport_config();
