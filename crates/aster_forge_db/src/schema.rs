@@ -84,7 +84,7 @@ impl TableSpec {
 /// [`ForgeStore::connect`], without querying the database again.
 ///
 /// It also carries the clock every store built from it reads, as a
-/// [`StoreClock`](crate::clock::StoreClock) (#286): [`SystemClock`](aster_forge_utils::time::SystemClock) unless [`Self::with_clock`]
+/// [`StoreClock`] (#286): [`SystemClock`](aster_forge_utils::time::SystemClock) unless [`Self::with_clock`]
 /// set the product's own. Set it once, before connecting any store; a clone keeps the clock it
 /// was cloned with.
 ///
@@ -105,7 +105,7 @@ pub struct ForgeReady {
 impl ForgeReady {
     /// The same proof, with `clock` as the clock of every store built from it (a test's
     /// `ManualClock`, or a product's own [`Clock`]). The stores read it only after their locks
-    /// ([`StoreClock`](crate::clock::StoreClock)); the product keeps its own handle for its own
+    /// ([`StoreClock`]); the product keeps its own handle for its own
     /// reads.
     ///
     /// ```ignore
@@ -190,7 +190,7 @@ impl<S> Verified<S> {
 
     /// The verified connection and the store's clock, for the store to keep. A store that reads
     /// no time drops the clock (`let (db, _clock) = proof.into_parts();`); one that does keeps
-    /// it and reads it only through [`StoreClock::now`](crate::clock::StoreClock::now) after a
+    /// it and reads it only through [`StoreClock::now`] after a
     /// lock, never through a clock parameter of its methods.
     #[must_use]
     pub fn into_parts(self) -> (sea_orm::DatabaseConnection, StoreClock) {

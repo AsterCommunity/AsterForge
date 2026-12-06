@@ -23,7 +23,7 @@ type Key<E> = <<E as EntityTrait>::PrimaryKey as PrimaryKeyTrait>::ValueType;
 /// until the transaction ends (`PostgreSQL` and `MySQL` lock every row an `INSERT` writes; on
 /// `SQLite` the transaction's writer lock covers it). It borrows the transaction (`'t`).
 ///
-/// It is not [`Held`]: the clock is read for it only by [`Self::stamp`], which sets the row's
+/// It is not [`Held`](super::Held): the clock is read for it only by [`Self::stamp`], which sets the row's
 /// times and reports any failure as a [`StampError`], so an error after the insert can never pass
 /// for one before it.
 #[derive(Debug)]
