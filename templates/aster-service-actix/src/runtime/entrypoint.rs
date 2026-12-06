@@ -14,7 +14,15 @@ pub async fn run() -> io::Result<()> {
         env!("CARGO_PKG_REPOSITORY"),
     ));
 
-    let config = crate::config::load().map_err(to_io_error)?;
+    let config = match crate::config::load() {
+        Ok(config) => config,
+        Err(error) => {
+            // Logging is not set up yet, and the operator needs the parser's line and column.
+            // The detail can quote config values, so it goes to stderr only, never to a client.
+            eprintln!("{}: {}", env!("CARGO_PKG_NAME"), error.operator_detail());
+            std::process::exit(1);
+        }
+    };
     prepare_runtime_directories(&config).map_err(to_io_error)?;
     // Fails fast: an unopenable log file, an invalid `RUST_LOG` or a second subscriber stops
     // startup. Keep the guard until the process exits.

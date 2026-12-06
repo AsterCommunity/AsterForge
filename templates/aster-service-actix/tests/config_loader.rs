@@ -152,11 +152,79 @@ path = "logs/"
     }
     let error = service::config::load().expect_err("a directory is not a log file");
 
-    let message = error.to_string();
+    let message = error.operator_detail();
     assert!(
         message.contains("logging file output path `logs/` must end in a UTF-8 file name"),
         "{message}"
     );
+}
+
+const SENTINEL: &str = "SENTINEL-config-secret";
+
+/// Writes a config whose secret sits on a line with a TOML syntax error.
+fn write_unparseable_config(directory: &TestTempDir) -> std::path::PathBuf {
+    let config_path = directory.path().join("data").join("config.toml");
+    fs::create_dir_all(
+        config_path
+            .parent()
+            .expect("config path should have parent"),
+    )
+    .expect("create temp config dir");
+    fs::write(
+        &config_path,
+        format!("[server]\nhost = \"127.0.0.1\"\napi_key = \"{SENTINEL}\" oops\n"),
+    )
+    .expect("write config");
+    config_path
+}
+
+/// A parse error quotes the refused line, secret included: only the operator detail shows it.
+#[test]
+fn an_unparseable_config_is_reported_only_through_the_operator_detail() {
+    let _guard = EnvGuard::capture();
+    let directory = unique_project_temp_dir();
+    let config_path = write_unparseable_config(&directory);
+    unsafe {
+        std::env::set_var(service::config::CONFIG_ENV_VAR, &config_path);
+    }
+
+    let error = service::config::load().expect_err("the file does not parse");
+
+    let mut rendered = vec![error.to_string(), format!("{error:?}")];
+    let mut cause = std::error::Error::source(&error);
+    while let Some(link) = cause {
+        rendered.push(link.to_string());
+        rendered.push(format!("{link:?}"));
+        cause = link.source();
+    }
+    for text in &rendered {
+        assert!(!text.contains(SENTINEL), "{text}");
+    }
+    let detail = error.operator_detail();
+    assert!(detail.contains("line 3"), "{detail}");
+}
+
+/// The service refuses to start: the operator detail goes to stderr and the exit status is
+/// non-zero.
+#[test]
+fn startup_with_an_unparseable_config_prints_the_detail_and_exits_non_zero() {
+    let directory = unique_project_temp_dir();
+    let config_path = write_unparseable_config(&directory);
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_{{project-name}}"))
+        .env(service::config::CONFIG_ENV_VAR, &config_path)
+        .current_dir(directory.path())
+        .output()
+        .expect("run the service binary");
+
+    assert!(!output.status.success(), "{:?}", output.status);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("loading the configuration failed"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("line 3"), "{stderr}");
+    assert!(output.stdout.is_empty(), "nothing on stdout");
 }
 
 #[test]

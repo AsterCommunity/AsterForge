@@ -43,7 +43,10 @@ pub async fn prepare_task_temp_dir_in_root(temp_root: &str, lease: TaskLease) ->
     let task_temp_dir = task_token_temp_dir(temp_root, lease);
     tokio::fs::create_dir_all(&task_temp_dir)
         .await
-        .map_err(|error| TaskCoreError::io(format!("create task temp dir: {error}")))?;
+        .map_err(|source| TaskCoreError::Io {
+            operation: "creating the task temp dir",
+            source,
+        })?;
     aster_forge_logging::debug!(
         task_id = lease.task_id,
         processing_token = lease.processing_token,

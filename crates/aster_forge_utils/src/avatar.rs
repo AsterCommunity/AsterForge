@@ -39,8 +39,8 @@ pub fn gravatar_url(email: &str, size: u32, base_url: &str) -> String {
 ///
 /// # Errors
 ///
-/// Returns [`UtilsError::InvalidValue`](crate::UtilsError::InvalidValue) when the Gravatar base URL is malformed or
-/// unsupported.
+/// Returns [`UtilsError::InvalidUrl`](crate::UtilsError::InvalidUrl) when the Gravatar base URL
+/// is malformed or unsupported.
 pub fn normalize_gravatar_base_url_config_value(value: &str) -> Result<String> {
     normalize_http_base_url(
         value,
@@ -121,7 +121,10 @@ mod tests {
             assert!(
                 matches!(
                     normalize_gravatar_base_url_config_value(rejected),
-                    Err(UtilsError::InvalidValue(_))
+                    Err(UtilsError::InvalidUrl {
+                        field: "gravatar_base_url",
+                        ..
+                    })
                 ),
                 "{rejected} should be rejected as an invalid value"
             );

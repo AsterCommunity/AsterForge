@@ -72,14 +72,47 @@ fn profile_namespace_must_be_a_reverse_dns_identifier() {
     ] {
         let mut invalid = identity();
         invalid.profile_namespace = namespace.into();
-        let error = ValidatableConfig::validate(&invalid)
-            .unwrap_err()
-            .to_string();
+        let error = ValidatableConfig::validate(&invalid).unwrap_err();
+        let aster_forge_config::ConfigCoreError::InvalidSection {
+            section: "observability.identity.profile_namespace",
+            source,
+        } = &error
+        else {
+            panic!("{namespace:?}: {error:?}");
+        };
+        let rule = source
+            .downcast_ref::<aster_forge_utils::reverse_dns::ReverseDnsError>()
+            .unwrap_or_else(|| panic!("{namespace:?}: the rule is the source"));
+        for text in [error.to_string(), rule.to_string(), format!("{error:?}")] {
+            assert!(!text.contains(namespace), "{namespace:?}: {text}");
+        }
+    }
+    // The provider path keeps the rule from the source chain, still without the value.
+    #[cfg(feature = "backend-prometheus")]
+    {
+        let mut config = ObservabilityConfig::default();
+        config.prometheus.enabled = true;
+        let mut invalid = identity();
+        invalid.profile_namespace = "Com.secret".into();
+        let Err(error) = config.create_provider(invalid) else {
+            panic!("an invalid namespace must be refused");
+        };
+        // The typed chain: metrics error → config section error → the reverse-DNS rule.
+        let mut chain = vec![error.to_string()];
+        let mut cause = std::error::Error::source(&error);
+        while let Some(link) = cause {
+            chain.push(link.to_string());
+            cause = link.source();
+        }
         assert!(
-            error.contains("identity.profile_namespace must be a reverse-DNS namespace: "),
-            "{namespace:?}: {error}"
+            chain
+                .iter()
+                .any(|text| text.contains("reverse-DNS identifier")),
+            "{chain:?}"
         );
-        assert!(!error.contains(namespace), "{namespace:?}: {error}");
+        for text in chain.iter().chain([&format!("{error:?}")]) {
+            assert!(!text.contains("secret"), "{text}");
+        }
     }
     let mut valid = identity();
     valid.profile_namespace = "com.astercosm.drive".into();
@@ -284,7 +317,7 @@ fn enabled_basic_auth_requires_the_prometheus_endpoint_whatever_else_is_enabled(
         let error = ValidatableConfig::validate(&config).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "observability.prometheus.basic_auth requires the Prometheus endpoint"
+            "observability.prometheus.basic_auth requires observability.prometheus.enabled"
         );
     }
 

@@ -29,10 +29,6 @@ pub fn new_uuid() -> String {
     Uuid::new_v4().to_string()
 }
 
-fn unique_uuid_exhausted_message(value_name: &str) -> String {
-    format!("failed to create unique {value_name} UUID after {UNIQUE_UUID_MAX_ATTEMPTS} attempts")
-}
-
 /// Runs an operation with a business-unique UUID and caller-owned error type.
 ///
 /// The callback receives a fresh UUID candidate on every attempt. Returning
@@ -45,7 +41,7 @@ fn unique_uuid_exhausted_message(value_name: &str) -> String {
 /// Returns the callback's error immediately, or an `E` converted from [`crate::UtilsError`] after
 /// every candidate in [`UNIQUE_UUID_MAX_ATTEMPTS`] collides.
 pub async fn with_unique_uuid<F, Fut, T, E>(
-    value_name: &str,
+    field: &'static str,
     mut try_candidate: F,
 ) -> std::result::Result<T, E>
 where
@@ -59,7 +55,7 @@ where
             UniqueUuidAttempt::Accepted(value) => return Ok(value),
             UniqueUuidAttempt::Collision => {
                 aster_forge_logging::warn!(
-                    value_name,
+                    value_name = field,
                     attempt,
                     candidate = %candidate,
                     "uuid collision, retrying"
@@ -68,7 +64,11 @@ where
         }
     }
 
-    Err(crate::UtilsError::invalid_value(unique_uuid_exhausted_message(value_name)).into())
+    Err(crate::UtilsError::UniqueUuidExhausted {
+        field,
+        attempts: UNIQUE_UUID_MAX_ATTEMPTS,
+    }
+    .into())
 }
 
 /// Generates a business UUID and filters occupied candidates through caller-provided lookup.
@@ -82,7 +82,7 @@ where
 /// Returns the lookup callback's error immediately, or an `E` converted from
 /// [`crate::UtilsError`] when the UUID retry budget is exhausted.
 pub async fn new_best_effort_uuid<F, Fut, E>(
-    value_name: &str,
+    field: &'static str,
     mut is_taken: F,
 ) -> std::result::Result<Uuid, E>
 where
@@ -90,7 +90,7 @@ where
     Fut: Future<Output = std::result::Result<bool, E>>,
     E: From<crate::UtilsError>,
 {
-    with_unique_uuid(value_name, |candidate| {
+    with_unique_uuid(field, |candidate| {
         let taken = is_taken(candidate);
         async move {
             if taken.await? {
@@ -170,26 +170,26 @@ mod tests {
                 let attempts = Arc::clone(&attempts);
                 async move {
                     attempts.fetch_add(1, Ordering::SeqCst);
-                    Err(UtilsError::invalid_value("candidate check failed"))
+                    Err(UtilsError::PathOutsideBaseDir)
                 }
             }
         })
         .await;
 
         let error = result.expect_err("callback error should be returned");
-        assert!(matches!(error, UtilsError::InvalidValue(_)));
+        assert_eq!(error, UtilsError::PathOutsideBaseDir);
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
     }
 
     #[derive(Debug, PartialEq, Eq)]
     enum CustomUuidError {
         Callback,
-        Exhausted(String),
+        Exhausted(UtilsError),
     }
 
     impl From<UtilsError> for CustomUuidError {
         fn from(error: UtilsError) -> Self {
-            Self::Exhausted(error.to_string())
+            Self::Exhausted(error)
         }
     }
 
@@ -232,7 +232,10 @@ mod tests {
         assert_eq!(
             result,
             Err(CustomUuidError::Exhausted(
-                "failed to create unique custom value UUID after 5 attempts".to_string()
+                UtilsError::UniqueUuidExhausted {
+                    field: "custom value",
+                    attempts: UNIQUE_UUID_MAX_ATTEMPTS
+                }
             ))
         );
         assert_eq!(attempts.load(Ordering::SeqCst), UNIQUE_UUID_MAX_ATTEMPTS);
@@ -273,7 +276,13 @@ mod tests {
         .await;
 
         let error = result.expect_err("all candidates were reported as taken");
-        assert!(matches!(error, UtilsError::InvalidValue(_)));
+        assert_eq!(
+            error,
+            UtilsError::UniqueUuidExhausted {
+                field: "test value",
+                attempts: UNIQUE_UUID_MAX_ATTEMPTS
+            }
+        );
         assert_eq!(attempts.load(Ordering::SeqCst), UNIQUE_UUID_MAX_ATTEMPTS);
     }
 

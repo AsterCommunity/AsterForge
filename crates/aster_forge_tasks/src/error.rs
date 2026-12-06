@@ -1,20 +1,81 @@
 //! Error type used by product-neutral task helpers.
 
+use aster_forge_utils::json::JsonCodecError;
+
 /// Result type returned by shared task helpers.
 pub type Result<T> = std::result::Result<T, TaskCoreError>;
 
 /// Error returned by shared task helpers before product-level mapping.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+///
+/// `Display` is fixed text with task ids, kinds and bounded numbers; a wrapped cause is the
+/// `source()`.
+#[derive(Debug, thiserror::Error)]
 pub enum TaskCoreError {
-    /// A stored task value could not be decoded or serialized.
-    #[error("{0}")]
-    Codec(String),
-    /// A task step or registry lookup failed semantic validation.
-    #[error("{0}")]
-    InvalidValue(String),
-    /// Runtime filesystem work failed.
-    #[error("{0}")]
-    Io(String),
+    /// A task payload or result could not be serialized, or its stored JSON could not be parsed.
+    /// The source shows only `serde_json`'s category and position: its own text can quote payload
+    /// values ([`JsonCodecError::serde_error`] returns it, never to be logged).
+    #[error("{step} of a {kind} task failed")]
+    Codec {
+        /// What was being encoded or decoded.
+        step: TaskCodecStep,
+        /// The task kind, as the product displays it.
+        kind: String,
+        /// The persisted task, when the value was read from one.
+        task_id: Option<i64>,
+        /// The redacted `serde_json` error.
+        #[source]
+        source: JsonCodecError,
+    },
+    /// A stored task is not of the kind the spec decoding it handles.
+    #[error("task #{task_id} is not a {kind} task")]
+    KindMismatch {
+        /// The persisted task.
+        task_id: i64,
+        /// The kind the spec handles, as the product displays it.
+        kind: String,
+    },
+    /// The task's processing token is already `i64::MAX`, so it cannot be claimed again.
+    #[error("task #{task_id} processing token overflows")]
+    ProcessingTokenOverflow {
+        /// The persisted task.
+        task_id: i64,
+    },
+    /// The product's claim store returned more claims than were requested.
+    #[error("the claim store returned {claimed} claims for {max_claim} free slots")]
+    ClaimOverCapacity {
+        /// How many claims the store returned.
+        claimed: usize,
+        /// How many the request allowed.
+        max_claim: usize,
+    },
+    /// The product's claim store returned a claim outside the requested lane or kinds, with a
+    /// mismatched lease, or twice.
+    #[error("the claim store returned an invalid or duplicate claim for task #{task_id}")]
+    InvalidClaim {
+        /// The task of the refused claim.
+        task_id: i64,
+    },
+    /// A step key is not among the task's steps.
+    #[error("task step {key} not found")]
+    UnknownStep {
+        /// The step key.
+        key: String,
+    },
+    /// The consumer's drain and cancellation timeouts add up to more than `max_hours`.
+    #[error("the task consumer's shutdown budget exceeds {max_hours} hours")]
+    ShutdownBudgetTooLong {
+        /// The most hours allowed.
+        max_hours: u64,
+    },
+    /// Filesystem work for a task failed.
+    #[error("{operation} failed")]
+    Io {
+        /// What was being done, such as `creating the task temp dir`.
+        operation: &'static str,
+        /// The I/O error.
+        #[source]
+        source: std::io::Error,
+    },
     /// The current worker lost its processing lease to another worker.
     #[error("background task lease lost for task #{task_id} with token {processing_token}")]
     LeaseLost {
@@ -56,21 +117,6 @@ pub enum TaskCoreError {
 }
 
 impl TaskCoreError {
-    /// Creates a codec error.
-    pub fn codec(message: impl Into<String>) -> Self {
-        Self::Codec(message.into())
-    }
-
-    /// Creates an invalid-value error.
-    pub fn invalid_value(message: impl Into<String>) -> Self {
-        Self::InvalidValue(message.into())
-    }
-
-    /// Creates an I/O error.
-    pub fn io(message: impl Into<String>) -> Self {
-        Self::Io(message.into())
-    }
-
     /// Returns whether this error means the current worker lost its lease.
     #[must_use]
     pub const fn is_task_lease_lost(&self) -> bool {
@@ -94,4 +140,21 @@ impl TaskCoreError {
     pub const fn is_task_worker_shutdown_requested(&self) -> bool {
         matches!(self, Self::WorkerShutdownRequested { .. })
     }
+}
+
+/// What [`TaskCoreError::Codec`] was encoding or decoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TaskCodecStep {
+    /// Serializing a typed payload.
+    #[error("serializing the payload")]
+    SerializePayload,
+    /// Serializing a typed result.
+    #[error("serializing the result")]
+    SerializeResult,
+    /// Parsing a stored payload.
+    #[error("parsing the stored payload")]
+    ParsePayload,
+    /// Parsing a stored result.
+    #[error("parsing the stored result")]
+    ParseResult,
 }

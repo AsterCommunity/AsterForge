@@ -68,14 +68,15 @@ pub trait ConfigSections {
 /// their deserializer instead of duplicating that call sequence.
 ///
 /// # Errors
-/// Returns a parsing error mapped into [`ConfigCoreError`], or a section/root validation error.
+/// Returns [`ConfigCoreError::Load`] holding the loader's error (its text only through
+/// [`ConfigCoreError::operator_detail`]), or a section/root validation error.
 pub fn load_config<T, E, F>(loader: F) -> Result<T>
 where
     T: ConfigSections + ValidatableConfig,
-    E: std::fmt::Display,
+    E: std::error::Error + Send + Sync + 'static,
     F: FnOnce() -> std::result::Result<T, E>,
 {
-    let config = loader().map_err(|error| ConfigCoreError::invalid_value(error.to_string()))?;
+    let config = loader().map_err(|error| ConfigCoreError::Load(LoaderError::new(error)))?;
     config.validate_sections()?;
     config.validate()?;
     Ok(config)
@@ -134,7 +135,10 @@ mod store;
 mod system_config;
 mod value;
 
-pub use error::{ConfigCoreError, ConfigNotificationError, Result};
+pub use error::{
+    BoxedError, ConfigCoreError, ConfigDefinitionProblem, ConfigNotificationError,
+    ConfigSettingProblem, ConfigValueProblem, LoaderError, Result,
+};
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
 #[cfg(feature = "redis-pubsub")]

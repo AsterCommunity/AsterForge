@@ -17,7 +17,7 @@ use crate::{
     dav_supported_lock_element,
 };
 use aster_forge_utils::http_validators;
-use aster_forge_utils::url::parse_absolute_url;
+use aster_forge_utils::url::parse_url;
 
 /// Formats a DAV `creationdate` value as RFC 3339 UTC text.
 #[must_use]
@@ -950,7 +950,7 @@ fn uri_matches_policy(value: &str, policy: UriValidationPolicy) -> bool {
             .is_ok_and(|uri| uri.scheme().is_none() && uri.authority().is_none());
     }
     match policy.schemes {
-        UriSchemePolicy::Any => parse_absolute_url(value, "WebDAV live property").is_ok(),
+        UriSchemePolicy::Any => parse_url(value, "WebDAV live property").is_ok(),
         UriSchemePolicy::HttpOrHttps => value.parse::<http::Uri>().is_ok_and(|uri| {
             uri.scheme_str().is_some_and(|scheme| {
                 scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")

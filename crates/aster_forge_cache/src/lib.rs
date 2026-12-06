@@ -253,25 +253,24 @@ impl CacheConfig {
 
 impl aster_forge_config::ValidatableConfig for CacheConfig {
     fn validate(&self) -> aster_forge_config::Result<()> {
-        match self.normalized_backend().as_ref() {
-            "memory" => Ok(()),
+        use aster_forge_config::{ConfigCoreError, ConfigSettingProblem};
+
+        const ENDPOINT_REQUIRED: ConfigSettingProblem =
+            ConfigSettingProblem::RequiredForBackend { backend: "redis" };
+        let (field, problem) = match self.normalized_backend().as_ref() {
+            "memory" => return Ok(()),
             "redis" => match &self.endpoint {
                 CacheEndpoint::Url(endpoint) if endpoint.trim().is_empty() => {
-                    Err(aster_forge_config::ConfigCoreError::invalid_value(
-                        "cache.endpoint is required when cache.backend is redis",
-                    ))
+                    ("cache.endpoint", ENDPOINT_REQUIRED)
                 }
                 CacheEndpoint::Credentials { base_url, .. } if base_url.trim().is_empty() => {
-                    Err(aster_forge_config::ConfigCoreError::invalid_value(
-                        "cache.endpoint base_url is required when cache.backend is redis",
-                    ))
+                    ("cache.endpoint.base_url", ENDPOINT_REQUIRED)
                 }
-                _ => Ok(()),
+                _ => return Ok(()),
             },
-            backend => Err(aster_forge_config::ConfigCoreError::invalid_value(format!(
-                "unsupported cache.backend '{backend}'"
-            ))),
-        }
+            _ => ("cache.backend", ConfigSettingProblem::Unsupported),
+        };
+        Err(ConfigCoreError::InvalidSetting { field, problem })
     }
 }
 

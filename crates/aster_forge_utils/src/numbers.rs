@@ -1,8 +1,8 @@
 //! Checked numeric conversion helpers.
 //!
 //! Service code often crosses database, filesystem, and API boundaries that use different integer
-//! widths and signedness. These helpers make overflow and sign-loss checks explicit while producing
-//! consistent error messages for callers.
+//! widths and signedness. These helpers make overflow and sign-loss checks explicit and report
+//! [`UtilsError::InvalidNumber`] with the caller's field label and a [`NumberProblem`].
 
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -25,70 +25,114 @@ pub fn non_zero_u64(value: u64) -> NonZeroU64 {
     NonZeroU64::new(value).unwrap_or(NonZeroU64::MIN)
 }
 
+/// Why a number was refused. The number itself is never included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NumberProblem {
+    /// The value is negative where only non-negative values fit.
+    #[error("must not be negative")]
+    Negative,
+    /// The value is not finite (NaN or an infinity).
+    #[error("must be finite")]
+    NotFinite,
+    /// The value does not fit in the target type.
+    #[error("exceeds the {target} range")]
+    OutOfRange {
+        /// The target type, such as `i32` or `usize`.
+        target: &'static str,
+    },
+    /// The value is outside [`std::time::Duration`]'s range.
+    #[error("exceeds the duration range")]
+    DurationOverflow,
+    /// The total size of a chunked transfer is negative.
+    #[error("total size must not be negative")]
+    TotalSizeNegative,
+    /// The chunk size of a chunked transfer is zero or negative.
+    #[error("chunk size must be positive")]
+    ChunkSizeNotPositive,
+    /// The total size of a chunked transfer is too large to round up to whole chunks.
+    #[error("total size is too large")]
+    TotalSizeTooLarge,
+    /// A chunked transfer needs more chunks than an `i32` counts.
+    #[error("requires more chunks than an i32 counts")]
+    TooManyChunks,
+}
+
+const fn invalid(field: &'static str, problem: NumberProblem) -> UtilsError {
+    UtilsError::InvalidNumber { field, problem }
+}
+
+const fn out_of_range(field: &'static str, target: &'static str) -> UtilsError {
+    invalid(field, NumberProblem::OutOfRange { target })
+}
+
+/// The error for a signed value that does not fit in an unsigned `target`.
+const fn negative_or_out_of_range(
+    field: &'static str,
+    negative: bool,
+    target: &'static str,
+) -> UtilsError {
+    if negative {
+        invalid(field, NumberProblem::Negative)
+    } else {
+        out_of_range(field, target)
+    }
+}
+
 /// Converts a signed byte count to `usize`.
 ///
 /// # Errors
 ///
-/// Returns an error when `bytes` is negative or does not fit in `usize` on the current platform.
-pub fn bytes_to_usize(bytes: i64, value_name: &str) -> Result<usize> {
-    i64_to_usize(bytes, value_name)
+/// Returns [`UtilsError::InvalidNumber`] when `bytes` is negative or does not fit in `usize` on
+/// the current platform.
+pub fn bytes_to_usize(bytes: i64, field: &'static str) -> Result<usize> {
+    i64_to_usize(bytes, field)
 }
 
 /// Converts `i32` to `usize`.
 ///
 /// # Errors
 ///
-/// Returns an error when `value` is negative or does not fit in `usize` on the current platform.
-pub fn i32_to_usize(value: i32, value_name: &str) -> Result<usize> {
-    usize::try_from(value).map_err(|_| {
-        UtilsError::numeric_conversion(format!("{value_name} cannot be negative: {value}"))
-    })
+/// Returns [`UtilsError::InvalidNumber`] when `value` is negative or does not fit in `usize` on
+/// the current platform.
+pub fn i32_to_usize(value: i32, field: &'static str) -> Result<usize> {
+    usize::try_from(value).map_err(|_| negative_or_out_of_range(field, value < 0, "usize"))
 }
 
 /// Converts `i64` to `i32`.
 ///
 /// # Errors
 ///
-/// Returns an error when `value` is outside the `i32` range.
-pub fn i64_to_i32(value: i64, value_name: &str) -> Result<i32> {
-    i32::try_from(value).map_err(|_| {
-        UtilsError::numeric_conversion(format!("{value_name} is outside i32 range: {value}"))
-    })
+/// Returns [`UtilsError::InvalidNumber`] when `value` is outside the `i32` range.
+pub fn i64_to_i32(value: i64, field: &'static str) -> Result<i32> {
+    i32::try_from(value).map_err(|_| out_of_range(field, "i32"))
 }
 
 /// Converts `i64` to `usize`.
 ///
 /// # Errors
 ///
-/// Returns an error when `value` is negative or does not fit in `usize` on the current platform.
-pub fn i64_to_usize(value: i64, value_name: &str) -> Result<usize> {
-    usize::try_from(value).map_err(|_| {
-        UtilsError::numeric_conversion(format!(
-            "{value_name} exceeds platform usize range or is negative: {value}"
-        ))
-    })
+/// Returns [`UtilsError::InvalidNumber`] when `value` is negative or does not fit in `usize` on
+/// the current platform.
+pub fn i64_to_usize(value: i64, field: &'static str) -> Result<usize> {
+    usize::try_from(value).map_err(|_| negative_or_out_of_range(field, value < 0, "usize"))
 }
 
 /// Converts `i64` to `u64`.
 ///
 /// # Errors
 ///
-/// Returns an error when `value` is negative.
-pub fn i64_to_u64(value: i64, value_name: &str) -> Result<u64> {
-    u64::try_from(value).map_err(|_| {
-        UtilsError::numeric_conversion(format!("{value_name} cannot be negative: {value}"))
-    })
+/// Returns [`UtilsError::InvalidNumber`] when `value` is negative.
+pub fn i64_to_u64(value: i64, field: &'static str) -> Result<u64> {
+    u64::try_from(value).map_err(|_| invalid(field, NumberProblem::Negative))
 }
 
 /// Converts `u128` to `u64`.
 ///
 /// # Errors
 ///
-/// Returns an error when `value` exceeds [`u64::MAX`].
-pub fn u128_to_u64(value: u128, value_name: &str) -> Result<u64> {
-    u64::try_from(value).map_err(|_| {
-        UtilsError::numeric_conversion(format!("{value_name} exceeds u64 range: {value}"))
-    })
+/// Returns [`UtilsError::InvalidNumber`] when `value` exceeds [`u64::MAX`].
+pub fn u128_to_u64(value: u128, field: &'static str) -> Result<u64> {
+    u64::try_from(value).map_err(|_| out_of_range(field, "u64"))
 }
 
 /// Converts `u128` to `u64`, saturating values above `u64::MAX`.
@@ -101,43 +145,34 @@ pub fn u128_to_u64_saturating(value: u128) -> u64 {
 ///
 /// # Errors
 ///
-/// Returns an error when `seconds` is non-finite, negative, outside [`std::time::Duration`]'s
-/// range, cannot be rounded safely, or the rounded millisecond count exceeds [`u64::MAX`].
-pub fn f64_seconds_to_u64_millis(seconds: f64, value_name: &str) -> Result<u64> {
+/// Returns [`UtilsError::InvalidNumber`] when `seconds` is non-finite, negative, outside
+/// [`std::time::Duration`]'s range, cannot be rounded safely, or the rounded millisecond count
+/// exceeds [`u64::MAX`].
+pub fn f64_seconds_to_u64_millis(seconds: f64, field: &'static str) -> Result<u64> {
     if !seconds.is_finite() {
-        return Err(UtilsError::invalid_value(format!(
-            "{value_name} must be finite: {seconds}"
-        )));
+        return Err(invalid(field, NumberProblem::NotFinite));
     }
     if seconds < 0.0 {
-        return Err(UtilsError::invalid_value(format!(
-            "{value_name} cannot be negative: {seconds}"
-        )));
+        return Err(invalid(field, NumberProblem::Negative));
     }
 
-    let duration = std::time::Duration::try_from_secs_f64(seconds).map_err(|_| {
-        UtilsError::invalid_value(format!("{value_name} exceeds duration range: {seconds}"))
-    })?;
+    let duration = std::time::Duration::try_from_secs_f64(seconds)
+        .map_err(|_| invalid(field, NumberProblem::DurationOverflow))?;
     let rounded_duration = duration
         .checked_add(std::time::Duration::from_micros(500))
-        .ok_or_else(|| {
-            UtilsError::invalid_value(format!("{value_name} exceeds duration range: {seconds}"))
-        })?;
+        .ok_or(invalid(field, NumberProblem::DurationOverflow))?;
 
-    u128_to_u64(rounded_duration.as_millis(), value_name)
+    u128_to_u64(rounded_duration.as_millis(), field)
 }
 
 /// Converts `u32` to `usize`.
 ///
 /// # Errors
 ///
-/// Returns an error when `value` does not fit in `usize` on the current platform.
-pub fn u32_to_usize(value: u32, value_name: &str) -> Result<usize> {
-    usize::try_from(value).map_err(|_| {
-        UtilsError::numeric_conversion(format!(
-            "{value_name} exceeds platform usize range: {value}"
-        ))
-    })
+/// Returns [`UtilsError::InvalidNumber`] when `value` does not fit in `usize` on the current
+/// platform.
+pub fn u32_to_usize(value: u32, field: &'static str) -> Result<usize> {
+    usize::try_from(value).map_err(|_| out_of_range(field, "usize"))
 }
 
 /// Converts `u32` to `i64`.
@@ -152,46 +187,37 @@ pub fn u32_to_i64(value: u32) -> i64 {
 ///
 /// # Errors
 ///
-/// Returns an error when `value` exceeds [`i32::MAX`].
-pub fn u32_to_i32(value: u32, value_name: &str) -> Result<i32> {
-    i32::try_from(value).map_err(|_| {
-        UtilsError::numeric_conversion(format!("{value_name} exceeds i32 range: {value}"))
-    })
+/// Returns [`UtilsError::InvalidNumber`] when `value` exceeds [`i32::MAX`].
+pub fn u32_to_i32(value: u32, field: &'static str) -> Result<i32> {
+    i32::try_from(value).map_err(|_| out_of_range(field, "i32"))
 }
 
 /// Converts `u64` to `i64`.
 ///
 /// # Errors
 ///
-/// Returns an error when `value` exceeds [`i64::MAX`].
-pub fn u64_to_i64(value: u64, value_name: &str) -> Result<i64> {
-    i64::try_from(value).map_err(|_| {
-        UtilsError::numeric_conversion(format!("{value_name} exceeds i64 range: {value}"))
-    })
+/// Returns [`UtilsError::InvalidNumber`] when `value` exceeds [`i64::MAX`].
+pub fn u64_to_i64(value: u64, field: &'static str) -> Result<i64> {
+    i64::try_from(value).map_err(|_| out_of_range(field, "i64"))
 }
 
 /// Converts `u64` to `usize`.
 ///
 /// # Errors
 ///
-/// Returns an error when `value` does not fit in `usize` on the current platform.
-pub fn u64_to_usize(value: u64, value_name: &str) -> Result<usize> {
-    usize::try_from(value).map_err(|_| {
-        UtilsError::numeric_conversion(format!(
-            "{value_name} exceeds platform usize range: {value}"
-        ))
-    })
+/// Returns [`UtilsError::InvalidNumber`] when `value` does not fit in `usize` on the current
+/// platform.
+pub fn u64_to_usize(value: u64, field: &'static str) -> Result<usize> {
+    usize::try_from(value).map_err(|_| out_of_range(field, "usize"))
 }
 
 /// Converts `usize` to `i32`.
 ///
 /// # Errors
 ///
-/// Returns an error when `value` exceeds [`i32::MAX`].
-pub fn usize_to_i32(value: usize, value_name: &str) -> Result<i32> {
-    i32::try_from(value).map_err(|_| {
-        UtilsError::numeric_conversion(format!("{value_name} exceeds i32 range: {value}"))
-    })
+/// Returns [`UtilsError::InvalidNumber`] when `value` exceeds [`i32::MAX`].
+pub fn usize_to_i32(value: usize, field: &'static str) -> Result<i32> {
+    i32::try_from(value).map_err(|_| out_of_range(field, "i32"))
 }
 
 /// Converts `usize` values such as `Vec::len()` or byte-slice lengths to `i64`.
@@ -201,61 +227,52 @@ pub fn usize_to_i32(value: usize, value_name: &str) -> Result<i32> {
 ///
 /// # Errors
 ///
-/// Returns an error when `value` exceeds [`i64::MAX`].
-pub fn usize_to_i64(value: usize, value_name: &str) -> Result<i64> {
-    i64::try_from(value).map_err(|_| {
-        UtilsError::numeric_conversion(format!("{value_name} exceeds i64 range: {value}"))
-    })
+/// Returns [`UtilsError::InvalidNumber`] when `value` exceeds [`i64::MAX`].
+pub fn usize_to_i64(value: usize, field: &'static str) -> Result<i64> {
+    i64::try_from(value).map_err(|_| out_of_range(field, "i64"))
 }
 
 /// Converts `usize` to `u32`.
 ///
 /// # Errors
 ///
-/// Returns an error when `value` exceeds [`u32::MAX`].
-pub fn usize_to_u32(value: usize, value_name: &str) -> Result<u32> {
-    u32::try_from(value).map_err(|_| {
-        UtilsError::numeric_conversion(format!("{value_name} exceeds u32 range: {value}"))
-    })
+/// Returns [`UtilsError::InvalidNumber`] when `value` exceeds [`u32::MAX`].
+pub fn usize_to_u32(value: usize, field: &'static str) -> Result<u32> {
+    u32::try_from(value).map_err(|_| out_of_range(field, "u32"))
 }
 
 /// Converts `usize` to `u64`.
 ///
 /// # Errors
 ///
-/// Returns an error when `value` does not fit in `u64` on the current platform.
-pub fn usize_to_u64(value: usize, value_name: &str) -> Result<u64> {
-    u64::try_from(value).map_err(|_| {
-        UtilsError::numeric_conversion(format!("{value_name} exceeds u64 range: {value}"))
-    })
+/// Returns [`UtilsError::InvalidNumber`] when `value` does not fit in `u64` on the current
+/// platform.
+pub fn usize_to_u64(value: usize, field: &'static str) -> Result<u64> {
+    u64::try_from(value).map_err(|_| out_of_range(field, "u64"))
 }
 
 /// Calculates the number of chunks needed to cover `total_size`.
 ///
+/// `field` labels the transfer in the error, such as `chunked upload`.
+///
 /// # Errors
 ///
-/// Returns an error when `total_size` is negative, `chunk_size` is not positive, the rounding
-/// addition overflows, or the resulting chunk count does not fit in `i32`.
-pub fn calc_total_chunks(total_size: i64, chunk_size: i64, context: &str) -> Result<i32> {
+/// Returns [`UtilsError::InvalidNumber`] when `total_size` is negative, `chunk_size` is not
+/// positive, the rounding addition overflows, or the resulting chunk count does not fit in `i32`.
+pub fn calc_total_chunks(total_size: i64, chunk_size: i64, field: &'static str) -> Result<i32> {
     if total_size < 0 {
-        return Err(UtilsError::invalid_value(format!(
-            "{context} total_size cannot be negative: {total_size}"
-        )));
+        return Err(invalid(field, NumberProblem::TotalSizeNegative));
     }
     if chunk_size <= 0 {
-        return Err(UtilsError::invalid_value(format!(
-            "{context} chunk_size must be positive, got {chunk_size}"
-        )));
+        return Err(invalid(field, NumberProblem::ChunkSizeNotPositive));
     }
 
-    let adjusted = total_size.checked_add(chunk_size - 1).ok_or_else(|| {
-        UtilsError::invalid_value(format!("{context} total_size is too large: {total_size}"))
-    })?;
+    let adjusted = total_size
+        .checked_add(chunk_size - 1)
+        .ok_or(invalid(field, NumberProblem::TotalSizeTooLarge))?;
     let chunks = adjusted / chunk_size;
 
-    i32::try_from(chunks).map_err(|_| {
-        UtilsError::invalid_value(format!("{context} requires too many chunks: {chunks}"))
-    })
+    i32::try_from(chunks).map_err(|_| invalid(field, NumberProblem::TooManyChunks))
 }
 
 #[cfg(test)]
@@ -282,13 +299,20 @@ mod tests {
     #[test]
     fn bytes_to_usize_rejects_negative_values() {
         let err = bytes_to_usize(-1, "chunk_size").unwrap_err();
-        assert!(matches!(err, UtilsError::NumericConversion(_)));
+        assert_eq!(
+            err,
+            UtilsError::InvalidNumber {
+                field: "chunk_size",
+                problem: NumberProblem::Negative
+            }
+        );
+        assert_eq!(err.to_string(), "invalid chunk_size: must not be negative");
     }
 
     #[test]
     fn i32_to_usize_rejects_negative_values() {
         let err = i32_to_usize(-1, "total_chunks").unwrap_err();
-        assert!(matches!(err, UtilsError::NumericConversion(_)));
+        assert!(matches!(err, UtilsError::InvalidNumber { .. }));
     }
 
     #[test]
@@ -297,10 +321,10 @@ mod tests {
         assert_eq!(i64_to_i32(i64::from(i32::MAX), "value").unwrap(), i32::MAX);
 
         let positive = i64_to_i32(i64::from(i32::MAX) + 1, "value").unwrap_err();
-        assert!(matches!(positive, UtilsError::NumericConversion(_)));
+        assert_eq!(positive.to_string(), "invalid value: exceeds the i32 range");
 
         let negative = i64_to_i32(i64::from(i32::MIN) - 1, "value").unwrap_err();
-        assert!(matches!(negative, UtilsError::NumericConversion(_)));
+        assert!(matches!(negative, UtilsError::InvalidNumber { .. }));
     }
 
     #[test]
@@ -309,7 +333,7 @@ mod tests {
         assert_eq!(i64_to_usize(42, "offset").unwrap(), 42);
 
         let err = i64_to_usize(-1, "offset").unwrap_err();
-        assert!(matches!(err, UtilsError::NumericConversion(_)));
+        assert!(matches!(err, UtilsError::InvalidNumber { .. }));
     }
 
     #[test]
@@ -320,7 +344,7 @@ mod tests {
     #[test]
     fn i64_to_u64_rejects_negative_values() {
         let err = i64_to_u64(-1, "content_length").unwrap_err();
-        assert!(matches!(err, UtilsError::NumericConversion(_)));
+        assert!(matches!(err, UtilsError::InvalidNumber { .. }));
     }
 
     #[test]
@@ -329,7 +353,7 @@ mod tests {
         assert_eq!(u128_to_u64(u128::from(u64::MAX), "size").unwrap(), u64::MAX);
 
         let err = u128_to_u64(u128::from(u64::MAX) + 1, "size").unwrap_err();
-        assert!(matches!(err, UtilsError::NumericConversion(_)));
+        assert!(matches!(err, UtilsError::InvalidNumber { .. }));
     }
 
     #[test]
@@ -354,21 +378,28 @@ mod tests {
 
     #[test]
     fn f64_seconds_to_u64_millis_rejects_invalid_values() {
+        let problem = |error| match error {
+            UtilsError::InvalidNumber { problem, .. } => problem,
+            other => panic!("unexpected {other:?}"),
+        };
         let negative = f64_seconds_to_u64_millis(-1.0, "duration").unwrap_err();
-        assert!(matches!(negative, UtilsError::InvalidValue(_)));
+        assert_eq!(problem(negative), NumberProblem::Negative);
 
         let nan = f64_seconds_to_u64_millis(f64::NAN, "duration").unwrap_err();
-        assert!(matches!(nan, UtilsError::InvalidValue(_)));
+        assert_eq!(problem(nan), NumberProblem::NotFinite);
 
         let infinity = f64_seconds_to_u64_millis(f64::INFINITY, "duration").unwrap_err();
-        assert!(matches!(infinity, UtilsError::InvalidValue(_)));
+        assert_eq!(problem(infinity), NumberProblem::NotFinite);
+
+        let too_long = f64_seconds_to_u64_millis(f64::MAX, "duration").unwrap_err();
+        assert_eq!(problem(too_long), NumberProblem::DurationOverflow);
     }
 
     #[test]
     fn f64_seconds_to_u64_millis_rejects_u64_millis_overflow() {
         let overflow_seconds = "18446744073709552".parse::<f64>().unwrap();
         let err = f64_seconds_to_u64_millis(overflow_seconds, "duration").unwrap_err();
-        assert!(matches!(err, UtilsError::NumericConversion(_)));
+        assert!(matches!(err, UtilsError::InvalidNumber { .. }));
     }
 
     #[test]
@@ -388,7 +419,7 @@ mod tests {
             .unwrap_or(u32::MAX)
             .saturating_add(1);
         let err = u32_to_i32(overflow, "value").unwrap_err();
-        assert!(matches!(err, UtilsError::NumericConversion(_)));
+        assert!(matches!(err, UtilsError::InvalidNumber { .. }));
     }
 
     #[test]
@@ -397,7 +428,7 @@ mod tests {
             .unwrap_or(usize::MAX)
             .saturating_add(1);
         let err = usize_to_i32(overflow, "uploaded_part_count").unwrap_err();
-        assert!(matches!(err, UtilsError::NumericConversion(_)));
+        assert!(matches!(err, UtilsError::InvalidNumber { .. }));
     }
 
     #[test]
@@ -409,7 +440,7 @@ mod tests {
 
         if let Some(overflow) = max.checked_add(1) {
             let err = usize_to_u32(overflow, "part_count").unwrap_err();
-            assert!(matches!(err, UtilsError::NumericConversion(_)));
+            assert!(matches!(err, UtilsError::InvalidNumber { .. }));
         }
     }
 
@@ -438,7 +469,7 @@ mod tests {
             .unwrap_or(u64::MAX)
             .saturating_add(1);
         let err = u64_to_i64(overflow, "test").unwrap_err();
-        assert!(matches!(err, UtilsError::NumericConversion(_)));
+        assert!(matches!(err, UtilsError::InvalidNumber { .. }));
     }
 
     #[test]
@@ -454,7 +485,7 @@ mod tests {
     fn u64_to_usize_rejects_overflow() {
         // u64::MAX won't fit in usize on 32-bit targets
         let err = u64_to_usize(u64::MAX, "cursor_value").unwrap_err();
-        assert!(matches!(err, UtilsError::NumericConversion(_)));
+        assert!(matches!(err, UtilsError::InvalidNumber { .. }));
     }
 
     #[test]
@@ -481,19 +512,42 @@ mod tests {
     #[test]
     fn calc_total_chunks_rejects_negative_total_size() {
         let err = calc_total_chunks(-1, 5, "multipart upload").unwrap_err();
-        assert!(matches!(err, UtilsError::InvalidValue(_)));
+        assert_eq!(
+            err.to_string(),
+            "invalid multipart upload: total size must not be negative"
+        );
     }
 
     #[test]
     fn calc_total_chunks_rejects_non_positive_chunk_size() {
         let err = calc_total_chunks(10, 0, "multipart upload").unwrap_err();
-        assert!(matches!(err, UtilsError::InvalidValue(_)));
+        assert!(matches!(
+            err,
+            UtilsError::InvalidNumber {
+                problem: NumberProblem::ChunkSizeNotPositive,
+                ..
+            }
+        ));
+        let err = calc_total_chunks(i64::MAX, 2, "multipart upload").unwrap_err();
+        assert!(matches!(
+            err,
+            UtilsError::InvalidNumber {
+                problem: NumberProblem::TotalSizeTooLarge,
+                ..
+            }
+        ));
     }
 
     #[test]
     fn calc_total_chunks_rejects_i32_overflow() {
         let overflow_total_size = (i64::from(i32::MAX) + 1) * 5;
         let err = calc_total_chunks(overflow_total_size, 1, "multipart upload").unwrap_err();
-        assert!(matches!(err, UtilsError::InvalidValue(_)));
+        assert!(matches!(
+            err,
+            UtilsError::InvalidNumber {
+                problem: NumberProblem::TooManyChunks,
+                ..
+            }
+        ));
     }
 }

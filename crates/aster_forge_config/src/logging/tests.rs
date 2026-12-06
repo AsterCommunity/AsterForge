@@ -4,10 +4,21 @@ use aster_forge_logging::{LevelFilter, LoggingConfig, OutputConfig, Rotation};
 
 use crate::{ConfigCoreError, ValidatableConfig};
 
+/// The logging crate's own refusal: the source of the `logging` section error.
 fn message(config: &LoggingConfig) -> String {
     match ValidatableConfig::validate(config) {
-        Err(ConfigCoreError::InvalidValue(message)) => message,
-        other => panic!("expected an invalid value, got {other:?}"),
+        Err(ConfigCoreError::InvalidSection {
+            section: "logging",
+            source,
+        }) => {
+            assert!(
+                source
+                    .downcast_ref::<aster_forge_logging::LoggingConfigError>()
+                    .is_some()
+            );
+            source.to_string()
+        }
+        other => panic!("expected an invalid logging section, got {other:?}"),
     }
 }
 

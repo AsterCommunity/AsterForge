@@ -271,7 +271,7 @@ mod tests {
 
         evaluate_heartbeat_result(
             &guard,
-            Err(TaskCoreError::codec("database temporarily unavailable")),
+            Err(TaskCoreError::ProcessingTokenOverflow { task_id: 7 }),
         )
         .expect("transient error should keep lease alive before timeout");
     }
@@ -282,7 +282,7 @@ mod tests {
 
         let error = evaluate_heartbeat_result(
             &guard,
-            Err(TaskCoreError::codec("database temporarily unavailable")),
+            Err(TaskCoreError::ProcessingTokenOverflow { task_id: 7 }),
         )
         .expect_err("timed-out lease should stop after transient error");
 

@@ -1259,7 +1259,7 @@ fn arena_len(length: usize, label: &'static str) -> Result<u32, XmlError> {
         .map_err(|_| XmlSyntaxError::new(XmlSyntaxProblem::TooMany { what: label }).into())
 }
 
-fn stored_index(value: u32, label: &str) -> usize {
+fn stored_index(value: u32, label: &'static str) -> usize {
     // Rust's supported platforms can represent every u32 as usize. Keep the checked Forge
     // conversion at the representation boundary and make malformed internal state fail indexing.
     u32_to_usize(value, label).unwrap_or(usize::MAX)

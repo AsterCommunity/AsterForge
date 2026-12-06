@@ -100,9 +100,9 @@ impl TaskClaimStore<TestTask, TestKind, TestLane> for TestClaimStore {
                     task.clone(),
                     crate::TaskLease::new(
                         task.id,
-                        task.processing_token
-                            .checked_add(1)
-                            .ok_or_else(|| crate::TaskCoreError::invalid_value("token overflow"))?,
+                        task.processing_token.checked_add(1).ok_or(
+                            crate::TaskCoreError::ProcessingTokenOverflow { task_id: task.id },
+                        )?,
                     ),
                 ))
             })
@@ -560,7 +560,10 @@ async fn store_token_overflow_propagates_without_an_invalid_lease() {
         .await
         .unwrap_err();
     assert_eq!(store.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(error, crate::TaskCoreError::invalid_value("token overflow"));
+    assert!(
+        matches!(error, crate::TaskCoreError::ProcessingTokenOverflow { .. }),
+        "{error:?}"
+    );
 }
 
 #[test]

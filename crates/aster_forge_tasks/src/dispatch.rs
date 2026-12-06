@@ -119,9 +119,10 @@ where
                 index,
                 task_id: task.id(),
                 expected_processing_token: task.processing_token(),
-                next_processing_token: task.processing_token().checked_add(1).ok_or_else(|| {
-                    TaskCoreError::invalid_value("background task processing token overflow")
-                })?,
+                next_processing_token: task
+                    .processing_token()
+                    .checked_add(1)
+                    .ok_or(TaskCoreError::ProcessingTokenOverflow { task_id: task.id() })?,
             })
         })
         .collect()
@@ -182,7 +183,7 @@ where
             }
         };
         if claimed.len() > max_claim {
-            return Err(TaskCoreError::invalid_value("store exceeded local claim capacity").into());
+            return Err(TaskCoreError::ClaimOverCapacity { claimed: claimed.len(), max_claim }.into());
         }
         let mut seen = std::collections::HashSet::new();
         for (task, lease) in &claimed {
@@ -196,10 +197,7 @@ where
                     reason = "invalid_claim",
                     "lane claim contract rejected"
                 );
-                return Err(TaskCoreError::invalid_value(
-                    "store returned an invalid or duplicate claim",
-                )
-                .into());
+                return Err(TaskCoreError::InvalidClaim { task_id: task.id() }.into());
             }
         }
         for (task, lease) in &claimed {

@@ -77,10 +77,7 @@ fn parse_refuses_an_invalid_cidr_network() {
     ] {
         assert_eq!(
             refused(&[entry]),
-            TrustedProxyError::InvalidNetwork {
-                position: 1,
-                entry: entry.to_owned(),
-            },
+            TrustedProxyError::InvalidNetwork { position: 1 },
             "{entry}"
         );
     }
@@ -100,10 +97,7 @@ fn parse_refuses_an_invalid_ip_address() {
     ] {
         assert_eq!(
             refused(&[entry]),
-            TrustedProxyError::InvalidAddress {
-                position: 1,
-                entry: entry.to_owned(),
-            },
+            TrustedProxyError::InvalidAddress { position: 1 },
             "{entry:?}"
         );
     }
@@ -124,10 +118,7 @@ fn parse_refuses_an_empty_entry() {
 fn one_invalid_entry_among_valid_ones_refuses_the_whole_list() {
     assert_eq!(
         refused(&["10.0.0.0/8", "192.168.1.1", "10.0.0.0/33", "2001:db8::/32"]),
-        TrustedProxyError::InvalidNetwork {
-            position: 3,
-            entry: "10.0.0.0/33".to_owned(),
-        }
+        TrustedProxyError::InvalidNetwork { position: 3 }
     );
     assert_eq!(
         refused(&["10.0.0.0/8", ""]),
@@ -136,24 +127,20 @@ fn one_invalid_entry_among_valid_ones_refuses_the_whole_list() {
     // The first invalid entry is reported.
     assert_eq!(
         refused(&["10.0.0.0/8", "not-a-proxy", "10.0.0.0/33"]),
-        TrustedProxyError::InvalidAddress {
-            position: 2,
-            entry: "not-a-proxy".to_owned(),
-        }
+        TrustedProxyError::InvalidAddress { position: 2 }
     );
 }
 
 #[test]
-fn errors_name_the_position_and_the_entry() {
+fn errors_name_the_position_but_never_the_entry() {
     assert_eq!(
         refused(&["10.0.0.0/8", "10.0.0.0/33"]).to_string(),
-        "trusted proxy entry 2 (\"10.0.0.0/33\") is not a CIDR network such as 10.0.0.0/8 or \
-         2001:db8::/32"
+        "trusted proxy entry 2 is not a CIDR network such as 10.0.0.0/8 or 2001:db8::/32"
     );
     assert_eq!(
         refused(&["not-a-proxy"]).to_string(),
-        "trusted proxy entry 1 (\"not-a-proxy\") is not an IP address such as 192.0.2.1, or a \
-         CIDR network such as 10.0.0.0/8"
+        "trusted proxy entry 1 is not an IP address such as 192.0.2.1, or a CIDR network such as \
+         10.0.0.0/8"
     );
     assert_eq!(
         refused(&["10.0.0.0/8", "192.0.2.1", " "]).to_string(),
@@ -272,9 +259,10 @@ mod serde {
         assert!(
             error
                 .to_string()
-                .contains(r#"trusted proxy entry 2 ("10.0.0.0/33")"#),
+                .contains("trusted proxy entry 2 is not a CIDR network"),
             "{error}"
         );
+        assert!(!error.to_string().contains("/33"), "{error}");
     }
 
     #[test]

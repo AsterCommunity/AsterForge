@@ -68,20 +68,16 @@ impl TaskConsumerConfig {
         self.drain_timeout
             .checked_add(self.cancellation_timeout)
             .filter(|budget| *budget <= Duration::from_hours(24))
-            .ok_or_else(|| {
-                crate::TaskCoreError::invalid_value(
-                    "consumer shutdown budget must not exceed 24 hours",
-                )
-            })?;
+            .ok_or(crate::TaskCoreError::ShutdownBudgetTooLong { max_hours: 24 })?;
         Ok(())
     }
 }
 
 impl aster_forge_config::ValidatableConfig for TaskConsumerConfig {
     fn validate(&self) -> aster_forge_config::Result<()> {
-        (*self)
-            .validate()
-            .map_err(|error| aster_forge_config::ConfigCoreError::invalid_value(error.to_string()))
+        (*self).validate().map_err(|error| {
+            aster_forge_config::ConfigCoreError::invalid_section("task consumer", error)
+        })
     }
 }
 

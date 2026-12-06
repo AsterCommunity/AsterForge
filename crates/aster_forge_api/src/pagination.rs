@@ -1,5 +1,5 @@
 //! Bounded pagination queries, offset responses and page-loading mechanics.
-use crate::{ApiSchema, Result};
+use crate::ApiSchema;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 #[cfg(all(debug_assertions, feature = "openapi"))]
@@ -96,17 +96,17 @@ impl<T: Serialize + ApiSchema> OffsetPage<T> {
 ///
 /// # Errors
 ///
-/// Returns the error produced by `fetch`.
-pub async fn load_offset_page<T, F, Fut>(
+/// Returns the error produced by `fetch`, the caller's own type.
+pub async fn load_offset_page<T, E, F, Fut>(
     limit: u64,
     offset: u64,
     max_limit: u64,
     fetch: F,
-) -> Result<OffsetPage<T>>
+) -> std::result::Result<OffsetPage<T>, E>
 where
     T: Serialize + ApiSchema,
     F: FnOnce(u64, u64) -> Fut,
-    Fut: Future<Output = Result<(Vec<T>, u64)>>,
+    Fut: Future<Output = std::result::Result<(Vec<T>, u64), E>>,
 {
     let limit = limit.clamp(1, max_limit);
     let (items, total) = fetch(limit, offset).await?;
@@ -116,7 +116,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ApiError;
     use serde_json::json;
 
     #[test]
@@ -198,7 +197,7 @@ mod tests {
         let page = load_offset_page(500, 30, 100, |limit, offset| async move {
             assert_eq!(limit, 100);
             assert_eq!(offset, 30);
-            Ok((vec![1, 2, 3], 9))
+            Ok::<_, std::convert::Infallible>((vec![1, 2, 3], 9))
         })
         .await
         .unwrap();
@@ -210,13 +209,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn load_offset_page_propagates_fetch_error() {
-        let error = load_offset_page::<u8, _, _>(10, 0, 100, |_limit, _offset| async {
-            Err(ApiError::new("fetch failed"))
+    async fn load_offset_page_propagates_the_callers_fetch_error() {
+        #[derive(Debug, PartialEq, Eq)]
+        struct FetchFailed;
+
+        let error = load_offset_page::<u8, _, _, _>(10, 0, 100, |_limit, _offset| async {
+            Err(FetchFailed)
         })
         .await
         .unwrap_err();
 
-        assert_eq!(error.message(), "fetch failed");
+        assert_eq!(error, FetchFailed);
     }
 }

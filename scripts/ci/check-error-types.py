@@ -116,9 +116,6 @@ EXCEPTIONS: dict[str, int] = {
     # plan 4 (#305)
     # plan 5 (redis, cache, events)
     # plan 6 (the remaining crates, one PR per domain)
-    "crates/aster_forge_config/src/error.rs:ConfigCoreError::Json:R2": 1,
-    "crates/aster_forge_config/src/generated_secrets.rs:GeneratedSecretsError::DirectorySync:R2": 1,
-    "crates/aster_forge_config/src/generated_secrets.rs:GeneratedSecretsError::Io:R2": 1,
     # R3, message strings.
     # runtime, left after plan 2 (#312): plan 6
     "crates/aster_forge_runtime/src/component.rs:RuntimeComponentGraphError::Cycle:R3": 1,
@@ -134,19 +131,6 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_cache/src/limiter.rs:GcraStartupError::RedisEvictionUnsafe:R3": 1,
     "crates/aster_forge_cache/src/limiter.rs:GcraStartupError::RedisVersionUnsupported:R3": 1,
     # plan 6 (the remaining crates, one PR per domain)
-    "crates/aster_forge_api/src/error.rs:ApiError:R3": 1,
-    "crates/aster_forge_config/src/error.rs:ConfigCoreError::InvalidValue:R3": 1,
-    "crates/aster_forge_config/src/error.rs:ConfigCoreError::Store:R3": 1,
-    "crates/aster_forge_config/src/error.rs:ConfigCoreError::UnknownKey:R3": 1,
-    "crates/aster_forge_config/src/generated_secrets.rs:GeneratedSecretsError::InvalidToml:R3": 1,
-    "crates/aster_forge_tasks/src/error.rs:TaskCoreError::Codec:R3": 1,
-    "crates/aster_forge_tasks/src/error.rs:TaskCoreError::InvalidValue:R3": 1,
-    "crates/aster_forge_tasks/src/error.rs:TaskCoreError::Io:R3": 1,
-    "crates/aster_forge_tasks/src/migrations/legacy.rs:ScheduledTaskImportError::InvalidTaskName:R3": 1,
-    "crates/aster_forge_utils/src/lib.rs:UtilsError::InvalidValue:R3": 1,
-    "crates/aster_forge_utils/src/lib.rs:UtilsError::NumericConversion:R3": 1,
-    "crates/aster_forge_utils/src/net.rs:TrustedProxyError::InvalidAddress:R3": 1,
-    "crates/aster_forge_utils/src/net.rs:TrustedProxyError::InvalidNetwork:R3": 1,
     # R4, Debug over a driver error or a secret.
     # plan 4 (#305)
     # plan 5 (redis, cache, events)
@@ -161,20 +145,12 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_audit/src/store/mod.rs:AuditLogStoreError:R7": 1,
     "crates/aster_forge_cache/src/gcra.rs:GcraError:R7": 1,
     "crates/aster_forge_cache/src/gcra.rs:GcraLimitError:R7": 1,
-    "crates/aster_forge_config/src/generated_secrets.rs:GeneratedSecretsError:R7": 1,
-    "crates/aster_forge_config/src/store/mod.rs:SystemConfigStoreError:R7": 1,
     "crates/aster_forge_db/src/interleave.rs:InterleaveError:R7": 1,
     "crates/aster_forge_db/src/lock/insert.rs:StampError:R7": 1,
     "crates/aster_forge_http/src/builder.rs:HttpClientBuildError:R7": 1,
     "crates/aster_forge_mail/src/outbox.rs:MailOutboxFieldProblem:R7": 1,
     "crates/aster_forge_mail/src/sender.rs:MailSendTimeoutError:R7": 1,
     "crates/aster_forge_mail/src/store/mod.rs:MailOutboxStoreError:R7": 1,
-    "crates/aster_forge_tasks/src/migrations/legacy.rs:ScheduledTaskImportError:R7": 1,
-    "crates/aster_forge_tasks/src/schedule_key.rs:ScheduledTaskNameError:R7": 1,
-    "crates/aster_forge_tasks/src/store/mod.rs:ScheduledTaskFieldProblem:R7": 1,
-    "crates/aster_forge_tasks/src/store/mod.rs:ScheduledTaskStoreError:R7": 1,
-    "crates/aster_forge_utils/src/idempotency_key.rs:IdempotencyKeyError:R7": 1,
-    "crates/aster_forge_utils/src/time.rs:TimestampProblem:R7": 1,
 }
 
 

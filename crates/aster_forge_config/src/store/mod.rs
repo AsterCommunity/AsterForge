@@ -53,7 +53,6 @@ pub const SYSTEM_CONFIG_PAGE_MAX_LIMIT: u64 = 100;
 
 /// Errors returned by [`SystemConfigStore`]. Match on the variant; the display text is for logs.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum SystemConfigStoreError {
     /// No row has the key.
     #[error("config key '{key}' not found")]

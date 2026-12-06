@@ -32,7 +32,7 @@ pub use cursor::{
     parse_datetime_id_cursor, parse_datetime_string_cursor, parse_enabled_priority_id_cursor,
     parse_id_cursor, parse_sort_order_name_id_cursor, parse_string_id_cursor,
 };
-pub use error::{ApiError, Result};
+pub use error::{ApiError, CursorProblem, Result};
 pub use pagination::{
     DEFAULT_FILE_LIMIT, DEFAULT_FOLDER_LIMIT, DEFAULT_PAGE_LIMIT, LimitOffsetQuery, LimitQuery,
     MAX_PAGE_SIZE, OffsetPage, load_offset_page,

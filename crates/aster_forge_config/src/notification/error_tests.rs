@@ -125,3 +125,71 @@ async fn a_closed_in_memory_channel_is_the_typed_source() {
         crate::ConfigNotificationError::Channel(broadcast::error::RecvError::Closed)
     ));
 }
+
+/// Config-sync settings are refused with the setting's name and the rule, never its value.
+#[test]
+fn config_sync_settings_are_refused_by_name_and_rule() {
+    use crate::{ConfigCoreError, ConfigSettingProblem, ConfigSyncConfig, ValidatableConfig};
+
+    let unknown = ConfigSyncConfig {
+        backend: "secret-broker".to_owned(),
+        ..ConfigSyncConfig::default()
+    };
+    let error = unknown.validate().unwrap_err();
+    assert!(matches!(
+        error,
+        ConfigCoreError::InvalidSetting {
+            field: "config_sync.backend",
+            problem: ConfigSettingProblem::Unsupported
+        }
+    ));
+    assert_eq!(error.to_string(), "config_sync.backend is not supported");
+
+    let redis = ConfigSyncConfig {
+        backend: "redis".to_owned(),
+        ..ConfigSyncConfig::default()
+    };
+    let error = redis.validate().unwrap_err();
+    #[cfg(feature = "redis-pubsub")]
+    assert_eq!(
+        error.to_string(),
+        "config_sync.endpoint is required when the backend is redis"
+    );
+    #[cfg(not(feature = "redis-pubsub"))]
+    assert_eq!(
+        error.to_string(),
+        "config_sync.backend requires the redis-pubsub feature"
+    );
+}
+
+/// A malformed reload message never shows the broker payload's values: the JSON error is
+/// redacted down to its category and position.
+#[test]
+fn a_malformed_reload_message_never_shows_its_values() {
+    use std::error::Error as _;
+
+    use crate::{ConfigCoreError, ConfigReloadMessage};
+
+    const CANARY: &str = "SECRET-payload-canary";
+    let error = ConfigReloadMessage::decode(&format!(r#"{{"keys": "{CANARY}"}}"#))
+        .expect_err("keys is a list");
+    let ConfigCoreError::Json(source) = &error else {
+        panic!("expected a JSON error, got {error:?}");
+    };
+    let mut texts = vec![error.to_string(), format!("{error:?}")];
+    let mut cause = error.source();
+    while let Some(link) = cause {
+        texts.push(link.to_string());
+        texts.push(format!("{link:?}"));
+        cause = link.source();
+    }
+    for text in &texts {
+        assert!(!text.contains(CANARY), "{text}");
+    }
+    assert!(
+        texts[2].starts_with("JSON decoding failed ("),
+        "{}",
+        texts[2]
+    );
+    assert!(source.serde_error().to_string().contains(CANARY));
+}

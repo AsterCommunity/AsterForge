@@ -16,11 +16,16 @@ fn normalize_ttl(lookup: &dyn ConfigValueLookup, key: &str, value: &str) -> Resu
     normalize_bounded_u64_config_value(key, value, 1, 60)
 }
 
-fn validate_dependency(lookup: &dyn ConfigValueLookup, _key: &str, value: &str) -> Result<()> {
+/// The dependency validator's own refusal.
+#[derive(Debug, thiserror::Error)]
+#[error("requires enabled=true")]
+struct RequiresEnabled;
+
+fn validate_dependency(lookup: &dyn ConfigValueLookup, key: &str, value: &str) -> Result<()> {
     lookup.get_config_value("dependency_called");
     assert!(matches!(value, "1" | "5" | "60"));
     if lookup.get_config_value("enabled").as_deref() != Some("true") {
-        return Err(ConfigCoreError::invalid_value("requires enabled=true"));
+        return Err(ConfigCoreError::rejected_value(key, RequiresEnabled));
     }
     Ok(())
 }
@@ -45,7 +50,7 @@ fn structure_validation_does_not_enforce_domain_rules() {
     }
     assert!(matches!(
         REGISTRY.validate_value_structure("unknown", "5"),
-        Err(ConfigCoreError::UnknownKey(key)) if key == "unknown"
+        Err(ConfigCoreError::UnknownKey { key }) if key == "unknown"
     ));
 }
 
@@ -141,7 +146,9 @@ fn missing_dependency_is_rejected() {
     let lookup = |_: &str| None;
     let error = REGISTRY.normalize_value(&lookup, "ttl", "5").unwrap_err();
     assert!(
-        matches!(error, ConfigCoreError::InvalidValue(message) if message == "requires enabled=true")
+        matches!(&error, ConfigCoreError::RejectedValue { key, source }
+            if key == "ttl" && source.downcast_ref::<RequiresEnabled>().is_some()),
+        "{error:?}"
     );
 }
 
@@ -152,7 +159,7 @@ fn unknown_key_and_wrong_api_shape_do_not_invoke_callbacks() {
         REGISTRY.normalize_value(&lookup, "unknown", "5"),
         REGISTRY.value_to_normalized_storage(&lookup, "unknown", &ConfigValue::from("5")),
     ] {
-        assert!(matches!(result, Err(ConfigCoreError::UnknownKey(key)) if key == "unknown"));
+        assert!(matches!(result, Err(ConfigCoreError::UnknownKey { key }) if key == "unknown"));
     }
     let array = ConfigValue::StringArray(vec!["5".to_string()]);
     assert!(

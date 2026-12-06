@@ -66,7 +66,7 @@ feature：
 
 `normalize_gravatar_base_url_config_value` 是 Gravatar base URL 配置值的写入校验：空值回退
 `DEFAULT_GRAVATAR_BASE_URL`，非空值必须是没有 query/fragment 的 HTTP(S) base URL，失败返回
-`UtilsError::InvalidValue`。`gravatar_base_url_or_default` 用于运行时读取，空值回退默认值并去掉尾部斜杠。
+`UtilsError::InvalidUrl { field: "gravatar_base_url", .. }`。`gravatar_base_url_or_default` 用于运行时读取，空值回退默认值并去掉尾部斜杠。
 Gravatar 的全部 helper 都在这个模块；配置 key 由产品注册，产品在注册处把 `UtilsError` 映射成自己的
 配置错误（和 `url::normalize_public_site_origins_config_value` 的用法一样）。`aster_forge_config`
 不定义这类集成配置值规则（#183）。
@@ -195,13 +195,14 @@ WOPI 或其他协议所需的状态码和响应体。
 `TrustedProxies` 是校验过的可信代理列表，每个条目是 CIDR 网段（`10.0.0.0/8`）或单个 IP
 （`192.0.2.1`），条目不 trim。只能经 `parse` 或反序列化（feature `serde`，从字符串数组）构造，
 默认值不信任任何代理。任何一个条目为空或不是地址都会拒绝整个列表，返回 `TrustedProxyError`
-（`Empty` / `InvalidNetwork` / `InvalidAddress`，带从 1 开始的位置和原文），不会跳过。产品把配置字段
+（`Empty` / `InvalidNetwork` / `InvalidAddress`，带从 1 开始的位置，不带条目原文），不会跳过。产品把配置字段
 声明为 `TrustedProxies`，非法条目在加载配置时就让服务拒绝启动；否则一个拼错的 CIDR 会让该代理后面的
 所有客户端都被识别为代理自身地址，共用一个限流桶和审计 IP。序列化时单地址网段写回裸地址。
 
 ### numbers
 
-提供 `i64_to_usize`、`u64_to_i64`、`calc_total_chunks` 等检查转换。不要在产品里用裸 `as` 处理外部输入和数据库值，容易溢出或静默截断。
+提供 `i64_to_usize`、`u64_to_i64`、`calc_total_chunks` 等检查转换。字段名参数是 `&'static str`，失败返回
+`UtilsError::InvalidNumber { field, problem: NumberProblem }`，不带被转换的数值。不要在产品里用裸 `as` 处理外部输入和数据库值，容易溢出或静默截断。
 
 ### paths
 
@@ -229,7 +230,7 @@ WOPI 或其他协议所需的状态码和响应体。
 - 只能经校验构造：`ReverseDns::new(&'static str)` 是 `const fn`，非法字面量写在 `const` 里直接编译失败（运行时
   调用会 panic）；运行时的值（配置、数据库、插件清单）用 `ReverseDns::parse`，失败返回 `ReverseDnsError`。没有
   不校验的构造方式。
-- `ReverseDnsError` 说明违反的规则和段的位置（从 1 开始），从不包含输入本身；可以转换成 `UtilsError::InvalidValue`。
+- `ReverseDnsError` 说明违反的规则和段的位置（从 1 开始），从不包含输入本身；可以转换成 `UtilsError::ReverseDns`（`From`，它是 source）。
 - `as_str()`、`segments()`（从最泛的一段开始）、`Display`；`is_within(&namespace)` 按整段比较前缀：
   `com.astercosm.forge.audit` 在 `com.astercosm.forge` 之内，`com.astercosm.forgery` 不在；一个值也在它自己之内。
 
@@ -292,12 +293,18 @@ Forge 唯一的墙钟（#219）。每个持久化或比较墙钟时间的 Forge 
 
 部署要求（NTP、闰秒抹平、实例间偏差远小于最短 TTL）见[部署时钟](/guide/deployment-clock/)。
 
+### json
+
+`JsonCodecError` 包装一个 `serde_json::Error`。serde_json 的错误文本会引用它拒绝的数据（`invalid type: string "…"`），
+所以保存它作为错误 source 的 crate（tasks 的 payload/result、config 的 reload 消息）都用这个 newtype：`Display` 和 `Debug`
+只显示方向（`JsonCodecError::encode` / `decode`）、`category()`（syntax、data、end-of-input、I/O）和 `line()`/`column()`，
+没有 `source()`；原始错误只能经 `serde_error()` 取，文档写明不要记日志（#307 R4）。
+
 ### url
 
 主要 API：
 
 - `parse_url`
-- `parse_absolute_url`
 - `has_http_scheme`
 - `is_https_or_loopback_http`
 - `normalize_http_base_url`
@@ -311,7 +318,11 @@ Forge 唯一的墙钟（#219）。每个持久化或比较墙钟时间的 Forge 
 
 适合 external auth callback、CORS origin、公开 base URL 等配置规范化。`public_site_*` helper 只处理产品无关的 origin 解析、去重、请求 origin 匹配和 URL 拼接；产品侧仍然保留具体 config key、runtime snapshot、日志上下文和错误映射。
 
-`url_with_credentials(base_url, username, password, context)` 接收不含 userinfo 的绝对 base
+URL helper 的 `field` / `label` 参数是 `&'static str`，作为错误里的字段名；失败返回
+`UtilsError::InvalidUrl { field, problem: UrlProblem }`，`problem` 说明违反的规则（`Empty`、`NotAbsolute(url::ParseError)`、
+`NotHttp`、`HasUserinfo`、`HasQuery`、`HasPath`、`Wildcard` 等），从不包含 URL 本身。
+
+`url_with_credentials(base_url, username, password, field)` 接收不含 userinfo 的绝对 base
 URL 和未经 percent-encoding 的原始凭据，并通过 `url::Url::set_username()` /
 `set_password()` 注入。它支持 Redis 的 password-only 形式，保留 path、query 和 fragment，
 拒绝已有 userinfo、无 host 和 opaque URL。不要用 `format!()` 拼凭据 URL，也不要把返回的
@@ -319,10 +330,15 @@ URL 和未经 percent-encoding 的原始凭据，并通过 `url::Url::set_userna
 
 ## 错误边界
 
-`UtilsError` 分为：
+`UtilsError` 遵守 #307 的错误约定：`Display` 是固定文本，只含调用方给的字段名（`&'static str`）和违反的规则，
+从不含被拒绝的值（URL 可能带凭据，数字可能是用户输入）。变体：
 
-- `InvalidValue`
-- `NumericConversion`
+- `InvalidUrl { field, problem: UrlProblem }`：URL 或 origin 被拒绝。
+- `InvalidNumber { field, problem: NumberProblem }`：数值转换越界或丢符号（`Negative`、`OutOfRange { target }`）、
+  非有限值、`Duration` 溢出，以及 `calc_total_chunks` 的分片规则。
+- `PathOutsideBaseDir`：配置的相对路径解析到数据 base 目录之外。
+- `UniqueUuidExhausted { field, attempts }`：`with_unique_uuid` 的候选全部冲突。
+- `ReverseDns(ReverseDnsError)`：反向域名标识被拒绝，规则在 source 里。
 
 产品侧应在配置加载、API handler 或 service 边界映射成具体错误。不要把 `UtilsError` 直接作为产品 API error 类型。
 

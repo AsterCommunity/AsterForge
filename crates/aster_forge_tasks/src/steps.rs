@@ -116,7 +116,9 @@ fn find_task_step_mut<'a>(
     steps
         .iter_mut()
         .find(|step| step.key == key)
-        .ok_or_else(|| TaskCoreError::invalid_value(format!("task step '{key}' not found")))
+        .ok_or_else(|| TaskCoreError::UnknownStep {
+            key: key.to_owned(),
+        })
 }
 
 /// Marks a task step active at `clock`'s reading.
