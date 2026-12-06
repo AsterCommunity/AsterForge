@@ -1,0 +1,538 @@
+//! The reload supervisor: subscribe failures, reconnects, backoff and shutdown.
+
+use super::*;
+
+#[tokio::test]
+async fn reload_supervisor_recovers_from_initial_subscribe_failures_and_reconciles() {
+    let (sender, _) = broadcast::channel(8);
+    let notifier = Arc::new(ScriptedConfigNotifier::new([
+        SubscribeStep::Fail,
+        SubscribeStep::Channel(sender.clone()),
+    ]));
+    let shutdown = CancellationToken::new();
+    let reconciles = Arc::new(AtomicUsize::new(0));
+    let observer = Arc::new(TestConnectionObserver::default());
+    let worker_notifier = notifier.clone();
+    let worker_shutdown = shutdown.clone();
+    let worker_reconciles = reconciles.clone();
+    let worker_observer = observer.clone();
+
+    let worker = tokio::spawn(async move {
+        let mut reconcile = move || {
+            let worker_reconciles = worker_reconciles.clone();
+            async move {
+                worker_reconciles.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        };
+        let mut reload = |_| async { Ok(()) };
+        run_config_reload_supervisor_inner(
+            worker_notifier,
+            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            zero_reconnect_policy(),
+            worker_shutdown,
+            Some(&mut reconcile),
+            &mut reload,
+            None,
+            Some(worker_observer.as_ref()),
+        )
+        .await
+    });
+
+    timeout(Duration::from_secs(1), async {
+        while reconciles.load(Ordering::SeqCst) != 1 || notifier.subscribe_attempts() != 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let observations = observer.snapshot();
+    let states = observations
+        .iter()
+        .map(|observation| observation.state)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        states,
+        vec![
+            ConfigSyncConnectionState::Disconnected,
+            ConfigSyncConnectionState::Reconnecting,
+            ConfigSyncConnectionState::Recovered,
+        ]
+    );
+    assert_eq!(
+        observations
+            .iter()
+            .map(|observation| observation.reconnect_attempt)
+            .collect::<Vec<_>>(),
+        vec![1, 1, 1]
+    );
+    assert!(
+        observations
+            .iter()
+            .all(|observation| observation.backoff_seconds == 0.0)
+    );
+
+    shutdown.cancel();
+    worker.await.unwrap().unwrap();
+    drop(sender);
+}
+
+#[tokio::test]
+async fn reload_supervisor_subscribes_before_reconcile_to_close_startup_race() {
+    let notifier = Arc::new(InMemoryConfigNotifier::default());
+    let shutdown = CancellationToken::new();
+    let worker_shutdown = shutdown.clone();
+    let worker_notifier = notifier.clone();
+    let reloads = Arc::new(AtomicUsize::new(0));
+    let worker_reloads = reloads.clone();
+
+    let worker = tokio::spawn(async move {
+        let reconcile_notifier = worker_notifier.clone();
+        let mut reconcile = move || {
+            let reconcile_notifier = reconcile_notifier.clone();
+            async move {
+                reconcile_notifier
+                    .publish_reload(ConfigReloadMessage::new(
+                        "aster_test",
+                        "node-b",
+                        ["during_reconcile"],
+                        ConfigNotificationSource::Api,
+                    ))
+                    .await
+            }
+        };
+        let mut reload = move |_| {
+            let worker_reloads = worker_reloads.clone();
+            async move {
+                worker_reloads.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        };
+        run_config_reload_supervisor_inner(
+            worker_notifier,
+            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            zero_reconnect_policy(),
+            worker_shutdown,
+            Some(&mut reconcile),
+            &mut reload,
+            None,
+            None,
+        )
+        .await
+    });
+
+    timeout(Duration::from_secs(1), async {
+        while reloads.load(Ordering::SeqCst) != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    shutdown.cancel();
+    worker.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn lagged_subscription_reconnects_and_reconciles_without_reload_observation() {
+    let (first_sender, _) = broadcast::channel(1);
+    let (second_sender, _) = broadcast::channel(1);
+    let notifier = Arc::new(ScriptedConfigNotifier::new([
+        SubscribeStep::Channel(first_sender.clone()),
+        SubscribeStep::Channel(second_sender.clone()),
+    ]));
+    let shutdown = CancellationToken::new();
+    let worker_shutdown = shutdown.clone();
+    let worker_notifier = notifier.clone();
+    let reconciles = Arc::new(AtomicUsize::new(0));
+    let worker_reconciles = reconciles.clone();
+    let reload_observer = Arc::new(TestReloadObserver::default());
+    let worker_reload_observer = reload_observer.clone();
+
+    let worker = tokio::spawn(async move {
+        let lag_sender = first_sender.clone();
+        let mut reconcile = move || {
+            let lag_sender = lag_sender.clone();
+            let worker_reconciles = worker_reconciles.clone();
+            async move {
+                let attempt = worker_reconciles.fetch_add(1, Ordering::SeqCst);
+                if attempt == 0 {
+                    for key in ["first", "second"] {
+                        lag_sender
+                            .send(ConfigChangeEvent::Reload(ConfigReloadMessage::new(
+                                "aster_test",
+                                "node-b",
+                                [key],
+                                ConfigNotificationSource::Api,
+                            )))
+                            .expect("lag test subscription should still exist");
+                    }
+                }
+                Ok(())
+            }
+        };
+        let mut reload = |_| async { Ok(()) };
+        run_config_reload_supervisor_inner(
+            worker_notifier,
+            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            zero_reconnect_policy(),
+            worker_shutdown,
+            Some(&mut reconcile),
+            &mut reload,
+            Some(worker_reload_observer.as_ref()),
+            None,
+        )
+        .await
+    });
+
+    timeout(Duration::from_secs(1), async {
+        while reconciles.load(Ordering::SeqCst) != 2 || notifier.subscribe_attempts() != 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        reload_observer.snapshot(),
+        [] as [crate::notification::supervisor::ConfigReloadObservation; 0]
+    );
+    shutdown.cancel();
+    worker.await.unwrap().unwrap();
+    drop(second_sender);
+}
+
+#[tokio::test]
+async fn stable_subscription_resets_reconnect_attempt_sequence() {
+    let (first_sender, _) = broadcast::channel(8);
+    let (second_sender, _) = broadcast::channel(8);
+    let notifier = Arc::new(ScriptedConfigNotifier::new([
+        SubscribeStep::Fail,
+        SubscribeStep::Channel(first_sender.clone()),
+        SubscribeStep::Channel(second_sender.clone()),
+    ]));
+    let shutdown = CancellationToken::new();
+    let worker_shutdown = shutdown.clone();
+    let worker_notifier = notifier.clone();
+    let reconciles = Arc::new(AtomicUsize::new(0));
+    let worker_reconciles = reconciles.clone();
+    let observer = Arc::new(TestConnectionObserver::default());
+    let worker_observer = observer.clone();
+    let policy = ConfigReloadReconnectPolicy {
+        initial_delay: Duration::ZERO,
+        max_delay: Duration::ZERO,
+        stable_reset_after: Duration::ZERO,
+        jitter_min_percent: 50,
+        jitter_max_percent: 100,
+    };
+
+    let worker = tokio::spawn(async move {
+        let mut reconcile = move || {
+            let worker_reconciles = worker_reconciles.clone();
+            async move {
+                worker_reconciles.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        };
+        let mut reload = |_| async { Ok(()) };
+        run_config_reload_supervisor_inner(
+            worker_notifier,
+            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            policy,
+            worker_shutdown,
+            Some(&mut reconcile),
+            &mut reload,
+            None,
+            Some(worker_observer.as_ref()),
+        )
+        .await
+    });
+
+    timeout(Duration::from_secs(1), async {
+        while reconciles.load(Ordering::SeqCst) != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(first_sender);
+    timeout(Duration::from_secs(1), async {
+        while reconciles.load(Ordering::SeqCst) != 2 || notifier.subscribe_attempts() != 3 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let recovered_attempts = observer
+        .snapshot()
+        .into_iter()
+        .filter(|observation| observation.state == ConfigSyncConnectionState::Recovered)
+        .map(|observation| observation.reconnect_attempt)
+        .collect::<Vec<_>>();
+    assert_eq!(recovered_attempts, vec![1, 1]);
+
+    shutdown.cancel();
+    worker.await.unwrap().unwrap();
+    drop(second_sender);
+}
+
+#[tokio::test]
+async fn reload_supervisor_reconnects_after_subscription_closes_and_reconciles_again() {
+    let (first_sender, _) = broadcast::channel(8);
+    let (second_sender, _) = broadcast::channel(8);
+    let notifier = Arc::new(ScriptedConfigNotifier::new([
+        SubscribeStep::Channel(first_sender.clone()),
+        SubscribeStep::Channel(second_sender.clone()),
+    ]));
+    let shutdown = CancellationToken::new();
+    let reconciles = Arc::new(AtomicUsize::new(0));
+    let observer = Arc::new(TestConnectionObserver::default());
+    let worker_notifier = notifier.clone();
+    let worker_shutdown = shutdown.clone();
+    let worker_reconciles = reconciles.clone();
+    let worker_observer = observer.clone();
+
+    let worker = tokio::spawn(async move {
+        let mut reconcile = move || {
+            let worker_reconciles = worker_reconciles.clone();
+            async move {
+                worker_reconciles.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        };
+        let mut reload = |_| async { Ok(()) };
+        run_config_reload_supervisor_inner(
+            worker_notifier,
+            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            zero_reconnect_policy(),
+            worker_shutdown,
+            Some(&mut reconcile),
+            &mut reload,
+            None,
+            Some(worker_observer.as_ref()),
+        )
+        .await
+    });
+
+    timeout(Duration::from_secs(1), async {
+        while reconciles.load(Ordering::SeqCst) != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(first_sender);
+
+    timeout(Duration::from_secs(1), async {
+        while reconciles.load(Ordering::SeqCst) != 2 || notifier.subscribe_attempts() != 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let states = observer
+        .snapshot()
+        .into_iter()
+        .map(|observation| observation.state)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        states,
+        vec![
+            ConfigSyncConnectionState::Connected,
+            ConfigSyncConnectionState::Disconnected,
+            ConfigSyncConnectionState::Reconnecting,
+            ConfigSyncConnectionState::Recovered,
+        ]
+    );
+
+    shutdown.cancel();
+    worker.await.unwrap().unwrap();
+    drop(second_sender);
+}
+
+#[tokio::test]
+async fn reload_supervisor_keeps_subscription_after_reconcile_error() {
+    let (sender, _) = broadcast::channel(8);
+    let notifier = Arc::new(ScriptedConfigNotifier::new([SubscribeStep::Channel(
+        sender.clone(),
+    )]));
+    let shutdown = CancellationToken::new();
+    let reconcile_attempts = Arc::new(AtomicUsize::new(0));
+    let reloads = Arc::new(AtomicUsize::new(0));
+    let worker_notifier = notifier.clone();
+    let worker_shutdown = shutdown.clone();
+    let worker_reconcile_attempts = reconcile_attempts.clone();
+    let worker_reloads = reloads.clone();
+
+    let worker = tokio::spawn(async move {
+        let mut reconcile = move || {
+            let worker_reconcile_attempts = worker_reconcile_attempts.clone();
+            async move {
+                worker_reconcile_attempts.fetch_add(1, Ordering::SeqCst);
+                Err(ConfigCoreError::store(std::io::Error::other(
+                    "temporary reconcile failure",
+                )))
+            }
+        };
+        let mut reload = move |_| {
+            let worker_reloads = worker_reloads.clone();
+            async move {
+                worker_reloads.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        };
+        run_config_reload_supervisor_inner(
+            worker_notifier,
+            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            zero_reconnect_policy(),
+            worker_shutdown,
+            Some(&mut reconcile),
+            &mut reload,
+            None,
+            None,
+        )
+        .await
+    });
+
+    timeout(Duration::from_secs(1), async {
+        while reconcile_attempts.load(Ordering::SeqCst) != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    sender
+        .send(ConfigChangeEvent::Reload(ConfigReloadMessage::new(
+            "aster_test",
+            "node-b",
+            ["feature"],
+            ConfigNotificationSource::Api,
+        )))
+        .unwrap();
+
+    timeout(Duration::from_secs(1), async {
+        while reloads.load(Ordering::SeqCst) != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(notifier.subscribe_attempts(), 1);
+
+    shutdown.cancel();
+    worker.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn reload_supervisor_shutdown_interrupts_reconnect_backoff() {
+    let notifier = Arc::new(ScriptedConfigNotifier::new([SubscribeStep::Fail]));
+    let shutdown = CancellationToken::new();
+    let observer = Arc::new(TestConnectionObserver::default());
+    let worker_shutdown = shutdown.clone();
+    let worker_observer = observer.clone();
+    let policy = ConfigReloadReconnectPolicy {
+        initial_delay: Duration::from_mins(1),
+        max_delay: Duration::from_mins(1),
+        stable_reset_after: Duration::from_secs(30),
+        jitter_min_percent: 50,
+        jitter_max_percent: 100,
+    };
+
+    let worker = tokio::spawn(async move {
+        let mut reconcile = || async { Ok(()) };
+        let mut reload = |_| async { Ok(()) };
+        run_config_reload_supervisor_inner(
+            notifier,
+            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            policy,
+            worker_shutdown,
+            Some(&mut reconcile),
+            &mut reload,
+            None,
+            Some(worker_observer.as_ref()),
+        )
+        .await
+    });
+
+    timeout(Duration::from_secs(1), async {
+        while !observer
+            .snapshot()
+            .iter()
+            .any(|observation| observation.state == ConfigSyncConnectionState::Reconnecting)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    shutdown.cancel();
+    timeout(Duration::from_millis(100), worker)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn reload_supervisor_shutdown_interrupts_pending_subscribe() {
+    let notifier = Arc::new(ScriptedConfigNotifier::new([SubscribeStep::Pending]));
+    let shutdown = CancellationToken::new();
+    let worker_shutdown = shutdown.clone();
+    let worker_notifier = notifier.clone();
+
+    let worker = tokio::spawn(async move {
+        let mut reconcile = || async { Ok(()) };
+        let mut reload = |_| async { Ok(()) };
+        run_config_reload_supervisor_inner(
+            worker_notifier,
+            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            zero_reconnect_policy(),
+            worker_shutdown,
+            Some(&mut reconcile),
+            &mut reload,
+            None,
+            None,
+        )
+        .await
+    });
+
+    timeout(Duration::from_secs(1), async {
+        while notifier.subscribe_attempts() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    shutdown.cancel();
+    timeout(Duration::from_millis(100), worker)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn reconnect_delay_grows_with_equal_jitter_and_caps() {
+    let policy = ConfigReloadReconnectPolicy {
+        initial_delay: Duration::from_millis(100),
+        max_delay: Duration::from_millis(250),
+        stable_reset_after: Duration::from_secs(30),
+        jitter_min_percent: 50,
+        jitter_max_percent: 100,
+    };
+    let expected_bounds = [(1, 50, 100), (2, 100, 200), (3, 125, 250), (64, 125, 250)];
+
+    for (attempt, min_ms, max_ms) in expected_bounds {
+        for _ in 0..64 {
+            let delay_ms =
+                super::super::duration_millis_u64(config_reload_reconnect_delay(policy, attempt));
+            assert!(
+                (min_ms..=max_ms).contains(&delay_ms),
+                "attempt {attempt} produced {delay_ms}ms outside [{min_ms}, {max_ms}]"
+            );
+        }
+    }
+}
