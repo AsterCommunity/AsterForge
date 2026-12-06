@@ -33,10 +33,10 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ```bash
 cargo test -p aster_forge_mail
-python3 scripts/ci/crate-test-plan.py --run aster_forge_mail migrations   # SQLite: store, schema, legacy, doctests
-python3 scripts/ci/crate-test-plan.py --run aster_forge_mail containers   # PostgreSQL and MySQL (Docker)
+uv run scripts/ci/crate-test-plan.py --run aster_forge_mail migrations   # SQLite: store, schema, legacy, doctests
+uv run scripts/ci/crate-test-plan.py --run aster_forge_mail containers   # PostgreSQL and MySQL (Docker)
 cargo clippy -p aster_forge_mail --all-targets --all-features -- -D warnings
-python3 scripts/ci/check-db-runtime-isolation.py
+uv run scripts/ci/check-db-runtime-isolation.py
 ```
 
 Cover SMTP timeout and temporary/permanent failure, mark-sent retry, claim races, drain deadlines, sensitive-field cleanup, duplicate templates, unknown tokens, nested HTML, and feature combinations.

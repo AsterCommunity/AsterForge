@@ -1,0 +1,177 @@
+"""The findings in one file: R2, R3, R4 and R7 on its items, R6 in its logging macro calls."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+from rust_syntax import (
+    COMMENTS,
+    compact,
+    enclosing_scopes,
+    is_callback,
+    is_test_file,
+    is_test_item,
+    line,
+    name_of,
+    parse_checked,
+    resolutions,
+    text,
+    tokens,
+    type_paths,
+    visible_bindings,
+)
+from tree_sitter import Node
+
+from error_types.items import item as read_item
+from error_types.model import (
+    ERROR_BINDINGS,
+    ERROR_SUFFIXES,
+    IDENTIFIER_FIELDS,
+    LOG_MACROS,
+    MESSAGE_FIELDS,
+    NOT_SECRET_SUFFIX,
+    RAW_DRIVER_TYPES,
+    SECRET_NAME,
+    SECRET_TYPES,
+    STRING_TYPES,
+    Finding,
+    Item,
+)
+
+
+def production_nodes(node: Node, modules: list[str]) -> Iterator[Node]:
+    """Every node outside test-only items, in source order. Appends to `modules` the path
+    (`inline/parents/name`) of each test-only `mod x;`, inside a test-only inline module too."""
+    for child in node.children:
+        if child.type in COMMENTS:
+            continue
+        if child.type == "mod_item" and is_test_item(child):
+            test_modules(child, modules)
+            continue
+        if is_test_item(child):
+            continue
+        yield child
+        yield from production_nodes(child, modules)
+
+
+def test_modules(module: Node, modules: list[str]) -> None:
+    """Record a test-only module's `mod x;` declarations: itself, or those in its body."""
+    body = module.child_by_field_name("body")
+    if body is None:
+        modules.append("/".join([*enclosing_scopes(module, frozenset({"mod_item"})), name_of(module)]))
+        return
+    stack = [body]
+    while stack:
+        node = stack.pop()
+        if node.type == "mod_item" and node.child_by_field_name("body") is None:
+            modules.append("/".join([*enclosing_scopes(node, frozenset({"mod_item"})), name_of(node)]))
+        stack.extend(node.named_children)
+
+
+def is_raw_driver_type(field_type: Node, bindings: dict[str, str]) -> bool:
+    """Whether a field's type holds a raw driver error, through its path, a `use` alias or a glob
+    import visible at the field. A callback (`fn(..) -> Result<_, DbErr>`) holds none."""
+    if is_callback(field_type):
+        return False
+    return any(resolutions(compact(path), bindings) & RAW_DRIVER_TYPES for path in type_paths(field_type))
+
+
+def item_findings(path: str, item: Item) -> Iterator[Finding]:
+    """R2, R3, R4 and R7 on one struct or enum."""
+    error_type = item.name.endswith(ERROR_SUFFIXES) or "Error" in item.derives
+    if item.kind == "enum" and item.name.endswith(ERROR_SUFFIXES) and item.non_exhaustive:
+        yield Finding(path, item.line, "R7", item.name, f"enum {item.name} is #[non_exhaustive]")
+    # Without a thiserror attribute, `Display` is hand-written and unseen: an unnamed String is
+    # then assumed to be printed.
+    hand_written = "Error" not in item.derives
+    for variant in item.variants:
+        label = item.name if variant.name is None else f"{item.name}::{variant.name}"
+        shown = variant.displayed or set()
+        for field in variant.fields:
+            is_source = field.name == "source" or "source" in field.attrs or "from" in field.attrs
+            if not hand_written and is_source and field.name in shown:
+                yield Finding(path, field.line, "R2", label, f"`{field.name}` is the source and is interpolated")
+        if error_type and item.public:
+            messages = [
+                field.name
+                for field in variant.fields
+                if STRING_TYPES.match(field.type)
+                and (
+                    (field.name.isdigit() and (hand_written or field.name in shown))
+                    or field.name in MESSAGE_FIELDS
+                    or (field.name in shown and field.name not in IDENTIFIER_FIELDS)
+                )
+            ]
+            if messages:
+                yield Finding(path, variant.line, "R3", label, f"message String field(s) {', '.join(messages)}")
+    if "Debug" not in item.derives:
+        return
+    bindings = visible_bindings(item.node)
+    for variant in item.variants:
+        for field in variant.fields:
+            if is_raw_driver_type(field.type_node, bindings):
+                yield Finding(
+                    path, field.line, "R4", item.name, f"field `{field.name}: {field.type}` is a raw driver error"
+                )
+            elif (
+                not field.name.isdigit()
+                and SECRET_NAME.search(field.name)
+                and not NOT_SECRET_SUFFIX.search(field.name)
+                and SECRET_TYPES.match(field.type)
+            ):
+                yield Finding(path, field.line, "R4", item.name, f"field `{field.name}: {field.type}` holds a secret")
+
+
+def log_arguments(node: Node) -> Node | None:
+    """The argument token tree of a logging macro call at `node`: a `macro_invocation`, or the
+    `!` of `name!(..)` inside a token tree (a macro body or another macro's arguments)."""
+    if node.type == "macro_invocation":
+        name = node.child_by_field_name("macro")
+        if name is not None and compact(name).rsplit("::", 1)[-1] in LOG_MACROS:
+            return next((child for child in node.children if child.type == "token_tree"), None)
+        return None
+    if node.type == "!" and node.parent is not None and node.parent.type == "token_tree":
+        before, after = node.prev_sibling, node.next_sibling
+        if before is not None and before.type == "identifier" and text(before) in LOG_MACROS:
+            return after if after is not None and after.type == "token_tree" else None
+    return None
+
+
+def logged_displays(arguments: Node) -> Iterator[tuple[Node, str]]:
+    """`%error`, `?err` and `e.to_string()` (and the same for each name in ERROR_BINDINGS) in a
+    logging macro's arguments, with their text."""
+    flat = list(tokens(arguments))
+    for index, token in enumerate(flat):
+        following = flat[index + 1 : index + 5]
+        kinds = [text(next_token) for next_token in following]
+        if (
+            token.type in ("%", "?")
+            and following
+            and following[0].type == "identifier"
+            and kinds[0] in ERROR_BINDINGS
+            and kinds[1:2] != ["."]
+        ):
+            yield token, f"{text(token)}{kinds[0]}"
+        elif token.type == "identifier" and text(token) in ERROR_BINDINGS and kinds[:4] == [".", "to_string", "(", ")"]:
+            yield token, f"{text(token)}.to_string()"
+
+
+def file_findings(path: str, source: str, test_file: bool = False) -> tuple[list[Finding], list[str]]:
+    """The violations in one file and its test-only `mod x;` declarations. Raises
+    `rust_syntax.UnparsableSource` when the grammar does not parse the file."""
+    tree = parse_checked(path, source)
+    modules: list[str] = []
+    nodes = list(production_nodes(tree.root_node, modules))
+    if test_file or is_test_file(tree):
+        return [], modules
+    findings: list[Finding] = []
+    for node in nodes:
+        if node.type in ("struct_item", "enum_item"):
+            findings += item_findings(path, read_item(node))
+        arguments = log_arguments(node)
+        if arguments is None:
+            continue
+        for site, shown in logged_displays(arguments):
+            scope = "::".join(enclosing_scopes(site)) or "-"
+            findings.append(Finding(path, line(site), "R6", scope, f"`{shown}` in a log macro"))
+    return findings, modules

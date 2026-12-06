@@ -411,11 +411,11 @@ Callback 失败时回滚失败只记日志，返回的仍是 callback 的错误�
 cargo test -p aster_forge_db_migration --lib
 # 容器测试（PostgreSQL、MySQL，需要 Docker）都在测试专用 feature `database-container-tests` 后面，
 # 由 Cargo.toml 里声明的 `containers` 测试集运行（RFC 0002）：
-python3 scripts/ci/crate-test-plan.py --run aster_forge_db_migration containers
+uv run scripts/ci/crate-test-plan.py --run aster_forge_db_migration containers
 cargo clippy -p aster_forge_db_migration --all-targets --all-features -- -D warnings
 # 后端 feature（#293）：单一后端和无后端的 Clippy、隔离构建，以及 `links` 检查的 fixture 构建：
-python3 scripts/ci/crate-test-plan.py --run aster_forge_db_migration backend-sqlite backend-postgres backend-mysql backend-none
-python3 scripts/ci/crate-test-plan.py --run aster_forge_db_migration backend-links
+uv run scripts/ci/crate-test-plan.py --run aster_forge_db_migration backend-sqlite backend-postgres backend-mysql backend-none
+uv run scripts/ci/crate-test-plan.py --run aster_forge_db_migration backend-links
 ```
 
 单元测试覆盖配置边界、SQLite commit/rollback、跨数据库 SQL 生成、索引幂等行为和非法 identifier。容器测试使用真实 PostgreSQL 与 MySQL，验证相同 namespace 的并发串行化，以及 callback 失败后锁可以继续获取。产品仓库仍需通过本地 Cargo patch 保留 migration history、fresh database 和滚动升级兼容测试。

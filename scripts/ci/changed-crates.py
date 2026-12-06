@@ -5,12 +5,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
+import service_template
 
 ROOT = Path(__file__).resolve().parents[2]
 GLOBAL_PATHS = {
@@ -24,8 +24,10 @@ GLOBAL_PATHS = {
     "clippy.toml",
     ".clippy.toml",
     ".cargo/config.toml",
-    "scripts/check-http-construction.py",
     "scripts/check-lint-attributes.pl",
+    # The Python environment every script runs in.
+    "pyproject.toml",
+    "uv.lock",
 }
 RUST_WORKFLOWS = {
     "template.yml",
@@ -71,10 +73,7 @@ def affected_packages(changed_paths: list[str], metadata: dict) -> set[str]:
     if any(
         path in GLOBAL_PATHS
         or path.startswith(".cargo/")
-        or (
-            path.startswith(".github/workflows/")
-            and Path(path).name in RUST_WORKFLOWS
-        )
+        or (path.startswith(".github/workflows/") and Path(path).name in RUST_WORKFLOWS)
         or path.startswith("scripts/ci/")
         for path in changed_paths
     ):
@@ -83,17 +82,14 @@ def affected_packages(changed_paths: list[str], metadata: dict) -> set[str]:
     unknown_scripts = {
         path
         for path in changed_paths
-        if path.startswith("scripts/")
-        and path not in owners
-        and path not in NON_RUST_SCRIPTS
+        if path.startswith("scripts/") and path not in owners and path not in NON_RUST_SCRIPTS
     }
     if unknown_scripts:
         return {packages[package_id]["name"] for package_id in workspace_ids}
 
     # Removed/unknown crate directories must not silently select zero checks.
     if any(
-        path.startswith("crates/")
-        and not any(path.startswith(f"{directory}/") for directory in package_dirs.values())
+        path.startswith("crates/") and not any(path.startswith(f"{directory}/") for directory in package_dirs.values())
         for path in changed_paths
     ):
         return {packages[package_id]["name"] for package_id in workspace_ids}
@@ -105,18 +101,12 @@ def affected_packages(changed_paths: list[str], metadata: dict) -> set[str]:
         if path == package_dir or path.startswith(f"{package_dir}/")
     }
     script_owners = {name for path in changed_paths for name in owners.get(path, set())}
-    directly_changed.update(
-        package_id
-        for package_id in workspace_ids
-        if packages[package_id]["name"] in script_owners
-    )
+    directly_changed.update(package_id for package_id in workspace_ids if packages[package_id]["name"] in script_owners)
     if not directly_changed:
         return set()
 
     ids_by_name = {
-        package["name"]: package_id
-        for package_id, package in packages.items()
-        if package_id in workspace_ids
+        package["name"]: package_id for package_id, package in packages.items() if package_id in workspace_ids
     }
     reverse_dependencies = {package_id: set() for package_id in workspace_ids}
     for source_id in workspace_ids:
@@ -137,15 +127,9 @@ def affected_packages(changed_paths: list[str], metadata: dict) -> set[str]:
 
 
 def make_outputs(names: set[str], changed_paths: list[str], metadata: dict) -> dict[str, str]:
-    packages = {
-        package["name"]: package for package in metadata["packages"]
-    }
+    packages = {package["name"]: package for package in metadata["packages"]}
     template = tomllib.loads(
-        re.sub(
-            r"\{\{[^{}]+\}\}",
-            "ci",
-            (ROOT / "templates/aster-service-actix/Cargo.toml.liquid").read_text(),
-        )
+        service_template.render((ROOT / service_template.TEMPLATE / "Cargo.toml.liquid").read_text())
     )
     template_dependencies = {
         dependency.get("package", name)
@@ -175,66 +159,31 @@ def make_outputs(names: set[str], changed_paths: list[str], metadata: dict) -> d
     }
 
 
-def self_test() -> None:
-    sample_packages = [
-        {
-            "id": "core",
-            "name": "core",
-            "manifest_path": str(ROOT / "crates/core/Cargo.toml"),
-            "dependencies": [],
-        },
-        {
-            "id": "consumer",
-            "name": "consumer",
-            "manifest_path": str(ROOT / "crates/consumer/Cargo.toml"),
-            "dependencies": [
-                {"name": "core", "optional": True, "kind": "dev", "target": "cfg(windows)"}
-            ],
-        },
-        {
-            "id": "unrelated",
-            "name": "unrelated",
-            "manifest_path": str(ROOT / "crates/unrelated/Cargo.toml"),
-            "dependencies": [],
-        },
-    ]
-    metadata = {
-        "packages": sample_packages,
-        "workspace_members": [package["id"] for package in sample_packages],
-    }
-    assert affected_packages(["crates/core/src/lib.rs"], metadata) == {"core", "consumer"}
-    assert affected_packages(["Cargo.lock"], metadata) == {"core", "consumer", "unrelated"}
-    assert affected_packages(["docs/src/content/docs/guide/index.md"], metadata) == set()
-    outputs = make_outputs({"aster_forge_panic"}, [], metadata)
-    assert outputs["packages"] == '["aster_forge_panic"]' and outputs["has_rust"] == "true"
-    print("changed-crates self-test passed")
-
-
 def changed_paths(base: str, head: str) -> list[str]:
     # A new branch has no before commit: conservatively validate the workspace.
     if set(base) == {"0"}:
         return ["Cargo.lock"]
     # The caller supplies the merge base for PRs and the exact before SHA for pushes.
     # Disable rename detection so a move checks both the old and new owners.
-    changed = subprocess.run(
-        ["git", "diff", "--no-renames", "--name-only", "-z", base, head],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-    ).stdout.decode().split("\0")
+    changed = (
+        subprocess.run(
+            ["git", "diff", "--no-renames", "--name-only", "-z", base, head],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+        )
+        .stdout.decode()
+        .split("\0")
+    )
     return [path for path in changed if path]
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--base")
     parser.add_argument("--head")
     args = parser.parse_args()
 
-    if args.self_test:
-        self_test()
-        return 0
     if not args.base or not args.head:
         parser.error("--base and --head are required")
 
@@ -259,4 +208,4 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except subprocess.CalledProcessError as error:
         print(error.stderr or error, file=sys.stderr)
-        raise SystemExit(error.returncode)
+        raise SystemExit(error.returncode) from None

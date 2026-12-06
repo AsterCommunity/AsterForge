@@ -79,8 +79,8 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 cargo test -p aster_forge_db
 cargo check -p aster_forge_db --no-default-features
 # Each backend alone and none (#293): tests and Clippy, then the isolated consumer builds.
-python3 scripts/ci/crate-test-plan.py --run aster_forge_db backend-sqlite backend-postgres backend-mysql backend-none
-python3 scripts/ci/crate-test-plan.py --run aster_forge_db backend-sqlite-isolated backend-postgres-isolated backend-mysql-isolated backend-none-isolated
+uv run scripts/ci/crate-test-plan.py --run aster_forge_db backend-sqlite backend-postgres backend-mysql backend-none
+uv run scripts/ci/crate-test-plan.py --run aster_forge_db backend-sqlite-isolated backend-postgres-isolated backend-mysql-isolated backend-none-isolated
 # `rustls` and `native-tls` exclude each other: never `--all-features`; check each backend.
 cargo clippy -p aster_forge_db --all-targets --features test-support -- -D warnings
 cargo clippy -p aster_forge_db --all-targets --no-default-features --features native-tls,test-support -- -D warnings
@@ -88,7 +88,7 @@ cargo test -p aster_forge_db --test release_guard -- --ignored   # after touchin
 # PostgreSQL and MySQL containers (needs Docker, e.g. DOCKER_HOST for OrbStack):
 cargo test -p aster_forge_db --features database-container-tests --test forge_store_backends
 # The lock-wait probe and lost connections (the latter also starts and shuts down a throwaway MySQL):
-python3 scripts/ci/crate-test-plan.py --run aster_forge_db lock-wait connection-lost
+uv run scripts/ci/crate-test-plan.py --run aster_forge_db lock-wait connection-lost
 ```
 
 `ForgeStore` or schema-check changes also require the PostgreSQL/MySQL container tests (`forge_store_backends`, the last command above) or consumer tests through a local patch. Concurrent-claim tests must prove one winner, no update on fence mismatch, expired takeover, and completion postconditions.

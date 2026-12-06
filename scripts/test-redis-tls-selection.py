@@ -13,12 +13,13 @@ aster_forge_config, and checks, for each choice on aster_forge_redis:
 
     test-redis-tls-selection.py [<package>]   (the package argument from the crate test plan is ignored)
 """
+
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV = dict(os.environ, CARGO_TARGET_DIR=os.environ.get("CARGO_TARGET_DIR", str(ROOT / "target")))
@@ -37,8 +38,10 @@ def consumer(directory: Path) -> Path:
     path = directory / "redis-tls-consumer"
     (path / "src").mkdir(parents=True)
     crate = lambda name: json.dumps(str(ROOT / "crates" / name))  # noqa: E731
-    features = "\n".join(f'{name} = {json.dumps([f"aster_forge_redis/{f}" for f in chosen])}' for name, chosen in CHOICES.items())
-    (path / "Cargo.toml").write_text(f'''[workspace]
+    features = "\n".join(
+        f"{name} = {json.dumps([f'aster_forge_redis/{f}' for f in chosen])}" for name, chosen in CHOICES.items()
+    )
+    (path / "Cargo.toml").write_text(f"""[workspace]
 [package]
 name = "redis-tls-consumer"
 version = "0.0.0"
@@ -50,7 +53,7 @@ aster_forge_cache = {{ path = {crate("aster_forge_cache")}, default-features = f
 aster_forge_events = {{ path = {crate("aster_forge_events")}, default-features = false, features = ["redis"] }}
 aster_forge_config = {{ path = {crate("aster_forge_config")}, default-features = false, features = ["redis-pubsub"] }}
 aster_forge_redis = {{ path = {crate("aster_forge_redis")}, default-features = false }}
-''')
+""")
     (path / "src/main.rs").write_text(
         "fn main() {\n    let _ = aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(String::new()));\n}\n"
     )
@@ -71,7 +74,11 @@ def resolved(path: Path, choice: str) -> dict[str, set[str]]:
         raise SystemExit(result.stderr)
     metadata = json.loads(result.stdout)
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
-    return {package["name"]: set(nodes[package["id"]]["features"]) for package in metadata["packages"] if package["id"] in nodes}
+    return {
+        package["name"]: set(nodes[package["id"]]["features"])
+        for package in metadata["packages"]
+        if package["id"] in nodes
+    }
 
 
 def main() -> int:
@@ -92,14 +99,19 @@ def main() -> int:
                 assert "rustls" not in features, f"{choice}: rustls is in the graph"
             else:
                 providers = features["rustls"] & {"aws_lc_rs", "ring"}
-                assert providers == provider, f"{choice}: rustls resolves {sorted(providers)}, expected {sorted(provider)}"
+                assert providers == provider, (
+                    f"{choice}: rustls resolves {sorted(providers)}, expected {sorted(provider)}"
+                )
             print(f"PASS redis TLS resolves to {sorted(got) or 'none'} with aster_forge_redis/{choice}", flush=True)
         for choice in ("rustls-ring", "native-tls", "none"):
             result = cargo(path, "check", "--features", choice)
             assert result.returncode == 0, result.stderr
             print(f"PASS consumer builds with aster_forge_redis/{choice}", flush=True)
         result = cargo(path, "check", "--features", "two")
-        assert result.returncode and "aster_forge_redis: features `rustls-aws-lc-rs`, `rustls-ring` and `native-tls`" in result.stderr, result.stderr
+        assert (
+            result.returncode
+            and "aster_forge_redis: features `rustls-aws-lc-rs`, `rustls-ring` and `native-tls`" in result.stderr
+        ), result.stderr
         print("PASS two backends fail with aster_forge_redis's compile error", flush=True)
     return 0
 

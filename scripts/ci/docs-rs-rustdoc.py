@@ -24,7 +24,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -55,7 +54,6 @@ def cargo(toolchain: str | None) -> list[str]:
     return ["cargo", f"+{toolchain}"] if toolchain else ["cargo"]
 
 
-
 def workspace_packages(toolchain: str | None = None) -> dict[str, dict]:
     metadata = json.loads(
         subprocess.check_output(
@@ -63,9 +61,7 @@ def workspace_packages(toolchain: str | None = None) -> dict[str, dict]:
         )
     )
     members = set(metadata["workspace_members"])
-    return {
-        package["name"]: package for package in metadata["packages"] if package["id"] in members
-    }
+    return {package["name"]: package for package in metadata["packages"] if package["id"] in members}
 
 
 def self_test() -> None:
@@ -76,9 +72,7 @@ def self_test() -> None:
     assert rustdoc_command(every)[-1] == "--all-features"
     listed = {
         "name": "aster_forge_middleware",
-        "metadata": {
-            "docs": {"rs": {"no-default-features": True, "features": ["axum", "aster_forge_auth/jwt"]}}
-        },
+        "metadata": {"docs": {"rs": {"no-default-features": True, "features": ["axum", "aster_forge_auth/jwt"]}}},
     }
     assert rustdoc_command(listed)[-3:] == [
         "--no-default-features",

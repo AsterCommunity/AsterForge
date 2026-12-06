@@ -40,10 +40,10 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ```bash
 cargo test -p aster_forge_audit
-python3 scripts/ci/crate-test-plan.py --run aster_forge_audit migrations   # SQLite: store, writer, schema, legacy, doctests
-python3 scripts/ci/crate-test-plan.py --run aster_forge_audit containers   # PostgreSQL and MySQL (Docker)
+uv run scripts/ci/crate-test-plan.py --run aster_forge_audit migrations   # SQLite: store, writer, schema, legacy, doctests
+uv run scripts/ci/crate-test-plan.py --run aster_forge_audit containers   # PostgreSQL and MySQL (Docker)
 cargo clippy -p aster_forge_audit --all-targets --all-features -- -D warnings
-python3 scripts/ci/check-db-runtime-isolation.py
+uv run scripts/ci/check-db-runtime-isolation.py
 ```
 
 Cover idempotent creates on every backend (the same request twice, a rebuilt `created_at`, a different content per field, case-distinct keys, a retry after a create cancelled after its insert, concurrent creates, retried, overlapping and conflicting batches, a conflicting batch in a lent `TransactionRef`, a batch above every backend's bind-parameter limit and a failed chunk keeping the chunks before it, the legacy key derivation and collision), pre-start admission rejection, batching, delay, overflow, retained failures, unknown commits, cancellation, drain deadlines, component dependency order, runtime error propagation, and the startup contract on every backend: the audit set yields a store, a missing table or column is reported exactly, a domain extended twice and an unknown history are refused. Container tests create the table only through this crate's migrations and `run_product_migrations`.

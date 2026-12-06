@@ -215,9 +215,9 @@ blocking transport 与 async 共用 UA/redirect/proxy/TLS/pool 装配规则，�
 当前消费者是 OTLP HTTP/protobuf exporter，认证 provider 使用可注入的 async HttpClient。
 测试 fixture 和 Mailpit 支持也使用 factory。
 
-运行 `python3 scripts/check-http-construction.py --self-test` 检查新增构造旁路。
+运行 `uv run scripts/ci/check-http-construction.py` 检查新增构造旁路。
 底层 raw reqwest builder 只允许存在于 `aster_forge_http/src/builder.rs` 的 async/blocking 两处。
 
-独立消费检查：`python3 scripts/test-http-crypto-features.py`。fixture 在 workspace 外解析，检查最小依赖、单 feature、每个 TLS 后端加全部其他 feature、两个后端编译失败、两个 provider 编译失败、默认构建没有 ring、禁用 API、AWS-LC/ring/native TLS 隔离；crate 测试验证 TLS trust/hostname、请求保持、取消与有界读取。
+独立消费检查：`uv run scripts/test-http-crypto-features.py`。fixture 在 workspace 外解析，检查最小依赖、单 feature、每个 TLS 后端加全部其他 feature、两个后端编译失败、两个 provider 编译失败、默认构建没有 ring、禁用 API、AWS-LC/ring/native TLS 隔离；crate 测试验证 TLS trust/hostname、请求保持、取消与有界读取。
 
 依赖数量参考（2026-11-11，reqwest 0.13.5，`aarch64-apple-darwin`）：相同 rustls + JSON 消费配置，从 alpha.1 的 115 个普通依赖包降至 91 个。用 workspace 外 fixture 的 `cargo tree --target aarch64-apple-darwin --edges normal --prefix none --format '{p}'` 去重；不计 consumer、dev/build 依赖，不用整个 lockfile 的跨平台条目数冒充实际依赖面。数字受平台和依赖版本影响，不是二进制体积或吞吐量保证。

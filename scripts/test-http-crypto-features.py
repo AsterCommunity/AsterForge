@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Compile real isolated consumers; reject accidental feature/dependency leakage.
 
-    test-http-crypto-features.py [<package>...]   (default: every section)
+test-http-crypto-features.py [<package>...]   (default: every section)
 """
+
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV = dict(os.environ, CARGO_TARGET_DIR=os.environ.get("CARGO_TARGET_DIR", str(ROOT / "target")))
@@ -25,7 +26,7 @@ def cargo(path, args, features=(), failure=None):
         cmd += ["--offline"]
     if features:
         cmd += ["--features", ",".join(features)]
-    result = subprocess.run(cmd, env=ENV, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    result = subprocess.run(cmd, env=ENV, text=True, capture_output=True)
     if failure:
         assert result.returncode and failure in result.stderr, result.stdout + result.stderr
     elif result.returncode:
@@ -49,14 +50,14 @@ edition = "2024"
         forwards = [f"{crate}/{feature}"]
         if feature == "stream":
             forwards.append("dep:futures-util")
-        manifest += f'{feature} = {json.dumps(forwards)}\n'
-    manifest += f'''[dependencies]
+        manifest += f"{feature} = {json.dumps(forwards)}\n"
+    manifest += f"""[dependencies]
 {crate} = {{ path = {json.dumps(str(ROOT / "crates" / crate))}, default-features = false }}
-'''
+"""
     if kind == "http":
-        manifest += '''reqwest = { version = "0.13", default-features = false }
+        manifest += """reqwest = { version = "0.13", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
-'''
+"""
     (path / "Cargo.toml").write_text(manifest)
     source = (ROOT / "scripts" / "fixtures" / f"{kind}-feature-consumer.rs").read_text()
     (path / "src/main.rs").write_text(source)
@@ -82,7 +83,7 @@ def http_consumers(base):
     http = base / "http"
     http_source = fixture(http, "http", HTTP)
     # Every feature alone, and everything with each TLS backend (one per crate, #166).
-    for selected in [[], *[[f] for f in HTTP], *[HTTP_NON_TLS + [tls] for tls in HTTP_TLS]]:
+    for selected in [[], *[[f] for f in HTTP], *[[*HTTP_NON_TLS, tls] for tls in HTTP_TLS]]:
         cargo(http, ["run"], selected)
         print(f"PASS http: {','.join(selected) or 'none'}", flush=True)
     for selected in [
@@ -106,9 +107,23 @@ def http_consumers(base):
         cargo(http, ["check"], selected, failure=diagnostic)
     print("PASS http: two TLS backends are a compile error", flush=True)
     minimal = resolved(http, ["json", "rustls-aws-lc-rs"])
-    forbidden = {"form", "query", "multipart", "stream", "charset", "http2", "system-proxy", "default-tls", "default", "native-tls"}
+    forbidden = {
+        "form",
+        "query",
+        "multipart",
+        "stream",
+        "charset",
+        "http2",
+        "system-proxy",
+        "default-tls",
+        "default",
+        "native-tls",
+    }
     assert not minimal["reqwest"] & forbidden, minimal["reqwest"]
-    assert not {"serde_urlencoded", "mime_guess", "encoding_rs", "native-tls", "openssl", "futures-executor"} & minimal.keys(), minimal.keys()
+    assert (
+        not {"serde_urlencoded", "mime_guess", "encoding_rs", "native-tls", "openssl", "futures-executor"}
+        & minimal.keys()
+    ), minimal.keys()
     ring = resolved(http, ["json", "rustls-ring"])
     assert "ring" in ring and not {"aws-lc-rs", "aws-lc-sys", "native-tls", "openssl"} & ring.keys()
     # The provider choice reaches rustls itself, so rustls derives its process default from its
@@ -129,13 +144,38 @@ def http_consumers(base):
     charset = resolved(http, ["charset"])
     assert "encoding_rs" in charset
     for method, argument in [("json", "&[1]"), ("form", '&[("a", "b")]'), ("query", '&[("a", "b")]')]:
-        negative(http, http_source, f'let _ = aster_forge_http::HttpClient::builder().build().unwrap().get("http://example.invalid/").{method}({argument})', f"no method named `{method}`")
-    negative(http, http_source, 'let _ = aster_forge_http::HttpClient::builder().build().unwrap().get("http://example.invalid/").multipart(())', 'no method named `multipart`')
-    negative(http, http_source, 'let _ = |r: reqwest::Response| r.bytes_stream()', 'no method named `bytes_stream`')
-    negative(http, http_source, 'let _ = aster_forge_http::HttpClient::builder().build_blocking()', 'no method named `build_blocking`')
-    negative(http, http_source, 'let _ = aster_forge_http::HttpClient::builder().add_root_certificate(())', 'no method named `add_root_certificate`')
+        negative(
+            http,
+            http_source,
+            f'let _ = aster_forge_http::HttpClient::builder().build().unwrap().get("http://example.invalid/").{method}({argument})',
+            f"no method named `{method}`",
+        )
+    negative(
+        http,
+        http_source,
+        'let _ = aster_forge_http::HttpClient::builder().build().unwrap().get("http://example.invalid/").multipart(())',
+        "no method named `multipart`",
+    )
+    negative(http, http_source, "let _ = |r: reqwest::Response| r.bytes_stream()", "no method named `bytes_stream`")
+    negative(
+        http,
+        http_source,
+        "let _ = aster_forge_http::HttpClient::builder().build_blocking()",
+        "no method named `build_blocking`",
+    )
+    negative(
+        http,
+        http_source,
+        "let _ = aster_forge_http::HttpClient::builder().add_root_certificate(())",
+        "no method named `add_root_certificate`",
+    )
     # No runtime TLS selection exists (#166).
-    negative(http, http_source, 'let _ = aster_forge_http::HttpClient::builder().tls_backend(())', 'no method named `tls_backend`')
+    negative(
+        http,
+        http_source,
+        "let _ = aster_forge_http::HttpClient::builder().tls_backend(())",
+        "no method named `tls_backend`",
+    )
     mixed_provider_consumer(base)
     default_has_no_ring(base, "http")
 
@@ -159,10 +199,21 @@ edition = "2024"
     # also lists build and dev edges, so it would over-report).
     # Cargo prints nothing (exit 0) when ring is locked but unused, and fails with "did not match
     # any packages" when the lockfile has no ring at all; both mean no ring.
-    cmd = ["cargo", "tree", "-e", "normal", "--target", "all", "-i", "ring", "--manifest-path", str(consumer / "Cargo.toml")]
+    cmd = [
+        "cargo",
+        "tree",
+        "-e",
+        "normal",
+        "--target",
+        "all",
+        "-i",
+        "ring",
+        "--manifest-path",
+        str(consumer / "Cargo.toml"),
+    ]
     if os.environ.get("FORGE_FEATURE_TEST_OFFLINE"):
         cmd += ["--offline"]
-    tree = subprocess.run(cmd, env=ENV, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    tree = subprocess.run(cmd, env=ENV, text=True, capture_output=True)
     assert (tree.returncode == 0 and not tree.stdout.strip()) or (
         tree.returncode != 0 and "did not match any packages" in tree.stderr
     ), tree.stdout + tree.stderr
@@ -182,28 +233,40 @@ def mixed_provider_consumer(base):
     http = json.dumps(str(ROOT / "crates/aster_forge_http"))
     tls = json.dumps(str(ROOT / "crates/aster_forge_tls"))
     for name, dependencies, diagnostic in [
-        ("forge-features", f'''aster_forge_http = {{ path = {http}, default-features = false, features = ["rustls-ring"] }}
+        (
+            "forge-features",
+            f"""aster_forge_http = {{ path = {http}, default-features = false, features = ["rustls-ring"] }}
 aster_forge_tls = {{ path = {tls}, features = ["aws-lc-rs"] }}
-''', "are both enabled"),
+""",
+            "are both enabled",
+        ),
         # A third-party crate enabling the other provider, modeled by a direct rustls dependency.
-        ("ring-plus-third-party-aws-lc-rs", f'''aster_forge_http = {{ path = {http}, default-features = false, features = ["rustls-ring"] }}
+        (
+            "ring-plus-third-party-aws-lc-rs",
+            f"""aster_forge_http = {{ path = {http}, default-features = false, features = ["rustls-ring"] }}
 rustls = {{ version = "0.23", default-features = false, features = ["aws_lc_rs"] }}
-''', "`aws_lc_rs` is ambiguous"),
-        ("aws-lc-rs-plus-third-party-ring", f'''aster_forge_http = {{ path = {http} }}
+""",
+            "`aws_lc_rs` is ambiguous",
+        ),
+        (
+            "aws-lc-rs-plus-third-party-ring",
+            f"""aster_forge_http = {{ path = {http} }}
 rustls = {{ version = "0.23", default-features = false, features = ["ring"] }}
-''', "`ring` is ambiguous"),
+""",
+            "`ring` is ambiguous",
+        ),
     ]:
         mixed = base / f"mixed-provider-{name}"
         mixed.mkdir()
         (mixed / "src").mkdir()
         (mixed / "src/main.rs").write_text("fn main() {}\n")
-        (mixed / "Cargo.toml").write_text(f'''[workspace]
+        (mixed / "Cargo.toml").write_text(f"""[workspace]
 [package]
 name = "mixed-provider-consumer"
 version = "0.0.0"
 edition = "2024"
 [dependencies]
-{dependencies}''')
+{dependencies}""")
         cargo(mixed, ["check"], failure=diagnostic)
         print(f"PASS mixed rustls providers are a compile error: {name}", flush=True)
 
@@ -216,7 +279,7 @@ def mail_consumers(base):
     mail.mkdir()
     (mail / "src").mkdir()
     (mail / "src/main.rs").write_text("fn main() {}\n")
-    (mail / "Cargo.toml").write_text(f'''[workspace]
+    (mail / "Cargo.toml").write_text(f"""[workspace]
 [package]
 name = "mail-feature-consumer"
 version = "0.0.0"
@@ -227,13 +290,16 @@ rustls-ring = ["aster_forge_mail/rustls-ring"]
 native-tls = ["aster_forge_mail/native-tls"]
 [dependencies]
 aster_forge_mail = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_mail"))}, default-features = false }}
-''')
+""")
     for selected in [[], ["rustls-aws-lc-rs"], ["rustls-ring"], ["native-tls"]]:
         cargo(mail, ["check"], selected)
         print(f"PASS mail: {','.join(selected) or 'none'}", flush=True)
     cargo(mail, ["check"], ["rustls-aws-lc-rs", "native-tls"], failure="mutually exclusive")
     print("PASS mail: two TLS backends are a compile error", flush=True)
-    for provider, rustls_feature, other in [("rustls-aws-lc-rs", "aws_lc_rs", "ring"), ("rustls-ring", "ring", "aws_lc_rs")]:
+    for provider, rustls_feature, other in [
+        ("rustls-aws-lc-rs", "aws_lc_rs", "ring"),
+        ("rustls-ring", "ring", "aws_lc_rs"),
+    ]:
         deps = resolved(mail, [provider])
         # Never lettre's `rustls-tls` (which forces ring), and the webpki roots it bundled.
         assert "rustls-tls" not in deps["lettre"] and "webpki-roots" in deps["lettre"], deps["lettre"]
@@ -247,25 +313,33 @@ aster_forge_mail = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_mail"))}
     mail_path = json.dumps(str(ROOT / "crates/aster_forge_mail"))
     for name, dependencies, failure in [
         # Backends are per driver crate: http on rustls, mail on native TLS.
-        ("mixed-backend", f'''aster_forge_http = {{ path = {http} }}
+        (
+            "mixed-backend",
+            f"""aster_forge_http = {{ path = {http} }}
 aster_forge_mail = {{ path = {mail_path}, default-features = false, features = ["native-tls"] }}
-''', None),
+""",
+            None,
+        ),
         # The rustls provider is product-wide.
-        ("mixed-provider", f'''aster_forge_http = {{ path = {http}, default-features = false, features = ["rustls-ring"] }}
+        (
+            "mixed-provider",
+            f"""aster_forge_http = {{ path = {http}, default-features = false, features = ["rustls-ring"] }}
 aster_forge_mail = {{ path = {mail_path} }}
-''', "are both enabled"),
+""",
+            "are both enabled",
+        ),
     ]:
         mixed = base / f"mail-{name}"
         mixed.mkdir()
         (mixed / "src").mkdir()
         (mixed / "src/main.rs").write_text("fn main() {}\n")
-        (mixed / "Cargo.toml").write_text(f'''[workspace]
+        (mixed / "Cargo.toml").write_text(f"""[workspace]
 [package]
 name = "mail-{name}-consumer"
 version = "0.0.0"
 edition = "2024"
 [dependencies]
-{dependencies}''')
+{dependencies}""")
         cargo(mixed, ["check"], failure=failure)
         print(f"PASS mail: {name} {'fails to compile' if failure else 'builds'}", flush=True)
     default_has_no_ring(base, "mail")
@@ -282,11 +356,28 @@ def crypto_consumers(base):
         selected = [feature for index, feature in enumerate(CRYPTO) if mask & (1 << index)]
         cargo(crypto, ["run"], selected)
     print(f"PASS crypto: all {1 << len(CRYPTO)} feature combinations", flush=True)
-    for feature, absent in [("password", {"aes-gcm", "hkdf", "hmac", "sha2"}), ("sha256", {"argon2", "aes-gcm", "hkdf", "hmac"}), ("hmac", {"argon2", "aes-gcm", "hkdf"}), ("master-key", {"argon2", "aes-gcm", "base64"}), ("secret-envelope", {"argon2"})]:
+    for feature, absent in [
+        ("password", {"aes-gcm", "hkdf", "hmac", "sha2"}),
+        ("sha256", {"argon2", "aes-gcm", "hkdf", "hmac"}),
+        ("hmac", {"argon2", "aes-gcm", "hkdf"}),
+        ("master-key", {"argon2", "aes-gcm", "base64"}),
+        ("secret-envelope", {"argon2"}),
+    ]:
         deps = resolved(crypto, [feature])
         assert not absent & deps.keys(), (feature, absent & deps.keys())
-    for function, args in [("sha256_hex", 'b"test"'), ("hash_password", '"test"'), ("hmac_sha256_hex", 'b"key", b"test"'), ("hmac_sign", 'aster_forge_crypto::HmacAlgorithm::Sha256, b"key", b"test"'), ("encrypt_secret", 'b"key", b"context", b"aad", b"test"')]:
-        negative(crypto, crypto_source, f"let _ = aster_forge_crypto::{function}({args})", f"cannot find function `{function}`")
+    for function, args in [
+        ("sha256_hex", 'b"test"'),
+        ("hash_password", '"test"'),
+        ("hmac_sha256_hex", 'b"key", b"test"'),
+        ("hmac_sign", 'aster_forge_crypto::HmacAlgorithm::Sha256, b"key", b"test"'),
+        ("encrypt_secret", 'b"key", b"context", b"aad", b"test"'),
+    ]:
+        negative(
+            crypto,
+            crypto_source,
+            f"let _ = aster_forge_crypto::{function}({args})",
+            f"cannot find function `{function}`",
+        )
     negative(crypto, crypto_source, "let _ = aster_forge_crypto::MasterKey::generate()", "MasterKey")
     negative(crypto, crypto_source, 'let _ = aster_forge_crypto::SecretContext::new("c")', "SecretContext")
 
@@ -297,14 +388,14 @@ def external_auth_consumer(base):
     external.mkdir()
     (external / "src").mkdir()
     (external / "src/main.rs").write_text("fn main() {}\n")
-    (external / "Cargo.toml").write_text(f'''[workspace]
+    (external / "Cargo.toml").write_text(f"""[workspace]
 [package]
 name = "external-auth-feature-consumer"
 version = "0.0.0"
 edition = "2024"
 [dependencies]
 aster_forge_external_auth = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_external_auth"))} }}
-''')
+""")
     cargo(external, ["check"])
     external_deps = resolved(external, [])
     # An intermediate crate never chooses TLS: the default build has none (#166).
@@ -312,8 +403,12 @@ aster_forge_external_auth = {{ path = {json.dumps(str(ROOT / "crates/aster_forge
     # aster_forge_tls is there for its shared error only, with no provider, and rustls is absent.
     assert not {"aws-lc-rs", "ring"} & external_deps.get("aster_forge_tls", set()), external_deps["aster_forge_tls"]
     assert not {"rustls", "native-tls", "aws-lc-rs", "ring"} & external_deps.keys(), external_deps.keys()
-    assert not {"form", "query", "multipart", "stream", "charset", "http2", "system-proxy"} & external_deps["reqwest"], external_deps["reqwest"]
-    assert external_deps["aster_forge_crypto"] <= {"sha256", "default"} and "sha256" in external_deps["aster_forge_crypto"], external_deps["aster_forge_crypto"]
+    assert (
+        not {"form", "query", "multipart", "stream", "charset", "http2", "system-proxy"} & external_deps["reqwest"]
+    ), external_deps["reqwest"]
+    assert (
+        external_deps["aster_forge_crypto"] <= {"sha256", "default"} and "sha256" in external_deps["aster_forge_crypto"]
+    ), external_deps["aster_forge_crypto"]
 
 
 def metrics_consumer(base):
@@ -324,14 +419,14 @@ def metrics_consumer(base):
     (metrics / "src/main.rs").write_text("fn main() {}\n")
     manifest = '[workspace]\n[package]\nname = "metrics-feature-consumer"\nversion = "0.0.0"\nedition = "2024"\n[features]\nring = ["aster_forge_http/rustls-ring"]\n[dependencies]\n'
     for name, extra in [
-        ("http", ', default-features = false'),
+        ("http", ", default-features = false"),
         ("metrics", ', default-features = false, features = ["otlp"]'),
-        ("db", ', default-features = false'),
+        ("db", ", default-features = false"),
         ("middleware", ', default-features = false, features = ["metrics"]'),
         ("observability", ', default-features = false, features = ["prometheus"]'),
     ]:
         crate = f"aster_forge_{name}"
-        manifest += f'{crate} = {{ path = {json.dumps(str(ROOT / "crates" / crate))}{extra} }}\n'
+        manifest += f"{crate} = {{ path = {json.dumps(str(ROOT / 'crates' / crate))}{extra} }}\n"
     (metrics / "Cargo.toml").write_text(manifest)
     for features in [[], ["ring"]]:
         cargo(metrics, ["check"], features)
@@ -349,7 +444,7 @@ def database_consumer(base):
     database = base / "database-system-config"
     database.mkdir()
     (database / "src").mkdir()
-    (database / "Cargo.toml").write_text(f'''[workspace]
+    (database / "Cargo.toml").write_text(f"""[workspace]
 [package]
 name = "database-system-config-consumer"
 version = "0.0.0"
@@ -360,11 +455,11 @@ rustls = ["aster_forge_db/rustls-aws-lc-rs"]
 [dependencies]
 aster_forge_db = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_db"))}, default-features = false }}
 aster_forge_config = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_config"))}, features = ["store"] }}
-''')
-    (database / "src/main.rs").write_text('''fn main() {
+""")
+    (database / "src/main.rs").write_text("""fn main() {
     let _ = std::any::type_name::<aster_forge_config::SystemConfigStore>();
 }
-''')
+""")
     for features, expected, forbidden in [
         (["native"], "native-tls", "rustls"),
         (["rustls"], "rustls", "native-tls"),

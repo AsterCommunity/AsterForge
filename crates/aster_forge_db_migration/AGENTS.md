@@ -143,10 +143,10 @@ as authoritative for migration coordination and schema helpers.
 
 ```bash
 cargo test -p aster_forge_db_migration                                     # SQLite-only lib and legacy tests
-python3 scripts/ci/crate-test-plan.py --run aster_forge_db_migration containers   # PostgreSQL and MySQL (Docker)
+uv run scripts/ci/crate-test-plan.py --run aster_forge_db_migration containers   # PostgreSQL and MySQL (Docker)
 cargo clippy -p aster_forge_db_migration --all-targets --all-features -- -D warnings
 # Each backend alone and none, the isolated builds and the `links` fixture (#293):
-python3 scripts/ci/crate-test-plan.py --run aster_forge_db_migration backend-sqlite backend-postgres backend-mysql backend-none backend-links
+uv run scripts/ci/crate-test-plan.py --run aster_forge_db_migration backend-sqlite backend-postgres backend-mysql backend-none backend-links
 ```
 
 Every test that starts a container sits behind the test-only `database-container-tests` and runs in

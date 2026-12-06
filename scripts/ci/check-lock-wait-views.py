@@ -10,16 +10,16 @@ misses a wait that starts later. A hand-written probe elsewhere brought that bug
 guard fails any tracked `.rs` file outside the module that names `innodb_trx`, `innodb_lock_waits`
 or `data_lock_waits` (in any case), so a test uses the module instead.
 
-    check-lock-wait-views.py [--root <repository>]
+    uv run --locked scripts/ci/check-lock-wait-views.py [--root <repository>]
 """
 
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 # The views only the probe may name.
 VIEWS = re.compile(r"\b(innodb_trx|innodb_lock_waits|data_lock_waits)\b", re.IGNORECASE)
