@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use aster_forge_config::{SystemConfigStore, SystemConfigStoreConfig};
 use aster_forge_db::clock::LockAwareClock;
+use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::ForgeStore as _;
 use aster_forge_db::transaction;
 use aster_forge_utils::time::{Clock, ManualClock};
@@ -18,7 +19,7 @@ use chrono::{DateTime, Utc};
 use sea_orm::{DatabaseConnection, DatabaseTransaction};
 
 use super::common::{Backend, TestDatabase, migrate_config};
-use super::{COORDINATION_TIMEOUT, SEED_CONFIG, expect_blocked, session_id, upsert};
+use super::{COORDINATION_TIMEOUT, SEED_CONFIG, upsert};
 
 /// 2027-01-15T08:00:00Z.
 const T0: i64 = 1_800_000_000;
@@ -63,8 +64,9 @@ async fn hold_an_insert(
 async fn an_upsert_dates_its_insert_after_the_wait(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let waiter = database.second_connection().await;
-    let session = session_id(backend, &waiter)
+    let session = Session::of(&waiter)
         .await
+        .expect("session")
         .expect("a server session");
     let clock = Arc::new(LockAwareClock::new(T0, T0 + 50));
     let store = store_on(&waiter, SEED_CONFIG, clock.clone()).await;
@@ -77,10 +79,9 @@ async fn an_upsert_dates_its_insert_after_the_wait(backend: Backend) {
         })
         .await
     });
-    expect_blocked(
+    wait_for_lock_waiter(
         &database.db,
-        backend,
-        session,
+        &[session],
         &mut upserting,
         "the upsert did not wait for the held insert",
     )
@@ -108,8 +109,9 @@ async fn an_upsert_dates_its_insert_after_the_wait(backend: Backend) {
 async fn a_missing_system_value_is_dated_after_the_wait(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let waiter = database.second_connection().await;
-    let session = session_id(backend, &waiter)
+    let session = Session::of(&waiter)
         .await
+        .expect("session")
         .expect("a server session");
     let clock = Arc::new(LockAwareClock::new(T0, T0 + 50));
     let store = store_on(&waiter, SEED_CONFIG, clock.clone()).await;
@@ -120,10 +122,9 @@ async fn a_missing_system_value_is_dated_after_the_wait(backend: Backend) {
             .ensure_system_value_if_missing("site_name", "waited")
             .await
     });
-    expect_blocked(
+    wait_for_lock_waiter(
         &database.db,
-        backend,
-        session,
+        &[session],
         &mut ensuring,
         "the insert did not wait for the held insert",
     )
@@ -154,18 +155,18 @@ async fn a_missing_system_value_is_dated_after_the_wait(backend: Backend) {
 async fn seeding_dates_each_insert_after_its_own_wait(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let waiter = database.second_connection().await;
-    let session = session_id(backend, &waiter)
+    let session = Session::of(&waiter)
         .await
+        .expect("session")
         .expect("a server session");
     let clock = Arc::new(LockAwareClock::new(T0, T0 + 50));
     let store = store_on(&waiter, SEED_CONFIG, clock.clone()).await;
     let (holder, holding) = hold_an_insert(&database, "site_secret").await;
     let seeding_store = store.clone();
     let mut seeding = tokio::spawn(async move { seeding_store.ensure_defaults().await });
-    expect_blocked(
+    wait_for_lock_waiter(
         &database.db,
-        backend,
-        session,
+        &[session],
         &mut seeding,
         "the seeding did not wait for the held insert",
     )

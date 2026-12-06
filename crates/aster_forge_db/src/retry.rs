@@ -67,10 +67,12 @@ impl Default for RetryConfig {
 /// Returns whether a `SeaORM` error represents a transient database failure.
 ///
 /// Connection acquisition and connection failures are always retryable: they happen before
-/// the statement ran, so retrying cannot duplicate work. Query and execution failures are
-/// retried only when [`crate::database_error_kind`] proves a transient locking conflict
-/// (deadlock, serialization failure, lock timeout) from driver-native error codes. Error
-/// message text is never inspected.
+/// the statement ran, so retrying cannot duplicate work (`DbError::from` maps `DbErr::Conn` to
+/// the retryable `DbError::DatabaseConnection` for the same reason). Query and execution failures
+/// are retried only when [`crate::database_error_kind`] proves a transient locking conflict
+/// (deadlock, serialization failure, lock timeout) from driver-native error codes; a connection
+/// lost during a statement ([`crate::DatabaseErrorKind::ConnectionLost`]) is not, because the
+/// statement may have run. Error message text is never inspected.
 pub fn is_retryable_sea_orm_error(error: &sea_orm::DbErr) -> bool {
     use sea_orm::DbErr;
 
