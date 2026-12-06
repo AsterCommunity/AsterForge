@@ -81,7 +81,7 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 - `is_ready_for_delivery()` 在已配置基础上，要求 `smtp_username` 和 `smtp_password` 同时为空或同时非空（按 trim 后判定）；transport 构造侧用同一 trim 口径决定是否挂凭据，纯空白用户名不会触发认证；
 - `Debug` 是手写的，从不输出密码：有密码（同样按 trim 后判定）时显示 `smtp_password: Some(<redacted>)`，否则显示 `None`，其余字段照常显示。
 
-邮件内容同样不进 `Debug`：`MailMessage` 只显示发件人、收件人和幂等键，主题和正文显示为 `<redacted>`；`RenderedMail` 的主题和正文、`TemplatePlaceholderSet` 的取值（只列出 key）也一样。内容里可能有一次性验证码或带令牌的链接，所以 panic、`dbg!` 或 `?value` 日志都不会把它们打出来。
+邮件内容同样不进 `Debug`：`MailMessage` 只显示发件人、收件人和幂等键，主题和正文显示为 `<redacted>`；`RenderedMail` 的主题和正文、`TemplatePlaceholderSet` 的取值（只列出 key）也一样；`StoredMailPayload` 只显示字节数（`StoredMailPayload(<redacted, N bytes>)`），所以 `MailOutboxCreate` 和 `MailOutboxEntry` 的 `Debug` 也不含模板变量。内容里可能有一次性验证码或带令牌的链接，所以 panic、`dbg!` 或 `?value` 日志都不会把它们打出来。
 
 产品侧仍然负责：
 
@@ -244,7 +244,8 @@ store
 
 - `MailSender`
 - `MailSendTimeout`、`MailSendTimeoutError`
-- `MailDeliveryError`
+- `MailDeliveryError`、`MailSettingsProblem`、`MailAddressRole`
+- `SmtpFailure`、`SmtpFailureKind`
 - `MailSendResult<T>`
 - `SmtpMailSender`
 - `MemoryMailSender`
@@ -268,29 +269,38 @@ pub fn runtime_sender(runtime_config: Arc<RuntimeConfig>) -> Arc<dyn aster_forge
 
 `send_rendered_with` 用于直接发送（不经 outbox，例如测试邮件）：把 `RenderedMail` 和 `MailRuntimeSettings` 中的 sender identity 组装成 `MailMessage`（不带幂等键），再交给传入的 sender。投递 outbox 行不用它，而是用 `MailOutboxDelivery::send`，组装方式相同，只是带上这一行的幂等键。
 
-**稳定的 `Message-ID`（#239）**：`MailMessage::idempotency_key` 有值时，`MailMessage::message_id()` 返回 `<h@domain>`，`domain` 是发件地址的域名，`h` 是标签、发件地址和幂等键（各带长度前缀）的 SHA-256 小写十六进制。同一 outbox 行的每次投递得到同一个 id，前提是发件地址不变：运行时设置在每次发送时读取，发件地址改了之后的重投会得到不同的 id。发件地址参与哈希，所以完整发件地址不同的发件方即使共用域名也得到不同的 id；但两个产品用同一个完整发件地址发信时，相同的键会得到相同的 id：给每个产品不同的完整发件地址，或者让各产品的键不可能重合（例如按产品加键前缀）。`SmtpMailSender` 把它写进 `Message-ID` 头；没有键（直接发送）时不设置，由中继补上自己的，和以前一样。outbox 投递经 `MailOutboxDelivery::send` 发送，键由类型保证一定带上。自己实现 `MailSender` 的产品应同样使用 `message_id()`。产品侧仍然负责把 `MailDeliveryError` 映射成自己的错误类型：
+**稳定的 `Message-ID`（#239）**：`MailMessage::idempotency_key` 有值时，`MailMessage::message_id()` 返回 `<h@domain>`，`domain` 是发件地址的域名，`h` 是标签、发件地址和幂等键（各带长度前缀）的 SHA-256 小写十六进制。同一 outbox 行的每次投递得到同一个 id，前提是发件地址不变：运行时设置在每次发送时读取，发件地址改了之后的重投会得到不同的 id。发件地址参与哈希，所以完整发件地址不同的发件方即使共用域名也得到不同的 id；但两个产品用同一个完整发件地址发信时，相同的键会得到相同的 id：给每个产品不同的完整发件地址，或者让各产品的键不可能重合（例如按产品加键前缀）。`SmtpMailSender` 把它写进 `Message-ID` 头；没有键（直接发送）时不设置，由中继补上自己的，和以前一样。outbox 投递经 `MailOutboxDelivery::send` 发送，键由类型保证一定带上。自己实现 `MailSender` 的产品应同样使用 `message_id()`。产品侧仍然负责把 `MailDeliveryError` 映射成自己的错误类型。
+
+**`MailDeliveryError` 是类型化的（#307）**：每个变体的 `Display` 都是固定文本，最多带一个 SMTP 回复码或超时毫秒数，从不包含收件地址、主题或服务器回复原文，所以可以直接写日志、写进 outbox 的 `last_error`、作为产品错误的消息：
+
+| 变体 | 含义 | `is_permanent()` |
+| --- | --- | --- |
+| `NotConfigured(MailSettingsProblem)` | 设置还不能发信：`Missing`（SMTP host 或发件地址为空）、`PartialCredentials`（用户名和密码只设了一个） | 否 |
+| `InvalidAddress { role, source }` | 某个地址解析失败；`role` 是 `MailAddressRole::Sender` / `Recipient`，`source` 是 lettre 的 `AddressError`（固定文本，不含地址） | 收件地址是，发件地址否 |
+| `Message(Arc<lettre::error::Error>)` | lettre 组装邮件失败 | 否 |
+| `Smtp(SmtpFailure)` | SMTP 交互失败，或为它构造 TLS 参数失败 | 只有 `SmtpFailureKind::Permanent` 是 |
+| `TimedOut { timeout }` | 超过发送超时被放弃；服务器可能已经收下 | 否 |
+| `Tls(TlsNotCompiled)` | 设置要求 TLS，但构建没有 SMTP TLS 后端 | 否 |
+| `ClaimEnded` | outbox delivery 在 claim 结束后才发送，什么都没发 | 否 |
+| `NotSent` | outbox 的 `deliver` 没有发送就结束（返回 `Ok(())` 或产品自己的错误）；只有 dispatcher 产生它 | 否 |
+
+`SmtpFailure` 把 lettre 的错误包在里面（R4）：`Display` 和 `Debug` 只显示 `kind()` 和 `reply_code()`，没有 `source()`；`raw()` 返回 lettre 的原始错误（带服务器回复原文，可能回显地址），文档写明不得记录日志。分类只看 lettre 自己的信号，不匹配回复文本：有回复码时，530 / 534 / 535 / 538（RFC 4954 的认证失败）是 `Authentication`，其余 5yz 是 `Permanent`，4yz 是 `Transient`；没有回复码时按 lettre 的标志分为 `Timeout`、`Tls`、`Protocol`（回复无法解析或客户端错误）和 `Connection`。认证失败虽然是 5yz，但改好设置后同一封邮件就能发出，所以不算永久失败。
+
+`is_permanent()` 是这个 crate 唯一的分类方法，只陈述事实：同一封邮件再发一次也会同样失败。要不要重试由调用方决定；outbox 对永久失败立即标记 failed，其余失败按退避重试，直到用完尝试次数。
 
 ```rust
 fn map_mail_delivery_error(error: aster_forge_mail::MailDeliveryError) -> AsterError {
-    match error {
-        aster_forge_mail::MailDeliveryError::NotConfigured(message) => {
-            AsterError::mail_not_configured(message)
+    use aster_forge_mail::MailDeliveryError;
+    match &error {
+        MailDeliveryError::NotConfigured(_) | MailDeliveryError::Tls(_) => {
+            AsterError::mail_not_configured(error.to_string())
         }
-        aster_forge_mail::MailDeliveryError::InvalidMessage(message) => {
-            AsterError::validation_error(message)
-        }
-        aster_forge_mail::MailDeliveryError::Config(message) => AsterError::config_error(message),
-        aster_forge_mail::MailDeliveryError::Delivery(message) => {
-            AsterError::mail_delivery_failed(message)
-        }
-        aster_forge_mail::MailDeliveryError::Internal(message) => AsterError::internal_error(message),
-        // A build without an SMTP TLS backend, with encryption enabled in the settings.
-        error @ aster_forge_mail::MailDeliveryError::Tls(_) => AsterError::config_error(error.to_string()),
-        // An outbox delivery sent after its claim ended: nothing was sent, the row's next claim
-        // delivers it.
-        error @ aster_forge_mail::MailDeliveryError::ClaimEnded => {
-            AsterError::mail_delivery_failed(error.to_string())
-        }
+        MailDeliveryError::InvalidAddress { .. } => AsterError::validation_error(error.to_string()),
+        MailDeliveryError::Message(_)
+        | MailDeliveryError::Smtp(_)
+        | MailDeliveryError::TimedOut { .. }
+        | MailDeliveryError::ClaimEnded
+        | MailDeliveryError::NotSent => AsterError::mail_delivery_failed(error.to_string()),
     }
 }
 ```
@@ -361,7 +371,7 @@ total.merge(DispatchStats {
 
 `claims_lost` 统计 sent/retry/failed 标记返回 `MailOutboxMark::ClaimLost` 的行。通常是 claim 已被别的 dispatcher 接管；但 `mark_sent` 第一次其实已提交、只是结果丢失时，带原 fence 的重试也返回 `ClaimLost` 并计入这里（行已经是 `Sent`，没有接管）。它既不是接管次数，也不是投递失败次数。
 
-`MailOutboxRetryPolicy` 描述产品无关的重试决策。产品代码传入“本次投递后的 attempt count”和原始错误，Forge 返回一个明确的 `MailOutboxDeliveryFailureDecision`：
+`MailOutboxRetryPolicy` 描述产品无关的重试决策。调用方传入“本次投递后的 attempt count”和类型化的 `&MailDeliveryError`，Forge 返回一个明确的 `MailOutboxDeliveryFailureDecision`：`error.is_permanent()`（SMTP 5yz 拒收、收件地址无法解析）时立即 `PermanentFailure`，不管还剩几次尝试；其余失败在 attempt count 达到 `max_attempts` 之前都是 `Retry`。`error_message` 是错误的固定 `Display`（类型加回复码，例如 `the SMTP server refused the mail permanently (reply 550)`），再按 `max_error_len` 截断：
 
 ```rust
 use aster_forge_mail::{
@@ -369,7 +379,7 @@ use aster_forge_mail::{
 };
 
 let policy = MailOutboxRetryPolicy::new(6, DEFAULT_ERROR_MAX_LEN);
-let decision = policy.delivery_failure_decision(attempt_count, delivery_error.to_string());
+let decision = policy.delivery_failure_decision(attempt_count, &delivery_error);
 
 match decision {
     MailOutboxDeliveryFailureDecision::PermanentFailure {
@@ -388,7 +398,7 @@ match decision {
 }
 ```
 
-Forge 只决定“永久失败还是重试”和“错误字符串如何截断”。数据库状态、审计、时间戳和事务仍然由产品侧处理。
+Forge 只决定“永久失败还是重试”和“存哪段错误描述”。数据库状态、审计、时间戳和事务仍然由产品侧处理。
 
 ### Dispatch Loop
 
@@ -399,7 +409,8 @@ Forge 只决定“永久失败还是重试”和“错误字符串如何截断�
 - `window_left` 不够一个完整的发送超时时不投递，用 `mark_retry`（`attempt_count` 不变、延迟 0）释放这次 claim；
 - 把 claim 到的 row 包成 `MailOutboxDelivery` move 给产品传入的 deliver（`MailOutboxDispatchContext` 也从它构造），deliver 渲染后调用 `delivery.send(...)`，只有这一行的 delivery 发送成功才算投递成功（`deliver` 没发送就返回 `Ok(())` 按失败处理）；每次 deliver 受 sender 的 `send_timeout()` 限制；
 - deliver 成功后用 `retry_mark_sent` 尽力标记 sent，每次重试都带同一个 fence；
-- deliver 失败后按 `MailOutboxRetryPolicy` 决定 retry / failed，并带 fence 标记状态；
+- deliver 失败后按 `MailOutboxRetryPolicy` 决定 retry / failed，并带 fence 标记状态。决定依据是这次 claim 自己的发送记录里的类型化错误：`delivery.send(...)` 失败时把 `MailDeliveryError` 记进 claim 的记录槽，dispatcher 读的是它，而不是 `deliver` 返回的产品错误；没有发送就结束是 `NotSent`（产品自己的错误只转义后写进 warn 日志，不存进 `last_error`），超时是 `TimedOut`。`last_error` 和 `on_failed` 收到的都是这段固定描述，不含服务器回复原文和收件地址；
+- warn / error 级别的日志只记 outbox id、模板 code、尝试次数和错误（`error = &e as &dyn Error`），从不记收件地址（地址是个人信息，与 `ValidationError` 的约定一致）；收件地址和主题只出现在 debug 级别的 sender 日志里；
 - 标记返回 `MailOutboxMark`：`Applied` 才计入 `sent` / `retried` / `failed`，其中 sent 标记成功后调用 `on_sent`，failed 标记成功后调用 `on_failed`，retry 标记成功只计数、不调用 callback；`ClaimLost`（row 已不带这个 fence）计入 `claims_lost`，不调用 callback；
 - 返回统一的 `DispatchStats`。
 

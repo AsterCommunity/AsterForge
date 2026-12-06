@@ -79,23 +79,29 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
         assert_eq!(stats.retried, usize::from(attempt_count == 0));
         assert_eq!(stats.failed, usize::from(attempt_count == 2));
         let text = logs.text();
-        assert_eq!(text.lines().count(), 4, "{text}");
+        assert_eq!(text.lines().count(), 5, "{text}");
         assert_eq!(
             text.lines()
                 .filter(|line| line.starts_with(" WARN "))
                 .count(),
-            1,
+            2,
             "{text}"
         );
         assert!(text.contains("dispatching due mail outbox rows"), "{text}");
         assert!(text.contains("claimed mail outbox row"), "{text}");
+        // The product's own error is logged once, escaped, on its own line.
+        assert!(
+            text.contains("mail outbox deliver failed before sending the mail"),
+            "{text}"
+        );
         let expected_failure = if attempt_count == 0 {
             "mail outbox delivery failed; scheduled retry"
         } else {
             "mail outbox delivery permanently failed"
         };
         assert!(text.contains(expected_failure), "{text}");
-        assert!(text.contains("a\\r\\nforged@example.com"), "{text}");
+        // The recipient is never logged (#307).
+        assert!(!text.contains("forged@example.com"), "{text}");
         assert!(text.contains("transport\\nforged"), "{text}");
         assert!(text.contains("template\\nforged"), "{text}");
         assert!(
@@ -103,7 +109,6 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
             "{text}"
         );
         assert!(!text.contains("template\nforged"), "{text}");
-        assert!(!text.contains("a\r\nforged@example.com"), "{text}");
         assert!(!text.contains("transport\nforged"), "{text}");
         assert!(!text.contains('\u{1b}'));
     }

@@ -1,5 +1,6 @@
 //! Unit tests of the shared outbox dispatcher, retry policy and value types.
 
+mod failures;
 mod send_timeout;
 mod unsent_delivery;
 
@@ -103,22 +104,48 @@ fn retry_policy_matches_default_mail_backoff() {
 
 #[test]
 fn retry_policy_classifies_delivery_failures() {
+    use crate::{MailAddressRole, MailDeliveryError};
     let policy = MailOutboxRetryPolicy::new(2, 3);
+    let transient = MailDeliveryError::NotSent;
 
     assert_eq!(
-        policy.delivery_failure_decision(1, "abcdef"),
+        policy.delivery_failure_decision(1, &transient),
         super::MailOutboxDeliveryFailureDecision::Retry {
             attempt_count: 1,
             retry_delay_secs: 5,
-            error_message: "abc".to_string(),
+            error_message: "mai".to_string(),
         }
     );
     assert_eq!(
-        policy.delivery_failure_decision(2, "abcdef"),
+        policy.delivery_failure_decision(2, &transient),
         super::MailOutboxDeliveryFailureDecision::PermanentFailure {
             attempt_count: 2,
-            error_message: "abc".to_string(),
+            error_message: "mai".to_string(),
         }
+    );
+    // A permanent failure ends the row at its first attempt, with attempts left.
+    let permanent = MailDeliveryError::InvalidAddress {
+        role: MailAddressRole::Recipient,
+        source: "victim-at-example.net"
+            .parse::<lettre::Address>()
+            .expect_err("an invalid address"),
+    };
+    assert_eq!(
+        MailOutboxRetryPolicy::new(6, DEFAULT_ERROR_MAX_LEN)
+            .delivery_failure_decision(1, &permanent),
+        super::MailOutboxDeliveryFailureDecision::PermanentFailure {
+            attempt_count: 1,
+            error_message: "the mail recipient address is invalid".to_string(),
+        }
+    );
+}
+
+#[test]
+fn a_stored_payload_debug_shows_only_its_length() {
+    let payload = StoredMailPayload::from("{\"code\":\"314159\"}".to_string());
+    assert_eq!(
+        format!("{payload:?}"),
+        "StoredMailPayload(<redacted, 17 bytes>)"
     );
 }
 

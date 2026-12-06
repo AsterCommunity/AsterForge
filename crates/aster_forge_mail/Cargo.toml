@@ -152,7 +152,8 @@ serde = { workspace = true, features = ["derive"] }
 sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
-tracing.workspace = true
+# `std`: errors are logged as `&dyn std::error::Error` (#307).
+tracing = { workspace = true, features = ["std"] }
 utoipa = { workspace = true, optional = true }
 
 [lints]

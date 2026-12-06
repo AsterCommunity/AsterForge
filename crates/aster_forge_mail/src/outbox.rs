@@ -19,8 +19,12 @@ use crate::{
     RenderedMail,
 };
 
-/// Default maximum stored delivery error length.
-pub const DEFAULT_ERROR_MAX_LEN: usize = 1024;
+mod retry;
+
+pub use retry::{
+    DEFAULT_ERROR_MAX_LEN, MailOutboxDeliveryFailureDecision, MailOutboxRetryPolicy,
+    retry_delay_secs, truncate_error,
+};
 
 /// Default retry delays for persisting "sent" after successful delivery.
 ///
@@ -217,9 +221,22 @@ impl fmt::Display for MailOutboxFieldProblem {
 impl std::error::Error for MailOutboxFieldProblem {}
 
 /// Raw JSON payload stored in `mail_outbox.payload_json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Debug` shows only its length: the payload holds the template variables, which can be
+/// one-time codes and links.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "store", derive(DeriveValueType))]
 pub struct StoredMailPayload(pub String);
+
+impl fmt::Debug for StoredMailPayload {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "StoredMailPayload(<redacted, {} bytes>)",
+            self.0.len()
+        )
+    }
+}
 
 impl StoredMailPayload {
     /// Payload value persisted after terminal delivery, so sensitive template
@@ -368,7 +385,8 @@ pub struct MailOutboxDispatchContext {
     pub attempt_count: i32,
     /// Stable product template code used for logs and audits.
     pub template_code: String,
-    /// Recipient address used for logs and audits.
+    /// Recipient address, for audits. The dispatcher never logs it: an address is personal
+    /// data.
     pub to_address: String,
     /// Optional recipient display name used for audit records.
     pub to_name: Option<String>,
@@ -396,7 +414,7 @@ pub trait MailOutboxDispatchRow {
     /// Stable product template code used for logs and audits.
     fn template_code(&self) -> &str;
 
-    /// Recipient address used for logs and audits.
+    /// Recipient address, for the delivery and audits. The dispatcher never logs it.
     fn to_address(&self) -> &str;
 
     /// Optional recipient display name used for audit records.
@@ -486,6 +504,8 @@ enum SlotState {
     Open,
     /// The claim's mail went out with this subject.
     Sent(String),
+    /// The claim's send failed with this error.
+    Failed(MailDeliveryError),
     /// The dispatcher ended the claim: no send may start any more.
     Closed,
 }
@@ -500,27 +520,33 @@ impl ClaimSlot {
     fn ensure_open(&self) -> Result<(), MailDeliveryError> {
         match *self.state() {
             SlotState::Closed => Err(MailDeliveryError::ClaimEnded),
-            SlotState::Open | SlotState::Sent(_) => Ok(()),
+            SlotState::Open | SlotState::Sent(_) | SlotState::Failed(_) => Ok(()),
         }
     }
 
-    /// Records a completed send. A send that completes after the claim was closed is no longer
-    /// this claim's outcome: the dispatcher already decided it.
-    fn record_sent(&self, subject: String) -> bool {
+    /// Records the outcome of a completed send: the subject it sent, or its error. A send that
+    /// completes after the claim was closed is no longer this claim's outcome: the dispatcher
+    /// already decided it.
+    fn record(&self, outcome: Result<String, MailDeliveryError>) -> bool {
         let mut state = self.state();
         match *state {
             SlotState::Open => {
-                *state = SlotState::Sent(subject);
+                *state = match outcome {
+                    Ok(subject) => SlotState::Sent(subject),
+                    Err(error) => SlotState::Failed(error),
+                };
                 true
             }
-            SlotState::Sent(_) | SlotState::Closed => false,
+            SlotState::Sent(_) | SlotState::Failed(_) | SlotState::Closed => false,
         }
     }
 
-    /// Closes the slot and returns the subject of the claim's send, if it went out.
-    fn close(&self) -> Option<String> {
+    /// Closes the slot and returns the outcome of the claim's send (its subject or its error),
+    /// or `None` when no send completed.
+    fn close(&self) -> Option<Result<String, MailDeliveryError>> {
         match std::mem::replace(&mut *self.state(), SlotState::Closed) {
-            SlotState::Sent(subject) => Some(subject),
+            SlotState::Sent(subject) => Some(Ok(subject)),
+            SlotState::Failed(error) => Some(Err(error)),
             SlotState::Open | SlotState::Closed => None,
         }
     }
@@ -533,8 +559,8 @@ impl ClaimSlot {
 struct ClaimEnd(ClaimSlot);
 
 impl ClaimEnd {
-    /// Ends the claim: closes the slot and returns the subject of its send, if it went out.
-    fn end(&self) -> Option<String> {
+    /// Ends the claim: closes the slot and returns the outcome of its send, if one completed.
+    fn end(&self) -> Option<Result<String, MailDeliveryError>> {
         self.0.close()
     }
 }
@@ -586,8 +612,10 @@ impl<R> MailOutboxDelivery<R> {
 
     /// Sends `rendered` to the row's recipient, from `settings`' sender address and name (as
     /// [`crate::send_rendered_with`] builds it), with the row's idempotency key, and records the
-    /// send for the dispatcher, which then counts the attempt as sent and passes `rendered`'s
-    /// subject to `on_sent`.
+    /// outcome for the dispatcher. A success counts the attempt as sent and passes `rendered`'s
+    /// subject to `on_sent`; a failure is what the dispatcher's retry decision reads
+    /// ([`MailOutboxRetryPolicy::delivery_failure_decision`]), whatever error `deliver` then
+    /// returns.
     ///
     /// # Errors
     ///
@@ -601,21 +629,22 @@ impl<R> MailOutboxDelivery<R> {
     ) -> Result<(), MailDeliveryError> {
         self.slot.ensure_open()?;
         let subject = rendered.subject.clone();
-        crate::sender::send_rendered(
+        let outcome = crate::sender::send_rendered(
             &self.sender,
             settings,
             self.to,
             rendered,
             Some(self.idempotency_key),
         )
-        .await?;
-        if !self.slot.record_sent(subject) {
+        .await;
+        let recorded = self.slot.record(outcome.clone().map(|()| subject));
+        if !recorded && outcome.is_ok() {
             tracing::warn!(
                 "mail outbox send completed after its claim ended; the mail went out, and the \
                  attempt stays counted as failed, so a retry may send it again"
             );
         }
-        Ok(())
+        outcome
     }
 }
 
@@ -629,9 +658,6 @@ impl<R: fmt::Debug> fmt::Debug for MailOutboxDelivery<R> {
             .finish_non_exhaustive()
     }
 }
-
-/// The error of an attempt whose `deliver` returned `Ok(())` without sending its delivery.
-const UNSENT_DELIVERY_ERROR: &str = "mail outbox delivery returned without sending the mail";
 
 /// What the takeover window adds to a claim's own time budget (the send timeout and the
 /// `mark_sent` retry delays): the duration of the claim, mark and listing statements themselves,
@@ -698,108 +724,6 @@ impl MailOutboxDispatchConfig {
             .saturating_add(Duration::from_millis(mark_sent))
             .saturating_add(MAIL_OUTBOX_TAKEOVER_MARGIN)
     }
-}
-
-/// Retry and truncation policy for an outbox dispatcher.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MailOutboxRetryPolicy {
-    /// Maximum number of delivery attempts before permanent failure.
-    pub max_attempts: i32,
-    /// Maximum stored error string length, counted in Unicode scalar values.
-    pub max_error_len: usize,
-}
-
-/// Decision returned after a mail delivery attempt fails.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MailOutboxDeliveryFailureDecision {
-    /// The row exhausted delivery attempts and should be moved to a terminal failure state.
-    PermanentFailure {
-        /// Attempt count that should be persisted on the outbox row.
-        attempt_count: i32,
-        /// Truncated delivery error safe for storage.
-        error_message: String,
-    },
-    /// The row should be scheduled for another delivery attempt.
-    Retry {
-        /// Attempt count that should be persisted on the outbox row.
-        attempt_count: i32,
-        /// Delay before the next delivery attempt, in seconds.
-        retry_delay_secs: i64,
-        /// Truncated delivery error safe for storage.
-        error_message: String,
-    },
-}
-
-impl MailOutboxRetryPolicy {
-    /// Creates a retry policy.
-    #[must_use]
-    pub const fn new(max_attempts: i32, max_error_len: usize) -> Self {
-        Self {
-            max_attempts,
-            max_error_len,
-        }
-    }
-
-    /// Returns whether `attempt_count` should permanently fail.
-    #[must_use]
-    pub const fn should_permanently_fail(&self, attempt_count: i32) -> bool {
-        attempt_count >= self.max_attempts
-    }
-
-    /// Returns the delay before the next delivery retry.
-    #[must_use]
-    pub const fn retry_delay_secs(&self, attempt_count: i32) -> i64 {
-        retry_delay_secs(attempt_count)
-    }
-
-    /// Truncates a delivery error according to this policy.
-    #[must_use]
-    pub fn truncate_error(&self, error: &str) -> String {
-        truncate_error(error, self.max_error_len)
-    }
-
-    /// Classifies a failed delivery attempt.
-    ///
-    /// `attempt_count` should be the post-delivery attempt count that the
-    /// product crate will persist on the outbox row.
-    pub fn delivery_failure_decision(
-        &self,
-        attempt_count: i32,
-        error: impl AsRef<str>,
-    ) -> MailOutboxDeliveryFailureDecision {
-        let error_message = self.truncate_error(error.as_ref());
-        if self.should_permanently_fail(attempt_count) {
-            MailOutboxDeliveryFailureDecision::PermanentFailure {
-                attempt_count,
-                error_message,
-            }
-        } else {
-            MailOutboxDeliveryFailureDecision::Retry {
-                attempt_count,
-                retry_delay_secs: self.retry_delay_secs(attempt_count),
-                error_message,
-            }
-        }
-    }
-}
-
-/// Returns the default mail delivery retry delay for an attempt count.
-#[must_use]
-pub const fn retry_delay_secs(attempt_count: i32) -> i64 {
-    match attempt_count {
-        1 => 5,
-        2 => 15,
-        3 => 60,
-        4 => 300,
-        5 => 900,
-        _ => 1800,
-    }
-}
-
-/// Truncates an error string without splitting UTF-8 code points.
-#[must_use]
-pub fn truncate_error(error: &str, max_len: usize) -> String {
-    error.chars().take(max_len).collect()
 }
 
 /// Runs one mail outbox dispatch pass using product-provided persistence callbacks.
@@ -964,10 +888,10 @@ where
         // This claim's own send record decides, and closing it ends the claim for every handle
         // of the delivery: what `deliver` returned cannot make a row sent whose mail did not go
         // out, or a retry of one whose mail did, and a delivery kept past this point sends
-        // nothing.
+        // nothing. A failed send is decided on its own typed error, never on `deliver`'s.
         let delivery = match (claim_end.end(), outcome) {
-            (Some(subject), Ok(Ok(()))) => Ok(subject),
-            (Some(subject), failed) => {
+            (Some(Ok(subject)), Ok(Ok(()))) => Ok(subject),
+            (Some(Ok(subject)), failed) => {
                 tracing::warn!(
                     mail_outbox_id = context.id,
                     template_code = ?context.template_code,
@@ -976,12 +900,22 @@ where
                 );
                 Ok(subject)
             }
-            (None, Ok(Ok(()))) => Err(UNSENT_DELIVERY_ERROR.to_owned()),
-            (None, Ok(Err(error))) => Err(error.to_string()),
-            (None, Err(_elapsed)) => Err(format!(
-                "mail delivery timed out after {} ms",
-                send_timeout.get().as_millis()
-            )),
+            (Some(Err(error)), _) => Err(error),
+            (None, Ok(Ok(()))) => Err(MailDeliveryError::NotSent),
+            (None, Ok(Err(error))) => {
+                // The product's own error (rendering, its settings): its text is the product's,
+                // so it is logged here, escaped, and never stored.
+                tracing::warn!(
+                    mail_outbox_id = context.id,
+                    template_code = ?context.template_code,
+                    error = ?error.to_string(),
+                    "mail outbox deliver failed before sending the mail"
+                );
+                Err(MailDeliveryError::NotSent)
+            }
+            (None, Err(_elapsed)) => Err(MailDeliveryError::TimedOut {
+                timeout: send_timeout,
+            }),
         };
         match delivery {
             Ok(subject) => {
@@ -1007,7 +941,6 @@ where
                         tracing::warn!(
                             mail_outbox_id = context.id,
                             template_code = ?context.template_code,
-                            to = ?context.to_address,
                             "mail delivered, but the claim was lost before mark_sent; the row's current state stands"
                         );
                     }
@@ -1015,7 +948,6 @@ where
                         tracing::error!(
                             mail_outbox_id = context.id,
                             template_code = ?context.template_code,
-                            to = ?context.to_address,
                             stale_secs = processing_stale.as_secs(),
                             error = ?error.to_string(),
                             "CRITICAL: mail delivery succeeded but mark_sent failed after all retries; \
@@ -1026,9 +958,10 @@ where
             }
             Err(error) => {
                 let attempt_count = context.delivery_attempt_count();
+                let permanent = error.is_permanent();
                 match config
                     .retry_policy
-                    .delivery_failure_decision(attempt_count, error)
+                    .delivery_failure_decision(attempt_count, &error)
                 {
                     MailOutboxDeliveryFailureDecision::PermanentFailure {
                         attempt_count,
@@ -1040,9 +973,9 @@ where
                             tracing::warn!(
                                 mail_outbox_id = context.id,
                                 template_code = ?context.template_code,
-                                to = ?context.to_address,
-                                attempt_count,
-                                error = ?error_message,
+                                    attempt_count,
+                                permanent,
+                                error = &error as &dyn std::error::Error,
                                 "mail outbox delivery permanently failed"
                             );
                         }
@@ -1051,9 +984,9 @@ where
                             tracing::warn!(
                                 mail_outbox_id = context.id,
                                 template_code = ?context.template_code,
-                                to = ?context.to_address,
-                                attempt_count,
-                                error = ?error_message,
+                                    attempt_count,
+                                permanent,
+                                error = &error as &dyn std::error::Error,
                                 "mail outbox delivery failed, but the claim was lost before mark_failed; the row's current state stands"
                             );
                         }
@@ -1075,10 +1008,9 @@ where
                             tracing::warn!(
                                 mail_outbox_id = context.id,
                                 template_code = ?context.template_code,
-                                to = ?context.to_address,
-                                attempt_count,
+                                    attempt_count,
                                 retry_delay_secs,
-                                error = ?error_message,
+                                error = &error as &dyn std::error::Error,
                                 "mail outbox delivery failed; scheduled retry"
                             );
                         }
@@ -1087,9 +1019,9 @@ where
                             tracing::warn!(
                                 mail_outbox_id = context.id,
                                 template_code = ?context.template_code,
-                                to = ?context.to_address,
-                                attempt_count,
-                                error = ?error_message,
+                                    attempt_count,
+                                permanent,
+                                error = &error as &dyn std::error::Error,
                                 "mail outbox delivery failed, but the claim was lost before mark_retry; the row's current state stands"
                             );
                         }
