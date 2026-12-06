@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use quick_xml::events::{BytesCData, BytesDecl, BytesEnd, BytesPI, BytesStart, BytesText, Event};
 use quick_xml::writer::Writer;
 
-use crate::{ValidatedXml, XmlError, XmlSafetyError, is_valid_xml_namespace_name};
+use crate::{ValidatedXml, XmlDataProblem, XmlError, XmlSafetyError, is_valid_xml_namespace_name};
 
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 const DEFAULT_MAX_DEPTH: usize = 128;
@@ -224,9 +224,7 @@ impl<W: Write> XmlStreamWriter<W> {
     /// Returns an error when no element is open, the output bound is exceeded, or the sink fails.
     pub fn end_element(&mut self) -> Result<(), XmlError> {
         if self.depth == 0 {
-            return Err(XmlError::InvalidData(
-                "end_element called without an open element".into(),
-            ));
+            return Err(XmlDataProblem::NoOpenElement.into());
         }
         let index = self.depth - 1;
         let name = self.open_names[index].as_str();
@@ -252,9 +250,7 @@ impl<W: Write> XmlStreamWriter<W> {
     pub fn text(&mut self, value: &str) -> Result<(), XmlError> {
         validate_xml_text(value)?;
         if self.depth == 0 && !value.chars().all(char::is_whitespace) {
-            return Err(XmlError::InvalidData(
-                "text cannot appear outside the root".into(),
-            ));
+            return Err(XmlDataProblem::TextOutsideRoot.into());
         }
         self.write_event(Event::Text(BytesText::new(value)))
     }
@@ -268,12 +264,10 @@ impl<W: Write> XmlStreamWriter<W> {
     pub fn cdata(&mut self, value: &str) -> Result<(), XmlError> {
         validate_xml_text(value)?;
         if self.depth == 0 {
-            return Err(XmlError::InvalidData(
-                "CDATA cannot appear outside the root".into(),
-            ));
+            return Err(XmlDataProblem::CdataOutsideRoot.into());
         }
         if value.contains("]]>") {
-            return Err(XmlError::InvalidData("CDATA contains `]]>`".into()));
+            return Err(XmlDataProblem::CdataTerminator.into());
         }
         self.write_event(Event::CData(BytesCData::new(value)))
     }
@@ -287,9 +281,7 @@ impl<W: Write> XmlStreamWriter<W> {
     pub fn comment(&mut self, value: &str) -> Result<(), XmlError> {
         validate_xml_text(value)?;
         if value.contains("--") || value.ends_with('-') {
-            return Err(XmlError::InvalidData(
-                "comment contains an XML-forbidden hyphen sequence".into(),
-            ));
+            return Err(XmlDataProblem::CommentHyphens.into());
         }
         self.write_event(Event::Comment(BytesText::from_escaped(value)))
     }
@@ -307,18 +299,14 @@ impl<W: Write> XmlStreamWriter<W> {
     ) -> Result<(), XmlError> {
         validate_name(target, false)?;
         if target.eq_ignore_ascii_case("xml") {
-            return Err(XmlError::InvalidData(
-                "processing-instruction target cannot be `xml`".into(),
-            ));
+            return Err(XmlDataProblem::ReservedProcessingInstruction.into());
         }
         self.instruction.clear();
         self.instruction.push_str(target);
         if let Some(content) = content {
             validate_xml_text(content)?;
             if content.contains("?>") {
-                return Err(XmlError::InvalidData(
-                    "processing instruction contains `?>`".into(),
-                ));
+                return Err(XmlDataProblem::ProcessingInstructionTerminator.into());
             }
             if !content.is_empty() {
                 self.instruction.push(' ');
@@ -342,9 +330,7 @@ impl<W: Write> XmlStreamWriter<W> {
     /// sink fails.
     pub fn validated_subtree(&mut self, subtree: &ValidatedXml) -> Result<(), XmlError> {
         if self.depth == 0 {
-            return Err(XmlError::InvalidData(
-                "validated subtree requires an open parent element".into(),
-            ));
+            return Err(XmlDataProblem::SubtreeWithoutParent.into());
         }
         let caller_has_default_namespace = self.resolve_namespace("").is_some();
         for element in subtree.document().root().descendants() {
@@ -352,10 +338,7 @@ impl<W: Write> XmlStreamWriter<W> {
                 && element.prefix().is_none()
                 && element.namespace().is_none()
             {
-                return Err(XmlError::InvalidData(
-                    "unprefixed validated subtree element would inherit the writer default namespace"
-                        .into(),
-                ));
+                return Err(XmlDataProblem::SubtreeInheritsDefaultNamespace.into());
             }
             if element.lexical_attribute_count() > self.options.max_attributes_per_element {
                 return Err(XmlSafetyError::TooManyAttributes.into());
@@ -414,14 +397,10 @@ impl<W: Write> XmlStreamWriter<W> {
     /// was exceeded, or flushing the sink fails.
     pub fn finish(mut self) -> Result<W, XmlError> {
         if self.depth != 0 {
-            return Err(XmlError::InvalidData(
-                "XML document has unclosed elements".into(),
-            ));
+            return Err(XmlDataProblem::UnclosedElements.into());
         }
         if !self.root_seen || !self.root_complete {
-            return Err(XmlError::InvalidData(
-                "XML document has no complete root".into(),
-            ));
+            return Err(XmlDataProblem::NoRoot.into());
         }
         if let Err(error) = self.writer.get_mut().flush() {
             if self.writer.get_ref().exceeded {
@@ -443,9 +422,7 @@ impl<W: Write> XmlStreamWriter<W> {
         A: Into<XmlWriteAttribute<'a>>,
     {
         if self.depth == 0 && self.root_complete {
-            return Err(XmlError::InvalidData(
-                "XML document cannot contain multiple roots".into(),
-            ));
+            return Err(XmlDataProblem::MultipleRoots.into());
         }
         let next_depth = self.depth.checked_add(1).ok_or(XmlSafetyError::TooDeep)?;
         if next_depth > self.options.max_depth {
@@ -472,8 +449,7 @@ impl<W: Write> XmlStreamWriter<W> {
             }
             let mut expanded_names = std::collections::HashSet::new();
             for attribute in start.attributes().with_checks(false) {
-                let attribute =
-                    attribute.map_err(|error| XmlError::InvalidData(error.to_string()))?;
+                let attribute = attribute.map_err(|_| XmlDataProblem::InvalidAttribute)?;
                 let name = attribute.key.into_inner();
                 self.validate_attribute_namespace(name)?;
                 let identity = if let Some(prefix) = namespace_declaration_prefix(name) {
@@ -488,9 +464,7 @@ impl<W: Write> XmlStreamWriter<W> {
                     (namespace, local)
                 };
                 if !expanded_names.insert(identity) {
-                    return Err(XmlError::InvalidData(format!(
-                        "duplicate expanded attribute `{name}`"
-                    )));
+                    return Err(XmlDataProblem::DuplicateAttribute.into());
                 }
             }
             self.validate_element_namespace(name)
@@ -550,9 +524,7 @@ impl<W: Write> XmlStreamWriter<W> {
         if let Some((prefix, _)) = qualified_name.split_once(':')
             && self.resolve_namespace(prefix).is_none()
         {
-            return Err(XmlError::InvalidData(format!(
-                "element prefix `{prefix}` has no namespace binding"
-            )));
+            return Err(XmlDataProblem::UnboundElementPrefix.into());
         }
         Ok(())
     }
@@ -565,9 +537,7 @@ impl<W: Write> XmlStreamWriter<W> {
             && prefix != "xml"
             && self.resolve_namespace(prefix).is_none()
         {
-            return Err(XmlError::InvalidData(format!(
-                "attribute prefix `{prefix}` has no namespace binding"
-            )));
+            return Err(XmlDataProblem::UnboundAttributePrefix.into());
         }
         Ok(())
     }
@@ -622,7 +592,7 @@ fn validate_namespace_binding(prefix: &str, uri: &str) -> Result<(), XmlError> {
         || (!prefix.is_empty() && uri.is_empty())
         || !is_valid_xml_namespace_name(uri)
     {
-        Err(XmlError::InvalidData("invalid namespace binding".into()))
+        Err(XmlDataProblem::InvalidNamespaceBinding.into())
     } else {
         Ok(())
     }
@@ -630,12 +600,12 @@ fn validate_namespace_binding(prefix: &str, uri: &str) -> Result<(), XmlError> {
 
 fn validate_name(name: &str, qualified: bool) -> Result<(), XmlError> {
     if name.is_empty() || (!qualified && name.contains(':')) || name.matches(':').count() > 1 {
-        return Err(XmlError::InvalidData(format!("invalid XML name `{name}`")));
+        return Err(XmlDataProblem::InvalidName.into());
     }
     for part in name.split(':') {
         let mut characters = part.chars();
         if !characters.next().is_some_and(is_name_start) || !characters.all(is_name_char) {
-            return Err(XmlError::InvalidData(format!("invalid XML name `{name}`")));
+            return Err(XmlDataProblem::InvalidName.into());
         }
     }
     Ok(())
@@ -679,9 +649,7 @@ fn validate_xml_text(value: &str) -> Result<(), XmlError> {
     }) {
         Ok(())
     } else {
-        Err(XmlError::InvalidData(
-            "value contains a character forbidden by XML 1.0".into(),
-        ))
+        Err(XmlDataProblem::ForbiddenCharacter.into())
     }
 }
 

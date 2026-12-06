@@ -15,13 +15,46 @@ pub struct NormalizedS3Config {
     pub bucket: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-/// Errors returned while normalizing S3-compatible configuration.
+/// Errors returned while normalizing S3-compatible configuration. `Display` never shows the
+/// endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum S3ConfigError {
     /// The bucket field is required but was empty.
+    #[error("the S3 bucket is required")]
     MissingBucket,
     /// The endpoint URL was malformed or used an unsupported scheme.
-    InvalidEndpoint(String),
+    #[error("invalid S3 endpoint: {0}")]
+    InvalidEndpoint(S3EndpointProblem),
+}
+
+/// Why an S3 endpoint was refused ([`S3ConfigError::InvalidEndpoint`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum S3EndpointProblem {
+    /// The endpoint has a fragment (`#...`).
+    HasFragment,
+    /// The endpoint is not a URI.
+    NotUri,
+    /// The endpoint has no scheme.
+    MissingScheme,
+    /// The scheme is neither `http` nor `https`.
+    NotHttpScheme,
+    /// The endpoint has no host.
+    MissingHost,
+    /// The endpoint has a query string.
+    HasQuery,
+}
+
+impl std::fmt::Display for S3EndpointProblem {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::HasFragment => "it must not include a fragment",
+            Self::NotUri => "it is not a URL",
+            Self::MissingScheme => "it must start with http:// or https://",
+            Self::NotHttpScheme => "it must use http:// or https://",
+            Self::MissingHost => "it must include a host",
+            Self::HasQuery => "it must not include a query string",
+        })
+    }
 }
 
 /// Normalizes and validates an S3-compatible endpoint and bucket pair.
@@ -49,35 +82,23 @@ pub fn normalize_s3_endpoint_and_bucket(
         });
     }
 
+    let invalid = S3ConfigError::InvalidEndpoint;
     if endpoint.contains('#') {
-        return Err(S3ConfigError::InvalidEndpoint(format!(
-            "S3 endpoint must not include a fragment: '{endpoint}'"
-        )));
+        return Err(invalid(S3EndpointProblem::HasFragment));
     }
-
-    let uri: Uri = endpoint.parse().map_err(|_| {
-        S3ConfigError::InvalidEndpoint(format!("invalid S3 endpoint URL: '{endpoint}'"))
-    })?;
-
-    let scheme = uri.scheme_str().ok_or_else(|| {
-        S3ConfigError::InvalidEndpoint(format!(
-            "S3 endpoint must include http:// or https://: '{endpoint}'"
-        ))
-    })?;
+    let uri: Uri = endpoint
+        .parse()
+        .map_err(|_| invalid(S3EndpointProblem::NotUri))?;
+    let scheme = uri
+        .scheme_str()
+        .ok_or(invalid(S3EndpointProblem::MissingScheme))?;
     if scheme != "http" && scheme != "https" {
-        return Err(S3ConfigError::InvalidEndpoint(format!(
-            "S3 endpoint must use http:// or https://: '{endpoint}'"
-        )));
+        return Err(invalid(S3EndpointProblem::NotHttpScheme));
     }
-
-    uri.authority().ok_or_else(|| {
-        S3ConfigError::InvalidEndpoint(format!("S3 endpoint must include a hostname: '{endpoint}'"))
-    })?;
-
+    uri.authority()
+        .ok_or(invalid(S3EndpointProblem::MissingHost))?;
     if uri.query().is_some() {
-        return Err(S3ConfigError::InvalidEndpoint(format!(
-            "S3 endpoint must not include a query string: '{endpoint}'"
-        )));
+        return Err(invalid(S3EndpointProblem::HasQuery));
     }
 
     if bucket.is_empty() {
@@ -92,7 +113,7 @@ pub fn normalize_s3_endpoint_and_bucket(
 
 #[cfg(test)]
 mod tests {
-    use super::{S3ConfigError, normalize_s3_endpoint_and_bucket};
+    use super::{S3ConfigError, S3EndpointProblem, normalize_s3_endpoint_and_bucket};
 
     #[test]
     fn allows_standard_s3_endpoint_without_rewriting() {
@@ -133,25 +154,31 @@ mod tests {
 
     #[test]
     fn rejects_endpoint_without_http_scheme_or_host() {
-        assert!(matches!(
-            normalize_s3_endpoint_and_bucket("s3.example.com", "archive"),
-            Err(S3ConfigError::InvalidEndpoint(_))
-        ));
-        assert!(matches!(
-            normalize_s3_endpoint_and_bucket("ftp://s3.example.com", "archive"),
-            Err(S3ConfigError::InvalidEndpoint(_))
-        ));
-        assert!(matches!(
-            normalize_s3_endpoint_and_bucket("https:///missing-host", "archive"),
-            Err(S3ConfigError::InvalidEndpoint(_))
-        ));
-        assert!(matches!(
-            normalize_s3_endpoint_and_bucket("https://s3.example.com?x=1", "archive"),
-            Err(S3ConfigError::InvalidEndpoint(_))
-        ));
-        assert!(matches!(
-            normalize_s3_endpoint_and_bucket("https://s3.example.com/root#fragment", "archive"),
-            Err(S3ConfigError::InvalidEndpoint(_))
-        ));
+        for (endpoint, problem) in [
+            ("s3.example.com", S3EndpointProblem::MissingScheme),
+            ("ftp://s3.example.com", S3EndpointProblem::NotHttpScheme),
+            ("https:///missing-host", S3EndpointProblem::NotUri),
+            ("https://s3.example.com?x=1", S3EndpointProblem::HasQuery),
+            (
+                "https://s3.example.com/root#fragment",
+                S3EndpointProblem::HasFragment,
+            ),
+            ("https://exa mple.com", S3EndpointProblem::NotUri),
+        ] {
+            let error = normalize_s3_endpoint_and_bucket(endpoint, "archive")
+                .expect_err("the endpoint is refused");
+            assert_eq!(error, S3ConfigError::InvalidEndpoint(problem), "{endpoint}");
+            assert!(!error.to_string().contains("example"), "{error}");
+        }
+    }
+
+    #[test]
+    fn errors_are_std_errors_with_fixed_text() {
+        let error: Box<dyn std::error::Error> = Box::new(S3ConfigError::MissingBucket);
+        assert_eq!(error.to_string(), "the S3 bucket is required");
+        assert_eq!(
+            S3ConfigError::InvalidEndpoint(S3EndpointProblem::HasQuery).to_string(),
+            "invalid S3 endpoint: it must not include a query string"
+        );
     }
 }

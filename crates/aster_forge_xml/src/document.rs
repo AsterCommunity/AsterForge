@@ -16,7 +16,9 @@ use crate::syntax::{
     XML_NAMESPACE_URI, map_quick_xml_error_at, split_qualified_name, validate_namespace_binding,
     validate_qualified_name,
 };
-use crate::{ParseOptions, XmlError, XmlSafetyError, XmlSafetyPolicy};
+use crate::{
+    ParseOptions, XmlError, XmlSafetyError, XmlSafetyPolicy, XmlSyntaxError, XmlSyntaxProblem,
+};
 
 const OWNED_VALUE_OFFSET: u64 = u64::MAX;
 
@@ -48,7 +50,9 @@ impl ScopeId {
             .ok()
             .and_then(|index| index.checked_add(1))
             .and_then(NonZeroU32::new)
-            .ok_or_else(|| XmlError::InvalidXml("too many namespace scopes".into()))?;
+            .ok_or(XmlSyntaxError::new(XmlSyntaxProblem::TooMany {
+                what: "namespace scopes",
+            }))?;
         Ok(Self(value))
     }
 
@@ -885,8 +889,8 @@ impl<'a> DocumentBuilder<'a> {
                 Event::End(_) => self.end_element(event_end)?,
                 Event::Text(text) => {
                     let raw = text.as_ref();
-                    let value =
-                        unescape(raw).map_err(|error| XmlError::InvalidXml(error.to_string()))?;
+                    let value = unescape(raw)
+                        .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
                     self.text_node(value, false)?;
                 }
                 Event::CData(text) => self.text_node(Cow::Borrowed(text.as_ref()), true)?,
@@ -907,7 +911,7 @@ impl<'a> DocumentBuilder<'a> {
                 Event::GeneralRef(reference) => {
                     let value = if let Some(character) = reference
                         .resolve_char_ref()
-                        .map_err(|error| XmlError::InvalidXml(error.to_string()))?
+                        .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?
                     {
                         Cow::Owned(character.to_string())
                     } else {
@@ -1020,14 +1024,15 @@ impl<'a> DocumentBuilder<'a> {
             if attribute_count > self.options.safety.max_attributes_per_element {
                 return Err(XmlSafetyError::TooManyAttributes.into());
             }
-            let attribute = attribute.map_err(|error| XmlError::InvalidXml(error.to_string()))?;
+            let attribute =
+                attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
             let name = attribute.key.as_ref();
             validate_qualified_name(name)?;
             if name == "xmlns" || name.starts_with("xmlns:") {
                 let namespace_prefix = name.strip_prefix("xmlns:").unwrap_or("");
                 let uri = attribute
                     .normalized_value(XmlVersion::Explicit1_0)
-                    .map_err(|error| XmlError::InvalidXml(error.to_string()))?;
+                    .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
                 validate_namespace_binding(namespace_prefix, &uri)?;
                 let prefix_value = if namespace_prefix.is_empty() {
                     ValueRef::source(0, 0)
@@ -1077,7 +1082,8 @@ impl<'a> DocumentBuilder<'a> {
 
         let attribute_start = arena_len(self.attributes.len(), "attributes")?;
         for attribute in start.attributes() {
-            let attribute = attribute.map_err(|error| XmlError::InvalidXml(error.to_string()))?;
+            let attribute =
+                attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
             let name = attribute.key.as_ref();
             if name == "xmlns" || name.starts_with("xmlns:") {
                 continue;
@@ -1094,7 +1100,7 @@ impl<'a> DocumentBuilder<'a> {
             }
             let value = attribute
                 .normalized_value(XmlVersion::Explicit1_0)
-                .map_err(|error| XmlError::InvalidXml(error.to_string()))?;
+                .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
             let qualified_name = self.source_value(name)?;
             let value = self.cow_value(value)?;
             self.attributes.push(AttributeData {
@@ -1217,7 +1223,7 @@ impl<'a> DocumentBuilder<'a> {
         let offset = value_start
             .checked_sub(source_start)
             .filter(|offset| offset.saturating_add(value.len()) <= self.source.len())
-            .ok_or_else(|| XmlError::InvalidXml("borrowed value is outside XML source".into()))?;
+            .ok_or(XmlSyntaxError::new(XmlSyntaxProblem::OutsideSource))?;
         Ok(ValueRef::source(
             usize_to_u64(offset, "XML value offset").map_err(|_| XmlSafetyError::InputTooLarge)?,
             usize_to_u32(value.len(), "XML value length")
@@ -1249,7 +1255,8 @@ impl<'a> DocumentBuilder<'a> {
 }
 
 fn arena_len(length: usize, label: &'static str) -> Result<u32, XmlError> {
-    usize_to_u32(length, label).map_err(|_| XmlError::InvalidXml(format!("too many {label}")))
+    usize_to_u32(length, label)
+        .map_err(|_| XmlSyntaxError::new(XmlSyntaxProblem::TooMany { what: label }).into())
 }
 
 fn stored_index(value: u32, label: &'static str) -> usize {
