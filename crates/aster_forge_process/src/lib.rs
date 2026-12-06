@@ -96,23 +96,31 @@ pub struct CapturedOutput {
     pub bytes: Vec<u8>,
     /// True when additional bytes were drained but not retained.
     pub truncated: bool,
-    /// Read error, if the pipe failed before EOF.
-    pub read_error: Option<String>,
+    /// The kind of the read error, if the pipe failed before EOF.
+    pub read_error: Option<io::ErrorKind>,
 }
 
 /// Why a process did not produce an observed exit status.
-#[derive(Debug)]
+///
+/// `Display` is fixed text; the I/O error of [`Self::Spawn`] and [`Self::Wait`] is the
+/// `source()`.
+#[derive(Debug, thiserror::Error)]
 pub enum ProcessFailure {
     /// The process could not be started.
-    Spawn(io::Error),
+    #[error("the process could not be started")]
+    Spawn(#[source] io::Error),
     /// Cancellation arrived before startup.
+    #[error("the process was cancelled before it started")]
     CancelledBeforeStart,
     /// Cancellation arrived after startup; termination was requested for the owned process tree.
+    #[error("the process was cancelled")]
     Cancelled,
     /// The process exceeded its time budget; termination was requested for the owned process tree.
+    #[error("the process timed out")]
     TimedOut,
     /// Waiting for the immediate process failed.
-    Wait(io::Error),
+    #[error("waiting for the process failed")]
+    Wait(#[source] io::Error),
 }
 
 /// Result after the immediate child exits and owned process-tree cleanup completes.
@@ -262,7 +270,7 @@ async fn capture(
                 saved.truncated |= keep < size;
             }
             Err(error) => {
-                saved.read_error = Some(error.to_string());
+                saved.read_error = Some(error.kind());
                 break;
             }
         }

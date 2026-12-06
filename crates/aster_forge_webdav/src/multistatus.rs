@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use aster_forge_xml::{XmlError, XmlSafetyError, XmlStreamWriter, XmlWriteOptions};
+use aster_forge_xml::{XmlDataProblem, XmlError, XmlSafetyError, XmlStreamWriter, XmlWriteOptions};
 use bytes::{Bytes, BytesMut};
 use futures::Stream;
 use http::header::CONTENT_TYPE;
@@ -536,7 +536,7 @@ fn write_status<W: Write>(
     status: u16,
 ) -> Result<(), XmlError> {
     let status = StatusCode::from_u16(status)
-        .map_err(|_| XmlError::InvalidData("invalid HTTP status code".to_owned()))?;
+        .map_err(|_| XmlError::InvalidData(XmlDataProblem::InvalidStatusCode))?;
     let line = format!(
         "HTTP/1.1 {} {}",
         status.as_u16(),
@@ -676,7 +676,7 @@ mod tests {
         writer.start("root").expect("root");
         assert!(matches!(
             write_status(&mut writer, 99),
-            Err(XmlError::InvalidData(_))
+            Err(XmlError::InvalidData(XmlDataProblem::InvalidStatusCode))
         ));
     }
 }

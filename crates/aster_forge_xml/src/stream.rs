@@ -13,7 +13,10 @@ use quick_xml::reader::NsReader;
 use quick_xml::writer::Writer;
 
 use crate::syntax::map_quick_xml_error;
-use crate::{ValidatedXml, XmlError, XmlSafetyError, XmlSafetyPolicy};
+use crate::{
+    ValidatedXml, XmlDataProblem, XmlError, XmlSafetyError, XmlSafetyPolicy, XmlSyntaxError,
+    XmlSyntaxProblem,
+};
 
 /// A namespace-resolved XML name borrowed from one streaming event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,7 +157,7 @@ impl<'a> Iterator for StreamAttributes<'a> {
                     resolver: self.resolver,
                     cached_value,
                 })
-                .map_err(|error| XmlError::InvalidXml(error.to_string()))
+                .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))
         })
     }
 }
@@ -176,7 +179,7 @@ impl<'a> StreamAttribute<'a> {
         let qualified = self.raw.key.into_inner();
         let local = self.raw.key.local_name().into_inner();
         let namespace = resolve_namespace(
-            self.resolver.resolve_attribute(self.raw.key).0,
+            &self.resolver.resolve_attribute(self.raw.key).0,
             "attribute namespace",
         )?;
         Ok(StreamName {
@@ -197,7 +200,7 @@ impl<'a> StreamAttribute<'a> {
         }
         self.raw
             .normalized_value(XmlVersion::Explicit1_0)
-            .map_err(|error| XmlError::InvalidXml(error.to_string()))
+            .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))
     }
 
     /// Decodes and normalizes the attribute value while consuming the event.
@@ -211,7 +214,7 @@ impl<'a> StreamAttribute<'a> {
         }
         self.raw
             .normalized_value(XmlVersion::Explicit1_0)
-            .map_err(|error| XmlError::InvalidXml(error.to_string()))
+            .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))
     }
 }
 
@@ -453,7 +456,7 @@ impl<R: BufRead> XmlStreamReader<R> {
                     return Err(XmlSafetyError::Malformed.into());
                 }
                 let namespace = resolve_namespace(
-                    self.reader.resolver().resolve_element(end.name()).0,
+                    &self.reader.resolver().resolve_element(end.name()).0,
                     "element namespace",
                 )?;
                 self.state.depth -= 1;
@@ -529,9 +532,7 @@ impl<R: BufRead> XmlStreamReader<R> {
                 XmlStreamEvent::Comment(_) | XmlStreamEvent::ProcessingInstruction(_) => {}
                 XmlStreamEvent::End(_) => return Ok(output),
                 XmlStreamEvent::Start(_) | XmlStreamEvent::Empty(_) => {
-                    return Err(XmlError::InvalidXml(
-                        "text helper encountered a nested element".into(),
-                    ));
+                    return Err(XmlSyntaxError::new(XmlSyntaxProblem::NestedElement).into());
                 }
                 XmlStreamEvent::Declaration | XmlStreamEvent::DocType | XmlStreamEvent::Eof => {
                     return Err(XmlSafetyError::Malformed.into());
@@ -580,9 +581,7 @@ impl<R: BufRead> XmlStreamReader<R> {
         let Event::Start(mut captured_start) =
             event_reader.read_event().map_err(map_quick_xml_error)?
         else {
-            return Err(XmlError::InvalidData(
-                "stream start buffer is incomplete".into(),
-            ));
+            return Err(XmlDataProblem::IncompleteStartBuffer.into());
         };
         for (prefix, namespace) in self.reader.resolver().bindings() {
             let already_declared = captured_start.attributes().any(|attribute| {
@@ -663,9 +662,7 @@ impl<R: BufRead> XmlStreamReader<R> {
         {
             Ok(())
         } else {
-            Err(XmlError::InvalidData(
-                "operation requires the most recently read event to be Start".into(),
-            ))
+            Err(XmlDataProblem::NotAtStart.into())
         }
     }
 }
@@ -711,21 +708,21 @@ fn begin_element<'a, R: BufRead>(
     }
     state.elements += 1;
     let namespace = resolve_namespace(
-        reader.resolver().resolve_element(start.name()).0,
+        &reader.resolver().resolve_element(start.name()).0,
         "element namespace",
     )?;
     for (index, attribute) in start.attributes().enumerate() {
-        let attribute = attribute.map_err(|error| XmlError::InvalidXml(error.to_string()))?;
+        let attribute = attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
         if index >= state.policy.max_attributes_per_element {
             return Err(XmlSafetyError::TooManyAttributes.into());
         }
         resolve_namespace(
-            reader.resolver().resolve_attribute(attribute.key).0,
+            &reader.resolver().resolve_attribute(attribute.key).0,
             "attribute namespace",
         )?;
         let value = attribute
             .normalized_value(XmlVersion::Explicit1_0)
-            .map_err(|error| XmlError::InvalidXml(error.to_string()))?;
+            .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
         if let Cow::Owned(value) = value {
             cached_attribute_values.push(CachedAttributeValue { index, value });
         }
@@ -757,22 +754,22 @@ fn count_text(state: &mut StreamState, value: &str) -> Result<(), XmlError> {
 }
 
 fn resolve_namespace<'a>(
-    result: ResolveResult<'a>,
-    label: &str,
+    result: &ResolveResult<'a>,
+    label: &'static str,
 ) -> Result<Option<&'a str>, XmlError> {
     match result {
         ResolveResult::Unbound => Ok(None),
         ResolveResult::Bound(namespace) => Ok(Some(namespace.into_inner())),
-        ResolveResult::Unknown(prefix) => Err(XmlError::InvalidXml(format!(
-            "unknown {label} prefix `{prefix}`"
-        ))),
+        ResolveResult::Unknown(_) => {
+            Err(XmlSyntaxError::new(XmlSyntaxProblem::UnknownPrefix { of: label }).into())
+        }
     }
 }
 
 fn decode_text<'a>(text: &BytesText<'a>) -> Result<Cow<'a, str>, XmlError> {
     unescape(text.as_ref())
         .map(|value| Cow::Owned(value.into_owned()))
-        .map_err(|error| XmlError::InvalidXml(error.to_string()))
+        .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))
 }
 
 fn decode_reference<'a>(
@@ -780,7 +777,7 @@ fn decode_reference<'a>(
 ) -> Result<Cow<'a, str>, XmlError> {
     if let Some(character) = reference
         .resolve_char_ref()
-        .map_err(|error| XmlError::InvalidXml(error.to_string()))?
+        .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?
     {
         return Ok(Cow::Owned(character.to_string()));
     }
