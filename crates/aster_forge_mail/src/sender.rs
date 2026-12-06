@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use aster_forge_utils::idempotency_key::IdempotencyKey;
+use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use async_trait::async_trait;
 use lettre::message::{Mailbox, MultiPart, SinglePart, header::ContentType};
 use lettre::transport::smtp::AsyncSmtpTransportBuilder;
@@ -199,11 +200,12 @@ where
         let settings = (self.settings_provider)();
         validate_runtime_settings(&settings)?;
 
-        aster_forge_logging::debug!(
-            smtp_host = %settings.smtp_host,
+        let timeout_ms = duration_to_u64_millis_saturating(self.timeout.get());
+        aster_forge_logging::trace!(
+            endpoint_host = %settings.smtp_host,
             smtp_port = settings.smtp_port,
             encryption_enabled = settings.encryption_enabled,
-            timeout_secs = self.timeout.get().as_secs(),
+            timeout_ms,
             "mail: preparing runtime SMTP delivery"
         );
 
@@ -212,9 +214,8 @@ where
         match timeout(self.timeout.get(), mailer.send(email)).await {
             Ok(Ok(_)) => {
                 aster_forge_logging::debug!(
-                    smtp_host = %settings.smtp_host,
+                    endpoint_host = %settings.smtp_host,
                     smtp_port = settings.smtp_port,
-                    timeout_secs = self.timeout.get().as_secs(),
                     "mail: SMTP delivery completed"
                 );
                 Ok(())
@@ -222,19 +223,18 @@ where
             Ok(Err(error)) => {
                 let failure = SmtpFailure::new(error);
                 aster_forge_logging::debug!(
-                    smtp_host = %settings.smtp_host,
+                    endpoint_host = %settings.smtp_host,
                     smtp_port = settings.smtp_port,
                     error = &failure as &dyn std::error::Error,
-                    timeout_secs = self.timeout.get().as_secs(),
                     "mail: SMTP delivery failed"
                 );
                 Err(MailDeliveryError::Smtp(failure))
             }
             Err(_) => {
                 aster_forge_logging::debug!(
-                    smtp_host = %settings.smtp_host,
+                    endpoint_host = %settings.smtp_host,
                     smtp_port = settings.smtp_port,
-                    timeout_secs = self.timeout.get().as_secs(),
+                    timeout_ms,
                     "mail: SMTP delivery timed out"
                 );
                 Err(MailDeliveryError::TimedOut {
@@ -282,7 +282,7 @@ pub(crate) async fn send_rendered(
         address: settings.from_address.clone(),
         display_name: (!settings.from_name.is_empty()).then_some(settings.from_name.clone()),
     };
-    aster_forge_logging::debug!("mail: dispatching rendered message through configured sender");
+    aster_forge_logging::trace!("mail: dispatching rendered message through configured sender");
 
     mail_sender
         .send(MailMessage {
@@ -323,8 +323,8 @@ fn smtp_auth_enabled(settings: &MailRuntimeSettings) -> bool {
 fn build_transport(
     settings: &MailRuntimeSettings,
 ) -> MailSendResult<AsyncSmtpTransport<Tokio1Executor>> {
-    aster_forge_logging::debug!(
-        smtp_host = %settings.smtp_host,
+    aster_forge_logging::trace!(
+        endpoint_host = %settings.smtp_host,
         smtp_port = settings.smtp_port,
         encryption_enabled = settings.encryption_enabled,
         auth_enabled = smtp_auth_enabled(settings),

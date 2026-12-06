@@ -370,6 +370,48 @@ fn the_map_holds_exactly_its_capacity() {
     assert_eq!(store.len_for_tests(), (3, 3));
 }
 
+/// A client driving refusals with unique keys gets one WARN per run of refusals: the repeats are
+/// DEBUG, and the first new bucket that fits again is INFO.
+#[test]
+fn a_full_map_warns_once_per_run_of_refusals() {
+    use aster_forge_logging::Level;
+
+    let (store, _) = store(1);
+    let clock = manual_clock(T0);
+    let limit = limit(1_000, 1);
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
+    logs.capture(|| {
+        assert!(store.acquire("a", limit, &clock).is_ok());
+        for key in ["b", "c", "d"] {
+            assert!(store.acquire(key, limit, &clock).is_ok());
+        }
+        // `a` expires: a new bucket fits again, then the map is full once more.
+        clock.set(at_micros(T0 + 1_000));
+        assert!(store.acquire("e", limit, &clock).is_ok());
+        assert!(store.acquire("f", limit, &clock).is_ok());
+    });
+    let levels: Vec<_> = logs.events().iter().map(|event| event.level).collect();
+    assert_eq!(
+        levels,
+        [
+            Level::Warn,
+            Level::Debug,
+            Level::Debug,
+            Level::Info,
+            Level::Warn
+        ],
+        "{}",
+        logs.text()
+    );
+    assert!(
+        logs.events()
+            .iter()
+            .all(|event| event.field("source") == Some("backend")),
+        "{}",
+        logs.text()
+    );
+}
+
 #[test]
 fn a_full_map_frees_exactly_the_expired_slots_in_expiry_order() {
     let (store, _) = store(3);

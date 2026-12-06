@@ -100,12 +100,18 @@ async fn gcra_local_fallback_decides_locally_reports_and_counts_while_redis_is_u
         "the circuit opened"
     );
     assert_eq!(redis.gcra_call_count(), 1, "the open circuit skips Redis");
+    // Each use of the fallback is a DEBUG decision; only the circuit's opening warns (P3).
     let text = logs.text();
     assert_eq!(
         text.lines()
-            .filter(|line| line.contains("WARN") && line.contains("local bucket"))
+            .filter(|line| line.starts_with("DEBUG") && line.contains("local bucket"))
             .count(),
         5,
+        "{text}"
+    );
+    assert_eq!(
+        text.lines().filter(|line| line.starts_with("WARN")).count(),
+        1,
         "{text}"
     );
     assert!(!text.contains("7f3a9c"), "keys are never logged: {text}");
@@ -168,8 +174,8 @@ async fn gcra_local_fallback_without_a_decision_is_not_counted_as_used() {
     );
 }
 
-/// Redis unreachable, `Refuse`: `Unavailable`, nothing stored locally, a warning and a
-/// count each time; once Redis is back the bucket was never spent.
+/// Redis unreachable, `Refuse`: `Unavailable`, nothing stored locally, a DEBUG decision and a
+/// count each time (the circuit's opening is the one warning); once Redis is back the bucket was never spent.
 #[tokio::test]
 async fn gcra_refuse_is_unavailable_while_redis_is_unreachable() {
     let (cache, redis, recorder) = cache_with_recorder();
@@ -194,12 +200,18 @@ async fn gcra_refuse_is_unavailable_while_redis_is_unreachable() {
         }
     })
     .await;
+    let text = logs.text();
     assert_eq!(
-        logs.text()
-            .lines()
-            .filter(|line| line.contains("WARN") && line.contains("refusing"))
+        text.lines()
+            .filter(|line| line.starts_with("DEBUG") && line.contains("refusing"))
             .count(),
-        2
+        2,
+        "{text}"
+    );
+    assert_eq!(
+        text.lines().filter(|line| line.starts_with("WARN")).count(),
+        1,
+        "{text}"
     );
     assert_eq!(events(&recorder), [crate::GcraEvent::RedisUnavailable; 2]);
     // Nothing was put in the local bucket: still in the outage, at the same time, `Local` on

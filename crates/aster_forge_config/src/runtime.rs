@@ -16,6 +16,15 @@ use tokio::sync::{Mutex, RwLock};
 
 use crate::{ConfigCoreError, ConfigValueLookup, ConfigValueProblem, Result, SystemConfigEntry};
 
+mod read;
+mod refusals;
+
+pub use read::{
+    read_bool, read_bounded_u8, read_bounded_u64, read_finite_f32, read_non_negative_u64,
+    read_positive_i32, read_positive_u32, read_positive_u64, read_positive_usize,
+};
+use refusals::Refusals;
+
 /// Record type that can be stored in a runtime configuration snapshot.
 ///
 /// Product crates can implement this trait for their database entity model when
@@ -71,18 +80,31 @@ pub trait AsyncConfigStore: Send + Sync {
 }
 
 /// Immutable generic snapshot used by synchronous runtime caches.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Equality compares the values only: the record of refused reads
+/// ([`ConfigValueLookup::first_refusal`]) is not configuration.
+#[derive(Debug, Clone)]
 pub struct SyncConfigSnapshot<T = SystemConfigEntry> {
     values: HashMap<String, T>,
+    refusals: Refusals,
 }
 
 impl<T> Default for SyncConfigSnapshot<T> {
     fn default() -> Self {
         Self {
             values: HashMap::new(),
+            refusals: Refusals::default(),
         }
     }
 }
+
+impl<T: PartialEq> PartialEq for SyncConfigSnapshot<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.values == other.values
+    }
+}
+
+impl<T: Eq> Eq for SyncConfigSnapshot<T> {}
 
 impl<T> SyncConfigSnapshot<T>
 where
@@ -96,6 +118,7 @@ where
                 .into_iter()
                 .map(|config| (config.config_key().to_string(), config))
                 .collect(),
+            refusals: Refusals::default(),
         }
     }
 
@@ -167,13 +190,28 @@ where
     fn get_config_value(&self, key: &str) -> Option<String> {
         self.get(key).map(ToOwned::to_owned)
     }
+
+    fn first_refusal(&self, key: &str) -> bool {
+        self.refusals.first(key)
+    }
 }
 
 /// Immutable snapshot exposed by [`AsyncRuntimeConfig`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// Equality compares the values only, as for [`SyncConfigSnapshot`].
+#[derive(Debug, Clone, Default)]
 pub struct AsyncConfigSnapshot {
     values: HashMap<String, SystemConfigEntry>,
+    refusals: Refusals,
 }
+
+impl PartialEq for AsyncConfigSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.values == other.values
+    }
+}
+
+impl Eq for AsyncConfigSnapshot {}
 
 impl AsyncConfigSnapshot {
     /// Creates a snapshot from stored rows, keyed by config key.
@@ -184,6 +222,7 @@ impl AsyncConfigSnapshot {
                 .into_iter()
                 .map(|config| (config.key.clone(), config))
                 .collect(),
+            refusals: Refusals::default(),
         }
     }
 
@@ -253,6 +292,10 @@ impl ConfigValueLookup for AsyncConfigSnapshot {
     fn get_config_value(&self, key: &str) -> Option<String> {
         self.get(key).map(ToOwned::to_owned)
     }
+
+    fn first_refusal(&self, key: &str) -> bool {
+        self.refusals.first(key)
+    }
 }
 
 /// Description of one change applied to a runtime snapshot.
@@ -297,9 +340,11 @@ where
     pub fn replace(&self, configs: Vec<T>) -> Vec<RuntimeConfigChange<T>> {
         let mut next = SyncConfigSnapshot::from_configs(configs);
         let mut guard = self.write_snapshot();
-        preserve_restart_only_records(&guard.values, &mut next.values);
+        let restart_required = preserve_restart_only_records(&guard.values, &mut next.values);
         let changes = diff_sync_snapshots(&guard, &next);
         *guard = next;
+        drop(guard);
+        log_replaced(&changes, restart_required);
         changes
     }
 
@@ -361,17 +406,26 @@ where
         let mut guard = self.write_snapshot();
         let key = config.config_key().to_string();
         if config.config_requires_restart() && guard.values.contains_key(&key) {
+            let held = config_changed(guard.values.get(&key), &config);
+            drop(guard);
+            log_applied(&key, false, held);
             return None;
         }
 
         let changed = config_changed(guard.values.get(&key), &config);
-        guard.values.insert(key, config.clone());
+        if changed {
+            guard.refusals.forget(&key);
+        }
+        guard.values.insert(key.clone(), config.clone());
+        drop(guard);
+        log_applied(&key, changed, false);
         changed.then_some(RuntimeConfigChange::Upserted(config))
     }
 
     /// Removes one key from the snapshot.
     pub fn remove(&self, key: &str) -> Option<RuntimeConfigChange<T>> {
         let mut guard = self.write_snapshot();
+        guard.refusals.forget(key);
         guard
             .values
             .remove(key)
@@ -437,9 +491,11 @@ impl AsyncRuntimeConfig {
         let _update_guard = self.update_lock.lock().await;
         let mut next = AsyncConfigSnapshot::from_configs(store.load_all().await?);
         let mut guard = self.snapshot.write().await;
-        preserve_restart_only_records(&guard.values, &mut next.values);
+        let restart_required = preserve_restart_only_records(&guard.values, &mut next.values);
         let changes = diff_snapshots(&guard, &next);
         *guard = next;
+        drop(guard);
+        log_replaced(&changes, restart_required);
         Ok(changes)
     }
 
@@ -466,11 +522,19 @@ impl AsyncRuntimeConfig {
         let _update_guard = self.update_lock.lock().await;
         let mut guard = self.snapshot.write().await;
         if config.requires_restart && guard.values.contains_key(&config.key) {
+            let held = config_changed(guard.values.get(&config.key), &config);
+            drop(guard);
+            log_applied(&config.key, false, held);
             return None;
         }
 
         let changed = config_changed(guard.values.get(&config.key), &config);
+        if changed {
+            guard.refusals.forget(&config.key);
+        }
         guard.values.insert(config.key.clone(), config.clone());
+        drop(guard);
+        log_applied(&config.key, changed, false);
         changed.then_some(RuntimeConfigChange::Upserted(config))
     }
 
@@ -478,6 +542,7 @@ impl AsyncRuntimeConfig {
     pub async fn remove(&self, key: &str) -> Option<RuntimeConfigChange> {
         let _update_guard = self.update_lock.lock().await;
         let mut guard = self.snapshot.write().await;
+        guard.refusals.forget(key);
         guard
             .values
             .remove(key)
@@ -489,19 +554,56 @@ impl AsyncRuntimeConfig {
 /// replacement, mirroring the single-row guard in `apply`: when the incoming
 /// record is marked `requires_restart` and the key already exists, the stored
 /// record (value and flags) is kept until the process restarts. Removals are
-/// not guarded, matching `remove`.
-fn preserve_restart_only_records<T>(previous: &HashMap<String, T>, next: &mut HashMap<String, T>)
+/// not guarded, matching `remove`. Returns how many kept records differ from
+/// the incoming ones: the changes held until a restart.
+fn preserve_restart_only_records<T>(
+    previous: &HashMap<String, T>,
+    next: &mut HashMap<String, T>,
+) -> usize
 where
     T: RuntimeConfigRecord,
 {
+    let mut held = 0;
     for (key, incoming) in next.iter_mut() {
         if !incoming.config_requires_restart() {
             continue;
         }
         if let Some(existing) = previous.get(key) {
+            if config_changed(Some(existing), incoming) {
+                held += 1;
+                aster_forge_logging::trace!(key = %key, "runtime config change held until restart");
+            }
             *incoming = existing.clone();
         }
     }
+    held
+}
+
+/// A full replacement's decision: how many keys changed and how many changes wait for a restart
+/// at DEBUG, each changed key's name at TRACE. Never a value.
+fn log_replaced<T: RuntimeConfigRecord>(
+    changes: &[RuntimeConfigChange<T>],
+    restart_required: usize,
+) {
+    for change in changes {
+        let key = match change {
+            RuntimeConfigChange::Upserted(config) => config.config_key(),
+            RuntimeConfigChange::Removed(key) => key.as_str(),
+        };
+        aster_forge_logging::trace!(key, "runtime config key changed");
+    }
+    aster_forge_logging::debug!(
+        changed = changes.len(),
+        restart_required,
+        "runtime config replaced"
+    );
+}
+
+/// A single-key `apply`'s decision: whether the key changed, or its change waits for a restart, at DEBUG,
+/// and the key's name at TRACE. Never the value.
+fn log_applied(key: &str, changed: bool, restart_required: bool) {
+    aster_forge_logging::debug!(changed, restart_required, "runtime config entry applied");
+    aster_forge_logging::trace!(key = %key, "runtime config entry applied to key");
 }
 
 /// Whether storing `next` changes what readers see: a new key, or a row that differs in more
@@ -727,164 +829,6 @@ pub fn normalize_finite_f32_config_value(key: &str, value: &str) -> Result<Strin
         ConfigCoreError::invalid_value_of(key, ConfigValueProblem::NotFiniteNumber)
     })?;
     Ok(parsed.to_string())
-}
-
-/// Reads a positive `u64` from a runtime configuration lookup.
-pub fn read_positive_u64<L>(lookup: &L, key: &str, default: u64) -> u64
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    match lookup.get_config_value(key) {
-        Some(raw) => {
-            if let Some(value) = parse_positive_u64(&raw) {
-                value
-            } else {
-                aster_forge_logging::warn!(key, "invalid runtime config; using default");
-                default
-            }
-        }
-        None => default,
-    }
-}
-
-/// Reads a positive `u32` from a runtime configuration lookup.
-pub fn read_positive_u32<L>(lookup: &L, key: &str, default: u32) -> u32
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    match lookup.get_config_value(key) {
-        Some(raw) => {
-            if let Some(value) = parse_positive_u32(&raw) {
-                value
-            } else {
-                aster_forge_logging::warn!(key, "invalid runtime config; using default");
-                default
-            }
-        }
-        None => default,
-    }
-}
-
-/// Reads a non-negative `u64` from a runtime configuration lookup.
-pub fn read_non_negative_u64<L>(lookup: &L, key: &str, default: u64) -> u64
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    match lookup.get_config_value(key) {
-        Some(raw) => {
-            if let Some(value) = parse_non_negative_u64(&raw) {
-                value
-            } else {
-                aster_forge_logging::warn!(key, "invalid runtime config; using default");
-                default
-            }
-        }
-        None => default,
-    }
-}
-
-/// Reads a `u64` within an inclusive range from a runtime configuration lookup.
-pub fn read_bounded_u64<L>(lookup: &L, key: &str, default: u64, min: u64, max: u64) -> u64
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    match lookup.get_config_value(key) {
-        Some(raw) => {
-            if let Some(value) = parse_bounded_u64(&raw, min, max) {
-                value
-            } else {
-                aster_forge_logging::warn!(key, min, max, "invalid runtime config; using default");
-                default
-            }
-        }
-        None => default,
-    }
-}
-
-/// Reads a bounded `u8` from a runtime configuration lookup.
-pub fn read_bounded_u8<L>(lookup: &L, key: &str, default: u8, min: u8, max: u8) -> u8
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    match lookup.get_config_value(key) {
-        Some(raw) => {
-            if let Some(value) = parse_bounded_u8(&raw, min, max) {
-                value
-            } else {
-                aster_forge_logging::warn!(key, min, max, "invalid runtime config; using default");
-                default
-            }
-        }
-        None => default,
-    }
-}
-
-/// Reads a positive `i32` from a runtime configuration lookup.
-pub fn read_positive_i32<L>(lookup: &L, key: &str, default: i32) -> i32
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    match lookup.get_config_value(key) {
-        Some(raw) => {
-            if let Some(value) = parse_positive_i32(&raw) {
-                value
-            } else {
-                aster_forge_logging::warn!(key, "invalid runtime config; using default");
-                default
-            }
-        }
-        None => default,
-    }
-}
-
-/// Reads a finite `f32` from a runtime configuration lookup.
-pub fn read_finite_f32<L>(lookup: &L, key: &str, default: f32) -> f32
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    match lookup.get_config_value(key) {
-        Some(raw) => {
-            if let Some(value) = parse_finite_f32(&raw) {
-                value
-            } else {
-                aster_forge_logging::warn!(key, "invalid runtime config; using default");
-                default
-            }
-        }
-        None => default,
-    }
-}
-
-/// Reads a bool-like value from a runtime configuration lookup.
-pub fn read_bool<L>(lookup: &L, key: &str, default: bool) -> bool
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    match lookup.get_config_value(key) {
-        Some(raw) => {
-            if let Some(value) = parse_bool_like_value(&raw) {
-                value
-            } else {
-                aster_forge_logging::warn!(key, "invalid runtime boolean config; using default");
-                default
-            }
-        }
-        None => default,
-    }
-}
-
-/// Reads a positive `usize` from a runtime configuration lookup.
-pub fn read_positive_usize<L>(lookup: &L, key: &str, default: usize) -> usize
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    let default_u64 = u64::try_from(default).unwrap_or(u64::MAX);
-    if let Ok(value) = usize::try_from(read_positive_u64(lookup, key, default_u64)) {
-        value
-    } else {
-        aster_forge_logging::warn!(key, "runtime config exceeds usize; using default");
-        default
-    }
 }
 
 #[cfg(test)]

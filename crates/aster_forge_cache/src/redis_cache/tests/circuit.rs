@@ -165,3 +165,71 @@ async fn command_errors_are_counted_per_operation_and_leave_the_circuit_closed()
         "the circuit stays closed"
     );
 }
+
+/// A command error repeats per request: the first of an operation's run warns, its repeats are
+/// DEBUG, and its next success logs the recovery at INFO; other operations keep their own runs.
+/// Hits and misses are TRACE only, and no event names the key.
+#[tokio::test]
+async fn command_errors_warn_once_per_operation_and_recover_at_info() {
+    use aster_forge_logging::Level;
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    let (cache, redis, _recorder) = cache_with_recorder();
+    let logs = CapturedLogs::new();
+    logs.capture_future(async {
+        redis.set_fail_command_errors(true);
+        for _ in 0..3 {
+            let _ = cache.get_bytes("session:secret-key").await;
+        }
+        cache
+            .set_bytes("session:secret-key", b"v".to_vec(), Some(60))
+            .await;
+        redis.set_fail_command_errors(false);
+        let _ = cache.get_bytes("session:secret-key").await;
+        let _ = cache.get_bytes("session:secret-key").await;
+    })
+    .await;
+    let events = logs.events();
+    let text = logs.text();
+    let summary: Vec<_> = events
+        .iter()
+        .filter(|event| event.level <= Level::Debug && event.target.ends_with("redis_cache"))
+        .map(|event| (event.level, event.field("operation").unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (Level::Warn, "get"),
+            (Level::Debug, "get"),
+            (Level::Debug, "get"),
+            (Level::Warn, "set"),
+            (Level::Info, "get"),
+        ],
+        "{text}"
+    );
+    // The failed reads are the local fallback's lookups, the two reads Redis answered are
+    // Redis's.
+    let lookups: Vec<_> = events
+        .iter()
+        .filter(|event| event.message == "cache lookup")
+        .map(|event| {
+            assert_eq!(event.level, Level::Trace);
+            (
+                event.field("source").unwrap_or_default(),
+                event.field("hit").unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        lookups,
+        [
+            ("local_fallback", "false"),
+            ("local_fallback", "false"),
+            ("local_fallback", "false"),
+            ("redis", "false"),
+            ("redis", "false"),
+        ],
+        "{text}"
+    );
+    assert!(!text.contains("secret-key"), "{text}");
+}

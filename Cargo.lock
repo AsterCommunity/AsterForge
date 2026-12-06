@@ -593,6 +593,7 @@ dependencies = [
  "aster_forge_api",
  "aster_forge_db",
  "aster_forge_db_migration",
+ "aster_forge_logging",
  "aster_forge_runtime",
  "aster_forge_test",
  "aster_forge_utils",

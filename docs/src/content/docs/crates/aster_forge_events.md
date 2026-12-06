@@ -39,7 +39,7 @@ Forge 不编码 `ProductEvent`，也不自动把本地事件转发到远端。�
 ```rust
 let bus = RedisEventBus::from_url(redis_url, "my_product.events")?;
 bus.publish(payload).await?;
-bus.run_subscription(shutdown, Some(&observer), |payload| async move {
+bus.run_subscription("my_product_events", shutdown, Some(&observer), |payload| async move {
     // 产品层解码、校验 namespace/origin，并写入自己的本地 broadcast。
 }).await;
 ```
@@ -64,6 +64,7 @@ let bus = RedisEventBus::from_credentials(
 ```rust
 let (updates_tx, mut updates_rx) = tokio::sync::mpsc::channel(1);
 let supervisor = supervise_event_subscription(
+    "my_product_events",
     source,
     EventReconnectPolicy::default(),
     shutdown.clone(),
@@ -80,6 +81,7 @@ tokio::pin!(supervisor);
 - `TransientEventBus` 的本地 broadcast 默认可用，不依赖 `redis` feature；容量为零时按最小容量 1 创建。
 - Redis Pub/Sub 只承载瞬时刷新提示，不提供历史 replay 或 exactly-once。
 - 订阅断线、stream 结束和连接失败都会进入带 jitter 的有界重连。
+- 第一个参数是订阅的静态 `snake_case` 名字：supervisor 运行在 INFO 级 span `event_subscription`（字段 `subscription`）里。一次故障只记一条 WARN（第一次失败的 subscribe 或 receive），之后的重连失败记 DEBUG，恢复的那次订阅记 INFO `event subscription recovered`；订阅源的错误用 `EscapedChain` 转义记录。Redis 收到不是 UTF-8 的 payload 时只记 `error_kind = "payload_not_utf8"`，不记 redis-rs 会引用 payload 的错误文本。
 - `EventConnectionState` 提供 `connected`、`disconnected`、`reconnecting`、`recovered` 低基数观测。
 - `EventReconnectPolicy`、`EventSubscriptionSource`、`EventSubscriptionUpdate` 和 `supervise_event_subscription()` 与具体 broker 无关。
 - malformed 产品 payload 由产品 callback 记录并跳过，不能终止 transport worker。

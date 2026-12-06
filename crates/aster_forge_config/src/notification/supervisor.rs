@@ -1,3 +1,4 @@
+use aster_forge_logging::{EscapedChain, FailureEdge};
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use async_trait::async_trait;
 use std::future::Future;
@@ -101,6 +102,9 @@ where
         self(observation);
     }
 }
+
+/// The `subscription` of the config reload subscription's `event_subscription` span.
+const CONFIG_RELOAD_SUBSCRIPTION: &str = "config_reload";
 
 pub(super) type ConfigReloadReconnectPolicy = aster_forge_events::EventReconnectPolicy;
 
@@ -283,6 +287,7 @@ where
     let source = Arc::new(ConfigNotifierSubscriptionSource { notifier });
     let (updates_tx, mut updates_rx) = mpsc::channel(1);
     let supervisor = aster_forge_events::supervise_event_subscription(
+        CONFIG_RELOAD_SUBSCRIPTION,
         source,
         reconnect_policy,
         shutdown.clone(),
@@ -290,6 +295,9 @@ where
     );
     tokio::pin!(supervisor);
     let mut retry = ConfigReloadRetry::default();
+    // Reload and reconcile failures repeat on every retry while the store is down: the first
+    // warns, the repeats are DEBUG and the first success after them is INFO (P3).
+    let reload_edge = FailureEdge::new();
 
     loop {
         let update = tokio::select! {
@@ -308,12 +316,10 @@ where
                         }
                     }).await else { return Ok(()); };
                 if let Err(error) = result {
-                    aster_forge_logging::warn!(
-                        error = &error as &dyn std::error::Error,
-                        "failed to retry runtime config reload"
-                    );
+                    report_reload_failure(&reload_edge, &error, "reload_retry");
                     retry.schedule(reconnect_policy);
                 } else {
+                    report_reload_success(&reload_edge);
                     retry = ConfigReloadRetry::default();
                 }
                 continue;
@@ -338,12 +344,10 @@ where
                         return Ok(());
                     };
                     if let Err(error) = result {
-                        aster_forge_logging::warn!(
-                            error = &error as &dyn std::error::Error,
-                            "failed to reconcile runtime config after subscription connected"
-                        );
+                        report_reload_failure(&reload_edge, &error, "reconcile");
                         retry.schedule(reconnect_policy);
                     } else {
+                        report_reload_success(&reload_edge);
                         retry = ConfigReloadRetry::default();
                         aster_forge_logging::debug!(
                             "runtime config reconciled after subscription connected"
@@ -367,7 +371,10 @@ where
                 else {
                     return Ok(());
                 };
-                if result.is_err() {
+                // A reload's success ends no failure run: only the reconcile or retry that
+                // clears the pending work does (below and above).
+                if let Err(error) = result {
+                    report_reload_failure(&reload_edge, &error, "reload");
                     if reconcile.is_none() {
                         retry.merge_message(message);
                     }
@@ -459,25 +466,30 @@ where
                 changed_keys,
                 started,
             );
-            aster_forge_logging::debug!("runtime config reloaded after remote notification");
+            aster_forge_logging::debug!(
+                changed_keys,
+                "runtime config reloaded after remote notification"
+            );
         }
         Ok(
             decision @ (ConfigReloadDecision::IgnoredNamespace
             | ConfigReloadDecision::IgnoredOrigin),
         ) => {
             observe_config_reload(observer, *decision, "ok", changed_keys, started);
+            aster_forge_logging::debug!(
+                decision = decision.as_label(),
+                changed_keys,
+                "runtime config notification ignored"
+            );
         }
-        Err(error) => {
+        Err(_) => {
+            // The caller reports the error, edge-triggered across its retries.
             observe_config_reload(
                 observer,
                 ConfigReloadDecision::Reloaded,
                 "error",
                 changed_keys,
                 started,
-            );
-            aster_forge_logging::warn!(
-                error = error as &dyn std::error::Error,
-                "failed to reload runtime config after remote notification"
             );
         }
     }
@@ -505,24 +517,53 @@ fn observe_config_sync_connection(
             backoff,
         ));
     }
+    // The event supervisor reports the outage once, in its `event_subscription` span (WARN at the
+    // first failure, INFO at recovery): these transitions are DEBUG only.
     match state {
         ConfigSyncConnectionState::Connected => {}
         ConfigSyncConnectionState::Recovered => {
-            aster_forge_logging::info!(reconnect_attempt, "config reload subscription recovered");
+            aster_forge_logging::debug!(reconnect_attempt, "config reload subscription recovered");
         }
         ConfigSyncConnectionState::Disconnected => {
-            aster_forge_logging::warn!(
+            aster_forge_logging::debug!(
                 reconnect_attempt,
                 "config reload subscription disconnected"
             );
         }
         ConfigSyncConnectionState::Reconnecting => {
-            aster_forge_logging::warn!(
+            aster_forge_logging::debug!(
                 reconnect_attempt,
                 backoff_ms = duration_to_u64_millis_saturating(backoff),
                 "waiting before config reload subscription reconnect"
             );
         }
+    }
+}
+
+/// A reload or reconcile failed: `operation` is `"reload"` (a notification), `"reconcile"` (after
+/// the subscription connected) or `"reload_retry"` (the scheduled retry). The error is the product's store or callback error, whose text
+/// Forge does not control.
+fn report_reload_failure(edge: &FailureEdge, error: &ConfigCoreError, operation: &'static str) {
+    let chain = EscapedChain::new(error);
+    if edge.failed() {
+        aster_forge_logging::warn!(
+            error = ?chain,
+            operation,
+            "runtime config reload failed; retrying with backoff"
+        );
+    } else {
+        aster_forge_logging::debug!(
+            error = ?chain,
+            operation,
+            "runtime config reload failed again; retrying with backoff"
+        );
+    }
+}
+
+/// A reload or reconcile succeeded: the end of a failure run is INFO.
+fn report_reload_success(edge: &FailureEdge) {
+    if edge.recovered() {
+        aster_forge_logging::info!("runtime config reload recovered");
     }
 }
 

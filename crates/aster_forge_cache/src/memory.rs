@@ -134,6 +134,16 @@ impl MemoryCache {
         }
     }
 
+    /// A read this cache answered: hit or miss, at TRACE only, never the key. `source` is
+    /// `"memory"` for the memory backend and `"local_fallback"` inside the Redis backend.
+    fn trace_lookup(&self, operation: &'static str, hit: bool) {
+        let source = match self.gcra_role {
+            GcraSource::Backend => "memory",
+            GcraSource::LocalFallback => "local_fallback",
+        };
+        aster_forge_logging::trace!(operation, hit, source, "cache lookup");
+    }
+
     /// One acquisition from the bucket map, without the trait's outcome wrapping.
     pub(crate) fn gcra_decide(
         &self,
@@ -241,24 +251,29 @@ impl CacheBackend for MemoryCache {
     }
 
     async fn get_bytes(&self, key: &str) -> Option<Vec<u8>> {
-        let value = self.cache.get(key).await?;
-        if value.is_expired() {
-            // The value expired in the sliver between moka's read and ours. moka's
-            // per-entry expiry already hides the entry from future reads, so only the
-            // reservation co-lifetime needs help here. Do NOT `cache.remove`: between
-            // our get and that remove a concurrent `set_bytes` could insert a fresh
-            // value, and the remove would silently delete it.
-            self.reservations.remove(key);
-            return None;
-        }
-        Some(value.bytes.to_vec())
+        let value = self.cache.get(key).await.filter(|value| {
+            if value.is_expired() {
+                // The value expired in the sliver between moka's read and ours. moka's
+                // per-entry expiry already hides the entry from future reads, so only the
+                // reservation co-lifetime needs help here. Do NOT `cache.remove`: between
+                // our get and that remove a concurrent `set_bytes` could insert a fresh
+                // value, and the remove would silently delete it.
+                self.reservations.remove(key);
+                return false;
+            }
+            true
+        });
+        self.trace_lookup("get", value.is_some());
+        Some(value?.bytes.to_vec())
     }
 
     async fn take_bytes(&self, key: &str) -> Option<Vec<u8>> {
-        let value = self.remove_serialized(key).await?;
-        if value.is_expired() {
-            return None;
-        }
+        let value = self
+            .remove_serialized(key)
+            .await
+            .filter(|value| !value.is_expired());
+        self.trace_lookup("take", value.is_some());
+        let value = value?;
         Some(Arc::unwrap_or_clone(value.bytes))
     }
 

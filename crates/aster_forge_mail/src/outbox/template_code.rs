@@ -107,6 +107,22 @@ impl fmt::Display for MailTemplateCode {
     }
 }
 
+/// A row's template code as the `template_code` log field (`%LoggedTemplateCode(code)`): a valid
+/// code as it is, anything else escaped as a string literal. A row's code is the product's
+/// stored text, and an old row may predate the code rules, so a line break in it cannot forge a
+/// log record.
+pub(super) struct LoggedTemplateCode<'a>(pub(super) &'a str);
+
+impl fmt::Display for LoggedTemplateCode<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if validate_template_code(self.0.as_bytes()).is_ok() {
+            formatter.write_str(self.0)
+        } else {
+            write!(formatter, "{:?}", self.0)
+        }
+    }
+}
+
 impl Serialize for MailTemplateCode {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.as_str())
