@@ -6,7 +6,7 @@ use crate::wait::wait_until;
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 use testcontainers::core::{ContainerAsync, IntoContainerPort};
-use testcontainers::{GenericImage, ImageExt, ReuseDirective, runners::AsyncRunner};
+use testcontainers::{GenericImage, runners::AsyncRunner};
 
 /// Reusable Mailpit SMTP/API container.
 pub struct SmtpTestContainer {
@@ -25,16 +25,19 @@ impl SmtpTestContainer {
     /// Panics when shared state, container startup, port discovery, SMTP readiness, or HTTP API
     /// readiness fails.
     pub async fn start(suite: &TestContainerSuite) -> Self {
+        crate::reap::reap_orphaned_containers(suite).await;
         let lock = ContainerStateLock::acquire(suite, "mailpit");
         let mut state = lock.load();
         let _ = state.prune_stale_before_current_execution();
         state.register_current_process();
         lock.save(&state);
-        let container = GenericImage::new("axllent/mailpit", "v1.21.8")
-            .with_exposed_port(IntoContainerPort::tcp(1025))
-            .with_exposed_port(IntoContainerPort::tcp(8025))
-            .with_container_name(suite.container_name("mailpit"))
-            .with_reuse(ReuseDirective::Always)
+        let container = suite
+            .reusable_container(
+                GenericImage::new("axllent/mailpit", "v1.21.8")
+                    .with_exposed_port(IntoContainerPort::tcp(1025))
+                    .with_exposed_port(IntoContainerPort::tcp(8025)),
+                "mailpit",
+            )
             .start()
             .await
             .expect("failed to start Mailpit test container");

@@ -42,6 +42,7 @@ pub mod lease;
 pub mod lifecycle;
 #[cfg(feature = "migrations")]
 mod migrations;
+pub mod phase;
 pub mod shutdown;
 pub mod startup;
 #[cfg(feature = "store")]
@@ -84,6 +85,7 @@ pub use lifecycle::{
 };
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
+pub use phase::{PhaseError, PhasePanicked};
 pub use shutdown::{
     RuntimeSignalError, ShutdownCoordinator, ShutdownPhaseReport, ShutdownPhaseStatus,
     ShutdownReport, TerminationSignal, log_shutdown_report, spawn_termination_signal_handler,

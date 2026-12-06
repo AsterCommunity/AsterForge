@@ -1,0 +1,402 @@
+//! The rotating file: names identical to tracing-appender's, rotation at boundaries, a failed open
+//! that keeps the open file, a clock stepped back, and retention around the exact open file.
+
+use std::path::Path;
+
+use super::{RotatingFile, next_boundary, now_seconds, open_append};
+use crate::Rotation;
+use crate::output::fmt::file_names::RotatedName;
+use crate::output::fmt::tests::TempDir;
+
+/// 2020-02-01 10:01:00 UTC, the time tracing-appender's own naming tests use.
+const T0: u64 = 1_580_551_260;
+/// 2020-02-02 00:00:00 UTC, the daily boundary after `T0`.
+const NEXT_DAY: u64 = 1_580_601_600;
+
+fn daily(file_name: &str) -> RotatedName {
+    RotatedName::new(file_name, Rotation::Daily).expect("daily rotates")
+}
+
+fn names(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(directory)
+        .expect("readable")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+fn read(directory: &Path, name: &str) -> String {
+    std::fs::read_to_string(directory.join(name)).expect("log file")
+}
+
+fn touch(directory: &Path, names: &[&str]) {
+    for name in names {
+        std::fs::write(directory.join(name), "old\n").expect("old file");
+    }
+}
+
+/// The names tracing-appender 0.2.5 gives in its own tests (`test_path_concatenation` and
+/// `test_join_date`), for prefix and suffix and prefix only.
+#[test]
+fn names_match_tracing_appenders_fixtures() {
+    let hourly = |file_name| RotatedName::new(file_name, Rotation::Hourly).expect("hourly");
+    for (name, seconds, expected) in [
+        (daily("app.log"), T0, "app.2020-02-01.log"),
+        (hourly("app.log"), T0, "app.2020-02-01-10.log"),
+        (daily("app"), T0, "app.2020-02-01"),
+        (hourly("app"), T0, "app.2020-02-01-10"),
+        (
+            daily("my_prefix.log"),
+            1_739_786_460,
+            "my_prefix.2025-02-17.log",
+        ),
+        (
+            hourly("my_prefix.log"),
+            1_739_786_460,
+            "my_prefix.2025-02-17-10.log",
+        ),
+    ] {
+        assert_eq!(name.file_name(name.key_at(seconds)), expected);
+    }
+    assert_eq!(T0 / 86_400 * 86_400 + 86_400, NEXT_DAY);
+}
+
+/// For every rotation, the file this output opens now has the name tracing-appender's rolling
+/// appender, given the same prefix and suffix, creates now.
+#[test]
+fn names_match_tracing_appenders_rolling_files() {
+    use tracing_appender::rolling::{Builder, Rotation as Rolling};
+
+    for (file_name, rotation) in [
+        ("aster.log", Rotation::Daily),
+        ("aster.log", Rotation::Hourly),
+        ("aster", Rotation::Daily),
+        ("aster", Rotation::Hourly),
+        ("aster.log", Rotation::Never),
+    ] {
+        // Retried when an hour boundary passes between the two reads around the appender's.
+        let (expected, created) = std::iter::repeat_with(|| {
+            let temp = TempDir::new("rotating-names");
+            let before = now_seconds();
+            let builder = match RotatedName::new(file_name, rotation) {
+                None => Builder::new()
+                    .rotation(Rolling::NEVER)
+                    .filename_prefix(file_name),
+                Some(name) => {
+                    let builder = Builder::new()
+                        .rotation(if rotation == Rotation::Hourly {
+                            Rolling::HOURLY
+                        } else {
+                            Rolling::DAILY
+                        })
+                        .filename_prefix(name.stem());
+                    match name.extension() {
+                        Some(extension) => builder.filename_suffix(extension),
+                        None => builder,
+                    }
+                }
+            };
+            drop(builder.build(temp.path()).expect("appender"));
+            let after = now_seconds();
+            let ours = |seconds| {
+                RotatedName::new(file_name, rotation).map_or_else(
+                    || file_name.to_owned(),
+                    |name| name.file_name(name.key_at(seconds)),
+                )
+            };
+            (ours(before) == ours(after)).then(|| (ours(before), names(temp.path())))
+        })
+        .take(3)
+        .flatten()
+        .next()
+        .expect("no boundary in three tries");
+        assert_eq!(created, [expected], "{file_name} {rotation:?}");
+    }
+}
+
+/// Boundaries are the next multiple of the period, so a write exactly at one rotates.
+#[test]
+fn boundaries_are_period_multiples() {
+    assert_eq!(next_boundary(0, 86_400), 86_400);
+    assert_eq!(next_boundary(86_399, 86_400), 86_400);
+    assert_eq!(next_boundary(86_400, 86_400), 172_800);
+    assert_eq!(next_boundary(7_199, 3_600), 7_200);
+    assert_eq!(next_boundary(u64::MAX, 3_600), u64::MAX);
+    assert_eq!(next_boundary(T0, 86_400), NEXT_DAY);
+}
+
+/// A rotation opens the next period's file and keeps exactly `keep` files: the open one and the
+/// newest others, never the open one.
+#[test]
+fn rotation_keeps_exactly_keep_files_around_the_open_one() {
+    let temp = TempDir::new("rotating-keep");
+    touch(
+        temp.path(),
+        &[
+            "aster.2020-01-29.log",
+            "aster.2020-01-30.log",
+            "aster.2020-01-31.log",
+            "aster.backup.log",
+        ],
+    );
+    let mut file =
+        RotatingFile::open_at(temp.path().to_path_buf(), daily("aster.log"), Some(2), T0)
+            .expect("open");
+    assert_eq!(
+        names(temp.path()),
+        [
+            "aster.2020-01-31.log",
+            "aster.2020-02-01.log",
+            "aster.backup.log"
+        ]
+    );
+    file.write_at(T0, b"one\n").expect("write");
+    file.write_at(NEXT_DAY - 1, b"two\n").expect("write");
+    assert_eq!(file.open, "aster.2020-02-01.log");
+
+    file.write_at(NEXT_DAY, b"three\n").expect("write");
+    assert_eq!(file.open, "aster.2020-02-02.log");
+    assert_eq!(file.next_rotation, NEXT_DAY + 86_400);
+    assert_eq!(
+        names(temp.path()),
+        [
+            "aster.2020-02-01.log",
+            "aster.2020-02-02.log",
+            "aster.backup.log"
+        ]
+    );
+    assert_eq!(read(temp.path(), "aster.2020-02-01.log"), "one\ntwo\n");
+    assert_eq!(read(temp.path(), "aster.2020-02-02.log"), "three\n");
+
+    // Hourly names carry the hour; a jump over several periods opens the current one.
+    let temp = TempDir::new("rotating-hourly");
+    let hourly = RotatedName::new("aster", Rotation::Hourly).expect("hourly");
+    let mut file =
+        RotatingFile::open_at(temp.path().to_path_buf(), hourly, Some(1), T0).expect("open");
+    file.write_at(T0 + 5 * 3_600, b"later\n").expect("write");
+    assert_eq!(names(temp.path()), ["aster.2020-02-01-15"]);
+    assert_eq!(read(temp.path(), "aster.2020-02-01-15"), "later\n");
+}
+
+/// When the next period's file exists but cannot be opened, writes go on to the open file, which
+/// retention never deletes; each later write retries, and once the file opens the rotation and
+/// retention resume. Unix only: the failure is a read-only file, which Windows does not refuse
+/// in the same way; the logic is platform independent.
+#[cfg(unix)]
+#[test]
+fn an_unopenable_next_file_keeps_writing_the_open_one_until_it_opens() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for keep in [1, 2] {
+        let temp = TempDir::new("rotating-unopenable");
+        touch(temp.path(), &["aster.2020-01-31.log"]);
+        let mut file = RotatingFile::open_at(
+            temp.path().to_path_buf(),
+            daily("aster.log"),
+            Some(keep),
+            T0,
+        )
+        .expect("open");
+        file.write_at(T0, b"one\n").expect("write");
+        let (today, next) = ("aster.2020-02-01.log", "aster.2020-02-02.log");
+        std::fs::write(temp.path().join(next), "").expect("next file");
+        let read_only = std::fs::Permissions::from_mode(0o444);
+        std::fs::set_permissions(temp.path().join(next), read_only).expect("read-only");
+        if std::fs::OpenOptions::new()
+            .append(true)
+            .open(temp.path().join(next))
+            .is_ok()
+        {
+            eprintln!("skipped: this user (root) opens read-only files for writing");
+            return;
+        }
+        let before = names(temp.path());
+
+        file.write_at(NEXT_DAY, b"two\n").expect("write");
+        file.write_at(NEXT_DAY + 60, b"three\n").expect("write");
+        assert_eq!(file.open, today);
+        assert_eq!(
+            file.failed,
+            Some(2_020_020_200),
+            "reported once for this period"
+        );
+        assert_eq!(
+            names(temp.path()),
+            before,
+            "nothing pruned while rotation fails"
+        );
+        assert_eq!(read(temp.path(), today), "one\ntwo\nthree\n");
+        assert_eq!(read(temp.path(), next), "");
+
+        let writable = std::fs::Permissions::from_mode(0o644);
+        std::fs::set_permissions(temp.path().join(next), writable).expect("writable");
+        file.write_at(NEXT_DAY + 120, b"four\n").expect("write");
+        assert_eq!(file.open, next);
+        assert_eq!(file.failed, None);
+        assert_eq!(read(temp.path(), next), "four\n");
+        if keep == 1 {
+            assert_eq!(names(temp.path()), [next]);
+        } else {
+            assert_eq!(names(temp.path()), [today, next]);
+            assert_eq!(read(temp.path(), today), "one\ntwo\nthree\n");
+        }
+    }
+}
+
+/// A clock stepped back keeps the open file: no earlier file is opened or created, nothing is
+/// pruned, and the next rotation waits for the clock to pass the boundary again.
+#[test]
+fn a_clock_stepped_back_keeps_the_open_file() {
+    let temp = TempDir::new("rotating-step-back");
+    let mut file =
+        RotatingFile::open_at(temp.path().to_path_buf(), daily("aster.log"), Some(1), T0)
+            .expect("open");
+    file.write_at(NEXT_DAY, b"one\n").expect("write");
+    assert_eq!(file.open, "aster.2020-02-02.log");
+
+    file.write_at(T0 - 5 * 86_400, b"two\n").expect("write");
+    file.write_at(NEXT_DAY + 86_399, b"three\n").expect("write");
+    assert_eq!(file.open, "aster.2020-02-02.log");
+    assert_eq!(names(temp.path()), ["aster.2020-02-02.log"]);
+    assert_eq!(
+        read(temp.path(), "aster.2020-02-02.log"),
+        "one\ntwo\nthree\n"
+    );
+
+    file.write_at(NEXT_DAY + 86_400, b"four\n").expect("write");
+    assert_eq!(names(temp.path()), ["aster.2020-02-03.log"]);
+}
+
+/// Files dated after the clock (left by a clock that ran ahead) do not push out the open file:
+/// with retention 1 they go and the open file stays.
+#[test]
+fn opening_behind_later_dated_files_keeps_the_open_one() {
+    let temp = TempDir::new("rotating-ahead");
+    touch(
+        temp.path(),
+        &["aster.2099-01-01.log", "aster.2099-01-02.log"],
+    );
+    let file = RotatingFile::open_at(temp.path().to_path_buf(), daily("aster.log"), Some(1), T0)
+        .expect("open");
+    assert_eq!(file.open, "aster.2020-02-01.log");
+    assert_eq!(names(temp.path()), ["aster.2020-02-01.log"]);
+}
+
+/// Retention "all" deletes nothing, on open or on rotation.
+#[test]
+fn retention_all_deletes_nothing() {
+    let temp = TempDir::new("rotating-all");
+    touch(
+        temp.path(),
+        &["aster.2020-01-30.log", "aster.2020-01-31.log"],
+    );
+    let mut file = RotatingFile::open_at(temp.path().to_path_buf(), daily("aster.log"), None, T0)
+        .expect("open");
+    file.write_at(NEXT_DAY, b"one\n").expect("write");
+    assert_eq!(names(temp.path()).len(), 4, "{:?}", names(temp.path()));
+}
+
+/// Opening creates a missing directory; a path that cannot be a file is an error that prunes
+/// nothing.
+#[test]
+fn opening_creates_the_directory_and_reports_failure() {
+    let temp = TempDir::new("rotating-open");
+    let nested = temp.path().join("a").join("b");
+    open_append(&nested.join("x.log")).expect("created with its directory");
+    assert_eq!(names(&nested), ["x.log"]);
+
+    touch(temp.path(), &["aster.2020-01-31.log"]);
+    std::fs::create_dir(temp.path().join("aster.2020-02-01.log")).expect("a directory");
+    RotatingFile::open_at(temp.path().to_path_buf(), daily("aster.log"), Some(1), T0)
+        .expect_err("a directory is not a log file");
+    assert!(temp.path().join("aster.2020-01-31.log").exists());
+}
+
+/// A failure is reported once for each newer period that fails, not again for an older one after
+/// the clock steps back; the open file keeps every write meanwhile.
+#[cfg(unix)]
+#[test]
+fn a_failure_is_reported_once_per_newer_period() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temp = TempDir::new("rotating-report");
+    let mut file =
+        RotatingFile::open_at(temp.path().to_path_buf(), daily("aster.log"), Some(1), T0)
+            .expect("open");
+    for next in ["aster.2020-02-02.log", "aster.2020-02-03.log"] {
+        std::fs::write(temp.path().join(next), "").expect("next file");
+        let read_only = std::fs::Permissions::from_mode(0o444);
+        std::fs::set_permissions(temp.path().join(next), read_only).expect("read-only");
+    }
+    if std::fs::OpenOptions::new()
+        .append(true)
+        .open(temp.path().join("aster.2020-02-02.log"))
+        .is_ok()
+    {
+        eprintln!("skipped: this user (root) opens read-only files for writing");
+        return;
+    }
+    file.write_at(NEXT_DAY, b"one\n").expect("write");
+    assert_eq!(file.failed, Some(2_020_020_200));
+    file.write_at(NEXT_DAY + 86_400, b"two\n").expect("write");
+    assert_eq!(file.failed, Some(2_020_020_300));
+    file.write_at(NEXT_DAY + 60, b"three\n").expect("write");
+    assert_eq!(
+        file.failed,
+        Some(2_020_020_300),
+        "the older period is not reported again"
+    );
+    assert_eq!(file.open, "aster.2020-02-01.log");
+    assert_eq!(
+        read(temp.path(), "aster.2020-02-01.log"),
+        "one\ntwo\nthree\n"
+    );
+}
+
+/// A dated file that is a symbolic link is refused, at open and at rotation: it could point at
+/// another dated file, which retention would delete while it is open.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_dated_file_is_refused() {
+    let temp = TempDir::new("rotating-symlink");
+    touch(temp.path(), &["aster.2020-01-31.log"]);
+    std::os::unix::fs::symlink(
+        temp.path().join("aster.2020-01-31.log"),
+        temp.path().join("aster.2020-02-01.log"),
+    )
+    .expect("symlink");
+    let error = RotatingFile::open_at(temp.path().to_path_buf(), daily("aster.log"), Some(1), T0)
+        .expect_err("a symlink is refused");
+    assert!(error.to_string().contains("symbolic link"), "{error}");
+    assert!(temp.path().join("aster.2020-01-31.log").exists());
+
+    // At rotation the open file is kept and nothing is pruned.
+    std::fs::remove_file(temp.path().join("aster.2020-02-01.log")).expect("unlink");
+    let mut file =
+        RotatingFile::open_at(temp.path().to_path_buf(), daily("aster.log"), Some(2), T0)
+            .expect("open");
+    std::os::unix::fs::symlink(
+        temp.path().join("aster.2020-01-31.log"),
+        temp.path().join("aster.2020-02-02.log"),
+    )
+    .expect("symlink");
+    file.write_at(NEXT_DAY, b"one\n").expect("write");
+    assert_eq!(file.open, "aster.2020-02-01.log");
+    assert_eq!(file.failed, Some(2_020_020_200));
+    assert_eq!(
+        names(temp.path()),
+        [
+            "aster.2020-01-31.log",
+            "aster.2020-02-01.log",
+            "aster.2020-02-02.log"
+        ]
+    );
+    assert_eq!(read(temp.path(), "aster.2020-01-31.log"), "old\n");
+}

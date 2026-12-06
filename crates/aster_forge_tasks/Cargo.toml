@@ -106,7 +106,7 @@ aster_forge_db_migration = { workspace = true, features = ["test-support", "sqli
 aster_forge_test = { workspace = true, features = ["logs", "mysql", "postgres"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
-tracing-subscriber.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter", "fmt", "ansi"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [[test]]

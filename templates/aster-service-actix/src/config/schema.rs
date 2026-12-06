@@ -23,7 +23,9 @@ pub struct AppConfig {
     pub cache: aster_forge_cache::CacheConfig,
     /// Cross-process runtime configuration reload settings.
     pub config_sync: aster_forge_config::ConfigSyncConfig,
-    /// Logging settings.
+    /// Logging settings: Forge's section, validated by `aster_forge_config`'s `logging` feature.
+    /// The default logs text to the console; file outputs resolve relative paths against the
+    /// config directory in the loader.
     pub logging: aster_forge_logging::LoggingConfig,
     /// Metrics exporters and the Prometheus scrape credential.
     pub observability: aster_forge_metrics::ObservabilityConfig,
@@ -53,13 +55,7 @@ impl Default for AppConfig {
                 endpoint: aster_forge_config::ConfigSyncEndpoint::default(),
                 topic: "{{project-name}}.config_reload".to_string(),
             },
-            logging: aster_forge_logging::LoggingConfig {
-                level: "info".to_string(),
-                format: "text".to_string(),
-                file: String::new(),
-                enable_rotation: false,
-                max_backups: 5,
-            },
+            logging: aster_forge_logging::LoggingConfig::default(),
             // Prometheus is opt-in, as in Aster products: an omitted section and an empty
             // `[observability]` table both leave the scrape route unmounted.
             observability: aster_forge_metrics::ObservabilityConfig::default(),

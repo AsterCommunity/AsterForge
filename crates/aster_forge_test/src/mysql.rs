@@ -11,7 +11,7 @@ use crate::state::{ContainerLease, ContainerStateLock, SharedContainerEndpoint};
 use crate::suite::TestContainerSuite;
 use sea_orm::{ConnectionTrait, Database};
 use testcontainers::core::{ContainerAsync, IntoContainerPort};
-use testcontainers::{GenericImage, ImageExt, ReuseDirective, runners::AsyncRunner};
+use testcontainers::{GenericImage, ImageExt, runners::AsyncRunner};
 
 /// Table-definition cache used by the shared `MySQL` integration-test container.
 ///
@@ -39,6 +39,7 @@ impl MysqlTestContainer {
     /// Panics when shared state, container startup, port discovery, readiness connection, or
     /// readiness connection shutdown fails.
     pub async fn start(suite: &TestContainerSuite) -> Self {
+        crate::reap::reap_orphaned_containers(suite).await;
         let lock = ContainerStateLock::acquire(suite, "mysql");
         let mut state = lock.load();
         let stale_resources = state.prune_stale_before_current_execution();
@@ -74,10 +75,11 @@ impl MysqlTestContainer {
             state.clear_endpoint();
         }
 
-        let container = GenericImage::new("mysql", "8.4")
-            .with_exposed_port(IntoContainerPort::tcp(3306))
-            .with_container_name(suite.container_name("mysql"))
-            .with_reuse(ReuseDirective::Always)
+        let container = suite
+            .reusable_container(
+                GenericImage::new("mysql", "8.4").with_exposed_port(IntoContainerPort::tcp(3306)),
+                "mysql",
+            )
             .with_env_var("MYSQL_ROOT_PASSWORD", "rootpass")
             .start()
             .await

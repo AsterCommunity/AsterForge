@@ -1858,7 +1858,7 @@ async fn an_interrupted_import_resumes(backend: Backend) {
         legacy::import().from_table(TABLE).run(&manager).await,
         legacy::import().from_table(TABLE).discard(&manager).await,
     ] {
-        assert!(matches!(result, Err(LegacyImportError::SameTable { .. })));
+        assert!(matches!(result, Err(LegacyImportError::ForgeTable { .. })));
     }
     assert!(has_table(db, TABLE).await);
     assert_eq!(

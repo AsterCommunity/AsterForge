@@ -54,6 +54,7 @@ pub mod message;
 #[cfg(feature = "migrations")]
 mod migrations;
 pub mod outbox;
+mod redacted;
 pub mod sender;
 #[cfg(feature = "store")]
 mod store;

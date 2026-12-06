@@ -36,11 +36,14 @@ async fn shutdown_timeout_reaches_caller_after_dependent_cleanup() {
         ))
         .run()
         .await;
-    let Err(AsterRuntimeError::Shutdown { report }) = result else {
+    let Err(AsterRuntimeError::Shutdown { report, .. }) = result else {
         panic!("shutdown timeout must reach the runtime caller")
     };
-    assert_eq!(report.phases[0].status, ShutdownPhaseStatus::TimedOut);
-    assert_eq!(report.phases[1].status, ShutdownPhaseStatus::Succeeded);
+    assert!(matches!(
+        report.phases[0].status,
+        ShutdownPhaseStatus::TimedOut
+    ));
+    assert!(report.phases[1].status.is_success());
     assert_eq!(*events.lock().unwrap(), ["database_close"]);
 }
 
@@ -73,21 +76,19 @@ async fn startup_error_retains_secondary_shutdown_error_and_cleanup_order() {
         .run()
         .await;
     let Err(AsterRuntimeError::Startup {
+        phase: "writer_start",
         report,
         shutdown_report,
+        ..
     }) = result
     else {
         panic!("startup and shutdown reports must both be preserved")
     };
     assert!(report.aborted());
-    assert_eq!(
-        shutdown_report.phases[0].status,
-        ShutdownPhaseStatus::Failed("drain failed".into())
+    assert!(
+        matches!(&shutdown_report.phases[0].status, ShutdownPhaseStatus::Failed(error) if error.to_string() == "drain failed")
     );
-    assert_eq!(
-        shutdown_report.phases[1].status,
-        ShutdownPhaseStatus::Succeeded
-    );
+    assert!(shutdown_report.phases[1].status.is_success());
     assert_eq!(shutdown_report.phases[1].name, "database_close");
 }
 
@@ -122,17 +123,16 @@ async fn panicking_shutdown_hook_is_reported_without_skipping_dependency_cleanup
             ))
             .run()
             .await;
-        let Err(AsterRuntimeError::Shutdown { report }) = result else {
+        let Err(AsterRuntimeError::Shutdown { report, .. }) = result else {
             panic!("phase panic must reach caller after cleanup")
         };
-        assert_eq!(
-            report.phases[0].status,
-            ShutdownPhaseStatus::Failed("shutdown phase panicked".into())
+        assert!(
+            matches!(&report.phases[0].status, ShutdownPhaseStatus::Failed(error) if error.is::<PhasePanicked>())
         );
         assert_eq!(report.phases[1].name, "writer_stop");
         assert_eq!(report.phases[2].name, "database_close");
-        assert_eq!(report.phases[1].status, ShutdownPhaseStatus::Succeeded);
-        assert_eq!(report.phases[2].status, ShutdownPhaseStatus::Succeeded);
+        assert!(report.phases[1].status.is_success());
+        assert!(report.phases[2].status.is_success());
     }
 }
 
@@ -183,20 +183,17 @@ async fn startup_hook_panics_still_run_cleanup_and_abort_later_startup() {
         let Err(AsterRuntimeError::Startup {
             report,
             shutdown_report,
+            ..
         }) = result
         else {
             panic!("startup must abort")
         };
         assert!(report.aborted());
         assert_eq!(report.phases.len(), 1);
-        assert_eq!(
-            report.phases[0].status,
-            StartupPhaseStatus::Failed("startup phase panicked".into())
+        assert!(
+            matches!(&report.phases[0].status, StartupPhaseStatus::Failed(error) if error.is::<PhasePanicked>())
         );
-        assert_eq!(
-            shutdown_report.phases[0].status,
-            ShutdownPhaseStatus::Succeeded
-        );
+        assert!(shutdown_report.phases[0].status.is_success());
         assert_eq!(*events.lock().unwrap(), ["writer_stop"]);
     }
 }
@@ -215,11 +212,10 @@ async fn optional_startup_panic_is_reported_and_later_phases_continue() {
             .await
             .expect("optional startup panic must be isolated");
         assert!(!report.aborted());
-        assert_eq!(
-            report.phases[0].status,
-            StartupPhaseStatus::SkippedAfterFailure("startup phase panicked".into())
+        assert!(
+            matches!(&report.phases[0].status, StartupPhaseStatus::SkippedAfterFailure(error) if error.is::<PhasePanicked>())
         );
-        assert_eq!(report.phases[1].status, StartupPhaseStatus::Succeeded);
+        assert!(report.phases[1].status.is_success());
     }
 }
 
@@ -257,15 +253,11 @@ async fn before_shutdown_panic_still_runs_cleanup_and_retains_secondary_failure(
         let Err(AsterRuntimeError::BeforeShutdown { shutdown_report }) = result else {
             panic!("before-shutdown failure must reach caller")
         };
-        assert_eq!(
-            shutdown_report.phases[0].status,
-            ShutdownPhaseStatus::Failed("drain failed".into())
+        assert!(
+            matches!(&shutdown_report.phases[0].status, ShutdownPhaseStatus::Failed(error) if error.to_string() == "drain failed")
         );
         assert_eq!(shutdown_report.phases[1].name, "database_close");
-        assert_eq!(
-            shutdown_report.phases[1].status,
-            ShutdownPhaseStatus::Succeeded
-        );
+        assert!(shutdown_report.phases[1].status.is_success());
     }
 }
 
@@ -430,7 +422,7 @@ async fn normal_service_exit_cancels_shared_token_before_joining_components() {
                         "worker_join",
                         Some(Duration::from_secs(1)),
                         worker,
-                        |worker| async move { worker.await.map_err(|error| error.to_string()) },
+                        |worker| async move { Ok(worker.await?) },
                     );
                 },
             ))
@@ -520,15 +512,11 @@ async fn service_panic_retains_secondary_hook_and_shutdown_failures() {
         };
         assert!(root.is_cancelled());
         assert!(before_shutdown_panicked);
-        assert_eq!(
-            shutdown_report.phases[0].status,
-            ShutdownPhaseStatus::Failed("drain failed".into())
+        assert!(
+            matches!(&shutdown_report.phases[0].status, ShutdownPhaseStatus::Failed(error) if error.to_string() == "drain failed")
         );
         assert_eq!(shutdown_report.phases[1].name, "close");
-        assert_eq!(
-            shutdown_report.phases[1].status,
-            ShutdownPhaseStatus::Succeeded
-        );
+        assert!(shutdown_report.phases[1].status.is_success());
     }
 }
 
@@ -569,7 +557,7 @@ async fn separate_service_token_cannot_replace_component_root_on_exit_or_startup
                             worker,
                             move |worker| async move {
                                 assert!(check_token.is_cancelled());
-                                worker.await.map_err(|error| error.to_string())
+                                Ok(worker.await?)
                             },
                         );
                 },
@@ -747,11 +735,10 @@ async fn low_level_shutdown_coordinator_isolates_construction_and_polling_panics
                 "one panicking phase must not skip database cleanup"
             );
             let report = result.expect("phase panic must become a report");
-            assert_eq!(
-                report.phases[0].status,
-                ShutdownPhaseStatus::Failed("shutdown phase panicked".into())
+            assert!(
+                matches!(&report.phases[0].status, ShutdownPhaseStatus::Failed(error) if error.is::<PhasePanicked>())
             );
-            assert_eq!(report.phases[1].status, ShutdownPhaseStatus::Succeeded);
+            assert!(report.phases[1].status.is_success());
         }
     }
 }
@@ -762,7 +749,7 @@ struct PanickingPhaseFuture {
     polled: bool,
 }
 impl std::future::Future for PanickingPhaseFuture {
-    type Output = Result<(), String>;
+    type Output = Result<(), PhaseError>;
     fn poll(
         mut self: std::pin::Pin<&mut Self>,
         _: &mut std::task::Context<'_>,
@@ -812,11 +799,10 @@ async fn phase_destructor_panic_cannot_escape_timeout_and_skip_dependency_close(
             "timed-out future cleanup panic must not bypass dependent close"
         );
         let report = result.expect("phase drop panic must be isolated");
-        assert_eq!(
-            report.phases[0].status,
-            ShutdownPhaseStatus::Failed("shutdown phase panicked".into())
+        assert!(
+            matches!(&report.phases[0].status, ShutdownPhaseStatus::Failed(error) if error.is::<PhasePanicked>())
         );
-        assert_eq!(report.phases[1].status, ShutdownPhaseStatus::Succeeded);
+        assert!(report.phases[1].status.is_success());
     }
 }
 
@@ -879,11 +865,10 @@ async fn low_level_shutdown_coordinator_also_isolates_phase_destructor_panics() 
             .await
             .expect("coordinator must isolate phase destruction as well as polling");
         assert!(closed.load(std::sync::atomic::Ordering::SeqCst));
-        assert_eq!(
-            report.phases[0].status,
-            ShutdownPhaseStatus::Failed("shutdown phase panicked".into())
+        assert!(
+            matches!(&report.phases[0].status, ShutdownPhaseStatus::Failed(error) if error.is::<PhasePanicked>())
         );
-        assert_eq!(report.phases[1].status, ShutdownPhaseStatus::Succeeded);
+        assert!(report.phases[1].status.is_success());
     }
 }
 
