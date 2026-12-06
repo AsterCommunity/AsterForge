@@ -1,0 +1,47 @@
+//! The logging section's validation through the config contract.
+
+use aster_forge_logging::{LevelFilter, LoggingConfig, OutputConfig, Rotation};
+
+use crate::{ConfigCoreError, ValidatableConfig};
+
+fn message(config: &LoggingConfig) -> String {
+    match ValidatableConfig::validate(config) {
+        Err(ConfigCoreError::InvalidValue(message)) => message,
+        other => panic!("expected an invalid value, got {other:?}"),
+    }
+}
+
+/// The logging crate's rules, each reported as an invalid value naming the key to fix.
+#[test]
+fn the_logging_rules_are_invalid_values() {
+    let silent = LoggingConfig {
+        outputs: Vec::new(),
+        ..LoggingConfig::default()
+    };
+    assert!(message(&silent).contains("logging.outputs is empty"));
+
+    let mut bad_target = LoggingConfig::default();
+    bad_target
+        .targets
+        .insert("not a target".to_owned(), LevelFilter::Debug);
+    assert!(message(&bad_target).contains("`not a target`"));
+
+    let kept_without_rotation = LoggingConfig {
+        outputs: vec![OutputConfig::File {
+            path: "logs/service.log".into(),
+            format: aster_forge_logging::LogFormat::Json,
+            rotation: Rotation::Never,
+            retention: Some(aster_forge_logging::Retention::All),
+        }],
+        ..LoggingConfig::default()
+    };
+    assert!(message(&kept_without_rotation).contains("retention without rotation"));
+}
+
+/// The default section (one console output, compiled in by the dev-dependency) and an absent
+/// optional one pass.
+#[test]
+fn default_and_absent_sections_pass() {
+    ValidatableConfig::validate(&LoggingConfig::default()).expect("default");
+    ValidatableConfig::validate(&None::<LoggingConfig>).expect("absent");
+}

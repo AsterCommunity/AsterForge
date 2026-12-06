@@ -97,7 +97,8 @@ aster_forge_audit::audit_component_infallible(
 `record_server_start` 和 `record_server_shutdown` 是产品语义，所以仍然留在产品仓库。Forge 只保证 startup phase、shutdown phase 和 manager flush 使用同一套 lifecycle graph：server start 作为 required startup phase 执行；server shutdown 在调用方声明的依赖之后、`audit_manager` flush 之前执行。
 
 如果 hook 需要把错误传播给 runtime phase，使用 `audit_component(...)`，三个 future
-返回 `Result<(), String>`。Forge 同时保留 fallible 和 infallible 入口，不要求产品为了
+返回 `Result<(), aster_forge_runtime::PhaseError>`：hook 里直接用 `?` 返回自己的错误，原始类型
+和 `source()` 链保留在 shutdown/startup 报告和 `AsterRuntimeError::source()` 里。Forge 同时保留 fallible 和 infallible 入口，不要求产品为了
 公共 API 改变自己的错误策略。
 
 产品传入 `&[MAIL_OUTBOX_COMPONENT]` 时的关机图：
@@ -246,12 +247,12 @@ let component = audit_component_with_writer(
     Duration::from_secs(5),
     &[aster_forge_mail::MAIL_OUTBOX_COMPONENT],
     |writer| async move {
-        writer.record(product_server_start_request()).await
-            .map(|_| ()).map_err(|error| error.to_string())
+        writer.record(product_server_start_request()).await?;
+        Ok(())
     },
     |writer| async move {
-        writer.record(product_server_shutdown_request()).await
-            .map(|_| ()).map_err(|error| error.to_string())
+        writer.record(product_server_shutdown_request()).await?;
+        Ok(())
     },
 );
 // 注册 component；数据库关闭必须 depends_on AUDIT_MANAGER_COMPONENT。
@@ -261,7 +262,10 @@ let component = audit_component_with_writer(
 shutdown 顺序为 producer/mail drain → server-shutdown hook → writer begin_drain/flush/stop
 → database close。数据库组件必须声明依赖 `AUDIT_MANAGER_COMPONENT`；原有稳定组件名和
 shutdown phase 名继续保留。`AsterRuntime::run()` 会在所有 shutdown phase 执行后，
-将 drain 等失败作为 `AsterRuntimeError::Shutdown { report }` 返回产品；startup 中断时也
+将 drain 等失败作为 `AsterRuntimeError::Shutdown { phase, source, report }` 返回产品。writer
+自己的失败是 `AuditWriterPhaseError`：startup 时 writer 不在 `Created` 状态是 `NotStartable`，
+drain 后仍有未确认记录是 `DrainIncomplete`（带剩余数量和失败分类，不带记录内容或数据库文本），
+drain timeout 超出时钟范围是 `DrainTimeoutOutOfRange`，用 `downcast_ref` 从报告里取回；startup 中断时也
 保留 cleanup report。startup hook panic 遵循 required 策略并进入清理；
 产品 `before_shutdown` hook panic 同样会执行 audit drain 和数据库关闭，再返回
 `AsterRuntimeError::BeforeShutdown { shutdown_report }`。没有 mail outbox 的 follower 传

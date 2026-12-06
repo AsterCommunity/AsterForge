@@ -1,12 +1,14 @@
 # aster_forge_logging
 
-Shared tracing subscriber setup for Aster services.
+The logging facade, outputs and `LoggingConfig` for Aster services.
 
-This crate provides the complete logging initialization behavior used by the application
-repositories: stdout or file output, optional daily rotation, bounded retained log files,
-`RUST_LOG` precedence over configured levels, text or JSON formatting, debug-build file and line
-annotations, and a non-blocking writer guard. Applications can use `LoggingConfig` directly
-in their deployment configuration schema.
+This crate is the only logging API Forge crates use: five level macros with structured fields, spans
+for units of work, a redacting `Sensitive<T>` and shared field names, with field names on the
+redaction denylist and placeholders in messages refused at compile time. A product installs it once
+from its `[logging]` section: one level filter (`RUST_LOG` replaces it), and text or JSON output to
+the console or a rotating file (feature `fmt`, default), or forwarding to a `log::Log` such as
+`fast_log` (feature `log`). Startup fails on an invalid section, an invalid `RUST_LOG` or a file that
+cannot be opened.
 
 Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-neutral shared runtime foundation for Aster services.
 
@@ -14,13 +16,13 @@ Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-
 
 ```toml
 [dependencies]
-aster_forge_logging = "=0.1.0-alpha.1"
+aster_forge_logging = "=0.1.0-alpha.3"
 ```
 
 ## Documentation
 
 - [Integration guide and ownership boundaries](https://forge.docs.astercosm.com/crates/aster_forge_logging)
-- [Rust API reference](https://docs.rs/aster_forge_logging/0.1.0-alpha.1)
+- [Rust API reference](https://docs.rs/aster_forge_logging/0.1.0-alpha.3)
 
 This is an alpha release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
 

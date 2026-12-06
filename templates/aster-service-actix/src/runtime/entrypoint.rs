@@ -16,11 +16,11 @@ pub async fn run() -> io::Result<()> {
 
     let config = crate::config::load().map_err(to_io_error)?;
     prepare_runtime_directories(&config).map_err(to_io_error)?;
-    let logging = aster_forge_logging::init_logging(&config.logging);
-    if let Some(warning) = logging.warning {
-        eprintln!("logging warning: {warning}");
-    }
-    let _logging_guard = logging.guard;
+    // Fails fast: an unopenable log file, an invalid `RUST_LOG` or a second subscriber stops
+    // startup. Keep the guard until the process exits.
+    let _logging = aster_forge_logging::Logging::from_config(&config.logging)
+        .init()
+        .map_err(to_io_error)?;
 
     let state = crate::runtime::assembly::prepare_state(config)
         .await
@@ -41,9 +41,6 @@ fn prepare_runtime_directories(config: &crate::config::AppConfig) -> crate::erro
         .and_then(aster_forge_db::DatabaseUrl::as_url)
     {
         create_sqlite_parent_dir(database_url)?;
-    }
-    if !config.logging.file.is_empty() {
-        create_parent_dir(&config.logging.file)?;
     }
     Ok(())
 }

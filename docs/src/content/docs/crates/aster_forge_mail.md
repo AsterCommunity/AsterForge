@@ -78,7 +78,10 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 `MailRuntimeSettings` 是发送前的产品无关 SMTP 设置快照：
 
 - `is_configured()` 要求 `smtp_host` 和 `from_address` 非空；
-- `is_ready_for_delivery()` 在已配置基础上，要求 `smtp_username` 和 `smtp_password` 同时为空或同时非空（按 trim 后判定）；transport 构造侧用同一 trim 口径决定是否挂凭据，纯空白用户名不会触发认证。
+- `is_ready_for_delivery()` 在已配置基础上，要求 `smtp_username` 和 `smtp_password` 同时为空或同时非空（按 trim 后判定）；transport 构造侧用同一 trim 口径决定是否挂凭据，纯空白用户名不会触发认证；
+- `Debug` 是手写的，从不输出密码：有密码（同样按 trim 后判定）时显示 `smtp_password: Some(<redacted>)`，否则显示 `None`，其余字段照常显示。
+
+邮件内容同样不进 `Debug`：`MailMessage` 只显示发件人、收件人和幂等键，主题和正文显示为 `<redacted>`；`RenderedMail` 的主题和正文、`TemplatePlaceholderSet` 的取值（只列出 key）也一样。内容里可能有一次性验证码或带令牌的链接，所以 panic、`dbg!` 或 `?value` 日志都不会把它们打出来。
 
 产品侧仍然负责：
 
@@ -458,9 +461,8 @@ pub fn mail_outbox_component(
             &resources.runtime_config,
             &resources.mail_sender,
         )
-        .await
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+        .await?;
+        Ok(())
     })
 }
 ```

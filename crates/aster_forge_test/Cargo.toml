@@ -25,6 +25,13 @@ os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test"]
 
+# The shared container helpers and the orphan reaper against real PostgreSQL, MySQL and Redis.
+[[package.metadata.aster-forge.test]]
+name = "containers"
+features = ["postgres", "mysql", "redis"]
+services = ["postgres", "mysql", "redis"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
 features = ["logs", "mysql", "postgres", "process", "redis", "smtp"]
 
@@ -60,6 +67,9 @@ tracing-subscriber = { workspace = true, features = ["fmt"], optional = true }
 tracing = { workspace = true, features = ["std"], optional = true }
 
 [dev-dependencies]
+# The container tests connect to PostgreSQL and MySQL: like every crate's tests, they select the
+# database backends on aster_forge_db (#293).
+aster_forge_db = { workspace = true, features = ["postgres", "mysql"] }
 url.workspace = true
 
 [lints]
