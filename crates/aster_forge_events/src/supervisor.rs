@@ -1,6 +1,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use aster_forge_logging::{EscapedChain, FailureEdge, Instrument as _};
+use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -123,11 +125,33 @@ pub trait EventSubscriptionSource: Send + Sync {
 ///
 /// Consumers handle updates sequentially. `Connected`/`Recovered` is therefore observed before
 /// the first item from that subscription, so products can reconcile authoritative state first.
+///
+/// `subscription` is a static `snake_case` name for the subscription (`"config_reload"`): the
+/// supervisor runs in an INFO span `event_subscription` with it, so its lines say which
+/// subscription they are about. It logs an outage once: the first failed subscribe or receive
+/// after a working subscription at WARN, later ones at DEBUG, and the subscription that ends the
+/// outage at INFO. The transport error is logged with its chain escaped
+/// ([`EscapedChain`]): a source's error text is not Forge's.
+pub async fn supervise_event_subscription<S>(
+    subscription: &'static str,
+    source: Arc<S>,
+    reconnect_policy: EventReconnectPolicy,
+    shutdown: CancellationToken,
+    updates: mpsc::Sender<EventSubscriptionUpdate<S::Item>>,
+) where
+    S: EventSubscriptionSource + ?Sized,
+{
+    let span = aster_forge_logging::span!(INFO, "event_subscription", subscription);
+    supervise(source, reconnect_policy, shutdown, updates)
+        .instrument(span)
+        .await;
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "The supervisor keeps one explicit subscription and reconnect state machine in a single loop."
 )]
-pub async fn supervise_event_subscription<S>(
+async fn supervise<S>(
     source: Arc<S>,
     reconnect_policy: EventReconnectPolicy,
     shutdown: CancellationToken,
@@ -136,6 +160,7 @@ pub async fn supervise_event_subscription<S>(
     S: EventSubscriptionSource + ?Sized,
 {
     let mut reconnect_attempt = 0_u32;
+    let outage = FailureEdge::new();
 
     loop {
         let subscription = tokio::select! {
@@ -166,12 +191,7 @@ pub async fn supervise_event_subscription<S>(
                 {
                     return;
                 }
-                aster_forge_logging::warn!(
-                    reconnect_attempt,
-                    backoff_ms = delay.as_millis(),
-                    error = &error as &dyn std::error::Error,
-                    "event subscription attempt failed"
-                );
+                report_failure(&outage, "subscribe", reconnect_attempt, delay, &error);
                 if sleep_or_shutdown(&shutdown, delay).await {
                     return;
                 }
@@ -184,6 +204,9 @@ pub async fn supervise_event_subscription<S>(
         } else {
             EventConnectionState::Recovered
         };
+        if outage.recovered() {
+            aster_forge_logging::info!(reconnect_attempt, "event subscription recovered");
+        }
         if !send_connection_update(
             &updates,
             &shutdown,
@@ -235,12 +258,7 @@ pub async fn supervise_event_subscription<S>(
                     {
                         return;
                     }
-                    aster_forge_logging::warn!(
-                        reconnect_attempt,
-                        backoff_ms = delay.as_millis(),
-                        error = &error as &dyn std::error::Error,
-                        "event subscription disconnected"
-                    );
+                    report_failure(&outage, "receive", reconnect_attempt, delay, &error);
                     if sleep_or_shutdown(&shutdown, delay).await {
                         return;
                     }
@@ -248,6 +266,36 @@ pub async fn supervise_event_subscription<S>(
                 }
             }
         }
+    }
+}
+
+/// One failed subscribe or receive (`operation`): WARN when it starts an outage, DEBUG while it
+/// lasts.
+fn report_failure(
+    outage: &FailureEdge,
+    operation: &'static str,
+    reconnect_attempt: u32,
+    delay: Duration,
+    error: &(dyn std::error::Error + 'static),
+) {
+    let backoff_ms = duration_to_u64_millis_saturating(delay);
+    let chain = EscapedChain::new(error);
+    if outage.failed() {
+        aster_forge_logging::warn!(
+            operation,
+            reconnect_attempt,
+            backoff_ms,
+            error = ?chain,
+            "event subscription failed; reconnecting with backoff"
+        );
+    } else {
+        aster_forge_logging::debug!(
+            operation,
+            reconnect_attempt,
+            backoff_ms,
+            error = ?chain,
+            "event subscription failed again; reconnecting with backoff"
+        );
     }
 }
 
@@ -289,22 +337,4 @@ async fn sleep_or_shutdown(shutdown: &CancellationToken, delay: Duration) -> boo
 }
 
 #[cfg(test)]
-mod tests {
-    use super::EventReconnectPolicy;
-    use std::time::Duration;
-
-    #[test]
-    fn reconnect_delay_doubles_and_caps_with_fixed_jitter() {
-        let policy = EventReconnectPolicy {
-            initial_delay: Duration::from_millis(100),
-            max_delay: Duration::from_millis(250),
-            stable_reset_after: Duration::from_secs(1),
-            jitter_min_percent: 100,
-            jitter_max_percent: 100,
-        };
-
-        assert_eq!(policy.reconnect_delay(1), Duration::from_millis(100));
-        assert_eq!(policy.reconnect_delay(2), Duration::from_millis(200));
-        assert_eq!(policy.reconnect_delay(3), Duration::from_millis(250));
-    }
-}
+mod tests;

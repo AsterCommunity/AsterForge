@@ -631,10 +631,11 @@ pub(crate) async fn create_rows(
     if batch.entries.is_empty() {
         return Ok(outcome);
     }
-    aster_forge_db::transaction::with_transaction(db, async move |txn| {
+    let inserted = aster_forge_db::transaction::with_transaction(db, async move |txn| {
         store_chunks(txn, batch).await
     })
     .await?;
+    log_stored(outcome, inserted);
     Ok(outcome)
 }
 
@@ -646,19 +647,36 @@ async fn create_rows_in(
 ) -> Result<AuditLogBatchOutcome> {
     let batch = StoredBatch::new(requests)?;
     let outcome = batch.outcome();
-    store_chunks(txn, batch).await?;
+    let inserted = store_chunks(txn, batch).await?;
+    log_stored(outcome, inserted);
     Ok(outcome)
 }
 
-/// Every chunk of `batch` within the backend's bind-parameter limit, on `txn`.
-async fn store_chunks<C>(txn: &C, batch: StoredBatch) -> Result<()>
+/// Every chunk of `batch` within the backend's bind-parameter limit, on `txn`. Returns how many
+/// rows the inserts wrote, where the backend tells ([`store_chunk`]).
+async fn store_chunks<C>(txn: &C, batch: StoredBatch) -> Result<Option<u64>>
 where
     C: ConnectionTrait,
 {
+    let mut inserted = Some(0_u64);
     for chunk in batch.into_chunks(txn.get_database_backend()) {
-        store_chunk(txn, chunk).await?;
+        let written = store_chunk(txn, chunk).await?;
+        inserted = inserted
+            .zip(written)
+            .map(|(sum, rows)| sum.saturating_add(rows));
     }
-    Ok(())
+    Ok(inserted)
+}
+
+/// A stored batch, at DEBUG: its distinct entries and how many of them an earlier attempt had
+/// already stored, where the backend tells (`MySQL` does not). Never a record value or a key.
+fn log_stored(outcome: AuditLogBatchOutcome, inserted: Option<u64>) {
+    let already_present = inserted.map(|inserted| outcome.entries.saturating_sub(inserted));
+    aster_forge_logging::debug!(
+        entries = outcome.entries,
+        already_present,
+        "audit log batch stored"
+    );
 }
 
 /// Validates `requests`, then stores them chunk by chunk, each chunk in its own transaction on
@@ -678,6 +696,7 @@ async fn create_rows_in_chunks(
     };
     let outcome = batch.outcome();
     let mut confirmed = HashSet::new();
+    let mut inserted = Some(0_u64);
     for chunk in batch.into_chunks(db.get_database_backend()) {
         let keys: Vec<String> = chunk
             .iter()
@@ -687,21 +706,30 @@ async fn create_rows_in_chunks(
             store_chunk(txn, chunk).await
         })
         .await;
-        if let Err(error) = stored {
-            let unconfirmed = requests
-                .into_iter()
-                .filter(|request| !confirmed.contains(request.idempotency_key.as_str()))
-                .collect();
-            return Err(AuditLogBatchError { error, unconfirmed });
+        match stored {
+            Ok(written) => {
+                inserted = inserted
+                    .zip(written)
+                    .map(|(sum, rows)| sum.saturating_add(rows));
+            }
+            Err(error) => {
+                let unconfirmed = requests
+                    .into_iter()
+                    .filter(|request| !confirmed.contains(request.idempotency_key.as_str()))
+                    .collect();
+                return Err(AuditLogBatchError { error, unconfirmed });
+            }
         }
         confirmed.extend(keys);
     }
+    log_stored(outcome, inserted);
     Ok(outcome)
 }
 
 /// One multi-row `INSERT ... ON CONFLICT DO NOTHING`, then one locking read of the digest stored
-/// under every key of the chunk, each compared with its request's.
-async fn store_chunk<C>(txn: &C, chunk: Vec<StoredAuditLog>) -> Result<()>
+/// under every key of the chunk, each compared with its request's. Returns how many rows the
+/// insert wrote, or `None` on `MySQL`, whose count includes skipped duplicates.
+async fn store_chunk<C>(txn: &C, chunk: Vec<StoredAuditLog>) -> Result<Option<u64>>
 where
     C: ConnectionTrait,
 {
@@ -714,13 +742,20 @@ where
         );
         models.push(entry.into_active_model());
     }
-    // How many rows the insert wrote is not used: `MySQL`'s driver counts a skipped duplicate
-    // as an affected row. The read below is what proves every key holds its request.
-    Entity::insert_many(models)
+    // How many rows the insert wrote only feeds the log: `MySQL`'s driver counts a skipped
+    // duplicate as an affected row, so it says nothing there. The read below is what proves
+    // every key holds its request.
+    let written = Entity::insert_many(models)
         .on_conflict_do_nothing_on([Column::IdempotencyKey])
         .exec_without_returning(txn)
         .await
         .map_err(database)?;
+    let written = match written {
+        TryInsertResult::Inserted(rows) => rows,
+        // Every row of the chunk was a conflict, or there was no row to insert.
+        TryInsertResult::Conflicted | TryInsertResult::Empty => 0,
+    };
+    let inserted = (txn.get_database_backend() != DatabaseBackend::MySql).then_some(written);
     // A locking read, as in `already_present`: the latest committed rows, not a snapshot.
     let stored: Vec<(String, Vec<u8>)> = Entity::find()
         .select_only()
@@ -746,7 +781,7 @@ where
     if found != digests.len() {
         return Err(key_disappeared());
     }
-    Ok(())
+    Ok(inserted)
 }
 
 /// A driver error, classified by `DbError`.

@@ -274,27 +274,23 @@ impl aster_forge_config::ValidatableConfig for CacheConfig {
     }
 }
 
+/// The host of a Redis endpoint, for the `endpoint_host` log field: the URL's host alone, without
+/// userinfo, port, path or query (an IPv6 host keeps its brackets). `None` when the URL names no
+/// host (a malformed URL, a Unix socket path).
 #[cfg(feature = "redis")]
-fn redis_backend_target_url(endpoint: &str) -> String {
-    let Some((scheme, rest)) = endpoint.split_once("://") else {
-        return "configured".to_string();
+fn redis_endpoint_host(endpoint: &CacheEndpoint) -> Option<&str> {
+    let url = match endpoint {
+        CacheEndpoint::Url(url) => url,
+        CacheEndpoint::Credentials { base_url, .. } => base_url,
     };
-
+    let (_scheme, rest) = url.split_once("://")?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.rsplit('@').next().unwrap_or(authority);
-    if host.is_empty() {
-        format!("{scheme}://configured")
-    } else {
-        format!("{scheme}://{host}")
-    }
-}
-
-#[cfg(feature = "redis")]
-fn redis_backend_target(endpoint: &CacheEndpoint) -> String {
-    match endpoint {
-        CacheEndpoint::Url(url) => redis_backend_target_url(url),
-        CacheEndpoint::Credentials { base_url, .. } => redis_backend_target_url(base_url),
-    }
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = match host_port.find(']') {
+        Some(end) if host_port.starts_with('[') => &host_port[..=end],
+        _ => host_port.split(':').next().unwrap_or_default(),
+    };
+    (!host.is_empty()).then_some(host)
 }
 
 /// Largest value [`CacheBackend::increment`] can store: Redis integers are signed 64-bit.
@@ -544,13 +540,18 @@ async fn construct_cache(
             )
             .await?;
             aster_forge_logging::info!(
-                target = %redis_backend_target(&config.endpoint),
-                "cache backend: redis"
+                backend = "redis",
+                endpoint_host = redis_endpoint_host(&config.endpoint),
+                "cache backend selected"
             );
             Ok(Arc::new(cache))
         }
         "memory" => {
-            aster_forge_logging::info!(ttl_secs = config.default_ttl, "cache backend: memory");
+            aster_forge_logging::info!(
+                backend = "memory",
+                default_ttl_ms = config.default_ttl.saturating_mul(1000),
+                "cache backend selected"
+            );
             Ok(create_memory_cache(config.default_ttl, metrics.clone()))
         }
         #[cfg(not(feature = "redis"))]
@@ -849,36 +850,39 @@ mod tests {
         ));
     }
 
+    /// `endpoint_host` is the host alone: no credentials, port, path or query.
     #[cfg(feature = "redis")]
     #[test]
-    fn redis_backend_target_strips_credentials() {
-        assert_eq!(
-            super::redis_backend_target(&CacheEndpoint::url(
+    fn redis_endpoint_host_is_the_host_alone() {
+        for (url, host) in [
+            (
                 "redis://user:secret@example.com:6379/0",
-            )),
-            "redis://example.com:6379"
+                Some("example.com"),
+            ),
+            (
+                "rediss://cache.internal:6380/1?timeout=1",
+                Some("cache.internal"),
+            ),
+            ("redis://:pass@[::1]:6379", Some("[::1]")),
+            ("redis://cache.internal", Some("cache.internal")),
+            ("not-a-url", None),
+            ("redis:///0", None),
+            ("redis+unix:///run/redis.sock", None),
+        ] {
+            assert_eq!(
+                super::redis_endpoint_host(&CacheEndpoint::url(url)),
+                host,
+                "{url}"
+            );
+        }
+        let credentials = CacheEndpoint::credentials(
+            "redis://cache.example/0",
+            Some("user".to_owned()),
+            Some("secret".to_owned()),
         );
-    }
-
-    #[cfg(feature = "redis")]
-    #[test]
-    fn redis_backend_target_keeps_host_without_credentials() {
         assert_eq!(
-            super::redis_backend_target(&CacheEndpoint::url("rediss://cache.internal:6380/1",)),
-            "rediss://cache.internal:6380"
-        );
-    }
-
-    #[cfg(feature = "redis")]
-    #[test]
-    fn redis_backend_target_handles_malformed_or_empty_hosts() {
-        assert_eq!(
-            super::redis_backend_target(&CacheEndpoint::url("not-a-url")),
-            "configured"
-        );
-        assert_eq!(
-            super::redis_backend_target(&CacheEndpoint::url("redis:///0")),
-            "redis://configured"
+            super::redis_endpoint_host(&credentials),
+            Some("cache.example")
         );
     }
 

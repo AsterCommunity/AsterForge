@@ -1233,6 +1233,57 @@ cutover: stop old instances before the new one migrates. (#139)
     Yggdrasil already name their lanes in `TaskConsumer::name`); remove a duplicated shutdown
     phase registration if `build` now refuses it; log queries on `bg_task`, `kind`,
     `attempt_count` or `?duration` move to the new names.
+- **Log levels, outbox and subscription spans, and `EscapedChain` in mail, config, events,
+  cache and audit (breaking, #294)** — these crates follow the level policy of #294: a WARN that
+  a request, poll, tick or reload can repeat is edge-triggered with `FailureEdge`, an idle tick
+  logs at TRACE only, and every decision is one DEBUG event. No event carries an address, a
+  subject, a cache key or a configuration value.
+  - `aster_forge_logging::EscapedChain` is the field for an error whose text Forge does not
+    control (a product's error, a provider's): `error = ?EscapedChain::new(&e)` writes every link
+    of the source chain as an escaped string literal, so a newline or an ANSI sequence cannot
+    forge a log record. Mail's private copy is gone; mail (`deliver` and `mark_sent` errors),
+    config (reload and reconcile callbacks) and events (the subscription source's error) use it.
+  - `aster_forge_events::supervise_event_subscription(subscription, ..)` and
+    `RedisEventBus::run_subscription(subscription, ..)` take a static `snake_case` name first:
+    the supervisor runs in an INFO span `event_subscription` with it. An outage warns once (the
+    first failed subscribe or receive), repeats are DEBUG, the subscription that ends it is INFO
+    (`event subscription recovered`); config's reload subscription is `"config_reload"`, and its
+    own connection transitions are DEBUG, so one disconnect is one WARN instead of three. A Redis
+    payload that is not UTF-8 is logged as `error_kind = "payload_not_utf8"`, never redis-rs's
+    error text (which quotes the payload), edge-triggered per subscription.
+  - Mail: DEBUG spans `mail_outbox_dispatch` (`batch_size`, `due`) and `mail_outbox_delivery`
+    (`mail_outbox_id`, `template_code`, `attempt`); events inside them no longer repeat those
+    fields (`attempt_count` is gone). The dispatch tick is DEBUG only when rows are due; a
+    failed delivery logs its decision (`decision`, `max_attempts`, `error_kind`, `permanent`,
+    `retry_delay_ms`); a scheduled retry warns on the row's first failure only, later attempts
+    are DEBUG; a failed `mark_sent` retry is DEBUG with `attempts_left` and the last one is left
+    to the dispatcher's ERROR (no longer prefixed `CRITICAL:`); the sender's per-mail lines are
+    TRACE and `smtp_host` is `endpoint_host`. New `as_str()`: `MailOutboxMark`,
+    `MailOutboxDeliveryFailureDecision`, `SmtpFailureKind`.
+  - Config: an invalid runtime value read through `read_positive_u64` and the other `read_*`
+    helpers warns once per key per load, then DEBUG with `reason` (and `min`, `max`), never the
+    value: `ConfigValueLookup` gains the provided method `first_refusal(key)`, which the runtime
+    snapshots track per load (a reload, or an `apply` or `remove` of the key, starts afresh) and
+    other lookups leave at `true`. `replace`, `reload` and `apply` log `changed` and
+    `restart_required` at DEBUG and the key names at TRACE. Reload and reconcile failures warn
+    once per run (`operation`), INFO `runtime config reload recovered`; an ignored notification
+    is a DEBUG decision. The deprecated-key cleanup names the keys it deleted (one statement per
+    key); `count` becomes `deleted`, `inserted` and `generated`; a generated secret skipped
+    because its environment variable is set is DEBUG.
+  - Cache: one INFO `cache backend selected` (`backend`, `endpoint_host` host only or
+    `default_ttl_ms`). A Redis command error warns once per operation per run and logs the
+    operation's next success at INFO; a full GCRA bucket map warns once per run of refusals and
+    logs INFO when a bucket fits again (`source` from the new `GcraSource::as_str()`); the GCRA
+    fallback decisions and the healthy probe are DEBUG and TRACE; each read logs `hit` and
+    `source` at TRACE, never the key; `cooldown_ms` replaces `cooldown_secs`, `backend` +
+    `fallback` replace `configured_backend` + `active_backend`.
+  - Audit depends on `aster_forge_logging` (feature `store`): a stored batch is DEBUG
+    (`entries`, `already_present` where the backend tells; `MySQL` does not), and the writer's
+    failure classification is DEBUG (`class`, `reason`).
+  - Product adoption: pass a subscription name to `supervise_event_subscription` and
+    `RedisEventBus::run_subscription`; a log query on the old per-read, per-attempt or
+    per-request WARN lines now finds one WARN per run and DEBUG repeats; implement
+    `first_refusal` on a product lookup that is reloaded, or leave the default.
 - **Log levels, migration spans and decision events in db and db_migration (breaking, #294)** —
   a start with no pending migration logs one INFO line per pool and nothing else from Forge.
   - Connection: one INFO "database connected" per pool, the reader pool included, with a static

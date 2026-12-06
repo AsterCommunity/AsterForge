@@ -20,11 +20,13 @@ use std::time::{Duration, Instant};
 
 mod circuit;
 mod client;
+mod operation;
 mod scripts;
 mod startup;
 
 use circuit::{CircuitEpoch, RedisAvailability, RedisFailure};
 use client::{RedisClient, RedisConnectionManager};
+use operation::{CommandErrorEdges, RedisOperation};
 use scripts::gcra_decision_from_reply;
 use startup::{apply_redis_eviction, check_redis_version, startup_check_error};
 
@@ -67,6 +69,17 @@ fn escape_scan_glob_literal(prefix: &str) -> String {
         .replace(']', "\\]")
 }
 
+/// A read Redis answered: hit or miss, at TRACE only, never the key. A read the local fallback
+/// answered is traced by it, with `source = "local_fallback"`.
+fn trace_lookup(operation: RedisOperation, hit: bool) {
+    aster_forge_logging::trace!(
+        operation = operation.as_str(),
+        hit,
+        source = "redis",
+        "cache lookup"
+    );
+}
+
 /// Redis cache backend with a short-lived local memory fallback.
 pub struct RedisCache {
     inner: RedisCacheInner<RedisConnectionManager>,
@@ -78,6 +91,7 @@ struct RedisCacheInner<R> {
     /// Byte shadows and, in its own GCRA map, the fallback buckets.
     local: MemoryCache,
     availability: RedisAvailability,
+    command_errors: CommandErrorEdges,
     metrics: CacheMetrics,
 }
 
@@ -178,6 +192,7 @@ where
             default_ttl,
             local: MemoryCache::local_fallback(default_ttl, metrics.clone()),
             availability: RedisAvailability::default(),
+            command_errors: CommandErrorEdges::default(),
             metrics,
         }
     }
@@ -212,7 +227,7 @@ where
     /// [`RedisFailure::Unavailable`] reach the caller's fallback policy.
     async fn redis_operation<T, Fut>(
         &self,
-        operation: &'static str,
+        operation: RedisOperation,
         future: Fut,
     ) -> std::result::Result<T, RedisFailure>
     where
@@ -223,7 +238,7 @@ where
             Ok(epoch) => epoch,
             Err(remaining) => {
                 aster_forge_logging::trace!(
-                    operation,
+                    operation = operation.as_str(),
                     remaining_ms = duration_to_u64_millis_saturating(remaining),
                     "redis cache circuit open; skipping redis operation"
                 );
@@ -276,25 +291,41 @@ where
 
     /// Records a success of an operation admitted in circuit `epoch`; only a success from the
     /// current epoch can close the circuit (see [`RedisAvailability::mark_success`]).
-    fn mark_redis_success(&self, operation: &'static str, epoch: CircuitEpoch) {
+    fn mark_redis_success(&self, operation: RedisOperation, epoch: CircuitEpoch) {
         if self.availability.mark_success(epoch) {
             aster_forge_logging::info!(
-                operation,
+                operation = operation.as_str(),
                 "redis cache recovered; closing fallback circuit"
             );
             self.metrics.record(CacheEvent::RedisCircuitClosed);
         }
+        if self.command_errors.of(operation).recovered() {
+            aster_forge_logging::info!(
+                operation = operation.as_str(),
+                "redis cache command succeeds again"
+            );
+        }
     }
 
-    fn mark_redis_error(&self, operation: &'static str, error: &RedisDriverError) {
+    fn mark_redis_error(&self, operation: RedisOperation, error: &RedisDriverError) {
         if !error.is_unavailable() {
-            aster_forge_logging::warn!(
-                operation,
-                error = error as &dyn std::error::Error,
-                "redis cache command error; leaving fallback circuit closed"
-            );
-            self.metrics
-                .record(CacheEvent::RedisCommandFailed { operation });
+            // A command error repeats per request: once per run of the operation at WARN (P3).
+            if self.command_errors.of(operation).failed() {
+                aster_forge_logging::warn!(
+                    operation = operation.as_str(),
+                    error = error as &dyn std::error::Error,
+                    "redis cache command error; leaving fallback circuit closed"
+                );
+            } else {
+                aster_forge_logging::debug!(
+                    operation = operation.as_str(),
+                    error = error as &dyn std::error::Error,
+                    "redis cache command error again"
+                );
+            }
+            self.metrics.record(CacheEvent::RedisCommandFailed {
+                operation: operation.as_str(),
+            });
             return;
         }
         if self
@@ -305,21 +336,21 @@ where
                 reason: RedisCircuitReason::Unavailable,
             });
             aster_forge_logging::warn!(
-                operation,
+                operation = operation.as_str(),
                 error = error as &dyn std::error::Error,
-                cooldown_secs = REDIS_CACHE_FALLBACK_COOLDOWN.as_secs(),
+                cooldown_ms = duration_to_u64_millis_saturating(REDIS_CACHE_FALLBACK_COOLDOWN),
                 "redis cache unavailable; using local fallback temporarily"
             );
         } else {
             aster_forge_logging::debug!(
-                operation,
+                operation = operation.as_str(),
                 error = error as &dyn std::error::Error,
                 "redis cache operation failed while fallback circuit is already open"
             );
         }
     }
 
-    fn mark_redis_timeout(&self, operation: &'static str) {
+    fn mark_redis_timeout(&self, operation: RedisOperation) {
         if self
             .availability
             .mark_failure(Instant::now(), REDIS_CACHE_FALLBACK_COOLDOWN)
@@ -328,14 +359,14 @@ where
                 reason: RedisCircuitReason::Timeout,
             });
             aster_forge_logging::warn!(
-                operation,
+                operation = operation.as_str(),
                 timeout_ms = duration_to_u64_millis_saturating(REDIS_CACHE_OPERATION_TIMEOUT),
-                cooldown_secs = REDIS_CACHE_FALLBACK_COOLDOWN.as_secs(),
+                cooldown_ms = duration_to_u64_millis_saturating(REDIS_CACHE_FALLBACK_COOLDOWN),
                 "redis cache operation timed out; using local fallback temporarily"
             );
         } else {
             aster_forge_logging::debug!(
-                operation,
+                operation = operation.as_str(),
                 timeout_ms = duration_to_u64_millis_saturating(REDIS_CACHE_OPERATION_TIMEOUT),
                 "redis cache operation timed out while fallback circuit is already open"
             );
@@ -357,16 +388,16 @@ where
 
         match tokio::time::timeout(REDIS_CACHE_OPERATION_TIMEOUT, self.redis.ping()).await {
             Ok(Ok(_)) => {
-                self.mark_redis_success("health_check", epoch);
+                self.mark_redis_success(RedisOperation::HealthCheck, epoch);
                 Ok(())
             }
             Ok(Err(error)) => {
                 let error = RedisDriverError::from(error);
-                self.mark_redis_error("health_check", &error);
+                self.mark_redis_error(RedisOperation::HealthCheck, &error);
                 Err(CacheError::RedisHealthCheck(error))
             }
             Err(_) => {
-                self.mark_redis_timeout("health_check");
+                self.mark_redis_timeout(RedisOperation::HealthCheck);
                 Err(CacheError::RedisHealthCheckTimeout {
                     timeout_ms: REDIS_CACHE_OPERATION_TIMEOUT.as_millis(),
                 })
@@ -375,11 +406,16 @@ where
     }
 
     async fn get_bytes(&self, key: &str) -> Option<Vec<u8>> {
-        match self.redis_operation("get", self.redis.get(key)).await.ok() {
+        match self
+            .redis_operation(RedisOperation::Get, self.redis.get(key))
+            .await
+            .ok()
+        {
             // A successful Redis read makes Redis authoritative for this key: a local
             // shadow left by a previous outage is redundant at best and stale at worst,
             // and keeping it would resurrect never-persisted data during the next outage.
             Some(value) => {
+                trace_lookup(RedisOperation::Get, value.is_some());
                 self.delete_local(key).await;
                 value
             }
@@ -389,11 +425,12 @@ where
 
     async fn take_bytes(&self, key: &str) -> Option<Vec<u8>> {
         match self
-            .redis_operation("take", self.redis.take(key))
+            .redis_operation(RedisOperation::Take, self.redis.take(key))
             .await
             .ok()
         {
             Some(value) => {
+                trace_lookup(RedisOperation::Take, value.is_some());
                 self.delete_local(key).await;
                 value
             }
@@ -411,7 +448,10 @@ where
             return;
         }
         if self
-            .redis_operation("set", self.redis.set_ex(key, value.clone(), ttl))
+            .redis_operation(
+                RedisOperation::Set,
+                self.redis.set_ex(key, value.clone(), ttl),
+            )
             .await
             .ok()
             .is_some()
@@ -428,7 +468,7 @@ where
             // A zero-TTL insert expires immediately, so the outcome only depends on
             // whether a live value exists; nothing is retained either way.
             return match self
-                .redis_operation("set_if_absent", self.redis.get(key))
+                .redis_operation(RedisOperation::SetIfAbsent, self.redis.get(key))
                 .await
                 .ok()
             {
@@ -441,7 +481,7 @@ where
         }
         match self
             .redis_operation(
-                "set_if_absent",
+                RedisOperation::SetIfAbsent,
                 self.redis.set_nx_ex(key, value.clone(), ttl),
             )
             .await
@@ -465,7 +505,10 @@ where
         }
         let ttl = ttl_secs.unwrap_or(self.default_ttl);
         match self
-            .redis_operation("increment", self.redis.increment(key, delta, ttl))
+            .redis_operation(
+                RedisOperation::Increment,
+                self.redis.increment(key, delta, ttl),
+            )
             .await
             .ok()
         {
@@ -505,7 +548,7 @@ where
         let redis_key = gcra_redis_key(key);
         match self
             .redis_operation(
-                "gcra_acquire",
+                RedisOperation::GcraAcquire,
                 self.redis
                     .gcra(&redis_key, limit.period_micros(), limit.burst().get()),
             )
@@ -522,7 +565,7 @@ where
                 self.metrics.record_gcra(GcraEvent::RedisUnavailable);
                 match fallback {
                     GcraFallback::Local => {
-                        aster_forge_logging::warn!(
+                        aster_forge_logging::debug!(
                             operation = "gcra_acquire",
                             fallback = "local",
                             "redis cache unavailable for a GCRA acquisition; using this \
@@ -534,7 +577,7 @@ where
                         Ok(GcraOutcome::new(decision, GcraSource::LocalFallback))
                     }
                     GcraFallback::Refuse => {
-                        aster_forge_logging::warn!(
+                        aster_forge_logging::debug!(
                             operation = "gcra_acquire",
                             fallback = "refuse",
                             "redis cache unavailable for a GCRA acquisition; refusing"
@@ -549,7 +592,7 @@ where
     async fn delete(&self, key: &str) {
         self.delete_local(key).await;
         let _: Option<()> = self
-            .redis_operation("delete", self.redis.delete(key))
+            .redis_operation(RedisOperation::Delete, self.redis.delete(key))
             .await
             .ok();
     }
@@ -560,7 +603,7 @@ where
         }
         if !keys.is_empty() {
             let _: Option<()> = self
-                .redis_operation("delete_many", self.redis.delete_keys(keys))
+                .redis_operation(RedisOperation::DeleteMany, self.redis.delete_keys(keys))
                 .await
                 .ok();
         }
@@ -574,7 +617,7 @@ where
         loop {
             let Some((next_cursor, keys)) = self
                 .redis_operation(
-                    "invalidate_prefix_scan",
+                    RedisOperation::InvalidatePrefixScan,
                     self.redis.scan_prefix(cursor, &pattern),
                 )
                 .await
@@ -590,7 +633,10 @@ where
                 .collect();
             if !keys.is_empty()
                 && self
-                    .redis_operation("invalidate_prefix_delete", self.redis.delete_keys(&keys))
+                    .redis_operation(
+                        RedisOperation::InvalidatePrefixDelete,
+                        self.redis.delete_keys(&keys),
+                    )
                     .await
                     .ok()
                     .is_none()

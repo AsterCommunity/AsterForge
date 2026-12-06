@@ -537,3 +537,176 @@ fn reconnect_delay_grows_with_equal_jitter_and_caps() {
         }
     }
 }
+
+/// One disconnect logs one WARN and one INFO in all: the event supervisor's, in its
+/// `event_subscription` span; the config supervisor's own transitions are DEBUG (#294).
+#[tokio::test]
+async fn one_disconnect_gives_one_warn() {
+    use aster_forge_logging::Level;
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    let (first_sender, _) = broadcast::channel(8);
+    let (second_sender, _) = broadcast::channel(8);
+    let notifier = Arc::new(ScriptedConfigNotifier::new([
+        SubscribeStep::Channel(first_sender.clone()),
+        SubscribeStep::Fail,
+        SubscribeStep::Channel(second_sender.clone()),
+    ]));
+    let shutdown = CancellationToken::new();
+    let reconciles = Arc::new(AtomicUsize::new(0));
+    let worker_notifier = notifier.clone();
+    let worker_shutdown = shutdown.clone();
+    let worker_reconciles = reconciles.clone();
+    let logs = CapturedLogs::new();
+
+    let capture = logs.clone();
+    let worker = tokio::spawn(async move {
+        capture
+            .capture_future(async move {
+                let mut reconcile = move || {
+                    let worker_reconciles = worker_reconciles.clone();
+                    async move {
+                        worker_reconciles.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    }
+                };
+                let mut reload = |_| async { Ok(()) };
+                run_config_reload_supervisor_inner(
+                    worker_notifier,
+                    ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+                    zero_reconnect_policy(),
+                    worker_shutdown,
+                    Some(&mut reconcile),
+                    &mut reload,
+                    None,
+                    None,
+                )
+                .await
+            })
+            .await
+    });
+
+    timeout(Duration::from_secs(1), async {
+        while reconciles.load(Ordering::SeqCst) != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(first_sender);
+    timeout(Duration::from_secs(1), async {
+        while reconciles.load(Ordering::SeqCst) != 2 || notifier.subscribe_attempts() != 3 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    shutdown.cancel();
+    worker.await.unwrap().unwrap();
+
+    let events = logs.events();
+    let text = logs.text();
+    let at = |level| events.iter().filter(|event| event.level == level).count();
+    assert_eq!(at(Level::Warn), 1, "{text}");
+    assert_eq!(at(Level::Info), 1, "{text}");
+    assert_eq!(at(Level::Error), 0, "{text}");
+    for event in events
+        .iter()
+        .filter(|event| matches!(event.level, Level::Warn | Level::Info))
+    {
+        assert_eq!(event.spans[0].name, "event_subscription", "{text}");
+        assert_eq!(
+            event.spans[0].fields,
+            [("subscription", "config_reload".to_owned())],
+            "{text}"
+        );
+    }
+    drop(second_sender);
+}
+
+/// A reconcile that keeps failing warns once; the reconcile that succeeds logs the recovery.
+#[tokio::test]
+async fn repeated_reconcile_failures_warn_once_and_recover_at_info() {
+    use aster_forge_logging::Level;
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    let (sender, _) = broadcast::channel(8);
+    let notifier = Arc::new(ScriptedConfigNotifier::new([SubscribeStep::Channel(
+        sender.clone(),
+    )]));
+    let shutdown = CancellationToken::new();
+    let reconciles = Arc::new(AtomicUsize::new(0));
+    let worker_shutdown = shutdown.clone();
+    let worker_reconciles = reconciles.clone();
+    let logs = CapturedLogs::new();
+
+    let capture = logs.clone();
+    let worker = tokio::spawn(async move {
+        capture
+            .capture_future(async move {
+                let mut reconcile = move || {
+                    let worker_reconciles = worker_reconciles.clone();
+                    async move {
+                        // Three failures, then success: the product's error text is escaped.
+                        if worker_reconciles.fetch_add(1, Ordering::SeqCst) < 3 {
+                            Err(ConfigCoreError::store(std::io::Error::other(
+                                "store down\nERROR forged",
+                            )))
+                        } else {
+                            Ok(())
+                        }
+                    }
+                };
+                let mut reload = |_| async { Ok(()) };
+                run_config_reload_supervisor_inner(
+                    notifier,
+                    ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+                    zero_reconnect_policy(),
+                    worker_shutdown,
+                    Some(&mut reconcile),
+                    &mut reload,
+                    None,
+                    None,
+                )
+                .await
+            })
+            .await
+    });
+
+    timeout(Duration::from_secs(1), async {
+        while reconciles.load(Ordering::SeqCst) != 4 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    // Let the last reconcile's result be handled.
+    tokio::task::yield_now().await;
+    shutdown.cancel();
+    worker.await.unwrap().unwrap();
+
+    let events = logs.events();
+    let text = logs.text();
+    let failures: Vec<_> = events
+        .iter()
+        .filter(|event| event.field("operation").is_some())
+        .map(|event| (event.level, event.field("operation").unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        failures,
+        [
+            (Level::Warn, "reconcile"),
+            (Level::Debug, "reload_retry"),
+            (Level::Debug, "reload_retry"),
+        ],
+        "{text}"
+    );
+    assert!(
+        events.iter().any(|event| event.level == Level::Info
+            && event.message == "runtime config reload recovered"),
+        "{text}"
+    );
+    assert!(text.contains(r"store down\nERROR forged"), "{text}");
+    assert_eq!(text.lines().count(), events.len(), "{text}");
+    drop(sender);
+}

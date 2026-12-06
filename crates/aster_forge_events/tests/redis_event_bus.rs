@@ -141,14 +141,19 @@ async fn redis_event_bus_recovers_and_delivers_after_outage() {
     let subscriber_shutdown = shutdown.clone();
     let subscriber = tokio::spawn(async move {
         subscriber_bus
-            .run_subscription(subscriber_shutdown, Some(&observer), move |payload| {
-                let payload_tx = payload_tx.clone();
-                async move {
-                    payload_tx
-                        .send(payload)
-                        .expect("payload receiver stays open");
-                }
-            })
+            .run_subscription(
+                "test_events",
+                subscriber_shutdown,
+                Some(&observer),
+                move |payload| {
+                    let payload_tx = payload_tx.clone();
+                    async move {
+                        payload_tx
+                            .send(payload)
+                            .expect("payload receiver stays open");
+                    }
+                },
+            )
             .await;
     });
 
@@ -212,8 +217,13 @@ async fn shutdown_interrupts_reconnect_backoff() {
     let shutdown = CancellationToken::new();
     let subscriber_shutdown = shutdown.clone();
     let subscriber = tokio::spawn(async move {
-        bus.run_subscription(subscriber_shutdown, Some(&observer), |_| async {})
-            .await;
+        bus.run_subscription(
+            "test_events",
+            subscriber_shutdown,
+            Some(&observer),
+            |_| async {},
+        )
+        .await;
     });
 
     wait_for_ready(&observations).await;

@@ -326,3 +326,45 @@ pub(super) async fn concurrent_batches_store_each_entry_once(backend: Backend) {
     }
     database.cleanup().await;
 }
+
+/// A stored batch is one DEBUG event: its distinct entries, and how many an earlier attempt had
+/// stored, where the backend tells (`MySQL` counts a skipped duplicate as written, so it does
+/// not); never a key or a record value.
+pub(super) async fn a_stored_batch_logs_entries_and_already_present(backend: Backend) {
+    use aster_forge_logging::Level;
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    let database = TestDatabase::new(backend).await;
+    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
+        .expect("store");
+    let requests: Vec<AuditLogCreate> = (0..3)
+        .map(|index| AuditLogCreate {
+            idempotency_key: key(&format!("logged:{index}")),
+            ..request("logged-action", at(index, 0))
+        })
+        .collect();
+    store.create_many(requests.clone()).await.expect("batch");
+    let mut retried = requests;
+    retried.push(AuditLogCreate {
+        idempotency_key: key("logged:3"),
+        ..request("logged-action", at(3, 0))
+    });
+    let logs = CapturedLogs::new();
+    logs.capture_future(store.create_many(retried))
+        .await
+        .expect("the retry");
+    let events = logs.events();
+    let stored: Vec<_> = events
+        .iter()
+        .filter(|event| event.message == "audit log batch stored")
+        .collect();
+    assert_eq!(stored.len(), 1, "{}", logs.text());
+    assert_eq!(stored[0].level, Level::Debug);
+    assert_eq!(stored[0].field("entries"), Some("4"));
+    let expected = (database.db.get_database_backend() != DatabaseBackend::MySql).then_some("3");
+    assert_eq!(stored[0].field("already_present"), expected, "{backend:?}");
+    let text = logs.text();
+    assert!(!text.contains("logged:"), "{text}");
+    assert!(!text.contains("logged-action"), "{text}");
+    database.cleanup().await;
+}

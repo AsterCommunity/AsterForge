@@ -96,6 +96,16 @@ async fn pass(port: u16, attempt_count: i32) -> (Outcome, String) {
 /// The server's text and the product's error text appear nowhere, and the recipient appears in
 /// no stored error and no log line above debug level.
 fn assert_no_leak(outcome: &Outcome, logs: &str) {
+    assert_quiet(outcome, logs);
+    assert!(
+        logs.lines()
+            .any(|line| line.trim_start().starts_with("WARN")),
+        "a first or final failure is logged above debug level: {logs}"
+    );
+}
+
+/// [`assert_no_leak`] without the WARN: a later attempt's retry is DEBUG (P3).
+fn assert_quiet(outcome: &Outcome, logs: &str) {
     let stored = format!("{outcome:?}");
     for secret in [RECIPIENT, REPLY_TEXT, "SERVER-SAYS", "product error"] {
         assert!(!stored.contains(secret), "{secret} in {stored}");
@@ -109,11 +119,6 @@ fn assert_no_leak(outcome: &Outcome, logs: &str) {
     {
         assert!(!line.contains(RECIPIENT), "{line}");
     }
-    assert!(
-        logs.lines()
-            .any(|line| line.trim_start().starts_with("WARN")),
-        "a failure is logged above debug level: {logs}"
-    );
 }
 
 #[tokio::test]
@@ -166,7 +171,18 @@ async fn a_refused_login_is_retried_not_failed() {
             "the SMTP server refused the login (reply 530)".to_owned()
         )]
     );
-    assert_no_leak(&outcome, &logs);
+    // The row's second attempt: its retry is DEBUG, the first failure warned already (P3).
+    assert!(
+        logs.lines().any(|line| line.starts_with("DEBUG ")
+            && line.contains("mail outbox delivery failed; scheduled retry")),
+        "{logs}"
+    );
+    assert!(
+        !logs.lines().any(|line| line.starts_with("WARN ")),
+        "{logs}"
+    );
+    assert!(logs.contains("error_kind=smtp_authentication"), "{logs}");
+    assert_quiet(&outcome, &logs);
 }
 
 #[tokio::test]

@@ -242,9 +242,11 @@ second_factor = { seconds_per_request = 60, burst_size = 5 }
 | --- | --- | --- |
 | `RedisCircuitOpened { reason: Unavailable \| Timeout }` | Redis 不可用或操作超时，fallback circuit 从关闭变为打开。每次故障只记一次：circuit 已打开时的失败、冷却期后探测仍失败都不再记 | warn |
 | `RedisCircuitClosed` | circuit 打开后（含冷却期结束后的探测）第一次成功，每次故障恢复只记一次 | info |
-| `RedisCommandFailed { operation }` | Redis 用确定性命令错误回答（WRONGTYPE、NOPERM、脚本错误），circuit 保持关闭。每次都记 | warn |
+| `RedisCommandFailed { operation }` | Redis 用确定性命令错误回答（WRONGTYPE、NOPERM、脚本错误），circuit 保持关闭。每次都计数 | 每个 operation 一次故障记一次 warn，重复记 debug，该 operation 再次成功记 info |
 | `StartupFellBackToMemory` | 构造失败、`FallbackToMemory`（含 `create_cache`）改建 memory cache | warn |
-| `Gcra(GcraEvent)` | GCRA 的 `RedisUnavailable`、`FallbackUsed`、`CapacityExhausted { source }` | warn |
+| `Gcra(GcraEvent)` | GCRA 的 `RedisUnavailable`、`FallbackUsed`、`CapacityExhausted { source }` | fallback 的使用记 debug（circuit 打开时已 warn）；bucket 表满一次故障记一次 warn，重复记 debug，再放得下新 bucket 时记 info |
+
+选中的 backend 记一条 INFO `cache backend selected`：Redis 带 `endpoint_host`（只有主机名，不带凭据、端口、路径和查询），memory 带 `default_ttl_ms`。每次读取在 TRACE 级记 `operation`、`hit`、`source`（`redis`、`local_fallback` 或 `memory`），从不记录 key。
 
 circuit 有三个状态：关闭、打开（冷却期内跳过 Redis）、探测（冷却期结束，操作重新访问 Redis，成功才算关闭）。之前冷却期结束时直接清空状态，之后的成功就找不到"打开"，恢复既没记日志也没计数；现在恢复一定记一次。每次打开开始一个新的 epoch：在打开之前发出的请求，其成功回答照常返回给调用方，但不能关闭新打开的 circuit，冷却期因此不会被一个迟到的旧回答提前结束。
 

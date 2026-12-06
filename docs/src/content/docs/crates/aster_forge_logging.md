@@ -32,11 +32,12 @@ warn!(mail_outbox_id, error = &error as &dyn std::error::Error, "mail delivery f
 | `name = ?value` | `Debug` |
 | `name`、`%name`、`?name` | `name = name` 的简写 |
 | `error = &e as &dyn std::error::Error` | 错误和它的 source 链 |
+| `error = ?EscapedChain::new(&e)` | Forge 不掌控文本的错误，整条链逐段转义 |
 
 - 字段在前，最后是**必填**的字符串字面量消息，消息里不能有 `{` 或 `}`：值一律放字段。
 - 字段名是一个标识符，没有点号名、没有字符串名。
 - 没有 `target:`、`parent:`、`name:` 覆盖；target 永远是调用处的模块路径，产品按它过滤。
-- 错误一律写成 `error = &e as &dyn std::error::Error`，不写 `%e`、`?e` 或 `e.to_string()`（#307 R6）：`%e` 只打印最外层的 `Display`，按 R2 包装的原因就丢了。text 输出把 source 链写成 `error=<Display> error.sources=[<原因>, …]`；JSON 输出在 `fields` 里写 `"error": "<Display>"`，有原因时再写 `"error.sources": ["<原因>", …]`（由近到远）；`log` 输出和测试捕获的值与 text 输出相同。只有产品自己的、只实现了 `Display` 的错误例外（mail 的 deliver 错误：在 debug 级转义记录）。
+- 错误一律写成 `error = &e as &dyn std::error::Error`，不写 `%e`、`?e` 或 `e.to_string()`（#307 R6）：`%e` 只打印最外层的 `Display`，按 R2 包装的原因就丢了。text 输出把 source 链写成 `error=<Display> error.sources=[<原因>, …]`；JSON 输出在 `fields` 里写 `"error": "<Display>"`，有原因时再写 `"error.sources": ["<原因>", …]`（由近到远）；`log` 输出和测试捕获的值与 text 输出相同。Forge 不掌控文本的错误（产品回调和产品 trait 的 `E`、第三方或服务商的错误文本）写成 `error = ?EscapedChain::new(&e)`：source 链的每一段都写成转义后的字符串字面量，用 `": "` 连接，换行和 ANSI 转义序列伪造不出日志行。转义只防伪造，不审查内容：文本可能回显请求、回复或个人数据时，改记分类（`error_kind`），或最多在 DEBUG 级记录。mail（`deliver`、`mark_sent` 的错误）、config（reload、reconcile 回调）和 events（订阅源的错误）都用它。
 
 span 框住一个工作单元：
 

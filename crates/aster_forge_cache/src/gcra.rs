@@ -171,6 +171,17 @@ pub enum GcraSource {
     LocalFallback,
 }
 
+impl GcraSource {
+    /// The source as a static `snake_case` string, for the `source` log field.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Backend => "backend",
+            Self::LocalFallback => "local_fallback",
+        }
+    }
+}
+
 /// A [`GcraDecision`] and the store that made it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
@@ -323,6 +334,7 @@ mod store {
         step,
     };
     use crate::metrics::{CacheMetrics, GcraEvent};
+    use aster_forge_logging::FailureEdge;
 
     /// Buckets under one mutex. Every acquisition is one critical section without an `await`:
     /// it reads the clock (after taking the lock), decides and writes, so it is linearizable and
@@ -333,6 +345,9 @@ mod store {
         capacity: NonZeroUsize,
         source: GcraSource,
         metrics: CacheMetrics,
+        /// Whether the map is refusing new buckets: a client drives refusals with unique keys,
+        /// so the first of a run warns and the repeats are DEBUG (P3).
+        full: FailureEdge,
     }
 
     /// A bucket is live iff its TAT is later than `now`; at or after its TAT it equals an empty
@@ -386,6 +401,7 @@ mod store {
                 capacity,
                 source,
                 metrics,
+                full: FailureEdge::new(),
             }
         }
 
@@ -411,12 +427,23 @@ mod store {
             };
             let present = buckets.tats.contains_key(key);
             if !present && !buckets.make_room(now, self.capacity.get()) {
+                // The edge moves under the bucket lock, in the order the map changed; the log
+                // and the metrics come after it is released.
+                let starts_run = self.full.failed();
                 drop(buckets);
-                aster_forge_logging::warn!(
-                    capacity = self.capacity.get(),
-                    source = ?self.source,
-                    "GCRA bucket map is full of live buckets; refusing to start a new bucket"
-                );
+                if starts_run {
+                    aster_forge_logging::warn!(
+                        capacity = self.capacity.get(),
+                        source = self.source.as_str(),
+                        "GCRA bucket map is full of live buckets; refusing to start new buckets"
+                    );
+                } else {
+                    aster_forge_logging::debug!(
+                        capacity = self.capacity.get(),
+                        source = self.source.as_str(),
+                        "GCRA bucket map still full; refusing a new bucket"
+                    );
+                }
                 self.metrics.record_gcra(GcraEvent::CapacityExhausted {
                     source: self.source,
                 });
@@ -425,6 +452,15 @@ mod store {
                 });
             }
             buckets.insert(key, new_tat);
+            let ends_run = !present && self.full.recovered();
+            drop(buckets);
+            if ends_run {
+                aster_forge_logging::info!(
+                    capacity = self.capacity.get(),
+                    source = self.source.as_str(),
+                    "GCRA bucket map has room again"
+                );
+            }
             Ok(step.decision)
         }
 

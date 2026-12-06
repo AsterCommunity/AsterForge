@@ -445,24 +445,35 @@ pub async fn finish_audit<T>(
 }
 
 fn classify_failure(error: AuditLogStoreError) -> WriteFailure<AuditLogStoreError> {
-    let class = match &error {
+    // `class` and why: the writer decides replays on the class, so the reason is logged with it.
+    let (class, reason) = match &error {
         AuditLogStoreError::Database(error) if error.commit_outcome_is_unknown() => {
-            WriteFailureClass::UnknownCommit
+            (WriteFailureClass::UnknownCommit, "commit_outcome_unknown")
         }
-        AuditLogStoreError::Database(error) if error.is_retryable() => WriteFailureClass::Retryable,
+        AuditLogStoreError::Database(error) if error.is_retryable() => {
+            (WriteFailureClass::Retryable, "retryable_error")
+        }
         // A connection lost mid-batch (a database restart or failover) may have stored some of
         // the batch. Every entry carries its idempotency key, so the replay stores the rest and
         // finds the stored ones; `is_retryable` leaves this to callers whose writes are idempotent.
         AuditLogStoreError::Database(error)
             if error.database_error_kind() == Some(DatabaseErrorKind::ConnectionLost) =>
         {
-            WriteFailureClass::Retryable
+            (WriteFailureClass::Retryable, "connection_lost")
         }
+        AuditLogStoreError::Database(_) => (WriteFailureClass::Permanent, "database_error"),
+        AuditLogStoreError::InvalidEntry { .. } => (WriteFailureClass::Permanent, "invalid_entry"),
         // A conflict is a product bug (one key for two entries): retrying cannot fix it.
-        AuditLogStoreError::Database(_)
-        | AuditLogStoreError::InvalidEntry { .. }
-        | AuditLogStoreError::IdempotencyConflict => WriteFailureClass::Permanent,
+        AuditLogStoreError::IdempotencyConflict => {
+            (WriteFailureClass::Permanent, "idempotency_conflict")
+        }
     };
+    aster_forge_logging::debug!(
+        class = class.as_str(),
+        reason,
+        error = &error as &dyn std::error::Error,
+        "audit log write failure classified"
+    );
     WriteFailure::new(class, error)
 }
 

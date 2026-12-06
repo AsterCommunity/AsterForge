@@ -129,7 +129,7 @@ pub(super) fn check_redis_eviction(
                 Ok(eviction) if eviction.keeps_keys() => {}
                 Ok(eviction) => aster_forge_logging::warn!(
                     maxmemory = eviction.maxmemory,
-                    maxmemory_policy = %eviction.policy,
+                    maxmemory_policy = ?eviction.policy,
                     "Redis may evict GCRA buckets (redis_eviction = \"accept_eviction_risk\"): an \
                      evicted bucket starts full again and may admit up to its burst of extra \
                      attempts"

@@ -456,21 +456,21 @@ impl SystemConfigStore {
             .registry
             .default_seed_records()
             .map_err(SystemConfigStoreError::InvalidRegistry)?;
-        let report = transaction::with_transaction(&self.db, async |txn| {
+        let (report, deleted_keys) = transaction::with_transaction(&self.db, async |txn| {
             ensure_defaults_in(txn, clock, config, seeds).await
         })
         .await?;
         // Logged after the commit: a rolled-back seeding changed nothing.
-        if report.deprecated_deleted > 0 {
+        if !deleted_keys.is_empty() {
             aster_forge_logging::info!(
-                count = report.deprecated_deleted,
-                keys = ?config.deprecated_keys,
+                deleted = report.deprecated_deleted,
+                keys = ?deleted_keys,
                 "deleted deprecated system config keys"
             );
         }
         if report.inserted > 0 {
             aster_forge_logging::info!(
-                count = report.inserted,
+                inserted = report.inserted,
                 "initialized default configuration items"
             );
         }
@@ -652,18 +652,23 @@ async fn ensure_defaults_in(
     clock: &StoreClock,
     config: SystemConfigStoreConfig,
     seeds: Vec<ConfigSeedRecord>,
-) -> Result<SeedReport> {
+) -> Result<(SeedReport, Vec<&'static str>)> {
+    // One delete per key, so the log names the keys that were stored, not every deprecated key.
     // Keys compare byte for byte, so only the listed spellings are deleted.
-    let deprecated_deleted = if config.deprecated_keys.is_empty() {
-        0
-    } else {
-        Entity::delete_many()
-            .filter(Column::Key.is_in(config.deprecated_keys.iter().copied()))
+    let mut deprecated_deleted = 0;
+    let mut deleted_keys = Vec::new();
+    for &key in config.deprecated_keys {
+        let deleted = Entity::delete_many()
+            .filter(Column::Key.eq(key))
             .exec(txn)
             .await
             .map_err(database)?
-            .rows_affected
-    };
+            .rows_affected;
+        if deleted > 0 {
+            deprecated_deleted += deleted;
+            deleted_keys.push(key);
+        }
+    }
 
     let mut inserted = 0;
     for seed in seeds {
@@ -695,10 +700,13 @@ async fn ensure_defaults_in(
         active.description = Set(definition.description.to_owned());
         active.update(txn).await.map_err(database)?;
     }
-    Ok(SeedReport {
-        inserted,
-        deprecated_deleted,
-    })
+    Ok((
+        SeedReport {
+            inserted,
+            deprecated_deleted,
+        },
+        deleted_keys,
+    ))
 }
 
 fn key_not_found(key: &str) -> SystemConfigStoreError {
