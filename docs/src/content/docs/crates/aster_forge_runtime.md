@@ -887,7 +887,7 @@ flush 边界还覆盖独立确认进度、多个等待范围、后续 admission/
 - `StartupPhaseStatus`
 - `StartupPhaseFailurePolicy`
 - `PhaseError`、`PhasePanicked`（`aster_forge_runtime::phase`，startup 和 shutdown 共用）
-- `RuntimeTempDirError`
+- `RuntimeTempDirError`（`InvalidScope { problem: RuntimeTempScopeProblem }`、`Io`）
 - `ensure_runtime_temp_dir()`
 - `create_runtime_temp_dir_guard()`
 

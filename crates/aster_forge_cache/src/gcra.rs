@@ -53,7 +53,6 @@ pub struct GcraLimit {
 
 /// Why a [`GcraLimit`] was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum GcraLimitError {
     /// The period is shorter than one microsecond.
     #[error("GCRA period must be at least one microsecond")]
@@ -208,7 +207,6 @@ impl GcraOutcome {
 /// Why [`gcra_acquire`](crate::CacheBackend::gcra_acquire) gave no decision. Treat every case
 /// as "not admitted" where the budget guards credentials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum GcraError {
     /// The key is longer than [`MAX_GCRA_KEY_BYTES`]. Nothing changed.
     #[error("GCRA key is {len} bytes long; at most {max} bytes are allowed")]

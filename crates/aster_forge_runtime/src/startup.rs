@@ -23,17 +23,26 @@ type StartupPhaseFn = dyn FnMut() -> StartupFuture + Send;
 /// Error returned by runtime temporary directory helpers.
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeTempDirError {
-    /// The scope segment is empty or contains path-unsafe characters.
-    #[error(
-        "invalid runtime temp scope '{scope}': use non-empty ASCII letters, digits, '-' or '_'"
-    )]
+    /// The scope is not one safe path segment.
+    #[error("invalid runtime temp scope: {problem}")]
     InvalidScope {
-        /// Invalid scope value.
-        scope: String,
+        /// Why it was refused.
+        problem: RuntimeTempScopeProblem,
     },
     /// The filesystem operation failed.
     #[error("runtime temp directory io failed")]
     Io(#[from] std::io::Error),
+}
+
+/// Why [`create_runtime_temp_dir_guard`] refused a scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RuntimeTempScopeProblem {
+    /// The scope is empty.
+    #[error("must not be empty")]
+    Empty,
+    /// The scope contains something other than ASCII letters, digits, `-` and `_`.
+    #[error("may contain only ASCII letters, digits, '-' and '_'")]
+    InvalidCharacter,
 }
 
 /// Ensures the short-lived runtime temporary directory exists.
@@ -82,17 +91,17 @@ pub async fn create_runtime_temp_dir_guard(
 }
 
 fn validate_runtime_temp_scope(scope: &str) -> Result<(), RuntimeTempDirError> {
-    if scope.is_empty()
-        || !scope
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    let problem = if scope.is_empty() {
+        RuntimeTempScopeProblem::Empty
+    } else if scope
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
     {
-        return Err(RuntimeTempDirError::InvalidScope {
-            scope: scope.to_string(),
-        });
-    }
-
-    Ok(())
+        return Ok(());
+    } else {
+        RuntimeTempScopeProblem::InvalidCharacter
+    };
+    Err(RuntimeTempDirError::InvalidScope { problem })
 }
 
 /// Failure policy for one startup phase.
@@ -427,9 +436,9 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::{
-        RuntimeTempDirError, StartupCoordinator, StartupPhaseFailurePolicy, StartupPhaseStatus,
-        create_runtime_temp_dir_guard, ensure_runtime_temp_dir, run_optional_startup_phase,
-        run_required_startup_phase,
+        RuntimeTempDirError, RuntimeTempScopeProblem, StartupCoordinator,
+        StartupPhaseFailurePolicy, StartupPhaseStatus, create_runtime_temp_dir_guard,
+        ensure_runtime_temp_dir, run_optional_startup_phase, run_required_startup_phase,
     };
     use crate::{PhaseError, PhasePanicked};
 
@@ -492,7 +501,22 @@ mod tests {
             panic!("path-like scope should be rejected");
         };
 
-        assert!(matches!(error, RuntimeTempDirError::InvalidScope { .. }));
+        assert!(matches!(
+            error,
+            RuntimeTempDirError::InvalidScope {
+                problem: RuntimeTempScopeProblem::InvalidCharacter
+            }
+        ));
+        assert!(!error.to_string().contains("bad"), "{error}");
+        let Err(error) = create_runtime_temp_dir_guard("target/tmp", "", "test").await else {
+            panic!("an empty scope should be rejected");
+        };
+        assert!(matches!(
+            error,
+            RuntimeTempDirError::InvalidScope {
+                problem: RuntimeTempScopeProblem::Empty
+            }
+        ));
     }
 
     #[tokio::test]
