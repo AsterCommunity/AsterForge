@@ -17,7 +17,9 @@ use std::time::Duration;
 
 use aster_forge_utils::time::{Clock, SystemClock};
 
-use crate::{CacheBackend, GcraError, GcraFallback, GcraLimit, GcraLimitError, GcraOutcome};
+use crate::{
+    CacheBackend, CacheScope, GcraError, GcraFallback, GcraLimit, GcraLimitError, GcraOutcome,
+};
 
 /// A GCRA limit as configured: a burst of `burst_size` attempts, then one more every
 /// `seconds_per_request`. The same parameters drive the middleware's in-process rate limits.
@@ -304,6 +306,22 @@ impl GcraLimiter {
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// Which processes share this limiter's buckets: the [`CacheBackend::scope`] of the cache it
+    /// was built on. On [`CacheScope::Shared`] (Redis) one bucket serves every instance; on
+    /// [`CacheScope::Process`] (memory, including a Redis configuration that fell back to memory
+    /// at startup) each instance has its own.
+    #[must_use]
+    pub fn scope(&self) -> CacheScope {
+        self.cache.scope()
+    }
+
+    /// The [`CacheBackend::backend_name`] of the cache it was built on, for the `backend` log
+    /// field.
+    #[must_use]
+    pub fn backend_name(&self) -> &'static str {
+        self.cache.backend_name()
     }
 
     /// Takes one attempt from the bucket `key` (see [`CacheBackend::gcra_acquire`]).

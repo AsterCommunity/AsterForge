@@ -352,6 +352,9 @@ impl aster_forge_cache::CacheBackend for Forwarding {
     fn backend_name(&self) -> &'static str {
         self.0.backend_name()
     }
+    fn scope(&self) -> aster_forge_cache::CacheScope {
+        self.0.scope()
+    }
     async fn health_check(&self) -> aster_forge_cache::Result<()> {
         self.0.health_check().await
     }
@@ -420,6 +423,9 @@ struct Noop;
 impl aster_forge_cache::CacheBackend for Noop {
     fn backend_name(&self) -> &'static str {
         "noop"
+    }
+    fn scope(&self) -> aster_forge_cache::CacheScope {
+        aster_forge_cache::CacheScope::Process
     }
     async fn health_check(&self) -> aster_forge_cache::Result<()> {
         Ok(())
@@ -527,6 +533,51 @@ async fn test_a_limiter_starts_on_memory_and_takes_configured_limits() {
         assert_eq!(decide(coded).await, GcraDecision::Allowed { remaining: 0 });
         assert!(matches!(decide(coded).await, GcraDecision::Limited { .. }));
     }
+}
+
+/// The scope is the constructed backend's: memory is per process, a wrapper forwards it, and a
+/// limiter reports the scope and name of the cache it was built on.
+#[tokio::test]
+async fn test_the_scope_is_the_constructed_backends() {
+    use aster_forge_cache::{CacheScope, GcraLimiter, RedisEvictionPolicy};
+    let memory: std::sync::Arc<dyn aster_forge_cache::CacheBackend> = std::sync::Arc::new(
+        aster_forge_cache::MemoryCache::new(60, aster_forge_cache::CacheMetrics::disabled()),
+    );
+    assert_eq!(memory.scope(), CacheScope::Process);
+    let wrapped: std::sync::Arc<dyn aster_forge_cache::CacheBackend> =
+        std::sync::Arc::new(Forwarding(std::sync::Arc::clone(&memory)));
+    assert_eq!(wrapped.scope(), CacheScope::Process);
+    let limiter = GcraLimiter::new(wrapped, RedisEvictionPolicy::RequireNoEviction)
+        .await
+        .unwrap();
+    assert_eq!(limiter.scope(), CacheScope::Process);
+    assert_eq!(limiter.backend_name(), "memory");
+    assert_eq!(CacheScope::Process.as_str(), "process");
+    assert_eq!(CacheScope::Shared.as_str(), "shared");
+}
+
+/// A Redis configuration that fell back to memory at startup is per process: the scope follows
+/// the backend constructed, never the configured name.
+#[tokio::test]
+async fn test_a_startup_fallback_to_memory_is_process_scope() {
+    use aster_forge_cache::{CacheScope, GcraLimiter, RedisEvictionPolicy};
+    let cache = create_cache_with_policy(
+        &CacheConfig {
+            backend: "redis".to_string(),
+            endpoint: "not a redis url".into(),
+            default_ttl: 60,
+        },
+        CacheBackendFailurePolicy::FallbackToMemory,
+        aster_forge_cache::CacheMetrics::disabled(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cache.backend_name(), "memory");
+    assert_eq!(cache.scope(), CacheScope::Process);
+    let limiter = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction)
+        .await
+        .unwrap();
+    assert_eq!(limiter.scope(), CacheScope::Process);
 }
 
 /// Backends outside the crate can build outcomes.

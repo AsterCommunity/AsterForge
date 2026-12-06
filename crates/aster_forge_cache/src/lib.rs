@@ -314,11 +314,46 @@ pub fn parse_counter(bytes: &[u8]) -> Option<u64> {
         .filter(|value| *value <= MAX_COUNTER_VALUE)
 }
 
+/// Which processes see a cache backend's state, as [`CacheBackend::scope`] reports it.
+///
+/// A consumer that must behave differently on a per-process and a deployment-wide store (the
+/// middleware's rate limits enforce one limit across instances only on a shared cache) asks the
+/// backend it was given, so the answer follows the backend actually constructed: a Redis
+/// configuration that fell back to memory at startup
+/// ([`CacheBackendFailurePolicy::FallbackToMemory`]) is [`Process`](Self::Process).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheScope {
+    /// The state lives in this process only (the memory backend): every instance has its own.
+    Process,
+    /// The state lives in a store every instance connected to it shares (Redis), including while
+    /// that store is briefly unavailable and the backend serves from its local fallback.
+    Shared,
+}
+
+impl CacheScope {
+    /// The scope as a static `snake_case` string, for the `scope` log field.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Process => "process",
+            Self::Shared => "shared",
+        }
+    }
+}
+
 /// Object-safe cache backend trait that exposes a common byte-oriented API.
 #[async_trait]
 pub trait CacheBackend: Send + Sync {
     /// Returns the stable backend name.
     fn backend_name(&self) -> &'static str;
+    /// Which processes see this backend's state: [`CacheScope::Process`] for the memory backend,
+    /// [`CacheScope::Shared`] for Redis. It is a property of the backend, not of its current
+    /// health.
+    ///
+    /// Wrappers must forward the call; there is deliberately no default implementation, so a
+    /// decorator cannot turn a shared backend into a per-process one (or the reverse) by
+    /// accident.
+    fn scope(&self) -> CacheScope;
     /// Performs a lightweight backend health check.
     async fn health_check(&self) -> Result<()>;
     /// Reads a raw byte value by key.

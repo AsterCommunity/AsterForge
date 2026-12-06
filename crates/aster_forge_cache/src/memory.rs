@@ -246,6 +246,10 @@ impl CacheBackend for MemoryCache {
         "memory"
     }
 
+    fn scope(&self) -> crate::CacheScope {
+        crate::CacheScope::Process
+    }
+
     async fn health_check(&self) -> Result<()> {
         Ok(())
     }
