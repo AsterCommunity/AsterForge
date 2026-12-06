@@ -18,6 +18,11 @@ pub enum AppError {
     /// Runtime configuration or config-sync failure.
     #[error("config error: {0}")]
     Config(String),
+    /// A Forge configuration error. Its text is fixed; the cause (for a failed load, the
+    /// parser's message, which can quote a secret) is read only through
+    /// [`AppError::operator_detail`].
+    #[error("config error: {0}")]
+    ConfigCore(aster_forge_config::ConfigCoreError),
     /// Mail delivery failure.
     #[error("mail delivery error: {0}")]
     Mail(String),
@@ -55,16 +60,21 @@ impl From<aster_forge_runtime::AsterRuntimeError> for AppError {
 
 impl From<aster_forge_config::ConfigCoreError> for AppError {
     fn from(error: aster_forge_config::ConfigCoreError) -> Self {
-        // Forge's display text is fixed; the section's or loader's own error is the source
-        // chain, which an operator needs to fix the configuration.
-        let mut message = error.to_string();
-        let mut source = std::error::Error::source(&error);
-        while let Some(cause) = source {
-            message.push_str(": ");
-            message.push_str(&cause.to_string());
-            source = cause.source();
+        Self::ConfigCore(error)
+    }
+}
+
+impl AppError {
+    /// The full text for the operator at startup (stderr or the startup log): for a Forge
+    /// configuration error it includes the loader's or the section's own message, with the line
+    /// and column of a parse error. Never return it to a client or put it in a response: it may
+    /// quote config values, secrets included.
+    #[must_use]
+    pub fn operator_detail(&self) -> String {
+        match self {
+            Self::ConfigCore(error) => format!("config error: {}", error.operator_detail()),
+            other => other.to_string(),
         }
-        Self::Config(message)
     }
 }
 

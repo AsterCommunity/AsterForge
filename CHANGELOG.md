@@ -1260,8 +1260,13 @@ cutover: stop old instances before the new one migrates. (#139)
     section, source }` for a section refused with its own error, built with
     `ConfigCoreError::invalid_section(section, error)` — the `database` bridge wraps
     `aster_forge_db::DbError` and the `logging` bridge `LoggingConfigError` as the source instead
-    of their text, and `TaskConsumerConfig` wraps `TaskCoreError`; new `Load(source)` for the
-    `load_config` loader's error; `Store(String)` → `Store(source)`, built with
+    of their text, and `TaskConsumerConfig` wraps `TaskCoreError`; new `Load(LoaderError)` for
+    the `load_config` loader's error, with fixed `Display` ("loading the configuration failed")
+    and no `source()`, because a TOML or `config` parse error quotes the refused line, secrets
+    included — `LoaderError`'s `Debug` shows only the error's Rust type, and the new
+    `ConfigCoreError::operator_detail()` returns an `OperatorDetail` whose `Display` is the full
+    text with every cause (the loader's line, column and reason), for the operator at startup
+    only, never for a client or any user-facing surface; `Store(String)` → `Store(source)`, built with
     `ConfigCoreError::store(error)`; `Json(serde_json::Error)` → `Json(JsonCodecError)` (below)
     and no longer prints its source. The boxed sources are
     `BoxedError` (`Box<dyn Error + Send + Sync>`), so products `downcast_ref` their own error
@@ -1299,7 +1304,9 @@ cutover: stop old instances before the new one migrates. (#139)
     `TaskCoreError::codec`, `invalid_value` and `io` are removed.
     `ScheduledTaskImportError::InvalidTaskName` keeps `task_id` as a field but no longer prints it.
 
-  Product adoption (Drive and Yggdrasil): rewrite the `From<ConfigCoreError>` mapping arms
+  Product adoption (Drive and Yggdrasil): print `error.operator_detail()` (stderr or the
+  startup log) when `load_config` fails at startup instead of `{error}`, and never map a
+  `ConfigCoreError` into a client response through it; rewrite the `From<ConfigCoreError>` mapping arms
   (`InvalidValue { problem, .. }` and `InvalidStorageValue` → validation, `RejectedValue` →
   downcast the source to the product error, `UnknownKey { key }`, `Store(_)`, plus the new
   variants) and the `From<TaskCoreError>` arms (`Codec(_) | InvalidValue(_) | Io(_)` → the new

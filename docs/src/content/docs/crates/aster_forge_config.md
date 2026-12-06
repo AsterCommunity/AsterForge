@@ -30,8 +30,10 @@ let config: AppConfig = aster_forge_config::load_config(|| toml::from_str(input)
 ```
 
 loader 的错误必须是类型化错误（`std::error::Error + Send + Sync + 'static`），失败时成为
-`ConfigCoreError::Load` 的 source；`Display` 固定为 "the configuration could not be loaded"，解析器的原文
-（可能引用配置内容）只在 source 链里。Forge 配置段（`database`、`logging` 等）自身拒绝时返回
+`ConfigCoreError::Load(LoaderError)`：`Display` 固定为 "loading the configuration failed"，没有 `source()`，
+`Debug` 只显示 loader 错误的 Rust 类型。TOML 或 `config` crate 的解析错误会引用出错的那一行（可能含密钥），
+所以原文只能经 `error.operator_detail()` 读取：它返回的 `OperatorDetail` 的 `Display` 是完整文本（含行、列和原因），
+只在启动时打印到 stderr 或启动日志，永远不要返回给客户端、HTTP 响应或 API body。Forge 配置段（`database`、`logging` 等）自身拒绝时返回
 `ConfigCoreError::InvalidSection { section, source }`，source 是那个 crate 自己的错误类型，产品可以
 `downcast_ref` 取回。
 
@@ -818,7 +820,7 @@ Forge 返回 `ConfigCoreError`。它遵守 #307 的错误约定：`Display` 是�
 - `RejectedValue { key, source }`：产品 normalizer 或依赖校验器拒绝了值，source 是产品自己的错误（用 `ConfigCoreError::rejected_value(key, error)` 构造），映射时 `downcast_ref` 取回产品错误和它的文案。
 - `UnknownKey { key }` 可以映射为 404 或 400，取决于产品 API 语义；key 来自请求，只在字段里，不进 `Display`。
 - `InvalidDefinition { key, problem }`：registry 定义本身有问题（空 key、重复 key、未允许的 category），是产品接线错误。
-- `InvalidSetting { field, problem: ConfigSettingProblem }`：Forge 自有的静态配置设置被拒绝（例如 `config_sync.endpoint`、`cache.backend`、`observability.*`）；`InvalidSection { section, source }`：一个配置段用它自己的错误类型拒绝（`database` 的 `DbError`、`logging` 的 `LoggingConfigError`、`task consumer` 的 `TaskCoreError`，或产品段用 `ConfigCoreError::invalid_section` 包装自己的错误）；`Load(source)`：`load_config` 的 loader 失败。这三种都应在启动时让服务拒绝启动，并把 source 链打印给运维。
+- `InvalidSetting { field, problem: ConfigSettingProblem }`：Forge 自有的静态配置设置被拒绝（例如 `config_sync.endpoint`、`cache.backend`、`observability.*`）；`InvalidSection { section, source }`：一个配置段用它自己的错误类型拒绝（`database` 的 `DbError`、`logging` 的 `LoggingConfigError`、`task consumer` 的 `TaskCoreError`，或产品段用 `ConfigCoreError::invalid_section` 包装自己的错误）；`Load(LoaderError)`：`load_config` 的 loader 失败。这三种都应在启动时让服务拒绝启动，并用 `operator_detail()` 把完整原因打印给运维（只到 stderr 或启动日志）。
 - `Store(source)` 和 `Notification` 通常是内部错误或服务不可用。`Store` 由产品的 reload/store 回调用 `ConfigCoreError::store(error)` 构造，source 是产品错误。`Notification(ConfigNotificationError)` 的 `Display` 固定为 "config notification failed"，source 是原样透传的传输层错误（#307）：`Channel(RecvError)`（内存 notifier 的 broadcast 通道关闭或订阅者落后），或 `Redis(RedisEventBusError)`（feature `redis-pubsub`），后者里的 `RedisDriverError` 用 `is_unavailable()` 判断 Redis 是否不可达。整条链都不含 URL、密码或 Redis 回复。测试里伪造通知失败用 `ConfigNotificationError::Channel(RecvError::Closed).into()`。
 - `Json(JsonCodecError)` 通常是 validation error，除非发生在内部序列化路径。serde_json 的原文可能引用输入，所以 source 是脱敏的 `aster_forge_utils::json::JsonCodecError`：只显示方向、类别和行列号，原文只能经 `serde_error()` 取，不要记日志。
 

@@ -68,15 +68,15 @@ pub trait ConfigSections {
 /// their deserializer instead of duplicating that call sequence.
 ///
 /// # Errors
-/// Returns [`ConfigCoreError::Load`] with the loader's error as its source, or a section/root
-/// validation error.
+/// Returns [`ConfigCoreError::Load`] holding the loader's error (its text only through
+/// [`ConfigCoreError::operator_detail`]), or a section/root validation error.
 pub fn load_config<T, E, F>(loader: F) -> Result<T>
 where
     T: ConfigSections + ValidatableConfig,
     E: std::error::Error + Send + Sync + 'static,
     F: FnOnce() -> std::result::Result<T, E>,
 {
-    let config = loader().map_err(|error| ConfigCoreError::Load(Box::new(error)))?;
+    let config = loader().map_err(|error| ConfigCoreError::Load(LoaderError::new(error)))?;
     config.validate_sections()?;
     config.validate()?;
     Ok(config)
@@ -153,7 +153,7 @@ mod value;
 
 pub use error::{
     BoxedError, ConfigCoreError, ConfigDefinitionProblem, ConfigNotificationError,
-    ConfigSettingProblem, ConfigValueProblem, Result,
+    ConfigSettingProblem, ConfigValueProblem, LoaderError, OperatorDetail, Result,
 };
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};

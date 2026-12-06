@@ -85,9 +85,11 @@ pub enum ConfigCoreError {
         source: BoxedError,
     },
     /// The product's loader could not read or deserialize the configuration
-    /// ([`load_config`](crate::load_config)). The source is the loader's error.
-    #[error("the configuration could not be loaded")]
-    Load(#[source] BoxedError),
+    /// ([`load_config`](crate::load_config)). There is no `source()`: a parse error can quote a
+    /// config line, secrets included. The operator reads it at startup through
+    /// [`ConfigCoreError::operator_detail`].
+    #[error("loading the configuration failed")]
+    Load(LoaderError),
     /// A product's store or reload callback failed. The source is the product's error.
     #[error("the config store operation failed")]
     Store(#[source] BoxedError),
@@ -102,9 +104,89 @@ pub enum ConfigCoreError {
     Json(#[source] JsonCodecError),
 }
 
+/// The product loader's error inside [`ConfigCoreError::Load`], held so that no `Display`,
+/// `Debug` or `source()` of the error shows its text. `Debug` shows only the error's Rust type;
+/// [`ConfigCoreError::operator_detail`] is the one way to read the text.
+pub struct LoaderError {
+    error_type: &'static str,
+    raw: BoxedError,
+}
+
+impl LoaderError {
+    pub(crate) fn new<E>(error: E) -> Self
+    where
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        Self {
+            error_type: std::any::type_name::<E>(),
+            raw: Box::new(error),
+        }
+    }
+
+    /// The Rust type of the loader's error, such as `toml::de::Error`.
+    #[must_use]
+    pub const fn error_type(&self) -> &'static str {
+        self.error_type
+    }
+}
+
+impl std::fmt::Debug for LoaderError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LoaderError")
+            .field("error_type", &self.error_type)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The full text of a [`ConfigCoreError`], for the operator at startup only.
+///
+/// `Display` writes the error, then every cause: for [`ConfigCoreError::Load`] the loader's own
+/// message (with the line, column and parse reason) and its sources; for the other variants
+/// their `source()` chain. Print it to the console or the startup log when the service refuses
+/// to start. **Never return it to a client**, an HTTP response, an API body or any other
+/// user-facing surface: it may quote config values, secrets included.
+pub struct OperatorDetail<'a>(&'a ConfigCoreError);
+
+impl std::fmt::Display for OperatorDetail<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}", self.0)?;
+        let mut cause: Option<&(dyn std::error::Error + 'static)> = match self.0 {
+            ConfigCoreError::Load(loader) => {
+                write!(formatter, ": {}", loader.raw)?;
+                loader.raw.source()
+            }
+            other => std::error::Error::source(other),
+        };
+        while let Some(error) = cause {
+            write!(formatter, ": {error}")?;
+            cause = error.source();
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for OperatorDetail<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("OperatorDetail")
+            .field(self.0)
+            .finish()
+    }
+}
+
 /// The constructors of the variants with a source take the typed error itself, never text: a
 /// product passes its own error type, which it can downcast back when mapping.
 impl ConfigCoreError {
+    /// The full text of the error and its causes, for the operator at startup only (the
+    /// console or the startup log). Never return it to a client or any user-facing surface: for
+    /// [`Self::Load`] it includes the loader's message, which may quote config values, secrets
+    /// included. See [`OperatorDetail`].
+    #[must_use]
+    pub const fn operator_detail(&self) -> OperatorDetail<'_> {
+        OperatorDetail(self)
+    }
+
     /// The value of `key` broke `problem`.
     pub(crate) fn invalid_value_of(key: &str, problem: ConfigValueProblem) -> Self {
         Self::InvalidValue {
