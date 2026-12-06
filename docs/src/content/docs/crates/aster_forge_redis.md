@@ -40,10 +40,16 @@ Forge 内部 crate 依赖它时一律 `default-features = false`，不带 TLS fe
 - `RedisEndpoint`：完整 URL（`Url`），或不含 userinfo 的 base URL 加原始用户名、密码（`Credentials`，没有用户名只有密码就是无 ACL 用户的部署形式）。`Debug` 不输出 URL 和凭据。
 - `client(&endpoint) -> Result<redis::Client, RedisClientError>`：只构造客户端，不连接。
 - `connection_manager(client, RedisConnectionPolicy) -> Result<ConnectionManager, RedisClientError>`：按显式的响应超时、连接超时和重连延迟、次数上限建立 `ConnectionManager`。没有默认值，每个组件写明自己能容忍的延迟。
-- `RedisClientError`：`InvalidEndpoint`（base URL 与凭据无法组合）、`InvalidUrl`（redis-rs 拒绝 URL，原始错误是 source）、`Tls`（TLS endpoint 但没编译 TLS 后端，source 是 `TlsNotCompiled`）、`Connect`（首次连接失败或超时）。`Display` 从不包含 URL 或凭据。
+- `RedisClientError`：`InvalidEndpoint`（base URL 与凭据无法组合，source 是写明规则的 `UtilsError`）、`InvalidUrl`（redis-rs 拒绝 URL，source 是 `RedisDriverError`）、`Tls`（TLS endpoint 但没编译 TLS 后端，source 是 `TlsNotCompiled`）、`Connect`（首次连接失败或超时，source 是 `RedisDriverError`）。`Display`、`Debug` 和整条 source 链都不包含 URL 或凭据。
+- `RedisDriverError`：包住 `redis::RedisError` 的 newtype（#307）。redis-rs 的 `Display`/`Debug` 会带上被拒绝的 URL 参数值、服务端回复原文（可能引用命令参数）或底层 I/O、TLS 错误，所以这个类型只打印 `kind` 和服务端错误码（如 `WRONGTYPE`、`NOPERM`，只接受全大写的代码词），没有 `source()`。方法：
+  - `kind()`：redis-rs 的 `ErrorKind`。
+  - `is_unavailable()`：Forge 唯一的 Redis 不可用判断。I/O 错误、cluster 连接缺失，以及 `LOADING`、`TRYAGAIN`、`CLUSTERDOWN`、`MASTERDOWN`、`READONLY` 返回 `true`；命令、数据、认证和配置错误返回 `false`。它只陈述事实，降级、重试还是放弃由调用方决定。cache 的 fallback circuit、GCRA 启动检查，以及 events、config 的 Redis 错误都用它。
+  - `redis_error()`：原始错误，**绝不能写进日志或响应**，只用来读这个类型没暴露的结构化字段。
 - `pub use redis`：使用方经这里引用与构造时同一版本的 `redis` 类型。
 
 ## 测试
+
+- 单元测试：`RedisDriverError::is_unavailable` 对每种 kind 的判定；带密码和查询参数的 URL 被拒绝时，redis-rs 的原文含该值，而 `RedisDriverError` 和 `RedisClientError` 的 `Display`、`Debug` 不含；服务端回复只显示代码词；每个 `RedisClientError` 的 `source()` 能 downcast 到原类型；连不上的端口是 `Connect` 且 `is_unavailable()`。
 
 - `tls-two-rejected`：两个后端同时开启必须编译失败。
 - 默认（`rustls-aws-lc-rs`）、`tls-rustls-ring`、`tls-native`、`tls-none`：各自的单元测试，包括无 TLS 时 `rediss://` 的共享错误。两个 rustls 组合还跑 `tests/rediss_handshake.rs`：本地 rustls 服务端（显式指定 provider，不安装默认）与 `rediss://` 客户端完成握手和 `PING`，断言握手前没有进程默认 provider、握手后有，即全程没人安装。

@@ -52,6 +52,8 @@ use supervisor::{
 };
 
 #[cfg(test)]
+mod error_tests;
+#[cfg(test)]
 mod retry_tests;
 #[cfg(test)]
 mod tests;

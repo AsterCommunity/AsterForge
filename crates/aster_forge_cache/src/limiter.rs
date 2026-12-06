@@ -143,9 +143,10 @@ pub enum RedisEvictionPolicy {
 }
 
 /// Why [`GcraLimiter::new`] refused to start. Every case is a startup error: fix the deployment
-/// or the configuration, there is no fallback.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
+/// or the configuration, there is no fallback. A Redis failure is a
+/// [`RedisDriverError`](aster_forge_redis::RedisDriverError) source that prints only its kind and
+/// code.
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum GcraStartupError {
     /// The cache backend cannot decide GCRA acquisitions atomically.
     #[error("the cache backend cannot run GCRA rate limits")]
@@ -197,23 +198,38 @@ pub enum GcraStartupError {
     },
     /// Redis refused a command the startup checks need, with an error that is not an outage
     /// (for instance an ACL `NOPERM`).
+    #[cfg(feature = "redis")]
     #[error(
         "GCRA rate limits refuse to start: Redis refused {command}, which the startup checks \
-         need: {error}; allow it for the cache's Redis user"
+         need; allow it for the cache's Redis user"
     )]
     RedisCheckRefused {
         /// The command: `INFO server` or `INFO memory`.
         command: &'static str,
         /// Redis's error.
-        error: String,
+        #[source]
+        error: aster_forge_redis::RedisDriverError,
     },
-    /// Redis was unreachable, timed out or in a transient state while the startup checks ran.
-    #[error("GCRA rate limits could not run {command} at startup: Redis is unavailable: {error}")]
+    /// Redis was unreachable or in a transient state while the startup checks ran.
+    #[cfg(feature = "redis")]
+    #[error("GCRA rate limits could not run {command} at startup: Redis is unavailable")]
     RedisUnavailable {
         /// The command: `INFO server` or `INFO memory`.
         command: &'static str,
-        /// Redis's error, or the timeout.
-        error: String,
+        /// Redis's error.
+        #[source]
+        error: aster_forge_redis::RedisDriverError,
+    },
+    /// A startup check command got no answer within the cache's operation timeout.
+    #[error(
+        "GCRA rate limits could not run {command} at startup: Redis did not answer within \
+         {timeout_ms}ms"
+    )]
+    RedisTimedOut {
+        /// The command: `INFO server` or `INFO memory`.
+        command: &'static str,
+        /// The timeout in milliseconds.
+        timeout_ms: u64,
     },
 }
 
