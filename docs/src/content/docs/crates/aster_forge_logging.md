@@ -4,94 +4,168 @@ title: "aster_forge_logging"
 
 > API 参考：[docs.rs/aster_forge_logging](https://docs.rs/aster_forge_logging)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-`aster_forge_logging` 提供 Aster 服务共享的 tracing 初始化。它负责日志格式、日志目录、rolling appender 和 guard 返回，不负责产品日志字段和审计事件。
+`aster_forge_logging` 是 Forge 唯一的日志 API（#295），也负责产品启动时安装日志：
 
-## 适用场景
+- 事件和 span 宏、`Span`、`Instrument`、脱敏类型 `Sensitive<T>`、共享字段名；
+- `[logging]` 配置段 `LoggingConfig` 及其校验；
+- 产品按 cargo feature 选一次的输出，以及把只用 `log` 的第三方库接到同一条事件总线上的桥。
 
-- 服务启动时初始化 `tracing_subscriber`。
-- 控制日志等级。
-- 输出文本或 JSON 日志。
-- 按配置选择 stdout 或文件输出。
-- 持有 non-blocking appender guard，避免进程退出时丢日志。
+它是 L0 crate（RFC 0001），不依赖任何 Forge crate。`tracing` 只是它内部的事件总线：它不 re-export `tracing` 或 `log`，宏通过隐藏的 `__private` 路径展开。以后要换掉 `tracing`，只改这一个 crate。
 
-不适合放在这里的内容：
+不负责的内容：产品审计日志、request id 等业务上下文、指标上报（`aster_forge_metrics`）、HTTP 观测端点（`aster_forge_observability`）。
 
-- 产品审计日志。
-- request id 字段注入。
-- 用户行为事件。
-- 指标上报。
+## 记日志
+
+```rust
+use aster_forge_logging::{debug, warn};
+
+debug!(backend = "sqlite", max_connections, "SQLite PRAGMAs applied");
+warn!(mail_outbox_id, %error, "mail delivery failed; scheduled retry");
+```
+
+五个级别宏 `error!`、`warn!`、`info!`、`debug!`、`trace!` 的语法刻意收窄：
+
+| 写法 | 记录 |
+| --- | --- |
+| `name = value` | 基本类型（整数、浮点、`bool`、`&str`） |
+| `name = %value` | `Display` |
+| `name = ?value` | `Debug` |
+| `name`、`%name`、`?name` | `name = name` 的简写 |
+
+- 字段在前，最后是**必填**的字符串字面量消息，消息里不能有 `{` 或 `}`：值一律放字段。
+- 字段名是一个标识符，没有点号名、没有字符串名。
+- 没有 `target:`、`parent:`、`name:` 覆盖；target 永远是调用处的模块路径，产品按它过滤。
+
+span 框住一个工作单元：
+
+```rust
+use aster_forge_logging::{Instrument, record, span};
+
+let span = span!(DEBUG, "db_transaction", attempt, outcome = _);
+let result = async { /* … */ }.instrument(span.clone()).await;
+record!(span, outcome = "committed");
+```
+
+- `span!(LEVEL, "name", 字段…)`，`LEVEL` 是 `ERROR`、`WARN`、`INFO`、`DEBUG`、`TRACE`；`name = _` 声明之后用 `record!` 补的字段。
+- 异步代码用 `Instrument::instrument` / `in_current_span`；同步代码用 `span.enter()`，guard 不能跨 `.await`。
+- `with_current_dispatch()` 让 spawn 出去的 future 保持创建处的 dispatch，测试的捕获因此能跟到子任务里。
+- 不提供 `#[instrument]`：它默认用 `Debug` 记录所有参数，正是要堵住的泄漏路径。真有需要再加 proc macro，强制 `skip_all`。
+- `enabled!(LEVEL)` 用来保护只为日志才做的工作，比如为一个耗时字段读时钟。
+
+### 零开销
+
+宏展开成直接调用 `tracing::event!` / `span!`，外加对字段名和消息的 `const _` 断言。断言在 `cargo check` 时求值，运行时没有代码。级别关闭时不求值任何字段表达式、不分配，`record!` 对关闭的 span 也不求值：`macros/tests.rs` 在只开 WARN 的 subscriber 下调用 1000 次，计数为 0。release 汇编和直接写 `tracing::info!` 逐条相同。
+
+### 编译期检查
+
+- 字段名在 `fields::DENIED` 里（`password`、`token`、`code`、`email`、`to`、`from`、`subject`、`path`、`url`、`value` 等，精确匹配）就编译失败，事件、span、`record!` 和简写形式都一样。`template_code`、`error_kind` 这类精确的名字可以用。没有逃生口：改成说清楚值是什么的名字（`temp_dir`、`route`、`endpoint_host`）。
+- 消息带 `{`/`}`、缺消息、用了不支持的语法，都编译失败。
+- `Sensitive<T>`：`Debug` 打印 `<redacted>`，没有 `Display`、没有 `Serialize`、不是字段值，所以 `%secret` 和 `secret = s` 都编译不过，`?secret` 只打印 `<redacted>`。用 `expose()` / `into_inner()` 取值，review 能看到每一处。
+
+`fields` 模块的文档列出共享字段名（`backend`、`table`、`task_id`、`attempt`、`outcome`、`error_kind`、`*_ms` 等）和级别规则：Forge 返回给调用方的失败不再记 WARN/ERROR；INFO 只给运维默认想看的、每个进程或每次故障 O(1) 次的状态变化；新事件默认 DEBUG。
 
 ## Cargo 接入
 
 ```toml
 [dependencies]
+# 产品：选输出
 aster_forge_logging = { git = "https://github.com/AsterCommunity/AsterForge" }
+# Forge crate 和库：只用 API，不选输出
+aster_forge_logging = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false }
 ```
 
-当前没有 feature flag。
+| Feature | 内容 |
+| --- | --- |
+| `fmt`（默认） | tracing-subscriber 的 fmt 输出：text 或 JSON，写 stdout 或（滚动）文件，后台非阻塞写入 |
+| `log` | 把每个事件连同 span 上下文转发给一个 `log::Log`（`fast_log` 等），见[转发到 log](#转发到-log) |
+| `test-support` | `test_support::CapturedLogs`，只用于 dev-dependencies |
+
+以后的 OTLP、journald 也是各自一个 feature、一个 `OutputConfig` 变体。
 
 ## 配置
 
-核心类型：
+```toml
+[logging]
+level = "info"                     # off | error | warn | info | debug | trace
+targets = { aster_forge_db = "debug", "sqlx::query" = "warn" }
 
-- `LoggingConfig`
-- `LoggingInitResult`
-- `init_logging(config)`
+[[logging.outputs]]
+kind = "console"
+format = "text"                    # text | json
 
-`LoggingConfig` 可以直接嵌进产品的启动配置结构：
-
-```rust
-#[derive(serde::Deserialize)]
-struct Config {
-    #[serde(default)]
-    logging: aster_forge_logging::LoggingConfig,
-}
+[[logging.outputs]]
+kind = "file"
+path = "logs/aster.log"
+format = "json"
+rotation = "daily"                 # never | hourly | daily（默认 daily）
+retention = 7                      # 保留的滚动文件数，或 "all"；默认 5，只能配合滚动
 ```
 
-典型初始化：
+- 整段省略等于 `level = "info"` 加一个 text 控制台输出。
+- `level`、`format`、`rotation` 是枚举，写错的值在解析时就被拒绝；未知键也被拒绝，所以旧形状（顶层的 `format`、`file`、`enable_rotation`、`max_backups`）加载失败而不是被悄悄忽略。
+- `LoggingConfig::validate()` 检查其余规则：至少一个输出；输出的 feature 已编译（错误里写明要开哪个 feature）；控制台和 `log` 输出各最多一个；文件路径不重复且以 UTF-8 文件名结尾；`retention` 只能配合滚动；`targets` 的键是模块路径。
+- 产品根配置直接嵌入 `LoggingConfig`，打开 `aster_forge_config` 的 `logging` feature，`load_config` 就在加载时跑这些规则（见 [aster_forge_config](/crates/aster_forge_config/#配置段校验契约)）。
+- 滚动文件名把日期放在主名和扩展名之间：`logs/aster.log` → `logs/aster.2026-12-06.log`。清理按 tracing-appender 的规则删除同目录下以主名开头、以扩展名结尾的旧文件（这里是 `aster*log`），所以日志目录里不要放会撞上这个前缀和后缀的其他文件。
+
+### 过滤和 `RUST_LOG`
+
+过滤只有 `target=level` 一种语义：默认级别加按模块路径前缀匹配的目标级别，最长匹配优先；不支持 span、字段指令和正则（Q-L3）。
+
+- `RUST_LOG` 有效时**整体替换** `level` 和 `targets`，语法是逗号分隔的 `level` 或 `target=level`，级别不分大小写。没写裸级别时，只记录列出的目标。启动后以 INFO 记一次 "RUST_LOG replaces logging.level and logging.targets"，带 `rust_log` 字段。
+- `RUST_LOG` 无效（未知级别、不是模块路径的 target、`a[span]=debug` 这类指令、非 Unicode）时拒绝启动，错误写出出错的那一条（Q-L2）。空白值等同未设置。
+
+## 初始化
 
 ```rust
-let logging = aster_forge_logging::init_logging(&aster_forge_logging::LoggingConfig {
-    level: "info".to_string(),
-    format: "text".to_string(),
-    file: "logs/aster.log".to_string(),
-    enable_rotation: true,
-    max_backups: 5,
-});
+let _logging = aster_forge_logging::Logging::from_config(&config.logging).init()?;
+// 持有 `_logging` 直到进程退出：drop 时冲刷并停止写入线程，冲刷 `log` 目标
 ```
 
-`file` 为空字符串时输出到 stdout。`format` 为 `"json"` 时输出 JSON，其他值使用 text formatter。`RUST_LOG` 会覆盖 `level`，并通过 `LoggingInitResult::warning` 返回提示；`RUST_LOG` 值无效时同样告警并回落到配置的 `level`（"未设置" 与 "无效" 可区分，不会让运维误以为覆盖生效）。全局 subscriber 已存在时（嵌入式运行时、同进程测试）保留现有 subscriber 并告警，不再 panic。
+`init` 校验配置段、解析过滤、打开每个输出，然后先装 `tracing-log` 桥（只用 `log` 的库，比如 reqwest、rustls，通过它进入同一条总线），再装全局 subscriber。以下情况都返回 `LoggingInitError`，服务不应继续启动（Q-L1）：
 
-`LoggingInitResult` 持有 guard，产品 entrypoint 必须保存它到进程结束，不能初始化完立刻 drop。
+| 变体 | 情况 |
+| --- | --- |
+| `Config` | 配置段不合规 |
+| `RustLog` | `RUST_LOG` 无效 |
+| `File` | 文件或目录无法创建、打开 |
+| `SubscriberInstalled` | 已有全局 tracing subscriber |
+| `LogLoggerInstalled` | 已有全局 `log` logger，桥装不上 |
+| `LogTargetMissing` / `LogTargetUnused` / `LogLoggerMissing` | `log` 输出与 `LogTarget` 不匹配（feature `log`） |
 
-## JSON 日志
+原来的 `init_logging` 和 `LoggingInitResult::warning` 已删除：文件打不开不再回落 stdout，重复安装和无效 `RUST_LOG` 不再只是告警。
 
-JSON 格式适合容器和集中日志系统。产品侧应该决定：
+### 转发到 log
 
-- deployment 默认是 text 还是 json。
-- 是否把 request id、user id、task id 写入 span。
-- 是否需要按环境覆盖日志等级。
+配置里写 `kind = "log"`，代码里用 `Logging::log_target` 给出目标：
 
-Forge 只初始化 subscriber，不定义业务 span 字段。
+- `LogTarget::Logger(Box<dyn log::Log>)`：产品把 logger 交给 Forge，**不要**自己装成全局 logger。Forge 把桥装成全局 `log` logger，再直接调用这个 logger，所以只用 `log` 的库的事件也带 span 上下文。这个 logger 自己不能再通过 `log` 宏记日志，否则会绕回来。
+- `LogTarget::Installed`：产品已经全局安装了自己的 logger。Forge 转发到 `log::logger()`，不装桥；只用 `log` 的库直接到达产品的 logger，没有 span 上下文。没有装 logger 时初始化失败。
 
-## 错误边界
+每条 `log::Record` 带事件的 target、模块、文件和行号；消息前缀是 span 路径（`migrations:migrator: Applying all pending migrations`），给只打印消息的 logger 看；key-value 里依次是每个 span 的字段 `span.field` 和事件自己的字段（Q-L5）。被级别过滤掉的事件到不了这个输出。
 
-日志初始化失败通常是启动期错误。产品可以选择：
+**`fast_log`（1.7.10）只能用 `Installed`**：`fast_log::init` 把 logger 放在进程级静态变量里并直接调用 `log::set_logger`，`Logger::log` 读的也是这个全局实例，没有不安装就交出 logger 的 API。所以先 `fast_log::init(..)`，再 `log_target(LogTarget::Installed)`。另外 `fast_log` 只格式化消息、不输出 key-value，span 路径前缀因此是它能看到的唯一上下文。
 
-- 文件日志失败则降级 stdout。
-- 或者直接启动失败。
+## 测试
 
-无论选哪种，都应该在启动日志里明确记录。
+开 `test-support`（只放 dev-dependencies）：
 
-## 测试要求
+```rust
+use aster_forge_logging::test_support::CapturedLogs;
 
-- text/json 配置能初始化。
-- 文件日志启用时 guard 被保存。
-- 非法 level 或 format 的产品配置能被拒绝或降级。
+let logs = CapturedLogs::new();
+logs.capture(|| aster_forge_logging::debug!(attempt = 2_u32, "retry scheduled"));
+assert_eq!(logs.events()[0].field("attempt"), Some("2"));
+assert!(!logs.text().contains("secret-value"));
+```
+
+- 捕获只作用于 `capture` 的闭包或 `capture_future` 的 future，不装全局 subscriber，测试可以并行。
+- 捕获所有级别，所以能证明某个值在 TRACE 也不出现。
+- `events()` 给结构化的级别、target、消息、字段和外层 span；`text()` 每个事件一行。
+- 测试不需要依赖 `tracing` 或 `tracing-subscriber`。
 
 ## 参考项目
 
-- AsterDrive：容器部署和运维文档里的日志配置。
+- AsterDrive：容器部署和运维文档里的日志配置，接入时要换成新的配置段形状。
 - AsterYggdrasil：轻量服务启动链路里如何保存 logging guard。
 
-当前 `init_logging()` 直接安装全局 subscriber，不提供可组合 OTel layer 或 OTLP logs exporter。可组合 layers、trace_id/span_id 关联由 [#45](https://github.com/AsterCommunity/AsterForge/issues/45) 跟踪；已接入本地日志不等于已接入 traces。
+本地日志接入不等于 traces：OTLP logs 输出和 trace_id/span_id 关联由 [#45](https://github.com/AsterCommunity/AsterForge/issues/45) 跟踪。

@@ -33,13 +33,24 @@ endpoint = ""
 topic = "{{project-name}}.config_reload"
 
 [logging]
-# level examples: "info", "debug", "warn", "error", "tower_http=debug,{{crate_name}}=debug".
+# One of "off", "error", "warn", "info", "debug", "trace". A valid RUST_LOG ("info,sqlx=warn")
+# replaces level and targets; an invalid one stops startup.
 level = "info"
-# format examples: "text", "json".
+# Per-module levels, e.g. { {{crate_name}} = "debug", "sqlx::query" = "warn" }.
+targets = {}
+
+[[logging.outputs]]
+kind = "console"
+# "text" or "json".
 format = "text"
-file = ""
-enable_rotation = false
-max_backups = 5
+
+# A file output; relative paths resolve from this file's directory.
+# [[logging.outputs]]
+# kind = "file"
+# path = "logs/{{project-name}}.log"
+# format = "json"
+# rotation = "daily"   # "never", "hourly" or "daily"
+# retention = 7        # rotated files kept, or "all"
 
 [observability.prometheus]
 # Mounts /health/metrics; requires a build with the `metrics` feature. Off by default.

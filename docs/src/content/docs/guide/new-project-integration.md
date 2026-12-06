@@ -34,7 +34,7 @@ cargo generate --path templates/aster-service-actix \
 
 生成项目会跟踪 `frontend-panel/generated/openapi.json` 和 `frontend-panel/src/types/api.generated.ts`。Rust CI 分成 format/clippy、OpenAPI 与 SDK drift、coverage、PostgreSQL/MySQL integration backend 四组 job；API schema 变化后必须同时运行 OpenAPI 测试和 `bun run generate-api`。
 
-模板生成阶段只暴露 `package_description` 和 `server_port`。Forge 依赖源固定为官方 Git 仓库；其余 server、database、cache、config sync 和 logging 设置使用保守默认值；`database.url` 和 `config_sync.topic` 默认由项目名派生，`logging.file` 默认为空且不开启日志轮转。生成后仍可在 `data/config.toml` 或环境变量中覆盖这些配置。生成后的 `AppConfig` 保留这些分组，后续接入真实 config loader 时不需要再重排结构。
+模板生成阶段只暴露 `package_description` 和 `server_port`。Forge 依赖源固定为官方 Git 仓库；其余 server、database、cache、config sync 和 logging 设置使用保守默认值；`database.url` 和 `config_sync.topic` 默认由项目名派生，日志默认只有一个 text 控制台输出（`[[logging.outputs]]`），不写文件。生成后仍可在 `data/config.toml` 或环境变量中覆盖这些配置。生成后的 `AppConfig` 保留这些分组，后续接入真实 config loader 时不需要再重排结构。
 
 生成后的服务启动时由 Forge 的迁移器创建 Forge 拥有的基础设施表：`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`。产品表继续作为新的 migration module 加在产品仓库里，不要把业务实体迁进 Forge。
 
@@ -141,11 +141,10 @@ async fn main() -> std::io::Result<()> {
         env!("CARGO_PKG_VERSION"),
         env!("CARGO_PKG_REPOSITORY"),
     ));
-    let logging = aster_forge_logging::init_logging(&logging_config());
-    let _log_guard = logging.guard;
-    if let Some(warning) = logging.warning {
-        tracing::warn!(%warning, "logging initialization warning");
-    }
+    // 配置段无效、RUST_LOG 无效、日志文件打不开、已有全局 subscriber 时都拒绝启动；guard 持有到进程退出。
+    let _logging = aster_forge_logging::Logging::from_config(&logging_config())
+        .init()
+        .map_err(to_io_error)?;
 
     let state = runtime::assembly::prepare_state().await.map_err(to_io_error)?;
     let state = actix_web::web::Data::new(state);
