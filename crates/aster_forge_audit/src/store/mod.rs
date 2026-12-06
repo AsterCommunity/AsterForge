@@ -861,10 +861,10 @@ where
 /// The key was taken when the insert ran and is free now: the row was deleted in between. A
 /// retry inserts it.
 fn key_disappeared() -> AuditLogStoreError {
-    AuditLogStoreError::Database(DbError::database_operation_classified(
-        "the audit log row holding the idempotency key disappeared",
-        DatabaseErrorKind::SerializationFailure,
-    ))
+    AuditLogStoreError::Database(DbError::Inferred {
+        kind: DatabaseErrorKind::SerializationFailure,
+        what: "the audit log row holding the idempotency key disappeared",
+    })
 }
 
 /// A validated batch: one entry per distinct key, in the order of each key's first request.

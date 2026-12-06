@@ -157,13 +157,13 @@ let ready = run_product_migrations::<Migrator>(
 | current | 记录的条目都属于扩展进来的集合 | 运行缺失的条目 |
 | unknown | 记录了扩展进来的集合里没有的条目（更新的 Forge、另一条发布线，或这次没有扩展的领域；也包括改用领域前缀之前的旧条目名，它们未发布，不做迁移） | 什么都不运行，返回 `ForgeMigrationsError::UnknownHistory`，提示从受支持的发布线升级、扩展缺失的领域或恢复备份 |
 
-`run_product_migrations` 的错误都是 `ForgeMigrationsError`，每个变体对应一个步骤：
+`run_product_migrations` 的错误都是 `ForgeMigrationsError`，每个变体对应一个步骤。`Display` 只写步骤，原因是类型化的 `source()`（#305）；驱动失败是 `aster_forge_db::DriverError`，只打印阶段、错误码和分类，不带驱动文本。迁移自己的错误文本（失败语句的驱动消息、产品 migration 的 `DbErr`、被拒绝的旧表导入，例如键冲突）由 `ForgeMigrationsError::operator_detail()`（`MigrationLockError` 也有）给出：返回 `aster_forge_utils::error::OperatorDetail<'_>`，通过 `Display` 输出整条错误链和驱动原文。它**只给启动时的运维人员看（控制台或启动日志），绝不能返回给客户端、HTTP 响应、API 错误体或任何面向用户的地方**，里面可能有 SQL 片段、值和连接信息。启动迁移失败时，把它打到 stderr 或启动日志，再以非零状态退出（模板 `aster-service-actix` 的 `report_migration_failure` 就是这样做的）。各步骤：
 
 - `Assembly(ForgeMigrationsAssemblyError)`：集合组装错误（`DuplicateDomain`、`InvalidEntryName`、`DuplicateEntry`），在访问数据库之前返回。
 - `UnknownHistory(UnknownForgeMigrations { unknown })`：见上表。
-- `History(DbErr)`：读取历史失败。
-- `Lock(DbErr)`：获取或释放锁、提交迁移失败。
-- `ForgeEntries(DbErr)` / `ProductMigrations(DbErr)`：Forge 条目或产品 migration 失败。只有整次运行在一个外层事务里时才整体回滚：SQLite，以及默认设置下的 PostgreSQL。PostgreSQL 用 `MigrationLockOptions::with_postgres_transaction(false)` 关掉外层事务时，以及 MySQL（DDL 逐条自动提交）上，失败之前已完成的条目会保留并记录在历史里，下次启动只跑剩下的；恢复前先看两张历史表（`aster_forge_migrations`、`seaql_migrations`）确认实际状态。
+- `History(DriverError)`：读取历史失败。
+- `Lock(MigrationLockError)`：获取或释放锁、开启或提交迁移事务失败。`MigrationLockError::Timeout` 表示另一个实例在整个等待时间内都持有迁移锁（MySQL 的 `GET_LOCK` 等满 `mysql_timeout_seconds`，SQLite 的 `BEGIN IMMEDIATE` 等满 busy timeout），产品可以据此提示“另一个实例正在迁移”。
+- `ForgeEntries(DriverError)` / `ProductMigrations(DriverError)`：Forge 条目或产品 migration 失败。只有整次运行在一个外层事务里时才整体回滚：SQLite，以及默认设置下的 PostgreSQL。PostgreSQL 用 `MigrationLockOptions::with_postgres_transaction(false)` 关掉外层事务时，以及 MySQL（DDL 逐条自动提交）上，失败之前已完成的条目会保留并记录在历史里，下次启动只跑剩下的；恢复前先看两张历史表（`aster_forge_migrations`、`seaql_migrations`）确认实际状态。
 - `Pending(ForgeMigrationsPending { not_applied })`：校验历史时发现未应用的条目。
 - `Schema(SchemaCheckError)`：表结构校验发现缺口（例如迁移后被手工删掉的列），或读不了 catalog。
 
@@ -242,7 +242,7 @@ Forge 表有、旧行没有的列用 `DerivedColumn { column, value }` 描述，
    - 完成后重跑，发现没有旧表（`NoLegacyTable`）；
    - 在复制和删除之间中断后重跑，发现行都已存在，只删表（`Imported { inserted: 0, already_present }`）。
 
-全新安装时，旧 migration 建出空表，导入什么也不搬，直接删掉它们。短期状态（租约、登录流程、待用 token）不导入：用 `discard(manager)` 只删除旧表。`runtime_leases` 推荐 discard。错误可直接 `?` 成 `DbErr`。
+全新安装时，旧 migration 建出空表，导入什么也不搬，直接删掉它们。短期状态（租约、登录流程、待用 token）不导入：用 `discard(manager)` 只删除旧表。`runtime_leases` 推荐 discard。错误可直接 `?` 成 `DbErr`：语句失败（`LegacyImportError::Database(DriverError)`）交回驱动原本的 `DbErr`，其他拒绝变成 `DbErr::Migration`。
 
 采用版本需要硬切换：旧实例读写旧表，新实例迁移之前必须全部停止。
 
@@ -271,7 +271,7 @@ aster_forge_db_migration = {
   `cargo tree -e features -i aster_forge_db`
   ```
 
-- 一个后端都不开也能编译；数据库 URL 在配置校验时被 `DbError::BackendNotCompiled` 拒绝。没编进的后端的连接交给 `with_migration_lock` 时，返回 unsupported backend 的 `DbErr`。
+- 一个后端都不开也能编译；数据库 URL 在配置校验时被 `DbError::BackendNotCompiled` 拒绝。没编进的后端的连接交给 `with_migration_lock` 时，返回 `MigrationLockError::UnsupportedBackend { backend }`。
 - 领域 crate 依赖这个 crate 时 `default-features = false`，不开后端；它们的测试在 dev-dependencies 里像产品一样选后端。
 
 **已知上游限制**：sea-orm-migration 2.0.4 依赖 sea-orm 时没有写 `default-features = false`，所以任何带这个 crate 的构建都会带上 sea-orm 的默认 feature（`with-json`、`with-uuid`、`with-time`、`with-rust_decimal`、`stream`、`sqlite-use-returning-for-3_35`）和 `schema-sync`（sea-schema）。实测多 14 个 crate、每个二进制大 0.18 到 0.39 MB；行为上的影响只有 SQLite 的 `RETURNING`，而 `aster_forge_db` 的 `sqlite` feature 已经显式开启它，有没有 migration 都一样。Forge 不用 `[patch]` 绕过：`[patch]` 只对 Forge 自己的 workspace 生效，测试会和产品构建不一致。
@@ -324,7 +324,7 @@ let options = aster_forge_db_migration::MigrationLockOptions::new(
 .with_mysql_timeout_seconds(300);
 ```
 
-MySQL namespace 必须为 1 到 64 字节且不得包含 NUL。timeout 必须能转换为有符号 64 位整数。非法配置会在打开事务前返回 `DbErr`。
+MySQL namespace 必须为 1 到 64 字节且不得包含 NUL。timeout 必须能转换为有符号 64 位整数。非法配置在访问数据库前返回 `MigrationLockError::InvalidOptions(MigrationLockOptionsProblem)`（`NamespaceLength`、`NamespaceContainsNul`、`MysqlTimeoutOutOfRange`）。
 
 ## Schema helper
 
@@ -389,7 +389,19 @@ aster_forge_db_migration::execute_sqlite_statements(
 
 ## 错误边界
 
-Callback 失败且清理成功时，原始 callback `DbErr` 会保持不变。锁申请、锁释放、commit 和 rollback 失败属于基础设施错误，由产品启动边界映射成产品日志或退出错误。Callback 与 MySQL lock release 同时失败时，返回错误会同时保留两部分信息。
+`with_migration_lock` 返回 `MigrationLockError`：
+
+| 变体 | 含义 |
+| --- | --- |
+| `InvalidOptions(MigrationLockOptionsProblem)` | 选项不合法，没有访问数据库 |
+| `UnsupportedBackend { backend }` | 这个构建没有该后端的迁移锁 |
+| `Timeout` | 另一个实例在整个等待时间内持有迁移锁 |
+| `NotHeld` | MySQL `RELEASE_LOCK` 发现锁不属于迁移会话 |
+| `UnexpectedResult { step }` | 锁查询没有返回行、返回 `NULL` 或类型不对 |
+| `Database(DriverError)` | 连接锁会话、锁语句、开启或提交迁移事务失败 |
+| `Migration(DriverError)` | callback 失败；`driver()` 是 callback 原样返回的 `DbErr` |
+
+Callback 失败时回滚失败只记日志，返回的仍是 callback 的错误。Callback 与 MySQL lock release 同时失败时返回 callback 的错误，release 失败记 warn 日志；随后关闭专用会话会释放锁。这些错误由产品启动边界映射成产品日志或退出错误，不使用文本匹配。
 
 产品不需要再包一层只做透传的 migration helper。只有注入稳定 lock key、选择 migration history 分支、记录产品指标或映射产品启动错误时，才保留产品侧 adapter。
 

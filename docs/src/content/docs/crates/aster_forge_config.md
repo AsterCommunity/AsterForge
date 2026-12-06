@@ -388,7 +388,7 @@ store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出�
 | `UnregisteredSystemKey { key }` | `ensure_system_value_if_missing` 的 key 不在 registry 里（产品接线错误） |
 | `SensitivityOnSystemKey { key }`、`SensitivityRemoval { key }` | `upsert*` 的 `sensitivity` 被拒绝 |
 | `InvalidRegistry(ConfigCoreError)` | `ensure_defaults` 时 registry 的默认值不能通过 normalizer 或依赖校验 |
-| `Database(DbError)` | 数据库失败；驱动错误和重试分类在 `source()` 里，`Display` 不带驱动文本 |
+| `Database(DbError)` | 数据库失败；`DbError` 是 `source()`，带重试分类；`Display`、`Debug` 和整条链都不带驱动文本（#305） |
 
 ```rust
 fn map_store_error(error: aster_forge_config::SystemConfigStoreError) -> ProductError {

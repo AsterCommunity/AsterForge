@@ -251,17 +251,18 @@ async fn mail_outbox_store_reports_each_invalid_field_exactly() {
 #[test]
 fn database_errors_are_sources_not_display_text() {
     use std::error::Error as _;
-    let error = MailOutboxStoreError::from(DbError::database_operation("driver says no"));
+    let error = MailOutboxStoreError::from(DbError::from(sea_orm::DbErr::Custom(
+        "driver says no".to_owned(),
+    )));
     assert_eq!(
         error.to_string(),
         "the mail outbox database operation failed"
     );
     assert!(matches!(error, MailOutboxStoreError::Database(_)));
-    assert!(
-        error
-            .source()
-            .is_some_and(|source| source.to_string().contains("driver says no"))
-    );
+    // The driver text stays inside the `DriverError`: not in `Debug`, nor in any source (#261).
+    assert!(error.source().is_some());
+    let shown = rendered(&error);
+    assert!(!shown.contains("driver says no"), "{shown}");
 }
 /// The product error a dispatch pass returns in these tests: a store failure, or a delivery
 /// failure carried as the `DbError` the delivery callback returns.
@@ -744,7 +745,9 @@ async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
             &config,
             &crate::memory_sender(),
             |_delivery| async {
-                Err::<(), DispatchError>(DbError::non_retryable("smtp down").into())
+                Err::<(), DispatchError>(
+                    DbError::from(sea_orm::DbErr::Custom("smtp down".to_owned())).into(),
+                )
             },
             |_context, _attempt_count, _subject| async {},
             |_context, _attempt_count, _error_message| async {},
@@ -766,4 +769,16 @@ async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
         stored.last_error.as_deref(),
         Some(crate::MailDeliveryError::NotSent.to_string().as_str())
     );
+}
+
+/// Everything the error prints: its `Debug` and the `Display` of every error in its chain.
+fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut shown = format!("{error:?}");
+    let mut next = Some(error);
+    while let Some(error) = next {
+        shown.push('\n');
+        shown.push_str(&error.to_string());
+        next = error.source();
+    }
+    shown
 }

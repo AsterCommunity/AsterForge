@@ -29,7 +29,7 @@ fn the_database_rules_are_invalid_values() {
             Some("user".to_owned()),
             Some("secret-password".to_owned()),
         )))
-        .contains("invalid database connection configuration")
+        .contains("the database base URL cannot take the credentials")
     );
     let zero_pool = DatabaseConfigInput {
         pool_size: 0,

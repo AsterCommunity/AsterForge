@@ -114,12 +114,6 @@ SKIPPED_DIRS = frozenset({"tests", "benches", "examples", "fuzz", "test_support"
 EXCEPTIONS: dict[str, int] = {
     # R2, the source printed twice.
     # plan 4 (#305)
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::Assembly:R2": 1,
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::ForgeEntries:R2": 1,
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::History:R2": 1,
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::Lock:R2": 1,
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::ProductMigrations:R2": 1,
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::Schema:R2": 1,
     # plan 5 (redis, cache, events)
     # plan 6 (the remaining crates, one PR per domain)
     "crates/aster_forge_cloud_files/windows/src/error.rs:WindowsCloudFilesError::Native:R2": 1,
@@ -134,11 +128,6 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_mail/src/config.rs:MailConfigError:R3": 1,
     # plan 4 (#305)
     "crates/aster_forge_db/src/interleave.rs:InterleaveError::TaskPanicked:R3": 1,
-    "crates/aster_forge_db/src/lib.rs:DbError::CommitOutcomeUnknown:R3": 1,
-    "crates/aster_forge_db/src/lib.rs:DbError::DatabaseConnection:R3": 1,
-    "crates/aster_forge_db/src/lib.rs:DbError::DatabaseOperation:R3": 1,
-    "crates/aster_forge_db/src/lib.rs:DbError::DatabaseOperationClassified:R3": 1,
-    "crates/aster_forge_db/src/lib.rs:DbError::NonRetryable:R3": 1,
     "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsAssemblyError::DuplicateEntry:R3": 1,
     "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsAssemblyError::InvalidEntryName:R3": 1,
     # plan 5 (redis, cache, events)
@@ -182,8 +171,6 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_xml/src/error.rs:XmlError::InvalidXml:R3": 1,
     # R4, Debug over a driver error or a secret.
     # plan 4 (#305)
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError:R4": 4,
-    "crates/aster_forge_db_migration/src/legacy/import.rs:LegacyImportError:R4": 1,
     # plan 5 (redis, cache, events)
     # plan 6 (the remaining crates, one PR per domain)
     "crates/aster_forge_external_auth/src/providers/oauth2.rs:OAuth2TokenResponse:R4": 1,
