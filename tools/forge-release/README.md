@@ -25,7 +25,14 @@ versions.
    release plan. CI completion dispatches a separate workflow_dispatch run with
    that fixed SHA, because crates.io rejects workflow_run OIDC identities. The
    dispatched run repeats the same review and CI gates. A label or a plan file
-   alone does not authorize publication.
+   alone does not authorize publication. Before requesting credentials, the
+   dispatched run also requires the most recent completed Rust Full Validation
+   (`rust-full.yml`) run on master to be green and to cover the release inputs:
+   it ran on the release commit, or on an ancestor with no change since to a
+   released crate, the root Cargo.toml or Cargo.lock (#268, .github/CI.md
+   "Release automation"). Otherwise publish is skipped and the run fails with a
+   link to that run. To recover, dispatch `rust-full.yml` on master, wait for it
+   to pass, then rerun Publish Forge release plan with the full release SHA.
 5. The publisher checks the entire explicit batch, verifies normalized package
    archives, then uploads in dependency order, including versioned dev dependencies. Cargo performs its
    usual per-package build verification and registry visibility wait. The tool
