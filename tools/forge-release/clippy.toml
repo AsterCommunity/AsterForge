@@ -1,0 +1,9 @@
+# Clippy configuration for forge-release.
+#
+# forge-release is a standalone binary, outside the Forge workspace (`exclude` in the root
+# Cargo.toml), and is headed for aster-automation, where Forge and AsterACME will share it.
+# Clippy uses the nearest clippy.toml, so this file replaces the root one for the tool. The root
+# file's settings are Forge library contracts that do not apply here: the aster-automation managed
+# `disallowed-methods` block (SeaORM entry points and system clock reads) and the
+# `disallowed-types` ban on `anyhow::Error` and `eyre::Report` (#307). As a binary, the tool may
+# use anyhow. The MSRV comes from `rust-version` in Cargo.toml, so nothing needs to be set here.
