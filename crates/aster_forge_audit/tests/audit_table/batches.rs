@@ -1,0 +1,328 @@
+//! Batches: retries, conflicts, bind-parameter limits and failed chunks.
+
+use super::*;
+
+/// A batch retried after its response was lost creates nothing new, even rebuilt later; a batch
+/// overlapping stored entries creates only the missing ones; a key repeated inside a batch with
+/// the same content is one entry, stored with the first request's timestamp.
+pub(super) async fn a_retried_batch_creates_nothing_new(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
+        .expect("store");
+    let requests: Vec<AuditLogCreate> = (0..3)
+        .map(|index| AuditLogCreate {
+            idempotency_key: key(&format!("export:{index}")),
+            entity_id: Some(index),
+            ..request("export", at(index, 0))
+        })
+        .collect();
+    let outcome = store.create_many(requests.clone()).await.expect("batch");
+    assert_eq!(batch_entries(outcome), 3);
+    let stored = stored_entries(&store).await;
+    assert_eq!(stored.len(), 3);
+
+    let rebuilt: Vec<AuditLogCreate> = requests
+        .iter()
+        .map(|entry| AuditLogCreate {
+            created_at: at(900, 0),
+            ..entry.clone()
+        })
+        .collect();
+    let outcome = store.create_many(rebuilt.clone()).await.expect("the retry");
+    assert_eq!(batch_entries(outcome), 3);
+    assert_eq!(
+        stored_entries(&store).await,
+        stored,
+        "the retry created nothing and changed nothing"
+    );
+
+    let txn = transaction::begin(&database.db).await.expect("begin");
+    let outcome = store
+        .create_many_in(&txn, rebuilt.clone())
+        .await
+        .expect("the retry in a transaction");
+    assert_eq!(batch_entries(outcome), 3);
+    transaction::commit(txn).await.expect("commit");
+    assert_eq!(stored_entries(&store).await, stored);
+
+    let new = AuditLogCreate {
+        idempotency_key: key("export:3"),
+        ..request("export", at(3, 0))
+    };
+    let repeated = AuditLogCreate {
+        created_at: at(4, 0),
+        ..new.clone()
+    };
+    let outcome = store
+        .create_many(vec![
+            rebuilt[0].clone(),
+            new.clone(),
+            repeated,
+            rebuilt[2].clone(),
+        ])
+        .await
+        .expect("an overlapping batch");
+    assert_eq!(batch_entries(outcome), 3);
+    let after = stored_entries(&store).await;
+    assert_eq!(after.len(), 4, "only the missing entry was created");
+    assert_eq!(&after[..3], stored.as_slice());
+    assert_eq!(after[3].idempotency_key, new.idempotency_key);
+    assert_eq!(
+        after[3].created_at,
+        at(3, 0),
+        "the first request of the key"
+    );
+    database.cleanup().await;
+}
+
+/// A batch that conflicts, with a stored row or inside itself, writes nothing of the batch on
+/// the store's connection: its chunk's transaction rolls back. In a product transaction (here a
+/// lent `TransactionRef`) a conflict with a stored row may leave rows of the batch behind, so the
+/// product rolls back; a key repeated inside the batch is refused before any write, so the
+/// product's own entry may still commit.
+pub(super) async fn a_conflicting_batch_writes_nothing(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
+        .expect("store");
+    let stored = AuditLogCreate {
+        idempotency_key: key("payment.refund:1"),
+        ..request("payment.refund", at(0, 0))
+    };
+    let first = create(&store, &database.db, stored.clone())
+        .await
+        .expect("create")
+        .created();
+    let taken = AuditLogCreate {
+        details: Some(r#"{"amount":2}"#.to_owned()),
+        ..stored
+    };
+    let repeated_differently = AuditLogCreate {
+        idempotency_key: key("payment.refund:2"),
+        ..request("payment.refund", at(1, 0))
+    };
+    let batches = [
+        vec![
+            request("new", at(2, 0)),
+            taken.clone(),
+            request("new", at(3, 0)),
+        ],
+        vec![
+            request("new", at(2, 0)),
+            repeated_differently.clone(),
+            AuditLogCreate {
+                user_id: 1,
+                ..repeated_differently
+            },
+        ],
+    ];
+    let mut expected = vec![first];
+    for (index, requests) in batches.into_iter().enumerate() {
+        let failure = store
+            .create_many(requests.clone())
+            .await
+            .expect_err("a conflict");
+        assert_eq!(
+            failure.unconfirmed, requests,
+            "one chunk: nothing confirmed"
+        );
+        let error = failure.error;
+        assert!(
+            matches!(error, AuditLogStoreError::IdempotencyConflict),
+            "batch {index}: {error:?}"
+        );
+        assert_eq!(stored_entries(&store).await, expected, "batch {index}");
+
+        // In a product transaction, lent as a `TransactionRef` (no savepoint possible).
+        let txn = transaction::begin(&database.db).await.expect("begin");
+        let product = store
+            .create_in(&txn, request("product.write", at(5, 0)))
+            .await
+            .expect("the product's own entry")
+            .created();
+        let error = store
+            .create_many_in(&transaction::TransactionRef::new(&txn), requests)
+            .await
+            .expect_err("a conflict in the product transaction");
+        assert!(
+            matches!(error, AuditLogStoreError::IdempotencyConflict),
+            "batch {index}: {error:?}"
+        );
+        if index == 0 {
+            // A conflict with a stored row may leave the batch's rows in the transaction: the
+            // product rolls back.
+            transaction::rollback(txn)
+                .await
+                .expect("the product rolls back");
+        } else {
+            // A key repeated inside the batch is refused before any write: the transaction
+            // holds only the product's entry and may commit.
+            assert_eq!(count_rows(&txn, TABLE).await, 2, "batch {index}");
+            transaction::commit(txn).await.expect("the product commits");
+            expected.push(product);
+        }
+        assert_eq!(
+            stored_entries(&store).await,
+            expected,
+            "batch {index}: nothing of the batch committed"
+        );
+    }
+    database.cleanup().await;
+}
+
+/// More requests than one statement can bind on any backend (6,000 rows of 12 columns, past
+/// `PostgreSQL`'s and `MySQL`'s 65,535 values and twice past `SQLite`'s 32,766): small requests
+/// like a writer's recovery queue.
+fn above_every_bind_limit(prefix: &str) -> Vec<AuditLogCreate> {
+    (0..6_000)
+        .map(|index| AuditLogCreate {
+            idempotency_key: key(&format!("{prefix}:{index}")),
+            entity_id: Some(index),
+            entity_name: None,
+            details: None,
+            user_agent: None,
+            ..request("replay", at(index, 0))
+        })
+        .collect()
+}
+
+/// A batch above every backend's bind-parameter limit is stored whole, on the store's
+/// connection (in chunks) and in a product transaction, and a replay of it
+/// creates nothing new.
+pub(super) async fn a_batch_above_the_bind_parameter_limit_is_stored(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
+        .expect("store");
+    let requests = above_every_bind_limit("replay");
+    let outcome = store
+        .create_many(requests.clone())
+        .await
+        .expect("a large batch");
+    assert_eq!(batch_entries(outcome), 6_000);
+    assert_eq!(count_rows(&database.db, TABLE).await, 6_000);
+    let outcome = store.create_many(requests).await.expect("the replay");
+    assert_eq!(batch_entries(outcome), 6_000);
+    assert_eq!(count_rows(&database.db, TABLE).await, 6_000, "nothing new");
+
+    let txn = transaction::begin(&database.db).await.expect("begin");
+    let outcome = store
+        .create_many_in(&txn, above_every_bind_limit("in-transaction"))
+        .await
+        .expect("a large batch in a transaction");
+    assert_eq!(batch_entries(outcome), 6_000);
+    transaction::commit(txn).await.expect("commit");
+    assert_eq!(count_rows(&database.db, TABLE).await, 12_000);
+    database.cleanup().await;
+}
+
+/// A chunk that fails stops the batch but keeps every chunk committed before it: the error
+/// names exactly the requests left unconfirmed, a suffix of the batch here, and writing them
+/// again (without the conflicting one) completes it.
+pub(super) async fn a_failed_chunk_keeps_the_chunks_before_it(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
+        .expect("store");
+    let requests = above_every_bind_limit("progress");
+    let last = requests.last().expect("a request").clone();
+    create(
+        &store,
+        &database.db,
+        AuditLogCreate {
+            details: Some("a different entry".to_owned()),
+            ..last.clone()
+        },
+    )
+    .await
+    .expect("the key the last request needs")
+    .created();
+    let failure = store
+        .create_many(requests.clone())
+        .await
+        .expect_err("the last chunk conflicts");
+    assert!(
+        matches!(failure.error, AuditLogStoreError::IdempotencyConflict),
+        "{failure:?}"
+    );
+    let unconfirmed = failure.unconfirmed;
+    let confirmed = requests.len() - unconfirmed.len();
+    assert!(confirmed > 0, "the chunks before the conflict committed");
+    assert_eq!(
+        unconfirmed.as_slice(),
+        &requests[confirmed..],
+        "the unconfirmed requests are the failed chunk and everything after it"
+    );
+    assert_eq!(
+        count_rows(&database.db, TABLE).await,
+        <i64 as TryFrom<usize>>::try_from(confirmed + 1).expect("small"),
+        "the confirmed chunks and the conflicting row, nothing of the failed chunk"
+    );
+    let retry: Vec<AuditLogCreate> = unconfirmed
+        .into_iter()
+        .filter(|request| request.idempotency_key != last.idempotency_key)
+        .collect();
+    store.create_many(retry).await.expect("the rest");
+    assert_eq!(count_rows(&database.db, TABLE).await, 6_000);
+    database.cleanup().await;
+}
+
+/// Concurrent batches of one set of requests, each on its own connection: each entry is stored
+/// exactly once, and every call succeeds, at the latest when it retries. `MySQL` may resolve the
+/// duplicate-key locks of overlapping batches with a deadlock; that error is retryable and a
+/// retry of the batch is safe, which is what the writers here do.
+pub(super) async fn concurrent_batches_store_each_entry_once(backend: Backend) {
+    const WRITERS: usize = 4;
+    let database = TestDatabase::new(backend).await;
+    migrate_audit(&database.db).await.expect("migrate");
+    let requests: Vec<AuditLogCreate> = (0..5)
+        .map(|index| AuditLogCreate {
+            idempotency_key: key(&format!("import:{index}")),
+            ..request("import", at(index, 0))
+        })
+        .collect();
+    let mut connections = Vec::new();
+    for _ in 0..WRITERS {
+        let connection = database.second_connection().await;
+        let store = AuditLogStore::connect(
+            &SchemaPreflight::new(&connection)
+                .require::<AuditLogStore>()
+                .run()
+                .await
+                .expect("preflight"),
+        )
+        .expect("store");
+        connections.push((connection, store));
+    }
+    let start = std::sync::Arc::new(tokio::sync::Barrier::new(WRITERS));
+    let mut writers = Vec::new();
+    for (_, store) in &connections {
+        let (store, requests, start) = (store.clone(), requests.clone(), start.clone());
+        writers.push(tokio::spawn(async move {
+            start.wait().await;
+            let mut attempts = 0;
+            loop {
+                attempts += 1;
+                match store.create_many(requests.clone()).await {
+                    Err(AuditLogBatchError {
+                        error: AuditLogStoreError::Database(error),
+                        ..
+                    }) if error.is_retryable() && attempts < 20 => {
+                        assert_eq!(
+                            error.database_error_kind(),
+                            Some(DatabaseErrorKind::Deadlock),
+                            "{error:?}"
+                        );
+                    }
+                    result => break result,
+                }
+            }
+        }));
+    }
+    for writer in writers {
+        let outcome = writer.await.expect("writer task").expect("batch");
+        assert_eq!(batch_entries(outcome), 5);
+    }
+    assert_eq!(count_rows(&database.db, TABLE).await, 5);
+    for (connection, _) in connections {
+        connection.close().await.expect("close");
+    }
+    database.cleanup().await;
+}

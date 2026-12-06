@@ -12,23 +12,25 @@
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 
-use aster_forge_api::CursorSlice;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, SubsecRound, Utc};
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait,
-    ExprTrait, Iterable, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
-    TryInsertResult, sea_query::Expr,
+    ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, Iterable,
+    QueryFilter, QuerySelect, Set, TryInsertResult,
 };
 
 pub(crate) mod digest;
 pub(crate) mod entity;
+mod entry;
+mod query;
 
 use digest::{REQUEST_DIGEST_BYTES, RequestFields, request_digest};
-use entity::{ActiveModel, Column, Entity, KeyColumn, Model};
+use entity::{ActiveModel, Column, Entity, KeyColumn};
+pub use entry::{AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreateOutcome, AuditLogEntry};
+pub use query::AuditLogQuery;
 
 /// The audit domain: the name of its migration set, the prefix of its migration entries
 /// (`com.astercosm.forge.audit/<entry>`) and [`AuditLogStore`]'s `ForgeStore::DOMAIN`.
@@ -164,150 +166,6 @@ impl AuditLogStoreError {
 
 type Result<T> = std::result::Result<T, AuditLogStoreError>;
 
-/// One stored audit log row.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AuditLogEntry {
-    /// Stable row id.
-    pub id: i64,
-    /// The idempotency key the row was created with (`legacy:<id>` for an imported legacy row).
-    pub idempotency_key: IdempotencyKey,
-    /// Actor user id. System events use `0`.
-    pub user_id: i64,
-    /// Stable action wire value.
-    pub action: String,
-    /// Target entity type.
-    pub entity_type: String,
-    /// Optional target entity id.
-    pub entity_id: Option<i64>,
-    /// Optional target entity display name.
-    pub entity_name: Option<String>,
-    /// Optional product-owned JSON detail payload.
-    pub details: Option<String>,
-    /// Optional client IP.
-    pub ip_address: Option<String>,
-    /// Optional user-agent.
-    pub user_agent: Option<String>,
-    /// Row creation timestamp.
-    pub created_at: DateTime<Utc>,
-}
-
-impl From<Model> for AuditLogEntry {
-    fn from(model: Model) -> Self {
-        Self {
-            id: model.id,
-            idempotency_key: model.idempotency_key.0,
-            user_id: model.user_id,
-            action: model.action,
-            entity_type: model.entity_type,
-            entity_id: model.entity_id,
-            entity_name: model.entity_name,
-            details: model.details,
-            ip_address: model.ip_address,
-            user_agent: model.user_agent,
-            created_at: model.created_at,
-        }
-    }
-}
-
-/// What [`AuditLogStore::create_in`] did with a request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[must_use = "an outcome tells whether this call recorded the entry"]
-pub enum AuditLogCreateOutcome {
-    /// The request stored a new row; the entry is that row.
-    Created(AuditLogEntry),
-    /// A row with the request's idempotency key was already stored, created from the same
-    /// request: an earlier attempt recorded it (its response may have been lost). Nothing was
-    /// written. The entry is the stored row, with the first attempt's `created_at`.
-    AlreadyPresent(AuditLogEntry),
-}
-
-impl AuditLogCreateOutcome {
-    /// The row, created now or earlier.
-    #[must_use]
-    pub fn entry(&self) -> &AuditLogEntry {
-        match self {
-            Self::Created(entry) | Self::AlreadyPresent(entry) => entry,
-        }
-    }
-
-    /// The row, created now or earlier.
-    #[must_use]
-    pub fn into_entry(self) -> AuditLogEntry {
-        match self {
-            Self::Created(entry) | Self::AlreadyPresent(entry) => entry,
-        }
-    }
-}
-
-/// What [`AuditLogStore::create_many`] and [`AuditLogStore::create_many_in`] stored.
-///
-/// It does not split the entries into created now and stored earlier: one multi-row insert
-/// cannot report that on `MySQL`, whose driver counts a skipped duplicate like an inserted row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct AuditLogBatchOutcome {
-    /// The distinct entries of the batch (requests repeating a key with the same content count
-    /// once), every one of them now stored: created by this call or by an earlier one.
-    pub entries: u64,
-}
-
-/// Why [`AuditLogStore::create_many`] stopped, and the requests it did not confirm.
-///
-/// The batch is stored in chunks of at most the backend's bind-parameter limit, each in its own
-/// transaction: every chunk committed before the failure stays stored. `unconfirmed` holds every
-/// request of the batch whose entry is not among them, in request order (all of them when the
-/// batch was refused before any write, for an invalid request or a key repeated with different
-/// content). It may include entries of the failed chunk that are stored after all, when the
-/// failure left the commit outcome unknown: writing the unconfirmed requests again is safe, since
-/// each carries its idempotency key.
-///
-/// `Display` and `Debug` show no record values, keys or driver text: `Display` the error's fixed
-/// text and how many requests are unconfirmed, `Debug` the error's variant and classification
-/// and the same count. The driver error stays reachable through `error`.
-#[derive(thiserror::Error)]
-#[error("an audit log batch stopped with {} requests unconfirmed", .unconfirmed.len())]
-pub struct AuditLogBatchError {
-    /// What stopped the batch.
-    #[source]
-    pub error: AuditLogStoreError,
-    /// The requests whose entries are not confirmed stored, in request order.
-    pub unconfirmed: Vec<AuditLogCreate>,
-}
-
-/// The same contract as `Display`: the error's variant and classification, never a record
-/// value, a key or driver text (a driver error can quote the values of a row).
-impl std::fmt::Debug for AuditLogBatchError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("AuditLogBatchError")
-            .field("error", &ErrorClass(&self.error))
-            .field("unconfirmed", &self.unconfirmed.len())
-            .finish()
-    }
-}
-
-/// An [`AuditLogStoreError`] shown without driver text.
-struct ErrorClass<'a>(&'a AuditLogStoreError);
-
-impl std::fmt::Debug for ErrorClass<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.0 {
-            AuditLogStoreError::InvalidEntry { field, problem } => formatter
-                .debug_struct("InvalidEntry")
-                .field("field", field)
-                .field("problem", problem)
-                .finish(),
-            AuditLogStoreError::IdempotencyConflict => formatter.write_str("IdempotencyConflict"),
-            AuditLogStoreError::Database(error) => formatter
-                .debug_struct("Database")
-                .field("kind", &error.database_error_kind())
-                .field("retryable", &error.is_retryable())
-                .field("commit_outcome_unknown", &error.commit_outcome_is_unknown())
-                .finish_non_exhaustive(),
-        }
-    }
-}
-
 /// Product-neutral request to insert one audit log row.
 ///
 /// A retry of a create is the same entry when it carries the same key and content. The store
@@ -434,27 +292,6 @@ impl StoredAuditLog {
             created_at: request.created_at,
         }
     }
-}
-
-/// Product-neutral cursor query for audit logs sorted by `(created_at, id)` descending.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AuditLogQuery<'a> {
-    /// Optional actor user id filter.
-    pub user_id: Option<i64>,
-    /// Optional action wire value filter.
-    pub action: Option<&'a str>,
-    /// Optional entity type wire value filter.
-    pub entity_type: Option<&'a str>,
-    /// Optional entity id filter.
-    pub entity_id: Option<i64>,
-    /// Optional inclusive lower created-at bound.
-    pub after: Option<DateTime<Utc>>,
-    /// Optional inclusive upper created-at bound.
-    pub before: Option<DateTime<Utc>>,
-    /// Requested page size. Clamped to `1..=200`.
-    pub limit: u64,
-    /// Cursor from the previous page, encoded as `(created_at, id)`.
-    pub cursor: Option<(DateTime<Utc>, i64)>,
 }
 
 /// The audit log store, over the connection of the `ForgeReady` it was connected from. Build it
@@ -644,81 +481,6 @@ impl AuditLogStore {
         create_rows_in(txn, &requests).await
     }
 
-    /// Counts rows created in `[start, end)`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the database operation fails.
-    pub async fn count_created_between(
-        &self,
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
-    ) -> Result<u64> {
-        Entity::find()
-            .filter(Column::CreatedAt.gte(start))
-            .filter(Column::CreatedAt.lt(end))
-            .count(&self.db)
-            .await
-            .map_err(database)
-    }
-
-    /// Counts rows for any of the supplied action wire values in `[start, end)`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the database operation fails.
-    pub async fn count_created_between_with_actions(
-        &self,
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
-        actions: &[&str],
-    ) -> Result<u64> {
-        if actions.is_empty() {
-            return Ok(0);
-        }
-        Entity::find()
-            .filter(Column::CreatedAt.gte(start))
-            .filter(Column::CreatedAt.lt(end))
-            .filter(Column::Action.is_in(actions.iter().copied()))
-            .count(&self.db)
-            .await
-            .map_err(database)
-    }
-
-    /// Counts distinct positive user ids for any supplied action wire value in `[start, end)`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the database operation fails.
-    pub async fn count_distinct_users_created_between_with_actions(
-        &self,
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
-        actions: &[&str],
-    ) -> Result<u64> {
-        if actions.is_empty() {
-            return Ok(0);
-        }
-        let count = Entity::find()
-            .select_only()
-            .column_as(
-                Expr::col(Column::UserId).count_distinct(),
-                "distinct_user_count",
-            )
-            .filter(Column::CreatedAt.gte(start))
-            .filter(Column::CreatedAt.lt(end))
-            .filter(Column::Action.is_in(actions.iter().copied()))
-            .filter(Column::UserId.gt(0))
-            .into_tuple::<i64>()
-            .one(&self.db)
-            .await
-            .map_err(database)?
-            .unwrap_or(0);
-
-        // `COUNT(DISTINCT ..)` is never negative.
-        Ok(u64::try_from(count).unwrap_or(0))
-    }
-
     /// Deletes rows created before the supplied cutoff and returns how many were deleted.
     ///
     /// # Errors
@@ -731,71 +493,6 @@ impl AuditLogStore {
             .await
             .map_err(database)?;
         Ok(result.rows_affected)
-    }
-
-    /// Finds audit logs with shared cursor filtering, newest first.
-    ///
-    /// The total and the page are read in one read-only snapshot
-    /// (`aster_forge_db::transaction::with_read_snapshot`), so they describe the same committed
-    /// state: a row written concurrently is in both or in neither.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the database operation fails.
-    pub async fn find_with_filters_cursor(
-        &self,
-        query: AuditLogQuery<'_>,
-    ) -> Result<CursorSlice<AuditLogEntry>> {
-        let mut statement = Entity::find();
-        let limit = query.limit.clamp(1, 200);
-
-        if let Some(user_id) = query.user_id {
-            statement = statement.filter(Column::UserId.eq(user_id));
-        }
-        if let Some(action) = query.action {
-            statement = statement.filter(Column::Action.eq(action));
-        }
-        if let Some(entity_type) = query.entity_type {
-            statement = statement.filter(Column::EntityType.eq(entity_type));
-        }
-        if let Some(entity_id) = query.entity_id {
-            statement = statement.filter(Column::EntityId.eq(entity_id));
-        }
-        if let Some(after) = query.after {
-            statement = statement.filter(Column::CreatedAt.gte(after));
-        }
-        if let Some(before) = query.before {
-            statement = statement.filter(Column::CreatedAt.lte(before));
-        }
-        let count = statement.clone();
-        if let Some((created_at, id)) = query.cursor {
-            statement = statement.filter(
-                Condition::any().add(Column::CreatedAt.lt(created_at)).add(
-                    Condition::all()
-                        .add(Column::CreatedAt.eq(created_at))
-                        .add(Column::Id.lt(id)),
-                ),
-            );
-        }
-        let page = statement
-            .order_by_desc(Column::CreatedAt)
-            .order_by_desc(Column::Id)
-            .limit(limit.saturating_add(1));
-
-        aster_forge_db::transaction::with_read_snapshot(&self.db, async |snapshot| {
-            let total = count.count(snapshot).await.map_err(database)?;
-            // Test hook: a write committed here must not reach the page read below.
-            aster_forge_db::pause_point!("audit_log_cursor.after_count");
-            let items = page
-                .all(snapshot)
-                .await
-                .map_err(database)?
-                .into_iter()
-                .map(AuditLogEntry::from)
-                .collect();
-            Ok(CursorSlice::from_overfetch(items, total, limit))
-        })
-        .await
     }
 }
 
