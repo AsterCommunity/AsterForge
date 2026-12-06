@@ -57,8 +57,9 @@ def production_nodes(node: Node, modules: list[str]) -> Iterator[Node]:
 
 
 def test_modules(module: Node, modules: list[str]) -> None:
-    """Record a test-only module's `mod x;` declarations: itself, or those in its body."""
-    body = module.child_by_field_name("body")
+    """Record a test-only module's `mod x;` declarations: itself, or those in its body (a whole
+    test-only file is passed as its root node)."""
+    body = module if module.type == "source_file" else module.child_by_field_name("body")
     if body is None:
         modules.append("/".join([*enclosing_scopes(module, frozenset({"mod_item"})), name_of(module)]))
         return
@@ -193,6 +194,8 @@ def file_findings(path: str, source: str, test_file: bool = False) -> tuple[list
     modules: list[str] = []
     nodes = list(production_nodes(tree.root_node, modules))
     if test_file or is_test_file(tree):
+        # Every module such a file declares is test-only too.
+        test_modules(tree.root_node, modules)
         return [], modules
     findings: list[Finding] = []
     if path not in OPERATOR_DETAIL_CALLERS:

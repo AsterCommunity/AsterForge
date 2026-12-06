@@ -5,7 +5,8 @@ Every tracked `.rs` file under `crates/`, `templates/` (rendered as cargo-genera
 `src/`, `tests/` and `examples/`, except `aster_forge_http`'s builder, fails on:
 
 - a call through a path ending in `Client::{builder,new,default}` or
-  `ClientBuilder::{builder,new,default}` (any `Client`, not only reqwest's);
+  `ClientBuilder::{builder,new,default}` (any `Client`, not only reqwest's), also as a qualified
+  path (`<reqwest::Client>::new()`, `<Client as Default>::default()`);
 - a call to `reqwest::get` or `reqwest::blocking::get`, also through a module alias
   (`use reqwest as r; r::get(..)`, `use reqwest::{blocking as b}; b::get(..)`);
 - a `use` that imports reqwest's `Client`, `ClientBuilder` or `get`, also through an alias.
@@ -39,19 +40,56 @@ IMPORTS = FREE_FUNCTIONS | {
 }
 
 
+# Path segments: a name in expression position, or a type name inside `<..>`.
+NAMES = ("identifier", "type_identifier")
+
+
+def path_at(toks: list[Node], index: int) -> tuple[list[Node], int] | None:
+    """The path starting at `toks[index]` and the index after it: `a::b::c`, or a qualified
+    `<a::B>::c` / `<a::B as Trait>::c` whose segments are the type's then the item's."""
+    size = len(toks)
+    if toks[index].type == "<":
+        segments, cursor = [], index + 1
+        while cursor < size and toks[cursor].type in (*NAMES, "::"):
+            if toks[cursor].type in NAMES:
+                segments.append(toks[cursor])
+            cursor += 1
+        if cursor < size and toks[cursor].type == "as":
+            depth = 1
+            while cursor < size and depth:
+                cursor += 1
+                kind = toks[cursor].type if cursor < size else ""
+                depth += {"<": 1, ">": -1}.get(kind, 0)
+        if not segments or cursor + 1 >= size or toks[cursor].type != ">" or toks[cursor + 1].type != "::":
+            return None
+        cursor += 1
+    elif toks[index].type in NAMES:
+        segments, cursor = [toks[index]], index + 1
+    else:
+        return None
+    while cursor + 1 < size and toks[cursor].type == "::" and toks[cursor + 1].type in NAMES:
+        segments.append(toks[cursor + 1])
+        cursor += 2
+    return segments, cursor
+
+
 def called_paths(root: Node) -> Iterator[tuple[list[Node], str]]:
-    """Each path called in the token stream (`a::b::c(`), with its text, macro arguments included."""
-    run: list[Node] = []
-    for token in tokens(root):
-        kind = token.type
-        if kind == "(" and run and run[-1].type == "identifier":
-            yield run, "::".join(text(segment) for segment in run if segment.type == "identifier")
-        if kind == "identifier" and (not run or run[-1].type == "::"):
-            run.append(token)
-        elif kind == "::" and run and run[-1].type == "identifier":
-            run.append(token)
-        else:
-            run = [token] if kind == "identifier" else []
+    """Each path called in the token stream (`a::b::c(`, `<a::B>::c(`), with its text, macro
+    arguments included. A method call (`value.get(`) is not a path."""
+    toks = list(tokens(root))
+    index = 0
+    while index < len(toks):
+        before = toks[index - 1].type if index else ""
+        # `x.get(` is a method; `Vec<Client>` is a type's generic argument, not a qualified path.
+        generic = toks[index].type == "<" and before in (*NAMES, ">")
+        found = None if before in (".", "::") or generic else path_at(toks, index)
+        if found is None:
+            index += 1
+            continue
+        segments, after = found
+        if after < len(toks) and toks[after].type == "(":
+            yield segments, "::".join(text(segment) for segment in segments)
+        index = max(after, index + 1)
 
 
 def violations(source: str) -> list[tuple[int, str]]:
