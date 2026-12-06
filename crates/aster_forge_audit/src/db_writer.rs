@@ -446,14 +446,12 @@ pub async fn finish_audit<T>(
 
 fn classify_failure(error: AuditLogStoreError) -> WriteFailure<AuditLogStoreError> {
     // `class` and why: the writer decides replays on the class, so the reason is logged with it.
-    let (class, class_label, reason) = match &error {
-        AuditLogStoreError::Database(error) if error.commit_outcome_is_unknown() => (
-            WriteFailureClass::UnknownCommit,
-            "unknown_commit",
-            "commit_outcome_unknown",
-        ),
+    let (class, reason) = match &error {
+        AuditLogStoreError::Database(error) if error.commit_outcome_is_unknown() => {
+            (WriteFailureClass::UnknownCommit, "commit_outcome_unknown")
+        }
         AuditLogStoreError::Database(error) if error.is_retryable() => {
-            (WriteFailureClass::Retryable, "retryable", "retryable_error")
+            (WriteFailureClass::Retryable, "retryable_error")
         }
         // A connection lost mid-batch (a database restart or failover) may have stored some of
         // the batch. Every entry carries its idempotency key, so the replay stores the rest and
@@ -461,23 +459,17 @@ fn classify_failure(error: AuditLogStoreError) -> WriteFailure<AuditLogStoreErro
         AuditLogStoreError::Database(error)
             if error.database_error_kind() == Some(DatabaseErrorKind::ConnectionLost) =>
         {
-            (WriteFailureClass::Retryable, "retryable", "connection_lost")
+            (WriteFailureClass::Retryable, "connection_lost")
         }
-        AuditLogStoreError::Database(_) => {
-            (WriteFailureClass::Permanent, "permanent", "database_error")
-        }
-        AuditLogStoreError::InvalidEntry { .. } => {
-            (WriteFailureClass::Permanent, "permanent", "invalid_entry")
-        }
+        AuditLogStoreError::Database(_) => (WriteFailureClass::Permanent, "database_error"),
+        AuditLogStoreError::InvalidEntry { .. } => (WriteFailureClass::Permanent, "invalid_entry"),
         // A conflict is a product bug (one key for two entries): retrying cannot fix it.
-        AuditLogStoreError::IdempotencyConflict => (
-            WriteFailureClass::Permanent,
-            "permanent",
-            "idempotency_conflict",
-        ),
+        AuditLogStoreError::IdempotencyConflict => {
+            (WriteFailureClass::Permanent, "idempotency_conflict")
+        }
     };
     aster_forge_logging::debug!(
-        class = class_label,
+        class = class.as_str(),
         reason,
         error = &error as &dyn std::error::Error,
         "audit log write failure classified"
