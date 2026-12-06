@@ -2,10 +2,10 @@
 //! `aster_forge_db`'s own recorder trait, with no metrics backend involved.
 use aster_forge_db::{
     Database, DatabaseConfig, DbError, DbHandles, DbMetricBackend, DbMetricsRecorder, DbQueryKind,
-    DbQueryMetric,
+    DbQueryMetric, ExecuteSql as _,
 };
 use aster_forge_test::temp::SqliteTestDatabase;
-use sea_orm::{ConnectionTrait, DbErr, ExecResult, Statement};
+use sea_orm::{ConnectionTrait, Statement};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -40,13 +40,6 @@ impl DbMetricsRecorder for Capture {
     }
 }
 
-/// Runs `sql` as a statement. `SeaORM` reports `execute_raw` and the query methods to the metric
-/// callback, but not `execute_unprepared`.
-async fn run(db: &impl ConnectionTrait, sql: &str) -> Result<ExecResult, DbErr> {
-    db.execute_raw(Statement::from_string(db.get_database_backend(), sql))
-        .await
-}
-
 fn config(url: &str, pool_size: u32) -> DatabaseConfig {
     DatabaseConfig {
         url: url.into(),
@@ -68,16 +61,19 @@ async fn with_metrics_every_query_is_recorded_with_backend_kind_and_outcome() {
     capture.clear();
 
     let writer = db.writer();
-    run(writer, "CREATE TABLE items (id integer primary key)")
+    writer
+        .execute_sql("CREATE TABLE items (id integer primary key)")
         .await
         .unwrap();
-    run(writer, "INSERT INTO items (id) VALUES (1)")
+    writer
+        .execute_sql("INSERT INTO items (id) VALUES (1)")
         .await
         .unwrap();
-    run(writer, "update items set id = 2").await.unwrap();
-    run(writer, "SELECT id FROM items").await.unwrap();
-    run(writer, "DELETE FROM items").await.unwrap();
-    run(writer, "SELECT id FROM missing_table")
+    writer.execute_sql("update items set id = 2").await.unwrap();
+    writer.execute_sql("SELECT id FROM items").await.unwrap();
+    writer.execute_sql("DELETE FROM items").await.unwrap();
+    writer
+        .execute_sql("SELECT id FROM missing_table")
         .await
         .unwrap_err();
 
@@ -101,7 +97,7 @@ async fn without_metrics_the_handles_keep_no_recorder() {
         .open()
         .await
         .unwrap();
-    run(db.writer(), "SELECT 1").await.unwrap();
+    db.writer().execute_sql("SELECT 1").await.unwrap();
     assert!(format!("{db:?}").contains("metrics: false"), "{db:?}");
     // Pool sampling without a recorder does nothing (and does not panic).
     db.record_pool_metrics("main");
@@ -119,8 +115,9 @@ async fn a_disabled_recorder_gets_no_query_callback() {
         .open()
         .await
         .unwrap();
-    run(db.writer(), "SELECT 1").await.unwrap();
-    run(db.writer(), "SELECT * FROM missing_table")
+    db.writer().execute_sql("SELECT 1").await.unwrap();
+    db.writer()
+        .execute_sql("SELECT * FROM missing_table")
         .await
         .unwrap_err();
     assert_eq!(capture.kinds(), vec![]);
@@ -138,22 +135,29 @@ async fn the_reader_is_the_writer_until_attached_and_then_records_through_the_sa
         .unwrap();
     // Before attaching, reads and writes both go through the single writer connection.
     assert!(!db.sqlite_read_write_split());
-    run(db.reader(), "CREATE TABLE items (id integer)")
+    db.reader()
+        .execute_sql("CREATE TABLE items (id integer)")
         .await
         .unwrap();
-    run(db.reader(), "INSERT INTO items (id) VALUES (1)")
+    db.reader()
+        .execute_sql("INSERT INTO items (id) VALUES (1)")
         .await
         .unwrap();
 
     db.attach_reader().await.unwrap();
     assert!(db.sqlite_read_write_split());
     capture.clear();
-    run(db.reader(), "SELECT id FROM items").await.unwrap();
+    db.reader()
+        .execute_sql("SELECT id FROM items")
+        .await
+        .unwrap();
     // The attached reader pool is query_only: a write through it fails and is recorded as failed.
-    run(db.reader(), "INSERT INTO items (id) VALUES (2)")
+    db.reader()
+        .execute_sql("INSERT INTO items (id) VALUES (2)")
         .await
         .unwrap_err();
-    run(db.writer(), "INSERT INTO items (id) VALUES (3)")
+    db.writer()
+        .execute_sql("INSERT INTO items (id) VALUES (3)")
         .await
         .unwrap();
 
@@ -177,10 +181,12 @@ async fn attach_on_a_fresh_sqlite_file_after_the_migration_without_metrics() {
         .await
         .unwrap();
     // The product's migration creates the schema on the writer first.
-    run(db.writer(), "CREATE TABLE settings (key text primary key)")
+    db.writer()
+        .execute_sql("CREATE TABLE settings (key text primary key)")
         .await
         .unwrap();
-    run(db.writer(), "INSERT INTO settings (key) VALUES ('ready')")
+    db.writer()
+        .execute_sql("INSERT INTO settings (key) VALUES ('ready')")
         .await
         .unwrap();
 
@@ -213,7 +219,7 @@ async fn attaching_twice_is_an_error_and_leaves_the_handles_usable() {
     db.attach_reader().await.unwrap();
     assert_already_attached(&db.attach_reader().await.unwrap_err());
     assert!(db.sqlite_read_write_split());
-    run(db.reader(), "SELECT 1").await.unwrap();
+    db.reader().execute_sql("SELECT 1").await.unwrap();
     db.close().await.unwrap();
 }
 
@@ -229,7 +235,8 @@ async fn attach_without_a_separate_reader_keeps_reading_through_the_writer() {
         db.attach_reader().await.unwrap();
         assert!(!db.sqlite_read_write_split());
         // Reads and writes still share the writer, so the reader can write.
-        run(db.reader(), "CREATE TABLE IF NOT EXISTS t (id integer)")
+        db.reader()
+            .execute_sql("CREATE TABLE IF NOT EXISTS t (id integer)")
             .await
             .unwrap();
         assert_already_attached(&db.attach_reader().await.unwrap_err());

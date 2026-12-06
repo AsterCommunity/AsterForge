@@ -17,6 +17,7 @@
 //! - **Adoption** of the legacy `system_config` table (`adoption`).
 //! - **Schema snapshot** of the released entries.
 
+use aster_forge_db::ExecuteSql as _;
 #[path = "system_config_table/adoption.rs"]
 mod adoption;
 mod common;
@@ -251,7 +252,7 @@ async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
     migrate_config(&database.db).await.expect("migrate");
     database
         .db
-        .execute_unprepared(&format!("ALTER TABLE {TABLE} DROP COLUMN namespace"))
+        .execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN namespace"))
         .await
         .expect("drop column");
     let error = migrate_config(&database.db).await.expect_err("column gone");
@@ -843,10 +844,10 @@ async fn create_product_audit(db: &DatabaseConnection) {
         DatabaseBackend::MySql => "VARCHAR(32)",
         _ => "TEXT",
     };
-    db.execute_unprepared("CREATE TABLE audit_actors (id BIGINT PRIMARY KEY)")
+    db.execute_sql("CREATE TABLE audit_actors (id BIGINT PRIMARY KEY)")
         .await
         .expect("audit actors");
-    db.execute_unprepared(&format!(
+    db.execute_sql(&format!(
         "CREATE TABLE product_audit (
             config_key TEXT NOT NULL,
             action {action} NOT NULL CHECK (action = 'config.write'),
@@ -874,7 +875,10 @@ async fn reset_write_boundary(db: &DatabaseConnection) {
         "DROP TABLE IF EXISTS audit_actors",
         "DELETE FROM aster_forge_system_config",
     ]) {
-        db.execute_unprepared(statement).await.expect("reset");
+        // `MySQL`'s `DROP TRIGGER` is outside the prepared-statement protocol.
+        db.execute_unprepared_sql(statement, None)
+            .await
+            .expect("reset");
     }
 }
 
@@ -900,7 +904,8 @@ async fn reject_updates(db: &DatabaseConnection) {
         ],
     };
     for statement in statements {
-        db.execute_unprepared(statement)
+        // `MySQL`'s `CREATE TRIGGER` is outside the prepared-statement protocol.
+        db.execute_unprepared_sql(statement, None)
             .await
             .expect("reject updates");
     }

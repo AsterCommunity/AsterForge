@@ -1,4 +1,4 @@
-use sea_orm::{Database, DatabaseConnection};
+use sea_orm::{Database, DatabaseConnection, Statement};
 use std::time::Duration;
 
 pub(crate) async fn connect_with_retry(database_url: &str, service: &str) -> DatabaseConnection {
@@ -30,7 +30,13 @@ pub(crate) async fn fixture_is_usable(url: &str) -> bool {
         Box::pin(async move {
             match Database::connect(options).await {
                 Ok(connection) => {
-                    let usable = connection.execute_unprepared("SELECT 1").await.is_ok();
+                    let usable = connection
+                        .execute_raw(Statement::from_string(
+                            connection.get_database_backend(),
+                            "SELECT 1",
+                        ))
+                        .await
+                        .is_ok();
                     connection.close().await.is_ok() && usable
                 }
                 Err(_) => false,

@@ -3,6 +3,8 @@
 //! here; the store and the startup contract are tested through the public API in
 //! `tests/mfa.rs`.
 
+#[cfg(feature = "database-container-tests")]
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec};
 use aster_forge_db_migration::test_support::{
     EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
@@ -146,7 +148,6 @@ async fn postgres_schema_equals_entities() {
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn mysql_schema_equals_entities() {
-    use sea_orm_migration::sea_orm::ConnectionTrait;
     let container = aster_forge_test::mysql::MysqlTestContainer::start(suite()).await;
     let suffix = uuid::Uuid::new_v4().simple().to_string();
     let names = [
@@ -158,7 +159,7 @@ async fn mysql_schema_equals_entities() {
         .expect("mysql root");
     for name in &names {
         container.remember_resource(name);
-        root.execute_unprepared(&format!("CREATE DATABASE `{name}`"))
+        root.execute_sql(&format!("CREATE DATABASE `{name}`"))
             .await
             .expect("create database");
     }
@@ -172,7 +173,7 @@ async fn mysql_schema_equals_entities() {
     migrated.close().await.expect("close");
     expected.close().await.expect("close");
     for name in &names {
-        root.execute_unprepared(&format!("DROP DATABASE IF EXISTS `{name}`"))
+        root.execute_sql(&format!("DROP DATABASE IF EXISTS `{name}`"))
             .await
             .expect("drop database");
         container.forget_resource(name);

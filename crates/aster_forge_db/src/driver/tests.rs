@@ -1,5 +1,7 @@
 use super::{DriverError, DriverStage, SqlState};
 use crate::DbError;
+#[cfg(feature = "sqlite")]
+use crate::ExecuteSql as _;
 use sea_orm::{ConnAcquireErr, DbErr, RuntimeErr};
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 use {super::DriverCode, crate::DatabaseErrorKind};
@@ -137,17 +139,17 @@ fn io_failures_show_their_kind() {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn a_real_sqlite_unique_violation_shows_only_its_code() {
-    use sea_orm::{ConnectionTrait, Database};
+    use sea_orm::Database;
 
     let db = Database::connect("sqlite::memory:").await.unwrap();
-    db.execute_unprepared("CREATE TABLE secret_accounts (secret_email TEXT UNIQUE)")
+    db.execute_sql("CREATE TABLE secret_accounts (secret_email TEXT UNIQUE)")
         .await
         .unwrap();
-    db.execute_unprepared("INSERT INTO secret_accounts VALUES ('a@example.com')")
+    db.execute_sql("INSERT INTO secret_accounts VALUES ('a@example.com')")
         .await
         .unwrap();
     let error = DbError::from(
-        db.execute_unprepared("INSERT INTO secret_accounts VALUES ('a@example.com')")
+        db.execute_sql("INSERT INTO secret_accounts VALUES ('a@example.com')")
             .await
             .unwrap_err(),
     );

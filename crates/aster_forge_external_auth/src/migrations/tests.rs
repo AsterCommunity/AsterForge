@@ -1,6 +1,7 @@
 //! The migration set agrees with the entities (names, identifiers, schema equals entity on every
 //! backend), the release schema snapshots, and the adoption of the products' legacy tables.
 
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeStore as _, TableSpec};
 use aster_forge_db_migration::legacy::{LegacyImportError, LegacyImportOutcome};
 use aster_forge_db_migration::test_support::{
@@ -336,7 +337,7 @@ impl MigratorTrait for Adopted {
 }
 
 async fn execute(db: &DatabaseConnection, sql: &str) {
-    db.execute_unprepared(sql).await.expect(sql);
+    db.execute_sql(sql).await.expect(sql);
 }
 
 fn time(text: &str) -> chrono::DateTime<chrono::Utc> {

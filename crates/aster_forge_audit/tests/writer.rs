@@ -2,6 +2,7 @@
 //! comes from the audit migrations; the writer is built over an `AuditLogStore`.
 
 use aster_forge_audit::*;
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_runtime::*;
@@ -92,7 +93,7 @@ async fn writer_without_table(
 ) -> (DatabaseConnection, AuditWriter) {
     let db = sqlite().await;
     let writer = writer(&db, capacity, batch, delay).await;
-    db.execute_unprepared("DROP TABLE aster_forge_audit_logs")
+    db.execute_sql("DROP TABLE aster_forge_audit_logs")
         .await
         .unwrap();
     (db, writer)
@@ -317,7 +318,7 @@ async fn runtime_contract(db: DatabaseConnection, fail: bool) {
     assert_eq!(writer.snapshot().state, BufferedWriterState::Running);
     if fail {
         fault_db
-            .execute_unprepared("DROP TABLE aster_forge_audit_logs")
+            .execute_sql("DROP TABLE aster_forge_audit_logs")
             .await
             .unwrap();
     }
@@ -385,11 +386,9 @@ async fn postgres_audit_writer_contract() {
 #[cfg(feature = "database-container-tests")]
 async fn postgres_constraint_failure(db: &DatabaseConnection) {
     use aster_forge_db::DatabaseErrorKind;
-    db.execute_unprepared(
-        "CREATE UNIQUE INDEX audit_entity_unique ON aster_forge_audit_logs (entity_id)",
-    )
-    .await
-    .unwrap();
+    db.execute_sql("CREATE UNIQUE INDEX audit_entity_unique ON aster_forge_audit_logs (entity_id)")
+        .await
+        .unwrap();
     let writer = writer(db, 4, 2, Duration::from_secs(30)).await;
     writer.start().await.unwrap();
     writer.record(request(1)).await.unwrap();
@@ -415,7 +414,7 @@ async fn postgres_constraint_failure(db: &DatabaseConnection) {
 #[cfg(feature = "database-container-tests")]
 async fn postgres_blocked_drain(db: &DatabaseConnection) {
     let lock = aster_forge_db::transaction::begin(db).await.unwrap();
-    lock.execute_unprepared("LOCK TABLE aster_forge_audit_logs IN ACCESS EXCLUSIVE MODE")
+    lock.execute_sql("LOCK TABLE aster_forge_audit_logs IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
     let writer = writer(db, 2, 1, Duration::from_secs(30)).await;
@@ -451,7 +450,7 @@ async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
         .await
         .unwrap();
     let lock = aster_forge_db::transaction::begin(db).await.unwrap();
-    lock.execute_unprepared("LOCK TABLE aster_forge_audit_logs IN ACCESS EXCLUSIVE MODE")
+    lock.execute_sql("LOCK TABLE aster_forge_audit_logs IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
     let writer = writer(&writer_db, 2, 1, Duration::from_secs(30)).await;
@@ -579,7 +578,7 @@ async fn runtime_run_propagates_failed_audit_drain_after_database_close() {
             },
             move |_| async move {
                 fault_db
-                    .execute_unprepared("DROP TABLE aster_forge_audit_logs")
+                    .execute_sql("DROP TABLE aster_forge_audit_logs")
                     .await?;
                 Ok(())
             },

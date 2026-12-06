@@ -7,7 +7,7 @@
 use crate::database::connect_with_retry;
 use crate::state::{ContainerLease, ContainerStateLock};
 use crate::suite::TestContainerSuite;
-use sea_orm::{ConnectionTrait, DatabaseConnection};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use testcontainers::core::{ContainerAsync, ContainerRequest, IntoContainerPort};
 use testcontainers::{GenericImage, ImageExt, runners::AsyncRunner};
 
@@ -192,9 +192,12 @@ impl PostgresTestContainer {
         assert_valid_database_name(name);
         let admin = connect_with_retry(&self.admin_url, "PostgreSQL").await;
         admin
-            .execute_unprepared(&format!(
-                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-                quote_identifier(name)
+            .execute_raw(Statement::from_string(
+                DatabaseBackend::Postgres,
+                format!(
+                    "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+                    quote_identifier(name)
+                ),
             ))
             .await
             .unwrap_or_else(|error| {
@@ -246,7 +249,10 @@ impl PostgresTestContainer {
         let admin = connect_with_retry(&self.admin_url, "PostgreSQL").await;
         let create_database = create_database_statement(name, template);
         admin
-            .execute_unprepared(&create_database)
+            .execute_raw(Statement::from_string(
+                DatabaseBackend::Postgres,
+                create_database,
+            ))
             .await
             .unwrap_or_else(|error| {
                 panic!("failed to create PostgreSQL test database {name}: {error}")
@@ -272,9 +278,12 @@ impl PostgresTestContainer {
         let admin = connect_with_retry(&self.admin_url, "PostgreSQL").await;
         for name in names {
             admin
-                .execute_unprepared(&format!(
-                    "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-                    quote_identifier(name)
+                .execute_raw(Statement::from_string(
+                    DatabaseBackend::Postgres,
+                    format!(
+                        "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+                        quote_identifier(name)
+                    ),
                 ))
                 .await
                 .unwrap_or_else(|error| {
@@ -355,9 +364,12 @@ impl PostgresTestDatabase {
     pub async fn cleanup(&self) {
         let admin = connect_with_retry(&self.admin_url, "PostgreSQL").await;
         admin
-            .execute_unprepared(&format!(
-                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-                quote_identifier(&self.name)
+            .execute_raw(Statement::from_string(
+                DatabaseBackend::Postgres,
+                format!(
+                    "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+                    quote_identifier(&self.name)
+                ),
             ))
             .await
             .unwrap_or_else(|error| {

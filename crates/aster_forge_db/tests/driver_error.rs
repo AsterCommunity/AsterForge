@@ -1,6 +1,7 @@
 //! Real driver errors carry values, SQL and connection details in their text; a `DbError` prints
 //! none of it (#305, #261). `SQLite` is covered by the crate's unit tests.
 
+use aster_forge_db::ExecuteSql as _;
 use std::sync::OnceLock;
 
 use aster_forge_db::{
@@ -9,7 +10,7 @@ use aster_forge_db::{
 use aster_forge_test::{
     mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
 };
-use sea_orm::{ConnectionTrait, Database};
+use sea_orm::Database;
 use url::Url;
 
 fn test_suite() -> &'static TestContainerSuite {
@@ -80,7 +81,7 @@ async fn postgres_driver_text_stays_inside_the_driver_error() {
 
     // A statement the server refuses: its message quotes the SQL.
     let error = DbError::from(
-        db.execute_unprepared("SELECT 1 secret_fragment_9f2 secret_fragment_9f2")
+        db.execute_sql("SELECT 1 secret_fragment_9f2 secret_fragment_9f2")
             .await
             .expect_err("a syntax error"),
     );
@@ -97,14 +98,18 @@ async fn postgres_driver_text_stays_inside_the_driver_error() {
     // A unique violation: the message names the constraint, which is named after the value's
     // column.
     let table = format!("driver_error_users_{}", uuid::Uuid::new_v4().simple());
-    db.execute_unprepared(&format!(
-        "CREATE TABLE {table} (secret_email_c4 TEXT UNIQUE); \
-         INSERT INTO {table} VALUES ('alice@example.com')"
-    ))
+    // Two statements: only the unprepared protocol carries them.
+    db.execute_unprepared_sql(
+        &format!(
+            "CREATE TABLE {table} (secret_email_c4 TEXT UNIQUE); \
+             INSERT INTO {table} VALUES ('alice@example.com')"
+        ),
+        None,
+    )
     .await
     .expect("table");
     let error = DbError::from(
-        db.execute_unprepared(&format!("INSERT INTO {table} VALUES ('alice@example.com')"))
+        db.execute_sql(&format!("INSERT INTO {table} VALUES ('alice@example.com')"))
             .await
             .expect_err("a duplicate"),
     );
@@ -115,12 +120,12 @@ async fn postgres_driver_text_stays_inside_the_driver_error() {
         "database operation failed (database error, sqlstate 23505, unique constraint)"
     );
 
-    db.execute_unprepared(&format!("DROP TABLE {table}"))
+    db.execute_sql(&format!("DROP TABLE {table}"))
         .await
         .expect("drop table");
 
     let user = format!("forge_secret_user_{}", uuid::Uuid::new_v4().simple());
-    db.execute_unprepared(&format!("CREATE ROLE {user} LOGIN PASSWORD 'right'"))
+    db.execute_sql(&format!("CREATE ROLE {user} LOGIN PASSWORD 'right'"))
         .await
         .expect("role");
     assert_rejected_login(
@@ -130,7 +135,7 @@ async fn postgres_driver_text_stays_inside_the_driver_error() {
         DriverCode::SqlState(SqlState::parse("28P01").unwrap()),
     )
     .await;
-    db.execute_unprepared(&format!("DROP ROLE {user}"))
+    db.execute_sql(&format!("DROP ROLE {user}"))
         .await
         .expect("drop role");
     db.close().await.expect("close");
@@ -143,23 +148,19 @@ async fn mysql_driver_text_stays_inside_the_driver_error() {
         .await
         .expect("MySQL root connection");
     let schema = format!("forge_driver_error_{}", uuid::Uuid::new_v4().simple());
-    db.execute_unprepared(&format!("CREATE DATABASE {schema}"))
+    db.execute_sql(&format!("CREATE DATABASE {schema}"))
         .await
         .expect("database");
 
     // A unique violation: `MySQL` quotes the rejected value in its message.
-    db.execute_unprepared(&format!(
+    db.execute_sql(&format!(
         "CREATE TABLE {schema}.users (email VARCHAR(64) UNIQUE)"
     ))
     .await
     .expect("table");
     let insert = format!("INSERT INTO {schema}.users VALUES ('secret-value@example.com')");
-    db.execute_unprepared(&insert).await.expect("first insert");
-    let error = DbError::from(
-        db.execute_unprepared(&insert)
-            .await
-            .expect_err("a duplicate"),
-    );
+    db.execute_sql(&insert).await.expect("first insert");
+    let error = DbError::from(db.execute_sql(&insert).await.expect_err("a duplicate"));
     let driver = assert_hidden(&error, &["secret-value@example.com"]);
     assert_eq!(driver.code(), Some(DriverCode::MySql(1062)));
     assert_eq!(driver.kind(), Some(DatabaseErrorKind::UniqueConstraint));
@@ -170,7 +171,7 @@ async fn mysql_driver_text_stays_inside_the_driver_error() {
 
     // A statement the server refuses: its message quotes the SQL.
     let error = DbError::from(
-        db.execute_unprepared("SELECT FROM WHERE secret_fragment_9f2")
+        db.execute_sql("SELECT FROM WHERE secret_fragment_9f2")
             .await
             .expect_err("a syntax error"),
     );
@@ -181,7 +182,7 @@ async fn mysql_driver_text_stays_inside_the_driver_error() {
         "forge_secret_{}",
         &uuid::Uuid::new_v4().simple().to_string()[..12]
     );
-    db.execute_unprepared(&format!("CREATE USER '{user}'@'%' IDENTIFIED BY 'right'"))
+    db.execute_sql(&format!("CREATE USER '{user}'@'%' IDENTIFIED BY 'right'"))
         .await
         .expect("user");
     let mut url = Url::parse(container.root_url()).expect("URL");
@@ -193,10 +194,10 @@ async fn mysql_driver_text_stays_inside_the_driver_error() {
         DriverCode::MySql(1045),
     )
     .await;
-    db.execute_unprepared(&format!("DROP USER '{user}'@'%'"))
+    db.execute_sql(&format!("DROP USER '{user}'@'%'"))
         .await
         .expect("drop user");
-    db.execute_unprepared(&format!("DROP DATABASE {schema}"))
+    db.execute_sql(&format!("DROP DATABASE {schema}"))
         .await
         .expect("drop database");
     db.close().await.expect("close");

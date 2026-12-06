@@ -50,6 +50,7 @@ pub mod retry;
 pub mod schema;
 pub mod search_query;
 pub mod sort;
+pub mod sql;
 pub mod transaction;
 
 pub use connection::{
@@ -65,6 +66,7 @@ pub use schema::{
     ForgeReady, ForgeStore, SchemaCheckError, SchemaGap, SchemaOutdated, SchemaPreflight,
     SchemaPreflightError, StoreNotReady, TableSpec, Verified,
 };
+pub use sql::ExecuteSql;
 
 /// Result type returned by database helpers.
 pub type Result<T> = std::result::Result<T, DbError>;

@@ -1,6 +1,7 @@
 //! Databases for the migration tests: one per call, on the shared test containers, dropped by
 //! [`TestDatabase::cleanup`]. `SQLite` databases live in a temporary directory.
 
+use aster_forge_db::ExecuteSql as _;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -8,7 +9,7 @@ use aster_forge_test::mysql::MysqlTestContainer;
 use aster_forge_test::postgres::{PostgresTestContainer, PostgresTestDatabase};
 use aster_forge_test::suite::TestContainerSuite;
 use aster_forge_test::temp::{TestTempDir, sqlite_database_url};
-use sea_orm_migration::sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
+use sea_orm_migration::sea_orm::{ConnectOptions, Database, DatabaseConnection};
 
 fn suite() -> &'static TestContainerSuite {
     static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
@@ -51,7 +52,7 @@ impl TestDatabase {
         let root = Database::connect(container.root_url())
             .await
             .expect("mysql root");
-        root.execute_unprepared(&format!("CREATE DATABASE `{name}`"))
+        root.execute_sql(&format!("CREATE DATABASE `{name}`"))
             .await
             .expect("create database");
         root.close().await.expect("close root");
@@ -76,7 +77,7 @@ impl TestDatabase {
                 let root = Database::connect(container.root_url())
                     .await
                     .expect("mysql root");
-                root.execute_unprepared(&format!("DROP DATABASE IF EXISTS `{name}`"))
+                root.execute_sql(&format!("DROP DATABASE IF EXISTS `{name}`"))
                     .await
                     .expect("drop database");
                 root.close().await.expect("close root");

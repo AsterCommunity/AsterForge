@@ -6,6 +6,7 @@
 //! other than `public`. `SQLite` always runs; `PostgreSQL` and `MySQL` use the shared test services
 //! (`MySQL` runs in CI).
 
+use aster_forge_db::ExecuteSql as _;
 mod common;
 
 use aster_forge_db::SchemaGap;
@@ -159,7 +160,7 @@ async fn reset(db: &DatabaseConnection) {
         FORGE_MIGRATION_TABLE,
         "seaql_migrations",
     ] {
-        db.execute_unprepared(&format!("DROP TABLE IF EXISTS {table}"))
+        db.execute_sql(&format!("DROP TABLE IF EXISTS {table}"))
             .await
             .expect("drop table");
     }
@@ -336,14 +337,14 @@ async fn duplicate_domain(db: &DatabaseConnection) {
 /// Writes a Forge history holding exactly `entries`, and nothing else.
 async fn history_only(db: &DatabaseConnection, entries: &[&str]) {
     reset(db).await;
-    db.execute_unprepared(&format!(
+    db.execute_sql(&format!(
         "CREATE TABLE {FORGE_MIGRATION_TABLE} (version VARCHAR(255) NOT NULL PRIMARY KEY, \
          applied_at BIGINT NOT NULL)"
     ))
     .await
     .expect("history table only");
     for entry in entries {
-        db.execute_unprepared(&format!(
+        db.execute_sql(&format!(
             "INSERT INTO {FORGE_MIGRATION_TABLE} (version, applied_at) VALUES ('{entry}', 0)"
         ))
         .await
@@ -433,7 +434,7 @@ async fn a_dropped_domain_is_unknown_history(db: &DatabaseConnection) {
 async fn a_dropped_column_is_a_gap(db: &DatabaseConnection) {
     reset(db).await;
     migrate(db, forge()).await;
-    db.execute_unprepared("ALTER TABLE aster_forge_runtime_leases DROP COLUMN last_renewed_at")
+    db.execute_sql("ALTER TABLE aster_forge_runtime_leases DROP COLUMN last_renewed_at")
         .await
         .expect("drop column");
     let error = run_product_migrations::<Product>(db, forge(), &lock())
@@ -558,7 +559,7 @@ async fn postgres_runs_and_verifies_in_the_configured_schema() {
     let database = TestDatabase::postgres("forge_schema_path").await;
     let public = database.connect().await;
     public
-        .execute_unprepared("CREATE SCHEMA app")
+        .execute_sql("CREATE SCHEMA app")
         .await
         .expect("create schema");
     let mut options = ConnectOptions::new(database.url());

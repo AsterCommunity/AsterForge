@@ -688,7 +688,8 @@ async fn table_kind<C: sea_orm::ConnectionTrait>(
 // They open SQLite databases.
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
-    use sea_orm::{ConnectionTrait, Database, DatabaseConnection};
+    use crate::ExecuteSql as _;
+    use sea_orm::{Database, DatabaseConnection};
 
     use aster_forge_utils::reverse_dns::ReverseDns;
 
@@ -805,7 +806,7 @@ mod tests {
     }
 
     async fn execute(db: &DatabaseConnection, sql: &str) {
-        db.execute_unprepared(sql).await.unwrap();
+        db.execute_sql(sql).await.unwrap();
     }
 
     fn check_gaps(error: SchemaCheckError) -> SchemaOutdated {
@@ -949,7 +950,7 @@ mod tests {
         Cooldowns::connect(&ready).expect("both tables are verified");
         tokens
             .db
-            .execute_unprepared("INSERT INTO t_tokens (purpose) VALUES ('x')")
+            .execute_sql("INSERT INTO t_tokens (purpose) VALUES ('x')")
             .await
             .expect("the store uses the verified connection");
     }

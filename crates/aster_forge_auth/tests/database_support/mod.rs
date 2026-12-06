@@ -2,6 +2,8 @@
 //! call: a file-backed `SQLite` database, or one database on the shared `PostgreSQL` and `MySQL`
 //! test containers (feature `database-container-tests`). [`TestDatabase::cleanup`] drops it.
 
+#[cfg(feature = "database-container-tests")]
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::MigrationLockOptions;
 use aster_forge_test::temp::{TestTempDir, sqlite_database_url};
 use sea_orm::{ConnectOptions, Database, DatabaseBackend, DatabaseConnection};
@@ -74,14 +76,13 @@ impl TestDatabase {
             }
             #[cfg(feature = "database-container-tests")]
             Backend::MySql => {
-                use sea_orm::ConnectionTrait;
                 let container = aster_forge_test::mysql::MysqlTestContainer::start(suite()).await;
                 let name = unique("auth");
                 container.remember_resource(&name);
                 let root = Database::connect(container.root_url())
                     .await
                     .expect("mysql root");
-                root.execute_unprepared(&format!("CREATE DATABASE `{name}`"))
+                root.execute_sql(&format!("CREATE DATABASE `{name}`"))
                     .await
                     .expect("create database");
                 root.close().await.expect("close root");
@@ -134,11 +135,10 @@ impl TestDatabase {
             Owner::Postgres(_container, database) => database.cleanup().await,
             #[cfg(feature = "database-container-tests")]
             Owner::MySql(container, name) => {
-                use sea_orm::ConnectionTrait;
                 let root = Database::connect(container.root_url())
                     .await
                     .expect("mysql root");
-                root.execute_unprepared(&format!("DROP DATABASE IF EXISTS `{name}`"))
+                root.execute_sql(&format!("DROP DATABASE IF EXISTS `{name}`"))
                     .await
                     .expect("drop database");
                 root.close().await.expect("close root");

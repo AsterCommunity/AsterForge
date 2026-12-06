@@ -26,6 +26,7 @@
 //! .await?;
 //! ```
 
+use crate::ExecuteSql as _;
 use crate::{DbError, DriverError, DriverStage, Result};
 use aster_forge_logging::{Instrument, Span};
 use sea_orm::DbErr;
@@ -263,7 +264,7 @@ async fn ensure_not_aborted<T: sea_orm::ConnectionTrait>(txn: &T) -> Result<()> 
         return Ok(());
     }
     // The probe fails with `25P02` (in_failed_sql_transaction); the transaction rolls back.
-    txn.execute_unprepared("SELECT 1")
+    txn.execute_sql("SELECT 1")
         .await
         .map(|_| ())
         .map_err(|error| driver_error(DriverStage::Commit, error))
@@ -494,6 +495,7 @@ where
 // They open SQLite databases.
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
+    use crate::ExecuteSql as _;
     mod commit_outcome;
     mod effects;
     mod immediate;
@@ -559,12 +561,12 @@ mod tests {
     #[tokio::test]
     async fn with_transaction_commits_successful_callback() {
         let db = sqlite_db().await;
-        db.execute_unprepared("CREATE TABLE transaction_items (id INTEGER PRIMARY KEY);")
+        db.execute_sql("CREATE TABLE transaction_items (id INTEGER PRIMARY KEY);")
             .await
             .expect("table should be created");
 
         let value = with_transaction(&db, async |txn| {
-            txn.execute_unprepared("INSERT INTO transaction_items (id) VALUES (1);")
+            txn.execute_sql("INSERT INTO transaction_items (id) VALUES (1);")
                 .await
                 .map_err(DbError::from)?;
             Ok::<_, DbError>("committed")
@@ -579,12 +581,12 @@ mod tests {
     #[tokio::test]
     async fn with_transaction_rolls_back_callback_error() {
         let db = sqlite_db().await;
-        db.execute_unprepared("CREATE TABLE transaction_items (id INTEGER PRIMARY KEY);")
+        db.execute_sql("CREATE TABLE transaction_items (id INTEGER PRIMARY KEY);")
             .await
             .expect("table should be created");
 
         let error = with_transaction(&db, async |txn| {
-            txn.execute_unprepared("INSERT INTO transaction_items (id) VALUES (1);")
+            txn.execute_sql("INSERT INTO transaction_items (id) VALUES (1);")
                 .await
                 .map_err(DbError::from)?;
             Err::<(), _>(DbError::from(sea_orm::DbErr::Custom(
@@ -601,12 +603,12 @@ mod tests {
     #[tokio::test]
     async fn with_transaction_preserves_product_callback_errors() {
         let db = sqlite_db().await;
-        db.execute_unprepared("CREATE TABLE transaction_items (id INTEGER PRIMARY KEY);")
+        db.execute_sql("CREATE TABLE transaction_items (id INTEGER PRIMARY KEY);")
             .await
             .expect("table should be created");
 
         let error = with_transaction(&db, async |txn| {
-            txn.execute_unprepared("INSERT INTO transaction_items (id) VALUES (1);")
+            txn.execute_sql("INSERT INTO transaction_items (id) VALUES (1);")
                 .await
                 .map_err(DbError::from)
                 .map_err(ProductError::from)?;
@@ -788,11 +790,11 @@ mod tests {
     #[tokio::test]
     async fn rollback_helper_discards_pending_changes() {
         let db = sqlite_db().await;
-        db.execute_unprepared("CREATE TABLE transaction_items (id INTEGER PRIMARY KEY);")
+        db.execute_sql("CREATE TABLE transaction_items (id INTEGER PRIMARY KEY);")
             .await
             .expect("table should be created");
         let txn = db.begin().await.expect("transaction should begin");
-        txn.execute_unprepared("INSERT INTO transaction_items (id) VALUES (1);")
+        txn.execute_sql("INSERT INTO transaction_items (id) VALUES (1);")
             .await
             .expect("insert should succeed");
 
@@ -891,12 +893,12 @@ mod tests {
     #[tokio::test]
     async fn deferred_constraint_commit_failure_is_not_reported_as_success() {
         let db = sqlite_db().await;
-        db.execute_unprepared("PRAGMA foreign_keys = ON; CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);").await.unwrap();
+        db.execute_sql("PRAGMA foreign_keys = ON; CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);").await.unwrap();
         let logs = aster_forge_logging::test_support::CapturedLogs::new();
         let result = logs
             .capture_future(async {
                 super::with_transaction(&db, async |txn| {
-                    txn.execute_unprepared("INSERT INTO child VALUES (1, 99)")
+                    txn.execute_sql("INSERT INTO child VALUES (1, 99)")
                         .await
                         .map_err(DbError::from)?;
                     Ok::<_, DbError>(())
@@ -977,7 +979,7 @@ mod tests {
     async fn retry_commit_unknown_is_never_replayed_even_when_policy_accepts_it() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let db = sqlite_db().await;
-        db.execute_unprepared("PRAGMA foreign_keys=ON; CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);").await.unwrap();
+        db.execute_sql("PRAGMA foreign_keys=ON; CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);").await.unwrap();
         let logs = aster_forge_logging::test_support::CapturedLogs::new();
         let callbacks = AtomicUsize::new(0);
         let config = crate::retry::RetryConfig {
@@ -993,7 +995,7 @@ mod tests {
                     |txn| {
                         callbacks.fetch_add(1, Ordering::SeqCst);
                         Box::pin(async move {
-                            txn.execute_unprepared("INSERT INTO child VALUES (1,99)")
+                            txn.execute_sql("INSERT INTO child VALUES (1,99)")
                                 .await
                                 .map_err(DbError::from)?;
                             Ok::<_, DbError>(())

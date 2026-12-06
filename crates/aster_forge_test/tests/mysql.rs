@@ -2,6 +2,7 @@
 //! connection-cache tuning against a real server.
 #![cfg(feature = "mysql")]
 
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_test::{
     mysql::{MYSQL_TEST_MAX_CONNECTIONS, MYSQL_TEST_TABLE_DEFINITION_CACHE, MysqlTestContainer},
     suite::TestContainerSuite,
@@ -70,7 +71,7 @@ async fn mysql_shared_database_has_explicit_lifecycle() {
         .await
         .expect("shared MySQL database should accept connections");
     database
-        .execute_unprepared("CREATE TABLE fixture_marker (id BIGINT PRIMARY KEY)")
+        .execute_sql("CREATE TABLE fixture_marker (id BIGINT PRIMARY KEY)")
         .await
         .expect("shared MySQL database should be writable");
     database
@@ -114,10 +115,10 @@ async fn mysql_schema_fixture_reuses_rebuilds_and_recovers_missing_database() {
         let name = container
             .ensure_schema_template(current, |db| async move {
                 builds.fetch_add(1, Ordering::SeqCst);
-                db.execute_unprepared("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
+                db.execute_sql("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
                     .await
                     .unwrap();
-                db.execute_unprepared("INSERT INTO marker VALUES (1)")
+                db.execute_sql("INSERT INTO marker VALUES (1)")
                     .await
                     .unwrap();
             })
@@ -133,7 +134,7 @@ async fn mysql_schema_fixture_reuses_rebuilds_and_recovers_missing_database() {
     };
     let build = |db: sea_orm::DatabaseConnection| async move {
         builds.fetch_add(1, Ordering::SeqCst);
-        db.execute_unprepared("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
+        db.execute_sql("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
             .await
             .unwrap();
     };
@@ -166,7 +167,7 @@ async fn start_drops_databases_left_by_exited_processes_and_keeps_live_ones() {
         .await
         .expect("MySQL root connection should open");
     for name in [&stale, &live] {
-        root.execute_unprepared(&format!("CREATE DATABASE `{name}`"))
+        root.execute_sql(&format!("CREATE DATABASE `{name}`"))
             .await
             .expect("test database should be created");
     }
@@ -218,7 +219,7 @@ async fn start_drops_databases_left_by_exited_processes_and_keeps_live_ones() {
         "a failed drop stays registered for the next run"
     );
 
-    root.execute_unprepared(&format!("DROP DATABASE `{live}`"))
+    root.execute_sql(&format!("DROP DATABASE `{live}`"))
         .await
         .expect("drop the live database");
     restarted.forget_resource(&live);

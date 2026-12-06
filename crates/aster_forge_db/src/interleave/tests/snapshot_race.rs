@@ -9,6 +9,7 @@
 
 use super::super::Scenario;
 use crate::DbError;
+use crate::ExecuteSql as _;
 use crate::connection::{Database, DatabaseConfig};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use std::collections::HashMap;
@@ -41,7 +42,7 @@ async fn policy_db() -> DatabaseConnection {
     .expect("sqlite memory database should connect")
     .writer()
     .clone();
-    db.execute_unprepared(&format!(
+    db.execute_sql(&format!(
         "CREATE TABLE user_policy (user_id INTEGER PRIMARY KEY, policy_group TEXT NOT NULL);
          INSERT INTO user_policy VALUES ({USER}, 'g1');"
     ))
@@ -65,7 +66,7 @@ async fn read_group(db: &DatabaseConnection, user: i64) -> Result<String, DbErro
 }
 
 async fn change_group(db: &DatabaseConnection, group: &str) {
-    db.execute_unprepared(&format!(
+    db.execute_sql(&format!(
         "UPDATE user_policy SET policy_group = '{group}' WHERE user_id = {USER}"
     ))
     .await

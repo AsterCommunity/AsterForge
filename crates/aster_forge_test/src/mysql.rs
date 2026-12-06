@@ -9,7 +9,7 @@
 use crate::database::connect_with_retry;
 use crate::state::{ContainerLease, ContainerStateLock, SharedContainerEndpoint};
 use crate::suite::TestContainerSuite;
-use sea_orm::{ConnectionTrait, Database};
+use sea_orm::{ConnectionTrait, Database, DatabaseBackend, Statement};
 use testcontainers::core::{ContainerAsync, IntoContainerPort};
 use testcontainers::{GenericImage, ImageExt, runners::AsyncRunner};
 
@@ -90,13 +90,15 @@ impl MysqlTestContainer {
             .expect("MySQL test port should be exposed");
         let root_url = root_url(port);
         let root = connect_with_retry(&root_url, "MySQL").await;
-        root.execute_unprepared(&format!(
-            "SET GLOBAL table_definition_cache = {MYSQL_TEST_TABLE_DEFINITION_CACHE}"
+        root.execute_raw(Statement::from_string(
+            DatabaseBackend::MySql,
+            format!("SET GLOBAL table_definition_cache = {MYSQL_TEST_TABLE_DEFINITION_CACHE}"),
         ))
         .await
         .expect("failed to configure MySQL test table definition cache");
-        root.execute_unprepared(&format!(
-            "SET GLOBAL max_connections = {MYSQL_TEST_MAX_CONNECTIONS}"
+        root.execute_raw(Statement::from_string(
+            DatabaseBackend::MySql,
+            format!("SET GLOBAL max_connections = {MYSQL_TEST_MAX_CONNECTIONS}"),
         ))
         .await
         .expect("failed to configure MySQL test max connections");
@@ -245,11 +247,14 @@ impl MysqlTestContainer {
         self.remember_shared_resource(name);
 
         let root = connect_with_retry(&self.root_url, "MySQL").await;
-        root.execute_unprepared(&format!("CREATE DATABASE {}", quote_identifier(name)))
-            .await
-            .unwrap_or_else(|error| {
-                panic!("failed to create shared MySQL test database {name}: {error}")
-            });
+        root.execute_raw(Statement::from_string(
+            DatabaseBackend::MySql,
+            format!("CREATE DATABASE {}", quote_identifier(name)),
+        ))
+        .await
+        .unwrap_or_else(|error| {
+            panic!("failed to create shared MySQL test database {name}: {error}")
+        });
         root.close().await.unwrap_or_else(|error| {
             panic!("failed to close MySQL shared database admin connection: {error}")
         });
@@ -263,9 +268,9 @@ impl MysqlTestContainer {
     pub async fn drop_shared_database(&self, name: &str) {
         assert_valid_database_name(name);
         let root = connect_with_retry(&self.root_url, "MySQL").await;
-        root.execute_unprepared(&format!(
-            "DROP DATABASE IF EXISTS {}",
-            quote_identifier(name)
+        root.execute_raw(Statement::from_string(
+            DatabaseBackend::MySql,
+            format!("DROP DATABASE IF EXISTS {}", quote_identifier(name)),
         ))
         .await
         .unwrap_or_else(|error| {
@@ -295,9 +300,9 @@ impl MysqlTestContainer {
         for name in names {
             // Any name a product registered: quoted, never validated.
             match root
-                .execute_unprepared(&format!(
-                    "DROP DATABASE IF EXISTS {}",
-                    quote_identifier(name)
+                .execute_raw(Statement::from_string(
+                    DatabaseBackend::MySql,
+                    format!("DROP DATABASE IF EXISTS {}", quote_identifier(name)),
                 ))
                 .await
             {

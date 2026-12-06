@@ -1,6 +1,7 @@
 //! Migration-lock coordination contracts against real `MySQL` and Postgres containers:
 //! same-namespace serialization, release on callback error, timeout behavior, and
 //! idempotent index helpers.
+use aster_forge_db::ExecuteSql as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -105,7 +106,7 @@ async fn assert_callback_error_releases_lock(database: &DatabaseConnection, name
     with_migration_lock(database, &options, |connection| {
         Box::pin(async move {
             connection
-                .execute_unprepared("CREATE TABLE migration_lock_released (id INTEGER PRIMARY KEY)")
+                .execute_sql("CREATE TABLE migration_lock_released (id INTEGER PRIMARY KEY)")
                 .await?;
             Ok(())
         })
@@ -219,7 +220,7 @@ async fn assert_mysql_ddl_is_not_rolled_back(database: &DatabaseConnection, name
     let error = with_migration_lock(database, &options, |connection| {
         Box::pin(async move {
             connection
-                .execute_unprepared(&format!(
+                .execute_sql(&format!(
                     "CREATE TABLE `{create_table_name}` (id BIGINT PRIMARY KEY)"
                 ))
                 .await?;
@@ -234,11 +235,11 @@ async fn assert_mysql_ddl_is_not_rolled_back(database: &DatabaseConnection, name
     );
 
     database
-        .execute_unprepared(&format!("INSERT INTO `{table_name}` (id) VALUES (1)"))
+        .execute_sql(&format!("INSERT INTO `{table_name}` (id) VALUES (1)"))
         .await
         .unwrap();
     database
-        .execute_unprepared(&format!("DROP TABLE `{table_name}`"))
+        .execute_sql(&format!("DROP TABLE `{table_name}`"))
         .await
         .unwrap();
 }
@@ -262,13 +263,13 @@ async fn mysql_index_exists(
 
 async fn assert_mysql_index_helpers_are_idempotent(database: &DatabaseConnection) {
     database
-        .execute_unprepared(
+        .execute_sql(
             "CREATE TABLE forge_index_helper_test (id BIGINT PRIMARY KEY, value BIGINT NOT NULL)",
         )
         .await
         .unwrap();
     database
-        .execute_unprepared("CREATE INDEX idx_forge_helper_old ON forge_index_helper_test (value)")
+        .execute_sql("CREATE INDEX idx_forge_helper_old ON forge_index_helper_test (value)")
         .await
         .unwrap();
 
@@ -292,7 +293,7 @@ async fn assert_mysql_index_helpers_are_idempotent(database: &DatabaseConnection
     .await
     .unwrap();
     database
-        .execute_unprepared("CREATE INDEX idx_forge_helper_old ON forge_index_helper_test (value)")
+        .execute_sql("CREATE INDEX idx_forge_helper_old ON forge_index_helper_test (value)")
         .await
         .unwrap();
     rename_mysql_index_if_exists(
@@ -344,7 +345,7 @@ async fn mysql_serializes_migrations_and_releases_after_error() {
     let database_name = unique_database_name("forge_migration_mysql");
     container.remember_resource(&database_name);
     let root = Database::connect(container.root_url()).await.unwrap();
-    root.execute_unprepared(&format!("CREATE DATABASE `{database_name}`"))
+    root.execute_sql(&format!("CREATE DATABASE `{database_name}`"))
         .await
         .unwrap();
     let database = Database::connect(container.database_url(&database_name))
@@ -365,7 +366,7 @@ async fn mysql_serializes_migrations_and_releases_after_error() {
     assert_mysql_index_helpers_are_idempotent(&database).await;
 
     database.close().await.unwrap();
-    root.execute_unprepared(&format!("DROP DATABASE `{database_name}`"))
+    root.execute_sql(&format!("DROP DATABASE `{database_name}`"))
         .await
         .unwrap();
     root.close().await.unwrap();
@@ -381,7 +382,7 @@ async fn postgres_waiting_migrator_does_not_block_concurrent_index_and_cancellat
         .await;
     let database = test_database.connect().await;
     database
-        .execute_unprepared("CREATE TABLE samples (value BIGINT)")
+        .execute_sql("CREATE TABLE samples (value BIGINT)")
         .await
         .unwrap();
     let options = MigrationLockOptions::new("forge:postgres:concurrent-index")
@@ -398,7 +399,7 @@ async fn postgres_waiting_migrator_does_not_block_concurrent_index_and_cancellat
                 holder_entered.notify_one();
                 holder_build.notified().await;
                 connection
-                    .execute_unprepared("CREATE INDEX CONCURRENTLY samples_value ON samples(value)")
+                    .execute_sql("CREATE INDEX CONCURRENTLY samples_value ON samples(value)")
                     .await?;
                 Ok(())
             })
@@ -459,7 +460,7 @@ async fn postgres_waiting_migrator_does_not_block_concurrent_index_and_cancellat
         |connection| {
             Box::pin(async move {
                 connection
-                    .execute_unprepared("CREATE TABLE rolled_back (id BIGINT)")
+                    .execute_sql("CREATE TABLE rolled_back (id BIGINT)")
                     .await?;
                 Err::<(), _>(DbErr::Custom("rollback".into()))
             })
@@ -470,7 +471,7 @@ async fn postgres_waiting_migrator_does_not_block_concurrent_index_and_cancellat
     assert_eq!(callback_error(&error), "Custom Error: rollback");
     assert!(
         database
-            .execute_unprepared("SELECT * FROM rolled_back")
+            .execute_sql("SELECT * FROM rolled_back")
             .await
             .is_err()
     );
@@ -485,7 +486,7 @@ async fn postgres_extension_and_index_names_remain_data() {
         .create_database(&unique_database_name("identifier"))
         .await;
     let db = fixture.connect().await;
-    db.execute_unprepared("CREATE TABLE sentinel (id BIGINT)")
+    db.execute_sql("CREATE TABLE sentinel (id BIGINT)")
         .await
         .unwrap();
     let manager = sea_orm_migration::SchemaManager::new(&db);
@@ -500,14 +501,14 @@ async fn postgres_extension_and_index_names_remain_data() {
         .await
         .is_err()
     );
-    db.execute_unprepared("INSERT INTO sentinel VALUES (1)")
+    db.execute_sql("INSERT INTO sentinel VALUES (1)")
         .await
         .unwrap();
     let hostile_name = "missing\"; DROP TABLE sentinel; --";
     aster_forge_db_migration::drop_index_if_exists(&db, "sentinel", hostile_name)
         .await
         .unwrap();
-    db.execute_unprepared("INSERT INTO sentinel VALUES (2)")
+    db.execute_sql("INSERT INTO sentinel VALUES (2)")
         .await
         .unwrap();
     db.close().await.unwrap();

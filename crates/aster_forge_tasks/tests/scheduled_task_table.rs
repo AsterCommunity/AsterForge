@@ -11,6 +11,7 @@
 //!   insert: no read after it, and a failure after it cannot fail the ensure (#211).
 //! - **Adoption**: the legacy `scheduled_tasks` table imported by `legacy::import()`.
 
+use aster_forge_db::ExecuteSql as _;
 mod common;
 
 use std::time::Duration;
@@ -217,7 +218,7 @@ async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
     migrate_tasks(&database.db).await.expect("migrate");
     database
         .db
-        .execute_unprepared(&format!("ALTER TABLE {TABLE} DROP COLUMN last_finished_at"))
+        .execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN last_finished_at"))
         .await
         .expect("drop column");
     let error = migrate_tasks(&database.db).await.expect_err("column gone");
@@ -798,7 +799,7 @@ async fn refused_import(
     rows: &[(&str, &str, &str)],
     renames: &[NamespaceRename],
 ) -> ScheduledTaskImportError {
-    db.execute_unprepared("DROP TABLE IF EXISTS scheduled_tasks")
+    db.execute_sql("DROP TABLE IF EXISTS scheduled_tasks")
         .await
         .expect("reset legacy");
     legacy_only(db, rows).await;
@@ -1147,7 +1148,8 @@ async fn a_failure_after_the_insert_cannot_fail_the_ensure(backend: Backend) {
     let (lock, unlock) = reader_lock(backend);
     for statement in lock {
         locker
-            .execute_unprepared(statement)
+            // `MySQL`'s `LOCK TABLES` is outside the prepared-statement protocol.
+            .execute_unprepared_sql(statement, None)
             .await
             .expect("lock readers out");
     }
@@ -1177,7 +1179,10 @@ async fn a_failure_after_the_insert_cannot_fail_the_ensure(backend: Backend) {
         Some(DatabaseErrorKind::LockTimeout)
     );
     assert!(blocked.is_retryable());
-    locker.execute_unprepared(unlock).await.expect("unlock");
+    locker
+        .execute_unprepared_sql(unlock, None)
+        .await
+        .expect("unlock");
 
     ensured.unwrap_or_else(|error| {
         panic!("the catalogued task was reported as failed: {error:?}");

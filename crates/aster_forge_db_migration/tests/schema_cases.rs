@@ -12,6 +12,7 @@
 //! `containers` set). A schema-check bug lands here first, as a case that fails, and its fix
 //! turns it green.
 
+use aster_forge_db::ExecuteSql as _;
 #[cfg_attr(
     not(feature = "database-container-tests"),
     expect(
@@ -28,7 +29,7 @@ use aster_forge_db_migration::test_support::{
     EntityTable, assert_schema_equals_entities, capture_schema,
 };
 use aster_forge_test::temp::TestTempDir;
-use sea_orm_migration::sea_orm::{ConnectionTrait, Database, DatabaseConnection};
+use sea_orm_migration::sea_orm::{Database, DatabaseConnection};
 
 /// The table every capture case creates.
 const TABLE: &str = "aster_forge_t";
@@ -185,7 +186,8 @@ where
         let capture_of = async |file: &PathBuf| {
             let (db, handle) = database().await;
             let sql = std::fs::read_to_string(file).expect("script");
-            db.execute_unprepared(&sql)
+            // A fixture is a script of several statements.
+            db.execute_unprepared_sql(&sql, None)
                 .await
                 .unwrap_or_else(|error| panic!("{backend}/{id}/{}: {error}", file.display()));
             let capture = capture_schema(&db, TABLE).await;
@@ -331,7 +333,7 @@ async fn rejects(
 async fn sqlite_rejects(sql: &str, tables: fn() -> Vec<EntityTable>) -> bool {
     let ((migrated, _migrated_directory), (expected, _expected_directory)) =
         (sqlite().await, sqlite().await);
-    migrated.execute_unprepared(sql).await.expect("migrated");
+    migrated.execute_sql(sql).await.expect("migrated");
     rejects(&migrated, &expected, tables).await
 }
 
@@ -495,7 +497,7 @@ async fn mysql_rejects(sql: &str, tables: fn() -> Vec<EntityTable>) -> bool {
     let expected_database = common::TestDatabase::mysql("schema_entity").await;
     let migrated = migrated_database.connect().await;
     let expected = expected_database.connect().await;
-    migrated.execute_unprepared(sql).await.expect("migrated");
+    migrated.execute_sql(sql).await.expect("migrated");
     let refused = rejects(&migrated, &expected, tables).await;
     migrated.close().await.expect("close");
     expected.close().await.expect("close");

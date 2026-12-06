@@ -92,7 +92,7 @@ pub(super) fn holding(
 
 /// Deletes the lease row between the orders of one test.
 async fn clear_leases(db: &DatabaseConnection) {
-    db.execute_unprepared("DELETE FROM aster_forge_runtime_leases")
+    db.execute_sql("DELETE FROM aster_forge_runtime_leases")
         .await
         .expect("clear leases");
 }
@@ -440,7 +440,8 @@ pub(super) async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backe
     let (lock, unlock) = reader_lock(backend);
     for statement in lock {
         locker
-            .execute_unprepared(statement)
+            // `MySQL`'s `LOCK TABLES` is outside the prepared-statement protocol.
+            .execute_unprepared_sql(statement, None)
             .await
             .expect("lock readers out");
     }
@@ -470,7 +471,10 @@ pub(super) async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backe
         Some(DatabaseErrorKind::LockTimeout)
     );
     assert!(blocked.is_retryable());
-    locker.execute_unprepared(unlock).await.expect("unlock");
+    locker
+        .execute_unprepared_sql(unlock, None)
+        .await
+        .expect("unlock");
     assert!(
         read_lease_row(&store_db)
             .await

@@ -323,7 +323,8 @@ fn stable_advisory_key(namespace: &str) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use sea_orm_migration::sea_orm::{ConnectionTrait, Database, DbErr};
+    use aster_forge_db::ExecuteSql as _;
+    use sea_orm_migration::sea_orm::{Database, DbErr};
 
     use super::{
         MigrationLockError, MigrationLockOptions, MigrationLockOptionsProblem, stable_advisory_key,
@@ -398,7 +399,7 @@ mod tests {
             |transaction| {
                 Box::pin(async move {
                     transaction
-                        .execute_unprepared("CREATE TABLE example (id INTEGER PRIMARY KEY)")
+                        .execute_sql("CREATE TABLE example (id INTEGER PRIMARY KEY)")
                         .await?;
                     Ok(())
                 })
@@ -408,7 +409,7 @@ mod tests {
         .unwrap();
 
         database
-            .execute_unprepared("INSERT INTO example (id) VALUES (1)")
+            .execute_sql("INSERT INTO example (id) VALUES (1)")
             .await
             .unwrap();
     }
@@ -422,7 +423,7 @@ mod tests {
             |transaction| {
                 Box::pin(async move {
                     transaction
-                        .execute_unprepared("CREATE TABLE rolled_back (id INTEGER PRIMARY KEY)")
+                        .execute_sql("CREATE TABLE rolled_back (id INTEGER PRIMARY KEY)")
                         .await?;
                     Err::<(), _>(DbErr::Custom("product migration failed".to_string()))
                 })
@@ -441,7 +442,7 @@ mod tests {
         assert_eq!(error.to_string(), "the migration failed");
         assert!(
             database
-                .execute_unprepared("INSERT INTO rolled_back (id) VALUES (1)")
+                .execute_sql("INSERT INTO rolled_back (id) VALUES (1)")
                 .await
                 .is_err()
         );

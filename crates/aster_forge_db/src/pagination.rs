@@ -46,9 +46,10 @@ where
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::fetch_offset_page;
+    use crate::ExecuteSql as _;
     use sea_orm::{
-        ActiveModelBehavior, ConnectionTrait, Database, DeriveEntityModel, DerivePrimaryKey,
-        DeriveRelation, EntityTrait, EnumIter, PrimaryKeyTrait, QueryOrder,
+        ActiveModelBehavior, Database, DeriveEntityModel, DerivePrimaryKey, DeriveRelation,
+        EntityTrait, EnumIter, PrimaryKeyTrait, QueryOrder,
     };
 
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
@@ -69,12 +70,12 @@ mod tests {
         let db = Database::connect("sqlite::memory:")
             .await
             .expect("sqlite memory database should connect");
-        db.execute_unprepared(
+        db.execute_sql(
             "CREATE TABLE pagination_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
         )
         .await
         .expect("table should be created");
-        db.execute_unprepared(
+        db.execute_sql(
             "INSERT INTO pagination_items (id, name) VALUES (1, 'alpha'), (2, 'beta'), (3, 'gamma');",
         )
         .await

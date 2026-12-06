@@ -5,11 +5,10 @@
 //! serialization is explicit, while read-only handles can still be split out when the URL supports
 //! it.
 
-use crate::metrics::{
-    DbMetricBackend, DbMetricsRecorder, DbQueryKind, DbQueryMetric, SharedDbMetricsRecorder,
-};
+use crate::ExecuteSql as _;
+use crate::metrics::{DbMetricsRecorder, DbQueryMetric, SharedDbMetricsRecorder};
 use crate::{DbConfigProblem, DbError, DriverError, DriverStage, Result, retry};
-use sea_orm::{ConnectOptions, ConnectionTrait, DatabaseBackend, DatabaseConnection};
+use sea_orm::{ConnectOptions, DatabaseBackend, DatabaseConnection};
 
 // The split `SQLite` reader pool, which needs the `SQLite` driver.
 #[cfg(feature = "sqlite")]
@@ -711,16 +710,16 @@ async fn connect_once(
         // PRAGMA failures classify through DbError::from: transient lock contention
         // (SQLITE_BUSY while another process initializes the file) stays retryable,
         // persistent failures (permissions, corrupt file) fail fast.
-        db.execute_unprepared("PRAGMA journal_mode=WAL;")
+        db.execute_sql("PRAGMA journal_mode=WAL;")
             .await
             .map_err(DbError::from)?;
-        db.execute_unprepared("PRAGMA busy_timeout=15000;")
+        db.execute_sql("PRAGMA busy_timeout=15000;")
             .await
             .map_err(DbError::from)?;
-        db.execute_unprepared("PRAGMA synchronous=NORMAL;")
+        db.execute_sql("PRAGMA synchronous=NORMAL;")
             .await
             .map_err(DbError::from)?;
-        db.execute_unprepared("PRAGMA foreign_keys=ON;")
+        db.execute_sql("PRAGMA foreign_keys=ON;")
             .await
             .map_err(DbError::from)?;
     }
@@ -761,54 +760,16 @@ fn install_db_metrics(db: &mut DatabaseConnection, metrics: Option<SharedDbMetri
     };
 
     db.set_metric_callback(move |info| {
-        metrics.record_db_query(&db_query_metric_from_sea_orm(info));
+        metrics.record_db_query(&DbQueryMetric::from_sea_orm(info));
     });
-}
-
-fn db_metric_backend_from_sea_orm(backend: sea_orm::DbBackend) -> DbMetricBackend {
-    match backend {
-        sea_orm::DbBackend::Sqlite => DbMetricBackend::Sqlite,
-        sea_orm::DbBackend::MySql => DbMetricBackend::MySql,
-        sea_orm::DbBackend::Postgres => DbMetricBackend::Postgres,
-        _ => DbMetricBackend::Other,
-    }
-}
-
-fn db_query_kind_from_sql(sql: &str) -> DbQueryKind {
-    match sql
-        .trim_start()
-        .split_ascii_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_ascii_uppercase()
-        .as_str()
-    {
-        "SELECT" => DbQueryKind::Select,
-        "INSERT" => DbQueryKind::Insert,
-        "UPDATE" => DbQueryKind::Update,
-        "DELETE" => DbQueryKind::Delete,
-        "WITH" => DbQueryKind::With,
-        "BEGIN" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" => DbQueryKind::Transaction,
-        "CREATE" | "ALTER" | "DROP" | "TRUNCATE" => DbQueryKind::Ddl,
-        "PRAGMA" => DbQueryKind::Pragma,
-        _ => DbQueryKind::Other,
-    }
-}
-
-fn db_query_metric_from_sea_orm(info: &sea_orm::metric::Info<'_>) -> DbQueryMetric {
-    DbQueryMetric::new(
-        db_metric_backend_from_sea_orm(info.statement.db_backend),
-        db_query_kind_from_sql(&info.statement.sql),
-        info.failed,
-        info.elapsed,
-    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::{first_close_error, normalize_database_url};
+    #[cfg(feature = "sqlite")]
+    use crate::ExecuteSql as _;
     use crate::connection::{DatabaseConfig, DatabaseConfigInput, DatabaseUrl};
-    use crate::metrics::DbQueryKind;
     #[cfg(feature = "sqlite")]
     use aster_forge_test::temp::SqliteTestDatabase;
     use sea_orm::DbErr;
@@ -1426,43 +1387,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn db_query_kind_from_sql_matches_low_cardinality_labels() {
-        assert_eq!(
-            super::db_query_kind_from_sql(" SELECT 1"),
-            DbQueryKind::Select
-        );
-        assert_eq!(
-            super::db_query_kind_from_sql("insert into users values (1)"),
-            DbQueryKind::Insert
-        );
-        assert_eq!(
-            super::db_query_kind_from_sql("UPDATE users SET name = ?"),
-            DbQueryKind::Update
-        );
-        assert_eq!(
-            super::db_query_kind_from_sql("delete from users"),
-            DbQueryKind::Delete
-        );
-        assert_eq!(
-            super::db_query_kind_from_sql("WITH recent AS (SELECT 1) SELECT * FROM recent"),
-            DbQueryKind::With
-        );
-        assert_eq!(
-            super::db_query_kind_from_sql("BEGIN"),
-            DbQueryKind::Transaction
-        );
-        assert_eq!(
-            super::db_query_kind_from_sql("CREATE TABLE example (id integer)"),
-            DbQueryKind::Ddl
-        );
-        assert_eq!(
-            super::db_query_kind_from_sql("PRAGMA foreign_keys=ON"),
-            DbQueryKind::Pragma
-        );
-        assert_eq!(super::db_query_kind_from_sql("VACUUM"), DbQueryKind::Other);
-    }
-
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sqlite_connector_accepts_windows_style_urls() {
@@ -1481,7 +1405,7 @@ mod tests {
 
         handles
             .writer()
-            .execute_unprepared("SELECT 1;")
+            .execute_sql("SELECT 1;")
             .await
             .expect("sqlite query should succeed");
     }
@@ -1540,13 +1464,13 @@ mod tests {
 
         handles
             .writer()
-            .execute_unprepared("CREATE TABLE reader_guard (id INTEGER PRIMARY KEY);")
+            .execute_sql("CREATE TABLE reader_guard (id INTEGER PRIMARY KEY);")
             .await
             .expect("writer should create table");
 
         let write_result = handles
             .reader()
-            .execute_unprepared("INSERT INTO reader_guard (id) VALUES (1);")
+            .execute_sql("INSERT INTO reader_guard (id) VALUES (1);")
             .await;
         assert!(write_result.is_err(), "reader pool must reject writes");
 
@@ -1581,12 +1505,12 @@ mod tests {
 
         handles
             .writer()
-            .execute_unprepared("CREATE TABLE split_guard (id INTEGER PRIMARY KEY, name TEXT);")
+            .execute_sql("CREATE TABLE split_guard (id INTEGER PRIMARY KEY, name TEXT);")
             .await
             .expect("writer should create table");
         handles
             .writer()
-            .execute_unprepared("INSERT INTO split_guard (id, name) VALUES (1, 'ready');")
+            .execute_sql("INSERT INTO split_guard (id, name) VALUES (1, 'ready');")
             .await
             .expect("writer should seed row");
 
@@ -1595,7 +1519,7 @@ mod tests {
             .begin()
             .await
             .expect("writer transaction should begin");
-        txn.execute_unprepared("UPDATE split_guard SET name = 'held' WHERE id = 1;")
+        txn.execute_sql("UPDATE split_guard SET name = 'held' WHERE id = 1;")
             .await
             .expect("writer transaction should hold a write lock");
 

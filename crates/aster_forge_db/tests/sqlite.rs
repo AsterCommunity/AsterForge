@@ -5,8 +5,9 @@
 //! multiple write-capable `SQLite` connections.
 
 use aster_forge_db::DatabaseConfig;
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_test::temp::{SqliteTestDatabase, TestTempDir, sqlite_database_url};
-use sea_orm::{ConnectionTrait, Database, TransactionTrait};
+use sea_orm::{Database, TransactionTrait};
 use tokio::time::{Duration, timeout};
 
 /// Opens the writer only, as these tests need a bare connection.
@@ -101,7 +102,7 @@ async fn sqlite_url_preserves_spaces_in_native_temp_paths() {
     let db = Database::connect(&database_url)
         .await
         .expect("percent-encoded SQLite test URL should connect through SeaORM");
-    db.execute_unprepared("CREATE TABLE path_guard (id INTEGER PRIMARY KEY);")
+    db.execute_sql("CREATE TABLE path_guard (id INTEGER PRIMARY KEY);")
         .await
         .expect("SQLite test database should use the decoded native path");
 

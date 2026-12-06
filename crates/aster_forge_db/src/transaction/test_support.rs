@@ -14,6 +14,7 @@
 //! [`super::TransactionOutcome::CommitOutcomeUnknown`]. Tests must therefore
 //! assert the reported outcome and the effects, not that the writes persisted.
 
+use crate::ExecuteSql as _;
 use crate::{DbError, DriverStage, Result};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr};
 
@@ -69,7 +70,7 @@ pub async fn fail_commit<C: ConnectionTrait>(txn: &C) -> Result<()> {
         }
     };
     for statement in statements {
-        txn.execute_unprepared(statement)
+        txn.execute_sql(statement)
             .await
             .map_err(|error| super::driver_error(DriverStage::Operation, error))?;
     }

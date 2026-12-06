@@ -3,6 +3,7 @@
 
 use super::super::Scenario;
 use crate::DbError;
+use crate::ExecuteSql as _;
 use crate::connection::{Database, DatabaseConfig};
 use crate::transaction::test_support::fail_commit;
 use crate::transaction::{TransactionEffects, TransactionOutcome, with_effects, with_transaction};
@@ -36,7 +37,7 @@ async fn claims_db() -> DatabaseConnection {
     .expect("sqlite memory database should connect")
     .writer()
     .clone();
-    db.execute_unprepared("CREATE TABLE claims (id INTEGER PRIMARY KEY, token TEXT NOT NULL);")
+    db.execute_sql("CREATE TABLE claims (id INTEGER PRIMARY KEY, token TEXT NOT NULL);")
         .await
         .expect("schema should be created");
     db
@@ -53,7 +54,7 @@ async fn claim_token(db: &DatabaseConnection) -> Option<String> {
 }
 
 async fn insert_claim<C: ConnectionTrait>(txn: &C, token: &str) -> Result<(), DbError> {
-    txn.execute_unprepared(&format!(
+    txn.execute_sql(&format!(
         "INSERT INTO claims (id, token) VALUES (1, '{token}')"
     ))
     .await?;

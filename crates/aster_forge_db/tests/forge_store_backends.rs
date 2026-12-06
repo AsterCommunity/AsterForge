@@ -6,6 +6,7 @@
 //! store's unqualified SQL resolves it (the `PostgreSQL` search path, the current `MySQL`
 //! database). The tables are test tables created with plain SQL, not Forge tables.
 
+use aster_forge_db::ExecuteSql as _;
 use std::sync::OnceLock;
 
 use aster_forge_db::schema::verify;
@@ -17,7 +18,7 @@ use aster_forge_test::{
     mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
 };
 use aster_forge_utils::reverse_dns::ReverseDns;
-use sea_orm::{ConnectionTrait, DatabaseConnection};
+use sea_orm::DatabaseConnection;
 
 mod tokens {
     use sea_orm::entity::prelude::*;
@@ -111,7 +112,7 @@ async fn pool(url: &str) -> DatabaseConnection {
 }
 
 async fn execute(db: &DatabaseConnection, sql: &str) {
-    db.execute_unprepared(sql)
+    db.execute_sql(sql)
         .await
         .unwrap_or_else(|error| panic!("{sql}: {error}"));
 }

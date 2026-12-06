@@ -33,6 +33,7 @@
 //!   `BEGIN IMMEDIATE`. [`Session::of`] returns `None` there, and a test asserts where `SQLite`
 //!   contends with [`short_lock_waits`] and [`assert_contends`] instead.
 
+use crate::ExecuteSql as _;
 use std::fmt::{self, Write as _};
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -380,7 +381,7 @@ pub async fn short_lock_waits(connection: &DatabaseConnection) -> Result<(), DbE
         }
     };
     for statement in statements {
-        connection.execute_unprepared(statement).await?;
+        connection.execute_sql(statement).await?;
     }
     Ok(())
 }

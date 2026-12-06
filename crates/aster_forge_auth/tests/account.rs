@@ -6,6 +6,7 @@
 use aster_forge_auth::stage::{Flow, Mfa, Token};
 use aster_forge_auth::{AccountId, with_auth_transaction};
 use aster_forge_db::DbError;
+use aster_forge_db::ExecuteSql as _;
 use sea_orm::{ConnectOptions, ConnectionTrait as _, Database, DatabaseConnection, Statement};
 
 const ALICE: AccountId = AccountId::new(7);
@@ -15,7 +16,7 @@ async fn database() -> DatabaseConnection {
     let mut options = ConnectOptions::new("sqlite::memory:");
     options.max_connections(1);
     let db = Database::connect(options).await.expect("sqlite");
-    db.execute_unprepared("CREATE TABLE accounts (id INTEGER PRIMARY KEY, note TEXT NOT NULL)")
+    db.execute_sql("CREATE TABLE accounts (id INTEGER PRIMARY KEY, note TEXT NOT NULL)")
         .await
         .expect("table");
     db
@@ -47,14 +48,14 @@ async fn ok_commits_what_the_callback_wrote() {
     let db = database().await;
     let value = with_auth_transaction(&db, async |auth| {
         auth.transaction()
-            .execute_unprepared("INSERT INTO accounts (id, note) VALUES (7, 'open')")
+            .execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'open')")
             .await
             .map_err(DbError::from)?;
         let account = auth.account_locked(ALICE);
         assert_eq!(account.account(), ALICE);
         let flow = account.advance::<Flow>();
         flow.transaction()
-            .execute_unprepared("UPDATE accounts SET note = 'flow' WHERE id = 7")
+            .execute_sql("UPDATE accounts SET note = 'flow' WHERE id = 7")
             .await
             .map_err(DbError::from)?;
         let token = flow.advance::<Mfa>().advance::<Token>();
@@ -76,7 +77,7 @@ async fn err_rolls_back_and_is_returned_unchanged() {
     let db = database().await;
     let error = with_auth_transaction(&db, async |auth| {
         auth.transaction()
-            .execute_unprepared("INSERT INTO accounts (id, note) VALUES (7, 'rolled back')")
+            .execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'rolled back')")
             .await
             .map_err(DbError::from)?;
         let _mfa = auth.account_locked(ALICE).advance::<Mfa>();
@@ -93,7 +94,7 @@ async fn err_rolls_back_and_is_returned_unchanged() {
     // The connection is free again: a later call commits normally.
     with_auth_transaction(&db, async |auth| {
         auth.transaction()
-            .execute_unprepared("INSERT INTO accounts (id, note) VALUES (8, 'next')")
+            .execute_sql("INSERT INTO accounts (id, note) VALUES (8, 'next')")
             .await
             .map_err(DbError::from)?;
         Ok::<_, ProductError>(())
@@ -110,10 +111,10 @@ async fn a_failed_statement_rolls_back_the_whole_callback() {
     let db = database().await;
     let error = with_auth_transaction(&db, async |auth| {
         let db = auth.transaction();
-        db.execute_unprepared("INSERT INTO accounts (id, note) VALUES (7, 'first')")
+        db.execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'first')")
             .await
             .map_err(DbError::from)?;
-        db.execute_unprepared("INSERT INTO accounts (id, note) VALUES (7, 'duplicate')")
+        db.execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'duplicate')")
             .await
             .map_err(DbError::from)?;
         Ok::<_, ProductError>(())

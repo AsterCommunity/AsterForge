@@ -3,6 +3,7 @@
 //! after the lock (consumptions and inserts), offers and their fail-closed decoding, rollback,
 //! bounded expiry cleanup that keeps what it deleted, and refused values.
 
+use aster_forge_db::ExecuteSql as _;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -383,7 +384,7 @@ async fn a_callback_reads_the_clock_after_the_lock(backend: Backend) {
         .await
         .expect("begin");
     holding
-        .execute_unprepared(&format!(
+        .execute_sql(&format!(
             "SELECT state_hash FROM {LOGIN_TABLE} WHERE state_hash = '{}' FOR UPDATE",
             state.as_str()
         ))
@@ -897,7 +898,7 @@ async fn stored_offers_fail_closed(backend: Backend) {
         ("confirmed_email", "''"),
         ("password", "'owner@example.com'"),
     ] {
-        db.execute_unprepared(&format!(
+        db.execute_sql(&format!(
             "UPDATE {PENDING_TABLE} SET offer_account_id = 7, offer_basis = '{basis}', \
              offer_email = {email} WHERE flow_hash = '{}'",
             flow.as_str()
@@ -975,7 +976,7 @@ async fn a_failed_pending_read_keeps_the_login_cleanup(backend: Backend) {
             .await
             .expect("start");
     }
-    db.execute_unprepared(&format!("DROP TABLE {PENDING_TABLE}"))
+    db.execute_sql(&format!("DROP TABLE {PENDING_TABLE}"))
         .await
         .expect("the pending table becomes unreadable");
     clock.set(T0 + i64::from(LOGIN_TTL));

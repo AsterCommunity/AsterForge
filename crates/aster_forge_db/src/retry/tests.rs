@@ -1,5 +1,7 @@
 use super::*;
 use crate::DatabaseErrorKind;
+#[cfg(feature = "sqlite")]
+use crate::ExecuteSql as _;
 use sea_orm::{ConnAcquireErr, DbErr, RuntimeErr};
 use std::sync::{
     Arc,
@@ -194,7 +196,7 @@ async fn a_timeout_returned_by_the_attempt_is_not_retried() {
 #[tokio::test]
 async fn real_sqlite_busy_is_retryable_and_a_unique_violation_is_not() {
     use aster_forge_test::temp::SqliteTestDatabase;
-    use sea_orm::{ConnectOptions, ConnectionTrait, SqlxSqliteConnector};
+    use sea_orm::{ConnectOptions, SqlxSqliteConnector};
 
     let database = SqliteTestDatabase::new("retry-busy");
     let locker = SqlxSqliteConnector::connect(ConnectOptions::new(database.url()))
@@ -204,30 +206,30 @@ async fn real_sqlite_busy_is_retryable_and_a_unique_violation_is_not() {
         .await
         .unwrap();
     contender
-        .execute_unprepared("PRAGMA busy_timeout=0;")
+        .execute_sql("PRAGMA busy_timeout=0;")
         .await
         .unwrap();
     locker
-        .execute_unprepared("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT UNIQUE);")
+        .execute_sql("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT UNIQUE);")
         .await
         .unwrap();
     locker
-        .execute_unprepared("INSERT INTO items (name) VALUES ('a');")
+        .execute_sql("INSERT INTO items (name) VALUES ('a');")
         .await
         .unwrap();
-    locker.execute_unprepared("BEGIN IMMEDIATE;").await.unwrap();
+    locker.execute_sql("BEGIN IMMEDIATE;").await.unwrap();
     locker
-        .execute_unprepared("INSERT INTO items (id) VALUES (2);")
+        .execute_sql("INSERT INTO items (id) VALUES (2);")
         .await
         .unwrap();
 
     let busy = DbError::from(
         contender
-            .execute_unprepared("INSERT INTO items (id) VALUES (3);")
+            .execute_sql("INSERT INTO items (id) VALUES (3);")
             .await
             .unwrap_err(),
     );
-    locker.execute_unprepared("ROLLBACK;").await.unwrap();
+    locker.execute_sql("ROLLBACK;").await.unwrap();
     assert!(busy.is_retryable(), "SQLITE_BUSY is transient: {busy}");
     assert_eq!(
         busy.database_error_kind(),
@@ -236,7 +238,7 @@ async fn real_sqlite_busy_is_retryable_and_a_unique_violation_is_not() {
 
     let unique = DbError::from(
         contender
-            .execute_unprepared("INSERT INTO items (name) VALUES ('a');")
+            .execute_sql("INSERT INTO items (name) VALUES ('a');")
             .await
             .unwrap_err(),
     );

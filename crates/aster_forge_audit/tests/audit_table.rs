@@ -15,6 +15,7 @@
 //! - **Adoption**: the legacy `audit_logs` table imported by `legacy::import()`, with derived
 //!   `legacy:<id>` keys.
 
+use aster_forge_db::ExecuteSql as _;
 mod common;
 
 use aster_forge_audit::{
@@ -215,7 +216,7 @@ async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
     migrate_audit(&database.db).await.expect("migrate");
     database
         .db
-        .execute_unprepared(&format!("ALTER TABLE {TABLE} DROP COLUMN user_agent"))
+        .execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN user_agent"))
         .await
         .expect("drop column");
     let error = migrate_audit(&database.db).await.expect_err("column gone");
@@ -994,7 +995,7 @@ async fn repeatable_read(db: &DatabaseConnection) -> sea_orm::DatabaseTransactio
     let txn = transaction::begin(db).await.expect("begin");
     match db.get_database_backend() {
         DatabaseBackend::Postgres => {
-            txn.execute_unprepared("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            txn.execute_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 .await
                 .expect("repeatable read");
         }
@@ -1769,7 +1770,7 @@ async fn an_unexpected_legacy_column_is_refused(backend: Backend) {
         extra.push("\"ACTION\"");
     }
     for column in extra {
-        db.execute_unprepared(&format!(
+        db.execute_sql(&format!(
             "ALTER TABLE audit_logs ADD COLUMN {column} VARCHAR(16)"
         ))
         .await
@@ -1791,7 +1792,7 @@ async fn an_unexpected_legacy_column_is_refused(backend: Backend) {
             !has_table(db, TABLE).await || count_rows(db, TABLE).await == 0,
             "nothing imported"
         );
-        db.execute_unprepared(&format!("ALTER TABLE audit_logs DROP COLUMN {column}"))
+        db.execute_sql(&format!("ALTER TABLE audit_logs DROP COLUMN {column}"))
             .await
             .expect("drop extra column");
     }
@@ -1831,14 +1832,14 @@ async fn an_interrupted_import_resumes(backend: Backend) {
     // What the interrupted copy wrote: the legacy row with its derived key (the digest, never
     // compared for an imported row, is a placeholder here).
     let columns = LEGACY_COLUMNS.join(", ");
-    db.execute_unprepared(&format!(
+    db.execute_sql(&format!(
         "INSERT INTO {TABLE} ({columns}, idempotency_key, request_digest) \
          SELECT {columns}, 'legacy:3', {digest} FROM audit_logs WHERE id = 3",
         digest = placeholder_digest(db.get_database_backend()),
     ))
     .await
     .expect("half copied");
-    db.execute_unprepared(&format!(
+    db.execute_sql(&format!(
         "UPDATE {TABLE} SET action = 'changed' WHERE id = 3"
     ))
     .await
@@ -1854,7 +1855,7 @@ async fn an_interrupted_import_resumes(backend: Backend) {
         ),
         "{error}"
     );
-    db.execute_unprepared(&format!(
+    db.execute_sql(&format!(
         "UPDATE {TABLE} SET action = 'legacy.3' WHERE id = 3"
     ))
     .await
@@ -2162,7 +2163,7 @@ async fn the_total_and_the_page_share_one_snapshot(backend: Backend) {
         // A WAL reader keeps its snapshot while another connection commits.
         database
             .db
-            .execute_unprepared("PRAGMA journal_mode=WAL")
+            .execute_sql("PRAGMA journal_mode=WAL")
             .await
             .expect("wal");
     }
@@ -2240,7 +2241,7 @@ async fn driver_errors_keep_their_classification(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let store = AuditLogStore::connect(&migrate_audit(db).await.expect("migrate")).expect("store");
-    db.execute_unprepared(&format!(
+    db.execute_sql(&format!(
         "INSERT INTO {TABLE} (id, idempotency_key, request_digest, user_id, action, entity_type, \
          created_at) VALUES (1, 'explicit:1', {digest}, 0, 'explicit', 'test', \
          '2026-01-01 00:00:00')",

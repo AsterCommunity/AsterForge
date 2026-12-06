@@ -16,6 +16,7 @@
 //!   view).
 //! - **Cleanup**: bounded deletion of ended cooldowns; D6 error texts.
 
+use aster_forge_db::ExecuteSql as _;
 mod database_support;
 
 use std::num::NonZeroU32;
@@ -1010,7 +1011,7 @@ async fn the_clock_is_read_after_the_lock(backend: Backend) {
         .await
         .expect("begin");
     holding
-        .execute_unprepared(&format!("SELECT purpose FROM {TABLE} FOR UPDATE"))
+        .execute_sql(&format!("SELECT purpose FROM {TABLE} FOR UPDATE"))
         .await
         .expect("lock the row");
     let clock = Arc::new(LockAwareClock::new(T0 + 30, T0 + 67));
@@ -1177,7 +1178,7 @@ async fn database_errors_hide_driver_text(backend: Backend) {
     let store = ready_store(&database, clock.clone()).await;
     database
         .db
-        .execute_unprepared(&format!("DROP TABLE {TABLE}"))
+        .execute_sql(&format!("DROP TABLE {TABLE}"))
         .await
         .expect("drop");
     let alice = address("alice@example.com");

@@ -6,6 +6,7 @@
 //! check runs before any write and the legacy table is never altered. `SQLite` always runs (in
 //! this container test target); `PostgreSQL` and `MySQL` use the shared test services.
 
+use aster_forge_db::ExecuteSql as _;
 mod common;
 
 use aster_forge_db_migration::legacy::{
@@ -107,7 +108,7 @@ fn things_import() -> LegacyImport {
 async fn create_things(db: &DatabaseConnection) {
     let manager = SchemaManager::new(db);
     for table in [THINGS, FORGE_THINGS] {
-        db.execute_unprepared(&format!("DROP TABLE IF EXISTS {table}"))
+        db.execute_sql(&format!("DROP TABLE IF EXISTS {table}"))
             .await
             .expect("drop");
     }
@@ -291,11 +292,11 @@ async fn derived_columns(db: &DatabaseConnection) {
     assert_eq!(rows(db, THINGS, &["id", "name"], "id").await, legacy_before);
     assert_eq!(column_names(db, THINGS).await, ["id", "name"]);
     assert_eq!(count(db, FORGE_THINGS).await, 1);
-    db.execute_unprepared(&format!("DELETE FROM {FORGE_THINGS}"))
+    db.execute_sql(&format!("DELETE FROM {FORGE_THINGS}"))
         .await
         .expect("remove the product row");
     // A computation that fails refuses inside the copy transaction, before the insert.
-    db.execute_unprepared(&format!(
+    db.execute_sql(&format!(
         "UPDATE {THINGS} SET name = 'refused' WHERE id = 2"
     ))
     .await
@@ -316,7 +317,7 @@ async fn derived_columns(db: &DatabaseConnection) {
     assert_eq!(count(db, FORGE_THINGS).await, 0);
     assert_eq!(count(db, THINGS).await, 2);
     assert_eq!(column_names(db, THINGS).await, ["id", "name"]);
-    db.execute_unprepared(&format!("UPDATE {THINGS} SET name = 'two' WHERE id = 2"))
+    db.execute_sql(&format!("UPDATE {THINGS} SET name = 'two' WHERE id = 2"))
         .await
         .expect("restore");
     // A Forge row with a legacy row's id but another derived key is not that row imported.
@@ -332,14 +333,14 @@ async fn derived_columns(db: &DatabaseConnection) {
         ),
         "{error:?}"
     );
-    db.execute_unprepared(&format!("DELETE FROM {FORGE_THINGS}"))
+    db.execute_sql(&format!("DELETE FROM {FORGE_THINGS}"))
         .await
         .expect("remove it");
     // An interrupted earlier run: row 1 was copied, with its derived values, but the drop
     // didn't happen.
     insert_forge_thing(db, 1, "one", "legacy:1").await;
     imports_across_compute_batches(db).await;
-    db.execute_unprepared(&format!("DROP TABLE {FORGE_THINGS}"))
+    db.execute_sql(&format!("DROP TABLE {FORGE_THINGS}"))
         .await
         .expect("drop");
 }
@@ -380,7 +381,7 @@ async fn insert_forge_renamed(db: &DatabaseConnection, id: i64, name: &str) {
 async fn create_renamed(db: &DatabaseConnection) {
     let manager = SchemaManager::new(db);
     for table in [RENAMED, FORGE_RENAMED] {
-        db.execute_unprepared(&format!("DROP TABLE IF EXISTS {table}"))
+        db.execute_sql(&format!("DROP TABLE IF EXISTS {table}"))
             .await
             .expect("drop");
     }
@@ -450,7 +451,7 @@ async fn mapped_primary_key(db: &DatabaseConnection) {
         "{error:?}"
     );
     assert_eq!(count(db, RENAMED).await, 4);
-    db.execute_unprepared(&format!("DELETE FROM {FORGE_RENAMED}"))
+    db.execute_sql(&format!("DELETE FROM {FORGE_RENAMED}"))
         .await
         .expect("remove it");
     // An interrupted earlier run copied row 2.
@@ -476,7 +477,7 @@ async fn mapped_primary_key(db: &DatabaseConnection) {
         [(i64::MIN, "min"), (1, "one"), (2, "two"), (3, "three")]
             .map(|(id, name)| (id, padded(name)))
     );
-    db.execute_unprepared(&format!("DROP TABLE {FORGE_RENAMED}"))
+    db.execute_sql(&format!("DROP TABLE {FORGE_RENAMED}"))
         .await
         .expect("drop");
 }
@@ -501,7 +502,7 @@ fn cased_import() -> LegacyImport {
 async fn create_cased(db: &DatabaseConnection) {
     let manager = SchemaManager::new(db);
     for table in [CASED, FORGE_CASED] {
-        db.execute_unprepared(&format!("DROP TABLE IF EXISTS {table}"))
+        db.execute_sql(&format!("DROP TABLE IF EXISTS {table}"))
             .await
             .expect("drop");
     }
@@ -579,7 +580,7 @@ async fn configured_names_follow_the_backend_case_rules(db: &DatabaseConnection)
         );
     }
     for table in [CASED, FORGE_CASED] {
-        db.execute_unprepared(&format!("DROP TABLE IF EXISTS {table}"))
+        db.execute_sql(&format!("DROP TABLE IF EXISTS {table}"))
             .await
             .expect("drop");
     }
@@ -675,7 +676,7 @@ async fn derived_lookups_follow_the_backend_case_rules(db: &DatabaseConnection) 
 async fn postgres_case_variant_columns_are_unexpected(db: &DatabaseConnection) {
     let manager = SchemaManager::new(db);
     create_cased(db).await;
-    db.execute_unprepared(&format!(
+    db.execute_sql(&format!(
         r#"ALTER TABLE {CASED} ADD COLUMN "NAME" varchar(64)"#
     ))
     .await
@@ -705,7 +706,7 @@ async fn names_follow_the_backend_case_rules(db: &DatabaseConnection) {
         postgres_case_variant_columns_are_unexpected(db).await;
     }
     for table in [CASED, FORGE_CASED] {
-        db.execute_unprepared(&format!("DROP TABLE IF EXISTS {table}"))
+        db.execute_sql(&format!("DROP TABLE IF EXISTS {table}"))
             .await
             .expect("drop");
     }

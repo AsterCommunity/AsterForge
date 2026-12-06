@@ -2,6 +2,7 @@
 //! isolation between suites against a real server.
 #![cfg(feature = "postgres")]
 
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_test::{postgres::PostgresTestContainer, suite::TestContainerSuite};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
@@ -20,13 +21,11 @@ async fn postgres_database_can_clone_a_product_owned_template() {
         .await;
     let template_connection = template.connect().await;
     template_connection
-        .execute_unprepared(
-            "CREATE TABLE template_marker (id BIGINT PRIMARY KEY, value TEXT NOT NULL)",
-        )
+        .execute_sql("CREATE TABLE template_marker (id BIGINT PRIMARY KEY, value TEXT NOT NULL)")
         .await
         .expect("template schema should be created");
     template_connection
-        .execute_unprepared("INSERT INTO template_marker (id, value) VALUES (1, 'copied')")
+        .execute_sql("INSERT INTO template_marker (id, value) VALUES (1, 'copied')")
         .await
         .expect("template data should be created");
     template_connection
@@ -103,10 +102,10 @@ async fn postgres_schema_fixture_reuses_rebuilds_and_recovers_missing_database()
         let name = container
             .ensure_schema_template(current, |db| async move {
                 builds.fetch_add(1, Ordering::SeqCst);
-                db.execute_unprepared("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
+                db.execute_sql("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
                     .await
                     .unwrap();
-                db.execute_unprepared("INSERT INTO marker VALUES (1)")
+                db.execute_sql("INSERT INTO marker VALUES (1)")
                     .await
                     .unwrap();
             })
@@ -122,7 +121,7 @@ async fn postgres_schema_fixture_reuses_rebuilds_and_recovers_missing_database()
     };
     let build = |db: sea_orm::DatabaseConnection| async move {
         builds.fetch_add(1, Ordering::SeqCst);
-        db.execute_unprepared("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
+        db.execute_sql("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
             .await
             .unwrap();
     };
