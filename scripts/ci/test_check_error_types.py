@@ -257,6 +257,37 @@ class R4Tests(unittest.TestCase):
         )
 
 
+class R4ReviewRegressionTests(unittest.TestCase):
+    def test_a_container_with_a_callback_still_holds_a_driver_error(self):
+        found = summary(
+            """
+            #[derive(Debug)]
+            struct State { result: Result<fn(), sqlx::Error> }
+            #[derive(Debug)]
+            struct Hooks {
+                on_error: Option<Box<dyn Fn(&sqlx::Error) -> bool + Send>>,
+                compute: &'static dyn Fn() -> Result<(), sqlx::Error>,
+            }
+            """
+        )
+        self.assertEqual(found, [("R4", "State")])
+
+    def test_imports_inside_test_code_do_not_rebind_production_names(self):
+        source = """
+            use {first};
+            #[derive(Debug)]
+            struct State {{ error: Error }}
+            #[cfg(test)]
+            mod tests {{
+                use {second};
+            }}
+        """
+        self.assertEqual(summary(source.format(first="std::io::Error", second="sqlx::Error")), [])
+        self.assertEqual(
+            summary(source.format(first="sqlx::Error", second="std::io::Error")), [("R4", "State")]
+        )
+
+
 class R6Tests(unittest.TestCase):
     def test_display_logging_fails_and_names_the_enclosing_function(self):
         found = findings(
@@ -418,6 +449,26 @@ class RepositoryTests(unittest.TestCase):
             "crates/a/src/lib.rs:f:R6",
             "crates/a/src/store.rs:g:R6",
         ])
+        self.assertEqual(scanned, 2)
+
+    def test_test_only_modules_inside_inline_modules_resolve_under_their_parents(self):
+        files = {
+            "crates/a/Cargo.toml": self.FILES["crates/a/Cargo.toml"],
+            "crates/a/src/lib.rs": """
+                mod helpers;
+                mod production {
+                    #[cfg(test)]
+                    mod helpers;
+                }
+            """,
+            "crates/a/src/helpers.rs": "fn shipped() { tracing::warn!(error = %error); }\n",
+            "crates/a/src/production/helpers.rs": "fn test_only() { tracing::warn!(error = %error); }\n",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git_repository(root, files)
+            found, scanned = guard.repository_findings(root)
+        self.assertEqual([f.key for f in found], ["crates/a/src/helpers.rs:shipped:R6"])
         self.assertEqual(scanned, 2)
 
     def test_main_reports_file_line_and_rule_and_counts_exceptions(self):

@@ -525,8 +525,10 @@ def item_end(code: str, start: int) -> int:
 
 
 def test_regions(code: str) -> tuple[list[tuple[int, int]], list[str]]:
-    """Ranges of test-only items, and the names of test-only `mod x;` declarations."""
+    """Ranges of test-only items, and the module paths (`inline/parents/name`, relative to the
+    declaring file's module directory) of test-only `mod x;` declarations."""
     regions, modules = [], []
+    scope_list = None
     for match in re.finditer(r"#\[", code):
         close = closing(code, match.start() + 1)
         if not is_test_attribute(code[match.start() + 2 : close - 1].strip()):
@@ -536,7 +538,10 @@ def test_regions(code: str) -> tuple[list[tuple[int, int]], list[str]]:
         regions.append((match.start(), end))
         declared = re.match(r"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*;", code[after:end])
         if declared:
-            modules.append(declared.group(1))
+            if scope_list is None:
+                scope_list = scopes(code)
+            parents = enclosing(scope_list, after, kinds=("mod",))
+            modules.append("/".join([*parents, declared.group(1)]))
     return regions, modules
 
 
@@ -552,7 +557,9 @@ def is_test_path(path: str) -> bool:
 
 def module_files(path: str, name: str) -> tuple[str, ...]:
     """Where `mod name;` declared in `path` lives: siblings of a crate root or `mod.rs`, else
-    children of the directory named after the declaring file."""
+    children of the directory named after the declaring file. `name` may carry the inline
+    modules around the declaration (`production/helpers` for `mod production { mod helpers; }`);
+    `#[path]` is not followed."""
     directory, file = path.rsplit("/", 1)
     if file not in ("lib.rs", "main.rs", "mod.rs"):
         directory = f"{directory}/{file.removesuffix('.rs')}"
@@ -778,10 +785,29 @@ def use_bindings(code: str) -> dict[str, str]:
     return bindings
 
 
-def raw_driver_patterns(code: str) -> list[re.Pattern]:
-    """Patterns for every name a raw driver error has in this file."""
+def is_callback(type_: str) -> bool:
+    """Whether a field type is a function, possibly behind `Option`, a pointer or `dyn`/`impl`."""
+    text = type_.strip()
+    while True:
+        peeled = re.sub(
+            r"^(?:(?:Option|Box|Arc|Rc)\s*<(.*)>|&\s*(?:'\w+\s+)?(?:mut\s+)?(.*)|(?:dyn|impl)\s+(.*))$",
+            lambda match: next(group for group in match.groups() if group is not None),
+            text,
+            flags=re.S,
+        ).strip()
+        if peeled == text:
+            break
+        text = peeled
+    return re.match(r"(?:unsafe\s+)?(?:extern\s+\S+\s+)?fn\s*\(|(?:Fn|FnMut|FnOnce)\s*\(", text) is not None
+
+
+def raw_driver_patterns(code: str, regions: list[tuple[int, int]]) -> list[re.Pattern]:
+    """Patterns for every name a raw driver error has in this file's non-test code."""
     names = set(RAW_DRIVER_TYPES)
-    for local, imported in use_bindings(code).items():
+    production = list(code)
+    for start, end in regions:
+        production[start:end] = " " * (end - start)
+    for local, imported in use_bindings("".join(production)).items():
         for raw in RAW_DRIVER_TYPES:
             if local.startswith("*"):
                 parent, leaf = raw.rsplit("::", 1)
@@ -798,10 +824,11 @@ def raw_driver_patterns(code: str) -> list[re.Pattern]:
 # Scopes (the item an R6 site belongs to)
 
 
-def scope_label(header: str) -> str | None:
+def scope_label(header: str) -> tuple[str, str] | None:
+    """The kind (`fn`, `impl`, `mod`, `trait`) and name of the scope a `{` opens, if named."""
     function = re.findall(r"\bfn\s+([A-Za-z_]\w*)", header)
     if function:
-        return function[-1]
+        return "fn", function[-1]
     implementation = re.search(r"\bimpl\b(.*)$", header, re.S)
     if implementation:
         text = implementation.group(1)
@@ -811,18 +838,18 @@ def scope_label(header: str) -> str | None:
         target = re.sub(r"<.*", "", target, flags=re.S).strip().lstrip("&").strip()
         target = re.sub(r"'\w+\s*|^(?:dyn|mut)\s+", "", target)
         segment = target.rsplit("::", 1)[-1].strip()
-        return segment or None
+        return ("impl", segment) if segment else None
     for keyword in ("mod", "trait"):
         named = re.search(rf"\b{keyword}\s+([A-Za-z_]\w*)", header)
         if named:
-            return named.group(1)
+            return keyword, named.group(1)
     return None
 
 
-def scopes(code: str) -> list[tuple[int, int, str]]:
-    """Named brace scopes (functions, impl targets, modules, traits) as (start, end, name)."""
-    found: list[tuple[int, int, str]] = []
-    stack: list[tuple[int, str | None, int]] = []
+def scopes(code: str) -> list[tuple[int, int, tuple[str, str]]]:
+    """Named brace scopes (functions, impl targets, modules, traits) as (start, end, (kind, name))."""
+    found: list[tuple[int, int, tuple[str, str]]] = []
+    stack: list[tuple[int, tuple[str, str] | None, int]] = []
     boundary, parens = 0, 0
     for index, char in enumerate(code):
         if char in "([":
@@ -843,9 +870,14 @@ def scopes(code: str) -> list[tuple[int, int, str]]:
     return found
 
 
-def enclosing(scope_list: list[tuple[int, int, str]], offset: int) -> str:
-    names = [(start, label) for start, end, label in scope_list if start <= offset < end]
-    return "::".join(label for _, label in sorted(names)) or "-"
+def enclosing(scope_list: list[tuple[int, int, tuple[str, str]]], offset: int, kinds=None) -> list[str]:
+    """Names of the scopes around `offset`, outermost first, optionally only of some `kinds`."""
+    names = [
+        (start, label[1])
+        for start, end, label in scope_list
+        if start <= offset < end and (kinds is None or label[0] in kinds)
+    ]
+    return [name for _, name in sorted(names)]
 
 
 # ---------------------------------------------------------------------------
@@ -897,11 +929,12 @@ def file_findings(path: str, source: str, test_file: bool = False) -> tuple[list
                     report(variant.line, "R3", label, f"message String field(s) {', '.join(messages)}")
         if "Debug" in derived:
             if drivers is None:
-                drivers = raw_driver_patterns(code)
+                drivers = raw_driver_patterns(code, regions)
             for variant in item.variants:
                 for field in variant.fields:
-                    # A callback type (`fn(..) -> Result<_, DbErr>`) holds no driver error.
-                    callback = "->" in field.type or re.search(r"\b(?:fn|Fn|FnMut|FnOnce)\s*\(", field.type)
+                    # A callback (`fn(..) -> Result<_, DbErr>`, `Option<Box<dyn Fn(..) -> ..>>`)
+                    # holds no driver error; a container with a callback in it may.
+                    callback = is_callback(field.type)
                     if not callback and any(pattern.search(field.type) for pattern in drivers):
                         report(field.line, "R4", item.name, f"field `{field.name}: {field.type}` is a raw driver error")
                     elif (
@@ -922,7 +955,7 @@ def file_findings(path: str, source: str, test_file: bool = False) -> tuple[list
             report(
                 bisect_right(lines, site.start()),
                 "R6",
-                enclosing(scope_list, site.start()),
+                "::".join(enclosing(scope_list, site.start())) or "-",
                 f"`{squash(site.group(0))}` in a log macro",
             )
     return findings, test_modules
