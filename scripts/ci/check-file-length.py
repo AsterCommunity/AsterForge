@@ -51,7 +51,7 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_mail/src/outbox.rs": 1140,
     "crates/aster_forge_mail/src/store/mod.rs": 1005,
     "crates/aster_forge_mail/tests/mail_outbox_table.rs": 2949,
-    "crates/aster_forge_middleware/src/actix/rate_limit.rs": 1214,
+    "crates/aster_forge_middleware/src/actix/rate_limit.rs": 1221,
     "crates/aster_forge_runtime/src/component.rs": 1297,
     "crates/aster_forge_runtime/src/health.rs": 1393,
     "crates/aster_forge_runtime/tests/buffered_lifecycle.rs": 1309,

@@ -226,6 +226,8 @@ struct HttpExporter {
     config: OtlpMetricsConfig,
     client: reqwest::blocking::Client,
     diagnostics: OtlpExportDiagnostics,
+    /// Every interval exports again, so a collector outage warns once (#294).
+    export_failing: crate::edge::FailureEdge,
 }
 
 impl HttpExporter {
@@ -251,6 +253,7 @@ impl HttpExporter {
             config,
             client,
             diagnostics,
+            export_failing: crate::edge::FailureEdge::default(),
         })
     }
 
@@ -304,6 +307,49 @@ impl HttpExporter {
     }
 }
 
+impl HttpExporter {
+    /// Counts an export result and logs it, edge-triggered: the first failure of an outage at
+    /// WARN, repeats at DEBUG, the first success after it at INFO.
+    fn record(&self, result: Result<&(), &MetricError>) {
+        match result {
+            Ok(()) => {
+                self.diagnostics
+                    .inner
+                    .successes
+                    .fetch_add(1, Ordering::Relaxed);
+                // A diagnostics timestamp for operators, never stored or compared by Forge; a
+                // clock before the Unix epoch reads as zero, like "no success yet".
+                let now =
+                    aster_forge_utils::time::Clock::now(&aster_forge_utils::time::SystemClock);
+                self.diagnostics.inner.last_success_unix_seconds.store(
+                    u64::try_from(now.timestamp()).unwrap_or_default(),
+                    Ordering::Relaxed,
+                );
+                if self.export_failing.recovered() {
+                    aster_forge_logging::info!("OTLP metrics export recovered");
+                }
+            }
+            Err(error) => {
+                self.diagnostics
+                    .inner
+                    .failures
+                    .fetch_add(1, Ordering::Relaxed);
+                if self.export_failing.failed() {
+                    aster_forge_logging::warn!(
+                        error = error as &dyn std::error::Error,
+                        "OTLP metrics export failed; retrying with the next snapshot"
+                    );
+                } else {
+                    aster_forge_logging::debug!(
+                        error = error as &dyn std::error::Error,
+                        "OTLP metrics export failed; retrying with the next snapshot"
+                    );
+                }
+            }
+        }
+    }
+}
+
 impl PushMetricExporter for HttpExporter {
     fn export(
         &self,
@@ -314,25 +360,7 @@ impl PushMetricExporter for HttpExporter {
         // future is already resolved. No hidden retry queue: a failure is
         // retried with the next cumulative snapshot.
         let result = self.send(metrics);
-        if result.is_ok() {
-            self.diagnostics
-                .inner
-                .successes
-                .fetch_add(1, Ordering::Relaxed);
-            // A diagnostics timestamp for operators, never stored or compared by Forge; a clock
-            // before the Unix epoch reads as zero, like "no success yet".
-            let now = aster_forge_utils::time::Clock::now(&aster_forge_utils::time::SystemClock);
-            self.diagnostics.inner.last_success_unix_seconds.store(
-                u64::try_from(now.timestamp()).unwrap_or_default(),
-                Ordering::Relaxed,
-            );
-        } else {
-            self.diagnostics
-                .inner
-                .failures
-                .fetch_add(1, Ordering::Relaxed);
-            aster_forge_logging::warn!("OTLP metrics export failed");
-        }
+        self.record(result.as_ref());
         std::future::ready(
             result.map_err(|_| OTelSdkError::InternalFailure("OTLP metrics export failed".into())),
         )
@@ -671,6 +699,44 @@ pub(crate) mod tests {
             provider.shutdown(Duration::from_secs(2)).await,
             Err(MetricError::Shutdown)
         ));
+    }
+
+    #[test]
+    fn an_export_outage_warns_once_and_logs_its_recovery() {
+        use aster_forge_logging::{Level, test_support::CapturedLogs};
+
+        let exporter = HttpExporter::new(
+            config("http://127.0.0.1:9/v1/metrics".into()),
+            OtlpExportDiagnostics::default(),
+        )
+        .unwrap();
+        let logs = CapturedLogs::new();
+        logs.capture(|| {
+            for _ in 0..4 {
+                exporter.record(Err(&MetricError::Export));
+            }
+            exporter.record(Ok(&()));
+            exporter.record(Ok(&()));
+        });
+
+        let events = logs.events();
+        let levels: Vec<Level> = events.iter().map(|event| event.level).collect();
+        assert_eq!(
+            levels,
+            [
+                Level::Warn,
+                Level::Debug,
+                Level::Debug,
+                Level::Debug,
+                Level::Info
+            ]
+        );
+        assert_eq!(events[0].field("error"), Some("metrics export failed"));
+        assert_eq!(events[4].message, "OTLP metrics export recovered");
+        assert_eq!(exporter.diagnostics.snapshot().failures, 4);
+        assert_eq!(exporter.diagnostics.snapshot().successes, 2);
+        assert!(!logs.text().contains("127.0.0.1"));
+        assert!(!logs.text().contains("static-secret"));
     }
 
     #[test]

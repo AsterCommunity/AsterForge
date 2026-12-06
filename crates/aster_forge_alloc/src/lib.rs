@@ -24,6 +24,9 @@
     )
 )]
 
+#[cfg(feature = "jemalloc-stats")]
+mod epoch;
+
 #[cfg(not(feature = "jemalloc"))]
 use std::alloc::{GlobalAlloc, Layout, System};
 #[cfg(not(feature = "jemalloc"))]
@@ -121,12 +124,7 @@ pub fn stats() -> (f64, f64) {
 )]
 #[must_use]
 pub fn stats() -> (f64, f64) {
-    if let Err(error) = tikv_jemalloc_ctl::epoch::advance() {
-        aster_forge_logging::warn!(
-            error = &error as &dyn std::error::Error,
-            "failed to refresh jemalloc stats epoch"
-        );
-    }
+    epoch::refresh();
 
     let allocated = tikv_jemalloc_ctl::stats::allocated::read().unwrap_or(0) as f64 / 1_048_576.0;
     let resident = tikv_jemalloc_ctl::stats::resident::read().unwrap_or(0) as f64 / 1_048_576.0;

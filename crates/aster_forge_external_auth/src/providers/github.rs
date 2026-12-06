@@ -180,23 +180,27 @@ async fn fetch_verified_primary_email(
     provider: &ExternalAuthProviderConfig,
     access_token: &str,
 ) -> Result<Option<String>> {
-    let emails_url = github_emails_url(provider)?;
-    let response = http_client
-        .get(&emails_url)
-        .bearer_auth(access_token)
-        .header(header::ACCEPT, "application/json")
-        .send()
-        .await
-        .map_err(|error| request_failed(ProviderStep::Emails, error))?;
-    if !response.status().is_success() {
-        return Err(oauth2_endpoint_error(response, ProviderStep::Emails).await);
-    }
+    let result = async {
+        let emails_url = github_emails_url(provider)?;
+        let response = http_client
+            .get(&emails_url)
+            .bearer_auth(access_token)
+            .header(header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(|error| request_failed(ProviderStep::Emails, error))?;
+        if !response.status().is_success() {
+            return Err(oauth2_endpoint_error(response, ProviderStep::Emails).await);
+        }
 
-    let emails = response
-        .json::<Vec<GitHubEmail>>()
-        .await
-        .map_err(|error| invalid_response(ProviderStep::Emails, error))?;
-    select_verified_primary_email(emails)
+        let emails = response
+            .json::<Vec<GitHubEmail>>()
+            .await
+            .map_err(|error| invalid_response(ProviderStep::Emails, error))?;
+        select_verified_primary_email(emails)
+    }
+    .await;
+    super::logged_step(provider.provider_kind, ProviderStep::Emails, result)
 }
 
 fn github_emails_url(provider: &ExternalAuthProviderConfig) -> Result<String> {

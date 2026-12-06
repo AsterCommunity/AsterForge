@@ -29,6 +29,7 @@ mod cache;
 mod config;
 #[cfg(feature = "db")]
 mod db;
+mod edge;
 mod instruments;
 mod provider;
 mod shared;

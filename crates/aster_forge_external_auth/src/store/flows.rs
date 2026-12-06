@@ -44,6 +44,26 @@ const URI_MAX_BYTES: usize = 2048;
 /// Rows [`ExternalAuthFlowStore::delete_expired`] deletes per statement.
 const DELETE_BATCH: u32 = 256;
 
+/// Logs one flow step at DEBUG (#294): the operation, the provider when the step knows it, and
+/// the outcome. Never a state, a flow token, a binding, a nonce, a verifier or a URI.
+fn log_flow(operation: &'static str, provider: Option<ProviderId>, outcome: &'static str) {
+    aster_forge_logging::debug!(
+        operation,
+        provider_id = provider.map(ProviderId::get),
+        outcome,
+        "external auth flow step finished"
+    );
+}
+
+/// The outcome of a step on a pending flow that may be closed.
+fn log_pending(operation: &'static str, flow: Option<&PendingFlow>, found: &'static str) {
+    log_flow(
+        operation,
+        flow.map(|flow| flow.provider),
+        if flow.is_some() { found } else { "closed" },
+    );
+}
+
 const OFFER_CONFIRMED_EMAIL: &str = "confirmed_email";
 const OFFER_PASSWORD: &str = "password";
 
@@ -304,6 +324,7 @@ impl ExternalAuthFlowStore {
             lifetime,
         )
         .await?;
+        log_flow("insert_login", Some(flow.provider), "started");
         Ok(expires_at)
     }
 
@@ -333,6 +354,7 @@ impl ExternalAuthFlowStore {
             .map_err(database)?;
         aster_forge_db::pause_point!("external_auth_login_flows.consume.locked");
         let LockedOne::Found(row) = row else {
+            log_flow("consume_login", None, "closed");
             return Ok(None);
         };
         let now = self
@@ -341,6 +363,11 @@ impl ExternalAuthFlowStore {
             .map_err(|_| ExternalAuthStoreError::Clock)?;
         let row = row.into_row();
         if row.consumed_at.is_some() || row.expires_at <= now {
+            log_flow(
+                "consume_login",
+                Some(ProviderId::new(row.provider_id)),
+                "closed",
+            );
             return Ok(None);
         }
         login_flow::Entity::update_many()
@@ -350,6 +377,11 @@ impl ExternalAuthFlowStore {
             .exec(db)
             .await
             .map_err(database)?;
+        log_flow(
+            "consume_login",
+            Some(ProviderId::new(row.provider_id)),
+            "consumed",
+        );
         Ok(Some(LoginFlow {
             binding: BrowserBinding::stored(row.browser_binding_hash),
             provider: ProviderId::new(row.provider_id),
@@ -430,6 +462,7 @@ impl ExternalAuthFlowStore {
             lifetime,
         )
         .await?;
+        log_flow("insert_pending", Some(origin.provider), "started");
         Ok(pending(row))
     }
 
@@ -448,7 +481,9 @@ impl ExternalAuthFlowStore {
     ) -> Result<Option<PendingFlow>> {
         let db = txn.transaction();
         let row = lock_live_pending(db, &self.clock, flow, binding).await?;
-        Ok(row.map(|(row, _)| pending(row)))
+        let flow = row.map(|(row, _)| pending(row));
+        log_pending("lock_pending", flow.as_ref(), "locked");
+        Ok(flow)
     }
 
     /// Records `offer` on the live pending flow `flow` of the browser `binding`, replacing an
@@ -475,6 +510,7 @@ impl ExternalAuthFlowStore {
         };
         let db = txn.transaction();
         let Some((mut row, _)) = lock_live_pending(db, &self.clock, flow, binding).await? else {
+            log_pending("offer", None, "offered");
             return Ok(None);
         };
         pending_flow::Entity::update_many()
@@ -491,7 +527,9 @@ impl ExternalAuthFlowStore {
         row.offer_account_id = Some(account.get());
         row.offer_basis = Some(basis.to_owned());
         row.offer_email = email;
-        Ok(Some(pending(row)))
+        let flow = pending(row);
+        log_pending("offer", Some(&flow), "offered");
+        Ok(Some(flow))
     }
 
     /// Consumes the live pending flow `flow` of the browser `binding` and returns it as it was
@@ -509,6 +547,7 @@ impl ExternalAuthFlowStore {
     ) -> Result<Option<PendingFlow>> {
         let db = txn.transaction();
         let Some((row, now)) = lock_live_pending(db, &self.clock, flow, binding).await? else {
+            log_pending("consume_pending", None, "consumed");
             return Ok(None);
         };
         pending_flow::Entity::update_many()
@@ -518,7 +557,9 @@ impl ExternalAuthFlowStore {
             .exec(db)
             .await
             .map_err(database)?;
-        Ok(Some(pending(row)))
+        let flow = pending(row);
+        log_pending("consume_pending", Some(&flow), "consumed");
+        Ok(Some(flow))
     }
 
     /// Deletes up to `limit` login and pending flows that expired by now, login flows first, in
@@ -609,6 +650,11 @@ impl ExternalAuthFlowStore {
             }
             remaining -= batch;
         }
+        aster_forge_logging::debug!(
+            deleted,
+            limit = limit.get(),
+            "expired external auth flows deleted"
+        );
         Ok(deleted)
     }
 }
