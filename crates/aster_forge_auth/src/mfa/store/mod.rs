@@ -959,7 +959,7 @@ fn logged_outcome(
             account_id,
             outcome = "limited",
             retry_after_ms =
-                aster_forge_utils::numbers::u128_to_u64_saturating(retry_after.as_millis()),
+                aster_forge_utils::numbers::duration_to_u64_millis_saturating(*retry_after),
             "second factor checked"
         ),
         Ok(checked) => aster_forge_logging::debug!(

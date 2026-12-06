@@ -87,7 +87,7 @@ impl<K: Hash + Eq + Clone, C: Clock> SweepingKeyedLimiter<K, C> {
             aster_forge_logging::debug!(
                 reason = RateLimitRefusal::QuotaExhausted.as_str(),
                 retry_after_ms =
-                    aster_forge_utils::numbers::u128_to_u64_saturating(wait.as_millis()),
+                    aster_forge_utils::numbers::duration_to_u64_millis_saturating(wait),
                 "rate limit refused the request"
             );
             RateLimitRejection::new(ceil_retry_after(wait))

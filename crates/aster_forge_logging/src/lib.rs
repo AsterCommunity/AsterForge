@@ -34,18 +34,52 @@
 //!
 //! # Levels
 //!
-//! Forge spends the product's INFO budget, so the default for a new event is DEBUG:
+//! Products set the levels, usually `info` with no per-target directives, so every Forge INFO line
+//! lands in the operator's default output. Forge spends that budget sparingly (#294):
 //!
-//! | Level | When |
+//! | # | Rule |
 //! | --- | --- |
-//! | ERROR | A Forge-owned invariant broke or data is at risk, and there is no caller to return to. |
-//! | WARN | Degraded but continuing: a fallback taken, a background retry, a lost claim. Edge-triggered when a request can cause it. |
-//! | INFO | A rare state change an operator wants by default: O(1) per process or outage, only when something changed. |
-//! | DEBUG | What was decided and why, a few events per unit of work. |
-//! | TRACE | Per-iteration, per-phase and hot-path detail. |
+//! | P1 | **Return or log, never both.** A failure Forge returns (`Err`, or a typed outcome such as `ClaimLost` or `Rejected`) is logged at DEBUG at most: the caller decides. WARN and ERROR are for what Forge swallows: background retries, fallbacks, `Drop` findings, caught panics, and a secondary failure while a primary one is returned. |
+//! | P2 | **ERROR:** a Forge invariant broke or data is at risk, and no caller can be told. |
+//! | P3 | **WARN:** degraded but continuing, and **edge-triggered** whenever the cause can repeat (per request, poll, tick or row): the first failure is WARN, repeats are DEBUG, recovery is INFO. |
+//! | P4 | **INFO:** a state change an operator wants by default, O(1) per process or per outage. Never a "nothing happened" line (`pending=0`, `deleted=0`), never "starting X" when "X completed" follows, never per request, row, task, poll or tick. |
+//! | P5 | **DEBUG:** what was decided and why, with the inputs of the decision; about 3 events per unit of work at most. |
+//! | P6 | **TRACE:** per iteration, phase, statement, probe or poll. A hot path logs at TRACE only. |
+//! | P7 | **A new event starts at DEBUG.** Promoting it to INFO or WARN takes the O(1) or edge-trigger argument in review. |
 //!
-//! A failure Forge returns is not also logged at WARN or ERROR: the caller decides. Forge logs at
-//! WARN or ERROR only what it swallows.
+//! By situation:
+//!
+//! | Situation | Level |
+//! | --- | --- |
+//! | Background retry (lease renewal, subscription reconnect, outbox row, heartbeat) | First failure WARN; later attempts DEBUG with `attempt`, `max_attempts`, `delay_ms`; recovery INFO. |
+//! | Foreground retry whose final result is returned (`with_retry`, `with_transaction_retry`) | DEBUG per attempt. Connection setup at startup (`operation = "connect"`) stays WARN. |
+//! | Retry refused (commit outcome unknown, budget spent, error not retryable) | DEBUG with `reason`. |
+//! | Fallback entered (Redis to local, cache to memory) | WARN once at the transition, INFO on recovery, DEBUG or TRACE per use while degraded. |
+//! | Row lock wait | A TRACE span. |
+//! | Cross-process migration lock | DEBUG on acquire with `waited_ms`; INFO once if the first try failed. |
+//! | Skipped work | DEBUG with `reason`; TRACE if it fires on every poll. |
+//! | Config resolution (pool options, PRAGMAs, defaults) | DEBUG once, with key names and Forge's own constants, never product configuration values. The backend actually chosen is INFO, one line per pool or cache. |
+//! | Invalid configuration value at read time | WARN once per key per reload, not per read. |
+//! | Startup and shutdown phases | "phase completed" INFO with `elapsed_ms`; "starting phase" DEBUG. A phase failure is ERROR only in the runner that folds it into a report. |
+//! | Per-request paths (middleware, auth, cache, rate limits) | DEBUG for decisions, TRACE for detail, never INFO; WARN only edge-triggered. |
+//! | Hot loops (consumer poll, wakeup, transaction phase, health probe) | TRACE only, and no span above TRACE per iteration. |
+//! | Caught panic | ERROR with a static message and no payload (`panic_message` is denied). |
+//!
+//! Field names, units and the values never logged are in [`fields`].
+//!
+//! # Spans
+//!
+//! - **S1, level.** A span frames events only while it is enabled itself, so its level is that of
+//!   the most severe events that need its context: a span around a migrator whose own lines are
+//!   INFO is INFO. A span per unit of work on a hot path, such as a database transaction, is DEBUG
+//!   or TRACE: at INFO every unit pays for building it.
+//! - **S2, fields.** Events inside a span do not repeat its fields.
+//! - **S3, attaching.** Async code uses [`Instrument::instrument`]; [`Span::enter`] is for
+//!   synchronous code only and never held across `.await`. A spawned task gets its span before
+//!   `spawn`. A field known later is declared `name = _` and filled with [`record!`]. A disabled
+//!   span evaluates no field.
+//! - **S4, the `log` output** has no real spans: each record carries its span scope instead, as a
+//!   message prefix and `span.field` key-values.
 //!
 //! # Outputs
 //!

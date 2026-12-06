@@ -33,7 +33,6 @@ use crate::{
 /// original [`AuditLogStoreError`], any of its variants (an [`AuditLogStoreError::IdempotencyConflict`]
 /// included); only [`AuditLogStoreError::Database`] carries a `DbError`. [`Self::Invalid`] names
 /// the field and the rule, never the value.
-#[non_exhaustive]
 pub enum AuditRecordError {
     /// The record failed validation and was never admitted.
     Invalid {

@@ -572,7 +572,6 @@ async fn panic_in_one_task_leaves_another_paused_until_released() {
         b.join().await.expect_err("b panicked"),
         InterleaveError::TaskPanicked {
             task: "b".to_owned(),
-            message: "b failed while a was paused".to_owned(),
         }
     );
     assert!(!a.is_finished());
@@ -583,7 +582,7 @@ async fn panic_in_one_task_leaves_another_paused_until_released() {
 }
 
 #[tokio::test]
-async fn panic_after_release_is_reported_with_its_message() {
+async fn panic_after_release_is_reported_without_its_payload() {
     let scenario = Scenario::new();
     let step = scenario.arm("step").expect("arm");
 
@@ -595,10 +594,8 @@ async fn panic_after_release_is_reported_with_its_message() {
     step.reached().await.expect("a pauses").release();
 
     let error = a.join().await.expect_err("a panicked");
-    assert_eq!(
-        error.to_string(),
-        "task `a` panicked: formatted panic after the pause"
-    );
+    // The panic hook printed the message; the error names only the task.
+    assert_eq!(error.to_string(), "task `a` panicked");
     assert_eq!(
         step.reached().await.expect_err("a has finished"),
         InterleaveError::Unreachable { point: "step" }

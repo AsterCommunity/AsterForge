@@ -1113,6 +1113,35 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_logging`: a level policy, a field vocabulary the macros enforce, and a longer
+  denylist (breaking, #294)** — the crate docs now carry the level policy every Forge crate follows
+  (return or log, never both; WARN edge-triggered when the cause can repeat; INFO O(1) per process
+  or outage and never "nothing happened"; TRACE only on hot paths; new events start at DEBUG; span
+  levels), and `fields` the shared names for operations, phases, secondary errors, reconnects,
+  durations and the backend host.
+  - `fields::DENIED` adds `redirect_uri`, `authorization_url`, `origin`, `referer`, `user_agent`,
+    `ip_address`, `display_name`, `preferred_username`, `panic_message`, `cache_key`,
+    `limiter_key` and `dedupe_key`; a field with one of these names no longer compiles.
+    `aster_forge_tasks`' panic events (background task, scheduled task and its outcome recorder)
+    drop their `panic_message` field: a panic payload stays private (`aster_forge_panic`).
+  - The level macros, `span!` and `record!` refuse an alias of a shared name, naming the canonical
+    field in the compile error (`fields::ALIASES`: `kind` → `task_kind`, `attempt_count` →
+    `attempt`, `count` → a plural noun, `user_id` → `account_id`, `target`, `host` and
+    `smtp_host` → `endpoint_host`, `duration` and `elapsed` → `elapsed_ms`, ...), a name ending
+    in `_secs` or `_seconds` (`fields::REFUSED_DURATION_SUFFIXES`: durations are `<name>_ms`,
+    `u64`), and `?` on a classification (`fields::CLASSIFICATIONS`: `outcome`, `reason`,
+    `decision`, `error_kind`, `backend`, `operation`, ...; log `as_str()`). Forge call sites not
+    yet migrated are exempt per crate until their crate's follow-up renames them; every other
+    caller, products included, is checked now.
+  - One credential-stripped backend host may be logged, as `endpoint_host` (host only), the
+    single exception to "configuration values are never logged".
+  - `aster_forge_utils::numbers::duration_to_u64_millis_saturating` is the one conversion from a
+    `Duration` to a `*_ms` value (truncated, saturating at `u64::MAX`); the private
+    `duration_millis_u64` copies in `aster_forge_db`, `aster_forge_cache` and
+    `aster_forge_config` are gone.
+  - Product adoption: rename fields the macros now refuse as the compile error says; log a
+    classification as `name = value.as_str()`; convert durations with the utils helper.
+
 - **Log levels and DEBUG decision events in auth, external_auth, middleware, metrics and alloc
   (breaking, #294)** — these crates follow the level policy of #294: what Forge returns is logged
   at DEBUG at most, a WARN that a request, poll or tick can repeat is edge-triggered, and every
@@ -1183,8 +1212,9 @@ cutover: stop old instances before the new one migrates. (#139)
     `std::error::Error + 'static`: `aster_forge_mail::dispatch_mail_outbox`, `retry_mark_sent`
     and `MailOutboxStore::dispatch_due`'s `E`; `aster_forge_events::EventSubscriptionSource::Error`,
     `aster_forge_runtime::RuntimeLeaseStore::Error` and
-    `aster_forge_tasks::ScheduledTaskStore::Error` (also `Send + Sync`); and
-    `aster_forge_runtime::run_required_startup_phase`'s `E`. `aster_forge_alloc`'s
+    `aster_forge_tasks::ScheduledTaskStore::Error` (also `Send + Sync`).
+    `aster_forge_runtime::run_required_startup_phase` takes `E: Into<PhaseError>` (below,
+    #307). `aster_forge_alloc`'s
     `jemalloc-stats` enables `tikv-jemalloc-ctl/use_std` for the same reason.
   - `aster_forge_test::logs` and its `logs` feature are removed, with no alias: capture with
     `aster_forge_logging::test_support::CapturedLogs::new()` (feature `test-support`, in
@@ -1485,6 +1515,9 @@ cutover: stop old instances before the new one migrates. (#139)
     shutdown_once}`, `ShutdownResourceComponent::new` and
     `shutdown_resource_component{,_after}` take futures of `Result<(), PhaseError>`.
     `run_optional_startup_phase` takes any `E: Into<PhaseError>` (was `E: Display`).
+    `run_required_startup_phase` takes any `E: Into<PhaseError>` too (was `E: Display`, then
+    `E: std::error::Error + 'static`, which a `PhaseError` is not) and returns the failure as
+    `PhaseError` (was `E`): reach the product's own type with `downcast`.
   - `StartupPhaseStatus::{Failed, SkippedAfterFailure}` and `ShutdownPhaseStatus::Failed` hold
     the phase's error as `Arc<dyn Error + Send + Sync>` (was `String`); `status.error()` returns
     it for `downcast_ref`. A panicking phase records the new `PhasePanicked` (was the strings
@@ -1624,10 +1657,47 @@ cutover: stop old instances before the new one migrates. (#139)
   behind a redacting newtype with a never-log accessor, one fact-stating classifier per crate,
   errors logged as `&dyn Error`, no `#[non_exhaustive]` on error enums before 1.0, and boxed
   runtime phase errors. Rust CI's "Format and workspace policies" job runs the new
-  `scripts/ci/check-error-types.py` for R2, R3, R4, R6 and R7; its exception list holds the
-  154 current violations, which the follow-up PRs of #307 remove, and only shrinks. `clippy.toml`
-  disallows `anyhow::Error` and `eyre::Report` in Forge crates. No API changes beyond the
-  `XmlError` rename; products are not affected by the guard.
+  `scripts/ci/check-error-types.py` for R2, R3, R4, R6 and R7 with no exceptions (the 154
+  violations it started with are fixed). It also fails a `.operator_detail()` call outside the
+  startup paths it lists (the service template's entrypoint and migration report) and outside an
+  `operator_detail` accessor (R4). `clippy.toml` disallows `anyhow::Error` and `eyre::Report` in
+  Forge crates. No API changes beyond the `XmlError` rename; products are not affected by the
+  guard.
+- **The last message strings and `#[non_exhaustive]` error enums are gone (breaking, #307)** —
+  - `aster_forge_mail::MailConfigError` was a message string (`new(message)`, `message()`), which
+    named Drive's and Yggdrasil's config keys and printed the email validator's text. It is now
+    `MailConfigError { field: MailConfigField, problem: MailConfigProblem }` (`Copy`): the field
+    is the normalizer's setting (`SmtpHost`, `SmtpPort`, `FromAddress`, `FromName`, `Security`,
+    `TemplateSubject`, `TemplateBody`, `as_str()` gives the snake-case label), the problem is
+    `Empty`, `ContainsWhitespace`, `MultipleLines`, `TooLong { max_bytes }`, `NotAPort`,
+    `NotABoolean` or `InvalidEmail(ValidationErrorKind)`. `Display` is
+    "invalid mail setting <field>: <rule>". `normalize_mail_template_subject_config_value` and
+    `normalize_mail_template_body_config_value` drop their `key` parameter: the product attaches
+    the error to its key (`ConfigCoreError::rejected_value(key, error)`). New
+    `MAIL_FROM_NAME_MAX_LEN` (128 bytes; the limit counted bytes before too).
+  - `aster_forge_cache::bloom::BloomError::InvalidConfiguration(String)` is replaced by
+    `InvalidFalsePositiveRate` and `SeedUnavailable`. A false-positive rate outside (0, 1) or NaN
+    used to panic inside `bloomfilter`; it is now refused with `InvalidFalsePositiveRate`.
+  - `aster_forge_runtime::RuntimeTempDirError::InvalidScope { scope: String }` →
+    `InvalidScope { problem: RuntimeTempScopeProblem }` (`Empty`, `InvalidCharacter`); the
+    refused scope is no longer echoed. `RuntimeComponentGraphError::Cycle { cycle: String }` →
+    `Cycle { cycle: Vec<&'static str> }`, the component names in order (same `Display`).
+  - `aster_forge_db_migration::ForgeMigrationsAssemblyError::DuplicateEntry(String)` →
+    `DuplicateEntry { domain, entry }`, like `InvalidEntryName`.
+  - `aster_forge_db::interleave::InterleaveError::TaskPanicked` drops `message`: the panic hook
+    already prints the message and location, as `aster_forge_runtime::PhasePanicked` does.
+  - No longer `#[non_exhaustive]` (R7): `AuditRecordError`, `AuditLogFieldProblem`,
+    `AuditLogStoreError`, `GcraLimitError`, `GcraError`, `InterleaveError`,
+    `aster_forge_db::lock::StampError`, `HttpClientBuildError`, `MailOutboxFieldProblem`,
+    `MailSendTimeoutError` and `MailOutboxStoreError`: match them exhaustively.
+  - `dispatch_mail_outbox` logs the product's deliver error at debug level with its whole chain,
+    each link escaped as a string literal, instead of only its escaped `Display` (R6; the
+    product's text could otherwise forge log records).
+
+  Product adoption: Drive and Yggdrasil call the template normalizers without `key` and map
+  `MailConfigError` by its field and problem (or wrap it with `rejected_value(key, error)`)
+  instead of its text. No other changed type is used by Drive, Yggdrasil or ACME; Drive's
+  `create_runtime_temp_dir_guard` call needs no change.
 - **Domain helpers move to the crates that own them; cross-crate forwarders removed (breaking,
   #183)** — no behaviour change, only paths. Removed, with their replacements:
   - `aster_forge_utils::paths::temp_file_path(temp_dir, name)` →

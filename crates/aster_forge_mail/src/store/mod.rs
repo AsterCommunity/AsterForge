@@ -72,7 +72,6 @@ impl std::fmt::Display for MailOutboxField {
 
 /// Errors returned by [`MailOutboxStore`].
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum MailOutboxStoreError {
     /// A request value was refused before the database was touched. Retrying the same request
     /// fails the same way.

@@ -708,9 +708,11 @@ class RunnerTests(unittest.TestCase):
         ])
 
     def test_check_and_list_from_cargo_metadata(self):
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as stderr:
+        stale = {("ghost", "gone"): "TODO(RFC-0002 phase 2): a target of a crate outside the fixture"}
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as stderr, \
+                mock.patch.object(plan, "UNCOVERED", stale):
             self.assertEqual(plan.main(["--manifest-path", str(self.root / "Cargo.toml"), "--check"]), 1)
-        self.assertIn("UNCOVERED entry no longer needed", stderr.getvalue())  # the real entries name other crates
+        self.assertIn("UNCOVERED entry no longer needed", stderr.getvalue())
         with contextlib.redirect_stdout(io.StringIO()) as stdout, mock.patch.object(plan, "UNCOVERED", {}):
             self.assertEqual(plan.main(["--manifest-path", str(self.root / "Cargo.toml"), "--list", "--packages", "probe"]), 0)
         jobs = json.loads(stdout.getvalue())
