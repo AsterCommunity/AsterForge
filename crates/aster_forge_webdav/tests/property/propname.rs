@@ -102,16 +102,20 @@ impl DavLivePropertyProvider for GatedProvider {
         self.calls.lock().expect("calls").push(requirements);
         std::future::ready(Ok(GatedValues {
             values: self.values.clone(),
-            locks: vec![aster_forge_webdav::DavLockXml {
-                token: "urn:uuid:propname-lock".to_owned(),
-                owner: None,
-                timeout: Some(Duration::from_mins(2)),
-                shared: false,
-                deep: false,
-                root_href: "/documents/".to_owned(),
-            }],
+            locks: vec![sample_lock()],
             requirements,
         }))
+    }
+}
+
+fn sample_lock() -> aster_forge_webdav::DavLockXml {
+    aster_forge_webdav::DavLockXml {
+        token: "urn:uuid:propname-lock".to_owned(),
+        owner: None,
+        timeout: Some(Duration::from_mins(2)),
+        shared: false,
+        deep: false,
+        root_href: "/documents/".to_owned(),
     }
 }
 
@@ -129,6 +133,31 @@ fn propname_item(
         aster_forge_webdav::DavPropertyMaterializationLimits::default(),
     ))
     .expect("propname item")
+}
+
+/// Lists the `propname` names a product returning only the `requirements` groups produces.
+fn gated_names(
+    snapshot: &DavCapabilitySnapshot,
+    values: Values,
+    requirements: DavLivePropertyRequirements,
+) -> Vec<String> {
+    let gated = GatedValues {
+        values,
+        locks: vec![sample_lock()],
+        requirements,
+    };
+    let item = build_live_propfind_item(
+        "/documents/".to_owned(),
+        snapshot,
+        &DavPropfindRequest::PropName,
+        &gated,
+        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+    )
+    .expect("propname item");
+    property_names(&item, 200)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
 }
 
 fn propname_body(snapshot: &DavCapabilitySnapshot, values: Values) -> String {
@@ -218,6 +247,119 @@ fn propname_bodies_match_the_golden_responses() {
         ),
     ] {
         assert_eq!(propname_body(&snapshot, values), expected, "{fixture}");
+    }
+}
+
+#[test]
+fn propname_on_a_class1_snapshot_requests_no_lock_records() {
+    let snapshot = snapshot_for(DavResourceState::File, &[]);
+    assert!(snapshot.declaration().compliance.class1);
+    let provider = GatedProvider::new(Values::default());
+    let item = propname_item(&provider, &snapshot);
+
+    let calls = provider.calls();
+    assert_eq!(calls.len(), 1, "one batch fetch per resource");
+    assert!(
+        !calls[0].locks,
+        "RFC 4918 §9.1: propname renders no lockdiscovery value"
+    );
+    // RFC 4918 §15.8: a lock-capable resource has the name even with zero locks.
+    let names = property_names(&item, 200);
+    assert!(names.contains(&"lockdiscovery"), "{names:?}");
+    assert!(names.contains(&"supportedlock"), "{names:?}");
+}
+
+#[test]
+fn propname_requests_exactly_the_groups_some_name_depends_on() {
+    assert_eq!(
+        live_property_requirements(&live_snapshot(), &DavPropfindRequest::PropName),
+        DavLivePropertyRequirements {
+            metadata: true,
+            dead_properties: true,
+            quota: true,
+            extension_values: true,
+            ..DavLivePropertyRequirements::default()
+        }
+    );
+}
+
+#[test]
+fn each_kept_requirement_gates_the_name_it_decides() {
+    type Disable = fn(&mut DavLivePropertyRequirements);
+    let cases: [(&str, DavCapabilitySnapshot, Values, Disable); 5] = [
+        (
+            "getcontenttype",
+            snapshot_for(DavResourceState::File, &[]),
+            Values::default(),
+            |requirements| requirements.metadata = false,
+        ),
+        (
+            "color",
+            snapshot_for(DavResourceState::File, &[]),
+            Values::default(),
+            |requirements| requirements.dead_properties = false,
+        ),
+        (
+            "quota-available-bytes",
+            live_snapshot(),
+            Values::default(),
+            |requirements| requirements.quota = false,
+        ),
+        (
+            "quota-used-bytes",
+            live_snapshot(),
+            Values::default(),
+            |requirements| requirements.quota = false,
+        ),
+        (
+            "owner",
+            extension_collection(),
+            extension_values(),
+            |requirements| requirements.extension_values = false,
+        ),
+    ];
+    for (name, snapshot, values, disable) in cases {
+        let required = live_property_requirements(&snapshot, &DavPropfindRequest::PropName);
+        let names = gated_names(&snapshot, values.clone(), required);
+        assert!(
+            names.iter().any(|listed| listed == name),
+            "{name} is listed when propname fetches its group: {names:?}"
+        );
+        let mut without = required;
+        disable(&mut without);
+        let names = gated_names(&snapshot, values, without);
+        assert!(
+            !names.iter().any(|listed| listed == name),
+            "{name} depends on the group propname fetches for it: {names:?}"
+        );
+    }
+}
+
+#[test]
+fn propname_skips_quota_and_extension_values_when_no_catalog_name_reads_them() {
+    let snapshot = snapshot_for(
+        DavResourceState::Collection,
+        &[
+            DavExtensionPackage::CurrentPrincipal,
+            DavExtensionPackage::CollectionSync,
+            DavExtensionPackage::AddMember,
+        ],
+    );
+    let requirements = live_property_requirements(&snapshot, &DavPropfindRequest::PropName);
+    assert_eq!(
+        requirements,
+        DavLivePropertyRequirements {
+            metadata: true,
+            dead_properties: true,
+            ..DavLivePropertyRequirements::default()
+        }
+    );
+    let names = gated_names(&snapshot, Values::default(), requirements);
+    for name in ["current-user-principal", "sync-token", "add-member"] {
+        assert!(
+            names.iter().any(|listed| listed == name),
+            "{name} is decided by the snapshot: {names:?}"
+        );
     }
 }
 

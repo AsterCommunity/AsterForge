@@ -58,20 +58,6 @@ fn requirements_select_value_groups_without_per_property_backend_calls() {
     assert!(allprop_include.extension_values);
 
     assert_eq!(
-        live_property_requirements(&snapshot, &DavPropfindRequest::PropName),
-        DavLivePropertyRequirements {
-            metadata: true,
-            locks: true,
-            dead_properties: true,
-            quota: true,
-            current_principal: true,
-            sync_token: true,
-            add_member: true,
-            extension_values: true,
-        }
-    );
-
-    assert_eq!(
         live_property_requirements(
             &snapshot,
             &DavPropfindRequest::Prop(vec![
