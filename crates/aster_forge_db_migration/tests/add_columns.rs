@@ -18,8 +18,9 @@ use aster_forge_db_migration::test_support::{
     EntityTable, assert_expand_only, assert_forge_identifiers, assert_schema_equals_entities,
 };
 use aster_forge_db_migration::{
-    AddForgeColumns, AddedColumn, AddedIndex, CreateForgeTable, FORGE_MIGRATION_TABLE,
-    ForgeMigrationSet, ForgeMigrations, MigrationLockOptions, ddl, run_product_migrations,
+    AddForgeColumns, AddedColumn, CreateForgeTable, FORGE_MIGRATION_TABLE, ForgeIndex,
+    ForgeMigrationSet, ForgeMigrations, ForgeTableName, MigrationLockOptions, ddl,
+    run_product_migrations,
 };
 use aster_forge_test::temp::TestTempDir;
 use sea_orm_migration::prelude::*;
@@ -93,12 +94,12 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .to_owned()
 }
 
-fn no_indexes() -> Vec<(&'static str, IndexCreateStatement)> {
-    Vec::new()
-}
-
-const CREATE: CreateForgeTable =
-    CreateForgeTable::new("m20270101_000001_add_probe", TABLE, create, no_indexes);
+const CREATE: CreateForgeTable = CreateForgeTable::new(
+    "m20270101_000001_add_probe",
+    ForgeTableName::new(TABLE),
+    create,
+    &[],
+);
 
 fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
     vec![
@@ -109,12 +110,12 @@ fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
     ]
 }
 
-fn indexes() -> Vec<AddedIndex> {
-    vec![AddedIndex::new(STATUS_INDEX, &["status"])]
-}
-
-const ADD: AddForgeColumns =
-    AddForgeColumns::new("m20270101_000002_add_probe_status", TABLE, columns, indexes);
+const ADD: AddForgeColumns = AddForgeColumns::new(
+    "m20270101_000002_add_probe_status",
+    ForgeTableName::new(TABLE),
+    columns,
+    &[ForgeIndex::new(STATUS_INDEX, &["status"])],
+);
 
 fn before() -> ForgeMigrations {
     ForgeMigrations::new()
@@ -299,9 +300,9 @@ async fn interrupted_after_everything([migrated, expected, _]: &[DatabaseConnect
             .await
             .expect("a column, as an interrupted run left it");
     }
-    for index in indexes() {
+    for index in ADD.indexes() {
         migrated
-            .execute(&ADD.index_statement(&index))
+            .execute(&ADD.index_statement(index))
             .await
             .expect("the index, as an interrupted run left it");
     }

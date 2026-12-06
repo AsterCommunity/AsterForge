@@ -1,8 +1,8 @@
 //! Frozen: creates `aster_forge_external_auth_identities` and its indexes. A later change is a
 //! new entry.
 
-use aster_forge_db_migration::CreateForgeTable;
-use aster_forge_db_migration::ddl::{binary_key, index, timestamp};
+use aster_forge_db_migration::ddl::{binary_key, timestamp};
+use aster_forge_db_migration::{CreateForgeTable, ForgeIndex, ForgeTableName};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
@@ -11,8 +11,32 @@ use super::names::identities as names;
 /// The entry's persistent name, recorded as `com.astercosm.forge.external_auth/<NAME>`.
 pub(super) const NAME: &str = "m20261203_000001_external_auth_identities";
 
-pub(super) const ENTRY: CreateForgeTable =
-    CreateForgeTable::new(NAME, names::TABLE, create, indexes);
+pub(super) const ENTRY: CreateForgeTable = CreateForgeTable::new(
+    NAME,
+    ForgeTableName::new(names::TABLE),
+    create,
+    &[
+        ForgeIndex::new(
+            names::NAMESPACE_SUBJECT_INDEX,
+            &[names::IDENTITY_NAMESPACE, names::SUBJECT],
+        )
+        .unique(),
+        ForgeIndex::new(
+            names::PROVIDER_SUBJECT_INDEX,
+            &[names::PROVIDER_ID, names::SUBJECT],
+        )
+        .unique(),
+        ForgeIndex::new(
+            names::ACCOUNT_PROVIDER_INDEX,
+            &[names::ACCOUNT_ID, names::PROVIDER_ID],
+        )
+        .unique(),
+        ForgeIndex::new(
+            names::ACCOUNT_CREATED_ID_INDEX,
+            &[names::ACCOUNT_ID, names::CREATED_AT, names::ID],
+        ),
+    ],
+);
 
 fn create(backend: DatabaseBackend) -> TableCreateStatement {
     Table::create()
@@ -54,48 +78,4 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .col(timestamp(backend, names::UPDATED_AT).not_null())
         .col(timestamp(backend, names::LAST_LOGIN_AT).null())
         .to_owned()
-}
-
-fn indexes() -> Vec<(&'static str, IndexCreateStatement)> {
-    let table = names::TABLE;
-    vec![
-        (
-            names::NAMESPACE_SUBJECT_INDEX,
-            index(
-                names::NAMESPACE_SUBJECT_INDEX,
-                table,
-                &[names::IDENTITY_NAMESPACE, names::SUBJECT],
-            )
-            .unique()
-            .to_owned(),
-        ),
-        (
-            names::PROVIDER_SUBJECT_INDEX,
-            index(
-                names::PROVIDER_SUBJECT_INDEX,
-                table,
-                &[names::PROVIDER_ID, names::SUBJECT],
-            )
-            .unique()
-            .to_owned(),
-        ),
-        (
-            names::ACCOUNT_PROVIDER_INDEX,
-            index(
-                names::ACCOUNT_PROVIDER_INDEX,
-                table,
-                &[names::ACCOUNT_ID, names::PROVIDER_ID],
-            )
-            .unique()
-            .to_owned(),
-        ),
-        (
-            names::ACCOUNT_CREATED_ID_INDEX,
-            index(
-                names::ACCOUNT_CREATED_ID_INDEX,
-                table,
-                &[names::ACCOUNT_ID, names::CREATED_AT, names::ID],
-            ),
-        ),
-    ]
 }

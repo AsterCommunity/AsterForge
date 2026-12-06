@@ -1,7 +1,7 @@
 //! Frozen: creates `aster_forge_mail_outbox` and its indexes. A later change is a new entry.
 
-use aster_forge_db_migration::CreateForgeTable;
-use aster_forge_db_migration::ddl::{binary_key, index, timestamp};
+use aster_forge_db_migration::ddl::{binary_key, timestamp};
+use aster_forge_db_migration::{CreateForgeTable, ForgeIndex, ForgeTableName};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
@@ -9,8 +9,23 @@ use super::names;
 
 pub(super) const NAME: &str = "m20261204_000001_mail_outbox";
 
-pub(super) const ENTRY: CreateForgeTable =
-    CreateForgeTable::new(NAME, names::TABLE, create, indexes);
+pub(super) const ENTRY: CreateForgeTable = CreateForgeTable::new(
+    NAME,
+    ForgeTableName::new(names::TABLE),
+    create,
+    &[
+        ForgeIndex::new(names::IDEMPOTENCY_KEY_INDEX, &[names::IDEMPOTENCY_KEY]).unique(),
+        ForgeIndex::new(
+            names::DUE_INDEX,
+            &[names::STATUS, names::NEXT_ATTEMPT_AT, names::CREATED_AT],
+        ),
+        ForgeIndex::new(
+            names::PROCESSING_INDEX,
+            &[names::STATUS, names::CLAIM_STALE_AT, names::CREATED_AT],
+        ),
+        ForgeIndex::new(names::SENT_AT_INDEX, &[names::SENT_AT]),
+    ],
+);
 
 fn create(backend: DatabaseBackend) -> TableCreateStatement {
     Table::create()
@@ -78,39 +93,4 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         // `aster_forge_utils::id::RuntimeId::BYTES`; operators only, never a fence (#239).
         .col(binary_key(backend, names::CLAIMED_BY, 40).null())
         .to_owned()
-}
-
-fn indexes() -> Vec<(&'static str, IndexCreateStatement)> {
-    vec![
-        (
-            names::IDEMPOTENCY_KEY_INDEX,
-            index(
-                names::IDEMPOTENCY_KEY_INDEX,
-                names::TABLE,
-                &[names::IDEMPOTENCY_KEY],
-            )
-            .unique()
-            .to_owned(),
-        ),
-        (
-            names::DUE_INDEX,
-            index(
-                names::DUE_INDEX,
-                names::TABLE,
-                &[names::STATUS, names::NEXT_ATTEMPT_AT, names::CREATED_AT],
-            ),
-        ),
-        (
-            names::PROCESSING_INDEX,
-            index(
-                names::PROCESSING_INDEX,
-                names::TABLE,
-                &[names::STATUS, names::CLAIM_STALE_AT, names::CREATED_AT],
-            ),
-        ),
-        (
-            names::SENT_AT_INDEX,
-            index(names::SENT_AT_INDEX, names::TABLE, &[names::SENT_AT]),
-        ),
-    ]
 }

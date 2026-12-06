@@ -1,7 +1,7 @@
 //! Frozen: creates `aster_forge_scheduled_tasks` and its indexes. A later change is a new entry.
 
-use aster_forge_db_migration::CreateForgeTable;
-use aster_forge_db_migration::ddl::{binary_key, index, timestamp};
+use aster_forge_db_migration::ddl::{binary_key, timestamp};
+use aster_forge_db_migration::{CreateForgeTable, ForgeIndex, ForgeTableName};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
@@ -9,8 +9,19 @@ use super::names;
 
 pub(super) const NAME: &str = "m20261204_000001_scheduled_tasks";
 
-pub(super) const ENTRY: CreateForgeTable =
-    CreateForgeTable::new(NAME, names::TABLE, create, indexes);
+pub(super) const ENTRY: CreateForgeTable = CreateForgeTable::new(
+    NAME,
+    ForgeTableName::new(names::TABLE),
+    create,
+    &[
+        ForgeIndex::new(
+            names::NAMESPACE_NAME_UNIQUE_INDEX,
+            &[names::NAMESPACE, names::NAME],
+        )
+        .unique(),
+        ForgeIndex::new(names::NEXT_RUN_INDEX, &[names::NEXT_RUN_AT]),
+    ],
+);
 
 fn create(backend: DatabaseBackend) -> TableCreateStatement {
     Table::create()
@@ -39,23 +50,4 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .col(timestamp(backend, names::CREATED_AT).not_null())
         .col(timestamp(backend, names::UPDATED_AT).not_null())
         .to_owned()
-}
-
-fn indexes() -> Vec<(&'static str, IndexCreateStatement)> {
-    vec![
-        (
-            names::NAMESPACE_NAME_UNIQUE_INDEX,
-            index(
-                names::NAMESPACE_NAME_UNIQUE_INDEX,
-                names::TABLE,
-                &[names::NAMESPACE, names::NAME],
-            )
-            .unique()
-            .to_owned(),
-        ),
-        (
-            names::NEXT_RUN_INDEX,
-            index(names::NEXT_RUN_INDEX, names::TABLE, &[names::NEXT_RUN_AT]),
-        ),
-    ]
 }

@@ -1,8 +1,8 @@
 //! Frozen: creates `aster_forge_auth_recovery_codes` and its unique index. A later change is a
 //! new entry.
 
-use aster_forge_db_migration::CreateForgeTable;
 use aster_forge_db_migration::ddl::{binary_key, timestamp};
+use aster_forge_db_migration::{CreateForgeTable, ForgeIndex, ForgeTableName};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
@@ -11,8 +11,16 @@ use super::names;
 /// The entry's persistent name, recorded as `com.astercosm.forge.auth.mfa/<NAME>`.
 pub(super) const NAME: &str = "m20261203_000002_recovery_codes";
 
-pub(super) const ENTRY: CreateForgeTable =
-    CreateForgeTable::new(NAME, names::RECOVERY_TABLE, create, indexes);
+pub(super) const ENTRY: CreateForgeTable = CreateForgeTable::new(
+    NAME,
+    ForgeTableName::new(names::RECOVERY_TABLE),
+    create,
+    &[ForgeIndex::new(
+        names::RECOVERY_ACCOUNT_HASH_INDEX,
+        &[names::ACCOUNT_ID, names::CODE_HASH],
+    )
+    .unique()],
+);
 
 fn create(backend: DatabaseBackend) -> TableCreateStatement {
     Table::create()
@@ -35,18 +43,4 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .col(timestamp(backend, names::USED_AT).null())
         .col(timestamp(backend, names::CREATED_AT).not_null())
         .to_owned()
-}
-
-fn indexes() -> Vec<(&'static str, IndexCreateStatement)> {
-    vec![(
-        names::RECOVERY_ACCOUNT_HASH_INDEX,
-        Index::create()
-            .name(names::RECOVERY_ACCOUNT_HASH_INDEX)
-            .table(Alias::new(names::RECOVERY_TABLE))
-            .col(Alias::new(names::ACCOUNT_ID))
-            .col(Alias::new(names::CODE_HASH))
-            .unique()
-            .if_not_exists()
-            .to_owned(),
-    )]
 }

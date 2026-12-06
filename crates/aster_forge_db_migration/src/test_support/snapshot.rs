@@ -430,7 +430,9 @@ mod tests {
     };
 
     use super::{Snapshot, check};
-    use crate::{AddForgeColumns, AddedColumn, AddedIndex, CreateForgeTable, ForgeMigrationSet};
+    use crate::{
+        AddForgeColumns, AddedColumn, CreateForgeTable, ForgeMigrationSet, ForgeTableName,
+    };
 
     const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.test.snapshot");
     const TABLE: &str = "aster_forge_snap";
@@ -516,27 +518,24 @@ mod tests {
             .to_owned()
     }
 
-    fn no_indexes() -> Vec<(&'static str, IndexCreateStatement)> {
-        Vec::new()
-    }
-
     fn note(_: DatabaseBackend) -> Vec<AddedColumn> {
         vec![AddedColumn::nullable("note", ColumnType::Text)]
     }
 
-    fn no_added_indexes() -> Vec<AddedIndex> {
-        Vec::new()
-    }
-
-    const CREATE: CreateForgeTable = CreateForgeTable::new("m1_create", TABLE, create, no_indexes);
+    const CREATE: CreateForgeTable =
+        CreateForgeTable::new("m1_create", ForgeTableName::new(TABLE), create, &[]);
     const CREATE_EDITED: CreateForgeTable =
-        CreateForgeTable::new("m1_create", TABLE, create_edited, no_indexes);
+        CreateForgeTable::new("m1_create", ForgeTableName::new(TABLE), create_edited, &[]);
     const ADD_NOTE: AddForgeColumns =
-        AddForgeColumns::new("m2_add_note", TABLE, note, no_added_indexes);
-    const CREATE_EXTRA: CreateForgeTable =
-        CreateForgeTable::new("m2_create_extra", EXTRA, create_extra, no_indexes);
+        AddForgeColumns::new("m2_add_note", ForgeTableName::new(TABLE), note, &[]);
+    const CREATE_EXTRA: CreateForgeTable = CreateForgeTable::new(
+        "m2_create_extra",
+        ForgeTableName::new(EXTRA),
+        create_extra,
+        &[],
+    );
     const CREATE_RENAMED: CreateForgeTable =
-        CreateForgeTable::new("m1_create_table", TABLE, create, no_indexes);
+        CreateForgeTable::new("m1_create_table", ForgeTableName::new(TABLE), create, &[]);
 
     fn set(create: CreateForgeTable, add: bool) -> ForgeMigrationSet {
         let set =

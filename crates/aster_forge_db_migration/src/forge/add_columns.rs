@@ -5,25 +5,32 @@ use sea_orm_migration::async_trait::async_trait;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{DatabaseBackend, Value};
 
+use super::{ForgeIndex, ForgeTableName};
+
 /// A Forge entry that adds columns and non-unique indexes to an existing Forge table, from frozen
 /// DDL in the entry's own module, like [`crate::CreateForgeTable`]:
 ///
 /// ```ignore
-/// pub(super) const ENTRY: AddForgeColumns =
-///     AddForgeColumns::new("m20270110_000002_mail_outbox_origin", names::TABLE, columns, indexes);
+/// pub(super) const ENTRY: AddForgeColumns = AddForgeColumns::new(
+///     "m20270110_000002_mail_outbox_origin",
+///     ForgeTableName::new(names::TABLE),
+///     columns,
+///     &[ForgeIndex::new(names::ORIGIN_INDEX, &[names::ORIGIN_ID])],
+/// );
 ///
 /// fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
 ///     vec![AddedColumn::nullable(names::ORIGIN_ID, ColumnType::String(StringLen::N(64)))]
 /// }
-///
-/// fn indexes() -> Vec<AddedIndex> {
-///     vec![AddedIndex::new(names::ORIGIN_INDEX, &[names::ORIGIN_ID])]
-/// }
 /// ```
+///
+/// The table and index names are checked as the entry constant is evaluated, at compile time
+/// ([`ForgeTableName`], [`ForgeIndex`]).
 ///
 /// **Expand-only by construction**, so a rolling deploy can run old and new binaries on one
 /// database: a column is nullable or `NOT NULL` with a constant default ([`AddedColumn`]), an
-/// index is never unique ([`AddedIndex`]), and nothing drops, renames or retypes. A contract step
+/// index is never unique (a [`ForgeIndex::unique`] index fails the build: a unique index over
+/// existing rows can fail on old data or reject an old writer's insert), and nothing drops,
+/// renames or retypes. A contract step
 /// is a different entry type, added when first needed. `test_support::assert_expand_only` checks
 /// the rendered DDL as well.
 ///
@@ -33,21 +40,49 @@ use sea_orm_migration::sea_orm::{DatabaseBackend, Value};
 #[derive(Clone, Copy)]
 pub struct AddForgeColumns {
     name: &'static str,
-    table: &'static str,
+    table: ForgeTableName,
     columns: fn(DatabaseBackend) -> Vec<AddedColumn>,
-    indexes: fn() -> Vec<AddedIndex>,
+    indexes: &'static [ForgeIndex],
 }
 
 impl AddForgeColumns {
     /// The entry `name` (persistent once released), adding `columns` to `table`, in order, and
-    /// then the named `indexes`.
+    /// then `indexes`.
+    ///
+    /// # Panics
+    ///
+    /// When an index is unique: a compile error in a `const` item.
+    ///
+    /// ```compile_fail
+    /// use aster_forge_db_migration::{AddForgeColumns, AddedColumn, ForgeIndex, ForgeTableName};
+    /// use sea_orm_migration::sea_orm::DatabaseBackend;
+    ///
+    /// fn columns(_: DatabaseBackend) -> Vec<AddedColumn> {
+    ///     Vec::new()
+    /// }
+    ///
+    /// const ENTRY: AddForgeColumns = AddForgeColumns::new(
+    ///     "m1",
+    ///     ForgeTableName::new("aster_forge_t"),
+    ///     columns,
+    ///     &[ForgeIndex::new("idx_aster_forge_t_origin", &["origin"]).unique()],
+    /// );
+    /// ```
     #[must_use]
     pub const fn new(
         name: &'static str,
-        table: &'static str,
+        table: ForgeTableName,
         columns: fn(DatabaseBackend) -> Vec<AddedColumn>,
-        indexes: fn() -> Vec<AddedIndex>,
+        indexes: &'static [ForgeIndex],
     ) -> Self {
+        let mut index = 0;
+        while index < indexes.len() {
+            assert!(
+                !indexes[index].is_unique(),
+                "an AddForgeColumns index is never unique"
+            );
+            index += 1;
+        }
         Self {
             name,
             table,
@@ -59,7 +94,7 @@ impl AddForgeColumns {
     /// The table the entry changes.
     #[must_use]
     pub const fn table(&self) -> &'static str {
-        self.table
+        self.table.as_str()
     }
 
     /// The columns the entry adds on `backend`.
@@ -68,33 +103,25 @@ impl AddForgeColumns {
         (self.columns)(backend)
     }
 
-    /// The indexes the entry adds.
+    /// The indexes the entry adds, in order.
     #[must_use]
-    pub fn indexes(&self) -> Vec<AddedIndex> {
-        (self.indexes)()
+    pub const fn indexes(&self) -> &'static [ForgeIndex] {
+        self.indexes
     }
 
     /// The `ALTER TABLE … ADD COLUMN` statement for `column`.
     #[must_use]
     pub fn add_column_statement(&self, column: &AddedColumn) -> TableAlterStatement {
         Table::alter()
-            .table(Alias::new(self.table))
+            .table(Alias::new(self.table()))
             .add_column(column.definition.clone())
             .to_owned()
     }
 
     /// The `CREATE INDEX` statement for `index` (`IF NOT EXISTS` where the backend has it).
     #[must_use]
-    pub fn index_statement(&self, index: &AddedIndex) -> IndexCreateStatement {
-        let mut statement = Index::create();
-        statement
-            .name(index.name)
-            .table(Alias::new(self.table))
-            .if_not_exists();
-        for column in &index.columns {
-            statement.col(Alias::new(*column));
-        }
-        statement
+    pub fn index_statement(&self, index: &ForgeIndex) -> IndexCreateStatement {
+        index.statement(self.table)
     }
 }
 
@@ -157,43 +184,6 @@ impl AddedColumn {
     }
 }
 
-/// A non-unique index an [`AddForgeColumns`] entry adds to its table. There is no unique variant:
-/// a unique index over existing rows can fail on old data or reject an old writer's insert.
-///
-/// ```compile_fail
-/// use aster_forge_db_migration::AddedIndex;
-///
-/// AddedIndex::new("idx_aster_forge_t_origin", &["origin"]).unique();
-/// ```
-#[derive(Clone, Debug)]
-pub struct AddedIndex {
-    name: &'static str,
-    columns: Vec<&'static str>,
-}
-
-impl AddedIndex {
-    /// An index `name` on `columns` of the entry's table, in order.
-    #[must_use]
-    pub fn new(name: &'static str, columns: &[&'static str]) -> Self {
-        Self {
-            name,
-            columns: columns.to_vec(),
-        }
-    }
-
-    /// The index name.
-    #[must_use]
-    pub const fn name(&self) -> &'static str {
-        self.name
-    }
-
-    /// The indexed columns, in order.
-    #[must_use]
-    pub fn columns(&self) -> &[&'static str] {
-        &self.columns
-    }
-}
-
 impl MigrationName for AddForgeColumns {
     fn name(&self) -> &str {
         self.name
@@ -206,39 +196,39 @@ impl MigrationTrait for AddForgeColumns {
         // One statement per column, each skipped when the table already has it: a rerun after an
         // interrupted first run adds only what is missing.
         for column in self.columns(manager.get_database_backend()) {
-            if !manager.has_column(self.table, column.name).await? {
+            if !manager.has_column(self.table(), column.name).await? {
                 manager
                     .alter_table(self.add_column_statement(&column))
                     .await?;
             }
         }
-        for index in self.indexes() {
-            if !manager.has_index(self.table, index.name).await? {
-                manager.create_index(self.index_statement(&index)).await?;
+        for index in self.indexes {
+            if !manager.has_index(self.table(), index.name()).await? {
+                manager.create_index(self.index_statement(index)).await?;
             }
         }
         Ok(())
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        for index in self.indexes() {
-            if manager.has_index(self.table, index.name).await? {
+        for index in self.indexes {
+            if manager.has_index(self.table(), index.name()).await? {
                 manager
                     .drop_index(
                         Index::drop()
-                            .name(index.name)
-                            .table(Alias::new(self.table))
+                            .name(index.name())
+                            .table(Alias::new(self.table()))
                             .to_owned(),
                     )
                     .await?;
             }
         }
         for column in self.columns(manager.get_database_backend()).iter().rev() {
-            if manager.has_column(self.table, column.name).await? {
+            if manager.has_column(self.table(), column.name).await? {
                 manager
                     .alter_table(
                         Table::alter()
-                            .table(Alias::new(self.table))
+                            .table(Alias::new(self.table()))
                             .drop_column(Alias::new(column.name))
                             .to_owned(),
                     )
