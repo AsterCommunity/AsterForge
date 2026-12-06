@@ -18,7 +18,8 @@ use governor::clock::DefaultClock;
 
 use super::{RateLimitKey, RateLimitTier, TierLimiter, shared_bucket};
 use crate::shared::rate_limit::{
-    RateLimitEvent, RateLimitMetrics, RateLimitMetricsRecorder, RateLimitOutcome, RateLimitSource,
+    RateLimitEvent, RateLimitMetrics, RateLimitMetricsRecorder, RateLimitOutcome,
+    RateLimitRejectionReason, RateLimitSource,
 };
 
 /// The tier id the unit tests use.
@@ -236,10 +237,9 @@ async fn a_memory_cache_selects_the_in_process_limiter() {
     let key = "client".to_owned();
     assert!(limiter.check(&key).await.is_ok());
     assert!(limiter.check(&key).await.is_ok());
-    assert_eq!(
-        limiter.check(&key).await.unwrap_err().retry_after_seconds(),
-        60
-    );
+    let rejection = limiter.check(&key).await.unwrap_err();
+    assert_eq!(rejection.retry_after_seconds(), 60);
+    assert_eq!(rejection.reason(), RateLimitRejectionReason::QuotaExhausted);
     assert_eq!(limiter.tracked_keys(), 1);
     assert_eq!(
         recorded.take(),
@@ -303,10 +303,9 @@ async fn a_shared_cache_selects_the_cache_gcra() {
     assert!(limiter.check(&key).await.is_ok());
     clock.advance(chrono::TimeDelta::milliseconds(500));
     // The bucket is full until 30 s after the first attempt: 29.5 s, rounded up.
-    assert_eq!(
-        limiter.check(&key).await.unwrap_err().retry_after_seconds(),
-        30
-    );
+    let rejection = limiter.check(&key).await.unwrap_err();
+    assert_eq!(rejection.retry_after_seconds(), 30);
+    assert_eq!(rejection.reason(), RateLimitRejectionReason::QuotaExhausted);
     clock.advance(chrono::TimeDelta::milliseconds(29_499));
     assert!(limiter.check(&key).await.is_err(), "one millisecond early");
     clock.advance(chrono::TimeDelta::milliseconds(1));
@@ -460,6 +459,7 @@ async fn a_refuse_tier_rejects_while_the_shared_store_is_unavailable() {
     for _ in 0..3 {
         let rejection = logs.capture_future(limiter.check(&key)).await.unwrap_err();
         assert_eq!(rejection.retry_after_seconds(), 45);
+        assert_eq!(rejection.reason(), RateLimitRejectionReason::NoDecision);
     }
     store.set(StoreState::Up);
     assert!(logs.capture_future(limiter.check(&key)).await.is_ok());
@@ -522,6 +522,7 @@ async fn a_command_error_refuses_even_on_a_local_tier() {
             .await
             .unwrap_err();
         assert_eq!(rejection.retry_after_seconds(), 10);
+        assert_eq!(rejection.reason(), RateLimitRejectionReason::NoDecision);
     }
     let levels: Vec<_> = logs
         .events()
@@ -607,6 +608,12 @@ fn a_tier_keeps_its_configuration() {
         (RateLimitOutcome::Refused, "refused"),
     ] {
         assert_eq!(outcome.as_str(), text);
+    }
+    for (reason, text) in [
+        (RateLimitRejectionReason::QuotaExhausted, "quota_exhausted"),
+        (RateLimitRejectionReason::NoDecision, "no_decision"),
+    ] {
+        assert_eq!(reason.as_str(), text);
     }
     for (source, text) in [
         (RateLimitSource::Process, "process"),

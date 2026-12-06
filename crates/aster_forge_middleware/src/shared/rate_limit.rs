@@ -105,7 +105,7 @@ impl<K: Hash + Eq + Clone, C: Clock> SweepingKeyedLimiter<K, C> {
         self.sweep_if_due();
         self.limiter.check_key(key).map_err(|not_until| {
             tier::refuse(
-                RateLimitRefusal::QuotaExhausted,
+                RateLimitRejectionReason::QuotaExhausted,
                 not_until.wait_time_from(self.limiter.clock().now()),
             )
         })
@@ -248,25 +248,42 @@ impl<C: Clock> NormalizedStringRateLimiter<C> {
     }
 }
 
-/// Why a rate-limit middleware refused a request, for its DEBUG event.
+/// Why a transport refused a request before any quota check, for its DEBUG event.
+#[cfg(any(feature = "actix", feature = "axum"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RateLimitRefusal {
-    /// The key's quota is spent until the retry delay passes.
-    QuotaExhausted,
-    /// The shared store gave no quota decision (see [`RateLimitOutcome::Refused`]).
-    NoDecision,
     /// The product's key extraction refused the request before any quota check.
-    #[cfg(any(feature = "actix", feature = "axum"))]
     KeyUnavailable,
 }
 
+#[cfg(any(feature = "actix", feature = "axum"))]
 impl RateLimitRefusal {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
+            Self::KeyUnavailable => "key_unavailable",
+        }
+    }
+}
+
+/// Why a tier refused a request, so a product can tell a spent quota from a missing decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateLimitRejectionReason {
+    /// The key's quota is spent until the retry delay passes.
+    QuotaExhausted,
+    /// The shared store gave no quota decision (see [`RateLimitOutcome::Refused`]): it was
+    /// unavailable under [`GcraFallback::Refuse`](aster_forge_cache::GcraFallback::Refuse), it
+    /// answered with an error, or the local fallback's bucket map was full. The retry delay is
+    /// one period. A product that wants a 5xx instead of the 429 maps this reason.
+    NoDecision,
+}
+
+impl RateLimitRejectionReason {
+    /// The reason as a static `snake_case` string, for the `reason` log field.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
             Self::QuotaExhausted => "quota_exhausted",
             Self::NoDecision => "no_decision",
-            #[cfg(any(feature = "actix", feature = "axum"))]
-            Self::KeyUnavailable => "key_unavailable",
         }
     }
 }
@@ -275,12 +292,14 @@ impl RateLimitRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RateLimitRejection {
     retry_after_seconds: u64,
+    reason: RateLimitRejectionReason,
 }
 
 impl RateLimitRejection {
-    const fn new(retry_after_seconds: u64) -> Self {
+    const fn new(retry_after_seconds: u64, reason: RateLimitRejectionReason) -> Self {
         Self {
             retry_after_seconds,
+            reason,
         }
     }
 
@@ -288,6 +307,12 @@ impl RateLimitRejection {
     #[must_use]
     pub const fn retry_after_seconds(self) -> u64 {
         self.retry_after_seconds
+    }
+
+    /// Why the request was refused.
+    #[must_use]
+    pub const fn reason(self) -> RateLimitRejectionReason {
+        self.reason
     }
 }
 

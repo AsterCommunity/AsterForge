@@ -67,6 +67,9 @@ cutover: stop old instances before the new one migrates. (#139)
     bucket, `Refuse` (credential guards) answers 429 with one period as
     `Retry-After`. A command error refuses on both. One WARN per tier and
     outage, repeats at DEBUG, one INFO when the shared store decides again.
+    `RateLimitRejection::reason()` tells `QuotaExhausted` from `NoDecision`
+    (`RateLimitRejectionReason`), so an Axum rejection mapper or a keyed
+    caller can answer a missing decision with its own 5xx.
   - **Keys.** On a shared cache a key is stored as
     `{tier id}/{SHA-256 of RateLimitKey::identity()}`, never in clear text.
   - **Metrics.** Each decision is a `RateLimitEvent { tier, outcome, source }`

@@ -32,8 +32,8 @@ use futures::future::{LocalBoxFuture, Ready, err, ok};
 use governor::clock::{Clock, DefaultClock};
 
 pub use crate::shared::rate_limit::{
-    GcraLimitConfig, NormalizedStringRateLimiter, RateLimitKey, RateLimitRejection, RateLimitTier,
-    retry_after_seconds,
+    GcraLimitConfig, NormalizedStringRateLimiter, RateLimitKey, RateLimitRejection,
+    RateLimitRejectionReason, RateLimitTier, retry_after_seconds,
 };
 use crate::shared::rate_limit::{RateLimitRefusal, TierLimiter};
 

@@ -5,7 +5,8 @@
 //! buckets on the request path once per [`crate::shared::rate_limit::sweep_interval`] (products
 //! do not schedule cleanup), or once across the deployment on a shared cache (Redis).
 pub use crate::shared::rate_limit::{
-    GcraLimitConfig, NormalizedStringRateLimiter, RateLimitRejection, RateLimitTier,
+    GcraLimitConfig, NormalizedStringRateLimiter, RateLimitRejection, RateLimitRejectionReason,
+    RateLimitTier,
 };
 use crate::shared::rate_limit::{RateLimitRefusal, TierLimiter};
 use aster_forge_cache::GcraLimiter;

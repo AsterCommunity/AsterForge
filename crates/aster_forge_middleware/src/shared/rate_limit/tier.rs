@@ -27,7 +27,7 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 use governor::clock::Clock;
 
 use super::metrics::{RateLimitEvent, RateLimitMetrics, RateLimitOutcome, RateLimitSource};
-use super::{RateLimitRefusal, RateLimitRejection, SweepingKeyedLimiter, rate_limit_quota};
+use super::{RateLimitRejection, RateLimitRejectionReason, SweepingKeyedLimiter, rate_limit_quota};
 
 /// One rate-limit tier as the product configures it: an id, the limit, what happens while the
 /// shared store is unavailable, and where its decisions are counted.
@@ -202,7 +202,7 @@ impl<K: RateLimitKey, C: Clock> TierLimiter<K, C> {
                 self.store_gave_no_decision(store, error);
                 self.tier
                     .record(RateLimitOutcome::Refused, RateLimitSource::Shared);
-                return Err(refuse(RateLimitRefusal::NoDecision, self.period()));
+                return Err(refuse(RateLimitRejectionReason::NoDecision, self.period()));
             }
         };
         let source = match outcome.source() {
@@ -240,12 +240,15 @@ impl<K: RateLimitKey, C: Clock> TierLimiter<K, C> {
             }
             GcraDecision::Limited { retry_after } => {
                 self.tier.record(RateLimitOutcome::Limited, source);
-                Err(refuse(RateLimitRefusal::QuotaExhausted, retry_after))
+                Err(refuse(
+                    RateLimitRejectionReason::QuotaExhausted,
+                    retry_after,
+                ))
             }
             // The local fallback's bucket map is full (logged and counted by the cache).
             GcraDecision::Refused { .. } => {
                 self.tier.record(RateLimitOutcome::Refused, source);
-                Err(refuse(RateLimitRefusal::NoDecision, self.period()))
+                Err(refuse(RateLimitRejectionReason::NoDecision, self.period()))
             }
         }
     }
@@ -316,13 +319,13 @@ fn shared_bucket<K: RateLimitKey>(id: &ReverseDns, key: &K) -> String {
 
 /// Logs a refusal at DEBUG, with the reason and the wait but never the key, and rounds the wait
 /// up to whole seconds.
-pub(super) fn refuse(reason: RateLimitRefusal, wait: Duration) -> RateLimitRejection {
+pub(super) fn refuse(reason: RateLimitRejectionReason, wait: Duration) -> RateLimitRejection {
     aster_forge_logging::debug!(
         reason = reason.as_str(),
         retry_after_ms = aster_forge_utils::numbers::duration_to_u64_millis_saturating(wait),
         "rate limit refused the request"
     );
-    RateLimitRejection::new(super::ceil_retry_after(wait))
+    RateLimitRejection::new(super::ceil_retry_after(wait), reason)
 }
 
 const fn fallback_str(fallback: GcraFallback) -> &'static str {

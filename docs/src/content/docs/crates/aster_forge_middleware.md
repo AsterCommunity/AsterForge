@@ -156,7 +156,7 @@ Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为代
 - `RateLimitKey`：限流 key 的跨实例身份（`identity()` 字节），已为 `IpAddr` 和 `String` 实现
 - `TrustedProxyIpKeyExtractor`
 - `NormalizedStringRateLimiter::new(enabled, &gcra_limiter, tier)`，`check(key).await`
-- `RateLimitRejection`
+- `RateLimitRejection`（`retry_after_seconds()`、`reason()` → `RateLimitRejectionReason`）
 - `RateLimitKeyExtractor`：key 提取与 `429` 响应的中性契约（`Key: RateLimitKey`）
 - `RateLimiterConfig::new(&gcra_limiter, tier, extractor)`：跨 worker（共享 cache 上跨实例）共享的限流配置
 - `RateLimiterConfig::retain_recent()`：立即清理已过期的进程内 key bucket；请求路径已自动清理，产品无需调用，仅用于显式控制；共享 cache 上什么也不做
@@ -194,7 +194,7 @@ Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为代
 
 ### 共享模式的行为
 
-- **响应契约不变**：`Retry-After` 加产品渲染的 429。限流时等待取 GCRA 的提示（不超过一个周期）向上取整到秒；没有配额决定的拒绝（`Refuse` 档位遇到宕机、命令错误、本地兜底 bucket map 已满）用一个周期作为 `Retry-After`。
+- **响应契约不变**：`Retry-After` 加产品渲染的 429。限流时等待取 GCRA 的提示（不超过一个周期）向上取整到秒；没有配额决定的拒绝（`Refuse` 档位遇到宕机、命令错误、本地兜底 bucket map 已满）用一个周期作为 `Retry-After`。`RateLimitRejection::reason()` 区分两者（`RateLimitRejectionReason::QuotaExhausted` / `NoDecision`），Axum rejection mapper 和 `NormalizedStringRateLimiter::check` 的调用方可以把 `NoDecision` 映射成自己的 5xx；Actix 的 response factory 仍只收到等待秒数，渲染 429。
 - **key 只以哈希形式进入 cache**：bucket 名是 `{tier id}/{SHA-256(key.identity()) 的十六进制}`（`aster_forge_crypto::sha256_hex`），Redis 中不存明文 IP 或产品标识。注意 IPv4 地址空间很小，SHA-256 可以被穷举还原，所以这只保证不落明文，不是保密手段。`IpAddr` 的身份是族标签加 octets，IPv4 和它的 IPv4-mapped IPv6 形式仍是不同 key，与进程内模式的 `Eq` 一致。
 - **降级日志按档位边沿触发（P3）**：共享存储第一次没能为某档位做决定时记一条 WARN（`Local`：`shared rate limit store unavailable; the tier decides with this instance's local bucket`；`Refuse` 或命令错误：`shared rate limit store gave no decision; the tier refuses requests`，带 `error`），之后重复记 DEBUG，共享存储重新决定的第一次记一条 INFO `rate limit tier decides on the shared store again`。cache 自己仍按它的规则记熔断开合与 `GcraEvent`。
 - **指标**：每个决定上报一个 `RateLimitEvent { tier, outcome, source }`。`outcome` 是 `admitted` / `limited` / `refused`，`source` 是 `process` / `shared` / `local_fallback`（后者即 fallback-used）。`RateLimitClientMetrics::new(&provider)?`（feature `metrics`）把它们计入 `aster.http.rate_limit.decisions{tier, outcome, source}`，每个 provider 注册一次，clone 共享。
