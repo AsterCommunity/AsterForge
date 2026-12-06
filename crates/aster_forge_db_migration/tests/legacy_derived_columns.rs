@@ -1,10 +1,10 @@
 //! The derived columns of [`LegacyImport`], on every backend: a Forge table with a key derived
 //! from the legacy row in SQL ([`DerivedValue::PrefixedText`]) and bytes computed by Forge
 //! ([`DerivedValue::ComputedBytes`]), one whose primary key is a renamed legacy column
-//! ([`DerivedValue::Column`]), and configured names compared as the backend compares column
-//! names. Every check runs before any write and the legacy table is never altered. `SQLite`
-//! always runs (in this container test target); `PostgreSQL` and `MySQL` use the shared test
-//! services.
+//! ([`DerivedValue::Column`]), and configured names (columns, derived-column lookups, the
+//! same-table refusal) compared as the backend compares identifiers. Every check runs before any
+//! write and the legacy table is never altered. `SQLite` always runs (in this container test
+//! target); `PostgreSQL` and `MySQL` use the shared test services.
 
 mod common;
 
@@ -584,6 +584,134 @@ async fn configured_names_follow_the_backend_case_rules(db: &DatabaseConnection)
     }
 }
 
+/// The cased tables' import with lower-case column names and the primary key spelled `key`.
+fn lower_case_import(key: &'static [&'static str]) -> LegacyImport {
+    LegacyImport::new(CASED, FORGE_CASED, &["name"], key)
+        .optional_columns(&["note"])
+        .derived_columns(&[DerivedColumn {
+            column: "id",
+            value: DerivedValue::Column { from: "old_id" },
+        }])
+}
+
+/// A source named as the Forge table in another case is the Forge table where table names ignore
+/// case: refused on `SQLite` and `MySQL` (whose Linux servers usually keep table names
+/// case-sensitive, so this errs on the safe side), by `run` and `discard` alike, with nothing
+/// changed. On `PostgreSQL` it is another table, here one that does not exist.
+async fn same_table_follows_the_backend_case_rules(db: &DatabaseConnection) {
+    let manager = SchemaManager::new(db);
+    create_cased(db).await;
+    let upper = FORGE_CASED.to_ascii_uppercase();
+    let import = lower_case_import(&["id"]).from_table(upper.clone());
+    if db.get_database_backend() == DatabaseBackend::Postgres {
+        assert_eq!(
+            import.run(&manager).await.expect("another table"),
+            LegacyImportOutcome::NoLegacyTable
+        );
+        assert_eq!(
+            import.discard(&manager).await.expect("another table"),
+            LegacyImportOutcome::NoLegacyTable
+        );
+    } else {
+        for error in [
+            import
+                .run(&manager)
+                .await
+                .expect_err("run: the Forge table"),
+            import
+                .discard(&manager)
+                .await
+                .expect_err("discard: the Forge table"),
+        ] {
+            assert!(
+                matches!(&error, LegacyImportError::SameTable { table } if *table == upper),
+                "{error:?}"
+            );
+        }
+    }
+    assert!(has_table(db, FORGE_CASED).await, "the Forge table is kept");
+    assert_eq!(count(db, CASED).await, 2, "the legacy table is kept");
+}
+
+/// A primary key spelled `ID` next to the derived column `id`: on `SQLite` and `MySQL` the lookup
+/// finds the derived column, so the key compares with the legacy `old_id` and the import copies
+/// every row. On `PostgreSQL` `ID` is another column: no derived column matches, the key is read
+/// as `s."ID"`, which the legacy table lacks, and the import fails before any write.
+async fn derived_lookups_follow_the_backend_case_rules(db: &DatabaseConnection) {
+    let manager = SchemaManager::new(db);
+    create_cased(db).await;
+    if db.get_database_backend() == DatabaseBackend::Postgres {
+        let error = lower_case_import(&["ID"])
+            .run(&manager)
+            .await
+            .expect_err("no derived column named ID");
+        assert!(
+            matches!(&error, LegacyImportError::Database(_)),
+            "{error:?}"
+        );
+        assert_eq!(count(db, CASED).await, 2, "the legacy table is kept");
+        assert_eq!(count(db, FORGE_CASED).await, 0);
+    } else {
+        assert_eq!(
+            lower_case_import(&["ID"])
+                .run(&manager)
+                .await
+                .expect("import"),
+            LegacyImportOutcome::Imported {
+                inserted: 2,
+                already_present: 0
+            }
+        );
+        assert!(!has_table(db, CASED).await);
+        assert_eq!(
+            rows(db, FORGE_CASED, &["id", "name"], "id").await,
+            [(1, "one"), (2, "two")]
+                .map(|(id, name)| vec![Some(id.to_string()), Some(name.to_owned())])
+        );
+    }
+}
+
+/// On `PostgreSQL` a quoted `"NAME"` next to `name` is another column: the import maps `name`,
+/// so `NAME` is a column no Forge column takes and the import is refused with nothing changed.
+async fn postgres_case_variant_columns_are_unexpected(db: &DatabaseConnection) {
+    let manager = SchemaManager::new(db);
+    create_cased(db).await;
+    db.execute_unprepared(&format!(
+        r#"ALTER TABLE {CASED} ADD COLUMN "NAME" varchar(64)"#
+    ))
+    .await
+    .expect("a case variant column");
+    let error = lower_case_import(&["id"])
+        .run(&manager)
+        .await
+        .expect_err("the case variant is unexpected");
+    assert!(
+        matches!(
+            &error,
+            LegacyImportError::ShapeMismatch { missing, unexpected, .. }
+                if missing.is_empty() && unexpected == &["NAME".to_owned()]
+        ),
+        "{error:?}"
+    );
+    assert_eq!(count(db, CASED).await, 2, "the legacy table is kept");
+    assert_eq!(count(db, FORGE_CASED).await, 0);
+}
+
+/// Every name comparison case, each from fresh cased tables, dropped afterwards.
+async fn names_follow_the_backend_case_rules(db: &DatabaseConnection) {
+    configured_names_follow_the_backend_case_rules(db).await;
+    same_table_follows_the_backend_case_rules(db).await;
+    derived_lookups_follow_the_backend_case_rules(db).await;
+    if db.get_database_backend() == DatabaseBackend::Postgres {
+        postgres_case_variant_columns_are_unexpected(db).await;
+    }
+    for table in [CASED, FORGE_CASED] {
+        db.execute_unprepared(&format!("DROP TABLE IF EXISTS {table}"))
+            .await
+            .expect("drop");
+    }
+}
+
 #[tokio::test]
 async fn sqlite_derived_columns() {
     let directory = aster_forge_test::temp::TestTempDir::new("forge-derived-columns");
@@ -592,7 +720,7 @@ async fn sqlite_derived_columns() {
         .expect("sqlite");
     derived_columns(&db).await;
     mapped_primary_key(&db).await;
-    configured_names_follow_the_backend_case_rules(&db).await;
+    names_follow_the_backend_case_rules(&db).await;
     db.close().await.expect("close");
 }
 
@@ -600,7 +728,7 @@ async fn container_derived_columns(database: TestDatabase) {
     let db = database.connect().await;
     derived_columns(&db).await;
     mapped_primary_key(&db).await;
-    configured_names_follow_the_backend_case_rules(&db).await;
+    names_follow_the_backend_case_rules(&db).await;
     db.close().await.expect("close");
     database.cleanup().await;
 }
