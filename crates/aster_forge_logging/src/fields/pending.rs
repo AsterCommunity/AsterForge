@@ -12,12 +12,4 @@ pub(crate) const PENDING: &[(&str, &str)] = &[
     ("aster_forge_db", "elapsed_seconds"),
     ("aster_forge_db", "outcome"),
     ("aster_forge_db", "phase_seconds"),
-    ("aster_forge_runtime", "duration"),
-    ("aster_forge_tasks", "attempt_count"),
-    ("aster_forge_tasks", "elapsed_seconds"),
-    ("aster_forge_tasks", "grace_secs"),
-    ("aster_forge_tasks", "kind"),
-    ("aster_forge_tasks", "lane"),
-    ("aster_forge_tasks", "poll_delay_seconds"),
-    ("aster_forge_tasks", "queue_delay_seconds"),
 ];

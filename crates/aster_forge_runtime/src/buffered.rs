@@ -10,6 +10,7 @@ use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use aster_forge_logging::{FailureEdge, Instrument as _};
 use futures::FutureExt;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -54,6 +55,18 @@ pub enum WriteFailureClass {
     UnknownCommit,
 }
 
+impl WriteFailureClass {
+    /// Returns the stable lowercase name logged as `class`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Retryable => "retryable",
+            Self::Permanent => "permanent",
+            Self::UnknownCommit => "unknown_commit",
+        }
+    }
+}
+
 /// Original persistence error, or a worker-side interruption with unknown outcome.
 #[derive(Debug)]
 pub enum WriteFailureCause<E> {
@@ -65,6 +78,20 @@ pub enum WriteFailureCause<E> {
     Cancelled,
     /// Accepted overflow was cancelled while waiting; persistence was never invoked.
     NotAttempted,
+}
+
+impl<E> WriteFailureCause<E> {
+    /// Returns the stable lowercase name of the variant, logged as `cause`. It never includes
+    /// the persistence error, whose type need not implement `Error`.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Persistence(_) => "persistence",
+            Self::Panicked => "panicked",
+            Self::Cancelled => "cancelled",
+            Self::NotAttempted => "not_attempted",
+        }
+    }
 }
 
 /// A failure retained alongside the unconfirmed records.
@@ -271,6 +298,9 @@ struct Core<T, E> {
     cancel: CancellationToken,
     sink: Box<Sink<T, E>>,
     events: Option<mpsc::Sender<BufferedWriterEvent>>,
+    // The batch lane's failure run (#294 P3): a failure blocks the lane until `retry_failed`, so
+    // a run is a failure retried and failing again; it ends with the next persisted batch.
+    batch_failures: FailureEdge,
 }
 
 impl<T, E> Core<T, E> {
@@ -285,6 +315,41 @@ impl<T, E> Core<T, E> {
             && events.try_send(event).is_err()
         {
             state.observer_dropped = state.observer_dropped.saturating_add(1);
+            if state.observer_dropped == 1 {
+                aster_forge_logging::debug!(
+                    "buffered writer observer event dropped; later drops are only counted"
+                );
+            }
+        }
+    }
+
+    /// Logs one batch lane result, edge-triggered: the first failure of a run at WARN, repeats at
+    /// DEBUG, the first persisted batch after a run at INFO.
+    fn log_batch_result(&self, batch: usize, result: &Result<(), WriteFailure<E>>) {
+        match result {
+            Ok(()) => {
+                if self.batch_failures.recovered() {
+                    aster_forge_logging::info!(batch, "buffered writer batch writes recovered");
+                }
+            }
+            Err(failure) => {
+                let (class, cause) = (failure.class.as_str(), failure.cause.as_str());
+                if self.batch_failures.failed() {
+                    aster_forge_logging::warn!(
+                        class,
+                        cause,
+                        batch,
+                        "buffered writer batch write failed; its records stay queued and later batches wait"
+                    );
+                } else {
+                    aster_forge_logging::debug!(
+                        class,
+                        cause,
+                        batch,
+                        "buffered writer batch write failed; its records stay queued and later batches wait"
+                    );
+                }
+            }
         }
     }
 }
@@ -348,6 +413,7 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
                 changed: Notify::new(),
                 cancel: CancellationToken::new(),
                 sink: Box::new(move |items| Box::pin(sink(items))),
+                batch_failures: FailureEdge::new(),
             }),
             worker: AsyncMutex::new(None),
         }
@@ -365,17 +431,22 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
         }
         state.lifecycle = BufferedWriterState::Running;
         let core = self.core.clone();
-        *worker = Some(tokio::spawn(async move {
-            // Sink panics are handled per write. Also supervise the entire worker: record Clone
-            // implementations and other code outside the sink must not strand admission waiters.
-            if AssertUnwindSafe(run(core.clone()))
-                .catch_unwind()
-                .await
-                .is_err()
-            {
-                core.fail_worker(WriteFailureCause::Panicked);
+        *worker = Some(tokio::spawn(
+            async move {
+                // Sink panics are handled per write. Also supervise the entire worker: record
+                // Clone implementations and other code outside the sink must not strand
+                // admission waiters.
+                if AssertUnwindSafe(run(core.clone()))
+                    .catch_unwind()
+                    .await
+                    .is_err()
+                {
+                    core.fail_worker(WriteFailureCause::Panicked);
+                }
             }
-        }));
+            .in_current_span()
+            .with_current_dispatch(),
+        ));
         Ok(())
     }
 
@@ -665,21 +736,26 @@ impl<T, E> Core<T, E> {
             class: WriteFailureClass::UnknownCommit,
             cause,
         };
-        {
+        let quarantined = {
             let mut state = self.state();
-            if !state.queue.is_empty() && state.failure.is_none() {
+            let quarantined = (!state.queue.is_empty() && state.failure.is_none()).then(|| {
                 state.failure = Some(failure.clone());
                 state.failure_records = state.queue.len();
-            }
+                state.failure_records
+            });
             if let Some(direct) = &mut state.direct {
                 if direct.failure.is_none() {
                     direct.failure = Some(failure.clone());
                 }
                 if let Some(reply) = direct.reply.take() {
-                    let _ = reply.send(Err(failure));
+                    let _ = reply.send(Err(failure.clone()));
                 }
             }
             self.event(&mut state, BufferedWriterEvent::Failed);
+            quarantined
+        };
+        if let Some(batch) = quarantined {
+            self.log_batch_result(batch, &Err(failure));
         }
         self.finish();
     }
@@ -687,6 +763,11 @@ impl<T, E> Core<T, E> {
     // The worker is the sole consumer. Originals are removed only after acknowledgment, while
     // producers may append under the same short-held state lock during sink I/O.
     fn complete(&self, direct: bool, count: usize, result: &Result<(), WriteFailure<E>>) {
+        // A direct write's result goes back to its caller (#294 P1); only the batch lane, which
+        // no caller waits on, is logged.
+        if !direct {
+            self.log_batch_result(count, result);
+        }
         let mut state = self.state();
         if direct {
             if let Some(mut pending) = state.direct.take() {

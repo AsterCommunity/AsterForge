@@ -77,7 +77,10 @@
 //! - **S1, level.** A span frames events only while it is enabled itself, so its level is that of
 //!   the most severe events that need its context: a span around a migrator whose own lines are
 //!   INFO is INFO. A span per unit of work on a hot path, such as a database transaction, is DEBUG
-//!   or TRACE: at INFO every unit pays for building it.
+//!   or TRACE: at INFO every unit pays for building it. The level counts the events a span frames
+//!   in the default INFO output: a span stays INFO even when WARN or ERROR lines fall inside it,
+//!   and a WARN-only filter drops that context on purpose; S2 still holds, so those lines do not
+//!   repeat the span's fields to make up for it.
 //! - **S2, fields.** Events inside a span do not repeat its fields.
 //! - **S3, attaching.** Async code uses [`Instrument::instrument`]; [`Span::enter`] is for
 //!   synchronous code only and never held across `.await`. A spawned task gets its span before

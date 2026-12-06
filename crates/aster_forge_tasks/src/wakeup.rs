@@ -27,7 +27,7 @@ impl TaskWakeup {
     /// Notify after durable enqueue/configuration commit. No payload or credentials are stored.
     pub fn notify(&self) {
         self.sender.send_replace(());
-        aster_forge_logging::debug!(
+        aster_forge_logging::trace!(
             wakeup_id = %self.id,
             subscribers = self.sender.receiver_count(),
             "task consumers notified"

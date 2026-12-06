@@ -1191,6 +1191,48 @@ cutover: stop old instances before the new one migrates. (#139)
     `record!(span, account_id = ..)` instead of `user_id`; update assertions on the `Debug`
     output of the types above; a log query on the old WARN lines now finds one WARN per outage
     and the DEBUG repeats.
+- **Log levels, phase and lease spans and edge-triggered failures in runtime and tasks
+  (breaking, #294)** — both crates follow the level policy of #294.
+  - Spans: every startup phase runs in a `startup_phase` span (`phase`, `policy`) and every
+    shutdown phase, the component registry's included, in a `shutdown_phase` span (`phase`,
+    `timeout_ms`); both are INFO and frame the phase's own events. The lease supervisor runs in a
+    `runtime_lease` span (`lease_id`, `owner_id`, and `generation` recorded on each acquisition),
+    and its events no longer repeat those fields. `task_execution` carries `task_kind` (was
+    `kind`), `attempt` and `queue_delay_ms`; the `bg_task` spans are `periodic_task` and
+    `scheduled_task`.
+  - Levels: "starting phase" is DEBUG and "phase completed" carries `elapsed_ms` (was
+    `?duration`); `run_required_startup_phase` returns its failure and logs it at DEBUG, and only
+    `StartupCoordinator` logs a failed required phase at ERROR. "Held by another owner", the
+    database health check's success, per-poll and per-iteration consumer lines, task temp
+    directories and wakeups are TRACE. Draining is DEBUG; a passed drain deadline is a WARN with
+    `executing` and `drain_timeout_ms`. A worker stopped by shutdown or cancellation is DEBUG,
+    by lease loss or renewal timeout WARN; "ignoring stale worker" is WARN; heartbeat lease loss
+    is DEBUG. A lane claim failure or a rejected claim contract is returned, so it is DEBUG (no
+    second WARN beside the consumer's).
+  - Edge-triggered with `FailureEdge` or the consumer's `claim_failed` flag (one WARN per
+    outage, DEBUG repeats, an INFO on recovery): runtime lease acquisition, consumer claims,
+    heartbeats (per lease, with the error as `&dyn Error`), scheduled task ticks (per task), and
+    the buffered writer's batch lane (`class`, `cause`, `batch`; never the sink's error).
+  - New DEBUG decision events: the lease workload's `exit`, health check timeouts and panics,
+    scheduled task claims (`decision` acquired, declined or completed), retry-or-fail
+    (`decision`, `max_attempts`, `retry_class`, `retry_delay_ms`), cancellation before start,
+    periodic iteration ends (`outcome`, `elapsed_ms`) and `ensure_active_task`'s outcome
+    (`task_kind`, `outcome`, never the dedupe key); the first dropped buffered writer observer
+    event. The lease store traces its acquisition path (`outcome`, `generation`).
+  - New `as_str()` names: `StartupPhaseFailurePolicy`, `WriteFailureClass`,
+    `WriteFailureCause`, `BackgroundTaskDispatchTrigger`, `BackgroundTaskDispatchIteration`,
+    `TaskRetryClass` and `EnsuredTask`.
+  - Breaking: registering the same shutdown phase name twice for one component is refused:
+    `RuntimeComponentRegistry::validate`, and so `AsterRuntimeBuilder::build`, returns
+    `RuntimeComponentGraphError::DuplicateShutdownPhase` (it was a WARN and both phases ran).
+    `claim_due_for_lane` requires the lane to implement the new `DispatchLane` (`as_str`, its
+    static name, logged as `lane`). `TaskHeartbeatStore::Error` must implement
+    `std::error::Error + 'static`. `ensure_active_task` requires the task row to implement
+    `TaskRecord<Kind>`.
+  - Product adoption: implement `aster_forge_tasks::DispatchLane` for the lane enum (Drive and
+    Yggdrasil already name their lanes in `TaskConsumer::name`); remove a duplicated shutdown
+    phase registration if `build` now refuses it; log queries on `bg_task`, `kind`,
+    `attempt_count` or `?duration` move to the new names.
 - **Log levels, outbox and subscription spans, and `EscapedChain` in mail, config, events,
   cache and audit (breaking, #294)** — these crates follow the level policy of #294: a WARN that
   a request, poll, tick or reload can repeat is edge-triggered with `FailureEdge`, an idle tick

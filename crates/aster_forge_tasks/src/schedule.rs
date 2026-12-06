@@ -13,12 +13,15 @@
 //! the outcome hook records and the completion stores, and the next due time derived from the
 //! finish. Products pass the same clock to both.
 
+mod observed_lease_store;
+
 use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aster_forge_logging::Instrument;
+use aster_forge_logging::{FailureEdge, Instrument};
+use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
 use futures::FutureExt;
@@ -32,6 +35,7 @@ use crate::{
     BackgroundTasks, RecordedTaskHooks, RegisteredRuntimeTaskKind, ScheduledTaskKey,
     periodic_sleep_duration,
 };
+use observed_lease_store::ObservedLeaseStore;
 
 /// One scheduled runtime task entry registered by a product runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -637,10 +641,12 @@ pub async fn run_scheduled_periodic_task<
         return;
     }
 
-    run_scheduled_periodic_iteration(&task)
+    // One failure run per task: a store outage fails every tick until it ends (#294 P3).
+    let tick_failures = FailureEdge::new();
+    run_scheduled_periodic_iteration(&task, &tick_failures)
         .instrument(aster_forge_logging::span!(
             INFO,
-            "bg_task",
+            "scheduled_task",
             task = task.key.name().as_str()
         ))
         .await;
@@ -658,10 +664,10 @@ pub async fn run_scheduled_periodic_task<
             break;
         }
 
-        run_scheduled_periodic_iteration(&task)
+        run_scheduled_periodic_iteration(&task, &tick_failures)
             .instrument(aster_forge_logging::span!(
                 INFO,
-                "bg_task",
+                "scheduled_task",
                 task = task.key.name().as_str()
             ))
             .await;
@@ -749,6 +755,7 @@ async fn run_scheduled_periodic_iteration<
     Outcome,
 >(
     task: &ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>,
+    tick_failures: &FailureEdge,
 ) where
     Name: Copy + Send + 'static,
     State: Clone + Send + Sync + 'static,
@@ -772,11 +779,7 @@ async fn run_scheduled_periodic_iteration<
         })
         .await
     {
-        aster_forge_logging::warn!(
-            task = task.key.name().as_str(),
-            error = &error as &dyn std::error::Error,
-            "failed to ensure scheduled task catalog row"
-        );
+        log_tick_failure(tick_failures, "ensure_catalog", &error);
         return;
     }
 
@@ -795,14 +798,25 @@ async fn run_scheduled_periodic_iteration<
         })
         .await
     {
-        Ok(Some(claim)) => claim,
-        Ok(None) => return,
-        Err(error) => {
-            aster_forge_logging::warn!(
-                task = task.key.name().as_str(),
-                error = &error as &dyn std::error::Error,
-                "failed to claim scheduled task"
+        Ok(Some(claim)) => {
+            log_tick_recovery(tick_failures);
+            aster_forge_logging::debug!(
+                decision = "acquired",
+                claim_ttl_ms = duration_to_u64_millis_saturating(task.claim_ttl),
+                "scheduled task claimed"
             );
+            claim
+        }
+        Ok(None) => {
+            log_tick_recovery(tick_failures);
+            aster_forge_logging::debug!(
+                decision = "declined",
+                "scheduled task not claimed: not due, or another runtime holds a fresh claim"
+            );
+            return;
+        }
+        Err(error) => {
+            log_tick_failure(tick_failures, "claim", &error);
             return;
         }
     };
@@ -813,16 +827,13 @@ async fn run_scheduled_periodic_iteration<
     // claim to expire.
     if task.shutdown_token.is_cancelled() {
         match task.store.release_scheduled_task_claim(&claim).await {
-            Ok(true) => aster_forge_logging::info!(
-                task = task.key.name().as_str(),
+            Ok(true) => aster_forge_logging::debug!(
                 "scheduled task claimed after its runtime was cancelled; claim released"
             ),
             Ok(false) => aster_forge_logging::warn!(
-                task = task.key.name().as_str(),
                 "scheduled task claim was not released because ownership changed"
             ),
             Err(error) => aster_forge_logging::warn!(
-                task = task.key.name().as_str(),
                 error = &error as &dyn std::error::Error,
                 "failed to release a scheduled task claim; it expires after its TTL"
             ),
@@ -840,6 +851,7 @@ async fn run_scheduled_periodic_iteration<
     ));
 
     let started_at = task.clock.now();
+    let started = std::time::Instant::now();
     let outcome = match std::panic::AssertUnwindSafe((task.hooks.task_fn)(task.state.clone()))
         .catch_unwind()
         .await
@@ -847,7 +859,7 @@ async fn run_scheduled_periodic_iteration<
         Ok(outcome) => outcome,
         Err(panic) => {
             let panic_message = panic_payload_message(&panic);
-            aster_forge_logging::error!(task = task.key.name().as_str(), "scheduled task panicked");
+            aster_forge_logging::error!("scheduled task panicked");
             (task.hooks.panic_outcome)(panic_message)
         }
     };
@@ -856,7 +868,6 @@ async fn run_scheduled_periodic_iteration<
     renewal_stop.cancel();
     if let Err(error) = renewal_handle.await {
         aster_forge_logging::warn!(
-            task = task.key.name().as_str(),
             error = &error as &dyn std::error::Error,
             "scheduled task claim renewal worker stopped unexpectedly"
         );
@@ -873,19 +884,13 @@ async fn run_scheduled_periodic_iteration<
     .catch_unwind()
     .await;
     if record_result.is_err() {
-        aster_forge_logging::error!(
-            task = task.key.name().as_str(),
-            "scheduled task outcome recorder panicked"
-        );
+        aster_forge_logging::error!("scheduled task outcome recorder panicked");
         return;
     }
 
     let Some(next_run_at) = next_scheduled_run_at(finished_at, (task.interval_fn)(&task.state))
     else {
-        aster_forge_logging::warn!(
-            task = task.key.name().as_str(),
-            "scheduled task interval overflowed while computing next run"
-        );
+        aster_forge_logging::warn!("scheduled task interval overflowed while computing next run");
         return;
     };
 
@@ -898,20 +903,54 @@ async fn run_scheduled_periodic_iteration<
         })
         .await
     {
-        Ok(true) => {}
+        Ok(true) => {
+            aster_forge_logging::debug!(
+                decision = "completed",
+                next_run_at = %next_run_at,
+                elapsed_ms = duration_to_u64_millis_saturating(started.elapsed()),
+                "scheduled task completed"
+            );
+        }
         Ok(false) => {
             aster_forge_logging::warn!(
-                task = task.key.name().as_str(),
                 "scheduled task claim was not completed because ownership changed"
             );
         }
         Err(error) => {
             aster_forge_logging::warn!(
-                task = task.key.name().as_str(),
                 error = &error as &dyn std::error::Error,
                 "failed to complete scheduled task claim"
             );
         }
+    }
+}
+
+/// Logs a failed store call of a scheduled task tick, edge-triggered (#294 P3): the first of a
+/// run at WARN, repeats at DEBUG. `operation` is `"ensure_catalog"` or `"claim"`.
+fn log_tick_failure(
+    tick_failures: &FailureEdge,
+    operation: &'static str,
+    error: &(dyn std::error::Error + 'static),
+) {
+    if tick_failures.failed() {
+        aster_forge_logging::warn!(
+            operation,
+            error,
+            "scheduled task tick failed; retrying next tick"
+        );
+    } else {
+        aster_forge_logging::debug!(
+            operation,
+            error,
+            "scheduled task tick failed; retrying next tick"
+        );
+    }
+}
+
+/// Logs the end of a scheduled task's failure run at INFO, once.
+fn log_tick_recovery(tick_failures: &FailureEdge) {
+    if tick_failures.recovered() {
+        aster_forge_logging::info!("scheduled task store calls recovered");
     }
 }
 
@@ -928,58 +967,7 @@ pub fn next_scheduled_run_at(
 #[cfg(test)]
 mod tests;
 
-struct ObservedLeaseStore<S> {
-    inner: S,
-    status: Option<crate::TaskRuntimeStatus>,
-}
-
-/// Marks the scheduler unavailable when a renewal future is dropped before it
-/// returns (the supervisor abandons a renewal at the lease's local deadline).
-struct UnsettledRenewal<'a>(Option<&'a crate::TaskRuntimeStatus>);
-
-impl Drop for UnsettledRenewal<'_> {
-    fn drop(&mut self) {
-        if let Some(status) = self.0 {
-            status.observe_available(false);
-        }
-    }
-}
-
+#[cfg(test)]
+mod logging_tests;
 #[cfg(test)]
 mod status_tests;
-
-#[async_trait::async_trait]
-impl<S: aster_forge_runtime::RuntimeLeaseStore> aster_forge_runtime::RuntimeLeaseStore
-    for ObservedLeaseStore<S>
-{
-    type Error = S::Error;
-    async fn try_acquire(
-        &self,
-        claim: aster_forge_runtime::RuntimeLeaseClaim<'_>,
-    ) -> Result<aster_forge_runtime::RuntimeLeaseAcquire, Self::Error> {
-        let result = self.inner.try_acquire(claim).await;
-        if let Some(status) = &self.status {
-            status.observe_available(result.is_ok());
-        }
-        result
-    }
-    async fn renew(
-        &self,
-        fence: &aster_forge_runtime::RuntimeLeaseFence,
-        ttl: Duration,
-    ) -> Result<bool, Self::Error> {
-        let mut unsettled = UnsettledRenewal(self.status.as_ref());
-        let result = self.inner.renew(fence, ttl).await;
-        unsettled.0 = None;
-        if let Some(status) = &self.status {
-            status.observe_available(matches!(result, Ok(true)));
-        }
-        result
-    }
-    async fn release(
-        &self,
-        fence: &aster_forge_runtime::RuntimeLeaseFence,
-    ) -> Result<(), Self::Error> {
-        self.inner.release(fence).await
-    }
-}

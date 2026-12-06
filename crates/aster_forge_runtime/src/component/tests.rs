@@ -1,7 +1,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::{RuntimeComponentBundle, RuntimeComponentKind, RuntimeComponentRegistry};
+use super::{
+    RuntimeComponentBundle, RuntimeComponentGraphError, RuntimeComponentKind,
+    RuntimeComponentRegistry,
+};
 use crate::{
     HealthCheckOptions, HealthCheckScope, HealthCheckScopes, HealthComponentReport, HealthStatus,
     ShutdownPhaseStatus, StartupPhaseFailurePolicy,
@@ -320,7 +323,7 @@ async fn registry_runs_dependency_phases_before_all_dependent_phases() {
 }
 
 #[tokio::test]
-async fn duplicate_shutdown_phase_registration_warns_and_still_runs_both() {
+async fn duplicate_shutdown_phase_registration_is_refused_by_validate() {
     let order = Arc::new(Mutex::new(Vec::new()));
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
 
@@ -339,17 +342,35 @@ async fn duplicate_shutdown_phase_registration_warns_and_still_runs_both() {
                 }
             });
         }
+        // A later registration does not replace the first refusal.
+        registry
+            .component("audit")
+            .shutdown("audit_close", None, || async { Ok(()) });
     });
 
-    let logs = logs.text();
     assert!(
-        logs.contains("duplicate shutdown phase registration"),
-        "expected duplicate registration warning, got: {logs}"
+        logs.events().is_empty(),
+        "a refusal is returned, not logged"
+    );
+    assert_eq!(
+        registry.validate(),
+        Err(RuntimeComponentGraphError::DuplicateShutdownPhase {
+            component: "audit",
+            phase: "audit_flush",
+        })
+    );
+    let shutdown = &registry.descriptor("audit").unwrap().shutdown;
+    assert_eq!(
+        shutdown
+            .iter()
+            .map(|phase| phase.phase_name)
+            .collect::<Vec<_>>(),
+        ["audit_flush", "audit_close"],
+        "the refused registration is not recorded"
     );
 
     let report = registry.shutdown().await;
-    assert!(!report.has_failures());
-    assert_eq!(order.lock().unwrap().as_slice(), [1, 2]);
+    assert_eq!(order.lock().unwrap().as_slice(), [1]);
     assert_eq!(report.phases.len(), 2);
 }
 

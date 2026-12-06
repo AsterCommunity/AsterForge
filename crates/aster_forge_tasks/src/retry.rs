@@ -12,6 +12,16 @@ pub enum TaskRetryClass {
 }
 
 impl TaskRetryClass {
+    /// Returns the stable lowercase name logged as `retry_class`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Manual => "manual",
+            Self::Never => "never",
+        }
+    }
+
     /// Returns whether the class permits automatic retry.
     #[must_use]
     pub const fn should_auto_retry(self) -> bool {
