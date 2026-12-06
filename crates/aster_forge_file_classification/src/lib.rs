@@ -34,26 +34,65 @@ pub const MAX_EXTENSION_FILTERS: usize = 32;
 /// Result type returned by file classification helpers.
 pub type Result<T> = std::result::Result<T, FileClassificationError>;
 
-/// Error returned when extension or category parsing fails.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{message}")]
-pub struct FileClassificationError {
-    message: String,
+/// Error returned when extension or category parsing fails. `Display` reads like the old
+/// messages ("extensions must not contain empty values") and never shows the input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum FileClassificationError {
+    /// A filter value was refused.
+    #[error("{field} {problem}")]
+    InvalidInput {
+        /// The value: `extensions` or `category`.
+        field: &'static str,
+        /// Why it was refused.
+        problem: FileClassificationProblem,
+    },
 }
 
-impl FileClassificationError {
-    /// Creates a classification error with a message.
-    pub fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
+/// Why a filter value was refused ([`FileClassificationError::InvalidInput`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileClassificationProblem {
+    /// An extension in the list is empty.
+    Empty,
+    /// An extension is longer than allowed.
+    TooLong {
+        /// The maximum length in characters.
+        max_chars: usize,
+    },
+    /// An extension has a character other than ASCII letters, digits, `.`, `_`, `+` and `-`, or
+    /// a leading, trailing or doubled dot.
+    InvalidCharacters,
+    /// The list has more distinct values than allowed.
+    TooMany {
+        /// The maximum number of values.
+        max: usize,
+    },
+    /// The category is not one of the [`FileCategory`] values.
+    UnknownCategory,
+}
+
+impl std::fmt::Display for FileClassificationProblem {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => formatter.write_str("must not contain empty values"),
+            Self::TooLong { max_chars } => {
+                write!(formatter, "must be at most {max_chars} characters")
+            }
+            Self::InvalidCharacters => formatter
+                .write_str("may only contain letters, numbers, dot, underscore, plus, or hyphen"),
+            Self::TooMany { max } => write!(formatter, "supports at most {max} values"),
+            Self::UnknownCategory => formatter.write_str(
+                "must be one of: image, video, audio, document, spreadsheet, presentation, \
+                 archive, code, other",
+            ),
         }
     }
+}
 
-    /// Returns the stored error message.
-    #[must_use]
-    pub fn message(&self) -> &str {
-        &self.message
-    }
+const fn invalid(
+    field: &'static str,
+    problem: FileClassificationProblem,
+) -> FileClassificationError {
+    FileClassificationError::InvalidInput { field, problem }
 }
 
 /// High-level file category inferred from extension and MIME type.
@@ -252,14 +291,15 @@ pub fn classify_file(name: &str, mime_type: &str) -> FileClassification {
 pub fn normalize_extension_filter(raw: &str) -> Result<String> {
     let normalized = raw.trim().trim_start_matches('.').to_ascii_lowercase();
     if normalized.is_empty() {
-        return Err(FileClassificationError::new(
-            "extensions must not contain empty values",
-        ));
+        return Err(invalid("extensions", FileClassificationProblem::Empty));
     }
     if normalized.len() > MAX_EXTENSION_LEN {
-        return Err(FileClassificationError::new(format!(
-            "extensions must be at most {MAX_EXTENSION_LEN} characters"
-        )));
+        return Err(invalid(
+            "extensions",
+            FileClassificationProblem::TooLong {
+                max_chars: MAX_EXTENSION_LEN,
+            },
+        ));
     }
     if normalized.starts_with('.')
         || normalized.ends_with('.')
@@ -268,8 +308,9 @@ pub fn normalize_extension_filter(raw: &str) -> Result<String> {
             ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-' || ch == '+'
         })
     {
-        return Err(FileClassificationError::new(
-            "extensions may only contain letters, numbers, dot, underscore, plus, or hyphen",
+        return Err(invalid(
+            "extensions",
+            FileClassificationProblem::InvalidCharacters,
         ));
     }
 
@@ -290,9 +331,12 @@ pub fn parse_extension_filters(raw: &str) -> Result<Vec<String>> {
             extensions.push(extension);
         }
         if extensions.len() > MAX_EXTENSION_FILTERS {
-            return Err(FileClassificationError::new(format!(
-                "extensions supports at most {MAX_EXTENSION_FILTERS} values"
-            )));
+            return Err(invalid(
+                "extensions",
+                FileClassificationProblem::TooMany {
+                    max: MAX_EXTENSION_FILTERS,
+                },
+            ));
         }
     }
 
@@ -305,11 +349,8 @@ pub fn parse_extension_filters(raw: &str) -> Result<Vec<String>> {
 ///
 /// Returns an error when `raw` is not one of the stable [`FileCategory`] string values.
 pub fn parse_file_category(raw: &str) -> Result<FileCategory> {
-    FileCategory::from_str(raw.trim()).map_err(|()| {
-        FileClassificationError::new(
-            "category must be one of: image, video, audio, document, spreadsheet, presentation, archive, code, other",
-        )
-    })
+    FileCategory::from_str(raw.trim())
+        .map_err(|()| invalid("category", FileClassificationProblem::UnknownCategory))
 }
 
 /// Extracts the lowercase final extension from a file name.
@@ -531,7 +572,12 @@ mod tests {
     fn parses_file_category_values() {
         assert_eq!(parse_file_category(" image ").unwrap(), FileCategory::Image);
         assert_eq!(FileCategory::Archive.as_str(), "archive");
-        assert!(parse_file_category("folder").is_err());
+        let error = parse_file_category("folder").unwrap_err();
+        assert_eq!(
+            error,
+            invalid("category", FileClassificationProblem::UnknownCategory)
+        );
+        assert!(!error.to_string().contains("folder"));
     }
 
     #[test]
@@ -540,19 +586,41 @@ mod tests {
             parse_extension_filters(" .PDF,docx,pdf ").unwrap(),
             vec!["pdf", "docx"]
         );
-        assert!(parse_extension_filters("pdf,,docx").is_err());
-        assert!(parse_extension_filters("../pdf").is_err());
+        assert_eq!(
+            parse_extension_filters("pdf,,docx"),
+            Err(invalid("extensions", FileClassificationProblem::Empty))
+        );
+        let error = parse_extension_filters("../pdf").unwrap_err();
+        assert_eq!(
+            error,
+            invalid("extensions", FileClassificationProblem::InvalidCharacters)
+        );
+        assert_eq!(
+            error.to_string(),
+            "extensions may only contain letters, numbers, dot, underscore, plus, or hyphen"
+        );
     }
 
     #[test]
     fn extension_filters_reject_length_and_count_boundaries() {
-        assert!(normalize_extension_filter(&"a".repeat(MAX_EXTENSION_LEN + 1)).is_err());
+        assert_eq!(
+            normalize_extension_filter(&"a".repeat(MAX_EXTENSION_LEN + 1)),
+            Err(invalid(
+                "extensions",
+                FileClassificationProblem::TooLong {
+                    max_chars: MAX_EXTENSION_LEN
+                }
+            ))
+        );
 
         let too_many = (0..=MAX_EXTENSION_FILTERS)
             .map(|index| format!("ext{index}"))
             .collect::<Vec<_>>()
             .join(",");
-        assert!(parse_extension_filters(&too_many).is_err());
+        assert_eq!(
+            parse_extension_filters(&too_many).unwrap_err().to_string(),
+            format!("extensions supports at most {MAX_EXTENSION_FILTERS} values")
+        );
     }
 
     #[cfg(feature = "sea-orm")]

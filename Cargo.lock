@@ -1031,6 +1031,7 @@ version = "0.1.0-alpha.4"
 dependencies = [
  "libc",
  "process-wrap",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "windows",
@@ -1198,6 +1199,7 @@ dependencies = [
  "proptest",
  "quick-xml",
  "roxmltree",
+ "thiserror 2.0.21",
  "xmltree",
 ]
 

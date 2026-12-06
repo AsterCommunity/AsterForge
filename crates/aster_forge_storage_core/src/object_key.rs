@@ -4,9 +4,7 @@
 //! prefixes. They reject path escape attempts while preserving existing prefix placement rules that
 //! may matter for S3 bucket policies or migrated objects.
 
-use crate::{Result, StorageCoreError};
-
-const INVALID_RELATIVE_KEY_MESSAGE: &str = "object key must be a safe relative storage path";
+use crate::{ObjectKeyProblem, Result, StorageCoreError};
 
 /// Normalize an external object key into a slash-separated relative key.
 ///
@@ -16,7 +14,8 @@ const INVALID_RELATIVE_KEY_MESSAGE: &str = "object key must be a safe relative s
 ///
 /// # Errors
 ///
-/// Returns [`StorageCoreError::InvalidObjectKey`] when the key contains a parent-directory segment.
+/// Returns [`StorageCoreError::InvalidObjectKey`] when the key contains a parent-directory segment
+/// or starts with a drive prefix.
 pub fn normalize_relative_key(value: &str) -> Result<String> {
     let value = value.trim_start_matches('/').replace('\\', "/");
     if value.is_empty() {
@@ -29,7 +28,7 @@ pub fn normalize_relative_key(value: &str) -> Result<String> {
             "" | "." => {}
             ".." => {
                 return Err(StorageCoreError::InvalidObjectKey(
-                    INVALID_RELATIVE_KEY_MESSAGE.to_string(),
+                    ObjectKeyProblem::ParentSegment,
                 ));
             }
             segment
@@ -38,7 +37,7 @@ pub fn normalize_relative_key(value: &str) -> Result<String> {
                     && segment.as_bytes()[0].is_ascii_alphabetic() =>
             {
                 return Err(StorageCoreError::InvalidObjectKey(
-                    INVALID_RELATIVE_KEY_MESSAGE.to_string(),
+                    ObjectKeyProblem::DrivePrefix,
                 ));
             }
             segment => segments.push(segment),
@@ -66,7 +65,7 @@ pub fn normalize_object_key(value: &str) -> Result<String> {
     let key = normalize_relative_key(value.trim())?;
     if key == "." {
         return Err(StorageCoreError::InvalidObjectKey(
-            "object key cannot target the storage namespace root".to_string(),
+            ObjectKeyProblem::NamespaceRoot,
         ));
     }
     Ok(key)
@@ -130,6 +129,7 @@ mod tests {
         join_key_prefix, normalize_object_key, normalize_object_prefix, normalize_relative_key,
         strip_key_prefix,
     };
+    use crate::{ObjectKeyProblem, StorageCoreError};
 
     #[test]
     fn normalize_relative_key_collapses_slashes_and_dot_segments() {
@@ -159,7 +159,18 @@ mod tests {
 
     #[test]
     fn normalize_relative_key_rejects_escape_segments() {
-        assert!(normalize_relative_key("../secret.txt").is_err());
+        assert_eq!(
+            normalize_relative_key("../secret.txt"),
+            Err(StorageCoreError::InvalidObjectKey(
+                ObjectKeyProblem::ParentSegment
+            ))
+        );
+        assert_eq!(
+            normalize_relative_key("C:/secret.txt"),
+            Err(StorageCoreError::InvalidObjectKey(
+                ObjectKeyProblem::DrivePrefix
+            ))
+        );
         assert!(normalize_relative_key("folder/../secret.txt").is_err());
         assert!(normalize_relative_key("folder\\..\\secret.txt").is_err());
     }
@@ -180,7 +191,16 @@ mod tests {
             normalize_object_key("/folder//file.txt").unwrap(),
             "folder/file.txt"
         );
-        assert!(normalize_object_key("").is_err());
+        assert_eq!(
+            normalize_object_key(""),
+            Err(StorageCoreError::InvalidObjectKey(
+                ObjectKeyProblem::NamespaceRoot
+            ))
+        );
+        assert_eq!(
+            StorageCoreError::InvalidObjectKey(ObjectKeyProblem::NamespaceRoot).to_string(),
+            "invalid object key: it targets the storage namespace root"
+        );
         assert!(normalize_object_key("/").is_err());
         assert!(normalize_object_key("../secret.txt").is_err());
     }

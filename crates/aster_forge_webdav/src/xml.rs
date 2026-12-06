@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
 use aster_forge_xml::{
-    BorrowedDocument, ElementRef, NodeRef, OwnedDocument, ParseOptions, XmlError, XmlSafetyError,
-    XmlSafetyPolicy, XmlStreamWriter, XmlWriteAttribute, is_valid_xml_local_name,
+    BorrowedDocument, ElementRef, NodeRef, OwnedDocument, ParseOptions, XmlDataProblem, XmlError,
+    XmlSafetyError, XmlSafetyPolicy, XmlStreamWriter, XmlWriteAttribute, is_valid_xml_local_name,
     is_valid_xml_namespace_name,
 };
 
@@ -815,9 +815,7 @@ pub(crate) fn write_element<W: Write>(
             };
             match attributes.get(&binding_name) {
                 Some(binding) if binding != namespace => {
-                    return Err(XmlError::InvalidData(
-                        "conflicting XML namespace binding".to_owned(),
-                    ));
+                    return Err(XmlDataProblem::ConflictingNamespaceBinding.into());
                 }
                 Some(_) => {}
                 None => {
@@ -833,9 +831,7 @@ pub(crate) fn write_element<W: Write>(
     {
         match attributes.get("xmlns") {
             Some(namespace) if !namespace.is_empty() => {
-                return Err(XmlError::InvalidData(
-                    "conflicting XML default namespace binding".to_owned(),
-                ));
+                return Err(XmlDataProblem::ConflictingDefaultNamespace.into());
             }
             Some(_) => {}
             None => {

@@ -23,7 +23,6 @@ const GENERATED_KEY_BYTES: usize = 32;
 /// Why a master key was rejected: the error of [`MasterKey::new`]. Never
 /// carries the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum MasterKeyProblem {
     /// Shorter than [`MIN_MASTER_KEY_BYTES`].
     TooShort,

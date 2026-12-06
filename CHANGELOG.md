@@ -1220,6 +1220,45 @@ cutover: stop old instances before the new one migrates. (#139)
   `CooldownStoreError`, `VerificationFieldProblem` and `VerificationStoreError` are no longer
   `#[non_exhaustive]` (R7): a new variant is a breaking change, and products drop their wildcard
   arms.
+- **`aster_forge_crypto`, `aster_forge_process`, `aster_forge_storage_core`,
+  `aster_forge_file_classification`, `aster_forge_xml`: typed errors without message strings
+  (breaking, #307)** — these errors carried rendered text (object keys, S3 endpoints, XML names
+  and the XML parser's message, which quote input), or were not `std::error::Error` at all. Now:
+  - `CryptoError`: `PasswordHash(String)` → `MalformedPasswordHash(LibraryError)` (the PHC
+    parser's error as the source), `InvalidPasswordHashParams(LibraryError)`,
+    `UnsupportedPasswordHash(UnsupportedPasswordHash)` (`Algorithm`, `Version`, `MissingSalt`,
+    `MissingOutput`, `KeyIdOrData`) and `PasswordHashing(LibraryError)`;
+    `PasswordHashPolicy(String)` → `InvalidPasswordHashPolicy { field, problem:
+    PasswordHashPolicyProblem }` (`OutOfRange { min, max }`, `BelowArgon2Minimum`,
+    `ExceedsVerificationLimit { actual, maximum }`, `Argon2Rejected`);
+    `MessageAuthentication(String)` → `MessageAuthentication(LibraryError)`. `LibraryError` is
+    `Box<dyn Error + Send + Sync>`, so the variants stay the same with every feature set. The
+    constructors `password_hash`, `password_hash_policy` and `message_authentication` are
+    removed. `MasterKeyProblem` is no longer `#[non_exhaustive]`.
+  - `ProcessFailure` implements `std::error::Error` and `Display` (fixed text; `Spawn` and `Wait`
+    keep their `io::Error` as the source). `CapturedOutput::read_error` is
+    `Option<io::ErrorKind>` instead of the error's text, like `ProcessOutcome::stdin_error`.
+  - `StorageCoreError::InvalidObjectKey(String)` → `InvalidObjectKey(ObjectKeyProblem)`
+    (`ParentSegment`, `DrivePrefix`, `NamespaceRoot`); the error is `Copy`.
+  - `S3ConfigError` implements `std::error::Error`; `InvalidEndpoint(String)` →
+    `InvalidEndpoint(S3EndpointProblem)` (`HasFragment`, `NotUri`, `MissingScheme`,
+    `NotHttpScheme`, `MissingHost`, `HasQuery`); neither shows the endpoint.
+  - `FileClassificationError` is an enum: `InvalidInput { field, problem:
+    FileClassificationProblem }` (`Empty`, `TooLong { max_chars }`, `InvalidCharacters`,
+    `TooMany { max }`, `UnknownCategory`); `new` and `message()` are removed (its `Display` reads as
+    the old messages).
+  - `XmlError` is written with `thiserror`: `Safety` is transparent, `Io` is "XML I/O failed" with
+    the `io::Error` as its source (neither repeats its source any more);
+    `InvalidXml(String)` → `InvalidXml(XmlSyntaxError)`, whose `Display` and `Debug` show only its
+    `XmlSyntaxProblem` and whose `raw()` returns the XML parser's error (never log it: it quotes
+    the document); `InvalidData(String)` → `InvalidData(XmlDataProblem)`.
+
+  Product adoption: Drive's `From<FileClassificationError>` maps `error.to_string()` instead of
+  `message()`. Yggdrasil's `From<StorageCoreError>` for `TextureStoreError` keeps working through
+  `to_string()`, and its `map_s3_config_error` maps `InvalidEndpoint(problem)` (to the problem's
+  text or a fixed message) instead of the removed message. AsterACME reads
+  `CapturedOutput::read_error` as an `io::ErrorKind` (its `Display` still prints), and can keep a
+  `ProcessFailure` as the source of its reload error instead of converting it to `io::Error`.
 - **`aster_forge_middleware`, `aster_forge_metrics`, `aster_forge_cloud_files`, `aster_forge_webdav`:
   typed errors without message strings (breaking, #307)** — these errors carried rendered text
   (a source-header label and limit, a config error's text, adapter context, client-sent names),
