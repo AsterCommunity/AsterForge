@@ -118,3 +118,27 @@ jobs:
 
   template:
     uses: ./.github/workflows/template.yml
+
+  # A failed run on master opens (or reopens) the one "Rust Full Validation is failing on master"
+  # issue and comments the run and its failed jobs; a passing run comments and closes it (#268).
+  # A cancelled run leaves it unchanged.
+  track-failure:
+    name: Track master failures
+    needs: [coverage, crate-test-matrix, crate-tests, template]
+    if: always() && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Open, update or close the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS_JSON: ${{ toJson(needs) }}
+        run: uv run --locked scripts/ci/check-full-validation.py track --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"

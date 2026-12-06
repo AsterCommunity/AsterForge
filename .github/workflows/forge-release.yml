@@ -37,8 +37,39 @@ jobs:
         with:
           script: |
             await require('./.github/scripts/forge-release.cjs').gate({github, context, core});
-  publish:
+  # The release commit's code must have passed Rust Full Validation (#268): the most recent
+  # completed rust-full.yml run on master succeeded on this commit, or on an ancestor with no
+  # change since to a released crate, Cargo.toml or Cargo.lock. Otherwise publish is skipped.
+  full-validation:
+    name: Require a green Rust Full Validation
     needs: gate
+    if: github.event_name == 'workflow_dispatch' && needs.gate.outputs.sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Fetch the completed Rust Full Validation runs on master
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/rust-full.yml/runs?branch=master&status=completed&per_page=20" \
+            > "$RUNNER_TEMP/full-validation-runs.json"
+      - name: Require the most recent one to cover the release commit
+        env:
+          RELEASE_SHA: ${{ needs.gate.outputs.sha }}
+          # cargo metadata --no-deps only reads manifests; the runner's stable cargo is enough.
+          RUSTUP_TOOLCHAIN: stable
+        run: uv run --locked scripts/ci/check-full-validation.py gate --runs "$RUNNER_TEMP/full-validation-runs.json" --release "$RELEASE_SHA"
+  publish:
+    needs: [gate, full-validation]
     if: github.event_name == 'workflow_dispatch' && needs.gate.outputs.sha != ''
     runs-on: ubuntu-latest
     timeout-minutes: 90

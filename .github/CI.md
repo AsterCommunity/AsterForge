@@ -25,7 +25,7 @@ three-platform filesystem sets, and publication cannot rely only on package/arch
 | --- | --- |
 | `rust-crate-tests.yml` | The crate test plans (see below): one `Crate tests / <package>/<os>[/<toolchain>]` job per selected crate, OS and toolchain, with one step per set, including every crate's implicit `generic` set |
 | `template.yml` | Generated service checked against this checkout via a local Git-dependency patch (the template is not a workspace crate, so it keeps its own workflow) |
-| `rust-full.yml` | Weekly/manual: every crate's test sets on every OS they declare, with `feature-tests` (tests per feature configuration) in place of `feature-builds`; workspace coverage over the features the plans test; format and lint attribute checks |
+| `rust-full.yml` | Weekly/manual: every crate's test sets on every OS they declare, with `feature-tests` (tests per feature configuration) in place of `feature-builds`; workspace coverage over the features the plans test; format and lint attribute checks; on master, a tracking issue while it fails and a release gate (see Release automation) |
 
 A crate's sets run when the crate is selected: the filesystem contracts of
 panic, utils, tasks, test and audit run on Linux, macOS and Windows when that
@@ -218,6 +218,47 @@ Forge Release Checks validates the tool on Linux/macOS/Windows and verifies a
 changed release plan against normalized package archives. Publication requires
 both Rust CI and Forge Release Checks to succeed for the exact merge SHA, plus
 a same-repository, merged automation/forge-release PR that changes the plan.
+
+Publication also requires a green Rust Full Validation (#268). Before credentials
+are requested, the `Require a green Rust Full Validation` job of
+forge-release.yml (`contents: read`, `actions: read`) passes the `rust-full.yml`
+runs on master from the API to `scripts/ci/check-full-validation.py gate`, which
+takes the most recent completed run and allows the release only when:
+
+| Most recent completed run on master | Changes since its commit | Result |
+| --- | --- | --- |
+| none | | blocked |
+| `failure`, `cancelled`, `timed_out` or any other conclusion | | blocked, with the run link |
+| `success` on the release commit | | allowed |
+| `success` on an ancestor of the release commit | none to a release input | allowed |
+| `success` on an ancestor of the release commit | a release input | blocked, listing the changed inputs |
+| `success` on a commit that is not the release commit or an ancestor | | blocked |
+
+Release inputs are what `cargo package` reads for the crates in the plan's
+`publish_order` (what forge-release uploads): every file whose nearest
+`Cargo.toml` directory is a released crate's (a subdirectory with its own
+`Cargo.toml`, such as a fuzz crate, is not part of it), a `readme` or
+`license-file` outside that directory, and the root `Cargo.toml` and
+`Cargo.lock`. Released directories come from `cargo metadata --no-deps` at the
+release commit; nested package boundaries are read from both trees, so adding or
+removing a `Cargo.toml` inside a released crate counts. A rename counts at both
+paths. A release PR that changes
+only `release-plan.json` therefore keeps an earlier green run valid; one that
+also syncs pins or the lockfile needs a run on the release commit. A blocked
+release skips publish: dispatch `rust-full.yml` on master, then, once it passes,
+rerun Publish Forge release plan with the release SHA.
+
+A red Full Validation is tracked in one issue. The last job of `rust-full.yml`,
+`Track master failures` (`if: always()`, on master only, the only job with
+`issues: write`), runs `check-full-validation.py track`: a failed run opens the
+issue "Rust Full Validation is failing on master" with the `CI: Failure` label,
+or comments on it (reopening it when closed), with the run link and its failed
+jobs; a passing run comments and closes it; a cancelled run changes nothing.
+The issue is found by its label and its marker or title, and the oldest one is
+reused, so every run updates the same issue. Each comment carries the run
+attempt's marker, so rerunning the job never repeats it. Keep the label: without
+it the next failure opens a new issue. The issue carries no aster-automation
+incident marker, so CI Diagnostics leaves it alone.
 
 After a successful publish, the adoption job runs aster-automation's
 forge-adoption-issues mode on the release commit. Each repository listed in
