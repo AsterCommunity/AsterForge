@@ -173,20 +173,22 @@ pub struct StartupPhaseOutcome<T> {
 /// Runs one required startup phase that returns a product-owned value.
 ///
 /// This helper is useful for startup steps that construct resources such as database handles,
-/// runtime config snapshots, cache backends, driver registries, or application state. The product
-/// error type is preserved while Forge still provides shared tracing and phase reporting.
+/// runtime config snapshots, cache backends, driver registries, or application state. The phase
+/// returns any error that converts into [`PhaseError`] (a product or Forge error, or a
+/// [`PhaseError`] itself), like [`run_optional_startup_phase`]; Forge logs it with its chain.
 ///
 /// # Errors
 ///
-/// Returns the product-owned error produced by `phase`.
+/// Returns the error produced by `phase` as a [`PhaseError`]. Reach the original type with
+/// `downcast_ref` (or `downcast`).
 pub async fn run_required_startup_phase<F, Fut, T, E>(
     name: &'static str,
     phase: F,
-) -> Result<StartupPhaseOutcome<T>, E>
+) -> Result<StartupPhaseOutcome<T>, PhaseError>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<T, E>>,
-    E: std::error::Error + 'static,
+    E: Into<PhaseError>,
 {
     aster_forge_logging::info!(phase = name, "starting startup phase");
     let started_at = Instant::now();
@@ -206,10 +208,11 @@ where
         }
         Err(error) => {
             let duration = started_at.elapsed();
+            let error = error.into();
             aster_forge_logging::error!(
                 phase = name,
                 ?duration,
-                error = &error as &dyn std::error::Error,
+                error = error.as_ref() as &dyn std::error::Error,
                 "startup phase failed"
             );
             Err(error)
@@ -428,7 +431,7 @@ mod tests {
         create_runtime_temp_dir_guard, ensure_runtime_temp_dir, run_optional_startup_phase,
         run_required_startup_phase,
     };
-    use crate::PhasePanicked;
+    use crate::{PhaseError, PhasePanicked};
 
     static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -612,7 +615,21 @@ mod tests {
         .await
         .expect_err("phase should return product error");
 
+        let error = error
+            .downcast::<std::io::Error>()
+            .expect("the product's own error type");
         assert_eq!(error.to_string(), "database unavailable");
+    }
+
+    #[tokio::test]
+    async fn run_required_startup_phase_accepts_a_phase_error() {
+        let error = run_required_startup_phase("build_state", || async {
+            Err::<(), PhaseError>(PhasePanicked.into())
+        })
+        .await
+        .expect_err("phase should return its error");
+
+        assert!(error.is::<PhasePanicked>());
     }
 
     #[tokio::test]
