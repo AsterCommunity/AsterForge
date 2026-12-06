@@ -2,6 +2,13 @@
 //! before anything global is installed, so those run in-process; successful and global-state
 //! cases run in a child process each (where `has_been_set` is meaningful, as no scoped capture
 //! ran), so the test binary keeps no global subscriber.
+#![cfg_attr(
+    any(feature = "fmt", feature = "log"),
+    expect(
+        clippy::disallowed_macros,
+        reason = "the bridge tests emit through `log` as log-only crates (reqwest, rustls) do"
+    )
+)]
 
 use std::ffi::OsString;
 

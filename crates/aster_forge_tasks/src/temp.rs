@@ -34,7 +34,7 @@ pub fn task_token_temp_dir(temp_root: &str, lease: TaskLease) -> String {
 ///
 /// Returns [`TaskCoreError`] when the lease path is invalid or directory creation fails.
 pub async fn prepare_task_temp_dir_in_root(temp_root: &str, lease: TaskLease) -> Result<String> {
-    tracing::debug!(
+    aster_forge_logging::debug!(
         task_id = lease.task_id,
         processing_token = lease.processing_token,
         "preparing background task temp dir"
@@ -44,7 +44,7 @@ pub async fn prepare_task_temp_dir_in_root(temp_root: &str, lease: TaskLease) ->
     tokio::fs::create_dir_all(&task_temp_dir)
         .await
         .map_err(|error| TaskCoreError::io(format!("create task temp dir: {error}")))?;
-    tracing::debug!(
+    aster_forge_logging::debug!(
         task_id = lease.task_id,
         processing_token = lease.processing_token,
         "prepared background task temp dir"
@@ -61,7 +61,7 @@ pub async fn cleanup_task_temp_dir_for_lease_in_root(
     temp_root: &str,
     lease: TaskLease,
 ) -> Result<()> {
-    tracing::debug!(
+    aster_forge_logging::debug!(
         task_id = lease.task_id,
         processing_token = lease.processing_token,
         "cleaning background task temp dir for lease"
@@ -76,7 +76,7 @@ pub async fn cleanup_task_temp_dir_for_lease_in_root(
 ///
 /// Returns [`TaskCoreError`] when the task path is invalid or cleanup fails.
 pub async fn cleanup_task_temp_dir_for_task_in_root(temp_root: &str, task_id: i64) -> Result<()> {
-    tracing::debug!(task_id, "cleaning background task temp dir in root");
+    aster_forge_logging::debug!(task_id, "cleaning background task temp dir in root");
     cleanup_temp_dir(task_temp_dir(temp_root, task_id)).await;
     Ok(())
 }

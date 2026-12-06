@@ -61,7 +61,7 @@ impl FrontendService {
 
         let custom_path = PathBuf::from(CUSTOM_FRONTEND_DIR).join(file_path);
         if let Ok(data) = tokio::fs::read(&custom_path).await {
-            tracing::trace!("serving frontend override asset: {file_path}");
+            aster_forge_logging::trace!(asset = file_path, "serving frontend override asset");
             return Some(data);
         }
 

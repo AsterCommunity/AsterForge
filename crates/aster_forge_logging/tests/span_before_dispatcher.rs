@@ -4,6 +4,10 @@
 //! dispatcher installed yet, `tracing` builds a disabled span and still evaluates its fields to
 //! log them through `log`. `span!` checks the level first, so it evaluates none. This is its own
 //! test binary, so no other test installed a dispatcher before it runs.
+#![expect(
+    clippy::disallowed_macros,
+    reason = "a direct `tracing` span proves the case is live: it evaluates its fields"
+)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 

@@ -5,11 +5,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use aster_forge_logging::test_support::CapturedLogs;
 use aster_forge_tasks::{
     TaskConsumer, TaskConsumerConfig, TaskDispatchOutcome, TaskRuntimeStatus, TaskWakeup,
     run_task_consumer,
 };
-use aster_forge_test::logs::CapturedLogs;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
@@ -56,7 +56,7 @@ impl TaskConsumer for FailingConsumer {
 
 #[tokio::test]
 async fn spawned_claims_keep_identity_trigger_timing_and_safe_error_classification() {
-    let logs = CapturedLogs::default();
+    let logs = CapturedLogs::new();
     let consumer = FailingConsumer {
         wakeup: TaskWakeup::default(),
         claimed: Arc::new(Notify::new()),

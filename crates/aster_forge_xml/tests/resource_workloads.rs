@@ -2,6 +2,10 @@
 use aster_forge_xml::XmlStreamWriter;
 #[test]
 #[ignore = "controlled before/after CPU measurement"]
+#[expect(
+    clippy::print_stdout,
+    reason = "timing probe: prints the duration for a run with --nocapture"
+)]
 fn measure_attribute_workload() {
     let names: Vec<_> = (0..512).map(|i| format!("a{i}")).collect();
     let start = std::time::Instant::now();

@@ -1,4 +1,15 @@
 //! In-memory Linux `FUSE` cloud drive example wiring the namespace, content, and writeback engines.
+#![expect(
+    clippy::print_stderr,
+    reason = "an example reports to the terminal running it"
+)]
+#![cfg_attr(
+    target_os = "linux",
+    expect(
+        clippy::print_stdout,
+        reason = "an example reports to the terminal running it"
+    )
+)]
 
 #[cfg(target_os = "linux")]
 mod linux_example {

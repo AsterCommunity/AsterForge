@@ -178,7 +178,10 @@ async fn rollback_preserving_error<T>(
     error: DbErr,
 ) -> Result<T, DbErr> {
     if let Err(rollback_error) = transaction.rollback().await {
-        tracing::warn!(%rollback_error, "failed to rollback migration transaction after callback error");
+        aster_forge_logging::warn!(
+            rollback_error = &rollback_error as &dyn std::error::Error,
+            "failed to rollback migration transaction after callback error"
+        );
     }
     Err(error)
 }

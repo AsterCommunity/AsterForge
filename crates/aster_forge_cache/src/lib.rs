@@ -544,14 +544,14 @@ async fn construct_cache(
                 metrics.clone(),
             )
             .await?;
-            tracing::info!(
+            aster_forge_logging::info!(
                 target = %redis_backend_target(&config.endpoint),
                 "cache backend: redis"
             );
             Ok(Arc::new(cache))
         }
         "memory" => {
-            tracing::info!("cache backend: memory (ttl={}s)", config.default_ttl);
+            aster_forge_logging::info!(ttl_secs = config.default_ttl, "cache backend: memory");
             Ok(create_memory_cache(config.default_ttl, metrics.clone()))
         }
         #[cfg(not(feature = "redis"))]
@@ -573,7 +573,7 @@ fn fall_back_to_memory(
     error: &CacheError,
     metrics: CacheMetrics,
 ) -> Arc<dyn CacheBackend> {
-    tracing::warn!(
+    aster_forge_logging::warn!(
         error = error as &dyn std::error::Error,
         "cache backend construction failed; falling back to memory cache"
     );

@@ -18,6 +18,12 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+/// The product's error in these tests: only its text. The dispatcher's `E` is a
+/// `std::error::Error`, so what it logs carries the source chain (#307 R6).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+struct ProductError(String);
+
 fn settings() -> MailRuntimeSettings {
     MailRuntimeSettings {
         smtp_host: "smtp.example.com".to_owned(),
@@ -31,7 +37,7 @@ fn settings() -> MailRuntimeSettings {
 }
 
 /// Sends `delivery` with a fixed rendering through the dispatch's sender.
-async fn send<R>(delivery: MailOutboxDelivery<R>) -> Result<(), String> {
+async fn send<R>(delivery: MailOutboxDelivery<R>) -> Result<(), ProductError> {
     delivery
         .send(
             &settings(),
@@ -42,7 +48,7 @@ async fn send<R>(delivery: MailOutboxDelivery<R>) -> Result<(), String> {
             },
         )
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| ProductError(error.to_string()))
 }
 
 fn config() -> MailOutboxDispatchConfig {
@@ -337,7 +343,7 @@ async fn dispatch_mail_outbox_does_not_require_cloning_rows() {
         &config(),
         &crate::memory_sender(),
         |_batch_size| async {
-            Ok::<_, String>(vec![NonCloneDispatchRow {
+            Ok::<_, ProductError>(vec![NonCloneDispatchRow {
                 id: 7,
                 idempotency_key: IdempotencyKey::parse("login:7").expect("a key"),
                 attempt_count: 0,
@@ -348,7 +354,7 @@ async fn dispatch_mail_outbox_does_not_require_cloning_rows() {
             }])
         },
         |row: NonCloneDispatchRow, window| async move {
-            Ok::<_, String>((row.id == 7).then_some(MailOutboxClaim {
+            Ok::<_, ProductError>((row.id == 7).then_some(MailOutboxClaim {
                 row,
                 fence: (),
                 window_left: window,
@@ -361,11 +367,13 @@ async fn dispatch_mail_outbox_does_not_require_cloning_rows() {
                 send(delivery).await
             }
         },
-        |(), _attempt| async { Ok::<_, String>(MailOutboxMark::Applied) },
+        |(), _attempt| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
         |(), _attempt_count, _retry_delay_secs, _error_message| async {
-            Ok::<_, String>(MailOutboxMark::Applied)
+            Ok::<_, ProductError>(MailOutboxMark::Applied)
         },
-        |(), _attempt_count, _error_message| async { Ok::<_, String>(MailOutboxMark::Applied) },
+        |(), _attempt_count, _error_message| async {
+            Ok::<_, ProductError>(MailOutboxMark::Applied)
+        },
         move |context, _attempt_count, _subject| {
             let sent_context = sent_context_for_hook.clone();
             async move {
@@ -428,7 +436,7 @@ struct Seen {
 async fn fenced_pass(
     claimed_attempts: i32,
     delivery: Result<(), ()>,
-    sent_marks: Vec<Result<MailOutboxMark, String>>,
+    sent_marks: Vec<Result<MailOutboxMark, ProductError>>,
     mark: MailOutboxMark,
 ) -> (DispatchStats, Seen) {
     let seen = Mutex::new(Seen::default());
@@ -439,10 +447,10 @@ async fn fenced_pass(
     let stats = dispatch_mail_outbox(
         &config,
         &crate::memory_sender(),
-        |_batch_size| async { Ok::<_, String>(vec![row(0)]) },
+        |_batch_size| async { Ok::<_, ProductError>(vec![row(0)]) },
         |listed: NonCloneDispatchRow, window| async move {
             assert_eq!(listed.attempt_count, 0, "the claim receives the listed row");
-            Ok::<_, String>(Some(MailOutboxClaim {
+            Ok::<_, ProductError>(Some(MailOutboxClaim {
                 row: row(claimed_attempts),
                 fence: 70_u32,
                 window_left: window,
@@ -456,7 +464,7 @@ async fn fenced_pass(
                 .push(claimed.row().attempt_count);
             match delivery {
                 Ok(()) => send(claimed).await,
-                Err(()) => Err("smtp down".to_owned()),
+                Err(()) => Err(ProductError("smtp down".to_owned())),
             }
         },
         |fence, attempt| async move {
@@ -469,7 +477,7 @@ async fn fenced_pass(
                 .expect("seen")
                 .retried
                 .push((fence, attempt_count));
-            Ok::<_, String>(mark)
+            Ok::<_, ProductError>(mark)
         },
         |fence, attempt_count, _error| async move {
             seen_ref
@@ -477,7 +485,7 @@ async fn fenced_pass(
                 .expect("seen")
                 .failed
                 .push((fence, attempt_count));
-            Ok::<_, String>(mark)
+            Ok::<_, ProductError>(mark)
         },
         |context, attempt_count, _subject| async move {
             seen_ref.lock().expect("seen").hooks.push((
@@ -540,8 +548,8 @@ async fn every_mark_sent_retry_carries_the_claim_fence() {
         0,
         Ok(()),
         vec![
-            Err("database down".to_string()),
-            Err("database down".to_string()),
+            Err(ProductError("database down".to_owned())),
+            Err(ProductError("database down".to_owned())),
             Ok(MailOutboxMark::Applied),
         ],
         MailOutboxMark::Applied,
@@ -589,17 +597,19 @@ async fn a_row_that_is_not_claimed_is_skipped() {
     let stats = dispatch_mail_outbox(
         &config(),
         &crate::memory_sender(),
-        |_batch_size| async { Ok::<_, String>(vec![row(0), row(0)]) },
+        |_batch_size| async { Ok::<_, ProductError>(vec![row(0), row(0)]) },
         |_listed: NonCloneDispatchRow, _window| async {
-            Ok::<Option<MailOutboxClaim<NonCloneDispatchRow, ()>>, String>(None)
+            Ok::<Option<MailOutboxClaim<NonCloneDispatchRow, ()>>, ProductError>(None)
         },
         |delivery: MailOutboxDelivery<NonCloneDispatchRow>| async move {
             delivered_ref.fetch_add(1, Ordering::SeqCst);
             send(delivery).await
         },
-        |(), _attempt| async { Ok::<_, String>(MailOutboxMark::Applied) },
-        |(), _attempt_count, _delay, _error| async { Ok::<_, String>(MailOutboxMark::Applied) },
-        |(), _attempt_count, _error| async { Ok::<_, String>(MailOutboxMark::Applied) },
+        |(), _attempt| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
+        |(), _attempt_count, _delay, _error| async {
+            Ok::<_, ProductError>(MailOutboxMark::Applied)
+        },
+        |(), _attempt_count, _error| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
         |_context, _attempt_count, _subject| async {},
         |_context, _attempt_count, _error| async {},
     )
@@ -615,7 +625,7 @@ async fn retry_mark_sent_stops_at_a_lost_claim() {
     let attempts_ref = &attempts;
     let mark = retry_mark_sent(42, &[0, 0, 0], |_id, _attempt| async move {
         attempts_ref.fetch_add(1, Ordering::SeqCst);
-        Ok::<_, &str>(MailOutboxMark::ClaimLost)
+        Ok::<_, ProductError>(MailOutboxMark::ClaimLost)
     })
     .await
     .expect("mark_sent should answer");
@@ -633,7 +643,7 @@ async fn retry_mark_sent_retries_until_success() {
         async move {
             let current = attempts.fetch_add(1, Ordering::SeqCst) + 1;
             if current < 3 {
-                Err("temporary db error")
+                Err(ProductError("temporary db error".to_owned()))
             } else {
                 Ok(MailOutboxMark::Applied)
             }
@@ -655,12 +665,12 @@ async fn retry_mark_sent_without_delays_runs_one_attempt() {
         let attempts = attempts_for_closure.clone();
         async move {
             attempts.fetch_add(1, Ordering::SeqCst);
-            Err::<MailOutboxMark, _>("db down")
+            Err::<MailOutboxMark, _>(ProductError("db down".to_owned()))
         }
     })
     .await
     .expect_err("mark_sent should fail");
 
-    assert_eq!(error, "db down");
+    assert_eq!(error.0, "db down");
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
 }

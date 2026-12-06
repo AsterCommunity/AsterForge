@@ -639,7 +639,7 @@ impl<R> MailOutboxDelivery<R> {
         .await;
         let recorded = self.slot.record(outcome.clone().map(|()| subject));
         if !recorded && outcome.is_ok() {
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 "mail outbox send completed after its claim ended; the mail went out, and the \
                  attempt stays counted as failed, so a retry may send it again"
             );
@@ -804,7 +804,7 @@ pub async fn dispatch_mail_outbox<
 where
     R: MailOutboxDispatchRow,
     F: Clone,
-    E: std::fmt::Display,
+    E: std::error::Error + 'static,
     List: FnMut(u64) -> ListFut,
     ListFut: Future<Output = Result<Vec<R>, E>>,
     Claim: FnMut(R, Duration) -> ClaimFut,
@@ -826,7 +826,7 @@ where
     let processing_stale = config.processing_stale(send_timeout);
     let rows = list_claimable(config.batch_size).await?;
     let mut stats = DispatchStats::default();
-    tracing::debug!(
+    aster_forge_logging::debug!(
         batch_size = config.batch_size,
         due_count = rows.len(),
         stale_secs = processing_stale.as_secs(),
@@ -841,7 +841,7 @@ where
             window_left,
         }) = try_claim(listed, processing_stale).await?
         else {
-            tracing::debug!(
+            aster_forge_logging::debug!(
                 mail_outbox_id = listed_id,
                 "mail outbox claim skipped because the row was claimed or changed since it was listed"
             );
@@ -850,7 +850,7 @@ where
         let context = row.dispatch_context();
 
         stats.claimed += 1;
-        tracing::debug!(
+        aster_forge_logging::debug!(
             mail_outbox_id = context.id,
             template_code = ?context.template_code,
             attempt_count = context.attempt_count,
@@ -866,7 +866,7 @@ where
                 window_left.as_millis(),
                 send_timeout.get().as_millis()
             ));
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 mail_outbox_id = context.id,
                 template_code = ?context.template_code,
                 window_left_ms = window_left.as_millis(),
@@ -892,7 +892,7 @@ where
         let delivery = match (claim_end.end(), outcome) {
             (Some(Ok(subject)), Ok(Ok(()))) => Ok(subject),
             (Some(Ok(subject)), failed) => {
-                tracing::warn!(
+                aster_forge_logging::warn!(
                     mail_outbox_id = context.id,
                     template_code = ?context.template_code,
                     timed_out = failed.is_err(),
@@ -906,7 +906,7 @@ where
                 // The product's own error (rendering, its settings): its text is the product's
                 // and may hold personal data, so it is logged only at debug level, escaped, and
                 // never stored. The failure itself is logged below as `NotSent`.
-                tracing::debug!(
+                aster_forge_logging::debug!(
                     mail_outbox_id = context.id,
                     template_code = ?context.template_code,
                     error = ?error.to_string(),
@@ -920,7 +920,7 @@ where
         };
         match delivery {
             Ok(subject) => {
-                tracing::debug!(
+                aster_forge_logging::debug!(
                     mail_outbox_id = context.id,
                     template_code = ?context.template_code,
                     "mail outbox delivery succeeded"
@@ -939,18 +939,18 @@ where
                     }
                     Ok(MailOutboxMark::ClaimLost) => {
                         stats.claims_lost += 1;
-                        tracing::warn!(
+                        aster_forge_logging::warn!(
                             mail_outbox_id = context.id,
                             template_code = ?context.template_code,
                             "mail delivered, but the claim was lost before mark_sent; the row's current state stands"
                         );
                     }
                     Err(error) => {
-                        tracing::error!(
+                        aster_forge_logging::error!(
                             mail_outbox_id = context.id,
                             template_code = ?context.template_code,
                             stale_secs = processing_stale.as_secs(),
-                            error = ?error.to_string(),
+                            error = &error as &dyn std::error::Error,
                             "CRITICAL: mail delivery succeeded but mark_sent failed after all retries; \
                              row remains Processing and may be re-claimed, causing duplicate delivery"
                         );
@@ -971,7 +971,7 @@ where
                         MailOutboxMark::Applied => {
                             stats.failed += 1;
                             on_failed(context.clone(), attempt_count, error_message.clone()).await;
-                            tracing::warn!(
+                            aster_forge_logging::warn!(
                                 mail_outbox_id = context.id,
                                 template_code = ?context.template_code,
                                     attempt_count,
@@ -982,7 +982,7 @@ where
                         }
                         MailOutboxMark::ClaimLost => {
                             stats.claims_lost += 1;
-                            tracing::warn!(
+                            aster_forge_logging::warn!(
                                 mail_outbox_id = context.id,
                                 template_code = ?context.template_code,
                                     attempt_count,
@@ -1006,7 +1006,7 @@ where
                     {
                         MailOutboxMark::Applied => {
                             stats.retried += 1;
-                            tracing::warn!(
+                            aster_forge_logging::warn!(
                                 mail_outbox_id = context.id,
                                 template_code = ?context.template_code,
                                     attempt_count,
@@ -1017,7 +1017,7 @@ where
                         }
                         MailOutboxMark::ClaimLost => {
                             stats.claims_lost += 1;
-                            tracing::warn!(
+                            aster_forge_logging::warn!(
                                 mail_outbox_id = context.id,
                                 template_code = ?context.template_code,
                                     attempt_count,
@@ -1032,7 +1032,7 @@ where
         }
     }
 
-    tracing::debug!(
+    aster_forge_logging::debug!(
         claimed = stats.claimed,
         sent = stats.sent,
         retried = stats.retried,
@@ -1058,19 +1058,19 @@ where
     DispatchFut: Future<Output = Result<DispatchStats, E>>,
 {
     let mut total = DispatchStats::default();
-    tracing::debug!("draining mail outbox");
+    aster_forge_logging::debug!("draining mail outbox");
 
     for _ in 0..config.drain_max_rounds {
         let stats = dispatch().await?;
         let claimed = stats.claimed;
         total.merge(stats);
         if claimed == 0 {
-            tracing::debug!("mail outbox drain finished because no rows were claimed");
+            aster_forge_logging::debug!("mail outbox drain finished because no rows were claimed");
             break;
         }
     }
 
-    tracing::debug!(
+    aster_forge_logging::debug!(
         claimed = total.claimed,
         sent = total.sent,
         retried = total.retried,
@@ -1082,12 +1082,11 @@ where
 
 /// Retries a product-provided `mark_sent` operation after SMTP success.
 ///
-/// This helper exists to narrow the duplicate-delivery window where SMTP has
-/// accepted a message but the database row still says `Processing`. The caller
-/// provides the actual persistence function so repositories, transactions,
-/// timestamps, and product errors stay in the product crate. Each retry must be
-/// fenced on the same claim as the first attempt ([`dispatch_mail_outbox`] passes
-/// the claim's fence to every call); a mark that finds the claim lost returns
+/// This helper exists to narrow the duplicate-delivery window where SMTP has accepted a message
+/// but the database row still says `Processing`. The caller provides the persistence function, so
+/// repositories, transactions, timestamps and product errors stay in the product crate. Each
+/// retry is fenced on the same claim as the first attempt ([`dispatch_mail_outbox`] passes the
+/// claim's fence to every call); a mark that finds the claim lost returns
 /// [`MailOutboxMark::ClaimLost`], which ends the retries.
 ///
 /// # Errors
@@ -1101,7 +1100,7 @@ pub async fn retry_mark_sent<F, Fut, E>(
 where
     F: FnMut(i64, usize) -> Fut,
     Fut: Future<Output = Result<MailOutboxMark, E>>,
-    E: std::fmt::Display,
+    E: std::error::Error + 'static,
 {
     let mut last_err = None;
     for (index, delay_ms) in retry_delays_ms.iter().enumerate() {
@@ -1112,7 +1111,7 @@ where
         let attempt = index + 1;
         match mark_sent(id, attempt).await {
             Ok(mark) => {
-                tracing::debug!(
+                aster_forge_logging::debug!(
                     mail_outbox_id = id,
                     attempt,
                     ?mark,
@@ -1121,10 +1120,11 @@ where
                 return Ok(mark);
             }
             Err(error) => {
-                tracing::warn!(
+                aster_forge_logging::warn!(
                     mail_outbox_id = id,
                     attempt,
-                    "mark_sent failed, will retry: {error}"
+                    error = &error as &dyn std::error::Error,
+                    "mark_sent failed, will retry"
                 );
                 last_err = Some(error);
             }

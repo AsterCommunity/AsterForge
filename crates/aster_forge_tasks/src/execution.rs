@@ -11,10 +11,10 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aster_forge_logging::Instrument;
 use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
-use tracing::Instrument;
 
 use crate::{
     TaskDispatchOutcome, TaskExecutionContext, TaskHeartbeatStore, TaskLease, TaskRecord,
@@ -35,7 +35,7 @@ impl ExecutionObservation {
     }
     fn finish(&mut self, outcome: &'static str) {
         self.finished = true;
-        tracing::debug!(
+        aster_forge_logging::debug!(
             outcome,
             elapsed_seconds = self.started.elapsed().as_secs_f64(),
             "task execution finished"
@@ -45,7 +45,7 @@ impl ExecutionObservation {
 impl Drop for ExecutionObservation {
     fn drop(&mut self) {
         if !self.finished {
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 outcome = "dropped",
                 elapsed_seconds = self.started.elapsed().as_secs_f64(),
                 "task execution dropped; durable outcome unknown"
@@ -281,7 +281,7 @@ where
     LeaseExpiresFn: Fn(DateTime<Utc>) -> DateTime<Utc> + Copy + Send + Sync + 'static,
     RetryDelayFn: Fn(i32) -> i64 + Copy + Send + Sync + 'static,
 {
-    let span = tracing::info_span!("task_execution", task_id = task.id(), kind = %task.kind(), processing_token = lease.processing_token);
+    let span = aster_forge_logging::span!(INFO, "task_execution", task_id = task.id(), kind = %task.kind(), processing_token = lease.processing_token);
     async move {
         let mut observation = ExecutionObservation::new();
         let context = TaskExecutionContext::new(lease, config.renewal_timeout, shutdown_token);
@@ -306,10 +306,10 @@ where
             }
             let task_result = match context.ensure_active() {
                 Ok(()) => {
-                    tracing::debug!("task handler started");
+                    aster_forge_logging::debug!("task handler started");
                     let started = std::time::Instant::now();
                     let result = store.process_task(&task, context).await;
-                    tracing::debug!(
+                    aster_forge_logging::debug!(
                         elapsed_seconds = started.elapsed().as_secs_f64(),
                         outcome = if result.is_ok() { "returned" } else { "error" },
                         "task handler finished"
@@ -397,7 +397,7 @@ where
             } else {
                 "lease_lost"
             };
-            tracing::info!(
+            aster_forge_logging::info!(
                 reason,
                 task_id = task.id(),
                 processing_token = lease.processing_token,
@@ -432,7 +432,7 @@ where
                     )
                     .await?;
                 if !retried {
-                    tracing::info!(
+                    aster_forge_logging::info!(
                         task_id = task.id(),
                         processing_token = lease.processing_token,
                         "background task lease moved before retry state update; ignoring stale worker"
@@ -442,7 +442,7 @@ where
                         .unwrap_or_default());
                 }
 
-                tracing::warn!(
+                aster_forge_logging::warn!(
                     task_id = task.id(),
                     kind = %task.kind(),
                     attempt_count,
@@ -470,7 +470,7 @@ where
                     )
                     .await?;
                 if !failed {
-                    tracing::info!(
+                    aster_forge_logging::info!(
                         task_id = task.id(),
                         processing_token = lease.processing_token,
                         "background task lease moved before failure state update; ignoring stale worker"
@@ -480,7 +480,7 @@ where
                         .unwrap_or_default());
                 }
 
-                tracing::warn!(
+                aster_forge_logging::warn!(
                     task_id = task.id(),
                     kind = %task.kind(),
                     attempt_count,

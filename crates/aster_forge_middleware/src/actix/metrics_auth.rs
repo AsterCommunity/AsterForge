@@ -171,14 +171,17 @@ impl MetricsBasicAuth {
                 verification.is_valid && username_matches
             }
             Err(PasswordWorkError::Busy) => {
-                tracing::warn!(
+                aster_forge_logging::warn!(
                     "metrics scrape rejected: basic-auth password budget is saturated; \
                      intermittent 401s during a burst are capacity, not a credential change"
                 );
                 false
             }
             Err(error) => {
-                tracing::warn!(error = %error, "metrics scrape rejected: password verification failed");
+                aster_forge_logging::warn!(
+                    error = &error as &dyn std::error::Error,
+                    "metrics scrape rejected: password verification failed"
+                );
                 false
             }
         }
@@ -296,7 +299,7 @@ where
         let auth = request.app_data::<web::Data<MetricsBasicAuth>>().cloned();
         Box::pin(async move {
             let Some(auth) = auth else {
-                tracing::warn!(
+                aster_forge_logging::warn!(
                     "metrics scrape rejected: no MetricsBasicAuth is registered in app data"
                 );
                 return Ok(request
