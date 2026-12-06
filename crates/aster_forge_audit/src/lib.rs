@@ -57,14 +57,14 @@ mod recovery_file;
 mod store;
 
 use aster_forge_runtime::{
-    RuntimeComponentBundleRegistration, RuntimeComponentKind, RuntimeComponentRegistry,
+    PhaseError, RuntimeComponentBundleRegistration, RuntimeComponentKind, RuntimeComponentRegistry,
     StartupPhaseFailurePolicy, runtime_component,
 };
 
 #[cfg(feature = "store")]
 pub use db_writer::{
     AUDIT_WRITER_START_PHASE, AuditLogBufferConfig, AuditRecordError, AuditWriter,
-    DEFAULT_AUDIT_LOG_BATCH_SIZE, DEFAULT_AUDIT_LOG_DELAYED_FLUSH_AFTER,
+    AuditWriterPhaseError, DEFAULT_AUDIT_LOG_BATCH_SIZE, DEFAULT_AUDIT_LOG_DELAYED_FLUSH_AFTER,
     DEFAULT_AUDIT_LOG_QUEUE_CAPACITY, audit_component_with_writer, audit_writer_component,
     finish_audit, preserve_unconfirmed,
 };
@@ -106,11 +106,11 @@ pub fn audit_component<T, StartFn, StartFut, ShutdownFn, ShutdownFut, FlushFn, F
 where
     T: Clone + Send + 'static,
     StartFn: FnOnce(T) -> StartFut + Send + Sync + 'static,
-    StartFut: Future<Output = Result<(), String>> + Send + 'static,
+    StartFut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     ShutdownFn: FnOnce(T) -> ShutdownFut + Send + Sync + 'static,
-    ShutdownFut: Future<Output = Result<(), String>> + Send + 'static,
+    ShutdownFut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     FlushFn: FnOnce(()) -> FlushFut + Send + Sync + 'static,
-    FlushFut: Future<Output = Result<(), String>> + Send + 'static,
+    FlushFut: Future<Output = Result<(), PhaseError>> + Send + 'static,
 {
     let startup_resources = resources.clone();
     let server_start = server_start_audit_component(startup_resources, record_server_start);
@@ -189,9 +189,9 @@ pub fn shutdown_audit_component<T, RecordFn, RecordFut, FlushFn, FlushFut>(
 where
     T: Send + 'static,
     RecordFn: FnOnce(T) -> RecordFut + Send + Sync + 'static,
-    RecordFut: Future<Output = Result<(), String>> + Send + 'static,
+    RecordFut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     FlushFn: FnOnce(()) -> FlushFut + Send + Sync + 'static,
-    FlushFut: Future<Output = Result<(), String>> + Send + 'static,
+    FlushFut: Future<Output = Result<(), PhaseError>> + Send + 'static,
 {
     let server_shutdown =
         server_shutdown_audit_component(resources, shutdown_dependencies, record_server_shutdown);
@@ -212,29 +212,20 @@ pub fn server_start_audit_component<T, F, Fut>(
 where
     T: Send + 'static,
     F: FnOnce(T) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), String>> + Send + 'static,
+    Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
 {
     runtime_component(move |registry: &mut RuntimeComponentRegistry| {
-        let mut resources = Some(resources);
-        let mut record_server_start = Some(record_server_start);
+        let mut start = Some((resources, record_server_start));
         registry.component_startup(
             AUDIT_LOGS_COMPONENT,
             RuntimeComponentKind::Product,
             SERVER_START_AUDIT_PHASE,
             StartupPhaseFailurePolicy::Required,
             move || {
-                let resources = resources.take();
-                let record_server_start = record_server_start.take();
+                let start = start.take();
                 async move {
-                    let Some(resources) = resources else {
-                        return Err(
-                            "server start audit startup phase resources already consumed"
-                                .to_string(),
-                        );
-                    };
-                    let Some(record_server_start) = record_server_start else {
-                        return Err("server start audit startup phase callback already consumed"
-                            .to_string());
+                    let Some((resources, record_server_start)) = start else {
+                        return Err(ServerStartAuditAlreadyRan.into());
                     };
                     record_server_start(resources).await
                 }
@@ -242,6 +233,11 @@ where
         );
     })
 }
+
+/// The server-start audit phase ran again after its first run consumed the resources.
+#[derive(Debug, thiserror::Error)]
+#[error("server start audit phase already ran")]
+struct ServerStartAuditAlreadyRan;
 
 /// Creates the server-shutdown audit component, recorded after every component in
 /// `shutdown_dependencies` has shut down.
@@ -253,7 +249,7 @@ pub fn server_shutdown_audit_component<T, F, Fut>(
 where
     T: Send + 'static,
     F: FnOnce(T) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), String>> + Send + 'static,
+    Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
 {
     aster_forge_runtime::shutdown_resource_component_after(
         AUDIT_LOGS_COMPONENT,
@@ -271,7 +267,7 @@ pub fn audit_manager_component<F, Fut>(
 ) -> RuntimeComponentBundleRegistration<aster_forge_runtime::ShutdownResourceComponent<()>>
 where
     F: FnOnce(()) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), String>> + Send + 'static,
+    Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
 {
     aster_forge_runtime::shutdown_resource_component_after(
         AUDIT_MANAGER_COMPONENT,

@@ -68,8 +68,9 @@ The default data layout matches AsterDrive and AsterYggdrasil:
 - `data/{{project-name}}.db`
 - `data/.tmp`
 
-Startup creates the parent directories for the configured temp directory and SQLite database. It
-also creates the parent directory for `logging.file` when file logging is configured.
+Startup creates the parent directories for the configured temp directory and SQLite database. A
+file output under `[[logging.outputs]]` creates its own directory, and logging refuses to start
+when the file cannot be opened.
 
 Relative filesystem paths and relative `sqlite://` database paths in `data/config.toml` are
 resolved from the configuration file directory. For example, `sqlite://service.db?mode=rwc` in

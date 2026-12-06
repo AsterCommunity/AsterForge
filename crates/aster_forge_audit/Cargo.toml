@@ -74,7 +74,6 @@ store = [
     "dep:serde_json",
     "dep:rustix",
     "dep:sha2",
-    "dep:thiserror",
     "dep:uuid",
 ]
 # The table's Forge migration set (`migrations()`) and its legacy import, for the
@@ -99,7 +98,7 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 # The request digest of an audit entry (#232).
 sha2 = { workspace = true, optional = true }
-thiserror = { workspace = true, optional = true }
+thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time"] }
 uuid = { workspace = true, optional = true }
 

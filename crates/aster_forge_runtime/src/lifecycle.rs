@@ -7,10 +7,13 @@
 //! service, run product before-shutdown hooks, run component shutdown phases,
 //! and return the service output.
 
+use std::error::Error;
+use std::fmt;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use futures::FutureExt;
 use tokio::task::JoinHandle;
@@ -18,14 +21,14 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    RuntimeComponentBundle, RuntimeComponentKind, RuntimeComponentRegistry, log_shutdown_report,
-    spawn_termination_signal_handler,
+    PhaseError, RuntimeComponentBundle, RuntimeComponentKind, RuntimeComponentRegistry,
+    log_shutdown_report, spawn_termination_signal_handler,
 };
 
 type RuntimeHookFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 type RuntimeHook = Box<dyn FnOnce() -> RuntimeHookFuture + Send>;
 type RuntimeComponentRegistration = Box<dyn FnOnce(&mut RuntimeComponentRegistry) + Send>;
-type ShutdownResourceFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+type ShutdownResourceFuture = Pin<Box<dyn Future<Output = Result<(), PhaseError>> + Send>>;
 type ShutdownResourceFn<T> = Box<dyn FnOnce(T) -> ShutdownResourceFuture + Send>;
 
 fn empty_runtime_hook() -> RuntimeHook {
@@ -218,7 +221,7 @@ impl<T> ShutdownResourceComponent<T> {
     ) -> Self
     where
         F: FnOnce(T) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         Self {
             component_name,
@@ -270,7 +273,7 @@ pub fn shutdown_resource_component<T, F, Fut>(
 where
     T: Send + 'static,
     F: FnOnce(T) -> Fut + Send + 'static,
-    Fut: Future<Output = Result<(), String>> + Send + 'static,
+    Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
 {
     runtime_component(ShutdownResourceComponent::new(
         component_name,
@@ -293,7 +296,7 @@ pub fn shutdown_resource_component_after<T, F, Fut>(
 where
     T: Send + 'static,
     F: FnOnce(T) -> Fut + Send + 'static,
-    Fut: Future<Output = Result<(), String>> + Send + 'static,
+    Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
 {
     runtime_component(
         ShutdownResourceComponent::new(component_name, kind, phase_name, resource, shutdown)
@@ -376,30 +379,32 @@ where
 }
 
 /// Error returned when runtime assembly or startup/shutdown lifecycle work fails.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+///
+/// `Display` is fixed text naming the failed phase; the phase's own error is the `source()`, with
+/// its original type (reach it with `downcast_ref`). The reports keep every phase result.
+#[derive(Debug, Clone)]
 pub enum AsterRuntimeError {
     /// No service component was registered.
-    #[error("runtime requires exactly one service component")]
     MissingService,
     /// More than one service component was registered.
-    #[error("runtime only supports one service component")]
     DuplicateService,
     /// Runtime component dependencies cannot be resolved.
-    #[error("runtime component graph is invalid: {source}")]
     ComponentGraph {
         /// Underlying component graph validation error.
         source: crate::RuntimeComponentGraphError,
     },
     /// A required startup phase aborted runtime startup.
-    #[error("runtime startup aborted by a required component phase")]
     Startup {
+        /// Name of the required startup phase that failed.
+        phase: &'static str,
+        /// Error returned by that phase, or [`crate::PhasePanicked`].
+        source: Arc<dyn Error + Send + Sync>,
         /// Startup report that contains the failing phase.
         report: crate::StartupReport,
         /// Cleanup report, including any secondary drain or dependency-close failures.
         shutdown_report: crate::ShutdownReport,
     },
     /// The main service panicked. Product hooks and component cleanup still ran.
-    #[error("runtime service panicked")]
     Service {
         /// Cleanup report, including secondary drain or dependency-close failures.
         shutdown_report: crate::ShutdownReport,
@@ -407,17 +412,59 @@ pub enum AsterRuntimeError {
         before_shutdown_panicked: bool,
     },
     /// The product before-shutdown hook panicked. Component cleanup still completed.
-    #[error("runtime before-shutdown hook panicked")]
     BeforeShutdown {
         /// Cleanup report, including secondary drain or dependency-close failures.
         shutdown_report: crate::ShutdownReport,
     },
     /// One or more shutdown phases failed or timed out. All remaining phases still ran.
-    #[error("runtime shutdown completed with failed component phases")]
     Shutdown {
+        /// Name of the first shutdown phase that failed or timed out.
+        phase: &'static str,
+        /// Error returned by that phase, or `None` when it timed out.
+        source: Option<Arc<dyn Error + Send + Sync>>,
         /// Complete ordered report, including failures and dependency cleanup results.
         report: crate::ShutdownReport,
     },
+}
+
+// Written by hand rather than with thiserror: a `#[source]` field of type `Arc<dyn Error>` would
+// return the `Arc` itself (it implements `Error`), which hides the phase error's type from
+// `downcast_ref`. Returning the inner error keeps the original type reachable.
+impl fmt::Display for AsterRuntimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingService => f.write_str("runtime requires exactly one service component"),
+            Self::DuplicateService => f.write_str("runtime only supports one service component"),
+            Self::ComponentGraph { .. } => f.write_str("runtime component graph is invalid"),
+            Self::Startup { phase, .. } => {
+                write!(f, "runtime startup aborted by required phase {phase}")
+            }
+            Self::Service { .. } => f.write_str("runtime service panicked"),
+            Self::BeforeShutdown { .. } => f.write_str("runtime before-shutdown hook panicked"),
+            Self::Shutdown { phase, .. } => write!(
+                f,
+                "runtime shutdown completed with failed phases, first failed phase {phase}"
+            ),
+        }
+    }
+}
+
+impl Error for AsterRuntimeError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::ComponentGraph { source } => Some(source),
+            Self::Startup { source, .. }
+            | Self::Shutdown {
+                source: Some(source),
+                ..
+            } => Some(source.as_ref()),
+            Self::MissingService
+            | Self::DuplicateService
+            | Self::Service { .. }
+            | Self::BeforeShutdown { .. }
+            | Self::Shutdown { source: None, .. } => None,
+        }
+    }
 }
 
 /// Product-facing runtime runner built from service and component registrations.
@@ -481,12 +528,15 @@ where
         let _shutdown_guard = self.shutdown_token.clone().drop_guard();
         let _service_shutdown_guard = self.service_shutdown_token.clone().drop_guard();
         let startup_report = self.registry.startup().await;
-        if startup_report.aborted() {
+        if let Some((phase, source)) = startup_report.abort_cause() {
+            let source = Arc::clone(source);
             self.shutdown_token.cancel();
             self.service_shutdown_token.cancel();
             let shutdown_report = self.registry.shutdown().await;
             log_shutdown_report(&shutdown_report);
             return Err(AsterRuntimeError::Startup {
+                phase,
+                source,
                 report: startup_report,
                 shutdown_report,
             });
@@ -533,8 +583,19 @@ where
                 shutdown_report: report,
             });
         }
-        if report.has_failures() {
-            return Err(AsterRuntimeError::Shutdown { report });
+        if let Some(failed) = report.first_failure() {
+            let phase = failed.name;
+            let source = match &failed.status {
+                crate::ShutdownPhaseStatus::Failed(error) => Some(Arc::clone(error)),
+                crate::ShutdownPhaseStatus::Succeeded | crate::ShutdownPhaseStatus::TimedOut => {
+                    None
+                }
+            };
+            return Err(AsterRuntimeError::Shutdown {
+                phase,
+                source,
+                report,
+            });
         }
 
         Ok(output)
@@ -704,291 +765,4 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-
-    use tokio_util::sync::CancellationToken;
-
-    use super::{AsterRuntime, AsterRuntimeError, RuntimeServiceComponent, ServiceLifecycle};
-    use crate::{RuntimeComponentBundle, RuntimeComponentKind, RuntimeComponentRegistry};
-
-    #[tokio::test]
-    async fn lifecycle_runs_after_stop_and_returns_server_result() {
-        let after_stop_ran = Arc::new(AtomicBool::new(false));
-        let observed_after_stop = Arc::clone(&after_stop_ran);
-
-        let result = ServiceLifecycle::new(
-            async { Ok::<_, &'static str>(42) },
-            CancellationToken::default(),
-        )
-        .run(
-            || async {},
-            move || {
-                let observed_after_stop = Arc::clone(&observed_after_stop);
-                async move {
-                    observed_after_stop.store(true, Ordering::SeqCst);
-                }
-            },
-        )
-        .await;
-
-        assert_eq!(result, Ok(42));
-        assert!(after_stop_ran.load(Ordering::SeqCst));
-    }
-
-    struct TestShutdownComponent {
-        events: Arc<std::sync::Mutex<Vec<&'static str>>>,
-    }
-
-    impl RuntimeComponentBundle for TestShutdownComponent {
-        fn register(self, registry: &mut RuntimeComponentRegistry) {
-            registry.component_shutdown(
-                "test",
-                RuntimeComponentKind::Product,
-                "test_shutdown",
-                None,
-                move || {
-                    let events = Arc::clone(&self.events);
-                    async move {
-                        events.lock().unwrap().push("component");
-                        Ok(())
-                    }
-                },
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn aster_runtime_runs_before_shutdown_and_registered_components() {
-        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let before_events = Arc::clone(&events);
-        let component_events = Arc::clone(&events);
-
-        let result = AsterRuntime::builder()
-            .component(RuntimeServiceComponent::new(
-                "http",
-                RuntimeComponentKind::Core,
-                async { Ok::<_, &'static str>(7) },
-                CancellationToken::default(),
-                || async {},
-            ))
-            .before_shutdown(move || {
-                let before_events = Arc::clone(&before_events);
-                async move {
-                    before_events.lock().unwrap().push("before");
-                }
-            })
-            .component(crate::runtime_component(TestShutdownComponent {
-                events: component_events,
-            }))
-            .run()
-            .await
-            .expect("runtime should run");
-
-        assert_eq!(result, Ok(7));
-        assert_eq!(events.lock().unwrap().as_slice(), ["before", "component"]);
-    }
-
-    #[tokio::test]
-    async fn aster_runtime_runs_component_shutdown_when_startup_aborts() {
-        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let started_events = Arc::clone(&events);
-        let shutdown_events = Arc::clone(&events);
-
-        let result = AsterRuntime::builder()
-            .component(RuntimeServiceComponent::new(
-                "http",
-                RuntimeComponentKind::Core,
-                std::future::pending::<()>(),
-                CancellationToken::default(),
-                || async {},
-            ))
-            .component(crate::runtime_component(
-                move |registry: &mut RuntimeComponentRegistry| {
-                    registry.component_startup(
-                        "database",
-                        RuntimeComponentKind::Core,
-                        "database_connect",
-                        crate::StartupPhaseFailurePolicy::Required,
-                        move || {
-                            let started_events = Arc::clone(&started_events);
-                            async move {
-                                started_events.lock().unwrap().push("database_started");
-                                Ok(())
-                            }
-                        },
-                    );
-                    registry.component_shutdown(
-                        "database",
-                        RuntimeComponentKind::Core,
-                        "database_close",
-                        None,
-                        move || {
-                            let shutdown_events = Arc::clone(&shutdown_events);
-                            async move {
-                                shutdown_events.lock().unwrap().push("database_shutdown");
-                                Ok(())
-                            }
-                        },
-                    );
-                    registry.component_startup(
-                        "cache",
-                        RuntimeComponentKind::Core,
-                        "cache_connect",
-                        crate::StartupPhaseFailurePolicy::Required,
-                        || async { Err("cache unavailable".to_string()) },
-                    );
-                },
-            ))
-            .run()
-            .await;
-
-        assert!(matches!(result, Err(AsterRuntimeError::Startup { .. })));
-        // The component that completed startup must still receive its shutdown phase,
-        // and the never-started service future must stay untouched.
-        assert_eq!(
-            events.lock().unwrap().as_slice(),
-            ["database_started", "database_shutdown"]
-        );
-    }
-
-    #[tokio::test]
-    async fn aster_runtime_builder_shares_shutdown_token_with_components() {
-        let observed = Arc::new(AtomicBool::new(false));
-        let observed_component = Arc::clone(&observed);
-
-        let result = AsterRuntime::builder()
-            .component(crate::runtime_component_with_shutdown(|shutdown| {
-                let component_token = shutdown.clone();
-                RuntimeServiceComponent::new(
-                    "http",
-                    RuntimeComponentKind::Core,
-                    async move {
-                        component_token.cancel();
-                        Ok::<_, &'static str>(())
-                    },
-                    shutdown,
-                    || async {},
-                )
-            }))
-            .component(crate::runtime_component_with_shutdown(|shutdown| {
-                crate::runtime_component(move |registry: &mut RuntimeComponentRegistry| {
-                    registry.component_shutdown(
-                        "observer",
-                        RuntimeComponentKind::Product,
-                        "observe_shared_shutdown",
-                        None,
-                        move || {
-                            let observed_component = Arc::clone(&observed_component);
-                            let shutdown = shutdown.clone();
-                            async move {
-                                observed_component.store(shutdown.is_cancelled(), Ordering::SeqCst);
-                                Ok(())
-                            }
-                        },
-                    );
-                })
-            }))
-            .run()
-            .await
-            .expect("runtime should run");
-
-        assert_eq!(result, Ok(()));
-        assert!(observed.load(Ordering::SeqCst));
-    }
-
-    #[test]
-    fn aster_runtime_requires_service_component() {
-        let result = AsterRuntime::builder().build();
-        assert!(matches!(result, Err(AsterRuntimeError::MissingService)));
-    }
-
-    #[test]
-    fn aster_runtime_rejects_duplicate_service_components() {
-        let result = AsterRuntime::builder()
-            .component(RuntimeServiceComponent::new(
-                "http",
-                RuntimeComponentKind::Core,
-                async {},
-                CancellationToken::default(),
-                || async {},
-            ))
-            .component(RuntimeServiceComponent::new(
-                "worker",
-                RuntimeComponentKind::Core,
-                async {},
-                CancellationToken::default(),
-                || async {},
-            ))
-            .build();
-
-        assert!(matches!(result, Err(AsterRuntimeError::DuplicateService)));
-    }
-
-    #[test]
-    fn aster_runtime_rejects_invalid_component_graph() {
-        let result = AsterRuntime::builder()
-            .component(RuntimeServiceComponent::new(
-                "http",
-                RuntimeComponentKind::Core,
-                async {},
-                CancellationToken::default(),
-                || async {},
-            ))
-            .component(crate::runtime_component(
-                |registry: &mut RuntimeComponentRegistry| {
-                    registry.component("database").depends_on("missing");
-                },
-            ))
-            .build();
-
-        assert!(matches!(
-            result,
-            Err(AsterRuntimeError::ComponentGraph {
-                source: crate::RuntimeComponentGraphError::MissingDependency {
-                    component: "database",
-                    dependency: "missing"
-                }
-            })
-        ));
-    }
-
-    #[test]
-    fn shutdown_resource_component_registers_dependencies_and_shutdown() {
-        let registry = RuntimeComponentRegistry::configured(|registry| {
-            crate::shutdown_resource_component_after(
-                "mail_outbox",
-                RuntimeComponentKind::Mail,
-                "mail_outbox_drain",
-                &["background_tasks"],
-                42_u8,
-                |_| async { Ok(()) },
-            )
-            .register(registry);
-        });
-
-        let descriptor = registry
-            .descriptor("mail_outbox")
-            .expect("shutdown resource component should be registered");
-        assert_eq!(descriptor.kind, RuntimeComponentKind::Mail);
-        assert_eq!(descriptor.dependencies, vec!["background_tasks"]);
-        assert_eq!(
-            descriptor
-                .shutdown
-                .first()
-                .expect("shutdown phase should be registered")
-                .phase_name,
-            "mail_outbox_drain"
-        );
-    }
-
-    #[tokio::test]
-    async fn completed_panicking_signal_listener_is_joined_and_logged() {
-        let task = tokio::spawn(async { panic!("signal callback failed") });
-        tokio::task::yield_now().await;
-        super::RuntimeSignalTask(task).cancel_and_join().await;
-    }
-}
+mod tests;

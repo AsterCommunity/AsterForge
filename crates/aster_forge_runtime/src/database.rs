@@ -116,10 +116,7 @@ fn register_database_shutdown(
             None,
             db_handles,
             |db_handles| async move {
-                db_handles
-                    .close()
-                    .await
-                    .map_err(|error| error.to_string())?;
+                db_handles.close().await?;
                 Ok(())
             },
         );

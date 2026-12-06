@@ -8,7 +8,7 @@
 
 use std::future::Future;
 
-use aster_forge_runtime::{RuntimeComponentBundleRegistration, RuntimeComponentKind};
+use aster_forge_runtime::{PhaseError, RuntimeComponentBundleRegistration, RuntimeComponentKind};
 
 use crate::MAIL_OUTBOX_COMPONENT;
 /// Stable shutdown phase name for mail outbox draining.
@@ -18,8 +18,8 @@ pub const MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE: &str = "mail_outbox_drain";
 ///
 /// The `resources` value is product-defined. It usually contains a database
 /// handle, runtime config snapshot, and mail sender. The `drain` callback keeps
-/// product-specific rendering, repository, audit, and error mapping outside
-/// Forge while still using the shared component lifecycle.
+/// product-specific rendering, repository, and audit outside Forge while still
+/// using the shared component lifecycle; it returns its own error with `?`.
 pub fn mail_outbox_component<T, F, Fut>(
     resources: T,
     drain: F,
@@ -27,7 +27,7 @@ pub fn mail_outbox_component<T, F, Fut>(
 where
     T: Send + 'static,
     F: FnOnce(T) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), String>> + Send + 'static,
+    Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
 {
     aster_forge_runtime::shutdown_resource_component_after(
         MAIL_OUTBOX_COMPONENT,

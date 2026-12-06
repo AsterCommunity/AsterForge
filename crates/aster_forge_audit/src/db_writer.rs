@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use aster_forge_runtime::{
     BufferFlushError, BufferStopReport, BufferedBatchConfig, BufferedWriterEvent,
-    BufferedWriterSnapshot, BufferedWriterState, ManagedBatchWriter, OverflowPolicy,
+    BufferedWriterSnapshot, BufferedWriterState, ManagedBatchWriter, OverflowPolicy, PhaseError,
     RecordAdmission, RecordError, RuntimeComponentBundle, RuntimeComponentBundleRegistration,
     RuntimeComponentKind, RuntimeComponentRegistry, StartupPhaseFailurePolicy, WriteFailure,
     WriteFailureClass, runtime_component,
@@ -485,7 +485,8 @@ pub fn audit_writer_component(
                         writer
                             .start()
                             .await
-                            .map_err(|state| format!("audit writer cannot start from {state:?}"))
+                            .map_err(|state| AuditWriterPhaseError::NotStartable { state })?;
+                        Ok(())
                     }
                 },
             )
@@ -496,25 +497,60 @@ pub fn audit_writer_component(
     })
 }
 
+/// Why an audit writer runtime phase ([`audit_writer_component`]) failed.
+///
+/// Carries counts and failure classes only, never record contents or database text. The shutdown
+/// report keeps it as the failed phase's error; reach it with `downcast_ref`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AuditWriterPhaseError {
+    /// The startup phase found the writer already started or stopped.
+    #[error("audit writer cannot start from state {state:?}")]
+    NotStartable {
+        /// Writer state when startup ran.
+        state: BufferedWriterState,
+    },
+    /// The drain timeout does not fit the monotonic clock, so the writer stopped without
+    /// draining. The worker was joined; the database dependency may close.
+    #[error("audit drain timeout exceeds clock range; {remaining} records remain, worker joined")]
+    DrainTimeoutOutOfRange {
+        /// Records still unconfirmed after the worker stopped.
+        remaining: usize,
+    },
+    /// Records remained unconfirmed after the drain. The worker was joined and the database
+    /// dependency may close; reconcile retained records before any replay.
+    #[error("audit drain incomplete; {remaining} records remain, worker joined")]
+    DrainIncomplete {
+        /// Records still unconfirmed after the worker stopped.
+        remaining: usize,
+        /// Whether the drain budget ran out.
+        deadline_elapsed: bool,
+        /// Class of the failure blocking the batch lane, if any.
+        batch_failure: Option<WriteFailureClass>,
+        /// Class of the failure blocking the overflow record, if any.
+        direct_failure: Option<WriteFailureClass>,
+    },
+}
+
 // The component's timeout is internal: dropping an externally timed phase could close the
 // database while its worker is still alive. Even an unrepresentable deadline must stop/join.
-async fn stop_writer(writer: &AuditWriter, timeout: Duration) -> Result<(), String> {
+async fn stop_writer(writer: &AuditWriter, timeout: Duration) -> Result<(), PhaseError> {
     let now = Instant::now();
     let deadline = now.checked_add(timeout);
     let report = writer.stop(deadline.unwrap_or(now)).await;
     let remaining = report.snapshot.queued + report.snapshot.direct_pending;
     if deadline.is_none() {
-        return Err(format!(
-            "audit drain timeout exceeds clock range; remaining={remaining}; worker joined, database dependency may close"
-        ));
+        return Err(AuditWriterPhaseError::DrainTimeoutOutOfRange { remaining }.into());
     }
     if remaining == 0 {
         return Ok(());
     }
-    Err(format!(
-        "audit drain incomplete: remaining={remaining}, deadline_elapsed={}, batch_failure={:?}, direct_failure={:?}; worker joined, database dependency may close; reconcile retained records before replay",
-        report.deadline_elapsed, report.snapshot.batch_failure, report.snapshot.direct_failure
-    ))
+    Err(AuditWriterPhaseError::DrainIncomplete {
+        remaining,
+        deadline_elapsed: report.deadline_elapsed,
+        batch_failure: report.snapshot.batch_failure.map(|failure| failure.class),
+        direct_failure: report.snapshot.direct_failure.map(|failure| failure.class),
+    }
+    .into())
 }
 
 /// Composes owned writer startup, product lifecycle hooks, and mandatory shutdown drain.
@@ -536,9 +572,9 @@ pub fn audit_component_with_writer<T, StartFn, StartFut, ShutdownFn, ShutdownFut
 where
     T: Clone + Send + 'static,
     StartFn: FnOnce(T) -> StartFut + Send + Sync + 'static,
-    StartFut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    StartFut: std::future::Future<Output = Result<(), PhaseError>> + Send + 'static,
     ShutdownFn: FnOnce(T) -> ShutdownFut + Send + Sync + 'static,
-    ShutdownFut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    ShutdownFut: std::future::Future<Output = Result<(), PhaseError>> + Send + 'static,
 {
     let owner = audit_writer_component(writer, drain_timeout);
     let start = crate::server_start_audit_component(resources.clone(), record_server_start);
