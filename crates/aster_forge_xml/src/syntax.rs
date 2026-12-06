@@ -1,6 +1,6 @@
 //! Shared XML syntax and parser error classification.
 
-use crate::{XmlError, XmlSafetyError};
+use crate::{XmlError, XmlSafetyError, XmlSyntaxError};
 
 pub(crate) const XML_NAMESPACE_URI: &str = "http://www.w3.org/XML/1998/namespace";
 pub(crate) const XMLNS_NAMESPACE_URI: &str = "http://www.w3.org/2000/xmlns/";
@@ -116,7 +116,7 @@ pub(crate) fn map_quick_xml_error(error: quick_xml::Error) -> XmlError {
             XmlSafetyError::TooManyNamespaces.into()
         }
         quick_xml::Error::Encoding(_) => XmlSafetyError::InvalidEncoding.into(),
-        error => XmlError::InvalidXml(error.to_string()),
+        error => XmlSyntaxError::parser(error).into(),
     }
 }
 

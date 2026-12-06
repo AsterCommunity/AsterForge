@@ -142,15 +142,9 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_config/src/error.rs:ConfigCoreError::Store:R3": 1,
     "crates/aster_forge_config/src/error.rs:ConfigCoreError::UnknownKey:R3": 1,
     "crates/aster_forge_config/src/generated_secrets.rs:GeneratedSecretsError::InvalidToml:R3": 1,
-    "crates/aster_forge_crypto/src/lib.rs:CryptoError::MessageAuthentication:R3": 1,
-    "crates/aster_forge_crypto/src/lib.rs:CryptoError::PasswordHash:R3": 1,
-    "crates/aster_forge_crypto/src/lib.rs:CryptoError::PasswordHashPolicy:R3": 1,
-    "crates/aster_forge_file_classification/src/lib.rs:FileClassificationError:R3": 1,
     "crates/aster_forge_metrics/src/instruments.rs:MetricError::InvalidConfiguration:R3": 1,
     "crates/aster_forge_middleware/src/shared/cors.rs:CorsMiddlewareError:R3": 1,
     "crates/aster_forge_middleware/src/shared/csrf.rs:CsrfError:R3": 1,
-    "crates/aster_forge_storage_core/src/lib.rs:StorageCoreError::InvalidObjectKey:R3": 1,
-    "crates/aster_forge_storage_core/src/s3_config.rs:S3ConfigError::InvalidEndpoint:R3": 1,
     "crates/aster_forge_tasks/src/error.rs:TaskCoreError::Codec:R3": 1,
     "crates/aster_forge_tasks/src/error.rs:TaskCoreError::InvalidValue:R3": 1,
     "crates/aster_forge_tasks/src/error.rs:TaskCoreError::Io:R3": 1,
@@ -161,8 +155,6 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_utils/src/net.rs:TrustedProxyError::InvalidNetwork:R3": 1,
     "crates/aster_forge_webdav/src/deltav.rs:DavExpandPropertyError::Cycle:R3": 1,
     "crates/aster_forge_webdav/src/deltav.rs:DavReportPlanError::UnknownType:R3": 1,
-    "crates/aster_forge_xml/src/error.rs:XmlError::InvalidData:R3": 1,
-    "crates/aster_forge_xml/src/error.rs:XmlError::InvalidXml:R3": 1,
     # R4, Debug over a driver error or a secret.
     # plan 4 (#305)
     # plan 5 (redis, cache, events)
@@ -179,7 +171,6 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_cache/src/gcra.rs:GcraLimitError:R7": 1,
     "crates/aster_forge_config/src/generated_secrets.rs:GeneratedSecretsError:R7": 1,
     "crates/aster_forge_config/src/store/mod.rs:SystemConfigStoreError:R7": 1,
-    "crates/aster_forge_crypto/src/master_key.rs:MasterKeyProblem:R7": 1,
     "crates/aster_forge_db/src/interleave.rs:InterleaveError:R7": 1,
     "crates/aster_forge_db/src/lock/insert.rs:StampError:R7": 1,
     "crates/aster_forge_http/src/builder.rs:HttpClientBuildError:R7": 1,

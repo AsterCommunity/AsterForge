@@ -52,73 +52,242 @@ impl fmt::Display for XmlSafetyError {
 
 impl std::error::Error for XmlSafetyError {}
 
-/// Errors produced while parsing or retaining an XML document.
-#[derive(Debug)]
+/// Errors produced while parsing, retaining or writing an XML document.
+///
+/// `Display` is fixed text: it never shows the document's names, values or text (`WebDAV` clients
+/// send them), and the parser's own message is only behind [`XmlSyntaxError::raw`].
+#[derive(Debug, thiserror::Error)]
 pub enum XmlError {
     /// A configured input safety boundary was crossed.
-    Safety(XmlSafetyError),
-    /// The document is structurally invalid. The message is diagnostic only.
-    InvalidXml(String),
-    /// A writer operation would produce invalid XML or violate writer state.
-    InvalidData(String),
+    #[error(transparent)]
+    Safety(#[from] XmlSafetyError),
+    /// The document is structurally invalid.
+    #[error(transparent)]
+    InvalidXml(XmlSyntaxError),
+    /// A writer operation would produce invalid XML or violate writer or reader state.
+    #[error("invalid XML data: {0}")]
+    InvalidData(XmlDataProblem),
     /// Reading or writing failed.
-    Io(std::io::Error),
+    #[error("XML I/O failed")]
+    Io(#[from] std::io::Error),
 }
 
-impl fmt::Display for XmlError {
+impl From<XmlSyntaxError> for XmlError {
+    fn from(error: XmlSyntaxError) -> Self {
+        Self::InvalidXml(error)
+    }
+}
+
+impl From<XmlDataProblem> for XmlError {
+    fn from(problem: XmlDataProblem) -> Self {
+        Self::InvalidData(problem)
+    }
+}
+
+/// A structurally invalid document: what is wrong, with the XML parser's error kept for
+/// [`Self::raw`].
+///
+/// `Display` and `Debug` show only [`Self::problem`]; the error has no `source()`.
+pub struct XmlSyntaxError {
+    problem: XmlSyntaxProblem,
+    raw: Option<quick_xml::Error>,
+}
+
+impl XmlSyntaxError {
+    /// A problem found by this crate, without a parser error.
+    pub(crate) const fn new(problem: XmlSyntaxProblem) -> Self {
+        Self { problem, raw: None }
+    }
+
+    /// Classifies the XML parser's error by its variant.
+    pub(crate) fn parser(error: impl Into<quick_xml::Error>) -> Self {
+        let error = error.into();
+        let problem = match &error {
+            quick_xml::Error::Io(_) => XmlSyntaxProblem::Read,
+            quick_xml::Error::Syntax(_) => XmlSyntaxProblem::Syntax,
+            quick_xml::Error::IllFormed(_) => XmlSyntaxProblem::IllFormed,
+            quick_xml::Error::InvalidAttr(_) => XmlSyntaxProblem::Attribute,
+            quick_xml::Error::Encoding(_) => XmlSyntaxProblem::Encoding,
+            quick_xml::Error::Escape(_) => XmlSyntaxProblem::Reference,
+            quick_xml::Error::Namespace(_) => XmlSyntaxProblem::Namespace,
+        };
+        Self {
+            problem,
+            raw: Some(error),
+        }
+    }
+
+    /// What is wrong.
+    #[must_use]
+    pub const fn problem(&self) -> XmlSyntaxProblem {
+        self.problem
+    }
+
+    /// The XML parser's error, when it found the problem.
+    ///
+    /// **Never log it**, and never put it in a response: its message quotes names, entity
+    /// references and text from the document.
+    #[must_use]
+    pub fn raw(&self) -> Option<&(dyn std::error::Error + Send + Sync + 'static)> {
+        self.raw
+            .as_ref()
+            .map(|error| error as &(dyn std::error::Error + Send + Sync + 'static))
+    }
+}
+
+impl fmt::Display for XmlSyntaxError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid XML: {}", self.problem)
+    }
+}
+
+impl fmt::Debug for XmlSyntaxError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("XmlSyntaxError")
+            .field("problem", &self.problem)
+            .field("has_raw", &self.raw.is_some())
+            .finish()
+    }
+}
+
+impl std::error::Error for XmlSyntaxError {}
+
+/// What is structurally wrong with a document ([`XmlSyntaxError::problem`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XmlSyntaxProblem {
+    /// The parser could not read the source.
+    Read,
+    /// The document does not follow the XML grammar.
+    Syntax,
+    /// The elements are not well-formed (a missing or mismatched end tag).
+    IllFormed,
+    /// An attribute is malformed or duplicated.
+    Attribute,
+    /// Text is not valid in the document's encoding.
+    Encoding,
+    /// A character or entity reference is invalid.
+    Reference,
+    /// A namespace declaration is invalid.
+    Namespace,
+    /// A prefix has no namespace binding.
+    UnknownPrefix {
+        /// Whose prefix: `element namespace` or `attribute namespace`.
+        of: &'static str,
+    },
+    /// An element appears where only text is allowed.
+    NestedElement,
+    /// More items than the document arena can index.
+    TooMany {
+        /// What there are too many of (`namespace scopes`, `XML attributes`).
+        what: &'static str,
+    },
+    /// A borrowed value lies outside the XML source.
+    OutsideSource,
+}
+
+impl fmt::Display for XmlSyntaxProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Safety(error) => write!(f, "XML safety error: {error}"),
-            Self::InvalidXml(message) => write!(f, "invalid XML: {message}"),
-            Self::InvalidData(message) => write!(f, "invalid XML data: {message}"),
-            Self::Io(error) => write!(f, "XML I/O error: {error}"),
+            Self::Read => f.write_str("the source could not be read"),
+            Self::Syntax => f.write_str("the document does not follow the XML grammar"),
+            Self::IllFormed => f.write_str("the elements are not well-formed"),
+            Self::Attribute => f.write_str("an attribute is malformed"),
+            Self::Encoding => f.write_str("text is not valid in the document encoding"),
+            Self::Reference => f.write_str("a character or entity reference is invalid"),
+            Self::Namespace => f.write_str("a namespace declaration is invalid"),
+            Self::UnknownPrefix { of } => write!(f, "the {of} prefix has no binding"),
+            Self::NestedElement => f.write_str("an element appears where only text is allowed"),
+            Self::TooMany { what } => write!(f, "too many {what}"),
+            Self::OutsideSource => f.write_str("a value lies outside the XML source"),
         }
     }
 }
 
-impl std::error::Error for XmlError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Safety(error) => Some(error),
-            Self::Io(error) => Some(error),
-            Self::InvalidXml(_) | Self::InvalidData(_) => None,
-        }
-    }
+/// Why a writer or reader operation was refused ([`XmlError::InvalidData`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XmlDataProblem {
+    /// `end_element` without an open element.
+    NoOpenElement,
+    /// Text outside the root element.
+    TextOutsideRoot,
+    /// CDATA outside the root element.
+    CdataOutsideRoot,
+    /// CDATA containing `]]>`.
+    CdataTerminator,
+    /// A comment containing `--` or ending with `-`.
+    CommentHyphens,
+    /// A processing instruction targeting `xml`.
+    ReservedProcessingInstruction,
+    /// A processing instruction containing `?>`.
+    ProcessingInstructionTerminator,
+    /// A validated subtree written without an open parent element.
+    SubtreeWithoutParent,
+    /// An unprefixed validated subtree element would inherit the writer's default namespace.
+    SubtreeInheritsDefaultNamespace,
+    /// The document has unclosed elements.
+    UnclosedElements,
+    /// The document has no complete root element.
+    NoRoot,
+    /// The document would have more than one root element.
+    MultipleRoots,
+    /// A validated subtree has a malformed attribute.
+    InvalidAttribute,
+    /// Two attributes have the same expanded name.
+    DuplicateAttribute,
+    /// An element prefix has no namespace binding.
+    UnboundElementPrefix,
+    /// An attribute prefix has no namespace binding.
+    UnboundAttributePrefix,
+    /// A namespace binding is reserved or malformed.
+    InvalidNamespaceBinding,
+    /// Two bindings of one prefix conflict.
+    ConflictingNamespaceBinding,
+    /// Two default namespace bindings conflict.
+    ConflictingDefaultNamespace,
+    /// A name is not an XML name.
+    InvalidName,
+    /// A value contains a character XML 1.0 forbids.
+    ForbiddenCharacter,
+    /// A status code is not a valid HTTP status.
+    InvalidStatusCode,
+    /// The stream reader's start buffer is incomplete.
+    IncompleteStartBuffer,
+    /// The operation needs the most recently read event to be a start tag.
+    NotAtStart,
 }
 
-impl From<XmlSafetyError> for XmlError {
-    fn from(error: XmlSafetyError) -> Self {
-        Self::Safety(error)
-    }
-}
-
-impl From<std::io::Error> for XmlError {
-    fn from(error: std::io::Error) -> Self {
-        Self::Io(error)
+impl fmt::Display for XmlDataProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoOpenElement => "end_element called without an open element",
+            Self::TextOutsideRoot => "text cannot appear outside the root",
+            Self::CdataOutsideRoot => "CDATA cannot appear outside the root",
+            Self::CdataTerminator => "CDATA contains `]]>`",
+            Self::CommentHyphens => "comment contains an XML-forbidden hyphen sequence",
+            Self::ReservedProcessingInstruction => "processing-instruction target cannot be `xml`",
+            Self::ProcessingInstructionTerminator => "processing instruction contains `?>`",
+            Self::SubtreeWithoutParent => "validated subtree requires an open parent element",
+            Self::SubtreeInheritsDefaultNamespace => {
+                "unprefixed validated subtree element would inherit the writer default namespace"
+            }
+            Self::UnclosedElements => "XML document has unclosed elements",
+            Self::NoRoot => "XML document has no complete root",
+            Self::MultipleRoots => "XML document cannot contain multiple roots",
+            Self::InvalidAttribute => "validated subtree has a malformed attribute",
+            Self::DuplicateAttribute => "duplicate expanded attribute",
+            Self::UnboundElementPrefix => "element prefix has no namespace binding",
+            Self::UnboundAttributePrefix => "attribute prefix has no namespace binding",
+            Self::InvalidNamespaceBinding => "invalid namespace binding",
+            Self::ConflictingNamespaceBinding => "conflicting XML namespace binding",
+            Self::ConflictingDefaultNamespace => "conflicting XML default namespace binding",
+            Self::InvalidName => "invalid XML name",
+            Self::ForbiddenCharacter => "value contains a character forbidden by XML 1.0",
+            Self::InvalidStatusCode => "invalid HTTP status code",
+            Self::IncompleteStartBuffer => "stream start buffer is incomplete",
+            Self::NotAtStart => "operation requires the most recently read event to be Start",
+        })
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wrapped_error_display_is_distinct_from_its_source() {
-        let safety = XmlError::Safety(XmlSafetyError::TextTooLarge);
-        assert_eq!(
-            safety.to_string(),
-            "XML safety error: XML text size exceeds the configured limit"
-        );
-        assert_eq!(
-            std::error::Error::source(&safety).map(ToString::to_string),
-            Some("XML text size exceeds the configured limit".into())
-        );
-
-        let io = XmlError::Io(std::io::Error::other("fixture failure"));
-        assert_eq!(io.to_string(), "XML I/O error: fixture failure");
-        assert_eq!(
-            std::error::Error::source(&io).map(ToString::to_string),
-            Some("fixture failure".into())
-        );
-    }
-}
+mod tests;

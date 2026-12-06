@@ -23,15 +23,38 @@ pub use object_key::{
     join_key_prefix, normalize_object_key, normalize_object_prefix, normalize_relative_key,
     strip_key_prefix,
 };
-pub use s3_config::{NormalizedS3Config, S3ConfigError, normalize_s3_endpoint_and_bucket};
+pub use s3_config::{
+    NormalizedS3Config, S3ConfigError, S3EndpointProblem, normalize_s3_endpoint_and_bucket,
+};
 
 /// Result type returned by storage core helpers.
 pub type Result<T> = std::result::Result<T, StorageCoreError>;
 
-/// Errors produced by storage core helpers.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// Errors produced by storage core helpers. `Display` never shows the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum StorageCoreError {
     /// The object key is not a safe relative storage path.
-    #[error("{0}")]
-    InvalidObjectKey(String),
+    #[error("invalid object key: {0}")]
+    InvalidObjectKey(ObjectKeyProblem),
+}
+
+/// Why an object key or prefix was refused ([`StorageCoreError::InvalidObjectKey`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectKeyProblem {
+    /// A segment is `..` (after `\` is read as `/`).
+    ParentSegment,
+    /// The first segment is a Windows drive prefix (`C:`).
+    DrivePrefix,
+    /// The key is empty or root-like, so it would target the storage namespace root.
+    NamespaceRoot,
+}
+
+impl std::fmt::Display for ObjectKeyProblem {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::ParentSegment => "it contains a parent-directory segment",
+            Self::DrivePrefix => "it starts with a drive prefix",
+            Self::NamespaceRoot => "it targets the storage namespace root",
+        })
+    }
 }

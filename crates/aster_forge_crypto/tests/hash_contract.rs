@@ -96,7 +96,7 @@ fn public_detailed_verification_marks_old_default_for_rehash() {
 fn public_error_and_hmac_contracts_remain_stable() {
     assert!(matches!(
         verify_password("password", "not-a-phc-string"),
-        Err(CryptoError::PasswordHash(_))
+        Err(CryptoError::MalformedPasswordHash(_))
     ));
     assert_eq!(
         hmac_sha256_hex(&[0x0b; 20], b"Hi There").unwrap(),
