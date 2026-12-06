@@ -318,3 +318,85 @@ fn opening_creates_the_directory_and_reports_failure() {
         .expect_err("a directory is not a log file");
     assert!(temp.path().join("aster.2020-01-31.log").exists());
 }
+
+/// A failure is reported once for each newer period that fails, not again for an older one after
+/// the clock steps back; the open file keeps every write meanwhile.
+#[cfg(unix)]
+#[test]
+fn a_failure_is_reported_once_per_newer_period() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temp = TempDir::new("rotating-report");
+    let mut file =
+        RotatingFile::open_at(temp.path().to_path_buf(), daily("aster.log"), Some(1), T0)
+            .expect("open");
+    for next in ["aster.2020-02-02.log", "aster.2020-02-03.log"] {
+        std::fs::write(temp.path().join(next), "").expect("next file");
+        let read_only = std::fs::Permissions::from_mode(0o444);
+        std::fs::set_permissions(temp.path().join(next), read_only).expect("read-only");
+    }
+    if std::fs::OpenOptions::new()
+        .append(true)
+        .open(temp.path().join("aster.2020-02-02.log"))
+        .is_ok()
+    {
+        eprintln!("skipped: this user (root) opens read-only files for writing");
+        return;
+    }
+    file.write_at(NEXT_DAY, b"one\n").expect("write");
+    assert_eq!(file.failed, Some(2_020_020_200));
+    file.write_at(NEXT_DAY + 86_400, b"two\n").expect("write");
+    assert_eq!(file.failed, Some(2_020_020_300));
+    file.write_at(NEXT_DAY + 60, b"three\n").expect("write");
+    assert_eq!(
+        file.failed,
+        Some(2_020_020_300),
+        "the older period is not reported again"
+    );
+    assert_eq!(file.open, "aster.2020-02-01.log");
+    assert_eq!(
+        read(temp.path(), "aster.2020-02-01.log"),
+        "one\ntwo\nthree\n"
+    );
+}
+
+/// A dated file that is a symbolic link is refused, at open and at rotation: it could point at
+/// another dated file, which retention would delete while it is open.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_dated_file_is_refused() {
+    let temp = TempDir::new("rotating-symlink");
+    touch(temp.path(), &["aster.2020-01-31.log"]);
+    std::os::unix::fs::symlink(
+        temp.path().join("aster.2020-01-31.log"),
+        temp.path().join("aster.2020-02-01.log"),
+    )
+    .expect("symlink");
+    let error = RotatingFile::open_at(temp.path().to_path_buf(), daily("aster.log"), Some(1), T0)
+        .expect_err("a symlink is refused");
+    assert!(error.to_string().contains("symbolic link"), "{error}");
+    assert!(temp.path().join("aster.2020-01-31.log").exists());
+
+    // At rotation the open file is kept and nothing is pruned.
+    std::fs::remove_file(temp.path().join("aster.2020-02-01.log")).expect("unlink");
+    let mut file =
+        RotatingFile::open_at(temp.path().to_path_buf(), daily("aster.log"), Some(2), T0)
+            .expect("open");
+    std::os::unix::fs::symlink(
+        temp.path().join("aster.2020-01-31.log"),
+        temp.path().join("aster.2020-02-02.log"),
+    )
+    .expect("symlink");
+    file.write_at(NEXT_DAY, b"one\n").expect("write");
+    assert_eq!(file.open, "aster.2020-02-01.log");
+    assert_eq!(file.failed, Some(2_020_020_200));
+    assert_eq!(
+        names(temp.path()),
+        [
+            "aster.2020-01-31.log",
+            "aster.2020-02-01.log",
+            "aster.2020-02-02.log"
+        ]
+    );
+    assert_eq!(read(temp.path(), "aster.2020-01-31.log"), "old\n");
+}

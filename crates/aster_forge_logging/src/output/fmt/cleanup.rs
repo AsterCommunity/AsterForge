@@ -43,8 +43,10 @@ pub(crate) fn prune(
     if rotated.len() <= others {
         return Ok(());
     }
-    rotated.sort_unstable_by_key(|(key, _)| std::cmp::Reverse(*key));
-    for (_, path) in rotated.into_iter().skip(others) {
+    // Oldest first, so a failure part way leaves the newer files.
+    rotated.sort_unstable_by_key(|(key, _)| *key);
+    let surplus = rotated.len() - others;
+    for (_, path) in rotated.into_iter().take(surplus) {
         match std::fs::remove_file(&path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}

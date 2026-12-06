@@ -28,11 +28,25 @@ pub(crate) fn open_append(path: &Path) -> io::Result<File> {
     })
 }
 
+/// Opens a dated file for appending. A symbolic link is refused: it could point at another dated
+/// file of this output, which retention, matching by name, would then delete while it is open.
+fn open_dated(path: &Path) -> io::Result<File> {
+    if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a dated log file must not be a symbolic link; retention cannot tell it from the file \
+             it points to",
+        ));
+    }
+    open_append(path)
+}
+
 /// A dated output's file, rotated at each period boundary (UTC), with optional retention.
 ///
 /// The open file changes only when a write at or past the boundary opens the next period's file.
 /// When that open fails the output keeps writing the file it has, reports the failure on stderr
-/// once per period, and tries again on every later write: the writes run on the non-blocking
+/// once for each newer period that fails (not again for an older one after the clock steps
+/// back), and tries again on every later write: the writes run on the non-blocking
 /// worker thread, so a failing `open` costs no request thread anything, and the rotation recovers
 /// with the first write after the cause is fixed instead of a whole period later. Retention runs
 /// only after a successful open, and never deletes the open file. A clock stepped back keeps the
@@ -48,7 +62,7 @@ pub(crate) struct RotatingFile {
     open: String,
     /// The boundary at or after which a write opens the next period's file.
     next_rotation: u64,
-    /// The date key of the next file whose open failed and was reported, until one succeeds.
+    /// The newest date key whose open failed and was reported, until an open succeeds.
     failed: Option<u64>,
 }
 
@@ -69,7 +83,7 @@ impl RotatingFile {
         now: u64,
     ) -> io::Result<Self> {
         let open = name.file_name(name.key_at(now));
-        let file = open_append(&directory.join(&open))?;
+        let file = open_dated(&directory.join(&open))?;
         let rotating = Self {
             next_rotation: next_boundary(now, name.period_seconds()),
             directory,
@@ -95,7 +109,7 @@ impl RotatingFile {
     fn rotate(&mut self, now: u64) {
         let key = self.name.key_at(now);
         let next = self.name.file_name(key);
-        match open_append(&self.directory.join(&next)) {
+        match open_dated(&self.directory.join(&next)) {
             Ok(file) => {
                 // Writes to a `File` are unbuffered; the old one has nothing left to flush.
                 self.file = file;
@@ -110,7 +124,7 @@ impl RotatingFile {
                 }
             }
             Err(error) => {
-                if self.failed != Some(key) {
+                if self.failed.is_none_or(|reported| key > reported) {
                     self.failed = Some(key);
                     report(format_args!(
                         "opening log file `{}` failed, still writing `{}`: {error}",

@@ -82,8 +82,9 @@ cutover: stop old instances before the new one migrates. (#139)
     steps back behind newer files; tracing-appender's own pruning, which also matched neighbours
     such as `aster.backup.log`, is off. Forge rotates the files itself, with the same names
     tracing-appender's rolling appender gave them: when the next period's file cannot be opened,
-    the output keeps writing the current file, reports it on stderr once per period, retries on
-    later writes and prunes nothing until the rotation succeeds.
+    the output keeps writing the current file, reports it on stderr once per failing period,
+    retries on later writes and prunes nothing until the rotation succeeds. A dated file that is
+    a symbolic link is refused, as retention could not tell it from its target.
   - `validate()` allows at most one output of each kind (console, file, log): a second file
     output is refused with `DuplicateOutput`, like a second console. A file name ending in `.` is
     refused (`FilePath`).
