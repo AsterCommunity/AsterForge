@@ -3,13 +3,10 @@
 //! key (the `MySQL` affected-rows trap), and every witness is a lock another transaction waits
 //! for. `SQLite` always; `PostgreSQL` and `MySQL` with `database-container-tests`.
 
-use aster_forge_db::lock::{LockedOne, LockingSelect as _, ensure_locked, insert_locked};
-use aster_forge_db::transaction::{self, with_transaction};
-use aster_forge_db::{DatabaseErrorKind, DbError};
-use sea_orm::{
-    ColumnTrait as _, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, NotSet,
-    QueryFilter as _, Set,
-};
+use aster_forge_db::DbError;
+use aster_forge_db::lock::insert_locked;
+use aster_forge_db::transaction::with_transaction;
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, NotSet, Set};
 
 mod keyed {
     use sea_orm::entity::prelude::*;
@@ -130,76 +127,6 @@ async fn taken_keys_write_nothing_and_keep_the_transaction(db: &DatabaseConnecti
     );
 }
 
-/// What the holder's witness stands for blocks the contender, which fails with a lock timeout
-/// instead of reading or writing through it: an uncommitted insert, an ensured row and a found
-/// row.
-async fn witnesses_are_locks(db: &DatabaseConnection, contender: &DatabaseConnection, short: &str) {
-    let contend = async |op: &'static str| {
-        let error = with_transaction(contender, async |txn| {
-            txn.execute_unprepared(short).await.map_err(DbError::from)?;
-            match op {
-                "insert" => drop(insert_locked(txn, keyed_row("held", "held")).await?),
-                "ensure" => {
-                    drop(ensure_locked(txn, keyed_row("x", "x"), [keyed::Column::Key]).await?)
-                }
-                _ => drop(
-                    keyed::Entity::find()
-                        .filter(keyed::Column::Key.eq("x"))
-                        .one_for_update(txn)
-                        .await?,
-                ),
-            }
-            Ok::<_, DbError>(())
-        })
-        .await
-        .expect_err(op);
-        assert_eq!(
-            error.database_error_kind(),
-            Some(DatabaseErrorKind::LockTimeout),
-            "{op}: {error}"
-        );
-    };
-
-    let holder = transaction::begin(db).await.expect("begin");
-    let inserted = insert_locked(&holder, keyed_row("held", "held"))
-        .await
-        .expect("insert")
-        .expect("fresh");
-    contend("insert").await;
-    drop(inserted);
-    transaction::rollback(holder).await.expect("rollback");
-
-    with_transaction(db, async |txn| {
-        drop(insert_locked(txn, keyed_row("x", "x")).await?);
-        Ok::<_, DbError>(())
-    })
-    .await
-    .expect("row x");
-    let holder = transaction::begin(db).await.expect("begin");
-    let ensured = ensure_locked(&holder, keyed_row("x", "other"), [keyed::Column::Key])
-        .await
-        .expect("ensure an existing row");
-    contend("ensure").await;
-    contend("lock").await;
-    drop(ensured);
-    transaction::rollback(holder).await.expect("rollback");
-
-    let holder = transaction::begin(db).await.expect("begin");
-    let LockedOne::Found(found) = keyed::Entity::find()
-        .filter(keyed::Column::Key.eq("x"))
-        .one_for_update(&holder)
-        .await
-        .expect("lock")
-    else {
-        panic!("row x exists");
-    };
-    assert_eq!(found.row().alias, "x", "ensure kept the existing row");
-    contend("ensure").await;
-    contend("lock").await;
-    drop(found);
-    transaction::rollback(holder).await.expect("rollback");
-}
-
 #[tokio::test]
 async fn sqlite_taken_keys_write_nothing() {
     let db = sea_orm::Database::connect("sqlite::memory:")
@@ -212,13 +139,98 @@ async fn sqlite_taken_keys_write_nothing() {
 
 #[cfg(feature = "database-container-tests")]
 mod containers {
+    use aster_forge_db::lock::{LockedOne, LockingSelect as _, ensure_locked, insert_locked};
+    use aster_forge_db::transaction::{self, with_transaction};
+    use aster_forge_db::{DatabaseErrorKind, DbError};
     use aster_forge_test::mysql::MysqlTestContainer;
     use aster_forge_test::postgres::PostgresTestContainer;
     use aster_forge_test::suite::TestContainerSuite;
-    use sea_orm::ConnectionTrait as _;
+    use sea_orm::{
+        ColumnTrait as _, ConnectionTrait as _, DatabaseConnection, EntityTrait as _,
+        QueryFilter as _,
+    };
 
     fn suite() -> TestContainerSuite {
         TestContainerSuite::new("asterforge-db-lock-witness")
+    }
+
+    /// What the holder's witness stands for blocks the contender, which fails with a lock timeout
+    /// instead of reading or writing through it: an uncommitted insert, an ensured row and a found
+    /// row.
+    async fn witnesses_are_locks(
+        db: &DatabaseConnection,
+        contender: &DatabaseConnection,
+        short: &str,
+    ) {
+        let contend = async |op: &'static str| {
+            let error = with_transaction(contender, async |txn| {
+                txn.execute_unprepared(short).await.map_err(DbError::from)?;
+                match op {
+                    "insert" => drop(insert_locked(txn, super::keyed_row("held", "held")).await?),
+                    "ensure" => drop(
+                        ensure_locked(txn, super::keyed_row("x", "x"), [super::keyed::Column::Key])
+                            .await?,
+                    ),
+                    _ => drop(
+                        super::keyed::Entity::find()
+                            .filter(super::keyed::Column::Key.eq("x"))
+                            .one_for_update(txn)
+                            .await?,
+                    ),
+                }
+                Ok::<_, DbError>(())
+            })
+            .await
+            .expect_err(op);
+            assert_eq!(
+                error.database_error_kind(),
+                Some(DatabaseErrorKind::LockTimeout),
+                "{op}: {error}"
+            );
+        };
+
+        let holder = transaction::begin(db).await.expect("begin");
+        let inserted = insert_locked(&holder, super::keyed_row("held", "held"))
+            .await
+            .expect("insert")
+            .expect("fresh");
+        contend("insert").await;
+        drop(inserted);
+        transaction::rollback(holder).await.expect("rollback");
+
+        with_transaction(db, async |txn| {
+            drop(insert_locked(txn, super::keyed_row("x", "x")).await?);
+            Ok::<_, DbError>(())
+        })
+        .await
+        .expect("row x");
+        let holder = transaction::begin(db).await.expect("begin");
+        let ensured = ensure_locked(
+            &holder,
+            super::keyed_row("x", "other"),
+            [super::keyed::Column::Key],
+        )
+        .await
+        .expect("ensure an existing row");
+        contend("ensure").await;
+        contend("lock").await;
+        drop(ensured);
+        transaction::rollback(holder).await.expect("rollback");
+
+        let holder = transaction::begin(db).await.expect("begin");
+        let LockedOne::Found(found) = super::keyed::Entity::find()
+            .filter(super::keyed::Column::Key.eq("x"))
+            .one_for_update(&holder)
+            .await
+            .expect("lock")
+        else {
+            panic!("row x exists");
+        };
+        assert_eq!(found.row().alias, "x", "ensure kept the existing row");
+        contend("ensure").await;
+        contend("lock").await;
+        drop(found);
+        transaction::rollback(holder).await.expect("rollback");
     }
 
     #[tokio::test]
@@ -229,7 +241,7 @@ mod containers {
         let contender = database.connect().await;
         super::create_tables(&db).await;
         super::taken_keys_write_nothing_and_keep_the_transaction(&db).await;
-        super::witnesses_are_locks(&db, &contender, "SET LOCAL lock_timeout = '200ms'").await;
+        witnesses_are_locks(&db, &contender, "SET LOCAL lock_timeout = '200ms'").await;
         contender.close().await.expect("close");
         db.close().await.expect("close");
         database.cleanup().await;
@@ -254,8 +266,7 @@ mod containers {
             .expect("mysql");
         super::create_tables(&db).await;
         super::taken_keys_write_nothing_and_keep_the_transaction(&db).await;
-        super::witnesses_are_locks(&db, &contender, "SET SESSION innodb_lock_wait_timeout = 1")
-            .await;
+        witnesses_are_locks(&db, &contender, "SET SESSION innodb_lock_wait_timeout = 1").await;
         contender.close().await.expect("close");
         db.close().await.expect("close");
         root.execute_unprepared(&format!("DROP DATABASE `{name}`"))

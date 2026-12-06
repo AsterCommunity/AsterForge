@@ -127,6 +127,30 @@ async fn count_rows(db: &DatabaseConnection, table: &str) -> i64 {
     .expect("count value")
 }
 
+/// A store over `db` whose clock reads `now` (#286): what `current_holder` reads.
+async fn store_reading(db: &DatabaseConnection, now: DateTime<Utc>) -> RuntimeLeaseDbStore {
+    let ready = SchemaPreflight::new(db)
+        .require::<RuntimeLeaseDbStore>()
+        .run()
+        .await
+        .expect("preflight")
+        .with_clock(std::sync::Arc::new(ManualClock::new(now)));
+    RuntimeLeaseDbStore::connect(&ready).expect("store")
+}
+
+/// Who holds `lease` when the store's clock reads `now`.
+async fn holder_at(
+    db: &DatabaseConnection,
+    lease: &str,
+    now: DateTime<Utc>,
+) -> Option<RuntimeLeaseOwner> {
+    store_reading(db, now)
+        .await
+        .current_holder(lease)
+        .await
+        .expect("current_holder reads")
+}
+
 /// The runtime set plus a product table for guarded writes.
 async fn migrated(database: &TestDatabase) -> RuntimeLeaseDbStore {
     let store =

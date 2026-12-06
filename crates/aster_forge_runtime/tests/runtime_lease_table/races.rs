@@ -17,33 +17,6 @@ pub(super) async fn races_store(db: &DatabaseConnection) -> RuntimeLeaseDbStore 
     RuntimeLeaseDbStore::connect(&ready).expect("store")
 }
 
-/// A store over `db` whose clock reads `now` (#286): what `current_holder` reads.
-pub(super) async fn store_reading(
-    db: &DatabaseConnection,
-    now: DateTime<Utc>,
-) -> RuntimeLeaseDbStore {
-    let ready = SchemaPreflight::new(db)
-        .require::<RuntimeLeaseDbStore>()
-        .run()
-        .await
-        .expect("preflight")
-        .with_clock(std::sync::Arc::new(ManualClock::new(now)));
-    RuntimeLeaseDbStore::connect(&ready).expect("store")
-}
-
-/// Who holds `lease` when the store's clock reads `now`.
-pub(super) async fn holder_at(
-    db: &DatabaseConnection,
-    lease: &str,
-    now: DateTime<Utc>,
-) -> Option<RuntimeLeaseOwner> {
-    store_reading(db, now)
-        .await
-        .current_holder(lease)
-        .await
-        .expect("current_holder reads")
-}
-
 pub(super) async fn reset(db: &DatabaseConnection) {
     db.execute_unprepared("DELETE FROM aster_forge_runtime_leases")
         .await
