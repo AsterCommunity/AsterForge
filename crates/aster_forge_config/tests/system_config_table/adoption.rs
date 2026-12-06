@@ -456,7 +456,12 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     let error = run_product_migrations::<Adopted>(db, config_set(), &lock())
         .await
         .expect_err("unique conflict");
-    assert!(error.to_string().contains("collide"), "{error}");
+    // The import's refusal is the migration's own `DbErr`, behind the never-log accessor.
+    assert!(
+        matches!(&error, ForgeMigrationsError::ProductMigrations(driver)
+            if driver.driver().to_string().contains("collide")),
+        "{error:?}"
+    );
     assert_eq!(
         rows(db, "system_config", COLUMNS, "id").await,
         config_before

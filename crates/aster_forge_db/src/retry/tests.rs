@@ -1,5 +1,5 @@
 use super::*;
-use crate::{DatabaseErrorKind, DriverStage};
+use crate::DatabaseErrorKind;
 use sea_orm::{ConnAcquireErr, DbErr, RuntimeErr};
 use std::sync::{
     Arc,
@@ -107,7 +107,7 @@ async fn a_connection_lost_during_a_statement_is_not_retried() {
     let DbError::Driver(driver) = &error else {
         panic!("expected a driver error, got {error:?}");
     };
-    assert_eq!(driver.stage(), DriverStage::Operation);
+    assert_eq!(driver.stage(), crate::DriverStage::Operation);
     assert_eq!(attempts, 1);
 }
 

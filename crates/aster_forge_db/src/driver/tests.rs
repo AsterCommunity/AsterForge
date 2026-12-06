@@ -1,6 +1,8 @@
-use super::{DriverCode, DriverError, DriverStage, SqlState};
-use crate::{DatabaseErrorKind, DbError};
+use super::{DriverError, DriverStage, SqlState};
+use crate::DbError;
 use sea_orm::{ConnAcquireErr, DbErr, RuntimeErr};
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+use {super::DriverCode, crate::DatabaseErrorKind};
 
 /// Text no `Display` or `Debug` of a [`DriverError`] may contain.
 const SECRET: &str = "hunter2-secret";
