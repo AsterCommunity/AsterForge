@@ -152,6 +152,17 @@ services = ["postgres", "mysql"]
 tests = ["lock_wait"]
 checks = ["test"]
 
+# Lost connections against real servers (#288): a session the server ends mid-transaction is
+# `ConnectionLost` on the next statement (`pg_terminate_backend`, `KILL CONNECTION`, `MySQL`'s
+# `wait_timeout` and `SHUTDOWN` of a throwaway server), and the commit after it is unknown on
+# `MySQL`, a known failure on `PostgreSQL` (`connection_lost`).
+[[package.metadata.aster-forge.test]]
+name = "connection-lost"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["connection_lost"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
 # The default backend (rustls with aws-lc-rs); `test-support` and `database-container-tests` are
 # test-only.
@@ -221,6 +232,8 @@ aster_forge_utils = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres", "logs"] }
 futures.workspace = true
 serde_json.workspace = true
+# The throwaway server `tests/connection_lost.rs` shuts down (never a suite's shared one).
+testcontainers.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 uuid.workspace = true
 
@@ -253,6 +266,11 @@ required-features = ["database-container-tests"]
 [[test]]
 name = "transaction_backends"
 path = "tests/transaction_backends.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "connection_lost"
+path = "tests/connection_lost.rs"
 required-features = ["database-container-tests"]
 
 [[test]]

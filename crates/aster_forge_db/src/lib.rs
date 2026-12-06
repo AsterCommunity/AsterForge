@@ -81,6 +81,17 @@ pub enum DatabaseErrorKind {
     UniqueConstraint,
     /// A foreign-key constraint rejected the operation.
     ForeignKeyConstraint,
+    /// The connection to the server was lost: the socket closed or broke (`std::io::Error` kinds
+    /// `UnexpectedEof`, `ConnectionReset`, `ConnectionAborted`, `BrokenPipe`, `NotConnected`), or
+    /// the server ended the session (`PostgreSQL` SQLSTATE `57P01` `admin_shutdown`, `57P02`
+    /// `crash_shutdown`, `57P03` `cannot_connect_now`; `MySQL` `1053` server shutdown, `4031`
+    /// disconnected for inactivity).
+    ///
+    /// Not a transient locking conflict and not retried by [`DbError::is_retryable`]: whether the
+    /// statement in flight ran is unknown, so replaying a non-idempotent autocommit write could
+    /// apply it twice. A caller whose writes are idempotent (an idempotency key, an upsert by key)
+    /// opts in to retrying it; a lost `COMMIT` is [`DbError::CommitOutcomeUnknown`] with this kind.
+    ConnectionLost,
 }
 
 impl DatabaseErrorKind {
@@ -111,8 +122,10 @@ pub fn database_error_kind(error: &sea_orm::DbErr) -> Option<DatabaseErrorKind> 
             | DbErr::Query(RuntimeErr::SqlxError(error)) => error.as_ref(),
             _ => return None,
         };
-        let sea_orm::sqlx::Error::Database(database_error) = sqlx_error else {
-            return None;
+        let database_error = match sqlx_error {
+            sea_orm::sqlx::Error::Database(database_error) => database_error,
+            sea_orm::sqlx::Error::Io(io_error) => return connection_lost(io_error.kind()),
+            _ => return None,
         };
 
         let constraint = match database_error.kind() {
@@ -152,6 +165,30 @@ pub fn database_error_kind(error: &sea_orm::DbErr) -> Option<DatabaseErrorKind> 
     }
 }
 
+/// A socket error that means the connection is gone, by its [`std::io::ErrorKind`] alone (never
+/// its message, which differs per platform and locale). Other kinds (a refused or timed-out
+/// connect, for instance) are not a lost connection: nothing was connected.
+#[cfg_attr(
+    not(any(test, feature = "sqlite", feature = "postgres", feature = "mysql")),
+    expect(
+        dead_code,
+        reason = "a build without a backend has no driver error to classify"
+    )
+)]
+fn connection_lost(kind: std::io::ErrorKind) -> Option<DatabaseErrorKind> {
+    use std::io::ErrorKind;
+
+    matches!(
+        kind,
+        ErrorKind::UnexpectedEof
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
+            | ErrorKind::NotConnected
+    )
+    .then_some(DatabaseErrorKind::ConnectionLost)
+}
+
 /// The classification from the driver's constraint kind and each backend's native code. It names
 /// no driver type, so it is the same in every build.
 #[cfg_attr(
@@ -174,6 +211,9 @@ fn database_error_kind_from_signals(
         match number {
             1205 => return Some(DatabaseErrorKind::LockTimeout),
             1213 => return Some(DatabaseErrorKind::Deadlock),
+            // ER_SERVER_SHUTDOWN and ER_CLIENT_INTERACTION_TIMEOUT: the server ends the session
+            // (`tests/connection_lost.rs` triggers both).
+            1053 | 4031 => return Some(DatabaseErrorKind::ConnectionLost),
             _ => {}
         }
     }
@@ -182,6 +222,9 @@ fn database_error_kind_from_signals(
             "40P01" => return Some(DatabaseErrorKind::Deadlock),
             "40001" => return Some(DatabaseErrorKind::SerializationFailure),
             "55P03" => return Some(DatabaseErrorKind::LockTimeout),
+            // admin_shutdown (`pg_terminate_backend`, a shutdown), crash_shutdown,
+            // cannot_connect_now: class 57, the server ended the session.
+            "57P01" | "57P02" | "57P03" => return Some(DatabaseErrorKind::ConnectionLost),
             _ => {}
         }
     }
@@ -318,10 +361,12 @@ impl DbError {
 
     /// Returns whether the error is considered retryable by `retry::with_retry`.
     ///
-    /// Only connection failures and driver-classified transient locking conflicts
-    /// (deadlock, serialization failure, lock timeout) qualify. Unclassified operation
-    /// errors are not retried: without a driver classification there is no evidence the
-    /// operation failed in a retry-safe way, so callers see the failure immediately.
+    /// Only connection failures before any statement ran ([`Self::DatabaseConnection`]) and
+    /// driver-classified transient locking conflicts (deadlock, serialization failure, lock
+    /// timeout) qualify. Unclassified operation errors are not retried: without a driver
+    /// classification there is no evidence the operation failed in a retry-safe way, so callers
+    /// see the failure immediately. Nor is [`DatabaseErrorKind::ConnectionLost`]: the statement
+    /// may have run; callers whose writes are idempotent opt in to retrying it.
     #[must_use]
     pub fn is_retryable(&self) -> bool {
         match self {
@@ -333,7 +378,13 @@ impl DbError {
 }
 
 impl From<sea_orm::DbErr> for DbError {
+    /// `DbErr::Conn` (connecting, or a connection the pool could not hand out) is
+    /// [`DbError::DatabaseConnection`]: no statement ran, as [`retry::is_retryable_sea_orm_error`]
+    /// also assumes. Every other error keeps its driver classification.
     fn from(value: sea_orm::DbErr) -> Self {
+        if matches!(value, sea_orm::DbErr::Conn(_)) {
+            return Self::database_connection(value);
+        }
         match database_error_kind(&value) {
             Some(kind) => Self::database_operation_classified(value, kind),
             None => Self::database_operation(value),
@@ -342,162 +393,4 @@ impl From<sea_orm::DbErr> for DbError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{DatabaseErrorKind, DbError, database_error_kind_from_signals};
-
-    #[test]
-    fn database_error_kind_covers_common_driver_signals() {
-        assert_eq!(
-            database_error_kind_from_signals(None, Some(1213), None, None),
-            Some(DatabaseErrorKind::Deadlock)
-        );
-        assert_eq!(
-            database_error_kind_from_signals(None, Some(1205), None, None),
-            Some(DatabaseErrorKind::LockTimeout)
-        );
-        assert_eq!(
-            database_error_kind_from_signals(None, None, Some("40P01"), None),
-            Some(DatabaseErrorKind::Deadlock)
-        );
-        assert_eq!(
-            database_error_kind_from_signals(None, None, Some("40001"), None),
-            Some(DatabaseErrorKind::SerializationFailure)
-        );
-        assert_eq!(
-            database_error_kind_from_signals(None, None, Some("55P03"), None),
-            Some(DatabaseErrorKind::LockTimeout)
-        );
-    }
-
-    #[test]
-    fn database_error_kind_covers_sqlite_busy_and_locked_families() {
-        // SQLITE_BUSY = 5 and SQLITE_LOCKED = 6, including extended variants whose
-        // high byte carries extra context (e.g. SQLITE_BUSY_SNAPSHOT = 517).
-        for code in [5, 6, 261, 517, 262] {
-            assert_eq!(
-                database_error_kind_from_signals(None, None, None, Some(code)),
-                Some(DatabaseErrorKind::LockTimeout),
-                "sqlite code {code} should classify as a lock timeout"
-            );
-        }
-        // SQLITE_ERROR = 1 and SQLITE_CONSTRAINT = 19 carry no retryable locking meaning.
-        for code in [1, 19, 0] {
-            assert_eq!(
-                database_error_kind_from_signals(None, None, None, Some(code)),
-                None,
-                "sqlite code {code} should stay unclassified"
-            );
-        }
-    }
-
-    #[test]
-    fn database_error_kind_prefers_cross_backend_constraint_kind() {
-        assert_eq!(
-            database_error_kind_from_signals(
-                Some(DatabaseErrorKind::UniqueConstraint),
-                Some(1213),
-                None,
-                None,
-            ),
-            Some(DatabaseErrorKind::UniqueConstraint)
-        );
-        assert_eq!(
-            database_error_kind_from_signals(
-                Some(DatabaseErrorKind::ForeignKeyConstraint),
-                None,
-                None,
-                None
-            ),
-            Some(DatabaseErrorKind::ForeignKeyConstraint)
-        );
-        // A SQLite locking code must not override a cross-backend constraint kind.
-        assert_eq!(
-            database_error_kind_from_signals(
-                Some(DatabaseErrorKind::UniqueConstraint),
-                None,
-                None,
-                Some(5)
-            ),
-            Some(DatabaseErrorKind::UniqueConstraint)
-        );
-    }
-
-    #[test]
-    fn database_error_kind_ignores_unknown_or_non_driver_signals() {
-        assert_eq!(
-            database_error_kind_from_signals(None, Some(9999), Some("99999"), None,),
-            None
-        );
-        assert_eq!(
-            super::database_error_kind(&sea_orm::DbErr::Custom("not a driver error".to_string())),
-            None
-        );
-    }
-
-    #[test]
-    fn db_error_constructors_preserve_messages() {
-        assert_eq!(
-            DbError::database_connection("offline").to_string(),
-            "database connection error: offline"
-        );
-        assert_eq!(
-            DbError::database_operation("bad query").to_string(),
-            "database operation error: bad query"
-        );
-        assert_eq!(
-            DbError::non_retryable("invalid config").to_string(),
-            "non-retryable error: invalid config"
-        );
-        assert_eq!(DbError::RetryExhausted.to_string(), "retry exhausted");
-    }
-
-    #[test]
-    fn retryable_classification_matches_error_kind() {
-        assert!(DbError::database_connection("offline").is_retryable());
-        for kind in [
-            DatabaseErrorKind::Deadlock,
-            DatabaseErrorKind::SerializationFailure,
-            DatabaseErrorKind::LockTimeout,
-        ] {
-            assert!(
-                DbError::database_operation_classified("conflict", kind).is_retryable(),
-                "{kind:?} should be retryable"
-            );
-        }
-        // Unclassified operation errors carry no evidence of retry safety.
-        assert!(!DbError::database_operation("locked").is_retryable());
-        for kind in [
-            DatabaseErrorKind::UniqueConstraint,
-            DatabaseErrorKind::ForeignKeyConstraint,
-        ] {
-            assert!(
-                !DbError::database_operation_classified("constraint", kind).is_retryable(),
-                "{kind:?} should not be retryable"
-            );
-        }
-        assert!(!DbError::RetryExhausted.is_retryable());
-        assert!(!DbError::non_retryable("invalid config").is_retryable());
-    }
-
-    #[test]
-    fn commit_outcome_unknown_preserves_kind_and_marker() {
-        let error = DbError::commit_outcome_unknown(
-            "connection lost after COMMIT",
-            Some(DatabaseErrorKind::Deadlock),
-        );
-        assert!(error.commit_outcome_is_unknown());
-        assert_eq!(
-            error.database_error_kind(),
-            Some(DatabaseErrorKind::Deadlock)
-        );
-        assert!(!error.is_retryable());
-    }
-
-    #[test]
-    fn sea_orm_errors_are_mapped_to_operation_errors() {
-        let error = DbError::from(sea_orm::DbErr::Custom("custom failure".to_string()));
-
-        assert!(matches!(error, DbError::DatabaseOperation(_)));
-        assert!(error.to_string().contains("custom failure"));
-    }
-}
+mod tests;

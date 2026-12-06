@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use aster_forge_db::DatabaseErrorKind;
 use aster_forge_runtime::{
     BufferFlushError, BufferStopReport, BufferedBatchConfig, BufferedWriterEvent,
     BufferedWriterSnapshot, BufferedWriterState, ManagedBatchWriter, OverflowPolicy,
@@ -450,6 +451,14 @@ fn classify_failure(error: AuditLogStoreError) -> WriteFailure<AuditLogStoreErro
             WriteFailureClass::UnknownCommit
         }
         AuditLogStoreError::Database(error) if error.is_retryable() => WriteFailureClass::Retryable,
+        // A connection lost mid-batch (a database restart or failover) may have stored some of
+        // the batch. Every entry carries its idempotency key, so the replay stores the rest and
+        // finds the stored ones; `is_retryable` leaves this to callers whose writes are idempotent.
+        AuditLogStoreError::Database(error)
+            if error.database_error_kind() == Some(DatabaseErrorKind::ConnectionLost) =>
+        {
+            WriteFailureClass::Retryable
+        }
         // A conflict is a product bug (one key for two entries): retrying cannot fix it.
         AuditLogStoreError::Database(_)
         | AuditLogStoreError::InvalidEntry { .. }
@@ -558,7 +567,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aster_forge_db::{DatabaseErrorKind, DbError};
+    use aster_forge_db::DbError;
     use aster_forge_runtime::WriteFailureCause;
     use aster_forge_utils::idempotency_key::IdempotencyKey;
 
@@ -735,5 +744,57 @@ mod tests {
             classify_failure(AuditLogStoreError::IdempotencyConflict).class,
             WriteFailureClass::Permanent
         );
+    }
+
+    /// A lost connection is retried (each entry's idempotency key makes the replay safe), unless
+    /// it lost a COMMIT, which stays an unknown commit; an unclassified driver error stays
+    /// permanent (#288).
+    #[test]
+    fn a_lost_connection_is_retryable_but_a_lost_commit_stays_unknown() {
+        let lost = classify_failure(AuditLogStoreError::Database(
+            DbError::database_operation_classified(
+                "expected to read 4 bytes, got 0 bytes at EOF",
+                DatabaseErrorKind::ConnectionLost,
+            ),
+        ));
+        assert_eq!(lost.class, WriteFailureClass::Retryable);
+        let WriteFailureCause::Persistence(error) = lost.cause else {
+            panic!("original error missing")
+        };
+        let AuditLogStoreError::Database(error) = &*error else {
+            panic!("database error expected")
+        };
+        assert!(!error.is_retryable(), "the writer opts in, not DbError");
+        assert_eq!(
+            classify_failure(AuditLogStoreError::Database(
+                DbError::commit_outcome_unknown(
+                    "commit transaction: broken pipe",
+                    Some(DatabaseErrorKind::ConnectionLost),
+                )
+            ))
+            .class,
+            WriteFailureClass::UnknownCommit
+        );
+        assert_eq!(
+            classify_failure(AuditLogStoreError::Database(DbError::database_operation(
+                "connection lost"
+            )))
+            .class,
+            WriteFailureClass::Permanent,
+            "message text never classifies"
+        );
+        for kind in [
+            DatabaseErrorKind::UniqueConstraint,
+            DatabaseErrorKind::ForeignKeyConstraint,
+        ] {
+            assert_eq!(
+                classify_failure(AuditLogStoreError::Database(
+                    DbError::database_operation_classified("constraint", kind)
+                ))
+                .class,
+                WriteFailureClass::Permanent,
+                "{kind:?}"
+            );
+        }
     }
 }

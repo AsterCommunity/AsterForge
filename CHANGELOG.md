@@ -49,6 +49,25 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **A lost connection is `DatabaseErrorKind::ConnectionLost` (breaking, #288)** — `database_error_kind`
+  returned `None` for every driver error that was not a database error, so a socket the server
+  closed (`expected to read 4 bytes, got 0 bytes at EOF`) and a terminated `PostgreSQL` backend
+  (`57P01`) were unclassified, and the audit writer dropped the batch it was flushing during a
+  database restart or failover as a permanent failure. The new kind covers the driver's I/O errors
+  by `std::io::Error::kind()` alone (`UnexpectedEof`, `ConnectionReset`, `ConnectionAborted`,
+  `BrokenPipe`, `NotConnected`), `PostgreSQL` SQLSTATEs `57P01`, `57P02` and `57P03`, and `MySQL`
+  `1053` (server shutdown) and `4031` (disconnected after `wait_timeout`); each `MySQL` number is
+  triggered for real in `aster_forge_db`'s new test set `connection-lost`. It is not a transient
+  locking conflict and `DbError::is_retryable()` stays `false` for it: the statement in flight may
+  have run, so `with_retry` must not replay a non-idempotent autocommit write. A `COMMIT` whose
+  answer is lost stays `DbError::CommitOutcomeUnknown { kind: Some(ConnectionLost) }` (measured
+  on `MySQL`); on `PostgreSQL` `transaction::commit` finds the connection gone before it sends
+  `COMMIT` and returns a known failure with this kind. Products whose `match` on
+  `DatabaseErrorKind` is exhaustive add the arm.
+- **The audit writer retries a lost connection (#288)** — `AuditWriter` classifies a
+  `ConnectionLost` batch failure as `WriteFailureClass::Retryable`: every entry carries its
+  idempotency key, so the replay stores what the lost statement did not and finds what it did. A
+  lost `COMMIT` stays `UnknownCommit`.
 - **One lock-wait probe for tests: `aster_forge_db::lock_wait` (`test-support`, #270)** —
   `Session::of` (the session of a pool of exactly one connection; `None` on `SQLite`),
   `is_waiting`, `wait_for_lock_waiter` (polls every 20 ms for up to 30 s while it drives the
@@ -1023,6 +1042,14 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`DbErr::Conn` is `DbError::DatabaseConnection` (breaking, #288)** — `DbError::from` mapped
+  `sea_orm::DbErr::Conn` (connecting, or a connection the pool could not hand out: no statement
+  ran) to the non-retryable `DbError::DatabaseOperation`, while
+  `retry::is_retryable_sea_orm_error` already retried it. It is now
+  `DbError::DatabaseConnection`, for which `DbError::is_retryable()` is `true`, so both retry
+  levels agree; `transaction::begin` and `transaction::rollback` map it the same way. Code that
+  matched `DbError::DatabaseOperation` for a connection failure matches
+  `DbError::DatabaseConnection`.
 - **No direct system clock reads: `Clock` in tasks, runtime, config and audit, and a clippy ban
   on `Utc::now`, `Local::now` and `SystemTime::now` (breaking, #273)** — tasks, runtime and
   config still read the system clock directly, and a few unique names came from it:

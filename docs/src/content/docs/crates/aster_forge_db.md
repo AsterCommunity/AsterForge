@@ -229,7 +229,12 @@ db_handles.close().await?;
 - `LockTimeout`：MySQL `1205`、PostgreSQL SQLSTATE `55P03`、SQLite `BUSY`(5)/`LOCKED`(6)
   家族（按扩展结果码低字节匹配，覆盖 `BUSY_SNAPSHOT` 等扩展码）；
 - `UniqueConstraint`：SQLx `ErrorKind::UniqueViolation`；
-- `ForeignKeyConstraint`：SQLx `ErrorKind::ForeignKeyViolation`。
+- `ForeignKeyConstraint`：SQLx `ErrorKind::ForeignKeyViolation`；
+- `ConnectionLost`（#288）：连接断了。SQLx 的 I/O 错误按 `std::io::Error::kind()` 判断（`UnexpectedEof`、
+  `ConnectionReset`、`ConnectionAborted`、`BrokenPipe`、`NotConnected`，不看消息文本），以及服务器结束会话：
+  PostgreSQL SQLSTATE `57P01`（`admin_shutdown`，如 `pg_terminate_backend`）/`57P02`/`57P03`，MySQL `1053`
+  （服务器关闭中）和 `4031`（超过 `wait_timeout` 被断开）。每个 MySQL 错误号都由 `tests/connection_lost.rs`
+  （测试集 `connection-lost`）真实触发；没触发过的错误号不加。
 
 分类读取驱动提供的错误号、SQLSTATE 或 SQLx 的跨后端 `ErrorKind`，不匹配本地化的错误文本。`DbErr::sql_err()`
 只覆盖常见唯一键和外键约束；deadlock 等其他错误仍应通过 `RuntimeErr::SqlxError`
@@ -239,7 +244,14 @@ db_handles.close().await?;
 
 所有重试层的可重试判断都从 `database_error_kind` 派生，任何一层都不读取错误消息文本：
 
-- 连接获取失败（`ConnectionAcquire`/`Conn`）始终可重试——语句还没执行，重放不会重复。
+- 连接获取失败（`ConnectionAcquire`/`Conn`）始终可重试——语句还没执行，重放不会重复。`DbError::from` 把
+  `DbErr::Conn` 映射为 `DbError::DatabaseConnection`（`is_retryable()` 为真），两层判断一致。
+- `ConnectionLost` 不可重试（不在 `is_transient_locking()` 里，`DbError::is_retryable()` 也不算）：连接断在
+  语句中途时，语句可能已经执行，`with_retry` 重放 autocommit 的非幂等写入会写两次。写入幂等的调用方自己决定
+  重试，例如 `aster_forge_audit` 的 `AuditWriter`（每条记录带幂等键）把它归为 `Retryable`。断在 `COMMIT`
+  上时结果未知：MySQL 上是 `CommitOutcomeUnknown { kind: Some(ConnectionLost) }`；PostgreSQL 上
+  `transaction::commit` 先探测事务是否已中止，探测就失败了，`COMMIT` 没有发出，返回已知失败
+  （`DatabaseOperationClassified { kind: ConnectionLost }`）。
 - 语句执行失败只在分类为 `Deadlock`/`SerializationFailure`/`LockTimeout` 时可重试
   （`DatabaseErrorKind::is_transient_locking()`）。
 - 未分类错误不可重试：没有驱动证据证明操作以可安全重放的方式失败，应立刻让调用方看到
@@ -853,7 +865,10 @@ let others = OtherDbStore::connect(&ready)?;
   URL 保留字符，并同时断言连接错误和 debug 输出不泄露 secret。
 - 产品 repository 要覆盖 token fence、状态转换和并发保护。
 - 错误分类至少覆盖 MySQL `1213`/`1205`、PostgreSQL `40P01`/`40001`/`55P03`、SQLite
-  `BUSY`/`LOCKED` 家族（含扩展结果码）、unique/FK 约束和非驱动/普通业务错误不误判。
+  `BUSY`/`LOCKED` 家族（含扩展结果码）、unique/FK 约束和非驱动/普通业务错误不误判；`ConnectionLost` 的 I/O
+  错误种类、`57P01`–`57P03`、`1053`/`4031` 在单元测试里覆盖，真实断连（`pg_terminate_backend`、
+  `KILL CONNECTION`、`wait_timeout`、对一次性 MySQL 容器执行 `SHUTDOWN`）在 `tests/connection_lost.rs`
+  （测试集 `connection-lost`）里断言下一条语句和随后的提交。
 - 事务重试测试要验证每次重试都会重新 begin，回调失败会 rollback，达到上限后返回最后一个
   数据库错误，并且非数据库错误不会进入重试。
 - shutdown 测试要确认 `DbHandles::close()` 被调用或错误被记录。
