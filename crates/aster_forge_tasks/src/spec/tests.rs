@@ -48,7 +48,7 @@ impl BackgroundTaskSpec<(), Record, (), (), TaskCoreError> for Thumbnail {
     fn lane() {}
     fn wrap_payload(_: Self::Payload) {}
     fn wrap_result(_: Self::Result) {}
-    fn process<'a>(_: &'a (), _: &'a Record, (): ()) -> TaskProcessFuture<'a, TaskCoreError> {
+    fn process<'a>(&(): &'a (), _: &'a Record, (): ()) -> TaskProcessFuture<'a, TaskCoreError> {
         Box::pin(async { Ok(()) })
     }
 }
