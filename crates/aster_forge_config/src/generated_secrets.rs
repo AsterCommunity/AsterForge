@@ -260,6 +260,13 @@ fn ensure_with_pauses(
     env_is_set: impl Fn(&str) -> bool,
     pauses: &mut Pauses<'_>,
 ) -> Result<GeneratedSecretsReport, GeneratedSecretsError> {
+    for secret in secrets.iter().filter(|secret| env_is_set(secret.env_var)) {
+        aster_forge_logging::debug!(
+            key = %dotted(secret.table, secret.key),
+            env_var = secret.env_var,
+            "generated secret skipped: its environment override supplies it"
+        );
+    }
     // Fast path without the exclusive lock: when nothing is missing there is
     // nothing to write, so a read-only mount, a symlinked file or an
     // unwritable directory is fine. Renames are atomic, so this read sees a
@@ -372,7 +379,7 @@ fn ensure_with_pauses(
     let content = document.to_string();
     persist(path, &content, pauses)?;
     aster_forge_logging::info!(
-        count = written.len(),
+        generated = written.len(),
         keys = ?written,
         config_file = %path.display(),
         "generated missing secrets and wrote them to the configuration"

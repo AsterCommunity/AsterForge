@@ -646,6 +646,10 @@ pub fn background_task_dispatch_interval_secs(runtime_config: &RuntimeConfig) ->
 - `read_finite_f32(lookup, key, default)`：非法、缺失、`NaN` 或无穷大时返回默认值并记录 warning。
 - `read_bool(lookup, key, default)`：非法或缺失时返回默认值并记录 warning。
 
+值非法时，同一个 key 在一次加载内只记一条 WARN（带 `key`、`reason`，区间规则还带 `min`、`max`，从不记录值），之后每次读取记 DEBUG。runtime snapshot（`SyncConfigSnapshot`、`AsyncConfigSnapshot`）按加载记录被拒绝过的 key，同一次加载的所有克隆共享这份记录；`replace` / `reload` 开始新的一次加载，`apply` / `remove` 让对应 key 重新计数。这靠 `ConfigValueLookup::first_refusal(key)`：默认实现返回 `true`，所以 map、闭包这类没有“加载”概念的 lookup 每次拒绝都记 WARN；会重新加载的产品 lookup 可以自己实现它。
+
+`replace`、`reload` 和 `apply` 在 DEBUG 级记录 `changed` 和 `restart_required`（等重启才生效的变更数），在 TRACE 级记录 key 名，从不记录值。Reload / reconcile 失败按故障区间记录：第一次 WARN（`operation` 为 `reload`、`reconcile` 或 `reload_retry`，产品错误用 `EscapedChain` 转义），之后 DEBUG，清掉待办工作的那次成功记 INFO `runtime config reload recovered`。订阅断线由 `aster_forge_events` 在 `event_subscription{subscription="config_reload"}` span 里只记一条 WARN；config 自己的连接状态转换只记 DEBUG。
+
 这些 helper 接收 `ConfigValueLookup`，所以产品可以传 `RuntimeConfig`、`SyncConfigSnapshot`、`HashMap<String, String>`、`BTreeMap<String, String>`，或者一个 `Fn(&str) -> Option<String>` 闭包。闭包适合把“临时覆盖值 + runtime snapshot”叠在一起读取，例如管理 API 预览某个策略时不必写一次性 adapter struct。
 
 产品侧仍然保留：

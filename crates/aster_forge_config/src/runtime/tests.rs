@@ -15,7 +15,7 @@ use crate::{
     ConfigCoreError, ConfigSource, ConfigValueProblem, ConfigValueType, ConfigVisibility, Result,
 };
 
-fn config(key: &str, value: &str, requires_restart: bool) -> SystemConfigEntry {
+pub(super) fn config(key: &str, value: &str, requires_restart: bool) -> SystemConfigEntry {
     SystemConfigEntry {
         id: 1,
         key: key.to_string(),
@@ -33,7 +33,7 @@ fn config(key: &str, value: &str, requires_restart: bool) -> SystemConfigEntry {
     }
 }
 
-struct StaticStore(Vec<SystemConfigEntry>);
+pub(super) struct StaticStore(pub(super) Vec<SystemConfigEntry>);
 
 #[async_trait]
 impl AsyncConfigStore for StaticStore {
@@ -364,3 +364,5 @@ fn normalizer_errors_name_the_key_and_rule_but_never_the_value() {
         );
     }
 }
+
+mod logging;

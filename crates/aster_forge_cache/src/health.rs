@@ -83,9 +83,16 @@ pub async fn check_cache_component(
 ) -> HealthComponentReport {
     let configured_backend = config.normalized_backend();
     if configured_backend != cache.backend_name() {
+        // `backend` is what the configuration asked for, `fallback` what serves instead; both
+        // static, never the configured text.
+        let backend = match configured_backend.as_ref() {
+            "redis" => "redis",
+            "memory" => "memory",
+            _ => "unknown",
+        };
         aster_forge_logging::debug!(
-            configured_backend = %configured_backend,
-            active_backend = cache.backend_name(),
+            backend,
+            fallback = cache.backend_name(),
             "cache backend is using fallback"
         );
         return HealthComponentReport::degraded(
@@ -102,7 +109,7 @@ pub async fn check_cache_component(
 
     match cache.health_check().await {
         Ok(()) => {
-            aster_forge_logging::debug!(
+            aster_forge_logging::trace!(
                 backend = cache.backend_name(),
                 "cache health check succeeded"
             );

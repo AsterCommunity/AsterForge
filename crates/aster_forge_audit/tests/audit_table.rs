@@ -208,6 +208,7 @@ async fn contract(backend: Backend) {
     }
     concurrent_creates_of_one_request_store_one_row(backend).await;
     a_retried_batch_creates_nothing_new(backend).await;
+    a_stored_batch_logs_entries_and_already_present(backend).await;
     a_conflicting_batch_writes_nothing(backend).await;
     concurrent_batches_store_each_entry_once(backend).await;
     a_batch_above_the_bind_parameter_limit_is_stored(backend).await;
@@ -305,7 +306,7 @@ use adoption::{
 use batches::{
     a_batch_above_the_bind_parameter_limit_is_stored, a_conflicting_batch_writes_nothing,
     a_failed_chunk_keeps_the_chunks_before_it, a_retried_batch_creates_nothing_new,
-    concurrent_batches_store_each_entry_once,
+    a_stored_batch_logs_entries_and_already_present, concurrent_batches_store_each_entry_once,
 };
 use facade::{
     counts_and_deletes_at_their_bounds, cursor_pages_filter_and_clamp, facade_round_trip,

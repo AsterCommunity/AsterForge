@@ -1,3 +1,4 @@
+use aster_forge_logging::FailureEdge;
 use async_trait::async_trait;
 use futures::StreamExt;
 use redis::AsyncCommands;
@@ -65,6 +66,8 @@ pub struct RedisEventBus {
 /// One active Redis Pub/Sub subscription.
 pub struct RedisEventSubscription {
     pubsub: redis::aio::PubSub,
+    /// Payloads that are not UTF-8 text: the first of a run warns, the repeats are DEBUG.
+    undecodable: FailureEdge,
 }
 
 impl RedisEventBus {
@@ -176,15 +179,21 @@ impl RedisEventBus {
             .subscribe(&self.topic)
             .await
             .map_err(|error| RedisEventBusError::Subscribe(error.into()))?;
-        Ok(RedisEventSubscription { pubsub })
+        Ok(RedisEventSubscription {
+            pubsub,
+            undecodable: FailureEdge::new(),
+        })
     }
 
     /// Runs a reconnecting subscription until shutdown is cancelled.
     ///
-    /// Malformed Redis payloads are logged and skipped. The callback is responsible for decoding
-    /// the product payload and deciding whether an event belongs to the current runtime.
+    /// `subscription` is a static `snake_case` name for it, the `subscription` field of its
+    /// `event_subscription` log span ([`supervise_event_subscription`]). Malformed Redis
+    /// payloads are logged and skipped. The callback is responsible for decoding the product
+    /// payload and deciding whether an event belongs to the current runtime.
     pub async fn run_subscription<F, Fut>(
         &self,
+        subscription: &'static str,
         shutdown: CancellationToken,
         observer: Option<&dyn EventConnectionObserver>,
         mut on_payload: F,
@@ -194,6 +203,7 @@ impl RedisEventBus {
     {
         let (updates_tx, mut updates_rx) = mpsc::channel(1);
         let supervisor = supervise_event_subscription(
+            subscription,
             Arc::new(self.clone()),
             self.reconnect_policy,
             shutdown.clone(),
@@ -221,7 +231,10 @@ impl RedisEventBus {
 }
 
 impl RedisEventSubscription {
-    /// Receives one raw payload. Redis payload conversion failures are logged and skipped.
+    /// Receives one raw payload. A payload that is not UTF-8 text is logged and skipped: the
+    /// first of a run at WARN, the repeats at DEBUG, and the next decoded payload ends the run at
+    /// INFO. The log names the failure's kind, never redis-rs's error, whose text quotes the
+    /// payload.
     ///
     /// # Errors
     ///
@@ -232,12 +245,23 @@ impl RedisEventSubscription {
             let Some(message) = stream.next().await else {
                 return Err(RedisEventBusError::StreamEnded);
             };
-            match message.get_payload::<String>() {
-                Ok(payload) => return Ok(payload),
-                Err(error) => aster_forge_logging::warn!(
-                    error = &error as &dyn std::error::Error,
-                    "failed to decode Redis event payload"
-                ),
+            if let Ok(payload) = message.get_payload::<String>() {
+                if self.undecodable.recovered() {
+                    aster_forge_logging::info!("Redis event payloads decode again");
+                }
+                return Ok(payload);
+            }
+            // `get_payload::<String>` fails only on a payload that is not UTF-8 text.
+            if self.undecodable.failed() {
+                aster_forge_logging::warn!(
+                    error_kind = "payload_not_utf8",
+                    "skipped an undecodable Redis event payload"
+                );
+            } else {
+                aster_forge_logging::debug!(
+                    error_kind = "payload_not_utf8",
+                    "skipped an undecodable Redis event payload"
+                );
             }
         }
     }

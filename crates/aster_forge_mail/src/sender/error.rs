@@ -83,6 +83,21 @@ impl MailDeliveryError {
             | Self::NotSent => false,
         }
     }
+
+    /// The failure's kind as a static `snake_case` string, for the `error_kind` log field: the
+    /// variant, and for an SMTP failure its [`SmtpFailureKind`].
+    pub(crate) const fn error_kind(&self) -> &'static str {
+        match self {
+            Self::NotConfigured(_) => "not_configured",
+            Self::InvalidAddress { .. } => "invalid_address",
+            Self::Message(_) => "message",
+            Self::Smtp(failure) => failure.kind.as_str(),
+            Self::TimedOut { .. } => "timed_out",
+            Self::Tls(_) => "tls_not_compiled",
+            Self::ClaimEnded => "claim_ended",
+            Self::NotSent => "not_sent",
+        }
+    }
 }
 
 /// Why runtime settings cannot send ([`MailDeliveryError::NotConfigured`]).
@@ -145,6 +160,23 @@ pub enum SmtpFailureKind {
     Protocol,
     /// Connecting failed, or the connection failed or closed.
     Connection,
+}
+
+impl SmtpFailureKind {
+    /// The kind as a static `snake_case` string, prefixed `smtp_`, for the `error_kind` log
+    /// field.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Permanent => "smtp_permanent",
+            Self::Transient => "smtp_transient",
+            Self::Authentication => "smtp_authentication",
+            Self::Timeout => "smtp_timeout",
+            Self::Tls => "smtp_tls",
+            Self::Protocol => "smtp_protocol",
+            Self::Connection => "smtp_connection",
+        }
+    }
 }
 
 /// An SMTP failure: its kind and reply code, with lettre's error kept inside.

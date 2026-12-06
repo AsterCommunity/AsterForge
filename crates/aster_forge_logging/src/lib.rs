@@ -18,6 +18,9 @@
 //!   [`Span::enter`] to synchronous code; [`record!`] fills a field declared `name = _`.
 //! - An error is a field of its own, `error = &e as &dyn std::error::Error`, never `%e`: the
 //!   outputs then write its source chain too (`error.sources`), which `Display` alone drops.
+//!   An error whose text Forge does not control (a product's error, third-party or provider
+//!   text) is `error = ?EscapedChain::new(&e)` instead, which escapes every link of the chain so
+//!   it cannot forge log lines ([`EscapedChain`]).
 //! - [`enabled!`] guards work done only for logging.
 //! - [`Sensitive`] holds a secret or personal value; it has no `Display` and is not a field value.
 //! - [`fields`] lists the shared field names; the macros refuse a name on its denylist and a
@@ -108,6 +111,7 @@
 #[doc(hidden)]
 pub mod __private;
 mod config;
+mod escaped_chain;
 mod failure_edge;
 pub mod fields;
 mod filter;
@@ -126,6 +130,7 @@ pub use config::{
     DEFAULT_RETENTION, LogFormat, LoggingConfig, LoggingConfigError, ModulePathProblem,
     OutputConfig, Retention, Rotation,
 };
+pub use escaped_chain::EscapedChain;
 pub use failure_edge::FailureEdge;
 pub use filter::{DirectiveProblem, RustLogError};
 pub use init::{Logging, LoggingGuard, LoggingInitError};

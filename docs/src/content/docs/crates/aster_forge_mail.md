@@ -413,7 +413,7 @@ Forge 只决定“永久失败还是重试”和“存哪段错误描述”。�
 - 把 claim 到的 row 包成 `MailOutboxDelivery` move 给产品传入的 deliver（`MailOutboxDispatchContext` 也从它构造），deliver 渲染后调用 `delivery.send(...)`，只有这一行的 delivery 发送成功才算投递成功（`deliver` 没发送就返回 `Ok(())` 按失败处理）；每次 deliver 受 sender 的 `send_timeout()` 限制；
 - deliver 成功后用 `retry_mark_sent` 尽力标记 sent，每次重试都带同一个 fence；
 - deliver 失败后按 `MailOutboxRetryPolicy` 决定 retry / failed，并带 fence 标记状态。决定依据是这次 claim 自己的发送记录里的类型化错误：`delivery.send(...)` 失败时把 `MailDeliveryError` 记进 claim 的记录槽，dispatcher 读的是它，而不是 `deliver` 返回的产品错误；没有发送就结束是 `NotSent`（产品自己的错误可能含个人信息，只转义后写进 debug 日志，不存进 `last_error`），超时是 `TimedOut`。`last_error` 和 `on_failed` 收到的都是这段固定描述，不含服务器回复原文和收件地址；
-- warn / error 级别的日志只记 outbox id、模板 code、尝试次数和错误（`error = &e as &dyn Error`），从不记收件地址（地址是个人信息，与 `ValidationError` 的约定一致）；收件地址和主题只出现在 debug 级别的 sender 日志里；
+- 日志：每轮 dispatch 在 DEBUG 级 span `mail_outbox_dispatch`（`batch_size`、`due`）里，每个 claim 到的 row 在 DEBUG 级 span `mail_outbox_delivery`（`mail_outbox_id`、`template_code`、`attempt`）里，span 内的事件不再重复这些字段。没有到期 row 的一轮只记 TRACE。投递失败先记一条 DEBUG 决策（`decision`、`max_attempts`、`error_kind`、`permanent`、`retry_delay_ms`）；安排重试时，row 的第一次失败记 WARN，之后的尝试记 DEBUG，最后一次失败按永久失败记 WARN；`mark_sent` 全部重试失败记 ERROR。错误是 Forge 的固定文本时写 `error = &e as &dyn Error`，产品错误（`deliver`、`mark_sent` 的 `E`）用 `EscapedChain` 转义。任何级别都不记收件地址、收件人名称和主题（地址是个人信息，与 `ValidationError` 的约定一致）；SMTP 主机记为 `endpoint_host`；
 - 标记返回 `MailOutboxMark`：`Applied` 才计入 `sent` / `retried` / `failed`，其中 sent 标记成功后调用 `on_sent`，failed 标记成功后调用 `on_failed`，retry 标记成功只计数、不调用 callback；`ClaimLost`（row 已不带这个 fence）计入 `claims_lost`，不调用 callback；
 - 返回统一的 `DispatchStats`。
 
@@ -498,7 +498,7 @@ let mark: MailOutboxMark = retry_mark_sent(
 .await?;
 ```
 
-产品回调负责时间戳、repository 调用、错误类型、事务和日志上下文，并且每次重试都必须用同一个 claim fence。返回 `ClaimLost` 时重试立即结束。注意：如果第一次标记其实已经提交、只是结果丢了，重试同样得到 `ClaimLost`（fence 已被这次标记推进）。Forge 只负责重试循环和延迟调度。
+产品回调负责时间戳、repository 调用、错误类型、事务和日志上下文，并且每次重试都必须用同一个 claim fence。还会重试的失败记 DEBUG（`mark_attempt`、`attempts_left`，产品错误转义），最后一次失败不记，交给返回它的调用方（dispatcher 记 ERROR）。返回 `ClaimLost` 时重试立即结束。注意：如果第一次标记其实已经提交、只是结果丢了，重试同样得到 `ClaimLost`（fence 已被这次标记推进）。Forge 只负责重试循环和延迟调度。
 
 ## Message Model
 

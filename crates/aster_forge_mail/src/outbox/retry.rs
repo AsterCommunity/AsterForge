@@ -39,6 +39,17 @@ pub enum MailOutboxDeliveryFailureDecision {
     },
 }
 
+impl MailOutboxDeliveryFailureDecision {
+    /// The decision as a static `snake_case` string, for the `decision` log field.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::PermanentFailure { .. } => "permanent_failure",
+            Self::Retry { .. } => "retry",
+        }
+    }
+}
+
 impl MailOutboxRetryPolicy {
     /// Creates a retry policy.
     #[must_use]
@@ -95,6 +106,36 @@ impl MailOutboxRetryPolicy {
             }
         }
     }
+}
+
+/// Logs what a failed attempt led to and why, inside the dispatcher's `mail_outbox_delivery`
+/// span (which names the row and the attempt): the decision, the attempt budget, the failure's
+/// kind and, for a retry, its delay. Never the error text: the outcome event after the mark has
+/// it.
+pub(super) fn log_decision(
+    policy: &MailOutboxRetryPolicy,
+    decision: &MailOutboxDeliveryFailureDecision,
+    error: &MailDeliveryError,
+) {
+    // Absent for a permanent failure.
+    let retry_delay_ms = match decision {
+        MailOutboxDeliveryFailureDecision::Retry {
+            retry_delay_secs, ..
+        } => Some(
+            u64::try_from(*retry_delay_secs)
+                .unwrap_or(0)
+                .saturating_mul(1000),
+        ),
+        MailOutboxDeliveryFailureDecision::PermanentFailure { .. } => None,
+    };
+    aster_forge_logging::debug!(
+        decision = decision.as_str(),
+        max_attempts = policy.max_attempts,
+        error_kind = error.error_kind(),
+        permanent = error.is_permanent(),
+        retry_delay_ms,
+        "mail outbox delivery failure decided"
+    );
 }
 
 /// Returns the default mail delivery retry delay for an attempt count.

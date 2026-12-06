@@ -17,6 +17,7 @@
 //! | `table`, `index` | Forge table and index name | static |
 //! | `domain` | reverse-DNS domain | `%ReverseDns` |
 //! | `store` | store type name | static |
+//! | `subscription` | an event subscription (`event_subscription` span) | static `snake_case`, chosen by the caller: `"config_reload"` |
 //! | `migration`, `migrator`, `namespace` | migration entry; `"forge"` or `"product"`; migration-lock or config namespace | `&str` |
 //! | `task`, `task_id`, `task_kind`, `lane` | named periodic task; background task id, kind and lane | static; `i64`; `%kind`; static |
 //! | `processing_token` | a background task lease's fencing token, opaque and not a secret | `i64` |
@@ -29,7 +30,7 @@
 //! | `purpose` | verification purpose | reverse DNS |
 //! | `request_id`, `method`, `route` | request span; `route` is the matched pattern, never the raw path | |
 //! | `outcome`, `reason`, `decision`, `error_kind`, `class` | classifications | static `snake_case`, from `as_str()` ([below](#classifications)) |
-//! | `error` | an error and its source chain, which the outputs write as `error.sources` | `error = &e as &dyn std::error::Error`, never `%e`, `?e` or `e.to_string()` (#307 R6) |
+//! | `error` | an error and its source chain, which the outputs write as `error.sources` | `error = &e as &dyn std::error::Error`, never `%e`, `?e` or `e.to_string()` (#307 R6); an error whose text Forge does not control (a product's, a provider's) is `error = ?EscapedChain::new(&e)` ([`EscapedChain`](crate::EscapedChain)) |
 //! | `rollback_error`, `close_error` | a secondary failure while another error is returned or handled | as `error` |
 //! | `elapsed_ms`, `delay_ms`, `retry_delay_ms`, `waited_ms`, `timeout_ms`, `ttl_ms`, `backoff_ms`, `retry_after_ms`, `queue_delay_ms` | durations ([below](#durations)) | `u64` milliseconds |
 //! | plural nouns (`entries`, `claimed`, `deleted`, `due`) | counts | integers |

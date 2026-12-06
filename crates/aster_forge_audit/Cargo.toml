@@ -67,6 +67,7 @@ default = []
 store = [
     "dep:aster_forge_api",
     "dep:aster_forge_db",
+    "dep:aster_forge_logging",
     "dep:aster_forge_utils",
     "dep:chrono",
     "dep:sea-orm",
@@ -88,6 +89,8 @@ aster_forge_api = { workspace = true, optional = true }
 # Never a TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
+# The store's and the writer's decision events (#294).
+aster_forge_logging = { workspace = true, optional = true }
 aster_forge_runtime = { workspace = true }
 # The idempotency key of an audit entry (#232).
 aster_forge_utils = { workspace = true, optional = true }
@@ -108,6 +111,7 @@ uuid = { workspace = true, optional = true }
 aster_forge_db = { workspace = true, features = ["test-support"] }
 # The backends the tests run on, selected as a product does (#293).
 aster_forge_db_migration = { workspace = true, features = ["test-support", "sqlite", "postgres", "mysql"] }
+aster_forge_logging = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 chrono = { workspace = true, features = ["clock"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
