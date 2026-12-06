@@ -143,6 +143,8 @@ jobs:
         run: uv run --locked scripts/ci/check-lock-wait-views.py
       - name: Error type conventions (#307)
         run: uv run --locked scripts/ci/check-error-types.py
+      - name: File length policy (#303)
+        run: uv run --locked scripts/ci/check-file-length.py
 
   crate-tests:
     name: Crate tests
