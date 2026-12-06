@@ -89,8 +89,9 @@ pub enum MailOutboxStoreError {
     /// caller reused a key for two requests.
     #[error("the mail outbox idempotency key is already used by a different request")]
     IdempotencyConflict,
-    /// The dispatch clock read a time no backend stores the same way (a [`Clock`] that breaks
-    /// its contract, or a host clock outside the years 1000 to 9999). The step that read it wrote
+    /// The dispatch clock read a time no backend stores the same way (a
+    /// [`Clock`](aster_forge_utils::time::Clock) that breaks its contract, or a host clock
+    /// outside the years 1000 to 9999). The step that read it wrote
     /// nothing; earlier steps of the same pass (claims, deliveries, marks) stand, so a claimed
     /// row may stay processing until it is taken over.
     #[error("the mail outbox dispatch clock read an unstorable time")]
