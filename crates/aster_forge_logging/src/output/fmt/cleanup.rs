@@ -195,6 +195,14 @@ fn next_boundary(now: u64, period: u64) -> u64 {
     (now / period).saturating_add(1).saturating_mul(period)
 }
 
+/// Seconds since the epoch, read from the system clock exactly as tracing-appender's rolling
+/// reads it, so the boundaries and the open file computed here match the appender's.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the rotation clock: tracing-appender rotates on the system clock and this must \
+              agree with it to the second; this dependency-light L0 crate sits below \
+              aster_forge_utils and has no Clock to inject"
+)]
 fn now_seconds() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -1,6 +1,7 @@
 //! The fmt output's files: naming, directories, retention and failures.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tracing_subscriber::Registry;
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -9,18 +10,20 @@ use super::file;
 use crate::filter::Filter;
 use crate::{LogFormat, LoggingConfig, LoggingInitError, Retention, Rotation};
 
-/// A fresh directory under the system temp dir, removed on drop.
+/// A fresh directory under the system temp dir, removed on drop. The process id and a
+/// per-process counter make the name unique without reading a clock.
 pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
     pub(crate) fn new(name: &str) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
-            "aster-forge-logging-{name}-{}-{:?}",
+            "aster-forge-logging-{name}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock after epoch")
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
+        // A directory left by an earlier process with the same id must not leak into this test.
+        let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).expect("temp dir");
         Self(path)
     }
