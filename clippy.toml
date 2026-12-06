@@ -1,13 +1,14 @@
 # SeaORM and SeaORM migration entry points that must go through Forge
-# primitives, and the entity DDL builders: entities never create tables, whose
-# DDL comes only from their migration entries (#177).
+# primitives, the entity DDL builders: entities never create tables, whose
+# DDL comes only from their migration entries (#177), and the raw system clock
+# reads, which go through aster_forge_utils::time::Clock (#273).
 #
 # The managed block is synced from aster-automation
 # (contracts/clippy-disallowed-methods.json) with
 # `node scripts/clippy-contract.ts sync <repository>`, run from the pinned
 # aster-automation revision; products receive the same block, each entry gated
-# by the locked version of the crate that ships its replacement (aster_forge_db
-# or aster_forge_db_migration). Code that genuinely needs a raw entry point
+# by the locked version of the crate that ships its replacement (aster_forge_db,
+# aster_forge_db_migration or aster_forge_utils). Code that genuinely needs a raw entry point
 # opts out with `#[expect(clippy::disallowed_methods, reason = "...")]`.
 disallowed-methods = [
   # BEGIN aster-automation managed block (sync with scripts/clippy-contract.mjs; do not edit)
@@ -32,5 +33,8 @@ disallowed-methods = [
   { path = "sea_orm::Schema::create_enum_from_active_enum", reason = "entities never create tables: tables, indexes and types come only from migration entries (a Forge domain's migration set or the product's migrator), applied through aster_forge_db_migration::run_product_migrations, in tests too; a schema-equals-entity check (aster_forge_db_migration::test_support::assert_schema_equals_entities) needs #[expect] with a reason" },
   { path = "sea_orm::SchemaBuilder::register", reason = "entities never create tables: tables, indexes and types come only from migration entries (a Forge domain's migration set or the product's migrator), applied through aster_forge_db_migration::run_product_migrations, in tests too; a schema-equals-entity check (aster_forge_db_migration::test_support::assert_schema_equals_entities) needs #[expect] with a reason" },
   { path = "sea_orm::SchemaBuilder::apply", reason = "entities never create tables: tables, indexes and types come only from migration entries (a Forge domain's migration set or the product's migrator), applied through aster_forge_db_migration::run_product_migrations, in tests too; a schema-equals-entity check (aster_forge_db_migration::test_support::assert_schema_equals_entities) needs #[expect] with a reason" },
+  { path = "chrono::Utc::now", reason = "use aster_forge_utils::time::Clock (inject it; SystemClock in production, ManualClock in tests)" },
+  { path = "chrono::Local::now", reason = "use aster_forge_utils::time::Clock (inject it; SystemClock in production, ManualClock in tests)" },
+  { path = "std::time::SystemTime::now", reason = "use aster_forge_utils::time::Clock (inject it; SystemClock in production, ManualClock in tests); for elapsed time use std::time::Instant" },
   # END aster-automation managed block
 ]

@@ -26,6 +26,7 @@ const T0: i64 = 1_800_000_000;
 pub(super) async fn inserted_rows(backend: Backend) {
     an_upsert_dates_its_insert_after_the_wait(backend).await;
     seeding_dates_each_insert_after_its_own_wait(backend).await;
+    a_missing_system_value_is_dated_after_the_wait(backend).await;
 }
 
 fn at(seconds: i64) -> DateTime<Utc> {
@@ -96,6 +97,51 @@ async fn an_upsert_dates_its_insert_after_the_wait(backend: Backend) {
         0,
         "the clock is not read while the insert waits"
     );
+    assert_eq!(entry.value, "waited");
+    assert_eq!(entry.updated_at, at(T0 + 50), "dated after the wait");
+    holder.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// `ensure_system_value_if_missing` of a key another transaction is inserting waits for that
+/// insert, then inserts the key itself and dates it after the wait.
+async fn a_missing_system_value_is_dated_after_the_wait(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let waiter = database.second_connection().await;
+    let session = session_id(backend, &waiter)
+        .await
+        .expect("a server session");
+    let clock = Arc::new(LockAwareClock::new(T0, T0 + 50));
+    let store = store_on(&waiter, SEED_CONFIG, clock.clone()).await;
+    let (holder, holding) = hold_an_insert(&database, "site_name").await;
+    let ensuring_store = store.clone();
+    let mut ensuring = tokio::spawn(async move {
+        ensuring_store
+            .ensure_system_value_if_missing("site_name", "waited")
+            .await
+    });
+    expect_blocked(
+        &database.db,
+        backend,
+        session,
+        &mut ensuring,
+        "the insert did not wait for the held insert",
+    )
+    .await;
+    clock.release();
+    transaction::rollback(holding).await.expect("roll back");
+    let seeded = tokio::time::timeout(COORDINATION_TIMEOUT, ensuring)
+        .await
+        .expect("the insert finishes")
+        .expect("task")
+        .expect("ensure");
+    assert_eq!(seeded, aster_forge_config::Seeded::Inserted);
+    assert_eq!(
+        clock.reads_while_held(),
+        0,
+        "the clock is not read while the insert waits"
+    );
+    let entry = store.find("site_name").await.expect("find").expect("row");
     assert_eq!(entry.value, "waited");
     assert_eq!(entry.updated_at, at(T0 + 50), "dated after the wait");
     holder.close().await.expect("close");

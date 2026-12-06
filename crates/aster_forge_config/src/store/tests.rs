@@ -443,6 +443,51 @@ async fn pages_follow_the_id_cursor() {
     assert_eq!(clamped.items.len(), 1);
 }
 
+/// The inserted row is dated by the store's clock after its insert; a reading no backend stores
+/// fails the stamp, and the transaction rolls the insert back.
+#[tokio::test]
+async fn ensure_system_value_if_missing_dates_the_row_with_the_store_clock() {
+    use aster_forge_db::lock::StampError;
+    use aster_forge_utils::time::{ManualClock, TimestampProblem};
+
+    let at = Utc.timestamp_opt(1_800_000_000, 123_456_000).unwrap();
+    let clock = ManualClock::new(chrono::DateTime::UNIX_EPOCH - chrono::TimeDelta::microseconds(1));
+    let db = memory_db().await;
+    let ready = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new().extend(crate::migrations()),
+        &MigrationLockOptions::new("aster-forge-config-store-test"),
+    )
+    .await
+    .expect("the config migrations run")
+    .with_clock(std::sync::Arc::new(clock.clone()));
+    let store = SystemConfigStore::connect_with(&ready, CONFIG).expect("the store connects");
+
+    let refused = store
+        .ensure_system_value_if_missing(PRIMARY_KEY, "value")
+        .await
+        .expect_err("a pre-epoch reading");
+    assert!(matches!(
+        refused,
+        SystemConfigStoreError::AfterInsert(StampError::Clock(TimestampProblem::BeforeUnixEpoch))
+    ));
+    assert!(
+        store.find(PRIMARY_KEY).await.expect("find").is_none(),
+        "the insert rolled back"
+    );
+
+    clock.set(at);
+    assert_eq!(
+        store
+            .ensure_system_value_if_missing(PRIMARY_KEY, "value")
+            .await
+            .expect("insert"),
+        Seeded::Inserted
+    );
+    let stored = store.find(PRIMARY_KEY).await.expect("find").expect("row");
+    assert_eq!(stored.updated_at, at);
+}
+
 #[tokio::test]
 async fn ensure_system_value_if_missing_inserts_registered_keys_once() {
     let store = sqlite_store().await;

@@ -73,7 +73,7 @@ pub use health::{
 pub use lease::{
     DEFAULT_RUNTIME_LEASE_RETRY_INTERVAL, DEFAULT_RUNTIME_LEASE_TTL, RuntimeLeaseAcquire,
     RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence, RuntimeLeaseOwner, RuntimeLeaseStore,
-    run_runtime_lease_supervisor,
+    run_runtime_lease_supervisor, runtime_lease_expires_at,
 };
 pub use lifecycle::{
     AsterRuntime, AsterRuntimeBuilder, AsterRuntimeComponent, AsterRuntimeError,

@@ -675,7 +675,7 @@ async fn the_state_version_wraps_at_its_maximum() {
 #[tokio::test]
 async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
     let store = sqlite_store().await;
-    let now = Utc::now();
+    let now = store.clock.now();
     let row = enqueue(&store, create_request(now - ChronoDuration::seconds(5)))
         .await
         .expect("mail outbox row should insert")
@@ -750,7 +750,7 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
 #[tokio::test]
 async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
     let store = sqlite_store().await;
-    let now = Utc::now();
+    let now = store.clock.now();
     let row = enqueue(&store, create_request(now - ChronoDuration::seconds(5)))
         .await
         .expect("mail outbox row should insert")

@@ -5,7 +5,7 @@ use aster_forge_audit::*;
 use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_runtime::*;
-use chrono::Utc;
+use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 use std::sync::Arc;
@@ -27,9 +27,15 @@ fn request(id: i64) -> AuditLogCreate {
         details: None,
         ip_address: None,
         user_agent: None,
-        created_at: Utc::now(),
+        created_at: product_time(),
     }
 }
+/// The time the product's clock reads when these tests build a request: fixed, so a test pins the
+/// `created_at` it writes.
+fn product_time() -> DateTime<Utc> {
+    DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time")
+}
+
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
@@ -179,7 +185,7 @@ async fn records_written_again_are_stored_once() {
     // The replay, rebuilt later, plus a new record and a repeat inside the same batch.
     for record in &records {
         let mut replay = record.clone();
-        replay.created_at = Utc::now();
+        replay.created_at = product_time() + TimeDelta::seconds(5);
         writer.record(replay).await.unwrap();
     }
     let new = request(3);

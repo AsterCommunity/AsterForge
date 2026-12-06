@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use aster_forge_utils::http_range::{
     HttpByteRange, HttpRangeError, parse_byte_ranges, parse_single_byte_range,
@@ -889,16 +889,14 @@ fn build_multipart_plan(
     ))
 }
 
+/// A boundary no part's content can be expected to contain: a random UUID and a process-wide
+/// sequence, never derived from the clock.
 fn multipart_boundary() -> String {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     format!(
-        "aster-forge-{:016x}-{:08x}-{sequence:016x}",
-        now.as_secs(),
-        now.subsec_nanos()
+        "aster-forge-{}-{sequence:016x}",
+        aster_forge_utils::id::new_uuid()
     )
 }
 

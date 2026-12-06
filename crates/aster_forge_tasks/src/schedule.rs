@@ -4,11 +4,21 @@
 //! the reusable coordination contract here: products register catalog entries, a store atomically
 //! claims due firings, and the runner records one panic-protected execution before advancing the
 //! next due timestamp. The database implementation is `ScheduledTaskDbStore` (feature `store`).
+//!
+//! # Time
+//!
+//! The store dates catalog rows and claims from its own clock (`ScheduledTaskDbStore`: the clock
+//! set on its `ForgeReady`); requests carry no time. The runner reads the product's
+//! [`Clock`] it is given for what it measures itself: when a body started and finished, which
+//! the outcome hook records and the completion stores, and the next due time derived from the
+//! finish. Products pass the same clock to both.
 
 use std::future::Future;
 use std::marker::PhantomData;
+use std::sync::Arc;
 use std::time::Duration;
 
+use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
 use futures::FutureExt;
 use tokio_util::sync::CancellationToken;
@@ -30,8 +40,6 @@ pub struct ScheduledTaskCatalogEntry<'a> {
     pub key: &'a ScheduledTaskKey,
     /// Operator-facing display name.
     pub display_name: &'a str,
-    /// First due timestamp used when inserting a new catalog row.
-    pub first_run_at: DateTime<Utc>,
 }
 
 /// Request to atomically claim one due scheduled task firing.
@@ -41,9 +49,8 @@ pub struct ScheduledTaskClaimRequest<'a> {
     pub key: &'a ScheduledTaskKey,
     /// The claiming process's runtime id.
     pub owner_id: &'a RuntimeId,
-    /// Current timestamp.
-    pub now: DateTime<Utc>,
-    /// Claim TTL. Another runtime may reclaim after this duration.
+    /// Claim TTL, from the store's reading when it claims. Another runtime may reclaim after
+    /// this duration.
     pub claim_ttl: Duration,
 }
 
@@ -82,19 +89,21 @@ pub struct ScheduledTaskCompletion {
 pub struct ScheduledTaskClaimRenewal<'a> {
     /// Owned claim to renew.
     pub claim: &'a ScheduledTaskClaim,
-    /// Renewal timestamp.
-    pub now: DateTime<Utc>,
-    /// Fresh claim TTL applied from `now`.
+    /// Fresh claim TTL, applied from the store's reading when it renews.
     pub claim_ttl: Duration,
 }
 
 /// Persistence contract used by scheduled task runners.
+///
+/// The store reads the current time from its own clock when it serves a call; only a
+/// completion carries a time, the runner's [`ScheduledTaskCompletion::finished_at`].
 #[async_trait::async_trait]
 pub trait ScheduledTaskStore: Clone + Send + Sync + 'static {
     /// Store error type.
     type Error: std::fmt::Display + Send + Sync + 'static;
 
-    /// Ensures one scheduled task is present in the catalog.
+    /// Ensures one scheduled task is present in the catalog. A task the catalog does not hold
+    /// yet is due at once: its first due time is the store's reading.
     async fn ensure_scheduled_task(
         &self,
         entry: ScheduledTaskCatalogEntry<'_>,
@@ -125,7 +134,6 @@ pub trait ScheduledTaskStore: Clone + Send + Sync + 'static {
     async fn release_scheduled_task_claim(
         &self,
         claim: &ScheduledTaskClaim,
-        now: DateTime<Utc>,
     ) -> std::result::Result<bool, Self::Error>;
 
     /// Completes a claimed firing and advances the next due timestamp.
@@ -157,6 +165,8 @@ pub struct ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn
     pub state: State,
     /// Scheduled task store.
     pub store: Store,
+    /// The product's clock: when the body started and finished, and from that the next due time.
+    pub clock: Arc<dyn Clock>,
     /// Product callbacks for execution, panic conversion, and recording.
     pub hooks: RecordedTaskHooks<TaskFn, PanicFn, RecordFn>,
 }
@@ -184,6 +194,7 @@ pub struct LeasedScheduledRuntimeConfig<
     owner_id: RuntimeId,
     lease_store: LeaseStore,
     schedule_store: ScheduleStore,
+    clock: Arc<dyn Clock>,
     claim_ttl: Duration,
     lease_ttl: Duration,
     lease_renew_interval: Duration,
@@ -207,10 +218,12 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
     /// `com.astercosm.drive` and `com.astercosm.drive.background-tasks`, so a malformed value
     /// fails to compile. `owner_id` is the process's runtime id, generated once at startup
     /// ([`RuntimeId::generate`]) and shared with every store that records the instance (the mail
-    /// outbox's `claimed_by`): it owns the lease and every scheduled task claim.
+    /// outbox's `claimed_by`): it owns the lease and every scheduled task claim. `clock` is the
+    /// product's clock, the one set on the `ForgeReady` the stores were connected from: the
+    /// runner dates each body's start and finish with it.
     #[expect(
         clippy::too_many_arguments,
-        reason = "every argument is required: the group's identity, its stores and its product callbacks"
+        reason = "every argument is required: the group's identity, its stores, its clock and its product callbacks"
     )]
     pub fn new<RecordFut>(
         namespace: ReverseDns,
@@ -218,6 +231,7 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
         owner_id: RuntimeId,
         lease_store: LeaseStore,
         schedule_store: ScheduleStore,
+        clock: Arc<dyn Clock>,
         state: State,
         panic_outcome: PanicFn,
         record_outcome: RecordFn,
@@ -235,6 +249,7 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
             owner_id,
             lease_store,
             schedule_store,
+            clock,
             claim_ttl: Duration::from_mins(2),
             lease_ttl: aster_forge_runtime::DEFAULT_RUNTIME_LEASE_TTL,
             lease_renew_interval: Duration::from_secs(10),
@@ -340,6 +355,7 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
             owner_id,
             lease_store: self.lease_store,
             schedule_store: self.schedule_store,
+            clock: self.clock,
             claim_ttl: self.claim_ttl,
             state: self.state,
             panic_outcome: self.panic_outcome,
@@ -354,6 +370,7 @@ struct LeasedScheduledRuntimeParts<State, LeaseStore, ScheduleStore, PanicFn, Re
     owner_id: RuntimeId,
     lease_store: LeaseStore,
     schedule_store: ScheduleStore,
+    clock: Arc<dyn Clock>,
     claim_ttl: Duration,
     state: State,
     panic_outcome: PanicFn,
@@ -377,6 +394,7 @@ pub struct ScheduledRuntimeTaskGroup<'a, Name, State, Store, PanicFn, RecordFn, 
     shutdown_token: CancellationToken,
     state: State,
     store: Store,
+    clock: Arc<dyn Clock>,
     panic_outcome: PanicFn,
     record_outcome: RecordFn,
     _name: std::marker::PhantomData<Name>,
@@ -467,6 +485,7 @@ where
                 shutdown_token: self.shutdown_token.clone(),
                 state: self.state.clone(),
                 store: self.store.clone(),
+                clock: self.clock.clone(),
                 hooks: RecordedTaskHooks::new(
                     task_fn,
                     self.panic_outcome.clone(),
@@ -532,6 +551,7 @@ async fn run_leased_scheduled_runtime_tasks<
         owner_id,
         lease_store,
         schedule_store,
+        clock,
         claim_ttl,
         state,
         panic_outcome,
@@ -558,6 +578,7 @@ async fn run_leased_scheduled_runtime_tasks<
                 shutdown_token: group_shutdown_token,
                 state: state.clone(),
                 store: schedule_store.clone(),
+                clock: clock.clone(),
                 panic_outcome: panic_outcome.clone(),
                 record_outcome: record_outcome.clone(),
                 _name: std::marker::PhantomData,
@@ -680,7 +701,6 @@ pub async fn run_scheduled_claim_renewal_loop<Store>(
             _ = ticker.tick() => {
                 let renewal = ScheduledTaskClaimRenewal {
                     claim: &claim,
-                    now: Utc::now(),
                     claim_ttl,
                 };
                 let result = tokio::select! {
@@ -742,13 +762,11 @@ async fn run_scheduled_periodic_iteration<
     RecordFut: Future<Output = ()> + Send + 'static,
     Outcome: Send + 'static,
 {
-    let now = Utc::now();
     if let Err(error) = task
         .store
         .ensure_scheduled_task(ScheduledTaskCatalogEntry {
             key: &task.key,
             display_name: task.display_name,
-            first_run_at: now,
         })
         .await
     {
@@ -771,7 +789,6 @@ async fn run_scheduled_periodic_iteration<
         .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &task.key,
             owner_id: &task.owner_id,
-            now,
             claim_ttl: task.claim_ttl,
         })
         .await
@@ -793,11 +810,7 @@ async fn run_scheduled_periodic_iteration<
     // firing back so the next leader can claim it without waiting for the
     // claim to expire.
     if task.shutdown_token.is_cancelled() {
-        match task
-            .store
-            .release_scheduled_task_claim(&claim, Utc::now())
-            .await
-        {
+        match task.store.release_scheduled_task_claim(&claim).await {
             Ok(true) => tracing::info!(
                 task.name = task.key.name().as_str(),
                 "scheduled task claimed after its runtime was cancelled; claim released"
@@ -824,7 +837,7 @@ async fn run_scheduled_periodic_iteration<
         renewal_stop.clone(),
     ));
 
-    let started_at = Utc::now();
+    let started_at = task.clock.now();
     let outcome = match std::panic::AssertUnwindSafe((task.hooks.task_fn)(task.state.clone()))
         .catch_unwind()
         .await
@@ -839,7 +852,7 @@ async fn run_scheduled_periodic_iteration<
             (task.hooks.panic_outcome)(panic_message)
         }
     };
-    let finished_at = Utc::now();
+    let finished_at = task.clock.now();
 
     renewal_stop.cancel();
     if let Err(error) = renewal_handle.await {
@@ -915,754 +928,7 @@ pub fn next_scheduled_run_at(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use async_trait::async_trait;
-    use chrono::{TimeZone, Utc};
-    use tokio_util::sync::CancellationToken;
-
-    use super::{
-        LeasedScheduledRuntimeConfig, ScheduledPeriodicTask, ScheduledRuntimeTaskGroup,
-        ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRequest,
-        ScheduledTaskCompletion, ScheduledTaskStore, next_scheduled_run_at,
-        run_scheduled_claim_renewal_loop, run_scheduled_periodic_task,
-        scheduled_claim_renew_interval,
-    };
-    use crate::{
-        RecordedTaskHooks, RegisteredRuntimeTaskKind, ScheduledTaskKey, ScheduledTaskName,
-    };
-    use aster_forge_utils::reverse_dns::ReverseDns;
-
-    /// The runtime id of test owner `name`: `runtime-`, the hex of `name`'s bytes, zero-padded to 32
-    /// digits (names up to 16 bytes), so distinct names are distinct ids.
-    pub(super) fn owner(name: &str) -> aster_forge_utils::id::RuntimeId {
-        let hex: String = name
-            .bytes()
-            .flat_map(|byte| [byte >> 4, byte & 0x0f])
-            .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
-            .collect();
-        assert!(hex.len() <= 32, "test owner name too long: {name}");
-        aster_forge_utils::id::RuntimeId::parse(&format!("runtime-{hex:0<32}"))
-            .expect("a valid runtime id")
-    }
-
-    fn test_key() -> ScheduledTaskKey {
-        ScheduledTaskKey::new(
-            ReverseDns::new("com.astercosm.test"),
-            ScheduledTaskName::new("cleanup"),
-        )
-    }
-
-    #[derive(Clone)]
-    struct MemoryScheduleStore {
-        calls: Arc<AtomicUsize>,
-        completions: Arc<AtomicUsize>,
-        renewals: Arc<AtomicUsize>,
-        renewal_script: Arc<Mutex<std::collections::VecDeque<Result<bool, String>>>>,
-        /// Cancelled while a claim is in flight, like a lease deadline passing mid-claim.
-        cancel_during_claim: Arc<Mutex<Option<CancellationToken>>>,
-        /// Cancelled while the catalog row is being ensured.
-        cancel_during_ensure: Arc<Mutex<Option<CancellationToken>>>,
-        /// Claims released because their body never started.
-        released_claims: Arc<Mutex<Vec<ScheduledTaskClaim>>>,
-    }
-
-    #[expect(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "The scheduled task interval callback receives shared state by reference; this fixture uses unit state."
-    )]
-    fn test_interval(_: &()) -> std::time::Duration {
-        std::time::Duration::from_mins(1)
-    }
-
-    #[derive(Clone)]
-    struct AlwaysAcquireLeaseStore {
-        acquired: Arc<AtomicUsize>,
-        released: Arc<AtomicUsize>,
-    }
-
-    impl AlwaysAcquireLeaseStore {
-        fn new() -> Self {
-            Self {
-                acquired: Arc::new(AtomicUsize::new(0)),
-                released: Arc::new(AtomicUsize::new(0)),
-            }
-        }
-    }
-
-    #[async_trait]
-    impl aster_forge_runtime::RuntimeLeaseStore for AlwaysAcquireLeaseStore {
-        type Error = String;
-
-        async fn try_acquire(
-            &self,
-            _claim: aster_forge_runtime::RuntimeLeaseClaim<'_>,
-        ) -> Result<aster_forge_runtime::RuntimeLeaseAcquire, Self::Error> {
-            let generation = self.acquired.fetch_add(1, Ordering::SeqCst) + 1;
-            Ok(aster_forge_runtime::RuntimeLeaseAcquire::Acquired {
-                generation: i64::try_from(generation).unwrap(),
-            })
-        }
-
-        async fn renew(
-            &self,
-            _fence: &aster_forge_runtime::RuntimeLeaseFence,
-            _now: chrono::DateTime<Utc>,
-            _expires_at: chrono::DateTime<Utc>,
-        ) -> Result<bool, Self::Error> {
-            Ok(true)
-        }
-
-        async fn release(
-            &self,
-            _fence: &aster_forge_runtime::RuntimeLeaseFence,
-            _now: chrono::DateTime<Utc>,
-        ) -> Result<(), Self::Error> {
-            self.released.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum TestRuntimeTask {
-        Cleanup,
-    }
-
-    impl RegisteredRuntimeTaskKind for TestRuntimeTask {
-        fn wire_value(self) -> &'static ScheduledTaskName {
-            static CLEANUP: ScheduledTaskName = ScheduledTaskName::new("cleanup");
-            &CLEANUP
-        }
-
-        fn display_name(self) -> &'static str {
-            "Cleanup"
-        }
-
-        fn from_wire_value(value: &str) -> Option<Self> {
-            (value == "cleanup").then_some(Self::Cleanup)
-        }
-    }
-
-    #[async_trait]
-    impl ScheduledTaskStore for MemoryScheduleStore {
-        type Error = String;
-
-        async fn ensure_scheduled_task(
-            &self,
-            entry: ScheduledTaskCatalogEntry<'_>,
-        ) -> Result<(), Self::Error> {
-            assert_eq!(entry.key, &test_key());
-            if let Some(token) = self
-                .cancel_during_ensure
-                .lock()
-                .expect("ensure hook should lock")
-                .take()
-            {
-                token.cancel();
-            }
-            Ok(())
-        }
-
-        async fn claim_scheduled_task(
-            &self,
-            request: ScheduledTaskClaimRequest<'_>,
-        ) -> Result<Option<ScheduledTaskClaim>, Self::Error> {
-            if self.calls.fetch_add(1, Ordering::SeqCst) > 0 {
-                return Ok(None);
-            }
-            if let Some(token) = self
-                .cancel_during_claim
-                .lock()
-                .expect("claim hook should lock")
-                .take()
-            {
-                token.cancel();
-            }
-            Ok(Some(ScheduledTaskClaim {
-                key: request.key.clone(),
-                owner_id: request.owner_id.clone(),
-                scheduled_at: request.now,
-                claimed_at: request.now,
-                claim_expires_at: request.now,
-            }))
-        }
-
-        async fn renew_scheduled_task_claim(
-            &self,
-            renewal: super::ScheduledTaskClaimRenewal<'_>,
-        ) -> Result<bool, Self::Error> {
-            assert_eq!(renewal.claim.key.name().as_str(), "cleanup");
-            assert!(!renewal.claim_ttl.is_zero());
-            self.renewals.fetch_add(1, Ordering::SeqCst);
-            let scripted = self
-                .renewal_script
-                .lock()
-                .expect("renewal script should lock")
-                .pop_front();
-            scripted.unwrap_or(Ok(true))
-        }
-
-        async fn release_scheduled_task_claim(
-            &self,
-            claim: &ScheduledTaskClaim,
-            _now: chrono::DateTime<Utc>,
-        ) -> Result<bool, Self::Error> {
-            self.released_claims
-                .lock()
-                .expect("released claims should lock")
-                .push(claim.clone());
-            Ok(true)
-        }
-
-        async fn complete_scheduled_task(
-            &self,
-            completion: ScheduledTaskCompletion,
-        ) -> Result<bool, Self::Error> {
-            assert_eq!(completion.claim.key.name().as_str(), "cleanup");
-            assert!(completion.next_run_at >= completion.finished_at);
-            self.completions.fetch_add(1, Ordering::SeqCst);
-            Ok(true)
-        }
-    }
-
-    fn memory_store() -> MemoryScheduleStore {
-        MemoryScheduleStore {
-            calls: Arc::new(AtomicUsize::new(0)),
-            completions: Arc::new(AtomicUsize::new(0)),
-            renewals: Arc::new(AtomicUsize::new(0)),
-            renewal_script: Arc::new(Mutex::new(std::collections::VecDeque::new())),
-            cancel_during_claim: Arc::new(Mutex::new(None)),
-            cancel_during_ensure: Arc::new(Mutex::new(None)),
-            released_claims: Arc::new(Mutex::new(Vec::new())),
-        }
-    }
-
-    #[tokio::test]
-    async fn no_claim_is_taken_when_the_runtime_is_cancelled_during_catalog_ensure() {
-        let shutdown = CancellationToken::new();
-        let store = memory_store();
-        *store
-            .cancel_during_ensure
-            .lock()
-            .expect("ensure hook should lock") = Some(shutdown.clone());
-        let claims = store.calls.clone();
-        let ran = Arc::new(AtomicUsize::new(0));
-        let ran_for_task = ran.clone();
-
-        run_scheduled_periodic_task(ScheduledPeriodicTask {
-            name: "cleanup",
-            key: test_key(),
-            display_name: "Cleanup",
-            owner_id: owner("runtime-a"),
-            claim_ttl: std::time::Duration::from_secs(30),
-            interval_fn: test_interval,
-            jitter_cap: None,
-            shutdown_token: shutdown.clone(),
-            state: (),
-            store,
-            hooks: RecordedTaskHooks::new(
-                move |()| {
-                    let ran = ran_for_task.clone();
-                    async move {
-                        ran.fetch_add(1, Ordering::SeqCst);
-                        "ok"
-                    }
-                },
-                |_| "panic",
-                |(), _name: &str, _claim, _started_at, _finished_at, _outcome| async {},
-            ),
-        })
-        .await;
-
-        assert_eq!(
-            claims.load(Ordering::SeqCst),
-            0,
-            "no claim after cancellation"
-        );
-        assert_eq!(ran.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
-    async fn scheduled_body_does_not_start_when_the_runtime_is_cancelled_during_the_claim() {
-        let shutdown = CancellationToken::new();
-        let store = memory_store();
-        *store
-            .cancel_during_claim
-            .lock()
-            .expect("claim hook should lock") = Some(shutdown.clone());
-        let completions = store.completions.clone();
-        let renewals = store.renewals.clone();
-        let released = store.released_claims.clone();
-        let ran = Arc::new(AtomicUsize::new(0));
-        let recorded = Arc::new(AtomicUsize::new(0));
-        let ran_for_task = ran.clone();
-        let recorded_for_hook = recorded.clone();
-
-        run_scheduled_periodic_task(ScheduledPeriodicTask {
-            name: "cleanup",
-            key: test_key(),
-            display_name: "Cleanup",
-            owner_id: owner("runtime-a"),
-            claim_ttl: std::time::Duration::from_secs(30),
-            interval_fn: test_interval,
-            jitter_cap: None,
-            shutdown_token: shutdown.clone(),
-            state: (),
-            store,
-            hooks: RecordedTaskHooks::new(
-                move |()| {
-                    let ran = ran_for_task.clone();
-                    async move {
-                        ran.fetch_add(1, Ordering::SeqCst);
-                        "ok"
-                    }
-                },
-                |_| "panic",
-                move |(), _name: &str, _claim, _started_at, _finished_at, _outcome| {
-                    let recorded = recorded_for_hook.clone();
-                    async move {
-                        recorded.fetch_add(1, Ordering::SeqCst);
-                    }
-                },
-            ),
-        })
-        .await;
-
-        assert_eq!(
-            ran.load(Ordering::SeqCst),
-            0,
-            "no new work after cancellation"
-        );
-        assert_eq!(recorded.load(Ordering::SeqCst), 0);
-        assert_eq!(renewals.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            completions.load(Ordering::SeqCst),
-            0,
-            "the firing is not completed, so next_run_at does not advance"
-        );
-        let released = released.lock().expect("released claims should lock");
-        assert_eq!(released.len(), 1, "the unstarted claim is released");
-        assert_eq!(released[0].owner_id, owner("runtime-a"));
-    }
-
-    #[tokio::test]
-    async fn scheduled_periodic_task_claims_records_and_completes_one_due_run() {
-        let shutdown = CancellationToken::new();
-        let ran = Arc::new(AtomicUsize::new(0));
-        let recorded = Arc::new(AtomicUsize::new(0));
-        let store = memory_store();
-        let completions = store.completions.clone();
-        let ran_for_task = ran.clone();
-        let recorded_for_hook = recorded.clone();
-        let shutdown_for_hook = shutdown.clone();
-
-        run_scheduled_periodic_task(ScheduledPeriodicTask {
-            name: "cleanup",
-            key: test_key(),
-            display_name: "Cleanup",
-            owner_id: owner("runtime-a"),
-            claim_ttl: std::time::Duration::from_secs(30),
-            interval_fn: test_interval,
-            jitter_cap: None,
-            shutdown_token: shutdown.clone(),
-            state: (),
-            store,
-            hooks: RecordedTaskHooks::new(
-                move |()| {
-                    let ran = ran_for_task.clone();
-                    async move {
-                        ran.fetch_add(1, Ordering::SeqCst);
-                        "ok"
-                    }
-                },
-                |_| "panic",
-                move |(),
-                      _name: &str,
-                      claim: ScheduledTaskClaim,
-                      _started_at,
-                      _finished_at,
-                      outcome| {
-                    let recorded = recorded_for_hook.clone();
-                    let shutdown = shutdown_for_hook.clone();
-                    async move {
-                        assert_eq!(claim.key.name().as_str(), "cleanup");
-                        assert_eq!(outcome, "ok");
-                        recorded.fetch_add(1, Ordering::SeqCst);
-                        shutdown.cancel();
-                    }
-                },
-            ),
-        })
-        .await;
-
-        assert_eq!(ran.load(Ordering::SeqCst), 1);
-        assert_eq!(recorded.load(Ordering::SeqCst), 1);
-        assert_eq!(completions.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn scheduled_periodic_task_records_panic_outcome_and_completes_claim() {
-        let shutdown = CancellationToken::new();
-        let store = memory_store();
-        let completions = store.completions.clone();
-        let recorded = Arc::new(Mutex::new(Vec::new()));
-        let recorded_for_hook = recorded.clone();
-        let shutdown_for_hook = shutdown.clone();
-
-        run_scheduled_periodic_task(ScheduledPeriodicTask {
-            name: "cleanup",
-            key: test_key(),
-            display_name: "Cleanup",
-            owner_id: owner("runtime-a"),
-            claim_ttl: std::time::Duration::from_secs(30),
-            interval_fn: test_interval,
-            jitter_cap: None,
-            shutdown_token: shutdown.clone(),
-            state: (),
-            store,
-            hooks: RecordedTaskHooks::new(
-                move |()| async move {
-                    panic!("scheduled body failed");
-                    #[expect(
-                        unreachable_code,
-                        reason = "The test intentionally panics to exercise scheduled-task failure handling."
-                    )]
-                    "ok".to_string()
-                },
-                |message| format!("panic:{message}"),
-                move |(), _name, _claim, _started_at, _finished_at, outcome| {
-                    let recorded = recorded_for_hook.clone();
-                    let shutdown = shutdown_for_hook.clone();
-                    async move {
-                        recorded
-                            .lock()
-                            .expect("recorded outcomes should lock")
-                            .push(outcome);
-                        shutdown.cancel();
-                    }
-                },
-            ),
-        })
-        .await;
-
-        assert_eq!(
-            recorded
-                .lock()
-                .expect("recorded outcomes should lock")
-                .as_slice(),
-            ["panic:scheduled body failed"]
-        );
-        assert_eq!(completions.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn scheduled_periodic_task_does_not_complete_claim_when_recorder_panics() {
-        let shutdown = CancellationToken::new();
-        let store = memory_store();
-        let completions = store.completions.clone();
-
-        run_scheduled_periodic_task(ScheduledPeriodicTask {
-            name: "cleanup",
-            key: test_key(),
-            display_name: "Cleanup",
-            owner_id: owner("runtime-a"),
-            claim_ttl: std::time::Duration::from_secs(30),
-            interval_fn: test_interval,
-            jitter_cap: None,
-            shutdown_token: shutdown.clone(),
-            state: (),
-            store,
-            hooks: RecordedTaskHooks::new(
-                move |()| {
-                    let shutdown = shutdown.clone();
-                    async move {
-                        shutdown.cancel();
-                        "ok"
-                    }
-                },
-                |_| "panic",
-                move |(), _name, _claim, _started_at, _finished_at, _outcome| async move {
-                    panic!("record failed");
-                },
-            ),
-        })
-        .await;
-
-        assert_eq!(completions.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
-    async fn leased_scheduled_runtime_group_runs_worker_and_scheduled_task() {
-        let lease_store = AlwaysAcquireLeaseStore::new();
-        let acquired = lease_store.acquired.clone();
-        let released = lease_store.released.clone();
-        let schedule_store = memory_store();
-        let completions = schedule_store.completions.clone();
-        let worker_runs = Arc::new(AtomicUsize::new(0));
-        let scheduled_runs = Arc::new(AtomicUsize::new(0));
-        let recorded_runs = Arc::new(AtomicUsize::new(0));
-        let shutdown = CancellationToken::new();
-        let status = crate::TaskRuntimeStatus::default();
-        let instance = owner("instance");
-        let config = LeasedScheduledRuntimeConfig::new(
-            ReverseDns::new("com.astercosm.test"),
-            ReverseDns::new("com.astercosm.test.background"),
-            instance.clone(),
-            lease_store,
-            schedule_store,
-            (),
-            |_| "panic",
-            {
-                let recorded_runs = recorded_runs.clone();
-                let shutdown = shutdown.clone();
-                move |(), _name, claim: ScheduledTaskClaim, _started_at, _finished_at, outcome| {
-                    let recorded_runs = recorded_runs.clone();
-                    let shutdown = shutdown.clone();
-                    async move {
-                        assert_eq!(claim.key.name().as_str(), "cleanup");
-                        assert_eq!(outcome, "ok");
-                        recorded_runs.fetch_add(1, Ordering::SeqCst);
-                        shutdown.cancel();
-                    }
-                }
-            },
-        )
-        .status(status.clone())
-        .claim_ttl(std::time::Duration::from_secs(30))
-        .lease_ttl(std::time::Duration::from_secs(30))
-        .lease_renew_interval(std::time::Duration::from_secs(10))
-        .lease_standby_retry_interval(std::time::Duration::from_secs(5));
-        let worker_runs_for_group = worker_runs.clone();
-        let scheduled_runs_for_group = scheduled_runs.clone();
-        let fences = Arc::new(Mutex::new(Vec::new()));
-        let fences_for_group = fences.clone();
-
-        config
-            .run(
-                shutdown.clone(),
-                move |group: &mut ScheduledRuntimeTaskGroup<
-                    '_,
-                    TestRuntimeTask,
-                    (),
-                    _,
-                    _,
-                    _,
-                    &'static str,
-                >| {
-                    fences_for_group
-                        .lock()
-                        .expect("fences should lock")
-                        .push(group.lease_fence());
-                    let worker_runs = worker_runs_for_group.clone();
-                    group.singleton_worker(move |shutdown_token, ()| async move {
-                        worker_runs.fetch_add(1, Ordering::SeqCst);
-                        shutdown_token.cancelled().await;
-                    });
-                    let scheduled_runs = scheduled_runs_for_group.clone();
-                    group.scheduled(TestRuntimeTask::Cleanup, test_interval, None, move |()| {
-                        let scheduled_runs = scheduled_runs.clone();
-                        async move {
-                            scheduled_runs.fetch_add(1, Ordering::SeqCst);
-                            "ok"
-                        }
-                    });
-                },
-            )
-            .await;
-
-        assert!(!status.is_running());
-        assert!(!status.ready());
-
-        assert_eq!(acquired.load(Ordering::SeqCst), 1);
-        assert_eq!(released.load(Ordering::SeqCst), 1);
-        let fences = fences.lock().expect("fences should lock");
-        assert_eq!(fences.len(), 1);
-        assert_eq!(fences[0].lease_id, "com.astercosm.test.background");
-        assert_eq!(fences[0].generation, 1);
-        assert_eq!(
-            fences[0].owner_id, instance,
-            "the lease is held under the given id"
-        );
-        assert_eq!(worker_runs.load(Ordering::SeqCst), 1);
-        assert_eq!(scheduled_runs.load(Ordering::SeqCst), 1);
-        assert_eq!(recorded_runs.load(Ordering::SeqCst), 1);
-        assert_eq!(completions.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn next_scheduled_run_at_adds_interval() {
-        let finished_at = Utc.with_ymd_and_hms(2026, 6, 26, 1, 2, 3).unwrap();
-        assert_eq!(
-            next_scheduled_run_at(finished_at, std::time::Duration::from_mins(1)),
-            Some(Utc.with_ymd_and_hms(2026, 6, 26, 1, 3, 3).unwrap())
-        );
-    }
-
-    fn test_claim() -> ScheduledTaskClaim {
-        let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
-        ScheduledTaskClaim {
-            key: test_key(),
-            owner_id: owner("runtime-a"),
-            scheduled_at: now,
-            claimed_at: now,
-            claim_expires_at: now,
-        }
-    }
-
-    #[test]
-    fn claim_renew_interval_is_one_third_of_ttl_with_floor() {
-        assert_eq!(
-            scheduled_claim_renew_interval(std::time::Duration::from_mins(2)),
-            std::time::Duration::from_secs(40)
-        );
-        assert_eq!(
-            scheduled_claim_renew_interval(std::time::Duration::from_millis(30)),
-            std::time::Duration::from_millis(10)
-        );
-        // A zero TTL never reaches the store, but the interval must not panic.
-        assert_eq!(
-            scheduled_claim_renew_interval(std::time::Duration::ZERO),
-            std::time::Duration::from_millis(10)
-        );
-    }
-
-    #[tokio::test]
-    async fn claim_renewal_loop_renews_until_stopped() {
-        let store = memory_store();
-        let renewals = store.renewals.clone();
-        let stop = CancellationToken::new();
-
-        let handle = tokio::spawn(run_scheduled_claim_renewal_loop(
-            store,
-            test_claim(),
-            std::time::Duration::from_secs(30),
-            std::time::Duration::from_millis(1),
-            stop.clone(),
-        ));
-
-        while renewals.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
-        stop.cancel();
-        handle.await.expect("renewal loop should stop cleanly");
-        assert!(renewals.load(Ordering::SeqCst) >= 1);
-    }
-
-    #[tokio::test]
-    async fn claim_renewal_loop_stops_when_claim_is_lost() {
-        let store = memory_store();
-        store
-            .renewal_script
-            .lock()
-            .expect("renewal script should lock")
-            .push_back(Ok(false));
-        let renewals = store.renewals.clone();
-
-        // Ok(false) means the ownership predicate no longer matches: the loop
-        // must stop on its own instead of hammering a reclaimed row.
-        run_scheduled_claim_renewal_loop(
-            store,
-            test_claim(),
-            std::time::Duration::from_secs(30),
-            std::time::Duration::from_millis(1),
-            CancellationToken::new(),
-        )
-        .await;
-
-        assert_eq!(renewals.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn claim_renewal_loop_retries_after_transient_errors() {
-        let store = memory_store();
-        {
-            let mut script = store
-                .renewal_script
-                .lock()
-                .expect("renewal script should lock");
-            script.push_back(Err("database temporarily unavailable".to_string()));
-            script.push_back(Err("database temporarily unavailable".to_string()));
-        }
-        let renewals = store.renewals.clone();
-        let stop = CancellationToken::new();
-
-        let handle = tokio::spawn(run_scheduled_claim_renewal_loop(
-            store,
-            test_claim(),
-            std::time::Duration::from_secs(30),
-            std::time::Duration::from_millis(1),
-            stop.clone(),
-        ));
-
-        while renewals.load(Ordering::SeqCst) < 3 {
-            tokio::task::yield_now().await;
-        }
-        stop.cancel();
-        handle.await.expect("renewal loop should stop cleanly");
-        assert!(renewals.load(Ordering::SeqCst) >= 3);
-    }
-
-    #[tokio::test]
-    async fn scheduled_periodic_task_renews_claim_while_task_body_runs() {
-        let shutdown = CancellationToken::new();
-        let store = memory_store();
-        let renewals = store.renewals.clone();
-        let completions = store.completions.clone();
-        let renewals_for_task = renewals.clone();
-        let shutdown_for_hook = shutdown.clone();
-
-        run_scheduled_periodic_task(ScheduledPeriodicTask {
-            name: "cleanup",
-            key: test_key(),
-            display_name: "Cleanup",
-            owner_id: owner("runtime-a"),
-            // 30ms TTL derives a 10ms renewal interval, so a body that waits for
-            // two renewals provably outlives the original claim window.
-            claim_ttl: std::time::Duration::from_millis(30),
-            interval_fn: test_interval,
-            jitter_cap: None,
-            shutdown_token: shutdown.clone(),
-            state: (),
-            store,
-            hooks: RecordedTaskHooks::new(
-                move |()| {
-                    let renewals = renewals_for_task.clone();
-                    async move {
-                        tokio::time::timeout(std::time::Duration::from_secs(5), async move {
-                            while renewals.load(Ordering::SeqCst) < 2 {
-                                tokio::task::yield_now().await;
-                            }
-                        })
-                        .await
-                        .expect("claim should be renewed while the task body runs");
-                        "ok"
-                    }
-                },
-                |_| "panic",
-                move |(), _name, _claim, _started_at, _finished_at, _outcome| {
-                    let shutdown = shutdown_for_hook.clone();
-                    async move {
-                        shutdown.cancel();
-                    }
-                },
-            ),
-        })
-        .await;
-
-        assert_eq!(completions.load(Ordering::SeqCst), 1);
-        let renewed = renewals.load(Ordering::SeqCst);
-        assert!(renewed >= 2);
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert_eq!(
-            renewals.load(Ordering::SeqCst),
-            renewed,
-            "renewal loop must stop before the claim is completed"
-        );
-    }
-}
+mod tests;
 
 struct ObservedLeaseStore<S> {
     inner: S,
@@ -1682,104 +948,7 @@ impl Drop for UnsettledRenewal<'_> {
 }
 
 #[cfg(test)]
-mod status_tests {
-    use super::*;
-    use aster_forge_runtime::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseStore};
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    struct StandbyStore {
-        fail: AtomicBool,
-        stall_renewal: AtomicBool,
-    }
-    #[async_trait::async_trait]
-    impl RuntimeLeaseStore for StandbyStore {
-        type Error = String;
-        async fn try_acquire(
-            &self,
-            _: RuntimeLeaseClaim<'_>,
-        ) -> Result<RuntimeLeaseAcquire, String> {
-            if self.fail.load(Ordering::Acquire) {
-                Err("database unavailable".to_string())
-            } else {
-                Ok(RuntimeLeaseAcquire::Standby { owner: None })
-            }
-        }
-        async fn renew(
-            &self,
-            _: &aster_forge_runtime::RuntimeLeaseFence,
-            _: DateTime<Utc>,
-            _: DateTime<Utc>,
-        ) -> Result<bool, String> {
-            if self.stall_renewal.load(Ordering::Acquire) {
-                std::future::pending::<()>().await;
-            }
-            Ok(false)
-        }
-        async fn release(
-            &self,
-            _: &aster_forge_runtime::RuntimeLeaseFence,
-            _: DateTime<Utc>,
-        ) -> Result<(), String> {
-            Ok(())
-        }
-    }
-
-    #[tokio::test]
-    async fn healthy_standby_is_ready_and_errors_loss_or_exit_are_not() {
-        let status = crate::TaskRuntimeStatus::default();
-        let running = status.start();
-        let store = ObservedLeaseStore {
-            inner: StandbyStore {
-                fail: AtomicBool::new(true),
-                stall_renewal: AtomicBool::new(false),
-            },
-            status: Some(status.clone()),
-        };
-        let now = Utc::now();
-        let claim = RuntimeLeaseClaim {
-            lease_id: "scheduler",
-            owner_id: &super::tests::owner("standby"),
-            now,
-            expires_at: now + chrono::Duration::seconds(30),
-        };
-        assert!(store.try_acquire(claim).await.is_err());
-        assert!(!status.ready());
-        store.inner.fail.store(false, Ordering::Release);
-        assert!(matches!(
-            store.try_acquire(claim).await.unwrap(),
-            RuntimeLeaseAcquire::Standby { .. }
-        ));
-        assert!(status.ready());
-        let fence = aster_forge_runtime::RuntimeLeaseFence {
-            lease_id: "scheduler".to_string(),
-            owner_id: super::tests::owner("standby"),
-            generation: 1,
-        };
-        assert!(!store.renew(&fence, now, now).await.unwrap());
-        assert!(!status.ready());
-        store.try_acquire(claim).await.unwrap();
-        assert!(status.ready());
-
-        // A renewal abandoned at the local deadline clears readiness until the
-        // next acquisition attempt reports a healthy store again.
-        store.inner.stall_renewal.store(true, Ordering::Release);
-        assert!(
-            tokio::time::timeout(
-                std::time::Duration::from_millis(1),
-                store.renew(&fence, now, now)
-            )
-            .await
-            .is_err(),
-            "the renewal stalls"
-        );
-        assert!(!status.ready());
-        store.try_acquire(claim).await.unwrap();
-        assert!(status.ready());
-
-        drop(running);
-        assert!(!status.ready());
-    }
-}
+mod status_tests;
 
 #[async_trait::async_trait]
 impl<S: aster_forge_runtime::RuntimeLeaseStore> aster_forge_runtime::RuntimeLeaseStore
@@ -1799,11 +968,10 @@ impl<S: aster_forge_runtime::RuntimeLeaseStore> aster_forge_runtime::RuntimeLeas
     async fn renew(
         &self,
         fence: &aster_forge_runtime::RuntimeLeaseFence,
-        now: DateTime<Utc>,
-        expires_at: DateTime<Utc>,
+        ttl: Duration,
     ) -> Result<bool, Self::Error> {
         let mut unsettled = UnsettledRenewal(self.status.as_ref());
-        let result = self.inner.renew(fence, now, expires_at).await;
+        let result = self.inner.renew(fence, ttl).await;
         unsettled.0 = None;
         if let Some(status) = &self.status {
             status.observe_available(matches!(result, Ok(true)));
@@ -1813,8 +981,7 @@ impl<S: aster_forge_runtime::RuntimeLeaseStore> aster_forge_runtime::RuntimeLeas
     async fn release(
         &self,
         fence: &aster_forge_runtime::RuntimeLeaseFence,
-        now: DateTime<Utc>,
     ) -> Result<(), Self::Error> {
-        self.inner.release(fence, now).await
+        self.inner.release(fence).await
     }
 }
