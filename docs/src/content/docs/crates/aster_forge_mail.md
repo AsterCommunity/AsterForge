@@ -461,9 +461,8 @@ pub fn mail_outbox_component(
             &resources.runtime_config,
             &resources.mail_sender,
         )
-        .await
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+        .await?;
+        Ok(())
     })
 }
 ```

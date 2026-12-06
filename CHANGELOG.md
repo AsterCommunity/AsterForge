@@ -1063,6 +1063,45 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Runtime phases return typed errors instead of strings (breaking, #307)** — every startup and
+  shutdown phase returned `Result<(), String>`, so each registration flattened its error with
+  `to_string()` and the `source()` chain stopped at the phase. A phase now returns
+  `Result<(), aster_forge_runtime::PhaseError>`, where `PhaseError` is
+  `Box<dyn std::error::Error + Send + Sync + 'static>`: any error converts with `?`, and the
+  runtime adds the phase name. Breaking changes:
+  - `aster_forge_runtime`: `StartupCoordinator::{required, optional, phase}`,
+    `ShutdownCoordinator::phase`, `RuntimeComponentRegistry::{component_startup,
+    component_shutdown, component_shutdown_once}`, `RuntimeComponentBuilder::{startup, shutdown,
+    shutdown_once}`, `ShutdownResourceComponent::new` and
+    `shutdown_resource_component{,_after}` take futures of `Result<(), PhaseError>`.
+    `run_optional_startup_phase` takes any `E: Into<PhaseError>` (was `E: Display`).
+  - `StartupPhaseStatus::{Failed, SkippedAfterFailure}` and `ShutdownPhaseStatus::Failed` hold
+    the phase's error as `Arc<dyn Error + Send + Sync>` (was `String`); `status.error()` returns
+    it for `downcast_ref`. A panicking phase records the new `PhasePanicked` (was the strings
+    "startup phase panicked" / "shutdown phase panicked"). New `ShutdownPhaseStatus::is_success`.
+  - `AsterRuntimeError`, `StartupPhaseStatus`, `StartupPhaseReport`, `StartupReport`,
+    `StartupPhaseOutcome`, `ShutdownPhaseStatus`, `ShutdownPhaseReport` and `ShutdownReport` no
+    longer implement `PartialEq`/`Eq`; match the variant and inspect `source()` or
+    `status.error()` instead. They stay `Clone`.
+  - `AsterRuntimeError::Startup` gains `phase` (the failed required phase) and `source`;
+    `AsterRuntimeError::Shutdown` gains `phase` (the first failed or timed-out phase) and
+    `source` (`None` on a timeout). `Display` is fixed text naming the phase; the phase's error is
+    `source()` with its original type. `ComponentGraph` no longer repeats its source in
+    `Display`.
+  - `RuntimeSignalError::Install` carries the `io::Error` as its source (was `String`), and
+    `RuntimeTempDirError::Io` no longer repeats it in `Display`.
+  - `aster_forge_audit`: `audit_component`, `shutdown_audit_component`,
+    `server_start_audit_component`, `server_shutdown_audit_component`,
+    `audit_manager_component` and `audit_component_with_writer` take futures of
+    `Result<(), PhaseError>`. The writer's phases fail with the new `AuditWriterPhaseError`
+    (`NotStartable`, `DrainTimeoutOutOfRange`, `DrainIncomplete` with counts and failure classes,
+    no record contents) instead of formatted strings.
+  - `aster_forge_mail`: `mail_outbox_component` takes a drain future of `Result<(), PhaseError>`.
+
+  Product adoption: every phase closure drops `.map_err(|e| e.to_string())` and returns its
+  error with `?` (`store.flush().await?; Ok(())`). Tests that compared statuses or runtime errors
+  with `assert_eq!` match the variant and check `status.error()` or `source()`, and log
+  `AsterRuntimeError` as `error = &e as &dyn std::error::Error` to keep the phase's cause.
 - **Domain helpers move to the crates that own them; cross-crate forwarders removed (breaking,
   #183)** — no behaviour change, only paths. Removed, with their replacements:
   - `aster_forge_utils::paths::temp_file_path(temp_dir, name)` →
