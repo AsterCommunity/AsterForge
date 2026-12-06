@@ -20,10 +20,7 @@ fn unique_namespace() -> String {
     format!(
         "asterforge-auth-it:{}:{}:{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
+        aster_forge_utils::id::new_uuid(),
         COUNTER.fetch_add(1, Ordering::SeqCst)
     )
 }

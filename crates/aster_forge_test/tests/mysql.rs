@@ -9,10 +9,8 @@ use aster_forge_test::{
 use sea_orm::{ConnectionTrait, Database, DbBackend, Statement};
 
 fn unique_database_name(role: &str) -> String {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock should follow the Unix epoch")
-        .as_nanos();
+    // Random, so names never repeat across runs whatever the clock reads.
+    let nonce = aster_forge_utils::id::new_uuid().replace('-', "");
     format!("forge_{role}_{}_{nonce}", std::process::id())
 }
 

@@ -54,7 +54,7 @@ use aster_forge_mail::{
     migrations,
 };
 use aster_forge_utils::idempotency_key::IdempotencyKey;
-use aster_forge_utils::time::{Clock, ManualClock, TimestampProblem};
+use aster_forge_utils::time::{Clock, ManualClock, SystemClock, TimestampProblem};
 use chrono::{DateTime, Duration, Utc};
 use common::{Backend, NoProduct, TestDatabase, at, lock, migrate_mail};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
@@ -158,7 +158,7 @@ async fn the_mail_set_makes_the_store_ready(backend: Backend) {
     enqueue(
         &store,
         &database.db,
-        request("operator@example.com", Utc::now()),
+        request("operator@example.com", SystemClock.now()),
     )
     .await
     .expect("write")
@@ -355,7 +355,7 @@ async fn invalid_requests_write_nothing(backend: Backend) {
         instance(),
     )
     .expect("store");
-    let now = Utc::now();
+    let now = SystemClock.now();
     for (invalid, field, problem) in [
         (
             MailOutboxCreate {
@@ -831,7 +831,7 @@ async fn dispatch_marks_sent_and_retry(backend: Backend) {
         instance(),
     )
     .expect("store");
-    let due = Utc::now() - Duration::seconds(5);
+    let due = SystemClock.now() - Duration::seconds(5);
     let sent = enqueue(&store, &database.db, request("ok@example.com", due))
         .await
         .expect("row")
@@ -989,7 +989,10 @@ async fn a_product_template_code_round_trips(backend: Backend) {
         &database.db,
         MailOutboxCreate {
             template_code: QUOTA_WARNING,
-            ..request("quota@example.com", Utc::now() - Duration::seconds(1))
+            ..request(
+                "quota@example.com",
+                SystemClock.now() - Duration::seconds(1),
+            )
         },
     )
     .await
@@ -1037,7 +1040,10 @@ async fn a_stored_code_breaking_the_rules_fails_the_listing(backend: Backend) {
     let row = enqueue(
         &store,
         &database.db,
-        request("tampered@example.com", Utc::now() - Duration::seconds(1)),
+        request(
+            "tampered@example.com",
+            SystemClock.now() - Duration::seconds(1),
+        ),
     )
     .await
     .expect("row")
@@ -2598,7 +2604,7 @@ async fn adoption_on_a_fresh_install(backend: Backend) {
         enqueue(
             &store,
             &database.db,
-            request("first@example.com", Utc::now())
+            request("first@example.com", SystemClock.now())
         )
         .await
         .expect("write")
@@ -2625,7 +2631,7 @@ async fn imported_rows_keep_their_requests(store: &MailOutboxStore, db: &Databas
         to_name: None,
         payload_json: StoredMailPayload::from("{}".to_owned()),
         next_attempt_at: at(3, 7),
-        now: Utc::now(),
+        now: SystemClock.now(),
     };
     assert_eq!(
         enqueue(store, db, legacy_request.clone())
@@ -2733,7 +2739,7 @@ async fn adoption_moves_rows_and_ids(backend: Backend) {
             (7, MailTemplateCode::new("login_email_code"))
         ]
     );
-    let next = enqueue(&store, db, request("after@example.com", Utc::now()))
+    let next = enqueue(&store, db, request("after@example.com", SystemClock.now()))
         .await
         .expect("new row")
         .created()
